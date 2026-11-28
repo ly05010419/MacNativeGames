@@ -7399,12 +7399,23 @@ static void uw_ui_squeeze(const char *vs, const p_draw *dw, const p_draw_idx *di
     totk_ui_squeeze(uw_ratio(), ux, uy);
 }
 /* TOTK_MFX: the scene is complete: end the pass (the draw that follows opens it again, loading the canvas, with the UI
-   attachment) and copy the canvas into this frame's scene texture. */
+   attachment) and copy the canvas into this frame's scene texture. With HDR on, the canvas's FP16 companion is the
+   picture (hdr_capture shows it), so that is copied and MetalFX makes an HDR frame; a frame whose canvas has none (the
+   compose did not run) is not interpolated, rather than one made from the SDR canvas next to HDR frames. */
 static void mfx_snapshot_scene(void) {
     if (g_enc) rp_end();
     id<MTLTexture> c = tex_mtl(R.rt.color[0]);
     if (!c || c.textureType != MTLTextureType2D || c.mipmapLevelCount < 1) { g_mfx.scene_done = 1; return; }
-    id<MTLTexture> sc = mfx_scene_target(g_dev, c.width, c.height, c.pixelFormat);
+    int hdr = atomic_load(&g_hdr_frame_enabled);
+    if (hdr) {
+        id<MTLTexture> h = hdr_shadow_find(c);
+        if (!h || h.pixelFormat != MTLPixelFormatRGBA16Float || h.width != c.width || h.height != c.height) {
+            static int n; if (n++ < 3) MLOG("[mfx] HDR frame %llu: the canvas has no FP16 companion, not interpolated", (unsigned long long)atomic_load(&g_cur_frame));
+            g_mfx.scene_done = 1; return;
+        }
+        c = h;
+    }
+    id<MTLTexture> sc = mfx_scene_target(g_dev, c.width, c.height, c.pixelFormat, hdr);
     static int rs_added; if (!rs_added) { [g_q4 addResidencySet:mfx_residency()]; rs_added = 1; }
     id<MTL4ComputeCommandEncoder> b = blit();
     enc_b_copy_texture(b, c, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(c.width, c.height, 1), sc, 0, 0, MTLOriginMake(0, 0, 0));
@@ -19269,6 +19280,9 @@ static void scene_size_note(__unsafe_unretained NvShader *fs) {   // the compose
 #include "botw_finish.h"   // the same rows on Breath of the Wild 1.9.0, around its FXAA / upscale draw
 #endif
 #include "totk_hdr_render.h"
+/* MetalFX frame interpolation with HDR on: per output slot, the HDR present's UI white and peak of the game frame it was
+   made with (mfx_present_frame_body), as hdr_capture keeps them for the game's own frame. */
+static float g_mfx_hdr_white[3] = {1, 1, 1}, g_mfx_hdr_peak[3] = {1, 1, 1};   // per output slot: the HDR present's UI white and peak of the frame it was made with
 /* The compose draws whose smaller scene MetalFX upscales in mfxup_draw. Breath of the Wild on the Mac keeps what it had
    (none: its compose writes the scene's own size there, and this path was Tears of the Kingdom's alone before
    2026-11-17); on iOS its handheld compose is the upscale (1ae9bba7). */
@@ -22902,6 +22916,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
     id<MTLTexture> src = interp >= 0 ? mfx_output(interp) : ring >= 0 ? g_pring[ring] : tex_mtl(t);
     BOOL hdrFrame=NO;t_hdr_present_white=1;t_hdr_present_peak=1;
     if(interp<0){id<MTLTexture> linear=hdr_swap_texture(t->serial,frame,&t_hdr_present_white,&t_hdr_present_peak);if(linear){src=linear;hdrFrame=YES;}}
+    else if(hdr_on() && src && src.pixelFormat==MTLPixelFormatRGBA16Float && interp<3){hdrFrame=YES;t_hdr_present_white=g_mfx_hdr_white[interp];t_hdr_present_peak=g_mfx_hdr_peak[interp];}   /* MetalFX's HDR frame (mfx_snapshot_scene), shown as the game's */
     int ring_crop[4];   // a slot that is the picture alone is read from its origin; any other source keeps the game's crop
     if (ring >= 0 && src == g_pring[ring]) crop = nvn_ring_present_crop(g_pring_pic[ring], src.width, src.height, crop, ring_crop);
     if (!src) { RED_ONCE(8, "出图贴图建不出 MTLTexture"); return 0; }
@@ -23540,6 +23555,7 @@ static int mfx_present_frame_body(const tex_t *t, double period, int discard) {
             static id<MTL4CounterHeap> heap; static double hz;   // GPU time of the MetalFX part, for the statistics line
             if (!heap) { MTL4CounterHeapDescriptor *hd = [MTL4CounterHeapDescriptor new]; hd.type = MTL4CounterHeapTypeTimestamp; hd.count = 6;
                          NSError *e = nil; heap = [g_dev newCounterHeapWithDescriptor:hd error:&e]; hz = (double)[g_dev queryTimestampFrequency]; }
+            if (slot < 3) { g_mfx_hdr_white[slot] = g_hdr_frame_uniform.v[3]; g_mfx_hdr_peak[slot] = g_hdr_frame_peak; }   // as hdr_capture keeps them for the game's frame
             NSArray *frame_resources = mfx_frame_encode(cb, slot, heap, (NSUInteger)a * 2);
             cb_submit_label(cb, atomic_load(&g_cur_frame), "interpolation", 0, 0);
             [cb endCommandBuffer];

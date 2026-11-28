@@ -16,6 +16,10 @@
 // or 30+30 twice the step of 50+50 and 25-30 times a second, so he shook while the world stayed right (Breath of the Wild
 // 1.6.0). Zero motion everywhere shook the whole picture: MetalFX relies on the motion it is given. Conventions measured by the probe: motion in pixels of the motion texture, pointing to the
 // previous position; the UI given apart and premultiplied (the "composited" mode returns a black frame).
+// HDR / EDR on (PR #1129): the scene is the canvas's FP16 companion (linear, the HDR present's units) and the output is
+// RGBA16F, so the frames MetalFX makes are HDR like the game's own (values above 1 and below 0 come through, checked on
+// an M4 Max 2026-11-28). A frame whose canvas has no companion is not interpolated; the format change between the two
+// resets the history, so no frame is ever made from an SDR and an HDR picture.
 #import <MetalFX/MetalFX.h>
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
@@ -25,7 +29,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "totk_mfx.h"
-#include "totk_hdr.h"
 #include "nvn_counted.h"
 #include <TargetConditionals.h>
 
@@ -40,7 +43,7 @@ const char *mfx_mode_name(int mode) { return mode == MFX_OFF ? "off" : "not avai
 void mfx_set(int mode) { if (mode) MLOG("frame interpolation is not available on visionOS"); }
 void mfx_set_mv_dyn(int on) { (void)on; }
 int mfx_latch(void) { return 0; }
-id<MTLTexture> mfx_scene_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFormat format) { (void)dev; (void)w; (void)h; (void)format; return nil; }
+id<MTLTexture> mfx_scene_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFormat format, int hdr) { (void)dev; (void)w; (void)h; (void)format; (void)hdr; return nil; }
 id<MTLTexture> mfx_ui_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h) { (void)dev; (void)w; (void)h; return nil; }
 void mfx_note_scene(void) {}
 void mfx_note_depth(id<MTLTexture> depth) { (void)depth; }
@@ -61,7 +64,7 @@ void mfx_dump(long frame, id<MTLTexture> prev, id<MTLTexture> cur) { (void)frame
 static struct {
     id<MTLDevice> dev;
     id<MTL4FXFrameInterpolator> fi;
-    NSUInteger in_w, in_h, out_w, out_h; MTLPixelFormat scene_fmt;
+    NSUInteger in_w, in_h, out_w, out_h; MTLPixelFormat scene_fmt, out_fmt;   // out_fmt: RGBA8 sRGB, or RGBA16F with HDR on
     id<MTLTexture> scene[2], ui, mv, out[MFX_OUT], outv[MFX_OUT];
     id<MTLTexture> pdepth; uint64_t pdepth_frame;   // the previous interpolated frame's depth (copied after its motion), and its g.frames
     id<MTLResidencySet> rs;
@@ -107,7 +110,7 @@ static id<MTL4FXFrameInterpolator> fi_cached(NSUInteger iw, NSUInteger ih) {
     for (unsigned i = 0; i < g_fi_cache_count; i++) {
         id<MTL4FXFrameInterpolator> fi = g_fi_cache[i];
         if (fi.inputWidth == iw && fi.inputHeight == ih && fi.outputWidth == g.out_w &&
-            fi.outputHeight == g.out_h && fi.colorTextureFormat == g.scene_fmt) {
+            fi.outputHeight == g.out_h && fi.colorTextureFormat == g.scene_fmt && fi.outputTextureFormat == g.out_fmt) {
             MLOG("reuse cached interpolator %u: %lux%lu -> %lux%lu; reset history", i,
                  (unsigned long)iw, (unsigned long)ih, (unsigned long)g.out_w, (unsigned long)g.out_h);
             return fi;
@@ -140,7 +143,7 @@ static void mfx_init(void) {
    2026-11-17 "和设置无关") is shown as decoded, without interpolation; the player's mode comes back after it. */
 static _Atomic int g_cutscene;
 void mfx_cutscene(int on) { atomic_store_explicit(&g_cutscene, on != 0, memory_order_relaxed); }
-int mfx_enabled(void) { if(totk_hdr_active()||atomic_load_explicit(&g_cutscene, memory_order_relaxed))return 0; pthread_once(&g_once, mfx_init); return atomic_load_explicit(&g_on, memory_order_relaxed); }
+int mfx_enabled(void) { if(atomic_load_explicit(&g_cutscene, memory_order_relaxed))return 0; pthread_once(&g_once, mfx_init); return atomic_load_explicit(&g_on, memory_order_relaxed); }
 int mfx_requested(void) { pthread_once(&g_once, mfx_init); return atomic_load_explicit(&g_req, memory_order_relaxed); }
 void mfx_set(int m) {
     pthread_once(&g_once, mfx_init);
@@ -151,7 +154,7 @@ void mfx_set(int m) {
 }
 int mfx_latch(void) {
     pthread_once(&g_once, mfx_init);
-    int r = totk_hdr_active()?MFX_OFF:atomic_load(&g_req), was = atomic_load(&g_on);
+    int r = atomic_load(&g_req), was = atomic_load(&g_on);
     if (r == was) return 0;
     g.prev_ok = g.hist_ok = 0; g.scene_ok = g.cam_ok = 0; g.depth = nil; g.last_prepare_s = 0;   // the next interpolated pair starts fresh
     atomic_store(&g_on, r);
@@ -170,11 +173,14 @@ static id<MTLTexture> mk(MTLPixelFormat f, NSUInteger w, NSUInteger h, MTLTextur
 }
 static void drop(id<MTLTexture> __strong *t) { if (*t) { [g.rs removeAllocation:*t]; *t = nil; } }
 
-// Scene / UI / output textures follow the canvas size; the interpolator also depends on the depth size.
-static void ensure_out(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFormat fmt) {
+// Scene / UI / output textures follow the canvas size and the scene format (fmt 0: as they are); the output is RGBA16F
+// for an HDR scene (hdr 1), RGBA8 sRGB otherwise (hdr < 0: as it is). The interpolator also depends on the depth size.
+static void ensure_out(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFormat fmt, int hdr) {
     if (!g.dev) g.dev = dev;
-    if (g.out_w == w && g.out_h == h && g.scene[0] && (!fmt || fmt == g.scene_fmt)) return;
+    MTLPixelFormat ofmt = hdr < 0 ? g.out_fmt : hdr ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm_sRGB;
+    if (g.out_w == w && g.out_h == h && g.scene[0] && (!fmt || fmt == g.scene_fmt) && (!ofmt || ofmt == g.out_fmt)) return;
     if (!fmt) fmt = g.scene_fmt ? g.scene_fmt : MTLPixelFormatRG11B10Float;
+    if (!ofmt) ofmt = MTLPixelFormatRGBA8Unorm_sRGB;
     for (int i = 0; i < 2; i++) drop(&g.scene[i]);
     drop(&g.ui);
     for (int i = 0; i < MFX_OUT; i++) { drop(&g.out[i]); g.outv[i] = nil; }
@@ -182,15 +188,15 @@ static void ensure_out(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFo
     for (int i = 0; i < 2; i++) g.scene[i] = mk(fmt, w, h, MTLTextureUsageShaderRead);   // blit copies of the canvas
     g.scene_fmt = fmt;
     g.ui = mk(MTLPixelFormatRGBA16Float, w, h, rt);
-    for (int i = 0; i < MFX_OUT; i++) {
-        g.out[i] = mk(MTLPixelFormatRGBA8Unorm_sRGB, w, h, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView);
-        g.outv[i] = [g.out[i] newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+    for (int i = 0; i < MFX_OUT; i++) {   // HDR: the float output is shown as it is; SDR: an RGBA8Unorm view, like the swapchain textures
+        g.out[i] = mk(ofmt, w, h, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | (ofmt == MTLPixelFormatRGBA16Float ? 0 : MTLTextureUsagePixelFormatView));
+        g.outv[i] = ofmt == MTLPixelFormatRGBA16Float ? g.out[i] : [g.out[i] newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
     }
-    g.out_w = w; g.out_h = h; g.fi = nil; g.prev_ok = g.hist_ok = 0;
-    MLOG("scene (format %lu) / UI / output textures %lux%lu", (unsigned long)fmt, (unsigned long)w, (unsigned long)h);
+    g.out_fmt = ofmt; g.out_w = w; g.out_h = h; g.fi = nil; g.prev_ok = g.hist_ok = 0;
+    MLOG("scene (format %lu) / UI / output (format %lu%s) textures %lux%lu", (unsigned long)fmt, (unsigned long)ofmt, ofmt == MTLPixelFormatRGBA16Float ? ", HDR" : "", (unsigned long)w, (unsigned long)h);
 }
-id<MTLTexture> mfx_scene_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFormat fmt) { ensure_out(dev, w, h, fmt); return g.scene[g.cur]; }
-id<MTLTexture> mfx_ui_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h) { ensure_out(dev, w, h, 0); return g.ui; }
+id<MTLTexture> mfx_scene_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFormat fmt, int hdr) { ensure_out(dev, w, h, fmt, hdr != 0); return g.scene[g.cur]; }
+id<MTLTexture> mfx_ui_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h) { ensure_out(dev, w, h, 0, -1); return g.ui; }
 id<MTLResidencySet> mfx_residency(void) { return g.rs; }
 void mfx_note_scene(void) { g.scene_ok = 1; }
 void mfx_note_depth(id<MTLTexture> d) { if (d && d.pixelFormat == MTLPixelFormatDepth32Float && d.textureType == MTLTextureType2D) g.depth = d; }
@@ -201,12 +207,12 @@ void mfx_note_camera(const float *c, int n) {
 }
 
 static void ensure_fi(NSUInteger iw, NSUInteger ih) {
-    if (g.fi && g.in_w == iw && g.in_h == ih && g.fi.colorTextureFormat == g.scene_fmt && g.fi.outputWidth == g.out_w && g.fi.outputHeight == g.out_h) return;
+    if (g.fi && g.in_w == iw && g.in_h == ih && g.fi.colorTextureFormat == g.scene_fmt && g.fi.outputTextureFormat == g.out_fmt && g.fi.outputWidth == g.out_w && g.fi.outputHeight == g.out_h) return;
     NSError *e = nil;
     g.fi = fi_cached(iw, ih);
     if (!g.fi) {
         MTLFXFrameInterpolatorDescriptor *d = [MTLFXFrameInterpolatorDescriptor new];
-        d.colorTextureFormat = g.scene_fmt; d.outputTextureFormat = MTLPixelFormatRGBA8Unorm_sRGB;
+        d.colorTextureFormat = g.scene_fmt; d.outputTextureFormat = g.out_fmt;
         d.depthTextureFormat = MTLPixelFormatDepth32Float; d.motionTextureFormat = MTLPixelFormatRG16Float; d.uiTextureFormat = MTLPixelFormatRGBA16Float;
         d.inputWidth = iw; d.inputHeight = ih; d.outputWidth = g.out_w; d.outputHeight = g.out_h;
         id<MTL4Compiler> comp = [g.dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&e];
@@ -266,7 +272,8 @@ static void ensure_fi(NSUInteger iw, NSUInteger ih) {
         const char *yf = getenv("TOTK_MFX_YFLIP"); g.yflip = yf ? atof(yf) : 1.0;   // diagnostic: -1 tries the other clip-space y convention
     }
     g.in_w = iw; g.in_h = ih; g.prev_ok = g.hist_ok = 0;
-    MLOG("frame interpolator: depth / motion %lux%lu -> %lux%lu (scene format %lu, output RGBA8 sRGB, UI RGBA16F premultiplied)", (unsigned long)iw, (unsigned long)ih, (unsigned long)g.out_w, (unsigned long)g.out_h, (unsigned long)g.scene_fmt);
+    MLOG("frame interpolator: depth / motion %lux%lu -> %lux%lu (scene format %lu, output %s, UI RGBA16F premultiplied)", (unsigned long)iw, (unsigned long)ih, (unsigned long)g.out_w, (unsigned long)g.out_h, (unsigned long)g.scene_fmt,
+         g.out_fmt == MTLPixelFormatRGBA16Float ? "RGBA16F HDR" : "RGBA8 sRGB");
 }
 
 // 4x4 inverse (Gauss-Jordan, partial pivoting) and product, row-major, in double: the view-projection matrices hold
@@ -434,7 +441,7 @@ void mfx_dump(long frame, id<MTLTexture> swap_prev, id<MTLTexture> swap_cur) {
     // after encode, cur was flipped: scene[cur ^ 1] is this frame, scene[cur] the previous one
     NSUInteger sb = g.scene_fmt == MTLPixelFormatRGBA16Float ? 8 : 4;   // RG11B10F canvas copies: 4 bytes
     dump_tex(q, g.scene[g.cur], sb, dir, "prev", turning); dump_tex(q, g.scene[g.cur ^ 1], sb, dir, "cur", turning);
-    dump_tex(q, g.last_depth, 4, dir, "depth", turning); dump_tex(q, g.mv, 4, dir, "motion", turning); dump_tex(q, g.out[g.last_slot], 4, dir, "out", turning);
+    dump_tex(q, g.last_depth, 4, dir, "depth", turning); dump_tex(q, g.mv, 4, dir, "motion", turning); dump_tex(q, g.out[g.last_slot], g.out_fmt == MTLPixelFormatRGBA16Float ? 8 : 4, dir, "out", turning);
     MLOG("dump %llu (game frame %ld): yaw step %.3f deg, camera %.3f %.3f %.3f -> %s", (unsigned long long)turning, frame, step, g.cam[47], g.cam[51], g.cam[55], dir);
 }
 id<MTLTexture> mfx_output(int slot) { return slot >= 0 && slot < MFX_OUT ? g.outv[slot] : nil; }

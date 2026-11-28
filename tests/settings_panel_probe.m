@@ -589,12 +589,12 @@ static void hdr_probe(void) {
     hdr_start(NULL, here ? "off" : "on"); assert(front_hdr_enabled() == !here);
     hdr_start("auto", NULL); assert(front_hdr_choice() == HDR_CHOICE_AUTO && front_hdr_enabled() == here);
 
-    /* Auto as the window moves: an SDR monitor (potential 1), an XDR screen (16), back. Frame interpolation follows the
-       switch (mfx_latch takes MFX_OFF while it is on), and the player's request stays for the SDR monitor. */
+    /* Auto as the window moves: an SDR monitor (potential 1), an XDR screen (16), back. Frame interpolation stays on
+       through it: with HDR on MetalFX makes HDR frames (totk_mfx.m), so the game stays held at the mode's rate. */
     front_hdr_auto(1, "probe SDR monitor"); assert(!front_hdr_enabled());
     mfx_set(MFX_30); mfx_latch(); assert(mfx_enabled() == MFX_30);
-    front_hdr_auto(16, "probe XDR"); assert(front_hdr_enabled() && !mfx_enabled());
-    mfx_latch(); assert(!mfx_enabled() && mfx_requested() == MFX_30);
+    front_hdr_auto(16, "probe XDR"); assert(front_hdr_enabled() && mfx_enabled() == MFX_30);
+    mfx_latch(); assert(mfx_enabled() == MFX_30 && mfx_requested() == MFX_30);
     front_hdr_auto(1, "probe SDR monitor"); mfx_latch(); assert(!front_hdr_enabled() && mfx_enabled() == MFX_30);
     mfx_set(MFX_OFF); mfx_latch();
 
@@ -649,8 +649,7 @@ static void hdr_probe(void) {
         front_hdr_init(); assert(front_hdr_choice() == c);
     }
 
-    /* The row: Off / Auto / On, so a controller stepping from Off reaches Auto without passing On (On turns frame
-       interpolation off). It shows the choice, not the switch. */
+    /* The row: Off / Auto / On. It shows the choice, not the switch. Neither it nor frame interpolation changes the other. */
     TOTKSettingRow *hdr = frame_row(@"HDR / EDR"), *interp = frame_row(@"Frame interpolation (MetalFX)");
     assert(([hdr.choices isEqualToArray:@[@"Off", @"Auto (on an HDR screen)", @"On"]]));
     assert(([hdr.values isEqualToArray:@[@(HDR_CHOICE_OFF), @(HDR_CHOICE_AUTO), @(HDR_CHOICE_ON)]] && hdr.set));
@@ -661,9 +660,10 @@ static void hdr_probe(void) {
     assert(hdr.get() == HDR_CHOICE_AUTO && !front_hdr_enabled() && !strcmp(savedWord, "auto") && mfx_requested() == MFX_30);   /* auto keeps interpolation */
     interp.set(MFX_40); assert(hdr.get() == HDR_CHOICE_AUTO && mfx_requested() == MFX_40);   /* auto is off here: nothing to turn off */
     front_hdr_auto(16, "probe XDR"); assert(hdr.get() == HDR_CHOICE_AUTO && front_hdr_enabled());
-    interp.set(MFX_30);   /* auto is on here: picking interpolation turns HDR off, as with On */
-    assert(hdr.get() == HDR_CHOICE_OFF && !front_hdr_enabled() && !strcmp(savedName, "hdr.txt") && !strcmp(savedWord, "off"));
-    hdr.set(HDR_CHOICE_ON); assert(hdr.get() == HDR_CHOICE_ON && front_hdr_enabled() && mfx_requested() == MFX_OFF);   /* On turns interpolation off, as before */
+    interp.set(MFX_60);   /* auto is on here: HDR stays on with interpolation */
+    assert(hdr.get() == HDR_CHOICE_AUTO && front_hdr_enabled() && mfx_requested() == MFX_60);
+    hdr.set(HDR_CHOICE_ON); assert(hdr.get() == HDR_CHOICE_ON && front_hdr_enabled() && mfx_requested() == MFX_60);   /* On keeps interpolation */
+    mfx_latch(); assert(mfx_enabled() == MFX_60);
     hdr.set(HDR_CHOICE_OFF); assert(hdr.get() == HDR_CHOICE_OFF && !front_hdr_enabled() && !strcmp(savedWord, "off"));
     mfx_set(MFX_OFF); mfx_latch();
 #endif
