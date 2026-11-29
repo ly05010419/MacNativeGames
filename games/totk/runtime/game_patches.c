@@ -806,7 +806,8 @@ void runtime_game_patches(Module *m) {
                      (m->file_size + 0x3fff) & ~0x3fffULL); }
     patch_bench_cam(m);
 #elif TARGET_OS_OSX
-    {   /* 1.0.0: camera setup/update load DefaultAspect, viewport setup/update divide width by height. */
+    /* Mac only: the iOS export (TOTK_EXPORT_IOS) runs these patches too, and 1.0.0 on iOS has no aspect stubs. */
+    if (!getenv("TOTK_EXPORT_IOS")) {   /* 1.0.0: camera setup/update load DefaultAspect, viewport setup/update divide width by height. */
         static const uint64_t sites[] = {0xc7e530, 0x1233e80, 0x1968c2c, 0x1e5eae8};
         static const uint32_t originals[] = {0xbd414260, 0xbd414260, 0x1e211800, 0x1e211800};
         /* Check every original before aspect_install writes its first stub or branch. */
