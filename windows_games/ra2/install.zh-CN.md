@@ -53,7 +53,7 @@ SYMBOLS_DIR=game/symbols scripts/build.sh
 ## 运行
 
 `build/main/ra2` 或 `build/main/yr`。游戏目录依次取 `--game <目录>`、`RA2_GAME_DIR`、构建时用的安装目录。选项：
-`--resolution auto|WxH|ini`、`--fps-cap <n>`、`--sidebar-scale <倍数>`、`--no-command-bar`；环境变量 `RA2_*` / `YR_*`
+`--resolution auto|WxH|ini`、`--fps-cap <n>`、`--sidebar-scale <倍数>`、`--no-command-bar`、`--no-fps`（不显示帧率）；环境变量 `RA2_*` / `YR_*`
 （如 `RA2_RESOLUTION`）作用相同。游戏写回的文件（INI、注册表）放在覆盖层 `~/Library/Application Support/ra2/install/`
 （尤里的复仇是 `yr`）。
 游戏在窗口里运行，窗口可以拉大缩小（画面保持比例），点绿色按钮全屏；`RA2_FULLSCREEN=desktop` 一启动就全屏。

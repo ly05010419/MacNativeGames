@@ -19,6 +19,8 @@ namespace ra2 {
 // The stick and buttons on the screen: on a touch screen; on the Mac only
 // when <prefix>_SCREEN_CONTROLS=1 (trying the phone's layout there).
 static bool g_screen_controls = TARGET_OS_IOS;
+// The frame rate at the top left: off with --no-fps or <prefix>_SHOW_FPS=0.
+static bool g_show_fps = true;
 
 void ReadPlayOptions(const char* prefix) {
 #if TARGET_OS_IOS
@@ -30,6 +32,7 @@ void ReadPlayOptions(const char* prefix) {
     SetSidebarScale(std::strtof(s, nullptr));
   if (const char* f = std::getenv((p + "_FPS_CAP").c_str())) SetFrameCap(std::atoi(f));
   if (const char* b = std::getenv((p + "_COMMAND_BAR").c_str())) SetCommandBarHidden(*b == '0');
+  if (const char* v = std::getenv((p + "_SHOW_FPS").c_str())) g_show_fps = *v != '0';
 }
 
 bool PlayOption(int argc, char** argv, int* i) {
@@ -42,6 +45,10 @@ bool PlayOption(int argc, char** argv, int* i) {
   // The sidebar laid out for a screen 1/s as tall.
   if (a == "--sidebar-scale" && *i + 1 < argc) {
     SetSidebarScale(std::strtof(argv[++*i], nullptr));
+    return true;
+  }
+  if (a == "--no-fps") {
+    g_show_fps = false;
     return true;
   }
   // The battlefield over the command bar's lines.
@@ -116,7 +123,7 @@ void AddPlayControls(recomp::GameConfig& g) {
   // about 10 px; 14 px off it scrolls at about 0.8 px/ms (measured).
   // Frame rate at the top left; a stick at the bottom left moves the
   // battlefield view directly (scroll.cpp).
-  g.show_fps = true;
+  g.show_fps = g_show_fps;
   if (g_screen_controls) AddScreenControls(g);
 #if !TARGET_OS_IOS
   // On the Mac a window the player can resize (the picture keeps its

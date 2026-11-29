@@ -1,7 +1,7 @@
 // WinNativeGames: Yuri's Revenge (1.001), recompiled.
 //
 //   yr [--game <install dir>] [--resolution auto|WxH|ini] [--fps-cap <n>]
-//      [--sidebar-scale <s>] [--no-command-bar] [game arguments...]
+//      [--sidebar-scale <s>] [--no-command-bar] [--no-fps] [game arguments...]
 //
 // The install dir is the player's own Red Alert 2 install with Yuri's
 // Revenge (the Steam one holds both); it defaults to RA2_GAME_DIR, then to
@@ -117,7 +117,7 @@ int yr::RunGame(int argc, char** argv) {
       yr::SetResolution(argv[++i]);
       continue;
     }
-    // --fps-cap, --sidebar-scale, --no-command-bar (src/ra2/controls.h).
+    // --fps-cap, --sidebar-scale, --no-command-bar, --no-fps (src/ra2/controls.h).
     if (ra2::PlayOption(argc, argv, &i)) continue;
     args += " " + a;
   }
