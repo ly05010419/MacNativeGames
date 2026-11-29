@@ -71,6 +71,10 @@ bool MacScreenPoints(int* w, int* h) {
   recomp::EnsureSdlVideo();
   const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
   if (!m || m->w <= 0 || m->h <= 0) return false;
+  // Retina only: on a 1x screen a point is a pixel, and its points (an
+  // external 3440x1440 at 1x) would only make every unit smaller, no
+  // sharper; the 768-line rule stays there (after PR #2440).
+  if (m->pixel_density < 2) return false;
   *w = std::max(m->w, m->h);
   *h = std::min(m->w, m->h);
   // Below a notch a full-screen window is one point shorter than the safe
