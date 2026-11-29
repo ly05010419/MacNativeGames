@@ -7,6 +7,7 @@
 // activation, size) are delivered by calling the WndProc directly.
 
 #include <SDL3/SDL.h>
+#include <dlfcn.h>
 
 #include <atomic>
 #include <bit>
@@ -568,6 +569,60 @@ void PostMouse(uint32_t h, uint32_t msg, uint32_t keys) {
   Post(t, msg, keys, MkLparam(g_mouse_x - ox, g_mouse_y - oy));
 }
 
+// ---- the host pointer --------------------------------------------------------
+// The game hides the Windows cursor (ShowCursor counter below zero) while it
+// draws its own, as Red Alert 2 does in a match. SDL_HideCursor alone does
+// not hide the macOS pointer there (SDL swaps the cursor rects of the
+// window, which AppKit does not always apply), so on the Mac the pointer
+// is hidden with NSCursor itself (SyncMacPointer).
+//
+// In front: one of our windows has the keyboard focus (asked of SDL, as
+// focus moves between windows when the game replaces its window).
+bool AppFocused() { return SDL_GetKeyboardFocus() != nullptr; }
+int g_mac_hides = 0;  // [NSCursor hide] calls not yet undone
+
+#if defined(__APPLE__) && !TARGET_OS_IOS
+void SetMacPointerHidden(bool hidden) {
+  using Msg = void* (*)(void*, void*);
+  static void* send = dlsym(RTLD_DEFAULT, "objc_msgSend");
+  static auto get_class = reinterpret_cast<void* (*)(const char*)>(dlsym(RTLD_DEFAULT, "objc_getClass"));
+  static auto sel = reinterpret_cast<void* (*)(const char*)>(dlsym(RTLD_DEFAULT, "sel_registerName"));
+  if (!send || !get_class || !sel) return;
+  reinterpret_cast<Msg>(send)(get_class("NSCursor"), sel(hidden ? "hide" : "unhide"));
+}
+#endif
+
+// The macOS pointer hidden while the game hides the Windows cursor and the
+// pointer is over our window, only while we are in front. [NSCursor hide]
+// is app-wide and counted, and macOS sometimes shows the pointer again on
+// its own (seen when the game replaces its window as a match starts): while
+// it should be hidden and is not, it is hidden again, and every hide is
+// undone when it should show.
+void SyncMacPointer() {
+#if defined(__APPLE__) && !TARGET_OS_IOS
+  if (!g_sdl_up || Background()) return;
+  const bool want = AppFocused() && g_cursor_count < 0 && g_pointer_inside;
+  if (want) {
+    static auto visible = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "CGCursorIsVisible"));
+    if (!g_mac_hides || (visible && visible() && g_mac_hides < 32)) {
+      SetMacPointerHidden(true);
+      g_mac_hides++;
+    }
+  } else {
+    for (; g_mac_hides > 0; g_mac_hides--) SetMacPointerHidden(false);
+  }
+#endif
+}
+
+void UpdateHostCursor() {
+  if (!g_sdl_up || Background()) return;
+  if (g_cursor_count < 0)
+    SDL_HideCursor();
+  else
+    SDL_ShowCursor();
+  SyncMacPointer();
+}
+
 void HandleSdlEvent(const SDL_Event& e) {
   switch (e.type) {
     case SDL_EVENT_QUIT: {
@@ -580,10 +635,12 @@ void HandleSdlEvent(const SDL_Event& e) {
       if (uint32_t h = HwndForSdl(e.window.windowID)) Post(h, WM_CLOSE, 0, 0);
       break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
+      UpdateHostCursor();
       AttachClip();
       if (uint32_t h = HwndForSdl(e.window.windowID)) ActivateApp(h, true);
       break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
+      UpdateHostCursor();
       if (uint32_t h = HwndForSdl(e.window.windowID)) {
         // Release keys so nothing stays stuck while we're away.
         for (int vk = 0; vk < 256; vk++) g_key_down[vk] = 0;
@@ -645,7 +702,10 @@ void HandleSdlEvent(const SDL_Event& e) {
         cm.ToClient(e.motion.x, e.motion.y, &rx, &ry);
         g_real_x = rx;
         g_real_y = ry;
-        g_pointer_inside = true;
+        if (!g_pointer_inside) {
+          g_pointer_inside = true;
+          UpdateHostCursor();
+        }
       }
       {
         static float rx = 0, ry = 0;  // sub-mickey remainder
@@ -710,6 +770,7 @@ void HandleSdlEvent(const SDL_Event& e) {
     }
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
       g_pointer_inside = false;
+      UpdateHostCursor();
       break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP: {
@@ -988,6 +1049,7 @@ void EnsureSdlVideo() {
   if (Game().touch == GameConfig::Touch::Pointer) SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
   if (!SDL_Init(SDL_INIT_VIDEO)) FatalF("SDL_Init: %s", SDL_GetError());
   g_sdl_up = true;
+  UpdateHostCursor();
   if (const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay())) {
     // Games see pixels: a scaled desktop (Wayland, macOS) reports points.
     const float d = m->pixel_density > 0 ? m->pixel_density : 1.0f;
@@ -1622,6 +1684,12 @@ void PumpHostEvents() {
   ScreenControlsTick(PrimaryHostWindow());
   InjectTestFocus();
   InjectTestInput();
+  // macOS may show the pointer again on its own (SyncMacPointer).
+  static uint32_t last_sync = 0;
+  if (TickCount() - last_sync >= 100) {
+    last_sync = TickCount();
+    SyncMacPointer();
+  }
   WatchdogHeartbeat();
 }
 
@@ -2987,12 +3055,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
 
 HLE("user32.dll", ShowCursor, 1) {
   g_cursor_count += Arg(c, 0) ? 1 : -1;
-  if (g_sdl_up && !Background()) {
-    if (g_cursor_count >= 0)
-      SDL_ShowCursor();
-    else
-      SDL_HideCursor();
-  }
+  UpdateHostCursor();
   return uint32_t(g_cursor_count);
 }
 
