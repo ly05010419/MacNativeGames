@@ -10,7 +10,10 @@
 namespace ra2 {
 
 // "auto": the screen's own shape at 768 lines, 512 on a phone (a phone or
-// a wide monitor is filled without stretching); "WxH": that size; "ini": as the player's
+// a wide monitor is filled without stretching); on a Mac whose screen is
+// taller than that in points, the screen in points below the notch (sharp
+// on a Retina screen, which shows each game pixel as 2x2 of its own);
+// "WxH": that size; "ini": as the player's
 // RA2.INI says. Takes effect in ApplyResolution. With the sidebar enlarged
 // (sidebar.h) the game's mode is narrower than that by the sidebar's growth.
 void SetResolution(const std::string& spec);
