@@ -95,6 +95,12 @@ uint64_t runtime_desired_language(void);   /* services.c: the game language as a
 void runtime_front_run(void(*callback)(void));
 void runtime_boot_progress(const char *stage,uint64_t done,uint64_t total);
 void runtime_boot_status(const char *stage,const char *detail);
+/* Save sync through a folder the player chooses (runtime/cloud_save.m; fs_host.c and runtime/frontend.m call it) */
+#define RUNTIME_SAVE_SYNC_DEFAULTS "org.macnativegames.save-sync"
+void runtime_cloud_save_start(const char *save_dir, const char *profile_dir);
+void runtime_cloud_save_changed(void);
+void runtime_cloud_save_quit(void);   /* the Mac window closes: uploads what is not uploaded yet */
+void runtime_front_notice(const char *title, const char *detail);   /* tell the player (frontend.m / the iPhone shell) */
 void runtime_boot_count(const char *stage,uint64_t done,uint64_t total);   /* a boot step counted in items (shader import) */
 /* True 2K (runtime/game_patches.c, Mac): TOTK_OUTPUT_RES=<w>x<h> sets the game's own output size. runtime_output_res gives it
    (0 when unset); runtime_output_res_extra_bytes is what the HeapDef overlay (scripts/make_output_res_overlay.py, same formula)
