@@ -805,6 +805,25 @@ void runtime_game_patches(Module *m) {
       aspect_install(m, "1.2.1", sites, 4, 2, (m->text_end + 15) & ~15ULL, 0,   /* no free padding for Vert+ stubs */
                      (m->file_size + 0x3fff) & ~0x3fffULL); }
     patch_bench_cam(m);
+#elif TARGET_OS_OSX
+    {   /* 1.0.0: camera setup/update load DefaultAspect, viewport setup/update divide width by height. */
+        static const uint64_t sites[] = {0xc7e530, 0x1233e80, 0x1968c2c, 0x1e5eae8};
+        static const uint32_t originals[] = {0xbd414260, 0xbd414260, 0x1e211800, 0x1e211800};
+        /* Check every original before aspect_install writes its first stub or branch. */
+        for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) {
+            uint32_t word;
+            if (sites[i] + sizeof word > m->text_end) runtime_fail("1.0.0 aspect patch: site outside main text");
+            memcpy(&word, m->base + sites[i], sizeof word);
+            if (word != originals[i]) {
+                fprintf(stderr, "[totk] 1.0.0 aspect patch main+%#llx: found %08x, expected %08x\n",
+                        (unsigned long long)sites[i], word, originals[i]);
+                runtime_fail("1.0.0 aspect patch: main does not match the selected game version");
+            }
+        }
+        const uint64_t stub_base = (m->text_end + 15) & ~15ULL;
+        aspect_install(m, "1.0.0", sites, 4, 2, stub_base, 0,
+                       (m->file_size + 0x3fff) & ~0x3fffULL);
+    }
 #else
     if (aspect_requested()) runtime_fail("TOTK_ASPECT: only 1.2.1 and 1.4.3 so far");
 #endif
