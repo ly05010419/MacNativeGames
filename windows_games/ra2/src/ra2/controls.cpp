@@ -127,6 +127,11 @@ void AddPlayControls(recomp::GameConfig& g) {
   // The games quit only from their menu; the window's close button and
   // Cmd+Q end them after this long.
   g.quit_grace_ms = 2000;
+#if !TARGET_OS_IOS
+  // In a match the game draws its own cursor and scrolls at the screen's
+  // edges: full screen grabs the pointer there (runtime.h).
+  g.grab_in_fullscreen = true;
+#endif
   if (g_screen_controls) AddScreenControls(g);
 #if !TARGET_OS_IOS
   // On the Mac a window the player can resize (the picture keeps its

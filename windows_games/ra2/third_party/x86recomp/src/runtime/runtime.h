@@ -93,6 +93,13 @@ struct GameConfig {
   // is still running this many milliseconds later, the process ends. 0:
   // WM_CLOSE only.
   uint32_t quit_grace_ms = 0;
+
+  // For games that scroll at the screen's edges, on the Mac: full screen
+  // hides the Dock and the menu bar, and grabs the pointer while the game
+  // draws its own cursor (the Windows one hidden): virtual and held at the
+  // screen's edges, so hot corners are never reached either. Let go while
+  // the Windows cursor shows (menus).
+  bool grab_in_fullscreen = false;
   enum class Stick { None, EdgeScroll, Query };
   Stick touch_stick = Stick::None;
   // Round buttons on an arc around the stick (shown with it), at `angle`

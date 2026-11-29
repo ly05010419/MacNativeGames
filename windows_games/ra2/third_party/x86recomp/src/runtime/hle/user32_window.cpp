@@ -581,6 +581,39 @@ void QuitSoon() {
   }).detach();
 }
 
+#if defined(__APPLE__) && !TARGET_OS_IOS
+// In a macOS full-screen space the Dock slides up when the pointer reaches
+// the bottom edge, and the menu bar at the top: where the game scrolls.
+// SDL's window delegate hides them only for exclusive full screen (a
+// display mode set); with GameConfig::grab_in_fullscreen every full screen
+// hides them, the green button's too, by replacing the delegate's
+// window:willUseFullScreenPresentationOptions:. AppKit is reached through
+// the Objective-C runtime SDL has loaded.
+unsigned long FullscreenPresentationOptions(void*, void*, void*, unsigned long) {
+  static bool logged = false;
+  if (!logged) std::fprintf(stderr, "user32: full screen hides the Dock and the menu bar\n");
+  logged = true;
+  // NSApplicationPresentationFullScreen | HideMenuBar | HideDock.
+  return (1ul << 10) | (1ul << 3) | (1ul << 1);
+}
+
+void HideDockInFullscreen() {
+  auto get_class = reinterpret_cast<void* (*)(const char*)>(dlsym(RTLD_DEFAULT, "objc_getClass"));
+  auto sel = reinterpret_cast<void* (*)(const char*)>(dlsym(RTLD_DEFAULT, "sel_registerName"));
+  auto replace = reinterpret_cast<void* (*)(void*, void*, void*, const char*)>(
+      dlsym(RTLD_DEFAULT, "class_replaceMethod"));
+  if (!get_class || !sel || !replace) return;
+  void* listener = get_class("SDL3Cocoa_WindowListener");
+  if (!listener) {
+    std::fprintf(stderr, "user32: SDL's window delegate not found; the Dock shows in full screen\n");
+    return;
+  }
+  // Type encoding: NSUInteger (id self, SEL _cmd, NSWindow*, NSUInteger).
+  replace(listener, sel("window:willUseFullScreenPresentationOptions:"),
+          reinterpret_cast<void*>(&FullscreenPresentationOptions), "Q@:@Q");
+}
+#endif
+
 // ---- the host pointer --------------------------------------------------------
 // The game hides the Windows cursor (ShowCursor counter below zero) while it
 // draws its own, as Red Alert 2 does in a match. SDL_HideCursor alone does
@@ -592,6 +625,9 @@ void QuitSoon() {
 // focus moves between windows when the game replaces its window).
 bool AppFocused() { return SDL_GetKeyboardFocus() != nullptr; }
 int g_mac_hides = 0;  // [NSCursor hide] calls not yet undone
+uint32_t g_fullscreen_hwnd = 0;  // the window in full screen (grab_in_fullscreen)
+bool g_fullscreen_clip = false;  // the cursor clipped for it
+uint32_t g_cursor_change_ms = 0;  // TickCount() of the last ShowCursor change
 
 #if defined(__APPLE__) && !TARGET_OS_IOS
 void SetMacPointerHidden(bool hidden) {
@@ -605,15 +641,15 @@ void SetMacPointerHidden(bool hidden) {
 #endif
 
 // The macOS pointer hidden while the game hides the Windows cursor and the
-// pointer is over our window, only while we are in front. [NSCursor hide]
-// is app-wide and counted, and macOS sometimes shows the pointer again on
-// its own (seen when the game replaces its window as a match starts): while
-// it should be hidden and is not, it is hidden again, and every hide is
-// undone when it should show.
+// pointer is over our window, or while it is grabbed in full screen; only
+// while we are in front. [NSCursor hide] is app-wide and counted, and macOS
+// sometimes shows the pointer again on its own (seen when the game replaces
+// its window as a match starts): while it should be hidden and is not, it
+// is hidden again, and every hide is undone when it should show.
 void SyncMacPointer() {
 #if defined(__APPLE__) && !TARGET_OS_IOS
   if (!g_sdl_up || Background()) return;
-  const bool want = AppFocused() && g_cursor_count < 0 && g_pointer_inside;
+  const bool want = AppFocused() && ((g_cursor_count < 0 && g_pointer_inside) || g_fullscreen_clip);
   if (want) {
     static auto visible = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "CGCursorIsVisible"));
     if (!g_mac_hides || (visible && visible() && g_mac_hides < 32)) {
@@ -628,10 +664,59 @@ void SyncMacPointer() {
 
 void UpdateHostCursor() {
   if (!g_sdl_up || Background()) return;
-  if (g_cursor_count < 0)
+  const bool hide = g_cursor_count < 0;
+  if (hide)
     SDL_HideCursor();
   else
     SDL_ShowCursor();
+  SyncMacPointer();
+}
+
+// ---- the pointer grabbed in full screen ----------------------------------------
+// GameConfig::grab_in_fullscreen: while a full-screen window shows the
+// game's own cursor (the Windows one hidden for a moment, so not the
+// brief hides around a menu redraw), the cursor is clipped to the window as
+// ClipCursor would: virtual, held at the screen's edges, the host pointer
+// still and hidden, so the Dock, the menu bar and hot corners are never
+// reached. With the Windows cursor shown again (menus) the pointer is let
+// go where the game's cursor was.
+constexpr uint32_t kGrabSettleMs = 200;
+
+void UpdateFullscreenGrab() {
+  if (!Game().grab_in_fullscreen || Background()) return;
+  const bool want = g_fullscreen_hwnd && AppFocused() && g_cursor_count < 0 &&
+                    TickCount() - g_cursor_change_ms >= kGrabSettleMs;
+  if (want == g_fullscreen_clip) return;
+  SDL_Window* sdl = nullptr;
+  float wx = -1, wy = -1;  // where the host pointer goes when let go
+  {
+    std::lock_guard<std::recursive_mutex> l(g_mu);
+    const uint32_t h = want ? g_fullscreen_hwnd : g_clip.hwnd;
+    Window* w = Win(h);
+    if (want) {
+      if (g_clip.on || !w || !w->sdl) return;  // the game's own clip stays
+      int ox, oy, cw, ch;
+      WindowOrigin(h, &ox, &oy);
+      GameClientSize(*w, &cw, &ch);  // the game's screen (its display mode)
+      g_clip = {true, ox, oy, ox + cw, oy + ch, h};
+      g_mouse_x = std::clamp(g_mouse_x, ox, ox + cw - 1);
+      g_mouse_y = std::clamp(g_mouse_y, oy, oy + ch - 1);
+    } else {
+      g_clip = {};
+      if (w && w->sdl) {
+        int ox, oy;
+        WindowOrigin(h, &ox, &oy);
+        const ClientMap cm = MapToClient(h);
+        wx = cm.x0 + float(g_mouse_x - ox) / cm.kx;
+        wy = cm.y0 + float(g_mouse_y - oy) / cm.ky;
+      }
+    }
+    sdl = w ? w->sdl : nullptr;
+    g_fullscreen_clip = want;
+  }
+  if (!sdl) return;
+  SDL_SetWindowRelativeMouseMode(sdl, want);
+  if (!want && wx >= 0) SDL_WarpMouseInWindow(sdl, wx, wy);
   SyncMacPointer();
 }
 
@@ -648,6 +733,13 @@ void HandleSdlEvent(const SDL_Event& e) {
       if (uint32_t h = HwndForSdl(e.window.windowID)) Post(h, WM_CLOSE, 0, 0);
       QuitSoon();
       break;
+    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+      g_fullscreen_hwnd = HwndForSdl(e.window.windowID);
+      break;
+    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+      if (HwndForSdl(e.window.windowID) == g_fullscreen_hwnd) g_fullscreen_hwnd = 0;
+      UpdateFullscreenGrab();
+      break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
       UpdateHostCursor();
       AttachClip();
@@ -655,6 +747,7 @@ void HandleSdlEvent(const SDL_Event& e) {
       break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
       UpdateHostCursor();
+      UpdateFullscreenGrab();
       if (uint32_t h = HwndForSdl(e.window.windowID)) {
         // Release keys so nothing stays stuck while we're away.
         for (int vk = 0; vk < 256; vk++) g_key_down[vk] = 0;
@@ -1063,6 +1156,9 @@ void EnsureSdlVideo() {
   if (Game().touch == GameConfig::Touch::Pointer) SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
   if (!SDL_Init(SDL_INIT_VIDEO)) FatalF("SDL_Init: %s", SDL_GetError());
   g_sdl_up = true;
+#if defined(__APPLE__) && !TARGET_OS_IOS
+  if (Game().grab_in_fullscreen) HideDockInFullscreen();
+#endif
   UpdateHostCursor();
   if (const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay())) {
     // Games see pixels: a scaled desktop (Wayland, macOS) reports points.
@@ -1698,6 +1794,7 @@ void PumpHostEvents() {
   ScreenControlsTick(PrimaryHostWindow());
   InjectTestFocus();
   InjectTestInput();
+  UpdateFullscreenGrab();
   // macOS may show the pointer again on its own (SyncMacPointer).
   static uint32_t last_sync = 0;
   if (TickCount() - last_sync >= 100) {
@@ -3069,6 +3166,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
 
 HLE("user32.dll", ShowCursor, 1) {
   g_cursor_count += Arg(c, 0) ? 1 : -1;
+  g_cursor_change_ms = TickCount();
   UpdateHostCursor();
   return uint32_t(g_cursor_count);
 }
@@ -3187,6 +3285,7 @@ HLE("user32.dll", ClipCursor, 1) {
     if (g_clip.on && g_clip.hwnd)
       if (Window* w = Win(g_clip.hwnd)) release = w->sdl;
     g_clip = {};
+    g_fullscreen_clip = false;
     if (rc) {
       g_clip.on = true;
       g_clip.l = int32_t(Rd32(rc));
