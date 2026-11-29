@@ -6885,10 +6885,14 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
         // When a >= S.nattr, k.attr[a] keeps the 0 from memset, vfmt(0) is Invalid, the same fallback branch is taken and the RED_ONCE condition of fmt being non-0 does not hold.
         if (a < 16 && k->attr[a].fmt && vf == MTLVertexFormatInvalid) RED_ONCE(15, "顶点属性格式 %#x 未映射", k->attr[a].fmt);
         if (vf == MTLVertexFormatInvalid) {
-            int ct = rf->v[v].ct;
+            int ct = rf->v[v].ct, integer = ct == NVN_CT_UINT || ct == NVN_CT_INT;
             vd.attributes[loc].format = ct == NVN_CT_UINT ? MTLVertexFormatUInt4 : ct == NVN_CT_INT ? MTLVertexFormatInt4 : MTLVertexFormatFloat4;
-            vd.attributes[loc].offset = 0; vd.attributes[loc].bufferIndex = 30;
-            vd.layouts[30].stride = 16; vd.layouts[30].stepFunction = MTLVertexStepFunctionConstant; vd.layouts[30].stepRate = 0;
+            /* Buffer 30 (bind_vertex_streams) holds (0, 0, 0, 1.0f) at offset 0 and zeros from offset 16. A float input that
+               the game leaves unbound reads (0, 0, 0, 1), as on the Switch GPU: a Brightbloom stem has no attribute 12, and
+               its shader bends each vertex by 1 - .w. Integer inputs and a bound format with no Metal match read zeros. */
+            NSUInteger off = !integer && !(a < 16 && k->attr[a].fmt) ? 0 : 16;
+            vd.attributes[loc].offset = off; vd.attributes[loc].bufferIndex = 30;
+            vd.layouts[30].stride = MAX(vd.layouts[30].stride, off + 16); vd.layouts[30].stepFunction = MTLVertexStepFunctionConstant; vd.layouts[30].stepRate = 0;
             continue;
         }
         int st = k->attr[a].stream;
@@ -10587,7 +10591,13 @@ static void bind_vertex_streams(id<MTL4RenderCommandEncoder> en, NvShader *vs) {
     }
     g_vertex_streams_bound+=bound;g_vertex_streams_omitted+=omitted;
     static id<MTLBuffer> zero;static uint64_t zero_gpu;
-    if(!zero){zero=[g_dev newBufferWithLength:64 options:MTLResourceStorageModeShared];res_add(zero);zero_gpu=zero.gpuAddress;}
+    if(!zero){
+        zero=[g_dev newBufferWithLength:64 options:MTLResourceStorageModeShared];res_add(zero);zero_gpu=zero.gpuAddress;
+        // Unbound float vertex inputs read offset 0 (the vertex descriptor in the pipeline build): (0, 0, 0, 1), the Switch
+        // GPU's default. TOTK_VERTEX_DEFAULT_W=0 keeps the old zeros there.
+        const char *e=getenv("TOTK_VERTEX_DEFAULT_W");
+        if(!(e&&!atoi(e))){static const float w1[4]={0,0,0,1};memcpy(zero.contents,w1,sizeof w1);}
+    }
     enc_r_vbuf(en,30,zero_gpu);
 }
 static void mfxup_queue_residency(void) {   // the upscaler's own output textures, once they exist
@@ -14923,7 +14933,7 @@ int mtl_probe_layer_merge(void) {
 
 /* Render through the same descriptor and stream-binding helper as draw_inner.
    Populate every unused stream with poison; change the used color stream; use
-   the descriptor's zero-input fallback; compare both modes to expected pixels. */
+   the descriptor's default-input fallback, (0, 0, 0, 1); compare both modes to expected pixels. */
 int mtl_probe_vertex_streams(void) {
     mtl_init();int checked=0;
     const size_t size=16384;void *mem=NULL;if(posix_memalign(&mem,size,size)||!mem)MDIE("vertex stream probe memory");
@@ -14965,7 +14975,7 @@ int mtl_probe_vertex_streams(void) {
         if(cache_mode && !g_arg_bind_cache_negative && g_arg_bind_skips==skips)MDIE("argument binding probe did not skip repeated addresses");checked++;
         enc_r_draw(en,MTLPrimitiveTypeTriangle,0,3);enc_r_end(en);
         enc_b_copy_texture_buffer(blit(),texture,0,0,MTLOriginMake(0,0,0),MTLSizeMake(16,16,1),rb,0,64,1024);mtl_sub_commit();mtl_finish();
-        for(unsigned i=0;i<1024;i++){int expected=scenario==2?0:(int[]){64,128,191,255}[i%4];if(abs((int)((uint8_t *)rb.contents)[i]-expected)>1)MDIE("vertex stream probe GPU mismatch mode%d scenario%d byte%u",mode,scenario,i);checked++;}
+        for(unsigned i=0;i<1024;i++){int expected=scenario==2?(i%4==3?255:0):(int[]){64,128,191,255}[i%4];if(abs((int)((uint8_t *)rb.contents)[i]-expected)>1)MDIE("vertex stream probe GPU mismatch mode%d scenario%d byte%u",mode,scenario,i);checked++;}
     }
     /* The two shader stages both use buffer(0), with distinct addresses. Change
        both inside one pass, then start a new encoder using unchanged addresses. */

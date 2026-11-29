@@ -14,7 +14,7 @@ void runtime_gpu_path_probe(const char *which) {
         !strcmp(which, "probe-gpu-anomaly") ? "same-queue GPU readback detects known flash, captures adjacent frames, respects runtime toggles and ignores nonconsecutive frames" :
         !strcmp(which, "probe-gpu-tex-slots") ? "production texture/sampler slot cache: uniform-only changes, program switches, changed handles and descriptors, resource replacement, 2D-to-array views, typed buffers, unbound slots, passes/submissions and shadow comparisons" :
         !strcmp(which, "probe-gpu-arg-epoch") ? "argument epoch reuse across programs; UBO/storage/registry/serial/pass/submission invalidation; snapshot retirement and shadow validation" :
-        !strcmp(which, "probe-gpu-vertex-streams") ? "active vertex streams match production descriptors: unused poison bindings, remapped streams, zero-input fallback, GPU pixel equivalence" :
+        !strcmp(which, "probe-gpu-vertex-streams") ? "active vertex streams match production descriptors: unused poison bindings, remapped streams, default-input fallback, GPU pixel equivalence" :
         !strcmp(which, "probe-gpu-layer-merge") ? "layered passes over cube / array layers: face chains, clears and lower layers ending the pass, partial clear opening it, draws without a layer output, untouched layers preserved" :
         !strcmp(which, "probe-gpu-texture-retire") ? "descriptor/type views of re-uploaded textures retire after GPU completion; live views and type changes preserve pixels; finalized CPU-upload wrappers recycle after fences with complete pixel replacement" :
         !strcmp(which, "probe-gpu-linear-rt") ? "CPU-loaded linear render targets; GPU readback across shared-page neighbour writes, genuine CPU texture edits, and memory pool reuse" :
