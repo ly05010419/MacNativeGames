@@ -1,5 +1,8 @@
 /* Execute the real folder-sync code against synthetic saves in a temporary directory. */
-#include "../games/totk/runtime/cloud_save.m"
+#ifndef CLOUD_SAVE_SOURCE
+#define CLOUD_SAVE_SOURCE "../games/totk/runtime/cloud_save.m"   /* CLOUD_SAVE_SOURCE: another game's copy (tests/test_acnh_cloud_save.py) */
+#endif
+#include CLOUD_SAVE_SOURCE
 void runtime_boot_status(const char *stage,const char *detail){(void)stage;(void)detail;}
 int runtime_fs_save_busy(void){return 0;}
 int main(int argc,char **argv){

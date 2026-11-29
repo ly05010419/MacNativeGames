@@ -55,8 +55,7 @@ def game_data(res, work, L, extra):
 
 
 def pane(specs):
-    """No sync folder, no shader inbox (as on its Mac); the profiles' footer."""
-    port_ipa.drop_group(specs, 'TOTK_CLOUD_SAVE_FOLDER_NAME', {'TOTK_CLOUD_SAVE_FOLDER_NAME', 'TOTK_CLOUD_SAVE_PICK', 'TOTK_CLOUD_SAVE_STOP'})
+    """The save-sync folder rows stay (runtime/cloud_save.m); no shader inbox (as on its Mac); the profiles' footer."""
     port_ipa.drop_group(specs, 'TOTK_CONTRIBUTE_SHADERS', {'TOTK_CONTRIBUTE_SHADERS'})
     at = next(i for i, x in enumerate(specs) if x.get('Key') == 'TOTK_PICTURE_PROFILE')
     specs[at - 1]['FooterText'] = (

@@ -7,6 +7,8 @@
      SHELL_PORT        1 for a port (Animal Crossing, Super Mario Odyssey, Pokémon Legends: Arceus, Mario Kart 8
                        Deluxe, Red Dead Redemption, Hyrule Warriors: Age of Calamity),
                        0 for the Zelda games and Bananza / Pokopia
+     SHELL_SAVE_SYNC   1 where the app asks for a save sync folder (runtime/cloud_save.m, main.m): the Zelda games and
+                       Animal Crossing; the other ports keep their saves in Documents only
      SHELL_FPS_CHOICE  1 where the picture's 30 / 60 does something: the Zelda games; Animal Crossing (its 60 FPS text) */
 #if defined(GAME_ACNH) || defined(GAME_ODYSSEY) || defined(GAME_PLA) || defined(GAME_MK8DX) || defined(GAME_RDR) || defined(GAME_AOCX)
 #define SHELL_PORT 1
@@ -18,4 +20,9 @@
                                 Redemption and Age of Calamity: their own 30, present interval 2) */
 #else
 #define SHELL_FPS_CHOICE 1
+#endif
+#if !SHELL_PORT || defined(GAME_ACNH)
+#define SHELL_SAVE_SYNC 1
+#else
+#define SHELL_SAVE_SYNC 0
 #endif
