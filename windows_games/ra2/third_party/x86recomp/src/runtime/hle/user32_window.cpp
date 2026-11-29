@@ -568,16 +568,30 @@ void PostMouse(uint32_t h, uint32_t msg, uint32_t keys) {
   Post(t, msg, keys, MkLparam(g_mouse_x - ox, g_mouse_y - oy));
 }
 
+// The player asked to quit: GameConfig::quit_grace_ms.
+void QuitSoon() {
+  const uint32_t ms = Game().quit_grace_ms;
+  static std::atomic<bool> armed{false};
+  if (!ms || armed.exchange(true)) return;
+  std::thread([ms] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    WarnF("user32: quit asked for, the game is still running after %u ms; ending the process\n", ms);
+    std::_Exit(0);
+  }).detach();
+}
+
 void HandleSdlEvent(const SDL_Event& e) {
   switch (e.type) {
     case SDL_EVENT_QUIT: {
       std::lock_guard<std::recursive_mutex> l(g_mu);
       for (auto& [h, w] : g_windows)
         if (w.sdl && !w.destroyed) Post(h, WM_CLOSE, 0, 0);
+      QuitSoon();
       break;
     }
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
       if (uint32_t h = HwndForSdl(e.window.windowID)) Post(h, WM_CLOSE, 0, 0);
+      QuitSoon();
       break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
       AttachClip();

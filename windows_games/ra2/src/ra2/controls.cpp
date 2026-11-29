@@ -117,6 +117,9 @@ void AddPlayControls(recomp::GameConfig& g) {
   // Frame rate at the top left; a stick at the bottom left moves the
   // battlefield view directly (scroll.cpp).
   g.show_fps = true;
+  // The games quit only from their menu; the window's close button and
+  // Cmd+Q end them after this long.
+  g.quit_grace_ms = 2000;
   if (g_screen_controls) AddScreenControls(g);
 #if !TARGET_OS_IOS
   // On the Mac a window the player can resize (the picture keeps its

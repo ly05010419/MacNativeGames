@@ -87,6 +87,12 @@ struct GameConfig {
   // its direction, for games that scroll there; Query: the game project
   // reads it (StickDeflection) and scrolls the view itself.
   bool show_fps = false;
+
+  // For games that quit only from their own menu and ignore WM_CLOSE: when
+  // the player asks to quit (the window's close button, Cmd+Q) and the game
+  // is still running this many milliseconds later, the process ends. 0:
+  // WM_CLOSE only.
+  uint32_t quit_grace_ms = 0;
   enum class Stick { None, EdgeScroll, Query };
   Stick touch_stick = Stick::None;
   // Round buttons on an arc around the stick (shown with it), at `angle`
