@@ -117,6 +117,11 @@ void AddPlayControls(recomp::GameConfig& g) {
   // Frame rate at the top left; a stick at the bottom left moves the
   // battlefield view directly (scroll.cpp).
   g.show_fps = true;
+#if !TARGET_OS_IOS
+  // In a match the game draws its own cursor and scrolls at the screen's
+  // edges: full screen grabs the pointer there (runtime.h).
+  g.grab_in_fullscreen = true;
+#endif
   if (g_screen_controls) AddScreenControls(g);
 #if !TARGET_OS_IOS
   // On the Mac a window the player can resize (the picture keeps its
