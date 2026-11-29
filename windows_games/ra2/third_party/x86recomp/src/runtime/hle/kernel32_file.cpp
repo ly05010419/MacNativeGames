@@ -170,6 +170,18 @@ bool CopyHostFile(const std::string& from, const std::string& to) {
   bool ok = true;
   while ((n = read(in, buf, sizeof buf)) > 0)
     if (write(out, buf, size_t(n)) != n) ok = false;
+  // The copy keeps the install file's times: a file the game only opened
+  // for update (a save listed in the load menu) still shows when it was
+  // written; a real write updates them as usual.
+  struct stat st;
+  if (ok && n == 0 && fstat(in, &st) == 0) {
+#if defined(__APPLE__)
+    const struct timespec times[2] = {st.st_atimespec, st.st_mtimespec};
+#else
+    const struct timespec times[2] = {st.st_atim, st.st_mtim};
+#endif
+    futimens(out, times);
+  }
   close(in);
   close(out);
   return ok && n == 0;
