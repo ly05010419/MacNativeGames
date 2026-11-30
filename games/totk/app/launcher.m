@@ -410,6 +410,10 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
         NSString *preferred = NSLocale.preferredLanguages.firstObject;
         if (preferred) setenv("TOTK_LOCALE", preferred.UTF8String, 1);
         setenv("TOTK_GPU_ALLOW_SUBMIT", "1", 1);
+#ifdef TOTK_APPLE_SPATIAL
+        if (!getenv("TOTK_SPATIAL_OUTPUT") && !getenv("TOTK_AUDIO_OFF") && runtime_spatial_output_supported())
+            setenv("TOTK_SPATIAL_OUTPUT", "1", 0);
+#endif
         setenv("TOTK_GPU_WIDEN", "1", 1);
         setenv("TOTK_GPU_BLOCKRT", "1", 1);
         setenv("TOTK_GPU_MIDCLEAR", "1", 1);

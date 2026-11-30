@@ -1,7 +1,16 @@
 #pragma once
 #include <stdint.h>
+
 #include <stddef.h>
 #include <pthread.h>
+void runtime_spatial_trace_voice(uint32_t id, uint32_t node);
+void runtime_spatial_trace_listener(void);
+#ifdef TOTK_APPLE_SPATIAL
+int runtime_spatial_output_supported(void);
+#endif
+int runtime_spatial_listener_pose(float matrix[12]);
+int runtime_spatial_voice_position(uint32_t id, uint32_t node, const float listener[12], float position[3]);
+void runtime_spatial_trace_pcm(uint32_t id, uint32_t node, uint32_t rate, const float *samples, uint32_t frames);
 typedef struct { uint64_t where; unsigned kind, symbol; int64_t addend; } Reloc;
 typedef struct { const char *name; uint64_t value, size; unsigned defined, binding, type; } Symbol;
 typedef struct { uint64_t ret, original; unsigned timer, arg; } Gate;
