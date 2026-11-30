@@ -177,7 +177,9 @@ python3 games/totk/scripts/shader_list.py prune games/totk/assets/shader_list.ts
 ```
 
 It takes `V` rows and render pipeline `R` / `B` / `T` rows. Every row goes to the game its shader keys belong to,
-whatever game the app named; a row no one can place stays in the inbox. A seed made before 2026-10-22 has no
+whatever game the app named. A row it does not take (keys of an older shader key rule, several games' shaders, or no
+game's) is set aside in the inbox with that reason once the lists are marked: it no longer counts as waiting, and every
+merge looks at it again. A seed made before 2026-10-22 has no
 shader-keys.json and is refused. Then check with `shader_list.py stats`, commit the lists and push; the next builds
 carry the new variants.
 
