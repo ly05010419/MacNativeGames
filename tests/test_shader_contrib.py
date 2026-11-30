@@ -572,6 +572,19 @@ class MeshAndComputeRowsTests(unittest.TestCase):
         contrib = (nvn / 'totk_shader_contrib.h').read_text()
         self.assertIn('[line hasPrefix:@"M\\t"] || [line hasPrefix:@"C\\t"]', contrib, 'M and C rows are rows of the file')
 
+    def test_every_copy_that_contributes_render_pipelines_contributes_compute_ones(self):
+        # the other games carry their own copy of the graphics layer (2026-11-30: Wonder's and Mario Kart World's had the
+        # same gap, ported from games/totk 68c61df4); a copy with no pso_contribute sends no pipeline at all
+        copies = [p for p in sorted(TOTK.parent.glob('*/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m'))
+                  if not p.parents[2].is_symlink() and 'static void pso_contribute(' in p.read_text(errors='replace')]
+        self.assertGreaterEqual(len(copies), 3, [str(p) for p in copies])
+        for mtl in copies:
+            with self.subTest(game=mtl.parents[4].name):
+                text = mtl.read_text(errors='replace')
+                at = text.index('pso_user_record("C\\t%s\\n", cs->key)')
+                self.assertIn('pso_contribute_compute(cs->key)', text[at:at + 120])
+                self.assertIn('[line hasPrefix:@"C\\t"]', (mtl.parent / 'totk_shader_contrib.h').read_text(errors='replace'))
+
     @unittest.skipUnless((TOTK.parent / 'oot/assets/shader_list.tsv').is_file(), 'needs the Ocarina of Time list')
     def test_a_new_mesh_row_merges_into_ocarina_of_times_list(self):
         with tempfile.TemporaryDirectory() as tmp:
