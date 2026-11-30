@@ -11702,43 +11702,90 @@ static int pso_pend_state(const pso_key *k) {   // -1 not predicted, 0 compiling
    Its B row (brec, border recipes) and T row (trec, tile reads) go in when the lists lack that row, also when they have
    the plain R row: they were written only with a new R row, so the tile-reading variants of listed pipelines never
    reached the list and every new install built them in play (58 of the 58 a 5-minute route built in the world, 2026-10-26). */
-static void pso_contribute(const pso_skey *sk, NSString *brec, NSString *trec) {
-    static int on = -1; static dispatch_queue_t q; static NSMutableSet<NSNumber *> *shipped;   // seen_key of the lists' R / B / T rows and those written
+/* The contribution queue (nil when contributing is off) and, on it, the rows the app's lists hold or this run wrote
+   (seen_key of their list form, totk_contrib_list_row: R / B / T / M / C), read once. */
+static dispatch_queue_t pso_contrib_queue(void) {
+    static int on = -1; static dispatch_queue_t q;
     if (on < 0) { on = totk_rt_contrib_on(); if (on) q = dispatch_queue_create("totk.pso-contrib", DISPATCH_QUEUE_SERIAL); }
-    if (!on) return;
+    return on ? q : nil;
+}
+static NSMutableSet<NSNumber *> *g_pso_shipped;
+static void pso_contrib_send(NSString *dir, NSString *const *rows, NSString *const *locals, int n) {   // on pso_contrib_queue
+    if (!g_pso_shipped) {
+        NSMutableSet *have = [NSMutableSet set];
+        for (NSString *name in @[@"pso_title.tsv", @"pso_manifest.tsv", @"pso_list.tsv"]) @autoreleasepool {   // pso_list: iOS's copy of the shared list's pipelines
+            NSString *text = dir ? [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil] : nil;
+            for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+                NSString *row = totk_contrib_list_row(line);   // as totk_contrib_prune reads the lists
+                if (row) [have addObject:seen_key_str(row)];
+            }
+        }
+        g_pso_shipped = have;
+    }
+    for (int i = 0; i < n; i++) {
+        if (!rows[i] || [g_pso_shipped containsObject:seen_key_str(rows[i])] || (locals[i] && [g_pso_shipped containsObject:seen_key_str(locals[i])])) continue;
+        [g_pso_shipped addObject:seen_key_str(rows[i])];
+        totk_rt_contrib_line(rows[i]);
+    }
+}
+/* A variant as another player's build names it (totk_rt_portable_variant); the name itself when it has no other. */
+static NSString *pso_portable_name(NSString *name) {
+    NSString *portable = name.length ? totk_rt_portable_variant(name) : name;
+    return portable.length ? portable : name;
+}
+/* A pipeline key with its two shaders named so (shader_list.py rename names the exported lists as this build does). */
+static void pso_skey_portable(pso_skey *key) {
+    for (int st = 0; st < 2; st++) {
+        char *field = st ? key->fs : key->vs;
+        NSString *name = [[NSString alloc] initWithBytes:field length:strnlen(field, sizeof key->vs) encoding:NSASCIIStringEncoding];
+        NSString *portable = pso_portable_name(name);
+        if (portable && ![portable isEqualToString:name] && portable.length < sizeof key->vs) {
+            memset(field, 0, sizeof key->vs); memcpy(field, portable.UTF8String, portable.length);
+        }
+    }
+}
+static void pso_contribute(const pso_skey *sk, NSString *brec, NSString *trec) {
+    dispatch_queue_t q = pso_contrib_queue();
+    if (!q) return;
     pso_skey copy = *sk; NSString *dir = g_shmap_path.stringByDeletingLastPathComponent;
     dispatch_async(q, ^{
-        if (!shipped) {
-            NSMutableSet *rows = [NSMutableSet set];
-            for (NSString *name in @[@"pso_title.tsv", @"pso_manifest.tsv", @"pso_list.tsv"]) @autoreleasepool {   // pso_list: iOS's copy of the shared list's pipelines
-                NSString *text = dir ? [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil] : nil;
-                for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
-                    NSString *row = totk_contrib_list_row(line);   // as totk_contrib_prune reads the lists
-                    if (row) [rows addObject:seen_key_str(row)];
-                }
-            }
-            shipped = rows;
-        }
         pso_skey key = copy;
         char local[sizeof key * 2 + 1]; pso_skey_hex(&key, local);   // as this build names its shaders: the exported lists are renamed so (shader_list.py rename)
-        for (int st = 0; st < 2; st++) {
-            char *field = st ? key.fs : key.vs;
-            NSString *name = [[NSString alloc] initWithBytes:field length:strnlen(field, sizeof key.vs) encoding:NSASCIIStringEncoding];
-            NSString *portable = name.length ? totk_rt_portable_variant(name) : name;
-            if (portable && ![portable isEqualToString:name] && portable.length < sizeof key.vs) {
-                memset(field, 0, sizeof key.vs); memcpy(field, portable.UTF8String, portable.length);
-            }
-        }
+        pso_skey_portable(&key);
         char hexs[sizeof key * 2 + 1]; pso_skey_hex(&key, hexs);
         NSString *rows[3] = {[NSString stringWithFormat:@"R\t%s", hexs], brec ? [NSString stringWithFormat:@"B\t%s\t%@", hexs, brec] : nil,
                              trec ? [NSString stringWithFormat:@"T\t%s\t%@", hexs, trec] : nil};
         NSString *locals[3] = {[NSString stringWithFormat:@"R\t%s", local], brec ? [NSString stringWithFormat:@"B\t%s\t%@", local, brec] : nil,
                                trec ? [NSString stringWithFormat:@"T\t%s\t%@", local, trec] : nil};
-        for (int i = 0; i < 3; i++) {
-            if (!rows[i] || [shipped containsObject:seen_key_str(rows[i])] || [shipped containsObject:seen_key_str(locals[i])]) continue;
-            [shipped addObject:seen_key_str(rows[i])];
-            totk_rt_contrib_line(rows[i]);
-        }
+        pso_contrib_send(dir, rows, locals, 3);
+    });
+}
+/* A mesh pipeline a draw built (mtk_pso: its M row, the task shader's variant or "-") and a compute pipeline a dispatch
+   built (its C row, the compute shader's variant) into the contribution file when the lists lack them, as the R rows go
+   (user 2026-11-30: "我的游玩 发现新着色器和管线没有 收集起来"): neither was ever contributed, so 97 of the 100 mesh
+   pipelines one Mac had drawn, and all 198 compute pipelines one session built, were in no list; the 3 mesh pipelines
+   that session compiled at their draws took 383, 265 and 69 ms each, again for every player. */
+static void pso_contribute_mesh(const char *task, const pso_skey *sk) {
+    dispatch_queue_t q = pso_contrib_queue();
+    if (!q) return;
+    pso_skey copy = *sk; NSString *dir = g_shmap_path.stringByDeletingLastPathComponent, *t = task && *task ? @(task) : @"-";
+    dispatch_async(q, ^{
+        pso_skey key = copy;
+        char local[sizeof key * 2 + 1]; pso_skey_hex(&key, local);
+        pso_skey_portable(&key);
+        char hexs[sizeof key * 2 + 1]; pso_skey_hex(&key, hexs);
+        NSString *pt = [t isEqualToString:@"-"] ? t : pso_portable_name(t);
+        NSString *rows[1] = {[NSString stringWithFormat:@"M\t%@\t%s", pt, hexs]}, *locals[1] = {[NSString stringWithFormat:@"M\t%@\t%s", t, local]};
+        pso_contrib_send(dir, rows, locals, 1);
+    });
+}
+static void pso_contribute_compute(const char *variant) {
+    dispatch_queue_t q = pso_contrib_queue();
+    if (!q || !variant || !*variant) return;
+    NSString *dir = g_shmap_path.stringByDeletingLastPathComponent, *v = @(variant);
+    dispatch_async(q, ^{
+        NSString *rows[1] = {[@"C\t" stringByAppendingString:pso_portable_name(v)]}, *locals[1] = {[@"C\t" stringByAppendingString:v]};
+        pso_contrib_send(dir, rows, locals, 1);
     });
 }
 /* Diagnostic TOTK_PSO_TRACE=<file> (off unless set; 2026-11-16, the 47 pipelines a TOTK_WARM_SHARED=0 run of Ocarina of
@@ -20796,7 +20843,7 @@ static void dispatch(const p_dispatch *dp) {
         if (!ps) { MLOG("【红】建计算管线失败：%s", e.localizedDescription.UTF8String); return; }
         if (survey_shader_log()) MLOG("[survey-shader] frame %llu compute pipeline %s in %.2f ms", (unsigned long long)atomic_load(&g_cur_frame), cs->key, (bp_now() - bt) / 1e6);
         pso_record("C\t%s\n", cs->key);
-        if (cs->key[0]) pso_user_record("C\t%s\n", cs->key);
+        if (cs->key[0]) { pso_user_record("C\t%s\n", cs->key); pso_contribute_compute(cs->key); }
         hm_put_id(&g_cps, &k, ps);
     }
     { extern void vr_palscan_cs(const char *); vr_palscan_cs(cs->key); }   // diagnostic "flag vr_palscan": dispatches too

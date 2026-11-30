@@ -246,6 +246,7 @@ static id<MTLRenderPipelineState> mtk_pso(NvProg *raster) {
     if(!g_mtk_geometry){   // the next start builds it ahead (mtk_warm_row); the geometry diagnostic's variant is not a pipeline of the game
         pso_skey sk;char hex[sizeof sk*2+1];pso_skey_from(&key.p,ms,fs,0,NULL,&sk);pso_skey_hex(&sk,hex);
         pso_user_record("M\t%s\t%s\n",ts?ts->key:"-",hex);
+        pso_contribute_mesh(ts?ts->key:NULL,&sk);   // and to the contribution file when the lists lack it (nvn_mtl.m)
     }
     return ps;
 }

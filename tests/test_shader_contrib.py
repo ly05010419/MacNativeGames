@@ -522,6 +522,74 @@ class ShaderInboxTests(unittest.TestCase):
         self.assertIn('no seed of oot', run.stderr)
 
 
+class MeshAndComputeRowsTests(unittest.TestCase):
+    """2026-11-30: a player's Ocarina of Time session drew 3 mesh pipelines no list had (383, 265 and 69 ms each at their
+    draw), and 97 of the 100 mesh rows this Mac had ever recorded were in no list: the runtime contributed no M or C row
+    and this merge dropped them ("97 lines dropped"). An M row is ('M', task variant or '-', key), a C row ('C', variant)."""
+    MESH, FRAG, TASK, COMPUTE = 'd' * 64, 'e' * 64, '9' * 64, '8' * 64
+
+    def rows(self):
+        key = pipeline(self.MESH, self.FRAG)[1]
+        return f'M\t-\t{key}', f'M\t{name(self.TASK)}\t{key}', f'C\t{name(self.COMPUTE)}'
+
+    def test_mesh_and_compute_rows_are_taken(self):
+        plain, tasked, compute = self.rows()
+        items, dropped = contribution_items('\n'.join(['# header', plain, tasked, compute, plain]) + '\n')
+        self.assertEqual(dropped, 0)
+        self.assertEqual([line for line, _ in items], [plain, tasked, compute], 'each once')
+        shaders = [sorted(collect_shaders.item_shaders(item)) for _, item in items]
+        self.assertEqual(shaders, [sorted([self.MESH, self.FRAG]), sorted([self.MESH, self.FRAG, self.TASK]), [self.COMPUTE]])
+
+    def test_a_mesh_row_naming_a_shader_no_one_holds_stays_out_of_a_full_seed_game(self):
+        lists = lists_for(('oot', 'totk'))
+        _, tasked, _ = self.rows()
+        keys = {'oot': {self.MESH, self.FRAG}, 'totk': set()}   # the task shader is no game's
+        line, left = collect_shaders.merge_text('file', tasked + '\n', 'oot', lists, keys, {})
+        self.assertEqual(lists['oot'].warm, set() if isinstance(lists['oot'].warm, set) else type(lists['oot'].warm)())
+        self.assertEqual(left, {tasked: collect_shaders.UNRECOGNIZED})
+
+    def test_mesh_rows_go_only_to_a_game_with_its_own_merge(self):
+        # a mesh pipeline is Ocarina of Time's (the Switch 2 games of games/totk draw none); the shared shader_list.py
+        # cannot keep an M row, so another game's list never gets one, whatever app sent it
+        lists = lists_for(('pokopia',))
+        plain, _, compute = self.rows()
+        items, _ = contribution_items(plain + '\n' + compute + '\n')
+        part = collect_shaders.merge_items('pokopia', items, lists, {})
+        self.assertNotIn(('M',), {row[:1] for row in lists['pokopia'].warm})
+        self.assertIn(('C', name(self.COMPUTE)), lists['pokopia'].warm, 'a compute row is any game\'s')
+        self.assertIn('1 mesh rows left out (only a game with its own merge keeps them)', part)
+
+    def test_the_runtime_contributes_the_mesh_and_compute_pipelines_it_builds(self):
+        # every place that records an M or C row for this Mac (pso_user_record) also hands it to the contribution file
+        nvn = TOTK / 'third_party/d2r_gfx/gfx/nvn'
+        mesh = (nvn / 'nvn_mesh_tasks.inc').read_text()
+        at = mesh.index('pso_user_record("M\\t%s\\t%s\\n"')
+        self.assertIn('pso_contribute_mesh(', mesh[at:at + 200], 'a mesh pipeline built at its draw')
+        mtl = (nvn / 'nvn_mtl.m').read_text()
+        at = mtl.index('pso_user_record("C\\t%s\\n", cs->key)')
+        self.assertIn('pso_contribute_compute(cs->key)', mtl[at:at + 120], 'a compute pipeline built at its dispatch')
+        self.assertEqual(mtl.count('pso_user_record("C\\t'), 1, 'one place records compute pipelines')
+        contrib = (nvn / 'totk_shader_contrib.h').read_text()
+        self.assertIn('[line hasPrefix:@"M\\t"] || [line hasPrefix:@"C\\t"]', contrib, 'M and C rows are rows of the file')
+
+    @unittest.skipUnless((TOTK.parent / 'oot/assets/shader_list.tsv').is_file(), 'needs the Ocarina of Time list')
+    def test_a_new_mesh_row_merges_into_ocarina_of_times_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'shader_list.tsv'
+            shutil.copy2(TOTK.parent / 'oot/assets/shader_list.tsv', path)
+            shared = collect_shaders.load_list('oot', path)
+            oot = collect_shaders.own_module('oot')
+            listed = next(oot.warm_row(line.rstrip('\n').split('\t')) for line in path.read_text().splitlines() if line.startswith('M\t'))
+            key = bytearray(bytes.fromhex(listed[2])); key[-1] ^= 0x01   # the same shaders (their bind states are known), another state
+            row = f'M\t{listed[1]}\t{key.hex()}'
+            meshes = sum(1 for r in shared.warm if r[0] == 'M')
+            items, dropped = contribution_items(row + '\n')
+            self.assertEqual(dropped, 0)
+            part = collect_shaders.merge_items('oot', items, {'oot': shared}, {})
+            self.assertEqual(part, 'oot 1 rows (1 new)')
+            self.assertEqual(sum(1 for r in shared.warm if r[0] == 'M'), meshes + 1)
+
+
 class OcarinaOfTimeListTests(unittest.TestCase):
     """Ocarina of Time's seed names every shader of its files (collect_shaders.COMPLETE): its list never keeps another's."""
     LIST = TOTK.parent / 'oot/assets/shader_list.tsv'

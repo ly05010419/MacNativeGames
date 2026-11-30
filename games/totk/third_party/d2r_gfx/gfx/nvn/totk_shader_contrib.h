@@ -44,8 +44,11 @@ static inline NSString *totk_contrib_path(void) {
 /* A row of the file, a whole line: "V\t<shader>\t<deps>" per shader and bind state, "R\t<pipeline key>",
    "B\t<pipeline key>\t<vertex>\t<fragment>" and "T\t<pipeline key>\t<tile reads>" per render pipeline (shader_list.py
    rows). T rows were not read back before 2026-11-01, so each session wrote them again (#1454: 79 lines, 41 rows). */
+/* M (mesh) and C (compute) pipelines since 2026-11-30: none was contributed before (one Mac had drawn 97 mesh pipelines
+   no list had). */
 static inline BOOL totk_contrib_is_row(NSString *line) {
-    return [line hasPrefix:@"V\t"] || [line hasPrefix:@"R\t"] || [line hasPrefix:@"B\t"] || [line hasPrefix:@"T\t"];
+    return [line hasPrefix:@"V\t"] || [line hasPrefix:@"R\t"] || [line hasPrefix:@"B\t"] || [line hasPrefix:@"T\t"]
+        || [line hasPrefix:@"M\t"] || [line hasPrefix:@"C\t"];
 }
 static inline NSMutableSet<NSString *> *totk_contrib_read(NSString *path) {
     NSMutableSet *rows = [NSMutableSet set];
@@ -295,11 +298,14 @@ static inline int totk_deps_match(NSDictionary *deps, NSDictionary *ans) {
 }
 
 /* A warm list's line (pso_title.tsv, pso_manifest.tsv, iOS's pso_list.tsv) as the contribution row it stands for: an R
-   row by its key, a B or T row whole; nil for any other line. nvn_mtl.m pso_contribute leaves out the rows the lists have
-   by it, and totk_contrib_prune drops them by it. */
+   row by its key, a B or T row whole, an M row by its task and key, a C row by its variant (a list's C and M rows may
+   carry flags after them); nil for any other line. nvn_mtl.m pso_contribute leaves out the rows the lists have by it,
+   and totk_contrib_prune drops them by it. */
 static inline NSString *totk_contrib_list_row(NSString *line) {
     NSArray<NSString *> *f = [line componentsSeparatedByString:@"\t"];
     if (f.count >= 2 && [f[0] isEqualToString:@"R"]) return [@"R\t" stringByAppendingString:f[1]];
+    if (f.count >= 3 && [f[0] isEqualToString:@"M"]) return [NSString stringWithFormat:@"M\t%@\t%@", f[1], f[2]];
+    if (f.count >= 2 && [f[0] isEqualToString:@"C"]) return [@"C\t" stringByAppendingString:f[1]];
     if ((f.count >= 4 && [f[0] isEqualToString:@"B"]) || (f.count >= 3 && [f[0] isEqualToString:@"T"])) return line;
     return nil;
 }
@@ -513,7 +519,7 @@ static inline NSUInteger totk_contrib_prune(NSString *path, NSString *seedDir, N
         FILE *f = fopen([listDir stringByAppendingPathComponent:name].fileSystemRepresentation, "r");
         char *line = NULL; size_t cap = 0; ssize_t len;
         while (f && (len = getline(&line, &cap, f)) > 0) @autoreleasepool {
-            if (line[0] != 'R' && line[0] != 'B' && line[0] != 'T') continue;
+            if (line[0] != 'R' && line[0] != 'B' && line[0] != 'T' && line[0] != 'M' && line[0] != 'C') continue;
             if (line[len - 1] == '\n') line[--len] = 0;
             NSString *form = totk_contrib_list_row([[NSString alloc] initWithBytes:line length:(NSUInteger)len encoding:NSUTF8StringEncoding] ?: @"");
             NSSet *those = form ? pipes[form] : nil;

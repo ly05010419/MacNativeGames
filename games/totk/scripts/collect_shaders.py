@@ -52,7 +52,7 @@ from pathlib import Path
 
 TOTK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOTK / 'scripts'))
-from shader_list import KEY, NAME, ShaderList, answers_suffix, canonical, listed_answers, warm_row  # noqa: E402
+from shader_list import KEY, NAME, PIPELINE, VARIANT, ShaderList, answers_suffix, canonical, listed_answers, pipeline_key, unpack_key, warm_row  # noqa: E402
 from prepare_shader_seed import builtin_serves  # noqa: E402
 from ns2_shader_corpus import KEY_RULE, KEY_RULE_HEADER, OLDER_KEY_RULES, list_key_rule  # noqa: E402
 
@@ -109,17 +109,22 @@ def load_list(game, path):
 
 def contribution_items(text):
     """([(line, item)], lines dropped) from a contribution's text: item ('V', (key, canonical deps)) for a shader and its
-    bind state, ('P', warm row) for a render pipeline (R, B with its border recipe, T with its tile reads; nvn_mtl.m
-    pso_contribute); each item once, with the first line that gave it. Comments and blank lines are not counted."""
+    bind state, ('P', warm row) for a pipeline (R, B with its border recipe, T with its tile reads, C a compute pipeline,
+    M a mesh pipeline with its task shader or '-'; nvn_mtl.m pso_contribute); each item once, with the first line that
+    gave it. Comments and blank lines are not counted. C and M since 2026-11-30: the runtime contributed neither and this
+    dropped both (97 of the 100 mesh pipelines one Mac had drawn were in no list)."""
     items, seen, dropped = [], set(), 0
     for line in text.splitlines():
         if not line.strip() or line.startswith('#'):
             continue
         fields = line.split('\t')
         item = None
-        if fields[0] in ('R', 'B', 'T'):
+        if fields[0] in ('R', 'B', 'T', 'C'):
             row = warm_row(fields)
             item = ('P', row) if row else None
+        elif fields[0] == 'M':
+            item = ('P', mesh_row(fields))
+            item = item if item[1] else None
         elif len(fields) == 3 and fields[0] == 'V' and KEY.match(fields[1]):
             try:
                 deps = canonical(json.loads(fields[2]))   # None: not a bind state the translator takes
@@ -132,6 +137,15 @@ def contribution_items(text):
             seen.add(item)
             items.append((line, item))
     return items, dropped
+
+
+def mesh_row(fields):
+    """('M', task variant or '-', key as hex) from an M row's fields (the runtime writes it hex, a list keeps it packed),
+    as Ocarina of Time's shader_list.py warm_row reads it; None when it is not one."""
+    if len(fields) < 3 or not (fields[1] == '-' or VARIANT.match(fields[1])):
+        return None
+    key = unpack_key(fields[2])
+    return ('M', fields[1], pipeline_key(key)) if PIPELINE.match(key) else None
 
 
 def key_source(spec):
@@ -187,9 +201,16 @@ def pipeline_shaders(row):
 
 
 def item_shaders(item):
-    """The shader keys a contribution item names (none for a pipeline whose key names no variant)."""
+    """The shader keys a contribution item names (none for a pipeline whose key names no variant): a compute pipeline its
+    shader, a mesh pipeline its mesh and fragment shaders and its task shader."""
     kind, value = item
-    return [value[0]] if kind == 'V' else pipeline_shaders(value)
+    if kind == 'V':
+        return [value[0]]
+    if value[0] == 'C':
+        return [value[1][:64]]
+    if value[0] == 'M':
+        return pipeline_shaders(('R', value[2])) + ([value[1][:64]] if value[1] != '-' else [])
+    return pipeline_shaders(value)
 
 
 def row_shaders(game, row):
@@ -247,7 +268,10 @@ def merge_items(game, items, lists, seeds):
         return (f'{game} {rows} rows ({new} new'
                 + (f', {refused} warm rows naming bind states no file gives' if refused else '') + ')')
     variants = {value for (_, (kind, value)) in items if kind == 'V'}
-    pipes = [value for (_, (kind, value)) in items if kind == 'P']
+    # a mesh pipeline is Ocarina of Time's: the shared shader_list.py cannot keep an M row, so only a game with its own
+    # merge (OWN_SCRIPT, above) takes one
+    meshes = sum(1 for (_, (kind, value)) in items if kind == 'P' and value[0] == 'M')
+    pipes = [value for (_, (kind, value)) in items if kind == 'P' and value[0] != 'M']
     builtin = {r for r in variants if any(builtin_serves(s, *r) for s in seeds.get(game, []))}
     new = (variants - builtin) - shared.variants
     for key, deps in variants - builtin:
@@ -264,7 +288,7 @@ def merge_items(game, items, lists, seeds):
     return (f'{game} {len(variants)} rows ({len(new)} new, {len(builtin)} default dropped), '
             f'{len(pipes)} pipeline rows ({len(new_pipes)} new'
             + (f', {len(refused)} naming bind states the file does not give: an older game version wrote it' if refused else '')
-            + ')')
+            + ')' + (f'; {meshes} mesh rows left out (only a game with its own merge keeps them)' if meshes else ''))
 
 
 def merge_text(label, text, named, lists, keys, seeds):

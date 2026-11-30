@@ -65,6 +65,17 @@ static int prune_probe(NSString *path) {
     check(totk_contrib_prune(path, seed, lists) == 1 && totk_contrib_read(path).count == 3, "a new app's lists prune again");
     check([get(totk_contrib_state(path)) hasPrefix:@"never"], "don't remind me again stays");
     check(totk_contrib_prune(path, [dir stringByAppendingPathComponent:@"none"], lists) == 0 && totk_contrib_read(path).count == 3, "no seed: nothing judged");
+    /* Mesh (M) and compute (C) pipelines (2026-11-30: none was ever contributed; one Mac had drawn 97 mesh pipelines no
+       list had): rows of the file, the lists' own rows by their form, and pruned like the others. */
+    check([totk_contrib_list_row(@"M\t-\tab\textra") isEqualToString:@"M\t-\tab"] && [totk_contrib_list_row(@"C\tx_b\ttm") isEqualToString:@"C\tx_b"],
+          "the lists' M and C rows by their form");
+    NSString *mc = [dir stringByAppendingPathComponent:@"mesh-compute.txt"];
+    for (NSString *ext in @[@"done", @"pruned"]) [fm removeItemAtPath:totk_contrib_side(mc, ext) error:nil];
+    put([lists stringByAppendingPathComponent:@"pso_title.tsv"], @"T\tcd\t1:0;\nM\t-\tab\nC\tx_b\ttm\n");
+    put(mc, @"# header\nM\t-\tab\nM\t-\tcd\nC\tx_b\nC\ty_b\n");
+    check(totk_contrib_read(mc).count == 4, "M and C rows are rows too");
+    check(totk_contrib_prune(mc, seed, lists) == 2, "a mesh and a compute pipeline the lists hold leave");
+    check([totk_contrib_read(mc) isEqualToSet:[NSSet setWithArray:@[@"M\t-\tcd", @"C\ty_b"]]], "the unlisted ones stay");
     printf("{\"status\":\"%s\",\"probe\":\"shader-contrib-prune\",\"checked\":%d,\"failures\":%d}\n", failures ? "fail" : "pass", checked, failures);
     return failures != 0;
 }
