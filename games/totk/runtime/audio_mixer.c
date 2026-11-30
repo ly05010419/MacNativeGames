@@ -117,10 +117,6 @@ static int layout_has_centre_and_lfe(AudioComponentInstance unit) {
 
 #ifdef TOTK_APPLE_SPATIAL
 static AudioChannelLayoutTag spatial_device_layout(AudioComponentInstance unit, UInt32 channels) {
-    AudioChannelLayoutTag expected;
-    if (channels == 8) expected = kAudioChannelLayoutTag_Atmos_5_1_2;
-    else if (channels == 12) expected = kAudioChannelLayoutTag_Atmos_7_1_4;
-    else return 0;
     UInt32 size;
     if (AudioUnitGetPropertyInfo(unit, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Output, 0, &size, NULL)
         || size < offsetof(AudioChannelLayout, mChannelDescriptions)) return 0;
@@ -135,7 +131,17 @@ static AudioChannelLayoutTag spatial_device_layout(AudioComponentInstance unit, 
         }
     }
     free(layout);
-    return tag == expected ? expected : 0;
+    if (AudioChannelLayoutTag_GetNumberOfChannels(tag) != channels) return 0;
+    switch (tag) {
+        case kAudioChannelLayoutTag_Stereo:
+        case kAudioChannelLayoutTag_AudioUnit_5_1:
+        case kAudioChannelLayoutTag_AudioUnit_7_1:
+        case kAudioChannelLayoutTag_Atmos_5_1_2:
+        case kAudioChannelLayoutTag_Atmos_5_1_4:
+        case kAudioChannelLayoutTag_Atmos_7_1_2:
+        case kAudioChannelLayoutTag_Atmos_7_1_4: return tag;
+        default: return 0;
+    }
 }
 
 int runtime_spatial_output_supported(void) {
@@ -153,8 +159,9 @@ int runtime_spatial_output_supported(void) {
     return supported;
 }
 
-static void spatial_open_for_layout(Mixer *m, int rate, int channels, int needs_ring) {
-    m->spatial = apple_spatial_open(rate, m->frame, channels);
+static void spatial_open_for_layout(Mixer *m, int rate, AudioChannelLayoutTag layout, int needs_ring) {
+    int channels = (int)AudioChannelLayoutTag_GetNumberOfChannels(layout);
+    m->spatial = apple_spatial_open(rate, m->frame, layout);
     if (!m->spatial) return;
     if (needs_ring) {
         m->height_ring = calloc((size_t)RING_FRAMES * SPATIAL_HEIGHT_CHANNELS, sizeof(float));
@@ -162,7 +169,12 @@ static void spatial_open_for_layout(Mixer *m, int rate, int channels, int needs_
     }
     m->height_count = channels;
     fprintf(stderr, "[totk-audio] Apple spatial: %s full object output (%s)\n",
-            channels == 8 ? "5.1.2" : "7.1.4", needs_ring ? "Core Audio" : "test");
+            layout == kAudioChannelLayoutTag_Stereo ? "stereo" :
+            layout == kAudioChannelLayoutTag_AudioUnit_5_1 ? "5.1" :
+            layout == kAudioChannelLayoutTag_AudioUnit_7_1 ? "7.1" :
+            layout == kAudioChannelLayoutTag_Atmos_5_1_2 ? "5.1.2" :
+            layout == kAudioChannelLayoutTag_Atmos_5_1_4 ? "5.1.4" :
+            layout == kAudioChannelLayoutTag_Atmos_7_1_2 ? "7.1.2" : "7.1.4", needs_ring ? "Core Audio" : "test");
 }
 #endif
 
@@ -355,7 +367,7 @@ static void output_open(Mixer *m, int rate) {
     if (getenv("TOTK_AUDIO_OFF")) {
 #ifdef TOTK_APPLE_SPATIAL
         const char *test = getenv("TOTK_SPATIAL_OUTPUT_TEST");
-        if (test && (!strcmp(test, "8") || !strcmp(test, "12"))) spatial_open_for_layout(m, rate, atoi(test), 0);
+        if (test && (!strcmp(test, "8") || !strcmp(test, "12"))) spatial_open_for_layout(m, rate, atoi(test) == 8 ? kAudioChannelLayoutTag_Atmos_5_1_2 : kAudioChannelLayoutTag_Atmos_7_1_4, 0);
 #endif
         const char *env = getenv("TOTK_AUDIO_CHANNELS");
         m->channels = (env && !strcmp(env, "6")) ? 6 : 2;
@@ -384,7 +396,8 @@ static void output_open(Mixer *m, int rate) {
     UInt32 size = sizeof hardware;
     if (AudioUnitGetProperty(m->unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0,
                              &hardware, &size) == noErr && hardware.mChannelsPerFrame >= 2 &&
-        hardware.mChannelsPerFrame != (UInt32)target_ch) {
+        (hardware.mChannelsPerFrame != (UInt32)target_ch ||
+         (getenv("TOTK_SPATIAL_OUTPUT") && !strcmp(getenv("TOTK_SPATIAL_OUTPUT"), "1")))) {
         UInt32 count = hardware.mChannelsPerFrame;
         int mix_channels = count < (UInt32)target_ch ? 2 : target_ch;
         UInt32 stride = count * sizeof(float);
@@ -395,11 +408,11 @@ static void output_open(Mixer *m, int rate) {
         err = AudioUnitSetProperty(m->unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &pcm, sizeof pcm);
 #ifdef TOTK_APPLE_SPATIAL
         const char *spatial = getenv("TOTK_SPATIAL_OUTPUT");
-        if (!err && target_ch == 6 && spatial && !strcmp(spatial, "1")) {
+        if (!err && spatial && !strcmp(spatial, "1")) {
             AudioChannelLayout layout = {.mChannelLayoutTag = spatial_device_layout(m->unit, count)};
             if (layout.mChannelLayoutTag &&
                 !AudioUnitSetProperty(m->unit, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Input, 0, &layout, sizeof layout))
-                spatial_open_for_layout(m, rate, (int)count, 1);
+                spatial_open_for_layout(m, rate, layout.mChannelLayoutTag, 1);
             else fprintf(stderr, "[totk-audio] Apple spatial: no compatible height layout on the default device\n");
         }
 #endif

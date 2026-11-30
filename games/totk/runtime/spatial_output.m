@@ -23,8 +23,9 @@ enum { SourceCount = 96, MaxFrames = 1024 };
 @implementation TotkSpatialOutput
 @end
 
-AppleSpatialOutput *apple_spatial_open(int rate, int frames, int channels) {
-    if (frames < 1 || frames > MaxFrames || (channels != 8 && channels != 12)) return NULL;
+AppleSpatialOutput *apple_spatial_open(int rate, int frames, AudioChannelLayoutTag tag) {
+    int channels = (int)AudioChannelLayoutTag_GetNumberOfChannels(tag);
+    if (frames < 1 || frames > MaxFrames || channels < 2 || channels > 12) return NULL;
     @autoreleasepool {
         TotkSpatialOutput *m = [TotkSpatialOutput new];
         m->frames = (AVAudioFrameCount)frames;
@@ -33,7 +34,6 @@ AppleSpatialOutput *apple_spatial_open(int rate, int frames, int channels) {
         AVAudioEnvironmentNode *environment = [AVAudioEnvironmentNode new];
         [m->engine attachNode:environment];
         AVAudioFormat *mono = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:1];
-        AudioChannelLayoutTag tag = channels == 8 ? kAudioChannelLayoutTag_Atmos_5_1_2 : kAudioChannelLayoutTag_Atmos_7_1_4;
         AVAudioChannelLayout *layout = [[AVAudioChannelLayout alloc] initWithLayoutTag:tag];
         AVAudioFormat *format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channelLayout:layout];
         if (!mono || !format) return NULL;
@@ -135,7 +135,10 @@ int apple_spatial_render(AppleSpatialOutput *output, const float *bed, int bed_c
         memset(m->bed, 0, sizeof m->bed);
         for (AVAudioFrameCount i = 0; i < m->frames; i++)
             for (int c = 0; c < bed_channels && c < 6; c++)
-                m->bed[i * 12 + c] = bed[i * bed_channels + c];
+                if (m->channels == 2 && bed_channels == 6) {
+                    if (c == 0) m->bed[i * 12] = bed[i*6] + 0.7071f * (bed[i*6+2] + bed[i*6+4]);
+                    if (c == 1) m->bed[i * 12+1] = bed[i*6+1] + 0.7071f * (bed[i*6+2] + bed[i*6+5]);
+                } else if (c < m->channels) m->bed[i * 12 + c] = bed[i * bed_channels + c];
         NSError *error = nil;
         AVAudioEngineManualRenderingStatus status = [m->engine renderOffline:m->frames toBuffer:m->buffer error:&error];
         if (status != AVAudioEngineManualRenderingStatusSuccess || m->buffer.frameLength != m->frames) return -1;
