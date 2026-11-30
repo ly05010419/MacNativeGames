@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 GAME = Path(__file__).resolve().parents[1]
+ZSTD = bytes.fromhex('28b52ffd')   # the zstd frame magic every .zs file of the game starts with (102,185 of 102,185)
 spec = importlib.util.spec_from_file_location('oot_romfs_pin', GAME / 'scripts/romfs_pin.py')
 pin = importlib.util.module_from_spec(spec); spec.loader.exec_module(pin)
 
@@ -88,6 +89,27 @@ class RomfsPinTests(unittest.TestCase):
             pin.check(self.romfs, self.pin)
         image(self.romfs, {**self.FILES, 'Sound/b.bwav': b'bc' * 10}, files_verified_by_source=True)
         with self.assertRaisesRegex(ValueError, 'other size 1.*Sound/b.bwav'):
+            pin.check(self.romfs, self.pin)
+
+    def test_a_damaged_zstd_header_fails_even_when_the_package_verified_it(self):
+        # #2386 / #2420 (2026-11-29): a NUP made from a damaged dump had 3 .zs textures whose first bytes were zeroed, the
+        # sizes unchanged and the package's own hashes those of the damaged files, so the #2011 pass let them through; the
+        # game could not decompress them and drew grottos and the Water Temple without floors and walls
+        good = {**self.FILES, 'Tex/d.bntx.zs': ZSTD + b'd' * 60}
+        reference = self.dir / 'reference-zs'; reference.mkdir(); image(reference, good); pin.write_pin(reference, self.pin)
+        image(self.romfs, {**good, 'Tex/d.bntx.zs': bytes(4) + b'd' * 60}, files_verified_by_source=True)
+        with self.assertRaisesRegex(ValueError, r'damaged 1 \(Tex/d\.bntx\.zs\).*dump the game again'):
+            pin.check(self.romfs, self.pin)
+
+    def test_zstd_files_with_their_magic_pass(self):
+        good = {**self.FILES, 'Tex/d.bntx.zs': ZSTD + b'd' * 60}
+        reference = self.dir / 'reference-zs'; reference.mkdir(); image(reference, good); pin.write_pin(reference, self.pin)
+        image(self.romfs, good)
+        self.assertEqual(pin.check(self.romfs, self.pin)['files'], 4)
+
+    def test_an_unlisted_zstd_file_is_checked_too(self):
+        image(self.romfs, {**self.FILES, 'Extra/e.bntx.zs': b'\0' * 64})
+        with self.assertRaisesRegex(ValueError, r'damaged 1 \(Extra/e\.bntx\.zs\)'):
             pin.check(self.romfs, self.pin)
 
     def test_the_nup_import_records_its_check(self):
