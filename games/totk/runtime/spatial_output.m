@@ -1,0 +1,127 @@
+/* A fixed pool of mono point sources. Called by the Audren mixer while it
+   builds each frame. The Core Audio device callback only consumes the ring. */
+#import <AVFoundation/AVFoundation.h>
+#import "spatial_output.h"
+#include <math.h>
+#include <stdbool.h>
+
+enum { SourceCount = 8, MaxFrames = 1024 };
+
+@interface TotkSpatialOutput : NSObject {
+@public
+    AVAudioEngine *engine;
+    AVAudioPCMBuffer *buffer;
+    NSArray<AVAudioSourceNode *> *sources;
+    AVAudioFrameCount frames;
+    int channels, active;
+    float input[SourceCount][MaxFrames];
+    uint64_t keys[SourceCount];
+    bool used[SourceCount];
+}
+@end
+@implementation TotkSpatialOutput
+@end
+
+AppleSpatialOutput *apple_spatial_open(int rate, int frames, int channels) {
+    if (frames < 1 || frames > MaxFrames || (channels != 8 && channels != 12)) return NULL;
+    @autoreleasepool {
+        TotkSpatialOutput *m = [TotkSpatialOutput new];
+        m->frames = (AVAudioFrameCount)frames;
+        m->channels = channels;
+        m->engine = [AVAudioEngine new];
+        AVAudioEnvironmentNode *environment = [AVAudioEnvironmentNode new];
+        [m->engine attachNode:environment];
+        AVAudioFormat *mono = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:1];
+        AudioChannelLayoutTag tag = channels == 8 ? kAudioChannelLayoutTag_Atmos_5_1_2 : kAudioChannelLayoutTag_Atmos_7_1_4;
+        AVAudioChannelLayout *layout = [[AVAudioChannelLayout alloc] initWithLayoutTag:tag];
+        AVAudioFormat *format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channelLayout:layout];
+        if (!mono || !format) return NULL;
+        NSMutableArray<AVAudioSourceNode *> *sources = [NSMutableArray arrayWithCapacity:SourceCount];
+        for (int i = 0; i < SourceCount; i++) {
+            const float *samples = m->input[i];
+            AVAudioSourceNode *source = [[AVAudioSourceNode alloc] initWithFormat:mono
+                renderBlock:^OSStatus(BOOL *silence, const AudioTimeStamp *time, AVAudioFrameCount count, AudioBufferList *io) {
+                    (void)time;
+                    if (count > (AVAudioFrameCount)frames || io->mNumberBuffers != 1) return kAudio_ParamError;
+                    memcpy(io->mBuffers[0].mData, samples, count * sizeof(float));
+                    *silence = NO;
+                    return noErr;
+                }];
+            [m->engine attachNode:source];
+            [m->engine connect:source to:environment fromBus:0 toBus:(AVAudioNodeBus)i format:mono];
+            [sources addObject:source];
+        }
+        NSError *error = nil;
+        if (![m->engine enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline format:format
+                              maximumFrameCount:m->frames error:&error]) {
+            fprintf(stderr, "[totk-audio] Apple spatial format failed: %s\n", error.localizedDescription.UTF8String);
+            return NULL;
+        }
+        [m->engine connect:environment to:m->engine.outputNode format:format];
+        if (![m->engine startAndReturnError:&error]) {
+            fprintf(stderr, "[totk-audio] Apple spatial engine failed: %s\n", error.localizedDescription.UTF8String);
+            return NULL;
+        }
+        environment.outputType = AVAudioEnvironmentOutputTypeExternalSpeakers;
+        environment.distanceAttenuationParameters.referenceDistance = 8.0f;
+        for (AVAudioSourceNode *source in sources) {
+            source.sourceMode = AVAudio3DMixingSourceModePointSource;
+            source.renderingAlgorithm = AVAudio3DMixingRenderingAlgorithmAuto;
+            source.position = AVAudioMake3DPoint(0, 0, -1);
+        }
+        m->sources = sources;
+        m->buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:m->frames];
+        if (!m->buffer) { [m->engine stop]; return NULL; }
+        return (__bridge_retained void *)m;
+    }
+}
+
+void apple_spatial_close(AppleSpatialOutput *output) {
+    if (!output) return;
+    @autoreleasepool {
+        TotkSpatialOutput *m = (__bridge_transfer TotkSpatialOutput *)output;
+        [m->engine stop];
+    }
+}
+
+void apple_spatial_source(AppleSpatialOutput *output, uint32_t id, uint32_t node,
+                          const float position[3], const float *samples, float gain) {
+    if (!isfinite(gain) || gain <= 0) return;
+    TotkSpatialOutput *m = (__bridge TotkSpatialOutput *)output;
+    uint64_t key = (((uint64_t)id + 1) << 32) | node;
+    int slot = -1;
+    for (int i = 0; i < SourceCount; i++) {
+        if (m->keys[i] == key) { slot = i; break; }
+        if (!m->used[i] && (slot < 0 || !m->keys[i])) slot = i;
+    }
+    if (slot < 0 || m->used[slot]) return;
+    m->keys[slot] = key;
+    m->used[slot] = true;
+    m->active++;
+    AVAudioSourceNode *source = m->sources[(NSUInteger)slot];
+    source.position = AVAudioMake3DPoint(position[0], position[1], position[2]);
+    for (AVAudioFrameCount i = 0; i < m->frames; i++) m->input[slot][i] = samples[i] * gain;
+}
+
+int apple_spatial_render(AppleSpatialOutput *output, float *height) {
+    TotkSpatialOutput *m = (__bridge TotkSpatialOutput *)output;
+    @autoreleasepool {
+        for (int i = 0; i < SourceCount; i++) {
+            if (!m->used[i]) memset(m->input[i], 0, m->frames * sizeof(float));
+            m->used[i] = false;
+        }
+        int active = m->active;
+        m->active = 0;
+        int count = m->channels == 8 ? 2 : 4;
+        memset(height, 0, (size_t)m->frames * SPATIAL_HEIGHT_CHANNELS * sizeof(float));
+        NSError *error = nil;
+        AVAudioEngineManualRenderingStatus status = [m->engine renderOffline:m->frames toBuffer:m->buffer error:&error];
+        if (status != AVAudioEngineManualRenderingStatusSuccess || m->buffer.frameLength != m->frames) return -1;
+        float *const *channels = m->buffer.floatChannelData;
+        for (int c = 0; c < count; c++) {
+            const float *src = channels[m->channels - count + c];
+            for (AVAudioFrameCount i = 0; i < m->frames; i++) height[i * SPATIAL_HEIGHT_CHANNELS + c] = src[i];
+        }
+        return active;
+    }
+}
