@@ -197,7 +197,7 @@ static int layer_on(void) {
     }
     return v;
 }
-static float layer_threshold(void) { static float v = -1; if (v < 0) v = env_float("TOTK_TAA_LAYER_THRESHOLD", 0.02f, 0.005f, 0.2f); return v; }
+static float layer_threshold(void) { static float v = -1; if (v < 0) v = env_float("TOTK_TAA_LAYER_THRESHOLD", 0.02f, 0.005f, 0.2f); return v; }   // a heuristic (totk_taa.h)
 static id<MTLTexture> mk(MTLPixelFormat f, NSUInteger w, NSUInteger h, MTLTextureUsage u);
 id<MTLTexture> taa_lit_pass(MTL4RenderPassDescriptor *pd) {
     g.lit_cur = -1;
@@ -938,7 +938,7 @@ void taa_frame_end(void) {
     int fast = taa_fast_enabled();
     if (fast != g.fast) { g.fast = fast; g.prev_ok = 0; }   // the other resolve starts its history afresh
     g.frame++; g.depth = nil; g.cam_ok = 0; g.jit_pass = 0; g.jit_used = 0;
-    if (g.lit_first >= 0 && g.lit_n && g.lit_first + 1 != g.lit_learn) {   // the scene pass where blending into the scene starts
+    if (g.lit_first >= 0 && g.lit_n && g.lit_first + 1 != g.lit_learn) {   // the scene pass where blending into the scene starts (a heuristic, totk_taa.h)
         g.lit_learn = g.lit_first + 1;
         TLOG("transparents: the scene is copied before scene pass %d of %d (the first with a blended draw)", g.lit_first, g.lit_n);
     }

@@ -19,7 +19,17 @@ int taa_jittered(void);                        // the current pass draws with th
 /* Transparents in the reactive mask (TOTK_TAA_LAYER=0 turns it off, TOTK_TAA_LAYER_THRESHOLD tunes it; see
    taa_kernels.h taa_layer). Per render pass, after taa_pass: the passes into the scene alone (the texture the compose draw
    samples) after the G-buffer pass are counted; the first with a draw blending into it was learned in an earlier frame,
-   and at its opening this returns the texture to copy the scene into (nil otherwise): the caller copies before the pass. */
+   and at its opening this returns the texture to copy the scene into (nil otherwise): the caller copies before the pass.
+   Two heuristics, fitted to BotW 1.9.0's passes:
+   - The copy point is the Nth scene pass, learned from the last frame. A pass after it that adds light to the whole
+     scene (TotK's full-screen composite with the torch light) puts that light into the layer, where its flicker is
+     masked. A transparent drawn before it stays in the lit copy and can still trail. After a change of pass order,
+     one frame copies at the old N.
+   - The mask starts where the layer's tone-mapped luma leaves last frame's 3x3 range by 0.02, picked in the scenes
+     tested. Lower masks noise, and still transparents lose their anti-aliasing. Higher lets faint particles trail.
+   The root fix needs neither: a reactive mask written per draw identity (each transparent draw writes its own coverage
+   into the mask as it is drawn), or per-object motion vectors (each draw's own last-frame transform, which would also
+   cover foliage swaying at the same depth, which neither the depth test nor the layer sees). Neither is done here. */
 id<MTLTexture> taa_lit_pass(MTL4RenderPassDescriptor *pd);
 int taa_lit_watching(void);                    // the open pass is a scene pass and no blended draw has been seen this frame
 void taa_lit_blend(void);                      // a draw of the open pass blends into the scene (colour attachment 0)
