@@ -12119,7 +12119,9 @@ static int prog_timing_on(void) { static int on = -1; if (on < 0) on = getenv("T
 static void prog_timing(const char *what, const prog_t *p, unsigned i, int st, const char *key) {
     MLOG("[progt] %s %.1f %p %llu %d %.64s", what, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6, (const void *)p, (unsigned long long)p->serial, st, key);
 }
+static void mtk_ahead_note(const prog_t *p);   // nvn_mesh_ahead.inc: a mesh program's pipelines built before its first draw
 void mtl_prog_prefetch(const prog_t *p) {
+    mtk_ahead_note(p);
 #ifdef GAME_NS2
     const int note = 1;   // the shaders a Switch 2 game sets go to the shared list (totk_rt_note_set)
 #else
@@ -19734,6 +19736,7 @@ static void vis_count_begin(id<MTL4RenderCommandEncoder> en) {
 #include "nvn_mesh_indirect.inc"
 #include "nvn_mesh_batch.inc"
 #include "nvn_mesh_tasks.inc"
+#include "nvn_mesh_ahead.inc"
 /* Pending clears across a SetRenderTargets to the same targets (2026-11-08). The game clears its targets, sets the same
    targets again and draws; the replay used to land the clears in a clear-only render pass at that SetRenderTargets and
    the draws' pass then loaded the attachments again: on the M4 a store + load of the 1536x864 colour + depth

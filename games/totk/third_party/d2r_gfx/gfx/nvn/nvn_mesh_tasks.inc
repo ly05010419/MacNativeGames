@@ -158,6 +158,8 @@ static NSString *mtk_archive_key(NvShader *ts,NvShader *ms,NvShader *fs,const mt
     uint64_t variant=key->variant;[b appendBytes:&variant length:sizeof variant];
     return [@"m" stringByAppendingString:par_hash(b.bytes,b.length)];
 }
+static __thread int g_mtk_in_ahead;   // nvn_mesh_ahead.inc's threads: they never wait for themselves in mtk_build
+static id<MTLRenderPipelineState> mtk_ahead_wait(NSString *akey);   // nvn_mesh_ahead.inc
 /* The mesh pipeline for a filled key, on any thread (the first draw, the warm-up, or the packaging fill); nil and *error when
    Metal refuses it. Taken from the pipeline archive when its file holds it (*from_archive = 1); otherwise compiled, and a
    warm-up or fill thread writes it to the archive (par_add), as pso_new does for render pipelines. */
@@ -198,6 +200,10 @@ static id<MTLRenderPipelineState> mtk_build(NvShader *ts,NvShader *ms,NvShader *
         if(ps){par_count(1);atomic_fetch_add(&g_mtk_archive_hits,1);if(from_archive)*from_archive=1;return ps;}
         par_stale(akey);   // its file holds another description: written again (totk_pipeline_archive.h)
     }else par_lookup_note(PAR_MESH,akey,0,0,nil);
+    /* nvn_mesh_ahead.inc: the background is compiling this very pipeline (the game set its program earlier): wait for it and
+       take what it made, instead of compiling it a second time side by side (2026-11-30: one drawn while its ahead build
+       was running, 320 ms here). Not on the ahead threads themselves. */
+    if(akey&&!g_mtk_in_ahead){id<MTLRenderPipelineState> got=mtk_ahead_wait(akey);if(got)return got;}
     if(akey&&g_par_on){par_count(0);atomic_fetch_add(&g_mtk_archive_misses,1);}
     id<MTLRenderPipelineState> ps=[g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionNone reflection:nil error:error];
     if(ps&&akey)par_add(g_dev,akey,m);
@@ -260,11 +266,15 @@ static int mtk_row_parse(NSArray<NSString *> *c,NSMutableDictionary<NSString *,N
     r->key.task=(__bridge void *)(r->ts?r->ts->fn:nil);
     return 1;
 }
+/* A parsed M row's variant bits as a draw gives them (mtk_pso), its base mesh function and packing. */
+static void mtk_row_variant(mtk_row *r,id<MTLFunction> __strong *base,int *pack) {
+    int selected=0;*base=mtk_translation_function(r->ms,&selected);
+    *pack=mtk_pack_on()&&!((r->key.p.a2c&PSO_HDR)&&r->fs&&r->fs->hdr_fn);
+    r->key.variant=(*pack?4u:0u)|((uint64_t)selected<<3);
+}
 /* The pipeline of a parsed M row, with the variant bits a draw gives it (mtk_pso). */
 static id<MTLRenderPipelineState> mtk_row_build(mtk_row *r,NSError **error,int *from_archive) {
-    int selected=0;id<MTLFunction> base=mtk_translation_function(r->ms,&selected);
-    int pack=mtk_pack_on()&&!((r->key.p.a2c&PSO_HDR)&&r->fs&&r->fs->hdr_fn);
-    r->key.variant=(pack?4u:0u)|((uint64_t)selected<<3);
+    id<MTLFunction> base=nil;int pack=0;mtk_row_variant(r,&base,&pack);
     return mtk_build(r->ts,r->ms,r->fs,&r->key,base,pack,error,from_archive);
 }
 static void mtk_warm_row(NSArray<NSString *> *c,NSMutableDictionary<NSString *,NvShader *> *dict) {
