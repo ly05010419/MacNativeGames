@@ -1,0 +1,51 @@
+# Ours. What never belongs in the checkout for this port, by what it is rather than by habit. The nested
+# .gitignore files under runtime/ came with the donor host and are left alone: runtime/host/.gitignore
+# covers its generated tables and gen/, runtime/gfx/tests/.gitignore the donor's own test binaries, and
+# runtime/host/tests/.gitignore its build/. This file covers the rest, including the two test binaries
+# this port added, which the donor's list cannot know about.
+
+# The player's own game files and anything carrying game content: the work folder lives outside the
+# checkout (scripts/build_hwde.py refuses a work folder inside it), and these patterns are the second line.
+*.keys
+*.tik
+*.nsp
+*.nsz
+*.xci
+*.xcz
+*.nca
+*.nro
+*.nso
+*.patched.bin
+*.glslc
+glslc_capture/
+
+# Generated from the player's own files into the work folder, never here: the shader map and its two
+# tables, the uniform-extent tables, and the compiled shader libraries.
+runtime/games/*/shader_map.tsv
+runtime/games/*/shader_pairs.tsv
+runtime/games/*/shader_facts.tsv
+runtime/games/*/c1_full.tsv
+runtime/games/*/cb_extent.tsv
+*.metallib
+*.air
+
+# Build output.
+*.app/
+*_build/
+runtime/host/dmhost
+runtime/host/tests/build/
+runtime/gfx/tests/t_dpool
+runtime/gfx/tests/t_nv_meminfo
+runtime/gfx/tests/*.dSYM/
+runtime/gfx/tex/tests/*.dSYM/
+runtime/tools/nx_extract/obj/
+runtime/tools/nx_extract/bin/
+
+# Local tooling: a virtual environment, python's caches, the Finder's folder notes, the offline NuGet
+# packages and the translator's debug symbols are nobody else's input.
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+*.nupkg
+*.pdb

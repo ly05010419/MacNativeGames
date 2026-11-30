@@ -1,0 +1,171 @@
+{
+ "title_id": "0100AE00096EA000",
+ "version": "1.0.1",
+ "version_code": 65536,
+ "identity_basis": "pinned NSO build IDs, NPDM and extracted-file SHA-256",
+ "container_integrity": "unavailable: original containers not supplied",
+ "base_update_composition": "verified from main's build ID: the update replaces main only, so a main carrying 815a2c19d176789688ff33ea875c26c5 is update 1.0.1 applied over the base",
+ "modules": {
+  "main": {
+   "size": 6488662,
+   "sha256": "6fe1f0581a06d09f8f3dccc75ffcbffb5ea35c79e6a57ed56e9de9734affde62",
+   "build_id": "815a2c19d176789688ff33ea875c26c500000000000000000000000000000000",
+   "segments": [
+    {
+     "name": "text",
+     "address": 0,
+     "size": 6298896,
+     "sha256": "70e97e64367c7cff06b8f6da6c26d6c7d0c212d9f9ad7464a3da05695692a437",
+     "header_hash_verified": true
+    },
+    {
+     "name": "rodata",
+     "address": 6299648,
+     "size": 5808258,
+     "sha256": "7c611c057866cc072f0fce34e24abd351da82133d51f5d5a1fed92c8ddc7a5fa",
+     "header_hash_verified": true
+    },
+    {
+     "name": "data",
+     "address": 12111872,
+     "size": 659536,
+     "sha256": "cb3a236637264578aef70b3f8a66ef55d6ea06951cbb0a9a78f4f3bab7a74666",
+     "header_hash_verified": true
+    }
+   ],
+   "mapped_size": 13582336
+  },
+  "rtld": {
+   "size": 7099,
+   "sha256": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+   "build_id": "a75512be30bb2a8c880177505d7a0b3e24e9d642000000000000000000000000",
+   "segments": [
+    {
+     "name": "text",
+     "address": 0,
+     "size": 6048,
+     "sha256": "07d082cfbd7b7eb1a1a0ca5311e9b87ef8323fe291c7af159f9ffd6e29a5aa40",
+     "header_hash_verified": true
+    },
+    {
+     "name": "rodata",
+     "address": 8192,
+     "size": 3308,
+     "sha256": "a45c71c1c560e1d9db91274b2cabde9a8063118aa3d9823db537f78a6b5c87a9",
+     "header_hash_verified": true
+    },
+    {
+     "name": "data",
+     "address": 12288,
+     "size": 632,
+     "sha256": "705e0026c5f7e39095635b163ab4a45362a1cada13d9f4f0c5de9c102345da5f",
+     "header_hash_verified": true
+    }
+   ],
+   "mapped_size": 16384
+  },
+  "sdk": {
+   "size": 4179745,
+   "sha256": "3997a78d8c907cab470bd7fd793d1d806c7fec44239b73a456e545597808b81e",
+   "build_id": "ae34e75d02925f4417b24499ad80c39412fc76db000000000000000000000000",
+   "segments": [
+    {
+     "name": "text",
+     "address": 0,
+     "size": 4057272,
+     "sha256": "15b1e47f59ff8d883b417b0ee30580abc66332a4e264e14a45a2dba4fa620dc3",
+     "header_hash_verified": true
+    },
+    {
+     "name": "rodata",
+     "address": 4059136,
+     "size": 5168901,
+     "sha256": "088a008db5471eeadfbdbf1c88154d9c4f23918f491c7b7256f9d97a598f8b5a",
+     "header_hash_verified": true
+    },
+    {
+     "name": "data",
+     "address": 9228288,
+     "size": 366568,
+     "sha256": "85499e229340713c2c13981845610e6b26042e0c2311bb39edfc9a1c29823cd1",
+     "header_hash_verified": true
+    }
+   ],
+   "mapped_size": 10555392
+  },
+  "subsdk0": {
+   "size": 6072185,
+   "sha256": "17a8bd4c66350ea483f93ca83ac4ad2c991f195de90b8904c1ffcc45f10f8715",
+   "build_id": "8e7d6d12b5980b540e55f0feda56d2460dbfadf0000000000000000000000000",
+   "segments": [
+    {
+     "name": "text",
+     "address": 0,
+     "size": 7603892,
+     "sha256": "143b9693dab854baf82480ee6ed02cb88655c7199f0bde58f32b1872b75e2d49",
+     "header_hash_verified": true
+    },
+    {
+     "name": "rodata",
+     "address": 7606272,
+     "size": 4931864,
+     "sha256": "72d8a7d5d3ce8cc8bf77d58ff9fa4c7d2799ed26f3c06bc9add3c6be70d74a94",
+     "header_hash_verified": true
+    },
+    {
+     "name": "data",
+     "address": 12541952,
+     "size": 1605288,
+     "sha256": "1433c5943e2dfe0b5c2945ed869e39e1a723f647846e6924ef3a9ee52366b2b2",
+     "header_hash_verified": true
+    }
+   ],
+   "mapped_size": 14159872
+  },
+  "subsdk1": {
+   "size": 3175954,
+   "sha256": "f9f05fa500561893e2133b9de8131776126f78e1d5c2c542e7d594046b844e3e",
+   "build_id": "798c30e126697f2222cf843f78f5c1406287619a000000000000000000000000",
+   "segments": [
+    {
+     "name": "text",
+     "address": 0,
+     "size": 3098036,
+     "sha256": "e1053f44261e233c4709748d2751477cf6cca80daddf2a3c4ddaa796eb730a12",
+     "header_hash_verified": true
+    },
+    {
+     "name": "rodata",
+     "address": 3100672,
+     "size": 2525576,
+     "sha256": "84f7b2664065e4acfb8218b7a00c3e4356512646c29d6cbaa3d6a996d82a6f08",
+     "header_hash_verified": true
+    },
+    {
+     "name": "data",
+     "address": 5627904,
+     "size": 240680,
+     "sha256": "b3620fc47030e29d3d0edf53b95ec40ae9c9f4b221438269397223630f416b75",
+     "header_hash_verified": true
+    }
+   ],
+   "mapped_size": 7057408
+  }
+ },
+ "npdm": {
+  "size": 1476,
+  "sha256": "10aa3937c56509f1f0255ce721bfe116a6916a6a347dd6678b20f46984aa866e",
+  "program_id": "0100AE00096EA000",
+  "sys_resource": 0,
+  "main_thread_priority": 44,
+  "main_thread_core": 0,
+  "main_thread_stack": 1048576,
+  "signature_verification": "not performed"
+ },
+ "romfs": {
+  "form": "manifest",
+  "files": 8698,
+  "bytes": 13690128104,
+  "sha256": "b7e439b9ffbfc174b58fcd50e78b1dd7cc2cb5e0696dfddd4eea905df63d1004"
+ }
+}

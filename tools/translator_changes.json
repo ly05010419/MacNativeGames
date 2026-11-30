@@ -474,6 +474,32 @@
      "evidence": "git log -- games/xcx/prebuilt/macos-arm64/totk_xlate"
     }
    ]
+  },
+  "games/hwde/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate": {
+   "code_sha256": "98a988d6ff7923e6ee2ff57b4a275d5d1c7537a3e9a7a1ced56cd377e60b7ed5",
+   "history": [
+    {
+     "code_sha256": "98a988d6ff7923e6ee2ff57b4a275d5d1c7537a3e9a7a1ced56cd377e60b7ed5",
+     "date": "2026-11-25",
+     "commit": "games/hwde S1",
+     "why": "新目标 Hyrule Warriors: Definitive Edition 从 games/aoc 整体复制宿主（同一个 KTGL/NVN 引擎）；每个游戏自带一份翻译器，构建和运行时都不读别的游戏的目录。 / A new target, Hyrule Warriors: Definitive Edition, copies its host wholesale from games/aoc (the same KTGL engine on NVN). Each game carries its own translator and reads nothing from another game's folder at build or run time, as every other target here does.",
+     "necessary": "不是一次改动：代码和 games/aoc 的那一份逐字节相同（code_sha256 一致），所以没有任何玩家因此重新翻译一个着色器。能不能用现成的？用的就是现成的那一份。 / Not a change: the code is byte-for-byte the AoC one (the same code_sha256), so no player re-translates a single shader because of it. Could it use an existing one? It IS the existing one.",
+     "evidence": "tools/translator_code.py code_sha256 games/hwde/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate == games/aoc/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate; games/hwde/third_party/aoc-import.json pins the copy by the donor SHA-256; games/hwde/tests/test_s1_gate.py::test_donor_manifest_matches_the_donor_in_tree"
+    }
+   ]
+  },
+  "games/hwde/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll": {
+   "code_sha256": "08d31903d666ea0cfa9faa6ed61a8a5da21ba40c36430888304d32e77bcc8fa3",
+   "history": [
+    {
+     "code_sha256": "08d31903d666ea0cfa9faa6ed61a8a5da21ba40c36430888304d32e77bcc8fa3",
+     "date": "2026-11-25",
+     "commit": "games/hwde S1",
+     "why": "新目标 Hyrule Warriors: Definitive Edition 从 games/aoc 整体复制宿主（同一个 KTGL/NVN 引擎）；每个游戏自带一份翻译器，构建和运行时都不读别的游戏的目录。 / A new target, Hyrule Warriors: Definitive Edition, copies its host wholesale from games/aoc (the same KTGL engine on NVN). Each game carries its own translator and reads nothing from another game's folder at build or run time, as every other target here does.",
+     "necessary": "不是一次改动：代码和 games/aoc 的那一份逐字节相同（code_sha256 一致），所以没有任何玩家因此重新翻译一个着色器。能不能用现成的？用的就是现成的那一份。 / Not a change: the code is byte-for-byte the AoC one (the same code_sha256), so no player re-translates a single shader because of it. Could it use an existing one? It IS the existing one.",
+     "evidence": "tools/translator_code.py code_sha256 games/hwde/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll == games/aoc/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll; games/hwde/third_party/aoc-import.json pins the copy by the donor SHA-256; games/hwde/tests/test_s1_gate.py::test_donor_manifest_matches_the_donor_in_tree"
+    }
+   ]
   }
  }
 }

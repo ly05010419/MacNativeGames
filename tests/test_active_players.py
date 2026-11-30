@@ -32,7 +32,7 @@ STARTS = {
         'ssbu', 'tmnt', 'tomodachi', 'unicorn', 'w3', 'wonder', 'xc3', 'xcx')},
     # the games on the host runtime: front_mac.m is built in runtime/host, so their copy of the header is there
     **{f'games/{g}/runtime/host/front_mac.m': f'mng_active_start(@"{g}", mng_active_version());' for g in (
-        'aoc', 'jamboree', 'la', 'mk8d', 'ss', 'worldend')},
+        'aoc', 'hwde', 'jamboree', 'la', 'mk8d', 'ss', 'worldend')},
     'games/dread/ios/Sources/main.m': 'mng_active_start(@"dread", mng_active_version());',
     'games/tmnt/ios/Sources/main.m': 'mng_active_start(@"tmnt", mng_active_version());',
 }

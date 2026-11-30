@@ -1,0 +1,144 @@
+# Hyrule Warriors: Definitive Edition — intended provenance and upstream reference (story E0)
+
+E0 recorded which revisions a port would be built from, so that S1 copied from a pin instead of from
+whatever was current that day. **S1 has since copied: 460 files, each pinned by the donor's own SHA-256 in
+`aoc-import.json`.** No file in this folder is read by any build, test or job in this repository.
+
+## The donor, and the revision S1 copied from
+
+| | |
+|---|---|
+| donor | `games/aoc` (Hyrule Warriors: Age of Calamity) — the same Koei Tecmo KTGL engine |
+| donor revision | MacNativeGames `4953283253fb5d83b44acd797e12fd8eb5467687` |
+| what would be copied | `games/aoc/runtime` → `games/hwde/runtime`, as `games/aoc/scripts/build_aoc.py` stages it |
+| the donor's own donor | `games/jamboree` at MacNativeGames `8c9c71b9503f9b7d9643a4f45aa8fbcb1aff1f02` |
+| the donor's upstream | nxnative `7861e7c1a9913e020600b1cc7f65132427e9cc50` (MIT) |
+
+The house rule this follows is AoC's own, in `games/aoc/third_party/COPIES.md`: an import manifest records
+every copied file's original SHA-256 before adaptations, the original notices stay in the sources, and
+**no donor folder is read by the build or the runtime**. S1 owes the same two files for HWDE.
+
+**Two files S1 left behind, found by the first build (2026-11-29).** `prebuilt/macos-arm64/` carried the
+twelve binaries of the vendored shader translator and not the `SHA256SUMS` and `README.md` beside them, so
+`build_hwde.verify_prebuilt()` — the check that the translator has not been tampered with — had no input
+and the build stopped on it at `--phase host`: `No such file or directory: prebuilt/macos-arm64/SHA256SUMS`.
+Both are now copied from the donor at the pinned commit and declared here like any other copy, which is
+why the count above is 459 and not 457. The check passes: the twelve files are exactly the set the
+donor's `SHA256SUMS` lists, at the digests it lists.
+
+## What S1 and S2 changed in the copied files
+
+The manifest pins each file's SHA-256 **as the donor has it**, so these sixteen show up as a diff against the
+pin rather than a mismatch in it:
+
+**The hole this used to leave, and its closing (E-COPIES-1, 2026-11-29):** until this story the integrity
+check *exempted* these files, because the only pin they had was the donor's. Inside them **an accidental edit
+was not caught** — protection for the other 445 copies, which is not the same thing as protection for the
+copy, and the document said so rather than describing it as more.
+
+They are now pinned twice over. Each of the sixteen carries an **`ours_sha256`** in `aoc-import.json`,
+beside the donor's `sha256`, which stays exactly as the donor has it. `test_every_copy_is_the_bytes_of_its_own
+_pin` compares all 460 against a pin of their own and **nothing is exempt**:
+
+| the file is | pinned by | a mismatch means |
+|---|---|---|
+| a copy we have not changed (445) | `sha256`, the donor's bytes at `commit` | an undeclared change, or a wrong pin |
+| one of the sixteen we adapted | `ours_sha256`, our own bytes | an edit inside our adaptation that nobody re-pinned |
+
+**What it costs, stated plainly:** exactly what this document said it would. A story that changes one of the
+sixteen has to re-pin it, with `scripts/repin_copies.py --write`. That tool **writes nothing by default**: it
+prints which pins are stale and stops, because a tool that re-pins whatever is on disk the moment the check
+goes red would bless an accidental edit as readily as a deliberate one — the point of the check is that a
+person reads the diff first. It also refuses to give a pin to a file this table does not declare, so the
+declaration comes before the pin, and `test_the_manifest_and_the_document_declare_the_same_adaptations` keeps
+the two lists identical.
+
+`test_the_integrity_check_fires_when_it_should` is what shows the check bites, in four parts: compared against
+the donor instead, exactly these sixteen come back; then each of the sixteen is reded on its own **twice**,
+once by doctoring its pin and once by a real one-byte edit to a **copy** of the file in a temporary directory,
+so the check is shown to read the file's current bytes and not merely to compare two strings; and last, an
+`ours_sha256` that is the donor's own hash has to be reported as a claimed change that is not there. The
+checkout is never written: the test holds the sixteen files' digests from before it ran and compares them
+afterwards.
+
+| file | change |
+|---|---|
+| `scripts/inspect_inputs.py` | this game's title, version pins and ExeFS set; `main` alone tells 1.0.0 from 1.0.1; the RomFS manifest form; add-on content refused |; an **unpacked** RomFS is checked row by row against the pinned manifest of the same card (`tree_against_manifest`), never by a pin computed from the extraction itself. `ROMFS_SCOPE` is that check's reach written down and reported with it: path, size and first 32 bytes per file plus the two totals, so the contents past those bytes are not verified
+| `scripts/build_hwde.py` (from `build_aoc.py`) | this game's identity and bundle; the DLC path removed; **every phase past `inspect` held behind the ABI gate and, since S2, behind the first-boot hold** (`first_boot_hold()`, `assets/first-boot.json`); `stage()` regenerates the gate's assertion header |; since 2026-11-29 the build reads its OWN lock (`build_hold()`), separate from the boot's, because a build starts nothing and what it produces is something to read
+| `scripts/run_hwde.py` (from `run_aoc.py`) | this game's identity; **refuses to start while the gate is shut or the first boot is held** |; it ends by printing `scripts/boot_report.py --read` on its own session, so one watched boot produces a page and not a path to a log
+| `runtime/host/front_mac.m` | the day's active-player report said `@"aoc"`, which would have counted this game as the donor; it says `@"hwde"` and is registered in `tests/test_active_players.py` |
+| `runtime/gfx/nvn/hle_nvn.c` | includes the gate's generated assertions at its end, after every `FITS` pair is in scope; and the **descriptor pools' whole state moved into the host's own table** (`dpool_e`, with `dpool_get` / `dpool_init` / `dpool_final` / `dpool_slot` replacing `dpool_add` / `dpool_base`), so nothing is written inside the game's `NVNtexturePool` / `NVNsamplerPool`: that is what took the ABI gate from shut to open |
+| `runtime/gfx/nvn/nvn_obj.h` | `dpool_t` and its two `FITS` pairs removed with that change; `p_set_pool.pool` is now `const void *`, the game's pointer as an opaque key; `NVN_DPOOL_IDS_MAX`, the host's ceiling on descriptor IDs per kind, declared here because both `hle_nvn.c` and `nvn_mtl.m` read it |
+| `runtime/gfx/nvn/nvn_mtl.m` | the texture-pool capacity published to Metal is `_Atomic` and published monotonically, and `tex_by_id` reads it once instead of three times from a plain `int`; `mtl_tex_pool_n()` added so a test can read it back; static assertions beside both descriptor tables' `realloc` that the ID ceiling plus each table's growth margin plus the ID a handle carries at replay still fits in `int` and cannot overflow the allocation size. **This is the file with the pending donor update below: taking that update is now a merge, not a copy** |
+| `runtime/gfx/tests/Makefile` | rules for `t_dpool` and `t_nv_meminfo`, our own tests, and their lines in the `run` target |
+| `runtime/gfx/hle_nv.c` | the two READERS of the object `nv::InitializeGraphics` builds, which this file already replaces with a no-op: `nv::GetGraphicsMemoryInfo` writing its 32-byte `nv::MemoryInfo` as four 64-bit **zeros**, and `nv::DumpGraphicsMemoryInfo` as a no-op. The game's first boot died on exactly that gap (2026-11-30): with the builder no-oped and the readers not replaced, `sdk+0x9ec680` stays null and the SDK loads its vtable. Zeros and not figures because there is no driver to ask, and `main`'s function at `0x2abb40` passes the buffer, never stores its address and never reads it back |
+| `runtime/host/hle_audio.c` | the **`AudioOutBuffer`'s whole description moved into the host's own table** (`abuf`, with `ab_set` / `ab_get` / `ab_probe` and one refusal path in `ab_no_room`), keyed by the game's pointer, so nothing is written or read inside the game's object; `AppendAudioOutBuffer` **snapshots** `{ptr, size}` into the host's own queue entry (`qent`, through `au_append`), so the device callback reads only the host's memory; the released queue carries the game's pointers as identities. `GetReleasedAudioOutBuffer` returns `void *` and `dm_pcmout_append` takes the description, because the host's own renderer owns its blocks and must not go through the guest table |
+| `runtime/host/hle_audren.c` | its own output blocks are `rbuf` now, not a second declaration of the guest `AudioOutBuffer`'s front, and it passes `{ptr, size}` to `dm_pcmout_append` instead of letting the callback read the struct. Plus `resolve_update_lock()`: `render_once` used to take the `SdkMutexType` pair with `gsym()` (which `die()`s) **before** calling `update_lock()`, the one thing that knows which pair the SDK in hand uses, and fell back to SDK 16's `+0x1f0` when the measurement failed. This game's SDK 3.5.1 exports no `SdkMutexType` at all, so the host aborted on the render thread at 0.9 s. The offset is now measured first and only the pair it names is resolved, and a prologue that cannot be read is a stop, not a default (2026-11-30) |
+| `runtime/host/tests/t_audio.c` | the game's buffer is an opaque `obuf` the test checks is **still all zeros** after every scenario; the surround case builds the host's own `qent` queue entries directly, and the descriptions go in through `SetAudioOutBufferInfo` |
+| `runtime/host/tests/t_audio_spsc.c` | same: 100,000 opaque guest buffers, described through the hook, and all 100,000 are checked untouched at the end |
+| `runtime/host/tests/Makefile` | rules for `t_audio_buf` and `t_audio_buf_tsan`, ours, their lines in `run`, and the new one added to the `tsan` goal; plus the rule and `run` line for `t_audren_lock`, ours |
+| `app/launcher.c` | **the bundle's launcher, which S1 never copied at all** (found by the first build, 2026-11-29: `clang: error: no such file or directory: games/hwde/app/launcher.c`, with `games/hwde/app/` not existing). It is a per-game file in every port — `games/aoc`, `games/jamboree` and `games/worldend` each carry their own — and this one carries: the profile under `~/Library/Application Support/Hyrule Warriors Definitive Edition`, this game's name in the already-running message, `DM_HWDE_PROFILE` in place of `DM_AOC_PROFILE`, and **no add-on directory**: the donor's `aoc` folder and `DM_AOC_DIR` are gone, because this game accepts no add-on packages and `package()` refuses any, so looking for that folder would read as support for DLC this port has not validated |
+| `third_party/nxnative/build_ipa_from_nsp.py` | **the per-game locks, which E0 named as the adaptation S1 inherits and S1 did not do** (found by the first build, 2026-11-29): it loaded the donor's profile (`gamemod.load('01002B00111A2000')`) and the build stopped at `[RED] no game profile .../games/01002B00111A2000/game.tsv`, with the host's own line naming the right one. Three lines now carry this game: the profile it loads, and the two locks that refused anything but Age of Calamity 1.3.0 (`v327680`) now refusing anything but this game and 1.0.1 (`v65536`). This is the donor's house pattern, not an invention: `games/jamboree` and `games/worldend` each carry their own title in the same two places |
+
+`runtime/gfx/nvn/nvn_abi_assert.h` is generated, not copied.
+
+## The donor has moved since the pin
+
+The pinned revision is what this game copied; `games/aoc` goes on living. A donor file that moved since
+then is an **update available**, not a corrupted copy, and
+`tests/test_s1_gate.py::test_a_donor_file_that_moved_since_the_pin_is_recorded` requires it to be written
+down here and in `aoc-import.json`'s `donor_moved`, with the donor's content today — so a *further* move
+cannot hide inside an old record.
+
+| | |
+|---|---|
+| file | `runtime/gfx/nvn/nvn_mtl.m` |
+| moved by | MacNativeGames `52c76a72d2283bfeb42333c1386582173f22f8f1` |
+| what | the display link's rescue: with the link silent for 500 ms while the app is active, the present thread takes drawables itself and retries the link after a doubling interval. **The donor's comment says "up to 60 s" and its code does not** — the guard doubles while under 60 s, so the interval reaches 96 s (3, 6, 12, 24, 48, 96). That is the donor's discrepancy, in `games/aoc` and `games/totk`, not an adaptation of ours, and it is recorded before anybody calls this behaviour validated here |
+| our copy | **adapted since 2026-11-28**, and **pinned by our own bytes since 2026-11-29** (`ours_sha256`), so the integrity check does compare it — against our pin rather than the donor's. It was the donor's file byte for byte until the descriptor-pool story touched it (the atomic capacity, the accessor and the two static bounds); what the pool story changed is in the adaptations table |
+| decision | **pending, the owner's** (2026-11-27). Its cost went up on 2026-11-28: our copy is adapted now, so taking the update is a **merge of the donor's rescue into our four changes**, not a copy of the file, and it means re-pinning this entry, the manifest's `commit`, the donor revision above and, since 2026-11-29, this file's `ours_sha256` (`scripts/repin_copies.py --write`). Nothing presses on the boot side either way: the ABI gate is open since the pool story, but **the first boot is still held** (`assets/first-boot.json`), so this game presents no frame yet |
+
+## The upstream profile this is read against
+
+| | |
+|---|---|
+| repository | `seedds/nxnative` (MIT) |
+| profile | `dm/games/0100AE00096EA000/` |
+| pinned at | `95dc61e2dd38a07abf16141bdf0a4ae031948081`, 2026-11-01 |
+| that commit | "nfc: Initialize, Finalize, GetState and IsNfcEnabled answered without nfc:user; NFC reads as switched off (#711)", fixing #708 |
+
+The pin is the newest commit touching that folder. It is a reference, not a source: no nxnative file was
+copied in E0.
+
+## Differences between the upstream profile and what E0 measured
+
+Measured here against that pin. Agreement is as important to record as disagreement.
+
+| key | nxnative's pinned profile | measured here | |
+|---|---|---|---|
+| `title_id` / `program_id` | `0100AE00096EA000` | same, read from the card's contents | agrees |
+| `modules` | `main subsdk0 subsdk1 sdk` | same, and the same load order | agrees |
+| `build` v65536 `main` | `815a2c19d176789688ff33ea875c26c5` (a 16-byte prefix) | same prefix, **only with the update applied**; the full 32-byte field is in `game-facts.md` | agrees, conditionally |
+| `build` v65536 `subsdk0` | `8e7d6d12b5980b540e55f0feda56d246` | same | agrees |
+| `build` v65536 `subsdk1` | `798c30e126697f2222cf843f78f5c140` | same | agrees |
+| `build` v65536 `sdk` | `ae34e75d02925f4417b24499ad80c394` | same | agrees |
+| `mem_reserve` … `sys_resource` | the five provisional values | the same five, from the same generator (`profile_guess.py`: three are constants in it, `mem_reserve` is its formula) | reproduces, does **not** corroborate |
+| `romfs_marker` | `sound/BGMProduct.g1l` | the file is present | agrees |
+| RomFS | 8,698 files, 12.75 GB | 8,698 files, 12.75 GB | agrees |
+| movies | 69 MP4s, 3.9 GB | 69 MP4s, 3.93 GB | agrees |
+| shaders | 1,004 outputs, "plus 7 built-in captured" | three sources found; 36 output magics in `main` and 11 GLSL sources, neither in the upstream profile | **to resolve in S3** |
+| `pad_layout` | `full` | not derivable from the files | upstream only |
+| `name`, `ipa`, `app_category`, `zip_store`, `shader_groups`, `shader_note`, `package`, `shader_versions` | set | not derivable from the files | upstream only |
+| display version | profile says update v65536 = 1.0.1 | the card's NACP reads `1.0.0` | upstream is right; the string is the base's |
+
+Upstream facts E0 carries forward **without having tested them**: the SDK 3 `movie::Decoder(type, format)`
+take-over, the two short timed waits treated as polls, and the amiibo/NFC answers. They are premises for
+S2, S2b and S4, not measurements of ours.
+
+## The shader translator
+
+`prebuilt/macos-arm64/dmsh_xlate/` is the donor's translator, copied like the rest. Its code is
+byte-for-byte the AoC one — the same `code_sha256` in `tools/translator_changes.json`, where both
+`dmsh_xlate` and `dmsh_xlate.dll` are now recorded for this game — so no player re-translates a shader
+because this target exists. Every game here carries its own copy and reads nothing from another game's
+folder at build or run time; `tests/test_translator_changes.py` is what holds that.
