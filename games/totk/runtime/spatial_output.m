@@ -5,7 +5,7 @@
 #include <math.h>
 #include <stdbool.h>
 
-enum { SourceCount = 8, MaxFrames = 1024 };
+enum { SourceCount = 96, MaxFrames = 1024 };
 
 @interface TotkSpatialOutput : NSObject {
 @public
@@ -15,6 +15,7 @@ enum { SourceCount = 8, MaxFrames = 1024 };
     AVAudioFrameCount frames;
     int channels, active;
     float input[SourceCount][MaxFrames];
+    float bed[MaxFrames * 12];
     uint64_t keys[SourceCount];
     bool used[SourceCount];
 }
@@ -57,7 +58,24 @@ AppleSpatialOutput *apple_spatial_open(int rate, int frames, int channels) {
             fprintf(stderr, "[totk-audio] Apple spatial format failed: %s\n", error.localizedDescription.UTF8String);
             return NULL;
         }
-        [m->engine connect:environment to:m->engine.outputNode format:format];
+
+        AVAudioMixerNode *finalMixer = [AVAudioMixerNode new];
+        [m->engine attachNode:finalMixer];
+        [m->engine connect:environment to:finalMixer fromBus:0 toBus:0 format:format];
+        float *bed = m->bed;
+        AVAudioSourceNode *bedSource = [[AVAudioSourceNode alloc] initWithFormat:format
+            renderBlock:^OSStatus(BOOL *silence, const AudioTimeStamp *time, AVAudioFrameCount count, AudioBufferList *io) {
+                (void)time;
+                if (count > (AVAudioFrameCount)frames || io->mNumberBuffers != (UInt32)channels) return kAudio_ParamError;
+                for (int c = 0; c < channels; c++)
+                    for (AVAudioFrameCount i = 0; i < count; i++)
+                        ((float *)io->mBuffers[c].mData)[i] = bed[i * 12 + c];
+                *silence = NO;
+                return noErr;
+            }];
+        [m->engine attachNode:bedSource];
+        [m->engine connect:bedSource to:finalMixer fromBus:0 toBus:1 format:format];
+        [m->engine connect:finalMixer to:m->engine.outputNode format:format];
         if (![m->engine startAndReturnError:&error]) {
             fprintf(stderr, "[totk-audio] Apple spatial engine failed: %s\n", error.localizedDescription.UTF8String);
             return NULL;
@@ -84,9 +102,9 @@ void apple_spatial_close(AppleSpatialOutput *output) {
     }
 }
 
-void apple_spatial_source(AppleSpatialOutput *output, uint32_t id, uint32_t node,
+int apple_spatial_source(AppleSpatialOutput *output, uint32_t id, uint32_t node,
                           const float position[3], const float *samples, float gain) {
-    if (!isfinite(gain) || gain <= 0) return;
+    if (!isfinite(gain) || gain < 0) return 0;
     TotkSpatialOutput *m = (__bridge TotkSpatialOutput *)output;
     uint64_t key = (((uint64_t)id + 1) << 32) | node;
     int slot = -1;
@@ -94,16 +112,17 @@ void apple_spatial_source(AppleSpatialOutput *output, uint32_t id, uint32_t node
         if (m->keys[i] == key) { slot = i; break; }
         if (!m->used[i] && (slot < 0 || !m->keys[i])) slot = i;
     }
-    if (slot < 0 || m->used[slot]) return;
+    if (slot < 0 || m->used[slot]) return 0;
     m->keys[slot] = key;
     m->used[slot] = true;
     m->active++;
     AVAudioSourceNode *source = m->sources[(NSUInteger)slot];
     source.position = AVAudioMake3DPoint(position[0], position[1], position[2]);
     for (AVAudioFrameCount i = 0; i < m->frames; i++) m->input[slot][i] = samples[i] * gain;
+    return 1;
 }
 
-int apple_spatial_render(AppleSpatialOutput *output, float *height) {
+int apple_spatial_render(AppleSpatialOutput *output, const float *bed, int bed_channels, float *result) {
     TotkSpatialOutput *m = (__bridge TotkSpatialOutput *)output;
     @autoreleasepool {
         for (int i = 0; i < SourceCount; i++) {
@@ -112,15 +131,18 @@ int apple_spatial_render(AppleSpatialOutput *output, float *height) {
         }
         int active = m->active;
         m->active = 0;
-        int count = m->channels == 8 ? 2 : 4;
-        memset(height, 0, (size_t)m->frames * SPATIAL_HEIGHT_CHANNELS * sizeof(float));
+        memset(result, 0, (size_t)m->frames * 12 * sizeof(float));
+        memset(m->bed, 0, sizeof m->bed);
+        for (AVAudioFrameCount i = 0; i < m->frames; i++)
+            for (int c = 0; c < bed_channels && c < 6; c++)
+                m->bed[i * 12 + c] = bed[i * bed_channels + c];
         NSError *error = nil;
         AVAudioEngineManualRenderingStatus status = [m->engine renderOffline:m->frames toBuffer:m->buffer error:&error];
         if (status != AVAudioEngineManualRenderingStatusSuccess || m->buffer.frameLength != m->frames) return -1;
         float *const *channels = m->buffer.floatChannelData;
-        for (int c = 0; c < count; c++) {
-            const float *src = channels[m->channels - count + c];
-            for (AVAudioFrameCount i = 0; i < m->frames; i++) height[i * SPATIAL_HEIGHT_CHANNELS + c] = src[i];
+        for (int c = 0; c < m->channels; c++) {
+            const float *src = channels[c];
+            for (AVAudioFrameCount i = 0; i < m->frames; i++) result[i * 12 + c] = src[i];
         }
         return active;
     }

@@ -160,8 +160,8 @@ static void spatial_open_for_layout(Mixer *m, int rate, int channels, int needs_
         m->height_ring = calloc((size_t)RING_FRAMES * SPATIAL_HEIGHT_CHANNELS, sizeof(float));
         if (!m->height_ring) { apple_spatial_close(m->spatial); m->spatial = NULL; return; }
     }
-    m->height_count = channels == 8 ? 2 : 4;
-    fprintf(stderr, "[totk-audio] Apple spatial: %s height output (%s)\n",
+    m->height_count = channels;
+    fprintf(stderr, "[totk-audio] Apple spatial: %s full object output (%s)\n",
             channels == 8 ? "5.1.2" : "7.1.4", needs_ring ? "Core Audio" : "test");
 }
 #endif
@@ -1088,8 +1088,10 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
             float position[3];
             int positioned = spatial && runtime_spatial_voice_position(v->in.id, v->in.node_id, listener, position);
 #ifdef TOTK_APPLE_SPATIAL
-            if (positioned && m->spatial)
-                apple_spatial_source(m->spatial, v->in.id, v->in.node_id, position, vs[0], v->in.volume);
+            if (positioned && m->spatial &&
+                apple_spatial_source(m->spatial, v->in.id, v->in.node_id, position, vs[0], v->in.volume * atomic_load(&device_volume) *
+                                     (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f)))
+                continue;
 #else
             (void)positioned;
 #endif
@@ -1191,14 +1193,14 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     } else if (!sink && !circular) report_once(m, 5, "no device sink in use", r->param.sink_count);
 #ifdef TOTK_APPLE_SPATIAL
     if (m->spatial) {
-        int active = apple_spatial_render(m->spatial, m->height_frame);
+        int active = apple_spatial_render(m->spatial, out, out_ch, m->height_frame);
         m->spatial_failures += active < 0;
         m->spatial_active += active > 0;
-        float gain = sink ? atomic_load(&device_volume) * (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f) : 0;
+        float gain = sink ? 1.0f : 0;
         for (int k = 0; k < frames; k++) for (int c = 0; c < m->height_count; c++) {
             float *s = &m->height_frame[k * SPATIAL_HEIGHT_CHANNELS + c];
             *s = isfinite(*s) ? fminf(1, fmaxf(-1, *s * gain)) : 0;
-            m->spatial_peak[c] = fmaxf(m->spatial_peak[c], fabsf(*s));
+            if (c < 4) m->spatial_peak[c] = fmaxf(m->spatial_peak[c], fabsf(*s));
         }
         if (++m->spatial_blocks == 1000) {
             fprintf(stderr, "[totk-audio] Apple spatial: %u active blocks, %u failed blocks, height peaks %.6f %.6f %.6f %.6f, height device frames %llu\n",
