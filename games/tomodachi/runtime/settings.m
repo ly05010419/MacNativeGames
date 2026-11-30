@@ -30,6 +30,17 @@ static NSString *build_description(void) {
     NSString *commit=[NSBundle.mainBundle objectForInfoDictionaryKey:@"MNGSourceCommit"] ?: @"development";
     return [NSString stringWithFormat:@"Ver. 1.0.0 · %@ · %@",DM_NVN_M3?@"Metal 3":@"Metal 4",commit];
 }
+/* Text attributes of the performance view (main thread). monospacedSystemFontOfSize:weight: is declared nonnull but
+   returns nil now and then on macOS 27 while other threads of the process make fonts, and a nil value in an
+   NSDictionary literal throws; a throw in drawRect: ends the app (AppKit's _crashOnException:). So drawRect: makes
+   its font once and keeps it (a nil one is made again the next time), and this leaves a nil value out: the text is
+   then drawn in the default font. */
+static NSDictionary *hud_text_style(NSFont *font,NSColor *color) {
+    NSMutableDictionary *style=[NSMutableDictionary dictionaryWithCapacity:2];
+    if(font)style[NSFontAttributeName]=font;
+    if(color)style[NSForegroundColorAttributeName]=color;
+    return style;
+}
 @interface TomodachiPerformanceView : NSView
 @property NSMutableArray<NSNumber *> *samples;
 @end
@@ -39,7 +50,9 @@ static NSString *build_description(void) {
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;[[NSColor colorWithWhite:0 alpha:.78] setFill];[[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:10 yRadius:10] fill];
     NSColor *green=[NSColor colorWithRed:.35 green:1 blue:.55 alpha:1];
-    NSDictionary *style=@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightMedium],NSForegroundColorAttributeName:green};
+    static NSFont *font;   // made once (hud_text_style)
+    if(!font)font=[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightMedium];
+    NSDictionary *style=hud_text_style(font,green);
     CGFloat scale=gameWindow.backingScaleFactor*runtime_title_drawable_scale();NSSize size=gameWindow.contentView.bounds.size;
     NSString *heading=[NSString stringWithFormat:@"FPS %d     %.0f × %.0f\n%@\nSettings: key 1",fps_overlay_value(),round(size.width*scale),round(size.height*scale),build_description()];
     [heading drawInRect:NSMakeRect(14,98,self.bounds.size.width-28,65) withAttributes:style];

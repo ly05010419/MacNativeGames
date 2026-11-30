@@ -234,6 +234,17 @@ static void front_mouse_update(void){   /* main thread; also runtime/gamepad.m's
  fprintf(stderr,"[totk] mouse %s\n",want?"held by the window (the settings panel, key 1, or Command-Tab lets it go)":"let go");
 }
 enum { FPS_GRAPH_SAMPLES = 61, FPS_GRAPH_WIDTH = 220, FPS_GRAPH_HEIGHT = 90 };
+/* Text attributes of the corner box and the FPS graph (main thread). monospacedSystemFontOfSize:weight: is declared
+   nonnull but returns nil now and then on macOS 27 while other threads of the process make fonts, and a nil value in
+   an NSDictionary literal throws; a throw in drawRect: ends the app (AppKit's _crashOnException:). So the box and the
+   graph make each font once and keep it (a nil one is made again the next time), and this leaves a nil value out: the
+   text is then drawn in the default font. */
+static NSDictionary *hud_text_style(NSFont *font,NSColor *color) {
+ NSMutableDictionary *style=[NSMutableDictionary dictionaryWithCapacity:2];
+ if(font)style[NSFontAttributeName]=font;
+ if(color)style[NSForegroundColorAttributeName]=color;
+ return style;
+}
 @interface TOTKHudBox:NSView
 @property(strong) NSTextField *label;
 @property(strong) NSTimer *timer;
@@ -252,22 +263,23 @@ enum { FPS_GRAPH_SAMPLES = 61, FPS_GRAPH_WIDTH = 220, FPS_GRAPH_HEIGHT = 90 };
  BOOL showText=hud_compact()&&fps_overlay_hud_mode()!=HUD_MODE_OFF;
  self.hidden=!showText&&!fpsGraphEnabled;self.label.hidden=!showText;
  if(showText){
-  NSFont *mono=[NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightMedium];
+  static NSFont *monoFont;   // made once (hud_text_style)
+  NSFont *mono=monoFont?:(monoFont=[NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightMedium]);
   NSColor *green=[NSColor colorWithCalibratedRed:80/255.0 green:1 blue:120/255.0 alpha:1],*yellow=[NSColor colorWithCalibratedRed:1 green:230/255.0 blue:40/255.0 alpha:1];
   NSMutableAttributedString *a=[NSMutableAttributedString new];
   int full=fps_overlay_full_hud();   // FPS only: the FPS line (line 0); the others keep their last text, so skip them
   for(int i=0;i<4;i++){char t[128];int hl=0;if((!full&&i!=0)||!hud_snapshot(i,t,sizeof t,&hl))continue;   // FPS, shaders, render pipelines, load
-   [a appendAttributedString:[[NSAttributedString alloc] initWithString:[([NSString stringWithUTF8String:t] ?: @"") stringByAppendingString:@"\n"] attributes:@{NSFontAttributeName:mono,NSForegroundColorAttributeName:hl?yellow:green}]];}
-  if(!a.length)[a appendAttributedString:[[NSAttributedString alloc] initWithString:@"FPS --\n" attributes:@{NSFontAttributeName:mono,NSForegroundColorAttributeName:green}]];
+   [a appendAttributedString:[[NSAttributedString alloc] initWithString:[([NSString stringWithUTF8String:t] ?: @"") stringByAppendingString:@"\n"] attributes:hud_text_style(mono,hl?yellow:green)]];}
+  if(!a.length)[a appendAttributedString:[[NSAttributedString alloc] initWithString:@"FPS --\n" attributes:hud_text_style(mono,green)]];
   if(playtime)[a appendAttributedString:[[NSAttributedString alloc] initWithString:[playtime.text stringByAppendingString:@"\n"]
-   attributes:@{NSFontAttributeName:mono,NSForegroundColorAttributeName:green}]];
+   attributes:hud_text_style(mono,green)]];
   int bpct=runtime_gamepad_battery_percent(),bleft=runtime_gamepad_battery_left_percent();
   if(bpct>=0)[a appendAttributedString:[[NSAttributedString alloc] initWithString:bleft>=0?[NSString stringWithFormat:@(TOTK_UI("手柄电量 左 %d%% 右 %d%%\n","Controller L %d%% R %d%%\n")),bleft,bpct]:[NSString stringWithFormat:@(TOTK_UI("手柄电量 %d%%\n","Controller %d%%\n")),bpct]
-   attributes:@{NSFontAttributeName:mono,NSForegroundColorAttributeName:green}]];
+   attributes:hud_text_style(mono,green)]];
   /* The commit the app was built from (user 2026-10-25), last and grey: TOTK_SOURCE_COMMIT from the launcher. */
   const char *commit=getenv("TOTK_SOURCE_COMMIT");
   if(commit&&*commit)[a appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@(TOTK_UI("版本 %s\n","build %s\n")),commit]
-   attributes:@{NSFontAttributeName:mono,NSForegroundColorAttributeName:[NSColor colorWithCalibratedWhite:0.6 alpha:1]}]];
+   attributes:hud_text_style(mono,[NSColor colorWithCalibratedWhite:0.6 alpha:1])]];
   [a deleteCharactersInRange:NSMakeRange(a.length-1,1)];   // no empty line under the last one
   BOOL changed=![a isEqualToAttributedString:self.label.attributedStringValue];
   if(changed)self.label.attributedStringValue=a;
@@ -336,8 +348,9 @@ enum { FPS_GRAPH_SAMPLES = 61, FPS_GRAPH_WIDTH = 220, FPS_GRAPH_HEIGHT = 90 };
  NSString *currentText=currentFPS<0?@"--":[NSString stringWithFormat:@"%d",currentFPS];
  NSString *stats=maxFPS<0?@"min --   max --   cur --":
   [NSString stringWithFormat:@"min %d   max %d   cur %@",minFPS,maxFPS,currentText];
- NSDictionary *statsStyle=@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:9 weight:NSFontWeightMedium],
-  NSForegroundColorAttributeName:[NSColor colorWithCalibratedWhite:0.88 alpha:1]};
+ static NSFont *statsFont,*axisFont;   // made once (hud_text_style)
+ if(!statsFont)statsFont=[NSFont monospacedSystemFontOfSize:9 weight:NSFontWeightMedium];
+ NSDictionary *statsStyle=hud_text_style(statsFont,[NSColor colorWithCalibratedWhite:0.88 alpha:1]);
  [stats drawAtPoint:NSMakePoint(8,58) withAttributes:statsStyle];
  if(maxFPS<0)return;
 
@@ -358,8 +371,8 @@ enum { FPS_GRAPH_SAMPLES = 61, FPS_GRAPH_WIDTH = 220, FPS_GRAPH_HEIGHT = 90 };
  NSBezierPath *axis=[NSBezierPath bezierPath];
  [axis moveToPoint:NSMakePoint(35,NSMinY(plot))];
  [axis lineToPoint:NSMakePoint(35,NSMaxY(plot))];
- NSDictionary *axisStyle=@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:8 weight:NSFontWeightRegular],
-  NSForegroundColorAttributeName:axisColor};
+ if(!axisFont)axisFont=[NSFont monospacedSystemFontOfSize:8 weight:NSFontWeightRegular];
+ NSDictionary *axisStyle=hud_text_style(axisFont,axisColor);
  double axisLabels[]={axisLow,axisMid,axisHigh};
  for(int i=0;i<3;i++) {
   CGFloat y=NSMinY(plot)+(axisLabels[i]-axisLow)/(axisHigh-axisLow)*plot.size.height;
