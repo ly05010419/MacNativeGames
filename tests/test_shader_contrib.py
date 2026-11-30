@@ -1,5 +1,6 @@
 """The player's contribution file (totk_shader_contrib.h): written by the runtime, merged by scripts/shader_list.py."""
 import contextlib
+import io
 import json
 import re
 import os
@@ -483,8 +484,12 @@ class ShaderInboxTests(unittest.TestCase):
             return {'marked': len(payload['ids'])}
         inbox = [('line', 'oot', ['1', '2'], {'3': 'old-key-rule', '4': 'unrecognized', '5': 'old-key-rule'}),
                  ('line', 'dkb', [], {})]
-        with mock.patch.object(collect_shaders, 'inbox_call', call):
+        printed = io.StringIO()   # run.sh reads the tests' last line: nothing of this may follow it
+        with mock.patch.object(collect_shaders, 'inbox_call', call), contextlib.redirect_stdout(printed):
             collect_shaders.mark_inbox('https://inbox.test', 't', inbox, 'abc1234')
+        self.assertEqual(printed.getvalue().splitlines(), ['inbox oot: 2 rows marked done (abc1234)',
+                                                           'inbox oot: 2 rows set aside (old-key-rule, abc1234)',
+                                                           'inbox oot: 1 rows set aside (unrecognized, abc1234)'])
         self.assertEqual(sent, [('/v1/mark', {'game': 'oot', 'ids': ['1', '2'], 'ref': 'abc1234'}),
                                 ('/v1/mark', {'game': 'oot', 'ids': ['3', '5'], 'ref': 'abc1234', 'aside': 'old-key-rule'}),
                                 ('/v1/mark', {'game': 'oot', 'ids': ['4'], 'ref': 'abc1234', 'aside': 'unrecognized'})])
