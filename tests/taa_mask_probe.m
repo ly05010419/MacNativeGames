@@ -103,14 +103,14 @@ int main(void) {
         fill(zc, 100); fill(zp, 107); run_mask(zc, zp, 1, m); check("jump_7pct_partial", fabsf(m[32 * W + 32] - 0.5f) < 0.02f, m[32 * W + 32]);
         // the first frame (or after a reset) has no history to compare with: no mask
         fill(zc, 100); fill(zp, 120); run_mask(zc, zp, 0, m); check("prev_invalid_zero", max_of(m) == 0, max_of(m));
-        /* A known limit (findings 2026-11-25): a 1-px near strand moved by 1 px finds itself in the 3x3 of last frame's
+        /* A known limit: a 1-px near strand moved by 1 px finds itself in the 3x3 of last frame's
            depth, so neither its new nor its old column is masked. Swaying grass behaves alike; the depth test cannot see it. */
         fill(zc, 100); fill(zp, 100);
         for (int y = 0; y < H; y++) { zc[y * W + 32] = lin_to_z(10); zp[y * W + 31] = lin_to_z(10); }
         run_mask(zc, zp, 1, m);
         float strand = fmaxf(m[32 * W + 32], m[32 * W + 31]);
         check("thin_strand_1px_shift_not_masked_known_limit", strand == 0, strand);
-        /* Transparents (2026-11-25 findings H2): the layer is what the passes after lighting added (compose input minus
+        /* Transparents: the layer is what the passes after lighting added (compose input minus
            the lit copy); only where it changed since last frame, at the camera-reprojected spot, is the mask set. */
         static float in1[W * H * 3], lit1[W * H * 3], in2[W * H * 3], lit2[W * H * 3];
         // a still transparent (water, fog) under a 3-px camera pan keeps its anti-aliasing: no mask
@@ -123,7 +123,7 @@ int main(void) {
         check("moving_particle_masks_both_spots", nw >= 0.9f && old >= 0.9f && far == 0, fminf(nw, old));
         /* Fog over a depth edge: the layer steps where the depth does, and the jitter moves that step by part of a pixel
            each frame (here a whole pixel, the worst case). Masking it would take the anti-aliasing off every edge under
-           fog (the first in-game run, 2026-11-25: 17 % of the ground); last frame's 3x3 range holds both sides. */
+           fog (a first version without the range: 17 % of the ground); last frame's 3x3 range holds both sides. */
         flat(lit1, 0.2f); flat(in1, 0.2f); flat(lit2, 0.2f); flat(in2, 0.2f);
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) for (int c = 0; c < 3; c++) {
             if (x >= 32) in1[(y * W + x) * 3 + c] = 0.6f;

@@ -139,7 +139,7 @@ class Passes(unittest.TestCase):
 
 
 class AAIndependentOfEdgeSmoothing(unittest.TestCase):
-    """User 2026-11-25: the anti-aliasing choice and edge smoothing stay unlinked. An override that turned the AA method
+    """The anti-aliasing choice and edge smoothing stay unlinked. An override that turned the AA method
     off while edge smoothing ran (it sharpened the picture) was taken back: whoever wants FXAA or SMAA with edge
     smoothing keeps it, whoever wants the sharper picture sets the method to Off."""
 

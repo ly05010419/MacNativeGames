@@ -1,11 +1,10 @@
 /* Edge smoothing's reactive mask kernels (totk_taa.m compiles them; tests/taa_mask_probe.m runs them on synthetic
-   depth). taa_mv moved here from totk_taa.m setup() on 2026-11-25, unchanged, so the probe tests the code the game runs.
-   taa_layer (2026-11-25, docs/superpowers/specs/2026-11-25-botw-edge-smoothing-design.md, Slice 2): particles and other
-   transparents write no depth, so taa_mv never masks them and MetalFX left each floating light mote as a trail of 4-5
-   fading copies. The scene is copied before the first pass that blends into it (the lit copy); what those passes added
-   is the layer (tone-mapped luma, compose input minus lit copy). Where the layer differs from last frame's layer at the
-   camera-reprojected spot (outside the range of its 3x3 there, which the jitter's sub-pixel steps stay within), something
-   transparent moved or changed: the mask takes the current frame. A still layer
+   depth). taa_mv moved here from totk_taa.m setup() unchanged, so the probe tests the code the game runs.
+   taa_layer: particles and other transparents write no depth, so taa_mv never masks them and MetalFX left each floating
+   light mote as a trail of 4-5 fading copies. The scene is copied before the first pass that blends into it (the lit
+   copy); what those passes added is the layer (tone-mapped luma, compose input minus lit copy). Where the layer differs
+   from last frame's layer at the camera-reprojected spot (outside the range of its 3x3 there, which the jitter's
+   sub-pixel steps stay within), something transparent moved or changed: the mask takes the current frame. A still layer
    (water, fog, light shafts) under a moving camera matches its reprojection and keeps its anti-aliasing. */
 #pragma once
 static const char taa_kernels_msl[] =

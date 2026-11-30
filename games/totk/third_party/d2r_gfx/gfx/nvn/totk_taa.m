@@ -186,7 +186,7 @@ int taa_ready(void) { return g.active && !g.up && !g.failed && g.frame >= g.retr
 static int layer_on(void) {
     static int v = -1;
     if (v < 0) {
-        /* Breath of the Wild 1.9.0 on the Mac only (2026-11-25): its pass layout is the one examined; TotK, iOS and zeldaVR
+        /* Breath of the Wild 1.9.0 on the Mac only: its pass layout is the one examined; TotK, iOS and zeldaVR
            keep their picture unless TOTK_TAA_LAYER=1 asks for it. TOTK_TAA_LAYER=0 turns it off for A/B. */
 #if defined(GAME_BOTW190) && !TARGET_OS_IPHONE
         int def = 1;
@@ -203,7 +203,7 @@ id<MTLTexture> taa_lit_pass(MTL4RenderPassDescriptor *pd) {
     g.lit_cur = -1;
     if (!layer_on() || !g.active || g.up || !g.depth || !g.scene_root) return nil;   // g.depth: the G-buffer pass came this frame
     id<MTLTexture> c0 = pd.colorAttachments[0].texture;
-    /* the scene alone: the compose draw samples a view of the texture the passes render into (BotW 1.9.0, 2026-11-25) */
+    /* the scene alone: the compose draw samples a view of the texture the passes render into (BotW 1.9.0) */
     if (!c0 || (__bridge void *)(c0.parentTexture ?: c0) != g.scene_root || pd.colorAttachments[1].texture) return nil;
     g.lit_cur = g.lit_n++;
     if (g.lit_cur + 1 != g.lit_learn || g.lit_frame == g.frame + 1 || !taa_ready() || !g.layer_ps) return nil;
@@ -955,8 +955,8 @@ void taa_stats(char *out, size_t n) {
              (unsigned long long)g.frame, (unsigned long long)g.done, (unsigned long long)g.fast_done, g.fast && !g.fast_failed ? "fast" : "MetalFX",
              (unsigned long long)g.resets, (unsigned long long)g.missing, (unsigned long long)g.layer_done);
 }
-/* TOTK_TAA_DUMP (see the header). Added 2026-11-25 to look at what edge smoothing is given where moving things lag
-   (docs/superpowers/specs/2026-11-25-botw-edge-smoothing-design.md). Waits for the GPU: diagnostic runs only. */
+/* TOTK_TAA_DUMP (see the header), to look at what edge smoothing is given where moving things lag. Waits for the GPU:
+   diagnostic runs only. */
 static _Atomic int g_dump_left;
 void taa_dump_arm(int frames) { atomic_store(&g_dump_left, frames == 1 ? 3 : frames > 0 ? frames : 0); TLOG("dump armed: %d frames", atomic_load(&g_dump_left)); }
 int taa_dump_due(void) {

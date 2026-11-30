@@ -1,8 +1,8 @@
-"""TOTK_TAA_DUMP (diagnostic, 2026-11-25): the edge smoothing's inputs and output of three anti-aliased frames as raw files,
+"""TOTK_TAA_DUMP (diagnostic): the edge smoothing's inputs and output of three anti-aliased frames as raw files,
 armed in play by "flag taa_dump 1". It must cost nothing unless asked for (no getenv result, no dump), must run whether or
 not frame interpolation is on (the MetalFX interpolation dump only runs inside its present path), and must wait for the
 GPU before it reads the textures, or it would save the previous frame's contents.
-Read, not run: the game run is in the story (docs/superpowers/plans/2026-11-25-botw-edge-smoothing.md, Task 2)."""
+Read, not run: the game run is in the story."""
 from pathlib import Path
 import re
 import unittest

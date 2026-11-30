@@ -58,11 +58,11 @@ def real(text):   # totk_taa.m: the visionOS stubs first, the real code after th
 
 
 class Hooks(unittest.TestCase):
-    """Slice 2 (2026-11-25): the HDR scene is copied before the first pass that blends into it (learned per frame), and
+    """The HDR scene is copied before the first pass that blends into it (learned per frame), and
     taa_encode turns the changing part of what those passes added into mask."""
 
     def test_scene_matched_through_views(self):
-        # the compose draw samples a view of the scene; the passes render into its parent (BotW 1.9.0, 2026-11-25 log):
+        # the compose draw samples a view of the scene; the passes render into its parent (BotW 1.9.0's log):
         # both sides are compared by their root texture, or no scene pass is ever found
         lit = body(real(TAA), 'id<MTLTexture> taa_lit_pass(MTL4RenderPassDescriptor *pd) {')
         self.assertIn('c0.parentTexture ?: c0', lit)
@@ -78,7 +78,7 @@ class Hooks(unittest.TestCase):
         self.assertRegex(TAA, r'void \*scene_root;')
 
     def test_layer_on_only_in_botw_190_on_the_mac(self):
-        # TotK, iOS and zeldaVR (1.6.0) keep their picture (spec constraint): the layer defaults off outside BotW 1.9.0 Mac
+        # TotK, iOS and zeldaVR (1.6.0) keep their picture: the layer defaults off outside BotW 1.9.0 Mac
         on = body(real(TAA), 'static int layer_on(void) {')
         self.assertIn('#if defined(GAME_BOTW190) && !TARGET_OS_IPHONE', on)
 
