@@ -115,7 +115,7 @@ app: runtime shader-tools $(OUT)/launcher $(OUT)/AppIcon.icns
 	  '<key>NSHighResolutionCapable</key><true/>' \
 	  '<key>BY3WorkFolder</key><string>$(abspath $(WORK))</string>' \
 	  '</dict></plist>' > "$(APP)/Contents/Info.plist"
-	codesign --force --sign - "$(APP)"
+	codesign --force --sign - -r='designated => identifier "org.macnativegames.by3"' "$(APP)"   # the bundle ID as requirement (build_app.sign_app)
 	@echo "built $(APP) (game data stay in $(abspath $(WORK)))"
 
 # Install the (small) app where Launchpad and Spotlight look: /Applications, or ~/Applications when that is not writable.

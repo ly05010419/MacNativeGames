@@ -17,6 +17,7 @@ You must own the game: use your own NSPs and the `prod.keys` and system firmware
 |---|---|
 | Check what is missing | `make doctor` |
 | Build and run the game | [Build and run](#build-and-run) |
+| Build the app in one command (what MNG Launcher runs) | `python3 build.py <base.nsp> -k prod.keys --update <4.0.0.nsp> --firmware <NCA folder> --work <folder> -o <app>` |
 | See what works | [Status](#status-1-november-2026) |
 | Run it without pressing through the intro | [Test runs](#test-runs) |
 | A part is missing or crashes | [Known gaps](#known-gaps) |
@@ -65,6 +66,8 @@ From `games/pokesv`:
 3. `make extract BASE=<base>.nsp UPDATE=<update 4.0.0>.nsp KEYS=prod.keys FIRMWARE=<firmware NCA folder>`
 4. `make rewrite verify prepare`. The rewrite takes about 1.5 minutes, the check another 1.5. **`make verify` must end with 0 failures and 0 divergent sites on all three modules.**
 5. `make -j runtime shader-tools`, then `make boot`.
+
+`build.py` runs steps 2 to 5 and `make app` in one go, with the work folder outside this folder, each step skipped when its verified output is there (`python3 build.py --help`). It needs `--update`, refuses add-ons, and does not run `make verify`: its rewrite must be byte-identical to `rewritten_sha256` in `assets/expected-v4.0.0.json`.
 
 `make boot` opens the game window and writes its log to `PSV_build/logs/boot.log`, with a copy kept as `play-<date>.log` (test runs overwrite `boot.log`). Saves go to `PSV_build/user-data`. The first start translates shaders as they are met. Later starts load them from the cache.
 

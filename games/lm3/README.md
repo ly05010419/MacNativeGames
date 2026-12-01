@@ -13,17 +13,31 @@ is in this repository; the generated folders (`extracted/`, `rewritten/`, `build
 
 ## Inputs
 
-- Base game `0100DCA0064A6000` as a card image (XCI: the shared fonts come from its system update partition) and
-  update 1.2.0 `0100DCA0064A6800` (NSP).
+- Base game `0100DCA0064A6000` as a card image (XCI) or NSP, and update 1.2.0 `0100DCA0064A6800` (NSP).
 - The code comes from the update; the RomFS is the base merged with the update (pinned hactool, BKTR).
+- The system shared fonts: from a card image's own system update partition, or from an unpacked firmware NCA folder
+  (`--firmware`), or a verified fonts folder (`--shared-fonts`, MNG Launcher's open-source fonts among them).
 
 ## Build and play
 
-Needs macOS 26 on Apple silicon, the Xcode command line tools and Python 3.14 ([python.org](https://www.python.org/downloads/macos/)); opus and libvpx come with the build (pinned sources, made once per Mac by `tools/deps`; no Homebrew). From
-`games/lm3`:
+Needs macOS 26 on Apple silicon, the Xcode command line tools and Python 3.14 ([python.org](https://www.python.org/downloads/macos/)); opus and libvpx come with the build (pinned sources, made once per Mac by `tools/deps`; no Homebrew).
+
+**One command** (what MNG Launcher runs; every step in a copy of this folder in the work folder, nothing written here):
 
 ```sh
-python3.14 -m venv .venv && .venv/bin/pip install -r requirements.txt
+python3.14 games/lm3/build.py "<base>.xci" -k prod.keys --update "<update 1.2.0>.nsp" [--work <folder>] [-o "<app>"]
+# from an NSP: add --firmware <unpacked firmware NCA folder> or --shared-fonts <fonts folder>
+```
+
+It makes `<work>/venv` from `requirements.txt`, takes hactool from `build_app.py` (the same pinned commit and changes
+as `tools/hactool.patch`), then extracts and checks the 1.2.0 code, rewrites it, merges and verifies the RomFS, takes
+the fonts, builds the runtime and packs the app as `<app>.partial`, which replaces the app only when it is complete. A
+rebuild reuses every verified step of the same work folder.
+
+**By hand**, from `games/lm3`:
+
+```sh
+python3.14 -m venv .venv && .venv/bin/pip install -r requirements.txt   # requirements-dev.txt adds unicorn (verify-rewrites)
 make extract ROM="<base>.xci" UPDATE="<update 1.2.0>.nsp" KEYS=prod.keys   # code, RomFS, shared fonts (builds hactool)
 make rewrite                                                              # the four code modules for Apple silicon
 make app ROM="<base>.xci" KEYS=prod.keys                                  # Luigi's Mansion 3.app
@@ -31,18 +45,22 @@ open "Luigi's Mansion 3.app"
 ```
 
 `ROM`, `UPDATE` and `KEYS` can go in a `local.mk` instead (git-ignored). `make verify-rewrites` re-runs the rewriter's
-equivalence check (emulator, random states): 0 divergent sites in all four modules, 24,300 sites in `main`.
+equivalence check (emulator, random states; needs `requirements-dev.txt`): 0 divergent sites in all four modules,
+24,300 sites in `main`.
 
-The app is a small bundle that runs the game from this folder; do not move or delete it. Saves and the shader cache go
-to `~/Library/Application Support/MacNativeGames/LM3`, the log to `~/Library/Logs/MacNativeGames/lm3.log`. Its icon is
-the game's own, from the game's control data.
+The app carries the game: the runtime, the shader tools, the rewritten code, the RomFS and the fonts are in
+`Contents/Resources/game` (cloned: no extra space on the same volume), so it keeps working when the build folder is
+moved or deleted. Saves, the shader cache and `controls.txt` go to `~/Library/Application Support/MacNativeGames/LM3`,
+the log to `~/Library/Logs/MacNativeGames/lm3.log`; the game writes nothing inside the app. Its icon is the game's own,
+from the game's control data.
 
 **First launch:** the game ships about 5,000 shader programs. They are translated for Metal in the background from the
 title screen on and kept in the shader cache, so the first launch is busier and an unseen shader can still cause a short
 stutter the first time.
 
-**Cheats:** put an Atmosphère cheat file for this build ID (`98B7F5E7E13B1A4D`) at `build/cheats.txt` before
-`make app` and the app gets a Cheats menu; nothing is downloaded.
+**Cheats:** put an Atmosphère cheat file for this build ID (`98B7F5E7E13B1A4D`) at
+`~/Library/Application Support/MacNativeGames/LM3/cheats.txt` (or at `build/cheats.txt` before `make app`) and the app
+gets a Cheats menu; nothing is downloaded.
 
 ## What differs from Tears of the Kingdom
 

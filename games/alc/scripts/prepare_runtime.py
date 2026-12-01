@@ -165,7 +165,10 @@ def romfs_config(work, out):
 
 def shared_fonts_config(work, out):
     """The six system fonts, when extracted to <work>/extracted/firmware/shared-fonts (as the TotK build does).
-    The NSPs do not contain them; without them the rows are empty and the runtime stops if the game asks for one."""
+    The NSPs do not contain them; without them the rows are empty and the runtime stops if the game asks for one.
+    Each row names its file relative to the work folder, which the runtime runs in (make boot, app/launcher.m chdir) as
+    it reads extracted/v101/romfs: a self-contained app carries the fonts in its own Contents/Resources/work, so it
+    must not read them from the work folder that built it (gone once MNG Launcher's Storage page deletes it)."""
     folder = work / 'extracted/firmware/shared-fonts'
     if not (folder / 'manifest.json').exists():
         rows = ['{"",0ULL,0ULL,""}'] * 6
@@ -177,7 +180,7 @@ def shared_fonts_config(work, out):
         for f in manifest['fonts']:
             path = folder / f"{f['type']}-{f['name']}.bfttf"
             assert path.stat().st_size == f['bfttf_bytes'] == f['font_bytes'] + 8
-            rows.append(f'{{"{path}",{f["bfttf_bytes"]}ULL,{f["font_bytes"]}ULL,"{f["sha256"]}"}}')
+            rows.append(f'{{"{path.relative_to(work)}",{f["bfttf_bytes"]}ULL,{f["font_bytes"]}ULL,"{f["sha256"]}"}}')
         state = 'loaded from ' + str(folder)
     (out / 'shared_fonts_config.h').write_text('#define SHARED_FONT_COUNT 6\n#define SHARED_FONT_ROWS ' + ','.join(rows) + '\n')
     return state

@@ -1,5 +1,4 @@
-# What the Luigi's Mansion 3 scripts need (Python 3.14).
+# What the Luigi's Mansion 3 scripts need to build the app (Python 3.14); all of them are in MNG Launcher's offline store.
 cryptography==50.0.2   # decrypting the card image and the update (NCA / XCI / NSP)
 lz4==4.4.5             # the code modules (NSO segments)
 capstone==5.0.9        # the code rewriter's disassembler
-unicorn==2.1.4         # make verify-rewrites only: the rewriter's equivalence check

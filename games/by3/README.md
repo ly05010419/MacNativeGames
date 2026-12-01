@@ -34,6 +34,16 @@ make prepare patches mods app PY=$PY GAME="<update>.nsp" KEYS=prod.keys
 open "Bayonetta 3.app"
 ```
 
+The same steps in one command (what MNG Launcher runs; every output in the work folder, this folder only read):
+
+```sh
+python3 build.py "<base>.nsp" -k prod.keys --update "<update>.nsp" [--firmware <NCA folder> | --shared-fonts <folder>] \
+  --work <work folder> -o "<apps>/Bayonetta 3.app"
+```
+
+It also writes the fixed 900p patch (`scripts/make_res_patch.py 1600 900`) and reads mods from `<work>/../mods`, where
+the app looks for them.
+
 Optional mods go in `mods/`: exefs patches as `mods/1.2.0/<name>/exefs/*.pchtxt`, RomFS mods as `mods/<name>/romfs/`.
 The app keeps running the game from `BY3_build`; do not move or delete it.
 

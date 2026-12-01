@@ -80,7 +80,11 @@ _DISPLAY_VERSIONS = {'acnh': {'1.2.1': 458752, '3.0.1': 2097152, '3.0.3': 222822
                      'xc3': {'2.2.1': 720896}, 'mvdk': {'1.0.1': 65536}, 'wonder': {'1.2.1': 327680},
                      # the second batch: Octopath Traveler 0's three updates (games/ot0/assets/expected-v1.0.*.json
                      # 'version'); Smash and Ori pin no title version (their builds check the update by its code hashes)
-                     'ot0': {'1.0.3': 196608, '1.0.4': 262144, '1.0.5': 327680}}
+                     'ot0': {'1.0.3': 196608, '1.0.4': 262144, '1.0.5': 327680},
+                     # the third batch: the update each builds (assets/expected-v*.json 'version'; Persona 5 Royal's
+                     # 'version_raw'). Arceus's manifest says 65793 for 1.1.1, not a title version a build checks (its
+                     # build tells the update by its code hashes), and Luigi's Mansion 3 pins none (main's SHA-256)
+                     'pokesv': {'4.0.0': 786432}, 'by3': {'1.2.0': 131072}, 'alc': {'1.0.1': 65536}, 'p5r': {'1.0.2': 65536}}
 # Those four: the title versions each build takes (the base's 0 and its one update; Kirby builds 1.0.0 only)
 PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v221 (expected-v2.2.1.json)
                  'kirby': {0},            # games/kirby/scripts/build_kirby.py: "Updates are not supported yet"
@@ -89,7 +93,15 @@ PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v
                  # the second batch (user 2026-12-01: "第一档 加入"); None: any update, which the build checks by hash
                  'ssbu': None,            # games/ssbu/scripts/build_ssbu.py: 13.0.2 or 13.0.5, by verified ExeFS hashes
                  'ot0': {0, 196608, 262144, 327680},   # games/ot0/scripts/versions.py: 1.0.3, 1.0.4, 1.0.5
-                 'ori': None}             # games/ori/scripts/build_ori.py: 1.0.1, by its ExeFS hashes (expected-v101.json)
+                 'ori': None,             # games/ori/scripts/build_ori.py: 1.0.1, by its ExeFS hashes (expected-v101.json)
+                 # the third batch (2026-12-01): each builds one version, from its update
+                 'pokesv': {0, 786432},   # games/pokesv/build.py: 4.0.0 only (assets/expected-v4.0.0.json), its update required
+                 'pla': None,             # games/pla/build.py: 1.1.1 only, by its ExeFS hashes (assets/expected-v1.1.1.json)
+                 'unicorn': {0, 262144},  # games/unicorn/build.py: 1.05 (Asia) only (VERSION v262144), its update required
+                 'by3': {0, 131072},      # games/by3/build.py: 1.2.0 only (assets/expected-v1.2.0.json), its update required
+                 'alc': {0, 65536},       # games/alc/build.py: 1.0.1 only (assets/expected-v1.0.1.json)
+                 'lm3': None,             # games/lm3/build.py: 1.2.0 only, by main's SHA-256 (scripts/prepare_runtime.py MAIN_120)
+                 'p5r': {0, 65536}}       # games/p5r/build.py: 1.0.2 only (assets/expected-1.0.2.json version_raw)
 # The games that compile their shaders with Xcode's Metal compiler while building (as Ocarina of Time): Xenoblade Chronicles
 # 3 (make shader-libs, scripts/build_shader_libs.py), Kirby (scripts/precompile_cached_shaders.py) and Smash (make
 # shader-libs: its scripts/build_shader_libs.py exits without a Metal toolchain) stop there without it. Ori compiles its
@@ -97,7 +109,10 @@ PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v
 METAL_GAMES = ('xc3', 'kirby', 'ssbu')
 # The games that take no system fonts: no fonts block or open-source fonts for them (TMNT after PR #2125; Dread's build
 # extracts its own; Octopath Traveler 0's runtime reads none: games/ot0/scripts/build_ot0.py has no fonts step)
-NO_SYSTEM_FONTS = ('dread', 'tmnt', 'ot0')
+# The third batch: Arceus (on the Mac its runtime serves macOS's Arial Unicode, runtime/shared_font.c), Unicorn Overlord
+# and Bayonetta 3 (they draw with their own fonts; games/<game>/build.py font_source: none is fine) take the fonts given
+# but need none; Persona 5 Royal asks for no system font (app/launcher.c; its build.py does not use the fonts given)
+NO_SYSTEM_FONTS = ('dread', 'tmnt', 'ot0', 'pla', 'unicorn', 'by3', 'p5r')
 
 
 def _version(name, game=None):
@@ -608,12 +623,43 @@ def _port_blocks(p):
     if p.game == 'ori' and not p.update and GAME_SUFFIXES.get(Path(p.base).suffix.lower()) == 'nsp':
         p.blocks.append(t('Ori and the Blind Forest is built as 1.0.1: drop its 1.0.1 update (NSP) next to the base game',
                           '奥日与黑暗森林 终极版要打包成 1.0.1：请和本体一起放入 1.0.1 更新（NSP）'))
-    if p.game in ('kirby', 'mvdk', 'wonder', 'ot0', 'ori') and p.dlc:
-        p.blocks.append(t(f'{repo.GAMES[p.game]} does not accept add-on packages', f'{_ZH_NAMES[p.game]}不接收附加内容包'))
+    one = _ONE_VERSION.get(p.game)
+    if one:
+        name, zh, shown, card_holds_it = one
+        if not p.update and not (card_holds_it and GAME_SUFFIXES.get(Path(p.base).suffix.lower()) == 'xci'):
+            where = ' (or a card image holding it)' if card_holds_it else ''
+            zh_where = '（或用带这个更新的卡带镜像）' if card_holds_it else ''
+            p.blocks.append(t(f'{name} is built as {shown}: drop its {shown} update (NSP) next to the base game{where}',
+                              f'{zh}要打包成 {shown}：请和本体一起放入 {shown} 更新（NSP）{zh_where}'))
+        elif wrong_update:
+            p.blocks.append(t(f'{name} builds {shown} only: this update is another version',
+                              f'{zh}只能打包 {shown}：这个更新是别的版本'))
+    # games/p5r/build.py suffix_ok: a compressed package is refused (its scripts read .nsp and .xci only)
+    if p.game == 'p5r' and any(Path(f).suffix.lower() in ('.nsz', '.xcz') for f in (p.base, p.update) if f):
+        p.blocks.append(t('Persona 5 Royal is not built from compressed packages (.nsz, .xcz): decompress it to an .nsp / .xci first',
+                          '女神异闻录5 皇家版不能用压缩包（.nsz、.xcz）打包：请先解压成 .nsp / .xci'))
+    # Unicorn Overlord takes its two add-ons (games/unicorn/build.py --dlc, each pinned by its package hash)
+    if p.game in ('kirby', 'mvdk', 'wonder', 'ot0', 'ori', 'pokesv', 'pla', 'by3', 'alc', 'lm3', 'p5r') and p.dlc:
+        p.blocks.append(t(f'{_EN_NAMES.get(p.game, repo.GAMES[p.game])} does not accept add-on packages',
+                          f'{_ZH_NAMES[p.game]}不接收附加内容包'))
+
+
+# The third batch (2026-12-01): each builds one version, from its update (games/<game>/build.py NEEDS_UPDATE): (name, its
+# Chinese name, the version, whether a card image may hold the update instead: Arceus's and Astral Chain's builds take a
+# card holding it, and refuse a base NSP without --update)
+_ONE_VERSION = {'pokesv': ('Pokémon Violet', '宝可梦 紫', '4.0.0', False),
+                'pla': ('Pokémon Legends: Arceus', '宝可梦传说 阿尔宙斯', '1.1.1', True),
+                'unicorn': ('Unicorn Overlord', '圣兽之王', '1.05', False),   # the Asian release (010054B01AD92000)
+                'by3': ('Bayonetta 3', '猎天使魔女3', '1.2.0', False),
+                'alc': ('Astral Chain', '异界锁链', '1.0.1', True),
+                'lm3': ("Luigi's Mansion 3", '路易吉洋馆3', '1.2.0', False),
+                'p5r': ('Persona 5 Royal', '女神异闻录5 皇家版', '1.0.2', False)}
+_EN_NAMES = {game: one[0] for game, one in _ONE_VERSION.items()}
 
 
 _ZH_NAMES = {'xc3': '异度神剑3 ', 'kirby': '星之卡比 探索发现', 'mvdk': '马力欧 vs. 大金刚', 'wonder': '超级马力欧兄弟 惊奇',
-             'ssbu': '任天堂明星大乱斗 特别版', 'ot0': '歧路旅人0', 'ori': '奥日与黑暗森林 终极版'}
+             'ssbu': '任天堂明星大乱斗 特别版', 'ot0': '歧路旅人0', 'ori': '奥日与黑暗森林 终极版',
+             **{game: one[1] for game, one in _ONE_VERSION.items()}}
 
 
 def report(paths, work=None, open_fonts=False):

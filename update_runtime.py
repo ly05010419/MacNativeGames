@@ -73,13 +73,25 @@ FULL_BUILD_ONLY = {'org.macnativegames.xc3': ('xc3', 'Xenoblade Chronicles 3'),
                    # the second batch (user 2026-12-01: "第一档 加入")
                    'org.macnativegames.ssbu': ('ssbu', 'Super Smash Bros. Ultimate'),
                    'org.macnativegames.ot0': ('ot0', 'Octopath Traveler 0'),
-                   'org.macnativegames.ori': ('ori', 'Ori and the Blind Forest')}
+                   'org.macnativegames.ori': ('ori', 'Ori and the Blind Forest'),
+                   # the third batch (2026-12-01)
+                   'org.macnativegames.pokesv': ('pokesv', 'Pokémon Violet'),
+                   'org.macnativegames.pla': ('pla', 'Pokémon Legends: Arceus'),
+                   'org.macnativegames.unicorn': ('unicorn', 'Unicorn Overlord'),
+                   'org.macnativegames.by3': ('by3', 'Bayonetta 3'),
+                   'org.macnativegames.alc': ('alc', 'Astral Chain'),
+                   'org.macnativegames.lm3': ('lm3', "Luigi's Mansion 3"),
+                   'org.macnativegames.p5r': ('p5r', 'Persona 5 Royal')}
 # Per game, as two games can share a display version (Mario vs. Donkey Kong's and Ori's 1.0.1 are different updates). The
 # first four: 'v<title version>'; Smash and Ori pin no title version, so their own version folders (runtime/game_version.h
-# TOTK_GAME_DIR); Octopath Traveler 0 its title versions (assets/expected-v1.0.*.json 'version').
+# TOTK_GAME_DIR); Octopath Traveler 0 its title versions (assets/expected-v1.0.*.json 'version'). The third batch: each
+# its one version folder (games/<game>/build.py VERSION, runtime/game_version.h TOTK_GAME_DIR); Persona 5 Royal's folder is
+# 'local', so its title version (assets/expected-1.0.2.json version_raw).
 FULL_BUILD_VERSIONS = {'xc3': {'2.2.1': 'v720896', '1.0.0': 'v0'}, 'kirby': {'1.0.0': 'v0'}, 'mvdk': {'1.0.1': 'v65536'},
                        'wonder': {'1.2.1': 'v327680', '1.0.0': 'v0'}, 'ssbu': {'13.0.2': 'v1302', '13.0.5': 'v1305'},
-                       'ot0': {'1.0.3': 'v196608', '1.0.4': 'v262144', '1.0.5': 'v327680'}, 'ori': {'1.0.1': 'v101'}}
+                       'ot0': {'1.0.3': 'v196608', '1.0.4': 'v262144', '1.0.5': 'v327680'}, 'ori': {'1.0.1': 'v101'},
+                       'pokesv': {'4.0.0': 'v400'}, 'pla': {'1.1.1': 'v1101'}, 'unicorn': {'1.05': 'v262144'},
+                       'by3': {'1.2.0': 'v120'}, 'alc': {'1.0.1': 'v101'}, 'lm3': {'1.2.0': 'v120'}, 'p5r': {'1.0.2': 'v65536'}}
 
 
 def full_build_only(app):

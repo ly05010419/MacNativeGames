@@ -14,6 +14,8 @@ Copied 2026-10-29, sources at repo commit 6b0c377 (by3) and 6b0c377 (totk):
   Changed since the copy: the sparse base layer is gone — this base is a complete card image, so the
   indirect table's storage-0 reads go to the already-verified base `romfs.bin`, shifted by the base
   section's own level-5 offset; both Program NCAs are selected with `extract_exefs.program_nca`.
+  Since 2026-12-01 the update may be a file of its own (`merge_romfs.py <base> <update> ...`, as by3's merger opens
+  its two NSPs): the base Program NCA comes from the first file, the update's from the second.
 
 ## third_party/d2r/ (the NSO rewriter and its checkers)
 

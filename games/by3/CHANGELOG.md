@@ -439,3 +439,15 @@ on this machine.
 - **Softness.** The user's setup (log): 900p internal, MetalFX spatial 1600x900 -> 3840x2160 (x2.4) at 120 Hz full
   screen, pacing fine (p99 about 9 ms). The softness most likely comes from that upscale, and the UI is upscaled with
   the scene. The game has no TAA, so it has no jitter and no velocity buffer for MetalFX temporal.
+
+### 2026-12-01: one command for MNG Launcher (`build.py`)
+
+`build.py <base> -k <keys> --update <1.2.0> [--firmware F | --shared-fonts S] --work W -o <app>` runs the README's steps
+in order in the work folder (extract_code.py, patch_nso.py ×3 with `DM_RULESET=native DM_PRIVATE_GATES=0`,
+prepare_modules.py, merge_romfs.py, the fonts, `make shader-tools`, `make prepare`, the patches and RomFS mods of
+`<work>/../mods` where the app looks, `make_res_patch.py 1600 900`, `make runtime`, `make app`), each skipped when its
+output matches `assets/expected-v1.2.0.json`; this folder is only read. The app is made as `<name>.app.partial`, records
+`BY3WorkFolder` (real path) and `MNGWorkFolder` / `MNGSourceRepo` / `MNGBuildPython`, and is signed with its bundle ID as
+the designated requirement (the Makefile's `codesign` too). The fonts are optional (the game never asked for one).
+`requirements.txt` lost `nsz` (never imported here); Unicorn for `equiv.py` is in `requirements-dev.txt`. Checked by
+`tests/test_by3_build.py` with stand-in steps and `make -n`; no build with the game files was run.

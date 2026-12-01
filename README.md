@@ -48,37 +48,37 @@ Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `buil
 | The Legend of Zelda: Breath of the Wild | 1.6.0, 1.9.0 | Mac (up to native 4K); 1.6.0 also on iPhone and iPad | Supported | [`games/totk`](docs/install.md#breath-of-the-wild) (shared runtime), list in `games/botw` |
 | Super Smash Bros. Ultimate | 13.0.2, 13.0.5 | Mac | Community port; built from MNG Launcher | [`games/ssbu`](games/ssbu/README.md) |
 | Super Mario Odyssey | 1.3.0, 1.4.1 | Mac | Community port, early; built from MNG Launcher | [`games/odyssey`](games/odyssey/README.md) |
-| Bayonetta 3 | 1.2.0 | Mac | Community port, work in progress | [`games/by3`](games/by3/README.md) |
+| Bayonetta 3 | 1.2.0 | Mac | Community port, work in progress; built from MNG Launcher | [`games/by3`](games/by3/README.md) |
 | Super Mario Bros. Wonder | 1.0.0, 1.2.1 | Mac | Community port, early; built from MNG Launcher | [`games/wonder`](games/wonder/README.md) |
-| Pokémon Legends: Arceus | 1.1.1 | Mac | Community port, early | [`games/pla`](games/pla/README.md) |
+| Pokémon Legends: Arceus | 1.1.1 | Mac | Community port, early; built from MNG Launcher | [`games/pla`](games/pla/README.md) |
 | Ori and the Blind Forest: Definitive Edition | 1.0.1 | Mac | Community port; built from MNG Launcher | [`games/ori`](games/ori/README.md) |
 | Super Mario Party Jamboree | 2.3.0 | Mac | Community port, experimental | [`games/jamboree`](games/jamboree/README.md) |
 | WORLDEND SYNDROME | 1.0.0 | Mac | Community port, experimental | [`games/worldend`](games/worldend/README.md) |
 | Mario vs. Donkey Kong | 1.0.1 | Mac | Community port, early; built from MNG Launcher | [`games/mvdk`](games/mvdk/README.md) |
 | Metroid Dread | 2.1.0 (base + update) | Mac (validated); iPhone / iPad scripts updated, not yet built or validated on 2.1.0 | Community port, early | [`games/dread`](games/dread/README.md) |
-| Unicorn Overlord (Asian release) | 1.05 | Mac | Community port, early; DLC optional | [`games/unicorn`](games/unicorn/README.md) |
+| Unicorn Overlord (Asian release) | 1.05 | Mac | Community port, early; DLC optional; built from MNG Launcher | [`games/unicorn`](games/unicorn/README.md) |
 | The Legend of Zelda: Echoes of Wisdom | 1.1.0 | Mac | Community port, early; an app, built from MNG Launcher | [`games/eow`](games/eow/README.md) |
 | Animal Crossing: New Horizons | 1.2.1; 3.0.1, 3.0.3 (experimental) | Mac | Community port; 3.0.3 builds from MNG Launcher, 60 FPS, 120 FPS on a 120 Hz screen | [`games/acnh`](games/acnh/README.md) |
 | Octopath Traveler 0 | 1.0.3, 1.0.4, 1.0.5 | Mac | Community port, work in progress; built from MNG Launcher | [`games/ot0`](games/ot0/README.md) |
 | Hyrule Warriors: Age of Calamity | 1.3.0, 1.4.1 | Mac | Community port, experimental. A rewrite on the Zelda runtime (1.4.1) reaches the first battle at 30 fps; it has no Mac app yet | [`games/aoc`](games/aoc/README.md), [`games/aocx`](games/aocx/README.md) |
 | Mario Kart 8 Deluxe | 4.0.1 | Mac | Community port, early. A rewrite on the Zelda runtime plays VS and Grand Prix races at 60 fps; it has no Mac app yet | [`games/mk8d`](games/mk8d/README.md), [`games/mk8dx`](games/mk8dx/README.md) |
 | Kirby and the Forgotten Land | 1.0.0 | Mac | Community port, early; built from MNG Launcher | [`games/kirby`](games/kirby/README.md) |
-| Luigi's Mansion 3 | 1.2.0 | Mac | Community port, work in progress; playable | [`games/lm3`](games/lm3/README.md) |
-| Astral Chain | 1.0.1 | Mac | Community port, work in progress; the first frame is presented and the title flow runs | [`games/alc`](games/alc/README.md) |
+| Luigi's Mansion 3 | 1.2.0 | Mac | Community port, work in progress; playable; built from MNG Launcher | [`games/lm3`](games/lm3/README.md) |
+| Astral Chain | 1.0.1 | Mac | Community port, work in progress; the first frame is presented and the title flow runs; built from MNG Launcher | [`games/alc`](games/alc/README.md) |
 | Xenoblade Chronicles 3 | 1.0.0, 2.2.1 | Mac | Community port, playable; one-command build, also from MNG Launcher; a few shaders translate on first use | [`games/xc3`](games/xc3/README.md) |
-| Pokémon Violet | 4.0.0 | Mac | Community port, work in progress | [`games/pokesv`](games/pokesv/README.md) |
+| Pokémon Violet | 4.0.0 | Mac | Community port, work in progress; built from MNG Launcher | [`games/pokesv`](games/pokesv/README.md) |
 | Xenoblade Chronicles X: Definitive Edition | 1.0.0; 2.0.0 (diagnostic) | Mac | Community diagnostic host, early field gameplay; external work folder required | [`games/xcx`](games/xcx/README.md) |
 | Tomodachi Life: Living the Dream | 1.0.0 | Mac | Community port, experimental | [`games/tomodachi`](games/tomodachi/README.md) |
 | The Legend of Zelda: Link's Awakening | 1.1.0 | Mac | Community port, experimental | [`games/la`](games/la/README.md) |
 | The Legend of Zelda: Skyward Sword HD | 1.0.1 | Mac | Community port, experimental | [`games/ss`](games/ss/README.md) |
 | Teenage Mutant Ninja Turtles: Shredder's Revenge | 1.0.0 | Mac; iPad target | Community port, experimental; not yet validated as a complete game | [`games/tmnt`](games/tmnt/README.md) |
-| Persona 5 Royal | 1.0.2 | Mac | Early: title, menus and the opening casino at the game's 30 fps, as a Mac app; battles and longer saves not tested | [`games/p5r`](games/p5r/README.md) |
+| Persona 5 Royal | 1.0.2 | Mac | Early: title, menus and the opening casino at the game's 30 fps, as a Mac app; battles and longer saves not tested; built from MNG Launcher | [`games/p5r`](games/p5r/README.md) |
 | The Witcher 3: Wild Hunt | 4.04b | Mac | Bring-up: the first in-engine scene, and gameplay at Kaer Morhen from a save, at 30 fps; no Mac app yet | [`games/w3`](games/w3/README.md) |
 | 明星三缺一 2013 | v0 | Mac | Early: title, menus and a game of mahjong against the AI at 30 fps, as a Mac app | [`games/mj2013`](games/mj2013/README.md) |
 
 Community ports keep their own runtime, graphics layer and scripts in their folder.
 
-**MNG Launcher** builds Tears of the Kingdom, Breath of the Wild, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0 and Ori and the Blind Forest: Definitive Edition. Launcher 1.1.3 also builds Skyward Sword HD and WORLDEND SYNDROME; later releases do not. Every other game here is built with the steps in its folder.
+**MNG Launcher** builds Tears of the Kingdom, Breath of the Wild, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3 and Persona 5 Royal. Launcher 1.1.3 also builds Skyward Sword HD and WORLDEND SYNDROME; later releases do not. Every other game here is built with the steps in its folder.
 
 ### VR: Tears of the Kingdom and Breath of the Wild on a Meta Quest 3 (6DoF)
 
@@ -267,37 +267,37 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 塞尔达传说 旷野之息 | 1.6.0、1.9.0 | Mac（最高原生 4K）；1.6.0 也能在 iPhone 和 iPad 上玩 | 正式支持 | [`games/totk`](docs/install.zh-CN.md#旷野之息)（共用运行时），清单在 `games/botw` |
 | 任天堂明星大乱斗 特别版 | 13.0.2、13.0.5 | Mac | 社区移植；可在 MNG Launcher 里打包 | [`games/ssbu`](games/ssbu/README.md) |
 | 超级马力欧 奥德赛 | 1.3.0、1.4.1 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/odyssey`](games/odyssey/README.md) |
-| 猎天使魔女 3 | 1.2.0 | Mac | 社区移植，开发中 | [`games/by3`](games/by3/README.md) |
+| 猎天使魔女 3 | 1.2.0 | Mac | 社区移植，开发中；可在 MNG Launcher 里打包 | [`games/by3`](games/by3/README.md) |
 | 超级马力欧兄弟 惊奇 | 1.0.0、1.2.1 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/wonder`](games/wonder/README.md) |
-| 宝可梦传说 阿尔宙斯 | 1.1.1 | Mac | 社区移植，早期 | [`games/pla`](games/pla/README.md) |
+| 宝可梦传说 阿尔宙斯 | 1.1.1 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/pla`](games/pla/README.md) |
 | 奥日与黑暗森林 终极版 | 1.0.1 | Mac | 社区移植；可在 MNG Launcher 里打包 | [`games/ori`](games/ori/README.md) |
 | 超级马力欧派对 空前盛会 | 2.3.0 | Mac | 社区移植，实验 | [`games/jamboree`](games/jamboree/README.md) |
 | WORLDEND SYNDROME | 1.0.0 | Mac | 社区移植，实验 | [`games/worldend`](games/worldend/README.md) |
 | 马力欧 vs. 大金刚 | 1.0.1 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/mvdk`](games/mvdk/README.md) |
 | 密特罗德 生存恐惧 | 2.1.0（本体 + 更新） | Mac（已验证）；iPhone / iPad 脚本已更新，尚未在 2.1.0 上构建或验证 | 社区移植，早期 | [`games/dread`](games/dread/README.md) |
-| 圣兽之王（亚洲版） | 1.05 | Mac | 社区移植，早期；DLC 可选 | [`games/unicorn`](games/unicorn/README.md) |
+| 圣兽之王（亚洲版） | 1.05 | Mac | 社区移植，早期；DLC 可选；可在 MNG Launcher 里打包 | [`games/unicorn`](games/unicorn/README.md) |
 | 塞尔达传说 智慧的再现 | 1.1.0 | Mac | 社区移植，早期；有 App，可在 MNG Launcher 里打包 | [`games/eow`](games/eow/README.md) |
 | 集合啦！动物森友会 | 1.2.1；3.0.1、3.0.3（实验性） | Mac | 社区移植；3.0.3 可在 MNG Launcher 里打包，60 帧，120 Hz 屏幕上 120 帧 | [`games/acnh`](games/acnh/README.md) |
 | 歧路旅人0 | 1.0.3、1.0.4、1.0.5 | Mac | 社区移植，开发中；可在 MNG Launcher 里打包 | [`games/ot0`](games/ot0/README.md) |
 | 塞尔达无双 灾厄启示录 | 1.3.0、1.4.1 | Mac | 社区移植，实验。塞尔达运行时上的重写版（1.4.1）能打到第一场战斗，30 帧，还没有 Mac App | [`games/aoc`](games/aoc/README.md)、[`games/aocx`](games/aocx/README.md) |
 | 马力欧卡丁车8 豪华版 | 4.0.1 | Mac | 社区移植，早期。塞尔达运行时上的重写版能跑对战和大奖赛，60 帧，还没有 Mac App | [`games/mk8d`](games/mk8d/README.md)、[`games/mk8dx`](games/mk8dx/README.md) |
 | 星之卡比 探索发现 | 1.0.0 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/kirby`](games/kirby/README.md) |
-| 路易吉洋馆3 | 1.2.0 | Mac | 社区移植，开发中；可以玩 | [`games/lm3`](games/lm3/README.md) |
-| 异界锁链 | 1.0.1 | Mac | 社区移植，开发中；能出第一帧，标题流程能走 | [`games/alc`](games/alc/README.md) |
+| 路易吉洋馆3 | 1.2.0 | Mac | 社区移植，开发中；可以玩；可在 MNG Launcher 里打包 | [`games/lm3`](games/lm3/README.md) |
+| 异界锁链 | 1.0.1 | Mac | 社区移植，开发中；能出第一帧，标题流程能走；可在 MNG Launcher 里打包 | [`games/alc`](games/alc/README.md) |
 | 异度神剑3 | 1.0.0、2.2.1 | Mac | 社区移植，可玩；一条命令打包，也可在 MNG Launcher 里打包；少数着色器首次使用时才翻译 | [`games/xc3`](games/xc3/README.md) |
-| 宝可梦 紫 | 4.0.0 | Mac | 社区移植，开发中 | [`games/pokesv`](games/pokesv/README.md) |
+| 宝可梦 紫 | 4.0.0 | Mac | 社区移植，开发中；可在 MNG Launcher 里打包 | [`games/pokesv`](games/pokesv/README.md) |
 | 异度神剑 X 终极版 | 1.0.0；2.0.0（诊断） | Mac | 社区诊断宿主，首区域可探索；需要外部工作目录 | [`games/xcx`](games/xcx/README.md) |
 | 朋友收集 梦想生活 | 1.0.0 | Mac | 社区移植，实验性 | [`games/tomodachi`](games/tomodachi/README.md) |
 | 塞尔达传说 织梦岛 | 1.1.0 | Mac | 社区移植，实验性 | [`games/la`](games/la/README.md) |
 | 塞尔达传说 御天之剑 HD | 1.0.1 | Mac | 社区移植，实验性 | [`games/ss`](games/ss/README.md) |
 | 忍者神龟：施莱德的复仇 | 1.0.0 | Mac；有 iPad 目标 | 社区移植，实验性；还没有作为完整游戏验证过 | [`games/tmnt`](games/tmnt/README.md) |
-| 女神异闻录 5 皇家版 | 1.0.2 | Mac | 早期：标题、菜单和开场赌场，游戏原本的 30 帧，有 Mac App；战斗和长时间存读档没测 | [`games/p5r`](games/p5r/README.md) |
+| 女神异闻录 5 皇家版 | 1.0.2 | Mac | 早期：标题、菜单和开场赌场，游戏原本的 30 帧，有 Mac App；战斗和长时间存读档没测；可在 MNG Launcher 里打包 | [`games/p5r`](games/p5r/README.md) |
 | 巫师 3：狂猎 | 4.04b | Mac | 开发中：第一个引擎内场景，以及读档后在凯尔莫罕游玩，30 帧；还没有 Mac App | [`games/w3`](games/w3/README.md) |
 | 明星三缺一 2013 | v0 | Mac | 早期：标题、菜单和一局对电脑的麻将，30 帧，有 Mac App | [`games/mj2013`](games/mj2013/README.md) |
 
 社区移植的游戏各自在自己的目录里带一份运行时、图形层和脚本。
 
-**MNG Launcher** 能打包：王国之泪、旷野之息、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版。Launcher 1.1.3 还能打包御天之剑 HD 和 WORLDEND SYNDROME，之后的版本不再包含。其余游戏按各自目录里的步骤构建。
+**MNG Launcher** 能打包：王国之泪、旷野之息、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版。Launcher 1.1.3 还能打包御天之剑 HD 和 WORLDEND SYNDROME，之后的版本不再包含。其余游戏按各自目录里的步骤构建。
 
 ### VR：在 Meta Quest 3 里玩王国之泪和旷野之息（6DoF）
 

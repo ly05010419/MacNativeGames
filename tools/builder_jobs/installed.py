@@ -26,7 +26,11 @@ ODYSSEY_BUNDLE = 'org.macnativegames.odyssey'   # games/odyssey/build.py
 # games/mvdk/scripts/build_mvdk.py, games/wonder/scripts/build_wonder.py
 PORT_BUNDLES = ('org.macnativegames.xc3', 'org.macnativegames.kirby', 'org.macnativegames.mvdk', 'org.macnativegames.wonder',
                 # the second batch: games/ssbu/scripts/build_ssbu.py, games/ot0/Makefile app, games/ori/scripts/build_ori.py
-                'org.macnativegames.ssbu', 'org.macnativegames.ot0', 'org.macnativegames.ori')
+                'org.macnativegames.ssbu', 'org.macnativegames.ot0', 'org.macnativegames.ori',
+                # the third batch: games/pokesv/Makefile app, games/pla/Makefile app, games/unicorn/app/Info.plist,
+                # games/by3/Makefile app, games/alc/Makefile app, games/lm3/Makefile app, games/p5r/scripts/package_app.py
+                'org.macnativegames.pokesv', 'org.macnativegames.pla', 'org.macnativegames.unicorn', 'org.macnativegames.by3',
+                'org.macnativegames.alc', 'org.macnativegames.lm3', 'org.macnativegames.p5r')
 
 
 def bundle_ids():

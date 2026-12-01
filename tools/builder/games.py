@@ -192,11 +192,90 @@ ORI = GameSpec(
     versions=(VersionSpec('v101', '1.0.1', 'expected-v101.json'),),
 )
 
+# The third batch (2026-12-01), each built by games/<game>/build.py; the pages only where they fit. No Controls page for
+# any: Astral Chain's and Persona 5 Royal's runtimes have a keyboard_map.h of their own, but their launchers set no
+# TOTK_CONTROLS (games/alc/app/launcher.m, games/p5r/app/launcher.c); Luigi's Mansion 3's sets it (its Makefile's app
+# script) but its runtime has no keyboard_map.h for the key test; the others have neither.
+# - Pokémon Violet: Storage and Saves. Its launcher (games/pokesv/app/launcher.m) keeps profile/ and shader-cache/ in PSV/,
+#   read through PSV_PROFILE_DIR and PSV_SHADER_CACHE; the app carries the game, so its work folder is only the build's.
+# - Astral Chain (ALC/, games/alc/app/launcher.m), Luigi's Mansion 3 (LM3/, games/lm3/Makefile's app script) and Persona 5
+#   Royal (P5R/, games/p5r/app/launcher.c through shared/app/app_launcher.h launcher_common_env): Storage and Saves, the
+#   profile and shader cache read through TOTK_PROFILE_DIR and TOTK_SHADER_CACHE; each app carries its game.
+# - Arceus: Saves only. Its saves are in PLA/profile (TOTK_PROFILE_DIR, games/pla/app/launcher.m), but its shader cache is
+#   inside the app (Contents/Resources/Work/build/shader-cache), which the Storage page would show as a missing PLA/ folder.
+# - Bayonetta 3: Saves only (BY3/profile, TOTK_PROFILE_DIR). Its app is thin: it runs the game from the work folder it
+#   names (BY3WorkFolder, games/by3/app/launcher.m), where its shader cache is too, so the Storage page's work folder (move
+#   it, or clean it from the command line) would take the game from the app.
+# - Unicorn Overlord: no pages, as Kirby. Its app runs the game from the work folder (UnicornWorkFolder), which holds its
+#   saves (user-data/save) and shader cache as well; nothing is in Application Support/MacNativeGames.
+# The versions are each game's one version folder (runtime/game_version.h TOTK_GAME_DIR, build.py VERSION).
+POKESV = GameSpec(
+    id='pokesv',
+    display_name='Pokémon Violet',
+    title_id='01008F6008C5E000',
+    app_name='Pokemon Violet',
+    bundle_id='org.macnativegames.pokesv',
+    data_folder='PSV',
+    assets_dir='games/pokesv/assets',
+    versions=(VersionSpec('v400', '4.0.0', 'expected-v4.0.0.json'),),   # PSV/mods/<PSVVersion> (the Makefile's VERSION)
+)
+PLA = GameSpec(
+    id='pla',
+    display_name='Pokémon Legends: Arceus',
+    title_id='01001F5010DFA000',
+    app_name='Pokemon Legends Arceus',
+    bundle_id='org.macnativegames.pla',
+    data_folder='PLA',
+    assets_dir='games/pla/assets',
+    versions=(VersionSpec('v1101', '1.1.1', 'expected-v1.1.1.json'),),
+)
+BY3 = GameSpec(
+    id='by3',
+    display_name='Bayonetta 3',
+    title_id='01004A4010FEA000',
+    app_name='Bayonetta 3',
+    bundle_id='org.macnativegames.by3',
+    data_folder='BY3',
+    assets_dir='games/by3/assets',
+    versions=(VersionSpec('v120', '1.2.0', 'expected-v1.2.0.json'),),
+)
+ALC = GameSpec(
+    id='alc',
+    display_name='Astral Chain',
+    title_id='01007300020FA000',
+    app_name='Astral Chain',
+    bundle_id='org.macnativegames.alc',
+    data_folder='ALC',
+    assets_dir='games/alc/assets',
+    versions=(VersionSpec('v101', '1.0.1', 'expected-v1.0.1.json'),),
+)
+LM3 = GameSpec(
+    id='lm3',
+    display_name="Luigi's Mansion 3",
+    title_id='0100DCA0064A6000',
+    app_name="Luigi's Mansion 3",
+    bundle_id='org.macnativegames.lm3',
+    data_folder='LM3',
+    assets_dir='games/lm3/assets',   # it has none: its one pin is main's SHA-256 (scripts/prepare_runtime.py MAIN_120)
+    versions=(VersionSpec('v120', '1.2.0', ''),),
+)
+P5R = GameSpec(
+    id='p5r',
+    display_name='Persona 5 Royal',
+    title_id='01004B10157F2000',   # the Asian / European release the pins were made from; the American one is 01005CA01580E000
+    app_name='Persona 5 Royal',
+    bundle_id='org.macnativegames.p5r',
+    data_folder='P5R',
+    assets_dir='games/p5r/assets',
+    versions=(VersionSpec('local', '1.0.2', 'expected-1.0.2.json'),),   # runtime/game_version.h TOTK_GAME_DIR
+)
+
 # The games MNG Launcher's game pages serve, and which pages each has (tools/builder_jobs/tabs.py TABS; the window shows
 # these only: launcher/ Model.swift gamePages). Ocarina of Time (user 2026-11-13): Controls, Storage and Saves;
 # its Settings and Mods are not written for it yet.
 PAGE_GAMES = {**GAMES, OOT.id: OOT, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
-              WONDER.id: WONDER, SSBU.id: SSBU, OT0.id: OT0, ORI.id: ORI}
+              WONDER.id: WONDER, SSBU.id: SSBU, OT0.id: OT0, ORI.id: ORI,
+              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R}
 # 诊断模式 (2026-11-13) was removed 2026-11-15 (user: "去掉诊断模式 快速启动 默认带诊断"): a quick App starts with its
 # diagnostics itself (games/oot/app/launcher.m).
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
@@ -210,4 +289,10 @@ PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'wonder': ('storage', 'saves'),
          'ssbu': ('storage', 'saves'),
          'ot0': ('storage', 'saves'),
-         'ori': ('storage', 'saves')}
+         'ori': ('storage', 'saves'),
+         'pokesv': ('storage', 'saves'),
+         'pla': ('saves',),
+         'by3': ('saves',),
+         'alc': ('storage', 'saves'),
+         'lm3': ('storage', 'saves'),
+         'p5r': ('storage', 'saves')}

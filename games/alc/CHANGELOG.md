@@ -823,3 +823,23 @@ switching and is the intended fix.
 
 Status of the port, for the record: **community port, early** — playable at 60 fps with a 1080p internal resolution;
 interpolation and the 30 fps modes are still being worked on.
+
+### 2026-12-01: one command for MNG Launcher (`build.py`)
+
+`games/alc/build.py` takes the Launcher's arguments (`<game> -k <keys> [--update U] [--firmware F | --shared-fonts S]
+--work W -o <app>`) and runs the README's steps in order in the work folder, each skipped when its checked output is
+there: the 1.0.1 ExeFS (`extract_exefs.py --update`), `make rewrite` (new target: `patch_nso.py` with
+`DM_RULESET=native DM_PRIVATE_GATES=0`, sdk then main, the stage-1 settings), the base RomFS (`extract_exefs.py` +
+`extract_romfs.py`), `merge_romfs.py`, the shared fonts, `make shader-tools / prepare / patches / runtime / app`. Every
+pinned hash in `assets/expected-v1.0.1.json` is checked on the way (ExeFS, rewrite, base and merged RomFS); the base
+image (10 GB) is deleted once the merged one checks out. The app is made as `Astral Chain.app.partial`, records
+`MNGSourceRepo` / `MNGWorkFolder` / `MNGBuildPython` and is signed with `designated => identifier
+"org.macnativegames.alc"` (the Makefile's own signing line too; `SIGN=0` leaves it to build.py).
+
+Two changes on the way: `merge_romfs.py` takes the update as a second file (base NSP + update NSP, as well as one card
+image), checked on a synthetic base and update in `tests/test_alc_build.py` (real NCA3 headers, AES-CTR, a BKTR
+indirect / AES-CTR-Ex section, six IVFC levels); and `prepare_runtime.py` writes the shared-font rows relative to the
+work folder: they held the absolute path of the work folder that built the app, so a self-contained app (which carries
+the fonts in `Contents/Resources/work` and runs from there) still read them from that folder, and stopped at the
+character select once it was gone. Not run on real game files yet (none on this Mac).
+

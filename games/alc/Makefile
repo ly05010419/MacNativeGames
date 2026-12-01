@@ -2,9 +2,11 @@
 # layer (third_party/d2r_gfx), the shader translator (prebuilt/) and the scripts are this folder's own copies, forked from
 # games/totk; nothing here reads games/totk. Everything generated goes to the work folder.
 # Inputs come from scripts/extract_exefs.py, scripts/merge_romfs.py and the rewrite (see README.md), then:
+#   make rewrite   # third_party/d2r/patch_nso.py: sdk and main for Apple silicon into $(WORK)/rewritten/v101
 #   make prepare   # scripts/prepare_runtime.py: tables, RomFS index, fonts config
 #   make runtime   # AC_build/build/alc-native
 #   make boot      # run it from the work folder (cwd: extracted/ and rewritten/ are read relative to it)
+# build.py runs every step in order for MNG Launcher (python3 build.py <game> -k <prod.keys> [--update <1.0.1 NSP>] ...).
 
 # opus and libvpx come from the repository's tools/deps: made once per Mac from pinned sources (no Homebrew).
 # make runs here (games/<game>); set a *_PREFIX to use another build.
@@ -25,7 +27,14 @@ RUNTIME_SRC := $(filter-out runtime/frontend_ios.m,$(wildcard runtime/*.c runtim
 RUNTIME_HEADERS := $(wildcard runtime/*.h)
 GENERATED := $(OUT)/runtime_tables.h $(OUT)/romfs_config.h $(OUT)/shared_fonts_config.h
 
-.PHONY: prepare runtime boot clean
+.PHONY: prepare runtime boot clean rewrite
+# The rewrite (CHANGELOG stage 1): the native ruleset without the host-private gates, sdk then main, from the verified
+# 1.0.1 ExeFS; the result is checked against rewritten_sha256 (assets/expected-v1.0.1.json) by build.py and make prepare.
+REWRITE_ENV := DM_RULESET=native DM_PRIVATE_GATES=0
+rewrite:
+	@mkdir -p "$(WORK)/rewritten/v101"
+	for m in sdk main; do $(REWRITE_ENV) "$(PY)" -B third_party/d2r/patch_nso.py "$(WORK)/extracted/v101/exefs/$$m" "$(WORK)/rewritten/v101" $$m || exit 1; done
+
 prepare:
 	"$(PY)" scripts/prepare_runtime.py --work "$(WORK)"
 
@@ -124,6 +133,8 @@ $(OUT)/AppIcon.icns:
 # (another Mac, a copy, a USB disk) without this repository. The copies use APFS clonefile where the volume allows it
 # (instant, no extra space until a file changes). SELF_CONTAINED=0 keeps the old thin app that points at $(WORK).
 SELF_CONTAINED ?= 1
+# SIGN=0: the caller signs the app itself (build.py does, after adding its own Info.plist keys: one pass over the bundle).
+SIGN ?= 1
 app: runtime shader-tools $(OUT)/launcher $(OUT)/AppIcon.icns
 	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
 	@if [ -d "$(OUT)/shader-seed" ]; then rm -rf "$(APP)/Contents/Resources/shader-seed"; cp -R "$(OUT)/shader-seed" "$(APP)/Contents/Resources/shader-seed"; \
@@ -157,7 +168,7 @@ app: runtime shader-tools $(OUT)/launcher $(OUT)/AppIcon.icns
 	  '<key>NSHighResolutionCapable</key><true/>' \
 	  '<key>ALCWorkFolder</key><string>$(abspath $(WORK))</string>' \
 	  '</dict></plist>' > "$(APP)/Contents/Info.plist"
-	codesign --force --sign - "$(APP)"
+	@if [ "$(SIGN)" = "1" ]; then codesign --force --sign - -r='designated => identifier "org.macnativegames.alc"' "$(APP)"; fi   # the bundle ID as requirement (build_app.sign_app)
 	@echo "built $(APP) (game data stay in $(abspath $(WORK)))"
 
 # Install the (small) app where Launchpad and Spotlight look: /Applications, or ~/Applications when that is not writable.

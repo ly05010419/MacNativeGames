@@ -127,6 +127,12 @@ final class Model: ObservableObject {
         "ssbu": ["storage", "saves"],   // none of the three has a keyboard_map.h of its own: no Controls page
         "ot0": ["storage", "saves"],
         "ori": ["storage", "saves"],
+        "pokesv": ["storage", "saves"],   // no Controls page for the third batch (tools/builder/games.py says why for each)
+        "pla": ["saves"],   // its shader cache is inside the app: no Storage page
+        "by3": ["saves"],   // its app runs the game from the work folder: no Storage page (it would offer to move it)
+        "alc": ["storage", "saves"],
+        "lm3": ["storage", "saves"],
+        "p5r": ["storage", "saves"],
     ]
     static func pages(_ game: String?) -> [String] { game.flatMap { gamePages[$0] } ?? [] }
     /// The installed apps the pages besides building serve.

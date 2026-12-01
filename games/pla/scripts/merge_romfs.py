@@ -10,6 +10,7 @@ Adapted from games/pla/scripts/merge_romfs.py (which merges a sparse base): the 
 from the already-verified base RomFS image, and both Program NCAs are selected with extract_exefs.program_nca.
 """
 import argparse
+from contextlib import ExitStack
 from pla_artifact_paths import outside_source
 import bisect
 import hashlib
@@ -205,6 +206,9 @@ def main():
     parser.add_argument('--keys', required=True, type=Path)
     parser.add_argument('--title', required=True, help='base title ID')
     parser.add_argument('--update-title', required=True, help='update title ID')
+    parser.add_argument('--update-file', type=Path,
+                        help='the update package (.nsp) when the game file holds the base game alone (default: the '
+                             'update Program NCA is read from the game file)')
     parser.add_argument('--base-romfs', required=True, type=Path,
                         help='the verified base RomFS image from extract_romfs.py (its SHA-256 is recorded in the report)')
     parser.add_argument('--output', required=True, type=Path)
@@ -219,13 +223,21 @@ def main():
             for pos in range(0, args.base_romfs.stat().st_size, CHUNK):
                 h.update(f.read(min(CHUNK, args.base_romfs.stat().st_size - pos)))
         base_sha = h.hexdigest()
-    with args.game.open('rb') as f:
+    with ExitStack() as files:
+        f = files.enter_context(args.game.open('rb'))
         _, entries = container_entries(f, args.game.stat().st_size)
         tickets = common_tickets(f, entries)
         records = nca_inventory(f, entries, keys)
         base_rec, base_hdr = program_nca(records, title=args.title, update_title=args.update_title)
-        upd_rec, upd_hdr = program_nca(records, update=True, title=args.title, update_title=args.update_title)
-        uctr = Ctr(f, upd_rec['nca_offset'], upd_rec['size'], nca_ctr_key(upd_hdr, keys, tickets))
+        update_file = args.update_file or args.game
+        if args.update_file:   # a separate update package: its own NCAs and tickets
+            uf = files.enter_context(args.update_file.open('rb'))
+            _, uentries = container_entries(uf, args.update_file.stat().st_size)
+            utickets, urecords = common_tickets(uf, uentries), nca_inventory(uf, uentries, keys)
+        else:
+            uf, utickets, urecords = f, tickets, records
+        upd_rec, upd_hdr = program_nca(urecords, update=True, title=args.title, update_title=args.update_title)
+        uctr = Ctr(uf, upd_rec['nca_offset'], upd_rec['size'], nca_ctr_key(upd_hdr, keys, utickets))
         # The update's RomFS (BKTR) section: hash type 3 with CTR-Ex crypto.
         ustart = uend = ufs = None
         for i in range(4):
@@ -254,6 +266,7 @@ def main():
         files = index_romfs(image)
         report = dict(status='pass',
                       game=dict(source=str(args.game.resolve()), source_size=args.game.stat().st_size),
+                      update=dict(source=str(update_file.resolve()), source_size=update_file.stat().st_size),
                       base_program=base_rec, update_program=upd_rec,
                       base_romfs=dict(path=str(args.base_romfs.resolve()), size=args.base_romfs.stat().st_size, sha256=base_sha),
                       ivfc_blocks=counts, romfs_size=size, romfs_sha256=sha,

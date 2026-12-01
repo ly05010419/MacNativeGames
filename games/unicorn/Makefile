@@ -75,7 +75,7 @@ app: runtime shader-tools $(OUT)/launcher
 	cp "$(OUT)/launcher" "$(APP)/Contents/MacOS/Unicorn Overlord"
 	cp app/Info.plist "$(APP)/Contents/Info.plist"
 	/usr/libexec/PlistBuddy -c "Set :UnicornWorkFolder $(abspath $(WORK))" "$(APP)/Contents/Info.plist"
-	codesign --force --sign - "$(APP)"
+	codesign --force --sign - -r='designated => identifier "org.macnativegames.unicorn"' "$(APP)"   # the bundle ID as requirement (build_app.sign_app)
 
 $(OUT)/test-opus-multistream: tests/opus_multistream.c runtime/opus_multistream.c runtime/runtime.h
 	@mkdir -p "$(dir $@)"

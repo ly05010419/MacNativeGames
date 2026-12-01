@@ -42,23 +42,27 @@ class Signature(unittest.TestCase):
 
 
 class Games(unittest.TestCase):
-    """test_launcher_acnh / eow / odyssey / xc3 / kirby / mvdk / wonder / ssbu / ot0 / ori: each game the engine builds
-    is a case on both Launchers, with its pages."""
+    """test_launcher_acnh / eow / odyssey / xc3 / kirby / mvdk / wonder / ssbu / ot0 / ori / pokesv / pla / unicorn / by3 /
+    alc / lm3 / p5r: each game the engine builds is a case on both Launchers, with its pages."""
 
     def test_every_game_with_pages_is_a_case(self):
         catalog = re.search(r'static let all = \[[^\]]*\]', (SWIFT / 'GameStrings.swift').read_text()).group(0)
-        for game in ('acnh', 'eow', 'odyssey', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori'):
+        for game in ('acnh', 'eow', 'odyssey', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori',
+                     'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r'):
             self.assertIn(f'"{game}"', catalog, game)
 
     def test_every_game_the_engine_builds_is_a_case_with_its_name(self):
         """tests/test_launcher_xc3 / kirby / mvdk / wonder (user 2026-12-01: "加入 建议第一批"): the four come after the ten,
-        in this order, then ssbu / ot0 / ori (the same day: "第一档 加入"), with names in both languages, a platforms line
-        and colours of their own; none is on the iPhone Launcher (no iPhone / iPad build in games/<game>)."""
+        in this order, then ssbu / ot0 / ori (the same day: "第一档 加入"), then the third batch (pokesv, pla, unicorn, by3,
+        alc, lm3, p5r), with names in both languages, a platforms line and colours of their own. None of the first two
+        batches is on the iPhone Launcher (no iPhone / iPad build in games/<game>); of the third, Arceus is (games/pla/ios,
+        the shared port build, scheme mng-pla) and Persona 5 Royal is not (its games/p5r/ios build stops before packing)."""
         from tools.builder_jobs import repo
         source = (SWIFT / 'GameStrings.swift').read_text()
         listed = re.findall(r'"(\w+)"', re.search(r'static let all = \[([^\]]*)\]', source).group(1))
         self.assertEqual(listed[10:14], ['xc3', 'kirby', 'mvdk', 'wonder'])
-        self.assertEqual(listed[14:], ['ssbu', 'ot0', 'ori'])
+        self.assertEqual(listed[14:17], ['ssbu', 'ot0', 'ori'])
+        self.assertEqual(listed[17:], ['pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r'])
         self.assertEqual(listed[:10], ['oot', 'totk', 'botw', 'eow', 'odyssey', 'dkb', 'acnh', 'pkp', 'dread', 'tmnt'])
         self.assertEqual(set(listed), set(repo.GAMES))
         iphone = re.search(r'static let onIPhone = \[([^\]]*)\]', source).group(1)
@@ -66,12 +70,19 @@ class Games(unittest.TestCase):
         colors = source[source.index('static func gameColors'):]
         hints = (SWIFT / 'Strings.swift').read_text()
         hints = hints[hints.index('static func filesFor'):]
-        for game in ('xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori'):
-            self.assertNotIn(f'"{game}"', iphone, game)
+        for game in ('xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori', 'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r'):
             self.assertIn(f'case "{game}": return s(', names, game)
             self.assertIn(f'case "{game}": return [Color(', colors, game)
             self.assertIn(f'case "{game}": return s("Drop', hints, game)
-            self.assertFalse((ROOT / f'games/{game}/ios').exists(), game)
+            if game == 'pla':
+                self.assertIn(f'"{game}"', iphone, game)
+                self.assertIn("port_ipa.Port(\n    game='pla'", (ROOT / 'games/pla/ios/tools/build_ipa.py').read_text())
+            elif game == 'p5r':
+                self.assertNotIn(f'"{game}"', iphone, game)
+                self.assertIn('check() below stops before anything is packed', (ROOT / 'games/p5r/ios/tools/build_ipa.py').read_text())
+            else:
+                self.assertNotIn(f'"{game}"', iphone, game)
+                self.assertFalse((ROOT / f'games/{game}/ios').exists(), game)
 
     def test_the_window_shows_the_engine_s_pages(self):
         model = (SWIFT / 'Model.swift').read_text()
@@ -84,6 +95,14 @@ class Games(unittest.TestCase):
             self.assertIn(f'"{game}": ["storage", "saves"]', model)
         self.assertNotIn('kirby', games.PAGES)   # its data is in "Kirby Data" next to the app, not the pages' folder
         self.assertNotIn('"kirby":', model)
+        for game in ('pokesv', 'alc', 'lm3', 'p5r'):   # the third batch (tools/builder/games.py says why for each)
+            self.assertEqual(games.PAGES[game], ('storage', 'saves'))
+            self.assertIn(f'"{game}": ["storage", "saves"]', model)
+        for game in ('pla', 'by3'):   # a shader cache inside the app, an app that runs the game from its work folder
+            self.assertEqual(games.PAGES[game], ('saves',))
+            self.assertIn(f'"{game}": ["saves"]', model)
+        self.assertNotIn('unicorn', games.PAGES)   # its saves and shader cache are in the work folder its app runs from
+        self.assertNotIn('"unicorn":', model)
 
 
 class StoragePage(unittest.TestCase):

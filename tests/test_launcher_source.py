@@ -22,6 +22,9 @@ NAMED_BUT_NOT_RUN = {
     'update_runtime.py': 'games/ss/scripts: the update of a Skyward Sword HD app, which the Launcher no longer lists',
     'tools/builder_jobs/repo.py': 'NOT_IN_LAUNCHER names the folders of the games the Launcher does not build',
     'tools/launcher_source.py': 'the list itself',
+    # Unicorn Overlord (in the Launcher since 2026-12-01): 'aoc/' there is its add-ons' folder in the work folder
+    # (extracted/<version>/aoc/<n>/romfs.bin, scripts/prepare_runtime.py addons_config), not games/aoc
+    'games/unicorn/tests/test_addons.py': "aoc/<n>: the game's add-on folder in the work folder, not games/aoc",
 }
 
 

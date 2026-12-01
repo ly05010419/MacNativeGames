@@ -6,11 +6,16 @@ extract_romfs.py) and the update Program NCA (code plus a BKTR patch section). T
 points into the base section or into the update's own AES-CTR-Ex data; the update section's IVFC header covers the
 merged image, so a wrong layer fails a block hash. Keys stay in memory. No executable launch, no network.
 
+The update may also be a file of its own: `merge_romfs.py <base.nsp|xci> <update.nsp> ...` takes the base Program NCA
+from the first file and the update's from the second (as games/by3/scripts/merge_romfs.py opens its two NSPs); with one
+file (a card image holding both) both come from it.
+
 Adapted from games/by3/scripts/merge_romfs.py (which merges a sparse base): the sparse layer is replaced by reads
 from the already-verified base RomFS image, and both Program NCAs are selected with extract_exefs.program_nca.
 """
 import argparse
 import bisect
+from contextlib import ExitStack
 import hashlib
 import json
 import struct
@@ -192,9 +197,51 @@ def verify_ivfc(fs, size, read, image_path):
     return counts, levels[-1][1], digest.hexdigest()
 
 
+def open_package(path, keys, stack):
+    """An XCI or NSP opened for reading (closed with stack): (file, its common tickets, its NCA records)."""
+    f = stack.enter_context(path.open('rb'))
+    _, entries = container_entries(f, path.stat().st_size)
+    return f, common_tickets(f, entries), nca_inventory(f, entries, keys)
+
+
+def bktr_section(hdr):
+    """The update's RomFS (BKTR) section: hash type 3 with CTR-Ex crypto. (start, end, FS header)."""
+    for i in range(4):
+        start, end = struct.unpack_from('<II', hdr, 0x240 + 16 * i)
+        fs = hdr[0x400 + 512 * i:0x600 + 512 * i]
+        if start and fs[3] == 3:
+            require(hashlib.sha256(fs).digest() == hdr[0x280 + 32 * i:0x2a0 + 32 * i], 'FS header hash mismatch')
+            return start * 512, end * 512, fs
+    raise ValueError('No RomFS (BKTR) section in the update NCA')
+
+
+def base_level5_offset(hdr):
+    """The base section's own level-5 offset: where its RomFS data begins inside the base section."""
+    for i in range(4):
+        start, _ = struct.unpack_from('<II', hdr, 0x240 + 16 * i)
+        fs = hdr[0x400 + 512 * i:0x600 + 512 * i]
+        if start and fs[3] == 3:
+            return struct.unpack_from('<Q', fs, 0x18 + 5 * 24)[0]
+    raise ValueError('No RomFS section in the base NCA')
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for block in iter(lambda: f.read(CHUNK), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def source(path):
+    return dict(source=str(path.resolve()), source_size=path.stat().st_size)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('game', type=Path, help='the game file (.xci or .nsp) holding base and update Program NCAs')
+    parser.add_argument('game', type=Path, help='the base game (.xci or .nsp); a card image may hold the update too')
+    parser.add_argument('update', type=Path, nargs='?',
+                        help='the update NSP, when the game file holds only the base game (default: the game file)')
     parser.add_argument('--keys', required=True, type=Path)
     parser.add_argument('--title', required=True, help='base title ID')
     parser.add_argument('--update-title', required=True, help='update title ID')
@@ -204,46 +251,22 @@ def main():
     args = parser.parse_args()
     require(not args.output.exists(), 'Output already exists; choose a new directory')
     keys = load_keys(args.keys)
-    base_sha = hashlib.sha256(args.base_romfs.read_bytes()).hexdigest() if args.base_romfs.stat().st_size < (1 << 31) else None
-    if base_sha is None:
-        h = hashlib.sha256()
-        with args.base_romfs.open('rb') as f:
-            for pos in range(0, args.base_romfs.stat().st_size, CHUNK):
-                h.update(f.read(min(CHUNK, args.base_romfs.stat().st_size - pos)))
-        base_sha = h.hexdigest()
-    with args.game.open('rb') as f:
-        _, entries = container_entries(f, args.game.stat().st_size)
-        tickets = common_tickets(f, entries)
-        records = nca_inventory(f, entries, keys)
+    separate = args.update is not None and args.update.resolve() != args.game.resolve()
+    base_sha = sha256_file(args.base_romfs)
+    with ExitStack() as stack:
+        f, tickets, records = open_package(args.game, keys, stack)
+        uf, utickets, urecords = open_package(args.update, keys, stack) if separate else (f, tickets, records)
         base_rec, base_hdr = program_nca(records, title=args.title, update_title=args.update_title)
-        upd_rec, upd_hdr = program_nca(records, update=True, title=args.title, update_title=args.update_title)
-        uctr = Ctr(f, upd_rec['nca_offset'], upd_rec['size'], nca_ctr_key(upd_hdr, keys, tickets))
-        # The update's RomFS (BKTR) section: hash type 3 with CTR-Ex crypto.
-        ustart = uend = ufs = None
-        for i in range(4):
-            start, end = struct.unpack_from('<II', upd_hdr, 0x240 + 16 * i)
-            fs = upd_hdr[0x400 + 512 * i:0x600 + 512 * i]
-            if start and fs[3] == 3:
-                require(hashlib.sha256(fs).digest() == upd_hdr[0x280 + 32 * i:0x2a0 + 32 * i], 'FS header hash mismatch')
-                ustart, uend, ufs = start * 512, end * 512, fs
-                break
-        require(ufs is not None, 'No RomFS (BKTR) section in the update NCA')
-        # The base section's own level-5 offset: where its RomFS data begins inside the base section.
-        bl5_offset = None
-        for i in range(4):
-            start, _ = struct.unpack_from('<II', base_hdr, 0x240 + 16 * i)
-            bfs = base_hdr[0x400 + 512 * i:0x600 + 512 * i]
-            if start and bfs[3] == 3:
-                bl5_offset = struct.unpack_from('<Q', bfs, 0x18 + 5 * 24)[0]
-                break
-        require(bl5_offset is not None, 'No RomFS section in the base NCA')
-        patched = Patched(uctr, ustart, uend, ufs, BaseImage(args.base_romfs, bl5_offset))
+        upd_rec, upd_hdr = program_nca(urecords, update=True, title=args.title, update_title=args.update_title)
+        uctr = Ctr(uf, upd_rec['nca_offset'], upd_rec['size'], nca_ctr_key(upd_hdr, keys, utickets))
+        ustart, uend, ufs = bktr_section(upd_hdr)
+        patched = Patched(uctr, ustart, uend, ufs, BaseImage(args.base_romfs, base_level5_offset(base_hdr)))
         args.output.mkdir(parents=True)
         image = args.output / 'romfs.bin'
         counts, size, sha = verify_ivfc(ufs, patched.total, patched.read, image)
         files = index_romfs(image)
         report = dict(status='pass',
-                      game=dict(source=str(args.game.resolve()), source_size=args.game.stat().st_size),
+                      game=source(args.game), update=source(args.update if separate else args.game),
                       base_program=base_rec, update_program=upd_rec,
                       base_romfs=dict(path=str(args.base_romfs.resolve()), size=args.base_romfs.stat().st_size, sha256=base_sha),
                       ivfc_blocks=counts, romfs_size=size, romfs_sha256=sha,
@@ -253,7 +276,6 @@ def main():
         (args.output / 'index.json').write_text(json.dumps(report, indent=2) + '\n')
         print(json.dumps(dict(status='pass', file_count=len(files), size=size, sha256=sha,
                               bytes_from_base=patched.from_base, bytes_from_update=patched.from_update)), flush=True)
-
 
 if __name__ == '__main__':
     main()

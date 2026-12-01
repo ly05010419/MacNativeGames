@@ -41,7 +41,9 @@ from tools.deps.pins import FONTTOOLS, OPEN_FONTS, OPEN_FONTS_LICENSE, PACKAGES 
 # names its packages in games/odyssey/build.py PACKAGES.
 REQUIREMENTS = ('games/totk', 'games/oot', 'games/acnh', 'games/dread', 'games/eow', 'games/tmnt',
                 'games/xc3', 'games/kirby', 'games/mvdk', 'games/wonder',   # the four since 2026-12-01 (user: "加入 建议第一批")
-                'games/ssbu', 'games/ot0', 'games/ori')   # and three more the same day (user: "第一档 加入")
+                'games/ssbu', 'games/ot0', 'games/ori',   # and three more the same day (user: "第一档 加入")
+                'games/pokesv', 'games/pla', 'games/unicorn', 'games/by3', 'games/alc', 'games/lm3',
+                'games/p5r')   # the third batch (2026-12-01)
 ICONS_FONTTOOLS = 'tools/builder/icons_env.py'   # the controller-icons page's fontTools (VERSION)
 PYTHON = '3.14'
 PLATFORM = 'macosx_14_0_arm64'
@@ -91,15 +93,18 @@ def git_pins():
              constant('games/odyssey/scripts/build_odyssey.py', 'SPIRV_CROSS'),
              constant('games/kirby/scripts/build_kirby.py', 'SPIRV_CROSS'),
              constant('games/mvdk/scripts/build_mvdk.py', 'SPIRV_CROSS'),
-             constant('games/wonder/scripts/build_wonder.py', 'SPIRV_CROSS')]
+             constant('games/wonder/scripts/build_wonder.py', 'SPIRV_CROSS'),
+             constant('games/p5r/scripts/build_p5r.py', 'SPIRV_CROSS')]
     for makefile in ('games/eow/Makefile', 'games/xc3/Makefile', 'games/ssbu/Makefile', 'games/ot0/Makefile',
-                     'games/ori/Makefile'):   # make shader-tools / runtime: git clone, then SPIRV_CROSS_COMMIT
+                     'games/ori/Makefile', 'games/pokesv/Makefile', 'games/pla/Makefile', 'games/by3/Makefile',
+                     'games/alc/Makefile', 'games/lm3/Makefile'):   # make shader-tools / runtime: git clone, then SPIRV_CROSS_COMMIT
         make = (REPO / makefile).read_text()
         pins.append((re.search(r'git clone -q (https://\S+/SPIRV-Cross\.git)', make).group(1),
                      re.search(r'^SPIRV_CROSS_COMMIT\s*:?=\s*([0-9a-f]{40})', make, re.M).group(1)))
-    make = (REPO / 'games/ori/Makefile').read_text()   # make hactool: git clone, then HACTOOL_COMMIT (build_app.py's)
-    pins.append((re.search(r'git clone -q (https://\S+/hactool\.git)', make).group(1),
-                 re.search(r'^HACTOOL_COMMIT\s*:?=\s*([0-9a-f]{40})', make, re.M).group(1)))
+    for makefile in ('games/ori/Makefile', 'games/lm3/Makefile'):   # make hactool: git clone, then HACTOOL_COMMIT (build_app.py's)
+        make = (REPO / makefile).read_text()
+        pins.append((re.search(r'git clone -q (https://\S+/hactool\.git)', make).group(1),
+                     re.search(r'^HACTOOL_COMMIT\s*:?=\s*([0-9a-f]{40})', make, re.M).group(1)))
     fps = constant('games/acnh/build.py', 'FPS_SOURCE_URL')
     pins += [(fps, c) for c in re.findall(r'"commit":\s*"([0-9a-f]{40})"', (REPO / 'games/acnh/tools/prepare_fps.py').read_text())]
     return sorted(set(pins))
