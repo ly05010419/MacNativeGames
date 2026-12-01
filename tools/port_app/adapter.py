@@ -18,15 +18,23 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 REPO = Path(__file__).resolve().parents[2]
 XCODE = Path('/Applications/Xcode.app/Contents/Developer')
 STOPPED = 'the build stopped (its ERROR line above says why)'
 FULL_BUILD = 'a full build is required'
+# A stage line ('3/6 data: …') or a heartbeat ('   ... still running (N min)'): MNG Launcher takes them for what they
+# are only with the time before them ('[HH:MM:SS] …', tools/builder/progress.py parse_line); without it they were plain
+# log lines, and from 2026-11-18 (37b8ba94) to 2026-12-01 no port built through this file showed its steps.
+_PROGRESS = re.compile(r'[0-9]{1,3}/[0-9]{1,3} [a-z]+: | {3}\.\.\. still running \(')
 
 
 def say(message):
-    print(message, flush=True)
+    text = str(message)
+    if _PROGRESS.match(text):
+        text = time.strftime('[%H:%M:%S] ') + text
+    print(text, flush=True)
 
 
 def stage(number, total, words):
@@ -81,6 +89,39 @@ def stamp(path):
     """A file's identity for reuse checks: its real path, size and modification time."""
     st = Path(path).stat()
     return [str(Path(path).resolve()), st.st_size, st.st_mtime_ns]
+
+
+def resolve_outside_links(source, tree, skip=()):
+    """After a game folder is copied into the work folder (rsync -l keeps links as links), each link that points outside
+    the folder (games/<game>/runtime/movie_pace.h -> ../../../shared/runtime/movie_pace.h, 3964c8a2) points nowhere in the
+    copy: it becomes the file it points to. A copy whose bytes are already those keeps its time, so make rebuilds nothing.
+    Links inside the folder, and the top-level folders in skip (the build's own outputs), are left alone. Returns the
+    links resolved, relative to the folder (2026-12-01: Ori, Mario vs. Donkey Kong and Wonder built in such a copy and
+    could not find the files these links name)."""
+    source, tree = Path(source).resolve(), Path(tree)
+    done = []
+    for top, dirs, files in os.walk(source):
+        here = Path(top)
+        if here == source:
+            dirs[:] = [d for d in dirs if d not in skip]
+        for name in dirs + files:
+            link = here / name
+            if not link.is_symlink():
+                continue
+            target = link.resolve()
+            if target == source or source in target.parents:
+                continue
+            if not target.is_file():
+                raise ValueError(f'{link} points outside {source.name}/ to {target}, which is not a file')
+            dest = tree / link.relative_to(source)
+            data = target.read_bytes()
+            if dest.is_symlink() or not dest.is_file() or dest.read_bytes() != data:
+                if dest.is_symlink() or dest.exists():
+                    dest.unlink()
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(target, dest)
+            done.append(link.relative_to(source).as_posix())
+    return sorted(done)
 
 
 # --- the work folder's Python -------------------------------------------------------------------------------------

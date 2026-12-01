@@ -191,6 +191,10 @@ def prepare_work(work, python, logs):
     excludes = [f'--exclude=/{name}' for name in ('extracted', 'rewritten', 'build', 'analysis', '.venv', 'tooling', 'Wonder_build')]
     run(['rsync', '-rlpD', '--checksum', '--exclude=__pycache__', '--exclude=*.app/', *excludes, f'{GAME_DIR}/', f'{tree}/'],
         logs / 'sources.log')
+    # its links into the repository's shared/ (runtime/movie_pace.h, …; 3964c8a2) point nowhere in the copy: their files
+    sys.path.insert(0, str(GAME_DIR.parents[1]))
+    from tools.port_app.adapter import resolve_outside_links
+    resolve_outside_links(GAME_DIR, tree, skip=('extracted', 'rewritten', 'build', 'analysis', '.venv', 'tooling', 'Wonder_build'))
     say('1. fetching the pinned SPIRV-Cross sources')
     git_fetch(*SPIRV_CROSS, work / 'src/SPIRV-Cross', logs / 'fetch-spirv-cross.log')
     venv = work / 'venv'

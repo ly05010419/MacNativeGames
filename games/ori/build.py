@@ -54,6 +54,7 @@ def copy_tree(work, source=GAME):
     excludes = [f'--exclude=/{name}' for name in GENERATED]
     adapter.run_logged(['rsync', '-rlpD', '--checksum', '--exclude=__pycache__', '--exclude=*.app/', *excludes,
                         f'{source}/', f'{tree}/'], work, 'sources')
+    adapter.resolve_outside_links(source, tree, skip=GENERATED)   # runtime/movie_pace.h -> shared/: dangling in the copy
     return tree
 
 
