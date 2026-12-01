@@ -22,6 +22,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # The whole history: the shader inbox merge reads older commits (collect_shaders.py older_rule_keys, the
+          # senders' builds), and a one-commit checkout has none of them (test_shader_contrib CiHistoryTests)
+          fetch-depth: 0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14'

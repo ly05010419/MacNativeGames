@@ -1082,3 +1082,17 @@ class ContributionOwnerTests(unittest.TestCase):
                     self.assertEqual(run.stdout.strip(), '0')
                     self.assertIn('not sent', run.stderr)
                     self.assertEqual(path.read_text(), text)
+
+
+class CiHistoryTests(unittest.TestCase):
+    """2026-12-01: two ShaderInboxTests read older commits (collect_shaders.older_rule_keys, the senders' builds) and failed on
+    every CI run from 5a0c896f on, because actions/checkout takes one commit unless told otherwise. Every checkout of the
+    source tests takes the whole history."""
+
+    def test_the_source_tests_check_out_the_whole_history(self):
+        workflow = (TOTK.parents[1] / '.github/workflows/tests.yml').read_text()
+        source = workflow.split('\n  source:\n', 1)[1].split('\n  launcher-distribution:\n', 1)[0]
+        checkouts = re.findall(r'- uses: actions/checkout@[^\n]*\n((?: {8,}[^\n]*\n)*)', source)
+        self.assertTrue(checkouts, 'the source job checks the repository out')
+        for step in checkouts:
+            self.assertRegex(step, r'\n\s+fetch-depth: 0\n', 'the source tests need older commits: fetch-depth: 0')
