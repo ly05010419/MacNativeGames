@@ -246,6 +246,7 @@ extern void totk_sr_picture(int key,int visible) __attribute__((weak_import));
 extern void totk_sr_window(int key,int visible) __attribute__((weak_import));
 extern void totk_sr_view(int w,int h,int display_hz,int fullscreen) __attribute__((weak_import));
 extern void totk_sr_closing(void) __attribute__((weak_import));
+extern void mtl_pipeline_archive_quit(void) __attribute__((weak_import));   /* nvn_mtl.m (absent in builds without the graphics layer) */
 extern void totk_sr_settings(int open) __attribute__((weak_import));
 int runtime_front_window_visible(void);   /* below: 1 seen, 0 covered, -1 not known yet */
 void *front_metal_layer(void){return (__bridge void *)metalLayer;}
@@ -658,6 +659,7 @@ void runtime_front_resize_aspect(double ratio){
  [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];
  if(mouseHeld){mouseHeld=NO;CGAssociateMouseAndMouseCursorPosition(true);[NSCursor unhide];}
  runtime_triggers_release();   /* _exit skips atexit; a save can also keep the game running a while without its window */
+ if(mtl_pipeline_archive_quit)mtl_pipeline_archive_quit();   /* the device list's queued rows (nvn_mtl.m pso_user_queue): _exit skips their atexit drain */
  if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");runtime_cloud_save_quit();_exit(0);}
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{

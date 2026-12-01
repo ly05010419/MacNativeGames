@@ -21,6 +21,9 @@ with tempfile.TemporaryDirectory(prefix="totk-command-q-") as work:
             assert expected in result.stderr, result.stderr
             assert "[probe] state report: closing" in result.stderr, result.stderr   # reported before _exit
             assert "[probe] triggers released" in result.stderr, result.stderr   # the triggers too: _exit skips atexit
+            # The device list's rows wait on a queue (nvn_mtl.m pso_user_queue) whose atexit drain _exit skips: rows of
+            # pipelines first drawn just before the close were lost, and the next start built them in play again.
+            assert "[probe] pipeline lists drained" in result.stderr, result.stderr
             if mode:
                 assert "quitting when the save is done" in result.stderr, result.stderr
             print(f"PASS: save mode {mode}, text entry {text_entry}")
