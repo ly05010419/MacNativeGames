@@ -31,7 +31,8 @@ class Refused(Exception):
 
 # The ports added 2026-12-01 (user: "加入 建议第一批"): each built by its own games/<game>/build.py with the launcher's
 # arguments (game, -k, --update, --dlc, --firmware / --shared-fonts, --work, -o)
-PORTS = ('xc3', 'kirby', 'mvdk', 'wonder')
+PORTS = ('xc3', 'kirby', 'mvdk', 'wonder',
+         'ssbu', 'ot0', 'ori')   # the second batch (user 2026-12-01: "第一档 加入")
 
 
 def express_plan(app, python=sys.executable, work=None, quick=False):
@@ -123,9 +124,9 @@ def command(request, python=sys.executable):
         argv += ['--update', plan['update']]
     for dlc in plan.get('dlc') or []:
         argv += ['--dlc', dlc]
-    if plan.get('firmware') and plan['game'] != 'tmnt':
+    if plan.get('firmware') and plan['game'] not in ('tmnt', 'ot0'):   # Octopath Traveler 0 reads no system fonts
         argv += ['--firmware', plan['firmware']]
-    elif plan.get('fonts') and plan['game'] != 'tmnt':
+    elif plan.get('fonts') and plan['game'] not in ('tmnt', 'ot0'):
         argv += ['--shared-fonts', plan['fonts']]
     argv += ['--work', str(work), '-o', str(out)]
     script = repo.REPO/f'games/{plan["game"]}/build.py' if plan['game'] in ('dread', 'tmnt', 'acnh', 'eow', 'odyssey', *PORTS) else repo.BUILD_APP

@@ -124,6 +124,9 @@ final class Model: ObservableObject {
         "xc3": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
         "mvdk": ["storage", "saves"],   // no keyboard_map.h of its own for the key test: no Controls page
         "wonder": ["storage", "saves"],
+        "ssbu": ["storage", "saves"],   // none of the three has a keyboard_map.h of its own: no Controls page
+        "ot0": ["storage", "saves"],
+        "ori": ["storage", "saves"],
     ]
     static func pages(_ game: String?) -> [String] { game.flatMap { gamePages[$0] } ?? [] }
     /// The installed apps the pages besides building serve.

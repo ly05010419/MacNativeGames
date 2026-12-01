@@ -29,6 +29,13 @@ Tested on a MacBook Pro M3 Max (36 GB, macOS 26.4); a packaged app also ran on a
 
 ## Build
 
+**MNG Launcher** builds it too (since 2026-12-01): drop the card image holding 1.0.1 (or the base NSP with the 1.0.1
+update NSP), `prod.keys` and, for an NSP, a firmware or shared-fonts folder. It runs `games/ori/build.py`, which copies
+this folder into the Launcher's work folder (`<work>/ori`, since `build_ori.py` writes into the folder it is in) and runs
+`scripts/build_ori.py` there; `--shared-fonts <folder>` takes a verified font folder in place of `--firmware`. The app
+records the work folder (`MNGWorkFolder`), so a rebuild reuses it, and is signed with its bundle ID as its designated
+requirement.
+
 Needs a Mac with Apple silicon and macOS 26 or later, the Xcode command line tools (Xcode's Metal toolchain,
 `xcodebuild -downloadComponent MetalToolchain`, to compile shaders ahead of time; optional), Python 3.14 ([python.org](https://www.python.org/downloads/macos/));
 opus and libvpx come with the build (pinned sources, made once per Mac by `tools/deps`; no Homebrew).

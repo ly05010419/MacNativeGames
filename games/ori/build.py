@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""MNG Launcher's build of Ori and the Blind Forest: Definitive Edition (user 2026-12-01: "第一档 加入"): the launcher's
+arguments in, scripts/build_ori.py run in a copy of this folder in the work folder, the app where the launcher asked for it.
+
+    python3 games/ori/build.py <game.xci|nsp> -k <prod.keys> [--update <1.0.1 update.nsp>]
+                                [--firmware <NCA folder> | --shared-fonts <fonts folder>] [--work <folder>] [-o <app>]
+
+<game> is the base game (010061D00DB74000): a card image that holds the 1.0.1 update, or the base game with its 1.0.1
+update NSP as --update; build_ori.py checks the 1.0.1 code by its hashes (assets/expected-v101.json), so another update
+stops the build there. An NSP holds no system fonts: --firmware, or a verified --shared-fonts folder (MNG Launcher's
+open-source fonts among them). Add-ons are refused with the reason.
+
+build_ori.py has no work folder of its own: it writes its Python environment (.venv), the extracted and rewritten game
+(extracted/, rewritten/), the runtime (build/) and the tools make fetches (tooling/) into the folder it is in. So this
+adapter copies this folder into <work>/ori first (rsync by content, those folders left as the last build made them, as
+games/wonder/scripts/build_wonder.py does) and runs the copy there; the checkout stays clean and a rebuild reuses every
+finished step. The Makefile finds opus and libvpx through ../../tools/deps, which the copy has not, so their prefixes come
+from tools/deps here (OPUS_PREFIX, VPX_PREFIX). build_ori.py writes the app into a folder (--out), deleting an app of
+that name first: it is made in <name>.partial beside the one asked for (MNG Launcher never lists it) and takes its place
+only when complete. It signs the app with its bundle ID as the designated requirement and records the work folder, the
+checkout and this Python in it (MNGWorkFolder, MNGSourceRepo, MNGBuildPython: --record-*). Its step lines are already the
+launcher's stage lines ('1/4 code: …'), which tools/port_app/adapter.relay passes on.
+
+There is no update without the game files: update_runtime.py answers 'full' for this app (FULL_BUILD_ONLY), and a
+rebuild with the game files reuses the work folder the app records."""
+from pathlib import Path
+import os
+import shutil
+import sys
+
+GAME = Path(__file__).resolve().parent
+REPO = GAME.parents[1]
+APP_NAME = 'Ori and the Blind Forest'     # tools/builder_jobs/repo.py GAMES['ori'] (scripts/build_ori.py APP_NAME)
+BUNDLE_ID = 'org.macnativegames.ori'      # scripts/build_ori.py BUNDLE_ID
+SCRIPT = 'scripts/build_ori.py'           # run in the copy (<work>/ori)
+STEPS = 4                                    # build_ori.py's steps ('i/4 <name>:', already the launcher's stage lines)
+STEP_NAMES = {1: 'code', 2: 'data', 3: 'runtime', 4: 'app'}
+TREE = 'ori'                                 # <work>/ori: the copy build_ori.py runs in
+# what the copy keeps from the last build instead of taking it from the checkout: build_ori.py's outputs (its .gitignore)
+GENERATED = ('.venv', 'extracted', 'rewritten', 'build', 'tooling', 'analysis', 'work', 'user-data', 'local.mk')
+DEPS = ('opus', 'libvpx')                    # the Makefile's OPUS_PREFIX, VPX_PREFIX (tools/deps)
+NO_ADDONS = f'{APP_NAME} takes no add-on packages: leave out --dlc'
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+from tools.port_app import adapter, bundle  # noqa: E402  MNG Launcher's side every port's build.py shares
+from tools.port_app.adapter import say  # noqa: E402
+
+
+def copy_tree(work, source=GAME):
+    """<work>/ori: this folder, files compared by content (a changed one gets the time of this copy, so make rebuilds
+    what changed), build_ori.py's outputs left as they are."""
+    tree = Path(work) / TREE
+    tree.mkdir(parents=True, exist_ok=True)
+    excludes = [f'--exclude=/{name}' for name in GENERATED]
+    adapter.run_logged(['rsync', '-rlpD', '--checksum', '--exclude=__pycache__', '--exclude=*.app/', *excludes,
+                        f'{source}/', f'{tree}/'], work, 'sources')
+    return tree
+
+
+def deps_env():
+    """OPUS_PREFIX and VPX_PREFIX: tools/deps makes them once per Mac from pinned sources (no Homebrew)."""
+    from tools.deps import DepsError, env
+    try:
+        return env(*DEPS)
+    except DepsError as e:
+        raise ValueError(str(e)) from None
+
+
+def staging(out):
+    """The folder build_ori.py writes the new app into: beside out, named so the Launcher never takes it for an app."""
+    return out.with_name(f'{out.stem}.partial')
+
+
+def put_in_place(new, out):
+    """The complete new app at out; the one there before is moved aside first and deleted once the new one is in."""
+    old = out.with_name(f'{out.name}.replaced-{os.getpid()}') if out.exists() else None
+    if old:
+        out.rename(old)
+    try:
+        new.rename(out)
+    except OSError:
+        if old:
+            old.rename(out)
+        raise
+    if old:
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def command(tree, game, keys, work, folder, update=None, firmware=None, shared_fonts=None, python=sys.executable):
+    """build_ori.py's arguments for these inputs: the app is <folder>/Ori and the Blind Forest.app."""
+    cmd = [python, tree / SCRIPT, '--game', game, '-k', keys, '--out', folder,
+           '--record-repo', REPO, '--record-work', work, '--record-python', python]
+    if update:
+        cmd += ['--update', update]
+    if firmware:
+        cmd += ['--firmware', firmware]
+    elif shared_fonts:
+        cmd += ['--shared-fonts', shared_fonts]
+    return cmd
+
+
+def build(argv=None):
+    p = adapter.parser(__doc__)
+    adapter.add_inputs(p, game_help='the base game: a card image holding 1.0.1, or the base NSP with --update',
+                       update_required=False, update_help='the 1.0.1 update NSP, when the game file does not hold it')
+    p.add_argument('--dlc', type=Path, action='append', default=[], help='not accepted: the game takes no add-ons here')
+    adapter.add_fonts(p)
+    adapter.add_output(p, APP_NAME, 'ori')
+    args = p.parse_args(argv)
+    if args.dlc:
+        raise ValueError(NO_ADDONS)
+    game, keys, update = adapter.inputs(args)
+    firmware, shared_fonts = adapter.given(args.firmware), adapter.given(args.shared_fonts)
+    if not firmware and not shared_fonts and game.suffix.lower() != '.xci':   # build_ori.py says the same, after its venv
+        raise ValueError('an NSP holds no system fonts: give --firmware <unpacked firmware NCA folder> or --shared-fonts '
+                         '<a verified font folder>')
+    out, work = adapter.output_and_work(args, game, APP_NAME, 'ori')
+    env = {**os.environ, **deps_env(), 'PYTHONDONTWRITEBYTECODE': '1'}
+    say(f'1/{STEPS} code: copying the sources into {work / TREE}')
+    tree = copy_tree(work)
+    folder = staging(out)
+    if folder.exists():   # a build stopped before
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    try:
+        adapter.relay(command(tree, game, keys, work, folder, update, firmware, shared_fonts), total=STEPS,
+                      names=STEP_NAMES, cwd=tree, env=env)
+        new = folder / f'{APP_NAME}.app'
+        if not new.is_dir():
+            raise ValueError(f'build_ori.py made no {new.name} in {folder}')
+        put_in_place(new, out)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    bundle.register(out)
+    say(f'Built: {out}')
+    return out
+
+
+def no_update(app, work):
+    """update_runtime.py never asks (FULL_BUILD_ONLY); `build.py --update-app` says why."""
+    raise ValueError(f'{APP_NAME} has no update without its game files: build it again with them '
+                     '(the work folder the app records is reused)')
+
+
+def main(argv=None):
+    return adapter.main(build, no_update, argv)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

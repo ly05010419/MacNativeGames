@@ -22,7 +22,7 @@ def write_log(folder, name, text, mtime):
 
 
 def run(*args):
-    return subprocess.run([sys.executable, '-I', str(SCRIPT), *args], capture_output=True, text=True)
+    return subprocess.run([sys.executable, '-I', '-B', str(SCRIPT), *args], capture_output=True, text=True)
 
 
 class GapReport(unittest.TestCase):

@@ -154,11 +154,49 @@ WONDER = GameSpec(
     versions=(VersionSpec('wonder', '1.0.0', 'expected-v1.0.0.json'), VersionSpec('wonder121', '1.2.1', 'expected-v1.2.1.json')),
 )
 
+# Super Smash Bros. Ultimate, Octopath Traveler 0 and Ori and the Blind Forest (community ports, in the Launcher since
+# 2026-12-01, user: "第一档 加入"): built by games/<game>/build.py. Their launchers keep the profile and shader cache in
+# SSBU/ (games/ssbu/app/launcher.m, runtime/game_version.h GAME_FOLDER), OT0/ (games/ot0/app/launcher.m) and Ori/
+# (scripts/build_ori.py make_app: the app's launcher script), read through TOTK_PROFILE_DIR and TOTK_SHADER_CACHE. Storage
+# and Saves only: none of their runtimes has a keyboard_map.h of its own for the key test, so no Controls page. The
+# versions are their mods folders (TOTK_ROMFS_MODS <data>/mods/<TOTK_GAME_DIR>).
+SSBU = GameSpec(
+    id='ssbu',
+    display_name='Super Smash Bros. Ultimate',
+    title_id='01006A800016E000',
+    app_name='Super Smash Bros. Ultimate',
+    bundle_id='org.macnativegames.ssbu',
+    data_folder='SSBU',
+    assets_dir='games/ssbu/assets',
+    versions=(VersionSpec('v1302', '13.0.2', 'expected-v13.0.2.json'), VersionSpec('v1305', '13.0.5', 'expected-v13.0.5.json')),
+)
+OT0 = GameSpec(
+    id='ot0',
+    display_name='Octopath Traveler 0',
+    title_id='01005270232F2000',
+    app_name='Octopath Traveler 0',
+    bundle_id='org.macnativegames.ot0',
+    data_folder='OT0',
+    assets_dir='games/ot0/assets',
+    versions=(VersionSpec('v103', '1.0.3', 'expected-v1.0.3.json'), VersionSpec('v104', '1.0.4', 'expected-v1.0.4.json'),
+              VersionSpec('v105', '1.0.5', 'expected-v1.0.5.json')),
+)
+ORI = GameSpec(
+    id='ori',
+    display_name='Ori and the Blind Forest: Definitive Edition',
+    title_id='010061D00DB74000',
+    app_name='Ori and the Blind Forest',
+    bundle_id='org.macnativegames.ori',
+    data_folder='Ori',
+    assets_dir='games/ori/assets',
+    versions=(VersionSpec('v101', '1.0.1', 'expected-v101.json'),),
+)
+
 # The games MNG Launcher's game pages serve, and which pages each has (tools/builder_jobs/tabs.py TABS; the window shows
 # these only: launcher/ Model.swift gamePages). Ocarina of Time (user 2026-11-13): Controls, Storage and Saves;
 # its Settings and Mods are not written for it yet.
 PAGE_GAMES = {**GAMES, OOT.id: OOT, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
-              WONDER.id: WONDER}
+              WONDER.id: WONDER, SSBU.id: SSBU, OT0.id: OT0, ORI.id: ORI}
 # 诊断模式 (2026-11-13) was removed 2026-11-15 (user: "去掉诊断模式 快速启动 默认带诊断"): a quick App starts with its
 # diagnostics itself (games/oot/app/launcher.m).
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
@@ -169,4 +207,7 @@ PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'odyssey': ('controls', 'storage', 'saves'),
          'xc3': ('controls', 'storage', 'saves'),
          'mvdk': ('storage', 'saves'),
-         'wonder': ('storage', 'saves')}
+         'wonder': ('storage', 'saves'),
+         'ssbu': ('storage', 'saves'),
+         'ot0': ('storage', 'saves'),
+         'ori': ('storage', 'saves')}

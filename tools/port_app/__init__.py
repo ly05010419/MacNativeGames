@@ -1,6 +1,7 @@
 """What the ports MNG Launcher builds through their own games/<game>/build.py share: Super Mario Odyssey, Animal Crossing
-and Echoes of Wisdom (2026-11-18; until then each carried a copy); Kirby, Mario vs. Donkey Kong and Super Mario Bros.
-Wonder since 2026-12-01, whose build.py runs the game's own one-command script (adapter.relay).
+and Echoes of Wisdom (2026-11-18; until then each carried a copy); Kirby, Mario vs. Donkey Kong, Super Mario Bros.
+Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0 and Ori and the Blind Forest since 2026-12-01, whose build.py runs
+the game's own one-command script (adapter.relay).
 
   adapter.py  the launcher's side of build.py: arguments, the work folder, its venv and the run inside it, stage lines,
               the express update's entry (--update-app, update_runtime.py)

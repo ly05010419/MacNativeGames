@@ -3,12 +3,13 @@
 
     cd games/ori
     python3.14 scripts/build_ori.py --game <card image or base game> -k <prod.keys> [--update <1.0.1 update.nsp>]
-                                    [--firmware <NCA folder>] [--out <folder>]
+                                    [--firmware <NCA folder> | --shared-fonts <fonts folder>] [--out <folder>]
 
 Steps (a second run reuses every finished one):
   1. code: the 1.0.1 ExeFS (from the card image, which holds the update, or from --update), checked against
      assets/expected-v101.json (hashes only), then every module rewritten for Apple silicon (third_party/d2r)
-  2. data: the RomFS merged with the update, the system shared fonts (from the XCI, or --firmware for an NSP)
+  2. data: the RomFS merged with the update, the system shared fonts (from the XCI, or --firmware / --shared-fonts for an
+     NSP)
   3. runtime: make runtime (the native host, the NVN-on-Metal layer, the shader translator and SPIRV-Cross)
   4. app: "Ori and the Blind Forest.app" next to the game file (or in --out), which carries everything it runs with
 Game data stays in this folder (extracted/, rewritten/, build/: git ignores them) and in the app; never share either.
@@ -23,6 +24,7 @@ TITLE = '010061D00DB74000'
 V = 'v101'
 EXPECTED = json.loads((ORI / 'assets/expected-v101.json').read_text())
 APP_NAME = 'Ori and the Blind Forest'
+BUNDLE_ID = 'org.macnativegames.ori'
 DATA = Path.home() / 'Library/Application Support/MacNativeGames/Ori'
 
 
@@ -151,7 +153,39 @@ def make_shader_libs(seed, cache, out):
     return len(libs)
 
 
-def make_app(app, icon, version):
+def take_fonts(folder):
+    """--shared-fonts: a verified font folder (an earlier build's, or MNG Launcher's open-source fonts) as this build's
+    extracted/firmware/shared-fonts, the six rows scripts/prepare_shared_fonts.py checks; kept when it is the same."""
+    fonts = ORI / 'extracted/firmware/shared-fonts'
+    try:
+        manifest = json.loads((folder / 'manifest.json').read_text())
+        rows = manifest['fonts']
+        ok = manifest.get('status') == 'pass' and [f['type'] for f in rows] == list(range(6)) and all(
+            (folder / f"{f['type']}-{f['name']}.bfttf").stat().st_size == f['bfttf_bytes'] == f['font_bytes'] + 8
+            for f in rows)
+    except (OSError, ValueError, KeyError, TypeError):
+        ok = False
+    if not ok:
+        raise BuildError(f'{folder} is not a verified shared-fonts folder (manifest.json and its six .bfttf files)')
+    if (fonts / 'manifest.json').is_file() and (fonts / 'manifest.json').read_bytes() == (folder / 'manifest.json').read_bytes():
+        return
+    say('2/4 data: taking the system shared fonts from ' + str(folder))
+    shutil.rmtree(fonts, ignore_errors=True)
+    fonts.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(folder, fonts)
+
+
+def update_record(record):
+    """What made the app (--record-repo, --record-work, --record-python; build_app.record_update_source's keys), for MNG
+    Launcher: a rebuild reuses the work folder the app records (games/ori/build.py runs this script in a copy there)."""
+    repo, work, python = record
+    if not work:
+        return {}
+    return {'MNGSourceRepo': str(repo or ORI.parents[1]), 'MNGWorkFolder': str(Path(work).resolve()),
+            'MNGBuildPython': str(python or sys.executable)}
+
+
+def make_app(app, icon, version, record=(None, None, None)):
     if app.exists():
         shutil.rmtree(app)
     game = app / 'Contents/Resources/game'
@@ -165,10 +199,10 @@ def make_app(app, icon, version):
         libs = make_shader_libs(game / 'build/shader-seed', ORI / 'build/shader-libs-cache', game / 'build/shader-libs')
         if libs: say(f'4/4 app: {libs} shaders compiled for the GPU go into the app')
     (app / 'Contents/MacOS').mkdir(parents=True)
-    info = {'CFBundleExecutable': 'game', 'CFBundleIdentifier': 'org.macnativegames.ori', 'CFBundleName': APP_NAME,
+    info = {'CFBundleExecutable': 'game', 'CFBundleIdentifier': BUNDLE_ID, 'CFBundleName': APP_NAME,
             'CFBundleDisplayName': APP_NAME, 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': version,
             'LSMinimumSystemVersion': '26.0', 'NSHighResolutionCapable': True,
-            'LSApplicationCategoryType': 'public.app-category.action-games'}
+            'LSApplicationCategoryType': 'public.app-category.action-games', **update_record(record)}
     if icon.exists():
         shutil.copy(icon, app / 'Contents/Resources/AppIcon.icns')
         info['CFBundleIconFile'] = 'AppIcon'
@@ -192,7 +226,10 @@ def make_app(app, icon, version):
     launcher.write_text(script)
     launcher.chmod(0o755)
     say('4/4 app: signing the app (macOS hashes the game data once)')
-    subprocess.run(['codesign', '--force', '--sign', '-', app], check=True, capture_output=True)
+    # the bundle ID as the designated requirement (build_app.sign_app): macOS keeps the player's "removable volume" answer
+    # across builds, which an ad hoc signature's code hash does not (tests/test_app_signature_requirement.py)
+    subprocess.run(['codesign', '--force', '--sign', '-', f'-r=designated => identifier "{BUNDLE_ID}"', app], check=True,
+                   capture_output=True)
 
 
 def main(argv):
@@ -200,16 +237,21 @@ def main(argv):
     ap.add_argument('--game', type=Path, required=True, help='the card image (XCI, holding 1.0.1) or the base game')
     ap.add_argument('-k', '--keys', type=Path, required=True, help='prod.keys from your own Switch')
     ap.add_argument('--update', type=Path, help='the 1.0.1 update (NSP), when the game file does not hold it')
-    ap.add_argument('--firmware', type=Path, help='unpacked firmware NCA folder for the system fonts (an NSP, or a card without a system update)')
+    fonts = ap.add_mutually_exclusive_group()
+    fonts.add_argument('--firmware', type=Path, help='unpacked firmware NCA folder for the system fonts (an NSP, or a card without a system update)')
+    fonts.add_argument('--shared-fonts', type=Path, help='a verified shared-fonts folder (manifest.json and six .bfttf), in place of --firmware')
     ap.add_argument('--out', type=Path, help='folder for the app (default: next to the game file)')
+    ap.add_argument('--record-repo', type=Path, help=argparse.SUPPRESS)     # games/ori/build.py: the checkout,
+    ap.add_argument('--record-work', type=Path, help=argparse.SUPPRESS)     # the work folder and the build's Python
+    ap.add_argument('--record-python', type=Path, help=argparse.SUPPRESS)   # recorded in Info.plist (update_record)
     a = ap.parse_args(argv)
     game, keys = a.game.expanduser().resolve(), a.keys.expanduser().resolve()
     update = a.update.expanduser().resolve() if a.update else None
     for path in (game, keys, update):
         if path and not path.is_file():
             raise BuildError(f'no such file: {path}')
-    if not a.firmware and game.suffix.lower() != '.xci':
-        raise BuildError('an NSP has no system fonts: give --firmware <unpacked firmware NCA folder>')
+    if not a.firmware and not a.shared_fonts and game.suffix.lower() != '.xci':
+        raise BuildError('an NSP has no system fonts: give --firmware <unpacked firmware NCA folder> or --shared-fonts <a verified font folder>')
     py = venv()
     if Path(sys.prefix).resolve() != (ORI / '.venv').resolve():
         os.execv(py, [str(py), __file__, *argv])   # this script, with the packages
@@ -244,6 +286,8 @@ def main(argv):
         run([py, 'scripts/extract_update_romfs.py', game, source, '--keys', keys, '--hactool', 'tooling/hactool/hactool',
              '--output', romfs], logs / 'extract_romfs.log')
     fonts = ORI / 'extracted/firmware/shared-fonts'
+    if a.shared_fonts:
+        take_fonts(a.shared_fonts.expanduser().resolve())
     if not (fonts / 'manifest.json').exists():
         say('2/4 data: extracting the system shared fonts')
         shutil.rmtree(fonts, ignore_errors=True)
@@ -268,7 +312,7 @@ def main(argv):
 
     app = (a.out.expanduser().resolve() if a.out else game.parent) / f'{APP_NAME}.app'
     say(f'4/4 app: assembling {app}')
-    make_app(app, icon, EXPECTED['version'])
+    make_app(app, icon, EXPECTED['version'], (a.record_repo, a.record_work, a.record_python))
     say(f'done in {(time.time() - t0) / 60:.0f} min: {app}')
 
 

@@ -42,22 +42,23 @@ class Signature(unittest.TestCase):
 
 
 class Games(unittest.TestCase):
-    """test_launcher_acnh / eow / odyssey / xc3 / kirby / mvdk / wonder: each game the engine builds is a case on both
-    Launchers, with its pages."""
+    """test_launcher_acnh / eow / odyssey / xc3 / kirby / mvdk / wonder / ssbu / ot0 / ori: each game the engine builds
+    is a case on both Launchers, with its pages."""
 
     def test_every_game_with_pages_is_a_case(self):
         catalog = re.search(r'static let all = \[[^\]]*\]', (SWIFT / 'GameStrings.swift').read_text()).group(0)
-        for game in ('acnh', 'eow', 'odyssey', 'xc3', 'kirby', 'mvdk', 'wonder'):
+        for game in ('acnh', 'eow', 'odyssey', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori'):
             self.assertIn(f'"{game}"', catalog, game)
 
     def test_every_game_the_engine_builds_is_a_case_with_its_name(self):
         """tests/test_launcher_xc3 / kirby / mvdk / wonder (user 2026-12-01: "加入 建议第一批"): the four come after the ten,
-        in this order, with names in both languages, a platforms line and colours of their own; none is on the iPhone
-        Launcher (no iPhone / iPad build in games/<game>)."""
+        in this order, then ssbu / ot0 / ori (the same day: "第一档 加入"), with names in both languages, a platforms line
+        and colours of their own; none is on the iPhone Launcher (no iPhone / iPad build in games/<game>)."""
         from tools.builder_jobs import repo
         source = (SWIFT / 'GameStrings.swift').read_text()
         listed = re.findall(r'"(\w+)"', re.search(r'static let all = \[([^\]]*)\]', source).group(1))
-        self.assertEqual(listed[-4:], ['xc3', 'kirby', 'mvdk', 'wonder'])
+        self.assertEqual(listed[10:14], ['xc3', 'kirby', 'mvdk', 'wonder'])
+        self.assertEqual(listed[14:], ['ssbu', 'ot0', 'ori'])
         self.assertEqual(listed[:10], ['oot', 'totk', 'botw', 'eow', 'odyssey', 'dkb', 'acnh', 'pkp', 'dread', 'tmnt'])
         self.assertEqual(set(listed), set(repo.GAMES))
         iphone = re.search(r'static let onIPhone = \[([^\]]*)\]', source).group(1)
@@ -65,7 +66,7 @@ class Games(unittest.TestCase):
         colors = source[source.index('static func gameColors'):]
         hints = (SWIFT / 'Strings.swift').read_text()
         hints = hints[hints.index('static func filesFor'):]
-        for game in ('xc3', 'kirby', 'mvdk', 'wonder'):
+        for game in ('xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori'):
             self.assertNotIn(f'"{game}"', iphone, game)
             self.assertIn(f'case "{game}": return s(', names, game)
             self.assertIn(f'case "{game}": return [Color(', colors, game)
@@ -78,7 +79,7 @@ class Games(unittest.TestCase):
         self.assertIn('"eow": ["controls", "storage", "saves"]', model)
         self.assertEqual(games.PAGES['xc3'], ('controls', 'storage', 'saves'))
         self.assertIn('"xc3": ["controls", "storage", "saves"]', model)
-        for game in ('mvdk', 'wonder'):
+        for game in ('mvdk', 'wonder', 'ssbu', 'ot0', 'ori'):
             self.assertEqual(games.PAGES[game], ('storage', 'saves'))
             self.assertIn(f'"{game}": ["storage", "saves"]', model)
         self.assertNotIn('kirby', games.PAGES)   # its data is in "Kirby Data" next to the app, not the pages' folder

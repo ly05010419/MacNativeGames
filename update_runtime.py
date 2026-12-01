@@ -69,8 +69,17 @@ def standalone_game(app):
 FULL_BUILD_ONLY = {'org.macnativegames.xc3': ('xc3', 'Xenoblade Chronicles 3'),
                    'org.macnativegames.kirby': ('kirby', 'Kirby and the Forgotten Land'),
                    'org.macnativegames.mvdk': ('mvdk', 'Mario vs. Donkey Kong'),
-                   'org.macnativegames.wonder': ('wonder', 'Super Mario Bros. Wonder')}
-FULL_BUILD_VERSIONS = {'2.2.1': 'v720896', '1.0.1': 'v65536', '1.2.1': 'v327680', '1.0.0': 'v0'}
+                   'org.macnativegames.wonder': ('wonder', 'Super Mario Bros. Wonder'),
+                   # the second batch (user 2026-12-01: "第一档 加入")
+                   'org.macnativegames.ssbu': ('ssbu', 'Super Smash Bros. Ultimate'),
+                   'org.macnativegames.ot0': ('ot0', 'Octopath Traveler 0'),
+                   'org.macnativegames.ori': ('ori', 'Ori and the Blind Forest')}
+# Per game, as two games can share a display version (Mario vs. Donkey Kong's and Ori's 1.0.1 are different updates). The
+# first four: 'v<title version>'; Smash and Ori pin no title version, so their own version folders (runtime/game_version.h
+# TOTK_GAME_DIR); Octopath Traveler 0 its title versions (assets/expected-v1.0.*.json 'version').
+FULL_BUILD_VERSIONS = {'xc3': {'2.2.1': 'v720896', '1.0.0': 'v0'}, 'kirby': {'1.0.0': 'v0'}, 'mvdk': {'1.0.1': 'v65536'},
+                       'wonder': {'1.2.1': 'v327680', '1.0.0': 'v0'}, 'ssbu': {'13.0.2': 'v1302', '13.0.5': 'v1305'},
+                       'ot0': {'1.0.3': 'v196608', '1.0.4': 'v262144', '1.0.5': 'v327680'}, 'ori': {'1.0.1': 'v101'}}
 
 
 def full_build_only(app):
@@ -722,7 +731,7 @@ def plan(app, work=None):
         folder, why = (Path(work).expanduser().resolve(), 'given') if work else build_app.default_work(app, game)
         shown = info.get('CFBundleShortVersionString')
         return result('full', f'{name} is updated by building it again from its game files (the work folder is reused)',
-                      game=game, version=FULL_BUILD_VERSIONS.get(shown, 'v0'), display_version=shown, work=str(folder), work_why=why)
+                      game=game, version=FULL_BUILD_VERSIONS.get(game, {}).get(shown, 'v0'), display_version=shown, work=str(folder), work_why=why)
     if info.get('CFBundleIdentifier') == 'org.macnativegames.ss':
         folder, why = (Path(work).expanduser().resolve(), 'given') if work else build_app.default_work(app, 'ss')
         problem = skyward().blocker(app)

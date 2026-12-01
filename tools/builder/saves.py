@@ -29,7 +29,8 @@ HASH_LIMIT = 2 * 1024 * 1024 * 1024       # larger single files are listed by si
 
 PROFILE_ENV = {'totk': 'TOTK_PROFILE_DIR', 'botw': 'TOTK_PROFILE_DIR', 'oot': 'TOTK_PROFILE_DIR', 'acnh': 'TOTK_PROFILE_DIR', 'eow': 'TOTK_PROFILE_DIR',
                'odyssey': 'TOTK_PROFILE_DIR', 'xc3': 'TOTK_PROFILE_DIR', 'mvdk': 'TOTK_PROFILE_DIR',
-               'wonder': 'TOTK_PROFILE_DIR'}   # games/totk/app/launcher.m (both games), games/oot/app/launcher.m
+               'wonder': 'TOTK_PROFILE_DIR', 'ssbu': 'TOTK_PROFILE_DIR', 'ot0': 'TOTK_PROFILE_DIR',
+               'ori': 'TOTK_PROFILE_DIR'}   # games/totk/app/launcher.m (both games), games/oot/app/launcher.m
 NXNATIVE = 'nxnative'
 
 

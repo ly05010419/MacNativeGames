@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SCOPE = [ROOT / 'build_app.py', ROOT / 'update_runtime.py', ROOT / 'games/totk', ROOT / 'games/oot', ROOT / 'games/tmnt', ROOT / 'tools',
          # the ports MNG Launcher builds through their own scripts since 2026-12-01 (user: "加入 建议第一批"); Odyssey,
          # Animal Crossing and Echoes of Wisdom sign through tools/port_app/bundle.sign, which tools/ covers
-         ROOT / 'games/xc3', ROOT / 'games/kirby', ROOT / 'games/mvdk', ROOT / 'games/wonder']
+         ROOT / 'games/xc3', ROOT / 'games/kirby', ROOT / 'games/mvdk', ROOT / 'games/wonder',
+         ROOT / 'games/ssbu', ROOT / 'games/ot0', ROOT / 'games/ori']   # and three more the same day (user: "第一档 加入")
 KINDS = {'.py', '.sh', '.mk', '.command'}
 SIGN = re.compile(r"""codesign\W.*(--sign|\W-s\W)""")
 MARK = '# nested: not the app'

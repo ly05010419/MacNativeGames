@@ -12,8 +12,9 @@ jobs:
   source:
     name: Source tests (${{ matrix.group }})
     runs-on: macos-latest
-    # Each AppKit settings case is bounded, but running every variant on a hosted VM can exceed ten minutes.
-    timeout-minutes: ${{ matrix.group == 'settings' && 20 || 15 }}
+    # Each AppKit settings case is bounded, but running every variant on a hosted VM can exceed ten minutes. core: some
+    # 12 minutes of tests until 2026-11-30, then 14.5 on dab0fe24 (2,612 tests), cancelled at the 15 minutes it had.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

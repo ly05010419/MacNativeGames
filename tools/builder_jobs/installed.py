@@ -24,7 +24,9 @@ EOW_BUNDLE = 'org.macnativegames.eow'     # games/eow/build.py
 ODYSSEY_BUNDLE = 'org.macnativegames.odyssey'   # games/odyssey/build.py
 # The ports added 2026-12-01: games/xc3/game.json, games/kirby/scripts/package_native_app.py,
 # games/mvdk/scripts/build_mvdk.py, games/wonder/scripts/build_wonder.py
-PORT_BUNDLES = ('org.macnativegames.xc3', 'org.macnativegames.kirby', 'org.macnativegames.mvdk', 'org.macnativegames.wonder')
+PORT_BUNDLES = ('org.macnativegames.xc3', 'org.macnativegames.kirby', 'org.macnativegames.mvdk', 'org.macnativegames.wonder',
+                # the second batch: games/ssbu/scripts/build_ssbu.py, games/ot0/Makefile app, games/ori/scripts/build_ori.py
+                'org.macnativegames.ssbu', 'org.macnativegames.ot0', 'org.macnativegames.ori')
 
 
 def bundle_ids():

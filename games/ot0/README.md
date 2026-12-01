@@ -37,6 +37,11 @@ The app's "Frame rate" setting (up to 120, 60 or 30; 120 by default) sets the en
 
 ## Build
 
+**MNG Launcher** builds it too (since 2026-12-01): drop the base game, the 1.0.3, 1.0.4 or 1.0.5 update and `prod.keys`
+(no fonts: the game reads none). It runs `games/ot0/build.py`, which runs `scripts/build_ot0.py` with the Launcher's work
+folder and puts the new app in place of the old one once it is complete; the app records the work folder
+(`MNGWorkFolder`), so a rebuild reuses it, and is signed with its bundle ID as its designated requirement.
+
 You need Xcode's Command Line Tools and Python 3.14 ([python.org](https://www.python.org/downloads/macos/)); opus and libvpx come with the build (pinned sources, made once per Mac by `tools/deps`; no Homebrew). Xcode itself is not needed. One command builds the app from your own files:
 
 ```sh
@@ -44,7 +49,7 @@ cd games/ot0
 python3.14 scripts/build_ot0.py --game "<card image>.xci" --update "<1.0.3, 1.0.4 or 1.0.5 update>.nsp" -k "<prod.keys>"
 ```
 
-It makes the Python environment, extracts the update's code and tells the version by its hashes, merges and verifies the RomFS, rewrites the three modules and checks them against the pinned hashes, builds the runtime and puts `Octopath Traveler 0.app` next to the game file (`--out` chooses another folder). A second run reuses every finished step, and the logs are in `OT0_build/logs`. The first build needs internet access (Python packages and SPIRV-Cross) and about 10 GB free; the work folder's path must not contain a space, `:` or `$`, which `make` cannot handle (`--work` chooses another), and the app must go on an APFS or Mac OS Extended volume, not an exFAT card. One app holds one version: building the other update into the same folder replaces it, so give that build another `--out` to keep both.
+It makes the Python environment, extracts the update's code and tells the version by its hashes, merges and verifies the RomFS, rewrites the three modules and checks them against the pinned hashes, builds the runtime and puts `Octopath Traveler 0.app` next to the game file (`--out` chooses another folder). A second run reuses every finished step, and the logs are in `OT0_build/logs`. The first build needs internet access (Python packages and SPIRV-Cross) and about 10 GB free; the work folder's path must not contain `:`, `$` or `"`, which `make` cannot handle (`--work` chooses another; a space is fine since 2026-12-01: `make` gets a link without one, `tools/port_app/make_path.py`), and the app must go on an APFS or Mac OS Extended volume, not an exFAT card. One app holds one version: building the other update into the same folder replaces it, so give that build another `--out` to keep both.
 
 ## Building step by step
 
@@ -60,7 +65,7 @@ make prepare runtime shader-tools VERSION=$V PY=$PY
 cd OT0_build && TOTK_GPU_ALLOW_SUBMIT=1 ./build/ot0-native-$V rewritten/$V boot
 ```
 
-Verification of the rewrite (each module): `third_party/d2r/structck.py` (Xcode's `llvm-objdump`) and `third_party/d2r/equiv.py` with `OT0_build/rewritten/$V <module> OT0_build/extracted/$V/exefs/<module>`.
+Verification of the rewrite (each module): `third_party/d2r/structck.py` (Xcode's `llvm-objdump`) and `third_party/d2r/equiv.py` with `OT0_build/rewritten/$V <module> OT0_build/extracted/$V/exefs/<module>` (`equiv.py` needs Unicorn: a Python environment made from `requirements-dev.txt`, which the build does not install).
 
 Several versions can be prepared in one work folder: each has its own `extracted/<version>`, `rewritten/<version>`, generated headers in `build/<version>` and runtime `build/ot0-native-<version>`, while the shader cache and the tools in `build/` are shared. The runtime stays directly in `build/` because the graphics layer finds the shader tools and cache next to it. `VERSION` defaults to the newest version extracted. Code patches go in `mods/<version>/<name>/exefs` (`mods/1.0.3`, `mods/1.0.4`, `mods/1.0.5`), are made into tables by `make patches` and checked against that version's build ID; the game applies the ones `OT0_PATCHES` names when it is run this way.
 

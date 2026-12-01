@@ -26,8 +26,8 @@ modules = []
 
 
 def scan_ctor_flag(image, tags, layout, name):
-    """Another game's compiler (games/by3/scripts/prepare_runtime.py): the first adrp + ldr w of the same register in
-    DT_INIT's first 16 instructions is the constructor-state word the loader checks."""
+    """Another game's compiler (as Bayonetta 3's port finds it in its prepare_runtime.py): the first adrp + ldr w of the
+    same register in DT_INIT's first 16 instructions is the constructor-state word the loader checks."""
     init = tags[12]
     words = [struct.unpack_from('<I', image, init + 4 * i)[0] for i in range(16)]
     for i, a in enumerate(words):

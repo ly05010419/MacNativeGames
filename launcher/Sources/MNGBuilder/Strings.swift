@@ -129,6 +129,9 @@ enum T {
         case "kirby": return s("Drop the base game 1.0.0 (XCI or NSP; updates are not supported yet); an NSP also needs your firmware or the shared-fonts folder of an earlier build.", "拖入游戏本体 1.0.0（XCI 或 NSP；还不支持更新）；本体是 NSP 时还要固件或以前打包留下的系统字体文件夹。")
         case "mvdk": return s("Drop the base game (XCI or NSP) and the 1.0.1 update (NSP); an NSP base also needs your firmware or the shared-fonts folder of an earlier build.", "拖入游戏本体（XCI 或 NSP）和 1.0.1 更新（NSP）；本体是 NSP 时还要固件或以前打包留下的系统字体文件夹。")
         case "wonder": return s("Drop the base game (XCI or NSP), with the 1.2.1 update (NSP) for 1.2.1; an NSP base also needs your firmware or the shared-fonts folder of an earlier build.", "拖入游戏本体（XCI 或 NSP），要 1.2.1 就加 1.2.1 更新（NSP）；本体是 NSP 时还要固件或以前打包留下的系统字体文件夹。")
+        case "ssbu": return s("Drop the base game (XCI or NSP), the 13.0.2 or 13.0.5 update (NSP) and any add-ons you own; an NSP base also needs your firmware or the shared-fonts folder of an earlier build.", "拖入游戏本体（XCI 或 NSP）、13.0.2 或 13.0.5 更新（NSP）和你有的追加内容；本体是 NSP 时还要固件或以前打包留下的系统字体文件夹。")
+        case "ot0": return s("Drop the base game (XCI or NSP) and the 1.0.3, 1.0.4 or 1.0.5 update (NSP); no fonts are needed.", "拖入游戏本体（XCI 或 NSP）和 1.0.3、1.0.4 或 1.0.5 更新（NSP）；不需要字体。")
+        case "ori": return s("Drop the card image holding 1.0.1, or the base game NSP with the 1.0.1 update (NSP); an NSP base also needs your firmware or the shared-fonts folder of an earlier build.", "拖入带 1.0.1 的卡带镜像，或本体 NSP 加 1.0.1 更新（NSP）；本体是 NSP 时还要固件或以前打包留下的系统字体文件夹。")
         default: return s("Drop the Switch 2 dump folder with its updates/ folder.", "拖入带 updates/ 文件夹的 Switch 2 游戏文件夹。")
         }
     }
