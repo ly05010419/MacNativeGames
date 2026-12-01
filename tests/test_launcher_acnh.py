@@ -50,7 +50,7 @@ class Wiring(unittest.TestCase):
         packager = (ROOT / 'games/acnh/scripts/package_native_app.py').read_text()
         self.assertIn(f'BUNDLE_ID = "{games.ACNH.bundle_id}"', packager)
         self.assertEqual(games.PAGES['acnh'], ('controls', 'storage', 'saves'))
-        # a case on both Launchers (GameCatalog): checked in MNG-Launcher (tests/test_porting_contract.py)
+        # a case on both Launchers (GameCatalog): checked in launcher/tests/test_porting_contract.py
 
 
 class UpdateBlocker(unittest.TestCase):

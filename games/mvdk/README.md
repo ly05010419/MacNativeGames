@@ -9,6 +9,11 @@ RSDB, zstd-packed resources), so this folder is a fork of `games/wonder` and kee
 
 ## Build
 
+**MNG Launcher** builds it too (since 2026-12-01): drop the base game, its 1.0.1 update, `prod.keys` and, for an
+NSP, a firmware or shared-fonts folder. It runs `games/mvdk/build.py`, which runs `scripts/build_mvdk.py` with the
+Launcher's work folder and app; the app records the work folder (`MNGWorkFolder`), so a rebuild reuses it, and is
+signed with its bundle ID as its designated requirement.
+
 Needs a Mac with Apple silicon and macOS 26 or later, the Xcode command line tools and Python 3.14 ([python.org](https://www.python.org/downloads/macos/));
 opus and libvpx come with the build (pinned sources, made once per Mac by `tools/deps`; no Homebrew).
 

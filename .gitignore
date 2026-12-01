@@ -30,3 +30,7 @@ games/totk/tools/totk_xlate/bin/
 games/totk/scripts/shader_inventory/obj/
 games/totk/scripts/shader_inventory/bin/
 ultracode.md
+
+# MNG Launcher (launcher/): SwiftPM's own folders when it is built in place
+launcher/.build/
+launcher/.swiftpm/

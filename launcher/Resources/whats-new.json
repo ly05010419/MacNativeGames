@@ -1,0 +1,33 @@
+{
+  "version": "1.1.9",
+  "items": [
+    {
+      "zh": "时之笛：网格着色器的管线提前在后台建好，第一次到一个地方时不再卡住好几秒（以前最长约 12 秒）。",
+      "en": "Ocarina of Time: mesh shader pipelines are built ahead in the background, so a first visit to a place no longer freezes for seconds (up to about 12 s before)."
+    },
+    {
+      "zh": "时之笛：游戏文件损坏（.zs 文件开头被清零）时，打包会停下并列出坏掉的文件，不再打出缺地板、缺墙的游戏。",
+      "en": "Ocarina of Time: a damaged game file (a .zs file whose start was zeroed) stops the build and names the file, instead of a game with floors and walls missing."
+    },
+    {
+      "zh": "王国之泪 / 旷野之息 / 时之笛 / 大金刚 / Pokopia（Mac）：可以直接全屏启动：启动参数 --fullscreen，或在游戏数据文件夹里放一个写着 on 的 fullscreen.txt。",
+      "en": "Tears of the Kingdom / Breath of the Wild / Ocarina of Time / Donkey Kong Bananza / Pokémon Pokopia (Mac): start in full screen with the launch argument --fullscreen, or a fullscreen.txt holding on in the game's data folder."
+    },
+    {
+      "zh": "王国之泪 / 旷野之息：HDR 和 MetalFX 补帧可以同时开。",
+      "en": "Tears of the Kingdom / Breath of the Wild: HDR and MetalFX frame interpolation can be on together."
+    },
+    {
+      "zh": "王国之泪 1.0.0（Mac）：可以调画面比例。",
+      "en": "Tears of the Kingdom 1.0.0 (Mac): the aspect ratio can be changed."
+    },
+    {
+      "zh": "动物森友会：存档可以通过你选的文件夹同步，两边以较新的一份为准，被替换的存档会备份。",
+      "en": "Animal Crossing: New Horizons: saves can sync through a folder you choose; the newer save wins and the one it replaces is kept."
+    },
+    {
+      "zh": "收进玩家贡献的新着色器，减少游玩时的卡顿。",
+      "en": "New shaders contributed by players, for fewer stutters in play."
+    }
+  ]
+}

@@ -52,7 +52,7 @@ class Wiring(unittest.TestCase):
         # the data folder under MacNativeGames (shared/app/app_launcher.h launcher_data_folder's last argument)
         self.assertIn(f'"{games.EOW.data_folder}")', (ROOT / 'games/eow/app/launcher.c').read_text())
         self.assertEqual(games.PAGES['eow'], ('controls', 'storage', 'saves'))
-        # the window's pages and its case (Model.swift, GameCatalog): checked in MNG-Launcher (tests/test_porting_contract.py)
+        # the window's pages and its case (Model.swift, GameCatalog): checked in launcher/tests/test_porting_contract.py
 
 
 class UpdateBlocker(unittest.TestCase):

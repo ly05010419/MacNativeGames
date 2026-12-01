@@ -75,7 +75,17 @@ def _keys(path):
 # The display versions of the ports with their own build.py whose versions build_app.py's VERSIONS does not list:
 # Animal Crossing's names its updates [3.0.3] (games/acnh/assets/expected-v*.json); without them several updates were
 # told apart by date only, and its add-ons were refused next to a 3.0.3 update (a player's report, 2026-11-20)
-_DISPLAY_VERSIONS = {'acnh': {'1.2.1': 458752, '3.0.1': 2097152, '3.0.3': 2228224}}
+_DISPLAY_VERSIONS = {'acnh': {'1.2.1': 458752, '3.0.1': 2097152, '3.0.3': 2228224},
+                     # the ports added 2026-12-01: the update each builds (their assets/expected-v*.json 'version')
+                     'xc3': {'2.2.1': 720896}, 'mvdk': {'1.0.1': 65536}, 'wonder': {'1.2.1': 327680}}
+# Those four: the title versions each build takes (the base's 0 and its one update; Kirby builds 1.0.0 only)
+PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v221 (expected-v2.2.1.json)
+                 'kirby': {0},            # games/kirby/scripts/build_kirby.py: "Updates are not supported yet"
+                 'mvdk': {0, 65536},      # games/mvdk/scripts/build_mvdk.py: 1.0.1 only, its update required
+                 'wonder': {0, 327680}}   # games/wonder/scripts/build_wonder.py: 1.0.0, or 1.2.1 with its update
+# The games that compile their shaders with Xcode's Metal compiler while building (as Ocarina of Time): Xenoblade Chronicles
+# 3 (make shader-libs, scripts/build_shader_libs.py) and Kirby (scripts/precompile_cached_shaders.py) stop there without it
+METAL_GAMES = ('xc3', 'kirby')
 
 
 def _version(name, game=None):
@@ -270,8 +280,19 @@ def _supported(game):
         return {0, 196608}
     if game == 'acnh':   # games/acnh/prepare.py SUPPORTED_UPDATES; 3.0.3 is the newest, picked first
         return {0, 458752, 2097152, 2228224}
+    if game in PORT_VERSIONS:
+        return PORT_VERSIONS[game]
     return {int(v['version']) for v in repo.build_app().VERSIONS.values()
             if str(v.get('version', '')).isdigit() and repo.game_of_title(str(v.get('title_id', '0' * 16))) == game}
+
+
+def needs_metal(game):
+    """A game of METAL_GAMES on a Mac without Xcode's Metal compiler: said before its build starts, as for Ocarina of Time."""
+    name = repo.GAMES.get(game, game)
+    return t(f'{name} compiles its shaders with Xcode\'s Metal compiler: install the full Xcode and its Metal toolchain '
+             '(Xcode › Settings › Components › Metal Toolchain, or xcodebuild -downloadComponent MetalToolchain)',
+             f'{_ZH_NAMES.get(game, name)}要用 Xcode 的 Metal 编译器编着色器：请安装完整的 Xcode 和它的 Metal 工具链'
+             '（Xcode › 设置 › 组件 › Metal Toolchain，或 xcodebuild -downloadComponent MetalToolchain）')
 
 
 def no_metal_compiler():
@@ -524,8 +545,47 @@ def _plan(items, work=None, open_fonts=False):
                           '动物森友会需要和本体一起放入 3.0.3 更新（或 3.0.1 / 1.2.1）'))
     if p.game == 'acnh' and p.dlc and p.update_version not in (2097152, 2228224):
         p.blocks.append(t('Animal Crossing\'s add-ons need the 3.0.1 or 3.0.3 update', '动物森友会的追加内容需要 3.0.1 或 3.0.3 更新'))
+    _port_blocks(p)
+    if p.game in METAL_GAMES and no_metal_compiler():
+        p.blocks.append(needs_metal(p.game))
+        p.tool_blocks.append(p.blocks[-1])
+        p.tool_needs.append('metal')
     p.blocks =p.keys_problems + p.blocks
     return p
+
+
+def _port_blocks(p):
+    """What the builds of the ports added 2026-12-01 refuse, said before they start (each games/<game>/build.py refuses
+    the same with the same reason). An update whose version is not known yet (no keys) is left to the keys' block."""
+    wrong_update = p.update and p.update_version is not None and p.update_version not in PORT_VERSIONS.get(p.game, {p.update_version})
+    if p.game == 'xc3':
+        if GAME_SUFFIXES.get(Path(p.base).suffix.lower()) != 'nsp':   # build.py check_package: a PFS0 package only
+            p.blocks.append(t('Xenoblade Chronicles 3 is built from NSP files: drop the base game NSP (not a card image)',
+                              '异度神剑3 要用 NSP 文件打包：请放入本体 NSP（不能用卡带镜像）'))
+        if wrong_update:
+            p.blocks.append(t('Xenoblade Chronicles 3 builds 1.0.0, or 2.2.1 with its 2.2.1 update: this update is another version',
+                              '异度神剑3 只能打包 1.0.0，或加 2.2.1 更新打包 2.2.1：这个更新是别的版本'))
+        if p.dlc and not p.update:
+            p.blocks.append(t('Xenoblade Chronicles 3\'s add-ons need the 2.2.1 update next to the base game',
+                              '异度神剑3 的追加内容需要和本体一起放入 2.2.1 更新'))
+    if p.game == 'kirby' and p.update:
+        p.blocks.append(t('Kirby and the Forgotten Land builds 1.0.0 only: its updates are not supported yet, leave the update out',
+                          '星之卡比 探索发现只能打包 1.0.0：还不支持更新，请不要放入更新'))
+    if p.game == 'mvdk':
+        if not p.update:
+            p.blocks.append(t('Mario vs. Donkey Kong is built as 1.0.1: drop its 1.0.1 update (NSP) next to the base game',
+                              '马力欧 vs. 大金刚要打包成 1.0.1：请和本体一起放入 1.0.1 更新（NSP）'))
+        elif wrong_update:
+            p.blocks.append(t('Mario vs. Donkey Kong needs its 1.0.1 update: this update is another version',
+                              '马力欧 vs. 大金刚需要 1.0.1 更新：这个更新是别的版本'))
+    if p.game == 'wonder' and wrong_update:
+        p.blocks.append(t('Super Mario Bros. Wonder builds 1.0.0, or 1.2.1 with its 1.2.1 update: this update is another version',
+                          '超级马力欧兄弟 惊奇只能打包 1.0.0，或加 1.2.1 更新打包 1.2.1：这个更新是别的版本'))
+    if p.game in ('kirby', 'mvdk', 'wonder') and p.dlc:
+        p.blocks.append(t(f'{repo.GAMES[p.game]} does not accept add-on packages', f'{_ZH_NAMES[p.game]}不接收附加内容包'))
+
+
+_ZH_NAMES = {'xc3': '异度神剑3 ', 'kirby': '星之卡比 探索发现', 'mvdk': '马力欧 vs. 大金刚', 'wonder': '超级马力欧兄弟 惊奇'}
 
 
 def report(paths, work=None, open_fonts=False):

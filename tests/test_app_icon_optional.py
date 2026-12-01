@@ -1,6 +1,7 @@
-"""The app icon from a pinned official image (games/*/assets/app-icon.json, extract_app_icon.py --source-spec) is optional:
-an image the store took down only costs the icon, never the build. 2026-11-27, #2401: Ocarina of Time's pinned image went
-404 and every build from a checkout stopped at the icon step. The icon from a game's control data was already optional."""
+"""The app icon of a Switch 2 dump (no Control data) is optional: an icon that cannot be made only costs the icon, never the
+build. 2026-11-27, #2401: Ocarina of Time's pinned store image went 404 and every build from a checkout stopped at the icon
+step. Since 2026-12-01 the icon is an original one (games/*/assets/app-icon-original.json, extract_app_icon.py --original;
+user: "开源部分 不要有侵权资源", "生成原创图标"), and stays optional. The icon from a game's control data was already."""
 import ast
 import unittest
 from pathlib import Path
@@ -18,7 +19,7 @@ def source_spec_calls(path):
         if not isinstance(node, ast.Call):
             continue
         names = [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
-        if '--source-spec' not in names or 'scripts/extract_app_icon.py' not in names:
+        if '--original' not in names or 'scripts/extract_app_icon.py' not in names:
             continue
         guarded, up = False, node
         while up in parents:
@@ -36,7 +37,7 @@ class AppIconOptional(unittest.TestCase):
         for name in CALLERS:
             for line, guarded in source_spec_calls(REPO / name):
                 seen += 1
-                self.assertTrue(guarded, f'{name}:{line}: the pinned-image icon step must not stop the build (#2401)')
+                self.assertTrue(guarded, f'{name}:{line}: the original-icon step must not stop the build (#2401)')
         self.assertGreaterEqual(seen, 2, 'the icon steps of build_app.py (Bananza, Pokopia) and games/oot/build.py')
 
     def test_the_build_record_reads_the_icon_only_when_there_is_one(self):

@@ -261,8 +261,8 @@ class StorageTab(unittest.TestCase):
         self.assertIn('build or an update is running', answer['error'])
         self.assertTrue((build / 'shader-bundles/ShaderData.bundle.previous-1').is_dir())
 
-    # the page's button is this safe clean (StorageTab.swift): checked in MNG-Launcher, its own repository since
-    # 2026-11-20 (tests/test_porting_contract.py)
+    # the page's button is this safe clean (StorageTab.swift): checked in
+    # launcher/tests/test_porting_contract.py
 
     def test_the_page_speaks_chinese(self):
         with mock.patch.dict(os.environ, {'MNG_LANG': 'zh'}):

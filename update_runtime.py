@@ -62,6 +62,25 @@ def standalone_game(app):
         return None
 
 
+# The ports MNG Launcher builds since 2026-12-01 (user: "加入 建议第一批") that have no update without their game files:
+# their builds (games/<game>/build.py) reuse the work folder but need the game files and keys again, so plan() answers
+# 'full' for them and main() refuses them, instead of taking them for apps build_app.py made. Per bundle ID: the game and
+# its name; FULL_BUILD_VERSIONS turns the app's CFBundleShortVersionString (the display version) into the title version.
+FULL_BUILD_ONLY = {'org.macnativegames.xc3': ('xc3', 'Xenoblade Chronicles 3'),
+                   'org.macnativegames.kirby': ('kirby', 'Kirby and the Forgotten Land'),
+                   'org.macnativegames.mvdk': ('mvdk', 'Mario vs. Donkey Kong'),
+                   'org.macnativegames.wonder': ('wonder', 'Super Mario Bros. Wonder')}
+FULL_BUILD_VERSIONS = {'2.2.1': 'v720896', '1.0.1': 'v65536', '1.2.1': 'v327680', '1.0.0': 'v0'}
+
+
+def full_build_only(app):
+    """(game, name) of an app of FULL_BUILD_ONLY, else None."""
+    try:
+        return FULL_BUILD_ONLY.get(plistlib.loads((Path(app)/'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier'))
+    except (OSError, ValueError):
+        return None
+
+
 def standalone_module(game):
     import importlib.util
     folder = build_app.REPO/f'games/{game}'
@@ -698,6 +717,12 @@ def plan(app, work=None):
             version = 'v0'
         return result('full' if problem else 'express', problem or 'verified game and shader inputs match',
                       game=game, version=version, display_version=info.get('CFBundleShortVersionString'), work=str(folder), work_why=why)
+    if info.get('CFBundleIdentifier') in FULL_BUILD_ONLY:
+        game, name = FULL_BUILD_ONLY[info['CFBundleIdentifier']]
+        folder, why = (Path(work).expanduser().resolve(), 'given') if work else build_app.default_work(app, game)
+        shown = info.get('CFBundleShortVersionString')
+        return result('full', f'{name} is updated by building it again from its game files (the work folder is reused)',
+                      game=game, version=FULL_BUILD_VERSIONS.get(shown, 'v0'), display_version=shown, work=str(folder), work_why=why)
     if info.get('CFBundleIdentifier') == 'org.macnativegames.ss':
         folder, why = (Path(work).expanduser().resolve(), 'given') if work else build_app.default_work(app, 'ss')
         problem = skyward().blocker(app)
@@ -809,6 +834,10 @@ def main(argv):
         print(json.dumps(plan(args.app, args.work), ensure_ascii=False))
         return
     app = args.app.expanduser().resolve()
+    if full_build_only(app):
+        game, name = full_build_only(app)
+        raise BuildError(f'{name} has no update without its game files: build it again with games/{game}/build.py '
+                         '(the game files and keys; it reuses the work folder the app records)')
     game = standalone_game(app)
     if game:
         if args.seed or args.shader_libs or args.vr or args.native_5k is not None:

@@ -57,6 +57,11 @@ jobs:
         run: python -m pip install -r games/totk/requirements.txt
       - name: Test portable source and local ZIP packaging
         run: python -m unittest discover -s tests -p 'test_launcher_*.py' -v
+      # MNG Launcher's own tests (launcher/, open source since 2026-12-01) and its window, built without the private add-on
+      - name: Test MNG Launcher
+        run: python -m unittest discover -s launcher/tests -v
+      - name: Build MNG Launcher's window
+        run: swift build -c release --package-path launcher --scratch-path "$RUNNER_TEMP/launcher-swift"
 
   test:
     needs: [source, launcher-distribution]

@@ -22,11 +22,14 @@ OOT_BUNDLE = 'org.macnativegames.oot'   # games/oot/build.py
 ACNH_BUNDLE = 'org.macnativegames.acnh'   # games/acnh/build.py
 EOW_BUNDLE = 'org.macnativegames.eow'     # games/eow/build.py
 ODYSSEY_BUNDLE = 'org.macnativegames.odyssey'   # games/odyssey/build.py
+# The ports added 2026-12-01: games/xc3/game.json, games/kirby/scripts/package_native_app.py,
+# games/mvdk/scripts/build_mvdk.py, games/wonder/scripts/build_wonder.py
+PORT_BUNDLES = ('org.macnativegames.xc3', 'org.macnativegames.kirby', 'org.macnativegames.mvdk', 'org.macnativegames.wonder')
 
 
 def bundle_ids():
     """The Mac bundle IDs of the games the Launcher builds (build_app.APPS, and Ocarina of Time's; not repo.NOT_IN_LAUNCHER's)."""
-    return {bundle for _, bundle, _ in repo.build_app().APPS.values()} | {OOT_BUNDLE, 'org.macnativegames.dread', 'org.macnativegames.tmnt.private', ACNH_BUNDLE, EOW_BUNDLE, ODYSSEY_BUNDLE}
+    return {bundle for _, bundle, _ in repo.build_app().APPS.values()} | {OOT_BUNDLE, 'org.macnativegames.dread', 'org.macnativegames.tmnt.private', ACNH_BUNDLE, EOW_BUNDLE, ODYSSEY_BUNDLE, *PORT_BUNDLES}
 
 
 # LaunchServices asked by bundle ID (NSWorkspace URLsForApplicationsWithBundleIdentifier, macOS 12+) through osascript's

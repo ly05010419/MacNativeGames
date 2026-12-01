@@ -13,8 +13,8 @@ sys.path.insert(0, str(ROOT))
 
 from tools.builder_jobs import memory_saver, tabs  # noqa: E402
 
-# the card's switches (HomePage.swift, Strings.swift) are checked in MNG-Launcher, the Launcher's own repository since
-# 2026-11-20 (tests/test_porting_contract.py)
+# the card's switches (HomePage.swift, Strings.swift) are checked in
+# launcher/tests/test_porting_contract.py
 
 
 def fake_app(folder, bundle_id):

@@ -10,6 +10,11 @@ real-time frame step, so the game keeps its speed at any frame rate (`TOTK_REALT
 
 ## Build
 
+**MNG Launcher** builds it too (since 2026-12-01): drop the base game, the 1.2.1 update for 1.2.1, `prod.keys` and, for an
+NSP, a firmware or shared-fonts folder. It runs `games/wonder/build.py`, which runs `scripts/build_wonder.py` with the
+Launcher's work folder and app; the app records the work folder (`MNGWorkFolder`), so a rebuild reuses it, and is
+signed with its bundle ID as its designated requirement.
+
 Needs a Mac with Apple silicon and macOS 26 or later, the Xcode command line tools and Python 3.14 ([python.org](https://www.python.org/downloads/macos/));
 opus and libvpx come with the build (pinned sources, made once per Mac by `tools/deps`; no Homebrew).
 

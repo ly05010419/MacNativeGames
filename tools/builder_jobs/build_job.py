@@ -29,6 +29,11 @@ class Refused(Exception):
     pass
 
 
+# The ports added 2026-12-01 (user: "加入 建议第一批"): each built by its own games/<game>/build.py with the launcher's
+# arguments (game, -k, --update, --dlc, --firmware / --shared-fonts, --work, -o)
+PORTS = ('xc3', 'kirby', 'mvdk', 'wonder')
+
+
 def express_plan(app, python=sys.executable, work=None, quick=False):
     """update_runtime.py --plan for an installed app (tools/builder_jobs/installed.py asks the same). quick: asked for a
     快速启动, whose update makes only the title's shaders again, so a new translator or chain needs no full build for it
@@ -53,6 +58,8 @@ def same_version(plan, update_plan):
         return expected is not None and (plan.get('update_version') if plan.get('update') else 0) == expected
     if plan['game'] == 'odyssey':   # 1.3.0 and 1.4.1 build the same app (the same code and merged data)
         return True
+    if plan['game'] in PORTS:   # no update without the game files (update_runtime.plan answers full): never reached
+        return False
     if plan['game'] == 'eow':   # one version is built (1.1.0)
         return plan.get('update_version') == 196608
     if plan['game'] == 'acnh':   # update_runtime.plan: 'v<update version>' of the app
@@ -110,7 +117,7 @@ def command(request, python=sys.executable):
             return (repo.UPDATE_RUNTIME, [str(out)] + (['--seed'] if up['kind'] == 'fast' else []), Path(up['work']), out,
                     up['kind'], plan['game'])
     argv = [plan['base']]
-    if plan.get('keys') and plan['game'] in ('totk', 'botw', 'dread', 'tmnt', 'acnh', 'eow', 'odyssey'):
+    if plan.get('keys') and plan['game'] in ('totk', 'botw', 'dread', 'tmnt', 'acnh', 'eow', 'odyssey', *PORTS):
         argv += ['-k', plan['keys']]
     if plan.get('update'):
         argv += ['--update', plan['update']]
@@ -121,7 +128,7 @@ def command(request, python=sys.executable):
     elif plan.get('fonts') and plan['game'] != 'tmnt':
         argv += ['--shared-fonts', plan['fonts']]
     argv += ['--work', str(work), '-o', str(out)]
-    script = repo.REPO/f'games/{plan["game"]}/build.py' if plan['game'] in ('dread', 'tmnt', 'acnh', 'eow', 'odyssey') else repo.BUILD_APP
+    script = repo.REPO/f'games/{plan["game"]}/build.py' if plan['game'] in ('dread', 'tmnt', 'acnh', 'eow', 'odyssey', *PORTS) else repo.BUILD_APP
     return script, argv, work, out, 'full', plan['game']
 
 

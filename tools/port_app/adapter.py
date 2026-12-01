@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,38 @@ def run_logged(cmd, work, name, env=None, cwd=REPO):
     if result.returncode:
         tail = log.read_text(errors='replace').strip().splitlines()[-12:]
         raise ValueError(f'{name} failed (full output: {log})\n' + '\n'.join(tail))
+
+
+# A game's own one-command build script (games/kirby, mvdk and wonder: scripts/build_<game>.py, 2026-12-01) prints its
+# steps as '[HH:MM:SS] 3. data: …' and stops with 'ERROR: …' (stderr) or '[HH:MM:SS] build stopped: …'
+_SCRIPT_STEP = re.compile(r'(\[[0-9]{2}:[0-9]{2}:[0-9]{2}\] )?([0-9]{1,2})\. (?:([a-z]+): )?(.*)', re.DOTALL)
+_SCRIPT_FAILED = re.compile(r'(?:\[[0-9]{2}:[0-9]{2}:[0-9]{2}\] )?(?:ERROR: |build stopped: )(.*)', re.DOTALL)
+
+
+def relay(cmd, *, total, names, cwd=REPO, env=None):
+    """Run a game's own one-command build script with its output relayed line by line: its numbered steps as the stage
+    lines MNG Launcher follows ('3/6 data: …', tools/builder/progress.py; a step without a name of its own takes names[n]),
+    every other line as it is. Its error and the lines after it are kept for the ERROR line build.py ends with (a
+    ValueError), not printed twice."""
+    cmd = [str(c) for c in cmd]
+    tool = Path(cmd[1] if len(cmd) > 1 else cmd[0]).name
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            errors='replace')
+    failure = []
+    for line in proc.stdout:
+        line = line.rstrip('\n')
+        failed = _SCRIPT_FAILED.fullmatch(line)
+        if failed or failure:
+            failure.append(failed.group(1) if failed else line)
+            continue
+        step = _SCRIPT_STEP.fullmatch(line)
+        if step and 1 <= int(step.group(2)) <= total:
+            number = int(step.group(2))
+            say(f'{step.group(1) or ""}{number}/{total} {step.group(3) or names.get(number, "build")}: {step.group(4)}')
+        else:
+            say(line)
+    if proc.wait():
+        raise ValueError(f'{tool} stopped: ' + ('\n'.join(failure).strip() or 'its output above says why'))
 
 
 def stamp(path):

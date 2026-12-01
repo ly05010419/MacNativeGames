@@ -117,11 +117,47 @@ PATHS = {
         'repackaging keeps the .app folder': 'tools/port_app/bundle.staged replaces the old folder with <app>.partial',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
+    # MNG Launcher builds these three since 2026-12-01 (user: "加入 建议第一批"), each through games/<game>/build.py and the
+    # game's own one-command script; their gaps were checked in the sources on 2026-12-01
+    'kirby': (['games/kirby/build.py', 'games/kirby/scripts/build_kirby.py', 'games/kirby/scripts/package_native_app.py',
+               'games/kirby/scripts/prepare_shader_seed.py', 'games/kirby/scripts/precompile_cached_shaders.py',
+               'games/kirby/scripts/kirby_app_launcher.c', GFX.format('kirby')], {
+        'shader data in its own signed bundle': 'the shader libraries and seed go to Resources/game/build beside the game (package_native_app.py)',
+        'pipeline archive built while packaging': 'packaging precompiles .metallib libraries only (precompile_cached_shaders.py)',
+        'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
+        'no program runs inside a new app': "package_native_app.py runs the new app's launcher with --check",
+        'seed and library digests are reused': 'package_native_app.verify_inputs hashes every input again at each packaging; nothing is recorded',
+        'repackaging keeps the .app folder': 'build.py makes <name>.partial.app (package_native_app.py writes only a new app) and renames it in place of the old folder',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list beside the shader map',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    'mvdk': (['games/mvdk/build.py', 'games/mvdk/scripts/build_mvdk.py', 'games/mvdk/app/launcher.m', GFX.format('mvdk')], {
+        'shader data in its own signed bundle': 'no startup shaders: each is translated the first time the game draws it, then cached (build_mvdk.py)',
+        'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
+        'no program runs inside a new app': "build_mvdk.py runs the installed app's launcher with --check",
+        'seed and library digests are reused': 'no startup seed or shader libraries are made',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    # Wonder's packaging builds no pipeline archive either, as Mario vs. Donkey Kong's (the same script): its copy of
+    # nvn_mtl.m names one only in a probe (probe-gpu-pipeline-archive), which the check reads as met; noted, not tested
+    'wonder': (['games/wonder/build.py', 'games/wonder/scripts/build_wonder.py', 'games/wonder/app/launcher.m',
+                GFX.format('wonder')], {
+        'shader data in its own signed bundle': 'no startup shaders: each is translated the first time the game draws it, then cached (build_wonder.py)',
+        'no program runs inside a new app': "build_wonder.py runs the installed app's launcher with --check",
+        'seed and library digests are reused': 'no startup seed or shader libraries are made',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
 }
 
 BUILD_SCRIPTS = {'games/tmnt/build.py': 'tmnt', 'games/oot/build.py': 'oot', 'games/dread/build.py': 'dread', 'games/ss/build.py': 'ss',
                  'games/worldend/build.py': 'worldend', 'games/acnh/build.py': 'acnh', 'games/eow/build.py': 'eow',
-                 'games/odyssey/build.py': 'odyssey', 'games/xc3/build.py': 'xc3'}
+                 'games/odyssey/build.py': 'odyssey', 'games/xc3/build.py': 'xc3', 'games/kirby/build.py': 'kirby',
+                 'games/mvdk/build.py': 'mvdk', 'games/wonder/build.py': 'wonder'}
 
 
 class PackagingStandard(unittest.TestCase):

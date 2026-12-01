@@ -1,0 +1,4 @@
+# Only for checking the rewrite (third_party/d2r/equiv.py runs each rewritten site against the original), not for building
+# the app: build.py installs requirements.txt alone, so a build needs no package MNG Launcher's offline store lacks.
+-r requirements.txt
+unicorn==2.1.4

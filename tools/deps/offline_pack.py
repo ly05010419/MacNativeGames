@@ -6,13 +6,13 @@ would download, so a player needs no network (user 2026-11-20; most players are 
     python3 -m tools.deps.offline_pack check <store>   with the network off (denied by check itself, NO_NETWORK): from an
                                                        empty deps cache, takes every item from the store and makes it;
                                                        records the manifest it passed for in <store>/.checked.json
-A release (MNG-Launcher make_app.py) carries a store only when `check` passed for its very manifest (checked()), so
+A release (launcher/make_app.py) carries a store only when `check` passed for its very manifest (checked()), so
 the steps are: build (online), check (offline), then the release, which builds again (nothing changes) and checks the
 record.
 
 What goes in is read from the code that downloads it, not listed twice: tools/deps/pins.py (sources, packages, fonts,
-build tools), the games' requirements.txt, the git commits the build scripts pin (git_pins reads them) and the app icons
-the games pin (games/*/assets/app-icon.json); not what no game the Launcher builds uses (offline.NOT_CARRIED: the .NET
+build tools), the games' requirements.txt and the git commits the build scripts pin (git_pins reads them); never a game's
+picture (user 2026-12-01: "开源部分 不要有侵权资源"); not what no game the Launcher builds uses (offline.NOT_CARRIED: the .NET
 SDK, LibHac). tests/test_offline_store.py checks that every download in a build script is one of them.
 The manifest has no date, so building again with nothing new leaves it (and the check record) valid.
 Python 3.10 or later (run it with the build's Python 3.14)."""
@@ -39,7 +39,8 @@ from tools.deps.pins import FONTTOOLS, OPEN_FONTS, OPEN_FONTS_LICENSE, PACKAGES 
 
 # Every game the Launcher builds (tools/builder_jobs/repo.py GAMES) installs one of these with pip; Super Mario Odyssey
 # names its packages in games/odyssey/build.py PACKAGES.
-REQUIREMENTS = ('games/totk', 'games/oot', 'games/acnh', 'games/dread', 'games/eow', 'games/tmnt')
+REQUIREMENTS = ('games/totk', 'games/oot', 'games/acnh', 'games/dread', 'games/eow', 'games/tmnt',
+                'games/xc3', 'games/kirby', 'games/mvdk', 'games/wonder')   # the four since 2026-12-01 (user: "加入 建议第一批")
 ICONS_FONTTOOLS = 'tools/builder/icons_env.py'   # the controller-icons page's fontTools (VERSION)
 PYTHON = '3.14'
 PLATFORM = 'macosx_14_0_arm64'
@@ -86,10 +87,14 @@ def git_pins():
             if url.endswith('.git') and name not in offline.NOT_CARRIED and name not in built_names()]
     pins += [constant('build_app.py', 'HACTOOL'), constant('build_app.py', 'SPIRV_CROSS'),
              constant('games/acnh/tools/build_hactool.py', 'HACTOOL'),
-             constant('games/odyssey/scripts/build_odyssey.py', 'SPIRV_CROSS')]
-    make = (REPO / 'games/eow/Makefile').read_text()
-    pins.append((re.search(r'git clone -q (https://\S+)', make).group(1),
-                 re.search(r'^SPIRV_CROSS_COMMIT\s*:?=\s*([0-9a-f]{40})', make, re.M).group(1)))
+             constant('games/odyssey/scripts/build_odyssey.py', 'SPIRV_CROSS'),
+             constant('games/kirby/scripts/build_kirby.py', 'SPIRV_CROSS'),
+             constant('games/mvdk/scripts/build_mvdk.py', 'SPIRV_CROSS'),
+             constant('games/wonder/scripts/build_wonder.py', 'SPIRV_CROSS')]
+    for makefile in ('games/eow/Makefile', 'games/xc3/Makefile'):   # make shader-tools: git clone, then SPIRV_CROSS_COMMIT
+        make = (REPO / makefile).read_text()
+        pins.append((re.search(r'git clone -q (https://\S+)', make).group(1),
+                     re.search(r'^SPIRV_CROSS_COMMIT\s*:?=\s*([0-9a-f]{40})', make, re.M).group(1)))
     fps = constant('games/acnh/build.py', 'FPS_SOURCE_URL')
     pins += [(fps, c) for c in re.findall(r'"commit":\s*"([0-9a-f]{40})"', (REPO / 'games/acnh/tools/prepare_fps.py').read_text())]
     return sorted(set(pins))
@@ -116,10 +121,7 @@ def files_wanted():
     out[FONTTOOLS[2]] = (FONTTOOLS[1], FONTTOOLS[0])
     out.update({d: (_url(path), path) for _, _, path, d in OPEN_FONTS})
     out[OPEN_FONTS_LICENSE[1]] = (_url(OPEN_FONTS_LICENSE[0]), OPEN_FONTS_LICENSE[0])
-    for spec in sorted(REPO.glob('games/*/assets/app-icon.json')):
-        icon = json.loads(spec.read_text())
-        out[icon['sha256']] = (icon['url'], f'{spec.parent.parent.name} app icon')
-    return out
+    return out   # no game's picture: the Switch 2 games' icons are drawn (assets/app-icon-original.json), never fetched
 
 
 def requirement_sets():

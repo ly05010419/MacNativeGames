@@ -33,14 +33,25 @@ GAMES = {
     'acnh': 'Animal Crossing New Horizons',   # games/acnh/build.py APP_NAME
     'eow': 'The Legend of Zelda Echoes of Wisdom',   # games/eow/build.py APP_NAME
     'odyssey': 'Super Mario Odyssey',   # games/odyssey/build.py APP_NAME
+    # The first four of the community ports the Launcher builds besides those (user 2026-12-01: "加入 建议第一批"), each
+    # through its own games/<game>/build.py
+    'xc3': 'Xenoblade Chronicles 3',   # games/xc3/game.json name (build.py APP_NAME)
+    'kirby': 'Kirby and the Forgotten Land',   # games/kirby/build.py APP_NAME (scripts/package_native_app.py's display name)
+    'mvdk': 'Mario vs. Donkey Kong',   # games/mvdk/build.py APP_NAME (scripts/build_mvdk.py)
+    'wonder': 'Super Mario Bros. Wonder',   # games/wonder/build.py APP_NAME (scripts/build_wonder.py)
 }
 OOT_TITLE = '0400486024DEC000'   # build_app.main_ns2
+# The base title IDs of the ports added 2026-12-01 (their updates and add-ons are told by build_app.title_kind)
+PORT_TITLES = {'010074F013262000': 'xc3',      # games/xc3/game.json title_id
+               '01004D300C5AE000': 'kirby',    # games/kirby/scripts/build_kirby.py TITLE_ID
+               '0100B99019412000': 'mvdk',     # games/mvdk/assets/expected-v1.0.1.json title_id
+               '010015100B514000': 'wonder'}   # games/wonder/assets/expected-v1.0.0.json title_id
 
 # The games/ folders each game's Mac build reads (Breath of the Wild: Tears of the Kingdom's code and its own shader list;
 # Bananza and Pokopia: Tears of the Kingdom's code and their own assets). tools/launcher_source.py carries these alone.
 GAME_FOLDERS = {'totk': ('totk',), 'botw': ('totk', 'botw'), 'oot': ('oot', 'totk'), 'dkb': ('totk', 'dkb'),
                 'pkp': ('totk', 'pokopia'), 'dread': ('dread',), 'tmnt': ('tmnt',), 'acnh': ('acnh',), 'eow': ('eow',),
-                'odyssey': ('odyssey',)}
+                'odyssey': ('odyssey',), 'xc3': ('xc3',), 'kirby': ('kirby',), 'mvdk': ('mvdk',), 'wonder': ('wonder',)}
 
 # Games this repository builds from the command line (games/<folder>/build.py) that the Launcher does not (user
 # 2026-11-22: "去掉 WORLDEND SYNDROME", only from the Launcher; "去掉 塞尔达传说 御天之剑 HD"). Both ran .NET programs,
@@ -68,4 +79,6 @@ def game_of_title(title):
         return 'eow'
     if application == '0100000000010000':
         return 'odyssey'
+    if application in PORT_TITLES:
+        return PORT_TITLES[application]
     return b.TITLES.get(application)

@@ -3,9 +3,7 @@
 icon_<language>.dat (a 256x256 JPEG); it becomes build/AppIcon.icns (sips and iconutil, both part of macOS).
 usage: extract_app_icon.py <game.xci|game.nsp> --keys <prod.keys> [--title 0100f2c0115b6000] [--output build/AppIcon.icns]"""
 import argparse
-import hashlib
 import json
-import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -48,48 +46,80 @@ def write_icon(image, output):
         subprocess.run(['iconutil', '-c', 'icns', iconset, '-o', output], check=True)
 
 
-def source_icon(spec, output):
-    """A dump without Control data can use a pinned official image; keep image bytes outside the source tree."""
+# An original icon for a dump without Control data (a Switch 2 game: Ocarina of Time, Donkey Kong Bananza, Pokopia):
+# the game's name on its two colours, drawn with macOS's AppKit (osascript; nothing to install), no picture of the game's
+# (user 2026-12-01: "开源部分 不要有侵权资源", "生成原创图标"; until then Nintendo's store image, fetched while building and
+# carried in the released Launcher). The colours are the Launcher's cases' (GameStrings.swift gameColors).
+ORIGINAL_JS = r"""
+ObjC.import('AppKit');
+function run(argv) {
+  var title = argv[0], out = argv[3], n = 1024;
+  function colour(hex) {
+    var v = parseInt(hex.replace('#', ''), 16);
+    return $.NSColor.colorWithSRGBRedGreenBlueAlpha(((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255, 1);
+  }
+  var rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
+    null, n, n, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0);
+  rep.size = $.NSMakeSize(n, n);
+  var context = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep);
+  $.NSGraphicsContext.saveGraphicsState;
+  $.NSGraphicsContext.setCurrentContext(context);
+  // macOS's icon grid: an 824 px rounded square in the 1024 px canvas
+  var shape = $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius($.NSMakeRect(100, 100, 824, 824), 185, 185);
+  $.NSGradient.alloc.initWithStartingColorEndingColor(colour(argv[1]), colour(argv[2])).drawInBezierPathAngle(shape, -90);
+  var style = $.NSMutableParagraphStyle.alloc.init;
+  style.setAlignment(1);   // NSTextAlignmentCenter on Apple silicon (iOS values; JXA names the Intel 2, right here)
+  style.setLineBreakMode(0);   // NSLineBreakByWordWrapping
+  var attributes = $.NSMutableDictionary.alloc.init;
+  attributes.setObjectForKey($.NSFont.systemFontOfSizeWeight(118, $.NSFontWeightHeavy), $.NSFontAttributeName);
+  attributes.setObjectForKey($.NSColor.whiteColor, $.NSForegroundColorAttributeName);
+  attributes.setObjectForKey(style, $.NSParagraphStyleAttributeName);
+  var text = $.NSString.alloc.initWithUTF8String(title);
+  var box = $.NSMakeRect(150, 150, 724, 724);
+  var used = text.boundingRectWithSizeOptionsAttributes($.NSMakeSize(724, 724), $.NSStringDrawingUsesLineFragmentOrigin, attributes);
+  text.drawWithRectOptionsAttributes($.NSMakeRect(150, 150 + (724 - used.size.height) / 2, 724, used.size.height),
+                                     $.NSStringDrawingUsesLineFragmentOrigin, attributes);
+  context.flushGraphics;
+  $.NSGraphicsContext.restoreGraphicsState;
+  var data = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
+  if (!data.writeToFileAtomically(out, false)) throw new Error('cannot write ' + out);
+  return '';
+}
+"""
+
+
+def original_icon(spec, output):
+    """build/AppIcon.icns from an original picture (assets/app-icon-original.json: title, two colours), no download."""
     source = json.loads(spec.read_text())
-    image = output.with_suffix('.source.jpg')
+    title, colours = source['title'], source['colors']
+    if not isinstance(title, str) or not title or len(colours) != 2:
+        raise ValueError(f'{spec}: needs a title and two colours')
     receipt = output.with_suffix('.source.json')
-    def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()
-    if not image.is_file() or digest(image) != source['sha256']:
-        # a released Launcher carries it (tools/deps/offline.py, files/<sha256>): no network
-        store = os.environ.get('MNG_OFFLINE_STORE')
-        carried = Path(store, 'files', source['sha256']) if store else None
-        if carried is not None and carried.is_file():
-            data = carried.read_bytes()
-        elif store:
-            raise ValueError(f'the official app icon is not in the Launcher\'s offline store ({store})')
-        else:   # macOS's curl, not urllib: python.org's Python has no CA certificates until its Install Certificates step
-            data = subprocess.run(['/usr/bin/curl', '-fsSL', '--max-time', '60', source['url']], check=True,
-                                  capture_output=True).stdout
-        if hashlib.sha256(data).hexdigest() != source['sha256']:
-            raise ValueError('official app icon hash mismatch')
-        image.parent.mkdir(parents=True, exist_ok=True)
-        image.write_bytes(data)
-    old = json.loads(receipt.read_text()) if receipt.is_file() else {}
-    if not output.is_file() or old.get('source_sha256') != source['sha256'] or old.get('icon_sha256') != digest(output):
-        write_icon(image, output)
-    receipt.write_text(json.dumps(dict(source_sha256=source['sha256'], icon_sha256=digest(output),
-                                      source_url=source['url']), indent=2) + '\n')
+    want = dict(original=dict(title=title, colors=colours))
+    if output.is_file() and receipt.is_file() and json.loads(receipt.read_text()).get('original') == want['original']:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        script, picture = Path(tmp) / 'original_icon.js', Path(tmp) / 'icon.png'
+        script.write_text(ORIGINAL_JS)
+        subprocess.run(['/usr/bin/osascript', '-l', 'JavaScript', script, title, colours[0], colours[1], picture],
+                       check=True, capture_output=True)
+        write_icon(picture, output)
+    receipt.write_text(json.dumps(want, indent=2) + '\n')
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('game', type=Path, nargs='?')
     ap.add_argument('--keys', type=Path)
-    ap.add_argument('--source-spec', type=Path, help='pinned official image metadata for a dump without Control data')
+    ap.add_argument('--original', type=Path, help='an original icon (title, two colours) for a dump without Control data')
     ap.add_argument('--title', default='0100f2c0115b6000')
     ap.add_argument('--output', type=Path, default=Path('build/AppIcon.icns'))
     a = ap.parse_args()
-    if a.source_spec:
-        source_icon(a.source_spec, a.output)
-        print(a.output)
+    if a.original:
+        original_icon(a.original, a.output)
         return
     if a.game is None or a.keys is None:
-        ap.error('game and --keys are required unless --source-spec is given')
+        ap.error('game and --keys are required unless --original is given')
     keys = load_keys(a.keys)
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)

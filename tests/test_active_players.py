@@ -18,8 +18,7 @@ from local_only import in_repository
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / 'games/totk/runtime/mng_active.h'
-# the Launcher's half (UsageStats.swift: the same files, address and fields) is checked in MNG-Launcher, its own
-# repository since 2026-11-20 (tests/test_porting_contract.py)
+# the Launcher's half (UsageStats.swift: the same files, address and fields) is checked in launcher/tests (tests/test_porting_contract.py)
 # each game's start: (file, the call it makes)
 STARTS = {
     'games/totk/runtime/frontend.m': 'mng_active_start(@GAME_INBOX_ID, mng_active_version());',

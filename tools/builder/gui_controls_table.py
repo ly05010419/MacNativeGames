@@ -20,6 +20,8 @@ NAMES = {
     'oot': dict.fromkeys(ORDER),
     # Echoes of Wisdom (2026-11-17, games/eow/README.md Keys): no use confirmed in play yet, every row "to confirm"
     'eow': dict.fromkeys(ORDER),
+    # Xenoblade Chronicles 3 (2026-12-01, games/xc3/README.md names the keys, not their uses): every row "to confirm"
+    'xc3': dict.fromkeys(ORDER),
     # Super Mario Odyssey (games/odyssey/README.md, Keys): the uses that table names
     'odyssey': dict(zip(ORDER, ('Jump / Confirm', 'Jump / Cancel', 'Throw Cap', 'Throw Cap', 'Crouch / Ground Pound',
                                 'Crouch / Ground Pound', None, None, 'Map', 'Game Menu', None, None, None, None, None, None))),

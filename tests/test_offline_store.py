@@ -25,7 +25,8 @@ from tools.deps import core, offline, offline_pack  # noqa: E402
 
 # The games the Launcher builds (tools/builder_jobs/repo.py GAMES) and the folder holding each one's build code
 GAME_FOLDERS = {'totk': 'totk', 'botw': 'totk', 'dkb': 'dkb', 'pkp': 'pokopia', 'oot': 'oot', 'dread': 'dread',
-                'tmnt': 'tmnt', 'acnh': 'acnh', 'eow': 'eow', 'odyssey': 'odyssey'}
+                'tmnt': 'tmnt', 'acnh': 'acnh', 'eow': 'eow', 'odyssey': 'odyssey',
+                'xc3': 'xc3', 'kirby': 'kirby', 'mvdk': 'mvdk', 'wonder': 'wonder'}   # the four since 2026-12-01
 HOSTS = re.compile(r'https?://(github\.com|raw\.githubusercontent\.com|[a-z0-9-]+\.googlesource\.com|pypi\.org|'
                    r'files\.pythonhosted\.org|api\.nuget\.org|[a-z0-9.-]*nintendo\.(net|com)|downloads\.[a-z.]+|builds\.dotnet)')
 # Download addresses in build code that a player's build never fetches, and why
@@ -38,7 +39,6 @@ NOT_FETCHED = {
     'games/oot/tools/build_proof_tools.py': 'build_shader_service.py, a development tool',
 }
 NOT_FETCHED_PINS = {
-    'DEPTH_MODEL_LICENSE': 'the Launcher itself carries the depth model (MNG-Launcher make_app.py)',
     'PYTHON_ENVIRONMENTS': 'tools/ui_pack, a development tool, not a game build',
 }
 # a command that runs the .NET SDK (['dotnet', 'build', …], [dotnet, 'restore', …], "$DOTNET" publish) or asks tools/deps
@@ -54,6 +54,7 @@ SDK_NOT_IN_A_BUILD = {
     'games/oot/tools/totk_xlate/publish_native.sh': 'rebuilds the prebuilt translator the repository holds (a development tool)',
     'games/oot/tools/totk_xlate/publish_ios_lib.sh': 'rebuilds the prebuilt iOS translator library (a development tool)',
     'games/oot/tools/build_shader_service.py': 'rebuilds the prebuilt translator (a development tool, NOT_FETCHED)',
+    'games/xc3/tools/totk_xlate/publish_native.sh': 'rebuilds the prebuilt translator the repository holds (a development tool)',
 }
 
 
@@ -98,7 +99,6 @@ class EveryDownloadIsCarried(unittest.TestCase):
         files = {url for url, _ in offline_pack.files_wanted().values()}
         from tools.deps import pins
         skipped = {v[1] if isinstance(v, tuple) and len(v) == 2 else None for v in ()}
-        skipped |= {pins.DEPTH_MODEL_LICENSE[0]}
         skipped |= {url for env in pins.PYTHON_ENVIRONMENTS.values() for _, url, _ in env}
         skipped |= {pins.SOURCES[n][1] for n in offline.NOT_CARRIED if n in pins.SOURCES}
         skipped |= {pins.SOURCES[n][1] for n in offline_pack.built_names()}   # carried made (built/), not as sources
@@ -324,11 +324,13 @@ class LaunchersOwnDownloads(unittest.TestCase):
         self.assertIn("'--connect-timeout', '15'", source)
         self.assertIn("'--speed-time', '30'", source)
 
-    def test_the_app_icons_come_from_the_store(self):
+    def test_the_app_icons_need_no_download(self):
+        # a Switch 2 dump's icon is drawn on this Mac (extract_app_icon.py --original), never fetched (user 2026-12-01:
+        # "生成原创图标"; until then Nintendo's store image, in the store: tests/test_no_game_art.py)
         for script in ('games/totk/scripts/extract_app_icon.py', 'games/oot/scripts/extract_app_icon.py'):
             text = (REPO / script).read_text()
-            self.assertIn("os.environ.get('MNG_OFFLINE_STORE')", text, script)
-            self.assertIn("Path(store, 'files', source['sha256'])", text, script)
+            self.assertIn("'/usr/bin/osascript', '-l', 'JavaScript'", text, script)
+            self.assertNotIn('MNG_OFFLINE_STORE', text, script)
 
 
 class BuiltDependencies(unittest.TestCase):

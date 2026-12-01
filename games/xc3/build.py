@@ -266,6 +266,23 @@ def prerequisites():
         if not shutil.which(tool, path='/usr/bin'):
             raise BuildError(f'{tool} not found: xcode-select --install', code='toolchain')
     pinned_deps('opus', 'libvpx')
+    METAL_ENV.update(metal_compiler())
+
+
+METAL_ENV = {}   # what make shader-libs runs with besides this process's environment (metal_compiler)
+
+
+def metal_compiler():
+    """make shader-libs compiles every shader with Xcode's Metal compiler (scripts/build_shader_libs.py): found before the
+    hour of extraction and translation (tools/port_app/adapter.metal_env, as Echoes of Wisdom's build). The environment
+    that step needs: Xcode's developer folder when the selected one (the command line tools) has no Metal compiler; the
+    other steps keep the selected one."""
+    sys.path.insert(0, str(REPO))
+    from tools.port_app.adapter import metal_env
+    try:
+        return metal_env()
+    except ValueError as e:
+        raise BuildError(str(e), code='toolchain') from None
 
 
 def checkout_commit():
@@ -451,7 +468,7 @@ def step_shaders(py, work, version, logs):
     say(f'4/{STEPS} shaders: compiling them into Metal libraries, so the game does not compile them while playing '
         '(10-20 minutes the first time; kept for the next build)')
     try:
-        run(['make', 'shader-libs', *common], logs / 'shader-libs.log')
+        run(['make', 'shader-libs', *common], logs / 'shader-libs.log', env={**os.environ, **METAL_ENV})
     except BuildError as e:   # no Metal compiler: xcodebuild -downloadComponent MetalToolchain
         e.code = 'toolchain'
         raise
@@ -480,7 +497,9 @@ def step_app(py, work, version, icon_source, keys, out, logs, inputs):
     (partial / BUILD_INFO).parent.mkdir(parents=True, exist_ok=True)
     (partial / BUILD_INFO).write_text(json.dumps(build_info(version, inputs, work), indent=2) + '\n')
     record_work_folder(partial, work)
-    run(['codesign', '--force', '--sign', '-', partial], logs / 'codesign.log')
+    # the bundle ID as the designated requirement (build_app.sign_app): macOS keeps the player's "removable volume" answer
+    # across builds, which an ad hoc signature's code hash does not (tests/test_app_signature_requirement.py)
+    run(['codesign', '--force', '--sign', '-', f'-r=designated => identifier "{GAME["bundle_id"]}"', partial], logs / 'codesign.log')
     if out.exists():
         old = out.with_name(f'{out.name}.replaced-{os.getpid()}')
         out.rename(old)
