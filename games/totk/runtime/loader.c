@@ -36,6 +36,19 @@ static void need(bool c,const char *m) { if(!c) runtime_fail(m); }
 static Module modules[MAX_MODULES];
 static unsigned module_count;
 #define NM module_count
+#if defined(TOTK_APPLE_SPATIAL) && !TARGET_OS_IPHONE
+#include "spatial_audio_trace.h"
+#else
+void runtime_spatial_trace_voice(uint32_t id, uint32_t node) { (void)id; (void)node; }
+void runtime_spatial_trace_listener(void) {}
+int runtime_spatial_listener_pose(float matrix[12]) { (void)matrix; return 0; }
+int runtime_spatial_voice_position(uint32_t id, uint32_t node, const float listener[12], float position[3]) {
+ (void)id; (void)node; (void)listener; (void)position; return 0;
+}
+void runtime_spatial_trace_pcm(uint32_t id, uint32_t node, uint32_t rate, const float *samples, uint32_t frames) {
+ (void)id; (void)node; (void)rate; (void)samples; (void)frames;
+}
+#endif
 static uint64_t probe_plt,probe_slot;   /* main's original PLT stub of nn::os::GetSystemTick and its GOT slot (probe) */
 #define PROBE_PLT probe_plt
 #define PROBE_SLOT probe_slot
@@ -427,6 +440,9 @@ static int stale_target_reference(int num,siginfo_t *info,ucontext_t *u){
 #endif
 static void crash(int num,siginfo_t *info,void *context) {
  ucontext_t *u=context;
+#if defined(TOTK_APPLE_SPATIAL) && !TARGET_OS_IPHONE
+ if(num==SIGTRAP&&spatial_trace_trap(u))return;
+#endif
 #if !TARGET_OS_IPHONE
  if(num==SIGTRAP){extern int runtime_mem_scan_trap(void *);if(runtime_mem_scan_trap(context))return;}   /* mscan watch (diagnostic, runtime/mem_scan.h) */
 #endif
@@ -640,6 +656,9 @@ int main(int argc,char **argv) {
  for(unsigned i=0;i<NM;i++)map_module(&modules[i],argv[1]);
  for(unsigned i=0;i<NM;i++)relocate(&modules[i]);
  for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,"main"))runtime_game_patches(&modules[i]);
+#if defined(TOTK_APPLE_SPATIAL) && !TARGET_OS_IPHONE
+ if(!strcmp(argv[2],"boot"))spatial_trace_init();
+#endif
 #if !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"export-ios")){const char *out=getenv("TOTK_EXPORT_IOS");need(out!=NULL,"export-ios needs TOTK_EXPORT_IOS=<dir>");export_ios_text(argv[1],out);return 0;}
  if(!strcmp(argv[2],"pipeline-archive"))return mtl_pipeline_archive_tool(argc-3,argv+3);   // packaging: the device's pipelines made on the Mac (ios/tools/build_ipa.py)

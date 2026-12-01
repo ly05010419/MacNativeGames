@@ -38,7 +38,8 @@ V143 = (Option('picture', FILE, ('auto', 'metalfx', 'native-2k')),
         Option('interpolation', FILE, ('auto', 'interp30', 'interp', 'interpmax')),
         Option('smoothing', FILE, ('auto', 'on')),
         Option('ground', PLAY, ('auto', '16')),
-        Option('aspect', FILE, ('auto', '21:9')))
+        Option('aspect', FILE, ('auto', '21:9')),
+        Option('spatial', FILE, ('auto', 'on', 'off')))
 BOTW190 = (Option('picture', FILE, ('auto', 'metalfx', 'native-2k')),   # native 2K since PR #440
            Option('interpolation', FILE, ('auto', 'interp30', 'interp', 'interpmax')),
            Option('smoothing', FILE, ('auto', 'on')),
@@ -51,13 +52,14 @@ HOLD_ENV = {'interpolation': {'TOTK_MFX': '0'}}   # a held choice: this start wi
 PANEL = {'picture': ('graphics-output.txt', {'metalfx': '1', 'native-2k': '2'}),
          'interpolation': ('graphics-frame.txt', {'interp30': 'interp-1', 'interp': 'interp-3', 'interpmax': 'interp-4'}),
          'smoothing': ('graphics-taa.txt', {'on': '1'}),
-         'aspect': ('graphics-aspect.txt', {'21:9': '2.3333333'})}
+         'aspect': ('graphics-aspect.txt', {'21:9': '2.3333333'}),
+         'spatial': ('spatial-audio.txt', {'on': '1', 'off': '0'})}
 # What the game uses when no file and no variable sets it, as the panel's word (None: the game's own, nothing set). From
 # the runtime: both games start at 1920x1080 without MetalFX (game_patches_v143.c output page, game_patches_botw.c
 # runtime_output_size_current), interpolation and edge smoothing are off unless TOTK_MFX / TOTK_TAA say otherwise
 # (totk_mfx.m mfx_init, totk_taa.m taa_enabled), the ground keeps the game's own filtering, the shape is 16:9
 # (aspect_math.h ASPECT_GAME).
-DEFAULTS = {'picture': '0', 'interpolation': 'off', 'smoothing': '0', 'ground': None, 'aspect': '1.7777778'}
+DEFAULTS = {'picture': '0', 'interpolation': 'off', 'smoothing': '0', 'ground': None, 'aspect': '1.7777778', 'spatial': '0'}
 PANEL_CHOICE = 'panel:'   # + the panel's word: a value the panel set that no window choice is
 PICTURE_WORDS = {'metalfx': 'metalfx', 'native-2k': 'native-2k', 'native-4k': 'native-2k', 'off': 'auto'}
 

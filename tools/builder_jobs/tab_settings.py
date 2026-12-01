@@ -9,6 +9,9 @@ from tools.builder_jobs.text import t
 
 # What the old window showed (its gui.settings.* texts, removed with the Tk window 2026-11-12), and in Chinese.
 OPTIONS = {
+    'spatial': (t('Apple spatial audio', 'Apple 空间音频'),
+                t('Off by default. Choose before rebuilding; rebuilding preserves this setting. Restart the game to apply. Supports TOTK 1.4.3 in the local spatial build.',
+                  '默认关闭。可在重编译前选择，重编译会保留此设置；重启游戏生效。本地空间音频版本仅支持王国之泪 1.4.3。')),
     'picture': (t('Picture at start', '开局画面'),
                 t('The game starts at 1080p without MetalFX; MetalFX 2K sharpens it to 1440p; Native 2K renders 2K.',
                   '游戏默认 1080p，不用 MetalFX；MetalFX 2K：放大到 1440p；原生 2K：直接渲染 2K。')),
@@ -45,7 +48,7 @@ def word_label(option, word):
         if kind == 'lock' and n.isdigit():
             return t(f'Frame lock {n} fps', f'锁 {n} 帧')
         return INTERP.get(n, word) if kind == 'interp' else word
-    if option == 'smoothing':
+    if option in ('smoothing', 'spatial'):
         return {'0': OFF, '1': t('On', '开')}.get(word, word)
     if option == 'aspect':
         try:
@@ -61,11 +64,13 @@ def choice_label(option, choice):
         return t('Game default: ', '游戏默认：') + word_label(option, start_options.DEFAULTS.get(option))
     if choice.startswith(start_options.PANEL_CHOICE):
         return word_label(option, choice[len(start_options.PANEL_CHOICE):])
+    if choice == 'off':
+        return OFF
     return CHOICES.get(choice, choice)
 REASONS = {'no_game_file': t('No app chosen.', '没有选 App。'),
            'no_app': t('No built app here: build it first.', '这里没有打好的 App：先打包。'),
-           'unknown_version': t('These settings are for Tears of the Kingdom 1.4.3 and Breath of the Wild 1.9.0.',
-                                '这些设置只对王国之泪 1.4.3 和旷野之息 1.9.0 有效。'),
+           'unknown_version': t('These settings do not support this game version yet.',
+                                '这些设置暂不支持此游戏版本。'),
            'running': t('The game is running: close it first (or use its settings panel, key 1).',
                         '游戏开着：先关掉游戏（或在游戏里按 1 打开设置面板改）。'),
            'open_failed': t('The game could not be started.', '游戏没能启动。')}

@@ -146,6 +146,9 @@ void audio_voices_prepare(AudioRenderer *r) {
 static uint32_t effect_out_bytes(const AudioRenderer *r) { return revision_number(r->revision) >= 9 ? 0x90u : 0x10u; }
 
 static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_size, uint8_t *output, uint64_t out_size, uint64_t perf_size) {
+#ifdef TOTK_APPLE_SPATIAL
+    runtime_spatial_trace_listener();
+#endif
     need(in_size >= sizeof(AudrenHeader), "update input too small");
     AudrenHeader h; memcpy(&h, input, sizeof h);
     need(h.total <= in_size, "update total size");
@@ -216,6 +219,9 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
             continue;
         }
         update_voice(r,&v);named[v.id]=1;
+#ifdef TOTK_APPLE_SPATIAL
+        if (v.is_new) runtime_spatial_trace_voice(v.id, v.node_id);
+#endif
         ServerVoice *server=&r->voices[v.id];server->use_float_biquads=float_voices;
         if(float_voices)memcpy(server->float_biquads,v2.biquads,sizeof v2.biquads);
     }

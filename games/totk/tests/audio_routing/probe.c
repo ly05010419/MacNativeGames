@@ -11,6 +11,14 @@ _Noreturn void ipc_unimplemented(const IpcSession *s, const IpcRequest *r) { (vo
 uint32_t runtime_event_new(void) { return 1; }
 uint32_t runtime_event_readable(uint32_t h) { return h; }
 
+static void dump_samples(const float *samples, size_t count) {
+    const char *path = getenv("AUDIO_ROUTING_DUMP");
+    if (!path) return;
+    FILE *file = fopen(path, "ab");
+    if (!file || fwrite(samples, sizeof(float), count, file) != count) runtime_fail("sample dump");
+    fclose(file);
+}
+
 static void splitter(Mixer *m, int id, int destination_id, int mix, float volume) {
     m->split[id].ndest = 1;
     m->split[id].ids = calloc(1, sizeof(int));
@@ -61,6 +69,7 @@ static int run_case(int scenario) {
     audio_mixer_render(&r, 16.0/48000);
     float output[32];
     if (audio_mixer_read(&r, output, 16) != 16) runtime_fail("no output frames");
+    dump_samples(output, 32);
     int failed = 0;
     for (int k = 0; k < 16; ++k) for (int c = 0; c < 2; ++c) {
         float want = pcm[k]/32768.f * gain * (c?.5f:1.f);
@@ -135,6 +144,7 @@ static int run_case_51(void) {
     audio_mixer_render(&r, 16.0 / 48000);
     float output[16 * 6];
     if (audio_mixer_read(&r, output, 16) != 16) runtime_fail("no 5.1 output frames");
+    dump_samples(output, 16 * 6);
     int failed = 0;
     for (int k = 0; k < 16; ++k) {
         float base = pcm[k] / 32768.f;
