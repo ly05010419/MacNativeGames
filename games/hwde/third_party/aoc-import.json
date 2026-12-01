@@ -848,7 +848,7 @@
       "source": "games/aoc/runtime/host/hle_audren.c",
       "destination": "runtime/host/hle_audren.c",
       "sha256": "9d19725571e2c4744a97e46c8f2a6fcb09e888f7c8dd275f644ce46c1ab9ac20",
-      "ours_sha256": "0be92287e779d237035f758c9bf65539663ea08691245a0dc96a6e61a9189187"
+      "ours_sha256": "2c72c2fb08282c5567fa4ea4b1f439d9c71f05049c5d5571c3bc505c105f215a"
     },
     {
       "source": "games/aoc/runtime/host/hle_bigstack.c",
@@ -928,7 +928,8 @@
     {
       "source": "games/aoc/runtime/host/hle_movie.c",
       "destination": "runtime/host/hle_movie.c",
-      "sha256": "729ab55ae44a84184d3a372136b906e305f950e64ce058110070a08a732b1b49"
+      "sha256": "729ab55ae44a84184d3a372136b906e305f950e64ce058110070a08a732b1b49",
+      "ours_sha256": "7d842205e0983b446fe35765c16439a14a4051fde605bc62a4a730f748e2e60e"
     },
     {
       "source": "games/aoc/runtime/host/hle_movie_avc.c",
@@ -1074,7 +1075,7 @@
       "source": "games/aoc/runtime/host/tests/Makefile",
       "destination": "runtime/host/tests/Makefile",
       "sha256": "4e8ce91bf4cb5945511237af46ef7d8cccd905e78e3e02832030127806025fd6",
-      "ours_sha256": "a579bb9b010d3abea2c65ce5e6013d59c0531e33adfc281570c65021a3f58efa"
+      "ours_sha256": "3f3087b5c13dde35bfa13982134bcd35e36259e92cd268faf63d74351b1e1b3d"
     },
     {
       "source": "games/aoc/runtime/host/tests/t_altstack.c",

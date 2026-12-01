@@ -392,8 +392,9 @@ a value this game ever asks the driver for. The rest still stands:
   and load 4 metallibs from the 997-entry map, so mapped shaders were used before frame 600; by frames
   600 and 601 the only draws left are these five. Mapping them will make the port show *that* screen —
   it is no evidence that the game logic advances past it, and none that the 3D scene renders or that
-  60 fps survives real work. `aoc-timing` still reports **0 updates** for the whole minute, which is a
-  separate open question and is not touched by any of this.
+  60 fps survives real work. `aoc-timing` still reports **0 updates** for the whole minute, which was
+  recorded here as a separate open question — wrongly: E-INPUT-1 below measured that it reads a state
+  page this game's build does not have, so it can never move whatever the game does.
 - **And the build had already said it, on 2026-11-29, in a log nobody opened.**
   `build/logs/shader_split.log` line 1: `[RED] main holds GLSL sources and imports glslcCompile, but
   there are no captured GLSLC outputs in …/extract/v65536/glslc_capture: the shaders the game compiles
@@ -434,10 +435,11 @@ a value this game ever asks the driver for. The rest still stands:
   - **GPU time 0.06 → 0.24 ms p50** (p95 0.26, max 0.26), frame time p50 16.66 / p95 16.81 ms against
     16.67 / 21.79 before, 299 of 300 frames on screen, 5 draws per frame. The host is drawing, and
     cheaply, because a text screen is cheap.
-  **Still open, and not touched by this**: `aoc-timing` reports **0 updates** for the whole run, so
-  nothing here shows the game's own logic advancing past this screen; the 60 fps is 60 fps of a 2D text
-  screen, not of the game; and the picture itself is for the owner to judge — this agent cannot see a
-  screen and did not try to.
+  **Still open, and not touched by this**: nothing here shows the game's own logic advancing past this
+  screen; the 60 fps is 60 fps of a 2D text screen, not of the game; and the picture itself is for the
+  owner to judge — this agent cannot see a screen and did not try to. This bullet cited `aoc-timing`'s
+  **0 updates** as the ground for the first of those; E-INPUT-1 below retired that reading — the counter
+  measures nothing in this build — and answered the question another way.
 - **The build defect E-BLACK-2 exposed and did *not* fix.** The capture had to be placed by hand because
   the donor build's strict path has no capture step: `build_ipa_from_nsp.py`'s `extracted_main()` — the
   `--extracted` path this port uses, and the one `build_hwde.py` calls — goes straight from `rewrite()`
@@ -447,6 +449,85 @@ a value this game ever asks the driver for. The rest still stands:
   clean rebuild in a fresh work folder would therefore lose the capture and go back to 997 and a black
   screen. That is a copy adaptation of its own (`third_party/nxnative/build_ipa_from_nsp.py`, declared
   and re-pinned), and it is a story, not a footnote.
+- **E-INPUT-1 (2026-11-30): the game reads the controller, acts on it, and walks into the movie
+  decoder.** Run `input-1-difficulty`, 60 s windowed, the E-BLACK-2 package untouched (host
+  `59a46fc8bb3cb4e0…`, the 1,004-row map), `DM_KEYS=f600:Left,f700:Up,f800:Down,f900:A,f1400:A,f2100:A`
+  with `DM_HID_LOG=1` and shots at eleven frames. Frame-numbered steps, not seconds, so a busy machine
+  cannot drift them off the screen they were aimed at.
+  - **Input reaches the guest: 10 `hid state` lines, two per press** — the press and its release — at
+    exactly frames 600, 700, 800, 900 and 1,400, the frames the steps asked for. `sampling` goes
+    66141 → 66441 between frames 600 and 900: **300 samples in 300 frames, one read of player 1 per
+    frame.** The game is polling the pad every frame and getting the buttons. The sixth step (f2100)
+    never fired because the host was already gone.
+  - **It acts on the press.** Non-black pixels per frame, decoded by hand from each PNG's own IDAT:
+    237,450 at f596, f606, f706 and f806 — so the three direction presses changed nothing measurable —
+    then **237,583 at f906**, right after the A at frame 900, and **230,650 at f960, f1050 and f1200**,
+    identical across those three to the second decimal of every channel mean. About 6,900 pixels of the
+    screen went away and stayed away. What that is, the owner judges; this agent cannot see a screen.
+  - **And then it advances.** After the second A (frame 1,400): **f1406 has 0 non-black pixels**,
+    **f1500 is 99.19% non-black, mean (226.49, 223.56, 224.54)** — an almost entirely white picture, the
+    only one of the run — and **f1800 is black again**. The NVN work falls away with it:
+    `frame 1500: 58 functions 201 calls`, `frame 1800: 19 functions 25 calls`.
+  - **The wall it hit, with a name.** At 31.3 s: `CRASH sig=11 addr=0 pc=0 lr=h_movie_Configure+0x324`
+    — a call through a null pointer, with a fourteen-deep guest backtrace. The log's last functional line
+    is `[movie] RegisterClientEvents: 0x70be2de2c0 …`, and **the whole log holds no `[movie] decoder …`
+    line**, so no constructor take-over ever fired. The game's `main` carries exactly one:
+    `_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatE` — **two arguments**, no mode and no
+    priority. The host takes over the four-argument form (SDK 5) and the three-argument one (SDK 4) and
+    nothing else, so the SDK built its own decoder, `self[1]` was never ours, `md_syms()` never ran, and
+    `Configure`'s first `G.find_buf` went to address 0. `hle_movie.c:502` already describes this exact
+    failure for Dark Souls Remastered — *"without this take-over the SDK built its own decoder and the
+    host's Configure read it as a host one (a call through a null pointer)"* — so what this file carried
+    as nxnative's untested finding about the SDK 3 constructor is now measured here, in this game.
+  - **`aoc-timing` was the wrong instrument, and that closes it as an open question.** It printed
+    `0 updates` in all six of its 300-frame reports while the game demonstrably advanced. It reads a
+    patched state page: `aoc_timing.c` takes `dm_fps_state`, `hle.h:55` says that is "NULL when the build
+    has none", and `loader.c:218` sets it only from a module's `fps_state_off`, which this game's rewrite
+    has no page for. For HWDE the counter cannot move. It was never evidence about this game's logic, and
+    three stories' worth of notes here treated it as if it were.
+  - What this does **not** establish: whether the three direction presses were ignored or simply moved
+    nothing on that screen; anything about the movie once the constructor is taken over; and nothing
+    visual at all — the eleven PNGs are in `validation/input-1-difficulty/` for the owner. One more
+    figure worth carrying: at frame 1,500 memory was `resident 3055 MB, GPU allocated 1548 MB`, with
+    **`headroom to the system memory limit none`**.
+- **What E-MOVIE-1 has to do, read out of the game before writing a line of it (2026-12-01).** All of
+  this is static reading of `subsdk1.patched.bin` and `s2-abi/main.bin`; nothing was built or run.
+  - **`DecoderMode` does not exist in this game.** Zero occurrences across `main`, `sdk`, `subsdk0` and
+    `subsdk1`. SDK 3.5.1's `movie::Decoder` takes `(DecoderType, DecoderOutputFormat)` and nothing else,
+    so there is no mode to read from the SDK: the host's fourth argument has to be *derived*, and what
+    forces the derivation is the format, below.
+  - **`DecoderType` matches the host exactly.** `DecoderImpl::DecoderTypeToMime` (`subsdk1` 0x2dbf8c) is
+    a jump table at 0x4fa890 over types 1–5, anything else "unknown": **1 `video/avc`, 2
+    `video/x-vnd.on2.vp8`, 3 `video/x-vnd.on2.vp9`, 4 `audio/mp4a-latm`, 5 `audio/vorbis`** — the same
+    numbering as `MD_TYPE_AVC 1 / VP9 3 / AAC 4 / VORBIS 5`. The type passes through unchanged.
+  - **`DecoderOutputFormat` does *not* match, and this is the substance of the fix.**
+    `DecoderImpl::GetOutputBufferSize` (0x2dcde8) sizes the output arithmetically per format: format 3
+    gives `w·h + 2·(w/2 · h/2) + 0x40` (**NV12**), format 2 gives `w·h·4 + 0x20` (**ARGB**), format 1 a
+    fixed 32,800 (**PCM16**). The host has `MD_FMT_PCM16 1` (matches), `MD_FMT_ABGR 3` and
+    `MD_FMT_NV12 4` — so **passing the game's format through would make the host read its NV12 as ABGR**
+    and then refuse the decoder, because the host only accepts ABGR with `MD_MODE_TEX`, the mode this SDK
+    has no concept of. The take-over must translate: SDK 3's 3 → `MD_FMT_NV12`, 1 → `MD_FMT_PCM16`, and
+    2 (ARGB, which this game never asks for) gets a `[RED]` rather than a guess.
+  - **What the game actually asks for.** The constructor is imported once (`.dynsym` index 256, JUMP_SLOT
+    at 0xc21260, stub 0x6016b0) and called from two sites, both inside the function the crash's
+    `main+0x5cc370` belongs to: **0x5cc2d0 audio** and **0x5cc338 video**. Both are *branch joins*, so
+    neither argument is a constant: the audio type is 4 (AAC), 5 (Vorbis) or 0 depending on the file, the
+    video type 1 (AVC) or 2 (VP8), with formats 1 and 3. Which pair runs is decided by the file, and the
+    files settle it: **all 69 movies in `RomFS/movie/` are MP4, every one declaring `avc1`** (`KT_LOGO.mp4`
+    carries an x264 banner; `STG15.mp4` is the one with a short brand list and is `avc1` too), with `mp4a`
+    audio. So the live pair is **video (1, 3) = AVC to NV12 and audio (4, 1) = AAC to PCM16, both CPU
+    buffers** — and both of those host paths already exist (VideoToolbox in `hle_movie_avc.c`,
+    AudioToolbox for AAC).
+  - **One thing that would have no decoder if it ever came up**: VP8. `runtime/third_party/libvpx/README.md`
+    line 10 configures libvpx `--disable-vp8`, and `nm` finds **0** `vpx_codec_vp8_dx` symbols in
+    `runtime/host/gen/vpx/libvpx.a` against 2 for VP9. No file in this game's RomFS is VP8, so it is a
+    note, not a blocker.
+  - **A mistake of this agent's, caught before it reached a plan.** The first pass read the call sites
+    with a backward scan for the nearest immediate into w1 / w2 and reported the video decoder as a
+    constant type 2, i.e. VP8 — which would have made the story about building a VP8 decoder. Both sites
+    are branch joins, so the nearest immediate is whichever path happens to fall through, not the
+    argument. Only the disassembly shows that, and the `.mp4` headers show which branch the game takes.
+    A register scan is not a read of the code.
 - **Open, found in that same boot and not fixed here: audren's counters never reach their log
   thresholds.** After "render thread started" and the layout line, a full minute carries no
   `audren: rendered N frames` (fires at capture 200) and no `render time mean ...` (every 2,000 renders).
@@ -466,6 +547,336 @@ a value this game ever asks the driver for. The rest still stands:
 - The RomFS is now unpacked (2026-11-29, 8,698 files / 13,690,128,104 bytes) and checked against the
   pinned manifest within the scope stated above, but **no file inside it has been parsed**, and the
   bodies past each file's first 32 bytes are not verified against anything pinned.
-- Whether `subsdk1`'s movie library needs the SDK 3 constructor take-over was not tested here — it is
-  nxnative's finding, carried forward as S2's premise.
+- Whether `subsdk1`'s movie library needs the SDK 3 constructor take-over is no longer a premise:
+  E-INPUT-1 measured it, and **E-MOVIE-1 fixed it** (below). The game has only the two-argument
+  constructor; until 2026-12-01 nothing took it over and the host crashed in `h_movie_Configure` the
+  moment the game started its opening movie.
 - No audio path was exercised.
+
+
+## E-MOVIE-1: the SDK 3 constructor take-over, and what the game did with it (2026-12-01)
+
+Session `validation/movie-1-sdk3`, host `04e3d5f338fe173e`, source `c3ca7c74d116` plus this story's change.
+Same presses as E-INPUT-1 (`f600:Left,f700:Up,f800:Down,f900:A,f1400:A,f2100:A`), 90 s, **with a window**.
+
+**The change.** One take-over added to `runtime/host/hle_movie.c`, for
+`_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatE`. It passes `DecoderType` through
+unchanged (1 AVC / 2 VP8 / 3 VP9 / 4 AAC / 5 Vorbis in both the SDK and the host), **translates**
+`DecoderOutputFormat` (SDK 3: 1 PCM16, 2 ARGB, 3 NV12 → host: `MD_FMT_PCM16` 1, `MD_FMT_NV12` 4; ARGB is
+refused with a `[RED]`, not guessed at), and passes mode 0 because SDK 3 has no `DecoderMode` to read.
+
+**What the run measured.**
+
+- **No crash.** The host ran the full 90 s and was shut down by our own SIGTERM: `FATAL: 0`,
+  `[RED] lines: 0`, 0 unimplemented imports, 4,920 presents. E-INPUT-1's run died at 31.3 s on SIGSEGV
+  in `h_movie_Configure`.
+- **The hook fired with the translated pair**: `[movie] decoder 0x70be2defc0: type 1 output 4 mode 0
+  priority 0` — the host's NV12, not the game's 3. End to end the SDK agrees: its own
+  `GetOutputBufferSize → 1382400 (1280×720)`, which is 1280·720·1.5, the NV12 size.
+- **The movie decoded**: `AVC: VideoToolbox decoding 1280×720, profile 77, reorder depth 4`, then
+  `Configure: MediaData width 1280 height 720`, `Start`, and at the end
+  `323 packets in, 315 frames out; decoded 319 packets, average 1.42 ms per packet, longest 57.73 ms`,
+  followed by `Stop` and a clean destruction.
+- **The game created exactly one decoder: the video one.** No AAC decoder was constructed in this run, so
+  the audio half of the translation (format 1 → PCM16) is exercised by `t_movie` and not yet by the game.
+- **Where the movie sits in the frame numbering**: the decoder is built just after presented frame 1800
+  and destroyed just after 2100. `f1900.png` and `f2000.png` fall inside that window, and they are the
+  **title screen over a moving background** — Hyrule Warriors Definitive Edition, "Press Any Button",
+  amiibo / Language Settings — with the background changing between the two (castle wall and sky at 1900,
+  grass and arrows at 2000). Clean image, no colour swap, no tearing or blocking: 99.99% non-black, full
+  0–255 range, means 99.27/109.69/102.85 and 113.04/128.61/89.51.
+- **After the movie, the main menu.** The third A (frame 2100) left the title screen, and `f2200`,
+  `f2400`, `f2700`, `f3000` and `f3300` are all the **Select Mode** menu — Legend Mode, Free Mode,
+  Adventure Mode, Challenge Mode, My Fairy, Gallery, Settings — rendered whole, at
+  99.95% non-black and a mean stable to two decimals across 1,100 frames (136.4 / 118.1 / 72.7).
+  NVN work per frame goes 19 functions / 25 calls at 1800 (the movie), 66 / 410 at 2100, then
+  58 / 1,068 from 2400 on.
+- Input is unchanged and still arrives: 10 `hid state` lines at frames 600, 700, 800, 900 and 1400, plus
+  two at 2100 — all six scripted steps fired this time, where in E-INPUT-1 the crash came first.
+
+**What this does not establish.** Nothing about sound (the run was made without `--audio`, and the game
+built no audio decoder). Nothing about the rest of the movies: one of the 69 files in `RomFS/movie/`
+played. Nothing about frame pacing — the run presents at about 55 fps with the display link reporting
+p50 83 ms from the game's enqueue to the target display. And nothing about any screen past the main
+menu: no mode was entered.
+
+**Tests added with the change.** `tests/test_s3_movie.py` (5 tests) reads the game's `main` and asserts
+the hook's mangled symbol is exactly the one the image carries, that neither SDK 4 form is there, and
+that `DecoderMode` appears nowhere — the reason the hook passes mode 0 rather than reading one.
+`runtime/host/tests/t_movie.c` (33 checks) builds the host decoder for (AVC, NV12) and (AAC, PCM16),
+asserts the translated type, format and mode on the host object and that the SDK's accessors are
+resolved (so `Configure` is no longer a call through null), then destroys it by D1, D2 and D0 and
+asserts every method afterwards returns the SDK's failure code instead of crashing.
+
+## play-1-audio: sin sonido y parón tras el skip (2026-12-01)
+
+Sesión `validation/play-1-audio`, mismo host `04e3d5f338fe173e`, con ventana y `--audio`, **sin pulsaciones
+programadas**: la jugó el dueño con su mando. Salida limpia (cerró la ventana), `FATAL: 0`, `[RED] lines: 0`,
+0 imports sin implementar, 556 líneas de log, 55,6 s. Dos películas decodificadas con el hook de E-MOVIE-1
+(`type 1 output 4 mode 0` las dos; 70 paquetes / 62 fotogramas la primera, 360 / 352 la segunda).
+
+**Sin sonido, y el log dice por qué.** La cadena está abierta: `audren: OpenAudioRenderer rate 48000 samples
+per frame 240 mix buffers 55 submixes 11 voices 328 sinks 1 effects 11`, `audio #0 OpenAudioOut … real
+output`, `audren: render thread started`. El dispositivo se alimenta sin fallos: `device callbacks 4000:
+512–512 frames each, 4.0 blocks queued on average, 0 underruns, 0.0 ms zero-padded`. Pero **ninguna de las
+tres líneas que el host imprime cuando de verdad renderiza salió**:
+
+- `audren: DeviceSink inputs …` (primera vez que encuentra el DeviceSink en la lista de comandos): 0 veces.
+- `audren: rendered N frames, M of them not silent` (en el frame 200 y cada 12.000): 0 veces → **menos de
+  200 fotogramas de audio renderizados**, donde 48 s a 240 muestras por fotograma piden ~9.600.
+- `audren: render time mean …` (cada 2.000 renders): 0 veces → menos de 2.000 renders.
+
+Tampoco salió el `[RED] audren: no DeviceSink … the game will have no sound`. Así que no es que el sink se
+busque y no aparezca: es que esa ruta no se recorre. Lo que el dispositivo reproduce es el relleno del propio
+host (`render_main`: si `got` es 0 hace `memset` de 240 fotogramas), que explica a la vez los 4.000 callbacks,
+los 0 underruns y el silencio. **La pregunta abierta es si el juego llega a pedir `RequestUpdate` al
+renderer**, y `DM_AUDREN_TRACE=1` la contesta: registra las 200 primeras actualizaciones con cuántos
+fotogramas se renderizaron entre cada dos.
+
+**El skip sí funciona; lo que viene después se para.** El dueño pulsó A en el fotograma presentado 2376
+(`hid state … buttons 0x1 … frame 2376`) y acto seguido el log trae `[movie] Stop` y la destrucción del
+decodificador. Es decir, saltar la escena hace lo que debe. Después sólo hay tres fotogramas más (2379) y el
+bloque de estadísticas del fotograma 2400 nunca se imprime. `frames.tsv` lo cierra: la última fila es el
+fotograma **2383**, con `@gpu_beg_ms 47265.214`, y el proceso siguió vivo hasta los 55,6 s — **8,3 s sin
+enviar un solo fotograma** antes de que cerrara la ventana.
+
+**Lo que esto NO dice.** Si eso es un bloqueo o una carga que necesitaba más tiempo: nadie esperó. El host
+tiene un perro guardián para exactamente esto, `DM_WATCH_STALL=<segundos>`, que al pararse el progreso
+dispara SIGALRM y vuelca todos los hilos del invitado con lo que esperan y su pila — el mismo volcado que
+dio la caída de E-INPUT-1. Con él, una carga larga pasa de largo y un bloqueo queda nombrado.
+
+## play-2-trace: una sola actualización de audio, y el juego se para de verdad (2026-12-01)
+
+Sesión `validation/play-2-trace`, mismo host, con ventana, `--audio`, `DM_AUDREN_TRACE=1` y
+`DM_WATCH_STALL=45`, jugada por el dueño con su mando. 135,1 s, terminada por el perro guardián
+(`exit 142`, SIGALRM). Dos películas decodificadas con el hook de E-MOVIE-1 (100/92 y 440/432 fotogramas).
+
+**El sonido: el juego actualiza el renderizador exactamente una vez.** El trazado completo de la sesión es
+una línea: `audren update #1 t=183144573.861 ms, 0 frames rendered since the last update`. Ni una más en
+135 segundos. Sin actualizaciones no hay lista de comandos, sin lista no hay DeviceSink, sin DeviceSink no
+hay audio: el dispositivo recibe el relleno de ceros de `render_main`, que es lo que explica los 12.000
+callbacks sin un solo underrun y el silencio.
+
+**Y el volcado dice quién espera.** El hilo **0x1004**, prioridad 34, está parado en un condvar desde el
+tick 0 — 134,2 s, y es apenas su **segunda espera** en toda la vida del proceso
+(`waits:condvar addr=0x70d3a0077c … wait #2`, pila `sdk+0x86824 main+0x5ea878 sdk+0x8a8a8 sdk+0x8e958`).
+El objeto que espera lleva al lado los parámetros del renderizador en claro: `0000bb80` = 48000 Hz,
+`000000f0` = 240 muestras por fotograma, `00000037` = 55 mix buffers, `00000148` = 328 voces. Es el hilo de
+audio del juego, dormido desde el principio esperando el evento que el renderizador debe señalar.
+
+**El parón no es un falso positivo.** El guardián sí mide algo real aquí: `crash_watch_frame()` apunta
+progreso en cada presentación y `g_watch_pregame` vale 1 y nadie lo apaga en este port. Disparó con
+`no progress since second 45`, a los 135,1 s, o sea **la última presentación fue sobre el segundo 90**;
+`frames.tsv` lo confirma, última fila fotograma **4576** con `@gpu_beg_ms 89683.268`. El juego presentó
+hasta el segundo 89,7 y luego **45 segundos sin un solo fotograma**. Antes ya había habido un aviso
+parecido: `display link recovered: stalled 7528 ms … fallback dropped 216 frames (stall #1)`.
+
+**El hilo principal está bloqueado en la misma zona de memoria que el audio.** `0x1001 'main thread' …
+waits:condvar addr=0x70d3a01310`, pila
+`sdk+0x86448 main+0x5f1c74 main+0x5f1b0c main+0x5f1a00 main+0x5e5598 main+0x5c1f14 main+0x3fdcb0 …`. Su
+condvar (`0x70d3a01310`) y el del hilo de audio (`0x70d3a0077c`) caen en la misma región que el work buffer
+del renderizador (`0x70d3a07000+0x157000`), y sus puntos de espera (`main+0x5f1c74` y `main+0x5ea878`) están
+a 28 KB uno del otro. **Es la pista fuerte, no una demostración**: falta resolver esas dos direcciones en el
+desensamblado para decir que el bloqueo del hilo principal es el mismo problema del audio.
+
+**Por qué el renderizador no avanza.** `render_main` llama a `ExecuteAudioRendererRendering` unas 8.500
+veces (el dispositivo consume en tiempo real), pero el contador del propio host de procesos de CPU no llegó
+a 2.000 y el de fotogramas del sink no llegó a 200. El host reconoció el sistema como **«SDK 16 layout»**
+midiendo sólo el cerrojo de update (`+0x1f8`); el resto de los desplazamientos de `AudioRenderSystem`
+(dispositivo de render, modo de ejecución, buffer de comandos) se dan por hechos de SDK 16, y este juego es
+**SDK 3.5.1**. Es exactamente la forma del fallo que `resolve_update_lock()` ya arregló una vez: medir en vez
+de suponer.
+
+**La última captura es del fotograma 3000** (`f3000.png`), antes del parón: la pantalla de capítulo de
+Legend Mode, con el castillo de Hyrule y el marco de pergamino. El estandarte del título **está en blanco**.
+No hay captura del fotograma del parón (la siguiente pedida era la 6000).
+
+## La ruta del renderizador de audio en SDK 3.5.1, leída (2026-12-01)
+
+Lectura estática de `s2-abi/sdk.bin` y `main.bin`. Nada ejecutado, nada construido, ningún cambio de código.
+Corrige mi propia lectura anterior: los desplazamientos `+0x48 / +0x4c / +0xf8 / +0x100` **sólo** se usan en la
+rama SDK 20 de `render_once` (cuando existe `GenerateCommand(Span)`), y este juego no la toma. La rama que el
+log llama «SDK 16» llama a los getters del propio SDK, así que ahí no se supone nada.
+
+**La ruta, entera.** `nn::audio::ExecuteAudioRendererRendering(AudioRendererHandle)` (sdk 0x17e660) no llama a
+nadie por su nombre: `ldr x8,[x0]; ldr x8,[x8,#0x78]; blr x8`, una llamada por la ranura 15 de la vtable. Esa
+ranura es `…ImplTemplateBase…_nn_sf_sync_ExecuteAudioRendererRendering` (sdk 0x189394), que hace
+`add x0, x0, #0x10` y un `bl` al stub PLT 0x3cda28. La ranura GOT de ese stub (0x915568) está ligada por
+JUMP_SLOT a `AudioRendererManagerImpl::AudioRendererImpl::ExecuteAudioRendererRendering`. **Conclusión: la toma
+del host sí dispara**, y el puntero que recibe es el mismo `this` que recibiría el SDK, `holder + 0x10`.
+
+**El desajuste demostrado: `impl + 0x60` debería ser `impl + 0x50`.** El cuerpo propio del SDK para ese método
+(sdk 0x188a00, 228 bytes) empieza:
+
+```
+188a10:  add  x19, x0, #0x50          ; <- el AudioRenderSystem
+188a14:  mov  w20, #0x40000
+188a1c:  movk w20, #0x299             ; w20 = 0x40299
+188a18:  mov  x0, x19
+188a20:  bl   0x3cdce8                ; PLT -> AudioRenderSystem::GetExecutionMode
+188a24:  cmp  w0, #0x1
+188a28:  b.ne 0x188ad0                ; -> devuelve 0x40299
+188a30:  bl   0x3c8f08                ; PLT -> AudioRenderSystem::GetRenderingDevice
+188a38:  b.ne 0x188ad0                ; -> devuelve 0x40299
+```
+
+`hle_audren.c:347` pasa `impl + 0x60`. Los dos stubs están resueltos por sus relocalizaciones, no por parecido,
+y los getters son de una instrucción: `GetExecutionMode` es `ldr w0,[x0,#0x260]` y `GetRenderingDevice`
+`ldr w0,[x0,#0x264]`. Con la base 16 bytes alta, el host lee los campos reales `+0x270` y `+0x274`. El
+`return 0x40299` del host es literalmente el mismo valor que devuelve el SDK en ese rechazo.
+
+**Dónde deja de avanzar: en el rechazo de modo/dispositivo, antes de generar nada.** Eso ocurre antes de
+`atomic_fetch_add(&g_renders, 1)`, así que encaja con todo lo medido: ~8.500 llamadas a `exec`, `g_renders` sin
+llegar a 2.000, ni una línea `DeviceSink inputs`, menos de 200 fotogramas de sink, y el relleno de ceros de
+`render_main` alimentando el dispositivo sin underruns.
+
+**Y el parón es el mismo fallo.** En `main.bin`, los dos puntos de espera del volcado resueltos por sus PLT:
+
+- Hilo de audio, `main+0x5ea874`: `bl` → **`nn::os::WaitSystemEvent`** con `x0 = x19 + 0x430`. Está dormido
+  esperando el evento del renderizador. Al volver haría `ldaxr w8,[x19+0xfc0]; add w8,w8,#1`.
+- Hilo principal, `main+0x5f1c70`: `bl` → **`nn::os::WaitConditionVariable(x24+0xfe8, x24+0xfc8)`**, en un bucle
+  con `nn::os::SleepThread(0x186a0 ns)`.
+
+Mismo objeto: del volcado, la condvar del principal es `0x70d3a01310`, luego `x24 = 0x70d3a00328`; el evento del
+hilo de audio estaría en `x19 + 0x430` = `0x70d3a00758` si `x19` fuese ese mismo `x24`, y la condvar interna que
+el informe nombra para ese hilo es `0x70d3a0077c`, es decir `+0x24` dentro del `SystemEventType`. **El único paso
+no leído directamente es ese `+0x24`**; lo demás sale de las relocalizaciones y del desensamblado.
+
+Así que la cadena es: el host pasa una base equivocada → `ExecuteAudioRendererRendering` rechaza cada llamada
+con 0x40299 → el evento del renderizador no se señala nunca → el hilo de audio del juego no despierta y nunca
+toca su contador → el hilo principal se queda en su condición. Silencio y parón, un solo fallo.
+
+**El arreglo, cuando toque, se mide, no se cambia un número por otro**: leer el `add xN, x0, #imm` del prólogo
+del propio `AudioRendererImpl::ExecuteAudioRendererRendering` antes del primer `bl` a `GetExecutionMode`, igual
+que `update_lock()` mide el cerrojo, y parar en vez de usar un valor por defecto si no se puede leer.
+
+## E-AUDIO-1: el desplazamiento medido, y el renderizador produciendo sonido (2026-12-01)
+
+**El cambio.** `hle_audren.c`: `render_system_off()` mide dónde está el `AudioRenderSystem` dentro de
+`AudioRendererImpl` leyendo el prólogo del propio `ExecuteAudioRendererRendering` del SDK, y `h_ar_ImplExec`
+usa lo medido en lugar del `+0x60` fijo. El lector **sigue el registro**: lleva la cuenta de qué registro
+contiene `this + imm`, exige que sea ése el que está en `x0` en la primera llamada, y que esa llamada —
+resuelta por su ranura GOT con `plt_target()` — sea `AudioRenderSystem::GetExecutionMode`. Cualquier
+instrucción que el lector no modela se trata como si hubiera escrito su registro destino, así que una
+instrucción desconocida sólo puede costar una parada, nunca una respuesta equivocada. Un prólogo ilegible es
+`die()` con el motivo; no hay vuelta a `+0x60`.
+
+**La medición, en vivo:** `audren: AudioRenderSystem at AudioRendererImpl +0x50 (measured off the
+ExecuteAudioRendererRendering prologue)`.
+
+**Y el renderizador arrancó.** Sesión `validation/audio-1-check`, host `32cde76d6b128a12`, 90 s, sin ventana,
+con las mismas pulsaciones de E-MOVIE-1. Las líneas que en `play-2-trace` no existían:
+
+```
+audren: command headers in the SDK 6 layout (+4 size, +6 command ID, +0x10 enabled), DeviceSink is ID 0x10
+audren: no command with ID 0x10 in the command list; the only 0x130-byte command is ID 0xf, taking it as the SDK 4 DeviceSink
+audren: DeviceSink inputs 2 (7 8 …) rate 48000 samples per frame 240
+audren: rendered 200 frames, 0 of them not silent
+audren: rendered 12000 frames, 6730 of them not silent
+audren: render time mean 0.08 ms / max 1.00 ms (5 ms budget per frame)
+```
+
+**6.730 fotogramas de 12.000 con señal.** Los primeros 200 salen en silencio, que es lo esperable en el
+arranque. El coste de render es 0,08 ms de media contra un presupuesto de 5 ms. `FATAL: 0`, `[RED] lines: 0`,
+0 imports sin implementar, 4.800 fotogramas presentados en 90 s.
+
+De paso quedó registrado que este SDK no usa el `DeviceSink` con ID 0x10 que el host esperaba por la
+disposición de cabeceras: el host encontró el único comando de 0x130 bytes, ID 0xf, y lo tomó como el
+`DeviceSink` de SDK 4 — y lo dijo en el log en vez de callárselo.
+
+**Lo que esto todavía NO demuestra.** Que se oiga (esta sesión fue con el sumidero silencioso, nadie
+escuchaba) y que el parón de Legend Mode haya desaparecido: esta corrida no entró en Legend Mode. La
+hipótesis de «un solo fallo» sigue sin confirmar hasta que el dueño juegue con sonido y pase del punto donde
+se detuvo.
+
+**Tests.** `runtime/host/tests/t_audren_sys.c` (10 comprobaciones, regla nueva en el Makefile): mide sobre el
+prólogo real de este juego (24 palabras copiadas de `sdk+0x188a00`) y exige `+0x50`; falla si el `add` no
+llega a `x0`, si la primera llamada no es `GetExecutionMode`, si algo no modelado escribe `x0`, si el prólogo
+está vacío o si falta el símbolo del getter; y el caso ilegible muere con el mensaje, comprobado en un hijo
+bifurcado. Banco de host entero verde (25 binarios), suite Python 115 OK.
+
+## play-3-audio: dentro de la batalla, con audio corriendo (2026-12-01)
+
+Sesión `validation/play-3-audio`, host `32cde76d6b128a12` (el de E-AUDIO-1), con ventana, `--audio`,
+`DM_AUDREN_TRACE=1` y `DM_WATCH_STALL=60`, jugada por el dueño con su mando. **313,3 s, salida limpia** (cerró
+la ventana), `FATAL: 0`, `[RED] lines: 0`, 0 imports sin implementar, **16.560 fotogramas presentados**. El
+perro guardián no disparó: no hubo un solo minuto sin presentar.
+
+**Las actualizaciones se encadenan.** Donde `play-2-trace` tuvo una sola línea de trazado en 135 s, aquí hay
+las 199 que el trazado registra antes de callarse:
+
+```
+audren update #1   … 0 frames rendered since the last update
+audren update #2   … 4 frames rendered since the last update
+audren update #3   … 1 frames rendered since the last update
+audren update #199 … 1 frames rendered since the last update
+```
+
+**Y el renderizador produce señal de forma continua**: `rendered 60000 frames, 57739 of them not silent`,
+coste 0,08 ms de media contra 5 ms de presupuesto. Quedan 15.605 fotogramas de catch-up (actualizaciones que
+no encontraron nada renderizado desde la anterior y rindieron uno en el hilo del juego); no es un defecto,
+pero es un número que vigilar.
+
+**El parón desapareció y el juego se juega.** La captura `f15000.png` es **Legend Mode en combate**: Link a
+nivel 2, corazones, mapa de fuertes, enemigos en pantalla, el aviso «Destination Icon» y el marcador en
+**397 K.O.**. Cinco películas decodificadas por el camino (338, 339, 226, 510 y 215 fotogramas de salida,
+entre 1,1 y 2,0 ms por paquete).
+
+Con eso, la hipótesis de «un solo fallo» **queda confirmada**: el `+0x60` por `+0x50` era a la vez el silencio
+y el parón, tal como decía la cadena leída del binario — sin señalar el evento del renderizador, el hilo de
+audio del juego no despertaba y el principal se quedaba en su condición.
+
+**Lo que sigue sin sellar:** si se **oye** bien. Lo medido es que llega PCM con señal al dispositivo, no que
+suene a tiempo ni sin artefactos; eso lo sella el dueño de oído.
+
+**Ritmo, como nota y no como conclusión:** 16.560 presentaciones en 312 s son unos 53 por segundo, con
+`p99 17,1 ms` y la mitad de los fotogramas por encima de 16,7 ms. Se crearon 162 pipelines de Metal de forma
+síncrona en el hilo de envío, 2.082 ms en total: ahí está el tirón de los primeros segundos de cada escena
+nueva, y es trabajo de otra story.
+
+## El tartamudeo, correlacionado fotograma a fotograma (2026-12-01)
+
+Sello de oído del dueño sobre `play-3-audio`: **«se escucha perfecto, sólo un tartamudeo al principio, pero
+después de eso fue suave y 100% jugable»**. Con eso la calidad audible de E-AUDIO-1 queda sellada, con esa
+reserva.
+
+Los 2,08 s de compilación síncrona de pipelines explicaban trabajo que bloquea, pero atribuirles cada tirón
+hacía falta medirlo. Hecho, contra `frames.tsv` de esa misma sesión, cruzando `@frame_ms` con `@pso_new`
+(pipelines nuevos por fotograma):
+
+| | fotogramas | mediana | p99 | máximo |
+|---|---|---|---|---|
+| con pipelines nuevos | 51 | 34,7 ms | 722,6 ms | 722,6 ms |
+| sin pipelines nuevos | 16.567 | 16,7 ms | 35,2 ms | 116,6 ms |
+
+Los 162 pipelines se concentran en **51 fotogramas de 16.618**, y el peor compila **54 de golpe en un solo
+fotograma de 722,6 ms** (t = 78,4 s). Repartiendo por umbrales:
+
+```
+> 50 ms:  17 fotogramas = 11 con pipelines + 6 de mis propias capturas + 0 sin explicar
+> 60 ms:  14 fotogramas =  8 con pipelines + 6 de mis propias capturas + 0 sin explicar
+>100 ms:   6 fotogramas =  5 con pipelines + 1 de mis propias capturas + 0 sin explicar
+```
+
+**Todos los fotogramas por encima de 50 ms de los 313 segundos coinciden con una de las dos cosas**, y
+coincidir no es lo mismo que explicar: la asociación es nítida (0 casos fuera de ella) pero esto es una
+correlación, no una causa demostrada. Y una de las dos causas es mía: `DM_NVN_SHOT` escribiendo PNG de
+1920×1080 coincide con seis de esos fotogramas, hasta 116,6 ms (los fotogramas 1201, 3004, 6005, 9006 y
+15008 caen justo detrás de las capturas que pedí en 1200, 3000, 6000, 9000 y 15000). El instrumento forma
+parte del tirón medido, y una sesión para juzgar ritmo no debe llevar capturas por número de fotograma.
+
+Quedan **1.432 fotogramas en la banda 33–50 ms** sin pipelines ni capturas. Clasificarlos todos como «los 30
+por segundo del juego» era falso, y la columna `@itv` lo desmiente: **922 están en `present interval 2`**, y
+ésos sí son el modo de 30 por segundo que el juego pide en películas y en algunas escenas; los otros **510
+están en `present interval 1`**, es decir fotogramas que debían durar 16,7 ms y duraron entre 33 y 50. Sobre
+el total, **510 de los 15.207 fotogramas a intervalo 1 (el 3,4 %) tardaron más del doble de lo pedido**, sin
+compilar pipelines ni escribir capturas. Eso no está explicado por nada medido aquí y es trabajo de una
+story de ritmo.
+
+**Sigue sin evaluar:** los 15.605 fotogramas de catch-up. No están demostrados ni inocuos ni dañinos; el
+renderizado cuesta 0,08 ms de media y no hubo underruns, pero eso no dice qué pasa con la inicialización de
+efectos que el camino de catch-up existe para proteger.
+
+**Lo acreditado y lo no acreditado.** Acreditado: primera batalla alcanzada y jugada durante esta sesión, con
+sonido que el dueño califica de perfecto tras un tartamudeo inicial. No acreditado: el juego completo, el
+guardado y la recarga, y 60 fps sostenidos.

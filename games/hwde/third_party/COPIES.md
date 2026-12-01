@@ -28,25 +28,25 @@ donor's `SHA256SUMS` lists, at the digests it lists.
 
 ## What S1 and S2 changed in the copied files
 
-The manifest pins each file's SHA-256 **as the donor has it**, so these sixteen show up as a diff against the
+The manifest pins each file's SHA-256 **as the donor has it**, so these seventeen show up as a diff against the
 pin rather than a mismatch in it:
 
 **The hole this used to leave, and its closing (E-COPIES-1, 2026-11-29):** until this story the integrity
 check *exempted* these files, because the only pin they had was the donor's. Inside them **an accidental edit
-was not caught** — protection for the other 445 copies, which is not the same thing as protection for the
+was not caught** — protection for the other 444 copies, which is not the same thing as protection for the
 copy, and the document said so rather than describing it as more.
 
-They are now pinned twice over. Each of the sixteen carries an **`ours_sha256`** in `aoc-import.json`,
+They are now pinned twice over. Each of the seventeen carries an **`ours_sha256`** in `aoc-import.json`,
 beside the donor's `sha256`, which stays exactly as the donor has it. `test_every_copy_is_the_bytes_of_its_own
 _pin` compares all 460 against a pin of their own and **nothing is exempt**:
 
 | the file is | pinned by | a mismatch means |
 |---|---|---|
-| a copy we have not changed (445) | `sha256`, the donor's bytes at `commit` | an undeclared change, or a wrong pin |
-| one of the sixteen we adapted | `ours_sha256`, our own bytes | an edit inside our adaptation that nobody re-pinned |
+| a copy we have not changed (444) | `sha256`, the donor's bytes at `commit` | an undeclared change, or a wrong pin |
+| one of the seventeen we adapted | `ours_sha256`, our own bytes | an edit inside our adaptation that nobody re-pinned |
 
 **What it costs, stated plainly:** exactly what this document said it would. A story that changes one of the
-sixteen has to re-pin it, with `scripts/repin_copies.py --write`. That tool **writes nothing by default**: it
+seventeen has to re-pin it, with `scripts/repin_copies.py --write`. That tool **writes nothing by default**: it
 prints which pins are stale and stops, because a tool that re-pins whatever is on disk the moment the check
 goes red would bless an accidental edit as readily as a deliberate one — the point of the check is that a
 person reads the diff first. It also refuses to give a pin to a file this table does not declare, so the
@@ -54,11 +54,11 @@ declaration comes before the pin, and `test_the_manifest_and_the_document_declar
 the two lists identical.
 
 `test_the_integrity_check_fires_when_it_should` is what shows the check bites, in four parts: compared against
-the donor instead, exactly these sixteen come back; then each of the sixteen is reded on its own **twice**,
+the donor instead, exactly these seventeen come back; then each of the seventeen is reded on its own **twice**,
 once by doctoring its pin and once by a real one-byte edit to a **copy** of the file in a temporary directory,
 so the check is shown to read the file's current bytes and not merely to compare two strings; and last, an
 `ours_sha256` that is the donor's own hash has to be reported as a claimed change that is not there. The
-checkout is never written: the test holds the sixteen files' digests from before it ran and compares them
+checkout is never written: the test holds the seventeen files' digests from before it ran and compares them
 afterwards.
 
 | file | change |
@@ -73,10 +73,11 @@ afterwards.
 | `runtime/gfx/tests/Makefile` | rules for `t_dpool` and `t_nv_meminfo`, our own tests, and their lines in the `run` target |
 | `runtime/gfx/hle_nv.c` | the two READERS of the object `nv::InitializeGraphics` builds, which this file already replaces with a no-op: `nv::GetGraphicsMemoryInfo` writing its 32-byte `nv::MemoryInfo` as four 64-bit **zeros**, and `nv::DumpGraphicsMemoryInfo` as a no-op. The game's first boot died on exactly that gap (2026-11-30): with the builder no-oped and the readers not replaced, `sdk+0x9ec680` stays null and the SDK loads its vtable. Zeros and not figures because there is no driver to ask, and `main`'s function at `0x2abb40` passes the buffer, never stores its address and never reads it back |
 | `runtime/host/hle_audio.c` | the **`AudioOutBuffer`'s whole description moved into the host's own table** (`abuf`, with `ab_set` / `ab_get` / `ab_probe` and one refusal path in `ab_no_room`), keyed by the game's pointer, so nothing is written or read inside the game's object; `AppendAudioOutBuffer` **snapshots** `{ptr, size}` into the host's own queue entry (`qent`, through `au_append`), so the device callback reads only the host's memory; the released queue carries the game's pointers as identities. `GetReleasedAudioOutBuffer` returns `void *` and `dm_pcmout_append` takes the description, because the host's own renderer owns its blocks and must not go through the guest table |
-| `runtime/host/hle_audren.c` | its own output blocks are `rbuf` now, not a second declaration of the guest `AudioOutBuffer`'s front, and it passes `{ptr, size}` to `dm_pcmout_append` instead of letting the callback read the struct. Plus `resolve_update_lock()`: `render_once` used to take the `SdkMutexType` pair with `gsym()` (which `die()`s) **before** calling `update_lock()`, the one thing that knows which pair the SDK in hand uses, and fell back to SDK 16's `+0x1f0` when the measurement failed. This game's SDK 3.5.1 exports no `SdkMutexType` at all, so the host aborted on the render thread at 0.9 s. The offset is now measured first and only the pair it names is resolved, and a prologue that cannot be read is a stop, not a default (2026-11-30) |
+| `runtime/host/hle_audren.c` | its own output blocks are `rbuf` now, not a second declaration of the guest `AudioOutBuffer`'s front, and it passes `{ptr, size}` to `dm_pcmout_append` instead of letting the callback read the struct. Plus `resolve_update_lock()`: `render_once` used to take the `SdkMutexType` pair with `gsym()` (which `die()`s) **before** calling `update_lock()`, the one thing that knows which pair the SDK in hand uses, and fell back to SDK 16's `+0x1f0` when the measurement failed. This game's SDK 3.5.1 exports no `SdkMutexType` at all, so the host aborted on the render thread at 0.9 s. The offset is now measured first and only the pair it names is resolved, and a prologue that cannot be read is a stop, not a default (2026-11-30). And the same treatment for a second guessed offset, 2026-12-01: `h_ar_ImplExec` passed `impl + 0x60` as the `AudioRenderSystem`, which is where it sits in the SDKs this host was written against; SDK 3.5.1 puts it at `impl + 0x50`, so `render_once` read the execution mode and the rendering device sixteen bytes high, neither was 1, and every one of ~8,500 calls returned 0x40299 before generating a command — the game played in silence and its own audio thread never woke from `nn::os::WaitSystemEvent`. `render_system_off()` measures the offset off the SDK's own `ExecuteAudioRendererRendering` prologue, following the register that carries `this + imm` to the argument of the first call and checking that the call is `GetExecutionMode`; an unreadable prologue is a stop, not +0x60 |
+| `runtime/host/hle_movie.c` | the take-over for **SDK 3's two-argument `movie::Decoder` constructor** (`_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatE`), the only one this game carries. The donor's file took over SDK 4's three-argument form and the host's own four-argument one, so neither fired here: the SDK built its own decoder, `self[1]` was never the host's object and `h_movie_Configure` called through a null accessor — the crash at the first movie, after the control-style dialog (SIGSEGV addr=0, measured 2026-11-30). The hook **translates** `DecoderOutputFormat` instead of passing it through, because SDK 3's enum is not the host's (SDK 3: 1 PCM16, 2 ARGB, 3 NV12, read from `DecoderImpl::GetOutputBufferSize`; the host: 1, 3, 4), and passes mode 0 because SDK 3 has no `DecoderMode` at all — the name appears in none of the game's four modules |
 | `runtime/host/tests/t_audio.c` | the game's buffer is an opaque `obuf` the test checks is **still all zeros** after every scenario; the surround case builds the host's own `qent` queue entries directly, and the descriptions go in through `SetAudioOutBufferInfo` |
 | `runtime/host/tests/t_audio_spsc.c` | same: 100,000 opaque guest buffers, described through the hook, and all 100,000 are checked untouched at the end |
-| `runtime/host/tests/Makefile` | rules for `t_audio_buf` and `t_audio_buf_tsan`, ours, their lines in `run`, and the new one added to the `tsan` goal; plus the rule and `run` line for `t_audren_lock`, ours |
+| `runtime/host/tests/Makefile` | rules for `t_audio_buf` and `t_audio_buf_tsan`, ours, their lines in `run`, and the new one added to the `tsan` goal; plus the rule and `run` line for `t_audren_lock`, ours; and the same for `t_movie` and `t_audren_sys`, ours, the movie decoder's constructor take-overs and the measured AudioRenderSystem offset (2026-12-01) |
 | `app/launcher.c` | **the bundle's launcher, which S1 never copied at all** (found by the first build, 2026-11-29: `clang: error: no such file or directory: games/hwde/app/launcher.c`, with `games/hwde/app/` not existing). It is a per-game file in every port — `games/aoc`, `games/jamboree` and `games/worldend` each carry their own — and this one carries: the profile under `~/Library/Application Support/Hyrule Warriors Definitive Edition`, this game's name in the already-running message, `DM_HWDE_PROFILE` in place of `DM_AOC_PROFILE`, and **no add-on directory**: the donor's `aoc` folder and `DM_AOC_DIR` are gone, because this game accepts no add-on packages and `package()` refuses any, so looking for that folder would read as support for DLC this port has not validated |
 | `third_party/nxnative/build_ipa_from_nsp.py` | **the per-game locks, which E0 named as the adaptation S1 inherits and S1 did not do** (found by the first build, 2026-11-29): it loaded the donor's profile (`gamemod.load('01002B00111A2000')`) and the build stopped at `[RED] no game profile .../games/01002B00111A2000/game.tsv`, with the host's own line naming the right one. Three lines now carry this game: the profile it loads, and the two locks that refused anything but Age of Calamity 1.3.0 (`v327680`) now refusing anything but this game and 1.0.1 (`v65536`). This is the donor's house pattern, not an invention: `games/jamboree` and `games/worldend` each carry their own title in the same two places |
 

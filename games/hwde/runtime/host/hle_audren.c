@@ -342,8 +342,56 @@ static Result render_once(uint8_t *sys, int16_t *dst, int *nout) {
     pthread_mutex_unlock(&g_render_mu);
     return RES_OK;
 }
+// Where the AudioRenderSystem sits inside AudioRendererImpl, MEASURED off the SDK's own ExecuteAudioRendererRendering.
+// +0x60 is where it sits in the SDKs this host was written against. SDK 3.5.1 (Hyrule Warriors: Definitive Edition)
+// puts it at +0x50, and those sixteen bytes were the whole of that game's silence: GetExecutionMode and
+// GetRenderingDevice read AudioRenderSystem +0x260 and +0x264, so with a base that high render_once read +0x270 /
+// +0x274, neither was 1, and every call returned 0x40299 before a single command was generated. About 8,500 calls,
+// not one rendered frame, no DeviceSink line, and render_main filling the output with zeros: a game that paces its
+// audio perfectly and underruns nothing, in silence. The game's own audio thread then never woke from
+// nn::os::WaitSystemEvent and its main thread sat in nn::os::WaitConditionVariable (measured 2026-12-01).
+//
+// The read FOLLOWS THE REGISTER, it does not match a shape. This SDK's prologue is `add x19, x0, #0x50` … `mov x0, x19`
+// … `bl PLT:GetExecutionMode`, so "the last add before the first bl" would be right here by luck and wrong in the next
+// SDK. Two things must hold at the call: the register carrying `this + imm` is the one in x0, and the call goes to the
+// GetExecutionMode this host resolved by name. Anything the reader does not model is treated as having clobbered its
+// destination register, so an unmodelled instruction can only cost a stop, never a wrong answer.
+static int render_system_off(size_t *off) {
+    const uint32_t *f = guest_sym("_ZN2nn5audio6server24AudioRendererManagerImpl17AudioRendererImpl29ExecuteAudioRendererRenderingEv");
+    void *get_mode = guest_sym("_ZNK2nn5audio6server17AudioRenderSystem16GetExecutionModeEv");
+    if (!f || !get_mode) return 0;
+    uint32_t self = 1u << 0; int64_t add[32]; for (int r = 0; r < 32; r++) add[r] = -1;
+    add[0] = 0; int64_t x0 = 0;   // on entry x0 is `this` itself: a layout whose system is at +0 is a measurement, not a failure
+    for (int i = 0; i < 24; i++) {
+        uint32_t w = f[i]; int rd = w & 31, rn = (w >> 5) & 31, rm = (w >> 16) & 31;
+        if ((w & 0xffe0ffe0u) == 0xaa0003e0u) {                                         // mov xd, xm
+            if (self >> rm & 1) self |= 1u << rd; else self &= ~(1u << rd);
+            add[rd] = add[rm]; if (rd == 0) x0 = add[rm];
+        } else if ((w & 0xffc00000u) == 0x91000000u && rn != 31 && (self >> rn & 1)) {   // add xd, x<this>, #imm12
+            add[rd] = (w >> 10) & 0xfff; self &= ~(1u << rd); if (rd == 0) x0 = add[rd];
+        } else if ((w & 0xfc000000u) == 0x94000000u) {                                   // the first bl decides
+            if (x0 < 0 || plt_target(f + i + (int32_t)(w << 6) / 64) != get_mode) return 0;
+            *off = (size_t)x0; return 1;
+        } else {                                                                         // anything else: assume it wrote rd
+            add[rd] = -1; self &= ~(1u << rd); if (rd == 0) x0 = -1;
+        }
+    }
+    return 0;
+}
+static size_t render_system_offset(void) {
+    static size_t off; static int done;
+    if (done) return off;
+    done = 1;
+    if (!render_system_off(&off))
+        die("audren: the AudioRenderSystem offset could not be read off AudioRendererImpl::ExecuteAudioRendererRendering "
+            "(its first call must be AudioRenderSystem::GetExecutionMode on `this` plus a constant), and this port does not "
+            "fall back to +0x60: a base that is not this SDK's makes the renderer refuse every frame with 0x40299 and the "
+            "game plays in silence");
+    LOG("audren: AudioRenderSystem at AudioRendererImpl +%#zx (measured off the ExecuteAudioRendererRendering prologue)", off);
+    return off;
+}
 HLE_FORCE("_ZN2nn5audio6server24AudioRendererManagerImpl17AudioRendererImpl29ExecuteAudioRendererRenderingEv", "render one frame manually: SDK generates commands + CPU processing, the host takes the DeviceSink output",
-          Result, h_ar_ImplExec, uint8_t *impl) { return render_once(impl + 0x60, g_frame, &g_frame_n); }   // the AudioRenderSystem sits at +0x60 inside AudioRendererImpl
+          Result, h_ar_ImplExec, uint8_t *impl) { return render_once(impl + render_system_offset(), g_frame, &g_frame_n); }
 // SDK 20 (The Legend of Zelda: Breath of the Wild 1.9.0): the public ExecuteAudioRendererRendering (sdk+0x221e90) calls the AudioRendererImpl version through the vtable (sdk+0x22ca88, just x0 += 0x60 and a jump through the PLT to here),
 // so the takeover above is never reached. The original generates commands here without the update lock; with the render thread on the original and the game thread's RequestUpdate rendering catch-up frames ("nothing rendered since the last update"),
 // both sides wrote the same command buffer at once and CommandListProcessor::Process sometimes read a half-written command list and crashed (once at 60 s and once at 134 s in the shrine). Taken over here, so rendering goes through the host's locked render as well

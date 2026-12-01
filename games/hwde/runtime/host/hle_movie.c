@@ -502,6 +502,26 @@ HLE_FORCE("_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11De
 // SDK 4's constructor has no priority argument (Dark Souls Remastered, NintendoSDK_movie 4.5.0). Without this take-over the SDK built its own decoder and the host's Configure read it as a host one (a call through a null pointer)
 HLE_FORCE("_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeE", "movie decoder (SDK 4, no priority): host implementation", void, h_movie_Decoder4,
           void **self, int type, int fmt, int mode) { h_movie_Decoder(self, type, fmt, mode, 0); }
+// SDK 3's constructor takes only (DecoderType, DecoderOutputFormat): this SDK has no DecoderMode at all (Hyrule Warriors: Definitive Edition, NintendoSDK_movie 3.5.1 — the name
+// `DecoderMode` appears in none of the game's four modules, and its main carries this constructor and no other). Without this take-over the SDK built its own decoder and the host's
+// Configure read it as a host one, a call through a null pointer: HWDE crashed in h_movie_Configure at the first movie after the control-style dialog (SIGSEGV addr=0).
+// SDK 3's DecoderOutputFormat is NOT the host's, so it is translated here rather than passed through: SDK 3 has 1 = interleaved PCM16, 2 = ARGB, 3 = NV12 (read from
+// DecoderImpl::GetOutputBufferSize, subsdk1+0x2dcde8, which sizes format 3 as w*h + 2*(w/2 * h/2) + 0x40 and format 2 as w*h*4 + 0x20), against the host's PCM16 1, ABGR 3, NV12 4.
+// Passing it through would make the host read the game's NV12 as ABGR and refuse the decoder for want of MD_MODE_TEX, which this SDK has not got. DecoderType needs no translation:
+// 1 AVC, 2 VP8, 3 VP9, 4 AAC, 5 Vorbis, the same in both (DecoderImpl::DecoderTypeToMime's jump table, subsdk1+0x2dbf8c). The mode is 0 because this SDK has none — not a guess at
+// MD_MODE_TEX, which arrived with SDK 4. HWDE's live pair is video (1, 3) AVC -> NV12 and audio (4, 1) AAC -> PCM16, both CPU buffers: all 69 files in RomFS/movie/ are MP4 declaring avc1 with mp4a
+HLE_FORCE("_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatE", "movie decoder (SDK 3, no mode and no priority): host implementation", void, h_movie_Decoder3,
+          void **self, int type, int fmt) {
+    int hf;
+    switch (fmt) {
+    case 3: hf = MD_FMT_NV12; break;    // NV12, CPU buffer
+    case 1: hf = MD_FMT_PCM16; break;   // interleaved PCM16, CPU buffer
+    default:                            // 2 = ARGB, or a format this SDK never documented: the host can only take RGBA into an NVN texture (MD_MODE_TEX), which SDK 3 cannot ask for
+        LOG("[RED] movie: SDK 3 output format %d is not supported by the host (only NV12 and PCM16 without a native texture mode); every method returns failure", fmt);
+        hf = 0; break;                  // refused by the accept guard in h_movie_Decoder: a null impl, every method returns the SDK's failure code
+    }
+    h_movie_Decoder(self, type, hf, 0, 0);
+}
 static void md_free(void **self) {
     mdec_t *d = md_of(self); if (!d) return;
     md_defer_drop(d);

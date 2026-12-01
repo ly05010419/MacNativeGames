@@ -4,7 +4,7 @@ B = build
 # tests that use the game profile need GAME=<base game title ID> (there is no default game); GINC only expands when used, so tests without the profile build as before
 GINC = $(if $(strip $(GAME)),-I../gen/$(GAME) -I../../games/$(GAME),$(error GAME is not set: make GAME=<base game title ID>: $(shell python3 ../../games/game.py list | awk -F'\t' '{printf "%s (%s)  ", $$1, $$3}')))
 GAME_H = ../gen/$(GAME)/game_profile.h
-run: $(B)/t_touch $(B)/t_gesture $(B)/t_oe $(B)/t_fs $(B)/t_fs_commit_list $(B)/t_thread_leak $(B)/t_fs_case $(B)/t_audio $(B)/t_audio_buf $(B)/t_audio_spsc $(B)/t_swkbd $(B)/t_altstack $(B)/t_condvar $(B)/t_condvar_old $(B)/t_pctl $(B)/t_time $(B)/t_shared_font $(B)/t_vorbis $(B)/t_vorbis_divides $(B)/t_hid $(B)/t_haptics $(B)/t_haptics_apple
+run: $(B)/t_touch $(B)/t_gesture $(B)/t_oe $(B)/t_fs $(B)/t_fs_commit_list $(B)/t_thread_leak $(B)/t_fs_case $(B)/t_audio $(B)/t_audio_buf $(B)/t_audio_spsc $(B)/t_swkbd $(B)/t_altstack $(B)/t_condvar $(B)/t_condvar_old $(B)/t_pctl $(B)/t_time $(B)/t_shared_font $(B)/t_vorbis $(B)/t_vorbis_divides $(B)/t_hid $(B)/t_haptics $(B)/t_haptics_apple $(B)/t_movie
 	$(B)/t_touch
 	$(B)/t_gesture
 	$(B)/t_oe 2>/dev/null
@@ -27,13 +27,19 @@ run: $(B)/t_touch $(B)/t_gesture $(B)/t_oe $(B)/t_fs $(B)/t_fs_commit_list $(B)/
 	$(B)/t_hid
 	$(B)/t_haptics
 	$(B)/t_haptics_apple
+	$(B)/t_movie
 	$(B)/t_nro
 	$(B)/t_audren_lock
-run: $(B)/t_nro $(B)/t_audren_lock
+	$(B)/t_audren_sys
+run: $(B)/t_nro $(B)/t_audren_lock $(B)/t_audren_sys
 # The audren update lock: measured off the real Update prologue before either mutex pair is resolved, and
 # never defaulted to SDK 16's +0x1f0. hle_audren.c is #included; the three die() paths run in forked children
 $(B)/t_audren_lock: t_audren_lock.c ../hle_audren.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	clang -O1 -g -Wall -Wno-unused-function -I.. $(GINC) -o $@ t_audren_lock.c
+# Where the AudioRenderSystem sits inside AudioRendererImpl: measured off the SDK's own prologue, never defaulted to +0x60.
+# hle_audren.c is #included; the die() path runs in a forked child
+$(B)/t_audren_sys: t_audren_sys.c ../hle_audren.c ../hle.h ../dm.h $(GAME_H) | $(B)
+	clang -O1 -g -Wall -Wno-unused-function -I.. $(GINC) -o $@ t_audren_sys.c
 $(B)/t_nro: t_nro.c ../loader.c ../hle_ro.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	clang -O1 -g -Wall -Wno-unused-function -Wno-deprecated-declarations -I.. $(GINC) -o $@ t_nro.c
 .PHONY: nro
@@ -73,6 +79,12 @@ $(B)/t_shared_font: t_shared_font.c ../hle_sdk16.c ../hle.h ../dm.h $(GAME_H) | 
 	clang -O1 -Wall -Werror -Wno-unused-function -Wno-frame-address -I.. $(GINC) -o $@ t_shared_font.c
 $(B)/t_hid: t_hid.c ../hle_hid.c ../hle_haptics.c ../hle_haptics.h ../pad_slots.h ../dm_input.h ../hle.h ../dm.h $(GAME_H) | $(B)
 	clang -O1 -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_hid.c ../hle_haptics.c
+# The movie decoder's constructor take-overs (hle_movie.c is #included). libvpx and the VideoToolbox decoder are linked for real; nothing in this test decodes a packet
+$(B)/t_movie: t_movie.c ../hle_movie.c ../hle_movie_avc.c ../hle_movie_avc.h ../hle.h ../dm.h $(GAME_H) ../gen/vpx/libvpx.a | $(B)
+	clang -O1 -g -Wall -Werror -Wno-unused-function -I.. -I../../third_party/libvpx -I../../third_party/libvpx/config -I../../third_party/stb_vorbis $(GINC) -o $@ t_movie.c ../hle_movie_avc.c ../gen/vpx/libvpx.a -framework AudioToolbox -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation
+# built by the host Makefile, file by file, and not committed (gen/)
+../gen/vpx/libvpx.a:
+	$(MAKE) -C .. gen/vpx/libvpx.a GAME=$(GAME)
 $(B)/t_haptics: t_haptics.c ../hle_haptics.c ../hle_haptics.h ../dm_input.h | $(B)
 	clang -O1 -g -Wall -Werror -I.. -o $@ t_haptics.c ../hle_haptics.c
 $(B)/t_haptics_apple: t_haptics_apple.m ../haptics_apple.m ../haptics_apple.h ../hle_haptics.c ../hle_haptics.h | $(B)
