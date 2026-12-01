@@ -880,3 +880,37 @@ efectos que el camino de catch-up existe para proteger.
 **Lo acreditado y lo no acreditado.** Acreditado: primera batalla alcanzada y jugada durante esta sesión, con
 sonido que el dueño califica de perfecto tras un tartamudeo inicial. No acreditado: el juego completo, el
 guardado y la recarga, y 60 fps sostenidos.
+
+## Guardado: lo que sí pude probar solo, y lo que no (2026-12-01)
+
+Versión conservada primero: commit `5c5f2e87` en la rama `hwde-reference-eblack2`, con E-MOVIE-1, E-AUDIO-1,
+sus tests y esta evidencia. Árbol limpio. **Sin empujar**, la rama sigue sólo en esta máquina.
+
+Copia intacta del guardado del dueño antes de tocar nada, en `~/MacNativeGames-work/hwde/keep/play-3-audio-save`:
+`zmha.bin` 252.132 bytes `85abe360…`, `zmhasd.bin` 1.021.744 bytes `b04f3bd7…`.
+
+**Sesión `validation/load-1-save`**: 80 s, host `32cde76d6b128a12`, fuente `5c5f2e87`, arrancada con
+`--save-from` sobre una copia de ese perfil. `run.json` declara los dos archivos con los mismos SHA-256 con
+los que entraron. `FATAL: 0`, `[RED] lines: 0`, 0 imports sin implementar, salida limpia.
+
+Lo medido:
+
+- **Cero `save commit` en 80 segundos.** En un perfil nuevo (`play-3-audio`, `play-2-trace`) el juego escribe
+  dos nada más montar el guardado; con estos archivos ya presentes no escribió ninguno. Es coherente con que
+  los leyera y los diera por buenos, pero el host no traza aperturas de archivo, así que **es indicio, no
+  prueba**: nada en el log dice «el juego leyó `zmha.bin`».
+- **Los dos diálogos de arranque vuelven a salir.** `f400`–`f1300` son byte a byte el primer diálogo (237.450
+  píxeles no negros, las mismas medias que en E-INPUT-1) y `f1600` el segundo (230.650). Con el perfil cargado
+  el arranque es el mismo que sin él. No sé si es que el juego no guarda esa elección o que no leyó el perfil.
+- El resto del camino es idéntico: película y pantalla de título en `f2800` (medias 99,97 / 109,70 / 102,96,
+  las mismas que la pantalla de título de `play-3-audio`).
+
+**Lo que NO pude hacer, y por qué.** Terminar la batalla con entrada programada no es viable: de las 554
+muestras de mando que el dueño dejó en `play-3-audio`, **448 llevan el stick analógico distinto de cero**, y
+`DM_KEYS` sólo da direcciones discretas; y además ganar una batalla de Warriors exige reaccionar a lo que
+pasa en pantalla, que es justo lo que un guion ciego no hace. Reproducir sus pulsaciones llevaría al mismo
+sitio donde él lo dejó —397 K.O., batalla sin terminar—, no a una batalla completada.
+
+Así que **«batalla terminada → progreso desbloqueado al recargar» sigue sin acreditar**, y necesita al dueño
+al mando. Lo acreditado hoy es: el perfil viaja intacto, el juego arranca sobre él sin un solo `[RED]` y
+llega a la pantalla de título por el mismo camino.
