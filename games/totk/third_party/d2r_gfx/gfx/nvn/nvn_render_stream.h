@@ -47,6 +47,13 @@ static uint64_t rs_spin_ns(void) {
     /* Ocarina, 2026-11-24 (M6, field, 1080p, about 99 fps, 20 s each at one place, "flag rs_spin_us"): 20 us 326-327 % CPU
        of the process, 5 us 308 % at the same fps (99.2 against 98.6-100.1), 1 us 293 % but 97.4 fps. */
     enum { RS_SPIN_DEFAULT_US = 5 };
+#elif defined(GAME_BOTW190) && !TARGET_OS_IPHONE
+    /* Breath of the Wild 1.9.0 on the Mac, Kakariko at night, "flag rs_spin_us" 20 / 5 switched in ABBA pairs inside one run
+       (Link standing still, frame step pinned): 1080p (about 100 fps) frame p50 -0.11 +- 0.07 ms and p95 -0.25 +- 0.11 ms
+       over 8 pairs (95 % intervals), GPU time unchanged; 3840x2160 (GPU-bound, about 45 fps) frame unchanged, process CPU
+       about -2 points, the same in separate runs of the recorded Kakariko route (two each way, TOTK_RS_SPIN_US=5 or not).
+       Not measured on 1.6.0 (20 us there) nor on an iPhone or iPad (the render stream is off there by default). */
+    enum { RS_SPIN_DEFAULT_US = 5 };
 #else
     /* Tears of the Kingdom 1.4.3 (2026-11-24, M6, field at the save, about 1,910 draws a frame, 15 s each at one place,
        "flag rs_spin_us"): 200 us 153-155 % CPU of the process at 82.5-83.0 fps; 50 us 146 %; 20 us 143-145 % at
