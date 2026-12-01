@@ -182,15 +182,15 @@ enum T {
     static let usageStatsHelp = s("Once a day the Launcher and each game send a random install id of this Mac, the program's name, the platform and its version, so the site can count daily, weekly and monthly players. Nothing else: no name, no account, no game file. The site keeps the id only as a salted hash and no IP address. Turning it off here stops it for the Launcher and every game of this Mac.",
                                   "Launcher 和每个游戏每天最多上报一次：这台 Mac 的随机安装号、程序名、平台和版本，用来统计日活、周活、月活和流失率。不发别的：没有名字、账号或游戏文件；网站只存安装号的加盐哈希，不存 IP。在这里关掉，Launcher 和这台 Mac 上的所有游戏都不再上报。")
     static let memorySaver = s("Memory saver mode", "开启省内存模式")
-    static let memorySaverHelp = s("Off (the default): every pipeline stays in memory after the warm-up, so nothing is fetched while you play. On: only the title menu's pipelines and every compute, mesh and tile-read pipeline stay; the rest come from the pipeline archive the first time they are drawn (a short hitch each time), and the memory saved shrinks the further you play. Counts from the game's next start; you can change it while the game runs.",
-                                   "关（默认）：预热后全部管线常驻内存，游玩中不用临时从存档取。开：只常驻标题菜单的管线和全部计算、网格、贴图读取管线，其余第一次画到时从管线存档取（每次会小卡一下），玩得越远省下的内存越少。下次启动游戏时生效，游戏开着也能改。")
+    static let memorySaverHelp = s("On (the default): only the title menu's pipelines and every compute, mesh and tile-read pipeline stay in memory after the warm-up; the rest come from the pipeline archive the first time they are drawn (a short hitch each time), and the memory saved shrinks the further you play. Off: every pipeline stays in memory, so nothing is fetched while you play. Counts from the game's next start; you can change it while the game runs.",
+                                   "开（默认）：预热后只常驻标题菜单的管线和全部计算、网格、贴图读取管线，其余第一次画到时从管线存档取（每次会小卡一下），玩得越远省下的内存越少。关：全部管线常驻内存，游玩中不用临时从存档取。下次启动游戏时生效，游戏开着也能改。")
     static let memorySaverNext = s("Counts from the game's next start.", "下次启动游戏时生效。")
     // the card's diagnostics switch (user 2026-11-16: "诊断模式 也改成 CheckBox， 正常启动 可以带上 诊断模式")
     static let diagnostics = s("Diagnostic mode", "诊断模式")
     static let diagnosticsHelp = s("On: the normal start also writes every diagnostic a quick app always has (game log, long frames, per-frame record, pipelines), in a run folder under Logs/MacNativeGames/diagnostics (the newest 5 kept). They cost a little speed; leave it off for normal play. Counts from the game's next start.",
                                    "开：正常启动也带上快速版总带的全部诊断（游戏日志、长帧、逐帧记录、管线），记录在 Logs/MacNativeGames/diagnostics 下每局一个目录（留最近 5 个）。会稍微拖慢游戏，平时玩请关着。下次启动游戏时生效。")
     static func memorySaverUnknown(_ word: String) -> String {
-        s("memory-saver.txt says \"\(word)\", which the game reads as off", "memory-saver.txt 里写的是“\(word)”，游戏按关处理")
+        s("memory-saver.txt says \"\(word)\", which the game reads as the default, on", "memory-saver.txt 里写的是“\(word)”，游戏按默认（开）处理")
     }
     static let doneElsewhere = s("Done (started elsewhere; the game is not started from here).", "完成（这个任务是在别处开始的，这里不替它开游戏）。")
     static let workAuto = s("Automatic: MacNativeGames-work beside the apps folder (or the folder an app records)",
