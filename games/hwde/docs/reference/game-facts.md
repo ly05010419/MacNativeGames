@@ -1227,7 +1227,7 @@ desechables, sin capturas periódicas. Las dos llegaron al fotograma ~12.855 en 
 |---|---|---|
 | tuberías creadas sobre la marcha | **150** / 60,5 ms | **1** / 0,2 ms |
 | librerías cargadas sobre la marcha | 169 / 43,0 ms | **2** / 2,4 ms |
-| precalentadas y usadas | 0 / 0 / 0 | **192 shaders / 181 tuberías** |
+| precalentadas e **instaladas en caché** | 0 / 0 / 0 | **192 shaders / 181 tuberías** |
 
 **Y lo que NO hace, que es lo que hay que decir igual de claro: en este recorrido no mejora el ritmo.**
 
@@ -1242,9 +1242,12 @@ En el tramo de combate **ninguna de las dos pasadas tiene un solo fotograma por 
 39 tuberías construidas en marcha en la pasada sin semilla. Los 352 fotogramas largos a intervalo 1 de la
 sesión entera siguen igual en las dos: la semilla no los toca.
 
-Esto **confirma por intervención** lo que la auditoría me hizo medir antes por correlación: las tuberías
-nunca fueron el tartamudeo. 150 construcciones costaron 60,5 ms **en total** repartidos en 12.850 fotogramas,
-0,40 ms cada una, y así repartidas no empujan ningún fotograma fuera de presupuesto.
+Lo que esto acredita, acotado a lo que mide: **en este recorrido y con la caché Metal del sistema caliente,
+quitar casi todas las creaciones síncronas no mejoró el ritmo**. 150 construcciones costaron 60,5 ms en total
+repartidos en 12.850 fotogramas, 0,40 ms cada una, y así repartidas no empujan ningún fotograma fuera de
+presupuesto. **No descarta** que en sesiones anteriores, con otros costes de creación, sí provocaran tirones:
+eso sigue sin resolver y no se resuelve aquí. Escribí «las tuberías nunca fueron el tartamudeo» y era más
+ancho de lo que sostienen estos datos.
 
 **El límite de esta medida, y es grande**: se hizo con la caché Metal del sistema **caliente**, después de un
 día entero de sesiones con estos mismos shaders. Por eso cada tubería costó 0,40 ms. En una instalación nueva
@@ -1252,3 +1255,10 @@ cuestan mucho más —el README de AoC lo cifra en unos 14 s de precalentado con
 ella llena—, así que **este A/B mide el caso barato**. Lo que acredita es que la semilla sustituye el trabajo
 síncrono por trabajo de arranque, no cuánto se nota en una máquina que ve el juego por primera vez. Eso
 necesita una máquina con la caché limpia, y aquí no la hay.
+
+**Dos precisiones sobre cómo leer la tabla de arriba.** El contador que el host imprime como
+`prewarmed and used` **no cuenta usos por un dibujo**: se incrementa en `nvn_mtl.m:7231`, cuando el objeto
+precalentado se **instala en la caché** (`hm_put_id`). Medido el 2026-12-02 y luego olvidado al redactar esta
+misma sección. La prueba de que se usan de verdad es la complementaria, y está en la fila de arriba: las
+creaciones sobre la marcha caen de 150 a 1, que es justo lo que no ocurriría si el juego no los estuviera
+tomando de la caché.
