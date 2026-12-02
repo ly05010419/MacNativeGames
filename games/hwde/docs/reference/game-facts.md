@@ -1167,3 +1167,19 @@ El recuento de filas se conserva, pero como lo que es: la comprobación **secund
 pasar el caso de arriba. Doce tests en `tests/test_s4_capture.py`, con un lector de pega para que corran en
 cualquier clon —las salidas GLSLC reales son contenido derivado y no están en el repositorio— más uno que se
 salta si no hay build en la máquina y, si lo hay, pasa la guarda contra las capturas y el mapa de verdad.
+
+### Prueba de arranque sobre la build limpia: `play-7-smoke` (2026-12-02)
+
+Lo que el dueño pidió: ver que arranca y que todo va bien, no terminar la misión. Sesión de 350 s sobre la
+`.app` de `s5-clean` —la reconstruida desde cero con su captura automática y con el parche de macOS 27
+dentro—, host `ca556ffc2333d99f`, fuente `0d78e86a`, `exit 0`.
+
+- **`FATAL: 0`, `[RED] lines: 0`, 0 imports sin implementar**, 2 `save commit` (el perfil nuevo).
+- **19.320 fotogramas presentados** en 350 s.
+- **Ritmo estable a 60**: `frame time p50 16.72 / p95 16.96 / max 17.55 ms` sobre las últimas 300.
+- **Audio limpio**: 30.000 llamadas del dispositivo, **0 underruns, 0,0 ms rellenados con silencio**.
+- Camino completo sin un tropiezo: diálogo de dificultad (se eligió Easy), diálogo de estilo de control,
+  logos, título, Select Mode, Legend Mode, salto de cinemática, carga, los dos tutoriales y **la primera
+  batalla**, con **141 K.O.** y 9 de 10 corazones tras dos minutos de combate.
+- Sigue en pie lo conocido y esperado: `prewarmed and used: 0 / 0 / 0`, con 183 librerías cargadas y **161
+  tuberías creadas sobre la marcha**. Es la semilla de precalentado, que es la siguiente historia.
