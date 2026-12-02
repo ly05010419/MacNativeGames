@@ -101,6 +101,8 @@ enum T {
                                  "遇到任何问题，包括打包错误、游戏运行时的错误等等，这里可以用内置 AI 助手解决。")
     static let backToGames = s("Games", "游戏")
     static let homeSubtitle = s("Your games, built from your own files and running natively on this Mac.", "你的游戏，用你自己的文件打包，直接在这台 Mac 上原生运行。")
+    /// The link GameTDB asks for where its covers are used (CoverDownload.swift; user 2026-12-02 → GameTDB)
+    static let coversCredit = s("Covers: GameTDB", "封面：GameTDB")
     static let findingApps = s("Looking for your built games…", "正在查找已打包的游戏…")
     static func appsScanFailed(_ e: String) -> String { s("Could not look for built games: \(e)", "查找已打包的游戏失败：\(e)") }
     /// A game's version as people write it: Switch 2 games record only the update number (Ocarina of Time: 131072,

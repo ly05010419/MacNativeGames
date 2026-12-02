@@ -17,6 +17,23 @@ enum GameCatalog {
     /// iPhone Launcher looks for their apps (their URL schemes). Not Persona 5 Royal: its games/p5r/ios build stops
     /// before it packs anything (its shader seed tool is not written yet).
     static let onIPhone = ["oot", "totk", "botw", "odyssey", "dkb", "acnh", "pkp", "dread", "tmnt", "pla"]
+    /// Each game's GameTDB id, whose box cover the Mac Launcher downloads (CoverDownload.swift; user 2026-12-02: "用 网上
+    /// 找图的 开源方案" → GameTDB): the only place the ids are. GameTDB has no title ids: each is the game's entry matched
+    /// by name and region (2026-12-02, switchtdb.xml 20261202091738). No Switch 2 game is in GameTDB (oot, dkb, pkp): no
+    /// entry, the case shows its app's icon. Only boxed releases (GameTDB type Switch): an eShop entry's cover is GameTDB's
+    /// eShop template, a small banner on red, not a box (user 2026-12-02 on Octopath Traveler 0's, BPRWA: "这个图片 不行");
+    /// Octopath Traveler 0 has only that entry, so none.
+    static let gameTDB: [String: String] = [
+        "totk": "AXN7A", "botw": "AAAAA", "eow": "BDGEA", "odyssey": "AAACA", "acnh": "ACBAA", "dread": "AYL8A",
+        "tmnt": "A3UVA",   // USA, EUR: the seven languages of the base image this port takes (games/tmnt/README.md)
+        "xc3": "AZ3HA", "kirby": "ARZGA", "mvdk": "A97PA", "wonder": "AQMXA", "ssbu": "AAABA",
+        "ori": "ATP2A", "pokesv": "ALZYA", "pla": "AW7KA",
+        // USA, EUR (the port takes the Asian release, BACCB, but BACCB has only a small Korean cover, none in ZH, US,
+        // EN or JA; BACCC is the same game with coverM and cover in US and EN)
+        "unicorn": "BACCC",
+        "by3": "AXB7A", "alc": "AB48A", "lm3": "AG3JA",
+        "p5r": "A42UC",   // USA, EUR: 01005CA01580E000, the American release (games/p5r/build.py)
+    ]
 }
 
 extension T {

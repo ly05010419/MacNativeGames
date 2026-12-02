@@ -267,9 +267,10 @@ class Pages(unittest.TestCase):
         self.assertIn('CroppedPicture(picture: picture, center: center, margin: Self.margin)', art)
         for part in ('VNRecognizeTextRequest()', 'VNGenerateAttentionBasedSaliencyImageRequest()', 'crops.center'):
             self.assertNotIn(part, art)
-        # the case's picture is its built app's icon, from the player's own files: no game art in the app
-        # (user 2026-12-01: "开源部分 不要有侵权资源"; tests/test_no_game_art.py)
-        self.assertIn('        picturePath(of: app)\n    }', home)
+        # the case's picture is its GameTDB cover downloaded on the player's Mac (user 2026-12-02: "用 网上找图的 开源方案"
+        # → GameTDB; test_launcher_gametdb_covers.py), else its built app's icon, from the player's own files: no game
+        # art in the app (user 2026-12-01: "开源部分 不要有侵权资源"; tests/test_no_game_art.py)
+        self.assertIn('        GameCovers.shared.path(game) ?? picturePath(of: app)\n    }', home)
         self.assertIn('Text(T.gamePlatforms(game))', (MAC / 'Sources/MNGBuilder/CoverFlow.swift').read_text())
 
 
