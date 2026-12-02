@@ -23,6 +23,8 @@ struct HomePage: View {
     @State private var threeD = Int(ProcessInfo.processInfo.environment["MNG_TEST_3D"] ?? "") ?? (coverAddOn?.startChoice ?? 0)
     /// The cases' GameTDB covers (GameCovers.swift): the page draws again when one arrives.
     @ObservedObject private var covers = GameCovers.shared
+    /// An add-on's own picture arriving (CoverAddOn.picturePath): the pictures it prepares change.
+    @ObservedObject private var addOnChanges = CoverAddOnChanges.shared
 
     static let games = GameCatalog.all
 
@@ -222,15 +224,24 @@ struct GameCard: View {
     /// every frame of a swipe (user 2026-11-19, "mac 也要这样优化吗" "改").
     @MainActor private static var iconPaths: [String: (stamp: Date?, path: String)] = [:]
     @ObservedObject private var covers = GameCovers.shared   // a cover that arrives redraws the case
+    @ObservedObject private var addOnChanges = CoverAddOnChanges.shared   // so does an add-on's picture
 
     private var picturePath: String? { Self.coverPath(game, app) }
 
-    /// The case's picture: its box cover from GameTDB, downloaded on this Mac (user 2026-12-02: "用 网上找图的 开源方案"
-    /// → GameTDB; GameCovers.swift), else its built app's icon, which its build made from the player's own game files;
-    /// else a plain case. No game's art is in the repository or the app (user 2026-12-01: "开源部分 不要有侵权资源",
+    /// The case's picture: an add-on's own picture of the game when it has one (CoverAddOn.picturePath; the open-source
+    /// Launcher has no add-on), else its box cover from GameTDB, downloaded on this Mac (user 2026-12-02: "用 网上找图的
+    /// 开源方案" → GameTDB; GameCovers.swift), else its built app's icon, which its build made from the player's own game
+    /// files; else a plain case. No game's art is in the repository or the app (user 2026-12-01: "开源部分 不要有侵权资源",
     /// "封面用玩家自己的游戏文件"; until then the official key art, fetched into every Launcher).
     @MainActor static func coverPath(_ game: String, _ app: InstalledReport.App?) -> String? {
-        GameCovers.shared.path(game) ?? picturePath(of: app)
+        coverAddOn?.picturePath(game: game) ?? GameCovers.shared.path(game) ?? picturePath(of: app)
+    }
+
+    /// Where across the picture the front is cut: the add-on's place while the case shows the add-on's own picture,
+    /// else the middle (a GameTDB cover, an app's icon).
+    @MainActor static func coverCenter(_ game: String, _ path: String?) -> CGFloat {
+        guard let path, let addOn = coverAddOn, addOn.picturePath(game: game) == path else { return 0.5 }
+        return addOn.pictureCenter(game: game) ?? 0.5
     }
 
     /// The icon file of a built game's app (the opened case's inside shows it too: HomePage, CaseDetail's `inside`).
@@ -262,7 +273,7 @@ struct GameCard: View {
     /// front itself is CoverArt.swift's CoverFront, shared with the iPhone / iPad Launcher.
     private var coverBody: some View {
         let art = art
-        return CoverFront(game: game, picture: art?.picture, picturePath: art?.path) {
+        return CoverFront(game: game, picture: art?.picture, picturePath: art?.path, center: Self.coverCenter(game, art?.path)) {
             ZStack {
                 if loading {
                     ProgressView().controlSize(.small).tint(.white)

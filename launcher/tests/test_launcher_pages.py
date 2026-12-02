@@ -259,7 +259,8 @@ class Pages(unittest.TestCase):
         # Vision; "改成 90%"): the square picture drawn 1 / 0.9 x the insert's height, centred, so the insert shows its middle 90%
         # (the front moved to CoverArt.swift's CoverFront 2026-11-19, shared with the iPhone / iPad Launcher)
         home = (MAC / 'Sources/MNGBuilder/HomePage.swift').read_text()
-        self.assertIn('CoverFront(game: game, picture: art?.picture, picturePath: art?.path)', home)
+        self.assertIn('CoverFront(game: game, picture: art?.picture, picturePath: art?.path, '
+                      'center: Self.coverCenter(game, art?.path))', home)
         art = (MAC / 'Sources/MNGBuilder/CoverArt.swift').read_text()
         self.assertIn('var center: CGFloat = 0.5', art)   # the middle (an app's icon is square)
         self.assertIn('static var margin: CGFloat { 1 / 0.9 }', art)
@@ -270,7 +271,9 @@ class Pages(unittest.TestCase):
         # the case's picture is its GameTDB cover downloaded on the player's Mac (user 2026-12-02: "用 网上找图的 开源方案"
         # → GameTDB; test_launcher_gametdb_covers.py), else its built app's icon, from the player's own files: no game
         # art in the app (user 2026-12-01: "开源部分 不要有侵权资源"; tests/test_no_game_art.py)
-        self.assertIn('        GameCovers.shared.path(game) ?? picturePath(of: app)\n    }', home)
+        # (an add-on's own picture first, when the Launcher is built with one: test_launcher_cover_add_on_picture.py)
+        self.assertIn('        coverAddOn?.picturePath(game: game) ?? GameCovers.shared.path(game) ?? picturePath(of: app)'
+                      '\n    }', home)
         self.assertIn('Text(T.gamePlatforms(game))', (MAC / 'Sources/MNGBuilder/CoverFlow.swift').read_text())
 
 
