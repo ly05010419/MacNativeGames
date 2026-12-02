@@ -8,8 +8,8 @@ int mfx_enabled(void) { return test_mode; }
 void mfx_cutscene(int on) { test_mfx_cut = on; }
 int dm_detclock_enabled(void) { return test_detclock; }
 int main(void) {
- const int rates[]={60,100,120,144};
- const int limits[]={0,30,40,60,72,90,120};
+ const int rates[]={60,90,100,120,144};
+ const int limits[]={0,30,40,45,60,72,90,120};
  int cases=0;
  for(unsigned r=0;r<sizeof rates/sizeof *rates;r++)
  for(int mode=MFX_OFF;mode<MFX_NMODES;mode++)
@@ -24,6 +24,7 @@ int main(void) {
   assert(mfx_own_clock()==(hold&&rates[r]%hold!=0));
   if(hold)assert(!uncapped_now());
   if(limits[i]==72&&rates[r]==144&&!mfx_hold_fps(mode))assert(present_ticks(&w)==2);
+  if(limits[i]==45&&rates[r]==90&&!mfx_hold_fps(mode))assert(present_ticks(&w)==2);   /* 45 on a 90 Hz display: two refreshes (user 2026-12-02 "添加 45帧 支持") */
   test_game_hold=30;
   assert(game_hold_fps()==30 && !uncapped_now());
   assert(present_period(&w)==1000000000ull/30);
@@ -43,5 +44,6 @@ int main(void) {
   cases++;
  }
  nvn_fps_lock_set(72);nvn_fps_lock_set(73);assert(nvn_fps_lock()==72);
- printf("PASS: %d production pacing scenarios: game hold/release, cutscene 60, all modes, 60/100/120/144 Hz, 72 FPS display ticks, invalid limit\n",cases);
+ nvn_fps_lock_set(45);assert(nvn_fps_lock()==45);
+ printf("PASS: %d production pacing scenarios: game hold/release, cutscene 60, all modes, 60/90/100/120/144 Hz, 72 and 45 FPS display ticks, invalid limit\n",cases);
 }

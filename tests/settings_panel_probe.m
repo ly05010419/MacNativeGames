@@ -453,9 +453,9 @@ static void frame_probe(void) {
     assert(getenv("SETTINGS_TEST_DIR"));
     unsetenv("TOTK_MFX");
     TOTKSettingRow *lock=frame_row(@"Frame lock"), *interp=frame_row(@"Frame interpolation (MetalFX)");
-    assert(([lock.values isEqualToArray:@[@0,@30,@40,@60,@72,@90,@120]] && lock.set));
+    assert(([lock.values isEqualToArray:@[@0,@30,@40,@45,@60,@72,@90,@120]] && lock.set));
     assert(fakeLock==0); settings_restore_begin(); assert(fakeLock==0);
-    const int rates[]={0,30,40,60,72,90,120};
+    const int rates[]={0,30,40,45,60,72,90,120};
     for(unsigned i=0;i<sizeof rates/sizeof *rates;i++){
         int fps=rates[i]; char expected[32];
         if(fps)snprintf(expected,sizeof expected,"lock-%d",fps);else strcpy(expected,"off");
@@ -1517,6 +1517,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     shows(@"Frame lock", @"Off");
     pick(@"Frame lock", @"30 fps"); assert(fakeLock == 30);
     pick(@"Frame lock", @"40 fps"); assert(fakeLock == 40);
+    pick(@"Frame lock", @"45 fps"); assert(fakeLock == 45);   /* user 2026-12-02 "添加 45帧 支持" */
     pick(@"Frame lock", @"60 fps"); assert(fakeLock == 60);
     pick(@"Frame lock", @"72 fps"); assert(fakeLock == 72);
     pick(@"Frame lock", @"90 fps"); assert(fakeLock == 90);
@@ -1540,7 +1541,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     pick(@"Frame interpolation", @"40+40"); assert(mfx_requested() == MFX_40);
     pick(@"Frame interpolation", @"50+50"); assert(mfx_requested() == MFX_50);
     pick(@"Frame interpolation", @"60+60"); assert(mfx_requested() == MFX_60);
-    assert(menu(@"Frame interpolation").numberOfItems == 6 && menu(@"Frame lock").numberOfItems == 7);
+    assert(menu(@"Frame interpolation").numberOfItems == 6 && menu(@"Frame lock").numberOfItems == 8);
     pick(@"Frame interpolation", @"Off"); mfx_latch(); assert(!mfx_enabled());
 
     /* Resolution, MetalFX, Upscale to: the render size, the switch, the size MetalFX upscales to. 1080p without MetalFX

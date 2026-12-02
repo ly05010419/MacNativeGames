@@ -50,7 +50,7 @@ class FrameLock(unittest.TestCase):
                               str(GAME / 'tests/fps_limit/pacing.c'), str(GAME / 'tests/fps_limit/hold.c'),
                               str(GFX / 'nvn_entry.S'), str(GFX / 'nvn_thunks.S'), '-o', str(executable)])
             output = self.run_checked([str(executable)])
-            self.assertIn('PASS: 168 production pacing scenarios', output)
+            self.assertIn('PASS: 240 production pacing scenarios', output)   # 5 display rates x 6 modes x 8 locks (45 added 2026-12-02)
 
 
 if __name__ == '__main__':
