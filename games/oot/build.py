@@ -16,6 +16,11 @@ if str(GAME.parents[1]) not in sys.path:sys.path.append(str(GAME.parents[1]))   
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)   # first here (#2045)
 VERSION='oot'
 TITLE='0400486024DEC000'
+# The App's languages, Info.plist CFBundleLocalizations: macOS offers a per-app language in System Settings only for an app
+# that lists them (#2406: "the app does not support additional languages"), as build_app.py GAME_LANGUAGES. Exactly the
+# languages of the RomFS's Mals message archives (assets/romfs-v131072.tsv.gz: JPja, US/EUen, US/EUes, US/EUfr, USpt,
+# EUde, EUit, EUnl, EUru, EUpl, KRko, CNzh, TWzh), each reached by runtime/game_language.h (tests/test_oot_languages.py).
+APP_LOCALIZATIONS=('en','ja','fr','de','es','it','nl','ru','pl','ko','zh-Hans','zh-Hant','pt-BR')
 
 def build_helpers():
     root=str(GAME.parents[1])
@@ -654,7 +659,7 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     # VideoToolbox is the primary AV1 decoder; the bounded dav1d fallback is linked statically (build_app.codec_libraries
     # builds it from its pinned source), so the App carries no dylib for it, only its license.
     clone_file(GAME/'third_party/dav1d-COPYING',res/'licenses/dav1d-COPYING')
-    info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable='OcarinaOfTime',CFBundleIdentifier='org.macnativegames.oot',CFBundleName='Ocarina of Time',CFBundleDisplayName='Ocarina of Time',CFBundlePackageType='APPL',CFBundleShortVersionString='131072',CFBundleVersion='131072',LSMinimumSystemVersion='26.0',NSHighResolutionCapable=True,LSSupportsGameMode=True,GCSupportsControllerUserInteraction=True)
+    info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable='OcarinaOfTime',CFBundleIdentifier='org.macnativegames.oot',CFBundleName='Ocarina of Time',CFBundleDisplayName='Ocarina of Time',CFBundlePackageType='APPL',CFBundleShortVersionString='131072',CFBundleVersion='131072',LSMinimumSystemVersion='26.0',NSHighResolutionCapable=True,LSSupportsGameMode=True,GCSupportsControllerUserInteraction=True,CFBundleLocalizations=list(APP_LOCALIZATIONS))
     icon=tree/'build/AppIcon.icns'   # the game's icon (assets/app-icon-original.json, made by build), as build_app.py puts it in the app
     if icon.is_file():clone_file(icon,res/'AppIcon.icns');info['CFBundleIconFile']='AppIcon'
     # The microphone, off unless the settings panel's switch is on (runtime/audio_input.h, app/launcher.m microphone_setting):
