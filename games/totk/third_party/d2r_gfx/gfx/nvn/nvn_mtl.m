@@ -4295,6 +4295,7 @@ static _Atomic uint32_t g_mfx_target;
    Atomic so "flag dsnap_skip_ro 0|1" can A/B it without a restart; defined here so the flag
    parser and the draw path (far below) see the same object. */
 _Atomic int g_dsnap_skip_ro = 1;
+static int present_hold_flag(const char *name, int v);
 void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "dsnap_skip_ro")) {
         atomic_store(&g_dsnap_skip_ro, v != 0);
@@ -4444,6 +4445,7 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name,"cam_poke_size")) { atomic_store(&g_cam_poke_size, v); return; }
     if (!strcmp(name,"cam_poke_off")) { atomic_store(&g_cam_poke_off, v); MLOG("[flag] cam_poke_off = %#x", v); return; }
     if (!strcmp(name,"cam_poke_pct")) { atomic_store(&g_cam_poke_pct, v > 0 ? v : 100); MLOG("[flag] cam_poke_pct = %d (view block copies made so far %llu)", v, (unsigned long long)atomic_load(&g_cam_poke_n)); return; }
+    if (present_hold_flag(name, v)) return;   // present_hold, present_late_* (#2389)
     if (!strcmp(name,"rs_spin_us")) { atomic_store(&g_rs_spin_flag,(uint64_t)MAX(0,v)*1000ull); MLOG("[flag] rs_spin_us = %d (0 = default): the encode stage's wait on an empty queue before it sleeps",v); return; }
     if (!strcmp(name,"raw_index")) { atomic_store(&g_raw_index,v!=0); MLOG("[flag] raw_index = %d",v!=0); return; }
     if (!strcmp(name,"raw_range_cache")) { atomic_store(&g_raw_range_cache,v!=0); MLOG("[flag] raw_range_cache = %d",v!=0); return; }
@@ -21966,6 +21968,7 @@ void mtl_grab_next_present(void (^cb)(CGImageRef img)) { pthread_mutex_lock(&g_s
 // The game frame the player's capture button wants (screenshot.h, the front ends' screenshot_picture): at the next present the source texture src (before the output upscale, no letterbox bars) is copied whole into a shared buffer, and the feedback handler hands out a CGImage once the GPU is done; an HDR or unexpected source frame falls back to the whole-window (drawable) copy for now.
 #include "nvn_capture_region.h"
 #include "nvn_present_ring_region.h"
+#include "nvn_present_hold.h"
 static void (^g_grab_game_cb)(CGImageRef img);
 void mtl_grab_next_game_frame(void (^cb)(CGImageRef img)) { pthread_mutex_lock(&g_shotq_mu); g_grab_game_cb = [cb copy]; pthread_mutex_unlock(&g_shotq_mu); }
 /* The window picture re-rendered offscreen by the legacy encoder: only for presents that draw no drawable
@@ -22947,13 +22950,50 @@ static int pring_whole(void) { static int v = -1; if (v < 0) { const char *e = g
 static double present_min_duration(double period) {
     static double tick; static unsigned n;   // the refresh interval, read again every 240 pictures (the window may move)
     if (!tick || ++n % 240 == 0) { int hz = mtl_display_hz(); tick = hz > 0 ? 1.0 / hz : 0; }
-    if (tick <= 0 || period < tick * 0.98) return period;
-    double whole = floor(period / tick + 0.02) * tick;
-    return whole - fmin(0.001, tick / 4);
+    return nvn_present_min_duration(period, tick);   // the display link's hold uses the same rounding (nvn_present_hold.h)
 }
 #endif
+/* The display link's hold of a picture (#2389, nvn_present_hold.h): a game frame held to a rate of two or more refreshes
+   (the frame lock, the interpolation holds, the game's own present interval) stays on screen for its whole-refresh
+   period, as presentAfterMinimumDuration does without the display link (which the link's drawables refuse). On by
+   default; DM_PRESENT_HOLD=0 or "flag present_hold 0" turns it off (the old pairing, for comparison in one run). Mac only:
+   the iPhone / iPad keep the callback as it was. g_hold under g_pq_mu. */
+static nvn_hold_state g_hold;
+static _Atomic int g_hold_on = -1;
+static _Atomic unsigned g_link_paced_ticks;   // hle_nvn.c nvnWindowAcquireTexture: ticks the frame being made was paced on the display link (0: not by the link)
+void mtl_link_paced_ticks(unsigned n) { atomic_store(&g_link_paced_ticks, n); }
+static int hold_on(void) {
+    int v = atomic_load(&g_hold_on);
+    if (v < 0) { const char *e = getenv("DM_PRESENT_HOLD"); v = !(e && !strcmp(e, "0")); atomic_store(&g_hold_on, v);
+        MLOG("显示节拍：画面按整拍周期留住 %s（DM_PRESENT_HOLD=0 / flag present_hold 0 关）", v ? "开" : "关"); }
+    return v;
+}
+/* Diagnostic, off by default (#2389): every Nth game frame late, to provoke the pairing on any display. DM_PRESENT_LATE=
+   N,handover_us[,copy_us]; at run time "flag present_late_n N" (0 = off), "flag present_late_us U" (the game hands the
+   frame over U us late: mtl_present waits before queueing it) and "flag present_late_copy_us U" (the link callback waits
+   U us before encoding its copy into the drawable: a copy that ends late). */
+static _Atomic int g_late_n = -1, g_late_handover_us, g_late_copy_us;
+static _Atomic uint64_t g_late_k, g_late_done;
+static int late_n(void) {
+    int v = atomic_load(&g_late_n);
+    if (v < 0) { int n = 0, h = 0, c = 0; const char *e = getenv("DM_PRESENT_LATE");
+        if (e && sscanf(e, "%d,%d,%d", &n, &h, &c) >= 2 && n > 0) { atomic_store(&g_late_handover_us, h); atomic_store(&g_late_copy_us, c);
+            MLOG("DM_PRESENT_LATE（诊断）：每第 %d 帧交帧晚 %d us、拷贝晚 %d us", n, h, c); } else n = 0;
+        atomic_store(&g_late_n, n); v = n; }
+    return v;
+}
+static void late_sleep(int us) { if (us > 0) { struct timespec ts = {us / 1000000, (long)(us % 1000000) * 1000}; nanosleep(&ts, NULL); atomic_fetch_add(&g_late_done, 1); } }
+/* "flag present_hold 0|1" and the late-frame diagnostic's flags (DM_PRESENT_LATE); 1 if the name was one of them. */
+static int present_hold_flag(const char *name, int v) {
+    if (!strcmp(name,"present_hold")) { atomic_store(&g_hold_on, v != 0); MLOG("[flag] present_hold = %d: a picture held to two or more refreshes stays up its whole-refresh period on the display link (#2389); skipped ticks so far %llu", v != 0, (unsigned long long)g_hold.skipped); return 1; }
+    if (!strcmp(name,"present_late_n")) { (void)late_n(); atomic_store(&g_late_n, v > 0 ? v : 0); MLOG("[flag] present_late_n = %d (0 = off): every Nth game frame late (hand-over %d us, copy %d us; diagnostic)", v > 0 ? v : 0, atomic_load(&g_late_handover_us), atomic_load(&g_late_copy_us)); return 1; }
+    if (!strcmp(name,"present_late_us")) { (void)late_n(); atomic_store(&g_late_handover_us, MAX(0, MIN(v, 100000))); MLOG("[flag] present_late_us = %d: the late frames are handed over that much later (diagnostic)", atomic_load(&g_late_handover_us)); return 1; }
+    if (!strcmp(name,"present_late_copy_us")) { (void)late_n(); atomic_store(&g_late_copy_us, MAX(0, MIN(v, 100000))); MLOG("[flag] present_late_copy_us = %d: the late frames' copies into the drawable start that much later (diagnostic)", atomic_load(&g_late_copy_us)); return 1; }
+    return 0;
+}
 static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t ticket, const int crop[4], __strong id<CAMetalDrawable> supplied, double target_ts, int interp) {
     if (g_present_stall_ns) { struct timespec ts = {0, (long)g_present_stall_ns}; nanosleep(&ts, NULL); }
+    { int ln = late_n(); if (ln > 0 && interp < 0 && ticket % (uint64_t)ln == 0) late_sleep(atomic_load(&g_late_copy_us)); }   // DM_PRESENT_LATE (diagnostic): this copy late
     g_present_n++;
     /* TOTK: the FPS box counts game presents per second and, while MetalFX interpolates, the generated frames shown as
        well ("FPS 50+50"): the user found the plain displayed count misleading on the phone ("the number looks good, it
@@ -23354,9 +23394,9 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
             for (int i = 1; i < 300; i++) { double v = a[i]; int j = i - 1; while (j >= 0 && a[j] > v) { a[j + 1] = a[j]; j--; } a[j + 1] = v; }
             double b[300]; memcpy(b, e2e, sizeof b); int nb = e2e_n < 300 ? (int)e2e_n : 300; if (nb < 1) nb = 1;
             for (int i = 1; i < nb; i++) { double v = b[i]; int j = i - 1; while (j >= 0 && b[j] > v) { b[j + 1] = b[j]; j--; } b[j + 1] = v; }
-            MLOG("显示节拍 至 %llu：节拍 300、出图 %llu、空节拍 %llu、合并丢弃旧帧 %llu；提交领先目标上屏 p50 %.3f ms / 最小 %.3f ms；游戏帧入队到目标上屏 p50 %.3f ms / 最小 %.3f / 最大 %.3f ms",
+            MLOG("显示节拍 至 %llu：节拍 300、出图 %llu、空节拍 %llu、合并丢弃旧帧 %llu；提交领先目标上屏 p50 %.3f ms / 最小 %.3f ms；游戏帧入队到目标上屏 p50 %.3f ms / 最小 %.3f / 最大 %.3f ms；按整拍周期留住画面跳过节拍 %llu（诊断晚帧 %llu）",
                  (unsigned long long)g_link_tick_n, (unsigned long long)g_present_n, (unsigned long long)(g_link_tick_n - g_present_n),
-                 (unsigned long long)g_link_dropped, a[149], a[0], b[nb / 2], b[0], b[nb - 1]);
+                 (unsigned long long)g_link_dropped, a[149], a[0], b[nb / 2], b[0], b[nb - 1], (unsigned long long)g_hold.skipped, (unsigned long long)atomic_load(&g_late_done));
         }
     }
     [g_q4 signalDrawable:dr];
@@ -23391,7 +23431,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
 // Swapchain texture return: before AcquireTexture gets a texture it waits for the ticket of that texture's previous present to be processed (mtl_present_wait), after which the commands the game draws into it
 // are necessarily ordered after that blit on the GPU queue.
 #define PQ 8
-typedef struct { tex_t t; double period; uint64_t frame; int crop[4]; double t_in; int interp, interp_shown; double interp_ts; int ring; } pq_item;   // interp (TOTK_MFX): output slot of the frame shown before this one, or -1; interp_ts: the refresh it was shown at   // t_in：游戏把这一帧交进出图队列的时刻（CACurrentMediaTime） | t_in: the time the game handed this frame into the present queue (CACurrentMediaTime)
+typedef struct { tex_t t; double period; uint64_t frame; int crop[4]; double t_in; int interp, interp_shown; double interp_ts; int ring; unsigned paced; } pq_item;   // paced: display ticks the frame was paced on (mtl_link_paced_ticks; 0 = not by the link)   // interp (TOTK_MFX): output slot of the frame shown before this one, or -1; interp_ts: the refresh it was shown at   // t_in：游戏把这一帧交进出图队列的时刻（CACurrentMediaTime） | t_in: the time the game handed this frame into the present queue (CACurrentMediaTime)
 static pq_item g_pq[PQ];
 static uint64_t g_pq_in;
 static int present_now(const tex_t *, double, uint64_t, uint64_t, const int[4], id<CAMetalDrawable>, double, int);
@@ -23446,8 +23486,20 @@ __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
            two pictures share the frame's time evenly (30+30 on a 100 Hz display: two refreshes later, not one; half the
            refresh rate and uncapped: the next refresh). Until then the interpolated picture stays up. */
         int hz = mtl_display_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);   // the window may change display
-        if (tts < ip->interp_ts + ip->period / 2 - tick / 2) { pthread_mutex_unlock(&g_pq_mu); return; }
+        if (!nvn_interp_game_due(ip->interp_ts, ip->period, tick, tts)) { pthread_mutex_unlock(&g_pq_mu); return; }
     }
+#if !TARGET_OS_IPHONE
+    /* #2389: the first picture of a game frame (its interpolated one, or the frame itself) waits until the previous game
+       frame's picture has been up for its whole-refresh period, counted from when it went up (its target, moved by the
+       refreshes it went up late: presentedTime, or the end of its copy). The frame stays queued for a later tick. */
+    if ((interp >= 0 || ip->interp < 0) && ip->paced >= 2 && tts > 0 && hold_on()) {
+        int hz = mtl_display_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);
+        uint64_t g = g_hold.game_ticket; pres_ent pe = g_pres[g % PRING]; pdiag_ent de = g_pdiag[g % PRING];
+        if (nvn_hold_skip(&g_hold, tts, ip->period, tick, pe.n == g ? pe.t : 0, de.n == g ? de.blit_end : 0)) { pthread_mutex_unlock(&g_pq_mu); return; }
+    }
+    if (interp >= 0) nvn_hold_note_first(&g_hold, tts, ticket);
+    else { if (ip->interp < 0) nvn_hold_note_first(&g_hold, tts, ticket); nvn_hold_note_game(&g_hold, tts, ticket); }
+#endif
     if (interp >= 0) { ip->interp_shown = 1; ip->interp_ts = tts; }
     pq_item it = *ip; g_link_it_tin = it.t_in;
     if (interp < 0) g_pdiag[ticket % PRING] = (pdiag_ent){ticket, it.t_in, CACurrentMediaTime(), tts, 0, (int)(ticket - first)};   // the pacing record (@pq_* columns)
@@ -23739,9 +23791,10 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     }
 #endif
     if (taa_dump_due()) { mtl_finish_gpu(); taa_dump((long)atomic_load(&g_cur_frame)); }   // TOTK_TAA_DUMP (diagnostic): after the frame's passes, with or without interpolation
+    { int ln = late_n(); if (ln > 0 && (atomic_fetch_add(&g_late_k, 1) + 1) % (uint64_t)ln == 0) late_sleep(atomic_load(&g_late_handover_us)); }   // DM_PRESENT_LATE (diagnostic): this hand-over late
     pthread_mutex_lock(&g_pq_mu);
     while (g_pq_in - g_pq_done >= PQ) pthread_cond_wait(&g_pq_cv, &g_pq_mu);   // 队满才等；正常由 AcquireTexture 先挡住 | Wait only when the queue is full; normally AcquireTexture blocks first
-    pq_item *it = &g_pq[g_pq_in % PQ]; *it = (pq_item){*t, period, atomic_load(&g_cur_frame), {0}, CACurrentMediaTime(), islot, 0, 0, ring};
+    pq_item *it = &g_pq[g_pq_in % PQ]; *it = (pq_item){*t, period, atomic_load(&g_cur_frame), {0}, CACurrentMediaTime(), islot, 0, 0, ring, atomic_load(&g_link_paced_ticks)};
     if (crop) memcpy(it->crop, crop, sizeof it->crop);   // 当帧状态随票号入队，不在出图线程晚读可变window | The current frame's state is enqueued with the ticket number, rather than reading the mutable window late on the present thread
     uint64_t tk = ++g_pq_in;
     eye_note_present(t, crop);   // stereo replay: which textures the game presents, and the picture's rectangle

@@ -475,6 +475,7 @@ int mtl_link_active(void);
 int mtl_link_wait_tick(uint64_t timeout_ns, unsigned frame_ticks);
 double mtl_presented_time(uint64_t n);
 int mtl_present_diag(uint64_t n, double *t_in, double *tick, double *target, double *blit_end, int *merged);   // the display link's pacing of present n (DM_NVN_TSV @pq_*)
+void mtl_link_paced_ticks(unsigned n);   // the frame being made was paced on n display-link ticks (0: not by the link); n >= 2 holds its picture for its whole-refresh period (#2389)
    // 第 n 次出图（从 1 计）的实际呈现时刻（秒）；0 = 未就绪，−1 = 被丢弃
    // Actual presentation time (seconds) of the n-th present (counted from 1); 0 = not ready, −1 = dropped
 // 贴图释放（Finalize 时）
