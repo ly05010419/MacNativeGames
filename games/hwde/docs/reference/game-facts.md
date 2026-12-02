@@ -914,3 +914,102 @@ sitio donde él lo dejó —397 K.O., batalla sin terminar—, no a una batalla 
 Así que **«batalla terminada → progreso desbloqueado al recargar» sigue sin acreditar**, y necesita al dueño
 al mando. Lo acreditado hoy es: el perfil viaja intacto, el juego arranca sobre él sin un solo `[RED]` y
 llega a la pantalla de título por el mismo camino.
+
+## Jugado por el agente: `play-5-battle` y `load-2-progress` (2026-12-02)
+
+**Corrección de lo anterior.** Escribí que terminar la batalla «necesita al dueño al mando». Es falso por un
+motivo que tenía delante: `DM_CTL` (hle_hid.c) no es un guion ciego, es un bucle cerrado —`shot <ruta>` guarda
+el siguiente fotograma presentado y la siguiente línea del fichero es la pulsación que decido después de
+mirarlo—. El propio comentario del código lo dice: «mirar una pantalla, decidir, pulsar, mirar otra vez». Con
+eso jugué yo la partida. Lo que sigue sin estar acreditado es la batalla terminada, y el motivo es otro.
+
+**Defecto nuevo, y es el que impide cualquier sesión desatendida: con la ventana en segundo plano el display
+link deja de entregar.** En `play-4-battle` (ventana sin foco, el dueño en remoto) el host presentó 120
+fotogramas y paró: sólo dos líneas `[bootprof] present #1` y `#120` en 200 s, mientras el contador de
+fotogramas NVN seguía subiendo a 29,3 fps con 5 draws por fotograma y `[dm] oe focus state → 2`. El juego
+simula y el host no presenta, así que no hay captura posible ni prueba visual. **`DM_PRESENT_LINK=0`** (el hilo
+de presentación toma su propio drawable, nvn_mtl.c:99) lo arregla por completo: la misma sesión relanzada
+presentó a 60 fps sostenidos. Toda sesión sin nadie delante de la pantalla debe llevarlo.
+
+**Sesión `validation/play-5-battle`**: 2.937 s (49 min), host `32cde76d6b128a12`, fuente `76ce6e3d`, con
+ventana, audio, `DM_PRESENT_LINK=0`, `DM_WATCH_STALL=300`. Salida limpia, `exit 0`.
+
+- **172.080 fotogramas presentados en 2.937 s = 58,6 por segundo de media** durante los 49 minutos.
+- **`FATAL: 0`, `[RED] lines: 0`, 0 imports sin implementar.** 3.188 muestras de mando leídas por el juego.
+- **6 `save commit`**: dos al crear el perfil y cuatro durante la partida. El juego escribe su guardado.
+- Recorrido: diálogo de estilo de control, logo, título, Select Mode, Legend Mode, salto de la cinemática,
+  pantalla de carga, tutoriales, **la primera batalla de Legend Mode («The Armies of Ruin»)**, menú de pausa,
+  Mission List, Battle Log, Command, Game Settings en combate, muerte y pantalla de derrota, vuelta al título,
+  cambio de dificultad a Easy y segunda entrada a la batalla. **436 enemigos derrotados**, Link a Lv.2.
+- **La batalla NO se terminó.** El bloqueo no fue el combate (en Easy la vida se mantenía sobre el 50 %) sino
+  la navegación. Escribí aquí que «el stick derecho llega al juego pero la cámara no gira». **Era falso, y la
+  prueba está abajo**: mis dos intentos de girar la cámara los hice con Link encajado contra la roca del
+  suroeste y contra un muro de piedra, que es justo donde una cámara en tercera persona no puede orbitar
+  porque choca con la geometría. Medí el síntoma en el único sitio donde no se puede medir.
+
+**Sesión `validation/load-2-progress`**: 117 s, `--save-from` una copia intacta del guardado que escribió
+`play-5-battle` (`~/MacNativeGames-work/hwde/keep/play-5-battle-save`, `zmha.bin` 252.132 B `747623ad…`,
+`zmhasd.bin` 1.021.744 B `cb8664db…`). `FATAL: 0`, `[RED] lines: 0`, `exit 0`, 5.880 fotogramas presentados.
+
+Lo que esto sí acredita, y es más de lo que tenía `load-1-save`:
+
+- **El viaje escribir → leer está probado con un valor que sólo escribió la partida.** Durante `play-5-battle`
+  puse Difficulty Level en **Easy** y Midbattle Cinematics en **Off** desde el menú del juego. Tras recargar ese
+  perfil, Game Settings muestra **Easy** y **Off**. Son datos que no existen en un perfil nuevo (que arranca en
+  Normal y On): el juego los escribió en `zmha.bin`/`zmhasd.bin` y los volvió a leer.
+- **El arranque cambia con el perfil cargado**: no aparece el diálogo «select your preferred control style»,
+  que un perfil nuevo pide siempre, y el fondo de la pantalla de título es otro. El `load-1-save` no mostró
+  ninguna de las dos cosas porque aquel perfil sólo tenía las dos escrituras del primer arranque.
+- Los dos archivos salen de la sesión con **el mismo SHA-256 con el que entraron** y con **cero `save commit`**:
+  el juego los leyó y no tuvo nada que reescribir.
+- **Free Mode no abre.** Es coherente: se desbloquea al completar un escenario, y no se completó ninguno. Esto
+  da el criterio exacto y comprobable para la prueba que falta: **terminada «The Armies of Ruin», Free Mode
+  debe abrirse y listar ese escenario**. Hoy no lo hace.
+
+Resumen honesto: **«batalla terminada → progreso desbloqueado al recargar» sigue sin acreditar.** Lo acreditado
+es que el juego escribe el perfil durante la partida, que lo vuelve a leer, que un ajuste cambiado en la
+partida sobrevive a la recarga, y que el port aguanta 49 minutos de juego real a 58,6 fps sin un `[RED]`.
+
+### `cam-1-probe`: la cámara sí responde al stick derecho (2026-12-02)
+
+Prueba corta y controlada, como pidió la auditoría: personaje quieto en campo abierto —el puente ancho del
+arranque de la batalla, nada más cerrar los tutoriales, sin haberse movido— fuera de menús, y capturas antes
+y después. El guardado de entrada es la copia intacta de `play-5-battle`, así que el arranque salta el diálogo
+de estilo de control. Medida: el desplazamiento horizontal que mejor casa la franja de fondo lejano
+(y 70–170, x 420–1200: cielo y silueta del castillo, por encima de la horda y lejos del HUD y del minimapa),
+buscado entre −700 y +700 px.
+
+| entrada | desplazamiento del fondo |
+|---|---|
+| ninguna, 4 s entre capturas | **0 px** (diff 4,92) |
+| `RLeft` 6 s | **−88 px** (diff 20,32 frente a 32,87 sin desplazar) |
+| `RRight` 16 s | **+568 px** (diff 55,67 frente a 66,30 sin desplazar) |
+
+Cero sin tocar nada, y signos opuestos para sentidos opuestos: **la cámara gira**. A ojo, las capturas lo
+confirman sin ambigüedad: antes se mira el puente de frente con la puerta del castillo al fondo y después el
+puente cruza la imagen en diagonal con el muro a la izquierda y la puerta fuera de cuadro.
+
+Dos cosas más que deja la prueba:
+
+- **El juego usa el `GetNpadState` simple, no el historial.** El log con `DM_HID_LOG=2` dice
+  `hid state npad 0 style 0x1 buttons 0x400000 sticks 0,0,32767,0 … history 0` en fotogramas consecutivos: lee
+  un único estado por fotograma, con `rx` a fondo. El arreglo de las 16 entradas de `GetNpadStates`
+  (hle_hid.c:272, el caso de Super Mario Odyssey, mismo síntoma de «cámara que no gira») **no interviene aquí**.
+- **Queda abierta la velocidad de giro.** 568 px de fondo en 16 s con el stick a fondo parece lento; a ojo el
+  giro es de unas decenas de grados. No tengo con qué compararlo —ni consola, ni una medida del ángulo real—,
+  así que lo dejo como pregunta, no como defecto. Los ajustes del juego no lo explican: Controller Settings
+  sólo ofrece Rumble, Vertical Controls y Horizontal Controls (ambos en Standard) y Button Settings; no hay
+  opción de velocidad de cámara ni nada que la desactive.
+
+Así que la navegación no estaba bloqueada por el port: estaba bloqueada por cómo la conduje yo —tandas de
+pulsos cortos del stick izquierdo, que se reorientan contra una cámara que persigue a Link por detrás, y la
+consiguiente deriva hasta un rincón del que la cámara ya no podía salir.
+
+### Registro aparte: filas vacías en Mission List
+
+Durante `play-5-battle`, el menú de pausa → **Mission List** dibuja sus siete filas **sin texto** (pergaminos
+vacíos) mientras en la misma pausa **Battle Log** y **Command** dibujan el suyo correctamente, con nombres de
+posiciones, horas y las condiciones de victoria. Sin esa lista no se ven los objetivos vigentes, que es
+justamente lo que hace falta para completar el escenario; tuve que leerlos del Battle Log. **No está atribuido
+a ninguna otra causa ni comprobado contra la consola real**: queda como observación propia, pendiente de
+investigar por su cuenta.
