@@ -1183,3 +1183,24 @@ dentro—, host `ca556ffc2333d99f`, fuente `0d78e86a`, `exit 0`.
   batalla**, con **141 K.O.** y 9 de 10 corazones tras dos minutos de combate.
 - Sigue en pie lo conocido y esperado: `prewarmed and used: 0 / 0 / 0`, con 183 librerías cargadas y **161
   tuberías creadas sobre la marcha**. Es la semilla de precalentado, que es la siguiente historia.
+
+**Corrección del párrafo anterior, el mismo día.** La auditoría acotó tres cosas y tenía razón en las tres;
+dos se podían medir, y medidas me desmienten.
+
+- **«Ritmo clavado a 60» era falso.** Esas cifras cubrían las **últimas 300 presentaciones**, unos cinco
+  segundos, y resultaron ser un tramo tranquilo. Sobre los **19.392 fotogramas de la sesión entera**:
+  `p50 16,68 · p95 33,33 · p99 34,28 · max 85,3 ms`, con **1.221 (6,30 %) por encima de 33 ms**, 6 por
+  encima de 50 y ninguno por encima de 100. La mediana sí es de 60 por segundo; el percentil 95 no.
+- **Y atribuir los tirones a las tuberías no es que estuviera sin demostrar: está refutado.** De los 1.221
+  fotogramas largos, **sólo 5 crearon alguna tubería**. Los 55 fotogramas que sí crearon alguna tienen
+  mediana 17,54 ms frente a 16,68 del resto. Las 161 creaciones no explican los tirones de esta sesión.
+- Separando por intervalo de presentación, como enseñó `play-3-audio`: de los 1.221, **682 están a intervalo
+  2** —los 30 por segundo legítimos del juego, y son 682 de los 971 fotogramas que hay a ese intervalo— y
+  **539 están a intervalo 1**. Esos 539 pedían 16,7 ms y tardaron más del doble: **el 2,9 % de los 18.421
+  fotogramas a intervalo 1**, repartidos del segundo 97 al 324 y con mediana en el 162, o sea a lo largo de
+  toda la partida y no al arrancar. **Sólo 4 de ellos crearon una tubería.**
+- Es la misma proporción que en `play-3-audio` (510 de 15.207, el 3,4 %) con otro host y otra build. Queda
+  como lo que es: un rasgo reproducible, con causa sin identificar, y **no son las tuberías**.
+- Y los contadores de audio dicen que el dispositivo nunca se quedó sin datos, no que suene bien. Lo que
+  acredita que suena bien sigue siendo el oído del dueño el 2026-12-01: «se escucha perfecto, solo un
+  tartamudeo al principio».
