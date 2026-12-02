@@ -24,3 +24,20 @@ void runtime_settings_shot(int page, const char *path) { (void)page; (void)path;
    playing, since the 60 FPS text is mapped at start (loader.c). The touch controls show no button for it (touch_pad.m). */
 int runtime_phone_fps(void) { return runtime_frame_rate_active() == 60 ? 60 : 30; }
 void runtime_phone_fps_set(int fps) { (void)fps; }
+
+/* A notice from the game's services (runtime/cloud_save.m: the folder's newer save did not load), as an alert over the
+   game; the game keeps running behind it. */
+void runtime_front_notice(const char *title, const char *detail) {
+    NSString *t = @(title ? title : ""), *d = @(detail ? detail : "");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *vc = nil;
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
+            if ([s isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) vc = w.rootViewController;
+        while (vc.presentedViewController) vc = vc.presentedViewController;
+        if (!vc) { fprintf(stderr, "[cloud-save] notice not shown (no window yet): %s\n", t.UTF8String); return; }
+        BOOL zh = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"];
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:t message:d preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:zh ? @"好" : @"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [vc presentViewController:a animated:YES completion:nil];
+    });
+}

@@ -16,10 +16,10 @@ const char *mfx_mode_name(int mode);
 void mfx_set(int mode);
 void mfx_set_mv_dyn(int on);   // flag mfx_mv_dyn (default on): pixels that are not still world get no camera motion  // mode < 0 cycles the requested mode
 int mfx_latch(void);     // at the game's present, after this frame's interpolation: take the requested mode; 1 = it changed
-// Per game frame, from the replay: the scene copy (the canvas copied before the first UI draw, in the canvas format),
-// the UI layer (colour attachment 7 of the later canvas passes), the G-buffer depth and the camera block (84 floats of
-// the 2368-byte block at vertex uniform 1).
-id<MTLTexture> mfx_scene_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFormat format);
+// Per game frame, from the replay: the scene copy (the canvas copied before the first UI draw, in the canvas format;
+// hdr: the canvas's FP16 HDR companion, and the output is RGBA16F), the UI layer (colour attachment 7 of the later
+// canvas passes), the G-buffer depth and the camera block (84 floats of the 2368-byte block at vertex uniform 1).
+id<MTLTexture> mfx_scene_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFormat format, int hdr);
 id<MTLTexture> mfx_ui_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h);
 void mfx_note_scene(void);
 void mfx_note_depth(id<MTLTexture> depth);
@@ -35,7 +35,7 @@ int mfx_frame_prepare(double frame_s);
 NSArray *mfx_frame_encode(id<MTL4CommandBuffer> cb, int slot, id<MTL4CounterHeap> heap, NSUInteger stamp);   // heap: timestamps at stamp / stamp+1 around MetalFX (may be nil)
 void mfx_note_gpu(double ms);   // GPU time of one interpolation, for the statistics line
 void mfx_frame_abort(void);
-id<MTLTexture> mfx_output(int slot);   // RGBA8Unorm view of the sRGB output, like the swapchain textures
+id<MTLTexture> mfx_output(int slot);   // RGBA8Unorm view of the sRGB output, like the swapchain textures; with HDR the RGBA16F output itself
 void mfx_stats(char *out, size_t n);
 void mfx_mv_log(void);
 int mfx_dump_due(void);

@@ -328,7 +328,7 @@ static void apply_display_settings(void);   // below, next to the pane helpers i
 /* What follows the game data's check before the game starts: the save folder question, the shader question, then the
    start itself (prepareAndStart). */
 - (void)startAfterChecks {
-#if SHELL_PORT   // their file systems keep the saves in Documents only (no sync folder): no question about one
+#if !SHELL_SAVE_SYNC   // those ports' file systems keep the saves in Documents only (no sync folder): no question about one
     if ([self offerShaderUpload]) return;
     [self prepareAndStart];
     return;

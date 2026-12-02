@@ -227,13 +227,26 @@ static NSString *performance_text(DmMacSettings s, BOOL full) {
 }
 @end
 
+/* Text attributes of the frame graph (main thread). monospacedSystemFontOfSize:weight: is declared nonnull but
+   returns nil now and then on macOS 27 while other threads of the process make fonts, and a nil value in an
+   NSDictionary literal throws; a throw in drawRect: ends the app (AppKit's _crashOnException:). So drawRect: makes
+   its font once and keeps it (a nil one is made again the next time), and this leaves a nil value out: the text is
+   then drawn in the default font. */
+static NSDictionary *hud_text_style(NSFont *font,NSColor *color) {
+    NSMutableDictionary *style=[NSMutableDictionary dictionaryWithCapacity:2];
+    if(font)style[NSFontAttributeName]=font;
+    if(color)style[NSForegroundColorAttributeName]=color;
+    return style;
+}
 @interface DmFrameGraph : NSView
 @property AocStats sample;
 @end
 @implementation DmFrameGraph
 - (void)drawRect:(NSRect)dirty {
     (void)dirty; AocStats p=self.sample;
-    NSDictionary *style=@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:9 weight:NSFontWeightRegular],NSForegroundColorAttributeName:NSColor.lightGrayColor};
+    static NSFont *font;   // made once (hud_text_style)
+    if(!font)font=[NSFont monospacedSystemFontOfSize:9 weight:NSFontWeightRegular];
+    NSDictionary *style=hud_text_style(font,NSColor.lightGrayColor);
     [@"FPS · last 240 frames" drawAtPoint:NSMakePoint(0,self.bounds.size.height-15) withAttributes:style];
     NSRect plot=NSMakeRect(34,8,MAX(1,self.bounds.size.width-40),self.bounds.size.height-30);
     const double top=DM_GRAPH_TOP_FPS, guides[]={0,30,60};   // frames per second, 0 at the bottom

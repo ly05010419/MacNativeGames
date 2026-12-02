@@ -23,6 +23,8 @@ static NSWindow *window;
 uint64_t dm_nvn_frame_count(void);   /* gfx/nvn/hle_nvn.c: game frames presented so far */
 static CAMetalLayer *metalLayer;
 static _Atomic float hdrHeadroom=1;
+static _Atomic float hdrPotential=1;   /* what the tag asks macOS for (front_hdr_tag_for) */
+static _Atomic int hdrMapped;   /* drawn for the potential: macOS maps the canvas down (front_hdr_tag) */
 static _Atomic int hdrEnabled;
 static _Atomic int hdrChoice;   /* HDR_CHOICE_OFF / ON / AUTO (hdr_auto.h); hdrEnabled is what it means on the window's screen */
 static CGColorSpaceRef hdrSDRColorSpace;
@@ -39,7 +41,7 @@ void front_hdr_parameters(float *values){
  for(int i=0;i<TOTK_HDR_PARAMETER_COUNT;i++)values[i]=hdrParametersReady?hdrParameters[i]:totk_hdr_parameters[i].initial;
  pthread_mutex_unlock(&hdrParameterLock);
 }
-__attribute__((unused)) static float front_hdr_parameter(int which){   /* the 1.4.3 effects page (settings_panel.h) */
+__attribute__((unused)) static float front_hdr_parameter(int which){   /* the HDR rows of the effects page (TOTK 1.4.3, BotW 1.9.0: settings_game.h) */
  float values[TOTK_HDR_PARAMETER_COUNT];front_hdr_parameters(values);return values[which];
 }
 static NSTimer *hdrSaveTimer;
@@ -76,8 +78,8 @@ static void front_hdr_parameters_load(void){
 }
 
 float front_hdr_headroom(void){return atomic_load_explicit(&hdrHeadroom,memory_order_relaxed);}
-/* hdrEnabled, the switch every reader takes (totk_hdr_active: the renderer latches it once a frame, frame interpolation
-   stays off while it is on), follows the choice on the window's screen. Main thread, from front_hdr_update: the start,
+/* hdrEnabled, the switch every reader takes (totk_hdr_active: the renderer latches it once a frame; frame interpolation
+   then makes HDR frames), follows the choice on the window's screen. Main thread, from front_hdr_update: the start,
    the window changing screen or backing, the 0.5 s timer (a screen's HDR turned on or off in System Settings) and the
    settings row. Tests pass a potential. */
 static void front_hdr_auto(double potential,const char *screen){
@@ -86,15 +88,29 @@ static void front_hdr_auto(double potential,const char *screen){
  if(choice!=HDR_CHOICE_AUTO){shown=-1;return;}
  if(on!=shown){shown=on;fprintf(stderr,"[hdr] auto: %s, potential EDR %.2f: HDR %s\n",screen?:"no screen",potential,on?"on":"off");}
 }
+/* The canvas is drawn for the headroom the display has now, and macOS shows it untouched (toneMapMode never): drawn
+   for the potential and mapped down by macOS to what the built-in XDR screen had, the highlights were dimmer than the
+   game's own map to it. The tag still asks for the potential (front_hdr_tag_for): macOS grants a tagged layer only the
+   headroom of its tag (tagged with the current 1.2, the built-in XDR screen stayed at 1.2 for a whole run). An external
+   HDR display can report current 1.0 while it shows HDR (potential above 1, an HDR video on it; Apple developer forum
+   thread 810008), and the canvas drawn for that had no HDR there: at current 1 the canvas is drawn for the potential,
+   and macOS maps it down to what the display has (toneMapMode ifSupported), as before. Main thread, from
+   front_hdr_update; tests pass the values. */
+static void front_hdr_draw_for(double potential,double current,const char *screen){
+ int on=front_hdr_enabled()&&isfinite(potential)&&potential>1;
+ int now=on&&isfinite(current)&&current>1;
+ float h=!on?1:now?(float)current:(float)potential;
+ atomic_store(&hdrPotential,on?(float)potential:1);atomic_store(&hdrMapped,on&&!now);
+ float old=atomic_exchange(&hdrHeadroom,h);
+ if(fabsf(old-h)>0.05f)fprintf(stderr,"[hdr] display %s: drawn for headroom %.3f (current %.3f, potential %.3f; SDR white = 1)\n",screen?:"no screen",h,current,potential);
+}
 static void front_hdr_update(void){
  if(!totk_hdr_available())return;
  NSScreen *screen=window.screen?:NSScreen.mainScreen;
+ double potential=screen?screen.maximumPotentialExtendedDynamicRangeColorComponentValue:1;
  /* auto keeps what it had while the window is on no screen (minimized, between screens) */
- if(!window||window.screen||atomic_load(&hdrChoice)!=HDR_CHOICE_AUTO)front_hdr_auto(screen?screen.maximumPotentialExtendedDynamicRangeColorComponentValue:1,screen.localizedName.UTF8String);
- float h=front_hdr_enabled() && screen?(float)screen.maximumExtendedDynamicRangeColorComponentValue:1;
- if(!isfinite(h)||h<1)h=1;
- float old=atomic_exchange(&hdrHeadroom,h);
- if(fabsf(old-h)>0.05f)fprintf(stderr,"[hdr] display %s: current headroom %.3f, potential %.3f (SDR white = 1)\n",screen.localizedName.UTF8String,h,(double)screen.maximumPotentialExtendedDynamicRangeColorComponentValue);
+ if(!window||window.screen||atomic_load(&hdrChoice)!=HDR_CHOICE_AUTO)front_hdr_auto(potential,screen.localizedName.UTF8String);
+ front_hdr_draw_for(potential,screen?screen.maximumExtendedDynamicRangeColorComponentValue:1,screen.localizedName.UTF8String);
 }
 
 /* Startup and control changes run on the main thread. The presenter applies the
@@ -109,15 +125,49 @@ static void front_hdr_init(void){
  atomic_store(&hdrChoice,hdr_choice_parse(e,!(e && *e) && runtime_setting_word("hdr.txt",word,sizeof word)?strtok(word," \t\r\n"):NULL));
  front_hdr_update();   /* hdrEnabled from the choice on the window's screen, before the layer takes its format */
 }
+/* The HDR canvas's tag (CALayer contentsHeadroom, macOS 26), what it asks macOS for (front_hdr_tag_for), and whether
+   macOS maps it (front_hdr_draw_for). Main thread or the presenter; the explicit transaction commits the change at once
+   on the presenter thread too, which has no run loop to commit an implicit one. */
+static void front_hdr_tag(float peak){
+ if(@available(macOS 26.0,*)){
+  CGFloat h=fmaxf(peak,1);
+  int mapped=atomic_load(&hdrMapped);CAToneMapMode mode=mapped?CAToneMapModeIfSupported:CAToneMapModeNever;
+  BOOL sameMode=[metalLayer.toneMapMode isEqualToString:mode];
+  if(fabs(metalLayer.contentsHeadroom-h)<=0.01&&sameMode)return;
+  [CATransaction begin];[CATransaction setDisableActions:YES];
+  metalLayer.contentsHeadroom=h;if(!sameMode)metalLayer.toneMapMode=mode;
+  [CATransaction commit];
+  static float logged;static int loggedMapped=-1;
+  if(fabsf(logged-(float)h)>0.25f||loggedMapped!=mapped){logged=(float)h;loggedMapped=mapped;fprintf(stderr,"[hdr] canvas tagged with headroom %.3f (%s)\n",(double)h,mapped?"drawn for it, macOS maps it to the display":"drawn for the current headroom, shown as it is");}
+ }
+}
+/* The tag: the display's potential, capped by the HDR peak row, and never below the peak a frame was drawn for. */
+static float front_hdr_tag_for(float drawn){
+ float tag=atomic_load(&hdrPotential),row=front_hdr_parameter(TOTK_HDR_PEAK);
+ if(row>0)tag=fminf(tag,fmaxf(row,1));
+ return fmaxf(tag,drawn);
+}
 void front_hdr_present_mode(int enabled){
  if(!metalLayer || !totk_hdr_available())return;
  if(!hdrSDRRemembered){hdrSDRColorSpace=metalLayer.colorspace;if(hdrSDRColorSpace)CFRetain(hdrSDRColorSpace);hdrSDRRemembered=1;}
  BOOL on=!!enabled;MTLPixelFormat format=on?MTLPixelFormatRGBA16Float:MTLPixelFormatBGRA8Unorm;
- if(metalLayer.pixelFormat==format && metalLayer.wantsExtendedDynamicRangeContent==on)return;
+ if(metalLayer.pixelFormat==format)return;
  CGColorSpaceRef cs=on?CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB):NULL;
- metalLayer.pixelFormat=format;metalLayer.colorspace=on?cs:hdrSDRColorSpace;metalLayer.wantsExtendedDynamicRangeContent=on;
+ [CATransaction begin];[CATransaction setDisableActions:YES];   /* the presenter calls this too: committed at once, as front_hdr_tag */
+ metalLayer.pixelFormat=format;metalLayer.colorspace=on?cs:hdrSDRColorSpace;
+ /* macOS 26's layer HDR (the Mac builds need macOS 26): a tagged canvas, in place of wantsExtendedDynamicRangeContent;
+    front_hdr_tag sets its tone map mode. */
+ if(@available(macOS 26.0,*)){
+  metalLayer.preferredDynamicRange=on?CADynamicRangeHigh:CADynamicRangeStandard;
+  if(on)front_hdr_tag(front_hdr_tag_for(1));else{metalLayer.toneMapMode=CAToneMapModeAutomatic;metalLayer.contentsHeadroom=0;}   /* front_hdr_present_headroom keeps the tag each frame */
+ }
+ [CATransaction commit];
  if(cs)CGColorSpaceRelease(cs);
  fprintf(stderr,"[hdr] surface %s: format %lu, color space %s\n",on?"on":"off",(unsigned long)format,metalLayer.colorspace?[(NSString *)CFBridgingRelease(CGColorSpaceCopyName(metalLayer.colorspace)) UTF8String]:"default");
+}
+/* The presenter, for each HDR frame: the peak the canvas was drawn for (the headroom, capped by the HDR peak row). */
+void front_hdr_present_headroom(float peak){
+ if(metalLayer && isfinite(peak))front_hdr_tag(front_hdr_tag_for(peak));
 }
 static void front_hdr_apply(int enabled){
  if(!totk_hdr_available())return;
@@ -385,6 +435,19 @@ static void front_mouse_update(void){   /* main thread; also runtime/gamepad.m's
  fprintf(stderr,"[totk] mouse %s\n",want?"held by the window (the settings panel, key 1, or Command-Tab lets it go)":"let go");
 }
 #include "hud_box.h"   /* shared/runtime/hud_box.h: the corner box and the FPS graph */
+#include "fullscreen_start.h"   /* shared/runtime/fullscreen_start.h: --fullscreen, MNG_FULLSCREEN, fullscreen.txt (#2357) */
+/* Once the window is on screen: full screen when the launch argument, MNG_FULLSCREEN or fullscreen.txt asks for it, as
+   the menu's Ctrl-Cmd-F (a Steam shortcut can pass --fullscreen but no environment, #2357). */
+static void front_start_fullscreen(void){
+ NSArray<NSString *> *args=NSProcessInfo.processInfo.arguments;
+ const char *argv[64];int argc=0;for(NSString *a in args){if(argc==64)break;argv[argc++]=a.UTF8String;}
+ char word[16];const char *file=runtime_setting_word("fullscreen.txt",word,sizeof word)?word:NULL;
+ const char *from="";int want=mng_fullscreen_requested(argc,argv,getenv("MNG_FULLSCREEN"),file,&from);
+ if(want<0)return;
+ fprintf(stderr,"[totk] start: %s (%s)\n",want?"full screen":"window",from);
+ if(want&&!(window.styleMask&NSWindowStyleMaskFullScreen))
+  dispatch_async(dispatch_get_main_queue(),^{if(!(window.styleMask&NSWindowStyleMaskFullScreen))[window toggleFullScreen:nil];});
+}
 /* zeldaVR: the headset's picture on the Mac window (user 2026-10-29: "屏幕 显示 类似vr 那种 两个屏幕"): both eyes side by side,
    the newest image the VR thread handed to the streamer (gfx/nvn/totk_vr.m vr_mirror_copy, an IOSurface, +1), as this
    view's layer contents over the game's picture, 60 times a second; hidden while there is none (VR off, not connected,
@@ -770,7 +833,13 @@ void runtime_front_run(void(*callback)(void)){
   if(totk_hdr_available()){
    front_hdr_present_mode(front_hdr_enabled());front_hdr_update();
    [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer){(void)timer;front_hdr_update();}];
-   fprintf(stderr,"[hdr] TOTK 1.4.3 scene HDR: EDR %s (choice %s), FP16 extended linear sRGB, RenoDX-style tone mapping\n",front_hdr_enabled()?"on":"off",hdr_choice_word(front_hdr_choice()));
+   fprintf(stderr,"[hdr] %s scene HDR: EDR %s (choice %s), FP16 extended linear sRGB, RenoDX-style tone mapping\n",
+#ifdef GAME_BOTW190
+    "BotW 1.9.0",
+#else
+    "TOTK 1.4.3",
+#endif
+    front_hdr_enabled()?"on":"off",hdr_choice_word(front_hdr_choice()));
   }
   metalLayer.drawableSize=CGSizeMake(ww,wh);runtime_aspect_view(ww,wh);
   metalLayer.framebufferOnly=NO;window.contentView.wantsLayer=YES;window.contentView.layer=metalLayer;
@@ -805,6 +874,7 @@ void runtime_front_run(void(*callback)(void)){
   if(window.level==NSFloatingWindowLevel){NSRect f=window.frame;[window setFrameOrigin:NSMakePoint(NSMaxX(vis)-f.size.width,NSMaxY(vis)-f.size.height)];}   /* TOTK_WINDOW_FLOAT: top-right corner */
   front_sync_drawable();
   if(assume_focus()){[window orderFrontRegardless];}else{[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}   /* in front of other apps' windows, keyboard left alone */
+  front_start_fullscreen();   /* --fullscreen / MNG_FULLSCREEN / fullscreen.txt (#2357) */
   totk_board_start();   /* the leaderboard's rounds (board_upload.h): nothing is sent unless the player turned 我要上榜 on */
 #ifdef GAME_INBOX_ID   /* game_version.h names Breath of the Wild, Bananza and Pokopia; Tears of the Kingdom otherwise */
   mng_active_start(@GAME_INBOX_ID, mng_active_version());

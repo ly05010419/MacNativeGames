@@ -34,7 +34,7 @@ REQUIREMENTS = 'games/totk/requirements.txt'
 WORKFLOW = '.github/workflows/tests.yml'
 # A package whose importable name is not its PyPI name
 MODULE_OF = {'pycryptodome': 'Crypto', 'fonttools': 'fontTools', 'pillow': 'PIL'}
-# Where a Launcher is looked for: the one running this job (MNG-Launcher bundled_job.py sets MNG_LAUNCHER_APP), else an installed one
+# Where a Launcher is looked for: the one running this job (launcher/bundled_job.py sets MNG_LAUNCHER_APP), else an installed one
 LAUNCHERS = ('/Applications/MNG Launcher.app', '~/Applications/MNG Launcher.app')
 BUNDLED_PYTHON = 'Contents/Resources/python'
 STORES = '~/Library/Application Support/MacNativeGames/Builder/offline'   # bundled_job.py prepare_offline

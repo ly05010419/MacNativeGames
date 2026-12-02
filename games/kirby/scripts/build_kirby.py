@@ -267,7 +267,7 @@ def step_app(work, py, out, icon, logs):
         raise BuildError(f'{out} already exists: quit the game and move it away (saves stay in "Kirby Data"), or pass --out')
     say(f'6. app: assembling and checking {out}')
     run([py, 'scripts/package_native_app.py', '--work', work, '--shared-fonts', work / 'fonts', '--output', out,
-         *(['--icon', icon] if icon else [])], logs / 'package.log')
+         *(['--icon', icon] if icon else []), '--record-work', work, '--record-python', sys.executable], logs / 'package.log')
 
 
 def main(argv):

@@ -1,7 +1,7 @@
 // WinNativeGames: Red Alert 2 (1.006), recompiled.
 //
 //   ra2 [--game <install dir>] [--resolution auto|WxH|ini] [--sidebar-scale <s>]
-//       [--no-command-bar] [--language en|zh-Hant|zh-Hans]
+//       [--no-command-bar] [--no-fps] [--language en|zh-Hant|zh-Hans]
 //       [--fps-cap <n>] [game arguments...]
 //
 // The install dir is the player's own Red Alert 2 install; it defaults to
@@ -116,7 +116,7 @@ int ra2::RunGame(int argc, char** argv) {
       ra2::SetResolution(argv[++i]);
       continue;
     }
-    // --fps-cap, --sidebar-scale, --no-command-bar (controls.h).
+    // --fps-cap, --sidebar-scale, --no-command-bar, --no-fps (controls.h).
     if (ra2::PlayOption(argc, argv, &i)) continue;
     args += (args.empty() ? "" : " ") + a;
   }

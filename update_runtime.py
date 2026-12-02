@@ -62,6 +62,46 @@ def standalone_game(app):
         return None
 
 
+# The ports MNG Launcher builds since 2026-12-01 (user: "加入 建议第一批") that have no update without their game files:
+# their builds (games/<game>/build.py) reuse the work folder but need the game files and keys again, so plan() answers
+# 'full' for them and main() refuses them, instead of taking them for apps build_app.py made. Per bundle ID: the game and
+# its name; FULL_BUILD_VERSIONS turns the app's CFBundleShortVersionString (the display version) into the title version.
+FULL_BUILD_ONLY = {'org.macnativegames.xc3': ('xc3', 'Xenoblade Chronicles 3'),
+                   'org.macnativegames.kirby': ('kirby', 'Kirby and the Forgotten Land'),
+                   'org.macnativegames.mvdk': ('mvdk', 'Mario vs. Donkey Kong'),
+                   'org.macnativegames.wonder': ('wonder', 'Super Mario Bros. Wonder'),
+                   # the second batch (user 2026-12-01: "第一档 加入")
+                   'org.macnativegames.ssbu': ('ssbu', 'Super Smash Bros. Ultimate'),
+                   'org.macnativegames.ot0': ('ot0', 'Octopath Traveler 0'),
+                   'org.macnativegames.ori': ('ori', 'Ori and the Blind Forest'),
+                   # the third batch (2026-12-01)
+                   'org.macnativegames.pokesv': ('pokesv', 'Pokémon Violet'),
+                   'org.macnativegames.pla': ('pla', 'Pokémon Legends: Arceus'),
+                   'org.macnativegames.unicorn': ('unicorn', 'Unicorn Overlord'),
+                   'org.macnativegames.by3': ('by3', 'Bayonetta 3'),
+                   'org.macnativegames.alc': ('alc', 'Astral Chain'),
+                   'org.macnativegames.lm3': ('lm3', "Luigi's Mansion 3"),
+                   'org.macnativegames.p5r': ('p5r', 'Persona 5 Royal')}
+# Per game, as two games can share a display version (Mario vs. Donkey Kong's and Ori's 1.0.1 are different updates). The
+# first four: 'v<title version>'; Smash and Ori pin no title version, so their own version folders (runtime/game_version.h
+# TOTK_GAME_DIR); Octopath Traveler 0 its title versions (assets/expected-v1.0.*.json 'version'). The third batch: each
+# its one version folder (games/<game>/build.py VERSION, runtime/game_version.h TOTK_GAME_DIR); Persona 5 Royal's folder is
+# 'local', so its title version (assets/expected-1.0.2.json version_raw).
+FULL_BUILD_VERSIONS = {'xc3': {'2.2.1': 'v720896', '1.0.0': 'v0'}, 'kirby': {'1.0.0': 'v0'}, 'mvdk': {'1.0.1': 'v65536'},
+                       'wonder': {'1.2.1': 'v327680', '1.0.0': 'v0'}, 'ssbu': {'13.0.2': 'v1302', '13.0.5': 'v1305'},
+                       'ot0': {'1.0.3': 'v196608', '1.0.4': 'v262144', '1.0.5': 'v327680'}, 'ori': {'1.0.1': 'v101'},
+                       'pokesv': {'4.0.0': 'v400'}, 'pla': {'1.1.1': 'v1101'}, 'unicorn': {'1.05': 'v262144'},
+                       'by3': {'1.2.0': 'v120'}, 'alc': {'1.0.1': 'v101'}, 'lm3': {'1.2.0': 'v120'}, 'p5r': {'1.0.2': 'v65536'}}
+
+
+def full_build_only(app):
+    """(game, name) of an app of FULL_BUILD_ONLY, else None."""
+    try:
+        return FULL_BUILD_ONLY.get(plistlib.loads((Path(app)/'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier'))
+    except (OSError, ValueError):
+        return None
+
+
 def standalone_module(game):
     import importlib.util
     folder = build_app.REPO/f'games/{game}'
@@ -698,6 +738,12 @@ def plan(app, work=None):
             version = 'v0'
         return result('full' if problem else 'express', problem or 'verified game and shader inputs match',
                       game=game, version=version, display_version=info.get('CFBundleShortVersionString'), work=str(folder), work_why=why)
+    if info.get('CFBundleIdentifier') in FULL_BUILD_ONLY:
+        game, name = FULL_BUILD_ONLY[info['CFBundleIdentifier']]
+        folder, why = (Path(work).expanduser().resolve(), 'given') if work else build_app.default_work(app, game)
+        shown = info.get('CFBundleShortVersionString')
+        return result('full', f'{name} is updated by building it again from its game files (the work folder is reused)',
+                      game=game, version=FULL_BUILD_VERSIONS.get(game, {}).get(shown, 'v0'), display_version=shown, work=str(folder), work_why=why)
     if info.get('CFBundleIdentifier') == 'org.macnativegames.ss':
         folder, why = (Path(work).expanduser().resolve(), 'given') if work else build_app.default_work(app, 'ss')
         problem = skyward().blocker(app)
@@ -809,6 +855,10 @@ def main(argv):
         print(json.dumps(plan(args.app, args.work), ensure_ascii=False))
         return
     app = args.app.expanduser().resolve()
+    if full_build_only(app):
+        game, name = full_build_only(app)
+        raise BuildError(f'{name} has no update without its game files: build it again with games/{game}/build.py '
+                         '(the game files and keys; it reuses the work folder the app records)')
     game = standalone_game(app)
     if game:
         if args.seed or args.shader_libs or args.vr or args.native_5k is not None:

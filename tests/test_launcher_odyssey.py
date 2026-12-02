@@ -48,7 +48,7 @@ class Wiring(unittest.TestCase):
         self.assertIn('"Odyssey")', (ROOT / 'games/odyssey/scripts/odyssey_app_launcher.c').read_text())
         self.assertEqual(games.PAGES['odyssey'], ('controls', 'storage', 'saves'))
         self.assertEqual(NAMES['odyssey']['a'], 'Jump / Confirm')
-        # a case on both Launchers (GameCatalog): checked in MNG-Launcher (tests/test_porting_contract.py)
+        # a case on both Launchers (GameCatalog): checked in launcher/tests/test_porting_contract.py
 
     def test_update_blocker(self):
         build = load_build()

@@ -7193,6 +7193,33 @@ static void pso_contribute(const pso_skey *sk, NSString *brec) {
         if (brec) totk_rt_contrib_line([NSString stringWithFormat:@"B\t%s\t%@", hexs, brec]);
     });
 }
+/* A compute pipeline a dispatch built (its C row, the compute shader's variant) into the contribution file when the
+   lists lack it (user 2026-11-30, ported from games/totk 68c61df4: compute pipelines were never contributed, and this
+   game's list holds no C row, so every install builds them at their first dispatch; its warm-up builds the C rows a
+   list has). On its own serial queue: totk_rt_contrib_line writes under the lock the R rows' queue takes too. */
+static void pso_contribute_compute(const char *variant) {
+    static int on = -1; static dispatch_queue_t q; static NSMutableSet<NSString *> *shipped;   // the lists' C rows and those written
+    if (on < 0) { on = totk_rt_contrib_on(); if (on) q = dispatch_queue_create("totk.pso-contrib-compute", DISPATCH_QUEUE_SERIAL); }
+    if (!on || !variant || !*variant) return;
+    NSString *dir = g_shmap_path.stringByDeletingLastPathComponent, *v = @(variant);
+    dispatch_async(q, ^{
+        if (!shipped) {
+            NSMutableSet *rows = [NSMutableSet set];
+            for (NSString *name in @[@"pso_title.tsv", @"pso_manifest.tsv", @"pso_list.tsv"]) @autoreleasepool {
+                NSString *text = dir ? [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil] : nil;
+                for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+                    NSArray *f = [line componentsSeparatedByString:@"\t"];
+                    if (f.count >= 2 && [f[0] isEqual:@"C"]) [rows addObject:[@"C\t" stringByAppendingString:f[1]]];   // a list's C row may carry flags
+                }
+            }
+            shipped = rows;
+        }
+        NSString *portable = totk_rt_portable_variant(v), *row = [@"C\t" stringByAppendingString:portable.length ? portable : v];
+        if ([shipped containsObject:row] || [shipped containsObject:[@"C\t" stringByAppendingString:v]]) return;
+        [shipped addObject:row];
+        totk_rt_contrib_line(row);
+    });
+}
 static void pso_adopt(const pso_key *k, NvShader *vs, NvShader *fs, int border, int merged, id<MTLRenderPipelineState> ps, uint64_t bt, int bg, NSString *brec) {
     pso_key rk = *k; rk.a2c &= ~PSO_VBORDER; if (border) rk.fsfn = NULL;   // the warm-up list records the plain pipeline: a border variant is built from the draw's samplers
     pso_skey sk; char shex[sizeof sk * 2 + 1]; pso_skey_from(&rk, vs, fs, merged, merged ? &g_pso_fz : NULL, &sk); pso_skey_hex(&sk, shex);
@@ -11797,7 +11824,7 @@ static void dispatch(const p_dispatch *dp) {
         if (!ps) { MLOG("【红】建计算管线失败：%s", e.localizedDescription.UTF8String); return; }
         if (survey_shader_log()) MLOG("[survey-shader] frame %llu compute pipeline %s in %.2f ms", (unsigned long long)atomic_load(&g_cur_frame), cs->key, (bp_now() - bt) / 1e6);
         pso_record("C\t%s\n", cs->key);
-        if (cs->key[0]) pso_user_record("C\t%s\n", cs->key);
+        if (cs->key[0]) { pso_user_record("C\t%s\n", cs->key); pso_contribute_compute(cs->key); }
         hm_put_id(&g_cps, &k, ps);
     }
     if (g_nupd) upd_guard_stage(cs, 5);   // TOTK: renamed uniform updates touched by this dispatch's storage / texture buffers

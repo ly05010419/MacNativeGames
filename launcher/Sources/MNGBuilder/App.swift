@@ -1,0 +1,66 @@
+import AppKit
+import SwiftUI
+
+/// The program's start: an add-on's command-line step (CoverAddOn.commandLine) runs and exits before AppKit starts (in
+/// the App's init it never ran: NSApplicationMain waited for events first); anything else is the window.
+@main
+enum Launcher {
+    static func main() {
+        coverAddOn?.commandLine()
+        BuilderApp.main()
+    }
+}
+
+struct BuilderApp: App {
+    @NSApplicationDelegateAdaptor(Delegate.self) var delegate
+    @StateObject private var model = Model()
+
+    var body: some Scene {
+        Window(Self.windowTitle, id: "main") {
+            ContentView()
+                .frame(minWidth: 640, minHeight: 620)
+                // where the version label was: the 新功能 / 这次更新 button (WhatsNew.swift), the Launcher's own update in
+                // progress left of it (LauncherUpdate.swift)
+                .overlay(alignment: .bottomTrailing) {
+                    HStack(spacing: 0) { LauncherUpdateProgress(); WhatsNewButton() }
+                }
+                .environmentObject(model)
+        }
+        .windowResizability(.contentMinSize)
+        Settings { UsageStatsSettings() }   // MNG Launcher > Settings… (UsageStats.swift)
+    }
+
+    /// The window's title with the Launcher's version, "MNG Launcher - 1.1.2" (user 2026-11-21: "version信息 放在 窗口
+    /// title 上"; until then a label at the window's bottom right, 2026-11-17), from its Info.plist (make_app.py: the
+    /// release's --version). Only a release has a version ("版本号 不对？？？" — a Launcher built from a checkout said
+    /// 1.0.0): one built here names its bundled code's commit instead.
+    static var windowTitle: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        return T.windowTitle(release: Paths.isRelease, version: info["CFBundleShortVersionString"] as? String ?? "?",
+                             commit: (info["MNGSourceCommit"] as? String).map { String($0.prefix(8)) } ?? "?")
+    }
+}
+
+extension Notification.Name {
+    static let mngOpenFiles = Notification.Name("MNGOpenFiles")
+}
+
+final class Delegate: NSObject, NSApplicationDelegate {
+    /// Files opened before the window's model exists (open -a "MNG Launcher" <files> starts the app with them).
+    static var pending: [URL] = []
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        Delegate.pending += urls
+        NotificationCenter.default.post(name: .mngOpenFiles, object: urls)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // dark always, whatever the Mac's own setting (user 2026-11-19: "默认 改成 黑色背景 不用 白色背景"): the window,
+        // Settings and the alerts alike
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        NSApp.setActivationPolicy(.regular)   // a bare executable (swift run) gets a Dock icon and focus too
+        NSApp.activate(ignoringOtherApps: true)
+        UsageStats.start()   // the day's report of active players, unless turned off (UsageStats.swift)
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}

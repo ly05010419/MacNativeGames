@@ -1,5 +1,5 @@
-# What the Ori scripts need (Python 3.14).
+# What the Ori scripts need (Python 3.14). Only packages MNG Launcher's offline store carries: the
+# verification tools' extra (Unicorn) is in requirements-dev.txt (2026-12-01).
 cryptography==50.0.2   # decrypting the card image and the update (NCA / XCI / NSP)
 lz4==4.4.5             # the code modules (NSO segments)
 capstone==5.0.9        # the code rewriter's disassembler
-unicorn==2.1.4         # make verify-rewrites only: the rewriter's equivalence check

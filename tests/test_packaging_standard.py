@@ -117,11 +117,161 @@ PATHS = {
         'repackaging keeps the .app folder': 'tools/port_app/bundle.staged replaces the old folder with <app>.partial',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
-}
+    # MNG Launcher builds these three since 2026-12-01 (user: "加入 建议第一批"), each through games/<game>/build.py and the
+    # game's own one-command script; their gaps were checked in the sources on 2026-12-01
+    'kirby': (['games/kirby/build.py', 'games/kirby/scripts/build_kirby.py', 'games/kirby/scripts/package_native_app.py',
+               'games/kirby/scripts/prepare_shader_seed.py', 'games/kirby/scripts/precompile_cached_shaders.py',
+               'games/kirby/scripts/kirby_app_launcher.c', GFX.format('kirby')], {
+        'shader data in its own signed bundle': 'the shader libraries and seed go to Resources/game/build beside the game (package_native_app.py)',
+        'pipeline archive built while packaging': 'packaging precompiles .metallib libraries only (precompile_cached_shaders.py)',
+        'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
+        'no program runs inside a new app': "package_native_app.py runs the new app's launcher with --check",
+        'seed and library digests are reused': 'package_native_app.verify_inputs hashes every input again at each packaging; nothing is recorded',
+        'repackaging keeps the .app folder': 'build.py makes <name>.partial.app (package_native_app.py writes only a new app) and renames it in place of the old folder',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list beside the shader map',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    'mvdk': (['games/mvdk/build.py', 'games/mvdk/scripts/build_mvdk.py', 'games/mvdk/app/launcher.m', GFX.format('mvdk')], {
+        'shader data in its own signed bundle': 'no startup shaders: each is translated the first time the game draws it, then cached (build_mvdk.py)',
+        'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
+        'no program runs inside a new app': "build_mvdk.py runs the installed app's launcher with --check",
+        'seed and library digests are reused': 'no startup seed or shader libraries are made',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    # Wonder's packaging builds no pipeline archive either, as Mario vs. Donkey Kong's (the same script): its copy of
+    # nvn_mtl.m names one only in a probe (probe-gpu-pipeline-archive), which the check reads as met; noted, not tested
+    'wonder': (['games/wonder/build.py', 'games/wonder/scripts/build_wonder.py', 'games/wonder/app/launcher.m',
+                GFX.format('wonder')], {
+        'shader data in its own signed bundle': 'no startup shaders: each is translated the first time the game draws it, then cached (build_wonder.py)',
+        'no program runs inside a new app': "build_wonder.py runs the installed app's launcher with --check",
+        'seed and library digests are reused': 'no startup seed or shader libraries are made',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    # MNG Launcher builds these three since 2026-12-01 too (user: "第一档 加入"), each through games/<game>/build.py and the
+    # game's own script; their gaps were checked in the sources on 2026-12-01
+    'ssbu': (['games/ssbu/build.py', 'games/ssbu/scripts/build_ssbu.py', 'games/ssbu/scripts/prepare_shader_seed.py',
+              'games/ssbu/scripts/build_shader_libs.py', 'games/ssbu/app/launcher.m', GFX.format('ssbu')], {
+        'shader data in its own signed bundle': 'the shader seed and libraries go to Resources/totk/build beside the game (build_ssbu.py step_app); only the game data is a signed bundle',
+        'pipeline archive built while packaging': 'packaging compiles .metallib libraries only (make shader-libs, build_shader_libs.py)',
+        'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
+        'no program runs inside a new app': "build_ssbu.py runs the installed app's launcher with --check",
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    'ot0': (['games/ot0/build.py', 'games/ot0/scripts/build_ot0.py', 'games/ot0/Makefile', 'games/ot0/app/launcher.m',
+             GFX.format('ot0')], {
+        'shader data in its own signed bundle': 'no startup shaders: each is translated the first time the game draws it, then cached (Makefile app)',
+        'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
+        'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
+        'no program runs inside a new app': 'met in fact (make app copies, writes Info.plist and signs; nothing is run in the app), '
+                                            'but not in the words this check reads (run_outside_bundle, bundle.staged)',
+        'seed and library digests are reused': 'no startup seed or shader libraries are made',
+        'repackaging keeps the .app folder': 'make app writes a new app (rm -rf first); build.py makes it in <name>.partial and renames it in place of the old folder',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    'ori': (['games/ori/build.py', 'games/ori/scripts/build_ori.py', GFX.format('ori')], {
+        'shader data in its own signed bundle': "the seed made from the player's own shader cache and its libraries go to Resources/game/build (build_ori.py make_app)",
+        'pipeline archive built while packaging': 'packaging precompiles .metallib libraries only, when the Metal toolchain is there (make_shader_libs)',
+        'title after the warm-up': 'the first frame waits for the first 1,000 warm-list rows only (build_ori.py TITLE_ROWS, pso_title.tsv)',
+        'no program runs inside a new app': 'met in fact (make_app copies, writes Info.plist and signs; nothing is run in the app), '
+                                            'but not in the words this check reads (run_outside_bundle, bundle.staged)',
+        'seed and library digests are reused': 'make_seed hashes every seed file again at each packaging; nothing is recorded',
+        'repackaging keeps the .app folder': 'make_app deletes the app and writes it anew; build.py makes it in <name>.partial and renames it in place of the old folder',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'pso_manifest.tsv stays in build/shader-seed (make_seed); only pso_title.tsv is in build/',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+
+    # MNG Launcher builds these seven too since 2026-12-01 (the third batch), each through games/<game>/build.py and the
+    # README's steps; their gaps were checked in the sources on 2026-12-01. Arceus's and Persona 5 Royal's Makefiles are left
+    # out: they name the pipeline-archive mode only in a comment about the iPhone build (no Mac build makes one). Persona 5
+    # Royal's nvn_mtl.m has the wait for the warm-up before the title, with no warm-up list to wait for.
+    'pokesv': (['games/pokesv/build.py', 'games/pokesv/Makefile', 'games/pokesv/app/launcher.m', GFX.format('pokesv')], {
+        'shader data in its own signed bundle': 'no startup shaders: each is translated the first time the game draws it and kept in PSV/shader-cache (build.py step 4)',
+        'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
+        'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
+        'seed and library digests are reused': 'no startup seed or shader libraries are made',
+        'repackaging keeps the .app folder': 'bundle.staged assembles the app as <name>.partial, then deletes the old app and renames the new one into its place (a new folder)',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    'pla': (['games/pla/build.py', 'games/pla/app/launcher.m', GFX.format('pla')], {
+        'shader data in its own signed bundle': 'no startup shaders on the Mac: each is translated when first drawn, into the shader cache inside the app (Resources/Work/build/shader-cache)',
+        'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
+        'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
+        'seed and library digests are reused': 'no startup seed or shader libraries are made',
+        'repackaging keeps the .app folder': 'bundle.staged assembles the app as <name>.partial, then deletes the old app and renames the new one into its place (a new folder)',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    'unicorn': (['games/unicorn/build.py', 'games/unicorn/Makefile', 'games/unicorn/app/launcher.m', GFX.format('unicorn')], {
+        'shader data in its own signed bundle': 'no startup shaders: each is translated the first time the game draws it and kept in the work folder the app runs from',
+        'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
+        'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
+        'seed and library digests are reused': 'no startup seed or shader libraries are made',
+        'repackaging keeps the .app folder': 'bundle.staged assembles the app as <name>.partial, then deletes the old app and renames the new one into its place (a new folder)',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    'by3': (['games/by3/build.py', 'games/by3/Makefile', 'games/by3/app/launcher.m', GFX.format('by3')], {
+        'shader data in its own signed bundle': 'no startup shaders: each is translated the first time the game draws it and kept in <work>/build/shader-cache',
+        'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
+        'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
+        'seed and library digests are reused': 'no startup seed or shader libraries are made',
+        'repackaging keeps the .app folder': 'bundle.staged assembles the app as <name>.partial, then deletes the old app and renames the new one into its place (a new folder)',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    'alc': (['games/alc/build.py', 'games/alc/Makefile', 'games/alc/app/launcher.m', GFX.format('alc')], {
+        'shader data in its own signed bundle': 'no startup shaders: each is translated when first drawn, into ALC/shader-cache (make app carries a shader-seed folder only after a hand-run make shader-seed, which build.py does not run)',
+        'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
+        'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
+        'seed and library digests are reused': 'no startup seed or shader libraries are made',
+        'repackaging keeps the .app folder': 'bundle.staged assembles the app as <name>.partial, then deletes the old app and renames the new one into its place (a new folder)',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    'lm3': (['games/lm3/build.py', 'games/lm3/Makefile', GFX.format('lm3')], {
+        'shader data in its own signed bundle': 'no startup shaders: each is translated the first time the game draws it and kept in LM3/shader-cache',
+        'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
+        'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
+        'seed and library digests are reused': 'no startup seed or shader libraries are made',
+        'repackaging keeps the .app folder': 'bundle.staged assembles the app as <name>.partial, then deletes the old app and renames the new one into its place (a new folder)',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    'p5r': (['games/p5r/build.py', 'games/p5r/scripts/build_p5r.py', 'games/p5r/scripts/package_app.py', 'games/p5r/app/launcher.c',
+             GFX.format('p5r')], {
+        'shader data in its own signed bundle': 'no shader seed: the Mac app carries none; each shader is translated when first drawn, into P5R/shader-cache (build.py step 5)',
+        'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
+        'no program runs inside a new app': "package_app.py runs the new app's launcher with --check (bundle.check_launcher)",
+        'seed and library digests are reused': 'no startup seed or shader libraries are made',
+        'repackaging keeps the .app folder': 'bundle.staged assembles the app as <name>.partial, then deletes the old app and renames the new one into its place (a new folder)',
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
+        'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),}
 
 BUILD_SCRIPTS = {'games/tmnt/build.py': 'tmnt', 'games/oot/build.py': 'oot', 'games/dread/build.py': 'dread', 'games/ss/build.py': 'ss',
                  'games/worldend/build.py': 'worldend', 'games/acnh/build.py': 'acnh', 'games/eow/build.py': 'eow',
-                 'games/odyssey/build.py': 'odyssey', 'games/xc3/build.py': 'xc3'}
+                 'games/odyssey/build.py': 'odyssey', 'games/xc3/build.py': 'xc3', 'games/kirby/build.py': 'kirby',
+                 'games/mvdk/build.py': 'mvdk', 'games/wonder/build.py': 'wonder', 'games/ssbu/build.py': 'ssbu',
+                 'games/ot0/build.py': 'ot0', 'games/ori/build.py': 'ori', 'games/pokesv/build.py': 'pokesv',
+                 'games/pla/build.py': 'pla', 'games/unicorn/build.py': 'unicorn', 'games/by3/build.py': 'by3',
+                 'games/alc/build.py': 'alc', 'games/lm3/build.py': 'lm3', 'games/p5r/build.py': 'p5r'}
 
 
 class PackagingStandard(unittest.TestCase):

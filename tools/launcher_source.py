@@ -1,4 +1,4 @@
-"""What MNG Launcher carries of this repository (its Contents/Resources/source.tar.gz, MNG-Launcher make_app.py
+"""What MNG Launcher carries of this repository (its Contents/Resources/source.tar.gz, launcher/make_app.py
 source_archive): the code its jobs run and the folders of the games it builds, nothing else (user 2026-11-22: "123 做").
 Until then it carried the whole repository, 494 MB unpacked: some 260 MB of it were games the Launcher does not build, and
 37.8 MB an iPhone / iPad library, which a Mac Launcher never makes.
@@ -13,7 +13,8 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-LEFT_OUT = ('tests', 'windows_games')   # top-level folders no job of the Launcher reads
+LEFT_OUT = ('tests', 'windows_games', 'launcher')   # top-level folders no job of the Launcher reads (launcher/: the
+# window itself, which a release carries built, and its own Python files in Contents/Resources)
 IOS = ('games/*/ios/**', 'games/*/prebuilt/ios-arm64/**')   # a Mac Launcher builds Mac apps only
 
 

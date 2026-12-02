@@ -48,6 +48,12 @@ fighters, stages and modes are the 13.0.2 ones (the same 98 NRO modules), and so
 
 ## Build
 
+**MNG Launcher** builds it too (since 2026-12-01): drop the base game, the 13.0.2 or 13.0.5 update, any add-ons you own,
+`prod.keys` and, for an NSP, a firmware or shared-fonts folder. It runs `games/ssbu/build.py`, which runs
+`scripts/build_ssbu.py` with the Launcher's work folder and app (the add-on files linked into `<work>/dlc-input`, the one
+folder `--dlc` takes); the app records the work folder (`MNGWorkFolder`), so a rebuild reuses it, and is signed with its
+bundle ID as its designated requirement.
+
 Needs a Mac with Apple silicon and macOS 26 or later, Xcode with the Metal toolchain
 (`xcodebuild -downloadComponent MetalToolchain`), Python 3.14 ([python.org](https://www.python.org/downloads/macos/));
 opus, libvpx, libvorbis and libogg come with the build (pinned sources, made once per Mac by `tools/deps`; no Homebrew).

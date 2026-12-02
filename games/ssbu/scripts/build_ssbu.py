@@ -421,7 +421,7 @@ def data_bundle(work, logs):
     (tmp / 'Contents/Info.plist').write_bytes(plistlib.dumps(dict(
         CFBundleIdentifier=f'{BUNDLE_ID}.data.{VERSION}', CFBundleName='Game data', CFBundlePackageType='BNDL',
         CFBundleShortVersionString=EXPECTED['display_version'], CFBundleVersion='1')))
-    run(['codesign', '--force', '--sign', '-', tmp], logs / 'sign-data.log')
+    run(['codesign', '--force', '--sign', '-', tmp], logs / 'sign-data.log')   # nested: not the app (a bundle in Contents/Helpers)
     run(['codesign', '--verify', '--strict', tmp], logs / 'verify-data.log')
     stamp.unlink(missing_ok=True)
     if bundle.exists():
@@ -548,14 +548,20 @@ def step_app(work, out, logs):
                 CFBundleDisplayName=APP_NAME, CFBundlePackageType='APPL', CFBundleShortVersionString=EXPECTED['display_version'],
                 CFBundleVersion=EXPECTED['display_version'], LSMinimumSystemVersion='26.0', NSHighResolutionCapable=True,
                 LSApplicationCategoryType='public.app-category.action-games', LSSupportsGameMode=True,
-                GCSupportsControllerUserInteraction=True)
+                GCSupportsControllerUserInteraction=True,
+                # what made the app, as build_app.record_update_source writes it: a rebuild without --work (MNG Launcher,
+                # build_app.default_work) reuses this work folder
+                MNGSourceRepo=str(GAME_DIR.parents[1]), MNGWorkFolder=str(work.resolve()), MNGBuildPython=sys.executable)
     icon = work / 'build/AppIcon.icns'
     if icon.exists():
         clone(icon, tmp / 'Contents/Resources/AppIcon.icns')
         info['CFBundleIconFile'] = 'AppIcon'
     (tmp / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
     (tmp / 'Contents/PkgInfo').write_bytes(b'APPL????')
-    run(['codesign', '--force', '--sign', '-', tmp], logs / 'sign-app.log')   # a failed seal leaves the installed app alone
+    # the bundle ID as the designated requirement (build_app.sign_app): macOS keeps the player's "removable volume" answer
+    # across builds, which an ad hoc signature's code hash does not (tests/test_app_signature_requirement.py)
+    run(['codesign', '--force', '--sign', '-', f'-r=designated => identifier "{BUNDLE_ID}"', tmp],
+        logs / 'sign-app.log')   # a failed seal leaves the installed app alone
     old_binary = out / 'Contents/Resources/totk/build/totk-native'
     notified = 0
     while old_binary.is_file():   # replacing the resources of a running game is not safe: wait for it to close

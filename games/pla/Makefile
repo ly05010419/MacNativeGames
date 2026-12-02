@@ -110,6 +110,7 @@ mods:
 # folder, which it names in Info.plist (PLAWorkFolder): nothing large is copied. Its icon comes from the game's own
 # control data (GAME=<card image> KEYS=<prod.keys>), or the app goes without one.
 APP ?= $(abspath $(WORK)/..)/Pokemon Legends Arceus.app
+SIGN ?= 1
 GAME ?=
 KEYS ?=
 $(OUT)/launcher: app/launcher.m Makefile | check-paths
@@ -152,8 +153,11 @@ app: check-new-app runtime shader-tools $(OUT)/launcher $(OUT)/AppIcon.icns
 	  '</dict></plist>' > "$(APP)/Contents/Info.plist"
 	# Two passes: the seal of a 12 GB Resources tree can still be open when the first pass returns (Spotlight/Finder
 	# touch the new bundle), and codesign -v then reports "signature indicates resources must be present".
-	codesign --force $(if $(PLA_DEV),,--deep) --sign - "$(APP)"   # a portable bundle seals the game data too, so it needs --deep
-	codesign --force $(if $(PLA_DEV),,--deep) --sign - "$(APP)"
+	# The bundle ID as the designated requirement (build_app.sign_app). SIGN=0 (build.py, MNG Launcher's build) leaves the
+	# signing to the caller, which adds its own Info.plist keys first.
+	if [ "$(SIGN)" != 0 ]; then \
+	  codesign --force $(if $(PLA_DEV),,--deep) --sign - -r='designated => identifier "org.macnativegames.pla"' "$(APP)" && \
+	  codesign --force $(if $(PLA_DEV),,--deep) --sign - -r='designated => identifier "org.macnativegames.pla"' "$(APP)"; fi   # a portable bundle seals the game data too, so it needs --deep
 	@echo "built $(APP) (self-contained: game data inside Contents/Resources/Work; PLA_DEV=1 builds the development bundle that reads $(abspath $(WORK)))"
 
 clean:

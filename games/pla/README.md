@@ -15,6 +15,24 @@ One card image (XCI) holding **base and update Program NCAs** — base `01001F50
 `01001F5010DFA800` (**1.1.1**, the game's final version). The code always comes from the update; its main build ID
 `AEE8F150DDA1B5A838806E1A5EA6827AD9F3C51E0` is pinned in `assets/expected-v1.1.1.json` and re-checked on every build.
 
+Or the base game (XCI or NSP, 1.0.0) and its 1.1.1 update NSP as two files: `scripts/merge_romfs.py --update-file`
+reads the update's Program NCA from the second file.
+
+## One command (MNG Launcher)
+
+`build.py` runs every step below in order, in the work folder, each skipped when its verified output is there, and
+writes the app as `<name>.app.partial` beside the one asked for, which takes its place only when complete (signed with
+its bundle ID as the designated requirement; `Info.plist` records `MNGSourceRepo`, `MNGWorkFolder`, `MNGBuildPython`):
+
+```sh
+python3 games/pla/build.py "<card>.xci" -k /path/to/prod.keys --work "$WORK" -o "/path/to/apps/Pokemon Legends Arceus.app"
+python3 games/pla/build.py "<base>.nsp" -k /path/to/prod.keys --update "<1.1.1 update>.nsp" --work "$WORK" -o "<app>"
+```
+
+`--firmware <NCA folder>` or `--shared-fonts <folder>` add the system shared fonts the runtime falls back to when macOS's
+Arial Unicode is missing (`runtime/shared_font.c`); they are not needed otherwise. `requirements.txt` holds what the build
+needs; `requirements-dev.txt` adds `unicorn` for `third_party/d2r/equiv.py` (checking the rewrite, not building).
+
 ## Build and play
 
 From `games/pla`, with a Python environment made from `requirements.txt` in this folder.

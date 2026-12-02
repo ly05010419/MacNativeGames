@@ -1,7 +1,7 @@
 """The Launcher's offline store: everything a build would download, carried inside the app, so a player packages any game
 with no network (user 2026-11-20: "launcher 的目标 用户安装就能用 不需要 联网， 所有东西 我们打包的时候 都放进去";
 2026-11-19: "我的 用户 大多在中国", where GitHub cannot be reached). tools/deps/offline_pack.py makes it at a release;
-MNG-Launcher's bundled_job.py names it in MNG_OFFLINE_STORE (Contents/Resources/offline).
+launcher/bundled_job.py names it in MNG_OFFLINE_STORE (Contents/Resources/offline).
 
     files/<sha256 or sha512>    every pinned download by its digest: source archives, fonts, icons
     wheels/                     every Python wheel a build installs (pip --no-index --find-links)

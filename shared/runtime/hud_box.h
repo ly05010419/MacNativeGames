@@ -50,6 +50,17 @@ static NSString *hud_build_text(const char *launcher,const char *commit) {
  if(!strcmp(launcher,"dev"))return [NSString stringWithFormat:@(TOTK_UI("版本 开发版 · %s","dev · build %s")),commit];
  return [NSString stringWithFormat:@(TOTK_UI("版本 %s · %s","Launcher %s · build %s")),launcher,commit];
 }
+/* Text attributes of the box and the graph (main thread). NSFont's system fonts are declared nonnull, but
+   monospacedSystemFontOfSize:weight: returns nil now and then on macOS 27 while other threads of the process make
+   fonts; a nil value in an NSDictionary literal throws, and a throw in drawRect: ends the app (AppKit's
+   _crashOnException:). So the callers make each font once and keep it (a nil one is made again the next time), and
+   this leaves a nil value out: the text is then drawn in the default font. */
+static NSDictionary *hud_text_style(NSFont *font,NSColor *color) {
+ NSMutableDictionary *style=[NSMutableDictionary dictionaryWithCapacity:2];
+ if(font)style[NSFontAttributeName]=font;
+ if(color)style[NSForegroundColorAttributeName]=color;
+ return style;
+}
 @implementation TOTKHudBox
 -(instancetype)initWithFrame:(NSRect)frame{if((self=[super initWithFrame:frame])){self.wantsLayer=YES;self.layer.backgroundColor=[NSColor colorWithCalibratedWhite:0.04 alpha:0.72].CGColor;self.layer.cornerRadius=7;self.layer.borderWidth=1;self.layer.borderColor=[NSColor colorWithCalibratedWhite:1 alpha:0.14].CGColor;
  /* the same glass as the settings panel, where the system has it: the plain dark ground and its border go */
@@ -64,26 +75,27 @@ static NSString *hud_build_text(const char *launcher,const char *commit) {
   /* "极简 FPS" (HUD_MODE_BARE, user 2026-11-18: "只显示 fps和分辨率，放大3倍（只有这个 放大3倍）"): the FPS line alone, three
      times the size; no playtime, battery, build or settings hint under it. */
   BOOL bare=fps_overlay_hud_mode()==HUD_MODE_BARE;
-  NSFont *mono=[NSFont monospacedSystemFontOfSize:bare?10.5*HUD_BARE_SCALE:10.5 weight:NSFontWeightMedium];
+  static NSFont *monoFonts[2];   // [bare]: made once (hud_text_style)
+  NSFont *mono=monoFonts[bare]?:(monoFonts[bare]=[NSFont monospacedSystemFontOfSize:bare?10.5*HUD_BARE_SCALE:10.5 weight:NSFontWeightMedium]);
   NSColor *green=[NSColor colorWithCalibratedRed:80/255.0 green:1 blue:120/255.0 alpha:1],*yellow=[NSColor colorWithCalibratedRed:1 green:230/255.0 blue:40/255.0 alpha:1];
   NSMutableAttributedString *a=[NSMutableAttributedString new];
   // hud_line_shown: which lines the overlay choice shows (the hidden ones keep their last text, so they are skipped)
   static const int order[]=HUD_ORDER;   // FPS, shaders, libraries, render pipelines, in play, the other kinds, the rest, load (user 2026-11-16: "都要显示")
   for(int o=0;o<(int)(sizeof order/sizeof *order);o++){int i=order[o];char t[HUD_TEXT_MAX];int hl=0;if(!hud_line_shown(i)||!hud_snapshot(i,t,sizeof t,&hl))continue;
-   [a appendAttributedString:[[NSAttributedString alloc] initWithString:[([NSString stringWithUTF8String:t] ?: @"") stringByAppendingString:@"\n"] attributes:@{NSFontAttributeName:mono,NSForegroundColorAttributeName:hl?yellow:green}]];}
-  if(!a.length)[a appendAttributedString:[[NSAttributedString alloc] initWithString:@"FPS --\n" attributes:@{NSFontAttributeName:mono,NSForegroundColorAttributeName:green}]];
+   [a appendAttributedString:[[NSAttributedString alloc] initWithString:[([NSString stringWithUTF8String:t] ?: @"") stringByAppendingString:@"\n"] attributes:hud_text_style(mono,hl?yellow:green)]];}
+  if(!a.length)[a appendAttributedString:[[NSAttributedString alloc] initWithString:@"FPS --\n" attributes:hud_text_style(mono,green)]];
   if(playtime&&!bare)[a appendAttributedString:[[NSAttributedString alloc] initWithString:[playtime.text stringByAppendingString:@"\n"]
-   attributes:@{NSFontAttributeName:mono,NSForegroundColorAttributeName:green}]];
+   attributes:hud_text_style(mono,green)]];
   int bpct=bare?-1:runtime_gamepad_battery_percent(),bleft=bare?-1:runtime_gamepad_battery_left_percent();
   if(bpct>=0)[a appendAttributedString:[[NSAttributedString alloc] initWithString:bleft>=0?[NSString stringWithFormat:@(TOTK_UI("手柄电量 左 %d%% 右 %d%%\n","Controller L %d%% R %d%%\n")),bleft,bpct]:[NSString stringWithFormat:@(TOTK_UI("手柄电量 %d%%\n","Controller %d%%\n")),bpct]
-   attributes:@{NSFontAttributeName:mono,NSForegroundColorAttributeName:green}]];
+   attributes:hud_text_style(mono,green)]];
   /* The commit the app was built from (user 2026-10-25), last and grey: TOTK_SOURCE_COMMIT from the launcher; before it
      the version of the MNG Launcher that built the app (hud_build_text). */
   NSString *build=bare?nil:hud_build_text(getenv("TOTK_LAUNCHER_VERSION"),getenv("TOTK_SOURCE_COMMIT"));
   if(build)[a appendAttributedString:[[NSAttributedString alloc] initWithString:[build stringByAppendingString:@"\n"]
-   attributes:@{NSFontAttributeName:mono,NSForegroundColorAttributeName:[NSColor colorWithCalibratedWhite:0.6 alpha:1]}]];
+   attributes:hud_text_style(mono,[NSColor colorWithCalibratedWhite:0.6 alpha:1])]];
   if(!bare)[a appendAttributedString:[[NSAttributedString alloc] initWithString:[hud_settings_hint() stringByAppendingString:@"\n"]
-   attributes:@{NSFontAttributeName:mono,NSForegroundColorAttributeName:[NSColor colorWithCalibratedWhite:0.6 alpha:1]}]];
+   attributes:hud_text_style(mono,[NSColor colorWithCalibratedWhite:0.6 alpha:1])]];
   [a deleteCharactersInRange:NSMakeRange(a.length-1,1)];   // no empty line under the last one
   BOOL changed=![a isEqualToAttributedString:self.label.attributedStringValue];
   if(changed)self.label.attributedStringValue=a;
@@ -153,8 +165,9 @@ static NSString *hud_build_text(const char *launcher,const char *commit) {
  NSString *currentText=currentFPS<0?@"--":[NSString stringWithFormat:@"%d",currentFPS];
  NSString *stats=maxFPS<0?@"min --   max --   cur --":
   [NSString stringWithFormat:@"min %d   max %d   cur %@",minFPS,maxFPS,currentText];
- NSDictionary *statsStyle=@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:9 weight:NSFontWeightMedium],
-  NSForegroundColorAttributeName:[NSColor colorWithCalibratedWhite:0.88 alpha:1]};
+ static NSFont *statsFont,*axisFont;   // made once (hud_text_style)
+ if(!statsFont)statsFont=[NSFont monospacedSystemFontOfSize:9 weight:NSFontWeightMedium];
+ NSDictionary *statsStyle=hud_text_style(statsFont,[NSColor colorWithCalibratedWhite:0.88 alpha:1]);
  [stats drawAtPoint:NSMakePoint(8,58) withAttributes:statsStyle];
  if(maxFPS<0)return;
 
@@ -175,8 +188,8 @@ static NSString *hud_build_text(const char *launcher,const char *commit) {
  NSBezierPath *axis=[NSBezierPath bezierPath];
  [axis moveToPoint:NSMakePoint(35,NSMinY(plot))];
  [axis lineToPoint:NSMakePoint(35,NSMaxY(plot))];
- NSDictionary *axisStyle=@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:8 weight:NSFontWeightRegular],
-  NSForegroundColorAttributeName:axisColor};
+ if(!axisFont)axisFont=[NSFont monospacedSystemFontOfSize:8 weight:NSFontWeightRegular];
+ NSDictionary *axisStyle=hud_text_style(axisFont,axisColor);
  double axisLabels[]={axisLow,axisMid,axisHigh};
  for(int i=0;i<3;i++) {
   CGFloat y=NSMinY(plot)+(axisLabels[i]-axisLow)/(axisHigh-axisLow)*plot.size.height;

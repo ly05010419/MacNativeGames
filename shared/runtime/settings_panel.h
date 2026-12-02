@@ -114,7 +114,9 @@ static void settings_pointer_used(void);
 -(void)refresh{
  if(self.text){NSString *t=self.text();
   if(![self.textLabel.stringValue isEqualToString:t]){self.textLabel.stringValue=t;self.textLabel.toolTip=t;}
-  if(self.fullWidthText){CGFloat width=[t sizeWithAttributes:@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular]}].width;
+  if(self.fullWidthText){static NSFont *measureFont;   /* made once; a nil one is made again and skips the measure (hud_text_style in hud_box.h) */
+   if(!measureFont)measureFont=[NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+   CGFloat width=measureFont?[t sizeWithAttributes:@{NSFontAttributeName:measureFont}].width:0;
    CGFloat size=fmax(9,fmin(11,11*self.textLabel.bounds.size.width/fmax(1,width)));
    if(fabs(self.textLabel.font.pointSize-size)>.01)self.textLabel.font=[NSFont monospacedSystemFontOfSize:size weight:NSFontWeightRegular];}
   return;}

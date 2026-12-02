@@ -61,7 +61,7 @@ needs them checked as well.
 ## Run
 
 `build/main/ra2` or `build/main/yr`. The game directory is `--game <dir>`, else `RA2_GAME_DIR`, else the install it was
-built from. Options: `--resolution auto|WxH|ini`, `--fps-cap <n>`, `--sidebar-scale <x>`, `--no-command-bar`; the
+built from. Options: `--resolution auto|WxH|ini`, `--fps-cap <n>`, `--sidebar-scale <x>`, `--no-command-bar`, `--no-fps` (hides the frame rate); the
 environment variables `RA2_*` / `YR_*` (such as `RA2_RESOLUTION`) do the same. Files the game writes back (its INI,
 the registry) go to an overlay in `~/Library/Application Support/ra2/install/` (`yr` for Yuri's Revenge).
 The game runs in a window you can resize (the picture keeps its aspect) and take full screen with its green button;

@@ -137,7 +137,7 @@
       "origin": "games/ssbu/runtime/frontend.m",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "a6f346f25605ec9c4ba24416a4033bbf152ab904",
-      "sha256": "a9641bce8553657cd44b5f7e9977f2ef0d61be99c5e0162be850e0a0d418a7dc"
+      "sha256": "2649cebc0f845240aae8530963b37afc8b639a12bd0dd6d492f2c95001b34cfd"
     },
     "runtime/frontend_ios.m": {
       "origin": "games/ssbu/runtime/frontend_ios.m",
@@ -779,7 +779,7 @@
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "ac51c930eb93a7818b1f20c016a92752c94d2328",
-      "sha256": "7bb70cc77dadbc10431fc24027c49b40b506ba90705d72eb2256ffb1c6db0357"
+      "sha256": "a4a51ef87506200a8dc44fa727254bb9914441c339dfbfff31e98d76225a0f0e"
     },
     "third_party/d2r_gfx/gfx/nvn/nvn_obj.h": {
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/nvn_obj.h",
@@ -959,7 +959,7 @@
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/totk_shader_contrib.h",
       "commit": "49ff9ec3f16f9d83dd97af505ad3b88d6bd6f35d",
       "source_blob": "e5c88b62c8dd53c24f3ef5f12d9f9f70cd5c6e07",
-      "sha256": "756d26734c249d30007458ae8951032f834e49115f3c81004abcb474fe0f075f"
+      "sha256": "a9fde04f1894cbe637f7d3af8ea82d39f13b5d66068a3ddb053fe4ae72b6c73f"
     },
     "third_party/d2r_gfx/gfx/nvn/totk_shader_observed.h": {
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/totk_shader_observed.h",

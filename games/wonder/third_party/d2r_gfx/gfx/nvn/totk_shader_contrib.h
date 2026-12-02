@@ -39,8 +39,10 @@ static inline NSString *totk_contrib_path(void) {
 }
 
 /* A row of the file, a whole line (shader-list rows): what is counted, sent and moved to the done file. */
+/* C (compute) pipelines since 2026-11-30 (games/totk 68c61df4): none was contributed before. */
 static inline BOOL totk_contrib_is_row(NSString *line) {
-    return [line hasPrefix:@"V\t"] || [line hasPrefix:@"R\t"] || [line hasPrefix:@"B\t"] || [line hasPrefix:@"T\t"];
+    return [line hasPrefix:@"V\t"] || [line hasPrefix:@"R\t"] || [line hasPrefix:@"B\t"] || [line hasPrefix:@"T\t"]
+        || [line hasPrefix:@"C\t"];
 }
 /* The rows already in the file, whole lines: "V\t<shader>\t<deps>" per shader and bind state, "R\t<pipeline key>" and
    "B\t<pipeline key>\t<vertex>\t<fragment>" per render pipeline (shader_list.py rows). */

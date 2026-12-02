@@ -566,8 +566,8 @@ static void hdr_start(const char *env, const char *file) {
 static void hdr_probe(void) {
     assert(getenv("SETTINGS_TEST_DIR"));
     unsetenv("TOTK_HDR_CONTROL"); unsetenv("TOTK_MFX");
-#ifndef TOTK_GAME_V143
-    /* 1.2.1 and Breath of the Wild have no HDR: no row, and auto changes nothing */
+#if !defined(TOTK_GAME_V143) && !defined(GAME_BOTW190)
+    /* 1.2.1 and Breath of the Wild 1.6.0 have no HDR: no row, and auto changes nothing */
     hdr_start("auto", "auto"); front_hdr_auto(16, "probe XDR");
     assert(!totk_hdr_available() && front_hdr_choice() == HDR_CHOICE_OFF && !front_hdr_enabled());
     for (TOTKSettingRow *r in settings_rows()) assert(![r.title hasPrefix:@"HDR"]);
@@ -589,14 +589,56 @@ static void hdr_probe(void) {
     hdr_start(NULL, here ? "off" : "on"); assert(front_hdr_enabled() == !here);
     hdr_start("auto", NULL); assert(front_hdr_choice() == HDR_CHOICE_AUTO && front_hdr_enabled() == here);
 
-    /* Auto as the window moves: an SDR monitor (potential 1), an XDR screen (16), back. Frame interpolation follows the
-       switch (mfx_latch takes MFX_OFF while it is on), and the player's request stays for the SDR monitor. */
+    /* Auto as the window moves: an SDR monitor (potential 1), an XDR screen (16), back. Frame interpolation stays on
+       through it: with HDR on MetalFX makes HDR frames (totk_mfx.m), so the game stays held at the mode's rate. */
     front_hdr_auto(1, "probe SDR monitor"); assert(!front_hdr_enabled());
     mfx_set(MFX_30); mfx_latch(); assert(mfx_enabled() == MFX_30);
-    front_hdr_auto(16, "probe XDR"); assert(front_hdr_enabled() && !mfx_enabled());
-    mfx_latch(); assert(!mfx_enabled() && mfx_requested() == MFX_30);
+    front_hdr_auto(16, "probe XDR"); assert(front_hdr_enabled() && mfx_enabled() == MFX_30);
+    mfx_latch(); assert(mfx_enabled() == MFX_30 && mfx_requested() == MFX_30);
     front_hdr_auto(1, "probe SDR monitor"); mfx_latch(); assert(!front_hdr_enabled() && mfx_enabled() == MFX_30);
     mfx_set(MFX_OFF); mfx_latch();
+
+    /* The canvas is drawn for the headroom the screen has now, and macOS shows it untouched: drawn for the potential 16,
+       the built-in XDR screen's highlights were mapped down a second time to the 4 or so it had, dimmer than before. An
+       external HDR display can report current 1.0 while it shows HDR, and a canvas drawn for that showed none: there
+       the canvas is drawn for the potential. Off, or a screen without HDR, draws for SDR white. */
+    hdr_start(NULL, "on");
+    front_hdr_draw_for(4.18, 1.0, "probe external HDR display"); assert(front_hdr_headroom() == 4.18f);
+    front_hdr_draw_for(16, 4, "probe XDR"); assert(front_hdr_headroom() == 4);
+    front_hdr_draw_for(16, 1.2, "probe XDR"); assert(front_hdr_headroom() == 1.2f);
+    front_hdr_draw_for(16, NAN, "probe XDR"); assert(front_hdr_headroom() == 16);
+    front_hdr_draw_for(1, 1, "probe SDR monitor"); assert(front_hdr_headroom() == 1);
+    front_hdr_draw_for(NAN, 1, "probe"); assert(front_hdr_headroom() == 1);
+    /* The tag asks macOS for the potential, whatever the canvas is drawn for: macOS grants a tagged layer no more than
+       its tag (tagged with the current 1.2, the built-in XDR screen stayed at 1.2). The HDR peak row caps it, and it is
+       never below the peak a frame was drawn for. */
+    front_hdr_draw_for(16, 4, "probe XDR"); assert(front_hdr_tag_for(4) == 16);
+    front_hdr_draw_for(4.18, 1.0, "probe external HDR display"); assert(front_hdr_tag_for(4.18f) == 4.18f);
+    runtime_setting_save("hdr-peak.txt", "4", "test"); hdr_start(NULL, "on");
+    front_hdr_draw_for(16, 8, "probe XDR"); assert(front_hdr_headroom() == 8 && front_hdr_tag_for(4) == 4);
+    assert(front_hdr_tag_for(8) == 8);   /* a frame drawn for 8 before the row went down to 4 keeps a tag of 8 */
+    runtime_setting_remove("hdr-peak.txt"); hdr_start(NULL, "on");
+    front_hdr_draw_for(4, 8, "probe XDR"); assert(front_hdr_tag_for(8) == 8);
+    hdr_start(NULL, "off"); front_hdr_draw_for(16, 8, "probe XDR"); assert(front_hdr_headroom() == 1 && front_hdr_tag_for(1) == 1);
+    /* The layer itself: a canvas drawn for the current headroom is shown as it is (toneMapMode never), else the highlights
+       are mapped twice; one drawn for the potential (current 1) is mapped down by macOS (ifSupported), else what the
+       display lacks clips. The tag stays the potential each frame: tagged with the frame's peak, the screen stayed there. */
+    if (@available(macOS 26.0, *)) {
+        metalLayer = [CAMetalLayer layer];
+        hdr_start(NULL, "on");
+        front_hdr_draw_for(16, 4, "probe XDR"); front_hdr_present_mode(1);
+        assert(metalLayer.pixelFormat == MTLPixelFormatRGBA16Float && metalLayer.contentsHeadroom == 16);
+        assert([metalLayer.toneMapMode isEqualToString:CAToneMapModeNever]);
+        front_hdr_present_headroom(4); assert(metalLayer.contentsHeadroom == 16);
+        front_hdr_draw_for(4.18, 1.0, "probe external HDR display"); front_hdr_present_headroom(4.18f);
+        assert([metalLayer.toneMapMode isEqualToString:CAToneMapModeIfSupported] && fabs(metalLayer.contentsHeadroom - 4.18) < 0.01);
+        front_hdr_draw_for(4.18, 2.8, "probe external HDR display"); front_hdr_present_headroom(2.8f);
+        assert([metalLayer.toneMapMode isEqualToString:CAToneMapModeNever] && fabs(metalLayer.contentsHeadroom - 4.18) < 0.01);
+        front_hdr_present_mode(0);
+        assert(metalLayer.pixelFormat == MTLPixelFormatBGRA8Unorm && metalLayer.contentsHeadroom == 0);
+        assert([metalLayer.toneMapMode isEqualToString:CAToneMapModeAutomatic]);
+        metalLayer = nil;
+    }
 
     /* hdr.txt takes each choice's word and the start reads it back. */
     unsetenv("TOTK_HDR");
@@ -607,8 +649,7 @@ static void hdr_probe(void) {
         front_hdr_init(); assert(front_hdr_choice() == c);
     }
 
-    /* The row: Off / Auto / On, so a controller stepping from Off reaches Auto without passing On (On turns frame
-       interpolation off). It shows the choice, not the switch. */
+    /* The row: Off / Auto / On. It shows the choice, not the switch. Neither it nor frame interpolation changes the other. */
     TOTKSettingRow *hdr = frame_row(@"HDR / EDR"), *interp = frame_row(@"Frame interpolation (MetalFX)");
     assert(([hdr.choices isEqualToArray:@[@"Off", @"Auto (on an HDR screen)", @"On"]]));
     assert(([hdr.values isEqualToArray:@[@(HDR_CHOICE_OFF), @(HDR_CHOICE_AUTO), @(HDR_CHOICE_ON)]] && hdr.set));
@@ -619,9 +660,10 @@ static void hdr_probe(void) {
     assert(hdr.get() == HDR_CHOICE_AUTO && !front_hdr_enabled() && !strcmp(savedWord, "auto") && mfx_requested() == MFX_30);   /* auto keeps interpolation */
     interp.set(MFX_40); assert(hdr.get() == HDR_CHOICE_AUTO && mfx_requested() == MFX_40);   /* auto is off here: nothing to turn off */
     front_hdr_auto(16, "probe XDR"); assert(hdr.get() == HDR_CHOICE_AUTO && front_hdr_enabled());
-    interp.set(MFX_30);   /* auto is on here: picking interpolation turns HDR off, as with On */
-    assert(hdr.get() == HDR_CHOICE_OFF && !front_hdr_enabled() && !strcmp(savedName, "hdr.txt") && !strcmp(savedWord, "off"));
-    hdr.set(HDR_CHOICE_ON); assert(hdr.get() == HDR_CHOICE_ON && front_hdr_enabled() && mfx_requested() == MFX_OFF);   /* On turns interpolation off, as before */
+    interp.set(MFX_60);   /* auto is on here: HDR stays on with interpolation */
+    assert(hdr.get() == HDR_CHOICE_AUTO && front_hdr_enabled() && mfx_requested() == MFX_60);
+    hdr.set(HDR_CHOICE_ON); assert(hdr.get() == HDR_CHOICE_ON && front_hdr_enabled() && mfx_requested() == MFX_60);   /* On keeps interpolation */
+    mfx_latch(); assert(mfx_enabled() == MFX_60);
     hdr.set(HDR_CHOICE_OFF); assert(hdr.get() == HDR_CHOICE_OFF && !front_hdr_enabled() && !strcmp(savedWord, "off"));
     mfx_set(MFX_OFF); mfx_latch();
 #endif
@@ -1417,7 +1459,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     runtime_input_key_synthetic(18, 1); runtime_input_key_synthetic(18, 1); tick(); runtime_input_key_synthetic(18, 0); tick();
     assert(settingsOpen && fakeSettingsCapture && settingsPanel && !settingsPanel.hidden && settingsPanel.superview == window.contentView);
     assert(NSContainsRect(window.contentView.bounds, settingsPanel.frame));
-    assert(settingsPanel.allRows.count == 34 + 3*TOTK_V143 + 2*BOTW_V190 + (TOTK_V143 && totk_hdr_available() ? SETTINGS_HDR_ROWS : 0));   /* + the HDR rows (PR #1129) */   /* 17 (anisotropy last on the display page, controller
+    assert(settingsPanel.allRows.count == 34 + 3*TOTK_V143 + 2*BOTW_V190 + ((TOTK_V143 || BOTW_V190) && totk_hdr_available() ? SETTINGS_HDR_ROWS : 0));   /* + the HDR rows (PR #1129; BotW 1.9.0) */   /* 17 (anisotropy last on the display page, controller
                                                                  background input on the input page), the user page's
                                                                  two, then the effects page: FOV, two distances, shadows,
                                                                  depth of field, FXAA, sharpening and effect switches

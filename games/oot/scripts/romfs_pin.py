@@ -69,6 +69,25 @@ def verified_by_source(romfs):
     return bool(index.get('files_verified_by_source')) or str(index.get('integrity', '')).startswith('NUP TOC')
 
 
+ZSTD_MAGIC = bytes.fromhex('28b52ffd')   # the zstd frame magic: every .zs file of update 131072 starts with it (102,185 of 102,185)
+
+
+def damaged_zstd(romfs, rows):
+    """The .zs files of the image whose first bytes are not the zstd frame magic: damaged, the game cannot decompress them.
+    #2386 / #2420 (2026-11-29): a NUP made from a damaged dump had three .zs textures with their first bytes zeroed, the
+    sizes unchanged and the package's own hashes those of the damaged files, so the same-size pass below (#2011) let them
+    through, and the game drew grottos and the Water Temple without floors and walls. Four bytes a file: a few seconds."""
+    bad = []
+    with (Path(romfs) / 'romfs.bin').open('rb') as image:
+        for row in rows:
+            if not row['path'].endswith('.zs'):
+                continue
+            image.seek(row['offset'])
+            if image.read(len(ZSTD_MAGIC)) != ZSTD_MAGIC:
+                bad.append(row['path'])
+    return sorted(bad)
+
+
 def named(label, paths):
     return f'{label} {len(paths)} ({", ".join(paths[:10])}{", …" if len(paths) > 10 else ""})'
 
@@ -79,9 +98,16 @@ def check(romfs, pin=PIN):
     (another version or an incomplete import). One of the listed size with other bytes is another retail package of
     131072 when the source verified it (#2011, 2026-11-11: a NUP with 9 such files, each matching its own table of
     contents, whose game plays): it passes and is named. From a dumped folder, which carries no hashes, it cannot be told
-    from a damaged file, so it is a ValueError that says so."""
+    from a damaged file, so it is a ValueError that says so. Before any of that, every .zs file must start with the zstd
+    header (damaged_zstd): a package made from a damaged dump vouches for its damaged bytes (#2386)."""
     want = load_pin(pin)
-    have = {row['path']: (row['size'], row['sha256'][:SHORT]) for row in file_hashes(romfs)}
+    rows = file_hashes(romfs)
+    damaged = damaged_zstd(romfs, rows)
+    if damaged:   # before the same-size pass: a package's own hashes cannot vouch for bytes the game cannot read
+        raise ValueError('RomFS is damaged: ' + named('damaged', damaged)
+                         + ' do not start with the zstd header, so the game cannot read them (rooms then load without '
+                         'floors or walls, #2386): the dump is damaged: dump the game again (docs/install.md)')
+    have = {row['path']: (row['size'], row['sha256'][:SHORT]) for row in rows}
     missing = sorted(p for p in want if p not in have)
     resized = sorted(p for p in want if p in have and have[p][0] != want[p][0])
     different = sorted(p for p in want if p in have and have[p][0] == want[p][0] and have[p][1] != want[p][1])

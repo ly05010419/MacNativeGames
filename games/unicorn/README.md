@@ -29,6 +29,18 @@
 依赖安装完成后，提取、改写、编译和打包均不访问网络。SPIRV-Cross 固定版本源码和
 带 SHA-256 的翻译器均由本目录自带。打包结果引用工作目录，移动工作目录后应重新运行 `make app`。
 
+一条命令（MNG Launcher 用的就是它）：`build.py` 按下面的步骤依次运行，已核对的步骤直接复用，
+所有产物写进工作目录，本目录只读；App 先建成 `<名字>.app.partial`，完整后才替换旧的。
+
+```sh
+python3 games/unicorn/build.py /absolute/path/base.nsp -k /absolute/path/prod.keys \
+  --update /absolute/path/update-1.05.nsp [--dlc dlc-1.nsp --dlc dlc-2.nsp] \
+  [--firmware /path/to/unpacked-firmware | --shared-fonts <字体目录>] --work "$HOME/Games/Unicorn-build-1.05" -o "/Applications/Unicorn Overlord.app"
+```
+
+其他地区、其他版本或不认识的 DLC 包在任何步骤之前给出一行 `ERROR:` 并停止；`.nsz` 会先用 nsz 解压到工作目录。
+下面是手动步骤。
+
 在仓库根目录安装依赖，再进入本游戏目录。下面的提取命令要求新的输出目录；重新验证时另选
 位于源码树以外的工作目录，不要覆盖正在使用的工作目录或存档。
 

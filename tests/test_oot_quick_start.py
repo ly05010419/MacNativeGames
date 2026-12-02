@@ -321,8 +321,8 @@ class LauncherQuickStart(unittest.TestCase):
             self.build_job.command({'update': '/Apps/Ocarina of Time.app'})
         self.assertIsNone(seen['env'])   # an ordinary update is judged as before
 
-    # the window's half (the card's 快速启动 sends this request; a quick App shown as one): checked in MNG-Launcher, the
-    # Launcher's own repository since 2026-11-20 (tests/test_porting_contract.py)
+    # the window's half (the card's 快速启动 sends this request; a quick App shown as one): checked in
+    # launcher/tests (test_porting_contract.py)
     def test_the_installed_list_names_a_quick_app(self):
         text = (ROOT / 'tools/builder_jobs/installed.py').read_text()
         self.assertIn("'shaders': info.get('MNGShaders') or 'full'", text)
@@ -367,8 +367,8 @@ class QuickStartCarriesDiagnostics(unittest.TestCase):
         self.assertNotIn('diag', tabs.TABS)
         self.assertTrue(all('diag' not in pages for pages in games.PAGES.values()))
         self.assertFalse((ROOT / 'tools/builder_jobs/tab_diag.py').exists())
-        # the window has no such page, and its 快速启动 says it carries the diagnostics: checked in MNG-Launcher, the
-        # Launcher's own repository since 2026-11-20 (tests/test_porting_contract.py)
+        # the window has no such page, and its 快速启动 says it carries the diagnostics: checked in
+        # launcher/tests (test_porting_contract.py)
 
 
 class NoSetuidPs(unittest.TestCase):

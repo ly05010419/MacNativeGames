@@ -110,7 +110,9 @@ def check_setup(work, out, inputs):
     if subprocess.run(['xcrun', '--find', 'clang'], capture_output=True).returncode:
         raise BuildError("Xcode's Command Line Tools are missing: run xcode-select --install")
     pinned_deps(*DEPS)
-    bad = unsafe(work, WORK_UNSAFE, spaces=True)
+    # a space is fine: make is given the work folder through tools/port_app/make_path (a link without one, issue #2284)
+    # and every path in a recipe is quoted (MNG Launcher's work folders can have one)
+    bad = unsafe(work, WORK_UNSAFE, spaces=False)
     if bad:
         raise BuildError(f'the work folder\'s path has {" ".join(repr(c) for c in bad)}, which make cannot handle: {work}\n'
                          f'choose another with --work (for example --work ~/Games/OT0_build)')
@@ -256,7 +258,10 @@ def main(argv):
     app = out / f'{APP_NAME}.app'
     say(f'5/5 app: assembling {app}')
     try:
-        run([*make, 'app', f'APP={app}', f'GAME={update}', f'KEYS={keys}'], logs / 'app.log')
+        # what made the app, as build_app.record_update_source writes it (MNGSourceRepo, MNGWorkFolder, MNGBuildPython):
+        # a rebuild without --work (MNG Launcher, build_app.default_work) reuses this work folder
+        record = [f'MNG_REPO={OT0.parents[1]}', f'MNG_WORK={work.resolve()}', f'MNG_PYTHON={sys.executable}']
+        run([*make, 'app', f'APP={app}', f'GAME={update}', f'KEYS={keys}', *record], logs / 'app.log')
     except BuildError as error:
         shutil.rmtree(app, ignore_errors=True)
         raise BuildError(f'{error}\nthe unfinished app was removed') from None

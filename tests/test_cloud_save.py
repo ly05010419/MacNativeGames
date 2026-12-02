@@ -12,12 +12,14 @@ A, B = 'a' * 32, 'b' * 32
 
 @unittest.skipUnless(sys.platform == 'darwin', 'Foundation requires macOS')
 class CloudSave(unittest.TestCase):
+    source_flags = []   # the game whose cloud_save.m the probe includes (default: Tears of the Kingdom's)
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         cls.exe = Path(cls.temp.name) / 'probe'
-        subprocess.run(['xcrun', 'clang', '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
-                        '-Wno-deprecated-declarations', str(ROOT / 'tests/cloud_save_probe.m'),
+        subprocess.run(['xcrun', 'clang', '-std=gnu11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
+                        '-Wno-deprecated-declarations', *cls.source_flags, str(ROOT / 'tests/cloud_save_probe.m'),
                         '-framework', 'Foundation', '-o', str(cls.exe)], check=True, timeout=90)
 
     @classmethod
@@ -133,3 +135,10 @@ class CloudSave(unittest.TestCase):
             self.run_save(cloud, other, A, 'pull')   # in sync now: still cleaned
             self.assertFalse((current / 'progress 2.sav').exists())
             self.assertEqual((current / 'progress.sav').read_text(), A)
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'Foundation requires macOS')
+class AcnhCloudSave(CloudSave):
+    """Animal Crossing's own copy (games/acnh/runtime/cloud_save.m) takes the same transactions."""
+    source_flags = ['-DGAME_ACNH=1', '-DCLOUD_SAVE_SOURCE="../games/acnh/runtime/cloud_save.m"']
+

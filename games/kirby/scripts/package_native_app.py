@@ -17,6 +17,9 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 GAME = HERE.parent
 EXPECTED = GAME / "assets/expected-v1.0.0.json"
+# MNG Launcher finds and pages the app by its bundle ID (user 2026-12-01: "加入 建议第一批"; tools/builder_jobs/installed.py);
+# until then it was local.projectidea.kirby
+BUNDLE_ID = "org.macnativegames.kirby"
 
 
 def identity(path):
@@ -132,7 +135,16 @@ def require_new_output(output):
         raise ValueError("The output parent directory must already exist")
 
 
-def package(work, data_work, fonts, output, icon=None):
+def update_record(record_work, record_python):
+    """What made the app, for MNG Launcher (build_app.record_update_source's keys): this checkout, the work folder (a
+    rebuild without --work reuses it, build_app.default_work) and the Python that ran the build."""
+    if not record_work:
+        return {}
+    return {"MNGSourceRepo": str(GAME.parents[1]), "MNGWorkFolder": str(Path(record_work).resolve()),
+            "MNGBuildPython": str(record_python or "")}
+
+
+def package(work, data_work, fonts, output, icon=None, record_work=None, record_python=None):
     require_new_output(output)
     expected, verified, rows = verify_inputs(work, data_work, fonts)
     if icon is not None and not icon.is_file():
@@ -187,11 +199,12 @@ def package(work, data_work, fonts, output, icon=None):
         info = {
             "CFBundleDevelopmentRegion": "en", "CFBundleDisplayName": expected["game"],
             "CFBundleLocalizations": ["en", "zh-Hans"],
-            "CFBundleExecutable": "Kirby", "CFBundleIdentifier": "local.projectidea.kirby",
+            "CFBundleExecutable": "Kirby", "CFBundleIdentifier": BUNDLE_ID,
             "CFBundleInfoDictionaryVersion": "6.0", "CFBundleName": "Kirby",
             "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0.0",
             "CFBundleVersion": "1", "LSApplicationCategoryType": "public.app-category.games",
             "LSMinimumSystemVersion": "26.0", "NSHighResolutionCapable": True,
+            **update_record(record_work, record_python),
         }
         if icon:
             clone(icon, resources / "KirbyIcon.icns")
@@ -202,7 +215,9 @@ def package(work, data_work, fonts, output, icon=None):
                    "reference_commit": expected["reference_commit"], "inputs": verified,
                    "packager": identity(Path(__file__)), "launcher_source": identity(HERE / "kirby_app_launcher.c")}
         (resources / "build-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-        subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(output)], check=True)
+        # the bundle ID as the designated requirement (build_app.sign_app): macOS keeps the player's "removable volume"
+        # answer across builds, which an ad hoc signature's code hash does not (tests/test_app_signature_requirement.py)
+        subprocess.run(["codesign", "--force", "--deep", "--sign", "-", f'-r=designated => identifier "{BUNDLE_ID}"', str(output)], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(output)], check=True)
         subprocess.run([str(macos / "Kirby"), "--check"], check=True)
     except BaseException:
@@ -221,6 +236,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new .app path; existing outputs are refused")
     parser.add_argument("--icon", type=Path, help="optional local .icns file")
     parser.add_argument("--verify-only", action="store_true", help="verify prepared inputs without creating or launching an app")
+    parser.add_argument("--record-work", type=Path, help="the work folder to record in Info.plist (MNGWorkFolder)")
+    parser.add_argument("--record-python", type=Path, help="the build's Python to record in Info.plist (MNGBuildPython)")
     args = parser.parse_args()
     work = args.work.resolve()
     data_work = (args.data_work or args.work).resolve()
@@ -229,7 +246,8 @@ def main():
             verify_inputs(work, data_work, args.shared_fonts.resolve())
             print("Prepared inputs match Kirby and the Forgotten Land 1.0.0.")
         else:
-            package(work, data_work, args.shared_fonts.resolve(), args.output.absolute(), args.icon)
+            package(work, data_work, args.shared_fonts.resolve(), args.output.absolute(), args.icon,
+                    args.record_work, args.record_python)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Kirby packaging failed: {error}\n")
 

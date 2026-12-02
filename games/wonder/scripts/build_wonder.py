@@ -191,6 +191,10 @@ def prepare_work(work, python, logs):
     excludes = [f'--exclude=/{name}' for name in ('extracted', 'rewritten', 'build', 'analysis', '.venv', 'tooling', 'Wonder_build')]
     run(['rsync', '-rlpD', '--checksum', '--exclude=__pycache__', '--exclude=*.app/', *excludes, f'{GAME_DIR}/', f'{tree}/'],
         logs / 'sources.log')
+    # its links into the repository's shared/ (runtime/movie_pace.h, …; 3964c8a2) point nowhere in the copy: their files
+    sys.path.insert(0, str(GAME_DIR.parents[1]))
+    from tools.port_app.adapter import resolve_outside_links
+    resolve_outside_links(GAME_DIR, tree, skip=('extracted', 'rewritten', 'build', 'analysis', '.venv', 'tooling', 'Wonder_build'))
     say('1. fetching the pinned SPIRV-Cross sources')
     git_fetch(*SPIRV_CROSS, work / 'src/SPIRV-Cross', logs / 'fetch-spirv-cross.log')
     venv = work / 'venv'
@@ -371,7 +375,7 @@ def data_bundle(tree, logs):
     (tmp / 'Contents/Info.plist').write_bytes(plistlib.dumps(dict(
         CFBundleIdentifier=f'{BUNDLE_ID}.data.{VERSION}', CFBundleName='Game data', CFBundlePackageType='BNDL',
         CFBundleShortVersionString=EXPECTED['display_version'], CFBundleVersion='1')))
-    run(['codesign', '--force', '--sign', '-', tmp], logs / 'sign-data.log')
+    run(['codesign', '--force', '--sign', '-', tmp], logs / 'sign-data.log')   # nested: not the app (a bundle in Contents/Helpers)
     run(['codesign', '--verify', '--strict', tmp], logs / 'verify-data.log')
     stamp.unlink(missing_ok=True)
     if bundle.exists():
@@ -467,14 +471,20 @@ def step_app(tree, out, logs):
                 CFBundleDisplayName=APP_NAME, CFBundlePackageType='APPL', CFBundleShortVersionString=EXPECTED['display_version'],
                 CFBundleVersion=str(EXPECTED['version'] + 1), LSMinimumSystemVersion='26.0', NSHighResolutionCapable=True,
                 LSApplicationCategoryType='public.app-category.action-games', LSSupportsGameMode=True,
-                GCSupportsControllerUserInteraction=True)
+                GCSupportsControllerUserInteraction=True,
+                # what made the app, as build_app.record_update_source writes it: a rebuild without --work (MNG Launcher,
+                # build_app.default_work) reuses this work folder
+                MNGSourceRepo=str(GAME_DIR.parents[1]), MNGWorkFolder=str(tree.parent.resolve()), MNGBuildPython=sys.executable)
     icon = tree / 'build/AppIcon.icns'
     if icon.exists():
         clone(icon, tmp / 'Contents/Resources/AppIcon.icns')
         info['CFBundleIconFile'] = 'AppIcon'
     (tmp / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
     (tmp / 'Contents/PkgInfo').write_bytes(b'APPL????')
-    run(['codesign', '--force', '--sign', '-', tmp], logs / 'sign-app.log')   # a failed seal leaves the installed app alone
+    # the bundle ID as the designated requirement (build_app.sign_app): macOS keeps the player's "removable volume" answer
+    # across builds, which an ad hoc signature's code hash does not (tests/test_app_signature_requirement.py)
+    run(['codesign', '--force', '--sign', '-', f'-r=designated => identifier "{BUNDLE_ID}"', tmp],
+        logs / 'sign-app.log')   # a failed seal leaves the installed app alone
     old_binary = out / 'Contents/Resources/totk/build/totk-native'
     notified = 0
     while old_binary.is_file():   # replacing the resources of a running game is not safe: wait for it to close

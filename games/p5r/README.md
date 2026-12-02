@@ -26,7 +26,15 @@ python3 scripts/build_p5r.py --work $WORK --base "<base 1.0.0>.nsp" --update "<1
 ```
 
 Your own NSPs and keys; the work folder holds game data and must not be shared. `make runtime WORK=$WORK` rebuilds the
-runtime after a source change.
+runtime after a source change. The Mac build makes no shader seed (the Mac app carries none; the runtime translates
+shaders as it meets them): `prepare_p5r_shader_seed.py` is the iPhone / iPad one, still to be written.
+
+One command, as MNG Launcher runs it (the work folder's Python from `requirements.txt`, then `build_p5r.py` and
+`package_app.py`; the American release is told by the NSPs' tickets):
+
+```
+python3 build.py "<base 1.0.0>.nsp" -k prod.keys --update "<1.0.2 update>.nsp" --work $WORK -o "<folder>/Persona 5 Royal.app"
+```
 
 ## The Mac app
 

@@ -29,7 +29,8 @@ from tools.builder_jobs.text import t
 
 KEYMAP = {'oot': 'games/oot/runtime/keyboard_map.h', 'acnh': 'games/acnh/runtime/keyboard_map.h',
           'odyssey': 'games/odyssey/runtime/keyboard_map.h',
-          'eow': 'games/eow/runtime/keyboard_map.h'}   # each game's own copy; the others build with games/totk's
+          'eow': 'games/eow/runtime/keyboard_map.h',
+          'xc3': 'games/xc3/runtime/keyboard_map.h'}   # each game's own copy; the others build with games/totk's
 KEYMAP_DEFAULT = 'games/totk/runtime/keyboard_map.h'
 KEYMAP_INPUT = re.compile(r'\{(\d+), "([a-z0-9_]+)", "')
 

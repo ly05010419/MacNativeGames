@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import build_app  # noqa: E402
 from tools import prebuilt  # noqa: E402
-# a release's source.tar.gz carrying .prebuilt (make_app.source_archive) is checked in MNG-Launcher, the Launcher's own
-# repository since 2026-11-20 (tests/test_porting_contract.py SourceArchive)
+# a release's source.tar.gz carrying .prebuilt (make_app.source_archive) is checked in
+# launcher/tests (test_porting_contract.py SourceArchive)
 
 
 def source_with(root, programs, commit='c0ffee', manifest_commit=None):

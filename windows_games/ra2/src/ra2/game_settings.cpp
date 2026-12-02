@@ -3,6 +3,9 @@
 #include "game_settings.h"
 
 #include <SDL3/SDL.h>
+#if defined(SDL_PLATFORM_MACOS)
+#include <dlfcn.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -40,14 +43,64 @@ bool DesktopPixels(int* w, int* h) {
   return *h > 0;
 }
 
+#if defined(SDL_PLATFORM_MACOS) && defined(__aarch64__)
+// The top inset in points of the screen with the menu bar (SDL's primary
+// display): the camera housing of a MacBook with a notch, 0 without one.
+// A full-screen window starts below it.
+double MacTopInset() {
+  struct EdgeInsets {
+    double top, left, bottom, right;
+  };
+  auto get_class = reinterpret_cast<void* (*)(const char*)>(dlsym(RTLD_DEFAULT, "objc_getClass"));
+  auto sel = reinterpret_cast<void* (*)(const char*)>(dlsym(RTLD_DEFAULT, "sel_registerName"));
+  void* send = dlsym(RTLD_DEFAULT, "objc_msgSend");
+  if (!get_class || !sel || !send) return 0;
+  // [NSScreen screens][0] (mainScreen is the one with the key window).
+  void* screens = reinterpret_cast<void* (*)(void*, void*)>(send)(get_class("NSScreen"), sel("screens"));
+  if (!screens || !reinterpret_cast<unsigned long (*)(void*, void*)>(send)(screens, sel("count"))) return 0;
+  void* screen = reinterpret_cast<void* (*)(void*, void*, unsigned long)>(send)(screens, sel("objectAtIndex:"), 0);
+  if (!screen) return 0;
+  // A struct of four doubles comes back in registers on arm64.
+  return reinterpret_cast<EdgeInsets (*)(void*, void*)>(send)(screen, sel("safeAreaInsets")).top;
+}
+
+// On the Mac: the screen with the menu bar in points, below the notch. One game pixel
+// per point is sharp on a Retina screen (2x2 of its pixels) and fills it
+// in full screen; the battlefield shows more of the map than at 768 lines.
+bool MacScreenPoints(int* w, int* h) {
+  recomp::EnsureSdlVideo();
+  const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+  if (!m || m->w <= 0 || m->h <= 0) return false;
+  // Retina only: on a 1x screen a point is a pixel, and its points (an
+  // external 3440x1440 at 1x) would only make every unit smaller, no
+  // sharper; the 768-line rule stays there (after PR #2440).
+  if (m->pixel_density < 2) return false;
+  *w = std::max(m->w, m->h);
+  *h = std::min(m->w, m->h);
+  // Below a notch a full-screen window is one point shorter than the safe
+  // area (16-inch MacBook Pro: inset 32 of 1117 points, the window 1084).
+  if (const double inset = MacTopInset(); inset > 0) *h -= int(std::ceil(inset)) + 1;
+  return *h > 0;
+}
+#endif
+
 bool Parse(const std::string& spec, int* w, int* h) {
   if (spec == "auto") {
     int dw, dh;
     if (!DesktopPixels(&dw, &dh)) return false;
     *h = kHeight;
+#if defined(SDL_PLATFORM_MACOS) && defined(__aarch64__)
+    // A screen at least 768 points tall (below the notch): its own height.
+    int pw, ph;
+    if (MacScreenPoints(&pw, &ph) && ph >= kHeight) {
+      *h = ph;
+      dw = pw;
+      dh = ph;
+    }
+#endif
     // A multiple of 8, never narrower than the 4:3 mode at that height
     // nor than the menus.
-    *w = std::max({kMenuWidth, kHeight * 4 / 3, int(std::lround(double(kHeight) * dw / dh / 8.0)) * 8});
+    *w = std::max({kMenuWidth, *h * 4 / 3, int(std::lround(double(*h) * dw / dh / 8.0)) * 8});
     return true;
   }
   return std::sscanf(spec.c_str(), "%dx%d", w, h) == 2 && *w >= 640 && *h >= 480;

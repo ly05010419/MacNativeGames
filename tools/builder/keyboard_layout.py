@@ -42,7 +42,8 @@ TITLES = {
 # A game whose buttons' uses are not confirmed yet names them by the button alone (Ocarina of Time, 2026-11-13; the uses
 # in TITLES are Zelda TotK / BotW's).
 PLAIN = {'a': 'A', 'b': 'B', 'x': 'X', 'y': 'Y', 'plus': 'Plus', 'minus': 'Minus'}
-PLAIN_GAMES = ('oot', 'eow')   # Echoes of Wisdom (2026-11-17): its uses are not all confirmed either (games/eow/README.md)
+PLAIN_GAMES = ('oot', 'eow', 'xc3')   # Echoes of Wisdom (2026-11-17): its uses are not all confirmed either (games/eow/README.md);
+# nor are Xenoblade Chronicles 3's (2026-12-01)
 
 
 def titles(game):
@@ -101,6 +102,19 @@ DEFAULTS = {
         'camera_up': ('arrow_up',), 'camera_down': ('arrow_down',),
         'camera_left': ('arrow_left',), 'camera_right': ('arrow_right',),
         'screenshot': ('p',),
+    },
+    # Xenoblade Chronicles 3 (2026-12-01): its runtime's GAME_XC3 table (games/xc3/runtime/keyboard_map.h keymap_default),
+    # the keys of games/xc3/README.md; no key takes a screenshot by default (tests/test_launcher_xc3.py compares the two)
+    'xc3': {
+        'a': ('j',), 'b': ('k', 'space'), 'x': ('i',), 'y': ('u',),
+        'lstick': ('z',), 'rstick': ('c',), 'l': ('q',), 'r': ('e',),
+        'zl': ('option',), 'zr': ('shift',),
+        'plus': ('return',), 'minus': ('tab', 'escape'),
+        'left': ('f',), 'up': ('t',), 'right': ('h',), 'down': ('g',),
+        'move_up': ('w',), 'move_down': ('s',), 'move_left': ('a',), 'move_right': ('d',),
+        'camera_up': ('arrow_up',), 'camera_down': ('arrow_down',),
+        'camera_left': ('arrow_left',), 'camera_right': ('arrow_right',),
+        'screenshot': (),
     },
 }
 

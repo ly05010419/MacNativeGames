@@ -6,6 +6,11 @@ Kirby and the Forgotten Land (**1.0.0**) running natively on Apple silicon Macs,
 
 ## Build
 
+**MNG Launcher** builds it too (since 2026-12-01): drop the game file, `prod.keys` and, for an NSP, a firmware or
+shared-fonts folder. It runs `games/kirby/build.py`, which runs `scripts/build_kirby.py` with the Launcher's work folder
+and app, and records the work folder in the app (`MNGWorkFolder`) so a rebuild reuses it. The app's bundle ID is
+`org.macnativegames.kirby` (until 2026-12-01 `local.projectidea.kirby`).
+
 You need an Apple silicon Mac with macOS 26 or later, the Xcode command line tools, [Python 3.14](https://www.python.org/downloads/macos/) (opus and libvpx come with the build, pinned; no Homebrew),
 your base game 1.0.0 (`01004D300C5AE000`, NSP or XCI) and `prod.keys` from your own Switch. An NSP carries no system
 fonts: add `--firmware <unpacked firmware NCA folder>` or `--shared-fonts <a font folder from an earlier build>` (an
@@ -94,7 +99,7 @@ list serves all of them.
 your save with an empty shader cache: Continue on the title, then 60 s forward. It then sums the runtime's long-frame
 lines (`[长帧]`) and its counts of libraries loaded precompiled (`预编译加载`) versus compiled in play (`现编`). macOS
 keeps its own cache of compiled Metal code, in `com.apple.metal` under `getconf DARWIN_USER_CACHE_DIR` and in the app's
-`local.projectidea.kirby` folder there. For a true first session, move both aside for the run and put them back after.
+`org.macnativegames.kirby` folder there (`local.projectidea.kirby` for an app built before 2026-12-01). For a true first session, move both aside for the run and put them back after.
 
 M5 Pro, macOS 27.0.1, both Metal caches empty, 2026-10-28:
 

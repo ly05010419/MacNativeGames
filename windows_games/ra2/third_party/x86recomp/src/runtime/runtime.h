@@ -87,6 +87,19 @@ struct GameConfig {
   // its direction, for games that scroll there; Query: the game project
   // reads it (StickDeflection) and scrolls the view itself.
   bool show_fps = false;
+
+  // For games that quit only from their own menu and ignore WM_CLOSE: when
+  // the player asks to quit (the window's close button, Cmd+Q) and the game
+  // is still running this many milliseconds later, the process ends. 0:
+  // WM_CLOSE only.
+  uint32_t quit_grace_ms = 0;
+
+  // For games that scroll at the screen's edges, on the Mac: full screen
+  // hides the Dock and the menu bar, and grabs the pointer while the game
+  // draws its own cursor (the Windows one hidden): virtual and held at the
+  // screen's edges, so hot corners are never reached either. Let go while
+  // the Windows cursor shows (menus).
+  bool grab_in_fullscreen = false;
   enum class Stick { None, EdgeScroll, Query };
   Stick touch_stick = Stick::None;
   // Round buttons on an arc around the stick (shown with it), at `angle`
