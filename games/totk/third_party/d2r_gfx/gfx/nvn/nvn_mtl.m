@@ -12773,8 +12773,9 @@ static void offline_depth_mode(const char *depth) {
    TOTK_PIPELINE_ARCHIVE_HOST=1, run from the app's own build folder, makes them from the libraries the Mac game loads
    itself (shader-libs, shader_lib_prebuilt) in files of the Mac's size; they are this Mac's GPU code already, so they go
    into the app as they are. The JSON names the GPU architecture the files are for. */
-/* The window closes (frontend.m, before _exit): what the Metal 4 archive captured and has not written yet (the timer
-   writes 10 s after the last capture) is written now, waiting up to 10 s. Nothing to do for other games. */
+/* The window closes (frontend.m, before _exit, which skips atexit): the device list's queued rows are written, in every
+   game; and in Ocarina of Time what the Metal 4 archive captured and has not written yet (the timer writes 10 s after the
+   last capture) is written now, waiting up to 10 s. */
 void mtl_pipeline_archive_quit(void) {
     dispatch_sync(pso_user_queue(), ^{});   // the device list's last rows (pso_user_record)
 #ifdef PSO4_BUILT
