@@ -28,7 +28,7 @@ donor's `SHA256SUMS` lists, at the digests it lists.
 
 ## What S1 and S2 changed in the copied files
 
-The manifest pins each file's SHA-256 **as the donor has it**, so these eighteen show up as a diff against the
+The manifest pins each file's SHA-256 **as the donor has it**, so these nineteen show up as a diff against the
 pin rather than a mismatch in it:
 
 **The hole this used to leave, and its closing (E-COPIES-1, 2026-11-29):** until this story the integrity
@@ -36,17 +36,17 @@ check *exempted* these files, because the only pin they had was the donor's. Ins
 was not caught** — protection for the other 444 copies, which is not the same thing as protection for the
 copy, and the document said so rather than describing it as more.
 
-They are now pinned twice over. Each of the eighteen carries an **`ours_sha256`** in `aoc-import.json`,
+They are now pinned twice over. Each of the nineteen carries an **`ours_sha256`** in `aoc-import.json`,
 beside the donor's `sha256`, which stays exactly as the donor has it. `test_every_copy_is_the_bytes_of_its_own
 _pin` compares all 460 against a pin of their own and **nothing is exempt**:
 
 | the file is | pinned by | a mismatch means |
 |---|---|---|
 | a copy we have not changed (444) | `sha256`, the donor's bytes at `commit` | an undeclared change, or a wrong pin |
-| one of the eighteen we adapted | `ours_sha256`, our own bytes | an edit inside our adaptation that nobody re-pinned |
+| one of the nineteen we adapted | `ours_sha256`, our own bytes | an edit inside our adaptation that nobody re-pinned |
 
 **What it costs, stated plainly:** exactly what this document said it would. A story that changes one of the
-eighteen has to re-pin it, with `scripts/repin_copies.py --write`. That tool **writes nothing by default**: it
+nineteen has to re-pin it, with `scripts/repin_copies.py --write`. That tool **writes nothing by default**: it
 prints which pins are stale and stops, because a tool that re-pins whatever is on disk the moment the check
 goes red would bless an accidental edit as readily as a deliberate one — the point of the check is that a
 person reads the diff first. It also refuses to give a pin to a file this table does not declare, so the
@@ -54,11 +54,11 @@ declaration comes before the pin, and `test_the_manifest_and_the_document_declar
 the two lists identical.
 
 `test_the_integrity_check_fires_when_it_should` is what shows the check bites, in four parts: compared against
-the donor instead, exactly these eighteen come back; then each of the eighteen is reded on its own **twice**,
+the donor instead, exactly these nineteen come back; then each of the nineteen is reded on its own **twice**,
 once by doctoring its pin and once by a real one-byte edit to a **copy** of the file in a temporary directory,
 so the check is shown to read the file's current bytes and not merely to compare two strings; and last, an
 `ours_sha256` that is the donor's own hash has to be reported as a claimed change that is not there. The
-checkout is never written: the test holds the eighteen files' digests from before it ran and compares them
+checkout is never written: the test holds the nineteen files' digests from before it ran and compares them
 afterwards.
 
 | file | change |
@@ -67,6 +67,7 @@ afterwards.
 | `scripts/build_hwde.py` (from `build_aoc.py`) | this game's identity and bundle; the DLC path removed; **every phase past `inspect` held behind the ABI gate and, since S2, behind the first-boot hold** (`first_boot_hold()`, `assets/first-boot.json`); `stage()` regenerates the gate's assertion header |; since 2026-11-29 the build reads its OWN lock (`build_hold()`), separate from the boot's, because a build starts nothing and what it produces is something to read
 | `scripts/run_hwde.py` (from `run_aoc.py`) | this game's identity; **refuses to start while the gate is shut or the first boot is held** |; it ends by printing `scripts/boot_report.py --read` on its own session, so one watched boot produces a page and not a path to a log
 | `runtime/host/front_mac.m` | the day's active-player report said `@"aoc"`, which would have counted this game as the donor; it says `@"hwde"` and is registered in `tests/test_active_players.py`. **Since 2026-12-02**: `check_captures_reached_the_map()`, which fails the build unless every file the profile's `glslc_capture.tsv` names is IN the shader map the split wrote — after the shaders phase and again inside `package()`, because `--phase package` runs on its own and complete libraries for an incomplete map is exactly what signed a package and exited 0 on 2026-12-02. Counting 1,004 is the weaker check and deliberately not the one made |
+| `scripts/pso_seed.py` | the header line that names the script, which has to say this game's path, and a docstring note on why `games/aoc` is the right donor and not merely the nearest: `runtime/gfx/nvn/nvn_pso_skey.h` and `nvn_pso_norm.h` are byte for byte the same here and in `games/aoc` (`5ccab5ae…`, `7b1ee296…`) and differ in `games/la` and `games/ss`, so the key it reads and the normalization it applies are this game's own. The layout is still read from THIS game's header every run (`scripts/pso_skey_layout.m`, the donor's bytes untouched, built against `runtime/gfx/nvn`), never assumed from the donor |
 | `runtime/host/front_settings.m` | the donor's own macOS 27 crash fix, taken on 2026-12-02 (`e1767405`, one hunk, +13 lines): `monospacedSystemFontOfSize:weight:` is declared nonnull and returns nil now and then while other threads of the process make fonts, a nil value in an `NSDictionary` literal throws, and a throw inside `drawRect:` ends the app (AppKit's `_crashOnException:`). `hud_text_style()` leaves a nil value out and `DmFrameGraph`'s `drawRect:` makes its font once and keeps it. Reachable here: this file builds that view at line 267 and the machine is macOS 27.2.1. Taken as an adaptation rather than by moving the import, so the donor's `sha256` stays at the pinned commit and the `nvn_mtl.m` update stays untaken |
 | `runtime/gfx/nvn/hle_nvn.c` | includes the gate's generated assertions at its end, after every `FITS` pair is in scope; and the **descriptor pools' whole state moved into the host's own table** (`dpool_e`, with `dpool_get` / `dpool_init` / `dpool_final` / `dpool_slot` replacing `dpool_add` / `dpool_base`), so nothing is written inside the game's `NVNtexturePool` / `NVNsamplerPool`: that is what took the ABI gate from shut to open |
 | `runtime/gfx/nvn/nvn_obj.h` | `dpool_t` and its two `FITS` pairs removed with that change; `p_set_pool.pool` is now `const void *`, the game's pointer as an opaque key; `NVN_DPOOL_IDS_MAX`, the host's ceiling on descriptor IDs per kind, declared here because both `hle_nvn.c` and `nvn_mtl.m` read it |

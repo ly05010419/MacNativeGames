@@ -1204,3 +1204,51 @@ dos se podían medir, y medidas me desmienten.
 - Y los contadores de audio dicen que el dispositivo nunca se quedó sin datos, no que suene bien. Lo que
   acredita que suena bien sigue siendo el oído del dueño el 2026-12-01: «se escucha perfecto, solo un
   tartamudeo al principio».
+
+## La semilla de precalentado, sembrada y medida con A/B (2026-12-02)
+
+`runtime/games/0100AE00096EA000/pso_manifest.tsv`, que venía vacío desde el principio, lleva ahora **376
+filas: 194 shaders y 182 tuberías**, fundidas por `scripts/pso_seed.py` de cinco sesiones reales
+(`play-6-clean`, `play-7-smoke`, `play-5-battle`, `play-3-audio` —la del dueño— y `cam-1-probe`) y
+**validadas una por una contra el `shader_map.tsv` construido**: ninguna fila nombra un shader que la app no
+tenga. La cabecera nombra cada grabación con su SHA-256. El sembrador y su `pso_skey_layout.m` vienen de
+`games/aoc`, que es el donante correcto por medida y no por cercanía —`nvn_pso_skey.h` y `nvn_pso_norm.h` son
+byte a byte iguales aquí y allí, y distintos en `games/la` y `games/ss`—, y aun así el layout se lee de la
+cabecera **de este juego** en cada ejecución.
+
+**El A/B, con el mismo binario y el mismo guion.** Una sola build (`s6-seed`), dos pasadas que sólo se
+diferencian en `DM_PSO_MANIFEST=off`, y el recorrido no conducido a mano sino un `DM_KEYS` por **número de
+fotograma** sacado del log de `play-7-smoke`, de modo que las dos hacen literalmente lo mismo. Perfiles
+desechables, sin capturas periódicas. Las dos llegaron al fotograma ~12.855 en 236,8 s.
+
+**Lo que la semilla hace, y lo hace del todo:**
+
+| | sin semilla | con semilla |
+|---|---|---|
+| tuberías creadas sobre la marcha | **150** / 60,5 ms | **1** / 0,2 ms |
+| librerías cargadas sobre la marcha | 169 / 43,0 ms | **2** / 2,4 ms |
+| precalentadas y usadas | 0 / 0 / 0 | **192 shaders / 181 tuberías** |
+
+**Y lo que NO hace, que es lo que hay que decir igual de claro: en este recorrido no mejora el ritmo.**
+
+| ventana | | p50 | p95 | p99 | max | > 33 ms |
+|---|---|---|---|---|---|---|
+| sesión entera | sin | 16,68 | 33,41 | 34,60 | 82,9 | 978 (7,6 %) |
+| | con | 16,68 | 33,40 | 34,30 | 82,4 | 998 (7,8 %) |
+| combate | sin | 16,68 | 16,98 | 17,43 | 22,9 | **0** |
+| | con | 16,68 | 17,00 | 17,28 | 22,3 | **0** |
+
+En el tramo de combate **ninguna de las dos pasadas tiene un solo fotograma por encima de 33 ms**, y eso con
+39 tuberías construidas en marcha en la pasada sin semilla. Los 352 fotogramas largos a intervalo 1 de la
+sesión entera siguen igual en las dos: la semilla no los toca.
+
+Esto **confirma por intervención** lo que la auditoría me hizo medir antes por correlación: las tuberías
+nunca fueron el tartamudeo. 150 construcciones costaron 60,5 ms **en total** repartidos en 12.850 fotogramas,
+0,40 ms cada una, y así repartidas no empujan ningún fotograma fuera de presupuesto.
+
+**El límite de esta medida, y es grande**: se hizo con la caché Metal del sistema **caliente**, después de un
+día entero de sesiones con estos mismos shaders. Por eso cada tubería costó 0,40 ms. En una instalación nueva
+cuestan mucho más —el README de AoC lo cifra en unos 14 s de precalentado con caché vacía frente a 0,1 s con
+ella llena—, así que **este A/B mide el caso barato**. Lo que acredita es que la semilla sustituye el trabajo
+síncrono por trabajo de arranque, no cuánto se nota en una máquina que ve el juego por primera vez. Eso
+necesita una máquina con la caché limpia, y aquí no la hay.
