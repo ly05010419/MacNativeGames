@@ -10,7 +10,7 @@ enum { SPATIAL_EMITTER = 1, SPATIAL_ACQUIRE, SPATIAL_GAIN, SPATIAL_REQUEST, SPAT
 
 /* Little-endian records. For EMITTER, owner is the AssetExecutor and object
    is the AAL sound. Its snapshot includes the emitter pointer at +0x168.
-   ACQUIRE and GAIN carry VoiceInfo+0x40 (the Audren id and node id).
+   ACQUIRE and GAIN carry VoiceInfo+0x10 (the Audren id and node id).
    REQUEST carries that same pair from the submitted AudrenVoiceIn. */
 typedef struct {
     uint32_t kind, sample;

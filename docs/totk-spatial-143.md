@@ -31,7 +31,7 @@ In one local loaded-save run:
 - Recomputed local coordinates using sampled poses had median error 3.41e-6 units and maximum error 2.05 units during movement. These comparison poses can be 50 ms older than rendering; this is not a simultaneous-sample exactness claim.
 - The current 5.1.2 device received nonzero output on both height channels, with zero reported Apple render failures in that run.
 
-This is scene-level evidence, not exhaustive emitter validation. Total trap rate and CPU cost have not been measured. Trace counts alone would undercount traps rejected by the channel/filter checks.
+This is scene-level evidence, not exhaustive emitter validation. Follow-up [performance measurements](totk-spatial-performance.md) count all recognized trap hits and sample handler CPU with coordinate/PCM tracing disabled. Trace-record counts alone would undercount traps rejected by the channel/filter checks.
 
 ## Reproducible checks
 
@@ -44,10 +44,10 @@ Seven exact layout tags are accepted: stereo, 5.1, 7.1, 5.1.2, 5.1.4, 7.1.2 and 
 ## Merge blockers / remaining work
 
 - On a renderOffline failure, successfully submitted objects are currently missing from the game's bed; a same-block fallback still needs implementation and a failure-injection test.
-- The VR tap and diagnostic capture currently consume the bed before the object result. Object-inclusive capture/taps are not fixed.
+- The VR tap and diagnostic capture currently consume the bed before the object result. Object-inclusive capture/taps are not fixed. The temporary workaround is to turn spatial audio off and restart before recording or VR streaming.
 - Object voices bypass original game submix effects, so reverb and balance can differ.
 - Source-coordinate and 7.1.4 channel-order checks need automated coverage beyond the current local evidence.
-- Trap frequency and CPU cost need measurement with diagnostics disabled.
+- Wider scene/stress performance validation remains beyond the initial [local measurements](totk-spatial-performance.md).
 - Coordinate with #2315 and layer objects onto its device routes. The current optional output path is not integrated with that PR. Headphones/AirPods and built-in-speaker routing need that work; opting in currently selects external-speaker rendering even for a stereo device.
 - iOS excludes `spatial_output.m`; no iOS App build or physical iOS test was performed in this revision.
 
