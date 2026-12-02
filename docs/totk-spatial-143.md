@@ -41,14 +41,14 @@ This is scene-level evidence, not exhaustive emitter validation. Follow-up [perf
 
 Seven exact layout tags are accepted: stereo, 5.1, 7.1, 5.1.2, 5.1.4, 7.1.2 and 7.1.4. Offline layout renders produced finite nonzero samples, but there is not yet an automated 7.1.4 channel-order assertion. Only 5.1.2 hardware was exercised.
 
-## Merge blockers / remaining work
+## Known limitations and remaining work
 
-- On a renderOffline failure, successfully submitted objects are currently missing from the game's bed; a same-block fallback still needs implementation and a failure-injection test.
+- On a renderOffline failure, the result frame remains cleared and replaces every physical output channel in pull: the entire 5 ms block is silent, including the game bed. Same-block original-mix fallback and a failure-injection test are still needed.
 - The VR tap and diagnostic capture currently consume the bed before the object result. Object-inclusive capture/taps are not fixed. The temporary workaround is to turn spatial audio off and restart before recording or VR streaming.
 - Object voices bypass original game submix effects, so reverb and balance can differ.
 - Source-coordinate and 7.1.4 channel-order checks need automated coverage beyond the current local evidence.
 - Wider scene/stress performance validation remains beyond the initial [local measurements](totk-spatial-performance.md).
-- Coordinate with #2315 and layer objects onto its device routes. The current optional output path is not integrated with that PR. Headphones/AirPods and built-in-speaker routing need that work; opting in currently selects external-speaker rendering even for a stereo device.
+- #2315 and this PR overlap in audio_mixer.c, audio_renderer.c and audio_routing/probe.c. Merge order is the maintainer's decision; whichever lands second needs a rebase. Opting in currently selects external-speaker rendering even for stereo, so headphone/AirPods handling or a multichannel-only restriction remains needed.
 - iOS excludes `spatial_output.m`; no iOS App build or physical iOS test was performed in this revision.
 
 This work should remain a draft until those blockers are addressed.
