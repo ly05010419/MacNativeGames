@@ -842,6 +842,9 @@ static void apply_settings(void) {
     NSString *font = [res stringByAppendingPathComponent:@"font"]; setenv("TOTK_FONT_DIR",font.fileSystemRepresentation,1);
     // Same player environment as the Mac launcher (app/launcher.m); the bundle is read-only, so state goes to Documents.
     setenv("TOTK_PROFILE_DIR",[docs stringByAppendingPathComponent:@"save"].fileSystemRepresentation,1);
+    // the button map and the controller type (controls.txt, controller-type.txt beside it: shared/runtime/gamepad_core.h,
+    // gamepad_settings.h), as the Mac launcher sets it (app/launcher.m); without it both were ignored (issue #2459)
+    setenv("TOTK_CONTROLS",[docs stringByAppendingPathComponent:@"controls.txt"].fileSystemRepresentation,0);
     setenv("TOTK_GAME_SLOT_DIR",[docs stringByAppendingPathComponent:@"game-slot"].fileSystemRepresentation,1);
     setenv("TOTK_ROMFS_PROOF_DIR",docs.fileSystemRepresentation,1);   // hash the 17 GB RomFS once, not on every launch
     for (NSString *name in @[@"TOTK_GPU_ALLOW_SUBMIT",@"TOTK_GPU_WIDEN",@"TOTK_GPU_BLOCKRT",@"TOTK_GPU_MIDCLEAR"]) setenv(name.UTF8String,"1",1);
