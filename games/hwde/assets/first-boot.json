@@ -1,10 +1,10 @@
 {
- "note": "Two locks, read separately: build_hwde.build_hold() and build_hwde.first_boot_hold(). Neither is lifted by the ABI gate, the pins or the object sizes \u2014 they answer a different question. Lifting one does not lift the other, and tests/test_s2_abi_sizes.py is what holds that apart.",
+ "note": "Two locks, read separately: build_hwde.build_hold() and build_hwde.first_boot_hold(). Neither is lifted by the ABI gate, the pins or the object sizes — they answer a different question. Lifting one does not lift the other, and tests/test_s2_abi_sizes.py is what holds that apart.",
  "build": {
   "authorised": true,
   "authorised_by": "Albert (the owner), in the session chat: \"Si, construye\"",
   "authorised_on": "2026-11-29",
-  "why": "Authorised on 2026-11-29. Held until then, and the reason is kept because it is why the two locks are separate at all: a build writes a host and a package and starts NOTHING, so what it produces is something to READ -- which services this game asks for that the donor's host does not answer, and where it stops. Until the split on 2026-11-29 the only way to get that first readable fact was to authorise the boot as well, because both sat behind one flag. The run section below is untouched by this and stays held.",
+  "why": "Authorised on 2026-11-29. Held until then, and the reason is kept because it is why the two locks are separate at all: a build writes a host and a package and starts NOTHING, so what it produces is something to READ -- which services this game asks for that the donor's host does not answer, and where it stops. Until the split on 2026-11-29 the only way to get that first readable fact was to authorise the boot as well, because both sat behind one flag. The run section below is untouched by this and stays held. NOTE 2026-12-02: the sentence above says a build starts NOTHING. That stopped being literally true today. The shaders phase now boots the game ONCE, headless and silent, in a disposable profile under the work folder, bounded and stopping as soon as it has the seven shaders this game compiles at run time through its own GLSLC; no game file holds them, and without that run a clean build is seven shaders short and only says so in a log nothing reads. It is announced on the console while it runs. This note does not change this authorisation or the run section below, and it is not the agent granting itself one: the boot the run lock guards is a session the owner watches and plays, and that stays held by its own flag.",
   "to_lift": "the owner sets authorised to true here and records who and when. Nothing else lifts it."
  },
  "run": {
@@ -12,7 +12,7 @@
   "authorised_by": "Albert (the owner), in the session chat: \"Si, arranca\"",
   "authorised_on": "2026-11-29",
   "authorised_for": "the first boot: one bounded session through scripts/run_hwde.py, 60 seconds, --window, a disposable profile under <work>/validation, and no --audio. The owner looks at the window himself; this agent cannot see the screen.",
-  "why": "Authorised on 2026-11-29, after the build. Held until then: The first boot is held for the owner's own go-ahead. The ABI gate being open says one thing only: the host cannot overflow this game's NVN objects. It does not say the host has been adapted to this game \u2014 it is still the donor's, shaped for SDK 16 service and object layouts, and this game is SDK 3.5.1 (story S2). Running it now would be the uncontrolled first boot the gate exists to prevent, with the gate's own guarantee misread as permission.",
+  "why": "Authorised on 2026-11-29, after the build. Held until then: The first boot is held for the owner's own go-ahead. The ABI gate being open says one thing only: the host cannot overflow this game's NVN objects. It does not say the host has been adapted to this game — it is still the donor's, shaped for SDK 16 service and object layouts, and this game is SDK 3.5.1 (story S2). Running it now would be the uncontrolled first boot the gate exists to prevent, with the gate's own guarantee misread as permission.",
   "to_lift": "the owner says so, and this file records who and when. Nothing in the gate, the pins or the sizes lifts it: they answer a different question."
  },
  "blocks": [

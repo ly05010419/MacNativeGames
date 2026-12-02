@@ -1086,3 +1086,54 @@ shaders. Los siete son contenido derivado del juego: la solución es **producirl
 Consecuencia práctica, para que nadie la pase por alto: hoy **no existe una build que sea a la vez completa y
 parcheada**. La única con la captura es el work dir viejo, cuyo host es del 1 de diciembre y no lleva el
 arreglo de macOS 27; la parcheada es la limpia, y va corta de siete shaders.
+
+## La captura conectada: `s5-clean` reconstruye los 1.004 sin tocar nada a mano (2026-12-02)
+
+El hueco era una llamada. `capture_glslc()` ya hacía bien el trabajo —perfil desechable, plazo, predicado que
+corta en cuanto tiene lo que falta, `BuildError` con las últimas 40 líneas del log si se queda corto— y sólo
+se alcanzaba desde el `main()` del NSP completo. Ahora se llama también desde `extracted_main()`, **antes del
+split**, que es quien lee la carpeta, y **sólo si el perfil nombra lo que quiere**.
+
+El agujero de fondo era otro y más feo: `glslc_wanted()` sacaba la lista de lo exigido del `shader_map.tsv`,
+que es **salida** del build. En una carpeta limpia no existe, así que sólo podía contestar «no hace falta
+nada». Ahora lee primero `runtime/games/0100AE00096EA000/glslc_capture.tsv`, una tabla nuestra con los siete
+nombres, como ya hacían `vk_capture.tsv` y `gl_capture.tsv` para las otras dos APIs de captura. **Se versionan
+los nombres, no los bytes**: los `.glslc` son contenido derivado y siguen fuera del repositorio.
+
+**Construcción limpia en `s5-clean`, directorio nuevo y vacío, medida:**
+
+```
+[3/6] GLSLC capture (0:01): 7 shaders in 0:01
+[4/6] shader split (0:06): 1,004 shaders
+[5/6] Mac shaders (0:39): 1,004 of 1,004 shaders ready (0 from the cache)
+```
+
+- **El desglose del mapa coincide exactamente con el de la referencia**, `ps_other.bin` 6 y `vs_other.bin` 1
+  incluidos; el build sin captura (`s4-clean`) no tiene ninguno de esos dos paquetes. Misma cuenta en los
+  otros seis: cs 29, gs 2, ps_data 574, ps_main 32, vs_data 347, vs_main 13.
+- **`build/logs/shader_split.log` ya no tiene ninguna `[RED]`** (antes, la de la captura ausente).
+- La corrida de captura **cierra limpia**: su log termina en `graceful exit done (0.000 s)`.
+
+**La comprobación que se añadió, y lo que NO comprueba.** `check_captures_reached_the_map()` hace dos
+preguntas distintas en los dos sitios que pueden contestarlas: **por nombre** sobre la carpeta de captura, que
+es donde se decide «los siete que conocemos y no siete cualesquiera», y **por cuenta** sobre el mapa, porque
+el mapa nombra los shaders por hash de sección de control y no se puede buscar en él por nombre de fichero —
+lo que sí se puede es exigir que la captura aporte tantas filas `*_other.bin` como ficheros tiene. **Contar
+1.004 es la comprobación débil y a propósito no es la que se hace**: un mapa puede llegar a un número con los
+shaders equivocados dentro.
+
+Mi primera versión de esa comprobación buscaba en el mapa la forma `/glslc_capture/<nombre>#`, que es la del
+donante y **este juego no usa**: su mapa tiene cuatro columnas y no menciona `glslc` ni en el build viejo ni
+en el nuevo. El build limpio ya estaba bien y mi verificación lo declaró roto. Corregida contra los mapas
+reales.
+
+**Control negativo, en el producto y no en un test**: `--phase package` sobre `s4-clean`, el build sin
+captura, **se niega** — `exit 1`, nombra los siete que faltan y no crea ninguna `.app`. Antes ese mismo
+directorio firmó un paquete y salió con 0.
+
+**Y la build limpia se juega.** Sesión `s5-clean/validation/play-6-clean`: `FATAL: 0`, `[RED]: 0`, 4.320
+fotogramas presentados, el **diálogo inicial aparece dibujado** y la pantalla de título sale entera, escena 3D
+y texto incluidos. No hay pantalla negra.
+
+Queda dicho lo que esto no cubre: el aviso de que los compiladores de este Mac no son los que probaron los
+shaders sigue ahí, así que una reconstrucción limpia hoy no es byte a byte la cadena probada.

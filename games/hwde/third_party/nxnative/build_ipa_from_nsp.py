@@ -864,7 +864,15 @@ def rewrite(py, repo, exe_dir, out, env, logs, g):
 GLSLC_SECS = 30   # the longest capture run: Three Houses compiles its 9 shaders within 1.2 s of boot, and the run stops as soon as every file the profile names is there
 
 
-def glslc_wanted(g):   # the capture files the profile's shader map was built from (column 5: /glslc_capture/<name>#GLSLC@…); None without any (a provisional profile)
+def glslc_wanted(g):   # the capture files this game needs: the profile's own table first, else the ones its shader map was built from (column 5: /glslc_capture/<name>#GLSLC@…); None with neither (a provisional profile)
+    # MacNativeGames (HWDE): the table comes first because the shader map is an OUTPUT of the build. On a clean
+    # work folder there is no map yet, so the map alone can only ever say "nothing is wanted", the capture run
+    # stops at its timeout with whatever it happened to get, and a build that is short of shaders still succeeds.
+    # The profile's glslc_capture.tsv names the files this game's capture must hold, the way vk_capture.tsv and
+    # gl_capture.tsv already do for the other two capture APIs (CAPTURES above).
+    try: names = {l.strip() for l in g.table('glslc_capture.tsv').read_text().splitlines() if l.strip() and not l.startswith('#')}
+    except OSError: names = set()
+    if names: return names
     try: t = g.table('shader_map.tsv').read_text(errors='replace')
     except OSError: return None
     return set(re.findall(r'/glslc_capture/([0-9a-f]{16}\.glslc)#', t)) or None
@@ -1513,6 +1521,12 @@ def extracted_main(args):
         check_prereqs(env,xlate,mac=True)
         sh=work/'shader'
         # Tables are generated privately from this input, never another game's map.
+        # MacNativeGames (HWDE): capture the shaders the game compiles at run time BEFORE splitting, as the full
+        # NSP main() does. Without this the strict --extracted path went from rewrite() straight to split_shaders()
+        # and a clean work folder silently lost them: 997 shaders instead of 1,004, a [RED] in a log nobody opens
+        # and exit 0 (measured 2026-12-02, games/hwde/docs/reference/game-facts.md). It runs only for a game whose
+        # profile names the files it wants, so nothing boots for a game that compiles none.
+        if glslc_wanted(g): capture_glslc(repo,{args.package:game},args.package,patched,work,env,logs,g)
         pkey=split_shaders(py,repo,[game/'RomFS'],[game/'ExeFS/main'],sh/'pkg',env,logs,g,
                           provisional=not g.table('shader_map.tsv').exists())
         build_shaders(py,repo,sh,xlate,env,logs,g,pkey,mac=True)

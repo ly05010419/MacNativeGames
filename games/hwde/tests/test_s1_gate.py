@@ -442,6 +442,7 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
             'scripts/service_fields.py',
             'docs/reference/service-surface.md',
                 'runtime/games/0100AE00096EA000/game.tsv',
+                'runtime/games/0100AE00096EA000/glslc_capture.tsv',
                 'runtime/gfx/tests/t_dpool.c',           # ours: the descriptor-pool side table's test
                 'runtime/gfx/tests/t_nv_meminfo.c',      # ours: the two nv:: memory-info readers' test
                 'runtime/host/tests/t_audren_lock.c',   # ours: the audren update lock, measured before either mutex pair is resolved

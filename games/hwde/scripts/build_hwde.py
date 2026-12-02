@@ -9,8 +9,17 @@ nothing else does.
 
 Behind a second lock too: assets/first-boot.json, whose `build` section authorises building and whose
 `run` section authorises the boot. They are separate (build_hold() and first_boot_hold()) because a
-build starts nothing -- it writes a host and a package, and what comes out is something to read. This
-script never runs the game; scripts/run_hwde.py does, and that one reads the boot's lock.
+build starts nothing of the owner's -- it writes a host and a package, and what comes out is something
+to read.
+
+That separation held until 2026-12-02, and the exact wording has to change with it: the shaders phase
+now BOOTS THE GAME ONCE, headless and silent, in a disposable profile of its own, to capture the seven
+shaders this game compiles at run time through its own GLSLC (build_ipa_from_nsp.py capture_glslc). No
+game file holds them, so without that run a clean build is seven shaders short and says so only in
+build/logs/shader_split.log. It is bounded (GLSLC_SECS) and stops as soon as the seven are there, it
+writes nothing outside the work folder, and it is announced on the console while it runs. The boot the
+`run` lock guards is still a different thing -- a session the owner watches and plays, through
+scripts/run_hwde.py -- but this script can no longer be described as never running the game.
 """
 import argparse
 import ctypes
@@ -154,7 +163,14 @@ def package_notices(resources):
 
 
 def package(source, build, output, language, version=None, dlc=None):
-    """Package only after the source build succeeds. Never rewrite a patched binary."""
+    """Package only after the source build succeeds. Never rewrite a patched binary.
+
+    A package short of the run-time shaders is refused here as well as after the shaders phase, and on
+    purpose: --phase package runs on its own, over a work folder built earlier, and every library the
+    incomplete map names can be present while the map itself is missing seven shaders. Complete libraries
+    for an incomplete map is exactly the state that signed a package and exited 0 on 2026-12-02.
+    """
+    check_captures_reached_the_map(source, build)
     if output.suffix != '.app':
         raise ValueError('--output must end in .app')
     if output.exists():
@@ -338,6 +354,58 @@ def pinned_tools(inherited):
         raise ValueError(f'a build tool could not be made from its pinned source: {error}') from error
 
 
+def required_captures(source):
+    """The capture file names the profile demands, from runtime/games/<id>/glslc_capture.tsv (empty: none)."""
+    table = source / f'dm/games/{TITLE}/glslc_capture.tsv'
+    if not table.is_file(): return set()
+    return {l.strip() for l in table.read_text().splitlines() if l.strip() and not l.startswith('#')}
+
+
+def check_captures_reached_the_map(source, build=None):
+    """Every run-time shader the profile demands was captured, and every one of them is IN the map.
+
+    Two different questions, checked in the two places that can answer them, because neither answers the
+    other:
+
+      by name, on the capture folder (needs `build`): the files are named by key, so this is where "the
+        seven we know, not seven of something" is decided. `capture_glslc` already refuses to finish
+        without them; this repeats it for `--phase package`, which runs later over a folder built before.
+      by count, on the shader map: the capture's shaders enter the map in packages of their own, the
+        `*_other.bin` the split writes for sources that are not the game's own files (shader_split.py).
+        The map names shaders by control-section hash, not by capture file, so the names cannot be looked
+        up there -- what can be checked is that the capture contributed as many shaders as it holds.
+
+    Counting 1,004 is the weaker check and deliberately not the one made: a map can reach a number with
+    the wrong shaders in it. This exists because of a measured failure, not a hypothetical one: on
+    2026-12-02 a clean build made 997 shaders, wrote a [RED] into build/logs/shader_split.log that nothing
+    reads, signed the package and exited 0 (docs/reference/game-facts.md).
+    """
+    want = required_captures(source)
+    if not want: return
+    if build is not None:
+        folders = sorted((build / 'extract').glob('*/glslc_capture'))
+        got = {n for d in folders for n in os.listdir(d)} if folders else set()
+        missing = sorted(want - got)
+        if missing:
+            raise ValueError(
+                f'{len(missing)} of the {len(want)} run-time shaders this game compiles were not captured: '
+                f'{", ".join(missing)}. The shaders phase boots the game once to write them to '
+                'build/extract/<tag>/glslc_capture (build_ipa_from_nsp.py capture_glslc); see '
+                'build/logs/glslc_capture.log for what the run did.')
+    path = source / f'dm/games/{TITLE}/shader_map.tsv'
+    if not path.is_file():
+        raise ValueError(f'the shaders phase wrote no shader map at {path}')
+    rows = [l.split('\t', 1)[0] for l in path.read_text(errors='replace').splitlines()
+            if l.strip() and not l.startswith('#')]
+    reached = sum(1 for r in rows if r.endswith('_other.bin'))
+    if reached != len(want):
+        raise ValueError(
+            f'the shader map carries {reached} shaders from the run-time capture, not the {len(want)} this '
+            f'game compiles. They enter the map as the split\'s *_other.bin packages, and a map without them '
+            'is short of exactly these shaders -- the game then draws a black screen (E-BLACK-2). '
+            f'Map: {path}; see build/logs/shader_split.log for what the split said.')
+
+
 def environment(work):
     env = dict(os.environ, DM_GAME=TITLE, DM_METAL_RUNTIME='0',
                TMPDIR=str(work / 'tmp'), NUGET_PACKAGES=str(work / 'cache/nuget'),
@@ -426,6 +494,8 @@ def main():
                             '--extracted', str(destination), '--work-dir', str(build),
                             '--phase', args.phase, '--platform','mac','--package',tag,
                             '--language',args.language,'--progress','lines'],env=env,check=True)
+            if args.phase in ('all','shaders'):
+                check_captures_reached_the_map(source, build)
         if args.phase in ('all','package'):
             package(source,build,output,args.language,version,dlc)
 

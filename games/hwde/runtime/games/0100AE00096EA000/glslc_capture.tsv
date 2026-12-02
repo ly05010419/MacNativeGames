@@ -1,0 +1,18 @@
+# The run-time shaders this game's build must capture, one file name per line.
+#
+# Hyrule Warriors: Definitive Edition 1.0.1 compiles seven shaders at run time through its own GLSLC
+# (main holds 11 GLSL sources and calls glslcCompile in subsdk0, profile_guess.build_sources). No game file
+# holds them, so the build boots the game in the Mac host with DM_GLSLC_CAPTURE and reads what it writes
+# (build_ipa_from_nsp.py capture_glslc). This table is what "enough" means: the capture run stops as soon as
+# every name below is there, and the build fails if any is missing.
+#
+# These are names, not shader bytes: the captured .glslc files are derived game content and stay out of the
+# repository (docs/how-it-works.md). The seven were first captured on 2026-11-30 (E-BLACK-2) and are the
+# difference between the 997 the game's own files hold and the 1,004 nxnative publishes.
+08db26f46593f4d5.glslc
+13861ef4f6ee2266.glslc
+1aa9bf45c2e704b5.glslc
+4d2dd1df8e5ab937.glslc
+919ce6709763ff7b.glslc
+aa164522ccfe3d59.glslc
+b5e42b30f34be321.glslc
