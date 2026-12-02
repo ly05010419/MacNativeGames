@@ -1013,3 +1013,53 @@ posiciones, horas y las condiciones de victoria. Sin esa lista no se ven los obj
 justamente lo que hace falta para completar el escenario; tuve que leerlos del Battle Log. **No está atribuido
 a ninguna otra causa ni comprobado contra la consola real**: queda como observación propia, pendiente de
 investigar por su cuenta.
+
+## Construcción limpia desde cero: `s4-clean` (2026-12-02)
+
+Paso 2 del orden acordado: demostrar la construcción limpia de los 1.004 shaders, **incluida la captura
+automática**. Directorio de trabajo nuevo y vacío (`~/MacNativeGames-work/hwde/s4-clean`), las mismas entradas
+extraídas (`e1-romfs/extract`, que son ficheros del juego y los verifica el pin), `--phase all` y empaquetado
+de la `.app`, desde el commit `0c52fcc0`. **Salió con éxito, exit 0**, en poco más de un minuto:
+
+| fase | tiempo | resultado |
+|---|---|---|
+| rewrite | 0:06 | main, subsdk0, subsdk1, sdk |
+| Mac host | 0:14 | `dmhost` `8327ee70…` (el anterior era `32cde76d…`) |
+| shader split | 0:06 | **997 shaders** |
+| Mac shaders | 0:40 | **997 de 997 listos, 0 desde la caché** (frío de verdad) |
+
+**El parche sí viaja**: `source/dm/host/front_settings.m` del build limpio contiene `hud_text_style` (3
+apariciones), así que el host nuevo lleva el arreglo de macOS 27 y cualquier sesión futura debe usar este
+ejecutable, no el del 1 de diciembre.
+
+**Y la respuesta al paso 2 es que no.** Una construcción limpia **no** incluye los 1.004: se queda en **997**,
+y los siete que faltan son los que el juego compila en marcha por GLSLC. El build lo dice, en el log que nadie
+abre — exactamente la lección que este mismo documento registró el 2026-11-29 y que acabo de repetir:
+
+```
+build/logs/shader_split.log línea 1:
+[RED] main holds GLSL sources and imports glslcCompile, but there are no captured GLSLC outputs in
+…/s4-clean/build/extract/v65536/glslc_capture: the shaders the game compiles at run time will have no translation
+```
+
+Lo medido alrededor de eso:
+
+- **`glslc_capture` no existe en el build limpio.** En el viejo hay siete ficheros `.glslc`
+  (`08db26f4…`, `13861ef4…`, `1aa9bf45…`, `4d2dd1df…`, `919ce670…`, `aa164522…`, `b5e42b30…`), que escribió
+  `hle_glslc.c` durante una sesión y que alguien colocó a mano en `build/extract/v65536/glslc_capture`.
+  **No están en el repositorio**: viven sólo en un directorio de trabajo de esta máquina.
+- **El hueco es exactamente siete**: `shader_map.tsv` del build limpio tiene 997 entradas y el del viejo 1.004.
+  El `pkg` limpio trae seis ficheros y el viejo ocho — le faltan `vs_other.bin` y `ps_other.bin`.
+- **El empaquetado no se queja.** La `.app` limpia sale firmada, con 1.725 metallibs, y el log de arriba no
+  tiene una sola `[RED]`; la única está enterrada en `build/logs/shader_split.log`. Un `exit 0` aquí no
+  significa que el paquete esté completo.
+- **Y la semilla de precalentado viaja vacía**: el `pso_manifest.tsv` dentro de la `.app` limpia tiene **0
+  filas**, medido ya sobre el paquete y no sólo sobre el repo.
+- Aviso aparte del propio build: *«built with this Mac's compilers, not the ones the shaders were tested
+  with»* — spirv-cross `ab4e5ea0…` frente a `d9dc197f…` probado, y Metal 32023.922 frente a 32023.921. La
+  cadena tolera la diferencia, pero una reconstrucción limpia hoy **no** es byte a byte la probada.
+
+Qué falta para cerrar el paso 2, y es trabajo, no retoque: que los siete `.glslc` tengan un sitio que un
+clon limpio tenga, y que la ausencia **falle en voz alta** en vez de salir con éxito. El precedente está en
+el repo: `games/dread/scripts/package_dread.py:44` se niega a empaquetar sin su lista de precalentado
+(`raise ValueError('shader seed has no warm-up list')`).
