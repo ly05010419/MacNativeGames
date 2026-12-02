@@ -1063,3 +1063,26 @@ Qué falta para cerrar el paso 2, y es trabajo, no retoque: que los siete `.glsl
 clon limpio tenga, y que la ausencia **falle en voz alta** en vez de salir con éxito. El precedente está en
 el repo: `games/dread/scripts/package_dread.py:44` se niega a empaquetar sin su lista de precalentado
 (`raise ValueError('shader seed has no warm-up list')`).
+
+**Y esto ya estaba escrito.** El bloque de E-BLACK-2, el 2026-11-30, nombró el defecto y predijo este
+resultado con estas palabras: «A clean rebuild in a fresh work folder would therefore lose the capture and go
+back to 997 and a black screen». La construcción de hoy confirma la predicción por medida; lo que añade es que
+ocurre **de extremo a extremo con paquete firmado y `exit 0`**. Lo que hoy **no** se ha medido es la pantalla
+negra: sólo el recuento.
+
+Verificado otra vez al revisar, porque una predicción conviene releerla contra el código y no contra su
+resumen: `capture_glslc()` existe (`third_party/nxnative/build_ipa_from_nsp.py:935`) y se llama en una sola
+línea, la 1693, dentro de `main()` (`def` en 1522), el camino del NSP completo. `extracted_main()` (1481) —el
+camino `--extracted` que usa `build_hwde.py`— va de `rewrite()` directo a `split_shaders()`. Ese fichero **ya
+es una adaptación declarada** (COPIES.md), así que conectar la captura es una edición dentro de una adaptación
+existente y su re-pin, no una adaptación nueva.
+
+**Corrección de lo que propuse al cerrar la construcción limpia.** Escribí que los siete `.glslc` «tengan un
+sitio que un clon limpio tenga», dando a entender meterlos en el repositorio. Está mal y el repo tiene regla
+escrita: `docs/how-it-works.md:216` dice que las imágenes del juego, las claves, los guardados y **los bytes
+generados del juego no se versionan**, y `docs/first-launch-shaders.md:11` lo repite para la semilla de
+shaders. Los siete son contenido derivado del juego: la solución es **producirlos en el build**, no guardarlos.
+
+Consecuencia práctica, para que nadie la pase por alto: hoy **no existe una build que sea a la vez completa y
+parcheada**. La única con la captura es el work dir viejo, cuyo host es del 1 de diciembre y no lleva el
+arreglo de macOS 27; la parcheada es la limpia, y va corta de siete shaders.
