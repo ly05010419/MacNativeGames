@@ -431,6 +431,7 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
         manifest = json.loads((GAME / 'third_party/aoc-import.json').read_text())
         recorded = {e['destination'] for e in manifest['files']}
         ours = {'README.md', 'docs/reference/game-facts.md', 'docs/reference/nvn-abi.md',
+                'build.py',                              # ours: the MNG Launcher's adapter to this game's two scripts
                 '.gitignore',                            # ours: what never belongs in the checkout, including this port's own two test binaries
                 'third_party/COPIES.md',
                 'third_party/aoc-import.json', 'third_party/hwde-profile-import.json',
