@@ -1137,3 +1137,33 @@ y texto incluidos. No hay pantalla negra.
 
 Queda dicho lo que esto no cubre: el aviso de que los compiladores de este Mac no son los que probaron los
 shaders sigue ahí, así que una reconstrucción limpia hoy no es byte a byte la cadena probada.
+
+### La guarda, corregida: ahora liga cada captura con su clave en el mapa (2026-12-02)
+
+La auditoría encontró un agujero real en la versión anterior de `check_captures_reached_the_map()` y lo
+reprodujo: comprobaba **nombres** de fichero y **contaba** siete filas `*_other.bin`, así que **aceptaba siete
+ficheros vacíos contra un mapa con siete claves equivocadas**. Los siete tests pasaban igual — y uno de ellos
+escribía precisamente ficheros vacíos. `s5-clean` no estaba mal; la guarda sí dejaba pasar otro build
+incompleto.
+
+Corregida con el lector del propio build: `shader_split.glslc_shaders()` lee cada captura y
+`shader_split.skey(ctl, code)` —`sha256(ctl[:ctl_len] + code)[:16]`— da su clave, que es **lo único que liga
+una captura con una fila del mapa**: el mapa nombra los shaders por esa clave y por nada más. Los nombres de
+fichero no aparecen en él (los siete de la captura son `08db26f4…`, `13861ef4…`, … y las siete claves del
+mapa son `801a8242…`, `4ebb90a8…`, …: conjuntos distintos, y por eso buscar por nombre nunca podía funcionar).
+El lector se carga desde la copia del work dir, no desde el repo, para que las claves se lean con el código
+que escribió el mapa.
+
+Controles, ejecutados contra el build real y no sólo en test:
+
+| caso | resultado |
+|---|---|
+| `s5-clean` tal cual | **pasa** |
+| una clave del mapa sustituida por `deadbeefdeadbeef` | **falla**, y nombra la captura dueña de la clave ausente (`919ce6709763ff7b.glslc`) |
+| los siete ficheros con el nombre correcto y vacíos | **falla**: «hold no GLSLC output at all» |
+| `--phase package` sobre `s4-clean`, sin captura | **falla**, exit 1, sin escribir `.app` |
+
+El recuento de filas se conserva, pero como lo que es: la comprobación **secundaria**. Era justo lo que dejaba
+pasar el caso de arriba. Doce tests en `tests/test_s4_capture.py`, con un lector de pega para que corran en
+cualquier clon —las salidas GLSLC reales son contenido derivado y no están en el repositorio— más uno que se
+salta si no hay build en la máquina y, si lo hay, pasa la guarda contra las capturas y el mapa de verdad.

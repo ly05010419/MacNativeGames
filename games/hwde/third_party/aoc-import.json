@@ -2234,7 +2234,7 @@
       "source": "games/aoc/scripts/build_aoc.py",
       "destination": "scripts/build_hwde.py",
       "sha256": "8cbad1d84c91a29561008c4131c1d1a4b56d0374a6efa38f1eb9b6af10f06887",
-      "ours_sha256": "047b0e272309dda27c16282463760936d793f4aa7809b67efc346709bd51b5eb"
+      "ours_sha256": "524d2b5c19d9a412eee85b32ba6e20d2385c428090e77b5ea07bcf3fdfe62083"
     },
     {
       "source": "games/aoc/scripts/inspect_inputs.py",

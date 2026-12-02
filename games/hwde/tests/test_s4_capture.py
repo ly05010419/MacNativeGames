@@ -11,9 +11,12 @@ import unittest
 from pathlib import Path
 
 GAME = Path(__file__).resolve().parents[1]
+REAL = Path.home() / 'MacNativeGames-work/hwde/s5-clean'
 DONOR = GAME / 'third_party/nxnative/build_ipa_from_nsp.py'
 TABLE = GAME / 'runtime/games/0100AE00096EA000/glslc_capture.tsv'
 sys.path.insert(0, str(GAME / 'scripts'))
+NAMES = [l.strip() for l in (GAME / 'runtime/games/0100AE00096EA000/glslc_capture.tsv').read_text().splitlines()
+         if l.strip() and not l.startswith('#')]
 
 
 def body(text, name):
@@ -68,55 +71,95 @@ class Capture(unittest.TestCase):
         for n in names:
             self.assertRegex(n, r'^[0-9a-f]{16}\.glslc$', f'not a capture file name: {n}')
 
-    def test_a_capture_missing_from_the_map_fails_the_build(self):
-        """Not "did the folder get seven files" and not "does the map hold 1,004". The capture's shaders
-        enter the map as the split's `*_other.bin` packages, so that is what is counted; the map names
-        shaders by control-section hash and cannot be searched by capture file name. Measured on the real
-        maps: the reference build and a clean one with the capture both carry 6 `ps_other.bin` + 1
-        `vs_other.bin`, and the clean build without it carries neither package."""
-        import build_hwde, tempfile
-        names = [l.strip() for l in TABLE.read_text().splitlines() if l.strip() and not l.startswith('#')]
-        with tempfile.TemporaryDirectory() as d:
-            source = Path(d) / 'source'
-            profile = source / 'dm/games/0100AE00096EA000'
-            profile.mkdir(parents=True)
-            (profile / 'glslc_capture.tsv').write_text('\n'.join(names) + '\n')
-            head = '# kind: evidence\npackage\tindex\tstage\tdm_ctl_sha16\n'
-            own = ''.join(f'vs_data.bin\t{i}\tvertex\tkey{i}\n' for i in range(20))
-            seven = ''.join(f'ps_other.bin\t{i}\tpixel\tother{i}\n' for i in range(6)) + 'vs_other.bin\t0\tvertex\totherv\n'
-            (profile / 'shader_map.tsv').write_text(head + own + seven)
-            build_hwde.check_captures_reached_the_map(source)              # seven of them reached it: silent
-            (profile / 'shader_map.tsv').write_text(head + own)
-            with self.assertRaises(ValueError) as caught:
-                build_hwde.check_captures_reached_the_map(source)
-            self.assertIn('0 shaders from the run-time capture', str(caught.exception))
-            (profile / 'shader_map.tsv').write_text(head + own + seven + 'ps_other.bin\t9\tpixel\textra\n')
-            with self.assertRaises(ValueError):                            # one too many is wrong too
-                build_hwde.check_captures_reached_the_map(source)
-            (profile / 'shader_map.tsv').unlink()
-            with self.assertRaises(ValueError):                            # no map at all is a failure
-                build_hwde.check_captures_reached_the_map(source)
+    def world(self, root, contents, keys_in_map, extra_other=0):
+        """A work folder the guard can be pointed at: the profile, a stub reader, a capture folder and a
+        map. The reader is a stub so the test runs anywhere -- the real GLSLC outputs are derived game
+        content and are not in the checkout -- and the test below pins the guard against the real ones
+        when a build is on this machine."""
+        source, build = root / 'source', root / 'build'
+        profile = source / 'dm/games/0100AE00096EA000'
+        profile.mkdir(parents=True)
+        (profile / 'glslc_capture.tsv').write_text('\n'.join(NAMES) + '\n')
+        tools = source / 'dm/gfx/tools'; tools.mkdir(parents=True)
+        (tools / 'shader_split.py').write_text(
+            'import hashlib\n'
+            'def glslc_shaders(d, label, need=True): return [(label, "pixel", d, b"")] if d else []\n'
+            'def skey(ctl, code): return hashlib.sha256(ctl + code).hexdigest()[:16]\n')
+        cap = build / 'extract/v65536/glslc_capture'; cap.mkdir(parents=True)
+        for name, body in contents.items(): (cap / name).write_bytes(body)
+        head = '# kind: evidence\npackage\tindex\tstage\tdm_ctl_sha16\n'
+        own = ''.join(f'vs_data.bin\t{i}\tvertex\town{i}\n' for i in range(20))
+        other = ''.join(f'ps_other.bin\t{i}\tpixel\t{k}\n' for i, k in enumerate(keys_in_map))
+        other += ''.join(f'ps_other.bin\t9{i}\tpixel\tspare{i}\n' for i in range(extra_other))
+        (profile / 'shader_map.tsv').write_text(head + own + other)
+        return source, build
 
-    def test_a_capture_missing_from_the_folder_fails_by_name(self):
-        """The folder is where the names can be checked, and where "the seven we know" is decided."""
-        import build_hwde, tempfile
-        names = [l.strip() for l in TABLE.read_text().splitlines() if l.strip() and not l.startswith('#')]
+    def test_the_guard_passes_when_every_captured_key_is_in_the_map(self):
+        import build_hwde, tempfile, hashlib
         with tempfile.TemporaryDirectory() as d:
-            root = Path(d); source, build = root / 'source', root / 'build'
-            profile = source / 'dm/games/0100AE00096EA000'
-            profile.mkdir(parents=True)
-            (profile / 'glslc_capture.tsv').write_text('\n'.join(names) + '\n')
-            head = '# kind: evidence\npackage\tindex\tstage\tdm_ctl_sha16\n'
-            (profile / 'shader_map.tsv').write_text(
-                head + ''.join(f'ps_other.bin\t{i}\tpixel\tk{i}\n' for i in range(6)) + 'vs_other.bin\t0\tvertex\tkv\n')
-            cap = build / 'extract/v65536/glslc_capture'
-            cap.mkdir(parents=True)
-            for n in names[:-1]: (cap / n).write_bytes(b'')
+            bodies = {n: f'shader-{n}'.encode() for n in NAMES}
+            keys = [hashlib.sha256(b).hexdigest()[:16] for b in bodies.values()]
+            source, build = self.world(Path(d), bodies, keys)
+            build_hwde.check_captures_reached_the_map(source, build)
+
+    def test_one_substituted_key_fails_and_the_error_names_its_capture(self):
+        """The control the audit asked for. Before this, names and a row count were all the guard looked
+        at, so seven empty files against a map of seven wrong keys went through."""
+        import build_hwde, tempfile, hashlib
+        with tempfile.TemporaryDirectory() as d:
+            bodies = {n: f'shader-{n}'.encode() for n in NAMES}
+            keys = [hashlib.sha256(b).hexdigest()[:16] for b in bodies.values()]
+            keys[3] = 'deadbeefdeadbeef'
+            source, build = self.world(Path(d), bodies, keys)
             with self.assertRaises(ValueError) as caught:
                 build_hwde.check_captures_reached_the_map(source, build)
-            self.assertIn(names[-1], str(caught.exception), 'the error does not name the one that is missing')
-            (cap / names[-1]).write_bytes(b'')
-            build_hwde.check_captures_reached_the_map(source, build)       # all seven by name: silent
+            self.assertIn(NAMES[3], str(caught.exception), 'the error does not name the capture left out')
+
+    def test_empty_files_with_the_right_names_are_not_captures(self):
+        import build_hwde, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            source, build = self.world(Path(d), {n: b'' for n in NAMES}, ['x' * 16] * 7)
+            with self.assertRaises(ValueError) as caught:
+                build_hwde.check_captures_reached_the_map(source, build)
+            self.assertIn('hold no GLSLC output', str(caught.exception))
+
+    def test_a_capture_missing_from_the_folder_fails_by_name(self):
+        import build_hwde, tempfile, hashlib
+        with tempfile.TemporaryDirectory() as d:
+            bodies = {n: f'shader-{n}'.encode() for n in NAMES[:-1]}
+            keys = [hashlib.sha256(f'shader-{n}'.encode()).hexdigest()[:16] for n in NAMES]
+            source, build = self.world(Path(d), bodies, keys)
+            with self.assertRaises(ValueError) as caught:
+                build_hwde.check_captures_reached_the_map(source, build)
+            self.assertIn(NAMES[-1], str(caught.exception))
+
+    def test_more_capture_rows_than_captures_fails(self):
+        """The count is the secondary check and it is still made: a map with a spare *_other.bin row holds
+        a shader the capture did not put there."""
+        import build_hwde, tempfile, hashlib
+        with tempfile.TemporaryDirectory() as d:
+            bodies = {n: f'shader-{n}'.encode() for n in NAMES}
+            keys = [hashlib.sha256(b).hexdigest()[:16] for b in bodies.values()]
+            source, build = self.world(Path(d), bodies, keys, extra_other=1)
+            with self.assertRaises(ValueError):
+                build_hwde.check_captures_reached_the_map(source, build)
+
+    def test_no_map_at_all_fails(self):
+        import build_hwde, tempfile, hashlib
+        with tempfile.TemporaryDirectory() as d:
+            bodies = {n: f'shader-{n}'.encode() for n in NAMES}
+            keys = [hashlib.sha256(b).hexdigest()[:16] for b in bodies.values()]
+            source, build = self.world(Path(d), bodies, keys)
+            (source / 'dm/games/0100AE00096EA000/shader_map.tsv').unlink()
+            with self.assertRaises(ValueError):
+                build_hwde.check_captures_reached_the_map(source, build)
+
+    @unittest.skipUnless(REAL.is_dir(), f'needs a built work folder at {REAL}')
+    def test_the_guard_agrees_with_a_real_build(self):
+        """The stub above proves the logic; this proves the logic is pointed at the real thing. It reads
+        the actual GLSLC outputs with the build's own shader_split and the map that build wrote."""
+        import build_hwde
+        build_hwde.check_captures_reached_the_map(REAL / 'source', REAL / 'build')
 
     def test_packaging_refuses_an_incomplete_map_on_its_own(self):
         """`--phase package` runs over a work folder built earlier, so the check after the shaders phase

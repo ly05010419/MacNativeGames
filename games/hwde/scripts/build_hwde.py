@@ -361,49 +361,77 @@ def required_captures(source):
     return {l.strip() for l in table.read_text().splitlines() if l.strip() and not l.startswith('#')}
 
 
+def split_reader(source):
+    """The build's own shader_split, loaded from the work folder's copy: the keys have to be read with the
+    code that wrote the map, not with a second implementation that could drift from it."""
+    import importlib.util
+    path = source / 'dm/gfx/tools/shader_split.py'
+    if not path.is_file():
+        raise ValueError(f'the build left no shader reader at {path}')
+    spec = importlib.util.spec_from_file_location('hwde_shader_split', path)
+    module = importlib.util.module_from_spec(spec)
+    os.environ.setdefault('DM_GAME', TITLE)   # the reader picks its game profile from the environment at import
+    spec.loader.exec_module(module)
+    return module
+
+
 def check_captures_reached_the_map(source, build=None):
-    """Every run-time shader the profile demands was captured, and every one of them is IN the map.
+    """Every run-time shader the profile demands was captured, and each one's own key is IN the map.
 
-    Two different questions, checked in the two places that can answer them, because neither answers the
-    other:
+    Three questions, and the third is the one that matters. Names on the capture folder decide "the seven
+    we know". Reading each file decides that it is a GLSLC output and not an empty file with the right
+    name. And the key the split computes from its control section and code -- sha256(ctl[:ctl_len] +
+    code)[:16], shader_split.skey -- has to appear in the map of the version being packaged.
 
-      by name, on the capture folder (needs `build`): the files are named by key, so this is where "the
-        seven we know, not seven of something" is decided. `capture_glslc` already refuses to finish
-        without them; this repeats it for `--phase package`, which runs later over a folder built before.
-      by count, on the shader map: the capture's shaders enter the map in packages of their own, the
-        `*_other.bin` the split writes for sources that are not the game's own files (shader_split.py).
-        The map names shaders by control-section hash, not by capture file, so the names cannot be looked
-        up there -- what can be checked is that the capture contributed as many shaders as it holds.
+    The first two alone are not a guard, which is how the earlier version of this function passed seven
+    empty files against a map holding seven wrong keys (found in audit, 2026-12-02). The map names shaders
+    by that key and by nothing else, so the key is the only thing that ties a capture to a row.
 
-    Counting 1,004 is the weaker check and deliberately not the one made: a map can reach a number with
-    the wrong shaders in it. This exists because of a measured failure, not a hypothetical one: on
-    2026-12-02 a clean build made 997 shaders, wrote a [RED] into build/logs/shader_split.log that nothing
-    reads, signed the package and exited 0 (docs/reference/game-facts.md).
+    Counting rows is kept, but as the secondary check it is: a map can reach a number with the wrong
+    shaders in it, and that is exactly what the count alone let through.
     """
     want = required_captures(source)
     if not want: return
-    if build is not None:
-        folders = sorted((build / 'extract').glob('*/glslc_capture'))
-        got = {n for d in folders for n in os.listdir(d)} if folders else set()
-        missing = sorted(want - got)
-        if missing:
-            raise ValueError(
-                f'{len(missing)} of the {len(want)} run-time shaders this game compiles were not captured: '
-                f'{", ".join(missing)}. The shaders phase boots the game once to write them to '
-                'build/extract/<tag>/glslc_capture (build_ipa_from_nsp.py capture_glslc); see '
-                'build/logs/glslc_capture.log for what the run did.')
     path = source / f'dm/games/{TITLE}/shader_map.tsv'
     if not path.is_file():
         raise ValueError(f'the shaders phase wrote no shader map at {path}')
-    rows = [l.split('\t', 1)[0] for l in path.read_text(errors='replace').splitlines()
+    rows = [l.split('\t') for l in path.read_text(errors='replace').splitlines()
             if l.strip() and not l.startswith('#')]
-    reached = sum(1 for r in rows if r.endswith('_other.bin'))
-    if reached != len(want):
+    in_map = {r[3] for r in rows if len(r) > 3}
+    if build is None: build = source.parent / 'build'
+    folders = sorted((build / 'extract').glob('*/glslc_capture'))
+    got = {n for d in folders for n in os.listdir(d)} if folders else set()
+    missing = sorted(want - got)
+    if missing:
         raise ValueError(
-            f'the shader map carries {reached} shaders from the run-time capture, not the {len(want)} this '
-            f'game compiles. They enter the map as the split\'s *_other.bin packages, and a map without them '
-            'is short of exactly these shaders -- the game then draws a black screen (E-BLACK-2). '
-            f'Map: {path}; see build/logs/shader_split.log for what the split said.')
+            f'{len(missing)} of the {len(want)} run-time shaders this game compiles were not captured: '
+            f'{", ".join(missing)}. The shaders phase boots the game once to write them to '
+            'build/extract/<tag>/glslc_capture (build_ipa_from_nsp.py capture_glslc); see '
+            'build/logs/glslc_capture.log for what the run did.')
+    split = split_reader(source)
+    keys, empty = {}, []
+    for name in sorted(want):
+        f = next(d / name for d in folders if (d / name).is_file())
+        found = split.glslc_shaders(f.read_bytes(), f'/glslc_capture/{name}', need=False)
+        if not found: empty.append(name); continue
+        keys[name] = {split.skey(ctl, code) for _, _, ctl, code in found}
+    if empty:
+        raise ValueError(
+            f'{len(empty)} captured files hold no GLSLC output at all: {", ".join(empty)}. A file with the '
+            'right name and the wrong contents is not a capture; see build/logs/glslc_capture.log.')
+    astray = sorted(f'{n} ({", ".join(sorted(k - in_map))})' for n, k in keys.items() if k - in_map)
+    if astray:
+        raise ValueError(
+            f'{len(astray)} of the {len(want)} run-time shaders were captured but their keys are not in the '
+            f'shader map: {"; ".join(astray)}. The key is sha256(control + code)[:16], the only thing that '
+            f'ties a capture to a row of {path}; a map that does not hold it was built from other shaders.')
+    reached = sum(1 for r in rows if r[0].endswith('_other.bin'))
+    total = sum(len(k) for k in keys.values())
+    if reached != total:
+        raise ValueError(
+            f'the shader map carries {reached} shaders from the run-time capture and the capture holds '
+            f'{total}. They enter the map as the split\'s *_other.bin packages; see '
+            'build/logs/shader_split.log for what the split said.')
 
 
 def environment(work):
