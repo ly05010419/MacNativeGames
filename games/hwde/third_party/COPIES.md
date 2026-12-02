@@ -28,7 +28,7 @@ donor's `SHA256SUMS` lists, at the digests it lists.
 
 ## What S1 and S2 changed in the copied files
 
-The manifest pins each file's SHA-256 **as the donor has it**, so these seventeen show up as a diff against the
+The manifest pins each file's SHA-256 **as the donor has it**, so these eighteen show up as a diff against the
 pin rather than a mismatch in it:
 
 **The hole this used to leave, and its closing (E-COPIES-1, 2026-11-29):** until this story the integrity
@@ -36,17 +36,17 @@ check *exempted* these files, because the only pin they had was the donor's. Ins
 was not caught** — protection for the other 444 copies, which is not the same thing as protection for the
 copy, and the document said so rather than describing it as more.
 
-They are now pinned twice over. Each of the seventeen carries an **`ours_sha256`** in `aoc-import.json`,
+They are now pinned twice over. Each of the eighteen carries an **`ours_sha256`** in `aoc-import.json`,
 beside the donor's `sha256`, which stays exactly as the donor has it. `test_every_copy_is_the_bytes_of_its_own
 _pin` compares all 460 against a pin of their own and **nothing is exempt**:
 
 | the file is | pinned by | a mismatch means |
 |---|---|---|
 | a copy we have not changed (444) | `sha256`, the donor's bytes at `commit` | an undeclared change, or a wrong pin |
-| one of the seventeen we adapted | `ours_sha256`, our own bytes | an edit inside our adaptation that nobody re-pinned |
+| one of the eighteen we adapted | `ours_sha256`, our own bytes | an edit inside our adaptation that nobody re-pinned |
 
 **What it costs, stated plainly:** exactly what this document said it would. A story that changes one of the
-seventeen has to re-pin it, with `scripts/repin_copies.py --write`. That tool **writes nothing by default**: it
+eighteen has to re-pin it, with `scripts/repin_copies.py --write`. That tool **writes nothing by default**: it
 prints which pins are stale and stops, because a tool that re-pins whatever is on disk the moment the check
 goes red would bless an accidental edit as readily as a deliberate one — the point of the check is that a
 person reads the diff first. It also refuses to give a pin to a file this table does not declare, so the
@@ -54,11 +54,11 @@ declaration comes before the pin, and `test_the_manifest_and_the_document_declar
 the two lists identical.
 
 `test_the_integrity_check_fires_when_it_should` is what shows the check bites, in four parts: compared against
-the donor instead, exactly these seventeen come back; then each of the seventeen is reded on its own **twice**,
+the donor instead, exactly these eighteen come back; then each of the eighteen is reded on its own **twice**,
 once by doctoring its pin and once by a real one-byte edit to a **copy** of the file in a temporary directory,
 so the check is shown to read the file's current bytes and not merely to compare two strings; and last, an
 `ours_sha256` that is the donor's own hash has to be reported as a claimed change that is not there. The
-checkout is never written: the test holds the seventeen files' digests from before it ran and compares them
+checkout is never written: the test holds the eighteen files' digests from before it ran and compares them
 afterwards.
 
 | file | change |
@@ -67,6 +67,7 @@ afterwards.
 | `scripts/build_hwde.py` (from `build_aoc.py`) | this game's identity and bundle; the DLC path removed; **every phase past `inspect` held behind the ABI gate and, since S2, behind the first-boot hold** (`first_boot_hold()`, `assets/first-boot.json`); `stage()` regenerates the gate's assertion header |; since 2026-11-29 the build reads its OWN lock (`build_hold()`), separate from the boot's, because a build starts nothing and what it produces is something to read
 | `scripts/run_hwde.py` (from `run_aoc.py`) | this game's identity; **refuses to start while the gate is shut or the first boot is held** |; it ends by printing `scripts/boot_report.py --read` on its own session, so one watched boot produces a page and not a path to a log
 | `runtime/host/front_mac.m` | the day's active-player report said `@"aoc"`, which would have counted this game as the donor; it says `@"hwde"` and is registered in `tests/test_active_players.py` |
+| `runtime/host/front_settings.m` | the donor's own macOS 27 crash fix, taken on 2026-12-02 (`e1767405`, one hunk, +13 lines): `monospacedSystemFontOfSize:weight:` is declared nonnull and returns nil now and then while other threads of the process make fonts, a nil value in an `NSDictionary` literal throws, and a throw inside `drawRect:` ends the app (AppKit's `_crashOnException:`). `hud_text_style()` leaves a nil value out and `DmFrameGraph`'s `drawRect:` makes its font once and keeps it. Reachable here: this file builds that view at line 267 and the machine is macOS 27.2.1. Taken as an adaptation rather than by moving the import, so the donor's `sha256` stays at the pinned commit and the `nvn_mtl.m` update stays untaken |
 | `runtime/gfx/nvn/hle_nvn.c` | includes the gate's generated assertions at its end, after every `FITS` pair is in scope; and the **descriptor pools' whole state moved into the host's own table** (`dpool_e`, with `dpool_get` / `dpool_init` / `dpool_final` / `dpool_slot` replacing `dpool_add` / `dpool_base`), so nothing is written inside the game's `NVNtexturePool` / `NVNsamplerPool`: that is what took the ABI gate from shut to open |
 | `runtime/gfx/nvn/nvn_obj.h` | `dpool_t` and its two `FITS` pairs removed with that change; `p_set_pool.pool` is now `const void *`, the game's pointer as an opaque key; `NVN_DPOOL_IDS_MAX`, the host's ceiling on descriptor IDs per kind, declared here because both `hle_nvn.c` and `nvn_mtl.m` read it |
 | `runtime/gfx/nvn/nvn_mtl.m` | the texture-pool capacity published to Metal is `_Atomic` and published monotonically, and `tex_by_id` reads it once instead of three times from a plain `int`; `mtl_tex_pool_n()` added so a test can read it back; static assertions beside both descriptor tables' `realloc` that the ID ceiling plus each table's growth margin plus the ID a handle carries at replay still fits in `int` and cannot overflow the allocation size. **This is the file with the pending donor update below: taking that update is now a merge, not a copy** |
@@ -105,7 +106,7 @@ cannot hide inside an old record.
 | moved by | MacNativeGames `e17674056c0efc1785ab62addb0e78a60ad84f97` |
 | what | a crash fix: the corner boxes and graphs keep their monospaced font and leave a nil font out of their text attributes (+13 lines here, all in this file). On macOS 27 `monospacedSystemFontOfSize:weight:` is declared nonnull but returns nil now and then while other threads of the process make fonts; a nil value in an `NSDictionary` literal throws, and a throw inside `drawRect:` ends the app (AppKit's `_crashOnException:`). The donor adds `hud_text_style()`, which leaves a nil value out, and `DmFrameGraph`'s `drawRect:` makes its font once and keeps it. Read against the diff: the commit subject says 21 games and the commit touches 23 files, this one among them |
 | our copy | the donor's file byte for byte at the pinned commit (`d1b560af…`), not adapted and not in the adaptations table |
-| decision | **pending, the owner's** (2026-12-02). It is reachable here, not theoretical: HWDE builds that view (`front_settings.m:267`, `[DmFrameGraph new]`) and this machine is macOS 27.2.1, the system the fix is for. Copying the donor's newer file wholesale **is** refused — `test_the_pinned_hashes_are_the_donor_at_the_pinned_commit` checks `sha256` against the donor at the manifest's commit — but `sha256` is not what has to move. **Correction, same day:** an earlier wording concluded from that refusal that taking this fix means moving the whole import and dragging `nvn_mtl.m` along. Wrong. Applying the patch to our copy, declaring it in the adaptations table above and pinning our bytes in `ours_sha256` leaves the donor's `sha256` untouched — the mechanism this game already uses for the other seventeen. The fix stands alone and drags nothing; what it moves is the adaptation counts, in `tests/test_s1_gate.py` and in the figure `README.md` gives for `runtime/` |
+| decision | **taken on 2026-12-02**, on the owner's word in the session chat ("Aplica el parche"), and taken **as an adaptation**: our copy carries the fix and is pinned by our own bytes (`ours_sha256`), the donor's `sha256` stays at the pinned commit, and this record stays because the donor has still moved. It was reachable here, not theoretical: this file builds that view at line 267 and the machine is macOS 27.2.1. **Correction, same day:** an earlier wording said taking it meant moving the whole import and dragging the `nvn_mtl.m` rescue along, after a wholesale copy of the donor's newer file was refused by `test_the_pinned_hashes_are_the_donor_at_the_pinned_commit`. Wrong conclusion from a correct refusal: `sha256` is not what has to move, and the adaptation mechanism the other seventeen files already use does this alone. The `nvn_mtl.m` decision is untouched and still the owner's |
 
 ## The upstream profile this is read against
 

@@ -169,7 +169,7 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
         # which was not in this game at all. The number is written by hand on purpose -- moving it
         # has to be a declared act, not a side effect.
         # 16 until 2026-12-01, 17 since: hle_movie.c, for SDK 3's two-argument movie::Decoder constructor.
-        assert len(declared) == 17, f'the number of adapted copies moved: {len(declared)}'
+        assert len(declared) == 18, f'the number of adapted copies moved: {len(declared)}'
         # the two counts README.md gives a reader, measured rather than typed
         readme = (GAME / 'README.md').read_text()
         where = {}
@@ -234,7 +234,7 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
             root = Path(tmp)
             only = {'commit': manifest['commit'],
                     'files': [dict(e) for e in manifest['files'] if e['destination'] in adapted()]}
-            assert len(only['files']) == 17, len(only['files'])
+            assert len(only['files']) == 18, len(only['files'])
             for entry in only['files']:
                 target = root / entry['destination']
                 target.parent.mkdir(parents=True, exist_ok=True)

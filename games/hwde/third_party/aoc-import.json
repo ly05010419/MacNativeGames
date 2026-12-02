@@ -796,7 +796,8 @@
     {
       "source": "games/aoc/runtime/host/front_settings.m",
       "destination": "runtime/host/front_settings.m",
-      "sha256": "d1b560af38fa33f1cb56c4fe94bb26b936a14bad3e0ed03e39e3c482bc833fbb"
+      "sha256": "d1b560af38fa33f1cb56c4fe94bb26b936a14bad3e0ed03e39e3c482bc833fbb",
+      "ours_sha256": "3395b638b61e66d8191868cd671839069d3939a298f2464180b34f64ebbfd191"
     },
     {
       "source": "games/aoc/runtime/host/front_settings_file.h",
@@ -2336,7 +2337,7 @@
       "now_sha256": "3395b638b61e66d8191868cd671839069d3939a298f2464180b34f64ebbfd191",
       "since": "e17674056c0efc1785ab62addb0e78a60ad84f97",
       "what": "fix: 21 games' corner boxes and graphs keep their monospaced font and leave a nil font out of their text attributes (+13 lines here, all in this file). On macOS 27 monospacedSystemFontOfSize:weight: is declared nonnull but returns nil now and then while other threads of the process make fonts; a nil value in an NSDictionary literal throws, and a throw inside drawRect: ends the app (AppKit's _crashOnException:). The donor adds hud_text_style(), which leaves a nil value out, and DmFrameGraph's drawRect: now makes its font once and keeps it. Read against the diff, not the commit subject: the subject says 21 games, and this file is one of the 23 the commit touches.",
-      "decision": "PENDING, owner's call (2026-12-02). Reachable here: HWDE builds that view — front_settings.m:267 does [DmFrameGraph new] — and this machine is macOS 27.2.1, the system the fix is for, so the crash path is live, not theoretical. CORRECTION 2026-12-02, same day: an earlier wording said taking this fix means moving the whole import and dragging the nvn_mtl.m change with it. That was wrong. Copying the donor's newer file wholesale is indeed refused — test_the_pinned_hashes_are_the_donor_at_the_pinned_commit checks `sha256` against the donor at the manifest's commit — but `sha256` is not what has to move. Applying the patch to our copy, declaring the file in COPIES.md's adaptations table and pinning our bytes in `ours_sha256` leaves the donor's `sha256` untouched, and that is the mechanism this game already uses for the other seventeen. So this fix stands on its own, costs no import move and drags nothing. What it does touch is the adaptation counts: the declared total in tests/test_s1_gate.py and the figure README.md states for runtime/. The owner's call, and not taken yet."
+      "decision": "TAKEN as an adaptation on 2026-12-02, on the owner's word in the session chat (\"Aplica el parche\"). Reachable here: HWDE builds that view — front_settings.m:267 does [DmFrameGraph new] — and this machine is macOS 27.2.1, the system the fix is for, so the crash path is live, not theoretical. The donor's newer file is one hunk and nothing else (+13 lines, hud_text_style() and the kept font in DmFrameGraph's drawRect:), so our copy now carries that change and is pinned by our own bytes in ours_sha256; the donor's sha256 stays at the pinned commit and this record stays, because the donor has still moved. An earlier wording of this decision said taking the fix meant moving the whole import and dragging the nvn_mtl.m rescue with it. That was wrong and the audit caught it: sha256 is not what has to move, and the adaptation mechanism this game already uses for seventeen other files does it alone."
     }
   ]
 }
