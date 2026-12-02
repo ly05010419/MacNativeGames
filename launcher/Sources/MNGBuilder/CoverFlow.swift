@@ -841,8 +841,9 @@ struct CaseFront: View {
     }
 }
 
-/// The red band across the top of a case's front, as on a Switch case; it says what the game runs on (as the cards did,
-/// user 2026-11-17: Ocarina of Time "Switch 2 · Mac"), never a maker's logo.
+/// The red band across the top of a case's front, as on a Switch case; it names the game (user 2026-12-02: "封面上面
+/// 显示游戏名称 平台去掉"; until then what the game runs on, user 2026-11-17: Ocarina of Time "Switch 2 · Mac"), never a
+/// maker's logo.
 struct CaseHeader: View {
     /// The band's share of the front's height (a Switch 2 case: about an eighth).
     static let share: CGFloat = 0.12
@@ -852,9 +853,9 @@ struct CaseHeader: View {
         GeometryReader { geo in
             ZStack {
                 LinearGradient(colors: [caseRed, Color(red: 0.74, green: 0.04, blue: 0.08)], startPoint: .top, endPoint: .bottom)
-                Text(T.gamePlatforms(game))
+                Text(T.gameName(game))
                     .font(.system(size: geo.size.height * 0.36, weight: .heavy)).foregroundStyle(.white)
-                    .lineLimit(1).minimumScaleFactor(0.5)
+                    .lineLimit(1).minimumScaleFactor(0.4)   // a long name ("Zelda: Tears of the Kingdom") made smaller
                     .padding(.horizontal, geo.size.width * 0.08)
             }
         }

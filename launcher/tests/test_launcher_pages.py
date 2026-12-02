@@ -274,7 +274,11 @@ class Pages(unittest.TestCase):
         # (an add-on's own picture first, when the Launcher is built with one: test_launcher_cover_add_on_picture.py)
         self.assertIn('        coverAddOn?.picturePath(game: game) ?? GameCovers.shared.path(game) ?? picturePath(of: app)'
                       '\n    }', home)
-        self.assertIn('Text(T.gamePlatforms(game))', (MAC / 'Sources/MNGBuilder/CoverFlow.swift').read_text())
+        # the band across a case's top names the game, no platforms (user 2026-12-02: "封面上面 显示游戏名称 平台去掉")
+        band = (MAC / 'Sources/MNGBuilder/CoverFlow.swift').read_text()
+        band = band[band.index('struct CaseHeader: View {'):band.index('private struct CaseEdge')]
+        self.assertIn('Text(T.gameName(game))', band)
+        self.assertNotIn('gamePlatforms', band)
 
 
 class HomeShowsABuild(unittest.TestCase):
