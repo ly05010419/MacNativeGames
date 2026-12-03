@@ -4,7 +4,8 @@
     {
       "source": "games/aoc/THIRD_PARTY_NOTICES.md",
       "destination": "THIRD_PARTY_NOTICES.md",
-      "sha256": "abb4d5d8db3c20753140767d8aa587dc6adf309c30874410cad6f3a9817e0ddc"
+      "sha256": "abb4d5d8db3c20753140767d8aa587dc6adf309c30874410cad6f3a9817e0ddc",
+      "ours_sha256": "17eb37be7edac64766c89c960c7653bd4c19250022d199cf3be873d350496cd8"
     },
     {
       "source": "games/aoc/app/launcher.c",
@@ -15,12 +16,14 @@
     {
       "source": "games/aoc/prebuilt/macos-arm64/README.md",
       "destination": "prebuilt/macos-arm64/README.md",
-      "sha256": "c5a924ad6dd2ae0e34fd19fea2e54f3bdca96c5c9063082fcb83f525586e77ab"
+      "sha256": "c5a924ad6dd2ae0e34fd19fea2e54f3bdca96c5c9063082fcb83f525586e77ab",
+      "ours_sha256": "8ee291ddce324dcdb1fc7954ef25fe7eb7eb8714d59e7c445245c9aec9e5b177"
     },
     {
       "source": "games/aoc/prebuilt/macos-arm64/SHA256SUMS",
       "destination": "prebuilt/macos-arm64/SHA256SUMS",
-      "sha256": "a5bd38c41645692245d7f0a5a568be44f655f69d846230163f9fd80f21a7ecf6"
+      "sha256": "a5bd38c41645692245d7f0a5a568be44f655f69d846230163f9fd80f21a7ecf6",
+      "ours_sha256": "78a0b1476de9ee4c8dc3ab94e668a5cce09d3f2509f77561f6121871d0208d7f"
     },
     {
       "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/Gommon.dll",

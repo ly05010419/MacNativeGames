@@ -29,11 +29,11 @@ writes its result into a subfolder of what `--out` names (`destination = out / '
 <work>/game/extract. Passing <work>/extract instead, as the first version of this file did, would have built
 <work>/extract/extract and then handed build_hwde.py a path with no ExeFS in it.
 
-LibHac is resolved here rather than expected in the environment. extract_hwde.py builds nx_extract and needs the
-LibHac 0.19.0 package to do it, with no online NuGet feed of its own; a launcher-driven build has nobody to set
-HWDE_LIBHAC first. The pin lives in tools/deps/pins.py PACKAGES, which is where the rest of this repository keeps such
-things, and it is not in the offline pack (tools/deps/offline.py NOT_CARRIED, user 2026-11-21), so it is fetched once
-into <work>/deps and checked against the pinned SHA-256 before it is used.
+This adapter resolves no dependency of its own and downloads nothing. It used to fetch the LibHac 0.19.0 package
+from NuGet so that extract_hwde.py could compile nx_extract; that kept alive the one thing a released Launcher
+cannot do, because the offline store carries neither the .NET SDK nor a .NET runtime nor that package
+(tools/deps/offline.py NOT_CARRIED, user 2026-11-21). The extractor is now the program the repository carries,
+verified by its recorded SHA-256, and rebuilding it is a developer's job (tools/nx_extract/publish_native.sh).
 """
 import argparse
 import subprocess
@@ -47,32 +47,6 @@ class Refused(SystemExit):
     pass
 
 
-def libhac(work):
-    """The pinned LibHac package, fetched once into <work>/deps and checked against its SHA-256.
-
-    extract_hwde.py builds nx_extract and needs this to do it ("nx_extract takes no online NuGet feed"); a
-    launcher-driven build has nobody to set HWDE_LIBHAC by hand first. The pin is the repository's own
-    (tools/deps/pins.py PACKAGES), not a second copy of a URL and a digest living here.
-    """
-    import hashlib
-    import urllib.request
-    sys.path.insert(0, str(GAME.parents[1]))
-    from tools.deps.pins import PACKAGES
-    name, url, want = PACKAGES['libhac']
-    have = (GAME.parents[1] / 'tools/deps/store' / name)
-    path = work / 'deps' / name
-    if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == want:
-        return path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = have.read_bytes() if have.is_file() else urllib.request.urlopen(url, timeout=120).read()
-    got = hashlib.sha256(data).hexdigest()
-    if got != want:
-        raise Refused(f'error: the LibHac package does not match its pin in tools/deps/pins.py: {got} is not {want}')
-    tmp = path.with_suffix('.partial')
-    tmp.write_bytes(data); tmp.replace(path)
-    return path
-
-
 def main(argv=None):
     p = argparse.ArgumentParser(add_help=True)
     p.add_argument('card', help='your own cartridge dump (.xci), base + update v65536')
@@ -84,7 +58,6 @@ def main(argv=None):
     p.add_argument('--work', required=True, type=Path)
     p.add_argument('-o', '--output', required=True, type=Path)
     p.add_argument('--language', default='en-US')
-    p.add_argument('--libhac', help='LibHac 0.19.0 .nupkg; fetched from the pin when not given')
     a = p.parse_args(argv)
 
     if a.update:
@@ -107,7 +80,7 @@ def main(argv=None):
             raise Refused(f'error: {game} holds a half-finished extraction (no {extract / "ExeFS"}); '
                           'move it aside and build again, so a broken extraction is never built on top of')
         subprocess.run([sys.executable, str(GAME / 'scripts/extract_hwde.py'), '--keys', a.keys,
-                        '--libhac', str(a.libhac or libhac(work)), '--out', str(game), '--romfs', a.card], check=True)
+                        '--out', str(game), '--romfs', a.card], check=True)
         if not (extract / 'ExeFS').is_dir():
             raise Refused(f'error: the extraction finished without leaving {extract / "ExeFS"}')
     subprocess.run([sys.executable, str(GAME / 'scripts/build_hwde.py'), '--work-dir', str(build),

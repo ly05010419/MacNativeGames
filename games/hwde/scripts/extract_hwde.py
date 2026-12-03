@@ -8,19 +8,23 @@ the update silently extracts the base, 1.0.0, whose main carries a different bui
 that impossible to do by accident and verifies the result against assets/expected-1.0.1.json.
 
 Keys stay in memory in nx_extract. Nothing is written inside the checkout.
+
+The extractor itself is the program this repository carries (prebuilt/macos-arm64/nx_extract), verified
+by its recorded SHA-256 and never built here: a released Launcher carries no .NET SDK, no .NET runtime
+and no LibHac package, so a fallback that compiled it would keep that dependency alive. Rebuilding it is
+a developer's job (tools/nx_extract/publish_native.sh).
 """
 import argparse
+import hashlib
 import json
 import os
-import shutil
+import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 GAME = Path(__file__).resolve().parents[1]
 CHECKOUT = GAME.parents[1]
-LIBHAC_SHA256 = '1431267861db5ff68216315b164f10c0edab4df162cedf5429bf8a143b76de19'
 
 
 def run(command, env=None, log=None):
@@ -33,62 +37,52 @@ def run(command, env=None, log=None):
     return result.stdout
 
 
-def dotnet_root():
-    root = os.environ.get('DOTNET_ROOT')
-    if root and (Path(root) / 'dotnet').is_file():
-        return Path(root)
-    found = shutil.which('dotnet')
-    if not found:
-        raise ValueError('the .NET SDK is required to build nx_extract: set DOTNET_ROOT or put dotnet on PATH')
-    return Path(found).resolve().parent
+PREBUILT = GAME / 'prebuilt/macos-arm64/nx_extract'
 
 
-def build_nx_extract(work, package):
-    """Build nx_extract from this game's own copy of the sources into <work>/tools/nx_extract/.
+def recorded_digest(binary):
+    """The SHA-256 this repository records for a prebuilt tool: `<tool>.sha256` beside it, as games/xc3
+    records its totk_xlate, or the line naming it in SHA256SUMS, as this folder's dmsh_xlate is recorded."""
+    texts = []
+    beside = binary.with_name(binary.name + '.sha256')
+    if beside.is_file():
+        texts.append(beside.read_text(errors='replace'))
+    sums = binary.parent / 'SHA256SUMS'
+    if sums.is_file():
+        texts += [line for line in sums.read_text(errors='replace').splitlines() if binary.name in line]
+    for text in texts:
+        found = re.search(r'\b[0-9a-f]{64}\b', text)
+        if found:
+            return found.group(0)
+    return None
 
-    Its NuGet.Config clears every online feed on purpose, so LibHac 0.19.0 has to be handed over as a
-    local .nupkg through an explicit feed. Built in a temporary folder and copied over, as the donor's
-    upstream script does: with an apostrophe in the output path MSBuild's conditions break, LibHac.dll
-    and the executable are not copied, and the build still reports success.
+
+def prebuilt_nx_extract(binary=PREBUILT):
+    """The extractor an extraction runs: the program this repository carries, verified by its recorded hash.
+
+    It is never built here, and there is no fallback that builds it. A released Launcher carries no .NET
+    SDK, no .NET runtime and no LibHac package (tools/deps/offline.py NOT_CARRIED), so a path that could
+    compile this tool when it is missing would keep exactly the dependency that is forbidden: the build
+    would work on this Mac and stop on a player's. Rebuilding is a developer's job, with its own script,
+    and a missing or altered binary is an error with a diagnostic, not something to repair silently.
     """
-    import hashlib
-    package = package.expanduser().resolve()
-    if not package.is_file():
-        raise ValueError(f'local LibHac 0.19.0 package is missing: {package}')
-    if hashlib.sha256(package.read_bytes()).hexdigest() != LIBHAC_SHA256:
-        raise ValueError('LibHac 0.19.0 package SHA-256 mismatch')
-    feed = work / 'dependencies/nuget'
-    feed.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(package, feed / 'libhac.0.19.0.nupkg')
-    # Build from a copy outside the checkout: `dotnet restore`/`build` write obj/ and bin/ beside the
-    # project, and this script promises to write nothing inside the repository.
-    project = work / 'tools/nx_extract-src'
-    if project.exists():
-        shutil.rmtree(project)
-    project.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(GAME / 'runtime/tools/nx_extract', project)
-    logs = work / 'logs'
-    logs.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, DOTNET_ROOT=str(dotnet_root()),
-               NUGET_PACKAGES=str(work / 'cache/nuget'),
-               DOTNET_CLI_HOME=str(work / 'cache/dotnet'),
-               TMPDIR=str(work / 'tmp'))
-    for key in ('NUGET_PACKAGES', 'DOTNET_CLI_HOME', 'TMPDIR'):
-        Path(env[key]).mkdir(parents=True, exist_ok=True)
-    out = work / 'tools/nx_extract'
-    with tempfile.TemporaryDirectory(prefix='nx_extract_', dir=env['TMPDIR']) as temporary:
-        run(['dotnet', 'restore', project, '--configfile', project / 'NuGet.Config', '--source', feed,
-             '-p:NuGetAudit=false', '-p:RestoreIgnoreFailedSources=false', '--force', '-v', 'minimal', '-nologo'],
-            env=env, log=logs / 'nx_extract_restore.log')
-        run(['dotnet', 'build', project, '--no-restore', '-c', 'Release', '-o', temporary, '-v', 'quiet', '-nologo'],
-            env=env, log=logs / 'nx_extract_build.log')
-        if not (Path(temporary) / 'nx_extract').is_file():
-            raise ValueError(f'nx_extract built without an executable (see {logs / "nx_extract_build.log"})')
-        if out.exists():
-            shutil.rmtree(out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(temporary, out)
-    return out / 'nx_extract'
+    rebuild = 'games/hwde/tools/nx_extract/publish_native.sh'
+    if not binary.is_file():
+        raise SystemExit(f'the extractor this repository carries is missing: {binary}\n'
+                         f'it is not built here: restore the file, or rebuild it on a Mac that has the .NET '
+                         f'SDK with {rebuild} and record its new SHA-256')
+    if not os.access(binary, os.X_OK):
+        raise SystemExit(f'{binary} is not executable: restore the file, its mode included')
+    digest = recorded_digest(binary)
+    if digest is None:
+        raise SystemExit(f'no SHA-256 is recorded for {binary.name} beside it or in SHA256SUMS: an unverified '
+                         f'extractor is not run')
+    actual = hashlib.sha256(binary.read_bytes()).hexdigest()
+    if actual != digest:
+        raise SystemExit(f'{binary.name} is not the program this repository records:\n'
+                         f'  recorded {digest}\n  on disk  {actual}\n'
+                         f'restore the file, or rebuild it with {rebuild} and record the new hash')
+    return binary
 
 
 def extract(nx, keys, card, destination, romfs):
@@ -99,10 +93,11 @@ def extract(nx, keys, card, destination, romfs):
     with no manifest beside the tree there is nothing the tree can be checked against, and
     inspect_inputs.tree_against_manifest refuses instead of pinning whatever was unpacked.
     """
-    env = dict(os.environ, DOTNET_ROOT=str(dotnet_root()))
+    # No DOTNET_ROOT: the extractor this repository carries needs no .NET runtime, and asking for one here
+    # would make the extraction fail on the very Macs this change is for (auditor, 2026-12-03).
     command = [nx, keys, card, card, destination]
-    out = run(command, env=env) if romfs else ''
-    return out + run(command + ['--manifest'], env=env)
+    out = run(command) if romfs else ''
+    return out + run(command + ['--manifest'])
 
 
 def main():
@@ -111,10 +106,9 @@ def main():
     parser.add_argument('card', type=Path, help='your own cartridge dump (.xci), base + update v65536')
     parser.add_argument('--keys', required=True, type=Path, help='prod.keys dumped from your own Switch')
     parser.add_argument('--out', required=True, type=Path, help='a new folder for the extraction, outside the checkout')
-    parser.add_argument('--libhac', type=Path,
-                        default=Path(os.environ.get('HWDE_LIBHAC', '')) if os.environ.get('HWDE_LIBHAC') else None,
-                        help='LibHac 0.19.0 .nupkg (or set HWDE_LIBHAC)')
-    parser.add_argument('--nx-extract', type=Path, help='an already built nx_extract; otherwise it is built')
+    parser.add_argument('--nx-extract', type=Path,
+                        help='another nx_extract to run (a developer testing a new build); by default the one '
+                             'this repository carries, verified by its recorded SHA-256')
     parser.add_argument('--romfs', action='store_true',
                         help='unpack the whole 12.75 GB RomFS instead of writing only its manifest')
     args = parser.parse_args()
@@ -131,15 +125,13 @@ def main():
         raise SystemExit(f'--out exists and is not empty; choose a new folder: {out}')
     out.mkdir(parents=True, exist_ok=True)
 
-    nx = args.nx_extract.expanduser().resolve() if args.nx_extract else None
-    if nx is None:
-        if args.libhac is None:
-            raise SystemExit('--libhac (or HWDE_LIBHAC) is needed to build nx_extract; '
-                             'nx_extract takes no online NuGet feed')
-        nx = build_nx_extract(out / 'work', args.libhac)
-        print(f'built nx_extract: {nx}', flush=True)
-    if not (nx.is_file() and os.access(nx, os.X_OK)):
-        raise SystemExit(f'not an executable nx_extract: {nx}')
+    if args.nx_extract:
+        nx = args.nx_extract.expanduser().resolve()
+        if not (nx.is_file() and os.access(nx, os.X_OK)):
+            raise SystemExit(f'not an executable nx_extract: {nx}')
+        print(f'running the nx_extract handed in: {nx}', flush=True)
+    else:
+        nx = prebuilt_nx_extract()
 
     destination = out / 'extract'
     print(f'extracting with the update applied (the card in both slots) → {destination}', flush=True)

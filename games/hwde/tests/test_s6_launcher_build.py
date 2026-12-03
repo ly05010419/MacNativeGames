@@ -72,22 +72,39 @@ class Adapter(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn('half-finished', r.stderr + r.stdout)
 
-    def test_libhac_comes_from_the_repository_pin_not_the_environment(self):
-        """A launcher-driven build has nobody to set HWDE_LIBHAC by hand, and a URL and a digest copied into this
-        file would be a second pin to keep in step with tools/deps/pins.py."""
-        text = BUILD.read_text()
-        self.assertIn('from tools.deps.pins import PACKAGES', text)
+    def test_the_adapter_resolves_no_dot_net_dependency_and_downloads_nothing(self):
+        """What the .NET contract costs this adapter. It used to fetch the LibHac 0.19.0 package from NuGet so
+        extract_hwde.py could compile nx_extract; the offline store carries neither that package nor any .NET
+        (tools/deps/offline.py NOT_CARRIED), so a released Launcher could never have run that path."""
         import ast
-        names = {n.attr for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Attribute)}
-        names |= {n.id for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Name)}
-        self.assertNotIn('environ', names, 'the adapter reads the environment for a dependency a launcher cannot set')
-        self.assertNotIn('getenv', names, 'the adapter reads the environment for a dependency a launcher cannot set')
-        sys.path.insert(0, str(GAME.parents[1]))
-        from tools.deps.pins import PACKAGES
-        name, url, want = PACKAGES['libhac']
-        self.assertEqual(name, 'libhac.0.19.0.nupkg')
-        self.assertEqual(len(want), 64)
-        self.assertIn('nx_extract takes no online NuGet feed', (GAME / 'scripts/extract_hwde.py').read_text())
+        text = BUILD.read_text()
+        tree = ast.parse(text)
+        names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        names |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        imported = {a.name.split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        imported |= {(n.module or '').split('.')[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        for forbidden in ('urllib', 'requests', 'http'):
+            self.assertNotIn(forbidden, imported, 'the adapter downloads something')
+        for forbidden in ('libhac', 'PACKAGES'):
+            self.assertNotIn(forbidden, names, f'the adapter still resolves {forbidden}')
+        self.assertNotIn('--libhac', text)
+        self.assertNotIn('environ', names, 'the adapter reads the environment for something a launcher cannot set')
+        self.assertNotIn('getenv', names, 'the adapter reads the environment for something a launcher cannot set')
+
+    def test_the_extraction_runs_the_carried_program_and_never_builds_one(self):
+        """The player's path has no fallback that compiles the extractor: a missing or altered binary is an
+        error with a diagnostic. A fallback would work on a developer's Mac and stop on everyone else's."""
+        import ast
+        text = (GAME / 'scripts/extract_hwde.py').read_text()
+        tree = ast.parse(text)
+        names = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        self.assertIn('prebuilt_nx_extract', names)
+        self.assertNotIn('build_nx_extract', names, 'the extractor can still be built from the normal path')
+        self.assertNotIn('dotnet_root', names, 'the extraction still looks for a .NET runtime')
+        for forbidden in ('dotnet restore', 'dotnet build', 'DOTNET_ROOT', '--libhac'):
+            self.assertNotIn(forbidden, text.replace('No DOTNET_ROOT', ''), forbidden)
+        self.assertIn('hashlib', {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names},
+                      'the carried program is run without checking its hash')
 
 
 if __name__ == '__main__':

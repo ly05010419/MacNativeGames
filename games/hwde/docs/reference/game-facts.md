@@ -1773,3 +1773,122 @@ Archivos de la story: `tools/builder/{games,saves,game_state,storage}.py`,
 `games/hwde/tests/test_s1_gate.py`, `tests/{test_launcher_source,test_offline_store,test_packaging_standard}.py`,
 `tests/test_launcher_hwde.py` (nuevo), `launcher/Sources/MNGBuilder/{Model,GameStrings}.swift`.
 
+### Lo que el auditor corrigió del plan de S11, verificado en el código (2026-12-03)
+
+Los tres puntos son ciertos, y uno de ellos es más grave de lo que decía:
+
+1. **Precompilado no basta.** `nx_extract.csproj` es `net10.0` y se construye con `dotnet build -c Release`:
+   un apphost **dependiente del framework**, que busca el runtime por `DOTNET_ROOT`. Y `tools/deps/offline.py`
+   dice `NOT_CARRIED = ('dotnet', 'libhac', 'cmake', 'glslang', 'xcodegen')`: el Launcher publicado **no lleva
+   ni el SDK ni el runtime de .NET, ni el paquete de LibHac**. Copiar el ejecutable dejaría al jugador sin
+   nada que lo ejecute. Tiene que ser autónomo.
+2. **No debe reconstruirse solo si falta.** El repositorio ya tiene el patrón exacto, y no es el mío:
+   `games/xc3/tools/totk_xlate/publish_native.sh` compila con **NativeAOT** «un solo programa arm64 que no
+   necesita runtime de .NET», lo deja en `games/xc3/prebuilt/macos-arm64/totk_xlate` con su `.sha256` y sus
+   licencias, y su propio comentario dice que construir el app «no necesita .NET en absoluto» y que ese script
+   se ejecuta sólo al cambiar el traductor. Eso es una herramienta de desarrollo, no un respaldo del jugador.
+3. **Dos dependencias más en el camino normal.** `extract()` hace
+   `env = dict(os.environ, DOTNET_ROOT=str(dotnet_root()))` **aunque reciba un ejecutable ya construido**, y
+   `dotnet_root()` revienta si no hay `dotnet`. Y LibHac se resuelve por `--libhac` / `HWDE_LIBHAC` con su
+   SHA-256, que es el `.nupkg` que el almacén tampoco lleva.
+
+**Y una cuarta, que encontré al verificar las tres:** el traductor de sombreadores de este juego,
+`games/hwde/prebuilt/macos-arm64/dmsh_xlate`, **también** es dependiente del framework — lleva
+`dmsh_xlate.runtimeconfig.json`, y `build_hwde.py:348 pinned_tools()` le da `DOTNET_ROOT` desde
+`tools.deps env('dotnet')`, que está en `NOT_CARRIED`. Los juegos del Launcher que traducen sombreadores
+llevan su traductor en NativeAOT (`totk_xlate`); este lleva el de nxnative tal cual. Así que el camino del
+jugador tiene **dos** dependencias de .NET que retirar, no una: el extractor y el traductor.
+
+### S11, primera mitad: el extractor ya no es .NET en el camino del jugador (2026-12-03)
+
+Hecho y medido:
+
+- `games/hwde/prebuilt/macos-arm64/nx_extract`, **2.137.672 bytes**, SHA-256
+  `c04724d7f7315e58a074cae32e1f75bf848d08290e4be15939cf331f58fe74b8`, que es la línea que lleva su
+  `SHA256SUMS`. `otool -L` no nombra nada fuera de `/usr/lib` y `/System/Library`: ningún runtime de .NET.
+  Lo construye `games/hwde/tools/nx_extract/publish_native.sh` (NativeAOT), que es herramienta de
+  desarrollo, no respaldo del jugador — el patrón de `games/xc3/tools/totk_xlate/publish_native.sh`.
+- `games/hwde/scripts/extract_hwde.py` (154 líneas) ya no tiene `dotnet_root()`, `build_nx_extract()`,
+  `LIBHAC_SHA256` ni `--libhac`. `extract()` ejecuta el programa que el repositorio lleva y **no pone
+  `DOTNET_ROOT`**: pedirlo ahí haría fallar la extracción en los mismos Macs para los que es el cambio.
+  `prebuilt_nx_extract()` se niega con diagnóstico si el programa falta, no es ejecutable, no tiene digest
+  registrado (`<tool>.sha256` al lado, o su línea en `SHA256SUMS`) o el digest no cuadra.
+- `games/hwde/build.py` (93 líneas) ya no descarga nada: fuera `libhac(work)`, que bajaba el `.nupkg` con
+  `urllib.request.urlopen`.
+
+Lo que mide el cambio: `tests/test_offline_store.py::test_no_launcher_game_build_runs_the_dotnet_sdk`
+antes señalaba `extract_hwde.py` y `build_hwde.py`; ahora señala **sólo** `games/hwde/scripts/build_hwde.py`,
+que es la otra mitad de S11 — el traductor. El `publish_native.sh` queda declarado en `SDK_NOT_IN_A_BUILD`
+y en `NOT_FETCHED`, como los once `publish_native.sh` de los otros ports; es el único de esa lista que
+reconstruye un extractor y no un traductor de sombreadores, y el motivo lo dice la propia entrada. **Ese
+rojo se queda rojo a propósito**: es la medida de lo que falta, no un fallo que tape nada.
+
+La gate de S1 pasó de 20 adaptaciones declaradas a **23** (`SHA256SUMS`, `prebuilt/.../README.md` y
+`THIRD_PARTY_NOTICES.md`), con los tres ficheros nuevos de S11 en el conjunto de los nuestros y
+`scripts/build_hwde.py` re-pinchado tras leer su diff. 28 tests de la gate en verde, 183 de la suite de
+este juego en verde.
+
+### El traductor: la cadena de sombreadores no mira el apphost (verificado, 2026-12-03)
+
+`dmsh_chain.lock` tiene siete campos, y `dmsh_chain.tools_now()` los produce así:
+
+- `sha16` de `dmsh_xlate.dll`, `Ryujinx.Graphics.Shader.dll` y `Ryujinx.Common.dll`;
+- `xlate_source` = la salida de `dmsh_xlate --source-sha` (hoy `16bbef6c762573ee`);
+- `spirv-cross` y las dos versiones de `metal`.
+
+**El fichero `dmsh_xlate` —el apphost— no se mide en ninguno de los siete.** De ahí sale la ruta corta:
+sustituir sólo el apphost dependiente del framework por un binario NativeAOT que imprima el mismo
+`--source-sha` deja el lock idéntico, y con él `V` y la caché de 1.004 sombreadores. El precio es que las
+once DLL de .NET siguen en `prebuilt/` como peso muerto. La ruta limpia (cadena nueva, host reconstruido,
+`b-<V>/` entero) las retira, y cuesta una reconstrucción completa desde el cartucho y una comparación de
+los 1.004 sombreadores. **Esa elección es del dueño.**
+
+### Corrección: hoy el Launcher no puede construir este juego en absoluto (2026-12-03)
+
+Le dije a Albert que la entrada en `tools/builder_jobs/repo.py GAMES` significaba que el Launcher ofrecería
+construir HWDE. No es así, y lo medí: `build_job.PORTS` no incluye `hwde`, y el despacho de
+`tools/builder_jobs/build_job.py:136` es
+
+```
+script = repo.REPO/f'games/{plan["game"]}/build.py' if plan['game'] in ('dread', 'tmnt', 'acnh', 'eow', 'odyssey', *PORTS) else repo.BUILD_APP
+```
+
+así que un trabajo de construcción de `hwde` iría a `repo.BUILD_APP`, que no sabe de este juego. La entrada
+en `repo.GAMES` hace que el Launcher **lleve** `games/hwde/` y sepa cómo se llama su `.app`; construirlo es
+otra story. Lo que S10 entrega son las páginas de Guardados y Caches sobre un app ya construido a mano.
+
+### Los puntos del auditor sobre S11, verificados — y la «ruta corta» retirada (2026-12-03)
+
+**Tenía razón, y mi planteamiento era peor que lo que conté.** Lo que medí al verificarlo:
+
+1. **No hay fuentes del traductor en este repositorio.** Los únicos `.cs`/`.csproj` de este juego son
+   `runtime/tools/nx_extract/`. `prebuilt/macos-arm64/dmsh_xlate/` son los 12 ficheros de nxnative en el
+   commit `7861e7c1a9913e020600b1cc7f65132427e9cc50`, y su propio README dice que la fuente **no se duplica
+   aquí a propósito**. Así que «sustituir sólo el apphost» no era una ruta corta: un binario NativeAOT no es
+   un apphost distinto, es el programa entero compilado; las 12 DLL dejarían de cargarse y el lock seguiría
+   midiendo tres ficheros que ya no traducen. Esa ruta queda **retirada**.
+2. **`--source-sha` no acredita procedencia por sí solo.** Hoy lo imprime el programa que corre desde
+   `dmsh_xlate.dll`, así que el campo `xlate_source` del lock sí deriva de lo que traduce. Un binario nuevo
+   que imprimiera el mismo valor sin haberse compilado de esa fuente sería una afirmación sin respaldo.
+3. **El patrón de la casa existe y es otro.** `games/xc3/tools/totk_xlate/publish_native.sh` compila con
+   NativeAOT el subconjunto de Ryujinx que este repositorio sí lleva (`vendor/ryujinx`: `Ryujinx.Common`,
+   `Ryujinx.Graphics.Shader`, `Spv.Generator`) más los parches del port y su `Service.cs`, y compila
+   SPIRV-Cross dentro. Para este juego habría que traer la fuente de nxnative en `7861e7c` del mismo modo que
+   ese script trae SPIRV-Cross en su pin.
+
+Queda **una** ruta, con los cuatro pasos del auditor: compilar con procedencia verificable; comparar los
+1.004 sombreadores ejecutando los dos traductores de verdad y sin reutilizar caché; cambiar `tools_now()`
+para medir el binario que corre y retirar las DLL inactivas; y registrar la cadena honestamente, con `V`
+nuevo y su `b-<V>/` reconstruido si cambia, sin conservarla artificialmente.
+
+**La mitad del extractor, medida por mí y no por el agente (2026-12-03).** Con el árbol en su estado final y
+`env -i … DOTNET_ROOT=` (`dotnet NO esta en el PATH`), el binario que lleva el repositorio leyó el cartucho
+del dueño: `EXIT_MANIFEST=0`, los seis de ExeFS, los cinco *build id* y `romfs_manifest.tsv` con SHA-256
+`b7e439b9ffbfc174b58fcd50e78b1dd7cc2cb5e0696dfddd4eea905df63d1004`, **el mismo** que las nueve extracciones
+anteriores hechas con el binario dependiente del framework (`s1-extract`, `e1-romfs`, `s5-clean`, `s6-seed`,
+`s9-movie`, `s9b`, `s7-adapter`, `extract-with-update`, `s1-extract2`). Nada de lo extraído entra en el
+repositorio; borré el árbol de la comprobación.
+
+**Lo que no doy por cerrado.** Que `nm` y `strings` no encuentren `brotli` en el binario no demuestra que el
+componente vulnerable no esté (CVE-2026-111497 contra ILCompiler 10.0.12). Queda como aviso abierto, no como
+descartado.

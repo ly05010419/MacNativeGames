@@ -28,7 +28,7 @@ donor's `SHA256SUMS` lists, at the digests it lists.
 
 ## What S1 and S2 changed in the copied files
 
-The manifest pins each file's SHA-256 **as the donor has it**, so these nineteen show up as a diff against the
+The manifest pins each file's SHA-256 **as the donor has it**, so these twenty-three show up as a diff against the
 pin rather than a mismatch in it:
 
 **The hole this used to leave, and its closing (E-COPIES-1, 2026-11-29):** until this story the integrity
@@ -36,17 +36,17 @@ check *exempted* these files, because the only pin they had was the donor's. Ins
 was not caught** — protection for the other 444 copies, which is not the same thing as protection for the
 copy, and the document said so rather than describing it as more.
 
-They are now pinned twice over. Each of the nineteen carries an **`ours_sha256`** in `aoc-import.json`,
+They are now pinned twice over. Each of the twenty-three carries an **`ours_sha256`** in `aoc-import.json`,
 beside the donor's `sha256`, which stays exactly as the donor has it. `test_every_copy_is_the_bytes_of_its_own
 _pin` compares all 460 against a pin of their own and **nothing is exempt**:
 
 | the file is | pinned by | a mismatch means |
 |---|---|---|
 | a copy we have not changed (444) | `sha256`, the donor's bytes at `commit` | an undeclared change, or a wrong pin |
-| one of the nineteen we adapted | `ours_sha256`, our own bytes | an edit inside our adaptation that nobody re-pinned |
+| one of the twenty-three we adapted | `ours_sha256`, our own bytes | an edit inside our adaptation that nobody re-pinned |
 
 **What it costs, stated plainly:** exactly what this document said it would. A story that changes one of the
-nineteen has to re-pin it, with `scripts/repin_copies.py --write`. That tool **writes nothing by default**: it
+twenty-three has to re-pin it, with `scripts/repin_copies.py --write`. That tool **writes nothing by default**: it
 prints which pins are stale and stops, because a tool that re-pins whatever is on disk the moment the check
 goes red would bless an accidental edit as readily as a deliberate one — the point of the check is that a
 person reads the diff first. It also refuses to give a pin to a file this table does not declare, so the
@@ -54,11 +54,11 @@ declaration comes before the pin, and `test_the_manifest_and_the_document_declar
 the two lists identical.
 
 `test_the_integrity_check_fires_when_it_should` is what shows the check bites, in four parts: compared against
-the donor instead, exactly these nineteen come back; then each of the nineteen is reded on its own **twice**,
+the donor instead, exactly these twenty-three come back; then each of the twenty-three is reded on its own **twice**,
 once by doctoring its pin and once by a real one-byte edit to a **copy** of the file in a temporary directory,
 so the check is shown to read the file's current bytes and not merely to compare two strings; and last, an
 `ours_sha256` that is the donor's own hash has to be reported as a claimed change that is not there. The
-checkout is never written: the test holds the nineteen files' digests from before it ran and compares them
+checkout is never written: the test holds the twenty-three files' digests from before it ran and compares them
 afterwards.
 
 | file | change |
@@ -83,6 +83,9 @@ afterwards.
 | `runtime/host/tests/Makefile` | rules for `t_audio_buf` and `t_audio_buf_tsan`, ours, their lines in `run`, and the new one added to the `tsan` goal; plus the rule and `run` line for `t_audren_lock`, ours; and the same for `t_movie` and `t_audren_sys`, ours, the movie decoder's constructor take-overs and the measured AudioRenderSystem offset (2026-12-01); and for `t_movie_stats`, ours, what the panel is told about a movie, plus its `tsan` build and its line in the `tsan` goal — the window counters' data race is reported by nothing else (S9, 2026-12-03) |
 | `app/launcher.c` | **the bundle's launcher, which S1 never copied at all** (found by the first build, 2026-11-29: `clang: error: no such file or directory: games/hwde/app/launcher.c`, with `games/hwde/app/` not existing). It is a per-game file in every port — `games/aoc`, `games/jamboree` and `games/worldend` each carry their own — and this one carries: the profile under `~/Library/Application Support/Hyrule Warriors Definitive Edition`, this game's name in the already-running message, `DM_HWDE_PROFILE` in place of `DM_AOC_PROFILE`, and **no add-on directory**: the donor's `aoc` folder and `DM_AOC_DIR` are gone, because this game accepts no add-on packages and `package()` refuses any, so looking for that folder would read as support for DLC this port has not validated |
 | `third_party/nxnative/build_ipa_from_nsp.py` | **the per-game locks, which E0 named as the adaptation S1 inherits and S1 did not do** (found by the first build, 2026-11-29): it loaded the donor's profile (`gamemod.load('01002B00111A2000')`) and the build stopped at `[RED] no game profile .../games/01002B00111A2000/game.tsv`, with the host's own line naming the right one. Three lines now carry this game: the profile it loads, and the two locks that refused anything but Age of Calamity 1.3.0 (`v327680`) now refusing anything but this game and 1.0.1 (`v65536`). This is the donor's house pattern, not an invention: `games/jamboree` and `games/worldend` each carry their own title in the same two places. **Since 2026-12-02, two more**: `extracted_main()` now captures the run-time shaders before splitting (`capture_glslc`, which only `main()` reached), and `glslc_wanted()` reads the profile's own `glslc_capture.tsv` before falling back to the shader map. Both are the same defect: the map is an output of the build, so on a clean work folder it could only say "nothing is wanted", the capture never ran and the build made 997 shaders instead of 1,004 with a `[RED]` in a log nothing reads |
+| `prebuilt/macos-arm64/SHA256SUMS` | one line added, `nx_extract` (S11, 2026-12-03): this folder no longer holds only the donor's vendored shader translator but also a tool **this repository compiles itself**, and `scripts/extract_hwde.py` reads this file to verify that binary before running it. The donor's twelve `dmsh_xlate/` lines are untouched, at the digests it lists |
+| `prebuilt/macos-arm64/README.md` | the provenance of that binary (S11, 2026-12-03): the commit and the two source files' SHA-256 it was built from, the exact publish command, the SDK and NativeAOT compiler versions, its own SHA-256 and its size, the `otool -L` result that shows it links no .NET, and the extraction of the owner's own card it was checked against. The donor's text for `dmsh_xlate/` is kept word for word under a heading of its own; what changed above it is the title, which named only the shader tooling |
+| `THIRD_PARTY_NOTICES.md` | what that binary distributes (S11, 2026-12-03): the LibHac row now says the package is **compiled into a binary this repository ships** and no longer "offline restore only, not vendored", and a row of its own records the **.NET runtime** that NativeAOT links in, with its MIT text in `prebuilt/macos-arm64/dotnet-runtime.LICENSE`. The closing paragraph said none of the fetched dependencies is redistributed here, which stopped being true with that binary, and now names it as the one exception. The donor has no ahead-of-time compiled tool, so none of this is in its file |
 
 `runtime/gfx/nvn/nvn_abi_assert.h` is generated, not copied.
 
