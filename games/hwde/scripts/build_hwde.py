@@ -225,7 +225,15 @@ def package(source, build, output, language, version=None, dlc=None):
                           'CFBundleName': APP_NAME, 'CFBundleDisplayName': APP_NAME,
                           'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': version['name'],
                           'CFBundleVersion': str(version['code']), 'LSMinimumSystemVersion': '26.0',
-                          'NSHighResolutionCapable': True, 'LSApplicationCategoryType': 'public.app-category.games'}, stream)
+                          'NSHighResolutionCapable': True, 'LSApplicationCategoryType': 'public.app-category.games',
+                          # The work folder this build used, recorded as every other port records it
+                          # (build_app.recorded_work_folder): `build` is <work>/build, so this is <work>, the
+                          # folder games/hwde/build.py gives it. Run by hand with --work-dir X it records
+                          # X.parent, which is what a hand build asked for and not what the Launcher uses.
+                          # The Launcher's Storage page finds the build's folder through this and nothing
+                          # else, so an app without it would show a folder beside the app that no build of
+                          # this game ever wrote.
+                          'MNGWorkFolder': str(build.parent.resolve())}, stream)
         subprocess.run(['clang', '-arch', 'arm64', '-mmacosx-version-min=26.0', '-O2', '-Wall', '-Wextra', '-Werror', str(GAME / 'app/launcher.c'),
                         '-o', str(macos / 'HyruleWarriorsDefinitiveEdition')], check=True)
         verify_binary(macos/'HyruleWarriorsDefinitiveEdition')

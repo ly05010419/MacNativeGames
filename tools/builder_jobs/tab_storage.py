@@ -34,6 +34,14 @@ from tools.builder_jobs.tabs import TabError
 from tools.builder_jobs.text import t
 
 FOLDERS = ('work', 'shader')
+
+
+def folders(ctx):
+    """The folders this game's page shows. A game whose shader cache ships inside the signed app has no external
+    cache (storage.shader_dir is None for it), so the page shows the work folder alone: offering a row there would
+    be a Clean button for a path inside the bundle, which removing a file from breaks the signature and stops the
+    app opening -- and the model refuses it anyway, because the app is protected (hwde, 2026-12-03)."""
+    return tuple(f for f in FOLDERS if not (f == 'shader' and ctx.spec.shader_cache_in_app))
 FALLBACK = {'totk': 'TOTK_build', 'botw': 'BotW_build'}   # update_runtime.py: an app that records no work folder
 BUILDS = re.compile(r'(^|[/\s])(build_app|update_runtime)\.py(\s|$)')
 
@@ -74,11 +82,14 @@ def running_builds():
 
 
 def slot_taken(ctx):
-    """Whether any copy of the game holds its slot: the lock in game-slot held by another process (the launcher's own
-    test, game_state.game_running, without its 'a player's game' condition: a test game writes the shader cache too).
-    Taking the lock for an instant is what the launcher does too."""
+    """Whether any copy of the game holds its slot: the lock another process holds (the launcher's own test,
+    game_state.game_running, without its 'a player's game' condition: a test game writes the shader cache too).
+    Taking the lock for an instant is what the launcher does too.
+
+    Through game_state.lock_file, with the spec: naming <game slot>/lock here read a file hwde never makes, so
+    with the game open this page would clean or move the work folder and uninstall the app (review, 2026-12-03)."""
     try:
-        fd = os.open(game_state.slot_dir(ctx.data_dir) / 'lock', os.O_RDONLY | os.O_CLOEXEC)
+        fd = os.open(game_state.lock_file(ctx.data_dir, ctx.spec), os.O_RDONLY | os.O_CLOEXEC)
     except OSError:
         return False
     try:
@@ -92,8 +103,11 @@ def slot_taken(ctx):
 
 
 def protected(ctx):
-    """What no clean or move may hold or be held by: the app, the saves, nxnative's saves, this checkout."""
-    return (ctx.app, saves.profile_dir(ctx.spec, ctx.home), saves.nxnative_root(ctx.home), ctx.repo)
+    """What no clean or move may hold or be held by: the app, the saves, nxnative's saves, this checkout.
+
+    ctx.data_dir, not the environment read again: the context already resolved which profile this game uses."""
+    return (ctx.app, saves.profile_dir(ctx.spec, ctx.home, os.environ, ctx.data_dir),
+            saves.nxnative_root(ctx.home), ctx.repo)
 
 
 def work_folder(ctx):
@@ -162,6 +176,11 @@ def folder_view(ctx, folder):
                      '做的一样；下次更新照样是极速更新。')
         label = t('Build cache (work folder)', '打包缓存（工作文件夹）')
     elif folder == 'shader':
+        # Asked for directly (`mng page storage measure shader`), not through state(), which never lists it:
+        # say why instead of reading None as a path.
+        if ctx.spec.shader_cache_in_app:
+            raise TabError(t(f'{ctx.app.name} carries its shader cache inside the app: there is no cache folder here',
+                             f'{ctx.app.name} 的着色器缓存在 App 内部：这里没有缓存文件夹'))
         path, kind = shader_folder(ctx), 'shader'
         name = storage.shader_env(ctx.spec)[0]
         where = t(f'The launcher writes this cache. To keep it elsewhere, start the game with {name} set to the new folder; '
@@ -171,7 +190,8 @@ def folder_view(ctx, folder):
                  '游戏会重新生成它：清理后开头几分钟可能因为重新编译着色器而卡顿。')
         label = t('Shader cache', '着色器缓存')
     else:
-        raise TabError(t(f'no folder {folder!r}: one of {", ".join(FOLDERS)}', f'没有 {folder!r} 这个文件夹：只有 {", ".join(FOLDERS)}'))
+        raise TabError(t(f'no folder {folder!r}: one of {", ".join(folders(ctx))}',
+                         f'没有 {folder!r} 这个文件夹：只有 {", ".join(folders(ctx))}'))
     return {'id': folder, 'label': label, 'path': str(path), 'kind': kind, 'where': where, 'note': note,
             'exists': path.is_dir(), 'movable': folder == 'work' and kind != 'unreachable',
             'prunable': folder == 'work' and kind != 'unreachable' and pruner(ctx)[0] is not None,
@@ -262,11 +282,18 @@ def remembered(ctx, view):
 
 
 def state(ctx):
-    return {'title': t('Caches', '缓存'),
-            'note': t('Two folders the builds and the game write. Cleaning removes only what is inside them; the game or '
-                      'the next build makes it again. Saves and the app are not touched.',
-                      '打包和游戏写的两个文件夹。清理只删除里面的内容，游戏或下次打包会重新生成；存档和 App 不受影响。'),
-            'folders': [remembered(ctx, folder_view(ctx, f)) for f in FOLDERS]}
+    shown = folders(ctx)
+    note = t('Two folders the builds and the game write. Cleaning removes only what is inside them; the game or '
+             'the next build makes it again. Saves and the app are not touched.',
+             '打包和游戏写的两个文件夹。清理只删除里面的内容，游戏或下次打包会重新生成；存档和 App 不受影响。')
+    if ctx.spec.shader_cache_in_app:
+        note = t(f'The build\'s work folder. {ctx.app.name} carries its shader cache inside the app itself, so there '
+                 'is no cache here to clean. Cleaning removes only what is inside the folder; the next build makes it '
+                 'again. Saves and the app are not touched.',
+                 f'打包的工作文件夹。{ctx.app.name} 的着色器缓存打包在 App 内部，所以这里没有可清理的缓存。'
+                 '清理只删除文件夹里的内容，下次打包会重新生成；存档和 App 不受影响。')
+    return {'title': t('Caches', '缓存'), 'note': note,
+            'folders': [remembered(ctx, folder_view(ctx, f)) for f in shown]}
 
 
 def measure(ctx, folder):

@@ -140,7 +140,11 @@ def shader_env(spec):
 
 def shader_dir(spec, home, environ=None):
     """Where the launcher writes this game's shader cache: its environment variable when set, then the
-    fixed folder."""
+    fixed folder. None for a game that ships its cache inside the signed app: there is no external one, and
+    a path inside a bundle must never be offered as something a player can clean -- removing a file there
+    breaks the signature, so the app stops opening (hwde, 2026-12-03)."""
+    if spec.shader_cache_in_app:
+        return None
     environ = os.environ if environ is None else environ
     for name in SHADER_ENV.get(spec.id, ()):
         value = environ.get(name)

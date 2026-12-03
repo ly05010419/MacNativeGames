@@ -1629,3 +1629,147 @@ Los otros 26 del banco pasan.
 Suite: `games/hwde/tests` **177 tests, OK (27 saltados)**; banco del host 26 de 27 (`t_nro` roto de antes).
 Adaptaciones declaradas 19 → **20** (`front_settings.h`, campos propios de la película), movido a mano en el
 guardián y en el README como exige la regla.
+
+## 2026-12-03 — S10: las páginas del Launcher (Guardados y Caches), y el muro que las frena
+
+La story pedía integrar las dos páginas del Launcher para este juego y su ficha en el catálogo, sin cambios
+preventivos en el runtime. El modelo del Launcher da por hecho una convención que este juego no sigue:
+los demás guardan en `~/Library/Application Support/MacNativeGames/<carpeta>` y este, por su lanzador, en
+una carpeta propia (`~/Library/Application Support/Hyrule Warriors Definitive Edition`, con `save/`,
+`temp/` y `session.lock` dentro), que además `DM_HWDE_PROFILE` puede mover entera.
+
+**Cuatro defectos reales del modelo, cada uno con su sabotaje en rojo:**
+
+1. La página de Guardados leía `…/MacNativeGames/HWDE/profile`, una carpeta que **ningún** arranque de este
+   juego escribe: el jugador habría visto «no hay guardado» con la partida en disco.
+2. El rechazo de «el juego está abierto» vigilaba `game-slot/lock`, que es de otra convención. Este juego
+   sostiene `session.lock` con `flock`. El sabotaje F **es el código original**: con el juego abierto, la
+   restauración se habría ejecutado y el juego habría escrito su guardado encima.
+3. La caché de sombreadores de este juego va **dentro** del app firmado (109 MB medidos en
+   `Contents/Resources/game/shader-cache`). La página la ofrecía como caché externa limpiable: limpiar ahí
+   no habría tocado nada, o peor, habría invitado a borrar dentro del app.
+4. `build_hwde.py` no escribía `MNGWorkFolder` en el Info.plist. Sin esa llave, `recorded_work_folder` cae
+   al respaldo `app.parent / <nombre>`, y el trabajo `apps` del Launcher informaba de
+   `…/MacNativeGames-work/hwde/MacNativeGames-work/hwde` — una carpeta que no existe. El propio docstring
+   de esa función cuenta que ese respaldo ya hizo una segunda carpeta de trabajo de 2,2 GB en otro juego.
+
+**El agujero que encontró el auditor** (2026-12-03), reproducido tal cual antes de arreglarlo: con
+`DM_HWDE_PROFILE` apuntando a una carpeta de nombre arbitrario, `profile_dir` daba `<perfil>/save` pero el
+contexto de la página resolvía la carpeta por omisión, y `lock_file` nombraba el juego **por el nombre de la
+carpeta**, que un perfil puesto en otro sitio no lleva. Con el juego sosteniendo el cerrojo de su perfil
+desechable, la página no veía cerrojo ninguno. Arreglado con `profile_env` en la ficha, `data_dir(spec, home,
+environ)`, y el cerrojo resuelto **por la ficha** y no por el nombre. La segunda mitad la encontré yo: la
+página volvía a preguntar al entorno en vez de usar el perfil que su propio contexto ya había resuelto.
+
+**La comprobación por el camino del Launcher**, no a través de los módulos sueltos: el mismo
+`python -m tools.builder_jobs …` que la ventana ejecuta (`launcher/Sources/MNGBuilder/Jobs.swift`).
+Precisión del auditor (2026-12-03), y tiene razón: esto prueba **el backend** que usa el Launcher, no la
+ventana Swift. Lo que la ventana hace con estas respuestas — dibujarlas, encadenar plan y restauración,
+mostrar el rechazo — no está medido aquí, y para eso hace falta la ventana corriendo.
+
+| llamada | lo que contestó |
+|---|---|
+| `apps` (app recién construido) | `work: …/MacNativeGames-work/hwde/s10`, la carpeta de verdad |
+| `apps` (app de S9, sin la llave) | `work: …/hwde/MacNativeGames-work/hwde`, la carpeta falsa |
+| `tab storage state` | una sola fila, `work`, `kind: recorded`, `exists: true`; la nota dice que la caché va dentro del app |
+| `tab saves state` (perfil real) | `…/s9b/validation/live2/save`, 2 ficheros, 1.273.876 bytes, `can_backup: true` |
+| `tab saves backup` | copió los 2 ficheros a `…/MacNativeGames-Backups/Hyrule Warriors Definitive Edition/<etiqueta>-<hora>` |
+| `tab saves plan` | `target: …/s9b/validation/live2/save` — el perfil en uso, no el de omisión |
+| `tab saves restore` | copia previa hecha y restauración ejecutada; con un `plan_id` falso, **rechazada** |
+| `tab saves restore` con `session.lock` sostenido | **rechazada**: «The game is running…»; `state` dice `running: true` |
+
+El `MNGWorkFolder` del app nuevo se leyó del Info.plist con `PlistBuddy`: `…/MacNativeGames-work/hwde/s10`,
+y la carpeta existe. Las tres copias que hizo esta prueba y la carpeta de backups quedaron retiradas; el
+perfil real quedó con sus dos ficheros intactos.
+
+**Dos faltas más que sólo aparecieron en esa comprobación:**
+
+1. `plan` y `restore` calculaban la carpeta destino preguntando otra vez al entorno, en vez de usar la que su
+   contexto ya había resuelto. En la ventana las dos respuestas coinciden, porque es un solo proceso; para
+   cualquier otro llamador (una validación, `MNG_HOME`, este propio test) el plan apuntaba a la carpeta por
+   omisión mientras la copia venía del perfil en uso. Dos tests nuevos lo fijan.
+2. El rechazo para un app que las páginas no sirven nombraba a mano «Tears of the Kingdom, Breath of the Wild
+   and Ocarina of Time» cuando ya servían **diecinueve** juegos. Ahora lo arma de `PAGE_GAMES`, y un test
+   comprueba que nombra a todos.
+
+### El muro: este juego todavía no es un juego que el Launcher publicado pueda construir
+
+Nombrar `games/hwde/assets` en el catálogo puso en rojo `test_launcher_source`: el código que el Launcher
+publicado se lleva no puede leer una carpeta que deja fuera, y `games/hwde` estaba fuera. Al meter el juego
+en `repo.GAMES` y `GAME_FOLDERS` esa regla quedó verde y apareció la de verdad:
+
+```
+FAIL: test_no_launcher_game_build_runs_the_dotnet_sdk
+  games/hwde/scripts/build_hwde.py, games/hwde/scripts/extract_hwde.py
+  'a Launcher game's build runs the .NET SDK, which the Launcher does not carry: use a prebuilt program'
+```
+
+`extract_hwde.py` compila `nx_extract` con `dotnet restore` + `dotnet build`. El almacén que el Launcher
+lleva **no trae el SDK de .NET** (el dueño lo quitó el 2026-11-21), y por eso mismo se sacaron del Launcher
+Skyward Sword HD y WORLDEND SYNDROME. La regla dice cómo se arregla: un programa .NET que un juego necesita
+va **precompilado** en el repositorio, como el traductor de TMNT el 2026-11-22. Este juego ya lleva su
+`dmsh_xlate` precompilado en `games/hwde/prebuilt/macos-arm64`; lo que falta es el mismo trato para
+`nx_extract`.
+
+Y no es un detalle que se pueda saltar: medido, **todos** los juegos con páginas están entre los que el
+Launcher construye — quitando este, `set(PAGE_GAMES) - {'hwde'} - (set(repo.GAMES) - {'hwde'})` es vacío:
+19 juegos con páginas, 24 que el Launcher construye —, y las páginas sólo se abren bajo un app
+que la ventana reconozca, lo que pide una vía de actualización. Sin extracción, no hay vía.
+
+Aparte, `test_packaging_standard` estaba en rojo **de antes** (`games/hwde/build.py` existe en HEAD desde
+`1163c9da` y no estaba en `PATHS`/`BUILD_SCRIPTS`). Queda **registrado** aquí, como exige su propio test y
+como insistió el auditor: medido contra las diez normas de empaquetado, este juego cumple **una** («un cambio
+de runtime conserva las traducciones») y las otras nueve quedan declaradas una por una con su motivo
+verdadero. Dos merecen leerse, porque no son incumplimientos de fondo sino de forma:
+
+- «listas de precalentado junto al mapa de sombreadores»: **están** junto al mapa (`pso_manifest.tsv` y
+  `shader_map.tsv` en `Resources/game/profile/`), pero en esa carpeta y no en `build/`, que es lo que esa
+  comprobación lee.
+- «ningún programa corre dentro de un app nuevo»: el host **sí** arranca para capturar sombreadores, pero en
+  la carpeta de trabajo y nunca dentro del app; lo que falta es el ayudante compartido (`bundle.staged`) que
+  lo acreditaría por el texto.
+
+Las otras siete son de fondo: no hay bundle de datos de sombreador firmado aparte (los 1.004 `.metallib` van
+en `Resources/game/shader-cache`, 109 MB, dentro del app firmado), no hay archivo de pipelines, no hay puerta
+de precalentado antes del título, la caché de traducción se indexa en el paso de sombreadores y no por los
+dígitos compartidos, el app se reemplaza por `rename` de un `.partial.app`, y cada cambio es una construcción
+completa. Declararlas no es implementarlas: eso es su propia épica.
+
+### Lo que se retira
+
+La comparación «45 antes y 45 después» que usé como prueba de ausencia de regresiones **queda retirada**: la
+línea base estaba contaminada. La evidencia aprovechable es la clasificación individual, test por test.
+
+### La suite entera, clasificada test por test (no por comparación de conjuntos)
+
+| suite | tests | rojos |
+|---|---|---|
+| `games/hwde/tests` | 182 | 0 (27 saltados) |
+| `tests/test_launcher_hwde.py` (nuevo) | 40 | 0 |
+| `tests` en mi venv (Python **3.13**) | 2.654 | 41 |
+| `tests` en el Python **3.14** del Launcher | 2.800 | 14 |
+
+La diferencia entre 41 y 14 no es un arreglo: en el 3.13 veintisiete módulos **ni se cargaban**, porque
+`compression.zstd` es biblioteca estándar del 3.14 y el repositorio pide ese intérprete
+(`test_tests_environment`: `(3, 13) != (3, 14)`). Con el 3.14 esos módulos se ejecutan de verdad. De los 14
+que quedan:
+
+- **mío: uno**, `test_no_launcher_game_build_runs_the_dotnet_sdk` — el muro de arriba. Dice la verdad, y es
+  el único que queda en rojo después de registrar el empaquetado.
+- **de antes, de este juego: uno**, `test_every_game_with_its_own_build_is_checked` — `games/hwde/build.py`
+  estaba en HEAD desde `1163c9da`, anterior a esta story, sin entrada en `PATHS`/`BUILD_SCRIPTS`. **Ya está
+  registrado** con sus nueve carencias: ese test quedó verde (8 tests, OK), así que de los 14 quedan 13.
+- **los doce restantes (los 13 menos el mío), ajenos por su causa**, que es lo que lo decide: `cryptography` y `capstone` no están
+  en este 3.14 de homebrew (7), el SDK `iphonesimulator` no se encuentra (1), el compilador de Metal falla en
+  un test de OoT (1), el recibo de TMNT (1), y dos importaciones cruzadas entre módulos que sólo fallan
+  dentro de `discover`. Ninguna de esas causas pasa por código que esta story toca.
+  Que `grep -c hwde` dé 0 en todos esos ficheros (el único que lo nombra es `tests/test_offline_store.py`, que
+  es mi línea) **acompaña** pero no prueba nada por sí solo — precisión del auditor, 2026-12-03 —: un test
+  puede caer por un cambio mío sin nombrar el juego, y por eso lo que vale es la causa leída test por test.
+
+Archivos de la story: `tools/builder/{games,saves,game_state,storage}.py`,
+`tools/builder_jobs/{tabs,tab_storage,tab_saves,installed,repo}.py`, `update_runtime.py`,
+`games/hwde/scripts/build_hwde.py`, `games/hwde/third_party/aoc-import.json` (repin),
+`games/hwde/tests/test_s1_gate.py`, `tests/{test_launcher_source,test_offline_store,test_packaging_standard}.py`,
+`tests/test_launcher_hwde.py` (nuevo), `launcher/Sources/MNGBuilder/{Model,GameStrings}.swift`.
+

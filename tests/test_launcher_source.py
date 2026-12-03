@@ -25,6 +25,11 @@ NAMED_BUT_NOT_RUN = {
     # Unicorn Overlord (in the Launcher since 2026-12-01): 'aoc/' there is its add-ons' folder in the work folder
     # (extracted/<version>/aoc/<n>/romfs.bin, scripts/prepare_runtime.py addons_config), not games/aoc
     'games/unicorn/tests/test_addons.py': "aoc/<n>: the game's add-on folder in the work folder, not games/aoc",
+    # Hyrule Warriors: Definitive Edition (in the Launcher since this story) was adapted from Age of Calamity, and its
+    # gate names the donor to check the adaptation against it: a fabricated path under games/aoc that must come back
+    # 'gone', and the donor's translator in tools/translator_changes.json. Both are read only by that gate, which also
+    # reads the donor's commit history: a Launcher carries no .git and runs no tests.
+    'games/hwde/tests/test_s1_gate.py': 'games/aoc: the donor this port was adapted from, named only by its gate',
 }
 
 

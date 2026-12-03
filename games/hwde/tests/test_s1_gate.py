@@ -798,10 +798,25 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
             assert 'abi_gate.py' in text, f'{script} does not consult the gate'
             assert needle in text, f'{script} does not refuse when the gate is closed'
 
-    def test_no_job_or_build_of_the_repository_reaches_this_folder(self):
-        """This is still preparation: nothing of the repository may build, package or ship this game.
+    def test_only_the_declared_references_of_the_repository_reach_this_folder(self):
+        """What of the repository may name this game, file by file.
 
-        Three references are allowed, and each is the repository's own rule rather than wiring:
+        Until S10 this read "still preparation: nothing of the repository may build, package or ship this
+        game", and three references were allowed. That premise is spent: the ABI gate is open, the owner
+        authorised the build and the boot, the game reaches Select Mode and Legend Mode in combat, and he
+        authorised the Launcher integration as S10 (2026-12-03). So the rule is no longer "nothing" -- it is
+        this list. It is not a switch that lets any reference through: a file not named here still fails the
+        gate, which is the point.
+
+        What this list does NOT promise, said plainly because the earlier wording promised it (review,
+        2026-12-03): the Launcher now does know how to build this game -- that is what the repo.GAMES and
+        GAME_FOLDERS entries below are -- so "no job may build this game" stopped being true in this same
+        story. It is still true that no job builds it other than through games/hwde/build.py, and that
+        nothing of the donor's identity travels with the copies; both of those are checked below, by the
+        front end's own assertions and by the pins. And the list is itemised by file: a new mention of this
+        game inside a file already named here passes the gate, so reviewing those files stays a reader's job.
+
+        The three the preparation allowed, each the repository's own rule rather than wiring:
 
         - tests/test_active_players.py requires every games/*/runtime/host/front_mac.m to report the day's
           active player and says so in a comment ("add it to STARTS"). The donor's copy came over
@@ -812,14 +827,39 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
         - tools/translator_changes.json records the shader translator this folder carries, byte-identical
           to the donor's, because every translator in the repository has to be accounted for there.
         """
-        allowed = {'tests/test_active_players.py', 'tests/test_hwde_source.py'}
+        allowed = {
+            'tests/test_active_players.py', 'tests/test_hwde_source.py',
+            # S10, the Launcher integration (story S10, 2026-12-03). The catalogue entry and the four readings
+            # the pages need, and nothing else: each one is a page of the Launcher serving an app the owner
+            # built himself, never a job that builds this game.
+            'tools/builder/games.py',        # the catalogue entry: its folder, its save, its lock, its packaged cache
+            'tools/builder/saves.py',        # PROFILE_ENV: the variable names the game's folder, not the save
+            'tools/builder/game_state.py',   # the lock a running game holds, named by the entry
+            'tools/builder/storage.py',      # no external shader cache: it ships inside the signed app
+            'tools/builder_jobs/tabs.py',    # the pages' context: the one profile the game is using
+            'tools/builder_jobs/tab_storage.py',   # the work folder alone, and why there is no cache row
+            'tools/builder_jobs/installed.py',     # the Launcher looks for this app's bundle id
+            'update_runtime.py',             # what tells the window a found app is this game, and asks for a full build
+            'tests/test_launcher_hwde.py',         # the entry, the window's wiring and the catalogue
+            'tests/test_launcher_hwde_pages.py',   # the two pages in action: the lock, the profile, the cache
+            # Carrying this folder in a released Launcher, which naming games/hwde/assets in the catalogue requires
+            # (tests/test_launcher_source.py: carried code may not read a folder the Launcher leaves out).
+            'tools/builder_jobs/repo.py',         # the games the Launcher carries, and this one's folder
+            'tests/test_launcher_source.py',      # why this folder's gate may name the donor it was adapted from
+            'tests/test_offline_store.py',        # this game's build folder, whose code downloads nothing
+            'tests/test_packaging_standard.py',   # this game's packaging sources and its nine declared gaps
+        }
         hits = []
-        for path in list((REPO / 'tools').rglob('*.py')) + list((REPO / 'tests').rglob('*.py')):
+        # The scripts of the root are read too (update_runtime.py names this game since S10): the rule is about
+        # what of the repository reaches this folder, and a job at the root reaches it as much as one under tools/.
+        roots = list((REPO / 'tools').rglob('*.py')) + list((REPO / 'tests').rglob('*.py')) + sorted(REPO.glob('*.py'))
+        for path in roots:
             # the ledger is JSON, not code; it is checked below
             name = path.relative_to(REPO).as_posix()
             if name not in allowed and 'hwde' in path.read_text(errors='ignore'):
                 hits.append(name)
-        assert not hits, f'the repository already references hwde: {hits}'
+        assert not hits, ('these files of the repository reference hwde and are not declared in this gate: '
+                          f'{hits}. A reference is allowed by naming it here, with what it is for.')
         front = (GAME / 'runtime/host/front_mac.m').read_text()
         assert 'mng_active_start(@"hwde"' in front, 'the front end must report this game, not the donor'
         assert '@"aoc"' not in front, 'the donor id is still in the copy'

@@ -3,6 +3,8 @@
 build_app.py loads its versions explicitly, so they are declared here too and never discovered from the assets
 folder. tests/test_builder_games.py compares these associations with build_app.py's source."""
 from dataclasses import dataclass
+import os
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,47 @@ class GameSpec:
     assets_dir: str         # relative to the repository
     versions: tuple[VersionSpec, ...]
     slot_folder: str = ''   # the data folder whose game-slot the game takes, when not its own (game_state.slot_dir)
+    # A port whose own launcher keeps its files somewhere else carries that here instead of taking the
+    # MacNativeGames/<data_folder> convention. Both are read through data_dir() and saves.profile_dir(), so the
+    # convention lives in one place and a port that does not follow it says so in its own entry.
+    data_root: str = ''     # its folder under ~/Library/Application Support, when not MacNativeGames/<data_folder>
+    save_folder: str = ''   # the subfolder of that root holding the save (the convention's is 'profile')
+    shader_cache_in_app: bool = False   # the shader cache ships inside the signed app: there is no external one
+    session_lock: str = ''  # the lock its launcher holds while it runs, under the data root, when not game-slot/lock
+    profile_env: str = ''   # the variable that moves that whole folder (saves.PROFILE_ENV names it too)
+
+
+def spec_for_data_dir(path):
+    """The game whose data folder this is, by the folder's name: its data_folder, or its own data_root. Matching on
+    the name alone is what the callers have (game_state is handed a path, never a home), so a port with a folder of
+    its own has to be matched by that name too, or it silently falls through to the convention."""
+    name = Path(path).name
+    return next((s for s in PAGE_GAMES.values() if name in {s.data_folder, s.data_root} and name), None)
+
+
+def data_dir(spec, home, environ=None):
+    """Where this game's launcher keeps its files, as the environment this process was given says: its variable
+    when that is set,
+    then its own folder, then the convention. One reading for the pages, the saves, the lock and the storage model,
+    because a second copy of this path is how a port ends up half-wired (hwde, 2026-12-03).
+
+    The variable matters and not only for tidiness: package validation runs the game on a disposable profile, and a
+    page that read the default folder while the game held the lock of another would see no lock at all and offer a
+    restore over a save the game is about to write back (auditor, 2026-12-03).
+
+    Two limits, said here because the first wording hid them (review, 2026-12-03). The variable read is the one
+    the Launcher's own process has: a game started from a terminal with a different one is invisible to this.
+    And it is read more loosely than the game reads it -- games/hwde/app/launcher.c demands an absolute path
+    that exists and resolves it with realpath, while this accepts any non-empty value through expanduser -- so a
+    page can show a profile the game would have refused to start on. Neither is worth a second rule here: what
+    the page must never do is read a *different* profile from the one it took the lock of, and that is what one
+    reading buys."""
+    if spec.data_root and spec.profile_env:
+        value = (os.environ if environ is None else environ).get(spec.profile_env)
+        if value:
+            return Path(value).expanduser()
+    support = Path(home) / 'Library/Application Support'
+    return support / spec.data_root if spec.data_root else support / 'MacNativeGames' / spec.data_folder
 
 
 TOTK = GameSpec(
@@ -273,9 +316,32 @@ P5R = GameSpec(
 # The games MNG Launcher's game pages serve, and which pages each has (tools/builder_jobs/tabs.py TABS; the window shows
 # these only: launcher/ Model.swift gamePages). Ocarina of Time (user 2026-11-13): Controls, Storage and Saves;
 # its Settings and Mods are not written for it yet.
+# Hyrule Warriors: Definitive Edition (epic HWDE, this repository's own port): built by games/hwde/scripts/build_hwde.py,
+# so not in GAMES. Two things set it apart from every entry above, and both are its launcher's (games/hwde/app/launcher.c):
+# it keeps its files in a folder of its own, not under MacNativeGames/, and the variable that moves them (DM_HWDE_PROFILE)
+# names that folder, not the save -- the save is save/ inside it, beside temp/ and session.lock. Its shader cache ships
+# inside the signed app (DM_MSL_DIR = <app>/Contents/Resources/game/shader-cache, set unconditionally), so there is no
+# external cache to clean: shader_cache_in_app says so, and the Storage page shows no cache row for it.
+HWDE = GameSpec(
+    id='hwde',
+    display_name='Hyrule Warriors: Definitive Edition',
+    title_id='0100AE00096EA000',
+    app_name='Hyrule Warriors Definitive Edition',
+    bundle_id='org.macnativegames.hwde',
+    data_folder='HWDE',
+    assets_dir='games/hwde/assets',
+    versions=(VersionSpec('v65536', '1.0.1', 'expected-1.0.1.json'),),
+    data_root='Hyrule Warriors Definitive Edition',
+    save_folder='save',
+    shader_cache_in_app=True,
+    session_lock='session.lock',
+    profile_env='DM_HWDE_PROFILE',
+)
+
 PAGE_GAMES = {**GAMES, OOT.id: OOT, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
               WONDER.id: WONDER, SSBU.id: SSBU, OT0.id: OT0, ORI.id: ORI,
-              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R}
+              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R,
+              HWDE.id: HWDE}
 # 诊断模式 (2026-11-13) was removed 2026-11-15 (user: "去掉诊断模式 快速启动 默认带诊断"): a quick App starts with its
 # diagnostics itself (games/oot/app/launcher.m).
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
@@ -295,4 +361,5 @@ PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'by3': ('saves',),
          'alc': ('storage', 'saves'),
          'lm3': ('storage', 'saves'),
-         'p5r': ('storage', 'saves')}
+         'p5r': ('storage', 'saves'),
+         'hwde': ('storage', 'saves')}

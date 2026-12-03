@@ -23,11 +23,14 @@ from pathlib import Path
 import shutil
 import stat
 
+from tools.builder import games
+
 FORMAT = 1
 BACKUP_JSON = 'backup.json'
 HASH_LIMIT = 2 * 1024 * 1024 * 1024       # larger single files are listed by size only, never read whole
 
-PROFILE_ENV = {'totk': 'TOTK_PROFILE_DIR', 'botw': 'TOTK_PROFILE_DIR', 'oot': 'TOTK_PROFILE_DIR', 'acnh': 'TOTK_PROFILE_DIR', 'eow': 'TOTK_PROFILE_DIR',
+PROFILE_ENV = {'hwde': 'DM_HWDE_PROFILE',   # games/hwde/app/launcher.c: names the game's folder, not the save
+               'totk': 'TOTK_PROFILE_DIR', 'botw': 'TOTK_PROFILE_DIR', 'oot': 'TOTK_PROFILE_DIR', 'acnh': 'TOTK_PROFILE_DIR', 'eow': 'TOTK_PROFILE_DIR',
                'odyssey': 'TOTK_PROFILE_DIR', 'xc3': 'TOTK_PROFILE_DIR', 'mvdk': 'TOTK_PROFILE_DIR',
                'wonder': 'TOTK_PROFILE_DIR', 'ssbu': 'TOTK_PROFILE_DIR', 'ot0': 'TOTK_PROFILE_DIR',
                'ori': 'TOTK_PROFILE_DIR', 'pokesv': 'PSV_PROFILE_DIR', 'pla': 'TOTK_PROFILE_DIR',
@@ -112,9 +115,18 @@ def sort_backups(home, specs):
     return tuple(moved)
 
 
-def profile_dir(spec, home, environ=None):
+def profile_dir(spec, home, environ=None, data_dir=None):
+    """data_dir: the folder this game is actually using, when the caller already resolved it (every page has it as
+    ctx.data_dir). Passing it is what keeps the save and the lock on ONE profile: resolving the folder here from the
+    environment a second time is two readings that can disagree, and they did (auditor, 2026-12-03)."""
     environ = os.environ if environ is None else environ
     value = environ.get(PROFILE_ENV.get(spec.id, ''))
+    # A game with a folder of its own: its variable names that folder and the save is a subfolder of it, so the
+    # save is never the root itself (hwde's root also holds temp/ and session.lock -- backing it up or restoring
+    # over it would take the lock file with it). games.data_dir is the one reading of where the folder is.
+    if spec.data_root:
+        root = Path(data_dir) if data_dir else (Path(value).expanduser() if value else games.data_dir(spec, home, environ))
+        return root / spec.save_folder
     if value:
         return Path(value).expanduser()
     return Path(home) / 'Library/Application Support/MacNativeGames' / spec.data_folder / 'profile'
@@ -167,9 +179,9 @@ def list_files(path):
     return tuple(files)
 
 
-def source(spec, home, environ=None):
-    """The mainline profile for a game, whether or not it exists yet."""
-    path = profile_dir(spec, home, environ)
+def source(spec, home, environ=None, data_dir=None):
+    """The mainline profile for a game, whether or not it exists yet. data_dir: see profile_dir."""
+    path = profile_dir(spec, home, environ, data_dir)
     files = list_files(path)
     return SaveSource(spec.id, 'profile', spec.title_id, path, path.is_dir(), files,
                       sum(f.size for f in files))

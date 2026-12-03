@@ -263,7 +263,32 @@ PATHS = {
         'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
-    }),}
+    }),
+
+    # Hyrule Warriors: Definitive Edition (2026-12-03). An early port: it boots, plays and saves, and its shader
+    # chain is complete, but none of the shared packaging machinery (tools/port_app, the pipeline archive, the fast
+    # runtime update) is wired yet. Every gap below is the truth about these sources today, not a waiver.
+    'hwde': (['games/hwde/build.py', 'games/hwde/scripts/build_hwde.py', 'games/hwde/app/launcher.c',
+              'games/hwde/runtime/gfx/nvn/nvn_mtl.m'], {
+        'shader data in its own signed bundle': 'the 1,004 Metal libraries ship as Resources/game/shader-cache inside '
+                                                'the one signed app (109 MB), not as a ShaderData- bundle of its own',
+        'pipeline archive built while packaging': 'this port has no pipeline archive: its warm-up is the recorded seed '
+                                                 '(profile/pso_manifest.tsv, pso-record.tsv), read at run time',
+        'pipeline archive built from the App\'s lists': 'the same: there is no archive to build from them',
+        'warm-up lists beside the shader map': "the lists are beside the shader map, but in Resources/game/profile/ "
+                                               "rather than build/, which is what this check reads",
+        'title after the warm-up': 'the runtime has no warm-up gate before the title yet',
+        'no program runs inside a new app': 'it does boot the host to capture shaders, in the work folder and never '
+                                            'inside the app, but through its own code, not the shared bundle.staged',
+        'seed and library digests are reused': 'its translation cache is keyed in the shader step (dmsh_chain.lock), '
+                                               'not through the shared seed and library digests',
+        'repackaging keeps the .app folder': 'it builds <name>.partial.app and renames it over the output '
+                                             '(build_hwde.py:520), so an update replaces the folder',
+        'a runtime change can update quickly': 'every change is a full build from the game files '
+                                               '(update_runtime.FULL_BUILD_ONLY says so to the window)',
+    }),
+}
+
 
 BUILD_SCRIPTS = {'games/tmnt/build.py': 'tmnt', 'games/oot/build.py': 'oot', 'games/dread/build.py': 'dread', 'games/ss/build.py': 'ss',
                  'games/worldend/build.py': 'worldend', 'games/acnh/build.py': 'acnh', 'games/eow/build.py': 'eow',
@@ -271,7 +296,8 @@ BUILD_SCRIPTS = {'games/tmnt/build.py': 'tmnt', 'games/oot/build.py': 'oot', 'ga
                  'games/mvdk/build.py': 'mvdk', 'games/wonder/build.py': 'wonder', 'games/ssbu/build.py': 'ssbu',
                  'games/ot0/build.py': 'ot0', 'games/ori/build.py': 'ori', 'games/pokesv/build.py': 'pokesv',
                  'games/pla/build.py': 'pla', 'games/unicorn/build.py': 'unicorn', 'games/by3/build.py': 'by3',
-                 'games/alc/build.py': 'alc', 'games/lm3/build.py': 'lm3', 'games/p5r/build.py': 'p5r'}
+                 'games/alc/build.py': 'alc', 'games/lm3/build.py': 'lm3', 'games/p5r/build.py': 'p5r',
+                 'games/hwde/build.py': 'hwde'}
 
 
 class PackagingStandard(unittest.TestCase):
