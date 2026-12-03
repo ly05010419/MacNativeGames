@@ -79,6 +79,32 @@ class HashTest(unittest.TestCase):
         self.assertRegex(harvest.texpack_key(pattern(33), 4, 4, 9), KEY_FORMAT)
 
 
+class UploadTest(unittest.TestCase):
+    def test_a_copy_that_is_dropped_after_its_submission_queues_no_decode(self):
+        """A texture ID of a finalized texture gets a new copy for every submission. A decode queued for each would keep
+        them all alive while a menu is open. The harvest still needs such a copy's class and hash."""
+        text = ' '.join((NVN_MTL.parent/'ui_pack.h').read_text().split())
+        body = text[text.index('void ui_pack_uploaded('):text.index('static void tp_publish(')]
+        skip = body.index('if (serial_is_dead(t->serial) && !tp_kept(t->serial)) return;')
+        self.assertLess(body.index('pkg_hash_guarded(t, &pk->tp_hash)'), skip)
+        self.assertLess(skip, body.index('dispatch_async(g_tp_q'))
+
+    def test_breath_of_the_wild_keeps_a_copy_that_a_recording_names(self):
+        cc = shutil.which('cc')
+        if not cc:
+            self.skipTest('no C compiler (cc) on this machine: tp_kept cannot be run')
+        text = (NVN_MTL.parent/'ui_pack.h').read_text()
+        start = text.index('static int tp_kept(uint64_t serial) {')
+        source = ('#include <stdint.h>\n#include <stdio.h>\nint dm_nvn_pin_has_serial(uint64_t serial) { return serial == 7; }\n'
+                  + text[start:text.index('\n}\n', start) + 3] + 'int main(void) { printf("%d %d", tp_kept(7), tp_kept(8)); return 0; }\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'k.c').write_text(source)
+            for game, kept in (('GAME_BOTW', '1 0'), ('GAME_TOTK', '0 0')):
+                with self.subTest(game):
+                    subprocess.run([cc, f'-D{game}=1', '-o', str(Path(tmp, 'k')), str(Path(tmp, 'k.c'))], check=True, capture_output=True)
+                    self.assertEqual(subprocess.run([str(Path(tmp, 'k'))], check=True, capture_output=True, text=True).stdout, kept)
+
+
 class ShippedKeyListTest(unittest.TestCase):
     EXPECTED = {'botw': (47, 1080), 'totk-1.4.3': (81, 1944)}
 
