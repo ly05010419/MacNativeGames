@@ -1300,3 +1300,207 @@ Otros cambios de main que tocan lo que medimos aquí: `4352aaf7` añade un bloqu
 Ocarina, Bananza y Pokopia, y **`489aa4d4` (#2389)** hace que en el display link una imagen retenida a dos o
 más refrescos se mantenga su periodo entero, «so a locked rate no longer stutters in short/long pairs» — que
 es exactamente la familia de los fotogramas a intervalo 2 que medí el 2026-12-02.
+
+## 2026-12-03 — Qué separa a HWDE del canal de sombreadores compartido (medido)
+
+Cuatro correcciones a lo que afirmé antes, y la medida que faltaba.
+
+**El espacio de claves sí es el mismo, y lo medí entero.** Copia instrumentada de
+`shader_split.py` sobre los 1.004 sombreadores del RomFS + main + capturas (6 s), anotando por cada uno la
+longitud del control y el digest con las dos reglas:
+
+| medida | valor |
+|---|---|
+| sombreadores | 1.004 |
+| digests que discrepan entre la regla de HWDE y la del canal | **0** |
+| controles en la ventana que separa las reglas, `[0x760, 0x7cc)` | **0** |
+| nuestra clave de 16 == prefijo exacto de la del canal | **1.004 de 1.004** |
+| claves de 16 que cubren más de un digest completo | 0 |
+
+Reglas comparadas: `shader_split.py:71 ctl_len` (`0x760 <= n < 0x880`) contra
+`games/totk/.../nvn_ctl.h:64 ctl_key_update` (`n >= 0x7cc && n < 0x880`). Distribución real de `n`:
+979 en `[0x7cc,0x880)`, 25 en `>= 0x880`. Ninguno cae en la ventana que las separa, así que para **este**
+juego las dos reglas hashean los mismos bytes.
+
+**Pero los artefactos están truncados.** `shader_map.tsv` sólo guarda `dm_ctl_sha16` (4 columnas, 1.005
+filas): el digest completo no está en ninguna parte y sólo se recupera volviendo a correr el split.
+
+**Lo que el auditor acertó, verificado:**
+
+1. **Los nombres no son intercambiables.** `games/totk/scripts/shader_list.py:72`:
+   `VARIANT = ^[0-9a-f]{64}-[0-9a-f]{12}_b$`. El nuestro, `8f8eab868b7515ae_b`, es 16 hex sin sufijo: lo
+   rechaza. El sufijo de 12 es `answers_suffix(answers)` — estado de traducción que nosotros no tenemos en
+   esa forma: nuestra tabla de respuestas son 29 filas `{"local":[64,1,1],"shared":N}` de sombreadores de
+   cómputo, y su cabecera dice «This game has no PC version to pair with … other queries get the translator
+   defaults». Los 975 gráficos irían con `DEFAULT_SUFFIX`; los 29 de cómputo no tienen hueco en su esquema.
+2. **Los pipelines tienen otra disposición.** `nvn_pso_skey.h:17` (HWDE) `char vs[24], fs[24]`;
+   `games/totk/.../nvn_pso_skey.h:35` y `games/aocx/…:24` `char vs[80], fs[80]`. El resto del struct es
+   idéntico, así que la diferencia de tamaño es exactamente `2 × (80−24) = 112` bytes. Y la cabecera de TOTK
+   documenta el fallo que ya pasaron: «Runtime-translated TOTK variant keys are up to 79 bytes … The old
+   24-byte fields silently truncated them and made recorded render PSOs impossible to warm.» Estamos en la
+   disposición previa a ese arreglo.
+3. **El colector tiene registro cerrado.** `collect_shaders.py` `TITLES` (11 juegos) y
+   `GAMES = {game: … for game in TITLES}`. `hwde` no está. Además `SEEDED`, `COMPLETE`, `OWN_SCRIPT` y las
+   fuentes de claves por juego.
+4. **Me equivoqué con aocx.** Sí llama al canal: `games/aocx/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.m`
+   líneas 265, 364 y 401, `totk_contrib_add(...)`. Busqué sólo en `nvn_mtl.m` y me dejé fuera el recorrido.
+
+**Dónde está de verdad la paridad con aocx.** `GAME_INBOX_ID` existe en `aocx` («aocx»), `mk8dx`, `p5r`
+(«p5r») y `w3` («w3»), pero de ésos sólo `mk8dx` está en `TITLES`. O sea: **aocx sube con un id que el
+colector no conoce**. Eso acredita una **diferencia de cobertura** entre las apps y el colector, nada más:
+no demuestra que sea un flujo completo ni una política deliberada (retirado el 2026-12-03, con razón: lo
+había llamado «el estado normal upstream»). El registro local y la aceptación del servidor siguen siendo
+dos comprobaciones separadas.
+
+**Sin verificar:** la configuración actual del servidor del inbox (`lib/validate.js GAMES`,
+MacNativeGamesWeb/shader-inbox). El código local documenta que valida el id; no he inspeccionado el
+servidor. Lo correcto es «hay que confirmar o añadir `hwde`», no «hoy lo rechaza».
+
+### Cómo debe estar diseñado el probe (precisiones del auditor, 2026-12-03)
+
+Tres correcciones al alcance de la prueba, aceptadas:
+
+- **Las claves no son intercambiables.** Los 1.004 resultados acreditan que las dos reglas coinciden *en el
+  corpus medido* y permiten construir una **correspondencia** clave corta → digest completo. No convierten
+  los dos formatos en el mismo formato.
+- **El sufijo por defecto prueba el formato, no la traducción.** Las 29 configuraciones de cómputo deben
+  **conservarse explícitamente o rechazarse como no representables**. No pueden desaparecer al convertir.
+- **Que `add_rows` acepte las filas sólo prueba que las lee.** El ida y vuelta tiene que conservar
+  sombreadores, etapas y todos los campos significativos de los pipelines, sin pérdidas ni fusiones
+  indebidas; el precalentamiento en el host se comprueba *después*.
+
+**El par de arranque, concreto y medido.** Antes de convertir la semilla entera, un pipeline gráfico real y
+un cómputo con configuración no predeterminada:
+
+- Pipeline: la primera fila `R` de `pso_manifest.tsv`, decodificada → **432 bytes** exactos,
+  `vs` en el desplazamiento 0 = `8f8eab868b7515ae_b`, `fs` en el **24** = `325f8767a56be739_b`,
+  `vs_stage 0, fs_stage 1, merged 0, fz 0`. (El canal lee el fragmento en el 80: la cifra del auditor
+  queda confirmada por medición, no por aritmética.)
+- Cómputo: **`2ed34e646a3702fe`**, `{"local":[64,1,1],"shared":5168}` — configuración única entre las 11
+  distintas que hay en las 29 filas, así que una pérdida de `shared` se ve en la primera comparación.
+
+Nota de cobertura: la semilla tiene **0 filas `C`**, así que hoy no precalienta ningún cómputo; el cómputo
+del par de arranque entra por la tabla de respuestas, no por la semilla.
+
+**No se toca `pso_skey`.** El probe tiene que determinar primero si basta una conversión externa y
+reversible. La misión del dueño y el monitor de rendimiento siguen pendientes, por separado.
+
+**Criterios de aceptación del probe** (auditor, 2026-12-03; el cierre no es que el fundidor acepte las
+filas, eso es un resultado intermedio):
+
+1. **Pipeline `R`:** conversión y retorno a los **432 bytes originales**, sin perder campos ni alterar las
+   claves. Comparación byte a byte contra la fila de partida.
+2. **Cómputo `2ed34e646a3702fe`:** conservar `shared = 5168`. Si el formato del canal no puede
+   representarlo, **rechazarlo explícitamente**: no vale perderlo en silencio.
+3. **Control negativo:** una conversión que pierda o cambie ese valor **debe fallar**. Si el probe pasa con
+   un `shared` corrompido, el probe no mide nada.
+4. **Cierre:** recuperar el significado original y comprobar que el host **puede precalentarlo**.
+
+### S8 — El probe, hecho y medido (2026-12-03)
+
+`games/hwde/scripts/channel_probe.py` (197 líneas) y `games/hwde/tests/test_s8_channel_probe.py` (195, 16
+tests). Nada subido, nada del runtime tocado, `pso_skey` intacto.
+
+**Lo que mide la conversión.** Los dos formatos sólo se diferencian en el ancho de los dos nombres; todo lo
+que va después son **384 bytes idénticos en ambos** (`vs_stage`, `fs_stage`, `merged`, `fz`, `fz_desc`,
+`pso_key`), así que la conversión arrastra la cola verbatim y sólo reescribe los nombres. De ahí
+`432 = 2×24 + 384` y `544 = 2×80 + 384`.
+
+**Criterio 1 — el pipeline vuelve.** Con la correspondencia **real** (1.004 claves, reconstruida del RomFS +
+main + capturas):
+
+| medida | valor |
+|---|---|
+| claves distintas en los pipelines de la semilla | 194 |
+| de ésas, sin digest completo | **0** |
+| filas `R` que vuelven **byte a byte** | **182 de 182** |
+| filas `S` que resuelven | 194 de 194 |
+| filas `R` recuperadas que pasan `pso_seed.check` del host | **182, 0 rechazadas** |
+
+Ejemplo real: `8f8eab868b7515ae_b` →
+`8f8eab868b7515aec354317afa875ba6fe3009cf63311057a9f99f4d106510e2-b7530f698e76_b` → `8f8eab868b7515ae_b`,
+y 432 → 544 → 432 bytes.
+
+**Criterio 2 — el cómputo se rechaza, no se pierde.** `2ed34e646a3702fe` con `{"local":[64,1,1],
+"shared":5168}`: el esquema del canal es `ANSWERS = dict(tex={}, img={}, attr={}, fout={})`, cuatro huecos
+de estado de enlace. Ni `local` ni `shared` tienen sitio, así que `compute_answers_to_channel` lanza
+`NotRepresentable` **nombrando `shared=5168`**. El control demuestra que la conversión callada sí lo
+perdería: de nuestras dos claves, 0 sobreviven al esquema del canal.
+
+Y el mismo criterio aplicado a los nombres: un nombre del canal con sufijo distinto del por defecto
+(`b7530f698e76`, igual al que calcula su `shader_list.DEFAULT_SUFFIX`) se **rechaza** en vez de truncarse —
+es el fallo que su propia cabecera registra.
+
+**Criterio 3 — el control negativo encontró un agujero en mi propio probe.** Rompí la conversión de cinco
+maneras. Las cuatro primeras, a la primera:
+
+| sabotaje | 1ª vuelta | tras reforzar |
+|---|---|---|
+| A: `narrow` trunca en silencio | ROJO | ROJO |
+| B: el cómputo descarta en silencio | ROJO | ROJO |
+| C: `widen` se inventa el digest que falta | ROJO | ROJO |
+| D: `to_channel` se come 8 bytes de la cola | **VERDE** ← pasó | ROJO |
+| E: `to_ours` borra la cola tras el byte 40 | — | ROJO (3 fallos) |
+
+**D pasó.** Las filas reales terminan en una tirada larga de ceros (`pso_key` deja limpio el estado que no
+usa), así que poner a cero el final de la cola no cambiaba nada y mi comparación byte a byte era ciega
+justo ahí. Arreglado con una fila de control **sin un solo byte cero** y un test que invierte cada uno de
+los 384 bytes de la cola y exige que los 384 se detecten. Sin el control negativo habría entregado un probe
+que no medía la mitad de la cola.
+
+**Criterio 4 — el cierre, con un límite declarado.** Las filas recuperadas son idénticas byte a byte a las
+de la semilla que ya se envía, así que el validador del host las acepta todas (182/0) y la medida de
+precalentamiento del 2026-12-02 vale sin cambios: no hace falta una sesión nueva para afirmarlo, y no la
+presento como evidencia nueva. **Para el cómputo este criterio no cierra**: la semilla tiene 0 filas `C`,
+el host no precalienta cómputo por esa vía, y la respuesta de `2ed34e646a3702fe` es irrepresentable. Queda
+declarado como no cerrado, no como aprobado.
+
+**Conclusión acotada.** Una conversión **externa y reversible basta** para las filas gráficas de hoy: no hay
+motivo para tocar `pso_skey`. Para convertirlas falta la **correspondencia 16 → 64**, que el puerto no
+guarda (`shader_map.tsv` tiene 4 columnas) y que el split sabe reconstruir — `keymap_from_capture()` ya lo
+hace para las capturas en un segundo, reusando el `ctl_len` del propio split para que no puedan separarse.
+
+Dos límites, corregidos el 2026-12-03 porque los había dejado demasiado fuertes:
+
+- **No es «lo único que falta».** Eso es lo único que falta *para la conversión del formato gráfico*. Para
+  la integración faltan además el registro en el colector, la identidad del juego, escribir las
+  contribuciones desde el runtime, exportar al manifiesto y la aceptación del servidor. El probe demuestra
+  **viabilidad del formato gráfico**, no integración completa.
+- **El rechazo del cómputo no demuestra imposibilidad.** Este convertidor lo rechaza correctamente, pero
+  `local` y `shared` salen del **control del propio sombreador**, así que antes de proponer ampliar el
+  esquema hay que comprobar si el build receptor puede recuperarlos del original identificado por su
+  digest. Eso es una comprobación pendiente, no un «no se puede».
+
+**El paso por el fundidor real, añadido al test (dictamen del auditor, 2026-12-03).** `round_trip()` sólo
+encadenaba mis dos funciones; no atravesaba nada del canal. Ahora `contribution()` escribe el archivo como
+lo haría la app de un jugador y `ShaderList.add_rows` lo funde de verdad:
+
+| medida | valor |
+|---|---|
+| contribución escrita | 194 `V`, 194 `S`, 182 `R` |
+| rechazadas por el fundidor | **0** |
+| renombradas | 0 |
+| variantes `V` que guardó | 194 |
+| pipelines que guardó | **182** |
+| conjunto devuelto idéntico al original | **sí** |
+| filas `S` con su etapa | 194 de 194 |
+
+Coincide con la medida independiente del auditor (182 entran, ninguna se rechaza, 182 salen).
+
+**Y el recorrido enseñó dos cosas que no esperaba.** Escribí un control dando por hecho que el fundidor
+rechazaría los pipelines cuyos sombreadores no declarase ninguna fila `V`: **aceptó los 182**. Su puerta es
+`knows()`, que da por conocido el sufijo por defecto sin declaración alguna, y todos los sombreadores de
+este juego se traducen con las respuestas por defecto. Así que «el fundidor aceptó nuestras filas» es una
+señal más débil de lo que parece: para nosotros su puerta no muerde. Queda como test, para que el día que
+eso cambie se ponga rojo. El control de verdad es otro: las mismas filas con un sufijo que no conoce se
+rechazan **las 376**. Y la primera versión de ese control también pasaba en falso, porque una fila `R`
+lleva los nombres dentro de un blob hexadecimal y mi `replace` de texto no los tocaba.
+
+**Ocho sabotajes, todos en rojo** (A narrow trunca; B el cómputo descarta; C widen se inventa el digest;
+D y E la cola; F manda la fila sin convertir; G falsea la etapa de los `S`; H se come las filas `S`).
+G pasó en verde a la primera: contaba las filas `S` pero no comprobaba la etapa, un campo significativo de
+los que exigía el criterio. Cubierto, con una comprobación previa de que nuestras etapas no son todas
+iguales, porque si lo fueran la comparación no distinguiría nada.
+
+Suite: `games/hwde/tests` **163 tests, OK (27 saltados)**; `tests.test_hwde_source` 3, OK.
+`channel_probe.py` 241 líneas, `test_s8_channel_probe.py` 301.

@@ -441,6 +441,8 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
                 'scripts/abi_report.py', 'scripts/abi_rooms.py', 'scripts/nvn_slots.py',
             'scripts/service_surface.py', 'scripts/service_layout.py',
             'scripts/service_fields.py',
+            'scripts/channel_probe.py',              # ours: S8, whether a pipeline and a compute shader
+                                                     # cross into the shared channel's formats and come back
             'docs/reference/service-surface.md',
                 'runtime/games/0100AE00096EA000/game.tsv',
                 'runtime/games/0100AE00096EA000/glslc_capture.tsv',
