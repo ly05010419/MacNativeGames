@@ -1262,3 +1262,41 @@ precalentado se **instala en la caché** (`hm_put_id`). Medido el 2026-12-02 y l
 misma sección. La prueba de que se usan de verdad es la complementaria, y está en la fila de arriba: las
 creaciones sobre la marcha caen de 150 a 1, que es justo lo que no ocurriría si el juego no los estuviera
 tomando de la caché.
+
+### El adaptador del Launcher, recorrido de verdad (2026-12-03)
+
+`games/hwde/build.py` corrido sobre `~/MacNativeGames-work/hwde/s7-adapter`, con una extracción ya válida
+colocada en `<work>/game/extract` (clon APFS de la de siempre) para que el adaptador tomase su rama de
+reutilización. **Salió bien**: dejó `game/` y `build/` separados como se diseñó, el build capturó sus siete
+shaders, partió **1.004** y escribió **`HyruleWarriorsDE.app` firmada**, con **376 filas de semilla** y 1.733
+metallibs dentro.
+
+Eso acredita el manejo de argumentos, la rama de reutilización, que la ruta de extracción que el adaptador
+pasa es la que `build_hwde.py` sabe leer —el fallo que la auditoría encontró— y el empaquetado completo.
+**No acredita** las dos cosas que sólo ocurren cuando hay que extraer: la llamada a `extract_hwde.py` con una
+tarjeta real y la descarga y verificación de LibHac. Las dos necesitan el volcado y las claves del dueño, que
+este agente no maneja.
+
+### Lo que falta para el compartido comunitario, y no es un olvido
+
+Revisando `origin/main` (en `129c078d`) por los tres juegos de referencia aparece el canal real, y HWDE no
+está en él. Las apps **suben por HTTPS** (`totk_contrib_upload.h`),
+`games/totk/scripts/collect_shaders.py --inbox` funde lo que llega y el resultado se versiona en
+`games/<juego>/assets/shader_list.tsv`; la ruta por issues de GitHub se retiró el 2026-11-12 y
+`tests/test_contrib_inbox_only.py` impide que vuelva. El goteo es constante: `a92ed700` del 2026-12-02 trae
+TotK 18.498 variantes / 92.467 tuberías, Ocarina 16.397 / 44.969, BotW 593 / 28.390.
+
+**Catorce juegos llevan ese cabezal y los catorce están en el runtime de la línea Zelda**
+(`third_party/d2r_gfx/gfx/nvn/`); los mismos catorce tienen `assets/shader_list.tsv`. **HWDE no tiene
+ninguna de las dos, y `games/aoc` tampoco — pero `games/aocx`, que es AoC rehecho sobre ese runtime, sí.**
+
+Así que de las dos mitades que el dueño pidió, la **precarga está hecha y medida** y el **compartir no**: el
+canal está atado a la otra familia de runtime. La semilla de HWDE son 376 filas frente a las 44.969 tuberías
+que el inbox trajo para Ocarina en un solo volcado. Dos caminos, y la elección es del dueño: portar la subida
+al host de HWDE (cabezal, `assets/shader_list.tsv` y entrar en `collect_shaders.py`), o que HWDE siga el
+camino `aoc` → `aocx`.
+
+Otros cambios de main que tocan lo que medimos aquí: `4352aaf7` añade un bloqueo a 45 fps a TotK, BotW,
+Ocarina, Bananza y Pokopia, y **`489aa4d4` (#2389)** hace que en el display link una imagen retenida a dos o
+más refrescos se mantenga su periodo entero, «so a locked rate no longer stutters in short/long pairs» — que
+es exactamente la familia de los fotogramas a intervalo 2 que medí el 2026-12-02.
