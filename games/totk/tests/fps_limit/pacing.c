@@ -45,5 +45,10 @@ int main(void) {
  }
  nvn_fps_lock_set(72);nvn_fps_lock_set(73);assert(nvn_fps_lock()==72);
  nvn_fps_lock_set(45);assert(nvn_fps_lock()==45);
- printf("PASS: %d production pacing scenarios: game hold/release, cutscene 60, all modes, 60/90/100/120/144 Hz, 72 and 45 FPS display ticks, invalid limit\n",cases);
+ /* the uncapped clock's ceiling (user 2026-12-02: "最高上限 现在改成 165"): 165 by default, TOTK_UNCAPPED_HZ up to 240 */
+ unsetenv("TOTK_UNCAPPED_HZ");assert(uncapped_cap(120)==165 && uncapped_cap(240)==165);
+ setenv("TOTK_UNCAPPED_HZ","display",1);assert(uncapped_cap(165)==165);
+ setenv("TOTK_UNCAPPED_HZ","300",1);assert(uncapped_cap(60)==240);
+ unsetenv("TOTK_UNCAPPED_HZ");
+ printf("PASS: %d production pacing scenarios: game hold/release, cutscene 60, all modes, 60/90/100/120/144 Hz, 72 and 45 FPS display ticks, invalid limit, uncapped ceiling 165\n",cases);
 }
