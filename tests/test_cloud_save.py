@@ -137,6 +137,67 @@ class CloudSave(unittest.TestCase):
             self.assertEqual((current / 'progress.sav').read_text(), A)
 
 
+
+@unittest.skipUnless(sys.platform == 'darwin', 'Foundation requires macOS')
+class ChangedSyncFolder(unittest.TestCase):
+    """#2460 (Breath of the Wild 1.9.0): after the player chose another, empty sync folder no save was uploaded again. The
+    device's sync state (<profile>/cloud-sync/<uid>.plist) was kept per user only, so it still described the old folder,
+    and an empty folder with a state reads as "the folder has not listed its files yet": push waited at every save. The
+    state now names the folder it describes; another folder starts as on a device that never synced. Every copy of
+    cloud_save.m had it: Tears of the Kingdom / Breath of the Wild's (this class) and the subclasses below."""
+    source_flags = []
+    setUpClass = CloudSave.__dict__['setUpClass']
+    tearDownClass = CloudSave.__dict__['tearDownClass']
+    run_save = CloudSave.run_save
+
+    def state(self, profile):
+        return plistlib.loads((profile / f'cloud-sync/{A}.plist').read_bytes())
+
+    def test_a_new_empty_folder_gets_the_next_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); first, second, profile = root / 'first', root / 'second', root / 'profile'
+            self.run_save(first, profile, A, 'push')
+            old = first / f'Users/{A}/Saves/current'
+            self.assertEqual(plistlib.loads((old / 'sync.plist').read_bytes())['gen'], 1)
+            run = subprocess.run([str(self.exe), str(second), str(profile), A, 'played'], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('another sync folder', run.stderr)
+            new = second / f'Users/{A}/Saves/current'
+            self.assertEqual((new / 'progress.sav').read_text(), 'played here', run.stderr)
+            self.assertEqual(plistlib.loads((new / 'sync.plist').read_bytes())['gen'], 1)
+            self.assertEqual((old / 'progress.sav').read_text(), A)   # the old folder is left as it was
+            self.assertEqual(self.state(profile)['gen'], 1)
+            self.assertEqual(Path(self.state(profile)['folder']).resolve(), second.resolve())
+
+    def test_a_state_from_before_names_no_folder_and_stays_with_the_current_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); cloud, profile = root / 'cloud', root / 'profile'
+            self.run_save(cloud, profile, A, 'push')
+            path = profile / f'cloud-sync/{A}.plist'
+            old = self.state(profile); del old['folder']; path.write_bytes(plistlib.dumps(old))   # written before 2026-12-03
+            run = subprocess.run([str(self.exe), str(cloud), str(profile), A, 'pull'], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("this device's last upload", run.stderr)   # as before: the same folder, the same generation
+            self.assertNotIn('another sync folder', run.stderr)
+            self.assertEqual(self.state(profile)['gen'], 1)
+            self.assertEqual(Path(self.state(profile)['folder']).resolve(), cloud.resolve())   # and it names the folder now
+
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'Foundation requires macOS')
+class OotChangedSyncFolder(ChangedSyncFolder):
+    source_flags = ['-DCLOUD_SAVE_SOURCE="../games/oot/runtime/cloud_save.m"']
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'Foundation requires macOS')
+class AcnhChangedSyncFolder(ChangedSyncFolder):
+    source_flags = ['-DGAME_ACNH=1', '-DCLOUD_SAVE_SOURCE="../games/acnh/runtime/cloud_save.m"']
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'Foundation requires macOS')
+class TmntChangedSyncFolder(ChangedSyncFolder):
+    source_flags = ['-DCLOUD_SAVE_SOURCE="../games/tmnt/runtime/cloud_save.m"']
+
 @unittest.skipUnless(sys.platform == 'darwin', 'Foundation requires macOS')
 class AcnhCloudSave(CloudSave):
     """Animal Crossing's own copy (games/acnh/runtime/cloud_save.m) takes the same transactions."""
