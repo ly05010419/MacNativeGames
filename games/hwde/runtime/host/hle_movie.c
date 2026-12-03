@@ -82,6 +82,7 @@ typedef struct {
     // AAC (Monster Hunter Rise's movies): AudioToolbox's converter, opened at the first packet from the AudioSpecificConfig (Configure's csd-0, kept in vhdr[0]); the packet being fed
     AudioConverterRef aac; const uint8_t *aac_pkt; UInt32 aac_pkt_n; AudioStreamPacketDescription aac_desc;
     uint64_t dec_n, dec_ns, dec_max;            // decode timing (on the host thread, per packet)
+    uint64_t mv_win_ns; unsigned mv_win_n;      // the window mv_publish counts decoded pictures over (this decoder's worker thread only)
     unsigned long ncall[24];
 } mdec_t;
 
@@ -388,6 +389,115 @@ static int md_avc(mdec_t *d, const uint8_t *p, int n, int slot, int take_only) {
 }
 static void md_close(mdec_t *d) { if (d->vpx_on) { vpx_codec_destroy(&d->vpx); d->vpx_on = 0; } if (d->vb) { stb_vorbis_close(d->vb); d->vb = NULL; } if (d->aac) { AudioConverterDispose(d->aac); d->aac = NULL; } if (d->avc) { mavc_free(d->avc); d->avc = NULL; } }
 void dm_host_helper_qos(qos_class_t q);   // hle_thread.c
+// What the settings panel shows about a movie. Read by the UI, written by whichever thread decoded a
+// picture. Three things are kept apart on purpose (auditor, 2026-12-03):
+//   * the movie's picture size, which is not the game's scene target nor the presented texture;
+//   * DECODED pictures per second, which is not the rate anything reached the screen at - the player
+//     decides what it shows and when, so this is labelled as decode wherever it is drawn;
+//   * nothing about presentation, which the graphics side already publishes (dm_nvn_window_size).
+// Several decoders exist at once (a movie's video and its audio are separate objects, and a game may build
+// a new pair per movie), so the published numbers name their owner: only a video decoder takes ownership,
+// and only the owner publishes or clears it. Stop, Reset, Configure and the destructor clear it, so the
+// panel falls back to "--" instead of showing the last movie's numbers over the next scene.
+//
+// Why a lock among the decoders (found by audit, 2026-12-03): individual atomics do not make "give the
+// panel up, then zero the numbers" one step. With four separate atomics, a decoder releasing ownership
+// could be overtaken between those two stores by another one claiming it and publishing, and then zero
+// the newcomer's figures; a decoder could also store figures it had read before losing ownership. The
+// window counters were plain fields written by the worker and zeroed by whichever thread called Stop,
+// which is a data race whatever the globals are. So every publication, handover and clearing happens
+// under g_mv_mu, and the counters live under it too.
+// The UI never takes that lock - a frame must not wait behind a packet. It reads through a sequence
+// counter instead (odd while a writer is inside) and retries; if it runs out of tries it reports the last
+// whole reading that caller took, never a torn one, and counts the give-up in g_mv_read_gaveup below.
+static pthread_mutex_t g_mv_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint32_t g_mv_seq;       // odd while a writer is between mv_begin and mv_end
+static _Atomic uint32_t g_mv_wh;        // width << 16 | height
+static _Atomic uint32_t g_mv_cdps;      // decoded pictures per second x 100
+static _Atomic uint64_t g_mv_ns;        // when the last picture was decoded (monotonic); 0: never
+static _Atomic uintptr_t g_mv_who;      // the decoder these belong to; 0: nobody
+#define MV_STALE_NS 1000000000ull       // a decoder quiet for this long has left the panel to anyone
+#define MV_READ_TRIES 8
+
+static void mv_begin(void) { pthread_mutex_lock(&g_mv_mu); atomic_fetch_add(&g_mv_seq, 1); }
+static void mv_end(void) { atomic_fetch_add(&g_mv_seq, 1); pthread_mutex_unlock(&g_mv_mu); }
+
+// Under g_mv_mu. Who owns the panel when more than one video decoder is decoding: whoever publishes while
+// nobody holds it, and otherwise the holder, until it has gone quiet for MV_STALE_NS (a decoder that ended
+// without a Stop). Taking it from one that is still producing pictures would make the panel flap.
+static int mv_claim(mdec_t *d, uint64_t now) {
+    uintptr_t held = atomic_load(&g_mv_who);
+    if (held == (uintptr_t)d) return 1;
+    uint64_t last = atomic_load(&g_mv_ns);
+    if (held && last && now - last < MV_STALE_NS) return 0;
+    atomic_store(&g_mv_who, (uintptr_t)d);
+    atomic_store(&g_mv_cdps, 0);        // the new owner's rate is not the old one's
+    d->mv_win_ns = 0; d->mv_win_n = 0;
+    return 1;
+}
+
+static void mv_publish(mdec_t *d) {
+    if (MD_AUDIO(d)) return;   // here, not only at the call site: an audio decoder that reached a free panel
+                               // would own it and publish 0 x 0, having no picture at all (t_movie_stats)
+    mv_begin();
+    uint64_t now = now_ns();
+    if (mv_claim(d, now)) {
+        d->mv_win_n++;
+        if (!d->mv_win_ns) d->mv_win_ns = now;
+        else if (now - d->mv_win_ns >= 500000000ull) {
+            double fps = d->mv_win_n * 1e9 / (double)(now - d->mv_win_ns);
+            atomic_store(&g_mv_cdps, (uint32_t)(fps * 100.0 + 0.5));
+            d->mv_win_ns = now; d->mv_win_n = 0;
+        }
+        if (d->w > 0 && d->h > 0) atomic_store(&g_mv_wh, (uint32_t)d->w << 16 | (uint32_t)(d->h & 0xffff));
+        atomic_store(&g_mv_ns, now);
+    }
+    mv_end();
+}
+
+// Give the published numbers up if they are ours, and clear them in the same step. Called wherever a movie
+// ends or changes - AFTER the decoding in flight has been waited for, so the worker cannot take the panel
+// back right afterwards (h_movie_Stop, h_movie_Reset: md_reset holds d->dmu for that; md_free: after the
+// worker thread is joined).
+static void mv_forget(mdec_t *d) {
+    mv_begin();
+    if (atomic_load(&g_mv_who) == (uintptr_t)d) {
+        atomic_store(&g_mv_who, 0);
+        atomic_store(&g_mv_wh, 0); atomic_store(&g_mv_cdps, 0); atomic_store(&g_mv_ns, 0);
+    }
+    d->mv_win_ns = 0; d->mv_win_n = 0;
+    mv_end();
+}
+
+// How often a reader ran out of tries. Measured rather than assumed: a reader that gives up has to report
+// something, and reporting "no movie" would make the panel blink to "--" in the middle of one. It reports
+// the last whole reading that caller took instead, and this counter says how often that happened. At a
+// movie's real rate (a writer holds the lock for a few stores, 30 times a second) it stays 0; under the
+// synthetic storm in t_movie_stats it does not, which is how the fallback came to exist (2026-12-03).
+static _Atomic unsigned long g_mv_read_gaveup;
+
+// Read by the host front (front_mac.m settings_snapshot). *age_s is -1 when no movie has decoded a picture.
+// Never half a movie: either one decoder's whole figures, or the previous whole reading, or nothing.
+void dm_movie_stats(int *w, int *h, double *dec_fps, double *age_s) {
+    // The caller's own last whole reading: per thread, so two readers never write each other's copy
+    static _Thread_local uint32_t last_wh, last_cdps; static _Thread_local uint64_t last_ns;
+    for (int tries = 0; tries < MV_READ_TRIES; tries++) {
+        uint32_t before = atomic_load(&g_mv_seq);
+        if (before & 1u) continue;                       // a writer is inside
+        uint32_t wh = atomic_load(&g_mv_wh), cdps = atomic_load(&g_mv_cdps);
+        uint64_t t = atomic_load(&g_mv_ns);
+        if (atomic_load(&g_mv_seq) != before) continue;   // it changed under us
+        last_wh = wh; last_cdps = cdps; last_ns = t;
+        *w = (int)(wh >> 16); *h = (int)(wh & 0xffff); *dec_fps = cdps / 100.0;
+        *age_s = t ? (double)(now_ns() - t) / 1e9 : -1;
+        return;
+    }
+    atomic_fetch_add(&g_mv_read_gaveup, 1);
+    *w = (int)(last_wh >> 16); *h = (int)(last_wh & 0xffff); *dec_fps = last_cdps / 100.0;
+    *age_s = last_ns ? (double)(now_ns() - last_ns) / 1e9 : -1;
+}
+
+
 static void *md_worker(void *arg) {
     mdec_t *d = arg;
     pthread_setname_np("dm movie decoder");
@@ -402,6 +512,7 @@ static void *md_worker(void *arg) {
             d->jgot = d->type == MD_TYPE_AVC ? md_avc(d, d->jp, d->jn, d->jslot, job == MDJ_TAKE) : d->type == MD_TYPE_VORBIS ? md_vorbis(d, d->jp, d->jn, d->jslot) :
                       d->type == MD_TYPE_AAC ? md_aac(d, d->jp, d->jn, d->jslot) : md_vp9(d, d->jp, d->jn, d->jslot);
             uint64_t dt = now_ns() - t0; d->dec_n++; d->dec_ns += dt; if (dt > d->dec_max) d->dec_max = dt;
+            if (!MD_AUDIO(d) && d->jgot) mv_publish(d);   // a picture came out of a video decoder
         }
         else md_close(d);
         pthread_mutex_lock(&d->wmu);
@@ -530,6 +641,8 @@ static void md_free(void **self) {
         (unsigned long long)d->dec_n, d->dec_n ? d->dec_ns / 1e6 / d->dec_n : 0.0, d->dec_max / 1e6);
     pthread_mutex_lock(&d->dmu); md_job(d, MDJ_QUIT); pthread_mutex_unlock(&d->dmu);
     pthread_join(d->wk, NULL);
+    mv_forget(d);   // after the join: the panel must not keep a destroyed movie's numbers, and with the
+                    // worker gone nothing can take them back (before the join it could)
     for (int i = 0; i < MD_NIN; i++) free(d->in[i]);
     for (int k = 0; k < MD_NOUT; k++) free(d->out[k].frm);
     free(d->vhdr[0]); free(d->vhdr[1]);
@@ -562,6 +675,7 @@ HLE_FORCE("_ZN5movie7Decoder9ConfigureEPNS_9MediaDataE", "movie decoder configur
         for (int k = 0; k < 2; k++) { char key[8]; snprintf(key, sizeof key, "csd-%d", k); if (G.find_buf(md, key, &b) && b && G.data(b) && G.size(b)) mavc_param_sets(d->avc, G.data(b), G.size(b)); }
         if (G.find_buf(md, "avcc", &b) && b && G.data(b) && G.size(b)) mavc_avcc(d->avc, G.data(b), G.size(b));
     }
+    mv_forget(d);   // configuring a video decoder again is another movie: the panel starts over rather than carrying the old size
     int w = 0, h = 0; if (md) { G.find_i32(md, "width", &w); G.find_i32(md, "height", &h); }
     pthread_mutex_lock(&d->mu); if (w > 0 && h > 0 && !d->fmt_sent) { d->w = w; d->h = h; } pthread_mutex_unlock(&d->mu);
     MD_TRACE(d, 0, "Configure: MediaData width %d height %d", w, h);
@@ -603,11 +717,13 @@ HLE_FORCE("_ZN5movie7Decoder4StopEv", "movie decoder stop", int, h_movie_Stop, v
     MD_TRACE(d, 3, "Stop");
     pthread_mutex_lock(&g_dfmu); pthread_mutex_lock(&d->mu); d->started = 0; pthread_mutex_unlock(&d->mu); pthread_mutex_unlock(&g_dfmu);   // the deferred thread signals holding g_dfmu: taking it guarantees no signal afterwards
     md_defer_drop(d);
-    md_reset(d, 1); return 0;
+    md_reset(d, 1);          // waits for the packet being decoded (d->dmu), so the worker publishes nothing after this
+    mv_forget(d);            // ... and only then is the panel given up: before it, the worker could take it back
+    return 0;
 }
 HLE_FORCE("_ZN5movie7Decoder5ResetEv", "movie decoder reset", int, h_movie_Reset, void **self) {
     mdec_t *d = md_of(self); if (!d) return 0x1000;
-    MD_TRACE(d, 4, "Reset"); md_reset(d, 1); d->fmt_sent = 0; return 0;
+    MD_TRACE(d, 4, "Reset"); md_reset(d, 1); mv_forget(d); d->fmt_sent = 0; return 0;   // after md_reset, as in Stop
 }
 // flush: inputs and outputs all go back; libvpx is kept (the next packet after a seek is a key frame). No "input available": as with MediaCodec, nothing is announced after a flush until the next Start.
 // Metroid Dread ends a movie with Flush, Flush, Stop, destroy; a signal raised at the flush let its "input available" handler post the wrapper object to the message queue, the object was destroyed right after, and the worker thread read the freed object; when looping it calls Start after the Flush

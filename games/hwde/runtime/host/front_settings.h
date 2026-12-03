@@ -10,6 +10,9 @@ typedef struct {
     int stats_locked, graph_locked;
     int scene_width, scene_height, game_width, game_height;   // the game's picture (scene target) and its output (presented texture), as last observed
     double scene_age_s, game_age_s;   // seconds since each was observed; -1: never (shown as --)   // DM_AOC_STATS / DM_AOC_FRAME_GRAPH decide the row for this run (front_prefs.h)
+    // A movie's own picture, which is neither the scene target nor the presented texture, and the rate its
+    // pictures are DECODED at - not the rate any of them reached the screen (hle_movie.c dm_movie_stats).
+    int movie_width, movie_height; double movie_dec_fps, movie_age_s;
     AocStats performance;
 } DmMacSettings;
 typedef NS_ENUM(NSInteger, DmMacSetting) {

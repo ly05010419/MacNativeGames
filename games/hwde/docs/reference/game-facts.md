@@ -1504,3 +1504,128 @@ iguales, porque si lo fueran la comparación no distinguiría nada.
 
 Suite: `games/hwde/tests` **163 tests, OK (27 saltados)**; `tests.test_hwde_source` 3, OK.
 `channel_probe.py` 241 líneas, `test_s8_channel_probe.py` 301.
+
+## 2026-12-03 — S9: la película, apartada del juego y de la presentación
+
+El panel ya tenía casi todo (`Off / FPS only / Full stats`, la gráfica de fotogramas, y una fila que
+distinguía imagen del juego, salida del juego y ventana). Lo que faltaba era **la película**: `hle_movie.c`
+conoce su tamaño y su propio ritmo, y nada de eso llegaba al panel, así que durante un vídeo el panel
+enseñaba las cifras del juego como si fueran las de la película.
+
+**Lo que se publica, y lo que no.** `mv_publish` / `mv_forget` / `dm_movie_stats` en `hle_movie.c`. Tres
+cosas quedan separadas a propósito:
+
+- el tamaño de imagen de la película, que no es el objetivo de escena ni la textura presentada;
+- **imágenes decodificadas por segundo**, que no es el ritmo al que algo llegó a la pantalla: el reproductor
+  decide qué muestra y cuándo. Se etiqueta `decoded/s` y la cortinilla dice «not frames shown»;
+- nada de la presentación, que ya publica el lado gráfico.
+
+**Cómo se sincroniza, después de la auditoría.** La primera versión era «sólo atómicos», copiando la forma
+de `dm_gfx_scene_size`. **El auditor encontró dos faltas y las dos se confirmaron en código:**
+
+1. `mv_forget` soltaba la propiedad y después ponía las cifras a cero, en dos pasos. Entre uno y otro, otro
+   decodificador podía tomar el panel y quedarse con el tamaño del anterior a punto de borrarse encima.
+2. `Stop` y `Reset` llamaban a `mv_forget` **antes** de que `md_reset(d, 1)` esperase al paquete en vuelo,
+   así que el trabajador podía republicar después del borrado. Y `mv_win_ns` / `mv_win_n` (la ventana del
+   ritmo) eran campos normales que escribían dos hilos.
+
+El arreglo: un cerrojo de escritores (`g_mv_mu`) que abarca publicar, relevar y borrar entero, y un
+**seqlock** (`g_mv_seq`, impar mientras hay un escritor dentro) para que la interfaz lea sin tomar el cerrojo
+— dibuja en el hilo principal y esperar a un decodificador pararía un fotograma detrás de un paquete. El
+lector reintenta un número acotado de veces y, si no consigue una lectura entera, **devuelve su última
+lectura buena** (`static _Thread_local`) en vez de decir «no hay película», y cuenta esas rendiciones en
+`g_mv_read_gaveup`. Y `mv_forget` pasa a ejecutarse **después** de la espera en los cuatro finales:
+después de `md_reset(d, 1)` en `Stop` y `Reset`, después de `pthread_join` en el destructor.
+
+**Varios decodificadores.** Las cifras publicadas nombran a su dueño. El de audio **nunca** publica, y el
+filtro está **dentro** de `mv_publish`, no sólo en la llamada: lo descubrió el test al reforzarlo, porque un
+decodificador de audio que llegaba a un panel libre se quedaba dueño y publicaba 0×0. Un segundo
+decodificador de vídeo no le quita el panel a uno que sigue dando imágenes; sólo lo toma si el dueño lleva
+más de un segundo callado. Y al relevarse no hereda el ritmo del anterior.
+
+**Se borra en los cuatro finales**: `Stop`, `Reset`, `Configure` (reconfigurar el mismo decodificador es otra
+película) y el destructor. Sólo el dueño puede borrar, así que una película que acaba no puede dejar en
+blanco las cifras de otra. El panel vuelve a `--` en vez de dejar lo viejo sobre la escena siguiente.
+
+**Medido en tres sitios, con sabotajes en los tres:**
+
+| dónde | qué mide | sabotajes |
+|---|---|---|
+| `runtime/host/tests/t_movie_stats.c` (238 líneas, **28 comprobaciones**) | los números, con su propio reloj: el ritmo sobre la ventana, el audio, el relevo entre decodificadores, el borrado; y **cuatro controles con hilos de verdad** | **7, los 7 en rojo** (publica el audio; `mv_forget` no borra; deja el tamaño pegado; roba el panel a uno vivo; hereda el ritmo viejo; el ritmo al doble; no publica el tamaño) |
+| `tests/test_s9_movie_stats.py` (177 líneas, **14 tests**) | el cableado que un test en C no ve: que los cuatro finales llaman a `mv_forget` **y en qué orden**, que el escritor toma el cerrojo, que el lector no, que el ritmo no se llama nunca fotogramas mostrados | **5, los 5 en rojo** (borrar antes de esperar en `Stop`, en `Reset` y en el destructor; `mv_begin` sin cerrojo; la última lectura compartida entre hilos en vez de por hilo) |
+| `tests/panel_movie_probe.m` (79 líneas, **15 comprobaciones**) | **el panel real**: AppKit construye `DmSettingsPanel` y `DmPerformanceHUD` y el probe lee sus etiquetas sin película, con una en marcha y justo después | **4, los 4 en rojo** |
+
+El arnés es real pero no sustituye al vídeo: la ventana es real para que AppKit haga el layout y nunca se
+muestra (transparente, sin sombra, el ratón la atraviesa).
+
+**La comprobación en producto, hecha (2026-12-03).** App recién construida en `~/MacNativeGames-work/hwde/s9b`
+(exit 0, 1.004 shaders, la traza del panel comprobada en el binario con `strings`), arrancada con
+`run_hwde.py --window --seconds 150`, `DM_AOC_STATS=2` y `DM_MOVIE_TRACE=1`, y un guion de botones
+(`6:A,9:Plus,12:A,15:B,18:A` y después dejar de pulsar) que llega a una película sin saltarla.
+
+Una captura de `DM_CTL shot` guarda el fotograma del juego y el HUD es una vista de AppKit por encima, así
+que no sirve de evidencia. Lo que sí la da es una línea en consola: `settings_snapshot` escribe lo que el
+panel está a punto de dibujar, detrás de `DM_MOVIE_TRACE` y sólo cuando el número cambia (una cifra que vive
+medio segundo en un HUD que ninguna captura recoge no acredita nada). El recorrido entero, en orden en
+`validation/live2/host.log`:
+
+| línea | qué |
+|---|---|
+| 51 | `[movie] [panel] no movie: the panel draws --` (antes de cualquier película) |
+| 166, 170 | `Configure: MediaData width 1280 height 720`, `Start` |
+| 257 | `[movie] [panel] 1280x720, 0.0 decoded/s, 0.01 s since the last picture` |
+| 1908 / 3661 | `Stop` y acto seguido otro `Configure`+`Start`: la fila sigue con el mismo tamaño, sin parpadear a `--`, porque la película siguiente llega antes del refresco de medio segundo |
+| 3989 | `Stop` |
+| **3991** | **`[movie] [panel] no movie: the panel draws --`**: dos líneas después del `Stop` |
+
+Tres películas, dos vueltas a `--`, 143 líneas de panel en el arranque anterior con el ritmo estabilizado en
+13,7 decodificadas/s y la edad entre 0,01 y 0,07 s. 0 `[RED]`, 0 `FATAL`.
+
+**Tres precisiones sobre lo que esto acredita y lo que no** (las dos primeras son del auditor, 2026-12-03,
+y las dos estaban bien vistas):
+
+1. La vuelta a `--` que se ve en la línea 3991 llega **tras saltar la película**, no al acabarse por su
+   cuenta. Son el mismo camino (`h_movie_Stop` → `mv_forget`), pero el final natural no está medido aquí.
+2. Los cuatro identificadores de hilo del trazado son el `pthread_self()` de quien **llama al SDK**, así que
+   dicen que el juego conduce el decodificador desde cuatro hilos, no que haya cuatro trabajadores
+   decodificando: el host crea **uno** por decodificador (`pthread_create` en `hle_movie.c`, una sola vez).
+   Lo que sí quedan son tres hilos distintos tocando las cifras publicadas por construcción — el trabajador
+   del host publica, el hilo del juego que llama a `Stop` borra, y AppKit lee —, y eso es lo que miden los
+   cuatro controles de hilos de verdad de `t_movie_stats.c`, no este arranque.
+3. La traza no dice que el HUD **se vea** ni que esté bien colocado: eso lo sella el dueño mirando la
+   ventana. La cifra que dibuja es la de estas líneas.
+
+**Los números del arreglo.** El objetivo `t_movie_stats_tsan` del banco compila el mismo test con
+`-fsanitize=thread`:
+
+| código | control 1 (relevo en bucle) | TSan | `g_mv_read_gaveup` |
+|---|---|---|---|
+| original (sólo atómicos) | **rojo** | **3 carreras** (`mv_win_ns`, `mv_win_n`) | — |
+| con el cerrojo y el seqlock | verde | **0 carreras** | 0 normal; 9-91 bajo TSan (cuatro medidas: 11, 59, 9, 91) |
+
+**Cinco errores míos de método, apuntados porque los cinco dieron verde en falso:**
+
+1. Silencié `make` en la primera tabla de sabotajes, así que cuando la compilación fallaba se ejecutaba el
+   binario anterior y «sin sabotaje» salía también en rojo. La tabla entera no valía. Repetida sin silenciar
+   nada y comprobando que el binario existe antes de ejecutarlo.
+2. En los sabotajes del cableado tenía los argumentos descolocados, así que cuatro no se aplicaron y sus
+   «OK» no significaban nada. Repetidos.
+3. **El control 1 no cazaba la falta 1**: mi competidor nunca llegaba a ser dueño, así que su CAS fallaba
+   siempre y el control pasaba con el código roto. Reescrito como `mv_publish(other); mv_forget(other);` en
+   bucle, y entonces sí: rojo en el original, verde con el arreglo. Un control que no se ve fallar contra el
+   error que persigue no acredita nada.
+4. Me creí un `exit=0` que era del `echo`, no del programa: la reconstrucción con la traza **falló en el
+   acto** (`--output must be a new .app path`) y el arranque siguiente corrió el host viejo, sin traza de
+   panel. El árbol puesto en escena tampoco se refresca, así que la comprobación buena pidió carpeta y
+   salida nuevas. Es la misma regla de siempre leída mal: la línea que vale es la del programa.
+5. Con el arreglo puesto, el lector de reintentos acotados **falló el control 1 bajo TSan**: en una tormenta
+   de 200.000 publicar+borrar informaba «no hay película». De ahí la última lectura buena por hilo y el contador
+   de rendiciones, que es lo que deja medir cuántas veces pasa en vez de suponerlo.
+
+**Fallo del banco que viene de antes, no mío:** `t_nro` no enlaza (`aoc_scene_start`, `aoc_timing_apply`
+sin definir). Compila sólo `t_nro.c`, que incluye `loader.c` y `hle_ro.c`: ninguno de los archivos que toco.
+Los otros 26 del banco pasan.
+
+Suite: `games/hwde/tests` **177 tests, OK (27 saltados)**; banco del host 26 de 27 (`t_nro` roto de antes).
+Adaptaciones declaradas 19 → **20** (`front_settings.h`, campos propios de la película), movido a mano en el
+guardián y en el README como exige la regla.

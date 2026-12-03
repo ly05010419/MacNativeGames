@@ -184,10 +184,12 @@ class ThroughTheRealMerger(unittest.TestCase):
 
     def setUp(self):
         sys.path.insert(0, str(REPO / 'games/totk/scripts'))
-        try:
-            from shader_list import ShaderList
-        except ImportError as e:                      # pragma: no cover
-            self.skipTest(f'the channel\'s merger is not importable: {e}')
+        # The merger is in this repository, so an import error is a breakage here, not a missing tool:
+        # skipping it would hide the one thing these tests are for (the same reading the audit applied to
+        # the panel probe on 2026-12-03). Only its absence is a skip.
+        if not (REPO / 'games/totk/scripts/shader_list.py').exists():
+            self.skipTest('games/totk/scripts/shader_list.py is not in this checkout')
+        from shader_list import ShaderList
         self.ShaderList = ShaderList
         self.seed = SEED.read_text()
         self.keymap = pretend_keymap(seed_pipelines())

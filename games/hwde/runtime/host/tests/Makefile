@@ -4,7 +4,7 @@ B = build
 # tests that use the game profile need GAME=<base game title ID> (there is no default game); GINC only expands when used, so tests without the profile build as before
 GINC = $(if $(strip $(GAME)),-I../gen/$(GAME) -I../../games/$(GAME),$(error GAME is not set: make GAME=<base game title ID>: $(shell python3 ../../games/game.py list | awk -F'\t' '{printf "%s (%s)  ", $$1, $$3}')))
 GAME_H = ../gen/$(GAME)/game_profile.h
-run: $(B)/t_touch $(B)/t_gesture $(B)/t_oe $(B)/t_fs $(B)/t_fs_commit_list $(B)/t_thread_leak $(B)/t_fs_case $(B)/t_audio $(B)/t_audio_buf $(B)/t_audio_spsc $(B)/t_swkbd $(B)/t_altstack $(B)/t_condvar $(B)/t_condvar_old $(B)/t_pctl $(B)/t_time $(B)/t_shared_font $(B)/t_vorbis $(B)/t_vorbis_divides $(B)/t_hid $(B)/t_haptics $(B)/t_haptics_apple $(B)/t_movie
+run: $(B)/t_touch $(B)/t_gesture $(B)/t_oe $(B)/t_fs $(B)/t_fs_commit_list $(B)/t_thread_leak $(B)/t_fs_case $(B)/t_audio $(B)/t_audio_buf $(B)/t_audio_spsc $(B)/t_swkbd $(B)/t_altstack $(B)/t_condvar $(B)/t_condvar_old $(B)/t_pctl $(B)/t_time $(B)/t_shared_font $(B)/t_vorbis $(B)/t_vorbis_divides $(B)/t_hid $(B)/t_haptics $(B)/t_haptics_apple $(B)/t_movie $(B)/t_movie_stats
 	$(B)/t_touch
 	$(B)/t_gesture
 	$(B)/t_oe 2>/dev/null
@@ -28,6 +28,7 @@ run: $(B)/t_touch $(B)/t_gesture $(B)/t_oe $(B)/t_fs $(B)/t_fs_commit_list $(B)/
 	$(B)/t_haptics
 	$(B)/t_haptics_apple
 	$(B)/t_movie
+	$(B)/t_movie_stats
 	$(B)/t_nro
 	$(B)/t_audren_lock
 	$(B)/t_audren_sys
@@ -82,6 +83,13 @@ $(B)/t_hid: t_hid.c ../hle_hid.c ../hle_haptics.c ../hle_haptics.h ../pad_slots.
 # The movie decoder's constructor take-overs (hle_movie.c is #included). libvpx and the VideoToolbox decoder are linked for real; nothing in this test decodes a packet
 $(B)/t_movie: t_movie.c ../hle_movie.c ../hle_movie_avc.c ../hle_movie_avc.h ../hle.h ../dm.h $(GAME_H) ../gen/vpx/libvpx.a | $(B)
 	clang -O1 -g -Wall -Werror -Wno-unused-function -I.. -I../../third_party/libvpx -I../../third_party/libvpx/config -I../../third_party/stb_vorbis $(GINC) -o $@ t_movie.c ../hle_movie_avc.c ../gen/vpx/libvpx.a -framework AudioToolbox -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation
+# ... and under the thread sanitizer: the window counters were plain fields two threads wrote, which only this reports (2026-12-03)
+$(B)/t_movie_stats_tsan: t_movie_stats.c ../hle_movie.c ../hle_movie_avc.c ../hle_movie_avc.h ../hle.h ../dm.h $(GAME_H) ../gen/vpx/libvpx.a | $(B)
+	clang -O1 -g -fsanitize=thread -Wall -Werror -Wno-unused-function -I.. -I../../third_party/libvpx -I../../third_party/libvpx/config -I../../third_party/stb_vorbis $(GINC) -o $@ t_movie_stats.c ../hle_movie_avc.c ../gen/vpx/libvpx.a -framework AudioToolbox -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation
+
+# What the settings panel is told about a movie (mv_publish / mv_forget / dm_movie_stats): its own clock, no guest, nothing decoded
+$(B)/t_movie_stats: t_movie_stats.c ../hle_movie.c ../hle_movie_avc.c ../hle_movie_avc.h ../hle.h ../dm.h $(GAME_H) ../gen/vpx/libvpx.a | $(B)
+	clang -O1 -g -Wall -Werror -Wno-unused-function -I.. -I../../third_party/libvpx -I../../third_party/libvpx/config -I../../third_party/stb_vorbis $(GINC) -o $@ t_movie_stats.c ../hle_movie_avc.c ../gen/vpx/libvpx.a -framework AudioToolbox -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation
 # built by the host Makefile, file by file, and not committed (gen/)
 ../gen/vpx/libvpx.a:
 	$(MAKE) -C .. gen/vpx/libvpx.a GAME=$(GAME)
@@ -105,6 +113,7 @@ $(B)/t_vorbis_divides: t_vorbis.c ../../third_party/stb_vorbis/stb_vorbis.c | $(
 $(B):
 	mkdir -p $@
 .PHONY: run tsan
-tsan: $(B)/t_audio_spsc_tsan $(B)/t_audio_buf_tsan
+tsan: $(B)/t_audio_spsc_tsan $(B)/t_audio_buf_tsan $(B)/t_movie_stats_tsan
 	$(B)/t_audio_buf_tsan
 	$(B)/t_audio_spsc_tsan
+	$(B)/t_movie_stats_tsan

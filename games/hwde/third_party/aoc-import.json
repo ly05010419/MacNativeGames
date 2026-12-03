@@ -781,7 +781,7 @@
       "source": "games/aoc/runtime/host/front_mac.m",
       "destination": "runtime/host/front_mac.m",
       "sha256": "8569d6cfe7bb16494b74e0ebad122bcc428871dd34a553d5e2436b77e5c28c3e",
-      "ours_sha256": "f5830777323656b434d9141c65b281f828c2dca5836301f5b836c89ae7387d20"
+      "ours_sha256": "868a383ea68fedd49bce952922ffebfb36d9bcffca6ec6d81838b851f07940d5"
     },
     {
       "source": "games/aoc/runtime/host/front_prefs.h",
@@ -791,13 +791,14 @@
     {
       "source": "games/aoc/runtime/host/front_settings.h",
       "destination": "runtime/host/front_settings.h",
-      "sha256": "6ed1f55186e1e691bd8a4513d2dc14e81e6786bfe60985c81e97ccbbe7d37b63"
+      "sha256": "6ed1f55186e1e691bd8a4513d2dc14e81e6786bfe60985c81e97ccbbe7d37b63",
+      "ours_sha256": "614b696c5cd47e8fd1d79bc6e2b55aaf28bb4bf7b700f360f4c856342c986b10"
     },
     {
       "source": "games/aoc/runtime/host/front_settings.m",
       "destination": "runtime/host/front_settings.m",
       "sha256": "d1b560af38fa33f1cb56c4fe94bb26b936a14bad3e0ed03e39e3c482bc833fbb",
-      "ours_sha256": "3395b638b61e66d8191868cd671839069d3939a298f2464180b34f64ebbfd191"
+      "ours_sha256": "e5bb78f06a4d5dc6937dfa95d6d514a5afc4e98fc6167094e3c378d7b677f1d0"
     },
     {
       "source": "games/aoc/runtime/host/front_settings_file.h",
@@ -930,7 +931,7 @@
       "source": "games/aoc/runtime/host/hle_movie.c",
       "destination": "runtime/host/hle_movie.c",
       "sha256": "729ab55ae44a84184d3a372136b906e305f950e64ce058110070a08a732b1b49",
-      "ours_sha256": "7d842205e0983b446fe35765c16439a14a4051fde605bc62a4a730f748e2e60e"
+      "ours_sha256": "010c2c6e4c5785ec9d7ff06fdd75a5274ca60c6d35f5d6fdcba6a6780ec6ba02"
     },
     {
       "source": "games/aoc/runtime/host/hle_movie_avc.c",
@@ -1076,7 +1077,7 @@
       "source": "games/aoc/runtime/host/tests/Makefile",
       "destination": "runtime/host/tests/Makefile",
       "sha256": "4e8ce91bf4cb5945511237af46ef7d8cccd905e78e3e02832030127806025fd6",
-      "ours_sha256": "3f3087b5c13dde35bfa13982134bcd35e36259e92cd268faf63d74351b1e1b3d"
+      "ours_sha256": "64b8e13eea66abbe04f7c7df2ea1c600ece88d6ad439f31b49cc666b98c89e7b"
     },
     {
       "source": "games/aoc/runtime/host/tests/t_altstack.c",
@@ -2338,8 +2339,8 @@
       "pinned_sha256": "514aca4fe769f7c0c6e83f5c88b7faedeb95bf930b8147770fa386595e9a8482",
       "now_sha256": "d5511e105ef213902946c6fd1ff6d49288e357d90a0cde9754f56dfb6637eac9",
       "since": "52c76a72d2283bfeb42333c1386582173f22f8f1",
-      "what": "fix: every game takes drawables itself when the display link stays silent for 500 ms, as Tears of the Kingdom does (+19 lines, all inside this file). The display link's rescue, from games/totk (cf1e6298, from D2R Mobile afad65c): when the display link stays silent for 500 ms while the app is active, the present thread takes drawables itself (mode 0) and the link is tried again after an interval that doubles on each new stall. THE DONOR'S COMMENT SAYS \"up to 60 s\" AND THE CODE DOES NOT: the guard is `if (g_rescue_back_ns < 60000000000ull) g_rescue_back_ns *= 2`, so from 3 s the interval goes 3, 6, 12, 24, 48 and then 96 s — the last doubling starts below the limit and lands above it. Recorded here before anybody describes this behaviour as validated for this game; it is the donor's discrepancy, in games/aoc and games/totk, not an adaptation of ours.",
-      "decision": "PENDING, owner's call (2026-11-27). This is an UPDATE AVAILABLE, not a corrupted copy: HWDE's file is still the donor at the pinned commit, byte for byte (test_every_unadapted_copy_is_the_donor_at_the_pinned_commit; this file is not one of the five COPIES.md exempts). Taking it means copying the donor's file, re-pinning this entry's sha256, the manifest's commit and COPIES.md's donor revision, and dropping this record. Nothing presses: the ABI gate is shut and the first boot is held, so this game presents no frame today, and the fix only matters once it does. Leaving it is also a decision and stays recorded here. NOTE 2026-12-02: the premise above has expired. The ABI gate is open and the game plays: a 49-minute session presented 172,080 frames (validation/play-5-battle). CORRECTION 2026-12-02, same day: an earlier wording of this note called the rescue the fix for that session's blockage. It is not demonstrated to be. The rescue's condition is `active && ... now - from >= LINK_RESCUE_NS` and `active` is `dm_focus_now() == 1`; hle_oe.c:58 gives the states as 1 InFocus, 2 OutOfFocus, 3 Background, and that session logged `oe focus state → 2`. Out of focus the rescue does not fire, so it would not have rescued it. What is true is narrower: the game presents frames now, so a display-link stall is reachable in play and the change is no longer irrelevant. Still the owner's call, and still not taken."
+      "what": "fix: every game takes drawables itself when the display link stays silent for 500 ms, as Tears of the Kingdom does (+19 lines, all inside this file). The display link's rescue, from games/totk (cf1e6298, from D2R Mobile afad65c): when the display link stays silent for 500 ms while the app is active, the present thread takes drawables itself (mode 0) and the link is tried again after an interval that doubles on each new stall. THE DONOR'S COMMENT SAYS \"up to 60 s\" AND THE CODE DOES NOT: the guard is `if (g_rescue_back_ns < 60000000000ull) g_rescue_back_ns *= 2`, so from 3 s the interval goes 3, 6, 12, 24, 48 and then 96 s \u2014 the last doubling starts below the limit and lands above it. Recorded here before anybody describes this behaviour as validated for this game; it is the donor's discrepancy, in games/aoc and games/totk, not an adaptation of ours.",
+      "decision": "PENDING, owner's call (2026-11-27). This is an UPDATE AVAILABLE, not a corrupted copy: HWDE's file is still the donor at the pinned commit, byte for byte (test_every_unadapted_copy_is_the_donor_at_the_pinned_commit; this file is not one of the five COPIES.md exempts). Taking it means copying the donor's file, re-pinning this entry's sha256, the manifest's commit and COPIES.md's donor revision, and dropping this record. Nothing presses: the ABI gate is shut and the first boot is held, so this game presents no frame today, and the fix only matters once it does. Leaving it is also a decision and stays recorded here. NOTE 2026-12-02: the premise above has expired. The ABI gate is open and the game plays: a 49-minute session presented 172,080 frames (validation/play-5-battle). CORRECTION 2026-12-02, same day: an earlier wording of this note called the rescue the fix for that session's blockage. It is not demonstrated to be. The rescue's condition is `active && ... now - from >= LINK_RESCUE_NS` and `active` is `dm_focus_now() == 1`; hle_oe.c:58 gives the states as 1 InFocus, 2 OutOfFocus, 3 Background, and that session logged `oe focus state \u2192 2`. Out of focus the rescue does not fire, so it would not have rescued it. What is true is narrower: the game presents frames now, so a display-link stall is reachable in play and the change is no longer irrelevant. Still the owner's call, and still not taken."
     },
     {
       "source": "games/aoc/runtime/host/front_settings.m",
@@ -2348,7 +2349,7 @@
       "now_sha256": "3395b638b61e66d8191868cd671839069d3939a298f2464180b34f64ebbfd191",
       "since": "e17674056c0efc1785ab62addb0e78a60ad84f97",
       "what": "fix: 21 games' corner boxes and graphs keep their monospaced font and leave a nil font out of their text attributes (+13 lines here, all in this file). On macOS 27 monospacedSystemFontOfSize:weight: is declared nonnull but returns nil now and then while other threads of the process make fonts; a nil value in an NSDictionary literal throws, and a throw inside drawRect: ends the app (AppKit's _crashOnException:). The donor adds hud_text_style(), which leaves a nil value out, and DmFrameGraph's drawRect: now makes its font once and keeps it. Read against the diff, not the commit subject: the subject says 21 games, and this file is one of the 23 the commit touches.",
-      "decision": "TAKEN as an adaptation on 2026-12-02, on the owner's word in the session chat (\"Aplica el parche\"). Reachable here: HWDE builds that view — front_settings.m:267 does [DmFrameGraph new] — and this machine is macOS 27.2.1, the system the fix is for, so the crash path is live, not theoretical. The donor's newer file is one hunk and nothing else (+13 lines, hud_text_style() and the kept font in DmFrameGraph's drawRect:), so our copy now carries that change and is pinned by our own bytes in ours_sha256; the donor's sha256 stays at the pinned commit and this record stays, because the donor has still moved. An earlier wording of this decision said taking the fix meant moving the whole import and dragging the nvn_mtl.m rescue with it. That was wrong and the audit caught it: sha256 is not what has to move, and the adaptation mechanism this game already uses for seventeen other files does it alone."
+      "decision": "TAKEN as an adaptation on 2026-12-02, on the owner's word in the session chat (\"Aplica el parche\"). Reachable here: HWDE builds that view \u2014 front_settings.m:267 does [DmFrameGraph new] \u2014 and this machine is macOS 27.2.1, the system the fix is for, so the crash path is live, not theoretical. The donor's newer file is one hunk and nothing else (+13 lines, hud_text_style() and the kept font in DmFrameGraph's drawRect:), so our copy now carries that change and is pinned by our own bytes in ours_sha256; the donor's sha256 stays at the pinned commit and this record stays, because the donor has still moved. An earlier wording of this decision said taking the fix meant moving the whole import and dragging the nvn_mtl.m rescue with it. That was wrong and the audit caught it: sha256 is not what has to move, and the adaptation mechanism this game already uses for seventeen other files does it alone."
     }
   ]
 }

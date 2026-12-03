@@ -50,10 +50,20 @@ static NSString *seen_text(long w, long h, double age_s) {
     if (age_s <= DM_SIZE_FRESH_S) return size_text(w, h);
     return [NSString stringWithFormat:@"%@ (last seen %.0f s ago)", size_text(w, h), floor(age_s)];
 }
+// A movie's own picture and the rate it is DECODED at. Kept in its own words, never folded into the game's
+// FPS or into either resolution above: decoded pictures are not shown pictures - the player decides what
+// reaches the screen and when - and a movie's size is neither the scene target nor the presented texture.
+// "--" while no movie has decoded a picture, and again once one is stopped or destroyed (hle_movie.c
+// mv_forget), so a finished movie's numbers never sit over the next scene.
+static NSString *movie_text(DmMacSettings s) {
+    if (s.movie_age_s < 0 || s.movie_width <= 0 || s.movie_height <= 0) return @"--";
+    NSString *rate = s.movie_dec_fps > 0 ? [NSString stringWithFormat:@" · %.1f decoded/s", s.movie_dec_fps] : @"";
+    return [NSString stringWithFormat:@"%@%@", seen_text(s.movie_width, s.movie_height, s.movie_age_s), rate];
+}
 // The resolutions: the game's 3D picture (its scene target) and output (the texture it presents), as last observed, and the window it is shown in.
 static NSString *resolution_text(DmMacSettings s) {
-    return [NSString stringWithFormat:@"Game picture %@ · game output %@ · window %@", seen_text(s.scene_width, s.scene_height, s.scene_age_s),
-        seen_text(s.game_width, s.game_height, s.game_age_s), size_text((long)s.output_width, (long)s.output_height)];
+    return [NSString stringWithFormat:@"Game picture %@ · game output %@ · window %@ · movie %@", seen_text(s.scene_width, s.scene_height, s.scene_age_s),
+        seen_text(s.game_width, s.game_height, s.game_age_s), size_text((long)s.output_width, (long)s.output_height), movie_text(s)];
 }
 static NSString *performance_text(DmMacSettings s, BOOL full) {
     AocStats p = s.performance;
@@ -64,6 +74,7 @@ static NSString *performance_text(DmMacSettings s, BOOL full) {
         s.fps_target && s.dynamic_fps ? @"Dynamic step" : @"Fixed step"];
     head = [NSString stringWithFormat:@"%@\nPicture %@ → output %@ → window %@", head, seen_text(s.scene_width, s.scene_height, s.scene_age_s),
         seen_text(s.game_width, s.game_height, s.game_age_s), size_text((long)s.output_width, (long)s.output_height)];
+    if (s.movie_age_s >= 0) head = [NSString stringWithFormat:@"%@\nMovie %@ (decode, not frames shown)", head, movie_text(s)];
     AocShaderStats sh=p.shaders;   // on-demand attempts while playing, failed ones included; Ready: Metal libraries / render + compute pipelines held
     NSString *ms[2]={full?[NSString stringWithFormat:@" / %.1f ms",sh.library_ms]:@"",full?[NSString stringWithFormat:@" / %.1f ms",sh.pipeline_ms]:@""};
     NSString *demand=[NSString stringWithFormat:@"On-demand library loads %llu%@ · Ready %llu\nOn-demand pipeline builds %llu%@ · Ready %llu",(unsigned long long)sh.library_loads,ms[0],

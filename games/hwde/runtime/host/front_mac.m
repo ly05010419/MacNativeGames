@@ -368,8 +368,23 @@ static void install_controller_menu(NSMenu *bar) {
 }
 
 void dm_gfx_scene_size(int *w, int *h, double *age_s); void dm_nvn_window_size(int *w, int *h, double *age_s);   // gfx/nvn: scene target and presented texture, as last observed
+void dm_movie_stats(int *w, int *h, double *dec_fps, double *age_s);   // host/hle_movie.c: the movie being decoded, kept apart from both of those
 static DmMacSettings settings_snapshot(void) {
     CGSize size = g_layer.drawableSize; int sw, sh, gw, gh; double sa, ga; dm_gfx_scene_size(&sw, &sh, &sa); dm_nvn_window_size(&gw, &gh, &ga);
+    int mw, mh; double mdfps, ma; dm_movie_stats(&mw, &mh, &mdfps, &ma);
+    // What the panel is about to draw for the movie, on the console as well (DM_MOVIE_TRACE=1). A figure that
+    // lives for one refresh on a HUD nobody can screenshot is not evidence of the decoder -> snapshot -> panel
+    // path; this line is. Only on a change, so a movie at 30 pictures a second does not flood the log. Written
+    // on the AppKit thread only, which is the one thread that takes a snapshot, so the statics need no lock.
+    if (getenv("DM_MOVIE_TRACE")) {
+        static int last_w = -2, last_h = -2, last_fps10 = -2;
+        int fps10 = (int)(mdfps * 10.0 + 0.5);
+        if (mw != last_w || mh != last_h || fps10 != last_fps10) {
+            last_w = mw; last_h = mh; last_fps10 = fps10;
+            if (ma < 0) LOG("[movie] [panel] no movie: the panel draws --");
+            else LOG("[movie] [panel] %dx%d, %.1f decoded/s, %.2f s since the last picture", mw, mh, mdfps, ma);
+        }
+    }
     NSUInteger connected = 0; for (GCController *pad in GCController.controllers) if (pad.extendedGamepad) connected++;
     return (DmMacSettings){.face_layout = g_face_layout, .swap_ab = g_swap_ab, .start_fullscreen = g_start_fullscreen,
         .output_preset = g_output_preset, .fullscreen = (g_win.styleMask & NSWindowStyleMaskFullScreen) != 0, .aspect = g_aspect, .aspect_available = g_aspect_ok,
@@ -377,7 +392,8 @@ static DmMacSettings settings_snapshot(void) {
         .frame_graph=g_graph.value, .stats_locked=g_stats.locked, .graph_locked=g_graph.locked, .screen_fps=front_screen_max_fps(),
         .performance=aoc_stats_snapshot(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)),
         .output_width = (NSUInteger)size.width, .output_height = (NSUInteger)size.height, .controllers = connected,
-        .scene_width = sw, .scene_height = sh, .game_width = gw, .game_height = gh, .scene_age_s = sa, .game_age_s = ga};
+        .scene_width = sw, .scene_height = sh, .game_width = gw, .game_height = gh, .scene_age_s = sa, .game_age_s = ga,
+        .movie_width = mw, .movie_height = mh, .movie_dec_fps = mdfps, .movie_age_s = ma};
 }
 static void settings_refresh(void) {
     pad_apply_settings();
