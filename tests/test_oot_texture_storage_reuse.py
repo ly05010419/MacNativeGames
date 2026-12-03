@@ -19,6 +19,19 @@ class StorageReuse(unittest.TestCase):
         for needed in ('n > WB_SNAP_MAX', 'e->t.L.size != n', 'e->fence > done', 'wb_write_list(list, nl, 0)'):
             self.assertIn(needed, body)
 
+    def test_a_finalized_texture_made_again_takes_its_pending_rendering(self):
+        # 2026-12-03 (user-tile-1: ser=605922 rendered at f20253, finalized, made again at f74683 from pool bytes the render
+        # never reached): a texture made for a finalized serial takes the GPU rendering still waiting for write-back over the
+        # same memory and layout, not the stale pool bytes; adopted, it is marked owned so NvPkg never recycles it.
+        source = (GFX / 'nvn_mtl.m').read_text(errors='replace')
+        body = re.search(r'static id<MTLTexture> wb_pending_render\(.*?\n\}', source, re.S).group(0)
+        for needed in ('serial_is_dead(t->serial)', 'nvn_dirty_since(', 'memcmp(', 'mipmapLevelCount'):
+            self.assertIn(needed, body)
+        first = source.index('TILELOG(t, "first upload from the pool bytes")')
+        adopt = source.index('wb_pending_render(t, ')
+        self.assertLess(adopt, first, 'the pending rendering is looked for before the upload from the pool bytes')
+        self.assertIn('pk->owned = 1', source[adopt:first])
+
 
 if __name__ == '__main__':
     unittest.main()
