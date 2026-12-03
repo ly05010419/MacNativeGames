@@ -198,6 +198,10 @@ static void start_diagnostics(NSString *home, const char *why) {
     setenv("TOTK_SURVEY_SHADER_LOG", "1", 0);
     if (made) setenv("DM_NVN_TSV", [run stringByAppendingPathComponent:@"frames.tsv"].fileSystemRepresentation, 0);
     setenv("DM_NVN_UPTIME", "2", 0);
+    /* every event on the terrain tile normal maps (260x260 RG8: upload, GPU render, write-back; nvn_mtl.m tilelog_match),
+       so a ground that turns to crossed streaks in play is traced in that very game: 2026-12-02 one was left empty in
+       the GPU until a reload (user: "这个调试 设置成默认 我以后玩游戏 自动打开") */
+    setenv("DM_NVN_TILELOG", "260x260", 0);
     fprintf(stderr, "[launcher] %s: diagnostics on (game log, long frames, per-frame record in %s)\n", why,
             getenv("DM_NVN_TSV") ?: "nowhere: the run folder could not be made");
 }

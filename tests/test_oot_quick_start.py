@@ -333,7 +333,11 @@ class QuickStartCarriesDiagnostics(unittest.TestCase):
     starts with every diagnostic of a debug session however it is opened (app/launcher.m start_diagnostics), with a run
     folder of its own for the per-frame record. user 2026-11-16: "诊断模式 也改成 CheckBox， 正常启动 可以带上 诊断模式": a full
     App's start carries them too while the card's 诊断模式 switch is on (diagnostics.txt), and none while it is off."""
-    SWITCHES = ('TOTK_DEBUG_LOG', 'TOTK_LONGFRAME_DETAIL', 'TOTK_SVC_STATS', 'TOTK_SURVEY_SHADER_LOG', 'DM_NVN_TSV', 'DM_NVN_UPTIME')
+    # DM_NVN_TILELOG 260x260 (user 2026-12-02: "这个调试 设置成默认 我以后玩游戏 自动打开"): the terrain tile normal maps'
+    # every upload, GPU render and write-back, so a ground that turns to crossed streaks in play can be traced in that
+    # very game (issues_lessons.md 2026-12-02, a tile normal map left empty)
+    SWITCHES = ('TOTK_DEBUG_LOG', 'TOTK_LONGFRAME_DETAIL', 'TOTK_SVC_STATS', 'TOTK_SURVEY_SHADER_LOG', 'DM_NVN_TSV', 'DM_NVN_UPTIME',
+                'DM_NVN_TILELOG')
 
     def parts(self):
         text = (GAME / 'app/launcher.m').read_text()
@@ -348,6 +352,7 @@ class QuickStartCarriesDiagnostics(unittest.TestCase):
             self.assertRegex(diag, rf'setenv\("{name}", [^;]*, 0\)', name)
         self.assertIn('Logs/MacNativeGames/diagnostics', diag)   # the run folder of its per-frame record
         self.assertIn('frames.tsv', diag)
+        self.assertIn('setenv("DM_NVN_TILELOG", "260x260", 0)', diag)   # the tile normal maps' size
 
     def test_a_quick_app_always_and_a_full_app_only_with_the_switch(self):
         _, rest = self.parts()
