@@ -92,6 +92,19 @@
     }
    ]
   },
+  "games/fefw/prebuilt/macos-arm64/fefw_xlate": {
+   "code_sha256": "b2992350e22a2c889bf73ccc58b425e025f2414d9194d3944d9bb3aad80c6fe6",
+   "history": [
+    {
+     "code_sha256": "b2992350e22a2c889bf73ccc58b425e025f2414d9194d3944d9bb3aad80c6fe6",
+     "date": "2026-12-04",
+     "commit": "",
+     "why": "新增：火焰纹章 Fortune's Weave（Switch 2，PR #2471，oneincase）自己的翻译服务。源码是 games/fefw/tools/fefw_xlate：vendor/ryujinx 加 16 个与 games/totk 逐字节相同的补丁，再加它自己的 0017（Ampere 新操作码：64 位 F2I / I2F、BREV 等，这款游戏的着色器用到）和 0018（bindless 数组与表句柄）。用户 2026-11-30：“火焰纹章 准许使用 单独的 翻译器”；2026-12-04：“做 改后合”。",
+     "necessary": "这两个补丁改翻译输出（Pokopia 183 个请求里 6 个输出文件、时之笛 1,040 个请求里 81 个不同、588 个只有它能翻），放进共享的 games/totk 翻译器会让王国之泪、旷野之息、大金刚、Pokopia 等玩家全部重翻；所以单独一份，只有这款游戏用。没有只改运行时的做法：缺的是翻译器对这些指令的解码。",
+     "evidence": "作者的二进制（文件 8840d0b5…，代码 a0cfa3d5…）换成我们用仓库源码、.NET SDK 10.0.401 重编的（文件 546f9587…）。keep/tools/xlate-rebuild/replay.py 回放三份缓存，作者的与我们的输出逐字节相同：王国之泪 4,356 个请求 17,424 个文件；Pokopia 183 个请求 732 个文件、时之笛 1,040 个请求 3,900 个文件（这两份按 Switch 2 请求带 arch sm86）。反向对照：我们的对共享 games/totk 翻译器，Pokopia 6 个不同，时之笛 81 个不同、588 个只有我们的有。数据 scratch/runs/2026-12/fefw-xlate/。没有这款游戏的文件，它自己的着色器没有回放。"
+    }
+   ]
+  },
   "games/jamboree/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate": {
    "code_sha256": "98a988d6ff7923e6ee2ff57b4a275d5d1c7537a3e9a7a1ced56cd377e60b7ed5",
    "history": [
