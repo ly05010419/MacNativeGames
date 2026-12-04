@@ -20972,7 +20972,7 @@ static void dispatch(const p_dispatch *dp) {
         /* A host operation went into the shared encoder after disp_enc (resolving the arguments above): blit_kind ordered it
            after what came before, this orders the dispatch after it, in both modes, and binds the compute table again. */
         [g_blit barrierAfterEncoderStages:MTLStageBlit | MTLStageDispatch beforeEncoderStages:MTLStageBlit | MTLStageDispatch visibilityOptions:bar_vis()];
-        [g_blit setArgumentTable:g_ct]; g_dsp_unknown = rangeless; g_dbar_late++;
+        [g_blit setArgumentTable:g_ct]; g_dsp_unknown = rangeless && !dbar_rangeless(); g_dbar_late++;
         static int once; if (!once++) MLOG("compute dispatch %.16s: a host operation went into its encoder while its arguments were resolved; a barrier orders the dispatch after it", cs->key);
     }
     int dispatch_sample = dp_time_begin((id<MTL4ComputeCommandEncoder>)ce, cs->key, dp, tg, (__bridge id<MTLBuffer>)indirect_buffer, indirect_offset);

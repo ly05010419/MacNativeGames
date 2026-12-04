@@ -143,13 +143,36 @@ int main(void) { @autoreleasepool {
       EXPECT("a barrier between a dispatch and the copy that reads what it wrote", 1, g_barriers - b0);
       end("the dispatch and its copy complete"); EXPECT("the copy sees the dispatch", 2 * 3 + 1, word[512]); }
 
-    // 5. A binding whose reach is no range (no size): the full order on both sides, in both modes
-    { word[0] = 1; NvShader sh = one_ssbo(base, 0);
-      begin(); dispatch(slot, &sh, 2048, 1, 1); uint64_t b0 = g_barriers, u0 = g_dbar_full, h0 = g_dbar_host;
-      dispatch(chain, &sh, 0, 1, 1); dispatch(chain, &sh, 0, 1, 1); S.ssbo[5][0].size = 64; dispatch(chain, &sh, 0, 1, 1);
-      EXPECT("barriers around dispatches with no range", 3, g_barriers - b0);
-      if (game) { EXPECT("counted as no range", 2, g_dbar_full - u0); EXPECT("the next one counted as after unknown work", 1, g_dbar_host - h0); }
-      end("the rangeless dispatches complete"); EXPECT("they run in order", ((1 * 3 + 1) * 3 + 1) * 3 + 1, word[0]); }
+    // 5. A binding whose reach is no range (no size): full order when DM_NVN_DISPATCH_RANGELESS=0, or game barriers when =1
+    { int rl_game = game && dbar_rangeless();
+      if (!rl_game) {
+          word[0] = 1; NvShader sh = one_ssbo(base, 0);
+          begin(); dispatch(slot, &sh, 2048, 1, 1); uint64_t b0 = g_barriers, u0 = g_dbar_full, h0 = g_dbar_host;
+          dispatch(chain, &sh, 0, 1, 1); dispatch(chain, &sh, 0, 1, 1); S.ssbo[5][0].size = 64; dispatch(chain, &sh, 0, 1, 1);
+          EXPECT("barriers around dispatches with no range", 3, g_barriers - b0);
+          if (game) { EXPECT("counted as no range", 2, g_dbar_full - u0); EXPECT("the next one counted as after unknown work", 1, g_dbar_host - h0); }
+          end("the rangeless dispatches complete"); EXPECT("they run in order", ((1 * 3 + 1) * 3 + 1) * 3 + 1, word[0]);
+      } else {
+          // Without a game barrier, independent rangeless dispatches emit 0 barriers; with game barriers they serialize;
+          // and host fill/copy still barrier on both sides.
+          for (int i = 0; i < 4; i++) { word[16 * i] = 0; word[16 * i + 1] = (uint32_t)i; }
+          NvShader sh = one_ssbo(base, 0);
+          begin(); uint64_t b0 = g_barriers, f0 = g_dbar_free;
+          for (int i = 0; i < 4; i++) dispatch(slot, &sh, 64 * i, 1, 1);
+          EXPECT("no barriers between unordered rangeless dispatches", 0, g_barriers - b0);
+          EXPECT("rangeless dispatches counted as none", 4, g_dbar_free - f0);
+          end("unordered rangeless dispatches complete");
+          int ok = 1; for (int i = 0; i < 4; i++) ok &= word[16 * i] == (uint32_t)i + 1;
+          CHECK(ok, "every rangeless slot dispatch ran");
+
+          word[0] = 0; word[512] = 0;
+          begin(); b0 = g_barriers; uint64_t h0 = g_dbar_host;
+          host_fill(0, 4, 3); dispatch(chain, &sh, 0, 1, 1); host_copy(0, 2048, 4);
+          EXPECT("rangeless dispatch ordered between host fill and host copy", 2, g_barriers - b0);
+          EXPECT("rangeless dispatch after fill counted as after host op", 1, g_dbar_host - h0);
+          end("rangeless host-op bracket completes");
+          EXPECT("host copy sees rangeless dispatch after host fill", 0x03030303u * 3u + 1u, word[512]);
+      } }
 
     // 6. A new encoder starts behind its own queue barrier: a host operation in the previous one orders nothing in it
     { NvShader sh = one_ssbo(base + 4096, 64);
