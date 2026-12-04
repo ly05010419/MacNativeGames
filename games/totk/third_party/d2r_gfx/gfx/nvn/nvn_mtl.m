@@ -3619,6 +3619,8 @@ static uint64_t g_pass_draw0;   // g_stat_draw when the current render pass open
 static int g_chunk_first = -1, g_chunk_size, g_sub_chunks;
 static _Atomic int g_chunk_first_request = -1, g_chunk_size_request = -1;
 static uint64_t g_chunk_mark, g_chunk_commits;
+static uint64_t g_setrt_n, g_pass_splits;   // render-target changes so far; long render passes split while GPU is idle (DM_NVN_PASS_SPLIT)
+static int g_split_resume;                  // pass reopened after pass_split_try: mesh_batch_prefetch already ran for this pass
 static void chunk_cfg(void) {
     // Apply control-thread requests only at submission boundaries. Encoder,
     // allocator, barriers and final fence lifetime remain on the replay thread.
@@ -7541,7 +7543,8 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
        it (2026-11-08: only draw_inner's opening did this; passes opened after a target change or a landed clear got their
        first mesh batch mid-pass, which split the pass: 2 splits of the 1536x864 pass a frame, each a store + load of its
        attachments). The compute dispatch it may encode goes before the render encoder. */
-    if (!clear_only) mesh_batch_prefetch();
+    if (!clear_only && !g_split_resume) mesh_batch_prefetch();
+    g_split_resume = 0;
     int lay_first = 0, lay_n = lay_decide(clear_only, &lay_first);   // TOTK: layered pass over lay_n layers from lay_first (see g_lay)
     if (!lay_n && !clear_only && g_cg_force_layers) { lay_n = g_cg_force_layers; lay_first = 0; }   // TOTK: the merged cube-face-set pass (nvn_cube_group.h): six temps, one layer per member
     // 附件范围候选的版本在捕获任何附件之前取；建立途中有变化则不续用。
@@ -19922,6 +19925,37 @@ static void oot_bar_before_draw(NvProg *pr) {
 static void oot_bar_note_draw(NvProg *pr) {
     if (g_oot_bar_mode) g_oot_bar_writes |= oot_bar_shader_writes(pr);
 }
+/* A long render pass is one segment: when the GPU has nothing left in flight (g_q4_inflight == 0) and
+   DM_NVN_PASS_SPLIT draws (default 256, 0 = off) have been encoded since the last cut inside an open
+   plain render pass, end the pass (storing its attachments), commit the segment immediately so the GPU
+   starts working instead of idling until the pass finishes, and let the next draw reopen the pass
+   loading its attachments (ported from seedds/nxnative PR #1468 / #2560). */
+static int pass_split_draws(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_PASS_SPLIT"); v = e ? atoi(e) : 256; } return v; }
+static int pass_split_max(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_PASS_SPLIT_MAX"); v = e ? atoi(e) : 2; } return v; }
+static void pass_split_try(void) {
+    int n = pass_split_draws();
+    if (n <= 0 || !g_enc || !g_cb || !g_chunk_size || g_draw_depth != 1) return;
+    if (g_mtk.on || g_geo_ras.pr || g_dsnap_ser || g_rt_range_active || g_fz.active || g_lay.active) return;
+    if (g_pass.noatt || g_pass.mfx || g_nblk_wb || g_enc_mode || g_defer_replaying || g_cg.replaying) return;
+    if (g_frz_on || g_frz_state || tbdr_on() || pt_active()) return;
+#if !defined(GAME_BOTW) && !defined(GAME_NS2)
+    if (g_csnap_tid) return;
+#endif
+    if (g_stat_draw - g_chunk_mark < (uint64_t)n || atomic_load(&g_q4_inflight) > 0) return;
+    static uint64_t split_pass; static int split_n;
+    if (split_pass != g_setrt_n) { split_pass = g_setrt_n; split_n = 0; }
+    int mx = pass_split_max();
+    if (mx > 0 && split_n >= mx) return;
+    split_n++;
+    rp_end();
+    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    mtl_sub_split();
+    g_split_resume = 1;
+    if (!g_pass_splits++)
+        MLOG("pass split: a long render pass was ended and its segment committed while the GPU had nothing to do (DM_NVN_PASS_SPLIT=%d, frame %llu pass %llu)",
+             n, (unsigned long long)atomic_load(&g_cur_frame), g_stat_pass);
+}
+uint64_t mtl_pass_splits(void) { return g_pass_splits; }
 static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
     if (!g_mtk.on) mtk_pass_plain_draw();   // OOT_MESH_PASS_SPLIT=2: an ordinary draw after mesh draws starts a pass
     NSUInteger native_output_width=0,native_output_height=0;
@@ -20117,6 +20151,7 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
     if (g_rt_range_active && (!rt_range_pr_ro(pr) || !S.ds.dt || S.ds.dw || S.ds.st)) rp_end();   // 原encoder边界的外部写可见性不删 | The external write visibility at the original encoder boundary is not removed
     if (g_rt_merged && draw_samples_rt(pr)) { static int once; if (!once++) MLOG("同目标续用：续用通道内绘制要采样附件，在此切开（首例 通道 %llu）", g_stat_pass);
         PD("M %llu 续用通道内绘制要采样附件，在此切开", g_stat_pass); rp_end(); }
+    if (g_enc) pass_split_try();
     // TOTK: the draw samples an attachment whose pixels are still only in tile memory: store them first (att_unstored_read).
     // Not in the second half of a fused pass: it reads the first half's pixels from tile memory by construction (fz_p2_draw).
     uint64_t att_rs[ATT_READS_MAX]; int att_n = att_store_on() ? draw_att_reads(pr, att_rs) : 0;
@@ -21922,7 +21957,7 @@ static void mtl_exec_list(const uint8_t *p) {
                         PD("M %llu 同目标重设，清除继续挂起", g_stat_pass + 1); R.rt = *r; break; }
                     PD("M %llu 同目标重设但清除先落地：前瞻停在 op %d", g_stat_pass + 1, stop);
                 }
-                rp_flush(); R.rt = *r; R.has_rt = 1; break;
+                rp_flush(); R.rt = *r; R.has_rt = 1; g_setrt_n++; g_split_resume = 0; break;
             }
             case OP_CLEAR_COLOR: {
                 const p_clear_color *c = a;
