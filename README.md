@@ -37,6 +37,7 @@ that runtime in [`games/oot`](games/oot/README.md).
 | Donkey Kong Bananza | update 458752 | Mac | Playable, early; not fully tested. Builds from a `.nup` or a dump folder, with its add-on content (Emerald Rush loads; not played through) |
 | Pokémon Pokopia | 2.0.1 | Mac | Early: plays its opening into the first area (scripted test, not fully played). |
 | Mario Kart World | 1.0.0 | Mac | Community port, experimental; [build instructions](games/mkw/README.md) |
+| Fire Emblem: Fortune's Weave | 1.1.1 (update 131072) | Mac | Community port, early; builds from a `.nup` or dump folder via MNG Launcher or `build_app.py`; live 720p/1080p/2K/4K native & MetalFX modes; [`games/fefw`](games/fefw/README.md) |
 
 Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `build_app.py`. Not yet: iPhone / iPad (a build path for Ocarina of Time is being tested), add-on content other than Bananza's.
 
@@ -256,6 +257,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 大金刚 Bananza | 更新 458752 | Mac | 初步可玩，早期，未完整测试。可以用 `.nup` 或导出目录打包，带追加内容（Emerald Rush 能加载，没有玩通） |
 | 宝可梦 Pokopia | 2.0.1 | Mac | 早期：能玩过开场进到第一个区域（脚本测试，没有完整玩过）。 |
 | 马力欧卡丁车 世界 | 1.0.0 | Mac | 社区移植，实验性；[构建说明](games/mkw/README.md) |
+| 火焰纹章：万缕千丝 | 1.1.1（更新 131072） | Mac | 社区移植，早期；可通过 MNG Launcher 或 `build_app.py` 从 `.nup` / 导出目录打包，支持 720p/1080p/2K/4K 原生与 MetalFX 热切换；[`games/fefw`](games/fefw/README.md) |
 
 时之笛、大金刚 Bananza 和 Pokopia 可以用 `build_app.py` 打包成 Mac App。还没有：iPhone / iPad（时之笛的打包路径在测试中）、大金刚以外的追加内容。
 

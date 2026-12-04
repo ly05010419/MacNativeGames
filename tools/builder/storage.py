@@ -24,7 +24,7 @@ import stat
 
 # Environment variables the game's launcher reads for the shader cache, in the order it checks them.
 SHADER_ENV = {'totk': ('TOTK_SHADER_CACHE',), 'botw': ('TOTK_SHADER_CACHE',), 'oot': ('TOTK_SHADER_CACHE',),
-              'acnh': ('TOTK_SHADER_CACHE',), 'eow': ('TOTK_SHADER_CACHE',),
+              'fefw': ('TOTK_SHADER_CACHE',), 'acnh': ('TOTK_SHADER_CACHE',), 'eow': ('TOTK_SHADER_CACHE',),
               'odyssey': ('TOTK_SHADER_CACHE',), 'xc3': ('TOTK_SHADER_CACHE',), 'mvdk': ('TOTK_SHADER_CACHE',),
               'wonder': ('TOTK_SHADER_CACHE',), 'ssbu': ('TOTK_SHADER_CACHE',), 'ot0': ('TOTK_SHADER_CACHE',),
               'ori': ('TOTK_SHADER_CACHE',), 'pokesv': ('PSV_SHADER_CACHE',), 'alc': ('TOTK_SHADER_CACHE',),

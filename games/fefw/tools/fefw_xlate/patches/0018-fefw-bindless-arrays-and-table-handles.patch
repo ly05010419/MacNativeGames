@@ -1,0 +1,541 @@
+diff --git a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
+index 8642ed1..d8be54f 100644
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
+@@ -8,7 +8,11 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+ {
+     class BindlessElimination
+     {
+-        public static void RunPass(BasicBlock block, ResourceManager resourceManager, IGpuAccessor gpuAccessor)
++        private const int NvnTextureBufferIndex = 2;   // nxnative: as BindlessToArray, see TryTableHandle
++        private const int NvnSlotArrayLength = 32;      // nxnative: the arrays of GenerateBindlessAccess that are not indexed in the pools
++
++        // nxnative: deferSeveral leaves the reads whose handle merges several c[2] handles to a second sweep (see TryTableHandle)
++        public static void RunPass(BasicBlock block, ResourceManager resourceManager, IGpuAccessor gpuAccessor, bool deferSeveral = false)
+         {
+             // We can turn a bindless into regular access by recognizing the pattern
+             // produced by the compiler for separate texture and sampler.
+@@ -32,7 +36,19 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+                     continue;
+                 }
+ 
+-                bool converted = TryConvertBindless(block, resourceManager, gpuAccessor, texOp);
++                if (TryConvertBindless(block, resourceManager, gpuAccessor, texOp))
++                {
++                    continue;
++                }
++
++                TableHandle table = TryTableHandle(block, resourceManager, gpuAccessor, texOp, node, deferSeveral);
++
++                if (table == TableHandle.Deferred)
++                {
++                    continue;
++                }
++
++                bool converted = table == TableHandle.Set && TryConvertBindless(block, resourceManager, gpuAccessor, texOp);
+                 if (!converted && texOp.Inst == Instruction.ImageAtomic && texOp.Flags.HasFlag(TextureFlags.AtomicMetal))
+                 {
+                     throw new NotSupportedException("Metal image atomics require a statically resolved image handle.");
+@@ -60,6 +76,207 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             }
+         }
+ 
++        // nxnative: NVN keeps every texture and image handle in c[2]. When a handle reaches the instruction through phis whose other inputs are not made of c[2]
++        // words (undefined, or another value the compiler kept in the same register on a path where the predicated read does not run), the read can only name a texture
++        // those c[2] words give. When several candidate handles reach one read, each produces a separate read and the runtime result matching the phi value is selected.
++        private enum TableHandle { None, Set, Deferred }
++
++        private static TableHandle TryTableHandle(BasicBlock block, ResourceManager resourceManager, IGpuAccessor gpuAccessor, TextureOperation texOp, LinkedListNode<INode> node, bool deferSeveral)
++        {
++            Operand handle = texOp.GetSource(0);
++
++            if (handle.AsgOp is not PhiNode || IsBindlessHandleAllowed(handle))
++            {
++                return TableHandle.None;   // GenerateBindlessAccess takes it, as before
++            }
++
++            List<(Operand Texture, Operand Sampler)> found = new();
++
++            foreach (Operand leaf in PhiLeaves(handle))
++            {
++                if (IsTableWord(leaf))
++                {
++                    AddCandidate(found, leaf, null);
++                }
++                else if (!texOp.Inst.IsImage() && leaf.AsgOp is Operation orOp && orOp.Inst == Instruction.BitwiseOr)
++                {
++                    foreach (Operand texture in PhiLeaves(orOp.GetSource(0)))
++                    {
++                        foreach (Operand sampler in PhiLeaves(orOp.GetSource(1)))
++                        {
++                            if (IsTableWord(texture) && (IsTableWord(sampler) || (sampler.Type == OperandType.Constant && (sampler.Value & 0xfffff) == 0)))
++                            {
++                                AddCandidate(found, texture, sampler);
++                            }
++                        }
++                    }
++                }
++                else if (leaf.AsgOp is Operation load && load.Inst == Instruction.Load)
++                {
++                    return TableHandle.None;   // a handle loaded from memory or an input is a real bindless access (GenerateBindlessAccess)
++                }
++            }
++
++            if (found.Count > 1)
++            {
++                if (texOp.Inst.IsImageStore())
++                {
++                    return TableHandle.None;   // one operation per candidate would store into every candidate
++                }
++
++                if (deferSeveral)
++                {
++                    return TableHandle.Deferred;
++                }
++
++                found = found.FindAll(candidate => resourceManager.GetTextureTypes(NvnTextureBufferIndex, candidate.Texture.GetCbufOffset(), texOp.Inst.IsImage())
++                    .TrueForAll(type => SameShape(type, texOp.Type)));
++            }
++
++            if (found.Count == 0)
++            {
++                return TableHandle.None;
++            }
++
++            int last = found.Count - 1;
++            Operand[] matches = new Operand[last];
++            Operand[][] results = new Operand[last][];
++
++            for (int index = 0; index < last; index++)
++            {
++                Operand candidate = CandidateHandle(block, node, found[index]);
++                Operand[] sources = new Operand[texOp.SourcesCount];
++                results[index] = new Operand[texOp.DestsCount];
++
++                for (int srcIndex = 0; srcIndex < sources.Length; srcIndex++)
++                {
++                    sources[srcIndex] = srcIndex == 0 ? candidate : texOp.GetSource(srcIndex);
++                }
++
++                for (int destIndex = 0; destIndex < results[index].Length; destIndex++)
++                {
++                    results[index][destIndex] = OperandHelper.Local();
++                }
++
++                TextureOperation read = new(texOp.Inst, texOp.Type, texOp.Format, texOp.Flags, texOp.Set, texOp.Binding, texOp.Index, results[index], sources);
++                LinkedListNode<INode> readNode = block.Operations.AddBefore(node, read);
++
++                if (!TryConvertBindless(block, resourceManager, gpuAccessor, read))
++                {
++                    for (int destIndex = 0; destIndex < results[index].Length; destIndex++)
++                    {
++                        block.Operations.AddBefore(readNode, new Operation(Instruction.Copy, results[index][destIndex], OperandHelper.Const(0)));
++                    }
++
++                    Utils.DeleteNode(readNode, read);
++                }
++
++                matches[index] = OperandHelper.Local();
++                block.Operations.AddBefore(node, new Operation(Instruction.CompareEqual, matches[index], handle, candidate));
++            }
++
++            texOp.SetSource(0, CandidateHandle(block, node, found[last]));
++
++            LinkedListNode<INode> after = node;
++
++            for (int destIndex = 0; destIndex < texOp.DestsCount && last > 0; destIndex++)
++            {
++                Operand dest = texOp.GetDest(destIndex);
++                Operand value = OperandHelper.Local();
++                texOp.SetDest(destIndex, value);
++
++                for (int index = last - 1; index >= 0; index--)
++                {
++                    Operand selected = index == 0 ? dest : OperandHelper.Local();
++                    after = block.Operations.AddAfter(after, new Operation(Instruction.ConditionalSelect, selected, matches[index], results[index][destIndex], value));
++                    value = selected;
++                }
++            }
++
++            gpuAccessor.Log(found.Count == 1
++                ? "Bindless handle taken from the one c[2] handle among its phi inputs."
++                : $"Bindless handle chosen at run time among {found.Count} c[2] handles of its phi inputs.");
++
++            return TableHandle.Set;
++        }
++
++        // Whether a texture of the given type can be read as this instruction's (a 1D texture and a texture buffer are told apart only by the descriptor)
++        private static bool SameShape(SamplerType type, SamplerType opType)
++        {
++            const SamplerType Shape = SamplerType.Mask | SamplerType.Array | SamplerType.Multisample;
++
++            static SamplerType Of(SamplerType t)
++            {
++                t &= Shape;
++
++                return t == SamplerType.TextureBuffer ? SamplerType.Texture1D : t;
++            }
++
++            return Of(type) == Of(opType);
++        }
++
++        private static Operand CandidateHandle(BasicBlock block, LinkedListNode<INode> node, (Operand Texture, Operand Sampler) candidate)
++        {
++            if (candidate.Sampler == null)
++            {
++                return candidate.Texture;
++            }
++
++            Operand combined = OperandHelper.Local();
++            block.Operations.AddBefore(node, new Operation(Instruction.BitwiseOr, combined, candidate.Texture, candidate.Sampler));
++
++            return combined;
++        }
++
++        private static bool IsTableWord(Operand operand)
++        {
++            return operand.Type == OperandType.ConstantBuffer && operand.GetCbufSlot() == NvnTextureBufferIndex;
++        }
++
++        private static void AddCandidate(List<(Operand Texture, Operand Sampler)> found, Operand texture, Operand sampler)
++        {
++            foreach ((Operand t, Operand s) in found)
++            {
++                if (t.Value == texture.Value && (s == null ? sampler == null : sampler != null && s.Type == sampler.Type && s.Value == sampler.Value))
++                {
++                    return;
++                }
++            }
++
++            found.Add((texture, sampler));
++        }
++
++        // The values a phi can take, through the phis it merges (each visited once).
++        private static List<Operand> PhiLeaves(Operand operand)
++        {
++            List<Operand> leaves = new();
++            HashSet<PhiNode> visited = new();
++            Stack<Operand> pending = new();
++            pending.Push(operand);
++
++            while (pending.Count > 0)
++            {
++                Operand current = pending.Pop();
++
++                if (current.AsgOp is PhiNode phi)
++                {
++                    if (visited.Add(phi))
++                    {
++                        for (int index = 0; index < phi.SourcesCount; index++)
++                        {
++                            pending.Push(phi.GetSource(index));
++                        }
++                    }
++                }
++                else
++                {
++                    leaves.Add(current);
++                }
++            }
++
++            return leaves;
++        }
++
+         private static bool GenerateBindlessAccess(
+             BasicBlock block,
+             ResourceManager resourceManager,
+@@ -76,19 +293,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+ 
+             Operand bindlessHandle = texOp.GetSource(0);
+ 
+-            if (bindlessHandle.AsgOp is PhiNode phi)
+-            {
+-                for (int srcIndex = 0; srcIndex < phi.SourcesCount; srcIndex++)
+-                {
+-                    Operand phiSource = phi.GetSource(srcIndex);
+-
+-                    if (phiSource.AsgOp is not PhiNode && !IsBindlessAccessAllowed(phiSource))
+-                    {
+-                        return false;
+-                    }
+-                }
+-            }
+-            else if (!IsBindlessAccessAllowed(bindlessHandle))
++            if (!IsBindlessHandleAllowed(bindlessHandle))
+             {
+                 return false;
+             }
+@@ -100,7 +305,11 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             block.Operations.AddBefore(node, new Operation(Instruction.BitwiseAnd, textureHandle, bindlessHandle, OperandHelper.Const(0xfffff)));
+             block.Operations.AddBefore(node, new Operation(Instruction.ShiftRightU32, samplerHandle, bindlessHandle, OperandHelper.Const(20)));
+ 
+-            int texturePoolLength = Math.Max(BindlessToArray.MinimumArrayLength, gpuAccessor.QueryTextureArrayLengthFromPool());
++            // nxnative: a sampled texture other than a buffer texture is indexed in the game's whole texture and sampler pools,
++            // so its arrays take the pool lengths. Buffer textures and images keep arrays of NvnSlotArrayLength.
++            bool pooled = !texOp.Inst.IsImage() && (texOp.Type & SamplerType.Mask) != SamplerType.TextureBuffer;
++
++            int texturePoolLength = pooled ? Math.Max(BindlessToArray.MinimumArrayLength, gpuAccessor.QueryTextureArrayLengthFromPool()) : NvnSlotArrayLength;
+ 
+             block.Operations.AddBefore(node, new Operation(Instruction.MinimumU32, textureIndex, textureHandle, OperandHelper.Const(texturePoolLength - 1)));
+ 
+@@ -122,7 +331,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             {
+                 Operand samplerIndex = OperandHelper.Local();
+ 
+-                int samplerPoolLength = Math.Max(BindlessToArray.MinimumArrayLength, gpuAccessor.QuerySamplerArrayLengthFromPool());
++                int samplerPoolLength = pooled ? Math.Max(BindlessToArray.MinimumArrayLength, gpuAccessor.QuerySamplerArrayLengthFromPool()) : NvnSlotArrayLength;
+ 
+                 block.Operations.AddBefore(node, new Operation(Instruction.MinimumU32, samplerIndex, samplerHandle, OperandHelper.Const(samplerPoolLength - 1)));
+ 
+@@ -147,6 +356,26 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             return true;
+         }
+ 
++        private static bool IsBindlessHandleAllowed(Operand bindlessHandle)
++        {
++            if (bindlessHandle.AsgOp is PhiNode phi)
++            {
++                for (int srcIndex = 0; srcIndex < phi.SourcesCount; srcIndex++)
++                {
++                    Operand phiSource = phi.GetSource(srcIndex);
++
++                    if (phiSource.AsgOp is not PhiNode && !IsBindlessAccessAllowed(phiSource))
++                    {
++                        return false;
++                    }
++                }
++
++                return true;
++            }
++
++            return IsBindlessAccessAllowed(bindlessHandle);
++        }
++
+         private static bool IsBindlessAccessAllowed(Operand bindlessHandle)
+         {
+             if (bindlessHandle.Type == OperandType.ConstantBuffer)
+@@ -366,19 +595,51 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             {
+                 // If we have a phi, let's check if all inputs are effectively the same value.
+                 // If so, we can "see through" the phi and pick any of the inputs (since they are all the same).
++                // nxnative: the inputs are gathered through the phis they come from, as a loop makes (a handle kept in a loop variable
++                // reaches the phi from the loop's own phi). Upstream compared the phi's direct inputs only and gave up on such handles.
+ 
+-                Operand firstSrc = phi.GetSource(0);
++                Operand firstSrc = null;
++                HashSet<PhiNode> visited = new();
++                Stack<PhiNode> pending = new();
++                pending.Push(phi);
+ 
+-                for (int index = 1; index < phi.SourcesCount; index++)
++                while (pending.Count > 0)
+                 {
+-                    if (!IsSameOperand(firstSrc, phi.GetSource(index)))
++                    PhiNode current = pending.Pop();
++
++                    if (!visited.Add(current))
+                     {
+-                        outOperation = null;
++                        continue;
++                    }
+ 
+-                        return false;
++                    for (int index = 0; index < current.SourcesCount; index++)
++                    {
++                        Operand src = current.GetSource(index);
++
++                        if (src.AsgOp is PhiNode srcPhi)
++                        {
++                            pending.Push(srcPhi);
++                        }
++                        else if (firstSrc == null)
++                        {
++                            firstSrc = src;
++                        }
++                        else if (!IsSameOperand(firstSrc, src))
++                        {
++                            outOperation = null;
++
++                            return false;
++                        }
+                     }
+                 }
+ 
++                if (firstSrc == null)
++                {
++                    outOperation = null;
++
++                    return false;
++                }
++
+                 asgOp = firstSrc.AsgOp;
+             }
+ 
+@@ -396,14 +657,20 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+ 
+         private static bool IsSameOperand(Operand x, Operand y)
+         {
++            if (x == y)
++            {
++                return true;
++            }
++
+             if (x.Type == y.Type && x.Type == OperandType.LocalVariable)
+             {
++                // nxnative: the second source may also be the same constant (a constant sampler ORed into a texture handle).
+                 return x.AsgOp is Operation xOp &&
+                     y.AsgOp is Operation yOp &&
+                     xOp.Inst == Instruction.BitwiseOr &&
+                     yOp.Inst == Instruction.BitwiseOr &&
+                     AreBothEqualConstantBuffers(xOp.GetSource(0), yOp.GetSource(0)) &&
+-                    AreBothEqualConstantBuffers(xOp.GetSource(1), yOp.GetSource(1));
++                    (AreBothEqualConstantBuffers(xOp.GetSource(1), yOp.GetSource(1)) || AreBothEqualConstants(xOp.GetSource(1), yOp.GetSource(1)));
+             }
+ 
+             return false;
+@@ -414,6 +681,11 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             return x.Type == y.Type && x.Value == y.Value && x.Type == OperandType.ConstantBuffer;
+         }
+ 
++        private static bool AreBothEqualConstants(Operand x, Operand y)
++        {
++            return x.Type == y.Type && x.Value == y.Value && x.Type == OperandType.Constant;
++        }
++
+         private static Operand GetSourceForMaskedHandle(Operation asgOp, uint mask)
+         {
+             // Assume it was already checked that the operation is bitwise AND.
+diff --git a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessToArray.cs b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessToArray.cs
+index 1e0b3b6..b519335 100644
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessToArray.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessToArray.cs
+@@ -205,6 +205,24 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+ 
+                 int length = Math.Max(MinimumArrayLength, gpuAccessor.QueryTextureArrayLengthFromBuffer(src0CbufSlot));
+ 
++                // nxnative: handles at a computed index past a constant base, the base beyond the array's length: every read would clamp to its last element, which is no handle. Fire Emblem Fortune's
++                // Weave's character shaders read their cube maps as c[14][8 i + 0x340] (LDC after a shift of 3). The array starts at the base instead (the host fills element k from base + 8k), so
++                // the index is that of the handle within the table. A base inside the array keeps the array at 0, as before
++                if (!hasSecondaryHandle && TryArrayBase(ldcVecIndex, out Operand tableIndex, out int baseOffset) && baseOffset / 8 >= length)
++                {
++                    TurnIntoArray(resourceManager, texOp, cbufSlot, baseOffset / 4, length);
++
++                    Operand element = Local();
++                    Operand elementMin = Local();
++
++                    block.Operations.AddBefore(node, new Operation(Instruction.ShiftRightU32, element, tableIndex, Const(3)));
++                    block.Operations.AddBefore(node, new Operation(Instruction.MinimumU32, elementMin, element, Const(length - 1)));
++
++                    texOp.SetSource(0, elementMin);
++
++                    continue;
++                }
++
+                 TurnIntoArray(resourceManager, texOp, cbufSlot, handleIndex, length);
+ 
+                 Operand vecIndex = Local();
+@@ -221,6 +239,47 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             }
+         }
+ 
++        // nxnative: the vector index of a constant buffer load whose address is (index + a constant byte offset) >> 2 >> 2: that index and offset
++        private static bool TryArrayBase(Operand vecIndex, out Operand index, out int byteOffset)
++        {
++            index = null;
++            byteOffset = 0;
++
++            static bool ShiftBy2(Operand o, out Operand source)
++            {
++                source = null;
++
++                if (o.AsgOp is Operation op && op.Inst == Instruction.ShiftRightU32 && op.GetSource(1).Type == OperandType.Constant && op.GetSource(1).Value == 2)
++                {
++                    source = op.GetSource(0);
++
++                    return true;
++                }
++
++                return false;
++            }
++
++            if (!ShiftBy2(vecIndex, out Operand word))
++            {
++                return false;
++            }
++
++            if (word.AsgOp is Operation plus0 && plus0.Inst == Instruction.Add && plus0.GetSource(1).Type == OperandType.Constant && plus0.GetSource(1).Value == 0)
++            {
++                word = plus0.GetSource(0);
++            }
++
++            if (!ShiftBy2(word, out Operand address) || address.AsgOp is not Operation add || add.Inst != Instruction.Add || add.GetSource(1).Type != OperandType.Constant)
++            {
++                return false;
++            }
++
++            index = add.GetSource(0);
++            byteOffset = add.GetSource(1).Value;
++
++            return byteOffset > 0 && (byteOffset & 7) == 0;
++        }
++
+         private static void TurnIntoArray(ResourceManager resourceManager, TextureOperation texOp, int cbufSlot, int handleIndex, int length)
+         {
+             SetBindingPair setAndBinding = resourceManager.GetTextureOrImageBinding(
+diff --git a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/Optimizer.cs b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/Optimizer.cs
+index d8a4b4e..0633449 100644
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/Optimizer.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/Optimizer.cs
+@@ -34,7 +34,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+                     BindlessToArray.RunPass(context.Blocks[blkIndex], context.ResourceManager, context.GpuAccessor);
+                 }
+ 
+-                BindlessElimination.RunPass(context.Blocks[blkIndex], context.ResourceManager, context.GpuAccessor);
++                BindlessElimination.RunPass(context.Blocks[blkIndex], context.ResourceManager, context.GpuAccessor, deferSeveral: true);
+ 
+                 // FragmentCoord only exists on fragment shaders, so we don't need to check other stages.
+                 if (context.Stage == ShaderStage.Fragment)
+@@ -49,6 +49,12 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+                 }
+             }
+ 
++            // nxnative: the reads whose handle merges several c[2] handles, once every other read has registered its texture (BindlessElimination.TryTableHandle)
++            for (int blkIndex = 0; blkIndex < context.Blocks.Length; blkIndex++)
++            {
++                BindlessElimination.RunPass(context.Blocks[blkIndex], context.ResourceManager, context.GpuAccessor);
++            }
++
+             // Run optimizations one last time to remove any code that is now optimizable after above passes.
+             RunOptimizationPasses(context.Blocks, context.ResourceManager);
+         }
+diff --git a/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs b/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+index 580027f..0a4c0ff 100644
+--- a/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+@@ -414,6 +414,26 @@ namespace Ryujinx.Graphics.Shader.Translation
+             return new SetBindingPair(setIndex, binding);
+         }
+ 
++        // nxnative: the types other instructions gave the texture whose handle word is at the given offset of constant buffer cbufSlot (whatever sampler it was paired with),
++        // for BindlessElimination.TryTableHandle; arrays of handles are left out
++        public List<SamplerType> GetTextureTypes(int cbufSlot, int textureOffset, bool isImage)
++        {
++            List<SamplerType> types = new();
++
++            foreach ((TextureInfo info, TextureMeta meta) in isImage ? _usedImages : _usedTextures)
++            {
++                (int offset, _, _) = TextureHandle.UnpackOffsets(info.Handle);
++                (int slot, _) = TextureHandle.UnpackSlots(info.CbufSlot, cbufSlot);
++
++                if (info.ArrayLength == 1 && meta.AccurateType && slot == cbufSlot && offset == textureOffset)
++                {
++                    types.Add(meta.Type);
++                }
++            }
++
++            return types;
++        }
++
+         private static TextureMeta MergeTextureMeta(TextureMeta meta, TextureMeta existingMeta)
+         {
+             meta.Set = existingMeta.Set;

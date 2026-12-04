@@ -1,0 +1,32 @@
+{
+  "_comment": "Fire Emblem: Fortune's Weave 1.1.1 (update v131072). ExeFS/RomFS from import_dump of the player's NUP. rewritten_sha256 from DM_RULESET=native patch_nso (ZBIC-enabled nso_decode).",
+  "title_id": "04007EF01F8AE000",
+  "version": 131072,
+  "display_version": "1.1.1",
+  "exefs_sha256": {
+    "main": "616e7d906936ea4c2d908d0553cf69779e60242d769c40722267ee8bcb98e79a",
+    "main.npdm": "82c588db879e28895474813f060698cf8dc09f2d61393211d9f20aa03b342554",
+    "rtld": "376589bd64cc13d737de855f6c40cdecd5a4f57b366f4b90cec31342835d9b30",
+    "sdk": "70ba2342fc223f28fdd032611a4e430242669b36af94c631667164bc1cfdfdd3",
+    "subsdk0": "fcec218a2b1a8b35e39bcaf4e09ee820cf5932bdb61e046ca4ab3031d20a9e36",
+    "subsdk1": "e84b123613b8072ec4b74d711ac6f59d46330a45ecf14c33286db72eb8a68cdd",
+    "subsdk2": "6114f662568bd980ccc4e869adbc4e4dfae4b837ca9f6d96d4e67cb435d1e149"
+  },
+  "rewritten_sha256": {
+    "main.patched.bin": "cc13d2ff1cb7d0d5e496ff631ee8a01a81671704d5eac74cf085aeb8c577b6d6",
+    "sdk.patched.bin": "e681806f6c3d7b20f1f5b847ef9b52868a10cc110086d0f59b7dd038fd39e3cf",
+    "subsdk0.patched.bin": "a87ec2d13287bb300f3609418b792d8b6c84e0c79efc6c198a9f558c2aa72006"
+  },
+  "romfs": {
+    "size": 29039465851,
+    "sha256": "1cf6801e38759d921ea01f55a902abe67c3842522741a044a8f98db1e244eddb"
+  },
+  "shared_fonts_sha256": {
+    "standard": "363f2705613e1d39f5c86740e10f1f1910ee44828c22616ff630d623dd58993f",
+    "chinese-simplified": "f9a0488c51e67d39e594214f9f9cdbce83dd722164d1209c1ebd8af1ce1ee83e",
+    "chinese-simplified-extension": "f9a0488c51e67d39e594214f9f9cdbce83dd722164d1209c1ebd8af1ce1ee83e",
+    "chinese-traditional": "a7bf8cfcb031e16e87977d0946b6a7177338bf1e34e06ed457d33cf8f7a50a0c",
+    "korean": "9d91c96b95b51efe24f075e3dacbd01c8a15fd258bcd1b500dfdff024d232b44",
+    "nintendo-extension": "d8ee607ca95d02cebafe986b7a092a44f3600ed10c61257be3106a1ac83dbc95"
+  }
+}

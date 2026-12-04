@@ -1,0 +1,602 @@
+diff --git a/src/Ryujinx.Graphics.Shader/Decoders/DecoderAmpere.cs b/src/Ryujinx.Graphics.Shader/Decoders/DecoderAmpere.cs
+index e2ab19d..bfc9fe9 100644
+--- a/src/Ryujinx.Graphics.Shader/Decoders/DecoderAmpere.cs
++++ b/src/Ryujinx.Graphics.Shader/Decoders/DecoderAmpere.cs
+@@ -269,6 +269,7 @@ namespace Ryujinx.Graphics.Shader.Decoders
+                     case 0x98c:
+                     case 0x38c:
+                     case 0xf8c:
++                    case 0x38d:
+                         context.SetUsedFeature(FeatureFlags.SharedMemory);
+                         break;
+                     case 0x986:
+diff --git a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+index 77a385d..de20271 100644
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+@@ -30,6 +30,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             alu(0x105, InstName.F2i, AF2i);
+             alu(0x043, InstName.F2i, AF2ipByte);
+             alu(0x106, InstName.I2f, AI2f);
++            alu(0x111, InstName.F2i, AF2i64);
++            alu(0x112, InstName.I2f, AI2f64);
+             alu(0x045, InstName.I2f, AI2fp);
+             alu(0x107, InstName.F2f, AFrnd);
+             alu(0x104, InstName.F2f, AF2f);
+@@ -64,6 +66,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             alu(0x0bf, InstName.Popc, APopc, uniform: true);
+             alu(0x100, InstName.Flo, AFlo);
+             alu(0x0bd, InstName.Flo, AFlo, uniform: true);
++            alu(0x101, InstName.Flo, ABrev);
++            alu(0x0be, InstName.Flo, ABrev, uniform: true);
+             alu(0x01a, InstName.Bfe, ASgxt);
+             alu(0x09a, InstName.Bfe, ASgxt, uniform: true);
+ 
+@@ -80,6 +84,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             x(0x804, InstName.R2p, AR2p, N, writesRd: false);
+             x(0x204, InstName.R2p, AR2p, N, writesRd: false);
+             x(0x803, InstName.P2r, AP2r, N);
++            x(0x883, InstName.P2r, AUp2ur, N, uniform: true);
+             x(0x203, InstName.P2r, AP2r, N);
+             x(0x81c, InstName.Psetp, APlop3, N, writesRd: false);
+             x(0x89c, InstName.Psetp, APlop3, N, uniform: true, writesRd: false);
+@@ -284,7 +289,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+ 
+             if (srcSize == 1)
+             {
+-                src = x.Bits(60, 62) is 1 or 3 ? context.UnpackHalf2x16High(src) : context.UnpackHalf2x16Low(src);
++                src = s.Kind is AKind.Reg or AKind.UReg && x.Bits(60, 62) is 1 or 3 ? context.UnpackHalf2x16High(src) : context.UnpackHalf2x16Low(src);
+             }
+ 
+             int size = x.Bits(75, 77);
+@@ -331,6 +336,52 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             EmitI2F(context, src, (DstFmt)dstSize, AGet(context, AOne(context, x, neg: false, abs: false)), (ByteSel)(select * (srcSize == 1 ? 2 : 1)), x.Rd, false, false);
+         }
+ 
++        // F2I.U64 Rd:Rd+1, b (F32): the layout of F2I. The compiler's 32-bit division takes its reciprocal this way: I2F, RCP, IADD 0x1ffffffe (2^64 and two ulps down), F2I.U64, then the high word
++        // (Fire Emblem Fortune's Weave's Lighting compute shaders). The translator has 32-bit integers, so the two words are taken apart in float: a float's value has at most 24 significant
++        // bits, so the high word and the rest are exact, and the result is exact for every value in range
++        public static void AF2i64(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++            ASrc s = AOne(context, x);
++
++            if (x.Bits(84, 86) != 2 || x.Bits(75, 77) != 3 || x.Bit(72) || x.Bits(78, 80) != 3)
++            {
++                throw AFail(context, "F2I to 64 bits other than an unsigned truncation of an F32");
++            }
++
++            Operand f = AFloat(context, s);
++            Operand hi = context.FP32ConvertToU32(context.FPMultiply(f, ConstF(1.0f / 4294967296.0f)));
++            Operand lo = context.FP32ConvertToU32(context.FPSubtract(f, context.FPMultiply(context.IConvertU32ToFP32(hi), ConstF(4294967296.0f))));
++
++            if (x.Rd < RegisterConsts.RegisterZeroIndex)
++            {
++                context.Copy(Register(x.Rd, RegisterType.Gpr), lo);
++            }
++
++            if (x.Rd + 1 < RegisterConsts.RegisterZeroIndex)
++            {
++                context.Copy(Register(x.Rd + 1, RegisterType.Gpr), hi);
++            }
++        }
++
++        // I2F.F32 Rd, b:b+1 (source size 3, a 64-bit register pair, low word first): the other half of that division. Signed at 74, as I2F. The two words are converted and added, which can round
++        // twice where the hardware rounds once; the sequence's correction steps take that, and a high word of zero, the case seen, is exact
++        public static void AI2f64(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++
++            if (x.Bits(84, 86) != 3 || x.Bits(75, 77) != 2 || x.Opcode != 0x312)
++            {
++                throw AFail(context, "I2F from 64 bits other than a register pair to an F32");
++            }
++
++            Operand lo = x.Rb >= RegisterConsts.RegisterZeroIndex ? Const(0) : Register(x.Rb, RegisterType.Gpr);
++            Operand hi = x.Rb + 1 >= RegisterConsts.RegisterZeroIndex ? Const(0) : Register(x.Rb + 1, RegisterType.Gpr);
++            Operand fh = x.Bit(74) ? context.IConvertS32ToFP32(hi) : context.IConvertU32ToFP32(hi);
++
++            ASet(context, x, context.FPAdd(context.FPMultiply(fh, ConstF(4294967296.0f)), context.IConvertU32ToFP32(lo)));
++        }
++
+         // I2FP.F32.S32 / .U32: signed at 74
+         public static void AI2fp(EmitterContext context)
+         {
+@@ -782,6 +833,18 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             }
+         }
+ 
++        // IMAD's carry in (.X, bit 74, from the predicate at 87..90), 1 or 0; null without one. As IADD3.X: with it a negated addend is its bitwise not, as the compiler subtracts across words
++        // (Fire Emblem Fortune's Weave's 64-bit division: R6 = RZ * RZ + ~R7 + P0. Dropped, the division gave 2 for 340 / 1)
++        private static Operand AImadCarryIn(EmitterContext context, AmpereOp x, bool u = false)
++        {
++            if (!x.Bit(74) || (x.Bits(87, 90) == RegisterConsts.PredicateTrueIndex && x.Bit(90)))
++            {
++                return null;
++            }
++
++            return context.ConditionalSelect(APred(context, x, 87, 90, u), Const(1), Const(0));
++        }
++
+         // IMAD Rd, a, b, c: the low word of a * b + c (B and C may be negated)
+         public static void AImad(EmitterContext context)
+         {
+@@ -796,11 +859,22 @@ namespace Ryujinx.Graphics.Shader.Instructions
+ 
+             Operand res = context.IMultiply(AGet(context, a), AInt(context, b));
+ 
+-            if (!c.IsZeroReg)
++            if (x.Bit(74) && c.Neg)
++            {
++                res = context.IAdd(res, context.BitwiseNot(AGet(context, c)));
++            }
++            else if (!c.IsZeroReg)
+             {
+                 res = context.IAdd(res, AInt(context, c));
+             }
+ 
++            Operand carryIn = AImadCarryIn(context, x, u);
++
++            if (carryIn != null)
++            {
++                res = context.IAdd(res, carryIn);
++            }
++
+             ASet(context, x, res, u);
+         }
+ 
+@@ -811,9 +885,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             bool u = AUniform(context);
+             (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, u, abs: false);
+ 
+-            if (x.Bits(81, 84) != RegisterConsts.PredicateTrueIndex || b.Neg || c.Neg)
++            if (b.Neg || c.Neg)
+             {
+-                throw AFail(context, "IMAD.WIDE predicate output or negation");
++                throw AFail(context, "IMAD.WIDE negation");
+             }
+ 
+             Operand srcA = AGet(context, a);
+@@ -822,17 +896,36 @@ namespace Ryujinx.Graphics.Shader.Instructions
+ 
+             Operand lo = context.IMultiply(srcA, srcB);
+             Operand hi = signed ? context.MultiplyHighS32(srcA, srcB) : context.MultiplyHighU32(srcA, srcB);
++            Operand carryOut = Const(0);
++            Operand carryIn = AImadCarryIn(context, x, u);
+ 
+-            if (!c.IsZeroReg)
++            if (!c.IsZeroReg || carryIn != null)
+             {
+                 Operand cLo = AGet(context, c);
+                 Operand sum = context.IAdd(lo, cLo);
+                 Operand carry = context.ConditionalSelect(context.ICompareLessUnsigned(sum, lo), Const(1), Const(0));
+ 
+-                hi = context.IAdd(context.IAdd(hi, AGetHigh(context, c)), carry);
++                if (carryIn != null)
++                {
++                    Operand next = context.IAdd(sum, carryIn);
++
++                    carry = context.BitwiseOr(carry, context.ConditionalSelect(context.ICompareLessUnsigned(next, sum), Const(1), Const(0)));
++                    sum = next;
++                }
++
++                Operand hi1 = context.IAdd(hi, AGetHigh(context, c));
++                Operand hi2 = context.IAdd(hi1, carry);
++
++                carryOut = context.BitwiseOr(
++                    context.ConditionalSelect(context.ICompareLessUnsigned(hi1, hi), Const(1), Const(0)),
++                    context.ConditionalSelect(context.ICompareLessUnsigned(hi2, hi1), Const(1), Const(0)));
++                hi = hi2;
+                 lo = sum;
+             }
+ 
++            // The carry out of the 64-bit addition, to the predicate at 81..84: the 64-bit division in Fire Emblem Fortune's Weave's Lighting compute shaders chains it into its next addition
++            ASetPred(context, x.Bits(81, 84), context.ICompareNotEqual(carryOut, Const(0)), u);
++
+             int rd = ARd(x, u);
+             int zero = u ? RegisterConsts.UniformZeroIndex : RegisterConsts.RegisterZeroIndex;
+ 
+@@ -847,26 +940,48 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             }
+         }
+ 
+-        // IMAD.HI Rd, a, b, c: the high word of a * b (signed 73), plus c
++        // IMAD.HI Rd, a, b, c: the high word of the 64-bit a * b (signed 73) + the pair {c + 1:c}, as IMAD.WIDE without its low word. Not the high word of a * b plus c alone: the compiler's 64-bit multiply
++        // feeds it IMAD.WIDE's whole result, r9:r8 = r6 * r13 + {r9:r8} then r8 = high(r7 * r11 + {r9:r8}), so the upper word and the low word's carry count
+         public static void AImadHi(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+             (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, abs: false);
+ 
+-            if (x.Bits(81, 84) != RegisterConsts.PredicateTrueIndex)
++            if (c.Neg)
+             {
+-                throw AFail(context, "IMAD.HI predicate output");
++                throw AFail(context, "IMAD.HI negation");
+             }
+ 
+             Operand srcA = AGet(context, a);
+             Operand srcB = AInt(context, b);
+             Operand res = x.Bit(73) ? context.MultiplyHighS32(srcA, srcB) : context.MultiplyHighU32(srcA, srcB);
++            Operand carryOut = Const(0);
++            Operand carryIn = AImadCarryIn(context, x);
+ 
+-            if (!c.IsZeroReg)
++            if (!c.IsZeroReg || carryIn != null)
+             {
+-                res = context.IAdd(res, AInt(context, c));
++                Operand lo = context.IMultiply(srcA, srcB);
++                Operand sum = context.IAdd(lo, AGet(context, c));
++                Operand carry = context.ConditionalSelect(context.ICompareLessUnsigned(sum, lo), Const(1), Const(0));
++
++                if (carryIn != null)
++                {
++                    Operand next = context.IAdd(sum, carryIn);
++
++                    carry = context.BitwiseOr(carry, context.ConditionalSelect(context.ICompareLessUnsigned(next, sum), Const(1), Const(0)));
++                    sum = next;
++                }
++
++                Operand hi1 = context.IAdd(res, AGetHigh(context, c));
++                Operand hi2 = context.IAdd(hi1, carry);
++
++                carryOut = context.BitwiseOr(
++                    context.ConditionalSelect(context.ICompareLessUnsigned(hi1, res), Const(1), Const(0)),
++                    context.ConditionalSelect(context.ICompareLessUnsigned(hi2, hi1), Const(1), Const(0)));
++                res = hi2;
+             }
+ 
++            ASetPred(context, x.Bits(81, 84), context.ICompareNotEqual(carryOut, Const(0)));   // the carry out of the 64-bit addition, as IMAD.WIDE's
+             ASet(context, x, res);
+         }
+ 
+@@ -1145,6 +1260,15 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             ASet(context, x, res, u);
+         }
+ 
++        // BREV Rd, b: the bits reversed. The compiler's find-lowest-set-bit is BREV, then FLO.SH, then a compare with -1 (Fire Emblem Fortune's Weave's light loops: 3,057 of them)
++        public static void ABrev(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++            bool u = AUniform(context);
++
++            ASet(context, x, context.BitfieldReverse(AGet(context, AOne(context, x, u, neg: false, abs: false))), u);
++        }
++
+         // SGXT Rd, a, n: the low n bits of a, sign-extended (73) or zero-extended; .W (75) wraps n, else it is clamped to 32
+         public static void ASgxt(EmitterContext context)
+         {
+@@ -1182,6 +1306,29 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             EmitP2r(context, Register(x.Ra, RegisterType.Gpr), Register(x.Rd, RegisterType.Gpr), mask, (ByteSel)x.Bits(76, 78), false);
+         }
+ 
++        // UP2UR URd, UPR, URa, mask: the uniform predicates into one byte of URa's value, as P2R on the uniform datapath (mask an immediate).
++        public static void AUp2ur(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++            int ra = x.Bits(24, 30), shift = x.Bits(76, 78) * 8;
++            Operand srcA = ra == RegisterConsts.UniformZeroIndex ? Const(0) : Register(ra, RegisterType.Uniform);
++            Operand insert = Const(0);
++
++            for (int i = 0; i < RegisterConsts.UniformPredsCount; i++)
++            {
++                insert = context.BitwiseOr(insert, context.ConditionalSelect(APredReg(i, true), Const(1 << (i + shift)), Const(0)));
++            }
++
++            Operand mask = context.ShiftLeft(Const((int)x.Imm32 & 0xff), Const(shift));
++            Operand res = context.BitwiseOr(context.BitwiseAnd(srcA, context.BitwiseNot(mask)), context.BitwiseAnd(insert, mask));
++            int rd = ARd(x, true);
++
++            if (rd != RegisterConsts.UniformZeroIndex)
++            {
++                context.Copy(ADestReg(rd, true), res);
++            }
++        }
++
+         // PLOP3 Pd0, Pd1, a (87..90), b (77..80), c (68..71; uniform with bit 67), lut0 (64..67 | 72..77 << 3), lut1 (16..24)
+         public static void APlop3(EmitterContext context)
+         {
+diff --git a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
+index 90a3724..cfbfee0 100644
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
+@@ -29,6 +29,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             x(0x9a8, InstName.Atom, AAtomg, N);
+             x(0x3a8, InstName.Atom, AAtomg, N);
+             x(0x3a9, InstName.AtomCas, AAtomgCas, N);
++            x(0x38c, InstName.Atoms, AAtoms, N);
++            x(0xf8c, InstName.Atoms, AAtoms, N);   // ATOMS.POPC.INC (0xf8c)
++            x(0x38d, InstName.Atoms, AAtomsCas, N);
+             x(AmpereOpcodes.Ldl, InstName.Ldl, ALdLocalShared, N);
+             x(0x984, InstName.Lds, ALdLocalShared, N);
+             x(0x387, InstName.Stl, AStLocalShared, N, writesRd: false);
+@@ -37,11 +40,14 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             x(0x988, InstName.Sts, AStLocalShared, N, writesRd: false);
+ 
+             x(0xb60, InstName.Tex, ATex, InstProps.Tex);
++            x(0x361, InstName.Tex, ATex, InstProps.Tex);
++            x(0xf60, InstName.Tex, ATex, InstProps.Tex);
+             x(0xb66, InstName.Tld, ATex, InstProps.Tex);
+             x(0xb63, InstName.Tld4, ATex, InstProps.Tex);
+             x(0xb69, InstName.Tmml, ATex, InstProps.Tex);
+             x(0xb6c, InstName.Txd, ATex, InstProps.Tex);
+             x(0xb6f, InstName.Txq, ATxq, InstProps.Tex);
++            x(0x370, InstName.Txq, ATxq, InstProps.Tex);
+             x(0xb97, InstName.Suld, ASurface, N);
+             x(0xb99, InstName.Suld, ASurface, N);
+             x(0xb9b, InstName.Sust, ASurface, N, writesRd: false);
+@@ -50,11 +56,6 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             x(0x59f, InstName.Sured, ASured, N, writesRd: false);
+             x(0xb1d, InstName.Bar, ABar, N, writesRd: false);
+             x(0x992, InstName.Membar, AMembar, N, writesRd: false);
+-            x(0x38c, InstName.Atoms, AAtoms, N);
+-            x(0xf8c, InstName.Atoms, AAtomsPopcInc, N, writesRd: false);
+-            x(0x301, InstName.Bfe, ABrev, N);
+-            x(0x2be, InstName.Bfe, AUbrev, N, uniform: true);
+-            x(0x883, InstName.P2r, AUp2ur, N, uniform: true);
+         }
+ 
+         // ---- attributes ----
+@@ -329,111 +330,49 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             ASet(context, x, context.AtomicCompareAndSwap(StorageKind.GlobalMemory, lo, hi, comparison, value));
+         }
+ 
+-        // ATOMS Rd, [Ra + offset], Rb (0x38c): a shared memory atomic, the byte offset 40..64, type 73..76 and operation 87..91 as ATOMG's. Ryujinx
+-        // indexes shared memory in words (Maxwell's ATOMS). Pokemon Pokopia's compute shader 9b2f28c9920548aa adds to a shared counter at 0x7fc with it
++        // ATOMS Rd, [Ra + UR + offset], Rb: as ATOMG (operation 87..91, size 73..76) on shared memory, the byte offset at 40..64 and UR at 64 as STS's.
++        // 0xf8c, ATOMS.POPC.INC: an increment by 1 with no source register (the hardware sums the warp's lanes on one address; per lane an add of 1).
+         public static void AAtoms(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+-            if (x.Bits(78, 80) != 0)
+-            {
+-                throw AFail(context, "ATOMS with an index stride");
+-            }
+-
+-            Operand addr = context.IAdd(Register(x.Ra, RegisterType.Gpr), Const((int)x.SignedField(40, 64)));
+-            Operand offset = context.ShiftRightU32(addr, Const(2));
+-            Operand id = Const(context.ResourceManager.SharedMemoryId);
+-            Operand res = EmitAtomicOp(context, StorageKind.SharedMemory, (AtomOp)x.Bits(87, 91), (AtomSize)x.Bits(73, 76), id, offset, Register(x.Rb, RegisterType.Gpr));
++            Operand offset = context.ShiftRightU32(context.IAdd(ALocalAddress(context, x, 64, shared: true), Const((int)x.SignedField(40, 64))), Const(2));
++            bool inc = x.Opcode == 0xf8c;
++            Operand value = inc ? Const(1) : x.Rb >= RegisterConsts.RegisterZeroIndex ? Const(0) : Register(x.Rb, RegisterType.Gpr);
++            Operand res = EmitAtomicOp(context, StorageKind.SharedMemory, inc ? AtomOp.Add : (AtomOp)x.Bits(87, 91), inc ? AtomSize.U32 : (AtomSize)x.Bits(73, 76), Const(context.ResourceManager.SharedMemoryId), offset, value);
+ 
+             ASet(context, x, res);
+         }
+ 
+-        // ATOMS.POPC.INC [Ra << (stride + 1)], no result (0xf8c): every active lane adds one to the shared word, so per lane an
+-        // atomic add of 1. Stride 78..80 scales the index; only the form with no offset, RZ destination and the control word
+-        // 0x0d00003f (bits 78..80 aside) is known (Eden-NS2 ampere lowering's notes; Pokemon Pokopia's compute shader 2118ab534fac88c6)
+-        public static void AAtomsPopcInc(EmitterContext context)
++        // ATOMS.CAS Rd, [Ra + UR + offset], Rb (expected), Rc (new value): Rd = 1 when the swap happened, not the old value (Fire Emblem Fortune's Weave's only use is a retry loop for a float add that repeats until Rd == 1).
++        public static void AAtomsCas(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
++            Operand offset = context.ShiftRightU32(context.IAdd(ALocalAddress(context, x, 64, shared: true), Const((int)x.SignedField(40, 64))), Const(2));
++            Operand expected = context.Copy(x.Rb >= RegisterConsts.RegisterZeroIndex ? Const(0) : Register(x.Rb, RegisterType.Gpr));
++            Operand value = x.Rc >= RegisterConsts.RegisterZeroIndex ? Const(0) : Register(x.Rc, RegisterType.Gpr);
++            Operand old = context.AtomicCompareAndSwap(StorageKind.SharedMemory, Const(context.ResourceManager.SharedMemoryId), offset, expected, value);
+ 
+-            if (x.Rd != RegisterConsts.RegisterZeroIndex || x.Bits(32, 40) != 0 || (x.Bits(40, 64) & 3) != 0 || (x.Bits(64, 96) & ~0xc000) != 0x0d00003f)
+-            {
+-                throw AFail(context, "ATOMS.POPC.INC form");
+-            }
+-
+-            int stride = x.Bits(78, 80);
+-            Operand addr = AGpr(x.Ra);
+-
+-            if (stride != 0 && x.Ra != RegisterConsts.RegisterZeroIndex)
+-            {
+-                addr = context.ShiftLeft(addr, Const(stride + 1));
+-            }
+-
+-            addr = context.IAdd(addr, Const((int)x.SignedField(40, 64)));
+-            Operand id = Const(context.ResourceManager.SharedMemoryId);
+-
+-            EmitAtomicOp(context, StorageKind.SharedMemory, AtomOp.Add, AtomSize.U32, id, context.ShiftRightU32(addr, Const(2)), Const(1));
++            ASet(context, x, context.ConditionalSelect(context.ICompareEqual(old, expected), Const(1), Const(0)));
+         }
+ 
+-        // BREV Rd, Rb (0x301, the register form): Rb's bits reversed (Pokemon Pokopia's compute shader 6e8db04c25a53d8c)
+-        // Mesa NAK SM70 OpBRev: uniform opcode 0x0be, source in the uniform B slot.
+-        // Decode the observed UBREV register form explicitly; no float conversion.
+-        public static void AUbrev(EmitterContext context)
+-        {
+-            AmpereOp x = new(context.CurrOp);
+-            if (x.Bits(64, 96) != 0x08000000 || x.Bits(38, 64) != 0)
+-                throw AFail(context, "UBREV register form");
+-            int source = x.Bits(32, 38);
+-            Operand value = source == RegisterConsts.UniformZeroIndex ? Const(0) : Register(source, RegisterType.Uniform);
+-            ASet(context, x, context.BitfieldReverse(value), true);
+-        }
+-
+-        public static void ABrev(EmitterContext context)
+-        {
+-            AmpereOp x = new(context.CurrOp);
+-
+-            if (x.Bits(64, 96) != 0 || x.Bits(40, 64) != 0)
+-            {
+-                throw AFail(context, "BREV form");
+-            }
+-
+-            ASet(context, x, context.BitfieldReverse(AGpr(x.Rb)));
+-        }
++        // ---- local and shared memory ----
+ 
+-        // UP2UR URd, UPR, URZ, 0x1 (0x883): URd = UP0 as its bit 0; the only form known (mask 1, no merge source)
+-        public static void AUp2ur(EmitterContext context)
++        // A shared address register's stride, bits 78..80: it counts elements of 1, 4, 8 or 16 bytes (Fire Emblem Fortune's Weave has 1 on all its 32-bit and 2 on all its 64-bit accesses with a register).
++        private static Operand AStride(EmitterContext context, AmpereOp x, Operand ra)
+         {
+-            AmpereOp x = new(context.CurrOp);
+-            int rd = x.Bits(16, 22);
+-
+-            if (x.Bits(24, 30) != RegisterConsts.UniformZeroIndex || x.Bits(32, 64) > 0x7f || x.Bits(64, 96) != 0x08000000)
+-            {
+-                throw AFail(context, "UP2UR form");
+-            }
++            int stride = x.Bits(78, 80);
+ 
+-            if (rd != RegisterConsts.UniformZeroIndex)
+-            {
+-                // Immediate mask selects predicate bits in the packed integer.
+-                int mask = x.Bits(32, 39);
+-                Operand packed = Const(0);
+-                for (int bit = 0; bit < 7; bit++)
+-                    if ((mask & (1 << bit)) != 0)
+-                        packed = context.BitwiseOr(packed, context.ConditionalSelect(APredReg(bit, true), Const(1 << bit), Const(0)));
+-                context.Copy(Register(rd, RegisterType.Uniform), packed);
+-            }
++            return stride == 0 ? ra : context.ShiftLeft(ra, Const(stride + 1));
+         }
+ 
+-        // ---- local and shared memory ----
+-
+-        // The 32-bit address of a local / shared access: Ra plus the uniform register (at urLo in the uniform form, bit 91). A shared
+-        // access scales Ra by its index stride (78..80: .X4, .X8, .X16, Ra shifted left by stride + 1; Eden-NS2 ampere lowering's
+-        // notes): Pokemon Pokopia's FFT compute shaders index their shared arrays by thread with .X8 and all read the wrong words
++        // The 32-bit address of a local / shared access: Ra scaled by its stride on shared accesses, plus the uniform register (at urLo in the uniform form, bit 91).
+         private static Operand ALocalAddress(EmitterContext context, AmpereOp x, int urLo, bool shared = false)
+         {
+-            Operand addr = Register(x.Ra, RegisterType.Gpr);
+-            int stride = shared ? x.Bits(78, 80) : 0;
++            Operand addr = x.Ra >= RegisterConsts.RegisterZeroIndex ? Const(0) : Register(x.Ra, RegisterType.Gpr);
+ 
+-            if (stride != 0 && x.Ra != RegisterConsts.RegisterZeroIndex)
++            if (shared && x.Ra < RegisterConsts.RegisterZeroIndex)
+             {
+-                addr = context.ShiftLeft(addr, Const(stride + 1));
++                addr = AStride(context, x, addr);
+             }
+ 
+             if (x.Bit(91) && x.Bits(urLo, urLo + 6) != RegisterConsts.UniformZeroIndex)
+@@ -670,6 +609,25 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             AmpereOp x = new(context.CurrOp);
+             int opcode = x.Opcode;
+ 
++            // TEX through a handle in a register, not named by its offset: the compiler's form for a handle it read itself, usually from a table at a computed offset. BindlessElimination takes the
++            // handle from there, as for Maxwell's TEX.B. The other fields are 0xb60's. 0xf60: a uniform register at 40..46. 0x361 (bit 59 set): a register, the first of the second source block,
++            // before the LOD (a census of Fire Emblem Fortune's Weave's 3,327: of the sources that an LDC just wrote, always that place, with and without .SCR). Rc stays the second destination in both
++            Operand boundHandle = null;
++            bool handleInB = opcode == 0x361;
++            bool bindless = handleInB || opcode == 0xf60;
++
++            if (opcode == 0xf60)
++            {
++                int ur = x.Bits(40, 46);
++
++                boundHandle = ur == RegisterConsts.UniformZeroIndex ? Const(0) : context.Copy(Register(ur, RegisterType.Uniform));
++            }
++
++            if (bindless)
++            {
++                opcode = 0xb60;
++            }
++
+             TexDim dim = ATexDim(context, x.Bits(61, 64));
+             SamplerType type = ConvertSamplerType(dim);
+             bool isArray = type.HasFlag(SamplerType.Array);
+@@ -731,10 +689,15 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                     break;
+             }
+ 
+-            (int handle, int cbufSlot) = ATexHandle(context, x);
++            (int handle, int cbufSlot) = bindless ? (0, TextureOperation.DefaultCbufSlot) : ATexHandle(context, x);
+             List<Operand> sources = [];
+             Operand arrayIndex = null;
+ 
++            if (bindless)
++            {
++                flags |= TextureFlags.Bindless;
++            }
++
+             if (opcode == 0xb6c)
+             {
+                 int n0 = coords + (isArray || offset ? 1 : 0);
+@@ -767,9 +730,19 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             else
+             {
+                 int n0 = coords + (isArray ? 1 : 0);
+-                (List<Operand> a, List<Operand> b) = ATexBlocks(context, x, n0, n1);
++                (List<Operand> a, List<Operand> b) = ATexBlocks(context, x, n0, n1 + (handleInB ? 1 : 0));
+                 int ia = 0, ib = 0;
+ 
++                if (handleInB)
++                {
++                    boundHandle = b[ib++];
++                }
++
++                if (bindless)
++                {
++                    sources.Add(boundHandle);
++                }
++
+                 if (isArray)
+                 {
+                     arrayIndex = a[ia++];
+@@ -874,7 +847,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             }
+             else
+             {
+-                SetBindingPair setAndBinding = context.ResourceManager.GetTextureOrImageBinding(
++                SetBindingPair setAndBinding = bindless ? default : context.ResourceManager.GetTextureOrImageBinding(
+                     Instruction.TextureSample,
+                     type,
+                     TextureFormat.Unknown,
+@@ -918,8 +891,12 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             AmpereOp x = new(context.CurrOp);
+             int query = x.Bits(62, 64);
+             int mask = x.Bits(72, 76);
+-            (int handle, int cbufSlot) = ATexHandle(context, x);
+-            SamplerType type = context.TranslatorContext.GpuAccessor.QuerySamplerType(handle);
++            // 0x370 is to 0xb6f as 0x361 to 0xb60: the handle in a register, Ra, with the LOD after it (Fire Emblem Fortune's Weave's lighting: MOV R1c, R64; MOV R1d, RZ; TXQ R1d, R1c). The shape
++            // has no field here and the size query does not depend on it, so 2D, as Maxwell's bindless TXQ
++            bool bindless = x.Opcode == 0x370;
++            (int handle, int cbufSlot) = bindless ? (0, TextureOperation.DefaultCbufSlot) : ATexHandle(context, x);
++            SamplerType type = bindless ? SamplerType.Texture2D : context.TranslatorContext.GpuAccessor.QuerySamplerType(handle);
++            TextureFlags flags = bindless ? TextureFlags.Bindless : TextureFlags.None;
+ 
+             int count = BitOperations.PopCount((uint)mask);
+             Operand[] results = new Operand[count];
+@@ -929,11 +906,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 results[i] = Local();
+             }
+ 
+-            Operand[] sources = [x.Ra >= RegisterConsts.RegisterZeroIndex ? Const(0) : context.Copy(Register(x.Ra, RegisterType.Gpr))];
++            Operand Src(int reg) => reg >= RegisterConsts.RegisterZeroIndex ? Const(0) : context.Copy(Register(reg, RegisterType.Gpr));
++
++            Operand[] sources = bindless ? [Src(x.Ra), Src(x.Ra + 1)] : [Src(x.Ra)];
+ 
+             if (query == 0)
+             {
+-                SetBindingPair setAndBinding = context.ResourceManager.GetTextureOrImageBinding(
++                SetBindingPair setAndBinding = bindless ? default : context.ResourceManager.GetTextureOrImageBinding(
+                     Instruction.TextureQuerySize, type, TextureFormat.Unknown, TextureFlags.None, cbufSlot, handle);
+                 int r = 0;
+ 
+@@ -941,13 +920,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 {
+                     if ((mask & (1 << comp)) != 0)
+                     {
+-                        context.Copy(results[r++], context.TextureQuerySize(type, TextureFlags.None, setAndBinding, comp, sources));
++                        context.Copy(results[r++], context.TextureQuerySize(type, flags, setAndBinding, comp, sources));
+                     }
+                 }
+             }
+             else if (query == 1)
+             {
+-                SetBindingPair setAndBinding = context.ResourceManager.GetTextureOrImageBinding(
++                SetBindingPair setAndBinding = bindless ? default : context.ResourceManager.GetTextureOrImageBinding(
+                     Instruction.TextureQuerySamples, type, TextureFormat.Unknown, TextureFlags.None, cbufSlot, handle);
+                 int r = 0;
+ 
+@@ -955,7 +934,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 {
+                     if ((mask & (1 << comp)) != 0)
+                     {
+-                        context.Copy(results[r++], comp == 2 ? context.TextureQuerySamples(type, TextureFlags.None, setAndBinding, sources) : Const(0));
++                        context.Copy(results[r++], comp == 2 ? context.TextureQuerySamples(type, flags, setAndBinding, sources) : Const(0));
+                     }
+                 }
+             }

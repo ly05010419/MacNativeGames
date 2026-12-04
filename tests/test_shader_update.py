@@ -121,7 +121,7 @@ class ExpressUpdateBringsTheNewestList(unittest.TestCase):
         self.assertIn('offline', where)   # the log says why the code's own list was used
         self.assertEqual(self.ur.newest_shader_list('oot', self.tmp, self.tmp / 'mine.tsv'),
                          ((self.tmp / 'mine.tsv').resolve(), 'given with --list'))
-        self.assertEqual(self.ur.shared_list_games(), {'totk', 'botw', 'oot'})
+        self.assertEqual(self.ur.shared_list_games(), {'totk', 'botw', 'oot', 'fefw'})
 
     def test_new_shaders_are_translated_when_the_work_folder_can(self):
         app, listfile = fake_app(self.tmp), make_list(self.tmp)   # KEY_A's depth state is new

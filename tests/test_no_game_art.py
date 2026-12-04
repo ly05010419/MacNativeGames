@@ -69,10 +69,11 @@ class NoGameArt(unittest.TestCase):
     def test_no_game_pins_a_store_icon(self):
         self.assertEqual(sorted(REPO.glob('games/*/assets/app-icon.json')), [])
         originals = sorted(p.parent.parent.name for p in REPO.glob('games/*/assets/app-icon-original.json'))
-        self.assertEqual(originals, ['dkb', 'oot', 'pokopia'])
+        self.assertEqual(originals, ['dkb', 'fefw', 'oot', 'pokopia'])
 
     def test_the_icon_scripts_download_nothing(self):
-        for script in ('games/totk/scripts/extract_app_icon.py', 'games/oot/scripts/extract_app_icon.py'):
+        for script in ('games/totk/scripts/extract_app_icon.py', 'games/oot/scripts/extract_app_icon.py',
+                       'games/fefw/scripts/extract_app_icon.py'):
             text = (REPO / script).read_text()
             self.assertIn('def original_icon(spec, output):', text, script)
             for word in ('curl', 'urllib', 'MNG_OFFLINE_STORE', 'source-spec', "source['url']"):

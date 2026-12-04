@@ -123,6 +123,7 @@ enum T {
         case "totk": return s("Drop the base game (XCI or NSP) and the 1.4.3 update (NSP); an NSP base also needs your unpacked firmware folder.", "拖入游戏本体（XCI 或 NSP）和 1.4.3 更新（NSP）；本体是 NSP 时还要解开的固件文件夹。")
         case "botw": return s("Drop the 1.6.0 card image (XCI), or the base NSP with the 1.9.0 update and its DLC, and a firmware or shared-fonts folder.", "拖入 1.6.0 卡带（XCI），或本体 NSP 加 1.9.0 更新和 DLC，再加固件或系统字体文件夹。")
         case "oot": return s("Drop the Switch 2 dump folder (or the .nup package) and a shared-fonts folder.", "拖入 Switch 2 的游戏文件夹（或 .nup 包）和系统字体文件夹。")
+        case "fefw": return s("Drop the .nup package, or the Switch 2 dump folder with its updates/ folder.", "拖入 .nup 包，或带 updates/ 文件夹的 Switch 2 游戏文件夹。")
         case "odyssey": return s("Drop the game with update 1.3.0 or 1.4.1 (a combined XCI or NSP, or the base NSP and the update NSP), and your firmware or the shared-fonts folder of an earlier build.", "拖入带 1.3.0 或 1.4.1 更新的游戏（合并的 XCI 或 NSP，或本体 NSP 加更新 NSP），以及固件或以前打包留下的系统字体文件夹。")
         case "eow": return s("Drop the base game (XCI or NSP), the 1.1.0 update (NSP), and your firmware or the shared-fonts folder of an earlier build.", "拖入游戏本体（XCI 或 NSP）、1.1.0 更新（NSP），以及固件或以前打包留下的系统字体文件夹。")
         case "acnh": return s("Drop the base game (NSP), the 3.0.3 update (NSP), any of the three add-ons, and your firmware or the shared-fonts folder of an earlier build.", "拖入游戏本体（NSP）、3.0.3 更新（NSP）、需要的追加内容，以及固件或以前打包留下的系统字体文件夹。")
@@ -317,6 +318,7 @@ enum T {
             ("sign-app", "Signing the app", "签名 App"),
             ("register-app", "Registering the app", "登记 App"),
             ("import-original", "Importing the game files", "导入游戏文件"),
+            ("import-adopted", "Importing the game files", "导入游戏文件"),
             ("import_dump", "Importing the game files", "导入游戏文件"),
             ("extract_romfs", "Extracting the game data", "解出游戏数据"),
             ("update-romfs", "Merging the update's data", "合并更新的数据"),
