@@ -26,6 +26,10 @@ struct BuilderApp: App {
                 }
                 .environmentObject(model)
         }
+        // the size it opens at the first time (user 2026-12-04, a screenshot of the window as they had it: "launcher 默认大小
+        // 这么大"; its saved frame was 1280 x 1086 points); measured: the window opens at exactly this frame, title bar
+        // included (1280 x 1058 gave a 1058-point frame). macOS keeps the size a player sets after that
+        .defaultSize(width: 1280, height: 1086)
         .windowResizability(.contentMinSize)
         Settings { UsageStatsSettings() }   // MNG Launcher > Settings… (UsageStats.swift)
     }
