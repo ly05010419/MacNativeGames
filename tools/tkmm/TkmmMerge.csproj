@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- tkmm_merge (Program.cs): TKMM packages merged against the player's own game files. TkSharp comes from its pinned
+       commit (build.py, TKSHARP); its embedded tables are left out (no_game_data.targets). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>tkmm_merge</AssemblyName>
+    <RootNamespace>MngTkmm</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <RuntimeIdentifier>osx-arm64</RuntimeIdentifier>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <Deterministic>true</Deterministic>
+    <TkSharp Condition="'$(TkSharp)' == ''">$(MSBuildThisFileDirectory)tksharp</TkSharp>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(TkSharp)/TkSharp/TkSharp.csproj" />
+  </ItemGroup>
+</Project>

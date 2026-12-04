@@ -40,6 +40,7 @@ __attribute__((constructor)) static void input_script_start(void) {
    actual frame before choosing the next input, instead of guessing load/menu timings. Disabled normally. */
 extern void dm_gfx_shot_at(long frames, const char *path);
 extern void runtime_front_request_close(void);
+int runtime_cheats_set(int i, int on);   /* cheats.c: Tears of the Kingdom on a Mac only (loader.c's condition) */
 #include <TargetConditionals.h>
 #if !TARGET_OS_IPHONE
 extern void runtime_front_hud_shot(const char *path);   /* hud_box.h: the Mac frontends' corner box */
@@ -127,6 +128,13 @@ static void *input_file(void *arg) {
             char *end; double step = strtod(line + 10, &end); if (end == line + 10 || step < 0 || step > 100) runtime_fail("framestep takes milliseconds (0 = real time)");
             runtime_frame_step_pin(step);
         } else if (!strncmp(line, "mscan ", 6) && runtime_mem_scan_command(line + 6)) {   /* results in memscan.txt */
+        } else if (sscanf(line, "cheat %u %u %n", &code, &ms, &used) == 2 && used && !line[used] && ms <= 1) {
+            /* "cheat <index> <0|1>": the 金手指 page's switch (cheats.c; the log names each index) */
+#if defined(GAME_TOTK) && !TARGET_OS_IPHONE
+            runtime_cheats_set((int)code, (int)ms);
+#else
+            fprintf(stderr, "[cheats] this game has none\n");
+#endif
         } else if (!strcmp(line, "threads\n")) {   /* every guest thread's wait state and guest return chain, now (a hang: what is each thread waiting for) */
             runtime_dump_threads();
         } else if (!strcmp(line, "close\n")) { runtime_front_request_close(); break; }

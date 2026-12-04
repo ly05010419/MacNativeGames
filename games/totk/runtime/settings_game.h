@@ -109,6 +109,17 @@
 #define SETTINGS_HAS_BOARD 1
 #define SETTINGS_HAS_SHOTS 1
 #define SETTINGS_HAS_VR 1
+#if defined(GAME_TOTK)
+/* Tears of the Kingdom: the 金手指 page (runtime/cheats.c runs Atmosphère cheat files) and the 角色替换 page (user
+   2026-12-04). 下载 fetches this build's file from MyNXCheats, the one public collection with 1.4.3's (277178B7DBA1B6D4,
+   72 cheats; switch-cheats-db has none); GameBanana's game 7617, categories Playable Characters and Models. */
+#define SETTINGS_HAS_CHEATS 1
+#define SETTINGS_CHEATS_SOURCE "https://raw.githubusercontent.com/Arch9SK7/MyNXCheats/main/The%%20Legend%%20Of%%20Zelda%%20Tears%%20Of%%20The%%20Kingdom/0100F2C0115B6000/cheats/%s.txt"
+#define SETTINGS_HAS_CHARACTERS 1
+#define SETTINGS_GAMEBANANA_GAME 7617
+#define SETTINGS_GAMEBANANA_CHARACTERS 36350
+#define SETTINGS_GAMEBANANA_MODELS 22388
+#endif
 #if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)
 #define SETTINGS_HAS_AA_ROWS 1   /* the effects page's quality row follows the method (settings_aa_rebuild, part 2) */
 #endif

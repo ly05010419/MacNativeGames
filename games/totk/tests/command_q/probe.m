@@ -6,6 +6,7 @@
 static void screenshot_picture(void (^cb)(CGImageRef img));   /* the renderer's frame: this probe's small image */
 #define TOTK_SCREENSHOT_PICTURE screenshot_picture
 #include "../../runtime/frontend.m"
+#include "../cheats/stubs.h"   /* the 金手指 page without the cheat engine */
 #include <time.h>
 
 /* The renderer's next frame, for screenshot.h: this probe has none, so each request is a small image of its own (one per

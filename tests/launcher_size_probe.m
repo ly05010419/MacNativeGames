@@ -2,6 +2,7 @@
 #include "../games/totk/app/launcher.m"
 #undef main
 #include <assert.h>
+int runtime_autoload_marker(const char *path){(void)path;return 0;}   // autoload.c, not linked into this probe
 int main(void){@autoreleasepool{
  // TMPDIR first: NSTemporaryDirectory() is on the system disk, which this machine's storage guard does not let tests write
  const char *tmp=getenv("TMPDIR");

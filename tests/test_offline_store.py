@@ -50,6 +50,7 @@ SDK_COMMAND = re.compile(r"""['"]dotnet['"]\s*,\s*['"](?:build|restore|publish)[
                          r"""|"\$DOTNET"\s+publish|(?:program|prefix|env|path)\([^)]*['"]dotnet['"]""")
 # Code of the Launcher's games that runs the SDK but is never part of a player's build, and why
 SDK_NOT_IN_A_BUILD = {
+    'tools/tkmm/build.py': 'rebuilds the prebuilt tkmm_merge the repository holds (a development tool, DEV_SOURCES)',
     'games/tmnt/tools/totk_xlate/publish_native.sh': 'rebuilds the prebuilt translator the repository holds (a development tool)',
     'games/tmnt/tools/totk_xlate/publish_ios_lib.sh': 'an iOS library, run by no build script (a development tool)',
     'games/totk/tools/totk_xlate/publish_native.sh': 'rebuilds the prebuilt translator the repository holds (a development tool)',
@@ -112,6 +113,7 @@ class EveryDownloadIsCarried(unittest.TestCase):
         skipped |= {pins.SOURCES[n][1] for n in offline.NOT_CARRIED if n in pins.SOURCES}
         skipped |= {pins.SOURCES[n][1] for n in offline_pack.built_names()}   # carried made (built/), not as sources
         skipped |= {pins.PACKAGES[n][1] for n in offline.NOT_CARRIED if n in pins.PACKAGES}
+        skipped |= {url for _, url, _ in pins.DEV_SOURCES.values()}   # a development tool's source: no build fetches it
         unexplained = []
         for path in build_code():
             rel = str(path.relative_to(REPO))

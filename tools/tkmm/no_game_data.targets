@@ -1,0 +1,15 @@
+<Project>
+  <!-- TkSharp.Merging embeds Resources/** (RsdbCache, GameDataIndex, GameDataDelta, MaterialDiff): tables made from the
+       game's own files. They serve building TKMM packages, not merging them; tkmm_merge carries none of them. A merge
+       that would need one fails with TkSharp's own error, and the builder says the package cannot be merged. -->
+  <ItemGroup>
+    <EmbeddedResource Remove="@(EmbeddedResource)" Condition="'$(MSBuildProjectName)' == 'TkSharp.Merging' or '$(MSBuildProjectName)' == 'TkSharp.Data.Embedded'" />
+  </ItemGroup>
+  <!-- BfresUpdater reads MaterialDiff.json when it loads (any .bfres.mc model): 102 rows of shader option values of the
+       1.1.0 and 1.4.0 material archives, which turn a model made for the old shaders into one for the new. They come from
+       two versions of the game, and a player has one, so they cannot be made on the player's Mac either: an empty table,
+       so a model is merged as its author made it. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'TkSharp.Merging'">
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)MaterialDiff.empty.json" LogicalName="TkSharp.Merging.Resources.MaterialDiff.json" />
+  </ItemGroup>
+</Project>

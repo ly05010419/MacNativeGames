@@ -1016,6 +1016,9 @@ def main(argv):
         elif not shaders:
             migrate_shader_data(tmp, version, logs, work, bundle_id)
         replace_native_5k(new_res, canvas_action, canvas_source, version)
+        retail_main = tree / f'extracted/{version}/exefs/main'
+        build_app.write_main_build_id(retail_main, new_res / f'extracted/{version}/exefs/main.build-id')   # an app packed before it had one
+        build_app.write_rewritten_words(retail_main, new_res, version, game)   # runtime/cheats.c
         if vr_overlay:
             destination = new_res / f'extracted/{version}/romfs-patches-out' / vr_overlay.name
             if destination.exists():

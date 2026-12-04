@@ -25,6 +25,7 @@
 #include "../runtime/game_version.h"
 #include "../runtime/controller_map.h"
 #include "../runtime/runtime.h"
+#include "../runtime/autoload.h"   /* runtime_autoload_marker: back into the save after 重启游戏 */
 #include "../third_party/d2r_gfx/gfx/nvn/include/totk_ui_lang.h"
 #include "../third_party/d2r_gfx/gfx/nvn/totk_shader_contrib.h"
 #include "../third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h"
@@ -432,6 +433,7 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
         //   named first: the uploads below send the board's id with the rows (totk_inbox_board_id)
         totk_inbox_start(contrib, @"mac");   // the player chose "Contribute shaders": sent while playing
         unsetenv("TOTK_AUTOLOAD");   // the game starts at its title screen, as on the console
+        runtime_autoload_marker([profile.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"autoload-once"].fileSystemRepresentation);   // but after 重启游戏 (the 角色替换 page) it goes back into the newest save (the marker beside the profile it wrote)
         /* runtime command channel (runtime/input.c): echo "shot ~/Desktop/shot.png" >> "<data>/input.txt" */
         { NSString *cmds = env_or("TOTK_INPUT_FILE", [data stringByAppendingPathComponent:@"input.txt"]);
           FILE *cf = fopen(cmds.fileSystemRepresentation, "w"); if (cf) fclose(cf);

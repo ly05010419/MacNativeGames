@@ -36,6 +36,13 @@ SOURCES = {
                '69f64eb00dc045398755c440b152225d544301a345a146a16e86a56a0c52b7c94b2c331520e976dbb821f18d31930aafbd25bb85961e3517e0665414ce0cbcff'),
 }
 
+# Sources a development tool compiles a program from that the repository then carries prebuilt: no build fetches them, so
+# they have no recipe here and no Launcher carries them. (version, url, git commit)
+DEV_SOURCES = {
+    # TkSharp, TKMM's mod reader and merger (MIT): tools/tkmm/build.py compiles tkmm_merge from it (prebuilt, so a Launcher
+    # carries no .NET). The commit TKMM-Team/Tkmm c51e258e pins as its submodule lib/TkSharp (2026-11-30).
+    'tksharp': ('2026-11-30', 'https://github.com/TKMM-Team/TkSharp.git', '7e90148826d293cd79d92bdcc8decb7beb078cb7'),
+}
 PACKAGES = {
     'libhac': ('libhac.0.19.0.nupkg', 'https://api.nuget.org/v3-flatcontainer/libhac/0.19.0/libhac.0.19.0.nupkg',
                '1431267861db5ff68216315b164f10c0edab4df162cedf5429bf8a143b76de19'),

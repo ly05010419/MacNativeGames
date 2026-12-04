@@ -199,6 +199,60 @@ def other_versions(mod_romfs, app_names):
     return tuple(VERSION_NAMES.get(n, n) for n in sorted(other)), ignored
 
 
+def _case_rename(path, name):
+    """path renamed to name in its folder, through a temporary name: on a case-insensitive disk a rename that changes
+    only the case is otherwise a no-op."""
+    temporary = path.with_name(path.name + '.case')
+    path.rename(temporary)
+    temporary.rename(path.with_name(name))
+
+
+def _spell_folders(root, parts):
+    """The folders root/parts[0]/parts[1]/..., made or renamed to exactly this spelling."""
+    folder = root
+    for part in parts:
+        same = [p for p in folder.iterdir() if p.name.lower() == part.lower() and p.is_dir()] if folder.is_dir() else []
+        if same and same[0].name != part and not (folder / part).is_symlink():
+            if len(same) == 1:
+                _case_rename(same[0], part)
+        folder = folder / part
+        folder.mkdir(exist_ok=True)
+
+
+def game_spelling(repo, app, version, mod_romfs):
+    """Rename the mod's files whose path differs from a game file's only in upper / lower case to the game's spelling
+    (user 2026-12-04, GameBanana's second most liked character mod has TexToGo/Armor_200_Lower_spm.txtg for the game's
+    _Spm): on the console the mod sits on a case-insensitive SD card and on a PC emulator on a case-insensitive disk,
+    so the game reads it as its own file there; here the runtime looks paths up exactly. Unambiguous: the game has no
+    two files differing only in case (Tears of the Kingdom 1.4.3: 0 of 304,243; such a name is left as it is). The
+    (old, new) paths renamed."""
+    mod_romfs = Path(mod_romfs)
+    index = tools(repo, version)[0].read_index(_app_romfs(app, version) / 'runtime-index.bin')
+    folded = {}
+    for name in index:
+        folded.setdefault(name.lower(), []).append(name)
+    renamed = []
+    for file in sorted(p for p in mod_romfs.rglob('*') if p.is_file() and not p.is_symlink()):
+        name = file.relative_to(mod_romfs).as_posix()
+        game = folded.get(name.lower(), [])
+        if name in index or len(game) != 1:
+            continue
+        target = mod_romfs / game[0]
+        if target.exists() and not target.samefile(file):
+            continue                                   # both spellings came with the mod: left for the check to name
+        _spell_folders(mod_romfs, Path(game[0]).parent.parts)
+        moved = target.parent / file.name               # the folder renamed above may have moved it
+        if not moved.exists():
+            file.rename(moved)
+        if moved.name != target.name:
+            _case_rename(moved, target.name)
+        renamed.append((name, game[0]))
+    for folder in sorted((p for p in mod_romfs.rglob('*') if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+        if not any(folder.iterdir()):
+            folder.rmdir()                             # a wrongly spelt folder emptied by the renames
+    return renamed
+
+
 def validate(repo, app, version, mod_dir):
     code = code_check(repo, version, Path(mod_dir) / 'exefs')
     romfs = Path(mod_dir) / 'romfs'
