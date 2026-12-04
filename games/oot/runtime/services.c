@@ -519,10 +519,24 @@ static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
   for(unsigned i=0;i<nstack_maps;i++)if(overlaps(addr,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
   uint64_t released=0;for(unsigned i=0;i<count;i++)if(alias_pages[first+i]){alias_pages[first+i]=0;alias_stale[first+i]=1;released+=4096;}alias_bytes-=released;
   uint64_t low=addr&~0x3fffULL,high=(addr+size+0x3fff)&~0x3fffULL;
-  for(uint64_t page=low;page<high;page+=0x4000){unsigned p=(unsigned)((page-start)/4096);if(!alias_pages[p]&&!alias_pages[p+1]&&!alias_pages[p+2]&&!alias_pages[p+3]){
-   if(gf_alias_release(page))continue;   /* iOS, the game in files: PROT_NONE, punched by the sweep */
-   if(mmap((void *)page,0x4000,PROT_NONE,MAP_FIXED|MAP_PRIVATE|MAP_ANON,-1,0)!=(void *)page)runtime_fail("decommit physical alias page");
-   memset(alias_stale+p,0,4);}}
+  uint64_t run_lo=0;
+  for(uint64_t page=low;page<high;page+=0x4000){
+   unsigned p=(unsigned)((page-start)/4096);
+   if(!alias_pages[p]&&!alias_pages[p+1]&&!alias_pages[p+2]&&!alias_pages[p+3]){
+    if(gf_alias_release(page))continue;   /* iOS, the game in files: PROT_NONE, punched by the sweep */
+    if(!run_lo)run_lo=page;
+    continue;
+   }
+   if(run_lo){
+    if(mmap((void *)run_lo,page-run_lo,PROT_NONE,MAP_FIXED|MAP_PRIVATE|MAP_ANON,-1,0)!=(void *)run_lo)runtime_fail("decommit physical alias page");
+    memset(alias_stale+(run_lo-start)/4096,0,(page-run_lo)/4096);
+    run_lo=0;
+   }
+  }
+  if(run_lo){
+   if(mmap((void *)run_lo,high-run_lo,PROT_NONE,MAP_FIXED|MAP_PRIVATE|MAP_ANON,-1,0)!=(void *)run_lo)runtime_fail("decommit physical alias page");
+   memset(alias_stale+(run_lo-start)/4096,0,(high-run_lo)/4096);
+  }
  }else if(fresh){
   uint64_t low=addr&~0x3fffULL,high=(addr+size+0x3fff)&~0x3fffULL;
   if(mprotect((void *)low,high-low,PROT_READ|PROT_WRITE))runtime_fail("commit physical alias pages");
