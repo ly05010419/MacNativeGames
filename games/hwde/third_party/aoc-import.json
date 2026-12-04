@@ -5,7 +5,7 @@
       "source": "games/aoc/THIRD_PARTY_NOTICES.md",
       "destination": "THIRD_PARTY_NOTICES.md",
       "sha256": "abb4d5d8db3c20753140767d8aa587dc6adf309c30874410cad6f3a9817e0ddc",
-      "ours_sha256": "17eb37be7edac64766c89c960c7653bd4c19250022d199cf3be873d350496cd8"
+      "ours_sha256": "77ae70b88592ab624bdc0fe11443a08f8d1934e365f7cdf8790e339917a9a499"
     },
     {
       "source": "games/aoc/app/launcher.c",
@@ -17,73 +17,13 @@
       "source": "games/aoc/prebuilt/macos-arm64/README.md",
       "destination": "prebuilt/macos-arm64/README.md",
       "sha256": "c5a924ad6dd2ae0e34fd19fea2e54f3bdca96c5c9063082fcb83f525586e77ab",
-      "ours_sha256": "8ee291ddce324dcdb1fc7954ef25fe7eb7eb8714d59e7c445245c9aec9e5b177"
+      "ours_sha256": "1b5a05b16da4c063a4488da2c4fb8643ad1b8d6a93ad4a7b53b67f9be3985ea8"
     },
     {
       "source": "games/aoc/prebuilt/macos-arm64/SHA256SUMS",
       "destination": "prebuilt/macos-arm64/SHA256SUMS",
       "sha256": "a5bd38c41645692245d7f0a5a568be44f655f69d846230163f9fd80f21a7ecf6",
-      "ours_sha256": "78a0b1476de9ee4c8dc3ab94e668a5cce09d3f2509f77561f6121871d0208d7f"
-    },
-    {
-      "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/Gommon.dll",
-      "destination": "prebuilt/macos-arm64/dmsh_xlate/Gommon.dll",
-      "sha256": "1648a882b8986d660e8e0063445c41abb0641fe57edc49143af165c3f00f2bd7"
-    },
-    {
-      "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/Humanizer.dll",
-      "destination": "prebuilt/macos-arm64/dmsh_xlate/Humanizer.dll",
-      "sha256": "2769ed8265b691a5482c72506ed274dc52446fa1641997a8c12c66f5b9263d39"
-    },
-    {
-      "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/Microsoft.IO.RecyclableMemoryStream.dll",
-      "destination": "prebuilt/macos-arm64/dmsh_xlate/Microsoft.IO.RecyclableMemoryStream.dll",
-      "sha256": "631a5fc41df9498d032c0655ebd0e1209430ccffbec55667d89c2566b338ccc0"
-    },
-    {
-      "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/MsgPack.dll",
-      "destination": "prebuilt/macos-arm64/dmsh_xlate/MsgPack.dll",
-      "sha256": "c7fe37ad67035bffbb634a497847a94496b96de755d42bbce1a3518cac0dd889"
-    },
-    {
-      "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/Ryujinx.Common.dll",
-      "destination": "prebuilt/macos-arm64/dmsh_xlate/Ryujinx.Common.dll",
-      "sha256": "b99db57e72c1fa162f5f1b7f33def792098db12e0b496ba902bda06fb26b6e82"
-    },
-    {
-      "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/Ryujinx.Graphics.Shader.dll",
-      "destination": "prebuilt/macos-arm64/dmsh_xlate/Ryujinx.Graphics.Shader.dll",
-      "sha256": "eb315f0da558ca5a8ad9a8b5b8374cc24cc1e73104d759098bc6824c974affa8"
-    },
-    {
-      "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/Spv.Generator.dll",
-      "destination": "prebuilt/macos-arm64/dmsh_xlate/Spv.Generator.dll",
-      "sha256": "9ab32752a6941d3db9a513f229b5b69273b50154055cb732312cf8e67beb6003"
-    },
-    {
-      "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/System.CodeDom.dll",
-      "destination": "prebuilt/macos-arm64/dmsh_xlate/System.CodeDom.dll",
-      "sha256": "5aec78c69334fc1cd1c926f4a9c857260dd2e03ff1739e96def1d68296b86b8b"
-    },
-    {
-      "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate",
-      "destination": "prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate",
-      "sha256": "69b0f8c7e8848c1bb5e6f682e6f8b271565a092dc39e7fd3c56f2687be748165"
-    },
-    {
-      "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.deps.json",
-      "destination": "prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.deps.json",
-      "sha256": "1c70cee37771ec372510e2246f94798aebd7087ad446eb78432271e8dc6dbac8"
-    },
-    {
-      "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll",
-      "destination": "prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll",
-      "sha256": "08d31903d666ea0cfa9faa6ed61a8a5da21ba40c36430888304d32e77bcc8fa3"
-    },
-    {
-      "source": "games/aoc/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.runtimeconfig.json",
-      "destination": "prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.runtimeconfig.json",
-      "sha256": "9950d4583cfc9a106857c0d5b8a75b53e8774852b57b80bc3823a74d44a4d87f"
+      "ours_sha256": "2f754b9834ef11362b5c7893f610ffe0258c431a47ba7f43908f0197d819e0f3"
     },
     {
       "source": "games/aoc/runtime/games/game.py",
@@ -179,7 +119,8 @@
     {
       "source": "games/aoc/runtime/gfx/nvn/dmsh_chain.h",
       "destination": "runtime/gfx/nvn/dmsh_chain.h",
-      "sha256": "992892bf3e6d162b86e5a987cc078c48fcdfea81c7675d12962c963fa65ec639"
+      "sha256": "992892bf3e6d162b86e5a987cc078c48fcdfea81c7675d12962c963fa65ec639",
+      "ours_sha256": "019600e8833e8e8edb2f0f24984113357253b89cacd2413379d6ae82b66b60ed"
     },
     {
       "source": "games/aoc/runtime/gfx/nvn/hle_nvn.c",
@@ -623,12 +564,14 @@
     {
       "source": "games/aoc/runtime/gfx/tools/dmsh_chain.lock",
       "destination": "runtime/gfx/tools/dmsh_chain.lock",
-      "sha256": "aeaff9a5518896a224e2eaa40a293cb500946a34990f0e0e9e5af827a29ccc55"
+      "sha256": "aeaff9a5518896a224e2eaa40a293cb500946a34990f0e0e9e5af827a29ccc55",
+      "ours_sha256": "f7331d5415ea9696e6b4aa5ee635369240d1a77f0b300077b2b79bb92413e172"
     },
     {
       "source": "games/aoc/runtime/gfx/tools/dmsh_chain.py",
       "destination": "runtime/gfx/tools/dmsh_chain.py",
-      "sha256": "70aa900c3d29780c9a48e86381a00b30f3c1ea21c6d64bbaf7212d5b9d4c9467"
+      "sha256": "70aa900c3d29780c9a48e86381a00b30f3c1ea21c6d64bbaf7212d5b9d4c9467",
+      "ours_sha256": "ad0c30d0c971e30eef63348e41f658c13376f74749648087c5e7b19b48e4068a"
     },
     {
       "source": "games/aoc/runtime/gfx/tools/dmsh_dryrun.py",
@@ -2238,7 +2181,7 @@
       "source": "games/aoc/scripts/build_aoc.py",
       "destination": "scripts/build_hwde.py",
       "sha256": "8cbad1d84c91a29561008c4131c1d1a4b56d0374a6efa38f1eb9b6af10f06887",
-      "ours_sha256": "7973c236b991776f96b72da0726cc93a5432bc7a66ce220cc3a81e635f67eef3"
+      "ours_sha256": "74b2dcea0c9e797afb5d0a3b593dfa02a3dccaac02c03b65a13de58971516b74"
     },
     {
       "source": "games/aoc/scripts/inspect_inputs.py",
@@ -2322,7 +2265,7 @@
       "source": "games/aoc/third_party/nxnative/build_ipa_from_nsp.py",
       "destination": "third_party/nxnative/build_ipa_from_nsp.py",
       "sha256": "c653a4e359ead060b74e3b08de3e4bd9e98612b17dabd2e94f47a19ba409475a",
-      "ours_sha256": "c112d45ad109deb7ca9bb91117b46011f85d77c0de8dce783963589301329d00"
+      "ours_sha256": "fa10855b690fd81b8b6b551631dc39b1d640179c8747e8a8592d741b9d8534a6"
     },
     {
       "source": "games/aoc/third_party/nxnative/import-manifest.json",

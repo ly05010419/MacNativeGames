@@ -34,11 +34,14 @@ import sys
 
 GAME = Path(__file__).resolve().parents[1]
 REPO = Path(os.environ.get('MNG_REPO') or GAME.parents[1])   # the MacNativeGames checkout (games/hwde/scripts/build_hwde.py → parents[3]; MNG_REPO when a process that imported tools/deps started this one): its tools/deps makes the build tools
-BUILD_TOOLS = ('zstd', 'spirv-cross', 'dotnet')   # what the build runs from PATH; xcodegen and glslangValidator only an iPhone build or an OpenGL game need
+BUILD_TOOLS = ('zstd', 'spirv-cross')   # what the build runs from PATH; xcodegen and glslangValidator only an iPhone build or an OpenGL game need
+# 'dotnet' was here until 2026-12-04 (S11). Nothing this build runs needs the .NET SDK any more: the extractor is
+# the repository's prebuilt NativeAOT program (scripts/extract_hwde.py) and so is the shader translator, and the
+# --extracted path of build_ipa_from_nsp.py never calls build_nx_extract. The released Launcher carries no .NET SDK
+# and no .NET runtime (tools/deps/offline.py NOT_CARRIED), so a build that needed either could not run from it.
 TITLE = '0100AE00096EA000'
 APP_NAME = 'Hyrule Warriors: Definitive Edition'
 PROFILE_NAME = 'Hyrule Warriors Definitive Edition'
-LIBHAC_SHA256 = '1431267861db5ff68216315b164f10c0edab4df162cedf5429bf8a143b76de19'
 
 
 def copy_tree(source, destination):
@@ -61,22 +64,16 @@ def verify_prebuilt():
         expected.add(rel)
         if hashlib.sha256((root / rel).read_bytes()).hexdigest() != digest:
             raise ValueError(f'shader translator checksum mismatch: {rel}')
+    # Every line of SHA256SUMS has been verified above, including the ones outside dmsh_xlate/ (nx_extract since
+    # S11). What is left to catch is a STRAY file inside the translator's folder, so only that folder's lines are
+    # compared with that folder's contents. Comparing the whole file against dmsh_xlate/ alone was wrong, and the
+    # first full build after S11 added nx_extract to SHA256SUMS is what found it (2026-12-04): expected held
+    # 'nx_extract', actual never could, so the check failed on a correct tree.
+    listed = {rel for rel in expected if rel.startswith('dmsh_xlate/')}
     actual = {str(p.relative_to(root)) for p in (root / 'dmsh_xlate').rglob('*') if p.is_file()}
-    if actual != expected:
-        raise ValueError('shader translator file set differs from SHA256SUMS')
-
-
-def prepare_offline_dependencies(work, package):
-    """Accept an explicit local prerequisite; never download or use a global cache."""
-    package = package.expanduser().resolve()
-    if not package.is_file():
-        raise ValueError('local LibHac 0.19.0 package is missing; see README.md')
-    if hashlib.sha256(package.read_bytes()).hexdigest() != LIBHAC_SHA256:
-        raise ValueError('LibHac 0.19.0 package SHA-256 mismatch')
-    feed = work / 'dependencies/nuget'
-    feed.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(package, feed / 'libhac.0.19.0.nupkg')
-    return feed
+    if actual != listed:
+        raise ValueError('shader translator file set differs from SHA256SUMS: '
+                         f'{sorted(actual ^ listed)}')
 
 
 def _hold(which):
@@ -350,14 +347,15 @@ def verify_libraries(libraries, shader_map):
 
 
 def pinned_tools(inherited):
-    """PATH with the folders of BUILD_TOOLS first, and DOTNET_ROOT naming the .NET SDK among them: MacNativeGames' tools/deps makes
-    them once per Mac from pinned sources (~/Library/Caches/MacNativeGames/deps), so the build needs no Homebrew and every Mac builds
-    with the same tools. The shader translator and nx_extract are framework-dependent apphosts, which find the runtime through DOTNET_ROOT."""
+    """PATH with the folders of BUILD_TOOLS first: MacNativeGames' tools/deps makes them once per Mac from pinned sources
+    (~/Library/Caches/MacNativeGames/deps), so the build needs no Homebrew and every Mac builds with the same tools.
+    It used to add DOTNET_ROOT as well, because the shader translator and nx_extract were framework-dependent apphosts
+    that found the runtime through it; both are compiled ahead of time now, so the build names no .NET at all."""
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
     from tools.deps import DepsError, env, path
     try:
-        return {'PATH': os.pathsep.join([*path(*BUILD_TOOLS), inherited]), **env('dotnet')}
+        return {'PATH': os.pathsep.join([*path(*BUILD_TOOLS), inherited])}
     except DepsError as error:
         raise ValueError(f'a build tool could not be made from its pinned source: {error}') from error
 
@@ -442,16 +440,37 @@ def check_captures_reached_the_map(source, build=None):
             'build/logs/shader_split.log for what the split said.')
 
 
+def select_developer_dir():
+    """Name the Xcode that owns the Metal compiler, rather than leaving it to xcode-select (2026-12-04).
+
+    `xcode-select -p` on this Mac answers /Library/Developer/CommandLineTools, which has no `metal` at all, so
+    `xcrun -sdk macosx metal` fails and build_ipa_from_nsp.py's check reports it as a missing Metal toolchain and
+    tells you to download one -- when the toolchain is installed and the only thing wrong is which Developer
+    directory is active. A build that depends on the caller having exported DEVELOPER_DIR is a build that fails
+    differently for each person, so it is set here when the caller has not set it and an Xcode is there to point
+    at. Nothing is overridden: DEVELOPER_DIR from the environment wins, which is how a second Xcode is selected.
+
+    It is written into os.environ, not only into environment()'s dictionary, because this process runs `xcrun`
+    itself: package() asks the Metal compiler for its version line for build-info.json without passing an
+    environment. Setting it in one place would have left that call reading the caller's environment and failing
+    after the shaders were already built.
+    """
+    if 'DEVELOPER_DIR' not in os.environ:
+        xcode = Path('/Applications/Xcode.app/Contents/Developer')
+        if xcode.is_dir():
+            os.environ['DEVELOPER_DIR'] = str(xcode)
+    return os.environ.get('DEVELOPER_DIR')
+
+
 def environment(work):
+    # The NUGET_* / DOTNET_* entries and DM_NUGET_SOURCE went with the SDK on 2026-12-04 (S11): they pointed the
+    # SDK's caches and its offline LibHac feed inside the work folder, and no step runs the SDK any more.
+    select_developer_dir()
     env = dict(os.environ, DM_GAME=TITLE, DM_METAL_RUNTIME='0',
-               TMPDIR=str(work / 'tmp'), NUGET_PACKAGES=str(work / 'cache/nuget'),
-               DOTNET_CLI_HOME=str(work / 'cache/dotnet'), PYTHONDONTWRITEBYTECODE='1',
-               DM_NUGET_SOURCE=str(work / 'dependencies/nuget'),
-               DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1',
-               DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='true',
+               TMPDIR=str(work / 'tmp'), PYTHONDONTWRITEBYTECODE='1',
                MACOSX_DEPLOYMENT_TARGET='26.0')
     env.update(pinned_tools(env.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')))
-    for key in ('TMPDIR', 'NUGET_PACKAGES', 'DOTNET_CLI_HOME'):
+    for key in ('TMPDIR',):
         Path(env[key]).mkdir(parents=True, exist_ok=True)
     return env
 

@@ -1,18 +1,52 @@
 # Ready-made build tooling
 
 The programs here are compiled once by a maintainer and committed, so that the build never compiles them on the
-player's Mac. `SHA256SUMS` records the SHA-256 of each of them. The shader translator still needs a .NET runtime
-through `DOTNET_ROOT`; the extractor needs none at all.
+player's Mac. `SHA256SUMS` records the SHA-256 of each of them. Since 2026-12-04 neither of them needs a .NET
+runtime: both are compiled ahead of time by NativeAOT and link nothing outside `/usr/lib` and `/System/Library`.
 
-## `dmsh_xlate/` — locked binary-only shader compiler tooling
+## `dmsh_xlate/` — the shader translator, ahead-of-time compiled
 
-`dmsh_xlate/` contains only the 12 required files from nxnative's `dm/gfx/tools/dmsh_xlate_bin` at commit `7861e7c1a9913e020600b1cc7f65132427e9cc50`: the apphost, runtime/dependency metadata and required DLLs. Retained files are byte-identical; `.pdb` files and Humanizer satellite resource DLLs are removed. `SHA256SUMS` covers the exact retained file set, verified before staging. Existing workspaces have obsolete translator sources/binaries pruned before staging.
+`dmsh_xlate/dmsh_xlate` is the program that translates this game's original Switch shaders to SPIR-V. It is build
+tooling, never bundled in the generated game app, and it translates no game content by itself: `dmsh_build.py` runs
+it once per shader job at build time.
 
-This is a framework-dependent .NET 10 **shader translator**, not translated game shaders. It is build tooling and is never bundled in the generated game app. Its source is deliberately **not duplicated in this target**. The source and dependency provenance is the pinned [nxnative tree](https://github.com/seedds/nxnative/tree/7861e7c1a9913e020600b1cc7f65132427e9cc50/dm/gfx/tools/dmsh_xlate), including its shader-only Ryujinx subset. Required license texts and the upstream modification record are in [third-party notices](../../THIRD_PARTY_NOTICES.md).
+Until 2026-12-04 this folder held **12 framework-dependent .NET 10 files** copied from nxnative's
+`dm/gfx/tools/dmsh_xlate_bin` at commit `7861e7c1a9913e020600b1cc7f65132427e9cc50` — an apphost, its runtime and
+dependency metadata and the required DLLs — and they only ran on a Mac with .NET installed. The released Launcher
+carries no .NET SDK and no .NET runtime (`tools/deps/offline.py` `NOT_CARRIED`), so S11 replaced them with one
+arm64 program compiled here.
 
-`runtime/gfx/tools/dmsh_chain.lock` pins the translator DLL fingerprints and its embedded source hash (`--source-sha`). The chain uses that pinned source hash rather than requiring a duplicate source checkout. Updating the binary requires new full SHA-256 sums, its source provenance and lock, a regenerated chain header, and a full private shader/host rebuild. No tool is downloaded or rebuilt implicitly.
+| | |
+|---|---|
+| built by | [`../../tools/dmsh_xlate/publish_native.sh`](../../tools/dmsh_xlate/publish_native.sh) (.NET SDK 10.0.401, `-p:PublishAot=true -p:InvariantGlobalization=true`) |
+| source | nxnative `7861e7c1a9913e020600b1cc7f65132427e9cc50`, `dm/gfx/tools/dmsh_xlate` + that tree's shader-only Ryujinx subset — 365 files, **not duplicated in this target** |
+| plus | this port's declared patch, [`../../tools/dmsh_xlate/patches/`](../../tools/dmsh_xlate/patches/) — one line, `43652913fd819e87` |
+| `--source-sha` | `5e6362881fe70ffc` (the SHA-256 of `Program.cs` ‖ `dmsh_xlate.csproj` after the patch, which the csproj embeds) |
+| size | 3,491,992 bytes |
+| links | nothing outside `/usr/lib` and `/System/Library` (`otool -L`) |
 
-**Checked 2026-10-28 (after PR #1226).** The maintainers rebuilt `dmsh_xlate` from nxnative's source at `7861e7c` (`dotnet build -c Release`, .NET SDK 10.0.401): `--source-sha` gives the lock's value, the NuGet DLLs are byte-identical, and on the same 4,683 jobs (Tears of the Kingdom shaders) both builds write byte-identical SPIR-V and `.res.json` files. The files here stay upstream's bytes, so the lock and the chain version stay upstream's. The rebuilt DLLs have the same sizes and differ only in build-specific bytes: module IDs, PDB paths, the names the regex source generator derives from file paths, and version stamps (upstream's were built with a newer SDK and stamped with nxnative commit `aea97ec`, ours with the pinned commit); the `dmsh_xlate` launcher is .NET's apphost (upstream's is universal, ours arm64).
+The script is what makes that checkable, and it refuses rather than guess: it compares all 365 pinned sources
+against the commit (a local change or a **new** file is refused), applies each patch with `git apply --check`
+first, computes `--source-sha` over the patched sources, and requires the program it built to print exactly that.
+Provenance is therefore two things, both verified and both printed: the commit and the patch.
+
+**Why the patch.** nxnative's source writes the `fetch1d` reflection with `JsonArray.Add<T>` of an `int`. Under
+NativeAOT there is no `JsonTypeInfo` for `System.Int32`, so that throws `NotSupportedException`: measured on the
+captured jobs, 20 of 61 wrote no `.res.json` while all 71 SPIR-V came out byte-identical. The patch is one line,
+`f1.Add(JsonValue.Create(h))`.
+
+**Why it is the same translator.** Byte equality with the donor cannot hold any more, so a measurement replaces
+it. Over the whole corpus, in 250 translator calls with no cached translation, the old framework-dependent
+program and this one write **1,254 SPIR-V, 10 geometry `.reader.spv` and 1,254 `.res.json` byte for byte
+identical**, with exit code 0 in every call and not one file more or fewer. What is *not* covered: HWDE has no
+image binding at all, so the writer's `images` branch is never exercised here. Recorded in
+`tools/translator_changes.json` and in `games/hwde/docs/reference/game-facts.md`.
+
+`runtime/gfx/tools/dmsh_chain.lock` pins this program's own SHA-256 and its embedded source hash. It used to pin
+three DLL fingerprints instead; those DLLs no longer exist, and measuring them would have measured dead files.
+Replacing this binary requires new sums, its source provenance and lock, a regenerated chain header, and a full
+private shader and host rebuild, because the chain version moves with the lock. No tool is downloaded or rebuilt
+implicitly.
 
 ## `nx_extract` — the extractor, ahead-of-time compiled
 

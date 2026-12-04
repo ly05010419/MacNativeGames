@@ -1892,3 +1892,500 @@ repositorio; borré el árbol de la comprobación.
 **Lo que no doy por cerrado.** Que `nm` y `strings` no encuentren `brotli` en el binario no demuestra que el
 componente vulnerable no esté (CVE-2026-111497 contra ILCompiler 10.0.12). Queda como aviso abierto, no como
 descartado.
+
+### El traductor, paso 1: compilado con NativeAOT y con procedencia acreditada (2026-12-03)
+
+**La procedencia se puede acreditar, y queda acreditada por tres caminos que coinciden.** `dmsh_xlate.csproj`
+empotra sus dos ficheros de fuente (`EmbeddedResource` `src0` = `Program.cs`, `src1` = el propio csproj) y
+`--source-sha` imprime los 16 primeros dígitos del SHA-256 de esos dos, en ese orden. Medido:
+
+| lo que mido | valor |
+|---|---|
+| `sha256(Program.cs ‖ dmsh_xlate.csproj)[:16]` de la fuente traída de nxnative `7861e7c` | `16bbef6c762573ee` |
+| `xlate_source` en `dmsh_chain.lock` | `16bbef6c762573ee` |
+| `dmsh_xlate --source-sha` del binario que llevamos hoy | `16bbef6c762573ee` |
+
+Así que el campo del lock **sí** deriva de la fuente compilada, y esa fuente es exactamente la que bajé. De
+ahí sale lo importante: NativeAOT se pide **en la línea de órdenes** (`-p:PublishAot=true`), nunca editando
+el csproj, porque el csproj es uno de los dos ficheros que la huella cubre. Con eso, `xlate_source` se
+mantiene legítimamente.
+
+**Una trampa que encontré al verificar, y que habría dado un traductor distinto.** `vendor/ryujinx` de este
+repositorio **no** es el árbol que usa `dmsh_xlate`: son los mismos 363 ficheros, pero **12 difieren**.
+El de nxnative lleva tres correcciones que su propio README documenta — los desplazamientos AOFFI no
+constantes (SPIR-V inválido arriba, 8 sombreadores en cuatro juegos), el *handle* sin ligar seguido a través
+de los phi (218 sombreadores de pixel en Monster Hunter Rise) y la lectura de textura 1D / *texture buffer*
+(al menos 15.000 sombreadores en Age of Calamity y Three Houses). Compilar contra `vendor/ryujinx` habría
+producido un traductor que traduce distinto. El script usa el árbol del commit pinchado, y lo dice.
+
+**Lo hecho:** `games/hwde/tools/dmsh_xlate/publish_native.sh` (70 líneas), al modo de
+`games/xc3/tools/totk_xlate/publish_native.sh`: lee el commit de `third_party/nxnative/import-manifest.json`
+y el `xlate_source` del lock, trae la fuente en ese commit (o `NXNATIVE_SRC=<copia>`), **se niega a compilar
+si la huella de la fuente no es la que el lock nombra**, compila con NativeAOT, y comprueba dos cosas en el
+resultado: que `otool -L` no nombre nada fuera de `/usr/lib` y `/System/Library`, y que el programa imprima
+esa misma huella.
+
+Resultado: **3.492.008 bytes**, sin enlaces fuera del sistema, `--source-sha` = `16bbef6c762573ee`.
+
+**El riesgo nuevo, que no tenía el extractor.** La compilación AOT da **seis avisos IL2026/IL3050** en
+`Program.cs:190-194`, y no son decorativos: son las líneas que escriben el `.res.json` — la reflexión que el
+anfitrión necesita (`cbufs`, `sbufs`, `textures`, `images`, `fetch1d`) — con `JsonArray.Add<T>` de tipos no
+primitivos, que es justo lo que NativeAOT no puede generar en tiempo de ejecución. `nx_extract` compiló con
+cero avisos; este no. Así que **la comparación de los 1.004 sombreadores no es una formalidad, es la puerta**:
+hasta correrla no se sabe si este binario escribe la misma reflexión o ninguna. El binario queda fuera del
+repositorio hasta entonces.
+
+### S11, el traductor: E0 y la comparación acotada (2026-12-04)
+
+**E0 — el agujero del script, cerrado.** `publish_native.sh` verificaba la procedencia hasheando dos ficheros,
+`Program.cs` y el csproj. Pero el traductor son 365 ficheros: esos dos y los 363 del subconjunto de Ryujinx que
+hacen la traducción. Con `NXNATIVE_SRC` apuntando a cualquier árbol, el gate pasaba con
+`16bbef6c762573ee` impecable y se compilaba contra el Ryujinx que hubiera allí — `vendor/ryujinx` incluido, que
+difiere en 12 ficheros. Un traductor distinto, correctamente firmado. Ahora los dos subárboles se comparan
+contra el commit pinchado (`git diff --quiet <commit> -- …`, no contra HEAD: el checkout puede estar en
+cualquier rama mientras su contenido sea el del pin) y `status --porcelain -uall` rechaza también un fichero
+**nuevo**. Cuatro medidas:
+
+| caso | resultado |
+|---|---|
+| árbol limpio al pin | `365 files at nxnative 7861e7c…, none changed`, compila, 3.492.008 bytes |
+| `BindlessElimination.cs` de `vendor/ryujinx` puesto encima | sale 1: `M dm/third_party/ryujinx/…/BindlessElimination.cs` |
+| `Planted.cs` nuevo dentro de Ryujinx.Graphics.Shader | sale 1: `?? …/Planted.cs` |
+| árbol sin el commit pinchado | sale 1: `does not have the pinned nxnative commit 7861e7c…` |
+
+El `bin/` y `obj/` que deja la propia compilación no molestan: el `.gitignore` de nxnative los cubre
+(`dm/third_party/ryujinx/.gitignore:1:bin/`), así que el gate pasa en la segunda ejecución.
+
+**E1 — la selección.** 47 de los 1.004 sombreadores cubren **todos** los caminos de reflexión, tomando
+enteros los raros: los 33 con `sbuf`, los 21 con `drvcb`, los 20 con `fetch1d`, los 20 con `support`, los 2 de
+geometría, más 8 de cada camino común. Corrección a la tabla que di antes de medir: los «29 con imágenes» no
+eran imágenes sino `sbuf` con `rw`. En los 1.004 no hay **ni un** enlace de imagen (`kind` sólo toma cbuf, c1,
+tex, samp_tex, support, drvcb, sbuf, geometry), así que `res['images']` está vacío en todo el juego y esa rama
+del escritor no se puede comparar: no existe para HWDE.
+
+**Las variantes, enumeradas.** Son tres formas de invocación y se midieron: 4 llamadas base (12+12+11+12 = 47
+trabajos, una por sombreador), 2 llamadas de geometría × 5 topologías (`_g0`..`_g4`, 10 trabajos) y 4
+retraducciones de entradas enteras (`job1_<key>`, 1 trabajo cada una). 61 trabajos, 61 `.res.json`, 71 `.spv`
+(los de geometría escriben también `.reader.spv`). Capturadas con un tap en `XLATE` colocado junto a las DLL
+pinchadas, para que el `check_tools` de la cadena viera el juego de herramientas real; `own_compilers.py` es
+el que permite que spirv-cross y Metal de este Mac no coincidan con el lock sin cambiar la cadena.
+
+**El resultado, byte a byte.** `shaders 47: ok 47` con el traductor pinchado; el de NativeAOT sobre los mismos
+61 trabajos:
+
+| | iguales | distintos | ausentes |
+|---|---|---|---|
+| SPIR-V (71) | **71** | 0 | 0 |
+| `.res.json` (61) | 41 | 0 | **20** |
+
+**El núcleo de la traducción es equivalente: los 71 SPIR-V son idénticos byte a byte.** Lo que falla es sólo
+la reflexión, y en una sola línea. Los 20 que faltan son **exactamente** los 20 con `fetch1d`, con
+`NotSupportedException: JsonTypeInfo metadata for type 'System.Int32' was not provided by TypeInfoResolver of
+type 'EmptyJsonTypeInfoResolver'`. La línea es ésta de `Program.cs`:
+
+```csharp
+if (acc.Fetch1D.Count > 0) { var f1 = new JsonArray(); foreach (int h in acc.Fetch1D) f1.Add(h); res["fetch1d"] = f1; }
+```
+
+`f1.Add(h)` con `h` entero resuelve a `JsonArray.Add<T>(T)`, que pasa por `JsonSerializer` con el resolutor por
+defecto: bajo NativeAOT no hay metadatos para `System.Int32` y lanza. Todas las demás escrituras usan
+`new JsonObject { ["x"] = valor }`, que son las conversiones implícitas a `JsonValue` y sí son seguras en AOT —
+y están **probadas**: `cbufs` en 34 de los 41 que sí se escribieron, `sbufs` en 23, `textures` en 8, `notes`
+(que usa el cast `(JsonNode)n`) y `geometry_stride` y `frag_out_map`. De los seis avisos IL, muerde uno.
+
+Así que el aviso era una señal real, no decorativa, y la comparación acotada la localizó en 47 sombreadores en
+vez de 1.004. Pero la conclusión del auditor se cumple en el otro sentido: hace falta **cambiar `Program.cs`**,
+y eso mueve `xlate_source`, el lock y por tanto `V` — que de todos modos se movía, porque `dmsh_chain.py:18`
+mete `tools/dmsh_chain.py` y `tools/dmsh_chain.lock` en `FILES` y `version()` hashea su contenido. `V` hoy es
+`37275f7782d0`. De ahí que E2 deba repetirse **sobre el binario final** y que E5 no sea opcional.
+
+### S11, el traductor: E3, el parche declarado (2026-12-04)
+
+El arreglo es **una línea**, en `games/hwde/tools/dmsh_xlate/patches/0001-fetch1d-json-without-the-generic-add.patch`:
+
+```diff
+-                if (acc.Fetch1D.Count > 0) { var f1 = new JsonArray(); foreach (int h in acc.Fetch1D) f1.Add(h); res["fetch1d"] = f1; }
++                if (acc.Fetch1D.Count > 0) { var f1 = new JsonArray(); foreach (int h in acc.Fetch1D) f1.Add(JsonValue.Create(h)); res["fetch1d"] = f1; }
+```
+
+Se aplica a una **copia**: el checkout se queda en el pin, y el orden del script es el que exige la procedencia.
+Primero verifica las fuentes originales contra el commit (los 365 ficheros) y que su huella sea la que el lock
+nombra hoy (`16bbef6c762573ee`); después `git apply --check` por cada parche, que **rechaza** un parche que ya no
+encaje exactamente; después calcula la huella sobre las fuentes ya parcheadas; y al final exige que el binario
+imprima esa huella. La procedencia pasa a ser dos cosas, las dos verificadas y las dos impresas: el commit
+`7861e7c1a9913e020600b1cc7f65132427e9cc50` y los parches `43652913fd819e87`.
+
+```
+pinned source 16bbef6c762573ee at nxnative 7861e7c…: the fingerprint the chain records today
+patch applied: 0001-fetch1d-json-without-the-generic-add.patch
+source compiled: 5e6362881fe70ffc  (nxnative 7861e7c… + patches 43652913fd819e87)
+note: dmsh_chain.lock still names 16bbef6c762573ee: the chain step has to record 5e6362881fe70ffc (and V moves)
+wrote …/dmsh_xlate  (3491992 bytes, source 5e6362881fe70ffc, nxnative 7861e7c… + patches 43652913fd819e87)
+```
+
+El aviso IL **sigue** en esa línea, ahora como `Add<JsonValue>(JsonValue)`: `JsonValue.Create(int)` devuelve un
+`JsonValue`, y la resolución de sobrecargas elige igualmente el genérico `Add<T>`. La diferencia es que con un
+`JsonNode` ese camino añade el nodo directamente, sin pasar por el serializador — que es exactamente lo que ya
+hacían las líneas 190-193 con `Add<JsonObject>`, probadas por los 41 `.res.json` idénticos de E1. Medido sobre
+los 61 trabajos capturados: **10 llamadas con código 0, 71 de 71 SPIR-V idénticos, 61 de 61 `.res.json`
+idénticos**. Un `(JsonNode)` delante quitaría el aviso del todo, pero ensancharía el parche sin cambiar el
+resultado medido, así que no se hace.
+
+Una precisión que el auditor pidió y que hay que mantener: lo acreditado son **los caminos ejercitados**. Las
+imágenes no tienen cobertura en HWDE porque el juego no tiene ni un enlace de imagen, así que de esa rama del
+escritor no se puede decir nada.
+
+### S11, el traductor: E2 completa sobre el binario final (2026-12-04)
+
+Corpus entero, cero reutilización de caché (`shader cache: hit 0, rebuilt 1004`), `shaders 1004: ok 1004` con el
+traductor pinchado. Las tres formas de invocación, enumeradas y medidas en esa captura:
+
+| variante | trabajos |
+|---|---|
+| base (una por sombreador) | 1.004 |
+| retraducción de entradas enteras (`job1_<key>`) | 240 |
+| geometría × 5 topologías (`_g0`..`_g4`) | 10 |
+| **total** | **1.254** en 250 llamadas |
+
+El binario final (fuente `5e6362881fe70ffc` = nxnative `7861e7c…` + parches `43652913fd819e87`) corrido sobre
+esas mismas 250 llamadas, en directorios separados:
+
+| | iguales | distintos | ausentes |
+|---|---|---|---|
+| códigos de retorno (250 llamadas) | 250 (0 en los dos) | 0 | 0 |
+| SPIR-V (1.254) | **1.254** | 0 | 0 |
+| `.reader.spv` de geometría (10) | **10** | 0 | 0 |
+| `.res.json` (1.254) | **1.254** | 0 | 0 |
+
+Ni un fichero de más ni de menos. **Equivalencia acreditada sobre el corpus completo y todas las variantes
+declaradas, con el binario final**, que es lo que el auditor exigía: que se hubieran escrito los SPIR-V no
+convertía en correcta una ejecución terminada con excepciones, y ahora no termina con ninguna.
+
+Queda pendiente la cadena (E4: `tools_now()` identifica el binario que se ejecuta, se retiran los tres campos de
+DLL muertas, lock nuevo, `V` se mueve desde `37275f7782d0`, y `dotnet` sale de `BUILD_TOOLS`) y la app (E5:
+paquete reconstruido para la cadena nueva y sesión corta con título, película y combate). S11 **no** está
+cerrada.
+
+### S11, el traductor: E4, la cadena (2026-12-04)
+
+**Lo que mide la cadena.** `tools_now()` hasheaba tres DLL al lado del lanzador, porque el traductor era .NET
+dependiente del framework y el lanzador era sólo el apphost de .NET — los mismos bytes cualquier cosa que
+cargara, así que las DLL eran lo único que valía la pena medir. Ya no existen: ahora mide el programa.
+
+| lock | antes | ahora |
+|---|---|---|
+| `dmsh_xlate.dll` | `08d31903d666ea0c` | — |
+| `Ryujinx.Graphics.Shader.dll` | `eb315f0da558ca5a` | — |
+| `Ryujinx.Common.dll` | `b99db57e72c1fa16` | — |
+| `dmsh_xlate` | — | `609d8495f8963913` |
+| `xlate_source` | `16bbef6c762573ee` | `5e6362881fe70ffc` |
+| `spirv-cross`, `metal_macosx`, `metal_iphoneos` | sin tocar | sin tocar |
+
+Las tres líneas de compilador se quedan **exactamente** como estaban, y eso costó un intento: `--update-lock`
+las reescribió con las de este Mac (`242d2c694be3ec91`, metal 32023.922) y lo deshice. El lock es el registro
+de los compiladores con los que las bibliotecas se **probaron** (`own_compilers.py`), y este cambio no probó
+nada con otro Xcode ni otro spirv-cross; dejarlas habría sido un registro falso. `--update-lock` tampoco puede
+hacer el primer paso solo: se niega a escribir un lock cuya fuente no coincide con el pin que él mismo lee
+(`dmsh_chain.py:97`), que es justo la protección contra un cambio de fuente silencioso. Mover ese pin es el
+acto declarado.
+
+**`V` se movió: `37275f7782d0` → `b81744968b78`**, y el header regenerado (`--header`) ya lo dice. No es porque
+las traducciones cambien — son idénticas byte a byte — sino porque `version()` hashea el contenido de
+`dmsh_chain.py` y del lock, y los dos cambiaron. Consecuencia: la biblioteca que la app lleva hoy
+(`b-37275f7782d0`) no vale para esta cadena y hay que construir `b-b81744968b78/`. Eso es E5.
+
+**El prebuilt.** `prebuilt/macos-arm64/dmsh_xlate/` pasa de 12 ficheros copiados de `games/aoc` (declarados en
+`aoc-import.json`, que baja de 462 a 450 entradas) a un solo programa de 3.491.992 bytes compilado aquí. El
+registro del repositorio (`tools/translator_changes.json`) pierde la entrada del `.dll` y gana una del
+programa, donde lo que antes era igualdad de bytes con el donante pasa a ser la comparación del corpus
+completo — el gate de S1 ahora exige justamente eso: que el hash **no** sea el del donante y que la entrada
+responda con la medición (`1.254`) y no con un hash.
+
+**Lo que NO hice, y por qué.** `dotnet` sigue en `BUILD_TOOLS` de `build_hwde.py`, así que
+`test_no_launcher_game_build_runs_the_dotnet_sdk` sigue rojo. No es olvido: el SDK no lo invoca
+`build_hwde.py`, lo invoca el driver copiado de nxnative, `third_party/nxnative/build_ipa_from_nsp.py:360-363`
+(`dotnet restore` + `dotnet build` de nx_extract, desde `build_nx_extract`, llamada en las líneas 466 y 1638),
+más el `shutil.which('dotnet')` de la línea 1576. Quitar `dotnet` del PATH sin tocar eso rompería la build en
+`--phase host`. Ese rojo sigue siendo la medida de lo que falta: que el driver use el `nx_extract` que ya está
+en el prebuilt en vez de compilar el suyo.
+
+**La cadena nueva, de punta a punta.** No basta con que el lock cuadre; hay que construir con ella. Con un
+árbol de fuentes montado como lo monta `build_hwde.py` (el prebuilt copiado a `dmsh_xlate_bin`, y los tres
+ficheros de cadena cambiados encima) y tres sombreadores: `shaders 3: ok 3`, la biblioteca sale en
+`b-b81744968b78/` con sus 13 ficheros, y la reflexión de cada uno es **idéntica** a la de
+`b-37275f7782d0/` salvo el propio campo `chain`. `dmsh_chain.py --check-tools` deja ver sólo lo que debe: las
+tres líneas de compilador de este Mac, que `own_compilers.py` tolera con su nota; los dos campos del traductor
+coinciden.
+
+**Las suites.** Gate de S1 28 OK y la de hwde 183 OK. La del repositorio da 7 fallos y 33 errores, y eso no
+dice nada por sí solo: medido contra un árbol separado en HEAD (`79cfd52a`), **los dos dan 2.663 tests, 7
+fallos y 33 errores, y los 42 nombres son exactamente los mismos**. Son preexistentes (botw, oot, xc3,
+odyssey, mods del Launcher, iOS, el Python que lleva el Launcher), y entre ellos ya estaba
+`test_no_launcher_game_build_runs_the_dotnet_sdk`. Ninguna regresión de este cambio.
+
+### S11, el traductor: el cierre de .NET y el lock corregido (2026-12-04, misma tarde)
+
+**El .NET que quedaba, fuera — y era menos de lo que yo temía.** Lo medí antes de tocar nada: el driver
+compila `nx_extract` con el SDK en `build_nx_extract`, llamada en dos sitios, y **ninguno de los dos está en el
+camino de este juego**. La línea 466 está dentro de `survey()`, que sólo corre cuando no hay perfil de juego
+(y el `which('dotnet')` de la 1576 también); la 1638 está en el `main()` del NSP completo, y `build_hwde.py`
+llama al driver con `--extracted`, una rama que nunca llama a `build_nx_extract`. Lo único que quedaba era
+`check_prereqs`, que exigía `dotnet` en el PATH para un paso que nadie ejecuta.
+
+Tres cambios, ninguno a ciegas:
+
+| | |
+|---|---|
+| `build_ipa_from_nsp.py` | `check_prereqs(..., dotnet=True)`; la rama `--extracted` pasa `dotnet=False`. El `main()` completo mantiene la exigencia, porque ahí sí se compila el extractor |
+| `build_hwde.py` | `dotnet` fuera de `BUILD_TOOLS`, `pinned_tools()` sin `DOTNET_ROOT`, y fuera los `NUGET_*` / `DOTNET_*` y `DM_NUGET_SOURCE` |
+| `build_hwde.py` | fuera `prepare_offline_dependencies` y `LIBHAC_SHA256`: **nadie los llamaba** desde que el extractor es prebuilt, así que preparaba un feed de NuGet para nada |
+
+**`test_no_launcher_game_build_runs_the_dotnet_sdk` está verde**, y con él toda la suite de la tienda offline:
+26 OK. Ese rojo era la medida de lo que faltaba desde el 2026-12-03 y ya no mide nada.
+
+**El lock, corregido.** Conservar las huellas viejas de spirv-cross y Metal era un error, y el auditor lo
+señaló: hacían del lock el registro de lo que probó **upstream**, no de lo que construye estos artefactos. Y
+ninguno de los dos valores es alcanzable aquí:
+
+| herramienta | el lock decía | lo que de verdad corre |
+|---|---|---|
+| spirv-cross | `d9dc197f061b42a5` (el binario de upstream) | `ab4e5ea02f71cdd4`, compilado de la fuente pinchada 1.4.363.0 commit `f11ba9f` por `tools/deps`, que es lo que `pinned_tools()` pone primero en el PATH (el de Homebrew, `242d2c694be3ec91`, no lo usa la build) |
+| Metal (macOS e iOS) | `32023.921 (metalfe-32023.921.6)` | `32023.922 (metalfe-32023.922.4)`, la única cadena Metal instalada |
+
+Así que el lock ahora nombra lo que corre, y **`dmsh_chain.py --check-tools` pasa en estricto, exit 0**, con el
+PATH que monta la build: la tolerancia de `own_compilers.py` ya no hace falta para este juego. Lo que probó
+upstream se guarda en `third_party/COPIES.md`, no en el lock. Un aviso para E5: sin `DEVELOPER_DIR`,
+`xcrun -sdk macosx metal --version` **no encuentra el compilador** en este Mac, así que la build tiene que
+llevarlo puesto.
+
+**`V` se movió otra vez: `b81744968b78` → `75e4fecce5f1`**, y corrige lo escrito más arriba: la biblioteca a
+construir es `b-75e4fecce5f1/`. No costó nada porque todavía no se había construido ninguna para la anterior
+(los tres sombreadores de la comprobación de punta a punta eran de un directorio temporal, no de una entrega).
+
+**Y una corrección a mi propio informe:** la comparación del traductor en E1 y E2 corrió con el spirv-cross de
+Homebrew en el PATH, no con el de la build. No afecta a nada de lo medido — spirv-cross corre **después** del
+traductor, y lo que se comparó fueron los `.spv` y `.res.json` que el traductor escribe — pero queda dicho.
+
+Lo que sigue pendiente es lo que dijo el auditor: construir los 1.004 para la cadena nueva, empaquetar, y
+después la prueba del dueño con esa app y sin mezclarla con las anteriores. Y el CVE-2026-111497 del
+ILCompiler 10.0.12 sigue siendo decisión suya.
+
+### S11, E5: dos defectos que sólo salen construyendo (2026-12-04)
+
+La build completa falló dos veces antes de llegar a los sombreadores, y las dos causas valían el intento.
+
+**1. `verify_prebuilt()` llevaba un día roto, y nadie lo sabía.** Compara el fichero `SHA256SUMS` **entero** con
+el contenido de `dmsh_xlate/` sólo:
+
+```python
+expected = {cada rel de SHA256SUMS}          # dmsh_xlate/dmsh_xlate  Y  nx_extract
+actual   = {ficheros dentro de dmsh_xlate/}  # nunca puede contener nx_extract
+if actual != expected: raise
+```
+
+En cuanto S11 añadió la línea de `nx_extract` (2026-12-03), el check empezó a fallar sobre un árbol **correcto**:
+`error: shader translator file set differs from SHA256SUMS`. No se notó durante un día porque ningún test lo
+ejecutaba y no hubo build completa en medio. Arreglado comparando sólo las líneas de `dmsh_xlate/` con esa
+carpeta — cada línea sigue verificada por digest, y lo que la comparación de conjuntos caza es un fichero
+**intruso** dentro de la carpeta del traductor, que ahora el error nombra. Y con cinco tests nuevos
+(`tests/test_s11_prebuilt.py`, suite de hwde 188 OK): el árbol real pasa su propio check, las dos líneas existen,
+un fichero plantado se caza, un byte cambiado se caza, y el programa es el que el lock nombra.
+
+**2. El compilador Metal no se encontraba, y el mensaje mandaba al sitio equivocado.** La build murió con
+«install it with `xcodebuild -downloadComponent MetalToolchain`» teniendo la cadena Metal instalada. La causa:
+
+```
+xcode-select -p  →  /Library/Developer/CommandLineTools     (no lleva metal)
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer  →  Apple metal version 32023.922
+```
+
+Una build que depende de que quien la lanza haya exportado `DEVELOPER_DIR` falla distinto para cada persona, así
+que `environment()` lo nombra cuando el llamante no lo ha puesto y hay un Xcode al que apuntar. El entorno sigue
+ganando, que es como se elige un segundo Xcode. Lo comprobé a propósito **sin** `DEVELOPER_DIR` en el entorno,
+para que lo pusiera el código y no yo.
+
+### Un tercer defecto: el `xcrun` que corre este proceso (2026-12-04)
+
+El arreglo anterior no bastó. `environment()` devuelve un diccionario para los *subprocesos*, y `package()`
+—que corre en este mismo proceso— le pregunta al compilador de Metal su versión para `build-info.json` sin
+pasar entorno:
+
+```
+build_hwde.py:242   subprocess.check_output(['xcrun','-sdk','macosx','metal','--version'], text=True)
+```
+
+Así que la build llegó hasta el final de los shaders y murió al empaquetar, con los 1.004 ya compilados:
+
+```
+[11:16:20] ✓ [5/6] Mac shaders (0:41): 1,004 of 1,004 shaders ready (0 from the cache)
+xcrun: error: unable to find utility "metal", not a developer tool or in PATH
+```
+
+La elección del Xcode pasa a `select_developer_dir()`, que escribe en `os.environ` y no sólo en el diccionario
+que se les pasa a los hijos; `environment()` la llama y hereda el valor. Medido a propósito sin `DEVELOPER_DIR`
+en el entorno:
+
+```
+before: None
+selected: /Applications/Xcode.app/Contents/Developer
+Apple metal version 32023.922 (metalfe-32023.922.4)
+```
+
+### E5, cierre: la app final y lo que lleva dentro (2026-12-04)
+
+Orden del auditor: quitar la dependencia restante, construir con herramientas correctamente identificadas y
+verificar que el paquete lleva esa cadena.
+
+**Las herramientas que esta build ejecutó de verdad**, no las que el lock decía antes. `tools_now()` bajo el
+PATH de la build, al lado del fichero de registro, línea por línea:
+
+```
+  dmsh_xlate       609d8495f8963913        dmsh_xlate      609d8495f8963913
+  xlate_source     5e6362881fe70ffc        xlate_source    5e6362881fe70ffc
+  spirv-cross      ab4e5ea02f71cdd4        spirv-cross     ab4e5ea02f71cdd4
+  metal_macosx     ...32023.922...         metal_macosx    ...32023.922...
+  metal_iphoneos   ...32023.922...         metal_iphoneos  ...32023.922...
+```
+
+`dmsh_chain.py --check-tools` sale 0 sin una sola línea de aviso. Ninguna discrepancia que resolver. Las rutas
+reales, para que conste cuál spirv-cross es:
+
+```
+spirv-cross  -> ~/Library/Caches/MacNativeGames/deps/spirv-cross-1.4.363.0-f11ba9f0b21b/bin/spirv-cross
+zstd         -> ~/Library/Caches/MacNativeGames/deps/zstd-1.5.7/bin/zstd
+metal        -> (no está en el PATH; se llama por xcrun con DEVELOPER_DIR)
+```
+
+**Los 1.004 de la cadena nueva.** Se compilaron enteros, sin caché, en la pasada de las 11:15
+(`1,004 of 1,004 shaders ready (0 from the cache)`) dentro de `b-75e4fecce5f1`; la pasada de las 11:20, la que
+terminó el paquete, los revalidó contra la caché (`1,004 from the cache`) y empaquetó. Ni un shader de otra
+cadena entró.
+
+**El paquete lleva esa cadena.** `HyruleWarriorsDE.app`, 13 GB, firmada y verificada
+(`codesign --verify --deep --strict` dentro de la build):
+
+```
+Contents/Resources/game/shader-cache/b-75e4fecce5f1      3.767 ficheros
+build-info.json  chain            75e4fecce5f1
+build-info.json  compiler         Apple metal version 32023.922 (metalfe-32023.922.4)
+build-info.json  repository_head  79cfd52a5f340ef456ae61a31f2d86edb005856e
+source/dm/gfx/nvn/dmsh_chain.h   #define DMSH_CHAIN "75e4fecce5f1"
+```
+
+**La dependencia de .NET.** El test del repo que lo mide pasó de rojo a verde, y es la única diferencia en toda
+la suite. 2.663 tests; en HEAD 7 fallos + 33 errores (40 nombres), ahora 6 + 33 (39 nombres), y el `diff` contra
+la línea base de HEAD tiene exactamente una línea:
+
+```
+36d35
+< FAIL: test_no_launcher_game_build_runs_the_dotnet_sdk
+```
+
+Ningún test nuevo falla respecto a HEAD —que es lo que esta comparación permite decir, y no "no hay
+regresiones"—, y el único que cambia es el que esta story existía para arreglar. Suite de hwde: 188 OK (27
+omitidos). `tests/test_offline_store`: 26 OK.
+
+Lo que falta de E5 es lo que no me toca: la prueba del dueño con **esta** app y ninguna anterior —título,
+película y entrada en combate—. Hasta entonces S11 sigue abierta.
+
+### E5 en producto: la sesión del dueño con la app final (2026-12-04)
+
+Albert jugó la app de la cadena `75e4fecce5f1` con un perfil desechable
+(`DM_HWDE_PROFILE=~/MacNativeGames-work/hwde/e5/profile`, la vía que ya tenía `launcher.c`), así que ni una
+línea de esta prueba cayó en `~/Library/Application Support/...` —carpeta que, dicho sea de paso, **no
+existía**: no había partida anterior con la que mezclarse—. Su veredicto, textual: *"se juega muy bien,
+desempeño correcto y pulido, gráficos impecables y lo mejor de todo ni un solo tartamudeo"*, y pasó la primera
+misión. Lo visual y el feel los sella él; esto es lo que el log de sesión mide, 2.306 líneas.
+
+**La cadena, desde dentro del producto.** Lo que ninguna comparación de ficheros acredita:
+
+```
+pipeline prewarm done: shaders 194 / render pipelines 182 / compute 0, background 49.5 ms;
+  shader keys not in the shader map (another game version) 0
+prewarm render rows: 182 reached compilation; 182 created, 0 failed
+```
+
+Cero shaders pedidos y no encontrados en `b-75e4fecce5f1`. El paquete lleva la cadena y el juego la consume.
+
+**Película.** Entera y cerrada limpia, con el ritmo de presentación cambiando solo y volviendo:
+
+```
+[nvn] the game sets present interval 1 → 2        (60 → 30 para la película)
+[movie] decoder destroyed: 176 packets in, 168 frames out; decoded 172 packets,
+        average 2.84 ms per packet, longest 78.28 ms
+[nvn] the game sets present interval 2 → 1        (vuelta a 60)
+```
+
+**Combate y misión.** 121.801 presentaciones y una entrega al display clavada a lo largo de 127.740 ticks:
+
+```
+submission ahead of target display p50 49.614 ms / min 49.450 ms
+audio #0 device callbacks 292000: 0 underruns, 0.0 ms zero-padded
+audren: rendered 624000 frames, 616484 of them not silent; render time mean 0.08 ms / max 0.26 (5 ms budget)
+16 save commits, el más lento clone + swap 849 us
+```
+
+Décimas de milisegundo de desviación en la entrega, a lo largo de una partida entera. Eso es lo que se siente
+como pulido, y es la medida de su "ni un solo tartamudeo".
+
+**Los 28.136 frames descartados no son tartamudeo, y hay que decir por qué.** A mitad de partida le dije que el
+contador seguía en 1.049; al cerrar estaba en 28.136, así que la frase se queda corta y la corrijo aquí. Los
+cinco parones del display link son estos, y los cinco llegan pegados a `oe focus state → 1`, la ventana
+perdiendo el foco:
+
+```
+stalled  23878 ms (26 ms of it active), dropped   702   (#1)
+stalled  14120 ms (35 ms of it active), dropped   343   (#2)
+stalled 571081 ms (37 ms of it active), dropped 16561   (#3)
+stalled 362607 ms (37 ms of it active), dropped 10524   (#4)
+stalled  21617 ms (30 ms of it active), dropped   631   (#5)
+```
+
+La clave está en el paréntesis: de 571 segundos de parón, **37 ms** tuvieron al juego intentando presentar. El
+resto es la ventana en segundo plano, donde macOS no dispara el display link y el fallback descarta lo que nadie
+iba a ver. 5 de 5 correlan con el foco. Ningún frame perdido mientras jugaba.
+
+**Un rojo, y es real: el rumble.** 10 líneas `[RED]` en 2.306, todas lo mismo:
+
+```
+[RED] haptics: Couldn’t communicate with a helper application.           (línea 354)
+[RED] haptics: ... (com.apple.CoreHaptics error -4810.)                  ×9
+```
+
+Ocho al empezar la partida (líneas 354-381) y dos sueltas después (1533, 1748). CoreHaptics no pudo hablar con
+su proceso auxiliar. No es gráficos ni rendimiento, no afecta a nada de lo anterior, y es su propio arreglo:
+queda **pendiente**, medido y sin diagnosticar.
+
+**Cierre.** `received Mac game window closed: graceful exit` → `graphics suspended: in-flight GPU work drained`
+→ `graceful exit done (0.009 s)`. Sin fuga, sin bloqueo, sin un error en el apagado.
+
+### E5, la última pieza: la recarga del progreso (2026-12-04)
+
+Relanzada la misma app con el mismo perfil. Lo que el host le entregó a la nueva sesión es, byte a byte, lo que
+la anterior escribió al cerrar:
+
+```
+save/zmha.bin    6d007c83…  →  save.work/zmha.bin    6d007c83…
+save/zmhasd.bin  dd7fa579…  →  save.work/zmhasd.bin  dd7fa579…
+fs mount save: → …/profile/save.work (transactional save: work directory, swapped in atomically on Commit)
+```
+
+Y el arranque calentó **más** que el primero, porque aprendió de la partida: `prewarm done: shaders 225 /
+render pipelines 234` contra 194/182, con los 83 renglones que la sesión dejó en `pso_user.tsv`. Cero `[RED]`
+en este arranque, el rumble incluido: falla cuando el juego pide vibración por primera vez, no al arrancar.
+
+El dueño confirmó en pantalla que la primera misión vuelve pasada. **E5 cerrada y S11 cerrada**, a falta del GO
+del auditor para subir: nada commiteado todavía.
+
+Lo que S11 deja abierto, declarado y no implementado:
+
+- **El rumble.** `com.apple.CoreHaptics error -4810` y «couldn't communicate with a helper application». Su
+  propio arreglo, sin diagnosticar.
+- **Las nueve normas de empaquetado** declaradas una por una más arriba. No el test: corrección mía, porque
+  lo dejé escrito como rojo pendiente y no lo es. `games/hwde/build.py` entró en `PATHS`/`BUILD_SCRIPTS`
+  dentro de S10 (`334edd5a`), y medido hoy `tests/test_packaging_standard` da 8 tests OK. Que el test pase no
+  convierte las nueve carencias en cumplidas: siguen siendo carencias, y siguen siendo su propia épica.
+
+Lo que S11 **cierra**: `test_no_launcher_game_build_runs_the_dotnet_sdk` pasó a verde y es la única diferencia
+en 2.663 tests respecto a HEAD. El muro que impedía que el Launcher publicado construyese este juego por .NET
+ya no está.

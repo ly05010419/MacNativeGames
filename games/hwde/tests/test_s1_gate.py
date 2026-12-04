@@ -172,11 +172,15 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
         # 19 until 2026-12-03, 20 since: front_settings.h, for the movie's own four fields in DmMacSettings
         # (S9). The movie had to become fields of its own, because folding it into the game's picture or
         # its FPS is the one thing the panel must not do.
+        # 23 until 2026-12-04, 26 since (S11): runtime/gfx/tools/dmsh_chain.py, and the two files it generates,
+        # runtime/gfx/tools/dmsh_chain.lock and runtime/gfx/nvn/dmsh_chain.h (V moved 37275f7782d0 -> b81744968b78). The chain measured three DLLs
+        # beside a generic .NET launcher; the translator is now one program compiled ahead of time, so those
+        # DLLs are gone and it measures the program. The donor still loads DLLs, so the edit is ours.
         # 20 until 2026-12-03, 23 since (S11): prebuilt/macos-arm64/SHA256SUMS, prebuilt/macos-arm64/README.md
         # and THIRD_PARTY_NOTICES.md. The extractor stopped being a .NET program the player's Mac has to run,
         # and the binary this repository now compiles itself has to be recorded somewhere a person reads: its
         # digest, its provenance, and what it redistributes. Three donor files, three declared adaptations.
-        assert len(declared) == 23, f'the number of adapted copies moved: {len(declared)}'
+        assert len(declared) == 26, f'the number of adapted copies moved: {len(declared)}'
         # the two counts README.md gives a reader, measured rather than typed
         readme = (GAME / 'README.md').read_text()
         where = {}
@@ -241,7 +245,7 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
             root = Path(tmp)
             only = {'commit': manifest['commit'],
                     'files': [dict(e) for e in manifest['files'] if e['destination'] in adapted()]}
-            assert len(only['files']) == 23, len(only['files'])
+            assert len(only['files']) == 26, len(only['files'])
             for entry in only['files']:
                 target = root / entry['destination']
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -464,9 +468,29 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
                 'tests/panel_movie_probe.m',             # ours: S9, the real panel built and read in three states
                 'prebuilt/macos-arm64/nx_extract',       # ours: S11, the extractor compiled here by NativeAOT,
                                                          # so the player's Mac runs no .NET to read the card
+                'prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate',
+                                                         # ours: S11, the shader translator, the same way. It
+                                                         # replaced 12 copied files (a .NET apphost and its
+                                                         # DLLs, declared from games/aoc) with one program
+                                                         # compiled from nxnative's pinned source plus this
+                                                         # port's patch -- so the chain now fingerprints the
+                                                         # program that runs, not DLLs beside a generic host
                 'prebuilt/macos-arm64/dotnet-runtime.LICENSE',   # ours: the MIT text that binary links in
                 'tools/nx_extract/publish_native.sh',    # ours: S11, the only way to rebuild that binary, and
                                                          # a development tool -- no build of the game runs it
+                'tools/dmsh_xlate/publish_native.sh',    # ours: S11, the same for the shader translator -- it
+                                                         # builds nxnative's pinned source, which this
+                                                         # repository deliberately does not carry, so the
+                                                         # script is the whole record of how that binary is
+                                                         # made and what it is verified against
+                'tools/dmsh_xlate/patches/0001-fetch1d-json-without-the-generic-add.patch',
+                                                         # ours: S11, the one line of that pinned source this
+                                                         # port changes. NativeAOT has no JsonTypeInfo for
+                                                         # System.Int32, so the fetch1d reflection threw and
+                                                         # 20 of 61 jobs wrote no .res.json (2026-12-04). The
+                                                         # script applies it to a copy, after checking the
+                                                         # sources against the pin, so provenance is the
+                                                         # commit AND this patch, both printed when it builds
                 'runtime/gfx/nvn/nvn_abi_assert.h'}      # generated by abi_gate.py --emit-header
         # Only this game's python tests are out of scope, not any path with "tests" in it: the donor's own C
         # test bank under runtime/gfx/tests IS in the manifest (44 files), and excluding it by name made a
@@ -874,11 +898,23 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
         assert '@"aoc"' not in front, 'the donor id is still in the copy'
         ledger = json.loads((REPO / 'tools/translator_changes.json').read_text())['translators']
         ours = [k for k in ledger if k.startswith('games/hwde/')]
-        assert len(ours) == 2, f'the translator this folder carries must be recorded: {ours}'
-        donor = 'games/aoc/prebuilt/macos-arm64/dmsh_xlate'
-        for key in ours:
-            assert ledger[key]['code_sha256'] == ledger[f'{donor}/{Path(key).name}']['code_sha256'], \
-                f'{key}: no longer the same program as the donor, so players would re-translate'
+        # 2 until 2026-12-04, 1 since (S11): the translator was framework-dependent .NET, so the folder carried
+        # a launcher AND the dmsh_xlate.dll it loaded, and both were recorded. It is now one program compiled
+        # ahead of time, so there is one file to record. What used to hold it to the donor was byte equality
+        # with games/aoc's; that cannot hold any more, because this program is compiled here from nxnative's
+        # pinned source plus this port's patch. What replaces it is a measurement, not a hash: on the whole
+        # corpus, in 250 translator calls, the two write 1,254 SPIR-V, 10 geometry .reader.spv and 1,254
+        # .res.json byte for byte identical, with exit code 0 in all of them, so no player re-translates a
+        # shader (games/hwde/docs/reference/game-facts.md, "E2 completa sobre el binario final"). The entry's
+        # own necessary/evidence fields carry that; test_translator_changes.py is what holds them.
+        assert ours == ['games/hwde/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate'], \
+            f'the translator this folder carries must be recorded, and only it: {ours}'
+        assert ledger[ours[0]]['code_sha256'] != \
+            ledger['games/aoc/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate']['code_sha256'], \
+            'this is the donor\'s program again: then it needs .NET, which the Launcher does not carry'
+        last = ledger[ours[0]]['history'][-1]
+        assert '1,254' in last['necessary'] and 'NativeAOT' in last['why'], \
+            'the entry that made it ours must say why, and answer it with the comparison, not with a hash'
 
 
 if __name__ == '__main__':

@@ -707,12 +707,17 @@ def profile_files(g):   # every file of the game profile (game.tsv and its table
 
 
 # ---- Steps ----
-def check_prereqs(env, xlate, mac=False):   # mac: a Mac-only build (PLATFORM 'mac'), which needs no xcodegen and compiles shaders only for macOS
+def check_prereqs(env, xlate, mac=False, dotnet=True):   # mac: a Mac-only build (PLATFORM 'mac'), which needs no xcodegen and compiles shaders only for macOS
+    # dotnet: only build_nx_extract runs the .NET SDK. MacNativeGames (HWDE, S11, 2026-12-04): on the --extracted
+    # path nothing does -- the extractor is the repository's prebuilt NativeAOT one (scripts/extract_hwde.py) and
+    # the translator is now compiled ahead of time too -- so requiring the SDK there would demand a tool no step
+    # runs, and the released Launcher carries none (tools/deps/offline.py NOT_CARRIED).
     missing = [m for m in ('lz4.block', 'capstone', 'fontTools') if not _importable(m)] + ([] if _importable('compression.zstd') or _importable('backports.zstd') else ['backports.zstd'])   # zstd: built in from Python 3.14
     if missing: raise BuildError(f'the current Python ({sys.executable}) is missing modules: {", ".join(missing)} (pip install lz4 capstone fonttools backports.zstd; backports.zstd only before Python 3.14)')
     deps = "comes with the build: MacNativeGames' tools/deps, which scripts/build_<game>.py puts first on PATH"   # MacNativeGames: no Homebrew
     tools = {'xcodebuild': 'Xcode', 'xcodegen': deps, 'dotnet': deps, 'zstd': deps, 'spirv-cross': deps, 'make': 'Xcode'}
     if mac: del tools['xcodegen']
+    if not dotnet: del tools['dotnet']
     gone = [f'{t} ({how})' for t, how in tools.items() if not shutil.which(t, path=env['PATH'])]
     if gone: raise BuildError('tools not found: ' + ', '.join(gone))
     mtl = subprocess.run(['xcrun', '-sdk', 'macosx' if mac else 'iphoneos', 'metal', '--version'], capture_output=True, text=True, env=env)   # Xcode 26 and later install the Metal toolchain separately
@@ -1518,7 +1523,7 @@ def extracted_main(args):
             if name not in ('shader_map.tsv','shader_facts.tsv','shader_pairs.tsv') and not g.table(name).exists():
                 g.table(name).write_text(text)
         xlate=repo/'dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate'
-        check_prereqs(env,xlate,mac=True)
+        check_prereqs(env,xlate,mac=True,dotnet=False)   # no step on this path runs the .NET SDK (see check_prereqs)
         sh=work/'shader'
         # Tables are generated privately from this input, never another game's map.
         # MacNativeGames (HWDE): capture the shaders the game compiles at run time BEFORE splitting, as the full

@@ -44,6 +44,10 @@ NOT_FETCHED = {
     'games/hwde/tools/nx_extract/publish_native.sh': 'rebuilds the prebuilt extractor the repository holds, and the'
                                                      ' package it is compiled from (a development tool: a build runs'
                                                      ' the binary, scripts/extract_hwde.py PREBUILT)',
+    'games/hwde/tools/dmsh_xlate/publish_native.sh': 'rebuilds the prebuilt shader translator the repository holds,'
+                                                     ' and fetches the pinned nxnative source it is compiled from --'
+                                                     ' which this repository deliberately does not carry (a'
+                                                     ' development tool: a build runs the binary)',
 }
 NOT_FETCHED_PINS = {
     'PYTHON_ENVIRONMENTS': 'tools/ui_pack, a development tool, not a game build',
@@ -70,6 +74,7 @@ SDK_NOT_IN_A_BUILD = {
     # the only one here that rebuilds an extractor rather than a shader translator: this game reads its card with a
     # program of its own, and S11 made that program one the player's Mac runs without any .NET (2026-12-03)
     'games/hwde/tools/nx_extract/publish_native.sh': 'rebuilds the prebuilt extractor the repository holds (a development tool)',
+    'games/hwde/tools/dmsh_xlate/publish_native.sh': 'rebuilds the prebuilt shader translator the repository holds (a development tool)',
 }
 
 
