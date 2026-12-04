@@ -27,7 +27,8 @@ FORMAT = 1
 BACKUP_JSON = 'backup.json'
 HASH_LIMIT = 2 * 1024 * 1024 * 1024       # larger single files are listed by size only, never read whole
 
-PROFILE_ENV = {'totk': 'TOTK_PROFILE_DIR', 'botw': 'TOTK_PROFILE_DIR', 'oot': 'TOTK_PROFILE_DIR', 'acnh': 'TOTK_PROFILE_DIR', 'eow': 'TOTK_PROFILE_DIR',
+PROFILE_ENV = {'totk': 'TOTK_PROFILE_DIR', 'botw': 'TOTK_PROFILE_DIR', 'oot': 'TOTK_PROFILE_DIR', 'fefw': 'TOTK_PROFILE_DIR',
+               'acnh': 'TOTK_PROFILE_DIR', 'eow': 'TOTK_PROFILE_DIR',
                'odyssey': 'TOTK_PROFILE_DIR', 'xc3': 'TOTK_PROFILE_DIR', 'mvdk': 'TOTK_PROFILE_DIR',
                'wonder': 'TOTK_PROFILE_DIR', 'ssbu': 'TOTK_PROFILE_DIR', 'ot0': 'TOTK_PROFILE_DIR',
                'ori': 'TOTK_PROFILE_DIR', 'pokesv': 'PSV_PROFILE_DIR', 'pla': 'TOTK_PROFILE_DIR',

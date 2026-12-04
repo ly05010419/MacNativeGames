@@ -42,8 +42,8 @@ TITLES = {
 # A game whose buttons' uses are not confirmed yet names them by the button alone (Ocarina of Time, 2026-11-13; the uses
 # in TITLES are Zelda TotK / BotW's).
 PLAIN = {'a': 'A', 'b': 'B', 'x': 'X', 'y': 'Y', 'plus': 'Plus', 'minus': 'Minus'}
-PLAIN_GAMES = ('oot', 'eow', 'xc3')   # Echoes of Wisdom (2026-11-17): its uses are not all confirmed either (games/eow/README.md);
-# nor are Xenoblade Chronicles 3's (2026-12-01)
+PLAIN_GAMES = ('oot', 'fefw', 'eow', 'xc3')   # Echoes of Wisdom (2026-11-17): its uses are not all confirmed either (games/eow/README.md);
+# nor are Xenoblade Chronicles 3's (2026-12-01) or Fortune's Weave's
 
 
 def titles(game):

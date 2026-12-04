@@ -54,7 +54,7 @@ def same_version(plan, update_plan):
     when it is known: a card image without [vNNN] in its name, or files of another version, take the full build."""
     if update_plan.get('game') != plan.get('game'):
         return False
-    if plan['game'] == 'oot':   # one version is built (131072), checked by the build itself
+    if plan['game'] in ('oot', 'fefw'):   # one version is built (131072), checked by the build itself
         return True
     if plan['game'] == 'tmnt':
         return update_plan.get('version') == 'v0' and not plan.get('update')

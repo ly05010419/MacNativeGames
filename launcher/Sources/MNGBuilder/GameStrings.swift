@@ -11,7 +11,8 @@ enum GameCatalog {
     static let all = ["oot", "totk", "botw", "eow", "odyssey", "dkb", "acnh", "pkp", "dread", "tmnt",   // Donkey Kong ahead of Animal Crossing (user 2026-11-20: "大金刚 往前一格")
                       "xc3", "kirby", "mvdk", "wonder",   // user 2026-12-01: "加入 建议第一批", after the ten; Mac only, no iPhone / iPad build
                       "ssbu", "ot0", "ori",   // user 2026-12-01: "第一档 加入", after those; Mac only too
-                      "pokesv", "pla", "unicorn", "by3", "alc", "lm3", "p5r"]   // the third batch (2026-12-01), after those
+                      "pokesv", "pla", "unicorn", "by3", "alc", "lm3", "p5r",   // the third batch (2026-12-01), after those
+                      "fefw"]
     /// The ones with an iPhone / iPad build in this repository (games/totk/ios: totk, botw, dkb, pkp; games/oot/ios;
     /// games/dread/ios; games/tmnt/ios; the ports of games/totk/ios/tools/build_port_ipa.py: odyssey, acnh, pla): the
     /// iPhone Launcher looks for their apps (their URL schemes). Not Persona 5 Royal: its games/p5r/ios build stops
@@ -49,6 +50,7 @@ extension T {
     static func gameName(_ g: String) -> String {
         switch g {
         case "oot": return s("Zelda: Ocarina of Time", "塞尔达传说 时之笛")
+        case "fefw": return s("Fire Emblem: Fortune's Weave", "火焰纹章：万缕千丝")
         case "totk": return s("Zelda: Tears of the Kingdom", "塞尔达传说 王国之泪")
         case "botw": return s("Zelda: Breath of the Wild", "塞尔达传说 旷野之息")
         case "dkb": return s("Donkey Kong Bananza", "大金刚 Bananza")
@@ -80,6 +82,7 @@ extension T {
         case "totk": return "Mac · iPhone · iPad · Vision Pro"
         case "botw": return "Mac · iPhone · iPad"
         case "oot": return "Switch 2 · Mac"
+        case "fefw": return s("Switch 2 · Mac · early", "Switch 2 · Mac · 早期")
         case "acnh": return s("Mac · experimental", "Mac · 实验性")
         case "eow": return s("Mac · early", "Mac · 早期")
         case "odyssey": return s("Mac · early", "Mac · 早期")
@@ -93,6 +96,7 @@ extension T {
     static func gameColors(_ g: String) -> [Color] {
         switch g {
         case "oot": return [Color(red: 0.16, green: 0.42, blue: 0.30), Color(red: 0.05, green: 0.18, blue: 0.14)]
+        case "fefw": return [Color(red: 0.68, green: 0.22, blue: 0.20), Color(red: 0.24, green: 0.08, blue: 0.12)]
         case "totk": return [Color(red: 0.20, green: 0.55, blue: 0.62), Color(red: 0.06, green: 0.20, blue: 0.30)]
         case "botw": return [Color(red: 0.35, green: 0.45, blue: 0.62), Color(red: 0.10, green: 0.14, blue: 0.24)]
         case "dkb": return [Color(red: 0.85, green: 0.42, blue: 0.12), Color(red: 0.40, green: 0.12, blue: 0.08)]

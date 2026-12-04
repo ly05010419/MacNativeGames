@@ -15,7 +15,9 @@ OOT_TITLE = '0400486024DEC000'
 OOT_VERSION = 131072   # the version games/oot/scripts/import_nup.py imports
 BANANZA_TITLE = '040074A01BF12000'
 BANANZA_VERSION = 458752   # its 3.2.0 update: build_app.py NS2, games/dkb/assets/expected-v458752.json
-BUILT = {OOT_TITLE: OOT_VERSION, BANANZA_TITLE: BANANZA_VERSION}
+FEFW_TITLE = '04007EF01F8AE000'
+FEFW_VERSION = 131072   # Fortune's Weave 1.1.1 update: build_app.py NS2, games/fefw/assets/expected-v131072.json
+BUILT = {OOT_TITLE: OOT_VERSION, BANANZA_TITLE: BANANZA_VERSION, FEFW_TITLE: FEFW_VERSION}
 READ_ERRORS = (NupError, OSError, ValueError, struct.error, IndexError)
 
 

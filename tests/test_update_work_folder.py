@@ -112,9 +112,14 @@ class UpdatesUseIt(unittest.TestCase):
 
     def test_ocarina_of_time(self):
         source = (ROOT / 'update_runtime.py').read_text()
-        self.assertIn("build_app.recorded_work_folder(app, 'OcarinaOfTime_build')", source)
+        self.assertIn('build_app.recorded_work_folder(app, name)', source)
+        self.assertIn('build_app.recorded_work_folder(app, fallback_work)', source)
+        self.assertIn("'OcarinaOfTime_build'", source)
+        self.assertIn("'FortunesWeave_build'", source)
         oot = (ROOT / 'games/oot/build.py').read_text()
         self.assertNotIn("else app.parent/'OcarinaOfTime_build'", oot)
+        fefw = (ROOT / 'games/fefw/build.py').read_text()
+        self.assertNotIn("else app.parent/'FortunesWeave_build'", fefw)
 
 
 if __name__ == '__main__':

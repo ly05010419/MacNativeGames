@@ -118,6 +118,7 @@ final class Model: ObservableObject {
         "totk": ["settings", "mods", "controls", "storage", "saves"],
         "botw": ["settings", "mods", "controls", "storage", "saves"],
         "oot": ["controls", "storage", "saves"],
+        "fefw": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
         "acnh": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
         "eow": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
         "odyssey": ["controls", "storage", "saves"],

@@ -52,14 +52,15 @@ def runtime_name(version):
 # the game; user 2026-11-22: "时之笛的运行时改成发布时编好"). Its build still compiles the game's shader libraries with
 # Xcode's Metal compiler (classify.oot_needs_metal): those are made from the player's game files.
 OOT_PROGRAMS = {'oot-native': 'oot-native', 'oot-pool-sources-list': 'pool-sources-list'}   # name here: name in build/
-NAMES = (*(runtime_name(v) for v in TOTK_VERSIONS), 'spirv-cross', 'warm-metal-cache', 'hactool', *OOT_PROGRAMS)
+FEFW_PROGRAMS = {'fefw-native': 'fefw-native', 'fefw-pool-sources-list': 'pool-sources-list'}
+NAMES = (*(runtime_name(v) for v in TOTK_VERSIONS), 'spirv-cross', 'warm-metal-cache', 'hactool', *OOT_PROGRAMS, *FEFW_PROGRAMS)
 
 # The runtimes map the game's code into executable memory at start (games/totk/runtime/loader.c seal: mprotect to
 # PROT_EXEC). A process signed with the hardened runtime that does this without the entitlements that permit it is killed
 # by macOS (SIGKILL, exit 137), so a runtime signed hardened but without them fails every build's runtime probe: the
 # update dies with "the new runtime does not load the app's game files". These are the runtimes (not spirv-cross, the
 # warm-up tool, hactool or the pool-sources list, which map no guest code) and the entitlements they need.
-RUNTIME_NAMES = (*[runtime_name(v) for v in TOTK_VERSIONS], 'oot-native')
+RUNTIME_NAMES = (*[runtime_name(v) for v in TOTK_VERSIONS], 'oot-native', 'fefw-native')
 RUNTIME_ENTITLEMENTS = '''<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -259,13 +260,15 @@ def build(source):
         build_app.build_warm_tool(totk, logs, env)
         shutil.copy2(totk / 'build/warm-metal-cache', out / 'warm-metal-cache')
         shutil.copy2(build_app.build_hactool(totk, logs), out / 'hactool')
-        oot_work = Path(tempfile.mkdtemp(prefix='mng-prebuilt-oot-'))   # make's WORK: outside the source, with no space
-        build_app.run(['make', '-C', source / 'games/oot', f'-j{jobs}', f'WORK={oot_work}', 'runtime'], logs / 'oot.log', env=env)
-        for name, made in OOT_PROGRAMS.items():
-            shutil.copy2(oot_work / 'build' / made, out / name)
-            if name in RUNTIME_NAMES:
-                sign_runtime(name)
-        shutil.rmtree(oot_work, ignore_errors=True)
+        for game_dir, target, programs in (('oot', 'runtime', OOT_PROGRAMS), ('fefw', 'binaries', FEFW_PROGRAMS)):
+            game_work = Path(tempfile.mkdtemp(prefix=f'mng-prebuilt-{game_dir}-'))   # make's WORK: outside the source, with no space
+            build_app.run(['make', '-C', source / 'games' / game_dir, f'-j{jobs}', f'WORK={game_work}', target],
+                          logs / f'{game_dir}.log', env=env)
+            for name, made in programs.items():
+                shutil.copy2(game_work / 'build' / made, out / name)
+                if name in RUNTIME_NAMES:
+                    sign_runtime(name)
+            shutil.rmtree(game_work, ignore_errors=True)
     check_macos_min(out)
     files ={n: {'sha256': _sha256(out / n), 'bytes': (out / n).stat().st_size} for n in NAMES}
     (out / 'manifest.json').write_text(json.dumps({'schema': SCHEMA, 'commit': commit, 'files': files}, indent=1) + '\n')

@@ -593,7 +593,7 @@ def app_game_data(app, version):
     return Path(app) / f'Contents/Helpers/GameData-{version}.bundle' if app else None
 
 
-def adopt_game_data(tree, app, version, folder, logs, *, index=None):
+def adopt_game_data(tree, app, version, folder, logs, *, index=None, expected_romfs=None):
     """The verified RomFS image of version taken from the app this build replaces (-o), instead of extracting it from the
     game file again: the app carries it in Contents/Helpers/GameData-<version>.bundle. Taken only when its size and SHA-256
     are the verified ones (expected-<version>.json), so folder ends with the image an extraction makes; it is indexed by
@@ -605,7 +605,7 @@ def adopt_game_data(tree, app, version, folder, logs, *, index=None):
     by import_dump.py from the dump folder's listing."""
     bundle = app_game_data(app, version)
     image = bundle / 'Contents/Resources/romfs.bin' if bundle else None
-    want = VERSIONS[version]['romfs']
+    want = expected_romfs or VERSIONS[version]['romfs']
     try:
         if image is None or not image.is_file() or image.stat().st_size != want['size']:
             return False
@@ -3018,6 +3018,8 @@ def main_ns2(args, dump):
     title = ns2_source_title(dump)
     if title == '0400486024DEC000':
         return build_oot(args, dump)
+    if title == '04007EF01F8AE000':
+        return build_fefw(args, dump)
     g = NS2.get(title or '')
     if not g:
         raise BuildError(f'{dump}: not a supported Switch 2 dump (title {title or "unknown"}); supported: '
@@ -3443,24 +3445,34 @@ def parse_args(argv):
     return ap.parse_args(argv)
 
 
-def build_oot(args, source):
-    # OOT carries its own runtime, GPU backend, rewriter and build inputs.
+def _build_standalone_ns2(args, source, version, executable, depth_mode):
     codec_libraries(args.platform)   # its Makefile links opus, libvpx and dav1d; an iOS build's build_deps.py runs cmake
     import importlib.util
-    spec = importlib.util.spec_from_file_location('oot_build', REPO / 'games/oot/build.py')
+    folder = REPO / f'games/{version}'
+    spec = importlib.util.spec_from_file_location(f'{version}_build', folder / 'build.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     try:
         out, tree, expected, shader_chain = module.build(args, source)
     except ValueError as e:   # the port's checks say what stopped it; the player reads it on the ERROR line (#2070)
         raise BuildError(str(e)) from e
-    record_ns2_device_build(tree, out, dict(version='oot', expected=expected, folder=REPO / 'games/oot',
-                           executable='OcarinaOfTime', depth_mode='runtime-device-state',
+    record_ns2_device_build(tree, out, dict(version=version, expected=expected, folder=folder,
+                           executable=executable, depth_mode=depth_mode,
                            shader_chain=shader_chain), args)
 
 
+def build_oot(args, source):
+    # OOT carries its own runtime, GPU backend, rewriter and build inputs.
+    return _build_standalone_ns2(args, source, 'oot', 'OcarinaOfTime', 'runtime-device-state')
+
+
+def build_fefw(args, source):
+    # Fire Emblem: Fortune's Weave carries its own runtime, GPU backend, rewriter and build inputs.
+    return _build_standalone_ns2(args, source, 'fefw', 'FortunesWeave', 'zero')
+
+
 def check_nup(source):
-    """The game of a .nup, from its package table (#2333); only Ocarina of Time 2.0.0 and Bananza 3.2.0 are built from one."""
+    """The game of a .nup, from its package table (#2333); Ocarina of Time 2.0.0, Bananza 3.2.0 and Fortune's Weave 1.1.1 are built from one."""
     from tools import nup_title
     try:
         title, versions = nup_title.read(source)
@@ -3469,8 +3481,9 @@ def check_nup(source):
     if not nup_title.builds(title, versions):
         have = ', '.join(nup_title.version_name(v, title) for v in versions)
         raise BuildError(f'{source.name}: title {title} version {have}; only Ocarina of Time '
-                         f'{nup_title.version_name(nup_title.OOT_VERSION)} and Donkey Kong Bananza 3.2.0 '
-                         f'(v{nup_title.BANANZA_VERSION}) are built from a .nup')
+                         f'{nup_title.version_name(nup_title.OOT_VERSION)}, Donkey Kong Bananza 3.2.0 '
+                         f'(v{nup_title.BANANZA_VERSION}) and Fire Emblem: Fortune\'s Weave 1.1.1 '
+                         f'(v{nup_title.FEFW_VERSION}) are built from a .nup')
     return title
 
 
@@ -3480,7 +3493,11 @@ def main(argv):
         from tools import nup_title
         source = args.game.expanduser().resolve()
         title = check_nup(source)
-        return build_oot(args, source) if title == nup_title.OOT_TITLE else main_ns2(args, source)
+        if title == nup_title.OOT_TITLE:
+            return build_oot(args, source)
+        if title == nup_title.FEFW_TITLE:
+            return build_fefw(args, source)
+        return main_ns2(args, source)
     if args.game.expanduser().is_dir():   # a Switch 2 dump folder
         return main_ns2(args, args.game.expanduser().resolve())
     if not args.keys:

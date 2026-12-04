@@ -235,6 +235,10 @@ def _nup(path, inside):
         have, need = ', '.join(map(nup_title.version_name, versions)), nup_title.version_name(nup_title.OOT_VERSION)
         note = t(f'this Ocarina of Time .nup is version {have}; the build needs {need}',
                  f'这个时之笛 .nup 的版本是 {have}，打包需要 {need}')
+    elif title == repo.FEFW_TITLE:
+        have, need = ', '.join(map(nup_title.version_name, versions)), nup_title.version_name(nup_title.FEFW_VERSION, title)
+        note = t(f"this Fire Emblem: Fortune's Weave .nup is version {have}; the build needs {need}",
+                 f'这个火焰纹章：万缕千丝 .nup 的版本是 {have}，打包需要 {need}')
     elif game := repo.game_of_title(title):
         name = repo.GAMES.get(game, game)
         note = t(f'{name} is not built from a .nup: drop its dump folder (base/, updates/)',
@@ -327,14 +331,21 @@ def no_metal_compiler():
     return repo.build_app().metal_compiler() is None
 
 
-def oot_needs_metal():
-    """Ocarina of Time compiles its 40,000-odd shaders into libraries with Xcode's Metal compiler (games/oot/scripts/
-    build_shader_libs.py stops without it, after the translation), where the other games need only the command line
-    tools: said before its build or update starts (user 2026-11-17: "修")."""
+def needs_metal(game='oot'):
+    if game == 'fefw':
+        return t("Fire Emblem: Fortune's Weave compiles its shaders with Xcode's Metal compiler: install the full Xcode and its Metal toolchain "
+                 '(Xcode › Settings › Components › Metal Toolchain, or xcodebuild -downloadComponent MetalToolchain)',
+                 '火焰纹章：万缕千丝要用 Xcode 的 Metal 编译器编着色器：请安装完整的 Xcode 和它的 Metal 工具链'
+                 '（Xcode › 设置 › 组件 › Metal Toolchain，或 xcodebuild -downloadComponent MetalToolchain）')
     return t('Ocarina of Time compiles its shaders with Xcode\'s Metal compiler: install the full Xcode and its Metal toolchain '
              '(Xcode › Settings › Components › Metal Toolchain, or xcodebuild -downloadComponent MetalToolchain)',
              '时之笛要用 Xcode 的 Metal 编译器编着色器：请安装完整的 Xcode 和它的 Metal 工具链'
              '（Xcode › 设置 › 组件 › Metal Toolchain，或 xcodebuild -downloadComponent MetalToolchain）')
+
+
+def oot_needs_metal():
+    """Ocarina of Time compiles its 40,000-odd shaders into libraries with Xcode's Metal compiler."""
+    return needs_metal('oot')
 
 
 def _hfs0_names(f, offset, length):
@@ -411,7 +422,7 @@ def card_update_ncas(path):
 # The games whose Mac build tools/prebuilt.py covers (build_app.py's runtimes of games/totk/Makefile), so a release's
 # Launcher builds them with no developer tools; Ocarina of Time needs Xcode (oot_needs_metal), which brings them. The
 # others (dread, tmnt, acnh: their own games/<game>/build.py) compile on this Mac.
-PREBUILT_GAMES = {'totk', 'botw', 'dkb', 'pkp', 'oot'}
+PREBUILT_GAMES = {'totk', 'botw', 'dkb', 'pkp', 'oot', 'fefw'}
 
 
 def no_developer_tools():
@@ -493,8 +504,8 @@ def _plan(items, work=None, open_fonts=False):
                              'Wild build, drop their shared-fonts folder too',
                              '没有放系统字体：打包会用开源的 Noto 字体（只下载一次），工作目录里已有字体就用已有的；'
                              '想用王国之泪或旷野之息打包留下的固件字体，把那个 shared-fonts 文件夹也放进来'))
-        if p.game == 'oot' and no_metal_compiler():
-            p.blocks.append(oot_needs_metal())
+        if p.game in ('oot', 'fefw') and no_metal_compiler():
+            p.blocks.append(needs_metal(p.game))
             p.tool_blocks.append(p.blocks[-1])   # the Launcher shows it with this Mac's other needs, at the build
             p.tool_needs.append('metal')
         return p

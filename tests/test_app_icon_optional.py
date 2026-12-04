@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-CALLERS = ('build_app.py', 'games/oot/build.py')
+CALLERS = ('build_app.py', 'games/oot/build.py', 'games/fefw/build.py')
 
 
 def source_spec_calls(path):

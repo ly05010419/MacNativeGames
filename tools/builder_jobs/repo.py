@@ -26,6 +26,7 @@ GAMES = {
     'totk': 'Tears of the Kingdom',
     'botw': 'Breath of the Wild',
     'oot': 'Ocarina of Time',
+    'fefw': "Fire Emblem Fortune's Weave",   # games/fefw/build.py APP_BUNDLE_NAME (no ':' in .app or backup folder names)
     'dkb': 'Donkey Kong Bananza',
     'pkp': 'Pokémon Pokopia',
     'dread': 'Metroid Dread',
@@ -53,6 +54,7 @@ GAMES = {
     'p5r': 'Persona 5 Royal',   # games/p5r/build.py APP_NAME (scripts/package_app.py NAME)
 }
 OOT_TITLE = '0400486024DEC000'   # build_app.main_ns2
+FEFW_TITLE = '04007EF01F8AE000'
 # The base title IDs of the ports added 2026-12-01 (their updates and add-ons are told by build_app.title_kind)
 PORT_TITLES = {'010074F013262000': 'xc3',      # games/xc3/game.json title_id
                '01004D300C5AE000': 'kirby',    # games/kirby/scripts/build_kirby.py TITLE_ID
@@ -72,7 +74,7 @@ PORT_TITLES = {'010074F013262000': 'xc3',      # games/xc3/game.json title_id
 
 # The games/ folders each game's Mac build reads (Breath of the Wild: Tears of the Kingdom's code and its own shader list;
 # Bananza and Pokopia: Tears of the Kingdom's code and their own assets). tools/launcher_source.py carries these alone.
-GAME_FOLDERS = {'totk': ('totk',), 'botw': ('totk', 'botw'), 'oot': ('oot', 'totk'), 'dkb': ('totk', 'dkb'),
+GAME_FOLDERS = {'totk': ('totk',), 'botw': ('totk', 'botw'), 'oot': ('oot', 'totk'), 'fefw': ('fefw',), 'dkb': ('totk', 'dkb'),
                 'pkp': ('totk', 'pokopia'), 'dread': ('dread',), 'tmnt': ('tmnt',), 'acnh': ('acnh',), 'eow': ('eow',),
                 'odyssey': ('odyssey',), 'xc3': ('xc3',), 'kirby': ('kirby',), 'mvdk': ('mvdk',), 'wonder': ('wonder',),
                 'ssbu': ('ssbu',), 'ot0': ('ot0',), 'ori': ('ori',),
@@ -95,6 +97,8 @@ def game_of_title(title):
     title = title.upper()
     if title == OOT_TITLE:
         return 'oot'
+    if title == FEFW_TITLE:
+        return 'fefw'
     if title in b.NS2:
         return b.NS2[title]['version']
     application, _ = b.title_kind(title)
