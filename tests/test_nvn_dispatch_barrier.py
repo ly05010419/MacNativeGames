@@ -143,16 +143,16 @@ class GpuProbe(unittest.TestCase):
     def test_both_modes(self):
         with tempfile.TemporaryDirectory() as d:
             exe = self.build(d)
-            for mode in ('game', 'full'):
-                r = self.run_probe(exe, mode)
+            for mode, rl in (('game', '1'), ('game', '0'), ('full', '1')):
+                r = self.run_probe(exe, mode, DM_NVN_DISPATCH_RANGELESS=rl)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertRegex(r.stdout, rf'dispatch barrier probe \({mode}\): \d+ checks, 0 failed')
                 self.assertIn(f'DM_NVN_DISPATCH_BARRIER={mode}', r.stderr)   # the mode line
                 print(r.stdout.strip())
 
-    def negative(self, label, header=None, mtl=None):
+    def negative(self, label, header=None, mtl=None, **env):
         with tempfile.TemporaryDirectory() as d:
-            r = self.run_probe(self.build(d, header=header, mtl=mtl), 'game')
+            r = self.run_probe(self.build(d, header=header, mtl=mtl), 'game', **env)
             self.assertNotEqual(r.returncode, 0, 'the probe passed without the rule')
             self.assertIn(label, r.stderr, r.stdout + r.stderr)
 
@@ -167,9 +167,9 @@ class GpuProbe(unittest.TestCase):
         self.negative('a barrier before the fill and one between it and the dispatch', header=self.header.replace(old, 'static void dsp_note_host_op(void) { g_dsp_host_ops++; }'))
 
     def test_without_the_after_side_a_rangeless_dispatch_is_not_ordered_before_the_next(self):
-        old = 'g_dsp_unknown |= rangeless;'
+        old = 'g_dsp_unknown |= full_rangeless;'
         self.assertEqual(self.header.count(old), 1)
-        self.negative('the next one counted as after unknown work', header=self.header.replace(old, ''))
+        self.negative('the next one counted as after unknown work', header=self.header.replace(old, ''), DM_NVN_DISPATCH_RANGELESS='0')
 
     def test_without_the_default_a_texture_binding_gets_a_range(self):
         body = function(self.mtl, 'static int cs_rangeless(const NvShader *cs) {')
