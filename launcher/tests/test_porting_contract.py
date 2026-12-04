@@ -60,11 +60,10 @@ class Games(unittest.TestCase):
         from tools.builder_jobs import repo
         source = (SWIFT / 'GameStrings.swift').read_text()
         listed = re.findall(r'"(\w+)"', re.search(r'static let all = \[([^\]]*)\]', source).group(1))
-        self.assertEqual(listed[10:14], ['xc3', 'kirby', 'mvdk', 'wonder'])
-        self.assertEqual(listed[14:17], ['ssbu', 'ot0', 'ori'])
-        self.assertEqual(listed[17:24], ['pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r'])
-        self.assertEqual(listed[24:], ['fefw'])
-        self.assertEqual(listed[:10], ['oot', 'totk', 'botw', 'eow', 'odyssey', 'dkb', 'acnh', 'pkp', 'dread', 'tmnt'])
+        # the order the user set on 2026-12-04 (GameStrings.swift says how)
+        self.assertEqual(listed, ['oot', 'totk', 'botw', 'dkb', 'eow', 'odyssey', 'acnh', 'pkp', 'p5r', 'fefw',
+                                  'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'lm3', 'pokesv', 'pla', 'ot0', 'ori',
+                                  'unicorn', 'by3', 'alc', 'dread', 'tmnt'])
         self.assertEqual(set(listed), set(repo.GAMES))
         iphone = re.search(r'static let onIPhone = \[([^\]]*)\]', source).group(1)
         names = source[source.index('static func gameName'):source.index('static func gamePlatforms')]

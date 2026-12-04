@@ -8,11 +8,11 @@ import SwiftUI
 /// "统一 b 两边数量一样", "顺序也一样"), one list here, read by HomePage.games and the iPhone's Games.all. A game
 /// without an iPhone / iPad build shows there too, its platforms line naming where it plays, and no start button.
 enum GameCatalog {
-    static let all = ["oot", "totk", "botw", "eow", "odyssey", "dkb", "acnh", "pkp", "dread", "tmnt",   // Donkey Kong ahead of Animal Crossing (user 2026-11-20: "大金刚 往前一格")
-                      "xc3", "kirby", "mvdk", "wonder",   // user 2026-12-01: "加入 建议第一批", after the ten; Mac only, no iPhone / iPad build
-                      "ssbu", "ot0", "ori",   // user 2026-12-01: "第一档 加入", after those; Mac only too
-                      "pokesv", "pla", "unicorn", "by3", "alc", "lm3", "p5r",   // the third batch (2026-12-01), after those
-                      "fefw"]
+    // the order the user set on 2026-12-04 (the website's shelf first: "6 改到4前面 9，10 放最后，24，25 放8后面",
+    // "18，19 放10后面，23 放15后面", "11，12 放18后面"); the website's GAMES and the iPhone's cases follow it
+    static let all = ["oot", "totk", "botw", "dkb", "eow", "odyssey", "acnh", "pkp", "p5r", "fefw",
+                      "xc3", "kirby", "mvdk", "wonder", "ssbu", "lm3", "pokesv", "pla", "ot0", "ori",
+                      "unicorn", "by3", "alc", "dread", "tmnt"]
     /// The ones with an iPhone / iPad build in this repository (games/totk/ios: totk, botw, dkb, pkp; games/oot/ios;
     /// games/dread/ios; games/tmnt/ios; the ports of games/totk/ios/tools/build_port_ipa.py: odyssey, acnh, pla): the
     /// iPhone Launcher looks for their apps (their URL schemes). Not Persona 5 Royal: its games/p5r/ios build stops
