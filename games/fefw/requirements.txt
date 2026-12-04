@@ -1,0 +1,6 @@
+# What build_app.py needs (Python 3.14: the build reads zstd with the standard library).
+cryptography==50.0.2   # decrypting the card image (NCA / XCI)
+lz4==4.4.5             # the code modules (NSO segments)
+capstone==5.0.9        # the code rewriter's disassembler
+zbic==1.0.1.post1      # SDK22+ NSO ZBIC segments (flags bit7; GPLv2 build utility, not shipped in the app)
+nsz==5.0.0             # decompress update containers before NCA extraction
