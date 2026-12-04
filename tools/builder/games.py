@@ -291,7 +291,7 @@ PAGE_GAMES = {**GAMES, OOT.id: OOT, FEFW.id: FEFW, ACNH.id: ACNH, EOW.id: EOW, O
 # diagnostics itself (games/oot/app/launcher.m).
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'botw': ('settings', 'mods', 'controls', 'storage', 'saves'),
-         'oot': ('controls', 'storage', 'saves'),
+         'oot': ('mods', 'controls', 'storage', 'saves'),   # Mods: RomFS mods and code patches (2026-12-04)
          'fefw': ('controls', 'storage', 'saves'),
          'acnh': ('controls', 'storage', 'saves'),
          'eow': ('controls', 'storage', 'saves'),

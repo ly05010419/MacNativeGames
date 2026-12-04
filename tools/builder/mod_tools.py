@@ -1,8 +1,9 @@
 """main's own mod tools, used by the Mods tab (S5.2): whether a version's mods are supported, validating a mod against
 the built app, and re-checking the load folder after a build. The model: no Tk.
 
-games/totk/scripts' make_mod_manifest.py and mod_folder.py are imported (standard library only) and called in-process,
-so the builder validates exactly as main installs.
+Each game's own make_mod_manifest.py and mod_folder.py (standard library only) are imported and called in-process, so the
+builder validates exactly as main installs: games/totk/scripts for Tears of the Kingdom and Breath of the Wild,
+games/oot/scripts for Ocarina of Time (version oot, 2026-12-04; SCRIPTS), each loaded under its own module name.
 - supported: by behaviour (O5): the version is in make_mod_manifest.APP_VERSIONS and mod_folder.mods_folder(version)
   is that game's own folder. BotW 1.9.0 turns on by itself when main's tools know it.
 - validate: make_mod_manifest.manifest() on the mod's romfs/ against the app's RomFS, with the app's own overlays and
@@ -21,12 +22,15 @@ from pathlib import Path
 import re
 import sys
 
-SCRIPTS = 'games/totk/scripts'
+SCRIPTS = 'games/totk/scripts'     # Tears of the Kingdom and Breath of the Wild
+GAME_SCRIPTS = {'oot': 'games/oot/scripts'}   # a game whose mod tools are its own copy, by version (its RomFS folder)
 RULES = 2                           # S5.5: the validation rules a stored validation was made with
 PRODUCT = re.compile(r'\.Product\.(\d{3})(?=\.)')
 VERSION_NAMES = {'100': '1.0.0', '110': '1.1.0', '111': '1.1.1', '112': '1.1.2', '120': '1.2.0', '121': '1.2.1',
                  '140': '1.4.0', '141': '1.4.1', '142': '1.4.2', '143': '1.4.3'}
 KEY_SOURCE = 'games/totk/third_party/d2r/patch_nso.py'
+# Another game's main build id, from its pinned version file (Ocarina of Time: the verified retail main's NSO header)
+KEY_FILES = {'oot': 'games/oot/assets/expected-v131072.json'}
 KEY_COMMENT = 'Signed 32-bit offset tables added in TOTK 1.4.3'
 
 
@@ -44,18 +48,43 @@ class Validation:
     rules: int = 0          # RULES when it was made; 0 for a validation stored before S5.5
 
 
-def tools(repo):
-    """make_mod_manifest and mod_folder from the repository (imported once)."""
-    scripts = str(Path(repo) / SCRIPTS)
-    if scripts not in sys.path:
-        sys.path.insert(0, scripts)
-    import make_mod_manifest
-    import mod_folder
-    return make_mod_manifest, mod_folder
+def game_tree(repo, version=''):
+    """The game folder whose scripts serve version (the mod folder's install runs its make_mod_manifest.py there)."""
+    return Path(repo) / Path(GAME_SCRIPTS.get(version, SCRIPTS)).parent
+
+
+_LOADED = {}
+
+
+def tools(repo, version=''):
+    """make_mod_manifest and mod_folder of the game version's own scripts (imported once each). Tears of the Kingdom's
+    keep their plain module names (other tools import them so); another game's are loaded from its folder under
+    <game>_make_mod_manifest / <game>_mod_folder, so the two copies never shadow each other."""
+    folder = GAME_SCRIPTS.get(version)
+    if folder is None:
+        scripts = str(Path(repo) / SCRIPTS)
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import make_mod_manifest
+        import mod_folder
+        return make_mod_manifest, mod_folder
+    key = (str(Path(repo).resolve()), folder)
+    if key not in _LOADED:
+        import importlib.util
+        game = Path(folder).parent.name
+        modules = []
+        for name in ('make_mod_manifest', 'mod_folder'):
+            spec = importlib.util.spec_from_file_location(f'{game}_{name}', Path(repo) / folder / f'{name}.py')
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+            modules.append(module)
+        _LOADED[key] = tuple(modules)
+    return _LOADED[key]
 
 
 def supported(repo, spec, version):
-    manifest_tool, folder_tool = tools(repo)
+    manifest_tool, folder_tool = tools(repo, version)
     own = Path.home() / 'Library/Application Support/MacNativeGames' / spec.data_folder / 'mods' / version
     return version in manifest_tool.APP_VERSIONS and Path(folder_tool.mods_folder(version)) == own
 
@@ -67,6 +96,19 @@ def main_key(repo):
     return found[1] if found else None
 
 
+def other_key(repo, version):
+    """The first 32 hex digits of main's build id from the game's pinned version file (main_build_id), or None."""
+    import json
+    source = KEY_FILES.get(version)
+    if not source:
+        return None
+    try:
+        found = json.loads((Path(repo) / source).read_text()).get('main_build_id', '')
+    except (OSError, ValueError):
+        return None
+    return found[:32] if re.fullmatch(r'[0-9a-f]{40}', found or '') else None
+
+
 def _build_id(raw):
     value = raw.strip().lower()
     if len(value) == 64 and value.endswith('0' * 24):
@@ -75,7 +117,8 @@ def _build_id(raw):
 
 
 def code_check(repo, version, exefs):
-    """'none' without exefs/, 'other_build' when a patch names another main, 'ok' when every named one is 1.4.3's,
+    """'none' without exefs/, 'other_build' when a patch names another main, 'ok' when every named one is this version's
+    (1.4.3's from the rewriter's table, Ocarina of Time's from its version file),
     'unchecked' when none names its build (an .ips called main) or the version has no key here; 'not_for_game' for
     Breath of the Wild (S9.2: its exefs/ is never used)."""
     exefs = Path(exefs)
@@ -85,7 +128,7 @@ def code_check(repo, version, exefs):
         return 'not_for_game'                        # S9.2: code mods are merged for Tears of the Kingdom only
     if (exefs / 'main').is_file():
         return 'whole_module'                        # S5.4 R3: mod_exefs refuses a whole replacement main
-    key = main_key(repo) if version == 'v143' else None
+    key = main_key(repo) if version == 'v143' else other_key(repo, version)
     ids = []
     for path in sorted(exefs.iterdir()):
         if path.suffix == '.pchtxt':
@@ -101,7 +144,7 @@ def code_check(repo, version, exefs):
 
 def top_folders(repo, app, version):
     """The app RomFS's top-level folder names (S5.4 C1: what a flat RomFS mod may hold), from its index."""
-    manifest_tool, _ = tools(repo)
+    manifest_tool, _ = tools(repo, version)
     index = _app_romfs(app, version) / 'runtime-index.bin'
     return {name.split('/', 1)[0] for name in manifest_tool.read_index(index)} if index.is_file() else set()
 
@@ -117,7 +160,7 @@ def app_index(app, version):
 
 def _found(repo, app, version, folder):
     """make_mod_manifest's Manifest for folder against the app, built as its main() does for --check."""
-    manifest_tool, _ = tools(repo)
+    manifest_tool, _ = tools(repo, version)
     romfs = _app_romfs(app, version)
     index = manifest_tool.read_index(romfs / 'runtime-index.bin')
     replaced = manifest_tool.app_overlays(Path(app), version)
@@ -167,7 +210,7 @@ def validate(repo, app, version, mod_dir):
     found = _found(repo, app, version, romfs)
     added, replaced = len(found.added), len(found.lines) - len(found.added)
     taken, misspelt = tuple(sorted(found.taken)), tuple(name for name, _ in found.misspelt)
-    versions, ignored = other_versions(romfs, tools(repo)[0].read_index(index))
+    versions, ignored = other_versions(romfs, tools(repo, version)[0].read_index(index))
     if misspelt:
         reason = 'misspelt'
     elif versions:
@@ -181,7 +224,7 @@ def validate(repo, app, version, mod_dir):
 
 def recheck(repo, app, version, load):
     """True when the load folder's manifest.tsv is no longer what make_mod_manifest would write for this app."""
-    manifest_tool, _ = tools(repo)
+    manifest_tool, _ = tools(repo, version)
     written = Path(load) / 'manifest.tsv'
     if not written.is_file():
         return False

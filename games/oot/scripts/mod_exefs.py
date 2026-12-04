@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Merge a player's main-module code patches into the build, before the code is rewritten for Apple silicon.
 
+Ocarina of Time's own copy (2026-12-04, user: "做 12"): build.py --mod runs it for version oot (update 131072, main build
+e0f3ccfaf50065ae...); the reserved sites are the rewriter's (scripts/patch_sites.py), and the runtime guards its own
+patches at every start against the edits this merge made (rewritten/oot/main.mod-edits.txt, runtime/loader.c). What
+follows is Tears of the Kingdom's description of the same merge.
+
 The Mac app loads RomFS mods while it runs (docs/mods.md); a mod's ExeFS side - an IPS / IPS32 / pchtxt patch for the
 main module - cannot be applied while the game runs, because the code modules are rewritten for Apple silicon at
 build time and bound to the app by hash. It can be merged at build time instead, which is what this script does:
@@ -52,6 +57,7 @@ usage: mod_exefs.py apply --exefs <extracted/<version>/exefs> --mod <mod folder>
        mod_exefs.py sites --version v121 [--build-id <32 or 40 hex digits>]
 """
 import argparse
+from collections import Counter
 import hashlib
 import json
 import re
@@ -131,12 +137,19 @@ class Nso:
         self.image_size = max(self.image_size, self.segments[2].address + self.segments[2].size + self.bss)
 
     def _decompress(self, payload, size, name):
+        # Ocarina of Time's main is a Switch 2 SDK module: NSO flag bit 7 selects ZBIC, not LZ4 (2026-12-04: lz4 failed
+        # with "corrupt input" on the retail main). The rewriter's own reader decodes both (third_party/d2r/nso_decode.py).
+        decoder = str(Path(__file__).resolve().parents[1] / 'third_party/d2r')
+        if decoder not in sys.path:
+            sys.path.insert(0, decoder)
         try:
-            import lz4.block
-        except ImportError:
-            raise ModError(f'{self.source}: the {name} segment is compressed and the lz4 Python module is missing '
-                           f'(run it with the build\'s Python, or: python3.14 -m pip install -r games/totk/requirements.txt)')
-        return lz4.block.decompress(payload, uncompressed_size=size)
+            from nso_decode import decompress_segment
+            return decompress_segment(payload, self.flags, size)
+        except ImportError as e:
+            raise ModError(f'{self.source}: the {name} segment is compressed and its decoder is missing ({e}): run it '
+                           f'with the build\'s Python') from None
+        except ValueError as e:
+            raise ModError(f'{self.source}: the {name} segment does not decompress ({e})') from None
 
     def image(self):
         """The module as the game sees it: main addresses are offsets into this."""
@@ -168,7 +181,7 @@ class Nso:
         patches changed differs in the image the game runs. The header keeps everything this script does not own -
         the build ID in particular, which selects the rewriter's registered cuts."""
         out = bytearray(self.raw[:HEADER_SIZE])
-        struct.pack_into('<I', out, 0x0c, self.flags & ~0b111)          # no segment is compressed any more
+        struct.pack_into('<I', out, 0x0c, self.flags & ~(0b111 | 0x80))  # no segment is compressed any more (nor ZBIC)
         body, file_offset = bytearray(), HEADER_SIZE
         for index, segment in enumerate(self.segments):
             data = bytes(image[segment.address:segment.address + segment.size])
@@ -394,6 +407,128 @@ def skipped(args, mod, nso, retail_sha, notes, why):
     return report
 
 
+# ---- The mod's code and data (Ocarina of Time, 2026-12-04, user: "1 做完 提交 push") ----
+# The rewriter sweeps main's text word by word and rewrites every word that reads as an x18 use, a TLS read, svc or a
+# counter read; retail text is code, so that is right for it. A code mod also puts data into the text (Fast Travel: a
+# picture menu's fonts and tables, 52,644 changed words in the zero padding, 10 hooks): 327 of its words read as x18
+# instructions (SVE loads, whilelt, ...) and would be "rewritten", which breaks the mod's data. So the mod's code is
+# recovered the way a static recompiler does it: from every hook (a changed word where main had code), along its control
+# flow (b, bl, b.cond, cbz/cbnz, tbz/tbnz) through the changed words, then from every address its code takes with adr or
+# adrp+add (a function pointer: a patch carries no relocation, so a mod's code can name its own code only so) when that
+# address decodes as code. Everything else it changed is data: the rewriter and structck leave it as it is
+# (<merged main>.data). A mod whose control flow cannot be followed is refused rather than run half rewritten: a hook's
+# path through an instruction the Switch 2's CPU (Cortex-A78C) does not run (SVE / SME registers) or does not decode,
+# or a computed jump (br through a register other than the x16 / x17 veneers: a switch table).
+SPECIAL = re.compile(r'(?<![\w.])[wx]18\b')
+VECTOR = re.compile(r'(?<![\w#.])(?:z\d+|p\d+|za)\b')        # SVE / SME registers: not on the Switch 2's CPU
+ENDS = ('b', 'br', 'ret', 'braa', 'brab', 'braaz', 'brabz', 'retaa', 'retab')
+BRANCHES = ('b', 'bl', 'cbz', 'cbnz', 'tbz', 'tbnz')
+
+
+def _special(word, ins):
+    if word & 0xFFE0001F == 0xD4000001: return 'svc'
+    if word & 0xFFFFFFE0 in (0xD53BD040, 0xD51BD040, 0xD53BD060): return 'tpidr'
+    if word & 0xFFFFFFE0 in (0xD53BE020, 0xD53BE040): return 'counter'
+    if ins is not None and SPECIAL.search(ins.op_str): return 'x18'
+    return None
+
+
+def code_map(retail, merged, text_size):
+    """(code words, data words, details) of the words in main's text the merge changed; ModError when the mod's code
+    cannot be followed (see above)."""
+    try:
+        import capstone
+    except ImportError:
+        raise ModError('reading a code mod needs the capstone Python module: run it with the build\'s Python') from None
+    md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+    md.detail = True
+    changed = {a for a in range(0, text_size & ~3, 4) if merged[a:a + 4] != retail[a:a + 4]}
+    decoded = {}
+
+    def dis(a):
+        if a not in decoded:
+            decoded[a] = next(md.disasm(bytes(merged[a:a + 4]), a), None)
+        return decoded[a]
+
+    def walk(start, known, sure):
+        """The changed words reached from start; (words, '') or (None, why) when it reaches a word that is no code."""
+        words, todo, seen = [], [start], set()
+        while todo:
+            a = todo.pop()
+            while a in changed and a not in seen and a not in known:
+                ins = dis(a)
+                if ins is None or VECTOR.search(ins.op_str):
+                    what = 'does not decode' if ins is None else f'is {ins.mnemonic} {ins.op_str}, not on the Switch 2\'s CPU'
+                    return None, f'main+{a:#x} {what}'
+                seen.add(a); words.append(a)
+                m = ins.mnemonic
+                if m in BRANCHES or m.startswith('b.'):
+                    target = ins.operands[-1].imm
+                    if target in changed:
+                        todo.append(target)
+                if m in ('br', 'braa', 'brab', 'braaz', 'brabz') and ins.op_str.split(',')[0] not in ('x16', 'x17'):
+                    if sure:
+                        raise ModError(f'main+{a:#x} {m} {ins.op_str}: a computed jump (a switch table) in the mod\'s '
+                                       f'code, which the rewriter cannot follow yet')
+                    return None, f'main+{a:#x}: a computed jump'
+                if m in ENDS:
+                    break
+                a += 4
+        return words, ''
+
+    code, hooks = set(), sorted(a for a in changed if retail[a:a + 4] != b'\0\0\0\0')
+    for hook in hooks:
+        words, why = walk(hook, code, True)
+        if words is None:
+            raise ModError(f'the code a hook of the mod runs cannot be followed ({why})')
+        code.update(words)
+    entries, refused, grew = 0, 0, True
+    tried = set()
+    while grew:
+        grew = False
+        for a in sorted(code):
+            ins, target = dis(a), None
+            if ins.mnemonic == 'adr':
+                target = ins.operands[1].imm
+            elif ins.mnemonic == 'adrp':
+                nxt = dis(a + 4)
+                if (nxt is not None and nxt.mnemonic == 'add' and len(nxt.operands) == 3
+                        and nxt.operands[1].reg == ins.operands[0].reg and nxt.operands[2].type == capstone.arm64.ARM64_OP_IMM):
+                    target = ins.operands[1].imm + nxt.operands[2].imm
+            if target is None or target % 4 or target not in changed or target in code or target in tried:
+                continue
+            tried.add(target)
+            words, _ = walk(target, code, False)
+            if words is None:
+                refused += 1                       # the address of data (a table, a string, a font)
+                continue
+            entries += 1
+            code.update(words)
+            grew = True
+    data = changed - code
+    count = lambda words: dict(sorted(Counter(k for k in (_special(int.from_bytes(merged[a:a + 4], 'little'), dis(a))
+                                                          for a in words) if k).items()))
+    details = dict(code_words=len(code), data_words=len(data), hooks=len(hooks), pointer_entries=entries,
+                   data_pointers=refused, special_in_code=count(code), special_in_data=sum(count(data).values()))
+    return code, data, details
+
+
+def write_data_words(path, data):
+    """<merged main>.data: the mod's data words in main's text as ranges, "<offset hex> <bytes>" a line, which the
+    rewriter (third_party/d2r/patch_nso.py) and structck.py read beside the module and leave as they are."""
+    lines, start, end = ['# a code mod\'s data in main\'s text (scripts/mod_exefs.py code_map): left as it is'], None, None
+    for a in sorted(data):
+        if a == end:
+            end += 4
+            continue
+        if start is not None:
+            lines.append(f'{start:#x} {end - start}')
+        start, end = a, a + 4
+    if start is not None:
+        lines.append(f'{start:#x} {end - start}')
+    path.write_text('\n'.join(lines) + '\n')
+
+
 def apply(args):
     mod = args.mod.expanduser().resolve()
     exefs = mod / 'exefs'
@@ -411,7 +546,7 @@ def apply(args):
     patches, notes = patch_files(exefs, nso.build_id)
     if (mod / 'romfs').is_dir():
         notes.append('romfs/: not merged (data mods are loaded while the game runs, from '
-                     '~/Library/Application Support/MacNativeGames/TOTK/mods/<version>; see docs/mods.md)')
+                     '~/Library/Application Support/MacNativeGames/OcarinaOfTime/mods/oot: the Launcher\'s Mods page)')
     if not patches:
         return skipped(args, mod, nso, retail_sha, notes,
                        f'no code patch for main ({", ".join(PATCH_SUFFIXES)}), so nothing is merged into it')
@@ -434,8 +569,7 @@ def apply(args):
                 site = hits[0][2]
                 raise ModError(f'{name}: main+{address:#x}..{address + len(payload):#x} overlaps a site the build or '
                                f'the runtime patches itself ({site.label} at {site.offset:#x}); a mod patch cannot '
-                               f'change it (leave that feature to the app: TOTK_FPS60, TOTK_REALTIME, TOTK_ASPECT, '
-                               f'TOTK_OUTPUT_RES, TOTK_RENDER_RES)')
+                               f'change it')
             for start in range(address, address + len(payload)):
                 if start in taken and taken[start] != name:
                     raise ModError(f'{name} and {taken[start]} both change main+{start:#x}')
@@ -456,6 +590,8 @@ def apply(args):
     output.parent.mkdir(parents=True, exist_ok=True)
     encoded = nso.encode(image)
     output.write_bytes(encoded)
+    _, data, layout = code_map(nso.image(), image, nso.segments[0].size)
+    write_data_words(output.with_name(output.name + '.data'), data)
     back = Nso(output.read_bytes())
     if bytes(back.image()) != bytes(image):
         raise ModError(f'{output}: the merged module does not read back as the patched image')
@@ -466,7 +602,7 @@ def apply(args):
                   build_id=nso.build_id[:32], retail_main_sha256=retail_sha, patched_main_sha256=sha256_bytes(encoded),
                   rewritten_main_sha256=None, compressions=sum(s.compressed for s in nso.segments),
                   segments=[dict(name=s.name, address=f'{s.address:#x}', size=f'{s.size:#x}') for s in nso.segments],
-                  patches=applied, edit_bytes=total_bytes, reserved_sites=len(reserved), notes=notes)
+                  patches=applied, edit_bytes=total_bytes, reserved_sites=len(reserved), notes=notes, layout=layout)
     report_path = (args.report.expanduser().resolve() if args.report else output.with_name('mod-exefs.json'))
     report_path.write_text(json.dumps(report, indent=2) + '\n')
 
@@ -475,6 +611,9 @@ def apply(args):
     print(f'mod: {args.version}, main build {report["build_id"]}; {len(reserved)} reserved sites untouched')
     for note in notes:
         print(f'mod: {note}')
+    print(f"mod: its code {layout['code_words']} words from {layout['hooks']} hooks and {layout['pointer_entries']} "
+          f"pointers ({layout['special_in_code'] or 'nothing'} to rewrite), its data {layout['data_words']} words "
+          f"({layout['special_in_data']} of them read like instructions the rewriter changes: left as they are)")
     print(f'mod: merged main written to {output}')
     return report
 

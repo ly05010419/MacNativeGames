@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """The main-module instruction sites that the runtime (or the build-time rewriter) patches itself.
 
+Ocarina of Time (version oot, 2026-12-04): its runtime's patches (runtime/game_patches_ns2.c and the oot_*.h hooks) are
+not tables this file can read, so for oot the list holds the rewriter's own sites only (third_party/d2r/patch_nso.py
+for main's build id), and the runtime guards the rest at every start: runtime/loader.c compares the bytes the merged
+code patches changed (rewritten/oot/main.mod-edits.txt, written by build.py) before and after its own game patches and
+stops the start, naming the patch and the address, when one of its patches touched them. What follows is Tears of the
+Kingdom's description, kept for the functions this copy still carries.
+
 A mod patch merged at build time (scripts/mod_exefs.py) must not touch any of them: this runtime writes its own
 patches over the shipping instructions and checks each site's original word first, so a mod that lands on one of
 them makes the game refuse to start ("does not match the selected game version"), and a mod that lands on one of
@@ -35,7 +42,7 @@ ROOT = Path(__file__).resolve().parents[1]          # games/totk
 RUNTIME = ROOT / 'runtime'
 REWRITER = ROOT / 'third_party/d2r/patch_nso.py'
 
-VERSIONS = ('v0', 'v121', 'v143', 'botw190', 'botw160')
+VERSIONS = ('oot',)
 # The #if guard that selects a version's block in game_version.h / game_patches.c; 1.0.0 is the #else block.
 GUARDS = {'v121': 'TOTK_GAME_V121', 'v143': 'TOTK_GAME_V143', 'botw190': 'GAME_BOTW190',
           'botw160': 'GAME_BOTW160'}
@@ -368,7 +375,7 @@ def sites(version, build_id=None):
         raise ValueError(f'unknown version {version}')
     if build_id:
         build_id = build_id.lower()[:32]
-    every = game_addr_sites(version) + patcher_sites(version) + rewriter_sites(build_id) + signed_table_sites(build_id)
+    every = rewriter_sites(build_id) + signed_table_sites(build_id)   # oot: the runtime's own sites are guarded at start
     unique = {}
     for site in every:
         if not 0 < site.offset < MAX_IMAGE or not 0 < site.size < 0x1000:

@@ -34,7 +34,7 @@
 #else
 #define TOTK_APPLICATION_ID 0x0100f2c0115b6000ULL
 #endif
-enum { M_FREE, M_SAVE, M_TEMP, M_CACHE };
+enum { M_FREE, M_SAVE, M_TEMP, M_CACHE, M_SD };
 enum { OPEN_READ = 1, OPEN_WRITE = 2, OPEN_APPEND = 4 };
 #define FILE_BASE 0x200000000ULL
 #define DIR_BASE 0x300000000ULL
@@ -135,6 +135,7 @@ static unsigned mount_add(const char *name, int kind, const char *root) {
     fprintf(stderr, "[totk] fs mount %s: -> %s\n", name, root);
     return 0;
 }
+void runtime_fs_log(const char *what, const char *path);   /* romfs.c: TOTK_FS_LOG */
 static int component_ok(const char *c, size_t n) { return n && !(n == 1 && c[0] == '.') && !(n == 2 && c[0] == '.' && c[1] == '.'); }
 /* "name:/a/b" -> host path; 0 on success; *kind = the mount's kind (M_SAVE ...) when kind is given */
 static unsigned host_path_kind(const char *path, char *out, size_t cap, int *kind) {
@@ -148,7 +149,7 @@ static unsigned host_path_kind(const char *path, char *out, size_t cap, int *kin
     char root[1024]; if (m) strcpy(root, m->root);
     int k = m ? m->kind : M_FREE;
     pthread_mutex_unlock(&lock);
-    if (!m) return R_PATH_NOT_FOUND;
+    if (!m) { runtime_fs_log("unmounted", path); return R_PATH_NOT_FOUND; }   /* TOTK_FS_LOG: a path on no mount */
     if (kind) *kind = k;
     const char *rest = colon + 1;
     for (const char *q = rest + 1; *q;) { const char *e = strchr(q, '/'); size_t len = e ? (size_t)(e - q) : strlen(q); if (!e && !len) break; if (!component_ok(q, len) || memchr(q, '\\', len)) return R_INVALID_PATH; q = e ? e + 1 : q + len; }
@@ -240,6 +241,15 @@ static unsigned create_cache(int index, int64_t size, int64_t journal) {
     return 0;
 }
 static unsigned delete_cache(int index) { ready(); char p[1100]; cache_dir(index, p, sizeof p); return remove_tree(p) ? R_TARGET_NOT_FOUND : 0; }
+/* nn::fs::MountSdCard (2026-12-04): the SD card is the data folder's sdmc (beside profile/), as emulators keep it; a code
+   mod reads its files there (Fast Travel: sdmc/fast-travel/pictures). Made on the first mount; read and write. */
+static unsigned mount_sdcard(const char *name) {
+    ready(); char p[1100];
+    const char *slash = strrchr(profile, '/');
+    if (slash) snprintf(p, sizeof p, "%.*s/sdmc", (int)(slash - profile), profile); else snprintf(p, sizeof p, "sdmc");
+    make_dir_tree(p);
+    return mount_add(name, M_SD, p);
+}
 static unsigned mount_cache(const char *name, int index) {
     ready(); char p[1100]; cache_dir(index, p, sizeof p); struct stat st;
     if (stat(p, &st) || !S_ISDIR(st.st_mode)) return R_TARGET_NOT_FOUND;
@@ -470,7 +480,7 @@ void *runtime_fs_host_override(const char *name) {
         {"_ZN2nn2fs12SetAllocatorEPFPvmEPFvS1_mE", fs_allocator},
         {"_ZN2nn2fs25GetCurrentThreadFsContextEv", get_fs_context}, {"_ZN2nn2fs25SetCurrentThreadFsContextEPKNS0_9FsContextE", set_fs_context},
         {"_ZN2nn2fs18IsSaveDataExistingERKNS_7account3UidE", own_save_exists}, {"_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", ensure_save},
-        {"_ZN2nn2fs21MountTemporaryStorageEPKc", mount_temp}, {"_ZN2nn2fs7UnmountEPKc", unmount}, {"_ZN2nn2fs6CommitEPKc", commit},
+        {"_ZN2nn2fs21MountTemporaryStorageEPKc", mount_temp}, {"_ZN2nn2fs11MountSdCardEPKc", mount_sdcard}, {"_ZN2nn2fs7UnmountEPKc", unmount}, {"_ZN2nn2fs6CommitEPKc", commit},
 #ifdef GAME_BOTW
         {"_ZN2nn2fs14CommitSaveDataEPKc", commit},   /* SDK 7 (Breath of the Wild 1.6.0) */
 #endif

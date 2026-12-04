@@ -44,6 +44,19 @@ for i, (fo, mo, sz) in enumerate(segs):
 IMG0 = bytes(IMG)   # the image as decoded, before any rewrite (spin waits keep off every word that changes)
 TEXT_END = segs[0][2]
 RO_OFF, DATA_OFF = segs[1][1], segs[2][1]
+def data_words(module, text_end):
+    """A code mod's data in main's text (<module>.data, scripts/mod_exefs.py code_map; Ocarina of Time 2026-12-04):
+    word offsets that are never read as code. Empty for a retail module (no such file)."""
+    found = set()
+    if os.path.exists(module + '.data'):
+        for line in open(module + '.data'):
+            if line.strip() and not line.startswith('#'):
+                start, size = line.split()[:2]
+                start, size = int(start, 16), int(size)
+                assert start % 4 == 0 and size % 4 == 0 and 0 < size and start + size <= text_end, f'{module}.data: {line.strip()}'
+                found.update(range(start, start + size, 4))
+    return found
+DATA_WORDS = data_words(src, TEXT_END)   # a code mod's data: none of the sweeps below reads it as code
 KEY_PAGE_OFF = (len(IMG) + 0x3FFF) & ~0x3FFF
 IMG.extend(bytes(0x4000))
 PATCH_OFF = (len(IMG) + 0xFFFF) & ~0xFFFF
@@ -625,6 +638,7 @@ starts = sorted(x for x in starts if x < TEXT_END)
 # ---- Linear scan to find all rewrite points (not relying on register read/write reports) ----
 kinds = {}
 for o in range(0, TEXT_END, 4):
+    if o in DATA_WORDS: continue
     w = struct.unpack_from('<I', IMG, o)[0]
     if w & 0xFFE0001F == 0xD4000001: kinds[o] = ('svc', (w >> 5) & 0xFFFF); continue
     if w & 0xFFFFFFE0 == 0xD53BD040: kinds[o] = ('tpidr_r', None); continue
@@ -770,6 +784,7 @@ if calls:
     call_targets = {a for a, _ in calls.values()}
     assert not call_targets & set(starts), 'function entry into call-window second word'
     for address in range(0, TEXT_END, 4):
+        if address in DATA_WORDS: continue
         word = struct.unpack_from('<I', IMG, address)[0]
         target = None
         if word & 0x7C000000 == 0x14000000:
@@ -1091,6 +1106,7 @@ spin_cand = {}
 spin_sites = []
 if BUILD_ID in SPIN_BUILDS:
   for o in range(0, TEXT_END, 4):
+    if o in DATA_WORDS: continue
     w = struct.unpack_from('<I', IMG, o)[0]
     if w >> 24 in SPIN_TOPS:
         t = w >> 24

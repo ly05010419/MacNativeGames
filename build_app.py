@@ -3013,11 +3013,13 @@ def main_ns2(args, dump):
     if args.platform == 'visionos':
         raise BuildError('Switch 2 games currently support macOS and iOS')
     device_app = args.platform == 'ios'
-    if args.update or args.dlc or args.mod:
-        raise BuildError('a Switch 2 dump folder holds its update itself: leave out --update, --dlc and --mod')
+    if args.update or args.dlc:
+        raise BuildError('a Switch 2 dump folder holds its update itself: leave out --update and --dlc')
     title = ns2_source_title(dump)
     if title == '0400486024DEC000':
-        return build_oot(args, dump)
+        return build_oot(args, dump)        # --mod: Ocarina of Time merges a mod's code patches (games/oot/build.py)
+    if args.mod:
+        raise BuildError('--mod (code patches) is for Tears of the Kingdom and Ocarina of Time; leave it out for this game')
     if title == '04007EF01F8AE000':
         return build_fefw(args, dump)
     g = NS2.get(title or '')

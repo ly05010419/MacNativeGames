@@ -16,6 +16,7 @@
 #include "ns2_resolution.h"
 #include "bananza_display.h"
 #include "pokopia_display.h"
+#include "mod_edits_guard.h"
 
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
 #include "oot_timestep.h"
@@ -676,8 +677,48 @@ static void patch_oot_render_target_pool(Module *m) {
     fprintf(stderr, "[oot] render target pool %llu MiB (the game's own is 305 MiB; OOT_RT_POOL_MB)\n", (unsigned long long)(bytes >> 20));
 }
 #endif
+#if !TARGET_OS_IPHONE
+/* A merged code mod (mod_edits_guard.h): the ranges its patches changed, read from the app before the game patches. */
+static void mod_edits_open(Module *m, ModEdits *me) {
+    memset(me, 0, sizeof *me);
+    const char *path = "rewritten/" TOTK_GAME_DIR "/main.mod-edits.txt";
+    FILE *f = fopen(path, "rb");
+    if (!f) return;   /* no code mod merged into this app */
+    char *text = NULL; size_t n = 0, cap = 0; char chunk[65536]; size_t got;
+    while ((got = fread(chunk, 1, sizeof chunk, f)) > 0) {
+        if (n + got + 1 > cap) { cap = (n + got + 1) * 2; char *grown = realloc(text, cap); if (!grown) runtime_fail("code mod ranges: out of memory"); text = grown; }
+        memcpy(text + n, chunk, got); n += got;
+    }
+    fclose(f);
+    if (!text) return;
+    text[n] = 0;
+    char err[256];
+    if (mod_edits_parse(text, m->file_size, me, err, sizeof err)) {
+        fprintf(stderr, "[mod] %s: %s\n", path, err);
+        runtime_fail("the app's list of code mod ranges is damaged (rewritten/<game>/main.mod-edits.txt): build the app again");
+    }
+    free(text);
+    if (mod_edits_snapshot(me, m->base)) runtime_fail("code mod ranges: out of memory");
+    if (me->n) fprintf(stderr, "[mod] code patches merged into main: %u ranges, %zu bytes; this runtime's game patches must leave them as they are\n", me->n, me->bytes);
+}
+
+static void mod_edits_verify(Module *m, ModEdits *me) {
+    uint64_t at = 0; int i = me->n ? mod_edits_changed(me, m->base, &at) : -1;
+    if (i >= 0) {
+        fprintf(stderr, "[mod] %s changes main+%#llx..+%llu, and a game patch of this runtime changed main+%#llx in it: the two cannot both apply\n",
+                me->e[i].file, (unsigned long long)me->e[i].off, (unsigned long long)me->e[i].size, (unsigned long long)at);
+        runtime_fail("a code mod changes code this runtime patches itself (the log names the patch file and the address): switch that mod's code off on the Mods page and build again");
+    }
+    if (me->n) fprintf(stderr, "[mod] the %u code mod ranges are untouched by this runtime's game patches\n", me->n);
+    mod_edits_free(me);
+}
+#endif
+
 void runtime_game_patches(Module *m) {
     if (strcmp(m->name, "main")) runtime_fail("game patches expect the main module");
+#if !TARGET_OS_IPHONE
+    ModEdits mod_edits; mod_edits_open(m, &mod_edits);
+#endif
     if (getenv("TOTK_PCHTXT") || getenv("TOTK_ASPECT"))
         fprintf(stderr, "[totk] %s: TOTK_PCHTXT and TOTK_ASPECT are not supported; ignored\n", GAME_NAME);
 #ifdef GAME_DKB
@@ -694,6 +735,9 @@ void runtime_game_patches(Module *m) {
     if (getenv("TOTK_EXPORT_IOS")) export_oot_fixed_res_ios(m);   /* only when exporting for the phone */
 #elif defined(GAME_OOT)
     oot_ios_fixed_res(m);
+#endif
+#if !TARGET_OS_IPHONE
+    mod_edits_verify(m, &mod_edits);   /* before the exclusive-acquire pass, which changes the mod's ldxr too and keeps them */
 #endif
     const char *a = getenv("TOTK_EXCL_ACQUIRE");
     if (TARGET_OS_IPHONE || getenv("TOTK_EXPORT_IOS") || !a || strcmp(a, "0")) {

@@ -57,6 +57,19 @@ TEXT = {
                   '打开了代码的模组：{names}。下一次在打包页用 1.4.3 更新文件完整打包时会合进去（极速更新不会）。'),
     'code_other_build': ('These code mods are for 1.4.3: take their code out in the Mods tab, or build with the 1.4.3 '
                          'update.', '这些代码模组是给 1.4.3 的：在模组页关掉它们的代码，或用 1.4.3 更新文件打包。'),
+    # Ocarina of Time (2026-12-04): its dump or .nup holds the update, so every full build merges the code switched on
+    'code_line.oot': ('Code switched on: {names}. The next full build on the Build page merges it (an express update '
+                      'keeps the code of the last full build).',
+                      '打开了代码的模组：{names}。下一次在打包页完整打包时会合进去（极速更新沿用上次完整打包的代码）。'),
+    'code_other_build.oot': ('A code mod is for another version of the game (Ocarina of Time 1.1.1 is supported): take '
+                             'its code out on the Mods page.',
+                             '有代码模组是给游戏别的版本的（这里支持时之笛 1.1.1）：在模组页关掉它的代码。'),
+    'code.ok.oot': ('Code patches for 1.1.1: switch on "its code" and build again to merge them; the game stops at start, '
+                    'naming the patch, when one changes code this app patches itself.',
+                    '有给 1.1.1 的代码补丁：打开“代码合进下次打包”，再打包才会合进去；它要是改到 App 自己也改的代码，'
+                    '游戏启动时会停下并说明是哪个补丁。'),
+    'code.unchecked.oot': ('Code patches (an .ips) whose version cannot be checked here: the build checks them when it '
+                           'merges them.', '代码补丁（.ips）在这里查不出是给哪个版本的：打包合进去时会检查。'),
     'after_build': ('Your applied mods no longer fit this app: open the Mods tab and Apply mods again before playing, '
                     'or the game may stop at start.',
                     '已应用的模组和这个 App 对不上了：玩之前到模组页再“应用模组”一次，否则游戏可能一开就停。'),
@@ -190,7 +203,12 @@ def _support(ctx):
     return ctx.data_dir.parent
 
 
-def _details(mod, outdated):
+def _for(key, game):
+    """A game's own wording of a text where it has one (key.<game>), else the text."""
+    return f'{key}.{game}' if f'{key}.{game}' in TEXT else key
+
+
+def _details(mod, outdated, game=''):
     v = mod.validation
     lines = [say('valid', replaced=v.replaced, added=v.added) if v.valid else
              say(f'invalid.{v.reason}', paths=', '.join(v.misspelt[:3]),
@@ -200,7 +218,7 @@ def _details(mod, outdated):
     if v.taken:
         lines.append(say('taken', paths=', '.join(v.taken[:3])))
     if v.code != 'none':
-        lines.append(say(f'code.{v.code}'))
+        lines.append(say(_for(f'code.{v.code}', game)))
     lines += [say(f'notes.{n}') for n in mod.notes]
     if mod.id in outdated:
         lines.append(say('icons_outdated'))
@@ -209,10 +227,10 @@ def _details(mod, outdated):
     return lines
 
 
-def _mod(mod, outdated):
+def _mod(mod, outdated, game=''):
     includable = mod.validation.code in ('ok', 'unchecked')        # mod_code.INCLUDABLE: a build merges it
     return {'id': mod.id, 'name': mod.name, 'enabled': mod.enabled, 'valid': mod.validation.valid,
-            'code': mod.code if includable else None, 'details': _details(mod, outdated),
+            'code': mod.code if includable else None, 'details': _details(mod, outdated, game),
             'bad': not (mod.validation.valid or includable), 'confirm_remove': say('confirm_remove', name=mod.name)}
 
 
@@ -228,8 +246,8 @@ def view(state):
         'code_pending': say('code_pending') if state.code_pending else '',
         'not_applied': say('not_applied') if state.not_applied else '',
         'switched_off': say('switched_off', mods=switched) if switched else '',
-        'code_line': say('code_line', names=', '.join(state.code_next)) if state.code_next else '',
-        'mods': [] if reason else [_mod(m, state.outdated) for m in state.mods],
+        'code_line': say(_for('code_line', state.game), names=', '.join(state.code_next)) if state.code_next else '',
+        'mods': [] if reason else [_mod(m, state.outdated, state.game) for m in state.mods],
         'backups': {'names': list(state.player_backups), 'text': say('backups', n=len(state.player_backups)),
                     'confirm': say('confirm_backups', n=len(state.player_backups))} if state.player_backups and not reason
         else None,
@@ -335,7 +353,7 @@ def after_build(ctx, ok, error=''):
     """The done panel's line after a build of this app: a code patch for another build of main stopped it, or (after a
     success) the applied mods no longer fit the new app. '' when there is nothing to say."""
     if not _flag(ok, 'ok'):
-        return {'note': say('code_other_build') if 'for another build of main' in str(error or '') else ''}
+        return {'note': say(_for('code_other_build', ctx.spec.id)) if 'for another build of main' in str(error or '') else ''}
     with _session(ctx):
         now = _read(ctx, True)
     return {'note': say('after_build') if not now.reason and now.changed else ''}

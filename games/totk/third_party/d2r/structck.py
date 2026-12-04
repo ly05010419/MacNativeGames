@@ -48,6 +48,12 @@ out_dir, mod, nso = sys.argv[1:4]
 orig = nsoimg.load(nso)
 h = nsoimg.header(out_dir, mod)
 PO, TE = h['PATCH_OFF'], h['TEXT_END']
+DATA = set()   # a code mod's data in main's text (<module>.data, scripts/mod_exefs.py code_map): no code, never rewritten
+if os.path.exists(nso + '.data'):
+    for _line in open(nso + '.data'):
+        if _line.strip() and not _line.startswith('#'):
+            _a, _n = _line.split()[:2]
+            DATA.update(range(int(_a, 16), int(_a, 16) + int(_n), 4))
 pat = open(f'{out_dir}/{mod}.patched.bin', 'rb').read()
 W = lambda b, o: struct.unpack_from('<I', b, o)[0]
 fails = []
@@ -233,7 +239,7 @@ def cached_dis(blob):
     d = llvm_dis(blob, 0)
     os.makedirs(cd, exist_ok=True); tmp = f'{p}.new.{os.getpid()}'; json.dump(d, open(tmp, 'w')); os.replace(tmp, p)
     return d
-D = cached_dis(orig[:TE])
+D = {o: t for o, t in cached_dis(orig[:TE]).items() if o not in DATA}
 ind = {}
 for o, t in D.items():
     if RX18.search(t): ind[o] = 'x18'
@@ -633,7 +639,11 @@ print(f'STATIC {mod} scanned={static_seen} violations={sum(1 for x in fails if x
 #   for every b in text that jumps into the patch area (trampoline head a), follow the patch block through all exits back to text (sequential b and conditional branches; bl is treated as returning; ret / br do not count as returning to text).
 #   Legal exits: a+4; the address after skipped words that are all words absorbed by the rewrite (≠ the original word and not another trampoline head, e.g. the nop at parameter-gate B);
 #   window (W row [lo, hi)) heads: hi and the branch targets of the original instructions inside the window; non-window heads: the branch targets of the original instructions inside the contiguous absorbed span.
-_heads = {o for o in range(0, TE & ~3, 4) if W(pat, o) & 0xFC000000 == 0x14000000 and btarget(o) is not None and btarget(o) >= PO}
+_heads = {o for o in range(0, TE & ~3, 4) if o not in DATA and W(pat, o) & 0xFC000000 == 0x14000000 and btarget(o) is not None and btarget(o) >= PO}
+# ⑪ a code mod's data is exactly as merged: the rewrite changed none of it
+_touched = sorted(o for o in DATA if W(pat, o) != W(orig, o))
+if _touched: bad(f'模组数据被改写：{len(_touched)} 个字，例 {[hex(o) for o in _touched[:5]]} | a code mod\'s data was rewritten')
+if DATA: print(f'DATA {mod} 模组数据字={len(DATA)} 原样 | a code mod\'s data words, unchanged')
 _wend = dict(wins)
 def _bt(w, o):
     if w & 0x7C000000 == 0x14000000: return o + 4 * (((w & 0x3FFFFFF) ^ 0x2000000) - 0x2000000)
@@ -643,6 +653,7 @@ def _bt(w, o):
 if calls:
     second_words = set(calls.values())
     for address in range(0, TE, 4):
+        if address in DATA: continue
         if _bt(W(orig, address), address) in second_words:
             bad(f'known branch enters call without preparation {address:#x}')
     if second_words & set(nsoimg.func_starts(orig, TE)):

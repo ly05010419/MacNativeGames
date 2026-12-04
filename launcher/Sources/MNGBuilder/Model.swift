@@ -117,7 +117,7 @@ final class Model: ObservableObject {
     static let gamePages: [String: [String]] = [
         "totk": ["settings", "mods", "controls", "storage", "saves"],
         "botw": ["settings", "mods", "controls", "storage", "saves"],
-        "oot": ["controls", "storage", "saves"],
+        "oot": ["mods", "controls", "storage", "saves"],   // Mods: 2026-12-04 (user: "做 12")
         "fefw": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
         "acnh": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
         "eow": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)

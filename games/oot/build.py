@@ -649,6 +649,7 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     else:raise ValueError('invalid Mac game-data mode')
     rewrites=data/'rewritten/oot';rewrites.mkdir(parents=True)
     for module in sorted((tree/'rewritten/oot').glob('*.patched.bin')):clone_file(module,rewrites/module.name)
+    if (tree/'rewritten/oot'/MOD_EDITS).is_file():clone_file(tree/'rewritten/oot'/MOD_EDITS,rewrites/MOD_EDITS)   # the start check of a code mod
     clone_file(tree/'build/shader-map.tsv',data/'build/shader-map.tsv')
     title,manifest=lists   # the archive's lists, beside the shader map, where the runtime and the launcher look (build_app.py resolve_lists)
     clone_file(title,data/'build/pso_title.tsv');clone_file(manifest,data/'build/pso_manifest.tsv')
@@ -769,7 +770,9 @@ def update_blocker(work, mode='full', remake=False):
             return 'the translation chain or the translator changed, or the seed is older than the request checks (2026-11-11): the shaders need the full build'
     expected=json.loads((GAME/'assets/expected-v131072.json').read_text())
     for name,want in expected['rewritten_sha256'].items():
-        if sha(tree/'rewritten/oot'/name)!=want:return 'rewritten module differs from this repository: run the full build: '+name
+        if sha(tree/'rewritten/oot'/name)==want:continue
+        if name=='main.patched.bin' and not mod_rewrite_current(tree):continue   # a merged code mod's main (merge_mod_code)
+        return 'rewritten module differs from this repository: run the full build: '+name+(' ('+mod_rewrite_current(tree)+')' if name=='main.patched.bin' else '')
     return ''
 
 def update_runtime(app,work=None,remake=False,shared=None):
@@ -899,10 +902,66 @@ def prepare_fonts(fonts, given=None, make=None):
     return (f'none given: open-source Noto fonts (SIL OFL 1.1) from {made}; '
             'give --shared-fonts with the firmware fonts of a Tears of the Kingdom or Breath of the Wild build to use those')
 
+MOD_MAIN='extracted/oot/mod-exefs/main'      # the retail main with a mod's code patches merged (scripts/mod_exefs.py)
+MOD_REPORT='extracted/oot/mod-exefs.json'   # what was merged, and the rewrite of it (its SHA-256 binds the app to it)
+MOD_EDITS='main.mod-edits.txt'              # in rewritten/oot and the app: the main ranges the patches changed
+
+def merge_mod_code(tree,mod,run,py):
+    """Merge a mod's code patches for main (its exefs/: .pchtxt, .ips, .ips32) into a copy of the verified retail main,
+    before the rewrite (user 2026-12-04: "做 12"; Tears of the Kingdom's build_app.merge_mod_exefs, the same script):
+    the merged module is what main is rewritten from and the app is bound to; its data words (<merged>.data, the mod's code
+    recovered from its hooks by mod_exefs code_map) are left as they are by the rewriter and structck. The retail extracted/oot/exefs is never
+    touched. None when the mod has no patch for main (its romfs/ goes in through the Launcher's Mods page).
+    The same patches with the same rewriter keep the last rewrite (its hash is carried over)."""
+    report=tree/MOD_REPORT;previous={}
+    if report.is_file():
+        try:previous=json.loads(report.read_text())
+        except ValueError:previous={}
+    staged=tree/MOD_MAIN
+    if staged.parent.exists():shutil.rmtree(staged.parent)
+    run([py,'scripts/mod_exefs.py','apply','--exefs',tree/'extracted/oot/exefs','--mod',mod,'--version','oot','--output',staged,'--report',report],'mod-exefs')
+    merged=json.loads(report.read_text())
+    for note in merged.get('notes',[]):print('   '+note,flush=True)
+    if merged.get('status')=='skipped':
+        print(f'code mod: nothing to merge for {mod.name}; main is built from the retail module',flush=True)
+        report.unlink();return None
+    if merged.get('status')!='pass' or merged.get('version')!='oot':raise ValueError(f'{report} is not a merge report for oot')
+    rewriter=sha(tree/'third_party/d2r/patch_nso.py');data_map=sha(tree/(MOD_MAIN+'.data'))   # the mod's data words (mod_exefs code_map): the rewriter leaves them
+    same=(previous.get('patched_main_sha256')==merged['patched_main_sha256'] and previous.get('rewriter_sha256')==rewriter
+          and previous.get('data_map_sha256')==data_map)
+    merged['rewritten_main_sha256']=previous.get('rewritten_main_sha256') if same else None
+    merged['rewriter_sha256']=rewriter;merged['data_map_sha256']=data_map
+    layout=merged.get('layout',{})
+    print(f"code mod: its code {layout.get('code_words')} words ({layout.get('special_in_code') or 'nothing'} to rewrite), its data {layout.get('data_words')} words left as they are",flush=True)
+    report.write_text(json.dumps(merged,indent=2)+'\n')
+    edits=sum(p['edit_count'] for p in merged['patches'])
+    print(f"code mod: merging {mod.name} into main ({edits} edits, {merged['edit_bytes']} bytes) before the rewrite",flush=True)
+    return merged
+
+def write_mod_edits(path,merged):
+    """The ranges of main the merged patches changed, for the runtime's start check (runtime/loader.c): one line
+    "<offset hex> <size> <patch file>" each; a game patch of the runtime that touches one stops the start."""
+    lines=[f"# code patches merged into main (games/oot/build.py merge_mod_code): offset size file; rewritten main {merged['rewritten_main_sha256']}"]
+    for patch in merged['patches']:
+        for edit in patch['edits']:lines.append(f"{edit['address']} {edit['size']} {patch['file']}")
+    path.write_text('\n'.join(lines)+'\n')
+
+def mod_rewrite_current(tree):
+    """'' when rewritten/oot/main.patched.bin is the rewrite of a merged mod this repository's rewriter made (the
+    express update keeps it), else why not."""
+    try:merged=json.loads((tree/MOD_REPORT).read_text())
+    except (OSError,ValueError):return 'no record of a merged code mod'
+    if merged.get('rewriter_sha256')!=sha(tree/'third_party/d2r/patch_nso.py'):return 'the rewriter changed since the code mod was merged'
+    if sha(tree/'rewritten/oot/main.patched.bin')!=merged.get('rewritten_main_sha256'):return 'main is not the recorded rewrite of the merged code mod'
+    if not (tree/'rewritten/oot'/MOD_EDITS).is_file():return f'rewritten/oot/{MOD_EDITS} is missing'
+    return ''
+
 def build(args, source):
     if args.platform not in ('macos','ios'):raise ValueError('Ocarina of Time has macOS and iOS build paths only')
     device=args.platform=='ios'
-    if args.update or args.dlc or args.mod:raise ValueError('use the complete original update 131072 in the dump/NUP')
+    if args.update or args.dlc:raise ValueError('use the complete original update 131072 in the dump/NUP')
+    mod=Path(args.mod).expanduser().resolve() if args.mod else None   # a mod's code patches, merged before the rewrite (merge_mod_code)
+    if mod and not mod.is_dir():raise ValueError(f'--mod {mod}: not a folder')
     source=Path(source).resolve()
     out=args.out.expanduser().resolve() if args.out else source.parent/'Ocarina of Time.app'
     # without --work: the folder the app records, else MacNativeGames-work/oot beside the apps folder (build_app.default_work)
@@ -965,15 +1024,22 @@ def build(args, source):
         rom['directories']=sorted(str(p.relative_to(folder))for p in folder.rglob('*')if p.is_dir());index.write_text(json.dumps(rom)+'\n')
     run([py,'scripts/prepare_modules.py',code,'--output',extracted/'elf'],'verify-original-modules')
     rewritten=tree/'rewritten/oot';rewritten.mkdir(parents=True,exist_ok=True)
+    merged=merge_mod_code(tree,mod,run,py) if mod else None
+    if not merged:(rewritten/MOD_EDITS).unlink(missing_ok=True);(tree/MOD_REPORT).unlink(missing_ok=True)   # retail main
     def rewrite(name):
-        target=rewritten/(name+'.patched.bin');want=expected['rewritten_sha256'].get(target.name)
-        if not target.exists() or sha(target)!=want:run([py,'third_party/d2r/patch_nso.py',code/name,rewritten,name],'rewrite-'+name)
-        run([py,'third_party/d2r/structck.py',rewritten,name,code/name],'verify-rewrite-'+name)
-        if sha(target)!=want:raise ValueError('rewrite differs from verified rules: '+name)
+        modded=merged is not None and name=='main'
+        source=tree/MOD_MAIN if modded else code/name
+        target=rewritten/(name+'.patched.bin');want=merged['rewritten_main_sha256'] if modded else expected['rewritten_sha256'].get(target.name)
+        if not want or not target.exists() or sha(target)!=want:run([py,'third_party/d2r/patch_nso.py',source,rewritten,name],'rewrite-'+name)
+        run([py,'third_party/d2r/structck.py',rewritten,name,source],'verify-rewrite-'+name)
+        if modded:merged['rewritten_main_sha256']=sha(target);(tree/MOD_REPORT).write_text(json.dumps(merged,indent=2)+'\n')   # the mod's bytes are bound by this hash
+        elif sha(target)!=want:raise ValueError('rewrite differs from verified rules: '+name)
     with concurrent.futures.ThreadPoolExecutor(2)as pool:list(pool.map(rewrite,['main','subsdk0','sdk']))
+    if merged:write_mod_edits(rewritten/MOD_EDITS,merged)
     hashes={str(p.relative_to(tree)):sha(p)for p in [*(code/n for n in ('main','subsdk0','sdk')),*(rewritten/(n+'.patched.bin')for n in ('main','subsdk0','sdk'))]}
     report=tree/'analysis/oot-port/phase12-validation.json';report.parent.mkdir(parents=True,exist_ok=True)
-    report.write_text(json.dumps(dict(format=1,status='pass',rom_version='oot',module_file_sha256=hashes),indent=2)+'\n')
+    report.write_text(json.dumps(dict(format=1,status='pass',rom_version='oot',module_file_sha256=hashes,
+                                      **({'mod_exefs':{k:merged[k]for k in('folder','folder_sha256','patches','edit_bytes','patched_main_sha256','rewritten_main_sha256','rewriter_sha256','notes')}}if merged else{})),indent=2)+'\n')
     for script in ('prepare_runtime.py','prepare_romfs_backend.py'):run([py,'scripts/'+script,'--version','oot'],script[:-3])
     print('shared fonts: '+prepare_fonts(tree/'extracted/firmware/shared-fonts',args.shared_fonts),flush=True)
     run([py,'scripts/prepare_shared_fonts.py','--version','oot'],'prepare-shared-fonts')
