@@ -5,13 +5,13 @@ import Foundation
 /// (GameCatalog.gameTDB), and this file is the one place that names GameTDB's picture server. Only Foundation here, so
 /// launcher/tests/test_launcher_gametdb_covers.py builds it alone and runs its rules.
 ///
-/// GameTDB's FAQ lets software use its pictures and asks for a link to it (HomePage, T.coversCredit). Politely: one
+/// GameTDB's FAQ lets software use its pictures and asks for a link to it; the home page had one ("封面：GameTDB")
+/// until the user took it off (2026-12-04: "都删掉 这个提示"). Politely: one
 /// request at a time, each cover fetched once and kept; a cover found is kept 30 days (the server's own max-age), a
 /// cover GameTDB has in none of the tried sizes and regions is remembered 30 days, a failed download (no network, a
 /// timeout, a login page) is tried again at the next launch only. The Launcher works without a network (CLAUDE.md:
 /// "Launcher 装上就能用，不需要联网"): a case without a cover shows its built app's icon, or is plain.
 enum GameTDB {
-    static let site = URL(string: "https://www.gametdb.com")!
     static let server = "https://art.gametdb.com/switch"
     /// The front of the box: coverM (352 x 570) first, else cover (160 x 260).
     static let types = ["coverM", "cover"]

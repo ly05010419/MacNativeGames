@@ -210,11 +210,12 @@ class GameTDBCoverSources(unittest.TestCase):
         self.assertIn('timeoutInterval: timeout', download)
         self.assertRegex(download, r'static let timeout: TimeInterval = 15\b')
 
-    def test_the_link_gametdb_asks_for_is_on_the_home_page(self):
-        strings = (SOURCES / 'Strings.swift').read_text()
-        self.assertIn('static let coversCredit = s("Covers: GameTDB", "封面：GameTDB")', strings)
-        self.assertIn('Link(T.coversCredit, destination: GameTDB.site)', (SOURCES / 'HomePage.swift').read_text())
-        self.assertIn('static let site = URL(string: "https://www.gametdb.com")!', DOWNLOAD.read_text())
+    def test_the_home_page_names_no_cover_source(self):
+        # user 2026-12-04, of the "封面：GameTDB" line under the title: "都删掉 这个提示" (the public and the private Launcher)
+        for name in ('HomePage.swift', 'Strings.swift'):
+            text = (SOURCES / name).read_text()
+            self.assertNotIn('coversCredit', text, name)
+            self.assertNotIn('封面：GameTDB', text, name)
 
 
 if __name__ == '__main__':

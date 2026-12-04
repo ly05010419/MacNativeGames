@@ -76,8 +76,6 @@ struct HomePage: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(T.windowName).font(.largeTitle.weight(.bold))
                         Text(T.homeSubtitle).foregroundStyle(.secondary)
-                        // the link GameTDB's FAQ asks for where its covers are used (user 2026-12-02 → GameTDB)
-                        Link(T.coversCredit, destination: GameTDB.site).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     // the terminal with an AI helper (TerminalTab.swift; user 2026-11-13)
