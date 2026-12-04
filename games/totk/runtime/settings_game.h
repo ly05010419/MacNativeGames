@@ -118,6 +118,9 @@
 #include "input_prompts.h"
 #include "feedback_settings.h"   /* feedback_word: ssao.txt */
 #include "users.h"           /* the local users (runtime/account.c): the User page */
+#ifdef TOTK_APPLE_SPATIAL
+#include "spatial_settings.h"
+#endif
 #include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* Upscale to's stops and the packed target */
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
 #include "ns2_resolution.h"
@@ -861,6 +864,12 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
 #endif
    }})];}
  }
+#ifdef TOTK_APPLE_SPATIAL
+ TOTKSettingRow *spatial=settings_row(settings_text("Apple 空间音频（重启游戏生效）","Apple spatial audio (restart required)"),nil,nil,
+  ^int{return spatial_audio_choice();},^(int on){settings_save_int("spatial-audio.txt",on,"spatial audio");});
+ spatial.enabled=^BOOL{return getenv("TOTK_SPATIAL_OVERRIDE")==NULL;};
+ [rows addObject:spatial];
+#endif
  NSUInteger display=rows.count;
  /* Input */
  TOTKSettingRow *pad=settings_row(settings_text("手柄类型","Controller type"),@[settings_pad_auto_text(),@"Xbox",@"PlayStation",@"Switch"],

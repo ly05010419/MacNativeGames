@@ -26,8 +26,16 @@ class Drift(unittest.TestCase):
         panel = source(RUNTIME / 'settings_game.h')   # the game's part of the shared panel: its restore at start
         restore = panel[panel.index('static void settings_restore_begin'):]
         restore = restore[:restore.index('\n}\n')]
-        for name, _ in PANEL.values():
-            self.assertIn(f'"{name}"', restore)
+        for option, (name, _) in PANEL.items():
+            if option == 'spatial':
+                # Audio graph and hooks are selected before the settings panel exists.
+                startup = source(RUNTIME / 'spatial_settings.h')
+                self.assertIn(f'"{name}"', startup)
+                self.assertIn('value == 1', startup)
+                self.assertIn('spatial_audio_choice()', source(REPO / 'games/totk/app/launcher.m'))
+                self.assertEqual(PANEL[option][1], {'on': '1', 'off': '0'})
+            else:
+                self.assertIn(f'"{name}"', restore)
         self.assertIn('"interp-%d %c"', restore)
         modes = re.search(r'enum \{ MFX_OFF, (.*?) \}', source(NVN / 'totk_mfx_mode.h'))[1].split(', ')
         number = {name: i + 1 for i, name in enumerate(modes)}

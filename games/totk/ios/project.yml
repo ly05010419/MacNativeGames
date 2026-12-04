@@ -17,6 +17,7 @@ targets:
         excludes:
           - frontend.m
           - loader.c
+          - spatial_output.m
           - game_patches_botw.c
           - game_patches_ns2.c
       - path: ../third_party/d2r_gfx/gfx/nvn

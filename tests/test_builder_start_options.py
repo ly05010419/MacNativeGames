@@ -61,6 +61,29 @@ class Version(Base):
         self.assertEqual(read_state(TOTK, self.app('v121'), self.paths).reason, 'unknown_version')
 
 
+class SpatialChoice(Base):
+    def test_launcher_and_game_share_choice_across_app_rebuilds(self):
+        app = self.app('v143')
+        self.assertEqual(read_state(TOTK, app, self.paths).choices['spatial'], 'auto')
+        choose(TOTK, app, self.paths, 'spatial', 'on')
+        setting = self.paths.data / 'TOTK/spatial-audio.txt'
+        self.assertEqual(setting.read_text(), '1\n')
+        # Replacing the App does not replace the game's settings folder.
+        rebuilt = self.app('v143', name='Rebuilt.app')
+        state = read_state(TOTK, rebuilt, self.paths)
+        self.assertEqual(state.choices['spatial'], 'on')
+        self.assertNotIn('TOTK_SPATIAL_OUTPUT', env_for(state, 'yes'))
+        setting.write_text('0\n')  # The in-game switch writes the same word.
+        self.assertEqual(read_state(TOTK, rebuilt, self.paths).choices['spatial'], 'off')
+        choose(TOTK, rebuilt, self.paths, 'spatial', 'auto')
+        self.assertFalse(setting.exists())
+
+    def test_only_adapted_versions_offer_spatial_audio(self):
+        self.assertNotIn('spatial', read_state(TOTK, self.app('v0'), self.paths).choices)
+        self.assertIn('spatial', read_state(TOTK, self.app('v143', name='TOTK143.app'), self.paths).choices)
+        self.assertNotIn('spatial', read_state(BOTW, self.app('botw190', name='BotW.app'), self.paths).choices)
+
+
 class Running(Base):
     def test_no_slot_or_a_free_lock(self):
         self.assertFalse(game_state.game_running(self.paths.data / 'TOTK'))

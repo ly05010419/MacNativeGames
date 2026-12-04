@@ -25,6 +25,9 @@
 #include "../runtime/game_version.h"
 #include "../runtime/controller_map.h"
 #include "../runtime/runtime.h"
+#ifdef TOTK_APPLE_SPATIAL
+#include "../runtime/spatial_settings.h"
+#endif
 #include "../third_party/d2r_gfx/gfx/nvn/include/totk_ui_lang.h"
 #include "../third_party/d2r_gfx/gfx/nvn/totk_shader_contrib.h"
 #include "../third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h"
@@ -410,6 +413,14 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
         NSString *preferred = NSLocale.preferredLanguages.firstObject;
         if (preferred) setenv("TOTK_LOCALE", preferred.UTF8String, 1);
         setenv("TOTK_GPU_ALLOW_SUBMIT", "1", 1);
+#ifdef TOTK_APPLE_SPATIAL
+        const char *spatialOverride = getenv("TOTK_SPATIAL_OUTPUT");
+        if (spatialOverride) setenv("TOTK_SPATIAL_OVERRIDE", spatialOverride, 1);
+        else {
+            unsetenv("TOTK_SPATIAL_OVERRIDE");
+            setenv("TOTK_SPATIAL_OUTPUT", spatial_audio_choice() ? "1" : "0", 1);
+        }
+#endif
         setenv("TOTK_GPU_WIDEN", "1", 1);
         setenv("TOTK_GPU_BLOCKRT", "1", 1);
         setenv("TOTK_GPU_MIDCLEAR", "1", 1);

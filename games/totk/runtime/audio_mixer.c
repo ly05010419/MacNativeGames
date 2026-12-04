@@ -22,6 +22,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef TOTK_APPLE_SPATIAL
+#include "spatial_output.h"
+#endif
+
 
 #define MAX_FRAME 1024
 #define RING_FRAMES 16384            /* audio frames, ~340 ms at 48 kHz */
@@ -36,10 +40,19 @@ typedef struct {
     float biquad_z[6][2], numerator[3], denominator[2]; uint8_t biquad_channels;
 } EffectState;
 typedef struct Mixer {
+#ifdef TOTK_APPLE_SPATIAL
+    AppleSpatialOutput *spatial;
+    float *height_ring;
+    float height_frame[MAX_FRAME * SPATIAL_HEIGHT_CHANNELS];
+    int height_count;
+    unsigned spatial_blocks, spatial_active, spatial_failures;
+    _Atomic uint64_t spatial_device_frames;
+    float spatial_peak[SPATIAL_HEIGHT_CHANNELS];
+#endif
     float *buf; int nbuf, frame;
     int *offset;                                   /* first mix buffer of each mix id */
     SplitInfo *split; int nsplit; SplitDest *dest; int ndest;
-    AudioComponentInstance unit; int unit_ok, rate, channels;
+    AudioComponentInstance unit; int unit_ok, rate, channels, device_channels;
     float ring[RING_FRAMES * 6]; _Atomic uint64_t wr, rd, underruns, overruns;
     _Atomic int playing; int ready; _Atomic uint64_t missing_frames, trims, trimmed_frames;
     _Atomic uint64_t flush_until; _Atomic unsigned stop_epoch; unsigned callback_epoch;
@@ -92,6 +105,69 @@ static int layout_has_centre_and_lfe(AudioComponentInstance unit) {
     }
     free(expanded); free(layout);
     return centre && lfe;
+}
+#endif
+
+#ifdef TOTK_APPLE_SPATIAL
+static AudioChannelLayoutTag spatial_device_layout(AudioComponentInstance unit, UInt32 channels) {
+    UInt32 size;
+    if (AudioUnitGetPropertyInfo(unit, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Output, 0, &size, NULL)
+        || size < offsetof(AudioChannelLayout, mChannelDescriptions)) return 0;
+    AudioChannelLayout *layout = malloc(size);
+    if (!layout) return 0;
+    AudioChannelLayoutTag tag = 0;
+    if (!AudioUnitGetProperty(unit, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Output, 0, layout, &size)) {
+        tag = layout->mChannelLayoutTag;
+        if (tag == kAudioChannelLayoutTag_UseChannelDescriptions || tag == kAudioChannelLayoutTag_UseChannelBitmap) {
+            UInt32 tag_size = sizeof tag;
+            if (AudioFormatGetProperty(kAudioFormatProperty_TagForChannelLayout, size, layout, &tag_size, &tag)) tag = 0;
+        }
+    }
+    free(layout);
+    if (AudioChannelLayoutTag_GetNumberOfChannels(tag) != channels) return 0;
+    switch (tag) {
+        case kAudioChannelLayoutTag_Stereo:
+        case kAudioChannelLayoutTag_AudioUnit_5_1:
+        case kAudioChannelLayoutTag_AudioUnit_7_1:
+        case kAudioChannelLayoutTag_Atmos_5_1_2:
+        case kAudioChannelLayoutTag_Atmos_5_1_4:
+        case kAudioChannelLayoutTag_Atmos_7_1_2:
+        case kAudioChannelLayoutTag_Atmos_7_1_4: return tag;
+        default: return 0;
+    }
+}
+
+int runtime_spatial_output_supported(void) {
+    AudioComponentDescription desc = {kAudioUnitType_Output, kAudioUnitSubType_DefaultOutput,
+                                      kAudioUnitManufacturer_Apple, 0, 0};
+    AudioComponent component = AudioComponentFindNext(NULL, &desc);
+    AudioComponentInstance unit;
+    if (!component || AudioComponentInstanceNew(component, &unit)) return 0;
+    AudioStreamBasicDescription format;
+    UInt32 size = sizeof format;
+    int supported = !AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output,
+                                           0, &format, &size) &&
+                    spatial_device_layout(unit, format.mChannelsPerFrame);
+    AudioComponentInstanceDispose(unit);
+    return supported;
+}
+
+static void spatial_open_for_layout(Mixer *m, int rate, AudioChannelLayoutTag layout, int needs_ring) {
+    int channels = (int)AudioChannelLayoutTag_GetNumberOfChannels(layout);
+    m->spatial = apple_spatial_open(rate, m->frame, layout);
+    if (!m->spatial) return;
+    if (needs_ring) {
+        m->height_ring = calloc((size_t)RING_FRAMES * SPATIAL_HEIGHT_CHANNELS, sizeof(float));
+        if (!m->height_ring) { apple_spatial_close(m->spatial); m->spatial = NULL; return; }
+    }
+    m->height_count = channels;
+    fprintf(stderr, "[totk-audio] Apple spatial: %s full object output (%s)\n",
+            layout == kAudioChannelLayoutTag_Stereo ? "stereo" :
+            layout == kAudioChannelLayoutTag_AudioUnit_5_1 ? "5.1" :
+            layout == kAudioChannelLayoutTag_AudioUnit_7_1 ? "7.1" :
+            layout == kAudioChannelLayoutTag_Atmos_5_1_2 ? "5.1.2" :
+            layout == kAudioChannelLayoutTag_Atmos_5_1_4 ? "5.1.4" :
+            layout == kAudioChannelLayoutTag_Atmos_7_1_2 ? "7.1.2" : "7.1.4", needs_ring ? "Core Audio" : "test");
 }
 #endif
 
@@ -215,18 +291,19 @@ static OSStatus pull(void *ctx, AudioUnitRenderActionFlags *flags, const AudioTi
     (void)flags; (void)ts; (void)bus;
     Mixer *m = ctx; float *out = io->mBuffers[0].mData;
     int ch = m->channels ? m->channels : 2;
+    int device_ch = m->device_channels;
     atomic_fetch_add(&m->callback_frames,frames);
     unsigned epoch=atomic_load_explicit(&m->stop_epoch,memory_order_acquire);
     uint64_t rd = atomic_load(&m->rd), wr = atomic_load_explicit(&m->wr, memory_order_acquire), have = wr - rd;
     if(epoch!=m->callback_epoch){uint64_t until=atomic_load_explicit(&m->flush_until,memory_order_acquire);if(until>rd){rd=until<wr?until:wr;atomic_store_explicit(&m->rd,rd,memory_order_release);}have=wr-rd;m->callback_epoch=epoch;m->ready=0;}
     if(!atomic_load_explicit(&m->playing,memory_order_acquire)||atomic_load_explicit(&g_audio_hold,memory_order_acquire)){
-        memset(out,0,(size_t)frames*(size_t)ch*sizeof(float));m->ready=0;atomic_store_explicit(&m->rd,wr,memory_order_release);return noErr;
+        memset(out,0,(size_t)frames*(size_t)device_ch*sizeof(float));m->ready=0;atomic_store_explicit(&m->rd,wr,memory_order_release);return noErr;
     }
     uint64_t prefill=(uint64_t)m->frame*(uint64_t)prefill_blocks();if(prefill<frames)prefill=frames;if(prefill>RING_FRAMES)prefill=RING_FRAMES;
     if(!m->ready){
         /* prefill_blocks() 5-ms blocks (default four, 20 ms) of scheduling headroom for the producer.
            A real underrun still counts and requires a fresh prefill. */
-        if(have<prefill){memset(out,0,(size_t)frames*(size_t)ch*sizeof(float));return noErr;}
+        if(have<prefill){memset(out,0,(size_t)frames*(size_t)device_ch*sizeof(float));return noErr;}
         m->ready=1;
     }
     /* After a device stall (Bluetooth, CoreAudio) the producer, paced by the wall clock, keeps the backlog it built up:
@@ -251,13 +328,40 @@ static OSStatus pull(void *ctx, AudioUnitRenderActionFlags *flags, const AudioTi
     }
     atomic_fetch_add(&m->callback_nonzero,nonzero);
     if (n < frames) { memset(out + (size_t)ch * n, 0, (size_t)(frames - n) * (size_t)ch * sizeof(float));atomic_fetch_add(&m->underruns,1);atomic_fetch_add(&m->missing_frames,frames-n);m->ready=0; }
-    atomic_store_explicit(&m->rd, rd + n, memory_order_release);
     void (*tap)(float *, unsigned, int) = runtime_audio_tap;
     if (tap) tap(out, frames, m->rate);
+    if (device_ch > ch) {
+        /* Preserve the packed game mix for the VR tap. Expand backwards for Core Audio. */
+        for (UInt32 i = frames; i-- > 0;) {
+            float *dst = out + (size_t)i * device_ch;
+            memmove(dst, out + (size_t)i * ch, (size_t)ch * sizeof(float));
+            memset(dst + ch, 0, (size_t)(device_ch - ch) * sizeof(float));
+        }
+    }
+#ifdef TOTK_APPLE_SPATIAL
+    if (m->height_ring) {
+        uint64_t nonzero_height = 0;
+        for (UInt32 i = 0; i < n; i++) {
+            uint64_t k = (rd + i) % RING_FRAMES;
+            float *dst = out + (size_t)i * device_ch + device_ch - m->height_count;
+            const float *height = m->height_ring + k * SPATIAL_HEIGHT_CHANNELS;
+            memcpy(dst, height, (size_t)m->height_count * sizeof(float));
+            int audible = 0;
+            for (int c = 0; c < m->height_count; c++) audible |= height[c] != 0.0f;
+            nonzero_height += audible;
+        }
+        atomic_fetch_add_explicit(&m->spatial_device_frames, nonzero_height, memory_order_relaxed);
+    }
+#endif
+    atomic_store_explicit(&m->rd, rd + n, memory_order_release);
     return noErr;
 }
 static void output_open(Mixer *m, int rate) {
     if (getenv("TOTK_AUDIO_OFF")) {
+#ifdef TOTK_APPLE_SPATIAL
+        const char *test = getenv("TOTK_SPATIAL_OUTPUT_TEST");
+        if (getenv("TOTK_SPATIAL_OUTPUT") && !strcmp(getenv("TOTK_SPATIAL_OUTPUT"), "1") && test && (!strcmp(test, "8") || !strcmp(test, "12"))) spatial_open_for_layout(m, rate, atoi(test) == 8 ? kAudioChannelLayoutTag_Atmos_5_1_2 : kAudioChannelLayoutTag_Atmos_7_1_4, 0);
+#endif
         const char *env = getenv("TOTK_AUDIO_CHANNELS");
         m->channels = (env && !strcmp(env, "6")) ? 6 : 2;
         fprintf(stderr, "[totk-audio] TOTK_AUDIO_OFF: mixing without a CoreAudio device (%d channels)\n", m->channels);
@@ -276,8 +380,51 @@ static void output_open(Mixer *m, int rate) {
     }
 
     int target_ch = detect_output_channels(m->unit);
+    m->device_channels = target_ch;
     AURenderCallbackStruct cb = {pull, m};
     OSStatus err = -1;
+
+#ifdef TOTK_APPLE_SPATIAL
+    AudioStreamBasicDescription hardware = {0};
+    UInt32 size = sizeof hardware;
+    if (getenv("TOTK_SPATIAL_OUTPUT") && !strcmp(getenv("TOTK_SPATIAL_OUTPUT"), "1") &&
+        AudioUnitGetProperty(m->unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0,
+                             &hardware, &size) == noErr && spatial_device_layout(m->unit, hardware.mChannelsPerFrame)) {
+        UInt32 count = hardware.mChannelsPerFrame;
+        int mix_channels = count < (UInt32)target_ch ? 2 : target_ch;
+        UInt32 stride = count * sizeof(float);
+        AudioStreamBasicDescription pcm = {(Float64)rate, kAudioFormatLinearPCM,
+            kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, stride, 1, stride, count, 32, 0};
+        m->channels = mix_channels;
+        m->device_channels = (int)count;
+        err = AudioUnitSetProperty(m->unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &pcm, sizeof pcm);
+#ifdef TOTK_APPLE_SPATIAL
+        const char *spatial = getenv("TOTK_SPATIAL_OUTPUT");
+        if (!err && spatial && !strcmp(spatial, "1")) {
+            AudioChannelLayout layout = {.mChannelLayoutTag = spatial_device_layout(m->unit, count)};
+            if (layout.mChannelLayoutTag &&
+                !AudioUnitSetProperty(m->unit, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Input, 0, &layout, sizeof layout))
+                spatial_open_for_layout(m, rate, layout.mChannelLayoutTag, 1);
+            else fprintf(stderr, "[totk-audio] Apple spatial: no compatible height layout on the default device\n");
+        }
+#endif
+        if (!m->spatial) err = -1;
+        if (!err) err = AudioUnitSetProperty(m->unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb);
+        if (!err) err = AudioUnitInitialize(m->unit);
+        if (!err) err = AudioOutputUnitStart(m->unit);
+        if (!err) goto started;
+#ifdef TOTK_APPLE_SPATIAL
+        apple_spatial_close(m->spatial); m->spatial = NULL;
+        free(m->height_ring); m->height_ring = NULL;
+        m->height_count = 0;
+#endif
+        fprintf(stderr, "[totk-audio] %u-channel output setup failed (%d), trying the game mix format\n",
+                (unsigned)count, (int)err);
+        AudioOutputUnitStop(m->unit);
+        AudioUnitUninitialize(m->unit);
+        m->device_channels = target_ch;
+    }
+#endif
 
     if (target_ch == 6) {
         AudioStreamBasicDescription f6 = {
@@ -310,7 +457,7 @@ static void output_open(Mixer *m, int rate) {
             kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
             8, 1, 8, 2, 32, 0
         };
-        m->channels = 2;
+        m->channels = m->device_channels = 2;
         err = AudioUnitSetProperty(m->unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &f2, sizeof f2);
         if (!err) err = AudioUnitSetProperty(m->unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb);
         if (!err) err = AudioUnitInitialize(m->unit);
@@ -323,9 +470,12 @@ static void output_open(Mixer *m, int rate) {
         m->channels = 2;
         return;
     }
+#ifdef TOTK_APPLE_SPATIAL
+started:
+#endif
     m->unit_ok = 1;
     atomic_store(&g_active_channels, m->channels);
-    fprintf(stderr, "[totk-audio] CoreAudio output %d Hz %s (%d channels)\n", rate, m->channels == 6 ? "5.1 surround" : "stereo", m->channels);
+    fprintf(stderr, "[totk-audio] CoreAudio output %d Hz: %d device channels, %s game mix\n", rate, m->device_channels, m->channels == 6 ? "5.1" : "stereo");
 }
 /* iOS (from nxnative b301431): the system stops the RemoteIO unit when another app takes the audio session (a call,
    Siri, an alarm) and invalidates it when media services are reset. Nothing started it again, so the game stayed
@@ -351,6 +501,11 @@ static void output_push(Mixer *m, const float *src, int frames) {
     for (int i = 0; i < frames; i++) {
         uint64_t k = (wr + (uint64_t)i) % RING_FRAMES;
         for (int c = 0; c < ch; c++) m->ring[ch * k + c] = src[ch * i + c];
+#ifdef TOTK_APPLE_SPATIAL
+        if (m->height_ring) memcpy(m->height_ring + k * SPATIAL_HEIGHT_CHANNELS,
+                                    m->height_frame + i * SPATIAL_HEIGHT_CHANNELS,
+                                    sizeof(float) * SPATIAL_HEIGHT_CHANNELS);
+#endif
     }
     atomic_store_explicit(&m->wr, wr + (uint64_t)frames, memory_order_release);
     if (!m->unit_ok) atomic_store(&m->rd, wr + (uint64_t)frames);   /* no device: the ring only keeps the latest frames */
@@ -411,6 +566,10 @@ void audio_mixer_close(AudioRenderer *r) {
     for (int i = 0; i < 4; i++) if (g_out[i] == m) g_out[i] = NULL;
     if (m->unit_ok) { m->unit_ok = 0; AudioOutputUnitStop(m->unit); AudioUnitUninitialize(m->unit); AudioComponentInstanceDispose(m->unit); }
     pthread_mutex_unlock(&g_out_mu);
+#ifdef TOTK_APPLE_SPATIAL
+    apple_spatial_close(m->spatial);
+    free(m->height_ring);
+#endif
     if(m->capture_worker){
         pthread_mutex_lock(&m->capture_lock);m->capture_closing=1;pthread_cond_signal(&m->capture_cond);pthread_mutex_unlock(&m->capture_lock);
         pthread_join(m->capture_thread,NULL);pthread_cond_destroy(&m->capture_cond);pthread_mutex_destroy(&m->capture_lock);free(m->capture_buf);
@@ -616,7 +775,8 @@ static void voice_render(AudioRenderer *r, ServerVoice *v, float out[6][MAX_FRAM
 static float *mixbuf(Mixer *m, int i) { return m->buf + (size_t)i * (size_t)m->frame; }
 static void accumulate(Mixer *m, int buffer, const float *src, float vol, int frames) {
     if (vol == 0 || buffer < 0 || buffer >= m->nbuf) return;
-    float *d = mixbuf(m, buffer); for (int k = 0; k < frames; k++) d[k] += src[k] * vol;
+    float *dst = mixbuf(m, buffer);
+    for (int k = 0; k < frames; k++) dst[k] += src[k] * vol;
 }
 #ifdef GAME_BOTW
 /* The DSP never applies a new volume as a step: Breath of the Wild changes voice and channel volumes from one 5-ms
@@ -881,6 +1041,10 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     if (at > m->nbuf) { fprintf(stderr, "[totk-audio] mixes use %d buffers, renderer has %d\n", at, m->nbuf); runtime_fail("audio mix buffer layout"); }
 
     float (*vs)[MAX_FRAME]=m->voice_scratch,*filtered=m->filter_scratch;
+#ifdef TOTK_APPLE_SPATIAL
+    float listener[12];
+    const int spatial = m->spatial && runtime_spatial_listener_pose(listener);
+#endif
     for (int i = 0; i < r->param.voice_count; i++) {
         ServerVoice *v = &r->voices[i];
 #ifdef GAME_BOTW
@@ -915,6 +1079,17 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 }
             }
         }
+#ifdef TOTK_APPLE_SPATIAL
+        if (cc == 1) {
+            float position[3];
+            int positioned = spatial && runtime_spatial_voice_position(v->in.id, v->in.node_id, listener, position);
+            if (positioned && m->spatial &&
+                apple_spatial_source(m->spatial, v->in.id, v->in.node_id, position, vs[0], v->in.volume * atomic_load(&device_volume) *
+                                     (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f)))
+                continue;
+            runtime_spatial_trace_pcm(v->in.id, v->in.node_id, r->param.sample_rate, vs[0], frames);
+        }
+#endif
         if (v->in.splitter_id != SPLITTER_UNUSED && v->in.splitter_id < (uint32_t)m->nsplit) {
             const SplitInfo *s = &m->split[v->in.splitter_id];
             for (int c = 0; c < cc; c++) for (int k = c; k < s->ndest; k += cc) {
@@ -943,8 +1118,8 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
 #ifdef GAME_BOTW
         if (m->ramp) mix_depop(r, order[a]);
 #endif
-        mix_effects(r, order[a]);
         const AudrenMixIn *x = &r->mixes[order[a]]; int src = m->offset[order[a]];
+        mix_effects(r, order[a]);
         if (x->dest_splitter_id != SPLITTER_UNUSED && x->dest_splitter_id < (uint32_t)m->nsplit) {
             const SplitInfo *s = &m->split[x->dest_splitter_id];
             for (int c = 0; c < x->buffer_count && c < 24; c++) for (int k = c; k < s->ndest; k += x->buffer_count) {
@@ -1001,6 +1176,28 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
             }
         }
     } else if (!sink && !circular) report_once(m, 5, "no device sink in use", r->param.sink_count);
+#ifdef TOTK_APPLE_SPATIAL
+    if (m->spatial) {
+        int active = apple_spatial_render(m->spatial, out, out_ch, m->height_frame);
+        m->spatial_failures += active < 0;
+        m->spatial_active += active > 0;
+        float gain = sink ? 1.0f : 0;
+        for (int k = 0; k < frames; k++) for (int c = 0; c < m->height_count; c++) {
+            float *s = &m->height_frame[k * SPATIAL_HEIGHT_CHANNELS + c];
+            *s = isfinite(*s) ? fminf(1, fmaxf(-1, *s * gain)) : 0;
+            m->spatial_peak[c] = fmaxf(m->spatial_peak[c], fabsf(*s));
+        }
+        if (++m->spatial_blocks == 1000) {
+            fprintf(stderr, "[totk-audio] Apple spatial: %u active blocks, %u failed blocks, channel peaks",
+                    m->spatial_active, m->spatial_failures);
+            for (int c = 0; c < m->height_count; c++) fprintf(stderr, " %.6f", m->spatial_peak[c]);
+            fprintf(stderr, ", device frames %llu\n",
+                    (unsigned long long)atomic_exchange_explicit(&m->spatial_device_frames, 0, memory_order_relaxed));
+            m->spatial_blocks = m->spatial_active = m->spatial_failures = 0;
+            memset(m->spatial_peak, 0, sizeof m->spatial_peak);
+        }
+    }
+#endif
     { /* Per-renderer level report; independent renderers never share scratch or meter state. */
       int total_samples = out_ch * frames;
       for (int k = 0; k < total_samples; k++) { double x = out[k];m->level_sum+=x*x;if(fabs(x)>m->level_peak)m->level_peak=fabs(x); }
