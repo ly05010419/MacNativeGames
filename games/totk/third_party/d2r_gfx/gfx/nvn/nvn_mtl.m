@@ -2013,6 +2013,15 @@ static inline void m4_end_render(id<MTL4RenderCommandEncoder> e) {   // end of a
 typedef struct { char kind; uint32_t w, h, fmt, nc, nload, nstore, depth, dispatches; uint64_t draw0, pass; char key[128]; } pt_ent;
 #define PT_MAX 2048
 static _Atomic uint64_t g_cur_frame; static uint64_t g_stat_draw, g_stat_pass;   // tentative declarations, defined further down
+#ifdef GAME_BOTW   /* #2138: what this frame drew of the world, for its present (botw_transition_hold.h, botw_th_present) */
+#include "botw_transition_hold.h"
+static unsigned g_th_depth, g_th_dispatch;
+#define BOTW_TH_NOTE_DEPTH() (g_th_depth++)
+#define BOTW_TH_NOTE_DISPATCH() (g_th_dispatch++)
+#else
+#define BOTW_TH_NOTE_DEPTH() ((void)0)
+#define BOTW_TH_NOTE_DISPATCH() ((void)0)
+#endif
 static _Atomic uint64_t g_stat_views;   // texture views made for texture ids (mtl_view_stats; the long-frame log's detail)
 /* A one-off GPU result read before the GPU wrote it (TOTK_SYNC_LAG). The game reads what the GPU wrote into a pool after
    nvnMemoryPoolInvalidateMappedRange. With the sync lag its wait for the newest submission settles for the one before,
@@ -7593,6 +7602,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
     }
     // clear_only：0 全挂 1 只为清除 2 深度模板都不挂 3 只挂模板 4 只挂深度（3 / 4 由 pass_ds_need 前瞻证明整通道只用那一项）
     // clear_only: 0 attach all 1 only for clears 2 neither depth nor stencil attached 3 stencil only 4 depth only (3 / 4: the pass_ds_need lookahead proves the whole pass uses only that one)
+    if (R.rt.depth && clear_only != 2 && (R.clear_d || R.clear_s)) BOTW_TH_NOTE_DEPTH();   // #2138: this frame cleared a depth-stencil target
     if (R.rt.depth && clear_only == 3) {   // 只挂模板：合一格式的深度平面不进 tile、不读不写（Metal 允许深度附件空、模板附件挂合一贴图） | Stencil only: the depth plane of the combined format does not enter the tile and is neither read nor written (Metal allows an empty depth attachment with the combined texture on the stencil attachment)
         attach(sa, R.rt.depth, &R.rt.dview, R.rt.has_dview);
         MTLPixelFormat pf = sa.texture.pixelFormat;
@@ -18002,6 +18012,7 @@ static void clear_ds_core(id<MTL4RenderCommandEncoder> en, const uint32_t cfmt[8
     enc_r_draw(en, MTLPrimitiveTypeTriangle, 0, 3);
 }
 static void clear_ds_quad(const p_clear_ds *c) {
+    BOTW_TH_NOTE_DEPTH();   // #2138
     mtk_pass_plain_draw();
     gpu_path_on("TOTK_GPU_MIDCLEAR", "mid-pass / masked / scissored depth-stencil clear");
     if (g_enc && ((c->depth_mask && !g_pass.hd) || (c->stencil_mask && !g_pass.hs))) rp_end();
@@ -20850,6 +20861,7 @@ static int ind_split(void) {
 }
 static uint64_t g_ind_splits;
 static void dispatch(const p_dispatch *dp) {
+    BOTW_TH_NOTE_DISPATCH();   // #2138: the frame computes (the world's frames do; the cleared transition frames do not)
     /* An empty grid has no invocations. Metal's direct-dispatch API rejects
        zero dimensions (BotW's ordinary loading path submits them), so leave
        the current encoder and its pending work unchanged. A recorded indirect
@@ -23700,6 +23712,27 @@ void mtl_link_pause(int on);
 // When turned on, also clear the frames already queued: the system first stops the display-link callback and only afterwards notifies about going to the background, and in that gap the game has already filled the swapchain and is stuck at "before acquiring the next texture, wait for its previous present to be processed"
 // (hle_nvn.c nvnWindowAcquireTexture -> mtl_present_wait). Without clearing, the game cannot advance a single tick during those 2.5 seconds of waiting for the save, and the save is not written (the same pattern three times in player logs: 3 frames queued, 0 submits)
 void mtl_present_discard(int on) { atomic_store(&g_present_discard, on != 0); if (on) present_drop_for_suspend(); }
+#ifdef GAME_BOTW
+/* #2138 (botw_transition_hold.h): 1 = leave this frame's present out, the screen keeps the last world picture. Called at
+   every present (the frame's counters start over); allowed = 0 (frame interpolation, no window texture) only keeps count. */
+double runtime_frame_step_seconds(void) __attribute__((weak));   // runtime/game_patches_botw.c: the game time this frame added
+static int botw_th_present(int allowed) {
+    static botw_th_state st; static uint64_t draw0, held, first, last, transitions; static int on = -1, run;
+    if (on < 0) { const char *e = getenv("TOTK_TRANSITION_HOLD"); on = !(e && !strcmp(e, "0")); if (!on) MLOG("[botw] #2138 transition hold off (TOTK_TRANSITION_HOLD=0)"); }
+    uint64_t draws = g_stat_draw - draw0, frame = atomic_load(&g_cur_frame); draw0 = g_stat_draw;
+    unsigned depth = g_th_depth, comp = g_th_dispatch; g_th_depth = g_th_dispatch = 0;
+    double step = runtime_frame_step_seconds ? runtime_frame_step_seconds() : 0;
+    int hold = botw_th_decide(&st, depth, comp, draws, step) && on && allowed;
+    if (hold) { if (!run++) first = frame; last = frame; held++; }
+    else if (run) {   // one line per transition (the first 20, then every 100th): which frames were left out
+        if (++transitions <= 20 || transitions % 100 == 0)
+            MLOG("[botw] #2138 frames F%llu..F%llu not presented (%d): no world drawn, inside the 30 Hz frame after the last world frame; next presented F%llu (%llu draws); %llu frames in %llu transitions",
+                 (unsigned long long)first, (unsigned long long)last, run, (unsigned long long)frame, (unsigned long long)draws, (unsigned long long)held, (unsigned long long)transitions);
+        run = 0;
+    }
+    return hold;
+}
+#endif
 /* TOTK_MFX: at the game's present (game thread; this frame's submission is committed, the next one not yet started):
    remember the presented texture for the canvas search, encode motion vectors and the interpolated frame between the
    previous and this frame in a command buffer of its own (GPU order: after this frame, before the next), reset the
@@ -23777,7 +23810,11 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         g_fl_passes[0] = 0; g_fl_npass = 0; g_fl_cam_pass = -1; g_fl_cam_fov = -1; g_fl_body = 0; g_fl_body_any = 0; g_fl_allpass = 0; g_fl_t1 = 0;
     }
     if (g_vr_cam_taken && !mfx_enabled()) { g_vr_cam_taken = 0; g_mfx.want_cam = 0; }
-    int discard = atomic_load(&g_present_discard), islot = mfx_enabled() && t ? mfx_present_frame(t, period, discard) : -1;
+    int discard = atomic_load(&g_present_discard);
+#ifdef GAME_BOTW
+    if (botw_th_present(!discard && t && !mfx_enabled())) discard = 2;   // #2138: a cleared frame between the world and a menu
+#endif
+    int islot = mfx_enabled() && t ? mfx_present_frame(t, period, discard) : -1;
     if (mfx_latch() && !mfx_enabled()) { g_mfx.scene_done = g_mfx.ui_cleared = g_mfx.depth_done = g_mfx.want_cam = 0; BOTW_MFX_FRAME_RESET() }   // key 2 / flag mfx_interp: the next frame is fully on or off
     if (t && !mfx_enabled() && uw_ratio()) uw_note_present(t);   // key 4: the canvas search (TOTK_MFX does it in mfx_present_frame)
     mtl_wb_eager();
