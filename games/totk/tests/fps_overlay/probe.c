@@ -230,14 +230,28 @@ int main(void) {
 
     /* The bottom-right load line: text, its glyphs, the widest line within the wider texture at every scale, the busy-time
        union of in-order command buffers, and one real sample of this machine (cores split into P and E, GPU known). */
-    sysload_info li = {4, 6, {55, 56, 55, 53}, {43, 29, 20, 12, 9, 7}, 99, 70, 47, "x"};
+    sysload_info li = {4, 6, {55, 56, 55, 53}, {43, 29, 20, 12, 9, 7}, 99, 70, 47, "x", 0, {0}};   /* two tiers: no S */
     sysload_text(line, sizeof line, &li);
     CHECK(!strcmp(line, "GPU 70%  P 55% 56% 55% 53%  E 43% 29% 20% 12%  9%  7%  T 47%"), "load line \"%s\"", line);   /* the game's share only */
     li.gpu_sys = -1; li.gpu_game = -1; li.thread_max = -1; sysload_text(line, sizeof line, &li);
     CHECK(!strcmp(line, "GPU --  P 55% 56% 55% 53%  E 43% 29% 20% 12%  9%  7%"), "load line without GPU numbers \"%s\"", line);
-    for (const char *c = "PEGUT%()"; *c; c++) CHECK(fps_overlay_has_glyph(*c), "no glyph for '%c' (load line)", *c);
+    for (const char *c = "SPEGUT%()"; *c; c++) CHECK(fps_overlay_has_glyph(*c), "no glyph for '%c' (load line)", *c);
+    /* Three tiers (M6, 2026-12-05: device tree cpu0-5 'E', cpu6-7 'P' (Super), cpu8-11 'M' (Performance); hw.perflevel2, the
+       slowest tier, has 6): S P E. Two tiers keep P and E; without the device tree the slowest tier's count decides. */
+    {
+        char kinds[12]; const char m6[12] = {'E','E','E','E','E','E','P','P','M','M','M','M'};
+        sysload_kinds(12, m6, 6, kinds);
+        CHECK(!memcmp(kinds, "EEEEEESSPPPP", 12), "M6 tiers %.12s", kinds);
+        const char m4[10] = {'E','E','E','E','E','E','P','P','P','P'};
+        sysload_kinds(10, m4, 6, kinds); CHECK(!memcmp(kinds, "EEEEEEPPPP", 10), "two tiers %.10s", kinds);
+        const char none[12] = {0};
+        sysload_kinds(12, none, 6, kinds); CHECK(!memcmp(kinds, "EEEEEEPPPPPP", 12), "no device tree: the slowest tier's 6 %.12s", kinds);
+        sysload_info three = {4, 6, {43, 38, 37, 38}, {36, 29, 18, 11, 7, 6}, 99, 70, 47, "x", 2, {77, 77}};
+        sysload_text(line, sizeof line, &three);
+        CHECK(!strcmp(line, "GPU 70%  S 77% 77%  P 43% 38% 37% 38%  E 36% 29% 18% 11%  7%  6%  T 47%"), "three-tier load line \"%s\"", line);
+    }
     static uint8_t lpx[LOAD_OVERLAY_TEX_W * FPS_OVERLAY_TEX_H * 4];
-    sysload_info wide = {4, 6, {100, 100, 100, 100}, {100, 100, 100, 100, 100, 100}, 100, 100, 100, "x"};
+    sysload_info wide = {4, 6, {100, 100, 100, 100}, {100, 100, 100, 100, 100, 100}, 100, 100, 100, "x", 2, {100, 100}};   /* M6: 2 + 4 + 6 */
     char wl[128]; sysload_text(wl, sizeof wl, &wide);
     int unit = (int)strlen(wl) * 6 - 1 + 4;
     for (int s = 1; s <= FPS_OVERLAY_MAX_SCALE; s++) {

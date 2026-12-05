@@ -64,12 +64,13 @@ int hud_line_shown(int line);   /* the corner panel shows this HUD_* line in the
 int hud_compact(void);
 void hud_publish(int line, const char *text, int highlight);
 int hud_snapshot(int line, char *out, size_t n, int *highlight);   /* 0: the line was never published (hidden or not known yet) */
-/* Any one line (at most 80 characters of the 5x7 font) the same way; highlight draws it yellow instead of green. The _tex
+/* Any one line (at most 96 characters of the 5x7 font) the same way; highlight draws it yellow instead of green. The _tex
    form rasterises into a texture of tex_w x tex_h pixels (row stride tex_w * 4); the scale drops until the line fits. */
 void fps_overlay_raster_line(const char *text, int highlight, int scale, uint8_t *out, int *box_w, int *box_h);
 void fps_overlay_raster_line_tex(const char *text, int highlight, int scale, uint8_t *out, int tex_w, int tex_h, int *box_w, int *box_h);
 /* The bottom-right load line (totk_sysload.c) is wider than the other two: its texture. */
-enum { LOAD_OVERLAY_TEX_W = 2048 };   // the widest line (every value 100%) at scale 4 (1440p)
+enum { LOAD_OVERLAY_TEX_W = 2560 };   // the widest line (every value 100%) at scale 4 (1440p): 85 characters with three
+                                      // CPU tiers (M6, 2026-12-05: S 2, P 4, E 6), 2052 px; 80 and 2048 cut its end off
 int fps_overlay_has_glyph(char c);
 int fps_overlay_line_pixel_font(const char *text);   // 0: the line has a character the pixel font lacks (drawn with CoreText)
 /* TOTK automatic shader collection, bottom-left box (2026-10-16 night): "SHADER +<new>/<in the cache> PSO +<new pipelines>",
