@@ -113,9 +113,11 @@ TEXT = {
     'notes.tkmm_not_imported': ("Could not be read as TKMM reads a mod, so it is used as it came: if it was made for another "
                                 "version of the game, it may not start.",
                                 '没能按 TKMM 的做法读入，按原样使用：如果它是为别的游戏版本做的，游戏可能打不开。'),
-    'notes.bnp_merged': ('A BCML package, merged with your game files here: what it changes in packs and parameter '
-                         'files written into your own files, the size table made for your version.',
-                         'BCML 包，已在这里和你的游戏文件合并：它对包和参数文件的改动写进你自己的文件，尺寸表按你的游戏版本生成。'),
+    'notes.bnp_merged': ('A BCML package, merged with your game files here: what it changes in packs, parameters, text '
+                         '(every language gets its nearest one), actor info, game data, events, maps and shops written '
+                         'into your own files, the size table made for your version.',
+                         'BCML 包，已在这里和你的游戏文件合并：它对包、参数、文字（每种语言用它最接近的那种）、角色信息、游戏数据、'
+                         '事件、地图和商店的改动写进你自己的文件，尺寸表按你的游戏版本生成。'),
     'notes.bnp_options': ("It has optional parts: the author's defaults are installed.",
                           '它有可选部分：装的是作者设的默认选项。'),
     'notes.dlc_skipped': ("Its part for the DLC is left out: the app has no DLC.", '它给 DLC 的部分没装：这个 App 没有 DLC。'),
@@ -137,9 +139,8 @@ TEXT = {
     'refused.other_game': ('Not added: it is for another game ({detail}).', '没添加：它是别的游戏的（{detail}）。'),
     'refused.bcml_package': ('Not added: {detail} is a BCML package (.bnp), which is merged for Breath of the Wild only.',
                              '没添加：{detail} 是 BCML 包（.bnp），只有旷野之息能合并它。'),
-    'refused.bnp_not_yet': ('Not added: the BCML package also changes text, actor info, game data or the like ({detail}), '
-                            'which is not merged here yet.',
-                            '没添加：这个 BCML 包还改了文字、角色信息、游戏数据之类（{detail}），这里暂时还合并不了。'),
+    'refused.bnp_not_yet': ('Not added: the BCML package also changes what is not merged here yet ({detail}).',
+                            '没添加：这个 BCML 包还改了这里暂时合并不了的内容（{detail}）。'),
     'refused.bnp_failed': ('Not added: the BCML package could not be merged with your game files: {detail}.',
                            '没添加：这个 BCML 包没能和你的游戏文件合并：{detail}。'),
     'refused.tkmm_package': ('Not added: {detail} is a TKMM package, which is merged for Tears of the Kingdom only.',

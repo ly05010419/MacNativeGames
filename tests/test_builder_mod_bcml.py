@@ -63,11 +63,14 @@ def diff_log(changes):
     return F.aamp_write(F.Aamp(root))
 
 
-class Packages(Base):
+class PackageBase(Base):
+    """A fake 1.9.0 app with FILES in its RomFS, the library, and .bnp packages made with tar (no tests here)."""
+    FILES = GAME_FILES
+
     def setUp(self):
         super().setUp()
         app = self.tmp / 'Breath of the Wild 1.9.app'
-        fake_romfs(app / 'Contents/Resources/totk/extracted/botw190/romfs', GAME_FILES)
+        fake_romfs(app / 'Contents/Resources/totk/extracted/botw190/romfs', self.FILES)
         self.app = app
         self.load = self.data / 'BotW/mods/botw190'
         self.library = mod_library.open_library(self.data / 'BotW', 'botw190', self.load)
@@ -108,6 +111,8 @@ class Packages(Base):
     def romfs(self, mod_id):
         return self.library.path(mod_id) / 'romfs'
 
+
+class Packages(PackageBase):
     def test_a_package_merged_with_the_game(self):
         """BCML's stripped pack, a parameter change to a file the package left out, the size log (0 removes the entry),
         and the author's default options: merged into the player's own files."""
@@ -142,10 +147,10 @@ class Packages(Base):
         self.assertTrue((self.library.path(mod_id) / 'source/info.json').is_file())   # kept for Apply's merge
 
     def test_what_is_not_merged_yet_is_refused_in_words(self):
-        bnp = self.package('Ballad', {'Model/Armor.sbfres': b'x'}, {'texts.json': {'USen': {'a': 1}}})
+        bnp = self.package('Quests', {'Model/Armor.sbfres': b'x'}, {'quests.yml': b'Quest1: {Name: a}\n'})
         refused = self.refused(bnp)
-        self.assertEqual((refused.reason, refused.detail), ('bnp_not_yet', 'texts.json'))
-        self.assertIn('texts.json', tab_mods.say('refused.bnp_not_yet', detail=refused.detail))
+        self.assertEqual((refused.reason, refused.detail), ('bnp_not_yet', 'quests.yml'))
+        self.assertIn('quests.yml', tab_mods.say('refused.bnp_not_yet', detail=refused.detail))
         wiiu = self.package('WiiU', {'Model/Armor.sbfres': b'z'}, info={'platform': 'wiiu'})
         self.assertEqual(self.refused(wiiu).reason, 'bnp_failed')
         empty = self.package('Empty logs', {'Model/Armor.sbfres': b'y'}, {'texts.json': {}})

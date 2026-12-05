@@ -15,8 +15,9 @@ options/<folder>/ the same way for each optional part (info.json names them; the
   the entry (BCML's way for a size it could not compute), except for animation sequence lists (.bas, .baslist), which
   zeldamods.org says must keep one.
 
-Any other log (text: texts.json, actor info, game data, shops, events...) is not merged yet: NotYet names it. The
-DLC's part (01007EF00011F001) is left out: the app has no DLC. A plain mod (romfs/) is read the same way when added
+The other logs BCML writes (texts.json, actorinfo.yml, gamedata.yml, savedata.yml, eventinfo.yml, mainstatic.yml,
+map.yml, shop.aamp) are merged by mod_botw_logs, after every mod's files; a log neither knows is refused: NotYet names
+it. The DLC's part (01007EF00011F001) is left out: the app has no DLC. A plain mod (romfs/) is read the same way when added
 (import_plain), so one made for 1.6.0 keeps 1.9.0's own files in the packs it replaces. Adding keeps the mod as it came in
 source/; Apply merges the sources of every enabled mod together when there are several (romfs_sources)."""
 import json
@@ -26,13 +27,13 @@ import re
 import shutil
 import sys
 
-from tools.builder import botw_formats as F
+from tools.builder import botw_formats as F, mod_botw_logs
 
 BOTW = re.compile(r'^botw\d{3}$')
 GAME_TITLE, DLC_TITLE = '01007EF00011E000', '01007EF00011F001'
 SOURCE, CHOSEN, APPLY = 'source', 'options.json', '.botw-apply'
 RSTB_PATH = 'System/Resource/ResourceSizeTable.product.srsizetable'
-MERGED_LOGS = {'packs.json', 'rstb.json', 'deepmerge.aamp', 'aslist.aamp'}
+MERGED_LOGS = {'packs.json', 'rstb.json', 'deepmerge.aamp', 'aslist.aamp'} | mod_botw_logs.HANDLED
 KEEP_SIZE = ('.bas', '.baslist')
 MAX_DEPTH = 3
 
@@ -208,6 +209,7 @@ class Merge:
     def __init__(self, game):
         self.game, self.files, self.logged, self.tables = game, {}, {}, []
         self.missing, self.dlc = 0, False
+        self.logs = mod_botw_logs.Logs()
 
     def current(self, path):
         return self.files[path] if path in self.files else self.game.read(path)
@@ -229,6 +231,7 @@ class Merge:
                 continue
             if log.stat().st_size and log.read_bytes().strip() not in (b'{}', b''):
                 raise NotYet(log.name)
+        self.logs.add(logs)
         if (logs / 'rstb.json').is_file():
             for path, size in json.loads((logs / 'rstb.json').read_text()).items():
                 self.logged.setdefault(path, []).append(int(size))
@@ -296,6 +299,11 @@ class Merge:
                 changed = True
         return table if changed else None
 
+    def finish(self):
+        """The logs every mod brought, merged into the files (once, after all the mods' files)."""
+        self.missing += self.logs.apply(self)
+        self.dlc |= self.logs.dlc
+
     def write(self, out):
         out = Path(out)
         written = 0
@@ -327,6 +335,7 @@ def merge(repo, app, version, sources, out):
                     job.add_romfs(romfs)
                 if logs:
                     job.add_logs(logs)
+        job.finish()
         summary = job.write(out)
     except F.FormatError as e:
         shutil.rmtree(out, ignore_errors=True)
