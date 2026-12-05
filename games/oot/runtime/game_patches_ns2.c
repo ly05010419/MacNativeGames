@@ -604,6 +604,7 @@ static void patch_oot_aspect(Module *m) {
     fprintf(stderr, "[oot] aspect veneer at main+0x%llx; ratio %g (0 = the game's 16:9)\n", (unsigned long long)site, r);
 }
 #include "oot_vr.h"   /* zeldaVR (TOTK_VR_CONTROL only): the head turns the gameplay view; uses oot_aspect_cell */
+#include "oot_model_swap.h"   /* 模型选择 without the − menu: OoT Character Select's swap run from the frame step (Mac, OOT_MODEL_SWAP=0 off) */
 #endif
 #if defined(GAME_OOT) && TARGET_OS_IPHONE
 /* iOS (user 2026-11-09): the phone's resolution pick. The export wrote export_oot_fixed_res_ios's code in; the data page cell it
@@ -731,6 +732,7 @@ void runtime_game_patches(Module *m) {
     patch_oot_fixed_res(m);
     patch_oot_aspect(m);
     oot_vr_install(m);
+    oot_model_swap_install(m);
     patch_oot_window_textures(m);
     patch_oot_render_target_pool(m);
     if (getenv("TOTK_EXPORT_IOS")) export_oot_fixed_res_ios(m);   /* only when exporting for the phone */

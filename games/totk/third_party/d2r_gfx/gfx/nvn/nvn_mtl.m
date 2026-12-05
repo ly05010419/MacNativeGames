@@ -23761,6 +23761,17 @@ void mtl_link_pause(int on);
 // When turned on, also clear the frames already queued: the system first stops the display-link callback and only afterwards notifies about going to the background, and in that gap the game has already filled the swapchain and is stuck at "before acquiring the next texture, wait for its previous present to be processed"
 // (hle_nvn.c nvnWindowAcquireTexture -> mtl_present_wait). Without clearing, the game cannot advance a single tick during those 2.5 seconds of waiting for the save, and the save is not written (the same pattern three times in player logs: 3 frames queued, 0 submits)
 void mtl_present_discard(int on) { atomic_store(&g_present_discard, on != 0); if (on) present_drop_for_suspend(); }
+/* A game asks for its frames to be left out for a moment, the screen keeping the last picture (Ocarina of Time's 模型选择
+   swap, games/oot/runtime/oot_model_swap.h, 2026-12-05: while the residents are paused and the player is made again).
+   Unlike mtl_present_discard nothing queued is dropped and no count moves: the presents' own bookkeeping
+   (DM_NVN_TSV @presented_ms) went on missing after the swap when the background path was used for this. */
+static _Atomic int g_present_hold;
+void mtl_present_hold(int on) { atomic_store(&g_present_hold, on != 0); }
+/* Presents left out (discard or hold) take no ticket, so the n-th present is no longer the n-th ticket: the frame record
+   (hle_nvn.c @presented_ms, looked up by ticket) went on missing for the rest of the session after one such frame
+   (2026-12-05, the 模型选择 swap; a trip to the background did the same). The record counts tickets as presents - this. */
+static _Atomic uint64_t g_present_skipped;
+uint64_t mtl_present_skipped(void) { return atomic_load_explicit(&g_present_skipped, memory_order_relaxed); }
 #ifdef GAME_BOTW
 /* #2138 (botw_transition_hold.h): 1 = leave this frame's present out, the screen keeps the last world picture. Called at
    every present (the frame's counters start over); allowed = 0 (frame interpolation, no window texture) only keeps count. */
@@ -23859,7 +23870,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         g_fl_passes[0] = 0; g_fl_npass = 0; g_fl_cam_pass = -1; g_fl_cam_fov = -1; g_fl_body = 0; g_fl_body_any = 0; g_fl_allpass = 0; g_fl_t1 = 0;
     }
     if (g_vr_cam_taken && !mfx_enabled()) { g_vr_cam_taken = 0; g_mfx.want_cam = 0; }
-    int discard = atomic_load(&g_present_discard);
+    int discard = atomic_load(&g_present_discard) || atomic_load(&g_present_hold);
 #ifdef GAME_BOTW
     if (botw_th_present(!discard && t && !mfx_enabled())) discard = 2;   // #2138: a cleared frame between the world and a menu
 #endif
@@ -23876,7 +23887,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     if (atomic_load(&g_vr_camscan) > 0) atomic_fetch_sub(&g_vr_camscan, 1);
     if (atomic_load(&g_vr_palscan) > 0) atomic_fetch_sub(&g_vr_palscan, 1);
     if (atomic_load(&g_vr_meshlog) > 0) atomic_fetch_sub(&g_vr_meshlog, 1);
-    if (discard) return 0;   // 票号 0 = 没有待完成的上屏，取交换链贴图处不等 | Ticket number 0 = no pending present; the swapchain texture acquire does not wait
+    if (discard) { atomic_fetch_add_explicit(&g_present_skipped, 1, memory_order_relaxed); return 0; }   // 票号 0 = 没有待完成的上屏，取交换链贴图处不等 | Ticket number 0 = no pending present; the swapchain texture acquire does not wait
     if (t) { xv_check(t->serial, 0, 0, "出图"); if (g_xv_npresent < 128) g_xv_present[g_xv_npresent++] = t->serial; }
     static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, present_start);
     link_sync();

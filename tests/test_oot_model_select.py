@@ -22,6 +22,7 @@ typedef struct Module Module;
 uint8_t *runtime_module_base(const char *name);
 static unsigned presses[16]; static int npress;
 void runtime_input_key_synthetic(unsigned code, int down) { if (npress < 16) presses[npress++] = code * 2 + (unsigned)down; }
+int oot_model_swap_request(int child) { (void)child; return -1; }   /* no frame-step hooks here: the menu path */
 #define RUNTIME_H_STUB
 #include "oot_model_select.h"
 static uint8_t *manager_holder;

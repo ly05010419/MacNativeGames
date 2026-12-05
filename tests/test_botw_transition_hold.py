@@ -74,7 +74,7 @@ class TransitionHold(unittest.TestCase):
         self.assertRegex(src, r'static void dispatch\(const p_dispatch \*dp\) \{\n    BOTW_TH_NOTE_DISPATCH\(\);')
         self.assertIn('if (botw_th_present(!discard && t && !mfx_enabled())) discard = 2;', src)
         present = src[src.index('if (botw_th_present(!discard'):]
-        self.assertLess(present.index('if (botw_th_present'), present.index('if (discard) return 0;'))   # left out = not queued
+        self.assertLess(present.index('if (botw_th_present'), present.index('if (discard) { atomic_fetch_add_explicit(&g_present_skipped, 1, memory_order_relaxed); return 0; }'))   # left out = not queued (and counted: the frame record stays aligned)
         self.assertIn('getenv("TOTK_TRANSITION_HOLD")', src)
         patches = (ROOT / 'games/totk/runtime/game_patches_botw.c').read_text()
         self.assertTrue(re.search(r'double runtime_frame_step_seconds\(void\) \{', patches))

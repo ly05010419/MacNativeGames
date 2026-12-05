@@ -84,12 +84,21 @@ static inline void *oot_model_menu_thread(void *arg) {
     return NULL;
 }
 
-/* Be character `index`: 0 when done (the swap follows in about two seconds), -1 without the mod's code merged. */
+int oot_model_swap_request(int child);   /* oot_model_swap.h: the swap from the frame step, -1 when its hooks are not in */
+
+/* Be character `index`: 0 when done, -1 without the mod's code merged. With the frame-step hooks in (OOT_MODEL_SWAP=1,
+   2026-12-05: "选模型时闪地图的问题，根治") the mod's swap routines run directly, without the − menu and without its
+   pending flag (which would swap once more at the next menu close); otherwise the menu is opened and closed. */
 static inline int oot_model_pick(int index) {
     int32_t *chosen = oot_gamedata_int("CharacterMenu_SelectedCharacter");
     uint8_t *pending = oot_gamedata_bool("CharacterMenu_FieldSwapPending");
     if (!chosen || !pending || index < 0) return -1;
     __atomic_store_n(chosen, index, __ATOMIC_RELEASE);      /* what the picker's A stores */
+    uint8_t *child = oot_gamedata_bool("Sequence_IsChildhood");   /* the create node's IsCreateChildPlayer */
+    if (oot_model_swap_request(child ? *child : 0) == 0) {
+        fprintf(stderr, "[model] character %d picked; the swap runs at the next frame step (no menu)\n", index);
+        return 0;
+    }
     __atomic_store_n(pending, 1, __ATOMIC_RELEASE);
     fprintf(stderr, "[model] character %d picked (CharacterMenu_SelectedCharacter); the swap is pending\n", index);
     pthread_t t;
