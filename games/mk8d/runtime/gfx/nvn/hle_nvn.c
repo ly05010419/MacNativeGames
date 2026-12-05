@@ -909,6 +909,36 @@ static void copy_view(view_t *dst, uint8_t *has, const NVNtextureView *v) { *has
 // Unity (Engage) does so when it changes scenes; only the object pointer used to be recorded, and replay read other data (a texture 1869367126 high, a Metal assertion abort).
 #define SNAP_OFF(T) ((sizeof(T) + 7) & ~(size_t)7)
 #define REC_SNAP(c, OP, T, K) ((T *)rec((c), (OP), SNAP_OFF(T) + (size_t)(K) * sizeof(tex_t)))
+// Render targets are copied here as well, and replay prefers this copy: the inline snapshot lives in the command memory the
+// game handed over, which a game may re-record in place before the submit, and a record that still names that address then
+// replays another command's bytes as a texture object (Rhythm Heaven Groove's guardian stage: every pass of the stage lost its
+// target and only the background was drawn). Slots are handed out round-robin from a fixed table and are never freed: an entry
+// is only ever overwritten once the table has wrapped, at which point the record that named it is older than the table size, far
+// beyond the one or two frames a command list is submitted in. rt_hold in p_set_rt (nvn_obj.h) names the slot, 0 = none.
+// Recording and replay run on different threads (the game records, the submit thread replays), so a slot is published with a
+// release store of its magic after its fields are written, and read back with an acquire load before anything else is read:
+// an entry caught half-written is treated as absent and the record falls back to its inline snapshot.
+#define RT_HOLD_N 4096u
+static tex_t g_rt_hold[RT_HOLD_N];
+static _Atomic uint32_t g_rt_hold_next;
+static uint32_t rt_hold_put(const tex_t *t) {
+    uint32_t i = atomic_fetch_add(&g_rt_hold_next, 1) + 1;   // 1-based: 0 means none
+    tex_t *slot = &g_rt_hold[(i - 1) % RT_HOLD_N];
+    uint32_t keep = t->magic;
+    __atomic_store_n(&slot->magic, 0, __ATOMIC_RELEASE);     // hide the slot while it is written
+    slot->d = t->d; slot->has_layout = t->has_layout; slot->set_swz = t->set_swz; slot->stencil = t->stencil; slot->swz = t->swz;
+    slot->L = t->L; slot->mem = t->mem; slot->pool = t->pool; slot->off = t->off; memcpy(slot->layout, t->layout, sizeof slot->layout);
+    slot->serial = t->serial;
+    __atomic_store_n(&slot->magic, keep, __ATOMIC_RELEASE);  // publish: every field above is visible to a reader that sees it
+    return i;
+}
+// The slot's texture object, or NULL when the slot is empty or was caught half-written
+static const tex_t *rt_hold_get(uint32_t slot) {
+    if (!slot) return NULL;
+    const tex_t *t = &g_rt_hold[(slot - 1) % RT_HOLD_N];
+    return __atomic_load_n(&t->magic, __ATOMIC_ACQUIRE) == MAGIC('T', 'E', 'X', 0) ? t : NULL;
+}
+
 static const tex_t *tex_snap(void *rec_, size_t off, int k, const NVNtexture *t, uint64_t ra) {
     if (!t) return NULL;
     tex_t *s = (tex_t *)((uint8_t *)rec_ + off) + k;
@@ -930,8 +960,19 @@ NVN(nvnCommandBufferSetRenderTargets, void, NVNcommandBuffer *c, int n, const NV
     const NVNtexture *dt, const NVNtextureView *dv) {
     if (n < 0 || n > 8) { LOG("[RED] SetRenderTargets count %d", n); n = n < 0 ? 0 : 8; }
     p_set_rt *r = REC_SNAP(c, OP_SET_RT, p_set_rt, n + 1); r->n = n;
-    for (int i = 0; i < n; i++) { r->color[i] = ct ? tex_snap(r, SNAP_OFF(p_set_rt), i, ct[i], (uint64_t)__builtin_return_address(0)) : NULL; copy_view(&r->cview[i], &r->has_cview[i], cv ? cv[i] : NULL); }
+    memset(r->rt_hold, 0, sizeof r->rt_hold);
+    for (int i = 0; i < n; i++) { r->color[i] = ct ? tex_snap(r, SNAP_OFF(p_set_rt), i, ct[i], (uint64_t)__builtin_return_address(0)) : NULL; copy_view(&r->cview[i], &r->has_cview[i], cv ? cv[i] : NULL);
+        if (r->color[i] && r->color[i]->magic == MAGIC('T', 'E', 'X', 0)) r->rt_hold[i] = rt_hold_put(r->color[i]); }
     r->depth = tex_snap(r, SNAP_OFF(p_set_rt), n, dt, (uint64_t)__builtin_return_address(0)); copy_view(&r->dview, &r->has_dview, dv);
+    if (r->depth && r->depth->magic == MAGIC('T', 'E', 'X', 0)) r->rt_hold[8] = rt_hold_put(r->depth);
+}
+// The render target a record names: the host-owned copy when it is still a texture object, else the inline snapshot (or the
+// object pointer a record kept for an object that was already invalid while recording), so a record whose inline snapshot was
+// overwritten by the game's own re-recording still resolves to the target it named. Exposed for the replay layer (nvn_mtl.m).
+const tex_t *dm_rt_resolve(const p_set_rt *r, int k) {
+    const tex_t *held = rt_hold_get(k < 8 ? r->rt_hold[k] : r->rt_hold[8]);
+    if (held) return held;
+    return k < 8 ? r->color[k] : r->depth;
 }
 NVN(nvnCommandBufferClearColor, void, NVNcommandBuffer *c, int index, const float *rgba, int mask) {
     p_clear_color *r = REC(c, OP_CLEAR_COLOR, p_clear_color); r->index = index; r->mask = mask; memcpy(r->rgba, rgba, 16);
