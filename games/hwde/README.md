@@ -1,13 +1,18 @@
-# Hyrule Warriors: Definitive Edition — INCOMPLETE (epic HWDE, through story S2)
+# Hyrule Warriors: Definitive Edition — epic HWDE, through story S12
 
-**This does not build a playable game, and on purpose it cannot try.** The ABI gate is **shut**: two of
-the thirty NVN object sizes are still not established. The first boot is held separately on top of that.
+**This builds and plays.** The owner lifted both locks on 2026-11-29 (`assets/first-boot.json` records who
+and when), the ABI gate is **open**, and since then the port has been built clean from his own game files,
+played and measured. The one defect still open is the **rumble**: story S12 diagnosed it and did not fix it,
+and [docs/reference/game-facts.md](docs/reference/game-facts.md) carries what was measured.
 Title ID `0100AE00096EA000`, update v65536 (1.0.1), Koei Tecmo's KTGL engine on NVN, **SDK 3.5.1**.
 
-Nothing of this repository builds, packages or ships this folder. Three references exist and each is the
-repository's own bookkeeping: the active-player registration in `tests/test_active_players.py`,
-`tests/test_hwde_source.py` running this folder's tests, and the shader translator recorded in
-`tools/translator_changes.json`.
+This folder is wired into the repository: MNG Launcher carries the game on its shelf and serves its Storage
+and Saves pages, `tools/builder` knows its data folder and that `DM_HWDE_PROFILE` names that folder rather
+than the save, `update_runtime.py` makes it an app that is updated by building it again, the shader
+translator is recorded in `tools/translator_changes.json`, and `tests/test_hwde_source.py` runs this folder's
+tests from the root suite. Its place on the shelf is **last, provisionally**: the order there is the
+repository owner's and HWDE's position in it has not been asked of anyone. It carries no GameTDB id, so its
+case shows the app's own icon.
 
 ## Two locks, not one
 
@@ -15,8 +20,8 @@ They answer different questions, and the first one opening would not open the se
 
 | lock | question | state |
 | --- | --- | --- |
-| the ABI gate (`scripts/abi_gate.py`) | can the host overflow this game's NVN objects? | **shut**: 2 of 30 sizes unknown |
-| the first-boot hold (`assets/first-boot.json`) | has the owner authorised a first boot? | **held** |
+| the ABI gate (`scripts/abi_gate.py`) | can the host overflow this game's NVN objects? | **open**: every size the host writes into is confirmed |
+| the first-boot hold (`assets/first-boot.json`) | has the owner authorised a first boot? | **lifted**, build and run, 2026-11-29 |
 
 The host keeps its own structures **in place inside the NVN object memory the game allocates**
 (`runtime/gfx/nvn/nvn_obj.h`), and its only guard was `FITS(T, H)` — a `_Static_assert(sizeof(T) <=
@@ -26,13 +31,15 @@ the end of the game's object, corrupting memory before anything legible reaches 
 read out of the game before the first boot, not after it.
 
 ```
-python3 scripts/abi_gate.py --main <extraction>/ExeFS/main      # exit 1, GATE CLOSED
+python3 scripts/abi_gate.py --main <extraction>/ExeFS/main      # exit 0, GATE OPEN
 ```
 
 26 of 30 types carry a size, each recording the instruction it was read from. Two, `NVNevent` and
 `NVNeventBuilder`, this game never creates — their names are not even strings in `main`. And two,
-**`NVNtexturePool` and `NVNsamplerPool`, are not established**: what was read there is the container, and
-a distance to the end of a container is not a lower bound on the object inside it.
+`NVNtexturePool` and `NVNsamplerPool`, are still unknown and **no longer needed**: the host keeps nothing
+inside them, the whole state lives in its own table (`hle_nvn.c` `dpool_e`), and
+`runtime/gfx/tests/t_dpool.c` runs the entry points against a real object mapped `PROT_NONE`. That is why
+the gate is open without those two numbers.
 [docs/reference/nvn-abi.md](docs/reference/nvn-abi.md) carries every number, what each rests on, and the
 four ways those two could be settled.
 
@@ -62,21 +69,30 @@ not fit the pattern — their reserved size is 32 while the container leaves 40.
 ## Tests
 
 ```
-python3 -m unittest discover -s games/hwde/tests          # 93, 24 skipped without the game image
-# all 93, nothing skipped (needs capstone and lz4):
-HWDE_MAIN=/tmp/main.bin HWDE_EXEFS=<extraction>/ExeFS python3 -m unittest discover -s games/hwde/tests
+# run from games/hwde/tests; 188 tests, 27 skipped without the game image
+python3 -m unittest discover -s . -p "test_*.py"
+
+# with the game image (needs capstone and lz4). HWDE_MAIN is the DECOMPRESSED main:
+python3 runtime/tools/nso.py <extraction>/ExeFS/main /tmp/main.bin
+HWDE_MAIN=/tmp/main.bin HWDE_EXEFS=<extraction>/ExeFS python3 -m unittest discover -s . -p "test_*.py"
 ```
+
+With the image: 188 tests, 1 skipped, and **1 red that predates story S12** — `test_s2a_services` wants
+`docs/reference/service-surface.md` to say 104 written host hooks and the document says 103. It reproduces
+at `0c39963e`, before S12 touched anything, and it is only reachable through this second command, which is
+why it went unseen: the root suite discovers the first one.
 
 `tests/test_hwde_source.py` runs the same folder from the root suite, in a child process, so `make check`
 covers it; one of its own tests breaks a copy of these tests on purpose and checks the bridge goes red.
 
-## Why the first boot is still held
+## Why the two locks were separate
 
-An open gate says the host cannot overflow this game's objects. It does not say the host has been adapted
-to this game: it is still the donor's, shaped for SDK 16 service and object layouts, while this game is
-SDK 3.5.1 (story S2's remaining work). `assets/first-boot.json` records that hold and the reason; both
-`scripts/build_hwde.py` (any phase but `inspect`) and `scripts/run_hwde.py` refuse while it stands, and
-nothing about the sizes lifts it.
+Both locks are lifted, and the reason they were two is kept because it is the shape of this epic. An open
+gate says the host cannot overflow this game's objects. It does not say the host has been adapted to this
+game: when the gate opened the host was still the donor's, shaped for SDK 16 service and object layouts,
+while this game is SDK 3.5.1. `assets/first-boot.json` records each lifting, who asked for it and when;
+`scripts/build_hwde.py` (any phase but `inspect`) and `scripts/run_hwde.py` still read their own flag and
+refuse while it stands, and nothing about the sizes lifts either of them.
 
 **Nothing is ever written into one of the game's own NVN objects to find out its size.** A guard word at
 `sizeof(T)` lands outside the object when the two sizes are equal, and where there is slack those bytes may
@@ -120,31 +136,26 @@ It passes the card twice, then verifies the result against `assets/expected-1.0.
 | `runtime/games/0100AE00096EA000/game.tsv` | the profile, from nxnative's pin; its memory block is marked UNVERIFIED |
 | `assets/expected-1.0.1.json` | the five modules' whole 32-byte build-ID fields, sizes, SHA-256, NPDM, RomFS identity |
 | `assets/nvn-abi.json` | the ABI gate's pins: every NVN type the host writes into, this game's size for it, and the instruction it was read from |
-| `assets/first-boot.json` | the first-boot hold and its reason |
+| `assets/first-boot.json` | the two locks, who lifted each one and when, and why they were separate |
 | `scripts/extract_hwde.py` | the merged-cartridge extraction |
 | `scripts/inspect_inputs.py` | version identity; `main` alone tells 1.0.0 from 1.0.1 |
 | `scripts/abi_gate.py` | the gate, and `--emit-header` |
 | `scripts/abi_report.py`, `scripts/abi_rooms.py`, `scripts/nvn_slots.py` | S2's reader: the NVN surface, the API question, the room per object |
-| `scripts/build_hwde.py`, `scripts/run_hwde.py` | held behind the gate and the first-boot hold |
-| `docs/reference/game-facts.md` | what E0 measured from the cartridge |
+| `scripts/build_hwde.py`, `scripts/run_hwde.py` | the build and the run, each behind its own flag in `assets/first-boot.json` (both lifted 2026-11-29) |
+| `docs/reference/game-facts.md` | every story's measurements, from the cartridge to S12's rumble diagnosis |
 | `docs/reference/nvn-abi.md` | what S2 measured from `main`: the sizes, the slack, the API |
 | `third_party/COPIES.md` | provenance and the differences against nxnative's pin |
 
-## Not here yet
+## What is still open
 
-| Missing | Comes with |
+Measured, not guessed. The story-by-story history is in
+[docs/reference/game-facts.md](docs/reference/game-facts.md).
+
+| open | what is known |
 |---|---|
-| the sizes of `NVNtexturePool` and `NVNsamplerPool` | opens the ABI gate |
-| the host adapted from SDK 16 to SDK 3 object layouts and service shapes | S2 |
-| SDK 3's `movie::Decoder(type, format)` take-over | S2 |
-| `patches.py` and the code rewrite | S2 |
-| NFC answered without `nfc:user` (amiibo from the title screen) | S2b |
-| the shader tables, the split and the boot-time GLSLC capture | S3 |
-| the short-timed-wait change | S4 |
-| the first battle, and any frame-rate or power figure | S5 |
-| a Mac app, the Launcher's entry and its Controls page | S6 |
-| the first boot itself | the owner lifting `assets/first-boot.json` |
-| the sound, which upstream has never listened to either | S7 |
-
-The upstream files later stories still need are listed, unfetched, under `not_yet_copied` in
-[third_party/hwde-profile-import.json](third_party/hwde-profile-import.json).
+| **the rumble** | the route mounts and the engine starts; the first `pattern/player` request fails with `NSCocoaErrorDomain 4097` ("Couldn't communicate with a helper application") and every start after it with CoreHaptics `-4810`, 256 of them in half an hour with no recovery. Story S12 diagnosed it and did not fix it, and the cause is not established |
+| `test_s2a_services`' hook count | the document says 103 written host hooks, the tool reads 104. Reproduces at `0c39963e`, before S12; only reachable with the game image |
+| `runtime/host/tests/t_nro` | does not link: it needs `aoc_scene_start` and `aoc_timing_apply`, which live in `hle_aoc_scene.c` and `loader.c`, and its rule compiles `t_nro.c` alone. Its binary has never existed in this tree |
+| the sizes of `NVNtexturePool` and `NVNsamplerPool` | still unknown, and the gate is open without them because the host keeps nothing inside them |
+| NFC answered without `nfc:user` | amiibo from the title screen — story S2b, untouched |
+| HWDE's place on the Launcher's shelf, and its GameTDB id | the owner's call, and an id to verify before it is written. Today: last on the shelf, no id, the app's own icon |
