@@ -864,7 +864,8 @@
     {
       "source": "games/aoc/runtime/host/hle_lifecycle.c",
       "destination": "runtime/host/hle_lifecycle.c",
-      "sha256": "fb0059165e5e4346681a54819062b94b0fb61ccd7e917f4a7eb2f36c5b54cb05"
+      "sha256": "fb0059165e5e4346681a54819062b94b0fb61ccd7e917f4a7eb2f36c5b54cb05",
+      "ours_sha256": "37a3463c3fc40e3be0035030f48ec51cdf25ebda312035dee2d71a83d34f7e66"
     },
     {
       "source": "games/aoc/runtime/host/hle_mii.c",

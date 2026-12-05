@@ -2642,3 +2642,78 @@ página Mods se rechaza. Se reproducen en `origin/main` limpio, sin nada de HWDE
 
 **HWDE sobre el árbol fusionado:** sus 188 tests verdes (27 saltados), los 29 binarios de test de C del host
 verdes, y el Launcher compila (`swift build`, 4,2 s). `t_nro` sigue sin enlazar, el rojo previo ya declarado.
+
+### S12, la sesión del dueño: el fallo tiene nombre y no es el que creíamos (2026-12-05)
+
+Media hora de combate real, nivel 2 completo, el juego perfecto. El log de esa sesión no es el que yo había
+mandado recoger: **el `2>&1 | tee` no capturó nada**, porque el lanzador no hereda la tubería y escribe la
+sesión dentro del perfil, en `session-<reloj>-<pid>.log`. Ahí está todo.
+
+**La ruta se monta como el host quiere.** Esto retira cualquier sospecha sobre la configuración:
+
+```
+[dm] haptics: engine #1 created for player 1 (Left Handle)
+[dm] haptics: engine #2 created for player 1 (Right Handle)
+[dm] haptics: player 1 route: controller 'Xbox Wireless Controller', haptics present,
+     localities [All, Default, Handles, Left Handle, Left Trigger, Right Handle, Right Trigger,
+     Triggers], 2 engine(s) mounted → routed
+```
+
+**Y aquí se cae la premisa de la que partía toda la story.** El motor arranca:
+
+```
+[dm] haptics: engine #1 (Left Handle) started, 400.6 s after it was created
+[RED] haptics: pattern/player failed on engine #1 (Left Handle), 400.6 s after it was created:
+      NSCocoaErrorDomain code 4097 — Couldn't communicate with a helper application.
+      [this engine: 1 attempts, 1 ok, 1 failed; all engines: 1 failures]
+[dm] haptics: process context at the first failure: 44 threads, app active 1, pid 88958
+[RED] haptics: start failed on engine #1 (Left Handle), 404.6 s after it was created:
+      com.apple.CoreHaptics code -4810 …
+```
+
+El reparto por sitio, contado: **un fallo de `pattern/player` con 4097, y todos los demás arranques con
+-4810**, 256 en media hora, hasta los 2.186,6 s, sin una sola recuperación. Ésta es exactamente la
+atribución que el auditor prohibió dar por sabida con el contador compartido, y ahora está medida: el único
+arranque que funcionó en toda la sesión es el primero, y el primer error **no es un arranque**.
+
+Lo que cambia en el diagnóstico:
+
+- **No es que el servidor nunca inicialice.** Inicializó: el motor arrancó. Lo que rompe la sesión es la
+  primera petición real, la de construir el patrón y su reproductor. 4097 es la conexión XPC caída.
+- **El -4810 pasa a ser consecuencia, no causa**, por orden medido: los 256 vienen todos después del 4097.
+  La causalidad sigue siendo hipótesis; el orden no.
+- **Las peticiones del juego están acreditadas sin necesidad del resumen.** `apply:` sólo cuenta un arranque
+  después de `if (level.intensity == 0) return;`, así que cada uno de esos 256 intentos **es** una petición de
+  vibración real y no nula. El juego pide; el ayudante no responde.
+- **El motor #2 (Right Handle) se creó y nunca se intentó arrancar**: la ruta se atasca en el #1, que vuelve
+  a empezar en cada petición porque `self.pattern` quedó en nil.
+- **Un hueco de E1 que no vi.** Allí envejecí motores hasta 130 s y sólo les pedí *arrancar*. Aquí el motor
+  llevaba **400 segundos** creado y lo primero que se le pidió fue un patrón. Ese caso no se probó nunca, y es
+  la hipótesis más barata de comprobar: crear los dos motores como el host, esperar más de 400 s, arrancar y
+  **entonces** pedir un `pattern/player`, fuera del juego.
+
+**Y un defecto de mi propia instrumentación, que esta sesión destapó.** El resumen del cierre **no se imprimió
+ni una vez**: `dm_haptics_apple_shutdown()` estaba registrado sólo con `atexit`, y la salida graciosa del host
+termina en `_exit(0)`, que no ejecuta los `atexit` —el donante lo dice en su propio comentario para
+`hlecount_flush()`, dos líneas más arriba, y yo no lo leí—. Corregido en `runtime/host/hle_lifecycle.c` con
+una llamada débil junto a ese `hlecount_flush()`, declarada como la adaptación 31 del libro de copias. La
+conducta del cierre no cambia: el mismo orden, el mismo plazo de 1,5 s y el mismo código de salida.
+
+**El arreglo, medido.** El `dmhost` reconstruido, arrancado y cerrado con SIGTERM a los 50 s sin tocar el
+mando (y una corrección de camino: la primera reconstrucción falló sin que yo lo viera, porque
+`build_hwde.py` rechaza un `--output` que ya existe, así que lo que verifiqué la primera vez era el binario
+viejo):
+
+```
+[dm] haptics: summary: the game wrote 33234 motor values — 6 routed, 0 with no route,
+     31516 repeated, 1712 off or suspended; 6 snapshots reached the engines
+[dm] haptics: summary: engine #1 player 1 (Left Handle): 0 start attempts, 0 ok, 0 failed
+[dm] haptics: summary: engine #2 player 1 (Right Handle): 0 start attempts, 0 ok, 0 failed
+[dm] haptics: summary: 0 failures in all, 0 starts that worked after a failure, 0 lines printed
+[dm] received SIGTERM: graceful exit
+```
+
+El resumen ya sale, y de paso enseña para qué servían los contadores: en 50 segundos de menú el juego
+escribió **33.234 valores de motor** de los que sólo **6** cambiaron un motor enrutado —31.516 repetían el
+valor que ya tenía y 1.712 llegaron con la vibración apagada o suspendida—, y las sumas cuadran. Cero fallos
+con cero arranques: sin estos contadores, ese cero se habría leído como «la ruta funciona».

@@ -7,12 +7,18 @@
 #include <signal.h>
 #include <unistd.h>
 void hlecount_flush(void);
+// The haptics counters are printed here too, for the same reason as hlecount above: _exit(0) does not run
+// atexit, so the summary that dm_haptics_apple_shutdown registers there never reached a graceful exit
+// (measured on the owner's session of 2026-12-05: 256 counted failures and not one summary line). Weak,
+// because a build without the Apple adapter must still link.
+extern void dm_haptics_apple_shutdown(void) __attribute__((weak));
 void dm_host_shutdown(const char *why) {
     static _Atomic int once; if (atomic_exchange(&once, 1)) return;
     uint64_t t0 = now_ns(); LOG("received %s: graceful exit", why);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         LOG("[RED] graceful exit not done in 1.5 seconds, exiting at once"); _exit(0); });
     hlecount_flush();                               // DM_HLECOUNT: _exit does not run atexit, write a copy here
+    if (dm_haptics_apple_shutdown) dm_haptics_apple_shutdown();   // the haptics summary, for the same reason
     dm_audio_suspend(1);
     dm_gfx_suspend(1);
     LOG("graceful exit done (%.3f s)", (now_ns() - t0) / 1e9);

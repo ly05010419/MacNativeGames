@@ -116,7 +116,7 @@ It passes the card twice, then verifies the result against `assets/expected-1.0.
 
 | | |
 |---|---|
-| `runtime/` | the donor's host, copied from `games/aoc` at the pin in [third_party/aoc-import.json](third_party/aoc-import.json). **21 of its files are adapted** (4 more are under `scripts/`, 1 under `third_party/nxnative/` and 1 under `app/`); each one is declared in [third_party/COPIES.md](third_party/COPIES.md) and pinned by our own bytes, so an edit inside an adaptation is caught like any other |
+| `runtime/` | the donor's host, copied from `games/aoc` at the pin in [third_party/aoc-import.json](third_party/aoc-import.json). **22 of its files are adapted** (4 more are under `scripts/`, 1 under `third_party/nxnative/` and 1 under `app/`); each one is declared in [third_party/COPIES.md](third_party/COPIES.md) and pinned by our own bytes, so an edit inside an adaptation is caught like any other |
 | `runtime/games/0100AE00096EA000/game.tsv` | the profile, from nxnative's pin; its memory block is marked UNVERIFIED |
 | `assets/expected-1.0.1.json` | the five modules' whole 32-byte build-ID fields, sizes, SHA-256, NPDM, RomFS identity |
 | `assets/nvn-abi.json` | the ABI gate's pins: every NVN type the host writes into, this game's size for it, and the instruction it was read from |
