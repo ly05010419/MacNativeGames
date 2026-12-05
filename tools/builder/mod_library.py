@@ -23,6 +23,7 @@ from tools.builder import game_state, mod_shared, mod_tkmm, mod_tools
 
 MARKER, STATE, IMPORTED = '.made-by-builder', 'library.json', 'installed-before-the-builder'
 ICONS = 'builder-button-icons'      # E6 S6.3: the builder's icons mod, reserved, always last (its size table wins)
+CLARITY = 'builder-clarity'         # the 画面清晰度 mod (clarity_mod), reserved
 TITLE_IDS = {'v143': '0100F2C0115B6000', 'botw190': '01007EF00011E000', 'oot': '0400486024DEC000'}
 MARGIN = 1 << 30                    # free space kept beyond the composed size
 COPY_S = 1800.0
@@ -111,7 +112,7 @@ def clone(runner, source, dest):
 def _new_id(library, name):
     base = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')[:40] or 'mod'
     mod_id, n = base, 2
-    while library.path(mod_id).exists() or mod_id in library.state['order'] or mod_id == ICONS:
+    while library.path(mod_id).exists() or mod_id in library.state['order'] or mod_id in (ICONS, CLARITY):
         mod_id, n = f'{base}-{n}', n + 1
     return mod_id
 

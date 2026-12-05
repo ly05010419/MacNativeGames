@@ -19,6 +19,9 @@
                                   words read from main + offset (any address: offset = address - main), for disassembly
      mscan poke <hex address> <value>
                                   writes a value of the scan type (to see a candidate move on screen)
+     mscan find <hex bytes> [max] every address where those bytes (up to 64) sit, as mscan new reads memory (max 32)
+     mscan dump <hex address> <hex bytes> <file>
+                                  the game's memory there to a file (up to 64 MiB)
      mscan base                   module bases, the heap and the alias region
    Reads go through mach_vm_read_overwrite, so a page the game unmaps during a scan is skipped instead of faulting, and
    only pages mincore reports as touched are read, so a scan does not make mapped but untouched memory resident. */
@@ -310,6 +313,67 @@ static void scan_watch(uint64_t addr, double secs, int rw) {
     if (pthread_create(&t, &at, scan_watch_run, &watch_secs)) { scan_out("watch: no thread"); atomic_store(&scan_watch_addr, 0); }
     pthread_attr_destroy(&at);
 }
+/* mscan find: every place a byte string sits in the game's touched memory (2026-12-05: are the environment palettes
+   (Pack/EnvPalette.pack.zs) kept as the SARC the game unpacked, and where). Pages as mscan new reads them; a match may
+   cross a 1 MiB window (each window is read with the pattern's length - 1 bytes of the next). */
+enum { FIND_MAX_PATTERN = 64, FIND_WINDOW = 1 << 20 };
+static uint8_t find_pat[FIND_MAX_PATTERN]; static size_t find_len; static unsigned find_max, find_hits;
+static void scan_region(uint64_t x, char *s, size_t n) {
+    if (heap && x >= (uintptr_t)heap && x < (uintptr_t)heap + heap_size) snprintf(s, n, "heap+%#llx", (unsigned long long)(x - (uintptr_t)heap));
+    else snprintf(s, n, "alias+%#llx", (unsigned long long)(x - ALIAS_START));
+}
+static void find_run(uint64_t start, uint64_t end) {   /* [start, end): touched pages, read in windows */
+    static uint8_t buf[FIND_WINDOW + FIND_MAX_PATTERN];
+    for (uint64_t a = start; a < end && find_hits < find_max; a += FIND_WINDOW) {
+        uint64_t len = end - a; if (len > FIND_WINDOW + find_len - 1) len = FIND_WINDOW + find_len - 1;
+        if (len < find_len || !scan_read(a, buf, len)) continue;   /* unmapped since: skipped */
+        for (const uint8_t *p = buf, *stop = buf + len - find_len + 1; p < stop && find_hits < find_max; p++) {
+            p = memchr(p, find_pat[0], (size_t)(stop - p)); if (!p) break;
+            if (!memcmp(p, find_pat, find_len)) {
+                char w[48]; scan_region(a + (uint64_t)(p - buf), w, sizeof w);
+                scan_out("  %#llx  %s", (unsigned long long)(a + (uint64_t)(p - buf)), w); find_hits++;
+            }
+        }
+    }
+}
+static void find_range(uint64_t start, uint64_t end) {   /* as scan_snap_range: only what mincore reports as touched */
+    uint64_t pg = vm_page_size, a = start & ~(pg - 1), run = 0; int in = 0; static char vec[4096];
+    while (a < end) {
+        uint64_t span = end - a; if (span > sizeof vec * pg) span = sizeof vec * pg;
+        if (mincore((void *)(uintptr_t)a, span, vec)) { if (in) { find_run(run, a); in = 0; } a += span; continue; }
+        for (uint64_t k = 0; k * pg < span; k++) {
+            uint64_t p = a + k * pg, lo = p < start ? start : p;
+            if (vec[k] & (MINCORE_INCORE | MINCORE_PAGED_OUT)) { if (!in) { run = lo; in = 1; } }
+            else if (in) { find_run(run, p); in = 0; }
+        }
+        a += span;
+    }
+    if (in) find_run(run, end);
+}
+static void scan_find(const char *arg) {   /* "<hex bytes> [max]" */
+    char hex[2 * FIND_MAX_PATTERN + 2] = {0}; unsigned max = 32; find_len = 0;
+    if (sscanf(arg, "%129s %u", hex, &max) < 1 || strlen(hex) % 2 || strlen(hex) > 2 * FIND_MAX_PATTERN || !*hex || !max) {
+        scan_out("error: mscan find <hex bytes, 1-%d of them> [max matches]", FIND_MAX_PATTERN); return;
+    }
+    for (size_t i = 0; hex[2 * i]; i++) {
+        unsigned b; if (sscanf(hex + 2 * i, "%2x", &b) != 1) { scan_out("error: mscan find: '%s' is not hex", hex); return; }
+        find_pat[find_len++] = (uint8_t)b;
+    }
+    find_max = max; find_hits = 0; double t0 = scan_now();
+    scan_out("find %s:", hex);
+    scan_ranges(find_range);
+    scan_out("find: %u matches%s (%.1f s)", find_hits, find_hits >= find_max ? " (stopped at max)" : "", scan_now() - t0);
+}
+/* mscan dump <hex address> <bytes> <file>: the game's memory there, to a file (bytes up to 64 MiB; unreadable pages 0) */
+static void scan_dump(const char *arg) {
+    unsigned long long a, n; char path[1024] = {0};
+    if (sscanf(arg, "%llx %llx %1023[^\n]", &a, &n, path) != 3 || !n || n > (64ULL << 20)) { scan_out("error: mscan dump <hex address> <hex bytes, up to 0x4000000> <file>"); return; }
+    uint8_t *b = calloc(1, n); FILE *f = b ? fopen(path, "wb") : NULL; uint64_t bad = 0;
+    if (!f) { free(b); scan_out("dump: cannot write %s", path); return; }
+    for (uint64_t o = 0; o < n; o += 4096) { uint64_t l = n - o < 4096 ? n - o : 4096; if (!scan_read(a + o, b + o, l)) bad += l; }
+    fwrite(b, 1, n, f); fclose(f); free(b);
+    scan_out("dump %#llx + %#llx -> %s (%llu bytes unreadable, written as 0)", a, n, path, (unsigned long long)bad);
+}
 static void scan_base(void) {
     static const char *names[] = {"rtld", "main", "subsdk0", "subsdk1", "sdk"};
     for (unsigned i = 0; i < 5; i++) { uint8_t *b = runtime_module_base(names[i]); if (b) scan_out("base %s %#llx", names[i], (unsigned long long)(uintptr_t)b); }
@@ -318,8 +382,8 @@ static void scan_base(void) {
 }
 static pthread_mutex_t scan_lock = PTHREAD_MUTEX_INITIALIZER;
 int runtime_mem_scan_command(const char *line) {   /* runtime/input.c: the text after "mscan "; always 1 (errors go to memscan.txt) */
-    char cmd[32] = {0}, arg[64] = {0}; double secs; unsigned long long a; float fv; long long iv; unsigned words;
-    if (sscanf(line, "%31s %63[^\n]", cmd, arg) < 1) { scan_out("error: empty mscan command"); return 1; }
+    char cmd[32] = {0}, arg[1280] = {0}; double secs; unsigned long long a; float fv; long long iv; unsigned words;
+    if (sscanf(line, "%31s %1279[^\n]", cmd, arg) < 1) { scan_out("error: empty mscan command"); return 1; }
     pthread_mutex_lock(&scan_lock);
     if (!strcmp(cmd, "new")) {
         scan_free_snapshot(); scan_free_candidates(); scan_i32 = !strncmp(arg, "i32", 3);
@@ -362,8 +426,10 @@ int runtime_mem_scan_command(const char *line) {   /* runtime/input.c: the text 
             char o[32], n[32]; scan_print_word(o, sizeof o, old); scan_print_word(n, sizeof n, w);
             scan_out(ok ? "poke %#llx: %s -> %s" : "poke %#llx failed (%s -> %s)", a, o, n);
         } else scan_out("error: mscan poke <hex address> <value>");
-    } else if (!strcmp(cmd, "base")) scan_base();
-    else scan_out("error: unknown mscan command '%s' (new, changed, unchanged, inc, dec, show, watch, code, poke, base)", cmd);
+    } else if (!strcmp(cmd, "find")) scan_find(arg);
+    else if (!strcmp(cmd, "dump")) scan_dump(arg);
+    else if (!strcmp(cmd, "base")) scan_base();
+    else scan_out("error: unknown mscan command '%s' (new, changed, unchanged, inc, dec, show, watch, code, poke, find, dump, base)", cmd);
     pthread_mutex_unlock(&scan_lock);
     return 1;
 }

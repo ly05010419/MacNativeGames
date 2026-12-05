@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 import shutil
 
-from tools.builder import game_state, icons_mod, mod_add, mod_applied, mod_code, mod_find, mod_library, mod_tools
+from tools.builder import clarity_mod, game_state, icons_mod, mod_add, mod_applied, mod_code, mod_find, mod_library, mod_tools
 
 LATEST = {'totk': 'v143', 'botw': 'botw190', 'oot': 'oot'}   # oot: Ocarina of Time's RomFS folder (update 131072)
 LABELS = {'oot': '1.1.1'}         # a version whose folder name is not one of the spec's version keys
@@ -151,3 +151,41 @@ def install_icons(repo, spec, app, data_dir, work, made_from, switch_off):
         return IconsResult(False, 'invalid', v.reason)
     r = mod_applied.apply_and_record(repo, spec, app, LATEST[spec.id], library, data_dir)
     return IconsResult(r.ok, r.reason, '', r)
+
+
+@dataclass(frozen=True)
+class ClarityResult:
+    ok: bool
+    reason: str = ''                # '' or: not_supported, running, invalid, build, apply's (mod_library.ApplyResult)
+    detail: str = ''
+    applied: object = None          # mod_library.ApplyResult
+    report: dict | None = None      # clarity_mod.build's {pack: {palettes, changed, inherited}}
+
+
+def clarity(repo, spec, app, data_dir, preset, caves):
+    """The 画面清晰度 page's choice (the caller holds the Mods page's lock): preset None (原版) takes the clarity mod out,
+    a preset makes it from this app's game files into the library (clarity_mod), then Apply. Tears of the Kingdom only."""
+    version = LATEST[spec.id]
+    if spec.id != 'totk' or game_state.app_version(app) != version:
+        return ClarityResult(False, 'not_supported')
+    if game_state.game_running(Path(data_dir) / spec.data_folder):
+        return ClarityResult(False, 'running')
+    library = _library(repo, spec, version, data_dir)
+    report = None
+    if preset is None:
+        clarity_mod.remove(library)
+    else:
+        try:
+            work, report = clarity_mod.build(repo, app, version, library, preset, caves)
+        except clarity_mod.ClarityError as e:
+            return ClarityResult(False, 'build', str(e))
+        v = clarity_mod.install(repo, app, version, library, work, preset, caves)
+        if not v.valid:
+            return ClarityResult(False, 'invalid', v.reason)
+    r = mod_applied.apply_and_record(repo, spec, app, version, library, data_dir)
+    return ClarityResult(r.ok, r.reason, '', r, report)
+
+
+def clarity_state(repo, spec, app, data_dir):
+    """{'preset', 'caves'} of the clarity mod in force, or None (原版)."""
+    return clarity_mod.current(_library(repo, spec, LATEST[spec.id], data_dir))

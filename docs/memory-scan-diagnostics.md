@@ -13,6 +13,8 @@ Commands go through the runtime command channel, one per line appended to `input
 | `mscan bp <hex main offset> <seconds>` | Hardware breakpoint: how often one instruction runs, with registers |
 | `mscan code <hex main offset> <words>` | Read words (code, or any address as `address - main`) |
 | `mscan poke <hex address> <value>` | Write a value |
+| `mscan find <hex bytes> [max]` | Every address where those bytes (up to 64) sit in the touched memory (default at most 32) |
+| `mscan dump <hex address> <hex bytes> <file>` | The memory there to a file (up to 64 MiB; unreadable pages written as 0) |
 | `mscan base` | Module bases, heap and alias region |
 
 Input to drive a test comes through the same channel: `key <Mac keycode> <ms>`, `down <keycode>`, `up <keycode>` (the arrow keys 123–126 are the right stick, so `down 126` holds it fully up), and `wshot <path>` for a screenshot. A command blocks the channel while it runs, so hold a key with `down` before a `watch` or `bp` and release it with `up` after.

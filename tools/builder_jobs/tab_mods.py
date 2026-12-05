@@ -8,6 +8,10 @@ Actions (each answers the tab's state as the view below, besides apply and after
   add(path)                        a mod folder or an archive (.zip, .7z, .rar); 'status' says what was added or why not
   enable(mod, on) · code(mod, on) · move(mod, step) · remove(mod) · remove_backups(names)
   apply()                          {'ok', 'message', 'lines', 'state'}: through mod_applied.apply_and_record
+  clarity(preset, caves=True)      the 画面清晰度 page's choice (preset subtle / balanced / crystal, or null for 原版): the
+                                   clarity mod made or taken out (controller_mods.clarity), then Apply; as apply's answer,
+                                   with 'clarity' {'preset', 'caves'} now in force and 'report' (palettes changed per pack)
+  clarity_state()                  {'clarity': {'preset', 'caves'} or null}
   after_build(ok, error='')        {'note'}: the done panel's line after a build (the mods no longer fit, or a code
                                    patch stopped it)
 
@@ -173,6 +177,10 @@ TEXT = {
                           '这里的模组只支持{name} {version}：打包这个版本才能用。'),
     'reason.not_supported': ("Mods for {name} {version} come when MacNativeGames' mod tools support it.",
                              '{name} {version} 的模组要等 MacNativeGames 的模组工具支持它。'),
+    'clarity.not_supported': ('Clarity is for Tears of the Kingdom 1.4.3.', '画面清晰度只支持王国之泪 1.4.3。'),
+    'clarity.running': ('The game is running: close it first.', '游戏开着：先关掉游戏。'),
+    'clarity.invalid': ('The clarity mod made from your game files is not valid for this app.', '用你的游戏文件做出的清晰度模组对这个 App 无效。'),
+    'clarity.build': ('The clarity mod could not be made:', '清晰度模组没能做出来：'),
     'busy': ('Another mods change is still running: try again when it ends.', '另一个模组操作还没做完：做完再试。'),
     'no_mod': ('There is no mod {mod} in the list (read the page again).', '列表里没有模组 {mod}（重新读一下这一页）。'),
     'no_path': ('{path} does not exist.', '{path} 不存在。'),
@@ -371,5 +379,32 @@ def after_build(ctx, ok, error=''):
     return {'note': say('after_build') if not now.reason and now.changed else ''}
 
 
+def clarity(ctx, preset, caves=True):
+    """The 画面清晰度 page's choice, then Apply (the settings page runs it after the game closed, then reopens the game)."""
+    from tools.builder import clarity_mod
+    if preset is not None and preset not in clarity_mod.PRESETS:
+        raise TabError(f'preset must be null or one of {", ".join(clarity_mod.PRESETS)}')
+    with _session(ctx):
+        _ready(ctx)
+        result = controller_mods.clarity(ctx.repo, ctx.spec, ctx.app, _support(ctx), preset, _flag(caves, 'caves'))
+        now = controller_mods.clarity_state(ctx.repo, ctx.spec, ctx.app, _support(ctx))
+        after = view(_read(ctx, True))
+    if result.reason.startswith(('not_supported', 'running', 'invalid', 'build')) and not result.applied:
+        message = ' '.join(filter(None, (say(f'clarity.{result.reason}'), result.detail)))
+        lines = [result.detail] if result.detail else []
+    else:
+        message = say(f'applied.{result.reason or "ok"}')
+        lines = [] if result.ok else list(result.applied.lines[-3:])
+    return {'ok': result.ok, 'message': message, 'lines': lines, 'state': after, 'clarity': now,
+            'report': result.report}
+
+
+def clarity_state(ctx):
+    with _session(ctx):
+        _ready(ctx)
+        return {'clarity': controller_mods.clarity_state(ctx.repo, ctx.spec, ctx.app, _support(ctx))}
+
+
 ACTIONS = {'state': state, 'add': add, 'enable': enable, 'code': code, 'move': move, 'remove': remove,
-           'remove_backups': remove_backups, 'apply': apply, 'after_build': after_build}
+           'remove_backups': remove_backups, 'apply': apply, 'after_build': after_build, 'clarity': clarity,
+           'clarity_state': clarity_state}

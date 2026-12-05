@@ -700,7 +700,28 @@ static void shots_probe(void) {
     TOTKShotsPage *page = shots_page();
     assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_SHOTS && settingsPanel.tabs.selectedSegment == SETTINGS_PAGE_SHOTS && !page.hidden);
     assert([[settingsPanel.tabs labelForSegment:SETTINGS_PAGE_SHOTS] isEqualToString:@"Screenshots"] && SETTINGS_PAGE_SHOTS == SETTINGS_PAGE_BOARD + 1);
-    assert(settingsPanel.tabs.segmentCount == settings_pages() && settings_tab_page(settings_pages() - 1) == (vr_enabled() ? SETTINGS_PAGE_VR : SETTINGS_HAS_CHARACTERS ? SETTINGS_PAGE_CHARACTERS : SETTINGS_PAGE_SHOTS));
+    assert(settingsPanel.tabs.segmentCount == settings_pages() && settings_tab_page(settings_pages() - 1) == (vr_enabled() ? SETTINGS_PAGE_VR : SETTINGS_HAS_CLARITY ? SETTINGS_PAGE_CLARITY : SETTINGS_HAS_CHARACTERS ? SETTINGS_PAGE_CHARACTERS : SETTINGS_PAGE_SHOTS));
+#if SETTINGS_HAS_CLARITY
+    {   /* the 画面清晰度 page (settings_clarity.h): four rows; what is in force read from the mod library's record */
+        NSUInteger n = 0; for (TOTKSettingRow *r in settingsPanel.allRows) n += r.page == SETTINGS_PAGE_CLARITY;
+        assert(n == 4 && [[settingsPanel.tabs labelForSegment:settings_page_tab(SETTINGS_PAGE_CLARITY)] isEqualToString:@"Clarity"]);
+        const char *profile = getenv("TOTK_PROFILE_DIR"); char *kept = profile ? strdup(profile) : NULL;
+        NSString *data = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"clarity-probe-%d", getpid()]];
+        setenv("TOTK_PROFILE_DIR", [data stringByAppendingPathComponent:@"profile"].fileSystemRepresentation, 1);
+        int preset, caves; clarity_now(&preset, &caves);
+        assert(preset == CLARITY_OFF && caves == 1 && !clarity_pending());   /* no library: 原版 */
+        clarity_pick = CLARITY_BALANCED; assert(clarity_pending()); clarity_pick = -1;
+        NSString *lib = [data stringByAppendingPathComponent:@"mod-library/v143"];
+        [NSFileManager.defaultManager createDirectoryAtPath:lib withIntermediateDirectories:YES attributes:nil error:NULL];
+        [@"{\"enabled\": [\"builder-clarity\"], \"clarity\": {\"preset\": \"balanced\", \"caves\": false}}" writeToFile:[lib stringByAppendingPathComponent:@"library.json"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        clarity_now(&preset, &caves);
+        assert(preset == CLARITY_BALANCED && caves == 0 && !clarity_pending());
+        clarity_pick = CLARITY_OFF; assert(clarity_pending()); clarity_pick = -1;
+        [NSFileManager.defaultManager removeItemAtPath:data error:NULL];
+        if (kept) { setenv("TOTK_PROFILE_DIR", kept, 1); free(kept); } else unsetenv("TOTK_PROFILE_DIR");
+        clarity_now(&preset, &caves); assert(preset == CLARITY_OFF);
+    }
+#endif
 #if SETTINGS_HAS_CHEATS
     {   /* the 金手指 page (cheat_tab.h) from the fake engine above: a heading, one switch on, one refused with its reason, no master */
         [settingsPanel selectPage:SETTINGS_PAGE_CHEATS];
@@ -1494,7 +1515,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     runtime_input_key_synthetic(18, 1); runtime_input_key_synthetic(18, 1); tick(); runtime_input_key_synthetic(18, 0); tick();
     assert(settingsOpen && fakeSettingsCapture && settingsPanel && !settingsPanel.hidden && settingsPanel.superview == window.contentView);
     assert(NSContainsRect(window.contentView.bounds, settingsPanel.frame));
-    assert(settingsPanel.allRows.count == 34 + 3*TOTK_V143 + 2*BOTW_V190 + ((TOTK_V143 || BOTW_V190) && totk_hdr_available() ? SETTINGS_HDR_ROWS : 0));   /* + the HDR rows (PR #1129; BotW 1.9.0) */   /* 17 (anisotropy last on the display page, controller
+    assert(settingsPanel.allRows.count == 34 + 3*TOTK_V143 + 2*BOTW_V190 + 4*SETTINGS_HAS_CLARITY + ((TOTK_V143 || BOTW_V190) && totk_hdr_available() ? SETTINGS_HDR_ROWS : 0));   /* + the HDR rows (PR #1129; BotW 1.9.0), + the 画面清晰度 page's four (1.4.3) */   /* 17 (anisotropy last on the display page, controller
                                                                  background input on the input page), the user page's
                                                                  two, then the effects page: FOV, two distances, shadows,
                                                                  depth of field, FXAA, sharpening and effect switches
