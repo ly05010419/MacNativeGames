@@ -215,7 +215,7 @@ NSDictionary *nvn_pool_sources(nvn_refl *rf,NSArray *bindings,NSString *src) {
     reject_escaped_locals(src,defs);
     for(int i=0;i<rf->nb;i++){
         const nvn_rbind *b=&rf->b[i];NSDictionary *d=bindings[i];
-        if(b->kind!=NVN_RB_SBUFP||b->rw)continue;
+        if(b->kind!=NVN_RB_SBUFP||b->rw||i>=64)continue;
         NSString *name=d[@"msl_name"],*type=d[@"msl_type"];
         NSArray *m=matches(type?:@"",@"^const device (\\w+)\\*$");if(m.count!=1)continue;
         NSString *pat=[NSString stringWithFormat:@"struct %@\\s*\\{\\s*uint _m0\\[1\\];\\s*\\};",part(type,m[0],1)];
@@ -224,7 +224,7 @@ NSDictionary *nvn_pool_sources(nvn_refl *rf,NSArray *bindings,NSString *src) {
     NSMutableDictionary *result=[NSMutableDictionary dictionary];
     NSDictionary *uniforms=pool_uniforms(rf,bindings,src);
     for(int i=0;i<rf->nb;i++){
-        nvn_rbind *b=&rf->b[i];if(b->kind!=NVN_RB_TEXP)continue;
+        nvn_rbind *b=&rf->b[i];if(b->kind!=NVN_RB_TEXP||b->aid>=64)continue;
         NSString *name=bindings[i][@"msl_name"];if(!name.length)continue;
         NSString *e=[NSRegularExpression escapedPatternForString:name];
         NSString *pat=[NSString stringWithFormat:@"\\(&spvDescriptorSet0\\.%@->e\\[0\\]\\)\\[min\\((.+?), spvDescriptorSet0\\.%@->n\\)\\]",e,e];
