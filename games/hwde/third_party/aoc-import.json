@@ -764,7 +764,8 @@
     {
       "source": "games/aoc/runtime/host/haptics_apple.m",
       "destination": "runtime/host/haptics_apple.m",
-      "sha256": "e827d5d89eaf8faab6921b96adaedbc17be9fc7644f2f6fe1a463724d071461a"
+      "sha256": "e827d5d89eaf8faab6921b96adaedbc17be9fc7644f2f6fe1a463724d071461a",
+      "ours_sha256": "1612eb4ac6c51f1e8e1b9e44d9f8ddad914d06554c106d65930e1c32a38df09f"
     },
     {
       "source": "games/aoc/runtime/host/hle.c",
@@ -846,12 +847,14 @@
     {
       "source": "games/aoc/runtime/host/hle_haptics.c",
       "destination": "runtime/host/hle_haptics.c",
-      "sha256": "094fa4608412448a56b428dac2a2253719adbc61cb9661c63c2c08cb1722d6c2"
+      "sha256": "094fa4608412448a56b428dac2a2253719adbc61cb9661c63c2c08cb1722d6c2",
+      "ours_sha256": "07a1e36700c07a9c73bba693e516e0918f97a14d2cf58b6b852b5bfbc7c5946a"
     },
     {
       "source": "games/aoc/runtime/host/hle_haptics.h",
       "destination": "runtime/host/hle_haptics.h",
-      "sha256": "b545bc3c786d153097fc271fdb92f81692eff7b2e173c8e073006af9d8401ee8"
+      "sha256": "b545bc3c786d153097fc271fdb92f81692eff7b2e173c8e073006af9d8401ee8",
+      "ours_sha256": "50daa6f8fa7b75bbcc125e08ec127eeb605bbe9606de589bbd6715da35a7981a"
     },
     {
       "source": "games/aoc/runtime/host/hle_hid.c",
@@ -1090,7 +1093,8 @@
     {
       "source": "games/aoc/runtime/host/tests/t_haptics_apple.m",
       "destination": "runtime/host/tests/t_haptics_apple.m",
-      "sha256": "043f4da8f0e9d87d272ea247871ccca854544a55d3f0d061a05641f1fe4f3699"
+      "sha256": "043f4da8f0e9d87d272ea247871ccca854544a55d3f0d061a05641f1fe4f3699",
+      "ours_sha256": "a793369cb792f16c35d53970323aaeaba1ccdc4c9b22390db2572088caba814a"
     },
     {
       "source": "games/aoc/runtime/host/tests/t_hid.c",

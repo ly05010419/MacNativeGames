@@ -13,6 +13,7 @@ static void (*output)(dm_haptic_state);
 static uint32_t available;
 static unsigned suspended;
 static int enabled;
+static dm_haptic_tally tally;
 
 static int valid(int p) { return p >= 0 && p < DM_PLAYERS; }
 static void clear_locked(int p) {
@@ -59,19 +60,24 @@ static float frequency(float x, float fallback) { return isfinite(x) && x > 0 ? 
 void dm_haptics_send(const dm_vibration_update *u, int n) {
     if (!u || n <= 0) return;
     pthread_mutex_lock(&lock);
-    if (!enabled || !output || suspended) { pthread_mutex_unlock(&lock); return; }
+    tally.updates += (unsigned long)n;
+    if (!enabled || !output || suspended) { tally.dropped_off += (unsigned long)n; pthread_mutex_unlock(&lock); return; }
     uint32_t changed = 0;
     for (int i = 0; i < n; i++) {
         int p = u[i].player, m = u[i].motor;
-        if (!valid(p) || m < 0 || m > 1 || !(available >> p & 1)) continue;
+        if (!valid(p) || m < 0 || m > 1 || !(available >> p & 1)) { tally.dropped_unavailable++; continue; }
         dm_vibration v = u[i].value;
         v.amplitude_low = amplitude(v.amplitude_low); v.amplitude_high = amplitude(v.amplitude_high);
         v.frequency_low = frequency(v.frequency_low, 160); v.frequency_high = frequency(v.frequency_high, 320);
-        if (!memcmp(&v, &states[p].motor[m], sizeof v)) continue;
-        states[p].motor[m] = v; changed |= 1u << p;
+        if (!memcmp(&v, &states[p].motor[m], sizeof v)) { tally.dropped_same++; continue; }
+        states[p].motor[m] = v; changed |= 1u << p; tally.routed++;
     }
-    for (int p = 0; p < DM_PLAYERS; p++) if (changed >> p & 1) output(states[p]);
+    for (int p = 0; p < DM_PLAYERS; p++) if (changed >> p & 1) { tally.emitted++; output(states[p]); }
     pthread_mutex_unlock(&lock);
+}
+void dm_haptics_tally(dm_haptic_tally *out) {
+    if (!out) return;
+    pthread_mutex_lock(&lock); *out = tally; pthread_mutex_unlock(&lock);
 }
 dm_vibration dm_haptics_actual(int p, int m) {
     pthread_mutex_lock(&lock);

@@ -180,7 +180,11 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
         # and THIRD_PARTY_NOTICES.md. The extractor stopped being a .NET program the player's Mac has to run,
         # and the binary this repository now compiles itself has to be recorded somewhere a person reads: its
         # digest, its provenance, and what it redistributes. Three donor files, three declared adaptations.
-        assert len(declared) == 26, f'the number of adapted copies moved: {len(declared)}'
+        # 26 until 2026-12-04, 30 since (S12 E2): runtime/host/haptics_apple.m, runtime/host/hle_haptics.c,
+        # runtime/host/hle_haptics.h and runtime/host/tests/t_haptics_apple.m. The rumble's failure said only the system's localized sentence,
+        # so the log never named the call site, the engine or its age, and a session with no errors could
+        # not be told from a session with no requests. Instrumentation only: no conduct changed.
+        assert len(declared) == 30, f'the number of adapted copies moved: {len(declared)}'
         # the two counts README.md gives a reader, measured rather than typed
         readme = (GAME / 'README.md').read_text()
         where = {}
@@ -245,7 +249,7 @@ cartridge except one test that is skipped unless HWDE_EXTRACT names an extracted
             root = Path(tmp)
             only = {'commit': manifest['commit'],
                     'files': [dict(e) for e in manifest['files'] if e['destination'] in adapted()]}
-            assert len(only['files']) == 26, len(only['files'])
+            assert len(only['files']) == 30, len(only['files'])
             for entry in only['files']:
                 target = root / entry['destination']
                 target.parent.mkdir(parents=True, exist_ok=True)

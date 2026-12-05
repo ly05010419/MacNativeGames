@@ -43,7 +43,7 @@ int main(void) { @autoreleasepool {
     dm_haptics_init(apply, 1); drain();
     TestEngine *left = [TestEngine new], *right = [TestEngine new];
     dispatch_sync(queue, ^{
-        channels[0] = [NSMutableArray new]; add_engine(0, (id)left); add_engine(0, (id)right);
+        channels[0] = [NSMutableArray new]; add_engine(0, (id)left, GCHapticsLocalityLeftHandle); add_engine(0, (id)right, GCHapticsLocalityRightHandle);
         dm_haptics_route(0, 1);
     }); drain();
     send_pair(0.2, 0.7);
@@ -71,6 +71,19 @@ int main(void) { @autoreleasepool {
     assert(left.testPlayer.levels.lastObject.floatValue == 0.8f);
     send_pair(0, 0); usleep(1100000); drain();
     assert(left.testPlayer.stops == 1);   // idle hardware eventually released
+    // The diagnosis of S12 E2 counts every outcome, printed or not, and tells an absence of errors from
+    // an absence of requests. One engine was made to fail above exactly once.
+    dm_haptic_tally tally; dm_haptics_tally(&tally);
+    assert(tally.updates > 0 && tally.routed > 0 && tally.emitted > 0);
+    assert(tally.updates == tally.routed + tally.dropped_same + tally.dropped_off + tally.dropped_unavailable);
+    DmRumbleChannel *first = channels[0].firstObject, *second = channels[0].lastObject;
+    assert(first.ident && second.ident && first.ident != second.ident);
+    assert([first.locality isEqual:GCHapticsLocalityLeftHandle]);
+    assert(first.created > 0 && first.starts == first.startsOk + first.startsFailed);
+    assert(first.startsFailed == 1 && failures == 1);   // the single forced failure, counted
+    assert(first.startsOk > 1 && recoveries == 1);      // and the start that worked after it
+    assert(second.startsFailed == 0);
     dm_haptics_apple_shutdown();
-    puts("Apple haptics: independent channels, pulse edges, sustained output, idle release, resets and stale work passed");
+    puts("Apple haptics: independent channels, pulse edges, sustained output, idle release, resets, stale work "
+         "and the S12 counters passed");
 } }

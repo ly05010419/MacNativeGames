@@ -11,6 +11,8 @@
 #endif
 #include <math.h>
 #include <pthread.h>
+#include <unistd.h>
+#include <mach/mach.h>
 
 @interface DmRumbleChannel : NSObject
 @property(nonatomic) CHHapticEngine *engine;
@@ -18,6 +20,12 @@
 @property(nonatomic) int player;
 @property(nonatomic) uint64_t generation;
 @property(nonatomic) uint64_t silenceGeneration;
+// Identity of this engine, for the diagnosis of S12 E2: which locality it drives, when it was created
+// (the game starts an engine minutes after creating it) and how it has fared so far.
+@property(nonatomic) NSString *locality;
+@property(nonatomic) unsigned ident;
+@property(nonatomic) double created;
+@property(nonatomic) unsigned long starts, startsOk, startsFailed;
 - (void)apply:(dm_haptic_level)level;
 - (void)stop;
 @end
@@ -31,8 +39,52 @@ static BOOL phoneSupported;
 static float gain = 1;
 static pthread_mutex_t routeLock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned errors;
-static void report(NSError *e) {
-    if (++errors <= 8 || errors % 64 == 0) fprintf(stderr, "[RED] haptics: %s\n", e.localizedDescription.UTF8String ?: "engine unavailable");
+static unsigned engines;                      // the identity handed to each channel
+static unsigned long failures, recoveries;    // every outcome is counted; only some are printed
+static volatile int appActive = 1;
+#define HLOG(...) do { fprintf(stderr, "[dm] haptics: " __VA_ARGS__); fputc('\n', stderr); } while (0)
+
+// The costly context, gathered once and off the haptics queue: counting the task's threads is a trap
+// call, and the first failure arrives inside a frame. Nothing here decides anything.
+static void sample_context(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            thread_act_array_t list = NULL; mach_msg_type_number_t count = 0;
+            if (task_threads(mach_task_self(), &list, &count) != KERN_SUCCESS) return;
+            for (mach_msg_type_number_t i = 0; i < count; i++) mach_port_deallocate(mach_task_self(), list[i]);
+            vm_deallocate(mach_task_self(), (vm_address_t)list, count * sizeof *list);
+            HLOG("process context at the first failure: %u threads, app active %d, pid %d",
+                 count, appActive, getpid());
+        });
+    });
+}
+// The noise limit of the original report() is kept exactly: the first 8, then every 64th. What changes is
+// that every attempt is counted whether or not it is printed, and that the printed line names the site,
+// the engine and its age instead of only the system's sentence.
+static void note(DmRumbleChannel *c, const char *site, NSError *e) {
+    failures++; c.startsFailed++;
+    if (++errors <= 8 || errors % 64 == 0)
+        fprintf(stderr, "[RED] haptics: %s failed on engine #%u (%s), %.1f s after it was created: "
+                        "%s code %ld — %s  [this engine: %lu attempts, %lu ok, %lu failed; all engines: %lu failures]\n",
+                site, c.ident, c.locality.UTF8String ?: "?",
+                CFAbsoluteTimeGetCurrent() - c.created,
+                e.domain.UTF8String ?: "?", (long)e.code,
+                e.localizedDescription.UTF8String ?: "engine unavailable",
+                c.starts, c.startsOk, c.startsFailed, failures);
+    sample_context();
+}
+// A start that works after a failure is the result the diagnosis most needs, so it is printed under its
+// own limit rather than being swallowed by the one above.
+static void note_ok(DmRumbleChannel *c) {
+    c.startsOk++;
+    if (c.startsOk == 1 && !c.startsFailed) {
+        HLOG("engine #%u (%s) started, %.1f s after it was created", c.ident, c.locality.UTF8String ?: "?",
+             CFAbsoluteTimeGetCurrent() - c.created);
+    } else if (c.startsFailed && (++recoveries <= 8 || recoveries % 64 == 0)) {
+        HLOG("engine #%u (%s) started after %lu failures  [this engine: %lu attempts, %lu ok]",
+             c.ident, c.locality.UTF8String ?: "?", c.startsFailed, c.starts, c.startsOk);
+    }
 }
 
 @implementation DmRumbleChannel
@@ -47,7 +99,9 @@ static void report(NSError *e) {
     NSError *error = nil;
     if (!self.pattern) {
         if (level.intensity == 0) return;
-        if (![self.engine startAndReturnError:&error]) { report(error); dm_haptics_clear(self.player); return; }
+        self.starts++;
+        if (![self.engine startAndReturnError:&error]) { note(self, "start", error); dm_haptics_clear(self.player); return; }
+        note_ok(self);
         __weak DmRumbleChannel *weak = self;
         uint64_t generation = ++self.generation;
         void (^reset)(void) = ^{
@@ -65,10 +119,10 @@ static void report(NSError *e) {
         ] relativeTime:0 duration:30];
         CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[event] parameters:@[] error:&error];
         self.pattern = pattern ? [self.engine createAdvancedPlayerWithPattern:pattern error:&error] : nil;
-        if (!self.pattern) { report(error); dm_haptics_clear(self.player); return; }
+        if (!self.pattern) { note(self, "pattern/player", error); dm_haptics_clear(self.player); return; }
         self.pattern.loopEnabled = YES;
         self.pattern.isMuted = YES;
-        if (![self.pattern startAtTime:CHHapticTimeImmediate error:&error]) { report(error); self.pattern = nil; dm_haptics_clear(self.player); return; }
+        if (![self.pattern startAtTime:CHHapticTimeImmediate error:&error]) { note(self, "player start", error); self.pattern = nil; dm_haptics_clear(self.player); return; }
     }
     // Controls live outside the loop: the loop boundary never replays an initial intensity.
     NSArray *parameters = @[
@@ -76,7 +130,7 @@ static void report(NSError *e) {
         [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl value:level.sharpness - 0.5f relativeTime:0]
     ];
     if (![self.pattern sendParameters:parameters atTime:CHHapticTimeImmediate error:&error]) {
-        report(error); [self stop]; dm_haptics_clear(self.player); return;
+        note(self, "sendParameters", error); [self stop]; dm_haptics_clear(self.player); return;
     }
     self.pattern.isMuted = NO;
     if (level.intensity == 0) {
@@ -99,11 +153,13 @@ static void apply(dm_haptic_state s) {
         }
     } });
 }
-static void add_engine(int p, CHHapticEngine *engine) {
+static void add_engine(int p, CHHapticEngine *engine, NSString *locality) {
     if (!engine) return;
     engine.playsHapticsOnly = YES; engine.autoShutdownEnabled = NO;
     DmRumbleChannel *c = [DmRumbleChannel new]; c.engine = engine; c.player = p;
+    c.locality = locality; c.ident = ++engines; c.created = CFAbsoluteTimeGetCurrent();
     [channels[p] addObject:c];
+    HLOG("engine #%u created for player %d (%s)", c.ident, p + 1, locality.UTF8String ?: "?");
 }
 static void configure(int p, GCController *controller) {
     for (DmRumbleChannel *c in channels[p]) [c stop];
@@ -114,18 +170,26 @@ static void configure(int p, GCController *controller) {
         if ([localities containsObject:GCHapticsLocalityLeftHandle] && [localities containsObject:GCHapticsLocalityRightHandle]) {
             CHHapticEngine *left = [h createEngineWithLocality:GCHapticsLocalityLeftHandle];
             CHHapticEngine *right = [h createEngineWithLocality:GCHapticsLocalityRightHandle];
-            if (left && right) { add_engine(p, left); add_engine(p, right); }
+            if (left && right) { add_engine(p, left, GCHapticsLocalityLeftHandle); add_engine(p, right, GCHapticsLocalityRightHandle); }
         }
-        if (!channels[p].count) add_engine(p, [h createEngineWithLocality:GCHapticsLocalityDefault]);
+        if (!channels[p].count) add_engine(p, [h createEngineWithLocality:GCHapticsLocalityDefault], GCHapticsLocalityDefault);
     }
 #if TARGET_OS_IPHONE
     else if (!p && phoneSupported) {
         NSError *error = nil;
         CHHapticEngine *engine = [[CHHapticEngine alloc] initWithAudioSession:AVAudioSession.sharedInstance error:&error];
-        if (!engine) report(error);
-        add_engine(p, engine);
+        if (!engine) HLOG("[RED] the phone's own engine could not be created: %s",
+                          error.localizedDescription.UTF8String ?: "unknown");
+        add_engine(p, engine, @"phone");
     }
 #endif
+    if (controller) {
+        NSArray *sorted = [controller.haptics.supportedLocalities.allObjects sortedArrayUsingSelector:@selector(compare:)];
+        HLOG("player %d route: controller '%s', haptics %s, localities [%s], %lu engine(s) mounted → %s",
+             p + 1, controller.vendorName.UTF8String ?: "?", controller.haptics ? "present" : "absent",
+             sorted.count ? [sorted componentsJoinedByString:@", "].UTF8String : "none",
+             (unsigned long)channels[p].count, channels[p].count ? "routed" : "NOT routed");
+    }
     dm_haptics_route(p, channels[p].count != 0);
 }
 void dm_haptics_apple_controller(int p, GCController *controller) {
@@ -145,8 +209,22 @@ static void suspend(unsigned reason, BOOL on) {
     };
     if (on) { if (dispatch_get_specific(&queue)) stop(); else dispatch_sync(queue, stop); }
 }
+static void summary(void) {
+    dm_haptic_tally t; dm_haptics_tally(&t);
+    HLOG("summary: the game wrote %lu motor values — %lu routed, %lu with no route, %lu repeated, "
+         "%lu off or suspended; %lu snapshots reached the engines",
+         t.updates, t.routed, t.dropped_unavailable, t.dropped_same, t.dropped_off, t.emitted);
+    for (int p = 0; p < DM_PLAYERS; p++) for (DmRumbleChannel *c in channels[p])
+        HLOG("summary: engine #%u player %d (%s): %lu start attempts, %lu ok, %lu failed",
+             c.ident, c.player + 1, c.locality.UTF8String ?: "?", c.starts, c.startsOk, c.startsFailed);
+    HLOG("summary: %lu failures in all, %lu starts that worked after a failure, %u lines printed",
+         failures, recoveries, errors);
+}
 void dm_haptics_apple_shutdown(void) {
-    if (queue) suspend(DM_HAPTICS_INACTIVE, YES);
+    if (!queue) return;
+    suspend(DM_HAPTICS_INACTIVE, YES);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ dispatch_sync(queue, ^{ summary(); }); });
 }
 void dm_haptics_apple_init(void) {
     static dispatch_once_t once;
@@ -157,6 +235,14 @@ void dm_haptics_apple_init(void) {
         if (e) { float v = strtof(e, NULL); if (isfinite(v)) gain = fmaxf(0, fminf(3, v)); }
         e = getenv("DM_RUMBLE");
         dm_haptics_init(apply, !e || atoi(e) != 0);
+        // The identity of this process, printed once. E1 showed that a re-exec'd helper inside an ad-hoc
+        // signed bundle starts engines fine, but that tested one context; it did not reproduce the game.
+        NSBundle *bundle = NSBundle.mainBundle;
+        HLOG("process: bundle id %s, bundle path %s, executable %s, rumble %s",
+             bundle.bundleIdentifier.UTF8String ?: "(none)",
+             bundle.bundlePath.UTF8String ?: "(none)",
+             NSProcessInfo.processInfo.arguments.firstObject.UTF8String ?: "?",
+             (!e || atoi(e) != 0) ? "on" : "off");
 #if TARGET_OS_IPHONE
         phoneSupported = CHHapticEngine.capabilitiesForHardware.supportsHaptics;
 #endif
@@ -173,8 +259,8 @@ void dm_haptics_apple_init(void) {
             (void)n; dm_haptics_clear(0);
         }];
 #else
-        [nc addObserverForName:NSApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; suspend(DM_HAPTICS_INACTIVE, YES); }];
-        [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; suspend(DM_HAPTICS_INACTIVE, NO); }];
+        [nc addObserverForName:NSApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; appActive = 0; suspend(DM_HAPTICS_INACTIVE, YES); }];
+        [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; appActive = 1; suspend(DM_HAPTICS_INACTIVE, NO); }];
         [nc addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; dm_haptics_apple_shutdown(); }];
 #endif
         atexit(dm_haptics_apple_shutdown);

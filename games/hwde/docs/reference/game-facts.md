@@ -2389,3 +2389,194 @@ Lo que S11 deja abierto, declarado y no implementado:
 Lo que S11 **cierra**: `test_no_launcher_game_build_runs_the_dotnet_sdk` pasó a verde y es la única diferencia
 en 2.663 tests respecto a HEAD. El muro que impedía que el Launcher publicado construyese este juego por .NET
 ya no está.
+
+## S12, E0 y E1: el rumble, leído y acotado fuera del juego
+
+**Dónde falla.** `games/hwde/runtime/host/haptics_apple.m:50`, `[CHHapticEngine startAndReturnError:]`.
+`report()` tiene cuatro sitios (50, 68, 71, 79), pero sólo el 50 es alcanzable mientras el reproductor está a
+nil, que es el estado en el que queda tras cada fallo, y es el único que se puede repetir sin llegar a crear
+un patrón. Lo que falla es **arrancar** el motor, no crearlo ni enviarle parámetros.
+
+**El error, del header del SDK y no de memoria.** `CoreHaptics.framework/Headers/CHHapticErrors.h`:
+
+```
+CHHapticErrorCodeServerInitFailed = -4810,     //  "The haptic server failed to initialize."
+```
+
+La primera línea del log de la sesión del dueño, «Couldn't communicate with a helper application», es el mismo
+fallo dicho por el sistema. `CHHapticErrorCodeNotSupported` es -4809 y no aparece en ningún renglón.
+
+**El motor sí se crea.** `apply:` sólo se alcanza con el bit de `available` puesto, y ese bit sólo se pone en
+`haptics_apple.m:129` (`dm_haptics_route(p, channels[p].count != 0)`) cuando `configure()` consiguió un
+`CHHapticEngine` de GameController. Si el mando no declarase haptics no habría canal, no habría ruta, y no
+habría un solo `[RED]`. Luego GameController entrega un motor que después no arranca.
+
+**El reparto exacto de los diez renglones** del log `session-1796361826-781949000-44127.log`:
+
+```
+línea  68   controller 'Xbox Wireless Controller' connected: player 1 (npad 0)
+líneas 120-220   oe focus state → 2 / 1, cuatro veces, ANTES del primer fallo
+línea  354  [RED] haptics: Couldn't communicate with a helper application.      ← fallo 1
+líneas 356, 358, 361, 364, 376, 379, 381   error -4810                          ← fallos 2-8
+línea  1533  error -4810                                                        ← fallo 64
+línea  1748  error -4810                                                        ← fallo 128
+```
+
+El contador `errors` de `haptics_apple.m:33` es **uno solo**, estático, compartido por los cuatro sitios de
+`report()`: imprime los 8 primeros y después uno de cada 64. Así que diez renglones acreditan un **volumen
+agregado** de entre 128 y 191 fallos, sin decir de qué sitio salió cada uno: la cuenta vale sea cual sea el
+reparto, pero no acredita que todos fuesen de arranque. Que la línea 50 sea el único sitio alcanzable con el
+reproductor a nil es un argumento de código, no una medición del log. Precisión del auditor, aplicada: lo
+agregado está medido, la atribución está razonada, y E2 es lo que la medirá.
+
+Y el motor se crea en la línea 68 y se intenta arrancar en la 354: **minutos después**, con cuatro cambios de
+foco por medio. El hueco entre crear y arrancar es parte del contexto, no un detalle.
+
+**Un hueco que E0 destapa.** El host no registra **nada** de la ruta de vibración: ni las localidades que
+declaró el mando, ni cuántos canales montó, ni si quedó disponible. Lo único que llega al log es el `[RED]` con
+límite de ruido. `grep` sobre `front_mac.m`, `haptics_apple.m` y `hle_haptics.c` no encuentra un solo log de
+esa decisión, y el log de sesión no tiene ninguna aparición de «rumble» ni «vibrat».
+
+**E1: cuatro contextos fuera del juego, 48 arranques, 48 OK.** Programas en
+`scratchpad/s12e1/probe*.m`, cada uno copiando la regla del host (`configure()`: izquierda **y** derecha si el
+mando ofrece las dos, si no la por defecto), su configuración (`playsHapticsOnly=YES`,
+`autoShutdownEnabled=NO`) y su cola serie. Ninguno vibra: crean motores y llaman a `startAndReturnError:`.
+
+```
+mando medido: Xbox Wireless Controller (Xbox One), haptics present
+localidades : All, Default, Handles, Left Handle, Left Trigger, Right Handle, Right Trigger, Triggers
+regla aplicada: DOS motores, Left Handle + Right Handle
+
+binario suelto, un motor, 5 recreados + 5 reutilizados         10/10 OK
+binario suelto, DOS motores como el host, 5 + 5 intentos       20/20 OK
+helper re-exec'd dentro de un .app ad-hoc, abierto por `open`  10/10 OK
+motores envejecidos: creados en t=0, arrancados a 15/60/130 s   6/6  OK
+motores parados cuatro veces sin haber arrancado (el stop()
+de suspend() en cada cambio de foco), y luego arrancados        2/2  OK
+```
+
+Las dos primeras tiradas corrieron **con el juego vivo** (pid 45335), así que tampoco es que el juego ocupe el
+servidor.
+
+**Qué acreditan esos 48 y qué no.** Acreditan que para este mando la capacidad existe, el servidor de haptics
+levanta y el motor arranca, en este Mac y hoy, en los cinco contextos de arriba. **No** acreditan que el host
+lo monte mal: lo que queda aislado es una diferencia de contexto del proceso del juego, sin nombrar. Tampoco
+acreditan permanencia del fallo dentro del juego: 128 fallos en una sesión son 128 fallos en esas condiciones.
+Correcciones del auditor, aplicadas.
+
+**Diferencias de contexto que E1 no ha cubierto**, declaradas una por una porque son el terreno de E2:
+
+- El proceso del juego es `dmhost`, firmado ad-hoc con identidad propia (`dmhost-5555…`) e `Info.plist=not
+  bound`, exec'd por el launcher del bundle. Esto **sí** lo copié (tercera tirada) y arranca igual, así que la
+  identidad del helper por sí sola no es la causa.
+- Lo que no copié: Metal, audio, el hilo de presentación con política time-constraint, las decenas de hilos y
+  los puertos mach del juego real; el momento exacto dentro del combate; y el ciclo de vida completo de
+  `suspend()`/`dm_haptics_clear()` encadenado con las notificaciones de AppKit.
+
+**Lo que `available` nunca hace.** Tras el fallo, `apply:` reporta, llama a `dm_haptics_clear(self.player)` y
+**deja la ruta puesta**: nada marca la vibración como no disponible, así que la siguiente petición con
+intensidad distinta de cero vuelve a intentar arrancar el motor. Por eso 128 fallos en una sesión. El límite de
+ruido existe; rendirse, no.
+
+**Un contraste del propio juego, con su límite.** La segunda sesión con esta misma app
+(`session-1796365027-569542000-45335.log`, 5.261 renglones, el mismo Xbox conectado en la línea 68) tiene
+**cero** `[RED]` de haptics. Eso sitúa el fallo en el momento de pedir vibración y no en arrancar ni en
+conectar el mando — pero cero errores **sin solicitudes no acredita que la ruta funcione**: hoy el host no
+registra cuántas peticiones recibió, así que de esa sesión no se puede decir si pidió vibración y le salió
+bien, o si no pidió. Precisión del auditor, y una razón más para instrumentar: sin contar las solicitudes, el
+silencio no se puede leer.
+
+## S12 E2: dar ojos a la ruta, sin cambiar su conducta
+
+Lo que E1 dejó claro es que el fallo no se reproduce fuera del proceso del juego, así que la pasada siguiente
+instrumenta y **no decide nada**. Conducta idéntica: los reintentos, el `dm_haptics_clear()` y la ruta son los
+del donante, línea por línea. Límite del auditor, aceptado: cambiar cuándo se deja de reintentar podría tapar
+una recuperación que todavía nadie ha medido, así que esa decisión no entra aquí.
+
+**Lo que ahora dice el log.** Tres archivos, 30 renglones netos de código.
+
+| en `haptics_apple.m` | antes | ahora |
+|---|---|---|
+| un fallo | la frase localizada del sistema y nada más | el sitio (`start`, `pattern/player`, `player start`, `sendParameters`), el motor por identidad y localidad, **su edad en segundos**, el dominio y el código del error, y las cuentas de ese motor |
+| un arranque que funciona | nada | el primero de cada motor, y **el que funciona tras un fallo**, bajo su propio límite, porque el límite compartido se lo tragaba |
+| la ruta | nada en absoluto | el mando, las localidades que declaró, cuántos motores montó y si quedó enrutada |
+| el cierre | nada | un resumen de todos los contadores |
+| el proceso | nada | una línea con el bundle, la ruta y el ejecutable, porque la identidad del proceso **no** quedó descartada por E1 |
+
+El límite de ruido del donante se mantiene exacto —los 8 primeros y luego uno de cada 64—, pero **cada
+intento se cuenta aunque no se imprima**: por motor, intentos / éxitos / fallos, y en total fallos y
+recuperaciones. El contexto caro (el recuento de hilos de la tarea, que es una llamada trampa al kernel) se
+recoge **una sola vez, asíncrono y fuera de la cola de haptics**, porque el primer fallo llega dentro de un
+fotograma.
+
+**Y los contadores de lo que el juego pide**, en `hle_haptics.c`, bajo el cerrojo que ya estaba tomado:
+escrituras de motor recibidas, las que cambiaron un motor enrutado, y las tres formas de descartarlas —sin
+ruta, valor repetido, apagado o suspendido—, más las instantáneas entregadas al sumidero. Existen por la
+precisión del auditor: **cero errores no acredita que la ruta funcione**, porque puede significar que el juego
+no pidió nada, y hasta hoy el host no sabía distinguirlo. Sólo cuentan; nada decide por ellos.
+
+**Medido, con el adaptador real y motores falsos** (`t_haptics_apple`, que ya existía y ahora comprueba los
+contadores: que los descartes y las escrituras enrutadas suman las recibidas, que cada motor lleva su
+identidad, su localidad y su hora de nacimiento, y que el único fallo forzado y el arranque que funcionó
+después están los dos contados):
+
+```
+[dm] haptics: engine #1 created for player 1 (Left Handle)
+[dm] haptics: engine #2 created for player 1 (Right Handle)
+[dm] haptics: engine #1 (Left Handle) started, 0.0 s after it was created
+[RED] haptics: start failed on engine #1 (Left Handle), 1.1 s after it was created: ? code 0 —
+      engine unavailable  [this engine: 4 attempts, 3 ok, 1 failed; all engines: 1 failures]
+[dm] haptics: process context at the first failure: 3 threads, app active 1, pid 49553
+[dm] haptics: engine #1 (Left Handle) started after 1 failures  [this engine: 5 attempts, 4 ok]
+[dm] haptics: summary: the game wrote 16 motor values — 16 routed, 0 with no route, 0 repeated,
+      0 off or suspended; 8 snapshots reached the engines
+[dm] haptics: summary: engine #1 player 1 (Left Handle): 5 start attempts, 4 ok, 1 failed
+[dm] haptics: summary: 1 failures in all, 1 starts that worked after a failure, 1 lines printed
+```
+
+**El coste declarado del libro de copias.** Cuatro archivos más entraron en la tabla de adaptaciones de
+`third_party/COPIES.md` (26 → 30), con su `ours_sha256` repinado, y los tres números escritos a mano que la
+acompañan —el del test y los dos del README— movidos a mano, que es lo que la casa exige: mover la cuenta
+tiene que ser un acto declarado, no un efecto secundario.
+
+**Un rojo que ya estaba.** `runtime/host/tests/t_nro` no enlaza: pide `aoc_scene_start` y `aoc_timing_apply`,
+que viven en `hle_aoc_scene.c` y `loader.c`, y su regla sólo compila `t_nro.c`. Su binario nunca ha existido en
+este árbol y no toca nada de esta story. Los **otros 24 tests de C del host pasan**, el de haptics incluido.
+
+**La suite del repositorio, medida dos veces con el mismo método.** Un árbol desprendido en `HEAD`
+(`0c39963e`) contra el árbol de trabajo, los dos con el Python del launcher:
+
+```
+HEAD          2.663 tests — failures=6, errors=33, skipped=65
+este árbol    2.663 tests — failures=6, errors=33, skipped=65
+diff de los 41 nombres de FAIL/ERROR: ninguna diferencia
+```
+
+Ni un rojo nuevo y ni un verde nuevo: lo esperable de una story que sólo añade registro. Los 39 rojos son los
+mismos de siempre, y el `diff` de nombres está medido, no supuesto.
+
+### S12, lo que queda abierto al cerrar este commit (2026-12-05)
+
+Este commit conserva el diagnóstico **con sus pendientes a la vista**, sin ampliar la story para fingir que
+está cerrada. Lo que falta, nombrado:
+
+- **La sesión real de combate.** Todo lo medido arriba sale del adaptador real con motores falsos
+  (`t_haptics_apple`, pid 49553, 3 hilos): es el banco, no el juego. Los contadores de solicitudes existen
+  precisamente porque **cero errores sin solicitudes no acredita nada**, y hasta que el dueño juegue un combate
+  con la app instrumentada no hay ni una escritura de motor real medida. La app y su perfil están preparados;
+  el log se recoge con `tee`.
+- **La causa sigue sin determinarse.** E1 acotó que el fallo no se reproduce fuera del proceso
+  (48 arranques, 48 bien, en cinco contextos) y E2 da ojos a la ruta dentro de él. Ni una de las dos nombra
+  la causa. Dicho con el límite del auditor: el diagnóstico puede quedar cerrado aunque la causa no lo esté, y
+  **eso por sí solo no cierra el rumble de S12**, que serán vibración real confirmada por el dueño o una
+  limitación concreta nombrada y comunicada.
+- **Limitar los reintentos no está decidido.** Si se propone, tiene que definir qué significa persistente,
+  cuánto espera y cuándo vuelve a intentarlo —tras reconectar el mando, por ejemplo—, sin convertir un fallo
+  transitorio en desactivación para toda la sesión. Hoy la conducta es la del donante, intacta.
+- **Las cifras de suite de arriba describen este cambio, no la integración de upstream.** El merge de
+  `origin/main` entra en un commit aparte y hay que volver a medirlas allí, porque con él entran un port nuevo
+  y los tests de raíz que lo acompañan.
+- **Un punto que ese merge deja que mirar:** upstream generalizó los ports NS2 con su propio `build.py`
+  (`_update_standalone_ns2`, para `oot` y `fefw`) en `update_runtime.py`. HWDE hoy sólo figura en
+  `FULL_BUILD_ONLY` y en `FULL_BUILD_VERSIONS`. Que las dos líneas se fusionen sin conflicto no dice que HWDE
+  esté en la rama correcta de la estructura nueva; es una comprobación de la integración, no de esta story.
