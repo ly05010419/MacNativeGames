@@ -33,7 +33,11 @@ from game_slot import GameSlot
 # seedds/nxnative docs/reference/shaders.md "Signed integer overflow in translated shaders" (MIT, PR #1844), which measured
 # no GPU cost. The runtime's own compiles (nvn_mtl.m totk_precise_opts, a variant no library holds) go through
 # MTLCompileOptions, which has no such option: a shader first met in play is compiled without it until the next build.
-METAL_FLAGS = [*BASE_METAL_FLAGS, "-fpreserve-invariance", "-fwrapv"]
+# -O1: Apple's Metal front end at default -O2 (CorrelatedValuePropagation + SimplifyCFG, metalfe-32023.922.4) folds
+# repeated comparisons in large translated uber-shaders into unstructured switch / PHI webs that AGX miscompiles
+# (e.g. FEFW skin shader 668a445e2f2e0bf0 emitting bright cyan/green channel corruption on Apple M5 under both Metal 3
+# and Metal 4; 0/6 frames affected at -O1 vs 3/3 at -O2). Matches seedds/nxnative dmsh_chain.py MAC_METAL (-O1).
+METAL_FLAGS = [*BASE_METAL_FLAGS, "-O1", "-fpreserve-invariance", "-fwrapv"]
 
 
 def digest(path):
