@@ -8092,7 +8092,7 @@ static uint64_t g_pmemo_hit, g_pmemo_none, g_pmemo_uread, g_pmemo_udiff, g_pmemo
     /* geometry as compute (nvn_geometry_rt.inc): a vertex variant's capture entry (geo_fn, main0_gs); a geometry kernel's output
        layout from its reflection's "geometry" (vertices, invocations, output 1 points / 6 line strip / 7 triangle strip, index
        words per invocation, words per output vertex, input vertices per primitive) and its compute pipeline */
-    id<MTLFunction> geo_fn; int geo_vertices, geo_invocations, geo_output, geo_index_stride, geo_stride, geo_input_vertices; id<MTLComputePipelineState> geo_pso; NSString *geo_lean; int geo_words; int16_t *geo_slot;   /* geo_lean: a full kernel's lean variant (nvn_geometry_rt.inc); geo_words / geo_slot: a lean kernel's capture record (words, each capture word's slot or -1) */ id<MTLArgumentEncoder> ae; NSUInteger arg_len; int stage, range_ro, writes_depth, lay_ok, hdr_compose; uint8_t drv_scanned[3];   /* drv_scanned (TOTK): driver segment c0 / c2 reads found by drv_scan in the MSL but missing from the reflection json */ /* lay_ok (TOTK): vertex MSL can write the layer (1) or not (-1), 0 = not checked yet; writes_depth (TOTK): the fragment function has a [[depth(...)]] output, so its pipeline needs a depth attachment */ const char *builtin; uint64_t logged; char key[80]; id<MTLBuffer> c1buf; uint64_t c1_gpu; size_t c1off; int ssao_slot, fx;   /* ssao_slot: TOTK_SSAO parameter float4 in c1 (0 = not patched; fefw_ssao.h); fx: the effect switch it belongs to (fefw_fx.h) */
+    id<MTLFunction> geo_fn; int geo_vertices, geo_invocations, geo_output, geo_index_stride, geo_stride, geo_input_vertices; id<MTLComputePipelineState> geo_pso; NSString *geo_lean; int geo_words; int16_t *geo_slot;   /* geo_lean: a full kernel's lean variant (nvn_geometry_rt.inc); geo_words / geo_slot: a lean kernel's capture record (words, each capture word's slot or -1) */ id<MTLArgumentEncoder> ae; NSUInteger arg_len; int stage, range_ro, writes_depth, lay_ok, out_flags, hdr_compose; uint8_t drv_scanned[3];   /* drv_scanned (TOTK): driver segment c0 / c2 reads found by drv_scan in the MSL but missing from the reflection json */ /* lay_ok (TOTK): vertex MSL can write the layer (1) or not (-1), 0 = not checked yet; writes_depth (TOTK): the fragment function has a [[depth(...)]] output, so its pipeline needs a depth attachment */ const char *builtin; uint64_t logged; char key[80]; id<MTLBuffer> c1buf; uint64_t c1_gpu; size_t c1off; int ssao_slot, fx;   /* ssao_slot: TOTK_SSAO parameter float4 in c1 (0 = not patched; fefw_ssao.h); fx: the effect switch it belongs to (fefw_fx.h) */
     /* read only (pool_demand_for): a memo's NSData or a fresh bitmap, per binding aid; its bytes beside it, and the aids set
        (a dictionary keyed by boxed aids until 2026-11-24: cleared, set and looked up for every draw of a pool shader). */
     NSData *pool_demand[NVN_REFL_MAXB]; const uint64_t *pool_demand_bytes[NVN_REFL_MAXB]; uint64_t pool_demand_set;
@@ -8144,6 +8144,19 @@ static NSString *sh_src(NvShader *s) {
     return s->src_path ? totk_rt_text(s->src_path) : nil;   // the seed's image or a file (totk_rt_read)
 }
 static int sh_has_src(NvShader *s) { return s && (s->src || s->src_path); }
+enum { SH_OUT_KNOWN = 1, SH_OUT_LAYER = 2, SH_OUT_PSIZE = 4 };
+static int sh_out(NvShader *s) {
+    if (!s) return 0;
+    int f = __atomic_load_n(&s->out_flags, __ATOMIC_RELAXED);
+    if (!f && sh_has_src(s)) {
+        NSString *src = sh_src(s);
+        f = SH_OUT_KNOWN
+            | ([src rangeOfString:@"[[render_target_array_index]]"].location != NSNotFound ? SH_OUT_LAYER : 0)
+            | ([src rangeOfString:@"[[point_size]]"].location != NSNotFound ? SH_OUT_PSIZE : 0);
+        __atomic_store_n(&s->out_flags, f, __ATOMIC_RELAXED);
+    }
+    return f;
+}
 #include "nvn_pso_skey.h"
 @interface NvProg : NSObject { @public NvShader *sh[6];
     // TOTK: translation inputs and the variant per bound-state signature (prog_fit)
@@ -10364,6 +10377,20 @@ static void bind_program_stages(const p_bind_program *bp) {
     const prog_t *eff = one ? S.gst[0] : prog_combined(S.gst);
     if (eff != S.prog) { S.prog = eff; g_pso_dirty = 1; args_program_changed(); }
 }
+void mtl_prog_forget(const prog_t *p) {   // caller holds replay_enter()
+    if (!p) return;
+    const prog_t *prog = S.prog, *cprog = S.cprog;
+    int hit = 0;
+    if (S.prog == p) { S.prog = NULL; hit = 1; }
+    if (S.cprog == p) { S.cprog = NULL; hit = 1; }
+    for (int i = 0; i < 5; i++) if (S.gst[i] == p) { S.gst[i] = NULL; hit = 1; }
+    if (hit) {
+        int one = 1, any = 0;
+        for (int i = 0; i < 5; i++) { if (S.gst[i]) any = 1; if (i > 0 && S.gst[i] != S.gst[0]) one = 0; }
+        S.prog = !any ? NULL : one ? S.gst[0] : prog_combined(S.gst);
+    }
+    if (S.prog != prog || S.cprog != cprog) { g_pso_dirty = 1; args_program_changed(); }
+}
 /* TOTK: stage_sig compared 128 texture handles of the stage with its last copy on every draw (a 1 KiB memcmp, 0.13 ms a
    frame in a shrine). Every write to S.tex now gives that stage a fresh, never reused number, so equal numbers mean equal
    handles also after S is saved and restored. TOTK_TEX_GEN_CHECK=1 compares the handles as well and stops on a difference. */
@@ -11359,13 +11386,16 @@ static id<MTLFunction> vs_fn_variant(NvShader *vs, NvShader *fs, int layered, NS
     if (layered && !vs_layerable(vs)) MDIE("vertex shader %s cannot write the render target array index", vs->key);
     NSString *vin = vs_vin(vs, pk);
     if (vin && !sh_has_src(vs)) { static int said; if (said++ < 8) MLOG("【红】vertex shader %s: inputs %s need their format's type, but there is no MSL to retype", vs->key, vin.UTF8String); vin = nil; }
-    if (!sh_has_src(vs) || (!layered && !bkey && !vin && (!fs || !sh_has_src(fs)))) return vs->fn;
+    /* A vertex shader (such as a geometry-as-compute reader) that writes [[render_target_array_index]] itself and also
+       [[point_size]]: Metal rejects that pair under MTLPrimitiveTopologyClassTriangle, so strip point_size to a local. */
+    int own_layer = !layered && sh_has_src(vs) && (sh_out(vs) & (SH_OUT_LAYER | SH_OUT_PSIZE)) == (SH_OUT_LAYER | SH_OUT_PSIZE);
+    if (!sh_has_src(vs) || (!layered && !own_layer && !bkey && !vin && (!fs || !sh_has_src(fs)))) return vs->fn;
     os_unfair_lock_lock(lk);
     NSDictionary *in = fs && sh_has_src(fs) ? msl_varyings(fs) : nil, *out = in ? msl_varyings(vs) : nil;
     NSMutableArray *miss = [NSMutableArray array];
     for (NSNumber *l in [in.allKeys sortedArrayUsingSelector:@selector(compare:)]) if (!out[l]) [miss addObject:l];
-    if (!miss.count && !layered && !bkey && !vin) { os_unfair_lock_unlock(lk); return vs->fn; }
-    NSString *key = [NSString stringWithFormat:@"%@%@%@%@", layered ? @"layer;" : @"", vin ? [NSString stringWithFormat:@"vin:%@;", vin] : @"", bkey ? [NSString stringWithFormat:@"border:%@", bkey] : @"", [miss componentsJoinedByString:@","]];
+    if (!miss.count && !layered && !own_layer && !bkey && !vin) { os_unfair_lock_unlock(lk); return vs->fn; }
+    NSString *key = [NSString stringWithFormat:@"%@%@%@%@", layered ? @"layer;" : own_layer ? @"ownlayer;" : @"", vin ? [NSString stringWithFormat:@"vin:%@;", vin] : @"", bkey ? [NSString stringWithFormat:@"border:%@", bkey] : @"", [miss componentsJoinedByString:@","]];
     if (cache_key) *cache_key = key;
     id<MTLFunction> f = vs->vpatch[key];
     os_unfair_lock_unlock(lk);
@@ -11387,7 +11417,7 @@ static id<MTLFunction> vs_fn_variant(NvShader *vs, NvShader *fs, int layered, NS
             for (NSNumber *l in miss) if ([in[l] isEqualToString:@"float4"]) [init appendFormat:@" out.totk_unwritten_locn%@.w = 1.0;", l];
             src = [src stringByReplacingOccurrencesOfString:@"main0_out out = {};" withString:init];
         }
-        if (layered) {
+        if (layered || own_layer) {
             NSRegularExpression *psz = [NSRegularExpression regularExpressionWithPattern:@"\\n\\s*float\\s+(\\w+)\\s*\\[\\[point_size\\]\\];" options:0 error:nil];
             NSTextCheckingResult *m = [psz firstMatchInString:src options:0 range:NSMakeRange(0, src.length)];
             if (m) {
@@ -11396,6 +11426,8 @@ static id<MTLFunction> vs_fn_variant(NvShader *vs, NvShader *fs, int layered, NS
                 src = [src stringByReplacingOccurrencesOfString:[@"out." stringByAppendingString:field] withString:local];
                 src = [src stringByReplacingOccurrencesOfString:@"main0_out out = {};" withString:[NSString stringWithFormat:@"main0_out out = {}; float %@ = 0.0;", local]];
             }
+        }
+        if (layered) {
             NSString *entry = @"vertex main0_out main0(";
             src = [src stringByReplacingCharactersInRange:[src rangeOfString:entry] withString:[entry stringByAppendingFormat:@"constant uint& totk_layer_in [[buffer(%d)]], ", LAY_BUF_INDEX]];
             src = [src stringByReplacingOccurrencesOfString:@"return out;" withString:@"{ out.totk_layer = totk_layer_in; return out; }"];
@@ -11972,7 +12004,7 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
     }
     d.rasterSampleCount = k->samples ? k->samples : 1;
     d.alphaToCoverageEnabled = (k->a2c & 1) != 0;
-    if (k->a2c & PSO_LAYERED) d.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;   // TOTK: required with a layer output; layered passes take triangle draws only (lay_draw_ok)
+    if ((k->a2c & PSO_LAYERED) || (vs && sh_has_src(vs) && (sh_out(vs) & SH_OUT_LAYER))) d.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;   // TOTK / FEFW: required whenever vertex shader writes render_target_array_index (including geo3 shadow-cubemap readers)
     for (int i = 0; i < 8; i++) {
         if (!k->cfmt[i]) continue;
         MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[i];
@@ -15054,6 +15086,7 @@ static int pool_uniform_read(void *context,int binding,uint32_t offset,uint32_t 
     NvShader *sh=(__bridge NvShader *)context;
     // The vertex UI/VR paths can patch uniforms later during argument binding.
     if(sh->stage!=1&&sh->stage!=5)return 0;
+    if(binding<0||binding>=64)return 0;
     const nvn_rbind *b=&sh->rf.b[binding];if(b->kind!=NVN_RB_CBUF||b->reg>=16)return 0;
     const p_bind_buf *u=&S.ubo[sh->stage][b->reg];if(!u->addr||u->size<4||offset>u->size-4)return 0;
     if(sh->pool_capture_mask&(UINT64_C(1)<<binding)){memcpy(value,sh->pool_capture_cpu[binding]+offset,4);return 1;}
@@ -15133,7 +15166,7 @@ static void pool_demand_prepare(NvShader *sh) {
     int n=S.tex_pool_n-S.tex_base;if(n<=0||n>1048576)return;
     size_t words=((size_t)n+63)/64;
     for(int k=0;k<sh->rf.nb;k++){
-        const nvn_rbind *b=&sh->rf.b[k];if(b->kind!=NVN_RB_TEXP)continue;
+        const nvn_rbind *b=&sh->rf.b[k];if(b->kind!=NVN_RB_TEXP||b->aid>=64)continue;
         uint64_t sources=b->pool_sources;int valid=sources!=0,reason=0;uint64_t wait=0;uint64_t failed_addr=0,failed_size=0;
         for(uint64_t bits=sources;valid&&bits;bits&=bits-1){
             int i=__builtin_ctzll(bits);const nvn_rbind *sb=&sh->rf.b[i];
@@ -15204,9 +15237,9 @@ static void pool_demand_prepare(NvShader *sh) {
         else{unsigned s=(unsigned)(e->uhash%POOL_MEMO_SLOTS);while(memo->slot[s])s=(s+1)%POOL_MEMO_SLOTS;memo->slot[s]=(uint16_t)(w+1);}
     }
 }
-static const uint64_t *pool_demand_for(NvShader *sh,const nvn_rbind *b) { return sh->pool_demand_bytes[b->aid]; }
+static const uint64_t *pool_demand_for(NvShader *sh,const nvn_rbind *b) { return b->aid<64?sh->pool_demand_bytes[b->aid]:NULL; }
 static uint64_t descriptor_pool_for_shader(NvShader *sh,const nvn_rbind *b,int bound){
- (void)bound; return descriptor_pool_gpu_need_c(b,pool_demand_for(sh,b),sh->pool_hint[b->aid]);
+ (void)bound; return descriptor_pool_gpu_need_c(b,pool_demand_for(sh,b),b->aid<64?sh->pool_hint[b->aid]:NULL);
 }
 static void prepare_shader_pools(NvShader *sh) {
     if(!shader_uses_pool(sh))return;
@@ -15257,7 +15290,7 @@ static uint64_t arg_epoch_pool(NvShader *sh) {
     for (int i = 0; i < sh->rf.nb; i++) {
         const nvn_rbind *b = &sh->rf.b[i]; uint64_t v = 0;
         if (b->kind == NVN_RB_TEXP || b->kind == NVN_RB_SAMPP) v = descriptor_pool_for_shader(sh, b, 1);
-        else if ((b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_CBUF) && (sh->pool_capture_mask & (UINT64_C(1) << i))) v = sh->pool_capture_gpu[i];
+        else if ((b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_CBUF) && i < 64 && (sh->pool_capture_mask & (UINT64_C(1) << i))) v = sh->pool_capture_gpu[i];
         else continue;
         h ^= (v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2)) * 0x100000001b3ull;
     }
@@ -15690,11 +15723,11 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
                 slot_key.owned != g_owned_gen || slot_key.arena != g_arena_epoch)) slot_context = 0;
             handles[aid] = reg < TEX_SLOTS ? (b->kind == NVN_RB_SAMP ? S.samp[nvn_stage][reg] : S.tex[nvn_stage][reg]) : 0;
             if (slot_context && (g_tex_slots_negative == 20 || handles[aid] == sh->tex_slots.handles[aid])) {
-                slot_mask |= UINT64_C(1) << i; slot_hits++;   // 位图按绑定序号 i（< 64）；此前按 aid 左移在 aid ≥ 64 时未定义 | bitmap by binding index i (< 64); the former aid shift was undefined for aid ≥ 64
+                if (i < 64) slot_mask |= UINT64_C(1) << i; slot_hits++;   // 位图按绑定序号 i（< 64）；此前按 aid 左移在 aid ≥ 64 时未定义 | bitmap by binding index i (< 64); the former aid shift was undefined for aid ≥ 64
                 if (!slot_check) { slots[aid] = sh->tex_slots.slots[aid]; continue; }
             } else slot_misses++;
         }
-        if((b->kind==NVN_RB_SBUFP||b->kind==NVN_RB_CBUF)&&(sh->pool_capture_mask&(UINT64_C(1)<<i))){slots[aid]=sh->pool_capture_gpu[i];pool_cap_touch(slots[aid]);continue;}
+        if((b->kind==NVN_RB_SBUFP||b->kind==NVN_RB_CBUF)&&i<64&&(sh->pool_capture_mask&(UINT64_C(1)<<i))){slots[aid]=sh->pool_capture_gpu[i];pool_cap_touch(slots[aid]);continue;}
         if (b->kind == NVN_RB_TEXP || b->kind == NVN_RB_SAMPP) { slots[aid]=descriptor_pool_for_shader(sh,b,1); continue; }
         if (b->kind == NVN_RB_CBUF && reg == NVN_PUSH_BANK) {   /* NVN2 push constants (OP_PUSH_CONST): this draw's or dispatch's copy of the block */
             __unsafe_unretained id<MTLBuffer> pb = nil; uint8_t *cpu = NULL; uint64_t pgpu = 0;
@@ -16070,7 +16103,7 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
         for (int i = 0; i < sh->rf.nb; i++) {
             const nvn_rbind *b = &sh->rf.b[i]; int aid = b->aid;
             if (!tex_slot_binding(b) || b->elems > 1) continue;   // 数组绑定不进槽缓存 | array bindings stay out of the slot cache
-            if (slot_check && (slot_mask & (UINT64_C(1) << i)) && slots[aid] != sh->tex_slots.slots[aid])
+            if (slot_check && i < 64 && (slot_mask & (UINT64_C(1) << i)) && slots[aid] != sh->tex_slots.slots[aid])
                 MDIE("texture slot mismatch: shader %s stage %d binding %d kind %d", sh->key, nvn_stage, aid, b->kind);
             sh->tex_slots.handles[aid] = handles[aid]; sh->tex_slots.slots[aid] = slots[aid];
         }

@@ -362,7 +362,30 @@ static unsigned read_file(uint64_t *out, uint64_t h, int64_t offset, void *buffe
     if (!(mode & OPEN_READ)) return R_OPEN_MODE;
     dm_guest_write_prepare(buffer, (size_t)size);
     uint64_t done = 0;
-    while (done < size) { ssize_t n = pread(fd, (uint8_t *)buffer + done, (size_t)(size - done), offset + (off_t)done); if (n < 0) runtime_fail("host save read failure"); if (!n) break; done += (uint64_t)n; }
+    while (done < size) {
+        size_t chunk = (size_t)(size - done);
+        uint8_t *dst = (uint8_t *)buffer + done;
+        off_t off = offset + (off_t)done;
+        ssize_t n; int efault_retries = 0;
+        for (;;) {
+            n = pread(fd, dst, chunk, off);
+            if (n >= 0) break;
+            if (errno == EINTR) continue;
+            if (errno == EFAULT) {
+                dm_guest_write_prepare(dst, chunk);
+                if (efault_retries++ == 0) continue;
+                uint8_t stage[65536]; size_t sub = chunk < sizeof stage ? chunk : sizeof stage;
+                do { n = pread(fd, stage, sub, off); } while (n < 0 && errno == EINTR);
+                if (n > 0) { memcpy(dst, stage, (size_t)n); break; }
+                if (n == 0) break;
+            }
+            fprintf(stderr, "[totk] host save read error: errno=%d (%s) off=%lld done=%llu/%llu\n",
+                errno, strerror(errno), (long long)off, (unsigned long long)done, (unsigned long long)size);
+            runtime_fail("host save read failure");
+        }
+        if (!n) break;
+        done += (uint64_t)n;
+    }
     *out = done; return 0;
 }
 static unsigned read_options(uint64_t *out, uint64_t h, int64_t off, void *buf, uint64_t size, const void *options) { (void)options; return read_file(out, h, off, buf, size); }
@@ -378,7 +401,12 @@ static unsigned write_file(uint64_t h, int64_t offset, const void *buffer, uint6
         static int delay_ms = -1; if (delay_ms < 0) { const char *e = getenv("TOTK_SAVE_WRITE_DELAY_MS"); delay_ms = e ? atoi(e) : 0; }
         if (delay_ms > 0) usleep((useconds_t)delay_ms * 1000);   /* tests only: slow saves down so a window close lands in the middle of one */
     }
-    while (done < size) { ssize_t n = pwrite(fd, (const uint8_t *)buffer + done, (size_t)(size - done), offset + (off_t)done); if (n <= 0) runtime_fail("host save write failure"); done += (uint64_t)n; }
+    while (done < size) {
+        ssize_t n;
+        do { n = pwrite(fd, (const uint8_t *)buffer + done, (size_t)(size - done), offset + (off_t)done); } while (n < 0 && errno == EINTR);
+        if (n <= 0) { fprintf(stderr, "[totk] host save write error: errno=%d (%s)\n", errno, strerror(errno)); runtime_fail("host save write failure"); }
+        done += (uint64_t)n;
+    }
     if (option && (*option & 1)) fcntl(fd, F_FULLFSYNC);
     return 0;
 }
