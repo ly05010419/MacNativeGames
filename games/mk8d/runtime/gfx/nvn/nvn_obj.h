@@ -107,7 +107,13 @@ enum {
     OP_SET_TEX_POOL, OP_SET_SAMP_POOL, OP_COPY_B2T, OP_COPY_STRIDE, OP_BLEND_COLOR, OP_COPY_T2B, OP_BIND_IMG, OP_COPY_T2T, OP_RESET_COUNTER, OP_CLEAR_TEX, OP_CLEAR_BUF, OP_DEPTH_CLAMP, OP_RENDER_COND, OP_FENCE_SYNC, OP_TF_BIND, OP_TF_STATE, OP_RAST_DISCARD, OP_VP_SWIZZLE, OP_BIND_TEX1, OP_PRIM_RESTART, OP_BIND_UBO_SMALL, OP_BIND_VBUF1, OP_COUNT_
 };
 // Payload (immediately follows op_hdr)
-typedef struct { int32_t n; const tex_t *color[8]; view_t cview[8]; uint8_t has_cview[8]; const tex_t *depth; view_t dview; uint8_t has_dview; } p_set_rt;
+// rt_hold[k]: the slot in the replay layer's own render-target snapshot table that holds color[k] (k < 8) or the depth
+// target (k == 8), 0 when none was taken. The snapshots that follow the record in command memory are the primary copy, but that
+// memory belongs to the game: a game that re-records a command list in place rewrites them, and a record still holding that
+// address then replays another command's bytes as a texture object (Rhythm Heaven Groove's guardian stage read a sprite
+// transform, [1.0, 0, 0, 0, 0, 1.0, 26, 40], and every pass of the stage lost its target). The copy in the table is owned by
+// the host and cannot be overwritten; replay prefers it and falls back to the inline snapshot when the slot is 0
+typedef struct { int32_t n; const tex_t *color[8]; view_t cview[8]; uint8_t has_cview[8]; const tex_t *depth; view_t dview; uint8_t has_dview; uint32_t rt_hold[9]; } p_set_rt;
 typedef struct { int32_t index, mask; float rgba[4]; } p_clear_color;
 typedef struct { int32_t mode, pad; uint64_t addr; } p_render_cond;   // mode 0 / 1: SetRenderEnableConditional (render if the 64-bit counters at addr and addr + 16 are equal / not equal), 2 / 3: SetRenderEnable(true / false)
 typedef struct { float depth; int32_t depth_mask, stencil, stencil_mask; } p_clear_ds;

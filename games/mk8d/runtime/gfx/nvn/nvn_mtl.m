@@ -2482,10 +2482,18 @@ static id<MTLTexture> image_texture(const tex_t *t, MTLTextureDescriptor *d) {
     }
     return mt;
 }
+// The render target a p_set_rt record names, through the host-owned copy first (hle_nvn.c dm_rt_resolve): a record whose inline
+// snapshot the game overwrote by re-recording that command memory still resolves to the target it named
+extern const tex_t *dm_rt_resolve(const p_set_rt *r, int k);
+static inline const tex_t *rt_tex(const p_set_rt *r, int k) { return r ? dm_rt_resolve(r, k) : NULL; }
+
 static id<MTLTexture> tex_mtl_(const tex_t *ct) {
     tex_t *t = (tex_t *)ct;
     if (!t || !t->serial) return nil;
-    if (t->magic != MAGIC('T', 'E', 'X', 0)) { RED_ONCE(70, "texture object no longer valid (magic %#x, first case ser=%llu): no MTLTexture created", t->magic, (unsigned long long)t->serial); return nil; }
+    if (t->magic != MAGIC('T', 'E', 'X', 0)) {
+        RED_ONCE(70, "texture object no longer valid (magic %#x, first case ser=%llu): no MTLTexture created", t->magic, (unsigned long long)t->serial);
+        return nil;
+    }
     int packaged = tex_from_storage(t);
     {   // Diagnostic DM_NVN_TEXINFO=WxH: log storage and description of textures of that size on first resolution (to tell whether two textures share storage and why they were not merged)
         static int ti = -1; static uint32_t tw, th; static uint64_t last[64]; static int nl;
@@ -3161,7 +3169,8 @@ static int rt_dup_slot(const p_set_rt *r, int i) {
     if (!r->color[i]) return 0;
     uint8_t lv = r->has_cview[i] && r->cview[i].set_levels ? r->cview[i].base_level : 0; uint16_t ly = r->has_cview[i] && r->cview[i].set_layers ? r->cview[i].min_layer : 0;
     for (int j = 0; j < i; j++) {
-        if (!r->color[j] || r->color[j]->serial != r->color[i]->serial) continue;   // compare serials: records hold copies of the texture objects (tex_snap), so the pointers differ
+        const tex_t *tj = rt_tex(r, j), *ti_ = rt_tex(r, i);
+        if (!tj || !ti_ || tj->serial != ti_->serial) continue;   // compare serials: records hold copies of the texture objects (tex_snap), so the pointers differ
         uint8_t lj = r->has_cview[j] && r->cview[j].set_levels ? r->cview[j].base_level : 0; uint16_t yj = r->has_cview[j] && r->cview[j].set_layers ? r->cview[j].min_layer : 0;
         if (lj == lv && yj == ly) return 1;
     }
@@ -3194,6 +3203,21 @@ static id<MTL4RenderCommandEncoder> rp_begin(void) { return rp_begin_ex(0); }
 static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only);
 static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) { AP_B; id<MTL4RenderCommandEncoder> e = rp_begin_ex_(clear_only); AP_E(1); return e; }
 static void bare_dims(NSUInteger *w, NSUInteger *h);
+// A colour attachment of the viewport's size that a render pass opens on when every target the game named turned out to be
+// something other than a texture object (see rp_begin_ex_). One texture is reused: its content is never read (store action
+// DontCare) and never sampled, so its bytes do not matter. Created lazily and only in that situation, so a game that never
+// meets it allocates nothing.
+static id<MTLTexture> rp_stand_in(int clear_only) {
+    static id<MTLTexture> tex;   // ARC: replaced only by a viewport of another size, which frees the old one
+    NSUInteger w, h; bare_dims(&w, &h);
+    if (tex && tex.width == w && tex.height == h) return tex;
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
+    d.usage = MTLTextureUsageRenderTarget; d.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> nt = [g_dev newTextureWithDescriptor:d];
+    if (nt) tex = nt;
+    (void)clear_only;
+    return tex;
+}
 static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
     if (g_enc) return g_enc;
     memset(g_zskip_cand_ok, 0, sizeof g_zskip_cand_ok);
@@ -3210,7 +3234,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
     for (int i = 0; i < R.rt.n; i++) {
         if (!R.rt.color[i] || (clear_only == 1 && !R.clear_c[i]) || (g_geo_omit_colors && !R.clear_c[i])) continue;
         if (rt_dup_slot(&R.rt, i)) continue;   // a slot attached twice is not attached (see rt_dup_slot)
-        attach(pd.colorAttachments[i], R.rt.color[i], &R.rt.cview[i], R.rt.has_cview[i]);
+        attach(pd.colorAttachments[i], rt_tex(&R.rt, i), &R.rt.cview[i], R.rt.has_cview[i]);
         if (!pd.colorAttachments[i].texture) continue;
         any = 1;
         pd.colorAttachments[i].loadAction = R.clear_c[i] ? MTLLoadActionClear : MTLLoadActionLoad;
@@ -3251,7 +3275,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
             pd.stencilAttachment.clearStencil = R.cs; pd.stencilAttachment.storeAction = MTLStoreActionStore;
         } else pd.stencilAttachment.texture = nil;   // No stencil plane: the stencil test always passes, attach nothing
     } else if (R.rt.depth && clear_only != 2 && !(clear_only == 1 && !R.clear_d && !R.clear_s)) {
-        attach(pd.depthAttachment, R.rt.depth, &R.rt.dview, R.rt.has_dview);
+        attach(pd.depthAttachment, rt_tex(&R.rt, 8), &R.rt.dview, R.rt.has_dview);
         if (pd.depthAttachment.texture) {
             any = 1;
             pd.depthAttachment.loadAction = R.clear_d ? MTLLoadActionClear : MTLLoadActionLoad;
@@ -3277,14 +3301,35 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex_(int clear_only) {
         any = 1;
     }
     if (!any) {
+        // A render target the game passed is not a texture object at submit time. A record snapshots the texture objects it
+        // names (tex_snap), but when one was already invalid while recording, the record keeps its pointer, and the game may
+        // reuse that memory before the submit (Rhythm Heaven Groove's guardian stage: the render target read back a sprite
+        // transform, [1.0, 0, 0, 0, 0, 1.0, 26, 40]; every pass of that stage came back with no attachment and the stage drew
+        // only its background). The pass is opened on a stand-in attachment of the viewport's size instead of being dropped,
+        // so the draws that follow land somewhere and the rest of the frame is unaffected. Nothing is presented from it.
+        int had_target = R.rt.n > 0 || R.rt.depth != NULL;
         RED_ONCE(4, "no render target could get an MTLTexture");
-        if (passdump()) {   // PASSDUMP: when a whole pass is skipped, list its targets (serial, format, compressed or not)
-            char b[256]; size_t o = 0;
-            for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i]) o += snprintf(b + o, sizeof b - o, " c%d=%llu/f%#x%s", i, (unsigned long long)R.rt.color[i]->serial, R.rt.color[i]->d.format, fmt_compressed(R.rt.color[i]->d.format) ? "(compr)" : "");
-            if (R.rt.depth) o += snprintf(b + o, sizeof b - o, " d=%llu", (unsigned long long)R.rt.depth->serial);
-            PD("N %llu pass skipped (no attachment could be attached) mode=%d%s", g_stat_pass + 1, clear_only, b);
+        if (!had_target) {   // no target set at all is a different case (handled above); nothing to stand in for
+            if (passdump()) {   // PASSDUMP: when a whole pass is skipped, list its targets (serial, format, compressed or not)
+                char b[256]; size_t o = 0;
+                for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i]) o += snprintf(b + o, sizeof b - o, " c%d=%llu/f%#x%s", i, (unsigned long long)R.rt.color[i]->serial, R.rt.color[i]->d.format, fmt_compressed(R.rt.color[i]->d.format) ? "(compr)" : "");
+                if (R.rt.depth) o += snprintf(b + o, sizeof b - o, " d=%llu", (unsigned long long)R.rt.depth->serial);
+                PD("N %llu pass skipped (no attachment could be attached) mode=%d%s", g_stat_pass + 1, clear_only, b);
+            }
+            return nil;
         }
-        return nil;
+        id<MTLTexture> stand = rp_stand_in(clear_only);
+        if (!stand) {
+            if (passdump()) PD("N %llu pass skipped (no attachment could be attached, no stand-in) mode=%d", g_stat_pass + 1, clear_only);
+            return nil;
+        }
+        pd.colorAttachments[0].texture = stand;
+        pd.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+        pd.colorAttachments[0].storeAction = MTLStoreActionDontCare;
+        static int once_stand; if (!once_stand++) MLOG("pass %llu opened on a stand-in attachment (a render target the game named is not a texture object at submit): its draws are discarded, the rest of the frame is unaffected", g_stat_pass + 1);
+        PD("B %llu stand-in attachment %lux%lu (no real target could be attached)", g_stat_pass + 1, (unsigned long)stand.width, (unsigned long)stand.height);
+        any = 1;
     }
     for (int i = 0; i < R.rt.n && i < 8; i++) if (R.rt.color[i] && zskip_zero_clear(i) && !bcrt_is(pd.colorAttachments[i].texture)) {
         g_zskip_cand_ok[i] = 1; g_zskip_cand[i] = (zskip_zero){R.rt.color[i]->serial, (uint16_t)(R.rt.has_cview[i] && R.rt.cview[i].set_levels ? R.rt.cview[i].base_level : 0), (uint16_t)(R.rt.has_cview[i] && R.rt.cview[i].set_layers ? R.rt.cview[i].min_layer : 0)};
@@ -7129,10 +7174,12 @@ static void lp_finish(void) {
     [dcb commit];
 }
 static int rt_same(const p_set_rt *a, const p_set_rt *b) {   // Same set of targets: compare by texture serial and view (not by object pointer: the game may copy texture objects by value)
-    if (a->n != b->n || !a->depth != !b->depth || (a->depth && a->depth->serial != b->depth->serial) || a->has_dview != b->has_dview) return 0;
+    const tex_t *ad = rt_tex(a, 8), *bd = rt_tex(b, 8);
+    if (a->n != b->n || !ad != !bd || (ad && ad->serial != bd->serial) || a->has_dview != b->has_dview) return 0;
     if (a->has_dview && memcmp(&a->dview, &b->dview, sizeof a->dview)) return 0;
     for (int k = 0; k < a->n && k < 8; k++) {
-        if (!a->color[k] != !b->color[k] || (a->color[k] && a->color[k]->serial != b->color[k]->serial) || a->has_cview[k] != b->has_cview[k]) return 0;
+        const tex_t *ac = rt_tex(a, k), *bc = rt_tex(b, k);
+        if (!ac != !bc || (ac && ac->serial != bc->serial) || a->has_cview[k] != b->has_cview[k]) return 0;
         if (a->has_cview[k] && memcmp(&a->cview[k], &b->cview[k], sizeof a->cview[k])) return 0;
     }
     return 1;
