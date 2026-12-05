@@ -437,9 +437,8 @@ static uint32_t observed_pages(uint64_t addr,uint64_t size){uint32_t r=((uint32_
     Cap that VAMM request to alias room (node reach after B7 + 256 MiB later), same formula as mk8d's
     OBS_STDALLOC_INIT gate. TOTK_STDALLOC_CAP overrides. Non-null addr heaps are left alone. */
  #define STDALLOC_LATER 0x10000000ull
- /* A zero-size StandardAllocator::Allocate returns this (SDK malloc semantics: valid pointer, not
-    NULL — see the hook below); the host allocator is never asked. */
- static unsigned char stdalloc_zero_block[64] __attribute__((aligned(16)));
+ /* A zero-size StandardAllocator::Allocate is rounded up to 1 byte inside observed_stdalloc_alloc
+    so the real CentralHeap returns a valid, unique, heap-owned pointer that Free/Reallocate accept. */
  static uint64_t stdalloc_size_cap(uint64_t size){
   const char *e=getenv("TOTK_STDALLOC_CAP");uint64_t reach=0x3e00000ull,cap;
   if(e&&*e)cap=strtoull(e,NULL,0);
@@ -464,26 +463,22 @@ static uint32_t observed_pages(uint64_t addr,uint64_t size){uint32_t r=((uint32_
  }
  static void *observed_stdalloc_alloc(void *self,uint64_t size,uint64_t align){
   if(trace_alloc())fprintf(stderr,"[totk] StandardAllocator::Allocate size=%llx align=%llx\n",(unsigned long long)size,(unsigned long long)align);
-  /* SDK malloc semantics: a zero-size allocation returns a valid, unique pointer, not NULL —
-     the game aborted in nnMain when the host allocator answered NULL for one. */
-  if(!size)return (void *)stdalloc_zero_block;
+  /* SDK malloc semantics: a zero-size allocation must return a valid, unique, heap-owned pointer
+     (not NULL and not a static host buffer outside CentralHeap, which trips CentralHeap::Free). */
+  if(!size)size=1;
   void *p=((void *(*)(void*,uint64_t,uint64_t))runtime_symbol("_ZN2nn3mem17StandardAllocator8AllocateEmm"))(self,size,align);
   if(!p)fprintf(stderr,"[totk] StandardAllocator::Allocate size=%llx align=%llx returned NULL\n",(unsigned long long)size,(unsigned long long)align);
   return p;
  }
- /* Probe: the sdk's own pthread_mutex_lock takes this path only when the caller's mutex is already
-    locked by some thread and its type is not recursive (sdk+0x171cbc b.ne 0x171d24, patched to bl the
-    nnmem_nlib_debug_break PLT stub, which this observer entry redirects here). Log the lock word and the
-    current guest thread's view of itself, then let the shim fall through to its EDEADLK (35) return. */
- __attribute__((naked)) static void *probe_x19(void){ __asm__ volatile("mov x0,x19\n\tret"); }   /* the shim's x19 still holds the mutex (0x171c94 mov x19,x0) */
- static void runtime_lock_probe(void *locked){
-  void *m=probe_x19();
-  extern pthread_key_t runtime_keys[8];
-  void *tls=pthread_getspecific(runtime_keys[1]),*tlr=pthread_getspecific(runtime_keys[2]);
-  uint32_t w4=m?*(volatile uint32_t *)((char *)m+4):0;
-  uint32_t t_tlr=tlr?*(uint32_t *)((char *)tlr+0x110):0xdead0000,t_tls=tls?*(uint32_t *)((char *)tls+0x110):0xdead0000;
-  fprintf(stderr,"[totk] lock-probe mutex=%p word4=%08x tls+110=%08x tlr+110=%08x islocked=%u\n",
-   m,w4,t_tls,t_tlr,(unsigned)(uintptr_t)locked);
+ /* Safe observer for nnmem_nlib_debug_break (sdk traps with udf #0x8002 on heap errors). Log the
+    argument and return address without dereferencing arbitrary registers, then return cleanly. */
+ static void observed_nlib_debug_break(const void *arg){
+  static int logged;
+  if(logged<16){
+   logged++;
+   void *lr=__builtin_return_address(0);
+   fprintf(stderr,"[totk] nnmem_nlib_debug_break(arg=%p) caller=%p\n",arg,lr);
+  }
  }
  /* Probe: which SystemEvents does the game poll, and what handle do they hold? TryWaitSystemEvent
     dispatches on [ev+0x28] (1 = kernel-event path, 2 = attached InterProcessEvent) and TryWaitInter
@@ -584,7 +579,7 @@ void *runtime_observer(const char *name) {
   {"_ZN2nn3mem17StandardAllocator10InitializeEPvmb",observed_stdalloc_init_pvmb},
   {"_ZN2nn3mem17StandardAllocator10InitializeEPvm",observed_stdalloc_init_pvm},
   {"_ZN2nn3mem17StandardAllocator8AllocateEmm",observed_stdalloc_alloc},
-  {"nnmem_nlib_debug_break",runtime_lock_probe},
+  {"nnmem_nlib_debug_break",observed_nlib_debug_break},
   {"_ZN2nn2os18TryWaitSystemEventEPNS0_15SystemEventTypeE",observed_try_wait_system_event},
   {"_ZN2nn6fontll18ScalableFontEngine10InitializeEPvj",observed_font_init},
  {"_ZN2nn6fontll18ScalableFontEngineC1Ev",observed_font_ctor},
