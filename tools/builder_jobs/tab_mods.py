@@ -113,6 +113,18 @@ TEXT = {
     'notes.tkmm_not_imported': ("Could not be read as TKMM reads a mod, so it is used as it came: if it was made for another "
                                 "version of the game, it may not start.",
                                 '没能按 TKMM 的做法读入，按原样使用：如果它是为别的游戏版本做的，游戏可能打不开。'),
+    'notes.bnp_merged': ('A BCML package, merged with your game files here: what it changes in packs and parameter '
+                         'files written into your own files, the size table made for your version.',
+                         'BCML 包，已在这里和你的游戏文件合并：它对包和参数文件的改动写进你自己的文件，尺寸表按你的游戏版本生成。'),
+    'notes.bnp_options': ("It has optional parts: the author's defaults are installed.",
+                          '它有可选部分：装的是作者设的默认选项。'),
+    'notes.dlc_skipped': ("Its part for the DLC is left out: the app has no DLC.", '它给 DLC 的部分没装：这个 App 没有 DLC。'),
+    'notes.botw_imported': ("Merged with your game files: packs keep your version's other files, its sizes go into your "
+                            "version's size table (a mod made for an older version plays this way).",
+                            '已和你的游戏文件合并：包里保留你这个版本的其他文件，它的尺寸写进你这个版本的尺寸表（为旧版本做的模组这样也能玩）。'),
+    'notes.botw_not_imported': ("Could not be merged with your game files, so it is used as it came: if it was made for "
+                                "another version of the game, it may not start.",
+                                '没能和你的游戏文件合并，按原样使用：如果它是为别的游戏版本做的，游戏可能打不开。'),
     'notes.case_fixed': ("Some of its file names differ from the game's only in upper / lower case: renamed to the game's "
                          "(a console's SD card or a PC finds them either way).",
                          '有的文件名和游戏的只差大小写：已按游戏的写法改好（主机的 SD 卡和电脑上不分大小写，同样读得到）。'),
@@ -123,9 +135,13 @@ TEXT = {
     'conflicts': ('{n} files also replaced by another mod; the one lower in the list wins: {paths}',
                   '{n} 个文件别的模组也替换了，列表里靠下的那个生效：{paths}'),
     'refused.other_game': ('Not added: it is for another game ({detail}).', '没添加：它是别的游戏的（{detail}）。'),
-    'refused.bcml_package': ('Not added: {detail} is a BCML package (.bnp), which the builder cannot merge. Install it '
-                             'with BCML, or use a RomFS version of the mod.',
-                             '没添加：{detail} 是 BCML 包（.bnp），这里合不了。用 BCML 安装，或者用这个模组的 RomFS 版本。'),
+    'refused.bcml_package': ('Not added: {detail} is a BCML package (.bnp), which is merged for Breath of the Wild only.',
+                             '没添加：{detail} 是 BCML 包（.bnp），只有旷野之息能合并它。'),
+    'refused.bnp_not_yet': ('Not added: the BCML package also changes text, actor info, game data or the like ({detail}), '
+                            'which is not merged here yet.',
+                            '没添加：这个 BCML 包还改了文字、角色信息、游戏数据之类（{detail}），这里暂时还合并不了。'),
+    'refused.bnp_failed': ('Not added: the BCML package could not be merged with your game files: {detail}.',
+                           '没添加：这个 BCML 包没能和你的游戏文件合并：{detail}。'),
     'refused.tkmm_package': ('Not added: {detail} is a TKMM package, which is merged for Tears of the Kingdom only.',
                              '没添加：{detail} 是 TKMM 包，只有王国之泪能合并它。'),
     'refused.tkmm_failed': ('Not added: the TKMM package could not be merged with your game files ({detail}).',
@@ -171,6 +187,7 @@ TEXT = {
     'applied.no_space': ('Not enough free disk space to apply these mods.', '磁盘空间不够，应用不了这些模组。'),
     'applied.install_failed': ('The mods could not be applied:', '模组没能应用：'),
     'applied.tkmm_failed': ('The TKMM mods could not be merged together:', '几个 TKMM 模组没能合并到一起：'),
+    'applied.botw_failed': ('The mods could not be merged together:', '几个模组没能合并到一起：'),
     'reason.no_game_file': ('No app chosen.', '没有选 App。'),
     'reason.no_app': ('No built app here: build it first.', '这里没有打好的 App：先打包。'),
     'reason.not_latest': ('Mods here are for {name} {version} only: build that version to use them.',

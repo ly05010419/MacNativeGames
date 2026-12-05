@@ -219,6 +219,16 @@ def _spell_folders(root, parts):
         folder.mkdir(exist_ok=True)
 
 
+SPELLING_FIXED = re.compile(r'^(v\d{3}|botw\d{3})$')   # Tears of the Kingdom; Breath of the Wild (user 2026-12-05)
+
+
+def spelling_fixed(version):
+    """The games whose mods are renamed to the game's spelling when added: no two of their files differ only in case
+    (Tears of the Kingdom 1.4.3: 0 of 304,243; Breath of the Wild 1.9.0: 0 of 41,062; GameBanana's Golden Wolf for BotW
+    has model/ for the game's Model/)."""
+    return bool(SPELLING_FIXED.match(version))
+
+
 def game_spelling(repo, app, version, mod_romfs):
     """Rename the mod's files whose path differs from a game file's only in upper / lower case to the game's spelling
     (user 2026-12-04, GameBanana's second most liked character mod has TexToGo/Armor_200_Lower_spm.txtg for the game's

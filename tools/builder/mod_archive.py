@@ -10,7 +10,8 @@ extract(archive, into, cancel) fills into (which the caller removes in every cas
   tar with -SIGXFSZ (zip_big). Then a walk of into: a link, a name the listing did not have, or a total over MAX_BYTES
   is refused. Each tar runs in its own session, polled; a cancel or a timeout kills its group (Refused 'cancelled' or
   'zip_bad').
-- .tkcl, a TKMM package, is refused with tkmm_package; .bnp, a BCML package, with bcml_package (S9.2); any other
+- .tkcl, a TKMM package, is refused with tkmm_package; .bnp, a BCML package, with bcml_package (S9.2) unless bnp is
+  set (Breath of the Wild: extracted as the 7z it is, for mod_botw); any other
   suffix with archive_kind.
 Every archive: absolute names, '..', a backslash start, a newline, names APFS would merge (letter case or Unicode form)
 and a file named like a folder another entry needs are refused; __MACOSX/ (Finder's Compress) is skipped."""
@@ -67,13 +68,16 @@ def _skipped(name):
     return PurePosixPath(name).parts[:1] == (SKIPPED,)
 
 
-def extract(archive, into, cancel=None):
+def extract(archive, into, cancel=None, bnp=False):
+    """bnp: a BCML package (a 7z archive) is extracted as one too (Breath of the Wild, mod_botw merges it)."""
     archive, into = Path(archive), Path(into)
     suffix = archive.suffix.lower()
     if suffix == '.tkcl':
         raise Refused('tkmm_package', archive.name)
     if suffix == '.bnp':
-        raise Refused('bcml_package', archive.name)
+        if not bnp:
+            raise Refused('bcml_package', archive.name)
+        return _tar(archive, into, cancel)
     if suffix == '.zip':
         return _zip(archive, into)
     if suffix in TAR_SUFFIXES:

@@ -50,27 +50,57 @@ class EveryPageIsRegistered(unittest.TestCase):
             self.assertIn(f'[self {name.lower()}PageTargets]', self.panel)
 
 
-class OnlyTearsOfTheKingdom(unittest.TestCase):
-    def test_pages_only_for_the_game_with_the_engine(self):
-        game = (ROOT/'games/totk/runtime/settings_game.h').read_text()
-        block = game[game.index('#if defined(GAME_TOTK)\n/* Tears of the Kingdom: the 金手指 page'):]
-        block = block[:block.index('#endif')]
-        for flag in ('SETTINGS_HAS_CHEATS 1', 'SETTINGS_HAS_CHARACTERS 1'):
-            self.assertIn(flag, block)
+class TheTwoZeldaGames(unittest.TestCase):
+    """Tears of the Kingdom (user 2026-12-04) and Breath of the Wild 1.6.0 / 1.9.0 (user 2026-12-05: "旷野 也是同样要求"):
+    the two games of this runtime that run their own main (Bananza and Pokopia, GAME_NS2, have no cheat engine)."""
+    GAME = ROOT/'games/totk/runtime/settings_game.h'
+
+    def block(self, opening):
+        game = self.GAME.read_text()
+        block = game[game.index(opening):]
+        return block[:block.index('#endif\n#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)')]
+
+    def test_pages_for_both_games(self):
+        totk = self.block('#if defined(GAME_TOTK)\n/* Tears of the Kingdom: the 金手指 page')
+        totk, botw = totk.split('#elif defined(GAME_BOTW)')
+        for part in (totk, botw):
+            for flag in ('SETTINGS_HAS_CHEATS 1', 'SETTINGS_HAS_CHARACTERS 1', 'SETTINGS_GAMEBANANA_GAME '):
+                self.assertIn(flag, part)
+        self.assertIn('SETTINGS_GAMEBANANA_GAME 6386', botw)              # the Switch game (5866 is Wii U)
         for other in ROOT.glob('games/*/runtime/settings_game.h'):
             if other.parent.parent.name != 'totk':
                 self.assertNotIn('SETTINGS_HAS_CHEATS', other.read_text(), other)
 
     def test_the_download_names_the_build(self):
-        source = re.search(r'#define SETTINGS_CHEATS_SOURCE "([^"]+)"', (ROOT/'games/totk/runtime/settings_game.h').read_text()).group(1)
-        self.assertEqual(source.count('%s'), 1)                       # the build id, once
-        self.assertEqual(len(re.findall(r'%(?!%|s)', source.replace('%%', ''))), 0)   # every other % doubled
+        """One source per binary: the build id once, every other % doubled; Breath of the Wild's name the binary's version."""
+        sources = re.findall(r'#define SETTINGS_CHEATS_SOURCE "([^"]+)"', self.GAME.read_text())
+        self.assertEqual(len(sources), 3)                              # Tears of the Kingdom, BotW 1.9.0, BotW 1.6.0
+        for source in sources:
+            self.assertEqual(source.count('%s'), 1)
+            self.assertEqual(len(re.findall(r'%(?!%|s)', source.replace('%%', ''))), 0)
+        self.assertIn('v1.9.0_', sources[1])
+        self.assertIn('v1.6.0_', sources[2])
 
-    def test_built_into_the_three_tears_of_the_kingdom_binaries_only(self):
+    def test_built_into_the_zelda_binaries_only(self):
         lines = [l for l in MAKEFILE.read_text().splitlines() if l.startswith('\txcrun clang') and 'runtime/loader.c' in l]
         with_cheats = [l for l in lines if 'runtime/cheats.c runtime/cheat_vm.c' in l]
-        self.assertEqual(len(with_cheats), 3)
-        self.assertTrue(all('GAME_BOTW' not in l and 'GAME_NS2' not in l for l in with_cheats))
+        self.assertEqual(len(with_cheats), 5)                          # 1.0.0 / 1.2.1 / 1.4.3, BotW 1.6.0 / 1.9.0
+        self.assertEqual(sum('GAME_BOTW=1' in l for l in with_cheats), 2)
+        self.assertTrue(all('GAME_NS2' not in l for l in with_cheats))
+
+    def test_the_rewrite_record_for_both(self):
+        build = (ROOT/'build_app.py').read_text()
+        self.assertIn("if game not in ('totk', 'botw'):", build[build.index('def write_rewritten_words('):])
+
+    def test_no_pop_up_menu_on_the_pages(self):
+        """A pop-up menu runs its own loop on the main thread: the window's close waited for a mouse pick (2026-12-05,
+        Breath of the Wild, a mod with two files), and a controller cannot pick. A mod's files are buttons on the page."""
+        for name in ('cheat_tab.h', 'character_tab.h'):
+            src = (ROOT/'shared/runtime'/name).read_text()
+            self.assertNotIn('popUpMenu', src, name)
+            self.assertNotIn('runModal', src, name)
+        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        self.assertIn('if(self.choice)return [self.choiceButtons copy];', page)   # the files are what a controller reaches
 
     def test_shared_pages_are_links(self):
         for name in ('cheat_tab.h', 'character_tab.h'):
@@ -87,7 +117,7 @@ class TheEngine(unittest.TestCase):
         """An iPhone's code is a signed file's shared pages: no cheat may write it (loader.c)."""
         self.assertIn('#if !TARGET_OS_IPHONE', self.src.split('\n#include "runtime.h"')[0])
         loader = (ROOT/'games/totk/runtime/loader.c').read_text()
-        self.assertEqual(loader.count('#if defined(GAME_TOTK) && !TARGET_OS_IPHONE'), 2)
+        self.assertEqual(loader.count('#if (defined(GAME_TOTK) || defined(GAME_BOTW)) && !TARGET_OS_IPHONE'), 2)
 
     def test_the_runtime_patches_are_seen_around_them(self):
         loader = (ROOT/'games/totk/runtime/loader.c').read_text()
@@ -123,7 +153,7 @@ class TheEngine(unittest.TestCase):
         shared = (ROOT/'shared/runtime/input_file.h').read_text()
         self.assertIn('sscanf(line, "cheat %u %u %n"', shared)
         call = shared[shared.index('sscanf(line, "cheat %u %u %n"'):]
-        self.assertLess(call.index('#if defined(GAME_TOTK) && !TARGET_OS_IPHONE'), call.index('runtime_cheats_set('))   # every other game: none
+        self.assertLess(call.index('#if (defined(GAME_TOTK) || defined(GAME_BOTW)) && !TARGET_OS_IPHONE'), call.index('runtime_cheats_set('))   # every other game: none
         self.assertNotIn('__attribute__((weak)) int runtime_cheats_set', shared)   # a definition here clashes with the probes' stubs
 
     def test_an_express_update_writes_the_build_id_too(self):

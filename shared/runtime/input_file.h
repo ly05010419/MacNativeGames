@@ -130,7 +130,7 @@ static void *input_file(void *arg) {
         } else if (!strncmp(line, "mscan ", 6) && runtime_mem_scan_command(line + 6)) {   /* results in memscan.txt */
         } else if (sscanf(line, "cheat %u %u %n", &code, &ms, &used) == 2 && used && !line[used] && ms <= 1) {
             /* "cheat <index> <0|1>": the 金手指 page's switch (cheats.c; the log names each index) */
-#if defined(GAME_TOTK) && !TARGET_OS_IPHONE
+#if (defined(GAME_TOTK) || defined(GAME_BOTW)) && !TARGET_OS_IPHONE
             runtime_cheats_set((int)code, (int)ms);
 #else
             fprintf(stderr, "[cheats] this game has none\n");

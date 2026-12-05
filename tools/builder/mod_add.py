@@ -9,20 +9,23 @@ as it was. Links are refused (the validation would not follow them, the composit
 
 A TKMM package (.tkcl, picked or in the archive or folder, Tears of the Kingdom only) is merged with the player's game
 files first (mod_tkmm), and the merged folder is what gets added; the package is kept in the mod's tkmm/ folder, so Apply
-can merge several TKMM mods together.
+can merge several TKMM mods together. A BCML package (.bnp, picked, extracted or the one in the archive or folder;
+Breath of the Wild only) becomes one mod the same way (mod_botw): kept as it came in source/, romfs/ its merge with the
+player's files; mod_botw.MergeFailed is refused as bnp_failed (bnp_not_yet: a change not merged here yet). A plain Breath of the Wild mod is read as mod_botw reads
+one (mod_botw.import_plain), the folder as it came kept in source/.
 
-For Tears of the Kingdom, a path that differs from a game file's only in upper / lower case is renamed to the game's
-spelling in the library's copy (mod_tools.game_spelling), as a console's SD card or a PC's disk finds it without caring
-for case (the other games still refuse it as misspelt: their owners' call). Its romfs/ is then read as TKMM imports a
+For Tears of the Kingdom and Breath of the Wild, a path that differs from a game file's only in upper / lower case is
+renamed to the game's spelling in the library's copy (mod_tools.game_spelling), as a console's SD card or a PC's disk
+finds it without caring for case (the other games still refuse it as misspelt: their owners' call). Its romfs/ is then read as TKMM imports a
 plain mod (mod_tkmm.import_plain): merged with the player's files, this version's size table made, the folder as it came
 kept in source/."""
 import copy
 from pathlib import Path
 import shutil
 
-from tools.builder import mod_archive, mod_find, mod_library, mod_tkmm, mod_tools
+from tools.builder import mod_archive, mod_botw, mod_find, mod_library, mod_tkmm, mod_tools
 
-UNZIP, MERGED = '.unzip', '.tkmm-merge'
+UNZIP, MERGED, INNER = '.unzip', '.tkmm-merge', '.unzip-bnp'
 
 
 def add(runner, repo, app, version, library, source, name=None, cancel=None):
@@ -30,10 +33,17 @@ def add(runner, repo, app, version, library, source, name=None, cancel=None):
     source, unzip, merged = Path(source), library.root / UNZIP, library.root / MERGED
     name = name or (source.stem if source.is_file() else source.name)
     before, made, packages = copy.deepcopy(library.state), [], []
+    botw = mod_botw.supported(version)
     try:
         if source.is_file() and source.suffix.lower() != '.tkcl':
             shutil.rmtree(unzip, ignore_errors=True)
-            source = mod_archive.extract(source, unzip, cancel)
+            source = mod_archive.extract(source, unzip, cancel, bnp=botw)
+        package = _bcml_package(source, library.root / INNER, cancel) if botw else None
+        if package is not None:
+            made.append(_add_package(repo, app, version, library, package, name, merged))
+            mod_library.revalidate(repo, app, version, library, made)
+            mod_library.save(library)
+            return tuple(made)
         tops, title_id = mod_tools.top_folders(repo, app, version), mod_library.TITLE_IDS.get(version, '')
         try:
             if source.is_file():
@@ -63,9 +73,13 @@ def add(runner, repo, app, version, library, source, name=None, cancel=None):
             for part, folder in (('romfs', candidate.romfs), ('exefs', candidate.exefs)):
                 if folder:
                     mod_library.clone(runner, folder, library.path(mod_id) / part)
-            if candidate.romfs and mod_tkmm.supported(version) and \
-                    mod_tools.game_spelling(repo, app, version, library.path(mod_id) / 'romfs'):   # Tears of the Kingdom so far
+            if candidate.romfs and mod_tools.spelling_fixed(version) and \
+                    mod_tools.game_spelling(repo, app, version, library.path(mod_id) / 'romfs'):
                 library.state['notes'][mod_id].append('case_fixed')   # as the console's SD card reads it
+            if candidate.romfs and botw:                       # merged with the player's files, as a package is
+                shutil.rmtree(merged, ignore_errors=True)
+                library.state['notes'][mod_id].append(mod_botw.import_plain(repo, app, version, library.path(mod_id),
+                                                                             merged))
             if candidate.romfs and mod_tkmm.supported(version) and not packages:      # read as TKMM imports it
                 shutil.rmtree(merged, ignore_errors=True)
                 note = mod_tkmm.import_plain(repo, app, version, library.path(mod_id), merged, library.root / mod_tkmm.CACHE)
@@ -86,4 +100,44 @@ def add(runner, repo, app, version, library, source, name=None, cancel=None):
     finally:
         shutil.rmtree(unzip, ignore_errors=True)
         shutil.rmtree(merged, ignore_errors=True)
+        shutil.rmtree(library.root / INNER, ignore_errors=True)
     return tuple(made)
+
+
+def _bcml_package(source, inner, cancel):
+    """The BCML package folder in what was picked: an extracted one, or the one .bnp file in the folder (extracted into
+    inner); None when there is none. Several .bnp files are refused as several."""
+    root = mod_botw.package_root(source)
+    if root is not None:
+        return root
+    found = mod_botw.packages_in(source)
+    if len(found) > 1:
+        raise mod_find.Refused('several', ', '.join(p.name for p in found[:4]))
+    if not found:
+        return None
+    shutil.rmtree(inner, ignore_errors=True)
+    root = mod_botw.package_root(mod_archive.extract(found[0], inner, cancel, bnp=True))
+    if root is None:
+        raise mod_find.Refused('bnp_failed', f'{found[0].name} holds no BCML package')
+    return root
+
+
+def _add_package(repo, app, version, library, root, name, scratch):
+    """One mod made from a BCML package (the caller's try puts the library back on any failure)."""
+    for link in (p for p in root.rglob('*') if p.is_symlink()):
+        raise mod_find.Refused('links', link.name)
+    mod_id = mod_library._new_id(library, name)
+    library.state['order'].append(mod_id)
+    library.state['names'][mod_id] = name
+    library.state['notes'][mod_id] = []
+    library.path(mod_id).mkdir(parents=True)
+    try:
+        notes = mod_botw.import_package(repo, app, version, library.path(mod_id), root, scratch)
+    except mod_botw.MergeFailed as e:
+        shutil.rmtree(library.path(mod_id), ignore_errors=True)
+        raise mod_find.Refused('bnp_not_yet' if isinstance(e, mod_botw.NotYet) else 'bnp_failed', str(e)) from None
+    except BaseException:
+        shutil.rmtree(library.path(mod_id), ignore_errors=True)    # not in made yet: add() would not remove it
+        raise
+    library.state['notes'][mod_id] = notes
+    return mod_id

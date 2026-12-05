@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import sys
 
-from tools.builder import game_state, mod_shared, mod_tkmm, mod_tools
+from tools.builder import game_state, mod_botw, mod_shared, mod_tkmm, mod_tools
 
 MARKER, STATE, IMPORTED = '.made-by-builder', 'library.json', 'installed-before-the-builder'
 ICONS = 'builder-button-icons'      # E6 S6.3: the builder's icons mod, reserved, always last (its size table wins)
@@ -43,7 +43,8 @@ class Mod:
 @dataclass(frozen=True)
 class ApplyResult:
     ok: bool
-    reason: str = ''                # '' or: running, no_space, nothing, set_aside, install_failed, tkmm_failed
+    reason: str = ''                # '' or: running, no_space, nothing, set_aside, install_failed, tkmm_failed,
+                                    # botw_failed
     lines: tuple = ()
     removed_backups: int = 0
 
@@ -252,9 +253,15 @@ def apply(repo, spec, app, version, library, data_dir):
     staging = library.root / '.compose'
     shutil.rmtree(staging, ignore_errors=True)
     try:
-        sources = mod_tkmm.romfs_sources(repo, app, version, library, enabled)   # several TKMM mods: merged together
+        if mod_botw.supported(version):                  # several Breath of the Wild mods: merged together
+            sources = mod_botw.romfs_sources(repo, app, version, library, enabled)
+        else:                                            # several TKMM mods: merged together
+            sources = mod_tkmm.romfs_sources(repo, app, version, library, enabled)
     except mod_tkmm.MergeFailed as e:
         return ApplyResult(False, 'tkmm_failed', (str(e),))
+    except mod_botw.MergeFailed as e:
+        shutil.rmtree(library.root / mod_botw.APPLY, ignore_errors=True)
+        return ApplyResult(False, 'botw_failed', (str(e),))
     for romfs in sources:                            # in order: the later mod's file wins on a shared path
         shutil.copytree(romfs, staging / 'romfs', dirs_exist_ok=True, copy_function=clone_file)
     try:
@@ -280,3 +287,4 @@ def apply(repo, spec, app, version, library, data_dir):
     finally:
         shutil.rmtree(staging, ignore_errors=True)
         shutil.rmtree(library.root / mod_tkmm.APPLY, ignore_errors=True)
+        shutil.rmtree(library.root / mod_botw.APPLY, ignore_errors=True)

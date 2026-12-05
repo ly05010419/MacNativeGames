@@ -639,7 +639,7 @@ int main(int argc,char **argv) {
  load_tables();
  for(unsigned i=0;i<NM;i++)map_module(&modules[i],argv[1]);
  for(unsigned i=0;i<NM;i++)relocate(&modules[i]);
-#if defined(GAME_TOTK) && !TARGET_OS_IPHONE
+#if (defined(GAME_TOTK) || defined(GAME_BOTW)) && !TARGET_OS_IPHONE
  /* cheats.c: which words of main the runtime's own patches change (a cheat may not write those), a game start only */
  for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,"main")){if(!strcmp(argv[2],"boot"))runtime_cheats_snapshot(&modules[i]);runtime_game_patches(&modules[i]);if(!strcmp(argv[2],"boot"))runtime_cheats_patched(&modules[i]);}
 #else
@@ -651,7 +651,7 @@ int main(int argc,char **argv) {
 #endif
  verify_identity(!strcmp(argv[2],"probe-identity-negative"));
  for(unsigned i=0;i<NM;i++){seal(&modules[i]);check_permissions(&modules[i]);}
-#if defined(GAME_TOTK) && !TARGET_OS_IPHONE
+#if (defined(GAME_TOTK) || defined(GAME_BOTW)) && !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"boot"))runtime_cheats_start();   /* cheats.c: the cheat file of this build, its thread */
 #endif
 #if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE

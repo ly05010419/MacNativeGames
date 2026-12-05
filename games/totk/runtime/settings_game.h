@@ -122,6 +122,23 @@
 #define SETTINGS_GAMEBANANA_GAME 7617
 #define SETTINGS_GAMEBANANA_CHARACTERS 36350
 #define SETTINGS_GAMEBANANA_MODELS 22388
+#elif defined(GAME_BOTW)
+/* Breath of the Wild 1.6.0 and 1.9.0: the same two pages (user 2026-12-05: "旷野 也是同样要求"). No public collection
+   with 1.9.0's file serves it without an account but banwe1/Switch1-cheats ("金手指 AI整理/cheats/塞尔达传说旷野之息_美版v<version>_
+   金手指_01007EF00011E000_<build id>.txt", names already in Chinese: 1.9.0 CD57B23FA4BBAD65 41 cheats, 1.6.0 8E9978D50BDD20B4;
+   MyNXCheats has no Breath of the Wild, switch-cheats-db only 1.5.0 / 1.6.0, CheatSlips wants an API token); the path
+   percent-encoded, every % doubled for the format. GameBanana's game 6386 (the Switch one; 5866 is Wii U): Skins > Link
+   (10051) for the characters, the whole of Skins (10047: armor, weapons, horses, enemies) for the models. */
+#define SETTINGS_HAS_CHEATS 1
+#ifdef GAME_BOTW190
+#define SETTINGS_CHEATS_SOURCE "https://raw.githubusercontent.com/banwe1/Switch1-cheats/main/%%E9%%87%%91%%E6%%89%%8B%%E6%%8C%%87%%20AI%%E6%%95%%B4%%E7%%90%%86/cheats/%%E5%%A1%%9E%%E5%%B0%%94%%E8%%BE%%BE%%E4%%BC%%A0%%E8%%AF%%B4%%E6%%97%%B7%%E9%%87%%8E%%E4%%B9%%8B%%E6%%81%%AF_%%E7%%BE%%8E%%E7%%89%%88v1.9.0_%%E9%%87%%91%%E6%%89%%8B%%E6%%8C%%87_01007EF00011E000_%s.txt"
+#else
+#define SETTINGS_CHEATS_SOURCE "https://raw.githubusercontent.com/banwe1/Switch1-cheats/main/%%E9%%87%%91%%E6%%89%%8B%%E6%%8C%%87%%20AI%%E6%%95%%B4%%E7%%90%%86/cheats/%%E5%%A1%%9E%%E5%%B0%%94%%E8%%BE%%BE%%E4%%BC%%A0%%E8%%AF%%B4%%E6%%97%%B7%%E9%%87%%8E%%E4%%B9%%8B%%E6%%81%%AF_%%E7%%BE%%8E%%E7%%89%%88v1.6.0_%%E9%%87%%91%%E6%%89%%8B%%E6%%8C%%87_01007EF00011E000_%s.txt"
+#endif
+#define SETTINGS_HAS_CHARACTERS 1
+#define SETTINGS_GAMEBANANA_GAME 6386
+#define SETTINGS_GAMEBANANA_CHARACTERS 10051
+#define SETTINGS_GAMEBANANA_MODELS 10047
 #endif
 #if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)
 #define SETTINGS_HAS_AA_ROWS 1   /* the effects page's quality row follows the method (settings_aa_rebuild, part 2) */

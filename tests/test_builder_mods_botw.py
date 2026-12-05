@@ -1,5 +1,6 @@
 """E9 S9.2: the Mods tab for Breath of the Wild 1.9.0. Its library and its load folder are BotW's; Apply, switching off
-and back on never touch Tears of the Kingdom's files; BCML and TKMM packages are refused in words; code patches are not
+and back on never touch Tears of the Kingdom's files; TKMM packages are refused in words (BCML packages are merged:
+test_builder_mod_bcml.py); code patches are not
 used for BotW (the Mods page shows no code switch and says why). A fake built app (no game file), HOME inside the test
 folder as in test_builder_mod_library."""
 import os
@@ -65,6 +66,16 @@ class Library(Base):
     def test_supported_by_behaviour_now(self):
         self.assertTrue(mod_tools.supported(REPO, BOTW, 'botw190'))
 
+    def test_a_path_in_another_case_is_the_game_file(self):
+        """Breath of the Wild too (user 2026-12-05): GameBanana's Golden Wolf has model/ for the game's Model/; no two of
+        the game's files differ only in case (1.9.0: 0 of 41,062)."""
+        [mod_id] = self.add(self.source('Cased', {'actor/pack/weapon_sword_001.sbactorpack': b'modded sword'}))
+        copy = self.library.path(mod_id) / 'romfs'
+        self.assertEqual([p.relative_to(copy).as_posix() for p in copy.rglob('*') if p.is_file()],
+                         ['Actor/Pack/Weapon_Sword_001.sbactorpack'])
+        self.assertTrue(mod_library.validation(self.library, mod_id).valid)
+        self.assertIn('case_fixed', self.library.state['notes'][mod_id])
+
     def test_apply_switch_off_and_on_never_touch_totk(self):
         totk = self.data / 'TOTK'
         (totk / 'mods/v143').mkdir(parents=True)
@@ -105,21 +116,8 @@ class Packages(Base):
         self.assertEqual(self.library.state['order'], [])
         return caught.exception.reason
 
-    def test_bcml_and_tkmm_packages_are_refused_in_words(self):
-        bnp = self.tmp / 'Infinite Running.bnp'
-        with zipfile.ZipFile(bnp, 'w') as archive:
-            archive.writestr('info.json', '{}')
-        self.assertEqual(self.refused(bnp), 'bcml_package')
-        extracted = self.source('extracted', {})
-        (extracted / '01007EF00011E000/romfs/Actor/Pack').mkdir(parents=True)
-        (extracted / '01007EF00011E000/romfs/Actor/Pack/Weapon_Sword_001.sbactorpack').write_bytes(b'y')
-        (extracted / 'logs').mkdir()
-        (extracted / 'info.json').write_text('{}')
-        self.assertEqual(self.refused(extracted), 'bcml_package')
-        holder = self.tmp / 'downloads'
-        holder.mkdir()
-        shutil.copy(bnp, holder)
-        self.assertEqual(self.refused(holder), 'bcml_package')
+    def test_tkmm_packages_are_refused_in_words(self):
+        """TKMM packages are Tears of the Kingdom's; BCML packages are merged here (test_builder_mod_bcml.py)."""
         tkcl = self.tmp / 'pack.tkcl'
         tkcl.write_bytes(b'tkmm')
         self.assertEqual(self.refused(tkcl), 'tkmm_package')

@@ -2500,9 +2500,9 @@ def write_main_build_id(nso, target):
 
 def write_rewritten_words(retail, res, version, game):
     """The cheats' record of the words of main the app changed (scripts/rewritten_words.py, read by runtime/cheats.c: a
-    cheat writes main's code only over retail words). Tears of the Kingdom only, the game with the 金手指 page. retail:
-    the verified retail main of the work folder; the rewritten image is the app's own copy."""
-    if game != 'totk':
+    cheat writes main's code only over retail words). Tears of the Kingdom and Breath of the Wild, the games with the 金手指
+    page. retail: the verified retail main of the work folder; the rewritten image is the app's own copy."""
+    if game not in ('totk', 'botw'):
         return
     patched = res / f'rewritten/{version}/main.patched.bin'
     if not (retail.is_file() and patched.is_file()):
