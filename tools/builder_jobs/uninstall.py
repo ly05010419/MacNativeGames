@@ -65,7 +65,7 @@ def folder_reason(ctx, path, saves_too):
     path = Path(path)
     keep = [ctx.repo, ctx.builder_dir, ctx.app]
     if not saves_too:
-        keep.append(saves.profile_dir(ctx.spec, ctx.home))
+        keep.append(saves.profile_dir(ctx.spec, ctx.home, os.environ, ctx.data_dir))
     # a link (a data folder kept on another disk): the folder it points to is what goes, so that is what is checked
     reason = storage.refuse_reason(path.resolve() if path.is_symlink() else path, ctx.home, keep)
     if reason is not None:
@@ -98,7 +98,9 @@ def items(ctx, saves_too, work_folder, shader_folder):
         return saves_too and real_data is not None and (p.resolve() == real_data or real_data in p.resolve().parents)
     if data and Path(data).is_dir() and not inside_data(Path(data)):
         out.append(('gamedata', t('Game data image (made from your game files by the build)', '游戏数据镜像（打包时由你的游戏文件生成）'), Path(data)))
-    if Path(shader_folder).is_dir() and not inside_data(Path(shader_folder)):
+    # None when the game carries its cache inside the signed app (GameSpec.shader_cache_in_app): there is no
+    # folder of its own to remove, and Path(None) raised TypeError on this page (review, 2026-12-03).
+    if shader_folder is not None and Path(shader_folder).is_dir() and not inside_data(Path(shader_folder)):
         out.append(('shader', t('Shader cache', '着色器缓存'), Path(shader_folder)))
     if saves_too and data_dir.exists():
         out.append(('data', t('Saves and settings (the whole data folder)', '存档和设置（整个数据文件夹）'), data_dir))

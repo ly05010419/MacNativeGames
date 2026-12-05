@@ -38,8 +38,8 @@ class TabError(Exception):
 
 
 def context(app, home=None):
-    """The Context of an app of a game the tabs serve (tools.builder.games PAGE_GAMES: Tears of the Kingdom, Breath of the
-    Wild, Ocarina of Time)."""
+    """The Context of an app of a game the tabs serve (tools.builder.games PAGE_GAMES; which games that is, and which
+    pages each one has, is PAGE_GAMES and PAGES, never a list spelled again here)."""
     from tools.builder.games import PAGE_GAMES
     app = Path(app).expanduser()
     home = Path(home or Path.home())
@@ -49,10 +49,13 @@ def context(app, home=None):
         raise TabError(t(f'{app} is not an app', f'{app} 不是一个 App')) from None
     spec = next((s for s in PAGE_GAMES.values() if bundle == s.bundle_id), None)
     if spec is None:
-        raise TabError(t('these pages serve Tears of the Kingdom, Breath of the Wild and Ocarina of Time for now',
-                         '这几页目前只支持王国之泪、旷野之息和时之笛'))
+        served = ', '.join(sorted(s.display_name for s in PAGE_GAMES.values()))
+        raise TabError(t(f'these pages serve {served} for now', f'这几页目前只支持：{served}'))
     support = home / 'Library/Application Support/MacNativeGames'
-    return Context(spec, app, home, repo.REPO, support / spec.data_folder, support / 'Builder')
+    # games.data_dir, not the convention spelled again: a game whose launcher keeps its files in a folder of its
+    # own (hwde) would otherwise get a data folder no game ever writes, and the pages would read an empty one.
+    from tools.builder.games import data_dir
+    return Context(spec, app, home, repo.REPO, data_dir(spec, home, os.environ), support / 'Builder')
 
 
 def jsonable(value):

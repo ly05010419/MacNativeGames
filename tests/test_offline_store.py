@@ -29,7 +29,8 @@ GAME_FOLDERS = {'totk': 'totk', 'botw': 'totk', 'dkb': 'dkb', 'pkp': 'pokopia', 
                 'xc3': 'xc3', 'kirby': 'kirby', 'mvdk': 'mvdk', 'wonder': 'wonder',   # the four since 2026-12-01
                 'ssbu': 'ssbu', 'ot0': 'ot0', 'ori': 'ori',   # and three more the same day (user: "第一档 加入")
                 'pokesv': 'pokesv', 'pla': 'pla', 'unicorn': 'unicorn', 'by3': 'by3', 'alc': 'alc', 'lm3': 'lm3',
-                'p5r': 'p5r'}   # the third batch (2026-12-01); p5r's build also runs games/pla's and games/eow's scripts
+                'p5r': 'p5r',   # the third batch (2026-12-01); p5r's build also runs games/pla's and games/eow's scripts
+                'hwde': 'hwde'}   # its build code downloads nothing and carries no requirements.txt (checked below)
 HOSTS = re.compile(r'https?://(github\.com|raw\.githubusercontent\.com|[a-z0-9-]+\.googlesource\.com|pypi\.org|'
                    r'files\.pythonhosted\.org|api\.nuget\.org|[a-z0-9.-]*nintendo\.(net|com)|downloads\.[a-z.]+|builds\.dotnet)')
 # Download addresses in build code that a player's build never fetches, and why
@@ -40,6 +41,13 @@ NOT_FETCHED = {
     'tools/builder/icons_env.py': 'PyPI only without a store; with one, pip_argv uses the store (tested below)',
     'games/oot/tools/shader_pins.py': 'build_shader_service.py, a development tool (a build uses the prebuilt translator)',
     'games/oot/tools/build_proof_tools.py': 'build_shader_service.py, a development tool',
+    'games/hwde/tools/nx_extract/publish_native.sh': 'rebuilds the prebuilt extractor the repository holds, and the'
+                                                     ' package it is compiled from (a development tool: a build runs'
+                                                     ' the binary, scripts/extract_hwde.py PREBUILT)',
+    'games/hwde/tools/dmsh_xlate/publish_native.sh': 'rebuilds the prebuilt shader translator the repository holds,'
+                                                     ' and fetches the pinned nxnative source it is compiled from --'
+                                                     ' which this repository deliberately does not carry (a'
+                                                     ' development tool: a build runs the binary)',
 }
 NOT_FETCHED_PINS = {
     'PYTHON_ENVIRONMENTS': 'tools/ui_pack, a development tool, not a game build',
@@ -65,6 +73,10 @@ SDK_NOT_IN_A_BUILD = {
     'games/ori/tools/totk_xlate/publish_native.sh': 'rebuilds the prebuilt translator the repository holds (a development tool)',
     'games/pokesv/tools/psv_xlate/publish_native.sh': 'rebuilds the prebuilt translator the repository holds (a development tool)',
     'games/lm3/tools/totk_xlate/publish_native.sh': 'rebuilds the prebuilt translator the repository holds (a development tool)',
+    # the only one here that rebuilds an extractor rather than a shader translator: this game reads its card with a
+    # program of its own, and S11 made that program one the player's Mac runs without any .NET (2026-12-03)
+    'games/hwde/tools/nx_extract/publish_native.sh': 'rebuilds the prebuilt extractor the repository holds (a development tool)',
+    'games/hwde/tools/dmsh_xlate/publish_native.sh': 'rebuilds the prebuilt shader translator the repository holds (a development tool)',
 }
 
 

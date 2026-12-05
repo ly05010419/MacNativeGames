@@ -31,7 +31,9 @@ PORT_BUNDLES = ('org.macnativegames.xc3', 'org.macnativegames.kirby', 'org.macna
                 # the third batch: games/pokesv/Makefile app, games/pla/Makefile app, games/unicorn/app/Info.plist,
                 # games/by3/Makefile app, games/alc/Makefile app, games/lm3/Makefile app, games/p5r/scripts/package_app.py
                 'org.macnativegames.pokesv', 'org.macnativegames.pla', 'org.macnativegames.unicorn', 'org.macnativegames.by3',
-                'org.macnativegames.alc', 'org.macnativegames.lm3', 'org.macnativegames.p5r')
+                'org.macnativegames.alc', 'org.macnativegames.lm3', 'org.macnativegames.p5r',
+                # this repository's own port (epic HWDE): games/hwde/scripts/build_hwde.py
+                'org.macnativegames.hwde')
 
 
 def bundle_ids():

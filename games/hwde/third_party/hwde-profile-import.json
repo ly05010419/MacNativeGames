@@ -1,0 +1,49 @@
+{
+ "upstream": "seedds/nxnative (MIT)",
+ "commit": "95dc61e2dd38a07abf16141bdf0a4ae031948081",
+ "files": [
+  {
+   "source": "https://raw.githubusercontent.com/seedds/nxnative/95dc61e2dd38a07abf16141bdf0a4ae031948081/dm/games/0100AE00096EA000/game.tsv",
+   "destination": "runtime/games/0100AE00096EA000/game.tsv",
+   "sha256": "7ebccebd88f75888fef234667f4f572895feaf836e8b89f422730f66b7f26be5",
+   "adapted": "the Memory and Versions comments; no key value changed"
+  }
+ ],
+ "not_yet_copied": [
+  {
+   "source": "https://raw.githubusercontent.com/seedds/nxnative/95dc61e2dd38a07abf16141bdf0a4ae031948081/dm/games/0100AE00096EA000/patches.py",
+   "destination": "runtime/games/0100AE00096EA000/patches.py",
+   "needed_by": "S2 (the code rewrite)"
+  },
+  {
+   "source": "https://raw.githubusercontent.com/seedds/nxnative/95dc61e2dd38a07abf16141bdf0a4ae031948081/dm/games/0100AE00096EA000/pso_manifest.tsv",
+   "destination": "runtime/games/0100AE00096EA000/pso_manifest.tsv",
+   "needed_by": "S3 (the shader split)"
+  },
+  {
+   "source": "https://raw.githubusercontent.com/seedds/nxnative/95dc61e2dd38a07abf16141bdf0a4ae031948081/dm/games/0100AE00096EA000/shader_map.tsv",
+   "destination": "runtime/games/0100AE00096EA000/shader_map.tsv",
+   "needed_by": "S3"
+  },
+  {
+   "source": "https://raw.githubusercontent.com/seedds/nxnative/95dc61e2dd38a07abf16141bdf0a4ae031948081/dm/games/0100AE00096EA000/shader_pairs.tsv",
+   "destination": "runtime/games/0100AE00096EA000/shader_pairs.tsv",
+   "needed_by": "S3"
+  },
+  {
+   "source": "https://raw.githubusercontent.com/seedds/nxnative/95dc61e2dd38a07abf16141bdf0a4ae031948081/dm/games/0100AE00096EA000/shader_facts.tsv",
+   "destination": "runtime/games/0100AE00096EA000/shader_facts.tsv",
+   "needed_by": "S3"
+  },
+  {
+   "source": "https://raw.githubusercontent.com/seedds/nxnative/95dc61e2dd38a07abf16141bdf0a4ae031948081/dm/games/0100AE00096EA000/bf_want.tsv",
+   "destination": "runtime/games/0100AE00096EA000/bf_want.tsv",
+   "needed_by": "S3"
+  },
+  {
+   "source": "https://raw.githubusercontent.com/seedds/nxnative/95dc61e2dd38a07abf16141bdf0a4ae031948081/dm/games/0100AE00096EA000/shader_map.tsv.conflicts.tsv",
+   "destination": "runtime/games/0100AE00096EA000/shader_map.tsv.conflicts.tsv",
+   "needed_by": "S3"
+  }
+ ]
+}

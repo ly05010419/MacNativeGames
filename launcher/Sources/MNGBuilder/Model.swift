@@ -115,6 +115,10 @@ final class Model: ObservableObject {
     /// tests/test_launcher_pages.py checks the two agree). Ocarina of Time: Controls, Storage and Saves (user 2026-11-13).
     /// 诊断模式 was removed 2026-11-15: a quick App starts with every diagnostic itself (games/oot/app/launcher.m).
     static let gamePages: [String: [String]] = [
+        // Hyrule Warriors: Definitive Edition: Storage and Saves only. No Controls page (its runtime has no
+        // keyboard_map.h of its own for the key test) and no Settings page (its settings are the game's own
+        // panel, key 1). Its Storage page shows the build folder alone: the shader cache is inside the app.
+        "hwde": ["storage", "saves"],
         "totk": ["settings", "mods", "controls", "storage", "saves"],
         "botw": ["settings", "mods", "controls", "storage", "saves"],
         "oot": ["mods", "controls", "storage", "saves"],   // Mods: 2026-12-04 (user: "做 12")

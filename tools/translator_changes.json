@@ -487,6 +487,27 @@
      "evidence": "git log -- games/xcx/prebuilt/macos-arm64/totk_xlate"
     }
    ]
+  },
+  "games/hwde/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate": {
+   "code_sha256": "abb764edea28c2db560e37cf1b767fa2b5836740cb0243a69c8eca2fcc82835b",
+   "history": [
+    {
+     "code_sha256": "98a988d6ff7923e6ee2ff57b4a275d5d1c7537a3e9a7a1ced56cd377e60b7ed5",
+     "date": "2026-11-25",
+     "commit": "games/hwde S1",
+     "why": "新目标 Hyrule Warriors: Definitive Edition 从 games/aoc 整体复制宿主（同一个 KTGL/NVN 引擎）；每个游戏自带一份翻译器，构建和运行时都不读别的游戏的目录。 / A new target, Hyrule Warriors: Definitive Edition, copies its host wholesale from games/aoc (the same KTGL engine on NVN). Each game carries its own translator and reads nothing from another game's folder at build or run time, as every other target here does.",
+     "necessary": "不是一次改动：代码和 games/aoc 的那一份逐字节相同（code_sha256 一致），所以没有任何玩家因此重新翻译一个着色器。能不能用现成的？用的就是现成的那一份。 / Not a change: the code is byte-for-byte the AoC one (the same code_sha256), so no player re-translates a single shader because of it. Could it use an existing one? It IS the existing one.",
+     "evidence": "tools/translator_code.py code_sha256 games/hwde/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate == games/aoc/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate; games/hwde/third_party/aoc-import.json pins the copy by the donor SHA-256; games/hwde/tests/test_s1_gate.py::test_donor_manifest_matches_the_donor_in_tree"
+    },
+    {
+     "code_sha256": "abb764edea28c2db560e37cf1b767fa2b5836740cb0243a69c8eca2fcc82835b",
+     "date": "2026-12-04",
+     "commit": "games/hwde S11",
+     "why": "发布的启动器不带 .NET SDK 也不带 .NET 运行时（tools/deps/offline.py NOT_CARRIED），而这个翻译器原本是依赖框架的 12 个文件，只能在装了 .NET 的机器上跑。现在用 NativeAOT 编译成一个 arm64 程序：来源是 nxnative 固定提交 7861e7c 的源码，加上本目标声明的一行补丁（games/hwde/tools/dmsh_xlate/patches/，fetch1d 的反射在 AOT 下会抛 NotSupportedException）。 / The released Launcher carries no .NET SDK and no .NET runtime (tools/deps/offline.py NOT_CARRIED), while this translator was 12 framework-dependent files that only run on a Mac with .NET installed. It is now one arm64 program compiled ahead of time with NativeAOT from nxnative's pinned commit 7861e7c plus this port's one-line declared patch (games/hwde/tools/dmsh_xlate/patches/: the fetch1d reflection throws NotSupportedException under AOT).",
+     "necessary": "字节变了，翻译没变：在整个语料库上逐字节比较过，1.254 个 SPIR-V、10 个几何 .reader.spv 和 1.254 个 .res.json 全部相同，250 次调用的返回码都是 0，没有多出或少掉一个文件。所以没有玩家因此重新翻译一个着色器；链版本的变化来自 dmsh_chain.py 和锁文件，不是来自不同的翻译结果。能不能用现成的？不能：仓库里没有第二个不需要 .NET 的这个翻译器。 / Different bytes, same translation: compared byte for byte over the whole corpus -- 1,254 SPIR-V, 10 geometry .reader.spv and 1,254 .res.json all identical, exit code 0 in all 250 calls, not one file more or fewer. So no player re-translates a shader because of it; the chain version moves because of dmsh_chain.py and the lock, not because the translations differ. Could it use an existing one? No: no other translator here runs without .NET.",
+     "evidence": "games/hwde/tools/dmsh_xlate/publish_native.sh (verifies the 365 pinned sources against commit 7861e7c, applies the patch with --check, and requires the program to print the patched sources' --source-sha 5e6362881fe70ffc); games/hwde/docs/reference/game-facts.md \"S11, el traductor: E2 completa sobre el binario final\"; games/hwde/prebuilt/macos-arm64/SHA256SUMS"
+    }
+   ]
   }
  }
 }

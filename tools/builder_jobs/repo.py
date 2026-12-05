@@ -52,6 +52,10 @@ GAMES = {
     'alc': 'Astral Chain',   # games/alc/build.py APP_NAME (Makefile APP)
     'lm3': "Luigi's Mansion 3",   # games/lm3/build.py APP_NAME (Makefile CFBundleName)
     'p5r': 'Persona 5 Royal',   # games/p5r/build.py APP_NAME (scripts/package_app.py NAME)
+    # The .app this builds (build_job.py names it f'{GAMES[game]}.app') and the name GameSpec.app_name gives
+    # it, deliberately without the colon that scripts/build_hwde.py APP_NAME carries for CFBundleName: a
+    # colon in a file name reads as '/' in Finder.
+    'hwde': 'Hyrule Warriors Definitive Edition',
 }
 OOT_TITLE = '0400486024DEC000'   # build_app.main_ns2
 FEFW_TITLE = '04007EF01F8AE000'
@@ -79,7 +83,7 @@ GAME_FOLDERS = {'totk': ('totk',), 'botw': ('totk', 'botw'), 'oot': ('oot', 'tot
                 'odyssey': ('odyssey',), 'xc3': ('xc3',), 'kirby': ('kirby',), 'mvdk': ('mvdk',), 'wonder': ('wonder',),
                 'ssbu': ('ssbu',), 'ot0': ('ot0',), 'ori': ('ori',),
                 'pokesv': ('pokesv',), 'pla': ('pla',), 'unicorn': ('unicorn',), 'by3': ('by3',), 'alc': ('alc',),
-                'lm3': ('lm3',),
+                'lm3': ('lm3',), 'hwde': ('hwde',),
                 # Persona 5 Royal's scripts/build_p5r.py runs Arceus's extract_exefs.py and extract_app_icon.py
                 # (PLA_SCRIPTS) and Echoes of Wisdom's merge_romfs.py (EOW_SCRIPTS)
                 'p5r': ('p5r', 'pla', 'eow')}

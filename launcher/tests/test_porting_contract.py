@@ -63,7 +63,8 @@ class Games(unittest.TestCase):
         # the order the user set on 2026-12-04 (GameStrings.swift says how)
         self.assertEqual(listed, ['oot', 'totk', 'botw', 'dkb', 'eow', 'odyssey', 'acnh', 'pkp', 'p5r', 'fefw',
                                   'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'lm3', 'pokesv', 'pla', 'ot0', 'ori',
-                                  'unicorn', 'by3', 'alc', 'dread', 'tmnt'])
+                                  'unicorn', 'by3', 'alc', 'dread', 'tmnt',
+                                  'hwde'])   # last for now: the order above is the user's and HWDE's place in it is unasked
         self.assertEqual(set(listed), set(repo.GAMES))
         iphone = re.search(r'static let onIPhone = \[([^\]]*)\]', source).group(1)
         names = source[source.index('static func gameName'):source.index('static func gamePlatforms')]

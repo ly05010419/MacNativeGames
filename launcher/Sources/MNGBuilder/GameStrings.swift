@@ -12,7 +12,10 @@ enum GameCatalog {
     // "18，19 放10后面，23 放15后面", "11，12 放18后面"); the website's GAMES and the iPhone's cases follow it
     static let all = ["oot", "totk", "botw", "dkb", "eow", "odyssey", "acnh", "pkp", "p5r", "fefw",
                       "xc3", "kirby", "mvdk", "wonder", "ssbu", "lm3", "pokesv", "pla", "ot0", "ori",
-                      "unicorn", "by3", "alc", "dread", "tmnt"]
+                      "unicorn", "by3", "alc", "dread", "tmnt",
+                      // this repository's own port (epic HWDE): last for now, because the order above is the user's
+                      // and HWDE's place in it has not been asked of anyone. Mac only; its pages are Storage and Saves.
+                      "hwde"]
     /// The ones with an iPhone / iPad build in this repository (games/totk/ios: totk, botw, dkb, pkp; games/oot/ios;
     /// games/dread/ios; games/tmnt/ios; the ports of games/totk/ios/tools/build_port_ipa.py: odyssey, acnh, pla): the
     /// iPhone Launcher looks for their apps (their URL schemes). Not Persona 5 Royal: its games/p5r/ios build stops
@@ -63,6 +66,7 @@ extension T {
         case "xc3": return s("Xenoblade Chronicles 3", "异度神剑3")
         case "kirby": return s("Kirby and the Forgotten Land", "星之卡比 探索发现")
         case "mvdk": return s("Mario vs. Donkey Kong", "马力欧 vs. 大金刚")
+        case "hwde": return s("Hyrule Warriors: Definitive Edition", "塞尔达无双 终极版")
         case "wonder": return s("Super Mario Bros. Wonder", "超级马力欧兄弟 惊奇")
         case "ssbu": return s("Super Smash Bros. Ultimate", "任天堂明星大乱斗 特别版")
         case "ot0": return s("Octopath Traveler 0", "歧路旅人0")
@@ -90,6 +94,7 @@ extension T {
         case "tmnt": return s("Mac · iPad · early", "Mac · iPad · 早期")
         case "xc3", "kirby", "mvdk", "wonder", "ssbu", "ot0", "ori",
              "pokesv", "pla", "unicorn", "by3", "alc", "lm3", "p5r": return s("Mac · early", "Mac · 早期")
+        case "hwde": return s("Mac · early", "Mac · 早期")
         default: return s("Switch 2 · Mac · early", "Switch 2 · Mac · 早期")
         }
     }
@@ -99,6 +104,7 @@ extension T {
         case "fefw": return [Color(red: 0.68, green: 0.22, blue: 0.20), Color(red: 0.24, green: 0.08, blue: 0.12)]
         case "totk": return [Color(red: 0.20, green: 0.55, blue: 0.62), Color(red: 0.06, green: 0.20, blue: 0.30)]
         case "botw": return [Color(red: 0.35, green: 0.45, blue: 0.62), Color(red: 0.10, green: 0.14, blue: 0.24)]
+        case "hwde": return [Color(red: 0.52, green: 0.22, blue: 0.20), Color(red: 0.20, green: 0.07, blue: 0.08)]
         case "dkb": return [Color(red: 0.85, green: 0.42, blue: 0.12), Color(red: 0.40, green: 0.12, blue: 0.08)]
         case "odyssey": return [Color(red: 0.86, green: 0.20, blue: 0.18), Color(red: 0.30, green: 0.06, blue: 0.10)]
         case "eow": return [Color(red: 0.55, green: 0.42, blue: 0.78), Color(red: 0.16, green: 0.12, blue: 0.30)]

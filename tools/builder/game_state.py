@@ -58,10 +58,27 @@ def slot_dir(data_dir):
     return (data_dir.parent / spec.slot_folder if spec else data_dir) / 'game-slot'
 
 
-def game_running(data_dir):
+def lock_file(data_dir, spec=None):
+    """The file a running game holds a lock on. The convention is <game slot>/lock; a port whose own launcher holds
+    a different one names it (GameSpec.session_lock, hwde's session.lock). Everything that asks "is the game
+    running" reads it through here, because a wrong path here does not fail -- it answers "not running", and the
+    Saves page would then restore over a save the game is about to write back (hwde, 2026-12-03).
+
+    The game is named by the spec whenever the caller has one (every page does: ctx.spec). Reading it off the
+    folder's name was the first version and it was wrong: a profile the player or a package validation put
+    somewhere else carries no game's name, so hwde's own folder fell back to the convention's lock and the page
+    saw none (auditor, 2026-12-03). The name is still the fallback for a caller holding only a path."""
+    from tools.builder.games import spec_for_data_dir
+    spec = spec if spec is not None else spec_for_data_dir(data_dir)
+    if spec is not None and spec.session_lock:
+        return Path(data_dir) / spec.session_lock
+    return slot_dir(data_dir) / 'lock'
+
+
+def game_running(data_dir, spec=None):
     slot = slot_dir(data_dir)
     try:
-        fd = os.open(slot / 'lock', os.O_RDONLY | os.O_CLOEXEC)
+        fd = os.open(lock_file(data_dir, spec), os.O_RDONLY | os.O_CLOEXEC)
     except OSError:
         return False
     try:
@@ -72,6 +89,11 @@ def game_running(data_dir):
         pass
     finally:
         os.close(fd)
+    if spec is not None and spec.session_lock:
+        # A port whose own launcher holds the lock writes no holder file beside it (hwde's app/launcher.c holds
+        # session.lock with flock and nothing else), so the held lock is the whole answer. Asking for a holder
+        # here answered "not running" with the game open, and only the Saves page's second reading saved it.
+        return True
     holder = _holder(slot / 'holder')
     pid = holder.get('game_pid', '')
     return holder.get('owner') == 'user' and pid.isdigit() and int(pid) > 0 and _alive(int(pid))

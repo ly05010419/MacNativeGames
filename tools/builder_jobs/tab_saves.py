@@ -54,14 +54,18 @@ def backup_root(ctx):
 
 def sources(ctx):
     """The old window's rows: this game's profile, then every nxnative title folder."""
-    return (saves.source(ctx.spec, ctx.home, os.environ), *saves.nxnative_sources(ctx.home, (ctx.spec.title_id,)))
+    # ctx.data_dir, not the environment read again: the context already resolved which profile this game is using,
+    # and the page's save, backups and lock all have to be that same one (auditor, 2026-12-03).
+    return (saves.source(ctx.spec, ctx.home, os.environ, ctx.data_dir),
+            *saves.nxnative_sources(ctx.home, (ctx.spec.title_id,)))
 
 
-def slot_held(data_dir):
+def slot_held(data_dir, spec=None):
     """The game slot's lock held by any process (a player's game or a test game): game_state.game_running only counts
-    the player's own, but any game on this profile writes its save back over a restored one."""
+    the player's own, but any game on this profile writes its save back over a restored one. The game is named by
+    spec, so a profile folder with a name of its own is still this game's (auditor, 2026-12-03)."""
     try:
-        fd = os.open(game_state.slot_dir(data_dir) / 'lock', os.O_RDONLY | os.O_CLOEXEC)
+        fd = os.open(game_state.lock_file(data_dir, spec), os.O_RDONLY | os.O_CLOEXEC)
     except OSError:
         return False
     try:
@@ -75,7 +79,7 @@ def slot_held(data_dir):
 
 
 def running(ctx):
-    return game_state.game_running(ctx.data_dir) or slot_held(ctx.data_dir)
+    return game_state.game_running(ctx.data_dir, ctx.spec) or slot_held(ctx.data_dir, ctx.spec)
 
 
 def source_view(source):
@@ -90,6 +94,13 @@ def source_view(source):
 
 def game_name(game):
     return GAMES[game].display_name if game in GAMES else (game or t('unknown game', '未知游戏'))
+
+
+def target_save(ctx):
+    """The save a restore writes over: the one the context resolved, so the plan shown, the save restored and the lock
+    watched are the same profile. Resolving it here a second time from the environment would agree today and stop
+    agreeing the day the context learns another way to find a profile (auditor, 2026-12-03)."""
+    return saves.source(ctx.spec, ctx.home, os.environ, ctx.data_dir).path
 
 
 def backup_view(item):
@@ -187,7 +198,7 @@ def plan_view(ctx, item, target, plan):
 def plan(ctx, backup):
     """What restoring the backup folder over this game's save writes, keeps and finds already equal. Reads only."""
     item = read(ctx, backup)
-    target = saves.source(ctx.spec, ctx.home, os.environ).path
+    target = target_save(ctx)
     return plan_view(ctx, item, target, saves.plan_restore(item, target))
 
 
@@ -195,7 +206,7 @@ def restore(ctx, backup, plan_id=''):
     """The old window's restore: refuse while the game runs, back the current save up, then write the backup over it.
     Refuses when the plan read again is not the one confirmed (plan_id)."""
     item = read(ctx, backup)
-    target = saves.source(ctx.spec, ctx.home, os.environ).path
+    target = target_save(ctx)
     if running(ctx):
         raise TabError(t('The game is running: quit it first, or it writes its own save back over the restored one.',
                          '游戏开着：先退出游戏，否则它会把自己的存档写回去，盖掉恢复的存档。'))
