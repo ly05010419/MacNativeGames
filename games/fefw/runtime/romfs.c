@@ -428,7 +428,31 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  dm_guest_write_prepare(buffer,(size_t)n);
  uint64_t t0=profile?runtime_now_ns():0;
  if(fd==image_fd&&image_map){memcpy(buffer,image_map+base+(uint64_t)offset,(size_t)n);done=n;}
- else while(done<n){size_t chunk=(size_t)(n-done);if(chunk>8<<20)chunk=8<<20;ssize_t r=src_pread(fd,(uint8_t *)buffer+done,chunk,(off_t)(base+(uint64_t)offset+done));if(r<=0)runtime_fail("RomFS read failure");done+=(uint64_t)r;}
+ else while(done<n){
+  size_t chunk=(size_t)(n-done);if(chunk>8<<20)chunk=8<<20;
+  uint8_t *dst=(uint8_t *)buffer+done;off_t off=(off_t)(base+(uint64_t)offset+done);
+  ssize_t r;int efault_retries=0;
+  for(;;){
+   r=src_pread(fd,dst,chunk,off);
+   if(r>0)break;
+   if(r<0&&errno==EINTR)continue;
+   if(r<0&&errno==EFAULT){
+    /* A concurrent GPU submit can re-protect a write-watched NVN pool page between
+       dm_guest_write_prepare and pread; XNU copyout aborts pread with EFAULT rather
+       than delivering SIGBUS/SIGSEGV to our handler. Re-prepare once, then fall back
+       to a host staging buffer + memcpy so any fault goes through the userspace handler. */
+    dm_guest_write_prepare(dst,chunk);
+    if(efault_retries++==0)continue;
+    uint8_t stage[65536];size_t sub=chunk<sizeof stage?chunk:sizeof stage;
+    do{r=src_pread(fd,stage,sub,off);}while(r<0&&errno==EINTR);
+    if(r>0){memcpy(dst,stage,(size_t)r);break;}
+   }
+   fprintf(stderr,"[totk] RomFS read error: r=%zd errno=%d (%s) off=%lld done=%llu/%llu chunk=%zu\n",
+    r,errno,strerror(errno),(long long)off,(unsigned long long)done,(unsigned long long)n,chunk);
+   runtime_fail("RomFS read failure");
+  }
+  done+=(uint64_t)r;
+ }
  { static _Atomic int dl=-1; static _Atomic long dn; int d0=atomic_load(&dl); if(d0<0){d0=getenv("TOTK_FS_DST")!=NULL;atomic_store(&dl,d0);} if(d0&&atomic_fetch_add(&dn,1)<40)
     fprintf(stderr,"[fsdst] dst=%llx size=%llu path_ok\n",(unsigned long long)(uintptr_t)buffer,(unsigned long long)n); }
  if(profile){uint64_t now=runtime_now_ns();atomic_fetch_add(&read_calls,1);atomic_fetch_add(&read_bytes,done);atomic_fetch_add(&read_ns,now-t0);atomic_fetch_add(&read_prepare_ns,t0-prep_start);

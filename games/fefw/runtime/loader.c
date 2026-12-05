@@ -422,15 +422,17 @@ void runtime_thread_init(void) {
  stack_t ss={.ss_sp=e->signal_stack,.ss_size=SIGNAL_STACK_SIZE,.ss_flags=0};need(sigaltstack(&ss,NULL)==0,"install signal stack");memcpy((uint8_t *)e->tlr+0x1f8,&e->dummy,8);
  need(pthread_setspecific(environment_key,e)==0&&pthread_setspecific(runtime_keys[0],NULL)==0,"thread ownership");
  need(pthread_setspecific(runtime_keys[1],e->tls)==0&&pthread_setspecific(runtime_keys[2],e->tlr)==0&&pthread_setspecific(runtime_keys[3],(void *)runtime_gate)==0,"thread slots");
- /* Horizon's kernel maintains TLR+0x110 as the current thread's id; nn's nlib critical sections compare it against
-    the lock word's owner field (word&0xbfffffff) to decide "already held by me". Emulate it with a unique id per
-    guest thread: without it every thread sees cur_tid==0, the first IC::Enter CAS(0->0) stores nothing, and any
-    cross-thread heap contention spins LockMutexSlow_ into nnmem_nlib_debug_break. */
+ /* Horizon's kernel maintains TLR+0x110 as CurrentThreadHandle (thr_t.handle, never 0: 0 is an unlocked mutex).
+    Prime it with a unique non-zero fallback until threads.c assigns the real kernel handle via guest_thread_set_handle. */
  static _Atomic uint32_t guest_tid=1;
  *(volatile uint32_t *)((char *)e->tlr+0x110)=atomic_fetch_add(&guest_tid,1);
  uintptr_t tp;__asm__ volatile("mrs %0,tpidrro_el0":"=r"(tp));
  need((tp&7)==0,"unaligned raw Darwin TSD incompatible with patches");
  for(unsigned i=0;i<4;i++){void *raw;memcpy(&raw,(void *)(tp+runtime_keys[i]*8),8);need(raw==pthread_getspecific(runtime_keys[i]),"Darwin TSD layout");}
+}
+void guest_thread_set_handle(uint32_t handle) {
+ void *tlr = pthread_getspecific(runtime_keys[2]);
+ if (tlr && handle) *(volatile uint32_t *)((char *)tlr + 0x110) = handle;
 }
 static void thread_cleanup(void) {
  ThreadEnvironment *e=pthread_getspecific(environment_key);pthread_setspecific(environment_key,NULL);
