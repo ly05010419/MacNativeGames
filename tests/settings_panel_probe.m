@@ -700,7 +700,7 @@ static void shots_probe(void) {
     TOTKShotsPage *page = shots_page();
     assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_SHOTS && settingsPanel.tabs.selectedSegment == SETTINGS_PAGE_SHOTS && !page.hidden);
     assert([[settingsPanel.tabs labelForSegment:SETTINGS_PAGE_SHOTS] isEqualToString:@"Screenshots"] && SETTINGS_PAGE_SHOTS == SETTINGS_PAGE_BOARD + 1);
-    assert(settingsPanel.tabs.segmentCount == settings_pages() && settings_tab_page(settings_pages() - 1) == (vr_enabled() ? SETTINGS_PAGE_VR : SETTINGS_HAS_CLARITY ? SETTINGS_PAGE_CLARITY : SETTINGS_HAS_CHARACTERS ? SETTINGS_PAGE_CHARACTERS : SETTINGS_PAGE_SHOTS));
+    assert(settingsPanel.tabs.segmentCount == settings_pages() && settings_tab_page(settings_pages() - 1) == (vr_enabled() ? SETTINGS_PAGE_VR : SETTINGS_HAS_BLUEPRINTS ? SETTINGS_PAGE_BLUEPRINTS : SETTINGS_HAS_CLARITY ? SETTINGS_PAGE_CLARITY : SETTINGS_HAS_CHARACTERS ? SETTINGS_PAGE_CHARACTERS : SETTINGS_PAGE_SHOTS));
 #if SETTINGS_HAS_CLARITY
     {   /* the 画面清晰度 page (settings_clarity.h): four rows; what is in force read from the mod library's record */
         NSUInteger n = 0; for (TOTKSettingRow *r in settingsPanel.allRows) n += r.page == SETTINGS_PAGE_CLARITY;
@@ -1515,7 +1515,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     runtime_input_key_synthetic(18, 1); runtime_input_key_synthetic(18, 1); tick(); runtime_input_key_synthetic(18, 0); tick();
     assert(settingsOpen && fakeSettingsCapture && settingsPanel && !settingsPanel.hidden && settingsPanel.superview == window.contentView);
     assert(NSContainsRect(window.contentView.bounds, settingsPanel.frame));
-    assert(settingsPanel.allRows.count == 34 + 3*TOTK_V143 + 2*BOTW_V190 + 4*SETTINGS_HAS_CLARITY + ((TOTK_V143 || BOTW_V190) && totk_hdr_available() ? SETTINGS_HDR_ROWS : 0));   /* + the HDR rows (PR #1129; BotW 1.9.0), + the 画面清晰度 page's four (1.4.3) */   /* 17 (anisotropy last on the display page, controller
+    assert(settingsPanel.allRows.count == 34 + 3*TOTK_V143 + 2*BOTW_V190 + 4*SETTINGS_HAS_CLARITY + 5*SETTINGS_HAS_BLUEPRINTS + ((TOTK_V143 || BOTW_V190) && totk_hdr_available() ? SETTINGS_HDR_ROWS : 0));   /* + the HDR rows (PR #1129; BotW 1.9.0), + the 画面清晰度 page's four (1.4.3) */   /* 17 (anisotropy last on the display page, controller
                                                                  background input on the input page), the user page's
                                                                  two, then the effects page: FOV, two distances, shadows,
                                                                  depth of field, FXAA, sharpening and effect switches

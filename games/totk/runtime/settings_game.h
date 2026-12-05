@@ -118,6 +118,7 @@
 #define SETTINGS_HAS_CHARACTERS 1
 #if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
 #define SETTINGS_HAS_CLARITY 1   /* the 画面清晰度 page (settings_clarity.h; user 2026-12-05) */
+#define SETTINGS_HAS_BLUEPRINTS 1   /* the 蓝图 page (settings_blueprints.h; user 2026-12-05) */
 #endif
 #define SETTINGS_GAMEBANANA_GAME 7617
 #define SETTINGS_GAMEBANANA_CHARACTERS 36350
@@ -812,6 +813,9 @@ static void settings_picture_rows(NSMutableArray<TOTKSettingRow *> *rows, int mo
 #if SETTINGS_HAS_CLARITY
 #include "settings_clarity.h"   /* the 画面清晰度 page's rows */
 #endif
+#if SETTINGS_HAS_BLUEPRINTS
+#include "settings_blueprints.h"   /* the 蓝图 page's rows */
+#endif
 static NSArray<TOTKSettingRow *> *settings_rows(void) {
  NSMutableArray<TOTKSettingRow *> *rows=[NSMutableArray array];
  /* Display */
@@ -953,6 +957,9 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  for(NSUInteger i=0;i<rows.count;i++)rows[i].page=i<display?SETTINGS_PAGE_DISPLAY:i<input?SETTINGS_PAGE_INPUT:i<users?SETTINGS_PAGE_USERS:SETTINGS_PAGE_EFFECTS;
 #if SETTINGS_HAS_CLARITY
  {NSUInteger clarity=rows.count;settings_clarity_rows(rows);for(NSUInteger i=clarity;i<rows.count;i++)rows[i].page=SETTINGS_PAGE_CLARITY;}
+#endif
+#if SETTINGS_HAS_BLUEPRINTS
+ {NSUInteger blueprints=rows.count;settings_blueprints_rows(rows);for(NSUInteger i=blueprints;i<rows.count;i++)rows[i].page=SETTINGS_PAGE_BLUEPRINTS;}
 #endif
  if(vr_enabled()){   /* zeldaVR, its own page: the game's render resolution again (the display page's setting), camera, VR settings */
   NSUInteger vr=rows.count;
