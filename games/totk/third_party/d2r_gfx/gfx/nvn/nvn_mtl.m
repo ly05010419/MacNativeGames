@@ -3959,7 +3959,40 @@ static _Atomic uint64_t g_ser_chg[SER_CHG_N];
 #define SER_LAST_N 4096
 static _Atomic uint64_t g_ser_last[SER_LAST_N], g_ser_last_all;
 static inline unsigned ser_last_slot(uint64_t serial) { return (unsigned)((serial * UINT64_C(0x9E3779B97F4A7C15)) >> 52) & (SER_LAST_N - 1); }
-static void ser_bump_locked(uint64_t serial) {
+/* OOT_SER_BUMP_SITES=1 (diagnostic switch, kept by the user's choice 2026-12-05: "留成正式的诊断开关"): who steps the serial
+   generation, by the two return addresses above ser_bump_locked (function + offset and the offset in the image), the top 12
+   every 600 frames. Steps past SER_CHG_N between two uses of a descriptor pool make its next validation whole; this names
+   who made them (it found the finalised-texture loop above g_dead_dummy). Called under g_smu; off, one load of a static. */
+typedef struct { void *a, *b; uint64_t n; } ser_site_t;
+static __attribute__((noinline)) void ser_bump_site_note(void *a, void *b) {
+    static int on = -1; if (on < 0) on = getenv("OOT_SER_BUMP_SITES") != NULL;
+    if (!on) return;
+    enum { SITES = 512 }; static ser_site_t site[SITES]; static uint64_t last, total;
+    uint64_t h = ((uint64_t)(uintptr_t)a * UINT64_C(0x9E3779B97F4A7C15)) ^ (uint64_t)(uintptr_t)b;
+    for (unsigned i = 0; i < SITES; i++) {
+        ser_site_t *s = &site[(h + i) % SITES];
+        if (!s->n) { s->a = a; s->b = b; }
+        if (s->a == a && s->b == b) { s->n++; break; }
+    }
+    total++;
+    uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+    if (f < last + 600) return;
+    last = f;
+    ser_site_t top[12] = {{0}};
+    for (unsigned i = 0; i < SITES; i++) for (unsigned j = 0; j < 12; j++) if (site[i].n > top[j].n) { memmove(&top[j + 1], &top[j], (11 - j) * sizeof *top); top[j] = site[i]; break; }
+    MLOG("[ser-bump] F%llu: %llu steps since the last line, top sites:", (unsigned long long)f, (unsigned long long)total);
+    for (unsigned j = 0; j < 12 && top[j].n; j++) {
+        Dl_info da = {0}, db = {0}; dladdr(top[j].a, &da); dladdr(top[j].b, &db);
+        MLOG("[ser-bump]   %llu  %s+%#lx (image %#lx)  <-  %s+%#lx (image %#lx)", (unsigned long long)top[j].n,
+             da.dli_sname ? da.dli_sname : "?", (unsigned long)((char *)top[j].a - (char *)(da.dli_saddr ? da.dli_saddr : top[j].a)),
+             (unsigned long)((char *)top[j].a - (char *)da.dli_fbase),
+             db.dli_sname ? db.dli_sname : "?", (unsigned long)((char *)top[j].b - (char *)(db.dli_saddr ? db.dli_saddr : top[j].b)),
+             (unsigned long)((char *)top[j].b - (char *)db.dli_fbase));
+    }
+    memset(site, 0, sizeof site); total = 0;
+}
+static __attribute__((noinline)) void ser_bump_locked(uint64_t serial) {
+    ser_bump_site_note(__builtin_return_address(0), __builtin_frame_address(1) ? __builtin_return_address(1) : NULL);
     dp_add(serial ? DP_SERIAL : DP_ALL, 1);
     uint64_t g = atomic_load_explicit(&g_ser_gen, memory_order_relaxed) + 1;
     atomic_store_explicit(&g_ser_chg[g % SER_CHG_N], serial, memory_order_relaxed);
@@ -4112,11 +4145,24 @@ static uint64_t *g_dead_put; static int g_dead_put_n, g_dead_put_cap; static uin
    what making them costs; a texture is counted for the request that makes it, the first of its submission. "flag dead_dummy <mask>"
    (independent of OOT_DEAD_TEX) gives requests by texture ID no texture instead (1 outside pool tables, 2 pool tables with a proved
    demand set, 4 whole pool tables), to see in one session whether the picture depends on them. Direct uses of a texture object
-   (render targets, copies) are counted apart and cannot be switched off here. */
+   (render targets, copies) are counted apart and cannot be switched off here.
+   Whole pool tables give no texture by default (mask 4, 2026-12-05, user: "根修"): a whole table is validated entry by entry,
+   whether or not any draw names the entry, and the game leaves the texture IDs of its per-frame render targets registered after
+   it registers each new one under another ID, so a whole validation met thousands of IDs whose texture was finalised and whose
+   storage held no texture of that layout (one that does is followed: tex_by_id_p). Making a texture for each (dead_put_note)
+   and dropping it at the end of the submission (dead_put_flush) stepped the serial generation twice per texture; past
+   SER_CHG_N steps between two uses of a pool the next validation was whole again, so it never stopped. With the community mod
+   OoT Character Select (about 28,000 registered IDs, 14,000 without) Ocarina of Time made 2,795 such textures a frame (4.4 GB,
+   OOT_DEAD_TEX: all by whole pool tables), the generation stepped about 11,600 times a frame (OOT_SER_BUMP_SITES: serial_put
+   from tex_mtl_p and serial_del from dead_put_flush), every validation was whole (descriptor profile: 198 of 198, reason 4)
+   and a frame took 33-84 ms against 11.6 ms without the mod. With mask 4: no such texture, about 170 steps a frame, no more
+   whole validations for overflow, 17.6 ms; screenshots before and after differ no more than two before (4-6 % against 2-5 %
+   of pixels by > 48, people walking). On hardware such a descriptor reads memory now laid out for other textures: nothing
+   to reproduce (2026-11-09 too: masks 4/6/7 in Ocarina of Time changed no picture). "flag dead_dummy 0" makes them again. */
 enum { DEAD_SRC_BIND, DEAD_SRC_POOL_PROVED, DEAD_SRC_POOL_WHOLE, DEAD_SRC_DIRECT, DEAD_SRC_N };
 static _Thread_local uint8_t g_dead_src, g_dead_by_id;   // on this thread: the requester by texture ID, and whether tex_by_id_p is asking
 static uint64_t g_dead_made[DEAD_SRC_N], g_dead_bytes[DEAD_SRC_N], g_dead_skipped[DEAD_SRC_N], g_dead_unique; static totk_serial_set g_dead_seen;
-static _Atomic uint64_t g_dead_ns; static _Atomic int g_dead_dummy;
+static _Atomic uint64_t g_dead_ns; static _Atomic int g_dead_dummy = 1 << DEAD_SRC_POOL_WHOLE;   // see above: whole pool tables by default
 static int dead_stat_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("OOT_DEAD_TEX"); on = e && *e && strcmp(e, "0"); } return on; }
 static int serial_is_dead(uint64_t k) { pthread_mutex_lock(&g_smu); int d = totk_serial_has(&g_dead_serial, k); pthread_mutex_unlock(&g_smu); return d; }
 /* 2026-10-20: a finalised serial is forgotten (dropped from g_dead_serial and g_gpu_owned) once nothing can bring it back:
@@ -4516,7 +4562,7 @@ void dm_gfx_set_flag(const char *name, int v) {
         MLOG("[flag] no effect %s", name + 3); return;
     }
     if (!strcmp(name, "dead_stats")) { dead_stat_print(atomic_load(&g_cur_frame)); return; }
-    if (!strcmp(name, "dead_dummy")) { atomic_store(&g_dead_dummy, v); MLOG("[flag] dead_dummy = %d (1 bindings, 2 pool tables with a proved demand set, 4 whole pool tables)", v); return; }
+    if (!strcmp(name, "dead_dummy")) { atomic_store(&g_dead_dummy, v); MLOG("[flag] dead_dummy = %d (1 bindings, 2 pool tables with a proved demand set, 4 whole pool tables; 4 is the default)", v); return; }
 #ifdef GAME_OOT
     if (!strcmp(name, "net_bypass")) { extern void netbp_set_flag(int); netbp_set_flag(v); return; }
     if (!strcmp(name, "net_copy")) { extern void netbp_copy_set_flag(int); netbp_copy_set_flag(v); return; }   // OOT: the network at the canvas size replaced by a copy   // OOT: oot_net_bypass.inc
@@ -9576,7 +9622,7 @@ static void *tex_by_id_p(int tid) {   // 调用方持 g_rmu | Caller holds g_rmu
         }
     }
     rp->dead_pending = (uint8_t)dead;
-    if (dead && !rp->view && (atomic_load_explicit(&g_dead_dummy, memory_order_relaxed) >> g_dead_src & 1)) { g_dead_skipped[g_dead_src]++; return NULL; }   // diagnostic (flag dead_dummy)
+    if (dead && !rp->view && (atomic_load_explicit(&g_dead_dummy, memory_order_relaxed) >> g_dead_src & 1)) { g_dead_skipped[g_dead_src]++; return NULL; }   // flag dead_dummy; whole pool tables by default (see g_dead_dummy)
     /* TOTK: the stored view is compared by pointer (cur, view_parent: no retain, no parentTexture message); a strong local
        was a retain + release each time a guest write or serial step sent a bound texture through here. */
     if (rp->view) {   // 序号表或客体内存有过变动：核基贴图是否被重传换新，换了则视图作废 | The serial table or guest memory has changed: check whether the base texture was re-uploaded and replaced; if so the view is invalidated
