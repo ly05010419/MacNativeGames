@@ -90,7 +90,7 @@ static void mesh_batch_shader_writes(NvShader *sh,int st,uint64_t *why) {
 }
 static void mesh_batch_context(void) {
     uint64_t pool=atomic_load_explicit(&g_pool_gen,memory_order_acquire);
-    if(!mesh_batch_on()||g_mb_arena!=g_arena_epoch||g_mb_pool!=pool||totk_vpool_aliases_used()){
+    if(!mesh_batch_on()||g_mb_arena!=g_arena_epoch||g_mb_pool!=pool){   /* aliased sources are refused one by one (mesh_batch_eligible) */
         g_mb_n=0;g_mb_arena=g_arena_epoch;g_mb_pool=pool;g_mb_resets++;
     }
     if(atomic_exchange(&g_mesh_batch_dump,0))MLOG("[mesh-batch] F%llu enabled=%d native=%d runs=%llu jobs=%llu hits=%llu splits=%llu invalid=%llu (update %llu op %llu gpu-write %llu written %llu dirty %llu) fallback=%llu active=%u verified=%llu; pre-applied: cpu-jobs=%llu promoted=%llu kept=%llu partial=%llu second=%llu window-full=%llu",
@@ -113,7 +113,7 @@ static mesh_batch_entry *mesh_batch_find(uint64_t source) {
     return NULL;
 }
 static int mesh_batch_eligible(uint64_t source) {
-    return source&&source<=UINT64_MAX-8&&!totk_vpool_aliases_used()&&nvn_dirty_tracked((void *)(uintptr_t)source,8)&&mtl_addr_known(source,8);
+    return source&&source<=UINT64_MAX-8&&!totk_vpool_range_aliased(source,8)&&nvn_dirty_tracked((void *)(uintptr_t)source,8)&&mtl_addr_known(source,8);
 }
 /* A draw: its render targets and the writes of its stages (the real task / mesh owners too: draw_inner is handed a
    raster-only program for mesh draws, g_mtk holds them, stages 3 and 4). */

@@ -14776,7 +14776,10 @@ static void pool_demand_prepare(NvShader *sh) {
     if(atomic_exchange(&g_pool_wait_dump,0))MLOG("[pool-wait-stats] precise=%d prior=%llu current=%llu wait-ms=%.3f capture-new=%llu",pool_wait_precise_on(),(unsigned long long)g_pool_wait_prior,(unsigned long long)g_pool_wait_current,(double)g_pool_wait_ns/1e6,(unsigned long long)g_pool_input_misses);
     for(uint64_t bits=sh->pool_demand_set;bits;bits&=bits-1){int a=__builtin_ctzll(bits);sh->pool_demand[a]=nil;sh->pool_demand_bytes[a]=NULL;}
     sh->pool_demand_set=0;sh->pool_capture_mask=0;memset(sh->pool_hint,0,sizeof sh->pool_hint);
-    int gate=!pool_demand_on()?1:!usnap_on()?2:totk_vpool_aliases_used()?3:pool_draw_writes(sh)?4:0;
+    /* reason 3 (any virtual alias anywhere) is gone (2026-12-05): a source in an aliased range falls back alone
+       (reason 6 below). Ocarina of Time maps its 686 MB physical pool whole into a virtual pool once its storage is
+       16 KiB aligned (with the OoT Character Select mod it is): the global answer then turned every proof off. */
+    int gate=!pool_demand_on()?1:!usnap_on()?2:pool_draw_writes(sh)?4:0;
     if(gate){static unsigned reports[5];g_pool_demand_excluded++;if(reports[gate]++<2)MLOG("[descriptor-demand-excluded] shader=%s stage=%d reason=%d",sh->key,sh->stage,gate);return;}
     int n=S.tex_pool_n-S.tex_base;if(n<=0||n>1048576)return;
     size_t words=((size_t)n+63)/64;
@@ -14787,13 +14790,13 @@ static void pool_demand_prepare(NvShader *sh) {
             int i=__builtin_ctzll(bits);const nvn_rbind *sb=&sh->rf.b[i];
             if(sb->kind!=NVN_RB_SBUFP||sb->rw||sb->reg>=16){reason=1;valid=0;break;}
             const p_bind_buf *u=&S.ssbo[sh->stage][sb->reg];
-            reason=!u->addr||!u->size?2:u->size>(16u<<20)?3:u->size%4?4:!mtl_addr_known(u->addr,u->size)?5:0;
+            reason=!u->addr||!u->size?2:u->size>(16u<<20)?3:u->size%4?4:!mtl_addr_known(u->addr,u->size)?5:totk_vpool_range_aliased(u->addr,u->size)?6:0;
             if(reason){failed_addr=u->addr;failed_size=u->size;valid=0;break;}
             if(pool_input_find(u))continue; // unchanged, already synchronized immutable input
             uint64_t writer=pool_range_write_fence(u);if(writer){pool_wait_trace(sh,u,"storage");wait=MAX(wait,writer);}
         }
         if(!valid){
-            static unsigned reports[6];if(reason<6&&reports[reason]++<4)MLOG("[descriptor-demand-fallback] shader=%s stage=%d pool=%d sources=%llx reason=%d addr=%llx size=%llu",sh->key,sh->stage,b->aid,sources,reason,failed_addr,failed_size);
+            static unsigned reports[7];if(reason<7&&reports[reason]++<4)MLOG("[descriptor-demand-fallback] shader=%s stage=%d pool=%d sources=%llx reason=%d addr=%llx size=%llu",sh->key,sh->stage,b->aid,sources,reason,failed_addr,failed_size);
             g_pool_demand_fallback++;continue;
         }
         if(wait){

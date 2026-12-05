@@ -140,7 +140,7 @@ static uint64_t mesh_indirect_grid(uint64_t source,id<MTLBuffer> src,uint64_t of
     mesh_indirect_context();
     unsigned seen=0;for(;seen<g_mic_seen_n;seen++)if(g_mic_seen[seen]==source)break;
     if(seen<g_mic_seen_n)g_mic_repeated++;else if(g_mic_seen_n<256)g_mic_seen[g_mic_seen_n++]=source;
-    int eligible=source<=UINT64_MAX-8 && !totk_vpool_aliases_used() &&
+    int eligible=source<=UINT64_MAX-8 && !totk_vpool_range_aliased(source,8) &&
         nvn_dirty_tracked((void *)(uintptr_t)source,8);
     int hit=-1;
     if(eligible)for(unsigned i=0;i<g_mic_n;i++)if(g_mic[i].source==source){
