@@ -20,6 +20,10 @@ _Static_assert(sizeof(totk_mapping_request) == 0x28, "NVNmappingRequest stride")
 int totk_vpool_init(pool_t *pool);
 // Called by MemoryPoolFinalize. Returns 1 when it released the pool's host storage.
 int totk_vpool_fini(pool_t *pool);
+// A virtual pool whose first mapping may give it the physical pool's storage (see totk_vpool.c): registered at Initialize.
+void totk_vpool_track(const pool_t *virtual_pool);
+// An address of a tracked virtual pool's own storage left the host (texture, event, command memory, buffer or pool address).
+void totk_vpool_note_taken(const pool_t *pool);
 // All requests are validated before any mapping changes; returns 0 and leaves mappings intact on failure.
 int totk_vpool_map(pool_t *virtual_pool, int count, const totk_mapping_request *requests);
 // TOTK diagnostics: CPU address of the physical backing of a virtual-pool range (1 = mapped, *cpu set).
