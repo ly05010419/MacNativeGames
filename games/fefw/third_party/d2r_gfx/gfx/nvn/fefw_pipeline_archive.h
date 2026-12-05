@@ -109,7 +109,7 @@ static NSString *par_keys_file(NSString *name) { return [par_dir() stringByAppen
 static NSString *par_lock_file(void) { return [totk_rt_dir() stringByAppendingPathComponent:@"pipelines.lock"]; }   // never removed
 // 5 (2026-10-29): border and tile-read pipelines are keyed with their variant (nvn_mtl.m pso_archive_key); files of 4 held
 // some under the plain pipeline's key, which then missed in every session.
-#define PAR_SCHEMA 6   /* vertex fetches omit trailing lanes proven unused by the MSL */
+#define PAR_SCHEMA 7   /* shader libraries compiled at -O1 (avoids Metal -O2 switch-folding miscompilation) */
 /* What the folder's files are good for: the key format, the GPU and the OS. Not the translation chain (2026-11-15, user:
    "为什么要重建？这次必须重建吗？"): a new chain changes few shaders (v27 -> v28: 18 of 18,661 .metal files differ, the other
    18,643 byte-identical), and every pipeline taken from a file is made with MTLPipelineOptionFailOnBinaryArchiveMiss, which
