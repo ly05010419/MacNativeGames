@@ -21,3 +21,19 @@ def compose(plan, home):
     library = controller_mods._library(repo.REPO, spec, version, Path(home) / 'Library/Application Support/MacNativeGames')
     folder, record = mod_code.compose(library, mod_code.planned(library, game, True))
     return (['--mod', str(folder)] if folder else []), partial(mod_code.write_record, library.root, record)
+
+
+def pending(plan, home, app):
+    """True when the app was built with other code mods than the Mods page switches on now (mod_code.pending): then dropped
+    files make a full build, which merges them, not an express update, which keeps the app's code (2026-12-04: the Mods
+    page said "build again" and the build page ran an express update of the same code)."""
+    from tools.builder import controller_mods, mod_code, mod_tools
+    from tools.builder.games import PAGE_GAMES
+    game = plan.get('game')
+    if not ((game == 'totk' and plan.get('update')) or game in mod_code.CODE_GAMES):
+        return False
+    spec, version = PAGE_GAMES[game], controller_mods.LATEST[game]
+    if not mod_tools.supported(repo.REPO, spec, version):
+        return False
+    library = controller_mods._library(repo.REPO, spec, version, Path(home) / 'Library/Application Support/MacNativeGames')
+    return mod_code.pending(library, Path(app))

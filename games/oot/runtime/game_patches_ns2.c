@@ -19,6 +19,7 @@
 #include "mod_edits_guard.h"
 
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
+#include "oot_stub_area.h"   /* where this runtime's own code goes (not the text padding: code mods use it) */
 #include "oot_timestep.h"
 #else
 /* Other NS2 titles retain their native time-step policy. */
@@ -476,7 +477,7 @@ enum { OOT_OUTPUT_CELL = 64 };
 static void patch_oot_output_size(Module *m, uint64_t page) {
     const uint64_t site = 0x6505fc; uint32_t have; memcpy(&have, m->base + site, 4);
     if (have != 0x290227e8) runtime_fail("OOT output size site differs from verified update 131072");
-    uint64_t stub = ((m->text_end + 15) & ~15ULL) + 248 + 8 + 16 + 24 + 48, rx_end = (m->text_end + 0x3fff) & ~0x3fffULL;
+    uint64_t stub = oot_pad_begin(m) + 248 + 8 + 16 + 24 + 48, rx_end = oot_pad_end(m);
     int64_t pages = ((int64_t)page - (int64_t)(stub & ~4095ULL)) / 4096;
     uint32_t cell = (OOT_OUTPUT_CELL + (uint32_t)(page & 4095)) / 8;
     uint32_t code[7] = {
@@ -498,7 +499,7 @@ static void patch_oot_output_size(Module *m, uint64_t page) {
 static void patch_oot_scale_live(Module *m, uint64_t page) {
     const uint64_t site = 0x31d3ee4; uint32_t have; memcpy(&have, m->base + site, 4);
     if (have != 0xd3609c08) runtime_fail("OOT resolution apply site differs from verified update 131072");   /* ubfx x8, x0, #32, #8 */
-    uint64_t stub = ((m->text_end + 15) & ~15ULL) + 248 + 8 + 16 + 24, rx_end = (m->text_end + 0x3fff) & ~0x3fffULL;
+    uint64_t stub = oot_pad_begin(m) + 248 + 8 + 16 + 24, rx_end = oot_pad_end(m);
     int64_t pages = ((int64_t)page - (int64_t)(stub & ~4095ULL)) / 4096;
     uint32_t off = (uint32_t)(page & 4095), scale = (OOT_SCALE_CELL + off) / 4, apply = (OOT_SCALE_APPLY_CELL + off) / 4;
     uint32_t code[12] = {
@@ -532,7 +533,7 @@ static void patch_oot_fixed_res(Module *m) {
     uint32_t have, have_mov; memcpy(&have, m->base + site, 4); memcpy(&have_mov, m->base + scale_site, 4);
     if (have != 0x360041e8 || have_mov != 0x52a7f009) runtime_fail("OOT resolution sites differ from verified update 131072");
     /* After the 248 bytes of time-step veneers (oot_timestep.h), which stay reserved even with OOT_REALTIME=0. */
-    uint64_t stub = ((m->text_end + 15) & ~15ULL) + 248 + 8, rx_end = (m->text_end + 0x3fff) & ~0x3fffULL;
+    uint64_t stub = oot_pad_begin(m) + 248 + 8, rx_end = oot_pad_end(m);
     /* The scale is read from the data page (+48, after the time-step fields) so the settings panel can change it live. */
     uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
     int64_t pages = ((int64_t)page - (int64_t)(stub & ~4095ULL)) / 4096;
@@ -559,7 +560,7 @@ static void export_oot_fixed_res_ios(Module *m) {
     const uint64_t site = 0x805bd0, disabled = 0x80640c, scale_site = 0x806420;
     uint32_t have, have_mov; memcpy(&have, m->base + site, 4); memcpy(&have_mov, m->base + scale_site, 4);
     if (have != 0x360041e8 || have_mov != 0x52a7f009) runtime_fail("OOT resolution sites differ from verified update 131072");
-    uint64_t stub = ((m->text_end + 15) & ~15ULL) + 248 + 8, rx_end = (m->text_end + 0x3fff) & ~0x3fffULL;
+    uint64_t stub = oot_pad_begin(m) + 248 + 8, rx_end = oot_pad_end(m);
     uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
     int64_t pages = ((int64_t)page - (int64_t)(stub & ~4095ULL)) / 4096;
     uint32_t veneer[3] = { 0x90000009 | (((uint32_t)pages & 3) << 29) | ((((uint32_t)pages >> 2) & 0x7ffff) << 5), 0xb9400129 | (((OOT_SCALE_CELL + (uint32_t)(page & 4095)) / 4) << 10), oot_step_branch(stub + 8, scale_site + 4) };
@@ -581,8 +582,8 @@ static void patch_oot_aspect(Module *m) {
     if (getenv("TOTK_EXPORT_IOS")) return;
     const uint64_t site = 0x4c5334; uint32_t have; memcpy(&have, m->base + site, 4);
     if (have != 0xbd414260) runtime_fail("OOT aspect site differs from verified update 131072");
-    uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL, rx_end = (m->text_end + 0x3fff) & ~0x3fffULL;
-    uint64_t stub = ((m->text_end + 15) & ~15ULL) + 248 + 8 + 16;
+    uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL, rx_end = oot_pad_end(m);
+    uint64_t stub = oot_pad_begin(m) + 248 + 8 + 16;
     int64_t pages = ((int64_t)page - (int64_t)((stub + 4) & ~4095ULL)) / 4096;
     uint32_t code[6] = {
         0xbd414260,                                                                                   /* ldr s0, [x19, #0x140] */

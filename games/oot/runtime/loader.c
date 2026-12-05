@@ -324,6 +324,15 @@ static void verify_identity(int negative) {
  }
  need(checked>0,"nnMain identity reference missing");
 }
+/* The alignment gap between the key page and the patch area: this runtime's own code for Ocarina of Time's main goes
+   there on the Mac (oot_stub_area.h; the text padding is left to code mods). Read-execute like the patch area once it
+   holds code, otherwise left as mapped. */
+static int stub_gap_used(const Module *m) {
+ uint64_t a=m->key_off+0x4000,b=m->patch_off;
+ if(b<=a||b>m->file_size)return 0;
+ for(uint64_t k=a;k+8<=b;k+=8){uint64_t v;memcpy(&v,m->base+k,8);if(v)return 1;}
+ return 0;
+}
 static void seal(Module *m) {
  size_t rx=page_up(m->text_end),ro_end=m->data_off&~(size_t)0x3fff;
  need(rx<=ro_end,"text/data overlap");
@@ -337,9 +346,11 @@ static void seal(Module *m) {
  need(mprotect(m->base+m->key_off,0x4000,PROT_READ)==0,"key page R");
  size_t patch_end=page_up(m->file_size);
  need(mprotect(m->base+m->patch_off,patch_end-m->patch_off,PROT_READ|PROT_EXEC)==0,"patch RX");
+ if(stub_gap_used(m)){uint64_t g=m->key_off+0x4000;need(mprotect(m->base+g,m->patch_off-g,PROT_READ|PROT_EXEC)==0,"stub gap RX");sys_icache_invalidate(m->base+g,m->patch_off-g);}
  sys_icache_invalidate(m->base,rx);sys_icache_invalidate(m->base+m->patch_off,patch_end-m->patch_off);
 }
 static void check_permissions(Module *m) {
+ const int gap_code=stub_gap_used(m);
  mach_vm_address_t a=(uintptr_t)m->base,end=a+m->size;
  while(a<end) {
   mach_vm_size_t size=0;vm_region_basic_info_data_64_t info;mach_msg_type_number_t count=VM_REGION_BASIC_INFO_COUNT_64;mach_port_t obj=0;
@@ -349,7 +360,8 @@ static void check_permissions(Module *m) {
   uint64_t off=a-(uintptr_t)m->base;
   vm_prot_t expected=off>=page_up(m->file_size)?(VM_PROT_READ|VM_PROT_WRITE):
    (off<page_up(m->text_end)||off>=m->patch_off)?(VM_PROT_READ|VM_PROT_EXECUTE):
-   ((off>=page_up(m->text_end)&&off<(m->data_off&~0x3fffULL))||off==m->key_off)?VM_PROT_READ:(VM_PROT_READ|VM_PROT_WRITE);
+   ((off>=page_up(m->text_end)&&off<(m->data_off&~0x3fffULL))||off==m->key_off)?VM_PROT_READ:
+   (gap_code&&off>=m->key_off+0x4000&&off<m->patch_off)?(VM_PROT_READ|VM_PROT_EXECUTE):(VM_PROT_READ|VM_PROT_WRITE);
   need(info.protection==expected,"module permission mismatch");a+=size;
  }
 }

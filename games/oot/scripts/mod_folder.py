@@ -142,6 +142,16 @@ def install(mod, version, app, py, tree, *, say=print):
         staged.mkdir()
         copied = copy_tree(source, staged)
         manifest = _manifest(py, tree, staged, app, version, check=False)   # writes manifest.tsv inside the staged copy
+        try:                                # the 模型选择 page's list (OoT Character Select's names), beside the manifest
+            import importlib.util
+            spec = importlib.util.spec_from_file_location('oot_model_names', Path(__file__).with_name('model_names.py'))
+            model_names = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(model_names)
+            count = model_names.write(staged, app)
+            if count:
+                say(f'{count} character names for the 模型选择 page ({model_names.LIST})')
+        except Exception as e:              # the mod is installed either way; the page then says the list is missing
+            say(f'no character list for the 模型选择 page: {e}')
         # the tool names the folder it wrote into; that is the player's folder once the swap below is done, so name that
         manifest = [line.replace(str(staged), str(folder)) for line in manifest]
         if not (staged/'manifest.tsv').is_file():

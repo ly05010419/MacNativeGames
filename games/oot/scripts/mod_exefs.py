@@ -133,6 +133,7 @@ class Nso:
                 want = raw[SEGMENT_DIGESTS + 32 * index:SEGMENT_DIGESTS + 32 * (index + 1)]
                 if hashlib.sha256(payload).digest() != want:
                     raise ModError(f'{source}: {name} does not match the NSO header\'s own SHA-256 (not this version?)')
+        self.grow = [0, 0, 0]   # bytes of the padding after each segment that edits reach (segment_of): merged, it covers them
         self.image_size = max(segment.address + segment.size for segment in self.segments)
         self.image_size = max(self.image_size, self.segments[2].address + self.segments[2].size + self.bss)
 
@@ -159,20 +160,36 @@ class Nso:
         return image
 
     def segment_of(self, address, size, where):
-        """The segment an edit belongs to; an edit in a gap (the padding the build writes veneers into) is refused."""
+        """The segment an edit belongs to. Ocarina of Time (2026-12-04): an edit in the padding after a segment (up to the
+        next one) belongs to that segment, which grows to cover it: the padding after main's text is the community's
+        code cave (OoT Character Select, Squadala) and the one after rodata holds their constants; this runtime keeps
+        its own code out of both (runtime/oot_stub_area.h). The merged text then covers the cave, so the rewriter and
+        the runtime treat it as code (and code_map sorts out the mod's data there)."""
         for segment in self.segments:
             if segment.address <= address and address + size <= segment.address + segment.size:
                 return segment
-        text = self.segments[0]
-        following = [s.address for s in self.segments if s.address >= text.size]
-        limit = min(following) if following else self.image_size
-        if address < limit and address + size > text.size:
-            raise ModError(f'{where}: main+{address:#x}..{address + size:#x} is in the padding after main\'s text '
-                           f'(main+{text.size:#x}..{limit:#x}); the build writes its own patch veneers there')
+        starts = sorted(s.address for s in self.segments)
+        for index, segment in enumerate(self.segments):
+            end = segment.address + segment.size
+            following = [a for a in starts if a >= end]
+            limit = min(following) if following else end
+            if end <= address and address + size <= limit:
+                self.grow[index] = max(self.grow[index], address + size - end)
+                return segment
+            if address < limit and address + size > end and address >= segment.address:
+                raise ModError(f'{where}: main+{address:#x}..{address + size:#x} runs past the padding after main\'s '
+                               f'{segment.name} (main+{end:#x}..{limit:#x})')
         geometry = ', '.join(f'{s.name} {s.address:#x}..{s.address + s.size:#x}' for s in self.segments)
         raise ModError(f'{where}: main+{address:#x}..{address + size:#x} is outside main\'s segments ({geometry}); '
                        f'note that an IPS patch\'s offsets count the 0x100-byte NSO header (main address + 0x100) '
                        f'while a pchtxt\'s are main addresses already')
+
+    def merged_size(self, index):
+        """A segment as merged: retail, grown over the padding after it that edits reach (whole 4-byte words)."""
+        return self.segments[index].size + ((self.grow[index] + 3) & ~3)
+
+    def text_size(self):
+        return self.merged_size(0)
 
     def encode(self, image):
         """The module as an NSO file again: uncompressed segments, header fields and digests recomputed.
@@ -184,13 +201,14 @@ class Nso:
         struct.pack_into('<I', out, 0x0c, self.flags & ~(0b111 | 0x80))  # no segment is compressed any more (nor ZBIC)
         body, file_offset = bytearray(), HEADER_SIZE
         for index, segment in enumerate(self.segments):
-            data = bytes(image[segment.address:segment.address + segment.size])
-            struct.pack_into('<IIII', out, SEGMENT_TABLE + 16 * index, file_offset, segment.address, segment.size,
+            size = self.merged_size(index)
+            data = bytes(image[segment.address:segment.address + size])
+            struct.pack_into('<IIII', out, SEGMENT_TABLE + 16 * index, file_offset, segment.address, size,
                              struct.unpack_from('<I', self.raw, SEGMENT_TABLE + 16 * index + 12)[0])
-            struct.pack_into('<I', out, COMPRESSED_SIZES + 4 * index, segment.size)
+            struct.pack_into('<I', out, COMPRESSED_SIZES + 4 * index, size)
             struct.pack_into('<32s', out, SEGMENT_DIGESTS + 32 * index, hashlib.sha256(data).digest())
             body += data
-            file_offset += segment.size
+            file_offset += size
         return bytes(out) + bytes(body)
 
 
@@ -433,6 +451,40 @@ def _special(word, ins):
     return None
 
 
+def function_starts(image, text_size):
+    """main's function starts, from its eh_frame_hdr table (as third_party/d2r/patch_nso.py reads it), sorted; [] when
+    the image has no readable table (then no function counts as made unused)."""
+    try:
+        return _function_starts(image, text_size)
+    except (struct.error, KeyError, ValueError):
+        return []
+
+
+def _function_starts(image, text_size):
+    mod0 = struct.unpack_from('<I', image, 4)[0]
+    if bytes(image[mod0:mod0 + 4]) != b'MOD0':
+        return []
+    ehs = mod0 + struct.unpack_from('<i', image, mod0 + 16)[0]
+    if not 0 <= ehs <= len(image) - 12:
+        return []
+
+    def read(at, enc):
+        kind, rel = enc & 0xF, enc & 0x70
+        value, size = {0x3: (struct.unpack_from('<I', image, at)[0], 4), 0xB: (struct.unpack_from('<i', image, at)[0], 4),
+                       0x4: (struct.unpack_from('<Q', image, at)[0], 8)}[kind]
+        return value + (at if rel == 0x10 else ehs if rel == 0x30 else 0), size
+    _, penc, cenc, tenc = image[ehs:ehs + 4]
+    at = ehs + 4
+    _, size = read(at, penc); at += size
+    count, size = read(at, cenc); at += size
+    starts = set()
+    for _ in range(count):
+        start, size = read(at, tenc); at += size
+        _, size = read(at, tenc); at += size
+        starts.add(start)
+    return sorted(s for s in starts if s < text_size)
+
+
 def code_map(retail, merged, text_size):
     """(code words, data words, details) of the words in main's text the merge changed; ModError when the mod's code
     cannot be followed (see above)."""
@@ -457,8 +509,9 @@ def code_map(retail, merged, text_size):
             a = todo.pop()
             while a in changed and a not in seen and a not in known:
                 ins = dis(a)
-                if ins is None or VECTOR.search(ins.op_str):
-                    what = 'does not decode' if ins is None else f'is {ins.mnemonic} {ins.op_str}, not on the Switch 2\'s CPU'
+                if ins is None or ins.mnemonic == 'udf' or VECTOR.search(ins.op_str):
+                    what = ('does not decode' if ins is None else 'is udf, a trap' if ins.mnemonic == 'udf'
+                            else f'is {ins.mnemonic} {ins.op_str}, not on the Switch 2\'s CPU')
                     return None, f'main+{a:#x} {what}'
                 seen.add(a); words.append(a)
                 m = ins.mnemonic
@@ -476,14 +529,58 @@ def code_map(retail, merged, text_size):
                 a += 4
         return words, ''
 
-    code, hooks = set(), sorted(a for a in changed if retail[a:a + 4] != b'\0\0\0\0')
-    for hook in hooks:
-        words, why = walk(hook, code, True)
+    # Where the game's own code enters the mod (sure): a changed word after an unchanged instruction of main that runs
+    # on into it, or the target of an unchanged direct branch of main. The game executes these, so the mod's code there
+    # must decode and its control flow must be followable, or the mod is refused.
+    # A function of main the mod made unused (its first word now data: OoT Character Select puts 0x539 and strings over a
+    # dead node's function, keeping a few words that happen to equal main's) enters nothing: its unchanged words do not run.
+    import bisect
+    starts = function_starts(retail, text_size)
+    dead = {s for s in starts if s in changed and (dis(s) is None or dis(s).mnemonic == 'udf' or VECTOR.search(dis(s).op_str))}
+    def runs(a):
+        at = bisect.bisect_right(starts, a) - 1
+        return at < 0 or starts[at] not in dead
+    sure, retail_words = set(), memoryview(bytes(retail[:text_size & ~3])).cast('I')
+    for index, word in enumerate(retail_words):
+        a = index * 4
+        if a in changed or not runs(a):
+            continue
+        target = None
+        if word & 0x7C000000 == 0x14000000:
+            target = a + 4 * (((word & 0x3FFFFFF) ^ 0x2000000) - 0x2000000)
+        elif word & 0xFF000010 == 0x54000000 or word & 0x7E000000 == 0x34000000:
+            target = a + 4 * ((((word >> 5) & 0x7FFFF) ^ 0x40000) - 0x40000)
+        elif word & 0x7E000000 == 0x36000000:
+            target = a + 4 * ((((word >> 5) & 0x3FFF) ^ 0x2000) - 0x2000)
+        if target in changed:
+            sure.add(target)
+        if a + 4 in changed and word:
+            ins = next(md.disasm(bytes(retail[a:a + 4]), a), None)
+            if ins is not None and ins.mnemonic not in ENDS and ins.mnemonic != 'udf':
+                sure.add(a + 4)
+    code = set()
+    for entry in sorted(sure):
+        words, why = walk(entry, code, True)
         if words is None:
-            raise ModError(f'the code a hook of the mod runs cannot be followed ({why})')
+            raise ModError(f'the code the game enters at main+{entry:#x} cannot be followed ({why})')
         code.update(words)
+    # Where the game may enter (maybe): a changed word where main had code (a function's start reached through a
+    # pointer, a hook only an indirect branch reaches). A mod also stores data over a function it made unused (OoT
+    # Character Select: 0x539 over a dead node's pacibsp), so such a word is code only when its path decodes; the
+    # same for every address its code takes with adr / adrp+add (a function pointer, or a table).
+    hooks = sorted(sure | {a for a in changed if retail[a:a + 4] != b'\0\0\0\0'})
     entries, refused, grew = 0, 0, True
-    tried = set()
+    tried = set(sure)
+    for a in hooks:
+        if a in code or a in tried:
+            continue
+        tried.add(a)
+        words, _ = walk(a, code, False)
+        if words is None:
+            refused += 1
+            continue
+        entries += 1
+        code.update(words)
     while grew:
         grew = False
         for a in sorted(code):
@@ -508,7 +605,7 @@ def code_map(retail, merged, text_size):
     data = changed - code
     count = lambda words: dict(sorted(Counter(k for k in (_special(int.from_bytes(merged[a:a + 4], 'little'), dis(a))
                                                           for a in words) if k).items()))
-    details = dict(code_words=len(code), data_words=len(data), hooks=len(hooks), pointer_entries=entries,
+    details = dict(code_words=len(code), data_words=len(data), hooks=len(sure), pointer_entries=entries,
                    data_pointers=refused, special_in_code=count(code), special_in_data=sum(count(data).values()))
     return code, data, details
 
@@ -590,7 +687,7 @@ def apply(args):
     output.parent.mkdir(parents=True, exist_ok=True)
     encoded = nso.encode(image)
     output.write_bytes(encoded)
-    _, data, layout = code_map(nso.image(), image, nso.segments[0].size)
+    _, data, layout = code_map(nso.image(), image, nso.text_size())
     write_data_words(output.with_name(output.name + '.data'), data)
     back = Nso(output.read_bytes())
     if bytes(back.image()) != bytes(image):

@@ -126,6 +126,20 @@ class Code(Base):
         v = mod_library.validation(self.library, mod_id)
         self.assertEqual((v.valid, v.code, mod_code.includable(v)), (True, 'other_build', False))
 
+    def test_switched_on_code_makes_dropped_files_build_in_full(self):
+        # the Mods page said "build again" and the build page ran an express update of the same code (2026-12-04)
+        self.app.mkdir(parents=True, exist_ok=True)
+        self.assertFalse(code_mods.pending({'game': 'oot'}, self.tmp / 'home', self.app))      # no code either way
+        [mod_id] = self.add(self.source('Fast Travel', {}, f'@nsobid-{OOT_MAIN}\n@flag offset_shift 0x100\n@enabled\n10 00000000\n@stop\n'))
+        mod_code.set_code(self.library, mod_id, True, mod_library.validation(self.library, mod_id))
+        mod_library.save(self.library)
+        self.assertTrue(code_mods.pending({'game': 'oot'}, self.tmp / 'home', self.app))
+        _, record = code_mods.compose({'game': 'oot'}, self.tmp / 'home')
+        record(self.app)                                                                       # what a full build writes
+        self.assertFalse(code_mods.pending({'game': 'oot'}, self.tmp / 'home', self.app))
+        src = (REPO / 'tools/builder_jobs/build_job.py').read_text()
+        self.assertIn("same_version(plan, up) and not code_mods.pending(plan, home, out)", src)
+
     def test_no_code_folder_without_switched_on_code(self):
         self.assertEqual(code_mods.compose({'game': 'oot'}, self.tmp / 'home')[0], [])
 

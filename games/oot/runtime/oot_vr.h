@@ -559,7 +559,7 @@ static oot_guest_call *oot_vr_hook_dispatch(oot_hook_regs *r, uint64_t stub_retu
 static void oot_vr_hooks_install(Module *m, uint64_t pad, uint64_t page) {
     const uintptr_t b = (uintptr_t)m->base;
     const uint64_t body = pad + OOT_VR_HOOK_BODY, stubs = pad + OOT_VR_HOOK_STUBS, end = stubs + OOT_VR_HOOK_COUNT * OOT_HOOK_STUB_WORDS * 4;
-    const uint64_t limit = m->ro_off && m->ro_off < ((m->text_end + 0x3fff) & ~0x3fffULL) ? m->ro_off : (m->text_end + 0x3fff) & ~0x3fffULL;
+    const uint64_t limit = oot_pad_end(m);   /* oot_stub_area.h */
     if (end > limit || page + OOT_VR_HOOK_FN_CELL + 8 > m->size) runtime_fail("OOT VR: no room left for the hooks");
     for (uint64_t k = body; k < end; k++) if (m->base[k]) runtime_fail("OOT VR: text padding already in use (hooks)");
     for (uint64_t k = page + OOT_VR_HOOK_FN_CELL; k < page + OOT_VR_HOOK_FN_CELL + 8; k++) if (m->base[k]) runtime_fail("OOT VR: data page already in use (hooks)");
@@ -592,7 +592,7 @@ static void oot_vr_hooks_install(Module *m, uint64_t pad, uint64_t page) {
     }
     const uint64_t thunks_end = oot_bombs_thunks_install(m, end, limit);   /* two float thunks for the bombs' calls, after the stubs */
     const uint64_t lod_end = oot_lt_install(m, thunks_end, limit, page, body);   /* the depth sums' two veneers (row 18) */
-    fprintf(stderr, "[vr] OOT: %d small hooks on the shared body (%llu bytes of text padding left)\n", installed, (unsigned long long)(limit - lod_end));
+    fprintf(stderr, "[vr] OOT: %d small hooks on the shared body (%llu bytes of the stub area left, oot_stub_area.h)\n", installed, (unsigned long long)(limit - lod_end));
 }
 
 int runtime_oot_vr_hooks_on(void) { return oot_vr_hook_stubs != 0; }
@@ -614,8 +614,8 @@ static void oot_vr_install(Module *m) {
     if (player_have != OOT_VR_PLAYER_WORD) runtime_fail("OOT VR: the player update site differs from verified update 131072");
     if (fill_have != OOT_VR_FILL_WORD) runtime_fail("OOT VR: the view fill site differs from verified update 131072");
     if (place_have != OOT_VR_PLACE_WORD) runtime_fail("OOT VR: the actor place site differs from verified update 131072");
-    const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL, rx_end = (m->text_end + 0x3fff) & ~0x3fffULL;
-    const uint64_t pad = (m->text_end + 15) & ~15ULL, call_stub = pad + OOT_VR_CALL_STUB, fov_stub = pad + OOT_VR_FOV_STUB;
+    const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL, rx_end = oot_pad_end(m);
+    const uint64_t pad = oot_pad_begin(m), call_stub = pad + OOT_VR_CALL_STUB, fov_stub = pad + OOT_VR_FOV_STUB;
     const uint64_t player_stub = pad + OOT_VR_PLAYER_STUB, fill_stub = pad + OOT_VR_FILL_STUB, place_stub = pad + OOT_VR_PLACE_STUB;
     const uintptr_t b = (uintptr_t)m->base;
     uint32_t call[OOT_VR_CALL_WORDS], fov[OOT_VR_FOV_WORDS], player[OOT_VR_CALL_WORDS], fill[OOT_VR_CALL_WORDS], place[OOT_VR_CALL_WORDS];
