@@ -96,6 +96,7 @@ def _build(args):
            '--resources', resources, *fonts,
            '--shader-service', shader_tools / 'shader-service/totk_xlate',
            '--spirv-cross', shader_tools / 'spirv-cross/spirv-cross',
+           *(['--icon', args.icon] if getattr(args, 'icon', None) else []),
            '--out', out, '--work', getattr(args, 'record_work', None) or work, *(['--link-romfs'] if args.link_romfs else []),
            *(['--app'] if args.app else []))
     print(f'Private bundle built and linked: {out}')
@@ -117,6 +118,7 @@ def main():
         parser.add_argument('--' + name, required=True, type=Path)
     parser.add_argument('--fonts', type=Path, help='optional verified shared-font directory')
     parser.add_argument('--record-work', type=Path, help='common work root recorded by the container builder')
+    parser.add_argument('--icon', type=Path, help="optional AppIcon.icns made from the player's game file (extract_app_icon.py)")
     parser.add_argument('--link-romfs', action='store_true',
                         help='save disk space; the bundle then depends on the input RomFS path')
     parser.add_argument('--app', action='store_true', help='build a private macOS .app bundle')

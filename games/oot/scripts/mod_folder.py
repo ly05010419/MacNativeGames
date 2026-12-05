@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Replace a player's RomFS mod folder for one game version with a mod's romfs/, and write its manifest.
 
-The app loads a RomFS mod while it plays, from
-~/Library/Application Support/MacNativeGames/TOTK/mods/<version> (runtime/romfs.c through TOTK_ROMFS_MODS). A build with
+Ocarina of Time's own copy of games/totk/scripts/mod_folder.py (2026-12-04): the app loads a RomFS mod while it plays, from
+~/Library/Application Support/MacNativeGames/OcarinaOfTime/mods/oot (runtime/romfs.c through TOTK_ROMFS_MODS, which
+app/launcher.m sets); MNG Launcher's Mods page calls install() for it (tools/builder/mod_library.apply). A build with
 --mod merges the mod's code patches; this module puts the data half there, and only when the build was asked to:
 build_app.py --install-mod-romfs says that folder may be replaced. Nothing here runs for a build that leaves the flag out.
 
@@ -32,10 +33,8 @@ import time
 
 def mods_folder(version):
     """<data>/mods/<version>: where the launcher points the game for a player's RomFS mods (runtime/romfs.c,
-    TOTK_ROMFS_MODS). <data> is the game's own folder (app/launcher.m, GAME_FOLDER): BotW for Breath of the Wild's
-    versions, TOTK for the others."""
-    game = 'BotW' if version.startswith('botw') else 'TOTK'
-    return Path.home() / 'Library/Application Support/MacNativeGames' / game / 'mods' / version
+    TOTK_ROMFS_MODS). <data> is the game's own folder (app/launcher.m, GAME_FOLDER): OcarinaOfTime."""
+    return Path.home() / 'Library/Application Support/MacNativeGames/OcarinaOfTime/mods' / version
 
 
 class InstallError(RuntimeError):

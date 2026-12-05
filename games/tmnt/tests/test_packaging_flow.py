@@ -80,11 +80,13 @@ class PackagingFlow(unittest.TestCase):
                     output=Path(argv[argv.index('--output')+1]);output.mkdir()
                     (output/'romfs.bin').write_text('verified fixture')
                     (output/'index.json').write_text('{}')
+                if name=='extract_app_icon.py':   # the app icon from the game file (test_app_icon.py)
+                    Path(argv[argv.index('--output')+1]).write_bytes(b'icns'+(16).to_bytes(4,'big')+b'ic07'+(8).to_bytes(4,'big'))
             for iteration in range(2):
                 with mock.patch.object(sys,'argv',argv), mock.patch('subprocess.run',side_effect=extract) as run:
                     entry['main']()
                     calls=run.call_args_list
-                    self.assertEqual(len(calls),3 if iteration==0 else 1)
+                    self.assertEqual(len(calls),4 if iteration==0 else 1)   # exefs, romfs, icon, bundle; then the bundle
                     args=calls[-1].args[0]
                     self.assertEqual(args[args.index('--record-work')+1],work.resolve())
             self.assertEqual(marker.read_text(),'keep')

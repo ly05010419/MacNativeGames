@@ -16,7 +16,7 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCOPE = [ROOT / 'build_app.py', ROOT / 'update_runtime.py', ROOT / 'games/totk', ROOT / 'games/oot', ROOT / 'games/tmnt', ROOT / 'tools',
+SCOPE = [ROOT / 'build_app.py', ROOT / 'update_runtime.py', ROOT / 'games/totk', ROOT / 'games/oot', ROOT / 'games/fefw', ROOT / 'games/tmnt', ROOT / 'tools',
          # the ports MNG Launcher builds through their own scripts since 2026-12-01 (user: "加入 建议第一批"); Odyssey,
          # Animal Crossing and Echoes of Wisdom sign through tools/port_app/bundle.sign, which tools/ covers
          ROOT / 'games/xc3', ROOT / 'games/kirby', ROOT / 'games/mvdk', ROOT / 'games/wonder',
@@ -77,6 +77,10 @@ class SignedByBundleId(unittest.TestCase):
     def test_ocarina_signs_its_app_with_sign_app(self):
         source = (ROOT / 'games/oot/build.py').read_text()
         self.assertIn("build_app.sign_app(temporary,work/'logs')", source)
+
+    def test_fefw_signs_its_app_with_sign_app(self):
+        source = (ROOT / 'games/fefw/build.py').read_text()
+        self.assertIn("build_app.sign_app(temporary, work / 'logs')", source)
 
     # the Launcher's make_app.py names its bundle ID too: checked in launcher/tests
     # (tests/test_porting_contract.py)

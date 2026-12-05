@@ -133,25 +133,43 @@ def skyward_app(app):
         return False
 
 
-def ocarina_app(app):
+def _app_executable(app):
     try:
-        return plistlib.loads((app / 'Contents/Info.plist').read_bytes()).get('CFBundleExecutable') == 'OcarinaOfTime'
+        return plistlib.loads((Path(app) / 'Contents/Info.plist').read_bytes()).get('CFBundleExecutable')
     except (OSError, ValueError):
-        return False
+        return None
+
+
+def ocarina_app(app):
+    return _app_executable(app) == 'OcarinaOfTime'
+
+
+def fefw_app(app):
+    return _app_executable(app) == 'FortunesWeave'
+
+
+def _standalone_ns2_module(game):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(f'{game}_build', build_app.REPO / f'games/{game}/build.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _update_standalone_ns2(game, app, work, remake=False, shared=None):
+    os.environ['PATH'] = os.pathsep.join(build_app.TOOL_PATHS + [os.environ.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')])
+    build_app.codec_libraries()
+    _standalone_ns2_module(game).update_runtime(app, work, remake=remake, shared=shared)
 
 
 def update_ocarina(app, work, remake=False, shared=None):
-    """Ocarina of Time carries its own build, like build_app.build_oot. It gets the tool PATH main() gives the other games:
-    an update started from the app inherits the Finder's PATH, which has no /opt/homebrew/bin, so the build's
-    make_opening_overlay.py found no ffmpeg (#2074). It needs no ffmpeg since 2026-11-12 (webm_one_frame.py), and dav1d,
-    opus, libvpx and dav1d come from build_app.codec_libraries, which sets the prefixes its Makefile links them from."""
-    import importlib.util
-    os.environ['PATH'] = os.pathsep.join(build_app.TOOL_PATHS + [os.environ.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')])
-    build_app.codec_libraries()   # without it the make took Homebrew's opus and libvpx, and found no static dav1d
-    spec = importlib.util.spec_from_file_location('oot_build', build_app.REPO / 'games/oot/build.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module.update_runtime(app, work, remake=remake, shared=shared)   # shared: newest_shader_list
+    """Ocarina of Time carries its own build, like build_app.build_oot."""
+    _update_standalone_ns2('oot', app, work, remake=remake, shared=shared)
+
+
+def update_fefw(app, work, remake=False, shared=None):
+    """Fire Emblem: Fortune's Weave carries its own build, like build_app.build_fefw."""
+    _update_standalone_ns2('fefw', app, work, remake=remake, shared=shared)
 
 
 def app_identity(app):
@@ -692,13 +710,14 @@ def replace_native_5k(res, action, made, version='v143'):
 
 
 def oot_update_blocker(folder, app=None, remake=False):
-    """Why Ocarina of Time's update cannot run with this work folder ('' when it can): games/oot/build.py update_blocker,
-    the checks its update_runtime makes before it touches anything, for the shaders the App carries (shader_mode: a
-    quick App's update keeps only the title's). remake: the fast update's (--seed), which translates every shader again."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('oot_build_plan', build_app.REPO / 'games/oot/build.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    """Why Ocarina of Time's update cannot run with this work folder ('' when it can)."""
+    module = _standalone_ns2_module('oot')
+    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake)
+
+
+def fefw_update_blocker(folder, app=None, remake=False):
+    """Why Fire Emblem: Fortune's Weave's update cannot run with this work folder ('' when it can)."""
+    module = _standalone_ns2_module('fefw')
     return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake)
 
 
@@ -753,27 +772,31 @@ def plan(app, work=None):
         problem = skyward().blocker(app)
         return result('full' if problem else 'express', problem or 'SS: verified rewrite and shader translation inputs match',
                       game='ss', version='v65536', display_version='1.0.1', work=str(folder), work_why=why)
-    if ocarina_app(app):
+    port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else None)
+    if port_game:
+        port_info = {
+            'oot': ('Ocarina of Time', 'OcarinaOfTime_build', oot_update_blocker),
+            'fefw': ("Fire Emblem: Fortune's Weave", 'FortunesWeave_build', fefw_update_blocker),
+        }[port_game]
+        port_title, fallback_work, blocker_fn = port_info
         try:
-            folder, why = work_folder('OcarinaOfTime_build')
+            folder, why = work_folder(fallback_work)
         except BuildError as e:
-            return result('error', str(e), game='oot')
+            return result('error', str(e), game=port_game)
         # its update compiles shader libraries with Xcode's Metal compiler (build_shader_libs.py stops without it), which
         # the command line tools alone do not have: said here, so no update starts that would stop there (user 2026-11-17)
         if build_app.metal_compiler() is None:
-            return result('error', 'Ocarina of Time compiles its shaders with Xcode\'s Metal compiler: install the full Xcode '
+            return result('error', f"{port_title} compiles its shaders with Xcode's Metal compiler: install the full Xcode "
                           'and its Metal toolchain (Xcode > Settings > Components > Metal Toolchain, or xcodebuild '
-                          '-downloadComponent MetalToolchain)', game='oot', work=str(folder), work_why=why)
-        blocker = oot_update_blocker(folder, app)   # the checks its update makes before it touches anything
-        # a new translation chain or translator: the work folder translates every shader again, no game files or keys
-        # (the fast update; user 2026-11-17: "oot 加上"); only what that cannot mend needs the full build
-        if blocker and not oot_update_blocker(folder, app, remake=True):
-            return result('fast', 'Ocarina of Time: the startup shaders are of another translation chain or translator: every shader '
-                          'is translated again from the work folder (no game files or keys)', game='oot', work=str(folder), work_why=why)
+                          '-downloadComponent MetalToolchain)', game=port_game, work=str(folder), work_why=why)
+        blocker = blocker_fn(folder, app)
+        if blocker and not blocker_fn(folder, app, remake=True):
+            return result('fast', f'{port_title}: the startup shaders are of another translation chain or translator: every shader '
+                          'is translated again from the work folder (no game files or keys)', game=port_game, work=str(folder), work_why=why)
         if blocker:
-            return result('full', f'Ocarina of Time: {blocker}', game='oot', work=str(folder), work_why=why)
-        return result('express', 'Ocarina of Time: its shaders are of this repository\'s translation chain and its modules this repository\'s rewrites',
-                      game='oot', work=str(folder), work_why=why)
+            return result('full', f'{port_title}: {blocker}', game=port_game, work=str(folder), work_why=why)
+        return result('express', f"{port_title}: its shaders are of this repository's translation chain and its modules this repository's rewrites",
+                      game=port_game, work=str(folder), work_why=why)
     try:
         game, version = app_identity(app)
     except BuildError as e:
@@ -885,17 +908,22 @@ def main(argv):
             return skyward().update(app, work)
         except ValueError as e:
             raise BuildError(str(e)) from e
-    if ocarina_app(app):
+    port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else None)
+    if port_game:
+        port_title, fallback_work = {
+            'oot': ('Ocarina of Time', 'OcarinaOfTime_build'),
+            'fefw': ("Fire Emblem: Fortune's Weave", 'FortunesWeave_build'),
+        }[port_game]
         if args.native_5k or args.shader_libs:
-            raise BuildError('Ocarina of Time: --native-5k and --shader-libs are not supported (its update compiles its shader '
+            raise BuildError(f'{port_title}: --native-5k and --shader-libs are not supported (its update compiles its shader '
                              'libraries itself)')
-        work, why = (args.work.expanduser().resolve(), 'given with --work') if args.work else build_app.recorded_work_folder(app, 'OcarinaOfTime_build')
+        work, why = (args.work.expanduser().resolve(), 'given with --work') if args.work else build_app.recorded_work_folder(app, fallback_work)
         say(f'work folder {work} ({why})')
-        listfile, where = newest_shader_list('oot', work, args.list)
+        listfile, where = newest_shader_list(port_game, work, args.list)
         say(f'shader list: {listfile} ({where})')
-        # --seed: the fast update, every shader translated again; either way the list's variants the seed lacks are
-        # translated (games/oot/build.py shader_steps) and its pipelines made
-        return update_ocarina(app, work, remake=args.seed, shared=listfile)
+        if port_game == 'oot':
+            return update_ocarina(app, work, remake=args.seed, shared=listfile)
+        return update_fefw(app, work, remake=args.seed, shared=listfile)
     game, version = app_identity(app)
     if args.native_5k and version not in ('v143', 'botw160', 'botw190'):
         raise BuildError('--native-5k needs Tears of the Kingdom 1.4.3 or Breath of the Wild 1.6.0 / 1.9.0 on Mac')

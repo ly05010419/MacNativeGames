@@ -233,6 +233,8 @@ class Steps(Case):
             folder, source = Path(cmd[cmd.index('-o') + 1]), Path(cmd[-1])
             data = self.dlc1.read_bytes() if 'dlc' in name else b'decompressed ' + source.read_bytes()
             (folder / f'{source.stem}.nsp').write_bytes(data)
+        elif name == 'app-icon':
+            Path(cmd[cmd.index('--output') + 1]).write_bytes(b'icns from the control data')
         elif name == 'app':
             app = Path(next(c for c in cmd if c.startswith('APP='))[4:])
             shutil.rmtree(app, ignore_errors=True)
@@ -256,7 +258,7 @@ class Steps(Case):
         code, text = self.with_update('--dlc', self.dlc2, '--dlc', self.dlc1, '--shared-fonts', self.fonts)
         self.assertEqual(code, 0, text)
         self.assertEqual(self.names(), ['extract-exefs', 'rewrite-main', 'structck-main', 'rewrite-sdk', 'structck-sdk',
-                                        'romfs', 'addons', 'shader-tools', 'prepare', 'runtime', 'app'])
+                                        'romfs', 'addons', 'shader-tools', 'prepare', 'runtime', 'app-icon', 'app'])
         work, py, keys = self.work.resolve(), str(self.work.resolve() / 'venv/bin/python'), str(self.keys.resolve())
         exefs, rewritten = work / 'extracted/v262144/exefs', work / 'rewritten/v262144'
         self.assertEqual(self.command('extract-exefs'), [py, '-B', 'scripts/extract_exefs.py', str(self.update.resolve()),
@@ -275,6 +277,9 @@ class Steps(Case):
         self.assertEqual(self.command('shader-tools'), ['make', 'shader-tools', *common])
         self.assertEqual(self.command('prepare'), ['make', 'prepare', *common])
         self.assertEqual(self.command('runtime'), ['make', f'-j{os.cpu_count() or 4}', 'runtime', *common])
+        self.assertEqual(self.command('app-icon'), [py, '-B', 'scripts/extract_app_icon.py', str(self.game.resolve()),
+                                                    '--keys', keys, '--title', self.build.TITLE, '--output',
+                                                    str(work / 'build/AppIcon.icns')])
         partial = self.out.resolve().with_name('Unicorn Overlord.app.partial')
         self.assertEqual(self.command('app'), ['make', 'app', *common, f'APP={partial}'])
         for number, name in enumerate(('tools', 'code', 'data', 'shaders', 'runtime', 'app'), 1):
@@ -313,6 +318,32 @@ class Steps(Case):
         self.assertIn('3/6 data: no system shared fonts (the game draws with its own)', text)
         self.assertIn('3/6 data: no add-ons', text)
 
+    def test_the_app_carries_the_icon_from_the_players_game_file(self):
+        # MNG Launcher draws the case from the app's icon (launcher/ HomePage.swift picturePath): CFBundleIconFile in
+        # Contents/Resources; no game art is in the repository (tests/test_no_game_art.py)
+        code, text = self.with_update()
+        self.assertEqual(code, 0, text)
+        info = plistlib.loads((self.out / 'Contents/Info.plist').read_bytes())
+        self.assertEqual(info['CFBundleIconFile'], 'AppIcon')
+        self.assertEqual((self.out / 'Contents/Resources/AppIcon.icns').read_bytes(), b'icns from the control data')
+        verified = subprocess.run(['codesign', '--verify', '--strict', str(self.out)], capture_output=True, text=True)
+        self.assertEqual(verified.returncode, 0, verified.stderr)   # signed after the icon went in
+
+    def test_an_icon_that_cannot_be_read_leaves_the_default_one(self):
+        self.failing = 'app-icon'
+        code, text = self.with_update()
+        self.assertEqual(code, 0, text)
+        self.assertIn('6/6 app: no icon from the game file, the app gets the default one', text)
+        info = plistlib.loads((self.out / 'Contents/Info.plist').read_bytes())
+        self.assertNotIn('CFBundleIconFile', info)
+        self.assertFalse((self.out / 'Contents/Resources/AppIcon.icns').exists())
+
+    def test_an_nsz_base_gives_its_icon_from_the_decompressed_nsp(self):
+        game_nsz = nsp_with_ticket(self.tmp / 'base.nsz', BASE)
+        code, text = self.run_build('--update', self.update, '--work', self.work, '-o', self.out, base=game_nsz)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.command('app-icon')[3], str(self.work.resolve() / 'containers/base/base.nsp'))
+
     def test_a_work_folder_with_a_space_is_given_to_make_as_a_link_and_recorded_as_it_is(self):
         self.work = self.tmp / 'work folder'
         code, text = self.with_update()
@@ -328,7 +359,7 @@ class Steps(Case):
         self.calls.clear()
         code, text = self.with_update('--dlc', self.dlc1)   # fonts kept
         self.assertEqual(code, 0, text)
-        self.assertEqual(self.names(), ['shader-tools', 'prepare', 'runtime', 'app'])
+        self.assertEqual(self.names(), ['shader-tools', 'prepare', 'runtime', 'app'])   # the icon is kept too
         self.assertIn('2/6 code: the 1.05 code is already extracted and verified', text)
         self.assertIn('2/6 code: the rewritten modules are already verified', text)
         self.assertIn('3/6 data: the RomFS is already merged and verified', text)

@@ -2013,6 +2013,15 @@ static inline void m4_end_render(id<MTL4RenderCommandEncoder> e) {   // end of a
 typedef struct { char kind; uint32_t w, h, fmt, nc, nload, nstore, depth, dispatches; uint64_t draw0, pass; char key[128]; } pt_ent;
 #define PT_MAX 2048
 static _Atomic uint64_t g_cur_frame; static uint64_t g_stat_draw, g_stat_pass;   // tentative declarations, defined further down
+#ifdef GAME_BOTW   /* #2138: what this frame drew of the world, for its present (botw_transition_hold.h, botw_th_present) */
+#include "botw_transition_hold.h"
+static unsigned g_th_depth, g_th_dispatch;
+#define BOTW_TH_NOTE_DEPTH() (g_th_depth++)
+#define BOTW_TH_NOTE_DISPATCH() (g_th_dispatch++)
+#else
+#define BOTW_TH_NOTE_DEPTH() ((void)0)
+#define BOTW_TH_NOTE_DISPATCH() ((void)0)
+#endif
 static _Atomic uint64_t g_stat_views;   // texture views made for texture ids (mtl_view_stats; the long-frame log's detail)
 /* A one-off GPU result read before the GPU wrote it (TOTK_SYNC_LAG). The game reads what the GPU wrote into a pool after
    nvnMemoryPoolInvalidateMappedRange. With the sync lag its wait for the newest submission settles for the one before,
@@ -4295,6 +4304,7 @@ static _Atomic uint32_t g_mfx_target;
    Atomic so "flag dsnap_skip_ro 0|1" can A/B it without a restart; defined here so the flag
    parser and the draw path (far below) see the same object. */
 _Atomic int g_dsnap_skip_ro = 1;
+static int present_hold_flag(const char *name, int v);
 void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "dsnap_skip_ro")) {
         atomic_store(&g_dsnap_skip_ro, v != 0);
@@ -4444,6 +4454,7 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name,"cam_poke_size")) { atomic_store(&g_cam_poke_size, v); return; }
     if (!strcmp(name,"cam_poke_off")) { atomic_store(&g_cam_poke_off, v); MLOG("[flag] cam_poke_off = %#x", v); return; }
     if (!strcmp(name,"cam_poke_pct")) { atomic_store(&g_cam_poke_pct, v > 0 ? v : 100); MLOG("[flag] cam_poke_pct = %d (view block copies made so far %llu)", v, (unsigned long long)atomic_load(&g_cam_poke_n)); return; }
+    if (present_hold_flag(name, v)) return;   // present_hold, present_late_* (#2389)
     if (!strcmp(name,"rs_spin_us")) { atomic_store(&g_rs_spin_flag,(uint64_t)MAX(0,v)*1000ull); MLOG("[flag] rs_spin_us = %d (0 = default): the encode stage's wait on an empty queue before it sleeps",v); return; }
     if (!strcmp(name,"raw_index")) { atomic_store(&g_raw_index,v!=0); MLOG("[flag] raw_index = %d",v!=0); return; }
     if (!strcmp(name,"raw_range_cache")) { atomic_store(&g_raw_range_cache,v!=0); MLOG("[flag] raw_range_cache = %d",v!=0); return; }
@@ -4718,6 +4729,50 @@ void mtl_wb_storage_reused(const uint8_t *mem, uint64_t n) {
     if (!nl) return;
     static _Atomic uint64_t seen; if (atomic_fetch_add(&seen, (uint64_t)nl) < 8) MLOG("[writeback] a new texture object over %p (%llu bytes): %d earlier renderings written back first", (const void *)mem, (unsigned long long)n, nl);
     wb_write_list(list, nl, 0);
+}
+/* A finalized serial's texture made again (a texture-pool slot or a recording still names it; its host texture went with
+   nvnTextureFinalize, mtl_tex_release): on hardware the descriptor reads the memory, which holds the GPU's rendering. Here
+   that rendering may still be only in the Metal texture its write-back record keeps (wb_note; nothing writes it back until
+   an invalidate or a new texture object over the memory), and an upload from the pool bytes made the texture from bytes
+   the rendering never reached. Ocarina of Time's terrain tile normal maps (260x260 RG8, 9 levels): user-tile-1 2026-12-03,
+   ser=605922 rendered at f20253 and made again at f74683 from the pool bytes with no write-back in between; 2026-12-02 a
+   ground of crossed streaks from a tile normal map all zero in memory and in Metal, until a reload. The newest pending
+   rendering of exactly this memory and layout is taken instead (in queue order, so even one still running is read after
+   it), unless the CPU wrote the memory since (its bytes are newer: as wb_write_list decides). The record stays, so an
+   invalidate still writes the rendering back. Returns a strong reference, or nil: upload from the pool bytes. */
+static uint64_t g_wb_adopted;
+static id<MTLTexture> wb_pending_render(const tex_t *t, uint64_t *from_serial) {
+    if (!t->mem || !t->L.size || !atomic_load(&g_wb_on) || !serial_is_dead(t->serial)) return nil;
+    id<MTLTexture> mt = nil; uint64_t stamp = 0, ser = 0; uint8_t *snap = NULL; uint32_t snap_n = 0;
+    pthread_mutex_lock(&g_smu);
+    wb_ent *best = NULL;
+    for (uint32_t i = 0; g_wb.n && g_wb.vals && i < g_wb.cap; i++) {
+        wb_ent *e = g_wb.vals[i];
+        if (!e || e->t.mem != t->mem || e->t.L.size != t->L.size || e->t.d.format != t->d.format || e->t.d.width != t->d.width || e->t.d.height != t->d.height ||
+            e->t.d.depth != t->d.depth || e->t.d.levels != t->d.levels || e->t.d.target != t->d.target || e->t.d.samples != t->d.samples) continue;
+        if (!best || e->stamp > best->stamp) best = e;
+    }
+    if (best) {
+        id o = (__bridge id)best->obj; mt = [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : o;
+        stamp = best->stamp; ser = best->t.serial;
+        if (best->snap && best->snap_n == t->L.size && (snap = malloc(best->snap_n))) { memcpy(snap, best->snap, best->snap_n); snap_n = best->snap_n; }
+    }
+    pthread_mutex_unlock(&g_smu);
+    if (!mt) { free(snap); return nil; }
+    uint32_t pf = 0; uint8_t swz[4];
+    int same = [mt conformsToProtocol:@protocol(MTLTexture)] && nvn_fmt_to_mtl(t->d.format, &pf, swz) && pf == (uint32_t)mt.pixelFormat && mt.width == t->d.width && mt.height == t->d.height &&
+               mt.mipmapLevelCount == (t->d.levels ? t->d.levels : 1u) && mt.sampleCount <= 1;
+    int fresh = same && (!nvn_dirty_since(t->mem, t->L.size, stamp) || (snap && !memcmp(snap, t->mem, snap_n)));   // the CPU's bytes are not newer
+    free(snap);
+    if (!fresh) {
+        if (same) { static _Atomic unsigned skipped; if (atomic_fetch_add(&skipped, 1) < 8) MLOG("[writeback] finalized ser=%llu made again from the pool bytes: the CPU wrote them after the GPU rendering of ser=%llu", (unsigned long long)t->serial, (unsigned long long)ser); }
+        return nil;
+    }
+    *from_serial = ser;
+    uint64_t k = ++g_wb_adopted;
+    if (k <= 8 || k % 100 == 0) MLOG("[writeback] finalized ser=%llu %ux%u nvnfmt=%#x lv%u made again: took the GPU rendering of ser=%llu not yet written back, not the pool bytes (%llu so far)",
+                                     (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, t->d.levels, (unsigned long long)ser, (unsigned long long)k);
+    return mt;
 }
 /* A memory pool is finalized: pending renderings into its bytes are dropped. The game has given the range back to its
    allocator, which hands it to something else (a sead heap object, another pool); a later invalidate over that address
@@ -6342,6 +6397,17 @@ static void *tex_mtl_p(const tex_t *ct) {
             else { free(pk->edge); pk->edge = NULL; }   // TOTK (#90): the bytes kept belong to the upload that failed
             return (__bridge void *)pk->tex;
         }
+        { uint64_t from = 0; id<MTLTexture> rendered = wb_pending_render(t, &from);   // a finalized serial made again: its rendering, not stale pool bytes
+          if (rendered) {
+              TILELOG(t, "made again from the pending GPU render of ser=%llu (not the pool bytes)", (unsigned long long)from);
+              NvPkg *npk = [NvPkg new]; pk = npk;
+              pk->lo = (uintptr_t)t->mem; pk->hi = pk->lo + t->L.size; BOTW_PKG_WB_SEEN(pk)
+              pk->tex = rendered; pk->stamp = pk->seen = nvn_dirty_now(); pk->csub = g_sub_serial;
+              serial_put(t->serial, pk);
+              pk->owned = 1;   // the GPU's content: never re-uploaded over, never recycled by NvPkg's dealloc (the write-back record still holds it)
+              if (serial_is_dead(t->serial)) dead_put_note(t);
+              return (__bridge void *)pk->tex;
+          } }
         TILELOG(t, "first upload from the pool bytes");
         NvPkg *npk = [NvPkg new]; pk = npk;
         pk->lo = (uintptr_t)t->mem; pk->hi = pk->lo + t->L.size; BOTW_PKG_WB_SEEN(pk)
@@ -7536,6 +7602,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
     }
     // clear_only：0 全挂 1 只为清除 2 深度模板都不挂 3 只挂模板 4 只挂深度（3 / 4 由 pass_ds_need 前瞻证明整通道只用那一项）
     // clear_only: 0 attach all 1 only for clears 2 neither depth nor stencil attached 3 stencil only 4 depth only (3 / 4: the pass_ds_need lookahead proves the whole pass uses only that one)
+    if (R.rt.depth && clear_only != 2 && (R.clear_d || R.clear_s)) BOTW_TH_NOTE_DEPTH();   // #2138: this frame cleared a depth-stencil target
     if (R.rt.depth && clear_only == 3) {   // 只挂模板：合一格式的深度平面不进 tile、不读不写（Metal 允许深度附件空、模板附件挂合一贴图） | Stencil only: the depth plane of the combined format does not enter the tile and is neither read nor written (Metal allows an empty depth attachment with the combined texture on the stencil attachment)
         attach(sa, R.rt.depth, &R.rt.dview, R.rt.has_dview);
         MTLPixelFormat pf = sa.texture.pixelFormat;
@@ -8055,9 +8122,13 @@ static int warm_resident_mode(void) {   // nvn_warm_resident.h: everything on th
     if (v < 0) {
 #if TARGET_OS_IPHONE
         const int fallback = WARM_RESIDENT_TITLE_LOCAL;
-#elif defined(GAME_OOT)
+#elif defined(GAME_OOT) || defined(GAME_BOTW190)
         /* user 2026-11-16: "launcher 里 增加一个 CheckBox 叫 开启省内存模式 我可以随时打开和关闭"; default on since the night
-           ("目标 12g": every list kept is 12.4-13.1 GB on the user's route, the saver 10.5-11.6; nvn_warm_resident.h) */
+           ("目标 12g": every list kept is 12.4-13.1 GB on the user's route, the saver 10.5-11.6; nvn_warm_resident.h).
+           Breath of the Wild 1.9.0 on the Mac, a recorded Kakariko route at 3840x2160, two runs each: footprint about 600 MB
+           lower and peak RSS about 1.3 GB lower, frame times and the long frames around the world entry the same; the
+           first start without a played list had about 370 ms more of long frames at the entry. Other regions not measured;
+           1.6.0 (not measured) keeps every list. */
         char word[32] = "";
         int saver = runtime_setting_word && runtime_setting_word(WARM_SAVER_FILE, word, sizeof word) ? warm_saver_word(word) : WARM_SAVER_DEFAULT;
         if (saver < 0) { MLOG("【红】%s 写的是“%s”：只认 on / off，按默认（%s）", WARM_SAVER_FILE, word, WARM_SAVER_DEFAULT ? "开" : "关"); saver = WARM_SAVER_DEFAULT; }
@@ -12773,8 +12844,9 @@ static void offline_depth_mode(const char *depth) {
    TOTK_PIPELINE_ARCHIVE_HOST=1, run from the app's own build folder, makes them from the libraries the Mac game loads
    itself (shader-libs, shader_lib_prebuilt) in files of the Mac's size; they are this Mac's GPU code already, so they go
    into the app as they are. The JSON names the GPU architecture the files are for. */
-/* The window closes (frontend.m, before _exit): what the Metal 4 archive captured and has not written yet (the timer
-   writes 10 s after the last capture) is written now, waiting up to 10 s. Nothing to do for other games. */
+/* The window closes (frontend.m, before _exit, which skips atexit): the device list's queued rows are written, in every
+   game; and in Ocarina of Time what the Metal 4 archive captured and has not written yet (the timer writes 10 s after the
+   last capture) is written now, waiting up to 10 s. */
 void mtl_pipeline_archive_quit(void) {
     dispatch_sync(pso_user_queue(), ^{});   // the device list's last rows (pso_user_record)
 #ifdef PSO4_BUILT
@@ -17940,6 +18012,7 @@ static void clear_ds_core(id<MTL4RenderCommandEncoder> en, const uint32_t cfmt[8
     enc_r_draw(en, MTLPrimitiveTypeTriangle, 0, 3);
 }
 static void clear_ds_quad(const p_clear_ds *c) {
+    BOTW_TH_NOTE_DEPTH();   // #2138
     mtk_pass_plain_draw();
     gpu_path_on("TOTK_GPU_MIDCLEAR", "mid-pass / masked / scissored depth-stencil clear");
     if (g_enc && ((c->depth_mask && !g_pass.hd) || (c->stencil_mask && !g_pass.hs))) rp_end();
@@ -20788,6 +20861,7 @@ static int ind_split(void) {
 }
 static uint64_t g_ind_splits;
 static void dispatch(const p_dispatch *dp) {
+    BOTW_TH_NOTE_DISPATCH();   // #2138: the frame computes (the world's frames do; the cleared transition frames do not)
     /* An empty grid has no invocations. Metal's direct-dispatch API rejects
        zero dimensions (BotW's ordinary loading path submits them), so leave
        the current encoder and its pending work unchanged. A recorded indirect
@@ -21961,6 +22035,7 @@ void mtl_grab_next_present(void (^cb)(CGImageRef img)) { pthread_mutex_lock(&g_s
 // The game frame the player's capture button wants (screenshot.h, the front ends' screenshot_picture): at the next present the source texture src (before the output upscale, no letterbox bars) is copied whole into a shared buffer, and the feedback handler hands out a CGImage once the GPU is done; an HDR or unexpected source frame falls back to the whole-window (drawable) copy for now.
 #include "nvn_capture_region.h"
 #include "nvn_present_ring_region.h"
+#include "nvn_present_hold.h"
 static void (^g_grab_game_cb)(CGImageRef img);
 void mtl_grab_next_game_frame(void (^cb)(CGImageRef img)) { pthread_mutex_lock(&g_shotq_mu); g_grab_game_cb = [cb copy]; pthread_mutex_unlock(&g_shotq_mu); }
 /* The window picture re-rendered offscreen by the legacy encoder: only for presents that draw no drawable
@@ -22942,13 +23017,50 @@ static int pring_whole(void) { static int v = -1; if (v < 0) { const char *e = g
 static double present_min_duration(double period) {
     static double tick; static unsigned n;   // the refresh interval, read again every 240 pictures (the window may move)
     if (!tick || ++n % 240 == 0) { int hz = mtl_display_hz(); tick = hz > 0 ? 1.0 / hz : 0; }
-    if (tick <= 0 || period < tick * 0.98) return period;
-    double whole = floor(period / tick + 0.02) * tick;
-    return whole - fmin(0.001, tick / 4);
+    return nvn_present_min_duration(period, tick);   // the display link's hold uses the same rounding (nvn_present_hold.h)
 }
 #endif
+/* The display link's hold of a picture (#2389, nvn_present_hold.h): a game frame held to a rate of two or more refreshes
+   (the frame lock, the interpolation holds, the game's own present interval) stays on screen for its whole-refresh
+   period, as presentAfterMinimumDuration does without the display link (which the link's drawables refuse). On by
+   default; DM_PRESENT_HOLD=0 or "flag present_hold 0" turns it off (the old pairing, for comparison in one run). Mac only:
+   the iPhone / iPad keep the callback as it was. g_hold under g_pq_mu. */
+static nvn_hold_state g_hold;
+static _Atomic int g_hold_on = -1;
+static _Atomic unsigned g_link_paced_ticks;   // hle_nvn.c nvnWindowAcquireTexture: ticks the frame being made was paced on the display link (0: not by the link)
+void mtl_link_paced_ticks(unsigned n) { atomic_store(&g_link_paced_ticks, n); }
+static int hold_on(void) {
+    int v = atomic_load(&g_hold_on);
+    if (v < 0) { const char *e = getenv("DM_PRESENT_HOLD"); v = !(e && !strcmp(e, "0")); atomic_store(&g_hold_on, v);
+        MLOG("显示节拍：画面按整拍周期留住 %s（DM_PRESENT_HOLD=0 / flag present_hold 0 关）", v ? "开" : "关"); }
+    return v;
+}
+/* Diagnostic, off by default (#2389): every Nth game frame late, to provoke the pairing on any display. DM_PRESENT_LATE=
+   N,handover_us[,copy_us]; at run time "flag present_late_n N" (0 = off), "flag present_late_us U" (the game hands the
+   frame over U us late: mtl_present waits before queueing it) and "flag present_late_copy_us U" (the link callback waits
+   U us before encoding its copy into the drawable: a copy that ends late). */
+static _Atomic int g_late_n = -1, g_late_handover_us, g_late_copy_us;
+static _Atomic uint64_t g_late_k, g_late_done;
+static int late_n(void) {
+    int v = atomic_load(&g_late_n);
+    if (v < 0) { int n = 0, h = 0, c = 0; const char *e = getenv("DM_PRESENT_LATE");
+        if (e && sscanf(e, "%d,%d,%d", &n, &h, &c) >= 2 && n > 0) { atomic_store(&g_late_handover_us, h); atomic_store(&g_late_copy_us, c);
+            MLOG("DM_PRESENT_LATE（诊断）：每第 %d 帧交帧晚 %d us、拷贝晚 %d us", n, h, c); } else n = 0;
+        atomic_store(&g_late_n, n); v = n; }
+    return v;
+}
+static void late_sleep(int us) { if (us > 0) { struct timespec ts = {us / 1000000, (long)(us % 1000000) * 1000}; nanosleep(&ts, NULL); atomic_fetch_add(&g_late_done, 1); } }
+/* "flag present_hold 0|1" and the late-frame diagnostic's flags (DM_PRESENT_LATE); 1 if the name was one of them. */
+static int present_hold_flag(const char *name, int v) {
+    if (!strcmp(name,"present_hold")) { atomic_store(&g_hold_on, v != 0); MLOG("[flag] present_hold = %d: a picture held to two or more refreshes stays up its whole-refresh period on the display link (#2389); skipped ticks so far %llu", v != 0, (unsigned long long)g_hold.skipped); return 1; }
+    if (!strcmp(name,"present_late_n")) { (void)late_n(); atomic_store(&g_late_n, v > 0 ? v : 0); MLOG("[flag] present_late_n = %d (0 = off): every Nth game frame late (hand-over %d us, copy %d us; diagnostic)", v > 0 ? v : 0, atomic_load(&g_late_handover_us), atomic_load(&g_late_copy_us)); return 1; }
+    if (!strcmp(name,"present_late_us")) { (void)late_n(); atomic_store(&g_late_handover_us, MAX(0, MIN(v, 100000))); MLOG("[flag] present_late_us = %d: the late frames are handed over that much later (diagnostic)", atomic_load(&g_late_handover_us)); return 1; }
+    if (!strcmp(name,"present_late_copy_us")) { (void)late_n(); atomic_store(&g_late_copy_us, MAX(0, MIN(v, 100000))); MLOG("[flag] present_late_copy_us = %d: the late frames' copies into the drawable start that much later (diagnostic)", atomic_load(&g_late_copy_us)); return 1; }
+    return 0;
+}
 static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t ticket, const int crop[4], __strong id<CAMetalDrawable> supplied, double target_ts, int interp) {
     if (g_present_stall_ns) { struct timespec ts = {0, (long)g_present_stall_ns}; nanosleep(&ts, NULL); }
+    { int ln = late_n(); if (ln > 0 && interp < 0 && ticket % (uint64_t)ln == 0) late_sleep(atomic_load(&g_late_copy_us)); }   // DM_PRESENT_LATE (diagnostic): this copy late
     g_present_n++;
     /* TOTK: the FPS box counts game presents per second and, while MetalFX interpolates, the generated frames shown as
        well ("FPS 50+50"): the user found the plain displayed count misleading on the phone ("the number looks good, it
@@ -23349,9 +23461,9 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
             for (int i = 1; i < 300; i++) { double v = a[i]; int j = i - 1; while (j >= 0 && a[j] > v) { a[j + 1] = a[j]; j--; } a[j + 1] = v; }
             double b[300]; memcpy(b, e2e, sizeof b); int nb = e2e_n < 300 ? (int)e2e_n : 300; if (nb < 1) nb = 1;
             for (int i = 1; i < nb; i++) { double v = b[i]; int j = i - 1; while (j >= 0 && b[j] > v) { b[j + 1] = b[j]; j--; } b[j + 1] = v; }
-            MLOG("显示节拍 至 %llu：节拍 300、出图 %llu、空节拍 %llu、合并丢弃旧帧 %llu；提交领先目标上屏 p50 %.3f ms / 最小 %.3f ms；游戏帧入队到目标上屏 p50 %.3f ms / 最小 %.3f / 最大 %.3f ms",
+            MLOG("显示节拍 至 %llu：节拍 300、出图 %llu、空节拍 %llu、合并丢弃旧帧 %llu；提交领先目标上屏 p50 %.3f ms / 最小 %.3f ms；游戏帧入队到目标上屏 p50 %.3f ms / 最小 %.3f / 最大 %.3f ms；按整拍周期留住画面跳过节拍 %llu（诊断晚帧 %llu）",
                  (unsigned long long)g_link_tick_n, (unsigned long long)g_present_n, (unsigned long long)(g_link_tick_n - g_present_n),
-                 (unsigned long long)g_link_dropped, a[149], a[0], b[nb / 2], b[0], b[nb - 1]);
+                 (unsigned long long)g_link_dropped, a[149], a[0], b[nb / 2], b[0], b[nb - 1], (unsigned long long)g_hold.skipped, (unsigned long long)atomic_load(&g_late_done));
         }
     }
     [g_q4 signalDrawable:dr];
@@ -23386,7 +23498,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
 // Swapchain texture return: before AcquireTexture gets a texture it waits for the ticket of that texture's previous present to be processed (mtl_present_wait), after which the commands the game draws into it
 // are necessarily ordered after that blit on the GPU queue.
 #define PQ 8
-typedef struct { tex_t t; double period; uint64_t frame; int crop[4]; double t_in; int interp, interp_shown; double interp_ts; int ring; } pq_item;   // interp (TOTK_MFX): output slot of the frame shown before this one, or -1; interp_ts: the refresh it was shown at   // t_in：游戏把这一帧交进出图队列的时刻（CACurrentMediaTime） | t_in: the time the game handed this frame into the present queue (CACurrentMediaTime)
+typedef struct { tex_t t; double period; uint64_t frame; int crop[4]; double t_in; int interp, interp_shown; double interp_ts; int ring; unsigned paced; } pq_item;   // paced: display ticks the frame was paced on (mtl_link_paced_ticks; 0 = not by the link)   // interp (TOTK_MFX): output slot of the frame shown before this one, or -1; interp_ts: the refresh it was shown at   // t_in：游戏把这一帧交进出图队列的时刻（CACurrentMediaTime） | t_in: the time the game handed this frame into the present queue (CACurrentMediaTime)
 static pq_item g_pq[PQ];
 static uint64_t g_pq_in;
 static int present_now(const tex_t *, double, uint64_t, uint64_t, const int[4], id<CAMetalDrawable>, double, int);
@@ -23441,8 +23553,20 @@ __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
            two pictures share the frame's time evenly (30+30 on a 100 Hz display: two refreshes later, not one; half the
            refresh rate and uncapped: the next refresh). Until then the interpolated picture stays up. */
         int hz = mtl_display_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);   // the window may change display
-        if (tts < ip->interp_ts + ip->period / 2 - tick / 2) { pthread_mutex_unlock(&g_pq_mu); return; }
+        if (!nvn_interp_game_due(ip->interp_ts, ip->period, tick, tts)) { pthread_mutex_unlock(&g_pq_mu); return; }
     }
+#if !TARGET_OS_IPHONE
+    /* #2389: the first picture of a game frame (its interpolated one, or the frame itself) waits until the previous game
+       frame's picture has been up for its whole-refresh period, counted from when it went up (its target, moved by the
+       refreshes it went up late: presentedTime, or the end of its copy). The frame stays queued for a later tick. */
+    if ((interp >= 0 || ip->interp < 0) && ip->paced >= 2 && tts > 0 && hold_on()) {
+        int hz = mtl_display_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);
+        uint64_t g = g_hold.game_ticket; pres_ent pe = g_pres[g % PRING]; pdiag_ent de = g_pdiag[g % PRING];
+        if (nvn_hold_skip(&g_hold, tts, ip->period, tick, pe.n == g ? pe.t : 0, de.n == g ? de.blit_end : 0)) { pthread_mutex_unlock(&g_pq_mu); return; }
+    }
+    if (interp >= 0) nvn_hold_note_first(&g_hold, tts, ticket);
+    else { if (ip->interp < 0) nvn_hold_note_first(&g_hold, tts, ticket); nvn_hold_note_game(&g_hold, tts, ticket); }
+#endif
     if (interp >= 0) { ip->interp_shown = 1; ip->interp_ts = tts; }
     pq_item it = *ip; g_link_it_tin = it.t_in;
     if (interp < 0) g_pdiag[ticket % PRING] = (pdiag_ent){ticket, it.t_in, CACurrentMediaTime(), tts, 0, (int)(ticket - first)};   // the pacing record (@pq_* columns)
@@ -23588,6 +23712,27 @@ void mtl_link_pause(int on);
 // When turned on, also clear the frames already queued: the system first stops the display-link callback and only afterwards notifies about going to the background, and in that gap the game has already filled the swapchain and is stuck at "before acquiring the next texture, wait for its previous present to be processed"
 // (hle_nvn.c nvnWindowAcquireTexture -> mtl_present_wait). Without clearing, the game cannot advance a single tick during those 2.5 seconds of waiting for the save, and the save is not written (the same pattern three times in player logs: 3 frames queued, 0 submits)
 void mtl_present_discard(int on) { atomic_store(&g_present_discard, on != 0); if (on) present_drop_for_suspend(); }
+#ifdef GAME_BOTW
+/* #2138 (botw_transition_hold.h): 1 = leave this frame's present out, the screen keeps the last world picture. Called at
+   every present (the frame's counters start over); allowed = 0 (frame interpolation, no window texture) only keeps count. */
+double runtime_frame_step_seconds(void) __attribute__((weak));   // runtime/game_patches_botw.c: the game time this frame added
+static int botw_th_present(int allowed) {
+    static botw_th_state st; static uint64_t draw0, held, first, last, transitions; static int on = -1, run;
+    if (on < 0) { const char *e = getenv("TOTK_TRANSITION_HOLD"); on = !(e && !strcmp(e, "0")); if (!on) MLOG("[botw] #2138 transition hold off (TOTK_TRANSITION_HOLD=0)"); }
+    uint64_t draws = g_stat_draw - draw0, frame = atomic_load(&g_cur_frame); draw0 = g_stat_draw;
+    unsigned depth = g_th_depth, comp = g_th_dispatch; g_th_depth = g_th_dispatch = 0;
+    double step = runtime_frame_step_seconds ? runtime_frame_step_seconds() : 0;
+    int hold = botw_th_decide(&st, depth, comp, draws, step) && on && allowed;
+    if (hold) { if (!run++) first = frame; last = frame; held++; }
+    else if (run) {   // one line per transition (the first 20, then every 100th): which frames were left out
+        if (++transitions <= 20 || transitions % 100 == 0)
+            MLOG("[botw] #2138 frames F%llu..F%llu not presented (%d): no world drawn, inside the 30 Hz frame after the last world frame; next presented F%llu (%llu draws); %llu frames in %llu transitions",
+                 (unsigned long long)first, (unsigned long long)last, run, (unsigned long long)frame, (unsigned long long)draws, (unsigned long long)held, (unsigned long long)transitions);
+        run = 0;
+    }
+    return hold;
+}
+#endif
 /* TOTK_MFX: at the game's present (game thread; this frame's submission is committed, the next one not yet started):
    remember the presented texture for the canvas search, encode motion vectors and the interpolated frame between the
    previous and this frame in a command buffer of its own (GPU order: after this frame, before the next), reset the
@@ -23665,7 +23810,11 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         g_fl_passes[0] = 0; g_fl_npass = 0; g_fl_cam_pass = -1; g_fl_cam_fov = -1; g_fl_body = 0; g_fl_body_any = 0; g_fl_allpass = 0; g_fl_t1 = 0;
     }
     if (g_vr_cam_taken && !mfx_enabled()) { g_vr_cam_taken = 0; g_mfx.want_cam = 0; }
-    int discard = atomic_load(&g_present_discard), islot = mfx_enabled() && t ? mfx_present_frame(t, period, discard) : -1;
+    int discard = atomic_load(&g_present_discard);
+#ifdef GAME_BOTW
+    if (botw_th_present(!discard && t && !mfx_enabled())) discard = 2;   // #2138: a cleared frame between the world and a menu
+#endif
+    int islot = mfx_enabled() && t ? mfx_present_frame(t, period, discard) : -1;
     if (mfx_latch() && !mfx_enabled()) { g_mfx.scene_done = g_mfx.ui_cleared = g_mfx.depth_done = g_mfx.want_cam = 0; BOTW_MFX_FRAME_RESET() }   // key 2 / flag mfx_interp: the next frame is fully on or off
     if (t && !mfx_enabled() && uw_ratio()) uw_note_present(t);   // key 4: the canvas search (TOTK_MFX does it in mfx_present_frame)
     mtl_wb_eager();
@@ -23734,9 +23883,10 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     }
 #endif
     if (taa_dump_due()) { mtl_finish_gpu(); taa_dump((long)atomic_load(&g_cur_frame)); }   // TOTK_TAA_DUMP (diagnostic): after the frame's passes, with or without interpolation
+    { int ln = late_n(); if (ln > 0 && (atomic_fetch_add(&g_late_k, 1) + 1) % (uint64_t)ln == 0) late_sleep(atomic_load(&g_late_handover_us)); }   // DM_PRESENT_LATE (diagnostic): this hand-over late
     pthread_mutex_lock(&g_pq_mu);
     while (g_pq_in - g_pq_done >= PQ) pthread_cond_wait(&g_pq_cv, &g_pq_mu);   // 队满才等；正常由 AcquireTexture 先挡住 | Wait only when the queue is full; normally AcquireTexture blocks first
-    pq_item *it = &g_pq[g_pq_in % PQ]; *it = (pq_item){*t, period, atomic_load(&g_cur_frame), {0}, CACurrentMediaTime(), islot, 0, 0, ring};
+    pq_item *it = &g_pq[g_pq_in % PQ]; *it = (pq_item){*t, period, atomic_load(&g_cur_frame), {0}, CACurrentMediaTime(), islot, 0, 0, ring, atomic_load(&g_link_paced_ticks)};
     if (crop) memcpy(it->crop, crop, sizeof it->crop);   // 当帧状态随票号入队，不在出图线程晚读可变window | The current frame's state is enqueued with the ticket number, rather than reading the mutable window late on the present thread
     uint64_t tk = ++g_pq_in;
     eye_note_present(t, crop);   // stereo replay: which textures the game presents, and the picture's rectangle

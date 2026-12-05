@@ -1,7 +1,7 @@
 """MNG Launcher's "开启省内存模式" switch (user 2026-11-16: "launcher 里 增加一个 CheckBox 叫 开启省内存模式 我可以随时打开和
 关闭"; on by default since the night: "目标 12g"): the card writes memory-saver.txt in the game's data folder, next to
 controls.txt, where the runtime reads it at the next start (nvn_mtl.m warm_resident_mode); on is the default (no file),
-off is "off". Only Ocarina of Time has it."""
+off is "off". Ocarina of Time and Breath of the Wild have it."""
 from pathlib import Path
 import plistlib
 import sys
@@ -17,10 +17,12 @@ from tools.builder_jobs import memory_saver, tabs  # noqa: E402
 # launcher/tests/test_porting_contract.py
 
 
-def fake_app(folder, bundle_id):
+def fake_app(folder, bundle_id, version=None):
     app = Path(folder) / 'Game.app'
     (app / 'Contents').mkdir(parents=True)
-    (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': bundle_id}))
+    info = {'CFBundleIdentifier': bundle_id}
+    if version: info['CFBundleShortVersionString'] = version   # build_app.py: the game version
+    (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
     return app
 
 
@@ -31,8 +33,9 @@ class MemorySaverTests(unittest.TestCase):
         self.home = Path(self.tmp.name) / 'home'
         self.data = self.home / 'Library/Application Support/MacNativeGames/OcarinaOfTime'
 
-    def call(self, action, args=None, bundle='org.macnativegames.oot'):
-        app = fake_app(Path(self.tmp.name) / bundle, bundle) if not (Path(self.tmp.name) / bundle).exists() else Path(self.tmp.name) / bundle / 'Game.app'
+    def call(self, action, args=None, bundle='org.macnativegames.oot', version=None):
+        folder = Path(self.tmp.name) / f'{bundle}-{version}'
+        app = fake_app(folder, bundle, version) if not folder.exists() else folder / 'Game.app'
         return tabs.call('storage', action, str(app), args, home=str(self.home))
 
     def test_on_by_default_off_writes_the_file_the_game_reads(self):
@@ -61,7 +64,27 @@ class MemorySaverTests(unittest.TestCase):
         r = self.call('memory_saver')['result']
         self.assertEqual((r['on'], r['unknown_word']), (True, 'yes'))   # the game reads it as the default, on (warm_saver_word -1)
 
-    def test_only_ocarina_of_time_has_it(self):
+    def test_breath_of_the_wild_190_has_it_in_its_own_data_folder(self):
+        # its runtime reads memory-saver.txt too (nvn_mtl.m warm_resident_mode, GAME_BOTW190): the saver kept its frame
+        # times on a Kakariko route with about 1.3 GB less peak memory, so the card offers the same switch
+        botw = dict(bundle='org.macnativegames.botw', version='1.9.0')
+        r = self.call('memory_saver', **botw)
+        self.assertTrue(r['ok'] and r['result']['available'] and r['result']['on'], r)
+        r = self.call('set_memory_saver', {'on': False}, **botw)
+        self.assertTrue(r['ok'] and not r['result']['on'], r)
+        self.assertEqual((self.home / 'Library/Application Support/MacNativeGames/BotW/memory-saver.txt').read_text(), 'off\n')
+        self.assertFalse(self.data.exists())   # not Ocarina of Time's
+        self.assertFalse(self.call('diagnostics', **botw)['result']['available'])   # its launcher has no such start
+
+    def test_breath_of_the_wild_160_has_none(self):
+        # 1.6.0 was not measured and its runtime keeps every list whatever the file says: a switch there would do nothing
+        for version in ('1.6.0', None):   # None: an app without the version is not offered it either
+            r = self.call('memory_saver', bundle='org.macnativegames.botw', version=version)
+            self.assertTrue(r['ok'] and not r['result']['available'], (version, r))
+            self.assertFalse(self.call('set_memory_saver', {'on': False}, bundle='org.macnativegames.botw', version=version)['ok'])
+        self.assertFalse((self.home / 'Library/Application Support/MacNativeGames/BotW/memory-saver.txt').exists())
+
+    def test_tears_of_the_kingdom_has_none(self):
         r = self.call('memory_saver', bundle='org.macnativegames.totk')
         self.assertTrue(r['ok'], r)
         self.assertFalse(r['result']['available'])
@@ -87,6 +110,13 @@ class MemorySaverTests(unittest.TestCase):
         h = (ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn/nvn_warm_resident.h').read_text()
         self.assertIn('#define WARM_SAVER_DEFAULT 1', h)   # user 2026-11-16 night: "目标 12g"
         self.assertIs(memory_saver.SWITCHES['memory_saver'][3], True)
+        # the card's help says the same default as the runtime: it said "Off (the default)" while the game took on
+        strings = (ROOT / 'launcher/Sources/MNGBuilder/Strings.swift').read_text()
+        help_ = strings[strings.index('static let memorySaverHelp = s("'):]
+        self.assertTrue(help_.startswith('static let memorySaverHelp = s("On (the default):'), help_[:80])
+        self.assertIn('"开（默认）：', help_[:help_.index('\n    static')])
+        unknown = strings[strings.index('static func memorySaverUnknown'):]
+        self.assertIn('which the game reads as the default, on', unknown[:unknown.index('\n    }')])
         self.assertIs(memory_saver.SWITCHES['diagnostics'][3], False)
 
 

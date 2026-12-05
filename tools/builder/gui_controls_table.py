@@ -18,6 +18,7 @@ NAMES = {
     'botw': dict(zip(ORDER, ('Action', 'Cancel / Sprint', 'Jump', 'Attack', 'Target', 'Bow', 'Rune',
                              'Throw Weapon', 'Map', 'Pause Menu', 'Crouch', 'Look', None, None, None, None))),
     'oot': dict.fromkeys(ORDER),
+    'fefw': dict.fromkeys(ORDER),
     # Echoes of Wisdom (2026-11-17, games/eow/README.md Keys): no use confirmed in play yet, every row "to confirm"
     'eow': dict.fromkeys(ORDER),
     # Xenoblade Chronicles 3 (2026-12-01, games/xc3/README.md names the keys, not their uses): every row "to confirm"

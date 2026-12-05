@@ -75,7 +75,9 @@ class WindowShowsWords(unittest.TestCase):
                     'shader-list-resolve', 'compute-pipelines', 'sign-app', 'import-original-dump', 'rewrite-main',
                     'verify-rewrite-sdk', 'prepare-shared-fonts', 'mac-pipelines', 'shader-libs', 'prepare-ns2-seed-dkb',
                     'ns2-corpus-dkb', 'sign-data-dkb', 'verify-data-v143', 'register-app', 'runtime', 'app_icon',
-                    'warm-metal-cache-build', 'import_dump-dkb', 'prepare_modules-dkb', 'rewrite_dkb_main', 'venv'):
+                    'warm-metal-cache-build', 'import_dump-dkb', 'prepare_modules-dkb', 'rewrite_dkb_main', 'venv',
+                    'import-adopted-romfs', 'import-original-source', 'verify-original-modules', 'prepare_runtime',
+                    'prepare_romfs_backend', 'python-environment', 'python-dependencies', 'app-icon'):
             self.assertTrue(any(log.startswith(p) for p in prefixes), log)
 
 

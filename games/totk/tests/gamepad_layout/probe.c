@@ -14,6 +14,11 @@ int main(void) {
     check(gamepad_face_by_position("MFi", "8BitDo SN30 Pro"), "an MFi (Xbox-style) controller by position");
     check(!gamepad_face_by_position("Switch Pro Controller", "Pro Controller"), "Switch Pro Controller by label");
     check(!gamepad_face_by_position("Nintendo Switch Joy-Con (L/R)", "Joy-Con (L/R)"), "Joy-Con by label");
+    // issue #2459: a third-party controller in Switch mode that iPadOS names only "Pro Controller" (GameSir Nova Pro):
+    // its category says neither Switch nor Nintendo, yet its buttons are a Switch Pro Controller's
+    check(!gamepad_face_by_position("HID", "Pro Controller"), "a Switch-mode \"Pro Controller\" by label");
+    check(!gamepad_face_by_position(NULL, "Pro Controller"), "a \"Pro Controller\" with no category by label");
+    check(gamepad_type_detect("MFi", "Pro Controller") == GAMEPAD_TYPE_SWITCH, "a \"Pro Controller\" is detected as Switch");
     check(gamepad_face_by_position(NULL, NULL), "an unnamed controller by position");
     // by position: Circle / Xbox B (right) is A, Cross / Xbox A (bottom) is B, Triangle / Y (top) is X, Square / X (left) is Y
     check(gamepad_face_bits(0, 1, 0, 0, 1) == GAMEPAD_SWITCH_A, "right button is Switch A");

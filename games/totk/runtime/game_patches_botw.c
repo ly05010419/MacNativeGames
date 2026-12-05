@@ -108,6 +108,14 @@ static uint8_t *g_pad_main;
 #endif
 
 static int realtime_enabled(void) { const char *e = getenv("TOTK_REALTIME"); return ios_code() || !(e && !strcmp(e, "0")); }
+/* The game time the frame being presented added, in seconds (0 with the real-time step off): the graphics layer's
+   transition hold (#2138, gfx/nvn/botw_transition_hold.h) counts it from the last frame that drew the world. */
+double runtime_frame_step_seconds(void) {
+    if (!frame_step_data) return 0;
+    uint32_t hi = (uint32_t)(atomic_load_explicit(frame_step_data, memory_order_relaxed) >> 32);
+    float seconds; memcpy(&seconds, &hi, 4);
+    return seconds > 0 && seconds < 1 ? seconds : 0;
+}
 static uint64_t frame_step_bits(float seconds) {
     float ratio = seconds * 30.0f; uint32_t lo, hi;
     memcpy(&lo, &ratio, 4); memcpy(&hi, &seconds, 4);

@@ -2580,3 +2580,65 @@ está cerrada. Lo que falta, nombrado:
   (`_update_standalone_ns2`, para `oot` y `fefw`) en `update_runtime.py`. HWDE hoy sólo figura en
   `FULL_BUILD_ONLY` y en `FULL_BUILD_VERSIONS`. Que las dos líneas se fusionen sin conflicto no dice que HWDE
   esté en la rama correcta de la estructura nueva; es una comprobación de la integración, no de esta story.
+
+### La integración de upstream, medida (2026-12-05)
+
+El merge de `origin/main` (`d70cf8f2`) entra en su propio commit, aparte del de S12. Lo que trae: un port
+nativo nuevo entero —Fire Emblem: Fortune's Weave—, el orden de la estantería que el dueño del repositorio
+fijó el 4 de diciembre, las carátulas de GameTDB, los mods de Ocarina y el techo sin tope a 165 fps.
+
+**Lo que no tocó.** Ni un archivo de `games/hwde`, y ninguna de las 450 fuentes del donante (`games/aoc`) que
+`third_party/aoc-import.json` pinea: el pin `4953283253fb…` sigue válido y el gate de copias no se mueve por
+el merge. Eso está medido, no supuesto.
+
+**Tres conflictos, los tres en registros de juegos**, porque los dos lados añadimos un juego a la misma tabla:
+
+| archivo | resuelto como |
+|---|---|
+| `launcher/.../GameStrings.swift` | el orden nuevo de upstream **literal**, y `hwde` al final, provisional |
+| `tools/builder/games.py` | la línea de `PAGE_GAMES` de upstream (con `fefw`) más `HWDE.id: HWDE` |
+| `tools/builder/saves.py` | el diccionario reescrito de upstream más la entrada `hwde` |
+
+El puesto de HWDE en la estantería **no bloquea la fusión y no se le atribuye a nadie**: la lista de arriba es
+del dueño del repositorio, y de HWDE nadie ha preguntado, así que queda último con ese motivo escrito en el
+código. Sin identificador de GameTDB: hay que verificarlo antes de añadirlo, y sin él la funda muestra el
+icono de la app, que es conducta normal del Launcher.
+
+**Los registros combinados, comprobados uno contra otro.** 26 juegos en la estantería sin duplicados,
+`PAGES` y `PAGE_GAMES` con las mismas 20 claves, `Model.swift gamePages` igual a `PAGES`, `PROFILE_ENV` con
+`hwde` → `DM_HWDE_PROFILE` y `fefw` → `TOTK_PROFILE_DIR`, y `hwde` fuera del mapa de GameTDB.
+
+**El punto que el merge dejaba abierto, resuelto midiendo.** En `update_runtime.py` upstream generalizó los
+ports con su propio `build.py` (`_update_standalone_ns2`, `oot` y `fefw`). HWDE **no cae ahí**: `plan()`
+comprueba `FULL_BUILD_ONLY` en la línea 764, antes de la rama de esos ports en la 775, así que una app de HWDE
+sigue pidiendo reconstrucción completa desde los archivos del juego, que es su conducta de antes del merge.
+
+**La suite del repositorio, árbol fusionado contra upstream solo, mismo intérprete:**
+
+```
+árbol fusionado   2.725 tests — failures=5, errors=33, skipped=64, expected failures=1
+origin/main solo  2.673 tests — failures=5, errors=33, skipped=64, expected failures=1
+diff de los 43 nombres de FAIL/ERROR: ninguna diferencia, en ningún sentido
+```
+
+52 tests más (los de HWDE) y **cero rojos nuevos**. La comparación de la story anterior —2.663 tests contra
+`0c39963e`— describe aquel cambio, no esta integración; ésta es la suya.
+
+**Los tests del Launcher, que hasta hoy no se habían corrido en esta rama.** Y ahí había un rojo mío sin ver:
+
+```
+origin/main solo        179 tests — 2 rojos
+HEAD antes del merge    159 tests — 1 rojo  ← mío, y llevaba días ahí
+árbol fusionado         179 tests — 2 rojos (los mismos dos de upstream)
+```
+
+El rojo mío era `test_porting_contract`: su lista escrita a mano no llevaba `hwde`. No lo vi porque la suite
+del repositorio descubre `tests/` y no `launcher/tests`, y yo nunca corrí la segunda. Movidos a mano, como
+exige la casa, los dos números del merge: la cuenta de `test_launcher_gametdb_covers` (25 → 26) y la lista de
+`test_porting_contract`. **Los dos rojos que quedan son de upstream, no míos**: su propio commit de los mods
+de Ocarina metió `'mods'` en `PAGES['oot']` y en `Model.swift`, y no movió
+`launcher/tests/test_launcher_pages.py`, que sigue afirmando `('controls', 'storage', 'saves')` y que la
+página Mods se rechaza. Se reproducen en `origin/main` limpio, sin nada de HWDE dentro, y no los toco.
+
+**HWDE sobre el árbol fusionado:** sus 188 tests verdes (27 saltados), los 29 binarios de test de C del host
+verdes, y el Launcher compila (`swift build`, 4,2 s). `t_nro` sigue sin enlazar, el rojo previo ya declarado.

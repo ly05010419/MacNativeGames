@@ -499,6 +499,9 @@ def info(repo):
         'CFBundleExecutable': EXECUTABLE, 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.0',
         'CFBundleVersion': '1', 'LSMinimumSystemVersion': '26.0', 'NSHighResolutionCapable': True,
         'LSApplicationCategoryType': 'public.app-category.developer-tools',
+        # the window's two languages (T.s(en, cn)): macOS offers a per-app language in System Settings only for an app
+        # that lists them (issue #2447); the window follows it through Locale.preferredLanguages (GameStrings.swift T.zh)
+        'CFBundleDevelopmentRegion': 'en', 'CFBundleLocalizations': ['en', 'zh-Hans'],
         'MNGRepo': str(repo), 'MNGSourceCommit': commit, 'CFBundleIconFile': 'AppIcon',
         'MNGLauncherCommit': subprocess.run(['git', '-C', str(HERE), 'rev-parse', '--short', 'HEAD'],
                                             capture_output=True, text=True).stdout.strip(),

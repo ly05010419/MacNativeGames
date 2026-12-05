@@ -583,7 +583,10 @@ class MeshAndComputeRowsTests(unittest.TestCase):
                 text = mtl.read_text(errors='replace')
                 at = text.index('pso_user_record("C\\t%s\\n", cs->key)')
                 self.assertIn('pso_contribute_compute(cs->key)', text[at:at + 120])
-                self.assertIn('[line hasPrefix:@"C\\t"]', (mtl.parent / 'totk_shader_contrib.h').read_text(errors='replace'))
+                # the header this copy includes: Fortune's Weave's is fefw_shader_contrib.h (after PR #2471)
+                named = re.search(r'#include "(\w*shader_contrib\.h)"', text)
+                header = named.group(1) if named else 'totk_shader_contrib.h'
+                self.assertIn('[line hasPrefix:@"C\\t"]', (mtl.parent / header).read_text(errors='replace'))
 
     @unittest.skipUnless((TOTK.parent / 'oot/assets/shader_list.tsv').is_file(), 'needs the Ocarina of Time list')
     def test_a_new_mesh_row_merges_into_ocarina_of_times_list(self):

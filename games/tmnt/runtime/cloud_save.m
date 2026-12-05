@@ -39,6 +39,7 @@
 
 
 static NSString *g_local, *g_state, *g_backups, *g_cloud, *g_user;   // save folder, <profile>/cloud-sync.plist, backups, <cloud>/Saves
+static NSString *g_folder;   // the sync folder <sync> as the state records it (folder_identity)
 static dispatch_queue_t g_queue;
 static void watch_lifecycle(void);   // upload at quit / background (below)
 /* Tell the player (runtime/frontend.m on the Mac, ios/Sources/main.m on the phone; absent in tests). */
@@ -161,11 +162,35 @@ static NSDictionary *read_cloud_meta(NSString *path) {
     }
     return meta;
 }
+/* The device's sync state (<profile>/cloud-sync/<uid>.plist: the generation it last synced, that save's hash, "superseded")
+   describes one sync folder, and names it (#2460, 2026-12-03). Kept per user only, it still described the old folder after
+   the player chose another one: an empty new folder with a state reads as "the folder has not listed its files yet", so
+   push waited at every save and nothing was uploaded again. A state of another folder is no state: the chosen folder is
+   new to this device, which starts as one that never synced (it uploads only into a folder still empty at its first save
+   in the game, and takes a save it finds there at start, keeping its own in cloud-backups). A state written before names
+   no folder: it is taken as the current folder's, as it always was, and names it from this start on. The folder is the
+   real path of the chosen <sync> (symlinks resolved as far as it exists, so /var and /private/var are one folder). */
+static NSString *folder_identity(NSString *path) {
+    NSString *p = path.stringByStandardizingPath, *tail = @"";
+    while (p.length > 1 && ![NSFileManager.defaultManager fileExistsAtPath:p]) {
+        tail = tail.length ? [p.lastPathComponent stringByAppendingPathComponent:tail] : p.lastPathComponent;
+        p = p.stringByDeletingLastPathComponent;
+    }
+    char real[PATH_MAX];
+    if (realpath(p.fileSystemRepresentation, real)) p = @(real);
+    return tail.length ? [p stringByAppendingPathComponent:tail] : p;
+}
+static NSDictionary *read_state(void) {
+    NSDictionary *d = read_plist(g_state);
+    id folder = d[@"folder"];
+    if (d && [folder isKindOfClass:NSString.class] && ![folder isEqualToString:g_folder]) return nil;   // another folder's
+    return d;
+}
 static void write_state(NSNumber *gen, NSString *hash) {
-    [@{@"gen": gen ?: @0, @"hash": hash ?: @""} writeToFile:g_state atomically:YES];
+    [@{@"gen": gen ?: @0, @"hash": hash ?: @"", @"folder": g_folder} writeToFile:g_state atomically:YES];
 }
 static void write_superseded(NSDictionary *state, NSNumber *cloudGen) {
-    NSMutableDictionary *d = [state ?: @{} mutableCopy]; d[@"superseded"] = cloudGen;
+    NSMutableDictionary *d = [state ?: @{} mutableCopy]; d[@"superseded"] = cloudGen; d[@"folder"] = g_folder;
     [d writeToFile:g_state atomically:YES];
 }
 /* Conflict copies go only once the files in the folder are the save sync.plist describes: a copy may hold the real data
@@ -207,7 +232,7 @@ static BOOL backup(NSString *src, NSString *what) {
 /* Write the local save to the sync folder as the next generation. */
 static void push(void) {
     NSString *cur = [g_cloud stringByAppendingPathComponent:@"current"], *hash = save_hash(g_local);
-    NSDictionary *state = read_plist(g_state);
+    NSDictionary *state = read_state();
     __block NSDictionary *meta = read_cloud_meta([cur stringByAppendingPathComponent:@"sync.plist"]);
     if (!hash || !save_files(g_local).count) return;
     if (g_superseded || g_identity_conflict) return;
@@ -287,6 +312,15 @@ void runtime_cloud_save_start(const char *save_dir, const char *profile_dir) {
             LOG("off: cannot create per-user sync state (%s)\n", directoryError.localizedDescription.UTF8String); return;
         }
         g_state = [states stringByAppendingPathComponent:[g_user stringByAppendingString:@".plist"]];
+        g_folder = folder_identity(root);
+        NSDictionary *recorded = read_plist(g_state);
+        if (recorded && !read_state()) {
+            LOG("this device last synced with another sync folder (%s); %s is new to it: it starts as a device that never synced\n",
+                [recorded[@"folder"] UTF8String], g_folder.UTF8String);
+        } else if (recorded && !recorded[@"folder"]) {   // written before the state named its folder: this one's, from now on
+            NSMutableDictionary *named = [recorded mutableCopy]; named[@"folder"] = g_folder;
+            [named writeToFile:g_state atomically:YES];
+        }
         g_backups = [[@(profile_dir) stringByAppendingPathComponent:@"cloud-backups"] stringByAppendingPathComponent:g_user];
         if ([NSFileManager.defaultManager fileExistsAtPath:[root stringByAppendingPathComponent:@"Saves/current"]])
             LOG("legacy save has no user identity; kept outside this user's sync directory\n");
@@ -294,7 +328,7 @@ void runtime_cloud_save_start(const char *save_dir, const char *profile_dir) {
         watch_lifecycle();
         runtime_boot_status("Save sync", "Syncing saves");
         NSString *cur = [g_cloud stringByAppendingPathComponent:@"current"];
-        NSDictionary *state = read_plist(g_state);
+        NSDictionary *state = read_state();
         ensure_downloaded(g_cloud, 30);
         __block NSDictionary *meta = nil;
         read_coordinated(cur, ^(NSString *p) { meta = read_cloud_meta([p stringByAppendingPathComponent:@"sync.plist"]); });
@@ -356,7 +390,7 @@ void runtime_cloud_save_start(const char *save_dir, const char *profile_dir) {
    device's last upload with none waiting (push leaves it when nothing changed). */
 static void flush(int any) {
     if (!g_queue) return;
-    if (!__atomic_load_n(&g_push_pending, __ATOMIC_SEQ_CST) && !(any && read_plist(g_state))) return;
+    if (!__atomic_load_n(&g_push_pending, __ATOMIC_SEQ_CST) && !(any && read_state())) return;
     dispatch_sync(g_queue, ^{
         if (!__atomic_exchange_n(&g_push_pending, 0, __ATOMIC_SEQ_CST) && !any) return;
         for (int i = 0; i < 50 && runtime_fs_save_busy(); i++) usleep(100000);   // a save being written: up to 5 s

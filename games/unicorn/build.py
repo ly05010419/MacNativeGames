@@ -21,7 +21,8 @@ The steps are the README's, each skipped when its verified output is there:
   3/6 data     scripts/merge_romfs.py (base + update, all six IVFC levels); the shared fonts; scripts/extract_addons.py
   4/6 shaders  make shader-tools (the prebuilt translator checked against its SHA-256; SPIRV-Cross from third_party)
   5/6 runtime  make prepare; make -j runtime
-  6/6 app      make app into <name>.app.partial, which takes the app's place only when it is complete
+  6/6 app      the icon from the base game's control data (scripts/extract_app_icon.py, optional); make app into
+               <name>.app.partial, which takes the app's place only when it is complete
 make and the scripts run in this folder with the work folder given (WORK, --output, DM_ROOT; tools/port_app/make_path
 when its path has a space), so everything lands there; this folder is only read (no bytecode is written either).
 third_party/d2r/equiv.py (the rewrite's equivalence check) is not run: it needs unicorn (requirements-dev.txt, not in
@@ -434,24 +435,45 @@ def record_inputs(work):
         ''.join(f'{sha256(p)}  {p.relative_to(GAME).as_posix()}\n' for p in files))
 
 
-def record(app, work):
+def app_icon(job, python, game):
+    """<work>/build/AppIcon.icns from the base game's own control data (scripts/extract_app_icon.py), kept for the next
+    build; MNG Launcher draws the game's case from it. None when the file gives none: the app still plays."""
+    icon = job.work / 'build/AppIcon.icns'
+    if icon.is_file():
+        return icon
+    icon.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        run([python, '-B', 'scripts/extract_app_icon.py', game, '--keys', job.keys, '--title', TITLE, '--output', icon],
+            job.work, 'app-icon')
+    except ValueError:
+        icon.unlink(missing_ok=True)
+    if icon.is_file():
+        return icon
+    say(f'6/{STEPS} app: no icon from the game file, the app gets the default one (logs/app-icon.log)')
+    return None
+
+
+def record(app, work, icon=None):
     """The work folder the app runs from (UnicornWorkFolder: make app writes the path make saw, a link when the real one
-    has a space) and what made it (update_runtime.py and MNG Launcher read them; build_app.record_update_source's keys)."""
+    has a space), what made it (update_runtime.py and MNG Launcher read them; build_app.record_update_source's keys) and
+    the icon it carries."""
     plist = Path(app) / 'Contents/Info.plist'
+    name = bundle.icon(icon, Path(app) / 'Contents/Resources', 'AppIcon')
     info = {**plistlib.loads(plist.read_bytes()), 'UnicornWorkFolder': str(work),
-            **bundle.update_record(work, REPO, sys.executable)}
+            **bundle.update_record(work, REPO, sys.executable), **({'CFBundleIconFile': name} if name else {})}
     commit = bundle.source_commit(REPO)
     plist.write_bytes(plistlib.dumps({**info, 'MNGSourceCommit': commit} if commit else info))
 
 
-def step_app(job, python, found):
+def step_app(job, python, found, game):
     say(f'6/{STEPS} app: compiling the launcher and packing the app (it runs the game from the work folder)')
     record_inputs(job.work)
+    icon = app_icon(job, python, game)
     with bundle.staged(job.out) as partial:
         make(job, python, found, 'app', 'app', extra=[f'APP={partial}'])
         if not (partial / 'Contents/Info.plist').is_file():
             raise ValueError(f'make app made no app at {partial}')
-        record(partial, job.work)
+        record(partial, job.work, icon)
         bundle.sign(partial, BUNDLE_ID, deep=False)
     bundle.register(job.out)
     say(f'6/{STEPS} app: {job.out}')
@@ -507,7 +529,7 @@ def build(argv=None):
     step_addons(job, python, packages)
     step_shaders(job, python, found)
     step_runtime(job, python, found)
-    step_app(job, python, found)
+    step_app(job, python, found, game)
     say(f'Built: {out} in {(time.time() - started) / 60:.0f} min. It runs the game from the work folder {work}, '
         'which holds the game data and the saves: keep it')
     return out

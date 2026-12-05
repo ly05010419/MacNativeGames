@@ -156,6 +156,17 @@ ODYSSEY = GameSpec(
     versions=(VersionSpec('v262144', '1.3.0', 'expected-local-update.json'),),
 )
 
+FEFW = GameSpec(
+    id='fefw',
+    display_name="Fire Emblem: Fortune's Weave",
+    title_id='04007EF01F8AE000',
+    app_name="Fire Emblem Fortune's Weave",
+    bundle_id='org.macnativegames.fortunesweave',
+    data_folder='FortunesWeave',
+    assets_dir='games/fefw/assets',
+    versions=(VersionSpec('v131072', '1.1.1', 'expected-v131072.json'),),
+)
+
 # Xenoblade Chronicles 3 (community port, in the Launcher since 2026-12-01): built by games/xc3/build.py; its launcher
 # (games/xc3/app/launcher.m) keeps its data in XC3/ (profile/, shader-cache/, controls.txt and keyboard.txt there) and its
 # runtime has the settings panel's key bindings and its own runtime/keyboard_map.h (its GAME_XC3 default table). The
@@ -338,7 +349,7 @@ HWDE = GameSpec(
     profile_env='DM_HWDE_PROFILE',
 )
 
-PAGE_GAMES = {**GAMES, OOT.id: OOT, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
+PAGE_GAMES = {**GAMES, OOT.id: OOT, FEFW.id: FEFW, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
               WONDER.id: WONDER, SSBU.id: SSBU, OT0.id: OT0, ORI.id: ORI,
               POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R,
               HWDE.id: HWDE}
@@ -346,7 +357,8 @@ PAGE_GAMES = {**GAMES, OOT.id: OOT, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYS
 # diagnostics itself (games/oot/app/launcher.m).
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'botw': ('settings', 'mods', 'controls', 'storage', 'saves'),
-         'oot': ('controls', 'storage', 'saves'),
+         'oot': ('mods', 'controls', 'storage', 'saves'),   # Mods: RomFS mods and code patches (2026-12-04)
+         'fefw': ('controls', 'storage', 'saves'),
          'acnh': ('controls', 'storage', 'saves'),
          'eow': ('controls', 'storage', 'saves'),
          'odyssey': ('controls', 'storage', 'saves'),

@@ -55,8 +55,24 @@ def main():
                 run('extract_romfs.py', '--keys', args.keys, '--manifest', run_work / 'extraction-manifest.json',
                     '--output', run_work / 'romfs')
         steps.run('romfs', identity, [run_work / 'romfs'], romfs)
+        icon = app_icon(run, args.game, args.keys, run_work / 'AppIcon.icns')
         run('build_private_bundle.py', '--exefs', run_work / 'exefs', '--romfs', run_work / 'romfs',
-            *(['--fonts', args.shared_fonts] if args.shared_fonts else []), '--work', run_work / 'build-work', '--out', out, '--app', '--record-work', work)
+            *(['--fonts', args.shared_fonts] if args.shared_fonts else []), *(['--icon', icon] if icon else []),
+            '--work', run_work / 'build-work', '--out', out, '--app', '--record-work', work)
+
+
+def app_icon(run, game, keys, icon):
+    """The app's icon from the player's own game file (its control data), for MNG Launcher's case; optional: without
+    it the app gets the default icon. One already made in the work folder is reused."""
+    from extract_app_icon import valid_icon
+    if valid_icon(icon):
+        print('[tmnt] reuse app icon: work folder icon verified', flush=True)
+        return icon
+    try:
+        run('extract_app_icon.py', game, '--keys', keys, '--output', icon)
+    except (subprocess.CalledProcessError, OSError) as error:
+        print(f'[tmnt] no app icon, the app gets the default one ({error})', flush=True)
+    return icon if valid_icon(icon) else None
 
 
 

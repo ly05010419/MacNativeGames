@@ -23,6 +23,7 @@ HEADER = ROOT / 'games/totk/runtime/mng_active.h'
 STARTS = {
     'games/totk/runtime/frontend.m': 'mng_active_start(@GAME_INBOX_ID, mng_active_version());',
     'games/oot/runtime/frontend.m': 'mng_active_start(@"oot", mng_active_version());',
+    'games/fefw/runtime/frontend.m': 'mng_active_start(@GAME_INBOX_ID, mng_active_version());',
     'games/totk/ios/Sources/main.m': 'mng_active_start(@GAME_INBOX_ID, mng_active_version());',
     'games/oot/ios/Sources/main.m': 'mng_active_start(@"oot", mng_active_version());',
     # the other games: their id is the folder name (the same as GAME_INBOX_ID where the game has one)
@@ -70,6 +71,7 @@ class Header(unittest.TestCase):
         copies = sorted([*ROOT.glob('games/*/runtime/mng_active.h'), *ROOT.glob('games/*/runtime/host/mng_active.h')])
         self.assertIn(HEADER, copies)
         self.assertIn(ROOT / 'games/oot/runtime/mng_active.h', copies)
+        self.assertIn(ROOT / 'games/fefw/runtime/mng_active.h', copies)
         self.assertEqual(len({p.read_bytes() for p in copies}), 1, [str(p.relative_to(ROOT)) for p in copies])
 
 

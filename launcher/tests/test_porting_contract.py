@@ -47,7 +47,7 @@ class Games(unittest.TestCase):
 
     def test_every_game_with_pages_is_a_case(self):
         catalog = re.search(r'static let all = \[[^\]]*\]', (SWIFT / 'GameStrings.swift').read_text()).group(0)
-        for game in ('acnh', 'eow', 'odyssey', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori',
+        for game in ('fefw', 'acnh', 'eow', 'odyssey', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori',
                      'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r'):
             self.assertIn(f'"{game}"', catalog, game)
 
@@ -60,17 +60,18 @@ class Games(unittest.TestCase):
         from tools.builder_jobs import repo
         source = (SWIFT / 'GameStrings.swift').read_text()
         listed = re.findall(r'"(\w+)"', re.search(r'static let all = \[([^\]]*)\]', source).group(1))
-        self.assertEqual(listed[10:14], ['xc3', 'kirby', 'mvdk', 'wonder'])
-        self.assertEqual(listed[14:17], ['ssbu', 'ot0', 'ori'])
-        self.assertEqual(listed[17:], ['pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r'])
-        self.assertEqual(listed[:10], ['oot', 'totk', 'botw', 'eow', 'odyssey', 'dkb', 'acnh', 'pkp', 'dread', 'tmnt'])
+        # the order the user set on 2026-12-04 (GameStrings.swift says how)
+        self.assertEqual(listed, ['oot', 'totk', 'botw', 'dkb', 'eow', 'odyssey', 'acnh', 'pkp', 'p5r', 'fefw',
+                                  'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'lm3', 'pokesv', 'pla', 'ot0', 'ori',
+                                  'unicorn', 'by3', 'alc', 'dread', 'tmnt',
+                                  'hwde'])   # last for now: the order above is the user's and HWDE's place in it is unasked
         self.assertEqual(set(listed), set(repo.GAMES))
         iphone = re.search(r'static let onIPhone = \[([^\]]*)\]', source).group(1)
         names = source[source.index('static func gameName'):source.index('static func gamePlatforms')]
         colors = source[source.index('static func gameColors'):]
         hints = (SWIFT / 'Strings.swift').read_text()
         hints = hints[hints.index('static func filesFor'):]
-        for game in ('xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori', 'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r'):
+        for game in ('fefw', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori', 'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r'):
             self.assertIn(f'case "{game}": return s(', names, game)
             self.assertIn(f'case "{game}": return [Color(', colors, game)
             self.assertIn(f'case "{game}": return s("Drop', hints, game)
@@ -86,6 +87,8 @@ class Games(unittest.TestCase):
 
     def test_the_window_shows_the_engine_s_pages(self):
         model = (SWIFT / 'Model.swift').read_text()
+        self.assertEqual(games.PAGES['fefw'], ('controls', 'storage', 'saves'))
+        self.assertIn('"fefw": ["controls", "storage", "saves"]', model)
         self.assertEqual(games.PAGES['eow'], ('controls', 'storage', 'saves'))
         self.assertIn('"eow": ["controls", "storage", "saves"]', model)
         self.assertEqual(games.PAGES['xc3'], ('controls', 'storage', 'saves'))

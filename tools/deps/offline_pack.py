@@ -39,7 +39,7 @@ from tools.deps.pins import FONTTOOLS, OPEN_FONTS, OPEN_FONTS_LICENSE, PACKAGES 
 
 # Every game the Launcher builds (tools/builder_jobs/repo.py GAMES) installs one of these with pip; Super Mario Odyssey
 # names its packages in games/odyssey/build.py PACKAGES.
-REQUIREMENTS = ('games/totk', 'games/oot', 'games/acnh', 'games/dread', 'games/eow', 'games/tmnt',
+REQUIREMENTS = ('games/totk', 'games/oot', 'games/fefw', 'games/acnh', 'games/dread', 'games/eow', 'games/tmnt',
                 'games/xc3', 'games/kirby', 'games/mvdk', 'games/wonder',   # the four since 2026-12-01 (user: "加入 建议第一批")
                 'games/ssbu', 'games/ot0', 'games/ori',   # and three more the same day (user: "第一档 加入")
                 'games/pokesv', 'games/pla', 'games/unicorn', 'games/by3', 'games/alc', 'games/lm3',

@@ -37,7 +37,7 @@ def _launcher():
 
 LAUNCHER = _launcher()
 # the work folder an app built before 31 October 2026 used, next to the app (update_runtime.py's fallback)
-LEGACY = {'totk': 'TOTK_build', 'botw': 'BotW_build', 'oot': 'OcarinaOfTime_build'}
+LEGACY = {'totk': 'TOTK_build', 'botw': 'BotW_build', 'oot': 'OcarinaOfTime_build', 'fefw': 'FortunesWeave_build'}
 
 
 def _inside(path, folder):

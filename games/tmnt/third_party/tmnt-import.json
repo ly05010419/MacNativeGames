@@ -3461,7 +3461,7 @@
       "origin": "games/totk/runtime/cloud_save.m",
       "commit": "49ff9ec3f16f9d83dd97af505ad3b88d6bd6f35d",
       "source_blob": "3f6e421b9adcabdb3a6c610738b0e0e2909b9eb4",
-      "sha256": "69bd3af50329009aa1fe1d90d886af0bc73a93356fef9d0790bcfc62b7ddbd4a"
+      "sha256": "8dd5a091fad8ed9ad6e135b3afbaf11d5b3acf9c55500f827240eac4d36c243d"
     },
     "third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h": {
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h",
@@ -3511,6 +3511,7 @@
     "scripts/build_private_bundle.py",
     "scripts/build_shader_tools.py",
     "scripts/expected_inputs.py",
+    "scripts/extract_app_icon.py",
     "scripts/inspect_packages.py",
     "scripts/language_catalogue.py",
     "scripts/package_private.py",
@@ -3538,6 +3539,7 @@
     "tests/lazy_bridge_probe.S",
     "tests/lazy_bridge_probe.c",
     "tests/symbols_probe.c",
+    "tests/test_app_icon.py",
     "tests/test_app_package.py",
     "tests/test_cloud_save.py",
     "tests/test_graphics_phase.py",

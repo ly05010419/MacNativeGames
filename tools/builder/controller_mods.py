@@ -14,7 +14,8 @@ import shutil
 
 from tools.builder import game_state, icons_mod, mod_add, mod_applied, mod_code, mod_find, mod_library, mod_tools
 
-LATEST = {'totk': 'v143', 'botw': 'botw190'}
+LATEST = {'totk': 'v143', 'botw': 'botw190', 'oot': 'oot'}   # oot: Ocarina of Time's RomFS folder (update 131072)
+LABELS = {'oot': '1.1.1'}         # a version whose folder name is not one of the spec's version keys
 
 
 @dataclass(frozen=True)
@@ -39,7 +40,7 @@ class ModsState:
 
 
 def _label(spec, version):
-    return next((v.display for v in spec.versions if v.key == version), '')
+    return next((v.display for v in spec.versions if v.key == version), LABELS.get(version, ''))
 
 
 def read_state(repo, spec, app, data_dir, full=True):
@@ -94,7 +95,7 @@ def _recheck(repo, app, version, library):
 
 
 def _library(repo, spec, version, data_dir):
-    _, folder_tool = mod_tools.tools(repo)
+    _, folder_tool = mod_tools.tools(repo, version)
     return mod_library.open_library(Path(data_dir) / spec.data_folder, version, folder_tool.mods_folder(version))
 
 

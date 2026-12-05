@@ -59,6 +59,7 @@ from ns2_shader_corpus import KEY_RULE, KEY_RULE_HEADER, OLDER_KEY_RULES, list_k
 TITLES = {'tmnt': "Teenage Mutant Ninja Turtles: Shredder's Revenge", 'totk': 'Tears of the Kingdom', 'botw': 'Breath of the Wild', 'odyssey': 'Super Mario Odyssey',
           'ssbu': 'Super Smash Bros. Ultimate', 'wonder': 'Super Mario Bros. Wonder', 'mvdk': 'Mario vs. Donkey Kong',
           'dkb': 'Donkey Kong Bananza', 'pokopia': 'Pokémon Pokopia', 'oot': 'Ocarina of Time',
+          'fefw': "Fire Emblem: Fortune's Weave",   # games/fefw (PR #2471): its own list tools, like Ocarina of Time's
           'mk8dx': 'Mario Kart 8 Deluxe'}   # games/mk8dx's seed reads its list; not games/rdr's (its seed takes its own rules)
 # Each game's list, by the game's id in the inbox (its lib/validate.js GAMES and the apps' GAME_INBOX_ID)
 GAMES = {game: TOTK.parent / game / 'assets/shader_list.tsv' for game in TITLES}
@@ -80,7 +81,7 @@ IDENTITY = 'game-shader-keys.json'
 SEED_GAMES = SEEDED + COMPLETE   # the games --seed and --keys can name
 # Games whose own shader_list.py merges a file into their list (its "merge"): Ocarina of Time's list has rows this script does
 # not know (M, mesh pipelines) and keeps the bind state (A row) of every pipeline it names, which only a whole file gives.
-OWN_SCRIPT = {'oot': TOTK.parent / 'oot/scripts/shader_list.py'}
+OWN_SCRIPT = {'oot': TOTK.parent / 'oot/scripts/shader_list.py', 'fefw': TOTK.parent / 'fefw/scripts/shader_list.py'}
 _MODULES = {}
 # Why the merge sets an inbox row aside (the inbox's ASIDE_REASONS, MacNativeGamesWeb shader-inbox/lib/store.js): its keys
 # follow an older shader key rule than the game's lists; several games hold its shaders; no game here holds them.

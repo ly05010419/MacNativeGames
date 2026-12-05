@@ -16,7 +16,8 @@ from pathlib import Path
 
 # The programs that translate shaders, by file name, under games/<game>/prebuilt/: the Mac services, Pokémon's, the .NET
 # translator of the Koei Tecmo games (its apphost and its code) and the iOS static library with its bootstrap.
-TRANSLATOR_NAMES = ('totk_xlate', 'psv_xlate', 'dmsh_xlate', 'dmsh_xlate.dll', 'libtotk_xlate.a', 'libtotk_xlate_bootstrap.o')
+TRANSLATOR_NAMES = ('totk_xlate', 'psv_xlate', 'fefw_xlate', 'dmsh_xlate', 'dmsh_xlate.dll', 'libtotk_xlate.a',
+                    'libtotk_xlate_bootstrap.o')
 
 
 def translator_files(root):

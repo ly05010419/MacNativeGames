@@ -21,26 +21,36 @@ from expected_inputs import check_supported_romfs
 from rewrite_modules import REPO
 from rewrite_nro import verify_nro_report
 from language_catalogue import language_patch
+from extract_app_icon import valid_icon
 
 MODULES = ('main', 'subsdk0', 'subsdk2', 'subsdk1')
 SUFFIXES = ('patched.bin', 'fixups.tsv', 'gates.tsv')
 
 APP_ID = 'org.macnativegames.tmnt.private'
+ICON_FILE = 'AppIcon.icns'
 
 
-def write_app_entry(app, runtime_sha256):
+def write_app_entry(app, runtime_sha256, icon=None):
+    """Info.plist and the launcher script. icon: an AppIcon.icns made from the player's game file
+    (extract_app_icon.py); MNG Launcher draws the game's case from it. A runtime update passes none and keeps the
+    installed app's icon and Info.plist (tmnt_update.py)."""
     if len(runtime_sha256) != 64 or any(c not in '0123456789abcdef' for c in runtime_sha256):
         raise ValueError('invalid runtime SHA-256')
     contents = app / 'Contents'
     executable = contents / 'MacOS/PlayTMNT'
     executable.parent.mkdir(parents=True, exist_ok=True)
-    (contents / 'Info.plist').write_bytes(plistlib.dumps({
+    info = {
         'CFBundleDevelopmentRegion': 'en', 'CFBundleExecutable': 'PlayTMNT',
         'CFBundleIdentifier': APP_ID, 'CFBundleInfoDictionaryVersion': '6.0',
         'CFBundleName': "TMNT Shredder's Revenge", 'CFBundlePackageType': 'APPL',
         'CFBundleShortVersionString': '1.0.0', 'CFBundleVersion': '1',
         'NSHighResolutionCapable': True,
-    }))
+    }
+    if icon:
+        (contents / 'Resources').mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(icon, contents / 'Resources' / ICON_FILE)
+        info['CFBundleIconFile'] = ICON_FILE.removesuffix('.icns')
+    (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
     executable.write_text('#!/bin/sh\nset -eu\n'
         'CONTENTS=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\n'
         'ROOT="$CONTENTS/Resources/game"\n' +
@@ -106,6 +116,9 @@ def assemble(args):
     for tool in (args.native, args.shader_service, args.spirv_cross):
         if not tool.is_file() or not os.access(tool, os.X_OK):
             raise ValueError(f'executable dependency missing: {tool}')
+    icon = getattr(args, 'icon', None)
+    if icon is not None and not valid_icon(icon):
+        raise ValueError(f'app icon is not an icns file: {icon}')
     # Validate everything before creating output. All source paths are explicit.
     output.mkdir(parents=True)
     (output / 'build/shader-service').mkdir(parents=True)
@@ -137,7 +150,7 @@ def assemble(args):
             name = f"{row['type']}-{row['name']}.bfttf"
             shutil.copy2(args.fonts / name, output / 'shared-fonts' / name)
     if args.app:
-        write_app_entry(bundle, digest(args.native))
+        write_app_entry(bundle, digest(args.native), icon)
     else:
         launch = output / 'Play TMNT.command'
         launch.write_text('#!/bin/sh\nset -eu\n'
@@ -252,12 +265,13 @@ def main():
         parser.add_argument('--' + name, required=True, type=Path)
     parser.add_argument('--work', type=Path, help='recorded build work directory')
     parser.add_argument('--fonts', type=Path)
+    parser.add_argument('--icon', type=Path, help="optional AppIcon.icns made from the player's game file")
     parser.add_argument('--link-romfs', action='store_true',
                         help='save disk space; resulting bundle depends on the original RomFS path')
     parser.add_argument('--app', action='store_true', help='create a private macOS .app bundle')
     args = parser.parse_args()
     for name in ('native', 'rewritten', 'nro_prepared', 'nro_rewritten', 'romfs',
-                 'resources', 'shader_service', 'spirv_cross', 'fonts'):
+                 'resources', 'shader_service', 'spirv_cross', 'fonts', 'icon'):
         value = getattr(args, name)
         if value is not None:
             setattr(args, name, value.resolve())

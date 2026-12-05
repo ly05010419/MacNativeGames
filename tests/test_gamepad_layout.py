@@ -23,5 +23,13 @@ class GamepadLayoutTests(unittest.TestCase):
             self.assertEqual(json.loads(run.stdout)['status'], 'pass')
 
 
+class IosReadsControls(unittest.TestCase):
+    def test_the_ios_app_points_the_runtime_at_its_controls_file(self):
+        # issue #2459: the Mac launcher sets TOTK_CONTROLS (app/launcher.m); the iOS app did not, so Documents/controls.txt
+        # and controller-type.txt (the type the player picks when detection is wrong) were never read
+        main = (TOTK / 'ios/Sources/main.m').read_text()
+        self.assertIn('setenv("TOTK_CONTROLS",[docs stringByAppendingPathComponent:@"controls.txt"]', main)
+
+
 if __name__ == '__main__':
     unittest.main()

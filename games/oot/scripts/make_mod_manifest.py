@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Write the manifest.tsv of a player's RomFS mod (runtime/romfs.c loads it from TOTK_ROMFS_MODS, which the launcher sets to
-~/Library/Application Support/MacNativeGames/TOTK/mods/<version>, or .../BotW/mods/botw160 or botw190 for Breath of the Wild).
+"""Write the manifest.tsv of a player's RomFS mod for Ocarina of Time (runtime/romfs.c loads it from TOTK_ROMFS_MODS, which
+app/launcher.m sets to ~/Library/Application Support/MacNativeGames/OcarinaOfTime/mods/oot). Ocarina of Time's own copy of
+games/totk/scripts/make_mod_manifest.py (2026-12-04, user: "做 12"): the one version is oot (update 131072, the folder the
+app's RomFS sits in), the data folder OcarinaOfTime; MNG Launcher's Mods page runs this copy for Ocarina of Time
+(tools/builder/mod_tools.py SCRIPTS).
 
 The mod folder holds the replacement files under their RomFS paths (for example Sound/Resource/Stream/Dm_OP_0001.bwav).
 A path the app replaces itself (its romfs-patches and the 2K romfs-patches-out overlays) is left out with a line
@@ -24,7 +27,7 @@ the build's patched members. The merged archive takes the mod file's place (the 
 original: runtime/romfs.c then lets it replace the build's overlay. Any other collision still stops the start. --check
 writes nothing, so it reports what it would merge and leaves the merging to the run that writes.
 
-usage: make_mod_manifest.py <mod folder> (--app <Tears of the Kingdom.app | Breath of the Wild.app> | --romfs <folder>) [--version v143 | botw190]
+usage: make_mod_manifest.py <mod folder> (--app <Ocarina of Time.app> | --romfs <folder>) [--version oot]
                               [--exclude <RomFS path or glob>]... [--check]
 """
 import argparse
@@ -35,8 +38,8 @@ from pathlib import Path
 import struct
 import sys
 
-VERSIONS = ('v0', 'v121', 'v143')
-APP_VERSIONS = VERSIONS + ('botw160', 'botw190')   # the folders an app's RomFS can sit in (VERSIONS: Tears of the Kingdom only)
+VERSIONS = ()                 # versions whose UI archive the build edits (Tears of the Kingdom's): none here
+APP_VERSIONS = ('oot',)       # the folder an Ocarina of Time app's RomFS sits in (extracted/oot/romfs)
 CHUNK = 8 << 20
 # Windows/macOS droppings that mod managers (TKMM, Ryujinx output folders) leave in a RomFS tree: never a game file.
 JUNK = {'desktop.ini', 'thumbs.db', '.ds_store'}
@@ -60,7 +63,7 @@ def app_image_dir(app, version):
         info = {}
     chosen = subprocess.run(['defaults', 'read', info['CFBundleIdentifier'], f'MNGGameDataFolder.{version}'], capture_output=True,
                             text=True).stdout.strip() if info.get('CFBundleIdentifier') else ''
-    game = 'BotW' if version.startswith('botw') else 'TOTK'
+    game = 'OcarinaOfTime'
     folders = [Path(f) for f in (chosen, info.get('MNGGameDataFolder')) if f]
     folders.append(Path.home()/f'Library/Application Support/MacNativeGames/{game}/GameData')
     places = [place for folder in folders for place in (folder/version, folder)]
@@ -292,7 +295,7 @@ def merge_build_patch(mod, name, romfs, index, folder, build_sha):
     except ImportError:
         raise ValueError(f'{name}: merging it with the build\'s patch needs Python 3.14 (compression.zstd)') from None
     from make_romfs_patches import MEMBERS, common_archive, patch_capture, sarc_members
-    if name not in {common_archive(v) for v in VERSIONS}:
+    if not VERSIONS or name not in {common_archive(v) for v in VERSIONS}:   # Ocarina of Time: the build's own overlay is the
         raise ValueError(f'{name}: the build patches this file too, and only the UI archive Common.Product.<n> can be merged; '
                          'leave it out of the mod')
     build_raw = (folder/name).read_bytes()
@@ -341,7 +344,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('mod', type=Path, help='the mod folder, files under their RomFS paths')
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument('--app', type=Path, help='the built Tears of the Kingdom.app or Breath of the Wild.app')
+    source.add_argument('--app', type=Path, help='the built Ocarina of Time.app')
     source.add_argument('--romfs', type=Path, help='a folder holding romfs.bin and runtime-index.bin')
     parser.add_argument('--romfs-data', type=Path, help='the folder holding romfs.bin when it is not beside the index (an app '
                         'built with --mac-game-data library: <data>/GameData/<version>; with --app that folder is the default)')
@@ -357,7 +360,7 @@ def main():
     romfs = args.romfs
     if args.app:
         if not version:
-            parser.error('name the game version with --version (or name the mod folder v0, v121, v143, botw160 or botw190)')
+            parser.error('name the game version with --version oot (or name the mod folder oot)')
         romfs = args.app/f'Contents/Resources/totk/extracted/{version}/romfs'
     global IMAGE_DIR
     IMAGE_DIR = args.romfs_data

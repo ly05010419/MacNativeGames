@@ -22,8 +22,11 @@ static inline int gamepad_names_any(const char *text, const char *const *words, 
     return 0;
 }
 
-static inline int gamepad_names_nintendo(const char *text) {   /* "Nintendo", "Switch", "Joy-Con" */
-    static const char *const words[] = {"nintendo", "switch", "joy-con", "joycon"};
+/* "Pro Controller" too: a third-party controller in Switch mode that iPadOS names only that (GameSir Nova Pro, issue #2459)
+   has a Switch Pro Controller's buttons; gamepad_hid_order below reads the same name as Switch Pro. "8BitDo SN30 Pro" and
+   other "... Pro" pads do not say "pro controller". */
+static inline int gamepad_names_nintendo(const char *text) {   /* "Nintendo", "Switch", "Joy-Con", "Pro Controller" */
+    static const char *const words[] = {"nintendo", "switch", "joy-con", "joycon", "pro controller"};
     return gamepad_names_any(text, words, sizeof words / sizeof *words);
 }
 

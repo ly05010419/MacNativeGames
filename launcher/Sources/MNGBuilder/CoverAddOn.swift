@@ -23,6 +23,18 @@ protocol CoverAddOn {
     @MainActor func testControls(choice: Binding<Int>, slowMotion: Binding<Int>) -> AnyView?
     /// Before any window (App.swift): an add-on's own command-line step, which exits when it ran one.
     func commandLine()
+    /// The add-on's own picture of `game`, shown ahead of the window's (GameCovers, then the built app's icon;
+    /// GameCard.coverPath), or nil where it has none, or none yet: asking may start getting it, and the add-on sends
+    /// CoverAddOnChanges when it is there. None by default.
+    @MainActor func picturePath(game: String) -> String?
+    /// Where across that picture the case's front is cut, 0 left ... 1 right (CoverFront's `center`); nil: the middle.
+    /// Used only while the case shows the add-on's own picture.
+    @MainActor func pictureCenter(game: String) -> CGFloat?
+}
+
+extension CoverAddOn {
+    @MainActor func picturePath(game: String) -> String? { nil }
+    @MainActor func pictureCenter(game: String) -> CGFloat? { nil }
 }
 
 /// Sent by an add-on when what it can draw changes (a scene it made): the cases ask it again.

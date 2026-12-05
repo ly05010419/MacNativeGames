@@ -28,6 +28,7 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
+import struct
 import subprocess
 import sys
 import tempfile
@@ -36,8 +37,8 @@ REPO = Path(__file__).resolve().parent
 SCRIPTS = REPO / 'games/totk/scripts'
 RAW = 'https://raw.githubusercontent.com/ly05010419/MacNativeGames/main'
 LISTS = {'totk': 'games/totk/assets/shader_list.tsv', 'botw': 'games/botw/assets/shader_list.tsv',
-         'oot': 'games/oot/assets/shader_list.tsv'}
-TOOLS = {'oot': REPO / 'games/oot/scripts'}   # a game with its own list tools; the others use games/totk/scripts
+         'oot': 'games/oot/assets/shader_list.tsv', 'fefw': 'games/fefw/assets/shader_list.tsv'}
+TOOLS = {'oot': REPO / 'games/oot/scripts', 'fefw': REPO / 'games/fefw/scripts'}   # games with their own list tools
 
 
 def scripts(game='totk'):
@@ -85,10 +86,12 @@ def newest(game, folder):
 
 
 def identity(app):
-    """(game, version): Ocarina of Time's app ('oot', 'oot'), else a build_app.py app's (update_runtime.app_identity)."""
+    """(game, version): Ocarina of Time / FE:FW standalone apps, else a build_app.py app's (update_runtime.app_identity)."""
     _, ur = tools()
     if ur.ocarina_app(Path(app)):
         return 'oot', 'oot'
+    if ur.fefw_app(Path(app)):
+        return 'fefw', 'fefw'
     return ur.app_identity(Path(app))
 
 
@@ -99,14 +102,49 @@ def rows_of(path):
     return {tuple(line.split('\t')) for line in Path(path).read_text().splitlines() if line and not line.startswith('#')}
 
 
+def _load_seed_images(seed, cache):
+    """Populate cache from TOTKIMG1 image parts beside seed (ShaderData-*.bundle) when loose .variants files were packed."""
+    if '_img' in cache:
+        return
+    cache['_img'] = True
+    resolved = Path(seed).resolve()
+    entry = struct.Struct('<QQII')
+    for part in sorted(resolved.parent.glob(f'{resolved.name}.img.*')):
+        try:
+            with part.open('rb') as f:
+                hdr = f.read(40)
+                if len(hdr) < 40 or hdr[:8] != b'TOTKIMG1':
+                    continue
+                version, count, index_off, names_off, names_len = struct.unpack_from('<IIQQQ', hdr, 8)
+                if version != 1 or names_off != index_off + count * entry.size:
+                    continue
+                f.seek(index_off)
+                table = f.read(count * entry.size)
+                names_blob = f.read(names_len)
+                for i in range(count):
+                    off, size, name_off, name_len = entry.unpack_from(table, i * entry.size)
+                    name = names_blob[name_off:name_off + name_len].decode('ascii', 'ignore')
+                    if name.endswith('.variants') and len(name) == 73:
+                        f.seek(off)
+                        rows = json.loads(f.read(size))
+                        cache.setdefault(name[:64], [r for r in rows if isinstance(r, dict) and isinstance(r.get('variant'), str)])
+        except (OSError, ValueError, struct.error):
+            continue
+
+
 def seed_variants(seed, key, cache):
     """The variants the app's seed carries for a shader (its <key>.variants rows with their deps)."""
     if key not in cache:
-        try:
-            rows = json.loads((Path(seed) / f'{key}.variants').read_text())
-        except (OSError, ValueError):
-            rows = []
-        cache[key] = [r for r in rows if isinstance(r, dict) and isinstance(r.get('variant'), str)]
+        path = Path(seed) / f'{key}.variants'
+        if path.is_file():
+            try:
+                rows = json.loads(path.read_text())
+            except (OSError, ValueError):
+                rows = []
+            cache[key] = [r for r in rows if isinstance(r, dict) and isinstance(r.get('variant'), str)]
+        else:
+            _load_seed_images(seed, cache)
+            cache.setdefault(key, [])
     return cache[key]
 
 
@@ -194,8 +232,8 @@ def update(app, listfile, work=None):
     if not result['new_shaders'] and not result['new_pipelines']:
         say('nothing new for this app: its shaders and pipelines are those of the newest list')
         return {**result, 'done': 'nothing'}
-    if game == 'oot':
-        return {**result, **update_ocarina(app, listfile, work)}
+    if game in ('oot', 'fefw'):
+        return {**result, **update_standalone(game, app, listfile, work)}
     folder, why = (Path(work).expanduser().resolve(), 'given') if work else ba.recorded_work_folder(app, ur.old_work_name(game))
     tree, logs = folder / 'totk', folder / 'logs'
     logs.mkdir(parents=True, exist_ok=True)
@@ -252,19 +290,23 @@ def update(app, listfile, work=None):
             **({'reason': why_not} if result['new_shaders'] and not translate else {})}
 
 
-def update_ocarina(app, listfile, work):
-    """Ocarina of Time: its own build's update_shaders (games/oot/build.py), which translates with the work folder's
-    game binary and packages the App."""
+def update_standalone(game, app, listfile, work):
+    """Standalone NS2 port (oot / fefw): its own build's update_shaders (games/<game>/build.py)."""
     import importlib.util
     ba, _ = tools()
-    ba.codec_libraries()   # the prefixes its Makefile reads, as update_runtime.update_ocarina sets them
-    spec = importlib.util.spec_from_file_location('oot_build', REPO / 'games/oot/build.py')
+    ba.codec_libraries()
+    spec = importlib.util.spec_from_file_location(f'{game}_build', REPO / f'games/{game}/build.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.update_shaders(app, listfile, work)
     after = check(app, listfile)
     say(f'done: {after["new_shaders"]} shaders and {after["new_pipelines"]} pipelines of the list still missing')
     return {'done': 'shaders and pipelines', 'after': after}
+
+
+def update_ocarina(app, listfile, work):
+    """Ocarina of Time: its own build's update_shaders (games/oot/build.py)."""
+    return update_standalone('oot', app, listfile, work)
 
 
 def main(argv):

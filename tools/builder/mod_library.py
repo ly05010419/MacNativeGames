@@ -23,7 +23,7 @@ from tools.builder import game_state, mod_shared, mod_tools
 
 MARKER, STATE, IMPORTED = '.made-by-builder', 'library.json', 'installed-before-the-builder'
 ICONS = 'builder-button-icons'      # E6 S6.3: the builder's icons mod, reserved, always last (its size table wins)
-TITLE_IDS = {'v143': '0100F2C0115B6000', 'botw190': '01007EF00011E000'}
+TITLE_IDS = {'v143': '0100F2C0115B6000', 'botw190': '01007EF00011E000', 'oot': '0400486024DEC000'}
 MARGIN = 1 << 30                    # free space kept beyond the composed size
 COPY_S = 1800.0
 
@@ -241,7 +241,7 @@ def _set_aside(library, folder_tool):
 
 
 def apply(repo, spec, app, version, library, data_dir):
-    _, folder_tool = mod_tools.tools(repo)
+    _, folder_tool = mod_tools.tools(repo, version)
     if game_state.game_running(Path(data_dir) / spec.data_folder):
         return ApplyResult(False, 'running')
     enabled = [m for m in library.state['enabled'] if validation(library, m).valid]
@@ -261,7 +261,7 @@ def apply(repo, spec, app, version, library, data_dir):
             return ApplyResult(False, 'running')
         lines = []
         try:
-            done = folder_tool.install(staging, version, Path(app), sys.executable, Path(repo) / 'games/totk',
+            done = folder_tool.install(staging, version, Path(app), sys.executable, mod_tools.game_tree(repo, version),
                                        say=lines.append)
         except folder_tool.InstallError as e:
             return ApplyResult(False, 'install_failed', tuple(lines) + (str(e), getattr(e, 'output', '') or ''))

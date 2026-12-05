@@ -1,6 +1,6 @@
 # Mac frame lock
 
-The settings panel extends main's frame lock with 72, 90 and 120 FPS. One list
+The settings panel extends main's frame lock with 45 (2026-12-02), 72, 90 and 120 FPS. One list
 supplies the menu, saved-value validation and NVN setter. The existing atomic
 lock and pacing remain: game/movie 30 FPS holds take priority; 72 FPS at 144 Hz
 uses two display ticks; non-divisible rates use the existing clock.
@@ -23,11 +23,11 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/test_frame_lock.py -v
 The settings check compiles the production frontend/panel for the base game and
 1.4.3. Its `frame` action returns before creating an NSApplication or window.
 It exercises the actual row callbacks and persistence functions with temporary
-file-I/O fixtures: all seven choices, interpolation exclusion, restoring a
+file-I/O fixtures: all eight choices, interpolation exclusion, restoring a
 choice, explicit environment overrides, malformed/deleted files, no settings
 directory, and key 9 remaining inert. NVN and controller state are fixtures.
 The pacing check instead calls production NVN helpers: 140 combinations of
-seven choices, five interpolation modes and 60/100/120/144 Hz, including game
+eight choices, five interpolation modes and 60/90/100/120/144 Hz, including game
 hold/release, 72 FPS display ticks and invalid setter input. Both checks pass.
 
 No installed app, player profile, GPU workload, full runtime build or gameplay

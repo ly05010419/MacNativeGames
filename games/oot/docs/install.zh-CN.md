@@ -94,7 +94,7 @@ python3.14 build_app.py "<导出目录>" --shared-fonts "<…/TOTK_build/totk/ex
 |---|---|
 | `unsupported or damaged original ExeFS`、`RomFS is not update 131072: missing … / different …` | 不是 v131072 更新，或导出文件损坏：重新导出游戏。RomFS 按文件逐个核对，报错会列出是哪些文件；清单里没有的多余文件不算错（同一个 131072 的两份导出可能差几个文件）。 |
 | `… compute pipeline(s) could not be built on this Mac (…)` | 这台 Mac 的 Metal 编译器编不过报错里列出的着色器（Apple M5 + macOS 26.6.2 上见过，#2070）。有系统更新就先更新再打包；仍然失败的话，开 issue 附上着色器键和报错指出的 `logs/compute-pipelines.log` 里的那几行。 |
-| `use the complete original update 131072 in the dump/NUP`、`leave out --update, --dlc and --mod` | 只给 `.nup` 或导出目录，它已经包含更新。 |
+| `use the complete original update 131072 in the dump/NUP`、`leave out --update and --dlc` | 只给 `.nup` 或导出目录，它已经包含更新。（`--mod <文件夹>` 会合进代码模组 `exefs/` 里的补丁；MNG Launcher 的模组页会替你做。） |
 | `pass --shared-fonts with the six verified firmware fonts` | 源码是旧版：`git pull`（或重新下载 ZIP）后再运行同一条命令；新版没给字体时会用开源字体。 |
 | `--shared-fonts <目录>: …` | 那个目录不是本仓库打包留下的 6 个字体：去掉 `--shared-fonts`，用开源字体。 |
 | `does not match its pinned SHA-256`（`[deps]` 开头的行） | 下载中断或内容变了：再运行同一条命令；还是这样就开 issue 并贴上这一行。 |
