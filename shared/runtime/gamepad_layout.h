@@ -101,6 +101,26 @@ static inline uint64_t gamepad_face_bits(int bottom, int right, int left, int to
     return (bottom ? GAMEPAD_SWITCH_A : 0) | (right ? GAMEPAD_SWITCH_B : 0) | (left ? GAMEPAD_SWITCH_X : 0) | (top ? GAMEPAD_SWITCH_Y : 0);
 }
 
+enum { GAMEPAD_HID_WAIT, GAMEPAD_HID_NATIVE, GAMEPAD_HID_DIRECT };
+
+/* An exact, opt-in VID:PID may resolve a missing flag, but never overrides a native claim. */
+static inline int gamepad_hid_route(int ownership, uint32_t device, uint32_t preferred) {
+    return ownership == GAMEPAD_HID_WAIT && preferred && device == preferred ? GAMEPAD_HID_DIRECT : ownership;
+}
+
+/* A hexadecimal vendor:product pair, or zero when it is invalid. */
+static inline uint32_t gamepad_hid_device_id(const char *text) {
+    while (isspace((unsigned char)*text)) text++;
+    if (!isxdigit((unsigned char)*text)) return 0;
+    char *end;
+    unsigned long vendor = strtoul(text, &end, 16);
+    if (!vendor || vendor > UINT16_MAX || *end != ':' || !isxdigit((unsigned char)end[1])) return 0;
+    unsigned long product = strtoul(end + 1, &end, 16);
+    while (isspace((unsigned char)*end)) end++;
+    if (!product || product > UINT16_MAX || *end) return 0;
+    return ((uint32_t)vendor << 16) | (uint32_t)product;
+}
+
 /* ---- HID pads GameController does not take (runtime/gamepad.m hid_pad_*) ----
    Which button usage is which. GAMEPAD_HID_GENERIC is the order the reader always used: B 1, A 2, Y 4, X 5, L 7, R 8,
    ZL 9, ZR 10, minus 11, plus 12, L3 14, R3 15. A pad that names itself "... Pro Controller" (Nintendo's own is left to
