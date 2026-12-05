@@ -31,7 +31,7 @@ the end of the game's object, corrupting memory before anything legible reaches 
 read out of the game before the first boot, not after it.
 
 ```
-python3 scripts/abi_gate.py --main <extraction>/ExeFS/main      # exit 0, GATE OPEN
+python3 games/hwde/scripts/abi_gate.py --main <extraction>/ExeFS/main   # exit 0, GATE OPEN
 ```
 
 26 of 30 types carry a size, each recording the instruction it was read from. Two, `NVNevent` and
@@ -68,19 +68,27 @@ not fit the pattern — their reserved size is 32 while the container leaves 40.
 
 ## Tests
 
-```
-# run from games/hwde/tests; 188 tests, 27 skipped without the game image
-python3 -m unittest discover -s . -p "test_*.py"
+Every command here is written from the **repository root**, so it can be pasted as it stands.
 
-# with the game image (needs capstone and lz4). HWDE_MAIN is the DECOMPRESSED main:
-python3 runtime/tools/nso.py <extraction>/ExeFS/main /tmp/main.bin
-HWDE_MAIN=/tmp/main.bin HWDE_EXEFS=<extraction>/ExeFS python3 -m unittest discover -s . -p "test_*.py"
+```
+# 188 tests, 27 skipped without the game image
+cd games/hwde/tests && python3 -m unittest discover -s . -p "test_*.py"
 ```
 
-With the image: 188 tests, 1 skipped, and **1 red that predates story S12** — `test_s2a_services` wants
-`docs/reference/service-surface.md` to say 104 written host hooks and the document says 103. It reproduces
-at `0c39963e`, before S12 touched anything, and it is only reachable through this second command, which is
-why it went unseen: the root suite discovers the first one.
+```
+# with the game image: 188 tests, 1 skipped. Needs capstone and lz4, and HWDE_MAIN must be the
+# DECOMPRESSED main -- pointing it at ExeFS/main gives 22 failures and an error that are purely
+# the wrong input ("no MOD0").
+python3 games/hwde/runtime/tools/nso.py <extraction>/ExeFS/main /tmp/main.bin
+cd games/hwde/tests && HWDE_MAIN=/tmp/main.bin HWDE_EXEFS=<extraction>/ExeFS \
+    python3 -m unittest discover -s . -p "test_*.py"
+```
+
+Both paths are green as of 2026-12-05. They were not always: `test_s2a_services` compares this folder's
+documented counts with what `scripts/service_surface.py` reads, it is reachable only through the second
+command, and it had been red since the epic's first commit because two of the four import counts in
+`docs/reference/service-surface.md` were typed rather than measured. The root suite discovers the first
+command only, which is why it went unseen for so long.
 
 `tests/test_hwde_source.py` runs the same folder from the root suite, in a child process, so `make check`
 covers it; one of its own tests breaks a copy of these tests on purpose and checks the bridge goes red.
@@ -119,14 +127,36 @@ partition (so **no system fonts**). nx_extract takes base and update separately,
 be handed to **both** slots — passing `-` as the update silently extracts 1.0.0.
 
 ```
-python3 scripts/extract_hwde.py <card.xci> --keys <prod.keys> --out <new folder outside the repo> \
-                                --libhac <libhac.0.19.0.nupkg>
+python3 games/hwde/scripts/extract_hwde.py <card.xci> --keys <prod.keys> \
+    --out <new folder outside the repo> --libhac <libhac.0.19.0.nupkg>
 ```
 
 It passes the card twice, then verifies the result against `assets/expected-1.0.1.json` and fails naming
 1.0.0 if the update is missing. Prerequisites: Python 3.10+ with `cryptography`, `lz4`, `capstone`,
 `numpy`; the .NET SDK (`DOTNET_ROOT`); and LibHac 0.19.0 as a local `.nupkg`, because `nx_extract`'s
 `NuGet.Config` clears every online feed on purpose. It writes nothing inside the checkout.
+
+## The two native tools, and where their source is
+
+`prebuilt/macos-arm64` carries two arm64 programs so that no player needs .NET: `nx_extract` (the
+cartridge extraction) and `dmsh_xlate/dmsh_xlate` (the shader translator). **Neither one's source is in
+this repository, on purpose.**
+
+- the translator's source is **nxnative's**, at the commit `third_party/nxnative/import-manifest.json`
+  pins (`seedds/nxnative` `7861e7c1a9913e020600b1cc7f65132427e9cc50`), together with that tree's own
+  Ryujinx subset — **363 files** that do the translating, plus the **2** that are `dmsh_xlate` itself and
+  whose fingerprint the program prints for `--source-sha`. That subset is **not** pristine Ryujinx 1.3.2:
+  12 files differ, and building from `vendor/ryujinx` instead would make a different translator.
+- **one declared local change**: `tools/dmsh_xlate/patches/0001-fetch1d-json-without-the-generic-add.patch`,
+  one line that NativeAOT needs. It is applied to a **copy**; the checkout stays at the pin, the sources
+  are verified against the pin **before** the patch, and a patch that does not apply exactly is refused.
+- **the rebuild script is included**: `tools/dmsh_xlate/publish_native.sh`. No build of the game runs it —
+  the build runs the binary — so run it only when the pin moves. `tools/dmsh_xlate/publish_native.sh` and
+  `tools/nx_extract/publish_native.sh` are declared in `tests/test_offline_store.py` as not fetched and not
+  part of a build.
+
+So the translator's provenance is two things, both verified by that script and both printed: **the pinned
+commit and the patch**. `tools/translator_changes.json` records the binary's `code_sha256` and its history.
 
 ## What is here
 
@@ -154,7 +184,6 @@ Measured, not guessed. The story-by-story history is in
 | open | what is known |
 |---|---|
 | **the rumble** | the route mounts and the engine starts; the first `pattern/player` request fails with `NSCocoaErrorDomain 4097` ("Couldn't communicate with a helper application") and every start after it with CoreHaptics `-4810`, 256 of them in half an hour with no recovery. Story S12 diagnosed it and did not fix it, and the cause is not established |
-| `test_s2a_services`' hook count | the document says 103 written host hooks, the tool reads 104. Reproduces at `0c39963e`, before S12; only reachable with the game image |
 | `runtime/host/tests/t_nro` | does not link: it needs `aoc_scene_start` and `aoc_timing_apply`, which live in `hle_aoc_scene.c` and `loader.c`, and its rule compiles `t_nro.c` alone. Its binary has never existed in this tree |
 | the sizes of `NVNtexturePool` and `NVNsamplerPool` | still unknown, and the gate is open without them because the host keeps nothing inside them |
 | NFC answered without `nfc:user` | amiibo from the title screen — story S2b, untouched |

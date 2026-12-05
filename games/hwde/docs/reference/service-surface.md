@@ -12,12 +12,27 @@ python3 scripts/service_surface.py <extraction>/ExeFS --imports --hooks --struct
 
 | | | why it matters |
 | ---: | --- | --- |
-| 103 | a written host hook (`HLE` / `HLE_FORCE`) | host code with a shape of its own, so an SDK difference can live here |
-| 36 | the libc passthrough (`L(...)` in `host/hle_table.c`) | forwards to the host's libc; there is no `nn::` structure to get wrong |
-| 263 | the game's own `sdk` / `subsdk0` / `subsdk1` | the game's code on the host's ARM64: its headers and its code agree by construction |
+| 104 | a written host hook (`HLE` / `HLE_FORCE`) | host code with a shape of its own, so an SDK difference can live here |
+| 38 | the libc passthrough (`L(...)` in `host/hle_table.c`) | forwards to the host's libc; there is no `nn::` structure to get wrong |
+| 260 | the game's own `sdk` / `subsdk0` / `subsdk1` | the game's code on the host's ARM64: its headers and its code agree by construction |
 | 4 | nowhere | `__rel_dyn_start/end`, `__rel_plt_start/end` — the relocation tables' linker symbols, which `rtld` supplies. Not a hole |
 
 So **nothing this game imports is unanswered**, and three quarters of it never reaches host code at all.
+
+**The counts, re-read 2026-12-05**, and why they moved. The table above was written in this epic's first
+commit (`c3ca7c74`) with 103 / 36 / 263; the tool read 103 / 38 / 261 that day, so two of those four numbers
+were typed rather than measured, and `tests/test_s2a_services` only asserts the hook line, which is why only
+that one ever went red. Today the tool reads **104 / 38 / 260 / 4 = 406**, and the hook it gained since that
+first commit is exactly one, identified by diffing the two hook sets:
+
+```
+_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatE
+```
+
+SDK 3's `movie::Decoder(type, format)` constructor, which story S3 took over — before that the game answered
+it from its own `subsdk`, which is where the import moved from. Reproduce the numbers with the command at the
+top of this document; reproduce the diff by running `scripts/service_surface.py` from a checkout of
+`c3ca7c74` and comparing the hook symbols.
 
 ## What the epic assumed, and what is actually there
 
@@ -58,8 +73,8 @@ The ABI gate had one hazard: the host writing its own structure into memory the 
 services have it too, and in both directions — the host **reading** a structure of the game's at the wrong
 offsets is as wrong as writing one, so a `const` pointer is not safe by being `const`.
 
-`service_surface.py --structs` is a **candidate search**, not a verdict. Of the 103 hooks, 81 take at least
-one pointer, 126 pointer parameters in all, and per parameter it reports three signals read from the hook's
+`service_surface.py --structs` is a **candidate search**, not a verdict. Of the 104 hooks, 82 take at least
+one pointer, 127 pointer parameters in all, and per parameter it reports three signals read from the hook's
 own body: a write through it, a read through it, and whether it is handed to a helper — which it **names
 and does not follow**. Two examples of why the signals are not findings:
 
@@ -269,7 +284,7 @@ establish rather than passing over it.
 - **The size of any of those structures in the game's own headers.** That is the same reading the ABI gate
   needed for the NVN objects, one type at a time, out of the game's own code — and the two pools there show
   it does not always come out.
-- **Anything about the 263 the game answers itself.** A layout difference cannot arise there, since the
+- **Anything about the 260 the game answers itself.** A layout difference cannot arise there, since the
   game's own code and headers agree. A difference between the host's answers and Horizon's still can.
 
 The ABI gate stays shut and the first boot stays held; nothing here changes either.

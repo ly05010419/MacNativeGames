@@ -2549,8 +2549,11 @@ este árbol y no toca nada de esta story. Los **otros 24 tests de C del host pas
 ```
 HEAD          2.663 tests — failures=6, errors=33, skipped=65
 este árbol    2.663 tests — failures=6, errors=33, skipped=65
-diff de los 41 nombres de FAIL/ERROR: ninguna diferencia
+diff de las 41 líneas FAIL/ERROR capturadas: ninguna diferencia
 ```
+
+(La misma etiqueta que la sección de la integración corrige más abajo: 6 + 33 son **39** rojos de esta
+suite; las 41 son líneas distintas de una captura que lleva también la de una suite hija.)
 
 Ni un rojo nuevo y ni un verde nuevo: lo esperable de una story que sólo añade registro. Los 39 rojos son los
 mismos de siempre, y el `diff` de nombres está medido, no supuesto.
@@ -2618,8 +2621,15 @@ sigue pidiendo reconstrucción completa desde los archivos del juego, que es su 
 ```
 árbol fusionado   2.725 tests — failures=5, errors=33, skipped=64, expected failures=1
 origin/main solo  2.673 tests — failures=5, errors=33, skipped=64, expected failures=1
-diff de los 43 nombres de FAIL/ERROR: ninguna diferencia, en ningún sentido
+diff de las 43 líneas FAIL/ERROR capturadas: ninguna diferencia, en ningún sentido
 ```
+
+**Una corrección de etiqueta, porque 5 + 33 son 38 y no 43.** Los rojos de la suite exterior son **38**,
+los que dice su resumen. Las 43 son las líneas `FAIL:` / `ERROR:` distintas que hay en la *captura*, y la
+captura lleva además la salida de una suite hija: `test_tmnt_source` corre las 89 pruebas de TMNT en su
+propio proceso y las suyas (`FAILED (errors=9)`) se imprimen en el mismo flujo. La comparación sigue en
+pie —los dos árboles dan el mismo resumen **y** el mismo conjunto de 43 líneas—, pero el número que se
+compara son líneas capturadas, no rojos de esta suite. Corregido aquí antes de que viajara a una PR.
 
 52 tests más (los de HWDE) y **cero rojos nuevos**. La comparación de la story anterior —2.663 tests contra
 `0c39963e`— describe aquel cambio, no esta integración; ésta es la suya.

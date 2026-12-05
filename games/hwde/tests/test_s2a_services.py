@@ -130,10 +130,13 @@ class ServiceSurface(Case):
         self.assertIn(f'`main` imports {len(imports)} symbols', doc)
         self.assertIn(f'| {len(hooks)} | a written host hook', doc)
         with_pointer = [row for row in hooks if row[4]]
-        self.assertIn('81 take at least', doc)       # the line wraps in the document
-        self.assertEqual(81, len(with_pointer), 'the pointer-taking count moved')
-        self.assertEqual(126, sum(len(row[4]) for row in hooks), 'the parameter count moved')
-        self.assertIn('126 pointer parameters', doc)
+        # 81 and 126 until 2026-12-05, 82 and 127 since: story S3 took over SDK 3's
+        # movie::Decoder(type, format) constructor, which takes no pointer parameter of its own but
+        # is the 104th hook. Moving these is a declared act, like every other hand-written count here.
+        self.assertIn('82 take at least', doc)       # the line wraps in the document
+        self.assertEqual(82, len(with_pointer), 'the pointer-taking count moved')
+        self.assertEqual(127, sum(len(row[4]) for row in hooks), 'the parameter count moved')
+        self.assertIn('127 pointer parameters', doc)
         nfp = [row for row in hooks if row[1] == 'hle_sdk16.c' and '2nn3nfp' in row[0]]
         self.assertIn(f'**{len(nfp)} of them `nn::nfp`**', doc)
 
