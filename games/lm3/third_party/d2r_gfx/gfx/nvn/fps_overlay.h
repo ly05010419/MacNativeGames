@@ -34,7 +34,7 @@ int hud_snapshot(int line, char *out, size_t n, int *highlight);   /* 0: the lin
 void fps_overlay_raster_line(const char *text, int highlight, int scale, uint8_t *out, int *box_w, int *box_h);
 void fps_overlay_raster_line_tex(const char *text, int highlight, int scale, uint8_t *out, int tex_w, int tex_h, int *box_w, int *box_h);
 /* The bottom-right load line (totk_sysload.c) is wider than the other two: its texture. */
-enum { LOAD_OVERLAY_TEX_W = 2048 };   // the widest line (every value 100%) at scale 4 (1440p)
+enum { LOAD_OVERLAY_TEX_W = 2560 };   // 85 characters with three CPU tiers (M6: S 2, P 4, E 6) at scale 4; 2048 cut its end off   // the widest line (every value 100%) at scale 4 (1440p)
 int fps_overlay_has_glyph(char c);
 int fps_overlay_line_pixel_font(const char *text);   // 0: the line has a character the pixel font lacks (drawn with CoreText)
 /* TOTK automatic shader collection, bottom-left box (2026-10-16 night): "SHADER +<new>/<in the cache> PSO +<new pipelines>",

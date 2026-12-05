@@ -12,7 +12,7 @@
 #include <string.h>
 #include "include/totk_ui_lang.h"
 
-enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * PAD, MAX_CHARS = 80 };
+enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * PAD, MAX_CHARS = 96 };   // the load line with three CPU tiers is 85 (shared fps_overlay.c, 2026-12-05)
 static const uint8_t TEXT_BGRA[4] = {120, 255, 80, 255}, BOX_BGRA[4] = {12, 12, 12, 255}, HIGHLIGHT_BGRA[4] = {40, 230, 255, 255};   // green / dark / yellow
 
 typedef struct { char c; uint8_t rows[GLYPH_H]; } Glyph;   /* each row: 5 bits, bit 4 = leftmost pixel */

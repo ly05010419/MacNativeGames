@@ -1,12 +1,13 @@
 // TOTK: system load sampled for the bottom-right line (user, 2026-10-16 night). A background thread reads every 0.5 s:
-// - per-core CPU load: host_processor_info(PROCESSOR_CPU_LOAD_INFO) tick deltas; performance / efficiency cores from the
-//   device tree's "cluster-type" (E cores have the lowest logical ids on Apple silicon; that is the fallback);
+// - per-core CPU load: host_processor_info(PROCESSOR_CPU_LOAD_INFO) tick deltas; the tiers from the device tree's
+//   "cluster-type" (E cores have the lowest logical ids on Apple silicon; the slowest tier's count is the fallback). Three
+//   tiers (M6, 2026-12-05: 'P' Super, 'M' Performance, 'E' Efficiency) show as S, P and E (sysload_kinds);
 // - the GPU's own utilisation: IOAccelerator PerformanceStatistics "Device Utilization %" (what Activity Monitor's GPU
 //   history shows; our keep-alive fills the GPU's idle gaps, so it reads near 100 % while the game runs);
 // - the game's GPU share: the union of our command buffers' GPU intervals (sysload_note_gpu) per wall time.
 // It never touches the game threads; reading the device tree / IOKit happens on its own thread.
 #include "totk_sysload.h"
-#include "fps_overlay.h"   // totk_overlays_visible(): key 4 hides all three boxes
+#include "fps_overlay.h"   // totk_overlays_visible(): key 4 hides all three boxes (Tomodachi Life)
 #include <TargetConditionals.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -49,11 +50,13 @@ void sysload_note_gpu(double s, double e) { pthread_mutex_lock(&g_mu); sysload_b
 void sysload_text(char *out, size_t n, const sysload_info *in) {
     size_t o = 0;
     #define PUT(...) do { int k = snprintf(out + o, o < n ? n - o : 0, __VA_ARGS__); if (k > 0) o += (size_t)k; } while (0)
-    PUT("P"); for (int i = 0; i < in->np; i++) PUT(" %2d%%", in->p[i]);   // every value with % (user, 2026-10-16 night)
+    /* the GPU first, then the CPU cores (user 2026-10-25); only the game's own GPU share (user 2026-10-30: the system's
+       utilisation reads near 100 % because our keep-alive fills the idle gaps, so it said nothing about the game) */
+    if (in->gpu_game >= 0) PUT("GPU %d%%", in->gpu_game); else PUT("GPU --");
+    if (in->ns > 0) { PUT("  S"); for (int i = 0; i < in->ns; i++) PUT(" %2d%%", in->s[i]); }   // three tiers: the fastest first
+    PUT("  P"); for (int i = 0; i < in->np; i++) PUT(" %2d%%", in->p[i]);   // every value with % (user, 2026-10-16 night)
     PUT("  E"); for (int i = 0; i < in->ne; i++) PUT(" %2d%%", in->e[i]);
     if (in->thread_max >= 0) PUT("  T %d%%", in->thread_max);   // the busiest thread (user, 2026-10-16 night)
-    if (in->gpu_sys >= 0) PUT("  GPU %d%%", in->gpu_sys); else PUT("  GPU --");
-    if (in->gpu_game >= 0) PUT(" (%d%%)", in->gpu_game);
     #undef PUT
     if (n) out[n - 1 < o ? n - 1 : o] = 0;
 }
@@ -68,11 +71,21 @@ static double now_s(void) {
     return (double)mach_absolute_time() * tb.numer / tb.denom / 1e9;   // the clock of CACurrentMediaTime and GPUStartTime
 }
 
-/* 'P' or 'E' per logical CPU id. */
+void sysload_kinds(int ncpu, const char *dt, int efficiency, char *kind) {
+    int three = 0;
+    for (int i = 0; i < ncpu; i++) three |= dt[i] == 'M';
+    for (int i = 0; i < ncpu; i++)
+        kind[i] = dt[i] == 'E' ? 'E' : dt[i] == 'M' ? 'P' : dt[i] == 'P' ? (three ? 'S' : 'P') : i < efficiency ? 'E' : 'P';
+}
+
+/* 'S', 'P' or 'E' per logical CPU id: the device tree's cluster-type, else the slowest tier's count (hw.perflevel<n-1>: on
+   three tiers perflevel1 is the middle one, not the efficiency cores). */
 static void classify(int ncpu, char *kind) {
-    int ne = 0; size_t sz = sizeof ne;
-    if (sysctlbyname("hw.perflevel1.logicalcpu", &ne, &sz, NULL, 0) || ne < 0 || ne > ncpu) ne = 0;   // perflevel1 = efficiency
-    for (int i = 0; i < ncpu; i++) kind[i] = i < ne ? 'E' : 'P';
+    int levels = 0, ne = 0; size_t sz = sizeof levels;
+    if (sysctlbyname("hw.nperflevels", &levels, &sz, NULL, 0) || levels < 2) levels = 2;
+    char name[40]; snprintf(name, sizeof name, "hw.perflevel%d.logicalcpu", levels - 1); sz = sizeof ne;
+    if (sysctlbyname(name, &ne, &sz, NULL, 0) || ne < 0 || ne > ncpu) ne = 0;
+    char dt[SYSLOAD_MAX_CORES] = {0};
 #if TARGET_OS_OSX
     io_registry_entry_t cpus = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus");
     io_iterator_t it = 0;
@@ -84,7 +97,7 @@ static void classify(int ncpu, char *kind) {
             int lid = -1;
             if (id && CFGetTypeID(id) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)id, kCFNumberIntType, &lid);
             if (lid >= 0 && lid < ncpu && ct && CFGetTypeID(ct) == CFDataGetTypeID() && CFDataGetLength((CFDataRef)ct) > 0) {
-                char k = (char)CFDataGetBytePtr((CFDataRef)ct)[0]; if (k == 'P' || k == 'E') kind[lid] = k;
+                char k = (char)CFDataGetBytePtr((CFDataRef)ct)[0]; if (k == 'P' || k == 'M' || k == 'E') dt[lid] = k;
             }
             if (id) CFRelease(id);
             if (ct) CFRelease(ct);
@@ -94,6 +107,7 @@ static void classify(int ncpu, char *kind) {
     }
     if (cpus) IOObjectRelease(cpus);
 #endif
+    sysload_kinds(ncpu, dt, ne, kind);
 }
 
 #if TARGET_OS_OSX
@@ -187,7 +201,7 @@ static void *sampler(void *arg) {
         s.gpu_game = gp < 0 ? -1 : gp > 100 ? 100 : (int)(gp + 0.5);
         for (int i = 0; i < nc && i < ncpu; i++) {
             uint64_t db = b1[i] - b0[i], dt = t1[i] - t0[i]; int v = dt ? (int)((db * 100 + dt / 2) / dt) : 0;
-            if (kind[i] == 'P' && s.np < SYSLOAD_MAX_CORES) s.p[s.np++] = v; else if (s.ne < SYSLOAD_MAX_CORES) s.e[s.ne++] = v;
+            if (kind[i] == 'S') s.s[s.ns++] = v; else if (kind[i] == 'P') s.p[s.np++] = v; else s.e[s.ne++] = v;   // ncpu <= SYSLOAD_MAX_CORES
         }
         pthread_mutex_lock(&g_mu); g_cur = s; g_have = nc > 0; pthread_mutex_unlock(&g_mu);
         memcpy(b0, b1, sizeof b0); memcpy(t0, t1, sizeof t0); w0 = w1; g0 = g1;
