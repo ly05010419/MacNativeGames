@@ -29,6 +29,7 @@ SCHEMA = 2
 # sdk"; Skyward Sword HD and WORLDEND SYNDROME, which ran .NET programs, are no longer built by the Launcher (2026-11-22)
 # and TMNT's translator is prebuilt. CMake (54 MB), glslang and XcodeGen: iPhone / iPad builds and glslang only, since
 # spirv-cross is compiled with clang alone (user 2026-11-22: "好").
+# TkSharp: only tools/tkmm/build.py compiles it, into the prebuilt tools/tkmm/prebuilt/macos-arm64/tkmm_merge.
 NOT_CARRIED = ('dotnet', 'libhac', 'cmake', 'glslang', 'xcodegen')
 
 

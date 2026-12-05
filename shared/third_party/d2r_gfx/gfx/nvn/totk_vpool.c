@@ -3,7 +3,8 @@
 // (copy=FALSE), so CPU and GPU writes through either view hit the same physical pages.
 // Physical pools marked CPU_NO_ACCESS cannot be observed except through virtual mappings, so they get
 // 16 KiB-aligned host storage (game storage may be only 4/8 KiB aligned, which Darwin cannot remap).
-// CPU-visible physical pools must alias the game storage itself and therefore must be 16 KiB aligned.
+// CPU-visible physical pools keep the game storage itself, which may be only 4 KiB aligned: such pages cannot be remapped,
+// but a virtual pool mapped whole onto one physical pool takes that pool's storage as its own (totk_vpool_track below).
 #include "totk_vpool.h"
 #include "nvn_mtl.h"
 #include "nvn_dirty.h"
@@ -11,6 +12,7 @@
 #include <mach/mach.h>
 #include "mach_vm_compat.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <unistd.h>
 
 #define F_CPU_NO_ACCESS NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS
@@ -22,6 +24,70 @@
 static pthread_mutex_t g_map_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_aliases_used;
 int totk_vpool_aliases_used(void) { return __atomic_load_n(&g_aliases_used, __ATOMIC_ACQUIRE); }
+/* Every range that has been aliased, both sides (virtual and its physical backing), kept once added: a mapping later
+   undone may still be read through stale state, so the answer only grows. The bounds give the common answer (a
+   buffer outside every aliased range) without the lock. */
+typedef struct { uint64_t lo, hi; } alias_range;
+static alias_range g_alias[1024]; static int g_nalias; static uint64_t g_alias_lo = UINT64_MAX, g_alias_hi;
+static pthread_mutex_t g_alias_mu = PTHREAD_MUTEX_INITIALIZER;
+static void alias_note(uint64_t lo, uint64_t len) {
+    if (!len) return;
+    const uint64_t hi = lo + len;
+    pthread_mutex_lock(&g_alias_mu);
+    int known = 0;
+    for (int i = 0; i < g_nalias; i++) if (g_alias[i].lo <= lo && hi <= g_alias[i].hi) { known = 1; break; }
+    if (!known) {
+        if (g_nalias < (int)(sizeof g_alias / sizeof *g_alias)) g_alias[g_nalias++] = (alias_range){lo, hi};
+        else { g_alias[0].lo = lo < g_alias[0].lo ? lo : g_alias[0].lo; g_alias[0].hi = hi > g_alias[0].hi ? hi : g_alias[0].hi; }   /* full: widen one */
+        if (lo < __atomic_load_n(&g_alias_lo, __ATOMIC_RELAXED)) __atomic_store_n(&g_alias_lo, lo, __ATOMIC_RELEASE);
+        if (hi > __atomic_load_n(&g_alias_hi, __ATOMIC_RELAXED)) __atomic_store_n(&g_alias_hi, hi, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&g_alias_mu);
+}
+int totk_vpool_range_aliased(uint64_t addr, uint64_t len) {
+    if (!__atomic_load_n(&g_aliases_used, __ATOMIC_ACQUIRE)) return 0;
+    const uint64_t end = addr + (len ? len : 1);
+    if (end <= __atomic_load_n(&g_alias_lo, __ATOMIC_ACQUIRE) || addr >= __atomic_load_n(&g_alias_hi, __ATOMIC_ACQUIRE)) return 0;
+    pthread_mutex_lock(&g_alias_mu);
+    int hit = 0;
+    for (int i = 0; i < g_nalias && !hit; i++) hit = addr < g_alias[i].hi && g_alias[i].lo < end;
+    pthread_mutex_unlock(&g_alias_mu);
+    return hit;
+}
+
+/* Virtual pools whose first mapping may give them the physical pool's storage (nxnative 5180ebe0 dm/gfx/nvn/hle_nvn.c
+   MapVirtual, MIT): when that mapping covers the whole pool from one physical pool at one base, and no address of the
+   pool's own storage has left the host yet (a texture, event or command memory made on it, a buffer or pool address
+   asked for: totk_vpool_note_taken), the virtual pool's storage becomes physical mem + poff - voff. One storage, as one
+   set of pages on the device: no remap (which Darwin can only do for 16 KiB aligned pages; Ocarina of Time's and Tears of
+   the Kingdom's 0x18c pool sits on 4 KiB aligned game storage, so the mapping failed and the GPU read storage the CPU never
+   wrote), and nothing for address-based write tracking to miss. Only pools registered by totk_vpool_track take part: the
+   other games compiled with this file keep the remap as before. */
+typedef struct { const pool_t *pool, *phys; int64_t delta; uint8_t taken, decided, pointed; } vtrack;
+static vtrack g_vt[64]; static int g_nvt; static _Atomic int g_vt_open;   // g_vt_open: tracked pools whose first mapping is still to come
+static vtrack *vt_find(const pool_t *v) { for (int i = 0; i < g_nvt; i++) if (g_vt[i].pool == v) return &g_vt[i]; return NULL; }
+void totk_vpool_track(const pool_t *v) {
+    if (!v || !(v->flags & F_VIRTUAL)) return;
+    pthread_mutex_lock(&g_map_mu);
+    vtrack *t = vt_find(v);
+    if (!t && g_nvt < (int)(sizeof g_vt / sizeof *g_vt)) t = &g_vt[g_nvt++];
+    if (t) { *t = (vtrack){.pool = v}; atomic_fetch_add(&g_vt_open, 1); }
+    else LOG("【红】vpool: more than %d virtual pools tracked; %p maps by remap only", (int)(sizeof g_vt / sizeof *g_vt), (const void *)v);
+    pthread_mutex_unlock(&g_map_mu);
+}
+void totk_vpool_note_taken(const pool_t *v) {
+    if (!v || !(v->flags & F_VIRTUAL) || !atomic_load_explicit(&g_vt_open, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_map_mu);
+    vtrack *t = vt_find(v);
+    if (t && !t->decided) t->taken = 1;
+    pthread_mutex_unlock(&g_map_mu);
+}
+static void vt_forget(const pool_t *v) {
+    pthread_mutex_lock(&g_map_mu);
+    vtrack *t = vt_find(v);
+    if (t) { if (!t->decided) atomic_fetch_sub(&g_vt_open, 1); *t = g_vt[--g_nvt]; }
+    pthread_mutex_unlock(&g_map_mu);
+}
 
 static uint64_t host_page(void) { return (uint64_t)getpagesize(); }
 static uint64_t round_up(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
@@ -40,24 +106,29 @@ int totk_vpool_init(pool_t *o) {
     if (!o->size || o->size % TOTK_VPOOL_PAGE) { LOG("【红】vpool: pool size %#llx not a multiple of 64 KiB", o->size); return 0; }
     if (virt && o->mem) { LOG("【红】vpool: virtual pool given storage %p", (void *)o->mem); return 0; }
     if (phys && !o->mem) { LOG("【红】vpool: physical pool without storage"); return 0; }
-    if (phys && !(o->flags & F_CPU_NO_ACCESS)) {
-        if ((uintptr_t)o->mem % host_page()) { LOG("【红】vpool: CPU-visible physical pool %p not %#llx aligned; cannot alias", (void *)o->mem, host_page()); return 0; }
-        return 1;   // aliases the game storage directly
+    static int said; const int say = said++ < 8;   /* 2026-12-05: what OOT's pools are (a mapped alias turns several optimisations off) */
+    if (phys && !(o->flags & F_CPU_NO_ACCESS)) {   // keeps the game storage: a whole mapping shares it, a remap needs 16 KiB aligned pages
+        if (say) LOG("vpool: physical pool %p size %#llx flags %#x (CPU-visible: the game storage%s)", (void *)o->mem, (unsigned long long)o->size, o->flags,
+                     (uintptr_t)o->mem % host_page() ? ", not 16 KiB aligned: shared by a whole mapping, not remapped" : "");
+        return 1;
     }
     o->span = round_up(o->size, host_page());
     o->host = vm_fresh(o->span);
     if (!o->host) return 0;
     o->mem = o->host;
+    if (say) LOG("vpool: %s pool %p size %#llx flags %#x (host storage)", phys ? "physical" : "virtual", (void *)o->mem, (unsigned long long)o->size, o->flags);
     return 1;
 }
 
 int totk_vpool_fini(pool_t *o) {
+    if (o->flags & F_VIRTUAL) vt_forget(o);
     if (!o->host) return 0;
     mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)o->host, o->span);
     o->host = NULL; o->mem = o->game_mem; o->span = 0;
     return 1;
 }
 
+static void vmap_note(uintptr_t va, uint64_t size, uintptr_t cpu);
 static int check_request(const pool_t *v, const totk_mapping_request *r, int i) {
     uint64_t end = (uint64_t)r->virtual_offset + r->size;
     if (r->virtual_offset < 0 || r->physical_offset < 0 || !r->size) { LOG("【红】vpool: request %d negative/empty range", i); return 0; }
@@ -68,6 +139,54 @@ static int check_request(const pool_t *v, const totk_mapping_request *r, int i) 
     if (p->magic != POOL_MAGIC || !(p->flags & F_PHYSICAL)) { LOG("【红】vpool: request %d source %p is not a physical pool", i, (const void *)p); return 0; }
     uint64_t pend = (uint64_t)r->physical_offset + r->size;
     if (pend < r->size || pend > p->size) { LOG("【红】vpool: request %d exceeds physical pool (%#llx > %#llx)", i, pend, p->size); return 0; }
+    return 1;
+}
+// A remap moves whole host pages: the source must sit on them as the target does.
+static int check_remap(const pool_t *v, const totk_mapping_request *r, int i) {
+    if (!r->physical_pool) return 1;
+    const pool_t *p = (const pool_t *)(const void *)r->physical_pool;
+    const uintptr_t src = (uintptr_t)(p->mem + r->physical_offset), dst = (uintptr_t)(v->mem + r->virtual_offset);
+    if ((src | dst) % host_page()) {
+        LOG("【红】vpool: request %d cannot be remapped: physical pool %p + %#llx (%p) is not on %#llx byte host pages; only a whole first mapping shares such storage",
+            i, (const void *)p->mem, (unsigned long long)r->physical_offset, (void *)src, (unsigned long long)host_page());
+        return 0;
+    }
+    return 1;
+}
+// The first mapping of a tracked pool decides; a pointed pool then takes requests of the same base only. g_map_mu held.
+// Returns -1 when the remap path applies, else the result.
+static int point_at(pool_t *v, int count, const totk_mapping_request *r) {
+    vtrack *t = vt_find(v);
+    if (!t) return -1;
+    if (!t->decided && count > 0) {
+        t->decided = 1; atomic_fetch_sub(&g_vt_open, 1);
+        const pool_t *p = (const pool_t *)(const void *)r[0].physical_pool;
+        const int whole = p && r[0].virtual_offset == 0 && r[0].size == v->size;
+        int same = whole;
+        for (int i = 1; same && i < count; i++) same = r[i].physical_pool == r[0].physical_pool && r[i].physical_offset - r[i].virtual_offset == r[0].physical_offset;
+        if (same && !t->taken) {
+            uint8_t *base = p->mem + r[0].physical_offset;
+            nvn_dirty_remove_range(v->mem); mtl_pool_del(v->mem);
+            if (v->host) { mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)v->host, v->span); v->host = NULL; v->span = 0; }
+            v->mem = base;
+            mtl_pool_add(v->mem, v->size); nvn_dirty_add_range(v->mem, v->size);
+            vmap_note((uintptr_t)v->mem, v->size, (uintptr_t)v->mem);
+            t->pointed = 1; t->phys = p; t->delta = r[0].physical_offset;
+            LOG("vpool: virtual pool storage %p (%#llx bytes) is physical pool %p + %#llx: mapped whole at one base, nothing given out before (no remap)",
+                (void *)v->mem, (unsigned long long)v->size, (const void *)p->mem, (unsigned long long)r[0].physical_offset);
+            return 1;
+        }
+        if (same) LOG("vpool: virtual pool %p gave out addresses of its own storage before its first (whole) mapping: remapped, not shared", (void *)v->mem);
+    }
+    if (!t->pointed) return -1;
+    for (int i = 0; i < count; i++) {
+        if (!r[i].physical_pool) continue;   // unmapping: the storage stays, as nxnative does
+        if ((const pool_t *)(const void *)r[i].physical_pool != t->phys || r[i].physical_offset - r[i].virtual_offset != t->delta) {
+            LOG("【红】vpool: request %d maps virtual pool %p onto %p + %#llx, but its storage is physical pool %p + %#llx (separate runs are not implemented)", i, (void *)v->mem,
+                (const void *)r[i].physical_pool, (unsigned long long)(r[i].physical_offset - r[i].virtual_offset), (const void *)t->phys, (unsigned long long)t->delta);
+            return 0;
+        }
+    }
     return 1;
 }
 
@@ -95,7 +214,13 @@ static int apply_request(pool_t *v, const totk_mapping_request *r) {
         kr = mach_vm_remap(mach_task_self(), &dst, r->size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
                            (mach_vm_address_t)(uintptr_t)(p->mem + r->physical_offset), FALSE, &cur, &max, VM_INHERIT_NONE);
         if (kr == KERN_SUCCESS && (cur & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) { LOG("【红】vpool: alias lost RW (prot=%d)", cur); return 0; }
-        if (kr == KERN_SUCCESS) vmap_note((uintptr_t)(v->mem + r->virtual_offset), r->size, (uintptr_t)(p->mem + r->physical_offset));
+        if (kr == KERN_SUCCESS) {
+            vmap_note((uintptr_t)(v->mem + r->virtual_offset), r->size, (uintptr_t)(p->mem + r->physical_offset));
+            /* the virtual side only: that is where GPU bindings point and where write tracking (by host address)
+               misses what the CPU writes through the physical pool (Ocarina of Time: physical 0x18c GPU-no-access,
+               virtual 0x2a1 CPU-no-access, so no GPU binding names a physical address) */
+            alias_note((uint64_t)(uintptr_t)(v->mem + r->virtual_offset), r->size);
+        }
     }
     if (!r->physical_pool && kr == KERN_SUCCESS) vmap_note((uintptr_t)(v->mem + r->virtual_offset), r->size, 0);
     if (kr != KERN_SUCCESS || dst != (mach_vm_address_t)(uintptr_t)(v->mem + r->virtual_offset)) {
@@ -110,6 +235,9 @@ int totk_vpool_map(pool_t *v, int count, const totk_mapping_request *r) {
     if (count < 0 || (count && !r)) { LOG("【红】vpool: invalid request count %d", count); return 0; }
     for (int i = 0; i < count; i++) if (!check_request(v, &r[i], i)) return 0;
     pthread_mutex_lock(&g_map_mu);
+    const int shared = point_at(v, count, r);
+    if (shared >= 0) { pthread_mutex_unlock(&g_map_mu); return shared; }
+    for (int i = 0; i < count; i++) if (!check_remap(v, &r[i], i)) { pthread_mutex_unlock(&g_map_mu); return 0; }
     // GPU page tables of the old zero-copy buffer and dirty-page protections refer to the replaced pages.
     __atomic_store_n(&g_aliases_used, 1, __ATOMIC_RELEASE);
     nvn_dirty_remove_range(v->mem);
@@ -120,5 +248,11 @@ int totk_vpool_map(pool_t *v, int count, const totk_mapping_request *r) {
     nvn_dirty_add_range(v->mem, v->size);
     pthread_mutex_unlock(&g_map_mu);
     if (!ok) die("vpool: mapping failed after validation; virtual pool %p is inconsistent", (void *)v);
+    { static int said; if (said++ < 8) {   /* 2026-12-05: which ranges are aliased (diagnostic, the first calls only) */
+        LOG("vpool: map %d request(s) into virtual pool %p size %#llx", count, (void *)v->mem, (unsigned long long)v->size);
+        for (int i = 0; i < count && i < 8; i++) { const pool_t *p = (const pool_t *)(const void *)r[i].physical_pool;
+            LOG("vpool:   v+%#llx <- %s p+%#llx size %#llx (physical pool %p size %#llx flags %#x)", (unsigned long long)r[i].virtual_offset,
+                p ? "physical" : "unmap", (unsigned long long)r[i].physical_offset, (unsigned long long)r[i].size,
+                p ? (void *)p->mem : NULL, p ? (unsigned long long)p->size : 0ull, p ? p->flags : 0u); } } }
     return 1;
 }

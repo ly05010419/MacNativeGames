@@ -162,6 +162,8 @@ static void supported_ids(const uint32_t *ids,uint64_t n){if(n>10||(!ids&&n))run
  if(getenv("TOTK_INPUT_LOG")){char b[128];size_t o=0;for(uint64_t i=0;i<n&&o<100;i++)o+=(size_t)snprintf(b+o,sizeof b-o," %#x",ids[i]);b[o]=0;fprintf(stderr,"[totk-input] game supports controller ids:%s\n",b);}pthread_mutex_lock(&inputLock);allowed=false;for(uint64_t i=0;i<n;i++)if(ids[i]==pad_id())allowed=true;pthread_mutex_unlock(&inputLock);}
 static void supported_styles(uint32_t value){pthread_mutex_lock(&inputLock);styles=value;pthread_mutex_unlock(&inputLock);}
 static uint32_t style(const uint32_t *id){if(!id)runtime_fail("controller id pointer");input_log("style set",*id);pthread_mutex_lock(&inputLock);uint32_t v=enabled&&allowed&&*id==pad_id()?(styles&pad_style()):0;pthread_mutex_unlock(&inputLock);return v;}
+static uint64_t cheatButtons;   /* the buttons of the pad in use, read last by the game (HID order) */
+uint64_t runtime_input_buttons(void){return __atomic_load_n(&cheatButtons,__ATOMIC_RELAXED);}
 static int pad_states(NpadState *out,int max,const uint32_t *id,uint32_t want_style);
 __attribute__((weak)) int runtime_vr_stick_pitch_locked(void){return 0;}   /* zeldaVR: game_patches_v143.c's when VR locks the pitch */
 static int full_states(NpadState *out,int max,const uint32_t *id){return pad_states(out,max,id,1);}
@@ -176,6 +178,7 @@ static int pad_states(NpadState *out,int max,const uint32_t *id,uint32_t want_st
  if(abs(pad.rx)>abs(state.rx))state.rx=pad.rx;if(abs(pad.ry)>abs(state.ry))state.ry=pad.ry;
  if(runtime_vr_stick_pitch_locked())state.ry=0;   /* zeldaVR: up / down is the headset's (game_patches_v143.c) */
  input_tape(&state.buttons,&state.lx,&state.ly,&state.rx,&state.ry);   /* TOTK_INPUT_RECORD / TOTK_INPUT_REPLAY (input_tape.h): the pad in use only, so a read of another id in the same frame neither adds a line of zeros to the recording nor takes the route in a replay */
+ __atomic_store_n(&cheatButtons,state.buttons,__ATOMIC_RELAXED);   /* the cheats' key masks (cheats.c) */
  }*out=state;pthread_mutex_unlock(&inputLock);return 1;}
 static int disconnected_states(NpadState *out,int max,const uint32_t *id){if(id)input_log("joy-con state",*id);if(max<=0)return 0;if(!out)runtime_fail("controller output pointer");pthread_mutex_lock(&inputLock);*out=(NpadState){.sampling=++sample};pthread_mutex_unlock(&inputLock);return 1;}
 static void hold_type(int type){if(type<0||type>1)runtime_fail("invalid joy hold type");holdType=type;(void)holdType;}
@@ -276,6 +279,8 @@ static int input_game_command(char *line) {
     int page, used = 0;
     if (sscanf(line, "settings %d %n", &page, &used) == 1 && used && !line[used]) {   /* "settings <page>": the panel on that page, -1 closed (tests) */
         fprintf(stderr, "[totk-input] file: settings page %d\n", page); runtime_settings_page(page);
+    } else if (sscanf(line, "settings press %d %n", &page, &used) == 1 && used && !line[used]) {   /* "settings press <n>": the open page's target n pressed (tests) */
+        fprintf(stderr, "[totk-input] file: settings press %d\n", page); runtime_settings_press(page);
 #if defined(GAME_BOTW160) || defined(TOTK_GAME_V143)
     } else if (!strncmp(line,"vr_resolution ",14)) {
         int w,h,n=0;extern int vr_set_resolution(int w,int h);

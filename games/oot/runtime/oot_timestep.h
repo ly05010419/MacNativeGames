@@ -91,10 +91,12 @@ static void patch_oot_timestep(Module *m) {
         fprintf(stderr, "[oot] time step capped at %.3f ms a frame%s\n", cap * 1000.0, mx && *mx ? " (OOT_REALTIME_MAX_MS)" : "");
     }
     uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
-    uint64_t stub = (m->text_end + 15) & ~15ULL;
+    uint64_t stub = oot_pad_begin(m);   /* oot_stub_area.h: the gap before the patch area on the Mac */
     uint64_t water_stub = stub + 384;   /* after resolution veneers (+372) and before OOT_VR_CALL_STUB (+512) */
-    uint64_t rx_end = (m->text_end + 0x3fff) & ~0x3fffULL;
-    if (m->text_end != 0x3c461d0 || m->file_size < 0x4e94b28 ||
+    uint64_t rx_end = oot_pad_end(m);
+    /* main's text may end later than retail's 0x3c461d0 when a code mod uses the padding (games/oot/build.py --mod): the
+       sites' own words below say whether this is update 131072 */
+    if (m->text_end < 0x3c461d0 || m->file_size < 0x4e94b28 ||
         page + 0x4000 > m->size || stub + sizeof input + sizeof logic > rx_end ||
         water_stub + sizeof water > rx_end ||
         memcmp(m->base + 0x3b4eadc, input_context, sizeof input_context) ||

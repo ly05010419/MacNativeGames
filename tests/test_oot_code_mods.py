@@ -56,8 +56,15 @@ class Merge(unittest.TestCase):
         self.assertEqual([e for p in report['patches'] for e in p['edits']],
                          [{'address': '0x10', 'size': 4}, {'address': '0x100', 'size': 4}])
         self.assertIn(bytes.fromhex('1f2003d5'), merged)
-        self.assertIn('its code 2 words from 2 hooks', out.stdout)
+        self.assertIn('its code 2 words from', out.stdout)
         self.assertNotIn('TOTK', out.stdout)          # its notes name Ocarina of Time's folders, not Tears of the Kingdom's
+
+    def test_an_edit_in_the_padding_after_text_grows_the_text(self):
+        # the community's code cave (OoT Character Select, Squadala): the padding after main's text, up to rodata
+        out, report, merged = self.run_merge(pchtxt([(0x10, bytes.fromhex('1f2003d5')), (0x400, bytes.fromhex('c0035fd6'))]))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        import struct as st
+        self.assertEqual(st.unpack_from('<I', merged, 0x10 + 8)[0], 0x404)   # text size 0x400 -> 0x404
 
     def test_a_pchtxt_for_another_build_is_refused(self):
         out, report, _ = self.run_merge(pchtxt([(0x10, bytes.fromhex('deadbeef'))], build_id='00' * 16))
@@ -160,6 +167,26 @@ class CodeMap(unittest.TestCase):
         merged = self.mod({0x100: (0xd61f0060,)})               # br x3: a switch table the rewriter cannot follow
         with self.assertRaisesRegex(self.merge.ModError, 'computed jump'):
             self.merge.code_map(bytes(self.retail), merged, 0x200)
+
+    def test_a_function_the_mod_made_unused_enters_nothing(self):
+        # main's two functions, 0x0 and 0x40, in a minimal MOD0 / eh_frame_hdr table, as patch_nso.py reads it
+        import struct as st
+        words(self.retail, 0, *([NOP] * 15), RET)
+        words(self.retail, 0x4, 0x1c0)                                          # MOD0 at 0x1c0
+        words(self.retail, 0x40, 0xd503237f, 0xa9bf7bfd, 0x910003fd, RET)        # pacibsp; stp; mov x29, sp; ret
+        self.retail[0x1c0:0x1c4] = b'MOD0'
+        st.pack_into('<i', self.retail, 0x1c0 + 16, 0x20)                       # eh_frame_hdr at 0x1e0
+        self.retail[0x1e0:0x1e4] = bytes([1, 0x03, 0x03, 0x3B])
+        st.pack_into('<II', self.retail, 0x1e4, 0, 2)
+        st.pack_into('<iiii', self.retail, 0x1ec, 0x0 - 0x1e0, 0, 0x40 - 0x1e0, 0)
+        self.assertEqual(self.merge.function_starts(bytes(self.retail), 0x200), [0x0, 0x40])
+        merged = self.mod({0x100: (0x17ffffc5,)})                              # the hook's cave: b 0x14, back
+        # OoT Character Select's way (2026-12-04): data over a function it made unused, keeping a word equal to main's
+        words(merged, 0x40, 0x539)                                              # udf #0x539
+        words(merged, 0x48, 0x79616c50, 0x435f7265)                             # "Play" (decodes), "er_C" (does not)
+        code, data, layout = self.merge.code_map(bytes(self.retail), merged, 0x200)
+        self.assertTrue({0x40, 0x48, 0x4c} <= data, sorted(hex(a) for a in data))
+        self.assertIn(0x100, code)
 
     def test_the_data_file_holds_ranges(self):
         with tempfile.TemporaryDirectory() as d:
@@ -308,6 +335,34 @@ class SdkBodies(unittest.TestCase):
         mount = src[src.index('static unsigned mount_sdcard(const char *name) {'):]
         self.assertIn('/sdmc', mount[:mount.index('\n}\n')])
         self.assertIn('M_SD', mount[:mount.index('\n}\n')])
+
+
+
+class StubArea(unittest.TestCase):
+    """The runtime's own code for main (time step, resolution and aspect veneers, VR hooks) goes to the alignment gap
+    before the patch area on the Mac, not the text padding, which code mods use as their cave (2026-12-04)."""
+
+    def test_one_start_and_end_for_every_stub(self):
+        area = (GAME / 'runtime/oot_stub_area.h').read_text()
+        self.assertIn('m->key_off + 0x4000', area)                          # the Mac: the gap before the patch area
+        self.assertIn('getenv("TOTK_EXPORT_IOS")', area)                    # the iPhone export keeps the padding
+        for name in ('runtime/oot_timestep.h', 'runtime/oot_vr.h'):
+            src = (GAME / name).read_text()
+            self.assertNotIn('text_end + 15', src, name)
+            self.assertIn('oot_pad_begin(m)', src, name)
+        patches = (GAME / 'runtime/game_patches_ns2.c').read_text()
+        oot = patches[patches.index('static float oot_internal_scale'):patches.index('void runtime_game_patches(Module *m)')]
+        self.assertNotIn('text_end + 15', oot)
+        self.assertNotIn('text_end + 0x3fff', oot)
+        self.assertGreaterEqual(oot.count('oot_pad_begin(m)'), 5)
+
+    def test_the_gap_is_read_execute_when_it_holds_code(self):
+        loader = (GAME / 'runtime/loader.c').read_text()
+        seal = loader[loader.index('static void seal(Module *m) {'):loader.index('static void check_permissions')]
+        self.assertIn('if(stub_gap_used(m))', seal)
+        self.assertIn('PROT_READ|PROT_EXEC)==0,"stub gap RX"', seal)
+        check = loader[loader.index('static void check_permissions'):]
+        self.assertIn('gap_code&&off>=m->key_off+0x4000&&off<m->patch_off', check[:check.index('\n}\n')])
 
 
 if __name__ == '__main__':

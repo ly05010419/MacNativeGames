@@ -15,6 +15,7 @@
 #define SETTINGS_HAS_VR 1
 #if !TARGET_OS_IPHONE
 #define SETTINGS_HAS_OCARINA 1   /* the 陶笛 page: the songs played into the game's microphone (user 2026-11-20) */
+#define SETTINGS_HAS_MODELS 1    /* the 模型选择 page: be a character of OoT Character Select, swapped at once (2026-12-04) */
 #endif
 #include "totk_fps_limit.h"   /* totk_fps_limits: the frame lock choices */
 #include "aspect_math.h"     /* aspect_near, ASPECT_GAME */
@@ -527,6 +528,44 @@ static void settings_oot_ocarina_rows(NSMutableArray<TOTKSettingRow *> *rows) {
   [rows addObject:r];
  }
 }
+/* The 模型选择 page (user 2026-12-04: "放在 设置里 新tab 叫 模型选择 点击选中 实时换"): the characters of the community mod OoT
+   Character Select (its code and data on the Launcher's Mods page), by the names its own menu shows: model-names.json in
+   the mods folder, which the Mods page's Apply writes from the mod's message file and picker graph
+   (games/oot/scripts/model_names.py): each slot's name and the number the mod's picker stores for it, which is not
+   the slot (number 1 is hidden; 2026-12-04, storing the slot asked for a model no file has and the swap stayed black).
+   Picking one closes the panel and swaps the field Link at once, through the mod's own swap (oot_model_select.h). */
+#include "oot_model_select.h"
+static void settings_show(int open);   /* settings_panel.h: the panel closes before the game gets the − menu */
+/* names[i] and the number its slot stores, numbers[i]; both empty unless the list holds as many numbers as names */
+static void settings_oot_model_list(NSArray<NSString *> **names, NSArray<NSNumber *> **numbers) {
+ *names=@[];*numbers=@[];
+ const char *mods=getenv("TOTK_ROMFS_MODS");
+ if(!mods||!*mods)return;
+ NSData *data=[NSData dataWithContentsOfFile:[@(mods) stringByAppendingPathComponent:@"model-names.json"]];
+ NSDictionary *json=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
+ NSArray *n=[json isKindOfClass:NSDictionary.class]?json[@"names"]:nil, *v=[json isKindOfClass:NSDictionary.class]?json[@"numbers"]:nil;
+ if(![n isKindOfClass:NSArray.class]||![v isKindOfClass:NSArray.class]||n.count!=v.count)return;
+ for(NSUInteger i=0;i<n.count;i++)if(![n[i] isKindOfClass:NSString.class]||![v[i] isKindOfClass:NSNumber.class])return;
+ *names=n;*numbers=v;
+}
+static void settings_oot_model_rows(NSMutableArray<TOTKSettingRow *> *rows) {
+ NSArray<NSString *> *names;NSArray<NSNumber *> *numbers;settings_oot_model_list(&names,&numbers);
+ TOTKSettingRow *state=[TOTKSettingRow new];state.title=@"";state.fullWidthText=YES;
+ state.text=^NSString *{
+  const int now=oot_model_current();
+  if(now<0)return settings_text("要先装 OoT Character Select：Launcher 的“模组”页添加它、打开“代码合进下次打包”、应用模组，再完整打包一次",
+                                "Install OoT Character Select first: add it on the Launcher's Mods page, switch its code on, apply, then build once");
+  if(!names.count)return settings_text("没找到角色名单：到 Launcher 的“模组”页再“应用模组”一次（名单和编号读不出来时不给名单，免得选错）",
+                                      "No character list: apply the mods again on the Launcher's Mods page (no list when its names and numbers cannot be read)");
+  const NSUInteger slot=[numbers indexOfObject:@(now)];
+  NSString *who=slot!=NSNotFound?names[slot]:[NSString stringWithFormat:@"#%d",now];
+  return [NSString stringWithFormat:settings_text("现在是：%@（选一个角色，关掉设置后马上换上）","Now: %@ (pick a character: you become it as the panel closes)"),who];};
+ [rows addObject:state];
+ if(!names.count)return;
+ [rows addObject:settings_row(settings_text("角色","Character"),names,numbers,
+  ^int{const int now=oot_model_current();return now<0?0:now;},
+  ^(int v){if(oot_model_pick(v)==0)settings_show(0);else settings_refresh_all();})];
+}
 static TOTKSettingRow *settings_oot_mic_row(void) {
  return settings_row(settings_text("麦克风吹陶笛（下次启动生效；游戏里也要开 Ocarina Mic Input）","Play the ocarina into the microphone (from the next start; also turn on the game's Ocarina Mic Input)"),nil,nil,
   ^int{return settings_oot_mic_on();},
@@ -717,6 +756,9 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  [rows addObject:settings_aniso_row()];
  [rows addObjectsFromArray:settings_effect_rows()];
  for(NSUInteger i=0;i<rows.count;i++)rows[i].page=i<display?SETTINGS_PAGE_DISPLAY:i<input?SETTINGS_PAGE_INPUT:i<users?SETTINGS_PAGE_USERS:SETTINGS_PAGE_EFFECTS;
+#if SETTINGS_HAS_MODELS
+ {NSUInteger models=rows.count;settings_oot_model_rows(rows);for(NSUInteger i=models;i<rows.count;i++)rows[i].page=SETTINGS_PAGE_MODELS;}
+#endif
 #if SETTINGS_HAS_OCARINA
  {NSUInteger ocarina=rows.count;settings_oot_ocarina_rows(rows);for(NSUInteger i=ocarina;i<rows.count;i++)rows[i].page=SETTINGS_PAGE_OCARINA;}
 #endif

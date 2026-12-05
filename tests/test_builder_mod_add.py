@@ -15,6 +15,24 @@ class AsTheyCome(Base):
         ids = mod_add.add(self.runner, REPO, self.app, 'v143', self.library, source, name)
         return ids, [self.library.path(m) for m in ids]
 
+    def test_a_path_spelt_in_another_case_is_the_game_file(self):
+        """A name that differs from the game's only in case is renamed to the game's in the library's copy and the mod
+        is valid (user 2026-12-04: GameBanana's Rikuu mod has ..._spm.txtg for the game's _Spm; a console's SD card finds
+        it), a folder spelt wrong included; the mod as picked is not touched; the note says so. A name of no game file
+        is a new file as before."""
+        source = self.source('Cased', {'pack/a.PACK.zs': b'modded a', 'UI/C.bfres': b'modded c', 'UI/New.bfres': b'new'})
+        [mod_id], [copy] = self.added(source)
+        names = sorted(p.relative_to(copy / 'romfs').as_posix() for p in (copy / 'romfs').rglob('*') if p.is_file())
+        self.assertEqual(names, ['Pack/A.pack.zs', 'UI/C.bfres', 'UI/New.bfres'])
+        self.assertEqual((copy / 'romfs/Pack/A.pack.zs').read_bytes(), b'modded a')
+        v = mod_library.validation(self.library, mod_id)
+        self.assertEqual((v.valid, v.replaced, v.added, v.misspelt), (True, 2, 1, ()))
+        self.assertIn('case_fixed', self.library.state['notes'][mod_id])
+        self.assertEqual(sorted(p.name for p in source.rglob('*') if p.is_file()), ['C.bfres', 'New.bfres', 'a.PACK.zs'])
+        plain = self.source('Plain', {'Pack/A.pack.zs': b'modded a'})
+        [plain_id], _ = self.added(plain)
+        self.assertNotIn('case_fixed', self.library.state['notes'][plain_id])
+
     def test_one_folder_too_many_and_a_flat_romfs(self):
         nested = self.source('Nested/Nested', {'Pack/A.pack.zs': b'modded a'}).parent
         [mod_id], [copy] = self.added(nested)

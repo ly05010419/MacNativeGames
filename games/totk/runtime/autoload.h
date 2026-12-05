@@ -5,3 +5,4 @@
 void runtime_autoload_save_file_opened(const char *path);   /* fs_host.c: a host (save) file was opened */
 void runtime_autoload_user_input(void);                     /* input.c: the user pressed a key or controller button */
 void runtime_input_key_synthetic(unsigned code, int down);  /* input.c: a key press that is not the user's */
+int runtime_autoload_marker(const char *path);             /* app/launcher.m: one load of the newest save after a restart */

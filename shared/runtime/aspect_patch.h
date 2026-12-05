@@ -150,9 +150,13 @@ static inline void aspect_install(Module *m, const char *version, const uint64_t
     int vert = vert_off && aspect_vert_wanted(getenv("TOTK_ASPECT_VERT"));
     void *tanf_at = vert ? runtime_symbol("tanf") : NULL, *atanf_at = vert ? runtime_symbol("atanf") : NULL;
     if (vert && (!tanf_at || !atanf_at)) { fprintf(stderr, "[totk] aspect patch: the game's tanf / atanf not found, no Vert+\n"); vert = 0; }
+    /* An area is main's text padding (below its first read-only page) or the patch area's tail (after the rewritten
+       image, below the loader's data page: 1.4.3, text_padding_v143.h). */
     uint64_t page_end = (m->text_end + 0x3fff) & ~0x3fffULL;
-    if (stub_off < m->text_end || stub_off + ASPECT_STUB * nsite > page_end) runtime_fail("aspect patch: no room in main's text padding");
-    if (vert && (vert_off < m->text_end || vert_off + ASPECT_VSTUB * ncam > page_end)) runtime_fail("aspect patch: no room for the Vert+ stubs");
+#define ASPECT_ROOM(at, len) (((at) >= m->text_end && (at) + (len) <= page_end) || ((at) >= m->file_size && (at) + (len) <= data_off))
+    if (!ASPECT_ROOM(stub_off, ASPECT_STUB * nsite)) runtime_fail("aspect patch: no room for the stubs");
+    if (vert && !ASPECT_ROOM(vert_off, ASPECT_VSTUB * ncam)) runtime_fail("aspect patch: no room for the Vert+ stubs");
+#undef ASPECT_ROOM
     if (data_off + ASPECT_ATANF_SLOT + 8 > m->size) runtime_fail("aspect patch: no data page after main");
     for (unsigned i = 0; i < ASPECT_STUB * nsite; i++) if (m->base[stub_off + i]) runtime_fail("aspect patch: text padding in use");
     for (unsigned i = 0; vert && i < ASPECT_VSTUB * ncam; i++) if (m->base[vert_off + i]) runtime_fail("aspect patch: text padding for Vert+ in use");

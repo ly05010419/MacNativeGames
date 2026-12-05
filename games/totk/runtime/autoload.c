@@ -12,6 +12,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { AL_OFF, AL_WAIT, AL_PRESSING, AL_DONE };
@@ -35,6 +37,24 @@ __attribute__((constructor)) static void autoload_configure(void) {
     if (getenv("TOTK_INPUT_SCRIPT")) { fprintf(stderr, "[autoload] off: TOTK_INPUT_SCRIPT presses its own keys\n"); return; }
     atomic_store(&g_state, AL_WAIT);
     fprintf(stderr, "[autoload] on: the newest save is loaded once the game finds one (any key you press takes over)\n");
+}
+
+/* The one load after 重启游戏 (the 角色替换 page, user 2026-12-04: the mods on, back in the game without a step): the
+   restart script writes <data>/autoload-once once the mods are applied, and the app's launcher hands its path here. It is
+   removed whatever it says, so the next start is at the title again; one older than AUTOLOAD_MARKER_S (a restart that did
+   not reach the app) loads nothing. 1 when the newest save is to be loaded. */
+enum { AUTOLOAD_MARKER_S = 600 };
+int runtime_autoload_marker(const char *path) {
+    struct stat st;
+    if (!path || stat(path, &st)) return 0;
+    unlink(path);
+    double age = difftime(time(NULL), st.st_mtime);
+    if (age < -5 || age > AUTOLOAD_MARKER_S) { fprintf(stderr, "[autoload] %s is %.0f s old: not loading\n", path, age); return 0; }
+    if (getenv("TOTK_INPUT_SCRIPT")) return 0;
+    int from = AL_OFF;
+    if (!atomic_compare_exchange_strong(&g_state, &from, AL_WAIT)) return 0;
+    fprintf(stderr, "[autoload] after the restart: the newest save is loaded (any key you press takes over)\n");
+    return 1;
 }
 
 static void stop(int from, const char *why) {

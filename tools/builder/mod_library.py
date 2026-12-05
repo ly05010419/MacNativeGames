@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import sys
 
-from tools.builder import game_state, mod_shared, mod_tools
+from tools.builder import game_state, mod_shared, mod_tkmm, mod_tools
 
 MARKER, STATE, IMPORTED = '.made-by-builder', 'library.json', 'installed-before-the-builder'
 ICONS = 'builder-button-icons'      # E6 S6.3: the builder's icons mod, reserved, always last (its size table wins)
@@ -42,7 +42,7 @@ class Mod:
 @dataclass(frozen=True)
 class ApplyResult:
     ok: bool
-    reason: str = ''                # '' or: running, no_space, nothing, set_aside, install_failed
+    reason: str = ''                # '' or: running, no_space, nothing, set_aside, install_failed, tkmm_failed
     lines: tuple = ()
     removed_backups: int = 0
 
@@ -250,9 +250,12 @@ def apply(repo, spec, app, version, library, data_dir):
         return ApplyResult(True, 'nothing')
     staging = library.root / '.compose'
     shutil.rmtree(staging, ignore_errors=True)
-    for mod_id in enabled:                           # in order: the later mod's file wins on a shared path
-        shutil.copytree(library.path(mod_id) / 'romfs', staging / 'romfs', dirs_exist_ok=True,
-                        copy_function=clone_file)
+    try:
+        sources = mod_tkmm.romfs_sources(repo, app, version, library, enabled)   # several TKMM mods: merged together
+    except mod_tkmm.MergeFailed as e:
+        return ApplyResult(False, 'tkmm_failed', (str(e),))
+    for romfs in sources:                            # in order: the later mod's file wins on a shared path
+        shutil.copytree(romfs, staging / 'romfs', dirs_exist_ok=True, copy_function=clone_file)
     try:
         library.load.parent.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(library.load.parent).free < _size(staging) + MARGIN:
@@ -275,3 +278,4 @@ def apply(repo, spec, app, version, library, data_dir):
         return ApplyResult(True, '', tuple(lines), max(0, len(builder_made) - 1))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(library.root / mod_tkmm.APPLY, ignore_errors=True)

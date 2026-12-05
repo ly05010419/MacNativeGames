@@ -20,9 +20,18 @@ _Static_assert(sizeof(totk_mapping_request) == 0x28, "NVNmappingRequest stride")
 int totk_vpool_init(pool_t *pool);
 // Called by MemoryPoolFinalize. Returns 1 when it released the pool's host storage.
 int totk_vpool_fini(pool_t *pool);
+// A virtual pool whose first mapping may give it the physical pool's storage (see totk_vpool.c): registered at Initialize.
+void totk_vpool_track(const pool_t *virtual_pool);
+// An address of a tracked virtual pool's own storage left the host (texture, event, command memory, buffer or pool address).
+void totk_vpool_note_taken(const pool_t *pool);
 // All requests are validated before any mapping changes; returns 0 and leaves mappings intact on failure.
 int totk_vpool_map(pool_t *virtual_pool, int count, const totk_mapping_request *requests);
 // TOTK diagnostics: CPU address of the physical backing of a virtual-pool range (1 = mapped, *cpu set).
 int totk_vpool_backing(uintptr_t va, uint64_t len, uintptr_t *cpu);
 // Once virtual aliases have existed, address-only write tracking is insufficient.
 int totk_vpool_aliases_used(void);
+// 1 when [addr, addr + len) touches a virtual range that is (or was) mapped onto physical pages: there a CPU write
+// through the physical pool is not seen by write tracking on the virtual address. 0 elsewhere, where
+// address-only tracking stays exact (2026-12-05: the global answer above turned descriptor demand proofs, mesh batches
+// and raw writes off for every buffer once Ocarina of Time's one virtual mapping succeeded).
+int totk_vpool_range_aliased(uint64_t addr, uint64_t len);

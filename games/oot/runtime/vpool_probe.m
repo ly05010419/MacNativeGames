@@ -80,6 +80,44 @@ static void gpu_checks(NVNmemoryPool *v1,NVNmemoryPool *v2){
  expect(all(scratch.contents,0x3a,PAGE),"GPU read through virtual pool 2 sees CPU write through virtual pool 1");
 }
 
+/* A CPU-visible physical pool only 4 KiB aligned, mapped whole into a fresh virtual pool (Ocarina of Time and Tears of the
+   Kingdom: physical 0x18c on game storage at ...7000, virtual 0x2a1 of the same size, one request v+0 <- p+0). The host page
+   is 16 KiB, so the pages cannot be remapped; the virtual pool's storage becomes the physical pool's instead (nxnative
+   5180ebe0 hle_nvn.c MapVirtual, MIT). Before, the physical pool failed to initialise and the virtual pool kept storage of
+   its own: the GPU read memory the CPU never wrote. */
+static void whole_mapping_checks(uint64_t size){
+ uint8_t *raw=NULL;if(posix_memalign((void **)&raw,PAGE,size+PAGE))runtime_fail("probe storage");
+ uint8_t *store=raw+0x1000;memset(store,0x11,size);
+ NVNmemoryPool phys,v,taken,bad;
+ pool_init(&phys,store,size,0x18c,1);
+ expect(mem(&phys)==store,"CPU-visible physical pool keeps the game storage, 16 KiB aligned or not");
+ pool_init(&v,NULL,size,0x2a1,1);
+ expect(map(&v,&phys,0,0,size),"whole mapping onto a 4 KiB aligned physical pool");
+ expect(mem(&v)==store,"the virtual pool's storage is the physical pool's");
+ expect(!totk_vpool_range_aliased((uint64_t)(uintptr_t)mem(&v),size),"one storage: nothing for write tracking to miss");
+ memset(store+PAGE,0x22,PAGE);
+ { id<MTLDevice> dev=MTLCreateSystemDefaultDevice();id<MTLCommandQueue> q=[dev newCommandQueue];void *b=NULL;uint64_t o=0;
+   expect(mtl_addr((uint64_t)(uintptr_t)(mem(&v)+PAGE),PAGE,&b,&o),"the virtual pool has a zero-copy Metal buffer");
+   id<MTLBuffer> scratch=[dev newBufferWithLength:PAGE options:MTLResourceStorageModeShared];
+   id<MTLCommandBuffer> cb=[q commandBuffer];id<MTLBlitCommandEncoder> e=[cb blitCommandEncoder];
+   [e copyFromBuffer:(__bridge id<MTLBuffer>)b sourceOffset:o toBuffer:scratch destinationOffset:0 size:PAGE];[e endEncoding];[cb commit];[cb waitUntilCompleted];
+   expect(cb.status==MTLCommandBufferStatusCompleted&&all(scratch.contents,0x22,PAGE),"GPU read through the virtual pool sees the CPU write to the physical pool"); }
+ expect(map(&v,&phys,0,0,PAGE),"a later request with the same base");
+ expect(!map(&v,&phys,PAGE,0,PAGE),"a later request with another base is refused (no true sparse pools)");
+ expect(map(&v,NULL,0,0,PAGE)&&mem(&v)==store,"unmapping keeps the storage");
+ // An address given out before the first mapping: the storage cannot move, and 4 KiB aligned pages cannot be remapped.
+ pool_init(&taken,NULL,size,0x2a1,1);
+ uint8_t *own=mem(&taken);CALL(nvnMemoryPoolGetBufferAddress,&taken);
+ expect(!map(&taken,&phys,0,0,size),"a virtual pool that gave out its address is neither moved nor remapped from 4 KiB aligned pages");
+ expect(mem(&taken)==own,"refused: the virtual pool keeps its storage");
+ // A partial first mapping goes the remap way, which needs 16 KiB aligned pages.
+ pool_init(&bad,NULL,size,0x2a1,1);
+ expect(!map(&bad,&phys,0,0,PAGE),"a partial mapping from 4 KiB aligned pages is refused, not fatal");
+ CALL(nvnMemoryPoolFinalize,&bad);CALL(nvnMemoryPoolFinalize,&taken);CALL(nvnMemoryPoolFinalize,&v);CALL(nvnMemoryPoolFinalize,&phys);
+ expect(all(store,0x11,PAGE)&&all(store+PAGE,0x22,PAGE),"finalising the virtual pool leaves the physical storage alone");
+ free(raw);
+}
+
 void runtime_vpool_probe(void){
  lookup=runtime_gfx_override("nvnBootstrapLoader");if(!lookup)runtime_fail("bootstrap override");
  mtl_init();
@@ -87,7 +125,7 @@ void runtime_vpool_probe(void){
  // Game storage like the observed pool: CPU/GPU no access, only 8 KiB aligned.
  uint8_t *raw=NULL;if(posix_memalign((void **)&raw,PAGE,size+PAGE))runtime_fail("probe storage");
  uint8_t *storage=raw+0x2000;memset(storage,0xee,size);
- NVNmemoryPool phys,v1,v2,bad;
+ NVNmemoryPool phys,v1,v2;
  pool_init(&phys,storage,size,0x189,1);
  expect(mem(&phys)!=storage&&((uintptr_t)mem(&phys)%getpagesize())==0,"no-access physical pool gets aligned host pages");
  expect(CALL(nvnMemoryPoolMap,&phys)==NULL,"CPU_NO_ACCESS physical pool is not CPU mapped");
@@ -109,13 +147,13 @@ void runtime_vpool_probe(void){
  expect(!map(&v1,&v2,0,0,PAGE),"reject virtual pool as physical source");
  expect(!map(&phys,&phys,0,0,PAGE),"reject physical pool as mapping target");
  expect(all(mem(&v1),0x3a,PAGE),"rejected requests did not change mappings");
- pool_init(&bad,raw+0x1000,size,0x104,0);expect(1,"reject CPU-visible unaligned physical pool");
  // Unmap V1 page 0: reads zero again, the physical page keeps its data for V2.
  expect(map(&v1,NULL,0,0,PAGE),"unmap virtual page");
  expect(all(mem(&v1),0,PAGE),"unmapped virtual page reads zero");
  expect(all(mem(&v2)+PAGE,0x3a,PAGE),"physical data survives unmap of another alias");
  CALL(nvnMemoryPoolFinalize,&v1);CALL(nvnMemoryPoolFinalize,&v2);CALL(nvnMemoryPoolFinalize,&phys);
  free(raw);
+ whole_mapping_checks(size);
  file_heap_checks();
- printf("{\"status\":\"pass\",\"checks\":%d,\"request_bytes\":%zu,\"page_bytes\":%llu,\"scope\":\"NVNmappingRequest layout from runtime dump; CPU and Metal GPU aliasing between two virtual pools of one physical pool; unmap; 6 negative controls; no drawing\"}\n",checks,sizeof(totk_mapping_request),(unsigned long long)PAGE);
+ printf("{\"status\":\"pass\",\"checks\":%d,\"request_bytes\":%zu,\"page_bytes\":%llu,\"scope\":\"NVNmappingRequest layout from runtime dump; CPU and Metal GPU aliasing between two virtual pools of one physical pool; unmap; 6 negative controls; whole mapping of a 4 KiB aligned CPU-visible physical pool shares its storage; no drawing\"}\n",checks,sizeof(totk_mapping_request),(unsigned long long)PAGE);
 }

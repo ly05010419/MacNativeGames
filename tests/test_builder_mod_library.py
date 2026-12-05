@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from test_mod_manifest import fake_romfs
-from tools.builder import mod_add, mod_library, mod_tools
+from tools.builder import mod_tkmm, mod_add, mod_library, mod_tools
 from tools.builder.games import TOTK
 from tools.builder.ports import CommandRunner, RealClock
 
@@ -36,6 +36,11 @@ class Base(unittest.TestCase):
         fake_romfs(self.app / 'Contents/Resources/totk/extracted/v143/romfs', FILES)
         self.runner = CommandRunner(RealClock())
         self.library = mod_library.open_library(self.data / 'TOTK', 'v143', self.load)
+        # a plain mod is read as TKMM imports one (mod_tkmm.import_plain), which needs real game files: these tests keep it
+        # as it came; tests/test_builder_mod_tkmm.py tests that path
+        plain = patch.object(mod_tkmm, 'import_plain', lambda *args: None)
+        plain.start()
+        self.addCleanup(plain.stop)
 
     def source(self, name, files):
         root = self.tmp / 'mods' / name

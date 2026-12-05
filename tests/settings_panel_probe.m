@@ -41,6 +41,22 @@ void dm_gfx_set_flag(const char *name, int value) {
     else abort();
 }
 /* gfx/nvn/totk_ssao.h's row calls (PR #1316): whether this run patched the AO shaders, and the level last set. */
+/* The cheat engine (games/totk/runtime/cheats.c) behind the 金手指 page: a heading, a cheat that can be switched, one
+   refused, the master code (not listed). */
+static int fakeCheatState[4] = {8, 0, 2, 16};
+static const char *const fakeCheatNames[4] = {"--Hearts--", "Infinite hearts", "Moon jump", "Master"};
+int runtime_cheats_ready(void) { return 1; }
+int runtime_cheats_code_ok(void) { return 1; }
+int runtime_cheats_count(void) { return 4; }
+const char *runtime_cheats_name(int i) { return i >= 0 && i < 4 ? fakeCheatNames[i] : ""; }
+int runtime_cheats_state(int i) { return i >= 0 && i < 4 ? fakeCheatState[i] : 0; }
+void runtime_cheats_problem(int i, char *out, size_t n) { snprintf(out, n, "%s", i == 2 ? "main+0x10 is the app's own code" : ""); }
+int runtime_cheats_set(int i, int on) { if (i == 1) fakeCheatState[1] = on ? 1 : 0; return runtime_cheats_state(i); }
+int runtime_cheats_reload(void) { return 1; }
+int runtime_cheats_path(char *out, size_t n, const char *suffix) { snprintf(out, n, "/nonexistent/cheats/277178B7DBA1B6D4%s", suffix); return 1; }
+int runtime_cheats_dir(char *out, size_t n) { snprintf(out, n, "/nonexistent/cheats"); return 1; }
+const char *runtime_cheats_build_id(void) { return "277178B7DBA1B6D4"; }
+const char *runtime_cheats_name_zh(int i) { return i == 1 ? "无限血量" : NULL; }
 static int fakeSsaoLive = 1, fakeSsaoSet = -1, fakeSsaoStart = -1;
 void dm_gfx_ssao_start(int pct) { fakeSsaoStart = pct; }
 int dm_gfx_ssao_locked(void) { return 0; }
@@ -684,7 +700,26 @@ static void shots_probe(void) {
     TOTKShotsPage *page = shots_page();
     assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_SHOTS && settingsPanel.tabs.selectedSegment == SETTINGS_PAGE_SHOTS && !page.hidden);
     assert([[settingsPanel.tabs labelForSegment:SETTINGS_PAGE_SHOTS] isEqualToString:@"Screenshots"] && SETTINGS_PAGE_SHOTS == SETTINGS_PAGE_BOARD + 1);
-    assert(settingsPanel.tabs.segmentCount == settings_pages() && settings_pages() - 1 == (vr_enabled() ? SETTINGS_PAGE_VR : SETTINGS_PAGE_SHOTS));
+    assert(settingsPanel.tabs.segmentCount == settings_pages() && settings_tab_page(settings_pages() - 1) == (vr_enabled() ? SETTINGS_PAGE_VR : SETTINGS_HAS_CHARACTERS ? SETTINGS_PAGE_CHARACTERS : SETTINGS_PAGE_SHOTS));
+#if SETTINGS_HAS_CHEATS
+    {   /* the 金手指 page (cheat_tab.h) from the fake engine above: a heading, one switch on, one refused with its reason, no master */
+        [settingsPanel selectPage:SETTINGS_PAGE_CHEATS];
+        TOTKCheatsPage *cheats = (TOTKCheatsPage *)settingsPanel.pages[SETTINGS_PAGE_CHEATS];
+        assert(!cheats.hidden && cheats.switches.count == 2 && cheats.switches[0].enabled && !cheats.switches[1].enabled);
+        assert([cheats.problems[1].stringValue isEqualToString:@"main+0x10 is the app's own code"] && [cheats.state.stringValue containsString:@"277178B7DBA1B6D4"]);
+        assert([settingsPanel.controllerTargets containsObject:cheats.switches[0]] && ![settingsPanel.controllerTargets containsObject:cheats.switches[1]]);
+        if (getenv("CHEATS_TEST_PNG")) {   /* a picture of the page, for a look */
+            if (getenv("CHEATS_TEST_ZH")) { setenv("TOTK_UI_LANG", "zh", 1); [cheats rebuild]; [cheats refresh]; }   /* its Chinese names */
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];   /* the page's fade-in */
+            NSView *v = settingsPanel; NSBitmapImageRep *rep = [v bitmapImageRepForCachingDisplayInRect:v.bounds]; [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
+            [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(getenv("CHEATS_TEST_PNG")) atomically:YES];
+        }
+        cheats.switches[0].state = NSControlStateValueOn; [cheats flipped:cheats.switches[0]];
+        assert(runtime_cheats_state(1) == 1 && cheats.switches[0].state == NSControlStateValueOn);
+        [cheats.switches[0] setState:NSControlStateValueOff]; [cheats flipped:cheats.switches[0]]; assert(runtime_cheats_state(1) == 0);
+        [settingsPanel selectPage:SETTINGS_PAGE_SHOTS];
+    }
+#endif
     assert(!page.toggle.enabled && [page.state.stringValue isEqualToString:@"This run shares no screenshots"] && ![settingsPanel.controllerTargets containsObject:page.toggle]);
     for (NSInteger p = 0; p < (NSInteger)settingsPanel.pages.count; p++) assert(settingsPanel.pages[(NSUInteger)p].hidden == (p != SETTINGS_PAGE_SHOTS));
     /* 截屏 (user 2026-11-11): the capture button's request (screenshot.h screenshot_request is what it calls in the game), by a

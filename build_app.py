@@ -2498,6 +2498,21 @@ def write_main_build_id(nso, target):
     target.write_text(build_id.hex().upper() + '\n')
 
 
+def write_rewritten_words(retail, res, version, game):
+    """The cheats' record of the words of main the app changed (scripts/rewritten_words.py, read by runtime/cheats.c: a
+    cheat writes main's code only over retail words). Tears of the Kingdom only, the game with the 金手指 page. retail:
+    the verified retail main of the work folder; the rewritten image is the app's own copy."""
+    if game != 'totk':
+        return
+    patched = res / f'rewritten/{version}/main.patched.bin'
+    if not (retail.is_file() and patched.is_file()):
+        say(f'   no {retail if not retail.is_file() else patched}: no cheat record, so cheats will not change main\'s code')
+        return
+    import rewritten_words
+    count = rewritten_words.write(retail, patched, res / f'extracted/{version}/exefs/main.rewritten-words')
+    say(f'   cheats: {count} words of main are the app\'s own (main.rewritten-words)')
+
+
 def app_modules(version):
     """The rewritten modules an app of this version carries: the ones its verified values name (rewritten_sha256), which the
     rewrite made and checked. Not a fixed main / sdk / subsdk0: Bananza has no subsdk0 (2026-11-12: its first app build
@@ -2520,6 +2535,7 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
     for rel in files:
         clone(tree / rel, res / rel)
     write_main_build_id(tree / f'extracted/{version}/exefs/main', res / f'extracted/{version}/exefs/main.build-id')
+    write_rewritten_words(tree / f'extracted/{version}/exefs/main', res, version, game)
     for rel in (f'extracted/{version}/romfs-patches', f'extracted/{version}/romfs-patches-out', 'extracted/firmware/shared-fonts'):
         if (tree / rel).is_dir():   # Breath of the Wild has no RomFS overlays
             copy_tree(tree / rel, res / rel)

@@ -77,7 +77,9 @@ class Page(unittest.TestCase):
         [mod] = added['mods']
         self.assertEqual((mod['name'], mod['valid'], mod['enabled'], mod['code'], mod['bad']),
                          ('Better Grass', True, False, None, False))
-        self.assertEqual(mod['details'], ['Valid: replaces 1 files, adds 0.'])
+        self.assertEqual(mod['details'], ['Valid: replaces 1 files, adds 0.',     # a fake game: TkSharp cannot read it
+                                          'Could not be read as TKMM reads a mod, so it is used as it came: if it was made '
+                                          'for another version of the game, it may not start.'])
         self.assertTrue(self.ok('enable', mod=mod['id'], on=True)['mods'][0]['enabled'])
         self.assertIn('Apply mods again', self.ok('state')['not_applied'])
         applied = self.ok('apply')

@@ -103,6 +103,15 @@ TEXT = {
     'code.whole_module': ('A whole replacement main (exefs/main): it cannot be merged, a patch is needed (.pchtxt or .ips).',
                           '整个替换的 main（exefs/main）：合不进去，要补丁格式（.pchtxt 或 .ips）。'),
     'code_toggle': ('Its code in the next build', '代码合进下次打包'),
+    'notes.tkmm_imported': ("Read as TKMM reads a mod: merged with your game files, its size table made for your version "
+                            "(a mod made for an older version plays this way).",
+                            '已按 TKMM 的做法读入：和你的游戏文件合并，尺寸表按你的游戏版本重新生成（为旧版本做的模组这样也能玩）。'),
+    'notes.tkmm_not_imported': ("Could not be read as TKMM reads a mod, so it is used as it came: if it was made for another "
+                                "version of the game, it may not start.",
+                                '没能按 TKMM 的做法读入，按原样使用：如果它是为别的游戏版本做的，游戏可能打不开。'),
+    'notes.case_fixed': ("Some of its file names differ from the game's only in upper / lower case: renamed to the game's "
+                         "(a console's SD card or a PC finds them either way).",
+                         '有的文件名和游戏的只差大小写：已按游戏的写法改好（主机的 SD 卡和电脑上不分大小写，同样读得到）。'),
     'notes.cheats_ignored': ('Its cheats/ folder is not used: MacNativeGames does not run cheat files.',
                              '它的 cheats/ 文件夹不会用：MacNativeGames 不运行金手指文件。'),
     'icons_outdated': ("Out of date: the saved controls or another mod's size table changed. Update it in the Controls tab.",
@@ -113,8 +122,10 @@ TEXT = {
     'refused.bcml_package': ('Not added: {detail} is a BCML package (.bnp), which the builder cannot merge. Install it '
                              'with BCML, or use a RomFS version of the mod.',
                              '没添加：{detail} 是 BCML 包（.bnp），这里合不了。用 BCML 安装，或者用这个模组的 RomFS 版本。'),
-    'refused.tkmm_package': ('Not added: {detail} is a TKMM package. Import it in TKMM, export for 1.4.3, and add the '
-                             'exported folder.', '没添加：{detail} 是 TKMM 包。在 TKMM 里导入、导出为 1.4.3，再添加导出的文件夹。'),
+    'refused.tkmm_package': ('Not added: {detail} is a TKMM package, which is merged for Tears of the Kingdom only.',
+                             '没添加：{detail} 是 TKMM 包，只有王国之泪能合并它。'),
+    'refused.tkmm_failed': ('Not added: the TKMM package could not be merged with your game files ({detail}).',
+                            '没添加：这个 TKMM 包没能和你的游戏文件合并（{detail}）。'),
     'refused.several': ('Not added: it holds several mods ({detail}). Add the folder of the one you want.',
                         '没添加：里面有好几个模组（{detail}）。添加你要的那个的文件夹。'),
     'refused.too_big': ("Not added: the folder is too big to search. Pick the mod's own folder.",
@@ -155,6 +166,7 @@ TEXT = {
     'applied.running': ('The game is running: close it, then Apply mods.', '游戏开着：先关掉游戏，再应用模组。'),
     'applied.no_space': ('Not enough free disk space to apply these mods.', '磁盘空间不够，应用不了这些模组。'),
     'applied.install_failed': ('The mods could not be applied:', '模组没能应用：'),
+    'applied.tkmm_failed': ('The TKMM mods could not be merged together:', '几个 TKMM 模组没能合并到一起：'),
     'reason.no_game_file': ('No app chosen.', '没有选 App。'),
     'reason.no_app': ('No built app here: build it first.', '这里没有打好的 App：先打包。'),
     'reason.not_latest': ('Mods here are for {name} {version} only: build that version to use them.',

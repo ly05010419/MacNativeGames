@@ -13,6 +13,12 @@
      SETTINGS_HAS_EFFECTS   the Effects page and its Reset to defaults (the game's settings_effects_reset)
      SETTINGS_HAS_BOARD     the 排行榜 page (board_tab.h, board_upload.h) and the board's code in 访问主页
      SETTINGS_HAS_SHOTS     the 截图分享 page (shot_tab.h, shot_upload.h) and its screenshot folder chooser
+     SETTINGS_HAS_CHEATS    the 金手指 page (cheat_tab.h): Atmosphère cheat files run by the game's engine (runtime_cheats_*);
+                            SETTINGS_CHEATS_SOURCE, a printf format of the build id, is where 下载 fetches the file
+     SETTINGS_HAS_CHARACTERS the 角色替换 page (character_tab.h): character and model mods from GameBanana
+                            (SETTINGS_GAMEBANANA_GAME, its game id), installed with the Launcher's mod tool
+     SETTINGS_HAS_MODELS    the 模型选择 page: the game's rows (settings_game.h; Ocarina of Time: be any character of the
+                            OoT Character Select mod, swapped in the field at once)
      SETTINGS_HAS_VR        the VR page while VR is on (zeldaVR), and the panel in the headset
      SETTINGS_HAS_AA_ROWS   effects rows that follow the anti-aliasing method: the panel is made again in place (the game's
                             settings_aa_rebuild, Tears of the Kingdom 1.4.3)
@@ -69,7 +75,7 @@ static inline int settings_read_number(const char *name, double lo, double hi, d
 /* The pages, in tab order. A page added here is counted in perPage (the panel height), given its tab, and its rows a
    SETTINGS_PAGE_* in the game's settings_rows. VR (zeldaVR) is last and only there while VR is on (settings_pages); a page
    the game does not have (its SETTINGS_HAS_*) has no tab (settings_page_present). */
-enum { SETTINGS_PAGE_DISPLAY, SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_OCARINA, SETTINGS_PAGE_VR, SETTINGS_PAGES };
+enum { SETTINGS_PAGE_DISPLAY, SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_CHEATS, SETTINGS_PAGE_CHARACTERS, SETTINGS_PAGE_MODELS, SETTINGS_PAGE_OCARINA, SETTINGS_PAGE_VR, SETTINGS_PAGES };
 static void settings_refresh_all(void);
 static void settings_rebuild(void);
 static void settings_pointer_used(void);
@@ -227,6 +233,15 @@ enum { SETTINGS_BIND_PANEL = 100 };
 #ifndef SETTINGS_HAS_VR
 #define SETTINGS_HAS_VR 0
 #endif
+#ifndef SETTINGS_HAS_CHEATS
+#define SETTINGS_HAS_CHEATS 0
+#endif
+#ifndef SETTINGS_HAS_CHARACTERS
+#define SETTINGS_HAS_CHARACTERS 0
+#endif
+#ifndef SETTINGS_HAS_MODELS
+#define SETTINGS_HAS_MODELS 0   /* the 模型选择 page (settings_game.h rows; Ocarina of Time on the Mac) */
+#endif
 #ifndef SETTINGS_HAS_AA_ROWS
 #define SETTINGS_HAS_AA_ROWS 0
 #endif
@@ -262,6 +277,9 @@ static BOOL settings_page_present(NSInteger page) {
   case SETTINGS_PAGE_EFFECTS:return SETTINGS_HAS_EFFECTS;
   case SETTINGS_PAGE_BOARD:return SETTINGS_HAS_BOARD;
   case SETTINGS_PAGE_SHOTS:return SETTINGS_HAS_SHOTS;
+  case SETTINGS_PAGE_CHEATS:return SETTINGS_HAS_CHEATS;
+  case SETTINGS_PAGE_CHARACTERS:return SETTINGS_HAS_CHARACTERS;
+  case SETTINGS_PAGE_MODELS:return SETTINGS_HAS_MODELS;
   case SETTINGS_PAGE_CONTRIB:return SETTINGS_HAS_CONTRIB;
   case SETTINGS_PAGE_OCARINA:return SETTINGS_HAS_OCARINA;
 #if SETTINGS_HAS_VR
@@ -540,6 +558,13 @@ static NSString *contrib_tab_pseudonym(NSString *path) { (void)path; return nil;
 #if SETTINGS_HAS_SHOTS
 #include "shot_tab.h"   /* the 截图分享 page */
 #endif
+#if SETTINGS_HAS_CHEATS
+#include "cheat_tab.h"   /* the 金手指 page */
+#endif
+#if SETTINGS_HAS_CHARACTERS
+static void settings_show(int open);   /* below: 重启游戏 closes the panel first */
+#include "character_tab.h"   /* the 角色替换 page */
+#endif
 
 /* 访问主页 (user 2026-11-11): the site's home with this game, the view of the page shown (the 排行榜 page: the board, the
    着色器贡献 page: the contributors, the 截图分享 page: the photo wall) and the player's codes: the board's anonymous code
@@ -639,7 +664,7 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
  title.textColor=NSColor.whiteColor;title.frame=NSMakeRect(18,h-38,300,24);[self addSubview:title];
  NSButton *close=[NSButton buttonWithTitle:@"✕" target:self action:@selector(close:)];close.bordered=NO;close.refusesFirstResponder=YES;
  close.font=[NSFont systemFontOfSize:15 weight:NSFontWeightBold];close.contentTintColor=NSColor.whiteColor;close.frame=NSMakeRect(W-40,h-40,28,28);[self addSubview:close];
- NSArray<NSString *> *pageNames=@[settings_text("画面","Display"),settings_text("输入","Input"),settings_text("用户","User"),settings_text("画面效果","Effects"),settings_text("按键设置","Key bindings"),settings_text("着色器贡献","Shaders"),settings_text("性能排行榜","Performance"),settings_text("截图分享","Screenshots"),settings_text("陶笛","Ocarina"),@"VR"];   /* SETTINGS_PAGE_* order */
+ NSArray<NSString *> *pageNames=@[settings_text("画面","Display"),settings_text("输入","Input"),settings_text("用户","User"),settings_text("画面效果","Effects"),settings_text("按键设置","Key bindings"),settings_text("着色器贡献","Shaders"),settings_text("性能排行榜","Performance"),settings_text("截图分享","Screenshots"),settings_text("金手指","Cheats"),settings_text("角色替换","Characters"),settings_text("模型选择","Models"),settings_text("陶笛","Ocarina"),@"VR"];   /* SETTINGS_PAGE_* order */
  NSMutableArray<NSString *> *tabNames=[NSMutableArray array];   /* the pages this game has (settings_page_present) */
  for(NSInteger p=0;p<SETTINGS_PAGES;p++)if(settings_page_present(p))[tabNames addObject:pageNames[(NSUInteger)p]];
  TOTKTabs *tabs=[[TOTKTabs alloc] initWithLabels:tabNames target:self action:@selector(tabChanged:)];
@@ -706,6 +731,21 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
  NSView *shots=[self shotsPageWithFrame:bindingsFrame];[self addSubview:shots];[pages addObject:shots];   /* shot_tab.h */
 #else
  [pages addObject:[[NSView alloc] initWithFrame:NSZeroRect]];   /* no 截图分享 page */
+#endif
+#if SETTINGS_HAS_CHEATS
+ NSView *cheatsPage=[self cheatsPageWithFrame:bindingsFrame];[self addSubview:cheatsPage];[pages addObject:cheatsPage];   /* cheat_tab.h */
+#else
+ [pages addObject:[[NSView alloc] initWithFrame:NSZeroRect]];   /* no 金手指 page */
+#endif
+#if SETTINGS_HAS_CHARACTERS
+ NSView *characters=[self charactersPageWithFrame:bindingsFrame];[self addSubview:characters];[pages addObject:characters];   /* character_tab.h */
+#else
+ [pages addObject:[[NSView alloc] initWithFrame:NSZeroRect]];   /* no 角色替换 page */
+#endif
+#if SETTINGS_HAS_MODELS
+ [pages addObject:rowPage(SETTINGS_PAGE_MODELS)];   /* the game's rows on its 模型选择 page (settings_game.h) */
+#else
+ [pages addObject:[[NSView alloc] initWithFrame:NSZeroRect]];   /* no 模型选择 page */
 #endif
 #if SETTINGS_HAS_OCARINA
  [pages addObject:rowPage(SETTINGS_PAGE_OCARINA)];   /* the game's rows on its 陶笛 page (settings_game.h) */
@@ -833,6 +873,12 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
 #if SETTINGS_HAS_SHOTS
  if(page==SETTINGS_PAGE_SHOTS)[self refreshShotsPage];   /* the pictures now (read again at most once a minute) */
 #endif
+#if SETTINGS_HAS_CHEATS
+ if(page==SETTINGS_PAGE_CHEATS)[self refreshCheatsPage];
+#endif
+#if SETTINGS_HAS_CHARACTERS
+ if(page==SETTINGS_PAGE_CHARACTERS)[self refreshCharactersPage];   /* the list now (read once a page is shown) */
+#endif
  [self layoutFooter];[self updateTargets];[self refreshBindings];
  [self.bindingsScroll.documentView scrollPoint:NSZeroPoint];   /* the list from its top (moving with a controller scrolls) */
  [self.window makeFirstResponder:self.window.contentView];   /* key 1 and Esc keep reaching the window */
@@ -909,6 +955,12 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
 #endif
 #if SETTINGS_HAS_SHOTS
  else if(self.page==SETTINGS_PAGE_SHOTS)[self.controllerTargets addObjectsFromArray:[self shotsPageTargets]];
+#endif
+#if SETTINGS_HAS_CHEATS
+ else if(self.page==SETTINGS_PAGE_CHEATS)[self.controllerTargets addObjectsFromArray:[self cheatsPageTargets]];
+#endif
+#if SETTINGS_HAS_CHARACTERS
+ else if(self.page==SETTINGS_PAGE_CHARACTERS)[self.controllerTargets addObjectsFromArray:[self charactersPageTargets]];
 #endif
  else if(self.page!=SETTINGS_PAGE_BINDINGS){for(TOTKSettingRow *r in self.rows)[self.controllerTargets addObject:r.control.superview];
   NSArray<NSButton *> *foot=self.page==SETTINGS_PAGE_DISPLAY?self.displayButtons:self.page==SETTINGS_PAGE_USERS?self.userButtons:@[];
@@ -1025,6 +1077,12 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
 #endif
 #if SETTINGS_HAS_SHOTS
  if(self.page==SETTINGS_PAGE_SHOTS)[self refreshShotsPage];
+#endif
+#if SETTINGS_HAS_CHEATS
+ if(self.page==SETTINGS_PAGE_CHEATS)[self refreshCheatsPage];
+#endif
+#if SETTINGS_HAS_CHARACTERS
+ if(self.page==SETTINGS_PAGE_CHARACTERS)[self refreshCharactersPage];
 #endif
 }
 -(void)refreshBindings{
@@ -1349,4 +1407,14 @@ void runtime_settings_toggle(void){dispatch_async(dispatch_get_main_queue(), ^{s
 void runtime_settings_page(int page){dispatch_async(dispatch_get_main_queue(), ^{
  if(page<0||!settings_page_present(page)){settings_show(NO);return;}   /* a page without a tab: closed */
  g_settings_page=page;settings_show(NO);settings_show(YES);
+});}
+/* Tests (input file "settings press <n>", runtime/input.c): the open page's controller target n pressed, as a
+   controller's A presses it (2026-12-04: a test presses 角色替换's 重启游戏 itself). Logged with the button's title. */
+void runtime_settings_press(int n){dispatch_async(dispatch_get_main_queue(), ^{
+ if(!settingsOpen||!settingsPanel)return;
+ [settingsPanel updateTargets];
+ if(n<0||n>=(int)settingsPanel.controllerTargets.count){fprintf(stderr,"[settings] press %d: the page has %lu targets\n",n,(unsigned long)settingsPanel.controllerTargets.count);return;}
+ NSView *v=settingsPanel.controllerTargets[(NSUInteger)n];
+ fprintf(stderr,"[settings] press %d: %s\n",n,[v isKindOfClass:NSButton.class]?((NSButton *)v).title.UTF8String:v.className.UTF8String);
+ settingsPanel.controllerIndex=n;[settingsPanel controllerChange:1 select:YES];
 });}
