@@ -243,6 +243,11 @@ enum { SETTINGS_BIND_PANEL = 100 };
 #endif
 #ifndef SETTINGS_HAS_MODELS
 #define SETTINGS_HAS_MODELS 0   /* the 模型选择 page (settings_game.h rows; Ocarina of Time on the Mac) */
+#ifndef SETTINGS_SHOW_CHARACTERS
+/* The 角色替换 tab is hidden (user 2026-12-06: "先 隐藏 角色替换 tab吧 太难用了 每次安装完 还有很多条件 不是立刻就能看到
+   效果"): the page is still made and tested (character_tab.h), it is only not among the tabs. 1 shows it again. */
+#define SETTINGS_SHOW_CHARACTERS 0
+#endif
 #endif
 #ifndef SETTINGS_HAS_AA_ROWS
 #define SETTINGS_HAS_AA_ROWS 0
@@ -283,7 +288,7 @@ static BOOL settings_page_present(NSInteger page) {
   case SETTINGS_PAGE_BOARD:return SETTINGS_HAS_BOARD;
   case SETTINGS_PAGE_SHOTS:return SETTINGS_HAS_SHOTS;
   case SETTINGS_PAGE_CHEATS:return SETTINGS_HAS_CHEATS;
-  case SETTINGS_PAGE_CHARACTERS:return SETTINGS_HAS_CHARACTERS;
+  case SETTINGS_PAGE_CHARACTERS:return SETTINGS_HAS_CHARACTERS&&SETTINGS_SHOW_CHARACTERS;
   case SETTINGS_PAGE_MODELS:return SETTINGS_HAS_MODELS;
   case SETTINGS_PAGE_CONTRIB:return SETTINGS_HAS_CONTRIB;
   case SETTINGS_PAGE_OCARINA:return SETTINGS_HAS_OCARINA;

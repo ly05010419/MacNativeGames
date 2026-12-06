@@ -69,12 +69,16 @@ static NSString *clarity_last_apply(void) {
  if(!why){NSString *text=[[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];why=text.length>200?[text substringFromIndex:text.length-200]:text;}
  return [NSString stringWithFormat:settings_text("上次没有应用成功：%@","It was not applied last time: %@"),[why description]?:@"?"];
 }
+/* The job's arguments: {"caves": true|false, "preset": name|null}. caves must be a JSON boolean (tab_mods._flag refuses
+   anything else): @(a != 0) is an int and writes 1, which the job refused (2026-12-05, the first real 应用并重启). */
+static NSString *clarity_args(int preset, int caves) {
+ NSDictionary *args=@{@"preset":preset==CLARITY_OFF?NSNull.null:clarity_presets[preset],@"caves":caves?@YES:@NO};
+ return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:args options:NSJSONWritingSortedKeys error:NULL] encoding:NSUTF8StringEncoding];
+}
 static void clarity_restart(void) {
  NSString *py=clarity_info(@"MNGBuildPython"),*repo=clarity_info(@"MNGSourceRepo"),*app=NSBundle.mainBundle.bundlePath,*data=clarity_data_dir();
  if(!py||!repo||!data){clarity_said=settings_text("这个 App 没有记录打包用的 Python 或源码目录，用 Launcher 极速更新一次再试","This app has no record of its build Python or source folder: update it once with the Launcher");settings_refresh_all();return;}
- const int preset=clarity_choice();
- NSDictionary *args=@{@"preset":preset==CLARITY_OFF?NSNull.null:clarity_presets[preset],@"caves":@(clarity_caves_choice()!=0)};
- NSString *json=[[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:args options:0 error:NULL] encoding:NSUTF8StringEncoding];
+ NSString *json=clarity_args(clarity_choice(),clarity_caves_choice());
  NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:@"/bin/sh"];task.currentDirectoryURL=[NSURL fileURLWithPath:repo isDirectory:YES];
  task.arguments=@[@"-c",@CLARITY_RESTART,@"mng-clarity",[NSString stringWithFormat:@"%d",getpid()],py,app,
   [data stringByAppendingPathComponent:@"clarity-apply.log"],[data stringByAppendingPathComponent:@"autoload-once"],@"/usr/bin/open",

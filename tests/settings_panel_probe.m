@@ -700,7 +700,8 @@ static void shots_probe(void) {
     TOTKShotsPage *page = shots_page();
     assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_SHOTS && settingsPanel.tabs.selectedSegment == SETTINGS_PAGE_SHOTS && !page.hidden);
     assert([[settingsPanel.tabs labelForSegment:SETTINGS_PAGE_SHOTS] isEqualToString:@"Screenshots"] && SETTINGS_PAGE_SHOTS == SETTINGS_PAGE_BOARD + 1);
-    assert(settingsPanel.tabs.segmentCount == settings_pages() && settings_tab_page(settings_pages() - 1) == (vr_enabled() ? SETTINGS_PAGE_VR : SETTINGS_HAS_CLARITY ? SETTINGS_PAGE_CLARITY : SETTINGS_HAS_CHARACTERS ? SETTINGS_PAGE_CHARACTERS : SETTINGS_PAGE_SHOTS));
+    assert(settingsPanel.tabs.segmentCount == settings_pages() && settings_tab_page(settings_pages() - 1) == (vr_enabled() ? SETTINGS_PAGE_VR : SETTINGS_HAS_CLARITY ? SETTINGS_PAGE_CLARITY : SETTINGS_HAS_CHARACTERS && SETTINGS_SHOW_CHARACTERS ? SETTINGS_PAGE_CHARACTERS : SETTINGS_PAGE_SHOTS));
+    for (int t = 0; t < settings_pages(); t++) assert(settings_tab_page(t) != SETTINGS_PAGE_CHARACTERS || SETTINGS_SHOW_CHARACTERS);   /* hidden (user 2026-12-06) */
 #if SETTINGS_HAS_CLARITY
     {   /* the 画面清晰度 page (settings_clarity.h): four rows; what is in force read from the mod library's record */
         NSUInteger n = 0; for (TOTKSettingRow *r in settingsPanel.allRows) n += r.page == SETTINGS_PAGE_CLARITY;
@@ -711,6 +712,10 @@ static void shots_probe(void) {
         int preset, caves; clarity_now(&preset, &caves);
         assert(preset == CLARITY_OFF && caves == 1 && !clarity_pending());   /* no library: 原版 */
         clarity_pick = CLARITY_BALANCED; assert(clarity_pending()); clarity_pick = -1;
+        /* what 应用并重启 hands the job: caves a JSON boolean (tab_mods._flag refuses 1 / 0) */
+        assert([clarity_args(CLARITY_BALANCED, 1) isEqualToString:@"{\"caves\":true,\"preset\":\"balanced\"}"]);
+        assert([clarity_args(CLARITY_OFF, 0) isEqualToString:@"{\"caves\":false,\"preset\":null}"]);
+        assert([clarity_args(CLARITY_CRYSTAL, 2 != 0) isEqualToString:@"{\"caves\":true,\"preset\":\"crystal\"}"]);
         NSString *lib = [data stringByAppendingPathComponent:@"mod-library/v143"];
         [NSFileManager.defaultManager createDirectoryAtPath:lib withIntermediateDirectories:YES attributes:nil error:NULL];
         [@"{\"enabled\": [\"builder-clarity\"], \"clarity\": {\"preset\": \"balanced\", \"caves\": false}}" writeToFile:[lib stringByAppendingPathComponent:@"library.json"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
@@ -739,6 +744,118 @@ static void shots_probe(void) {
         assert(runtime_cheats_state(1) == 1 && cheats.switches[0].state == NSControlStateValueOn);
         [cheats.switches[0] setState:NSControlStateValueOff]; [cheats flipped:cheats.switches[0]]; assert(runtime_cheats_state(1) == 0);
         [settingsPanel selectPage:SETTINGS_PAGE_SHOTS];
+    }
+#endif
+#if SETTINGS_HAS_CHARACTERS
+    {   /* 角色替换: a download of several mods offered as parts to choose (character_parts.h; 2026-12-05, a wolf Link of 47
+           folders refused as several): one folder at a time, one of each 必要配置 group, 安装所选 only when each is filled */
+        TOTKCharactersPage *chars = (TOTKCharactersPage *)settingsPanel.pages[SETTINGS_PAGE_CHARACTERS];
+        NSArray<NSString *> *parts = @[@"P/Free", @"P/Std/W Ver3.2", @"P/Std/W【必要配置1】a", @"P/Std/W【必要配置1】b", @"P/Std/W【可选功能】c"];
+        [chars offerParts:parts target:@"/nonexistent/parts.zip" mod:@5];
+        assert(chars.choice && chars.scroll.hidden && chars.partBoxes.count == 5 && chars.choiceButtons.count == 7 && !chars.partsInstall.enabled);
+        assert([chars.partBoxes[1].title isEqualToString:@"Ver3.2"] && [chars.partBoxes[2].title isEqualToString:@"【必要配置1】a"] && [chars.partBoxes[0].title isEqualToString:@"Free"]);
+        [chars togglePart:chars.partBoxes[1]];
+        assert(!chars.partsInstall.enabled && [chars.message containsString:@"1"]);          /* 必要配置1 still empty */
+        [chars togglePart:chars.partBoxes[3]];
+        assert(chars.partsInstall.enabled && chars.partBoxes[1].state == NSControlStateValueOn && chars.partBoxes[3].state == NSControlStateValueOn);
+        [chars togglePart:chars.partBoxes[2]];                                                 /* the other item of group 1 */
+        assert(chars.partBoxes[2].state == NSControlStateValueOn && chars.partBoxes[3].state == NSControlStateValueOff && chars.partsInstall.enabled);
+        [chars togglePart:chars.partBoxes[0]];                                                 /* another folder: the rest go */
+        assert(chars.partBoxes[0].state == NSControlStateValueOn && chars.partBoxes[1].state == NSControlStateValueOff && chars.partsInstall.enabled);
+        [chars cancelParts:nil];
+        assert(!chars.choice && !chars.scroll.hidden && !chars.choiceParts && !chars.partBoxes);
+        /* the row of the mod coming down (user 2026-12-05: "在 row 上显示 进度条 和取消 按钮"): a bar, the amount, 取消 */
+        [chars.records setArray:@[@{@"_idRow": @7, @"_sName": @"Wolf"}, @{@"_idRow": @8, @"_sName": @"Other"}]]; [chars layoutList];
+        NSTextField *sub = [chars.installs[0].superview viewWithTag:CHARACTER_TAB_SUB_TAG]; NSString *detail = sub.stringValue;
+        chars.busy = YES; chars.downloadMod = @7; [chars showDownloadRow];
+        assert(chars.downloadBar && chars.downloadBar.superview == chars.installs[0].superview && chars.downloadCancel == chars.installs[0]);
+        assert([chars.installs[0].title isEqualToString:@"Cancel"] && chars.installs[0].action == @selector(cancelDownload:));
+        assert(NSMaxX(chars.installs[0].frame) <= NSWidth(chars.installs[0].superview.frame) && NSMaxX(chars.downloadBar.frame) < NSMinX(chars.installs[0].frame));
+        chars.downloadFraction = 0.07; chars.downloadAmount = character_tab_amount(8400000, 119051131); [chars updateDownloadRow]; [chars refresh];
+        assert(chars.downloadBar.doubleValue == 0.07 && [sub.stringValue isEqualToString:@"8.4 of 119.1 MB (7%)"]);
+        assert(chars.installs[0].enabled && !chars.installs[1].enabled);                    /* busy: only 取消 */
+        [chars.records insertObject:@{@"_idRow": @6, @"_sName": @"New"} atIndex:0]; [chars layoutList];   /* laid out again */
+        assert([chars.installs[1].title isEqualToString:@"Cancel"] && chars.downloadBar.superview == chars.installs[1].superview);
+        sub = [chars.installs[1].superview viewWithTag:CHARACTER_TAB_SUB_TAG];
+        chars.busy = NO; [chars endDownloadRow];
+        assert(!chars.downloadMod && !chars.downloadBar && [chars.installs[1].title isEqualToString:@"Download"] && chars.installs[1].action == @selector(install:));
+        assert([sub.stringValue isEqualToString:detail]);
+        /* one in use per category (user 2026-12-05 "b"): each row's button from the library and the game's folder
+           (character_library.h), the one in use outlined and marked; 我的模型 adds 删除 */
+        NSDictionary *dl = @{@6: @{@"stems": @[@"a"], @"meta": @{@"category": @(SETTINGS_GAMEBANANA_CHARACTERS), @"_sName": @"New"}},
+                             @7: @{@"stems": @[@"b"], @"meta": @{@"category": @(SETTINGS_GAMEBANANA_CHARACTERS), @"_sName": @"Wolf"}},
+                             @8: @{@"stems": @[@"c"], @"meta": @{@"category": @(SETTINGS_GAMEBANANA_MODELS), @"_sName": @"Other"}}};
+        chars.downloads = dl;
+        chars.library = @{@6: @{@"state": @(CHARACTER_OFF), @"ids": @[@"a"], @"wear": @"Wear: Hylian Hood"}, @7: @{@"state": @(CHARACTER_LIVE), @"ids": @[@"b"], @"on": @[@"b"], @"wear": @"Wear: Cap of the Wild"},
+                          @8: @{@"state": @(CHARACTER_PENDING), @"ids": @[@"c"], @"on": @[@"c"]}};
+        [chars layoutList]; [chars refresh];
+        assert([chars.installs[0].title isEqualToString:@"Use"] && chars.installs[0].action == @selector(useMod:));
+        assert([chars.installs[1].title isEqualToString:@"Stop using"] && chars.installs[1].action == @selector(stopMod:));
+        assert([chars.installs[2].title isEqualToString:@"Restart the game"] && chars.installs[2].action == @selector(restartGame:));
+        NSTextField *liveLine = [chars.installs[1].superview viewWithTag:CHARACTER_TAB_SUB_TAG];
+        assert([((NSTextField *)[chars.installs[0].superview viewWithTag:CHARACTER_TAB_SUB_TAG]).stringValue hasPrefix:@"Wear: Hylian Hood · "]);   /* what to wear (user 2026-12-05 "1 做") */
+        assert([liveLine.stringValue hasPrefix:@"✓ In use · in the game · Wear: Cap of the Wild"] && chars.installs[1].superview.layer.borderWidth > 0 && chars.installs[0].superview.layer.borderWidth == 0);
+        assert([[chars currentLine] isEqualToString:@"Character: Wolf (in the game) · Model: Other (after a restart)"]);
+        /* 2026-12-06 (user: "为什么？"): a mod the tool cannot switch on says why and offers no Use (删除 only, 我的模型);
+           one that Use reads again keeps Use with its line */
+        chars.library = @{@6: @{@"state": @(CHARACTER_UNUSABLE), @"ids": @[@"a"], @"why": @"Made for TOTK 1.1.0–1.1.1 and could not be converted for 1.4.3: it cannot be used."},
+                          @7: @{@"state": @(CHARACTER_OFF), @"ids": @[@"b"], @"why": @"Made for TOTK 1.1.0–1.1.1: Use converts it for 1.4.3."}, @8: @{@"state": @(CHARACTER_OFF), @"ids": @[@"c"]}};
+        [chars layoutList]; [chars refresh];
+        NSTextField *unusable = [chars.installs[0].superview viewWithTag:CHARACTER_TAB_SUB_TAG];
+        assert([chars.installs[0].title isEqualToString:@"Cannot use"] && !chars.installs[0].action && !chars.installs[0].enabled);
+        assert([unusable.stringValue hasPrefix:@"Made for TOTK 1.1.0–1.1.1 and could not be converted"] && [unusable.textColor isEqual:NSColor.systemRedColor]);
+        assert(chars.installs[0].superview.layer.borderWidth == 0);
+        assert([chars.installs[1].title isEqualToString:@"Use"] && chars.installs[1].action == @selector(useMod:));
+        assert([((NSTextField *)[chars.installs[1].superview viewWithTag:CHARACTER_TAB_SUB_TAG]).stringValue hasPrefix:@"Made for TOTK 1.1.0–1.1.1: Use converts it"]);
+        assert([[chars currentLine] isEqualToString:@"Character: original · Model: original"]);
+        chars.downloads = @{@6: dl[@6]}; chars.library = @{@6: @{@"state": @(CHARACTER_DOWNLOADED), @"ids": @[]}}; [chars layoutList];   /* 7 not downloaded */
+        assert([chars.installs[0].title isEqualToString:@"Install"] && chars.installs[0].action == @selector(installLocal:));
+        assert([chars.installs[1].title isEqualToString:@"Download"] && chars.installs[1].action == @selector(install:));
+        assert([[chars currentLine] isEqualToString:@"Character: original · Model: original"]);
+        chars.notes[@7] = @"Download failed (offline)"; [chars layoutList];
+        assert([chars.installs[1].title isEqualToString:@"Try again"] && [((NSTextField *)[chars.installs[1].superview viewWithTag:CHARACTER_TAB_SUB_TAG]).stringValue hasPrefix:@"Download failed (offline)"]);
+        [chars.notes removeAllObjects]; chars.downloads = dl;
+        chars.kind.selectedSegment = 2; [chars showMine];
+        assert(chars.mine && chars.records.count == 3 && chars.deletes.count == 3 && chars.more.hidden);
+        NSButton *del = chars.deletes[0], *main0 = chars.installs[0];
+        assert(del.action == @selector(deleteMod:) && NSMaxX(del.frame) < NSMinX(main0.frame) && del.superview == main0.superview);
+        assert(NSMaxX([main0.superview viewWithTag:CHARACTER_TAB_TITLE_TAG].frame) < NSMinX(del.frame));
+        assert(del.enabled == main0.enabled);   /* both need the Launcher's tools; the probe's app has none: both off */
+        del.enabled = main0.enabled = YES; NSArray *targets = [chars targets];   /* a controller reaches 删除 before the row's button */
+        assert([targets indexOfObject:del] != NSNotFound && [targets indexOfObject:del] < [targets indexOfObject:main0]);
+        chars.kind.selectedSegment = 0; chars.downloads = nil; chars.library = nil;
+        {   /* a stopped download (user 2026-12-05: "必须支持 续传"): its row says how much has come and 继续下载 */
+            const char *profile = getenv("TOTK_PROFILE_DIR"); char *kept = profile ? strdup(profile) : NULL;
+            NSString *data = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"resume-probe-%d", getpid()]];
+            setenv("TOTK_PROFILE_DIR", [data stringByAppendingPathComponent:@"profile"].fileSystemRepresentation, 1);
+            NSString *dir = [data stringByAppendingPathComponent:@"mod-downloads/9"];
+            [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+            [[NSData dataWithBytes:"x" length:1] writeToFile:[dir stringByAppendingPathComponent:@".resume"] atomically:YES];
+            [[NSJSONSerialization dataWithJSONObject:@{@"file": @{@"_sFile": @"w.zip", @"_nFilesize": @119051131}, @"got": @8400000} options:0 error:NULL]
+             writeToFile:[dir stringByAppendingPathComponent:@".resume.json"] atomically:YES];
+            [chars.records setArray:@[@{@"_idRow": @9, @"_sName": @"Wolf"}]]; [chars layoutList];
+            NSTextField *paused = [chars.installs[0].superview viewWithTag:CHARACTER_TAB_SUB_TAG];
+            assert([chars.installs[0].title isEqualToString:@"Continue"] && chars.installs[0].action == @selector(resumeDownload:));
+            assert([paused.stringValue hasPrefix:@"Paused · 8.4 of 119.1 MB (7%)"]);
+            [NSFileManager.defaultManager removeItemAtPath:data error:NULL]; [chars layoutList];
+            assert([chars.installs[0].title isEqualToString:@"Download"]);
+            if (kept) { setenv("TOTK_PROFILE_DIR", kept, 1); free(kept); } else unsetenv("TOTK_PROFILE_DIR");
+        }
+        /* a long list: every row's button its own width at the row's right, its name and line beside it (2026-12-05: the
+           tags of the name and the line were 8 and 7, so rows 8 and 9 found their own button and shrank it to 20 px) */
+        NSMutableArray *many = [NSMutableArray array];
+        for (int i = 0; i < 12; i++) [many addObject:@{@"_idRow": @(100 + i), @"_sName": [NSString stringWithFormat:@"Mod %d", i]}];
+        [chars.records setArray:many];
+        chars.downloads = @{@(108): @{@"stems": @[@"r"], @"meta": @{@"category": @(SETTINGS_GAMEBANANA_CHARACTERS)}}};
+        chars.library = @{@(108): @{@"state": @(CHARACTER_PENDING), @"ids": @[@"r"], @"on": @[@"r"]}}; [chars layoutList];
+        for (NSButton *b in chars.installs) {
+            NSView *band = b.superview; NSView *name = [band viewWithTag:CHARACTER_TAB_TITLE_TAG], *line = [band viewWithTag:CHARACTER_TAB_SUB_TAG];
+            assert(name != b && line != b && [name isKindOfClass:NSTextField.class] && [line isKindOfClass:NSTextField.class]);
+            assert(NSWidth(b.frame) >= 40 && NSMaxX(b.frame) <= NSWidth(band.frame) && NSMaxX(name.frame) < NSMinX(b.frame) && NSMaxX(line.frame) < NSMinX(b.frame));
+        }
+        assert([chars.installs[8].title isEqualToString:@"Restart the game"] && NSWidth(chars.installs[8].frame) > NSWidth(chars.installs[7].frame));
+        chars.downloads = nil; chars.library = nil;
+        [chars.records removeAllObjects]; [chars layoutList];
     }
 #endif
     assert(!page.toggle.enabled && [page.state.stringValue isEqualToString:@"This run shares no screenshots"] && ![settingsPanel.controllerTargets containsObject:page.toggle]);

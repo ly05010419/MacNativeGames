@@ -29,8 +29,15 @@ class EveryPageIsRegistered(unittest.TestCase):
 
     def test_optional_pages_answer_present(self):
         for page, flag in (('SETTINGS_PAGE_CHEATS', 'SETTINGS_HAS_CHEATS'), ('SETTINGS_PAGE_CHARACTERS', 'SETTINGS_HAS_CHARACTERS')):
-            self.assertIn(f'case {page}:return {flag};', self.panel)
             self.assertIn(f'#ifndef {flag}\n#define {flag} 0\n#endif', self.panel)   # off for every other game
+        self.assertIn('case SETTINGS_PAGE_CHEATS:return SETTINGS_HAS_CHEATS;', self.panel)
+
+    def test_the_character_tab_is_hidden(self):
+        """User 2026-12-06: "先 隐藏 角色替换 tab吧 太难用了": the page is made and tested, not among the tabs, in both
+        games; SETTINGS_SHOW_CHARACTERS 1 shows it again."""
+        self.assertIn('case SETTINGS_PAGE_CHARACTERS:return SETTINGS_HAS_CHARACTERS&&SETTINGS_SHOW_CHARACTERS;', self.panel)
+        self.assertRegex(self.panel, r'#ifndef SETTINGS_SHOW_CHARACTERS\n/\*[^*]*?\*/\n#define SETTINGS_SHOW_CHARACTERS 0\n#endif')
+        self.assertNotIn('SETTINGS_SHOW_CHARACTERS', (ROOT/'games/totk/runtime/settings_game.h').read_text())
 
     def test_pages_keep_their_place(self):
         """Each page from 着色器贡献 on adds a view or a placeholder, in enum order."""
@@ -103,7 +110,7 @@ class TheTwoZeldaGames(unittest.TestCase):
         self.assertIn('if(self.choice)return [self.choiceButtons copy];', page)   # the files are what a controller reaches
 
     def test_shared_pages_are_links(self):
-        for name in ('cheat_tab.h', 'character_tab.h'):
+        for name in ('cheat_tab.h', 'character_tab.h', 'character_parts.h', 'character_library.h', 'character_gamebanana.h'):
             link = ROOT/'games/totk/runtime'/name
             self.assertTrue(link.is_symlink())
             self.assertEqual(link.resolve(), (ROOT/'shared/runtime'/name).resolve())
@@ -224,7 +231,8 @@ class CharactersPage(unittest.TestCase):
         content rating, no NSFW word in its name, not obsolete. The Models list's top 60 had 7 rated ones (2026-12-04)."""
         page = (ROOT/'shared/runtime/character_tab.h').read_text()
         self.assertIn('&&character_tab_shown(r))[p.records addObject:r];', page)
-        shown = page[page.index('static BOOL character_tab_shown(NSDictionary *r) {'):]
+        records = (ROOT/'shared/runtime/character_gamebanana.h').read_text()   # moved there 2026-12-05 (the page's 800 lines)
+        shown = records[records.index('static BOOL character_tab_shown(NSDictionary *r) {'):]
         shown = shown[:shown.index('\n}\n')]
         for need in ('r[@"_sInitialVisibility"]', 'r[@"_bHasContentRatings"]', 'r[@"_bIsObsolete"]', '![seen isEqualToString:@"show"]',
                      'if([rated isKindOfClass:NSNumber.class]&&[rated boolValue])return NO;', '@"nsfw"', '@"nude"'):
@@ -237,7 +245,8 @@ class CharactersPage(unittest.TestCase):
         against GameBanana's size and MD5. 2026-12-04: a 160.5 MB file stopped at 148.8 MB still looked like a zip."""
         import tempfile
         page = (ROOT/'shared/runtime/character_tab.h').read_text()
-        fn = page[page.index('static NSString *character_tab_unlike(NSString *path,NSDictionary *file) {'):]
+        records = (ROOT/'shared/runtime/character_gamebanana.h').read_text()
+        fn = records[records.index('static NSString *character_tab_unlike(NSString *path,NSDictionary *file) {'):]
         fn = fn[:fn.index('\n}\n') + 3]
         src = '#import <Foundation/Foundation.h>\n#include <CommonCrypto/CommonDigest.h>\n' + fn + r'''
 int main(int argc, char **argv) {
@@ -261,6 +270,252 @@ int main(int argc, char **argv) {
             self.assertEqual(run.stdout.strip(), '-|0.0 / 0.0 MB|MD5|-|?')
         self.assertIn('NSString *wrong=character_tab_unlike(location.path,file);', page)
         self.assertIn('if(wrong){[fm removeItemAtURL:location error:NULL];', page)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'built with Xcode')
+    def test_a_download_says_how_far_it_is(self):
+        """The download's line moves while it runs (user 2026-12-05: "没有下载进度？？？": a 119 MB file said only 正在下载 until
+        it was in and the mod tool had answered): character_tab_progress (taken from the page as it is) from the task's own
+        counts every half second, the size GameBanana gave when the server sends none; then 正在检查并安装 while the mod
+        tool works."""
+        import tempfile
+        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        fn = page[page.index('static NSString *character_tab_amount(int64_t got, int64_t total) {'):]
+        fn = fn[:fn.index('\n}\n', fn.index('static NSString *character_tab_progress(')) + 3]
+        src = ('#import <Foundation/Foundation.h>\n'
+               'static NSString *settings_text(const char *zh, const char *en) { (void)en; return @(zh); }\n' + fn + r"""
+int main(void) {
+    printf("%s\n%s\n%s\n%s\n", character_tab_progress(@"a.zip", 0, 119051131).UTF8String,
+           character_tab_progress(@"a.zip", 45200000, 119051131).UTF8String,
+           character_tab_progress(@"a.zip", 119051131, 119051131).UTF8String,
+           character_tab_progress(@"a.zip", 3400000, 0).UTF8String);
+    return 0;
+}
+""")
+        with tempfile.TemporaryDirectory() as d:
+            m = Path(d)/'t.m'; m.write_text(src)
+            build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-Wall', '-Werror', '-framework', 'Foundation', str(m), '-o', str(Path(d)/'t')], capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([str(Path(d)/'t')], capture_output=True, text=True)
+        self.assertEqual(run.stdout.splitlines(), ['正在下载 a.zip：0.0 / 119.1 MB（0%）', '正在下载 a.zip：45.2 / 119.1 MB（37%）',
+                                                   '正在下载 a.zip：119.1 / 119.1 MB（100%）', '正在下载 a.zip：已下载 3.4 MB'])
+        fetch = page[page.index('-(void)fetchFile:(NSDictionary *)file mod:(NSNumber *)mod{'):]
+        fetch = fetch[:fetch.index('\n}\n')]
+        for need in ('[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES', 'task.state!=NSURLSessionTaskStateRunning||p.download!=task){[timer invalidate];',
+                     '[p say:character_tab_progress(name,got,total)];', '[p updateDownloadRow];', '[p installDownloaded:target mod:mod];',
+                     'self.download=task;self.downloadMod=mod;', '[self showDownloadRow];',
+                     'error.code==NSURLErrorCancelled)line=settings_text("已取消下载"', '[weakSelf endDownloadRow];'):
+            self.assertIn(need, fetch)
+        installing = page[page.index('-(void)installDownloaded:(NSString *)target mod:(NSNumber *)mod{'):]
+        self.assertLess(installing.index('正在检查并安装'), installing.index('line=character_tab_add(target,nil,&added);'))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'built with Xcode')
+    def test_one_in_use_per_category_from_the_data(self):
+        """character_library.h (user 2026-12-05: "只能激活一个", "b": one playable character and one model) on the player's
+        library of that evening: Rico's (a playable character) on, Linkle (a playable character) twice, the older off,
+        three wolf Link parts (a playable character) off, a model on; the game's folder lists every path of the ones on.
+        States, the merge of the two Linkles, 使用 switching the others of its category off and never a model, 停用, the
+        当前 line and the version warning."""
+        import json, tempfile
+        CH, MO = 36350, 22388
+        src = '#import <Foundation/Foundation.h>\n#include "' + str(ROOT/'shared/runtime/character_library.h') + '"\n' + r"""
+static id plain(id x) {   /* NSNumber keys as strings, for JSON */
+    if ([x isKindOfClass:NSDictionary.class]) { NSMutableDictionary *d = [NSMutableDictionary dictionary]; for (id k in x) d[[k description]] = plain(x[k]); return d; }
+    if ([x isKindOfClass:NSArray.class]) { NSMutableArray *a = [NSMutableArray array]; for (id v in x) [a addObject:plain(v)]; return a; }
+    return x;
+}
+int main(int argc, char **argv) {
+    NSDictionary *downloads = character_library_downloads(@(argv[1]));
+    NSArray *mods = @[@{@"id": @"trl-ricosfiercedeity", @"name": @"trl-ricosfiercedeity", @"enabled": @YES},
+                      @{@"id": @"linkle", @"name": @"white_knight_over_chosen_hero_-_linkle", @"enabled": @NO},
+                      @{@"id": @"linkle-2", @"name": @"white_knight_over_chosen_hero_-_linkle", @"enabled": @YES},
+                      @{@"id": @"w1", @"name": @"kepa_-_wolflink_ver32_ch / Std/WolfLink Ver3.2", @"enabled": @NO},
+                      @{@"id": @"w2", @"name": @"kepa_-_wolflink_ver32_ch / Std/WolfLink【必要配置2】褐", @"enabled": @NO},
+                      @{@"id": @"froggy", @"name": @"froggy_outfit", @"enabled": @YES},
+                      @{@"id": @"x", @"name": @"trl-ricosfiercedeity-v2", @"enabled": @YES},
+                      @{@"id": @"builder-clarity", @"name": @"画面清晰度", @"enabled": @YES},
+                      @{@"id": @"nayru", @"name": @"nayru_water_dress", @"enabled": @NO, @"valid": @NO, @"retry": @NO, @"why": @"给游戏 1.1.0–1.1.1 做的，没能转换成 1.4.3：用不了"},
+                      @{@"id": @"zonai", @"name": @"zonai_link", @"enabled": @NO, @"valid": @NO, @"retry": @YES, @"why": @"点“使用”会转换"}];
+    NSDictionary *live = @{@"trl-ricosfiercedeity": @{@"files": @56, @"in_game": @56, @"wear": @"穿上：海利亚兜帽、旷野之勇者帽子、卓拉头盔 等 44 件"},
+                           @"linkle-2": @{@"files": @30, @"in_game": @30, @"wear": @"穿上：皇家护卫帽子"}, @"linkle": @{@"wear": @"穿上：不该出现"},
+                           @"froggy": @{@"files": @4, @"in_game": @3}};
+    NSDictionary *lib = character_library_state(downloads, mods, live, NO);
+    NSDictionary *out = @{@"downloads": downloads, @"state": lib,
+                          @"pending": character_library_state(downloads, mods, live, YES),
+                          @"use_wolf": character_library_switch(downloads, lib, @452172, YES),
+                          @"use_linkle": character_library_switch(downloads, lib, @685011, YES),
+                          @"stop_rico": character_library_switch(downloads, lib, @447366, NO),
+                          @"current": @[character_library_current(downloads, lib, @36350) ?: @0, character_library_current(downloads, lib, @22388) ?: @0, character_library_current(downloads, lib, @1) ?: @0],
+                          @"fits": @[@(character_library_fits(@{@"_aTags": @[@"Game Version: Version 1.1.1", @"Game Version: Version 1.4.2"]}, @"1.4.3")),
+                                     @(character_library_fits(@{@"_aTags": @[@"Game Version: Version 1.4.3"]}, @"1.4.3")),
+                                     @(character_library_fits(@{@"_aTags": @[@"Game Version: Version 1.10.0"]}, @"1.4.3")),
+                                     @(character_library_fits(@{}, @"1.4.3"))]};
+    printf("%s\n", [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:plain(out) options:NSJSONWritingSortedKeys error:NULL] encoding:NSUTF8StringEncoding].UTF8String);
+    (void)argc; return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            data = Path(d)/'data'
+            for gb, f, cat in (('447366', 'trl-ricosfiercedeity.zip', CH), ('685011', 'white_knight_over_chosen_hero_-_linkle.zip', CH),
+                               ('452172', 'kepa_-_wolflink_ver32_ch.zip', CH), ('500', 'froggy_outfit.zip', MO), ('600', 'never_added.zip', None),
+                               ('697284', 'nayru_water_dress.rar', CH), ('800', 'zonai_link.zip', CH)):
+                (data/'mod-downloads'/gb).mkdir(parents=True); (data/'mod-downloads'/gb/f).write_bytes(b'x')
+                if cat:
+                    (data/'mod-downloads'/gb/'.mng.json').write_text(json.dumps({'_idRow': int(gb), '_sName': f, 'category': cat}))
+            (data/'mod-downloads'/'notanid').mkdir(); (data/'mod-downloads'/'999').mkdir()     # neither is a download
+            m = Path(d)/'t.m'; m.write_text(src)
+            build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-Wall', '-Werror', '-Wno-unused-function', '-framework', 'Foundation', str(m), '-o', str(Path(d)/'t')], capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([str(Path(d)/'t'), str(data)], capture_output=True, text=True)
+        out = json.loads(run.stdout)
+        self.assertEqual(sorted(out['downloads']), ['447366', '452172', '500', '600', '685011', '697284', '800'])
+        self.assertEqual(out['downloads']['600']['meta'], None)
+        st = {gb: (v['state'], v['on'], v['keep'], v['dupes']) for gb, v in out['state'].items()}
+        self.assertEqual({gb: v['wear'] for gb, v in out['state'].items()},   # the newest copy's (mod_outfits.wear), none for the rest
+                         {'447366': '穿上：海利亚兜帽、旷野之勇者帽子、卓拉头盔 等 44 件', '685011': '穿上：皇家护卫帽子', '452172': '', '500': '', '600': '',
+                          '697284': '', '800': ''})
+        DOWNLOADED, OFF, PENDING, LIVE, UNUSABLE = 1, 2, 3, 4, 5
+        # 2026-12-06 (user: "为什么？"): a mod the tool cannot switch on is UNUSABLE with its line (no 使用); one it reads
+        # again when switched on stays OFF (使用) with its line
+        self.assertEqual({gb: v['why'] for gb, v in out['state'].items() if v['why']},
+                         {'697284': '给游戏 1.1.0–1.1.1 做的，没能转换成 1.4.3：用不了', '800': '点“使用”会转换'})
+        self.assertEqual(st, {'447366': (LIVE, ['trl-ricosfiercedeity'], ['trl-ricosfiercedeity'], []),
+                              '685011': (LIVE, ['linkle-2'], ['linkle-2'], ['linkle']),
+                              '452172': (OFF, [], ['w1', 'w2'], []),
+                              '500': (PENDING, ['froggy'], ['froggy'], []),        # a path of it not in the game's folder
+                              '600': (DOWNLOADED, [], [], []),
+                              '697284': (UNUSABLE, [], ['nayru'], []), '800': (OFF, [], ['zonai'], [])})
+        self.assertEqual({gb: v['state'] for gb, v in out['pending'].items()},
+                         {'447366': PENDING, '685011': PENDING, '452172': OFF, '500': PENDING, '600': DOWNLOADED,
+                          '697284': UNUSABLE, '800': OFF})
+        self.assertEqual(out['use_wolf'], {'on': ['w1', 'w2'], 'off': ['trl-ricosfiercedeity', 'linkle-2']})   # never the model
+        self.assertEqual(out['use_linkle'], {'on': [], 'off': ['trl-ricosfiercedeity']})
+        self.assertEqual(out['stop_rico'], {'on': [], 'off': ['trl-ricosfiercedeity']})
+        self.assertEqual(out['current'], [447366, 500, 0])
+        self.assertEqual(out['fits'], [False, True, True, True])
+
+    def test_use_switches_the_new_one_on_before_the_others_off(self):
+        """2026-12-06: 使用 on Nayru Water Dress (refused: made for 1.1) had already switched Rico's off. The new one goes
+        on first; a refusal switches back what it had switched on and leaves the one in use."""
+        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        use = page[page.index('static NSString *character_tab_use('):page.index('-(void)switchUse:')]
+        self.assertLess(use.index('for(NSString *mod in change[@"on"])'), use.index('for(NSString *mod in change[@"off"])'))
+        self.assertIn('for(NSString *back in done)character_tab_tool(@"enable",@{@"mod":back,@"on":@NO},&error);', use)
+
+    def test_a_failed_or_stopped_download_continues(self):
+        """A download that fails or is stopped continues where it was (user 2026-12-05: "下载失败 也不能 续传 … 必须支持
+        续传"): the session's resume data kept in <gb>/.resume with the file and how much had come; 取消 keeps it; 继续下载
+        (and 下载 on such a row) asks for the rest; resume data the session cannot use starts the file again, once.
+        GameBanana's servers answer ranges: scratch/runs/2026-12/resume (206, the rest only, the MD5 GameBanana's)."""
+        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        fetch = page[page.index('-(void)fetchFile:(NSDictionary *)file mod:(NSNumber *)mod resume:(NSData *)resume{'):]
+        fetch = fetch[:fetch.index('\n}\n')]
+        for need in ('NSData *again=error.userInfo[NSURLSessionDownloadTaskResumeData];',
+                     '[again writeToFile:character_tab_resume_path(mod,@".resume") atomically:YES];',
+                     '@{@"file":file,@"got":@(got)}', 'downloadTaskWithResumeData:resume completionHandler:done',
+                     'character_tab_forget_resume(mod);', '[p fetchFile:file mod:mod resume:nil];', '(code!=200&&code!=206)'):
+            self.assertIn(need, fetch)
+        self.assertLess(fetch.index('if(error&&again.length){'), fetch.index('if(resume&&error&&!again.length'))
+        self.assertIn('[self.download cancelByProducingResumeData:', page)
+        self.assertNotIn('[self.download cancel];', page)
+        self.assertIn('if(character_tab_paused(mod)){[self resumeDownload:button];return;}', page)   # never the whole file again
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'built with Xcode')
+    def test_the_category_is_the_page_s_not_a_sub_category(self):
+        """The category kept for a download is one of the page's two (2026-12-05: Linkle's GameBanana record says
+        "Linkle Port Add-ons" 40593 with Playable Characters 36350 above it; kept as 40593 it was never one with Rico's and
+        both stayed in use). The records are GameBanana's ProfilePage answers of that evening (category fields only)."""
+        src = '#import <Foundation/Foundation.h>\n#include "' + str(ROOT/'shared/runtime/character_library.h') + '"\n' + r"""
+int main(void) {
+    NSSet *tops = [NSSet setWithObjects:@36350, @22388, nil];
+    NSDictionary *linkle = @{@"_aCategory": @{@"_idRow": @40593, @"_sName": @"Linkle Port Add-ons"}, @"_aSuperCategory": @{@"_idRow": @36350}};
+    NSDictionary *rico = @{@"_aCategory": @{@"_idRow": @36350}};
+    NSDictionary *listed = @{@"_aRootCategory": @{@"_idRow": @22388}};
+    NSDictionary *deep = @{@"_aCategory": @{@"_idRow": @99}, @"_aSuperCategory": @{@"_idRow": @98}};
+    printf("%s %s %s %s %d %d\n", [character_library_top(linkle, tops) description].UTF8String, [character_library_top(rico, tops) description].UTF8String,
+           [character_library_top(listed, tops) description].UTF8String, [character_library_top(deep, tops) description].UTF8String ?: "nil",
+           character_library_known(@{@"meta": @{@"category": @40593}}, tops), character_library_known(@{@"meta": @{@"category": @36350}}, tops));
+    return 0;
+}
+"""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m = Path(d)/'t.m'; m.write_text(src)
+            build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-Wall', '-Werror', '-Wno-unused-function', '-framework', 'Foundation', str(m), '-o', str(Path(d)/'t')], capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([str(Path(d)/'t')], capture_output=True, text=True)
+        self.assertEqual(run.stdout.split(), ['36350', '36350', '22388', 'nil', '0', '1'])
+        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        self.assertIn('if(!character_library_known(downloads[gb],character_tab_tops()))character_tab_keep_record(', page)   # a wrong one is read again
+        self.assertIn('meta[@"category"]=category?:character_tab_top_category(record)?:@0;', page)
+        self.assertNotIn('record[@"_aCategory"][@"_idRow"]:nil;\n meta[@"category"]', page)
+
+    def test_a_download_of_several_mods_offers_its_parts(self):
+        """A download with several mods (2026-12-05: a GameBanana wolf Link of 47 folders, refused as several) is asked
+        what is in it first (tab mods contents); more than one is offered to choose from (offerParts), the chosen go to
+        add as pick. The mod tool speaks the page's language (MNG_LANG)."""
+        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        fetch = page[page.index('-(void)installDownloaded:(NSString *)target mod:(NSNumber *)mod{'):]
+        fetch = fetch[:fetch.index('\n}\n')]
+        order = [fetch.index(x) for x in ('character_tab_tool(@"contents",@{@"path":target},&why)', 'if(parts.count>1){',
+                                          '[p offerParts:parts target:target mod:mod];', 'line=character_tab_add(target,nil,&added);')]
+        self.assertEqual(order, sorted(order))
+        install = page[page.index('-(void)installParts:(id)sender{'):]
+        install = install[:install.index('\n}\n')]
+        for need in ('character_parts_pick(self.choiceParts,self.chosen)', 'character_parts_missing(self.choiceParts,self.chosen)',
+                     'character_tab_add(target,pick,&added)', 'if(added)[p installedMod:mod];'):
+            self.assertIn(need, install)
+        self.assertIn('pick?@{@"path":file,@"pick":pick}:@{@"path":file}', page)
+        self.assertIn('env[@"MNG_LANG"]=@(TOTK_UI("zh","en"));task.environment=env;', page)
+        self.assertIn('#include "character_parts.h"', page)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'built with Xcode')
+    def test_the_parts_rules_on_a_real_package(self):
+        """character_parts.h on the folder names of KePa WolfLink 3.2 (GameBanana 452172, 2026-12-05; names only): one
+        folder at a time, one item of each 必要配置 group, every group filled before it can go in, the list's order, and
+        short names on the page."""
+        import json, tempfile
+        top = 'KePa - WolfLink Ver3.2_Ch'
+        parts = ['免配置版本(用于排查运行失败的原因)', 'KePa - WolfLink Ver3.2', 'KePa - WolfLink【可选功能】隐藏电池',
+                 'KePa - WolfLink【可选功能】隐藏箭袋', 'KePa - WolfLink【必要配置1】补丁_开始新游戏时', 'KePa - WolfLink【必要配置1】补丁_获得大师之剑后',
+                 'KePa - WolfLink【必要配置2】身体毛色_绿', 'KePa - WolfLink【必要配置2】身体毛色_褐', 'KePa - WolfLink【必要配置3】手脚肉垫的颜色_粉',
+                 'KePa - WolfLink【必要配置3】手脚肉垫的颜色_褐']
+        names = [f'{top}/{parts[0]}'] + [f'{top}/{v}/{p}' for v in ('标准头部版本', '较小的头部版本') for p in parts[1:]]
+        src = ('#import <Foundation/Foundation.h>\n#include "' + str(ROOT/'shared/runtime/character_parts.h') + '"\n' + r'''
+static NSArray<NSString *> *sorted(NSSet<NSString *> *s){return [s.allObjects sortedArrayUsingSelector:@selector(compare:)];}
+int main(int argc, char **argv) {
+    NSArray<NSString *> *names = [NSJSONSerialization JSONObjectWithData:[@(argv[1]) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    out[@"labels"] = @[character_parts_label(names, names[0]), character_parts_label(names, names[1]), character_parts_label(names, names[6])];
+    out[@"groups"] = @[character_parts_group(names[1]) ?: @"-", character_parts_group(names[4]) ?: @"-"];
+    NSMutableSet<NSString *> *chosen = [NSMutableSet set];
+    character_parts_toggle(chosen, names[0]);                       // 免配置版本
+    out[@"free"] = @[sorted(chosen), character_parts_missing(names, chosen) ?: @"-"];
+    character_parts_toggle(chosen, names[1]);                       // 标准 body: another folder, 免配置 goes
+    character_parts_toggle(chosen, names[4]);                       // 必要配置1 开始新游戏
+    out[@"body"] = @[sorted(chosen), character_parts_missing(names, chosen) ?: @"-"];
+    character_parts_toggle(chosen, names[5]);                       // 必要配置1 the other one: replaces it
+    character_parts_toggle(chosen, names[7]); character_parts_toggle(chosen, names[8]); character_parts_toggle(chosen, names[3]);
+    out[@"full"] = @[character_parts_pick(names, chosen), character_parts_missing(names, chosen) ?: @"-"];
+    character_parts_toggle(chosen, names[3]);                       // pressed again: out
+    character_parts_toggle(chosen, names[10]);                      // 较小的头部版本's body: the 标准 ones go
+    out[@"other"] = @[sorted(chosen), character_parts_missing(names, chosen) ?: @"-"];
+    printf("%s\n", [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:out options:0 error:NULL] encoding:NSUTF8StringEncoding].UTF8String);
+    (void)argc; return 0;
+}
+''')
+        with tempfile.TemporaryDirectory() as d:
+            m = Path(d)/'t.m'; m.write_text(src)
+            build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-Wall', '-Werror', '-framework', 'Foundation', str(m), '-o', str(Path(d)/'t')], capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([str(Path(d)/'t'), json.dumps(names, ensure_ascii=False)], capture_output=True, text=True)
+        out = json.loads(run.stdout)
+        std = f'{top}/标准头部版本'
+        self.assertEqual(out['labels'], ['免配置版本(用于排查运行失败的原因)', 'Ver3.2', '【必要配置2】身体毛色_绿'])
+        self.assertEqual(out['groups'], ['-', f'{std}#1'])
+        self.assertEqual(out['free'], [[names[0]], '-'])
+        self.assertEqual(out['body'], [[names[1], names[4]], '2、3'])
+        self.assertEqual(out['full'], [[names[1], names[3], names[5], names[7], names[8]], '-'])
+        self.assertEqual(out['other'], [[names[10]], '1、2、3'])
 
 
 def c_literals(text):
