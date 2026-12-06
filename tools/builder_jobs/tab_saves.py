@@ -237,7 +237,8 @@ def reveal(ctx, path=None):
     return {'opened': str(folder)}
 
 
-from tools.builder_jobs.saves_blueprints import blueprint_export, blueprint_import, blueprints   # noqa: E402 (Tears of the Kingdom's 蓝图 page)
+from tools.builder_jobs.saves_blueprints import blueprint_export, blueprint_import, blueprint_live_plan, blueprints   # noqa: E402 (Tears of the Kingdom's 蓝图 page)
 
 ACTIONS = {'state': state, 'backup': backup, 'plan': plan, 'restore': restore, 'reveal': reveal,
-           'blueprints': blueprints, 'blueprint_export': blueprint_export, 'blueprint_import': blueprint_import}
+           'blueprints': blueprints, 'blueprint_export': blueprint_export, 'blueprint_import': blueprint_import,
+           'blueprint_live_plan': blueprint_live_plan}

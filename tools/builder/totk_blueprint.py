@@ -228,15 +228,71 @@ class Slot:
         return parse_blueprint(self.progress.array(BLOB)[index])
 
     def free(self):
-        order = self.progress.array(ORDER)
-        return next((i for i in range(ENTRIES) if order[i] < 0), None)
+        return free_entry(self.progress.array(ORDER))
 
     def default_replace(self):
-        """The oldest entry that is not a favourite (the page's default when the history is full), else the oldest."""
-        order, favorite = self.progress.array(ORDER), self.progress.array(FAVORITE)
-        used = [i for i in range(ENTRIES) if order[i] >= 0]
-        plain = [i for i in used if not favorite[i]] or used
-        return max(plain, key=lambda i: order[i]) if plain else None
+        return oldest_plain(self.progress.array(ORDER), self.progress.array(FAVORITE))
+
+
+# The import's rules on the history's arrays, shared by the save (plan_import) and the running game (totk_blueprint_live).
+def free_entry(order):
+    """The first unused entry, or None."""
+    return next((i for i in range(ENTRIES) if order[i] < 0), None)
+
+
+def oldest_plain(order, favorite):
+    """The oldest entry that is not a favourite (the page's default when the history is full), else the oldest."""
+    used = [i for i in range(ENTRIES) if order[i] >= 0]
+    plain = [i for i in used if not favorite[i]] or used
+    return max(plain, key=lambda i: order[i]) if plain else None
+
+
+def choose_entry(order, favorite, replace=None):
+    """(index, replacing, newest): in place of entry `replace` keeping its place, else a free entry, else in place of the
+    oldest that is not a favourite; newest: the import becomes entry 0 of the order."""
+    if replace is not None:
+        if isinstance(replace, bool) or not isinstance(replace, int) or not 0 <= replace < ENTRIES:
+            raise BlueprintError(f'the entry to replace must be 0 to {ENTRIES - 1}')
+        if order[replace] < 0:
+            raise BlueprintError(f'entry {replace} is empty: nothing to replace')
+        return replace, True, False
+    free = free_entry(order)
+    if free is not None:
+        return free, False, True
+    return oldest_plain(order, favorite), True, True
+
+
+def order_after(order, index, newest):
+    """The order with entry `index` as the newest (the ones newer than it one older), or unchanged."""
+    if not newest:
+        return list(order)
+    older_than = order[index] if order[index] >= 0 else None
+    return [0 if i == index else value + 1 if value >= 0 and (older_than is None or value < older_than) else value
+            for i, value in enumerate(order)]
+
+
+def camera_from(blueprint, order, camera_pos, camera_at, blobs):
+    """The file's camera, else the newest entry's scaled to this blueprint's size, else the reference one scaled."""
+    if blueprint.camera:
+        return blueprint.camera
+    newest = next((i for i in range(ENTRIES) if order[i] == 0), None)
+    if newest is not None:
+        try:
+            pos, at, radius = camera_pos[newest], camera_at[newest], parse_blueprint(blobs[newest]).radius
+        except BlueprintError:
+            pos, at, radius = REFERENCE_CAMERA
+    else:
+        pos, at, radius = REFERENCE_CAMERA
+    scale = blueprint.radius / radius if radius > 0 and blueprint.radius > 0 else 1.0
+    return tuple(v * scale for v in pos), tuple(v * scale for v in at)
+
+
+def next_picture(counter, taken):
+    """A picture number no slot uses and no cached picture has (the game draws its own for it), from the counter on."""
+    picture = max(counter, max(taken, default=-1) + 1)
+    while picture in taken:
+        picture += 1
+    return picture
 
 
 def icons_of(profile):
@@ -290,21 +346,10 @@ def pictures_in_use(account, icons):
 
 
 def camera_for(slot, blueprint):
-    """The file's camera, else the newest entry's scaled to this blueprint's size, else the reference one scaled."""
-    if blueprint.camera:
-        return blueprint.camera
-    order, blobs = slot.progress.array(ORDER), slot.progress.array(BLOB)
-    newest = next((i for i in range(ENTRIES) if order[i] == 0), None)
-    if newest is not None:
-        try:
-            pos, at = slot.progress.array(CAMERA_POS)[newest], slot.progress.array(CAMERA_AT)[newest]
-            radius = parse_blueprint(blobs[newest]).radius
-        except BlueprintError:
-            pos, at, radius = REFERENCE_CAMERA
-    else:
-        pos, at, radius = REFERENCE_CAMERA
-    scale = blueprint.radius / radius if radius > 0 and blueprint.radius > 0 else 1.0
-    return tuple(v * scale for v in pos), tuple(v * scale for v in at)
+    """camera_from on the slot's history."""
+    progress = slot.progress
+    return camera_from(blueprint, progress.array(ORDER), progress.array(CAMERA_POS), progress.array(CAMERA_AT),
+                       progress.array(BLOB))
 
 
 @dataclass(frozen=True)
@@ -323,30 +368,16 @@ def plan_import(account, slot, blueprint, replace=None, icons=None):
     of, keeping that entry's place in the history (the 蓝图 page's 导入到 第 N 个; user 2026-12-06: "用户可以选择 导入都哪里
     比如第一个蓝图"). None: a free entry, else the oldest that is not a favourite, and it becomes the newest."""
     order = slot.progress.array(ORDER)
-    if replace is not None:
-        if isinstance(replace, bool) or not isinstance(replace, int) or not 0 <= replace < ENTRIES:
-            raise BlueprintError(f'the entry to replace must be 0 to {ENTRIES - 1}')
-        if order[replace] < 0:
-            raise BlueprintError(f'entry {replace} is empty: nothing to replace')
-        index, replaced, newest = replace, slot.history()[replace], False
-    elif slot.free() is not None:
-        index, replaced, newest = slot.free(), None, True
-    else:
-        index = slot.default_replace()
-        replaced, newest = slot.history()[index], True
-    older_than = order[index] if replaced else None
+    index, replacing, newest = choose_entry(order, slot.progress.array(FAVORITE), replace)
+    replaced = slot.history()[index] if replacing else None
     taken = pictures_in_use(account, icons or Path(account).parent.parent / 'cache/0/icon')
-    picture = max(slot.progress.inline(COUNTER), max(taken, default=-1) + 1)
-    while picture in taken:
-        picture += 1
+    picture = next_picture(slot.progress.inline(COUNTER), taken)
     position, target = camera_for(slot, blueprint)
 
     progress = slot.progress.with_binary(BLOB, index, blueprint.blob)
-    if newest:
-        for i, value in enumerate(order):
-            if i != index and value >= 0 and (older_than is None or value < older_than):
-                progress = progress.with_element(ORDER, i, value + 1)
-        progress = progress.with_element(ORDER, index, 0)
+    for i, (old, new) in enumerate(zip(order, order_after(order, index, newest))):
+        if old != new:
+            progress = progress.with_element(ORDER, i, new)
     progress = (progress.with_element(CAMERA_POS, index, position)
                 .with_element(CAMERA_AT, index, target).with_element(FAVORITE, index, False)
                 .with_element(FLAG_B, index, False).with_inline(COUNTER, slot.progress.inline(COUNTER) + 1))

@@ -10,13 +10,18 @@ settings_blueprints.h; user 2026-12-05: "设置里支持 导入cai文件，我�
       entry `replace` (keeping its place: the page's 导入到 第 N 个; with expect, only while that entry's sha256 is it), or
       else as the newest entry; refused while the game runs (the game
       writes its own history back over it); the slot's two files are backed up first
+  blueprint_live_plan(file, state_file, replace=None, expect=None, profile=None)  the file into the running game's
+      history (user 2026-12-06: "直接生效"): state_file is a JSON file with the history as the runtime read it from the
+      game's memory (games/totk/runtime/blueprint_live.h; 30 blueprints, too big for the command line), the answer what it
+      writes there (totk_blueprint_live.plan_live); reads only, for the game that runs
 
 profile is the game's profile folder (the settings page passes TOTK_PROFILE_DIR; the default is the game's own), folder
 the blueprints folder (default <data>/blueprints, which the page opens in the Finder)."""
 import base64
+import json
 from pathlib import Path
 
-from tools.builder import saves, totk_blueprint as T
+from tools.builder import saves, totk_blueprint as T, totk_blueprint_live as L
 from tools.builder_jobs.tabs import TabError
 from tools.builder_jobs.text import t
 
@@ -97,3 +102,40 @@ def blueprint_import(ctx, file, replace=None, expect=None, profile=None):
         words += t(f' (It took the place of entry {replaced["order"] + 1}.)', f'（换掉了原来的第 {replaced["order"] + 1} 个。）')
     return {'ok': True, 'message': words, 'slot': slot.path.name, 'index': plan.index, 'place': place, 'replaced': replaced,
             'picture': plan.picture, 'backup': str(backup), 'blueprint': blueprint.summary(), 'file': Path(file).name}
+
+
+def _pictures_taken(profile):
+    """The picture numbers the saves use and the cache has; with no save yet (the game in memory only), the cache's."""
+    try:
+        return T.pictures_in_use(T.account_dir(profile), T.icons_of(profile))
+    except (T.BlueprintError, OSError):
+        icons = T.icons_of(profile)
+        return {int(m.group(1)) for p in (icons.iterdir() if icons.is_dir() else ()) if (m := T.PICTURE_FILE.match(p.name))}
+
+
+def blueprint_live_plan(ctx, file, state_file, replace=None, expect=None, profile=None):
+    _totk(ctx)
+    try:
+        state = json.loads(Path(state_file).expanduser().read_text())
+    except (OSError, ValueError, TypeError) as e:
+        raise TabError(t(f'The game\'s history could not be read: {e}', f'读不到游戏里的建造历史：{e}')) from None
+    if replace is not None and (isinstance(replace, bool) or not isinstance(replace, int)):
+        raise TabError('replace must be an entry number or null')
+    if expect is not None and (replace is None or not isinstance(expect, str)):
+        raise TabError('expect is the sha256 of the entry to replace')
+    where = Path(profile).expanduser() if profile else ctx.data_dir / 'profile'
+    try:
+        blueprint = T.read_blueprint(Path(file).expanduser())
+        plan = L.plan_live(state, blueprint, replace, expect, _pictures_taken(where))
+    except T.BlueprintError as e:
+        raise TabError(str(e)) from None
+    place, replaced = plan['place'], plan['replaced']
+    words = (t(f'In the game now: entry {place} of the Autobuild history.', f'已直接放进游戏：究极建造历史的第 {place} 个。')
+             if replaced is None or replace is None else
+             t(f'In the game now: entry {place} of the Autobuild history, in place of the one there.',
+               f'已直接放进游戏：替换了究极建造历史的第 {place} 个。'))
+    if replaced is not None and replace is None:   # a full history: the oldest one not kept gave its entry (as the save's import says)
+        words += t(f' (It took the place of entry {replaced["order"] + 1}.)', f'（换掉了原来的第 {replaced["order"] + 1} 个。）')
+    plan['message'] = words
+    plan['file'] = Path(file).name
+    return plan

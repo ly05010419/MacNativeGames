@@ -3,8 +3,8 @@
    蓝图tab添加 在 蓝图tab里 列出来网站的分享 用户可以选择 导入都哪里 比如第一个蓝图"; the file import of 2026-12-05 kept).
    Top: the newest save and how full its Autobuild history is (with how the last import went); 要导入 (the blueprint the
    import takes: one picked from the site below, or a file, 选择文件 / 打开文件夹); 导入到 (排第一, or 第 N 个: in place of
-   the entry at that place, keeping it, settings_blueprints.h) and 导入并重启 (the game closes, the blueprint goes into the
-   newest save, the game opens again in it).
+   the entry at that place, keeping it, settings_blueprints.h) and 导入 (straight into the game being played, user
+   2026-12-06 "直接生效": blueprint_live.h; 我的蓝图 shows it once the game has saved).
    Below, two views. 网站分享: what players shared on the site (blueprint_site.h), newest first, four to a row, the site's
    picture of each, its player and size; 选择 fetches that blueprint into the blueprints folder (shared-<id>.cai) and makes
    it the one to import; 更多 for older ones. 我的蓝图: the newest save's history as the game last saved it, in its order,
@@ -184,8 +184,8 @@ static NSString *blueprint_row_text(NSDictionary *row) {
  NSTextField *file=blueprint_tab_label(@"",12,0.9,NSTextAlignmentLeft);file.lineBreakMode=NSLineBreakByTruncatingMiddle;
  file.frame=NSMakeRect(18,y-bh+floor((bh-17)/2),x-18-4,17);[self addSubview:file];self.fileLabel=file;
  y-=bh+6;
- /* 导入到 and 导入并重启 */
- self.importButton=blueprint_tab_button(settings_text("导入并重启","Import and restart"),self,@selector(importFile:));
+ /* 导入到 and 导入 */
+ self.importButton=blueprint_tab_button(settings_text("导入","Import"),self,@selector(importFile:));
  self.importButton.frame=NSMakeRect(W-18-self.importButton.frame.size.width,y-bh,self.importButton.frame.size.width,bh);[self addSubview:self.importButton];
  NSTextField *placeLabel=blueprint_tab_label(settings_text("导入到","Import to"),12,0.9,NSTextAlignmentLeft);[placeLabel sizeToFit];
  placeLabel.frame=NSMakeRect(18,y-bh+floor((bh-17)/2),placeLabel.frame.size.width,17);[self addSubview:placeLabel];self.placeLabel=placeLabel;
@@ -223,7 +223,6 @@ static NSString *blueprint_row_text(NSDictionary *row) {
  return nil;
 }
 -(void)showTop{
- if(!blueprint_said)blueprint_said=blueprint_last_import();
  NSString *save;
  if(!blueprint_view)save=settings_text("正在读存档…","Reading the save…");
  else if([blueprint_view[@"save_error"] isKindOfClass:NSString.class])save=blueprint_view[@"save_error"];
@@ -240,11 +239,11 @@ static NSString *blueprint_row_text(NSDictionary *row) {
   :shared?[NSString stringWithFormat:settings_text("要导入：网站分享，%@ 的（%@）","To import: shared by %@ (%@)"),shared[@"name"],blueprint_row_text(shared)]
   :[NSString stringWithFormat:settings_text("要导入：%@（%@）","To import: %@ (%@)"),f[@"name"],blueprint_row_text(f)];
  if(![self.fileLabel.stringValue isEqualToString:fileText]){self.fileLabel.stringValue=fileText;self.fileLabel.toolTip=f[@"path"]?:fileText;}
- BOOL canImport=f&&!f[@"error"]&&blueprint_view&&!blueprint_view[@"save_error"];
+ BOOL canImport=f&&!f[@"error"]&&!blueprint_importing;
  if(self.importButton.enabled!=canImport)self.importButton.enabled=canImport;
  [self showPlace];
  NSString *note=blueprint_tab_view==BLUEPRINT_VIEW_SITE
-  ?settings_text("大家在网站上分享的蓝图。点“选择”，再选“导入到”哪个位置（排第一，或替换第 N 个），点“导入并重启”。","Blueprints players shared on the site. Choose one, pick where it goes (first, or in place of #N), then Import and restart.")
+  ?settings_text("大家在网站上分享的蓝图。点“选择”，再选“导入到”哪个位置（排第一，或替换第 N 个），点“导入”，马上就在究极建造里。","Blueprints players shared on the site. Choose one, pick where it goes (first, or in place of #N), then Import: it is in Autobuild at once.")
   :settings_text("最新存档里究极建造的历史（游戏上次存档时的），从新到旧。“分享”只上传那一条和它的小图，匿名名字和截图分享一样。没有图的：游戏的图片缓存里还没有它。","Your newest save's Autobuild history as last saved, newest first. Share sends only that blueprint and its small picture, under your screenshots' anonymous name.");
  if(![self.note.stringValue isEqualToString:note])self.note.stringValue=note;
  for(NSButton *b in @[self.siteButton,self.mineButton]){   /* the view shown: on, in the accent colour */
@@ -408,7 +407,7 @@ static NSString *blueprint_row_text(NSDictionary *row) {
   TOTKBlueprintsPage *page=weakSelf;if(!page)return;
   [page.busy removeObject:key];
   if(path){blueprint_file=path;blueprint_read_at=nil;blueprint_read();
-   [page say:[NSString stringWithFormat:settings_text("已选择 %@ 的蓝图：选好“导入到”，点“导入并重启”","Chose %@'s blueprint: pick where it goes, then Import and restart"),name]];}
+   [page say:[NSString stringWithFormat:settings_text("已选择 %@ 的蓝图：选好“导入到”，点“导入”","Chose %@'s blueprint: pick where it goes, then Import"),name]];}
   else [page say:[NSString stringWithFormat:settings_text("没有取到：%@","Not fetched: %@"),error]];
   [page showGrid];
  });
@@ -454,9 +453,12 @@ static NSString *blueprint_row_text(NSDictionary *row) {
 }
 -(void)chooseFile:(NSButton *)b{(void)b;blueprint_choose_file();[self showTop];[self showGrid];}
 -(void)openFolder:(NSButton *)b{(void)b;blueprint_open_folder();}
--(void)importFile:(NSButton *)b{(void)b;NSDictionary *f=blueprint_chosen();if(f&&!f[@"error"])blueprint_restart();[self showTop];}
+-(void)importFile:(NSButton *)b{(void)b;NSDictionary *f=blueprint_chosen();
+ if(f&&!f[@"error"])blueprint_import_live();
+ else blueprint_live_log([NSString stringWithFormat:@"pressed with no file to import: %@",f[@"error"]?:@"(none chosen)"]);
+ [self showTop];}
 
-/* What a controller reaches: 选择文件, 打开文件夹, 导入到 (A: the next place), 导入并重启, the two views, each tile's button,
+/* What a controller reaches: 选择文件, 打开文件夹, 导入到 (A: the next place), 导入, the two views, each tile's button,
    更多. */
 -(NSArray<NSView *> *)targets{
  NSMutableArray<NSView *> *targets=[NSMutableArray arrayWithObjects:self.chooseButton,self.folderButton,self.place,self.importButton,self.siteButton,self.mineButton,nil];
