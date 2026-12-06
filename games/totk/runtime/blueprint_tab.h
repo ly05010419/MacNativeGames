@@ -2,10 +2,12 @@
    自己的蓝图 可以点击按钮 分享，网站新添加 蓝图分享页面 类似图片分享 大家可以看到", then "网站上 不支持下载 只能用我的 设置
    蓝图tab添加 在 蓝图tab里 列出来网站的分享 用户可以选择 导入都哪里 比如第一个蓝图"; the file import of 2026-12-05 kept).
    Top: the history 导入 writes into (the game's own while a save is loaded, else the newest save's) and how full it is,
-   with how the last import went. There is no file import and no 导入到 row (user 2026-12-06: "去掉这个 用户只能 选择
-   导入 ， 不能导入文件"): 选择 on a shared blueprint asks where it goes, 第 1 to 第 30 of that history (or 排第一), imports
-   it straight into the game being played (blueprint_live.h) and says how it went (user 2026-12-06: "点击 选择 弹框 选择哪个
-   第一到底30 点击导入 显示 导入成功 请在游戏里玩吧"); 我的蓝图 shows it once the game has saved.
+   with how the last import went. There is no 导入到 row (user 2026-12-06: "去掉这个 用户只能 选择 导入"): 选择 on a shared
+   blueprint asks where it goes, 第 1 to 第 30 of that history (or 排第一), imports it straight into the game being played
+   (blueprint_live.h) and says how it went (user 2026-12-06: "点击 选择 弹框 选择哪个 第一到底30 点击导入 显示 导入成功
+   请在游戏里玩吧"); 我的蓝图 shows it once the game has saved. 选择文件 beside the two views does the same for a .cai file
+   on this Mac (user 2026-12-06, after the file import had been taken out: "还是支持 文件安装吧 流程和 网站一样，添加一个按钮
+   选择文件 然后继续选择 位置" and "实时生效"): the file picked, checked to be a blueprint, then the same dialog and import.
    Below, two views. 网站分享: what players shared on the site (blueprint_site.h), newest first, four to a row, the site's
    picture of each, its player and size; 选择 fetches that blueprint into the blueprints folder (shared-<id>.cai), then
    the dialog above; 更多 for older ones. 我的蓝图: the newest save's history as the game last saved it, in its order,
@@ -56,7 +58,7 @@ static NSString *blueprint_shared_path(NSString *shareId) {
 
 @interface TOTKBlueprintsPage:NSView
 @property(strong) NSTextField *state, *status, *note;
-@property(strong) NSButton *siteButton, *mineButton, *moreButton;
+@property(strong) NSButton *siteButton, *mineButton, *moreButton, *fileButton;
 @property(strong) NSScrollView *scroll;
 @property(strong) TOTKBlueprintsGrid *grid;
 @property(strong) NSArray<TOTKBlueprintCell *> *cells;
@@ -85,6 +87,26 @@ static NSInteger blueprint_ask_alert(NSString *title, NSPopUpButton *where) {
  [alert addButtonWithTitle:settings_text("导入","Import")];[alert addButtonWithTitle:settings_text("取消","Cancel")];
  return [alert runModal]==NSAlertFirstButtonReturn?where.selectedTag:NSNotFound;
 }
+/* 选择文件's file panel: the .cai file picked, nil when none (it opens in Downloads, where blueprints downloaded from
+   the web land). */
+static NSString *blueprint_pick_panel(void) {
+ NSOpenPanel *panel=[NSOpenPanel openPanel];
+ panel.canChooseFiles=YES;panel.canChooseDirectories=NO;panel.allowsMultipleSelection=NO;
+ panel.allowedFileTypes=@[@"cai"];
+ panel.message=settings_text("选择要导入的蓝图文件（.cai）","Choose the blueprint file to import (.cai)");
+ panel.prompt=settings_text("选择","Choose");
+ NSString *downloads=[NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+ BOOL dir=NO;if([NSFileManager.defaultManager fileExistsAtPath:downloads isDirectory:&dir]&&dir)panel.directoryURL=[NSURL fileURLWithPath:downloads isDirectory:YES];
+ return [panel runModal]==NSModalResponseOK&&panel.URL?panel.URL.path:nil;
+}
+/* Whether the file is a blueprint the import reads (tools/builder/totk_blueprint.py: 6688, 6712 or 7840 bytes, "CmbAct"). */
+static BOOL blueprint_file_reads(NSString *path) {
+ NSDictionary *a=[NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL];
+ unsigned long long size=a.fileSize;
+ if(size!=6688&&size!=6712&&size!=7840)return NO;
+ NSFileHandle *h=[NSFileHandle fileHandleForReadingAtPath:path];NSData *head=[h readDataOfLength:6];[h closeFile];
+ return [head isEqualToData:[@"CmbAct" dataUsingEncoding:NSASCIIStringEncoding]];
+}
 static void blueprint_tell_alert(NSString *title, NSString *text) {
  NSAlert *alert=[NSAlert new];alert.messageText=title;alert.informativeText=text;
  [alert addButtonWithTitle:settings_text("好","OK")];[alert runModal];
@@ -93,6 +115,7 @@ static void blueprint_tell_alert(NSString *title, NSString *text) {
 static NSInteger (*blueprint_tab_ask)(NSString *title, NSPopUpButton *where)=blueprint_ask_alert;
 static void (*blueprint_tab_tell)(NSString *title, NSString *text)=blueprint_tell_alert;
 static void (*blueprint_tab_import)(void (^finished)(BOOL ok, NSString *said))=blueprint_import_live_then;
+static NSString *(*blueprint_tab_pick)(void)=blueprint_pick_panel;
 
 static NSTextField *blueprint_tab_label(NSString *text, CGFloat size, CGFloat white, NSTextAlignment align) {
  NSTextField *l=[NSTextField labelWithString:text];l.font=[NSFont systemFontOfSize:size];l.alignment=align;
@@ -188,6 +211,9 @@ static NSString *blueprint_row_text(NSDictionary *row) {
  self.siteButton=blueprint_tab_button(settings_text("网站分享","Shared on the site"),self,@selector(showView:));
  self.mineButton=blueprint_tab_button(settings_text("我的蓝图","My blueprints"),self,@selector(showView:));
  CGFloat bh=self.siteButton.frame.size.height,x=14;for(NSButton *b in @[self.siteButton,self.mineButton]){[b setButtonType:NSButtonTypePushOnPushOff];b.frame=NSMakeRect(x,y-bh,b.frame.size.width,bh);[self addSubview:b];x+=b.frame.size.width+6;}
+ /* 选择文件, at the right: a .cai file on this Mac, imported as a shared one is */
+ self.fileButton=blueprint_tab_button(settings_text("选择文件","Choose a file"),self,@selector(chooseFile:));
+ self.fileButton.frame=NSMakeRect(W-14-self.fileButton.frame.size.width,y-bh,self.fileButton.frame.size.width,bh);[self addSubview:self.fileButton];
  y-=bh+6;
  CGFloat noteH=30,bottom=8+noteH+4;
  NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(14,bottom,W-28,fmax(0,y-bottom))];
@@ -226,7 +252,7 @@ static NSString *blueprint_row_text(NSDictionary *row) {
  if(![self.state.stringValue isEqualToString:text]){self.state.stringValue=text;self.state.toolTip=text;}
  self.state.textColor=flash?NSColor.systemOrangeColor:[NSColor colorWithCalibratedWhite:0.75 alpha:1];
  NSString *note=blueprint_tab_view==BLUEPRINT_VIEW_SITE
-  ?settings_text("大家在网站上分享的蓝图。读档进入游戏后点“选择”，选放到究极建造历史记录的第几个，点“导入”，马上就能在游戏里用。","Blueprints players shared on the site. With a save loaded, Choose one, pick where it goes in the Autobuild history, then Import: it is in the game at once.")
+  ?settings_text("大家在网站上分享的蓝图。读档进入游戏后点“选择”（自己的 .cai 文件点右上角“选择文件”），选放到究极建造历史记录的第几个，点“导入”，马上就能在游戏里用。","Blueprints players shared on the site. With a save loaded, Choose one (or your own .cai with Choose a file, top right), pick where it goes in the Autobuild history, then Import: it is in the game at once.")
   :settings_text("最新存档里究极建造的历史（游戏上次存档时的），从新到旧。“分享”只上传那一条和它的小图，匿名名字和截图分享一样。没有图的：游戏的图片缓存里还没有它。","Your newest save's Autobuild history as last saved, newest first. Share sends only that blueprint and its small picture, under your screenshots' anonymous name.");
  if(![self.note.stringValue isEqualToString:note])self.note.stringValue=note;
  for(NSButton *b in @[self.siteButton,self.mineButton]){   /* the view shown: on, in the accent colour */
@@ -379,7 +405,7 @@ static void blueprint_fill_places(NSPopUpButton *pop) {
   TOTKBlueprintsPage *page=weakSelf;if(!page)return;
   [page.busy removeObject:key];
   if(path){blueprint_file=path;blueprint_read_at=nil;blueprint_read();[page showTop];
-   dispatch_async(dispatch_get_main_queue(),^{[weakSelf askWhere:name];});}
+   dispatch_async(dispatch_get_main_queue(),^{[weakSelf askWhere:[NSString stringWithFormat:settings_text("导入 %@ 的蓝图","Import %@'s blueprint"),name]];});}
   else [page say:[NSString stringWithFormat:settings_text("没有取到：%@","Not fetched: %@"),error]];
   [page showGrid];
  });
@@ -423,15 +449,27 @@ static void blueprint_fill_places(NSPopUpButton *pop) {
   });
  });
 }
-/* After 选择 (user 2026-12-06: "点击 选择 弹框 选择哪个 第一到底30 点击导入 显示 导入成功 请在游戏里玩吧"): where it goes, from
-   the history the game being played holds, then 导入, then how it went. */
--(void)askWhere:(NSString *)name{
+/* 选择文件: a .cai file on this Mac, checked to be a blueprint, then where it goes, as 选择 on a shared one. */
+-(void)chooseFile:(NSButton *)b{
+ (void)b;
+ NSString *path=blueprint_tab_pick();
+ if(!path)return;
+ fprintf(stderr,"[blueprints] choose file %s\n",path.UTF8String);
+ if(!blueprint_file_reads(path)){
+  blueprint_tab_tell(settings_text("不是蓝图文件","Not a blueprint"),[NSString stringWithFormat:settings_text("%@ 不是游戏的蓝图文件（.cai）。","%@ is not one of the game's blueprint files (.cai)."),path.lastPathComponent]);
+  return;}
+ blueprint_file=path;blueprint_read_at=nil;blueprint_read();[self showTop];
+ [self askWhere:[NSString stringWithFormat:settings_text("导入 %@","Import %@"),path.lastPathComponent]];
+}
+/* After 选择 or 选择文件 (user 2026-12-06: "点击 选择 弹框 选择哪个 第一到底30 点击导入 显示 导入成功 请在游戏里玩吧"): where it
+   goes, from the history the game being played holds, then 导入, then how it went. */
+-(void)askWhere:(NSString *)title{
  if(!blueprint_live_view()){
-  blueprint_tab_tell(settings_text("还不能导入","Not yet"),settings_text("游戏里还没有建造历史：读取存档、进入游戏后，再点“选择”。","The game has no Autobuild history yet: load a save, then choose again."));
+  blueprint_tab_tell(settings_text("还不能导入","Not yet"),settings_text("游戏里还没有建造历史：读取存档、进入游戏后再选一次。","The game has no Autobuild history yet: load a save, then choose again."));
   return;}
  NSPopUpButton *where=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,380,26) pullsDown:NO];
  blueprint_fill_places(where);[where selectItemWithTag:-1];
- NSInteger place=blueprint_tab_ask([NSString stringWithFormat:settings_text("导入 %@ 的蓝图","Import %@'s blueprint"),name],where);
+ NSInteger place=blueprint_tab_ask(title,where);
  if(place==NSNotFound){[self say:settings_text("没有导入","Not imported")];return;}
  blueprint_replace=place;
  __weak TOTKBlueprintsPage *weakSelf=self;
@@ -444,9 +482,9 @@ static void blueprint_fill_places(NSPopUpButton *pop) {
  [self showTop];
 }
 
-/* What a controller reaches: the two views, each tile's button, 更多. */
+/* What a controller reaches: the two views, 选择文件, each tile's button, 更多. */
 -(NSArray<NSView *> *)targets{
- NSMutableArray<NSView *> *targets=[NSMutableArray arrayWithObjects:self.siteButton,self.mineButton,nil];
+ NSMutableArray<NSView *> *targets=[NSMutableArray arrayWithObjects:self.siteButton,self.mineButton,self.fileButton,nil];
  for(TOTKBlueprintCell *c in self.cells)if(c.button)[targets addObject:c.button];
  if(self.moreButton.superview)[targets addObject:self.moreButton];
  return targets;

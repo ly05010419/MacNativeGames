@@ -1548,6 +1548,9 @@ static NSInteger bp_ask(NSString *title, NSPopUpButton *where) {
     return bp_answer;
 }
 static void bp_tell(NSString *title, NSString *text) { bp_told = [NSString stringWithFormat:@"%@: %@", title, text]; }
+static NSString *bp_pick_answer;          /* the file 选择文件's panel answers (blueprint_tab_pick), nil: none picked */
+static int bp_picked;
+static NSString *bp_pick(void) { bp_picked++; return bp_pick_answer; }
 static void bp_import(void (^finished)(BOOL, NSString *)) {
     bp_import_got = blueprint_import_args(blueprint_chosen()[@"path"], "/p");
     dispatch_async(dispatch_get_main_queue(), ^{ finished(YES, @"Imported: entry 2 of the Autobuild history. Go and play it in the game!"); });
@@ -1663,6 +1666,35 @@ static void blueprints_probe(void) {
     bp_asked = nil; bp_told = nil; bp_import_got = nil; bp_answer = NSNotFound;
     [shared.button performClick:nil];
     wait_for(^BOOL { return bp_asked != nil && ![page.busy containsObject:shareId] && [page.state.stringValue containsString:@"Not imported"]; });
+    assert(!bp_import_got && !bp_told);
+    /* 选择文件 (user 2026-12-06: "还是支持 文件安装吧 流程和 网站一样，添加一个按钮 选择文件 然后继续选择 位置"): a .cai file on
+       this Mac goes the same way: checked, then the same places, then the live import with that file */
+    blueprint_tab_pick = bp_pick;
+    assert([page.fileButton.title isEqualToString:@"Choose a file"] && [settingsPanel.controllerTargets containsObject:page.fileButton]);
+    NSString *previous = blueprint_file;
+    bp_pick_answer = nil; bp_picked = 0; bp_asked = nil; bp_told = nil; bp_import_got = nil;
+    [page.fileButton performClick:nil];   /* nothing picked: nothing asked or imported */
+    assert(bp_picked == 1 && !bp_asked && !bp_told && !bp_import_got && [blueprint_file isEqual:previous]);
+    NSString *notOne = [@(dir) stringByAppendingPathComponent:@"bp/not-a-blueprint.cai"];
+    [[NSData dataWithBytes:"CmbAct" length:6] writeToFile:notOne atomically:YES];   /* the right start, the wrong size */
+    bp_pick_answer = notOne; bp_answer = NSNotFound;
+    [page.fileButton performClick:nil];
+    assert([bp_told isEqualToString:@"Not a blueprint: not-a-blueprint.cai is not one of the game's blueprint files (.cai)."]);
+    assert(!bp_asked && !bp_import_got && [blueprint_file isEqual:previous]);
+    NSMutableData *exported = [bp_cai(9) mutableCopy]; [exported increaseLengthBy:24];   /* a save editor's export: + the camera */
+    NSString *mine = [@(dir) stringByAppendingPathComponent:@"bp/blueprint_1695015365351.cai"];
+    [exported writeToFile:mine atomically:YES];
+    bp_pick_answer = mine; bp_told = nil; bp_answer = 1;   /* 第 1 个: entry 1 */
+    [page.fileButton performClick:nil];
+    wait_for(^BOOL { return bp_told != nil; });
+    assert([bp_asked isEqualToArray:(@[@"First (the history is full: the oldest that is not a favourite goes)",
+                                       @"#1 (in place of it: 2 parts, a favourite)", @"#2 (in place of it: 3 parts)"])]);
+    assert([blueprint_file isEqual:mine]);
+    assert([bp_import_got isEqual:(@{@"file": mine, @"profile": @"/p", @"replace": @1, @"expect": bp_sha(bp_cai(6))})]);
+    assert([bp_told hasPrefix:@"Imported: "]);
+    bp_pick_answer = mine; bp_asked = nil; bp_told = nil; bp_import_got = nil; bp_answer = NSNotFound;   /* 取消 */
+    [page.fileButton performClick:nil];
+    wait_for(^BOOL { return bp_asked != nil && [page.state.stringValue containsString:@"Not imported"]; });
     assert(!bp_import_got && !bp_told);
     assert([settingsPanel.controllerTargets containsObject:shared.button] && [settingsPanel.controllerTargets containsObject:page.mineButton]);
     bp_picture(page, "site");
