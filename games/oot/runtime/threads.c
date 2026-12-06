@@ -82,7 +82,7 @@ typedef struct thr {
     uint64_t core_held_prev, core_wait_prev, core_nwait_prev, cpu_prev_ns;   // the same, and the host thread's CPU time, at the last table
     volatile uintptr_t *hle_slot;   // TOTK: this thread's host-stack TSD slot (0 while it runs a host function), read by core waiters (totk_kick)
     volatile uint16_t *tlr16;       // TOTK: its ThreadLocalRegion (+0x100 disable_count, +0x102 interrupt_flag)
-    uint64_t ap_sig_ns;             // TOTK: when a core waiter last signalled it
+    uint64_t ap_sig_ns;             // TOTK/OOT: when an unhandled preemption signal was sent (0 once handled)
 #ifdef GAME_BOTW
     uint64_t cwait_ns;            // when it last queued for a virtual core (starvation rule, core_beats)
     uint64_t protect_until;       // given a core by the starvation rule: no priority preemption before this
@@ -524,11 +524,15 @@ static int totk_should_yield(const thr_t *t) {   // holding G: does a better wai
     for (const thr_t *w = g_core_wait; w; w = w->cnext) if (core_allowed(w, t->cur_core) && eff_prio(w) < op) return 1;
     return 0;
 }
-/* The owner's state is read before it is signalled (: 35% of 2 million signals reached an owner in a host
-   function and changed nothing): in a host function (its host-stack slot is 0) it gives the core up at its next SVC
-   anyway, so it is only marked; with preemption disabled (disable_count) the interrupt flag is set for it, as the
-   kernel does, and the switch comes at its SVC 0x36. Only an owner in game code is signalled, and the same owner again
-   at most every AP_RESIGNAL_NS. The handler still checks both itself (the owner may have moved meanwhile). */
+/* The owner's state is read before it is signalled (35% of 2 million signals reached an owner in a host
+   function and changed nothing): in a host function (its host-stack slot is 0) it gives the core up on SVC
+   exit / at its next SVC anyway, so it is only marked; with preemption disabled (disable_count) the interrupt
+   flag is set for it, as the kernel does, and the switch comes at its SVC 0x36. Only an owner in game code
+   without an unhandled signal already in flight is signalled: ap_sig_ns is set before pthread_kill and cleared
+   on entry to totk_preempt_signal (matching BotW's core_kick / preempt_signal, so rapid bursts on the same
+   core are not locked out for AP_RESIGNAL_NS after a handled preemption); AP_RESIGNAL_NS is only a safety-net
+   re-signal timeout if a signal stays unhandled. The handler still checks both itself (the owner may have moved
+   meanwhile). */
 #define AP_RESIGNAL_NS 2000000ull
 static uint64_t g_ap_skip_host, g_ap_skip_disabled, g_ap_skip_recent;
 static void totk_note_self(thr_t *t) {   // the calling thread, once its slots are set (guest_thread_init): for totk_kick
@@ -546,17 +550,21 @@ static int totk_kick(thr_t *t) {   // holding G, t waiting: mark (and signal) th
         __atomic_store_n(&o->preempt, 1, __ATOMIC_RELEASE); n++;
         if (!totk_ap_on()) continue;
         volatile uintptr_t *slot = __atomic_load_n(&o->hle_slot, __ATOMIC_ACQUIRE);
-        if (slot && !*slot) { g_ap_skip_host++; continue; }   // in a host function: marked, it yields at its next SVC
+        if (slot && !*slot) { g_ap_skip_host++; continue; }   // in a host function: marked, it yields on SVC exit / next SVC
         if (slot && o->tlr16 && o->tlr16[0x100 / 2]) { o->tlr16[0x102 / 2] = 1; g_ap_skip_disabled++; continue; }   // preemption disabled: SVC 0x36 switches
         if (!now) now = now_ns();
-        if (o->ap_sig_ns && now - o->ap_sig_ns < AP_RESIGNAL_NS) { g_ap_skip_recent++; continue; }
-        if (!pthread_kill(o->pt, SIGUSR2)) { g_ap_kicks++; o->ap_sig_ns = now; }
+        uint64_t sent = __atomic_load_n(&o->ap_sig_ns, __ATOMIC_ACQUIRE);
+        if (sent && now - sent < AP_RESIGNAL_NS) { g_ap_skip_recent++; continue; }
+        __atomic_store_n(&o->ap_sig_ns, now, __ATOMIC_RELEASE);
+        if (!pthread_kill(o->pt, SIGUSR2)) g_ap_kicks++;
+        else __atomic_store_n(&o->ap_sig_ns, 0, __ATOMIC_RELEASE);
     }
     return n;
 }
 static void totk_preempt_signal(int sig, siginfo_t *si, void *context) {
     (void)sig; (void)si;
     thr_t *t = me_or_null();
+    if (t) __atomic_store_n(&t->ap_sig_ns, 0, __ATOMIC_RELEASE);   // handled: totk_kick may signal it again
     if (!t || !__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE) || t->cur_core < 0) return;
     uint64_t pc = (uint64_t)((ucontext_t *)context)->uc_mcontext->__ss.__pc;
     uintptr_t tp; __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(tp));
@@ -673,7 +681,7 @@ void runtime_spin_wait(unsigned module, uint64_t head) {
     sw_last = now_ns();
 }
 uint64_t runtime_spin_passes(void) { return atomic_load_explicit(&g_spin_passes, memory_order_relaxed); }
-// Preemption point at SVC entry: a higher-priority thread waits for this core.
+// Preemption point at SVC entry and exit: a higher-priority thread waits for this core.
 void runtime_core_checkpoint(void) {
     thr_t *t = me_or_null();
 #ifdef GAME_BOTW
@@ -688,9 +696,13 @@ void runtime_core_checkpoint(void) {
     return;
 #else
     if (t && !t->hle_slot) totk_note_self(t);   // once, at its first SVC (its slots are set by then)
+    if (!t || !__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE)) return;
+    if (t->tlr16 && t->tlr16[0x100 / 2]) { t->tlr16[0x102 / 2] = 1; return; }   // preemption disabled: SVC 0x36 switches
+    pthread_mutex_lock(&G);
+    if (t->cur_core >= 0 && (!totk_ap_on() || totk_should_yield(t))) { core_put(t); core_take(t); }
+    else t->preempt = 0;
+    pthread_mutex_unlock(&G);
 #endif
-    if (!t || !t->preempt) return;
-    pthread_mutex_lock(&G); t->preempt = 0; core_put(t); core_take(t); pthread_mutex_unlock(&G);
 }
 int runtime_current_core(void) { thr_t *t = me_or_null(); return t ? (t->cur_core >= 0 ? t->cur_core : t->core) : -1; }
 
@@ -940,7 +952,7 @@ static void core_table(void) {
     { uint64_t sp = atomic_load_explicit(&g_spin_passes, memory_order_relaxed); if (sp) fprintf(stderr, "[core-table] spin-wait gate passes so far: %llu, core hand-offs %llu%s\n", (unsigned long long)sp, (unsigned long long)atomic_load_explicit(&g_spin_handoffs, memory_order_relaxed), spin_on() ? "" : " (TOTK_SPIN=0: the core is kept)"); }
 #ifndef GAME_BOTW
     if (ap_on) fprintf(stderr,"[core-table] asynchronous preemption so far: %llu signals, %llu cores given up in the handler, %llu refused (host code), "
-                       "%llu deferred to SVC 0x36; not signalled: %llu in a host function, %llu with preemption disabled, %llu signalled < 2 ms ago\n",
+                       "%llu deferred to SVC 0x36; not signalled: %llu in a host function, %llu with preemption disabled, %llu signal pending\n",
                        (unsigned long long)ap[0],(unsigned long long)ap[1],(unsigned long long)ap[2],(unsigned long long)ap[3],
                        (unsigned long long)ap[4],(unsigned long long)ap[5],(unsigned long long)ap[6]);
 #endif
