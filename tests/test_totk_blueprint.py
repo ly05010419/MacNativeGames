@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import zlib
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -85,6 +86,20 @@ def history(entries, favorite=()):
     pictures = [i if order[i] >= 0 else -1 for i in range(T.ENTRIES)]
     direct = {T.PICTURE: ('IntArray', pictures), T.IN_USE: ('BoolArray', [o >= 0 for o in order]), 555: ('Bool64bitKey', None)}
     return save_file(progress, keys=b'\x07' * 24), save_file(direct, size=1152)
+
+
+def png(drawn=True, width=8, height=4):
+    """A PNG as the game writes its pictures (RGBA): one opaque pixel, or every pixel 0 (the game's empty ones)."""
+    rows = bytearray()
+    for y in range(height):
+        rows += b'\0' + bytes(4 * width)
+    if drawn:
+        rows[1:5] = b'\x10\x20\x30\xff'
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(bytes(rows))) + chunk(b'IEND', b''))
 
 
 def caption(when):
@@ -197,7 +212,7 @@ class Import(Base):
         (other / 'direct_file_save_related.sav').write_bytes(direct.buf)            # another slot uses picture 9
         icons = self.profile / 'cache/0/icon'
         icons.mkdir(parents=True)
-        (icons / 'Draft_004.png').write_bytes(b'png')                                 # a cached picture for 4
+        (icons / 'Draft_004.png').write_bytes(png(drawn=False))                       # a cached picture for 4 (an empty one too)
         account, slot = T.newest_slot(self.profile)
         plan = T.plan_import(account, slot, T.read_blueprint(self.cai()))
         self.assertEqual((plan.index, plan.replaced), (3, None))
@@ -308,12 +323,13 @@ class SavesTab(Base):
         self.slot('slot_00', {0: 1, 4: 0})
         icons = self.profile / 'cache/0/icon'
         icons.mkdir(parents=True)
-        (icons / 'Draft_004.png').write_bytes(b'png')                                 # entry 4's picture number is 4
-        (icons / 'Draft_4.png').write_bytes(b'png')                                   # not the game's name for it
+        (icons / 'Draft_004.png').write_bytes(png())                                  # entry 4's picture number is 4
+        (icons / 'Draft_4.png').write_bytes(png())                                    # not the game's name for it
+        (icons / 'Draft_000.png').write_bytes(png(drawn=False))                       # entry 0's: the game drew nothing
         listed = self.call('blueprints', profile=str(self.profile), folder=str(self.tmp / 'blueprints'))['result']
         rows = {r['index']: r for r in listed['history']}
         self.assertEqual(rows[4]['picture_file'], str(icons / 'Draft_004.png'))
-        self.assertNotIn('picture_file', rows[0])                                     # no Draft_000.png
+        self.assertNotIn('picture_file', rows[0])                                     # an empty picture is none
         self.assertNotIn('sha256', rows[1])                                           # unused
         blob = S.Save.read((self.account / 'slot_00/progress.sav').read_bytes()).array(T.BLOB)[4]
         self.assertEqual(rows[4]['sha256'], hashlib.sha256(blob).hexdigest())
@@ -326,6 +342,9 @@ class SavesTab(Base):
         self.assertEqual(result['parts'], 2)
         with mock.patch('tools.builder_jobs.tab_saves.running', return_value=True):  # read only: also while the game runs
             self.assertTrue(self.call('blueprint_export', index=0, profile=str(self.profile))['ok'])
+        self.assertTrue(T.drawn(icons / 'Draft_004.png'))
+        self.assertFalse(T.drawn(icons / 'Draft_000.png'))
+        self.assertFalse(T.drawn(self.cai()))                                         # not a PNG
         for index in (1, 30, -1, True, '4'):
             self.assertFalse(self.call('blueprint_export', index=index, profile=str(self.profile))['ok'], index)
 

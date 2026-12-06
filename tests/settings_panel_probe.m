@@ -1561,7 +1561,9 @@ static void blueprints_probe(void) {
         @{@"index": @0, @"order": @0, @"favorite": @NO, @"picture": @30, @"parts": @2, @"size_m": @5.0, @"sha256": bp_sha(second)},
         @{@"index": @1, @"order": @-1, @"favorite": @NO, @"picture": @-1},
         @{@"index": @2, @"order": @1, @"favorite": @YES, @"picture": @61, @"parts": @2, @"size_m": @5.0, @"sha256": bp_sha(first), @"picture_file": picture,
-          @"actors": @[@{@"actor": @"SpObj_WindGenerator_A_01", @"count": @1}]}]};
+          @"actors": @[@{@"actor": @"SpObj_WindGenerator_A_01", @"count": @1}]},
+        /* the same blueprint again, no picture of the game's (an import): the site's stands in once it is shared */
+        @{@"index": @3, @"order": @2, @"favorite": @NO, @"picture": @72, @"parts": @2, @"size_m": @5.0, @"sha256": bp_sha(first)}]};
     blueprint_read_at = [NSDate distantFuture];   /* no job: the view above stays */
     blueprint_tab_export = bp_fake_export;
     window = probe_window();
@@ -1576,11 +1578,15 @@ static void blueprints_probe(void) {
     assert([page.status.stringValue isEqualToString:@"No one has shared a blueprint yet"] && !page.importButton.enabled);
     /* 我的蓝图 */
     [page.mineButton performClick:nil];
-    wait_for(^BOOL { return page.shared != nil && page.cells.count == 2; });   /* no board id yet: nothing shared, nothing asked */
+    wait_for(^BOOL { return page.shared != nil && page.cells.count == 3; });   /* no board id yet: nothing shared, nothing asked */
     TOTKBlueprintCell *newest = page.cells[0], *older = page.cells[1];
     assert([newest.row[@"index"] isEqual:@0] && [older.row[@"index"] isEqual:@2]);   /* newest first */
     assert([older.button.title isEqualToString:@"Share"] && older.button.enabled && [newest.button.title isEqualToString:@"Share"]);
-    assert([page.state.stringValue containsString:@"slot_02"] && [page.state.stringValue containsString:@"2 / 30"]);
+    assert([page.state.stringValue containsString:@"slot_02"] && [page.state.stringValue containsString:@"3 / 30"]);
+    BOOL (^pictured)(NSUInteger) = ^BOOL(NSUInteger i) {   /* a tile showing a picture */
+        for (NSView *box in page.cells[i].subviews) for (NSView *v in box.subviews) if ([v isKindOfClass:NSImageView.class] && ((NSImageView *)v).image) return YES;
+        return NO; };
+    assert(pictured(1) && !pictured(2));   /* the game's picture; the import has none (nothing on the site yet) */
     assert([settingsPanel.controllerTargets containsObject:older.button] && [settingsPanel.controllerTargets containsObject:page.place]);
     /* 分享 on the entry with the picture: the blueprint and its picture on the site */
     bp_export_answer = @{@"sha256": bp_sha(first), @"cai": [first base64EncodedStringWithOptions:0], @"picture_file": picture};
@@ -1619,7 +1625,7 @@ static void blueprints_probe(void) {
     assert([shared.button.title isEqualToString:@"Chosen"] && !shared.button.enabled && shared.layer.borderWidth == 2);
     assert([page.fileLabel.stringValue hasPrefix:@"To import: shared by"] && page.importButton.enabled);
     /* 导入到: 排第一, 第 1 个, 第 2 个 (A goes round them); the import told that entry and its SHA-256 */
-    assert(page.place.numberOfItems == 3 && page.place.selectedTag == -1 && [page.place.titleOfSelectedItem hasPrefix:@"First (into a free place)"]);
+    assert(page.place.numberOfItems == 4 && page.place.selectedTag == -1 && [page.place.titleOfSelectedItem hasPrefix:@"First (into a free place)"]);
     NSDictionary *args = blueprint_import_args(fetched, "/p");
     assert([args isEqual:(@{@"file": fetched, @"profile": @"/p"})]);
     [page.place performClick:nil];
@@ -1628,6 +1634,7 @@ static void blueprints_probe(void) {
     [page.place performClick:nil];
     assert(blueprint_replace == 2 && [page.place.titleOfSelectedItem containsString:@"a favourite"]);
     assert([blueprint_import_args(fetched, "/p")[@"expect"] isEqual:bp_sha(first)]);
+    [page.place performClick:nil]; assert(blueprint_replace == 3);
     [page.place performClick:nil]; assert(blueprint_replace == -1);
     [page.place selectItemWithTag:2]; [page placeChanged:page.place];   /* the mouse's choice; kept while the entry is there */
     [page refresh]; assert(blueprint_replace == 2 && page.place.selectedTag == 2);
@@ -1635,8 +1642,9 @@ static void blueprints_probe(void) {
     bp_picture(page, "site");
     /* 撤回分享 */
     [page.mineButton performClick:nil];
-    wait_for(^BOOL { return page.cells.count == 2 && page.cells[1].button.enabled; });
+    wait_for(^BOOL { return page.cells.count == 3 && page.cells[1].button.enabled; });
     older = page.cells[1];
+    wait_for(^BOOL { return pictured(2); });   /* the import: the shared one's picture from the site */
     [older.button performClick:nil];
     wait_for(^BOOL { return page.shared[bp_sha(first)] == nil && ![page.busy containsObject:bp_sha(first)]; });
     assert([older.button.title isEqualToString:@"Share"] && [page.state.stringValue containsString:@"Taken back"]);

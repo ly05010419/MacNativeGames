@@ -29,6 +29,7 @@ import re
 import shutil
 import struct
 import time
+import zlib
 
 from tools.builder.totk_save import Save, SaveError, changed_items, name_hash
 
@@ -244,11 +245,35 @@ def icons_of(profile):
 
 
 def picture_file(icons, number):
-    """The game's picture number `number` in the icons folder, when it is there (Draft_002.png; 3 digits at least)."""
+    """The game's picture number `number` in the icons folder, when it is there (Draft_002.png; 3 digits at least) and
+    the game drew something in it: it also writes empty ones (2026-12-06, Draft_007.png of a 1-part entry: 320 x 180,
+    every pixel 0), which the 蓝图 page shows as no picture and never shares."""
     if not isinstance(number, int) or number < 0:
         return None
     path = Path(icons) / f'Draft_{number:03d}.png'
-    return path if path.is_file() else None
+    return path if path.is_file() and drawn(path) else None
+
+
+def drawn(path):
+    """Whether a PNG has a pixel that is not 0: its pixel data (after zlib) is not all zero bytes. All zero bytes are
+    rows with no filter and every pixel 0 (transparent black), whatever the colour type. False when it is not a PNG."""
+    try:
+        data = Path(path).read_bytes()
+        if data[:8] != b'\x89PNG\r\n\x1a\n':
+            return False
+        at, pixels = 8, zlib.decompressobj()
+        while at + 8 <= len(data):
+            size, kind = struct.unpack_from('>I4s', data, at)
+            if kind == b'IDAT':
+                chunk = pixels.decompress(data[at + 8:at + 8 + size])
+                if chunk.count(0) != len(chunk):
+                    return True
+            elif kind == b'IEND':
+                break
+            at += 12 + size
+        return False
+    except (OSError, zlib.error, struct.error):
+        return False
 
 
 def pictures_in_use(account, icons):

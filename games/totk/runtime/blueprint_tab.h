@@ -8,8 +8,9 @@
    Below, two views. 网站分享: what players shared on the site (blueprint_site.h), newest first, four to a row, the site's
    picture of each, its player and size; 选择 fetches that blueprint into the blueprints folder (shared-<id>.cai) and makes
    it the one to import; 更多 for older ones. 我的蓝图: the newest save's history as the game last saved it, in its order,
-   the game's own picture of each entry when its picture cache has one (profile/cache/0/icon/Draft_NNN.png), a star on the
-   favourites, and 分享 / 撤回分享: 分享 sends that one entry, nothing else (the job's `blueprint_export` reads its 6688
+   the game's own picture of each entry when its picture cache has one drawn (profile/cache/0/icon/Draft_NNN.png; the
+   game writes empty ones too, and none for an import until it draws it), else the same blueprint's picture on the site
+   (by SHA-256: what was imported from there), a star on the favourites, and 分享 / 撤回分享: 分享 sends that one entry, nothing else (the job's `blueprint_export` reads its 6688
    bytes from the save, checked against the entry shown, as the game may have saved since) with the game's picture as a
    small JPEG, under the board's random id (the screenshots' anonymous name). Which entries are shared is the site's list
    of the player's own (matched by SHA-256), read when the page is shown and at most once a minute. The site's lists are
@@ -79,6 +80,7 @@ static NSString *blueprint_shared_path(NSString *shareId) {
 @property(copy) void (^targetsChanged)(void);
 -(void)refresh;
 -(void)pressed:(TOTKBlueprintCell *)cell;
+-(NSString *)siteIdOfSha:(NSString *)sha;
 -(NSArray<NSView *> *)targets;
 @end
 
@@ -110,6 +112,11 @@ static NSString *blueprint_row_text(NSDictionary *row) {
  }else if(!site&&[row[@"picture_file"] isKindOfClass:NSString.class]){
   NSImage *image=[[NSImage alloc] initWithContentsOfFile:row[@"picture_file"]];
   if(image){picture=YES;view.image=image;[box addSubview:view];}
+ }
+ NSString *siteId=!site&&!picture?[owner siteIdOfSha:row[@"sha256"]]:nil;
+ if(siteId){   /* no picture of the game's (none drawn yet, or an empty one): the same blueprint's on the site */
+  picture=YES;[box addSubview:view];
+  blueprint_fetch_picture(siteId,^(NSImage *image){view.image=image;});
  }
  if(!picture){   /* no picture of it: what it is made of */
   NSTextField *parts=blueprint_tab_label(blueprint_parts(row),13,0.9,NSTextAlignmentCenter);parts.font=[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
@@ -202,6 +209,12 @@ static NSString *blueprint_row_text(NSDictionary *row) {
  return self;
 }
 
+/* The site's id of a blueprint with these bytes and a picture there (the site's list, else the player's own shares). */
+-(NSString *)siteIdOfSha:(NSString *)sha{
+ if(![sha isKindOfClass:NSString.class])return nil;
+ for(NSDictionary *r in self.siteList)if([r[@"sha"] isEqual:sha]&&[r[@"picture"] boolValue])return r[@"id"];
+ return nil;
+}
 /* The shared blueprint the file is, when it is one fetched from the site. */
 -(NSDictionary *)siteRowOfPath:(NSString *)path{
  for(NSDictionary *r in self.siteList)if([blueprint_shared_path(r[@"id"]) isEqual:path])return r;
@@ -273,12 +286,13 @@ static NSString *blueprint_row_text(NSDictionary *row) {
 }
 
 /* Twice a second with the panel's tick while shown: the save again when older than 3 s (settings_blueprints.h); the view's
-   list from the site when a minute old (the site's first page only while no older one was asked for). */
+   list from the site when a minute old (the site's first page only while no older one was asked for). The site's list is
+   read once in 我的蓝图 too: its pictures stand in for entries the game has none of. */
 -(void)refresh{
  blueprint_read();
  double now=CACurrentMediaTime();
  if(blueprint_tab_view==BLUEPRINT_VIEW_MINE&&!self.fetching&&(!self.fetchedAt||now-self.fetchedAt>BLUEPRINT_TAB_REFETCH_S))[self fetchShared];
- if(blueprint_tab_view==BLUEPRINT_VIEW_SITE&&!self.siteFetching&&(!self.siteFetchedAt||(now-self.siteFetchedAt>BLUEPRINT_TAB_REFETCH_S&&self.siteList.count<=60)))
+ if(!self.siteFetching&&(!self.siteFetchedAt||(blueprint_tab_view==BLUEPRINT_VIEW_SITE&&now-self.siteFetchedAt>BLUEPRINT_TAB_REFETCH_S&&self.siteList.count<=60)))
   [self fetchSite:nil];
  [self showTop];[self showGrid];
 }
@@ -310,7 +324,8 @@ static NSString *blueprint_row_text(NSDictionary *row) {
  NSArray<NSDictionary *> *rows=site?(self.siteList?:@[]):blueprint_entries();
  NSMutableArray *parts=[NSMutableArray arrayWithObject:site?@"site":@"mine"];
  for(NSDictionary *r in rows)[parts addObject:site?[NSString stringWithFormat:@"%@/%@",r[@"id"],r[@"name"]]
-  :[NSString stringWithFormat:@"%@/%@/%@/%@/%@",r[@"index"],r[@"order"],r[@"sha256"]?:r[@"error"]?:@"",r[@"picture_file"]?:@"",r[@"favorite"]]];
+  :[NSString stringWithFormat:@"%@/%@/%@/%@/%@/%@",r[@"index"],r[@"order"],r[@"sha256"]?:r[@"error"]?:@"",r[@"picture_file"]?:@"",r[@"favorite"],
+    r[@"picture_file"]?@"":[self siteIdOfSha:r[@"sha256"]]?:@""]];
  [parts addObject:site&&self.siteNext?self.siteNext:@""];
  NSString *signature=[parts componentsJoinedByString:@"|"];
  if(![signature isEqualToString:self.signature?:@"-"]){
