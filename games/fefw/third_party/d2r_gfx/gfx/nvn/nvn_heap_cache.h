@@ -2,7 +2,19 @@
    seedds/nxnative 7f502220 (MIT; LICENSE.nxnative). No live alias is moved.
    A heap enters this cache only after the last texture/view is destroyed;
    deferred texture ownership has already protected its final GPU use. */
-enum { RT_HEAP_CAP = 256u << 20, RT_HEAP_SLOTS = 64 };
+enum { RT_HEAP_CAP = 256u << 20, RT_HEAP_CAP_4K = 512u << 20, RT_HEAP_SLOTS = 64 };
+#if defined(GAME_FEFW) && !TARGET_OS_IPHONE
+extern uint64_t runtime_output_size_current(void) __attribute__((weak));
+static inline uint64_t rt_heap_cap_bytes(void) {
+    if (runtime_output_size_current) {
+        unsigned h = (unsigned)(runtime_output_size_current() >> 32);
+        if (h >= 2160) return RT_HEAP_CAP_4K;
+    }
+    return RT_HEAP_CAP;
+}
+#else
+static inline uint64_t rt_heap_cap_bytes(void) { return RT_HEAP_CAP; }
+#endif
 static const uint64_t RT_HEAP_IDLE_NS = 3000000000ull;
 typedef struct { void *heap; uint64_t bytes, since; } rt_heap_spare;
 static pthread_mutex_t g_rt_heap_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -12,7 +24,13 @@ static uint64_t g_rt_heap_bytes, g_rt_heap_made, g_rt_heap_reused, g_rt_heap_fre
 static _Atomic int g_rt_heap_on = -1, g_rt_heap_timer;
 static int rt_heap_on(void) {
     int on = atomic_load(&g_rt_heap_on);
-    if (on < 0) { const char *e = getenv("TOTK_HEAP_REUSE"); int value = e && atoi(e), expected = -1;
+    if (on < 0) { const char *e = getenv("TOTK_HEAP_REUSE");
+#if defined(GAME_FEFW) && !TARGET_OS_IPHONE
+        int value = e ? atoi(e) : 1;
+#else
+        int value = e && atoi(e);
+#endif
+        int expected = -1;
         atomic_compare_exchange_strong(&g_rt_heap_on, &expected, value); on = atomic_load(&g_rt_heap_on); }
     return on;
 }
@@ -38,10 +56,11 @@ static void rt_heap_trim_at(uint64_t now, int all) {
     if (remaining) rt_heap_schedule(next);
 }
 static int rt_heap_put(id<MTLHeap> heap) {
-    if (!rt_heap_on() || heap.size > RT_HEAP_CAP) return 0;
+    uint64_t cap = rt_heap_cap_bytes();
+    if (!rt_heap_on() || heap.size > cap) return 0;
     void *drop[RT_HEAP_SLOTS]; unsigned nd = 0;
     pthread_mutex_lock(&g_rt_heap_mu);
-    while (g_rt_heap_n && (g_rt_heap_n == RT_HEAP_SLOTS || g_rt_heap_bytes + heap.size > RT_HEAP_CAP)) {
+    while (g_rt_heap_n && (g_rt_heap_n == RT_HEAP_SLOTS || g_rt_heap_bytes + heap.size > cap)) {
         unsigned oldest = 0;
         for (unsigned i = 1; i < g_rt_heap_n; i++) if (g_rt_heaps[i].since < g_rt_heaps[oldest].since) oldest = i;
         drop[nd++] = g_rt_heaps[oldest].heap; g_rt_heap_bytes -= g_rt_heaps[oldest].bytes;

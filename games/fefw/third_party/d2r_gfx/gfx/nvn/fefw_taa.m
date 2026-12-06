@@ -1158,7 +1158,7 @@ static int dlss_fast_encode(id<MTL4CommandBuffer> cb,
                 ? MTLLoadActionDontCare : MTLLoadActionLoad;
             rp.colorAttachments[0].storeAction = MTLStoreActionStore;
             id<MTL4RenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
-            [re barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageFragment visibilityOptions:MTL4VisibilityOptionDevice];
+            [re barrierAfterQueueStages:MTLStageDispatch | MTLStageBlit beforeStages:MTLStageFragment visibilityOptions:MTL4VisibilityOptionDevice];
             [re setViewport:(MTLViewport){(double)a->base_o[0], (double)a->base_o[1], (double)iw, (double)ih, 0.0, 1.0}];
             [re setRenderPipelineState:ps];
             [re setArgumentTable:g_dm.cargs[cs] atStages:MTLRenderStageFragment];
@@ -1381,7 +1381,12 @@ int dlss_mfx_encode(id<MTL4CommandBuffer> cb,
 
     // Barrier + optional input staging + fence for MetalFX
     id<MTL4ComputeCommandEncoder> ce = [cb computeCommandEncoder];
-    [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+    MTLStages pre_before = (need_c_stage || need_d_stage || need_m_stage || need_b_stage ? MTLStageBlit : 0) |
+                           (e->depth_extract ? MTLStageDispatch : 0);
+    if (!pre_before) pre_before = MTLStageDispatch;
+    [ce barrierAfterQueueStages:MTLStageFragment | MTLStageDispatch | MTLStageBlit
+                   beforeStages:pre_before
+              visibilityOptions:MTL4VisibilityOptionDevice];
     if (need_c_stage)
         [ce copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(a->base_c[0], a->base_c[1], 0)
                  sourceSize:MTLSizeMake(iw, ih, 1) toTexture:e->col_tmp destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
@@ -1453,7 +1458,7 @@ int dlss_mfx_encode(id<MTL4CommandBuffer> cb,
     if (!direct_out) {
         if (sc_out.pixelFormat == output.pixelFormat) {
             id<MTL4ComputeCommandEncoder> c2 = [cb computeCommandEncoder];
-            [c2 barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+            [c2 barrierAfterQueueStages:MTLStageDispatch | MTLStageBlit beforeStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
             [c2 copyFromTexture:sc_out sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
                      sourceSize:MTLSizeMake(ow, oh, 1) toTexture:output destinationSlice:0 destinationLevel:0
               destinationOrigin:MTLOriginMake(a->base_o[0], a->base_o[1], 0)];
@@ -1469,7 +1474,7 @@ int dlss_mfx_encode(id<MTL4CommandBuffer> cb,
                 ? MTLLoadActionDontCare : MTLLoadActionLoad;
             rp.colorAttachments[0].storeAction = MTLStoreActionStore;
             id<MTL4RenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
-            [re barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageFragment visibilityOptions:MTL4VisibilityOptionDevice];
+            [re barrierAfterQueueStages:MTLStageDispatch | MTLStageBlit beforeStages:MTLStageFragment visibilityOptions:MTL4VisibilityOptionDevice];
             [re setViewport:(MTLViewport){(double)a->base_o[0], (double)a->base_o[1], (double)ow, (double)oh, 0.0, 1.0}];
             [re setRenderPipelineState:ps];
             [re setArgumentTable:g_dm.cargs[s] atStages:MTLRenderStageFragment];
