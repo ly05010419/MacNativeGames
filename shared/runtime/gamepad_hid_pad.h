@@ -10,9 +10,9 @@
    pad from a budget brand) is invisible to it: GCController.controllers stays empty and none of the code below ever runs.
    The HID stack still sees such a pad, and the kernel marks it, per device, with GameControllerSupportedHIDDevice = No.
 
-   This backend opens exactly those devices - present and false, never absent - so a controller GameController already
-   handles is not read twice, and feeds the same physical button bits and stick values as the GameController path. From
-   there the player's layout file (controller_map.h) applies unchanged, so face buttons, modes and remapping work the same.
+   This backend opens devices marked false, or a configured vendor/product pair when the flag is absent. It feeds the
+   same physical button bits and stick values as the GameController path, so the player's layout file
+   (controller_map.h) applies unchanged.
 
    Usages come from the pad's own descriptor: button usages 1-15 (in the order gamepad_hid_order picks from the pad's
    name), the hat switch, and the X/Y axes with Z/Rz for the right stick, or Rx/Ry when the pad has those and no Z/Rz (a
@@ -23,10 +23,12 @@ static IOHIDManagerRef hidManager;
 static IOHIDDeviceRef hidDevice;
 static BOOL hidRefreshPending;
 static unsigned char hidButtons[16];          /* usage 1..15, 1 = pressed */
+static int hidBrake, hidAccelerator;          /* optional analog left and right triggers */
 static int hidHat = 8;                        /* 0 N, 1 NE, 2 E ... 7 NW; 8 centred */
 static float hidX, hidY, hidZ, hidRz;         /* -1..1, 0 centred */
 static int hidOrder;                          /* gamepad_hid_order of the attached pad */
 static int hidRightRxRy;                      /* its right stick is Rx/Ry */
+static uint32_t hidPreferredDevice;
 static GamepadHidReach hidReach[4];           /* X, Y, right X, right Y; used in the Switch Pro order */
 static float hidReachLogged[4][2];
 
@@ -61,6 +63,8 @@ static void hid_pad_compute(void) {
        buttonA (bottom), buttonB (right), buttonX (left), buttonY (top) and are always taken by position, whatever the
        maker's name says; which usage is which comes from gamepad_hid_order. */
     uint64_t buttons = gamepad_hid_buttons(hidButtons, hidOrder);
+    if (hidBrake) buttons |= 1ULL << 8;
+    if (hidAccelerator) buttons |= 1ULL << 9;
     switch (hidHat) {
     case 0: buttons |= 1ULL << 13; break;
     case 1: buttons |= (1ULL << 13) | (1ULL << 14); break;
@@ -107,6 +111,10 @@ static void hid_value(void *context, IOReturn result, void *sender, IOHIDValueRe
         hidZ = hid_axis(element, v);
     } else if (hidRightRxRy && page == kHIDPage_GenericDesktop && usage == kHIDUsage_GD_Ry) {
         hidRz = hid_axis(element, v);
+    } else if (hidOrder == GAMEPAD_HID_GENERIC && page == kHIDPage_Simulation && usage == kHIDUsage_Sim_Brake) {
+        hidBrake = v > IOHIDElementGetLogicalMin(element);
+    } else if (hidOrder == GAMEPAD_HID_GENERIC && page == kHIDPage_Simulation && usage == kHIDUsage_Sim_Accelerator) {
+        hidAccelerator = v > IOHIDElementGetLogicalMin(element);
     } else {
         return;
     }
@@ -121,6 +129,7 @@ static void hid_value(void *context, IOReturn result, void *sender, IOHIDValueRe
 static void hid_pad_reset(void) {
     memset(hidButtons, 0, sizeof hidButtons);
     hidHat = 8;
+    hidBrake = hidAccelerator = 0;
     hidX = hidY = hidZ = hidRz = 0;
     memset(hidReach, 0, sizeof hidReach);
     memset(hidReachLogged, 0, sizeof hidReachLogged);
@@ -157,19 +166,30 @@ static void hid_pad_detach(void) {
    (2026-10-28: a PowerA that reconnected while Super Smash Bros. Ultimate ran was never taken again and the log said nothing, because every early
    return here was silent; the GameController flag read No at once, so the reason is named now instead of guessed). */
 enum { HID_TAKEN, HID_LEFT, HID_NOT_READY };
+static uint16_t hid_pad_id(IOHIDDeviceRef device, CFStringRef key) {
+    CFTypeRef property = IOHIDDeviceGetProperty(device, key);
+    int id;
+    if (!property || CFGetTypeID(property) != CFNumberGetTypeID() ||
+        !CFNumberGetValue(property, kCFNumberIntType, &id) || id < 0 || id > UINT16_MAX) return 0;
+    return (uint16_t)id;
+}
+
 static int hid_pad_attach(IOHIDDeviceRef device, char *why, size_t n) {
     if (hidDevice) { snprintf(why, n, "another HID gamepad is in use"); return HID_LEFT; }
-    /* Absent means GameController may well own it; only a definite No says the pad is unreachable otherwise. The flag also
-       reads No on pads GameController does adopt (a Bluetooth Switch Pro Controller), so Nintendo, Sony and Microsoft
-       devices are left to it. */
-    CFTypeRef vendorId = IOHIDDeviceGetProperty(device, CFSTR(kIOHIDVendorIDKey));
-    int vid = 0;
-    if (vendorId && CFGetTypeID(vendorId) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)vendorId, kCFNumberIntType, &vid);
+    /* The flag also reads No on pads GameController does adopt (a Bluetooth Switch Pro Controller), so Nintendo,
+       Sony and Microsoft devices are left to it. */
+    unsigned vid = hid_pad_id(device, CFSTR(kIOHIDVendorIDKey));
     if (vid == 0x057e || vid == 0x054c || vid == 0x045e) { snprintf(why, n, "vendor 0x%04x is left to GameController", vid); return HID_LEFT; }
     CFTypeRef supported = IOHIDDeviceGetProperty(device, CFSTR("GameControllerSupportedHIDDevice"));
-    if (!supported) { snprintf(why, n, "GameControllerSupportedHIDDevice not set"); return HID_NOT_READY; }
-    if (CFGetTypeID(supported) != CFBooleanGetTypeID() || CFBooleanGetValue((CFBooleanRef)supported)) {
-        snprintf(why, n, "GameController takes it"); return HID_LEFT;
+    int ownership = !supported ? GAMEPAD_HID_WAIT :
+        CFGetTypeID(supported) == CFBooleanGetTypeID() && !CFBooleanGetValue((CFBooleanRef)supported)
+            ? GAMEPAD_HID_DIRECT : GAMEPAD_HID_NATIVE;
+    uint32_t deviceId = 0;
+    if (!supported && vid && vid == (hidPreferredDevice >> 16))
+        deviceId = ((uint32_t)vid << 16) | hid_pad_id(device, CFSTR(kIOHIDProductIDKey));
+    switch (gamepad_hid_route(ownership, deviceId, hidPreferredDevice)) {
+    case GAMEPAD_HID_WAIT: snprintf(why, n, "GameControllerSupportedHIDDevice not set"); return HID_NOT_READY;
+    case GAMEPAD_HID_NATIVE: snprintf(why, n, "GameController takes it"); return HID_LEFT;
     }
     IOReturn opened = IOHIDDeviceOpen(device, kIOHIDOptionsTypeNone);
     if (opened != kIOReturnSuccess) { snprintf(why, n, "IOHIDDeviceOpen 0x%08x", opened); return HID_NOT_READY; }
@@ -191,6 +211,7 @@ static int hid_pad_attach(IOHIDDeviceRef device, char *why, size_t n) {
     IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
     hidPad.present = 1;
     fprintf(stderr, "[totk-input] HID gamepad connected: %s (%s)\n", name ? name : "unknown", manufacturer ? manufacturer : "unknown");
+    if (!supported) fprintf(stderr, "[totk-input] using configured HID fallback for %04x:%04x\n", vid, deviceId & 0xffffu);
     fprintf(stderr, "[totk-input] HID gamepad buttons in the %s order, right stick %s", hidOrder == GAMEPAD_HID_SWITCH_PRO ?
             "Switch Pro Controller" : "generic", hidRightRxRy ? "Rx/Ry" : "Z/Rz");
     if (hidOrder == GAMEPAD_HID_SWITCH_PRO) fprintf(stderr, ", sticks scaled to their reach, full at %.0f%%", GAMEPAD_HID_FULL_AT * 100);
@@ -232,6 +253,11 @@ static void hid_removed(void *context, IOReturn result, void *sender, IOHIDDevic
 static void hid_pad_start(void) {
     if (hidManager) return;
     hid_pad_reset();
+    char path[4096], word[64];
+    if (setting_read("controller-hid-device.txt", word, sizeof word, path, sizeof path)) {
+        hidPreferredDevice = gamepad_hid_device_id(word);
+        if (!hidPreferredDevice) fprintf(stderr, "[totk-input] %s: expected a hexadecimal vendor:product ID\n", path);
+    }
     hidManager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
     if (!hidManager) return;
     NSArray *matches = @[

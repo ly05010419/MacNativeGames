@@ -54,6 +54,22 @@ int main(void) {
     check(!gamepad_type_face_by_position(GAMEPAD_TYPE_AUTO, "Xbox One", "Xbox Wireless Controller"), "type auto keeps TOTK_FACE_BUTTONS");
     check(gamepad_type_face_by_position(GAMEPAD_TYPE_XBOX, "Xbox One", "Xbox Wireless Controller"), "a picked type wins over TOTK_FACE_BUTTONS");
     unsetenv("TOTK_FACE_BUTTONS");
+    // Bluetooth 8BitDo Ultimate 2C: macOS reports the HID device without an ownership flag.
+    uint32_t preferred = gamepad_hid_device_id(" 2dC8:301B\r\n");
+    check(gamepad_hid_route(GAMEPAD_HID_WAIT, 0x2dc8301b, preferred) == GAMEPAD_HID_DIRECT,
+          "the configured Bluetooth controller is read when ownership is missing");
+    check(gamepad_hid_route(GAMEPAD_HID_WAIT, 0x2dc8301b, 0) == GAMEPAD_HID_WAIT &&
+          gamepad_hid_route(GAMEPAD_HID_WAIT, 0x2dc8301a, preferred) == GAMEPAD_HID_WAIT &&
+          gamepad_hid_route(GAMEPAD_HID_WAIT, 0x1234301b, preferred) == GAMEPAD_HID_WAIT,
+          "without an exact VID:PID match, wait for the missing ownership flag");
+    check(gamepad_hid_route(GAMEPAD_HID_NATIVE, 0x2dc8301b, preferred) == GAMEPAD_HID_NATIVE,
+          "the configured controller still goes to GameController when claimed");
+    check(gamepad_hid_route(GAMEPAD_HID_DIRECT, 0x2dc8301a, preferred) == GAMEPAD_HID_DIRECT,
+          "a different controller explicitly unsupported by GameController is still read");
+    check(!gamepad_hid_device_id("2dc8:301b extra") && !gamepad_hid_device_id("2dc8:-1") &&
+          !gamepad_hid_device_id("2dc8:10000") && !gamepad_hid_device_id("0:301b") &&
+          !gamepad_hid_device_id("2dc8:0") && !gamepad_hid_device_id("2dc8"),
+          "invalid or partial IDs cannot enable the fallback");
     // HID pads GameController does not take: the order by name, then each usage alone gives one physical bit
     // (controller_map.h: 0 south 1 east 2 west 3 north 4 l3 5 r3 6 l1 7 r1 8 l2 9 r2 10 menu 11 view)
     check(gamepad_hid_order("Lic3 Pro Controller") == GAMEPAD_HID_SWITCH_PRO, "a PowerA for Switch 2 sends the Switch Pro order");
