@@ -7,7 +7,10 @@
    Native axes pointing well away from a deflected raw stick (more than 60
    degrees) count as a discrepancy too; once one has lasted, raw input is kept
    for that controller, since the wrong native reading sometimes points the
-   right way and would hand the stick back. */
+   right way and would hand the stick back. Through its receiver ("BTP-KP20E NS
+   DONGLE", 2026-12-06) GameController shrinks every push to about 0.01: a
+   nonzero native reading under 0.15 while the raw stick is past 0.5 counts as
+   wrong in the same way. */
 #pragma once
 #include <math.h>
 #include <stdint.h>
@@ -37,8 +40,9 @@ static inline int switch_left_get(SwitchLeftFallback *s, float nativeX, float na
     if (s->confirmed) { s->active = 1; return 1; }
     float rawLen = hypotf(*x, *y), nativeLen = hypotf(nativeX, nativeY);
     int nativeZero = fabsf(nativeX) <= 0.0001f && fabsf(nativeY) <= 0.0001f;
-    int opposed = !nativeZero && rawLen >= 0.5f && nativeLen >= 0.2f &&
-                  nativeX * *x + nativeY * *y < 0.5f * nativeLen * rawLen;
+    int opposed = !nativeZero && rawLen >= 0.5f &&
+                  (nativeLen < 0.15f ||   /* shrunk to almost nothing */
+                   nativeX * *x + nativeY * *y < 0.5f * nativeLen * rawLen);
     if (!nativeZero && !opposed) {
         s->active = 0; s->zeroSince = 0; s->opposed = 0; return 0;
     }

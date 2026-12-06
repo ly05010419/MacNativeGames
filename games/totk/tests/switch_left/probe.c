@@ -65,5 +65,15 @@ int main(void) {
  assert(!switch_left_get(&s,0,0,t+600000000,&x,&y) && s.confirmed);
  switch_left_feed(&s,4095,2048,t+620000000);
  assert(switch_left_get(&s,-0.7f,-0.7f,t+620000000,&x,&y) && x==1);
- puts("PASS: captured forward movement, activation delay, centering, stale release, native priority, drift rejection, both extremes, malformed data, garbled native axes");
+ /* Kunpeng 20 Elite through its receiver (2026-12-06): native shrunk to about 0.01. */
+ s=(SwitchLeftFallback){0};
+ switch_left_feed(&s,16,1392,t);
+ assert(!switch_left_get(&s,-0.01f,-0.01f,t,&x,&y));
+ switch_left_feed(&s,16,1392,t+200000000);
+ assert(switch_left_get(&s,-0.01f,-0.01f,t+200000000,&x,&y) && x<-0.99f && s.confirmed);
+ /* A genuine pad near the centre: small native, small raw, native kept. */
+ s=(SwitchLeftFallback){0};
+ switch_left_feed(&s,2300,2048,t); assert(!switch_left_get(&s,0.1f,0,t,&x,&y));
+ switch_left_feed(&s,2300,2048,t+300000000); assert(!switch_left_get(&s,0.1f,0,t+300000000,&x,&y) && !s.active);
+ puts("PASS: captured forward movement, activation delay, centering, stale release, native priority, drift rejection, both extremes, malformed data, garbled native axes, shrunk native axes");
 }
