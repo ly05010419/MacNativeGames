@@ -44,9 +44,10 @@ class PhoneScene(unittest.TestCase):
         docked = self.check_pair('patch_render_phone', 1920)
         handheld = self.check_pair('patch_phone_render', 1280)
         # The other slots of the page: real-time frame step +0, pad tick +8, ultrawide +0x20 (both modes run on the phone),
-        # and the Mac's output size pair at +24 (g_out_page[1], not written as a (page + N) literal).
+        # the Mac's output size pair at +24 (g_out_page[1], not written as a (page + N) literal), and the Mac 1.9.0 Havok
+        # deactivation tick table at +0x80.
         self.assertIn('g_out_page = (_Atomic uint64_t *)(void *)(page + 16);', self.text)
-        taken = {0, 8, 0x20, 24}
+        taken = {0, 8, 0x20, 24, 0x80}
         for slot in (docked, handheld):
             self.assertNotIn(slot, taken)
         self.assertNotEqual(docked, handheld)
