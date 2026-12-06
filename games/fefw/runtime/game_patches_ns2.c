@@ -578,15 +578,20 @@ void runtime_game_patches(Module *m) {
         }
 #if !TARGET_OS_IPHONE
         /* The render-target pool (#4, flags 0xa1 at main+0x646f88) ships sized at 0x3f000000 (1008 MiB),
-           which overflows (~1.2-1.4 GiB needed) once full-resolution Native 4K targets allocate and makes
-           NumberLineAllocator::Allocate return -1 (pool-1). Double it to 0x7e000000 (2016 MiB < 2 GiB). */
-        memcpy(&orig, m->base + 0x646f88, 4);
-        if (orig != 0x52a7e009u) runtime_fail("FEFW render-target pool size instruction differs from verified v131072");
-        {
-            const uint32_t pool_2g = 0x52afc009u;   /* mov w9, #0x7e000000 (2016 MiB) */
-            memcpy(m->base + 0x646f88, &pool_2g, 4);
+           which is plenty for 720p/1080p/2K, but overflows (~1.2-1.4 GiB needed) once 4K targets allocate
+           and makes NumberLineAllocator::Allocate return -1 (pool-1). Only double it to 0x7e000000
+           (2016 MiB < 2 GiB) when configured for 4K (target_h >= 2160) to save ~1 GiB at <=2K. */
+        if (target_h >= 2160) {
+            memcpy(&orig, m->base + 0x646f88, 4);
+            if (orig != 0x52a7e009u) runtime_fail("FEFW render-target pool size instruction differs from verified v131072");
+            {
+                const uint32_t pool_2g = 0x52afc009u;   /* mov w9, #0x7e000000 (2016 MiB) */
+                memcpy(m->base + 0x646f88, &pool_2g, 4);
+            }
+            fprintf(stderr, "[totk] FEFW render-target pool: 1008 MiB -> 2016 MiB (4K target)\n");
+        } else {
+            fprintf(stderr, "[totk] FEFW render-target pool: kept at 1008 MiB (<=2K target)\n");
         }
-        fprintf(stderr, "[totk] FEFW render-target pool: 1008 MiB -> 2016 MiB (0x7e000000)\n");
 #endif
         fprintf(stderr, "[totk] FEFW render mode: %s\n", runtime_fefw_native_mode() ? "native (DLSS 1/1)" : "MetalFX upscale");
     }
