@@ -1650,6 +1650,25 @@ static void blueprints_probe(void) {
     assert([older.button.title isEqualToString:@"Share"] && [page.state.stringValue containsString:@"Taken back"]);
     list = bp_got([base stringByAppendingString:@"/blueprints?game=totk"]);
     assert([[NSJSONSerialization JSONObjectWithData:list options:0 error:nil][@"data"][@"blueprints"] count] == 0);
+    /* shared before the game drew its picture: the site has none; once the save has the picture, the page sends it */
+    bp_export_answer = @{@"sha256": bp_sha(second), @"cai": [second base64EncodedStringWithOptions:0]};
+    [page.cells[0].button performClick:nil];
+    wait_for(^BOOL { return page.shared[bp_sha(second)] != nil && ![page.busy containsObject:bp_sha(second)]; });
+    NSString *bareId = page.shared[bp_sha(second)];
+    NSDictionary *(^siteRow)(void) = ^NSDictionary *{
+        NSData *l = bp_got([base stringByAppendingString:@"/blueprints?game=totk"]);
+        return [NSJSONSerialization JSONObjectWithData:l options:0 error:nil][@"data"][@"blueprints"][0]; };
+    assert([siteRow()[@"id"] isEqual:bareId] && ![siteRow()[@"picture"] boolValue]);
+    page.fetchedAt = 0; [page refresh];
+    wait_for(^BOOL { return !page.fetching && [page.bare containsObject:bp_sha(second)]; });
+    NSMutableArray *history = [blueprint_view[@"history"] mutableCopy];   /* the game saved: entry 0 has its picture now */
+    NSMutableDictionary *drawn = [history[0] mutableCopy]; drawn[@"picture_file"] = picture; history[0] = drawn;
+    NSMutableDictionary *saved = [blueprint_view mutableCopy]; saved[@"history"] = history; blueprint_view = saved;
+    bp_export_answer = @{@"sha256": bp_sha(second), @"cai": [second base64EncodedStringWithOptions:0], @"picture_file": picture};
+    [page refresh];
+    wait_for(^BOOL { return ![page.bare containsObject:bp_sha(second)]; });
+    assert([siteRow()[@"id"] isEqual:bareId] && [siteRow()[@"picture"] boolValue]);   /* the same share, now with its picture */
+    assert([page.pictureTried containsObject:bp_sha(second)]);
     settings_show(0);
 }
 #endif

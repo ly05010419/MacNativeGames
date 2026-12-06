@@ -23,10 +23,11 @@ static NSString *blueprint_http_why(NSData *data, NSURLResponse *response, NSErr
  id why=[json isKindOfClass:NSDictionary.class]?json[@"error"]:nil;
  return [why isKindOfClass:NSString.class]?[NSString stringWithFormat:@"HTTP %ld: %@",(long)status,why]:[NSString stringWithFormat:@"HTTP %ld",(long)status];
 }
-/* The player's shared blueprints: sha256 -> the site's id (nil and why when not read). No id yet: none (nothing asked). */
-static void blueprint_fetch_mine(void (^done)(NSDictionary<NSString *,NSString *> *shared, NSString *error)) {
+/* The player's shared blueprints: sha256 -> the site's id, and the ones shared without a picture (bare: shared before the
+   game had drawn one); nil and why when not read. No id yet: none (nothing asked). */
+static void blueprint_fetch_mine(void (^done)(NSDictionary<NSString *,NSString *> *shared, NSSet<NSString *> *bare, NSString *error)) {
  NSString *me=totk_board_id(NO);
- if(!me){dispatch_async(dispatch_get_main_queue(),^{done(@{},nil);});return;}
+ if(!me){dispatch_async(dispatch_get_main_queue(),^{done(@{},[NSSet set],nil);});return;}
  NSURLComponents *url=[NSURLComponents componentsWithURL:blueprint_url() resolvingAgainstBaseURL:NO];
  url.queryItems=@[[NSURLQueryItem queryItemWithName:@"game" value:@GAME_INBOX_ID],[NSURLQueryItem queryItemWithName:@"me" value:me],
                   [NSURLQueryItem queryItemWithName:@"mine" value:@"1"]];
@@ -35,11 +36,12 @@ static void blueprint_fetch_mine(void (^done)(NSDictionary<NSString *,NSString *
   NSInteger status=error?0:[(NSHTTPURLResponse *)response statusCode];
   id json=status==200&&data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
   id list=[json isKindOfClass:NSDictionary.class]&&[json[@"data"] isKindOfClass:NSDictionary.class]?json[@"data"][@"blueprints"]:nil;
-  NSMutableDictionary *shared=nil;NSString *why=nil;
-  if([list isKindOfClass:NSArray.class]){shared=[NSMutableDictionary dictionary];
-   for(id b in list)if([b isKindOfClass:NSDictionary.class]&&[b[@"sha"] isKindOfClass:NSString.class]&&[b[@"id"] isKindOfClass:NSString.class])shared[b[@"sha"]]=b[@"id"];}
+  NSMutableDictionary *shared=nil;NSMutableSet *bare=nil;NSString *why=nil;
+  if([list isKindOfClass:NSArray.class]){shared=[NSMutableDictionary dictionary];bare=[NSMutableSet set];
+   for(id b in list)if([b isKindOfClass:NSDictionary.class]&&[b[@"sha"] isKindOfClass:NSString.class]&&[b[@"id"] isKindOfClass:NSString.class]){
+    shared[b[@"sha"]]=b[@"id"];if([b[@"picture"] isEqual:@NO])[bare addObject:b[@"sha"]];}}
   else{why=blueprint_http_why(data,response,error);fprintf(stderr,"[blueprints] the shared list was not read: %s\n",why.UTF8String);}
-  dispatch_async(dispatch_get_main_queue(),^{done(shared,why);});
+  dispatch_async(dispatch_get_main_queue(),^{done(shared,bare,why);});
  }] resume];
 }
 /* The game's picture of an entry as the site's small JPEG (nil: none, or it could not be made small enough). */

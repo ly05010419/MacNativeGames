@@ -74,6 +74,8 @@ static NSString *blueprint_shared_path(NSString *shareId) {
 @property(strong) NSArray<NSDictionary *> *siteList;       /* the site's shared blueprints; nil until read */
 @property(copy) NSString *siteNext;                        /* the next page's id, nil at the end */
 @property(strong) NSMutableSet<NSString *> *busy;          /* the tiles (key) under way */
+@property(strong) NSSet<NSString *> *bare;                 /* my shares the site has no picture of (sha256) */
+@property(strong) NSMutableSet<NSString *> *pictureTried;  /* the ones a picture was sent for, once a page */
 @property(copy) NSString *sharedError, *siteError, *flash;
 @property double flashUntil, fetchedAt, siteFetchedAt;
 @property BOOL fetching, siteFetching;
@@ -294,14 +296,45 @@ static NSString *blueprint_row_text(NSDictionary *row) {
  if(blueprint_tab_view==BLUEPRINT_VIEW_MINE&&!self.fetching&&(!self.fetchedAt||now-self.fetchedAt>BLUEPRINT_TAB_REFETCH_S))[self fetchShared];
  if(!self.siteFetching&&(!self.siteFetchedAt||(blueprint_tab_view==BLUEPRINT_VIEW_SITE&&now-self.siteFetchedAt>BLUEPRINT_TAB_REFETCH_S&&self.siteList.count<=60)))
   [self fetchSite:nil];
+ [self sendPictures];
  [self showTop];[self showGrid];
+}
+/* A share made before the game had drawn the entry's picture (the game draws a missing one about a minute after it
+   starts, and its number reaches the save only when the game saves next; 2026-12-06): once the save has the picture,
+   the same blueprint is sent again with it, and the site adds the picture to the share (the same id). Once per entry a
+   page; nothing to press. */
+-(void)sendPictures{
+ if(!self.bare.count)return;
+ if(!self.pictureTried)self.pictureTried=[NSMutableSet set];
+ for(NSDictionary *r in blueprint_entries()){
+  NSString *sha=r[@"sha256"];
+  if(![sha isKindOfClass:NSString.class]||![self.bare containsObject:sha]||![r[@"picture_file"] isKindOfClass:NSString.class]
+     ||[self.pictureTried containsObject:sha]||[self.busy containsObject:sha])continue;
+  [self.pictureTried addObject:sha];
+  fprintf(stderr,"[blueprints] picture for shared entry %ld\n",(long)[r[@"index"] integerValue]);
+  __weak TOTKBlueprintsPage *weakSelf=self;
+  blueprint_tab_export([r[@"index"] integerValue],^(NSDictionary *result, __unused NSString *error){
+   if(![result[@"sha256"] isEqual:sha]||![result[@"picture_file"] isKindOfClass:NSString.class])return;
+   NSString *cai=result[@"cai"],*picture=result[@"picture_file"];
+   dispatch_async(totk_shot_worker(),^{
+    NSString *thumb=blueprint_thumb(picture);
+    if(!thumb)return;
+    blueprint_post(cai,thumb,^(NSString *posted, NSString *why){
+     TOTKBlueprintsPage *page=weakSelf;if(!page)return;
+     if(!posted){fprintf(stderr,"[blueprints] picture not sent: %s\n",why.UTF8String);return;}
+     NSMutableSet *bare=[page.bare mutableCopy];[bare removeObject:sha];page.bare=bare;page.siteFetchedAt=0;
+     [page showGrid];
+    });
+   });
+  });
+ }
 }
 -(void)fetchShared{
  self.fetching=YES;__weak TOTKBlueprintsPage *weakSelf=self;
- blueprint_fetch_mine(^(NSDictionary *shared, NSString *error){
+ blueprint_fetch_mine(^(NSDictionary *shared, NSSet *bare, NSString *error){
   TOTKBlueprintsPage *page=weakSelf;if(!page)return;
   page.fetching=NO;page.fetchedAt=CACurrentMediaTime();page.sharedError=error;
-  if(shared)page.shared=shared;
+  if(shared){page.shared=shared;page.bare=bare;}
   for(TOTKBlueprintCell *c in page.cells)[c showState];
   [page showTop];
  });
