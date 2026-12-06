@@ -554,6 +554,92 @@ void runtime_game_patches(Module *m) {
         fprintf(stderr, "[totk] FEFW real-time clock: bypassed app::time::Manager::ComputeFrameStep floor clamp (0x180eef4); "
                         "clock hierarchy and weak child clocks untouched\n");
     }
+    /* wld::ClothModule (0xa6d454) reads Clock3.speed_scale (+0x9c, constant 1.0) and its Verlet solver (0xa68640)
+       assumes a fixed 30 Hz tick. Run smoothly every frame at native FPS by scaling:
+       - 0xa6d454: s0 = Clock3.step (+0xa0) * 0.5f (r = 1.0 at 30fps, 0.5 at 60fps, 0.25 at 120fps)
+       - 0xa687f0: linear damping keep = 1.0 - d * r (uses s6; q4 holds live pos across 0xa687ec..0xa687f8!)
+       - 0xa68800 / 0xa68998: gravity and wind scaled by r^2
+       - 0xa689a4: preserve inertia without re-multiplying by r (mov v1.16b, v2.16b)
+       - 0xa68a98: stiffness restoration s5 scaled by r^2 so snap-back does not accelerate at high FPS. */
+    {
+        const uint64_t stub = (m->text_end + 15) & ~15ULL;
+        const uint64_t text_page_end = (m->text_end + 0x3fffULL) & ~0x3fffULL;
+        const uint64_t s0 = stub, s1 = stub + 0x10, s2 = stub + 0x1c, s3 = stub + 0x30, s4 = stub + 0x40;
+        const uint32_t stubs[21] = {
+            /* s0 (0xa6d454): Clock3.step (+0xa0) * 0.5f -> tail-call 0xa6bc20 */
+            0xbd40a120u,                                              /* ldr  s0, [x9, #0xa0] */
+            0x1e2c1001u,                                              /* fmov s1, #0.5 */
+            0x1e210800u,                                              /* fmul s0, s0, s1 */
+            0x14000000u | (((uint32_t)((int64_t)(0xa6bc20 - (s0 + 12)) >> 2)) & 0x03ffffffu),
+            /* s1 (0xa687f0): 1.0 - damping * r (use dead s6; q4 is live pos!) */
+            0xbd4093e6u,                                              /* ldr    s6, [sp, #0x90] */
+            0x1f26b842u,                                              /* fnmsub s2, s2, s6, s14 */
+            0x14000000u | (((uint32_t)((int64_t)(0xa687f4 - (s1 + 8)) >> 2)) & 0x03ffffffu),
+            /* s2 (0xa68800): gravity_30 * r^2 (s4 is overwritten by movi v4 at 0xa68804) */
+            0x1e240821u,                                              /* fmul s1, s1, s4 */
+            0xbd4093e4u,                                              /* ldr  s4, [sp, #0x90] */
+            0x1e240884u,                                              /* fmul s4, s4, s4 */
+            0x1e240821u,                                              /* fmul s1, s1, s4 */
+            0x14000000u | (((uint32_t)((int64_t)(0xa68804 - (s2 + 16)) >> 2)) & 0x03ffffffu),
+            /* s3 (0xa68998): v2 += wind * r^2 (q1 is overwritten at 0xa689a0) */
+            0x3dc027e1u,                                              /* ldr  q1, [sp, #0x90] */
+            0x1e210821u,                                              /* fmul s1, s1, s1 */
+            0x4f811002u,                                              /* fmla v2.4s, v0.4s, v1.s[0] */
+            0x14000000u | (((uint32_t)((int64_t)(0xa6899c - (s3 + 12)) >> 2)) & 0x03ffffffu),
+            /* s4 (0xa68a98): stiffness s5 *= r^2; s2 = 1.0 - s5 */
+            0xbd4093e2u,                                              /* ldr  s2, [sp, #0x90] */
+            0x1e220842u,                                              /* fmul s2, s2, s2 */
+            0x1e2208a5u,                                              /* fmul s5, s5, s2 */
+            0x1e2539c2u,                                              /* fsub s2, s14, s5 */
+            0x14000000u | (((uint32_t)((int64_t)(0xa68a9c - (s4 + 16)) >> 2)) & 0x03ffffffu),
+        };
+        const struct { uint64_t off; uint32_t orig, patched; } cloth_sites[] = {
+            {0xa6d454, 0xbd409d20u, 0x14000000u | (((uint32_t)((int64_t)(s0 - 0xa6d454) >> 2)) & 0x03ffffffu)},
+            {0xa687f0, 0x1e2239c2u, 0x14000000u | (((uint32_t)((int64_t)(s1 - 0xa687f0) >> 2)) & 0x03ffffffu)},
+            {0xa68800, 0x1e240821u, 0x14000000u | (((uint32_t)((int64_t)(s2 - 0xa68800) >> 2)) & 0x03ffffffu)},
+            {0xa68998, 0x4e20d442u, 0x14000000u | (((uint32_t)((int64_t)(s3 - 0xa68998) >> 2)) & 0x03ffffffu)},
+            {0xa689a4, 0x4f819041u, 0x4ea21c41u},                     /* fmul v1.4s, v2.4s, v1.s[0] -> mov v1.16b, v2.16b */
+            {0xa68a98, 0x1e2539c2u, 0x14000000u | (((uint32_t)((int64_t)(s4 - 0xa68a98) >> 2)) & 0x03ffffffu)},
+        };
+        if (stub + sizeof stubs > text_page_end) runtime_fail("FEFW cloth patch stub exceeds text page padding");
+        if (TARGET_OS_IPHONE) {
+            for (unsigned i = 0; i < sizeof cloth_sites / sizeof *cloth_sites; i++) {
+                uint32_t w = 0; memcpy(&w, m->base + cloth_sites[i].off, 4);
+                if (w != cloth_sites[i].patched) runtime_fail("FEFW cloth patch not exported at build time");
+            }
+            if (memcmp(m->base + stub, stubs, sizeof stubs)) runtime_fail("FEFW cloth stub not exported at build time");
+        } else {
+            for (size_t k = 0; k < sizeof stubs; k++)
+                if (m->base[stub + k]) runtime_fail("FEFW cloth stub text padding in use");
+            for (unsigned i = 0; i < sizeof cloth_sites / sizeof *cloth_sites; i++) {
+                uint32_t orig = 0; memcpy(&orig, m->base + cloth_sites[i].off, 4);
+                if (orig != cloth_sites[i].orig) runtime_fail("FEFW cloth instruction differs from verified v131072");
+            }
+            memcpy(m->base + stub, stubs, sizeof stubs);
+            for (unsigned i = 0; i < sizeof cloth_sites / sizeof *cloth_sites; i++)
+                memcpy(m->base + cloth_sites[i].off, &cloth_sites[i].patched, 4);
+        }
+        fprintf(stderr, "[totk] FEFW cloth/hair physics: Verlet + stiffness scaling at stub %#llx\n",
+                (unsigned long long)stub);
+    }
+    /* PhysX PxScene::simulate dispatchers (0xda1f48 async task, 0x14cfdbc sync step) hardcode
+       (1/30.0f) * Clock3.speed_scale (+0x9c). Change 1/30.0f (0x3d088889) to 1/60.0f (0x3c888889)
+       and read Clock3.step (+0xa0): identical at 30 fps (step=2.0), 1x real time at 60/120/uncapped. */
+    {
+        static const struct { uint64_t off; uint32_t orig, patched; } physx_patch[] = {
+            {0xda1f48,  0x72a7a109u, 0x72a79109u},   /* movk w9, #0x3d08, lsl #16 -> #0x3c88 (1/60.0f) */
+            {0xda1f5c,  0xbd409d21u, 0xbd40a121u},   /* ldr  s1, [x9, #0x9c]      -> #0xa0 (Clock3.step) */
+            {0x14cfdbc, 0x72a7a108u, 0x72a79108u},   /* movk w8, #0x3d08, lsl #16 -> #0x3c88 (1/60.0f) */
+            {0x14cfdd0, 0xbd409d01u, 0xbd40a101u},   /* ldr  s1, [x8, #0x9c]      -> #0xa0 (Clock3.step) */
+        };
+        for (unsigned i = 0; i < sizeof physx_patch / sizeof *physx_patch; i++) {
+            uint32_t orig = 0;
+            memcpy(&orig, m->base + physx_patch[i].off, 4);
+            if (orig != physx_patch[i].orig) runtime_fail("FEFW PhysX step instruction differs from verified v131072");
+            memcpy(m->base + physx_patch[i].off, &physx_patch[i].patched, 4);
+        }
+        fprintf(stderr, "[totk] FEFW PhysX step: scaled PxScene::simulate to Clock3.step/60 (0xda1f48, 0x14cfdbc)\n");
+    }
     /* Leave the quality-preset apply instructions unmodified (ldp w9,w10,[x8,#8]) so render and output sizes
        are always read from the live preset objects updated in ns2_host.c for both native and MetalFX modes. */
     {
