@@ -1,25 +1,29 @@
 {
-  "version": "1.2.1",
+  "version": "1.2.2",
   "items": [
     {
-      "zh": "新增游戏：火焰纹章：万缕千丝",
-      "en": "A new game: Fire Emblem: Fortune's Weave"
+      "zh": "王国之泪：新增“蓝图下载和分享”。下载大家分享的究极建造蓝图，选好放在第几个，直接进游戏，不用重启；也能分享自己的蓝图。",
+      "en": "Tears of the Kingdom: new Blueprints page. Download Autobuild blueprints other players shared, pick where each goes, and it is in your game at once, no restart; share your own too."
     },
     {
-      "zh": "时之笛：修好地面上一条条交叉的条纹",
-      "en": "Ocarina of Time: no more crossed streaks on the ground"
+      "zh": "王国之泪：新增“画面清晰度”。雾、天空雾气和泛光可以调淡（轻度 / 均衡 / 极清），应用后自动重启回到存档。",
+      "en": "Tears of the Kingdom: new Clarity page. Lighter fog, sky haze and bloom (light / balanced / crystal), applied with a restart back into your save."
     },
     {
-      "zh": "王国之泪 / 旷野之息 / 时之笛 / 大金刚 / Pokopia（Mac）：不锁帧时最高帧率从 144 提到 165。",
-      "en": "Tears of the Kingdom / Breath of the Wild / Ocarina of Time / Donkey Kong Bananza / Pokémon Pokopia (Mac): the uncapped frame rate goes up to 165 instead of 144."
+      "zh": "王国之泪 / 旷野之息：新增“金手指”；模组页支持 TKMM 模组（王国之泪）和 BCML 模组（旷野之息）。",
+      "en": "Tears of the Kingdom / Breath of the Wild: new Cheats page; the Mods page takes TKMM mods (Tears of the Kingdom) and BCML mods (Breath of the Wild)."
     },
     {
-      "zh": "存档同步：换了一个新的同步文件夹后，存档又能正常上传了。",
-      "en": "Save sync: after you choose another sync folder, saves upload to it again."
+      "zh": "时之笛：新增“模型选择”，变成 Character Select 里的任意角色，马上换上；模组页支持时之笛模组。",
+      "en": "Ocarina of Time: new Models page: be any character of Character Select, swapped in at once; the Mods page takes Ocarina of Time mods."
     },
     {
-      "zh": "收进玩家贡献的新着色器，减少游玩时的卡顿。",
-      "en": "New shaders contributed by players, for fewer stutters in play."
+      "zh": "旷野之息：高帧率下打开快捷选单不再黑屏。",
+      "en": "Breath of the Wild: no black frames when the quick select opens at high frame rates."
+    },
+    {
+      "zh": "超级马力欧 奥德赛：修好遇到几何着色器时游戏崩溃。",
+      "en": "Super Mario Odyssey: no more crash on geometry-shader draws."
     }
   ]
 }
