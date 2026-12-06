@@ -71,6 +71,14 @@ class SameAsTheSave(Base):
         live = L.plan_live(state, T.read_blueprint(self.cai()), taken={3})
         self.assertEqual(live['picture'], 91)
 
+    def test_the_game_s_history_reads_as_the_save_s(self):
+        self.slot('slot_00', {0: 1, 4: 0, 7: 2}, favorite=(4,))
+        account, slot = T.newest_slot(self.profile)
+        icons = T.icons_of(self.profile)
+        live = L.history_of(state_of(slot), icons)
+        self.assertEqual(live['history'], slot.history(icons))
+        self.assertEqual((live['free'], live['default_replace']), (slot.free(), slot.default_replace()))
+
     def test_a_changed_entry_and_a_bad_state_are_refused(self):
         self.slot('slot_00', {0: 1, 4: 0})
         _, slot = T.newest_slot(self.profile)
@@ -110,6 +118,35 @@ class LivePlanJob(SavesTab):
         self.assertFalse(self.call('blueprint_live_plan', file=str(self.cai()), state_file=str(state), replace=True,
                                    profile=str(self.profile))['ok'])
 
+    def test_the_page_gets_the_game_s_history_beside_the_save_s(self):
+        self.slot('slot_00', {0: 1, 4: 0})
+        _, slot = T.newest_slot(self.profile)
+        game = state_of(slot)
+        game['order'][4], game['order'][9] = -1, 2                    # the game holds another history than the save
+        game['blobs'][9] = game['blobs'][0]
+        state = self.tmp / 'view.json'
+        state.write_text(json.dumps(game))
+        done = self.call('blueprints', state_file=str(state), profile=str(self.profile))
+        self.assertTrue(done['ok'], done)
+        used = sorted(r['index'] for r in done['result']['live']['history'] if r['order'] >= 0)
+        self.assertEqual(used, [0, 9])
+        self.assertEqual(sorted(r['index'] for r in done['result']['history'] if r['order'] >= 0), [0, 4])   # the save's
+        self.assertIn('live', self.call('blueprints', state_file=str(state), profile=str(self.tmp / 'no-save'))['result'])
+        (self.tmp / 'bad.json').write_text('{}')
+        self.assertIn('live_error', self.call('blueprints', state_file=str(self.tmp / 'bad.json'), profile=str(self.profile))['result'])
+        self.assertNotIn('live', self.call('blueprints', profile=str(self.profile))['result'])
+
+    def test_an_entry_the_game_changed_is_refused_in_the_player_s_words(self):
+        self.slot('slot_00', {0: 1, 4: 0})
+        _, slot = T.newest_slot(self.profile)
+        state = self.tmp / 'state.json'
+        state.write_text(json.dumps(state_of(slot)))
+        with mock.patch.dict('os.environ', {'MNG_LANG': 'zh'}):
+            done = self.call('blueprint_live_plan', file=str(self.cai()), state_file=str(state), replace=4, expect='0' * 64,
+                             profile=str(self.profile))
+        self.assertFalse(done['ok'])
+        self.assertIn('重新选“导入到”', json.dumps(done, ensure_ascii=False))
+
     def test_the_message_of_a_full_history_names_the_entry_it_took(self):
         self.slot('slot_00', {i: T.ENTRIES - 1 - i for i in range(T.ENTRIES)})   # entry 0 the oldest (order 29)
         _, slot = T.newest_slot(self.profile)
@@ -119,8 +156,8 @@ class LivePlanJob(SavesTab):
             first = self.call('blueprint_live_plan', file=str(self.cai()), state_file=str(state), profile=str(self.profile))
             chosen = self.call('blueprint_live_plan', file=str(self.cai()), state_file=str(state), replace=4, profile=str(self.profile))
         self.assertEqual((first['result']['index'], first['result']['place']), (0, 1), first)
-        self.assertEqual(first['result']['message'], '已直接放进游戏：究极建造历史的第 1 个。（换掉了原来的第 30 个。）')
-        self.assertEqual(chosen['result']['message'], f'已直接放进游戏：替换了究极建造历史的第 {chosen["result"]["place"]} 个。')
+        self.assertEqual(first['result']['message'], '导入成功：究极建造历史记录的第 1 个（换掉了原来的第 30 个）。请在游戏里玩吧！')
+        self.assertEqual(chosen['result']['message'], f'导入成功：替换了究极建造历史记录的第 {chosen["result"]["place"]} 个。请在游戏里玩吧！')
 
 
 if __name__ == '__main__':

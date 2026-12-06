@@ -2,8 +2,10 @@
 settings_blueprints.h; user 2026-12-05: "设置里支持 导入cai文件，我要导入我做的 cai文件"; 2026-12-06: "列出自己的蓝图 可以点击
 按钮 分享"). The rules are in tools/builder/totk_blueprint.py.
 
-  blueprints(profile=None, folder=None)  the .cai files of the folder (newest first) and the newest slot's history, each
-      entry with its sha256 and the game's own picture of it when there is one (picture_file)
+  blueprints(profile=None, folder=None, state_file=None)  the .cai files of the folder (newest first) and the newest
+      slot's history, each entry with its sha256 and the game's own picture of it when there is one (picture_file); with
+      state_file (the running game's history, as for blueprint_live_plan) also live: that history in the same shape, which
+      the page's 导入到 offers while the game is being played (it can hold another slot than the newest save)
   blueprint_export(index, profile=None)  one entry of the newest slot's history, to share: its 6688 bytes (base64), sha256,
       summary and picture_file; read only, so it works while the game runs (the save as last written)
   blueprint_import(file, replace=None, expect=None, profile=None)  the file into the newest slot's history: in place of
@@ -42,15 +44,31 @@ def folder_of(ctx, folder=None):
     return Path(folder).expanduser() if folder else ctx.data_dir / 'blueprints'
 
 
-def blueprints(ctx, profile=None, folder=None):
+def _live(state_file, profile):
+    """{live}: the history the running game holds (the runtime's state_file), {live_error} when it does not read."""
+    try:
+        state = json.loads(Path(state_file).expanduser().read_text())
+        return {'live': L.history_of(state, T.icons_of(profile) if profile else None)}
+    except (OSError, ValueError, TypeError, T.BlueprintError) as e:
+        return {'live_error': str(e)}
+
+
+def blueprints(ctx, profile=None, folder=None, state_file=None):
     _totk(ctx)
     place = folder_of(ctx, folder)
     answer = {'folder': str(place), 'files': T.blueprint_files(place), 'slot': None, 'history': [], 'free': None,
               'default_replace': None}
     try:
         where = _profile(ctx, profile)
+    except TabError as e:
+        where, answer = None, {**answer, 'save_error': str(e)}
+    if state_file:   # the game is being played: 导入 writes into its history (totk_blueprint_live.history_of)
+        answer.update(_live(state_file, where))
+    if where is None:
+        return answer
+    try:
         _, slot = T.newest_slot(where)
-    except (T.BlueprintError, TabError) as e:
+    except T.BlueprintError as e:
         return {**answer, 'save_error': str(e)}
     return {**answer, 'slot': slot.path.name, 'saved_at': T.saved_at(slot.path), 'history': slot.history(T.icons_of(where)),
             'free': slot.free(), 'default_replace': slot.default_replace()}
@@ -127,15 +145,19 @@ def blueprint_live_plan(ctx, file, state_file, replace=None, expect=None, profil
     try:
         blueprint = T.read_blueprint(Path(file).expanduser())
         plan = L.plan_live(state, blueprint, replace, expect, _pictures_taken(where))
+    except L.Changed:
+        raise TabError(t('The game holds another blueprint at that place now: choose where to import again.',
+                         '游戏里这个位置现在是别的蓝图了：重新选“导入到”再导入。')) from None
     except T.BlueprintError as e:
         raise TabError(str(e)) from None
     place, replaced = plan['place'], plan['replaced']
-    words = (t(f'In the game now: entry {place} of the Autobuild history.', f'已直接放进游戏：究极建造历史的第 {place} 个。')
+    # what the page shows when it worked (user 2026-12-06: "显示 导入成功 请在游戏里玩吧")
+    words = (t(f'Imported: entry {place} of the Autobuild history', f'导入成功：究极建造历史记录的第 {place} 个')
              if replaced is None or replace is None else
-             t(f'In the game now: entry {place} of the Autobuild history, in place of the one there.',
-               f'已直接放进游戏：替换了究极建造历史的第 {place} 个。'))
+             t(f'Imported: entry {place} of the Autobuild history, in place of the one there',
+               f'导入成功：替换了究极建造历史记录的第 {place} 个'))
     if replaced is not None and replace is None:   # a full history: the oldest one not kept gave its entry (as the save's import says)
-        words += t(f' (It took the place of entry {replaced["order"] + 1}.)', f'（换掉了原来的第 {replaced["order"] + 1} 个。）')
-    plan['message'] = words
+        words += t(f' (it took the place of entry {replaced["order"] + 1})', f'（换掉了原来的第 {replaced["order"] + 1} 个）')
+    plan['message'] = words + t('. Go and play it in the game!', '。请在游戏里玩吧！')
     plan['file'] = Path(file).name
     return plan

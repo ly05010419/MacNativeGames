@@ -36,16 +36,36 @@ static NSString *blueprint_json(NSDictionary *object) {
 }
 static NSString *blueprint_lang(void) { return [settings_text("zh","en") isEqualToString:@"zh"]?@"zh":@"en"; }
 
-/* The `blueprints` answer, read again in the background when older than 3 s; the page is redrawn when it comes. */
+/* The game's history as it is in memory, written to <data>/<name> for a job (too big for its command line); nil while
+   the game holds none (the title screen) or the file could not be written. */
+static NSString *blueprint_live_state_file(NSString *name, NSDictionary **stateOut, NSString **whyOut) {
+ NSString *data=blueprint_data_dir();
+ BLHistory h;NSString *why=nil;
+ const char *missing=data?bl_find(&h):"no data folder";
+ NSDictionary *state=missing?nil:bl_state(&h,&why);
+ if(whyOut)*whyOut=missing?@(missing):why;
+ if(stateOut)*stateOut=state;
+ if(!state)return nil;
+ NSString *file=[data stringByAppendingPathComponent:name];
+ NSData *json=[NSJSONSerialization dataWithJSONObject:state options:0 error:NULL];
+ return json&&[json writeToFile:file atomically:YES]?file:nil;
+}
+/* The `blueprints` answer, read again in the background when older than 3 s; the page is redrawn when it comes. While
+   the game holds a history it goes with it (state_file): the answer's `live` is what 导入 writes into, the history of the
+   slot being played, which need not be the newest save (2026-12-06: 导入到 offered slot_01's entries while the game
+   held another slot's, and 导入 refused). */
 static void blueprint_read(void) {
  if(blueprint_reading||(blueprint_read_at&&-blueprint_read_at.timeIntervalSinceNow<3))return;
  NSString *py=blueprint_info(@"MNGBuildPython"),*repo=blueprint_info(@"MNGSourceRepo");
  const char *profile=getenv("TOTK_PROFILE_DIR");
  if(!py||!repo||!profile||!*profile)return;
  blueprint_reading=YES;
+ NSString *liveFile=blueprint_live_state_file(@"blueprint-live-view.json",NULL,NULL);
+ NSMutableDictionary *args=[@{@"profile":@(profile),@"folder":blueprint_folder()} mutableCopy];
+ if(liveFile)args[@"state_file"]=liveFile;
  NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:py];task.currentDirectoryURL=[NSURL fileURLWithPath:repo isDirectory:YES];
  task.arguments=@[@"-B",@"-m",@"tools.builder_jobs",@"tab",@"saves",@"blueprints",@"--app",NSBundle.mainBundle.bundlePath,
-  @"--args",blueprint_json(@{@"profile":@(profile),@"folder":blueprint_folder()})];
+  @"--args",blueprint_json(args)];
  NSMutableDictionary *env=[NSProcessInfo.processInfo.environment mutableCopy];env[@"MNG_LANG"]=blueprint_lang();task.environment=env;
  NSPipe *out=[NSPipe pipe];task.standardOutput=out;task.standardError=[NSFileHandle fileHandleWithNullDevice];
  task.terminationHandler=^(__unused NSTask *done){
@@ -53,6 +73,7 @@ static void blueprint_read(void) {
   id json=[NSJSONSerialization JSONObjectWithData:bytes?:[NSData data] options:0 error:NULL];
   NSDictionary *result=[json isKindOfClass:NSDictionary.class]&&[json[@"result"] isKindOfClass:NSDictionary.class]?json[@"result"]:nil;
   dispatch_async(dispatch_get_main_queue(),^{
+   if(liveFile)[NSFileManager.defaultManager removeItemAtPath:liveFile error:NULL];
    if(result)blueprint_view=result;
    else fprintf(stderr,"[blueprints] the blueprints job answered: %.300s\n",[[NSString alloc] initWithData:bytes?:[NSData data] encoding:NSUTF8StringEncoding].UTF8String?:"");
    blueprint_read_at=[NSDate date];blueprint_reading=NO;settings_refresh_all();
@@ -77,9 +98,23 @@ static NSString *blueprint_parts(NSDictionary *row) {
  id n=row[@"parts"];if(![n isKindOfClass:NSNumber.class])return settings_text("空","empty");
  return [NSString stringWithFormat:settings_text("%@ 个零件","%@ parts"),n];
 }
-/* The history entry at index (nil: none, or not in use). */
+/* The history 导入 writes into: the game's own while it holds one (`live`), else the newest save's. */
+static NSDictionary *blueprint_live_view(void) { id v=blueprint_view[@"live"];return [v isKindOfClass:NSDictionary.class]?v:nil; }
+static NSArray<NSDictionary *> *blueprint_target_list(void) {
+ NSDictionary *live=blueprint_live_view();id v=live?live[@"history"]:blueprint_view[@"history"];
+ return [v isKindOfClass:NSArray.class]?v:@[];
+}
+static id blueprint_target_free(void) { NSDictionary *live=blueprint_live_view();return live?live[@"free"]:blueprint_view[@"free"]; }
+/* Its used entries, newest first (导入到's choices). */
+static NSArray<NSDictionary *> *blueprint_target_entries(void) {
+ NSMutableArray *used=[NSMutableArray array];
+ for(NSDictionary *r in blueprint_target_list())if([r[@"order"] integerValue]>=0)[used addObject:r];
+ [used sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b){return [a[@"order"] compare:b[@"order"]];}];
+ return used;
+}
+/* The entry at index of that history (nil: none, or not in use). */
 static NSDictionary *blueprint_entry(NSInteger index) {
- for(NSDictionary *r in blueprint_list(@"history"))if([r[@"index"] integerValue]==index&&[r[@"order"] integerValue]>=0)return r;
+ for(NSDictionary *r in blueprint_target_list())if([r[@"index"] integerValue]==index&&[r[@"order"] integerValue]>=0)return r;
  return nil;
 }
 /* 导入到: -1 again when the entry chosen is gone from the history. */
@@ -111,23 +146,23 @@ static void blueprint_live_say(NSString *said) {
  blueprint_said=said;blueprint_live_log([@"page: " stringByAppendingString:said?:@"(nothing)"]);settings_refresh_all();
 }
 /* 导入: the history from the game's memory to the job, its answer into the game (blueprint_live.h). */
-static void blueprint_import_live(void) {
+/* finished (may be nil): called once on the main queue with whether it went in and what the page says (the 选择 dialog
+   shows it, user 2026-12-06: "点击导入 显示 导入成功 请在游戏里玩吧"); not called when an import is already under way. */
+static void blueprint_import_live_then(void (^finished)(BOOL ok, NSString *said)) {
+ void (^end)(BOOL, NSString *)=^(BOOL ok, NSString *said){blueprint_live_say(said);if(finished)finished(ok,said);};
  NSString *py=blueprint_info(@"MNGBuildPython"),*repo=blueprint_info(@"MNGSourceRepo"),*data=blueprint_data_dir();
  NSDictionary *file=blueprint_chosen();
  blueprint_live_log([NSString stringWithFormat:@"pressed: file %@, importing %d, place %ld",file[@"path"]?:@"(none)",blueprint_importing,(long)blueprint_replace]);
  if(blueprint_importing)return;
- if(!py||!repo||!data){blueprint_live_say(settings_text("这个 App 没有记录打包用的 Python 或源码目录，用 Launcher 极速更新一次再试","This app has no record of its build Python or source folder: update it once with the Launcher"));return;}
- if(!file){blueprint_live_say(settings_text("没有可导入的蓝图文件：放进蓝图文件夹，或点“选择文件”","No blueprint to import: put one in the folder, or choose a file"));return;}
- BLHistory h;NSString *why=nil;
- const char *missing=bl_find(&h);
- NSDictionary *state=missing?nil:bl_state(&h,&why);
+ if(!py||!repo||!data){end(NO,settings_text("这个 App 没有记录打包用的 Python 或源码目录，用 Launcher 极速更新一次再试","This app has no record of its build Python or source folder: update it once with the Launcher"));return;}
+ if(!file){end(NO,settings_text("没有可导入的蓝图文件：放进蓝图文件夹，或点“选择文件”","No blueprint to import: put one in the folder, or choose a file"));return;}
+ NSDictionary *state=nil;NSString *why=nil;
+ NSString *stateFile=blueprint_live_state_file(@"blueprint-live-state.json",&state,&why);
  if(!state){
-  blueprint_live_log([NSString stringWithFormat:@"the game's history: %s",missing?:why.UTF8String]);
-  blueprint_live_say(settings_text("游戏里还没有建造历史：读取存档、进入游戏后再导入","The game has no Autobuild history yet: load a save, then import"));return;}
- blueprint_live_log([NSString stringWithFormat:@"the game's history: manager %#llx, counter %@",(unsigned long long)h.mgr,state[@"counter"]]);
- NSString *stateFile=[data stringByAppendingPathComponent:@"blueprint-live-state.json"];
- NSData *json=[NSJSONSerialization dataWithJSONObject:state options:0 error:NULL];
- if(![json writeToFile:stateFile atomically:YES]){blueprint_live_say(settings_text("写不了临时文件","Could not write the state file"));return;}
+  blueprint_live_log([@"the game's history: " stringByAppendingString:why?:@"?"]);
+  end(NO,settings_text("游戏里还没有建造历史：读取存档、进入游戏后再导入","The game has no Autobuild history yet: load a save, then import"));return;}
+ blueprint_live_log([NSString stringWithFormat:@"the game's history: counter %@",state[@"counter"]]);
+ if(!stateFile){end(NO,settings_text("写不了临时文件","Could not write the state file"));return;}
  NSMutableDictionary *args=[blueprint_import_args(file[@"path"],getenv("TOTK_PROFILE_DIR")) mutableCopy];args[@"state_file"]=stateFile;
  NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:py];task.currentDirectoryURL=[NSURL fileURLWithPath:repo isDirectory:YES];
  task.arguments=@[@"-B",@"-m",@"tools.builder_jobs",@"tab",@"saves",@"blueprint_live_plan",@"--app",NSBundle.mainBundle.bundlePath,@"--args",blueprint_json(args)];
@@ -149,32 +184,16 @@ static void blueprint_import_live(void) {
    if(!plan){
     id e=[answer isKindOfClass:NSDictionary.class]?answer[@"error"]:nil;
     blueprint_importing=NO;
-    blueprint_live_say([NSString stringWithFormat:settings_text("没有导入：%@","Not imported: %@"),[e description]?:@"?"]);
+    end(NO,[NSString stringWithFormat:settings_text("没有导入：%@","Not imported: %@"),[e description]?:@"?"]);
    }else{
     NSString *failed=bl_write(state,plan);
     if(!failed)blueprint_replace=-1;
     blueprint_importing=NO;
-    blueprint_live_say(failed?[NSString stringWithFormat:settings_text("没有导入：%@","Not imported: %@"),failed]:plan[@"message"]);
+    end(!failed,failed?[NSString stringWithFormat:settings_text("没有导入：%@","Not imported: %@"),failed]:plan[@"message"]);
    }
    blueprint_read_at=nil;blueprint_read();settings_refresh_all();
   });
  };
  NSError *error=nil;
- if(![task launchAndReturnError:&error]){blueprint_importing=NO;blueprint_live_say([NSString stringWithFormat:settings_text("没能导入（%@）","Could not import (%@)"),error.localizedDescription]);}
-}
-static void blueprint_choose_file(void) {
- NSOpenPanel *panel=[NSOpenPanel openPanel];
- panel.canChooseFiles=YES;panel.canChooseDirectories=NO;panel.allowsMultipleSelection=NO;
- panel.allowedFileTypes=@[@"cai"];
- panel.message=settings_text("选择要导入的蓝图（.cai）","Choose the blueprint to import (.cai)");
- panel.prompt=settings_text("选择","Choose");
- NSString *folder=blueprint_folder();
- if(folder){[NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];[panel setDirectoryURL:[NSURL fileURLWithPath:folder isDirectory:YES]];}
- if([panel runModal]!=NSModalResponseOK||!panel.URL)return;
- blueprint_file=panel.URL.path;blueprint_read_at=nil;blueprint_read();settings_refresh_all();
-}
-static void blueprint_open_folder(void) {
- NSString *folder=blueprint_folder();if(!folder)return;
- [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
- [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:folder isDirectory:YES]];
+ if(![task launchAndReturnError:&error]){blueprint_importing=NO;end(NO,[NSString stringWithFormat:settings_text("没能导入（%@）","Could not import (%@)"),error.localizedDescription]);}
 }

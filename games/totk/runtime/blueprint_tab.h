@@ -1,13 +1,14 @@
 /* The 蓝图 page (Tears of the Kingdom 1.4.3 on the Mac; included by settings_panel.h; user 2026-12-06: "蓝图tab 加上 ，列出
    自己的蓝图 可以点击按钮 分享，网站新添加 蓝图分享页面 类似图片分享 大家可以看到", then "网站上 不支持下载 只能用我的 设置
    蓝图tab添加 在 蓝图tab里 列出来网站的分享 用户可以选择 导入都哪里 比如第一个蓝图"; the file import of 2026-12-05 kept).
-   Top: the newest save and how full its Autobuild history is (with how the last import went); 要导入 (the blueprint the
-   import takes: one picked from the site below, or a file, 选择文件 / 打开文件夹); 导入到 (排第一, or 第 N 个: in place of
-   the entry at that place, keeping it, settings_blueprints.h) and 导入 (straight into the game being played, user
-   2026-12-06 "直接生效": blueprint_live.h; 我的蓝图 shows it once the game has saved).
+   Top: the history 导入 writes into (the game's own while a save is loaded, else the newest save's) and how full it is,
+   with how the last import went. There is no file import and no 导入到 row (user 2026-12-06: "去掉这个 用户只能 选择
+   导入 ， 不能导入文件"): 选择 on a shared blueprint asks where it goes, 第 1 to 第 30 of that history (or 排第一), imports
+   it straight into the game being played (blueprint_live.h) and says how it went (user 2026-12-06: "点击 选择 弹框 选择哪个
+   第一到底30 点击导入 显示 导入成功 请在游戏里玩吧"); 我的蓝图 shows it once the game has saved.
    Below, two views. 网站分享: what players shared on the site (blueprint_site.h), newest first, four to a row, the site's
-   picture of each, its player and size; 选择 fetches that blueprint into the blueprints folder (shared-<id>.cai) and makes
-   it the one to import; 更多 for older ones. 我的蓝图: the newest save's history as the game last saved it, in its order,
+   picture of each, its player and size; 选择 fetches that blueprint into the blueprints folder (shared-<id>.cai), then
+   the dialog above; 更多 for older ones. 我的蓝图: the newest save's history as the game last saved it, in its order,
    the game's own picture of each entry when its picture cache has one drawn (profile/cache/0/icon/Draft_NNN.png; the
    game writes empty ones too, and none for an import until it draws it), else the same blueprint's picture on the site
    (by SHA-256: what was imported from there), a star on the favourites, and 分享 / 撤回分享: 分享 sends that one entry, nothing else (the job's `blueprint_export` reads its 6688
@@ -52,24 +53,14 @@ static NSString *blueprint_shared_path(NSString *shareId) {
 -(BOOL)isFlipped{return YES;}
 @end
 
-/* 导入到: a menu with the mouse; with a controller (A, which presses) the next choice. */
-@interface TOTKBlueprintPlacePopUp:NSPopUpButton
-@end
-@implementation TOTKBlueprintPlacePopUp
--(void)performClick:(id)sender{
- (void)sender;if(self.numberOfItems<2)return;
- [self selectItemAtIndex:(self.indexOfSelectedItem+1)%self.numberOfItems];[self sendAction:self.action to:self.target];
-}
-@end
 
 @interface TOTKBlueprintsPage:NSView
-@property(strong) NSTextField *state, *fileLabel, *placeLabel, *status, *note;
-@property(strong) NSButton *chooseButton, *folderButton, *importButton, *siteButton, *mineButton, *moreButton;
-@property(strong) TOTKBlueprintPlacePopUp *place;
+@property(strong) NSTextField *state, *status, *note;
+@property(strong) NSButton *siteButton, *mineButton, *moreButton;
 @property(strong) NSScrollView *scroll;
 @property(strong) TOTKBlueprintsGrid *grid;
 @property(strong) NSArray<TOTKBlueprintCell *> *cells;
-@property(copy) NSString *signature, *placeSignature;      /* what the grid and 导入到 show: made again when it changes */
+@property(copy) NSString *signature;                       /* what the grid shows: made again when it changes */
 @property(strong) NSDictionary<NSString *,NSString *> *shared;   /* my entries' sha256 -> the site's id; nil until read */
 @property(strong) NSArray<NSDictionary *> *siteList;       /* the site's shared blueprints; nil until read */
 @property(copy) NSString *siteNext;                        /* the next page's id, nil at the end */
@@ -85,6 +76,23 @@ static NSString *blueprint_shared_path(NSString *shareId) {
 -(NSString *)siteIdOfSha:(NSString *)sha;
 -(NSArray<NSView *> *)targets;
 @end
+
+/* The 选择 dialog (NSAlert, its pop-up the places): the place's tag, NSNotFound for 取消. */
+static NSInteger blueprint_ask_alert(NSString *title, NSPopUpButton *where) {
+ NSAlert *alert=[NSAlert new];alert.messageText=title;
+ alert.informativeText=settings_text("放到究极建造历史记录的第几个？","Where in the Autobuild history should it go?");
+ alert.accessoryView=where;
+ [alert addButtonWithTitle:settings_text("导入","Import")];[alert addButtonWithTitle:settings_text("取消","Cancel")];
+ return [alert runModal]==NSAlertFirstButtonReturn?where.selectedTag:NSNotFound;
+}
+static void blueprint_tell_alert(NSString *title, NSString *text) {
+ NSAlert *alert=[NSAlert new];alert.messageText=title;alert.informativeText=text;
+ [alert addButtonWithTitle:settings_text("好","OK")];[alert runModal];
+}
+/* tests/settings_panel_probe.m answers these itself (no modal window, no game memory there) */
+static NSInteger (*blueprint_tab_ask)(NSString *title, NSPopUpButton *where)=blueprint_ask_alert;
+static void (*blueprint_tab_tell)(NSString *title, NSString *text)=blueprint_tell_alert;
+static void (*blueprint_tab_import)(void (^finished)(BOOL ok, NSString *said))=blueprint_import_live_then;
 
 static NSTextField *blueprint_tab_label(NSString *text, CGFloat size, CGFloat white, NSTextAlignment align) {
  NSTextField *l=[NSTextField labelWithString:text];l.font=[NSFont systemFontOfSize:size];l.alignment=align;
@@ -153,16 +161,16 @@ static NSString *blueprint_row_text(NSDictionary *row) {
 -(BOOL)chosen{
  NSString *path=self.site?blueprint_shared_path(self.key):nil;return path&&[blueprint_chosen()[@"path"] isEqual:path];
 }
-/* 我的蓝图: 分享, or 撤回分享 when the site has it (green); disabled until the site's list is read. 网站分享: 选择, or 已选择
-   for the one to import (green). 请稍候… while one is under way. */
+/* 我的蓝图: 分享, or 撤回分享 when the site has it (green); disabled until the site's list is read. 网站分享: 选择 (the
+   last one chosen in green; it can be chosen again). 请稍候… while one is under way. */
 -(void)showState{
  if(!self.button)return;
  BOOL busy=[self.owner.busy containsObject:self.key],marked=self.site?[self chosen]:self.owner.shared[self.key]!=nil;
- NSString *title=busy?settings_text("请稍候…","Wait…"):self.site?(marked?settings_text("已选择","Chosen"):settings_text("选择","Choose"))
+ NSString *title=busy?settings_text("请稍候…","Wait…"):self.site?settings_text("选择","Choose")
   :marked?settings_text("撤回分享","Take back"):settings_text("分享","Share");
  if(![self.button.title isEqualToString:title]){self.button.title=title;[self.button sizeToFit];
   NSSize s=self.button.frame.size;self.button.frame=NSMakeRect(self.frame.size.width-BLUEPRINT_TAB_PAD-s.width,BLUEPRINT_TAB_PAD-3,s.width,s.height);}
- BOOL on=!busy&&(self.site?!marked:self.owner.shared!=nil);   /* 分享 first needs the site's list: else it could not tell */
+ BOOL on=!busy&&(self.site||self.owner.shared!=nil);   /* 分享 first needs the site's list: else it could not tell */
  if(self.button.enabled!=on)self.button.enabled=on;
  self.layer.borderWidth=marked?2:0;self.layer.cornerRadius=5;self.layer.borderColor=NSColor.systemGreenColor.CGColor;
 }
@@ -176,27 +184,10 @@ static NSString *blueprint_row_text(NSDictionary *row) {
  self.cells=@[];self.busy=[NSMutableSet set];
  NSTextField *state=blueprint_tab_label(@"",11,0.75,NSTextAlignmentLeft);state.frame=NSMakeRect(18,y-16,W-36,16);[self addSubview:state];self.state=state;
  y-=16+8;
- /* 要导入: the blueprint, 选择文件, 打开文件夹 */
- self.folderButton=blueprint_tab_button(settings_text("打开文件夹","Open folder"),self,@selector(openFolder:));
- self.chooseButton=blueprint_tab_button(settings_text("选择文件","Choose a file"),self,@selector(chooseFile:));
- CGFloat bh=self.folderButton.frame.size.height,x=W-18;
- for(NSButton *b in @[self.folderButton,self.chooseButton]){x-=b.frame.size.width;b.frame=NSMakeRect(x,y-bh,b.frame.size.width,bh);[self addSubview:b];x-=6;}
- NSTextField *file=blueprint_tab_label(@"",12,0.9,NSTextAlignmentLeft);file.lineBreakMode=NSLineBreakByTruncatingMiddle;
- file.frame=NSMakeRect(18,y-bh+floor((bh-17)/2),x-18-4,17);[self addSubview:file];self.fileLabel=file;
- y-=bh+6;
- /* 导入到 and 导入 */
- self.importButton=blueprint_tab_button(settings_text("导入","Import"),self,@selector(importFile:));
- self.importButton.frame=NSMakeRect(W-18-self.importButton.frame.size.width,y-bh,self.importButton.frame.size.width,bh);[self addSubview:self.importButton];
- NSTextField *placeLabel=blueprint_tab_label(settings_text("导入到","Import to"),12,0.9,NSTextAlignmentLeft);[placeLabel sizeToFit];
- placeLabel.frame=NSMakeRect(18,y-bh+floor((bh-17)/2),placeLabel.frame.size.width,17);[self addSubview:placeLabel];self.placeLabel=placeLabel;
- TOTKBlueprintPlacePopUp *place=[[TOTKBlueprintPlacePopUp alloc] initWithFrame:NSMakeRect(NSMaxX(placeLabel.frame)+8,y-bh,
-  NSMinX(self.importButton.frame)-NSMaxX(placeLabel.frame)-8-10,bh) pullsDown:NO];
- place.target=self;place.action=@selector(placeChanged:);place.refusesFirstResponder=YES;[self addSubview:place];self.place=place;
- y-=bh+10;
  /* the two views */
  self.siteButton=blueprint_tab_button(settings_text("网站分享","Shared on the site"),self,@selector(showView:));
  self.mineButton=blueprint_tab_button(settings_text("我的蓝图","My blueprints"),self,@selector(showView:));
- x=14;for(NSButton *b in @[self.siteButton,self.mineButton]){[b setButtonType:NSButtonTypePushOnPushOff];b.frame=NSMakeRect(x,y-bh,b.frame.size.width,bh);[self addSubview:b];x+=b.frame.size.width+6;}
+ CGFloat bh=self.siteButton.frame.size.height,x=14;for(NSButton *b in @[self.siteButton,self.mineButton]){[b setButtonType:NSButtonTypePushOnPushOff];b.frame=NSMakeRect(x,y-bh,b.frame.size.width,bh);[self addSubview:b];x+=b.frame.size.width+6;}
  y-=bh+6;
  CGFloat noteH=30,bottom=8+noteH+4;
  NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(14,bottom,W-28,fmax(0,y-bottom))];
@@ -225,6 +216,7 @@ static NSString *blueprint_row_text(NSDictionary *row) {
 -(void)showTop{
  NSString *save;
  if(!blueprint_view)save=settings_text("正在读存档…","Reading the save…");
+ else if(blueprint_live_view())save=[NSString stringWithFormat:settings_text("游戏里的究极建造历史 %lu / 30 个","The game's Autobuild history %lu / 30"),(unsigned long)blueprint_target_entries().count];
  else if([blueprint_view[@"save_error"] isKindOfClass:NSString.class])save=blueprint_view[@"save_error"];
  else save=[NSString stringWithFormat:settings_text("最新存档 %@ · 究极建造历史 %lu / 30 个","Newest save %@ · Autobuild history %lu / 30"),blueprint_view[@"slot"],(unsigned long)blueprint_entries().count];
  BOOL flash=self.flash&&CACurrentMediaTime()<self.flashUntil;
@@ -233,48 +225,28 @@ static NSString *blueprint_row_text(NSDictionary *row) {
  NSString *text=tail?[NSString stringWithFormat:@"%@ · %@",save,tail]:save;
  if(![self.state.stringValue isEqualToString:text]){self.state.stringValue=text;self.state.toolTip=text;}
  self.state.textColor=flash?NSColor.systemOrangeColor:[NSColor colorWithCalibratedWhite:0.75 alpha:1];
- NSDictionary *f=blueprint_chosen(),*shared=f?[self siteRowOfPath:f[@"path"]]:nil;
- NSString *fileText=!f?settings_text("要导入：在“网站分享”里选一个，或选择文件","To import: choose one shared on the site, or a file")
-  :f[@"error"]?[NSString stringWithFormat:@"%@：%@",f[@"name"],f[@"error"]]
-  :shared?[NSString stringWithFormat:settings_text("要导入：网站分享，%@ 的（%@）","To import: shared by %@ (%@)"),shared[@"name"],blueprint_row_text(shared)]
-  :[NSString stringWithFormat:settings_text("要导入：%@（%@）","To import: %@ (%@)"),f[@"name"],blueprint_row_text(f)];
- if(![self.fileLabel.stringValue isEqualToString:fileText]){self.fileLabel.stringValue=fileText;self.fileLabel.toolTip=f[@"path"]?:fileText;}
- BOOL canImport=f&&!f[@"error"]&&!blueprint_importing;
- if(self.importButton.enabled!=canImport)self.importButton.enabled=canImport;
- [self showPlace];
  NSString *note=blueprint_tab_view==BLUEPRINT_VIEW_SITE
-  ?settings_text("大家在网站上分享的蓝图。点“选择”，再选“导入到”哪个位置（排第一，或替换第 N 个），点“导入”，马上就在究极建造里。","Blueprints players shared on the site. Choose one, pick where it goes (first, or in place of #N), then Import: it is in Autobuild at once.")
+  ?settings_text("大家在网站上分享的蓝图。读档进入游戏后点“选择”，选放到究极建造历史记录的第几个，点“导入”，马上就能在游戏里用。","Blueprints players shared on the site. With a save loaded, Choose one, pick where it goes in the Autobuild history, then Import: it is in the game at once.")
   :settings_text("最新存档里究极建造的历史（游戏上次存档时的），从新到旧。“分享”只上传那一条和它的小图，匿名名字和截图分享一样。没有图的：游戏的图片缓存里还没有它。","Your newest save's Autobuild history as last saved, newest first. Share sends only that blueprint and its small picture, under your screenshots' anonymous name.");
  if(![self.note.stringValue isEqualToString:note])self.note.stringValue=note;
  for(NSButton *b in @[self.siteButton,self.mineButton]){   /* the view shown: on, in the accent colour */
   BOOL on=(b==self.mineButton)==(blueprint_tab_view==BLUEPRINT_VIEW_MINE);
   b.state=on?NSControlStateValueOn:NSControlStateValueOff;b.bezelColor=on?NSColor.controlAccentColor:nil;}
 }
-/* 导入到: 排第一, then each entry in the history's order (made again when the history changes). */
--(void)showPlace{
- NSArray<NSDictionary *> *entries=blueprint_entries();
- NSMutableArray *parts=[NSMutableArray arrayWithObject:blueprint_lang()];
- for(NSDictionary *r in entries)[parts addObject:[NSString stringWithFormat:@"%@/%@/%@/%@",r[@"index"],r[@"order"],r[@"parts"],r[@"favorite"]]];
- [parts addObject:[blueprint_view[@"free"] description]?:@""];
- NSString *signature=[parts componentsJoinedByString:@"|"];
- if(![signature isEqualToString:self.placeSignature?:@"-"]){
-  self.placeSignature=signature;[self.place removeAllItems];
-  BOOL room=[blueprint_view[@"free"] isKindOfClass:NSNumber.class];
-  [self.place addItemWithTitle:room?settings_text("排第一（用一个空位）","First (into a free place)")
-   :settings_text("排第一（历史满了：换掉最旧的、没收藏的）","First (the history is full: the oldest that is not a favourite goes)")];
-  self.place.lastItem.tag=-1;
-  for(NSDictionary *r in entries){
-   [self.place addItemWithTitle:[NSString stringWithFormat:settings_text("第 %ld 个（替换它：%@%@）","#%ld (in place of it: %@%@)"),(long)[r[@"order"] integerValue]+1,
-    blueprint_parts(r),[r[@"favorite"] boolValue]?settings_text("，收藏的",", a favourite"):@""]];
-   self.place.lastItem.tag=[r[@"index"] integerValue];
-  }
+/* The places to import to, into the 选择 dialog's pop-up menu: 排第一 (tag -1), then 第 1 个 to 第 30 个 of
+   the history 导入 writes into, each replacing the entry there (tag: its index). */
+static void blueprint_fill_places(NSPopUpButton *pop) {
+ [pop removeAllItems];
+ BOOL room=[blueprint_target_free() isKindOfClass:NSNumber.class];
+ [pop addItemWithTitle:room?settings_text("排第一（用一个空位）","First (into a free place)")
+  :settings_text("排第一（历史满了：换掉最旧的、没收藏的）","First (the history is full: the oldest that is not a favourite goes)")];
+ pop.lastItem.tag=-1;
+ for(NSDictionary *r in blueprint_target_entries()){
+  [pop addItemWithTitle:[NSString stringWithFormat:settings_text("第 %ld 个（替换它：%@%@）","#%ld (in place of it: %@%@)"),(long)[r[@"order"] integerValue]+1,
+   blueprint_parts(r),[r[@"favorite"] boolValue]?settings_text("，收藏的",", a favourite"):@""]];
+  pop.lastItem.tag=[r[@"index"] integerValue];
  }
- NSInteger tag=blueprint_place();
- if(self.place.selectedTag!=tag)[self.place selectItemWithTag:tag];
- BOOL on=blueprint_view&&!blueprint_view[@"save_error"];
- if(self.place.enabled!=on)self.place.enabled=on;
 }
--(void)placeChanged:(NSPopUpButton *)pop{blueprint_replace=pop.selectedTag;[self showTop];}
 -(void)showStatus{
  NSString *text=@"";
  if(!self.cells.count){
@@ -406,8 +378,8 @@ static NSString *blueprint_row_text(NSDictionary *row) {
  blueprint_fetch_cai(key,blueprint_folder(),^(NSString *path, NSString *error){
   TOTKBlueprintsPage *page=weakSelf;if(!page)return;
   [page.busy removeObject:key];
-  if(path){blueprint_file=path;blueprint_read_at=nil;blueprint_read();
-   [page say:[NSString stringWithFormat:settings_text("已选择 %@ 的蓝图：选好“导入到”，点“导入”","Chose %@'s blueprint: pick where it goes, then Import"),name]];}
+  if(path){blueprint_file=path;blueprint_read_at=nil;blueprint_read();[page showTop];
+   dispatch_async(dispatch_get_main_queue(),^{[weakSelf askWhere:name];});}
   else [page say:[NSString stringWithFormat:settings_text("没有取到：%@","Not fetched: %@"),error]];
   [page showGrid];
  });
@@ -451,17 +423,30 @@ static NSString *blueprint_row_text(NSDictionary *row) {
   });
  });
 }
--(void)chooseFile:(NSButton *)b{(void)b;blueprint_choose_file();[self showTop];[self showGrid];}
--(void)openFolder:(NSButton *)b{(void)b;blueprint_open_folder();}
--(void)importFile:(NSButton *)b{(void)b;NSDictionary *f=blueprint_chosen();
- if(f&&!f[@"error"])blueprint_import_live();
- else blueprint_live_log([NSString stringWithFormat:@"pressed with no file to import: %@",f[@"error"]?:@"(none chosen)"]);
- [self showTop];}
+/* After 选择 (user 2026-12-06: "点击 选择 弹框 选择哪个 第一到底30 点击导入 显示 导入成功 请在游戏里玩吧"): where it goes, from
+   the history the game being played holds, then 导入, then how it went. */
+-(void)askWhere:(NSString *)name{
+ if(!blueprint_live_view()){
+  blueprint_tab_tell(settings_text("还不能导入","Not yet"),settings_text("游戏里还没有建造历史：读取存档、进入游戏后，再点“选择”。","The game has no Autobuild history yet: load a save, then choose again."));
+  return;}
+ NSPopUpButton *where=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,380,26) pullsDown:NO];
+ blueprint_fill_places(where);[where selectItemWithTag:-1];
+ NSInteger place=blueprint_tab_ask([NSString stringWithFormat:settings_text("导入 %@ 的蓝图","Import %@'s blueprint"),name],where);
+ if(place==NSNotFound){[self say:settings_text("没有导入","Not imported")];return;}
+ blueprint_replace=place;
+ __weak TOTKBlueprintsPage *weakSelf=self;
+ blueprint_tab_import(^(BOOL ok, NSString *said){
+  dispatch_async(dispatch_get_main_queue(),^{
+   blueprint_tab_tell(ok?settings_text("导入成功","Imported"):settings_text("没有导入","Not imported"),said?:@"");
+   [weakSelf showTop];
+  });
+ });
+ [self showTop];
+}
 
-/* What a controller reaches: 选择文件, 打开文件夹, 导入到 (A: the next place), 导入, the two views, each tile's button,
-   更多. */
+/* What a controller reaches: the two views, each tile's button, 更多. */
 -(NSArray<NSView *> *)targets{
- NSMutableArray<NSView *> *targets=[NSMutableArray arrayWithObjects:self.chooseButton,self.folderButton,self.place,self.importButton,self.siteButton,self.mineButton,nil];
+ NSMutableArray<NSView *> *targets=[NSMutableArray arrayWithObjects:self.siteButton,self.mineButton,nil];
  for(TOTKBlueprintCell *c in self.cells)if(c.button)[targets addObject:c.button];
  if(self.moreButton.superview)[targets addObject:self.moreButton];
  return targets;

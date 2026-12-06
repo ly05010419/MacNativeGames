@@ -8,13 +8,18 @@ order_after, camera_from, next_picture): the runtime hands it the history as it 
 
 state (from the runtime): order, favorite, picture (30 each), counter, camera_pos and camera_at (30 [x, y, z]), blobs
 (30 base64 strings of 6688 bytes each). The answer: index, place (1 is the newest), replaced (the summary of the entry it
-took the place of, or None), order (all 30), camera_pos, camera_at, picture, counter, cai (base64), blueprint (summary)."""
+took the place of, or None), order (all 30), camera_pos, camera_at, picture, counter, cai (base64), blueprint (summary).
+history_of: the same history in the save's shape, for the page's 导入到 while the game is being played."""
 import base64
 import hashlib
 
 from tools.builder import totk_blueprint as T
 
 FIELDS = ('order', 'favorite', 'picture', 'counter', 'camera_pos', 'camera_at', 'blobs')
+
+
+class Changed(T.BlueprintError):
+    """The entry to replace holds another blueprint now (the page chose it from an older look at the history)."""
 
 
 def _ints(values):
@@ -55,6 +60,25 @@ def summary_of(blob):
         return {'error': str(e)}
 
 
+def history_of(state, icons=None):
+    """The history as the game holds it, in the save's shape (totk_blueprint.Slot.history: index, order, favorite,
+    picture, the summary with sha256 for a used entry, picture_file from `icons`), with free and default_replace as the
+    page's 导入到 takes them: what 导入 writes into while the game is being played (user 2026-12-06, the page offered
+    the newest save's entries while the game held another slot's)."""
+    s = read_state(state)
+    rows = []
+    for i in range(T.ENTRIES):
+        row = {'index': i, 'order': s['order'][i], 'favorite': s['favorite'][i], 'picture': s['picture'][i]}
+        if row['order'] >= 0 and s['blobs'][i][:6] == T.MAGIC:
+            row.update(summary_of(s['blobs'][i]))
+            found = T.picture_file(icons, row['picture']) if icons else None
+            if found:
+                row['picture_file'] = str(found)
+        rows.append(row)
+    return {'history': rows, 'free': T.free_entry(s['order']), 'default_replace': T.oldest_plain(s['order'], s['favorite']),
+            'counter': s['counter']}
+
+
 def plan_live(state, blueprint, replace=None, expect=None, taken=()):
     """What to write into the running game's history for `blueprint` (see the module). expect: the sha256 the entry to
     replace must still have (the page showed it). taken: picture numbers the saves use or cached pictures have."""
@@ -62,7 +86,7 @@ def plan_live(state, blueprint, replace=None, expect=None, taken=()):
     order = s['order']
     index, replacing, newest = T.choose_entry(order, s['favorite'], replace)
     if expect is not None and hashlib.sha256(s['blobs'][index]).hexdigest() != expect:
-        raise T.BlueprintError(f'the game has another blueprint at entry {index} now: choose where to import again')
+        raise Changed(f'the game has another blueprint at entry {index} now: choose where to import again')
     new_order = T.order_after(order, index, newest)
     if sorted(v for v in new_order if v >= 0) != list(range(sum(v >= 0 for v in new_order))):
         raise T.BlueprintError('the history\'s order is not 0, 1, 2 ... after the import')

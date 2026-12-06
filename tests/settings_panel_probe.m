@@ -1505,8 +1505,10 @@ static void mfx_target_probe(void) {
 /* The 蓝图 page (blueprint_tab.h, Tears of the Kingdom 1.4.3) against the inbox's test/local-server.js (BLUEPRINTS_TEST_URL,
    its /v1/shots). 我的蓝图: a save's history of two entries (one with the game's picture, one without), 分享 on the first
    (the blueprint and the picture's JPEG on the site, byte for byte), its mark read back from the site, a save that changed
-   under the page (nothing sent). 网站分享: the shared one listed (mine), 选择 fetches it into the blueprints folder as the
-   one to import; 导入到 goes round 排第一, 第 1 个, 第 2 个 and the import is told that entry and its SHA-256. Then 撤回分享.
+   under the page (nothing sent). 网站分享: the shared one listed (mine), 选择 fetches it into the blueprints folder; with
+   no history in the game it says to load a save; with one (another slot's than the newest save) the dialog offers 排第一
+   and its 第 1 个, 第 2 个, the import is told the place picked and its SHA-256 and the outcome is shown; 取消 imports
+   nothing. Then 撤回分享. The dialog, the outcome and the import are the page's hooks, answered here.
    BLUEPRINTS_TEST_PNG: pictures of the page (-mine, -site). */
 #include <CommonCrypto/CommonDigest.h>
 static NSData *bp_cai(uint8_t tag) {   /* a blueprint as the game keeps one: 6688 bytes, CmbAct, version 2, two parts */
@@ -1533,6 +1535,22 @@ static NSDictionary *bp_export_answer;   /* what the fake export answers */
 static void bp_fake_export(NSInteger index, void (^done)(NSDictionary *, NSString *)) {
     NSDictionary *answer = bp_export_answer;
     dispatch_async(dispatch_get_main_queue(), ^{ done(answer ? [answer dictionaryWithValuesForKeys:answer.allKeys] : nil, answer ? nil : [NSString stringWithFormat:@"no entry %ld", (long)index]); });
+}
+/* the 选择 dialog, the outcome and the import, answered here (blueprint_tab_ask / _tell / _import) */
+static NSArray<NSString *> *bp_asked;     /* the places the dialog offered */
+static NSInteger bp_answer;               /* the place the player picks, NSNotFound: 取消 */
+static NSString *bp_told;                 /* "title: text" of the last message */
+static NSDictionary *bp_import_got;       /* what the import was told (blueprint_import_args) */
+static NSInteger bp_ask(NSString *title, NSPopUpButton *where) {
+    NSMutableArray *titles = [NSMutableArray array]; for (NSMenuItem *i in where.itemArray) [titles addObject:i.title];
+    bp_asked = titles; (void)title;
+    if (bp_answer != NSNotFound) assert([where indexOfItemWithTag:bp_answer] >= 0);
+    return bp_answer;
+}
+static void bp_tell(NSString *title, NSString *text) { bp_told = [NSString stringWithFormat:@"%@: %@", title, text]; }
+static void bp_import(void (^finished)(BOOL, NSString *)) {
+    bp_import_got = blueprint_import_args(blueprint_chosen()[@"path"], "/p");
+    dispatch_async(dispatch_get_main_queue(), ^{ finished(YES, @"Imported: entry 2 of the Autobuild history. Go and play it in the game!"); });
 }
 static void bp_picture(TOTKBlueprintsPage *page, const char *suffix) {
     const char *png = getenv("BLUEPRINTS_TEST_PNG"); if (!png) return;
@@ -1566,6 +1584,7 @@ static void blueprints_probe(void) {
         @{@"index": @3, @"order": @2, @"favorite": @NO, @"picture": @72, @"parts": @2, @"size_m": @5.0, @"sha256": bp_sha(first)}]};
     blueprint_read_at = [NSDate distantFuture];   /* no job: the view above stays */
     blueprint_tab_export = bp_fake_export;
+    blueprint_tab_ask = bp_ask; blueprint_tab_tell = bp_tell; blueprint_tab_import = bp_import;
     window = probe_window();
     window.contentView = [[TOTKInputView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 720)];
     g_settings_page = SETTINGS_PAGE_BLUEPRINTS; settings_show(1);
@@ -1575,7 +1594,8 @@ static void blueprints_probe(void) {
     /* 网站分享 first: nothing shared yet */
     wait_for(^BOOL { return page.siteList != nil; });
     assert(blueprint_tab_view == BLUEPRINT_VIEW_SITE && page.siteButton.state == NSControlStateValueOn && page.cells.count == 0);
-    assert([page.status.stringValue isEqualToString:@"No one has shared a blueprint yet"] && !page.importButton.enabled);
+    assert([page.status.stringValue isEqualToString:@"No one has shared a blueprint yet"]);
+    assert([settingsPanel.controllerTargets[0] isEqual:page.siteButton] && [settingsPanel.controllerTargets[1] isEqual:page.mineButton]);   /* no file import, no 导入到 */
     /* 我的蓝图 */
     [page.mineButton performClick:nil];
     wait_for(^BOOL { return page.shared != nil && page.cells.count == 3; });   /* no board id yet: nothing shared, nothing asked */
@@ -1587,7 +1607,7 @@ static void blueprints_probe(void) {
         for (NSView *box in page.cells[i].subviews) for (NSView *v in box.subviews) if ([v isKindOfClass:NSImageView.class] && ((NSImageView *)v).image) return YES;
         return NO; };
     assert(pictured(1) && !pictured(2));   /* the game's picture; the import has none (nothing on the site yet) */
-    assert([settingsPanel.controllerTargets containsObject:older.button] && [settingsPanel.controllerTargets containsObject:page.place]);
+    assert([settingsPanel.controllerTargets containsObject:older.button]);
     /* 分享 on the entry with the picture: the blueprint and its picture on the site */
     bp_export_answer = @{@"sha256": bp_sha(first), @"cai": [first base64EncodedStringWithOptions:0], @"picture_file": picture};
     [older.button performClick:nil];
@@ -1612,32 +1632,38 @@ static void blueprints_probe(void) {
     wait_for(^BOOL { return ![page.busy containsObject:bp_sha(second)]; });
     assert([page.state.stringValue containsString:@"The save just changed"] && !page.shared[bp_sha(second)]);
     bp_picture(page, "mine");
-    /* 网站分享: the shared one, the player's own; 选择 fetches it into the blueprints folder as the one to import */
+    /* 网站分享: the shared one, the player's own; 选择 fetches it into the blueprints folder */
     [page.siteButton performClick:nil];
     wait_for(^BOOL { return page.siteList.count == 1 && page.cells.count == 1 && !page.siteFetching; });
     TOTKBlueprintCell *shared = page.cells[0];
     assert(shared.site && [shared.row[@"id"] isEqual:shareId] && [shared.row[@"me"] boolValue] && [shared.button.title isEqualToString:@"Choose"]);
-    [shared.button performClick:nil];
     NSString *fetched = [[game stringByAppendingPathComponent:@"blueprints"] stringByAppendingPathComponent:[NSString stringWithFormat:@"shared-%@.cai", shareId]];
-    wait_for(^BOOL { return [blueprint_file isEqual:fetched] && ![page.busy containsObject:shareId]; });
-    assert([[NSData dataWithContentsOfFile:fetched] isEqual:first]);
-    [page refresh];
-    assert([shared.button.title isEqualToString:@"Chosen"] && !shared.button.enabled && shared.layer.borderWidth == 2);
-    assert([page.fileLabel.stringValue hasPrefix:@"To import: shared by"] && page.importButton.enabled);
-    /* 导入到: 排第一, 第 1 个, 第 2 个 (A goes round them); the import told that entry and its SHA-256 */
-    assert(page.place.numberOfItems == 4 && page.place.selectedTag == -1 && [page.place.titleOfSelectedItem hasPrefix:@"First (into a free place)"]);
-    NSDictionary *args = blueprint_import_args(fetched, "/p");
-    assert([args isEqual:(@{@"file": fetched, @"profile": @"/p"})]);
-    [page.place performClick:nil];
-    assert(blueprint_replace == 0 && [page.place.titleOfSelectedItem hasPrefix:@"#1 (in place of it"]);
-    assert([blueprint_import_args(fetched, "/p") isEqual:(@{@"file": fetched, @"profile": @"/p", @"replace": @0, @"expect": bp_sha(second)})]);
-    [page.place performClick:nil];
-    assert(blueprint_replace == 2 && [page.place.titleOfSelectedItem containsString:@"a favourite"]);
-    assert([blueprint_import_args(fetched, "/p")[@"expect"] isEqual:bp_sha(first)]);
-    [page.place performClick:nil]; assert(blueprint_replace == 3);
-    [page.place performClick:nil]; assert(blueprint_replace == -1);
-    [page.place selectItemWithTag:2]; [page placeChanged:page.place];   /* the mouse's choice; kept while the entry is there */
-    [page refresh]; assert(blueprint_replace == 2 && page.place.selectedTag == 2);
+    /* no history in the game yet (the title screen): told to load a save; nothing asked, nothing imported */
+    bp_asked = nil; bp_told = nil; bp_import_got = nil; bp_answer = NSNotFound;
+    [shared.button performClick:nil];
+    wait_for(^BOOL { return bp_told != nil && ![page.busy containsObject:shareId]; });
+    assert([blueprint_file isEqual:fetched] && [[NSData dataWithContentsOfFile:fetched] isEqual:first]);
+    assert([bp_told hasPrefix:@"Not yet: "] && !bp_asked && !bp_import_got);
+    /* the game holds another slot's history than the newest save: the dialog offers its places, 排第一 and 第 1, 第 2 */
+    NSMutableDictionary *live = [blueprint_view mutableCopy];
+    live[@"live"] = @{@"free": [NSNull null], @"history": @[
+        @{@"index": @0, @"order": @1, @"favorite": @NO, @"picture": @40, @"parts": @3, @"sha256": bp_sha(bp_cai(5))},
+        @{@"index": @1, @"order": @0, @"favorite": @YES, @"picture": @41, @"parts": @2, @"sha256": bp_sha(bp_cai(6))}]};
+    blueprint_view = live; [page refresh];
+    assert([page.state.stringValue containsString:@"The game's Autobuild history 2 / 30"]);
+    assert([shared.button.title isEqualToString:@"Choose"] && shared.button.enabled);   /* chosen before: can be chosen again */
+    bp_told = nil; bp_answer = 0;   /* 第 2 个: entry 0 */
+    [shared.button performClick:nil];
+    wait_for(^BOOL { return bp_told != nil; });
+    assert([bp_asked isEqualToArray:(@[@"First (the history is full: the oldest that is not a favourite goes)",
+                                       @"#1 (in place of it: 2 parts, a favourite)", @"#2 (in place of it: 3 parts)"])]);
+    assert([bp_import_got isEqual:(@{@"file": fetched, @"profile": @"/p", @"replace": @0, @"expect": bp_sha(bp_cai(5))})]);
+    assert([bp_told isEqualToString:@"Imported: Imported: entry 2 of the Autobuild history. Go and play it in the game!"]);
+    /* 取消: nothing imported */
+    bp_asked = nil; bp_told = nil; bp_import_got = nil; bp_answer = NSNotFound;
+    [shared.button performClick:nil];
+    wait_for(^BOOL { return bp_asked != nil && ![page.busy containsObject:shareId] && [page.state.stringValue containsString:@"Not imported"]; });
+    assert(!bp_import_got && !bp_told);
     assert([settingsPanel.controllerTargets containsObject:shared.button] && [settingsPanel.controllerTargets containsObject:page.mineButton]);
     bp_picture(page, "site");
     /* 撤回分享 */
