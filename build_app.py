@@ -2498,19 +2498,45 @@ def write_main_build_id(nso, target):
     target.write_text(build_id.hex().upper() + '\n')
 
 
+def carried_rewritten_words(version):
+    """The record of this version's rewrite of main the repository carries (the word offsets and the rewritten image's
+    SHA-256, no game code): every player's rewrite is the same image (rewritten_sha256), so an app whose work folder no
+    longer has the retail main still gets its record (user 2026-12-06: "如果用户删除了 原版main 也没事"). Made with
+    games/totk/scripts/rewritten_words.py from the verified retail and rewritten mains; tests/test_rewritten_words.py
+    checks each against expected-*.json, so a rewriter that changes the image asks for them again."""
+    return (BOTW if version.startswith('botw') else GAME) / f'assets/rewritten-words/{version}.bin'
+
+
 def write_rewritten_words(retail, res, version, game):
     """The cheats' record of the words of main the app changed (scripts/rewritten_words.py, read by runtime/cheats.c: a
     cheat writes main's code only over retail words). Tears of the Kingdom and Breath of the Wild, the games with the 金手指
-    page. retail: the verified retail main of the work folder; the rewritten image is the app's own copy."""
+    page. retail: the verified retail main of the work folder, compared with the app's own rewritten image; without it
+    (a work folder made again from the app), the carried record of the same image (carried_rewritten_words)."""
     if game not in ('totk', 'botw'):
         return
-    patched = res / f'rewritten/{version}/main.patched.bin'
-    if not (retail.is_file() and patched.is_file()):
-        say(f'   no {retail if not retail.is_file() else patched}: no cheat record, so cheats will not change main\'s code')
-        return
     import rewritten_words
-    count = rewritten_words.write(retail, patched, res / f'extracted/{version}/exefs/main.rewritten-words')
-    say(f'   cheats: {count} words of main are the app\'s own (main.rewritten-words)')
+    patched = res / f'rewritten/{version}/main.patched.bin'
+    out = res / f'extracted/{version}/exefs/main.rewritten-words'
+    if not patched.is_file():
+        say(f'   no {patched}: no cheat record, so cheats will not change main\'s code')
+        return
+    if retail.is_file():
+        count = rewritten_words.write(retail, patched, out)
+        say(f'   cheats: {count} words of main are the app\'s own (main.rewritten-words)')
+        return
+    carried = carried_rewritten_words(version)
+    record = carried.read_bytes() if carried.is_file() else b''
+    digest, words = rewritten_words.decode(record) if record else (None, [])
+    if digest != sha256(patched):
+        say(f'   no {retail}, and the app\'s main is not the rewrite {carried.name} records (an ExeFS mod?): no cheat record, '
+            'so cheats will not change main\'s code (a full update with the game file makes it)')
+        return
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + '.tmp')
+    tmp.write_bytes(record)
+    tmp.replace(out)
+    say(f'   cheats: {len(words)} words of main are the app\'s own (main.rewritten-words, the record this repository carries '
+        f'for {version}: no retail main needed)')
 
 
 def app_modules(version):
