@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -34,6 +35,37 @@ from game_slot import GameSlot
 # no GPU cost. The runtime's own compiles (nvn_mtl.m totk_precise_opts, a variant no library holds) go through
 # MTLCompileOptions, which has no such option: a shader first met in play is compiled without it until the next build.
 METAL_FLAGS = [*BASE_METAL_FLAGS, "-fpreserve-invariance", "-fwrapv"]
+
+# spirv-cross emits OpUMulExtended / OpSMulExtended via a [[clang::optnone]] template because Metal's compiler may fail on
+# an inlined mulhi (spirv_msl.cpp SPVFuncImplMulExtended). Switch 2 shaders divide by constants through the high word of
+# such a product (Ocarina of Time: 3,390 shaders, mostly scalar uint by a power of two). Adding always_inline scalar uint
+# and int overloads that take the halves of the 64-bit product (no mulhi) lets Metal fold constant divisions while vectors
+# keep the template. From seedds/nxnative PR #1741 (MIT, 37f076a5).
+MUL_EXTENDED_HELPER = re.compile(
+    r'template<typename T, typename U, typename V>\s*'
+    r'\[\[clang::optnone\]\] T spvMulExtended\(V l, V r\)\s*\{\s*'
+    r'return T\{U\(l \* r\), U\(mulhi\(l, r\)\)\};\s*\}\n'
+)
+MUL_EXTENDED_SCALAR = ''.join(
+    f'template<typename T, typename U> static inline __attribute__((always_inline)) '
+    f'T spvMulExtended({t} l, {t} r) {{ {w} p = {w}(l) * {w}(r); return T{{U(p), U(p >> 32)}}; }}\n'
+    for t, w in (('uint', 'ulong'), ('int', 'long'))
+)
+MSL_TRANSFORM_VERSION = 'mul_extended_v1'
+
+
+def mul_extended(msl):
+    """Insert always_inline scalar uint/int spvMulExtended overloads beside spirv-cross's optnone template."""
+    found = list(MUL_EXTENDED_HELPER.finditer(msl)) if 'spvMulExtended' in msl else []
+    if len(found) != 1 or 'spvMulExtended(uint l, uint r)' in msl:
+        return msl
+    return msl[:found[0].end()] + MUL_EXTENDED_SCALAR + msl[found[0].end():]
+
+
+def needs_mul_extended(path):
+    """Whether a translated MSL file matches spirv-cross's spvMulExtended helper and would be rewritten."""
+    text = path.read_text(encoding='utf-8', errors='surrogateescape')
+    return 'spvMulExtended' in text and mul_extended(text) != text
 
 
 def digest(path):
@@ -116,6 +148,8 @@ def main():
     prior = json.loads(manifest.read_text()) if manifest.exists() else {}
     known = prior.get('files', {}) if prior.get('compiler') == identity else {}
     parser_depths = dict(prior.get('parser_depths', {})) if known else {}
+    prior_transform = prior.get('msl_transform') if known else None
+    transformed_libs = set(prior.get('msl_transformed', [])) if prior_transform == MSL_TRANSFORM_VERSION else set()
     todo, source_hashes = {}, {}
     # A source the seed recorded as checked (prepare_ns2_seed.py record_verified) keeps that digest; the rest, and every
     # library not recorded as unchanged, are hashed on all cores (one thread took minutes per build).
@@ -131,9 +165,14 @@ def main():
             read[0] += 1
             return digest(src)
         source_digests = list(pool.map(source_digest, sources))
+        sha_to_src = {}
+        for src, sha in zip(sources, source_digests):
+            sha_to_src.setdefault(sha, src)
         def lib_ok(sha):
             lib = a.out/f'{sha}.metallib'
             if not (lib.is_file() and lib.name in known):
+                return False
+            if prior_transform != MSL_TRANSFORM_VERSION and needs_mul_extended(sha_to_src[sha]):
                 return False
             entry = lib_record.get(lib.name)
             try:
@@ -157,34 +196,52 @@ def main():
     def compile_one(item):
         digest, src = item
         partial = a.out/f'{digest}.partial'
-        r = subprocess.run([metal, *METAL_FLAGS, '-o', partial, src], capture_output=True, text=True, env=env)
-        parser_depth = None
-        if r.returncode and 'bracket nesting level exceeded maximum of 256' in r.stderr:
-            # Two genuine OOT shaders have deeper structured control flow. This
-            # changes only the compiler's parser limit, not their code or math.
-            partial.unlink(missing_ok=True)
-            parser_depth = 1024
-            r = subprocess.run([metal, *METAL_FLAGS, '-fbracket-depth=1024', '-o', partial, src],
-                               capture_output=True, text=True, env=env)
-        if r.returncode:
-            partial.unlink(missing_ok=True)
-            (a.out/f'{digest}.metallib').unlink(missing_ok=True)
-            return digest, parser_depth, f'{src.name}\n{r.stdout}{r.stderr}'
-        partial.replace(a.out/f'{digest}.metallib')
-        return digest, parser_depth, None
+        text = src.read_text(encoding='utf-8', errors='surrogateescape')
+        patched = mul_extended(text)
+        transformed = patched != text
+        temp_src = None
+        compile_src = src
+        try:
+            if transformed:
+                temp_src = a.out/f'{digest}.patched.metal'
+                temp_src.write_text(patched, encoding='utf-8', errors='surrogateescape')
+                compile_src = temp_src
+            r = subprocess.run([metal, *METAL_FLAGS, '-o', partial, compile_src], capture_output=True, text=True, env=env)
+            parser_depth = None
+            if r.returncode and 'bracket nesting level exceeded maximum of 256' in r.stderr:
+                # Two genuine OOT shaders have deeper structured control flow. This
+                # changes only the compiler's parser limit, not their code or math.
+                partial.unlink(missing_ok=True)
+                parser_depth = 1024
+                r = subprocess.run([metal, *METAL_FLAGS, '-fbracket-depth=1024', '-o', partial, compile_src],
+                                   capture_output=True, text=True, env=env)
+            if r.returncode:
+                partial.unlink(missing_ok=True)
+                (a.out/f'{digest}.metallib').unlink(missing_ok=True)
+                return digest, parser_depth, transformed, f'{src.name}\n{r.stdout}{r.stderr}'
+            partial.replace(a.out/f'{digest}.metallib')
+            return digest, parser_depth, transformed, None
+        finally:
+            if temp_src is not None:
+                temp_src.unlink(missing_ok=True)
 
     failed, done = [], 0
     os.environ.setdefault('TOTK_GAME_SLOT_DIR', str(Path.home() / 'Library/Application Support/MacNativeGames/TOTK/game-slot'))
     with GameSlot(owner='build', purpose='OOT offline Metal libraries', expect_seconds=1800):
         with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-            for source_hash, parser_depth, f in pool.map(compile_one, todo.items()):
+            for source_hash, parser_depth, transformed, f in pool.map(compile_one, todo.items()):
                 done += 1
                 if parser_depth:
                     parser_depths[source_hash + '.metallib'] = parser_depth
                 if f:
                     failed.append(f)
+                    transformed_libs.discard(source_hash + '.metallib')
                 else:
                     made.add(source_hash)
+                    if transformed:
+                        transformed_libs.add(source_hash + '.metallib')
+                    else:
+                        transformed_libs.discard(source_hash + '.metallib')
                 if done % 250 == 0:
                     print(f'  {done} / {len(todo)}', flush=True)
     log = a.out/'failed.log'
@@ -223,8 +280,11 @@ def main():
         others = [(name, expected) for name, expected in known.items()
                   if name not in files and Path(name).name == name and name.endswith('.metallib')]
         files.update({name: d for (name, _), d in zip(others, pool.map(variant_digest, others, chunksize=256)) if d})
+    msl_transform = None if a.only and prior_transform != MSL_TRANSFORM_VERSION else MSL_TRANSFORM_VERSION
     report = dict(schema=1, compiler=identity, complete=not failed, subset=bool(a.only), sources=source_hashes, files=files,
                   parser_depths={k: v for k, v in parser_depths.items() if k in files},
+                  msl_transform=msl_transform,
+                  msl_transformed=sorted(transformed_libs & set(files)),
                   preparation_sha256=digest(Path(__file__).resolve()))
     partial = manifest.with_suffix('.partial')
     partial.write_text(json.dumps(report, indent=2) + '\n')
