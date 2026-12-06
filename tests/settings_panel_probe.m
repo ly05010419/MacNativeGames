@@ -700,7 +700,7 @@ static void shots_probe(void) {
     TOTKShotsPage *page = shots_page();
     assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_SHOTS && settingsPanel.tabs.selectedSegment == SETTINGS_PAGE_SHOTS && !page.hidden);
     assert([[settingsPanel.tabs labelForSegment:SETTINGS_PAGE_SHOTS] isEqualToString:@"Screenshots"] && SETTINGS_PAGE_SHOTS == SETTINGS_PAGE_BOARD + 1);
-    assert(settingsPanel.tabs.segmentCount == settings_pages() && settings_tab_page(settings_pages() - 1) == (vr_enabled() ? SETTINGS_PAGE_VR : SETTINGS_HAS_CLARITY ? SETTINGS_PAGE_CLARITY : SETTINGS_HAS_CHARACTERS && SETTINGS_SHOW_CHARACTERS ? SETTINGS_PAGE_CHARACTERS : SETTINGS_PAGE_SHOTS));
+    assert(settingsPanel.tabs.segmentCount == settings_pages() && settings_tab_page(settings_pages() - 1) == (vr_enabled() ? SETTINGS_PAGE_VR : SETTINGS_HAS_BLUEPRINTS ? SETTINGS_PAGE_BLUEPRINTS : SETTINGS_HAS_CLARITY ? SETTINGS_PAGE_CLARITY : SETTINGS_HAS_CHARACTERS && SETTINGS_SHOW_CHARACTERS ? SETTINGS_PAGE_CHARACTERS : SETTINGS_HAS_CHEATS ? SETTINGS_PAGE_CHEATS : SETTINGS_PAGE_SHOTS));
     for (int t = 0; t < settings_pages(); t++) assert(settings_tab_page(t) != SETTINGS_PAGE_CHARACTERS || SETTINGS_SHOW_CHARACTERS);   /* hidden (user 2026-12-06) */
 #if SETTINGS_HAS_CLARITY
     {   /* the 画面清晰度 page (settings_clarity.h): four rows; what is in force read from the mod library's record */
@@ -1501,6 +1501,150 @@ static void mfx_target_probe(void) {
     fakeVrEnabled = 0;
     puts("pass: mfx target rows");
 }
+#if SETTINGS_HAS_BLUEPRINTS
+/* The 蓝图 page (blueprint_tab.h, Tears of the Kingdom 1.4.3) against the inbox's test/local-server.js (BLUEPRINTS_TEST_URL,
+   its /v1/shots). 我的蓝图: a save's history of two entries (one with the game's picture, one without), 分享 on the first
+   (the blueprint and the picture's JPEG on the site, byte for byte), its mark read back from the site, a save that changed
+   under the page (nothing sent). 网站分享: the shared one listed (mine), 选择 fetches it into the blueprints folder as the
+   one to import; 导入到 goes round 排第一, 第 1 个, 第 2 个 and the import is told that entry and its SHA-256. Then 撤回分享.
+   BLUEPRINTS_TEST_PNG: pictures of the page (-mine, -site). */
+#include <CommonCrypto/CommonDigest.h>
+static NSData *bp_cai(uint8_t tag) {   /* a blueprint as the game keeps one: 6688 bytes, CmbAct, version 2, two parts */
+    NSMutableData *d = [NSMutableData dataWithLength:6688]; uint8_t *b = d.mutableBytes;
+    memcpy(b, "CmbAct", 6); b[8] = 2; b[9] = 2; b[10] = 1; b[0x1900] = tag;
+    const char *names[] = {"SpObj_WindGenerator_A_01", "AsbObj_WoodRectangle_A_LL_01"};
+    for (int i = 0; i < 2; i++) memcpy(b + 0xc + 0x118 * i + 0x98, names[i], strlen(names[i]));
+    float box[6] = {0, 0, 0, 3, 4, 0}; memcpy(b + 0x1800, box, sizeof box);
+    return d;
+}
+static NSString *bp_sha(NSData *d) {
+    unsigned char h[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(d.bytes, (CC_LONG)d.length, h);
+    NSMutableString *s = [NSMutableString string]; for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [s appendFormat:@"%02x", h[i]];
+    return s;
+}
+static NSData *bp_got(NSString *url) {   /* a GET from the local server, waited for */
+    __block NSData *got = nil; __block BOOL done = NO;
+    [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:url] completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+        got = !e && [(NSHTTPURLResponse *)r statusCode] == 200 ? data : nil; done = YES; }] resume];
+    wait_for(^BOOL { return done; });
+    return got;
+}
+static NSDictionary *bp_export_answer;   /* what the fake export answers */
+static void bp_fake_export(NSInteger index, void (^done)(NSDictionary *, NSString *)) {
+    NSDictionary *answer = bp_export_answer;
+    dispatch_async(dispatch_get_main_queue(), ^{ done(answer ? [answer dictionaryWithValuesForKeys:answer.allKeys] : nil, answer ? nil : [NSString stringWithFormat:@"no entry %ld", (long)index]); });
+}
+static void bp_picture(TOTKBlueprintsPage *page, const char *suffix) {
+    const char *png = getenv("BLUEPRINTS_TEST_PNG"); if (!png) return;
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+    NSView *v = settingsPanel; NSBitmapImageRep *rep = [v bitmapImageRepForCachingDisplayInRect:v.bounds]; [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
+    NSString *path = [[@(png) stringByDeletingPathExtension] stringByAppendingFormat:@"-%s.png", suffix];
+    [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
+    (void)page;
+}
+static void blueprints_probe(void) {
+    const char *dir = getenv("SETTINGS_TEST_DIR"), *server = getenv("BLUEPRINTS_TEST_URL"); assert(dir && server);
+    NSString *game = [@(dir) stringByAppendingPathComponent:@"bp/TOTK"];
+    assert([NSFileManager.defaultManager createDirectoryAtPath:game withIntermediateDirectories:YES attributes:nil error:nil]);
+    setenv("TOTK_BOARD_DIR", game.fileSystemRepresentation, 1); setenv("TOTK_SHOT_URL", server, 1);
+    setenv("TOTK_PROFILE_DIR", [game stringByAppendingPathComponent:@"profile"].fileSystemRepresentation, 1);   /* <data> = game */
+    setenv("TOTK_CONTROLS", [@(dir) stringByAppendingPathComponent:@"controls.txt"].UTF8String, 1);
+    NSString *base = [@(server) stringByDeletingLastPathComponent];   /* .../v1 */
+    /* the game's picture of the first entry: a 320x180 PNG with alpha, as the game writes them */
+    NSString *picture = [@(dir) stringByAppendingPathComponent:@"Draft_061.png"];
+    NSBitmapImageRep *png = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:320 pixelsHigh:180 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+                                                                colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    for (int y = 0; y < 180; y++) for (int x = 0; x < 320; x++) { NSUInteger px[4] = {(NSUInteger)x * 255 / 320, 120, (NSUInteger)y * 255 / 180, 255}; [png setPixel:px atX:x y:y]; }
+    assert([[png representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:picture atomically:YES]);
+    NSData *first = bp_cai(1), *second = bp_cai(2);
+    blueprint_view = @{@"slot": @"slot_02", @"free": @1, @"files": @[], @"history": @[
+        @{@"index": @0, @"order": @0, @"favorite": @NO, @"picture": @30, @"parts": @2, @"size_m": @5.0, @"sha256": bp_sha(second)},
+        @{@"index": @1, @"order": @-1, @"favorite": @NO, @"picture": @-1},
+        @{@"index": @2, @"order": @1, @"favorite": @YES, @"picture": @61, @"parts": @2, @"size_m": @5.0, @"sha256": bp_sha(first), @"picture_file": picture,
+          @"actors": @[@{@"actor": @"SpObj_WindGenerator_A_01", @"count": @1}]}]};
+    blueprint_read_at = [NSDate distantFuture];   /* no job: the view above stays */
+    blueprint_tab_export = bp_fake_export;
+    window = probe_window();
+    window.contentView = [[TOTKInputView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 720)];
+    g_settings_page = SETTINGS_PAGE_BLUEPRINTS; settings_show(1);
+    TOTKBlueprintsPage *page = (TOTKBlueprintsPage *)settingsPanel.pages[SETTINGS_PAGE_BLUEPRINTS];
+    assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_BLUEPRINTS && !page.hidden);
+    assert([[settingsPanel.tabs labelForSegment:settings_page_tab(SETTINGS_PAGE_BLUEPRINTS)] isEqualToString:@"Blueprints"]);
+    /* 网站分享 first: nothing shared yet */
+    wait_for(^BOOL { return page.siteList != nil; });
+    assert(blueprint_tab_view == BLUEPRINT_VIEW_SITE && page.siteButton.state == NSControlStateValueOn && page.cells.count == 0);
+    assert([page.status.stringValue isEqualToString:@"No one has shared a blueprint yet"] && !page.importButton.enabled);
+    /* 我的蓝图 */
+    [page.mineButton performClick:nil];
+    wait_for(^BOOL { return page.shared != nil && page.cells.count == 2; });   /* no board id yet: nothing shared, nothing asked */
+    TOTKBlueprintCell *newest = page.cells[0], *older = page.cells[1];
+    assert([newest.row[@"index"] isEqual:@0] && [older.row[@"index"] isEqual:@2]);   /* newest first */
+    assert([older.button.title isEqualToString:@"Share"] && older.button.enabled && [newest.button.title isEqualToString:@"Share"]);
+    assert([page.state.stringValue containsString:@"slot_02"] && [page.state.stringValue containsString:@"2 / 30"]);
+    assert([settingsPanel.controllerTargets containsObject:older.button] && [settingsPanel.controllerTargets containsObject:page.place]);
+    /* 分享 on the entry with the picture: the blueprint and its picture on the site */
+    bp_export_answer = @{@"sha256": bp_sha(first), @"cai": [first base64EncodedStringWithOptions:0], @"picture_file": picture};
+    [older.button performClick:nil];
+    wait_for(^BOOL { return page.shared[bp_sha(first)] != nil; });
+    NSString *shareId = page.shared[bp_sha(first)], *me = totk_board_id(NO);
+    assert(me && [older.button.title isEqualToString:@"Take back"] && [page.state.stringValue containsString:@"Shared"]);
+    NSData *list = bp_got([base stringByAppendingString:@"/blueprints?game=totk"]);
+    NSDictionary *listed = [NSJSONSerialization JSONObjectWithData:list options:0 error:nil][@"data"][@"blueprints"][0];
+    assert([listed[@"id"] isEqual:shareId] && [listed[@"picture"] boolValue] && [listed[@"parts"] isEqual:@2] && ![listed[@"me"] boolValue]);
+    assert(!bp_got([NSString stringWithFormat:@"%@/blueprints/%@?what=cai", base, shareId]));   /* no download without the game's id */
+    assert([bp_got([NSString stringWithFormat:@"%@/blueprints/%@?what=cai&me=%@", base, shareId, me]) isEqual:first]);
+    NSData *thumb = bp_got([NSString stringWithFormat:@"%@/blueprints/%@?what=thumb", base, shareId]);
+    assert(thumb.length > 3 && ((const uint8_t *)thumb.bytes)[0] == 0xff && ((const uint8_t *)thumb.bytes)[1] == 0xd8);
+    NSBitmapImageRep *back = [NSBitmapImageRep imageRepWithData:thumb]; assert(back.pixelsWide == 320 && back.pixelsHigh == 180);
+    /* the mark read back from the site (the page shown again a minute later) */
+    page.shared = nil; page.fetchedAt = 0; [page refresh];
+    wait_for(^BOOL { return page.shared != nil && !page.fetching; });
+    assert([page.shared[bp_sha(first)] isEqual:shareId] && page.shared.count == 1 && older.layer.borderWidth == 2);
+    /* the save changed under the page: nothing sent */
+    bp_export_answer = @{@"sha256": bp_sha(bp_cai(9)), @"cai": [bp_cai(9) base64EncodedStringWithOptions:0]};
+    [newest.button performClick:nil];
+    wait_for(^BOOL { return ![page.busy containsObject:bp_sha(second)]; });
+    assert([page.state.stringValue containsString:@"The save just changed"] && !page.shared[bp_sha(second)]);
+    bp_picture(page, "mine");
+    /* 网站分享: the shared one, the player's own; 选择 fetches it into the blueprints folder as the one to import */
+    [page.siteButton performClick:nil];
+    wait_for(^BOOL { return page.siteList.count == 1 && page.cells.count == 1 && !page.siteFetching; });
+    TOTKBlueprintCell *shared = page.cells[0];
+    assert(shared.site && [shared.row[@"id"] isEqual:shareId] && [shared.row[@"me"] boolValue] && [shared.button.title isEqualToString:@"Choose"]);
+    [shared.button performClick:nil];
+    NSString *fetched = [[game stringByAppendingPathComponent:@"blueprints"] stringByAppendingPathComponent:[NSString stringWithFormat:@"shared-%@.cai", shareId]];
+    wait_for(^BOOL { return [blueprint_file isEqual:fetched] && ![page.busy containsObject:shareId]; });
+    assert([[NSData dataWithContentsOfFile:fetched] isEqual:first]);
+    [page refresh];
+    assert([shared.button.title isEqualToString:@"Chosen"] && !shared.button.enabled && shared.layer.borderWidth == 2);
+    assert([page.fileLabel.stringValue hasPrefix:@"To import: shared by"] && page.importButton.enabled);
+    /* 导入到: 排第一, 第 1 个, 第 2 个 (A goes round them); the import told that entry and its SHA-256 */
+    assert(page.place.numberOfItems == 3 && page.place.selectedTag == -1 && [page.place.titleOfSelectedItem hasPrefix:@"First (into a free place)"]);
+    NSDictionary *args = blueprint_import_args(fetched, "/p");
+    assert([args isEqual:(@{@"file": fetched, @"profile": @"/p"})]);
+    [page.place performClick:nil];
+    assert(blueprint_replace == 0 && [page.place.titleOfSelectedItem hasPrefix:@"#1 (in place of it"]);
+    assert([blueprint_import_args(fetched, "/p") isEqual:(@{@"file": fetched, @"profile": @"/p", @"replace": @0, @"expect": bp_sha(second)})]);
+    [page.place performClick:nil];
+    assert(blueprint_replace == 2 && [page.place.titleOfSelectedItem containsString:@"a favourite"]);
+    assert([blueprint_import_args(fetched, "/p")[@"expect"] isEqual:bp_sha(first)]);
+    [page.place performClick:nil]; assert(blueprint_replace == -1);
+    [page.place selectItemWithTag:2]; [page placeChanged:page.place];   /* the mouse's choice; kept while the entry is there */
+    [page refresh]; assert(blueprint_replace == 2 && page.place.selectedTag == 2);
+    assert([settingsPanel.controllerTargets containsObject:shared.button] && [settingsPanel.controllerTargets containsObject:page.mineButton]);
+    bp_picture(page, "site");
+    /* 撤回分享 */
+    [page.mineButton performClick:nil];
+    wait_for(^BOOL { return page.cells.count == 2 && page.cells[1].button.enabled; });
+    older = page.cells[1];
+    [older.button performClick:nil];
+    wait_for(^BOOL { return page.shared[bp_sha(first)] == nil && ![page.busy containsObject:bp_sha(first)]; });
+    assert([older.button.title isEqualToString:@"Share"] && [page.state.stringValue containsString:@"Taken back"]);
+    list = bp_got([base stringByAppendingString:@"/blueprints?game=totk"]);
+    assert([[NSJSONSerialization JSONObjectWithData:list options:0 error:nil][@"data"][@"blueprints"] count] == 0);
+    settings_show(0);
+}
+#endif
 int main(int argc, const char **argv) { @autoreleasepool {
     setenv("TOTK_BOARD_URL", "http://127.0.0.1:9/v1/board", 1);   /* the 排行榜 page reads no real board in a test */
     setenv("TOTK_SHOT_URL", "http://127.0.0.1:9/v1/shots", 1);    /* nor the 截图分享 page real pictures */
@@ -1555,6 +1699,9 @@ int main(int argc, const char **argv) { @autoreleasepool {
     snprintf(fakeUsers[1].name, sizeof fakeUsers[1].name, "Zelda");
     for (int i = 0; i < 2; i++) { arc4random_buf(&fakeUsers[i].lo, sizeof fakeUsers[i].lo); arc4random_buf(&fakeUsers[i].hi, sizeof fakeUsers[i].hi); }
     if (argc == 2 && !strcmp(argv[1], "mfx-target")) { mfx_target_probe(); return 0; }
+#if SETTINGS_HAS_BLUEPRINTS
+    if (argc == 2 && !strcmp(argv[1], "blueprints")) { blueprints_probe(); puts("pass: blueprints page with the server"); return 0; }
+#endif
     if (argc == 2 && !strcmp(argv[1], "shots")) { shots_probe(); puts(getenv("SHOTS_TEST_URL") ? "pass: screenshots page with pictures" : "pass: screenshots page"); return 0; }
     if (argc == 2 && !strcmp(argv[1], "nick")) { nick_probe(); puts(getenv("NICK_TEST_URL") ? "pass: nickname with the server" : "pass: nickname"); return 0; }
     if (argc == 2 && !strcmp(argv[1], "contrib")) { contrib_probe(); puts(getenv("CONTRIB_TEST_URL") ? "pass: contribution page with the server" : "pass: contribution page"); return 0; }

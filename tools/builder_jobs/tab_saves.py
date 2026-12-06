@@ -12,7 +12,8 @@ backups made into the shared folder before are moved into their games' folders w
 
 Actions: state() -> the save sources and the backups; backup(kind, title_id, root, label) -> the new backup;
 plan(backup) -> what a restore of that folder does; restore(backup, plan_id) -> what it did; reveal(path) -> opens the
-backup folder (or a backup) in the Finder."""
+backup folder (or a backup) in the Finder; blueprints(), blueprint_export(index) and blueprint_import(file) for Tears of the Kingdom's
+蓝图 page (saves_blueprints.py)."""
 import fcntl
 import hashlib
 import json
@@ -236,4 +237,7 @@ def reveal(ctx, path=None):
     return {'opened': str(folder)}
 
 
-ACTIONS = {'state': state, 'backup': backup, 'plan': plan, 'restore': restore, 'reveal': reveal}
+from tools.builder_jobs.saves_blueprints import blueprint_export, blueprint_import, blueprints   # noqa: E402 (Tears of the Kingdom's 蓝图 page)
+
+ACTIONS = {'state': state, 'backup': backup, 'plan': plan, 'restore': restore, 'reveal': reveal,
+           'blueprints': blueprints, 'blueprint_export': blueprint_export, 'blueprint_import': blueprint_import}

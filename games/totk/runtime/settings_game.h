@@ -118,6 +118,7 @@
 #define SETTINGS_HAS_CHARACTERS 1
 #if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
 #define SETTINGS_HAS_CLARITY 1   /* the 画面清晰度 page (settings_clarity.h; user 2026-12-05) */
+#define SETTINGS_HAS_BLUEPRINTS 1   /* the 蓝图 page (settings_blueprints.h; user 2026-12-05) */
 #endif
 #define SETTINGS_GAMEBANANA_GAME 7617
 #define SETTINGS_GAMEBANANA_CHARACTERS 36350
@@ -811,6 +812,9 @@ static void settings_picture_rows(NSMutableArray<TOTKSettingRow *> *rows, int mo
 
 #if SETTINGS_HAS_CLARITY
 #include "settings_clarity.h"   /* the 画面清晰度 page's rows */
+#endif
+#if SETTINGS_HAS_BLUEPRINTS
+#include "settings_blueprints.h"   /* the 蓝图 page's save reading and import (blueprint_tab.h draws the page) */
 #endif
 static NSArray<TOTKSettingRow *> *settings_rows(void) {
  NSMutableArray<TOTKSettingRow *> *rows=[NSMutableArray array];

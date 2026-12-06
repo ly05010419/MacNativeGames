@@ -120,6 +120,34 @@ class SettingsPanel(unittest.TestCase):
                 self.assertIn('pass: supported VR settings rows', result.stdout)
 
     @unittest.skipUnless(HAS_INBOX, 'needs node and the shader inbox (SHADER_INBOX_DIR) with npm install')
+    def test_blueprints_page_shares(self):
+        """The 蓝图 page (Tears of the Kingdom 1.4.3) against the inbox's test/local-server.js: the history listed, one entry
+        shared with its picture, its mark read back, a changed save refused, taken back. BLUEPRINTS_TEST_PNG=<path.png>
+        keeps a picture of the page."""
+        compiler = shutil.which('clang')
+        if not compiler:
+            self.skipTest('clang is required')
+        gfx = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / 'settings-panel-blueprints'
+            build = subprocess.run([compiler, '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations',
+                                    '-I' + str(gfx / 'include'), '-Wl,-undefined,dynamic_lookup', '-Wl,-dead_strip',
+                                    str(ROOT / 'tests/settings_panel_probe.m'), str(ROOT / 'games/totk/runtime/input_prompts.m'),
+                                    '-framework', 'CoreText', '-framework', 'CoreGraphics', str(ROOT / 'tests/settings_output_fixture.c'),
+                                    *[str(gfx / f) for f in ('totk_mfx.m', 'totk_mfx_up.m', 'totk_taa.m', 'fps_overlay.c')],
+                                    '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'MetalFX', '-framework', 'QuartzCore',
+                                    '-framework', 'CoreVideo', '-framework', 'ImageIO', '-DTOTK_GAME_V143=1', '-o', str(executable)],
+                                   capture_output=True, text=True, timeout=120)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            with LocalInbox() as inbox:
+                settings = Path(directory) / 'saved'
+                settings.mkdir()
+                env = dict(os.environ, TOTK_UI_LANG='en', SETTINGS_TEST_DIR=str(settings), BLUEPRINTS_TEST_URL=inbox.base + '/v1/shots')
+                run = subprocess.run([str(executable), 'blueprints'], env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr[-3000:])
+                self.assertIn('pass: blueprints page with the server', run.stdout)
+
+    @unittest.skipUnless(HAS_INBOX, 'needs node and the shader inbox (SHADER_INBOX_DIR) with npm install')
     def test_screenshots_page_with_pictures(self):
         """The 截图分享 page against the inbox's test/local-server.js: pictures shared, listed, shown, deleted.
         SHOTS_TEST_PNG=<path.png> keeps pictures of the panel (-grid, -picture, -zh)."""
