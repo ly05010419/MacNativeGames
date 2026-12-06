@@ -95,6 +95,37 @@ class Page(unittest.TestCase):
         self.assertEqual((applied['ok'], applied['message']),
                          (True, 'No mod is on: the mod folder was set aside, the game starts without mods.'))
 
+    def test_contents_lists_the_parts_and_add_takes_the_chosen_in_their_order(self):     # 2026-12-05, user "1"
+        """The 角色替换 page asks contents first: one name is one mod (added as before); several are offered to choose from,
+        and add(pick) takes only the chosen, in their order (the later wins on a shared path)."""
+        root = self.tmp / 'mods' / 'Wolf'
+        for name, data in (('Body', b'body'), ('Fur green', b'green'), ('Fur brown', b'brown')):
+            (root / name / 'romfs/Pack').mkdir(parents=True)
+            (root / name / 'romfs/Pack/A.pack.zs').write_bytes(data)
+        self.assertEqual(self.ok('contents', path=str(root)), {'mods': ['Body', 'Fur brown', 'Fur green']})
+        self.assertEqual(self.ok('contents', path=str(self.source('One', {'Pack/A.pack.zs': b'x'}))), {'mods': ['']})
+        (self.tmp / 'Empty').mkdir()
+        nothing = self.ok('contents', path=str(self.tmp / 'Empty'))
+        self.assertEqual(nothing['mods'], [])
+        self.assertTrue(nothing['status']['text'].startswith('Not added: no romfs/ or exefs/'), nothing)
+        added = self.ok('add', path=str(root), pick=['Body', 'Fur green'])
+        self.assertEqual([m['name'] for m in added['mods']], ['Wolf / Body', 'Wolf / Fur green'])
+        for mod in added['mods']:
+            self.ok('enable', mod=mod['id'], on=True)
+        self.assertTrue(self.ok('apply')['ok'])
+        self.assertEqual((self.load / 'Pack/A.pack.zs').read_bytes(), b'green')          # the later one
+        live = self.ok('live')['live']                                                    # every path of both in the game's folder
+        self.assertEqual({added['mods'][0]['id']: {'files': 1, 'in_game': 1}, added['mods'][1]['id']: {'files': 1, 'in_game': 1}},
+                         {k: live[k] for k in (added['mods'][0]['id'], added['mods'][1]['id'])})
+        outfits = self.ok('live', outfits=True)['live']                                 # the fake game names no armor: nothing to wear
+        self.assertEqual(outfits[added['mods'][0]['id']], {'files': 1, 'in_game': 1, 'wear': ''})
+        self.assertFalse(self.call('live', outfits='yes')['ok'])
+        (self.load / 'manifest.tsv').write_text('# path\tsize\tsha256\toriginal_sha256\n')       # a folder that lists nothing
+        self.assertEqual(self.ok('live')['live'][added['mods'][0]['id']], {'files': 1, 'in_game': 0})
+        self.assertFalse(self.call('add', path=str(root), pick='Body')['ok'])            # a list of names only
+        refused = self.ok('add', path=str(root), pick=['Nope'])
+        self.assertEqual(refused['status'], {'ok': False, 'text': 'Not added: Nope is not one of its mods.'})
+
     def test_a_refused_add_says_why_and_adds_nothing(self):
         (self.tmp / 'Empty').mkdir()
         added = self.ok('add', path=str(self.tmp / 'Empty'))
@@ -107,9 +138,33 @@ class Page(unittest.TestCase):
         mod = self.add('Adds', {'Pack/New.pack.zs': b'new'})['mods'][0]
         self.assertEqual((mod['valid'], mod['bad']), (False, True))
         self.assertIn('it only adds files', mod['details'][0])
+        self.assertEqual((mod['why'], mod['retry']), (mod['details'][0], False))   # a page's line (角色替换)
         refused = self.call('enable', mod=mod['id'], on=True)
         self.assertFalse(refused['ok'])
-        self.assertIn('not valid', refused['error'])
+        self.assertEqual(refused['error'], mod['why'])          # the page's words, not "<id> is not valid for this app"
+        self.assertTrue(self.ok('state')['mods'][0]['why'])
+
+    def test_a_mod_made_for_another_version_says_whether_use_reads_it_again(self):
+        """2026-12-06 (user: "为什么？"): Nayru Water Dress showed 使用, then "nayru-water-dress is not valid for this app".
+        A page's line: Use reads it again with TKMM's tables (retry), or they could not be downloaded, or it cannot be
+        read."""
+        from types import SimpleNamespace
+        from tools.builder import mod_tools
+        old = mod_tools.Validation(False, 'other_version', 5, 16, versions=('1.1.0', '1.1.1'))
+        lines = {}
+        for notes in (('tkmm_not_imported',), ('tkmm_no_tables',), ('tkmm_failed',)):
+            why, retry = tab_mods._why(SimpleNamespace(validation=old, notes=notes), ['details'])
+            lines[notes[0]] = (why, retry)
+        self.assertEqual({k: v[1] for k, v in lines.items()}, {'tkmm_not_imported': True, 'tkmm_no_tables': True, 'tkmm_failed': False})
+        self.assertIn('Use converts it for 1.4.3', lines['tkmm_not_imported'][0])
+        self.assertIn('could not be downloaded', lines['tkmm_no_tables'][0])
+        self.assertIn('it cannot be used', lines['tkmm_failed'][0])
+        for line, _ in lines.values():
+            self.assertIn('1.1.0', line)
+        valid = mod_tools.Validation(True, '', 5, 0)
+        self.assertEqual(tab_mods._why(SimpleNamespace(validation=valid, notes=('tkmm_imported',)), ['x']), ('', False))
+        for key in ('why.retry', 'why.no_tables', 'why.other_version', 'notes.tkmm_no_tables', 'notes.tkmm_failed'):
+            self.assertTrue(all(tab_mods.TEXT[key]), key)
 
     def test_order_moves_and_conflicts_name_the_winner(self):
         a = self.add('A', {'Pack/A.pack.zs': b'from a'})['mods'][0]['id']

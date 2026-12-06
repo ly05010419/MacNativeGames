@@ -2,7 +2,11 @@
 // MIT) against the player's own game files. The builder's mod tool then adds the folder like any other mod.
 //
 //   tkmm_merge --romfs <app>/Contents/Resources/totk/extracted/<version>/romfs [--image <romfs.bin>] --cache <folder>
-//              --out <new folder> [--work <folder>] <package.tkcl or mod folder>...
+//              --out <new folder> [--work <folder>] [--tables <folder>] <package.tkcl or mod folder>...
+//
+// --tables: TkSharp's tables made from the game's files (MngTables.cs), downloaded by the builder on the player's Mac;
+// with them a mod made for another version of the game (its game data list, its resource database rows, its models'
+// materials) is read as TKMM reads it. Without them such a mod fails as before.
 //
 // Several packages are merged together in the order given (a later one wins where two change the same thing, as in
 // TKMM's own profile list), so their edits of one file, the size table included, are combined instead of one replacing
@@ -36,6 +40,8 @@ internal sealed class RomOf(ITkRom rom) : ITkRomProvider
 
 internal static class Program
 {
+    private static readonly int[] GameDataVersions = [110, 140];   // GameDataCache._gameDataVersions
+
     private static int Main(string[] args)
     {
         try {
@@ -58,7 +64,7 @@ internal static class Program
         // this program's one line of JSON, so their output goes nowhere (to stderr with TKMM_MERGE_TRACE=1).
         var stdout = Console.Out;
         Console.SetOut(Environment.GetEnvironmentVariable("TKMM_MERGE_TRACE") == "1" ? Console.Error : TextWriter.Null);
-        string? romfs = null, image = null, cache = null, output = null, work = null;
+        string? romfs = null, image = null, cache = null, output = null, work = null, tables = null;
         List<string> packages = [];
         for (var i = 0; i < args.Length; i++) {
             string Value() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} needs a value");
@@ -68,6 +74,7 @@ internal static class Program
                 case "--cache": cache = Value(); break;
                 case "--out": output = Value(); break;
                 case "--work": work = Value(); break;
+                case "--tables": tables = Value(); break;
                 default:
                     if (args[i].StartsWith("--", StringComparison.Ordinal)) {
                         throw new ArgumentException($"unknown option {args[i]}");
@@ -77,12 +84,16 @@ internal static class Program
             }
         }
         if (romfs is null || cache is null || output is null || packages.Count == 0) {
-            Console.Error.WriteLine("usage: tkmm_merge --romfs <folder> [--image <romfs.bin>] --cache <folder> --out <new folder> [--work <folder>] <package.tkcl>...");
+            Console.Error.WriteLine("usage: tkmm_merge --romfs <folder> [--image <romfs.bin>] --cache <folder> --out <new folder> [--work <folder>] [--tables <folder>] <package.tkcl>...");
             return 2;
         }
         if (Path.Exists(output)) {
             throw new IOException($"{output} exists already");
         }
+        if (tables is not null && !Directory.Exists(tables)) {
+            throw new DirectoryNotFoundException($"{tables} (the tables) is no folder");
+        }
+        MngTables.Folder = tables;   // before any table is read (their readers load once)
 
         work ??= output + ".work";
         if (Directory.Exists(work)) {
@@ -103,15 +114,23 @@ internal static class Program
             var folders = new FolderModReader(system, new RomOf(rom));
             if (packages.Any(Directory.Exists)) {
                 // reading a folder starts with TkSharp's game data cache: this version's list from the player's files, the
-                // other versions from delta tables made from the game, which this program does not carry. Those are left
-                // empty, so a mod changing another version's game data list fails to merge; one for this version merges.
+                // other versions made from it with the delta tables (GameDataCache.Cache, when the changelog builder
+                // starts). Without the tables those are left empty, so a mod changing another version's game data list
+                // fails to merge; one for this version merges. An empty one left by a run without them is made again.
                 TkChangelogBuilder.Init(new RomOf(rom), cache);
                 var gameDataCache = Path.Combine(cache, ".gdcache");
                 Directory.CreateDirectory(gameDataCache);
                 var current = GameDataCache.GetNearestGameDataVersion(rom.GameVersion);
-                foreach (var version in new[] { 110, 140 }) {   // GameDataCache's versions; with every file there it makes none
+                var deltas = tables is not null && GameDataVersions.All(version => version == current
+                    || File.Exists(Path.Combine(tables, $"TkSharp.Merging.Resources.GameDataDelta.GameDataDelta.{current}-{version}.gdldelta")));
+                foreach (var version in GameDataVersions) {   // GameDataCache's versions; with every file there it makes none
                     var file = Path.Combine(gameDataCache, $"{version}.gdcache");
-                    if (version == current) {
+                    if (deltas) {
+                        if (File.Exists(file) && new FileInfo(file).Length == 0) {
+                            File.Delete(file);
+                        }
+                    }
+                    else if (version == current) {
                         using var list = ((ITkRom)rom).GetVanilla("GameData/GameDataList.Product.byml", TkFileAttributes.HasZsExtension);
                         File.WriteAllBytes(file, list.Span);   // as GameDataCache.Cache writes it
                     }
@@ -152,9 +171,11 @@ internal static class Program
                 });
             }
 
+            // every language of the game gets the mods' new text, none of it another language's lines (MngMals.cs)
+            var (texts, locales, textAdded) = MngMals.ForEveryLanguage(changelogs, rom.MalsLocales(), rom);
             Directory.CreateDirectory(staging);
-            var merger = new TkMerger(new FolderModWriter(staging), rom, ipsOutputFolderPath: Path.Combine(staging, "exefs"));
-            merger.Merge(changelogs);
+            var merger = new TkMerger(new FolderModWriter(staging), rom, locales, ipsOutputFolderPath: Path.Combine(staging, "exefs"));
+            merger.Merge(texts);
             // TkMerger always writes an IPS with TKMM's own defaults (the shop parameter limit raised to 512), code the
             // packages did not ask for: kept only when one of them brings code patches of its own.
             if (changelogs.Sum(changelog => changelog.PatchFiles.Count) == 0 && Directory.Exists(Path.Combine(staging, "exefs"))) {
@@ -170,6 +191,7 @@ internal static class Program
             var written = Directory.EnumerateFiles(output, "*", SearchOption.AllDirectories).Count();
             var summary = new JsonObject {
                 ["game_version"] = rom.GameVersion, ["out"] = output, ["written"] = written, ["packages"] = report,
+                ["text_languages"] = new JsonArray([.. locales.Select(locale => (JsonNode?)locale)]), ["text_added"] = textAdded,
             };
             stdout.WriteLine(summary.ToJsonString());
             return 0;

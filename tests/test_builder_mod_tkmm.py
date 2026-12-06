@@ -9,13 +9,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 
 from test_builder_mod_library import Base, REPO
-from tools.builder import mod_add, mod_find, mod_tkmm
+from tools.builder import mod_add, mod_find, mod_library, mod_tkmm
 
 PROGRAM = REPO / mod_tkmm.PROGRAM
 APP = Path(os.environ.get('MNG_TKMM_TEST_APP', '/Volumes/开发/MacNativeGames-artifacts/keep/apps/Tears of the Kingdom.app'))
@@ -124,8 +125,69 @@ class Packages(Base):
             mod_id = self.add('Odd', {'Pack/A.pack.zs': b'odd a'})
         mod = self.library.path(mod_id)
         self.assertEqual(((mod / 'romfs/Pack/A.pack.zs').read_bytes(), (mod / 'source').exists()), (b'odd a', False))
-        self.assertIn('tkmm_not_imported', self.library.state['notes'][mod_id])
+        self.assertIn('tkmm_failed', self.library.state['notes'][mod_id])     # TkSharp's tables were there: no retry
         self.assertEqual(mod_tkmm.mod_inputs(mod), [])
+        self.calls.clear()
+        self.assertFalse(mod_add.reimport(REPO, self.app, 'v143', self.library, mod_id))
+        self.assertEqual(self.calls, [])
+
+    def test_one_read_without_tkmm_s_tables_is_read_again_when_switched_on(self):
+        """2026-12-06 (user: "为什么？"): Nayru Water Dress, made for 1.1, could not be read without TkSharp's tables
+        (GitHub out of reach, or added before they were downloaded): switching it on reads it again (mod_add.reimport,
+        controller_mods enable), and it is the mod TkSharp made; one read before the tables (tkmm_not_imported) too."""
+        def no_tables(*args):
+            raise mod_tkmm.MergeFailed('ArgumentOutOfRangeException', tables=False)
+        for old_note in ('tkmm_no_tables', 'tkmm_not_imported'):
+            with patch.object(mod_tkmm, 'import_plain', IMPORT_PLAIN), patch.object(mod_tkmm, 'merge', no_tables):
+                mod_id = self.add('Nayru', {'Pack/A.pack.zs': b'nayru a'})
+            self.assertIn('tkmm_no_tables', self.library.state['notes'][mod_id])
+            self.library.state['notes'][mod_id] = ['case_fixed', old_note]
+            with patch.object(mod_tkmm, 'import_plain', IMPORT_PLAIN):
+                self.assertTrue(mod_add.reimport(REPO, self.app, 'v143', self.library, mod_id))
+            mod = self.library.path(mod_id)
+            self.assertEqual(((mod / 'romfs/Pack/A.pack.zs').read_bytes(), (mod / 'source/romfs/Pack/A.pack.zs').read_bytes()),
+                             (b'merged nayru a', b'nayru a'))
+            self.assertEqual(self.library.state['notes'][mod_id], ['case_fixed', 'tkmm_imported'])
+            self.assertFalse((self.library.root / mod_add.MERGED).exists())
+            self.assertFalse(mod_add.reimport(REPO, self.app, 'v143', self.library, mod_id))   # read: nothing again
+            mod_library.remove(self.library, mod_id)
+
+    def test_a_mod_another_merger_made_is_merged_again_on_apply(self):
+        """2026-12-06: a new tkmm_merge reads more (TkSharp's tables, every language's new text), but the library's TKMM
+        mods kept the romfs/ the old one made. Each records which merger made it; another one makes the library not
+        applied (the 角色替换 page then says restart), and Apply merges it again from what it came as."""
+        from tools.builder import mod_applied
+        from tools.builder.games import TOTK
+
+        def apply():
+            return mod_applied.apply_and_record(REPO, TOTK, self.app, 'v143', self.library, self.data)
+        with patch.object(mod_tkmm, 'import_plain', IMPORT_PLAIN):
+            plain = self.add('Nayru', {'Pack/A.pack.zs': b'nayru a'})
+        sword = mod_add.add(self.runner, REPO, self.app, 'v143', self.library, self.package('Sword.tkcl', b'TKMP sword'))[0]
+        for mod_id in (plain, sword):
+            self.assertFalse(mod_tkmm.stale(self.library.path(mod_id), 'v143'))
+        self.library.state['enabled'] = [sword]
+        self.assertTrue(apply().ok)
+        self.assertFalse(mod_applied.not_applied(self.library))
+        self.calls.clear()
+        with patch.object(mod_tkmm, 'merger_sha256', lambda: 'a newer merger'):
+            self.assertTrue(mod_tkmm.stale(self.library.path(sword), 'v143'))
+            self.assertFalse(mod_tkmm.stale(self.library.path(sword), 'botw160'))   # Breath of the Wild's are not TKMM's
+            self.assertTrue(mod_applied.not_applied(self.library))
+            self.assertTrue(apply().ok)
+            self.assertEqual(self.calls, [['Sword.tkcl']])                       # merged again, alone
+            self.assertFalse(mod_tkmm.stale(self.library.path(sword), 'v143'))
+            self.assertFalse(mod_applied.not_applied(self.library))
+            self.assertTrue(mod_tkmm.stale(self.library.path(plain), 'v143'))   # not switched on: left until it is
+        self.assertEqual((self.library.path(sword) / 'romfs/Pack/A.pack.zs').read_bytes(), b'merged sword')
+        self.assertFalse(any(p.name.startswith(mod_tkmm.APPLY + '-') for p in self.library.root.iterdir()))
+
+    def test_switching_on_reads_it_again(self):
+        """controller_mods enable: a mod the tool cannot switch on is read again first (and then refused or switched on)."""
+        source = (REPO / 'tools/builder/controller_mods.py').read_text()
+        enable = source[source.index("elif action == 'enable':"):source.index("elif action == 'move':")]
+        self.assertIn('mod_add.reimport(', enable)
+        self.assertLess(enable.index('mod_add.reimport('), enable.index('mod_library.set_enabled('))
 
     def test_apply_merges_a_plain_mod_with_a_package(self):
         with patch.object(mod_tkmm, 'import_plain', IMPORT_PLAIN):
@@ -140,6 +202,93 @@ class Packages(Base):
         self.assertTrue(mod_tkmm.supported('v143'))
         self.assertFalse(mod_tkmm.supported('botw190'))
         self.assertFalse(mod_tkmm.supported('oot'))
+
+
+class Tables(unittest.TestCase):
+    """TkSharp's tables made from the game's files (2026-12-06, user "做"): downloaded on the player's Mac from TkSharp's
+    repository at the pinned commit, each checked by size and SHA-256, never in the repository or the program; without
+    them a merge goes on as before."""
+    def setUp(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        self.tmp = Path(tmp)
+        from tools.deps.pins import DEV_SOURCES
+        self.commit = DEV_SOURCES['tksharp'][2]
+        self.pinned = mod_tkmm.TABLES
+        self.served = {'TkSharp.Merging/Resources/RsdbIndex.bpcc': b'rows', 'TkSharp.Merging/Resources/GameDataDelta/GameDataDelta.110-140.gdldelta': b'delta'}
+        for path, data in self.served.items():
+            (self.tmp / 'site' / self.commit / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.tmp / 'site' / self.commit / path).write_bytes(data)
+        tables = tuple((path, len(data), hashlib.sha256(data).hexdigest()) for path, data in self.served.items())
+        for name, value in (('TABLES', tables), ('TABLES_URL', 'file://' + str(self.tmp / 'site') + '/{commit}/{path}')):
+            patcher = patch.object(mod_tkmm, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_downloaded_once_and_checked(self):
+        folder = mod_tkmm.tables(self.tmp / 'cache')
+        self.assertEqual(folder, self.tmp / 'cache' / f'tksharp-tables-{self.commit[:12]}')
+        self.assertEqual(sorted(p.name for p in folder.iterdir()),
+                         ['TkSharp.Merging.Resources.GameDataDelta.GameDataDelta.110-140.gdldelta',   # as Program.cs names it
+                          'TkSharp.Merging.Resources.RsdbIndex.bpcc'])
+        with patch.object(subprocess, 'run', side_effect=AssertionError('downloaded again')):
+            self.assertEqual(mod_tkmm.tables(self.tmp / 'cache'), folder)
+        (folder / 'TkSharp.Merging.Resources.RsdbIndex.bpcc').write_bytes(b'ROWS')      # not the pinned one: again
+        self.assertEqual(mod_tkmm.tables(self.tmp / 'cache'), folder)
+        self.assertEqual((folder / 'TkSharp.Merging.Resources.RsdbIndex.bpcc').read_bytes(), b'rows')
+
+    def test_none_when_one_cannot_be_had(self):
+        (self.tmp / 'site' / self.commit / 'TkSharp.Merging/Resources/RsdbIndex.bpcc').write_bytes(b'other')
+        self.assertIsNone(mod_tkmm.tables(self.tmp / 'cache'))
+        shutil.rmtree(self.tmp / 'site')                                               # no network
+        self.assertIsNone(mod_tkmm.tables(self.tmp / 'cache2'))
+        self.assertEqual([p.name for p in (self.tmp / 'cache').rglob('*.part')], [])
+
+    def test_the_merge_passes_them_and_says_when_they_were_missing(self):
+        seen = []
+
+        def run(argv, **kwargs):
+            seen.append(argv)
+            return subprocess.CompletedProcess(argv, 1, '', 'tkmm_merge: ArgumentOutOfRangeException: no\n')
+        mod = self.tmp / 'Nayru'
+        (mod / 'romfs/RSDB').mkdir(parents=True)
+        (mod / 'romfs/RSDB/Tag.Product.111.rstbl.byml.zs').write_bytes(b'rows')
+        plain = self.tmp / 'Hair'
+        (plain / 'romfs/TexToGo').mkdir(parents=True)
+        (plain / 'romfs/TexToGo/Hair.txtg').write_bytes(b'hair')
+        asked = []
+
+        def tables(cache, found):
+            asked.append(cache)
+            return found
+        with patch.object(mod_tkmm, 'romfs_of', lambda *a: (Path('/r'), Path('/r/romfs.bin'))), \
+                patch.object(mod_tkmm, 'program', lambda repo: Path('/tkmm_merge')), patch.object(mod_tkmm.subprocess, 'run', run):
+            with patch.object(mod_tkmm, 'tables', lambda cache: tables(cache, Path('/t'))), self.assertRaises(mod_tkmm.MergeFailed) as had:
+                mod_tkmm.merge(REPO, APP, 'v143', [mod], self.tmp / 'out', self.tmp / 'cache')
+            with patch.object(mod_tkmm, 'tables', lambda cache: tables(cache, None)), self.assertRaises(mod_tkmm.MergeFailed) as missing:
+                mod_tkmm.merge(REPO, APP, 'v143', [mod], self.tmp / 'out', self.tmp / 'cache')
+            with patch.object(mod_tkmm, 'tables', lambda cache: tables(cache, None)), self.assertRaises(mod_tkmm.MergeFailed) as unneeded:
+                mod_tkmm.merge(REPO, APP, 'v143', [plain, self.tmp / 'Sword.tkcl'], self.tmp / 'out', self.tmp / 'cache')
+        self.assertEqual(seen[0][seen[0].index('--tables') + 1], '/t')
+        self.assertNotIn('--tables', seen[1])
+        self.assertEqual(len(asked), 2)                          # not for textures and a package: nothing to download
+        self.assertEqual((had.exception.tables, missing.exception.tables, unneeded.exception.tables, str(missing.exception)),
+                         (True, False, True, 'ArgumentOutOfRangeException: no'))
+        self.assertTrue(mod_tkmm.needs_tables([mod]))
+        (plain / 'romfs/Model').mkdir()
+        (plain / 'romfs/Model/Hair.Hair.bfres.mc').write_bytes(b'model')        # MaterialDiff
+        self.assertTrue(mod_tkmm.needs_tables([plain]))
+
+    def test_the_pinned_tables_are_tksharp_s(self):
+        """TABLES against the TkSharp checkout tools/tkmm/build.py compiles from, where it is on this Mac."""
+        from tools.deps import cache
+        source = cache() / 'src' / f'tksharp-{self.commit[:12]}'
+        if not (source / 'TkSharp.Merging/Resources').is_dir():
+            self.skipTest('no TkSharp checkout (tools/tkmm/build.py fetches it)')
+        made = sorted(str(p.relative_to(source)) for p in (source / 'TkSharp.Merging/Resources').rglob('*') if p.is_file())
+        self.assertEqual(sorted(path for path, _, _ in self.pinned), made)
+        for path, size, sha256 in self.pinned:
+            self.assertEqual((size, hashlib.sha256((source / path).read_bytes()).hexdigest()), ((source / path).stat().st_size, sha256))
 
 
 class Program(unittest.TestCase):
@@ -180,6 +329,26 @@ class Program(unittest.TestCase):
         self.assertEqual((url, len(commit)), ('https://github.com/TKMM-Team/TkSharp.git', 40))
         self.assertNotIn('tksharp', SOURCES)
         self.assertIn('DEV_SOURCES', (REPO / 'tools/tkmm/build.py').read_text())
+
+    def test_tksharp_s_table_reads_go_through_mng_tables(self):
+        """build.py compiles a copy of TkSharp whose five reads of its embedded tables open the downloaded ones first
+        (MngTables.cs); the program takes them with --tables."""
+        sys.path.insert(0, str(REPO / 'tools/tkmm'))
+        import build
+        from tools.deps import cache
+        from tools.deps.pins import DEV_SOURCES
+        source = cache() / 'src' / f'tksharp-{DEV_SOURCES["tksharp"][2][:12]}'
+        self.assertIn('--tables', (REPO / 'tools/tkmm/Program.cs').read_text())
+        self.assertIn('MngTables.Folder = tables', (REPO / 'tools/tkmm/Program.cs').read_text())
+        if not (source / 'TkSharp.Merging').is_dir():
+            self.skipTest('no TkSharp checkout (tools/tkmm/build.py fetches it)')
+        with tempfile.TemporaryDirectory() as d:
+            copy = build.tksharp_copy(source, Path(d) / 'tksharp')
+            merging = copy / 'TkSharp.Merging'
+            self.assertTrue((merging / 'MngTables.cs').is_file())
+            text = ''.join(p.read_text(encoding='utf-8') for p in merging.rglob('*.cs'))
+            self.assertEqual(text.count('global::TkSharp.Merging.MngTables.Open(typeof('), build.TABLE_READS)
+            self.assertNotIn('.Assembly.GetManifestResourceStream', text.replace('assembly.GetManifestResourceStream', ''))
 
     def test_usage_and_failure_lines(self):
         run = subprocess.run([str(PROGRAM)], capture_output=True, text=True)
@@ -223,12 +392,45 @@ class RealPlainMod(unittest.TestCase):
             (mod / 'Mod/Test.txt').write_bytes(b'a new file')
             (mod / 'System/Resource').mkdir(parents=True)
             (mod / 'System/Resource/ResourceSizeTable.Product.120.rsizetable.zs').write_bytes(b'an old table')
-            summary = mod_tkmm.merge(REPO, APP, 'v143', [mod.parent], Path(d) / 'out', Path(d) / 'cache')
+            with patch.object(mod_tkmm, 'tables', lambda cache: None):          # no download in a test
+                summary = mod_tkmm.merge(REPO, APP, 'v143', [mod.parent], Path(d) / 'out', Path(d) / 'cache')
             out = Path(d) / 'out/romfs'
             self.assertEqual(summary['game_version'], 143)
             self.assertEqual((out / 'Mod/Test.txt').read_bytes(), b'a new file')
             self.assertEqual(sorted(p.name for p in (out / 'System/Resource').iterdir()),
                              ['ResourceSizeTable.Product.143.Nin_NX_NVN.rsizetable.zs'])
+
+
+@unittest.skipUnless(os.environ.get('MNG_TKMM_TEST_OLD_MOD') and os.environ.get('MNG_TKMM_TEST_TABLES')
+                     and (APP / 'Contents/Resources/totk/extracted/v143/romfs/runtime-index.bin').is_file(),
+                     'MNG_TKMM_TEST_OLD_MOD (a mod folder made for 1.1, as Nayru Water Dress), MNG_TKMM_TEST_TABLES (the '
+                     'downloaded tables) and an installed Tears of the Kingdom 1.4.3 app')
+class RealOldMod(unittest.TestCase):
+    def test_a_mod_made_for_1_1_is_read_for_1_4_3(self):
+        """2026-12-06: Nayru Water Dress (its game data list of 1.1.0, resource databases of 1.1.1) failed without TkSharp's
+        tables; with them it comes out as 1.4.3's files, and the mod tool takes it."""
+        from tools.builder import mod_tools
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(mod_tkmm, 'tables', lambda cache: Path(os.environ['MNG_TKMM_TEST_TABLES'])):
+                mod_tkmm.merge(REPO, APP, 'v143', [Path(os.environ['MNG_TKMM_TEST_OLD_MOD'])], Path(d) / 'out', Path(d) / 'cache')
+            names = [p.name for p in (Path(d) / 'out/romfs').rglob('*') if p.is_file()]
+            self.assertIn('GameDataList.Product.140.byml.zs', names)
+            self.assertFalse([n for n in names if '.Product.110.' in n or '.Product.111.' in n])
+            self.assertTrue(mod_tools.validate(REPO, APP, 'v143', Path(d) / 'out').valid)
+            # its text is English only: a Chinese game gets the new outfit's names, and none of its own lines changed
+            from tools.builder import mod_outfits
+            with patch.dict(os.environ, MNG_LANG='zh'):
+                reader = mod_outfits.text_reader(REPO, APP, 'v143')
+                game = mod_outfits.names(REPO, APP, 'v143', reader)
+                merged = mod_outfits.mod_names(Path(d) / 'out/romfs', reader[1])
+            self.assertEqual(merged['Armor_WDO_Upper'], 'Nayru Water Dress')
+            self.assertEqual({k: merged[k] for k in game}, game)
+            self.assertEqual(len(list((Path(d) / 'out/romfs/Mals').glob('*.Product.*.sarc.zs'))), 15)
+
+    def test_the_program_gives_every_language_the_new_text(self):
+        program = (REPO / 'tools/tkmm/Program.cs').read_text()
+        self.assertIn('MngMals.ForEveryLanguage(changelogs, rom.MalsLocales(), rom)', program)
+        self.assertIn('new TkMerger(new FolderModWriter(staging), rom, locales,', program)
 
 
 if __name__ == '__main__':

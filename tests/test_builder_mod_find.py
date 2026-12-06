@@ -82,6 +82,26 @@ class Layouts(Base):
             mod_find.find(self.tmp / 'Lots', TOPS, TOTK)
         self.assertEqual((caught.exception.reason, caught.exception.detail), ('several', '00, 01, 02, 03'))
 
+    def test_a_package_of_parts_lists_them_all_and_the_chosen_go_in_in_their_order(self):   # 2026-12-05, user "1"
+        """A character of 47 folders (3 versions, each a body and required groups) was refused as several: candidates()
+        lists every one (beyond MAX_PACK) and find(pick=...) gives the chosen ones only, in the order chosen."""
+        names = ['Pkg/Free'] + [f'Pkg/Std/Wolf {part}' for part in ('Ver3.2', '[Required 1] a', '[Required 1] b')] + \
+                [f'Pkg/Std/Wolf [Option] {n:02}' for n in range(mod_find.MAX_PACK)]
+        self.tree(*(f'{name}/romfs/Pack/x' for name in names))
+        listed = mod_find.candidates(self.tmp / 'Pkg', TOPS, TOTK)
+        self.assertEqual(sorted(listed), sorted(n[len('Pkg/'):] for n in names))
+        with self.assertRaises(Refused) as caught:                                   # all of them: still too many
+            mod_find.find(self.tmp / 'Pkg', TOPS, TOTK)
+        self.assertEqual(caught.exception.reason, 'several')
+        pick = ['Std/Wolf Ver3.2', 'Std/Wolf [Required 1] b', 'Std/Wolf [Option] 03']
+        found = mod_find.find(self.tmp / 'Pkg', TOPS, TOTK, pick)
+        self.assertEqual([(f.name, f.romfs) for f in found], [(n, self.tmp / 'Pkg' / n / 'romfs') for n in pick])
+        for wrong in (['Std/Nope'], [], ['Free', 'Free']):
+            with self.assertRaises(Refused) as caught:
+                mod_find.find(self.tmp / 'Pkg', TOPS, TOTK, wrong)
+            self.assertEqual(caught.exception.reason, 'not_there', wrong)
+        self.assertEqual(mod_find.candidates(self.tree('One/romfs/Pack/x') / 'One', TOPS, TOTK), [''])
+
     def test_a_tkmm_package_is_named(self):                                         # S5.5 C4
         self.tree('Sword/The sword.tkcl', 'Sword/readme.txt')
         self.assertEqual(self.refused('Sword'), 'tkmm_package')

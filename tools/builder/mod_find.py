@@ -4,7 +4,7 @@ Mods come in several layouts; the picked path may be the folder with romfs/ and/
 folder with such pairs up to MAX_DEPTH levels below it (one folder too many, an emulator's contents/<title id>/,
 atmosphere/contents/<title id>/), or a flat RomFS (every top-level folder is a top-level folder of the app's RomFS;
 loose files such as a readme are ignored). Archives are mod_archive's. find() returns every candidate: one, or a pack of
-up to MAX_PACK (S5.5 C3: each becomes its own mod); more is refused as several. A candidate under another game's title
+up to MAX_PACK (S5.5 C3: each becomes its own mod); more is refused as several, unless the player picks which (pick). A candidate under another game's title
 id is set aside (refused only when nothing else is left), the __MACOSX/ folder Finder's Compress adds is not searched,
 and a folder too big to search, only cheat files, a TKMM package (.tkcl), a BCML package (.bnp, or an extracted one:
 info.json and logs/; S9.2) or nothing usable is refused with a reason id the view turns into words."""
@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 
 MAX_DEPTH, MAX_WALK, MAX_PACK = 4, 20000, 12
+MAX_PICK, MAX_CANDIDATES = 24, 400    # chosen ones in one Add; the ones offered to choose from
 TITLE = re.compile(r'^0100[0-9A-Fa-f]{12}$')
 SKIPPED = '__MACOSX'                # resource forks a Mac's Compress adds next to the real files
 
@@ -46,8 +47,32 @@ def _other_title(path, base, title_id):
                  if TITLE.match(part) and part.upper() != title_id.upper()), None)
 
 
-def find(source, top_folders, title_id):
-    """The mods in a picked folder: a list of Found (C1, C3). top_folders: the app RomFS's top-level folder names."""
+def find(source, top_folders, title_id, pick=None):
+    """The mods in a picked folder: a list of Found (C1, C3). top_folders: the app RomFS's top-level folder names.
+    pick: the names (Found.name, as candidates() gave them) of the ones the player chose, in the order they go in (the
+    later wins on a shared path): a package of a body and options to choose from (2026-12-05, a GameBanana character
+    of 47 folders: one of 3 versions, its body, one item of each of 8 required groups, optional extras); up to MAX_PICK,
+    each one of the candidates, or refused as not_there."""
+    found = _all(source, top_folders, title_id)
+    if pick is None:
+        if len(found) > MAX_PACK:
+            raise Refused('several', ', '.join(f.name for f in found[:4]))
+        return found
+    by_name = {f.name: f for f in found}
+    missing = [name for name in pick if name not in by_name]
+    if missing or not pick or len(set(pick)) != len(pick):
+        raise Refused('not_there', missing[0] if missing else ', '.join(pick))
+    if len(pick) > MAX_PICK:
+        raise Refused('several', ', '.join(pick[:4]))
+    return [by_name[name] for name in pick]
+
+
+def candidates(source, top_folders, title_id):
+    """The names of every mod in a picked folder, as find's pick takes them ('' alone: the folder is one mod)."""
+    return [f.name for f in _all(source, top_folders, title_id)]
+
+
+def _all(source, top_folders, title_id):
     source = Path(source)
     if source.name == 'romfs' and source.is_dir():
         source = source.parent
@@ -82,7 +107,7 @@ def find(source, top_folders, title_id):
     roots = [r for r in roots if not _other_title(r, source, title_id)]
     if others and not roots:
         raise Refused('other_game', others[0])
-    if len(roots) > MAX_PACK:
+    if len(roots) > MAX_CANDIDATES:
         raise Refused('several', ', '.join(str(r.relative_to(source)) for r in roots[:4]))
     if roots:
         return [Found(*_pair(r), _notes(r), '' if r == source else r.relative_to(source).as_posix()) for r in roots]

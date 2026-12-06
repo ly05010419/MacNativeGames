@@ -28,8 +28,31 @@ from tools.builder import mod_archive, mod_botw, mod_find, mod_library, mod_tkmm
 UNZIP, MERGED, INNER = '.unzip', '.tkmm-merge', '.unzip-bnp'
 
 
-def add(runner, repo, app, version, library, source, name=None, cancel=None):
-    """The ids added, in order; mod_find.Refused says why when nothing usable is there."""
+def contents(repo, app, version, library, source, cancel=None):
+    """The mods in a folder or an archive, to choose from (mod_find.candidates; [''] when it is one mod, a TKMM or BCML
+    package included); mod_find.Refused says why when nothing usable is there. Nothing is added."""
+    source, unzip = Path(source), library.root / UNZIP
+    try:
+        if source.is_file() and source.suffix.lower() != '.tkcl':
+            shutil.rmtree(unzip, ignore_errors=True)
+            source = mod_archive.extract(source, unzip, cancel, bnp=mod_botw.supported(version))
+        if source.is_file() or (mod_botw.supported(version) and
+                                (mod_botw.package_root(source) is not None or mod_botw.packages_in(source))):
+            return ['']
+        try:
+            return mod_find.candidates(source, mod_tools.top_folders(repo, app, version),
+                                       mod_library.TITLE_IDS.get(version, ''))
+        except mod_find.Refused as refused:
+            if refused.reason == 'tkmm_package' and mod_tkmm.supported(version):
+                return ['']
+            raise
+    finally:
+        shutil.rmtree(unzip, ignore_errors=True)
+
+
+def add(runner, repo, app, version, library, source, name=None, cancel=None, pick=None):
+    """The ids added, in order; mod_find.Refused says why when nothing usable is there. pick: which of contents' names
+    to add, in that order (mod_find.find), all of them up to MAX_PACK when None."""
     source, unzip, merged = Path(source), library.root / UNZIP, library.root / MERGED
     name = name or (source.stem if source.is_file() else source.name)
     before, made, packages = copy.deepcopy(library.state), [], []
@@ -48,7 +71,7 @@ def add(runner, repo, app, version, library, source, name=None, cancel=None):
         try:
             if source.is_file():
                 raise mod_find.Refused('tkmm_package', source.name)
-            found = mod_find.find(source, tops, title_id)
+            found = mod_find.find(source, tops, title_id, pick)
         except mod_find.Refused as refused:
             if refused.reason != 'tkmm_package' or not mod_tkmm.supported(version):
                 raise
@@ -89,6 +112,7 @@ def add(runner, repo, app, version, library, source, name=None, cancel=None):
                 (library.path(mod_id) / mod_tkmm.PACKAGES).mkdir(parents=True)
                 for package in packages:
                     shutil.copy2(package, library.path(mod_id) / mod_tkmm.PACKAGES / package.name)
+                mod_tkmm.stamp(library.path(mod_id))
         mod_library.revalidate(repo, app, version, library, made)
         mod_library.save(library)
     except BaseException:
@@ -102,6 +126,27 @@ def add(runner, repo, app, version, library, source, name=None, cancel=None):
         shutil.rmtree(merged, ignore_errors=True)
         shutil.rmtree(library.root / INNER, ignore_errors=True)
     return tuple(made)
+
+
+def reimport(repo, app, version, library, mod_id):
+    """A plain mod that was not read as TKMM reads one for want of TkSharp's tables (mod_tkmm.RETRY), read again now
+    (2026-12-06: Nayru Water Dress, made for 1.1, was added before the tables were downloaded and stayed "made for
+    1.1.0-1.1.1" though it reads with them): its note and validation renewed, the library saved. Whether it was read."""
+    notes = library.state['notes'].get(mod_id) or []
+    folder = library.path(mod_id)
+    if not mod_tkmm.supported(version) or not set(notes) & set(mod_tkmm.RETRY) or not (folder / 'romfs').is_dir() \
+            or (folder / mod_tkmm.SOURCE).exists():
+        return False
+    merged = library.root / MERGED
+    shutil.rmtree(merged, ignore_errors=True)
+    try:
+        note = mod_tkmm.import_plain(repo, app, version, folder, merged, library.root / mod_tkmm.CACHE)
+    finally:
+        shutil.rmtree(merged, ignore_errors=True)
+    library.state['notes'][mod_id] = [n for n in notes if n not in mod_tkmm.RETRY] + [note]
+    mod_library.revalidate(repo, app, version, library, [mod_id])
+    mod_library.save(library)
+    return note == 'tkmm_imported'
 
 
 def _bcml_package(source, inner, cancel):

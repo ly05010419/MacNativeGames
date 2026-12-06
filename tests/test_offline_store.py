@@ -40,6 +40,9 @@ NOT_FETCHED = {
     'tools/builder/icons_env.py': 'PyPI only without a store; with one, pip_argv uses the store (tested below)',
     'games/oot/tools/shader_pins.py': 'build_shader_service.py, a development tool (a build uses the prebuilt translator)',
     'games/oot/tools/build_proof_tools.py': 'build_shader_service.py, a development tool',
+    'tools/builder/mod_tkmm.py': "TkSharp's tables made from the game's files, fetched when a player adds or switches on a "
+                                 "mod that needs them (user 2026-12-06 \"做\"), not by a build; never carried: no game data "
+                                 "in a Launcher; without them the mod is not read, the game is not touched",
 }
 NOT_FETCHED_PINS = {
     'PYTHON_ENVIRONMENTS': 'tools/ui_pack, a development tool, not a game build',

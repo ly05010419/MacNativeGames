@@ -100,6 +100,12 @@ public sealed class MngRom : ITkRom
         return !vanilla.IsEmpty && vanilla.Span.SequenceEqual(src);
     }
 
+    /// <summary>The game's text languages: USen of Mals/USen.Product.142.sarc.zs.</summary>
+    public IReadOnlyList<string> MalsLocales()
+        => _files.Keys.Where(path => path.StartsWith("Mals/", StringComparison.Ordinal) && path.Length > 9
+                                     && path.AsSpan(9).StartsWith(".Product.") && path.EndsWith(".sarc.zs", StringComparison.Ordinal))
+            .Select(path => path[5..9]).Distinct().Order(StringComparer.Ordinal).ToList();
+
     public void Dispose()
     {
         Zstd.Dispose();

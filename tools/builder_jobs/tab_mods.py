@@ -5,7 +5,13 @@ in English or Chinese.
 Actions (each answers the tab's state as the view below, besides apply and after_build):
   state(full=True)                 the full read imports a hand-copied folder and checks the mods and the load folder
                                    again (on opening the page and after Apply); a change reads the library quickly
-  add(path)                        a mod folder or an archive (.zip, .7z, .rar); 'status' says what was added or why not
+  add(path, pick=None)             a mod folder or an archive (.zip, .7z, .rar); 'status' says what was added or why not;
+                                   pick: which of contents' names to add, in that order (the later wins on a shared path)
+  live(outfits=False)              the quick state with 'live': {mod id: {'files', 'in_game'}} (controller_mods.live: how
+                                   many of each mod's paths the folder the game reads lists); outfits adds 'wear', the
+                                   page's line of what to wear to see it (mod_outfits, from the player's game text)
+  contents(path)                   {'mods': [names]} to choose from, nothing added ([''] when it is one mod), or
+                                   {'mods': [], 'status'} saying why none is usable
   enable(mod, on) · code(mod, on) · move(mod, step) · remove(mod) · remove_backups(names)
   apply()                          {'ok', 'message', 'lines', 'state'}: through mod_applied.apply_and_record
   clarity(preset, caves=True)      the 画面清晰度 page's choice (preset subtle / balanced / crystal, or null for 原版): the
@@ -24,7 +30,7 @@ import fcntl
 import os
 from pathlib import Path
 
-from tools.builder import controller_mods, mod_library, mod_tools
+from tools.builder import controller_mods, mod_find, mod_library, mod_tkmm, mod_tools
 from tools.builder.ports import CommandRunner, RealClock
 from tools.builder_jobs.tabs import TabError
 from tools.builder_jobs.text import t
@@ -113,6 +119,21 @@ TEXT = {
     'notes.tkmm_not_imported': ("Could not be read as TKMM reads a mod, so it is used as it came: if it was made for another "
                                 "version of the game, it may not start.",
                                 '没能按 TKMM 的做法读入，按原样使用：如果它是为别的游戏版本做的，游戏可能打不开。'),
+    'notes.tkmm_no_tables': ("Could not be read as TKMM reads a mod: TKMM's tables it needs (made from the game, downloaded "
+                             "from GitHub onto this Mac) could not be downloaded, so it is used as it came. Switching it "
+                             "on tries again.",
+                             '没能按 TKMM 的做法读入：要用的 TKMM 版本表（从 GitHub 下载到这台 Mac）没下载到，按原样使用；'
+                             '打开它时会再试。'),
+    'notes.tkmm_failed': ("Could not be read as TKMM reads a mod, so it is used as it came: if it was made for another "
+                          "version of the game, it may not start.",
+                          '没能按 TKMM 的做法读入，按原样使用：如果它是为别的游戏版本做的，游戏可能打不开。'),
+    'why.retry': ('Made for TOTK {versions}: Use converts it for 1.4.3 (with TKMM\'s tables, downloaded from GitHub).',
+                  '给游戏 {versions} 做的：点“使用”会用 TKMM 的版本表（从 GitHub 下载）转换成 1.4.3'),
+    'why.no_tables': ("Made for TOTK {versions}: converting it needs TKMM's tables, which could not be downloaded (GitHub). "
+                      "Use it again when online.",
+                      '给游戏 {versions} 做的：转换要用 TKMM 的版本表，没下载到（连不上 GitHub），联网后再点“使用”'),
+    'why.other_version': ('Made for TOTK {versions} and could not be converted for 1.4.3: it cannot be used.',
+                          '给游戏 {versions} 做的，没能转换成 1.4.3：用不了'),
     'notes.bnp_merged': ('A BCML package, merged with your game files here: what it changes in packs, parameters, text '
                          '(every language gets its nearest one), actor info, game data, events, maps and shops written '
                          'into your own files, the size table made for your version.',
@@ -149,6 +170,7 @@ TEXT = {
                             '没添加：这个 TKMM 包没能和你的游戏文件合并（{detail}）。'),
     'refused.several': ('Not added: it holds several mods ({detail}). Add the folder of the one you want.',
                         '没添加：里面有好几个模组（{detail}）。添加你要的那个的文件夹。'),
+    'refused.not_there': ('Not added: {detail} is not one of its mods.', '没添加：{detail} 不是它里面的模组。'),
     'refused.too_big': ("Not added: the folder is too big to search. Pick the mod's own folder.",
                         '没添加：文件夹太大，搜不过来。选模组自己的文件夹。'),
     'refused.cheats_only': ('Not added: it only holds cheat files, which MacNativeGames does not run.',
@@ -265,10 +287,25 @@ def _details(mod, outdated, game=''):
     return lines
 
 
+def _why(mod, details):
+    """A page's one line for a mod that cannot be switched on ('' for one that can), and whether switching it on tries
+    again (a plain mod TKMM could not read without its tables: mod_add.reimport)."""
+    v = mod.validation
+    if v.valid:
+        return '', False
+    retry = [n for n in mod.notes if n in mod_tkmm.RETRY]
+    if v.reason != 'other_version':
+        return details[0], bool(retry)
+    key = 'why.no_tables' if 'tkmm_no_tables' in retry else 'why.retry' if retry else 'why.other_version'
+    return say(key, versions=version_span(v.versions)), bool(retry)
+
+
 def _mod(mod, outdated, game=''):
     includable = mod.validation.code in ('ok', 'unchecked')        # mod_code.INCLUDABLE: a build merges it
+    details = _details(mod, outdated, game)
+    why, retry = _why(mod, details)
     return {'id': mod.id, 'name': mod.name, 'enabled': mod.enabled, 'valid': mod.validation.valid,
-            'code': mod.code if includable else None, 'details': _details(mod, outdated, game),
+            'why': why, 'retry': retry, 'code': mod.code if includable else None, 'details': details,
             'bad': not (mod.validation.valid or includable), 'confirm_remove': say('confirm_remove', name=mod.name)}
 
 
@@ -327,14 +364,43 @@ def state(ctx, full=True):
         return view(_read(ctx, _flag(full, 'full')))
 
 
-def add(ctx, path):
-    """A folder or an archive the player picked; the answer's status says what was added, or why not."""
+def _picked(pick):
+    if pick is None:
+        return None
+    if not isinstance(pick, list) or not pick or not all(isinstance(name, str) for name in pick):
+        raise TabError('pick must be a list of the names contents gave')
+    return list(pick)
+
+
+def live(ctx, outfits=False):
+    outfits = _flag(outfits, 'outfits')
+    with _session(ctx):
+        state = _ready(ctx)
+        return {**view(state), 'live': controller_mods.live(ctx.repo, ctx.spec, ctx.app, _support(ctx), outfits)}
+
+
+def contents(ctx, path):
+    """The mods in a folder or an archive the player picked, for the player to choose which go in (nothing added)."""
     source = Path(str(path)).expanduser()
     if not str(path) or not source.exists():
         raise TabError(say('no_path', path=path))
     with _session(ctx):
         _ready(ctx)
-        changed = _change(ctx, 'add', CommandRunner(RealClock()), source, None)
+        try:
+            return {'mods': controller_mods.contents(ctx.repo, ctx.spec, ctx.app, _support(ctx), source)}
+        except mod_find.Refused as refused:
+            return {'mods': [], 'status': {'ok': False, 'text': say(f'refused.{refused.reason}', detail=refused.detail)}}
+
+
+def add(ctx, path, pick=None):
+    """A folder or an archive the player picked; the answer's status says what was added, or why not."""
+    source = Path(str(path)).expanduser()
+    if not str(path) or not source.exists():
+        raise TabError(say('no_path', path=path))
+    pick = _picked(pick)
+    with _session(ctx):
+        _ready(ctx)
+        changed = _change(ctx, 'add', CommandRunner(RealClock()), source, None, *([pick] if pick else []))
     if changed.refused:
         status = {'ok': False, 'text': say(f'refused.{changed.refused[0]}', detail=changed.refused[1])}
     elif changed.added and changed.added[1] > 1:
@@ -351,7 +417,18 @@ def _one(ctx, action, mod, *args):
 
 
 def enable(ctx, mod, on):
-    return _one(ctx, 'enable', mod, _flag(on, 'on'))
+    """A mod switched on or off; one that cannot be switched on is refused in the page's words (_why), not the model's."""
+    on = _flag(on, 'on')
+    with _session(ctx):
+        _known(_ready(ctx), mod)
+        try:
+            return view(_change(ctx, 'enable', mod, on))
+        except ValueError:
+            state = _read(ctx, False)
+            found = next((m for m in state.mods if m.id == mod), None)
+            if found is None or found.validation.valid:
+                raise
+            raise TabError(_why(found, _details(found, state.outdated, state.game))[0]) from None
 
 
 def code(ctx, mod, on):
@@ -423,6 +500,6 @@ def clarity_state(ctx):
         return {'clarity': controller_mods.clarity_state(ctx.repo, ctx.spec, ctx.app, _support(ctx))}
 
 
-ACTIONS = {'state': state, 'add': add, 'enable': enable, 'code': code, 'move': move, 'remove': remove,
+ACTIONS = {'state': state, 'add': add, 'contents': contents, 'live': live, 'enable': enable, 'code': code, 'move': move, 'remove': remove,
            'remove_backups': remove_backups, 'apply': apply, 'after_build': after_build, 'clarity': clarity,
            'clarity_state': clarity_state}
