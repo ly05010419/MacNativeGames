@@ -35,6 +35,18 @@ class StorageReuse(unittest.TestCase):
                 self.assertLess(adopt, first, 'the pending rendering is looked for before the upload from the pool bytes')
                 self.assertIn('pk->owned = 1', source[adopt:first])
 
+    def test_quiet_snapshotted_renderings_write_back_after_fence_completion(self):
+        # Ocarina of Time terrain defragmentation moves GPU-rendered 260x260 RG8 9-level normal maps (214,528 bytes)
+        # with CPU memcpy without invalidating the pool. Writing back completed targets up to WB_SNAP_MAX once they
+        # stay quiet for WB_FENCE_QUIET_FRAMES populates guest memory before defragmentation without reading back
+        # per-frame transient targets.
+        source = (GFX / 'nvn_mtl.m').read_text(errors='replace')
+        body = re.search(r'void mtl_wb_fence_done\(.*?\n\}', source, re.S).group(0)
+        for needed in ('e->fence > done', 'WB_FENCE_SMALL_MAX', 'WB_SNAP_MAX', 'WB_FENCE_QUIET_FRAMES', 'wb_write_list(list, nl, 0)'):
+            self.assertIn(needed, body)
+        note = re.search(r'static void wb_note\(.*?\n\}', source, re.S).group(0)
+        self.assertIn('e->frame = frame', note)
+
 
 if __name__ == '__main__':
     unittest.main()
