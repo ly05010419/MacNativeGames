@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stops a commit that would put Switch keys, game containers or extracted ExeFS/RomFS files into git.
+"""Stops a commit that would put Switch keys, game containers, game resource files or extracted ExeFS/RomFS files into git.
 
 Turn it on once per clone: git config core.hooksPath .githooks
 It checks what is staged, whichever tool made the commit, including files added with git add -f.
@@ -8,8 +8,11 @@ import re
 import subprocess
 import sys
 
-GAME_EXT = re.compile(r"\.(keys|nsp|nsz|xci|xcz|nca|ncz|nso|nro|tik)$", re.I)
-GAME_DIR = re.compile(r"(^|/)(romfs|exefs)(/|$)", re.I)
+# The same lists as tests/test_no_game_content.py (which checks every tracked file in CI): containers, keys, saves and
+# the Switch's own resource formats, and the folders of an extracted game.
+GAME_EXT = re.compile(r"\.(keys|nsp|nsz|xci|xcz|nca|ncz|nso|nro|nup|tik|npdm|sav|zs|pack|sarc|szs|blarc|bfres|bntx|bnsh|bwav|bars"
+                      r"|bfsar|bfstm|bfwav|bflyt|bflan|bflim|msbt|bfevfl|ainb|bgyml|byml|rstb|bfttf|bfotf|webm)$", re.I)
+GAME_DIR = re.compile(r"(^|/)(romfs|exefs|nand|keys)(/|$)", re.I)
 # A mod's code patches sit in its exefs/ folder by convention (games/alc/mods/1.0.1/60fps/exefs/*.pchtxt); they are
 # patch descriptions written by hand, not files out of the game.
 PATCH_TEXT = re.compile(r"\.(pchtxt|md)$", re.I)

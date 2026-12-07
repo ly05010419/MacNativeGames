@@ -2414,7 +2414,7 @@ def recorded_work_folder(app, name, volumes=Path('/Volumes'), mounted=os.path.is
         if Path(recorded).parent.is_dir():
             return Path(recorded), 'recorded by the app; it was deleted, so it is made again there'
         # The folder it was in is gone too. On a disk that is connected that is only a larger deletion, and the folder is
-        # made again where it was (2026-11-25: /Volumes/mac-win/app/build/oot, deleted with build/ while the disk stayed
+        # made again where it was (2026-11-25: <drive>/app/build/oot, deleted with build/ while the disk stayed
         # connected, was taken for a disk that is not connected and the Launcher could not update the game). Only a
         # path on a volume that is not mounted is the error: making it would put a folder on the system disk under the
         # volume's name.

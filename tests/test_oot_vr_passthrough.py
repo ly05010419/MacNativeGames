@@ -75,7 +75,7 @@ class StreamerSettings(unittest.TestCase):
         if not shutil.which('xcrun') or subprocess.run(['xcrun', '-f', 'swiftc'], capture_output=True).returncode:
             self.skipTest('no swiftc')
         # Swift 6.4's driver stops (SIGTRAP, no message) when the working folder or TMPDIR has non-ASCII characters
-        # (2026-11-27, /Volumes/开发): compile in an ASCII folder.
+        # (2026-11-27, a volume with a non-ASCII name): compile in an ASCII folder.
         base = tempfile.gettempdir()
         if not base.isascii():
             base = '/tmp'

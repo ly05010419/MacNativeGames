@@ -32,7 +32,7 @@ import sys
 import time
 
 GAME = Path(__file__).resolve().parents[1]
-WORK = Path(os.environ.get("PLA_WORK", "/Volumes/mac-win/totk-app/build/pla")).resolve()   # PLA_WORK: another work folder
+WORK = Path(os.environ.get("PLA_WORK") or GAME / "work-folder-not-set").resolve()   # PLA_WORK: the work folder (as the Makefile's WORK)
 VERSION = os.environ.get("PLA_VERSION", "v1101")   # the extracted/ and rewritten/ folder of the game version
 UPSTREAM = GAME / "scripts/prepare_shader_seed.py"
 SEED_NAME = re.compile(r"^(?:[0-9a-f]{64}\.variants|[0-9a-f]{64}-[0-9a-f]{12}_b\.(?:metal|json|metallib)|pso_manifest\.tsv)$")
@@ -177,6 +177,8 @@ def main():
     p.add_argument("--finish-only", action="store_true", help="only re-run the fix-ups and checks on an existing seed")
     p.add_argument("--compare", type=Path, help="a translation cache (rt-<chain>) to check the seed against")
     a = p.parse_args()
+    if not a.finish_only and not os.environ.get("PLA_WORK"):
+        sys.exit("Set PLA_WORK to the work folder (the Makefile's WORK)")
     seed = load_upstream()
     started = time.monotonic()
     if not a.finish_only:

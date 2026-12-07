@@ -8,8 +8,8 @@ window); the SD card path mapping (tests/sdmc_probe.c); the framebuffer conversi
 (tests/fb_probe.c); the JIT's two views of code memory with the cache line sizes the guest is told (tests/jit_cache_probe.c);
 hid's LIFOs read back with libnx's reader and the keyboard layout (tests/hid_probe.c); the rewriter on a
 libnx-shaped module (an empty eh_frame_hdr, MOD0's LNY data in the text); the game patches' encodings; and that the port
-is on the Zelda line (shared links, no nxnative). With the work folder (MJ2013_WORK, default
-/Volumes/mac-win/totk-app/build/mj2013) the game patches are also checked against the player's main."""
+is on the Zelda line (shared links, no nxnative). With the work folder (MJ2013_WORK, as the Makefile's WORK)
+the game patches are also checked against the player's main."""
 import importlib.util
 import json
 import os
@@ -25,12 +25,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parents[1]
 ROOT = HERE.parents[1]
 HAVE_CLANG = sys.platform == 'darwin' and shutil.which('xcrun') is not None
-WORK = Path(os.environ.get('MJ2013_WORK', '/Volumes/mac-win/totk-app/build/mj2013'))
+WORK = Path(os.environ.get('MJ2013_WORK') or HERE / 'work-folder-not-set')   # skipped without it
 
 
 def python_with(*modules):
-    """A Python that can import the rewriter's modules: this one, MJ2013_PY, or the work folders' usual venv."""
-    for candidate in (sys.executable, os.environ.get('MJ2013_PY'), '/Volumes/mac-win/totk-app/build/pla/venv/bin/python'):
+    """A Python that can import the rewriter's modules: this one or MJ2013_PY."""
+    for candidate in (sys.executable, os.environ.get('MJ2013_PY')):
         if candidate and Path(candidate).exists():
             probe = subprocess.run([candidate, '-c', ';'.join(f'import {m}' for m in modules)], capture_output=True)
             if probe.returncode == 0:
