@@ -267,8 +267,8 @@ LM3 = GameSpec(
     app_name="Luigi's Mansion 3",
     bundle_id='org.macnativegames.lm3',
     data_folder='LM3',
-    assets_dir='games/lm3/assets',   # it has none: its one pin is main's SHA-256 (scripts/prepare_runtime.py MAIN_120)
-    versions=(VersionSpec('v120', '1.2.0', ''),),
+    assets_dir='games/lm3/assets',   # it has none: its pins are main's SHA-256s (scripts/prepare_runtime.py MAIN)
+    versions=(VersionSpec('v120', '1.2.0', ''), VersionSpec('v140', '1.4.0', '')),   # 1.4.0: PR #2353
 )
 P5R = GameSpec(
     id='p5r',
@@ -306,5 +306,5 @@ PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'pla': ('saves',),
          'by3': ('saves',),
          'alc': ('storage', 'saves'),
-         'lm3': ('storage', 'saves'),
+         'lm3': ('controls', 'storage', 'saves'),   # key bindings since PR #2353 (runtime/keyboard_map.h)
          'p5r': ('storage', 'saves')}

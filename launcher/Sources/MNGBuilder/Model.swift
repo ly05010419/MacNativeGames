@@ -132,7 +132,7 @@ final class Model: ObservableObject {
         "pla": ["saves"],   // its shader cache is inside the app: no Storage page
         "by3": ["saves"],   // its app runs the game from the work folder: no Storage page (it would offer to move it)
         "alc": ["storage", "saves"],
-        "lm3": ["storage", "saves"],
+        "lm3": ["controls", "storage", "saves"],   // key bindings since PR #2353
         "p5r": ["storage", "saves"],
     ]
     static func pages(_ game: String?) -> [String] { game.flatMap { gamePages[$0] } ?? [] }
