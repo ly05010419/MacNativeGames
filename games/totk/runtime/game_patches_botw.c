@@ -853,6 +853,62 @@ static void patch_phys_tick(Module *m, uint64_t page, uint64_t stub) {
     fprintf(stderr, "[botw] Havok deactivation paced at 30 fps console steps, slow-body damping and sleep speed scaled to the step (veneers +%#llx..+%#llx; TOTK_PHYS_TICK=0: as shipped)\n",
             (unsigned long long)stub, (unsigned long long)(stub + total));
 }
+/* Havok solver microsteps above 30 fps (TOTK_SOLVER_STEPS=0: fixed 6 per frame; Mac only).
+   Running 6 microsteps per rendered frame reaches 720-1440 microsteps/s at 120-240 fps, which over-constrains hinge
+   constraints and keeps Magnesis double iron doors (e.g. Oman Au Shrine) stuck on their hinges (Savage Wind Recomp
+   #161, #349, #425). Restores main+0x128106c (fmov s9, s0) so the physics step receives the real delta_frame in s1,
+   and replaces main+0x156f930 (fmul s2, s1, s2, where s2 = 6.0 and s8 = 1.0) with a pure-ARM64 veneer using scratch s5:
+     - delta_frame <= 0 or >= 1.0 (<= 30 fps): delta_frame * 6 (as shipped);
+     - 0.4 <= delta_frame < 1.0 (30..75 fps):  6 / sqrt(delta_frame) (~8.5 at 60 fps);
+     - delta_frame < 0.4 (> 75 fps):           1.0 microstep/frame (90-240/s, near console's 180/s). */
+static void patch_solver_steps(Module *m, uint64_t stub) {
+    const char *e = getenv("TOTK_SOLVER_STEPS");
+    if (ios_code()) { fprintf(stderr, "[botw] physics solver keeps 6 microsteps per frame (the Mac fix is not in the iPhone and iPad export)\n"); return; }
+    if (e && !strcmp(e, "0")) { fprintf(stderr, "[botw] physics solver keeps 6 microsteps per frame (TOTK_SOLVER_STEPS=0)\n"); return; }
+    enum { SITE = 0x156f930u, BACK = 0x156f934u, RATIO_ARG = 0x128106cu };
+    static const struct { uint32_t off, original; } check[] = {
+        {0x156f908u, 0x1e2e1008u},   /* fmov s8, #1.0 */
+        {0x156f920u, 0x1e231002u},   /* fmov s2, #6.0 */
+        {0x156f924u, 0x1e3c1004u},   /* fmov s4, #-0.5 */
+        {0x156f928u, 0xf9401a68u},   /* ldr  x8, [x19, #0x30] */
+        {0x156f92cu, 0x1e2c1009u},   /* fmov s9, #0.5 */
+        {SITE,       0x1e220822u},   /* fmul s2, s1, s2 */
+        {BACK,       0xf9400108u},   /* ldr  x8, [x8] */
+        {0x156f938u, 0x1e202048u},   /* fcmp s2, #0.0 */
+        {0x156f93cu, 0xf9400514u},   /* ldr  x20, [x8, #8] */
+    };
+    for (size_t i = 0; i < sizeof check / sizeof *check; i++) {
+        uint32_t w; memcpy(&w, m->base + check[i].off, 4);
+        if (w != check[i].original) {
+            fprintf(stderr, "[botw] solver microsteps main+%#x: found %08x expected %08x\n", check[i].off, w, check[i].original);
+            runtime_fail("Havok solver microsteps pacing requires the 1.9.0 physics step instructions");
+        }
+    }
+    const uint32_t veneer[15] = {
+        0x1e202028u,                  /* fcmp  s1, #0.0 */
+        0x5400016du,                  /* b.le  +0x30 (shipped) */
+        0x1e282020u,                  /* fcmp  s1, s8 (1.0) */
+        0x5400012au,                  /* b.ge  +0x30 (shipped) */
+        0x1c000145u,                  /* ldr   s5, +0x38 (0.4f) */
+        0x1e252020u,                  /* fcmp  s1, s5 */
+        0x5400008bu,                  /* b.lt  +0x28 (one) */
+        0x1e21c025u,                  /* fsqrt s5, s1 */
+        0x1e251842u,                  /* fdiv  s2, s2, s5 */
+        branch_to(stub + 36, BACK),   /* b     <back> */
+        0x1e2e1002u,                  /* one: fmov s2, #1.0 */
+        branch_to(stub + 44, BACK),   /* b     <back> */
+        0x1e220822u,                  /* shipped: fmul s2, s1, s2 */
+        branch_to(stub + 52, BACK),   /* b     <back> */
+        0x3ecccccd,                   /* 0.4f (~75 fps border) */
+    };
+    if (stub + sizeof veneer > ((m->text_end + 0xfff) & ~0xfffULL)) runtime_fail("solver microsteps veneer layout");
+    for (size_t i = 0; i < sizeof veneer; i++) if (m->base[stub + i]) runtime_fail("solver microsteps veneer padding not empty");
+    put_words(m, stub, veneer, 15, "solver microsteps veneer");
+    put_word(m, RATIO_ARG, 0x1e204009u, "solver microsteps ratio arg");   /* restore fmov s9, s0 */
+    put_word(m, SITE, branch_to(SITE, stub), "solver microsteps");
+    fprintf(stderr, "[botw] physics solver microsteps: 6/sqrt(r) up to 75 fps, 1 above (veneer +%#llx; TOTK_SOLVER_STEPS=0: fixed 6)\n",
+            (unsigned long long)stub);
+}
 static void patch_realtime(Module *m) {
     uint64_t data_off = (m->file_size + 0x3fff) & ~0x3fffULL;
     if (data_off + 0x4000 != m->size || data_off & 0xfff) runtime_fail("real-time frame-step page layout");
@@ -894,6 +950,7 @@ static void patch_realtime(Module *m) {
     patch_kf_angle(m, ((m->text_end + 15) & ~15ULL) + 0x300);        /* past the VR and heap veneers (+0x80..+0x158) */
     patch_arrow_gravity(m, page, ((m->text_end + 15) & ~15ULL) + 0x340);   /* after the moving platforms' veneer (14 words) */
     patch_phys_tick(m, page, ((m->text_end + 15) & ~15ULL) + 0x160);       /* +0x160..+0x260: past VR/heap (+0x80..+0x158), before kf_angle (+0x300) */
+    patch_solver_steps(m, ((m->text_end + 15) & ~15ULL) + 0x260);          /* +0x260..+0x29c: after phys_tick, before kf_angle (+0x300) */
 }
 #endif
 /* Diagnostics (TOTK_JQ_CHECK=1): random crashes look like one job run twice (two threads in the same skinning job, a list
