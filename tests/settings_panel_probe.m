@@ -1548,6 +1548,26 @@ static NSInteger bp_ask(NSString *title, NSPopUpButton *where) {
     return bp_answer;
 }
 static void bp_tell(NSString *title, NSString *text) { bp_told = [NSString stringWithFormat:@"%@: %@", title, text]; }
+/* the game's memory and the blueprints job for 选择 (blueprint_live_now): bp_memory_why set = the game holds no history
+   (the title screen); else bp_job answers blueprint_view with bp_live (nil: the job's live_error), or fails with bp_job_fails */
+static NSString *bp_memory_why, *bp_job_fails;
+static NSDictionary *bp_live;
+static int bp_memory_reads, bp_job_runs;
+static NSString *bp_memory(NSString *name, NSDictionary **stateOut, NSString **whyOut) {
+    bp_memory_reads++;
+    if (bp_memory_why) { *stateOut = nil; *whyOut = bp_memory_why; return nil; }
+    *stateOut = @{@"counter": @7}; *whyOut = nil;
+    return [NSTemporaryDirectory() stringByAppendingPathComponent:name];
+}
+static void bp_job(NSString *file, void (^done)(NSDictionary *, NSString *)) {
+    bp_job_runs++; assert(file);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (bp_job_fails) { done(nil, bp_job_fails); return; }
+        NSMutableDictionary *answer = [blueprint_view mutableCopy]; [answer removeObjectForKey:@"live"];
+        if (bp_live) answer[@"live"] = bp_live; else answer[@"live_error"] = @"each blob is 6688 bytes";
+        blueprint_view = answer; done(answer, nil);
+    });
+}
 static NSString *bp_pick_answer;          /* the file 选择文件's panel answers (blueprint_tab_pick), nil: none picked */
 static int bp_picked;
 static NSString *bp_pick(void) { bp_picked++; return bp_pick_answer; }
@@ -1588,6 +1608,7 @@ static void blueprints_probe(void) {
     blueprint_read_at = [NSDate distantFuture];   /* no job: the view above stays */
     blueprint_tab_export = bp_fake_export;
     blueprint_tab_ask = bp_ask; blueprint_tab_tell = bp_tell; blueprint_tab_import = bp_import;
+    blueprint_live_memory = bp_memory; blueprint_read_job = bp_job;
     window = probe_window();
     window.contentView = [[TOTKInputView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 720)];
     g_settings_page = SETTINGS_PAGE_BLUEPRINTS; settings_show(1);
@@ -1641,23 +1662,36 @@ static void blueprints_probe(void) {
     TOTKBlueprintCell *shared = page.cells[0];
     assert(shared.site && [shared.row[@"id"] isEqual:shareId] && [shared.row[@"me"] boolValue] && [shared.button.title isEqualToString:@"Choose"]);
     NSString *fetched = [[game stringByAppendingPathComponent:@"blueprints"] stringByAppendingPathComponent:[NSString stringWithFormat:@"shared-%@.cai", shareId]];
-    /* no history in the game yet (the title screen): told to load a save; nothing asked, nothing imported */
+    /* no history in the game yet (the title screen): read from its memory at the press, told why; nothing asked or imported */
     bp_asked = nil; bp_told = nil; bp_import_got = nil; bp_answer = NSNotFound;
+    bp_memory_why = @"the game has no game data yet"; bp_memory_reads = 0; bp_job_runs = 0;
     [shared.button performClick:nil];
     wait_for(^BOOL { return bp_told != nil && ![page.busy containsObject:shareId]; });
     assert([blueprint_file isEqual:fetched] && [[NSData dataWithContentsOfFile:fetched] isEqual:first]);
-    assert([bp_told hasPrefix:@"Not yet: "] && !bp_asked && !bp_import_got);
-    /* the game holds another slot's history than the newest save: the dialog offers its places, 排第一 and 第 1, 第 2 */
-    NSMutableDictionary *live = [blueprint_view mutableCopy];
-    live[@"live"] = @{@"free": [NSNull null], @"history": @[
+    assert([bp_told hasPrefix:@"Not yet: The game's Autobuild history could not be read (the game has no game data yet)."]);
+    assert(!bp_asked && !bp_import_got && bp_memory_reads == 1 && bp_job_runs == 0);
+    /* in the game, the job fails, or cannot read what the game holds: told so, in its words; nothing asked */
+    bp_memory_why = nil; bp_job_fails = @"No module named tools.builder_jobs"; bp_told = nil;
+    [shared.button performClick:nil];
+    wait_for(^BOOL { return bp_told != nil && ![page.busy containsObject:shareId]; });
+    assert([bp_told isEqualToString:@"Not yet: Reading the history failed: No module named tools.builder_jobs"] && !bp_asked && !bp_import_got);
+    bp_job_fails = nil; bp_live = nil; bp_told = nil;
+    [shared.button performClick:nil];
+    wait_for(^BOOL { return bp_told != nil && ![page.busy containsObject:shareId]; });
+    assert([bp_told hasPrefix:@"Not yet: The game's Autobuild history could not be read (each blob is 6688 bytes)."] && !bp_asked && !bp_import_got);
+    /* the player in the game, the page's last answer from before (user 2026-12-07: a player in the game was told there was
+       none): the press reads the game's history now, and the dialog offers its places, 排第一 and 第 1, 第 2. The game
+       holds another slot's history than the newest save. */
+    assert(!blueprint_live_view());
+    bp_live = @{@"free": [NSNull null], @"history": @[
         @{@"index": @0, @"order": @1, @"favorite": @NO, @"picture": @40, @"parts": @3, @"sha256": bp_sha(bp_cai(5))},
         @{@"index": @1, @"order": @0, @"favorite": @YES, @"picture": @41, @"parts": @2, @"sha256": bp_sha(bp_cai(6))}]};
-    blueprint_view = live; [page refresh];
-    assert([page.state.stringValue containsString:@"The game's Autobuild history 2 / 30"]);
     assert([shared.button.title isEqualToString:@"Choose"] && shared.button.enabled);   /* chosen before: can be chosen again */
     bp_told = nil; bp_answer = 0;   /* 第 2 个: entry 0 */
     [shared.button performClick:nil];
     wait_for(^BOOL { return bp_told != nil; });
+    [page refresh];
+    assert([page.state.stringValue containsString:@"The game's Autobuild history 2 / 30"]);
     assert([bp_asked isEqualToArray:(@[@"First (the history is full: the oldest that is not a favourite goes)",
                                        @"#1 (in place of it: 2 parts, a favourite)", @"#2 (in place of it: 3 parts)"])]);
     assert([bp_import_got isEqual:(@{@"file": fetched, @"profile": @"/p", @"replace": @0, @"expect": bp_sha(bp_cai(5))})]);

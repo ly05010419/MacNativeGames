@@ -22,6 +22,7 @@ static NSString *blueprint_file;              /* the player's choice; nil: the n
 static NSInteger blueprint_replace=-1;        /* 导入到: the entry whose place the import takes; -1: 排第一 */
 static NSString *blueprint_said;              /* the last import's outcome, or the import under way */
 static BOOL blueprint_importing;
+static void blueprint_live_log(NSString *text);   /* <data>/blueprint-live.log, below */
 
 static NSString *blueprint_data_dir(void) {   /* <data>: the profile's folder (app/launcher.m sets TOTK_PROFILE_DIR) */
  const char *p=getenv("TOTK_PROFILE_DIR");
@@ -47,8 +48,60 @@ static NSString *blueprint_live_state_file(NSString *name, NSDictionary **stateO
  if(stateOut)*stateOut=state;
  if(!state)return nil;
  NSString *file=[data stringByAppendingPathComponent:name];
+ if(![NSJSONSerialization isValidJSONObject:state]){if(whyOut)*whyOut=@"a number in the history is not finite";if(stateOut)*stateOut=nil;return nil;}
  NSData *json=[NSJSONSerialization dataWithJSONObject:state options:0 error:NULL];
  return json&&[json writeToFile:file atomically:YES]?file:nil;
+}
+/* The `blueprints` job (tab saves blueprints) with liveFile (the game's history, nil: none), then done on the main queue
+   with its result, or nil and why. The answer replaces blueprint_view unless one asked for later has already done so: a
+   read started before the player entered the game must not take away the history a later one found. */
+static NSInteger blueprint_read_asked, blueprint_read_applied;
+static NSString *blueprint_read_failed;   /* the last failure logged: the background read logs one only when it changes */
+static void blueprint_run_read(NSString *liveFile, void (^done)(NSDictionary *result, NSString *why)) {
+ NSString *py=blueprint_info(@"MNGBuildPython"),*repo=blueprint_info(@"MNGSourceRepo");
+ const char *profile=getenv("TOTK_PROFILE_DIR");
+ if(!py||!repo||!profile||!*profile){
+  if(liveFile)[NSFileManager.defaultManager removeItemAtPath:liveFile error:NULL];
+  done(nil,settings_text("这个 App 没有记录打包用的 Python 或源码目录，用 Launcher 极速更新一次再试","This app has no record of its build Python or source folder: update it once with the Launcher"));return;}
+ NSInteger asked=++blueprint_read_asked;
+ NSMutableDictionary *args=[@{@"profile":@(profile),@"folder":blueprint_folder()} mutableCopy];
+ if(liveFile)args[@"state_file"]=liveFile;
+ NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:py];task.currentDirectoryURL=[NSURL fileURLWithPath:repo isDirectory:YES];
+ task.arguments=@[@"-B",@"-m",@"tools.builder_jobs",@"tab",@"saves",@"blueprints",@"--app",NSBundle.mainBundle.bundlePath,
+  @"--args",blueprint_json(args)];
+ NSMutableDictionary *env=[NSProcessInfo.processInfo.environment mutableCopy];env[@"MNG_LANG"]=blueprint_lang();task.environment=env;
+ NSPipe *out=[NSPipe pipe],*err=[NSPipe pipe];task.standardOutput=out;task.standardError=err;
+ task.terminationHandler=^(NSTask *ended){
+  NSData *bytes=[out.fileHandleForReading readDataToEndOfFile],*errBytes=[err.fileHandleForReading readDataToEndOfFile];
+  int status=ended.terminationStatus;
+  id json=[NSJSONSerialization JSONObjectWithData:bytes?:[NSData data] options:0 error:NULL];
+  NSDictionary *result=[json isKindOfClass:NSDictionary.class]&&[json[@"result"] isKindOfClass:NSDictionary.class]?json[@"result"]:nil;
+  dispatch_async(dispatch_get_main_queue(),^{
+   if(liveFile)[NSFileManager.defaultManager removeItemAtPath:liveFile error:NULL];
+   if(result&&asked>blueprint_read_applied){blueprint_view=result;blueprint_read_applied=asked;}
+   NSString *why=nil;
+   if(!result){
+    id e=[json isKindOfClass:NSDictionary.class]?json[@"error"]:nil;
+    NSString *text=[e description];
+    if(!text.length){NSString *errText=[[NSString alloc] initWithData:errBytes?:[NSData data] encoding:NSUTF8StringEncoding]?:@"";
+     NSArray *lines=[[errText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsSeparatedByString:@"\n"];
+     text=[lines.lastObject length]?lines.lastObject:[NSString stringWithFormat:@"exit %d",status];}
+    why=text;
+    NSString *raw=[[NSString alloc] initWithData:bytes?:[NSData data] encoding:NSUTF8StringEncoding]?:@"";
+    NSString *rawErr=[[NSString alloc] initWithData:errBytes?:[NSData data] encoding:NSUTF8StringEncoding]?:@"";
+    if(![text isEqualToString:blueprint_read_failed]){blueprint_read_failed=text;
+     blueprint_live_log([NSString stringWithFormat:@"read job ended %d without a result: %@ | stderr: %@",status,
+      raw.length>300?[raw substringToIndex:300]:raw,rawErr.length>800?[rawErr substringFromIndex:rawErr.length-800]:rawErr]);}
+   }else blueprint_read_failed=nil;
+   done(result,why);
+  });
+ };
+ NSError *error=nil;
+ if(![task launchAndReturnError:&error]){
+  if(liveFile)[NSFileManager.defaultManager removeItemAtPath:liveFile error:NULL];
+  NSString *why=error.localizedDescription?:@"?";
+  blueprint_live_log([@"read job could not start: " stringByAppendingString:why]);
+  done(nil,why);}
 }
 /* The `blueprints` answer, read again in the background when older than 3 s; the page is redrawn when it comes. While
    the game holds a history it goes with it (state_file): the answer's `live` is what 导入 writes into, the history of the
@@ -56,31 +109,37 @@ static NSString *blueprint_live_state_file(NSString *name, NSDictionary **stateO
    held another slot's, and 导入 refused). */
 static void blueprint_read(void) {
  if(blueprint_reading||(blueprint_read_at&&-blueprint_read_at.timeIntervalSinceNow<3))return;
- NSString *py=blueprint_info(@"MNGBuildPython"),*repo=blueprint_info(@"MNGSourceRepo");
- const char *profile=getenv("TOTK_PROFILE_DIR");
- if(!py||!repo||!profile||!*profile)return;
+ if(!blueprint_info(@"MNGBuildPython")||!blueprint_info(@"MNGSourceRepo")||!blueprint_data_dir())return;
  blueprint_reading=YES;
- NSString *liveFile=blueprint_live_state_file(@"blueprint-live-view.json",NULL,NULL);
- NSMutableDictionary *args=[@{@"profile":@(profile),@"folder":blueprint_folder()} mutableCopy];
- if(liveFile)args[@"state_file"]=liveFile;
- NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:py];task.currentDirectoryURL=[NSURL fileURLWithPath:repo isDirectory:YES];
- task.arguments=@[@"-B",@"-m",@"tools.builder_jobs",@"tab",@"saves",@"blueprints",@"--app",NSBundle.mainBundle.bundlePath,
-  @"--args",blueprint_json(args)];
- NSMutableDictionary *env=[NSProcessInfo.processInfo.environment mutableCopy];env[@"MNG_LANG"]=blueprint_lang();task.environment=env;
- NSPipe *out=[NSPipe pipe];task.standardOutput=out;task.standardError=[NSFileHandle fileHandleWithNullDevice];
- task.terminationHandler=^(__unused NSTask *done){
-  NSData *bytes=[out.fileHandleForReading readDataToEndOfFile];
-  id json=[NSJSONSerialization JSONObjectWithData:bytes?:[NSData data] options:0 error:NULL];
-  NSDictionary *result=[json isKindOfClass:NSDictionary.class]&&[json[@"result"] isKindOfClass:NSDictionary.class]?json[@"result"]:nil;
-  dispatch_async(dispatch_get_main_queue(),^{
-   if(liveFile)[NSFileManager.defaultManager removeItemAtPath:liveFile error:NULL];
-   if(result)blueprint_view=result;
-   else fprintf(stderr,"[blueprints] the blueprints job answered: %.300s\n",[[NSString alloc] initWithData:bytes?:[NSData data] encoding:NSUTF8StringEncoding].UTF8String?:"");
-   blueprint_read_at=[NSDate date];blueprint_reading=NO;settings_refresh_all();
-  });
- };
- NSError *error=nil;
- if(![task launchAndReturnError:&error]){blueprint_reading=NO;blueprint_read_at=[NSDate date];fprintf(stderr,"[blueprints] could not run the job: %s\n",error.localizedDescription.UTF8String);}
+ blueprint_run_read(blueprint_live_state_file(@"blueprint-live-view.json",NULL,NULL),^(__unused NSDictionary *result, __unused NSString *why){
+  blueprint_read_at=[NSDate date];blueprint_reading=NO;settings_refresh_all();
+ });
+}
+/* What the player is told when the game's history cannot be read from its memory (why: blueprint_live.h's reason). */
+static NSString *blueprint_unread_text(NSString *why) {
+ return [NSString stringWithFormat:settings_text("读不到游戏里的究极建造历史（%@）。还在标题画面时请先读档进入游戏；已在游戏里还是这样，请把游戏数据文件夹里的 blueprint-live.log 发给我们。",
+  "The game's Autobuild history could not be read (%@). On the title screen, load a save first; if you are already in the game, please send us blueprint-live.log from the game's data folder."),why?:@"?"];
+}
+/* 选择 / 选择文件 (user 2026-12-07, a player in the game was told there was no history: "根修"): the game's history read from
+   its memory now, not the page's last background answer (which may be from before the save was loaded, or still running),
+   and the job's view of it; done on the main queue with nil when blueprint_view holds it (`live`), else what to tell the
+   player. Every outcome is in blueprint-live.log. */
+/* the game's memory and the job, as blueprint_live_now reaches them (tests/settings_panel_probe.m has neither) */
+static NSString *(*blueprint_live_memory)(NSString *name, NSDictionary **stateOut, NSString **whyOut)=blueprint_live_state_file;
+static void (*blueprint_read_job)(NSString *liveFile, void (^done)(NSDictionary *result, NSString *why))=blueprint_run_read;
+static void blueprint_live_now(void (^done)(NSString *why)) {
+ NSDictionary *state=nil;NSString *why=nil;
+ NSString *file=blueprint_live_memory(@"blueprint-live-now.json",&state,&why);
+ if(!state){blueprint_live_log([@"choose: the game's history: " stringByAppendingString:why?:@"?"]);done(blueprint_unread_text(why));return;}
+ if(!file){blueprint_live_log(@"choose: the history could not be written for the job");done(settings_text("写不了临时文件","Could not write the state file"));return;}
+ blueprint_live_log([NSString stringWithFormat:@"choose: the game's history: counter %@",state[@"counter"]]);
+ blueprint_read_job(file,^(NSDictionary *result, NSString *failed){
+  if(!result){done([NSString stringWithFormat:settings_text("读建造历史的任务出错：%@","Reading the history failed: %@"),failed?:@"?"]);return;}
+  if([result[@"live"] isKindOfClass:NSDictionary.class]){blueprint_read_at=[NSDate date];settings_refresh_all();done(nil);return;}
+  NSString *e=[result[@"live_error"] description]?:@"no live in the answer";
+  blueprint_live_log([@"choose: the job could not read the game's history: " stringByAppendingString:e]);
+  done(blueprint_unread_text(e));
+ });
 }
 static NSArray<NSDictionary *> *blueprint_list(NSString *key) {
  id v=blueprint_view[key];return [v isKindOfClass:NSArray.class]?v:@[];
@@ -160,7 +219,7 @@ static void blueprint_import_live_then(void (^finished)(BOOL ok, NSString *said)
  NSString *stateFile=blueprint_live_state_file(@"blueprint-live-state.json",&state,&why);
  if(!state){
   blueprint_live_log([@"the game's history: " stringByAppendingString:why?:@"?"]);
-  end(NO,settings_text("游戏里还没有建造历史：读取存档、进入游戏后再导入","The game has no Autobuild history yet: load a save, then import"));return;}
+  end(NO,blueprint_unread_text(why));return;}
  blueprint_live_log([NSString stringWithFormat:@"the game's history: counter %@",state[@"counter"]]);
  if(!stateFile){end(NO,settings_text("写不了临时文件","Could not write the state file"));return;}
  NSMutableDictionary *args=[blueprint_import_args(file[@"path"],getenv("TOTK_PROFILE_DIR")) mutableCopy];args[@"state_file"]=stateFile;

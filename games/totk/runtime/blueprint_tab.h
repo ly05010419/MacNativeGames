@@ -464,9 +464,22 @@ static void blueprint_fill_places(NSPopUpButton *pop) {
 /* After 选择 or 选择文件 (user 2026-12-06: "点击 选择 弹框 选择哪个 第一到底30 点击导入 显示 导入成功 请在游戏里玩吧"): where it
    goes, from the history the game being played holds, then 导入, then how it went. */
 -(void)askWhere:(NSString *)title{
- if(!blueprint_live_view()){
-  blueprint_tab_tell(settings_text("还不能导入","Not yet"),settings_text("游戏里还没有建造历史：读取存档、进入游戏后再选一次。","The game has no Autobuild history yet: load a save, then choose again."));
-  return;}
+ /* the history read from the game's memory now (blueprint_live_now), not the page's last background answer: that one may
+    be from before the save was loaded or not back yet (user 2026-12-07: a player in the game was told there was none) */
+ static BOOL reading;   /* a second 选择 while the first is being read asks nothing */
+ if(reading)return;
+ reading=YES;
+ [self say:settings_text("正在读游戏里的究极建造历史…","Reading the game's Autobuild history…")];
+ __weak TOTKBlueprintsPage *weakSelf=self;
+ blueprint_live_now(^(NSString *why){
+  reading=NO;
+  TOTKBlueprintsPage *page=weakSelf;if(!page)return;
+  page.flashUntil=0;[page showTop];   /* the "reading" line goes */
+  if(why){blueprint_tab_tell(settings_text("还不能导入","Not yet"),why);return;}
+  [page askWhereNow:title];
+ });
+}
+-(void)askWhereNow:(NSString *)title{
  NSPopUpButton *where=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,380,26) pullsDown:NO];
  blueprint_fill_places(where);[where selectItemWithTag:-1];
  NSInteger place=blueprint_tab_ask(title,where);
