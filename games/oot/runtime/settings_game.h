@@ -553,8 +553,8 @@ static void settings_oot_model_rows(NSMutableArray<TOTKSettingRow *> *rows) {
  TOTKSettingRow *state=[TOTKSettingRow new];state.title=@"";state.fullWidthText=YES;
  state.text=^NSString *{
   const int now=oot_model_current();
-  if(now<0)return settings_text("要先装 OoT Character Select：Launcher 的“模组”页添加它、打开“代码合进下次打包”、应用模组，再完整打包一次",
-                                "Install OoT Character Select first: add it on the Launcher's Mods page, switch its code on, apply, then build once");
+  if(now<0)return settings_text("要先装 OoT Character Select：在 MNG Launcher 里打开时之笛的“模组”页，点“一键安装”（自动下载、生成、合并，约 5 分钟），装好后游戏会重新打开",
+                                "Install OoT Character Select first: on Ocarina of Time's Mods page in MNG Launcher, click \"Install with one click\" (download, models, merge: about 5 minutes); the game opens again when it is done");
   if(!names.count)return settings_text("没找到角色名单：到 Launcher 的“模组”页再“应用模组”一次（名单和编号读不出来时不给名单，免得选错）",
                                       "No character list: apply the mods again on the Launcher's Mods page (no list when its names and numbers cannot be read)");
   const NSUInteger slot=[numbers indexOfObject:@(now)];

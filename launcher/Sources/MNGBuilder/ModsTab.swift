@@ -20,6 +20,8 @@ struct ModsState: Decodable {
     let labels: [String: String]
     let archives: [String]
     let status: Status?             // only in the answer of add
+    struct Offer: Decodable { let title, text, button, install: String }
+    let offer: Offer?               // a mod installed with one click (tab_mods._offer), while it is not on the page
 }
 
 private enum ModsText {
@@ -33,6 +35,7 @@ private enum ModsText {
 /// language; the page holds no rule.
 struct ModsPage: View {
     let app: String
+    @EnvironmentObject var model: Model
     @State private var state: ModsState?
     @State private var error: String?
     @State private var changed = ""         // a quick read after a change keeps the last full check's line
@@ -57,6 +60,9 @@ struct ModsPage: View {
             }
         }
         .task { await load() }
+        .onChange(of: model.phase) { _, phase in   // an install from this page ended: the page shows the mod now
+            if phase == .done || phase == .failed { Task { await load() } }
+        }
         .confirmationDialog(removing?.confirm_remove ?? "", isPresented: Binding(get: { removing != nil },
                                                                                 set: { if !$0 { removing = nil } })) {
             Button(state?.labels["remove"] ?? "", role: .destructive) {
@@ -74,6 +80,17 @@ struct ModsPage: View {
     }
 
     @ViewBuilder private func content(_ s: ModsState) -> some View {
+        if let o = s.offer {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(o.title).font(.subheadline.weight(.semibold))
+                    Text(o.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button(o.button) { model.install(o.install, app: app) }
+                        .buttonStyle(.borderedProminent).disabled(busy || model.jobRunning)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(4)
+            }
+        }
         Text(s.note).font(.callout).foregroundStyle(.secondary)
         HStack {
             Button(s.labels["add"] ?? "") { pick(archive: false) }

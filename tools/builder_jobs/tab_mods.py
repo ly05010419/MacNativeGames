@@ -40,6 +40,14 @@ LOCK = 'mods-tab.lock'
 
 # What the old window said (its gui.mods.* texts, removed with the Tk window 2026-11-12), and in Chinese.
 TEXT = {
+    # OoT Character Select with one click (user 2026-12-07; tools/builder_jobs/character_select.py, a job of its own)
+    'offer.title': ('OoT Character Select (community mod by snaildev99, MIT)', 'OoT Character Select（snaildev99 的社区模组，MIT）'),
+    'offer.text': ('115 characters to play as, picked on the game\'s 模型选择 settings page. One click downloads it from '
+                   'GitHub (138 MB), makes its models from your game, adds it here with its code, and updates the app '
+                   '(about 5 minutes); start the game again afterwards.',
+                   '115 个可以扮演的角色，在游戏设置的“模型选择”页切换。点一下：从 GitHub 下载（138 MB）、用你的游戏'
+                   '生成模型、加进这里并打开代码、更新 App（约 5 分钟），之后重新打开游戏就生效。'),
+    'offer.button': ('Install with one click', '一键安装'),
     'note': ('You add the mods; the builder ships none. Only a valid mod can be switched on: its paths fit this version '
              'and it replaces a file of the game; code patches go in through a build. That does not test it in play.',
              '模组都由你自己添加，这里不带任何模组。只有有效的模组才能打开：路径符合这个版本，并且替换了游戏的至少一个文件；'
@@ -68,9 +76,9 @@ TEXT = {
     'code_other_build': ('These code mods are for 1.4.3: take their code out in the Mods tab, or build with the 1.4.3 '
                          'update.', '这些代码模组是给 1.4.3 的：在模组页关掉它们的代码，或用 1.4.3 更新文件打包。'),
     # Ocarina of Time (2026-12-04): its dump or .nup holds the update, so every full build merges the code switched on
-    'code_line.oot': ('Code switched on: {names}. The next full build on the Build page merges it (an express update '
-                      'keeps the code of the last full build).',
-                      '打开了代码的模组：{names}。下一次在打包页完整打包时会合进去（极速更新沿用上次完整打包的代码）。'),
+    'code_line.oot': ('Code switched on: {names}. The next update of the app (an express update is enough) merges it; the '
+                      'game takes it at its next start.',
+                      '打开了代码的模组：{names}。下一次更新 App（极速更新就行）会合进去，游戏重启后生效。'),
     'code_other_build.oot': ('A code mod is for another version of the game (Ocarina of Time 1.1.1 is supported): take '
                              'its code out on the Mods page.',
                              '有代码模组是给游戏别的版本的（这里支持时之笛 1.1.1）：在模组页关掉它的代码。'),
@@ -329,7 +337,18 @@ def view(state):
         'labels': {k: say(k) for k in ('add', 'add_archive', 'adding', 'remove', 'remove_backups', 'code_toggle',
                                        'apply', 'applying', 'why_not')},
         'archives': list(ARCHIVES),
+        'offer': None if reason else _offer(state),
     }
+
+
+def _offer(state):
+    """OoT Character Select's one-click install (Ocarina of Time, while it is not on the page): its texts and the job's
+    request ({install: 'character-select'}), or None."""
+    from tools.builder_jobs.character_select import MOD_NAME
+    if state.game != 'oot' or any(m.name == MOD_NAME for m in state.mods):
+        return None
+    return {'title': say('offer.title'), 'text': say('offer.text'), 'button': say('offer.button'),
+            'install': 'character-select'}
 
 
 def _read(ctx, full):

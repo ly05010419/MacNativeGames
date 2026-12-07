@@ -129,6 +129,8 @@ def files_wanted():
            if not url.endswith('.git') and name not in offline.NOT_CARRIED and name not in built_names()}
     out.update({d: (url, filename) for name, (filename, url, d) in PACKAGES.items() if name not in offline.NOT_CARRIED})
     out[FONTTOOLS[2]] = (FONTTOOLS[1], FONTTOOLS[0])
+    from tools.deps.pins import PYTHON_ENVIRONMENTS
+    out.update({d: (url, filename) for name in offline.CARRIED_ENVIRONMENTS for filename, url, d in PYTHON_ENVIRONMENTS[name]})
     out.update({d: (_url(path), path) for _, _, path, d in OPEN_FONTS})
     out[OPEN_FONTS_LICENSE[1]] = (_url(OPEN_FONTS_LICENSE[0]), OPEN_FONTS_LICENSE[0])
     return out   # no game's picture: the Switch 2 games' icons are drawn (assets/app-icon-original.json), never fetched
@@ -422,6 +424,10 @@ def check(store, python):
         os.environ['MNG_OFFLINE_STORE'] = str(store)
         run(icons_env.pip_argv(icons, wanted), env=icons_env.pip_env())
         say('pip   the controller-icons page (fontTools, hash-pinned)')
+        for name in offline.CARRIED_ENVIRONMENTS:   # tools/deps python <name>: its wheels from files/, by digest
+            made = run([python, '-B', '-m', 'tools.deps', 'python', name], env=env, cwd=REPO).strip().splitlines()[-1]
+            run([made, '-c', 'import sys; sys.exit(0)'], env=env)
+            say(f'python {name}: made from the store')
         for url, commit in git_pins():
             a, b = tmp / f'git-a-{commit[:12]}', tmp / f'git-b-{commit[:12]}'
             run(['git', 'init', '-q', a], env=env)

@@ -30,6 +30,10 @@ SCHEMA = 2
 # spirv-cross is compiled with clang alone (user 2026-11-22: "好").
 # TkSharp: only tools/tkmm/build.py compiles it, into the prebuilt tools/tkmm/prebuilt/macos-arm64/tkmm_merge.
 NOT_CARRIED = ('dotnet', 'cmake', 'glslang', 'xcodegen')
+# The tool Python environments of tools/deps/pins.py PYTHON_ENVIRONMENTS a player's Mac makes, their wheels in files/
+# (python_environment fetches them by digest): OoT Character Select's own tool (user 2026-12-07: "做 Launcher 带上那几个
+# 包"). ui-pack is a development tool and stays out (user 2026-11-25: "不带").
+CARRIED_ENVIRONMENTS = ('oot-characters',)
 
 
 def store():
