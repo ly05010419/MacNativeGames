@@ -31,8 +31,13 @@ class WorkPathTests(unittest.TestCase):
         self.assertIn('WORK must not contain spaces', result.stdout + result.stderr)
 
     def test_both_runtime_builds_use_the_alias(self):
+        # one make of the runtime since 6a1ab7a3 (2026-11-19: build_runtime, with -B when its sources changed), which the
+        # full build and the express update both call
         source = (GAME / 'build.py').read_text()
-        self.assertEqual(source.count("'WORK='+str(make_path(work,'oot'))"), 2)
+        body = source[source.index('def build_runtime('):source.index('\ndef ', source.index('def build_runtime('))]
+        self.assertEqual(source.count("'WORK='+str(make_path(work,'oot'))"), 1)
+        self.assertIn("'WORK='+str(make_path(work,'oot'))", body)
+        self.assertEqual(source.count('    build_runtime(work,logs/'), 2)   # its two callers, not its def
         self.assertNotIn("'WORK='+str(work)", source)
 
 
@@ -42,14 +47,14 @@ class AppRunningTests(unittest.TestCase):
     APP = Path('/Apps/Ocarina of Time.app')
 
     def running(self, *commands):
+        # the processes as app_running reads them since 2026-11-15: build_app.running_executables / process_args
+        # (libproc and sysctl), not /bin/ps
+        from types import SimpleNamespace
         exe = str((self.APP / 'Contents/MacOS/OcarinaOfTime').resolve())
-        table = '\n'.join(f'{100 + i} {exe}' for i in range(len(commands)))
-        args = {str(100 + i): f'{exe} {c}'.rstrip() for i, c in enumerate(commands)}
-        def fake(cmd, **kw):
-            out = table if cmd[:3] == ['ps', '-axo', 'pid=,comm='] else args[cmd[cmd.index('-p') + 1]]
-            return subprocess.CompletedProcess(cmd, 0, out, '')
-        from unittest import mock
-        with mock.patch.object(build.subprocess, 'run', fake):
+        table = [(100 + i, exe) for i in range(len(commands))]
+        args = {100 + i: f'{exe} {c}'.rstrip() for i, c in enumerate(commands)}
+        helpers = SimpleNamespace(running_executables=lambda: table, process_args=lambda pid: args[pid])
+        with mock.patch.object(build, 'build_helpers', return_value=helpers):
             return build.app_running(self.APP)
 
     def test_the_update_window_is_not_the_game(self):

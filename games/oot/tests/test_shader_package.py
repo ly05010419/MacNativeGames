@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -92,12 +93,16 @@ class PackageTests(unittest.TestCase):
             CFBundleIdentifier='org.macnativegames.tests.shader-parent',CFBundlePackageType='BNDL')))
         subprocess.run(['codesign','--force','--sign','-',parent],check=True,capture_output=True)
         subprocess.run(['codesign','--verify','--strict','--deep',parent],check=True,capture_output=True)
-        link=resources/'build/shader-seed'
-        self.assertTrue(link.is_symlink())
-        self.assertFalse(os.path.isabs(os.readlink(link)))
-        self.assertTrue((link/self.source.name).is_file())
-        self.assertEqual((resources/'build/shader-libs'/self.recorded_library.name).read_bytes(),
-                         self.recorded_library.read_bytes())
+        # since 9b666aa0 (2026-11-18) the shader files are image parts beside the two folders inside the bundle, which
+        # the runtime finds through the link (totk_seed_image.h seed_image_open: <folder resolved>.img.000, ...)
+        sys.path.insert(0,str(GAME/'scripts')); import seed_image
+        for name,wanted in (('shader-seed',self.source),('shader-libs',self.recorded_library)):
+            link=resources/'build'/name
+            self.assertTrue(link.is_symlink())
+            self.assertFalse(os.path.isabs(os.readlink(link)))
+            self.assertEqual(link.resolve(),(parent/'Contents/Helpers'/bundle.name/'Contents/Resources'/name).resolve())
+            part=Path(str(link.resolve())+'.img.000')
+            self.assertEqual(seed_image.read_part(part)[wanted.name],wanted.read_bytes())
 
 
 if __name__=='__main__':
