@@ -74,7 +74,7 @@ Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `buil
 
 Community ports keep their own runtime, graphics layer and scripts in their folder.
 
-**MNG Launcher** builds Tears of the Kingdom, Breath of the Wild, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3 and Persona 5 Royal. Every other game here is built with the steps in its folder.
+**MNG Launcher** builds Tears of the Kingdom, Breath of the Wild, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal and Fire Emblem: Fortune's Weave. Every other game here is built with the steps in its folder.
 
 ### VR: Tears of the Kingdom and Breath of the Wild on a Meta Quest 3 (6DoF)
 
@@ -143,6 +143,26 @@ It is **on by default**. To turn it off: on a Mac, **MNG Launcher › Settings�
 
 ## What's new
 
+- **2026-12-07: One runtime.** The experimental ports that ran on a second, separate runtime (nxnative's) are removed:
+  Super Mario Party Jamboree, Link's Awakening, Skyward Sword HD, WORLDEND SYNDROME, Mario Kart World, and the first ports of
+  Age of Calamity and Mario Kart 8 Deluxe. Those two stay as their ports on the Zelda runtime ([games/aocx](games/aocx/README.md),
+  [games/mk8dx](games/mk8dx/README.md)).
+- **2026-12-06: Tears of the Kingdom's blueprint page (Mac).** Pick a blueprint shared on the website, or a `.cai` file on your Mac,
+  choose its place in the game's Autobuild history, and it goes into the running game, no restart; your own are shared from the same page.
+- **2026-12-05: More pages in the settings panel (Mac).** Tears of the Kingdom: cheats, TKMM mods and picture clarity (lighter fog,
+  sky haze and bloom, applied with a restart). Breath of the Wild: cheats, and BCML mod packages merged with your own files.
+  Ocarina of Time: model select, the characters of OoT Character Select.
+- **2026-12-04: Fire Emblem: Fortune's Weave (Switch 2) on Mac, early, built from MNG Launcher** ([games/fefw](games/fefw/README.md)).
+  Ocarina of Time has a Mods page: data mods, and code mods through the build.
+- **2026-12-02: A 45 fps frame lock** in Tears of the Kingdom, Breath of the Wild, Ocarina of Time, Bananza and Pokopia.
+  MNG Launcher shows box covers it downloads from GameTDB on your Mac; the app itself carries no game art.
+- **2026-12-01: MNG Launcher is open source again** ([launcher/](launcher/README.md)) and builds fourteen more games (the list is
+  under the game tables). Breath of the Wild 1.9.0 gets the memory saver mode, on by default.
+- **2026-11-30: Start in full screen** with `--fullscreen`, `MNG_FULLSCREEN` or `fullscreen.txt` (Tears of the Kingdom, Breath of
+  the Wild, Bananza, Pokopia, Ocarina of Time).
+- **2026-11-29: Animal Crossing: New Horizons save sync** through a folder you choose, on Mac, iPhone and iPad.
+- **2026-11-28: HDR and MetalFX frame interpolation run together (Mac).**
+- **2026-11-25: HDR / EDR in Breath of the Wild 1.9.0 (Mac).**
 - **2026-11-23: Donkey Kong Bananza builds from a `.nup` or a dump folder, with its add-on content (Mac).** Emerald Rush loads from your own files; it has not been played through.
 - **2026-11-23: Pokémon Pokopia's picture is no longer too dark (Mac).**
 - **2026-11-23: Persona 5 Royal 1.0.2 and The Witcher 3 4.04b on Mac, early.** Persona 5 Royal reaches the opening casino as a Mac app ([games/p5r](games/p5r/README.md)); The Witcher 3 plays at Kaer Morhen from a save, without an app yet ([games/w3](games/w3/README.md)).
@@ -284,7 +304,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 
 社区移植的游戏各自在自己的目录里带一份运行时、图形层和脚本。
 
-**MNG Launcher** 能打包：王国之泪、旷野之息、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版。其余游戏按各自目录里的步骤构建。
+**MNG Launcher** 能打包：王国之泪、旷野之息、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版、火焰纹章：万缕千丝。其余游戏按各自目录里的步骤构建。
 
 ### VR：在 Meta Quest 3 里玩王国之泪和旷野之息（6DoF）
 
@@ -346,6 +366,23 @@ MNG Launcher 和每个游戏**每天最多上报一次**到 [mac-native-games.co
 
 ## 更新说明
 
+- **2026-12-07：只保留一套运行时。** 跑在另一套独立运行时（nxnative 的）上的几个实验移植已删除：超级马力欧派对 空前盛会、
+  织梦岛、御天之剑 HD、WORLDEND SYNDROME、马力欧赛车 世界，以及灾厄启示录和马力欧卡丁车 8 豪华版的第一版移植。这两款保留
+  塞尔达运行时上的版本（[games/aocx](games/aocx/README.md)、[games/mk8dx](games/mk8dx/README.md)）。
+- **2026-12-06：王国之泪的蓝图页（Mac）。** 选网站上别人分享的蓝图，或者你 Mac 上的 `.cai` 文件，再选放进游戏“自动建造”
+  历史的哪个位置，直接导入正在运行的游戏，不用重启；你自己的蓝图也在这一页分享。
+- **2026-12-05：设置面板加了几页（Mac）。** 王国之泪：金手指、TKMM 模组、画面清晰度（雾、天空霾和泛光调淡，重启后生效）。
+  旷野之息：金手指，BCML 模组包和你自己的文件合并。时之笛：模型选择，可以换成 OoT Character Select 里的角色。
+- **2026-12-04：火焰纹章：万缕千丝（Switch 2）登陆 Mac，早期，可用 MNG Launcher 打包**（[games/fefw](games/fefw/README.md)）。
+  时之笛有了模组页：数据模组直接用，代码模组在打包时加入。
+- **2026-12-02：45 帧锁帧**（王国之泪、旷野之息、时之笛、大金刚 Bananza、Pokopia）。MNG Launcher 的盒子封面在你的 Mac 上从
+  GameTDB 下载，App 本身不带任何游戏图片。
+- **2026-12-01：MNG Launcher 重新开源**（[launcher/](launcher/README.md)），又能多打包 14 个游戏（名单在游戏表格下面）。
+  旷野之息 1.9.0 有了省内存模式，默认开。
+- **2026-11-30：全屏启动**：`--fullscreen`、`MNG_FULLSCREEN` 或 `fullscreen.txt`（王国之泪、旷野之息、大金刚 Bananza、Pokopia、时之笛）。
+- **2026-11-29：集合啦！动物森友会的存档同步**：通过你选的文件夹，Mac、iPhone、iPad 都能用。
+- **2026-11-28：HDR 和 MetalFX 补帧可以同时开（Mac）。**
+- **2026-11-25：旷野之息 1.9.0 支持 HDR / EDR（Mac）。**
 - **2026-11-23：大金刚 Bananza 可以用 `.nup` 或导出目录打包，带追加内容（Mac）。** Emerald Rush 能从你自己的文件加载，还没有玩通。
 - **2026-11-23：修复宝可梦 Pokopia 画面偏暗（Mac）。**
 - **2026-11-23：女神异闻录 5 皇家版 1.0.2 和巫师 3 4.04b 登陆 Mac，早期。** 女神异闻录 5 皇家版有 Mac App，能玩到开场赌场（[games/p5r](games/p5r/README.md)）；巫师 3 能读档在凯尔莫罕游玩，还没有 App（[games/w3](games/w3/README.md)）。
