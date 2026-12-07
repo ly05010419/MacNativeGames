@@ -1,5 +1,5 @@
 /* The picture settings (target resolution, MetalFX upscaling preset, window mode, aspect ratio, vsync, frame limit, frame
-   generation): main-thread state, saved in the org.macnativegames.totk.display defaults, applied by controls_apply; the
+   generation): main-thread state, saved in the org.macnativegames.lm3.display defaults, applied by controls_apply; the
    rendering requests latch on the guest present boundary. The settings panel (key 1, settings_game.h) edits them; the old
    "Game Controls" window and its F1-F4 shortcuts are gone (the panel replaced them). */
 #pragma once
