@@ -44,10 +44,11 @@ class Pages(unittest.TestCase):
     def test_ocarina_is_a_page_game_but_not_in_the_build_catalog(self):
         self.assertIn('oot', PAGE_GAMES)
         self.assertNotIn('oot', GAMES)   # built by games/oot/build.py; GAMES is compared with build_app.py
-        self.assertEqual(PAGES['oot'], ('controls', 'storage', 'saves'))   # 诊断模式 removed 2026-11-15: a quick App carries it
+        # 诊断模式 removed 2026-11-15: a quick App carries it; Mods since d70cf8f2 (2026-12-04: RomFS mods and code patches)
+        self.assertEqual(PAGES['oot'], ('mods', 'controls', 'storage', 'saves'))
 
     def test_a_page_the_game_does_not_have_is_refused(self):
-        for tab in ('settings', 'mods'):
+        for tab in ('settings',):   # Ocarina of Time has no Settings page (its Mods page came with d70cf8f2)
             answer = tabs.call(tab, 'state', self.app, home=self.home)
             self.assertFalse(answer['ok'])
             self.assertIn(tab, answer['error'])
