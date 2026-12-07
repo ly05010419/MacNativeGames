@@ -175,7 +175,7 @@ class ExpressUpdateBringsTheNewestList(unittest.TestCase):
                      'if translate:\n            replace_seed(',
                      'prompt_app=app, shared=listfile)',
                      'if translate:\n        build_app.step_warm_metal(',
-                     'return update_ocarina(app, work, remake=args.seed, shared=listfile)'):
+                     'return update_ocarina(app, work, remake=args.seed, shared=listfile,'):
             self.assertIn(part, main)
         oot = (REPO / 'games/oot/build.py').read_text()
         oot = oot[oot.index('def update_runtime('):oot.index('def update_shaders(')]
