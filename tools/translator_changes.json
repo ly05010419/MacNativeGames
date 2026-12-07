@@ -27,32 +27,6 @@
     }
    ]
   },
-  "games/aoc/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate": {
-   "code_sha256": "98a988d6ff7923e6ee2ff57b4a275d5d1c7537a3e9a7a1ced56cd377e60b7ed5",
-   "history": [
-    {
-     "code_sha256": "98a988d6ff7923e6ee2ff57b4a275d5d1c7537a3e9a7a1ced56cd377e60b7ed5",
-     "date": "2026-10-27",
-     "commit": "c2ecba19",
-     "why": "基线：2026-11-18 建账时仓库里的版本，来自提交 c2ecba19（feat(aoc): add experimental Age of Calamity 1.3.0 native target）。之前的变化没有逐条记录理由。",
-     "necessary": "基线，不是一次改动（建账前已在使用）。",
-     "evidence": "git log -- games/aoc/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate"
-    }
-   ]
-  },
-  "games/aoc/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll": {
-   "code_sha256": "08d31903d666ea0cfa9faa6ed61a8a5da21ba40c36430888304d32e77bcc8fa3",
-   "history": [
-    {
-     "code_sha256": "08d31903d666ea0cfa9faa6ed61a8a5da21ba40c36430888304d32e77bcc8fa3",
-     "date": "2026-10-27",
-     "commit": "c2ecba19",
-     "why": "基线：2026-11-18 建账时仓库里的版本，来自提交 c2ecba19（feat(aoc): add experimental Age of Calamity 1.3.0 native target）。之前的变化没有逐条记录理由。",
-     "necessary": "基线，不是一次改动（建账前已在使用）。",
-     "evidence": "git log -- games/aoc/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll"
-    }
-   ]
-  },
   "games/by3/prebuilt/macos-arm64/totk_xlate": {
    "code_sha256": "50d4721c5ce309bc0cf02310743dcd324eea7911321abda069f18f3a428fffc0",
    "history": [
@@ -105,32 +79,6 @@
     }
    ]
   },
-  "games/jamboree/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate": {
-   "code_sha256": "98a988d6ff7923e6ee2ff57b4a275d5d1c7537a3e9a7a1ced56cd377e60b7ed5",
-   "history": [
-    {
-     "code_sha256": "98a988d6ff7923e6ee2ff57b4a275d5d1c7537a3e9a7a1ced56cd377e60b7ed5",
-     "date": "2026-10-25",
-     "commit": "2be215ae",
-     "why": "基线：2026-11-18 建账时仓库里的版本，来自提交 2be215ae（feat: Super Mario Party Jamboree 2.3.0 native Mac port, games/jamboree (PR #684, squashed)）。之前的变化没有逐条记录理由。",
-     "necessary": "基线，不是一次改动（建账前已在使用）。",
-     "evidence": "git log -- games/jamboree/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate"
-    }
-   ]
-  },
-  "games/jamboree/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll": {
-   "code_sha256": "08d31903d666ea0cfa9faa6ed61a8a5da21ba40c36430888304d32e77bcc8fa3",
-   "history": [
-    {
-     "code_sha256": "08d31903d666ea0cfa9faa6ed61a8a5da21ba40c36430888304d32e77bcc8fa3",
-     "date": "2026-10-25",
-     "commit": "2be215ae",
-     "why": "基线：2026-11-18 建账时仓库里的版本，来自提交 2be215ae（feat: Super Mario Party Jamboree 2.3.0 native Mac port, games/jamboree (PR #684, squashed)）。之前的变化没有逐条记录理由。",
-     "necessary": "基线，不是一次改动（建账前已在使用）。",
-     "evidence": "git log -- games/jamboree/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll"
-    }
-   ]
-  },
   "games/kirby/prebuilt/macos-arm64/totk_xlate": {
    "code_sha256": "2593c6ded341a9f1a414c03b9297071f05695ece85740cbc5d4dde1e519dda88",
    "history": [
@@ -144,32 +92,6 @@
     }
    ]
   },
-  "games/la/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate": {
-   "code_sha256": "98a988d6ff7923e6ee2ff57b4a275d5d1c7537a3e9a7a1ced56cd377e60b7ed5",
-   "history": [
-    {
-     "code_sha256": "98a988d6ff7923e6ee2ff57b4a275d5d1c7537a3e9a7a1ced56cd377e60b7ed5",
-     "date": "2026-11-08",
-     "commit": "c7273b84",
-     "why": "基线：2026-11-18 建账时仓库里的版本，来自提交 c7273b84（feat(la): The Legend of Zelda: Link's Awakening 1.1.0 as its own Mac target）。之前的变化没有逐条记录理由。",
-     "necessary": "基线，不是一次改动（建账前已在使用）。",
-     "evidence": "git log -- games/la/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate"
-    }
-   ]
-  },
-  "games/la/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll": {
-   "code_sha256": "08d31903d666ea0cfa9faa6ed61a8a5da21ba40c36430888304d32e77bcc8fa3",
-   "history": [
-    {
-     "code_sha256": "08d31903d666ea0cfa9faa6ed61a8a5da21ba40c36430888304d32e77bcc8fa3",
-     "date": "2026-11-08",
-     "commit": "c7273b84",
-     "why": "基线：2026-11-18 建账时仓库里的版本，来自提交 c7273b84（feat(la): The Legend of Zelda: Link's Awakening 1.1.0 as its own Mac target）。之前的变化没有逐条记录理由。",
-     "necessary": "基线，不是一次改动（建账前已在使用）。",
-     "evidence": "git log -- games/la/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll"
-    }
-   ]
-  },
   "games/lm3/prebuilt/macos-arm64/totk_xlate": {
    "code_sha256": "e5b7ed48541087517e8f31a71e3ef64d0ee89e218074944525579fd1375889fa",
    "history": [
@@ -180,32 +102,6 @@
      "why": "基线：2026-11-18 建账时仓库里的版本，来自提交 f8570df6（fix(lm3): our rebuild of its translator, the root README rows, and no copied Tears of the Kingdom patch code (after PR #218)）。之前的变化没有逐条记录理由。",
      "necessary": "基线，不是一次改动（建账前已在使用）。",
      "evidence": "git log -- games/lm3/prebuilt/macos-arm64/totk_xlate"
-    }
-   ]
-  },
-  "games/mk8d/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate": {
-   "code_sha256": "000ac0baf0e4aa352a19365bd2196bc58e1330114278bb2badeb2de6fa2019bd",
-   "history": [
-    {
-     "code_sha256": "000ac0baf0e4aa352a19365bd2196bc58e1330114278bb2badeb2de6fa2019bd",
-     "date": "2026-10-28",
-     "commit": "721c96f2",
-     "why": "基线：2026-11-18 建账时仓库里的版本，来自提交 721c96f2（feat(mk8d): Mario Kart 8 Deluxe 4.0.1 target from nxnative 062cd06 (work in progress)）。之前的变化没有逐条记录理由。",
-     "necessary": "基线，不是一次改动（建账前已在使用）。",
-     "evidence": "git log -- games/mk8d/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate"
-    }
-   ]
-  },
-  "games/mk8d/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll": {
-   "code_sha256": "dbc483247a4cb22d424603a95aa0e62ec82d11ab461bbb31d75eab05aeae91fa",
-   "history": [
-    {
-     "code_sha256": "dbc483247a4cb22d424603a95aa0e62ec82d11ab461bbb31d75eab05aeae91fa",
-     "date": "2026-10-28",
-     "commit": "721c96f2",
-     "why": "基线：2026-11-18 建账时仓库里的版本，来自提交 721c96f2（feat(mk8d): Mario Kart 8 Deluxe 4.0.1 target from nxnative 062cd06 (work in progress)）。之前的变化没有逐条记录理由。",
-     "necessary": "基线，不是一次改动（建账前已在使用）。",
-     "evidence": "git log -- games/mk8d/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll"
     }
    ]
   },
@@ -433,32 +329,6 @@
      "why": "基线：2026-11-18 建账时仓库里的版本，来自提交 9e4c7b7b（feat: Super Mario Bros. Wonder 1.0.0 and 1.2.1 (early port, games/wonder, self-contained)）。之前的变化没有逐条记录理由。",
      "necessary": "基线，不是一次改动（建账前已在使用）。",
      "evidence": "git log -- games/wonder/prebuilt/macos-arm64/totk_xlate"
-    }
-   ]
-  },
-  "games/worldend/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate": {
-   "code_sha256": "98a988d6ff7923e6ee2ff57b4a275d5d1c7537a3e9a7a1ced56cd377e60b7ed5",
-   "history": [
-    {
-     "code_sha256": "98a988d6ff7923e6ee2ff57b4a275d5d1c7537a3e9a7a1ced56cd377e60b7ed5",
-     "date": "2026-11-14",
-     "commit": "d7301fb9",
-     "why": "基线：2026-11-18 建账时仓库里的版本，来自提交 d7301fb9（feat: WORLDEND SYNDROME 1.0.0 native Mac port (games/worldend)）。之前的变化没有逐条记录理由。",
-     "necessary": "基线，不是一次改动（建账前已在使用）。",
-     "evidence": "git log -- games/worldend/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate"
-    }
-   ]
-  },
-  "games/worldend/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll": {
-   "code_sha256": "08d31903d666ea0cfa9faa6ed61a8a5da21ba40c36430888304d32e77bcc8fa3",
-   "history": [
-    {
-     "code_sha256": "08d31903d666ea0cfa9faa6ed61a8a5da21ba40c36430888304d32e77bcc8fa3",
-     "date": "2026-11-14",
-     "commit": "d7301fb9",
-     "why": "基线：2026-11-18 建账时仓库里的版本，来自提交 d7301fb9（feat: WORLDEND SYNDROME 1.0.0 native Mac port (games/worldend)）。之前的变化没有逐条记录理由。",
-     "necessary": "基线，不是一次改动（建账前已在使用）。",
-     "evidence": "git log -- games/worldend/prebuilt/macos-arm64/dmsh_xlate/dmsh_xlate.dll"
     }
    ]
   },

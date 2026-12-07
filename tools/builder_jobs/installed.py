@@ -35,7 +35,7 @@ PORT_BUNDLES = ('org.macnativegames.xc3', 'org.macnativegames.kirby', 'org.macna
 
 
 def bundle_ids():
-    """The Mac bundle IDs of the games the Launcher builds (build_app.APPS, and standalone ports; not repo.NOT_IN_LAUNCHER's)."""
+    """The Mac bundle IDs of the games the Launcher builds (build_app.APPS, and standalone ports)."""
     return {bundle for _, bundle, _ in repo.build_app().APPS.values()} | {OOT_BUNDLE, FEFW_BUNDLE, 'org.macnativegames.dread', 'org.macnativegames.tmnt.private', ACNH_BUNDLE, EOW_BUNDLE, ODYSSEY_BUNDLE, *PORT_BUNDLES}
 
 

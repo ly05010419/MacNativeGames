@@ -13,7 +13,7 @@ record.
 What goes in is read from the code that downloads it, not listed twice: tools/deps/pins.py (sources, packages, fonts,
 build tools), the games' requirements.txt and the git commits the build scripts pin (git_pins reads them); never a game's
 picture (user 2026-12-01: "开源部分 不要有侵权资源"); not what no game the Launcher builds uses (offline.NOT_CARRIED: the .NET
-SDK, LibHac). tests/test_offline_store.py checks that every download in a build script is one of them.
+SDK). tests/test_offline_store.py checks that every download in a build script is one of them.
 The manifest has no date, so building again with nothing new leaves it (and the check record) valid.
 Python 3.10 or later (run it with the build's Python 3.14)."""
 import argparse
@@ -442,7 +442,7 @@ def check(store, python):
 def not_carried(python, env, tmp):
     """What the store leaves out is refused, not downloaded; TMNT's translator, the one .NET program a Launcher game
     runs, is its prebuilt NativeAOT file and starts with no .NET at all."""
-    for name in offline.NOT_CARRIED:   # a package (LibHac) has no command of its own
+    for name in offline.NOT_CARRIED:   # a package has no command of its own
         command = 'prefix' if name in SOURCES else 'program' if name in BUILD_TOOLS else None
         if command is None:
             continue

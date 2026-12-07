@@ -84,12 +84,6 @@ GAME_FOLDERS = {'totk': ('totk',), 'botw': ('totk', 'botw'), 'oot': ('oot', 'tot
                 # (PLA_SCRIPTS) and Echoes of Wisdom's merge_romfs.py (EOW_SCRIPTS)
                 'p5r': ('p5r', 'pla', 'eow')}
 
-# Games this repository builds from the command line (games/<folder>/build.py) that the Launcher does not (user
-# 2026-11-22: "去掉 WORLDEND SYNDROME", only from the Launcher; "去掉 塞尔达传说 御天之剑 HD"). Both ran .NET programs,
-# which a Launcher, carrying no .NET SDK, cannot build. A file of one is named and left out, not taken for another game.
-NOT_IN_LAUNCHER = {'01002DA013484000': ('The Legend of Zelda: Skyward Sword HD', '塞尔达传说 御天之剑 HD', 'games/ss'),
-                   '010048900CF64000': ('WORLDEND SYNDROME', 'WORLDEND SYNDROME', 'games/worldend')}
-
 
 def game_of_title(title):
     """'totk', 'botw', 'oot', 'dkb', 'pkp', 'acnh' (and the other community ports) or None for a title ID (16 hex digits) of a base, update or add-on."""

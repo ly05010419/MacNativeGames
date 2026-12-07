@@ -22,7 +22,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/compute_shared.h'
 ALREADY = {'ori', 'ot0', 'xc3', 'tomodachi'}   # passed control+0x754 before the shared header existed
-NXNATIVE = {'aoc', 'la', 'ss', 'worldend', 'jamboree', 'mk8d'}   # nxnative's own runtime (shader_split.py answers it)
 
 
 def port_runtime_files():
@@ -68,7 +67,7 @@ int main(void) {
 class EveryPortsRuntime(unittest.TestCase):
     def test_every_port_uses_the_shared_header(self):
         ports = port_runtime_files()
-        self.assertGreaterEqual(len(ports), 25)
+        self.assertGreaterEqual(len(ports), 24)   # 25 until games/mkw was removed (2026-12-07)
         for port, f in ports.items():
             src = f.read_text()
             if port in ALREADY:
@@ -100,7 +99,7 @@ class EverySeedTool(unittest.TestCase):
         local = re.compile(r"""\[['"]local['"]\] = list\(struct\.unpack_from\(['"]<III['"], control, 0x748\)\)""")
         found = 0
         for f in sorted(ROOT.glob('games/*/**/*.py')):
-            if '__pycache__' in f.parts or f.parts[len(ROOT.parts) + 1] in NXNATIVE or 'probe' in f.name:
+            if '__pycache__' in f.parts or 'probe' in f.name:
                 continue
             src = f.read_text(errors='replace')
             for m in local.finditer(src):

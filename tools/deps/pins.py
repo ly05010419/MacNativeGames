@@ -43,10 +43,7 @@ DEV_SOURCES = {
     # carries no .NET). The commit TKMM-Team/Tkmm c51e258e pins as its submodule lib/TkSharp (2026-11-30).
     'tksharp': ('2026-11-30', 'https://github.com/TKMM-Team/TkSharp.git', '7e90148826d293cd79d92bdcc8decb7beb078cb7'),
 }
-PACKAGES = {
-    'libhac': ('libhac.0.19.0.nupkg', 'https://api.nuget.org/v3-flatcontainer/libhac/0.19.0/libhac.0.19.0.nupkg',
-               '1431267861db5ff68216315b164f10c0edab4df162cedf5429bf8a143b76de19'),
-}
+PACKAGES = {}   # LibHac 0.19.0 was the last one, for the nxnative-runtime ports removed on 2026-12-07
 
 # meson and ninja build dav1d; cmake builds glslang and the iPhone / iPad libraries (games/*/ios/tools/build_deps.py).
 # PyPI wheels pinned by SHA-256, in a virtual environment under the cache. The folder name is a hash of exactly this

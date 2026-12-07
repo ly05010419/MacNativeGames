@@ -55,7 +55,7 @@ from build_app import APPS, VERSIONS, BuildError, clone, run, say, sha256
 def standalone_game(app):
     try:
         bundle = plistlib.loads((Path(app)/'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier')
-        return {'org.macnativegames.dread': 'dread', 'org.macnativegames.worldend': 'worldend', 'org.macnativegames.tmnt.private': 'tmnt',
+        return {'org.macnativegames.dread': 'dread', 'org.macnativegames.tmnt.private': 'tmnt',
                 'org.macnativegames.acnh': 'acnh', 'org.macnativegames.eow': 'eow',
                 'org.macnativegames.odyssey': 'odyssey'}.get(bundle)
     except (OSError, ValueError):
@@ -114,19 +114,6 @@ def standalone_module(game):
     return module
 
 
-def skyward():
-    folder = build_app.REPO/'games/ss/scripts'
-    if str(folder) not in sys.path:
-        sys.path.insert(0, str(folder))
-    import ss_update
-    return ss_update
-
-
-def skyward_app(app):
-    try:
-        return plistlib.loads((app/'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier') == 'org.macnativegames.ss'
-    except (OSError, ValueError):
-        return False
 
 
 def _app_executable(app):
@@ -763,11 +750,6 @@ def plan(app, work=None):
         shown = info.get('CFBundleShortVersionString')
         return result('full', f'{name} is updated by building it again from its game files (the work folder is reused)',
                       game=game, version=FULL_BUILD_VERSIONS.get(game, {}).get(shown, 'v0'), display_version=shown, work=str(folder), work_why=why)
-    if info.get('CFBundleIdentifier') == 'org.macnativegames.ss':
-        folder, why = (Path(work).expanduser().resolve(), 'given') if work else build_app.default_work(app, 'ss')
-        problem = skyward().blocker(app)
-        return result('full' if problem else 'express', problem or 'SS: verified rewrite and shader translation inputs match',
-                      game='ss', version='v65536', display_version='1.0.1', work=str(folder), work_why=why)
     port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else None)
     if port_game:
         port_info = {
@@ -895,15 +877,6 @@ def main(argv):
             if isinstance(error, ValueError) or (game == 'dread' and isinstance(error, module.BuildError)):
                 raise BuildError(str(error)) from error
             raise
-    if skyward_app(app):
-        if args.seed or args.shader_libs or args.vr or args.native_5k is not None:
-            raise BuildError('Skyward Sword HD: these options are not supported; use a full build for new shaders')
-        work, why = (args.work.expanduser().resolve(), 'given with --work') if args.work else build_app.default_work(app, 'ss')
-        say(f'work folder {work} ({why})')
-        try:
-            return skyward().update(app, work)
-        except ValueError as e:
-            raise BuildError(str(e)) from e
     port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else None)
     if port_game:
         port_title, fallback_work = {

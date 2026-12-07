@@ -16,7 +16,7 @@ from dev.game_slot import GameSlot
 class HmmaCalls(unittest.TestCase):
     def test_numerical_identity_and_chained_simd_barriers(self):
         # Reuse the project's independently reconstructed PTX matrix layout.
-        tree=ast.parse((ROOT/'games/ss/runtime/gfx/tests/test_dmsh_hmma.py').read_text())
+        tree=ast.parse((ROOT/'tests/hmma_reference.py').read_text())
         values={n.targets[0].id:ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign)
                 and isinstance(n.targets[0],ast.Name) and n.targets[0].id in ('HEAD','HELPER','KERNEL')}
         source=(ROOT/'games/oot/tools/totk_xlate/TensorMsl.cs').read_text()

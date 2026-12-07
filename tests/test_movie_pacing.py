@@ -6,10 +6,7 @@ preview, and a loop back dropped the frames after it as late, because each copy 
 - tests/movie_pace_probe.c runs against each port's real movie_host.c (VP9 frames from libvpx, a fake 60 Hz clock): a
   forward seek and a loop, no Flush, every frame out one per game frame, none dropped;
 - each port's movie_host.c includes movie_pace.h through runtime/movie_pace.h, a link to the shared one, and is either
-  the shared shared/runtime/movie_host.c (through a link) or its own copy with the same rule.
-
-The nxnative-runtime games (runtime/host and runtime/gfx: mk8d, aoc, jamboree, la, ss, worldend) have no movie_host.c
-and are not covered."""
+  the shared shared/runtime/movie_host.c (through a link) or its own copy with the same rule."""
 import concurrent.futures
 import json
 import os
@@ -23,15 +20,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SHARED_PACE = ROOT / 'shared/runtime/movie_pace.h'
 SHARED_HOST = ROOT / 'shared/runtime/movie_host.c'
 PROBE = ROOT / 'tests/movie_pace_probe.c'
-NXNATIVE = {'mk8d', 'aoc', 'jamboree', 'la', 'ss', 'worldend'}
 FRAMEWORKS = ['VideoToolbox', 'CoreMedia', 'CoreVideo', 'CoreFoundation', 'AudioToolbox']
 PACE_SWITCHES = ('TOTK_MOVIE_PACE', 'PSV_MOVIE_PACE')   # the ports' pace_on() switches (Pokémon Scarlet's own prefix)
 
 
 def ports():
     """The Zelda-line ports with a host movie decoder."""
-    found = sorted(p.parents[1].name for p in (ROOT / 'games').glob('*/runtime/movie_host.c'))
-    return [g for g in found if g not in NXNATIVE]
+    return sorted(p.parents[1].name for p in (ROOT / 'games').glob('*/runtime/movie_host.c'))
 
 
 def libvpx():
@@ -71,7 +66,6 @@ class MoviePacingEveryPort(unittest.TestCase):
         self.assertGreaterEqual(len(games), 20, games)
         self.assertIn('mk8dx', games)
         self.assertIn('totk', games)
-        self.assertFalse(NXNATIVE.intersection(games))
 
     def test_every_port_includes_the_shared_rule(self):
         for game in ports():

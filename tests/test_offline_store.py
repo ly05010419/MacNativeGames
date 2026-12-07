@@ -143,10 +143,9 @@ class EveryDownloadIsCarried(unittest.TestCase):
     def test_what_is_not_carried_is_left_out(self):
         from tools.deps import pins
         files = offline_pack.files_wanted()
-        self.assertEqual(offline.NOT_CARRIED, ('dotnet', 'libhac', 'cmake', 'glslang', 'xcodegen'))
+        self.assertEqual(offline.NOT_CARRIED, ('dotnet', 'cmake', 'glslang', 'xcodegen'))
         for name in ('dotnet', 'xcodegen'):
             self.assertNotIn(pins.SOURCES[name][2], files)
-        self.assertNotIn(pins.PACKAGES['libhac'][2], files)
         self.assertNotIn(pins.SOURCES['glslang'][1], {url for url, _ in offline_pack.git_pins()})
         self.assertFalse(any(l.startswith('cmake==') for _, lines in offline_pack.requirement_sets() for l in lines))
 
@@ -176,18 +175,6 @@ class EveryDownloadIsCarried(unittest.TestCase):
             subprocess.run(['git', '-C', t, 'commit', '-q', '-m', 'x'], check=True, env=env)
             short = subprocess.check_output(['git', '-C', t, 'rev-parse', '--short', 'HEAD'], text=True).strip()
             self.assertEqual(deps.spirv_cross_revision(t), f'Git commit: {short} Timestamp: 2026-09-16T13:27:19')
-
-    def test_skyward_sword_and_worldend_are_not_launcher_games(self):
-        """User 2026-11-22: "去掉 WORLDEND SYNDROME" (from the Launcher only), "去掉 塞尔达传说 御天之剑 HD"."""
-        from tools.builder_jobs import repo
-        self.assertNotIn('ss', repo.GAMES)
-        self.assertNotIn('worldend', repo.GAMES)
-        self.assertNotIn('games/ss', offline_pack.REQUIREMENTS)
-        self.assertNotIn('games/worldend', offline_pack.REQUIREMENTS)
-        from tools.builder_jobs import classify
-        for title, folder in (('01002DA013484000', 'games/ss'), ('010048900CF64000', 'games/worldend')):
-            self.assertIsNone(repo.game_of_title(title))   # never taken for a game the Launcher builds
-            self.assertIn(f'{folder}/build.py', classify.not_in_launcher(title))
 
     def test_explained_exceptions_still_exist(self):
         for rel in NOT_FETCHED:

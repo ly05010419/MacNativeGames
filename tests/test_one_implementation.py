@@ -9,9 +9,8 @@ Why it exists: PR #2477 (Hyrule Warriors: Definitive Edition, copied nxnative ->
 as "prebuilt tools without source" and merged into a local main before anyone said it was nxnative's implementation; it
 was withdrawn the same day.
 
-EXISTING are the games already in main on nxnative's runtime when this test was written. What happens to them is the
-owner's decision; until then the list may only shrink (a game that no longer carries the runtime must leave it), and no
-game may join it.
+EXISTING lists games on nxnative's runtime that are allowed to stay; it is empty since the seven that were in main were
+removed (2026-12-07), and no game may join it.
 """
 import tempfile
 import unittest
@@ -19,18 +18,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-# Already in main on 2026-12-07, none of them in MNG Launcher's games. Never add to this list.
-EXISTING = {
-    'aoc': 'Hyrule Warriors: Age of Calamity (2026-10-27)',
-    'jamboree': 'Super Mario Party Jamboree (2026-10-25)',
-    'la': "The Legend of Zelda: Link's Awakening (2026-11-08)",
-    'mk8d': 'Mario Kart 8 Deluxe (2026-10-28)',
-    'worldend': 'Worldend Syndrome (2026-11-14)',
-    'ss': 'The Legend of Zelda: Skyward Sword HD (2026-11-11)',
-    # our runtime (a fork of games/wonder's), but its Switch 2 shaders go through nxnative's dmsh_xlate source
-    # (third_party/nxnative, PR #983's commit, built by tools/ampere_service): a second translator
-    'mkw': 'Mario Kart World (2026-11-03), the shader translator only',
-}
+# The seven that were in main (aoc, jamboree, la, mk8d, worldend, ss; mkw's translator) were removed on 2026-12-07 (user:
+# "这七个 全部删掉 删干净"). Never add to this list.
+EXISTING = {}
+
 
 def nxnative_markers(game):
     """What in this game folder is nxnative's runtime; empty when there is none. It looks at what the game is built

@@ -76,7 +76,6 @@ class FakeApp(unittest.TestCase):
 
     def identity(self):
         return [mock.patch.object(update_runtime, 'standalone_game', return_value=None),
-                mock.patch.object(update_runtime, 'skyward_app', return_value=False),
                 mock.patch.object(update_runtime, 'ocarina_app', return_value=False),
                 mock.patch.object(update_runtime, 'app_identity', return_value=('totk', 'v143')),
                 mock.patch.object(update_runtime, 'check_seed_chain', return_value=False)]

@@ -1,4 +1,4 @@
-#import "../games/worldend/runtime/gfx/nvn/mng_pipeline_archive.h"
+#import "../games/dread/third_party/d2r_gfx/gfx/nvn/mng_pipeline_archive.h"
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc != 3) return 2;
