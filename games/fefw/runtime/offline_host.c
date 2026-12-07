@@ -103,6 +103,7 @@ static void random_bytes(void *out, uint64_t n) { arc4random_buf(out, (size_t)n)
 
 /* ---------- play reports: nothing is reported from an offline host ---------- */
 static uint32_t ok_result(void) { return 0; }
+static uint64_t zero_u64(void) { return 0; }
 static void nothing(void) { }
 static int socket_ready(void) { return 1; }
 static uint32_t false_flag(void) { return 0; }
@@ -166,9 +167,42 @@ void *runtime_offline_override(const char *name) {
         {"_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE", ldn_unavailable},
         {"_ZN2nn3ngc15ProfanityFilterC1Ev", nothing}, {"_ZN2nn3ngc15ProfanityFilterD1Ev", nothing}, {"_ZN2nn3ngc15ProfanityFilter8FinalizeEv", ok_result},
         {"_ZN2nn3ngc15ProfanityFilter10InitializeEPvm", ok_result}, {"_ZN2nn3ngc15ProfanityFilter22SetNormalizationOptionEi", nothing},
-        {"_ZN2nn5prepo10PlayReportC1EPKc", nothing}, {"_ZN2nn5prepo10PlayReportD1Ev", nothing},
-        {"_ZN2nn5prepo10PlayReport3AddEPKcRKNS0_5ArrayE", ok_result}, {"_ZN2nn5prepo10PlayReport3AddEPKcb", ok_result}, {"_ZN2nn5prepo10PlayReport3AddEPKcf", ok_result},
-        {"_ZN2nn5prepo5ArrayC1Ev", nothing}, {"_ZN2nn5prepo5Array9SetBufferEPvm", nothing}, {"_ZN2nn5prepo5Array3AddEf", ok_result}, {"_ZN2nn5prepo5Array3AddEl", ok_result},
+        /* Stub every PlayReport / Array / Struct constructor, mutator and Add overload together: partial stubbing leaves
+           the object's internal buffer pointer uninitialized and crashes inside sdk nn::util::detail::msgpack::ReadCurrent
+           when an unstubbed overload (e.g. PlayReport::Add(const char*, const Any64BitId&)) runs. */
+        {"_ZN2nn5prepo10PlayReportC1Ev", nothing}, {"_ZN2nn5prepo10PlayReportC2Ev", nothing},
+        {"_ZN2nn5prepo10PlayReportC1EPKc", nothing}, {"_ZN2nn5prepo10PlayReportC2EPKc", nothing},
+        {"_ZN2nn5prepo10PlayReportD1Ev", nothing}, {"_ZN2nn5prepo10PlayReportD2Ev", nothing},
+        {"_ZN2nn5prepo10PlayReport5ClearEv", nothing}, {"_ZN2nn5prepo10PlayReport20SetOptInCheckEnabledEb", nothing},
+        {"_ZN2nn5prepo10PlayReport10SetEventIdEPKc", ok_result}, {"_ZN2nn5prepo10PlayReport9SetBufferEPvm", ok_result},
+        {"_ZN2nn5prepo10PlayReport3AddEPKcPKvm", ok_result},
+        {"_ZN2nn5prepo10PlayReport3AddEPKcRKNS0_10Any64BitIdE", ok_result},
+        {"_ZN2nn5prepo10PlayReport3AddEPKcRKNS0_5ArrayE", ok_result},
+        {"_ZN2nn5prepo10PlayReport3AddEPKcRKNS0_6StructE", ok_result},
+        {"_ZN2nn5prepo10PlayReport3AddEPKcS3_", ok_result},
+        {"_ZN2nn5prepo10PlayReport3AddEPKcb", ok_result}, {"_ZN2nn5prepo10PlayReport3AddEPKcd", ok_result},
+        {"_ZN2nn5prepo10PlayReport3AddEPKcf", ok_result}, {"_ZN2nn5prepo10PlayReport3AddEPKcl", ok_result},
+        {"_ZN2nn5prepo10PlayReport4SendERKNS_7account3UidE", ok_result},
+        {"_ZNK2nn5prepo10PlayReport7GetSizeEv", zero_u64}, {"_ZNK2nn5prepo10PlayReport8GetCountEv", zero_u64},
+        {"_ZN2nn5prepo12AddSessionIdEPNS0_10PlayReportEPKc", ok_result},
+        {"_ZN2nn5prepo5ArrayC1Ev", nothing}, {"_ZN2nn5prepo5ArrayC2Ev", nothing},
+        {"_ZN2nn5prepo5Array5ClearEv", nothing}, {"_ZN2nn5prepo5Array9SetBufferEPvm", ok_result},
+        {"_ZN2nn5prepo5Array3AddEPKc", ok_result}, {"_ZN2nn5prepo5Array3AddERKNS0_10Any64BitIdE", ok_result},
+        {"_ZN2nn5prepo5Array3AddERKNS0_6StructE", ok_result},
+        {"_ZN2nn5prepo5Array3AddEb", ok_result}, {"_ZN2nn5prepo5Array3AddEd", ok_result},
+        {"_ZN2nn5prepo5Array3AddEf", ok_result}, {"_ZN2nn5prepo5Array3AddEl", ok_result},
+        {"_ZNK2nn5prepo5Array7GetSizeEv", zero_u64}, {"_ZNK2nn5prepo5Array8GetCountEv", zero_u64},
+        {"_ZNK2nn5prepo5Array9GetBufferEv", zero_u64},
+        {"_ZN2nn5prepo6StructC1Ev", nothing}, {"_ZN2nn5prepo6StructC2Ev", nothing},
+        {"_ZN2nn5prepo6Struct5ClearEv", nothing}, {"_ZN2nn5prepo6Struct9SetBufferEPvm", ok_result},
+        {"_ZN2nn5prepo6Struct3AddEPKcRKNS0_10Any64BitIdE", ok_result},
+        {"_ZN2nn5prepo6Struct3AddEPKcRKNS0_5ArrayE", ok_result},
+        {"_ZN2nn5prepo6Struct3AddEPKcRKS1_", ok_result},
+        {"_ZN2nn5prepo6Struct3AddEPKcS3_", ok_result},
+        {"_ZN2nn5prepo6Struct3AddEPKcb", ok_result}, {"_ZN2nn5prepo6Struct3AddEPKcd", ok_result},
+        {"_ZN2nn5prepo6Struct3AddEPKcf", ok_result}, {"_ZN2nn5prepo6Struct3AddEPKcl", ok_result},
+        {"_ZNK2nn5prepo6Struct7GetSizeEv", zero_u64}, {"_ZNK2nn5prepo6Struct8GetCountEv", zero_u64},
+        {"_ZNK2nn5prepo6Struct9GetBufferEv", zero_u64},
         {"_ZN2nn4bcat17DeliveryCacheFileC1Ev", nothing}, {"_ZN2nn4bcat17DeliveryCacheFileD1Ev", nothing},
         {"_ZN2nn4bcat17DeliveryCacheFile4OpenEPKc", nifm_unavailable}, {"_ZN2nn4bcat17DeliveryCacheFile4OpenERKNS0_13DirectoryNameERKNS0_8FileNameE", nifm_unavailable},
         {"_ZN2nn4bcat22DeliveryCacheDirectoryC1Ev", nothing}, {"_ZN2nn4bcat22DeliveryCacheDirectoryD1Ev", nothing},
@@ -193,9 +227,7 @@ void *runtime_offline_override(const char *name) {
         {"_ZN2nn6socket7EventFdEmNS0_12EventFdFlagsE", socket_down}, {"_ZN2nn6socket11EventFdReadEiPm", socket_down},
         {"_ZN2nn6socket12EventFdWriteEim", socket_down},
         {"_ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm", random_bytes},
-        {"_ZN2nn5prepo10PlayReportC1Ev", nothing}, {"_ZN2nn5prepo10PlayReport10SetEventIdEPKc", ok_result},
-        {"_ZN2nn5prepo10PlayReport9SetBufferEPvm", ok_result}, {"_ZN2nn5prepo10PlayReport3AddEPKcl", ok_result},
-        {"_ZN2nn5prepo10PlayReport3AddEPKcS3_", ok_result}, {"_ZN2nn6socket6SocketEiii", socket_down},
+        {"_ZN2nn6socket6SocketEiii", socket_down},
         {"_ZN2nn6socket4BindEiPK8sockaddrj", socket_down},
         {"_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_", socket_addr_info},
         {"_ZN2nn6socket12FreeAddrInfoEP8addrinfo", socket_free_addr_info}, {"_ZN2nn6socket8InetNtopEiPKvPcj", socket_ntop},

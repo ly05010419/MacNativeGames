@@ -227,9 +227,9 @@ static uint32_t seven_axis_init(void *work,unsigned long size){(void)work;(void)
 static uint32_t seven_axis_ok(void){return 0;}
 static void seven_axis_reset(void){}
 static int seven_axis_states(void *out,int count){(void)out;(void)count;return 0;}
-static uint32_t show_controller_support_v1(const void *arg){return show_controller_support(NULL,arg);}
 #endif
 #if defined(GAME_BOTW) || defined(GAME_NS2)
+static uint32_t show_controller_support_v1(const void *arg){return show_controller_support(NULL,arg);}
 static void zero_drift_mode(const void *handle,const int *mode){(void)handle;(void)mode;}
 static void joy_dual(const uint32_t *id){(void)id;}
 #endif
@@ -286,11 +286,11 @@ void *runtime_input_override(const char *name){
  ,{"_ZN2nn3hid28InitializeSevenSixAxisSensorEPvm",seven_axis_init},{"_ZN2nn3hid26FinalizeSevenSixAxisSensorEv",seven_axis_ok},
  {"_ZN2nn3hid23StartSevenSixAxisSensorEv",seven_axis_ok},{"_ZN2nn3hid22StopSevenSixAxisSensorEv",seven_axis_ok},
  {"_ZN2nn3hid32ResetSevenSixAxisSensorTimestampEv",seven_axis_reset},
- {"_ZN2nn3hid27GetSevenSixAxisSensorStatesEPNS0_23SevenSixAxisSensorStateEi",seven_axis_states},
- {"_ZN2nn3hid21ShowControllerSupportERKNS0_20ControllerSupportArgE",show_controller_support_v1}
+ {"_ZN2nn3hid27GetSevenSixAxisSensorStatesEPNS0_23SevenSixAxisSensorStateEi",seven_axis_states}
 #endif
 #if defined(GAME_BOTW) || defined(GAME_NS2)
- ,{"_ZN2nn3hid25SetGyroscopeZeroDriftModeERKNS0_19SixAxisSensorHandleERKNS0_22GyroscopeZeroDriftModeE",zero_drift_mode},
+ ,{"_ZN2nn3hid21ShowControllerSupportERKNS0_20ControllerSupportArgE",show_controller_support_v1},
+ {"_ZN2nn3hid25SetGyroscopeZeroDriftModeERKNS0_19SixAxisSensorHandleERKNS0_22GyroscopeZeroDriftModeE",zero_drift_mode},
  {"_ZN2nn3hid28SetNpadJoyAssignmentModeDualERKj",joy_dual}
 #endif
 #ifdef GAME_NS2
