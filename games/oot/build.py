@@ -745,7 +745,7 @@ def seed_context_matches(tree,metadata):
             return True
     return False
 
-def update_blocker(work, mode='full', remake=False):
+def update_blocker(work, mode='full', remake=False, code=False):
     """Why this work folder cannot take an update without the full build ('' when it can): its last full build's files
     are missing, its shaders are of another translation chain or translator than this repository's (the seed's
     translation_context), or its rewritten modules are not this repository's. update_runtime refuses then, and
@@ -755,7 +755,8 @@ def update_blocker(work, mode='full', remake=False):
     translation chain is needed for it: only the game files and this repository's rewritten modules.
     remake (the fast update, update_runtime.py --seed; user 2026-11-17: "oot 加上"): every shader is translated again
     from the work folder's game files, as the full build does, so a changed chain or translator does not stop it either.
-    The seed's cache is a folder per translation context (prepare_ns2_seed.py), so nothing of the old chain is reused."""
+    The seed's cache is a folder per translation context (prepare_ns2_seed.py), so nothing of the old chain is reused.
+    code: the update rewrites main itself (code_steps), so main need not be the rewrite the work folder has."""
     work=Path(work);tree=work/'oot';seed,libraries,_=shader_dirs(tree,'title' if mode=='title' else 'full')
     manifest=seed/'seed-manifest.json'
     shaders=() if mode=='title' or remake else (manifest,libraries/'libraries-manifest.json')
@@ -771,24 +772,28 @@ def update_blocker(work, mode='full', remake=False):
     expected=json.loads((GAME/'assets/expected-v131072.json').read_text())
     for name,want in expected['rewritten_sha256'].items():
         if sha(tree/'rewritten/oot'/name)==want:continue
-        if name=='main.patched.bin' and not mod_rewrite_current(tree):continue   # a merged code mod's main (merge_mod_code)
+        if name=='main.patched.bin' and (code or not mod_rewrite_current(tree)):continue   # a merged code mod's main (merge_mod_code), or one made again now
         return 'rewritten module differs from this repository: run the full build: '+name+(' ('+mod_rewrite_current(tree)+')' if name=='main.patched.bin' else '')
     return ''
 
-def update_runtime(app,work=None,remake=False,shared=None):
+def update_runtime(app,work=None,remake=False,shared=None,code=False,mod=None):
     """Put a new runtime into an App this build made, keeping its shaders: rebuild the runtime and its pipeline archive only.
     The translations and Metal libraries of the last full build are reused; a new translation chain, translator or request
     code needs remake (the fast update: every shader translated again from the work folder, no game files or keys) or the
     full build. A running game is waited for, not closed. shared: the shared list to bring the App up to (update_runtime.py
     newest_shader_list: the newest on GitHub; user 2026-11-17 "极速更新也要补新着色器"): its variants the seed lacks are
-    translated and its pipelines made, as update_shaders does; else this repository's copy."""
+    translated and its pipelines made, as update_shaders does; else this repository's copy.
+    code: main is made again first (code_steps) with the code patches of mod (a folder with exefs/; None: the retail
+    main), as the full build makes it: switching a code mod on or off takes this update, not the full build (user
+    2026-12-07: OoT Character Select installed with a click, in effect at the game's next start). The shaders, the
+    pipelines and the game data do not depend on main."""
     app=Path(app).resolve();work=Path(work).expanduser().resolve() if work else build_helpers().recorded_work_folder(app,'OcarinaOfTime_build')[0]   # the app's own record first
     repo=GAME.parents[1]
     if work==repo or repo in work.parents:raise ValueError('game build data must remain outside the source checkout')
     tree=work/'oot'
     mode=shader_mode(app)
     if mode=='none':mode='full'   # an update always carries shaders, as before (an App of OOT_BUNDLE_SHADERS=0 gets them all)
-    blocker=update_blocker(work,mode,remake=remake)
+    blocker=update_blocker(work,mode,remake=remake,code=code)
     if blocker:raise ValueError(blocker)
     if remake and mode!='title':print('fast update: every shader is translated again from the work folder (a new translation chain or translator)',flush=True)
     told=False
@@ -804,6 +809,11 @@ def update_runtime(app,work=None,remake=False,shared=None):
     def run(cmd,name,cwd=tree):
         print(name,flush=True)
         with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
+    if code:
+        py=work/'venv/bin/python'
+        if not py.exists():raise ValueError(f'{py} is missing: run the full build once with this work folder')
+        print('code mods: '+(f'merging {Path(mod).name} into main' if mod else 'main without code mods'),flush=True)
+        code_steps(tree,Path(mod).expanduser().resolve() if mod else None,run,py)
     install_translator(tree)   # the seed below is this repository's translator's; so must the App's in-game one be
     # The new runtime asks for every translation again: the ones whose request is the same are kept, the others made again
     # (prepare_ns2_seed.py, totk_shader_rt.m seed_verified), and only the libraries whose source changed are compiled.
@@ -956,6 +966,34 @@ def mod_rewrite_current(tree):
     if not (tree/'rewritten/oot'/MOD_EDITS).is_file():return f'rewritten/oot/{MOD_EDITS} is missing'
     return ''
 
+def code_steps(tree,mod,run,py):
+    """main from the retail module, or with the code patches of mod (a folder with exefs/, None for none) merged first
+    (merge_mod_code), rewritten when its rewrite is not already the one this merge needs, checked (structck), and the
+    loader bound to the modules (phase12-validation.json, prepare_runtime.py). The full build and the express update with
+    other code mods (update_runtime code=True; user 2026-12-07: a code mod takes effect without the full build, the rest of
+    the app does not depend on main) both run it. Returns the merge report, or None for the retail main."""
+    code=tree/'extracted/oot/exefs'
+    expected=json.loads((GAME/'assets/expected-v131072.json').read_text())
+    rewritten=tree/'rewritten/oot';rewritten.mkdir(parents=True,exist_ok=True)
+    merged=merge_mod_code(tree,mod,run,py) if mod else None
+    if not merged:(rewritten/MOD_EDITS).unlink(missing_ok=True);(tree/MOD_REPORT).unlink(missing_ok=True)   # retail main
+    def rewrite(name):
+        modded=merged is not None and name=='main'
+        source=tree/MOD_MAIN if modded else code/name
+        target=rewritten/(name+'.patched.bin');want=merged['rewritten_main_sha256'] if modded else expected['rewritten_sha256'].get(target.name)
+        if not want or not target.exists() or sha(target)!=want:run([py,'third_party/d2r/patch_nso.py',source,rewritten,name],'rewrite-'+name)
+        run([py,'third_party/d2r/structck.py',rewritten,name,source],'verify-rewrite-'+name)
+        if modded:merged['rewritten_main_sha256']=sha(target);(tree/MOD_REPORT).write_text(json.dumps(merged,indent=2)+'\n')   # the mod's bytes are bound by this hash
+        elif sha(target)!=want:raise ValueError('rewrite differs from verified rules: '+name)
+    with concurrent.futures.ThreadPoolExecutor(2)as pool:list(pool.map(rewrite,['main','subsdk0','sdk']))
+    if merged:write_mod_edits(rewritten/MOD_EDITS,merged)
+    hashes={str(p.relative_to(tree)):sha(p)for p in [*(code/n for n in ('main','subsdk0','sdk')),*(rewritten/(n+'.patched.bin')for n in ('main','subsdk0','sdk'))]}
+    report=tree/'analysis/oot-port/phase12-validation.json';report.parent.mkdir(parents=True,exist_ok=True)
+    report.write_text(json.dumps(dict(format=1,status='pass',rom_version='oot',module_file_sha256=hashes,
+                                      **({'mod_exefs':{k:merged[k]for k in('folder','folder_sha256','patches','edit_bytes','patched_main_sha256','rewritten_main_sha256','rewriter_sha256','notes')}}if merged else{})),indent=2)+'\n')
+    run([py,'scripts/prepare_runtime.py','--version','oot'],'prepare_runtime')
+    return merged
+
 def build(args, source):
     if args.platform not in ('macos','ios'):raise ValueError('Ocarina of Time has macOS and iOS build paths only')
     device=args.platform=='ios'
@@ -1023,24 +1061,8 @@ def build(args, source):
         if not folder.is_dir():raise ValueError('directory metadata missing from original dump')
         rom['directories']=sorted(str(p.relative_to(folder))for p in folder.rglob('*')if p.is_dir());index.write_text(json.dumps(rom)+'\n')
     run([py,'scripts/prepare_modules.py',code,'--output',extracted/'elf'],'verify-original-modules')
-    rewritten=tree/'rewritten/oot';rewritten.mkdir(parents=True,exist_ok=True)
-    merged=merge_mod_code(tree,mod,run,py) if mod else None
-    if not merged:(rewritten/MOD_EDITS).unlink(missing_ok=True);(tree/MOD_REPORT).unlink(missing_ok=True)   # retail main
-    def rewrite(name):
-        modded=merged is not None and name=='main'
-        source=tree/MOD_MAIN if modded else code/name
-        target=rewritten/(name+'.patched.bin');want=merged['rewritten_main_sha256'] if modded else expected['rewritten_sha256'].get(target.name)
-        if not want or not target.exists() or sha(target)!=want:run([py,'third_party/d2r/patch_nso.py',source,rewritten,name],'rewrite-'+name)
-        run([py,'third_party/d2r/structck.py',rewritten,name,source],'verify-rewrite-'+name)
-        if modded:merged['rewritten_main_sha256']=sha(target);(tree/MOD_REPORT).write_text(json.dumps(merged,indent=2)+'\n')   # the mod's bytes are bound by this hash
-        elif sha(target)!=want:raise ValueError('rewrite differs from verified rules: '+name)
-    with concurrent.futures.ThreadPoolExecutor(2)as pool:list(pool.map(rewrite,['main','subsdk0','sdk']))
-    if merged:write_mod_edits(rewritten/MOD_EDITS,merged)
-    hashes={str(p.relative_to(tree)):sha(p)for p in [*(code/n for n in ('main','subsdk0','sdk')),*(rewritten/(n+'.patched.bin')for n in ('main','subsdk0','sdk'))]}
-    report=tree/'analysis/oot-port/phase12-validation.json';report.parent.mkdir(parents=True,exist_ok=True)
-    report.write_text(json.dumps(dict(format=1,status='pass',rom_version='oot',module_file_sha256=hashes,
-                                      **({'mod_exefs':{k:merged[k]for k in('folder','folder_sha256','patches','edit_bytes','patched_main_sha256','rewritten_main_sha256','rewriter_sha256','notes')}}if merged else{})),indent=2)+'\n')
-    for script in ('prepare_runtime.py','prepare_romfs_backend.py'):run([py,'scripts/'+script,'--version','oot'],script[:-3])
+    code_steps(tree,mod,run,py)   # the code mods switched on merged into main, main rewritten and checked, the loader's tables
+    run([py,'scripts/prepare_romfs_backend.py','--version','oot'],'prepare_romfs_backend')
     print('shared fonts: '+prepare_fonts(tree/'extracted/firmware/shared-fonts',args.shared_fonts),flush=True)
     run([py,'scripts/prepare_shared_fonts.py','--version','oot'],'prepare-shared-fonts')
     install_translator(tree)

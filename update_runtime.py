@@ -145,9 +145,12 @@ def _update_standalone_ns2(game, app, work, remake=False, shared=None):
     _standalone_ns2_module(game).update_runtime(app, work, remake=remake, shared=shared)
 
 
-def update_ocarina(app, work, remake=False, shared=None):
-    """Ocarina of Time carries its own build, like build_app.build_oot."""
-    _update_standalone_ns2('oot', app, work, remake=remake, shared=shared)
+def update_ocarina(app, work, remake=False, shared=None, code=False, mod=None):
+    """Ocarina of Time carries its own build, like build_app.build_oot. code: main made again with mod's code patches
+    (None: the retail main), games/oot/build.py code_steps."""
+    os.environ['PATH'] = os.pathsep.join(build_app.TOOL_PATHS + [os.environ.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')])
+    build_app.codec_libraries()
+    _standalone_ns2_module('oot').update_runtime(app, work, remake=remake, shared=shared, code=code, mod=mod)
 
 
 def update_fefw(app, work, remake=False, shared=None):
@@ -855,11 +858,20 @@ def main(argv):
     ap.add_argument('--native-5k', action=argparse.BooleanOptionalAction, default=None,
                     help='Mac TOTK 1.4.3 / BotW 1.6.0 and 1.9.0: include/omit 5K; without a recorded choice, include it on 32 GB-plus Macs '
                          'when the matching verified build cache is available. Saved resolution is not changed')
+    ap.add_argument('--code-mod', type=Path, metavar='FOLDER',
+                    help='Ocarina of Time: make main again with the code patches of FOLDER (its exefs/), as a full build '
+                         'with --mod does; the rest is the express update (MNG Launcher: the code mods switched on changed)')
+    ap.add_argument('--no-code-mod', action='store_true', help='Ocarina of Time: make main again from the retail module '
+                                                               '(the code mods were switched off)')
     args = ap.parse_args(argv)
+    if (args.code_mod or args.no_code_mod) and (args.plan or args.code_mod and args.no_code_mod):
+        raise BuildError('--code-mod and --no-code-mod are an update of their own: one of them, without --plan')
     if args.plan:
         print(json.dumps(plan(args.app, args.work), ensure_ascii=False))
         return
     app = args.app.expanduser().resolve()
+    if (args.code_mod or args.no_code_mod) and not ocarina_app(app):
+        raise BuildError('--code-mod and --no-code-mod are for Ocarina of Time (its build is the one that merges code mods)')
     if full_build_only(app):
         game, name = full_build_only(app)
         raise BuildError(f'{name} has no update without its game files: build it again with games/{game}/build.py '
@@ -891,7 +903,8 @@ def main(argv):
         listfile, where = newest_shader_list(port_game, work, args.list)
         say(f'shader list: {listfile} ({where})')
         if port_game == 'oot':
-            return update_ocarina(app, work, remake=args.seed, shared=listfile)
+            return update_ocarina(app, work, remake=args.seed, shared=listfile,
+                                  code=bool(args.code_mod or args.no_code_mod), mod=args.code_mod)
         return update_fefw(app, work, remake=args.seed, shared=listfile)
     game, version = app_identity(app)
     if args.native_5k and version not in ('v143', 'botw160', 'botw190'):

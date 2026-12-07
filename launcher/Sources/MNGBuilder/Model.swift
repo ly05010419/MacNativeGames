@@ -360,6 +360,14 @@ final class Model: ObservableObject {
         start(BuildRequest(update: app.app, shaders: true))
     }
 
+    /// OoT Character Select with one click (the Mods page's offer; tools/builder_jobs/character_select.py): download,
+    /// models from the player's game, the Mods page, main made again; the game is opened at the end, as after an update.
+    func install(_ what: String, app: String) {
+        guard phase != .building && phase != .cancelling else { return }
+        updating = app
+        start(BuildRequest(app: app, install: what))
+    }
+
     /// work: a folder the Storage page moved the work folder to; the update records it in the app.
     func update(path: String, work: String? = nil) {
         guard phase != .building && phase != .cancelling else { return }

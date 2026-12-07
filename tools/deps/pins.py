@@ -86,4 +86,24 @@ PYTHON_ENVIRONMENTS = {
          'https://files.pythonhosted.org/packages/04/5a/513484208742f65af2648c519f0b7ab034616e183c4403538024c136a1ab/contourpy-1.4.0-cp314-cp314-macosx_11_0_arm64.whl',
          '072a702e2e178f4fcf96f04775d0c059e4c917925abf0d3208ebb6865df3c23d'),
     ),
+    # OoT Character Select's own tool (build-from-your-game/player.py) makes the mod's models from the player's game; the
+    # Launcher carries these wheels (tools/deps/offline.py CARRIED_ENVIRONMENTS; user 2026-12-07: "做 Launcher 带上那几个
+    # 包"), the tool's README names the four packages (archspec: astc_encoder's requirement). pyzstd 0.20 on 3.14 is pure Python over the standard library's zstd.
+    'oot-characters': (
+        ('numpy-2.5.4-cp314-cp314-macosx_14_0_arm64.whl',
+         'https://files.pythonhosted.org/packages/d5/b2/c6ce165acffceb15a82c07b9cc77d391f86b3f379ba62911908ae5d34b91/numpy-2.5.4-cp314-cp314-macosx_14_0_arm64.whl',
+         '956555e0603a4d38019ae6925711cb9dc43195c076a928accf7ea5d50bddfe53'),
+        ('pyzstd-0.20.0-py3-none-any.whl',
+         'https://files.pythonhosted.org/packages/b9/92/e924ae7de1d3fdbfed9022e78085e5028d8b5c7bc6c98b2fbf8b4def5f98/pyzstd-0.20.0-py3-none-any.whl',
+         '9c6aff5aa9b12bb14d51f724915f176db9b187214d66d93d990c75ff054483c6'),
+        ('astc_encoder_py-0.1.12-cp37-abi3-macosx_11_0_arm64.whl',
+         'https://files.pythonhosted.org/packages/96/6c/096111aa3b31149edf384f24272086ca91d224f0fb2dcdeb2c21cf47ffd7/astc_encoder_py-0.1.12-cp37-abi3-macosx_11_0_arm64.whl',
+         'b7fdd11d997610da9e64a91bb031a5e18f41cfd20315763019fb14227b461c85'),
+        ('archspec-0.2.7-py3-none-any.whl',   # astc_encoder's one requirement (it picks the build for this CPU)
+         'https://files.pythonhosted.org/packages/8a/51/ef383bb83ed9018413d3a9259c3d0535c9fb2c05ebce13a7ada259b20a0b/archspec-0.2.7-py3-none-any.whl',
+         'b6d97c2d840d8538d3f63b70c7c45ace2d26b3d9591d7c93d5fb33e50b1bc592'),
+        ('texture2ddecoder-1.0.6-cp311-abi3-macosx_11_0_arm64.whl',
+         'https://files.pythonhosted.org/packages/af/39/e95286fdff39227eef8741c3138dfec22bbbaf4bea966ae081df1e664ba5/texture2ddecoder-1.0.6-cp311-abi3-macosx_11_0_arm64.whl',
+         'ebb12555f8774a2e497c92803102224546abe4d9bb8d10c77c2f300f07ce6ed9'),
+    ),
 }

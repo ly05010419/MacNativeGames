@@ -126,19 +126,32 @@ class Code(Base):
         v = mod_library.validation(self.library, mod_id)
         self.assertEqual((v.valid, v.code, mod_code.includable(v)), (True, 'other_build', False))
 
-    def test_switched_on_code_makes_dropped_files_build_in_full(self):
-        # the Mods page said "build again" and the build page ran an express update of the same code (2026-12-04)
+    def test_switched_on_code_goes_into_the_express_update(self):
+        # 2026-12-04 a full build merged it; since 2026-12-07 the express update makes main again (update_runtime.py
+        # --code-mod, games/oot/build.py code_steps): the rest of the app does not depend on main
         self.app.mkdir(parents=True, exist_ok=True)
-        self.assertFalse(code_mods.pending({'game': 'oot'}, self.tmp / 'home', self.app))      # no code either way
+        home = self.tmp / 'home'
+        self.assertEqual(code_mods.update_arguments('oot', home, self.app), ([], None))         # no code either way
         [mod_id] = self.add(self.source('Fast Travel', {}, f'@nsobid-{OOT_MAIN}\n@flag offset_shift 0x100\n@enabled\n10 00000000\n@stop\n'))
         mod_code.set_code(self.library, mod_id, True, mod_library.validation(self.library, mod_id))
         mod_library.save(self.library)
-        self.assertTrue(code_mods.pending({'game': 'oot'}, self.tmp / 'home', self.app))
-        _, record = code_mods.compose({'game': 'oot'}, self.tmp / 'home')
-        record(self.app)                                                                       # what a full build writes
-        self.assertFalse(code_mods.pending({'game': 'oot'}, self.tmp / 'home', self.app))
+        self.assertTrue(code_mods.pending({'game': 'oot'}, home, self.app))
+        extra, record = code_mods.update_arguments('oot', home, self.app)
+        self.assertEqual(extra[0], '--code-mod')
+        self.assertTrue((Path(extra[1]) / 'exefs').is_dir())
+        record(self.app)                                                                       # what a successful update writes
+        self.assertFalse(code_mods.pending({'game': 'oot'}, home, self.app))
+        self.assertEqual(code_mods.update_arguments('oot', home, self.app), ([], None))
+        mod_code.set_code(self.library, mod_id, False, mod_library.validation(self.library, mod_id))   # switched off again
+        mod_library.save(self.library)
+        extra, record = code_mods.update_arguments('oot', home, self.app)
+        self.assertEqual(extra, ['--no-code-mod'])
+        record(self.app)
+        self.assertFalse(code_mods.pending({'game': 'oot'}, home, self.app))
+        self.assertEqual(code_mods.update_arguments('totk', home, self.app), ([], None))        # TotK: still the full build
         src = (REPO / 'tools/builder_jobs/build_job.py').read_text()
-        self.assertIn("same_version(plan, up) and not code_mods.pending(plan, home, out)", src)
+        self.assertIn("(plan['game'] in code_mods.UPDATE_MERGES or not code_mods.pending(plan, home, out))", src)
+        self.assertIn("code_mods.update_arguments(game, home, out)", src)
 
     def test_no_code_folder_without_switched_on_code(self):
         self.assertEqual(code_mods.compose({'game': 'oot'}, self.tmp / 'home')[0], [])
@@ -160,9 +173,17 @@ class Page(unittest.TestCase):
         view = tab_mods.view(self.state(Mod('a', 'Fast Travel', False, v), code_next=('Fast Travel',)))
         self.assertIn(tab_mods.say('code.ok.oot'), view['mods'][0]['details'])
         self.assertNotIn('1.4.3', ' '.join(view['mods'][0]['details']) + view['code_line'])
-        self.assertIn('next full build', view['code_line'])
+        self.assertIn('an express update is enough', view['code_line'])     # update_runtime.py --code-mod (2026-12-07)
         totk = tab_mods.view(ModsState('totk', 'Tears of the Kingdom', '1.4.3', Path('/T.app'), code_next=('x',)))
         self.assertIn('1.4.3 update file', totk['code_line'])                  # Tears of the Kingdom's wording is kept
+
+    def test_character_select_is_offered_until_it_is_on_the_page(self):
+        offer = tab_mods.view(self.state())['offer']
+        self.assertEqual(offer['install'], 'character-select')
+        self.assertIn('One click', offer['text'])
+        v = Validation(True, '', 1, 0, code='ok')
+        self.assertIsNone(tab_mods.view(self.state(Mod('a', 'OoT Character Select', True, v)))['offer'])
+        self.assertIsNone(tab_mods.view(ModsState('totk', 'Tears of the Kingdom', '1.4.3', Path('/T.app')))['offer'])
 
 
 if __name__ == '__main__':

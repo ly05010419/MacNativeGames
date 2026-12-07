@@ -168,6 +168,8 @@ enum T {
     }
     static let updatedOK = s("Updated. The game was opened.", "更新完成，已打开游戏。")
     static let shadersDone = s("Shaders and pipelines updated.", "着色器和管线更新完成。")
+    static let modInstalled = s("Installed, and the game was opened: pick a character on its 模型选择 settings page.",
+                                "装好了，已打开游戏：到游戏设置的“模型选择”页换角色。")
     static let quickStart = s("Quick start", "快速启动")   // the card's button and the Build page's switch: one function
     static let quickStartHelp = s("Packs in minutes with the title menu's shaders and every compute, tile-read and mesh pipeline. The rest are translated when the game first uses them, so the first trip into the world is slow; Fill in shaders on the game's card makes it a full app later. A quick app always starts with every diagnostic on (game log, long frames, per-frame record, pipelines), in a run folder under Logs/MacNativeGames/diagnostics.",
                                   "几分钟就打好：带标题菜单的着色器和全部计算、读帧缓冲、网格管线。其余着色器在游戏第一次用到时现场翻译，所以第一次进世界会很慢；之后在游戏卡片上点“补全着色器”变成完整版。快速版启动时总是带全部诊断（游戏日志、长帧、逐帧记录、管线），记录在 Logs/MacNativeGames/diagnostics 下每局一个目录。")
@@ -203,6 +205,7 @@ enum T {
         case "fast": return s("Fast update (new startup shaders)", "快速更新（重做启动着色器）")
         case "full": return s("Needs a full build with its game files", "要用游戏文件完整打包")
         case "shaders": return s("Updating the shaders and pipelines", "正在更新着色器和管线")
+        case "mod-install": return s("Installing the mod", "正在安装模组")
         default: return s("Cannot be updated now", "现在不能更新")
         }
     }
