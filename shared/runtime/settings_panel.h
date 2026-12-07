@@ -94,6 +94,7 @@ static void settings_pointer_used(void);
 @property(copy) NSString *(^text)(void);         /* a fixed text value beside a button, no picker (the screenshot folder) */
 @property BOOL fullWidthText;                  /* a single status line across the whole row */
 @property(copy) NSString *buttonTitle;           /* the button at the row's end (with text) */
+@property(copy) NSString *(^buttonText)(void);    /* that button's title when it changes (refresh); nil: buttonTitle */
 @property(copy) void (^buttonAction)(void);
 @property int sliderMin, sliderMax;              /* a slider when sliderMax > sliderMin */
 @property BOOL stops;                            /* with choices / values: a slider that rests on the labelled choices, applied on release (settings_stops) */
@@ -125,6 +126,9 @@ static void settings_pointer_used(void);
 -(void)refresh{
  if(self.text){NSString *t=self.text();
   if(![self.textLabel.stringValue isEqualToString:t]){self.textLabel.stringValue=t;self.textLabel.toolTip=t;}
+  if(self.buttonText&&[self.control isKindOfClass:NSButton.class]&&!self.control.hidden){NSButton *b=(NSButton *)self.control;NSString *title=self.buttonText();
+   if(![b.title isEqualToString:title]){CGFloat right=NSMaxX(b.frame);b.title=title;[b sizeToFit];
+    b.frame=NSMakeRect(right-b.frame.size.width,b.frame.origin.y,b.frame.size.width,b.frame.size.height);}}
   if(self.fullWidthText){static NSFont *measureFont;   /* made once; a nil one is made again and skips the measure (hud_text_style in hud_box.h) */
    if(!measureFont)measureFont=[NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
    CGFloat width=measureFont?[t sizeWithAttributes:@{NSFontAttributeName:measureFont}].width:0;
@@ -712,7 +716,7 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
     NSTextField *value=[NSTextField labelWithString:@""];value.font=[NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
     value.textColor=label.textColor;value.alignment=NSTextAlignmentRight;value.frame=NSMakeRect(rw-12-valueW,floor((rowH-18)/2),valueW,18);[band addSubview:value];r.valueLabel=value;
    }else if(r.text){   /* a fixed value with the button that changes it at the row's end (the screenshot folder) */
-    NSButton *b=[NSButton buttonWithTitle:r.buttonTitle?:@"" target:nil action:nil];
+    NSButton *b=[NSButton buttonWithTitle:(r.buttonText?r.buttonText():r.buttonTitle)?:@"" target:nil action:nil];
     b.controlSize=NSControlSizeSmall;b.font=[NSFont systemFontOfSize:11];[b sizeToFit];
     b.frame=NSMakeRect(rw-8-b.frame.size.width,floor((rowH-b.frame.size.height)/2),b.frame.size.width,b.frame.size.height);
     if(!r.buttonAction){b.hidden=YES;b.enabled=NO;b.frame=NSMakeRect(rw-8,0,0,0);}

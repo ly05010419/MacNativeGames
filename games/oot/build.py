@@ -822,6 +822,76 @@ def update_runtime(app,work=None,remake=False,shared=None,code=False,mod=None):
     package_app(work,tree,app,'library' if folder else 'app',folder,shared=shared,mode=mode)
     print(f'updated {app} in {time.monotonic()-start:.0f} s',flush=True)
 
+CODE_FILES=('rewritten/oot','build/game-data/oot')   # what of the App depends on main (package_app, prepare_runtime.py)
+
+def app_code_file(folder,name):
+    """Whether package_app puts this file of the work folder's CODE_FILES folder in the App: of rewritten/oot only the
+    modules and the mod's edits (its tables and records stay in the work folder), of build/game-data/oot every file."""
+    return folder!='rewritten/oot' or name.endswith('.patched.bin') or name==MOD_EDITS
+
+def code_only_blocker(app,tree):
+    """'' when the App was made from this work folder as it is (its rewriter and the modules other than main are the
+    folder's), so only main need change; else why not (the express update then makes the whole App again)."""
+    data=Path(app)/'Contents/Resources/totk'
+    for rel in ('build/game-data/oot/rewriter.txt','rewritten/oot/sdk.patched.bin','rewritten/oot/subsdk0.patched.bin'):
+        mine,theirs=tree/rel,data/rel
+        if not mine.is_file() or not theirs.is_file() or sha(mine)!=sha(theirs):
+            return f'the App\'s {rel} is not the work folder\'s'
+    return ''
+
+def update_code(app,work=None,mod=None):
+    """Only main, after the code mods switched on changed (user 2026-12-07, OoT Character Select from the game's 模型选择
+    page: "边玩边装，只重启 2–3 分钟"): main merged with mod's code patches (None: the retail main), rewritten, checked and
+    bound (code_steps), then the App's files that carry it (CODE_FILES) replaced in place and the App signed again. No
+    source sync and no runtime build: the App's runtime, shaders, pipelines and game data stay, none of them depends on
+    main. An App not made from this work folder as it is (code_only_blocker) is refused: update_runtime.py --code-only
+    runs the express update with the code then. A failure puts the App's old files back."""
+    app=Path(app).resolve();work=Path(work).expanduser().resolve() if work else build_helpers().recorded_work_folder(app,'OcarinaOfTime_build')[0]
+    tree=work/'oot'
+    blocker=code_only_blocker(app,tree)
+    if blocker:raise ValueError(f'code only is not enough ({blocker}): run the express update with the code')
+    py=work/'venv/bin/python'
+    if not py.exists():raise ValueError(f'{py} is missing: run the full build once with this work folder')
+    told=False
+    while app_running(app):
+        if not told:print('waiting for the game to close',flush=True);told=True
+        time.sleep(1)
+    start=time.monotonic()
+    logs=work/'logs';logs.mkdir(exist_ok=True)
+    env=dict(os.environ,DM_RULESET='native',DM_PRIVATE_GATES='0')
+    def run(cmd,name,cwd=tree):
+        print(name,flush=True)
+        with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
+    print('code mods: '+(f'merging {Path(mod).name} into main' if mod else 'main without code mods'),flush=True)
+    code_steps(tree,Path(mod).expanduser().resolve() if mod else None,run,py)
+    data=app/'Contents/Resources/totk'
+    backup=app.with_name('.'+app.name+'.code-backup');shutil.rmtree(backup,ignore_errors=True)   # beside the App: same volume, so moves are renames
+    changed=[]   # (path in the App, its backup or None when it was not there)
+    try:
+        for rel in CODE_FILES:
+            new,old=tree/rel,data/rel
+            names={p.name for p in new.iterdir() if p.is_file()}|{p.name for p in old.iterdir() if p.is_file()}
+            for name in sorted(n for n in names if app_code_file(rel,n)):
+                source,target=new/name,old/name
+                if source.is_file() and target.is_file() and sha(source)==sha(target):continue
+                kept=backup/rel/name if target.is_file() else None
+                if kept:kept.parent.mkdir(parents=True,exist_ok=True);os.replace(target,kept)
+                changed.append((target,kept))
+                if source.is_file():
+                    part=target.with_name('.'+name+'.part');clone_file(source,part);os.replace(part,target)
+        print('App files replaced: '+(', '.join(str(t.relative_to(data)) for t,_ in changed) or 'none'),flush=True)
+        build_helpers().sign_app(app,logs)
+        if not build_helpers().app_seal_valid(app):raise ValueError(f'{app}: its signature does not verify after the code update')
+    except BaseException:
+        for target,kept in reversed(changed):
+            target.unlink(missing_ok=True)
+            if kept:os.replace(kept,target)
+        if changed:build_helpers().sign_app(app,logs)
+        print('the App\'s old files are back',flush=True)
+        raise
+    shutil.rmtree(backup,ignore_errors=True)
+    print(f'updated the code of {app} in {time.monotonic()-start:.0f} s',flush=True)
+
 def update_shaders(app,listfile,work=None):
     """Only the shaders and pipelines of an App this build made, from another shared list (shader_update.py: the newest
     from GitHub; user 2026-11-13): the listed variants the seed lacks translated by the work folder's game binary (the

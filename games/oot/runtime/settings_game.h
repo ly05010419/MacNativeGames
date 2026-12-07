@@ -537,6 +537,7 @@ static void settings_oot_ocarina_rows(NSMutableArray<TOTKSettingRow *> *rows) {
 #include "oot_model_select.h"
 static void settings_show(int open);   /* settings_panel.h: the panel closes before the game gets the − menu */
 /* names[i] and the number its slot stores, numbers[i]; both empty unless the list holds as many numbers as names */
+#include "character_install.h"   /* 一键安装 on the 模型选择 page */
 static void settings_oot_model_list(NSArray<NSString *> **names, NSArray<NSNumber *> **numbers) {
  *names=@[];*numbers=@[];
  const char *mods=getenv("TOTK_ROMFS_MODS");
@@ -553,14 +554,14 @@ static void settings_oot_model_rows(NSMutableArray<TOTKSettingRow *> *rows) {
  TOTKSettingRow *state=[TOTKSettingRow new];state.title=@"";state.fullWidthText=YES;
  state.text=^NSString *{
   const int now=oot_model_current();
-  if(now<0)return settings_text("要先装 OoT Character Select：在 MNG Launcher 里打开时之笛的“模组”页，点“一键安装”（自动下载、生成、合并，约 5 分钟），装好后游戏会重新打开",
-                                "Install OoT Character Select first: on Ocarina of Time's Mods page in MNG Launcher, click \"Install with one click\" (download, models, merge: about 5 minutes); the game opens again when it is done");
+  if(now<0)return settings_oot_charsel_line();   /* character_install.h: what the install row's button does, or how it goes */
   if(!names.count)return settings_text("没找到角色名单：到 Launcher 的“模组”页再“应用模组”一次（名单和编号读不出来时不给名单，免得选错）",
                                       "No character list: apply the mods again on the Launcher's Mods page (no list when its names and numbers cannot be read)");
   const NSUInteger slot=[numbers indexOfObject:@(now)];
   NSString *who=slot!=NSNotFound?names[slot]:[NSString stringWithFormat:@"#%d",now];
   return [NSString stringWithFormat:settings_text("现在是：%@（选一个角色，关掉设置后马上换上）","Now: %@ (pick a character: you become it as the panel closes)"),who];};
  [rows addObject:state];
+ if(oot_model_current()<0){[rows addObject:settings_oot_charsel_row()];return;}   /* character_install.h */
  if(!names.count)return;
  [rows addObject:settings_row(settings_text("角色","Character"),names,numbers,
   ^int{const int now=oot_model_current();return now<0?0:now;},

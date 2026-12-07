@@ -14,6 +14,15 @@ then "做 Launcher 带上那几个包"): MNG Launcher runs this as a job (build_
 4/4 code       update_runtime.py --code-mod: main made again with the mod's code merged (games/oot/build.py
                code_steps), then the express update; the game takes it at its next start
 
+From the game (its 模型选择 page; user 2026-12-07: "我说 在游戏里 一键安装", then "边玩边装，只重启 2–3 分钟"), in two phases
+that write their progress to --status (a JSON file the page reads every half second):
+
+    --phase prepare   1-3 while the game plays on: download, models, the mod into the library switched on with its code;
+                      nothing the running game reads changes (the mods are not applied)
+    --phase finish    after the game (--after-pid) has closed: main made again with the mod's code and only the App's code
+                      files replaced (update_runtime.py --code-only: games/oot/build.py update_code), then the mods
+                      applied; the page's shell opens the game again
+
 The download is the one step that needs the network: GitHub cannot be reached from much of China, and the step says so.
 Every line is for build_job.py: '[HH:MM:SS] i/4 name: text' stages, 'ERROR: …' on failure, and each step's log in
 <work>/logs with an 'N/M' counter (the window's step counter)."""
@@ -59,6 +68,25 @@ def say(text, stage=None):
     print(f'[{time.strftime("%H:%M:%S")}] {prefix}{text}', flush=True)
 
 
+class Status:
+    """The progress the game's page shows: {"phase", "step", "detail", "error"} written whole (a rename) at path."""
+    def __init__(self, path):
+        self.path = Path(path) if path else None
+        self.now = {}
+
+    def __call__(self, **fields):
+        if not self.path:
+            return
+        self.now = {**self.now, **fields, 'time': round(time.time())}
+        part = self.path.with_name('.' + self.path.name + '.part')
+        part.write_text(json.dumps(self.now, ensure_ascii=False))
+        part.replace(self.path)
+
+
+def quiet(**fields):
+    pass
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, 'rb') as f:
@@ -68,7 +96,7 @@ def sha256(path):
 
 
 # ---- 1/4 download
-def download(target, log, curl='/usr/bin/curl'):
+def download(target, log, curl='/usr/bin/curl', progress=quiet):
     """The pinned zip at target (kept from an earlier run when it is the pinned one), its size counted into log."""
     if target.is_file() and target.stat().st_size == PIN['size'] and sha256(target) == PIN['sha256']:
         log.write_text(f'kept {target.name}: {PIN["size"] // 1048576}/{PIN["size"] // 1048576} MB, SHA-256 checked\n')
@@ -84,6 +112,7 @@ def download(target, log, curl='/usr/bin/curl'):
             done = part.stat().st_size // 1048576 if part.exists() else 0
             out.write(f'downloaded {min(done, total)}/{total} MB\n')
             out.flush()
+            progress(detail=f'{min(done, total)}/{total} MB')
             time.sleep(1)
     if proc.returncode or not part.is_file():
         part.unlink(missing_ok=True)
@@ -153,7 +182,7 @@ def take_sources(romfs, wanted, target, log):
                 out.flush()
 
 
-def make_models(python, tool, romfs, mod, log):
+def make_models(python, tool, romfs, mod, log, progress=quiet):
     """The mod's own tool, its 'N of M' lines written as 'N/M' for the window's counter."""
     counter = re.compile(r'^\s*(\d+) of (\d+) \(')
     with log.open('w') as out:
@@ -165,6 +194,8 @@ def make_models(python, tool, romfs, mod, log):
             for line in proc.stdout:
                 m = counter.match(line)
                 out.write(f'made {m.group(1)}/{m.group(2)} files\n' if m else line)
+                if m:
+                    progress(detail=f'{m.group(1)}/{m.group(2)}')
                 out.flush()
                 last = (last + [line.rstrip()])[-5:]
         if proc.wait():
@@ -180,8 +211,8 @@ def library_call(app, action, **args):
     return answer['result']
 
 
-def into_library(app, mod):
-    """The mod on the Mods page, switched on with its code, applied; an earlier copy of it removed first."""
+def into_library(app, mod, apply=True):
+    """The mod on the Mods page, switched on with its code, applied (apply); an earlier copy of it removed first."""
     state = library_call(app, 'state', full=False)
     for old in [m for m in state.get('mods', []) if m['name'] == MOD_NAME]:
         library_call(app, 'remove', mod=old['id'])
@@ -193,25 +224,41 @@ def into_library(app, mod):
         raise Failed(f'{MOD_NAME} is not on the Mods page after adding it')
     library_call(app, 'enable', mod=ids[0], on=True)
     library_call(app, 'code', mod=ids[0], on=True)
-    applied = library_call(app, 'apply')
-    if not applied['ok']:
-        raise Failed(f'applying the mods failed: {applied["message"]} {" ".join(applied["lines"])}')
+    if apply:
+        apply_mods(app)
     return ids[0]
 
 
+def apply_mods(app):
+    applied = library_call(app, 'apply')
+    if not applied['ok']:
+        raise Failed(f'applying the mods failed: {applied["message"]} {" ".join(applied["lines"])}')
+
+
 # ---- 4/4 code
-def update_code(app, work, python=sys.executable):
-    """update_runtime.py with the code mods the Mods page switches on now (code_mods.update_arguments)."""
+def update_code(app, work, python=sys.executable, code_only=False):
+    """update_runtime.py with the code mods the Mods page switches on now (code_mods.update_arguments); code_only: only
+    main and the App's code files (--code-only)."""
     from tools.builder_jobs import code_mods
     home = Path(os.environ.get('MNG_HOME') or Path.home())
     extra, writer = code_mods.update_arguments('oot', home, app)
     if not extra:
         say('main already has the mod\'s code: nothing to rewrite', ('4', 'code'))
         return
-    proc = subprocess.run([python, '-u', str(REPO / 'update_runtime.py'), str(app), '--work', str(work), *extra], cwd=REPO)
+    proc = subprocess.run([python, '-u', str(REPO / 'update_runtime.py'), str(app), '--work', str(work), *extra,
+                           *(['--code-only'] if code_only else [])], cwd=REPO)
     if proc.returncode:
         raise Failed(f'the update that merges the mod\'s code stopped (exit {proc.returncode})')
     writer(app)
+
+
+def launcher_store(home=None):
+    """The installed MNG Launcher's unpacked offline store (launcher/bundled_job.py prepare_offline keeps only the newest
+    Launcher's, Builder/offline/<SHA-256>), for a job the game starts, which runs without the Launcher's environment; the
+    newest one with a manifest, or None (then the tool's wheels are downloaded, as in a checkout)."""
+    root = Path(home or Path.home()) / 'Library/Application Support/MacNativeGames/Builder/offline'
+    found = [d for d in root.glob('*') if re.fullmatch(r'[0-9a-f]{64}', d.name) and (d / 'manifest.json').is_file()]
+    return max(found, key=lambda d: d.stat().st_mtime) if found else None
 
 
 def work_folder(app, given):
@@ -223,13 +270,17 @@ def work_folder(app, given):
     return Path(folder)
 
 
-def install(app, work, cache):
+def prepare(app, work, cache, status=quiet, apply=False):
+    """Steps 1-3: download, models, the mod into the library switched on with its code (applied only with apply).
+    Returns the downloaded archive."""
     logs = work / 'logs'
     logs.mkdir(parents=True, exist_ok=True)
+    status(phase='prepare', step=1, detail='', error='')
     say(f'OoT Character Select {PIN["version"]} (snaildev99, MIT) from GitHub, 138 MB', ('1', 'download'))
-    archive = download(cache / f'{PIN["top"]}.zip', logs / 'character-select-download.log')
+    archive = download(cache / f'{PIN["top"]}.zip', logs / 'character-select-download.log', progress=status)
     folder = work / FOLDER
     tool, mod = unpack(archive, folder / 'release')
+    status(step=2, detail='')
     say('making the characters\' models, colours and menu from your game (a minute or two)', ('2', 'models'))
     from tools.deps import python_environment
     try:
@@ -239,30 +290,87 @@ def install(app, work, cache):
     romfs = folder / 'romfs-sources'
     take_sources(work / 'oot/extracted/oot/romfs', sources_wanted(json.loads((tool / 'recipes.json').read_text())),
                  romfs, logs / 'character-select-sources.log')
-    make_models(python, tool, romfs, mod, logs / 'character-select-models.log')
+    make_models(python, tool, romfs, mod, logs / 'character-select-models.log', progress=status)
     shutil.rmtree(romfs)   # game files: never kept beyond the step
-    say('adding it to the Mods page, switched on with its code, and applying it', ('3', 'mods'))
-    into_library(app, mod)
+    status(step=3, detail='')
+    say('adding it to the Mods page, switched on with its code' + (', and applying it' if apply else ''), ('3', 'mods'))
+    into_library(app, mod, apply=apply)
     shutil.rmtree(folder)   # the library holds its own copy
+    return archive
+
+
+def install(app, work, cache):
+    """All four steps (MNG Launcher's Mods page)."""
+    archive = prepare(app, work, cache, apply=True)
     say('merging its code into the game\'s code (main) and updating the app', ('4', 'code'))
     update_code(app, work)
     archive.unlink(missing_ok=True)
     say('done: start the game; the 模型选择 page lists the characters')
 
 
+def wait_for(pid, status=quiet):
+    """Until the process pid (the game) has ended."""
+    status(phase='finish', step=4, detail='')
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:   # alive, another user's
+            pass
+        time.sleep(0.5)
+
+
+def finish(app, work, cache, after_pid=None, status=quiet):
+    """Once the game is closed: main with the mod's code, only the App's code files replaced, then the mods applied.
+    The code first: when it fails the App is as it was (update_code puts the old files back) and nothing is applied."""
+    if after_pid:
+        wait_for(after_pid, status)
+    status(phase='finish', step=5, detail='')
+    say('merging its code into the game\'s code (main), only the app\'s code files replaced', ('4', 'code'))
+    update_code(app, work, code_only=True)
+    status(step=6, detail='')
+    say('applying the mods', ('4', 'code'))
+    apply_mods(app)
+    (cache / f'{PIN["top"]}.zip').unlink(missing_ok=True)
+    say('done: the 模型选择 page lists the characters')
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('app', type=Path)
     ap.add_argument('--work', type=Path)
+    ap.add_argument('--phase', choices=('all', 'prepare', 'finish'), default='all')
+    ap.add_argument('--status', type=Path, help='the progress file the game\'s 模型选择 page reads')
+    ap.add_argument('--after-pid', type=int, help='finish: wait until this process (the game) has ended')
     args = ap.parse_args(argv)
     app = args.app.expanduser().resolve()
+    status = Status(args.status)
+    if args.phase != 'all' and not os.environ.get('MNG_OFFLINE_STORE'):   # started by the game, not by the Launcher
+        from tools.deps import offline
+        store = launcher_store(os.environ.get('MNG_HOME'))
+        if store:
+            os.environ[offline.STORE_ENV] = str(store)
+            offline.activate()
     try:
         if plistlib.loads((app / 'Contents/Info.plist').read_bytes()).get('CFBundleExecutable') != 'OcarinaOfTime':
             raise Failed(f'{app} is not Ocarina of Time')
         cache = Path(os.environ.get('MNG_DEPS_CACHE') or Path.home() / 'Library/Caches/MacNativeGames/deps').parent / 'mods'
-        install(app, work_folder(app, args.work), cache)
+        work = work_folder(app, args.work)
+        if args.phase == 'prepare':
+            prepare(app, work, cache, status)
+            status(phase='prepared', step=3, detail='')
+        elif args.phase == 'finish':
+            finish(app, work, cache, args.after_pid, status)
+            status(phase='done', step=6, detail='')
+        else:
+            install(app, work, cache)
     except (Failed, OSError, ValueError, zipfile.BadZipFile) as e:
         print(f'ERROR: {e}', file=sys.stderr, flush=True)
+        try:
+            status(phase='failed', error=str(e))
+        except OSError:
+            pass
         return 1
     return 0
 
