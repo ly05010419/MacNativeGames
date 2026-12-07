@@ -9,8 +9,16 @@ the builder installed carries `.made-by-builder` with the path, size and mtime o
 included, the marker itself excluded); an older backup is removed only when it is a real folder named <version>.backup-*
 whose files still match its marker exactly, the newest builder backup kept. Anything else is the player's and is never
 removed by the builder. Apply refuses while the game runs or the free space is short. A load folder found without a
-marker is first imported as one mod, "Installed before the builder"."""
+marker is first imported as one mod, "Installed before the builder".
+
+Staged Apply (stage=True; 2026-12-07, Ocarina of Time's in-game install, user "做 123"): everything up to the swap is done
+while the game plays, by a folder tool that offers it (stage, staged, install_staged, app_key): the composition, the check,
+the copy and the manifest in <load>.new, recorded with compose_key. The Apply after the game closed finds it and only
+swaps it in when the key is still the same (the same enabled mods with the same files, the same App data); otherwise it
+does the whole Apply as before."""
 from dataclasses import dataclass, field
+import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -44,7 +52,7 @@ class Mod:
 class ApplyResult:
     ok: bool
     reason: str = ''                # '' or: running, no_space, nothing, set_aside, install_failed, tkmm_failed,
-                                    # botw_failed
+                                    # botw_failed, staged (apply with stage)
     lines: tuple = ()
     removed_backups: int = 0
 
@@ -93,8 +101,28 @@ def _size(folder):
     return sum(p.stat().st_size for p in _files(folder))
 
 
+_CLONEFILE = []
+
+
+def _clonefile(source, dest):
+    """clonefile(2) of macOS: True when dest is now an APFS clone of source (it never replaces an existing dest)."""
+    if not _CLONEFILE:
+        try:
+            call = ctypes.CDLL(None, use_errno=True).clonefile
+            call.argtypes, call.restype = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32], ctypes.c_int
+        except (OSError, AttributeError):
+            call = None
+        _CLONEFILE.append(call)
+    return bool(_CLONEFILE[0]) and _CLONEFILE[0](os.fsencode(str(source)), os.fsencode(str(dest)), 0) == 0
+
+
 def clone_file(source, dest):
-    """One file as an APFS clone (cp -c, no shell), or a plain copy where cloning is not possible."""
+    """One file as an APFS clone (clonefile(2) in this process: a cp -c per file took 28 s for OoT Character Select's
+    6,904 files, 2026-12-07), else cp -c, else a plain copy. A file already at dest is replaced (the later mod wins)."""
+    if os.path.lexists(dest) and not os.path.isdir(dest):
+        os.unlink(dest)
+    if _clonefile(source, dest):
+        return dest
     if subprocess.run(['/bin/cp', '-c', str(source), str(dest)], capture_output=True).returncode != 0:
         shutil.copy2(source, dest)
     return dest
@@ -242,14 +270,51 @@ def _set_aside(library, folder_tool):
         library.load.rename(folder_tool.backup_name(library.load))
 
 
-def apply(repo, spec, app, version, library, data_dir):
+def stages(folder_tool):
+    """Whether the game's folder tool can do Apply's work before the swap while the game plays (see the module's note)."""
+    return all(hasattr(folder_tool, name) for name in ('stage', 'staged', 'install_staged', 'app_key'))
+
+
+def compose_key(library, enabled, app, version, folder_tool):
+    """What a staged Apply rests on: the version, the enabled mods in order with every file of each (path, size, mtime),
+    whether TKMM merges one again (mod_tkmm.stale), and what the folder tool's manifest reads of the App (app_key)."""
+    items = [[m, _listing(library.path(m)), mod_tkmm.stale(library.path(m), library.root.name)] for m in enabled]
+    return hashlib.sha256(json.dumps([version, items, folder_tool.app_key(Path(app), version)]).encode()).hexdigest()
+
+
+def _installed(library, folder_tool, done, lines):
+    """After the folder tool's install: the marker, and the older builder backups removed (the newest one stays)."""
+    if done is None:                             # O1: nothing would load: no stale mods stay in place
+        _set_aside(library, folder_tool)
+        return ApplyResult(True, 'set_aside', tuple(lines))
+    (library.load / MARKER).write_text(json.dumps(_listing(library.load)) + '\n')
+    builder_made, _ = backups(library)
+    for old in builder_made[:-1]:                # the newest builder backup stays
+        shutil.rmtree(old)
+    return ApplyResult(True, '', tuple(lines), max(0, len(builder_made) - 1))
+
+
+def apply(repo, spec, app, version, library, data_dir, stage=False):
+    """Apply. stage: only the work before the swap, while the game may play (the result's reason is staged, or nothing
+    when there is nothing to stage); the next Apply swaps it in when compose_key still matches."""
     _, folder_tool = mod_tools.tools(repo, version)
-    if game_state.game_running(Path(data_dir) / spec.data_folder):
+    if stage and not stages(folder_tool):
+        return ApplyResult(True, 'nothing')
+    if not stage and game_state.game_running(Path(data_dir) / spec.data_folder):
         return ApplyResult(False, 'running')
     enabled = [m for m in library.state['enabled'] if validation(library, m).valid]
     if not enabled:
-        _set_aside(library, folder_tool)
+        if not stage:
+            _set_aside(library, folder_tool)
         return ApplyResult(True, 'nothing')
+    key = compose_key(library, enabled, app, version, folder_tool) if stages(folder_tool) else None
+    if not stage and key and folder_tool.staged(version, key):
+        lines = ['the mods were made ready while the game played: only swapped in']
+        try:
+            done = folder_tool.install_staged(version, say=lines.append)
+        except folder_tool.InstallError as e:
+            return ApplyResult(False, 'install_failed', tuple(lines) + (str(e), getattr(e, 'output', '') or ''))
+        return _installed(library, folder_tool, done, lines)
     staging = library.root / '.compose'
     shutil.rmtree(staging, ignore_errors=True)
     try:
@@ -268,22 +333,22 @@ def apply(repo, spec, app, version, library, data_dir):
         library.load.parent.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(library.load.parent).free < _size(staging) + MARGIN:
             return ApplyResult(False, 'no_space')
+        lines = []
+        if stage:
+            try:
+                done = folder_tool.stage(staging, version, Path(app), sys.executable,
+                                         mod_tools.game_tree(repo, version), key, say=lines.append)
+            except folder_tool.InstallError as e:
+                return ApplyResult(False, 'install_failed', tuple(lines) + (str(e), getattr(e, 'output', '') or ''))
+            return ApplyResult(True, 'staged' if done else 'nothing', tuple(lines))
         if game_state.game_running(Path(data_dir) / spec.data_folder):
             return ApplyResult(False, 'running')
-        lines = []
         try:
             done = folder_tool.install(staging, version, Path(app), sys.executable, mod_tools.game_tree(repo, version),
                                        say=lines.append)
         except folder_tool.InstallError as e:
             return ApplyResult(False, 'install_failed', tuple(lines) + (str(e), getattr(e, 'output', '') or ''))
-        if done is None:                             # O1: nothing would load: no stale mods stay in place
-            _set_aside(library, folder_tool)
-            return ApplyResult(True, 'set_aside', tuple(lines))
-        (library.load / MARKER).write_text(json.dumps(_listing(library.load)) + '\n')
-        builder_made, _ = backups(library)
-        for old in builder_made[:-1]:                # the newest builder backup stays
-            shutil.rmtree(old)
-        return ApplyResult(True, '', tuple(lines), max(0, len(builder_made) - 1))
+        return _installed(library, folder_tool, done, lines)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
         shutil.rmtree(library.root / mod_tkmm.APPLY, ignore_errors=True)

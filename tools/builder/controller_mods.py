@@ -173,6 +173,12 @@ def apply(repo, spec, app, data_dir):
     return mod_applied.apply_and_record(repo, spec, app, LATEST[spec.id], library, data_dir)
 
 
+def stage_apply(repo, spec, app, data_dir):
+    """Apply's work before the swap, while the game plays (mod_library.apply stage; Ocarina of Time's in-game install)."""
+    library = _library(repo, spec, LATEST[spec.id], data_dir)
+    return mod_applied.apply_and_record(repo, spec, app, LATEST[spec.id], library, data_dir, stage=True)
+
+
 @dataclass(frozen=True)
 class IconsResult:
     ok: bool

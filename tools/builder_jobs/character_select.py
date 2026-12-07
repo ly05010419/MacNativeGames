@@ -17,11 +17,15 @@ then "做 Launcher 带上那几个包"): MNG Launcher runs this as a job (build_
 From the game (its 模型选择 page; user 2026-12-07: "我说 在游戏里 一键安装", then "边玩边装，只重启 2–3 分钟"), in two phases
 that write their progress to --status (a JSON file the page reads every half second):
 
-    --phase prepare   1-3 while the game plays on: download, models, the mod into the library switched on with its code;
-                      nothing the running game reads changes (the mods are not applied)
-    --phase finish    after the game (--after-pid) has closed: main made again with the mod's code and only the App's code
-                      files replaced (update_runtime.py --code-only: games/oot/build.py update_code), then the mods
-                      applied; the page's shell opens the game again
+    --phase prepare   1-5 while the game plays on: download, models, the mod into the library switched on with its code,
+                      then all the restart's work that does not need the game closed (user 2026-12-07 "做 123"): main
+                      rewritten and checked in the work folder (update_runtime.py --code-only --stage) and the mods
+                      made ready beside their folder (the Mods page's Apply with stage); nothing the running game
+                      reads changes
+    --phase finish    after the game (--after-pid) has closed: only the App's code files replaced (update_runtime.py
+                      --code-only: games/oot/build.py update_code, which finds main rewritten and checked) and the
+                      ready mods swapped in; the page's shell opens the game again. Measured 2026-12-07: 14 s from the
+                      press to the reopen (2 min 24 s before the staging), the prepare about 4 minutes
 
 The download is the one step that needs the network: GitHub cannot be reached from much of China, and the step says so.
 Every line is for build_job.py: '[HH:MM:SS] i/4 name: text' stages, 'ERROR: …' on failure, and each step's log in
@@ -229,16 +233,19 @@ def into_library(app, mod, apply=True):
     return ids[0]
 
 
-def apply_mods(app):
-    applied = library_call(app, 'apply')
+def apply_mods(app, stage=False):
+    """The Mods page's Apply, without the page's read after it. stage: only the work before the swap, while the game
+    plays (mod_library.apply stage); the Apply after the game closed then only swaps it in."""
+    applied = library_call(app, 'apply', read=False, stage=stage)
     if not applied['ok']:
         raise Failed(f'applying the mods failed: {applied["message"]} {" ".join(applied["lines"])}')
 
 
 # ---- 4/4 code
-def update_code(app, work, python=sys.executable, code_only=False):
+def update_code(app, work, python=sys.executable, code_only=False, stage=False):
     """update_runtime.py with the code mods the Mods page switches on now (code_mods.update_arguments); code_only: only
-    main and the App's code files (--code-only)."""
+    main and the App's code files (--code-only); stage (with code_only): only main rewritten and checked in the work
+    folder while the game plays (--stage), the App not touched and nothing recorded."""
     from tools.builder_jobs import code_mods
     home = Path(os.environ.get('MNG_HOME') or Path.home())
     extra, writer = code_mods.update_arguments('oot', home, app)
@@ -246,10 +253,11 @@ def update_code(app, work, python=sys.executable, code_only=False):
         say('main already has the mod\'s code: nothing to rewrite', ('4', 'code'))
         return
     proc = subprocess.run([python, '-u', str(REPO / 'update_runtime.py'), str(app), '--work', str(work), *extra,
-                           *(['--code-only'] if code_only else [])], cwd=REPO)
+                           *(['--code-only'] if code_only else []), *(['--stage'] if stage else [])], cwd=REPO)
     if proc.returncode:
         raise Failed(f'the update that merges the mod\'s code stopped (exit {proc.returncode})')
-    writer(app)
+    if not stage:
+        writer(app)
 
 
 def launcher_store(home=None):
@@ -272,6 +280,9 @@ def work_folder(app, given):
 
 def prepare(app, work, cache, status=quiet, apply=False):
     """Steps 1-3: download, models, the mod into the library switched on with its code (applied only with apply).
+    Without apply (the in-game install, the game playing on): steps 4-5, what the restart would do that does not need the
+    game closed (user 2026-12-07 "做 123": the restart took 2 min 24 s, 103 s of it main rewritten and checked, 25 s the
+    mods made ready): main rewritten and checked in the work folder, the mods made ready beside their folder.
     Returns the downloaded archive."""
     logs = work / 'logs'
     logs.mkdir(parents=True, exist_ok=True)
@@ -296,6 +307,14 @@ def prepare(app, work, cache, status=quiet, apply=False):
     say('adding it to the Mods page, switched on with its code' + (', and applying it' if apply else ''), ('3', 'mods'))
     into_library(app, mod, apply=apply)
     shutil.rmtree(folder)   # the library holds its own copy
+    if not apply:
+        status(step=4, detail='')
+        say('rewriting and checking the game\'s code (main) with its code in the work folder (the app is not touched)',
+            ('3', 'mods'))
+        update_code(app, work, code_only=True, stage=True)
+        status(step=5, detail='')
+        say('making the mods ready beside the mod folder (they go in when the game is closed)', ('3', 'mods'))
+        apply_mods(app, stage=True)
     return archive
 
 
@@ -310,7 +329,7 @@ def install(app, work, cache):
 
 def wait_for(pid, status=quiet):
     """Until the process pid (the game) has ended."""
-    status(phase='finish', step=4, detail='')
+    status(phase='finish', step=6, detail='')
     while True:
         try:
             os.kill(pid, 0)
@@ -326,10 +345,10 @@ def finish(app, work, cache, after_pid=None, status=quiet):
     The code first: when it fails the App is as it was (update_code puts the old files back) and nothing is applied."""
     if after_pid:
         wait_for(after_pid, status)
-    status(phase='finish', step=5, detail='')
+    status(phase='finish', step=7, detail='')
     say('merging its code into the game\'s code (main), only the app\'s code files replaced', ('4', 'code'))
     update_code(app, work, code_only=True)
-    status(step=6, detail='')
+    status(step=8, detail='')
     say('applying the mods', ('4', 'code'))
     apply_mods(app)
     (cache / f'{PIN["top"]}.zip').unlink(missing_ok=True)
@@ -359,10 +378,10 @@ def main(argv):
         work = work_folder(app, args.work)
         if args.phase == 'prepare':
             prepare(app, work, cache, status)
-            status(phase='prepared', step=3, detail='')
+            status(phase='prepared', step=5, detail='')
         elif args.phase == 'finish':
             finish(app, work, cache, args.after_pid, status)
-            status(phase='done', step=6, detail='')
+            status(phase='done', step=8, detail='')
         else:
             install(app, work, cache)
     except (Failed, OSError, ValueError, zipfile.BadZipFile) as e:

@@ -839,21 +839,23 @@ def code_only_blocker(app,tree):
             return f'the App\'s {rel} is not the work folder\'s'
     return ''
 
-def update_code(app,work=None,mod=None):
+def update_code(app,work=None,mod=None,stage=False):
     """Only main, after the code mods switched on changed (user 2026-12-07, OoT Character Select from the game's 模型选择
     page: "边玩边装，只重启 2–3 分钟"): main merged with mod's code patches (None: the retail main), rewritten, checked and
     bound (code_steps), then the App's files that carry it (CODE_FILES) replaced in place and the App signed again. No
     source sync and no runtime build: the App's runtime, shaders, pipelines and game data stay, none of them depends on
     main. An App not made from this work folder as it is (code_only_blocker) is refused: update_runtime.py --code-only
-    runs the express update with the code then. A failure puts the App's old files back."""
+    runs the express update with the code then. A failure puts the App's old files back.
+    stage: only the work folder's part (code_steps), while the game still plays (the in-game install's first half; user
+    2026-12-07 "做 123"): the App is not touched, and the later update_code finds main rewritten and checked already."""
     app=Path(app).resolve();work=Path(work).expanduser().resolve() if work else build_helpers().recorded_work_folder(app,'OcarinaOfTime_build')[0]
     tree=work/'oot'
     blocker=code_only_blocker(app,tree)
     if blocker:raise ValueError(f'code only is not enough ({blocker}): run the express update with the code')
     py=work/'venv/bin/python'
     if not py.exists():raise ValueError(f'{py} is missing: run the full build once with this work folder')
-    told=False
-    while app_running(app):
+    told=stage   # staging does not touch the App: the game may play on
+    while not stage and app_running(app):
         if not told:print('waiting for the game to close',flush=True);told=True
         time.sleep(1)
     start=time.monotonic()
@@ -864,6 +866,9 @@ def update_code(app,work=None,mod=None):
         with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
     print('code mods: '+(f'merging {Path(mod).name} into main' if mod else 'main without code mods'),flush=True)
     code_steps(tree,Path(mod).expanduser().resolve() if mod else None,run,py)
+    if stage:
+        print(f'staged the code in {work} in {time.monotonic()-start:.0f} s: the App is replaced when the game is closed',flush=True)
+        return
     data=app/'Contents/Resources/totk'
     backup=app.with_name('.'+app.name+'.code-backup');shutil.rmtree(backup,ignore_errors=True)   # beside the App: same volume, so moves are renames
     changed=[]   # (path in the App, its backup or None when it was not there)
@@ -1036,6 +1041,27 @@ def mod_rewrite_current(tree):
     if not (tree/'rewritten/oot'/MOD_EDITS).is_file():return f'rewritten/oot/{MOD_EDITS} is missing'
     return ''
 
+STRUCTCK_RECORD='.structck-passed.json'   # beside the module in rewritten/oot; never in the App (app_code_file)
+
+def structck_inputs(tree,name,source):
+    """What structck's verdict on rewritten/oot/<name> rests on: the module and the rewriter's records of it (every
+    rewritten/oot/<name>.* file but the verdict and the mod's edit list, written after it), the module it was rewritten from with the mod's data words beside
+    it, and the d2r scripts (structck.py, patch_nso.py and what they import). The same inputs give the same verdict, so the
+    check is not run twice on them (2026-12-07: the in-game install checks main while the game plays; the restart then
+    took 37 s to check the same bytes again)."""
+    rewritten=tree/'rewritten/oot';source=Path(source)
+    files={f'rewritten/{p.name}':sha(p) for p in sorted(rewritten.glob(name+'.*')) if p.is_file() and not p.name.endswith(STRUCTCK_RECORD) and p.name!=MOD_EDITS}
+    files['source']=sha(source)
+    data=source.with_name(source.name+'.data')
+    if data.is_file():files['source.data']=sha(data)
+    for p in sorted((tree/'third_party/d2r').glob('*.py')):files['d2r/'+p.name]=sha(p)
+    return files
+
+def structck_passed(tree,name):
+    """The inputs structck last passed rewritten/oot/<name> with ({} when it never did, or they are unreadable)."""
+    try:return json.loads((tree/'rewritten/oot'/(name+STRUCTCK_RECORD)).read_text())
+    except (OSError,ValueError):return {}
+
 def code_steps(tree,mod,run,py):
     """main from the retail module, or with the code patches of mod (a folder with exefs/, None for none) merged first
     (merge_mod_code), rewritten when its rewrite is not already the one this merge needs, checked (structck), and the
@@ -1052,7 +1078,11 @@ def code_steps(tree,mod,run,py):
         source=tree/MOD_MAIN if modded else code/name
         target=rewritten/(name+'.patched.bin');want=merged['rewritten_main_sha256'] if modded else expected['rewritten_sha256'].get(target.name)
         if not want or not target.exists() or sha(target)!=want:run([py,'third_party/d2r/patch_nso.py',source,rewritten,name],'rewrite-'+name)
-        run([py,'third_party/d2r/structck.py',rewritten,name,source],'verify-rewrite-'+name)
+        checked=structck_inputs(tree,name,source)
+        if structck_passed(tree,name)==checked:print('verify-rewrite-'+name+': these bytes passed it before',flush=True)
+        else:
+            run([py,'third_party/d2r/structck.py',rewritten,name,source],'verify-rewrite-'+name)
+            (rewritten/(name+STRUCTCK_RECORD)).write_text(json.dumps(checked,indent=2,sort_keys=True)+'\n')
         if modded:merged['rewritten_main_sha256']=sha(target);(tree/MOD_REPORT).write_text(json.dumps(merged,indent=2)+'\n')   # the mod's bytes are bound by this hash
         elif sha(target)!=want:raise ValueError('rewrite differs from verified rules: '+name)
     with concurrent.futures.ThreadPoolExecutor(2)as pool:list(pool.map(rewrite,['main','subsdk0','sdk']))

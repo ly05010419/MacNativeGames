@@ -145,16 +145,20 @@ def _update_standalone_ns2(game, app, work, remake=False, shared=None):
     _standalone_ns2_module(game).update_runtime(app, work, remake=remake, shared=shared)
 
 
-def update_ocarina(app, work, remake=False, shared=None, code=False, mod=None, code_only=False):
+def update_ocarina(app, work, remake=False, shared=None, code=False, mod=None, code_only=False, stage=False):
     """Ocarina of Time carries its own build, like build_app.build_oot. code: main made again with mod's code patches
     (None: the retail main), games/oot/build.py code_steps. code_only: only that, the App's code files replaced
-    (games/oot/build.py update_code; the express update when the App is not the work folder's as it is)."""
+    (games/oot/build.py update_code; the express update when the App is not the work folder's as it is). stage (with
+    code_only): only the work folder's part, while the game plays; nothing when code only is not enough."""
     os.environ['PATH'] = os.pathsep.join(build_app.TOOL_PATHS + [os.environ.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')])
     module = _standalone_ns2_module('oot')
     if code_only:
         blocker = module.code_only_blocker(app, Path(work) / 'oot')
         if not blocker:
-            return module.update_code(app, work, mod=mod)
+            return module.update_code(app, work, mod=mod, stage=stage)
+        if stage:
+            say(f'code only is not enough ({blocker}): nothing staged, the update after the game closed does it all')
+            return
         say(f'code only is not enough ({blocker}): the express update with the code')
         code = True
     build_app.codec_libraries()
@@ -874,6 +878,8 @@ def main(argv):
     ap.add_argument('--code-only', action='store_true', help='with --code-mod / --no-code-mod: only main and the App files '
                                                              'that carry it (a few minutes, the game closed only for this); '
                                                              'the express update when the App is not the work folder\'s')
+    ap.add_argument('--stage', action='store_true', help='with --code-only: only main rewritten and checked in the work '
+                                                         'folder, while the game plays; the App is not touched')
     args = ap.parse_args(argv)
     if (args.code_mod or args.no_code_mod) and (args.plan or args.code_mod and args.no_code_mod):
         raise BuildError('--code-mod and --no-code-mod are an update of their own: one of them, without --plan')
@@ -883,6 +889,8 @@ def main(argv):
     app = args.app.expanduser().resolve()
     if args.code_only and not (args.code_mod or args.no_code_mod):
         raise BuildError('--code-only goes with --code-mod or --no-code-mod')
+    if args.stage and not args.code_only:
+        raise BuildError('--stage goes with --code-only')
     if (args.code_mod or args.no_code_mod) and not ocarina_app(app):
         raise BuildError('--code-mod and --no-code-mod are for Ocarina of Time (its build is the one that merges code mods)')
     if full_build_only(app):
@@ -914,7 +922,7 @@ def main(argv):
         work, why = (args.work.expanduser().resolve(), 'given with --work') if args.work else build_app.recorded_work_folder(app, fallback_work)
         say(f'work folder {work} ({why})')
         if port_game == 'oot' and args.code_only:   # no shaders and no network: only main and the App's code files
-            return update_ocarina(app, work, mod=args.code_mod, code_only=True)
+            return update_ocarina(app, work, mod=args.code_mod, code_only=True, stage=args.stage)
         listfile, where = newest_shader_list(port_game, work, args.list)
         say(f'shader list: {listfile} ({where})')
         if port_game == 'oot':

@@ -214,6 +214,7 @@ TEXT = {
     'applied.nothing': ('No mod is on: the mod folder was set aside, the game starts without mods.',
                         '没有打开的模组：模组文件夹已移到一边，游戏不带模组启动。'),
     'applied.set_aside': ('The mods on load nothing: the mod folder was set aside.', '打开的模组不会加载任何文件：模组文件夹已移到一边。'),
+    'applied.staged': ('The mods are ready: they go in when the game is closed.', '模组已准备好：关掉游戏后放进去。'),
     'applied.running': ('The game is running: close it, then Apply mods.', '游戏开着：先关掉游戏，再应用模组。'),
     'applied.no_space': ('Not enough free disk space to apply these mods.', '磁盘空间不够，应用不了这些模组。'),
     'applied.install_failed': ('The mods could not be applied:', '模组没能应用：'),
@@ -473,14 +474,20 @@ def remove_backups(ctx, names):
         return view(_change(ctx, 'remove_backups', tuple(names)))
 
 
-def apply(ctx):
-    """Apply mods (controller_mods.apply: mod_applied.apply_and_record), then the full read, as the old tab did."""
+def apply(ctx, read=True, stage=False):
+    """Apply mods (controller_mods.apply: mod_applied.apply_and_record), then the full read, as the old tab did.
+    read=False: no read after it (state null; the in-game install, which has no page to show it on, 2026-12-07: 12 s).
+    stage: only the work before the swap, while the game plays (controller_mods.stage_apply)."""
     with _session(ctx):
         _ready(ctx)
-        result = controller_mods.apply(ctx.repo, ctx.spec, ctx.app, _support(ctx))
-        after = view(_read(ctx, True))
+        if _flag(stage, 'stage'):
+            result = controller_mods.stage_apply(ctx.repo, ctx.spec, ctx.app, _support(ctx))
+        else:
+            result = controller_mods.apply(ctx.repo, ctx.spec, ctx.app, _support(ctx))
+        after = view(_read(ctx, True)) if _flag(read, 'read') else None
     message = say(f'applied.{result.reason or "ok"}')
-    return {'ok': result.ok, 'message': message, 'lines': [] if result.ok else list(result.lines[-3:]), 'state': after}
+    return {'ok': result.ok, 'message': message, 'lines': [] if result.ok else list(result.lines[-3:]), 'state': after,
+            'reason': result.reason}
 
 
 def after_build(ctx, ok, error=''):

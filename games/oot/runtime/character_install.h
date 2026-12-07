@@ -57,6 +57,8 @@ static NSString *charsel_step(NSDictionary *s) {
   case 1:what=settings_text("下载","Downloading");break;
   case 2:what=settings_text("生成角色","Making the characters");break;
   case 3:what=settings_text("加进模组库","Into the mod library");break;
+  case 4:what=settings_text("准备代码","Preparing the code");break;
+  case 5:what=settings_text("准备模组","Preparing the mods");break;
   default:what=settings_text("开始","Starting");
  }
  return detail.length?[NSString stringWithFormat:@"%@ %@",what,detail]:what;
@@ -66,16 +68,16 @@ static NSString *settings_oot_charsel_line(void) {
  NSDictionary *s=charsel_status();
  if(charsel_said)return charsel_said;
  switch(charsel_state(s)){
-  case CHARSEL_RUNNING:return settings_text("正在安装 OoT Character Select：下载、用你的游戏文件生成角色（约 2 分钟），可以接着玩","Installing OoT Character Select: download, the characters made from your game (about 2 minutes); play on");
-  case CHARSEL_PREPARED:return settings_text("准备好了：点“重启生效”，游戏存档后关闭，约 2–3 分钟后自动重新打开","Ready: press Restart; the game saves, closes, and opens again in about 2–3 minutes");
+  case CHARSEL_RUNNING:return settings_text("正在安装 OoT Character Select：下载、用你的游戏文件生成角色、准备好代码和模组（约 4 分钟），可以接着玩","Installing OoT Character Select: download, the characters made from your game, the code and the mods made ready (about 4 minutes); play on");
+  case CHARSEL_PREPARED:return settings_text("准备好了：点“重启生效”，游戏存档后关闭，约 15 秒后自动重新打开","Ready: press Restart; the game saves, closes, and opens again in about 15 seconds");
  }
  NSString *phase=charsel_string(s,@"phase"),*error=charsel_string(s,@"error");
  if([phase isEqualToString:@"failed"])return [NSString stringWithFormat:settings_text("没装成：%@","Not installed: %@"),error.length?error:@"?"];
  if([phase isEqualToString:@"prepare"])return settings_text("上次安装中断了：再点一次","The last install stopped: press it again");
  if([phase isEqualToString:@"finish"])return settings_text("上次重启时没有做完：再点一次","The last restart did not finish: press it again");
  if([phase isEqualToString:@"done"])return settings_text("装好了，但这次启动没有认到它：再点一次","Installed, but this start does not see it: press it again");
- return settings_text("要先装 OoT Character Select：点下面的“一键安装”，自动下载、用你的游戏文件生成角色（约 2 分钟，可以接着玩），再重启一次（约 2–3 分钟）",
-                      "Install OoT Character Select first: press Install below; it downloads and makes the characters from your game (about 2 minutes, play on), then one restart (about 2–3 minutes)");
+ return settings_text("要先装 OoT Character Select：点下面的“一键安装”，自动下载、用你的游戏文件生成角色（约 4 分钟，可以接着玩），再重启一次（约 15 秒）",
+                      "Install OoT Character Select first: press Install below; it downloads and makes the characters from your game (about 4 minutes, play on), then one restart (about 15 seconds)");
 }
 /* The install row's short value beside its button: the step under way */
 static NSString *charsel_short(void) {
