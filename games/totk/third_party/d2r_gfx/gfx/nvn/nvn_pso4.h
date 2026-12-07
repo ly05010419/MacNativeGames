@@ -50,6 +50,9 @@ static NSString *par4_own(NSString *base) { return [@"m4:" stringByAppendingStri
    first all-digit part after the key, or 0. PAR4_SMALL or fewer: a small file (the rows kept before the title, packaged
    apart, nvn_pso4_build.h g_par4_compact; this device's own). */
 #define PAR4_SMALL 1024
+/* Packaging's pass over the rows kept before the title (nvn_pso4_build.h): set while it runs, so its periods are written as
+   small files (par4_period_cap). */
+static int g_par4_compact;
 static NSUInteger par4_name_count(NSString *name) {
     NSArray<NSString *> *parts = [name componentsSeparatedByString:@"-"];
     NSCharacterSet *notDigit = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
@@ -173,7 +176,7 @@ static id<MTL4Archive> par4_archive_for(id<MTLDevice> dev, NSString *key, int *o
 
 /* A flush period: its compiler captures what it compiles into its serializer. busy: compiles under way in it. */
 @interface Par4Period : NSObject { @public id<MTL4PipelineDataSetSerializer> ser; id<MTL4Compiler> comp; dispatch_group_t busy;
-    NSMutableArray<NSString *> *keys; NSMutableArray *descs; NSUInteger captured; int batch; uint64_t deaths; }   // descs: each key's Metal 4 description (par4_resplit); deaths: g_par4_deaths when it began
+    NSMutableArray<NSString *> *keys; NSMutableArray *descs; NSUInteger captured, entered; int batch; uint64_t deaths; }   // entered: compiles let into it (par4_enter); descs: each key's Metal 4 description (par4_resplit); deaths: g_par4_deaths when it began
 @end
 @implementation Par4Period
 @end
@@ -236,6 +239,11 @@ static Par4Period *par4_new_period(id<MTLDevice> dev) {
     MLOG("【红】Metal 4 管线存档：建不了捕获用的编译器（%s）", e.localizedDescription.UTF8String ?: "no batch lock");
     return nil;
 }
+/* The most pipelines a period may hold: par4_period_max(), and PAR4_SMALL in packaging's pass over the rows kept before the
+   title, whose files must be small ones (par4_in_small_file counts the number in the name) or the next packaging compiles
+   every one of them again (2026-12-07, user: "oot 更新 为什么重新预热": files of 2,007 and 1,190 pipelines, 3,197 compiled
+   again at every update, 328 s). */
+static NSUInteger par4_period_cap(void) { return g_par4_compact ? MIN((NSUInteger)PAR4_SMALL, par4_period_max()) : par4_period_max(); }
 static void par4_release(Par4Period *p) { p->comp = nil; p->ser = nil; p->descs = nil; if (p->batch) par_batch_end(); p->batch = 0; }
 /* The period a compile goes into (its busy group entered), or nil: no capturing (off, or the batch lock is not held). */
 static Par4Period *par4_enter(id<MTLDevice> dev) {
@@ -246,8 +254,12 @@ static Par4Period *par4_enter(id<MTLDevice> dev) {
         if (!p) { g_par4_capture_off = 1; MLOG("【红】Metal 4 管线存档：这次新编的管线不存"); }
         else g_par4_period = p;
     }
-    if (p) dispatch_group_enter(p->busy);
+    /* the cap is counted here, as compiles are let in: counted when they are captured (par4_leave), the compiles already
+       under way went in too, and a period of 2,000 was written with 2,007 */
+    BOOL full = NO;
+    if (p) { dispatch_group_enter(p->busy); if (++p->entered >= par4_period_cap()) { g_par4_period = nil; full = YES; } }
     pthread_mutex_unlock(&g_par4_mu);
+    if (full) dispatch_async(par4_queue(), ^{ par4_write(p); });   // par4_write waits for its compiles
     return p;
 }
 static void par4_timer_fire(void);

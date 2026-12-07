@@ -138,7 +138,6 @@ static void par4_resplit(NSArray<NSString *> *keys, NSArray *descs) {
    GB paged in within the first minute for the App's 89 files), and those rows were in nearly every one, so the title
    waited 8-37 s on a USB drive (played-img-1 / field-img-1). A key already in a small file (PAR4_SMALL pipelines or fewer,
    by the count in its name) is taken from it. User 2026-11-18: "好 这样改吧" (instead of capturing them again during play). */
-static int g_par4_compact;
 static int par4_in_small_file(NSString *key) {
     pthread_mutex_lock(&g_par_mu); NSString *name = g_par_where[key]; pthread_mutex_unlock(&g_par_mu);
     NSUInteger n = name && par4_name(name) ? par4_name_count([name substringFromIndex:3]) : 0;
