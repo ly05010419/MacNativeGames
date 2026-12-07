@@ -76,10 +76,11 @@ there are cheats.
 - **SDK 7.3.2**: an older `nn::init` start sequence, rtld global symbol binding, and its own services (audout, the
   movie library) in `runtime/`.
 - **Frame rate**: the game sleeps up to a 33.3 ms target each frame (30 FPS). On 1.4.0 that target follows the settings
-  panel's frame limit (30, 60, 120, or off: the display's rate with vsync), see `runtime/game_patches.c`; game time
-  advances by the measured frame time, so the game keeps its speed.
-- **Few game patches**: the frame-rate target and the picture shape (1.4.0) only. Its dynamic resolution reads GPU timestamps that
-  stand still (`LM3_GPU_CLOCK`, see `nvn_mtl.m`), so it stays at 1920x1080. Render targets
+  panel's frame limit (30 by default; 60, 120, or off: the display's rate with vsync), see `runtime/game_patches.c`; game
+  time advances by the measured frame time, so the game keeps its speed.
+- **Few game patches**: the frame-rate target and the picture shape (1.4.0) only. Its dynamic resolution reads GPU timestamps
+  that advance by each submission's GPU working time (`LM3_GPU_CLOCK`, see `nvn_mtl.m`; `fixed` stands them still, which
+  keeps 1920x1080 by giving the game no GPU time to measure). Render targets
   the game re-initializes at a new size without finalizing the old ones are released by the graphics layer, so the GPU
   memory stays flat.
 - **Movies**: VP9 decoded on the host with libvpx into the game's NVN texture (`runtime/movie_host.c`).

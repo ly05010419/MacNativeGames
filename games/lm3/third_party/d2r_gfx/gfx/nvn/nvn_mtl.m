@@ -1959,10 +1959,13 @@ uint64_t mtl_sub_commit(void) {
         /* Luigi's Mansion 3 sizes its dynamic resolution from two TIMESTAMP reports, at the start and the end of a frame's
            GPU work (1920x1080 down to 1600x900). Stamped with the host clock when each submission completed, their
            difference also counted the time between the frame's submissions, so the game lowered the resolution all the
-           time; with the GPU's working time it still did during door transitions (room loading). The Mac GPU renders a
-           frame in a few milliseconds, so by default the clock stands still: the game measures no GPU time and keeps
-           1920x1080. LM3_GPU_CLOCK=gpu advances it by each submission's GPU time, LM3_GPU_CLOCK=host is the host clock. */
-        { static int mode = -1; if (mode < 0) { const char *gc = getenv("LM3_GPU_CLOCK"); mode = gc && !strcmp(gc, "host") ? 2 : gc && !strcmp(gc, "gpu") ? 1 : 0;
+           time; with the GPU's working time it still did during door transitions (room loading). By default the clock
+           advances by each submission's GPU working time, the closest to what the Switch reports (after PR #2353: a
+           clock that stands still makes the game measure no GPU time at all, so it always keeps 1920x1080 - a wrong
+           input that steers the game's decision; holding 1080p belongs in a checked patch of the game's own resolution
+           choice, which needs the game's code to write). LM3_GPU_CLOCK=fixed stands it still (the PR's default, for
+           comparison), LM3_GPU_CLOCK=host is the host clock. */
+        { static int mode = -1; if (mode < 0) { const char *gc = getenv("LM3_GPU_CLOCK"); mode = gc && !strcmp(gc, "host") ? 2 : gc && !strcmp(gc, "fixed") ? 0 : 1;
               MLOG("GPU timestamps: %s (LM3_GPU_CLOCK)", mode == 2 ? "host clock" : mode == 1 ? "advance by GPU working time" : "fixed, the dynamic resolution stays at its maximum"); }
           static _Atomic uint64_t vclock; uint64_t z = 0; atomic_compare_exchange_strong(&vclock, &z, ts_clock);
           double busy = cb.GPUEndTime - cb.GPUStartTime; uint64_t add = mode == 1 && busy > 0 && busy < 1 ? (uint64_t)(busy * 19200000.0) : 0;

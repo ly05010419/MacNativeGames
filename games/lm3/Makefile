@@ -122,7 +122,7 @@ build/AppIcon.icns:
 .PHONY: app
 app: runtime build/AppIcon.icns
 	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(IN_APP)/build/shader-service" "$(IN_APP)/build/spirv-cross" \
-	  "$(IN_APP)/rewritten" "$(IN_APP)/extracted/v120" "$(IN_APP)/extracted/firmware"
+	  "$(IN_APP)/rewritten" "$(IN_APP)/extracted/$(VER)" "$(IN_APP)/extracted/firmware"
 	@if [ ! -d "$(APP_DATA)" ] && [ -d "$(WORK)/profile" ]; then mkdir -p "$(APP_DATA)"; \
 	  cp -Rc "$(WORK)/profile" "$(APP_DATA)/profile"; \
 	  [ -d "$(WORK)/shader-cache" ] && cp -Rc "$(WORK)/shader-cache" "$(APP_DATA)/shader-cache"; true; fi
@@ -130,8 +130,8 @@ app: runtime build/AppIcon.icns
 	cp -c build/shader-service/totk_xlate "$(IN_APP)/build/shader-service/"
 	cp -c build/spirv-cross/spirv-cross "$(IN_APP)/build/spirv-cross/"
 	[ ! -f build/cheats.txt ] || cp build/cheats.txt "$(IN_APP)/build/"
-	cp -cR rewritten/v120 "$(IN_APP)/rewritten/"
-	cp -cR extracted/v120/romfs "$(IN_APP)/extracted/v120/"
+	cp -cR rewritten/$(VER) "$(IN_APP)/rewritten/"
+	cp -cR extracted/$(VER)/romfs "$(IN_APP)/extracted/$(VER)/"
 	cp -cR extracted/firmware/shared-fonts "$(IN_APP)/extracted/firmware/"
 	[ -f build/AppIcon.icns ] && cp build/AppIcon.icns "$(APP)/Contents/Resources/" || true
 	printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \

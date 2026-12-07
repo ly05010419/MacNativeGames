@@ -2298,12 +2298,16 @@ void nvn_control_pacing(int vsync,int cap){
 int nvn_control_vsync(void){uint64_t p=atomic_load(&g_control_pacing);return p?(int)((p>>32)&1):-1;}
 /* TOTK: frame interpolation at 30 fps or at half the refresh rate paces the game itself, so it suspends the uncapped mode;
    the uncapped interpolation mode keeps it. Key 2 cycles the modes at run time (2026-10-16 night). */
-/* The leaderboard's pacing (runtime/board_upload.h, as games/odyssey and games/acnh): no frame lock and no interpolation.
-   Echoes of Wisdom plays at the 60 fps its own logic counts (README.md: more than 60 is not done), and MetalFX frame
-   interpolation is not offered for this game (the settings panel's Display page). */
+/* The leaderboard's pacing (runtime/board_upload.h, as games/oot): interp is the interpolation mode as the rate it holds
+   the game at (1: on without a held rate, 0: off); lock is the rate the settings panel's frame limit holds the game at
+   without interpolation (0: not held). The limit is g_control_pacing (nvn_control_pacing, runtime/display_settings.h);
+   "off" with vertical sync follows the display, which holds nothing. Before PR #2353's panel this was 0 / 0 (taken from
+   Echoes of Wisdom's, which has neither), so a locked or interpolated run went on the board as an unlocked one. */
 void nvn_board_pacing(int *lock, int *interp) {
-    *lock = 0;
-    *interp = 0;
+    int m = mfx_enabled(), hz = mtl_display_hz();
+    *interp = m == MFX_OFF ? 0 : m == MFX_30 ? 30 : m == MFX_HALF && hz > 0 ? hz / 2 : 1;
+    uint64_t control = atomic_load(&g_control_pacing);
+    *lock = m == MFX_OFF && control ? (int)(control & 65535) : 0;
 }
 static int uncapped_now(void) { int m = mfx_enabled(); return g_uncapped && (m == MFX_OFF || m == MFX_MAX); }
 /* 30+30 on a display whose rate is not a multiple of 30 (the user's 100 Hz): the game is paced by our own clock at exactly

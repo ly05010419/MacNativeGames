@@ -1,5 +1,5 @@
-// Echoes of Wisdom's identity at mac-native-games.com, copied from games/acnh's totk_contrib_upload.h (itself the part of
-// games/odyssey's that these pages need, 2026-11-17): what the settings panel's 性能排行榜 and 截图分享 pages need
+// Luigi's Mansion 3's identity at mac-native-games.com (taken from games/eow's, after PR #2353; that one came from games/acnh's totk_contrib_upload.h (itself the part of
+// games/odyssey's that these pages need, 2026-11-17)): what the settings panel's 性能排行榜 and 截图分享 pages need
 // (shared/runtime/board_upload.h, shot_upload.h, settings_panel.h): the game's id there (GAME_INBOX_ID), the app's build,
 // the device model and the system version that a board record carries, and where the board's random id is kept. Nothing
 // here sends shaders: this game's shader list (assets/shader_list.tsv) grows by hand from a work folder's cache
@@ -15,7 +15,7 @@
 #include "include/totk_ui_lang.h"   /* TOTK_UI */
 
 #ifndef GAME_INBOX_ID
-#define GAME_INBOX_ID "eow"   /* the game's id at the site: MNG Launcher's (tools/builder/games.py EOW.id) */
+#define GAME_INBOX_ID "lm3"   /* the game's id at the site: MNG Launcher's and the inbox's (lib/validate.js GAMES) */
 #endif
 
 /* Where the board's random id is kept (games/totk): MacNativeGames/leaderboard-id.txt, the folder above the game's

@@ -30,7 +30,9 @@ static void display_load(void){
  displayResolution=r&&r.integerValue>=0&&r.integerValue<4?r.intValue:2;displayMode=m&&m.integerValue>=0&&m.integerValue<=2?m.intValue:0;
  controlQuality=q&&q.integerValue>=0&&q.integerValue<=3?q.intValue:1;
  controlVsync=[displayDefaults objectForKey:@"vsync"]?[displayDefaults boolForKey:@"vsync"]:1;
- controlCap=(int)[displayDefaults integerForKey:@"nativeFrameCap"];if(controlCap!=0&&(controlCap<15||controlCap>240))controlCap=0;
+ /* The game's own 30 fps until the player picks another limit (after PR #2353: 0, the display's rate, is a choice, not the
+    default; a higher rate is offered once it is checked in play). */
+ controlCap=[displayDefaults objectForKey:@"nativeFrameCap"]?(int)[displayDefaults integerForKey:@"nativeFrameCap"]:30;if(controlCap!=0&&(controlCap<15||controlCap>240))controlCap=30;
  controlFI=[displayDefaults boolForKey:@"frameGeneration"];
  displayAspect=(int)[displayDefaults integerForKey:@"aspect"];if(displayAspect<0||displayAspect>2)displayAspect=0;
  controlsLoaded=YES;
