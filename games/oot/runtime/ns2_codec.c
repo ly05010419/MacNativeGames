@@ -70,9 +70,11 @@ static int cutscene_rate(void) {
     if (rate < 0) { const char *e = getenv("OOT_CUTSCENE_FPS"); rate = e && !strcmp(e, "0") ? 0 : 60; }
     return rate;
 }
+int oot_gohma_hold_fps(void);   /* oot_gohma.h: 60 while Gohma is there (#2434) */
 int runtime_cutscene_fps(void) {
     uint64_t at = atomic_load(&g_movie_picture_ns), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    return at && (now < at || now - at < 500000000ull) ? cutscene_rate() : 0;
+    if (at && (now < at || now - at < 500000000ull) && cutscene_rate()) return cutscene_rate();
+    return oot_gohma_hold_fps();
 }
 
 /* ---------- YUV (libvpx's I420) to what the game reads; from nxnative hle_movie.c md_nv12 / md_rgba (MIT) ---------- */
