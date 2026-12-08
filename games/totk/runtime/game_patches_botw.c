@@ -2530,6 +2530,18 @@ int runtime_output_mode_set(int mode) {
             mode == OUTPUT_MODE_METALFX ? "MetalFX 2K" : "off (1080p)");
     return 1;
 }
+/* The settings panel's 自适应窗口分辨率 (user 2026-12-08, "画面跟着窗口大小渲染"): the canvas at the window's size (the panel
+   picks a 16:9 w x h that fits the window and the largest canvas of this start), MetalFX off. Docked only, not in VR. */
+int runtime_output_canvas_max(unsigned *w, unsigned *h) { if (g_out_vr || !output_switchable()) return 0; *w = g_out_w; *h = g_out_h; return 1; }
+int runtime_output_canvas_set(unsigned w, unsigned h) {
+    extern void dm_gfx_set_flag(const char *name, int value);
+    if (g_out_vr || !output_switchable() || w < 640 || h < 360 || w > g_out_w || h > g_out_h) return 0;
+    dm_gfx_set_flag("mfx_output", 0); dm_gfx_set_flag("mfx_upscale", 0);
+    out_4k_mfx = 0; dm_gfx_set_flag("mfx_target", 0);
+    if (runtime_output_size_current() != (w | (uint64_t)h << 32)) output_switch(w, h);
+    fprintf(stderr, "[botw] picture: the window's size, %ux%u\n", w, h);
+    return 1;
+}
 /* Key 4 (runtime/input.c): ultrawide on / off (TOTK_ASPECT, default 21:9; also 32:9, 3440x1440 or 2.39; TOTK_ASPECT set
    also starts with it on). The game keeps drawing into its 16:9 canvas with the main camera's aspect ratio set to the wider
    one, so the picture holds the wider view squeezed horizontally; the present stretches it over the window

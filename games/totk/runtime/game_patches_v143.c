@@ -1995,3 +1995,15 @@ int runtime_output_mode_set(int mode){
     picture_mode_save(atomic_load((_Atomic uint64_t *)(void *)(output_page+32)));
     return 1;
 }
+/* The settings panel's 自适应窗口分辨率 (user 2026-12-08, "画面跟着窗口大小渲染"): the canvas at the window's size (the panel
+   picks a 16:9 w x h that fits the window and the swapchain), MetalFX off. Not a picture mode: picture_mode_save is not
+   called, so the player's pick stays for when the switch is off. Not in VR (the headset sets the canvas). */
+int runtime_output_canvas_max(unsigned *w,unsigned *h){if(!output_page||vr_active())return 0;*w=output_w;*h=output_h;return 1;}
+int runtime_output_canvas_set(unsigned w,unsigned h){
+    extern void dm_gfx_set_flag(const char *,int);
+    if(!output_page||vr_active()||w<640||h<360||w>output_w||h>output_h)return 0;
+    output_size_set(pack_size(w,h));
+    dm_gfx_set_flag("mfx_output",0);dm_gfx_set_flag("mfx_upscale",0);picture_4k_to_5k_set(0);
+    fprintf(stderr,"[totk] picture: the window's size, %ux%u\n",w,h);
+    return 1;
+}

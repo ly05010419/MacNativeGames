@@ -123,6 +123,8 @@ enum { OUTPUT_MODE_LAST = OUTPUT_MODE_4K_TO_5K_METALFX };
 int runtime_output_modes(void);
 int runtime_output_mode(void);
 int runtime_output_mode_set(int mode);                  /* returns 0 where that mode is not offered */
+int runtime_output_canvas_set(unsigned w,unsigned h);    /* 自适应窗口分辨率: the canvas at w x h, MetalFX off; 0 where it cannot */
+int runtime_output_canvas_max(unsigned *w,unsigned *h);  /* the largest canvas runtime_output_canvas_set takes now; 0 where none */
 int runtime_output_native(int mode, unsigned *w, unsigned *h);   /* the canvas of OUTPUT_MODE_NATIVE / _NATIVE_METALFX / _NATIVE_4K; 0 when not offered */
 uint64_t runtime_output_size_current(void);              /* configured canvas: width in low 32 bits, height in high 32 bits */
 int runtime_output_size_set(unsigned w,unsigned h);       /* NS2: queue the native game-thread display rebuild */

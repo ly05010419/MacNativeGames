@@ -623,6 +623,7 @@ static void front_sync_drawable(void){
  if(px.width<1||px.height<1||CGSizeEqualToSize(metalLayer.drawableSize,px))return;
  metalLayer.contentsScale=s;metalLayer.drawableSize=px;fprintf(stderr,"[totk] window drawable %.0fx%.0f (scale %.0f)\n",px.width,px.height,s);runtime_aspect_view(px.width,px.height);
  front_sr_view();
+ settings_window_res_view();   /* 自适应窗口分辨率: the canvas follows (settings_game.h) */
 }
 /* BotW, the settings panel's aspect ratio: the window takes the selected camera ratio. Keep the chosen height across toggles, even when a wide
    window has to shrink to fit the display; a manual resize establishes a new height. AppKit stays on the main queue. */
