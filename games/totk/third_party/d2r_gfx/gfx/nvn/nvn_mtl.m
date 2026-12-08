@@ -12778,6 +12778,13 @@ static void warm_light(void) {
 static NSArray<NSString *> *g_shared_fill;   // warm_shared(): lists written into the archive only, before the title
 static struct { uint64_t render, compute, mesh, have, failed; double seconds; } g_fill_last;   // the last fill (mtl_pipeline_archive_tool)
 typedef struct { _Atomic uint64_t nr, nc, nm, nfail, nhave; } fill_counts;
+/* A row the fill could not make, counted and named (the first 64): packaging's tool exits 1 on any (mtl_pipeline_archive_tool),
+   and the count alone did not say which rows or why (2026-12-08: 17 on every Tears of the Kingdom update since 12-07). */
+static void fill_fail(fill_counts *fc, NSString *line, const char *why, NSError *er) {
+    if (atomic_fetch_add(&fc->nfail, 1) < 64)
+        MLOG("管线存档：这条没建成（%s%s%s）：%s", why, er ? "：" : "", er ? er.localizedDescription.UTF8String : "",
+             [line stringByReplacingOccurrencesOfString:@"\t" withString:@" "].UTF8String);
+}
 /* One row of a pipeline list into the archive (warm_fill_archive): made from its shaders, written, dropped. Thread-safe:
    warm_shader locks the dictionary and par_add batches per thread. */
 static void fill_row(NSString *line, NSMutableDictionary<NSString *, NvShader *> *dict, fill_counts *fc) {
@@ -12792,17 +12799,17 @@ static void fill_row(NSString *line, NSMutableDictionary<NSString *, NvShader *>
         if (have && !g_par_recheck) { atomic_fetch_add(&fc->nhave, 1); return; }   // packaging makes it against the archive
         NSString *vkey = warm_key(sk.vs, sizeof sk.vs), *fkey = warm_key(sk.fs, sizeof sk.fs);
         NvShader *vs = vkey.length ? warm_shader(dict, vkey, sk.vs_stage) : nil, *fs = fkey.length ? warm_shader(dict, fkey, sk.fs_stage) : nil;
-        if (!vs || (fkey.length && !fs)) { atomic_fetch_add(&fc->nfail, 1); return; }
+        if (!vs || (fkey.length && !fs)) { fill_fail(fc, line, !vs ? "vertex shader missing" : "fragment shader missing", nil); return; }
         pso_key k = sk.k; k.vs = (__bridge void *)vs; k.fs = (__bridge void *)fs; k.fsfn = NULL;
         NSError *er = nil; ps = pso_new(pso_desc(&k, vs, fs, nil, sk.merged), pso_archive_key(&k, vs, fs, sk.merged, nil), &er);
-        if (ps) atomic_fetch_add(&fc->nr, 1);
+        if (ps) atomic_fetch_add(&fc->nr, 1); else { fill_fail(fc, line, "render pipeline not made", er); return; }
     } else if ([c[0] isEqualToString:@"C"] && c.count >= 2 && [c[1] length]) {
         const char *ck = c[1].UTF8String;
         pthread_mutex_lock(&g_par_mu); BOOL have = [g_par_have containsObject:[@"c" stringByAppendingString:par_hash(ck, strlen(ck))]]; pthread_mutex_unlock(&g_par_mu);
         if (have && !g_par_recheck) { atomic_fetch_add(&fc->nhave, 1); return; }
-        NvShader *cs = warm_shader(dict, c[1], 5); if (!cs) { atomic_fetch_add(&fc->nfail, 1); return; }
+        NvShader *cs = warm_shader(dict, c[1], 5); if (!cs) { fill_fail(fc, line, "compute shader missing", nil); return; }
         NSError *er = nil; ps = cs_new(cs, &er);
-        if (ps) atomic_fetch_add(&fc->nc, 1);
+        if (ps) atomic_fetch_add(&fc->nc, 1); else { fill_fail(fc, line, "compute pipeline not made", er); return; }
     } else if (([c[0] isEqualToString:@"B"] && c.count >= 4) || ([c[0] isEqualToString:@"T"] && c.count >= 3)) {   // border and tile-read
         // variants too, otherwise built in play (BotW 1.6.0: about 80 on a 5-minute route, 2026-10-28)
         int r = [c[0] isEqualToString:@"B"] ? warm_border(c, dict, 0) : warm_tileread(c, dict, 0);
@@ -12816,7 +12823,7 @@ static void fill_row(NSString *line, NSMutableDictionary<NSString *, NvShader *>
         ps = r ? @YES : nil;
         if (ps) atomic_fetch_add(&fc->nm, 1);
     } else return;
-    if (!ps) atomic_fetch_add(&fc->nfail, 1);
+    if (!ps) fill_fail(fc, line, [c[0] isEqualToString:@"M"] ? "mesh pipeline not made" : "border / tile-read variant not made", nil);
 }
 static void warm_fill_archive(NSArray<NSString *> *paths, dispatch_semaphore_t done) {
     dispatch_async(dispatch_get_global_queue(done ? QOS_CLASS_USER_INITIATED : QOS_CLASS_BACKGROUND, 0), ^{

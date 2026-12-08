@@ -281,9 +281,13 @@ class ShaderList:
         self.answers[answers_suffix(answers)] = answers
 
     def knows(self, row):
-        """Whether every variant a warm row names is the default one or one of a bind state the list keeps."""
-        return all(name[:-2].rpartition('-')[2] in self.answers or name[:-2].rpartition('-')[2] == DEFAULT_SUFFIX
-                   for name in row_variants(row) if VARIANT.match(name))
+        """Whether every variant a warm row names is one of this runtime ("<key>-<suffix>_b", VARIANT) and of the default
+        bind state or one the list keeps. A name of another form is no shader a seed holds: 2026-12-06 the inbox put 17
+        render pipelines of "<key>-original-indir" into Tears of the Kingdom's list, skipped by the old check, and every
+        packaging since lost its pipeline archive to them ("vertex shader missing", tests/test_shader_list.py)."""
+        return all(VARIANT.match(name) and (name[:-2].rpartition('-')[2] in self.answers
+                                            or name[:-2].rpartition('-')[2] == DEFAULT_SUFFIX)
+                   for name in row_variants(row))
 
     def add_warm(self, row, flag):
         old = self.warm.get(row, '')
@@ -374,8 +378,8 @@ class ShaderList:
                 index[key] = [r for r in rows if isinstance(r, dict) and isinstance(r.get('variant'), str)]
             return index[key]
         def served(name):   # "<key>-<suffix>_b" -> the seed's name for it, '' another version's, None the seed lacks it
-            if name not in names and not VARIANT.match(name):   # no variant name (a hand-made row): as it is
-                names[name] = name
+            if name not in names and not VARIANT.match(name):   # no variant of this runtime: no seed builds it (knows; the
+                names[name] = None                               # 17 "<key>-original-indir" rows of 2026-12-06 went to the app)
             if name not in names:
                 key, _, suffix = name[:-2].partition('-')
                 mine = variants_of(key)

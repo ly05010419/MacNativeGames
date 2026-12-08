@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
         totk_contrib_never(path);
         for (unsigned i = 2 * S; i < 2 * S + 60; i++) totk_contrib_add(key(i), deps);
         check(totk_contrib_due(path) == 0 && totk_contrib_read(path).count == 2 * S + 60, "never: still noted, never due");
-        NSString *pipe = [@"R\t" stringByAppendingString:[@"" stringByPaddingToLength:64 withString:@"ab" startingAtIndex:0]];
+        NSString *pipe = pipe_row([key(1) stringByAppendingString:@"-b7530f698e76_b"]);   // a variant of the default bind state: a list keeps no other name (shader_list.py knows)
         totk_contrib_add_line(pipe); totk_contrib_add_line(pipe);                      // a render pipeline: once
         totk_contrib_add_line([[pipe stringByReplacingOccurrencesOfString:@"R\t" withString:@"B\t"]
                                stringByAppendingString:@"\t-\t3:7:0x1p-1,0x1p-1,0x1p-1,0x1p-1;"]);   // its border recipe
