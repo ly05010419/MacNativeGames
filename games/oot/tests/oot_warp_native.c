@@ -56,7 +56,7 @@ static void game_frame(void) {
 static int frames(int max) {   /* frame steps until the warp is over; their count */
     for (int i = 1; i <= max; i++) {
         run(oot_warp_frame()); game_frame();
-        if (oot_warp_phase == WS_IDLE && atomic_load(&oot_warp_wanted) < 0) return i;
+        if ((oot_warp_phase == WS_IDLE || oot_warp_phase == WS_PEEK) && atomic_load(&oot_warp_wanted) < 0) return i;
     }
     return -1;
 }
@@ -90,13 +90,17 @@ int main(void) {
     assert(!strcmp(current_area, "LostWood_Child") && !strcmp(reserved_spawn, oot_warp_spots[lw].spawn) && vec_writes == 0);
     printf("young to young: %d frames\n", n);
 
-    /* young Link to an adult spot: his Temple of Time, the age change there, then the spot */
+    /* young Link and an adult spot: refused, no event, no age change (user 2026-12-08: "只保留 瞬移功能") */
     const int ft = spot_in("ForestTemple", 1);
     nevents = 0; assert(oot_warp_request(ft) == 0);
-    n = frames(2000);
-    assert(n > 0 && oot_warp_status() == WARP_DONE && young == 0 && nevents == 3);
-    assert(!strcmp(events[1], "Market_Child_Field_ChildToAdult") && !strcmp(current_area, "ForestTemple"));
-    printf("young to adult: %d frames, events %s / %s / %s\n", n, events[0], events[1], events[2]);
+    n = frames(50);
+    assert(n > 0 && oot_warp_status() == WARP_OTHER_AGE && young == 1 && nevents == 0 && strcmp(current_area, "ForestTemple"));
+    /* with no warp, Link's age is read for the page every half second: adult now, the page sees it */
+    young = 0;
+    for (int i = 0; i < 2 * OOT_WARP_PEEK_FRAMES + 2; i++) { run(oot_warp_frame()); game_frame(); }
+    assert(oot_warp_link_young() == 0);
+    assert(oot_warp_request(ft) == 0 && frames(400) > 0 && oot_warp_status() == WARP_DONE && !strcmp(current_area, "ForestTemple") && nevents == 1);
+    printf("adult to adult after the age read: done\n");
 
     /* a spot without a spawn point: arrives by position (the position and the rotation written) */
     int pos = -1; for (int s = 0; s < OOT_WARP_SPOTS && pos < 0; s++) if (!oot_warp_spots[s].spawn[0]) pos = s;
@@ -115,6 +119,9 @@ int main(void) {
     put64(evm, OOT_WARP_PENDING, 0);
     /* not in the world yet (no GameData manager) */
     data_holder = 0; assert(oot_warp_request(lw) == 0 && frames(5) > 0 && oot_warp_status() == WARP_LOADING);
-    puts("pass: warp state machine (same age, age change, by position, refused, scene, loading)");
+    /* not in the world: the page's age is unknown again */
+    for (int i = 0; i < 2 * OOT_WARP_PEEK_FRAMES + 2; i++) { run(oot_warp_frame()); game_frame(); }
+    assert(oot_warp_link_young() == -1);
+    puts("pass: warp state machine (same age, other age refused, age read, by position, refused, scene, loading)");
     return 0;
 }

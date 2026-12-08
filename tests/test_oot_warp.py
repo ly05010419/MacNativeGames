@@ -48,9 +48,14 @@ class Warp(unittest.TestCase):
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('pass: warp state machine', run.stdout)
-            self.assertIn('events DefaultParentEvent / Market_Child_Field_ChildToAdult / DefaultParentEvent', run.stdout)
+            self.assertIn('adult to adult after the age read: done', run.stdout)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_no_age_change(self):
+        # user 2026-12-08: "瞬移 去掉 年龄 不要这个功能了", "只保留 瞬移功能"
+        self.assertNotIn('ChildToAdult', (OOT / 'oot_warp.h').read_text())
+        self.assertNotIn('settings_text("年龄"', (OOT / 'warp_page.h').read_text())
 
     def test_the_names_hash_as_the_game_does(self):
         # Fast Travel's game.hpp asserts these three
