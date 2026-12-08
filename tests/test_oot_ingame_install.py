@@ -81,9 +81,11 @@ class Phases(Base):
                                {'state': {'mods': []}, 'add': {'status': {'ok': True}, 'mods': [{'id': 'm1', 'name': cs.MOD_NAME}]},
                                 'apply': {'ok': True}}.get(action, {})):
             cs.prepare(self.tmp / 'app', work, self.tmp / 'cache', status)
-        self.assertEqual([c[0] for c in calls], ['state', 'add', 'enable', 'code', 'apply'])
+        # the first state: Fast Travel switched off if it is there (character_select.switch_off, user 2026-12-08)
+        self.assertEqual([c[0] for c in calls], ['state', 'state', 'add', 'enable', 'code', 'apply'])
         self.assertEqual(calls[-1][1], {'read': False, 'stage': True})   # staged, never applied
-        self.assertEqual(code, [{'code_only': True, 'stage': True}])     # main in the work folder only
+        self.assertEqual(code, [{'code_only': True, 'stage': True, 'progress': status}])   # main in the work folder only;
+        # the page's progress bar is fed from the status (user 2026-12-08: "大约 2 分钟 要有进度条")
         self.assertEqual(self.read_status()['step'], 5)
         self.assertFalse((work / cs.FOLDER).exists())   # the library holds its own copy; the RomFS sources are gone
 
@@ -275,7 +277,8 @@ class StructckOnce(Base):
 
 class Page(unittest.TestCase):
     """the 模型选择 page: the install row while the mod's code is not in the game, its two phases, the restart"""
-    PAGE = (ROOT / 'games/oot/runtime/character_install.h').read_text()
+    # the install engine is mod_install.h (shared with Fast Travel since 2026-12-08), the mod's words character_install.h
+    PAGE = (ROOT / 'games/oot/runtime/mod_install.h').read_text() + (ROOT / 'games/oot/runtime/character_install.h').read_text()
     SETTINGS = (ROOT / 'games/oot/runtime/settings_game.h').read_text()
 
     def test_the_row_shows_while_the_mods_code_is_missing(self):
@@ -298,7 +301,8 @@ class Page(unittest.TestCase):
     def test_the_button_says_what_it_does_now(self):
         panel = (ROOT / 'shared/runtime/settings_panel.h').read_text()
         self.assertIn('NSString *(^buttonText)(void);', panel)
-        self.assertIn('r.buttonText=^NSString *{return charsel_button();};', self.PAGE)
+        self.assertIn('r.buttonText=^NSString *{return modinst_button(k);};', self.PAGE)
+        self.assertIn('return modinst_row(&charsel_kind,@"OoT Character Select"', self.PAGE)
         for title in ('一键安装', '安装中…', '重启生效'):
             self.assertIn(title, self.PAGE)
 

@@ -68,7 +68,7 @@ class Failed(Exception):
 
 
 def say(text, stage=None):
-    prefix = f'{stage[0]}/4 {stage[1]}: ' if stage else ''
+    prefix = f'{stage[0]}/{stage[2] if len(stage) > 2 else 4} {stage[1]}: ' if stage else ''   # (n, name[, steps])
     print(f'[{time.strftime("%H:%M:%S")}] {prefix}{text}', flush=True)
 
 
@@ -100,23 +100,26 @@ def sha256(path):
 
 
 # ---- 1/4 download
-def download(target, log, curl='/usr/bin/curl', progress=quiet):
-    """The pinned zip at target (kept from an earlier run when it is the pinned one), its size counted into log."""
+def download(target, log, curl='/usr/bin/curl', progress=quiet, pin=None):
+    """The pinned zip at target (kept from an earlier run when it is the pinned one), its size counted into log. pin: another
+    release, else this one's."""
+    PIN = pin or globals()['PIN']
     if target.is_file() and target.stat().st_size == PIN['size'] and sha256(target) == PIN['sha256']:
         log.write_text(f'kept {target.name}: {PIN["size"] // 1048576}/{PIN["size"] // 1048576} MB, SHA-256 checked\n')
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(target.name + '.part')
     part.unlink(missing_ok=True)
-    total = PIN['size'] // 1048576
+    unit, size = ('MB', 1048576) if PIN['size'] >= 1048576 else ('KB', 1024)   # Fast Travel's 0.3 MB showed as 0/0 MB
+    total = PIN['size'] // size
     with log.open('w') as out:
         proc = subprocess.Popen([curl, '-fL', '--retry', '2', '--connect-timeout', '20', '-o', str(part), PIN['url']],
                                 stdout=out, stderr=subprocess.STDOUT)
         while proc.poll() is None:
-            done = part.stat().st_size // 1048576 if part.exists() else 0
-            out.write(f'downloaded {min(done, total)}/{total} MB\n')
+            done = part.stat().st_size // size if part.exists() else 0
+            out.write(f'downloaded {min(done, total)}/{total} {unit}\n')
             out.flush()
-            progress(detail=f'{min(done, total)}/{total} MB')
+            progress(detail=f'{min(done, total)}/{total} {unit}')
             time.sleep(1)
     if proc.returncode or not part.is_file():
         part.unlink(missing_ok=True)
@@ -215,8 +218,31 @@ def library_call(app, action, **args):
     return answer['result']
 
 
+# The community mod Fast Travel's add-on folders, when a player put one on the Mods page: their code and this mod's change
+# the same bytes of main (main+0x101b054), so switching this one on switches them off (user 2026-12-08). The game's own
+# 瞬移 page (games/oot/runtime/oot_warp.h) needs no code mod and goes with this one.
+CLASHES = ('Fast Travel (Visited Patch)', 'Fast Travel (All Places Patch)')
+
+
+def switch_off(app, names):
+    """The library's mods of these names switched off with their code (their files stay); the names switched off."""
+    off = []
+    for mod in library_call(app, 'state', full=False).get('mods', []):
+        if mod['name'] in names and (mod.get('code') or mod.get('enabled')):
+            if mod.get('code'):
+                library_call(app, 'code', mod=mod['id'], on=False)
+            if mod.get('enabled'):   # a code-only mod (Fast Travel) is never enabled: the page refuses it, no RomFS part
+                library_call(app, 'enable', mod=mod['id'], on=False)
+            off.append(mod['name'])
+    return off
+
+
 def into_library(app, mod, apply=True):
-    """The mod on the Mods page, switched on with its code, applied (apply); an earlier copy of it removed first."""
+    """The mod on the Mods page, switched on with its code, applied (apply); an earlier copy of it removed first; Fast
+    Travel switched off (CLASHES)."""
+    off = switch_off(app, CLASHES)
+    if off:
+        say(f'{", ".join(off)} switched off: it and OoT Character Select change the same bytes of the game\'s code', ('3', 'mods'))
     state = library_call(app, 'state', full=False)
     for old in [m for m in state.get('mods', []) if m['name'] == MOD_NAME]:
         library_call(app, 'remove', mod=old['id'])
@@ -242,18 +268,69 @@ def apply_mods(app, stage=False):
 
 
 # ---- 4/4 code
-def update_code(app, work, python=sys.executable, code_only=False, stage=False):
+# The code update's steps as update_runtime.py prints them, each with its share of the time (user 2026-12-08: "大约 2 分钟
+# 要有进度条"). Seconds measured 2026-12-08 on this Mac, Fast Travel's prepare (scratch/runs/2026-12/travel-e2e: the step
+# logs' times, 130 s in all): rewrite-main.log written 70 s after mod-exefs, verify-rewrite-main.log 56 s after it.
+CODE_STEPS = (('mod-exefs', 3), ('rewrite-main', 70), ('verify-rewrite-subsdk0', 2), ('verify-rewrite-sdk', 2),
+              ('verify-rewrite-main', 56), ('prepare_runtime', 2))
+
+
+class CodeProgress:
+    """The code update's percent from the step names on its output: the finished steps' shares, and within the step under
+    way its elapsed time against its share, never past 95 % of that share (a slower Mac waits there, not at 100 %)."""
+    def __init__(self, progress, clock=time.monotonic):
+        self.progress, self.clock = progress, clock
+        self.total = sum(s for _, s in CODE_STEPS)
+        self.done, self.share, self.started = 0, 0, None
+
+    def line(self, text):
+        name = text.strip().split(':')[0]
+        for i, (step, share) in enumerate(CODE_STEPS):
+            if name == step:
+                self.done = sum(s for _, s in CODE_STEPS[:i])
+                self.share, self.started = share, self.clock()
+                self.tick()
+                return
+
+    def percent(self):
+        inside = min(self.clock() - self.started, 0.95 * self.share) if self.started is not None else 0
+        return min(99, int(100 * (self.done + inside) / self.total))
+
+    def tick(self):
+        self.progress(progress=self.percent())
+
+
+def update_code(app, work, python=sys.executable, code_only=False, stage=False, progress=None):
     """update_runtime.py with the code mods the Mods page switches on now (code_mods.update_arguments); code_only: only
     main and the App's code files (--code-only); stage (with code_only): only main rewritten and checked in the work
-    folder while the game plays (--stage), the App not touched and nothing recorded."""
+    folder while the game plays (--stage), the App not touched and nothing recorded. progress: the status, given the
+    percent (CodeProgress) as the output names its steps and once a second in between."""
     from tools.builder_jobs import code_mods
     home = Path(os.environ.get('MNG_HOME') or Path.home())
     extra, writer = code_mods.update_arguments('oot', home, app)
     if not extra:
         say('main already has the mod\'s code: nothing to rewrite', ('4', 'code'))
         return
-    proc = subprocess.run([python, '-u', str(REPO / 'update_runtime.py'), str(app), '--work', str(work), *extra,
-                           *(['--code-only'] if code_only else []), *(['--stage'] if stage else [])], cwd=REPO)
+    command = [python, '-u', str(REPO / 'update_runtime.py'), str(app), '--work', str(work), *extra,
+               *(['--code-only'] if code_only else []), *(['--stage'] if stage else [])]
+    if progress is None:
+        proc = subprocess.run(command, cwd=REPO)
+    else:
+        meter, ended = CodeProgress(progress), threading.Event()
+        def ticking():
+            while not ended.wait(1):
+                meter.tick()
+        proc = subprocess.Popen(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+        clock = threading.Thread(target=ticking, daemon=True)
+        clock.start()
+        with proc.stdout:
+            for text in proc.stdout:
+                sys.stdout.write(text)
+                sys.stdout.flush()
+                meter.line(text)
+        proc.wait()
+        ended.set()
+        clock.join()
     if proc.returncode:
         raise Failed(f'the update that merges the mod\'s code stopped (exit {proc.returncode})')
     if not stage:
@@ -311,8 +388,8 @@ def prepare(app, work, cache, status=quiet, apply=False):
         status(step=4, detail='')
         say('rewriting and checking the game\'s code (main) with its code in the work folder (the app is not touched)',
             ('3', 'mods'))
-        update_code(app, work, code_only=True, stage=True)
-        status(step=5, detail='')
+        update_code(app, work, code_only=True, stage=True, progress=status)
+        status(step=5, detail='', progress=None)
         say('making the mods ready beside the mod folder (they go in when the game is closed)', ('3', 'mods'))
         apply_mods(app, stage=True)
     return archive

@@ -17,6 +17,7 @@
 #if !TARGET_OS_IPHONE
 #define SETTINGS_HAS_OCARINA 1   /* the 陶笛 page: the songs played into the game's microphone (user 2026-11-20) */
 #define SETTINGS_HAS_MODELS 1    /* the 模型选择 page: be a character of OoT Character Select, swapped at once (2026-12-04) */
+#define SETTINGS_HAS_TRAVEL 1    /* the 瞬移 page: warp to any of 214 spots, the game's own warp (2026-12-08, warp_page.h, oot_warp.h) */
 #endif
 #include "totk_fps_limit.h"   /* totk_fps_limits: the frame lock choices */
 #include "aspect_math.h"     /* aspect_near, ASPECT_GAME */
@@ -596,6 +597,7 @@ static void settings_oot_ocarina_rows(NSMutableArray<TOTKSettingRow *> *rows) {
 static void settings_show(int open);   /* settings_panel.h: the panel closes before the game gets the − menu */
 /* names[i] and the number its slot stores, numbers[i]; both empty unless the list holds as many numbers as names */
 #include "character_install.h"   /* 一键安装 on the 模型选择 page */
+#include "warp_page.h"   /* the 瞬移 page */
 static void settings_oot_model_list(NSArray<NSString *> **names, NSArray<NSNumber *> **numbers) {
  *names=@[];*numbers=@[];
  const char *mods=getenv("TOTK_ROMFS_MODS");
@@ -815,6 +817,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  for(NSUInteger i=0;i<rows.count;i++)rows[i].page=i<display?SETTINGS_PAGE_DISPLAY:i<input?SETTINGS_PAGE_INPUT:i<users?SETTINGS_PAGE_USERS:SETTINGS_PAGE_EFFECTS;
 #if SETTINGS_HAS_MODELS
  {NSUInteger models=rows.count;settings_oot_model_rows(rows);for(NSUInteger i=models;i<rows.count;i++)rows[i].page=SETTINGS_PAGE_MODELS;}
+ {NSUInteger travel=rows.count;settings_warp_rows(rows);for(NSUInteger i=travel;i<rows.count;i++)rows[i].page=SETTINGS_PAGE_TRAVEL;}
 #endif
 #if SETTINGS_HAS_OCARINA
  {NSUInteger ocarina=rows.count;settings_oot_ocarina_rows(rows);for(NSUInteger i=ocarina;i<rows.count;i++)rows[i].page=SETTINGS_PAGE_OCARINA;}

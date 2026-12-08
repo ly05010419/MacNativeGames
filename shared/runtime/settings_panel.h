@@ -80,7 +80,7 @@ static inline int settings_read_number(const char *name, double lo, double hi, d
 /* The pages, in tab order. A page added here is counted in perPage (the panel height), given its tab, and its rows a
    SETTINGS_PAGE_* in the game's settings_rows. VR (zeldaVR) is last and only there while VR is on (settings_pages); a page
    the game does not have (its SETTINGS_HAS_*) has no tab (settings_page_present). */
-enum { SETTINGS_PAGE_DISPLAY, SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_CHEATS, SETTINGS_PAGE_CHARACTERS, SETTINGS_PAGE_MODELS, SETTINGS_PAGE_OCARINA, SETTINGS_PAGE_CLARITY, SETTINGS_PAGE_BLUEPRINTS, SETTINGS_PAGE_VR, SETTINGS_PAGES };
+enum { SETTINGS_PAGE_DISPLAY, SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_CHEATS, SETTINGS_PAGE_CHARACTERS, SETTINGS_PAGE_MODELS, SETTINGS_PAGE_OCARINA, SETTINGS_PAGE_CLARITY, SETTINGS_PAGE_BLUEPRINTS, SETTINGS_PAGE_TRAVEL, SETTINGS_PAGE_VR, SETTINGS_PAGES };
 static void settings_refresh_all(void);
 static void settings_rebuild(void);
 static void settings_pointer_used(void);
@@ -253,6 +253,9 @@ enum { SETTINGS_BIND_PANEL = 100 };
    效果"): the page is still made and tested (character_tab.h), it is only not among the tabs. 1 shows it again. */
 #define SETTINGS_SHOW_CHARACTERS 0
 #endif
+#ifndef SETTINGS_HAS_TRAVEL
+#define SETTINGS_HAS_TRAVEL 0   /* the 瞬移 page (settings_game.h rows; Ocarina of Time on the Mac: Fast Travel installed with one press) */
+#endif
 #ifndef SETTINGS_HAS_MODELS
 #define SETTINGS_HAS_MODELS 0   /* the 模型选择 page (settings_game.h rows; Ocarina of Time on the Mac) */
 #endif
@@ -304,6 +307,7 @@ static BOOL settings_page_present(NSInteger page) {
   case SETTINGS_PAGE_OCARINA:return SETTINGS_HAS_OCARINA;
   case SETTINGS_PAGE_CLARITY:return SETTINGS_HAS_CLARITY;
   case SETTINGS_PAGE_BLUEPRINTS:return SETTINGS_HAS_BLUEPRINTS;
+  case SETTINGS_PAGE_TRAVEL:return SETTINGS_HAS_TRAVEL;
 #if SETTINGS_HAS_VR
   case SETTINGS_PAGE_VR:return vr_enabled()!=0;
 #else
@@ -689,7 +693,7 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
  title.textColor=NSColor.whiteColor;title.frame=NSMakeRect(18,h-38,300,24);[self addSubview:title];
  NSButton *close=[NSButton buttonWithTitle:@"✕" target:self action:@selector(close:)];close.bordered=NO;close.refusesFirstResponder=YES;
  close.font=[NSFont systemFontOfSize:15 weight:NSFontWeightBold];close.contentTintColor=NSColor.whiteColor;close.frame=NSMakeRect(W-40,h-40,28,28);[self addSubview:close];
- NSArray<NSString *> *pageNames=@[settings_text("画面","Display"),settings_text("输入","Input"),settings_text("用户","User"),settings_text("画面效果","Effects"),settings_text("按键设置","Key bindings"),settings_text("着色器贡献","Shaders"),settings_text("性能排行榜","Performance"),settings_text("截图分享","Screenshots"),settings_text("金手指","Cheats"),settings_text("角色替换","Characters"),settings_text("模型选择","Models"),settings_text("陶笛","Ocarina"),settings_text("画面清晰度","Clarity"),settings_text("蓝图下载和分享","Blueprints"),@"VR"];   /* SETTINGS_PAGE_* order */
+ NSArray<NSString *> *pageNames=@[settings_text("画面","Display"),settings_text("输入","Input"),settings_text("用户","User"),settings_text("画面效果","Effects"),settings_text("按键设置","Key bindings"),settings_text("着色器贡献","Shaders"),settings_text("性能排行榜","Performance"),settings_text("截图分享","Screenshots"),settings_text("金手指","Cheats"),settings_text("角色替换","Characters"),settings_text("模型选择","Models"),settings_text("陶笛","Ocarina"),settings_text("画面清晰度","Clarity"),settings_text("蓝图下载和分享","Blueprints"),settings_text("瞬移","Fast Travel"),@"VR"];   /* SETTINGS_PAGE_* order */
  NSMutableArray<NSString *> *tabNames=[NSMutableArray array];   /* the pages this game has (settings_page_present) */
  for(NSInteger p=0;p<SETTINGS_PAGES;p++)if(settings_page_present(p))[tabNames addObject:pageNames[(NSUInteger)p]];
  TOTKTabs *tabs=[[TOTKTabs alloc] initWithLabels:tabNames target:self action:@selector(tabChanged:)];
@@ -786,6 +790,11 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
  NSView *blueprints=[self blueprintsPageWithFrame:bindingsFrame];[self addSubview:blueprints];[pages addObject:blueprints];   /* blueprint_tab.h */
 #else
  [pages addObject:[[NSView alloc] initWithFrame:NSZeroRect]];   /* no 蓝图 page */
+#endif
+#if SETTINGS_HAS_TRAVEL
+ [pages addObject:rowPage(SETTINGS_PAGE_TRAVEL)];   /* the game's rows on its 瞬移 page (settings_game.h) */
+#else
+ [pages addObject:[[NSView alloc] initWithFrame:NSZeroRect]];   /* no 瞬移 page */
 #endif
 #if SETTINGS_HAS_VR
  if(vr_enabled())[pages addObject:rowPage(SETTINGS_PAGE_VR)];

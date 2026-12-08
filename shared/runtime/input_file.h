@@ -124,6 +124,11 @@ static void *input_file(void *arg) {
             runtime_front_text_test(line[2] == 'e' && line[3] == 'n' ? "enter" : "esc", NULL);
         } else if (sscanf(line, "hletrace %u %n", &code, &used) == 1 && used && !line[used] && code <= 2) {
             runtime_hle_trace_set((int)code);   /* 1 count host calls, 2 also log the first call of each, 0 stop and print the counts */
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+        } else if (sscanf(line, "warp %u %n", &code, &used) == 1 && used && !line[used]) {   /* "warp <spot>": the 瞬移 page's warp (oot_warp.h), for tests */
+            extern int oot_warp_request(int s);
+            fprintf(stderr, "[warp] input file: spot %u: %s\n", code, oot_warp_request((int)code) == 0 ? "asked" : "not available");
+#endif
         } else if (!strncmp(line, "framestep ", 10)) {   /* "framestep <ms>": pin the real-time frame step, 0 = back to real time */
             char *end; double step = strtod(line + 10, &end); if (end == line + 10 || step < 0 || step > 100) runtime_fail("framestep takes milliseconds (0 = real time)");
             runtime_frame_step_pin(step);
