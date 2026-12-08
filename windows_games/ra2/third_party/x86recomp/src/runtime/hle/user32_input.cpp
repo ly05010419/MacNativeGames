@@ -211,6 +211,17 @@ HLE("user32.dll", GetKeyNameTextA, 3) {
 
 HLE("user32.dll", GetKeyboardLayout, 1) { return 0x04090409; }
 
+// CharToOemBuffA(src, dst, len): `len` bytes from the ANSI to the OEM code
+// page, no NUL added; src and dst may be the same buffer. The OEM page
+// shares the ANSI page's table here (codepage.cpp), so this is a copy.
+// Red Alert 2 calls it at the end of a mission.
+HLE("user32.dll", CharToOemBuffA, 3) {
+  uint32_t src = Arg(c, 0), dst = Arg(c, 1), n = Arg(c, 2);
+  if (!src || !dst) return 0;
+  for (uint32_t i = 0; i < n; i++) Wr8(dst + i, Rd8(src + i));
+  return 1;
+}
+
 // Key state: bit 15 = down; GetKeyState bit 0 = toggled. GetAsyncKeyState
 // bit 0 = "pressed since last call" (still honoured by Windows XP).
 HLE("user32.dll", GetKeyState, 1) {
