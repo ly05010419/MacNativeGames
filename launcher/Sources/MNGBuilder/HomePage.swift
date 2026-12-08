@@ -535,8 +535,14 @@ struct GameActions: View {
                 let busy = model.phase == .building || model.phase == .cancelling
                 switch app.kind {
                 case "express", "fast":
-                    Button { model.update(app) } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
-                        .buttonStyle(.borderedProminent).disabled(busy)
+                    // blue only when it brings something new (user 2026-12-08: "极速更新 这个按钮 总是蓝色，要求 只有需要更新的时候
+                    // 显示蓝色 比如 laungcher 更新了"): an App built from this Launcher's source has a plain button, still usable
+                    let update = Button { model.update(app) } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
+                    if app.current == true {
+                        update.buttonStyle(.bordered).disabled(busy)
+                    } else {
+                        update.buttonStyle(.borderedProminent).disabled(busy)
+                    }
                 case "full":
                     Button { if let g = app.game { model.buildGame(g) } } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
                         .buttonStyle(.borderedProminent).disabled(busy)

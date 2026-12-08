@@ -59,6 +59,7 @@ struct InstalledReport: Codable {
         let reason: String
         let work: String?
         let commit: String?
+        let current: Bool?      // built from the source this Launcher carries: an express / fast update brings nothing new
         let shaders: String?    // "title": a quick app (only the title's shaders), offered 补全着色器
     }
     let apps: [App]
