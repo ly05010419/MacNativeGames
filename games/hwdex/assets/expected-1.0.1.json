@@ -1,0 +1,40 @@
+{
+  "_": "Hyrule Warriors: Definitive Edition 1.0.1 (update v65536), measured from the owner's own cartridge. The ExeFS SHA-256 and the build IDs are the same measurements games/hwde/assets/expected-1.0.1.json records -- findings, re-measured here, not that port's implementation. The rewritten SHA-256 are this port's own: upstream's third_party/d2r with the four dispatch forms of CHANGELOG.md section 4.",
+  "title_id": "0100AE00096EA000",
+  "version": "1.0.1",
+  "version_raw": 65536,
+  "sdk": "3.5.1",
+  "base_update_composition": "verified from main's build ID: the update replaces main only, so a main carrying 815a2c19d176789688ff33ea875c26c5 is update 1.0.1 applied over the base",
+  "build_id": {
+    "main": "815a2c19d176789688ff33ea875c26c500000000000000000000000000000000",
+    "subsdk0": "8e7d6d12b5980b540e55f0feda56d2460dbfadf0000000000000000000000000",
+    "subsdk1": "798c30e126697f2222cf843f78f5c1406287619a000000000000000000000000",
+    "sdk": "ae34e75d02925f4417b24499ad80c39412fc76db000000000000000000000000",
+    "rtld": "a75512be30bb2a8c880177505d7a0b3e24e9d642000000000000000000000000"
+  },
+  "exefs_sha256": {
+    "main": "6fe1f0581a06d09f8f3dccc75ffcbffb5ea35c79e6a57ed56e9de9734affde62",
+    "subsdk0": "17a8bd4c66350ea483f93ca83ac4ad2c991f195de90b8904c1ffcc45f10f8715",
+    "subsdk1": "f9f05fa500561893e2133b9de8131776126f78e1d5c2c542e7d594046b844e3e",
+    "sdk": "3997a78d8c907cab470bd7fd793d1d806c7fec44239b73a456e545597808b81e",
+    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a"
+  },
+  "rewritten_sha256": {
+    "main.patched.bin": "3a39252f12e9264b31fe09317f83f30b658c6a0b5b5e0627fe7a8a2bdafbd5b1",
+    "subsdk0.patched.bin": "3179e6c0087fa0ecf12e59c8ae582f60e428b527bca5383859e8bd1e373877e8",
+    "subsdk1.patched.bin": "f9d7c33b397d7f92a37d899a3da4ab64071a1897f8541cb47b0923b6f301e493",
+    "sdk.patched.bin": "445e2e8dbe1ad118ec173d8ead7bdb29f576e292666732c9d1c5e8baa3d7b03c"
+  },
+  "rewritten_size": {
+    "main.patched.bin": 13735368,
+    "subsdk0.patched.bin": 14415320,
+    "subsdk1.patched.bin": 7370064,
+    "sdk.patched.bin": 10881920
+  },
+  "romfs_form": "manifest",
+  "romfs_files": 8698,
+  "romfs_bytes": 13690128104,
+  "romfs_probe": "data/action/shader/Normal.bin.gz",
+  "romfs_manifest_sha256": "b7e439b9ffbfc174b58fcd50e78b1dd7cc2cb5e0696dfddd4eea905df63d1004",
+  "_romfs": "romfs_manifest_sha256 is the SHA-256 of the extraction's own romfs_manifest.tsv (paths, sizes and each file's first 32 bytes) -- not the hash of a RomFS image. The flat image scripts/pack_romfs_image.py builds records its own SHA-256 in the work folder's index.json, since it is this port's artefact and not a property of the game."
+}

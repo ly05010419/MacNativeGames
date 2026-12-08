@@ -243,9 +243,18 @@ static int query_play_stats(void *out,const uint64_t *app_id,int count){
  (void)app_id;if(out&&count>0)memset(out,0,(size_t)count*16);return count>0?count:0;
 }
 #endif
-#if defined(GAME_ODYSSEY) || defined(GAME_ACNH)
+#if defined(GAME_ODYSSEY) || defined(GAME_ACNH) || defined(GAME_HWDEX)
 /* Super Mario Odyssey and Animal Crossing open the preselected user with the Result-returning variant after
-   Initialize; the SDK's own variant expects Switch account state this host does not keep. */
+   Initialize; the SDK's own variant expects Switch account state this host does not keep.
+   Hyrule Warriors: Definitive Edition (SDK 3.5.1, games/hwdex) is the same case, and its own code says why: its
+   nn::account::OpenPreselectedUser (sdk+0xabed8, 184 bytes) reads the preselected Uid out of its account-state block
+   at 0x933530/0x933538 and, finding both halves zero -- nothing fills them without the account service this host does
+   not run -- branches to +0xabf78 and aborts (that abort's return address, 0xabf90, is the first byte of CloseUser,
+   which is why a frame walk blames CloseUser for it). Its success path returns a Result in w0 and stores the Uid at
+   the handle's +0 and +8 with an account object pointer at +0x10, so the Result-returning variant is the right one.
+   Nothing in this game dereferences that +0x10: main imports exactly three account symbols -- Initialize,
+   OpenPreselectedUser and GetUserId -- and the last is answered here too, so the handle only ever travels between
+   this file's own functions, where it is {Uid, token}. */
 static uint32_t open_preselected_result(UserHandle *out){return preselected(out)?0:0x7c67;}
 #endif
 void *runtime_account_override(const char *name){
@@ -286,6 +295,9 @@ void *runtime_account_override(const char *name){
 #endif
 #if defined(GAME_MK8DX) || defined(GAME_W3) || defined(GAME_ACNH)   /* The Witcher 3 opens the user it was given (main+0x1619ac) */
  ,{"_ZN2nn7account8OpenUserEPNS0_10UserHandleERKNS0_3UidE",open_user}
+#endif
+#if defined(GAME_HWDEX)   /* SDK 3.5.1 (games/hwdex): the Result-returning variant, for the reason above */
+ ,{"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected_result}
 #endif
 #if defined(GAME_ACNH)
  ,{"_ZN2nn7account12GetUserCountEPi",user_count},{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",list_all_users}
