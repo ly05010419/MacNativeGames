@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -25,19 +26,63 @@ from build_app import METAL_FLAGS as BASE_METAL_FLAGS, metal_compiler   # noqa: 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'dev'))
 from game_slot import GameSlot
 
-# Match totk_precise_opts: the invariant position attribute requires this option.
-# -fwrapv: SPIR-V, GLSL and the Switch's GPUs wrap on signed overflow; spirv-cross writes signed OpIMul / OpIAdd as plain int
-# arithmetic, where overflow is undefined in MSL and Metal's front end optimizes as if it cannot happen. Ocarina's mesh
-# shader 35785cddc971290c sign-extends a packed 16-bit light-probe coordinate with `as_type<int>(w) * 65536` and a shift;
-# the compiler took the sign from the wrong bits and a wall in the Deku Tree (Gohma's room) was lit brightly. From
-# seedds/nxnative docs/reference/shaders.md "Signed integer overflow in translated shaders" (MIT, PR #1844), which measured
-# no GPU cost. The runtime's own compiles (nvn_mtl.m totk_precise_opts, a variant no library holds) go through
-# MTLCompileOptions, which has no such option: a shader first met in play is compiled without it until the next build.
-# -O1: Apple's Metal front end at default -O2 (CorrelatedValuePropagation + SimplifyCFG, metalfe-32023.922.4) folds
-# repeated comparisons in large translated uber-shaders into unstructured switch / PHI webs that AGX miscompiles
-# (e.g. FEFW skin shader 668a445e2f2e0bf0 emitting bright cyan/green channel corruption on Apple M5 under both Metal 3
-# and Metal 4; 0/6 frames affected at -O1 vs 3/3 at -O2). Matches seedds/nxnative dmsh_chain.py MAC_METAL (-O1).
-METAL_FLAGS = [*BASE_METAL_FLAGS, "-O1", "-fpreserve-invariance", "-fwrapv"]
+# Match totk_precise_opts in nvn_mtl.m by default (-O1, safe math, -fpreserve-invariance, -fwrapv).
+# Opt-in switches (all default OFF so default builds stay bit-identical to main with no shader-lib recompile):
+# - FEFW_SHADER_OPT=2: selective -O2 (keeping known M5 -O2 miscompile 668a445e2f2e0bf0 at -O1).
+# - TOTK_FAST_MATH=1|2: fast math for all shaders (1) or fragment/compute only (2).
+# - TOTK_FOLD_SUPPORT=1: fold support_buffer._m5[..].x -> 1.0 (tested for parity with nvn_mtl.m).
+# - TOTK_STRIP_PRECISE=1: strip precise:: on fast-math fragment/compute shaders.
+METAL_FLAGS_O1_SAFE = [*BASE_METAL_FLAGS, "-O1", "-fpreserve-invariance", "-fwrapv"]
+METAL_FLAGS_O2_SAFE = ["-fmetal-math-mode=safe", "-O2", "-fpreserve-invariance", "-fwrapv"]
+METAL_FLAGS_O2_FAST = ["-fmetal-math-mode=fast", "-O2", "-fpreserve-invariance", "-fwrapv"]
+METAL_FLAGS_O1_FAST = ["-fmetal-math-mode=fast", "-O1", "-fpreserve-invariance", "-fwrapv"]
+O1_SAFE_PREFIXES = ("668a445e2f2e0bf0",)
+_SUPPORT_SCALE_RE = re.compile(r"(?:\(\*spvDescriptorSet0\.support_buffer\)|support_buffer)\._m5\[[^\]]+\]\.x")
+
+
+def _opt_flags():
+    opt2 = os.environ.get("FEFW_SHADER_OPT") == "2"
+    fm = int(os.environ.get("TOTK_FAST_MATH") or "0")
+    fold = os.environ.get("TOTK_FOLD_SUPPORT") not in (None, "", "0")
+    strip = os.environ.get("TOTK_STRIP_PRECISE") not in (None, "", "0")
+    return opt2, fm, fold, strip
+
+
+def _effective_stamp_flags():
+    opt2, fm, fold, strip = _opt_flags()
+    if not (opt2 or fm or fold or strip):
+        return list(METAL_FLAGS_O1_SAFE)
+    tag = f"fefw-opt{2 if opt2 else 1}-fm{fm}-fold{int(fold)}-strip{int(strip)}"
+    return [*(METAL_FLAGS_O2_SAFE if opt2 else METAL_FLAGS_O1_SAFE), tag]
+
+
+METAL_FLAGS = _effective_stamp_flags()
+
+
+def fold_support_buffer(text: str) -> str:
+    if 'support_buffer' not in text or '._m5[' not in text:
+        return text
+    return _SUPPORT_SCALE_RE.sub('1.0', text)
+
+
+def prepare_shader_compile(src: Path):
+    """Return (patched_text_or_None, compiler_flags) matching nvn_mtl.m's env switches."""
+    opt2, fm, fold, strip = _opt_flags()
+    if not (opt2 or fm or fold or strip):
+        return None, METAL_FLAGS_O1_SAFE
+    if src.name.startswith(O1_SAFE_PREFIXES):
+        return None, METAL_FLAGS_O1_SAFE
+    text = src.read_text(encoding='utf-8', errors='replace')
+    is_vertex = '\nvertex ' in text
+    patched = fold_support_buffer(text) if fold else text
+    use_fast = (fm == 1) or (fm == 2 and not is_vertex)
+    if use_fast and strip and 'precise::' in patched:
+        patched = patched.replace('precise::', '')
+    if opt2:
+        flags = METAL_FLAGS_O2_FAST if use_fast else METAL_FLAGS_O2_SAFE
+    else:
+        flags = METAL_FLAGS_O1_FAST if use_fast else METAL_FLAGS_O1_SAFE
+    return (patched if patched != text else None), flags
 
 
 def digest(path):
@@ -161,21 +206,32 @@ def main():
     def compile_one(item):
         digest, src = item
         partial = a.out/f'{digest}.partial'
-        r = subprocess.run([metal, *METAL_FLAGS, '-o', partial, src], capture_output=True, text=True, env=env)
-        parser_depth = None
-        if r.returncode and 'bracket nesting level exceeded maximum of 256' in r.stderr:
-            # Shaders with deep structured control flow exceed clang's default limit.
-            # This changes only the compiler's parser limit, not their code or math.
-            partial.unlink(missing_ok=True)
-            parser_depth = 1024
-            r = subprocess.run([metal, *METAL_FLAGS, '-fbracket-depth=1024', '-o', partial, src],
-                               capture_output=True, text=True, env=env)
-        if r.returncode:
-            partial.unlink(missing_ok=True)
-            (a.out/f'{digest}.metallib').unlink(missing_ok=True)
-            return digest, parser_depth, f'{src.name}\n{r.stdout}{r.stderr}'
-        partial.replace(a.out/f'{digest}.metallib')
-        return digest, parser_depth, None
+        patched, flags = prepare_shader_compile(src)
+        tmp_src = None
+        compile_in = src
+        if patched is not None:
+            tmp_src = a.out/f'{digest}.patched.metal'
+            tmp_src.write_text(patched, encoding='utf-8')
+            compile_in = tmp_src
+        try:
+            r = subprocess.run([metal, *flags, '-o', partial, compile_in], capture_output=True, text=True, env=env)
+            parser_depth = None
+            if r.returncode and 'bracket nesting level exceeded maximum of 256' in r.stderr:
+                # Shaders with deep structured control flow exceed clang's default limit.
+                # This changes only the compiler's parser limit, not their code or math.
+                partial.unlink(missing_ok=True)
+                parser_depth = 1024
+                r = subprocess.run([metal, *flags, '-fbracket-depth=1024', '-o', partial, compile_in],
+                                   capture_output=True, text=True, env=env)
+            if r.returncode:
+                partial.unlink(missing_ok=True)
+                (a.out/f'{digest}.metallib').unlink(missing_ok=True)
+                return digest, parser_depth, f'{src.name}\n{r.stdout}{r.stderr}'
+            partial.replace(a.out/f'{digest}.metallib')
+            return digest, parser_depth, None
+        finally:
+            if tmp_src is not None:
+                tmp_src.unlink(missing_ok=True)
 
     failed, done = [], 0
     os.environ.setdefault('TOTK_GAME_SLOT_DIR', str(Path.home() / 'Library/Application Support/MacNativeGames/TOTK/game-slot'))

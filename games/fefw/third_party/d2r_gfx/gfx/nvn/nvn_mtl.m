@@ -1980,6 +1980,16 @@ static void oot_bar_sync(void) {
 static int bar_end_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_END"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_END=0：编码器结束处不设生产者屏障\n"); } return v; }
 static int bar_start_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_START"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_START=0：回放编码器开头不设消费者屏障（有数据竞争，只供测量）\n"); } return v; }
 static MTL4VisibilityOptions bar_vis(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_VIS"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_VIS=0：回放编码器开头屏障不带缓存可见性\n"); } return v ? MTL4VisibilityOptionDevice : MTL4VisibilityOptionNone; }
+static MTL4VisibilityOptions rp_bar_vis(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *rp = getenv("TOTK_RP_BARRIER_VIS");
+        const char *e = rp ? rp : getenv("TOTK_BARRIER_VIS");
+        v = !(e && !strcmp(e, "0"));
+        if (!v && rp) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_RP_BARRIER_VIS=0：渲染通道间屏障不带缓存可见性\n");
+    }
+    return v ? MTL4VisibilityOptionDevice : MTL4VisibilityOptionNone;
+}
 static MTL4VisibilityOptions blit_vis(void) { return bar_vis() | (g_blit_alias ? MTL4VisibilityOptionResourceAlias : 0); }
 static inline void m4_end(id e) {
     atomic_store_explicit(&g_oot_bar_last, 0, memory_order_relaxed);
@@ -2281,13 +2291,13 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin(MTL4RenderPassDescriptor 
             if (!have && g_tf_nrt < 16) g_tf_rt[g_tf_nrt++] = pv;
             if (!tf_is_rt(pv)) g_tf_rt[g_tf_nrt < 16 ? g_tf_nrt++ : 15] = pv; } }
     if (!g_oot_bar_beginning) atomic_store_explicit(&g_oot_bar_last, 0, memory_order_relaxed);
-    if (rs_stream_pass()) { id e = rs_pass_begin(d, g_vt, g_ft, g_cb, bar_start_mode(), (uint64_t)bar_vis()); es_begin(e); return e; }   // TOTK: encode stage (nvn_render_stream.h)
+    if (rs_stream_pass()) { id e = rs_pass_begin(d, g_vt, g_ft, g_cb, bar_start_mode(), (uint64_t)rp_bar_vis()); es_begin(e); return e; }   // TOTK: encode stage (nvn_render_stream.h)
     rs_sync();   // a pass encoded by A itself (stream off, or a diagnostic frame): B must have finished the previous pass on this command buffer
     pt_mark(g_cb, 'R', d); id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d]; es_begin(e);
     { int m = bar_start_mode();
-      if (m == 2) { [e barrierAfterQueueStages:MTLStageBlit | MTLStageDispatch beforeStages:MTLStageVertex | MTLStageFragment visibilityOptions:bar_vis()];
-                    [e barrierAfterQueueStages:MTLStageVertex | MTLStageFragment beforeStages:MTLStageFragment visibilityOptions:bar_vis()]; }
-      else if (m) [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:bar_vis()]; }
+      if (m == 2) { [e barrierAfterQueueStages:MTLStageBlit | MTLStageDispatch beforeStages:MTLStageVertex | MTLStageFragment visibilityOptions:rp_bar_vis()];
+                    [e barrierAfterQueueStages:MTLStageVertex | MTLStageFragment beforeStages:MTLStageFragment visibilityOptions:rp_bar_vis()]; }
+      else if (m) [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:rp_bar_vis()]; }
     [e setArgumentTable:g_vt atStages:MTLRenderStageVertex]; [e setArgumentTable:g_ft atStages:MTLRenderStageFragment]; return e; }
 static inline void enc_r_end(id e) {
     g_oot_bar_prev_writes=g_oot_bar_writes;
@@ -8710,7 +8720,7 @@ static MTLCompileOptions *totk_precise_opts(void) {
         if (@available(macOS 15.0, *)) x.mathMode = MTLMathModeSafe; else x.fastMathEnabled = NO;
         /* TOTK_FAST_MATH=1 (measurement only): fast math for every translated shader. Known to break the tile-light vertex
            shader's integer-division idiom, so pictures from such runs are not evidence of correctness. */
-        if (getenv("TOTK_FAST_MATH") && atoi(getenv("TOTK_FAST_MATH"))) { if (@available(macOS 15.0, *)) x.mathMode = MTLMathModeFast; else x.fastMathEnabled = YES; MLOG("【实验】TOTK_FAST_MATH=1：着色器用快速数学"); }
+        if (getenv("TOTK_FAST_MATH") && atoi(getenv("TOTK_FAST_MATH")) == 1) { if (@available(macOS 15.0, *)) x.mathMode = MTLMathModeFast; else x.fastMathEnabled = YES; MLOG("【实验】TOTK_FAST_MATH=1：着色器用快速数学"); }
         o = x;
     });
     return o;
@@ -8769,12 +8779,67 @@ static NSString *msl_fix_vs_output_w(NSString *src) {
     }
     return init ? [src stringByReplacingCharactersInRange:ir withString:init] : src;
 }
+static MTLCompileOptions *totk_fast_opts(void) {
+    static MTLCompileOptions *o; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        MTLCompileOptions *x = [MTLCompileOptions new];
+        x.preserveInvariance = YES;
+        if (@available(macOS 15.0, *)) x.mathMode = MTLMathModeFast; else x.fastMathEnabled = YES;
+        o = x;
+    });
+    return o;
+}
+static int totk_fast_math_mode(void) {
+    static int m = -1;
+    if (m < 0) {
+        const char *e = getenv("TOTK_FAST_MATH");
+        m = e ? atoi(e) : 0;
+        if (m == 1) MLOG("【实验】TOTK_FAST_MATH=1：全部着色器用快速数学");
+        else if (m == 2) MLOG("【实验】TOTK_FAST_MATH=2：片元/计算着色器用快速数学，顶点保持安全数学");
+    }
+    return m;
+}
+static int totk_fold_support_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("TOTK_FOLD_SUPPORT");
+        on = e && atoi(e) != 0;
+        if (on) MLOG("【实验】TOTK_FOLD_SUPPORT=1：折叠 support_buffer._m5[..].x -> 1.0");
+    }
+    return on;
+}
+static NSString *msl_fold_support_buffer(NSString *src) {
+    if (!src || !totk_fold_support_on() || ![src containsString:@"support_buffer"]) return src;
+    if (![src containsString:@"._m5["]) return src;
+    static NSRegularExpression *re; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        re = [NSRegularExpression regularExpressionWithPattern:@"(?:\\(\\*spvDescriptorSet0\\.support_buffer\\)|support_buffer)\\._m5\\[[^\\]]+\\]\\.x" options:0 error:nil];
+    });
+    return [re stringByReplacingMatchesInString:src options:0 range:NSMakeRange(0, src.length) withTemplate:@"1.0"];
+}
+static int totk_strip_precise_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("TOTK_STRIP_PRECISE");
+        on = e && atoi(e) != 0;
+        if (on) MLOG("【实验】TOTK_STRIP_PRECISE=1：移除片元/计算着色器中的 precise::");
+    }
+    return on;
+}
+static NSString *msl_strip_precise(NSString *src) {
+    if (!src || !totk_strip_precise_on() || ![src containsString:@"precise::"]) return src;
+    return [src stringByReplacingOccurrencesOfString:@"precise::" withString:@""];
+}
 #include "nvn_umul_diagnostic.h"
 static id<MTLLibrary> totk_msl_library(NSString *source, NSError **err) {
     NSError *e = nil;
-    NSString *src = oot_umul_diagnostic_source(msl_fix_vs_output_w(msl_fix_depth_gather(source)));
+    NSString *src = msl_fold_support_buffer(oot_umul_diagnostic_source(msl_fix_vs_output_w(msl_fix_depth_gather(source))));
+    int fm = totk_fast_math_mode();
+    BOOL use_fast = (fm == 1) || (fm == 2 && ![src containsString:@"\nvertex "]);
+    if (use_fast) src = msl_strip_precise(src);
+    MTLCompileOptions *opts = use_fast ? totk_fast_opts() : totk_precise_opts();
     for (int attempt = 1;; attempt++) {
-        id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:totk_precise_opts() error:&e];
+        id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:opts error:&e];
         BOOL interrupted = !lib && [e.localizedDescription containsString:@"XPC_ERROR_CONNECTION_INTERRUPTED"];
         if (lib || !interrupted || attempt == 4) { if (err) *err = e; return lib; }
         MLOG("【红】着色器编译服务连接中断（第 %d 次），%d ms 后重试", attempt, attempt * 100);
@@ -9028,7 +9093,7 @@ static NSData *lib_image_data(NSString *path) {
 }
 static NSString *shader_lib_prebuilt_path(NSData *src) {
     if(oot_umul_diagnostic_on())return nil;
-    if (getenv("TOTK_FAST_MATH") && atoi(getenv("TOTK_FAST_MATH"))) return nil;   // built with safe math (totk_precise_opts)
+    if (totk_fast_math_mode() != 0 || totk_fold_support_on() || totk_strip_precise_on()) return nil;   // prebuilt libs use default safe math (-O1) without source rewrites
     NSString *dir = shader_libs_dir();
     unsigned char md[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(src.bytes, (CC_LONG)src.length, md);
     char hex[2 * sizeof md + 1]; for (size_t i = 0; i < sizeof md; i++) snprintf(hex + 2 * i, 3, "%02x", md[i]);
