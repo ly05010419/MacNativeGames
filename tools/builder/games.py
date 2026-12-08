@@ -280,13 +280,23 @@ P5R = GameSpec(
     assets_dir='games/p5r/assets',
     versions=(VersionSpec('local', '1.0.2', 'expected-1.0.2.json'),),   # runtime/game_version.h TOTK_GAME_DIR
 )
+ARK = GameSpec(
+    id='ark',
+    display_name='ARK: Survival Evolved',
+    title_id='0100D4A00B284000',
+    app_name='ARK Survival Evolved',
+    bundle_id='org.macnativegames.ark',
+    data_folder='ARK',   # runtime/game_version.h GAME_FOLDER
+    assets_dir='games/ark/assets',
+    versions=(VersionSpec('v1114112', '2.0.15', 'expected-v2.0.15.json'),),
+)
 
 # The games MNG Launcher's game pages serve, and which pages each has (tools/builder_jobs/tabs.py TABS; the window shows
 # these only: launcher/ Model.swift gamePages). Ocarina of Time (user 2026-11-13): Controls, Storage and Saves; Mods
 # since 2026-12-04 (d70cf8f2); its Settings are not written for it yet.
 PAGE_GAMES = {**GAMES, OOT.id: OOT, FEFW.id: FEFW, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
               WONDER.id: WONDER, SSBU.id: SSBU, OT0.id: OT0, ORI.id: ORI,
-              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R}
+              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R, ARK.id: ARK}
 # 诊断模式 (2026-11-13) was removed 2026-11-15 (user: "去掉诊断模式 快速启动 默认带诊断"): a quick App starts with its
 # diagnostics itself (games/oot/app/launcher.m).
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
@@ -307,4 +317,5 @@ PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'by3': ('saves',),
          'alc': ('storage', 'saves'),
          'lm3': ('controls', 'storage', 'saves'),   # key bindings since PR #2353 (runtime/keyboard_map.h)
-         'p5r': ('storage', 'saves')}
+         'p5r': ('storage', 'saves'),
+         'ark': ('saves',)}

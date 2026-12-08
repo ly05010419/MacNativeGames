@@ -1,0 +1,348 @@
+/* ARK: Survival Evolved (v1114112 / 2.0.15): live dynamic UE4 CVar presets and MetalFX spatial upscaling.
+   Calls UE4's IConsoleManager::FindConsoleVariable (vtable +0xb0) and IConsoleVariable::Set (vtable +0x88)
+   on the UE4 GameThread (from runtime/input.c pad_states, outside inputLock), so every change in the
+   settings panel (key 1) takes effect immediately with no restart and persists across launches. */
+#include "ark_graphics.h"
+#include "runtime.h"
+#include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef GAME_ARK
+
+#define ARK_CONSOLE_MGR_OFF 0x732e800ULL
+#define ARK_ECVF_SET_BY_CONSOLE 0x0A000000u
+
+static _Atomic int g_ark_fps      = 60;
+static _Atomic int g_ark_quality  = ARK_QUALITY_HIGH;
+static _Atomic int g_ark_scale    = 100;
+static _Atomic int g_ark_bloom    = 1;
+static _Atomic int g_ark_mfx_up   = 0;
+static _Atomic uint32_t g_ark_mfx_target = 0;
+static _Atomic uint32_t g_ark_gen = 1;
+static _Atomic uint32_t g_ark_applied_gen = 0;
+static _Atomic int g_ark_loaded = 0;
+static _Atomic int g_ark_reapply_frames = 0;
+
+extern void dm_gfx_set_flag(const char *name, int value) __attribute__((weak_import));
+
+static void ark_mfx_apply(void) {
+    if (!dm_gfx_set_flag) return;
+    int on = atomic_load(&g_ark_mfx_up);
+    uint32_t target = atomic_load(&g_ark_mfx_target);
+    if (on) {
+        dm_gfx_set_flag("mfx_upscale", 1);
+        dm_gfx_set_flag("mfx_output", 1);
+        dm_gfx_set_flag("mfx_target", (int)target);
+    } else {
+        dm_gfx_set_flag("mfx_target", 0);
+        dm_gfx_set_flag("mfx_output", 0);
+        dm_gfx_set_flag("mfx_upscale", 0);
+    }
+}
+
+static void ark_save_int(const char *file, int v, const char *what) {
+    char buf[32];
+    snprintf(buf, sizeof buf, "%d", v);
+    runtime_setting_save(file, buf, what);
+}
+
+static int ark_read_int(const char *file, int fallback) {
+    char word[32] = {0};
+    if (!runtime_setting_word(file, word, sizeof word)) return fallback;
+    char *end = NULL;
+    long v = strtol(word, &end, 10);
+    return (end && end != word) ? (int)v : fallback;
+}
+
+void ark_graphics_load(void) {
+    int expected = 0;
+    if (!atomic_compare_exchange_strong(&g_ark_loaded, &expected, 1)) return;
+    int fps = ark_read_int("ark-fps.txt", 60);
+    if (fps != 0 && fps != 30 && fps != 60 && fps != 90 && fps != 120) fps = 60;
+    int q = ark_read_int("ark-quality.txt", ARK_QUALITY_HIGH);
+    if (q < 0 || q > ARK_QUALITY_EPIC) q = ARK_QUALITY_HIGH;
+    int sc = ark_read_int("ark-scale.txt", 100);
+    if (sc != 0 && sc != 75 && sc != 100 && sc != 125 && sc != 150) sc = 100;
+    int bl = ark_read_int("ark-bloom.txt", 1) ? 1 : 0;
+    int mfx = ark_read_int("ark-mfx-up.txt", 0) ? 1 : 0;
+    uint32_t tgt = 0;
+    char word[32] = {0};
+    if (runtime_setting_word("graphics-mfx-target.txt", word, sizeof word)) {
+        unsigned tw = 0, th = 0;
+        if (sscanf(word, "%ux%u", &tw, &th) == 2 && tw >= 1920 && th >= 1080) tgt = mfx_target_pack(tw, th);
+    }
+    atomic_store(&g_ark_fps, fps);
+    atomic_store(&g_ark_quality, q);
+    atomic_store(&g_ark_scale, sc);
+    atomic_store(&g_ark_bloom, bl);
+    atomic_store(&g_ark_mfx_up, mfx);
+    atomic_store(&g_ark_mfx_target, tgt);
+    atomic_fetch_add(&g_ark_gen, 1);
+    ark_mfx_apply();
+}
+
+int ark_fps_get(void) { ark_graphics_load(); return atomic_load(&g_ark_fps); }
+void ark_fps_set(int fps) {
+    ark_graphics_load();
+    atomic_store(&g_ark_fps, fps);
+    ark_save_int("ark-fps.txt", fps, "ARK FPS limit");
+    atomic_fetch_add(&g_ark_gen, 1);
+}
+
+int ark_quality_get(void) { ark_graphics_load(); return atomic_load(&g_ark_quality); }
+void ark_quality_set(int q) {
+    ark_graphics_load();
+    if (q < 0 || q > ARK_QUALITY_EPIC) q = ARK_QUALITY_HIGH;
+    atomic_store(&g_ark_quality, q);
+    ark_save_int("ark-quality.txt", q, "ARK graphics quality");
+    atomic_fetch_add(&g_ark_gen, 1);
+}
+
+int ark_scale_get(void) { ark_graphics_load(); return atomic_load(&g_ark_scale); }
+void ark_scale_set(int sc) {
+    ark_graphics_load();
+    atomic_store(&g_ark_scale, sc);
+    ark_save_int("ark-scale.txt", sc, "ARK render scale");
+    atomic_fetch_add(&g_ark_gen, 1);
+}
+
+int ark_bloom_get(void) { ark_graphics_load(); return atomic_load(&g_ark_bloom); }
+void ark_bloom_set(int on) {
+    ark_graphics_load();
+    on = !!on;
+    atomic_store(&g_ark_bloom, on);
+    ark_save_int("ark-bloom.txt", on, "ARK reduce bloom");
+    atomic_fetch_add(&g_ark_gen, 1);
+}
+
+int ark_mfx_up_get(void) { ark_graphics_load(); return atomic_load(&g_ark_mfx_up); }
+void ark_mfx_up_set(int on) {
+    ark_graphics_load();
+    on = !!on;
+    atomic_store(&g_ark_mfx_up, on);
+    ark_save_int("ark-mfx-up.txt", on, "MetalFX spatial upscale");
+    ark_mfx_apply();
+}
+
+uint32_t ark_mfx_target_get(void) { ark_graphics_load(); return atomic_load(&g_ark_mfx_target); }
+void ark_mfx_target_set(uint32_t packed) {
+    ark_graphics_load();
+    atomic_store(&g_ark_mfx_target, packed);
+    if (packed) {
+        unsigned tw = 0, th = 0; mfx_target_unpack(packed, &tw, &th);
+        char buf[32]; snprintf(buf, sizeof buf, "%ux%u", tw, th);
+        runtime_setting_save("graphics-mfx-target.txt", buf, "MetalFX target");
+    } else {
+        runtime_setting_save("graphics-mfx-target.txt", "window", "MetalFX target");
+    }
+    ark_mfx_apply();
+}
+
+static void ark_set_cvar(void *mgr, const char *name, const char *val) {
+    if (!mgr || !name || !val) return;
+    uint16_t uname[128], uval[64];
+    size_t i = 0;
+    for (; name[i] && i + 1 < 128; i++) uname[i] = (uint16_t)(unsigned char)name[i];
+    uname[i] = 0;
+    i = 0;
+    for (; val[i] && i + 1 < 64; i++) uval[i] = (uint16_t)(unsigned char)val[i];
+    uval[i] = 0;
+
+    void **mgr_vt = *(void ***)mgr;
+    if (!mgr_vt) return;
+    typedef void *(*FindFn)(void *, const uint16_t *, int);
+    FindFn find_fn = (FindFn)mgr_vt[0xb0 / sizeof(void *)];
+    if (!find_fn) return;
+    void *cvar = find_fn(mgr, uname, 0);
+    if (!cvar) return;
+
+    void **cv_vt = *(void ***)cvar;
+    if (!cv_vt) return;
+    typedef void (*SetFn)(void *, const uint16_t *, uint32_t);
+    SetFn set_fn = (SetFn)cv_vt[0x88 / sizeof(void *)];
+    if (!set_fn) return;
+    set_fn(cvar, uval, ARK_ECVF_SET_BY_CONSOLE);
+}
+
+static void ark_apply_all_cvars(void *mgr) {
+    int fps = atomic_load(&g_ark_fps);
+    int q   = atomic_load(&g_ark_quality);
+    int sc  = atomic_load(&g_ark_scale);
+    int bl  = atomic_load(&g_ark_bloom);
+
+    char buf[32];
+    snprintf(buf, sizeof buf, "%d", fps);
+    ark_set_cvar(mgr, "t.MaxFPS", buf);
+    ark_set_cvar(mgr, "r.VSync", fps == 30 ? "1" : "0");
+    ark_set_cvar(mgr, "r.DynamicRes.FrameTimeBudget",
+                 fps == 30 ? "33.3" : fps == 60 ? "16.6" : fps == 90 ? "11.1" : "8.3");
+
+    if (sc == 0) {
+        ark_set_cvar(mgr, "r.DynamicRes.OperationMode", "2");
+        ark_set_cvar(mgr, "r.DynamicRes.MaxScreenPercentage", "70");
+        ark_set_cvar(mgr, "r.ScreenPercentage", "66.66");
+        ark_set_cvar(mgr, "r.Upscale.Quality", "1");
+    } else {
+        snprintf(buf, sizeof buf, "%d", sc);
+        ark_set_cvar(mgr, "r.DynamicRes.OperationMode", "0");
+        ark_set_cvar(mgr, "r.ScreenPercentage", buf);
+        ark_set_cvar(mgr, "r.Upscale.Quality", "3");
+    }
+
+    if (q == ARK_QUALITY_SWITCH) {
+        ark_set_cvar(mgr, "sg.AntiAliasingQuality", "2");
+        ark_set_cvar(mgr, "sg.ShadowQuality", "1");
+        ark_set_cvar(mgr, "sg.PostProcessQuality", "1");
+        ark_set_cvar(mgr, "sg.TextureQuality", "1");
+        ark_set_cvar(mgr, "sg.EffectsQuality", "1");
+        ark_set_cvar(mgr, "sg.FoliageQuality", "1");
+        ark_set_cvar(mgr, "sg.ShadingQuality", "1");
+        ark_set_cvar(mgr, "sg.ViewDistanceQuality", "3");
+        ark_set_cvar(mgr, "r.MaxAnisotropy", "1");
+        ark_set_cvar(mgr, "r.Streaming.PoolSize", "700");
+        ark_set_cvar(mgr, "r.Shadow.MaxResolution", "1024");
+        ark_set_cvar(mgr, "r.Shadow.MaxCSMResolution", "1024");
+        ark_set_cvar(mgr, "r.Shadow.CSM.MaxCascades", "2");
+        ark_set_cvar(mgr, "r.AllowLandscapeShadows", "0");
+        ark_set_cvar(mgr, "r.ViewDistanceScale", "0.5");
+        ark_set_cvar(mgr, "foliage.LODDistanceScale", "0.5");
+        ark_set_cvar(mgr, "foliage.DensityScale", "0.5");
+        ark_set_cvar(mgr, "grass.DensityScale", "0.55");
+        ark_set_cvar(mgr, "grass.CullDistanceScale", "0.9");
+        ark_set_cvar(mgr, "grass.DisableDynamicShadows", "1");
+        ark_set_cvar(mgr, "r.StaticMeshLODDistanceScale", "2.0");
+        ark_set_cvar(mgr, "r.AmbientOcclusionLevels", "1");
+        ark_set_cvar(mgr, "r.AmbientOcclusionMaxQuality", "10");
+        ark_set_cvar(mgr, "r.SSR.Quality", "0");
+    } else if (q == ARK_QUALITY_MEDIUM) {
+        ark_set_cvar(mgr, "sg.AntiAliasingQuality", "2");
+        ark_set_cvar(mgr, "sg.ShadowQuality", "2");
+        ark_set_cvar(mgr, "sg.PostProcessQuality", "2");
+        ark_set_cvar(mgr, "sg.TextureQuality", "2");
+        ark_set_cvar(mgr, "sg.EffectsQuality", "2");
+        ark_set_cvar(mgr, "sg.FoliageQuality", "2");
+        ark_set_cvar(mgr, "sg.ShadingQuality", "2");
+        ark_set_cvar(mgr, "sg.ViewDistanceQuality", "3");
+        ark_set_cvar(mgr, "r.MaxAnisotropy", "8");
+        ark_set_cvar(mgr, "r.Streaming.PoolSize", "1536");
+        ark_set_cvar(mgr, "r.Shadow.MaxResolution", "1536");
+        ark_set_cvar(mgr, "r.Shadow.MaxCSMResolution", "1536");
+        ark_set_cvar(mgr, "r.Shadow.CSM.MaxCascades", "3");
+        ark_set_cvar(mgr, "r.AllowLandscapeShadows", "1");
+        ark_set_cvar(mgr, "r.ViewDistanceScale", "1.0");
+        ark_set_cvar(mgr, "foliage.LODDistanceScale", "1.0");
+        ark_set_cvar(mgr, "foliage.DensityScale", "0.8");
+        ark_set_cvar(mgr, "grass.DensityScale", "0.8");
+        ark_set_cvar(mgr, "grass.CullDistanceScale", "1.2");
+        ark_set_cvar(mgr, "grass.DisableDynamicShadows", "1");
+        ark_set_cvar(mgr, "r.StaticMeshLODDistanceScale", "1.0");
+        ark_set_cvar(mgr, "r.AmbientOcclusionLevels", "2");
+        ark_set_cvar(mgr, "r.AmbientOcclusionMaxQuality", "50");
+        ark_set_cvar(mgr, "r.SSR.Quality", "1");
+    } else if (q == ARK_QUALITY_HIGH) {
+        ark_set_cvar(mgr, "sg.AntiAliasingQuality", "3");
+        ark_set_cvar(mgr, "sg.ShadowQuality", "3");
+        ark_set_cvar(mgr, "sg.PostProcessQuality", "3");
+        ark_set_cvar(mgr, "sg.TextureQuality", "3");
+        ark_set_cvar(mgr, "sg.EffectsQuality", "3");
+        ark_set_cvar(mgr, "sg.FoliageQuality", "3");
+        ark_set_cvar(mgr, "sg.ShadingQuality", "3");
+        ark_set_cvar(mgr, "sg.ViewDistanceQuality", "3");
+        ark_set_cvar(mgr, "r.MaxAnisotropy", "16");
+        ark_set_cvar(mgr, "r.Streaming.PoolSize", "2048");
+        ark_set_cvar(mgr, "r.Shadow.MaxResolution", "2048");
+        ark_set_cvar(mgr, "r.Shadow.MaxCSMResolution", "2048");
+        ark_set_cvar(mgr, "r.Shadow.CSM.MaxCascades", "4");
+        ark_set_cvar(mgr, "r.AllowLandscapeShadows", "1");
+        ark_set_cvar(mgr, "r.ViewDistanceScale", "1.5");
+        ark_set_cvar(mgr, "foliage.LODDistanceScale", "1.5");
+        ark_set_cvar(mgr, "foliage.DensityScale", "1.0");
+        ark_set_cvar(mgr, "grass.DensityScale", "1.0");
+        ark_set_cvar(mgr, "grass.CullDistanceScale", "1.5");
+        ark_set_cvar(mgr, "grass.DisableDynamicShadows", "0");
+        ark_set_cvar(mgr, "r.StaticMeshLODDistanceScale", "0.75");
+        ark_set_cvar(mgr, "r.AmbientOcclusionLevels", "3");
+        ark_set_cvar(mgr, "r.AmbientOcclusionMaxQuality", "100");
+        ark_set_cvar(mgr, "r.SSR.Quality", "2");
+    } else {
+        ark_set_cvar(mgr, "sg.AntiAliasingQuality", "3");
+        ark_set_cvar(mgr, "sg.ShadowQuality", "3");
+        ark_set_cvar(mgr, "sg.PostProcessQuality", "3");
+        ark_set_cvar(mgr, "sg.TextureQuality", "3");
+        ark_set_cvar(mgr, "sg.EffectsQuality", "3");
+        ark_set_cvar(mgr, "sg.FoliageQuality", "3");
+        ark_set_cvar(mgr, "sg.ShadingQuality", "3");
+        ark_set_cvar(mgr, "sg.ViewDistanceQuality", "3");
+        ark_set_cvar(mgr, "r.MaxAnisotropy", "16");
+        ark_set_cvar(mgr, "r.Streaming.PoolSize", "3072");
+        ark_set_cvar(mgr, "r.Shadow.MaxResolution", "4096");
+        ark_set_cvar(mgr, "r.Shadow.MaxCSMResolution", "3072");
+        ark_set_cvar(mgr, "r.Shadow.CSM.MaxCascades", "4");
+        ark_set_cvar(mgr, "r.AllowLandscapeShadows", "1");
+        ark_set_cvar(mgr, "r.ViewDistanceScale", "2.0");
+        ark_set_cvar(mgr, "foliage.LODDistanceScale", "2.0");
+        ark_set_cvar(mgr, "foliage.DensityScale", "1.0");
+        ark_set_cvar(mgr, "grass.DensityScale", "1.2");
+        ark_set_cvar(mgr, "grass.CullDistanceScale", "2.0");
+        ark_set_cvar(mgr, "grass.DisableDynamicShadows", "0");
+        ark_set_cvar(mgr, "r.StaticMeshLODDistanceScale", "0.5");
+        ark_set_cvar(mgr, "r.AmbientOcclusionLevels", "3");
+        ark_set_cvar(mgr, "r.AmbientOcclusionMaxQuality", "100");
+        ark_set_cvar(mgr, "r.SSR.Quality", "3");
+    }
+
+    ark_set_cvar(mgr, "r.BloomQuality", bl ? "1" : "3");
+    ark_set_cvar(mgr, "r.LightShaftQuality", bl ? "0" : "1");
+
+    fprintf(stderr, "[ark-gfx] applied live CVars: fps=%d quality=%d scale=%d%% reduce_bloom=%d mfx_up=%d\n",
+            fps, q, sc, bl, atomic_load(&g_ark_mfx_up));
+}
+
+static void ark_keep_fps_and_scale(void *mgr) {
+    int fps = atomic_load(&g_ark_fps);
+    int sc  = atomic_load(&g_ark_scale);
+    char buf[32];
+    snprintf(buf, sizeof buf, "%d", fps);
+    ark_set_cvar(mgr, "t.MaxFPS", buf);
+    ark_set_cvar(mgr, "r.VSync", fps == 30 ? "1" : "0");
+    if (sc != 0) {
+        snprintf(buf, sizeof buf, "%d", sc);
+        ark_set_cvar(mgr, "r.DynamicRes.OperationMode", "0");
+        ark_set_cvar(mgr, "r.ScreenPercentage", buf);
+    }
+}
+
+void ark_graphics_tick(void) {
+    ark_graphics_load();
+    static _Atomic uint32_t poll_cnt = 0;
+    uint32_t gen = atomic_load(&g_ark_gen);
+    uint32_t done = atomic_load(&g_ark_applied_gen);
+    int reapply = atomic_load(&g_ark_reapply_frames);
+    uint32_t n = atomic_fetch_add(&poll_cnt, 1);
+    if (gen == done) {
+        if (reapply > 0 && atomic_fetch_sub(&g_ark_reapply_frames, 1) == 1) {
+            atomic_fetch_add(&g_ark_gen, 1);
+            return;
+        }
+        /* Every ~120 polls (~2s), guard t.MaxFPS / r.VSync / ScreenPercentage against map-load resets. */
+        if ((n % 120u) == 0) {
+            uint8_t *base = runtime_module_base("main");
+            void *mgr = base ? *(void **)(base + ARK_CONSOLE_MGR_OFF) : NULL;
+            if (mgr) ark_keep_fps_and_scale(mgr);
+        }
+        return;
+    }
+    uint8_t *base = runtime_module_base("main");
+    if (!base) return;
+    void *mgr = *(void **)(base + ARK_CONSOLE_MGR_OFF);
+    if (!mgr) return;
+    if (done == 0) atomic_store(&g_ark_reapply_frames, 120);
+    ark_apply_all_cvars(mgr);
+    atomic_store(&g_ark_applied_gen, gen);
+}
+
+#endif /* GAME_ARK */

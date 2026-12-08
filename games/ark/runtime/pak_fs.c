@@ -1,0 +1,386 @@
+/* ShooterGame-Switch.pak (version 11) as a read-only layer under the loose RomFS.
+   The cooked card keeps ICU and the rest of the content here. The index is the
+   path-hash primary index plus the full directory index; file bytes are zlib
+   (compression slot 1), Oodle (slot 2) or stored. Oodle is the game's own
+   OodleLZ_Decompress, called in this process with a caller scratch buffer. */
+#include "fs_host.h"
+#include "runtime.h"
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+#include <zlib.h>
+
+#define PAK_REL "ShooterGame/Content/Paks/ShooterGame-Switch.pak"
+#define PAK_MAX (1024u << 20)
+#define PAK_MAX_SRCS 32
+
+enum { COMP_NONE = 0, COMP_ZLIB = 1, COMP_OODLE = 2 };
+
+typedef struct {
+    int fd;              /* -1 = base ShooterGame-Switch.pak via runtime_romfs_loose_pread */
+    uint64_t base;       /* byte offset of .pak inside .img (0 for base) */
+    uint64_t size;       /* .pak size in bytes */
+    uint8_t *encoded;
+    uint32_t encoded_size;
+    uint8_t comp_map[8]; /* pak compression slot 1..4 -> COMP_ZLIB / COMP_OODLE */
+} PakSrc;
+
+static pthread_once_t once = PTHREAD_ONCE_INIT;
+static int ready;
+static PakSrc srcs[PAK_MAX_SRCS];
+static int nsrcs;
+typedef struct { uint32_t str; uint32_t enc; uint8_t dir; uint8_t src; } Rec;
+static Rec *recs;
+static char *strs;
+static uint32_t nrec, recs_cap, strs_len, strs_cap;
+static const char *sort_strs;
+
+static int rec_cmp(const void *a, const void *b) {
+    const Rec *ra = (const Rec *)a, *rb = (const Rec *)b;
+    int c = strcasecmp(sort_strs + ra->str, sort_strs + rb->str);
+    if (c) return c;
+    return (int)ra->src - (int)rb->src;
+}
+static int rec_key(const void *key, const void *elem) {
+    return strcasecmp(key, sort_strs + ((const Rec *)elem)->str);
+}
+
+static int pread_src(const PakSrc *s, uint64_t off, void *buf, uint64_t n) {
+    if (off + n > s->size) return -1;
+    if (s->fd < 0) return runtime_romfs_loose_pread(PAK_REL, off, buf, n);
+    uint64_t done = 0;
+    while (done < n) {
+        ssize_t r = pread(s->fd, (uint8_t *)buf + done, (size_t)(n - done), (off_t)(s->base + off + done));
+        if (r < 0) { if (errno == EINTR) continue; return -1; }
+        if (!r) return -1;
+        done += (uint64_t)r;
+    }
+    return 0;
+}
+static int rd_u32(const uint8_t *p, uint32_t n, uint32_t *q, uint32_t *out) {
+    if (*q + 4 > n) return 0;
+    memcpy(out, p + *q, 4); *q += 4; return 1;
+}
+static int rd_str(const uint8_t *p, uint32_t n, uint32_t *q, char *out, uint32_t cap) {
+    int32_t len; if (!rd_u32(p, n, q, (uint32_t *)&len) || !len) return 0;
+    if (len < 0) {
+        uint32_t bytes = (uint32_t)(-len) * 2;
+        if (*q + bytes > n || (uint32_t)(-len) >= cap) return 0;
+        for (int32_t i = 0; i < -len - 1; i++) out[i] = (char)p[*q + (uint32_t)i * 2];
+        out[-len - 1] = 0; *q += bytes; return 1;
+    }
+    if (*q + (uint32_t)len > n || (uint32_t)len >= cap) return 0;
+    memcpy(out, p + *q, (uint32_t)len - 1); out[len - 1] = 0; *q += (uint32_t)len; return 1;
+}
+static int add_rec(const char *path, uint32_t enc, int dir, int src_idx) {
+    uint32_t n = (uint32_t)strlen(path) + 1;
+    if (strs_len + n > strs_cap) { uint32_t cap = strs_cap ? strs_cap : 1u << 20; while (cap < strs_len + n) cap *= 2; char *g = realloc(strs, cap); if (!g) return 0; strs = g; strs_cap = cap; }
+    if (nrec + 1 > recs_cap) { uint32_t cap = recs_cap ? recs_cap * 2 : 4096; Rec *g = realloc(recs, cap * sizeof *recs); if (!g) return 0; recs = g; recs_cap = cap; }
+    memcpy(strs + strs_len, path, n);
+    recs[nrec++] = (Rec){strs_len, enc, (uint8_t)dir, (uint8_t)src_idx}; strs_len += n; return 1;
+}
+static void add_dir_chain(const char *dir, int src_idx) {
+    char buf[1100];
+    size_t len = strlen(dir);
+    if (!len || len >= sizeof buf) return;
+    memcpy(buf, dir, len + 1);
+    add_rec(buf, 0, 1, src_idx);
+    while (len > 0) {
+        char *sl = strrchr(buf, '/');
+        if (!sl) break;
+        *sl = 0;
+        len = (size_t)(sl - buf);
+        if (len) add_rec(buf, 0, 1, src_idx);
+    }
+}
+static void strip_mount_prefix(const char *mount, char *out, size_t cap) {
+    const char *p = mount;
+    while (*p) {
+        if (p[0] == '.' && p[1] == '.' && (p[2] == '/' || p[2] == '\\')) { p += 3; continue; }
+        if (*p == '/' || *p == '\\') { p++; continue; }
+        break;
+    }
+    size_t len = strlen(p);
+    while (len && (p[len - 1] == '/' || p[len - 1] == '\\')) len--;
+    if (!len || len + 2 > cap) { out[0] = 0; return; }
+    for (size_t i = 0; i < len; i++) out[i] = (p[i] == '\\') ? '/' : p[i];
+    out[len] = '/';
+    out[len + 1] = 0;
+}
+static int load_one_pak(int src_idx) {
+    PakSrc *s = &srcs[src_idx];
+    if (s->size < 220) return -1;
+    uint8_t tail[220];
+    if (pread_src(s, s->size - 220, tail, 220)) return -1;
+    uint8_t *mag = NULL;
+    for (int i = 220 - 4; i >= 0; i--) if (tail[i] == 0xe1 && tail[i + 1] == 0x12 && tail[i + 2] == 0x6f && tail[i + 3] == 0x5a) { mag = tail + i; break; }
+    if (!mag) return -1;
+    uint64_t index_off, index_size; uint32_t ver;
+    memcpy(&ver, mag + 4, 4); memcpy(&index_off, mag + 8, 8); memcpy(&index_size, mag + 16, 8);
+    if (ver < 10 || index_size < 64 || index_size > 64u << 20) return -1;
+    /* Parse footer compression method names (32 bytes each, starting at mag + 44). */
+    memset(s->comp_map, 0, sizeof s->comp_map);
+    s->comp_map[1] = COMP_ZLIB;
+    s->comp_map[2] = COMP_OODLE;
+    size_t tail_rem = (size_t)((tail + 220) - (mag + 44));
+    for (unsigned slot = 1; slot <= 5 && (slot - 1) * 32 + 32 <= tail_rem; slot++) {
+        char mname[33];
+        memcpy(mname, mag + 44 + (slot - 1) * 32, 32);
+        mname[32] = 0;
+        if (!mname[0]) continue;
+        if (!strcasecmp(mname, "Zlib")) s->comp_map[slot] = COMP_ZLIB;
+        else if (!strcasecmp(mname, "Oodle")) s->comp_map[slot] = COMP_OODLE;
+    }
+    uint8_t *index = malloc(index_size); if (!index || pread_src(s, index_off, index, index_size)) { free(index); return -1; }
+    uint32_t q = 0; char mount[256], prefix[256];
+    if (!rd_str(index, (uint32_t)index_size, &q, mount, sizeof mount)) { free(index); return -1; }
+    strip_mount_prefix(mount, prefix, sizeof prefix);
+    uint32_t count; if (!rd_u32(index, (uint32_t)index_size, &q, &count)) { free(index); return -1; }
+    (void)count;
+    q += 8; /* path hash seed */
+    uint32_t has; if (!rd_u32(index, (uint32_t)index_size, &q, &has) || !has) { free(index); return -1; }
+    q += 8 + 8 + 20;
+    uint32_t has_full; if (!rd_u32(index, (uint32_t)index_size, &q, &has_full) || !has_full) { free(index); return -1; }
+    uint64_t full_off, full_size; memcpy(&full_off, index + q, 8); memcpy(&full_size, index + q + 8, 8); q += 16 + 20;
+    uint32_t enc_size; if (!rd_u32(index, (uint32_t)index_size, &q, &enc_size) || q + enc_size > index_size) { free(index); return -1; }
+    s->encoded = malloc(enc_size); if (!s->encoded) { free(index); return -1; }
+    memcpy(s->encoded, index + q, enc_size); s->encoded_size = enc_size;
+    uint8_t *full = malloc(full_size);
+    if (!full || pread_src(s, full_off, full, full_size)) { free(full); free(index); return -1; }
+    uint32_t ndirs, fq = 0; if (!rd_u32(full, (uint32_t)full_size, &fq, &ndirs)) { free(full); free(index); return -1; }
+    for (uint32_t d = 0; d < ndirs; d++) {
+        char dir[768], name[768], fdir[1100], path[1100];
+        if (!rd_str(full, (uint32_t)full_size, &fq, dir, sizeof dir)) break;
+        const char *dp = dir;
+        while (*dp == '/') dp++;
+        size_t dl = strlen(dp);
+        while (dl && dp[dl - 1] == '/') dl--;
+        int fdl = snprintf(fdir, sizeof fdir, "%s%.*s", prefix, (int)dl, dp);
+        if (fdl < 0 || fdl >= (int)sizeof fdir) {
+            uint32_t nfiles; if (!rd_u32(full, (uint32_t)full_size, &fq, &nfiles)) break;
+            for (uint32_t f = 0; f < nfiles; f++) { uint32_t enc; if (!rd_str(full, (uint32_t)full_size, &fq, name, sizeof name) || !rd_u32(full, (uint32_t)full_size, &fq, &enc)) { ndirs = 0; break; } }
+            continue;
+        }
+        while (fdl > 0 && fdir[fdl - 1] == '/') fdir[--fdl] = 0;
+        if (fdl) add_dir_chain(fdir, src_idx);
+        uint32_t nfiles; if (!rd_u32(full, (uint32_t)full_size, &fq, &nfiles)) break;
+        for (uint32_t f = 0; f < nfiles; f++) {
+            uint32_t enc; if (!rd_str(full, (uint32_t)full_size, &fq, name, sizeof name) || !rd_u32(full, (uint32_t)full_size, &fq, &enc)) { ndirs = 0; break; }
+            const char *np = name; while (*np == '/') np++;
+            if (snprintf(path, sizeof path, "%s%s%s", fdir, fdl ? "/" : "", np) >= (int)sizeof path) continue;
+            add_rec(path, (uint32_t)enc, 0, src_idx);
+        }
+    }
+    free(full); free(index);
+    return 0;
+}
+static void load_index(void) {
+    /* Source 0: base ShooterGame-Switch.pak inside RomFS. */
+    srcs[0] = (PakSrc){ .fd = -1, .base = 0, .size = 7540668556ull };
+    nsrcs = 1;
+    load_one_pak(0);
+#ifdef GAME_ARK
+    int n_aoc = runtime_aoc_pak_count();
+    for (int i = 0; i < n_aoc && nsrcs < PAK_MAX_SRCS; i++) {
+        int fd = -1; uint64_t off = 0, sz = 0; char pname[64] = {0};
+        if (runtime_aoc_pak_info(i, &fd, &off, &sz, pname, sizeof pname) == 0 && fd >= 0 && sz > 220) {
+            srcs[nsrcs] = (PakSrc){ .fd = fd, .base = off, .size = sz };
+            if (load_one_pak(nsrcs) == 0) nsrcs++;
+        }
+    }
+#endif
+    sort_strs = strs; qsort(recs, nrec, sizeof *recs, rec_cmp);
+    /* Drop duplicate paths. A file beats a directory; base v2.0.15 pak (src 0) and earlier DLCs win. */
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < nrec; i++) {
+        if (w && !strcasecmp(strs + recs[w - 1].str, strs + recs[i].str)) {
+            if (recs[w - 1].dir && !recs[i].dir) recs[w - 1] = recs[i];
+            continue;
+        }
+        recs[w++] = recs[i];
+    }
+    nrec = w; ready = nrec > 0;
+    fprintf(stderr, "[ark] pak index: %u paths (%d paks)\n", nrec, nsrcs);
+}
+static void ensure(void) { pthread_once(&once, load_index); }
+static Rec *find_rec(const char *rel) {
+    ensure(); if (!ready || !rel) return NULL;
+    size_t len = strlen(rel);
+    if (len && rel[len - 1] == '/') {
+        char buf[1100];
+        while (len && rel[len - 1] == '/') len--;
+        if (!len || len >= sizeof buf) return NULL;
+        memcpy(buf, rel, len); buf[len] = 0;
+        return bsearch(buf, recs, nrec, sizeof *recs, rec_key);
+    }
+    return bsearch(rel, recs, nrec, sizeof *recs, rec_key);
+}
+int runtime_pak_kind(const char *rel) {
+    Rec *r = find_rec(rel); if (!r) return -1; return r->dir ? 0 : 1;
+}
+
+static int inflate_zlib(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t out_n) {
+    z_stream z; memset(&z, 0, sizeof z);
+    if (inflateInit(&z) != Z_OK) return -1;
+    z.next_in = (Bytef *)in; z.avail_in = n; z.next_out = out; z.avail_out = out_n;
+    int rc = inflate(&z, Z_FINISH); uLong got = z.total_out; inflateEnd(&z);
+    return rc == Z_STREAM_END && got == out_n ? 0 : -1;
+}
+
+/* OodleLZ_Decompress(comp, compSize, raw, rawLen, fuzzSafe, checkCRC, verbosity,
+   decBufBase, decBufSize, callback, callbackUser, scratch, scratchSize, threadPhase).
+   The rewritten body reads the last six as 64-bit stack slots. A null decBufBase is
+   rewritten to the output, so the two pointers are the same block. threadPhase 3
+   runs every phase in this call. The scratch is larger than the 0xD0000 the body
+   demands, so it does not ask the game allocator for a workspace. */
+typedef int64_t (*OodleDec)(const void *, int64_t, void *, int64_t, int64_t, int64_t, int64_t,
+    void *, int64_t, void *, void *, void *, int64_t, int64_t);
+static OodleDec oodle_dec;
+static uint8_t *oodle_scratch;
+static pthread_mutex_t oodle_mu = PTHREAD_MUTEX_INITIALIZER;
+enum { OODLE_SCRATCH = 16u << 20 };
+
+static int span_at(uint64_t address, const uint8_t **start, size_t *n) {
+    uint64_t base = 0, size = 0; unsigned state = 0, perm = 0, attr = 0;
+    if (!runtime_module_query(address, &base, &size, &state, &perm, &attr) || !size) return -1;
+    *start = (const uint8_t *)(uintptr_t)base; *n = (size_t)size; return perm & 4 ? 1 : 0;
+}
+static const uint8_t *find_bytes(const uint8_t *p, size_t n, const void *needle, size_t nn) {
+    if (nn > n) return NULL;
+    const uint8_t *hit = memmem(p, n, needle, nn);
+    return hit;
+}
+static int oodle_ready(void) {
+    if (oodle_dec) return 0;
+    uint8_t *mod = runtime_module_base("main");
+    if (!mod) return -1;
+    const uint8_t *text = NULL, *ro = NULL; size_t text_n = 0, ro_n = 0;
+    if (span_at((uint64_t)(uintptr_t)mod, &text, &text_n) != 1) return -1;
+    if (span_at((uint64_t)(uintptr_t)(text + text_n), &ro, &ro_n) != 0) { ro = text; ro_n = text_n; }
+    static const char name[] = "OodleLZ_Decompress";
+    const uint8_t *str = find_bytes(ro, ro_n, name, sizeof name);
+    if (!str && ro != text) str = find_bytes(text, text_n, name, sizeof name);
+    if (!str) { fprintf(stderr, "[ark] OodleLZ_Decompress was not found\n"); return -1; }
+    uint64_t str_off = (uint64_t)(str - mod);
+    const uint8_t *hit = NULL;
+    for (size_t i = 0; i + 4 <= text_n; i += 4) {
+        uint32_t w; memcpy(&w, text + i, 4);
+        if ((w & 0x9f000000u) != 0x90000000u) continue;
+        unsigned rd = w & 31u;
+        int64_t imm = (int64_t)(((w >> 5) & 0x7ffffu) << 2 | ((w >> 29) & 3u));
+        if (imm & (1 << 20)) imm -= 1 << 21;
+        uint64_t pc = (uint64_t)(text + i - mod);
+        uint64_t page = (pc & ~0xfffull) + ((uint64_t)imm << 12);
+        for (unsigned k = 1; k < 9 && i + (size_t)k * 4 + 4 <= text_n; k++) {
+            uint32_t w2; memcpy(&w2, text + i + (size_t)k * 4, 4);
+            if ((w2 & 0xff800000u) != 0x91000000u || ((w2 >> 5) & 31u) != rd) continue;
+            unsigned sh = (w2 >> 22) & 3u; if (sh > 1) continue;
+            uint32_t add = ((w2 >> 10) & 0xfffu) << (sh ? 12 : 0);
+            if (page + add != str_off) continue;
+            hit = text + i; break;
+        }
+        if (hit) break;
+    }
+    if (!hit) { fprintf(stderr, "[ark] OodleLZ_Decompress was not found\n"); return -1; }
+    const uint8_t *fn = NULL;
+    for (size_t back = 4; back <= 0x100 && hit - back >= text; back += 4) {
+        uint32_t w; memcpy(&w, hit - back, 4);
+        if (w == 0xa9ba6ffcu) { fn = hit - back; break; } /* stp x28, x27, [sp, #-0x60]! */
+    }
+    if (!fn) { fprintf(stderr, "[ark] OodleLZ_Decompress was not found\n"); return -1; }
+    void *scratch = NULL;
+    if (posix_memalign(&scratch, 64, OODLE_SCRATCH)) return -1;
+    oodle_scratch = scratch;
+    oodle_dec = (OodleDec)(void *)fn;
+    fprintf(stderr, "[ark] OodleLZ_Decompress at main+0x%llx\n", (unsigned long long)(fn - mod));
+    return 0;
+}
+static int inflate_oodle(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t out_n) {
+    if (oodle_ready()) return -1;
+    pthread_mutex_lock(&oodle_mu);
+    int64_t got = oodle_dec(in, n, out, out_n, 1, 0, 0, out, out_n, NULL, NULL, oodle_scratch, OODLE_SCRATCH, 3);
+    pthread_mutex_unlock(&oodle_mu);
+    if (got != (int64_t)out_n) fprintf(stderr, "[ark] Oodle block %u bytes decoded %lld of %u\n", n, (long long)got, out_n);
+    return got == (int64_t)out_n ? 0 : -1;
+}
+int runtime_pak_load(const char *rel, uint8_t **out, uint64_t *size) {
+    Rec *r = find_rec(rel); if (!r || r->dir || !out || !size || r->src >= nsrcs) return -1;
+    const PakSrc *s = &srcs[r->src];
+    const uint8_t *encoded = s->encoded;
+    uint32_t encoded_size = s->encoded_size;
+    if (!encoded || r->enc + 4 > encoded_size) return -1;
+    uint32_t flags; memcpy(&flags, encoded + r->enc, 4); uint32_t q = r->enc + 4;
+    uint32_t comp_slot = (flags >> 23) & 0x3f;
+    uint32_t comp = comp_slot < 8 ? s->comp_map[comp_slot] : 0xffu;
+    uint32_t off32 = flags >> 31, un32 = (flags >> 30) & 1, sz32 = (flags >> 29) & 1;
+    if ((flags & 0x3f) == 0x3f) q += 4;
+    if (q + (off32 ? 4 : 8) + (un32 ? 4 : 8) > encoded_size) return -1;
+    uint64_t offset, uncompressed, compressed;
+    if (off32) { uint32_t v; memcpy(&v, encoded + q, 4); offset = v; q += 4; } else { memcpy(&offset, encoded + q, 8); q += 8; }
+    if (un32) { uint32_t v; memcpy(&v, encoded + q, 4); uncompressed = v; q += 4; } else { memcpy(&uncompressed, encoded + q, 8); q += 8; }
+    if (comp_slot) {
+        if (q + (sz32 ? 4 : 8) > encoded_size) return -1;
+        if (sz32) { uint32_t v; memcpy(&v, encoded + q, 4); compressed = v; q += 4; } else { memcpy(&compressed, encoded + q, 8); q += 8; }
+    } else compressed = uncompressed;
+    if (uncompressed > PAK_MAX) { fprintf(stderr, "[ark] pak file %s is %llu bytes\n", rel, (unsigned long long)uncompressed); return -1; }
+    if (!uncompressed) { *out = NULL; *size = 0; return 0; }
+    if (comp_slot && comp != COMP_ZLIB && comp != COMP_OODLE) { fprintf(stderr, "[ark] pak file %s compression slot %u\n", rel, comp_slot); return -1; }
+    uint8_t *data = malloc(uncompressed); if (!data) return -1;
+    if (!comp_slot) {
+        if (pread_src(s, offset + 53, data, uncompressed)) { free(data); return -1; }
+    } else {
+        uint8_t top[56]; if (pread_src(s, offset, top, sizeof top)) { free(data); return -1; }
+        uint32_t nb; memcpy(&nb, top + 48, 4);
+        if (!nb || nb > 65536) { free(data); return -1; }
+        uint32_t table = 52 + nb * 16 + 5;
+        uint8_t *hdr = malloc(table); if (!hdr || pread_src(s, offset, hdr, table)) { free(hdr); free(data); return -1; }
+        uint32_t block_size; memcpy(&block_size, hdr + 52 + nb * 16 + 1, 4);
+        uint64_t filled = 0;
+        for (uint32_t i = 0; i < nb; i++) {
+            uint64_t a, b; memcpy(&a, hdr + 52 + i * 16, 8); memcpy(&b, hdr + 60 + i * 16, 8);
+            if (b < a || b - a > PAK_MAX || filled >= uncompressed) { free(hdr); free(data); return -1; }
+            uint32_t cn = (uint32_t)(b - a);
+            uint32_t expect = (uint32_t)(uncompressed - filled);
+            if (block_size && expect > block_size) expect = block_size;
+            uint8_t *src = malloc(cn); if (!src) { free(hdr); free(data); return -1; }
+            int bad = pread_src(s, offset + a, src, cn) || (comp == COMP_OODLE ? inflate_oodle(src, cn, data + filled, expect) : inflate_zlib(src, cn, data + filled, expect));
+            if (bad) { free(src); free(hdr); free(data); return -1; }
+            free(src); filled += expect;
+        }
+        free(hdr);
+        if (filled != uncompressed) { free(data); return -1; }
+        (void)compressed;
+    }
+    *out = data; *size = uncompressed; return 0;
+}
+
+unsigned runtime_pak_list(const char *dir, int (*emit)(void *, const char *, int, int64_t), void *ctx) {
+    ensure(); if (!ready || !emit) return 0;
+    size_t dl = dir ? strlen(dir) : 0;
+    while (dl && dir[dl - 1] == '/') dl--;
+    char prefix[1100];
+    if (dl && snprintf(prefix, sizeof prefix, "%.*s/", (int)dl, dir) >= (int)sizeof prefix) return 0;
+    const char *pre = dl ? prefix : "";
+    size_t pl = strlen(pre);
+    for (uint32_t i = 0; i < nrec; i++) {
+        const char *path = strs + recs[i].str;
+        if (strncasecmp(path, pre, pl)) continue;
+        const char *rest = path + pl;
+        if (!*rest || strchr(rest, '/')) continue;
+        uint64_t sz = 0;
+        const PakSrc *s = recs[i].src < nsrcs ? &srcs[recs[i].src] : NULL;
+        if (s && !recs[i].dir && s->encoded && recs[i].enc + 8 <= s->encoded_size) {
+            uint32_t flags; memcpy(&flags, s->encoded + recs[i].enc, 4); uint32_t qq = recs[i].enc + 4;
+            if ((flags & 0x3f) == 0x3f) qq += 4;
+            qq += (flags >> 31) ? 4 : 8;
+            if (((flags >> 30) & 1) && qq + 4 <= s->encoded_size) { uint32_t v; memcpy(&v, s->encoded + qq, 4); sz = v; }
+            else if (!((flags >> 30) & 1) && qq + 8 <= s->encoded_size) memcpy(&sz, s->encoded + qq, 8);
+        }
+        if (emit(ctx, rest, recs[i].dir, (int64_t)sz)) return 0;
+    }
+    return 0;
+}

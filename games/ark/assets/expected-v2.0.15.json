@@ -1,0 +1,19 @@
+{
+    "_comment": "ARK: Survival Evolved 2.0.15 (update v1114112) code hashes. Hashes only; no game data. ExeFS from the survey extract of the player's XCI. Rewritten images from games/ark/third_party/d2r/patch_nso.py (DM_RULESET=native DM_PRIVATE_GATES=0), checked by structck and equiv. RomFS is not pinned here yet.",
+    "title_id": "0100D4A00B284000",
+    "version": 1114112,
+    "display_version": "2.0.15",
+    "main_build_id": "2B70B1A7B478FCA344AB397C5F5EB12100000000",
+    "exefs_sha256": {
+        "main": "ac9d489041c265cb63a5fad3a3d603600a85236ee5e2d240ad0a7964de906e7f",
+        "main.npdm": "d781fb64482b2f9ad0dfe6129eb229fb8fcf334daae97df929fdfd4fbce0387e",
+        "rtld": "109e24a3681d6708001723fe5fec660abe9ec97cfbd6b9097138d281f48849b3",
+        "sdk": "2dd34085305404ccf818ea774c861af7119bb0a96b1ef80df5f619f064a25c66",
+        "subsdk0": "0ddbb7611814f21c110f7fa89dc036b7eb2ab4f40980653a3eaf77df5f2961de"
+    },
+    "rewritten_sha256": {
+        "main.patched.bin": "bb711215b1fad8c20dd83b0e6fea75c15ed7542471e9b913d7dd0c59eeba939e",
+        "sdk.patched.bin": "435457dd84f8590022fa420df5bd78bc0f3faab16030e189c942c70c7f94559e",
+        "subsdk0.patched.bin": "9bc78ee07101db52ad18e9c5ffce64235ba245ee1ab9266adde73db859ffb775"
+    }
+}
