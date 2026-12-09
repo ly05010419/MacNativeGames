@@ -1,92 +1,87 @@
-# Hyrule Warriors: Age of Calamity on the Zelda-line runtime (bring-up)
+# Hyrule Warriors: Definitive Edition on this project's runtime (bring-up)
 
-Hyrule Warriors: Age of Calamity **1.4.1** (Koei Tecmo's KTGL on NVN, SDK 9.6.0), with the add-on content you own, running
-natively on Apple silicon Macs on the same code as Tears of the Kingdom, Animal Crossing, Super Mario Odyssey, Pokémon
-Legends: Arceus, Mario Kart 8 Deluxe and Red Dead Redemption: the game's ARM64 code rewritten ahead of time
-(`third_party/d2r`), a Horizon host (`runtime/`, much of it linked from `shared/`), and NVN rebuilt on Metal 4
-(`third_party/d2r_gfx`). No nxnative code is used: `games/aoc` (this game on nxnative's runtime) was only read for
-findings. Where each part comes from: [third_party/COPIES.md](third_party/COPIES.md). What was found and done, and how
-each step was checked: [CHANGELOG.md](CHANGELOG.md).
+Hyrule Warriors: Definitive Edition **1.0.1** (title `0100AE00096EA000`, update v65536; Koei Tecmo's KTGL on NVN,
+SDK 3.5.1) on the same code as Tears of the Kingdom, Animal Crossing, Super Mario Odyssey, Pokémon Legends: Arceus,
+Mario Kart 8 Deluxe and Red Dead Redemption: the game's ARM64 code rewritten ahead of time (`third_party/d2r`), a
+Horizon host (`runtime/`, much of it linked from `shared/`), and NVN rebuilt on Metal 4 (`third_party/d2r_gfx`).
 
-**No game content is in this repository.** You need your own base game NSP, its 1.4.1 update NSP, your add-on NSPs if
-you own them, and your own `prod.keys`. The work folder holds game data: never commit or share it.
+This folder was copied from `games/aocx` (Age of Calamity on this runtime, the same engine) and adapted; where each
+part comes from, and what was changed, is in [third_party/COPIES.md](third_party/COPIES.md). **No nxnative code is
+used, and `runtime/host`, `dmsh_xlate` and `dm/` trees are absent**: `tests/test_one_implementation.py` passes on this
+tree. The earlier port of this game (PR #2477) was built on nxnative's runtime and was closed for that reason; this is
+the rewrite the owner asked for.
 
-## Status (22 November 2026, Mac)
+What was found and how each step was measured: [CHANGELOG.md](CHANGELOG.md), sections 1–14.
 
-| Works | Evidence (screenshots through `TOTK_INPUT_FILE` `shot`) |
+**No game content is in this repository.** You need your own base game NSP, its 1.0.1 update, and your own
+`prod.keys`. The work folder holds game data: never commit or share it.
+
+## Status (9 December 2026, Mac)
+
+This is bring-up, not a playable port. One screen draws and answers the controller; nothing beyond it is shown.
+
+| Works | Evidence |
 |---|---|
-| First-start settings (difficulty, voice / text language), "Begin with these settings?", the autosave notice | headless runs, CHANGELOG |
-| The opening movies (VP9, the host's libvpx) with sound; + skips them | CHANGELOG |
-| The first battle: Link, the soldiers, the HUD and minimap; 30 fps, GPU ~2 ms a frame | `<work>/evidence/5-first-battle-link-hud-minimap.png` |
-| The game's own 30 fps (present interval 2) | logs |
+| The game boots, runs its main loop and presents frames | boot logs, CHANGELOG §12–13 |
+| The first-start difficulty prompt draws: the parchment panel, its three lines of English text, `Yes` / `No` | `DM_NVN_SHOT_FRAME=1` capture of frame 600, md5 `bc781d58…`, CHANGELOG §14 |
+| It answers a button: the D-pad moves the selection from `No` to `Yes` | frames 540 / 700 / 900 of a run with `TOTK_INPUT_SCRIPT="10:3:150"`, CHANGELOG §14 |
+| The shader upload path (a GPU copy the host still had pending) | CHANGELOG §10–11 |
+| The NVN clip-z convention: this game never calls `nvnDeviceSetDepthMode`, so the host starts at `NEAR_IS_MINUS_W` | `tests/test_depth_mode.py`, CHANGELOG §14 |
 
 | Not yet | |
 |---|---|
-| Playing the battle through (attacks, the mission's end), the title screen and menus after the prologue, saves past the first-start settings | next |
-| The iPhone / iPad app on a device | the app builds (below); not run on a device |
-| 60 fps, the app (`.app`), MNG Launcher card | later |
+| Anything past that prompt: confirming it, the title screen, the opening movie, play | next |
+| In a run with no input, frame 1800 is black again (md5 `1b38251e…`) — measured, not diagnosed | open |
+| The 3D path: nothing here measures it. One UI screen draws | open |
+| The two geometry shaders | open |
+| A control field at `+0x20` reads `0xa28`, outside `ctl_key_len`'s `0x7cc..0x880` window | open defect; its meaning is unconfirmed |
+| The preparation scripts in `scripts/` and `tests/test_aocx.py` still carry Age of Calamity's names and content | see below |
+| The iPhone / iPad profile in `ios/` is still Age of Calamity's | not adapted, not built |
+| MNG Launcher card, `.app` packaging | later |
 
-## Build (bring-up)
+## Build
+
+The runtime builds from this folder with the work folder outside the checkout:
 
 ```sh
-WORK=/absolute/path/outside/the/checkout/aocx
+WORK=/absolute/path/outside/the/checkout/hwdex
 PY=/path/to/a/venv/bin/python      # capstone, cryptography, lz4
-"$PY" scripts/build_aocx.py --work "$WORK" --base "<base 1.0.0>.nsp" --update "<1.4.1 update>.nsp" --keys prod.keys \
-    --dlc "<folder of your add-on NSPs>"
+make prepare WORK="$WORK" PY="$PY"     # the generated tables, the RomFS and font config
+make runtime WORK="$WORK" PY="$PY"     # -> $WORK/build/hwdex-native
 ```
 
-or step by step: `games/pla/scripts/extract_exefs.py --update` (the 1.4.1 ExeFS), `scripts/merge_nsp_romfs.py` (the
-merged 11.7 GB RomFS), `scripts/extract_dlc.py` (the add-ons into `extracted/aoc/<index>`), `third_party/d2r/patch_nso.py`
-on `main`, `subsdk0` and `sdk` (`DM_RULESET=native DM_PRIVATE_GATES=0`), then `make prepare runtime WORK=$WORK PY=$PY`.
+`make probe` and `make boot` run it (`./build/hwdex-native rewritten/local probe|boot` from the work folder).
+Nothing is submitted to the GPU without `TOTK_GPU_ALLOW_SUBMIT=1`.
 
-## Run a test session
+**What is not reproducible from this folder yet.** `scripts/` is still `games/aocx`'s: `build_aocx.py`,
+`prepare_aocx_shader_seed.py`, `extract_dlc.py` and `merge_nsp_romfs.py` name Age of Calamity, and
+`scripts/build_aocx.py` has not been run for this game. The work folder used for every measurement above
+(`extracted/local/romfs/romfs.bin`, `rewritten/local`) was prepared outside this tree. Making one script drive the
+extraction and rewrite for this title, and renaming what is this game's, is the next piece of work on the build side.
 
-Headless (no window: the picture goes to a layer in no window, screenshots still work), from the work folder:
+## Run a headless session
+
+From the work folder, with screenshots instead of a window:
 
 ```sh
-cd "$WORK" && TOTK_HEADLESS=1 TOTK_GPU_KEEPALIVE=0 TOTK_GPU_BUDGET_MB=4500 TOTK_PROFILE_DIR=/tmp/aocx-profile \
-  TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1 DM_PSO_MANIFEST=off \
-  TOTK_INPUT_FILE=/tmp/aocx-input.txt ./build/aocx-native rewritten/local boot
+cd "$WORK" && TOTK_HEADLESS=1 TOTK_GPU_ALLOW_SUBMIT=1 TOTK_ROMFS_MMAP=1 \
+  DM_NVN_SHOT_FRAME=1 DM_NVN_SHOT="600,900:/tmp/hwdex-f%d.png" \
+  TOTK_INPUT_SCRIPT="10:3:150" ./build/hwdex-native rewritten/local boot
 ```
 
-`TOTK_PROFILE_DIR` keeps the saves out of the player's data folder. Lines appended to the input file drive the game
-(`key 38 200`: J = A, `key 36 200`: Return = +, `shot /path.png`: the next frame, `threads`: every guest thread's wait,
-`close`: a headless run waits for the GPU to finish and exits). SIGTERM ends a headless run the same way; never kill a
-run with SIGKILL in the middle of GPU work (it left the GPU busy and its memory held after the process was gone).
-`TOTK_GPU_HANG_S` (default 10) stops the game when the GPU makes no progress that long and lists what was encoded last.
-`DM_PSO_MANIFEST=off` skips the warm-up of every seeded shader at start (82,675 libraries).
-
-## iPhone / iPad
-
-As Red Dead Redemption, Mario Kart 8 Deluxe, Odyssey and Arceus: `ios/tools/build_ipa.py` is this game's profile of the
-shared port build (`games/totk/ios/tools/build_port_ipa.py`), `ios/Sources/ios_front.m` its answers to the shared shell
-(`games/totk/ios/Sources`, `GAME_AOCX` branches), and Zelda's installer installs it. After the Mac build (step 6 of
-`scripts/build_aocx.py` makes the icon and the shader seed):
-
-```sh
-python3 games/aocx/ios/tools/build_ipa.py --work "$WORK" --out "<folder>/Age of Calamity.ipa" --image-outside \
-  --device-gpu applegpu_g14p --device-gpu applegpu_g15p
-python3 games/totk/ios/tools/install_device.py "<folder>/Age of Calamity.ipa" --device <name or UDID> \
-  --game-data "$WORK/extracted/local/romfs/romfs.bin"
-```
-
-What is this game's there:
-- **the add-on content** in GameData (`TOTK_AOC_DIR`), as Mario Kart's Booster Course Pass;
-- **no font in the app**: the game draws with its own fonts and asks for no system font;
-- **its VP9 movies** decoded by the host (the shared `movie_host.c`, libvpx built for the device);
-- **its own 30 fps**: no frame-rate choice on the phone; the picture is Odyssey's (the mode and MetalFX to the screen);
-- **the vi and oe calls** it makes are answered by the shared phone front end and its own `applet_host.c`;
-- **the shader seed** (`scripts/prepare_aocx_shader_seed.py`, `scripts/ktgl_shaders.py`): KTGL keeps its programs as GLSLC
-  outputs in the G2S and _DOK containers of its RDB data files (zlib-chunked IDRK entries) and in main: 40,727 shaders,
-  each translated for the default bind state and the 25 vertex layouts the Mac met (82,675 variants), by Odyssey's copy
-  of the Zelda line's seed tool; every one compiled for the device (`compile_seed.py`).
+`TOTK_INPUT_SCRIPT="sec:keycode:ms,…"` presses a key at a time; `TOTK_INPUT_FILE` drives a run line by line (`key`,
+`down`, `up`, `shot`, `shotn`, `passdump`, `texdump`, `flag`, `threads`). The key map is `runtime/input.c`: 38 (J) = A,
+40 = B, 36 (Return) = +, 3 (F) = D-pad Left, 17 / 4 / 5 = Up / Right / Down. The diagnostics the CHANGELOG uses are
+`DM_NVN_PASSDUMP`, `DM_NVN_PASSDUMP_ALL`, `DM_NVN_GEODUMP_VS` with `DM_NVN_CBDUMP`, `DM_NVN_TEXDUMP` and
+`TOTK_DUMP_AFTER`. Never kill a run with SIGKILL during GPU work; SIGTERM ends a headless run cleanly.
 
 ## Tests
 
-`python3 -m unittest tests.test_aocx` (from this folder; the rewriter tests need capstone and lz4, the add-on ones
-cryptography): KTGL's shader containers on synthetic files and the seed tool's game side, the rewriter's w30 jump-table
-index and leading patch area, the graphics fixes (a compute unbind keeps the graphics program, buffer copies own their
-textures, the copy image stride, c1 segments beyond 4 KB: `nvn_refl.m` compiled and run), the host answers, the headless
-layer, the add-on pins, and that the port is on the Zelda line. The repository's `tests/test_hud_panel_shared.py` lists
-this game on the shared panel, `tests/test_active_players.py` its start, and `tests/test_ios_ports_unified.py`
-(`AocxPort`, `PORTS`) keeps its iPhone / iPad app on the shared shell, build and front end.
+```sh
+python3 -m unittest discover -s tests      # from this folder: 66 tests, 2 skipped
+```
+
+They cover KTGL's shader containers and the seed tool's game side, the rewriter, the host's answers, the headless
+layer, the shader-upload fix (§10–11) and the clip-z gate (§14, `tests/test_depth_mode.py`). The repository's
+`tests/test_one_implementation.py` and `tests/test_no_game_content.py` both pass with this folder in the tree.
+`tests/test_aocx.py` is still Age of Calamity's file, kept running until it is rewritten for this game.
