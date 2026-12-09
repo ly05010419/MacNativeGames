@@ -299,6 +299,12 @@ static int input_game_command(char *line) {
         extern void dm_gfx_gpucapture_next(const char *path); dm_gfx_gpucapture_next(line + 11);
     } else if (sscanf(line, "panelshot %u %n", &code, &used) == 1 && used && code <= 3 && line[used]) {   /* "panelshot <page 0-3> <path>": the settings panel as a PNG */
         line[strcspn(line, "\r\n")] = 0; extern void runtime_settings_shot(int page, const char *path); runtime_settings_shot((int)code, line + used);
+    } else if (!strncmp(line, "window ", 7)) {   /* "window <w> <h>": the window's content in pixels, as a drag (frontend.m) */
+        unsigned w = 0, h = 0;
+        if (sscanf(line + 7, "%u %u", &w, &h) == 2) runtime_front_resize_px(w, h); else fprintf(stderr, "[acnh] window: needs <w> <h>\n");
+    } else if (!strncmp(line, "canvas ", 7)) {   /* "canvas <w> <h> [msg]": the canvas while running (game_patches.c), msg also pushes the operation mode message */
+        unsigned w = 0, h = 0; char word[8] = ""; int n = sscanf(line + 7, "%u %u %7s", &w, &h, word);
+        if (n < 2 || !runtime_acnh_canvas_set(w, h, n == 3 && !strcmp(word, "msg"))) fprintf(stderr, "[acnh] canvas %ux%u: refused\n", w, h);
     } else if (sscanf(line, "fps %u %n", &code, &used) == 1 && used && !line[used] && (code == 30 || code == 60)) {
         /* Same persisted next-launch choice as the panel; no live code/data mutation. */
         if (!runtime_frame_rate_choose((int)code)) fprintf(stderr,"[acnh-fps] requested mode unavailable or locked\n");

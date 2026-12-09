@@ -25,7 +25,13 @@ static float fakeAspect = 16.0f / 9.0f; static int fakeAspectFit;
 int runtime_aspect_fit(int on) { fakeAspectFit = on; return 0; }
 float runtime_aspect_ratio(void) { return fakeAspect; }
 int runtime_aspect_set_ratio(float r) { fakeAspect = r; return 0; }
+static int fakeCamerasTold;   /* game_patches.c runtime_aspect_changed: the ratio to the cameras already made */
+void runtime_aspect_changed(float a) { (void)a; fakeCamerasTold++; }
 int runtime_acnh_resolution(void) { return 3; }
+static unsigned fakeCanvasW, fakeCanvasH;   /* 自适应窗口分辨率's canvas (game_patches.c runtime_acnh_canvas_set) */
+int runtime_acnh_canvas_max(unsigned *w, unsigned *h) { *w = 3840; *h = 2160; return 1; }
+int runtime_acnh_canvas_set(unsigned w, unsigned h, int message) { (void)message; fakeCanvasW = w; fakeCanvasH = h; return 1; }
+int runtime_acnh_canvas_reset(void) { fakeCanvasW = 1920; fakeCanvasH = 1080; return 1; }
 _Noreturn void runtime_fail(const char *message) { fprintf(stderr, "runtime_fail: %s\n", message); abort(); }
 /* runtime/gamepad.m's setting files, in SETTINGS_TEST_DIR. */
 static char savedName[64], savedWord[16], removedName[64];

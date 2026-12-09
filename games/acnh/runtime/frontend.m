@@ -222,6 +222,16 @@ static void screenshot_request(void) {}   /* gamepad.m calls the hook; there is 
 static CGFloat drawable_scale(void){static CGFloat f=-1;if(f<0){const char *e=getenv("TOTK_DRAWABLE_SCALE");f=e?atof(e):1;if(f<0.25||f>4)f=1;}return f;}
 /* frame_rate.c: the fastest refresh rate among the connected screens (120 on a ProMotion or 120 Hz external display). */
 int runtime_display_max_hz(void){NSInteger hz=0;for(NSScreen *sc in NSScreen.screens)hz=MAX(hz,sc.maximumFramesPerSecond);return (int)hz;}
+/* game_patches.c (自适应窗口分辨率 at the start): the largest screen's pixels, the size the canvas may have to cover.
+   CoreGraphics, safe on the game's loader thread. 0 without a screen. */
+int runtime_display_max_px(unsigned *w,unsigned *h){
+ CGDirectDisplayID ids[16];uint32_t n=0;unsigned bw=0,bh=0;
+ if(CGGetActiveDisplayList(16,ids,&n)!=kCGErrorSuccess)return 0;
+ for(uint32_t i=0;i<n;i++){CGDisplayModeRef mode=CGDisplayCopyDisplayMode(ids[i]);if(!mode)continue;
+  unsigned pw=(unsigned)CGDisplayModeGetPixelWidth(mode),ph=(unsigned)CGDisplayModeGetPixelHeight(mode);CGDisplayModeRelease(mode);
+  if((double)pw*ph>(double)bw*bh){bw=pw;bh=ph;}}
+ if(!bw||!bh)return 0;*w=bw;*h=bh;return 1;
+}
 static void front_sync_drawable(void){
  NSView *v=window.contentView;if(!v||!metalLayer)return;
  CGFloat s=window.backingScaleFactor>0?window.backingScaleFactor:1,ts=drawable_scale();CGSize px=CGSizeMake(round(v.bounds.size.width*s*ts),round(v.bounds.size.height*s*ts));
@@ -229,10 +239,23 @@ static void front_sync_drawable(void){
  runtime_aspect_view(px.width,px.height);   /* 自适应窗口分辨率: the camera may take the window's shape (aspect_patch.h) */
  if(CGSizeEqualToSize(metalLayer.drawableSize,px))return;
  metalLayer.contentsScale=s;metalLayer.drawableSize=px;fprintf(stderr,"[totk] window drawable %.0fx%.0f (scale %.0f)\n",px.width,px.height,s);
+ settings_window_res_view();   /* 自适应窗口分辨率: the canvas follows (settings_game.h), as the Zelda games' */
 }
 /* The settings panel's 画面比例 (as Tears of the Kingdom's, games/totk/runtime/frontend.m): the window takes the ratio, so the
    picture (stretched over the window while a ratio is set) keeps its proportions. The chosen height is kept across picks,
    even when a wide window has to shrink to fit the screen; a manual resize sets a new height. Full screen stays. */
+/* input.c test command "window <w> <h>": the window's content at w x h pixels, as a drag would leave it (the drawable,
+   front_sync_drawable and 自适应窗口分辨率 follow); not in full screen. */
+void runtime_front_resize_px(unsigned w,unsigned h){
+ dispatch_async(dispatch_get_main_queue(), ^{
+  if(!window||(window.styleMask&NSWindowStyleMaskFullScreen)||w<64||h<64)return;
+  CGFloat s=window.backingScaleFactor>0?window.backingScaleFactor:1;NSRect old=window.frame;
+  NSRect f=[window frameRectForContentRect:NSMakeRect(0,0,w/s,h/s)];
+  f.origin=NSMakePoint(NSMinX(old),NSMaxY(old)-f.size.height);
+  [window setFrame:f display:YES];
+  fprintf(stderr,"[acnh] test: window content %ux%u pixels\n",w,h);
+ });
+}
 void runtime_front_resize_aspect(double ratio){
  if(!isfinite(ratio)||ratio<0.5||ratio>8)return;
  dispatch_async(dispatch_get_main_queue(), ^{

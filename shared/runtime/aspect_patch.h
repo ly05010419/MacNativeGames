@@ -60,6 +60,15 @@ float runtime_aspect_ratio(void) {
 }
 float runtime_aspect_start(void) { return g_aspect_named ? g_aspect_wide : 0; }   /* TOTK_ASPECT's ratio, 0 without it */
 
+/* A game whose cameras take their ratio only when made (Animal Crossing: game_patches.c) hands the new ratio to its
+   live projections here; ratio 0 = the game's own. Such a game defines ASPECT_CHANGED_HOOK before including this file
+   and gives the function; the other ports get this empty one. */
+#ifdef ASPECT_CHANGED_HOOK
+void runtime_aspect_changed(float a);
+#else
+static inline void runtime_aspect_changed(float a) { (void)a; }
+#endif
+
 /* Puts the ratio of the panel's step (and its Vert+ factor) on the data page; logs a change. */
 static void aspect_apply(void) {
     if (!g_aspect_slot) return;
@@ -71,6 +80,7 @@ static void aspect_apply(void) {
         if (a && k) fprintf(stderr, "[totk] aspect ratio %.4f, vertical view widened %.3fx (Vert+)\n", a, k);
         else if (a) fprintf(stderr, "[totk] aspect ratio %.4f\n", a);
         else fprintf(stderr, "[totk] aspect ratio 16:9 (the game's own)\n");
+        runtime_aspect_changed(a);
     }
 }
 
