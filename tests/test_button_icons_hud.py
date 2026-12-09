@@ -60,6 +60,19 @@ class ButtonGuideTextures(unittest.TestCase):
             missing = set(self.icons.HUD_TEXTURES.values()) - set(style(None))
             self.assertFalse(missing, f'{name}: no icon for {", ".join(f"U+{cp:04X}" for cp in sorted(missing))}')
 
+    def test_playstation_draws_the_face_letters_as_bare_symbols(self):
+        # a DualSense UI mod prints the action guide's petals with the icon font, whose shipping copy has no B, X or Y:
+        # the playstation styles give the four letters a symbol each, by position or by label like the face icons
+        def ink(style, ch):
+            advance, draw = style(None)[ord(ch)]
+            return self.icons.rasterize(draw, 72)
+        by_position, by_label = self.icons.STYLES['playstation'], self.icons.STYLES['playstation-label']
+        for ch in 'ABXY':
+            self.assertTrue(any(ink(by_position, ch)), ch)
+        self.assertEqual(ink(by_position, 'B'), ink(by_label, 'A'))   # Cross: B by position, A by label
+        self.assertEqual(ink(by_position, 'A'), ink(by_label, 'B'))   # Circle
+        self.assertNotIn(ord('B'), self.icons.STYLES['xbox'](None))   # other styles leave the letters alone
+
     def test_a_glyph_the_style_keeps_keeps_its_hud_texture(self):
         # the builder's layout style (tools/builder/icons_generate.py) leaves the stick-movement glyphs U+E052, U+E05E as
         # the game draws them; their HUD textures stay the game's too (the Controls page's icons stopped with KeyError 57426)
