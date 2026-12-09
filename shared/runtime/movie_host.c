@@ -1,6 +1,6 @@
 /* movie::Decoder for VP9 video on the host with libvpx.
    One file for the ports whose copies were already the same (2026-11-22): totk (and BotW, DKB, PKP from its folder), oot,
-   mkw, wonder, alc, by3, ot0, pla, tomodachi, unicorn link it as runtime/movie_host.c; its quoted includes ("runtime.h",
+   wonder, alc, by3, ot0, pla, tomodachi, unicorn link it as runtime/movie_host.c; its quoted includes ("runtime.h",
    "movie_host.h", "movie_pace.h") resolve from that link's folder, so each port builds it with its own headers. Ports
    with their own codecs or modes keep their own copy with the same pacing (tests/test_movie_pacing.py).
    TOTK's pre-rendered cutscenes (the .webm files in Event/Movie, 28 of them: VP9 profile 0, 1920x1080, 30 fps, video only) play through

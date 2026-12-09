@@ -12,7 +12,7 @@ class ArtifactPaths(unittest.TestCase):
     def test_external_output_and_all_source_aliases(self):
         result = subprocess.check_output(["git", "-C", str(ROOT), "worktree", "list", "--porcelain"], text=True)
         roots = [Path(line[9:]) for line in result.splitlines() if line.startswith("worktree ")]
-        for game in ("pla", "xcx", "mkw"):
+        for game in ("pla", "xcx"):   # and mkw until it was removed (2026-12-07)
             path = ROOT / f"games/{game}/scripts/{game}_artifact_paths.py"
             spec = importlib.util.spec_from_file_location(game + "_paths", path)
             module = importlib.util.module_from_spec(spec)

@@ -1946,13 +1946,7 @@ def keep_game_data(new, old, *, verify=app_seal_valid, _moves=None):
                    for rel in ('Contents/_CodeSignature/CodeResources', 'Contents/Info.plist')):
             continue
         if bundle.name.startswith('GameData-'):
-            if bundle.name in ('GameData-ss.bundle', 'GameData-worldend.bundle'):
-                # SS and Worldend store verified directory trees, whose complete file hashes are
-                # sealed in files.json (ss_bundle.signed_bundle), rather than romfs.bin.
-                manifest = 'Contents/Resources/files.json'
-                if not (before/manifest).is_file() or (before/manifest).read_bytes() != (bundle/manifest).read_bytes():
-                    continue
-            elif not (before / image).is_file() or (before / image).stat().st_size != (bundle / image).stat().st_size:
+            if not (before / image).is_file() or (before / image).stat().st_size != (bundle / image).stat().st_size:
                 continue
         fresh = new.with_name(f'{new.name}.{bundle.name}.fresh')   # outside the app: anything extra in it fails the seal
         if fresh.exists():
@@ -2420,7 +2414,7 @@ def recorded_work_folder(app, name, volumes=Path('/Volumes'), mounted=os.path.is
         if Path(recorded).parent.is_dir():
             return Path(recorded), 'recorded by the app; it was deleted, so it is made again there'
         # The folder it was in is gone too. On a disk that is connected that is only a larger deletion, and the folder is
-        # made again where it was (2026-11-25: /Volumes/mac-win/app/build/oot, deleted with build/ while the disk stayed
+        # made again where it was (2026-11-25: <drive>/app/build/oot, deleted with build/ while the disk stayed
         # connected, was taken for a disk that is not connected and the Launcher could not update the game). Only a
         # path on a volume that is not mounted is the error: making it would put a folder on the system disk under the
         # volume's name.
@@ -2507,11 +2501,14 @@ def carried_rewritten_words(version):
     return (BOTW if version.startswith('botw') else GAME) / f'assets/rewritten-words/{version}.bin'
 
 
-def write_rewritten_words(retail, res, version, game):
+def write_rewritten_words(retail, res, version, game, python, logs):
     """The cheats' record of the words of main the app changed (scripts/rewritten_words.py, read by runtime/cheats.c: a
     cheat writes main's code only over retail words). Tears of the Kingdom and Breath of the Wild, the games with the 金手指
     page. retail: the verified retail main of the work folder, compared with the app's own rewritten image; without it
-    (a work folder made again from the app), the carried record of the same image (carried_rewritten_words)."""
+    (a work folder made again from the app), the carried record of the same image (carried_rewritten_words).
+    python: the work folder's environment (prepare_work: requirements.txt), which reads the retail main's LZ4-compressed
+    segments; this process may be MNG Launcher's own Python, standard library only: reading it here stopped every update
+    and build of both games on Launcher 1.2.2 and 1.2.3 (#2516, tests/test_rewritten_words.py WithTheLaunchersPython)."""
     if game not in ('totk', 'botw'):
         return
     import rewritten_words
@@ -2521,7 +2518,8 @@ def write_rewritten_words(retail, res, version, game):
         say(f'   no {patched}: no cheat record, so cheats will not change main\'s code')
         return
     if retail.is_file():
-        count = rewritten_words.write(retail, patched, out)
+        run([python, GAME / 'scripts/rewritten_words.py', retail, patched, out], logs / 'rewritten-words.log')
+        count = len(rewritten_words.decode(out.read_bytes())[1])
         say(f'   cheats: {count} words of main are the app\'s own (main.rewritten-words)')
         return
     carried = carried_rewritten_words(version)
@@ -2561,7 +2559,7 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
     for rel in files:
         clone(tree / rel, res / rel)
     write_main_build_id(tree / f'extracted/{version}/exefs/main', res / f'extracted/{version}/exefs/main.build-id')
-    write_rewritten_words(tree / f'extracted/{version}/exefs/main', res, version, game)
+    write_rewritten_words(tree / f'extracted/{version}/exefs/main', res, version, game, tree / '.venv/bin/python', logs)
     for rel in (f'extracted/{version}/romfs-patches', f'extracted/{version}/romfs-patches-out', 'extracted/firmware/shared-fonts'):
         if (tree / rel).is_dir():   # Breath of the Wild has no RomFS overlays
             copy_tree(tree / rel, res / rel)

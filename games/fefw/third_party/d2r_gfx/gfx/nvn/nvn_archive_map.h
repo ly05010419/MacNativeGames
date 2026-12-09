@@ -3,7 +3,7 @@
 
    Metal opens an MTLBinaryArchive through -[NSData initWithContentsOfURL:options:error:] with NSDataReadingMappedIfSafe,
    and Foundation counts a file on an external drive on USB as unsafe to map: the whole archive is read into allocated
-   memory and stays for the run. Ocarina of Time from /Volumes/开发 (USB, external): 2,946 NSData of 5.9 GB in the heap for
+   memory and stays for the run. Ocarina of Time from an external USB drive: 2,946 NSData of 5.9 GB in the heap for
    its 3,129 archive files (5.7 GB), a footprint of 18.2 GB on a 16 GB Mac. On the internal disk the same files are mapped:
    clean pages the system can drop, not counted in the footprint. MTLBinaryArchiveDescriptor takes only a URL, so while the
    host opens an archive (arch_map_begin / arch_map_end around newBinaryArchiveWithDescriptor) that public NSData method asks

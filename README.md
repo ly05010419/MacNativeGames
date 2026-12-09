@@ -36,7 +36,6 @@ that runtime in [`games/oot`](games/oot/README.md).
 | The Legend of Zelda: Ocarina of Time | update 131072 | Mac | Playable from the title into Kokiri Forest and the village on an M4, not played through; resolution, MetalFX upscaling, frame lock and frame interpolation in the settings panel; [`games/oot`](games/oot/README.md), [install](games/oot/docs/install.md) |
 | Donkey Kong Bananza | update 458752 | Mac | Playable, early; not fully tested. Builds from a `.nup` or a dump folder, with its add-on content (Emerald Rush loads; not played through) |
 | Pokémon Pokopia | 2.0.1 | Mac | Early: plays its opening into the first area (scripted test, not fully played). |
-| Mario Kart World | 1.0.0 | Mac | Community port, experimental; [build instructions](games/mkw/README.md) |
 | Fire Emblem: Fortune's Weave | 1.1.1 (update 131072) | Mac | Community port, early; builds from a `.nup` or dump folder via MNG Launcher or `build_app.py`; live 720p/1080p/2K/4K native & MetalFX modes; [`games/fefw`](games/fefw/README.md) |
 
 Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `build_app.py`. Not yet: iPhone / iPad (a build path for Ocarina of Time is being tested), add-on content other than Bananza's.
@@ -53,16 +52,14 @@ Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `buil
 | Super Mario Bros. Wonder | 1.0.0, 1.2.1 | Mac | Community port, early; built from MNG Launcher | [`games/wonder`](games/wonder/README.md) |
 | Pokémon Legends: Arceus | 1.1.1 | Mac | Community port, early; built from MNG Launcher | [`games/pla`](games/pla/README.md) |
 | Ori and the Blind Forest: Definitive Edition | 1.0.1 | Mac | Community port; built from MNG Launcher | [`games/ori`](games/ori/README.md) |
-| Super Mario Party Jamboree | 2.3.0 | Mac | Community port, experimental | [`games/jamboree`](games/jamboree/README.md) |
-| WORLDEND SYNDROME | 1.0.0 | Mac | Community port, experimental | [`games/worldend`](games/worldend/README.md) |
 | Mario vs. Donkey Kong | 1.0.1 | Mac | Community port, early; built from MNG Launcher | [`games/mvdk`](games/mvdk/README.md) |
 | Metroid Dread | 2.1.0 (base + update) | Mac (validated); iPhone / iPad scripts updated, not yet built or validated on 2.1.0 | Community port, early | [`games/dread`](games/dread/README.md) |
 | Unicorn Overlord (Asian release) | 1.05 | Mac | Community port, early; DLC optional; built from MNG Launcher | [`games/unicorn`](games/unicorn/README.md) |
 | The Legend of Zelda: Echoes of Wisdom | 1.1.0 | Mac | Community port, early; an app, built from MNG Launcher | [`games/eow`](games/eow/README.md) |
 | Animal Crossing: New Horizons | 1.2.1; 3.0.1, 3.0.3 (experimental) | Mac | Community port; 3.0.3 builds from MNG Launcher, 60 FPS, 120 FPS on a 120 Hz screen | [`games/acnh`](games/acnh/README.md) |
 | Octopath Traveler 0 | 1.0.3, 1.0.4, 1.0.5 | Mac | Community port, work in progress; built from MNG Launcher | [`games/ot0`](games/ot0/README.md) |
-| Hyrule Warriors: Age of Calamity | 1.3.0, 1.4.1 | Mac | Community port, experimental. A rewrite on the Zelda runtime (1.4.1) reaches the first battle at 30 fps; it has no Mac app yet | [`games/aoc`](games/aoc/README.md), [`games/aocx`](games/aocx/README.md) |
-| Mario Kart 8 Deluxe | 4.0.1 | Mac | Community port, early. A rewrite on the Zelda runtime plays VS and Grand Prix races at 60 fps; it has no Mac app yet | [`games/mk8d`](games/mk8d/README.md), [`games/mk8dx`](games/mk8dx/README.md) |
+| Hyrule Warriors: Age of Calamity | 1.4.1 | Mac | Community port, experimental, on the Zelda runtime; reaches the first battle at 30 fps; it has no Mac app yet | [`games/aocx`](games/aocx/README.md) |
+| Mario Kart 8 Deluxe | 4.0.1 | Mac | Community port, early, on the Zelda runtime; plays VS and Grand Prix races at 60 fps; it has no Mac app yet | [`games/mk8dx`](games/mk8dx/README.md) |
 | Kirby and the Forgotten Land | 1.0.0 | Mac | Community port, early; built from MNG Launcher | [`games/kirby`](games/kirby/README.md) |
 | Luigi's Mansion 3 | 1.2.0 | Mac | Community port, work in progress; playable; built from MNG Launcher | [`games/lm3`](games/lm3/README.md) |
 | Astral Chain | 1.0.1 | Mac | Community port, work in progress; the first frame is presented and the title flow runs; built from MNG Launcher | [`games/alc`](games/alc/README.md) |
@@ -70,8 +67,6 @@ Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `buil
 | Pokémon Violet | 4.0.0 | Mac | Community port, work in progress; built from MNG Launcher | [`games/pokesv`](games/pokesv/README.md) |
 | Xenoblade Chronicles X: Definitive Edition | 1.0.0; 2.0.0 (diagnostic) | Mac | Community diagnostic host, early field gameplay; external work folder required | [`games/xcx`](games/xcx/README.md) |
 | Tomodachi Life: Living the Dream | 1.0.0 | Mac | Community port, experimental | [`games/tomodachi`](games/tomodachi/README.md) |
-| The Legend of Zelda: Link's Awakening | 1.1.0 | Mac | Community port, experimental | [`games/la`](games/la/README.md) |
-| The Legend of Zelda: Skyward Sword HD | 1.0.1 | Mac | Community port, experimental | [`games/ss`](games/ss/README.md) |
 | Teenage Mutant Ninja Turtles: Shredder's Revenge | 1.0.0 | Mac; iPad target | Community port, experimental; not yet validated as a complete game | [`games/tmnt`](games/tmnt/README.md) |
 | Persona 5 Royal | 1.0.2 | Mac | Early: title, menus and the opening casino at the game's 30 fps, as a Mac app; battles and longer saves not tested; built from MNG Launcher | [`games/p5r`](games/p5r/README.md) |
 | The Witcher 3: Wild Hunt | 4.04b | Mac | Bring-up: the first in-engine scene, and gameplay at Kaer Morhen from a save, at 30 fps; no Mac app yet | [`games/w3`](games/w3/README.md) |
@@ -79,7 +74,7 @@ Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `buil
 
 Community ports keep their own runtime, graphics layer and scripts in their folder.
 
-**MNG Launcher** builds Tears of the Kingdom, Breath of the Wild, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3 and Persona 5 Royal. Launcher 1.1.3 also builds Skyward Sword HD and WORLDEND SYNDROME; later releases do not. Every other game here is built with the steps in its folder.
+**MNG Launcher** builds Tears of the Kingdom, Breath of the Wild, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal and Fire Emblem: Fortune's Weave. Every other game here is built with the steps in its folder.
 
 ### VR: Tears of the Kingdom and Breath of the Wild on a Meta Quest 3 (6DoF)
 
@@ -130,7 +125,7 @@ repository.
 > [!TIP]
 > **Every shader in the shared list is ready before you play.** On a Mac the game does not stop to compile it, and on an iPhone or iPad nothing is missing from the picture. The more places players cover, the smoother the game gets for everyone.
 
-The [shared shader list](docs/shader-list.md) now holds **18,707 shader variants** (14,899 shaders) from the Mac, iPhone and iPad: only states a build does not make by itself, since every build makes each shader's default variant. Every build makes them from the player's own game files, so the list holds identifiers only, never game data. Helping takes no setup:
+The [shared shader list](docs/shader-list.md) now holds **18,732 shader variants** (14,914 shaders) from the Mac, iPhone and iPad: only states a build does not make by itself, since every build makes each shader's default variant. Every build makes them from the player's own game files, so the list holds identifiers only, never game data. Helping takes no setup:
 
 1. **Play.** Every build carries each shader of the game for its default bind state. When your game meets a shader in a state that variant does not serve, or builds a render pipeline the app's list lacks, it notes it in `shader-list-contribution.txt`; default variants are never noted.
 2. **Once the file holds 100 new rows (shaders and pipelines together), the game asks you one question before it starts**, the same on a Mac, iPhone and iPad. With "Contribute shaders" the game sends the rows over HTTPS to the shader inbox ([mac-native-games.com](https://mac-native-games.com)) on its own, shortly after it starts and then every half hour, and never interrupts your play. "Don't contribute" sends nothing. The switch in Settings changes your answer at any time.
@@ -148,29 +143,44 @@ It is **on by default**. To turn it off: on a Mac, **MNG Launcher › Settings�
 
 ## What's new
 
+- **2026-12-07: One runtime.** The experimental ports that ran on a second, separate runtime (nxnative's) are removed:
+  Super Mario Party Jamboree, Link's Awakening, Skyward Sword HD, WORLDEND SYNDROME, Mario Kart World, and the first ports of
+  Age of Calamity and Mario Kart 8 Deluxe. Those two stay as their ports on the Zelda runtime ([games/aocx](games/aocx/README.md),
+  [games/mk8dx](games/mk8dx/README.md)).
+- **2026-12-06: Tears of the Kingdom's blueprint page (Mac).** Pick a blueprint shared on the website, or a `.cai` file on your Mac,
+  choose its place in the game's Autobuild history, and it goes into the running game, no restart; your own are shared from the same page.
+- **2026-12-05: More pages in the settings panel (Mac).** Tears of the Kingdom: cheats, TKMM mods and picture clarity (lighter fog,
+  sky haze and bloom, applied with a restart). Breath of the Wild: cheats, and BCML mod packages merged with your own files.
+  Ocarina of Time: model select, the characters of OoT Character Select.
+- **2026-12-04: Fire Emblem: Fortune's Weave (Switch 2) on Mac, early, built from MNG Launcher** ([games/fefw](games/fefw/README.md)).
+  Ocarina of Time has a Mods page: data mods, and code mods through the build.
+- **2026-12-02: A 45 fps frame lock** in Tears of the Kingdom, Breath of the Wild, Ocarina of Time, Bananza and Pokopia.
+  MNG Launcher shows box covers it downloads from GameTDB on your Mac; the app itself carries no game art.
+- **2026-12-01: MNG Launcher is open source again** ([launcher/](launcher/README.md)) and builds fourteen more games (the list is
+  under the game tables). Breath of the Wild 1.9.0 gets the memory saver mode, on by default.
+- **2026-11-30: Start in full screen** with `--fullscreen`, `MNG_FULLSCREEN` or `fullscreen.txt` (Tears of the Kingdom, Breath of
+  the Wild, Bananza, Pokopia, Ocarina of Time).
+- **2026-11-29: Animal Crossing: New Horizons save sync** through a folder you choose, on Mac, iPhone and iPad.
+- **2026-11-28: HDR and MetalFX frame interpolation run together (Mac).**
+- **2026-11-25: HDR / EDR in Breath of the Wild 1.9.0 (Mac).**
 - **2026-11-23: Donkey Kong Bananza builds from a `.nup` or a dump folder, with its add-on content (Mac).** Emerald Rush loads from your own files; it has not been played through.
 - **2026-11-23: Pokémon Pokopia's picture is no longer too dark (Mac).**
 - **2026-11-23: Persona 5 Royal 1.0.2 and The Witcher 3 4.04b on Mac, early.** Persona 5 Royal reaches the opening casino as a Mac app ([games/p5r](games/p5r/README.md)); The Witcher 3 plays at Kaer Morhen from a save, without an app yet ([games/w3](games/w3/README.md)).
 - **2026-11-22: 明星三缺一 2013 on Mac, early.** It plays a game of mahjong as a Mac app ([games/mj2013](games/mj2013/README.md)).
 - **2026-11-22: Age of Calamity and Mario Kart 8 Deluxe have rewrites on the Zelda runtime, without an app yet** ([games/aocx](games/aocx/README.md), [games/mk8dx](games/mk8dx/README.md)).
 - **2026-11-22: Breath of the Wild's Game Over title and cutscene name cards no longer show the wrong characters.**
-- **2026-11-14: WORLDEND SYNDROME 1.0.0 on Mac, experimental.** Built from your own base files; title through ADV, saves and the first loop were played ([games/worldend](games/worldend/README.md)).
 - **2026-11-13: experimental TMNT Mac source port.** Private-input build tools and host source are available under [`games/tmnt`](games/tmnt/README.md); complete playability and iOS are not validated.
 - **2026-11-11: Rankings, an anonymous frame-rate board (Tears of the Kingdom, Breath of the Wild, Ocarina of Time, Mac).**
   A settings tab of its own (key 1) shows the latest board, one group per frame lock and interpolation setting. **Join the
   board** is off by default and never asked; once on, the session is kept on your Mac every 5 minutes and sent at start and
   every 30 minutes; your own row is green and everyone shows as an anonymous name ([controls](docs/controls.md)).
   Shader contributions are now sent at start and every 30 minutes as well.
-- **2026-11-11: The Legend of Zelda: Skyward Sword HD 1.0.1 on Mac, experimental.** Built from your own files; checked from a new file
-  through the opening, about 59 fps; the corner box (key 1) shows FPS, timing and shaders built on demand ([games/ss](games/ss/README.md)).
 - **2026-11-10: The Legend of Zelda: Ocarina of Time (Switch 2) on the Mac.** Build it from your own dump (a `.nup` file or a
   dump folder with update 131072) with `build_app.py`; no keys needed. On an M4 it plays from the title into Kokiri Forest and the
   village, about 81–83 fps standing in the village at 720p or 1080p (from 720p); 720p is the default. The settings panel (key 1) has the resolution,
   the upscaler (MetalFX or the game's own), a frame lock and MetalFX frame interpolation ([games/oot](games/oot/README.md),
   [install](games/oot/docs/install.md)).
 - **2026-11-09: experimental Xenoblade Chronicles X 2.0.0 Mac diagnostic.** Separate integrity pins, cumulative update merge and version-aware packaging; original 30 FPS by default, opt-in checked 60/120 timing experiment awaiting broader acceptance ([details](games/xcx/README.md#update-200-mac-diagnostic)).
-- **2026-11-08: The Legend of Zelda: Link's Awakening 1.1.0 on Mac, experimental.** Built from your own files; played by hand around Mabe Village ([games/la](games/la/README.md)).
-- **2026-11-07: Hyrule Warriors: Age of Calamity builds from update 1.4.1 as well as 1.3.0 on Mac, experimental.** The builder takes the version from the extracted game folder ([`games/aoc`](games/aoc/README.md)).
 - **2026-11-03: optional SMAA and FXAA Quality for Tears of the Kingdom 1.4.3 on Mac.** Choose the method and its quality separately on the Effects page; the game's original FXAA remains the default ([controls](docs/controls.md)).
 - **2026-11-03: the first Switch 2 games, experimental.** Donkey Kong Bananza plays on the Mac from a development build;
   Pokémon Pokopia plays its opening into the first area (scripted test). Pokopia 2.0.1 packages as a Mac app from your
@@ -256,7 +266,6 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 塞尔达传说 时之笛 | 更新 131072 | Mac | 在 M4 上从标题玩进科奇里森林和村子，没有通关；设置面板里有分辨率、MetalFX 放大、锁帧和补帧；[`games/oot`](games/oot/README.md)，[安装](games/oot/docs/install.zh-CN.md) |
 | 大金刚 Bananza | 更新 458752 | Mac | 初步可玩，早期，未完整测试。可以用 `.nup` 或导出目录打包，带追加内容（Emerald Rush 能加载，没有玩通） |
 | 宝可梦 Pokopia | 2.0.1 | Mac | 早期：能玩过开场进到第一个区域（脚本测试，没有完整玩过）。 |
-| 马力欧卡丁车 世界 | 1.0.0 | Mac | 社区移植，实验性；[构建说明](games/mkw/README.md) |
 | 火焰纹章：万缕千丝 | 1.1.1（更新 131072） | Mac | 社区移植，早期；可通过 MNG Launcher 或 `build_app.py` 从 `.nup` / 导出目录打包，支持 720p/1080p/2K/4K 原生与 MetalFX 热切换；[`games/fefw`](games/fefw/README.md) |
 
 时之笛、大金刚 Bananza 和 Pokopia 可以用 `build_app.py` 打包成 Mac App。还没有：iPhone / iPad（时之笛的打包路径在测试中）、大金刚以外的追加内容。
@@ -273,16 +282,14 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 超级马力欧兄弟 惊奇 | 1.0.0、1.2.1 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/wonder`](games/wonder/README.md) |
 | 宝可梦传说 阿尔宙斯 | 1.1.1 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/pla`](games/pla/README.md) |
 | 奥日与黑暗森林 终极版 | 1.0.1 | Mac | 社区移植；可在 MNG Launcher 里打包 | [`games/ori`](games/ori/README.md) |
-| 超级马力欧派对 空前盛会 | 2.3.0 | Mac | 社区移植，实验 | [`games/jamboree`](games/jamboree/README.md) |
-| WORLDEND SYNDROME | 1.0.0 | Mac | 社区移植，实验 | [`games/worldend`](games/worldend/README.md) |
 | 马力欧 vs. 大金刚 | 1.0.1 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/mvdk`](games/mvdk/README.md) |
 | 密特罗德 生存恐惧 | 2.1.0（本体 + 更新） | Mac（已验证）；iPhone / iPad 脚本已更新，尚未在 2.1.0 上构建或验证 | 社区移植，早期 | [`games/dread`](games/dread/README.md) |
 | 圣兽之王（亚洲版） | 1.05 | Mac | 社区移植，早期；DLC 可选；可在 MNG Launcher 里打包 | [`games/unicorn`](games/unicorn/README.md) |
 | 塞尔达传说 智慧的再现 | 1.1.0 | Mac | 社区移植，早期；有 App，可在 MNG Launcher 里打包 | [`games/eow`](games/eow/README.md) |
 | 集合啦！动物森友会 | 1.2.1；3.0.1、3.0.3（实验性） | Mac | 社区移植；3.0.3 可在 MNG Launcher 里打包，60 帧，120 Hz 屏幕上 120 帧 | [`games/acnh`](games/acnh/README.md) |
 | 歧路旅人0 | 1.0.3、1.0.4、1.0.5 | Mac | 社区移植，开发中；可在 MNG Launcher 里打包 | [`games/ot0`](games/ot0/README.md) |
-| 塞尔达无双 灾厄启示录 | 1.3.0、1.4.1 | Mac | 社区移植，实验。塞尔达运行时上的重写版（1.4.1）能打到第一场战斗，30 帧，还没有 Mac App | [`games/aoc`](games/aoc/README.md)、[`games/aocx`](games/aocx/README.md) |
-| 马力欧卡丁车8 豪华版 | 4.0.1 | Mac | 社区移植，早期。塞尔达运行时上的重写版能跑对战和大奖赛，60 帧，还没有 Mac App | [`games/mk8d`](games/mk8d/README.md)、[`games/mk8dx`](games/mk8dx/README.md) |
+| 塞尔达无双 灾厄启示录 | 1.4.1 | Mac | 社区移植，实验，塞尔达运行时；能打到第一场战斗，30 帧，还没有 Mac App | [`games/aocx`](games/aocx/README.md) |
+| 马力欧卡丁车8 豪华版 | 4.0.1 | Mac | 社区移植，早期，塞尔达运行时；能跑对战和大奖赛，60 帧，还没有 Mac App | [`games/mk8dx`](games/mk8dx/README.md) |
 | 星之卡比 探索发现 | 1.0.0 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/kirby`](games/kirby/README.md) |
 | 路易吉洋馆3 | 1.2.0 | Mac | 社区移植，开发中；可以玩；可在 MNG Launcher 里打包 | [`games/lm3`](games/lm3/README.md) |
 | 异界锁链 | 1.0.1 | Mac | 社区移植，开发中；能出第一帧，标题流程能走；可在 MNG Launcher 里打包 | [`games/alc`](games/alc/README.md) |
@@ -290,8 +297,6 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 宝可梦 紫 | 4.0.0 | Mac | 社区移植，开发中；可在 MNG Launcher 里打包 | [`games/pokesv`](games/pokesv/README.md) |
 | 异度神剑 X 终极版 | 1.0.0；2.0.0（诊断） | Mac | 社区诊断宿主，首区域可探索；需要外部工作目录 | [`games/xcx`](games/xcx/README.md) |
 | 朋友收集 梦想生活 | 1.0.0 | Mac | 社区移植，实验性 | [`games/tomodachi`](games/tomodachi/README.md) |
-| 塞尔达传说 织梦岛 | 1.1.0 | Mac | 社区移植，实验性 | [`games/la`](games/la/README.md) |
-| 塞尔达传说 御天之剑 HD | 1.0.1 | Mac | 社区移植，实验性 | [`games/ss`](games/ss/README.md) |
 | 忍者神龟：施莱德的复仇 | 1.0.0 | Mac；有 iPad 目标 | 社区移植，实验性；还没有作为完整游戏验证过 | [`games/tmnt`](games/tmnt/README.md) |
 | 女神异闻录 5 皇家版 | 1.0.2 | Mac | 早期：标题、菜单和开场赌场，游戏原本的 30 帧，有 Mac App；战斗和长时间存读档没测；可在 MNG Launcher 里打包 | [`games/p5r`](games/p5r/README.md) |
 | 巫师 3：狂猎 | 4.04b | Mac | 开发中：第一个引擎内场景，以及读档后在凯尔莫罕游玩，30 帧；还没有 Mac App | [`games/w3`](games/w3/README.md) |
@@ -299,7 +304,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 
 社区移植的游戏各自在自己的目录里带一份运行时、图形层和脚本。
 
-**MNG Launcher** 能打包：王国之泪、旷野之息、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版。Launcher 1.1.3 还能打包御天之剑 HD 和 WORLDEND SYNDROME，之后的版本不再包含。其余游戏按各自目录里的步骤构建。
+**MNG Launcher** 能打包：王国之泪、旷野之息、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版、火焰纹章：万缕千丝。其余游戏按各自目录里的步骤构建。
 
 ### VR：在 Meta Quest 3 里玩王国之泪和旷野之息（6DoF）
 
@@ -343,7 +348,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 > [!TIP]
 > **公共清单里的每个着色器，开玩之前就已经准备好。** Mac 上不用停下来现场编译，iPhone 和 iPad 上画面也不会缺东西。大家玩过的地方越多，所有人玩得越流畅。
 
-[公共着色器清单](docs/shader-list.md)现在有 **18,707 个着色器变体**（14,899 个着色器），来自 Mac、iPhone 和 iPad：只收打包自己做不出的状态，因为每次打包都会给每个着色器做好默认变体。每次打包都用玩家自己的游戏文件生成，所以清单里只有标识，不含任何游戏数据。参与不需要任何设置：
+[公共着色器清单](docs/shader-list.md)现在有 **18,732 个着色器变体**（14,914 个着色器），来自 Mac、iPhone 和 iPad：只收打包自己做不出的状态，因为每次打包都会给每个着色器做好默认变体。每次打包都用玩家自己的游戏文件生成，所以清单里只有标识，不含任何游戏数据。参与不需要任何设置：
 
 1. **照常玩。** 每次打包都会把游戏里每个着色器按默认绑定状态各备一份。游戏遇到默认那份用不了的状态，或者建了 App 清单里没有的渲染管线，才会记进 `shader-list-contribution.txt`；默认变体不记。
 2. **着色器和管线合计攒够 100 条后，游戏在启动前问你一个问题**，Mac、iPhone、iPad 都一样。选“贡献着色器”，游戏会自己通过 HTTPS 把这些条目发到着色器收件箱（[mac-native-games.com](https://mac-native-games.com)）：启动后不久发一次，之后每半小时一次，不打扰游玩。选“不贡献”就什么都不发。随时可以在“设置”里的开关改。
@@ -361,13 +366,29 @@ MNG Launcher 和每个游戏**每天最多上报一次**到 [mac-native-games.co
 
 ## 更新说明
 
+- **2026-12-07：只保留一套运行时。** 跑在另一套独立运行时（nxnative 的）上的几个实验移植已删除：超级马力欧派对 空前盛会、
+  织梦岛、御天之剑 HD、WORLDEND SYNDROME、马力欧赛车 世界，以及灾厄启示录和马力欧卡丁车 8 豪华版的第一版移植。这两款保留
+  塞尔达运行时上的版本（[games/aocx](games/aocx/README.md)、[games/mk8dx](games/mk8dx/README.md)）。
+- **2026-12-06：王国之泪的蓝图页（Mac）。** 选网站上别人分享的蓝图，或者你 Mac 上的 `.cai` 文件，再选放进游戏“自动建造”
+  历史的哪个位置，直接导入正在运行的游戏，不用重启；你自己的蓝图也在这一页分享。
+- **2026-12-05：设置面板加了几页（Mac）。** 王国之泪：金手指、TKMM 模组、画面清晰度（雾、天空霾和泛光调淡，重启后生效）。
+  旷野之息：金手指，BCML 模组包和你自己的文件合并。时之笛：模型选择，可以换成 OoT Character Select 里的角色。
+- **2026-12-04：火焰纹章：万缕千丝（Switch 2）登陆 Mac，早期，可用 MNG Launcher 打包**（[games/fefw](games/fefw/README.md)）。
+  时之笛有了模组页：数据模组直接用，代码模组在打包时加入。
+- **2026-12-02：45 帧锁帧**（王国之泪、旷野之息、时之笛、大金刚 Bananza、Pokopia）。MNG Launcher 的盒子封面在你的 Mac 上从
+  GameTDB 下载，App 本身不带任何游戏图片。
+- **2026-12-01：MNG Launcher 重新开源**（[launcher/](launcher/README.md)），又能多打包 14 个游戏（名单在游戏表格下面）。
+  旷野之息 1.9.0 有了省内存模式，默认开。
+- **2026-11-30：全屏启动**：`--fullscreen`、`MNG_FULLSCREEN` 或 `fullscreen.txt`（王国之泪、旷野之息、大金刚 Bananza、Pokopia、时之笛）。
+- **2026-11-29：集合啦！动物森友会的存档同步**：通过你选的文件夹，Mac、iPhone、iPad 都能用。
+- **2026-11-28：HDR 和 MetalFX 补帧可以同时开（Mac）。**
+- **2026-11-25：旷野之息 1.9.0 支持 HDR / EDR（Mac）。**
 - **2026-11-23：大金刚 Bananza 可以用 `.nup` 或导出目录打包，带追加内容（Mac）。** Emerald Rush 能从你自己的文件加载，还没有玩通。
 - **2026-11-23：修复宝可梦 Pokopia 画面偏暗（Mac）。**
 - **2026-11-23：女神异闻录 5 皇家版 1.0.2 和巫师 3 4.04b 登陆 Mac，早期。** 女神异闻录 5 皇家版有 Mac App，能玩到开场赌场（[games/p5r](games/p5r/README.md)）；巫师 3 能读档在凯尔莫罕游玩，还没有 App（[games/w3](games/w3/README.md)）。
 - **2026-11-22：明星三缺一 2013 登陆 Mac，早期。** 有 Mac App，能打一局麻将（[games/mj2013](games/mj2013/README.md)）。
 - **2026-11-22：灾厄启示录和马力欧卡丁车 8 豪华版有了塞尔达运行时上的重写版，还没有 App**（[games/aocx](games/aocx/README.md)、[games/mk8dx](games/mk8dx/README.md)）。
 - **2026-11-22：修复旷野之息“游戏结束”字样和过场人名卡显示成别的字。**
-- **2026-11-14：WORLDEND SYNDROME 1.0.0 登陆 Mac，实验性。** 用你自己的本体文件打包；从标题玩过 ADV、存档和第一周目循环（[games/worldend](games/worldend/README.md)）。
 - **2026-11-11：排行榜，匿名的帧率榜单（王国之泪、旷野之息、时之笛，Mac）。** 设置面板（按 1）里单独一个标签页显示最新榜单，
   按锁帧和补帧设置分组。**我要上榜**默认关，不弹窗询问；打开后每 5 分钟在本机记一次这局的成绩，开机时和每 30 分钟上传；
   你自己那一行是绿色，所有人都只显示匿名玩家名（[操作与设置](docs/controls.zh-CN.md)）。着色器贡献也改为开机时和每 30 分钟上传。
@@ -377,10 +398,6 @@ MNG Launcher 和每个游戏**每天最多上报一次**到 [mac-native-games.co
   （[games/oot](games/oot/README.md)、[安装](games/oot/docs/install.zh-CN.md)）。
 - **2026-11-09：异度神剑 X 2.0.0 的 Mac 诊断版，实验性。** 单独的完整性校验、累积更新合并、按版本打包；默认保持原版
   30 FPS，可选的 60 / 120 帧时间实验还在等更多人验收（[详情](games/xcx/README.md#update-200-mac-diagnostic)）。
-- **2026-11-08：塞尔达传说 织梦岛 1.1.0 登陆 Mac，实验性。** 用你自己的游戏文件打包；在梅贝村一带手动玩过
-  （[games/la](games/la/README.md)）。
-- **2026-11-07：塞尔达无双 灾厄启示录除了 1.3.0，也能用 1.4.1 更新打包（Mac，实验性）。** 打包时从解包出的游戏目录
-  读取版本（[`games/aoc`](games/aoc/README.md)）。
 - **2026-11-03：王国之泪 1.4.3 在 Mac 上可选 SMAA 和 FXAA Quality。** 在效果页分别选择抗锯齿方式和质量；默认仍是
   游戏原版的 FXAA（[操作与设置](docs/controls.zh-CN.md)）。
 - **2026-11-03：第一批 Switch 2 游戏，实验性。** 大金刚 Bananza 用开发构建可以在 Mac 上玩；宝可梦 Pokopia 能玩过开场

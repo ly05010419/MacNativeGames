@@ -15,7 +15,7 @@ def load(game):
     return module
 
 
-COPIES = {game: load(game) for game in ('totk', 'oot', 'mkw')}   # each game's own copy
+COPIES = {game: load(game) for game in ('totk', 'oot')}   # each game's own copy (and mkw's until 2026-12-07)
 
 
 class WalkTests(unittest.TestCase):

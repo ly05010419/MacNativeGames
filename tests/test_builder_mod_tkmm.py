@@ -15,11 +15,12 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+from local_paths import artifact
 from test_builder_mod_library import Base, REPO
 from tools.builder import mod_add, mod_find, mod_library, mod_tkmm
 
 PROGRAM = REPO / mod_tkmm.PROGRAM
-APP = Path(os.environ.get('MNG_TKMM_TEST_APP', '/Volumes/开发/MacNativeGames-artifacts/keep/apps/Tears of the Kingdom.app'))
+APP = Path(os.environ.get('MNG_TKMM_TEST_APP') or artifact('keep/apps/Tears of the Kingdom.app'))   # tests/local_paths.py
 
 
 IMPORT_PLAIN = mod_tkmm.import_plain           # the Base of test_builder_mod_library stands in for it

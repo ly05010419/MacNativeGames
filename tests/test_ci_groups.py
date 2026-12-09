@@ -31,6 +31,15 @@ class CIGroups(unittest.TestCase):
         self.assertEqual(CI.select(suite, 'settings').countTestCases(), 0)
         self.assertEqual(list(cases(CI.select(suite, 'core'))), list(cases(suite)))
 
+    def test_the_games_own_tests_run_in_ci(self):
+        """games/oot/tests had three failures on main for three weeks because nothing ran it (32fd23c9)."""
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / '.github/workflows/tests.yml').read_text()
+        self.assertIn('group: [core, settings, games]', workflow)
+        self.assertIn('oot', CI.GAME_TESTS)
+        for game in CI.GAME_TESTS:
+            self.assertTrue(list((root / 'games' / game / 'tests').glob('test_*.py')), game)
+
     def test_settings_helpers_in_other_modules_stay_in_core(self):
         case = type('SettingsHelpers', (unittest.TestCase,), {'__module__': 'test_frame_lock', 'runTest': lambda self: None})()
         suite = unittest.TestSuite([case])

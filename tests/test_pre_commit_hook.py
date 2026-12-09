@@ -36,7 +36,8 @@ class PreCommitHook(unittest.TestCase):
         self.assertEqual(self.hook().returncode, 0)
 
     def test_game_files_are_stopped(self):
-        for path in ('prod.keys', 'dump/game.XCI', 'main.nso', 'games/totk/extracted/romfs/Pack/a.bin', 'ExeFS/main', 'mods/x/exefs/main.npdm'):
+        for path in ('prod.keys', 'dump/game.XCI', 'main.nso', 'games/totk/extracted/romfs/Pack/a.bin', 'ExeFS/main', 'mods/x/exefs/main.npdm',
+                     'games/x/assets/Bootup.pack.zs', 'mods/a/Model/Link.bfres', 'nand/save/0', 'x/progress.sav'):
             with self.subTest(path=path):
                 self.git('rm', '-rq', '--cached', '--ignore-unmatch', '.')
                 self.stage(path)

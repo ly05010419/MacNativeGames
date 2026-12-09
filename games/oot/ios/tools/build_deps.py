@@ -14,7 +14,7 @@ platform = sys.argv[2] if len(sys.argv) > 2 else 'iphoneos'
 if platform not in ('iphoneos', 'xros'): sys.exit(f'unknown platform {platform}')
 # Never reuse iOS objects for visionOS, including the space-free fallback used by libvpx.
 # CMake cannot read back a path with non-ASCII characters (it escapes them in its own CMakeCCompiler.cmake, 2026-11-09:
-# /Volumes/开发/...), so the same fallback covers those, and the developer directory gets an ASCII link there.
+# a volume with a non-ASCII name), so the same fallback covers those, and the developer directory gets an ASCII link there.
 fallback = Path(tempfile.gettempdir()).resolve()/f'macnativegames-{platform}-deps'
 root = out if ' ' not in str(out) and str(out).isascii() else fallback
 developer = os.environ.get('DEVELOPER_DIR') or subprocess.check_output(['xcode-select','-p'], text=True).strip()
@@ -30,7 +30,7 @@ sdk = subprocess.check_output(['xcrun','--sdk',platform,'--show-sdk-path'], text
 ios_sdk = subprocess.check_output(['xcrun','--sdk','iphoneos','--show-sdk-path'], text=True).strip()
 target = 'arm64-apple-xros26.0' if platform == 'xros' else 'arm64-apple-ios26.0'
 src = root/'src'; build = root/'build'; src.mkdir(parents=True, exist_ok=True); build.mkdir(exist_ok=True)
-# A work folder moved to another path (2026-11-09, mac-APFS -> /Volumes/开发) keeps build trees whose CMake caches and
+# A work folder moved to another path (2026-11-09, from one external drive to another) keeps build trees whose CMake caches and
 # Makefiles name the old path: CMake refuses them ("CMakeCache.txt directory ... is different than the directory ...",
 # 2026-11-19, Breath of the Wild's iPhone build). They are remade when this folder was built elsewhere, or by an
 # older script that kept no record of where (one rebuild of the libraries, a minute or two).

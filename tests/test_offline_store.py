@@ -43,9 +43,14 @@ NOT_FETCHED = {
     'tools/builder/mod_tkmm.py': "TkSharp's tables made from the game's files, fetched when a player adds or switches on a "
                                  "mod that needs them (user 2026-12-06 \"做\"), not by a build; never carried: no game data "
                                  "in a Launcher; without them the mod is not read, the game is not touched",
+    'tools/builder_jobs/character_select.py': "OoT Character Select's release (138 MB, pinned by SHA-256), downloaded when "
+                                              "the player clicks its one-click install on the Mods page (user 2026-12-07: "
+                                              "\"点击 自动下载\"), not by a build; the Python packages it runs with are "
+                                              "carried (offline.CARRIED_ENVIRONMENTS)",
 }
 NOT_FETCHED_PINS = {
-    'PYTHON_ENVIRONMENTS': 'tools/ui_pack, a development tool, not a game build',
+    'PYTHON_ENVIRONMENTS': "ui-pack: tools/ui_pack, a development tool, not a game build (the carried ones, "
+                           "offline.CARRIED_ENVIRONMENTS, are in files/: CarriedToolEnvironments)",
 }
 # a command that runs the .NET SDK (['dotnet', 'build', …], [dotnet, 'restore', …], "$DOTNET" publish) or asks tools/deps
 # for it (program('dotnet'), env('dotnet'), …): the store carries no SDK (offline.NOT_CARRIED)
@@ -112,7 +117,8 @@ class EveryDownloadIsCarried(unittest.TestCase):
         files = {url for url, _ in offline_pack.files_wanted().values()}
         from tools.deps import pins
         skipped = {v[1] if isinstance(v, tuple) and len(v) == 2 else None for v in ()}
-        skipped |= {url for env in pins.PYTHON_ENVIRONMENTS.values() for _, url, _ in env}
+        skipped |= {url for name, env in pins.PYTHON_ENVIRONMENTS.items() if name not in offline.CARRIED_ENVIRONMENTS
+                    for _, url, _ in env}
         skipped |= {pins.SOURCES[n][1] for n in offline.NOT_CARRIED if n in pins.SOURCES}
         skipped |= {pins.SOURCES[n][1] for n in offline_pack.built_names()}   # carried made (built/), not as sources
         skipped |= {pins.PACKAGES[n][1] for n in offline.NOT_CARRIED if n in pins.PACKAGES}
@@ -143,10 +149,9 @@ class EveryDownloadIsCarried(unittest.TestCase):
     def test_what_is_not_carried_is_left_out(self):
         from tools.deps import pins
         files = offline_pack.files_wanted()
-        self.assertEqual(offline.NOT_CARRIED, ('dotnet', 'libhac', 'cmake', 'glslang', 'xcodegen'))
+        self.assertEqual(offline.NOT_CARRIED, ('dotnet', 'cmake', 'glslang', 'xcodegen'))
         for name in ('dotnet', 'xcodegen'):
             self.assertNotIn(pins.SOURCES[name][2], files)
-        self.assertNotIn(pins.PACKAGES['libhac'][2], files)
         self.assertNotIn(pins.SOURCES['glslang'][1], {url for url, _ in offline_pack.git_pins()})
         self.assertFalse(any(l.startswith('cmake==') for _, lines in offline_pack.requirement_sets() for l in lines))
 
@@ -176,18 +181,6 @@ class EveryDownloadIsCarried(unittest.TestCase):
             subprocess.run(['git', '-C', t, 'commit', '-q', '-m', 'x'], check=True, env=env)
             short = subprocess.check_output(['git', '-C', t, 'rev-parse', '--short', 'HEAD'], text=True).strip()
             self.assertEqual(deps.spirv_cross_revision(t), f'Git commit: {short} Timestamp: 2026-09-16T13:27:19')
-
-    def test_skyward_sword_and_worldend_are_not_launcher_games(self):
-        """User 2026-11-22: "去掉 WORLDEND SYNDROME" (from the Launcher only), "去掉 塞尔达传说 御天之剑 HD"."""
-        from tools.builder_jobs import repo
-        self.assertNotIn('ss', repo.GAMES)
-        self.assertNotIn('worldend', repo.GAMES)
-        self.assertNotIn('games/ss', offline_pack.REQUIREMENTS)
-        self.assertNotIn('games/worldend', offline_pack.REQUIREMENTS)
-        from tools.builder_jobs import classify
-        for title, folder in (('01002DA013484000', 'games/ss'), ('010048900CF64000', 'games/worldend')):
-            self.assertIsNone(repo.game_of_title(title))   # never taken for a game the Launcher builds
-            self.assertIn(f'{folder}/build.py', classify.not_in_launcher(title))
 
     def test_explained_exceptions_still_exist(self):
         for rel in NOT_FETCHED:
@@ -410,6 +403,34 @@ class PrebuiltTranslator(unittest.TestCase):
             shutil.copy2(tmnt.PREBUILT / 'totk_xlate.sha256', other / 'totk_xlate.sha256')
             with mock.patch.object(tmnt, 'PREBUILT', other), self.assertRaisesRegex(ValueError, 'not the pinned translator'):
                 tmnt.build(self.tmp / 'tmnt-other')
+
+
+
+class CarriedToolEnvironments(unittest.TestCase):
+    """OoT Character Select's tool environment goes in the store (user 2026-12-07: "做 Launcher 带上那几个包"); the
+    development one (ui-pack, user 2026-11-25: "不带") stays out."""
+
+    def test_the_carried_wheels_are_store_files(self):
+        from tools.deps import pins
+        wanted = offline_pack.files_wanted()
+        self.assertEqual(offline.CARRIED_ENVIRONMENTS, ('oot-characters',))
+        for filename, url, digest in pins.PYTHON_ENVIRONMENTS['oot-characters']:
+            self.assertEqual(wanted.get(digest), (url, filename))
+        names = {w[0] for w in pins.PYTHON_ENVIRONMENTS['oot-characters']}
+        self.assertEqual({n.split('-')[0] for n in names}, {'numpy', 'pyzstd', 'astc_encoder_py', 'archspec', 'texture2ddecoder'})
+
+    def test_ui_pack_stays_out(self):
+        from tools.deps import pins
+        wanted = offline_pack.files_wanted()
+        carried = {d for _, _, d in pins.PYTHON_ENVIRONMENTS['oot-characters']}
+        for filename, _, digest in pins.PYTHON_ENVIRONMENTS['ui-pack']:
+            if digest not in carried:   # numpy is the same wheel in both
+                self.assertNotIn(digest, wanted, filename)
+
+    def test_the_check_makes_each_carried_environment(self):
+        source = (REPO / 'tools/deps/offline_pack.py').read_text()
+        self.assertIn("for name in offline.CARRIED_ENVIRONMENTS:", source)
+        self.assertIn("'tools.deps', 'python', name]", source)
 
 
 if __name__ == '__main__':

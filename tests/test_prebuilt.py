@@ -205,8 +205,8 @@ class LauncherChecks(unittest.TestCase):
 
 
 class GamesTheProgramsDoNotCover(unittest.TestCase):
-    """Page 1 says the developer tools are not needed; the games with their own games/<game>/build.py (ss, dread,
-    worldend, tmnt, acnh) still compile on this Mac, so their build is held at page 3 with the installer, not left to fail
+    """Page 1 says the developer tools are not needed; the games with their own games/<game>/build.py (dread,
+    tmnt, acnh) still compile on this Mac, so their build is held at page 3 with the installer, not left to fail
     halfway (2026-11-17, found when origin's Animal Crossing commit met this change)."""
 
     def plan(self, game):

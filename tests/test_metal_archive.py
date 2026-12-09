@@ -41,10 +41,6 @@ class PipelineArchive(unittest.TestCase):
             self.assertIn('0 checks, 0 hits, 8 misses', run('changed'))
             self.assertEqual(before, {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in archive.iterdir()})
 
-    def test_backend_copies_match(self):
-        self.assertEqual((ROOT/'games/worldend/runtime/gfx/nvn/mng_pipeline_archive.h').read_bytes(),
-                         (ROOT/'games/dread/third_party/d2r_gfx/gfx/nvn/mng_pipeline_archive.h').read_bytes())
-
 
 if __name__ == '__main__':
     unittest.main()

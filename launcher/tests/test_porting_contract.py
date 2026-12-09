@@ -97,9 +97,11 @@ class Games(unittest.TestCase):
             self.assertIn(f'"{game}": ["storage", "saves"]', model)
         self.assertNotIn('kirby', games.PAGES)   # its data is in "Kirby Data" next to the app, not the pages' folder
         self.assertNotIn('"kirby":', model)
-        for game in ('pokesv', 'alc', 'lm3', 'p5r'):   # the third batch (tools/builder/games.py says why for each)
+        for game in ('pokesv', 'alc', 'p5r'):   # the third batch (tools/builder/games.py says why for each)
             self.assertEqual(games.PAGES[game], ('storage', 'saves'))
             self.assertIn(f'"{game}": ["storage", "saves"]', model)
+        self.assertEqual(games.PAGES['lm3'], ('controls', 'storage', 'saves'))   # key bindings since PR #2353
+        self.assertIn('"lm3": ["controls", "storage", "saves"]', model)
         for game in ('pla', 'by3'):   # a shader cache inside the app, an app that runs the game from its work folder
             self.assertEqual(games.PAGES[game], ('saves',))
             self.assertIn(f'"{game}": ["saves"]', model)

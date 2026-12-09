@@ -10,7 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT/'games/totk/scripts/shader_list.py'
 KEY = 'a'*64
 VARIANT = KEY+'-b7530f698e76_b'   # the default bind state's name (prepare_shader_seed.py SUFFIX)
-PIPELINE = '3'*80
+def pipe(vs, fs):   # a pipeline key's two NUL-padded variant names (nvn_pso_skey.h), no state: a key of another size
+    return (vs.encode().ljust(80, b'\0') + fs.encode().ljust(80, b'\0')).hex()
+
+
+PIPELINE = pipe(VARIANT, VARIANT)
+OTHER = pipe(VARIANT, 'b'*64+'-b7530f698e76_b')   # another pipeline of the default bind state
 
 
 def cache(folder, rows_by_key):
@@ -123,14 +128,14 @@ class ShaderList(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder); out = root/'list.tsv'
             title = root/'title.tsv'; title.write_text(f'# title\nS\t{VARIANT}\t0\nR\t{PIPELINE}\n')
-            later = root/'pso_user.tsv'; later.write_text(f'R\t{"4"*80}\nR\t{PIPELINE}\nC\t{VARIANT}\n')
+            later = root/'pso_user.tsv'; later.write_text(f'R\t{OTHER}\nR\t{PIPELINE}\nC\t{VARIANT}\n')
             self.run_tool('merge', '--title', out, title)
             self.run_tool('merge', out, later)
-            self.assertEqual(rows(out, 'R'), [f'R\t{PIPELINE}\ttm', f'R\t{"4"*80}\tm'])
+            self.assertEqual(rows(out, 'R'), [f'R\t{PIPELINE}\ttm', f'R\t{OTHER}\tm'])
             manifest, first = root/'pso_manifest.tsv', root/'pso_title.tsv'
             self.run_tool('export', out, manifest, first)
             self.assertEqual(rows(first), [f'S\t{VARIANT}\t0', f'R\t{PIPELINE}'])
-            self.assertEqual(rows(manifest), [f'R\t{PIPELINE}', f'R\t{"4"*80}', f'C\t{VARIANT}'])
+            self.assertEqual(rows(manifest), [f'R\t{PIPELINE}', f'R\t{OTHER}', f'C\t{VARIANT}'])
 
     def test_border_recipes_travel_with_their_pipeline(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -224,6 +229,30 @@ class ShaderList(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('shader_list', SCRIPT)
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         return module
+
+    def test_a_pipeline_naming_variants_this_runtime_never_names_is_refused(self):
+        # 2026-12-06 the inbox put 17 render pipelines into Tears of the Kingdom's list whose shaders were named
+        # "<key>-original-indir": no variant of this runtime ("<key>-<suffix>_b"), so no seed holds them, and every
+        # packaging since stopped at its pipeline archive ("vertex shader missing", the archive left out of the app).
+        def key(vs, fs):
+            return (vs.encode().ljust(80, b'\0') + fs.encode().ljust(80, b'\0') + bytes(384)).hex()
+        foreign = key(KEY+'-original-indir', 'b'*64+'-original-indir')
+        half = key(VARIANT, 'b'*64+'-original-strip')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder); out = root/'list.tsv'
+            (root/'pso_user.tsv').write_text(f'R\t{foreign}\nR\t{half}\nR\t{key(VARIANT, VARIANT)}\n')
+            self.assertIn('2 warm rows refused', self.run_tool('merge', out, root/'pso_user.tsv'))
+            self.assertEqual(len(rows(out, 'R')), 1)
+            out.write_text(out.read_text() + f'R\t{foreign}\tm\n')   # one already in a list: its check fails
+            self.run_tool('stats', out, good=False)
+            # and packaging leaves it out of the app's lists (resolve: the seed cannot build it)
+            sys.path.insert(0, str(SCRIPT.parent))
+            import shader_list
+            seed = cache(root/'seed', {KEY: [{'variant': VARIANT[:-2], 'deps': {}}]})
+            (seed/'shader-keys.json').write_text(json.dumps({'keys': [KEY]}))
+            lst = shader_list.ShaderList.load(out)
+            got, counts = lst.resolve(seed, 'm')
+            self.assertEqual((len(got), counts['missing']), (1, 1))
 
     def test_pipelines_that_differ_only_in_state_they_do_not_use_are_one_row(self):
         import struct

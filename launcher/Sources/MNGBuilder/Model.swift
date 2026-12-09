@@ -132,7 +132,7 @@ final class Model: ObservableObject {
         "pla": ["saves"],   // its shader cache is inside the app: no Storage page
         "by3": ["saves"],   // its app runs the game from the work folder: no Storage page (it would offer to move it)
         "alc": ["storage", "saves"],
-        "lm3": ["storage", "saves"],
+        "lm3": ["controls", "storage", "saves"],   // key bindings since PR #2353
         "p5r": ["storage", "saves"],
     ]
     static func pages(_ game: String?) -> [String] { game.flatMap { gamePages[$0] } ?? [] }
@@ -358,6 +358,14 @@ final class Model: ObservableObject {
         guard phase != .building && phase != .cancelling else { return }
         updating = app.app
         start(BuildRequest(update: app.app, shaders: true))
+    }
+
+    /// OoT Character Select with one click (the Mods page's offer; tools/builder_jobs/character_select.py): download,
+    /// models from the player's game, the Mods page, main made again; the game is opened at the end, as after an update.
+    func install(_ what: String, app: String) {
+        guard phase != .building && phase != .cancelling else { return }
+        updating = app
+        start(BuildRequest(app: app, install: what))
     }
 
     /// work: a folder the Storage page moved the work folder to; the update records it in the app.

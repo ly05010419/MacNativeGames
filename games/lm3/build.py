@@ -2,14 +2,15 @@
 """MNG Launcher's build of Luigi's Mansion 3 (games/lm3): the launcher's arguments in, the README's steps run in order in
 the work folder, the app where the launcher asked for it.
 
-    python3 games/lm3/build.py <base game.xci|nsp> -k <prod.keys> --update <1.2.0 update.nsp>
+    python3 games/lm3/build.py <base game.xci|nsp> -k <prod.keys> --update <1.2.0 or 1.4.0 update.nsp>
                                [--firmware <NCA folder> | --shared-fonts <fonts folder>] [--work <folder>] [-o <app>]
 
-<game> is the base game (0100DCA0064A6000, card image or NSP) and --update its 1.2.0 update NSP (0100DCA0064A6800): the
-app runs 1.2.0 only (the code from the update, the RomFS of both merged by the pinned hactool), so --update is required.
-The tickets of an NSP name its part of the game (read without keys), so a swapped or foreign file stops before any step;
-the version is told by main's SHA-256 (scripts/prepare_runtime.py MAIN_120), never by the file name, and anything but
-1.2.0 stops there. Add-ons are refused with the reason. The game loads the system shared fonts: --firmware (extracted
+<game> is the base game (0100DCA0064A6000, card image or NSP) and --update its 1.2.0 or 1.4.0 update NSP
+(0100DCA0064A6800): the app runs that version (the code from the update, the RomFS of both merged by the pinned hactool), so
+--update is required. The tickets of an NSP name its part of the game (read without keys), so a swapped or foreign file
+stops before any step; the version is told by main's SHA-256 (scripts/prepare_runtime.py MAIN, the table the runtime
+checks), never by the file name, and any other main stops there (1.4.0 since PR #2353: an owner can only dump the latest
+update, and 1.2.0 has not been served since 2020). Add-ons are refused with the reason. The game loads the system shared fonts: --firmware (extracted
 with scripts/extract_shared_fonts.py), a verified --shared-fonts folder (MNG Launcher's open-source fonts among them), a
 card image's own update partition, or the fonts an earlier build left in the work folder; an NSP without any of them is
 refused before the first step.
@@ -21,7 +22,8 @@ output is there:
   1/6 tools    <work>/venv with requirements.txt (adapter.python_for); opus and libvpx from tools/deps (OPUS_PREFIX,
                VPX_PREFIX: the copy has no ../../tools/deps); hactool from build_app.build_hactool (the release's
                prebuilt program, else the same pinned commit and the same changes as this folder's tools/hactool.patch)
-  2/6 code     scripts/extract_exefs.py --update; main checked against 1.2.0; scripts/prepare_modules.py; make rewrite
+  2/6 code     scripts/extract_exefs.py --update; main's SHA-256 names the version (1.2.0 or 1.4.0); every later step
+               takes it (LM3_VERSION, extracted/<v>, rewritten/<v>); scripts/prepare_modules.py; make rewrite
   3/6 data     scripts/extract_update_romfs.py (base + update, all six IVFC levels); the shared fonts
   4/6 shaders  make build/shader-service/totk_xlate (the prebuilt translator, checked against its SHA-256); spirv-cross:
                the release's prebuilt program, else make (SPIRV-Cross at build_app.py's pinned commit)
@@ -37,7 +39,7 @@ the work folder and this Python (MNGSourceRepo, MNGWorkFolder, MNGBuildPython).
 
 There is no update without the game files: a rebuild with them reuses the work folder the app records."""
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -55,8 +57,6 @@ REPO = GAME.parents[1]
 APP_NAME = "Luigi's Mansion 3"            # Makefile APP and CFBundleName
 BUNDLE_ID = 'org.macnativegames.lm3'      # Makefile app: CFBundleIdentifier
 TREE = 'lm3'                              # <work>/lm3: the copy every step runs in; build_app.default_work's game name
-VERSION = 'v120'                          # runtime/game_version.h TOTK_GAME_DIR, the Makefile's extracted/v120
-SHOWN = '1.2.0'
 TITLE, UPDATE_TITLE = '0100DCA0064A6000', '0100DCA0064A6800'   # scripts/extract_exefs.py BASE_TITLE, UPDATE_TITLE
 MODULES = ('main', 'subsdk0', 'subsdk1', 'sdk')                  # Makefile MODULES
 EXEFS = ('rtld', *MODULES)                                       # what scripts/prepare_modules.py reads
@@ -68,7 +68,7 @@ ROMFS_SPACE_GB = 20     # scripts/extract_update_romfs.py wants about 19 GiB fre
 GENERATED = ('.venv', 'extracted', 'rewritten', 'build', 'tooling', 'analysis', 'work', 'user-data', 'local.mk',
              'tools/totk_xlate/obj', 'tools/totk_xlate/bin')
 NOT_COPIED = ('__pycache__', '*.app/', '*.keys', '*.xci', '*.nsp', 'romfs.bin', '.DS_Store')
-NEEDS_UPDATE = (f"{APP_NAME} is built as {SHOWN}: give its {SHOWN} update NSP ({UPDATE_TITLE}) with --update")
+NEEDS_UPDATE = (f"{APP_NAME} is built as 1.2.0 or 1.4.0: give that update's NSP ({UPDATE_TITLE}) with --update")
 NO_ADDONS = f'{APP_NAME} takes no add-on packages: leave out --dlc'
 NO_FONTS = (f'{APP_NAME} loads the system shared fonts, which an NSP does not hold: give --firmware <unpacked firmware NCA '
             'folder> or --shared-fonts <a verified font folder>, or build from the card image (XCI)')
@@ -80,15 +80,27 @@ from tools.port_app import adapter, bundle  # noqa: E402  MNG Launcher's side ev
 from tools.port_app.adapter import say  # noqa: E402
 
 
-def main_sha256(source=GAME / 'scripts/prepare_runtime.py'):
-    """main's SHA-256 for 1.2.0, as scripts/prepare_runtime.py checks it (MAIN_120): one place, read, not copied."""
-    found = re.search(r"^MAIN_120 = '([0-9a-f]{64})'", Path(source).read_text(), re.M)
+def main_sha256s(source=GAME / 'scripts/prepare_runtime.py'):
+    """{version: main's SHA-256} as scripts/prepare_runtime.py checks it (MAIN): one place, read, not copied."""
+    block = re.search(r"^MAIN = \{(.*?)\}", Path(source).read_text(), re.M | re.S)
+    found = dict(re.findall(r"'(\d+\.\d+\.\d+)': '([0-9a-f]{64})'", block.group(1))) if block else {}
     if not found:
-        raise RuntimeError(f'{source}: no MAIN_120')
-    return found.group(1)
+        raise RuntimeError(f'{source}: no MAIN')
+    return found
 
 
-MAIN_SHA256 = main_sha256()
+MAINS = main_sha256s()
+
+
+def version_folder(shown):
+    """'1.4.0' -> 'v140': the Makefile's VER, extracted/<v> and rewritten/<v>."""
+    return 'v' + shown.replace('.', '')
+
+
+def version_of_main(path):
+    """The version whose main this is, or None."""
+    digest = sha256(path)
+    return next((shown for shown, want in MAINS.items() if want == digest), None)
 
 
 @dataclass(frozen=True)
@@ -102,6 +114,7 @@ class Job:
     work: Path
     tree: Path      # <work>/lm3, where the scripts write
     cwd: Path       # the same folder as make can name it (no space)
+    shown: str = ''   # the version main's SHA-256 named (step_code), '' until then
 
 
 # --- running a step -------------------------------------------------------------------------------------------------
@@ -122,15 +135,17 @@ def heartbeat(every=60):
 
 
 def run(job, cmd, name):
-    """One step in the copy, its output in <work>/logs/<name>.log; a failure is a ValueError with the log's end."""
+    """One step in the copy, its output in <work>/logs/<name>.log; a failure is a ValueError with the log's end. The
+    version found (LM3_VERSION) goes to every step: the Makefile and scripts/prepare_*.py pick their folders by it."""
     with heartbeat():
-        adapter.run_logged(cmd, job.work, name, cwd=job.cwd)
+        adapter.run_logged(cmd, job.work, name, env={'LM3_VERSION': job.shown} if job.shown else None, cwd=job.cwd)
 
 
 def make(job, python, deps, name, *targets, extra=()):
     """make in the copy with the work folder's Python and the dependencies named (the copy has no ../../tools/deps)."""
     found = [f'{key}={value}' for key, value in sorted(deps.items())]
-    run(job, ['make', *targets, f'PY={python}', *found, *extra], name)
+    version = [f'LM3_VERSION={job.shown}'] if job.shown else []
+    run(job, ['make', *targets, f'PY={python}', *found, *version, *extra], name)
 
 
 # --- the work folder's copy of this folder --------------------------------------------------------------------------
@@ -187,20 +202,21 @@ def read_json(path):
         return {}
 
 
-def extracted(job):
-    return job.tree / f'extracted/{VERSION}'
+def extracted(job, shown=None):
+    return job.tree / f'extracted/{version_folder(shown or job.shown)}'
 
 
-def code_done(job):
-    """The update's ExeFS extracted from this very file, its main the 1.2.0 one, the analysis ELF written."""
-    folder = extracted(job)
+def code_done(job, shown):
+    """The update's ExeFS extracted from this very file into extracted/<v>, its main that version's, the analysis ELF
+    written."""
+    folder = extracted(job, shown)
     manifest = read_json(folder / 'extraction-manifest.json')
     exefs = folder / 'exefs'
     try:
         same = manifest.get('source') == str(job.update) and manifest.get('source_size') == job.update.stat().st_size
     except OSError:
         return False
-    return (same and all((exefs / n).is_file() for n in EXEFS) and sha256(exefs / 'main') == MAIN_SHA256
+    return (same and all((exefs / n).is_file() for n in EXEFS) and sha256(exefs / 'main') == MAINS[shown]
             and (folder / 'elf/modules.json').is_file())
 
 
@@ -213,11 +229,11 @@ def rewrite_inputs(job):
 
 
 def rewrite_record(job):
-    return job.tree / f'rewritten/{VERSION}/.inputs.json'
+    return job.tree / f'rewritten/{version_folder(job.shown)}/.inputs.json'
 
 
 def rewrite_done(job):
-    folder = job.tree / f'rewritten/{VERSION}'
+    folder = job.tree / f'rewritten/{version_folder(job.shown)}'
     made = all((folder / f'{n}.patched.bin').is_file() and (folder / f'{n}.fixups.tsv').is_file() for n in MODULES)
     return made and read_json(rewrite_record(job)) == rewrite_inputs(job)
 
@@ -378,29 +394,42 @@ def step_tools(job):
 
 
 def step_code(job, python, found):
-    folder = extracted(job)
-    if code_done(job):
-        say(f'2/{STEPS} code: the {SHOWN} code is already extracted and verified')
+    """The update's code, extracted and verified; its main's SHA-256 names the version, which the job carries on."""
+    known = next((shown for shown in MAINS if code_done(job, shown)), None)
+    if known:
+        job = replace(job, shown=known)
+        say(f'2/{STEPS} code: the {known} code is already extracted and verified')
     else:
-        say(f'2/{STEPS} code: extracting and verifying the {SHOWN} code from {job.update.name}')
-        for old in (folder / 'exefs', folder / 'elf', job.tree / f'rewritten/{VERSION}'):
+        say(f'2/{STEPS} code: extracting the code from {job.update.name} and telling its version by main')
+        probe = job.tree / 'extracted/update-probe'
+        shutil.rmtree(probe, ignore_errors=True)
+        run(job, [python, '-B', 'scripts/extract_exefs.py', job.update, '--update', '--keys', job.keys,
+                  '--output', 'extracted/update-probe/exefs'], 'extract-code')
+        main = probe / 'exefs/main'
+        shown = version_of_main(main) if main.is_file() else None
+        if not shown:
+            shutil.rmtree(probe, ignore_errors=True)
+            raise ValueError(f'{job.update.name} is not the 1.2.0 or 1.4.0 update: its main is not one this port runs '
+                             '(scripts/prepare_runtime.py MAIN)')
+        job = replace(job, shown=shown)
+        folder, v = extracted(job), version_folder(shown)
+        for old in (folder / 'exefs', folder / 'elf', job.tree / f'rewritten/{v}'):
             shutil.rmtree(old, ignore_errors=True)
         (folder / 'extraction-manifest.json').unlink(missing_ok=True)
-        run(job, [python, '-B', 'scripts/extract_exefs.py', job.update, '--update', '--keys', job.keys,
-                  '--output', f'extracted/{VERSION}/exefs'], 'extract-code')
-        main = folder / 'exefs/main'
-        if not main.is_file() or sha256(main) != MAIN_SHA256:
-            raise ValueError(f'{job.update.name} is not the {SHOWN} update: its main is not the one this port runs '
-                             '(scripts/prepare_runtime.py MAIN_120)')
-        run(job, [python, '-B', 'scripts/prepare_modules.py', f'extracted/{VERSION}/exefs', '--output',
-                  f'extracted/{VERSION}/elf'], 'prepare-modules')
-        if not code_done(job):
-            raise ValueError(f'the extracted {SHOWN} code does not check out ({folder})')
+        folder.mkdir(parents=True, exist_ok=True)
+        (probe / 'exefs').rename(folder / 'exefs')
+        (probe / 'extraction-manifest.json').rename(folder / 'extraction-manifest.json')
+        shutil.rmtree(probe, ignore_errors=True)
+        say(f'2/{STEPS} code: {job.update.name} is the {shown} update')
+        run(job, [python, '-B', 'scripts/prepare_modules.py', f'extracted/{v}/exefs', '--output',
+                  f'extracted/{v}/elf'], 'prepare-modules')
+        if not code_done(job, shown):
+            raise ValueError(f'the extracted {shown} code does not check out ({folder})')
     if rewrite_done(job):
         say(f'2/{STEPS} code: the rewritten modules are already made from this code and this rewriter')
-        return
+        return job
     say(f'2/{STEPS} code: rewriting {", ".join(MODULES)} for Apple silicon')
-    rewritten = job.tree / f'rewritten/{VERSION}'
+    rewritten = job.tree / f'rewritten/{version_folder(job.shown)}'
     shutil.rmtree(rewritten, ignore_errors=True)
     try:
         make(job, python, found, 'rewrite', 'rewrite')
@@ -410,6 +439,7 @@ def step_code(job, python, found):
     rewrite_record(job).write_text(json.dumps(rewrite_inputs(job), indent=1, sort_keys=True) + '\n')
     if not rewrite_done(job):
         raise ValueError(f'make rewrite did not make all four modules in {rewritten}')
+    return job
 
 
 def step_data(job, python, tool, fonts):
@@ -417,12 +447,12 @@ def step_data(job, python, tool, fonts):
     if romfs_done(job):
         say(f'3/{STEPS} data: the RomFS is already merged and verified')
     else:
-        say(f'3/{STEPS} data: merging the base and {SHOWN} RomFS with hactool and verifying all six IVFC levels '
+        say(f'3/{STEPS} data: merging the base and {job.shown} RomFS with hactool and verifying all six IVFC levels '
             '(several minutes)')
         shutil.rmtree(romfs, ignore_errors=True)
         romfs_record(job).unlink(missing_ok=True)
         run(job, [python, '-B', 'scripts/extract_update_romfs.py', job.game, job.update, '--keys', job.keys,
-                  '--hactool', tool, '--output', f'extracted/{VERSION}/romfs'], 'romfs')
+                  '--hactool', tool, '--output', f'extracted/{version_folder(job.shown)}/romfs'], 'romfs')
         index = read_json(romfs / 'index.json')
         if index.get('status') != 'pass' or not (romfs / 'romfs.bin').is_file():
             raise ValueError(f'the merged RomFS does not check out ({romfs})')
@@ -507,7 +537,7 @@ def step_app(job, python, found):
 def build(argv=None):
     p = adapter.parser(__doc__)
     adapter.add_inputs(p, game_help=f'the base game ({TITLE}, card image or NSP)', update_required=False,
-                       update_help=f'the {SHOWN} update NSP ({UPDATE_TITLE}); required')
+                       update_help=f'the 1.2.0 or 1.4.0 update NSP ({UPDATE_TITLE}); required')
     p.add_argument('--dlc', type=Path, action='append', default=[], help='not accepted: the game takes no add-ons here')
     adapter.add_fonts(p)
     adapter.add_output(p, APP_NAME, TREE)
@@ -526,12 +556,12 @@ def build(argv=None):
     job = Job(game, update, keys, firmware, shared_fonts, out, work, tree, make_path(work, TREE) / TREE)
     fonts = font_source(job)
     check_space(job)
-    say(f'{APP_NAME} {SHOWN}; work folder {work}')
+    say(f'{APP_NAME}; work folder {work}')
     started = time.time()
     say(f'1/{STEPS} tools: copying the sources into {tree}')
     copy_tree(work)
     python, found, tool = step_tools(job)
-    step_code(job, python, found)
+    job = step_code(job, python, found)
     step_data(job, python, tool, fonts)
     step_shaders(job, python, found)
     step_runtime(job, python, found)

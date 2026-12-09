@@ -396,7 +396,8 @@ class OfflineStoreBuilt(unittest.TestCase):
 
     def test_the_kept_store_on_this_mac_is_launcher_1_1_4s(self):
         """The store the private release tool passes (keep/launcher-release): exactly the record, minos 26.0, NEON."""
-        store = Path('/Volumes/开发/MacNativeGames-artifacts/keep/launcher-release/offline-store')
+        from local_paths import artifact
+        store = artifact('keep/launcher-release/offline-store')   # tests/local_paths.py
         if not store.is_dir():
             self.skipTest('not the release Mac')
         self.assertEqual(self.pack.built_problems(store / 'built'), [])

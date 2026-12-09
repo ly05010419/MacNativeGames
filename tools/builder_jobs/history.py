@@ -64,12 +64,30 @@ class Estimator:
         self.order = {n: i for i, (n, _) in enumerate(last or [])}
         self.total = sum(s for _, s in last or [])
         self.fraction = 0.0
+        self.counter = None                     # (step, total) of the counter the running step shows now
+        self.counter_from = 0.0                 # the seconds into the step it started at
+        self.seen = None                        # (step, since, done) at the last update with a counter
+
+    def counter_since(self, current, since, count):
+        """Seconds the step's current counter has run. A step can count more than once (Ocarina of Time's
+        compute-pipelines: 4,131 pipelines, then 30,051), and the second goes at its own rate: timed from the step's start,
+        its first 5,120 of 30,051 after 325 s of the first said 28 minutes left, and the step ended 33 s later (2026-12-07).
+        A new counter (another total, or the count going back) starts where the last one was last seen."""
+        if not count:
+            return since
+        done, total = count
+        if self.counter != (current, total) or (self.seen and self.seen[0] == current and done < self.seen[2]):
+            again = self.seen and self.seen[0] == current and self.counter is not None
+            self.counter_from = self.seen[1] if again else 0.0
+            self.counter = (current, total)
+        self.seen = (current, since, done)
+        return since - self.counter_from
 
     def update(self, current, since, stage, count=None):
         """current: the running step's name (or None), since: seconds it has run, stage: build_app.py's stage (1-4),
         count: the step's (done, total) counter or None -> (fraction 0..1, seconds left or None, measured: whether the
         fraction comes from this Mac's record, the running step's seconds left or None)."""
-        step_left = counted_left(since, count)
+        step_left = counted_left(self.counter_since(current, since, count), count)
         if self.last and current in self.order:
             i = self.order[current]
             expected = self.last[i][1]

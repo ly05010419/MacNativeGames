@@ -174,9 +174,17 @@ NVN(nvnBlendStateGetBlendFunc, void, const NVNblendState *s, NVNblendFunc *sr, N
     const blend_st *b = CS(blend_st, s); *sr = (NVNblendFunc)b->src_rgb; *dr = (NVNblendFunc)b->dst_rgb; *sa = (NVNblendFunc)b->src_a; *da = (NVNblendFunc)b->dst_a;
 }
 NVN(nvnBlendStateGetBlendEquation, void, const NVNblendState *s, NVNblendEquation *rgb, NVNblendEquation *a) { *rgb = (NVNblendEquation)CS(blend_st, s)->eq_rgb; *a = (NVNblendEquation)CS(blend_st, s)->eq_a; }
-NVN(nvnBlendStateSetAdvancedMode, void, NVNblendState *s, NVNblendAdvancedMode m) { (void)s; if (m) die("advanced blend mode %d not implemented", (int)m); }
+/* nvnBlendStateSetAdvancedMode: hle_nvn.c, next to the blend state it rewrites */
 NVN(nvnBlendStateSetAdvancedOverlap, void, NVNblendState *s, NVNblendAdvancedOverlap o) { (void)s; (void)o; }   /* only meaningful with an advanced mode */
-NVN(nvnBlendStateSetAdvancedPremultipliedSrc, void, NVNblendState *s, uint32_t v) { (void)s; (void)v; }
+/* Advanced blending is drawn with a premultiplied source (hle_nvn.c nvnBlendStateSetAdvancedMode). A non-premultiplied
+   one (SCREEN over a straight-alpha source, which #2147 reports for the vacuum upgrade cutscene) would need the shader's
+   colour multiplied by its alpha first; until a log shows the game asking for it, this only says so, once (after PR
+   #2353: the review's point 3 was an inference, so the data comes first). NVNboolean is the register's low byte. */
+NVN(nvnBlendStateSetAdvancedPremultipliedSrc, void, NVNblendState *s, uint32_t v) {
+    (void)s;
+    static int said;
+    if (!(v & 0xff) && !said++) LOG("[blend] the game asks for a non-premultiplied advanced blend source; drawn as premultiplied");
+}
 NVN(nvnBlendStateSetAdvancedNormalizedDst, void, NVNblendState *s, uint32_t v) { (void)s; (void)v; }
 NVN(nvnMultisampleStateGetMultisampleEnable, NVNboolean, const NVNmultisampleState *s) { return CS(ms_st, s)->enable; }
 NVN(nvnMultisampleStateGetSamples, int, const NVNmultisampleState *s) { return CS(ms_st, s)->samples; }

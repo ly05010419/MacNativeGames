@@ -202,6 +202,10 @@ static void start_diagnostics(NSString *home, const char *why) {
        so a ground that turns to crossed streaks in play is traced in that very game: 2026-12-02 one was left empty in
        the GPU until a reload (user: "这个调试 设置成默认 我以后玩游戏 自动打开") */
     setenv("DM_NVN_TILELOG", "260x260", 0);
+    /* the window server's view of the game's menus and full screens (shared/runtime/window_diag.h): 2026-12-08 the
+       settings panel's drop-down menus were made but not shown and the first full screen stayed black until a full
+       screen round trip (user: "加上下拉问题的日志 以后遇到 可以看看 默认加入 debug模式里") */
+    setenv("TOTK_WINDOW_DIAG", "1", 0);
     fprintf(stderr, "[launcher] %s: diagnostics on (game log, long frames, per-frame record in %s)\n", why,
             getenv("DM_NVN_TSV") ?: "nowhere: the run folder could not be made");
 }

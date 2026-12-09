@@ -11,10 +11,12 @@ import subprocess
 import tempfile
 import unittest
 
+from local_paths import artifact
+
 ROOT = Path(__file__).resolve().parents[1]
 NVN = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
 PROBE = ROOT / 'tests/blend_zero_probe.m'
-SEED = Path('/Volumes/开发/MacNativeGames-artifacts/keep/apps/Ocarina of Time.app/Contents/Resources/totk/build/shader-seed')
+SEED = artifact('keep/apps/Ocarina of Time.app/Contents/Resources/totk/build/shader-seed')   # tests/local_paths.py
 
 
 def seed_sample(n=40):

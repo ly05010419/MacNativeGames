@@ -7,6 +7,8 @@ import re
 import subprocess
 import unittest
 
+from local_paths import artifact
+
 ROOT = Path(__file__).resolve().parents[1]
 OOT = ROOT/'games/oot'
 AUDIO_OUT = (OOT/'runtime/ns2_audio_out.c').read_text(encoding='utf-8')
@@ -17,7 +19,7 @@ LAUNCHER = (OOT/'app/launcher.m').read_text(encoding='utf-8')
 SETTINGS = (OOT/'runtime/settings_game.h').read_text(encoding='utf-8')
 MAKEFILE = (OOT/'Makefile').read_text(encoding='utf-8')
 BUILD = (OOT/'build.py').read_text(encoding='utf-8')
-MAIN = Path('/Volumes/开发/MacNativeGames-artifacts/scratch/build/oot/oot/rewritten/oot/main.patched.bin')
+MAIN = artifact('scratch/build/oot/oot/rewritten/oot/main.patched.bin')   # tests/local_paths.py
 
 
 def hooked():

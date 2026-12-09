@@ -46,7 +46,7 @@ class OcarinaPlan(unittest.TestCase):
 
     def test_the_update_refuses_with_the_same_check(self):
         text = (ROOT / 'games/oot/build.py').read_text()
-        self.assertIn('blocker=update_blocker(work,mode,remake=remake)\n    if blocker:raise ValueError(blocker)', text)
+        self.assertIn('blocker=update_blocker(work,mode,remake=remake,code=code)\n    if blocker:raise ValueError(blocker)', text)
 
     def test_a_new_chain_is_a_fast_update(self):
         """User 2026-11-17 "oot 加上": when only the chain or translator stops the express update and the work folder can
@@ -135,7 +135,7 @@ class FastUpdateBlocker(unittest.TestCase):
 
     def test_update_runtime_takes_seed_for_ocarina_of_time(self):
         text = (ROOT / 'update_runtime.py').read_text()
-        self.assertIn('return update_ocarina(app, work, remake=args.seed, shared=listfile)', text)
+        self.assertIn('return update_ocarina(app, work, remake=args.seed, shared=listfile,', text)   # then code=, mod= (--code-mod)
         self.assertNotIn("'Ocarina of Time: --seed and --native-5k are not supported", text)
 
 

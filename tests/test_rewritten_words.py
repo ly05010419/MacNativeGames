@@ -2,6 +2,7 @@
 synthetic NSO module (no game data); and the build and the express update both write it for Tears of the Kingdom."""
 import hashlib
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'games/totk/scripts'))
 sys.path.insert(0, str(ROOT/'tests'))
 import rewritten_words              # noqa: E402
-from test_mod_exefs import DATA_ADDRESS, image_of, nso_bytes   # noqa: E402
+from test_mod_exefs import DATA_ADDRESS, image_of, lz4, nso_bytes   # noqa: E402
 
 
 class RewrittenWords(unittest.TestCase):
@@ -59,8 +60,52 @@ class WrittenByTheBuild(unittest.TestCase):
     def test_build_and_update_write_it(self):
         build = (ROOT/'build_app.py').read_text()
         update = (ROOT/'update_runtime.py').read_text()
-        self.assertIn("write_rewritten_words(tree / f'extracted/{version}/exefs/main', res, version, game)", build)
-        self.assertIn("build_app.write_rewritten_words(retail_main, new_res, version, game)", update)
+        self.assertIn("write_rewritten_words(tree / f'extracted/{version}/exefs/main', res, version, game, "
+                      "tree / '.venv/bin/python', logs)", build)
+        self.assertIn("build_app.write_rewritten_words(retail_main, new_res, version, game, tree / '.venv/bin/python', "
+                      "logs)", update)
+
+
+@unittest.skipUnless(lz4, 'the lz4 module (games/totk/requirements.txt) is needed to make a compressed module')
+class WithTheLaunchersPython(unittest.TestCase):
+    """MNG Launcher runs build_app.py and update_runtime.py with its own Python, which has only the standard library
+    (Resources/python: cffi, cryptography, pip, pycparser); the packages of requirements.txt are in the work folder's
+    environment. Reading the retail main (LZ4-compressed segments) in the build's own process stopped every express
+    update and build of Tears of the Kingdom and Breath of the Wild on Launcher 1.2.2 and 1.2.3 (#2516: "No module named
+    'lz4'"). `python -S` is that Python here: no site-packages."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.retail = self.dir/'work/totk/extracted/v143/exefs/main'
+        self.retail.parent.mkdir(parents=True)
+        self.retail.write_bytes(nso_bytes(compress=True, digests=False))
+        self.res = self.dir/'app/Contents/Resources/totk'
+        patched = bytearray(image_of(nso_bytes(digests=False))) + bytes(0x100)
+        struct.pack_into('<I', patched, 0x10, 0x14000040)
+        (self.res/'rewritten/v143').mkdir(parents=True)
+        (self.res/'rewritten/v143/main.patched.bin').write_bytes(bytes(patched))
+        self.out = self.res/'extracted/v143/exefs/main.rewritten-words'
+
+    def only_the_standard_library(self, code):
+        return subprocess.run([sys.executable, '-S', '-c', f'import sys; sys.path[:0] = [{str(ROOT)!r}, '
+                               f'{str(ROOT/"games/totk/scripts")!r}]\n' + code],
+                              capture_output=True, text=True, cwd=self.dir)
+
+    def test_this_python_is_the_launchers(self):
+        """The reverse check: reading the compressed main in the process fails here as it did in the Launcher."""
+        p = self.only_the_standard_library(f'import rewritten_words; rewritten_words.write({str(self.retail)!r}, '
+                                           f'{str(self.res/"rewritten/v143/main.patched.bin")!r}, {str(self.out)!r})')
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('lz4 Python module is missing', p.stderr)
+
+    def test_the_build_writes_the_record(self):
+        p = self.only_the_standard_library(
+            f'import build_app; from pathlib import Path\n'
+            f'build_app.write_rewritten_words(Path({str(self.retail)!r}), Path({str(self.res)!r}), "v143", "totk", '
+            f'{sys.executable!r}, Path({str(self.dir/"logs")!r}))')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(rewritten_words.decode(self.out.read_bytes())[1], [0x10])
+        self.assertIn('cheats: 1 words of main are the app', p.stdout)
 
     def test_the_runtime_reads_the_same_format(self):
         cheats = (ROOT/'games/totk/runtime/cheats.c').read_text()
@@ -108,7 +153,7 @@ class CarriedRecords(unittest.TestCase):
         from unittest import mock
         with mock.patch.object(self.build_app, 'carried_rewritten_words', return_value=carried), \
              mock.patch.object(self.build_app, 'say'):
-            self.build_app.write_rewritten_words(retail, res, 'botw190', 'botw')
+            self.build_app.write_rewritten_words(retail, res, 'botw190', 'botw', sys.executable, self.dir/'logs')
 
     def test_no_retail_main_the_carried_record(self):
         res, out = self.app()

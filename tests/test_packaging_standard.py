@@ -62,13 +62,8 @@ PATHS = {
     'tmnt': (['games/tmnt/build.py', 'games/tmnt/scripts/build_private_bundle.py', 'games/tmnt/scripts/package_private.py',
               'games/tmnt/scripts/tmnt_bundle.py', 'games/tmnt/scripts/tmnt_update.py', 'games/tmnt/scripts/tmnt_pipelines.py',
               GFX.format('tmnt')], {}),
-    'ss': (['games/ss/build.py', 'games/ss/scripts/package_ss.py', 'games/ss/scripts/ss_bundle.py',
-            'games/ss/scripts/ss_pipelines.py', 'games/ss/scripts/ss_update.py', 'games/ss/app/launcher.c'], {}),
     'dread': (['games/dread/build.py', 'games/dread/scripts/package_dread.py', 'games/dread/scripts/dread_bundle.py',
                'games/dread/scripts/dread_pipelines.py', 'games/dread/app/launcher.m'], {}),
-    'worldend': (['games/worldend/build.py', 'games/worldend/scripts/build_worldend.py', 'games/worldend/scripts/worldend_bundle.py',
-                  'games/worldend/scripts/worldend_pipelines.py', 'games/worldend/scripts/worldend_update.py',
-                  'games/worldend/app/launcher.c'], {}),
     # MNG Launcher builds these three since 2026-11-17 (13427402, 3f3e58b2, 803c6b22), each with tools/port_app; their gaps
     # were checked in the sources on 2026-11-18
     'acnh': (['games/acnh/build.py', 'games/acnh/build_host.py', 'games/acnh/prepare.py', 'games/acnh/tools/prepare_shader_seed.py',
@@ -267,8 +262,8 @@ PATHS = {
     }),}
 
 BUILD_SCRIPTS = {'games/tmnt/build.py': 'tmnt', 'games/oot/build.py': 'oot', 'games/fefw/build.py': 'fefw',
-                 'games/dread/build.py': 'dread', 'games/ss/build.py': 'ss',
-                 'games/worldend/build.py': 'worldend', 'games/acnh/build.py': 'acnh', 'games/eow/build.py': 'eow',
+                 'games/dread/build.py': 'dread',
+                 'games/acnh/build.py': 'acnh', 'games/eow/build.py': 'eow',
                  'games/odyssey/build.py': 'odyssey', 'games/xc3/build.py': 'xc3', 'games/kirby/build.py': 'kirby',
                  'games/mvdk/build.py': 'mvdk', 'games/wonder/build.py': 'wonder', 'games/ssbu/build.py': 'ssbu',
                  'games/ot0/build.py': 'ot0', 'games/ori/build.py': 'ori', 'games/pokesv/build.py': 'pokesv',

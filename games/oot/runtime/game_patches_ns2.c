@@ -21,9 +21,11 @@
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
 #include "oot_stub_area.h"   /* where this runtime's own code goes (not the text padding: code mods use it) */
 #include "oot_timestep.h"
+#include "oot_gohma.h"      /* Gohma's fight held at 60 fps (#2434) */
 #else
 /* Other NS2 titles retain their native time-step policy. */
 void runtime_frame_step_pin(double ms) { (void)ms; }
+int oot_gohma_hold_fps(void) { return 0; }   /* oot_gohma.h is Mac only (ns2_codec.c asks it each frame) */
 #endif
 void runtime_frame_step_update(uint64_t now_ns) { (void)now_ns; }
 
@@ -136,7 +138,7 @@ int runtime_aspect_set_ratio(float r) {
     if(!ns2_aspect_size(r,h,mw,mh,&w,&h))return 0;
     return runtime_output_size_set(w,h);
 #elif defined(GAME_OOT) && !TARGET_OS_IPHONE
-    if(!oot_aspect_cell||!isfinite(r)||r<1||r>4)return 0;
+    if(!oot_aspect_cell||!isfinite(r)||r<0.5f||r>8)return 0;   /* 0.5..8 as Tears of the Kingdom (user 2026-12-08 "放宽", was 1..4) */
     float v=fabsf(r-16.0f/9)<0.002f?0:r;uint32_t b;memcpy(&b,&v,4);atomic_store(oot_aspect_cell,b);
     fprintf(stderr,"[oot] aspect ratio %g\n",v?v:16.0/9);return 1;
 #else
@@ -473,6 +475,22 @@ void runtime_oot_vr_canvas(unsigned w, unsigned h) {
     fprintf(stderr, "[oot] VR canvas %ux%u, 3D scale 1\n", w, h);
     oot_canvas_relayout();
 }
+/* 自适应窗口分辨率 (the settings panel, user 2026-12-08: "自适应在哪？", as in Tears of the Kingdom): the canvas at w x h (16:9,
+   picked by the panel to cover the window), the 3D at that size, no MetalFX after it; not saved as the resolution row's
+   pick. Each new size lays the display out again (oot_canvas_relayout, the operation-mode flip). Not while VR holds the
+   canvas; at most the window textures' 3840x2160 (patch_oot_window_textures). */
+int runtime_oot_window_canvas_max(unsigned *w, unsigned *h) { if (atomic_load(&oot_vr_canvas)) return 0; *w = 3840; *h = 2160; return 1; }
+int runtime_oot_window_canvas(unsigned w, unsigned h) {
+    extern void dm_gfx_set_flag(const char *name, int value);
+    if (atomic_load(&oot_vr_canvas) || w < 640 || h < 360 || w > 3840 || h > 2160 || ((w | h) & 1)) return 0;
+    const uint64_t size = (uint64_t)h << 32 | w;
+    runtime_oot_scale_set(1);
+    dm_gfx_set_flag("mfx_upscale", 0); dm_gfx_set_flag("mfx_output", 0);   /* no second upscale after the canvas */
+    if (oot_output_cell) { if (atomic_load(oot_output_cell) == size) return 1; atomic_store(oot_output_cell, size); } else oot_output_pending = size;
+    fprintf(stderr, "[oot] the window's canvas %ux%u, 3D scale 1\n", w, h);
+    oot_canvas_relayout();
+    return 1;
+}
 enum { OOT_OUTPUT_CELL = 64 };
 static void patch_oot_output_size(Module *m, uint64_t page) {
     const uint64_t site = 0x6505fc; uint32_t have; memcpy(&have, m->base + site, 4);
@@ -729,6 +747,7 @@ void runtime_game_patches(Module *m) {
     patch_pokopia_display(m);
 #elif defined(GAME_OOT) && !TARGET_OS_IPHONE
     patch_oot_timestep(m);
+    oot_gohma_install(m);
     patch_oot_fixed_res(m);
     patch_oot_aspect(m);
     oot_vr_install(m);

@@ -108,6 +108,90 @@ class Library(Base):
         self.assertEqual((state.game, state.version_label, state.reason), ('oot', '1.1.1', ''))
 
 
+class StagedApply(Base):
+    """Apply's work before the swap done while the game plays (2026-12-07, the in-game install of OoT Character Select:
+    the restart spent 25 s applying 6,904 files; user "做 123"): the Apply after the game closed only swaps it in, and
+    does the whole Apply again when anything it rests on changed"""
+    def setUp(self):
+        super().setUp()
+        [self.mod_id] = self.add(self.source('Playable Zelda', {'Model/Player/Link.bfres.zs': b'zelda'}))
+        mod_library.set_enabled(self.library, self.mod_id, True)
+        _, self.tool = mod_tools.tools(REPO, 'oot')
+        self.staged = self.load.with_name(self.load.name + '.new')
+
+    def stage(self):
+        with patch.object(mod_library.game_state, 'game_running', return_value=True):   # the game plays on
+            return mod_library.apply(REPO, OOT, self.app, 'oot', self.library, self.data, stage=True)
+
+    def test_staging_while_the_game_plays_leaves_its_folder_alone(self):
+        self.load.mkdir(parents=True)
+        (self.load / 'theirs.txt').write_text('what the game loads now')
+        result = self.stage()
+        self.assertEqual((result.ok, result.reason), (True, 'staged'))
+        self.assertEqual(snapshot(self.load), {'theirs.txt': b'what the game loads now'})
+        self.assertEqual((self.staged / 'Model/Player/Link.bfres.zs').read_bytes(), b'zelda')
+        self.assertTrue((self.staged / 'manifest.tsv').is_file())
+
+    def test_the_apply_after_it_only_swaps_it_in(self):
+        self.assertEqual(self.stage().reason, 'staged')
+        with patch.object(self.tool, 'install', side_effect=AssertionError('the whole install ran again')):
+            result = self.apply()
+        self.assertTrue(result.ok, result)
+        self.assertIn('only swapped in', result.lines[0])
+        self.assertEqual((self.load / 'Model/Player/Link.bfres.zs').read_bytes(), b'zelda')
+        self.assertTrue((self.load / mod_library.MARKER).is_file())
+        self.assertFalse(self.staged.exists())
+
+    def test_a_changed_mod_is_applied_in_full(self):
+        self.stage()
+        changed = self.library.path(self.mod_id) / 'romfs/Model/Player/Link.bfres.zs'
+        changed.write_bytes(b'zelda 2')
+        os.utime(changed, ns=(1, 1))
+        result = self.apply()
+        self.assertTrue(result.ok, result)
+        self.assertNotIn('only swapped in', ' '.join(result.lines))
+        self.assertEqual((self.load / 'Model/Player/Link.bfres.zs').read_bytes(), b'zelda 2')
+
+    def test_a_staged_folder_touched_since_is_not_swapped_in(self):
+        self.stage()
+        (self.staged / 'Model/Player/Link.bfres.zs').write_bytes(b'not what was staged')
+        result = self.apply()
+        self.assertNotIn('only swapped in', ' '.join(result.lines))
+        self.assertEqual((self.load / 'Model/Player/Link.bfres.zs').read_bytes(), b'zelda')
+
+    def test_another_app_is_applied_in_full(self):
+        self.stage()
+        index = self.app / 'Contents/Resources/totk/extracted/oot/romfs/runtime-index.bin'
+        os.utime(index, ns=(2, 2))
+        self.assertNotIn('only swapped in', ' '.join(self.apply().lines))
+
+    def test_a_whole_apply_drops_an_older_staging(self):
+        self.stage()
+        mod_library.set_enabled(self.library, self.mod_id, False)
+        mod_library.set_enabled(self.library, self.mod_id, True)
+        self.tool._drop_staged('oot')
+        self.assertFalse(self.staged.exists())
+        self.assertFalse(self.staged.with_name(self.staged.name + '.json').exists())
+
+    def test_clones_replace_and_keep_times(self):
+        source = self.tmp / 'a.bin'
+        source.write_bytes(b'new')
+        os.utime(source, ns=(5_000_000_000, 5_000_000_000))
+        dest = self.tmp / 'b.bin'
+        dest.write_bytes(b'old')
+        mod_library.clone_file(source, dest)
+        self.assertEqual(dest.read_bytes(), b'new')
+        out = self.tmp / 'copy'
+        out.mkdir()
+        self.assertEqual(self.tool.copy_tree(self.tmp / 'mods', out), 1)
+        copied = out / 'Playable Zelda/romfs/Model/Player/Link.bfres.zs'
+        original = self.tmp / 'mods/Playable Zelda/romfs/Model/Player/Link.bfres.zs'
+        self.assertEqual(copied.read_bytes(), b'zelda')
+        self.assertEqual(copied.stat().st_mtime_ns, original.stat().st_mtime_ns)
+        copied.write_bytes(b'changed')                     # a clone: the original stays
+        self.assertEqual(original.read_bytes(), b'zelda')
+
+
 class Code(Base):
     def test_a_patch_for_this_main_can_go_into_the_next_build(self):
         [mod_id] = self.add(self.source('Fast Travel', {}, f'@nsobid-{OOT_MAIN}\n@flag offset_shift 0x100\n@enabled\n10 00000000\n@stop\n'))
@@ -126,19 +210,32 @@ class Code(Base):
         v = mod_library.validation(self.library, mod_id)
         self.assertEqual((v.valid, v.code, mod_code.includable(v)), (True, 'other_build', False))
 
-    def test_switched_on_code_makes_dropped_files_build_in_full(self):
-        # the Mods page said "build again" and the build page ran an express update of the same code (2026-12-04)
+    def test_switched_on_code_goes_into_the_express_update(self):
+        # 2026-12-04 a full build merged it; since 2026-12-07 the express update makes main again (update_runtime.py
+        # --code-mod, games/oot/build.py code_steps): the rest of the app does not depend on main
         self.app.mkdir(parents=True, exist_ok=True)
-        self.assertFalse(code_mods.pending({'game': 'oot'}, self.tmp / 'home', self.app))      # no code either way
+        home = self.tmp / 'home'
+        self.assertEqual(code_mods.update_arguments('oot', home, self.app), ([], None))         # no code either way
         [mod_id] = self.add(self.source('Fast Travel', {}, f'@nsobid-{OOT_MAIN}\n@flag offset_shift 0x100\n@enabled\n10 00000000\n@stop\n'))
         mod_code.set_code(self.library, mod_id, True, mod_library.validation(self.library, mod_id))
         mod_library.save(self.library)
-        self.assertTrue(code_mods.pending({'game': 'oot'}, self.tmp / 'home', self.app))
-        _, record = code_mods.compose({'game': 'oot'}, self.tmp / 'home')
-        record(self.app)                                                                       # what a full build writes
-        self.assertFalse(code_mods.pending({'game': 'oot'}, self.tmp / 'home', self.app))
+        self.assertTrue(code_mods.pending({'game': 'oot'}, home, self.app))
+        extra, record = code_mods.update_arguments('oot', home, self.app)
+        self.assertEqual(extra[0], '--code-mod')
+        self.assertTrue((Path(extra[1]) / 'exefs').is_dir())
+        record(self.app)                                                                       # what a successful update writes
+        self.assertFalse(code_mods.pending({'game': 'oot'}, home, self.app))
+        self.assertEqual(code_mods.update_arguments('oot', home, self.app), ([], None))
+        mod_code.set_code(self.library, mod_id, False, mod_library.validation(self.library, mod_id))   # switched off again
+        mod_library.save(self.library)
+        extra, record = code_mods.update_arguments('oot', home, self.app)
+        self.assertEqual(extra, ['--no-code-mod'])
+        record(self.app)
+        self.assertFalse(code_mods.pending({'game': 'oot'}, home, self.app))
+        self.assertEqual(code_mods.update_arguments('totk', home, self.app), ([], None))        # TotK: still the full build
         src = (REPO / 'tools/builder_jobs/build_job.py').read_text()
-        self.assertIn("same_version(plan, up) and not code_mods.pending(plan, home, out)", src)
+        self.assertIn("(plan['game'] in code_mods.UPDATE_MERGES or not code_mods.pending(plan, home, out))", src)
+        self.assertIn("code_mods.update_arguments(game, home, out)", src)
 
     def test_no_code_folder_without_switched_on_code(self):
         self.assertEqual(code_mods.compose({'game': 'oot'}, self.tmp / 'home')[0], [])
@@ -160,9 +257,17 @@ class Page(unittest.TestCase):
         view = tab_mods.view(self.state(Mod('a', 'Fast Travel', False, v), code_next=('Fast Travel',)))
         self.assertIn(tab_mods.say('code.ok.oot'), view['mods'][0]['details'])
         self.assertNotIn('1.4.3', ' '.join(view['mods'][0]['details']) + view['code_line'])
-        self.assertIn('next full build', view['code_line'])
+        self.assertIn('an express update is enough', view['code_line'])     # update_runtime.py --code-mod (2026-12-07)
         totk = tab_mods.view(ModsState('totk', 'Tears of the Kingdom', '1.4.3', Path('/T.app'), code_next=('x',)))
         self.assertIn('1.4.3 update file', totk['code_line'])                  # Tears of the Kingdom's wording is kept
+
+    def test_character_select_is_offered_until_it_is_on_the_page(self):
+        offer = tab_mods.view(self.state())['offer']
+        self.assertEqual(offer['install'], 'character-select')
+        self.assertIn('One click', offer['text'])
+        v = Validation(True, '', 1, 0, code='ok')
+        self.assertIsNone(tab_mods.view(self.state(Mod('a', 'OoT Character Select', True, v)))['offer'])
+        self.assertIsNone(tab_mods.view(ModsState('totk', 'Tears of the Kingdom', '1.4.3', Path('/T.app')))['offer'])
 
 
 if __name__ == '__main__':

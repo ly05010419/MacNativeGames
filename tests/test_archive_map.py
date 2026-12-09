@@ -9,10 +9,12 @@ import subprocess
 import tempfile
 import unittest
 
+from local_paths import artifact
+
 ROOT = Path(__file__).resolve().parents[1]
 NVN = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
 PROBE = ROOT / 'tests/archive_map_probe.m'
-APP_ARCHIVES = Path('/Volumes/开发/MacNativeGames-artifacts/keep/apps/Ocarina of Time.app/Contents/Resources/totk/build/pipelines')
+APP_ARCHIVES = artifact('keep/apps/Ocarina of Time.app/Contents/Resources/totk/build/pipelines')   # tests/local_paths.py
 
 
 def external_archives(n=40):

@@ -26,7 +26,7 @@ no vnode). The memory the first measurement saw (an opened archive costing its w
 +113.8 MB for 107 MB, merged 32 / 75 / 150 pipelines +5.7 / 14.6 / 27.3 MB) was the drive, not the archive: Metal reads
 an archive through NSData with NSDataReadingMappedIfSafe, and Foundation reads a file on an external USB drive into
 memory whole but maps one on the internal disk (nxnative docs/reference/memory.md, "A pipeline archive on an external
-drive is read into memory"; the measurement ran on /Volumes/开发, an external drive). The iPad's files are on its
+drive is read into memory"; the measurement ran on an external drive). The iPad's files are on its
 internal storage: mapped, clean pages.
 Time is the same either way (M4, 599 A16 pipelines: one file each 73 s on 10 threads; 2 groups of about 300, 2 at a
 time, 73 s), since metal-tt's backend (applegpu-nt) runs one script on about 4 cores with 2-3 GB: GROUP_JOBS at once.

@@ -17,9 +17,9 @@ OWN = ('fps_overlay_prepare', 'shader_overlay_prepare', 'load_overlay_prepare', 
 HOOKS = ('hud_fps_sizes', 'hud_pso_counts', 'hud_pso_total', 'hud_more_lines')
 UNIFIED = {'totk', 'acnh', 'odyssey', 'eow', 'mk8dx', 'aocx', 'p5r', 'w3', 'fefw'}   # oot shares totk's graphics folder (a link)
 # Graphics layers that still carry their own (older) panel: to be moved onto hud_panel.inc. Only ever remove names.
-PENDING = {'alc', 'by3', 'dread', 'kirby', 'lm3', 'mkw', 'mvdk', 'ori', 'ot0', 'pla', 'pokesv', 'ssbu', 'tmnt',
+PENDING = {'alc', 'by3', 'dread', 'kirby', 'lm3', 'mvdk', 'ori', 'ot0', 'pla', 'pokesv', 'ssbu', 'tmnt',
            'tomodachi', 'unicorn', 'wonder', 'xc3', 'xcx'}
-PENDING_AT_MOST = 18
+PENDING_AT_MOST = 17   # 18 until games/mkw was removed (2026-12-07)
 
 
 def graphics_layers():

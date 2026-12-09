@@ -264,6 +264,8 @@ static int input_game_command(char *line) {
     unsigned code = 0;
     if (sscanf(line, "settings %d %n", &page, &used) == 1 && used && !line[used]) {   /* "settings <page>": the panel on that page, -1 closed (tests) */
         fprintf(stderr, "[totk-input] file: settings page %d\n", page); runtime_settings_page(page);
+    } else if (sscanf(line, "settings press %d %n", &page, &used) == 1 && used && !line[used]) {   /* "settings press <n>": the open page's target n pressed (tests; the 模型选择 page's 一键安装, 2026-12-07) */
+        fprintf(stderr, "[totk-input] file: settings press %d\n", page); runtime_settings_press(page);
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
     } else if (!strncmp(line,"resolution ",11)) {
         unsigned w,h;int n=0;

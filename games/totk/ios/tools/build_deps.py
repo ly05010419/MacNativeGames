@@ -24,7 +24,7 @@ sdk = subprocess.check_output(['xcrun','--sdk',platform,'--show-sdk-path'], text
 ios_sdk = subprocess.check_output(['xcrun','--sdk','iphoneos','--show-sdk-path'], text=True).strip()
 target = 'arm64-apple-xros26.0' if platform == 'xros' else 'arm64-apple-ios26.0'
 src = root/'src'; build = root/'build'; src.mkdir(parents=True, exist_ok=True); build.mkdir(exist_ok=True)
-# A work folder moved to another path (2026-11-09, mac-APFS -> /Volumes/开发) keeps build trees whose CMake caches and
+# A work folder moved to another path (2026-11-09, from one external drive to another) keeps build trees whose CMake caches and
 # Makefiles name the old path: CMake refuses them ("CMakeCache.txt directory ... is different than the directory ...",
 # 2026-11-19, Breath of the Wild's iPhone build). They are remade when this folder was built elsewhere, or by an
 # older script that kept no record of where (one rebuild of the libraries, a minute or two).

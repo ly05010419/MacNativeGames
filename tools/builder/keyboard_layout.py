@@ -118,6 +118,10 @@ DEFAULTS = {
     },
 }
 
+# Luigi's Mansion 3 (PR #2353): its keyboard_map.h keymap_default is Echoes of Wisdom's, byte for byte
+# (tests/test_launcher_lm3.py compares the two)
+DEFAULTS['lm3'] = DEFAULTS['eow']
+
 
 def defaults_for(game):
     """The default table of this game's runtime."""

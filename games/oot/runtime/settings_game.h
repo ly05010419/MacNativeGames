@@ -2,7 +2,8 @@
    Its rows are those of the Tears of the Kingdom runtime it was made from, as they were then (no GPU keep-alive switch,
    edge smoothing a plain switch), with the branches of the other games left out; and its own (the GAME_OOT blocks): the
    display page's resolution is the canvas and the 3D picture together (graphics-canvas.txt, 720p native by default), its
-   upscaler, the end-of-frame network at a native resolution and the game's quality profile, all in force at once; with
+   switch that follows the window and the game's quality profile, all in force at once (the upscaler is always MetalFX and
+   the end-of-frame network at a native resolution always skipped: not settings); with
    no frame mode saved it starts locked at 30. The Effects page has edge smoothing and anisotropic filtering; the rows
    only Tears of the Kingdom 1.4.3 and Breath of the Wild 1.9.0 have show "Not in this version". The GAME_OOT blocks are
    the Mac's (!TARGET_OS_IPHONE; the phone has no panel, ios/Sources/settings_map.h offers the resolution there). */
@@ -16,6 +17,7 @@
 #if !TARGET_OS_IPHONE
 #define SETTINGS_HAS_OCARINA 1   /* the 陶笛 page: the songs played into the game's microphone (user 2026-11-20) */
 #define SETTINGS_HAS_MODELS 1    /* the 模型选择 page: be a character of OoT Character Select, swapped at once (2026-12-04) */
+#define SETTINGS_HAS_TRAVEL 1    /* the 瞬移 page: warp to any of 214 spots, the game's own warp (2026-12-08, warp_page.h, oot_warp.h) */
 #endif
 #include "totk_fps_limit.h"   /* totk_fps_limits: the frame lock choices */
 #include "aspect_math.h"     /* aspect_near, ASPECT_GAME */
@@ -75,6 +77,51 @@ static NSTimer *settingsRestoreTimer;
    used to open at 1920x1080 and take the choice's size 1.5 s later, larger first and then smaller once 720p became the
    default (user 2026-11-10: "窗口 为什么 先变大 后变小？"). */
 static int settings_oot_canvas_saved(void){int v;return settings_read_int("graphics-canvas.txt",&v)&&((v>=0&&v<=7)||v==8)?v==8?0:v:1;}   /* 6 and 7: 4K from 2K and native 4K, since 2026-11-18 */
+/* 自适应窗口分辨率 (user 2026-12-08: "自适应在哪？"; Tears of the Kingdom's switch, d352cfe6): on, the picture takes the window's
+   shape and size. The aspect ratio is the window's (0.5..8; the 16:9 canvas with the 3D at that ratio, widened over the window
+   as the Aspect ratio row does), so there are no bars; the canvas is the 16:9 size that covers the window's pixels both
+   ways, at most 3840x2160, the 3D at that size, no MetalFX (runtime_oot_window_canvas). Resolution and Aspect ratio are
+   greyed. A resize applies once the window has stayed put for half a second (each new canvas lays the display out again).
+   Off: the Resolution row's pick and the saved aspect ratio again. graphics-window-res.txt keeps on / off. */
+int runtime_oot_window_canvas(unsigned w,unsigned h);int runtime_oot_window_canvas_max(unsigned *w,unsigned *h);
+static int settingsWindowRes,settingsPendingWindowRes;static unsigned settingsWindowResGen;
+static CGSize settings_window_px(void){
+ if(metalLayer&&metalLayer.drawableSize.width>0)return metalLayer.drawableSize;
+ NSView *v=window.contentView;CGFloat s=window.backingScaleFactor>0?window.backingScaleFactor:1;
+ return v?CGSizeMake(round(v.bounds.size.width*s),round(v.bounds.size.height*s)):CGSizeZero;
+}
+static int settings_window_res_fit(double pw,double ph,unsigned *w,unsigned *h){
+ unsigned mw=0,mh=0;if(!runtime_oot_window_canvas_max(&mw,&mh)||!(pw>=1)||!(ph>=1))return 0;
+ double fh=fmin(fmax(ph,pw*9.0/16),fmin((double)mh,mw*9.0/16));
+ unsigned u=(unsigned)floor(fh/18+1e-3);if(u<20)return 0;
+ *w=u*32;*h=u*18;return 1;
+}
+static int settings_window_res_apply(void){   /* 1 when applied (the window and the game's aspect cell are there) */
+ if(!settingsWindowRes||!window||!(runtime_aspect_ratio()>0))return 0;
+ CGSize px=settings_window_px();unsigned w,h;
+ if(!settings_window_res_fit(px.width,px.height,&w,&h))return 0;
+ float r=(float)fmin(8,fmax(0.5,px.width/px.height));
+ if(fabsf(runtime_aspect_ratio()-r)>1e-3f)runtime_aspect_set_ratio(r);
+ if(!runtime_oot_window_canvas(w,h))return 0;
+ fprintf(stderr,"[oot] settings: 自适应窗口分辨率, canvas %ux%u, aspect %.4f for the window %.0fx%.0f\n",w,h,r,px.width,px.height);
+ return 1;
+}
+static void settings_window_res_view(void){   /* frontend.m front_sync_drawable: the window's pixels changed */
+ if(!settingsWindowRes)return;
+ unsigned g=++settingsWindowResGen;
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(g==settingsWindowResGen)settings_window_res_apply();});
+}
+static void settings_window_res_set(int on){
+ settingsWindowRes=on!=0;settingsPendingWindowRes=0;
+ runtime_setting_save("graphics-window-res.txt",settingsWindowRes?"on":"off","window resolution");
+ if(settingsWindowRes){settings_window_res_apply();return;}
+ char word[32];float ratio=16.0f/9;   /* the saved aspect ratio, else the game's own */
+ if(runtime_setting_word("graphics-aspect.txt",word,sizeof word)){char *end;float r=strtof(word,&end);if(end!=word&&isfinite(r)&&r>=0.5f&&r<=8)ratio=r;}
+ runtime_aspect_set_ratio(ratio);
+ runtime_oot_canvas_set(settingsOotCanvas,1);settings_oot_window_sync();   /* the Resolution row's pick */
+}
+#else
+static void settings_window_res_view(void){}
 #endif
 static void settings_save_frame(void) {
  char word[32];int fps=nvn_fps_lock(),mfx=mfx_requested();
@@ -111,11 +158,11 @@ static void settings_restore_begin(void) {
  else if(!getenv("TOTK_MFX"))nvn_fps_lock_set(30);   /* no frame mode saved: locked at 30 (user 2026-11-10: "游戏 默认 锁30 启动"); the panel's "off" is saved as a choice and stays off */
 #endif
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
- {extern void netbp_set_flag(int);if(!getenv("OOT_NET_BYPASS")&&settings_read_int("graphics-net-bypass.txt",&v)&&(v==0||v==1))netbp_set_flag(v);}
  {extern void runtime_operation_mode_choose(int,int);if(!getenv("TOTK_OPERATION_MODE")&&!(settings_read_int("graphics-profile.txt",&v)&&v==0))runtime_operation_mode_choose(0,0);}   /* no choice saved: the handheld quality profile (user 2026-11-10, after comparing in the panel) */   /* the handheld quality profile, before the guest starts */
- {extern void netbp_copy_set_flag(int);if(!getenv("OOT_NET_COPY")&&settings_read_int("graphics-net-copy.txt",&v)&&(v==0||v==1))netbp_copy_set_flag(v);}
  {int c=settings_oot_canvas_saved();   /* no choice saved: 1, 720p native (user 2026-11-10: "默认 用 掌机， 跳过 收尾网络 720原生"; it was 2, 1080p from 720p, since 2026-11-09); 9: no longer listed */
- settingsOotCanvas=c;runtime_oot_canvas_set(c,0);dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.5*NSEC_PER_SEC)),dispatch_get_main_queue(),^{settings_oot_window_sync();});}
+ settingsOotCanvas=c;
+ if(runtime_setting_word("graphics-window-res.txt",word,sizeof word)&&!strncmp(word,"on",2)){settingsWindowRes=1;settingsPendingWindowRes=1;}   /* the window decides (settings_restore_ready) */
+ else{runtime_oot_canvas_set(c,0);dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.5*NSEC_PER_SEC)),dispatch_get_main_queue(),^{settings_oot_window_sync();});}}
 #endif
  if(!getenv("TOTK_TAA")&&settings_read_int("graphics-taa.txt",&v)&&(v==0||v==1))taa_set(v);
  settings_ssao_restore();
@@ -128,6 +175,9 @@ static void settings_restore_begin(void) {
   char *end;float ratio=strtof(word,&end);while(*end==' '||*end=='\n'||*end=='\r'||*end=='\t')end++;
   if(end!=word&&!*end&&isfinite(ratio)&&ratio>=0.5f&&ratio<=8)settingsPendingAspect=ratio;
  }
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+ if(settingsWindowRes)settingsPendingAspect=0;   /* 自适应窗口分辨率: the window's shape, not the saved ratio */
+#endif
 }
 static void settings_restore_ready(void) {
  if(settingsPendingAspect>0&&runtime_aspect_ratio()>0){
@@ -139,11 +189,20 @@ static void settings_restore_ready(void) {
   int mode=settingsPendingOutput;settingsPendingOutput=-1;
   if((outputModes&(1<<mode))&&runtime_output_mode_set(mode))settings_window_for(mode);
  }
- if(settingsPendingOutput<0&&settingsPendingAspect<=0){[settingsRestoreTimer invalidate];settingsRestoreTimer=nil;}
+ int pendingWindow=0;
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+ if(settingsPendingWindowRes&&settings_window_res_apply())settingsPendingWindowRes=0;
+ pendingWindow=settingsPendingWindowRes;
+#endif
+ if(settingsPendingOutput<0&&settingsPendingAspect<=0&&!pendingWindow){[settingsRestoreTimer invalidate];settingsRestoreTimer=nil;}
 }
 static void settings_restore_start(void) {
  settings_restore_begin();
- if(settingsPendingOutput<0&&settingsPendingAspect<=0)return;
+ int pendingWindow=0;
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+ pendingWindow=settingsPendingWindowRes;
+#endif
+ if(settingsPendingOutput<0&&settingsPendingAspect<=0&&!pendingWindow)return;
  settingsRestoreTimer=[NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){(void)t;settings_restore_ready();}];
  [NSRunLoop.mainRunLoop addTimer:settingsRestoreTimer forMode:NSRunLoopCommonModes];
 }
@@ -537,6 +596,8 @@ static void settings_oot_ocarina_rows(NSMutableArray<TOTKSettingRow *> *rows) {
 #include "oot_model_select.h"
 static void settings_show(int open);   /* settings_panel.h: the panel closes before the game gets the − menu */
 /* names[i] and the number its slot stores, numbers[i]; both empty unless the list holds as many numbers as names */
+#include "character_install.h"   /* 一键安装 on the 模型选择 page */
+#include "warp_page.h"   /* the 瞬移 page */
 static void settings_oot_model_list(NSArray<NSString *> **names, NSArray<NSNumber *> **numbers) {
  *names=@[];*numbers=@[];
  const char *mods=getenv("TOTK_ROMFS_MODS");
@@ -553,14 +614,14 @@ static void settings_oot_model_rows(NSMutableArray<TOTKSettingRow *> *rows) {
  TOTKSettingRow *state=[TOTKSettingRow new];state.title=@"";state.fullWidthText=YES;
  state.text=^NSString *{
   const int now=oot_model_current();
-  if(now<0)return settings_text("要先装 OoT Character Select：Launcher 的“模组”页添加它、打开“代码合进下次打包”、应用模组，再完整打包一次",
-                                "Install OoT Character Select first: add it on the Launcher's Mods page, switch its code on, apply, then build once");
+  if(now<0)return settings_oot_charsel_line();   /* character_install.h: what the install row's button does, or how it goes */
   if(!names.count)return settings_text("没找到角色名单：到 Launcher 的“模组”页再“应用模组”一次（名单和编号读不出来时不给名单，免得选错）",
                                       "No character list: apply the mods again on the Launcher's Mods page (no list when its names and numbers cannot be read)");
   const NSUInteger slot=[numbers indexOfObject:@(now)];
   NSString *who=slot!=NSNotFound?names[slot]:[NSString stringWithFormat:@"#%d",now];
   return [NSString stringWithFormat:settings_text("现在是：%@（选一个角色，关掉设置后马上换上）","Now: %@ (pick a character: you become it as the panel closes)"),who];};
  [rows addObject:state];
+ if(oot_model_current()<0){[rows addObject:settings_oot_charsel_row()];return;}   /* character_install.h */
  if(!names.count)return;
  [rows addObject:settings_row(settings_text("角色","Character"),names,numbers,
   ^int{const int now=oot_model_current();return now<0?0:now;},
@@ -575,22 +636,14 @@ static TOTKSettingRow *settings_oot_mic_row(void) {
 }
 #endif
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
-/* The upscaler at the end of the frame: the game's own network or MetalFX (oot_net_bypass.inc). Takes effect on the next frame. */
-extern int netbp_flag(void); extern void netbp_set_flag(int);
-static TOTKSettingRow *settings_oot_upscaler_row(void) {
- return settings_row(settings_text("放大方式","Upscaler"),@[settings_text("游戏自带","Game's own"),@"MetalFX"],@[@0,@1],
-  ^int{return netbp_flag();},^(int v){netbp_set_flag(v);settings_save_int("graphics-net-bypass.txt",v,"upscaler");});
-}
+/* The upscaler at the end of the frame is always MetalFX on the Mac (oot_net_bypass.inc: in place of the game's own network).
+   Not a setting any more (user 2026-12-08: "默认 metalfx， 去掉这行 不能调整了"); graphics-net-bypass.txt is no longer read.
+   OOT_NET_BYPASS=0 and "flag net_bypass 0" keep the game's network for a test. */
 #endif
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
-/* At a native resolution the game's end-of-frame network still runs, 1:1 (about 2 ms a frame with its two preparing
-   dispatches); "skip" copies the picture to the canvas instead (oot_net_bypass.inc, net_copy). Takes effect on the next
-   frame. Measured 2026-11-10 at native 1080p: 44 -> 48 fps. The user compares the two pictures here. */
-extern int netbp_copy_flag(void); extern void netbp_copy_set_flag(int);
-static TOTKSettingRow *settings_oot_net_copy_row(void) {
- return settings_row(settings_text("原生分辨率时的收尾网络","End-of-frame network at native resolution"),@[settings_text("运行（游戏原样）","Runs (as the game does)"),settings_text("跳过（更快，默认）","Skipped (faster, default)")],@[@0,@1],
-  ^int{return netbp_copy_flag();},^(int v){netbp_copy_set_flag(v);settings_save_int("graphics-net-copy.txt",v,"network at native resolution");});
-}
+/* The end-of-frame network at a native resolution is always skipped on the Mac (oot_net_bypass.inc, net_copy: the picture is
+   copied to the canvas; measured 2026-11-10 at native 1080p: 44 -> 48 fps). Not a setting any more (user 2026-12-08: "跳过是默认
+   这里去掉 不能修改"); graphics-net-copy.txt is no longer read. OOT_NET_COPY=0 and "flag net_copy 0" keep the network for a test. */
 /* The game's own quality profile: told it is docked or handheld (runtime/services.c). Handheld draws less vegetation
    (grass 500 threadgroups a draw against 1,231 docked); measured 2026-11-10 at native 1080p, switched in one game (n90i):
    44 -> 52 fps. In force at once (the game gets the "operation mode changed" notification a Switch sends when it is taken
@@ -693,7 +746,9 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  NSString *resolution=settings_text("分辨率","Resolution");
 #if   defined(GAME_OOT) && !TARGET_OS_IPHONE
  (void)resolution;   /* every resolution setting of this game is on this page (user 2026-11-09) */
- [rows addObject:settings_oot_output_row()];[rows addObject:settings_oot_upscaler_row()];[rows addObject:settings_oot_net_copy_row()];[rows addObject:settings_oot_profile_row()];
+ {TOTKSettingRow *pick=settings_oot_output_row();pick.enabled=^BOOL{return !settingsWindowRes;};[rows addObject:pick];}   /* 自适应窗口分辨率 on: the window decides */
+ [rows addObject:settings_row(settings_text("自适应窗口分辨率","Resolution follows the window"),nil,nil,^int{return settingsWindowRes;},^(int v){settings_window_res_set(v);})];
+ [rows addObject:settings_oot_profile_row()];
 #else
  if(res.count<2)[rows addObject:settings_fixed(resolution,@"1080p")];
  else [rows addObject:settings_row(resolution,res,resModes,
@@ -712,7 +767,11 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
     float now=runtime_aspect_ratio();for(NSUInteger i=0;i<ratios.count;i++)if(aspect_near(now,ratios[i].doubleValue))return (int)i;return -1;},
    ^(int v){float r=ratios[(NSUInteger)v].floatValue;settingsPendingAspect=0;if(runtime_aspect_set_ratio(r)){
     runtime_front_resize_aspect(r);char word[32];snprintf(word,sizeof word,"%.8g",r);runtime_setting_save("graphics-aspect.txt",word,"aspect ratio");
-   }})];}
+   }})];
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+  rows.lastObject.enabled=^BOOL{return !settingsWindowRes;};   /* 自适应窗口分辨率 on: the window's shape */
+#endif
+  }
  NSUInteger display=rows.count;
  /* Input */
  TOTKSettingRow *pad=settings_row(settings_text("手柄类型","Controller type"),@[settings_pad_auto_text(),@"Xbox",@"PlayStation",@"Switch"],
@@ -758,6 +817,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  for(NSUInteger i=0;i<rows.count;i++)rows[i].page=i<display?SETTINGS_PAGE_DISPLAY:i<input?SETTINGS_PAGE_INPUT:i<users?SETTINGS_PAGE_USERS:SETTINGS_PAGE_EFFECTS;
 #if SETTINGS_HAS_MODELS
  {NSUInteger models=rows.count;settings_oot_model_rows(rows);for(NSUInteger i=models;i<rows.count;i++)rows[i].page=SETTINGS_PAGE_MODELS;}
+ {NSUInteger travel=rows.count;settings_warp_rows(rows);for(NSUInteger i=travel;i<rows.count;i++)rows[i].page=SETTINGS_PAGE_TRAVEL;}
 #endif
 #if SETTINGS_HAS_OCARINA
  {NSUInteger ocarina=rows.count;settings_oot_ocarina_rows(rows);for(NSUInteger i=ocarina;i<rows.count;i++)rows[i].page=SETTINGS_PAGE_OCARINA;}

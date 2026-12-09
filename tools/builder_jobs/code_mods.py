@@ -37,3 +37,19 @@ def pending(plan, home, app):
         return False
     library = controller_mods._library(repo.REPO, spec, version, Path(home) / 'Library/Application Support/MacNativeGames')
     return mod_code.pending(library, Path(app))
+
+
+# Games whose express update makes main again with other code mods (update_runtime.py --code-mod / --no-code-mod,
+# games/oot/build.py code_steps; user 2026-12-07): switching a code mod on or off needs no full build there.
+UPDATE_MERGES = ('oot',)
+
+
+def update_arguments(game, home, app):
+    """([update_runtime.py arguments], the writer to call with the app after a successful update) when the app was built
+    with other code mods than the Mods page switches on now, else ([], None): --code-mod <the composed folder>, or
+    --no-code-mod when none is on any more."""
+    if game not in UPDATE_MERGES or not pending({'game': game}, home, app):
+        return [], None
+    extra, writer = compose({'game': game}, home)   # (['--mod', <folder>] or [], writer)
+    return (['--code-mod', extra[1]] if extra else ['--no-code-mod']), writer
+

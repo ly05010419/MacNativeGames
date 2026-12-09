@@ -25,12 +25,15 @@ MANIFEST = 'manifest.json'
 SCHEMA = 2
 
 # Pinned in tools/deps/pins.py (SOURCES, PACKAGES, BUILD_TOOLS) but not carried: no Mac build of a game the Launcher makes
-# uses them, and a checkout still makes them for what does. The .NET SDK (231 MB) and LibHac: user 2026-11-21 "去掉 .net
-# sdk"; Skyward Sword HD and WORLDEND SYNDROME, which ran .NET programs, are no longer built by the Launcher (2026-11-22)
-# and TMNT's translator is prebuilt. CMake (54 MB), glslang and XcodeGen: iPhone / iPad builds and glslang only, since
+# uses them, and a checkout still makes them for what does. The .NET SDK (231 MB): user 2026-11-21 "去掉 .net
+# sdk"; TMNT's translator is prebuilt. CMake (54 MB), glslang and XcodeGen: iPhone / iPad builds and glslang only, since
 # spirv-cross is compiled with clang alone (user 2026-11-22: "好").
 # TkSharp: only tools/tkmm/build.py compiles it, into the prebuilt tools/tkmm/prebuilt/macos-arm64/tkmm_merge.
-NOT_CARRIED = ('dotnet', 'libhac', 'cmake', 'glslang', 'xcodegen')
+NOT_CARRIED = ('dotnet', 'cmake', 'glslang', 'xcodegen')
+# The tool Python environments of tools/deps/pins.py PYTHON_ENVIRONMENTS a player's Mac makes, their wheels in files/
+# (python_environment fetches them by digest): OoT Character Select's own tool (user 2026-12-07: "做 Launcher 带上那几个
+# 包"). ui-pack is a development tool and stays out (user 2026-11-25: "不带").
+CARRIED_ENVIRONMENTS = ('oot-characters',)
 
 
 def store():

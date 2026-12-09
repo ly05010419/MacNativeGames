@@ -10,13 +10,13 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-for game in ('dread', 'worldend'): sys.path.insert(0, str(ROOT/f'games/{game}/scripts'))
+sys.path.insert(0, str(ROOT/'games/dread/scripts'))
 
 
 class PortPackaging(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'darwin', 'codesign and APFS')
     def test_sealed_data_and_app_directory_are_retained(self):
-        for game in ('dread', 'worldend'):
+        for game in ('dread',):
             with self.subTest(game=game), tempfile.TemporaryDirectory() as tmp:
                 module = importlib.import_module(game+'_bundle')
                 root = Path(tmp); old = root/'Old.app'; new = root/'New.app'
@@ -52,10 +52,6 @@ class PortPackaging(unittest.TestCase):
         self.assertEqual(classify._supported('dread'), {0, 327680})
         self.assertTrue(build_job.same_version({'game':'dread'}, {'game':'dread','version':'v100'}))
         self.assertFalse(build_job.same_version({'game':'dread'}, {'game':'dread','version':'v210'}))
-        # WORLDEND SYNDROME is built from the command line only (user 2026-11-22: "去掉 WORLDEND SYNDROME", from the Launcher)
-        self.assertIsNone(repo.game_of_title('010048900CF64000'))
-        self.assertIn('010048900CF64000', repo.NOT_IN_LAUNCHER)
-        self.assertNotIn('org.macnativegames.worldend', installed.bundle_ids())
 
     def test_dread_version_keeps_each_identity(self):
         import update_runtime
@@ -74,7 +70,7 @@ class PortPackaging(unittest.TestCase):
 
     def test_archive_checks_same_lists_and_fresh_process(self):
         import subprocess
-        for game in ('dread', 'worldend'):
+        for game in ('dread',):
             module = importlib.import_module(game+'_pipelines')
             with self.subTest(game=game), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp); profile = root/'build'; profile.mkdir()

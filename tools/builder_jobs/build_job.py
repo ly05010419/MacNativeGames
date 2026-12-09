@@ -29,6 +29,9 @@ class Refused(Exception):
     pass
 
 
+CHARACTER_SELECT = Path(__file__).resolve().parent / 'character_select.py'
+
+
 # The ports added 2026-12-01 (user: "加入 建议第一批"): each built by its own games/<game>/build.py with the launcher's
 # arguments (game, -k, --update, --dlc, --firmware / --shared-fonts, --work, -o)
 PORTS = ('xc3', 'kirby', 'mvdk', 'wonder',
@@ -78,6 +81,8 @@ def command(request, python=sys.executable):
     """(script, arguments, work folder, app path, kind, game) for a request, kind being express, fast or full (the three updates
     of docs/install.md, the fastest that fits; user 2026-11-12: "不要用最慢的形式打包"):
       {update: <app>, shaders: true}                  only its shaders and pipelines, from the newest list: shader_update.py
+      {install: 'character-select', app: <app>}       OoT Character Select with one click (kind mod-install, an Ocarina
+                                                      of Time app an express or fast update fits): character_select.py
       {update: <app>, work?}                          an installed app, without files: update_runtime.py [--seed]
                                                       [--work <work>] (a work folder moved on the Storage page;
                                                       the app records it from then on)
@@ -87,6 +92,14 @@ def command(request, python=sys.executable):
     The work folder is the one the app records, else work_root/<game>, else build_app.default_work (the one rule of
     build_app.py, update_runtime.py and the Launcher)."""
     b = repo.build_app()
+    if request.get('install') == 'character-select':   # OoT Character Select with one click (character_select.py)
+        app = Path(request['app']).expanduser()
+        up = express_plan(app, python)
+        if up.get('game') != 'oot':
+            raise Refused(t('OoT Character Select is a mod for Ocarina of Time', 'OoT Character Select 是时之笛的模组'))
+        if up['kind'] not in ('express', 'fast') or not up.get('work'):
+            raise Refused(t(f'this app needs a full build first: {up["reason"]}', f'这个 App 要先完整打包一次：{up["reason"]}'))
+        return CHARACTER_SELECT, [str(app), '--work', str(up['work'])], Path(up['work']), app, 'mod-install', 'oot'
     if request.get('update') and request.get('shaders'):   # only the shaders and pipelines (shader_update.py)
         app = Path(request['update']).expanduser()
         up = express_plan(app, python)
@@ -118,9 +131,10 @@ def command(request, python=sys.executable):
     work = b.default_work(out, plan['game'])[0] if out.is_dir() or not work_root else Path(work_root).expanduser() / plan['game']
     if out.is_dir():
         up = express_plan(out, python, quick=bool(request.get('quick')))
-        from tools.builder_jobs import code_mods   # the code mods switched on differ from the app's: a full build merges them
-        home = Path(os.environ.get('MNG_HOME') or Path.home())
-        if up['kind'] in ('express', 'fast') and same_version(plan, up) and not code_mods.pending(plan, home, out):
+        from tools.builder_jobs import code_mods   # the code mods switched on differ from the app's: a full build merges them,
+        home = Path(os.environ.get('MNG_HOME') or Path.home())   # but Ocarina of Time's update does (run(): --code-mod)
+        if up['kind'] in ('express', 'fast') and same_version(plan, up) and \
+                (plan['game'] in code_mods.UPDATE_MERGES or not code_mods.pending(plan, home, out)):
             return (repo.UPDATE_RUNTIME, [str(out)] + (['--seed'] if up['kind'] == 'fast' else []), Path(up['work']), out,
                     up['kind'], plan['game'])
     argv = [plan['base']]
@@ -243,6 +257,13 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
         if extra:
             at = argv.index('--work')
             argv = argv[:at] + extra + argv[at:]
+    elif kind in ('express', 'fast') and script is None:   # Ocarina of Time: other code mods than the app's, merged by the update
+        from tools.builder_jobs import code_mods
+        extra, writer = code_mods.update_arguments(game, home, out)
+        if extra:
+            argv, record_mods = argv + extra, writer
+            emit('log', text=t('the code mods switched on changed: main is made again in this update',
+                               '打开代码的模组变了：这次更新会重新合并、改写游戏代码（main）'))
     # each kind of update has its own measured history: an express update takes minutes, a full build much longer
     record = history.record_path(history_dir, game, ('macos-quick' if request.get('quick') else
                                                       'macos' if kind == 'full' else f'macos-{kind}'))

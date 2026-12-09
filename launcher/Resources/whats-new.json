@@ -1,29 +1,29 @@
 {
-  "version": "1.2.2",
+  "version": "1.2.3",
   "items": [
     {
-      "zh": "王国之泪：新增“蓝图下载和分享”。下载大家分享的究极建造蓝图，选好放在第几个，直接进游戏，不用重启；也能分享自己的蓝图。",
-      "en": "Tears of the Kingdom: new Blueprints page. Download Autobuild blueprints other players shared, pick where each goes, and it is in your game at once, no restart; share your own too."
+      "zh": "时之笛：设置里新增“瞬移”功能。共 214 个地点；",
+      "en": "Ocarina of Time: new Fast Travel in the settings. 214 spots in all."
     },
     {
-      "zh": "王国之泪：新增“画面清晰度”。雾、天空雾气和泛光可以调淡（轻度 / 均衡 / 极清），应用后自动重启回到存档。",
-      "en": "Tears of the Kingdom: new Clarity page. Lighter fog, sky haze and bloom (light / balanced / crystal), applied with a restart back into your save."
+      "zh": "时之笛：设置里新增“模型选择”功能。共115模型。",
+      "en": "Ocarina of Time: new Models in the settings. 115 models in all."
     },
     {
-      "zh": "王国之泪 / 旷野之息：新增“金手指”；模组页支持 TKMM 模组（王国之泪）和 BCML 模组（旷野之息）。",
-      "en": "Tears of the Kingdom / Breath of the Wild: new Cheats page; the Mods page takes TKMM mods (Tears of the Kingdom) and BCML mods (Breath of the Wild)."
+      "zh": "时之笛 / 王国之泪 / 旷野之息：新增“自适应窗口分辨率”，画面跟着窗口的大小和形状渲染。",
+      "en": "Ocarina of Time / Tears of the Kingdom / Breath of the Wild: new Resolution follows the window: the picture is drawn at the window's size and shape."
     },
     {
-      "zh": "时之笛：新增“模型选择”，变成 Character Select 里的任意角色，马上换上；模组页支持时之笛模组。",
-      "en": "Ocarina of Time: new Models page: be any character of Character Select, swapped in at once; the Mods page takes Ocarina of Time mods."
+      "zh": "旷野之息：高帧率下物体不再停住不动（例如神庙里射断绳子后吊桥不落、滚球停在坡上）。",
+      "en": "Breath of the Wild: at high frame rates objects no longer freeze in place (a shrine bridge stays up after its rope is shot, balls stop on slopes)."
     },
     {
-      "zh": "旷野之息：高帧率下打开快捷选单不再黑屏。",
-      "en": "Breath of the Wild: no black frames when the quick select opens at high frame rates."
+      "zh": "火焰纹章：万缕千丝：高帧率下布料、头发和物理正常；更快、更省内存；收录更多着色器。路易吉洋馆 3：支持 1.4.0 更新版。",
+      "en": "Fire Emblem: Fortune's Weave: cloth, hair and physics right at high frame rates; faster and lighter on memory; more shaders included. Luigi's Mansion 3: update 1.4.0 builds too."
     },
     {
-      "zh": "超级马力欧 奥德赛：修好遇到几何着色器时游戏崩溃。",
-      "en": "Super Mario Odyssey: no more crash on geometry-shader draws."
+      "zh": "手柄：北通鲲鹏 20 精英版等 Switch 模式手柄的摇杆和体感读错时，改读手柄的原始数据；8BitDo Ultimate 2C 这类系统不认的手柄可以设置成直接读取。",
+      "en": "Controllers: Switch-mode pads whose sticks and motion macOS misreads (such as the Betop Kunpeng 20 Elite) are read from their raw reports; pads macOS does not offer (such as the 8BitDo Ultimate 2C) can be read directly."
     }
   ]
 }

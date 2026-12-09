@@ -18,6 +18,29 @@ LAST = [('native-runtime', 7.0), ('prepare-shader-seed', 1.0), ('ns2-seed-oot', 
 AFTER_SEED = 42.0 + 25.0 + 75.0 + 4.0
 
 
+class ASecondCounterInTheSameStep(unittest.TestCase):
+    # Ocarina of Time's express update, 2026-12-07 10:34:44-10:40:54: compute-pipelines counts the 4,131 rows kept before
+    # the title (325 s), then the 30,051 of the App's lists; at 5,120 of them the window said 28 minutes left, and the step
+    # ended 33 s later
+    def test_the_second_counter_goes_at_its_own_rate(self):
+        e = history.Estimator(LAST)
+        e.update('compute-pipelines', 320, 3, (4096, 4131))
+        e.update('compute-pipelines', 325, 3, (4131, 4131))
+        step_left = e.update('compute-pipelines', 337, 3, (5120, 30051))[3]
+        self.assertAlmostEqual(step_left, (337 - 325) * (30051 - 5120) / 5120)
+        self.assertLess(step_left, 120)
+
+    def test_a_counter_that_starts_again_with_the_same_total_is_a_new_one(self):
+        e = history.Estimator(LAST)
+        e.update('compute-pipelines', 100, 3, (1000, 1000))
+        self.assertAlmostEqual(e.update('compute-pipelines', 110, 3, (500, 1000))[3], 10 * 500 / 500)
+
+    def test_a_new_step_counts_from_its_own_start(self):
+        e = history.Estimator(LAST)
+        e.update('shader-list-resolve', 20, 3, (90, 100))
+        self.assertAlmostEqual(e.update('compute-pipelines', 10, 3, (2000, 2500))[3], 10 * 500 / 2000)
+
+
 class RunningStepFromItsCounter(unittest.TestCase):
     def test_a_slower_translation_than_last_time_moves_the_time_left(self):
         e = history.Estimator(LAST)

@@ -181,8 +181,6 @@ def _package(path, keys=None, inside=False):
             why = t(f'{repo.GAMES.get(b.NS2[application]["version"], application)} is built from its Switch 2 dump folder '
                     '(base/, updates/), not from an XCI or NSP',
                     f'{repo.GAMES.get(b.NS2[application]["version"], application)}要用 Switch 2 游戏文件夹（base/、updates/）打包，不能用 XCI 或 NSP')
-        elif application in repo.NOT_IN_LAUNCHER:
-            why = not_in_launcher(application)
         else:
             why = t(f'{title} ({_KIND_NAMES[role][0]}) is not a game this repository builds',
                     f'{title}（{_KIND_NAMES[role][1]}）不是本项目能打包的游戏')
@@ -192,20 +190,9 @@ def _package(path, keys=None, inside=False):
                 problem=problem or '', inside=inside, holds_update=max(updates) if role == 'base' and updates else None)
 
 
-def not_in_launcher(application):
-    """Why a file of a game the Launcher does not build (repo.NOT_IN_LAUNCHER) is left out."""
-    en, zh, folder = repo.NOT_IN_LAUNCHER[application]
-    return t(f'MNG Launcher does not build {en}; the repository still does from the command line ({folder}/build.py)',
-             f'MNG Launcher 不打包{zh}；仓库里的命令行还能打包（{folder}/build.py）')
-
-
 def _folder(path):
     """A Switch 2 dump, a firmware or a shared-fonts folder, or None for a folder to look into."""
     b = repo.build_app()
-    if (path/'ExeFS/main.npdm').is_file() and (path/'RomFS').is_dir():
-        title = b.npdm_program_id(path/'ExeFS/main.npdm')
-        if b.title_kind(title)[0] in repo.NOT_IN_LAUNCHER:   # an extracted Skyward Sword HD
-            return Item(str(path), 'ignored', title=title, note=not_in_launcher(b.title_kind(title)[0]))
     if (path / 'base').is_dir() or (path / 'updates').is_dir():
         npdm = b.ns2_dump_exefs(path) / 'main.npdm'
         title = b.npdm_program_id(npdm) if npdm.is_file() else None

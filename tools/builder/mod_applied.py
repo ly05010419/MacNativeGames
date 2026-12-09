@@ -35,8 +35,12 @@ def not_applied(library, extra=()):
     return library.state['applied_failed'] or library.state['applied'] != applied_key(library, extra)
 
 
-def apply_and_record(repo, spec, app, version, library, data_dir, extra=()):
-    """mod_library.apply, recorded (the only caller of it in tools/builder)."""
+def apply_and_record(repo, spec, app, version, library, data_dir, extra=(), stage=False):
+    """mod_library.apply, recorded (the only caller of it in tools/builder). stage: only the work before the swap, while
+    the game plays (mod_library.apply stage); nothing is recorded then, since the game's folder is as it was: the game
+    holds the library's mods only after the Apply that swaps them in."""
+    if stage:
+        return mod_library.apply(repo, spec, app, version, library, data_dir, stage=True)
     try:
         result = mod_library.apply(repo, spec, app, version, library, data_dir)
     except BaseException as error:

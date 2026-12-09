@@ -2,7 +2,7 @@
 arguments become the README's steps in order (extract_exefs.py on the update, prepare_modules.py, make rewrite,
 extract_update_romfs.py, the shared fonts, make shader tools / runtime / app), run in a copy of games/lm3 in the work folder
 and each skipped when its verified output is there; a missing update, an add-on, a swapped NSP, an NSP without fonts and
-an update that is not 1.2.0 are refused with one ERROR line; the stage lines are the ones the Launcher reads ('N/6 name:
+an update that is neither 1.2.0 nor 1.4.0 are refused with one ERROR line (the version is told by main, PR #2353); the stage lines are the ones the Launcher reads ('N/6 name:
 …'); the app is made as <name>.app.partial and takes the old app's place only when complete, signed with its bundle ID as
 the designated requirement and recording its work folder; nothing is written into games/lm3; and the app carries its game
 (Contents/Resources/game) instead of naming the source folder (the real Makefile's app target, run on stand-in files)."""
@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT))
 FONT_NAMES = ('standard', 'chinese-simplified', 'chinese-simplified-extension', 'chinese-traditional', 'korean',
               'nintendo-extension')
 MAIN = b'stand-in main 1.2.0'
+MAIN_140 = b'stand-in main 1.4.0'
 MAC = sys.platform == 'darwin' and all(shutil.which(t) for t in ('make', 'codesign', 'rsync', 'zsh'))
 
 
@@ -122,7 +123,8 @@ log("prepare_runtime"); root = Path(__file__).resolve().parents[1]
     'scripts/prepare_romfs_backend.py': '''
 log("prepare_romfs_backend"); root = Path(__file__).resolve().parents[1]
 (root / "build").mkdir(exist_ok=True); (root / "build/romfs_config.h").write_text("// romfs\\n")
-(root / "extracted/v120/romfs/runtime-index.bin").write_bytes(b"TOTKRFS1")
+v = "v" + os.environ.get("LM3_VERSION", "1.2.0").replace(".", "")
+(root / f"extracted/{v}/romfs/runtime-index.bin").write_bytes(b"TOTKRFS1")
 ''',
     'scripts/prepare_shared_fonts.py': '''
 log("prepare_shared_fonts"); root = Path(__file__).resolve().parents[1]
@@ -134,9 +136,10 @@ FAKE_MAKE = '''
 a = sys.argv[1:]; log("make", a)
 values = dict(x.split("=", 1) for x in a if "=" in x); targets = [x for x in a if "=" not in x and not x.startswith("-")]
 assert values.get("PY") and values.get("OPUS_PREFIX") == "/opus" and values.get("VPX_PREFIX") == "/vpx", values
+assert values.get("LM3_VERSION") in ("1.2.0", "1.4.0"), values   # build.py names the version main told
 for t in targets:
     if t == "rewrite":
-        out = Path("rewritten/v120"); out.mkdir(parents=True, exist_ok=True)
+        out = Path("rewritten/v" + values["LM3_VERSION"].replace(".", "")); out.mkdir(parents=True, exist_ok=True)
         for m in ("main", "subsdk0", "subsdk1", "sdk"):
             (out / f"{m}.patched.bin").write_bytes(m.encode()); (out / f"{m}.fixups.tsv").write_text("")
     elif t in ("build/shader-service/totk_xlate", "build/spirv-cross/spirv-cross"):
@@ -255,9 +258,12 @@ class Identity(unittest.TestCase):
         self.assertIn('-r=\'designated => identifier "org.macnativegames.lm3"\'', make)
         self.assertIn("APP ?= Luigi's Mansion 3.app", make)
         version = (GAME_DIR / 'runtime/game_version.h').read_text()
-        self.assertIn('#define TOTK_GAME_DIR "v120"', version)
-        self.assertRegex(build.MAIN_SHA256, '^[0-9a-f]{64}$')
-        self.assertIn(build.MAIN_SHA256, (GAME_DIR / 'scripts/prepare_runtime.py').read_text())
+        self.assertIn('#define TOTK_GAME_DIR LM3_GAME_DIR', version)   # the Makefile passes -DLM3_GAME_DIR='"$(VER)"'
+        self.assertIn("-DLM3_GAME_DIR='\"$(VER)\"'", make)
+        self.assertEqual(set(build.MAINS), {'1.2.0', '1.4.0'})
+        for shown, digest in build.MAINS.items():
+            self.assertRegex(digest, '^[0-9a-f]{64}$')
+            self.assertIn(f"'{shown}': '{digest}'", (GAME_DIR / 'scripts/prepare_runtime.py').read_text())
         exefs = (GAME_DIR / 'scripts/extract_exefs.py').read_text()
         self.assertIn(f"BASE_TITLE, UPDATE_TITLE, GAME_NAME = '{build.TITLE}', '{build.UPDATE_TITLE}'", exefs)
 
@@ -417,7 +423,8 @@ class Steps(Case):
             mock.patch.object(self.build, 'hactool', return_value=Path('/fake/hactool')),
             mock.patch.object(self.build, 'spirv_cross_placed', return_value=False),
             mock.patch.object(self.build, 'free_gb', return_value=1000),
-            mock.patch.object(self.build, 'MAIN_SHA256', hashlib.sha256(MAIN).hexdigest()),
+            mock.patch.object(self.build, 'MAINS', {'1.2.0': hashlib.sha256(MAIN).hexdigest(),
+                                                     '1.4.0': hashlib.sha256(MAIN_140).hexdigest()}),
             mock.patch.object(self.build.bundle, 'register'),
             mock.patch.object(self.build.bundle, 'sign'),
             mock.patch.dict(os.environ, {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'FAKE_LOG': str(self.calls)}),
@@ -456,7 +463,9 @@ class Steps(Case):
         self.assertTrue(all(Path(r[-1]).resolve() == tree for r in rows), rows)   # every step in the copy
         args = {r[0]: r[1] for r in rows}
         self.assertEqual(args['extract_exefs'], [str(self.update), '--update', '--keys', str(self.keys), '--output',
-                                                 'extracted/v120/exefs'])
+                                                 'extracted/update-probe/exefs'])   # main tells the version first
+        self.assertTrue((tree / 'extracted/v120/exefs/main').is_file() and not (tree / 'extracted/update-probe').exists())
+        self.assertIn('2/6 code: update.nsp is the 1.2.0 update', text)
         self.assertEqual(args['extract_update_romfs'], [str(self.card), str(self.update), '--keys', str(self.keys),
                                                         '--hactool', '/fake/hactool', '--output', 'extracted/v120/romfs'])
         self.assertEqual(args['extract_shared_fonts'], ['--keys', str(self.keys), '--xci', str(self.card), '--output',
@@ -505,8 +514,26 @@ class Steps(Case):
         with mock.patch.dict(os.environ, {'FAKE_MAIN': 'another version'}):
             code, text = self.go()
         self.assertEqual(code, 1)
-        self.assertIn('ERROR: update.nsp is not the 1.2.0 update', text)
+        self.assertIn('ERROR: update.nsp is not the 1.2.0 or 1.4.0 update', text)
         self.assertFalse(self.out.exists())
+        self.assertFalse((self.work / 'lm3/extracted/update-probe').exists())
+
+    def test_a_140_update_is_built_as_140(self):
+        """PR #2353: an owner can only dump 1.4.0; its main names it, and every later step takes v140."""
+        with mock.patch.dict(os.environ, {'FAKE_MAIN': MAIN_140.decode()}):
+            code, text = self.go()
+        self.assertEqual(code, 0, text)
+        self.assertIn('2/6 code: update.nsp is the 1.4.0 update', text)
+        tree = (self.work / 'lm3').resolve()
+        for name in ('extracted/v140/exefs/main', 'rewritten/v140/main.patched.bin', 'extracted/v140/romfs/romfs.bin',
+                     'extracted/v140/romfs/runtime-index.bin'):
+            self.assertTrue((tree / name).is_file(), name)
+        self.assertFalse((tree / 'extracted/v120').exists())
+        rows = self.logged()
+        makes = [dict(a.split('=', 1) for a in r[1] if '=' in a) for r in rows if r[0] == 'make']
+        self.assertTrue(makes and all(m.get('LM3_VERSION') == '1.4.0' for m in makes), makes)
+        args = {r[0]: r[1] for r in rows}
+        self.assertEqual(args['extract_update_romfs'][-2:], ['--output', 'extracted/v140/romfs'])
 
     def test_fonts_from_a_folder_or_a_firmware(self):
         given = font_folder(self.tmp / 'open-fonts')

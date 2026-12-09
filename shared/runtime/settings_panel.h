@@ -80,7 +80,7 @@ static inline int settings_read_number(const char *name, double lo, double hi, d
 /* The pages, in tab order. A page added here is counted in perPage (the panel height), given its tab, and its rows a
    SETTINGS_PAGE_* in the game's settings_rows. VR (zeldaVR) is last and only there while VR is on (settings_pages); a page
    the game does not have (its SETTINGS_HAS_*) has no tab (settings_page_present). */
-enum { SETTINGS_PAGE_DISPLAY, SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_CHEATS, SETTINGS_PAGE_CHARACTERS, SETTINGS_PAGE_MODELS, SETTINGS_PAGE_OCARINA, SETTINGS_PAGE_CLARITY, SETTINGS_PAGE_BLUEPRINTS, SETTINGS_PAGE_VR, SETTINGS_PAGES };
+enum { SETTINGS_PAGE_DISPLAY, SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_CHEATS, SETTINGS_PAGE_CHARACTERS, SETTINGS_PAGE_MODELS, SETTINGS_PAGE_OCARINA, SETTINGS_PAGE_CLARITY, SETTINGS_PAGE_BLUEPRINTS, SETTINGS_PAGE_TRAVEL, SETTINGS_PAGE_MMD, SETTINGS_PAGE_VR, SETTINGS_PAGES };
 static void settings_refresh_all(void);
 static void settings_rebuild(void);
 static void settings_pointer_used(void);
@@ -94,6 +94,7 @@ static void settings_pointer_used(void);
 @property(copy) NSString *(^text)(void);         /* a fixed text value beside a button, no picker (the screenshot folder) */
 @property BOOL fullWidthText;                  /* a single status line across the whole row */
 @property(copy) NSString *buttonTitle;           /* the button at the row's end (with text) */
+@property(copy) NSString *(^buttonText)(void);    /* that button's title when it changes (refresh); nil: buttonTitle */
 @property(copy) void (^buttonAction)(void);
 @property int sliderMin, sliderMax;              /* a slider when sliderMax > sliderMin */
 @property BOOL stops;                            /* with choices / values: a slider that rests on the labelled choices, applied on release (settings_stops) */
@@ -125,6 +126,9 @@ static void settings_pointer_used(void);
 -(void)refresh{
  if(self.text){NSString *t=self.text();
   if(![self.textLabel.stringValue isEqualToString:t]){self.textLabel.stringValue=t;self.textLabel.toolTip=t;}
+  if(self.buttonText&&[self.control isKindOfClass:NSButton.class]&&!self.control.hidden){NSButton *b=(NSButton *)self.control;NSString *title=self.buttonText();
+   if(![b.title isEqualToString:title]){CGFloat right=NSMaxX(b.frame);b.title=title;[b sizeToFit];
+    b.frame=NSMakeRect(right-b.frame.size.width,b.frame.origin.y,b.frame.size.width,b.frame.size.height);}}
   if(self.fullWidthText){static NSFont *measureFont;   /* made once; a nil one is made again and skips the measure (hud_text_style in hud_box.h) */
    if(!measureFont)measureFont=[NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
    CGFloat width=measureFont?[t sizeWithAttributes:@{NSFontAttributeName:measureFont}].width:0;
@@ -244,10 +248,21 @@ enum { SETTINGS_BIND_PANEL = 100 };
 #ifndef SETTINGS_HAS_CHARACTERS
 #define SETTINGS_HAS_CHARACTERS 0
 #endif
+#ifndef SETTINGS_HAS_MMD
+#define SETTINGS_HAS_MMD 0   /* the 换模型 page (games/totk/runtime/mmd_tab.h) */
+#endif
+#ifndef SETTINGS_SHOW_MMD
+/* The 换模型 tab is hidden (user 2026-12-09: "隐藏 设置 里的 原神 tab， 提交 push"): its conversion is a tool on the
+   maintainer's Mac only. 1 shows it again. */
+#define SETTINGS_SHOW_MMD 0
+#endif
 #ifndef SETTINGS_SHOW_CHARACTERS
 /* The 角色替换 tab is hidden (user 2026-12-06: "先 隐藏 角色替换 tab吧 太难用了 每次安装完 还有很多条件 不是立刻就能看到
    效果"): the page is still made and tested (character_tab.h), it is only not among the tabs. 1 shows it again. */
 #define SETTINGS_SHOW_CHARACTERS 0
+#endif
+#ifndef SETTINGS_HAS_TRAVEL
+#define SETTINGS_HAS_TRAVEL 0   /* the 瞬移 page (settings_game.h rows; Ocarina of Time on the Mac: Fast Travel installed with one press) */
 #endif
 #ifndef SETTINGS_HAS_MODELS
 #define SETTINGS_HAS_MODELS 0   /* the 模型选择 page (settings_game.h rows; Ocarina of Time on the Mac) */
@@ -300,6 +315,8 @@ static BOOL settings_page_present(NSInteger page) {
   case SETTINGS_PAGE_OCARINA:return SETTINGS_HAS_OCARINA;
   case SETTINGS_PAGE_CLARITY:return SETTINGS_HAS_CLARITY;
   case SETTINGS_PAGE_BLUEPRINTS:return SETTINGS_HAS_BLUEPRINTS;
+  case SETTINGS_PAGE_TRAVEL:return SETTINGS_HAS_TRAVEL;
+  case SETTINGS_PAGE_MMD:return SETTINGS_HAS_MMD&&SETTINGS_SHOW_MMD;
 #if SETTINGS_HAS_VR
   case SETTINGS_PAGE_VR:return vr_enabled()!=0;
 #else
@@ -583,6 +600,9 @@ static NSString *contrib_tab_pseudonym(NSString *path) { (void)path; return nil;
 static void settings_show(int open);   /* below: 重启游戏 closes the panel first */
 #include "character_tab.h"   /* the 角色替换 page */
 #endif
+#if SETTINGS_HAS_MMD && SETTINGS_HAS_CHARACTERS
+#include "mmd_tab.h"   /* the 换模型 page (uses character_tab.h's restart) */
+#endif
 #if SETTINGS_HAS_BLUEPRINTS
 #include "blueprint_tab.h"   /* the 蓝图 page (games/totk/runtime) */
 #endif
@@ -685,7 +705,7 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
  title.textColor=NSColor.whiteColor;title.frame=NSMakeRect(18,h-38,300,24);[self addSubview:title];
  NSButton *close=[NSButton buttonWithTitle:@"✕" target:self action:@selector(close:)];close.bordered=NO;close.refusesFirstResponder=YES;
  close.font=[NSFont systemFontOfSize:15 weight:NSFontWeightBold];close.contentTintColor=NSColor.whiteColor;close.frame=NSMakeRect(W-40,h-40,28,28);[self addSubview:close];
- NSArray<NSString *> *pageNames=@[settings_text("画面","Display"),settings_text("输入","Input"),settings_text("用户","User"),settings_text("画面效果","Effects"),settings_text("按键设置","Key bindings"),settings_text("着色器贡献","Shaders"),settings_text("性能排行榜","Performance"),settings_text("截图分享","Screenshots"),settings_text("金手指","Cheats"),settings_text("角色替换","Characters"),settings_text("模型选择","Models"),settings_text("陶笛","Ocarina"),settings_text("画面清晰度","Clarity"),settings_text("蓝图下载和分享","Blueprints"),@"VR"];   /* SETTINGS_PAGE_* order */
+ NSArray<NSString *> *pageNames=@[settings_text("画面","Display"),settings_text("输入","Input"),settings_text("用户","User"),settings_text("画面效果","Effects"),settings_text("按键设置","Key bindings"),settings_text("着色器贡献","Shaders"),settings_text("性能排行榜","Performance"),settings_text("截图分享","Screenshots"),settings_text("金手指","Cheats"),settings_text("角色替换","Characters"),settings_text("模型选择","Models"),settings_text("陶笛","Ocarina"),settings_text("画面清晰度","Clarity"),settings_text("蓝图下载和分享","Blueprints"),settings_text("瞬移","Fast Travel"),settings_text("换模型","Models (MMD)"),@"VR"];   /* SETTINGS_PAGE_* order */
  NSMutableArray<NSString *> *tabNames=[NSMutableArray array];   /* the pages this game has (settings_page_present) */
  for(NSInteger p=0;p<SETTINGS_PAGES;p++)if(settings_page_present(p))[tabNames addObject:pageNames[(NSUInteger)p]];
  TOTKTabs *tabs=[[TOTKTabs alloc] initWithLabels:tabNames target:self action:@selector(tabChanged:)];
@@ -712,7 +732,7 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
     NSTextField *value=[NSTextField labelWithString:@""];value.font=[NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
     value.textColor=label.textColor;value.alignment=NSTextAlignmentRight;value.frame=NSMakeRect(rw-12-valueW,floor((rowH-18)/2),valueW,18);[band addSubview:value];r.valueLabel=value;
    }else if(r.text){   /* a fixed value with the button that changes it at the row's end (the screenshot folder) */
-    NSButton *b=[NSButton buttonWithTitle:r.buttonTitle?:@"" target:nil action:nil];
+    NSButton *b=[NSButton buttonWithTitle:(r.buttonText?r.buttonText():r.buttonTitle)?:@"" target:nil action:nil];
     b.controlSize=NSControlSizeSmall;b.font=[NSFont systemFontOfSize:11];[b sizeToFit];
     b.frame=NSMakeRect(rw-8-b.frame.size.width,floor((rowH-b.frame.size.height)/2),b.frame.size.width,b.frame.size.height);
     if(!r.buttonAction){b.hidden=YES;b.enabled=NO;b.frame=NSMakeRect(rw-8,0,0,0);}
@@ -782,6 +802,16 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
  NSView *blueprints=[self blueprintsPageWithFrame:bindingsFrame];[self addSubview:blueprints];[pages addObject:blueprints];   /* blueprint_tab.h */
 #else
  [pages addObject:[[NSView alloc] initWithFrame:NSZeroRect]];   /* no 蓝图 page */
+#endif
+#if SETTINGS_HAS_TRAVEL
+ [pages addObject:rowPage(SETTINGS_PAGE_TRAVEL)];   /* the game's rows on its 瞬移 page (settings_game.h) */
+#else
+ [pages addObject:[[NSView alloc] initWithFrame:NSZeroRect]];   /* no 瞬移 page */
+#endif
+#if SETTINGS_HAS_MMD && SETTINGS_HAS_CHARACTERS
+ NSView *mmd=[self modelSwapPageWithFrame:bindingsFrame];[self addSubview:mmd];[pages addObject:mmd];   /* mmd_tab.h */
+#else
+ [pages addObject:[[NSView alloc] initWithFrame:NSZeroRect]];   /* no 换模型 page */
 #endif
 #if SETTINGS_HAS_VR
  if(vr_enabled())[pages addObject:rowPage(SETTINGS_PAGE_VR)];
@@ -910,6 +940,9 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
 #if SETTINGS_HAS_CHARACTERS
  if(page==SETTINGS_PAGE_CHARACTERS)[self refreshCharactersPage];   /* the list now (read once a page is shown) */
 #endif
+#if SETTINGS_HAS_MMD && SETTINGS_HAS_CHARACTERS
+ if(page==SETTINGS_PAGE_MMD)[self refreshModelSwapPage];
+#endif
 #if SETTINGS_HAS_BLUEPRINTS
  if(page==SETTINGS_PAGE_BLUEPRINTS)[self refreshBlueprintsPage];   /* the save and the shared list now */
 #endif
@@ -995,6 +1028,9 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
 #endif
 #if SETTINGS_HAS_CHARACTERS
  else if(self.page==SETTINGS_PAGE_CHARACTERS)[self.controllerTargets addObjectsFromArray:[self charactersPageTargets]];
+#endif
+#if SETTINGS_HAS_MMD && SETTINGS_HAS_CHARACTERS
+ else if(self.page==SETTINGS_PAGE_MMD)[self.controllerTargets addObjectsFromArray:[self modelSwapPageTargets]];
 #endif
 #if SETTINGS_HAS_BLUEPRINTS
  else if(self.page==SETTINGS_PAGE_BLUEPRINTS)[self.controllerTargets addObjectsFromArray:[self blueprintsPageTargets]];
