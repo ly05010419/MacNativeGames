@@ -27,7 +27,7 @@ import shutil
 import subprocess
 import sys
 
-from tools.builder import game_state, mod_botw, mod_shared, mod_tkmm, mod_tools
+from tools.builder import game_state, mod_botw, mod_shared, mod_tkmm, mod_tools, restbl_merge
 
 MARKER, STATE, IMPORTED = '.made-by-builder', 'library.json', 'installed-before-the-builder'
 ICONS = 'builder-button-icons'      # E6 S6.3: the builder's icons mod, reserved, always last (its size table wins)
@@ -330,10 +330,15 @@ def apply(repo, spec, app, version, library, data_dir, stage=False):
     for romfs in sources:                            # in order: the later mod's file wins on a shared path
         shutil.copytree(romfs, staging / 'romfs', dirs_exist_ok=True, copy_function=clone_file)
     try:
+        lines = []
+        if mod_tkmm.TOTK.match(version):             # several size tables: one, merged (issue #2510)
+            try:
+                lines = restbl_merge.merge_into(repo, app, version, sources, staging / 'romfs')
+            except restbl_merge.TableError as e:
+                return ApplyResult(False, 'table_failed', (str(e),))
         library.load.parent.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(library.load.parent).free < _size(staging) + MARGIN:
             return ApplyResult(False, 'no_space')
-        lines = []
         if stage:
             try:
                 done = folder_tool.stage(staging, version, Path(app), sys.executable,

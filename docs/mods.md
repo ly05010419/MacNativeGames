@@ -593,6 +593,10 @@ These come from how a pack was built, not from its content, and none of them pri
   tables being merged - each value copied byte for byte, the record array kept sorted by key, since the game
   binary-searches it - and check the frame header of the compressed result before installing it. `grow_restbl` in
   `games/totk/scripts/make_button_icons.py` is one writer of that format.
+- **Two mods that both ship the size table (Tears of the Kingdom).** The Mods page's Apply does not let the lower one's
+  table replace the other's: it writes one table, the game's own with each record at the largest size any enabled mod
+  gives it, in the game's layout (`tools/builder/restbl_merge.py`, issue #2510). Such a table is not listed as a
+  conflict.
 
 <a id="chinese"></a>
 ## 中文
@@ -1085,3 +1089,6 @@ support 1”）。mip 级数超过尺寸允许的贴图在 Switch 上没人检�
   按 0 大小加载。槽名是逻辑资源路径（`Actor/...`），不是 RomFS 路径，在索引里查不到属正常。按参与合并的各张表求并集
   重建——值逐字节照抄，记录数组保持按 key 升序（游戏按 key 二分查找）——装进去之前再核对压缩结果的帧头。
   `games/totk/scripts/make_button_icons.py` 里的 `grow_restbl` 就是这种格式的一个写入示例。
+- **两个模组都带资源大小表（王国之泪）。** 模组页的“应用”不再让列表里靠下的那张整份替换别的：它写出一张表，以游戏
+  原表为底，每条记录取所有已打开模组里最大的值，格式照原表（`tools/builder/restbl_merge.py`，issue #2510）。这张表
+  不再算作冲突。
