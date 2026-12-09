@@ -1,7 +1,8 @@
 /* Hyrule Warriors: Definitive Edition 1.0.1 (update v65536, Koei Tecmo's KTGL on NVN): main build ID 815a2c19...,
    subsdk0 8e7d6d12... (GLSLC, NVN's run-time shader compiler), subsdk1 798c30e1... (NintendoSDK_movie 3.5.1),
    sdk ae34e759... (SDK 3.5.1, OCTOPATH TRAVELER's build), rtld a75512be..., measured from the owner's own cartridge
-   and pinned in games/hwde/assets/expected-1.0.1.json (this port's own pin file is not written yet).
+   and pinned in this port's own assets/expected-1.0.1.json (the same build IDs games/hwde measured, re-measured
+   here; its rewritten-module SHA-256 are this port's).
    No game-specific address is defined until it is verified. */
 #pragma once
 #define GAME_HWDEX 1

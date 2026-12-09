@@ -6,12 +6,22 @@ and **not yet rewritten for this port**: read it as the donor's, not as this por
 * The initial copy is `games/aocx` at MacNativeGames commit `df507d0d`, with its symlinks into `shared/runtime`,
   `shared/third_party/d2r_gfx` and `games/totk` preserved. That is upstream's own code, not nxnative's.
 * No file comes from `games/hwde` (the nxnative-derived port of this same game). Its measurements and findings are
-  read and cited; its implementation is not copied. `games/hwde/assets/expected-1.0.1.json` is cited for the module
-  build IDs measured from the owner's cartridge; this port has no pin file of its own yet.
-* Adaptations so far are listed in [CHANGELOG.md](../CHANGELOG.md): section 1 (four files), sections 10-11 (the shader
-  upload, `nvn_mtl.m`) and section 14 (the clip-z convention, one line in `hle_nvn.c`). Two more, for this folder's
-  identity: `third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h` has `GAME_INBOX_ID "hwdex"` instead of the donor's
-  `"aocx"`, and `runtime/game_version.h` defines `GAME_HWDEX`.
+  read and cited; its implementation is not copied. The module build IDs it measured from the owner's cartridge are
+  re-measured here and pinned in this port's own `assets/expected-1.0.1.json` (written 2026-12-07, CHANGELOG section 4;
+  read by `scripts/prepare_runtime.py`, checked by `tests/test_aocx.py`). Its rewritten-module SHA-256 are this port's
+  own. The donor's `assets/expected-1.4.1.json` and `assets/expected-dlc.json` are still Age of Calamity's and are not
+  read by this port.
+* What this folder actually changed from the donor, measured with `git diff --name-status df507d0d:games/aocx
+  HEAD:games/hwdex` (docs aside): `runtime/frontend.m`, `runtime/game_info.plist`, `runtime/game_version.h`,
+  `runtime/gfx_bridge.c`, `runtime/gpu_path_probe.m`, `runtime/loader.c`, `scripts/prepare_runtime.py`,
+  `tests/test_aocx.py`, `third_party/d2r/patch_nso.py`, `third_party/d2r_gfx/gfx/nvn/hle_nvn.c`, `nvn_mtl.h`,
+  `nvn_mtl.m` and `totk_contrib_upload.h` changed; `assets/expected-1.0.1.json`, `scripts/pack_romfs_image.py`,
+  `tests/test_d2r_jump_tables.py`, `tests/test_depth_mode.py`, `tests/test_nv_meminfo.py`,
+  `tests/test_shader_upload.py` and `third_party/d2r_gfx/gfx/nvn/nvn_shader_upload_probe.h` are new;
+  `ios/` and `runtime/frontend_ios.m` were removed. The reason for each is in [CHANGELOG.md](../CHANGELOG.md)
+  (sections 1, 4, 5, 7-14). Two are this folder's identity alone:
+  `third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h` has `GAME_INBOX_ID "hwdex"` instead of the donor's `"aocx"`,
+  and `runtime/game_version.h` defines `GAME_HWDEX`.
 * `ios/` and `runtime/frontend_ios.m` were removed (2026-12-09): they were Age of Calamity's iPhone profile and front
   end, unadapted, and declared that game's identity. This port has no iPhone / iPad app.
 
