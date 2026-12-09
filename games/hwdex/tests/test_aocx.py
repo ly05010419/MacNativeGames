@@ -272,7 +272,8 @@ class TranslatorAndBuffers(unittest.TestCase):
     def test_a_new_chain_and_its_users(self):
         chain = re.search(r'#define DMSH_CHAIN "([^"]+)"', (NVN / 'dmsh_chain.h').read_text()).group(1)
         self.assertEqual(chain, 'aocx-native-v6-shared-memory', 'no translation made without the kernels\' shared memory is reused')
-        for f in ('ios/tools/build_ipa.py', 'scripts/prepare_aocx_shader_seed.py'):
+        # ios/tools/build_ipa.py was removed with this port's iPhone profile (third_party/COPIES.md, 2026-12-09)
+        for f in ('scripts/prepare_aocx_shader_seed.py',):
             self.assertIn(f"CHAIN_CACHE = 'shader-cache/rt-{chain}'", (HERE / f).read_text(), f)
         seed = load(HERE / 'scripts/prepare_aocx_shader_seed.py', 'aocx_seed_chain')
         self.assertEqual(seed.runtime_chain(), chain)

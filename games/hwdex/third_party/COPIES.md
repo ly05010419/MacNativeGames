@@ -8,7 +8,12 @@ and **not yet rewritten for this port**: read it as the donor's, not as this por
 * No file comes from `games/hwde` (the nxnative-derived port of this same game). Its measurements and findings are
   read and cited; its implementation is not copied. `games/hwde/assets/expected-1.0.1.json` is cited for the module
   build IDs measured from the owner's cartridge; this port has no pin file of its own yet.
-* Adaptations so far are listed in [CHANGELOG.md](../CHANGELOG.md) section 1, four files.
+* Adaptations so far are listed in [CHANGELOG.md](../CHANGELOG.md): section 1 (four files), sections 10-11 (the shader
+  upload, `nvn_mtl.m`) and section 14 (the clip-z convention, one line in `hle_nvn.c`). Two more, for this folder's
+  identity: `third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h` has `GAME_INBOX_ID "hwdex"` instead of the donor's
+  `"aocx"`, and `runtime/game_version.h` defines `GAME_HWDEX`.
+* `ios/` and `runtime/frontend_ios.m` were removed (2026-12-09): they were Age of Calamity's iPhone profile and front
+  end, unadapted, and declared that game's identity. This port has no iPhone / iPad app.
 
 ---
 

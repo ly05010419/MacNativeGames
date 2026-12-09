@@ -29,7 +29,7 @@ STARTS = {
     # the other games: their id is the folder name (the same as GAME_INBOX_ID where the game has one)
     **{f'games/{g}/runtime/frontend.m': f'mng_active_start(@"{g}", mng_active_version());' for g in (
         'acnh', 'alc', 'aocx', 'by3', 'dread', 'eow', 'kirby', 'lm3', 'mj2013', 'mk8dx', 'mvdk', 'odyssey', 'ori', 'ot0', 'p5r', 'pla', 'pokesv',
-        'ssbu', 'tmnt', 'tomodachi', 'unicorn', 'w3', 'wonder', 'xc3', 'xcx')},
+        'ssbu', 'tmnt', 'tomodachi', 'unicorn', 'w3', 'wonder', 'xc3', 'xcx', 'hwdex')},
     'games/dread/ios/Sources/main.m': 'mng_active_start(@"dread", mng_active_version());',
     'games/tmnt/ios/Sources/main.m': 'mng_active_start(@"tmnt", mng_active_version());',
 }

@@ -36,7 +36,7 @@ This is bring-up, not a playable port. One screen draws and answers the controll
 | The two geometry shaders | open |
 | A control field at `+0x20` reads `0xa28`, outside `ctl_key_len`'s `0x7cc..0x880` window | open defect; its meaning is unconfirmed |
 | The preparation scripts in `scripts/` and `tests/test_aocx.py` still carry Age of Calamity's names and content | see below |
-| The iPhone / iPad profile in `ios/` is still Age of Calamity's | not adapted, not built |
+| There is no iPhone / iPad app: `ios/` and `runtime/frontend_ios.m` were Age of Calamity's and were removed | later |
 | MNG Launcher card, `.app` packaging | later |
 
 ## Build
