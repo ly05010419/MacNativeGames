@@ -627,6 +627,59 @@ With the fix, an arrow stayed in the air about 3 s before it hit something; as s
 240 fps: patched, the pitch after a second is -4.29 degrees at every rate; shipped, -4.29, -8.56, -16.9, -20.2 and
 -32.5.
 
+## Particle emitters and the frame rate (2026-12-09)
+
+An emitter that emits by time (`main+0x4eb90`; 1.6.0 `main+0x1d5a990`) adds its step to a counter until the counter
+reaches its interval; on the frame after that it adds its rate to a saving and emits the saving's whole part. After an
+emission the counter keeps what it had over the interval. After an attempt that emits nothing (a rate under 1, as the
+mist of a shrine: 0.266 an attempt, interval 1) the counter is cleared, so the next attempt comes one frame later than
+after an emission. That frame is a rendered frame, not game time: 1/30 s on the console, less above 30 fps, and often
+two frames at a locked 30 fps, where the measured step is a hair under 1.0 half the time. The number of particles
+followed the frame rate (#2506, found in the brightness of a shrine while Link stands still: the mist is large additive
+sprites lit by the light shafts).
+
+`patch_emit_wait` replaces the clear (`str wzr, [x24]` at `main+0x4ee64`, 1.6.0 `main+0x1d5acac`) with a veneer at text
+padding `+0x260`: the counter keeps what it had over the interval (two steps at most) and waits one console frame of
+real time, `min(counter - interval, 2 step) + step - step / ratio`, with the ratio from the frame-step page. At 30 fps
+on the console's grid that is 0, the shipped value. `TOTK_EMIT_WAIT=0` keeps the clear. Mac only: it returns early under
+`ios_code()`, so the iOS export does not change.
+
+Runs on 2026-12-09, M6, 1.9.0, a save inside a shrine, copies of the profile, cache and settings, Link standing still
+for 60 s with a screenshot every second. The mist's emitter is read from what the game hands to the GPU in 12 dumped
+frames: each draw of the mist's shader is one particle, its base instance is the particle's slot in the emitter's ring
+of 42, and the emitter's constants carry its time in 30 fps frames. Particles made = how far the ring's head moved,
+time a particle = the emitter's time between the first and the last dumped frame / particles made. The dumps stall the
+game, so the 12 frames span the frames given, not 60 s.
+
+| Build | Frame setting | Step (30 fps frames) | Frames | Particles made | Time a particle | Particles alive | Mean brightness (of 255) |
+|---|---|---|---|---|---|---|---|
+| main | lock 30 | 0.999 | 433 | 52 | 8.31 | 18.2 | 100.3 |
+| main | lock 60 | 0.500 | 666 | 56 | 5.93 | 25.0 | 102.2 |
+| main | off (164 fps) | 0.183 | 2,070 | 85 | 4.51 | 33.2 | 103.6 |
+| fix | lock 30 | 1.000 | 368 | 57 | 6.52 | 22.8 | 102.1 |
+| fix | lock 60 | 0.501 | 683 | 53 | 6.57 | 22.8 | 102.3 |
+| fix | off (119 fps in this run) | 0.253 | 1,334 | 52 | 6.45 | 23.0 | 101.6 |
+| fix, `TOTK_EMIT_WAIT=0`, the console's step (`framestep 33.334`) | lock 30 | 1.000 | 350 | 53 | 6.60 | 22.9 | 101.6 |
+| fix, the console's step | lock 30 | 1.000 | 439 | 67 | 6.55 | 22.9 | 101.1 |
+| fix, `TOTK_EMIT_WAIT=0` | off (162 fps, then about 96) | 0.185, then 0.313 | 420, then 770 | 17, then 46 | 4.56, then 5.24 | 34 falling to 28 | 103.7 |
+
+One particle more or less moves a run's "time a particle" by 1.5 to 2%. A float32 replay of the game's instructions
+gives 6.519 and 23.0 alive for the console's step (births 7, 7, 7 and 5 frames apart); it matched two runs with pinned
+steps birth for birth (33.3333 ms: 10, 10, 10 and 7 frames; 6.0606 ms: 26, 26, 26 and 19).
+
+The picture still gets brighter and darker while Link stands still: the mist's 23 sprites are born and fade one by one.
+The whole picture's mean over a run's 60 shots swings by 3.2 to 7.2% peak to peak in every row above, the shipped code
+at the console's step included (5.8%). The fix makes the mist as dense as the console's at every frame rate; it does
+not take the swing away.
+
+`games/botw/scripts/verify_emit_wait_patch.py` runs the veneer natively in a replay of the emission (rates 0.1 to 0.9,
+intervals 1 to 4, 20 to 240 fps, steady and jittering steps, slow motion): the particles a second stay within 0.3% of
+the console's from 30 fps up. As shipped, the mist's emitter makes 1.44 times the console's at 165 fps and 0.83 times at
+a jittering 30 fps. Under 30 fps the game still makes one attempt a rendered frame at most.
+
+Not tested: 1.6.0 in a game (the test Mac has no 1.6.0 app; the 17 guarded instructions and the padding were checked
+against a 1.6.0 image); emitters other than this mist were not measured.
+
 ## Not tested and known issues
 
 - Sinking legs after a save loads, and the clear Bottomless Bog: the clear water is cured by #239 (merged), the legs are not (pull request #511, open; see "Long run and the sinking legs").
