@@ -193,6 +193,7 @@ static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
 }
 uint64_t runtime_heap_base(void){return (uintptr_t)heap;}
 /* Guest memory the game has committed (heap size + mapped alias pages), for memory reports (iOS app monitor). */
+uintptr_t runtime_guest_heap(void){return (uintptr_t)heap;}   /* loader.c TOTK_CRASH_HEAPS: where the guest heap starts */
 void runtime_guest_committed(uint64_t *heap_bytes,uint64_t *alias_mapped){*heap_bytes=heap_size;*alias_mapped=alias_bytes;}
 /* Physical memory behind the guest regions (stack+heap and alias): resident pages, of which dirty, and pages the system
    compressed. Committed sizes overstate what the game uses; these are what count against the iOS memory limit. */

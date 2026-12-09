@@ -317,6 +317,26 @@ static void signal_hex(const char *label,uint64_t value) {
 }
 /* CTR_EL0 for 128-byte host cache lines: DminLine=IminLine=5 (32 words), ERG=CWG=5, PIPT I-cache, IDC/DIC clear. */
 #define HOST_CTR_EL0 0x8555c005ULL
+ /* TOTK_CRASH_HEAPS=<vtable offset in main> (Animal Crossing 3.0.3: 0x4a64448, sead::ExpHeap, main+0x37c6e44): every heap of
+    that type in the guest heap, found by its vtable: name (+0x28), start (+0x30), size (+0x38), parent (+0x40), and its free
+    list (+0xd8, blocks with their size at +0x18): count, total, largest. Which heap ran out when an allocation returned 0.
+    Every read goes through mach_vm_read_overwrite (parts of the heap may not be readable: a fault here would end the dump). */
+static void heap_scan(void){const char *hv=getenv("TOTK_CRASH_HEAPS");uint64_t hbytes=0,abytes=0;runtime_guest_committed(&hbytes,&abytes);
+  if(hv&&NM){uint64_t vt=(uintptr_t)modules[0].base+strtoull(hv,NULL,0),base=runtime_guest_heap();static uint64_t chunk[8192];mach_vm_size_t got=0;
+   for(uint64_t off=0;off<hbytes;off+=sizeof chunk){uint64_t len=hbytes-off<sizeof chunk?hbytes-off:sizeof chunk;
+    if(mach_vm_read_overwrite(mach_task_self(),base+off,len,(uintptr_t)chunk,&got)!=KERN_SUCCESS||got!=len)continue;
+    for(uint64_t i=0;i<len/8;i++){if(chunk[i]!=vt)continue;uint64_t at=base+off+i*8,o[9],free=0,big=0,p=0;unsigned n=0;
+     if(mach_vm_read_overwrite(mach_task_self(),at,sizeof o,(uintptr_t)o,&got)!=KERN_SUCCESS||got!=sizeof o)continue;
+     if(o[6]<at||o[6]>=at+0x200)continue;   /* start is the object (or just past it) */
+     if(mach_vm_read_overwrite(mach_task_self(),at+0xe0,8,(uintptr_t)&p,&got)!=KERN_SUCCESS)p=0;
+     for(;p&&p!=at+0xd8&&n<100000;n++){uint64_t blk[4];if(mach_vm_read_overwrite(mach_task_self(),p,sizeof blk,(uintptr_t)blk,&got)!=KERN_SUCCESS||got!=sizeof blk)break;free+=blk[3];if(blk[3]>big)big=blk[3];p=blk[1];}
+     char name[64]={0};if(o[5])mach_vm_read_overwrite(mach_task_self(),o[5],63,(uintptr_t)name,&got);name[63]=0;for(unsigned j=0;j<63&&name[j];j++)if(name[j]<0x20||name[j]>0x7e){name[j]=0;break;}
+     write(2,"heap ",5);write(2,name,strlen(name));signal_hex(" at=",at-base);signal_hex("  size=",o[7]);signal_hex("  parent=",o[8]?o[8]-base:0);
+     signal_hex("  free blocks=",n);signal_hex("  free bytes=",free);signal_hex("  largest free=",big);}}}}
+/* TOTK_HEAPS_AT=<seconds> (with TOTK_CRASH_HEAPS): the same list once, that long after the start, without a crash (a run to
+   compare with: the heaps at 1920x1080 against a bigger resolution). */
+static void *heap_scan_later(void *unused){(void)unused;sleep((unsigned)strtoul(getenv("TOTK_HEAPS_AT"),NULL,10));write(2,"heaps now\n",10);heap_scan();return NULL;}
+void runtime_heap_scan_start(void){if(!getenv("TOTK_HEAPS_AT")||!getenv("TOTK_CRASH_HEAPS"))return;pthread_t t;if(!pthread_create(&t,NULL,heap_scan_later,NULL))pthread_detach(t);}
 static void crash(int num,siginfo_t *info,void *context) {
  ucontext_t *u=context;
  /* (The TotK fault workaround for an invalid optional menu reference is TotK-only and not carried over.) */
@@ -375,6 +395,7 @@ static void crash(int num,siginfo_t *info,void *context) {
   if(r<29&&mach_vm_read_overwrite(mach_task_self(),u->uc_mcontext->__ss.__x[r]+(uint64_t)off,8,(uintptr_t)&hp,&got)==KERN_SUCCESS&&got==8&&mach_vm_read_overwrite(mach_task_self(),hp,sizeof(hh),(uintptr_t)hh,&got)==KERN_SUCCESS&&got==sizeof(hh)&&hh[5]==hp&&hh[6]<0x40000000ULL){
    int fd=open(dp,O_WRONLY|O_CREAT|O_TRUNC,0644);if(fd>=0){uint64_t done=0;static char buf[65536];while(done<hh[6]){uint64_t n=hh[6]-done;if(n>sizeof buf)n=sizeof buf;
     if(mach_vm_read_overwrite(mach_task_self(),hp+done,n,(uintptr_t)buf,&got)!=KERN_SUCCESS||got!=n)break;if(write(fd,buf,(size_t)n)!=(ssize_t)n)break;done+=n;}close(fd);signal_hex("heapdump bytes=",done);}}}}
+ heap_scan();
  _exit(128+num);
 }
 static void *probe_thread(void *unused) {
@@ -460,6 +481,7 @@ int main(int argc,char **argv) {
  for(unsigned i=0;i<NM;i++)relocate(&modules[i]);
  for(unsigned i=0;i<NM;i++)runtime_frame_rate_install(&modules[i]);
  for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,"main"))runtime_game_patches(&modules[i]);
+ runtime_heap_scan_start();   /* TOTK_HEAPS_AT: the heap list once, later (diagnostics) */
 #if !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"export-ios")){const char *out=getenv("TOTK_EXPORT_IOS");need(out!=NULL,"export-ios needs TOTK_EXPORT_IOS=<dir>");export_ios_text(argv[1],out);return 0;}
  if(!strcmp(argv[2],"pipeline-archive"))return mtl_pipeline_archive_tool(argc-3,argv+3);   // packaging: the device's pipelines made on the Mac (games/totk/ios/tools/device_pipelines.py make)

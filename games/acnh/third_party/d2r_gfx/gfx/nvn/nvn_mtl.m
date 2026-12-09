@@ -2493,6 +2493,7 @@ static int diag_shader_prefix_matches(const char *key, uint64_t value) {
     return key && !strncmp(key, prefix, 16);
 }
 void dm_gfx_set_flag(const char *name, int v) {
+    if (!strcmp(name, "own_clock")) { extern void nvn_set_own_clock(int on); nvn_set_own_clock(v); return; }
     if (!strcmp(name, "link_pause")) { void mtl_link_pause(int on); mtl_link_pause(v); MLOG("[flag] link_pause = %d (the display link stops calling back, as when the system stalls it)", v != 0); return; }   // tests the display-link rescue
     if (!strcmp(name, "arg_epoch")) { (void)arg_epoch_on(); atomic_store(&g_arg_epoch_on, v != 0); MLOG("[flag] arg_epoch = %d", v != 0); return; }
     if (!strcmp(name, "arg_epoch_check")) { (void)arg_epoch_on(); atomic_store(&g_arg_epoch_check, v != 0); MLOG("[flag] arg_epoch_check = %d verified=%llu extra=%llu", v != 0, (unsigned long long)atomic_load(&g_arg_epoch_verified), (unsigned long long)atomic_load(&g_arg_epoch_extra)); return; }
@@ -12187,7 +12188,12 @@ static _Atomic uint64_t g_drawable_ns;   // 出图里等 nextDrawable 的累计�
 uint64_t mtl_drawable_ns_take(void) { return atomic_exchange(&g_drawable_ns, 0); }
 // 有窗口时屏幕的最高刷新率（Hz）；无窗口返回 0。Mac 用 CoreGraphics 显示模式（线程安全的 C 接口，出图配置在游戏线程上读）
 // Maximum refresh rate (Hz) of the screen when there is a window; returns 0 without a window. Mac uses CoreGraphics display modes (thread-safe C interface; the present configuration is read on the game thread)
+/* Probes only (gfx_probe.c has no window): a forced rate stands in for the window's screen, so the pacing that depends on
+   it can be checked headless. 0 = the real screen. */
+static _Atomic int g_display_hz_forced;
+void mtl_display_hz_force(int hz) { atomic_store(&g_display_hz_forced, hz); }
 int mtl_display_hz(void) {
+    int forced = atomic_load(&g_display_hz_forced); if (forced > 0) return forced;
     if (!front_metal_layer()) return 0;
 #if TARGET_OS_OSX
     CGDisplayModeRef m = CGDisplayCopyDisplayMode(CGMainDisplayID());
@@ -13084,9 +13090,14 @@ __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
 static CAMetalDisplayLink *g_link; static CFRunLoopRef g_link_rl; static int g_link_started;
 static int g_link_owns_layer, g_classic_busy;   // 持 g_pq_mu：图层挂着节拍对象期间 nextDrawable 会抛异常，自取 drawable 的出图线程与节拍对象互斥 | Under g_pq_mu: nextDrawable throws while the layer has the display link object attached, so the present thread that takes its own drawable and the display link object are mutually exclusive
 static int link_on(void) { return g_dm_present_link && g_link != nil; }
+extern int nvn_screen_own_clock(void);
 static CAFrameRateRange link_range(int mode) {
     if (mode == 3) return CAFrameRateRangeMake(30, 30, 30);
     if (mode == 2) return CAFrameRateRangeMake(60, 120, 120);
+    /* hle_nvn.c nvn_screen_own_clock: the game's fixed rate is not a multiple of the screen's (60 on 100 Hz). The game paces
+       itself; the link runs at the screen's own rate and shows each finished frame at the next refresh. A 60 Hz request
+       ticked 50 times a second there. */
+    { int scr = mtl_display_hz(); if (mode == 1 && scr > 0 && nvn_screen_own_clock()) return CAFrameRateRangeMake(scr, scr, scr); }
     const char *explicit_hz = getenv("DM_PRESENT_HZ"), *rt = getenv("TOTK_REALTIME");
     int hz = explicit_hz ? atoi(explicit_hz) : (rt && !strcmp(rt, "0")) ? 60 : mtl_display_hz();
     if (hz < 30 || hz > 120) hz = 60;
@@ -13128,7 +13139,10 @@ static void link_sync(void) {   // 游戏出图线程每帧调：把节拍对象
         else want = 0;
     }
     if (want && mtl_fps_target() == 30) want = 3;   // 省电模式：显示节拍 30 Hz | Power-saving mode: display link at 30 Hz
-    if (want == applied) return;
+    static int applied_hz, applied_own; int hz = mtl_display_hz();
+    int own = nvn_screen_own_clock();   // the link's rate follows our own clock turning on or off (link_range): flag own_clock, a move to another screen
+    if (want == applied && hz == applied_hz && own == applied_own) return;
+    applied_hz = hz; applied_own = own;
     g_link_mode = want;
     if (!g_link_started) {
         if (!want) { applied = 0; return; }

@@ -18,8 +18,11 @@
                                                          the game, not add frames. Left out until it has hooks for this game.
      game language        follow the Mac / 14 languages  language.txt, read at the next launch (runtime/services.c
                                                          runtime_desired_language); TOTK_LANG decides first
-   Aspect ratio and the game's own resolution are left out: Animal Crossing has no patch for them here. The window opens
-   at the game's 1920x1080 output, pixel for pixel (frontend.m), and resizing or full screen scales the picture.
+     自适应窗口分辨率      switch (3.0.3)                 on, the camera takes the window's shape (aspect_patch.h
+                                                         runtime_aspect_fit, the phone's step): no bars in any window
+                                                         or full screen. graphics-window-res.txt; TOTK_ASPECT first.
+   The game's own resolution is left out: it draws its 1920x1080 canvas whatever the window (the Picture row's MetalFX can
+   upscale it). The window opens at 1920x1080 pixels (frontend.m); off, resizing or full screen scales the 16:9 picture.
    Input
      controller type      auto / Xbox / PlayStation / Switch   runtime_gamepad_type_set (gamepad.m), controller-type.txt
      rumble               switch                         runtime_feedback_choose (hid_feedback.c), rumble.txt
@@ -71,11 +74,81 @@ static void settings_picture_window(int on) {
  fprintf(stderr,"[acnh] settings: window %.0fx%.0f points for %s\n",w,h,on?"1080p + MetalFX (2560x1440)":"1080p");
 }
 static void settings_picture_set(int on) { mfxup_set(on);mfxup_output_set(on);settings_picture_window(on); }
+static void settings_aspect_restore(void);   /* 画面比例, below */
 /* Settings live alongside controls.txt and are restored before the guest starts. */
 static void settings_restore_start(void) {
  int v;
  if(settings_read_int("graphics-overlay.txt",&v)&&v<=HUD_MODE_BARE)fps_overlay_set_hud_mode(v);
  if(!settings_picture_locked()&&settings_read_int("graphics-output.txt",&v)&&(v==0||v==1))settings_picture_set(v);
+ char word[16];   /* 自适应窗口分辨率: asked now, taken when the aspect stubs go in (aspect_patch.h aspect_install) */
+ if(!getenv("TOTK_ASPECT")&&runtime_setting_word("graphics-window-res.txt",word,sizeof word)&&!strncmp(word,"on",2))runtime_aspect_fit(1);
+ else settings_aspect_restore();
+}
+/* 自适应窗口分辨率 (user 2026-12-09: "想塞尔达 一样 添加 自适应分辨率", Tears of the Kingdom's switch, settings_game.h there):
+   on, the picture takes the window's shape: the camera sees the window's width / height (more at the sides of a wide
+   window, more above and below a tall one, shapes in proportion), so a window of any shape, or full screen, has no bars.
+   The game still draws its 1920x1080 canvas (the Picture row's MetalFX upscales it to the window); its own render size
+   following the window is not in yet. 3.0.3 only (the aspect sites, game_patches.c); TOTK_ASPECT decides first.
+   graphics-window-res.txt keeps on / off; the change is at once. */
+static TOTKSettingRow *settings_window_res_row(void) {
+ NSString *t=settings_text("自适应窗口分辨率","Resolution follows the window");
+#if ACNH_VERSION_RAW == 2228224
+ if(getenv("TOTK_ASPECT"))return settings_fixed(t,[NSString stringWithFormat:@(TOTK_UI("由 TOTK_ASPECT 设置（%s）","Set by TOTK_ASPECT (%s)")),getenv("TOTK_ASPECT")]);
+ return settings_row(t,nil,nil,^int{char word[16];return runtime_setting_word("graphics-window-res.txt",word,sizeof word)&&!strncmp(word,"on",2);},
+  ^(int v){runtime_aspect_fit(v);runtime_setting_save("graphics-window-res.txt",v?"on":"off","自适应窗口分辨率");if(!v)settings_aspect_restore();});   /* off: the saved 画面比例 again */
+#else
+ return settings_fixed(t,settings_text("这个版本暂不支持（需要 3.0.3）","Not available in this version (needs 3.0.3)"));
+#endif
+}
+/* 画面比例 (user 2026-12-09: "其他 分辨率 设置 也加上", Tears of the Kingdom's row): 16:9, 16:10, 21:9, 32:9; the camera
+   takes the ratio (aspect_patch.h) and the window that shape (frontend.m runtime_front_resize_aspect), at once.
+   graphics-aspect.txt keeps it; at the start it is put back once the aspect stubs are in (they go in with main, after this
+   panel's restore), unless 自适应窗口分辨率 or TOTK_ASPECT decides. Greyed out while 自适应窗口分辨率 is on. */
+static const float settings_aspects[]={16.0f/9,16.0f/10,21.0f/9,32.0f/9};
+enum { SETTINGS_ASPECTS = sizeof settings_aspects / sizeof *settings_aspects };
+__attribute__((unused)) static int settings_window_res_on(void) { char word[16];return runtime_setting_word("graphics-window-res.txt",word,sizeof word)&&!strncmp(word,"on",2); }
+static void settings_aspect_restore(void) {
+ char word[32];if(getenv("TOTK_ASPECT")||!runtime_setting_word("graphics-aspect.txt",word,sizeof word))return;
+ char *end;float r=strtof(word,&end);if(end==word||!isfinite(r)||r<0.5f||r>8)return;
+ __block int tries=0;
+ [NSRunLoop.mainRunLoop addTimer:[NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer){
+  if(runtime_aspect_ratio()>0){if(runtime_aspect_set_ratio(r))runtime_front_resize_aspect(r);[timer invalidate];}
+  else if(++tries>240)[timer invalidate];   /* 2 minutes: this version has no aspect sites */
+ }] forMode:NSRunLoopCommonModes];
+}
+static TOTKSettingRow *settings_aspect_row(void) {
+ NSString *t=settings_text("画面比例","Aspect ratio");
+#if ACNH_VERSION_RAW == 2228224
+ if(getenv("TOTK_ASPECT"))return settings_fixed(t,[NSString stringWithFormat:@(TOTK_UI("由 TOTK_ASPECT 设置（%s）","Set by TOTK_ASPECT (%s)")),getenv("TOTK_ASPECT")]);
+ NSMutableArray<NSString *> *choices=[NSMutableArray array];NSMutableArray<NSNumber *> *values=[NSMutableArray array];
+ for(int i=0;i<SETTINGS_ASPECTS;i++){[choices addObject:settings_ratio_text(settings_aspects[i])];[values addObject:@(i)];}
+ TOTKSettingRow *row=settings_row(t,choices,values,^int{
+   float now=runtime_aspect_ratio();for(int i=0;i<SETTINGS_ASPECTS;i++)if(now>0&&fabsf(now/settings_aspects[i]-1)<0.01f)return i;return -1;},
+  ^(int v){float r=settings_aspects[v];if(runtime_aspect_set_ratio(r)){runtime_front_resize_aspect(r);
+   char word[32];snprintf(word,sizeof word,"%.8g",r);runtime_setting_save("graphics-aspect.txt",word,"aspect ratio");}});
+ row.enabled=^BOOL{return !settings_window_res_on();};   /* 自适应窗口分辨率 on: the window's shape */
+ return row;
+#else
+ return settings_fixed(t,settings_text("这个版本暂不支持（需要 3.0.3）","Not available in this version (needs 3.0.3)"));
+#endif
+}
+/* 分辨率 (the same request): the size the game draws at, one entry of its own resolution table (game_patches.c
+   acnh_resolution_install: framebuffer, layouts and 3D at that size). Set when the game starts, so a pick takes effect
+   from the next launch; graphics-resolution.txt keeps the entry, ACNH_RESOLUTION decides first. */
+static const struct { int entry; const char *name; } settings_resolutions[]={{1,"720p"},{2,"900p"},{3,"1080p"},{4,"2K（2560×1440）"},{5,"4K（3840×2160）"}};
+enum { SETTINGS_RESOLUTIONS = sizeof settings_resolutions / sizeof *settings_resolutions };
+static TOTKSettingRow *settings_resolution_row(void) {
+ NSString *t=settings_text("分辨率（下次启动生效）","Resolution (from the next launch)");
+#if ACNH_VERSION_RAW == 2228224
+ if(getenv("ACNH_RESOLUTION"))return settings_fixed(t,[NSString stringWithFormat:@(TOTK_UI("由 ACNH_RESOLUTION 设置（%s）","Set by ACNH_RESOLUTION (%s)")),getenv("ACNH_RESOLUTION")]);
+ NSMutableArray<NSString *> *choices=[NSMutableArray array];NSMutableArray<NSNumber *> *values=[NSMutableArray array];
+ for(int i=0;i<SETTINGS_RESOLUTIONS;i++){[choices addObject:@(settings_resolutions[i].name)];[values addObject:@(settings_resolutions[i].entry)];}
+ return settings_row(t,choices,values,^int{int v;return settings_read_int("graphics-resolution.txt",&v)&&v>=1&&v<=5?v:runtime_acnh_resolution();},
+  ^(int v){settings_save_int("graphics-resolution.txt",v,"resolution");
+   fprintf(stderr,"[acnh] settings: resolution entry %d from the next launch (now %d)\n",v,runtime_acnh_resolution());});
+#else
+ return settings_fixed(t,@"1080p");
+#endif
 }
 /* What the shared panel asks of a game that this one does not have: no state reporting (gfx/nvn/totk_state_report.m),
    nothing to tell when the panel opens or closes. */
@@ -156,6 +229,9 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   [rows addObject:settings_fixed(settings_text("帧率上限","Frame rate"),
    runtime_frame_rate_active()==120?settings_text("120 帧（启动配置）","120 fps (launch setting)"):runtime_frame_rate_active()==60?settings_text("60 帧（启动配置）","60 fps (launch setting)"):settings_text("30 帧","30 fps"))];
  }
+ [rows addObject:settings_resolution_row()];
+ [rows addObject:settings_window_res_row()];
+ [rows addObject:settings_aspect_row()];
  [rows addObject:settings_fixed(settings_text("补帧（MetalFX）","Frame interpolation (MetalFX)"),settings_text("这个游戏暂不支持","Not available in this game yet"))];
  [rows addObject:settings_language_row()];
  NSUInteger display=rows.count;

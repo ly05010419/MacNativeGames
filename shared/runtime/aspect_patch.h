@@ -37,6 +37,7 @@ static float g_aspect_wide;               /* the ratio of the wide step: the pan
 static int g_aspect_named;                /* TOTK_ASPECT gave it */
 static atomic_int g_aspect_step;          /* ASPECT_STEP_GAME or _WIDE (the Mac), _FIT (the phone: the screen's shape) */
 static _Atomic(uint32_t) g_aspect_view;   /* the drawable's width / height (frontend.m, frontend_ios.m), float bits */
+static atomic_int g_aspect_fit_wanted;    /* Mac: 自适应窗口分辨率 on (settings_game.h); may come before the stubs are in */
 
 /* TOTK_ASPECT as a ratio (0 when unset or "0"). A malformed value stops the start. */
 static inline double aspect_requested(void) {
@@ -79,6 +80,23 @@ void runtime_aspect_view(double w, double h) {
     atomic_store(&g_aspect_view, aspect_float_bits((float)(w / h)));
     if (atomic_load(&g_aspect_step) == ASPECT_STEP_FIT) aspect_apply();
 }
+
+#if !TARGET_OS_IPHONE
+/* The settings panel's 自适应窗口分辨率 (user 2026-12-09: "想塞尔达 一样 添加 自适应分辨率", Tears of the Kingdom's switch):
+   on, the camera takes the window's shape, the step the phone always uses (the drawable's width / height, frontend.m
+   runtime_aspect_view on every change), so the picture fills the window with no bars; off, TOTK_ASPECT's ratio or the
+   game's 16:9 again. Asked before the guest has loaded main (a start with it on, settings_restore_start), it is kept and
+   aspect_install starts on it. Only Animal Crossing's panel calls it so far (games/acnh/runtime/settings_game.h). */
+int runtime_aspect_fit(int on);
+int runtime_aspect_fit(int on) {
+    atomic_store(&g_aspect_fit_wanted, on != 0);
+    if (!g_aspect_slot) return 1;
+    atomic_store(&g_aspect_step, on ? ASPECT_STEP_FIT : g_aspect_named ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME);
+    aspect_apply();
+    fprintf(stderr, "[totk] 自适应窗口分辨率 %s\n", on ? "on: the camera takes the window's shape" : "off");
+    return 1;
+}
+#endif
 
 /* VR (third_party/d2r_gfx/gfx/nvn/totk_vr.m, stage 2): the game renders the headset's field of view. Puts ratio a and
    Vert+ factor k (the camera's half-angle tangent times k; a negative k is the tangent itself) on the data page directly, past the panel's steps; a = 0
@@ -196,8 +214,8 @@ static inline void aspect_install(Module *m, const char *version, const uint64_t
     if (g_aspect_vert) atomic_store(g_aspect_vert, 0);
     g_aspect_named = req > 0;
     g_aspect_wide = req > 0 ? (float)req : (float)ASPECT_WIDE;
-    atomic_store(&g_aspect_step, req > 0 ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME);
-    aspect_apply();
+    atomic_store(&g_aspect_step, atomic_load(&g_aspect_fit_wanted) ? ASPECT_STEP_FIT : req > 0 ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME);
+    aspect_apply();   /* FIT: the drawable frontend.m reported before main was loaded */
     char start[48]; if (g_aspect_named) snprintf(start, sizeof start, "%.4f (TOTK_ASPECT)", g_aspect_wide); else snprintf(start, sizeof start, "16:9");
     fprintf(stderr, "[totk] %s aspect ratio: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts at %s; %u site(s), %s, stubs +%#llx\n",
             version, start, nsite,

@@ -18,6 +18,14 @@
 static int fakeDisplayHz = 60;
 int runtime_display_max_hz(void) { return fakeDisplayHz; }
 uint64_t runtime_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+/* The 显示 page's window-shape, resolution and aspect rows (settings_game.h; the window resize itself is frontend.m's, included
+   above). The harness links with dynamic_lookup, so a
+   missing one is a null call: each has a stand-in. */
+static float fakeAspect = 16.0f / 9.0f; static int fakeAspectFit;
+int runtime_aspect_fit(int on) { fakeAspectFit = on; return 0; }
+float runtime_aspect_ratio(void) { return fakeAspect; }
+int runtime_aspect_set_ratio(float r) { fakeAspect = r; return 0; }
+int runtime_acnh_resolution(void) { return 3; }
 _Noreturn void runtime_fail(const char *message) { fprintf(stderr, "runtime_fail: %s\n", message); abort(); }
 /* runtime/gamepad.m's setting files, in SETTINGS_TEST_DIR. */
 static char savedName[64], savedWord[16], removedName[64];
@@ -185,14 +193,16 @@ int main(int argc, const char **argv) { @autoreleasepool {
     assert(settings_tab_page(3) == SETTINGS_PAGE_EFFECTS && settings_tab_page(4) == SETTINGS_PAGE_BINDINGS &&
            settings_tab_page(5) == SETTINGS_PAGE_BOARD && settings_tab_page(6) == SETTINGS_PAGE_SHOTS);
 
-    /* Animal Crossing's rows: Display 6, Input 6 (controller type, rumble, the 4 DSU rows), User 2, Effects 1. */
-    { NSArray *display = @[@"Overlay", @"FPS graph", @"Frame rate", @"Frame rate in use", @"Frame interpolation (MetalFX)", @"Game language (from the next launch)"];
+    /* Animal Crossing's rows: Display 9 (2026-12-09: resolution, window-shaped resolution and aspect ratio, as the Zelda
+       games), Input 6 (controller type, rumble, the 4 DSU rows), User 2, Effects 1. */
+    { NSArray *display = @[@"Overlay", @"FPS graph", @"Frame rate", @"Frame rate in use", @"Resolution (from the next launch)",
+                           @"Resolution follows the window", @"Aspect ratio", @"Frame interpolation (MetalFX)", @"Game language (from the next launch)"];
       assert([titles(SETTINGS_PAGE_DISPLAY) isEqualToArray:display]);
       NSArray *input = @[@"Controller type", @"Rumble", @"DSU input", @"DSU server", @"DSU controller slot", @"DSU status"];
       assert([titles(SETTINGS_PAGE_INPUT) isEqualToArray:input]);
       assert([titles(SETTINGS_PAGE_USERS) isEqualToArray:(@[@"User this run", @"User (from the next launch)"])]);
       assert([titles(SETTINGS_PAGE_EFFECTS) isEqualToArray:@[@"Picture"]]);
-      assert(settingsPanel.allRows.count == 15); }
+      assert(settingsPanel.allRows.count == 18); }
 
     /* User (as the Zelda games): the user this run opened with, and the popup for the next launch's. The page's picture
        is kept for the test. */

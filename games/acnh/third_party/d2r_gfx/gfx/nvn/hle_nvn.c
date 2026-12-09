@@ -2574,6 +2574,7 @@ static int uncapped_now(void) { int m = mfx_enabled(); return g_uncapped && (m =
 /* 30+30 on a display whose rate is not a multiple of 30 (the user's 100 Hz): the game is paced by our own clock at exactly
    30 fps instead of by the display link (3 refreshes would be 33 fps); the display link still shows each picture at a refresh. */
 static int mfx_own_clock(void) { return mfx_enabled() == MFX_30 && (g_paced_hz <= 0 || g_paced_hz % 30); }
+int nvn_screen_own_clock(void);   /* a fixed game rate on a screen that is not a multiple of it: below, before present_cfg */
 /* Opt-in until live scene/clock validation (Breath of the Wild: on by default, UNCAPPED_INTERVAL_FROM_ENV in nvn_obj.h).
    Only applies to the existing Mac real-time uncapped path; original timing, MetalFX and deterministic tests
    retain the guest interval. GPU/texture lifetime waits are unchanged. */
@@ -2615,7 +2616,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
         static uint64_t rt_period; uint64_t period = present_period(o);
         if (period && rt_period != period) { rt_period = period; set_time_constraint(period); }
         rt_comp_tick(period);
-        if (mtl_link_active() && !uncapped_now() && !mfx_own_clock()) { if (!mtl_link_wait_tick(period ? 2 * period : 33333333ull, present_ticks(o)) && wait) sleep_until_ns(at); }   // DM_PRESENT_LINK：节拍完全跟显示节拍（跑得快就等下一拍，落后立刻走）；自己的 60 Hz 时钟只作等不到节拍时的兜底 | DM_PRESENT_LINK: pacing fully follows the display link (wait for the next display-link tick when running fast, go immediately when behind); our own 60 Hz clock is only the fallback when no display-link tick arrives
+        if (mtl_link_active() && !uncapped_now() && !mfx_own_clock() && !nvn_screen_own_clock()) { if (!mtl_link_wait_tick(period ? 2 * period : 33333333ull, present_ticks(o)) && wait) sleep_until_ns(at); }   // DM_PRESENT_LINK：节拍完全跟显示节拍（跑得快就等下一拍，落后立刻走）；自己的 60 Hz 时钟只作等不到节拍时的兜底 | DM_PRESENT_LINK: pacing fully follows the display link (wait for the next display-link tick when running fast, go immediately when behind); our own 60 Hz clock is only the fallback when no display-link tick arrives
         else if (wait) sleep_until_ns(at);
     } else {   // DM_DETCLOCK_PACE=1（画面闸门用）：客体时钟按帧走的同时，每帧墙钟不短于一个步长——帧数与游戏内时间确定，后台加载线程每帧至少有一个步长的墙钟可用； | DM_DETCLOCK_PACE=1 (used by the screenshot gate): while the guest clock advances per frame, each frame's wall clock is no shorter than one step -- frame count and in-game time are deterministic, and the background loading thread has at least one step of wall clock available per frame;
                // 机器满载时帧只会更慢、后台得到的墙钟只会更多，所以「消息后第 N 帧」截到的画面与负载无关
@@ -2919,6 +2920,28 @@ static int uncapped_cap(int scr) {
     return v < 30 ? 30 : v > UNCAPPED_HZ ? UNCAPPED_HZ : v;
 }
 void nvn_present_config(int hz, int display_mode) { g_hz = g_paced_hz = hz; g_display_mode = display_mode; }
+/* Animal Crossing: a fixed rate (DM_PRESENT_HZ 60, runtime/system_services.c; 120 with the 120 FPS option) on a screen whose
+   rate is not a whole multiple of it, the user's 100 Hz. The display link cannot tick at 60 Hz there: it ticked 50 times a
+   second and the game, waiting for each tick, ran at 50 fps (acnh-winres fps3, 2026-12-09: "上屏节奏 … 显示器 100 Hz：间隔
+   p50 20.00 / p95 20.00", 49.3 fps with the GPU at 2.5 ms a frame). As Mario Kart 8 Deluxe's copy (games/mk8dx, same day):
+   the game is paced by our own clock at exactly its rate, as on the Switch (nvnWindowAcquireTexture sleeps to the pacer's
+   slot), and the link runs at the screen's own rate (nvn_mtl.m link_range), so each finished frame goes up at the next
+   refresh (60 fps on 100 Hz: 2, 2, 1 refreshes). 60 and 120 Hz screens keep the link pacing; frame interpolation and
+   uncapped keep theirs. flag own_clock 0 turns it off (the link paces again). */
+static _Atomic int g_own_clock_flag = 1;
+void nvn_set_own_clock(int on) { atomic_store(&g_own_clock_flag, on != 0); LOG("[flag] own_clock = %d", on != 0); }
+int nvn_screen_own_clock(void) {
+    int scr = mtl_display_hz(), paced = g_paced_hz;
+    int on = atomic_load(&g_own_clock_flag) && mfx_enabled() == MFX_OFF && !g_uncapped && !g_display_mode
+             && paced > 0 && scr > 0 && scr % paced != 0;
+    static _Atomic int was = -1;
+    int before = atomic_exchange(&was, on);
+    if (before != on && on)
+        LOG("[nvn] 显示器 %d Hz 不是游戏速率 %d Hz 的整数倍：游戏按自己的时钟出帧，显示节拍按显示器的刷新率开，每帧做完在下一次刷新上屏", scr, paced);
+    else if (before != on && before == 1)
+        LOG("[nvn] 游戏又跟着显示节拍出帧（显示器 %d Hz，游戏速率 %d Hz）", scr, paced);
+    return on;
+}
 static void present_cfg(const win_t *o) {
     if (g_hz >= 0) return;
     // 有窗口仍缺省 display 间隔模式；无窗口缺省 game 模式。环境变量可覆盖固定 60 Hz。
@@ -3003,6 +3026,23 @@ void dm_nvn_probe_present_interval(void) {
             die("present interval probe: frame interpolation must pace two display ticks at the display rate");
         checked++;
     }
+    /* A fixed 60 Hz rate (DM_PRESENT_HZ) on screens of 60, 100, 120, 144 and 75 Hz: our own clock paces the game on the
+       three that are not a multiple of 60 (nvn_screen_own_clock), its period stays 1/60 s on all five, and flag own_clock
+       0 gives the pacing back to the display link. Negative control 42: the screen is taken as 120 Hz, so the 100 Hz case
+       keeps the link pacing (the 50 fps of acnh-winres fps3, 2026-12-09) and the probe must stop. */
+    { extern void mtl_display_hz_force(int hz);
+      const int screen[] = {60, 100, 120, 144, 75}, own[] = {0, 1, 0, 1, 1}, paced = g_paced_hz, hz0 = g_hz, mfx0 = mfx_enabled();
+      const int flag0 = atomic_load(&g_own_clock_flag), mode0 = g_display_mode, unc0 = g_uncapped;
+      g_display_mode = 0; g_uncapped = 0; mfx_set(MFX_OFF); mfx_latch();
+      for (int off = 0; off < 2; off++) for (int i = 0; i < 5; i++) {
+          win_t w = {.interval = 1}; g_hz = g_paced_hz = 60; atomic_store(&g_own_clock_flag, !off);
+          mtl_display_hz_force(neg && atoi(neg) == 42 ? 120 : screen[i]);
+          if (mfx_enabled() != MFX_OFF || nvn_screen_own_clock() != (own[i] && !off) || present_period(&w) != 1000000000ull / 60)
+              die("present interval probe: a fixed 60 Hz game on a screen that is not a multiple of 60 must keep its 60 Hz step on our own clock");
+          checked++;
+      }
+      atomic_store(&g_own_clock_flag, flag0); mfx_set(mfx0); mfx_latch(); mtl_display_hz_force(0);
+      g_paced_hz = paced; g_hz = hz0; g_display_mode = mode0; g_uncapped = unc0; }
     mfx_set(MFX_30); mfx_latch();
     const int rates[] = {60, 100, 120, 144}; const unsigned ticks30[] = {2, 3, 4, 5};
     for (int r = 0; r < 4; r++) for (int uncapped = 0; uncapped < 2; uncapped++) {
