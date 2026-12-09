@@ -113,6 +113,7 @@
 #if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
 #define SETTINGS_HAS_CLARITY 1   /* the 画面清晰度 page (settings_clarity.h; user 2026-12-05) */
 #define SETTINGS_HAS_BLUEPRINTS 1   /* the 蓝图 page (settings_blueprints.h; user 2026-12-05) */
+#define SETTINGS_HAS_MMD 1   /* the 换模型 page (mmd_tab.h; its tab hidden: SETTINGS_SHOW_MMD) */
 #endif
 #define SETTINGS_GAMEBANANA_GAME 7617
 #define SETTINGS_GAMEBANANA_CHARACTERS 36350

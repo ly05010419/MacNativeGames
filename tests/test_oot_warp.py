@@ -87,7 +87,7 @@ class Warp(unittest.TestCase):
         settings = (OOT / 'settings_game.h').read_text()
         self.assertIn('#include "warp_page.h"', settings)
         self.assertIn('settings_warp_rows(rows);', settings)
-        self.assertIn('SETTINGS_PAGE_TRAVEL, SETTINGS_PAGE_VR, SETTINGS_PAGES };', (ROOT / 'shared/runtime/settings_panel.h').read_text())
+        self.assertIn('SETTINGS_PAGE_TRAVEL, SETTINGS_PAGE_MMD, SETTINGS_PAGE_VR, SETTINGS_PAGES };', (ROOT / 'shared/runtime/settings_panel.h').read_text())
         self.assertIn('"warp %u %n"', (OOT / 'input_file.h').read_text())   # tests warp through the same request
 
     def test_no_code_mod_left(self):
