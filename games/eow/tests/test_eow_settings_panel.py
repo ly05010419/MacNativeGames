@@ -90,6 +90,9 @@ class EchoesPanelSources(unittest.TestCase):
 
     def test_graphics_layer_feeds_the_box_board_and_screenshot(self):
         mtl, hle = (GFX / "nvn_mtl.m").read_text(), (GFX / "hle_nvn.c").read_text()
+        # nvn_mtl.m includes the shared corner panel (hud_panel.inc, 61b95acc), which publishes the hitch lines
+        self.assertIn('#include "hud_panel.inc"', mtl)
+        mtl += (GFX / "hud_panel.inc").read_text()
         self.assertIn("hitch_overlay_note(&h, clock_gettime_nsec_np(CLOCK_UPTIME_RAW))", hle)   # the long-frame ring's hitches
         self.assertIn("void nvn_board_pacing(int *lock, int *interp)", hle)
         for needle in ("hitch_overlay_publish(now);", "fps_board_start();", "void mtl_grab_next_game_frame(",

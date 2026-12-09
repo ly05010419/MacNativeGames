@@ -3,6 +3,7 @@
 #include "aspect_patch.h"   /* shared/runtime: the picture in the screen's shape, as the Zelda ports' */
 #include "game_version.h"
 #include "world_survey.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,56 @@ static void acnh_aspect_install(Module *m) {
     acnh_main = m->base;
 }
 
+/* The field's ground band follows the ratio (user 2026-12-10: "做 改游戏自己的地面绘制范围"; at 3440x474 the ground and
+   trees at the sides were missing, the houses drawn). Every frame main+0x11fdecc sets the tiles the field unit drawer
+   walks (main+0x11fcb0c, x0+0xe0..+0xf4): x from (player x - 142.5) / 10 to that + 28.5, so 14.25 tiles each side of the
+   player, sized for the 16:9 view (run ud6: x 73..101 at 3440x474, while the field's view volume already had the
+   window's ratio, side planes (-0.578, 0, 0.816) = tan 1.411 = 7.257 x tan 11 deg). The store main+0x11fe014 (stp w8,
+   w10, [x19, #0xe0]; w8 the least x, w9 the most, stored next) branches to a stub that first widens x by the tiles on
+   the data page (ACNH_BAND_SLOT), which runtime_aspect_changed sets to 14.25 x (ratio / (16/9) - 1), the band at most
+   4.5 times as wide: the drawer's items (one per unit drawn, capacity 10000 at drawer+0x510) were 1,094 to 1,755 a
+   frame at 16:9. The view volume still culls what is out of sight. */
+#define ACNH_BAND_SITE 0x11fe014
+#define ACNH_BAND_STORE 0x291c2a68u   /* stp w8, w10, [x19, #0xe0] */
+#define ACNH_BAND_SLOT 0x90           /* int32 on the data page (aspect_math.h uses 56..80, the resolution table 0x100) */
+#define ACNH_BAND_HALF 14.25          /* the game's tiles each side of the player */
+#define ACNH_BAND_MAX 4.5             /* the widest band, in times the game's */
+static _Atomic(int32_t) *acnh_band_slot;
+static void acnh_band_install(Module *m) {
+    uint64_t data_off = (m->file_size + 0x3fff) & ~0x3fffULL, stubs = (m->text_end + 15) & ~15ULL;
+    uint64_t at = stubs + 3 * ASPECT_STUB + 3 * 48, page_end = (m->text_end + 0x3fff) & ~0x3fffULL;   /* after the aspect and trace stubs */
+    if (at + 32 > page_end || data_off + ACNH_BAND_SLOT + 4 > m->size) { fprintf(stderr, "[acnh] ground band: no room, the game's 16:9 band\n"); return; }
+    uint32_t got; memcpy(&got, m->base + ACNH_BAND_SITE, 4);
+#if TARGET_OS_IPHONE
+    if (got != aspect_b(ACNH_BAND_SITE, at)) { fprintf(stderr, "[acnh] ground band: +%#x is not the export's branch (%08x), the game's band\n", ACNH_BAND_SITE, got); return; }
+#else
+    if (got != ACNH_BAND_STORE) { fprintf(stderr, "[acnh] ground band: +%#x is %08x, not %08x; the game's band\n", ACNH_BAND_SITE, got, ACNH_BAND_STORE); return; }
+    for (unsigned i = 0; i < 32; i++) if (m->base[at + i]) { fprintf(stderr, "[acnh] ground band: text padding in use\n"); return; }
+    uint32_t code[8] = {
+        0xf81f0fec,                                                        /* str x12, [sp, #-16]! */
+        aspect_adrp(12, at + 4, data_off),                                 /* adrp x12, <data page> */
+        0xb9400000u | (ACNH_BAND_SLOT / 4) << 10 | 12 << 5 | 12,           /* ldr w12, [x12, #slot] */
+        0x4b0c0108,                                                        /* sub w8, w8, w12: the least x */
+        0x0b0c0129,                                                        /* add w9, w9, w12: the most x */
+        0xf84107ec,                                                        /* ldr x12, [sp], #16 */
+        ACNH_BAND_STORE,                                                   /* the game's store */
+        aspect_b(at + 28, ACNH_BAND_SITE + 4)};                            /* b <after it> */
+    uint32_t jump = aspect_b(ACNH_BAND_SITE, at);
+    if (!code[1] || !code[7] || !jump) { fprintf(stderr, "[acnh] ground band: out of range\n"); return; }
+    memcpy(m->base + at, code, sizeof code);
+    memcpy(m->base + ACNH_BAND_SITE, &jump, 4);
+#endif
+    acnh_band_slot = (_Atomic(int32_t) *)(void *)(m->base + data_off + ACNH_BAND_SLOT);
+    fprintf(stderr, "[acnh] ground band: follows the picture's ratio (stub +%#llx)\n", (unsigned long long)at);
+}
+static void acnh_band_set(float a) {
+    if (!acnh_band_slot) return;
+    double f = a > 0 ? a / (16.0 / 9.0) : 1;
+    if (f > ACNH_BAND_MAX) f = ACNH_BAND_MAX;
+    int32_t extra = f > 1 ? (int32_t)ceil(ACNH_BAND_HALF * (f - 1)) : 0;
+    if (atomic_exchange(acnh_band_slot, extra) != extra) fprintf(stderr, "[acnh] ground band: %d more tiles each side (ratio %.4f)\n", extra, a);
+}
+
 /* The live cameras follow the ratio (2026-12-09: with 自适应 on, the window 4.88:1, the 3D stayed 16:9 and the picture
    was stretched). The three sites run only when a scene makes its views (ACNH_ASPECT_TRACE: 5 at start, 1 + 2 + 3 when
    a scene loads, none while playing or when the window changes; the operation mode message remakes the title's views
@@ -43,6 +94,7 @@ static void acnh_aspect_install(Module *m) {
    ratio at +0xb0, or its own viewport's width / height for the game's own 16:9, and its dirty flag (+0x8) set, so the
    game builds the matrix again before its next use (main+0x37e5654). */
 void runtime_aspect_changed(float a) {
+    acnh_band_set(a);
     if (!acnh_main) return;
     uint64_t global, renderer, layers, vt;
     memcpy(&global, acnh_main + 0x4abdb78, 8); memcpy(&vt, acnh_main + 0x4abd858, 8);
@@ -279,6 +331,8 @@ void runtime_game_patches(Module *m) {
 #if ACNH_VERSION_RAW == 2228224
     acnh_aspect_install(m);
     acnh_aspect_trace_install(m);
+    acnh_band_install(m);
+    acnh_band_set(runtime_aspect_now());
     acnh_resolution_install(m);
 #endif
 #if ACNH_VERSION_RAW == 458752

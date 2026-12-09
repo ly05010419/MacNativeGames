@@ -213,7 +213,6 @@ static void export_ios_text(const char *rewritten,const char *out) {
 #endif
 static void relocate(Module *m) {
  for(unsigned i=0;i<m->nreloc;i++) {
-  if(i%10000==0)fprintf(stderr,"[acnh] relocate %s %u/%u\n",m->name,i,m->nreloc);
   const Reloc *r=&m->relocs[i];
   need(r->where>=m->data_off&&r->where+8<=m->key_off&&r->symbol<m->nsym,"relocation bounds");
   uintptr_t v;
@@ -339,6 +338,7 @@ static void *heap_scan_later(void *unused){(void)unused;sleep((unsigned)strtoul(
 void runtime_heap_scan_start(void){if(!getenv("TOTK_HEAPS_AT")||!getenv("TOTK_CRASH_HEAPS"))return;pthread_t t;if(!pthread_create(&t,NULL,heap_scan_later,NULL))pthread_detach(t);}
 static void crash(int num,siginfo_t *info,void *context) {
  ucontext_t *u=context;
+ if(num==SIGTRAP){extern int runtime_mem_scan_trap(void *);if(runtime_mem_scan_trap(context))return;}   /* mscan watch (diagnostic, runtime/mem_scan.h) */
  /* (The TotK fault workaround for an invalid optional menu reference is TotK-only and not carried over.) */
  /* EL0 cache maintenance that Darwin traps but Horizon allows: emulate exactly two encodings (SDK only). */
  if(num==SIGILL){uint32_t insn=*(const uint32_t *)(uintptr_t)u->uc_mcontext->__ss.__pc;unsigned rt=insn&31;
