@@ -123,6 +123,10 @@ static int botw_fin_upscale(__unsafe_unretained NvShader *fs, int replaced) {
     int smoothed = aa && (smaa ? smaa_encode(g_cb, src, aa, slot) : fxaa_quality_encode(g_cb, src, aa, slot));
     if (!bfin_pass(smoothed ? aa : src, dst, R.clear_c[0], R.cc[0])) return 0;   // a failed encode: the picture as with FXAA off
     R.clear_c[0] = 0;   // done by the pass: still pending, it would wipe the picture when the UI opens the canvas's pass
+    /* The canvas holds the scene now, as after the game's upscale draw or MetalFX's (BOTW_MFXUP_DOCK_KEY): frame
+       interpolation copies it before the first UI draw. Without this the draw that marks it never ran, every frame
+       missed its scene and 60+60 fell to 60 with SMAA, FXAA Quality or FXAA off (#2485). */
+    botw_mfx_scene_ready();
     if (smoothed) {
         if (!g_bfin.aa_n[smaa]++) MLOG("[aa] BotW: %s on the picture %lux%lu (format %lu), drawn into the canvas %lux%lu %s", smaa ? "SMAA" : "FXAA Quality",
                                        (unsigned long)src.width, (unsigned long)src.height, (unsigned long)src.pixelFormat, (unsigned long)dst.width, (unsigned long)dst.height,
