@@ -40,6 +40,9 @@ PORTS = ('xc3', 'kirby', 'mvdk', 'wonder',
 # The games whose build reads no fonts at all, so none is passed: TMNT (after PR #2125), Octopath Traveler 0 (no fonts
 # step) and Persona 5 Royal (app/launcher.c asks for no system font; its build.py says the fonts given are not used)
 NO_FONTS_PASSED = ('tmnt', 'ot0', 'p5r')
+# The games built by their own games/<game>/build.py: those with an update without game files (update_runtime.py
+# standalone_game: Mario Kart 8 Deluxe since 2026-12-09, as Odyssey) and the ports above, which have none
+OWN_BUILDS = ('dread', 'tmnt', 'acnh', 'eow', 'odyssey', 'mk8dx', *PORTS)
 
 
 def express_plan(app, python=sys.executable, work=None, quick=False):
@@ -70,6 +73,8 @@ def same_version(plan, update_plan):
         return False
     if plan['game'] == 'eow':   # one version is built (1.1.0)
         return plan.get('update_version') == 196608
+    if plan['game'] == 'mk8dx':   # one version is built (4.0.1: games/mk8dx/assets/expected-4.0.1.json version_raw)
+        return plan.get('update_version') == 1507328
     if plan['game'] == 'acnh':   # update_runtime.plan: 'v<update version>' of the app
         return plan.get('update') is not None and update_plan.get('version') == f'v{plan.get("update_version")}'
     app_version = repo.build_app().VERSIONS.get(update_plan.get('version') or '', {}).get('version')
@@ -138,7 +143,7 @@ def command(request, python=sys.executable):
             return (repo.UPDATE_RUNTIME, [str(out)] + (['--seed'] if up['kind'] == 'fast' else []), Path(up['work']), out,
                     up['kind'], plan['game'])
     argv = [plan['base']]
-    if plan.get('keys') and plan['game'] in ('totk', 'botw', 'dread', 'tmnt', 'acnh', 'eow', 'odyssey', *PORTS):
+    if plan.get('keys') and plan['game'] in ('totk', 'botw', 'dread', 'tmnt', 'acnh', 'eow', 'odyssey', 'mk8dx', *PORTS):
         argv += ['-k', plan['keys']]
     if plan.get('update'):
         argv += ['--update', plan['update']]
@@ -149,7 +154,7 @@ def command(request, python=sys.executable):
     elif plan.get('fonts') and plan['game'] not in NO_FONTS_PASSED:
         argv += ['--shared-fonts', plan['fonts']]
     argv += ['--work', str(work), '-o', str(out)]
-    script = repo.REPO/f'games/{plan["game"]}/build.py' if plan['game'] in ('dread', 'tmnt', 'acnh', 'eow', 'odyssey', *PORTS) else repo.BUILD_APP
+    script = repo.REPO/f'games/{plan["game"]}/build.py' if plan['game'] in OWN_BUILDS else repo.BUILD_APP
     return script, argv, work, out, 'full', plan['game']
 
 

@@ -183,3 +183,113 @@ Each entry says what was found, what was done and how it was checked. Addresses 
   graphics calls some copies make); `tests/test_movie_pacing.py` builds and runs it against every port's `movie_host.c`
   with pacing on (`TOTK_MOVIE_PACE=1` / `PSV_MOVIE_PACE=1`: Animal Crossing and Mario vs. Donkey Kong have it off by
   default) and keeps the include and the link in each; `tests/test_mk8dx.py` `MoviePacing` builds the same probe.
+
+## 2026-12-09 — the app, MNG Launcher's card, and 60 fps on a 100 Hz screen
+
+### The app and MNG Launcher
+- `build.py` is MNG Launcher's entry (as `games/eow`'s): the base game (v0), the 4.0.1 update (required: the app runs
+  4.0.1 only), the Booster Course Pass and the firmware folder, told apart by their tickets (read without keys), never
+  by file names; a swapped or foreign file stops the build before any step, compressed packages are refused with the
+  reason. It runs `scripts/build_mk8dx.py` in the work folder's Python (`tools/port_app/adapter.python_for`,
+  `requirements.txt`: only packages the Launcher's offline store carries) and then `scripts/package_app.py`.
+- `scripts/build_mk8dx.py` now builds from the player's NSPs in nine stages (code, data, add-ons, firmware, rewrite,
+  runtime, shaders, icon, app), each skipped when its checked output is in the work folder: the merged RomFS straight
+  from the two NSPs (`scripts/merge_nsp_romfs.py`, the Zelda line's merge with the base section read from the base NSP,
+  `scripts/nca_romfs_section.py`; pinned in `assets/expected-4.0.1.json`: 12,132,176,152 bytes, 6,597 files), the
+  add-on content (`scripts/extract_dlc.py`, pinned in `assets/expected-dlc.json`), the Mii parts and the system fonts
+  from the firmware, the rewrite checked by its hashes, the runtime, the whole-game seed with its Metal libraries
+  compiled ahead (Super Mario Odyssey's route) and the icon. `--runtime-only` makes the runtime again from a built work
+  folder: the express update (`update_runtime.py "<app>"` → `build.py --update-app`).
+- The app: `app/launcher.c` (on `shared/app/app_launcher.h`) and `scripts/package_app.py` (on `tools/port_app/bundle.py`),
+  bundle ID `org.macnativegames.mk8dx` as the designated requirement; the player's data in
+  `~/Library/Application Support/MacNativeGames/MK8DX`. The Launcher's card has the Controls, Storage and Saves pages
+  (`tools/builder`, `tools/builder_jobs`, `launcher/Sources/MNGBuilder`); `tests/test_launcher_mk8dx.py`.
+- Built on this Mac from the player's files through the Launcher's engine, the work folder reused: 14 min, of which
+  13.5 min packing (the 13 GB app is signed whole). The express update after the pacing change below: 7 min (the
+  runtime 1 min, packing and signing 6 min).
+
+### First start (a new data folder, `first-start-1`)
+- First frame at 85 s: the RomFS image's SHA-256 checked once for the data folder (to 32.6 s), the seed checked and its
+  90,997 files imported (33.4 → 63.0 s), warm-up and title (to 85.0 s).
+- Select a Mii: A on its first tile, "Create a Mii", is cancelled (`Mii editor: not available on this host`); two moves
+  right pick a default Mii.
+- A Grand Prix race at Mario Kart Stadium, picture right, peak memory 1,789 MB, GPU p50 3.73 ms. Of the 21 frames of
+  50 ms or more in the 32 s measured, 18 built pipelines or shader libraries on the spot (47 pipelines, 15 libraries,
+  2,157 ms): there is no collected pipeline list yet (warm-up: render pipelines 0). The 801 pipelines played are kept
+  in `profile/pso_user.tsv` and built before the title at the next start.
+
+### 60 fps on a 100 Hz screen
+- Found: on the user's 100 Hz display the race ran at **46.3 fps**, every frame on screen for 20 ms ("上屏节奏 … 间隔
+  p50 20.00 / p95 20.00"). `runtime/system_services.c` sets `DM_PRESENT_HZ=60`; the display link was asked for
+  60 / 60 / 60 Hz (`nvn_mtl.m` `link_range`) and ticked 50 times a second (8,401 presents + 579 empty ticks up to tick
+  8,980, about 181 s), and the game waits for a tick before each frame (`hle_nvn.c` `nvnWindowAcquireTexture`).
+- Done (this port's copy of the graphics layer only): `hle_nvn.c` `nvn_screen_own_clock`: when the screen's rate is not
+  a whole multiple of the game's fixed rate, the game is paced by its own clock (`nvn_pace`, as the 30+30 frame
+  generation already is on such a screen) and the link runs at the screen's own rate (`link_range`, `link_sync`), so
+  each frame goes up at the next refresh after it is done. `flag own_clock 0` turns it off at run time.
+- Probe: `dm_nvn_probe_present_interval` checks a fixed 60 Hz game on 60, 100, 120, 144 and 75 Hz screens with the rule
+  on and off (`probe-gfx`, 108 cases); `TOTK_PROBE_NEGATIVE=42` (a 120 Hz screen in place of each) must fail, and does.
+
+### Later starts (the same data folder)
+- After the express update (`second-start-2`): the game was forked at 0.2 s, but the RomFS image was hashed again
+  (0.2 → 36.7 s; first frame at 57.8 s). The express update packs the app anew: `scripts/package_app.py` clones
+  `romfs.bin` into a new app folder (`tools/port_app/bundle.py` `clone_file`, `staged`), and the runtime's record of the
+  check (`runtime/romfs.c` `proof_for`) names the file by its inode and change time, which the clone does not keep. The
+  first start after an update also waits before anything runs: the launcher was held at `_dyld_start` for 146 s
+  (`post-update-2`: a sample at 20 s has all 883 stacks there, CPU 0 %, while XprotectService used 54 % of a core), then
+  the RomFS was hashed again (31 s), first frame at 191.8 s. That the wait is macOS's first look at a new app folder is
+  an inference (Tears of the Kingdom showed the same, October 2026); Zelda's `build_app.install_app` keeps the folder.
+- With nothing changed (`third-start-1`): first frame at 17.6 s (warm-up: 799 pipelines from `profile/pso_user.tsv`).
+- Built on the spot in the race (frames of 50 ms or more): 47 pipelines and 15 shader libraries in 18 frames (2,157 ms)
+  the first time, 23 and 35 in 8 frames (355 ms) after the update, 3 and 3 in one frame (75 ms) the third time. The
+  pipelines played are written to `profile/pso_user.tsv` and built before the title at the next start; why the first
+  start after the update compiled more libraries than the first start is not looked into.
+- The test's own screenshots cost a frame each: the frame after `shot` takes 81-109 ms (the PNG is made on the game's
+  thread: the shot frame's graphics calls keep the CPU busy 73-97 ms); the race's long frames are counted without them.
+
+### Measured after the change (this Mac, 100 Hz display)
+- On screen, title and menus (the window visible): frames shown for 10 ms and 20 ms in turn, one to two, mean 16.7 ms
+  (`post-update-2`: 6,661 frames, 2,240 at 10 ms, 4,407 at 20 ms; `second-start-2`: 6,666 frames); the runtime's own
+  "上屏节奏" lines say 66.2-67.2 % held for two refreshes. Before the change the race had every frame at 20 ms (1,426 of
+  1,430).
+- The race: 59.5 fps (`third-start-1`, no other game or heavy job beside it) and 59.3 fps (`post-update-2`), frame
+  times p50 16.67 ms / p95 17.6-18.1 ms, GPU p50 3.8 ms. Its frames on screen were not measured: in all three runs the
+  window was covered for the whole race (beside another session's game in the first; in the last the window floated and
+  was covered from frame 7,380, before the race, to the end). Measured in the next run, below.
+- `runtime/frontend.m`: `TOTK_WINDOW_FLOAT=1` (test scripts only), as in Tears of the Kingdom's front end: the window
+  floats above other windows and on every Space, in the screen's top-right corner.
+
+### The first start after an update: the app folder and its unchanged files stay (`tools/port_app`)
+- Every packaging through `tools/port_app/bundle.staged` assembled `<app>.partial`, deleted the installed app and renamed
+  the new one into its place: a new app folder, with a new clone of `romfs.bin` in it. The first start after an express
+  update then waited before anything ran (`post-update-2`: the launcher forked the game at 146.2 s, every one of 883
+  sampled stacks at `_dyld_start`, CPU 0 %, while XprotectService used 54 % of a core) and hashed the 12 GB image again
+  (31 s: the runtime's record of the full hash, `runtime/romfs.c` `proof_for`, holds while the file's device, inode,
+  size, mtime, ctime and birth time are unchanged). First frame at 191.8 s.
+- `bundle.install_app` now keeps the installed folder, as `build_app.install_app` keeps the Zelda games' (their record of
+  22 October: a new folder with the same contents was read again, new contents in the same folder were not), and every
+  file the new app has unchanged: the same entry in both apps' seals (`CodeResources`, the file's SHA-256) and the same
+  mode. Such a file is not moved at all (moving a file changes its ctime; checked on APFS the same day), so it keeps its
+  inode and times. The rest of the new app moves in, the rest of the installed one moves to `<app>.replaced-<pid>`,
+  deleted in the background. When a file was kept the seal of the result is checked once
+  (`codesign --verify --deep --strict`); a kept file changed since its app was signed fails it, everything goes back and
+  the new app's own files go in. Any error, or a stop from MNG Launcher (SIGINT), puts the installed app back as it was.
+  A packager's `verify_signature` inside the block is that same check, done once after the install rather than also
+  before it.
+- Measured (`express-3`, 17:24:23-17:30:53, 6 min 30 s as before): "kept the folder and 105,915 unchanged files
+  (13.1 GB) of the installed app; seal checked in 49 s"; the four files that moved in were `Info.plist`,
+  `_CodeSignature/CodeResources`, the launcher and the rebuilt runtime. The app folder (inode 101798044) and `romfs.bin`
+  (inode 101798082, ctime 16:12:35) are the ones of the earlier update. The check is the one the packager used to make
+  on the new app before it went in, so the update takes no longer. The first start after it (`post-update-3`, the same data folder as the
+  earlier runs): the launcher forked the game at 0.2 s (146.2 s after the earlier update), "RomFS unchanged; reused
+  full SHA256 verification record" at 0.114 s (31 s of hashing before), first frame at 13.0 s (191.8 s).
+- The same run measured a race's frames on screen at last (the window floated and stayed visible): 1,908 of the
+  race's 1,914 frames went up, mean 16.69 ms, 640 at 10 ms and 1,265 at 20 ms; the six not shown and the one 90 ms
+  interval are the test's three screenshots (F8865, F9466, F10059); two frames stayed 30 ms (9801, and 10277 after a
+  31.4 ms frame). The race ran at 59.7 fps (p50 16.65 ms, p95 17.8 ms, GPU p50 4.09 ms), with no pipeline built.
+- Twelve ports pack through it: this one, Animal Crossing, Echoes of Wisdom, Super Mario Odyssey, Persona 5 Royal,
+  明星三缺一 2013, Pokémon Violet, Pokémon Legends: Arceus, 圣兽之王, Bayonetta 3, Astral Chain and Luigi's Mansion 3.
+  The six that did not check their seal (the `build.py` step_app of Violet, Arceus, 圣兽之王, Bayonetta 3, Astral Chain
+  and Luigi's Mansion 3) now check it whenever a file is kept. `tests/test_port_app.py` `InstalledApp` signs small apps
+  and installs them over each other; `tests/test_packaging_standard.py` tries `bundle.staged` for "repackaging keeps the
+  .app folder" (the gap is gone for the eleven of these it lists; it fails against the code before this change).

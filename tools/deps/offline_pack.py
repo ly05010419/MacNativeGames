@@ -43,7 +43,8 @@ REQUIREMENTS = ('games/totk', 'games/oot', 'games/fefw', 'games/acnh', 'games/dr
                 'games/xc3', 'games/kirby', 'games/mvdk', 'games/wonder',   # the four since 2026-12-01 (user: "加入 建议第一批")
                 'games/ssbu', 'games/ot0', 'games/ori',   # and three more the same day (user: "第一档 加入")
                 'games/pokesv', 'games/pla', 'games/unicorn', 'games/by3', 'games/alc', 'games/lm3',
-                'games/p5r')   # the third batch (2026-12-01)
+                'games/p5r',   # the third batch (2026-12-01)
+                'games/mk8dx')   # 2026-12-09
 ICONS_FONTTOOLS = 'tools/builder/icons_env.py'   # the controller-icons page's fontTools (VERSION)
 PYTHON = '3.14'
 PLATFORM = 'macosx_14_0_arm64'
@@ -94,7 +95,8 @@ def git_pins():
              constant('games/kirby/scripts/build_kirby.py', 'SPIRV_CROSS'),
              constant('games/mvdk/scripts/build_mvdk.py', 'SPIRV_CROSS'),
              constant('games/wonder/scripts/build_wonder.py', 'SPIRV_CROSS'),
-             constant('games/p5r/scripts/build_p5r.py', 'SPIRV_CROSS')]
+             constant('games/p5r/scripts/build_p5r.py', 'SPIRV_CROSS'),
+             constant('games/mk8dx/scripts/build_mk8dx.py', 'SPIRV_CROSS')]
     for makefile in ('games/eow/Makefile', 'games/xc3/Makefile', 'games/ssbu/Makefile', 'games/ot0/Makefile',
                      'games/ori/Makefile', 'games/pokesv/Makefile', 'games/pla/Makefile', 'games/by3/Makefile',
                      'games/alc/Makefile', 'games/lm3/Makefile'):   # make shader-tools / runtime: git clone, then SPIRV_CROSS_COMMIT

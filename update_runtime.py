@@ -57,7 +57,7 @@ def standalone_game(app):
         bundle = plistlib.loads((Path(app)/'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier')
         return {'org.macnativegames.dread': 'dread', 'org.macnativegames.tmnt.private': 'tmnt',
                 'org.macnativegames.acnh': 'acnh', 'org.macnativegames.eow': 'eow',
-                'org.macnativegames.odyssey': 'odyssey'}.get(bundle)
+                'org.macnativegames.odyssey': 'odyssey', 'org.macnativegames.mk8dx': 'mk8dx'}.get(bundle)
     except (OSError, ValueError):
         return None
 
@@ -107,7 +107,7 @@ def standalone_module(game):
     folder = build_app.REPO/f'games/{game}'
     scripts = folder/'scripts'
     if str(scripts) not in sys.path: sys.path.insert(0, str(scripts))
-    file = folder/'build.py' if game in ('dread', 'acnh', 'eow', 'odyssey') else scripts/f'{game}_update.py'
+    file = folder/'build.py' if game in ('dread', 'acnh', 'eow', 'odyssey', 'mk8dx') else scripts/f'{game}_update.py'
     name = f'mng_update_{game}'
     spec = importlib.util.spec_from_file_location(name, file)
     module = importlib.util.module_from_spec(spec); sys.modules[name] = module; spec.loader.exec_module(module)
@@ -745,7 +745,7 @@ def plan(app, work=None):
             from package_dread import blocker
             problem = blocker(app, folder)
             version = info.get('MNGDreadVersion', 'v210')
-        elif game in ('acnh', 'eow', 'odyssey'):   # games/<game>/build.py: the work folder's prepared game data, fonts and Python
+        elif game in ('acnh', 'eow', 'odyssey', 'mk8dx'):   # games/<game>/build.py: the work folder's prepared game data, fonts and Python
             problem = module.blocker(app, folder)
             if game == 'odyssey':   # the game's version is Resources/game-version.txt (scripts/extract_app_icon.py)
                 try:
@@ -753,7 +753,7 @@ def plan(app, work=None):
                 except OSError:
                     pass
             version = {'1.2.1': 'v458752', '3.0.1': 'v2097152', '3.0.3': 'v2228224', '1.1.0': 'v196608',
-                       '1.3.0': 'v262144'}.get(info.get('CFBundleShortVersionString'), 'v0')
+                       '1.3.0': 'v262144', '4.0.1': 'v1507328'}.get(info.get('CFBundleShortVersionString'), 'v0')
         else:
             problem = module.blocker(app)
             version = 'v0'

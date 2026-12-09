@@ -22,7 +22,8 @@ SCOPE = [ROOT / 'build_app.py', ROOT / 'update_runtime.py', ROOT / 'games/totk',
          ROOT / 'games/xc3', ROOT / 'games/kirby', ROOT / 'games/mvdk', ROOT / 'games/wonder',
          ROOT / 'games/ssbu', ROOT / 'games/ot0', ROOT / 'games/ori',   # and three more the same day (user: "第一档 加入")
          ROOT / 'games/pokesv', ROOT / 'games/pla', ROOT / 'games/unicorn', ROOT / 'games/by3', ROOT / 'games/alc',
-         ROOT / 'games/lm3', ROOT / 'games/p5r']   # the third batch (2026-12-01)
+         ROOT / 'games/lm3', ROOT / 'games/p5r',   # the third batch (2026-12-01)
+         ROOT / 'games/mk8dx']   # 2026-12-09: signs through tools/port_app/bundle.sign; scanned so a later direct codesign is caught
 KINDS = {'.py', '.sh', '.mk', '.command'}
 SIGN = re.compile(r"""codesign\W.*(--sign|\W-s\W)""")
 MARK = '# nested: not the app'

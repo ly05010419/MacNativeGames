@@ -2,7 +2,8 @@
 and Echoes of Wisdom (2026-11-18; until then each carried a copy); Kirby, Mario vs. Donkey Kong, Super Mario Bros.
 Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0 and Ori and the Blind Forest since 2026-12-01, whose build.py runs
 the game's own one-command script (adapter.relay); Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3,
-Astral Chain, Luigi's Mansion 3 and Persona 5 Royal the same day, whose build.py runs the steps of the game's README.
+Astral Chain, Luigi's Mansion 3 and Persona 5 Royal the same day, whose build.py runs the steps of the game's README;
+Mario Kart 8 Deluxe since 2026-12-09 (its build.py runs scripts/build_mk8dx.py, then scripts/package_app.py).
 
   adapter.py  the launcher's side of build.py: arguments, the work folder, its venv and the run inside it, stage lines,
               the express update's entry (--update-app, update_runtime.py)

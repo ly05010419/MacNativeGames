@@ -4,10 +4,10 @@
     python3 scripts/extract_mii_model.py --keys prod.keys --firmware FIRMWARE_NCA_FOLDER --output <work>/extracted/firmware/mii-model
 
 Mario Kart 8 Deluxe mounts this archive as MiiResource: and reads one texture and one shape file of it to draw the Mii
-racers' heads (runtime/mii_model.c). It is the player's own firmware content, like the system fonts the Zelda build
-extracts with games/totk/scripts/extract_shared_fonts.py, whose NCA reading (FS header and all six IVFC levels
-verified) this uses as it is: the repository's Zelda scripts are imported, not copied. Without it the runtime writes an
-empty stand-in and the heads draw nothing.
+racers' heads (runtime/mii_model.c). It is the player's own firmware content, like the system fonts, which the build
+extracts with games/pla/scripts/extract_shared_fonts.py; that script's NCA reading (FS header and all six IVFC levels
+verified) is used here as it is (imported, not copied; the same reader as the Zelda build's). The game builds its
+memory pool from these files' headers, so it cannot start without them: the runtime stops with a message.
 
 Writes every file of the archive into the output folder and manifest.json (name, size, SHA-256 of each)."""
 import argparse
@@ -18,8 +18,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-ZELDA = Path(__file__).resolve().parents[2] / 'totk/scripts'
-sys.path.insert(0, str(ZELDA))
+PLA_SCRIPTS = Path(__file__).resolve().parents[2] / 'pla/scripts'   # tools/builder_jobs/repo.py GAME_FOLDERS['mk8dx']
+sys.path.insert(0, str(PLA_SCRIPTS))
 from extract_exefs import load_keys, read_at, require  # noqa: E402
 from extract_romfs import index_romfs  # noqa: E402
 from extract_shared_fonts import nca_header, nca_romfs  # noqa: E402

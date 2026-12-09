@@ -2554,6 +2554,7 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "deferred")) { extern void nvn_set_deferred_binds(int on); nvn_set_deferred_binds(v); return; }
     if (!strcmp(name, "framewait")) { extern void nvn_set_framewait(int on); nvn_set_framewait(v); return; }
     if (!strcmp(name, "uncapped_interval")) { extern void nvn_set_uncapped_interval(int on); nvn_set_uncapped_interval(v); return; }
+    if (!strcmp(name, "own_clock")) { extern void nvn_set_own_clock(int on); nvn_set_own_clock(v); return; }
     if (!strcmp(name, "occl_visible")) { atomic_store(&g_occl_vis, v); MLOG("[flag] occl_visible = %d", v); return; }
     if (!strcmp(name, "drvfill")) { atomic_store(&g_drvfill_on, v != 0); MLOG("[flag] drvfill = %d", v != 0); return; }
     if (!strcmp(name, "ubo_snapshot")) { (void)usnap_on(); atomic_store(&g_usnap_on, v != 0); MLOG("[flag] ubo_snapshot = %d", v != 0); return; }
@@ -13221,9 +13222,14 @@ __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
 static CAMetalDisplayLink *g_link; static CFRunLoopRef g_link_rl; static int g_link_started;
 static int g_link_owns_layer, g_classic_busy;   // 持 g_pq_mu：图层挂着节拍对象期间 nextDrawable 会抛异常，自取 drawable 的出图线程与节拍对象互斥 | Under g_pq_mu: nextDrawable throws while the layer has the display link object attached, so the present thread that takes its own drawable and the display link object are mutually exclusive
 static int link_on(void) { return g_dm_present_link && g_link != nil; }
+extern int nvn_screen_own_clock(void);
 static CAFrameRateRange link_range(int mode) {
     if (mode == 3) return CAFrameRateRangeMake(30, 30, 30);
     if (mode == 2) return CAFrameRateRangeMake(60, 120, 120);
+    /* Mario Kart (hle_nvn.c nvn_screen_own_clock): the game's fixed rate is not a multiple of the screen's (60 on 100 Hz).
+       The game paces itself; the link runs at the screen's own rate and shows each finished frame at the next refresh. A
+       60 Hz request ticked 50 times a second there. */
+    { int scr = mtl_display_hz(); if (mode == 1 && scr > 0 && nvn_screen_own_clock()) return CAFrameRateRangeMake(scr, scr, scr); }
     const char *explicit_hz = getenv("DM_PRESENT_HZ"), *rt = getenv("TOTK_REALTIME");
     int hz = explicit_hz ? atoi(explicit_hz) : (rt && !strcmp(rt, "0")) ? 60 : mtl_display_hz();
     if (hz < 30 || hz > 120) hz = 60;
@@ -13260,7 +13266,7 @@ static void link_sync(void) {   // 游戏出图线程每帧调：把节拍对象
     /* requested: the last valid g_dm_present_link. An out-of-range value goes back to it, not to the applied mode, which
        the overrides below change (power saving 3, fallback 0, 60+60's 2: the link stayed in the 120 Hz range after
        interpolation was turned off). */
-    static int applied, applied_hz, requested; int hz = mtl_display_hz(), want = g_dm_present_link;
+    static int applied, applied_hz, applied_own, requested; int hz = mtl_display_hz(), want = g_dm_present_link;
     if (want < 0 || want > 2) { g_dm_present_link = requested; return; }
     requested = want;
     if (want && atomic_load(&g_link_fallback)) {
@@ -13273,8 +13279,9 @@ static void link_sync(void) {   // 游戏出图线程每帧调：把节拍对象
        frames never reached the screen. A 120 Hz link gives each picture its own refresh; the game keeps its own 60 Hz
        clock meanwhile (hle_nvn.c, odyssey_mfx_clock), so the link's tick count does not pace it. */
     want = odyssey_link_mode(want, mfx_enabled());
-    if (want == applied && hz == applied_hz) return;
-    applied_hz = hz;
+    int own = nvn_screen_own_clock();   // the link's rate follows our own clock turning on or off (link_range): flag own_clock, a move to another screen
+    if (want == applied && hz == applied_hz && own == applied_own) return;
+    applied_hz = hz; applied_own = own;
     g_link_mode = want;
     if (!g_link_started) {
         if (!want) { applied = 0; return; }

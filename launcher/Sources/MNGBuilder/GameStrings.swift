@@ -12,7 +12,7 @@ enum GameCatalog {
     // "18，19 放10后面，23 放15后面", "11，12 放18后面"); the website's GAMES and the iPhone's cases follow it
     static let all = ["oot", "totk", "botw", "dkb", "eow", "odyssey", "acnh", "pkp", "p5r", "fefw",
                       "xc3", "kirby", "mvdk", "wonder", "ssbu", "lm3", "pokesv", "pla", "ot0", "ori",
-                      "unicorn", "by3", "alc", "dread", "tmnt"]
+                      "unicorn", "by3", "alc", "mk8dx", "dread", "tmnt"]   // Mario Kart 8 Deluxe (2026-12-09) before the last two
     /// The ones with an iPhone / iPad build in this repository (games/totk/ios: totk, botw, dkb, pkp; games/oot/ios;
     /// games/dread/ios; games/tmnt/ios; the ports of games/totk/ios/tools/build_port_ipa.py: odyssey, acnh, pla): the
     /// iPhone Launcher looks for their apps (their URL schemes). Not Persona 5 Royal: its games/p5r/ios build stops
@@ -34,6 +34,7 @@ enum GameCatalog {
         "unicorn": "BACCC",
         "by3": "AXB7A", "alc": "AB48A", "lm3": "AG3JA",
         "p5r": "A42UC",   // USA, EUR: 01005CA01580E000, the American release (games/p5r/build.py)
+        "mk8dx": "AABPA",   // type Switch, "Mario Kart 8 Deluxe" (www.gametdb.com/Switch/AABPA, 2026-12-09); coverM in US, EN, JA, ZH
     ]
 }
 
@@ -74,6 +75,7 @@ extension T {
         case "alc": return s("Astral Chain", "异界锁链")
         case "lm3": return s("Luigi's Mansion 3", "路易吉洋馆3")
         case "p5r": return s("Persona 5 Royal", "女神异闻录5 皇家版")
+        case "mk8dx": return s("Mario Kart 8 Deluxe", "马力欧卡丁车8 豪华版")
         default: return g
         }
     }
@@ -89,7 +91,7 @@ extension T {
         case "dread": return "Mac · iPhone · iPad"
         case "tmnt": return s("Mac · iPad · early", "Mac · iPad · 早期")
         case "xc3", "kirby", "mvdk", "wonder", "ssbu", "ot0", "ori",
-             "pokesv", "pla", "unicorn", "by3", "alc", "lm3", "p5r": return s("Mac · early", "Mac · 早期")
+             "pokesv", "pla", "unicorn", "by3", "alc", "lm3", "p5r", "mk8dx": return s("Mac · early", "Mac · 早期")
         default: return s("Switch 2 · Mac · early", "Switch 2 · Mac · 早期")
         }
     }
@@ -119,6 +121,7 @@ extension T {
         case "alc": return [Color(red: 0.22, green: 0.78, blue: 0.86), Color(red: 0.04, green: 0.16, blue: 0.24)]
         case "lm3": return [Color(red: 0.50, green: 0.86, blue: 0.54), Color(red: 0.08, green: 0.24, blue: 0.18)]
         case "p5r": return [Color(red: 0.92, green: 0.12, blue: 0.12), Color(red: 0.10, green: 0.02, blue: 0.02)]
+        case "mk8dx": return [Color(red: 0.30, green: 0.42, blue: 0.95), Color(red: 0.06, green: 0.08, blue: 0.32)]
         default: return [Color(red: 0.45, green: 0.70, blue: 0.35), Color(red: 0.14, green: 0.32, blue: 0.16)]
         }
     }

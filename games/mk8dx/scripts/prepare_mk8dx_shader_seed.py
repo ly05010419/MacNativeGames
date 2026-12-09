@@ -24,6 +24,7 @@ import importlib.util
 import json
 import struct
 import os
+import re
 from pathlib import Path
 import sys
 import time
@@ -66,12 +67,20 @@ def unnamed_sarc(sarc):
     return read
 
 
+def runtime_chain():
+    """This runtime's translation chain (its own dmsh_chain.h), which the seed is made for and the runtime checks on import.
+    Odyssey's tool reads Odyssey's file; the two say the same today, but a change of either must not reach the other."""
+    text = (GAME / 'third_party/d2r_gfx/gfx/nvn/dmsh_chain.h').read_text()
+    return re.search(r'#define DMSH_CHAIN "([^"]+)"', text).group(1)
+
+
 def load_odyssey(work):
     """Odyssey's seed tool, pointed at this work folder and game (its module globals, as its own main() reads them)."""
     spec = importlib.util.spec_from_file_location('odyssey_seed', ODYSSEY_TOOL)
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
     tool.BUILD = work
+    tool.runtime_chain = runtime_chain   # load_upstream() takes seed.CHAIN from it
     seed = tool.load_upstream()
     seed.GAMES['totk'].update(folders=None, min_shaders=MIN_SHADERS, list=GAME / 'assets/shader_list.tsv', all_default=True)
     seed.sarc = unnamed_sarc(seed.sarc)

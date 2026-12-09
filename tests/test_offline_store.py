@@ -29,7 +29,8 @@ GAME_FOLDERS = {'totk': 'totk', 'botw': 'totk', 'dkb': 'dkb', 'pkp': 'pokopia', 
                 'xc3': 'xc3', 'kirby': 'kirby', 'mvdk': 'mvdk', 'wonder': 'wonder',   # the four since 2026-12-01
                 'ssbu': 'ssbu', 'ot0': 'ot0', 'ori': 'ori',   # and three more the same day (user: "第一档 加入")
                 'pokesv': 'pokesv', 'pla': 'pla', 'unicorn': 'unicorn', 'by3': 'by3', 'alc': 'alc', 'lm3': 'lm3',
-                'p5r': 'p5r'}   # the third batch (2026-12-01); p5r's build also runs games/pla's and games/eow's scripts
+                'p5r': 'p5r',   # the third batch (2026-12-01); p5r's build also runs games/pla's and games/eow's scripts
+                'mk8dx': 'mk8dx'}   # 2026-12-09; its build also runs games/pla's and games/odyssey's scripts
 HOSTS = re.compile(r'https?://(github\.com|raw\.githubusercontent\.com|[a-z0-9-]+\.googlesource\.com|pypi\.org|'
                    r'files\.pythonhosted\.org|api\.nuget\.org|[a-z0-9.-]*nintendo\.(net|com)|downloads\.[a-z.]+|builds\.dotnet)')
 # Download addresses in build code that a player's build never fetches, and why

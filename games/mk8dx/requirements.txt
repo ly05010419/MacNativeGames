@@ -1,0 +1,5 @@
+# What the Mario Kart 8 Deluxe build scripts need (Python 3.14): only packages MNG Launcher's offline store carries (the same
+# pins as games/ori and games/eow). No unicorn: the rewrite is checked by its hashes (assets/expected-4.0.1.json).
+cryptography==50.0.2   # decrypting the NSPs / card image (NCA): games/pla/scripts/extract_exefs.py, scripts/merge_nsp_romfs.py
+lz4==4.4.5             # the code modules (NSO segments) and the RomFS's LZ4 blocks: patch_nso.py, merge_nsp_romfs.py
+capstone==5.0.9        # the code rewriter's disassembler: third_party/d2r/patch_nso.py
