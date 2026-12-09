@@ -4,7 +4,7 @@
    forbid passing them on).
 
    A model is a folder holding a .pmx (添加模型文件夹…; the list in <data>/mmd-models.txt, one folder per line). 使用 runs
-   keep/tools/keqing-mod/mmd_swap.py with Blender's Python (numpy; about 10 s), which puts the model over the head, upper
+   the conversion tool named on the first line of <data>/mmd-tool.txt (a path on this Mac) with Blender's Python (numpy; about 10 s), which puts the model over the head, upper
    and lower armour worn in the save the game loads next (each piece's model and carrier read from its own files),
    writes its manifest, and hands it to the Launcher's mod tool as the
    one mod "mmd-swap" (the old one removed first, so the library holds one), then restarts the game as the 角色替换 page
@@ -14,7 +14,6 @@
 #pragma once
 
 #define MMD_TAB_PYTHON "/Applications/Blender.app/Contents/Resources/5.2/python/bin/python3.13"
-#define MMD_TAB_TOOL "/Volumes/开发/MacNativeGames-artifacts/keep/tools/keqing-mod/mmd_swap.py"
 #define MMD_TAB_MOD "mmd-swap"   /* the mod's id in the Launcher's library: its folder's name (an ASCII one; 换模型 became "mod") */
 /* $1 Blender's Python, $2 the tool, $3 the model, $4 the mod folder, $5 the Launcher's Python, $6 the app, $7 the version,
    $8 a scratch file for the mod tool's answers, $9 the profile (the worn pieces are read from the save the game loads
@@ -53,6 +52,12 @@ static NSArray<NSString *> *mmd_tab_models(void) {
  if(!text)return out;
  for(NSString *l in [text componentsSeparatedByString:@"\n"])if(l.length&&![out containsObject:l])[out addObject:l];
  return out;
+}
+/* The conversion tool: the first line of mmd-tool.txt; nil when that file or the tool is missing. */
+static NSString *mmd_tab_tool(void) {
+ NSString *text=[NSString stringWithContentsOfFile:mmd_tab_file(@"mmd-tool.txt") encoding:NSUTF8StringEncoding error:NULL];
+ NSString *tool=[[text componentsSeparatedByString:@"\n"].firstObject stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+ return tool.length&&[NSFileManager.defaultManager isReadableFileAtPath:tool]?tool:nil;
 }
 static void mmd_tab_save(NSArray<NSString *> *models){
  NSString *f=mmd_tab_file(@"mmd-models.txt");if(!f)return;
@@ -143,10 +148,12 @@ static NSString *mmd_tab_in_use(void){
  NSString *py=character_tab_info(@"MNGBuildPython"),*repo=character_tab_info(@"MNGSourceRepo"),*data=character_tab_data_dir();
  if(!py||!repo||!data){[self say:settings_text("这个 App 没记录 Launcher 的工具（MNGBuildPython / MNGSourceRepo）","This app has no record of the Launcher's tools")];return;}
  if(folder&&![NSFileManager.defaultManager isExecutableFileAtPath:@MMD_TAB_PYTHON]){[self say:settings_text("找不到 Blender 的 Python：" MMD_TAB_PYTHON,"Blender's Python is missing: " MMD_TAB_PYTHON)];return;}
+ NSString *tool=mmd_tab_tool();
+ if(folder&&!tool){[self say:settings_text("找不到转换工具：mmd-tool.txt 第一行写它的路径","The conversion tool is missing: put its path on the first line of mmd-tool.txt")];return;}
  NSString *out=[data stringByAppendingPathComponent:@"mmd-build/" MMD_TAB_MOD],*answers=[data stringByAppendingPathComponent:@"mmd-build/answer.json"];
  [NSFileManager.defaultManager createDirectoryAtPath:out.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:NULL];
  NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:@"/bin/sh"];task.currentDirectoryURL=[NSURL fileURLWithPath:repo isDirectory:YES];
- task.arguments=@[@"-c",@(script),@"mmd-swap",@MMD_TAB_PYTHON,@MMD_TAB_TOOL,folder?:@"",out,py,NSBundle.mainBundle.bundlePath,@TOTK_GAME_DIR,answers,
+ task.arguments=@[@"-c",@(script),@"mmd-swap",@MMD_TAB_PYTHON,tool?:@"",folder?:@"",out,py,NSBundle.mainBundle.bundlePath,@TOTK_GAME_DIR,answers,
   @(getenv("TOTK_PROFILE_DIR")?:"")];
  self.facts=[NSMutableArray array];
  NSPipe *pipe=[NSPipe pipe];task.standardOutput=task.standardError=pipe;
