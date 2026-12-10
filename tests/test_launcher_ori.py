@@ -218,10 +218,11 @@ class Adapter(unittest.TestCase):
 
     def test_the_new_app_replaces_the_old_one_only_when_complete(self):
         """A stand-in for build_ori.py in the copy: it writes '<--out>/Ori and the Blind Forest.app' and prints its 'i/4'
-        steps; the old app stays when it fails. tools/deps is not asked (its prefixes are given)."""
+        steps; the old app stays when it fails. tools/deps is not asked (its prefixes are given). The new app goes into
+        the installed .app folder, as Tears of the Kingdom's does (bundle.install_app: the folder stays)."""
         out = self.tmp / 'apps/Ori and the Blind Forest.app'
-        (out / 'Contents').mkdir(parents=True)
-        (out / 'Contents/old').write_text('old')
+        (out / 'Contents/Resources').mkdir(parents=True)
+        (out / 'Contents/Resources/old').write_text('old')
         source = self.tmp / 'src'
         (source / 'scripts').mkdir(parents=True)
         (source / 'scripts/build_ori.py').write_text(
@@ -234,25 +235,30 @@ class Adapter(unittest.TestCase):
             '    print("\\nERROR: main is not Ori 1.0.1", file=sys.stderr, flush=True)\n'
             '    sys.exit(1)\n'
             'print("[12:00:01] 4/4 app: assembling", app, flush=True)\n'
-            '(app / "Contents").mkdir(parents=True); (app / "Contents/new").write_text("new")\n')
+            '(app / "Contents/Resources").mkdir(parents=True); (app / "Contents/Resources/new").write_text("new")\n'
+            'import plistlib; (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.test", "CFBundlePackageType": "APPL"}))\n'
+            'import subprocess; subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)\n')
         work = self.tmp / 'work'
         real_copy = self.build.copy_tree
+        folder = os.stat(out).st_ino
         with mock.patch.object(self.build, 'copy_tree', side_effect=lambda w: real_copy(w, source)), \
                 mock.patch.object(self.build, 'deps_env', return_value={'OPUS_PREFIX': '/opus', 'VPX_PREFIX': '/vpx'}), \
-                mock.patch.object(self.build.bundle, 'register') as register:
+                mock.patch.object(self.build.bundle, 'register') as register, \
+                mock.patch.object(self.build.bundle, 'remove_in_background', side_effect=shutil.rmtree):
             with mock.patch.dict(os.environ, {'FAIL': '1'}):
                 code, text = self.run_build('--update', str(self.update), '--firmware', str(self.tmp), '--work', str(work),
                                             '-o', str(out))
             self.assertEqual(code, 1)
             self.assertIn('[12:00:00] 1/4 code: extracting the 1.0.1 ExeFS', text)
             self.assertIn('ERROR: build_ori.py stopped: main is not Ori 1.0.1', text)
-            self.assertTrue((out / 'Contents/old').is_file())   # the installed app is left as it was
+            self.assertTrue((out / 'Contents/Resources/old').is_file())   # the installed app is left as it was
             self.assertEqual(sorted(p.name for p in out.parent.iterdir()), [out.name])   # no .partial left
             code, text = self.run_build('--update', str(self.update), '--firmware', str(self.tmp), '--work', str(work),
                                         '-o', str(out))
         self.assertEqual(code, 0, text)
-        self.assertTrue((out / 'Contents/new').is_file())
-        self.assertFalse((out / 'Contents/old').exists())
+        self.assertEqual(os.stat(out).st_ino, folder, 'the installed .app folder stays')
+        self.assertTrue((out / 'Contents/Resources/new').is_file())
+        self.assertFalse((out / 'Contents/Resources/old').exists())
         self.assertEqual(sorted(p.name for p in out.parent.iterdir()), [out.name])   # no .partial or .replaced-N left
         self.assertTrue((work / 'ori/scripts/build_ori.py').is_file())   # it ran in the copy, not in the checkout
         register.assert_called_once_with(out.resolve())

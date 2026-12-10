@@ -103,7 +103,9 @@ class Wiring(unittest.TestCase):
         self.assertEqual(GAME['bundle_id'], games.XC3.bundle_id)
         self.assertIn(GAME['bundle_id'], installed.bundle_ids())
         source = (ROOT / 'games/xc3/build.py').read_text()
-        self.assertIn("f'-r=designated => identifier \"{GAME[\"bundle_id\"]}\"'", source)
+        # signed as every port's app is (bundle.sign: the bundle ID as the designated requirement, build_app.sign_app),
+        # once, after the GameData bundle is in (tests/test_port_game_data.py MakeApp)
+        self.assertIn("bundle.sign(partial, GAME['bundle_id'], deep=False)", source)
         self.assertIn('shared_build.record_update_source(info, work)', source)
         self.assertIn('METAL_ENV.update(metal_compiler())', source[source.index('def prerequisites'):source.index('def metal_compiler')])
         self.assertIn("logs / 'shader-libs.log', env={**os.environ, **METAL_ENV})", source)

@@ -126,6 +126,11 @@ def main():
         tool.extend_with_rules(seed, output)
         tool.finish(output, seed.CHAIN)
     manifest = json.loads((output / 'seed-manifest.json').read_text())
+    # finish() wrote every variant index again and hashed every file for the manifest after seed.prepare recorded them:
+    # recorded again with those digests, as Tears of the Kingdom's tool records after its last write, so packaging checks
+    # the seed without reading it (tools/port_app/shader_data.py check_seed). Before, 29,690 of the 90,997 files no
+    # longer matched the record (2026-12-09).
+    seed.record_verified(output, manifest['files'])
     print(f'seed {output}: {manifest.get("shaders")} shaders with an index of {manifest.get("discovered")} discovered, '
           f'{len(manifest.get("skipped", []))} skipped, {len(manifest["files"])} files; {time.monotonic() - started:.0f} s',
           flush=True)

@@ -57,9 +57,10 @@ class MacApp(unittest.TestCase):
         for path in ('build/p5r-native', 'rewritten/local', 'romfs', 'fonts'):
             self.assertIn(f'"{path}"', launcher)
         for path in ("game / 'build/p5r-native'", "game / 'build/shader-service/totk_xlate'", "game / 'build/spirv-cross/spirv-cross'",
-                     "game / 'rewritten/local'", "game / 'romfs' / name", "(game / 'fonts').mkdir"):
+                     "game / 'rewritten/local'", "game / 'romfs' / name", "(game / 'fonts').mkdir",
+                     "game_data.place(helper, stage, game / 'romfs/romfs.bin')"):   # the image through its GameData bundle
             self.assertIn(path, assemble)
-        self.assertEqual(self.pkg.ROMFS_FILES, ('index.json', 'runtime-index.bin', 'romfs.bin'))
+        self.assertEqual(self.pkg.ROMFS_FILES, ('index.json', 'runtime-index.bin'))
 
     def test_an_unprepared_work_folder_is_refused(self):
         with tempfile.TemporaryDirectory() as d:

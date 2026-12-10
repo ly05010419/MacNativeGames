@@ -95,19 +95,23 @@ def write_info(app, info):
 def sign(app, bundle_id, *, deep):
     """Ad hoc, with the bundle ID as the designated requirement (build_app.sign_app): macOS keeps the player's answer to
     "files on a removable volume" by that requirement; the ad hoc default (this build's code hash) asked again after
-    every build. deep: nested code signed too (Animal Crossing and Echoes of Wisdom did; Odyssey's app never was)."""
+    every build. deep: nested code signed too (Animal Crossing's app; not an app with a GameData bundle, which is signed
+    once by itself, tools/port_app/game_data.py)."""
     done = subprocess.run(['codesign', '--force', *(['--deep'] if deep else []), '--sign', '-', f'-r=designated => identifier "{bundle_id}"', str(app)],
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     if done.returncode:
         raise subprocess.CalledProcessError(done.returncode, done.args, stderr=done.stderr)
 
 
-VERIFY = ('codesign', '--verify', '--deep', '--strict')
+# Not --deep, as build_app.app_seal_valid checks Tears of the Kingdom's app: the app's seal records each bundle in
+# Contents/Helpers by its cdhash (codesign checks that, not the files in it), and a GameData bundle's 12 GB image would
+# be read again by --deep at every packaging (game_data.py; each bundle is checked once where it is signed).
+VERIFY = ('codesign', '--verify', '--strict')
 _STAGES = {}   # an app staged() is assembling (its absolute path) -> whether its packager asked for its seal to be checked
 
 
 def verify_signature(app):
-    """codesign --verify --deep --strict. The app a staged() block is assembling is checked once, by install_app, after the
+    """codesign --verify --strict (VERIFY). The app a staged() block is assembling is checked once, by install_app, after the
     installed app's unchanged files are kept in it: checking it here as well would read the whole app (13 GB) twice."""
     key = os.path.abspath(app)
     if key in _STAGES:
@@ -117,7 +121,7 @@ def verify_signature(app):
 
 
 def seal_valid(app):
-    """Whether the app's signature and the seal of its files verify (codesign --verify --deep --strict)."""
+    """Whether the app's signature and the seal of its files verify (codesign --verify --strict, VERIFY)."""
     return subprocess.run([*VERIFY, str(app)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
 

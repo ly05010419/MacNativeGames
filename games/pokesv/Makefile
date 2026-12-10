@@ -123,6 +123,8 @@ mods:
 # control data (GAME=<base or update NSP> KEYS=<prod.keys>), or the app goes without one.
 APP ?= Pokemon Violet.app
 IN_APP = $(APP)/Contents/Resources/game
+# SIGN=0: build.py signs the app itself, after its RomFS image is put in a GameData bundle (tools/port_app/game_data.py)
+SIGN ?= 1
 GAME ?=
 KEYS ?=
 $(OUT)/launcher: app/launcher.m Makefile
@@ -156,7 +158,7 @@ app: runtime shader-tools $(OUT)/launcher $(OUT)/AppIcon.icns
 	  '<key>NSHighResolutionCapable</key><true/>' \
 	  '<key>PSVVersion</key><string>$(VERSION)</string>' \
 	  '</dict></plist>' > "$(APP)/Contents/Info.plist"
-	codesign --force --sign - -r='designated => identifier "org.macnativegames.pokesv"' "$(APP)"   # the bundle ID as requirement (build_app.sign_app)
+	@if [ "$(SIGN)" = "1" ]; then codesign --force --sign - -r='designated => identifier "org.macnativegames.pokesv"' "$(APP)"; fi   # the bundle ID as requirement (build_app.sign_app)
 	@echo "built $(APP) for $(DISPLAY_VERSION)"
 
 # Install the app where Launchpad and Spotlight look: /Applications, or ~/Applications when that is not writable.

@@ -116,6 +116,8 @@ test-app: runtime
 # build/cheats.txt before make app (nothing is downloaded); without either the app has no Cheats menu.
 APP ?= Luigi's Mansion 3.app
 IN_APP = $(APP)/Contents/Resources/game
+# SIGN=0: build.py signs the app itself, after its RomFS image is put in a GameData bundle (tools/port_app/game_data.py)
+SIGN ?= 1
 APP_DATA := $(HOME)/Library/Application Support/MacNativeGames/LM3
 build/AppIcon.icns:
 	-"$(PY)" scripts/extract_app_icon.py "$(ROM)" --keys "$(KEYS)" --output "$@" || echo "no icon: the app gets the default one"
@@ -160,7 +162,7 @@ app: runtime build/AppIcon.icns
 	  'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1 TOTK_GPU_BUDGET_MB=8000' \
 	  'exec build/lm3-native rewritten/$(VER) boot > "$$L/lm3.log" 2>&1' > "$(APP)/Contents/MacOS/LM3"
 	chmod +x "$(APP)/Contents/MacOS/LM3"
-	codesign --force --sign - -r='designated => identifier "org.macnativegames.lm3"' "$(APP)"   # the bundle ID as requirement (build_app.sign_app)
+	@if [ "$(SIGN)" = "1" ]; then codesign --force --sign - -r='designated => identifier "org.macnativegames.lm3"' "$(APP)"; fi   # the bundle ID as requirement (build_app.sign_app)
 	@echo "built $(APP) (it carries the game: this folder is needed again only to rebuild)"
 
 # hactool at the commit build_app.py pins, with this folder's patch (tools/hactool.patch: a private title-key file and the

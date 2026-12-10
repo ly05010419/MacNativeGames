@@ -88,8 +88,10 @@ class Ports(unittest.TestCase):
             __import__('re').search(r"SEED_NAME = re.compile\(r'(.*?)'\)", build).group(1)))
         for game in PORTS:
             gfx = (ROOT / 'games' / game / 'third_party/d2r_gfx/gfx/nvn/nvn_mtl.m').read_text()
-            self.assertIn('totk_rt_dir(), pc]', gfx, f'{game}: its shader loader takes the device library from the cache')
-            self.assertIn('.metallib", totk_rt_dir()', gfx, game)
+            # from the cache, or (a runtime reading its seed in place, test_port_seed_in_place) the seed's file by name
+            in_place = 'NSString *rt_lib = totk_rt_file([pc stringByAppendingString:@".metallib"]);' in gfx
+            self.assertTrue(in_place or 'totk_rt_dir(), pc]' in gfx, f'{game}: its shader loader takes the device library from the cache')
+            self.assertTrue(in_place or '.metallib", totk_rt_dir()' in gfx, game)
 
     def test_damaged_device_index_does_not_refuse_the_seed(self):
         # an empty .variants a crash left in the iPad's cache made the import refuse the whole seed (ACNH, 2026-11-21)
@@ -210,12 +212,13 @@ class PipelineArchive(unittest.TestCase):
                 start = gfx[gfx.index('static void warm_start(void) {'):]
                 self.assertLess(start.index('par_open_dir(g_dev);'), start.index('warm_plan(paths,files'))
                 self.assertIn('g_warm_pipelines_only = g_par_valid;', start)
-                self.assertRegex(start, r'(warm_observed\(\) \|\| )?g_par_valid \? @\[\] :\s*(cache_names\(totk_rt_dir\(\)\)|\[\[NSFileManager\.defaultManager contentsOfDirectoryAtPath:totk_rt_dir\(\))',
+                # totk_rt_list: a runtime reading its seed in place lists the cache and the seed (test_port_seed_in_place)
+                self.assertRegex(start, r'(warm_observed\(\) \|\| )?g_par_valid \? @\[\] :\s*(cache_names\(totk_rt_dir\(\)\)|totk_rt_list\(\)|\[\[NSFileManager\.defaultManager contentsOfDirectoryAtPath:totk_rt_dir\(\))',
                                  'no cache-wide libraries')
                 self.assertIn('if (g_warm_pipelines_only || !warm_available(c[1])) continue;', gfx, 'no S rows')
                 worker = gfx[gfx.index('MLOG("后台预热：着色器库用'):gfx.index('int mtl_warm_wait(int timeout_ms) {')]
                 self.assertIn('par_write_in_place = 1;', worker, 'what the archive lacked is written by the warm-up')
-                self.assertRegex(worker, r'(warm_observed\(\) \|\| )?g_par_valid \? @\[\] :[^\n]*\n?\s*(cache_names\(rt\)|\[\[NSFileManager\.defaultManager contentsOfDirectoryAtPath:rt)')
+                self.assertRegex(worker, r'(warm_observed\(\) \|\| )?g_par_valid \? @\[\] :[^\n]*\n?\s*(cache_names\(rt\)|totk_rt_list\(\)|\[\[NSFileManager\.defaultManager contentsOfDirectoryAtPath:rt)')
                 self.assertIn('par_flush_thread(); par_write_in_place = 0;', worker)
                 self.assertIn('if (shader_device_libs())', gfx, 'the Mac\'s packaging mode loads the device libraries')
 

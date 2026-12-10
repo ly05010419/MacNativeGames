@@ -18,7 +18,10 @@ Steps (each is skipped when its verified output already exists, so a failed run 
 Everything written stays in the work folder, which Git ignores; it holds game data, so never share or commit it.
 """
 import argparse
+import hashlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,6 +35,86 @@ if str(GAME_DIR.parents[1]) not in sys.path:   # the repository root, after this
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
 SPIRV_CROSS = ("https://github.com/KhronosGroup/SPIRV-Cross.git", "aa217aeb6c9f0ace7a0ab233b28807edf45eb165")
 MODULES = ("main", "sdk", "subsdk0")
+LIST = GAME_DIR / "assets/shader_list.tsv"   # the shader list the seed tool translates (prepare_odyssey_shader_seed.py)
+
+
+def runtime_chain():
+    """The translation chain this runtime reads (third_party/d2r_gfx/gfx/nvn/dmsh_chain.h): the seed must be made for it."""
+    text = (GAME_DIR / "third_party/d2r_gfx/gfx/nvn/dmsh_chain.h").read_text()
+    return re.search(r'#define DMSH_CHAIN "([^"]+)"', text).group(1)
+
+
+def seed_ready(seed):
+    """A finished seed for this runtime's chain: its manifest names the chain and its files, every file there (Mario Kart
+    8 Deluxe's build_mk8dx.py seed_ready). The runtime refuses a seed of another chain on import."""
+    try:
+        manifest = json.loads((seed / "seed-manifest.json").read_text())
+        return bool(manifest.get("chain") == runtime_chain() and manifest.get("files")
+                    and all((seed / name).is_file() for name in manifest["files"]))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def list_sha256():
+    """The SHA-256 of the game's shader list (assets/shader_list.tsv), None without one."""
+    return hashlib.sha256(LIST.read_bytes()).hexdigest() if LIST.is_file() else None
+
+
+def seed_list_current(seed):
+    """Whether the seed was made with the game's shader list as it is now: its manifest's shader_list_sha256, part of the
+    shared seed tool's identity (third_party/totk-scripts/prepare_shader_seed.py prepare), as Mario Kart 8 Deluxe's
+    build_mk8dx.py seed_list_current. A list the shader inbox grew names bind states the seed has not translated."""
+    try:
+        made = json.loads((seed / "seed-manifest.json").read_text()).get("shader_list_sha256")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return made == list_sha256()
+
+
+def shader_seed(py, work, jobs, developer_dir, skip=False, update=False):
+    """Step 7, of the full build and of the update (games/odyssey/build.py): the whole-game seed made, or brought up to
+    a grown shader list (its new bind states translated, the rest reused through the tool's translation cache beside the
+    seed, as Tears of the Kingdom's express update translates a grown list's new shaders: update_runtime.py
+    list_adds_shaders), then its Metal libraries. An update leaves a work folder built with --skip-seed without one.
+    Before 2026-12-09 a seed was kept whatever the list said, and the update had no seed step."""
+    seed = work / "build/shader-seed"
+    env = {"ODYSSEY_WORK": str(work)}
+    if skip:
+        print("   skipped (--skip-seed)")
+        return
+    ready = seed_ready(seed)
+    if ready and seed_list_current(seed):
+        print("   seed already prepared")
+    elif ready:
+        print("   the game's shader list changed since the seed was made: its new bind states are translated, the rest "
+              "of the seed is reused")
+        run([py, "scripts/prepare_odyssey_shader_seed.py", "--output", seed], env=env)
+        run([py, "scripts/prepare_odyssey_shader_seed.py", "--output", seed, "--rules"], env=env)
+    elif update and not (seed / "seed-manifest.json").is_file():
+        print("   no seed in this work folder (built with --skip-seed): the update leaves it without one")
+        return
+    else:
+        if (seed / "seed-manifest.json").is_file():
+            print(f"   the seed is of another translation chain or incomplete: every shader is translated again for "
+                  f"{runtime_chain()}")
+        shutil.rmtree(seed, ignore_errors=True)   # a stopped run's, or another chain's
+        try:
+            run([py, "scripts/prepare_odyssey_shader_seed.py", "--output", seed], env=env)
+        except subprocess.CalledProcessError:
+            # The shared tool can fail in its last step after translating everything (seen 22 October); publish the
+            # translated partial seed and finish it, as prepare_odyssey_shader_seed.py --salvage does.
+            print("   the seed's last step failed; salvaging the translated shaders")
+            run([py, "scripts/prepare_odyssey_shader_seed.py", "--output", seed, "--salvage"], env=env)
+        run([py, "scripts/prepare_odyssey_shader_seed.py", "--output", seed, "--rules"], env=env)
+    # Without these the runtime compiles every Metal library from source the first time a scene shows it: about 11 s
+    # for the ~70 new shaders at the end of the Sand Kingdom arrival cutscene (24 October, an app built by this
+    # script before this step existed). package_native_app.py puts them in the app. Already compiled ones are kept.
+    try:
+        run([py, "scripts/precompile_cached_shaders.py", "--cache", seed, "--jobs", min(max(jobs, 1), 8)],
+            env={"ODYSSEY_WORK": str(work), "DEVELOPER_DIR": developer_dir})
+    except subprocess.CalledProcessError:
+        print("   some Metal libraries were not precompiled (see build/shader-libs/compile-failures.log, or install "
+              "Xcode's Metal Toolchain); the game compiles those on first use")
 
 
 def step(n, title):
@@ -201,32 +284,8 @@ def main():
         env={"DEVELOPER_DIR": args.developer_dir})
     done(t)
 
-    seed = work / "build/shader-seed"
     t = step(7, "Whole-game shader seed")
-    if args.skip_seed:
-        print("   skipped (--skip-seed)")
-    elif (seed / "seed-manifest.json").is_file():
-        print("   seed already prepared")
-    else:
-        env = {"ODYSSEY_WORK": str(work)}
-        try:
-            run([py, "scripts/prepare_odyssey_shader_seed.py", "--output", seed], env=env)
-        except subprocess.CalledProcessError:
-            # The shared tool can fail in its last step after translating everything (seen 22 October); publish the
-            # translated partial seed and finish it, as prepare_odyssey_shader_seed.py --salvage does.
-            print("   the seed's last step failed; salvaging the translated shaders")
-            run([py, "scripts/prepare_odyssey_shader_seed.py", "--output", seed, "--salvage"], env=env)
-        run([py, "scripts/prepare_odyssey_shader_seed.py", "--output", seed, "--rules"], env=env)
-    if not args.skip_seed and (seed / "seed-manifest.json").is_file():
-        # Without these the runtime compiles every Metal library from source the first time a scene shows it: about 11 s
-        # for the ~70 new shaders at the end of the Sand Kingdom arrival cutscene (24 October, an app built by this
-        # script before this step existed). package_native_app.py puts them in the app. Already compiled ones are kept.
-        try:
-            run([py, "scripts/precompile_cached_shaders.py", "--cache", seed, "--jobs", min(max(args.jobs, 1), 8)],
-                env={"ODYSSEY_WORK": str(work), "DEVELOPER_DIR": args.developer_dir})
-        except subprocess.CalledProcessError:
-            print("   some Metal libraries were not precompiled (see build/shader-libs/compile-failures.log, or install "
-                  "Xcode's Metal Toolchain); the game compiles those on first use")
+    shader_seed(py, work, args.jobs, args.developer_dir, skip=args.skip_seed)
     done(t)
 
     t = step(8, "Package the app")

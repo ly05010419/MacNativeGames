@@ -208,7 +208,6 @@ static void export_ios_text(const char *rewritten,const char *out) {
 #endif
 static void relocate(Module *m) {
  for(unsigned i=0;i<m->nreloc;i++) {
-  if(i%10000==0)fprintf(stderr,"[odyssey] relocate %s %u/%u\n",m->name,i,m->nreloc);
   const Reloc *r=&m->relocs[i];
   need(r->where>=m->data_off&&r->where+8<=m->key_off&&r->symbol<m->nsym,"relocation bounds");
   uintptr_t v;

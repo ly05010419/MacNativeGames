@@ -15,8 +15,9 @@ from the same files is reused:
                Xcode's Metal compiler) and the app icon
   7/7 app      scripts/package_app.py; the app records this work folder (MNGWorkFolder)
 
-MNG Launcher's update (update_runtime.py) is blocker(app, work) and update(app, work): the runtime is compiled again
-and the app packaged from the work folder, without game files or keys. What every port's build.py does the same way (the
+MNG Launcher's update (update_runtime.py) is blocker(app, work) and update(app, work): the runtime is compiled again,
+a grown shader list's new bind states translated into the seed (make shader-seed) and the app packaged from the work
+folder, without game files or keys. What every port's build.py does the same way (the
 venv, the run inside it, the arguments, the work folder, the update's entry) is tools/port_app/adapter.py; this file
 keeps Echoes of Wisdom's steps and checks."""
 import hashlib
@@ -31,6 +32,7 @@ REPO = GAME.parents[1]
 APP_NAME = 'The Legend of Zelda Echoes of Wisdom'   # tools/builder_jobs/repo.py GAMES['eow']
 BUNDLE_ID = 'org.macnativegames.eow'                # scripts/package_app.py
 TITLE = '01008cf01baac000'
+LIST = GAME / 'assets/shader_list.tsv'   # scripts/prepare_shader_seed.py LIST
 STEPS = 7
 MODULES = ('sdk', 'subsdk0', 'subsdk1', 'main')
 EXPECTED = json.loads((GAME / 'assets/expected-v1.1.0.json').read_text())
@@ -214,12 +216,29 @@ def blocker(app, work):
     return ''
 
 
+def seed_list_current(work):
+    """Whether the work folder's seed was made with the game's shader list as it is now (its manifest's
+    shader_list_sha256, scripts/prepare_shader_seed.py prepare). A list the shader inbox grew names bind states the seed
+    has not translated; a seed made before 2026-12-09 recorded no list and is made again once."""
+    try:
+        made = json.loads((Path(work) / 'build/shader-seed/seed-manifest.json').read_text()).get('shader_list_sha256')
+    except (OSError, ValueError, AttributeError):
+        return False
+    return made == (hashlib.sha256(LIST.read_bytes()).hexdigest() if LIST.is_file() else None)
+
+
 def update(app, work):
     ready = adapter.update_in_venv(__file__, app, work, blocker=blocker, python=python_for, check=checked_work)
     if not ready:
         return None
     app, work, python = ready
-    host(work, python, seed=False)   # make prepare checks every input against the pinned hashes again
+    # A grown shader list: make shader-seed translates its new bind states (the rest from the tool's translation cache)
+    # and compiles their libraries, as Tears of the Kingdom's express update translates a grown list's new shaders
+    # (update_runtime.py list_adds_shaders; user 2026-11-17: "极速更新也要补新着色器"). Before 2026-12-09 it never did.
+    grown = not seed_list_current(work)
+    if grown:
+        say('the shader list changed since the seed was made: its new bind states are translated (make shader-seed)')
+    host(work, python, seed=grown)   # make prepare checks every input against the pinned hashes again
     package(work, python, app)
     return None
 

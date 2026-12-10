@@ -35,7 +35,9 @@ not touch.
 
 The update an installed app gets without game files (update_runtime.py) is blocker(app, work) and update(app, work):
 what the runtime is built from checked against the pins again, the runtime made again (build_mk8dx.py --runtime-only)
-and the app packed again; the seed, the libraries, the game data and the add-ons are the work folder's."""
+and the app packed again; the seed, the libraries, the game data and the add-ons are the work folder's. A shader list
+grown since the seed was made (its shader_list_sha256) has its new bind states translated and compiled in that update
+(step 7), the rest of the seed reused, as Tears of the Kingdom's express update translates a grown list's new shaders."""
 from contextlib import contextmanager
 import importlib.util
 import os

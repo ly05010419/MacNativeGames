@@ -11,10 +11,12 @@ a Python of the work folder's (<work>/venv: capstone, cryptography, lz4), the fo
 scripts/package_native_app.py write the app to -o and record the work folder in it (MNGWorkFolder).
 
 The update an installed app gets without game files (update_runtime.py) is blocker(app, work) and update(app, work):
-the loader tables checked against the pinned hashes again, the runtime compiled again and the app packaged again.
+the loader tables checked against the pinned hashes again, the runtime compiled again, a grown shader list's new bind
+states translated into the seed (build_odyssey.py shader_seed) and the app packaged again.
 What every port's build.py does the same way (the venv, the run inside it, the arguments, the work folder, the update's
 entry) is tools/port_app/adapter.py; this file keeps what is Odyssey's."""
 from pathlib import Path
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -109,6 +111,25 @@ def blocker(app, work):
     return ''
 
 
+def build_script():
+    """scripts/build_odyssey.py as a module: its step 7 (shader_seed) is the update's too."""
+    spec = importlib.util.spec_from_file_location('odyssey_build_script', GAME / 'scripts/build_odyssey.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def seed_step(work):
+    """A shader list the inbox grew since the seed was made has its new bind states translated now, the rest of the seed
+    reused, as Tears of the Kingdom's express update translates a grown list's new shaders (update_runtime.py
+    list_adds_shaders; user 2026-11-17: "极速更新也要补新着色器"). Before 2026-12-09 the update had no seed step."""
+    developer = adapter.xcode_env().get('DEVELOPER_DIR') or os.environ.get('DEVELOPER_DIR') or '/Applications/Xcode.app/Contents/Developer'
+    try:
+        build_script().shader_seed(sys.executable, work, os.cpu_count() or 8, developer, update=True)
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f'the shader seed failed: {error}') from error
+
+
 def update(app, work):
     ready = adapter.update_in_venv(__file__, app, work, blocker=blocker, python=python_for, check=checked_work,
                                    stopped=STOPPED)
@@ -120,10 +141,13 @@ def update(app, work):
     steps = [(5, 'Loader tables (verifies every input against the pinned hashes)', [sys.executable, 'scripts/prepare_runtime.py', '--work', work], {}),
              (6, 'Shader tools and the runtime', ['make', f'-j{os.cpu_count() or 8}', 'runtime', f'WORK={make_work}', f'PY={sys.executable}'],
               adapter.xcode_env()),
+             (7, 'Shader seed (a grown shader list: its new bind states)', None, {}),
              (8, 'Package the app', [sys.executable, 'scripts/package_native_app.py'], {})]
     for number, words, cmd, extra in steps:
-        adapter.stage(number, 8, words)   # build_odyssey.py's numbering: the update runs its steps 5, 6 and 8
-        if subprocess.run([str(c) for c in cmd], cwd=GAME, env={**env, **extra}).returncode:
+        adapter.stage(number, 8, words)   # build_odyssey.py's numbering: the update runs its steps 5 to 8
+        if cmd is None:   # after the runtime, whose step builds the translator the seed tool runs
+            seed_step(work)
+        elif subprocess.run([str(c) for c in cmd], cwd=GAME, env={**env, **extra}).returncode:
             raise ValueError(f'{words} failed')
     say(f'Built: {app}')
     return None

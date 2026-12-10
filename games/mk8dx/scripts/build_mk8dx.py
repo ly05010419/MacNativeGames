@@ -165,6 +165,19 @@ def seed_ready(seed):
         return False
 
 
+def seed_list_current(seed):
+    """Whether the seed was made with the game's shader list as it is now: its manifest's shader_list_sha256, part of the
+    seed tool's identity (prepare_shader_seed.py reusable_seed, as Tears of the Kingdom's). A list the shader inbox grew
+    names bind states the seed has not translated; the seed is prepared again, translating only those (the tool's
+    translation cache beside it, build/shader-seed.translations), and the app's warm-up lists then name them."""
+    listed = HERE / 'assets/shader_list.tsv'
+    try:
+        made = json.loads((seed / 'seed-manifest.json').read_text()).get('shader_list_sha256')
+    except (OSError, ValueError, AttributeError):
+        return False
+    return made == (sha(listed) if listed.is_file() else None)
+
+
 # --- the steps --------------------------------------------------------------------------------------------------------
 
 def step_code(args, py, local):
@@ -301,8 +314,14 @@ def step_shaders(args, py, work):
     if args.skip_seed:
         say('7. shaders: skipped (--skip-seed): the game translates each shader when it first draws it')
         return
-    if seed_ready(seed):
+    if seed_ready(seed) and seed_list_current(seed):
         say(f'7. shaders: the shader seed is already made (chain {runtime_chain()})')
+    elif seed_ready(seed):
+        say('7. shaders: the game\'s shader list changed since the seed was made: its new bind states are translated, '
+            'the rest of the seed is reused')
+        run([py, '-B', HERE / 'scripts/prepare_mk8dx_shader_seed.py', '--work', work], 'the shader seed')
+        if not seed_ready(seed):
+            raise Stop(f'the shader seed did not check out ({seed / "seed-manifest.json"})')
     else:
         say('7. shaders: translating every shader of the game ahead of play (about 20 minutes)')
         shutil.rmtree(seed, ignore_errors=True)   # a stopped run's, or another chain's
@@ -343,7 +362,8 @@ def step_icon(args, py, work):
 
 
 def runtime_only(args, py, work):
-    """An update of the runtime (games/mk8dx/build.py update): what it is built from checked, the runtime made again."""
+    """An update of the runtime (games/mk8dx/build.py update): what it is built from checked, the runtime made again,
+    and the seed's new bind states translated when the shader list grew since the seed was made."""
     problem = exefs_problem(work / 'extracted/local/exefs')
     if problem:
         raise Stop(f'{problem}: a full build is required')
@@ -353,6 +373,13 @@ def runtime_only(args, py, work):
         raise Stop(f'the rewritten {", ".join(wrong)} is not the pinned rewrite: a full build is required')
     say('5. rewrite: the rewritten modules are verified')
     step_runtime(args, py, work)
+    # A list the shader inbox grew: its new bind states translated now, as Tears of the Kingdom's express update does
+    # (update_runtime.py list_adds_shaders; user 2026-11-17: "极速更新也要补新着色器"), the rest of the seed reused. After
+    # the runtime, whose step builds the translator the seed tool runs. Without it (2026-12-09) the seed, made before the
+    # list, lacked its two integer colour output variants and both of their warm-up pipelines failed to build.
+    seed = work / 'build/shader-seed'
+    if seed_ready(seed) and not seed_list_current(seed):
+        step_shaders(args, py, work)
 
 
 def main(argv=None):

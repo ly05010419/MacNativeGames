@@ -8,6 +8,8 @@
            romfs/{index.json, runtime-index.bin, romfs.bin}, fonts/, mii-model/, aoc/<index>/} (scripts/package_app.py).
            The runtime finds its translator and the seed beside its build/ folder (totk_shader_rt.m root_dir) and the
            precompiled Metal libraries beside the path it was started by (nvn_mtl.m exe_rel): build/shader-libs.
+           build/shader-seed and build/shader-libs are links into Contents/Helpers/ShaderData-<version>.bundle, and
+           build/pipelines into Contents/Helpers/Pipelines.bundle (tools/port_app/shader_data.py, pipelines.py).
    Data:   ~/Library/Application Support/MacNativeGames/MK8DX (runtime/game_version.h GAME_FOLDER): profile/ (the saves),
            shader-cache/rt-<chain>/, game-slot/, backups/, commands.txt, last-run.log. MK8DX_DATA_DIR=<absolute dir> uses
            another folder.
