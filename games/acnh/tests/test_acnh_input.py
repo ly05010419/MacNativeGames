@@ -85,13 +85,15 @@ class SettingsPanelSourceTests(unittest.TestCase):
         self.assertEqual(sorted(offered), sorted(accepted), "the panel offers exactly what services.c reads back")
         self.assertFalse(set(accepted) - set(system), "every language is one the game's settings service lists")
 
-    def test_no_contribution_or_star(self):
-        # ACNH has no shader-list contribution flow: its rows carry neither that action nor the project-star link, and the
-        # shared panel's 着色器贡献 page is left out (SETTINGS_HAS_CONTRIB 0, no contrib_tab.h of its own).
-        for word in ("contribute:", "star:", "TOTK_REPO_URL", "contrib_submit", "totk_shader_contrib", "totk_inbox_start"):
+    def test_contribution_page_and_no_star(self):
+        # 2026-12-10, as Mario Kart 8 Deluxe's (user 2026-12-09: "必须和 塞尔达 统一"): the shared panel's 着色器贡献 page
+        # (contrib_tab.h, the copy aocx, mk8dx, odyssey, p5r and w3 have) and the upload started, its file claimed first,
+        # when the panel restores its settings; still no project-star link or issue route in the game's rows.
+        for word in ("contribute:", "star:", "TOTK_REPO_URL", "contrib_submit"):
             self.assertNotIn(word, self.panel)
-        self.assertIn("#define SETTINGS_HAS_CONTRIB 0", self.panel)
-        self.assertFalse((RUNTIME / "contrib_tab.h").exists())
+        self.assertNotIn("SETTINGS_HAS_CONTRIB", self.panel)   # the shared default: the page is there
+        self.assertIn('totk_inbox_start(totk_inbox_claim(totk_contrib_path()),@"mac");', self.panel)
+        self.assertEqual((RUNTIME / "contrib_tab.h").read_bytes(), (RUNTIME.parents[1] / "mk8dx/runtime/contrib_tab.h").read_bytes())
 
     def test_no_other_game_includes(self):
         # games/acnh is self-contained: its build does not read another game's implementation.

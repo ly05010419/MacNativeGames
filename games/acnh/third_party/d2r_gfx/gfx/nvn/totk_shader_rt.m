@@ -544,6 +544,45 @@ NSArray<NSString *> *totk_rt_known_variants(NSString *shader) {
     return out;
 }
 
+/* Pipeline contributions, as games/totk's (totk_shader_rt.m totk_rt_portable_variant; user 2026-12-09: "必须和 塞尔达 统一").
+   The default bind state's name, as prepare_shader_seed.py SUFFIX (no answers at all): every build makes it. */
+static NSString *default_variant(NSString *shader) {
+    static NSString *suffix; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        uint8_t md[32]; NSData *ad = [json_string(@{@"tex": @{}, @"img": @{}, @"attr": @{}, @"fout": @{}}) dataUsingEncoding:NSUTF8StringEncoding];
+        CC_SHA256(ad.bytes, (CC_LONG)ad.length, md); suffix = [@"-" stringByAppendingString:hex(md, 6)];
+    });
+    return [shader stringByAppendingString:suffix];
+}
+/* nvn_mtl.m pso_contribute: the name a pipeline row gives "<variant>_b" so that another player's build has that variant.
+   A variant the seed makes from the code alone keeps its name (the default bind state; the depth-bound one of a shadow-map
+   shader, named after its depth slots only, prepare_shader_seed.py builtin_variants); any other is named as a build names
+   a list row with its deps (totk_contrib_listed_name): one translated here is named after this Mac's answers (and, for a
+   vertex shader, its depth mode), which no build's seed has. Every name but the default one also writes the V row of the
+   deps it stands for, so the shared list keeps the bind state behind it. */
+NSString *totk_rt_portable_variant(NSString *name) {
+    if (name.length < 66 || ![name hasSuffix:@"_b"]) return name;
+    NSString *variant = [name substringToIndex:name.length - 2], *shader = [variant substringToIndex:64];
+    if ([variant isEqualToString:default_variant(shader)]) return name;
+    pthread_mutex_lock(&g_rt_lock);
+    NSDictionary *deps = nil;
+    for (NSDictionary *v in variants_of(shader)) if ([v[@"variant"] isEqual:variant]) { deps = v[@"deps"]; break; }
+    if (![deps isKindOfClass:NSDictionary.class]) { pthread_mutex_unlock(&g_rt_lock); return name; }
+    NSMutableDictionary *depth = [NSMutableDictionary dictionary];
+    NSDictionary *tex = [deps[@"tex"] isKindOfClass:NSDictionary.class] ? deps[@"tex"] : @{};
+    for (NSString *slot in tex) if ([tex[slot] isEqual:@"*_depth"]) depth[slot] = @"*_depth";
+    NSDictionary *named = depth.count && [variant isEqualToString:totk_contrib_listed_name(shader, @{@"tex": depth})] ? @{@"tex": depth} : deps;
+    if (totk_contrib_path()) totk_contrib_add(shader, named);   // the bind state behind the name (under the lock its writers hold)
+    pthread_mutex_unlock(&g_rt_lock);
+    return named == deps ? [totk_contrib_listed_name(shader, deps) stringByAppendingString:@"_b"] : name;
+}
+int totk_rt_contrib_on(void) { return totk_contrib_path() != nil; }
+void totk_rt_contrib_line(NSString *line) {   // totk_contrib_add_line under the lock its other writers hold
+    pthread_mutex_lock(&g_rt_lock);
+    totk_contrib_add_line(line);
+    pthread_mutex_unlock(&g_rt_lock);
+}
+
 void totk_rt_counts(uint64_t *fresh, int64_t *total, uint64_t *last_new_ns) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{

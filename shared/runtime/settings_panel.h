@@ -28,7 +28,8 @@
      SETTINGS_HAS_AA_ROWS   effects rows that follow the anti-aliasing method: the panel is made again in place (the game's
                             settings_aa_rebuild, Tears of the Kingdom 1.4.3)
      SETTINGS_HAS_CONTRIB   the 着色器贡献 page (contrib_tab.h); unset is 1, every game had it before this switch. A game
-                            whose shaders have no list to contribute to sets 0 (Animal Crossing): no tab, no contrib_tab.h
+                            whose shaders have no list to contribute to sets 0 (Echoes of Wisdom, Luigi's Mansion 3; Animal
+                            Crossing until 2026-12-10): no tab, no contrib_tab.h
      SETTINGS_GAME_VERSION  the version the bottom-left corner shows (TOTK_GAME_VERSION unless the game sets it)
      SETTINGS_PANEL_ALPHA   1: the panel's colour solid; else (0.9 unless the game sets it) glass, the game behind blurred
    A page the game does not have has no tab, and L1 / R1 skip it; every page keeps its SETTINGS_PAGE_* number all the same
