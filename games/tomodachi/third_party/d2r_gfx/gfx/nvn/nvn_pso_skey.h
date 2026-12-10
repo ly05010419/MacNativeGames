@@ -21,6 +21,22 @@ typedef struct {
 // The old 24-byte fields silently truncated them and made recorded render PSOs impossible to warm.
 typedef struct { char vs[80], fs[80]; uint8_t vs_stage, fs_stage, merged, fz; pso_fz_desc fz_desc; pso_key k; } pso_skey;
 
+/* State a pipeline does not use is cleared, so one pipeline has one key, as Tears of the Kingdom's runtime does (its
+   nvn_pso_skey.h, 2026-10-22; here 2026-12-10, user 2026-12-09: "统一 以后 不要问我 必须和 塞尔达 统一！！！"): a target's
+   blend factors when it does not blend, and (outside a merged pass, whose blend / mask index logical targets through lmap)
+   the write mask and blend bit of a colour target the pass does not have. The pipeline descriptor reads neither (nvn_mtl.m
+   skips a target without a format and reads blend factors only under the target's blend bit). These keep whatever earlier
+   draws left: Animal Crossing's 987 recorded render pipelines were 546 (915 keys differed only so), each compiled again,
+   and the shader list's rows (games/totk/scripts/shader_list.py pipeline_key) and the archive packed from them named keys
+   the game never asked for. pso_key_fill makes keys so, pso_skey_parse reads recorded ones so
+   (tests/test_pipeline_key_norm.py). */
+static inline void pso_key_norm(pso_key *k, int merged) {
+    for (int i = 0; i < 8; i++) {
+        if (!merged && !k->cfmt[i]) { k->blend_en &= ~(1u << i); k->chmask &= ~(0xfu << (4 * i)); }
+        if (!(k->blend_en >> i & 1)) memset(&k->blend[i], 0, sizeof k->blend[i]);
+    }
+}
+
 static inline void pso_skey_from(const pso_key *k, NvShader *vs, NvShader *fs, int merged, const pso_fz_desc *fz, pso_skey *out) {
     memset(out, 0, sizeof *out);
     memcpy(&out->k, k, sizeof out->k);
@@ -49,5 +65,6 @@ static inline int pso_skey_parse(const char *hex, pso_skey *out) {
         if (a < 0 || b < 0) return -1;
         p[i / 2] = (uint8_t)(a << 4 | b);
     }
+    pso_key_norm(&out->k, out->merged);   // also rows recorded before keys were made so
     return 0;
 }
