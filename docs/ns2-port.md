@@ -399,11 +399,16 @@ names (`romfs_mounts.h`), `gs::SetGraphicsFrameLengthMode`, its dictionary-compr
 dispatch counts at c0+0x4, which the translator's older table still lists as unfillable).
 
 One run from the Switch 1 test save at Lookout Landing (same save, both apps express-updated to the same runtime, 60 s
-standing still, M4 Mac, 100 Hz display): it loads the save and renders the world, 98 fps (Switch 1: 125), GPU 5.8 ms a
+standing still, M6 Mac, 100 Hz display): it loads the save and renders the world, 98 fps (Switch 1: 125), GPU 5.8 ms a
 frame (5.4). Open:
-- **Game speed.** The in-game clock ran 50 minutes in 30 s (Switch 1: 30). The game asks for 60 fps
-  (`SetGraphicsFrameLengthMode(2)`) and steps a fixed time per frame; the presenter is uncapped (165 Hz) and this game has
-  no real-time frame step (`game_patches_ns2.c`), so it runs about 1.67 times fast.
+- **Game speed: fixed.** The in-game clock ran 50 minutes in 30 s (Switch 1: 30): the game steps a fixed 1/60 s per
+  presented frame and the presenter is uncapped. `runtime/tk2_patches.h` gives it 1.4.3's real-time frame step (the same
+  producer, its offsets moved); with it the clock runs 0.935 game minutes a second against the Switch 1 version's 0.957
+  (same save, a picture every 2 s in both, 28 pictures read with Apple's Vision, 2026-12-10). Of 1.4.3's other
+  high-frame-rate fixes it takes the trampoline check (normalised to its own 60 Hz, where 1.4.3's is normalised to 30 Hz)
+  and the fade counters at the same four sites. It needs no cloth and hair fix: the NS2 Edition builds that clock from
+  FrameRateMgr's frame ratio times the time factor (1.4.3 uses the time factor alone), so with the real-time step it
+  follows real time already; 1.4.3's veneers would apply the ratio twice. `tests/test_tk2_patches.py`.
 - **Textures.** Magenta patches on the ground; the hearts, map and sensor ring drawn as blocks; flat cobblestones.
 - **Shaders.** 83 of its 26,396 shaders have no translation (80 vertex, 2 fragment, 1 compute; the seed log
   `ns2-seed-tk2.log`): 81 stop at Ampere instruction 0x310, 1 at subgroup builtins in a vertex shader, 1 at an argument out

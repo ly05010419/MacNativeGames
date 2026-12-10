@@ -17,9 +17,17 @@
 #include "bananza_display.h"
 #include "pokopia_display.h"
 
+#ifdef GAME_TOTK2
+/* Tears of the Kingdom NS2: the real-time frame step and the high-frame-rate fixes it needs (tk2_patches.h). */
+#include "tk2_patches.h"
+/* What the input file's "framestep" command (shared/runtime/input_file.h) and the present path (hle_nvn.c) call. */
+void runtime_frame_step_pin(double ms) { tk2_frame_step_pin(ms); }
+void runtime_frame_step_update(uint64_t now_ns) { tk2_frame_step_update(now_ns); }
+#else
 /* No frame-step patch: these are what the frontend and the frame lock call. */
 void runtime_frame_step_pin(double ms) { (void)ms; }
 void runtime_frame_step_update(uint64_t now_ns) { (void)now_ns; }
+#endif
 
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
 static pthread_once_t output_once=PTHREAD_ONCE_INIT;
@@ -360,6 +368,8 @@ void runtime_game_patches(Module *m) {
     patch_output_parameters(m);
 #elif defined(GAME_POKOPIA)
     patch_pokopia_display(m);
+#elif defined(GAME_TOTK2)
+    tk2_patches(m);
 #endif
     const char *a = getenv("TOTK_EXCL_ACQUIRE");
     if (TARGET_OS_IPHONE || getenv("TOTK_EXPORT_IOS") || !a || strcmp(a, "0")) {
