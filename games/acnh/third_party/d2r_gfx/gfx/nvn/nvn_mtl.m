@@ -7407,6 +7407,19 @@ static void warm_start(void) {
     warm_claim();
     MLOG("启动关键管线已就绪：等待 %d ms，可用着色器 %lu / 渲染管线 %llu / 计算管线 %llu；其余后台继续预热",
          ms, (unsigned long)g_shcache.count, g_warm_claim_rps, g_warm_claim_cps);
+    /* The title comes once the whole warm-up is done, as Tears of the Kingdom's (its nvn_mtl.m warm_start; user
+       2026-11-11: "所有塞尔达 都是 预热玩 进标题！", "所有游戏都是"; 2026-12-09: "统一 以后 不要问我 必须和 塞尔达 统一！！！"):
+       every list's pipelines made, from the archive the app carries (tools/port_app/pipelines.py, made from the game's
+       shader list while packaging) or compiled and written into this Mac's own. With a valid archive only the lists'
+       pipelines are warmed (files above), about a second on an M-series Mac (2026-12-10: 1,057 items, 1.1 s). Before
+       2026-12-10 the title came after its own list and the rest warmed behind the menu. TOTK_WARM_BEFORE_TITLE=0: that. */
+    const char *bt = getenv("TOTK_WARM_BEFORE_TITLE");
+    if (!(bt && !atoi(bt))) {
+        uint64_t t1 = bp_now();
+        while (atomic_load(&g_warm_running)) usleep(5000);
+        warm_claim();
+        MLOG("预热和管线存档完成后才进标题：又等了 %.1f s，可用渲染管线 %llu / 计算管线 %llu", (bp_now() - t1) / 1e9, g_warm_claim_rps, g_warm_claim_cps);
+    }
 }
 static int g_rt_ovr;   // 运行时外推的模板覆盖：0 不覆盖；1 只在单位 / 特效 / 外推洞位（0xD0）上通过、不写模板；3 照常深度测试，通过处写特效位 0x40 | Stencil override for runtime extrapolation: 0 no override; 1 pass only on the unit / effect / extrapolation-hole bits (0xD0), no stencil write; 3 depth test as usual, write the effect bit 0x40 where it passes
 static id<MTLDepthStencilState> dss_get(int has_depth, int has_stencil) {

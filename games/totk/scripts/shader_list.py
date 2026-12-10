@@ -68,7 +68,9 @@ HEADER = ('# TOTK shader list v1 (games/totk/scripts/shader_list.py; docs/shader
 HEADERS = {'botw': ('# Breath of the Wild shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
                     '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v9-unverified.\n'),
            'mk8dx': ('# Mario Kart 8 Deluxe shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
-                     '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v4-unverified (games/mk8dx).\n')}
+                     '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v4-unverified (games/mk8dx).\n'),
+           'acnh': ('# Animal Crossing: New Horizons shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
+                    '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v4-unverified (games/acnh).\n')}
 EXPORT = '# Generated from {} by scripts/shader_list.py; edit that list, not this file.\n'
 KEY = re.compile(r'^[0-9a-f]{64}$')
 VARIANT = re.compile(r'^[0-9a-f]{64}-[0-9a-f]{12}_b$')

@@ -104,14 +104,10 @@ PATHS = {
     'acnh': (['games/acnh/build.py', 'games/acnh/build_host.py', 'games/acnh/prepare.py', 'games/acnh/tools/prepare_shader_seed.py',
               'games/acnh/scripts/package_native_app.py', 'games/acnh/scripts/precompile_cached_shaders.py',
               'games/acnh/scripts/acnh_app_launcher.c', GFX.format('acnh')], {
-        'game data in its own signed bundle': 'the update RomFS image is cloned loose into Resources/game/romfs and sealed with the app, which is signed --deep (package_native_app.py)',
-        'shader data in its own signed bundle': 'the shader libraries and seed go to Resources/game/build (package_native_app.py, steps 6 and 6b)',
-        'pipeline archive built while packaging': 'packaging precompiles .metallib libraries only (precompile_cached_shaders.py)',
-        'title after the warm-up': 'the runtime waits for the title list only; the rest warms behind the menu, save-load waits (nvn_mtl.m)',
-        'no program runs inside a new app': "bundle.check_launcher runs the new app's launcher with --check",
-        'seed and library digests are reused': 'verify_inputs hashes every input again at each packaging; nothing is recorded',
-        'warm-up lists beside the shader map': 'pso_manifest.tsv stays in the shader seed (tools/prepare_shader_seed.py), none in build/',
-        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+        # since 2026-12-10: the GameData and ShaderData bundles, the app signed without --deep, the inputs and the seed read
+        # by their recorded digests (build_host.py too), nothing run inside the new app; the warm-up lists from its shader
+        # list (games/acnh/assets/shader_list.tsv) and the Mac's pipeline archive made from them while packaging, the title
+        # after the whole warm-up (tests/test_acnh_app_bundles.py)
     }),
     'eow': (['games/eow/build.py', 'games/eow/scripts/package_app.py', 'games/eow/scripts/prepare_shader_seed.py',
              'games/eow/scripts/build_shader_libs.py', 'games/eow/scripts/prepare_runtime.py', 'games/eow/app/launcher.c',
