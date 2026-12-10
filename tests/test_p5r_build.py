@@ -335,7 +335,7 @@ class TheApp(unittest.TestCase):
     def test_partial_then_swap(self):
         seen = []
 
-        def assemble(stage, files, icon, record):
+        def assemble(stage, files, icon, record, work):
             seen.append((stage.name, (self.out / 'Contents/old').is_file()))
             (stage / 'Contents').mkdir(parents=True)
             (stage / 'Contents/new').write_text('new')
@@ -346,7 +346,7 @@ class TheApp(unittest.TestCase):
         self.assertFalse(self.out.with_name('Persona 5 Royal.app.partial').exists())
 
     def test_a_failed_assembly_leaves_the_old_app(self):
-        def assemble(stage, files, icon, record):
+        def assemble(stage, files, icon, record, work):
             (stage / 'Contents').mkdir(parents=True)
             raise ValueError('no runtime')
         with self.assertRaises(ValueError):
@@ -359,13 +359,14 @@ class TheApp(unittest.TestCase):
         self.assertEqual((build.APP_NAME, build.BUNDLE_ID), (self.package.NAME, self.package.BUNDLE_ID))
         self.assertEqual(build.BUNDLE_ID, 'org.macnativegames.p5r')
         source = (GAME / 'scripts/package_app.py').read_text()
-        self.assertIn('bundle.sign(stage, BUNDLE_ID, deep=True)', source)
+        # without --deep: the GameData bundle keeps its own signature, sealed by its cdhash (tools/port_app/game_data.py)
+        self.assertIn('bundle.sign(stage, BUNDLE_ID, deep=False)', source)
         self.assertIn('with bundle.staged(output) as stage:', source)
         from tools.port_app import bundle
         calls = []
         with mock.patch.object(bundle.subprocess, 'run', side_effect=lambda cmd, **kw: calls.append(cmd) or
                                mock.Mock(returncode=0)):
-            bundle.sign(self.out, build.BUNDLE_ID, deep=True)
+            bundle.sign(self.out, build.BUNDLE_ID, deep=False)
         self.assertIn('-r=designated => identifier "org.macnativegames.p5r"', calls[0])
         record = bundle.update_record(self.work, ROOT, '/work/venv/bin/python')
         self.assertEqual(record, {'MNGSourceRepo': str(ROOT), 'MNGWorkFolder': str(self.work),

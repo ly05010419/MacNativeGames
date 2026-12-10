@@ -223,7 +223,10 @@ class Steps(Case):
             romfs.mkdir(parents=True)
             data = self.base_romfs if name == 'romfs-base' else self.romfs
             (romfs / 'romfs.bin').write_bytes(data)
-            (romfs / 'index.json').write_text(json.dumps({'status': 'pass', 'romfs_sha256': digest(data)}))
+            # as scripts/extract_romfs.py and merge_romfs.py write it: the image's SHA-256 and size, which the app's
+            # GameData bundle is checked against (tools/port_app/game_data.py index_sha256)
+            (romfs / 'index.json').write_text(json.dumps({'status': 'pass', 'romfs_sha256': digest(data),
+                                                          'romfs_size': len(data)}))
         elif name == 'shared-fonts':
             font_folder(Path(cmd[cmd.index('--output') + 1]))
         elif name == 'icon':
