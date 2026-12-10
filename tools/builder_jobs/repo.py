@@ -75,7 +75,10 @@ PORT_TITLES = {'010074F013262000': 'xc3',      # games/xc3/game.json title_id
 
 # The games/ folders each game's Mac build reads (Breath of the Wild: Tears of the Kingdom's code and its own shader list;
 # Bananza and Pokopia: Tears of the Kingdom's code and their own assets). tools/launcher_source.py carries these alone.
-GAME_FOLDERS = {'totk': ('totk',), 'botw': ('totk', 'botw'), 'oot': ('oot', 'totk'), 'fefw': ('fefw',), 'dkb': ('totk', 'dkb'),
+# games/totk2 (Tears of the Kingdom, Nintendo Switch 2 Edition, not a Launcher game yet) goes with Tears of the Kingdom:
+# build_app.py, which builds it, Breath of the Wild, Bananza and Pokopia, reads every Switch 2 game's expected file when
+# it is imported, games/totk2/assets/expected-v1.4.3.json among them.
+GAME_FOLDERS = {'totk': ('totk', 'totk2'), 'botw': ('totk', 'botw'), 'oot': ('oot', 'totk'), 'fefw': ('fefw',), 'dkb': ('totk', 'dkb'),
                 'pkp': ('totk', 'pokopia'), 'dread': ('dread',), 'tmnt': ('tmnt',), 'acnh': ('acnh',), 'eow': ('eow',),
                 'odyssey': ('odyssey',), 'xc3': ('xc3',), 'kirby': ('kirby',), 'mvdk': ('mvdk',), 'wonder': ('wonder',),
                 'ssbu': ('ssbu',), 'ot0': ('ot0',), 'ori': ('ori',),
