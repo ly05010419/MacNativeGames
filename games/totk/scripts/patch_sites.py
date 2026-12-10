@@ -307,25 +307,26 @@ def _section(body, build_id):
 
 
 SIGNED_ENTRY = re.compile(r'(0x[0-9a-fA-F]+)[ \t]*:[ \t]*\([ \t]*(0x[0-9a-fA-F]+)[ \t]*,[ \t]*(0x[0-9a-fA-F]+)'
-                           r'[ \t]*,[ \t]*\(([-0-9,\s]*)\)')      # an offset may be negative
+                           r'[ \t]*,[ \t]*\(([-0-9,\s]*)\)\s*,\s*\'([0-9a-fA-F]+)\'')      # an offset may be negative
 
 
 def signed_table_sites(build_id):
-    """The signed 32-bit jump tables patch_nso.py knows for a build ID (SIGNED_TABLES): the dispatch instruction whose
+    """The signed 32-bit jump tables patch_nso.py knows for a build ID (SIGNED_TABLES): the dispatch instructions whose
     bytes it checks, and the table of offsets it reads. A mod patch on either moves a jump the rewriter relies on, so both
     are reserved - the same reason CUTS and PARAMS are.
 
-    The dispatch is reserved with the 16 bytes before it: patch_nso.py asserts IMG[dispatch-0x10:dispatch+4] against the
-    table's own copy of those bytes, so an edit anywhere in that window fires its assert mid-rewrite."""
+    The dispatch is reserved with the bytes before it that patch_nso.py checks (signed_table): IMG[dispatch+4-n:dispatch+4]
+    against the table's own copy of those n bytes (20 in 1.4.3, from the adr in the Switch 2 Edition: up to 32), so an
+    edit anywhere in that window fires its assert mid-rewrite."""
     if not build_id:
         return []
     body = _section(_table_body(REWRITER.read_text(), 'SIGNED_TABLES'), build_id)
     if body is None:
         return []
     found = []
-    for match in SIGNED_ENTRY.finditer(body):      # 0xdispatch: (0xadrbase, 0xtable, (offsets...), 'dispatch word')
-        dispatch, _, table, offsets = match.groups()
-        found.append(Site('patch_nso.py SIGNED_TABLES', int(dispatch, 16) - 16, 0x14))
+    for match in SIGNED_ENTRY.finditer(body):      # 0xdispatch: (0xadrbase, 0xtable, (offsets...), 'dispatch bytes')
+        dispatch, _, table, offsets, code = match.groups()
+        found.append(Site('patch_nso.py SIGNED_TABLES', int(dispatch, 16) + 4 - len(code) // 2, len(code) // 2))
         count = len([offset for offset in offsets.split(',') if offset.strip()])
         if count:
             found.append(Site('patch_nso.py SIGNED_TABLES', int(table, 16), 4*count))

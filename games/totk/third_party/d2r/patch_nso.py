@@ -656,16 +656,41 @@ def func_of(a):
     i = bisect.bisect_right(starts, a) - 1
     return (starts[i], starts[i + 1] if i + 1 < len(starts) else TEXT_END) if i >= 0 else (a, a + 4)
 done = set(); windows = []; window_groups = []; jumps = {}; calls = {}
-# Signed 32-bit offset tables added in TOTK 1.4.3. Validate both the dispatch
-# instructions and every table entry before using a bounded landing-pad span.
-# Each tuple is (ADR base, table address, expected offsets, dispatch bytes).
+# Signed 32-bit offset tables added in TOTK 1.4.3, and the same five dispatches compiled again in its Nintendo Switch 2
+# Edition (games/totk2): adr x18, <itself> ; ldrsw xE, [x17, xI, lsl #2] ; add x18, x18, xE ; (up to four loads and
+# moves) ; br x18, x17 set far from some of them. Validate the dispatch instructions, from the adr to the br, and every
+# table entry before using a bounded landing-pad span.
+# Each tuple is (ADR base, table address, expected offsets, dispatch bytes ending with the br x18).
+# A table's address is the value x17 has at its ldrsw over the function's control flow, every jump table's edges
+# included (several switches of one loop reach each other's bodies only through their tables): the analysis that gives
+# 1.4.3's five entries exactly gave the Switch 2 Edition's (2026-12-10).
 SIGNED_TABLES = {'277178b7dba1b6d4949a84778d4abc58': {
     0x393bb0: (0x393ba0, 0x2d8626c, (764,260,248,20,80,1028), '12000010217aa0b85202018b2001271e40021fd6'),
     0x596d30: (0x596d20, 0x2d89154, (536,544,20,552,560,568,576,-3136,-3304), '12000010207ab0b85202008bfe3740f940021fd6'),
     0x598ef4: (0x598ee4, 0x2d89038, (680,688,20,696,704,712,720,-5688,-2640), '12000010207ab0b85202008bdef747f940021fd6'),
     0x5f2a9c: (0x5f2a90, 0x2d892e0, (884,892,16,900,-6516), 'f0030f2a12000010207ab0b85202008b40021fd6'),
     0x6397d8: (0x6397cc, 0x2d88e7c, (1376,1384,16,1392,1400,1408,-7264), 'fb0301aa12000010207ab0b85202008b40021fd6'),
+    },
+    '6fc84352f8ff29908d3e708f11be183a': {
+    0x5e93c: (0x5e928, 0x2e8ebc8, (208,216,24,224,232,240,248,-8332,-1176), '12000010207ab0b85202008be7d040f9fe2740f940021fd6'),
+    0x60f90: (0x60f74, 0x2e8ece4, (340,348,32,356,364,372,380,-3852,-2792),
+              '12000010207ab0b85202008be72340f9ded340f9210080520690241e40021fd6'),
+    0x463794: (0x463784, 0x2e8bd00, (772,264,252,20,84,1036), '12000010217aa0b85202018b2001271e40021fd6'),
+    0x4f6894: (0x4f6888, 0x2e8e9d0, (216,224,16,232,240,248,256,-2528,-1748), '12000010207ab0b85202008b40021fd6'),
+    0x644414: (0x644404, 0x2e8eec8, (916,924,20,932,-6612), '12000010207ab0b85202008bf31340f940021fd6'),
 }}
+def signed_table(address):
+    """(first target, count) of the table SIGNED_TABLES registers for the br x18 at address in this build, or None. Its
+    instructions up to the br and every table entry are checked first: a module that differs stops the rewrite."""
+    entry = SIGNED_TABLES.get(BUILD_ID, {}).get(address)
+    if entry is None:
+        return None
+    adrbase, table, offsets, dispatch = entry
+    assert IMG[address + 4 - len(dispatch) // 2:address + 4].hex() == dispatch, f'signed-table dispatch {address:x}'
+    assert struct.unpack_from('<' + 'i' * len(offsets), IMG, table) == offsets, f'signed-table entries {address:x}'
+    targets = [adrbase + offset for offset in offsets]
+    assert all(0 <= target < TEXT_END and target % 4 == 0 for target in targets)
+    return min(targets), (max(targets) - min(targets)) // 4 + 1
 FLAG_SETTERS = ('cmp', 'cmn', 'tst', 'adds', 'subs', 'ands', 'bics', 'adcs', 'sbcs', 'ccmp', 'ccmn', 'fcmp', 'fcmpe', 'fccmp', 'fccmpe', 'negs', 'ngcs')
 def ldrsw_table(insl, j, fa, fb):
     """Breath of the Wild 1.6.0 (older clang): a table of signed 32-bit offsets from its own base,
@@ -753,13 +778,10 @@ for fa, fb in funcs:
                         if q.mnemonic in ('ldrh', 'ldrsh') and num(q.reg_name(q.operands[0].reg)) == idx: width = 65536
                         if width: break
                     break
-            if not width and ins.address in SIGNED_TABLES.get(BUILD_ID, {}):
-                adrbase, table, offsets, dispatch = SIGNED_TABLES[BUILD_ID][ins.address]
-                assert IMG[ins.address - 16:ins.address + 4].hex() == dispatch, f'signed-table dispatch {ins.address:x}'
-                assert struct.unpack_from('<' + 'i' * len(offsets), IMG, table) == offsets, f'signed-table entries {ins.address:x}'
-                targets = [adrbase + offset for offset in offsets]
-                assert all(0 <= target < TEXT_END and target % 4 == 0 for target in targets)
-                base, width = min(targets), (max(targets) - min(targets)) // 4 + 1
+            if not width:
+                found = signed_table(ins.address)
+                if found:
+                    base, width = found
             if not width:
                 found = ldrsw_table(insl, j, fa, fb)
                 if found:

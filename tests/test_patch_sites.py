@@ -16,6 +16,7 @@ import patch_sites            # noqa: E402
 
 BUILD_ID_V0 = 'db0507f36b84200ac05f75d76ed5026f'      # the build ID patch_nso.py's tables are keyed on
 SIGNED_BUILD_ID = '277178b7dba1b6d4949a84778d4abc58'  # the one SIGNED_TABLES is keyed on
+NS2_BUILD_ID = '6fc84352f8ff29908d3e708f11be183a'     # Tears of the Kingdom, Nintendo Switch 2 Edition (games/totk2)
 OTHER = '00' * 16
 
 
@@ -60,6 +61,15 @@ class Extraction(unittest.TestCase):
         self.assertIn((0x393ba0, 0x14), found)          # IMG[dispatch-0x10:dispatch+4] is what the rewriter asserts
         self.assertIn((0x2d8626c, 24), found)           # the six signed offsets it jumps through
         self.assertIn((0x2d88e7c, 28), found)           # the table with negative offsets, 7 entries
+
+    def test_the_switch_2_editions_dispatches_are_reserved_from_their_adr(self):
+        # its adr is up to 28 bytes before the br: patch_nso.py checks every byte from the adr to the br, so all are reserved
+        found = {(site.offset, site.size) for site in patch_sites.signed_table_sites(NS2_BUILD_ID)}
+        self.assertEqual(len(found), 10)
+        self.assertIn((0x5e928, 0x18), found)           # adr .. br x18 of 0x5e93c: six words
+        self.assertIn((0x60f74, 0x20), found)           # ... of 0x60f90: eight
+        self.assertIn((0x4f6888, 0x10), found)          # ... of 0x4f6894: four
+        self.assertIn((0x2e8ebc8, 36), found)           # the nine offsets 0x5e93c jumps through
 
     def test_another_versions_block_is_not_reserved(self):
         # game_patches.c's ultrawide list is in the 1.2.1 branch only: a 1.0.0 / 1.1.2 mod patch there is unrelated

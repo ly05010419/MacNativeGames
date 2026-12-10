@@ -263,7 +263,22 @@ if left: bad(f'补丁区残留 x18/系统寄存器/svc：{len(left)} 例 {[(hex(
 # ⑤ Host gates
 KEY = {k[4:-4]: v for k, v in h.items() if k.startswith('KEY_') and k.endswith('_IDX')}
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+from capstone.arm64 import ARM64_OP_IMM, ARM64_OP_REG
 _md = Cs(CS_ARCH_ARM64, CS_MODE_ARM); _md.detail = True
+# A general register other than x18 (virtual: a thread slot) and sp (the window's red-zone spill is below it)
+CALL_PREFIX_GPR = re.compile(r'^(?:[xw](?:[0-9]|1[0-79]|2[0-9]|30)|[xw]zr|fp|lr)$')
+def call_prefix_safe(first):
+    """The original instruction before a blr x18 may be replayed in its window's patch block: a non-writeback access to the
+    SP / FP stack frame, or a move between general registers or of an immediate (TotK's Switch 2 Edition), not using x18."""
+    if first is None:
+        return False
+    if first.mnemonic == 'mov' and first.operands and all(
+            o.type == ARM64_OP_IMM or (o.type == ARM64_OP_REG and CALL_PREFIX_GPR.match(first.reg_name(o.reg)))
+            for o in first.operands):
+        return True
+    return first.mnemonic in ('str', 'stp', 'stur', 'ldr', 'ldp', 'ldur') and not first.writeback \
+        and first.reg_name(first.operands[-1].mem.base) in ('sp', 'fp') and not first.operands[-1].mem.index \
+        and (first.reg_name(first.operands[-1].mem.base) != 'sp' or first.operands[-1].mem.disp >= 0) and not RX18.search(first.op_str)
 def keyseq(at):
     q = list(_md.disasm(pat[at:at + 20], at))
     if len(q) < 5 or q[0].mnemonic != 'mrs' or 'tpidrro_el0' not in q[0].op_str \
@@ -282,9 +297,7 @@ for prefix, call in calls.items():
         bad(f'call preparation has no trampoline {prefix:#x}'); continue
     decoded = list(_md.disasm(pat[start:start + 36], start))
     first = next(_md.disasm(orig[prefix:prefix + 4], prefix), None)
-    safe = first and first.mnemonic in ('str', 'stp', 'stur', 'ldr', 'ldp', 'ldur') and not first.writeback \
-        and first.reg_name(first.operands[-1].mem.base) in ('sp', 'fp') and not first.operands[-1].mem.index \
-        and (first.reg_name(first.operands[-1].mem.base) != 'sp' or first.operands[-1].mem.disp >= 0) and not RX18.search(first.op_str)
+    safe = call_prefix_safe(first)
     slot = keyseq(start + 8)
     if len(decoded) != 9 or not safe or W(pat, start) != W(orig, prefix) \
             or W(orig, call) != 0xD63F0240 or W(pat, call) != 0xD63F03C0 \

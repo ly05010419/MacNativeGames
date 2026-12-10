@@ -1,6 +1,7 @@
 """BLR x18 preparation without changing callee entry registers or return PC.
 
-The preceding, movable stack access is replayed first. A borrowed register is
+The preceding, movable instruction (a stack access, or a register / immediate move)
+is replayed first. A borrowed register is
 saved/restored in the Apple red zone, then x30 receives virtual x18. Returning
 to BLR x30 at the ORIGINAL call address preserves its architectural link value.
 Precondition: no alternate entry into the second word of this two-word window.
@@ -8,9 +9,12 @@ Precondition: no alternate entry into the second word of this two-word window.
 import struct
 import re
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+from capstone.arm64 import ARM64_OP_IMM, ARM64_OP_REG
 
 BLR_X18 = 0xD63F0240
 BLR_X30 = 0xD63F03C0
+# A general register other than x18 (the call's virtual x18 lives in a thread slot) and sp (the red-zone spill is below it)
+CALL_PREFIX_GPR = re.compile(r'^(?:[xw](?:[0-9]|1[0-79]|2[0-9]|30)|[xw]zr|fp|lr)$')
 
 
 def branch(source, target):
@@ -21,9 +25,16 @@ def branch(source, target):
 
 
 def movable_store(word, address):
+    """The instruction before the blr x18, replayed first in the patch block: a non-writeback access to the SP / FP stack
+    frame, or a move between general registers or of an immediate (Tears of the Kingdom's Nintendo Switch 2 Edition:
+    mov x25, x1 and mov w23, w17). Neither depends on its own address nor touches x18 or sp; raises ValueError otherwise."""
     decoder = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
     decoder.detail = True
     ins = next(decoder.disasm(struct.pack('<I', word), address), None)
+    if ins is not None and ins.mnemonic == 'mov' and ins.operands and all(
+            o.type == ARM64_OP_IMM or (o.type == ARM64_OP_REG and CALL_PREFIX_GPR.match(ins.reg_name(o.reg)))
+            for o in ins.operands):
+        return
     if ins is None or ins.mnemonic not in ('str', 'stp', 'stur', 'ldr', 'ldp', 'ldur') or ins.writeback:
         raise ValueError(f'Call prefix must be a non-writeback stack access: {address:#x}')
     mem = ins.operands[-1].mem
