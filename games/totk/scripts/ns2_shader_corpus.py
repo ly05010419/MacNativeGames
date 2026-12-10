@@ -248,18 +248,37 @@ def scan_module(path):
     return str(path), 1, nintendo_shaders(Path(path).read_bytes(), Path(path).stem)
 
 
-def nintendo_shaders(data, label, depth=0):
+_DECODERS = {}
+
+
+def zstd_decoder(root):
+    """decode(raw) for a RomFS's Zstandard files, once a process. Tears of the Kingdom NS2 compresses them with the
+    dictionaries in its Pack/ZsDic.pack.zs, a frame naming its dictionary by ID: decoded as the Switch 1 seed does
+    (prepare_shader_seed.decoder). A RomFS without that pack has plain frames (Bananza, Pokopia): None."""
+    root = str(root)
+    if root not in _DECODERS:
+        src = Source(root)
+        if 'Pack/ZsDic.pack.zs' in src.files:
+            from prepare_shader_seed import decoder
+            _DECODERS[root] = decoder(Path(root), lambda name: bytes(src.open(name)[:]))
+        else:
+            _DECODERS[root] = None
+    return _DECODERS[root]
+
+
+def nintendo_shaders(data, label, depth=0, decode=None):
     """Nintendo's NVN2 resources. Layouts: seedds/nxnative shader_split.py (MIT), BNSH, BAHS, NDSR and sead primitives.
-    Bounds are checked before a record is accepted; keys are the host's full SHA-256, not nxnative's short names."""
+    Bounds are checked before a record is accepted; keys are the host's full SHA-256, not nxnative's short names.
+    decode: the RomFS's Zstandard decoder (zstd_decoder), for frames made with the game's dictionaries."""
     from prepare_shader_seed import sarc
     import compression.zstd as zstd
     if depth > 12:
         raise ValueError(f'{label}: archives nested too deeply')
     if data[:4] == b'\x28\xb5\x2f\xfd':
-        data = zstd.decompress(data)
+        data = decode(bytes(data)) if decode else zstd.decompress(data)
     if data[:4] == b'SARC':
         return [s for name, member in sarc(data).items()
-                for s in nintendo_shaders(member, f'{label}/{name}', depth + 1)]
+                for s in nintendo_shaders(member, f'{label}/{name}', depth + 1, decode)]
     out = containers(data, label)
     def add(c, nc, k, nk, where):
         if not (0 <= c <= len(data) - max(nc, 0x58) and 0 <= k <= len(data) - nk and 0 < nk < 0x400000):
@@ -330,7 +349,7 @@ def nintendo_shaders(data, label, depth=0):
 
 
 def scan_nintendo(root, path):
-    return path, 1, nintendo_shaders(Source(root).open(path)[:], path)
+    return path, 1, nintendo_shaders(Source(root).open(path)[:], path, decode=zstd_decoder(root))
 
 
 def nintendo_files(src):

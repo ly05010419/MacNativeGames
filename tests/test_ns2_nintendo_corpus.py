@@ -3,7 +3,13 @@ import importlib.util
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import unittest
+
+try:
+    import compression.zstd as zstd
+except ImportError:   # Python before 3.14
+    zstd = None
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'games/totk/scripts'
 sys.path.insert(0, str(SCRIPTS))
@@ -50,6 +56,42 @@ class NintendoCorpus(unittest.TestCase):
         struct.pack_into('<Q', data, 0x190, 0x590)
         with self.assertRaises(ValueError):
             corpus.nintendo_shaders(data + bytes(0x100), 'broken')
+
+
+
+@unittest.skipIf(zstd is None, 'needs Python 3.14 (compression.zstd)')
+class DictionaryCompressed(unittest.TestCase):
+    """Tears of the Kingdom NS2 compresses its RomFS files with the dictionaries in its Pack/ZsDic.pack.zs: 3,593 of the
+    files the corpus reads stopped it with "Dictionary mismatch" (2026-12-10). A frame names its dictionary by ID."""
+    PACKAGE = 'Shader/Test.Product.100.product.Nin_NX_NVN.bfsha.zs'
+
+    def setUp(self):
+        import random
+        rng = random.Random(3)
+        samples = [bytes(rng.choice(b'BNSHgrscNVN') for _ in range(64)) * 2 for _ in range(300)]
+        self.dictionary = zstd.train_dict(samples, 4096)
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def scan(self, files):
+        from test_prepare_nro import romfs_folder
+        return corpus.scan_nintendo(romfs_folder(self.root, files), self.PACKAGE)
+
+    def test_a_package_compressed_with_the_games_dictionary_is_read(self):
+        from test_prepare_nro import fake_sarc
+        package = fake_sarc({'a.bnsh': bytes(bnsh())})
+        _, _, found = self.scan({'Pack/ZsDic.pack.zs': zstd.compress(fake_sarc({'bfsha.zsdic': self.dictionary.dict_content})),
+                                 self.PACKAGE: zstd.compress(package, zstd_dict=self.dictionary)})
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][3], bytes(bnsh())[0x400:0x500])
+
+    def test_a_romfs_without_dictionaries_reads_plain_frames(self):
+        from test_prepare_nro import fake_sarc
+        _, _, found = self.scan({self.PACKAGE: zstd.compress(fake_sarc({'a.bnsh': bytes(bnsh())}))})
+        self.assertEqual(len(found), 1)
 
 
 if __name__ == '__main__':
