@@ -35,10 +35,11 @@ static int64_t steady_seconds(void) {
     return (int64_t)((__uint128_t)mach_continuous_time() * tb.numer / tb.denom / 1000000000u);
 }
 static SteadyClockTimePoint steady_now(void) { pthread_once(&once, make_source); SteadyClockTimePoint p = {steady_seconds(), {0}}; memcpy(p.source, source_id, 16); return p; }
-static int64_t posix_now(void) {
-    static long off = -1; if (off < 0) { const char *e = getenv("TOTK_TIME_OFFSET"); off = e ? atol(e) : 0; if (off < 0) off = 0; }   /* diagnostic: shift the clock the game sees (seconds) */
-    return (int64_t)time(NULL) + off;
+static long time_offset(void) {   /* diagnostic: shift the clock the game sees (seconds) */
+    static long off = -1; if (off < 0) { const char *e = getenv("TOTK_TIME_OFFSET"); off = e ? atol(e) : 0; if (off < 0) off = 0; }
+    return off;
 }
+static int64_t posix_now(void) { return (int64_t)time(NULL) + time_offset(); }
 
 static unsigned initialize(void) { initialized = 1; pthread_once(&once, make_source); return 0; }
 static unsigned finalize(void) { initialized = 0; return 0; }
@@ -49,6 +50,20 @@ static unsigned user_time(int64_t *out) { if (!out) return R_INVALID; *out = pos
 static int64_t steady_clock_now(void) { return steady_now().value; }
 /* StandardUserSystemClock::now() (The Witcher 3): the time point in seconds since 1970, as GetCurrentTime gives it. */
 static int64_t user_clock_now(void) { return posix_now(); }
+/* nn::time::Get{Standard,Adjustable}UserSystemClockCurrentTimespec. Once nntimeStartup has run, the SDK's libc reads
+   CLOCK_REALTIME through one of them: clock_gettime, and time() and gettimeofday() through it (Tears of the Kingdom NS2:
+   nntimeStartup at sdk+0x553660 stores the standard one in the hook at sdk+0xe00018). The SDK's own versions answer 0x74
+   until the SDK's nn::time::Initialize, which the host replaces, has set up their clock object, so clock_gettime failed
+   and left the timespec unwritten; time() returned whatever was on the stack, and the porter NRO aborted on the
+   nanoseconds. Both give the user clock's second (GetCurrentTime above) with the Mac's nanoseconds; the SDK's timespec is
+   two 64-bit words, as its own tick clock stores them (sdk+0x92848). */
+typedef struct { int64_t sec, nsec; } GuestTimespec;
+static unsigned user_timespec(GuestTimespec *out) {
+    if (!out) return R_INVALID;
+    struct timespec now; clock_gettime(CLOCK_REALTIME, &now);
+    *out = (GuestTimespec){(int64_t)now.tv_sec + time_offset(), (int64_t)now.tv_nsec};
+    return 0;
+}
 #ifdef GAME_BOTW
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md): the steady clock is read into a time point, and a span is only defined between
    points of the same clock source. */
@@ -137,6 +152,8 @@ void *runtime_time_override(const char *name) {
         {"_ZN2nn4time26StandardNetworkSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", user_time},
         {"_ZN2nn4time19StandardSteadyClock3nowEv", steady_clock_now},
         {"_ZN2nn4time23StandardUserSystemClock3nowEv", user_clock_now},
+        {"_ZN2nn4time41GetStandardUserSystemClockCurrentTimespecEP8timespec", user_timespec},
+        {"_ZN2nn4time43GetAdjustableUserSystemClockCurrentTimespecEP8timespec", user_timespec},
 #ifdef GAME_BOTW
         {"_ZN2nn4time19StandardSteadyClock19GetCurrentTimePointEPNS0_20SteadyClockTimePointE", steady_time_point},
         {"_ZN2nn4time14GetSpanBetweenEPlRKNS0_20SteadyClockTimePointES4_", span_between_points},

@@ -20,6 +20,7 @@ void hle_signal_system_event(void *event);
 #include <unistd.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
+#include "eventfd_host.h"
 
 /* Failures in each service's own module; games test them for success only. */
 #define R_NIFM_UNAVAILABLE (110u | (300u << 9))
@@ -83,13 +84,67 @@ static uint32_t ngc_check(uint32_t *masks, uint32_t count, const void **words, u
 
 static uint32_t nsd_unavailable(void) { return R_NSD_UNAVAILABLE; }
 
-/* ---------- nn::socket: the library starts, but there is no network, so every socket call fails with ENETDOWN ---------- */
-#define SOCKET_ENETDOWN 50   /* Horizon uses the BSD errno values */
+/* ---------- nn::socket: the library starts, but there is no network, so every socket call fails with ENETDOWN. An eventfd is
+   a counter in the bsd service, no network object, so EventFd works (eventfd_host.h): Tears of the Kingdom NS2's porter NRO
+   aborts without it. Poll, Close, Read and Write reach the eventfd when they name one, and fail as before otherwise. ---------- */
+/* The games number errno as Linux does: the SDK's libc is musl, whose strerror index table (Tears of the Kingdom NS2 sdk+0xc009b0)
+   is indexed by Linux numbers (ENETDOWN 100, EAGAIN 11, EINTR 4, EOPNOTSUPP 95) and matches no FreeBSD number; the porter NRO
+   takes 11 as EAGAIN (NRO 0x264d60), Pokopia compares GetLastErrno with 11 after a poll (main 0x1d4c914). */
+#define SOCKET_ENETDOWN 100
 #define SOCKET_EAI_FAIL 4
 static _Thread_local int socket_errno;
+int runtime_core_away(void); void runtime_core_back(int *away);   /* runtime/threads.c: a wait gives the virtual core up */
+static EventfdTable eventfds = EVENTFD_TABLE_INIT(runtime_core_away, runtime_core_back);
+/* A failed call's errno goes where the SDK puts it, the libc errno (sdk 0x16d344: *__errno_location() = errno, through the
+   game's own __errno_location), as well as socket_errno for GetLastErrno. Code written for POSIX reads errno: the porter's
+   eventfd read takes 11 as "nothing to read" (NRO 0x264d60). An SDK without __errno_location keeps socket_errno only. */
+static int *(*guest_errno)(void);
+static void find_guest_errno(void) { guest_errno = (int *(*)(void))runtime_symbol("__errno_location"); }
+static int socket_fail(int error) {
+    static pthread_once_t found = PTHREAD_ONCE_INIT;
+    pthread_once(&found, find_guest_errno);
+    socket_errno = error;
+    if (guest_errno) *guest_errno() = error;
+    return -1;
+}
 static uint32_t socket_initialize(void) { return 0; }
-static int socket_down(void) { socket_errno = SOCKET_ENETDOWN; return -1; }
+static int socket_down(void) { return socket_fail(SOCKET_ENETDOWN); }
 static int socket_last_error(void) { return socket_errno; }
+static int socket_eventfd(uint64_t initial, uint32_t flags) {
+    int error = 0, fd = eventfd_create(&eventfds, initial, flags, &error);
+    fprintf(stderr, "[totk] nn::socket::EventFd(%llu, %#x) -> %d\n", (unsigned long long)initial, flags, fd);
+    return fd < 0 ? socket_fail(error) : fd;
+}
+static int socket_eventfd_read(int fd, uint64_t *value) {
+    int error = 0; uint64_t got = 0;
+    if (eventfd_read(&eventfds, fd, &got, &error)) return socket_fail(error);
+    if (value) *value = got;
+    return 0;
+}
+static int socket_eventfd_write(int fd, uint64_t value) {
+    int error = 0;
+    return eventfd_write(&eventfds, fd, value, &error) ? socket_fail(error) : 0;
+}
+static int socket_poll(EventfdPoll *fds, uint64_t count, int ms) {   /* a set without an eventfd is the network's */
+    if (!fds || !eventfd_poll_has(&eventfds, fds, count)) return socket_down();
+    int error = 0, ready = eventfd_poll(&eventfds, fds, count, ms, &error);
+    return ready < 0 ? socket_fail(error) : ready;
+}
+static int socket_close(int fd) { return eventfd_close(&eventfds, fd) ? socket_down() : 0; }
+static int64_t socket_read(int fd, void *data, uint64_t size) {   /* eventfd(2): eight bytes at least, else EINVAL */
+    if (!eventfd_owns(&eventfds, fd)) return socket_down();
+    if (size < 8 || !data) return socket_fail(EVENTFD_EINVAL);
+    uint64_t value = 0;
+    if (socket_eventfd_read(fd, &value)) return -1;
+    memcpy(data, &value, 8);
+    return 8;
+}
+static int64_t socket_write(int fd, const void *data, uint64_t size) {
+    if (!eventfd_owns(&eventfds, fd)) return socket_down();
+    if (size < 8 || !data) return socket_fail(EVENTFD_EINVAL);
+    uint64_t value; memcpy(&value, data, 8);
+    return socket_eventfd_write(fd, value) ? -1 : 8;
+}
 static int socket_addr_info(const char *node, const char *service, const void *hints, void **out) {
     (void)node; (void)service; (void)hints; if (out) *out = NULL; return SOCKET_EAI_FAIL;
 }
@@ -140,7 +195,7 @@ void *runtime_offline_override(const char *name) {
         /* More of SDK 20's offline surface (Pokemon Pokopia): sockets stay down; crash reports, play reports and the profanity
            filter's setup are accepted; SSL, friends, local wireless, data delivery and the network request report the
            network unavailable, so the game keeps to its offline paths. */
-        {"_ZN2nn6socket13IsInitializedEv", socket_ready}, {"_ZN2nn6socket4ReadEiPvm", socket_down}, {"_ZN2nn6socket5WriteEiPKvm", socket_down},
+        {"_ZN2nn6socket13IsInitializedEv", socket_ready}, {"_ZN2nn6socket4ReadEiPvm", socket_read}, {"_ZN2nn6socket5WriteEiPKvm", socket_write},
         {"_ZN2nn6socket11GetPeerNameEiP8sockaddrPj", socket_down},
         {"_ZN2nn2oe17EnableCrashReportEv", nothing}, {"_ZN2nn2oe18DisableCrashReportEv", nothing},
         {"_ZN2nn2oe40SendServerMaintenanceOverlayNotificationENS_4time9PosixTimeES2_", nothing},
@@ -176,7 +231,7 @@ void *runtime_offline_override(const char *name) {
         {"_ZN2nn4bcat21DeliveryCacheProgressC1Ev", nothing}, {"_ZN2nn4bcat21DeliveryCacheProgressD1Ev", nothing},
         {"_ZN2nn4bcat24RequestSyncDeliveryCacheEPNS0_21DeliveryCacheProgressE", nifm_unavailable},
         {"_ZN2nn6socket10GetSockOptEiiiPvPj", socket_down}, {"_ZN2nn6socket10SetSockOptEiiiPKvj", socket_down},
-        {"_ZN2nn6socket11GetSockNameEiP8sockaddrPj", socket_down}, {"_ZN2nn6socket4PollEP6pollfdmi", socket_down},
+        {"_ZN2nn6socket11GetSockNameEiP8sockaddrPj", socket_down}, {"_ZN2nn6socket4PollEP6pollfdmi", socket_poll},
         {"_ZN2nn6socket4RecvEiPvmi", socket_down}, {"_ZN2nn6socket4SendEiPKvmi", socket_down}, {"_ZN2nn6socket5FcntlEiNS0_12FcntlCommandEz", socket_down},
         {"_ZN2nn6socket6AcceptEiP8sockaddrPj", socket_down}, {"_ZN2nn6socket6ListenEii", socket_down},
         {"_ZN2nn6socket6SelectEiPNS0_5FdSetES2_S2_PNS0_7TimeValE", socket_down}, {"_ZN2nn6socket6SendToEiPKvmiPK8sockaddrj", socket_down},
@@ -189,9 +244,9 @@ void *runtime_offline_override(const char *name) {
         {"_ZN2nn6socket4BindEiPKNS0_8SockAddrEj", socket_down},
         {"_ZN2nn6socket6SendToEiPKvmNS0_7MsgFlagEPKNS0_8SockAddrEj", socket_down},
         {"_ZN2nn6socket8RecvFromEiPvmNS0_7MsgFlagEPNS0_8SockAddrEPj", socket_down},
-        {"_ZN2nn6socket10SetSockOptEiNS0_5LevelENS0_6OptionEPKvj", socket_down}, {"_ZN2nn6socket5CloseEi", socket_down},
-        {"_ZN2nn6socket7EventFdEmNS0_12EventFdFlagsE", socket_down}, {"_ZN2nn6socket11EventFdReadEiPm", socket_down},
-        {"_ZN2nn6socket12EventFdWriteEim", socket_down},
+        {"_ZN2nn6socket10SetSockOptEiNS0_5LevelENS0_6OptionEPKvj", socket_down}, {"_ZN2nn6socket5CloseEi", socket_close},
+        {"_ZN2nn6socket7EventFdEmNS0_12EventFdFlagsE", socket_eventfd}, {"_ZN2nn6socket11EventFdReadEiPm", socket_eventfd_read},
+        {"_ZN2nn6socket12EventFdWriteEim", socket_eventfd_write},
         {"_ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm", random_bytes},
         {"_ZN2nn5prepo10PlayReportC1Ev", nothing}, {"_ZN2nn5prepo10PlayReport10SetEventIdEPKc", ok_result},
         {"_ZN2nn5prepo10PlayReport9SetBufferEPvm", ok_result}, {"_ZN2nn5prepo10PlayReport3AddEPKcl", ok_result},
