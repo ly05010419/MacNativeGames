@@ -1,0 +1,238 @@
+"""ns2_carry_list.py: Tears of the Kingdom's Switch 1 shader list carried over to its Nintendo Switch 2 Edition, each
+shader by where it sits in the game files, each bind state, vertex attribute and argument id as the NS2 Edition's runtime
+names and places them."""
+import importlib.util
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'games/totk/scripts'
+sys.path.insert(0, str(SCRIPTS))
+spec = importlib.util.spec_from_file_location('ns2_carry_list', SCRIPTS / 'ns2_carry_list.py')
+carry = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(carry)
+import shader_list as sl   # noqa: E402
+
+DEF = sl.DEFAULT_SUFFIX
+NAME = sl.NAME
+
+
+def bahs(sizes, total=None):
+    """An agl package whose binary table holds entries of these sizes."""
+    d = bytearray(0x400)
+    d[:4] = b'BAHS'
+    struct.pack_into('<3I', d, 20, 0x40, 0x40, 0x3c0)   # start, code pool size, code pool
+    at = 0x68
+    for size in sizes:
+        struct.pack_into('<I', d, at, size)
+        at += size
+    struct.pack_into('<II', d, 0x60, at - 0x60 if total is None else total, len(sizes))
+    return bytes(d)
+
+
+def reflected_program(inputs):
+    """A BNSH-like buffer with a program at 0x100 whose vertex reflection names these inputs."""
+    b = bytearray(0x600)
+    struct.pack_into('<Q', b, 0x100 + 8, 0x500)   # its vertex stage
+    struct.pack_into('<Q', b, 0x100 + 0x78, 0x200)   # its reflection
+    struct.pack_into('<Q', b, 0x200, 0x240)          # the vertex stage's
+    struct.pack_into('<Q', b, 0x240, 0x300)          # input dictionary
+    struct.pack_into('<Q', b, 0x240 + 0x38, 0x380)   # slot array
+    b[0x300:0x304] = b'_DIC'
+    struct.pack_into('<i', b, 0x304, len(inputs))
+    at = 0x400
+    for i, (name, slot) in enumerate(inputs.items()):
+        struct.pack_into('<Q', b, 0x308 + (i + 1) * 16 + 8, at)
+        struct.pack_into('<H', b, at, len(name))
+        b[at + 2:at + 2 + len(name)] = name.encode()
+        at += 2 + len(name) + 1
+        struct.pack_into('<i', b, 0x380 + 4 * i, slot)
+    return bytes(b)
+
+
+def translation(folder, key, slots, kinds, args, fout=None):
+    """A default translation: texture slots of these kinds; args {(kind, slot): argument id}."""
+    tex = {str(s): '*' for s in slots}
+    bindings = [{'msl_name': f'fp_t_tcb_{2 * (s + 4):X}', 'msl_type': f'{k}<float>', 'arg_id': args[('tex', s)],
+                 'kind': 'tex', 'reg': s} for s, k in zip(slots, kinds)]
+    bindings += [{'msl_name': f'fp_t_tcb_{2 * (s + 4):X}Smplr', 'msl_type': 'sampler', 'arg_id': a, 'kind': 'samp_tex',
+                  'reg': s} for (kind, s), a in args.items() if kind == 'samp_tex']
+    deps = {'tex': tex, 'img': {}, 'attr': {}, 'fout': fout or {}}
+    (Path(folder) / f'{key}-{DEF}_b.json').write_text(json.dumps({'deps': deps, 'bindings': bindings}))
+
+
+def state(attrs):
+    """The bytes of a pipeline key after its two names, with these vertex attributes {location: word}."""
+    s = bytearray(sl.SKEY_SIZE - 2 * NAME)
+    for loc, word in attrs.items():
+        struct.pack_into('<I', s, carry.ATTR - 2 * NAME + 4 * loc, word)
+    return bytes(s)
+
+
+def attrs_of(key):
+    b = bytes.fromhex(key)
+    return {i: w for i in range(16) if (w := struct.unpack_from('<I', b, carry.ATTR + 4 * i)[0])}
+
+
+def pipeline(vs, fs, attrs):
+    return sl.pipeline_key((vs.encode().ljust(NAME, b'\0') + fs.encode().ljust(NAME, b'\0') + state(attrs)).hex())
+
+
+class Layouts(unittest.TestCase):
+    def test_platform_tags_are_left_out_of_a_files_name(self):
+        self.assertEqual(carry.neutral('Effect/static.Nin_NX_NVN.esetb.byml.zs'), 'Effect/static.@.esetb.byml.zs')
+        self.assertEqual(carry.neutral('Effect/static.Nin_Ounce_NVN2.esetb.byml.zs'), 'Effect/static.@.esetb.byml.zs')
+
+    def test_an_agl_packages_binary_table_is_walked_entry_by_entry(self):
+        self.assertEqual(carry.bahs_entries(bahs([0x30, 0x28])), [0x78, 0xa8])
+
+    def test_a_table_that_does_not_walk_to_its_size_is_refused(self):
+        with self.assertRaises(ValueError):
+            carry.bahs_entries(bahs([0x30, 0x28], total=0x50))
+
+    def test_a_vertex_programs_inputs_are_read_by_name(self):
+        b = reflected_program({'sysPosAttr': 3, 'sysTexCoordAttr': 1})
+        self.assertEqual(carry.vertex_inputs(b, 0x100), {'sysPosAttr': 3, 'sysTexCoordAttr': 1})
+
+    def test_a_program_without_a_reflection_names_none(self):
+        self.assertIsNone(carry.vertex_inputs(bytes(0x600), 0x100))
+
+
+class BindStates(unittest.TestCase):
+    S1 = carry.Translation([0, 2, 6], ['texture2d', 'texturecube', 'texture2d_array'], {}, {})
+    NS2 = carry.Translation([0, 1, 5], ['texture2d', 'texturecube', 'texture2d_array'],
+                            {'tex': {'0': '*', '1': '*', '5': '*'}, 'img': {}, 'attr': {}, 'fout': {'0': 'float'}}, {})
+
+    def test_a_depth_slot_is_carried_by_its_rank(self):
+        deps = carry.carry_bind_state({'tex': {'0': '2d', '2': 'cube', '6': '2darray_depth'}}, self.S1, self.NS2)
+        self.assertEqual(deps, sl.canonical({'tex': {'0': '*', '1': '*', '5': '*_depth'}, 'img': {}, 'attr': {},
+                                             'fout': {'0': 'float'}}))
+
+    def test_a_shadow_map_variant_names_only_its_depth_slots(self):
+        # the Switch 1 seed names such a variant after its depth slots only (prepare_shader_seed.builtin_variants)
+        deps = carry.carry_bind_state({'tex': {'6': '2d_depth'}}, self.S1, self.NS2)
+        self.assertEqual(json.loads(deps)['tex'], {'0': '*', '1': '*', '5': '*_depth'})
+
+    def test_no_depth_texture_is_the_default_variant(self):
+        # the NS2 runtime takes a texture's kind from the sampling instruction: a cube or 3D one is no other variant there
+        self.assertIsNone(carry.carry_bind_state({'tex': {'0': '2d', '2': 'cube'}, 'attr': {'0': 'float'}}, self.S1, self.NS2))
+
+    def test_other_texture_counts_or_kinds_are_not_carried(self):
+        other = carry.Translation([0, 1, 5, 7], ['texture2d'] * 4, self.NS2.deps, {})
+        with self.assertRaisesRegex(carry.Uncarried, 'slot counts differ'):
+            carry.carry_bind_state({'tex': {'6': '2d_depth'}}, self.S1, other)
+        other = carry.Translation([0, 1, 5], ['texture2d'] * 3, self.NS2.deps, {})
+        with self.assertRaisesRegex(carry.Uncarried, 'kinds differ'):
+            carry.carry_bind_state({'tex': {'6': '2d_depth'}}, self.S1, other)
+
+    def test_storage_images_are_not_carried(self):
+        with self.assertRaises(carry.Uncarried):
+            carry.carry_bind_state({'tex': {'6': '2d_depth'}, 'img': {'0': {'type': 'r32ui', 'fmt': '1'}}}, self.S1, self.NS2)
+
+
+class Attributes(unittest.TestCase):
+    def test_attributes_move_to_their_inputs_locations(self):
+        moved = carry.move_attributes(state({0: 0x29, 3: 0x25}), {0: 8, 3: 12}, {0, 3})
+        self.assertEqual(moved, state({8: 0x29, 12: 0x25}))
+
+    def test_an_attribute_the_shader_does_not_read_stays(self):
+        self.assertEqual(carry.move_attributes(state({0: 0x29, 5: 0x2e}), {0: 8}, {0}), state({8: 0x29, 5: 0x2e}))
+
+    def test_an_input_the_ns2_program_lacks_is_not_carried(self):
+        with self.assertRaises(carry.Uncarried):
+            carry.move_attributes(state({0: 0x29, 3: 0x25}), {0: 8}, {0, 3})
+
+    def test_two_attributes_on_one_location_are_not_carried(self):
+        with self.assertRaises(carry.Uncarried):
+            carry.move_attributes(state({0: 0x29, 5: 0x2e}), {0: 5}, {0})
+
+
+class Rows(unittest.TestCase):
+    VS1, FS1, VS2, FS2 = 'a' * 64, 'b' * 64, 'c' * 64, 'd' * 64
+    DEPTH = '0123456789ab'   # a Switch 1 bind state with its slot 6 bound to a depth texture
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        (root / 's1').mkdir()
+        (root / 'ns2').mkdir()
+        translation(root / 's1', self.FS1, [0, 6], ['texture2d', 'texture2d'],
+                    {('tex', 0): 1, ('samp_tex', 0): 2, ('tex', 6): 3, ('samp_tex', 6): 4}, {'0': 'float'})
+        translation(root / 'ns2', self.FS2, [0, 4], ['texture2d', 'texture2d'],
+                    {('tex', 0): 5, ('samp_tex', 0): 6, ('tex', 4): 7, ('samp_tex', 4): 8}, {'0': 'float'})
+        s1 = carry.Side({'f|0|0|0': self.VS1, 'f|0|0|4': self.FS1}, {'f|0|0|0': {'aPos': 0, 'aUv': 1}})
+        ns2 = carry.Side({'f|0|0|0': self.VS2, 'f|0|0|4': self.FS2}, {'f|0|0|0': {'aPos': 2, 'aUv': 0, 'aNrm': 1}})
+        answers = {self.DEPTH: '{"attr":{},"fout":{"0":"float"},"img":{},"tex":{"0":"2d","6":"2d_depth"}}'}
+        self.carrier = carry.Carrier(s1, ns2, carry.Seed(root / 's1'), carry.Seed(root / 'ns2'), answers)
+        self.ns2_deps = sl.canonical({'tex': {'0': '*', '4': '*_depth'}, 'img': {}, 'attr': {}, 'fout': {'0': 'float'}})
+        self.fs2 = f'{self.FS2}-{sl.answers_suffix(sl.listed_answers(self.ns2_deps))}_b'
+        self.key1 = pipeline(f'{self.VS1}-{DEF}_b', f'{self.FS1}-{self.DEPTH}_b', {0: 0x29, 1: 0x100d})
+        self.key2 = pipeline(f'{self.VS2}-{DEF}_b', self.fs2, {2: 0x29, 0: 0x100d})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_render_pipeline_is_named_and_laid_out_as_the_ns2_runtime_does(self):
+        rows = self.carrier.rows({('R', self.key1): 'm'})
+        self.assertEqual(rows, {('R', self.key2): 'm'})
+        self.assertEqual(attrs_of(self.key2), {0: 0x100d, 2: 0x29})
+        self.assertEqual(self.carrier.v_rows, {(self.FS2, self.ns2_deps)})
+
+    def test_tile_reads_and_border_colours_take_the_ns2_argument_ids(self):
+        rows = self.carrier.rows({('T', self.key1, '3:1;'): 't',
+                                  ('B', self.key1, '-', '4:7:0x1p-1,0x1p-1,0x1p-1,0x1p-1;'): 'm'})
+        self.assertEqual(rows, {('T', self.key2, '7:1;'): 't', ('B', self.key2, '-', '8:7:0x1p-1,0x1p-1,0x1p-1,0x1p-1;'): 'm'})
+
+    def test_an_argument_id_without_a_counterpart_leaves_the_row_out(self):
+        self.assertEqual(self.carrier.rows({('T', self.key1, '9:1;'): 't'}), {})
+
+    def test_compute_and_shader_rows_name_the_ns2_shader(self):
+        rows = self.carrier.rows({('C', f'{self.FS1}-{DEF}_b'): 'm', ('S', f'{self.FS1}-{self.DEPTH}_b', '1'): 't'})
+        self.assertEqual(rows, {('C', f'{self.FS2}-{DEF}_b'): 'm', ('S', self.fs2, '1'): 't'})
+
+    def test_a_shader_with_no_ns2_counterpart_leaves_the_row_out(self):
+        key = pipeline(f'{"e" * 64}-{DEF}_b', f'{self.FS1}-{DEF}_b', {})
+        self.assertEqual(self.carrier.rows({('R', key): 'm'}), {})
+
+    def test_a_programs_shaders_go_to_the_ns2_program_at_its_position(self):
+        # the Switch 1 fragment shader FS1 is also in program h, whose NS2 counterpart is another binary (FS4): the row of
+        # program f's pair is carried to NS2 program f only (2026-12-10: 25,195 of 60,926 rows first carried were pairs of
+        # BNSH shaders no NS2 program binds together; the game binds a BNSH program whole)
+        vs3, vs4, fs4 = 'e' * 64, '1' * 64, '2' * 64
+        c = self.programs({'f|0|0|0': self.VS1, 'f|0|0|4': self.FS1, 'h|0|0|0': vs3, 'h|0|0|4': self.FS1},
+                          {'f|0|0|0': self.VS2, 'f|0|0|4': self.FS2, 'h|0|0|0': vs4, 'h|0|0|4': fs4})
+        row = ('R', pipeline(f'{self.VS1}-{DEF}_b', f'{self.FS1}-{DEF}_b', {0: 0x29}))
+        self.assertEqual(c.rows({row: 'm'}), {('R', pipeline(f'{self.VS2}-{DEF}_b', f'{self.FS2}-{DEF}_b', {0: 0x29})): 'm'})
+
+    def test_shaders_no_program_binds_together_pair_by_their_counterparts(self):
+        # agl's BAHS entries: one stage each, made into programs at run time
+        c = self.programs({'x|bahs|0|0': self.VS1, 'x|bahs|1|0': self.FS1}, {'x|bahs|0|0': self.VS2, 'x|bahs|1|0': self.FS2})
+        row = ('R', pipeline(f'{self.VS1}-{DEF}_b', f'{self.FS1}-{DEF}_b', {0: 0x29}))
+        self.assertEqual(c.rows({row: 'm'}), {('R', pipeline(f'{self.VS2}-{DEF}_b', f'{self.FS2}-{DEF}_b', {0: 0x29})): 'm'})
+
+    def programs(self, s1, ns2):
+        """A carrier for these positions, every vertex shader reading one input at location 0 in both games."""
+        inputs = {p: {'aPos': 0} for p, k in s1.items() if p.endswith('|0') and k != self.FS1}
+        root = Path(self.tmp.name)
+        return carry.Carrier(carry.Side(s1, inputs), carry.Side(ns2, dict(inputs)), carry.Seed(root / 's1'),
+                             carry.Seed(root / 'ns2'), {})
+
+    def test_the_written_list_keeps_its_key_rule_and_the_bind_states_it_names(self):
+        import ns2_shader_corpus as corpus
+        path = Path(self.tmp.name) / 'games/totk2/assets/shader_list.tsv'
+        path.parent.mkdir(parents=True)
+        path.write_text('# a header\n' + f'{corpus.KEY_RULE_HEADER}{corpus.KEY_RULE}\n')
+        rows = self.carrier.rows({('R', self.key1): 'm'})
+        carry.write_list(path, rows, self.carrier.v_rows)
+        self.assertEqual(corpus.list_key_rule(path), corpus.KEY_RULE)
+        lst = sl.ShaderList.load(path)
+        self.assertEqual(lst.warm, {('R', self.key2): 'm'})
+        self.assertTrue(all(lst.knows(row) for row in lst.warm))
+        self.assertTrue(path.read_text().startswith('# a header\n'))
+
+
+if __name__ == '__main__':
+    unittest.main()

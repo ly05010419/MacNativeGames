@@ -94,5 +94,31 @@ class DictionaryCompressed(unittest.TestCase):
         self.assertEqual(len(found), 1)
 
 
+class ShaderFiles(unittest.TestCase):
+    """The files the corpus reads: every one that holds a Nintendo shader resource, in each Switch 2 game's layout."""
+
+    class FakeSource:
+        def __init__(self, names):
+            self.files = dict.fromkeys(names)
+
+    def test_tears_of_the_kingdoms_ui_layout_archives_are_read(self):
+        # Tears of the Kingdom NS2 keeps its UI layouts' shaders (bgsh/__ArchiveShader.bnsh) in UI/LayoutArchive, not in
+        # Layout/ as Bananza does: 141 + 73 shaders, in no seed before 2026-12-10; its other UI files hold none.
+        names = ['UI/LayoutArchive/Common.Product.140.Nin_Ounce_NVN2.blarc.zs',
+                 'UI/LayoutArchive/Title.Product.140.Nin_Ounce_NVN2.blarc.zs',
+                 'Layout/Boot.Nin_Ounce_NVN2.blarc.zs', 'Shader/material.Product.140.product.Nin_Ounce_NVN2.bfsha.zs',
+                 'UI/ScreenParam/Title.engine__UIScreenParam.bgyml', 'Font/Font.Nin_Ounce_NVN2.bfarc.zs',
+                 'Env/GameScene.Nin_Ounce_NVN2.genvb.zs']
+        self.assertEqual(corpus.nintendo_files(self.FakeSource(names)),
+                         ['Layout/Boot.Nin_Ounce_NVN2.blarc.zs', 'Shader/material.Product.140.product.Nin_Ounce_NVN2.bfsha.zs',
+                          'UI/LayoutArchive/Common.Product.140.Nin_Ounce_NVN2.blarc.zs',
+                          'UI/LayoutArchive/Title.Product.140.Nin_Ounce_NVN2.blarc.zs'])
+
+    def test_rekeying_reads_the_same_files_as_the_corpus(self):
+        rekey = (SCRIPTS / 'ns2_rekey.py').read_text()
+        self.assertIn('corpus.nintendo_files(src)', rekey)
+        self.assertNotIn("'Layout/'", rekey, 'one list of the folders that hold shaders: ns2_shader_corpus.nintendo_files')
+
+
 if __name__ == '__main__':
     unittest.main()

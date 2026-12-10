@@ -413,8 +413,28 @@ frame (5.4). Open:
 - **Shaders.** 83 of its 26,396 shaders have no translation (80 vertex, 2 fragment, 1 compute; the seed log
   `ns2-seed-tk2.log`): 81 stop at Ampere instruction 0x310, 1 at subgroup builtins in a vertex shader, 1 at an argument out
   of range in the translator. 4 of them were drawn in that run, and their draws were skipped.
-- **No pipeline list yet**, so no pipeline archive: 738 render pipelines and 60 shader libraries were built after it reached
-  the world (9 and 7 of them after its first 10 s there); 26 frames took 100 ms or more, the longest 3.7 s.
+- **Pipelines: carried from the Switch 1 list.** With no list it had no pipeline archive: 738 render pipelines and 60 shader
+  libraries were built after it reached the world (9 and 7 of them after its first 10 s there); 26 frames took 100 ms or
+  more, the longest 3.7 s. Its shaders are Nintendo's Switch 2 builds of the Switch 1 game's, each where the Switch 1
+  build sits (the same file without its platform tag, BNSH file, program and stage; agl's BAHS entries; the modules'
+  BNSH files by name: 101,629 Switch 1 and 101,545 NS2 program stages), so `games/totk/scripts/ns2_carry_list.py`
+  carries the Switch 1 list's rows to the NS2 shaders at the same places: bind states by depth slot rank (the NS2 runtime
+  names a variant by the default translation's deps with the depth slots marked), vertex attributes to the NS2 inputs of
+  the same name, T and B argument ids by texture slot, a program's two shaders to the NS2 program at that position only
+  (pairing each shader by all its places first carried 25,195 pairs no NS2 program has, 41% of the rows; the Switch 1
+  list has 494). A row it cannot carry the same way is left out (72 rows, each with its reason). Written to
+  `games/totk2/assets/shader_list.tsv`: R 32,854, T 2,201, B 827, C 76, S 61 and the 1,687 bind states they name. Of the
+  first run's played rows: R 1,011 / 1,031, T 52 / 55, B 18 / 18. Two more gaps the seed had: `ns2_shader_corpus.py`
+  reads `UI/LayoutArchive` (163 shaders of its UI layouts, 139 of them drawn in that run, in no seed before), and
+  `prepare_ns2_seed.py` lists a compute pipeline for every compute variant it makes, as `prepare_shader_seed.py` does
+  (261; before, none, so every compute pipeline was built in play; Bananza's and Pokopia's archives, with the 51 and 22
+  compute pipelines of their lists for 206 and 535 compute shaders, get theirs at their next update). Same save, same
+  place, a fresh shader cache (2026-12-10: `ns2-lookout-4`, the first start after packaging, and `ns2-lookout-5`, the
+  second; Switch 1 `s1-lookout-2` and `-3`): pipelines built after reaching the world 738 → 17 and 16, shader libraries
+  60 → 3 (Switch 1: 5 and 0); frames of 100 ms or more after reaching the world 26 → 6 (Switch 1: 4), the longest
+  3,714 → 770 and 309 ms (Switch 1: 198 ms); the wait for the title 29.0 → 21.6 and 19.0 s (Switch 1: 24.3 and
+  13.6 s), its warm-up building 36,044 pipelines from a 2,058 MB archive of 4,689 files (4,910 files opened; Switch 1:
+  33,029 pipelines, 4,999 files opened).
 
 ## HDR and late image stores
 

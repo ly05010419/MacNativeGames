@@ -353,9 +353,28 @@ def scan_nintendo(root, path):
 
 
 def nintendo_files(src):
-    """The files of a RomFS that hold Nintendo's shader resources."""
-    return sorted(f for f in src.files if f.startswith(('Shader/', 'Lib/', 'Effect/', 'Layout/'))
+    """The files of a RomFS that hold Nintendo's shader resources. UI/LayoutArchive: Tears of the Kingdom NS2's UI layouts
+    (bgsh/__ArchiveShader.bnsh in Common and Title, 141 + 73 shaders; in no seed before 2026-12-10), where Bananza has
+    Layout/. ns2_rekey.py reads the same files."""
+    return sorted(f for f in src.files if f.startswith(('Shader/', 'Lib/', 'Effect/', 'Layout/', 'UI/LayoutArchive/'))
                   and f.endswith(('.zs', '.bnsh', '_nvn2_shader.bin')))
+
+
+def corpus_stages(path):
+    """key -> NVN stage (stage_of) of every shader of a corpus write_corpus wrote."""
+    stages = {}
+    with open(path, 'rb') as f:
+        head = f.read(12)
+        if len(head) != 12 or head[:8] != CORPUS_MAGIC:
+            raise ValueError(f'{path}: not a shader corpus')
+        for _ in range(struct.unpack_from('<I', head, 8)[0]):
+            st, nc, nk, nl = struct.unpack('<IIIH', f.read(14))
+            f.seek(nl, 1)
+            ctl, code = f.read(nc), f.read(nk)
+            if len(ctl) != nc or len(code) != nk:
+                raise ValueError(f'{path}: truncated shader corpus')
+            stages[shader_key(ctl, code)] = st
+    return stages
 
 
 def write_corpus(path, shaders):

@@ -85,5 +85,49 @@ class GameShaderKeys(unittest.TestCase):
         self.assertIn("if not set(keys) <= set(identity['keys']):", text)
 
 
+class ComputePipelines(unittest.TestCase):
+    """The seed lists a compute pipeline for every compute variant it makes, as Tears of the Kingdom's prepare_shader_seed.py
+    does: the packaging's pipeline archive and the warm-up make them (before 2026-12-10 a Switch 2 seed listed none, and
+    every compute pipeline was made in play)."""
+    CS, PS, BARE = '5' * 64, '1' * 64, '9' * 64
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        for key, suffixes in ((self.CS, ('b7530f698e76', 'de54a198dbf6')), (self.PS, ('b7530f698e76',)), (self.BARE, ('b7530f698e76',))):
+            (self.dir / f'{key}.variants').write_text(json.dumps([{'variant': f'{key}-{s}', 'deps': {}} for s in suffixes]))
+            for s in suffixes:
+                if key != self.BARE:   # a variant the seed did not publish has no library source
+                    (self.dir / f'{key}-{s}_b.metal').write_text('kernel')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_every_published_compute_variant_has_its_row(self):
+        rows = seed.compute_rows(self.dir, {self.CS, self.BARE})
+        self.assertEqual(rows, [f'C\t{self.CS}-b7530f698e76_b', f'C\t{self.CS}-de54a198dbf6_b'])
+
+    def test_a_name_that_is_no_variant_is_never_read(self):
+        bad = f'{self.CS}-b7530f698e7'   # 11 digits: a name the seed never makes, its library source there all the same
+        (self.dir / f'{bad}_b.metal').write_text('kernel')
+        index = self.dir / f'{self.CS}.variants'
+        index.write_text(json.dumps(json.loads(index.read_text()) + [{'variant': bad, 'deps': {}}]))
+        self.assertNotIn(f'C\t{bad}_b', seed.compute_rows(self.dir, {self.CS}))
+
+    def test_the_corpus_says_which_shaders_are_compute(self):
+        import ns2_shader_corpus as corpus
+        ctl, code = bytes(range(256)) * (corpus.CTL_SIZE // 256 + 1), b'\x01\x02\x03\x04' * 8
+        ctl = ctl[:corpus.CTL_SIZE]
+        path = self.dir / 'corpus.bin'
+        corpus.write_corpus(path, {'a': (5, ctl, code, 'Shader/a'), 'b': (1, ctl, code + b'\0' * 4, 'Shader/b')})
+        self.assertEqual(corpus.corpus_stages(path), {corpus.shader_key(ctl, code): 5, corpus.shader_key(ctl, code + b'\0' * 4): 1})
+
+    def test_the_manifest_lists_them(self):
+        source = (SCRIPTS / 'prepare_ns2_seed.py').read_text()
+        self.assertTrue("compute_rows(staging, compute)" in source, 'prepare_ns2_seed.py main lists no compute pipelines')
+        self.assertFalse("write_text('# NS2 startup shaders; render pipelines come from the shared list.\\n')" in source,
+                         'the seed manifest is still only a comment')
+
+
 if __name__ == '__main__':
     unittest.main()

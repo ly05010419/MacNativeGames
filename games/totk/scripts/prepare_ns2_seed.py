@@ -30,7 +30,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prepare_shader_seed import CHAIN, shader_key_scope, record_verified   # noqa: E402
-from ns2_shader_corpus import KEY_RULE, list_key_rule   # noqa: E402  (the key rule the seed's keys are made with; update_runtime.py checks it)
+from ns2_shader_corpus import KEY_RULE, corpus_stages, list_key_rule   # noqa: E402  (the key rule the seed's keys are made with; update_runtime.py checks it)
 
 VARIANTS = re.compile(r'^[0-9a-f]{64}\.variants$')
 VARIANT = re.compile(r'^[0-9a-f]{64}-[0-9a-f]{12}$')
@@ -204,6 +204,27 @@ def seed_unchanged(out, files, inputs):
         return False
 
 
+COMPUTE = 5   # ns2_shader_corpus.py stage_of
+
+
+def compute_rows(seed, compute):
+    """'C <variant>_b' for every compute variant the seed folder holds (compute: the keys of the game's compute shaders):
+    as Tears of the Kingdom's seed (prepare_shader_seed.py) lists a compute pipeline for each compute variant it makes,
+    so the packaging's pipeline archive (build_app.mac_pipelines) and the warm-up before the title make them. Before
+    2026-12-10 a Switch 2 seed listed none and every compute pipeline was made in play (26 in three minutes of Tears of
+    the Kingdom NS2; Switch 1's seed lists 246)."""
+    rows = []
+    for key in sorted(compute):
+        index = seed / f'{key}.variants'
+        if not index.is_file():
+            continue
+        for entry in json.loads(index.read_text()):
+            name = entry.get('variant') if isinstance(entry, dict) else None
+            if isinstance(name, str) and VARIANT.match(name) and (seed / f'{name}_b.metal').is_file():
+                rows.append(f'C\t{name}_b')
+    return rows
+
+
 def seed_files(cache, verified=None):
     """name -> path for the translations of the seed cache: each shader's index and the variants it lists; with verified
     (the variants the seed run checked against its runtime's requests or made), only those, and indexes -> the entries left
@@ -341,9 +362,13 @@ def main():
         os.link(src, staging / name) if src.stat().st_dev == staging.stat().st_dev else shutil.copy2(src, staging / name)
     scope = shader_key_scope(keys, v, romfs_sha)
     (staging / 'shader-keys.json').write_text(json.dumps(scope, separators=(',', ':')) + '\n')
-    # Unlike the shaders, a complete render-pipeline description needs the game's bind state. NS2 starts without
-    # recorded pipeline rows; the shared list adds real rows as the game is played (never invent descriptors).
-    (staging / 'pso_manifest.tsv').write_text('# NS2 startup shaders; render pipelines come from the shared list.\n')
+    # A compute pipeline is its shader alone: one for every compute variant of the seed. A render pipeline needs the game's
+    # bind state, so those come from the shared list's recorded rows (never invent descriptors).
+    compute = {key for key, stage in corpus_stages(corpus).items() if stage == COMPUTE}
+    rows = compute_rows(staging, compute)
+    (staging / 'pso_manifest.tsv').write_text('# The seed\'s compute pipelines; render pipelines come from the shared list.\n'
+                                              + ''.join(row + '\n' for row in rows))
+    print(f'pso_manifest.tsv: {len(rows)} compute pipelines of the seed\'s variants', flush=True)
     report = dict(schema=1, chain=CHAIN, shader_key_rule=KEY_RULE, version=v, game=v, source_romfs_sha256=romfs_sha,
                   translation_context_sha256=context,
                   nvn_depth_mode=a.depth_mode,
