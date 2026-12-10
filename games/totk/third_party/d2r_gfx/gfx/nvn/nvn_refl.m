@@ -85,8 +85,21 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
         if ([cmp isKindOfClass:[NSArray class]]) for (NSNumber *n in cmp) { int r = [n intValue]; if (r >= 0 && r < 128) o->compare[r >> 6] |= UINT64_C(1) << (r & 63); }
         NSDictionary *dr = j[@"drv_reads"];
         if ([dr isKindOfClass:[NSDictionary class]]) { o->drv_read[0] = dr[@"0"] != nil; o->drv_read[2] = dr[@"2"] != nil; }
+        /* The translator lists the words it found no fill for ("c0+0x4", "c0 dynamic index"), judged by its own copy of the
+           replay's table; a listed word the replay fills (nvn_drv_word_filled) is dropped, any other entry still refuses the
+           shader. Stage numbers as the warm-up's (vs 0, ps 1, cs 5); another stage keeps the translator's verdict. */
         NSArray *uf = j[@"drv_unfillable"];
-        if ([uf isKindOfClass:[NSArray class]] && uf.count) FAIL("运行时读驱动段的回放层填不了的位置：%s", [[uf componentsJoinedByString:@" "] UTF8String]);
+        if ([uf isKindOfClass:[NSArray class]] && uf.count) {
+            NSString *sn = j[@"stage"];
+            int st = [sn isEqual:@"vs"] ? 0 : [sn isEqual:@"ps"] ? 1 : [sn isEqual:@"cs"] ? 5 : -1;
+            NSMutableArray *left = [NSMutableArray array];
+            for (id u in uf) {
+                const char *s = [u isKindOfClass:[NSString class]] ? [(NSString *)u UTF8String] : "";
+                int bank = -1; unsigned off = 0; char tail = 0;
+                if (st < 0 || sscanf(s, "c%d+0x%x%c", &bank, &off, &tail) != 2 || !nvn_drv_word_filled(st, bank, off)) [left addObject:[u description]];
+            }
+            if (left.count) FAIL("运行时读驱动段的回放层填不了的位置：%s", [[left componentsJoinedByString:@" "] UTF8String]);
+        }
         NSString *c1 = j[@"c1"];
         if (c1.length % 2 || c1.length / 2 > 4096) FAIL("c1 长 %lu 字节，超上限或不成对", (unsigned long)c1.length / 2);
         if (c1.length && !(o->c1 = malloc(c1.length / 2))) FAIL("c1 的 %lu 字节分配失败", (unsigned long)c1.length / 2);

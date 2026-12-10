@@ -53,6 +53,34 @@ typedef struct {
     uint8_t *c1;             // c1 常数段原样（B）：c1_len 字节，nvn_refl_from_json malloc（没有时 NULL），持有者释放（NvShader dealloc）| c1 constant segment as-is (B): c1_len bytes, malloc'd by nvn_refl_from_json (NULL without one), freed by its holder (NvShader's dealloc). It was a 4 KB array in every shader: Ocarina of Time 2026-11-16, 24,846 shaders, about 100 MB (mk8d's layer did the same first)
 } nvn_refl;
 
+/* The words of the NVN driver segments c0 / c2 the replay fills for a shader (nvn_mtl.m driver_bank_fill, and the copies of
+   an indirect dispatch's counts), by the byte offset of the 32-bit word; every other word reads 0. stage: the host's
+   numbering (0 vertex, 1 fragment, 3 task, 4 mesh, 5 compute). c0: the stage's storage buffer table {address, size} at
+   0x110 / 0x510 / 0x670 / 0x770 / 0x310, the vertex point-size limit at 0x610, compute's thread-group counts {x, y, z} at
+   0x200 and its uniform buffer table at 0x210. NVN2 compute shaders read the counts at 0x4 (seedds/nxnative dmsh_abi.h
+   DMSH_C0_DISPATCH_NVN2; Tears of the Kingdom NS2's f841011d numbers its groups gy * c0[0x4] + gx): the replay writes them
+   there in every game, but they count as filled only in a Switch 2 game, what a Switch 1 shader would read there being
+   unknown. c2: the combined (0x20), separate texture (0x168) and sampler (0x568) handle tables. One table for the
+   load-time scan of the MSL (drv_scan) and for the reflection's list of words the translator found unfilled
+   (nvn_refl_from_json): the translator decides from a copy of its own (tools/totk_xlate/Service.cs DrvFillC0), which went
+   without the NVN2 counts and so refused Tears of the Kingdom NS2's shader (2026-12-10). */
+static inline int nvn_drv_word_filled(int stage, int bank, unsigned off) {
+    if (bank == 2) return (off >= 0x20 && off < 0x120) || (off >= 0x168 && off < 0x968);
+    if (bank != 0) return 0;
+    switch (stage) {
+    case 0: return (off >= 0x110 && off < 0x210) || off == 0x610;
+    case 1: return off >= 0x510 && off < 0x610;
+    case 3: return off >= 0x670 && off < 0x770;
+    case 4: return off >= 0x770 && off < 0x870;
+#ifdef GAME_NS2
+    case 5: return (off >= 0x4 && off < 0x10) || (off >= 0x200 && off < 0x410);
+#else
+    case 5: return off >= 0x200 && off < 0x410;
+#endif
+    default: return 0;
+    }
+}
+
 #ifdef __OBJC__
 #import <Foundation/Foundation.h>
 // 成功 0；失败返回非 0 并把原因写进 err（未知绑定类型、超定长上限、字段缺失）

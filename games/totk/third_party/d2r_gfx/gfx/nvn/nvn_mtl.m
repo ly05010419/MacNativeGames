@@ -8550,20 +8550,12 @@ void mtl_variant_stats(uint64_t *n, uint64_t *ns, uint64_t *pre, uint64_t *bg, u
    (scripts/shader_service.py drv_reads) matched only fragment shaders (fp_c0) until 2026-10-15, so every vertex and compute
    shader that reads c0 was given the all-zero segment: compute shaders saw 0 thread groups (the occlusion-culling kernel
    ce4993a0 then put all its cells into the first row and left the other 17 rows 0 -- every occlusion query failed and NPCs
-   vanished), vertex shaders a point-size limit of 0, and both 0 for the base addresses they add offsets to. Words the replay
-   fills (encode_args): c0 storage-buffer table at 0x110 (vertex) / 0x310 (compute) / 0x510 (fragment), 16 bytes per slot
-   {address, size}; compute thread-group counts {x, y, z} at 0x200 and uniform-buffer table at 0x210; vertex point-size
-   limit at 0x610; c2 texture / sampler handle tables. Anything else reads 0 and is reported. */
+   vanished), vertex shaders a point-size limit of 0, and both 0 for the base addresses they add offsets to. The words the
+   replay fills (encode_args) are nvn_refl.h nvn_drv_word_filled, which the reflection's check uses as well; the scan sees
+   which vec4 a read indexes, not its components, so a vec4 with a filled word passes. Anything else reads 0 and is reported. */
 static int drv_fillable(int stage, int bank, unsigned off) {
-    if (bank == 2) return (off >= 0x20 && off < 0x120) || (off >= 0x168 && off < 0x968);
-    switch (stage) {
-    case 0: return (off >= 0x110 && off < 0x210) || off == 0x610;
-    case 1: return off >= 0x510 && off < 0x610;
-    case 3: return off >= 0x670 && off < 0x770;
-    case 4: return off >= 0x770 && off < 0x870;
-    case 5: return off < 0x10 || (off >= 0x200 && off < 0x410);
-    default: return 0;
-    }
+    for (unsigned w = 0; w < 16; w += 4) if (nvn_drv_word_filled(stage, bank, off + w)) return 1;
+    return 0;
 }
 /* rw from the MSL's own stores (2026-10-16, the title mural): nvn_pool_sources.m nvn_refl_mark_stores since 2026-11-18, so
    the packaging tool (games/oot/tools/pool_sources_list.m) marks the bindings exactly as the runtime does before the pool
