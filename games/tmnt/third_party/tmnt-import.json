@@ -365,7 +365,7 @@
       "origin": "games/ssbu/runtime/romfs.c",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "a533f5994db732751bace464b7ff3e1e8643abab",
-      "sha256": "95b1b9b03f4a65a8274816f0b278e0eed6f5e18af776c40018052b65e22129cf"
+      "sha256": "e31958d6912176ab880b77a6ee6a470822b47b3dd8dc17178e4631b16565eca8"
     },
     "runtime/romfs_path.h": {
       "origin": "games/ssbu/runtime/romfs_path.h",
