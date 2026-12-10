@@ -26,7 +26,7 @@ static void rp_end(void) {} static void blit_close(void) {} static void rs_sync(
 static void pt_mark(id cb,char kind,id pass) {(void)cb;(void)kind;(void)pass;}
 static void es_reset(void) {} static void args_dirty_all(void) {}
 static void m4_end(id en) {[en endEncoding];}
-static void gpu_owned_mark(uint64_t serial) {assert(serial==42);marked++;}
+static void gpu_written(uint64_t serial) {assert(serial==42);marked++;}   /* nvn_mtl.m: a copy into a texture marks it GPU-written (it also drops a write-back stage taken before) */
 // PRODUCTION_COPY
 static id<MTLTexture> texture(MTLPixelFormat format,int array,int mip,int render) {
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:16 height:12 mipmapped:mip];

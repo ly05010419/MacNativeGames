@@ -4138,8 +4138,14 @@ static totk_serial_set g_dead_serial;   // serial -> (void *)1 once finalized
 static totk_serial_set g_gpu_owned;
 static _Atomic uint64_t g_owned_gen = 1;   // TOTK: bumped whenever a serial joins g_gpu_owned (entries are never removed)
 static void pkg_owned_locked(uint64_t k);
-static void gpu_owned_mark(uint64_t k) { pthread_mutex_lock(&g_smu); int had = totk_serial_has(&g_gpu_owned, k); if (!had) { totk_serial_add(&g_gpu_owned, k); atomic_fetch_add(&g_owned_gen, 1); pkg_owned_locked(k); } pthread_mutex_unlock(&g_smu);
+static void wb_stage_stale_locked(uint64_t k);   // with g_wb below
+static void gpu_owned_mark_ex(uint64_t k, int not_render) {
+    pthread_mutex_lock(&g_smu); int had = totk_serial_has(&g_gpu_owned, k); if (!had) { totk_serial_add(&g_gpu_owned, k); atomic_fetch_add(&g_owned_gen, 1); pkg_owned_locked(k); }
+    if (not_render) wb_stage_stale_locked(k);
+    pthread_mutex_unlock(&g_smu);
 }
+static void gpu_owned_mark(uint64_t k) { gpu_owned_mark_ex(k, 0); }   /* a rendering into it */
+static void gpu_written(uint64_t k) { gpu_owned_mark_ex(k, 1); }   /* any other GPU write into it: copy, clear, storage image */
 static int gpu_owned(uint64_t k) { pthread_mutex_lock(&g_smu); int d = totk_serial_has(&g_gpu_owned, k); pthread_mutex_unlock(&g_smu); return d; }
 
 static uint64_t *g_dead_put; static int g_dead_put_n, g_dead_put_cap; static uint64_t g_dead_put_total;
@@ -4309,16 +4315,34 @@ static void pkg_owned_locked(uint64_t k) {
    the rendering (then the CPU's bytes are newer). Runtime switch: TOTK_INPUT_FILE "flag writeback 0|1" (default 1). */
 typedef struct { tex_t t; uint64_t stamp; uint64_t frame; void *obj; uint8_t *snap; uint32_t snap_n; BOTW_WB_ENT_FIELDS } wb_ent;   // snap: the texture's own bytes when the rendering was noted (small targets only)
 static nvn_hmap g_wb = {.klen = 8};   // serial -> wb_ent * (g_smu): rendered since the last write-back
+/* Write-back staging (nvn_obj.h; "Write-back staging" near the end of this file) copies a rendering into its stage at the
+   end of the command buffer that rendered it. A copy, clear or storage-image write into the same texture after that
+   copy (in a later command buffer) leaves the stage older than the texture: its write-back then reads the texture back,
+   as before staging (that read-back runs behind the write on the same queue). A command buffer that renders the texture
+   copies it at its end, after every write in it, so a write there needs no mark (wb_note gave the entry that command
+   buffer's fence: it is not staged until that copy); nor do renderings, for the same reason. g_smu held. */
+static _Atomic uint64_t g_wb_stage_stale;
+static void wb_stage_stale_locked(uint64_t k) {
+    if (!g_wb.n) return;
+    wb_ent *e = nvn_hm_get(&g_wb, &k);
+    if (!e || !WB_STAGED(e)) return;
+    e->stage_fence = 0;
+    uint64_t n = atomic_fetch_add(&g_wb_stage_stale, 1) + 1;
+    if (n <= 8 || n % 500 == 0) MLOG("[writeback] ser=%llu %ux%u nvnfmt=%#x written by the GPU (copy, clear or storage) after its stage copy: read back instead (%llu so far)",
+                                     (unsigned long long)k, e->t.d.width, e->t.d.height, e->t.d.format, (unsigned long long)n);
+}
 static _Atomic int g_wb_on = 1;
 static _Atomic int g_wb_fence_small = -1;   // -1: from TOTK_WB_FENCE_SMALL; "flag wb_fence_small 0|1" switches it while the game runs
 static int wb_fence_small_on(void);
+static _Atomic int g_wb_ready_nolock = -1;   // -1: from TOTK_WB_READY_NOLOCK; "flag wb_ready_nolock 0|1" (wb_write_list)
+static int wb_ready_nolock_on(void);
 static void wb_drop_all(void);
 static void wb_write_list(wb_ent **list, int nl, int force);
 /* TOTK: fill the driver segment c0 for vertex and compute shaders (thread-group counts, uniform / storage address tables,
    point size limit; see drv_scan). TOTK_DRV_FILL=0 or "flag drvfill 0" gives them the old all-zero segment (A/B only). */
 static _Atomic int g_drvfill_on = -1;
 static int drvfill_on(void) { int v = atomic_load(&g_drvfill_on); if (v < 0) { const char *e = getenv("TOTK_DRV_FILL"); v = !(e && !strcmp(e, "0")); atomic_store(&g_drvfill_on, v); } return v; }
-static uint64_t g_wb_done, g_wb_skip_cpu, g_wb_skip_fmt, g_wb_bytes;
+static _Atomic uint64_t g_wb_done, g_wb_skip_cpu, g_wb_skip_fmt, g_wb_bytes;   /* atomic: a ready list (wb_write_list) runs outside the replay section */
 /* TOTK diagnostics for the game's occlusion culling (a 256x144 occluder depth pass, then one SAMPLES_PASSED query per
    candidate object with a bounding-sphere proxy; an object whose query reports 0 is not drawn): "flag occl_visible 1"
    reports every query as visible (if a vanished object comes back, the culling decided it); "querylog <frames>" logs
@@ -4599,9 +4623,8 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "deferred")) { extern void nvn_set_deferred_binds(int on); nvn_set_deferred_binds(v); return; }
     if (!strcmp(name, "framewait")) { extern void nvn_set_framewait(int on); nvn_set_framewait(v); return; }
     if (!strcmp(name, "sync_lag")) { extern void nvn_set_sync_lag(int on); nvn_set_sync_lag(v); return; }
-#ifdef GAME_BOTW
     if (!strcmp(name, "wb_staged_nowait")) { extern void botw_wb_set_staged_skip(int on); botw_wb_set_staged_skip(v); return; }
-#endif
+    if (!strcmp(name, "wb_ready_nolock")) { (void)wb_ready_nolock_on(); atomic_store(&g_wb_ready_nolock, v != 0); MLOG("[flag] wb_ready_nolock = %d", v != 0); return; }
     if (!strcmp(name, "uncapped_interval")) { extern void nvn_set_uncapped_interval(int on); nvn_set_uncapped_interval(v); return; }
     if (!strcmp(name, "taa_dump")) { taa_dump_arm(v); return; }   // TOTK_TAA_DUMP: the next v anti-aliased frames (1: three)
     if (!strcmp(name, "taa_fast")) { taa_set_fast(v < 0 ? !taa_fast_enabled() : v); MLOG("[flag] taa_fast = %d", taa_fast_enabled()); return; }   // edge smoothing's resolve, for in-session A/B
@@ -4632,7 +4655,7 @@ static void wb_ent_free(wb_ent *e) { if (!e) return; if (e->obj) { defer_obj_rel
    (targets up to 256 KiB), a walk near the reported spot skipped none of 244 write-backs instead of 12. */
 enum { WB_SNAP_MAX = 256 * 1024 };
 static int wb_exact_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_WB_EXACT"); v = !(e && !strcmp(e, "0")); } return v; }
-static uint64_t g_wb_exact_rescued;
+static _Atomic uint64_t g_wb_exact_rescued;
 int totk_wb_fence_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_WB_FENCE"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("TOTK_WB_FENCE=0: write-backs wait for all submitted GPU work"); } return v; }
 static void wb_snap(wb_ent *e) {
     if (!wb_exact_on() || !e->t.mem || e->t.L.size > WB_SNAP_MAX) { free(e->snap); e->snap = NULL; e->snap_n = 0; return; }
@@ -4893,19 +4916,42 @@ void mtl_wb_fence_done(void) {
     wb_write_list(list, nl, 0);
 }
 /* Writes the listed renderings back to memory (the entries are freed); force: even over CPU writes since the render. */
-static void wb_write_list_body(wb_ent **list, int nl, int force);
+static void wb_write_list_body(wb_ent **list, int nl, int force, int ready);
 /* TOTK (2026-10-20, BotW): its own autorelease pool. nvnMemoryPoolInvalidateMappedRange calls this on a game thread,
    outside the submission's pool, and game threads never drain their implicit one: every write-back's command buffer
    and staging buffer stayed alive (about 1,700 IOAccelerator regions a minute in the world) until the GPU budget
    stopped the game after 20-40 minutes. */
+/* A ready list: every rendering in it was copied to its stage (WB_STAGED) by a submission that has completed. Its write-back
+   reads only those stages and writes guest memory under wb_target_begin, as Breath of the Wild's late_land does in a
+   completion handler: no Metal state, no GPU wait. It needs no replay section, so the game thread no longer waits for
+   a replay that holds it. Tears of the Kingdom's Nintendo Switch 2 Edition writes back two 1x1 renderings after each
+   nvnSyncWait while its render thread replays the next frame: 3.75 ms of each slow write-back were that wait (ns2-tl-2,
+   2026-12-10). TOTK_WB_READY_NOLOCK=0 or "flag wb_ready_nolock 0" takes the section for every list, as before. */
+static _Atomic uint64_t g_wb_ready;
+static int wb_ready_nolock_on(void) {
+    int v = atomic_load_explicit(&g_wb_ready_nolock, memory_order_relaxed);
+    if (v < 0) { const char *e = getenv("TOTK_WB_READY_NOLOCK"); v = !(e && !strcmp(e, "0")); atomic_store(&g_wb_ready_nolock, v); if (!v) MLOG("TOTK_WB_READY_NOLOCK=0: every write-back takes the replay section"); }
+    return v;
+}
+static int wb_list_ready(wb_ent **list, int nl) {   // the entries are this thread's (taken out of g_wb under g_smu)
+    uint64_t done = __atomic_load_n(&g_done, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < nl; i++) if (!WB_STAGED(list[i]) || list[i]->stage_fence > done) return 0;
+    return 1;
+}
 static void wb_write_list(wb_ent **list, int nl, int force) {
     if (!nl) return;
     int tl = totk_tl_on(), blit = 0;
     if (tl) { totk_tl(TL_WB_IN, (uint64_t)nl, 0); for (int i = 0; i < nl; i++) blit |= !BOTW_WB_IS_STAGED(list[i]); }
+    int ready = wb_ready_nolock_on() && wb_list_ready(list, nl);
+    if (ready) {
+        if (tl) totk_tl(TL_WB_STEP, 4, (uint64_t)nl);
+        uint64_t n = atomic_fetch_add(&g_wb_ready, 1) + 1;
+        if (n == 1 || n % 5000 == 0) MLOG("[writeback] %llu write-backs from completed stages, without the replay section", (unsigned long long)n);
+    }
     extern void nvn_replay_enter(void) __attribute__((weak)), nvn_replay_leave(void) __attribute__((weak));   // hle_nvn.c: the replay section (uploads, the batch)
-    if (nvn_replay_enter) nvn_replay_enter();
-    @autoreleasepool { wb_write_list_body(list, nl, force); }
-    if (nvn_replay_leave) nvn_replay_leave();
+    if (!ready && nvn_replay_enter) nvn_replay_enter();
+    @autoreleasepool { wb_write_list_body(list, nl, force, ready); }
+    if (!ready && nvn_replay_leave) nvn_replay_leave();
     if (tl) totk_tl(TL_WB_OUT, (uint64_t)nl, (uint64_t)blit);
 }
 /* Cache maintenance can reach these waits without an NVN_BLOCKING entry point. Keeping the guest's virtual core
@@ -4918,9 +4964,10 @@ static void wb_wait_gpu(wb_ent **list, int nl) {
     { extern void nvn_x_drain(void) __attribute__((weak)); if (nvn_x_drain) nvn_x_drain(); }
     WB_WAIT_GPU(list, nl)
 }
-static void wb_write_list_body(wb_ent **list, int nl, int force) {
+static void wb_write_list_body(wb_ent **list, int nl, int force, int ready) {
     if (!force) { BOTW_LATE_FILTER(list, nl) } if (!nl) return;   // Breath of the Wild: renderings that land on completion are not waited for
-    wb_wait_gpu(list, nl);   // queued translation cannot overtake this read-back (as for ReadTexels)
+    if (!ready) wb_wait_gpu(list, nl);   // queued translation cannot overtake this read-back (as for ReadTexels)
+    else { extern void nvn_x_drain(void) __attribute__((weak)); if (nvn_x_drain) nvn_x_drain(); }   // ready: the GPU has finished (TOTK_ASYNC_REPLAY: queued replays still run first)
     /* Freshness is decided for every entry before anything is written back (a write-back marks its pages written), and
        of several renderings of the same memory (texture objects over it) only the newest is written back. */
     int fresh[512];
@@ -4933,9 +4980,12 @@ static void wb_write_list_body(wb_ent **list, int nl, int force) {
         if (i != j && fresh[i] && fresh[j] && list[j]->t.mem == list[i]->t.mem && list[j]->stamp > list[i]->stamp) { fresh[i] = 2; break; }   // 2: superseded
     for (int i = 0; i < nl; i++) {
         wb_ent *e = list[i]; const tex_t *t = &e->t;
-        id o = (__bridge id)e->obj; id<MTLTexture> mt = [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : o;
+        /* ready: the rendering is in the stage; the copy's texture is not read outside the replay section (a replay may
+           replace or evict it meanwhile) */
+        id<MTLTexture> mt = nil;
+        if (!ready) { id o = (__bridge id)e->obj; mt = [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : o; }
         uint32_t upf; int ubpp;
-        if (fresh[i] == 2 || !mt) { wb_ent_free(e); continue; }   // !mt: copy evicted (pkg_evict_sweep) before the GPU rendered into it
+        if (fresh[i] == 2 || (!ready && !mt)) { wb_ent_free(e); continue; }   // !mt: copy evicted (pkg_evict_sweep) before the GPU rendered into it
         TILELOG(t, "write-back request: %s", !fresh[i] ? "CPU wrote since the render, skip" : "write back");
         if (tilelog_match(t) && !fresh[i]) {   // who wrote it
             extern int runtime_module_offset(uint64_t pc, const char **name, uint64_t *off);
@@ -4959,11 +5009,11 @@ static void wb_write_list_body(wb_ent **list, int nl, int force) {
             if (++g_wb_skip_cpu <= 24) MLOG("[writeback] skipped (CPU wrote since the render) ser=%llu %ux%u nvnfmt=%#x lv%u", (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, t->d.levels);
             wb_ent_free(e); continue;
         }
-        if (!mt || bc_unpack(t->d.format, &upf, &ubpp) || t->d.target == 2 || t->d.samples > 1) { if (++g_wb_skip_fmt <= 8) MLOG("【红】GPU 写回内存：不支持的贴图 ser=%llu 格式 %#x 目标 %d", (unsigned long long)t->serial, t->d.format, t->d.target); wb_ent_free(e); continue; }
+        if ((!ready && !mt) || bc_unpack(t->d.format, &upf, &ubpp) || t->d.target == 2 || t->d.samples > 1) { if (++g_wb_skip_fmt <= 8) MLOG("【红】GPU 写回内存：不支持的贴图 ser=%llu 格式 %#x 目标 %d", (unsigned long long)t->serial, t->d.format, t->d.target); wb_ent_free(e); continue; }
         unsigned layers = t->L.layers ? t->L.layers : 1; int ok = 1; BOTW_WB_FROM_STAGE(e, ok, layers)
-        if (ok == 1 && layers) ok = wb_tex_back(t, mt, layers);   // layers 0: written back from the stage
+        if (ok == 1 && layers) ok = mt ? wb_tex_back(t, mt, layers) : 0;   // layers 0: written back from the stage (a ready list has no other)
         if (ok == WB_POOL_GONE) { wb_ent_free(e); continue; }   // counted and logged by wb_target_lock
-        if (ok) { BOTW_WB_LANDED(t) uint64_t d = ++g_wb_done; if (d <= 8 || d % 500 == 0) MLOG("[writeback] ser=%llu %ux%u nvnfmt=%#x lv%u：GPU 渲染结果写回内存（累计 %llu 张 / %llu MB，CPU 已改写而跳过 %llu 张）", (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, t->d.levels, (unsigned long long)d, (unsigned long long)(g_wb_bytes >> 20), (unsigned long long)g_wb_skip_cpu); }
+        if (ok) { BOTW_WB_LANDED(t) uint64_t d = ++g_wb_done; if (d <= 8 || d % 500 == 0) MLOG("[writeback] ser=%llu %ux%u nvnfmt=%#x lv%u：GPU 渲染结果写回内存（累计 %llu 张 / %llu MB，CPU 已改写而跳过 %llu 张）", (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, t->d.levels, (unsigned long long)d, (unsigned long long)(atomic_load(&g_wb_bytes) >> 20), (unsigned long long)atomic_load(&g_wb_skip_cpu)); }
         else MLOG("【红】GPU 写回内存失败 ser=%llu 格式 %#x", (unsigned long long)t->serial, t->d.format);
         wb_ent_free(e);
     }
@@ -18138,7 +18188,7 @@ static void prepare_shader_images(NvShader *sh,int stage) {
      writable already; the 8-bit original keeps its usage. */
   if(hdr_shadow_enabled()&&hdr_shadow_find(tex_by_id(tid))){registry_unlock();continue;}
   if(tex_view_valid(tid)&&registered->image_view&&registered->image_source==registered->view){
-   if(b->rw)gpu_owned_mark(registered->t.serial);registry_unlock();continue;
+   if(b->rw)gpu_written(registered->t.serial);registry_unlock();continue;
   }
   registry_unlock();
   /* Resolving a format/image view can itself upgrade shared storage. Do it
@@ -18160,7 +18210,7 @@ static void prepare_shader_images(NvShader *sh,int stage) {
   treg_clear_view_locked(tid);args_dirty_all();
   void *raw=NULL;uint64_t resource=image_fast_rid(tid,&raw);id<MTLTexture> writable=(__bridge id<MTLTexture>)raw;
   if(!writable)MDIE("registered image preparation failed: shader %s stage %d slot %d descriptor %d serial %llu base usage %#lx view usage %#lx split %d flags %#x",sh->key,stage,b->reg,tid,image.serial,(unsigned long)base.usage,(unsigned long)((__bridge id<MTLTexture>)g_treg[tid].view).usage,g_tex_prepare_split,image.d.flags);
-  if(b->rw)gpu_owned_mark(image.serial);
+  if(b->rw)gpu_written(image.serial);
   if(passdump())PD("IMAGE ready shader %.16s slot %d descriptor %d resource %llu %lux%lu usage %#lx",sh->key,b->reg,tid,resource,(unsigned long)writable.width,(unsigned long)writable.height,(unsigned long)writable.usage);
   registry_unlock();
  }
@@ -21517,7 +21567,7 @@ static void copy_b2t(const p_copy_b2t *c) {
     void *mb; uint64_t mo;
     upd_guard(c->src, c->src + img * nz);   // TOTK: renamed uniform updates before a GPU read of the range
     if (!mtl_addr(c->src, img * nz, &mb, &mo)) { RED_ONCE(23, "缓冲→贴图拷贝的源不在内存池里"); return; }
-    gpu_owned_mark(c->tex->serial); /* Subsequent reads must retain the GPU copy, including partial atlas updates. */
+    gpu_written(c->tex->serial); /* Subsequent reads must retain the GPU copy, including partial atlas updates. */
     uint32_t upf; int ubpp;
     if (pf_astc4(t.pixelFormat) && bc1_fmt(c->tex->d.format)) {   // TOTK: BC1 stored as ASTC 4x4: the source blocks are transcoded on the CPU
         const uint8_t *src = [(__bridge id<MTLBuffer>)mb contents];
@@ -21665,7 +21715,7 @@ static int copy_t2t_draw(const tex_t *dt, id<MTLTexture> s, id<MTLTexture> d0, u
         res_add(sv); defer_obj_release(sv);   // released after this submission has run
     }
     args_dirty_all(); g_pso_dirty = g_dss_dirty = 1;
-    gpu_owned_mark(dt->serial);
+    gpu_written(dt->serial);
     { static int once; if (!once++) MLOG("scaled / format-changing texture copy: first case %dx%d format %lu -> %dx%d format %lu%s", sr->width, sr->height, (unsigned long)s.pixelFormat,
                                          dr->width, dr->height, (unsigned long)d.pixelFormat, linear ? " (bilinear)" : ""); }
     return 1;
@@ -21703,7 +21753,7 @@ static void copy_t2t(const p_copy_t2t *c) {
         && !s3 && !d3 && c->sr.width == c->dr.width && c->sr.height == c->dr.height && (d.usage & MTLTextureUsageShaderWrite)) {   // 无 BC：ASTC 源 → 解压格式目标（见 copy_t2t_astc） | No BC: ASTC source -> decompressed-format destination (see copy_t2t_astc)
         int ok = 1;
         for (int z = 0; z < nz && ok; z++) ok = copy_t2t_astc(s, d, sl, sz0 + c->sr.zoffset + z, dl, dz0 + c->dr.zoffset + z, c->sr.xoffset, c->sr.yoffset, c->dr.xoffset, c->dr.yoffset, c->sr.width, c->sr.height);
-        if (ok) { gpu_owned_mark(c->dst->serial); return; }
+        if (ok) { gpu_written(c->dst->serial); return; }
     }
     if ((c->sr.width != c->dr.width || c->sr.height != c->dr.height || s.pixelFormat != d.pixelFormat) && !s3 && !d3
         && (c->sr.depth ? c->sr.depth : 1) == (c->dr.depth ? c->dr.depth : 1) && !(c->flags & ~NVN_COPY_FLAGS_ENGINE_2D_BIT & ~NVN_COPY_FLAGS_LINEAR_FILTER_BIT)
@@ -21715,7 +21765,7 @@ static void copy_t2t(const p_copy_t2t *c) {
                  c->flags, (unsigned long)s.pixelFormat, (unsigned long)d.pixelFormat, s3, d3);
         return;
     }
-    gpu_owned_mark(c->dst->serial);
+    gpu_written(c->dst->serial);
     id<MTL4ComputeCommandEncoder> b = blit();
     if (s3)
         enc_b_copy_texture(b, s, 0, sl, MTLOriginMake(c->sr.xoffset, c->sr.yoffset, c->sr.zoffset), MTLSizeMake(c->sr.width, c->sr.height, nz), d, 0, dl, MTLOriginMake(c->dr.xoffset, c->dr.yoffset, c->dr.zoffset));
@@ -21772,7 +21822,7 @@ static void clear_tex(const p_clear_tex *c) {
                  (unsigned long)w, (unsigned long)h, c->mask, !!(t.usage & MTLTextureUsageRenderTarget));
         return;
     }
-    gpu_owned_mark(c->tex->serial);
+    gpu_written(c->tex->serial);
     rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     if(vr_projection_tracking()&&!is3d)for(int z=0;z<nz;z++){
         view_t v=c->view;v.set_levels=v.set_layers=1;v.base_level=lv;v.min_layer=l0+c->r.zoffset+z;
@@ -26733,6 +26783,103 @@ void botw_serial_note(uint64_t serial, const char *what) {
     for (int i = 0; i < c; i++) if (seen[i] == serial) { MLOG("[tile] f%llu ser=%llu %s", (unsigned long long)atomic_load(&g_cur_frame), (unsigned long long)serial, what); return; }
 }
 #endif
+/* Write-back staging (BOTW_WB_* in nvn_obj.h; docs/botw-v1.9.0-port.md): every game of this layer since 2026-12-10 (Tears of
+   the Kingdom's Nintendo Switch 2 Edition read two 1x1 renderings after each nvnSyncWait while the next frame replayed:
+   nvn_obj.h). Serials rendered in this submission are noted on the submit
+   thread; at the submission's end each small one (WB_STAGE_MAX) is copied into its stage buffer in the same command
+   buffer, so the invalidate waits for that fence only and swizzles from the stage without a read-back blit.
+   TOTK_WB_STAGE=0 (diagnostic) makes no copies: every write-back takes the read-back blit, as before. */
+#define WB_STAGE_MAX (256u << 10)   /* larger textures keep the read-back blit at the invalidate */
+static uint64_t g_wb_sub[64]; static int g_wb_nsub;   /* submit thread: serials noted in this submission */
+static _Atomic uint64_t g_wb_staged, g_wb_staged_bytes, g_wb_from_stage;
+static int wb_stage_on(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("TOTK_WB_STAGE"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("TOTK_WB_STAGE=0: no write-back stage copies, every write-back reads the texture back"); }
+    return v;
+}
+void botw_wb_sub_note(uint64_t k) {
+    if (!wb_stage_on()) return;
+    for (int i = 0; i < g_wb_nsub; i++) if (g_wb_sub[i] == k) return;
+    if (g_wb_nsub < 64) g_wb_sub[g_wb_nsub++] = k;
+}
+/* Level `level` of a written-back texture in the NVN-linear rows nvn_swizzle reads: its size, pitch and extent. */
+static size_t wb_level_size(const tex_t *t, unsigned level, size_t *pitch, uint32_t *w, uint32_t *h) {
+    int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
+    uint32_t lw = MAX(t->d.width >> level, 1u), lh = MAX(t->d.height >> level, 1u);
+    size_t lp = (size_t)((lw + bw - 1) / bw) * bpb, lr = (lh + bh - 1) / bh;
+    if (pitch) *pitch = lp; if (w) *w = lw; if (h) *h = lh;
+    return lp * lr;
+}
+static int wb_stageable(const tex_t *t, size_t *total) {
+    uint32_t upf; int ubpp;
+    if (bc_unpack(t->d.format, &upf, &ubpp) || t->d.target == 2 || t->d.samples > 1 || fmt_depth(t->d.format)) return 0;
+    unsigned layers = t->L.layers ? t->L.layers : 1; size_t n = 0;
+    for (unsigned l = 0; l < t->d.levels; l++) n += wb_level_size(t, l, NULL, NULL, NULL) * layers;
+    *total = n;
+    return n && n <= WB_STAGE_MAX;
+}
+/* mtl_sub_commit, before the copy encoder closes: this submission's fence is g_fence + 1 */
+void botw_wb_stage_encode(void) {
+    uint64_t fence = g_fence + 1;
+    for (int i = 0; i < g_wb_nsub; i++) {
+        uint64_t k = g_wb_sub[i]; size_t total = 0;
+        pthread_mutex_lock(&g_smu);
+        wb_ent *e = nvn_hm_get(&g_wb, &k);
+        if (!e || WB_LATE_FENCE(e) || !wb_stageable(&e->t, &total)) { pthread_mutex_unlock(&g_smu); continue; }   // late_fence: lands on completion (botw_late_commit)
+        id o = (__bridge id)e->obj; id<MTLTexture> mt = [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : o;
+        id<MTLBuffer> buf = e->stage ? (__bridge id<MTLBuffer>)e->stage : nil;
+        int fresh_buf = 0;
+        if (mt && (!buf || buf.length < total)) {
+            if (e->stage) { defer_obj_release((__bridge id)e->stage); CFRelease(e->stage); e->stage = NULL; }
+            buf = [g_dev newBufferWithLength:total options:MTLResourceStorageModeShared];
+            if (buf) { e->stage = (void *)CFBridgingRetain(buf); fresh_buf = 1; }
+        }
+        tex_t t = e->t; void *stage = e->stage;
+        pthread_mutex_unlock(&g_smu);
+        if (!mt || !buf) continue;
+        if (fresh_buf) res_add(buf);
+        unsigned layers = t.L.layers ? t.L.layers : 1; size_t off = 0;
+        for (unsigned l = 0; l < t.d.levels; l++) for (unsigned y = 0; y < layers; y++) {
+            size_t lp; uint32_t lw, lh; size_t n = wb_level_size(&t, l, &lp, &lw, &lh);
+            enc_b_copy_texture_buffer(blit(), mt, y, l, MTLOriginMake(0, 0, 0), MTLSizeMake(lw, lh, 1), buf, off, lp, n);
+            off += n;
+        }
+        pthread_mutex_lock(&g_smu);
+        e = nvn_hm_get(&g_wb, &k);
+        if (e && e->stage == stage) e->stage_fence = fence;
+        pthread_mutex_unlock(&g_smu);
+        atomic_fetch_add(&g_wb_staged, 1); atomic_fetch_add(&g_wb_staged_bytes, total);
+    }
+    g_wb_nsub = 0;
+}
+static _Atomic int g_wb_staged_skip = -1;
+int botw_wb_staged_skip_on(void) {
+    int v = atomic_load_explicit(&g_wb_staged_skip, memory_order_relaxed);
+    if (v < 0) { const char *e = getenv("TOTK_WB_STAGED_NOWAIT"); v = !(e && !strcmp(e, "0")); atomic_store(&g_wb_staged_skip, v); }
+    return v;
+}
+void botw_wb_set_staged_skip(int on) { atomic_store(&g_wb_staged_skip, on != 0); MLOG("[flag] wb_staged_nowait = %d", on != 0); }
+/* wb_write_list: an entry staged after its last rendering is swizzled from its stage (the caller waited for the fence) */
+int botw_wb_from_stage(void *ev) {
+    wb_ent *e = ev; const tex_t *t = &e->t;
+    if (!WB_STAGED(e)) return -1;
+    /* ARC retains and autoreleases the receiver of -contents (NS_RETURNS_INNER_POINTER), and the game's thread has no
+       autorelease pool to drain it (wb_tex_back): without this pool no stage buffer was ever freed (2.9 GB of GPU
+       memory in 25 minutes). */
+    const uint8_t *src; @autoreleasepool { src = (const uint8_t *)((__bridge id<MTLBuffer>)e->stage).contents; }
+    size_t off = 0;
+    unsigned layers = t->L.layers ? t->L.layers : 1; int ok = 1;
+    void *tok;
+    if (!wb_target_begin(t, &tok)) return WB_POOL_GONE;
+    for (unsigned l = 0; l < t->d.levels && ok; l++) for (unsigned y = 0; y < layers && ok; y++) {
+        size_t lp; size_t n = wb_level_size(t, l, &lp, NULL, NULL);
+        ok = !nvn_swizzle(&t->d, l, y, src + off, lp, t->mem); off += n; g_wb_bytes += n;
+    }
+    wb_target_end(tok);
+    { uint64_t n_ = atomic_fetch_add(&g_wb_from_stage, 1) + 1;
+      if (n_ == 1 || n_ % 5000 == 0) MLOG("[writeback] %llu written back from the submission's own copy (%llu copies staged, %llu KB)", (unsigned long long)n_, (unsigned long long)atomic_load(&g_wb_staged), (unsigned long long)(atomic_load(&g_wb_staged_bytes) >> 10)); }
+    return ok;
+}
 #ifdef GAME_BOTW
 /* Water colours (BOTW_TINY_* in nvn_obj.h): some renders are read back by the CPU without an invalidate. Breath of the
    Wild bakes one colour per water type by drawing into a 1x1 RGBA32F target in a CPU-cached pool, flushes the range and
@@ -26996,93 +27143,6 @@ void botw_late_drop(uintptr_t lo, uintptr_t hi) {
     for (int k = 0; k < g_late_nfly; k++) { late_job *c = g_late_fly[k]; if ((uintptr_t)c->t.mem < hi && (uintptr_t)c->t.mem + c->t.L.size > lo) { c->cancel = 1; busy |= c->busy; } }
     pthread_mutex_unlock(&g_late_mu);
     if (busy) { pthread_mutex_lock(&g_late_land_mu); pthread_mutex_unlock(&g_late_land_mu); }   // the landing under way has finished writing
-}
-/* Write-back staging (BOTW_WB_* in nvn_obj.h; docs/botw-v1.9.0-port.md). Serials rendered in this submission are noted on the submit
-   thread; at the submission's end each small one (WB_STAGE_MAX) is copied into its stage buffer in the same command
-   buffer, so the invalidate waits for that fence only and swizzles from the stage without a read-back blit. */
-#define WB_STAGE_MAX (256u << 10)   /* larger textures keep the read-back blit at the invalidate */
-static uint64_t g_wb_sub[64]; static int g_wb_nsub;   /* submit thread: serials noted in this submission */
-static uint64_t g_wb_staged, g_wb_from_stage;
-void botw_wb_sub_note(uint64_t k) {
-    for (int i = 0; i < g_wb_nsub; i++) if (g_wb_sub[i] == k) return;
-    if (g_wb_nsub < 64) g_wb_sub[g_wb_nsub++] = k;
-}
-/* Level `level` of a written-back texture in the NVN-linear rows nvn_swizzle reads: its size, pitch and extent. */
-static size_t wb_level_size(const tex_t *t, unsigned level, size_t *pitch, uint32_t *w, uint32_t *h) {
-    int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
-    uint32_t lw = MAX(t->d.width >> level, 1u), lh = MAX(t->d.height >> level, 1u);
-    size_t lp = (size_t)((lw + bw - 1) / bw) * bpb, lr = (lh + bh - 1) / bh;
-    if (pitch) *pitch = lp; if (w) *w = lw; if (h) *h = lh;
-    return lp * lr;
-}
-static int wb_stageable(const tex_t *t, size_t *total) {
-    uint32_t upf; int ubpp;
-    if (bc_unpack(t->d.format, &upf, &ubpp) || t->d.target == 2 || t->d.samples > 1 || fmt_depth(t->d.format)) return 0;
-    unsigned layers = t->L.layers ? t->L.layers : 1; size_t n = 0;
-    for (unsigned l = 0; l < t->d.levels; l++) n += wb_level_size(t, l, NULL, NULL, NULL) * layers;
-    *total = n;
-    return n && n <= WB_STAGE_MAX;
-}
-/* mtl_sub_commit, before the copy encoder closes: this submission's fence is g_fence + 1 */
-void botw_wb_stage_encode(void) {
-    uint64_t fence = g_fence + 1;
-    for (int i = 0; i < g_wb_nsub; i++) {
-        uint64_t k = g_wb_sub[i]; size_t total = 0;
-        pthread_mutex_lock(&g_smu);
-        wb_ent *e = nvn_hm_get(&g_wb, &k);
-        if (!e || e->late_fence || !wb_stageable(&e->t, &total)) { pthread_mutex_unlock(&g_smu); continue; }   // late_fence: lands on completion (botw_late_commit)
-        id o = (__bridge id)e->obj; id<MTLTexture> mt = [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : o;
-        id<MTLBuffer> buf = e->stage ? (__bridge id<MTLBuffer>)e->stage : nil;
-        int fresh_buf = 0;
-        if (mt && (!buf || buf.length < total)) {
-            if (e->stage) { defer_obj_release((__bridge id)e->stage); CFRelease(e->stage); e->stage = NULL; }
-            buf = [g_dev newBufferWithLength:total options:MTLResourceStorageModeShared];
-            if (buf) { e->stage = (void *)CFBridgingRetain(buf); fresh_buf = 1; }
-        }
-        tex_t t = e->t; void *stage = e->stage;
-        pthread_mutex_unlock(&g_smu);
-        if (!mt || !buf) continue;
-        if (fresh_buf) res_add(buf);
-        unsigned layers = t.L.layers ? t.L.layers : 1; size_t off = 0;
-        for (unsigned l = 0; l < t.d.levels; l++) for (unsigned y = 0; y < layers; y++) {
-            size_t lp; uint32_t lw, lh; size_t n = wb_level_size(&t, l, &lp, &lw, &lh);
-            enc_b_copy_texture_buffer(blit(), mt, y, l, MTLOriginMake(0, 0, 0), MTLSizeMake(lw, lh, 1), buf, off, lp, n);
-            off += n;
-        }
-        pthread_mutex_lock(&g_smu);
-        e = nvn_hm_get(&g_wb, &k);
-        if (e && e->stage == stage) e->stage_fence = fence;
-        pthread_mutex_unlock(&g_smu);
-        g_wb_staged++;
-    }
-    g_wb_nsub = 0;
-}
-static _Atomic int g_wb_staged_skip = -1;
-int botw_wb_staged_skip_on(void) {
-    int v = atomic_load_explicit(&g_wb_staged_skip, memory_order_relaxed);
-    if (v < 0) { const char *e = getenv("TOTK_WB_STAGED_NOWAIT"); v = !(e && !strcmp(e, "0")); atomic_store(&g_wb_staged_skip, v); }
-    return v;
-}
-void botw_wb_set_staged_skip(int on) { atomic_store(&g_wb_staged_skip, on != 0); MLOG("[flag] wb_staged_nowait = %d", on != 0); }
-/* wb_write_list: an entry staged after its last rendering is swizzled from its stage (the caller waited for the fence) */
-int botw_wb_from_stage(void *ev) {
-    wb_ent *e = ev; const tex_t *t = &e->t;
-    if (!WB_STAGED(e)) return -1;
-    /* ARC retains and autoreleases the receiver of -contents (NS_RETURNS_INNER_POINTER), and the game's thread has no
-       autorelease pool to drain it (wb_tex_back): without this pool no stage buffer was ever freed (2.9 GB of GPU
-       memory in 25 minutes). */
-    const uint8_t *src; @autoreleasepool { src = (const uint8_t *)((__bridge id<MTLBuffer>)e->stage).contents; }
-    size_t off = 0;
-    unsigned layers = t->L.layers ? t->L.layers : 1; int ok = 1;
-    void *tok;
-    if (!wb_target_begin(t, &tok)) return WB_POOL_GONE;
-    for (unsigned l = 0; l < t->d.levels && ok; l++) for (unsigned y = 0; y < layers && ok; y++) {
-        size_t lp; size_t n = wb_level_size(t, l, &lp, NULL, NULL);
-        ok = !nvn_swizzle(&t->d, l, y, src + off, lp, t->mem); off += n; g_wb_bytes += n;
-    }
-    wb_target_end(tok);
-    if (++g_wb_from_stage == 1 || g_wb_from_stage % 5000 == 0) MLOG("[writeback] %llu written back from the submission's own copy (%llu copies staged)", (unsigned long long)g_wb_from_stage, (unsigned long long)g_wb_staged);
-    return ok;
 }
 /* Sinking legs (2026-10-23): the game composes the terrain height clipmap on the GPU, one NVN texture object to render
    into and another over the same memory to sample, and reads each level back with the CPU (Link's feet stand on those

@@ -252,6 +252,7 @@ void botw_wb_stage_encode(void);
    does not wait for them: the uploads the replay of the next frame keeps committing sit behind this frame's GPU work, and
    the 1 ms polls held the game's main thread there for about a quarter of its time (1.6.0, Hebra, 2026-10-27). */
 #define WB_STAGED(e) ((e)->stage && (e)->stage_fence >= (e)->fence)
+#define WB_LATE_FENCE(e) (e)->late_fence   /* lands on completion (botw_late_commit): not staged */
 #define BOTW_WB_IS_STAGED(e) WB_STAGED(e)   /* TOTK_TIMELINE wb_out: a list with a read-back blit */
 #define WB_WAIT_GPU(list, nl) { uint64_t need_ = 0; int blit_ = 0; for (int i_ = 0; i_ < (nl); i_++) { if ((list)[i_]->fence > need_) need_ = (list)[i_]->fence; \
         if ((list)[i_]->stage_fence > need_) need_ = (list)[i_]->stage_fence; blit_ |= !WB_STAGED((list)[i_]); } if (need_) mtl_wait(need_, UINT64_MAX); \
@@ -331,17 +332,33 @@ extern _Thread_local int botw_bra_attach;   /* tex_mtl for a render target: its 
 #define BOTW_DEAD_FORGET(s, n)
 /* TOTK: targets the CPU polls without an invalidate (the grass cut map) are written back after the fence wait that
    follows their rendering (mtl_wb_fence_done, nvn_mtl.m; upstream issue #49). */
-#define BOTW_WB_ENT_FIELDS uint64_t fence;
-#define BOTW_WB_NOTED(e, k) (e)->fence = g_fence + 1;
-#define BOTW_WB_STAGE_FREE(e)
-#define BOTW_WB_STAGE()
+/* Write-back staging, as Breath of the Wild's (docs/botw-v1.9.0-port.md; nvn_mtl.m "Write-back staging"): the submission
+   that renders a small tracked texture copies it into a shared stage buffer at its end, and the write-back swizzles it
+   from there: no read-back blit queued behind the GPU work committed since, no wait for those uploads. Tears of the
+   Kingdom's Nintendo Switch 2 Edition reads two 1x1 renderings after each nvnSyncWait while its render thread replays
+   the next frame: the blit and the 1 ms upload polls held its main thread 3.3 ms inside the replay section, its present
+   waited as long, and every other frame took 15 ms (ns2-tl-2, 2026-12-10). TOTK_WB_STAGE=0 turns the copies off. */
+#define BOTW_WB_ENT_FIELDS uint64_t fence; void *stage; uint64_t stage_fence;
+void botw_wb_sub_note(uint64_t serial);
+#define BOTW_WB_NOTED(e, k) (e)->fence = g_fence + 1; botw_wb_sub_note(k);
+#define BOTW_WB_STAGE_FREE(e) if ((e)->stage) { defer_obj_release((__bridge id)(e)->stage); CFRelease((e)->stage); }
+void botw_wb_stage_encode(void);
+#define BOTW_WB_STAGE() botw_wb_stage_encode();
+#define WB_STAGED(e) ((e)->stage && (e)->stage_fence >= (e)->fence)
+#define WB_LATE_FENCE(e) 0   /* Breath of the Wild's renderings that land on completion (botw_late_commit) */
 int totk_wb_fence_on(void);
+int botw_wb_staged_skip_on(void);   /* TOTK_WB_STAGED_NOWAIT=0 waits for the uploads also for staged lists */
 /* TOTK_WB_FENCE=0 waits for all submitted GPU work, as before. Otherwise a write-back waits only for the submissions that
-   rendered the listed textures (the game waits for its own sync before invalidating), then for uploads to finish. */
-#define BOTW_WB_IS_STAGED(e) 0
-#define WB_WAIT_GPU(list, nl) { uint64_t need_ = 0; for (int i_ = 0; i_ < (nl); i_++) if ((list)[i_]->fence > need_) need_ = (list)[i_]->fence; \
-    if (totk_wb_fence_on()) { if (need_) mtl_wait(need_, UINT64_MAX); while (atomic_load(&g_up_pending)) usleep(1000); } else mtl_finish_gpu(); }
-#define BOTW_WB_FROM_STAGE(e, ok, layers)
+   rendered (and staged) the listed textures (the game waits for its own sync before invalidating), then, when one of
+   them needs a read-back blit (it runs on the queue behind the uploads), for uploads to finish. */
+#define BOTW_WB_IS_STAGED(e) WB_STAGED(e)   /* TOTK_TIMELINE wb_out: a list with a read-back blit */
+#define WB_WAIT_GPU(list, nl) { uint64_t need_ = 0; int blit_ = 0; for (int i_ = 0; i_ < (nl); i_++) { if ((list)[i_]->fence > need_) need_ = (list)[i_]->fence; \
+        if ((list)[i_]->stage_fence > need_) need_ = (list)[i_]->stage_fence; blit_ |= !WB_STAGED((list)[i_]); } \
+    if (totk_wb_fence_on()) { if (need_) mtl_wait(need_, UINT64_MAX); if (totk_tl_on()) totk_tl(TL_WB_STEP, 1, need_); \
+        if (blit_ || !botw_wb_staged_skip_on()) { while (atomic_load(&g_up_pending)) usleep(1000); if (totk_tl_on()) totk_tl(TL_WB_STEP, 2, 0); } } \
+    else mtl_finish_gpu(); }
+int botw_wb_from_stage(void *e);   /* 1 written back from the stage, 0 failed, WB_POOL_GONE, -1 not staged */
+#define BOTW_WB_FROM_STAGE(e, ok, layers) { int s_ = botw_wb_from_stage(e); if (s_ != -1) { (ok) = s_; (layers) = 0; } }
 #define BOTW_TINY_NOTE(t, o)
 #define BOTW_TINY_COMMIT()
 #define BOTW_LATE_FILTER(list, nl)

@@ -87,13 +87,9 @@ int main(int argc, char **argv) {
     caller = (thr_t){.handle=0x1101, .cur_core=-1, .mask=1, .core=0, .prio=44};
     worker = (thr_t){.handle=0x1102, .cur_core=-1, .mask=1, .core=0, .prio=44};
     assert(!pthread_cond_init(&caller.cv, NULL)); assert(!pthread_cond_init(&worker.cv, NULL));
-    wb_ent a = {.fence=5}, b = {.fence=9};
-#ifdef GAME_BOTW
-    a.stage_fence = 7; b.stage_fence = 11;
+    /* Every build stages its small renderings (nvn_obj.h, 2026-12-10): the wait covers the stage copies' fences too */
+    wb_ent a = {.fence=5, .stage_fence=7}, b = {.fence=9, .stage_fence=11};
     expected_fence = 11;
-#else
-    expected_fence = 9;
-#endif
     wb_ent *list[] = {&a, &b};
     assert(!pthread_setspecific(g_keythr, &caller));
     guest_wait(list, 0);
