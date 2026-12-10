@@ -313,6 +313,9 @@ static void bsd_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
 #endif
 #define RESULT(module, description) ((uint32_t)(module) | ((uint32_t)(description) << 9))
 #define NIFM_UNAVAILABLE RESULT(110, 300)
+#if defined(GAME_MK8DX)
+#define FRIENDS_UNAVAILABLE RESULT(121, 6)
+#endif
 #define SSL_UNAVAILABLE RESULT(123, 300)
 #define NSA_UNAVAILABLE RESULT(124, 280)
 #if defined(GAME_UNICORN)
@@ -352,6 +355,9 @@ static uint8_t network_available(void) { return 0; }
 #endif
 #endif
 static uint32_t nifm_unavailable(void) { return NIFM_UNAVAILABLE; }
+#if defined(GAME_MK8DX)
+static uint32_t friends_unavailable(void) { return FRIENDS_UNAVAILABLE; }
+#endif
 static uint32_t ssl_unavailable(void) { return SSL_UNAVAILABLE; }
 static uint32_t nsa_unavailable(void) { return NSA_UNAVAILABLE; }
 #if defined(GAME_UNICORN)
@@ -861,6 +867,11 @@ void *runtime_by3_override(const char *name) {
         {"_ZN2nn7friends12UserPresence10InitializeERKNS_7account3UidE", ok},
 #endif
         {"_ZN2nn7friends10InitializeEv", nop},
+#if defined(GAME_MK8DX)
+        {"_ZN2nn7friends12UserPresence6CommitEv", friends_unavailable},
+        {"_ZN2nn7friends28DeclareOpenOnlinePlaySessionERKNS_7account3UidE", friends_unavailable},
+        {"_ZN2nn7friends29DeclareCloseOnlinePlaySessionERKNS_7account3UidE", friends_unavailable},
+#endif
 #if defined(GAME_ACNH)
         {"_ZN2nn7friends12SetAllocatorEPFPvmEPFvS1_mE", nop},
         {"_ZN2nn7friends28DeclareOpenOnlinePlaySessionERKNS_7account3UidE", fail_res},
