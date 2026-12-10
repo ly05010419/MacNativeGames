@@ -1,0 +1,54 @@
+/* The names the application's RomFS is mounted under (games/totk/runtime/romfs_mounts.h), without game files or keys:
+   Horizon mounts the same RomFS under every name nn::fs::MountRom is given (Tears of the Kingdom NS2: main mounts it, then
+   its porter NRO again under its own name), and nn::fs::Unmount removes one name only. */
+#include "../games/totk/runtime/romfs_mounts.h"
+#include <stdio.h>
+#include <string.h>
+
+static int cases, failures;
+static void expect(int ok, const char *what) {
+    cases++;
+    if (!ok) { failures++; printf("FAIL: %s\n", what); }
+}
+static int same(const char *a, const char *b) { return a && b && !strcmp(a, b); }
+
+int main(void) {
+    RomfsMounts m;
+    memset(&m, 0, sizeof m);
+    expect(romfs_mounts_relative(&m, "content:/Pack/a.pack") == NULL, "no name before the first mount");
+    expect(!romfs_mounts_owns(&m, "content:/Pack/a.pack"), "nothing owned before the first mount");
+    expect(romfs_mounts_count(&m) == 0, "no names at first");
+
+    expect(romfs_mounts_add(&m, "content") == 1, "the first name is added");
+    expect(romfs_mounts_add(&m, "content") == 0, "the same name again is already there");
+    expect(romfs_mounts_count(&m) == 1, "one name after mounting it twice");
+    expect(same(romfs_mounts_relative(&m, "content:/Pack/a.pack"), "Pack/a.pack"), "a path under the first name");
+
+    expect(romfs_mounts_add(&m, "porter") == 1, "a second name is added");
+    expect(romfs_mounts_count(&m) == 2, "two names");
+    expect(same(romfs_mounts_relative(&m, "porter:/Data/b.bin"), "Data/b.bin"), "a path under the second name");
+    expect(same(romfs_mounts_relative(&m, "content:/Pack/a.pack"), "Pack/a.pack"), "the first name still resolves");
+    expect(romfs_mounts_owns(&m, "porter:/Data/b.bin") && romfs_mounts_owns(&m, "content:/x"), "both names are owned");
+    expect(!romfs_mounts_owns(&m, "save:/x") && romfs_mounts_relative(&m, "save:/x") == NULL, "another mount is not");
+    expect(!romfs_mounts_owns(&m, "port:/x") && !romfs_mounts_owns(&m, "porterx:/x"), "a name's prefix or extension is not");
+    expect(!romfs_mounts_owns(&m, "porter") && !romfs_mounts_owns(&m, NULL), "a bare name or no path is not a path");
+    expect(romfs_mounts_relative(&m, "porter:/../x") == NULL, "traversal under a name is refused");
+
+    expect(romfs_mounts_remove(&m, "save") == 0, "removing a name that is not mounted");
+    expect(romfs_mounts_remove(&m, "content") == 1, "removing the first name");
+    expect(romfs_mounts_relative(&m, "content:/Pack/a.pack") == NULL, "the removed name no longer resolves");
+    expect(same(romfs_mounts_relative(&m, "porter:/Data/b.bin"), "Data/b.bin"), "the other name still resolves");
+    expect(romfs_mounts_count(&m) == 1, "one name left");
+    expect(romfs_mounts_add(&m, "content") == 1, "a removed name can be mounted again");
+
+    char name[8];
+    for (int i = 0; romfs_mounts_count(&m) < ROMFS_MOUNT_NAMES; i++) {
+        snprintf(name, sizeof name, "n%d", i);
+        expect(romfs_mounts_add(&m, name) == 1, "filling the table");
+    }
+    expect(romfs_mounts_add(&m, "onemore") == -1, "no room past the table");
+    expect(romfs_mounts_add(&m, "porter") == 0, "a mounted name is still there when the table is full");
+
+    printf("%d RomFS mount cases\n", cases);
+    return failures != 0;
+}

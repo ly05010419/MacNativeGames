@@ -17,7 +17,9 @@ BANANZA_TITLE = '040074A01BF12000'
 BANANZA_VERSION = 458752   # its 3.2.0 update: build_app.py NS2, games/dkb/assets/expected-v458752.json
 FEFW_TITLE = '04007EF01F8AE000'
 FEFW_VERSION = 131072   # Fortune's Weave 1.1.1 update: build_app.py NS2, games/fefw/assets/expected-v131072.json
-BUILT = {OOT_TITLE: OOT_VERSION, BANANZA_TITLE: BANANZA_VERSION, FEFW_TITLE: FEFW_VERSION}
+TOTK2_TITLE = '0400F2C0115B6000'   # Tears of the Kingdom, Nintendo Switch 2 Edition: program 0400F2C0115B6001
+TOTK2_VERSION = 0   # its one program package (1.4.3), the RomFS holding the upgrade pack: build_app.py NS2, games/totk2
+BUILT = {OOT_TITLE: OOT_VERSION, BANANZA_TITLE: BANANZA_VERSION, FEFW_TITLE: FEFW_VERSION, TOTK2_TITLE: TOTK2_VERSION}
 READ_ERRORS = (NupError, OSError, ValueError, struct.error, IndexError)
 
 

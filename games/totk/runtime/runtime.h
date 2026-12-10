@@ -80,6 +80,19 @@ void *runtime_fs_override(const char *name);
 void runtime_fs_probe(void);
 
 void *runtime_observer(const char *name);
+/* ro_host.c (GAME_LOADS_NRO): the NRO modules the game loads through nn::ro, and loader.c's binding of imports they define */
+void *runtime_ro_override(const char *name);
+void *runtime_ro_symbol(const char *name);
+int runtime_ro_code_pc(uint64_t pc);
+int runtime_ro_module_offset(uint64_t pc,const char **name,uint64_t *off);
+uint64_t runtime_ro_permission(uint64_t address,uint64_t size,unsigned permission);
+uint64_t runtime_ro_lock_permission(uint64_t address,uint64_t size,unsigned mask,unsigned attribute);
+int runtime_ro_query(uint64_t address,uint64_t *base,uint64_t *size,unsigned *state,unsigned *permission,unsigned *attribute);
+extern const char *runtime_rewritten_dir;   /* loader.c: the rewritten-module folder (argv[1]) */
+void *runtime_lazy_defer(uint64_t slot,const char *name);
+void runtime_lazy_track(uint64_t slot,const char *name);
+void runtime_lazy_forget(uint64_t lo,uint64_t hi);
+unsigned runtime_lazy_unbind(uint64_t lo,uint64_t hi);
 
 void runtime_startup_checkpoint(uintptr_t caller);
 
@@ -96,6 +109,7 @@ extern __thread sigjmp_buf *runtime_fault_guard;
 void dm_guest_write_prepare(void *addr,size_t n);
 
 void runtime_trace_guest(uint64_t fp,uint64_t lr);
+void runtime_scan_guest_stack(uint64_t fp);   /* loader.c: return addresses on the guest stack, after a Break */
 
 void runtime_front_run(void(*callback)(void));
 void runtime_boot_progress(const char *stage,uint64_t done,uint64_t total);

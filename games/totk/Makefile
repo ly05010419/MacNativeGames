@@ -97,6 +97,7 @@ $(eval $(call GAME_DATA,botw160,analysis/botw160-port/phase12-validation.json))
 $(eval $(call GAME_DATA,botw190,analysis/botw190-port/phase12-validation.json))
 $(eval $(call GAME_DATA,dkb,analysis/dkb-port/phase12-validation.json))
 $(eval $(call GAME_DATA,pkp,analysis/pkp-port/phase12-validation.json))
+$(eval $(call GAME_DATA,tk2,analysis/tk2-port/phase12-validation.json))
 
 .PHONY: runtime binary probe-loader boot
 
@@ -546,6 +547,25 @@ build/totk-native-pkp: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_
 runtime-pkp binary-pkp: SHADER_LIST ?= ../pokopia/assets/shader_list.tsv
 binary-pkp: build/totk-native-pkp build/pso_manifest.tsv build/pso_title.tsv
 runtime-pkp: binary-pkp game-data-pkp
+# ---- Switch 2: Tears of the Kingdom, Nintendo Switch 2 Edition 1.4.3 (docs/ns2-port.md) ----
+# As Pokopia's targets above, with GAME_TOTK2 (graphics objects in build/gfx-tk2). Its modules are main, subsdk0 and sdk; its
+# RomFS already holds the upgrade pack's files, so no add-on volume is mounted (no aoc_romfs.c).
+# Its main loads an NRO through nn::ro (runtime/ro_host.c, lazy_bind.S: no other game builds them).
+GFX_OBJECTS_TK2 := $(addprefix build/gfx-tk2/,$(addsuffix .o,$(GFX_SRC)))
+build/gfx-tk2/%.o: % $(GFX_HEADERS) Makefile
+	@mkdir -p "$(dir $@)"
+	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -DGAME_TOTK2=1 -DGAME_NS2=1 -c "$<" -o "$@"
+.PHONY: runtime-tk2 binary-tk2
+build/totk-native-tk2: export MACOSX_DEPLOYMENT_TARGET := 26.0
+build/totk-native-tk2: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS_TK2) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
+	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -DGAME_TOTK2=1 -DGAME_NS2=1 -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include runtime/loader.c runtime/game_data.c runtime/game_patches_ns2.c runtime/ns2_host.c runtime/ns2_codec.c runtime/ns2_audio_out.c runtime/ns2_opus_ms.c runtime/offline_host.c runtime/world_survey.c runtime/game_slot.c runtime/services.c runtime/romfs.c runtime/threads.c runtime/gate.S runtime/hle_stack.S runtime/hle_stack.c runtime/thread_enter.S runtime/gfx_bridge.c runtime/frontend.m runtime/account.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c runtime/gamepad.m runtime/input_prompts.m runtime/gamepad_feedback.m runtime/gfx_probe.c runtime/vpool_probe.m runtime/gpu_path_probe.m runtime/memory_probe.c runtime/shared_font.c runtime/ipc.c runtime/audio_renderer.c runtime/audio_mixer.c runtime/audio_reverb.c runtime/audio_effects.c runtime/fs_host.c runtime/opus_codec.c runtime/movie_host.c runtime/time_host.c runtime/applet_host.c runtime/swkbd_host.c runtime/ro_host.c runtime/lazy_bind.S app/launcher.m runtime/cloud_save.m $(GFX_OBJECTS_TK2) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -framework IOSurface -o "$@"
+runtime-tk2 binary-tk2: SHADER_LIST ?= ../totk2/assets/shader_list.tsv
+binary-tk2: build/totk-native-tk2 build/pso_manifest.tsv build/pso_title.tsv
+runtime-tk2: binary-tk2 game-data-tk2
+# Its main loads an NRO through nn::ro (runtime/ro_host.c); prepare_runtime.py writes the verified rewrites of it.
+game-data-tk2: build/game-data/tk2/nro.txt
+build/game-data/tk2/nro.txt: build/game-data/tk2/runtime-tables.bin
+	@test -f $@ || "$(PY)" scripts/prepare_runtime.py --version tk2
 # Production Opus-wrapper regression checks; no game assets or audio device needed.
 OPUS_TEST_WORK ?= /tmp/totk-native-opus-codec
 OPUS_SANITIZERS ?= address,undefined

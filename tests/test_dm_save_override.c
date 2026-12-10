@@ -26,6 +26,7 @@ void dm_guest_write_prepare(void *addr, size_t n) { (void)addr; (void)n; }
 void hle_bind_system_event(void *event, int autoclear) { (void)event; (void)autoclear; }
 void hle_signal_system_event(void *event) { (void)event; }
 int runtime_romfs_owns(const char *path) { (void)path; return 0; }
+int runtime_romfs_unmount(const char *name) { (void)name; return 0; }   /* fs_host.c unmount: a RomFS name it does not own */
 int runtime_romfs_handle(uint64_t h) { (void)h; return 0; }
 unsigned runtime_romfs_open(uint64_t *out, const char *path, int mode) { (void)out; (void)path; (void)mode; return 1; }
 unsigned runtime_romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint64_t size) {

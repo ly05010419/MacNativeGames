@@ -19,6 +19,8 @@ targets:
           - loader.c
           - game_patches_botw.c
           - game_patches_ns2.c
+          - ro_host.c      # nn::ro for a game that loads NRO modules (GAME_LOADS_NRO): Tears of the Kingdom NS2, Mac only
+          - lazy_bind.S
       - path: ../third_party/d2r_gfx/gfx/nvn
       - path: ../third_party/d2r_gfx/gfx/tex
       - path: ../zeldaVR/gfx   # zeldaVR: the VR modules (empty on iOS; the build copies zeldaVR into the tree)

@@ -32,7 +32,7 @@ def gate(command, output, environment):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', choices=('v0','v121','v143','botw160','botw190','dkb','pkp'), default='v0')
+    parser.add_argument('--version', choices=('v0','v121','v143','botw160','botw190','dkb','pkp','tk2'), default='v0')
     parser.add_argument('--collect-existing', action='store_true')
     parser.add_argument('--jobs', type=int, default=2)
     args = parser.parse_args()
@@ -100,7 +100,7 @@ def main():
                 or any(case['status'] != 'pass' or case['threads'] != 8 for case in atomic['cases'])
                 or atomic['source_sha256'] != digest(ROOT / 'scripts/native_exclusive_probe.c')):
             raise RuntimeError('Native 1.4.3 atomic-window checks did not pass')
-    elif (atomic['status'] != 'pass' or (not atomic['windows'] and version not in ('botw160', 'botw190', 'dkb', 'pkp'))
+    elif (atomic['status'] != 'pass' or (not atomic['windows'] and version not in ('botw160', 'botw190', 'dkb', 'pkp', 'tk2'))
           or atomic['wrong_exit_negative_controls_detected'] != len(atomic['windows'])):
         raise RuntimeError('Atomic-window regression tests did not pass')
     if native['status'] != 'pass' or native['completed_calls'] != 20000 or native['errors'] != 0:
@@ -119,7 +119,7 @@ def main():
         'extraction_manifest_sha256': digest(extraction_manifest),
         'native_fixture_sha256': digest(ROOT / 'build/native-call-fixture.bin'),
         'native_probe_executable_sha256': digest(ROOT / 'build/native_call_probe'),
-        'call_window': {'differential_cases': 536, 'negative_controls': 4, 'native': native},
+        'call_window': {'differential_cases': 664, 'negative_controls': 5, 'native': native},
         'exclusive_windows': atomic,
         'totals': {key: sum(m[key] for m in modules.values()) for key in
                    ['structural_sites', 'semantic_sites', 'trials', 'effective_trials', 'both_fault_trials', 'detected_negative_controls']},

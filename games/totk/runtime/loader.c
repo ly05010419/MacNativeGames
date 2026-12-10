@@ -102,12 +102,20 @@ static void *module_symbol(Module *m,const char *name) {
 }
 void *runtime_symbol(const char *name) {
  for(unsigned i=0;i<NM;i++){void *p=module_symbol(&modules[i],name);if(p)return p;}
+#ifdef GAME_LOADS_NRO
+ return runtime_ro_symbol(name);   /* ro_host.c: the NRO modules loaded through nn::ro */
+#else
  return NULL;
+#endif
 }
 uint8_t *runtime_module_base(const char *name){for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,name))return modules[i].base;return NULL;}
 /* Is pc in a module's original code (not in the patch area, where rewritten windows and gates are)? Called from a signal
    handler (threads.c, asynchronous preemption, both games): only reads the module table. */
+#ifdef GAME_LOADS_NRO
+int runtime_guest_code_pc(uint64_t pc){for(unsigned i=0;i<NM;i++){uint64_t b=(uintptr_t)modules[i].base;if(b&&pc>=b&&pc-b<modules[i].text_end)return 1;}return runtime_ro_code_pc(pc);}
+#else
 int runtime_guest_code_pc(uint64_t pc){for(unsigned i=0;i<NM;i++){uint64_t b=(uintptr_t)modules[i].base;if(b&&pc>=b&&pc-b<modules[i].text_end)return 1;}return 0;}
+#endif
 /* RELRO in newer SDKs protects relocated data after linking. Keep permissions at
  * the guest's 4 KiB granularity. A Darwin 16 KiB page receives the union of its
  * four guest permissions, so protecting an edge never removes access from an
@@ -143,7 +151,11 @@ uint64_t runtime_module_permission(uint64_t address,uint64_t size,unsigned permi
   fprintf(stderr,"[totk] %s data permission +%#llx size=%#llx perm=%u\n",m->name,(unsigned long long)off,(unsigned long long)size,permission);
   return 0;
  }
+#ifdef GAME_LOADS_NRO
+ return runtime_ro_permission(address,size,permission);   /* an NRO's nn::ro::ProtectRelro (ro_host.c) */
+#else
  return 0xd401;
+#endif
 }
 uint64_t runtime_module_lock_permission(uint64_t address,uint64_t size,unsigned mask,unsigned attribute){
  if(address&4095)return 0xcc01;
@@ -159,7 +171,11 @@ uint64_t runtime_module_lock_permission(uint64_t address,uint64_t size,unsigned 
   for(uint64_t p=0;p<size/4096;p++)module_permissions[i][first+p]|=16;
   pthread_mutex_unlock(&module_permission_lock);return 0;
  }
+#ifdef GAME_LOADS_NRO
+ return runtime_ro_lock_permission(address,size,mask,attribute);
+#else
  return 0xd401;
+#endif
 }
 int runtime_module_query(uint64_t address,uint64_t *base,uint64_t *size,unsigned *state,unsigned *permission,unsigned *attribute){
  for(unsigned i=0;i<NM;i++){
@@ -176,15 +192,40 @@ int runtime_module_query(uint64_t address,uint64_t *base,uint64_t *size,unsigned
  }
  return 0;
 }
-void runtime_describe_address(uint64_t a,char *out,size_t n){for(unsigned i=0;i<NM;i++)if(a>=(uintptr_t)modules[i].base&&a<(uintptr_t)modules[i].base+modules[i].size){snprintf(out,n,"%s+0x%llx",modules[i].name,(unsigned long long)(a-(uintptr_t)modules[i].base));return;}Dl_info di;if(dladdr((void *)(uintptr_t)a,&di)&&di.dli_sname){snprintf(out,n,"%s+0x%llx",di.dli_sname,(unsigned long long)(a-(uintptr_t)di.dli_saddr));return;}snprintf(out,n,"0x%llx",(unsigned long long)a);}
+void runtime_describe_address(uint64_t a,char *out,size_t n){for(unsigned i=0;i<NM;i++)if(a>=(uintptr_t)modules[i].base&&a<(uintptr_t)modules[i].base+modules[i].size){snprintf(out,n,"%s+0x%llx",modules[i].name,(unsigned long long)(a-(uintptr_t)modules[i].base));return;}
+#ifdef GAME_LOADS_NRO
+ {const char *nro;uint64_t off;if(runtime_ro_module_offset(a,&nro,&off)){snprintf(out,n,"NRO %.16s+0x%llx",nro,(unsigned long long)off);return;}}
+#endif
+Dl_info di;if(dladdr((void *)(uintptr_t)a,&di)&&di.dli_sname){snprintf(out,n,"%s+0x%llx",di.dli_sname,(unsigned long long)(a-(uintptr_t)di.dli_saddr));return;}snprintf(out,n,"0x%llx",(unsigned long long)a);}
 /* Guest frame-pointer chain. Guest threads run on guest stacks (not the host pthread stack), so frames are read with
    mach_vm_read_overwrite (a bad pointer ends the walk instead of faulting); the chain must grow upwards. */
 void runtime_trace_guest(uint64_t fp,uint64_t lr) {
  for(unsigned n=0;n<16;n++) {
   for(unsigned i=0;i<NM;i++)if(lr>=(uintptr_t)modules[i].base&&lr<(uintptr_t)modules[i].base+modules[i].size)fprintf(stderr,"[totk] caller %s+0x%llx\n",modules[i].name,(unsigned long long)(lr-(uintptr_t)modules[i].base));
+#ifdef GAME_LOADS_NRO
+  {const char *nro;uint64_t off;if(runtime_ro_module_offset(lr,&nro,&off))fprintf(stderr,"[totk] caller NRO %.16s+0x%llx\n",nro,(unsigned long long)off);}   /* ro_host.c */
+#endif
   if(!fp||fp%8)break;uint64_t f[2];mach_vm_size_t got=0;
   if(mach_vm_read_overwrite(mach_task_self(),fp,16,(uintptr_t)f,&got)!=KERN_SUCCESS||got!=16)break;
   lr=f[1];if(f[0]<=fp||f[0]-fp>(64u<<20))break;fp=f[0];
+ }
+}
+/* After a guest Break: the words on the guest stack above fp that point just past a call in a module's code, nearest
+   first. They are the return addresses of the frames the frame-pointer chain above shows and of those it cannot (a
+   function without a frame record, a module the chain does not name). Reads with mach_vm_read_overwrite. */
+void runtime_scan_guest_stack(uint64_t fp) {
+ if(!fp||fp%8)return;
+ unsigned shown=0;
+ for(uint64_t at=fp;at<fp+(32u<<10)&&shown<48;at+=512){
+  uint64_t w[64];mach_vm_size_t got=0;
+  if(mach_vm_read_overwrite(mach_task_self(),at,sizeof w,(uintptr_t)w,&got)!=KERN_SUCCESS||got!=sizeof w)break;
+  for(unsigned k=0;k<64&&shown<48;k++){
+   uint64_t v=w[k];uint32_t insn;mach_vm_size_t read=0;char where[96];
+   if(v%4||!runtime_guest_code_pc(v)||mach_vm_read_overwrite(mach_task_self(),v-4,4,(uintptr_t)&insn,&read)!=KERN_SUCCESS||read!=4)continue;
+   if((insn&0xfc000000)!=0x94000000&&(insn&0xfffffc1f)!=0xd63f0000&&(insn&0xfefff800)!=0xd63f0800)continue;   /* bl, blr, blraa(z) / blrab(z) */
+   runtime_describe_address(v,where,sizeof where);
+   fprintf(stderr,"[totk] on the stack at fp+%#llx: %s\n",(unsigned long long)(at+8*k-fp),where);shown++;
+  }
  }
 }
 static void *required(const char *name) { void *p=runtime_symbol(name);if(!p){fprintf(stderr,"missing %s\n",name);runtime_fail("required symbol");}return p; }
@@ -272,6 +313,67 @@ static void export_ios_text(const char *rewritten,const char *out) {
   printf("%s text_bytes=%zu patched_words=%u patch_area_bytes=%zu patched_words=%u\n",m->name,n,diff,p1-p0,pdiff);}
 }
 #endif
+#ifdef GAME_LOADS_NRO
+/* Lazy binding (games/ssbu/runtime/loader.c, the same code): main imports functions that only an NRO module defines,
+   which the game loads later through nn::ro (Tears of the Kingdom NS2: 29 porter::global functions); on a Switch the
+   dynamic linker binds such a PLT slot at its first call. Here every unresolved strong JUMP_SLOT points at
+   runtime_lazy_bind_entry (lazy_bind.S): the PLT stub enters it with x16 = the slot's address, and runtime_lazy_bind
+   fills the slot from whichever module defines the symbol by then. A call before any loaded module defines it stops with
+   the symbol's name. */
+const char *runtime_rewritten_dir;   /* argv[1]: ro_host.c reads <it>/nro */
+typedef struct { uint64_t slot; const char *name; } LazySlot;
+static LazySlot *lazy_slots;static unsigned lazy_count,lazy_cap,lazy_bound;
+static pthread_rwlock_t lazy_lock=PTHREAD_RWLOCK_INITIALIZER;static int lazy_sorted;
+extern char runtime_lazy_bind_entry[];
+void *runtime_lazy_bind_target;   /* lazy_bind.S calls runtime_lazy_bind through its host-stack wrapper */
+static int lazy_cmp(const void *a,const void *b){uint64_t x=((const LazySlot *)a)->slot,y=((const LazySlot *)b)->slot;return x<y?-1:x>y;}
+/* Before the game runs, slots are appended and sorted once (lazy_ready); NRO modules defer theirs while it runs (ro_host.c),
+   which inserts in order under the write lock. */
+static void lazy_add(uint64_t slot,const char *name){
+ pthread_rwlock_wrlock(&lazy_lock);
+ if(lazy_count==lazy_cap){lazy_cap=lazy_cap?lazy_cap*2:1024;lazy_slots=realloc(lazy_slots,lazy_cap*sizeof *lazy_slots);need(lazy_slots!=NULL,"lazy slot table");}
+ unsigned at=lazy_count;
+ if(lazy_sorted){unsigned lo=0,hi=lazy_count;while(lo<hi){unsigned mid=(lo+hi)/2;if(lazy_slots[mid].slot<slot)lo=mid+1;else hi=mid;}at=lo;
+  memmove(&lazy_slots[at+1],&lazy_slots[at],(lazy_count-at)*sizeof *lazy_slots);}
+ lazy_slots[at]=(LazySlot){slot,name};lazy_count++;
+ pthread_rwlock_unlock(&lazy_lock);
+}
+void *runtime_lazy_defer(uint64_t slot,const char *name){lazy_add(slot,name);return runtime_lazy_bind_entry;}
+/* A slot an NRO bound at its load to another NRO's function (ro_host.c): kept by name too, so runtime_lazy_unbind finds it. */
+void runtime_lazy_track(uint64_t slot,const char *name){lazy_add(slot,name);}
+/* An unloaded NRO's slots are forgotten (their memory goes away with it). */
+void runtime_lazy_forget(uint64_t lo,uint64_t hi){
+ pthread_rwlock_wrlock(&lazy_lock);unsigned k=0;
+ for(unsigned i=0;i<lazy_count;i++)if(lazy_slots[i].slot<lo||lazy_slots[i].slot>=hi)lazy_slots[k++]=lazy_slots[i];
+ lazy_count=k;pthread_rwlock_unlock(&lazy_lock);
+}
+/* The slots of other modules that point into an unloaded NRO's [lo, hi) go back to runtime_lazy_bind_entry, so their next
+   call binds again to whichever module defines the symbol then (games/ssbu, 2026-10-24: an NRO loaded again elsewhere). */
+unsigned runtime_lazy_unbind(uint64_t lo,uint64_t hi){
+ pthread_rwlock_wrlock(&lazy_lock);unsigned n=0;
+ for(unsigned i=0;i<lazy_count;i++){uint64_t *slot=(uint64_t *)(uintptr_t)lazy_slots[i].slot,v=__atomic_load_n(slot,__ATOMIC_ACQUIRE);
+  if(v>=lo&&v<hi){__atomic_store_n(slot,(uint64_t)(uintptr_t)runtime_lazy_bind_entry,__ATOMIC_RELEASE);n++;}}
+ pthread_rwlock_unlock(&lazy_lock);
+ return n;
+}
+static uint64_t runtime_lazy_bind(uint64_t slot){
+ pthread_rwlock_rdlock(&lazy_lock);
+ LazySlot key={slot,NULL},*hit=bsearch(&key,lazy_slots,lazy_count,sizeof *lazy_slots,lazy_cmp);const char *name=hit?hit->name:NULL;unsigned total=lazy_count;
+ pthread_rwlock_unlock(&lazy_lock);
+ if(!name){fprintf(stderr,"[totk] lazy bind from slot %#llx, which was never deferred\n",(unsigned long long)slot);runtime_fail("lazy bind from an unknown slot");}
+ void *p=runtime_symbol(name);
+ if(!p){fprintf(stderr,"[totk] lazy bind: %s is called before a loaded module defines it\n",name);runtime_fail("lazy-bound import unresolved");}
+ __atomic_store_n((uint64_t *)(uintptr_t)slot,(uint64_t)(uintptr_t)p,__ATOMIC_RELEASE);
+ unsigned n=__atomic_add_fetch(&lazy_bound,1,__ATOMIC_RELAXED);
+ if(n<=32||n%100==0)fprintf(stderr,"[totk] lazy bind %u/%u: %s\n",n,total,name);
+ return (uint64_t)(uintptr_t)p;
+}
+static void lazy_ready(void){
+ pthread_rwlock_wrlock(&lazy_lock);qsort(lazy_slots,lazy_count,sizeof *lazy_slots,lazy_cmp);lazy_sorted=1;pthread_rwlock_unlock(&lazy_lock);
+ runtime_lazy_bind_target=runtime_hle_wrap_named((void *)runtime_lazy_bind,"runtime_lazy_bind");
+ if(lazy_count)fprintf(stderr,"[totk] %u imports bound at their first call (defined by modules loaded later)\n",lazy_count);
+}
+#endif
 static void relocate(Module *m) {
  for(unsigned i=0;i<m->nreloc;i++) {
   const Reloc *r=&m->relocs[i];
@@ -284,6 +386,10 @@ static void relocate(Module *m) {
    if(!p)p=runtime_override(s->name);
    if(p)p=runtime_hle_wrap_named(p,s->name);   /* host replacements run on the thread's host stack */
    if(!p)p=s->defined?(s->value<m->key_off?m->base+s->value:NULL):runtime_symbol(s->name);
+#ifdef GAME_LOADS_NRO
+   /* a JUMP_SLOT whose symbol only an NRO module defines (porter::global, ro_host.c): bound at its first call */
+   if(!p&&s->binding!=2&&r->kind==1026&&!s->defined)p=runtime_lazy_defer((uintptr_t)m->base+r->where,s->name);
+#endif
    if(!p&&s->binding!=2){fprintf(stderr,"%s unresolved %s\n",m->name,s->name);runtime_fail("strong import unresolved");}
    if(!p)m->weak++;
    if(p&&!s->defined)m->cross++;
@@ -542,7 +648,11 @@ static void probe(void) {
 }
 int runtime_module_offset(uint64_t pc,const char **name,uint64_t *off) {
  for(unsigned i=0;i<NM;i++)if(pc>=(uintptr_t)modules[i].base&&pc<(uintptr_t)modules[i].base+modules[i].size){*name=modules[i].name;*off=pc-(uintptr_t)modules[i].base;return 1;}
+#ifdef GAME_LOADS_NRO
+ return runtime_ro_module_offset(pc,name,off);
+#else
  return 0;
+#endif
 }
 uintptr_t runtime_frame_controller_return_pc(void) {
 #if defined(GAME_BOTW) || defined(GAME_NS2)
@@ -606,6 +716,21 @@ static void abort_report(int num) {
  (void)num;void *frames[64];int n=backtrace(frames,64);if(runtime_abort_hook)runtime_abort_hook();write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
  signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
+/* TOTK_EXIT_TRACE=1: an atexit handler runs on the stack of whoever called exit(), so it names the caller: the return
+   addresses on the frame chain, as module+offset or host symbol, then any guest return addresses further up the stack
+   (Tears of the Kingdom NS2 boot-8 ended through exit() with no message and no crash report). Off by default. */
+static void exit_trace(void) {
+ uint64_t fp=(uint64_t)__builtin_frame_address(0),start=fp;char name[64]="";pthread_getname_np(pthread_self(),name,sizeof name);
+ fprintf(stderr,"[totk] exit() on thread \"%s\"; frame chain:\n",name);
+ for(unsigned i=0;i<64&&fp&&!(fp&7);i++){
+  uint64_t pair[2];mach_vm_size_t got=0;char where[112];
+  if(mach_vm_read_overwrite(mach_task_self(),fp,sizeof pair,(uintptr_t)pair,&got)!=KERN_SUCCESS||got!=sizeof pair)break;
+  uint64_t lr=pair[1]&0x0000ffffffffffffULL;   /* a signed return address keeps its pointer in the low 48 bits */
+  runtime_describe_address(lr,where,sizeof where);fprintf(stderr,"[totk]   #%u %s\n",i,where);
+  if(pair[0]<=fp)break;fp=pair[0];
+ }
+ runtime_scan_guest_stack(start);
+}
 #if !TARGET_OS_IPHONE
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -633,12 +758,19 @@ int main(int argc,char **argv) {
  struct sigaction a={0};a.sa_sigaction=crash;a.sa_flags=SA_SIGINFO|SA_ONSTACK;sigemptyset(&a.sa_mask);
  sigaction(SIGSEGV,&a,NULL);sigaction(SIGBUS,&a,NULL);sigaction(SIGILL,&a,NULL);sigaction(SIGTRAP,&a,NULL);
  {struct sigaction ab={0};ab.sa_handler=abort_report;ab.sa_flags=SA_ONSTACK;sigemptyset(&ab.sa_mask);sigaction(SIGABRT,&ab,NULL);}
+ if(getenv("TOTK_EXIT_TRACE"))atexit(exit_trace);
  for(unsigned i=0;i<8;i++)need(pthread_key_create(&runtime_keys[i],NULL)==0&&runtime_keys[i]!=0,"allocate Darwin key");
  runtime_hle_stack_init((uint64_t)runtime_keys[4]*8);
  need(pthread_key_create(&environment_key,environment_destroy)==0,"thread environment key");
  load_tables();
  for(unsigned i=0;i<NM;i++)map_module(&modules[i],argv[1]);
+#ifdef GAME_LOADS_NRO
+ runtime_rewritten_dir=argv[1];
+#endif
  for(unsigned i=0;i<NM;i++)relocate(&modules[i]);
+#ifdef GAME_LOADS_NRO
+ lazy_ready();
+#endif
 #if (defined(GAME_TOTK) || defined(GAME_BOTW)) && !TARGET_OS_IPHONE
  /* cheats.c: which words of main the runtime's own patches change (a cheat may not write those), a game start only */
  for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,"main")){if(!strcmp(argv[2],"boot"))runtime_cheats_snapshot(&modules[i]);runtime_game_patches(&modules[i]);if(!strcmp(argv[2],"boot"))runtime_cheats_patched(&modules[i]);}

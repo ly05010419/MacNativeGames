@@ -68,6 +68,31 @@
 #define GAME_ADDR_0xe995c4 0xffffffffu
 #define GAME_ADDR_0x2aa4fa0 0xffffffffu
 #define GAME_ADDR_0x453f648 0xffffffffu
+#elif defined(GAME_TOTK2)
+/* Tears of the Kingdom, Nintendo Switch 2 Edition 1.4.3: the Switch 2 program 0400F2C0115B6001 (its main.npdm's program ID;
+   modules main, subsdk0 and sdk; NVN2) with the game's data and the upgrade pack's files in one RomFS. The third Switch 2
+   game (GAME_NS2) on this host, docs/ns2-port.md. None of TOTK's 1.x patch sites exist in this program: game_patches_ns2.c
+   replaces game_patches.c and it has no display patches yet (no sites found for it), so the game renders as it does. */
+#ifndef GAME_NS2
+#define GAME_NS2 1
+#endif
+#define GAME_TITLE_ID 0x0400f2c0115b6001ULL
+/* Its save data is the Switch 1 game's: main.npdm's file system access lists save data owner 0x0100f2c0115b6000 with read
+   and write (access 3) and Breath of the Wild's 0x01007ef00011e000 read only, never this program's own ID (fs_host.c). */
+#define GAME_SAVE_OWNER_ID 0x0100f2c0115b6000ULL
+/* main loads .nro/libPorterDll.Nin_Ounce_NVN2.nro.zs (porter::global, its online services library) through nn::ro at boot
+   and imports 29 of its functions: runtime/ro_host.c maps the module's verified rewrite (scripts/prepare_nro.py), and
+   main's imports of it bind at their first call (loader.c, lazy_bind.S). The only game of this runtime that loads one. */
+#define GAME_LOADS_NRO 1
+#define TOTK_GAME_VERSION "1.4.3"
+#define GAME_NAME "Tears of the Kingdom (Switch 2 Edition)"
+#define GAME_FOLDER "TOTK2"   /* ~/Library/Application Support/MacNativeGames/<GAME_FOLDER>: never the Switch 1 app's TOTK */
+#define GAME_LOG "totk2"
+#define GAME_INBOX_ID "totk2"   /* the shader inbox's id for this game (totk_contrib_upload.h) */
+#define TOTK_GAME_DIR "tk2"
+#define GAME_ADDR_0xe995c4 0xffffffffu
+#define GAME_ADDR_0x2aa4fa0 0xffffffffu
+#define GAME_ADDR_0x453f648 0xffffffffu
 #elif defined(TOTK_GAME_V143)
 #define TOTK_GAME_VERSION "1.4.3"
 #define TOTK_GAME_DIR "v143"

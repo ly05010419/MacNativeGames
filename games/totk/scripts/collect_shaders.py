@@ -61,7 +61,8 @@ TITLES = {'tmnt': "Teenage Mutant Ninja Turtles: Shredder's Revenge", 'totk': 'T
           'dkb': 'Donkey Kong Bananza', 'pokopia': 'Pokémon Pokopia', 'oot': 'Ocarina of Time',
           'acnh': 'Animal Crossing: New Horizons',   # games/acnh's list (2026-12-10): its warm-up lists and pipeline archive read it
           'fefw': "Fire Emblem: Fortune's Weave",   # games/fefw (PR #2471): its own list tools, like Ocarina of Time's
-          'mk8dx': 'Mario Kart 8 Deluxe'}   # games/mk8dx's seed reads its list; not games/rdr's (its seed takes its own rules)
+          'mk8dx': 'Mario Kart 8 Deluxe',   # games/mk8dx's seed reads its list; not games/rdr's (its seed takes its own rules)
+          'totk2': 'Tears of the Kingdom (Switch 2 Edition)'}   # games/totk2: the totk runtime built as a Switch 2 game (tk2)
 # Each game's list, by the game's id in the inbox (its lib/validate.js GAMES and the apps' GAME_INBOX_ID)
 GAMES = {game: TOTK.parent / game / 'assets/shader_list.tsv' for game in TITLES}
 GAMES['totk'] = TOTK / 'assets/shader_list.tsv'
@@ -76,7 +77,7 @@ SEEDED = ('totk', 'botw')
 # Bananza COMPLETE: all 213 shader keys its installs sent were among its 22,854. Not Pokopia yet: of the 333 keys its
 # installs sent (2026-11-11) only 24 were among the 131,090 its corpus finds, in no other game's either, and its game
 # files are pinned (expected-v2.0.1.json), so the corpus misses shaders the game uses; its keys still name its rows.
-NS2_VERSIONS = {'dkb': 'dkb', 'pkp': 'pokopia'}
+NS2_VERSIONS = {'dkb': 'dkb', 'pkp': 'pokopia', 'tk2': 'totk2'}
 COMPLETE = ('oot', 'dkb')
 IDENTITY = 'game-shader-keys.json'
 SEED_GAMES = SEEDED + COMPLETE   # the games --seed and --keys can name

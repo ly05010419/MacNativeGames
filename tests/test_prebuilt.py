@@ -129,7 +129,7 @@ class BuildUsesThem(unittest.TestCase):
         its aoc-config.txt rule, and no Breath of the Wild build got past placing the game data."""
         found = self.makefile_game_data()
         self.assertIn(('prepare_romfs_backend.py', '--aoc'), found['botw190'][1])
-        self.assertEqual(set(found), {'v0', 'v121', 'v143', 'botw160', 'botw190', 'dkb', 'pkp'})
+        self.assertEqual(set(found), {'v0', 'v121', 'v143', 'botw160', 'botw190', 'dkb', 'pkp', 'tk2'})
         for version, (files, steps) in found.items():
             with self.subTest(version), mock.patch.object(build_app, 'run') as run:
                 build_app.make_game_data(Path('/w'), version, Path('/logs'), {})

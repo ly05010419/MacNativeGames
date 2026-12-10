@@ -59,7 +59,7 @@ class PipelineArchiveFolders(unittest.TestCase):
         self.assertIn('GAME_INFO := -Wl,-sectcreate,__TEXT,__info_plist,runtime/game_info.plist', make)
         # the rules, not their `build/totk-native…: export MACOSX_DEPLOYMENT_TARGET := 26.0` lines (test_macos_minimum.py)
         rules = [i for i, line in enumerate(make) if re.match(r'build/totk-native(-\w+)?:(?! export )', line)]
-        self.assertEqual(len(rules), 7)
+        self.assertEqual(len(rules), 8)   # v0, v121, v143, botw160, botw190, dkb, pkp and tk2 (Tears of the Kingdom NS2)
         for i in rules:
             self.assertIn('runtime/game_info.plist', make[i].split(':', 1)[1].split(), make[i][:40])
             self.assertIn(' $(GAME_INFO) ', make[i + 1], make[i][:40])

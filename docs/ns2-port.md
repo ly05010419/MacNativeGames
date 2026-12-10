@@ -386,6 +386,31 @@ about 6.9 ms); what was measured and planned:
 - Where the GPU time goes, per pass (games/totk/scripts/metal_perf_report.py, merged from main), before choosing the next
   GPU change; then mesh shaders (above).
 
+### Tears of the Kingdom, Nintendo Switch 2 Edition (tk2), 2026-12-10
+
+The third Switch 2 game on this runtime (`GAME_TOTK2`, `games/totk2`, app `Tears of the Kingdom NS2.app`, data folder
+`TOTK2`): built from the player's `.nup` (one program package, 0400F2C0115B6001, whose RomFS already holds the upgrade
+pack's files), with its own app, data and saves, never the Switch 1 app's. Its save data owner is the Switch 1 game's
+(`main.npdm`), so a Switch 1 save loads as it is. What it needed beyond Bananza and Pokopia: the porter NRO through `nn::ro`
+(`runtime/ro_host.c`, `lazy_bind.S`, `scripts/prepare_nro.py`), `nn::socket::EventFd` offline
+(`shared/runtime/eventfd_host.h`), the user clock's timespec (`shared/runtime/time_host.c`), a RomFS mounted under several
+names (`romfs_mounts.h`), `gs::SetGraphicsFrameLengthMode`, its dictionary-compressed shader archives
+(`ns2_shader_corpus.py`), and the driver words an NVN2 compute shader reads (`nvn_refl.h nvn_drv_word_filled`: its
+dispatch counts at c0+0x4, which the translator's older table still lists as unfillable).
+
+One run from the Switch 1 test save at Lookout Landing (same save, both apps express-updated to the same runtime, 60 s
+standing still, M4 Mac, 100 Hz display): it loads the save and renders the world, 98 fps (Switch 1: 125), GPU 5.8 ms a
+frame (5.4). Open:
+- **Game speed.** The in-game clock ran 50 minutes in 30 s (Switch 1: 30). The game asks for 60 fps
+  (`SetGraphicsFrameLengthMode(2)`) and steps a fixed time per frame; the presenter is uncapped (165 Hz) and this game has
+  no real-time frame step (`game_patches_ns2.c`), so it runs about 1.67 times fast.
+- **Textures.** Magenta patches on the ground; the hearts, map and sensor ring drawn as blocks; flat cobblestones.
+- **Shaders.** 83 of its 26,396 shaders have no translation (80 vertex, 2 fragment, 1 compute; the seed log
+  `ns2-seed-tk2.log`): 81 stop at Ampere instruction 0x310, 1 at subgroup builtins in a vertex shader, 1 at an argument out
+  of range in the translator. 4 of them were drawn in that run, and their draws were skipped.
+- **No pipeline list yet**, so no pipeline archive: 738 render pipelines and 60 shader libraries were built after it reached
+  the world (9 and 7 of them after its first 10 s there); 26 frames took 100 ms or more, the longest 3.7 s.
+
 ## HDR and late image stores
 
 Bananza's final compute upscale can write a scene texture already promoted to an
@@ -430,7 +455,7 @@ validation run. This does not constitute a full-game or iOS playthrough.
 ## Offline shader depth mode
 
 Offline preparation does not execute the game's `nvnDeviceSetDepthMode` call. Its depth mode must therefore be an
-explicit build input: Bananza uses `minus-w`, Pokopia uses `zero`, as observed in their device setup. `build_app.py`
+explicit build input: Bananza and Tears of the Kingdom Nintendo Switch 2 Edition use `minus-w`, Pokopia uses `zero`, as observed in their device setup. `build_app.py`
 passes this to `prepare_ns2_seed.py --depth-mode`; direct `seed-shaders` invocations must set `TOTK_SEED_DEPTH_MODE`.
 For `minus-w`, vertex translation converts clip z to `(z+w)/2` for Metal. Applying the wrong convention can clip the
 entire fullscreen copy and leave the swapchain's previous contents on screen even with no missing shaders.

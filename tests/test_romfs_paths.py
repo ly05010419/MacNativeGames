@@ -24,6 +24,31 @@ class RomfsPaths(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('27 RomFS path cases', result.stdout)
 
+    def test_the_romfs_under_several_names(self):
+        """nn::fs::MountRom under a second name mounts the same RomFS again (Tears of the Kingdom NS2's porter NRO); Unmount
+        removes one name (runtime/romfs_mounts.h, used by romfs.c)."""
+        compiler = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
+        if not compiler:
+            self.skipTest('A C compiler is required for the native mount regression')
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / 'test-romfs-mounts'
+            build = subprocess.run(
+                [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
+                 str(ROOT / 'tests/test_romfs_mounts.c'), '-o', str(executable)],
+                capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            result = subprocess.run([str(executable)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('30 RomFS mount cases', result.stdout)
+
+    def test_romfs_c_keeps_its_names_in_the_table(self):
+        source = (ROOT / 'games/totk/runtime/romfs.c').read_text()
+        self.assertIn('#include "romfs_mounts.h"', source)
+        self.assertNotIn('second RomFS mount not implemented', source)
+        self.assertNotIn('static char mount_name[', source)
+        host = (ROOT / 'games/totk/runtime/fs_host.c').read_text()
+        self.assertIn('if (!runtime_romfs_unmount(name)) runtime_fail("unmount of unknown fs mount");', host)
+
 
 if __name__ == '__main__':
     unittest.main()

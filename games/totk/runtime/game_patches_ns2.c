@@ -117,6 +117,10 @@ int runtime_output_modes(void) { return 0; }
 int runtime_output_mode(void) { return OUTPUT_MODE_OFF; }
 int runtime_output_mode_set(int mode) { (void)mode; return 0; }
 int runtime_output_native(int mode, unsigned *w, unsigned *h) { (void)mode; (void)w; (void)h; return 0; }
+/* 自适应窗口分辨率 (runtime.h): no canvas of the window's size for a Switch 2 game; the settings window's call (settings_game.h,
+   compiled for every game but Bananza and Pokopia) finds none and leaves the picture as it is. */
+int runtime_output_canvas_max(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+int runtime_output_canvas_set(unsigned w, unsigned h) { (void)w; (void)h; return 0; }
 int runtime_aspect_set_ratio(float r) {
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
     if(!isfinite(r)||r<0.5f||r>8)return 0;

@@ -5,6 +5,7 @@
 #include "game_version.h"
 #include "fs_host.h"
 #include "romfs_path.h"
+#include "romfs_mounts.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
 #include <fcntl.h>
@@ -69,7 +70,9 @@ static ssize_t src_pread(int fd,void *buf,size_t n,off_t off) {
  return pread(chunk_fds[c],buf,n,(off_t)o);
 }
 static const uint8_t *image_map;
-static char mount_name[32];
+/* The names the game mounted the RomFS under (nn::fs::MountRom, romfs_mounts.h): Horizon mounts the same RomFS under each. */
+static RomfsMounts rom_mounts;
+static pthread_rwlock_t rom_mounts_lock=PTHREAD_RWLOCK_INITIALIZER;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t read_calls,read_bytes,read_ns,read_prepare_ns,read_report_ns;
 static uint64_t handles[NH]; /* file index + 1; 0 is free */
@@ -373,12 +376,16 @@ void runtime_fs_init(void) {
 }
 static int path_ok(const char *p) {return romfs_path_valid_relative(p);}
 static const char *rom_path(const char *path) {
- return romfs_path_relative(mount_name,path);
+ pthread_rwlock_rdlock(&rom_mounts_lock);const char *p=romfs_mounts_relative(&rom_mounts,path);pthread_rwlock_unlock(&rom_mounts_lock);
+ return p;
 }
 static uint64_t lower(const char *name) {uint64_t lo=0,hi=file_count;while(lo<hi){uint64_t m=lo+(hi-lo)/2;if(strcmp(entry_name(entry(m)),name)<0)lo=m+1;else hi=m;}return lo;}
 static unsigned mount_rom(const char *name,void *cache,uint64_t size) {
- (void)cache;(void)size;runtime_fs_init();if(!name||!path_ok(name)||strlen(name)>=sizeof(mount_name)||strchr(name,'/')||strchr(name,':'))return INVALID;
- if(*mount_name&&strcmp(name,mount_name))runtime_fail("second RomFS mount not implemented");strcpy(mount_name,name);return 0;
+ (void)cache;(void)size;runtime_fs_init();if(!name||!path_ok(name)||strlen(name)>=ROMFS_MOUNT_NAME_SIZE||strchr(name,'/')||strchr(name,':'))return INVALID;
+ pthread_rwlock_wrlock(&rom_mounts_lock);int added=romfs_mounts_add(&rom_mounts,name),names=romfs_mounts_count(&rom_mounts);pthread_rwlock_unlock(&rom_mounts_lock);
+ if(added<0){fprintf(stderr,"[totk] fs mount %s: the RomFS is already mounted under %d names\n",name,names);runtime_fail("too many RomFS mount names");}
+ if(added)fprintf(stderr,"[totk] fs mount %s: -> the application's RomFS (%d name%s)\n",name,names,names>1?"s":"");
+ return 0;
 }
 static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 0;}
 /* SDK 20's forms (Pokemon Pokopia): MountRom without a cache, and with a program index (0: the application's own RomFS). */
@@ -425,7 +432,13 @@ unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s/",p)>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
 }
-int runtime_romfs_owns(const char *path) {size_t n=strlen(mount_name);return n&&path&&!strncmp(path,mount_name,n)&&path[n]==':';}
+int runtime_romfs_owns(const char *path) {pthread_rwlock_rdlock(&rom_mounts_lock);int own=romfs_mounts_owns(&rom_mounts,path);pthread_rwlock_unlock(&rom_mounts_lock);return own;}
+/* nn::fs::Unmount of a name the RomFS is mounted under (fs_host.c): that name goes, the others stay; open files stay open. */
+int runtime_romfs_unmount(const char *name) {
+ pthread_rwlock_wrlock(&rom_mounts_lock);int gone=romfs_mounts_remove(&rom_mounts,name),names=romfs_mounts_count(&rom_mounts);pthread_rwlock_unlock(&rom_mounts_lock);
+ if(gone)fprintf(stderr,"[totk] fs unmount %s: the RomFS stays under %d other name%s\n",name,names,names==1?"":"s");
+ return gone;
+}
 int runtime_romfs_handle(uint64_t h) {return h>0x100000000ULL&&h<0x100000000ULL+NH;}
 unsigned runtime_romfs_read_options(uint64_t *out,uint64_t h,int64_t off,void *buf,uint64_t size) {return runtime_romfs_read(out,h,off,buf,size);}
 void *runtime_fs_override(const char *name) {

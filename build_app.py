@@ -81,11 +81,18 @@ POKOPIA = REPO / 'games/pokopia'
 NS2 = {'0400A3A01EE4C000': dict(version='pkp', folder=POKOPIA, update='655360', expected='expected-v2.0.1.json',
                                 depth_mode='zero', defines=['-DGAME_POKOPIA=1', '-DGAME_NS2=1']),
        '040074A01BF12000': dict(version='dkb', folder=REPO / 'games/dkb', update='458752', expected='expected-v458752.json',
-                                depth_mode='minus-w', defines=['-DGAME_DKB=1', '-DGAME_NS2=1'])}
+                                depth_mode='minus-w', defines=['-DGAME_DKB=1', '-DGAME_NS2=1']),
+       # Tears of the Kingdom, Nintendo Switch 2 Edition 1.4.3: its .nup has one program package (0400F2C0115B6001, version
+       # 0) whose RomFS already holds the upgrade pack's files (add-on 0100F2C0115B7001, every file the same), so no add-on
+       # is imported. The key is the application (program ID & ~0xFFF), as tools/nup_title.py reads a .nup.
+       # Its depth mode is the one its device setup sets: the game log's "[nvn] 深度模式 近=-w（GL）" (two boots, 2026-12-10).
+       '0400F2C0115B6000': dict(version='tk2', folder=REPO / 'games/totk2', update='0', expected='expected-v1.4.3.json',
+                                depth_mode='minus-w', defines=['-DGAME_TOTK2=1', '-DGAME_NS2=1'])}
 for _g in NS2.values():
     VERSIONS[_g['version']] = json.loads((_g['folder'] / 'assets' / _g['expected']).read_text())
 APPS['pkp'] = ('Pokémon Pokopia', 'org.macnativegames.pokopia', 'Pokopia')
 APPS['dkb'] = ('Donkey Kong Bananza', 'org.macnativegames.bananza', 'Bananza')
+APPS['tk2'] = ('Tears of the Kingdom NS2', 'org.macnativegames.totk2', 'TOTK2')   # its own app and data: never the Switch 1 app's
 
 
 def ns2_game(version):
@@ -1556,7 +1563,8 @@ def build_warm_tool(tree, logs, env):
 
 # games/totk/Makefile's SHADER_LIST ?= of each version (the list its pso_manifest.tsv / pso_title.tsv come from)
 SHADER_LISTS = {'botw160': '../botw/assets/shader_list.tsv', 'botw190': '../botw/assets/shader_list.tsv',
-                'dkb': '../dkb/assets/shader_list.tsv', 'pkp': '../pokopia/assets/shader_list.tsv'}
+                'dkb': '../dkb/assets/shader_list.tsv', 'pkp': '../pokopia/assets/shader_list.tsv',
+                'tk2': '../totk2/assets/shader_list.tsv'}
 
 
 def make_game_data(tree, version, logs, env):
@@ -1759,7 +1767,8 @@ GAME_DATA = ('runtime-tables.bin', 'romfs-config.txt', 'shared-fonts.txt', 'rewr
 
 def game_data_files(version):
     return GAME_DATA + (('aoc-config.txt',) if version.startswith('botw') else ()) + \
-        (('process.txt',) if ns2_game(version) else ())   # GAME_NS2 reads the NPDM's system resource size (runtime/services.c)
+        (('process.txt',) if ns2_game(version) else ()) + \
+        (('nro.txt',) if VERSIONS[version].get('nro') else ())   # the NRO rewrites runtime/ro_host.c checks (prepare_runtime.py)
 
 
 def game_data_optional(version):
@@ -2540,8 +2549,11 @@ def write_rewritten_words(retail, res, version, game, python, logs):
 def app_modules(version):
     """The rewritten modules an app of this version carries: the ones its verified values name (rewritten_sha256), which the
     rewrite made and checked. Not a fixed main / sdk / subsdk0: Bananza has no subsdk0 (2026-11-12: its first app build
-    stopped copying rewritten/dkb/subsdk0.patched.bin)."""
-    return [f'rewritten/{version}/{name}' for name in sorted(VERSIONS[version]['rewritten_sha256'])]
+    stopped copying rewritten/dkb/subsdk0.patched.bin). With them the NRO modules the game loads through nn::ro, as
+    scripts/prepare_nro.py rewrote and checked them (rewritten/<version>/nro; runtime/ro_host.c maps them)."""
+    nro = VERSIONS[version].get('nro', {}).get('modules', {})
+    return [f'rewritten/{version}/{name}' for name in sorted(VERSIONS[version]['rewritten_sha256'])] + \
+        [f'rewritten/{version}/nro/{digest}.{suffix}' for digest in sorted(nro) for suffix in sorted(nro[digest]['rewritten_sha256'])]
 
 
 def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', game_data_folder=None, native_4k=False, native_5k=None):
@@ -2953,10 +2965,20 @@ def step_code_ns2(tree, dump, g, env, logs, app=None):
         run([py, 'third_party/d2r/patch_nso.py', exefs / name, out, name], logs / f'rewrite_{v}_{name}.log', cwd=tree,
             env=dict(env, DM_RULESET='native', DM_PRIVATE_GATES='0'))
         check(f'rewritten {name}', sha256(image), target)
+    nro = expected.get('nro', {}).get('modules', {})
+    if nro:   # the modules main loads through nn::ro (Tears of the Kingdom NS2: its online services library)
+        run([py, 'scripts/prepare_nro.py', '--version', v, '--expected', g['folder'] / 'assets' / g['expected']],
+            logs / f'prepare_nro-{v}.log', cwd=tree, env=env)
     digests = {f'{n}.patched.bin': sha256(out / f'{n}.patched.bin') for n in names}
     report = dict(format=1, status='pass', rom_version=v, scope=f'hash match with verified {expected["display_version"]} rewrite',
                   module_file_sha256={**{f'extracted/{v}/exefs/{n}': expected['exefs_sha256'][n] for n in names},
-                                      **{f'rewritten/{v}/{n}': digests[n] for n in digests}})
+                                      **{f'rewritten/{v}/{n}': digests[n] for n in digests},
+                                      **{f'rewritten/{v}/nro/{d}.{s}': sha256(out / f'nro/{d}.{s}')
+                                         for d in sorted(nro) for s in sorted(nro[d]['rewritten_sha256'])}})
+    for rel, h in report['module_file_sha256'].items():
+        if '/nro/' in rel:
+            d, s = rel.rsplit('/', 1)[1].split('.', 1)
+            check(f'rewritten NRO {d[:16]} {s}', h, nro[d]['rewritten_sha256'][s])
     path = tree / f'analysis/{v}-port/phase12-validation.json'
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2) + '\n')
@@ -2966,6 +2988,9 @@ def step_shaders_ns2(tree, g, logs):
     """The game's shader seed (scripts/prepare_ns2_seed.py: every shader it ships, translated by its own binary for the
     default bind state and for the bind states its shared list names). Needs the game binary, so it runs after make."""
     v = g['version']
+    if g['depth_mode'] not in ('minus-w', 'zero'):   # docs/ns2-port.md "Offline shader depth mode": never a guess
+        raise BuildError(f'{APPS[v][0]}: its NVN depth mode is not recorded yet (NS2 depth_mode): run build/totk-native-{v} '
+                         'once with TOTK_DEBUG_LOG=1 and read its "[nvn] 深度模式" line (none before the first frame: minus-w)')
     if not (tree / 'build/spirv-cross/spirv-cross').exists():
         say('3/4 shaders: building SPIRV-Cross with clang')
         build_spirv_cross(tree, logs)
@@ -3524,8 +3549,9 @@ def check_nup(source):
         have = ', '.join(nup_title.version_name(v, title) for v in versions)
         raise BuildError(f'{source.name}: title {title} version {have}; only Ocarina of Time '
                          f'{nup_title.version_name(nup_title.OOT_VERSION)}, Donkey Kong Bananza 3.2.0 '
-                         f'(v{nup_title.BANANZA_VERSION}) and Fire Emblem: Fortune\'s Weave 1.1.1 '
-                         f'(v{nup_title.FEFW_VERSION}) are built from a .nup')
+                         f'(v{nup_title.BANANZA_VERSION}), Fire Emblem: Fortune\'s Weave 1.1.1 '
+                         f'(v{nup_title.FEFW_VERSION}) and Tears of the Kingdom, Nintendo Switch 2 Edition 1.4.3 '
+                         f'(v{nup_title.TOTK2_VERSION}) are built from a .nup')
     return title
 
 

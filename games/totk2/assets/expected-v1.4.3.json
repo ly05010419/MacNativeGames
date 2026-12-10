@@ -1,0 +1,38 @@
+{
+  "_comment": "Tears of the Kingdom, Nintendo Switch 2 Edition 1.4.3: program 0400F2C0115B6001 (its main.npdm), package version 0, from the player's .nup, whose one program package's RomFS holds the upgrade pack's files. ExeFS: the .nup table's SHA-256. RomFS: import_dump.py of that .nup (305,872 files, each checked against the table). Rewritten modules: patch_nso.py of these (DM_RULESET=native DM_PRIVATE_GATES=0), structck.py passed all three (main 42,812 sites, 21 jump tables, 11 call windows; 2026-12-10); equiv.py's site-by-site check (scripts/verify_rewrites.py --version tk2) not run yet.",
+  "title_id": "0400F2C0115B6000",
+  "version": 0,
+  "display_version": "1.4.3",
+  "exefs_sha256": {
+    "main": "0d9acdde0da8fb6a281bface897fef965745f4f049f6977da6fe10aa2727388e",
+    "main.npdm": "31c8e2aec2bfd5fdb5b6c850e737614932ea320203652170892f01bd5b953e9b",
+    "rtld": "e8ef0da5d4e54a16e302c0080131ebd865950e34714e36839571dd56cfc4557b",
+    "sdk": "6628bc5bbab89382006e8bd39990f98103c07f58c6697fc351369f76176769d9",
+    "subsdk0": "32dca1eb85b5a8ee333a855b936b5fd71b46e2d122bc7c0256ea07d85bff2488"
+  },
+  "rewritten_sha256": {
+    "main.patched.bin": "af463aa007fe31714ae201a2b9df25e1eb48ef23215530a24d23db0e2a5b5019",
+    "sdk.patched.bin": "7b78874e772046bf02dc780ffde999554e87733b4af78bdacd2925e34d190474",
+    "subsdk0.patched.bin": "5bb636b6e063cd48629f15374a559f99b8f53d61558ecb87841daeab6c7fc2de"
+  },
+  "romfs": {
+    "size": 19429599164,
+    "sha256": "978f704a36e39765771b42d2e87bd69861b440ef32300d0ca1606ddce53338ae"
+  },
+  "nro": {
+    "_comment": "The modules main loads through nn::ro (runtime/ro_host.c, scripts/prepare_nro.py): the one NRO the program registers in its NRR, by the SHA-256 of its decompressed image; size and digest from the .nup above, the rewrite from patch_nso.py (DM_RULESET=native DM_PRIVATE_GATES=0) of its NSO, two runs byte for byte the same, no host gates.",
+    "program": "0400F2C0115B6001",
+    "nrr": ".nrr/AllDll.Nin_Ounce_NVN2.nrr",
+    "modules": {
+      "db9b23bee8adf5da35ee40d0a24b15e356812720219ab64614e4c4630a4da49c": {
+        "path": ".nro/libPorterDll.Nin_Ounce_NVN2.nro.zs",
+        "size": 7274496,
+        "rewritten_sha256": {
+          "patched.bin": "d9a4c741d271d43640a75cb3bbd211fc079ca55c1b6c9d5fccb65fd435d3d0ea",
+          "fixups.tsv": "827cd7681c42c12c3d8c015eacb4bbd488a8788e2c207f01361411641d5aa0e7",
+          "gates.tsv": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      }
+    }
+  }
+}

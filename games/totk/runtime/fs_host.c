@@ -29,6 +29,8 @@
 #define R_APPEND_REQUIRED 0x2f5e02u
 #ifdef GAME_BOTW
 #define TOTK_APPLICATION_ID 0x01007ef00011e000ULL   /* Breath of the Wild: its own save data is the one that exists */
+#elif defined(GAME_SAVE_OWNER_ID)
+#define TOTK_APPLICATION_ID GAME_SAVE_OWNER_ID   /* a program whose save data another title owns (game_version.h) */
 #elif defined(GAME_NS2)
 #define TOTK_APPLICATION_ID GAME_TITLE_ID   /* a Switch 2 game (game_version.h) */
 #else
@@ -179,7 +181,11 @@ static unsigned mount_device_save(const char *name) {   /* reached only with DM_
 }
 static unsigned char save_exists(uint64_t application, const uint64_t *uid) {
     ready(); uint64_t me[2]; runtime_account_uid(me);
-    return application == TOTK_APPLICATION_ID && uid && uid[0] == me[0] && uid[1] == me[1];
+    unsigned char found = application == TOTK_APPLICATION_ID && uid && uid[0] == me[0] && uid[1] == me[1];
+    static int told;   /* the titles whose save data the game asks for, and the answers (its first eight questions) */
+    if (__atomic_fetch_add(&told, 1, __ATOMIC_RELAXED) < 8)
+        fprintf(stderr, "[totk] fs save data of %016llx for this user: %s\n", (unsigned long long)application, found ? "yes" : "none here");
+    return found;
 }
 /* Other titles' save data (e.g. data-link bonuses) is not present on this host. */
 static unsigned mount_save_ro(const char *name, uint64_t application, const uint64_t *uid) {
@@ -264,7 +270,7 @@ static void unmount(const char *name) {
     pthread_mutex_lock(&lock);
     for (int i = 0; i < 16; i++) if (mounts[i].kind && !strcmp(mounts[i].name, name)) { mounts[i].kind = M_FREE; pthread_mutex_unlock(&lock); return; }
     pthread_mutex_unlock(&lock);
-    BOTW_AOC_UNMOUNT(name) if (!runtime_romfs_owns(name)) runtime_fail("unmount of unknown fs mount");
+    BOTW_AOC_UNMOUNT(name) if (!runtime_romfs_unmount(name)) runtime_fail("unmount of unknown fs mount");
 }
 static unsigned commit(const char *name) {
     pthread_mutex_lock(&lock); int found = 0, save = 0;
