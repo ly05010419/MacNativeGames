@@ -19843,6 +19843,27 @@ static void totk_uw_wide_ui(NvProg *pr, const p_draw *dw, const p_draw_idx *di, 
     }
     *pux = ux; *puy = uy; *pedge = edge; *pworld = world;
 }
+#else
+/* Breath of the Wild (user 2026-12-10: at 16:10 the inventory's dimming left light strips 54 px high at the top and the
+   bottom, 1080 - 1080 / 1.111 over 2): a UI quad that covers the whole 16:9 layout (the dimming, a backdrop, a
+   transition's curtain) is a background, not a widget, and keeps the canvas instead of being squeezed into the middle
+   16:9 (or flattened below it), as TOTK's does (ui_covers_layout / totk_uw_wide_ui). Its UI vertex shaders place a quad
+   as TOTK's nn::ui2d ones do (71018be4, 51deaed0, 5275c47b, 9f8de486: the vertex's xy, c3[33] size and offset with y down,
+   the pane's rows c3[4..6], the projection c3[0..3], vp_c3 = NVN uniform binding 0), so ui2d_quad_covers_screen reads
+   where it lands; a draw of another shape (-1) is squeezed as before. TOTK_UI_COVER_WIDE=0 squeezes it as before;
+   "flag uw_log <frames>" logs each squeezed draw's vertex layout and box. */
+static void botw_uw_backdrop(NvProg *pr, double *pux, double *puy) {
+    if (*pux == 1 && *puy == 1) return;
+    static int off = -1; if (off < 0) { const char *e = getenv("TOTK_UI_COVER_WIDE"); off = e && !strcmp(e, "0"); }
+    int cover = off ? 0 : ui2d_quad_covers_screen();
+    if (atomic_load(&g_uw_log) > 0 && uw_on_canvas())
+        MLOG("[uw-botw] F%llu vs %.8s nattr %d stride %d vbuf %llu ubo0 %llu cover %d box %.3f..%.3f x %.3f..%.3f%s",
+             (unsigned long long)atomic_load(&g_cur_frame), pr && pr->sh[0] ? pr->sh[0]->key : "-", S.nattr, S.stream[0].stride,
+             (unsigned long long)S.vbuf[0].size, (unsigned long long)S.ubo[0][0].size, cover,
+             cover >= 0 ? g_ui2d_box[0] : 0, cover >= 0 ? g_ui2d_box[1] : 0, cover >= 0 ? g_ui2d_box[2] : 0, cover >= 0 ? g_ui2d_box[3] : 0,
+             cover == 1 ? " kept (covers the layout)" : "");
+    if (cover == 1) *pux = *puy = 1;
+}
 #endif
 #include "nvn_geometry_rt.inc"   // geometry stages as compute: geo_draw, g_geo_ras
 /* Carry native camera metadata along this draw's real sampled resources and
@@ -20647,6 +20668,8 @@ frz_plain:;
     uw_ui_squeeze(pr && pr->sh[0] ? pr->sh[0]->key : NULL, dw, di, tw, th, &ux, &uy);
 #ifndef GAME_BOTW
     totk_uw_wide_ui(pr, dw, di, tw, th, &ux, &uy, &edge, &world, &map_screen);
+#else
+    botw_uw_backdrop(pr, &ux, &uy);   // a quad over the whole layout keeps the canvas
 #endif
     double vx = S.has_vp ? S.vp[0][0] : 0, vw = S.has_vp ? S.vp[0][2] : tw, vy = S.has_vp ? S.vp[0][1] + vo : vo, vh = S.has_vp ? S.vp[0][3] * vs : th * vs;
     double ax = edge == -1 ? vx : edge == 1 ? vx + vw : cx, kx = 1 / ux;   // across: x -> ax + (x - ax) * kx (the centre, or a side strip's own edge)
