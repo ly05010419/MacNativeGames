@@ -19850,9 +19850,12 @@ static void totk_uw_wide_ui(NvProg *pr, const p_draw *dw, const p_draw_idx *di, 
    16:9 (or flattened below it), as TOTK's does (ui_covers_layout / totk_uw_wide_ui). Its UI vertex shaders place a quad
    as TOTK's nn::ui2d ones do (71018be4, 51deaed0, 5275c47b, 9f8de486: the vertex's xy, c3[33] size and offset with y down,
    the pane's rows c3[4..6], the projection c3[0..3], vp_c3 = NVN uniform binding 0), so ui2d_quad_covers_screen reads
-   where it lands; a draw of another shape (-1) is squeezed as before. TOTK_UI_COVER_WIDE=0 squeezes it as before;
-   "flag uw_log <frames>" logs each squeezed draw's vertex layout and box. */
-static void botw_uw_backdrop(NvProg *pr, double *pux, double *puy) {
+   where it lands; a draw of another shape (-1) is squeezed as before. A band of the full width (4: the inventory's top
+   and bottom bars, x -3.5..3.6) keeps the width, as TOTK's; one against the layout's top or bottom edge (y up to 1, down
+   to -1) is also stretched from that edge (*pvedge 1 top, -1 bottom): its outer side stays at the canvas edge, its inner
+   side goes where the squeeze puts it (at 16:10 squeezed like the rest it left the 54 px strips). TOTK_UI_COVER_WIDE=0
+   squeezes it as before; "flag uw_log <frames>" logs each squeezed draw's vertex layout and box. */
+static void botw_uw_backdrop(NvProg *pr, double *pux, double *puy, int *pvedge) {
     if (*pux == 1 && *puy == 1) return;
     static int off = -1; if (off < 0) { const char *e = getenv("TOTK_UI_COVER_WIDE"); off = e && !strcmp(e, "0"); }
     int cover = off ? 0 : ui2d_quad_covers_screen();
@@ -19861,8 +19864,9 @@ static void botw_uw_backdrop(NvProg *pr, double *pux, double *puy) {
              (unsigned long long)atomic_load(&g_cur_frame), pr && pr->sh[0] ? pr->sh[0]->key : "-", S.nattr, S.stream[0].stride,
              (unsigned long long)S.vbuf[0].size, (unsigned long long)S.ubo[0][0].size, cover,
              cover >= 0 ? g_ui2d_box[0] : 0, cover >= 0 ? g_ui2d_box[1] : 0, cover >= 0 ? g_ui2d_box[2] : 0, cover >= 0 ? g_ui2d_box[3] : 0,
-             cover == 1 ? " kept (covers the layout)" : "");
+             cover == 1 ? " kept (covers the layout)" : cover == 4 ? " full width" : "");
     if (cover == 1) *pux = *puy = 1;
+    else if (cover == 4) { *pux = 1; if (*puy != 1) *pvedge = g_ui2d_box[3] >= 0.99f ? 1 : g_ui2d_box[2] <= -0.99f ? -1 : 0; }
 }
 #endif
 #include "nvn_geometry_rt.inc"   // geometry stages as compute: geo_draw, g_geo_ras
@@ -20665,11 +20669,12 @@ frz_plain:;
     int edge = 0;   // a frame's side strip: squeezed, but kept against the left (-1) / right (1) edge of the canvas; +-2: a quad
                     // from that edge past the middle, stretched from the canvas edge to where its inner side is squeezed to
     int map_screen = 0;   // TOTK's map is shown: a scissor of the whole canvas is not squeezed (its markers reach the sides)
+    int vedge = 0;   // BotW: a full-width band against the top (1) / bottom (-1) edge, stretched from it (botw_uw_backdrop)
     uw_ui_squeeze(pr && pr->sh[0] ? pr->sh[0]->key : NULL, dw, di, tw, th, &ux, &uy);
 #ifndef GAME_BOTW
     totk_uw_wide_ui(pr, dw, di, tw, th, &ux, &uy, &edge, &world, &map_screen);
 #else
-    botw_uw_backdrop(pr, &ux, &uy);   // a quad over the whole layout keeps the canvas
+    botw_uw_backdrop(pr, &ux, &uy, &vedge);   // a quad over the whole layout keeps the canvas, a band against an edge stays there
 #endif
     double vx = S.has_vp ? S.vp[0][0] : 0, vw = S.has_vp ? S.vp[0][2] : tw, vy = S.has_vp ? S.vp[0][1] + vo : vo, vh = S.has_vp ? S.vp[0][3] * vs : th * vs;
     double ax = edge == -1 ? vx : edge == 1 ? vx + vw : cx, kx = 1 / ux;   // across: x -> ax + (x - ax) * kx (the centre, or a side strip's own edge)
@@ -20681,7 +20686,12 @@ frz_plain:;
     if (world && ux != 1) { float r = fmaxf(-g_ui2d_box[0], g_ui2d_box[1]); if (r > 1) { xs = 1 / r; kx /= xs; } }
     if (xs != g_ui_xs) { g_ui_xs = xs; args_dirty_stage(0); }
     if (ux != 1) { vx = ax + (vx - ax) * kx; vw *= kx; }
-    if (uy != 1) { vy = cy + (vy - cy) / uy; vh /= uy; }
+    double ay = cy, ky = 1 / uy;   // down: y -> ay + (y - ay) * ky (the centre, or a band's own edge), viewport and scissor
+    if (uy != 1 && vedge) {   // as edge +-2 across: the outer side stays at the canvas edge (y down, NDC y up)
+        double Y0 = vy + (1 - g_ui2d_box[3]) / 2 * vh, Y1 = vy + (1 - g_ui2d_box[2]) / 2 * vh;
+        if (Y1 - Y0 > 1) { ay = vedge > 0 ? Y0 : Y1; ky = (vedge > 0 ? cy + (Y1 - cy) / uy - Y0 : Y1 - cy - (Y0 - cy) / uy) / (Y1 - Y0); }
+    }
+    if (uy != 1) { vy = ay + (vy - ay) * ky; vh *= ky; }
     if ((atomic_load(&g_uw_log) > 0 && uw_on_canvas()) || atomic_load(&g_draw_log) > 0)
         MLOG("[uw] F%llu pass %llu ui %d squeeze %.3f/%.3f vs %.16s fs %.16s count %u inst %d vp %s%g,%g,%g,%g sc %s%d,%d,%d,%d blend %#x tex %ux%u fmt %#x ser %llu bl %u,%u,%u/%u,%u,%u cm %#x prim %d",
              (unsigned long long)atomic_load(&g_cur_frame), g_stat_pass, g_uw_ui, ux, uy, pr && pr->sh[0] ? pr->sh[0]->key : "-", pr && pr->sh[1] ? pr->sh[1]->key : "-",
@@ -20744,7 +20754,7 @@ frz_plain:;
         long sx0 = R.sc.x, sx1 = (long)R.sc.x + R.sc.w;
         if (ux != 1 && !world && (!map_screen || sx0 > 0 || sx1 < (long)tw)) { sx0 = lround(ax + (sx0 - ax) * kx); sx1 = lround(ax + (sx1 - ax) * kx); }   // as the viewport, or a side strip is cut away
         long x0 = sx0 < 0 ? 0 : sx0, y0 = R.sc.y <= 0 ? 0 : R.sc.y + so, x1 = sx1, y1 = vs != 1 ? (long)th : (long)R.sc.y + R.sc.h + so;
-        if (uy != 1) { y0 = lround(cy + (R.sc.y - cy) / uy); y1 = lround(cy + ((long)R.sc.y + R.sc.h - cy) / uy); if (y0 < 0) y0 = 0; }   // the Mac only: so = 0, vs = 1
+        if (uy != 1) { y0 = lround(ay + (R.sc.y - ay) * ky); y1 = lround(ay + ((long)R.sc.y + R.sc.h - ay) * ky); if (y0 < 0) y0 = 0; }   // the Mac only: so = 0, vs = 1
         if (x1 > (long)tw) x1 = tw; if (y1 > (long)th) y1 = th;
         if (x1 <= x0 || y1 <= y0) { g_draw_skip[10]++; return; }
         sc = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)};
