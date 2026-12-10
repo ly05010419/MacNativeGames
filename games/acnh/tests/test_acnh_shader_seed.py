@@ -171,7 +171,7 @@ class ListRowTests(unittest.TestCase):
                  {"attr": {"1": "int"}}, {}, {"img": {"2": "r32ui"}, "tex": {"3": "cube"}}]
         script = ("import json, sys; sys.path.insert(0, sys.argv[1]); import shader_list as s; "
                   "print(json.dumps([s.answers_suffix(s.listed_answers(d)) for d in json.load(sys.stdin)]))")
-        done = subprocess.run([sys.executable, "-I", "-c", script, str(REPO / "games/totk/scripts")], check=True,
+        done = subprocess.run([sys.executable, "-I", "-B", "-c", script, str(REPO / "games/totk/scripts")], check=True,
                               capture_output=True, text=True,
                               input=json.dumps([json.dumps(d, sort_keys=True, separators=(",", ":")) for d in cases]))
         key = "ab" * 32
@@ -244,7 +244,7 @@ class SeedTranslationTests(unittest.TestCase):
         script.write_text(FAKE_TRANSLATOR)
         self.translator = self.tmp / "service" / "totk_xlate"
         self.translator.parent.mkdir()
-        self.translator.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{script}" "$@"\n')
+        self.translator.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I -B "{script}" "$@"\n')
         self.translator.chmod(0o755)
         os.environ["FAKE_XLATE_LOG"] = str(self.log)
         self.addCleanup(os.environ.pop, "FAKE_XLATE_LOG", None)
