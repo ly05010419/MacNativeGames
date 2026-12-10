@@ -34,54 +34,135 @@ static void acnh_aspect_install(Module *m) {
     acnh_main = m->base;
 }
 
-/* The field's ground band follows the ratio (user 2026-12-10: "做 改游戏自己的地面绘制范围"; at 3440x474 the ground and
-   trees at the sides were missing, the houses drawn). Every frame main+0x11fdecc sets the tiles the field unit drawer
-   walks (main+0x11fcb0c, x0+0xe0..+0xf4): x from (player x - 142.5) / 10 to that + 28.5, so 14.25 tiles each side of the
-   player, sized for the 16:9 view (run ud6: x 73..101 at 3440x474, while the field's view volume already had the
-   window's ratio, side planes (-0.578, 0, 0.816) = tan 1.411 = 7.257 x tan 11 deg). The store main+0x11fe014 (stp w8,
-   w10, [x19, #0xe0]; w8 the least x, w9 the most, stored next) branches to a stub that first widens x by the tiles on
-   the data page (ACNH_BAND_SLOT), which runtime_aspect_changed sets to 14.25 x (ratio / (16/9) - 1), the band at most
-   4.5 times as wide: the drawer's items (one per unit drawn, capacity 10000 at drawer+0x510) were 1,094 to 1,755 a
-   frame at 16:9. The view volume still culls what is out of sight. */
-#define ACNH_BAND_SITE 0x11fe014
-#define ACNH_BAND_STORE 0x291c2a68u   /* stp w8, w10, [x19, #0xe0] */
-#define ACNH_BAND_SLOT 0x90           /* int32 on the data page (aspect_math.h uses 56..80, the resolution table 0x100) */
-#define ACNH_BAND_HALF 14.25          /* the game's tiles each side of the player */
+/* The field's bands follow the ratio (user 2026-12-10: "做 改游戏自己的地面绘制范围"; at 3440x474 the ground and
+   trees at the sides were missing, the houses drawn; then "地面加载正常了 但是 物品 还是 没有加载"). Every frame the
+   game sets two tile ranges the field unit drawer walks, both sized for the 16:9 view, while the field's view volume
+   already has the window's ratio (run ud6: side planes (-0.578, 0, 0.816), tan 1.411 = 7.257 x tan 11 deg):
+     ground: main+0x11fdecc, x from (player x - 142.5) / 10 to that + 28.5 (14.25 tiles each side; run ud6: x 73..101),
+             stored by main+0x11fe014 (stp w8, w10, [x19, #0xe0]; w8 the least x, w9 the most, stored next), walked by
+             main+0x11fcb0c;
+     items:  main+0x14686bc, x from (camera x - 87.5) / 10 to that + 17.5 (8.75 tiles each side; run it1: x 78..96),
+             stored by main+0x14688a4 (str w10, [x19, #0x1a38], the most x; w13, the least, stored next), walked by
+             main+0x11fc610 from the drawer's +0x1a28..+0x1a3c.
+   Each store branches to a stub that first widens x by the tiles on the data page, which runtime_aspect_changed sets to
+   the band's half width x (ratio / (16/9) - 1), the band at most 4.5 times as wide: the drawer's items (one per unit
+   drawn, capacity 10000 at drawer+0x510) were 1,094 to 1,755 a frame at 16:9. The stubs use only loads, stores, add and
+   sub, so the flags the game's next csel reads stay. The view volume still culls what is out of sight.
+   A third limit is the model area (user 2026-12-10: "人物走动的时候 游戏物品才渲染"): the things the model renderer
+   draws, not the drawer, stayed at x 735..985 at 16:9 and 3440x474 alike (runs pd3, pd4, fl1; vertex shaders
+   281adecf98d2cbf9, b5574d00cea61756 and 8 more), and came in only as the player walked toward them. The game puts
+   them into its model table (up to 1000, main+0x10c74a0) tile by tile (5 units) inside tile trapezoids it sets every
+   frame (main+0x10d7454: tiles x27+0x130..+0x204; run ar2 at 3440x474: x 142..207, z 126..214). main+0x1125ddc, called
+   only there, makes each from the player's position minus / plus the left and right reaches, two of the game's own
+   parameters summed into s8 and s9; s3 = position - s8 at main+0x1125fec or main+0x112614c (one per branch). Each of
+   those two instructions branches to a stub that first multiplies s8 and s9 by the same factor as the bands
+   (ACNH_REACH_SLOT, float bits). Asking the game for its full pass (bit 0 of the halfword at main+0x4fdfb34) did not
+   widen them (run fl1): the reach, not a missed refresh, is the limit. With the reach widened the things came in only
+   once the player walked (run vf1: standing x 735..985, after walking 385..1145): the game redoes the trapezoids and
+   the table when the player moves, or when that bit is set (main+0x10d982c reads it, main+0x10d9a3c clears it; the
+   game sets it itself at main+0x10d3098, 0x10d640c, 0x10d7c28, 0x10d7d24). Setting it with the reach widened brought
+   them in standing (run fl2: x 355..1145, 192 draws of 281adecf98d2cbf9 against 120), so a new factor sets it too.
+   The game's own writers of that halfword read, change and store it, so a request can be lost if one runs at the same
+   instant; then the things come in on the next step, as before. */
+#define ACNH_BAND_SLOT 0x90           /* two int32 on the data page (aspect_math.h uses 56..80, the resolution table 0x100) */
 #define ACNH_BAND_MAX 4.5             /* the widest band, in times the game's */
-static _Atomic(int32_t) *acnh_band_slot;
+#define ACNH_REACH_SLOT 0x98          /* float bits on the data page, after the bands' two int32: the model area's factor */
+#define ACNH_REACH_FSUB 0x1e283803u   /* fsub s3, s0, s8 */
+static const struct { uint64_t site; unsigned scratch; } acnh_reach[] = {
+    {0x1125fec, 5},   /* s5: next written by fcvtzs s5, s3 at +0x1126000 before any read */
+    {0x112614c, 4},   /* s4: next written by fcvtzs s4, s3 at +0x1126160 before any read */
+};
+#define ACNH_REACHES (sizeof acnh_reach / sizeof *acnh_reach)
+static _Atomic(uint32_t) *acnh_reach_slot;
+#define ACNH_REFRESH_FLAGS 0x4fdfb34  /* main: the field's halfword of requests; bit 0 = put every tile in again */
+static const struct {
+    const char *name; uint64_t site; uint32_t store; double half; unsigned lo, hi;   /* the registers of the least and most x */
+} acnh_bands[] = {
+    {"ground", 0x11fe014, 0x291c2a68u /* stp w8, w10, [x19, #0xe0] */, 14.25, 8, 9},
+    {"items", 0x14688a4, 0xb91a3a6au /* str w10, [x19, #0x1a38] */, 8.75, 13, 10},
+};
+#define ACNH_BANDS (sizeof acnh_bands / sizeof *acnh_bands)
+static _Atomic(int32_t) *acnh_band_slot;   /* one per band */
 static void acnh_band_install(Module *m) {
     uint64_t data_off = (m->file_size + 0x3fff) & ~0x3fffULL, stubs = (m->text_end + 15) & ~15ULL;
     uint64_t at = stubs + 3 * ASPECT_STUB + 3 * 48, page_end = (m->text_end + 0x3fff) & ~0x3fffULL;   /* after the aspect and trace stubs */
-    if (at + 32 > page_end || data_off + ACNH_BAND_SLOT + 4 > m->size) { fprintf(stderr, "[acnh] ground band: no room, the game's 16:9 band\n"); return; }
-    uint32_t got; memcpy(&got, m->base + ACNH_BAND_SITE, 4);
+    uint64_t reach_at = at + 32 * ACNH_BANDS;   /* the model area's stubs, 32 bytes each */
+    if (reach_at + 32 * ACNH_REACHES > page_end || data_off + ACNH_REACH_SLOT + 4 > m->size) { fprintf(stderr, "[acnh] field bands: no room, the game's 16:9 bands\n"); return; }
+    for (unsigned b = 0; b < ACNH_BANDS; b++) {
+        uint64_t site = acnh_bands[b].site, t = at + 32 * b;
+        uint32_t got; memcpy(&got, m->base + site, 4);
 #if TARGET_OS_IPHONE
-    if (got != aspect_b(ACNH_BAND_SITE, at)) { fprintf(stderr, "[acnh] ground band: +%#x is not the export's branch (%08x), the game's band\n", ACNH_BAND_SITE, got); return; }
+        if (got != aspect_b(site, t)) { fprintf(stderr, "[acnh] field bands: +%#llx is not the export's branch (%08x), the game's bands\n", (unsigned long long)site, got); return; }
 #else
-    if (got != ACNH_BAND_STORE) { fprintf(stderr, "[acnh] ground band: +%#x is %08x, not %08x; the game's band\n", ACNH_BAND_SITE, got, ACNH_BAND_STORE); return; }
-    for (unsigned i = 0; i < 32; i++) if (m->base[at + i]) { fprintf(stderr, "[acnh] ground band: text padding in use\n"); return; }
-    uint32_t code[8] = {
-        0xf81f0fec,                                                        /* str x12, [sp, #-16]! */
-        aspect_adrp(12, at + 4, data_off),                                 /* adrp x12, <data page> */
-        0xb9400000u | (ACNH_BAND_SLOT / 4) << 10 | 12 << 5 | 12,           /* ldr w12, [x12, #slot] */
-        0x4b0c0108,                                                        /* sub w8, w8, w12: the least x */
-        0x0b0c0129,                                                        /* add w9, w9, w12: the most x */
-        0xf84107ec,                                                        /* ldr x12, [sp], #16 */
-        ACNH_BAND_STORE,                                                   /* the game's store */
-        aspect_b(at + 28, ACNH_BAND_SITE + 4)};                            /* b <after it> */
-    uint32_t jump = aspect_b(ACNH_BAND_SITE, at);
-    if (!code[1] || !code[7] || !jump) { fprintf(stderr, "[acnh] ground band: out of range\n"); return; }
-    memcpy(m->base + at, code, sizeof code);
-    memcpy(m->base + ACNH_BAND_SITE, &jump, 4);
+        if (got != acnh_bands[b].store) { fprintf(stderr, "[acnh] field bands: +%#llx is %08x, not %08x; the game's bands\n", (unsigned long long)site, got, acnh_bands[b].store); return; }
+        for (unsigned i = 0; i < 32; i++) if (m->base[t + i]) { fprintf(stderr, "[acnh] field bands: text padding in use\n"); return; }
+#endif
+    }
+    for (unsigned r = 0; r < ACNH_REACHES; r++) {
+        uint64_t site = acnh_reach[r].site, t = reach_at + 32 * r;
+        uint32_t got; memcpy(&got, m->base + site, 4);
+#if TARGET_OS_IPHONE
+        if (got != aspect_b(site, t)) { fprintf(stderr, "[acnh] field bands: +%#llx is not the export's branch (%08x), the game's bands\n", (unsigned long long)site, got); return; }
+#else
+        if (got != ACNH_REACH_FSUB) { fprintf(stderr, "[acnh] field bands: +%#llx is %08x, not %08x; the game's bands\n", (unsigned long long)site, got, ACNH_REACH_FSUB); return; }
+        for (unsigned i = 0; i < 32; i++) if (m->base[t + i]) { fprintf(stderr, "[acnh] field bands: text padding in use\n"); return; }
+#endif
+    }
+    acnh_reach_slot = (_Atomic(uint32_t) *)(void *)(m->base + data_off + ACNH_REACH_SLOT);
+    atomic_store(acnh_reach_slot, aspect_float_bits(1.0f));   /* the game's own until a ratio comes */
+#if !TARGET_OS_IPHONE
+    for (unsigned r = 0; r < ACNH_REACHES; r++) {
+        uint64_t site = acnh_reach[r].site, t = reach_at + 32 * r;
+        unsigned v = acnh_reach[r].scratch;
+        uint32_t code[8] = {
+            0xf81f0ff0,                                                    /* str x16, [sp, #-16]! */
+            aspect_adrp(16, t + 4, data_off),                              /* adrp x16, <data page> */
+            0xbd400000u | (ACNH_REACH_SLOT / 4) << 10 | 16 << 5 | v,       /* ldr s<v>, [x16, #slot]: the factor */
+            0xf84107f0,                                                    /* ldr x16, [sp], #16 */
+            0x1e200800u | v << 16 | 8 << 5 | 8,                            /* fmul s8, s8, s<v>: the left reach */
+            0x1e200800u | v << 16 | 9 << 5 | 9,                            /* fmul s9, s9, s<v>: the right reach */
+            ACNH_REACH_FSUB,                                               /* the game's fsub s3, s0, s8 */
+            aspect_b(t + 28, site + 4)};                                   /* b <after it> */
+        uint32_t jump = aspect_b(site, t);
+        if (!code[1] || !code[7] || !jump) { fprintf(stderr, "[acnh] field bands: out of range\n"); return; }
+        memcpy(m->base + t, code, sizeof code);
+        memcpy(m->base + site, &jump, 4);
+    }
+    for (unsigned b = 0; b < ACNH_BANDS; b++) {
+        uint64_t site = acnh_bands[b].site, t = at + 32 * b, slot = ACNH_BAND_SLOT + 4 * b;
+        unsigned lo = acnh_bands[b].lo, hi = acnh_bands[b].hi;
+        uint32_t code[8] = {
+            0xf81f0fec,                                                    /* str x12, [sp, #-16]!: kept (the items site reads w12 next) */
+            aspect_adrp(12, t + 4, data_off),                              /* adrp x12, <data page> */
+            0xb9400000u | (uint32_t)(slot / 4) << 10 | 12 << 5 | 12,       /* ldr w12, [x12, #slot] */
+            0x4b0c0000u | lo << 5 | lo,                                    /* sub w<lo>, w<lo>, w12: the least x */
+            0x0b0c0000u | hi << 5 | hi,                                    /* add w<hi>, w<hi>, w12: the most x */
+            0xf84107ec,                                                    /* ldr x12, [sp], #16 */
+            acnh_bands[b].store,                                           /* the game's store */
+            aspect_b(t + 28, site + 4)};                                   /* b <after it> */
+        uint32_t jump = aspect_b(site, t);
+        if (!code[1] || !code[7] || !jump) { fprintf(stderr, "[acnh] field bands: out of range\n"); return; }
+        memcpy(m->base + t, code, sizeof code);
+        memcpy(m->base + site, &jump, 4);
+    }
 #endif
     acnh_band_slot = (_Atomic(int32_t) *)(void *)(m->base + data_off + ACNH_BAND_SLOT);
-    fprintf(stderr, "[acnh] ground band: follows the picture's ratio (stub +%#llx)\n", (unsigned long long)at);
+    fprintf(stderr, "[acnh] field bands (ground, items, model area): follow the picture's ratio (stubs +%#llx)\n", (unsigned long long)at);
 }
 static void acnh_band_set(float a) {
     if (!acnh_band_slot) return;
     double f = a > 0 ? a / (16.0 / 9.0) : 1;
     if (f > ACNH_BAND_MAX) f = ACNH_BAND_MAX;
-    int32_t extra = f > 1 ? (int32_t)ceil(ACNH_BAND_HALF * (f - 1)) : 0;
-    if (atomic_exchange(acnh_band_slot, extra) != extra) fprintf(stderr, "[acnh] ground band: %d more tiles each side (ratio %.4f)\n", extra, a);
+    for (unsigned b = 0; b < ACNH_BANDS; b++) {
+        int32_t extra = f > 1 ? (int32_t)ceil(acnh_bands[b].half * (f - 1)) : 0;
+        if (atomic_exchange(&acnh_band_slot[b], extra) != extra)
+            fprintf(stderr, "[acnh] field band %s: %d more tiles each side (ratio %.4f)\n", acnh_bands[b].name, extra, a);
+    }
+    float reach = (float)(f > 1 ? f : 1);
+    if (acnh_reach_slot && atomic_exchange(acnh_reach_slot, aspect_float_bits(reach)) != aspect_float_bits(reach)) {
+        if (acnh_main) atomic_fetch_or((_Atomic(uint16_t) *)(void *)(acnh_main + ACNH_REFRESH_FLAGS), 1);   /* the game's own full pass */
+        fprintf(stderr, "[acnh] model area: the left and right reach x %.3f (ratio %.4f), the game asked to put every tile in again\n", reach, a);
+    }
 }
 
 /* The live cameras follow the ratio (2026-12-09: with 自适应 on, the window 4.88:1, the 3D stayed 16:9 and the picture
