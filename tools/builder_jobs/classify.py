@@ -8,6 +8,7 @@ version), else its ticket (the title ID of its rights ID; no version), a Switch 
 (Ocarina of Time). A package told by neither waits for the keys. plan(items) picks one game and its files, and lists what
 still blocks a build: files of more than one game, a game this repository does not build among them included."""
 from dataclasses import asdict, dataclass, field
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -84,7 +85,9 @@ _DISPLAY_VERSIONS = {'acnh': {'1.2.1': 458752, '3.0.1': 2097152, '3.0.3': 222822
                      # the third batch: the update each builds (assets/expected-v*.json 'version'; Persona 5 Royal's
                      # 'version_raw'). Arceus's manifest says 65793 for 1.1.1, not a title version a build checks (its
                      # build tells the update by its code hashes), and Luigi's Mansion 3 pins none (main's SHA-256)
-                     'pokesv': {'4.0.0': 786432}, 'by3': {'1.2.0': 131072}, 'alc': {'1.0.1': 65536}, 'p5r': {'1.0.2': 65536}}
+                     'pokesv': {'4.0.0': 786432}, 'by3': {'1.2.0': 131072}, 'alc': {'1.0.1': 65536}, 'p5r': {'1.0.2': 65536},
+                     # Mario Kart 8 Deluxe (2026-12-09): its 4.0.1 update (assets/expected-4.0.1.json version_raw)
+                     'mk8dx': {'4.0.1': 1507328}}
 # Those four: the title versions each build takes (the base's 0 and its one update; Kirby builds 1.0.0 only)
 PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v221 (expected-v2.2.1.json)
                  'kirby': {0},            # games/kirby/scripts/build_kirby.py: "Updates are not supported yet"
@@ -101,7 +104,8 @@ PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v
                  'by3': {0, 131072},      # games/by3/build.py: 1.2.0 only (assets/expected-v1.2.0.json), its update required
                  'alc': {0, 65536},       # games/alc/build.py: 1.0.1 only (assets/expected-v1.0.1.json)
                  'lm3': None,             # games/lm3/build.py: 1.2.0 only, by main's SHA-256 (scripts/prepare_runtime.py MAIN_120)
-                 'p5r': {0, 65536}}       # games/p5r/build.py: 1.0.2 only (assets/expected-1.0.2.json version_raw)
+                 'p5r': {0, 65536},       # games/p5r/build.py: 1.0.2 only (assets/expected-1.0.2.json version_raw)
+                 'mk8dx': {0, 1507328}}   # games/mk8dx/build.py: 4.0.1 only (assets/expected-4.0.1.json version_raw), its update required
 # The games that compile their shaders with Xcode's Metal compiler while building (as Ocarina of Time): Xenoblade Chronicles
 # 3 (make shader-libs, scripts/build_shader_libs.py), Kirby (scripts/precompile_cached_shaders.py) and Smash (make
 # shader-libs: its scripts/build_shader_libs.py exits without a Metal toolchain) stop there without it. Ori compiles its
@@ -571,12 +575,28 @@ def _plan(items, work=None, open_fonts=False):
     if p.game == 'acnh' and p.dlc and p.update_version not in (2097152, 2228224):
         p.blocks.append(t('Animal Crossing\'s add-ons need the 3.0.1 or 3.0.3 update', '动物森友会的追加内容需要 3.0.1 或 3.0.3 更新'))
     _port_blocks(p)
+    # games/mk8dx/build.py: the game stops at its start without the console's Mii parts (runtime/mii_model.c), which come
+    # from the player's firmware; a work folder that already holds them needs none
+    if p.game == 'mk8dx' and not p.firmware and not _mii_parts_in(work):
+        p.blocks.append(t('Mario Kart 8 Deluxe needs the Mii parts of your Switch\'s firmware: drop your unpacked firmware folder '
+                          '(its NCA files) with the game files',
+                          '马力欧卡丁车8 豪华版要用你 Switch 固件里的 Mii 零件：请把解开的固件文件夹（里面是 NCA 文件）和游戏文件一起放进来'))
     if p.game in METAL_GAMES and no_metal_compiler():
         p.blocks.append(needs_metal(p.game))
         p.tool_blocks.append(p.blocks[-1])
         p.tool_needs.append('metal')
     p.blocks =p.keys_problems + p.blocks
     return p
+
+
+def _mii_parts_in(work):
+    """Whether a Mario Kart 8 Deluxe work folder already holds the Mii parts (games/mk8dx/scripts/build_mk8dx.py
+    mii_ready: extract_mii_model.py's manifest passed)."""
+    try:
+        manifest = json.loads((Path(work) / 'extracted/firmware/mii-model/manifest.json').read_text())
+        return manifest.get('status') == 'pass'
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
 
 
 def _port_blocks(p):
@@ -632,10 +652,11 @@ def _port_blocks(p):
         elif wrong_update:
             p.blocks.append(t(f'{name} builds {shown} only: this update is another version',
                               f'{zh}只能打包 {shown}：这个更新是别的版本'))
-    # games/p5r/build.py suffix_ok: a compressed package is refused (its scripts read .nsp and .xci only)
-    if p.game == 'p5r' and any(Path(f).suffix.lower() in ('.nsz', '.xcz') for f in (p.base, p.update) if f):
-        p.blocks.append(t('Persona 5 Royal is not built from compressed packages (.nsz, .xcz): decompress it to an .nsp / .xci first',
-                          '女神异闻录5 皇家版不能用压缩包（.nsz、.xcz）打包：请先解压成 .nsp / .xci'))
+    # games/p5r/build.py and games/mk8dx/build.py suffix_ok: a compressed package is refused (their scripts read .nsp and
+    # .xci only)
+    if p.game in ('p5r', 'mk8dx') and any(Path(f).suffix.lower() in ('.nsz', '.xcz') for f in (p.base, p.update, *p.dlc) if f):
+        p.blocks.append(t(f'{_EN_NAMES[p.game]} is not built from compressed packages (.nsz, .xcz): decompress it to an .nsp / .xci first',
+                          f'{_ZH_NAMES[p.game]}不能用压缩包（.nsz、.xcz）打包：请先解压成 .nsp / .xci'))
     # Unicorn Overlord takes its two add-ons (games/unicorn/build.py --dlc, each pinned by its package hash)
     if p.game in ('kirby', 'mvdk', 'wonder', 'ot0', 'ori', 'pokesv', 'pla', 'by3', 'alc', 'lm3', 'p5r') and p.dlc:
         p.blocks.append(t(f'{_EN_NAMES.get(p.game, repo.GAMES[p.game])} does not accept add-on packages',
@@ -651,7 +672,8 @@ _ONE_VERSION = {'pokesv': ('Pokémon Violet', '宝可梦 紫', '4.0.0', False),
                 'by3': ('Bayonetta 3', '猎天使魔女3', '1.2.0', False),
                 'alc': ('Astral Chain', '异界锁链', '1.0.1', True),
                 'lm3': ("Luigi's Mansion 3", '路易吉洋馆3', '1.2.0', False),
-                'p5r': ('Persona 5 Royal', '女神异闻录5 皇家版', '1.0.2', False)}
+                'p5r': ('Persona 5 Royal', '女神异闻录5 皇家版', '1.0.2', False),
+                'mk8dx': ('Mario Kart 8 Deluxe', '马力欧卡丁车8 豪华版', '4.0.1', False)}   # games/mk8dx/build.py NEEDS_UPDATE
 _EN_NAMES = {game: one[0] for game, one in _ONE_VERSION.items()}
 
 

@@ -209,7 +209,6 @@ static void export_ios_text(const char *rewritten,const char *out) {
 #endif
 static void relocate(Module *m) {
  for(unsigned i=0;i<m->nreloc;i++) {
-  if(i%10000==0)fprintf(stderr,"[kirby] relocate %s %u/%u\n",m->name,i,m->nreloc);
   const Reloc *r=&m->relocs[i];
   need(r->where>=m->data_off&&r->where+8<=m->key_off&&r->symbol<m->nsym,"relocation bounds");
   uintptr_t v;
@@ -429,7 +428,7 @@ static void abort_report(int num) {
  signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
- need(argc==3,"usage: totk-native rewritten-dir probe|boot");
+ need(argc==3||(argc>3&&!strcmp(argv[2],"pipeline-archive")),"usage: totk-native rewritten-dir probe|boot (pipeline-archive <list>...)");
  kirby_language_apply();
  /* One game or GPU probe at a time (memory, GPU time): wait for the slot before anything is loaded. */
  if(!strcmp(argv[2],"boot")||!strncmp(argv[2],"probe-gpu",9))runtime_game_slot_acquire(argv[2]);
@@ -446,6 +445,7 @@ int main(int argc,char **argv) {
  for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,"main"))runtime_game_patches(&modules[i]);
 #if !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"export-ios")){const char *out=getenv("TOTK_EXPORT_IOS");need(out!=NULL,"export-ios needs TOTK_EXPORT_IOS=<dir>");export_ios_text(argv[1],out);return 0;}
+ if(!strcmp(argv[2],"pipeline-archive"))return mtl_pipeline_archive_tool(argc-3,argv+3);   // packaging: the lists' pipelines into the app's archive, as Odyssey's (tools/port_app/pipelines.py mac_archive)
 #endif
  verify_identity(!strcmp(argv[2],"probe-identity-negative"));
  for(unsigned i=0;i<NM;i++){seal(&modules[i]);check_permissions(&modules[i]);}

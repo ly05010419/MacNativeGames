@@ -220,6 +220,7 @@ TEXT = {
     'applied.install_failed': ('The mods could not be applied:', '模组没能应用：'),
     'applied.tkmm_failed': ('The TKMM mods could not be merged together:', '几个 TKMM 模组没能合并到一起：'),
     'applied.botw_failed': ('The mods could not be merged together:', '几个模组没能合并到一起：'),
+    'applied.table_failed': ("The mods' resource size tables could not be merged:", '几个模组的资源大小表没能合并：'),
     'reason.no_game_file': ('No app chosen.', '没有选 App。'),
     'reason.no_app': ('No built app here: build it first.', '这里没有打好的 App：先打包。'),
     'reason.not_latest': ('Mods here are for {name} {version} only: build that version to use them.',

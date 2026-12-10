@@ -765,13 +765,39 @@ INBOX = Path(os.environ.get('SHADER_INBOX_DIR') or TOTK.parents[2] / 'MacNativeG
 class ShaderInboxUploadTests(unittest.TestCase):
     """The app's upload (totk_contrib_upload.h) against the inbox's own handlers on 127.0.0.1 (test/local-server.js)."""
 
-    def build(self, tmp, url):
+    def build(self, tmp, url, headers=TOTK / 'third_party/d2r_gfx/gfx/nvn', defines=()):
         probe = tmp / f'probe-{len(list(tmp.iterdir()))}'
         build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', f'-DTOTK_CONTRIB_INBOX="{url}"',
-                                f'-I{TOTK}/third_party/d2r_gfx/gfx/nvn', str(TOTK / 'tests/shader_contrib/inbox_probe.m'),
+                                *defines, f'-I{headers}', str(TOTK / 'tests/shader_contrib/inbox_probe.m'),
                                 '-framework', 'Foundation', '-o', str(probe)], capture_output=True, text=True)
         self.assertEqual(build.returncode, 0, build.stderr[-600:])
         return probe
+
+    def test_every_copy_sends_rows_the_inbox_takes(self):
+        # 2026-12-09: the copies games/odyssey's was made from (aocx, mk8dx, odyssey, p5r, w3) read the file's rows without
+        # their kind ("V\t" cut off) and sent them so: the inbox refused every one ("unknown row kind", the answer still
+        # 200) and none left the file, so the same rows went again every hour and none ever reached a list. Each copy's
+        # upload, built as its game builds it, against the inbox's own handlers: a shader row and two pipeline rows taken.
+        server = subprocess.Popen(['node', str(INBOX / 'test/local-server.js')], cwd=INBOX, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            port = int(server.stdout.readline().split()[1])
+            copies = upload_copies()
+            self.assertGreaterEqual(len(copies), 7)
+            for copy in copies:
+                game = copy.relative_to(TOTK.parent).parts[0]
+                with self.subTest(game=game), tempfile.TemporaryDirectory() as tmp:
+                    tmp = Path(tmp)
+                    probe = self.build(tmp, f'http://127.0.0.1:{port}/v1/contrib', copy.parent,
+                                       ContributionOwnerTests.GAME_DEFINES.get(game, ()))
+                    run = subprocess.run([str(probe), str(tmp / 'shader-list-contribution.txt'), 'up'], capture_output=True,
+                                         text=True, timeout=120)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    with urllib.request.urlopen(f'http://127.0.0.1:{port}/admin/rows?game={game}', timeout=30) as reply:
+                        rows = json.loads(reply.read())['data']['rows']
+                    self.assertEqual(sorted(r['kind'] for r in rows), ['B', 'R', 'V'], run.stderr[-600:])
+        finally:
+            server.stdin.close(); server.wait(timeout=30); server.stdout.close()
 
     def test_rows_go_to_the_inbox_once_and_leave_the_file(self):
         server = subprocess.Popen(['node', str(INBOX / 'test/local-server.js')], cwd=INBOX, stdin=subprocess.PIPE,

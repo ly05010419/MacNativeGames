@@ -176,6 +176,9 @@ int runtime_aspect_set_ratio(float r){(void)r;return 0;}
 float runtime_aspect_ratio(void){return 0;}
 float runtime_aspect_start(void){return 0;}
 int runtime_output_native(int mode,unsigned *w,unsigned *h){(void)mode;(void)w;(void)h;return 0;}
+int runtime_output_canvas_max(unsigned *w,unsigned *h){(void)w;(void)h;return 0;}   /* 自适应窗口分辨率 (game_patches*.c): no canvas here */
+int runtime_output_canvas_set(unsigned w,unsigned h){(void)w;(void)h;return 0;}
+uint64_t runtime_output_size_current(void){return 0;}
 #ifndef FRONTEND_REAL_GAMEPAD
 int runtime_gamepad_type_set(int type){return type;}
 #endif

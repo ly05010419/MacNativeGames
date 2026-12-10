@@ -66,7 +66,9 @@ from pathlib import Path
 HEADER = ('# TOTK shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
           '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v9-unverified.\n')
 HEADERS = {'botw': ('# Breath of the Wild shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
-                    '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v9-unverified.\n')}
+                    '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v9-unverified.\n'),
+           'mk8dx': ('# Mario Kart 8 Deluxe shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
+                     '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v4-unverified (games/mk8dx).\n')}
 EXPORT = '# Generated from {} by scripts/shader_list.py; edit that list, not this file.\n'
 KEY = re.compile(r'^[0-9a-f]{64}$')
 VARIANT = re.compile(r'^[0-9a-f]{64}-[0-9a-f]{12}_b$')
@@ -367,7 +369,11 @@ class ShaderList:
         (neither in the seed's shader-keys.json nor in the seed) or one the seed cannot build. Returns rows and counts."""
         from prepare_shader_seed import deps_match   # it imports this module
         seed = Path(seed)
-        keys = set(json.loads((seed/'shader-keys.json').read_text())['keys'])
+        # A port's whole-game seed (Super Mario Odyssey's seed tool, games/odyssey/third_party/totk-scripts: Mario Kart 8
+        # Deluxe's too) writes no shader-keys.json; it holds every shader of the game's one version, each with its index.
+        listing = seed/'shader-keys.json'
+        keys = (set(json.loads(listing.read_text())['keys']) if listing.is_file()
+                else {p.stem for p in seed.glob('*.variants') if KEY.match(p.stem)})
         index, names = {}, {}
         def variants_of(key):   # the seed's variants of a shader, as totk_shader_rt.m variants_of
             if key not in index:

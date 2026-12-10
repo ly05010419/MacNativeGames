@@ -487,26 +487,33 @@ def record_work_folder(app, work):
 
 def step_app(py, work, version, icon_source, keys, out, logs, inputs):
     say(f'5/{STEPS} app: generating the runtime tables, compiling the runtime and the launcher, packing the app')
-    partial = out.with_name(out.name + '.partial')
-    shutil.rmtree(partial, ignore_errors=True)
     common = make_args(py, work, version)
     run(['make', 'prepare', *common], logs / 'prepare.log')
     if (DATA / f'mods/{version}').is_dir():
         run(['make', 'mods', *common], logs / 'mods.log')
-    run(['make', 'app', *common, f'APP={partial}', f'GAME={icon_source}', f'KEYS={keys}'], logs / 'app.log')
-    (partial / BUILD_INFO).parent.mkdir(parents=True, exist_ok=True)
-    (partial / BUILD_INFO).write_text(json.dumps(build_info(version, inputs, work), indent=2) + '\n')
-    record_work_folder(partial, work)
-    # the bundle ID as the designated requirement (build_app.sign_app): macOS keeps the player's "removable volume" answer
-    # across builds, which an ad hoc signature's code hash does not (tests/test_app_signature_requirement.py)
-    run(['codesign', '--force', '--sign', '-', f'-r=designated => identifier "{GAME["bundle_id"]}"', partial], logs / 'codesign.log')
-    if out.exists():
-        old = out.with_name(f'{out.name}.replaced-{os.getpid()}')
-        out.rename(old)
-        partial.rename(out)
-        shutil.rmtree(old, ignore_errors=True)
-    else:
-        partial.rename(out)
+    sys.path.insert(0, str(REPO))
+    from tools.port_app import bundle, game_data
+    # Assembled in <app>.partial and put in place as Tears of the Kingdom's app is (bundle.staged, build_app.install_app;
+    # user 2026-12-09: "统一 以后 不要问我 必须和 塞尔达 统一！！！"): the installed .app folder stays with every file the new
+    # app has unchanged (its GameData bundle among them, so the image keeps its inode and the runtime's record of its
+    # full hash), the seal is checked once, and a failed packaging leaves the installed app as it was
+    with bundle.staged(out) as partial:
+        run(['make', 'app', *common, f'APP={partial}', f'GAME={icon_source}', f'KEYS={keys}', 'SIGN=0'], logs / 'app.log')
+        # The RomFS image as Tears of the Kingdom's app carries it (build_app.data_bundle): a bundle of its own,
+        # Contents/Helpers/GameData-<version>.bundle, signed once in the work folder and kept while the image is the same;
+        # make app's clone gives way to a link to it, and the app's seal records only the bundle's signature, so a
+        # packaging no longer hashes the image (tools/port_app/game_data.py; make app no longer signs: SIGN=0)
+        game_data.carry(partial, work / f'extracted/{version}/romfs',
+                        partial / f'Contents/Resources/game/extracted/{version}/romfs/romfs.bin',
+                        expected(version)['display_version'], GAME['bundle_id'], work, expected(version)['romfs'],
+                        logs=logs)
+        (partial / BUILD_INFO).parent.mkdir(parents=True, exist_ok=True)
+        (partial / BUILD_INFO).write_text(json.dumps(build_info(version, inputs, work), indent=2) + '\n')
+        record_work_folder(partial, work)
+        # the bundle ID as the designated requirement (build_app.sign_app): macOS keeps the player's "removable volume"
+        # answer across builds, which an ad hoc signature's code hash does not (tests/test_app_signature_requirement.py)
+        bundle.sign(partial, GAME['bundle_id'], deep=False)
+        bundle.verify_signature(partial)   # once, by install_app, after the unchanged files are kept
     say(f'5/{STEPS} app: {out}')
 
 

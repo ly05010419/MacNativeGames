@@ -2493,6 +2493,7 @@ static int diag_shader_prefix_matches(const char *key, uint64_t value) {
     return key && !strncmp(key, prefix, 16);
 }
 void dm_gfx_set_flag(const char *name, int v) {
+    if (!strcmp(name, "own_clock")) { extern void nvn_set_own_clock(int on); nvn_set_own_clock(v); return; }
     if (!strcmp(name, "link_pause")) { void mtl_link_pause(int on); mtl_link_pause(v); MLOG("[flag] link_pause = %d (the display link stops calling back, as when the system stalls it)", v != 0); return; }   // tests the display-link rescue
     if (!strcmp(name, "arg_epoch")) { (void)arg_epoch_on(); atomic_store(&g_arg_epoch_on, v != 0); MLOG("[flag] arg_epoch = %d", v != 0); return; }
     if (!strcmp(name, "arg_epoch_check")) { (void)arg_epoch_on(); atomic_store(&g_arg_epoch_check, v != 0); MLOG("[flag] arg_epoch_check = %d verified=%llu extra=%llu", v != 0, (unsigned long long)atomic_load(&g_arg_epoch_verified), (unsigned long long)atomic_load(&g_arg_epoch_extra)); return; }
@@ -5217,6 +5218,15 @@ static void pso_user_record(const char *fmt, ...) {
 // while the default soft limit of an iOS process is 256; new shaders created in other acts raise it further). Here the file is mapped into memory and closed immediately, and the library is built from the in-memory data; the mapping is released when the library's data object is freed
 static id<MTLLibrary> lib_from_file(NSString *path, NSError **err) {
     int fd = open(path.fileSystemRepresentation, O_RDONLY); struct stat st;
+    if (fd < 0) {   // not a file: the seed's image (totk_seed_image.h, read in place), whose part stays open; only this file's pages are mapped, and copied at once
+        int open_errno = errno; NSData *img = totk_rt_read(path);
+        if (img.length) {
+            void *copy = malloc(img.length);   // a library keeps no mapping (each one is a VM region)
+            if (copy) { memcpy(copy, img.bytes, img.length);
+                        return [g_dev newLibraryWithData:dispatch_data_create(copy, img.length, NULL, DISPATCH_DATA_DESTRUCTOR_FREE) error:err]; }
+        }
+        errno = open_errno;
+    }
     if (fd < 0 || fstat(fd, &st) || st.st_size <= 0) { if (fd >= 0) close(fd); if (err) *err = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"打不开 %@", path]}]; return nil; }
     size_t len = (size_t)st.st_size; void *m = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0); close(fd);
     if (m == MAP_FAILED) { if (err) *err = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"映射失败 %@", path]}]; return nil; }
@@ -5389,8 +5399,8 @@ static int shader_device_libs(void) {
 static NvShader *shader_load(NSString *pc, int stage) {
     NSError *e = nil;
     // TOTK: runtime translations are MSL source compiled here (macOS allows runtime compilation); the OS caches compiled code.
-    NSString *rt_src = [NSString stringWithFormat:@"%@/%@.metal", totk_rt_dir(), pc];
-    int rt = [NSFileManager.defaultManager fileExistsAtPath:rt_src];
+    NSString *rt_src = totk_rt_file([pc stringByAppendingString:@".metal"]);   // the seed's in place, or the cache's
+    int rt = totk_rt_exists(rt_src);
     NSString *lp = [NSString stringWithFormat:@"%@/%@.metallib", g_msl_dir, pc];
     id<MTLLibrary> lib = nil;
     if (rt) {
@@ -5401,10 +5411,10 @@ static NvShader *shader_load(NSString *pc, int stage) {
 #endif
         {
         // iOS: the variant precompiled on the Mac (ios/tools/build_metallibs.sh, same options) if it came in shaders.pack
-        NSString *rt_lib = [NSString stringWithFormat:@"%@/%@.metallib", totk_rt_dir(), pc];
-        if ([NSFileManager.defaultManager fileExistsAtPath:rt_lib]) { lib = lib_from_file(rt_lib, &e); if (!lib) MLOG("【红】预编译着色器库加载失败 %s：%s（改为现编）", pc.UTF8String, e.localizedDescription.UTF8String); else atomic_fetch_add(&g_rt_prebuilt, 1); }
+        NSString *rt_lib = totk_rt_file([pc stringByAppendingString:@".metallib"]);
+        if (totk_rt_exists(rt_lib)) { lib = lib_from_file(rt_lib, &e); if (!lib) MLOG("【红】预编译着色器库加载失败 %s：%s（改为现编）", pc.UTF8String, e.localizedDescription.UTF8String); else atomic_fetch_add(&g_rt_prebuilt, 1); }
         }
-        if (!lib) { NSData *raw = [NSData dataWithContentsOfFile:rt_src options:0 error:&e];
+        if (!lib) { NSData *raw = totk_rt_read(rt_src);
                     if (raw && stage == 0) {
                         NSString *source = [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding];
                         raw = [kirby_shader_source(source, stage) dataUsingEncoding:NSUTF8StringEncoding];
@@ -5417,7 +5427,7 @@ static NvShader *shader_load(NSString *pc, int stage) {
     } else lib = lib_from_file(lp, &e);
     if (rt) { uint64_t pre = atomic_load(&g_rt_prebuilt), com = atomic_load(&g_rt_compiled);
               if ((pre + com) % 200 == 1) MLOG("着色器库：预编译加载 %llu 个，现编 %llu 个", (unsigned long long)pre, (unsigned long long)com); }
-    NSData *jd = [NSData dataWithContentsOfFile:[NSString stringWithFormat:@"%@/%@.json", rt ? totk_rt_dir() : g_msl_dir, pc]];
+    NSData *jd = rt ? totk_rt_read(totk_rt_file([pc stringByAppendingString:@".json"])) : [NSData dataWithContentsOfFile:[NSString stringWithFormat:@"%@/%@.json", g_msl_dir, pc]];
     NSDictionary *j = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil] : nil;
     if (!lib || !j) { MLOG("【红】加载着色器失败 %s：%s", pc.UTF8String, e ? e.localizedDescription.UTF8String : "无反射 json"); return nil; }
     if (![j[@"chain"] isEqual:@DMSH_CHAIN]) { MLOG("【红】着色器 %s 的翻译链版本 %s 与本宿主期望的 %s 不符", pc.UTF8String, [[j[@"chain"] description] UTF8String], DMSH_CHAIN); return nil; }
@@ -6864,9 +6874,8 @@ static _Atomic uint64_t g_warm_missing;   // shaders named in the warm lists tha
 static int warm_available(NSString *key) {
     if (!key.length) return 1;
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *rt = totk_rt_dir();
-    int have = [fm fileExistsAtPath:[rt stringByAppendingFormat:@"/%@.metal", key]] ||
-               [fm fileExistsAtPath:[rt stringByAppendingFormat:@"/%@.metallib", key]] ||
+    int have = totk_rt_exists(totk_rt_file([key stringByAppendingString:@".metal"])) ||   // the seed's in place, or the cache's
+               totk_rt_exists(totk_rt_file([key stringByAppendingString:@".metallib"])) ||
                [fm fileExistsAtPath:[g_msl_dir stringByAppendingFormat:@"/%@.metallib", key]];
     if (!have) {
         static NSMutableSet *missing; static dispatch_once_t once;
@@ -6882,9 +6891,8 @@ static NvShader *warm_shader_load(NSString *key, int stage) {
        instead of a red "cannot open" per pipeline that names it (2026-10-16 night: 42 such lines in one session). */
     static NSMutableSet<NSString *> *missing; static dispatch_once_t once; dispatch_once(&once, ^{ missing = [NSMutableSet set]; });
     @synchronized (missing) { if ([missing containsObject:key]) return nil; }
-    NSString *msl = [NSString stringWithContentsOfFile:[totk_rt_dir() stringByAppendingFormat:@"/%@.metal", key]
-                                                encoding:NSUTF8StringEncoding error:nil];
-    if (!msl && ![NSFileManager.defaultManager fileExistsAtPath:[totk_rt_dir() stringByAppendingFormat:@"/%@.metallib", key]] &&
+    NSString *msl = totk_rt_text(totk_rt_file([key stringByAppendingString:@".metal"]));   // the seed's in place, or the cache's
+    if (!msl && !totk_rt_exists(totk_rt_file([key stringByAppendingString:@".metallib"])) &&
         ![NSFileManager.defaultManager fileExistsAtPath:[NSString stringWithFormat:@"%@/%@.metallib", g_msl_dir, key]]) {
         @synchronized (missing) { if (![missing containsObject:key]) { [missing addObject:key]; g_warm_missing++; } }
         return nil;
@@ -7119,7 +7127,6 @@ static void warm_task_done(uint64_t *done,uint64_t total,uint64_t shader_total,u
     if (runtime_warm_progress && (!(*done % 64) || *done == total))
         runtime_warm_progress(*done,total,dict.count,shader_total,g_warm_rps+g_warm_cps,pipeline_total);
 }
-static NSArray<NSString *> *cache_names(NSString *dir);
 static void warm_worker(NSArray<NSString *> *paths, NSArray<NSString *> *files,
                         NSSet<NSString *> *eligible,
                         NSMutableSet<NSString *> *planned_keys,uint64_t total,uint64_t shader_total,uint64_t pipeline_total) {
@@ -7189,18 +7196,17 @@ static void warm_worker(NSArray<NSString *> *paths, NSArray<NSString *> *files,
         atomic_store(&g_warm_priority_done, 1);
         // The native port translates variants as they are discovered. Warm every variant already
         // present in this translation-chain cache before the first playable scene is released.
-        NSString *rt = totk_rt_dir();
         // Preserve variants translated while the manifest was warming. They
         // extend the measured total rather than being silently omitted.
         NSMutableArray<NSString *> *cache_files = [files mutableCopy];
         NSMutableSet<NSString *> *known_files = [NSMutableSet setWithArray:files];
         par_flush_thread(); par_pre_check();   // the lists' pipelines written; the app's Mac-built ones this Metal refuses are dropped
-        NSArray<NSString *> *latest = warm_observed() || g_par_valid ? @[] : cache_names(rt);   // with a pipeline archive the rest is made when first drawn
+        NSArray<NSString *> *latest = warm_observed() || g_par_valid ? @[] : totk_rt_list();   // with a pipeline archive the rest is made when first drawn
         for (NSString *file in latest) if ([file hasSuffix:@"_b.metal"] && ![known_files containsObject:file]) {
             // The native service publishes reflection last. A newly written
             // MSL with no reflection yet is still in flight, not a failed shader.
             NSString *json = [[file stringByDeletingPathExtension] stringByAppendingPathExtension:@"json"];
-            if (![NSFileManager.defaultManager fileExistsAtPath:[rt stringByAppendingPathComponent:json]]) continue;
+            if (!totk_rt_exists(totk_rt_file(json))) continue;
             [known_files addObject:file]; [cache_files addObject:file]; ++total;
             NSString *key = [file stringByDeletingPathExtension];
             if (![planned_keys containsObject:key]) { [planned_keys addObject:key]; ++shader_total; }
@@ -7212,8 +7218,7 @@ static void warm_worker(NSArray<NSString *> *paths, NSArray<NSString *> *files,
             if (![file hasSuffix:@"_b.metal"]) continue;
             NSString *key = [file stringByDeletingPathExtension];
             if (dict[key]) { warm_task_done(&done,total,shader_total,pipeline_total,dict); continue; }
-            NSString *jp = [rt stringByAppendingPathComponent:[key stringByAppendingPathExtension:@"json"]];
-            NSData *jd = [NSData dataWithContentsOfFile:jp];
+            NSData *jd = totk_rt_read(totk_rt_file([key stringByAppendingPathExtension:@"json"]));
             NSDictionary *j = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil] : nil;
             NSString *stage = j[@"stage"];
             int st = [stage isEqual:@"vs"] ? 0 : [stage isEqual:@"ps"] ? 1 : [stage isEqual:@"cs"] ? 5 : -1;
@@ -7271,7 +7276,7 @@ static void warm_filled(void) {
         [fm createDirectoryAtPath:@"shader-requests/done" withIntermediateDirectories:YES attributes:nil error:nil];
         for (NSString *n in names) @autoreleasepool {
             NSString *variant = [n stringByDeletingPathExtension];
-            if (![fm fileExistsAtPath:[totk_rt_dir() stringByAppendingFormat:@"/%@_b.metal", variant]]) { pending++; continue; }
+            if (!totk_rt_exists(totk_rt_file([variant stringByAppendingString:@"_b.metal"]))) { pending++; continue; }
             NSData *jd = [NSData dataWithContentsOfFile:[@"shader-requests" stringByAppendingPathComponent:n]];
             NSDictionary *rq = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil] : nil;
             NSString *sn = [rq isKindOfClass:[NSDictionary class]] ? rq[@"stage"] : nil;
@@ -7334,17 +7339,6 @@ static void warm_light(void) {
     });
 #endif
 }
-/* The translation cache's file names, sorted. readdir rather than -[NSFileManager contentsOfDirectoryAtPath:], which
-   took 7.7 s for the 134k entries of a seeded Odyssey cache (readdir 0.9 s; Applier, 22 October). */
-static NSArray<NSString *> *cache_names(NSString *dir) {
-    NSMutableArray<NSString *> *names = [NSMutableArray array];
-    DIR *d = opendir(dir.fileSystemRepresentation); struct dirent *e;
-    if (!d) return names;
-    while ((e = readdir(d))) if (e->d_name[0] != '.') [names addObject:@(e->d_name)];
-    closedir(d);
-    [names sortUsingSelector:@selector(compare:)];
-    return names;
-}
 #include "totk_pipeline_archive_port_fill.h"   /* the iPhone packaging's mode: the lists' pipelines into the archive (mtl_pipeline_archive_tool) */
 static void warm_start(void) {
     if (g_warm_started++) return;
@@ -7392,7 +7386,7 @@ static void warm_start(void) {
     par_open_dir(g_dev);
     g_warm_pipelines_only = g_par_valid;
     if (g_par_valid) MLOG("预热：有管线存档，只建管线清单里的管线（不单独加载着色器库），其余用到时从存档取");
-    NSArray<NSString *> *files = warm_observed() || g_par_valid ? @[] : cache_names(totk_rt_dir());
+    NSArray<NSString *> *files = warm_observed() || g_par_valid ? @[] : totk_rt_list();   // the cache and the seed read in place
     uint64_t total = 0, shader_total = 0, pipeline_total = 0;
     NSMutableSet<NSString *> *planned_keys = [NSMutableSet set];
     NSMutableSet<NSString *> *eligible = [NSMutableSet set];
@@ -12187,7 +12181,12 @@ static _Atomic uint64_t g_drawable_ns;   // 出图里等 nextDrawable 的累计�
 uint64_t mtl_drawable_ns_take(void) { return atomic_exchange(&g_drawable_ns, 0); }
 // 有窗口时屏幕的最高刷新率（Hz）；无窗口返回 0。Mac 用 CoreGraphics 显示模式（线程安全的 C 接口，出图配置在游戏线程上读）
 // Maximum refresh rate (Hz) of the screen when there is a window; returns 0 without a window. Mac uses CoreGraphics display modes (thread-safe C interface; the present configuration is read on the game thread)
+/* Probes only (gfx_probe.c has no window): a forced rate stands in for the window's screen, so the pacing that depends on
+   it can be checked headless. 0 = the real screen. */
+static _Atomic int g_display_hz_forced;
+void mtl_display_hz_force(int hz) { atomic_store(&g_display_hz_forced, hz); }
 int mtl_display_hz(void) {
+    int forced = atomic_load(&g_display_hz_forced); if (forced > 0) return forced;
     if (!front_metal_layer()) return 0;
 #if TARGET_OS_OSX
     CGDisplayModeRef m = CGDisplayCopyDisplayMode(CGMainDisplayID());
@@ -13084,9 +13083,14 @@ __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
 static CAMetalDisplayLink *g_link; static CFRunLoopRef g_link_rl; static int g_link_started;
 static int g_link_owns_layer, g_classic_busy;   // 持 g_pq_mu：图层挂着节拍对象期间 nextDrawable 会抛异常，自取 drawable 的出图线程与节拍对象互斥 | Under g_pq_mu: nextDrawable throws while the layer has the display link object attached, so the present thread that takes its own drawable and the display link object are mutually exclusive
 static int link_on(void) { return g_dm_present_link && g_link != nil; }
+extern int nvn_screen_own_clock(void);
 static CAFrameRateRange link_range(int mode) {
     if (mode == 3) return CAFrameRateRangeMake(30, 30, 30);
     if (mode == 2) return CAFrameRateRangeMake(60, 120, 120);
+    /* hle_nvn.c nvn_screen_own_clock: the game's fixed rate is not a multiple of the screen's (60 on 100 Hz). The game paces
+       itself; the link runs at the screen's own rate and shows each finished frame at the next refresh. A 60 Hz request
+       ticked 50 times a second there. */
+    { int scr = mtl_display_hz(); if (mode == 1 && scr > 0 && nvn_screen_own_clock()) return CAFrameRateRangeMake(scr, scr, scr); }
     const char *explicit_hz = getenv("DM_PRESENT_HZ"), *rt = getenv("TOTK_REALTIME");
     int hz = explicit_hz ? atoi(explicit_hz) : (rt && !strcmp(rt, "0")) ? 60 : mtl_display_hz();
     if (hz < 30 || hz > 120) hz = 60;
@@ -13128,7 +13132,10 @@ static void link_sync(void) {   // 游戏出图线程每帧调：把节拍对象
         else want = 0;
     }
     if (want && mtl_fps_target() == 30) want = 3;   // 省电模式：显示节拍 30 Hz | Power-saving mode: display link at 30 Hz
-    if (want == applied) return;
+    static int applied_hz, applied_own; int hz = mtl_display_hz();
+    int own = nvn_screen_own_clock();   // the link's rate follows our own clock turning on or off (link_range): flag own_clock, a move to another screen
+    if (want == applied && hz == applied_hz && own == applied_own) return;
+    applied_hz = hz; applied_own = own;
     g_link_mode = want;
     if (!g_link_started) {
         if (!want) { applied = 0; return; }

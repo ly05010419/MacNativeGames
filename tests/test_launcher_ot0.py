@@ -148,10 +148,11 @@ class Adapter(unittest.TestCase):
 
     def test_the_new_app_replaces_the_old_one_only_when_complete(self):
         """A stand-in for build_ot0.py: it writes '<--out>/Octopath Traveler 0.app' and prints its 'i/5' steps (already
-        the launcher's stage lines); the old app stays when it fails, and a fonts folder given is left out."""
+        the launcher's stage lines); the old app stays when it fails, and a fonts folder given is left out. The new app
+        goes into the installed .app folder, as Tears of the Kingdom's does (bundle.install_app: the folder stays)."""
         out = self.tmp / 'apps/Octopath Traveler 0.app'
-        (out / 'Contents').mkdir(parents=True)
-        (out / 'Contents/old').write_text('old')
+        (out / 'Contents/Resources').mkdir(parents=True)
+        (out / 'Contents/Resources/old').write_text('old')
         script = self.tmp / 'fake_build_ot0.py'
         script.write_text(
             'import sys, os\nfrom pathlib import Path\n'
@@ -162,22 +163,27 @@ class Adapter(unittest.TestCase):
             '    print("ERROR: the merged RomFS does not match assets/expected-v1.0.5.json", file=sys.stderr, flush=True)\n'
             '    sys.exit(1)\n'
             'print("[12:00:01] 5/5 app: assembling", app, flush=True)\n'
-            '(app / "Contents").mkdir(parents=True); (app / "Contents/new").write_text("new")\n')
+            '(app / "Contents/Resources").mkdir(parents=True); (app / "Contents/Resources/new").write_text("new")\n'
+            'import plistlib; (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.test", "CFBundlePackageType": "APPL"}))\n'
+            'import subprocess; subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)\n')
         work = self.tmp / 'work'
-        with mock.patch.object(self.build, 'SCRIPT', script), mock.patch.object(self.build.bundle, 'register') as register:
+        folder = os.stat(out).st_ino
+        with mock.patch.object(self.build, 'SCRIPT', script), mock.patch.object(self.build.bundle, 'register') as register, \
+                mock.patch.object(self.build.bundle, 'remove_in_background', side_effect=shutil.rmtree):
             with mock.patch.dict(os.environ, {'FAIL': '1'}):
                 code, text = self.run_build('--update', str(self.update), '--work', str(work), '-o', str(out))
             self.assertEqual(code, 1)
             self.assertIn('[12:00:00] 1/5 code: extracting', text)
             self.assertIn('ERROR: fake_build_ot0.py stopped: the merged RomFS does not match', text)
-            self.assertTrue((out / 'Contents/old').is_file())   # the installed app is left as it was
+            self.assertTrue((out / 'Contents/Resources/old').is_file())   # the installed app is left as it was
             self.assertEqual(sorted(p.name for p in out.parent.iterdir()), [out.name])   # no .partial left
             code, text = self.run_build('--update', str(self.update), '--shared-fonts', str(self.tmp), '--work', str(work),
                                         '-o', str(out))
         self.assertEqual(code, 0, text)
         self.assertIn('reads no system fonts', text)
-        self.assertTrue((out / 'Contents/new').is_file())
-        self.assertFalse((out / 'Contents/old').exists())
+        self.assertEqual(os.stat(out).st_ino, folder, 'the installed .app folder stays')
+        self.assertTrue((out / 'Contents/Resources/new').is_file())
+        self.assertFalse((out / 'Contents/Resources/old').exists())
         self.assertEqual(sorted(p.name for p in out.parent.iterdir()), [out.name])   # no .partial or .replaced-N left
         register.assert_called_once_with(out.resolve())
 

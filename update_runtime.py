@@ -52,12 +52,18 @@ import build_app
 from build_app import APPS, VERSIONS, BuildError, clone, run, say, sha256
 
 
+# The ports whose games/<game>/build.py updates an installed app without its game files: blocker(app, work) says why it
+# cannot, update(app, work) does it (Kirby joined 2026-12-10, user 2026-12-09: "统一 以后 不要问我 必须和 塞尔达 统一！！！").
+BUILD_PY_PORTS = ('acnh', 'eow', 'odyssey', 'mk8dx', 'kirby')
+
+
 def standalone_game(app):
     try:
         bundle = plistlib.loads((Path(app)/'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier')
         return {'org.macnativegames.dread': 'dread', 'org.macnativegames.tmnt.private': 'tmnt',
                 'org.macnativegames.acnh': 'acnh', 'org.macnativegames.eow': 'eow',
-                'org.macnativegames.odyssey': 'odyssey'}.get(bundle)
+                'org.macnativegames.odyssey': 'odyssey', 'org.macnativegames.mk8dx': 'mk8dx',
+                'org.macnativegames.kirby': 'kirby'}.get(bundle)
     except (OSError, ValueError):
         return None
 
@@ -67,7 +73,6 @@ def standalone_game(app):
 # 'full' for them and main() refuses them, instead of taking them for apps build_app.py made. Per bundle ID: the game and
 # its name; FULL_BUILD_VERSIONS turns the app's CFBundleShortVersionString (the display version) into the title version.
 FULL_BUILD_ONLY = {'org.macnativegames.xc3': ('xc3', 'Xenoblade Chronicles 3'),
-                   'org.macnativegames.kirby': ('kirby', 'Kirby and the Forgotten Land'),
                    'org.macnativegames.mvdk': ('mvdk', 'Mario vs. Donkey Kong'),
                    'org.macnativegames.wonder': ('wonder', 'Super Mario Bros. Wonder'),
                    # the second batch (user 2026-12-01: "第一档 加入")
@@ -83,11 +88,11 @@ FULL_BUILD_ONLY = {'org.macnativegames.xc3': ('xc3', 'Xenoblade Chronicles 3'),
                    'org.macnativegames.lm3': ('lm3', "Luigi's Mansion 3"),
                    'org.macnativegames.p5r': ('p5r', 'Persona 5 Royal')}
 # Per game, as two games can share a display version (Mario vs. Donkey Kong's and Ori's 1.0.1 are different updates). The
-# first four: 'v<title version>'; Smash and Ori pin no title version, so their own version folders (runtime/game_version.h
+# first three: 'v<title version>'; Smash and Ori pin no title version, so their own version folders (runtime/game_version.h
 # TOTK_GAME_DIR); Octopath Traveler 0 its title versions (assets/expected-v1.0.*.json 'version'). The third batch: each
 # its one version folder (games/<game>/build.py VERSION, runtime/game_version.h TOTK_GAME_DIR); Persona 5 Royal's folder is
 # 'local', so its title version (assets/expected-1.0.2.json version_raw).
-FULL_BUILD_VERSIONS = {'xc3': {'2.2.1': 'v720896', '1.0.0': 'v0'}, 'kirby': {'1.0.0': 'v0'}, 'mvdk': {'1.0.1': 'v65536'},
+FULL_BUILD_VERSIONS = {'xc3': {'2.2.1': 'v720896', '1.0.0': 'v0'}, 'mvdk': {'1.0.1': 'v65536'},
                        'wonder': {'1.2.1': 'v327680', '1.0.0': 'v0'}, 'ssbu': {'13.0.2': 'v1302', '13.0.5': 'v1305'},
                        'ot0': {'1.0.3': 'v196608', '1.0.4': 'v262144', '1.0.5': 'v327680'}, 'ori': {'1.0.1': 'v101'},
                        'pokesv': {'4.0.0': 'v400'}, 'pla': {'1.1.1': 'v1101'}, 'unicorn': {'1.05': 'v262144'},
@@ -107,7 +112,7 @@ def standalone_module(game):
     folder = build_app.REPO/f'games/{game}'
     scripts = folder/'scripts'
     if str(scripts) not in sys.path: sys.path.insert(0, str(scripts))
-    file = folder/'build.py' if game in ('dread', 'acnh', 'eow', 'odyssey') else scripts/f'{game}_update.py'
+    file = folder/'build.py' if game in ('dread', *BUILD_PY_PORTS) else scripts/f'{game}_update.py'
     name = f'mng_update_{game}'
     spec = importlib.util.spec_from_file_location(name, file)
     module = importlib.util.module_from_spec(spec); sys.modules[name] = module; spec.loader.exec_module(module)
@@ -745,7 +750,7 @@ def plan(app, work=None):
             from package_dread import blocker
             problem = blocker(app, folder)
             version = info.get('MNGDreadVersion', 'v210')
-        elif game in ('acnh', 'eow', 'odyssey'):   # games/<game>/build.py: the work folder's prepared game data, fonts and Python
+        elif game in BUILD_PY_PORTS:   # games/<game>/build.py: the work folder's prepared game data, fonts and Python
             problem = module.blocker(app, folder)
             if game == 'odyssey':   # the game's version is Resources/game-version.txt (scripts/extract_app_icon.py)
                 try:
@@ -753,7 +758,7 @@ def plan(app, work=None):
                 except OSError:
                     pass
             version = {'1.2.1': 'v458752', '3.0.1': 'v2097152', '3.0.3': 'v2228224', '1.1.0': 'v196608',
-                       '1.3.0': 'v262144'}.get(info.get('CFBundleShortVersionString'), 'v0')
+                       '1.3.0': 'v262144', '4.0.1': 'v1507328'}.get(info.get('CFBundleShortVersionString'), 'v0')
         else:
             problem = module.blocker(app)
             version = 'v0'

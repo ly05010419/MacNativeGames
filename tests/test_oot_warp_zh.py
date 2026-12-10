@@ -11,10 +11,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from local_paths import artifact
+
 ROOT = Path(__file__).resolve().parents[1]
 OOT = ROOT / 'games/oot/runtime'
 SCRIPT = ROOT / 'games/oot/scripts/make_place_names.py'
-APP_ROMFS = Path('/Volumes/开发/MacNativeGames-artifacts/keep/apps/Ocarina of Time.app/Contents/Resources/totk/extracted/oot/romfs')
+APP_ROMFS = artifact('keep/apps/Ocarina of Time.app/Contents/Resources/totk/extracted/oot/romfs')   # tests/local_paths.py
 PAIR = re.compile(r'\{"((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\}')
 
 

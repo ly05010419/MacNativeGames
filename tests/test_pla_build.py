@@ -228,6 +228,7 @@ class Steps(Case):
             update = Path(self.arg(cmd, '--update-file')) if '--update-file' in cmd else game
             (out / 'index.json').write_text(json.dumps({
                 'status': 'pass', 'romfs_sha256': self.build.EXPECTED['romfs']['sha256'],
+                'romfs_size': self.build.EXPECTED['romfs']['size'],   # as the real index (game_data.index_sha256)
                 'game': {'source': str(game), 'source_size': game.stat().st_size},
                 'update': {'source': str(update), 'source_size': update.stat().st_size}}))
         elif name == 'shared-fonts':

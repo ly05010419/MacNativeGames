@@ -43,12 +43,12 @@ class Signature(unittest.TestCase):
 
 class Games(unittest.TestCase):
     """test_launcher_acnh / eow / odyssey / xc3 / kirby / mvdk / wonder / ssbu / ot0 / ori / pokesv / pla / unicorn / by3 /
-    alc / lm3 / p5r: each game the engine builds is a case on both Launchers, with its pages."""
+    alc / lm3 / p5r / mk8dx: each game the engine builds is a case on both Launchers, with its pages."""
 
     def test_every_game_with_pages_is_a_case(self):
         catalog = re.search(r'static let all = \[[^\]]*\]', (SWIFT / 'GameStrings.swift').read_text()).group(0)
         for game in ('fefw', 'acnh', 'eow', 'odyssey', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori',
-                     'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r'):
+                     'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r', 'mk8dx'):
             self.assertIn(f'"{game}"', catalog, game)
 
     def test_every_game_the_engine_builds_is_a_case_with_its_name(self):
@@ -63,14 +63,15 @@ class Games(unittest.TestCase):
         # the order the user set on 2026-12-04 (GameStrings.swift says how)
         self.assertEqual(listed, ['oot', 'totk', 'botw', 'dkb', 'eow', 'odyssey', 'acnh', 'pkp', 'p5r', 'fefw',
                                   'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'lm3', 'pokesv', 'pla', 'ot0', 'ori',
-                                  'unicorn', 'by3', 'alc', 'dread', 'tmnt'])
+                                  'unicorn', 'by3', 'alc', 'mk8dx', 'dread', 'tmnt'])   # Mario Kart 8 Deluxe: 2026-12-09
         self.assertEqual(set(listed), set(repo.GAMES))
         iphone = re.search(r'static let onIPhone = \[([^\]]*)\]', source).group(1)
         names = source[source.index('static func gameName'):source.index('static func gamePlatforms')]
         colors = source[source.index('static func gameColors'):]
         hints = (SWIFT / 'Strings.swift').read_text()
         hints = hints[hints.index('static func filesFor'):]
-        for game in ('fefw', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori', 'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r'):
+        for game in ('fefw', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori', 'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r',
+                     'mk8dx'):
             self.assertIn(f'case "{game}": return s(', names, game)
             self.assertIn(f'case "{game}": return [Color(', colors, game)
             self.assertIn(f'case "{game}": return s("Drop', hints, game)
@@ -80,6 +81,9 @@ class Games(unittest.TestCase):
             elif game == 'p5r':
                 self.assertNotIn(f'"{game}"', iphone, game)
                 self.assertIn('check() below stops before anything is packed', (ROOT / 'games/p5r/ios/tools/build_ipa.py').read_text())
+            elif game == 'mk8dx':   # its iPhone / iPad build is the shared port build, not tried with the iPhone Launcher yet
+                self.assertNotIn(f'"{game}"', iphone, game)
+                self.assertIn("game='mk8dx'", (ROOT / 'games/mk8dx/ios/tools/build_ipa.py').read_text())
             else:
                 self.assertNotIn(f'"{game}"', iphone, game)
                 self.assertFalse((ROOT / f'games/{game}/ios').exists(), game)
@@ -101,6 +105,8 @@ class Games(unittest.TestCase):
             self.assertEqual(games.PAGES[game], ('storage', 'saves'))
             self.assertIn(f'"{game}": ["storage", "saves"]', model)
         self.assertEqual(games.PAGES['lm3'], ('controls', 'storage', 'saves'))   # key bindings since PR #2353
+        self.assertEqual(games.PAGES['mk8dx'], ('controls', 'storage', 'saves'))   # Odyssey's runtime and key bindings
+        self.assertIn('"mk8dx": ["controls", "storage", "saves"]', model)
         self.assertIn('"lm3": ["controls", "storage", "saves"]', model)
         for game in ('pla', 'by3'):   # a shader cache inside the app, an app that runs the game from its work folder
             self.assertEqual(games.PAGES[game], ('saves',))

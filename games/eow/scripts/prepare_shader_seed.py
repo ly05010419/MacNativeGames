@@ -479,7 +479,10 @@ def prepare(work, output, workers, list_path=LIST, libs=True, metal=None):
                         romfs_sha256=json.loads((romfs / 'index.json').read_text()).get('romfs_sha256'),
                         listed_rows=len(listed), listed_jobs=sum(1 for j in jobs if j[3] == 'listed'),
                         excluded=excluded, depth_minus_w=DEPTH_MINUS_W,
-                        script_sha256=file_digest(Path(__file__)))
+                        script_sha256=file_digest(Path(__file__)),
+                        # the list it was made with: an update makes the seed again when the list grew (build.py
+                        # seed_list_current, as Tears of the Kingdom's express update translates a grown list's shaders)
+                        shader_list_sha256=file_digest(list_path) if Path(list_path).is_file() else None)
         finish(staging, wanted, manifest)
         libraries = publish(staging, output, work / 'build/shader-libs' if libs else None, os.cpu_count() or 4, metal)
     except BaseException:

@@ -217,6 +217,106 @@ static uint32_t branch_to(uint64_t site, uint64_t target) {   /* b <target>, bot
     if ((delta & 3) || delta < -(1 << 27) || delta >= (1 << 27)) runtime_fail("patch branch outside range");
     return 0x14000000u | ((uint32_t)(delta >> 2) & 0x3ffffffu);
 }
+/* Particle emitters at any frame rate (TOTK_EMIT_WAIT=0: as shipped; Mac only; #2506). An emitter that emits by time
+   (1.9.0 main+0x4eb90, 1.6.0 main+0x1d5a990: x1 / x2 / x3 = its counter +0x48, saving +0x4c and interval +0x50, s0 = its
+   step) adds the step to the counter until the counter reaches the interval; on the frame after that it adds its rate to
+   the saving and emits the saving's whole part. After an emission the counter keeps what it had over the interval, plus
+   the step. When the whole part is 0 (a rate under 1, as the shrines' mist: 0.266 an attempt, interval 1) the counter is
+   cleared instead, so the next attempt comes one frame later than after an emission: interval + 1 frames on the console.
+   That frame is a rendered frame, not game time. With the measured step the attempts came sooner above 30 fps; at a
+   locked 30 fps, where the step is a hair under 1.0 half the time, the cleared counter needed a third frame. Particles
+   the mist's emitter keeps alive (their life is 150 frames; counted in game from the geometry dump and replayed in
+   float32, which gives the births' spacing frame for frame): the console's 30 fps 23.0 (births 7, 7, 7, 5 frames apart),
+   a locked 30 fps 18.2, 60 fps 25.0, 164 fps 33.2. They are additive sprites lit by the light shafts, and the picture's
+   mean brightness followed them: 100.3, 102.2 and 103.6 of 255 (with the cure 102.1, 102.3 and 101.6, and 22.8 to 23.0
+   particles; docs/botw-v1.9.0-port.md has the runs).
+   Cure: an empty attempt keeps what the counter had over the interval as well and waits one console frame of real time
+   whatever the frame's length: counter = min(counter - interval, 2 step) + step - step / ratio, the ratio from the
+   frame-step page (step / ratio is the step the console would have had: slow motion and an emitter set's own rate stay
+   in it). What is kept is under one step from 30 fps up and under two below (a step longer than the interval adds to it
+   at each emission); the cap only stops a counter left far over the interval, by a shortened interval or a long run of
+   emissions under 30 fps, from being carried along. At 30 fps on the console's grid the sum is +0.0, the shipped value.
+   games/botw/scripts/verify_emit_wait_patch.py runs the veneer natively: the console's particles a second at every rate
+   from 20 to 240 fps.
+     site    str wzr, [x24]  -> b <veneer>      (1.9.0 main+0x4ee64, 1.6.0 main+0x1d5acac)
+     veneer  fsub s0, s0, s1 / fadd s1, s8, s8 / fmin s0, s0, s1 / adrp x8, <page> / ldr s1, [x8] / fdiv s1, s8, s1 /
+             fsub s1, s8, s1 / fadd s0, s0, s1 / str s0, [x24] / b <site + 4>
+   s0 (the counter), s1 (the interval) and s8 (the step) are not written between the compare and the site (1.9.0
+   main+0x4ecd4..0x4ed7c; 1.6.0 main+0x1d5aa30 and main+0x1d5aafc..0x1d5ab90) and x24 is the counter's address; x8, s0
+   and s1 are free at the site: only the function's epilogue follows it. */
+static void patch_emit_wait(Module *m, uint64_t page, uint64_t stub) {
+    const char *e = getenv("TOTK_EMIT_WAIT");
+    if (ios_code()) { fprintf(stderr, "[botw] particle emitters: an empty attempt waits one rendered frame, as shipped (the Mac fix is not in the iPhone and iPad export)\n"); return; }
+    if (e && !strcmp(e, "0")) { fprintf(stderr, "[botw] particle emitters: an empty attempt waits one rendered frame, as shipped (TOTK_EMIT_WAIT=0)\n"); return; }
+#ifdef GAME_BOTW160
+    enum { SITE = 0x1d5acac };
+    static const struct { uint32_t off, original; } check[] = {
+        {0x1d5aa24u, 0x4ea01c08u},   /* mov v8.16b, v0.16b      (s8 = the step) */
+        {0x1d5aa28u, 0xbd400020u},   /* ldr s0, [x1]            (the counter) */
+        {0x1d5aa2cu, 0xbd400061u},   /* ldr s1, [x3]            (the interval) */
+        {0x1d5aa30u, 0x1e212000u},   /* fcmp s0, s1 */
+        {0x1d5aa38u, 0xaa0103f8u},   /* mov x24, x1 */
+        {0x1d5aa3cu, 0x5400060au},   /* b.ge main+0x1d5aafc     (an attempt) */
+        {0x1d5aa40u, 0x1e282800u},   /* fadd s0, s0, s8         (else the counter takes the step) */
+        {0x1d5aa44u, 0xbd000300u},   /* str s0, [x24] */
+        {0x1d5ab88u, 0x1e38005au},   /* fcvtzs w26, s2          (the saving's whole part) */
+        {0x1d5ab8cu, 0xbd000262u},   /* str s2, [x19] */
+        {0x1d5ab90u, 0x340008fau},   /* cbz w26, main+0x1d5acac (nothing to emit) */
+        {0x1d5aba8u, 0x1e213809u},   /* fsub s9, s0, s1         (an emission keeps the rest) */
+        {0x1d5abdcu, 0x1e282920u},   /* fadd s0, s9, s8 */
+        {0x1d5abe0u, 0xbd000300u},   /* str s0, [x24] */
+        {0x1d5ac8cu, 0x6d4223e9u},   /* ldp d9, d8, [sp, #0x20] (the epilogue) */
+        {0x1d5acacu, 0xb900031fu},   /* str wzr, [x24]          (SITE: an empty attempt clears the counter) */
+        {0x1d5acb0u, 0x17fffff7u},   /* b main+0x1d5ac8c        (the veneer returns here) */
+    };
+#else
+    enum { SITE = 0x4ee64 };
+    static const struct { uint32_t off, original; } check[] = {
+        {0x4ebb4u, 0x1e204008u},     /* fmov s8, s0             (the step) */
+        {0x4ecc4u, 0xbd400020u},     /* ldr s0, [x1]            (the counter) */
+        {0x4ecccu, 0xaa0103f8u},     /* mov x24, x1 */
+        {0x4ecd0u, 0xbd400061u},     /* ldr s1, [x3]            (the interval) */
+        {0x4ecd4u, 0x1e212000u},     /* fcmp s0, s1 */
+        {0x4ecd8u, 0x5400008au},     /* b.ge main+0x4ece8       (an attempt) */
+        {0x4ecdcu, 0x1e282800u},     /* fadd s0, s0, s8         (else the counter takes the step) */
+        {0x4ece0u, 0xbd000300u},     /* str s0, [x24] */
+        {0x4ed74u, 0x1e38005au},     /* fcvtzs w26, s2          (the saving's whole part) */
+        {0x4ed78u, 0xbd000262u},     /* str s2, [x19] */
+        {0x4ed7cu, 0x3400075au},     /* cbz w26, main+0x4ee64   (nothing to emit) */
+        {0x4ed88u, 0x1e213809u},     /* fsub s9, s0, s1         (an emission keeps the rest) */
+        {0x4edc8u, 0x1e282920u},     /* fadd s0, s9, s8 */
+        {0x4edccu, 0xbd000300u},     /* str s0, [x24] */
+        {0x4ee44u, 0x6d4223e9u},     /* ldp d9, d8, [sp, #0x20] (the epilogue) */
+        {0x4ee64u, 0xb900031fu},     /* str wzr, [x24]          (SITE: an empty attempt clears the counter) */
+        {0x4ee68u, 0x17fffff7u},     /* b main+0x4ee44          (the veneer returns here) */
+    };
+#endif
+    for (size_t i = 0; i < sizeof check / sizeof *check; i++) {
+        uint32_t w; memcpy(&w, m->base + check[i].off, 4);
+        if (w != check[i].original) {
+            fprintf(stderr, "[botw] emitter wait main+%#x: found %08x expected %08x\n", check[i].off, w, check[i].original);
+            runtime_fail("particle emitters by real time require the original emission code");
+        }
+    }
+    const uint32_t veneer[] = {
+        0x1e213800u,   /* fsub s0, s0, s1   (what the counter has over the interval) */
+        0x1e282901u,   /* fadd s1, s8, s8 */
+        0x1e215800u,   /* fmin s0, s0, s1   (two steps at most) */
+        adrp_reg(8, (uintptr_t)m->base + stub + 12, page),
+        0xbd400101u,   /* ldr s1, [x8]      (the measured ratio) */
+        0x1e211901u,   /* fdiv s1, s8, s1   (the step the console would have had) */
+        0x1e213901u,   /* fsub s1, s8, s1   (this frame's step less that one: 0 at 30 fps) */
+        0x1e212800u,   /* fadd s0, s0, s1 */
+        0xbd000300u,   /* str s0, [x24] */
+        branch_to(stub + 36, SITE + 4),
+    };
+    if (stub + sizeof veneer > ((m->text_end + 0xfff) & ~0xfffULL)) runtime_fail("emitter wait veneer layout");
+    for (size_t i = 0; i < sizeof veneer; i++) if (m->base[stub + i]) runtime_fail("emitter wait veneer padding not empty");
+    put_words(m, stub, veneer, sizeof veneer / sizeof *veneer, "emitter wait veneer");
+    put_word(m, SITE, branch_to(SITE, stub), "emitter wait");
+    fprintf(stderr, "[botw] particle emitters: an empty attempt waits one console frame of real time, not one rendered frame (veneer +%#llx; TOTK_EMIT_WAIT=0: as shipped)\n",
+            (unsigned long long)stub);
+}
 #ifdef GAME_BOTW160
 /* Pad repeat and hold counts by real time (TOTK_PAD_REPEAT=0: as shipped; botw.md). sead::ControllerBase::
    updateDerivativeParams_ (main+0x126e3b0) counts the frames each button has been held (+0x30 + 4 i) and raises its
@@ -458,6 +558,7 @@ static void patch_realtime(Module *m) {
     patch_pad_repeat(m, page);
     patch_slink_rate(m, page);
     patch_blend_first_step(m, ((m->text_end + 15) & ~15ULL) + 16);   /* after the sound-link veneer (4 words) */
+    patch_emit_wait(m, page, ((m->text_end + 15) & ~15ULL) + 0x260);   /* +0x260..+0x288: past the VR (+0x80, +0x120..+0x160) and heap (+0x100, +0x110) veneers */
 }
 #else
 /* Breath of the Wild 1.9.0: the same real-time step at the 1.9.0 sites (found by disassembly; MacNativeGames
@@ -894,6 +995,7 @@ static void patch_realtime(Module *m) {
     patch_kf_angle(m, ((m->text_end + 15) & ~15ULL) + 0x300);        /* past the VR and heap veneers (+0x80..+0x158) */
     patch_arrow_gravity(m, page, ((m->text_end + 15) & ~15ULL) + 0x340);   /* after the moving platforms' veneer (14 words) */
     patch_phys_tick(m, page, ((m->text_end + 15) & ~15ULL) + 0x160);       /* +0x160..+0x260: past VR/heap (+0x80..+0x158), before kf_angle (+0x300) */
+    patch_emit_wait(m, page, ((m->text_end + 15) & ~15ULL) + 0x260);   /* +0x260..+0x288: after the physics veneers, before the moving platforms' (+0x300) */
 }
 #endif
 /* Diagnostics (TOTK_JQ_CHECK=1): random crashes look like one job run twice (two threads in the same skinning job, a list

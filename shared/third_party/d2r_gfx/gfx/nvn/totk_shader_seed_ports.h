@@ -34,6 +34,37 @@ static NSString *totk_seed_fingerprint(NSDictionary *m, NSArray<NSString *> *nam
 // phone); set by the runtime (totk_shader_rt.m), nil in tests.
 static void (*totk_seed_progress)(int pass, NSUInteger done, NSUInteger total);
 
+#if TOTK_SEED_OVERLAY
+// As games/totk's (user 2026-12-09: "必须和 塞尔达 统一"): a seed inside a signed app is read where it is, neither
+// hashed nor copied into the cache. The app's signature seals it, and packaging has macOS check that signature once;
+// Mario Kart 8 Deluxe's first start spent 29 s checking and cloning its 90,997 seed files (2026-12-09, first-start-1).
+// iOS checks the bundle's seal when it installs the app and keeps it read-only, so a seed inside the bundle needs no
+// second hash there either. A seed outside a signed .app (a work folder, a development tree, TOTK_SHADER_SEED_DIR) is
+// still checked and imported; TOTK_SHADER_SEED_IN_PLACE=1 / 0 forces either.
+// Only a runtime that reads the seed where it is defines TOTK_SEED_OVERLAY before including this file (its
+// totk_shader_rt.m totk_rt_file: the result's "overlay" names the seed's files). The games sharing this file whose runtime
+// does not yet (tests/test_shader_seed.py PortsSeedInPlace lists them) still get the seed imported: a result they would
+// not read would leave their cache empty and every shader translated in play.
+static BOOL totk_seed_sealed(NSString *source) {
+    NSString *path = source.isAbsolutePath ? source : [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:source];
+#if TARGET_OS_IPHONE
+    /* A seed install_device.py put into Documents (ios/Sources/main.m sets TOTK_SHADER_SEED_PUSHED only once its marker,
+       written after the whole folder, names it): checked by the Mac that built it, and read in place like the bundle's. */
+    const char *pushed = getenv("TOTK_SHADER_SEED_PUSHED");
+    if (pushed && *pushed && [path.stringByResolvingSymlinksInPath isEqualToString:@(pushed).stringByResolvingSymlinksInPath]) return YES;
+    NSString *bundle = NSBundle.mainBundle.bundlePath.stringByResolvingSymlinksInPath;
+    return bundle.length && [path.stringByResolvingSymlinksInPath hasPrefix:[bundle stringByAppendingString:@"/"]];
+#else
+    const char *e = getenv("TOTK_SHADER_SEED_IN_PLACE");
+    if (e && *e) return !strcmp(e, "1");
+    for (NSString *dir = path.stringByResolvingSymlinksInPath; dir.length > 1; dir = dir.stringByDeletingLastPathComponent)
+        if ([dir.pathExtension isEqualToString:@"app"])
+            return [NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:@"Contents/_CodeSignature/CodeResources"]];
+    return NO;
+#endif
+}
+#endif
+
 // Odyssey (22 October 2026, after upstream 8e53dc5): the first start after packaging spent 32 s hashing and 80 s cloning
 // the 129,602 seed files one by one. The hashes are now checked on every core (blocks of 4,096 files, progress between
 // blocks), and the import is one clone of the whole seed folder into a sibling of the cache. The entries already in the
@@ -138,14 +169,23 @@ static NSDictionary *totk_seed_import_into(NSString *source, NSString *cache, NS
         NSRegularExpression *safe = [NSRegularExpression regularExpressionWithPattern:
             @"^(?:[0-9a-f]{64}\\.variants|[0-9a-f]{64}-[0-9a-f]{12}_b\\.(?:metal|json|metallib)|pso_manifest\\.tsv)$" options:0 error:nil];
         BOOL installed = [old isKindOfClass:NSDictionary.class] && [old[@"files_sha256"] isEqual:fingerprint];   // receipts from before 2026-10-18 (manifest_sha256) are checked once more
+#if TOTK_SEED_OVERLAY
+        BOOL sealed = marker && totk_seed_sealed(source);
+#else
+        BOOL sealed = NO;
+#endif
         // One listing of the cache instead of a stat per name: 129,602 fileExistsAtPath calls in a folder of 134k entries
         // took 16.5 s on every start (Odyssey, 22 October 2026); the listing takes well under a second.
-        NSSet<NSString *> *present = installed ? totk_seed_list(cache) : nil;
+        NSSet<NSString *> *present = installed && !sealed ? totk_seed_list(cache) : nil;
         for (id name in names) {
             if (![name isKindOfClass:NSString.class] || ![safe numberOfMatchesInString:name options:0 range:NSMakeRange(0, [name length])]) {
                 problem = @"Unsafe startup shader seed filename"; goto fail;
             }
-            if (installed && ![present containsObject:name]) installed = NO;
+            if (installed && !sealed && ![present containsObject:name]) installed = NO;
+        }
+        if (sealed) {   // read in place (see totk_seed_sealed): nothing to check or copy
+            if (![fm createDirectoryAtPath:cache withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+            return @{@"available": @YES, @"shaders": m[@"shaders"], @"imported_files": @0, @"sealed": @YES, @"overlay": names};
         }
         if (installed) return @{@"available": @YES, @"shaders": m[@"shaders"], @"imported_files": @0};
         // Validate the complete source before changing any existing cache entry. The folder clone goes into a sibling of

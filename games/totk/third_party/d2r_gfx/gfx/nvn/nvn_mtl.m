@@ -1557,6 +1557,8 @@ static int skv_skip_storers(void);   // TOTK_SKIP_STORERS (defined with the skip
 static int perdraw_vis_on(void);   // TOTK_ANOMALY per-draw counters or the TOTK_EXP_SKIP_INVISIBLE experiment
 static int anom_vis_on(void); static void anom_vis_done(anom_vis_ent *e, int n);   // TOTK_ANOMALY (defined with anom_note)
 static void anom_note_xfer(char kind, uint64_t src, uint64_t dst, uint64_t n, const void *data);   // TOTK_ANOMALY: inline update / copy in the frame's sequence
+static void anom_note_pass(MTL4RenderPassDescriptor *pd, int nc);   // TOTK_ANOMALY: a render pass's targets and load actions in the frame's sequence
+static double g_anom_vp[6]; static uint32_t g_anom_sc[4];   // TOTK_ANOMALY: the viewport (with its depth range) and the scissor the draw being recorded was given
 static id<MTLBuffer> g_vis; static uint32_t g_vis_n;   // 本次提交的可见性缓冲与已用槽数 | This submission's visibility buffer and number of slots used
 static int g_vis_on, g_vis_counting, g_vis_cur = -1; static uint64_t g_vis_cur_pass;
 static int g_vis_skipped;                                // a draw counted since the last reset was skipped (its shader or pipeline not ready)
@@ -7823,6 +7825,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
     g_enc = oot_bar_render_begin(pd);
     args_dirty_all();
     g_stat_pass++;
+    anom_note_pass(pd, (int)R.rt.n);   // TOTK_ANOMALY
     PD("J %llu barrier-mode=%d consumer=%d previous-render=%d pending-native=%d pending-bits=%#x previous-shader-writes=%d submit=%llu virtual-aliases=%d",g_stat_pass,g_oot_bar_mode,g_oot_bar_begin_mode,g_oot_bar_begin_prev,g_oot_bar_begin_pending,g_oot_bar_begin_bits,g_oot_bar_prev_writes,(unsigned long long)g_sub_serial,totk_vpool_aliases_used());
     g_pass_draw0 = g_stat_draw;
     if (totk_tl_on()) totk_tl(TL_PASS_BEGIN, g_stat_pass, 0);   // TOTK_TIMELINE: draws per pass
@@ -9598,6 +9601,30 @@ static uint8_t treg_kind(const tex_t *t) { return tex_mirrored(t) ? (pkg_hashed(
 #if defined(GAME_OOT) && TARGET_OS_OSX
 #include "oot_vr_reticle_tex.inc"   /* zeldaVR: the game's flat aim reticle hidden while the VR one stands in for it */
 #endif
+/* A description that follows its storage keeps the channel selectors it was made with (#2484). The game finalises a
+   texture object while a pool slot or a recorded command still names it; on hardware the slot's entry (storage address,
+   format, selectors) is written at registration and the finalize changes none of it. Here such a description follows its
+   storage to the texture object living there now, which holds the bytes, and that object can describe the same bytes with
+   other selectors: Breath of the Wild's inventory samples the copy of the picture behind the menu through its own object
+   over the copy's storage, finalised before the draw is replayed, and its next frame initialises the copy's render
+   target and a temporary there before the object the draw would follow to. Taking the live texture's whole description
+   gave the slot those selectors for the frames whose lookup fell in between: the next page's first column showed
+   unfaded for one frame. Measured in that inventory (1.9.0): the sampled object is registered with red, green, blue,
+   one (2341), the render target and the temporary have red, green, blue, alpha (2345), and a recorded command naming
+   the render target follows the other way, to the sampled object. live: the texture living at own's storage, with the
+   same layout; own's selectors are written into it. Returns 1 when they differed. The Metal texture of the live serial
+   may then be made from a description with a follower's selectors (tex_desc puts them in the descriptor of a texture
+   that is only sampled): every slot still reads through its own, since its view is made with them and a view's swizzle
+   replaces its parent's (measured on Apple M6, macOS 27: an RGBA view of a texture made with BGR1 reads the texture's
+   alpha; probe-gpu-reg-follow holds it). TOTK_REG_FOLLOW_OWN=0 (diagnostic): the live texture's selectors, as before. */
+static uint64_t g_reg_follow_other;   // lookups that followed a slot's storage to a texture with other channel selectors (g_rmu)
+static int g_reg_follow_negative;     // probe-gpu-reg-follow, TOTK_PROBE_NEGATIVE=2: a slot with plain selectors takes a texture made with other selectors as it is
+static int reg_follow_own(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_REG_FOLLOW_OWN"); v = !(e && !atoi(e)); if (!v) MLOG("TOTK_REG_FOLLOW_OWN=0: a description that follows its storage takes the live texture's channel selectors (the behaviour before #2484)"); } return v; }
+static int follow_keeps_selectors(const tex_t *own, tex_t *live) {
+    int other = live->d.swizzle_r != own->d.swizzle_r || live->d.swizzle_g != own->d.swizzle_g || live->d.swizzle_b != own->d.swizzle_b || live->d.swizzle_a != own->d.swizzle_a;
+    if (other && reg_follow_own()) { live->d.swizzle_r = own->d.swizzle_r; live->d.swizzle_g = own->d.swizzle_g; live->d.swizzle_b = own->d.swizzle_b; live->d.swizzle_a = own->d.swizzle_a; }
+    return other;
+}
 static void *tex_by_id_p(int tid) {   // 调用方持 g_rmu | Caller holds g_rmu
     g_up_tid = tid;   // the [uptime] line's ID (DM_NVN_UPTIME)
     { int pn = bound_tex_pool_n(); if (pn && tid >= pn) { if (!g_stat_tex_oob++) MLOG("池外贴图号 %d（绑定的池容量 %d）按空槽处理：读出 0", tid, pn); return NULL; } }
@@ -9632,7 +9659,12 @@ static void *tex_by_id_p(int tid) {   // 调用方持 g_rmu | Caller holds g_rmu
             live.d.width == rp->t.d.width && live.d.height == rp->t.d.height && live.d.depth == rp->t.d.depth && live.d.target == rp->t.d.target && live.d.levels == rp->t.d.levels) {
             static uint64_t n; if (n++ < 4 || n % 100000 == 0) MLOG("texture id %d: registration followed its storage from finalised serial %llu to live serial %llu (%u redirects so far)", tid, (unsigned long long)rp->t.serial, (unsigned long long)live.serial, (unsigned)n);
             if (rp->view) treg_clear_view_locked(tid);
-            if (totk_life_on() && totk_life_match(&live)) totk_life_log("use fc=%llu id=%d redirect %llu -> %llu mem=%p", (unsigned long long)atomic_load(&g_cur_frame), tid, (unsigned long long)rp->t.serial, (unsigned long long)live.serial, (void *)live.mem);
+            const nvn_texdesc theirs = live.d; int other = follow_keeps_selectors(&rp->t, &live);   // the slot's own channel selectors stay (#2484)
+            if (other) { uint64_t k = ++g_reg_follow_other; if (!(k & (k - 1)))
+                MLOG("texture id %d: the texture now living at its storage (serial %llu) has channel selectors %u%u%u%u, the registration %u%u%u%u: %s (%llu such lookups so far)", tid, (unsigned long long)live.serial,
+                     theirs.swizzle_r, theirs.swizzle_g, theirs.swizzle_b, theirs.swizzle_a, rp->t.d.swizzle_r, rp->t.d.swizzle_g, rp->t.d.swizzle_b, rp->t.d.swizzle_a,
+                     reg_follow_own() ? "the slot keeps its own" : "TOTK_REG_FOLLOW_OWN=0, the slot takes the live texture's", (unsigned long long)k); }
+            if (totk_life_on() && totk_life_match(&live)) totk_life_log("use fc=%llu id=%d redirect %llu -> %llu mem=%p%s", (unsigned long long)atomic_load(&g_cur_frame), tid, (unsigned long long)rp->t.serial, (unsigned long long)live.serial, (void *)live.mem, other ? " (other selectors)" : "");
             treg_ref_locked(live.serial, 1); treg_ref_locked(rp->t.serial, -1); uint64_t was_ = rp->t.serial;
             rp->t = live; if (tid < (1 << 20)) atomic_store_explicit(&g_tser[tid], live.serial, memory_order_release);
             serial_forget_locked_rmu(was_);
@@ -9659,7 +9691,7 @@ static void *tex_by_id_p(int tid) {   // 调用方持 g_rmu | Caller holds g_rmu
     if (!base) return NULL;
     v = base;
     MTLTextureSwizzleChannels vsw = MTLTextureSwizzleChannelsDefault;
-    int need_swz = tex_swizzle_sel(&r.t, r.has_v && r.v.set_swizzle ? r.v.swz : NULL, r.has_v && r.v.set_format ? r.v.format : r.t.d.format, &vsw) || !swizzle_eq(base.swizzle, MTLTextureSwizzleChannelsDefault);
+    int need_swz = tex_swizzle_sel(&r.t, r.has_v && r.v.set_swizzle ? r.v.swz : NULL, r.has_v && r.v.set_format ? r.v.format : r.t.d.format, &vsw) || (!swizzle_eq(base.swizzle, MTLTextureSwizzleChannelsDefault) && g_reg_follow_negative != 2);
     if (need_swz || (r.has_v && (r.v.set_format || r.v.set_levels || r.v.set_layers || r.v.set_target || r.v.stencil))) {
         uint32_t pf = (uint32_t)base.pixelFormat; uint8_t swz[4];
         if (r.v.set_format && !(nvn_fmt_to_mtl(r.v.format, &pf, swz) && pf)) pf = (uint32_t)base.pixelFormat;
@@ -19075,7 +19107,7 @@ static void upd_guard_draw(NvProg *pr, const p_draw_idx *di) {
    inline updates; GPU-written buffers show their previous contents), as address, size, hash of the first 4 KiB and the
    first 16 floats, plus the vertex textures' serials. anom_present (at each present) reads four strips of the picture
    back and writes the ring and the pictures to <dir> when one frame differs from both neighbours. */
-enum { ANOM_FRAMES = 8, ANOM_BUFS = 8, ANOM_TEX = 4, ANOM_HASH_MAX = 4096 };
+enum { ANOM_FRAMES = 16, ANOM_BUFS = 14, ANOM_TEX = 4, ANOM_HASH_MAX = 4096, ANOM_PASSES = 512 };
 typedef struct { uint64_t addr, hash; uint32_t size; uint8_t reg, kind; float f[16]; } anom_buf;
 typedef struct { uint64_t ser, mem; const void *mtl; uint32_t w, h, fmt; } anom_tex;
 typedef struct {
@@ -19084,9 +19116,11 @@ typedef struct {
     anom_tex ft[8], rt[3];   // fragment-stage textures; colour targets 0-1 and the depth target
     uint64_t ih, vh[4]; uint32_t ilen, vlen[4]; uint8_t nvs;   // content hashes of the index range and of the first 4 KiB of the vertex streams the attributes use (from base vertex on)
     int64_t smp;   // samples the draw passed (its own visibility counter; -1 = not counted, -2 = pending)
-    char kind;     // 'D' draw, 'U' inline uniform update (ib = destination, count = bytes, b[0].f = data), 'Y' buffer copy (vb0 = source)
+    const void *ps, *ds; float vp[6]; uint32_t sc[4];   // the draw's pipeline and depth-stencil state objects (cached: the same state is the same object), viewport with depth range, scissor
+    char kind;     // 'D' draw, 'U' inline uniform update (ib = destination, count = bytes, b[0].f = data), 'Y' buffer copy (vb0 = source),
+                   // 'P' render pass begins (rt = targets; b[0].f = load actions of colour 0-3, depth, stencil (0 don't care, 1 load, 2 clear), clear depth, colour 0's clear colour, colour targets)
 } anom_draw;
-static struct { pthread_mutex_t mu; uint64_t frame; anom_draw *d; uint32_t n, cap; } g_anom[ANOM_FRAMES];
+static struct { pthread_mutex_t mu; uint64_t frame; anom_draw *d; uint32_t n, cap; double t0; uint64_t skip0[16]; } g_anom[ANOM_FRAMES];   // t0, skip0: when the frame's first record came, and the dropped-draw counters then
 static const char *g_anom_dir; static int g_anom_on = -1, g_anom_rec = 1;   // TOTK_ANOMALY_RECORD=0: detect and save pictures only (no per-draw records: less CPU per draw)
 static int anom_on(void) {
     if (g_anom_on < 0) {
@@ -19106,11 +19140,105 @@ static uint64_t anom_hash(const uint8_t *p, size_t n) {
     for (; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
     return h;
 }
+/* TOTK_ANOMALY_FRAMES=1 (with TOTK_ANOMALY=<dir>; diagnostic, #2484): one line per game frame in <dir>/frames.tsv - when
+   it began, its render passes, draws, counters still pending, draws dropped by reason, then draws:samples of every pass
+   - and a frame is captured (the ring of frames N-3..N+1, as for a picture anomaly) when one pass's samples differ from
+   both neighbours' by more than 4,096 and 30% while the neighbours agree, or when one pass's draw count does. For a
+   frame that leaves part of the picture out although the game drew it: the picture detector scores presented frames
+   only, three in a row, and above the display's rate no three presented frames are consecutive. Frame N is judged when
+   frame N+6 begins: its submissions have completed by then, and the ring still holds N-3.
+   A capture writes five frames of per-draw records (17 MB in a BotW world frame) on the submit thread: the frame after
+   it began 159-233 ms late in every one of ten captures (BotW 1.9, 2026-12-09), and a menu opened during it left out
+   its two transition frames. At most 10 captures by samples and 4 by draw counts; TOTK_ANOMALY_DUMPS=<n> limits both
+   (0: hits are only logged), which is what a run that measures frame times or compares two switches wants. */
+typedef struct { uint64_t frame; int ok, np, nd, pending; double t0; uint64_t skip0[16]; uint32_t d[ANOM_PASSES]; int64_t s[ANOM_PASSES]; } anom_sum;
+static void anom_dump_x(uint64_t fa, double d1, double d2, double d0, int pics, const char *why);
+static int anom_dump_limit(int unset) {   // TOTK_ANOMALY_DUMPS=<n>: the most captures a trigger writes (0: its hits are only logged); unset: the trigger's own
+    static int v = -2; if (v == -2) { const char *e = getenv("TOTK_ANOMALY_DUMPS"); v = e && *e ? atoi(e) : -1; if (v < -1) v = -1; }
+    return v < 0 ? unset : v < unset ? v : unset;
+}
+static void anom_summarize(uint64_t f, anom_sum *o) {
+    int k = (int)(f % ANOM_FRAMES); o->ok = 0; o->frame = f;
+    pthread_mutex_lock(&g_anom[k].mu);
+    if (g_anom[k].frame == f) {
+        o->ok = 1; o->nd = o->pending = 0; o->t0 = g_anom[k].t0; memcpy(o->skip0, g_anom[k].skip0, sizeof o->skip0);
+        memset(o->d, 0, sizeof o->d); memset(o->s, 0, sizeof o->s);
+        int p = -1;
+        for (uint32_t i = 0; i < g_anom[k].n; i++) {
+            const anom_draw *a = &g_anom[k].d[i];
+            if (a->kind == 'P') { if (p + 1 < ANOM_PASSES) p++; continue; }
+            if (a->kind != 'D') continue;
+            int q = p < 0 ? 0 : p; o->d[q]++; o->nd++;
+            if (a->smp >= 0) o->s[q] += a->smp; else if (a->smp == -2) o->pending++;
+        }
+        o->np = p + 1;
+    }
+    pthread_mutex_unlock(&g_anom[k].mu);
+}
+static void anom_frame_eval(uint64_t f) {   // submit thread, at the first record of frame f
+    static int on = -1; static FILE *tsv; static anom_sum A, B, C;
+    static uint64_t hits_s, hits_d, dumps_s, dumps_d, unresolved, last_dump, judged, win0;
+    if (on < 0) {
+        const char *e = getenv("TOTK_ANOMALY_FRAMES"); on = e && atoi(e) > 0;
+        if (on) {
+            char path[1024]; snprintf(path, sizeof path, "%s/frames.tsv", g_anom_dir); tsv = fopen(path, "w");
+            if (!tsv) MLOG("【红】[anom] cannot write %s: %s", path, strerror(errno));
+            else fputs("# frame\tbegan_s\tpasses\tdraws\tpending\tdropped(reason:count)\tdraws:samples per pass\n", tsv);
+            MLOG("[anom] per-frame pass summary on (TOTK_ANOMALY_FRAMES=1): %s, at most %d captures by pass samples and %d by pass draw counts (TOTK_ANOMALY_DUMPS)", path,
+                 anom_dump_limit(10), anom_dump_limit(4));
+        }
+    }
+    if (!on || f < 8) return;
+    uint64_t b = f - 6;
+    anom_summarize(b, &B); if (!B.ok) return;
+    anom_summarize(b - 1, &A); anom_summarize(b + 1, &C);
+    if (tsv) {
+        fprintf(tsv, "%llu\t%.6f\t%d\t%d\t%d\t", (unsigned long long)b, B.t0, B.np, B.nd, B.pending);
+        int any = 0;
+        for (int r = 0; C.ok && r < 16; r++) if (C.skip0[r] != B.skip0[r]) { fprintf(tsv, "%s%d:%llu", any ? "," : "", r, (unsigned long long)(C.skip0[r] - B.skip0[r])); any = 1; }
+        if (!any) fputc('-', tsv);
+        fputc('\t', tsv);
+        for (int q = 0; q < B.np || q < 1; q++) fprintf(tsv, q ? " %u:%lld" : "%u:%lld", B.d[q], (long long)B.s[q]);
+        fputc('\n', tsv);
+    }
+    if (!win0) win0 = b;
+    if (b >= win0 + 600) {
+        MLOG("[anom] frames %llu-%llu by pass samples: %llu judged, %llu left out with counters pending; one-frame hits so far: samples %llu, draw counts %llu",
+             (unsigned long long)win0, (unsigned long long)b, (unsigned long long)judged, (unsigned long long)unresolved, (unsigned long long)hits_s, (unsigned long long)hits_d);
+        win0 = b; if (tsv) fflush(tsv);
+    }
+    if (!A.ok || !C.ok || A.np != B.np || C.np != B.np) return;
+    if (A.pending || B.pending || C.pending) { unresolved++; return; }
+    judged++;
+    int hp = -1, hd = -1; double best = 0;
+    for (int q = 0; q < B.np; q++) {
+        if (hd < 0 && B.d[q] != A.d[q] && B.d[q] != C.d[q] && A.d[q] == C.d[q]) hd = q;
+        double da = fabs((double)(B.s[q] - A.s[q])), dc = fabs((double)(B.s[q] - C.s[q])), ac = fabs((double)(A.s[q] - C.s[q]));
+        double lo = fmin(da, dc), top = fmax((double)B.s[q], fmax((double)A.s[q], (double)C.s[q]));
+        if (lo > 4096 && lo > 0.3 * top && ac < 0.3 * lo && lo > best) { best = lo; hp = q; }
+    }
+    if (hp >= 0) {
+        if (hits_s++ < 400) MLOG("[anom] F%llu pass %d of %d: samples %lld, previous frame %lld, next frame %lld (draws %u / %u / %u)", (unsigned long long)b, hp, B.np,
+                                 (long long)B.s[hp], (long long)A.s[hp], (long long)C.s[hp], B.d[hp], A.d[hp], C.d[hp]);
+        if (dumps_s < (uint64_t)anom_dump_limit(10) && b > last_dump + 30) { dumps_s++; last_dump = b; anom_dump_x(b, (double)A.s[hp], (double)C.s[hp], (double)B.s[hp], 0, "pass samples"); }
+    }
+    if (hd >= 0) {
+        if (hits_d++ < 400) MLOG("[anom] F%llu pass %d of %d: %u draws, previous frame %u, next frame %u (samples %lld / %lld / %lld)", (unsigned long long)b, hd, B.np,
+                                 B.d[hd], A.d[hd], C.d[hd], (long long)B.s[hd], (long long)A.s[hd], (long long)C.s[hd]);
+        if (hp < 0 && dumps_d < (uint64_t)anom_dump_limit(4) && b > last_dump + 30) { dumps_d++; last_dump = b; anom_dump_x(b, (double)A.d[hd], (double)C.d[hd], (double)B.d[hd], 0, "pass draw count"); }
+    }
+}
+/* The slot of the frame being encoded starts over at its first record (submit thread, the slot's lock held). */
+static void anom_slot_begin(int k, uint64_t f) {
+    g_anom[k].frame = f; g_anom[k].n = 0; g_anom[k].t0 = CACurrentMediaTime(); memcpy(g_anom[k].skip0, g_draw_skip, sizeof g_anom[k].skip0);
+}
+static uint64_t g_anom_eval_f = ~0ull;   // submit thread: the frame whose first record has been seen
 static void anom_note(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     uint64_t f = atomic_load(&g_cur_frame); int k = (int)(f % ANOM_FRAMES);
     static uint8_t tmp[ANOM_HASH_MAX];   // submit thread only
+    if (f != g_anom_eval_f) { g_anom_eval_f = f; anom_frame_eval(f); }
     pthread_mutex_lock(&g_anom[k].mu);
-    if (g_anom[k].frame != f) { g_anom[k].frame = f; g_anom[k].n = 0; }
+    if (g_anom[k].frame != f) anom_slot_begin(k, f);
     if (g_anom[k].n == g_anom[k].cap) {
         uint32_t c = g_anom[k].cap ? g_anom[k].cap * 2 : 4096; anom_draw *d = realloc(g_anom[k].d, c * sizeof *d);
         if (!d) MDIE("anomaly ring allocation"); g_anom[k].d = d; g_anom[k].cap = c;
@@ -19124,6 +19252,9 @@ static void anom_note(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     a->pass = g_stat_pass; a->vs = pr && pr->sh[0] ? pr->sh[0]->key : "-"; a->fs = pr && pr->sh[1] ? pr->sh[1]->key : "-";
     a->first = dw ? dw->first : 0; a->count = dw ? dw->count : di->count; a->inst = dw ? 1 : di->instances; a->bv = di ? di->base_vertex : 0;
     a->ib = di ? di->ibuf : 0; a->vb0 = S.vbuf[0].address;
+    a->ps = (__bridge const void *)g_enc_pso; a->ds = (__bridge const void *)g_enc_dss;
+    for (int i = 0; i < 6; i++) a->vp[i] = (float)g_anom_vp[i];
+    memcpy(a->sc, g_anom_sc, sizeof a->sc);
     __unsafe_unretained NvShader *v = pr ? pr->sh[0] : nil;
     for (int i = 0; v && i < v->rf.nb; i++) {
         const nvn_rbind *b = &v->rf.b[i];
@@ -19150,6 +19281,15 @@ static void anom_note(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
         *t = (anom_tex){x->serial, (uint64_t)x->mem, tv, x->d.width, x->d.height, x->d.format};
     }
     registry_unlock();
+    for (int i = 0; fsh && i < fsh->rf.nb; i++) {   // the fragment stage's blocks and buffers, as the vertex stage's above; upper-case kinds
+        const nvn_rbind *b = &fsh->rf.b[i];
+        const p_bind_buf *u = b->kind == NVN_RB_CBUF && b->reg < 16 ? &S.ubo[1][b->reg] : b->kind == NVN_RB_SBUFP && b->reg < 16 ? &S.ssbo[1][b->reg] : NULL;
+        if (!u || !u->addr || a->nb == ANOM_BUFS) continue;
+        anom_buf *o = &a->b[a->nb++]; o->addr = u->addr; o->size = (uint32_t)u->size; o->reg = (uint8_t)b->reg; o->kind = b->kind == NVN_RB_CBUF ? 'C' : 'S';
+        size_t n = u->size ? (u->size < ANOM_HASH_MAX ? (size_t)u->size : ANOM_HASH_MAX) : 64;
+        pend_materialize(u->addr, tmp, n, 0);
+        o->hash = anom_hash(tmp, n); memcpy(o->f, tmp, n < sizeof o->f ? n : sizeof o->f);
+    }
     for (int i = 0; i < 2 && i < R.rt.n; i++) if (R.rt.color[i]) { const tex_t *x = R.rt.color[i]; a->rt[i] = (anom_tex){x->serial, (uint64_t)x->mem, NULL, x->d.width, x->d.height, x->d.format}; }
     if (R.rt.depth) { const tex_t *x = R.rt.depth; a->rt[2] = (anom_tex){x->serial, (uint64_t)x->mem, NULL, x->d.width, x->d.height, x->d.format}; }
     a->nrt = (uint8_t)(R.rt.n < 2 ? R.rt.n : 2);
@@ -19172,8 +19312,9 @@ static int anom_vis_on(void) { return anom_on() && g_anom_rec; }
 static void anom_note_xfer(char kind, uint64_t src, uint64_t dst, uint64_t n, const void *data) {
     if (!anom_vis_on()) return;
     uint64_t f = atomic_load(&g_cur_frame); int k = (int)(f % ANOM_FRAMES);
+    if (f != g_anom_eval_f) { g_anom_eval_f = f; anom_frame_eval(f); }
     pthread_mutex_lock(&g_anom[k].mu);
-    if (g_anom[k].frame != f) { g_anom[k].frame = f; g_anom[k].n = 0; }
+    if (g_anom[k].frame != f) anom_slot_begin(k, f);
     if (g_anom[k].n == g_anom[k].cap) {
         uint32_t c = g_anom[k].cap ? g_anom[k].cap * 2 : 4096; anom_draw *d = realloc(g_anom[k].d, c * sizeof *d);
         if (!d) MDIE("anomaly ring allocation"); g_anom[k].d = d; g_anom[k].cap = c;
@@ -19183,6 +19324,29 @@ static void anom_note_xfer(char kind, uint64_t src, uint64_t dst, uint64_t n, co
     a->nb = 1; a->b[0].addr = dst; a->b[0].size = (uint32_t)n;
     size_t m = n < sizeof a->b[0].f ? (size_t)n : sizeof a->b[0].f;
     if (data) memcpy(a->b[0].f, data, m); else pend_materialize(src, (uint8_t *)a->b[0].f, m, 0);
+    pthread_mutex_unlock(&g_anom[k].mu);
+}
+static void anom_note_pass(MTL4RenderPassDescriptor *pd, int nc) {   // a render pass begins (g_stat_pass is already its number)
+    if (!anom_vis_on()) return;
+    uint64_t f = atomic_load(&g_cur_frame); int k = (int)(f % ANOM_FRAMES);
+    if (f != g_anom_eval_f) { g_anom_eval_f = f; anom_frame_eval(f); }
+    pthread_mutex_lock(&g_anom[k].mu);
+    if (g_anom[k].frame != f) anom_slot_begin(k, f);
+    if (g_anom[k].n == g_anom[k].cap) {
+        uint32_t c = g_anom[k].cap ? g_anom[k].cap * 2 : 4096; anom_draw *d = realloc(g_anom[k].d, c * sizeof *d);
+        if (!d) MDIE("anomaly ring allocation"); g_anom[k].d = d; g_anom[k].cap = c;
+    }
+    anom_draw *a = &g_anom[k].d[g_anom[k].n++]; memset(a, 0, sizeof *a);
+    a->kind = 'P'; a->smp = -1; a->pass = g_stat_pass; a->vs = a->fs = "-"; a->nb = 1; a->count = nc;
+    float *v = a->b[0].f;
+    for (int i = 0; i < 4; i++) { id<MTLTexture> t = i < nc ? pd.colorAttachments[i].texture : nil; v[i] = t ? (float)pd.colorAttachments[i].loadAction : -1; }
+    v[4] = pd.depthAttachment.texture ? (float)pd.depthAttachment.loadAction : -1; v[5] = pd.stencilAttachment.texture ? (float)pd.stencilAttachment.loadAction : -1;
+    v[6] = (float)pd.depthAttachment.clearDepth;
+    if (nc > 0 && pd.colorAttachments[0].texture) { MTLClearColor c = pd.colorAttachments[0].clearColor; v[7] = (float)c.red; v[8] = (float)c.green; v[9] = (float)c.blue; v[10] = (float)c.alpha; }
+    v[11] = (float)nc;
+    for (int i = 0; i < 2 && i < R.rt.n; i++) if (R.rt.color[i]) { const tex_t *x = R.rt.color[i]; a->rt[i] = (anom_tex){x->serial, (uint64_t)x->mem, (__bridge const void *)pd.colorAttachments[i].texture, x->d.width, x->d.height, x->d.format}; }
+    if (R.rt.depth) { const tex_t *x = R.rt.depth; a->rt[2] = (anom_tex){x->serial, (uint64_t)x->mem, (__bridge const void *)pd.depthAttachment.texture, x->d.width, x->d.height, x->d.format}; }
+    a->nrt = (uint8_t)(R.rt.n < 2 ? R.rt.n : 2);
     pthread_mutex_unlock(&g_anom[k].mu);
 }
 static void anom_vis_done(anom_vis_ent *e, int n) {   // on completion of the submission: each draw's sample count into its ring record
@@ -20524,6 +20688,11 @@ frz_plain:;
     if(!sc.width||!sc.height){g_draw_skip[10]++;return;}
     enc_r_viewport(en,(MTLViewport){native_vp[0],native_vp[1],native_vp[2],native_vp[3],S.has_vp?S.dr[0]:0,S.has_vp?S.dr[1]:1});
     enc_r_scissor(en, sc);
+    if (anom_vis_on()) {   // TOTK_ANOMALY: what this draw was given, for its record
+        for (int i = 0; i < 4; i++) g_anom_vp[i] = native_vp[i];
+        g_anom_vp[4] = S.has_vp ? S.dr[0] : 0; g_anom_vp[5] = S.has_vp ? S.dr[1] : 1;
+        g_anom_sc[0] = (uint32_t)sc.x; g_anom_sc[1] = (uint32_t)sc.y; g_anom_sc[2] = (uint32_t)sc.width; g_anom_sc[3] = (uint32_t)sc.height;
+    }
     if (S.color.logic_op != NVN_LOGIC_OP_COPY || (S.color.alpha_func && S.color.alpha_func != NVN_ALPHA_FUNC_ALWAYS))
         RED_ONCE(70, "TOTK: logic op %u / alpha test %u not implemented on Metal (drawn without it)", S.color.logic_op, S.color.alpha_func);
     if (S.poly.cull == NVN_FACE_FRONT_AND_BACK) return;
@@ -22924,27 +23093,38 @@ static const double ANOM_T = 12.0;
 static id<MTL4CommandAllocator> g_anom_alloc; static id<MTL4CommandBuffer> g_anom_cb; static id<MTLBuffer> g_anom_strip;
 static id<MTLTexture> g_anom_img[3]; static uint64_t g_anom_img_f[3];
 static double g_anom_v[3][ANOM_CELLS]; static uint64_t g_anom_vf[3];
-static int g_anom_captures; static uint64_t g_anom_last, g_anom_win0, g_anom_win_hits, g_anom_total; static double g_anom_win_max; static uint64_t g_anom_win_f;
+static _Atomic int g_anom_captures; static uint64_t g_anom_last, g_anom_win0, g_anom_win_hits, g_anom_total; static double g_anom_win_max; static uint64_t g_anom_win_f;
 static uint64_t g_anom_readbacks, g_anom_triplets;
 static double anom_mad(const double *a, const double *b) { double s = 0; for (int i = 0; i < ANOM_CELLS; i++) s += fabs(a[i] - b[i]); return s / ANOM_CELLS; }
 static void anom_dump(uint64_t fa, double d1, double d2, double d0);
+static void anom_dump_x(uint64_t fa, double d1, double d2, double d0, int pics, const char *why);
 /* TOTK_INPUT_FILE "anomdump": the draw ring of the last frames (frames N-5..N-1, N = current) with each draw's GPU sample
    count, without an anomaly. Needs TOTK_ANOMALY=<dir> with per-draw records on. For "which draws produce no fragment". */
 void dm_gfx_anomdump(void) {
     if (!anom_on() || !g_anom_rec) { MLOG("[anom] anomdump: TOTK_ANOMALY=<目录> 且未设 TOTK_ANOMALY_RECORD=0 时才有逐绘制记录"); return; }
     uint64_t f = atomic_load(&g_cur_frame); if (f < 6) return;
     MLOG("[anom] anomdump: 写出第 %llu–%llu 帧的逐绘制记录（含 GPU 通过样本数）", (unsigned long long)(f - 5), (unsigned long long)(f - 1));
-    anom_dump(f - 2, 0, 0, 0);
+    anom_dump_x(f - 2, 0, 0, 0, 0, "anomdump command");
 }
-static void anom_dump(uint64_t fa, double d1, double d2, double d0) {
-    int k = ++g_anom_captures; char path[1024];
+static void anom_dump(uint64_t fa, double d1, double d2, double d0) { anom_dump_x(fa, d1, d2, d0, 1, "picture"); }
+/* pics: 0 none (the caller is not the presenting thread), 1 the pictures of fa-2..fa+1, 2 the last three read back
+   (TOTK_ANOMALY_SPARSE: the neighbours are not the neighbouring frame numbers). */
+static void anom_dump_x(uint64_t fa, double d1, double d2, double d0, int pics, const char *why) {
+    int k = atomic_fetch_add(&g_anom_captures, 1) + 1; char path[1024];
     snprintf(path, sizeof path, "%s/a%d-draws.txt", g_anom_dir, k);
     FILE *o = fopen(path, "w"); if (!o) { MLOG("【红】[anom] cannot write %s", path); return; }
-    fprintf(o, "# anomaly frame %llu: differs from previous %.1f, next %.1f; previous vs next %.1f\n", (unsigned long long)fa, d1, d2, d0);
+    fprintf(o, "# anomaly frame %llu (%s): differs from previous %.1f, next %.1f; previous vs next %.1f\n", (unsigned long long)fa, why, d1, d2, d0);
     for (uint64_t f = fa >= 3 ? fa - 3 : 0; f <= fa + 1; f++) {
         int s_ = (int)(f % ANOM_FRAMES); pthread_mutex_lock(&g_anom[s_].mu);
         if (g_anom[s_].frame == f) for (uint32_t i = 0; i < g_anom[s_].n; i++) {
             const anom_draw *a = &g_anom[s_].d[i];
+            if (a->kind == 'P') {
+                const float *v = a->b[0].f;
+                fprintf(o, "F%llu %u p%llu P targets=%d load=[%g,%g,%g,%g] depth=%g stencil=%g clear_depth=%g clear0=[%g,%g,%g,%g]", (unsigned long long)f, i, (unsigned long long)a->pass, a->count,
+                        v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10]);
+                for (int t = 0; t < 3; t++) if (a->rt[t].ser) fprintf(o, " %s=%llu:%#llx:%ux%u:%#x:%p", t == 2 ? "ds" : t ? "rt1" : "rt0", (unsigned long long)a->rt[t].ser, (unsigned long long)a->rt[t].mem, a->rt[t].w, a->rt[t].h, a->rt[t].fmt, a->rt[t].mtl);
+                fputc('\n', o); continue;
+            }
             if (a->kind != 'D') {
                 fprintf(o, "F%llu %u p%llu %c dst=%#llx n=%d src=%#llx f=[", (unsigned long long)f, i, (unsigned long long)a->pass, a->kind, (unsigned long long)a->ib, a->count, (unsigned long long)a->vb0);
                 for (int q = 0; q < 16; q++) fprintf(o, q ? ",%g" : "%g", a->b[0].f[q]);
@@ -22956,6 +23136,7 @@ static void anom_dump(uint64_t fa, double d1, double d2, double d0) {
             for (int t = 0; t < 3; t++) if (a->rt[t].ser) fprintf(o, " %s=%llu:%#llx:%ux%u:%#x", t == 2 ? "ds" : t ? "rt1" : "rt0", (unsigned long long)a->rt[t].ser, (unsigned long long)a->rt[t].mem, a->rt[t].w, a->rt[t].h, a->rt[t].fmt);
             for (int t = 0; t < a->nft; t++) if (a->ft[t].ser) fprintf(o, " ft%d=%llu:%#llx:%ux%u:%#x:%p", t, (unsigned long long)a->ft[t].ser, (unsigned long long)a->ft[t].mem, a->ft[t].w, a->ft[t].h, a->ft[t].fmt, a->ft[t].mtl);
             if (a->smp >= 0) fprintf(o, " smp=%lld", (long long)a->smp); else if (a->smp == -2) fprintf(o, " smp=?");
+            fprintf(o, " ps=%p dss=%p vp=%g,%g,%g,%g,%g,%g sc=%u,%u,%u,%u", a->ps, a->ds, a->vp[0], a->vp[1], a->vp[2], a->vp[3], a->vp[4], a->vp[5], a->sc[0], a->sc[1], a->sc[2], a->sc[3]);
             if (a->ilen) fprintf(o, " ih=%016llx/%u", (unsigned long long)a->ih, a->ilen);
             for (int t = 0; t < a->nvs; t++) fprintf(o, " vh%d=%016llx/%u", t, (unsigned long long)a->vh[t], a->vlen[t]);
             for (int b = 0; b < a->nb; b++) {
@@ -22969,14 +23150,20 @@ static void anom_dump(uint64_t fa, double d1, double d2, double d0) {
         pthread_mutex_unlock(&g_anom[s_].mu);
     }
     fclose(o);
-    for (int i = 0; i < 3; i++) if (g_anom_img[i] && g_anom_img_f[i] + 2 >= fa && g_anom_img_f[i] <= fa + 1) {
+    for (int i = 0; pics && i < 3; i++) if (g_anom_img[i] && (pics == 2 || (g_anom_img_f[i] + 2 >= fa && g_anom_img_f[i] <= fa + 1))) {
         char pp[1024]; snprintf(pp, sizeof pp, "%s/a%d-F%llu.png", g_anom_dir, k, (unsigned long long)g_anom_img_f[i]); shot(g_anom_img[i], pp, 0, NULL);
     }
-    MLOG("[anom] F%llu differs from previous %.1f, next %.1f (previous vs next %.1f): capture %d -> %s", (unsigned long long)fa, d1, d2, d0, k, path);
+    MLOG("[anom] F%llu (%s) differs from previous %.1f, next %.1f (previous vs next %.1f): capture %d -> %s", (unsigned long long)fa, why, d1, d2, d0, k, path);
 }
-static void anom_present(id<MTLTexture> src, uint64_t frame) {
+/* crop: the picture inside src (x, y, width, height), NULL = all of it. A window texture can be bigger than the picture
+   (5120x2880 with a 1920x1080 picture in its corner) while a present-ring slot is the picture alone; one run presents
+   from both, so strips, cells and saved pictures are the picture's: read from all of src, the two sources put the
+   same cell on different places of the screen and three frames in a row do not compare (#2484). */
+static void anom_present(id<MTLTexture> src, uint64_t frame, const int crop[4]) {
     if (!anom_on() || nogpu() || src.width < 64 || src.height < 64 || (src.pixelFormat != MTLPixelFormatBGRA8Unorm && src.pixelFormat != MTLPixelFormatRGBA8Unorm)) return;
-    const NSUInteger W = src.width, H = src.height, ROWS = 4; const double ys[4] = {0.15, 0.35, 0.5, 0.65};
+    NSUInteger X0 = 0, Y0 = 0, W = src.width, H = src.height; const NSUInteger ROWS = 4; const double ys[4] = {0.15, 0.35, 0.5, 0.65};
+    if (crop && crop[0] >= 0 && crop[1] >= 0 && crop[2] >= 64 && crop[3] >= 64 && (NSUInteger)crop[0] + (NSUInteger)crop[2] <= src.width && (NSUInteger)crop[1] + (NSUInteger)crop[3] <= src.height) {
+        X0 = (NSUInteger)crop[0]; Y0 = (NSUInteger)crop[1]; W = (NSUInteger)crop[2]; H = (NSUInteger)crop[3]; }
     if (!g_anom_alloc) {
         MTL4CommandAllocatorDescriptor *d = [MTL4CommandAllocatorDescriptor new]; d.label = @"TOTK anomaly probe"; NSError *e = nil;
         g_anom_alloc = [g_dev newCommandAllocatorWithDescriptor:d error:&e]; g_anom_cb = [g_dev newCommandBuffer];
@@ -22988,7 +23175,15 @@ static void anom_present(id<MTLTexture> src, uint64_t frame) {
         if (!g_anom_strip) MDIE("anomaly strip allocation failed");
         res_add(g_anom_strip);
     }
-    int slot = (int)(frame % 3);
+    /* TOTK_ANOMALY_SPARSE=1 (#2484): three pictures read back in a row are compared whatever their frame numbers (each
+       at most 8 after the one before), by the cell that stands out most: min(|B-A|, |B-C|) - |A-C| above
+       TOTK_ANOMALY_CELL (default 14 of 255). Above the display's rate presented frames are never three consecutive game
+       frames, and a small part of the picture going missing moves the mean over all 128 cells by too little. */
+    static int sparse = -1; static double cell_t = 14; static uint64_t sparse_n, sparse_hits, sparse_judged; static int sparse_dumps, sparse_dump_max = 10;
+    if (sparse < 0) { const char *e = getenv("TOTK_ANOMALY_SPARSE"); sparse = e && atoi(e) > 0; e = getenv("TOTK_ANOMALY_CELL"); if (e && atof(e) > 0) cell_t = atof(e);
+                      e = getenv("TOTK_ANOMALY_DUMPS"); if (e && *e) sparse_dump_max = atoi(e);   // 0: hits are only logged (a capture holds the presenting thread for 0.7-1.5 s, which the frames after it show); the frames mode's captures take the same limit (anom_dump_limit)
+                      if (sparse) MLOG("[anom] sparse picture comparison on (TOTK_ANOMALY_SPARSE=1): any three pictures read back in a row, largest cell above %.1f, at most %d captures (TOTK_ANOMALY_DUMPS)", cell_t, sparse_dump_max); }
+    int slot = sparse ? (int)(sparse_n++ % 3) : (int)(frame % 3);
     if (!g_anom_img[slot] || g_anom_img[slot].width != W || g_anom_img[slot].height != H || g_anom_img[slot].pixelFormat != src.pixelFormat) {
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:src.pixelFormat width:W height:H mipmapped:NO];
         d.usage = MTLTextureUsageShaderRead; d.storageMode = MTLStorageModePrivate;
@@ -23001,9 +23196,9 @@ static void anom_present(id<MTLTexture> src, uint64_t frame) {
     id<MTL4ComputeCommandEncoder> be = [g_anom_cb computeCommandEncoder];
     [be barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
     for (int r = 0; r < 4; r++)
-        [be copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, (NSUInteger)(ys[r] * H), 0) sourceSize:MTLSizeMake(W, ROWS, 1)
+        [be copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(X0, Y0 + (NSUInteger)(ys[r] * H), 0) sourceSize:MTLSizeMake(W, ROWS, 1)
                    toBuffer:g_anom_strip destinationOffset:(NSUInteger)r * W * ROWS * 4 destinationBytesPerRow:W * 4 destinationBytesPerImage:W * ROWS * 4];
-    [be copyFromTexture:src toTexture:g_anom_img[slot]];
+    [be copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(X0, Y0, 0) sourceSize:MTLSizeMake(W, H, 1) toTexture:g_anom_img[slot] destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
     m4_end(be); cb_submit_label(g_anom_cb, atomic_load(&g_cur_frame), "anomaly-probe", 0, 0); [g_anom_cb endCommandBuffer];
     dispatch_semaphore_t done = dispatch_semaphore_create(0); __block int failed = 0;
     TotkCommitOptions *o = [TotkCommitOptions new]; [o addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
@@ -23024,7 +23219,23 @@ static void anom_present(id<MTLTexture> src, uint64_t frame) {
     memmove(g_anom_v[0], g_anom_v[1], sizeof g_anom_v[0] * 2); memcpy(g_anom_v[2], v, sizeof v);
     g_anom_vf[0] = g_anom_vf[1]; g_anom_vf[1] = g_anom_vf[2]; g_anom_vf[2] = frame;
     if (!g_anom_win0) g_anom_win0 = frame;
-    if (g_anom_vf[0] && g_anom_vf[1] == g_anom_vf[0] + 1 && g_anom_vf[2] == g_anom_vf[1] + 1) {
+    if (sparse && g_anom_vf[0] && g_anom_vf[1] > g_anom_vf[0] && g_anom_vf[1] <= g_anom_vf[0] + 8 && g_anom_vf[2] > g_anom_vf[1] && g_anom_vf[2] <= g_anom_vf[1] + 8) {
+        sparse_judged++;
+        double best = 0; int bc = -1, over = 0;
+        for (int i = 0; i < ANOM_CELLS; i++) {
+            double e = fmin(fabs(g_anom_v[1][i] - g_anom_v[0][i]), fabs(g_anom_v[1][i] - g_anom_v[2][i])) - fabs(g_anom_v[0][i] - g_anom_v[2][i]);
+            if (e > cell_t) over++;
+            if (e > best) { best = e; bc = i; }
+        }
+        if (best > g_anom_win_max) { g_anom_win_max = best; g_anom_win_f = g_anom_vf[1]; }
+        if (best > cell_t) {
+            g_anom_win_hits++; g_anom_total++;
+            if (sparse_hits++ < 400) MLOG("[anom] F%llu (shown between F%llu and F%llu): cell %d (strip %d, column %d of 32) is %.1f, before %.1f, after %.1f; %d cells stand out", (unsigned long long)g_anom_vf[1],
+                                          (unsigned long long)g_anom_vf[0], (unsigned long long)g_anom_vf[2], bc, bc / 32, bc % 32, g_anom_v[1][bc], g_anom_v[0][bc], g_anom_v[2][bc], over);
+            if (sparse_dumps < sparse_dump_max && (!g_anom_last || g_anom_vf[1] > g_anom_last + 30)) { sparse_dumps++; g_anom_last = g_anom_vf[1]; anom_dump_x(g_anom_vf[1], g_anom_v[0][bc], g_anom_v[2][bc], g_anom_v[1][bc], 2, "picture cell"); }
+        }
+    }
+    if (!sparse && g_anom_vf[0] && g_anom_vf[1] == g_anom_vf[0] + 1 && g_anom_vf[2] == g_anom_vf[1] + 1) {
         g_anom_triplets++;
         double d1 = anom_mad(g_anom_v[1], g_anom_v[0]), d2 = anom_mad(g_anom_v[1], g_anom_v[2]), d0 = anom_mad(g_anom_v[0], g_anom_v[2]);
         double score = fmin(d1, d2) - d0;
@@ -23038,7 +23249,7 @@ static void anom_present(id<MTLTexture> src, uint64_t frame) {
     if (frame >= g_anom_win0 + 600) {
         MLOG("[anom] frames %llu-%llu: %llu anomalies (%llu in all); highest one-frame score %.1f at F%llu (threshold %.0f); successful readbacks %llu, consecutive triplets %llu", (unsigned long long)g_anom_win0, (unsigned long long)frame,
              (unsigned long long)g_anom_win_hits, (unsigned long long)g_anom_total, g_anom_win_max, (unsigned long long)g_anom_win_f, ANOM_T,
-             (unsigned long long)g_anom_readbacks, (unsigned long long)g_anom_triplets);
+             (unsigned long long)g_anom_readbacks, (unsigned long long)(sparse ? sparse_judged : g_anom_triplets));
         g_anom_win0 = frame; g_anom_win_max = 0; g_anom_win_hits = 0;
     }
 }
@@ -23051,22 +23262,22 @@ int mtl_probe_anomaly(void) {
     uint8_t pixels[64 * 64 * 4]; memset(pixels, 0, sizeof pixels);
     [src replaceRegion:MTLRegionMake2D(0, 0, 64, 64) mipmapLevel:0 withBytes:pixels bytesPerRow:64 * 4];
     int saved = atomic_load(&g_anom_requested), checked = 0;
-    atomic_store(&g_anom_requested, 0); anom_present(src, 10);
+    atomic_store(&g_anom_requested, 0); anom_present(src, 10, NULL);
     if (g_anom_readbacks) MDIE("anomaly probe disabled detector read the GPU"); checked++;
     atomic_store(&g_anom_requested, 1);
     for (uint64_t frame = 11; frame <= 13; frame++) {
         memset(pixels, frame == 12 ? 200 : 0, sizeof pixels);
         [src replaceRegion:MTLRegionMake2D(0, 0, 64, 64) mipmapLevel:0 withBytes:pixels bytesPerRow:64 * 4];
-        if (!(frame == 12 && getenv("TOTK_PROBE_NEGATIVE") && atoi(getenv("TOTK_PROBE_NEGATIVE")) == 13)) anom_present(src, frame);
+        if (!(frame == 12 && getenv("TOTK_PROBE_NEGATIVE") && atoi(getenv("TOTK_PROBE_NEGATIVE")) == 13)) anom_present(src, frame, NULL);
     }
     if (g_anom_total != 1 || g_anom_last != 12) MDIE("anomaly probe failed to detect known single-frame flash"); checked++;
     for (int frame = 11; frame <= 13; frame++) { char path[1024]; struct stat st;
         snprintf(path, sizeof path, "%s/a1-F%d.png", g_anom_dir, frame);
         if (stat(path, &st) || st.st_size <= 0) MDIE("anomaly probe missing source/flash/next-frame capture"); checked++;
     }
-    atomic_store(&g_anom_requested, 0); anom_present(src, 14);
+    atomic_store(&g_anom_requested, 0); anom_present(src, 14, NULL);
     atomic_store(&g_anom_requested, 1);
-    for (uint64_t frame = 15; frame <= 17; frame++) anom_present(src, frame);
+    for (uint64_t frame = 15; frame <= 17; frame++) anom_present(src, frame, NULL);
     if (g_anom_total != 1 || g_anom_readbacks != 6 || g_anom_triplets != 2) MDIE("anomaly probe toggle/gap/readback coverage mismatch"); checked++;
     atomic_store(&g_anom_requested, saved); res_remove(src);
     return checked;
@@ -23184,7 +23395,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
     int ring_crop[4];   // a slot that is the picture alone is read from its origin; any other source keeps the game's crop
     if (ring >= 0 && src == g_pring[ring]) crop = nvn_ring_present_crop(g_pring_pic[ring], src.width, src.height, crop, ring_crop);
     if (!src) { RED_ONCE(8, "出图贴图建不出 MTLTexture"); return 0; }
-    if (interp < 0) anom_present(src, frame);   // TOTK_ANOMALY
+    if (interp < 0) anom_present(src, frame, crop);   // TOTK_ANOMALY: the picture is the crop
     /* One-frame temporal fallback (TOTK_FLASH_GUARD=1, off by default): a same-queue readback of the picture's centre
        before the drawable is encoded; on an abrupt colour jump the previous good picture is shown again, at most twice
        in a row. It was a stopgap against the frame-wide flashes; their cause (compressible storage shared across formats,
@@ -23833,6 +24044,14 @@ static int botw_th_present(int allowed) {
     unsigned depth = g_th_depth, comp = g_th_dispatch; g_th_depth = g_th_dispatch = 0;
     double step = runtime_frame_step_seconds ? runtime_frame_step_seconds() : 0;
     int hold = botw_th_decide(&st, depth, comp, draws, step) && on && allowed;
+    /* TOTK_FRAME_SHAPE=1 (diagnostic, #2484): a frame whose draws differ from the previous frame's by more than an
+       eighth, so a frame that leaves out part of the picture (the inventory's Link) shows in the log by its number. */
+    static int shape = -1; static uint64_t prev_draws; static unsigned shape_lines;
+    if (shape < 0) { const char *e = getenv("TOTK_FRAME_SHAPE"); shape = e && atoi(e) > 0; }
+    if (shape && prev_draws >= 200 && (draws + draws / 8 < prev_draws || prev_draws + prev_draws / 8 < draws) && shape_lines++ < 2000)
+        MLOG("[frame-shape] F%llu draws %llu (previous %llu), depth clears %u, dispatches %u, step %.2f ms, held %d",
+             (unsigned long long)frame, (unsigned long long)draws, (unsigned long long)prev_draws, depth, comp, step * 1000, hold);
+    prev_draws = draws;
     if (hold) { if (!run++) first = frame; last = frame; held++; }
     else if (run) {   // one line per transition (the first 20, then every 100th): which frames were left out
         if (++transitions <= 20 || transitions % 100 == 0)
@@ -24936,6 +25155,107 @@ int mtl_probe_compressed_alias(void) {
         mtl_tex_release(&color);
         stor_drop_range((uintptr_t)mem, (uintptr_t)mem + size); mtl_finish(); munmap(mem, size);
     }
+    return checked;
+}
+
+/* probe-gpu-reg-follow (#2484): a pool slot whose texture object the game finalised reads its storage through the channel
+   selectors it was registered with, whatever texture object lives at the storage when the draw is replayed. The frame of
+   Breath of the Wild's inventory, in the game's order: a render target over the storage is drawn (plain selectors); an
+   object over the same storage with its own selectors is registered and a draw samples its slot; the object is finalised
+   before the draw is replayed, and the next frame initialises its render target there, then the object the slot of that
+   frame names. The slot is read on the GPU, through the production lookup, at each of these moments. Under GAME_BOTW a
+   recorded command's description that follows its storage (botw_tex_follow) keeps its selectors too.
+   TOTK_PROBE_NEGATIVE=1: a description that follows takes the live texture's selectors, as before the fix.
+   TOTK_PROBE_NEGATIVE=2: a slot with plain selectors takes the Metal texture as it is, made with a follower's selectors. */
+static int probe_reg_follow_read(id<MTLComputePipelineState> ps, int tid, NSUInteger n, uint32_t want, const char *what) {
+    id<MTLBuffer> arg = probe_buf(16), out = probe_buf(n * 4); op_hdr end = {OP_END, 8};
+    mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+    void *tv = NULL; uint64_t rid = tex_fast_rid_lk(tid, &tv);
+    if (!tv || !rid) MDIE("reg-follow probe, %s: the slot gave no texture", what);
+    memcpy(arg.contents, &rid, sizeof rid);
+    rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    id<MTL4ComputeCommandEncoder> ce = enc_c_begin(NULL); enc_c_pso(ce, ps); enc_c_args(ce, arg.gpuAddress, 0); enc_c_args(ce, out.gpuAddress, 1);
+    [ce dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(MIN(n, ps.maxTotalThreadsPerThreadgroup), 1, 1)]; enc_c_end(ce);
+    mtl_sub_commit(); mtl_finish();
+    const uint32_t *v = out.contents; int checked = 0;
+    for (NSUInteger i = 0; i < n; i++) { if (v[i] != want) MDIE("reg-follow probe, %s: texel %lu reads %#x through the slot, want %#x", what, (unsigned long)i, v[i], want); checked++; }
+    res_remove(arg); res_remove(out);
+    return checked;
+}
+int mtl_probe_reg_follow(void) {
+    { const char *negative = getenv("TOTK_PROBE_NEGATIVE"); int which = negative ? atoi(negative) : 0;
+      if (which == 2) g_reg_follow_negative = 2; else if (negative) setenv("TOTK_REG_FOLLOW_OWN", "0", 1); }
+    extern void live_put_x(const tex_t *o), live_del_x(const tex_t *o);
+    mtl_init(); enum { W = 16, H = 16, SLOT = 1 }; int checked = 0;
+    NSError *error = nil;
+    NSString *source = @"#include <metal_stdlib>\nusing namespace metal;\nstruct Slot { texture2d<float, access::read> t; };\nkernel void k(device const Slot &s [[buffer(0)]], device uchar4 *out [[buffer(1)]], uint i [[thread_position_in_grid]]) { out[i] = uchar4(round(s.t.read(uint2(i % 16, i / 16)) * 255.0f)); }\n";
+    id<MTLLibrary> lib = [g_dev newLibraryWithSource:source options:nil error:&error];
+    id<MTLComputePipelineState> ps = lib ? [g_dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"k"] error:&error] : nil;
+    if (!ps) MDIE("reg-follow probe pipeline: %s", error.localizedDescription.UTF8String);
+    tex_t target = {0}; target.serial = 0xffffe700;                                             /* the frame's render target over the storage: plain selectors */
+    target.d = (nvn_texdesc){.width = W, .height = H, .depth = 1, .levels = 1, .target = 1, .format = 0x25, .flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE, .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5};
+    nvn_tex_layout(&target.d, &target.L); size_t size = (target.L.size + getpagesize() - 1) & ~((size_t)getpagesize() - 1);
+    void *mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); if (mem == MAP_FAILED) MDIE("reg-follow probe mmap");
+    pool_t pool = {.mem = mem, .size = size, .flags = NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE};
+    target.mem = mem; target.pool = &pool; live_put_x(&target);
+    probe_clear(&target, MTLClearColorMake(51 / 255.0, 102 / 255.0, 153 / 255.0, 0));          /* R 0x33, G 0x66, B 0x99, A 0 */
+    const uint32_t own = 0xff336699;                                                             /* the same texels through blue, green, red, one */
+    tex_t sampled = target; sampled.serial = target.serial + 1;                                 /* the object the draw samples the storage through */
+    sampled.d.swizzle_r = 4; sampled.d.swizzle_g = 3; sampled.d.swizzle_b = 2; sampled.d.swizzle_a = 1;
+    live_put_x(&sampled); mtl_reg_tex(SLOT, &sampled, NULL);
+    checked += probe_reg_follow_read(ps, SLOT, W * H, own, "the registered object alive");
+    live_del_x(&sampled); mtl_tex_release(&sampled);                                             /* the game finalises it before the draw is replayed */
+    checked += probe_reg_follow_read(ps, SLOT, W * H, own, "the object finalised, no texture living at the storage");
+    tex_t next = target; next.serial = target.serial + 2; live_put_x(&next);                    /* the next frame's render target, initialised at the storage */
+    uint64_t others = g_reg_follow_other;
+    checked += probe_reg_follow_read(ps, SLOT, W * H, own, "the next frame's render target living at the storage");
+    registry_lock(); uint64_t followed = g_treg[SLOT].t.serial; registry_unlock();
+    if (followed != next.serial) MDIE("reg-follow probe: the slot names serial %#llx, not the texture living at its storage (%#llx)", (unsigned long long)followed, (unsigned long long)next.serial); checked++;
+    if (g_reg_follow_other != others + 1) MDIE("reg-follow probe: %llu lookups met other selectors, want 1", (unsigned long long)(g_reg_follow_other - others)); checked++;
+    live_del_x(&target); mtl_tex_release(&target);                                               /* the earlier frame's render target goes */
+    tex_t again = sampled; again.serial = target.serial + 3; live_put_x(&again);                /* the next frame's sampled object: the slot's own selectors */
+    checked += probe_reg_follow_read(ps, SLOT, W * H, own, "the slot naming the living render target");
+    mtl_tex_release(&next);                                                                      /* (the live table names `again`) */
+    checked += probe_reg_follow_read(ps, SLOT, W * H, own, "the next frame's sampled object living at the storage");
+    if (g_reg_follow_other != others + 1) MDIE("reg-follow probe: an object with the slot's own selectors counted as other"); checked++;
+#ifdef GAME_BOTW
+    { tex_t command = sampled; command.serial = target.serial + 4;                               /* the description a recorded command holds */
+      mtl_reg_tex(SLOT + 1, &command, NULL);                                                     /* something still names the serial, so its finalize is remembered (a recording's copy in the game) */
+      mtl_tex_release(&command); tex_t plain = target; plain.serial = target.serial + 5; live_put_x(&plain);
+      botw_tex_follow(&command);
+      if (command.serial != plain.serial) MDIE("reg-follow probe: a command's description did not follow its storage"); checked++;
+      if (command.d.swizzle_r != 4 || command.d.swizzle_g != 3 || command.d.swizzle_b != 2 || command.d.swizzle_a != 1)
+          MDIE("reg-follow probe: a command's description took the live texture's selectors %u%u%u%u", command.d.swizzle_r, command.d.swizzle_g, command.d.swizzle_b, command.d.swizzle_a); checked++;
+      mtl_reg_tex(SLOT + 1, NULL, NULL); live_del_x(&plain); }
+#endif
+    mtl_reg_tex(SLOT, NULL, NULL); live_del_x(&again); mtl_tex_release(&again);
+    stor_drop_range((uintptr_t)mem, (uintptr_t)mem + size); mtl_finish(); munmap(mem, size);
+    /* A block-compressed texture (a copy of pool bytes the GPU only samples) has channel selectors in its Metal descriptor:
+       those of the description that asked for it first (tex_desc). When that is a slot that followed its storage there,
+       that slot reads through its own selectors and the texture's own slot through the texture's: every slot whose
+       selectors differ from the Metal texture's gets a view, and a view's swizzle replaces its parent's. */
+    { enum { FOLLOWER = SLOT + 2, OWN = SLOT + 3 };
+      static const uint8_t block[16] = {0x40, 0x40, 0, 0, 0, 0, 0, 0, 0x33, 0x33, 0x33, 0x33, 0, 0, 0, 0};   /* BC3: alpha 0x40; both colours 5:6:5 = 6, 25, 19, every texel the first */
+      const uint32_t plain = 0x409c6531, swapped = 0xff31659c;                                   /* R 0x31, G 0x65, B 0x9c, A 0x40; the same through blue, green, red, one */
+      tex_t gone = {0}; gone.serial = 0xffffe710;                                                /* registered, finalised before anything asked for it */
+      gone.d = (nvn_texdesc){.width = W, .height = H, .depth = 1, .levels = 1, .target = 1, .format = NVN_FORMAT_RGBA_DXT5, .swizzle_r = 4, .swizzle_g = 3, .swizzle_b = 2, .swizzle_a = 1};
+      nvn_tex_layout(&gone.d, &gone.L); size_t csize = (gone.L.size + getpagesize() - 1) & ~((size_t)getpagesize() - 1);
+      uint8_t *cmem = mmap(NULL, csize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); if (cmem == MAP_FAILED) MDIE("reg-follow probe mmap (sampled-only)");
+      for (size_t i = 0; i < csize; i += sizeof block) memcpy(cmem + i, block, sizeof block);   /* the same block everywhere: the tiling does not matter */
+      pool_t cpool = {.mem = cmem, .size = csize, .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED}; gone.mem = cmem; gone.pool = &cpool;
+      if (!tex_mirrored(&gone)) MDIE("reg-follow probe: the sampled-only texture is not a copy of pool bytes"); checked++;
+      mtl_pool_add(cmem, csize); nvn_dirty_add_range(cmem, csize);
+      live_put_x(&gone); mtl_reg_tex(FOLLOWER, &gone, NULL); live_del_x(&gone); mtl_tex_release(&gone);
+      tex_t living = gone; living.serial = gone.serial + 1;                                      /* the object living at the storage now: plain selectors */
+      living.d.swizzle_r = 2; living.d.swizzle_g = 3; living.d.swizzle_b = 4; living.d.swizzle_a = 5;
+      live_put_x(&living); mtl_reg_tex(OWN, &living, NULL);
+      uint64_t before = g_reg_follow_other;
+      checked += probe_reg_follow_read(ps, FOLLOWER, W * H, swapped, "a sampled-only texture first asked for by a slot that followed its storage");
+      if (g_reg_follow_other != before + 1) MDIE("reg-follow probe: the sampled-only slot did not follow its storage to other selectors (%llu lookups)", (unsigned long long)(g_reg_follow_other - before)); checked++;
+      checked += probe_reg_follow_read(ps, OWN, W * H, plain, "that texture through its own slot");
+      checked += probe_reg_follow_read(ps, FOLLOWER, W * H, swapped, "the follower again after the texture's own slot");
+      mtl_reg_tex(FOLLOWER, NULL, NULL); mtl_reg_tex(OWN, NULL, NULL); live_del_x(&living); mtl_tex_release(&living);
+      mtl_pool_del(cmem); nvn_dirty_remove_range(cmem); mtl_finish(); munmap(cmem, csize); }
     return checked;
 }
 
@@ -26331,7 +26651,12 @@ void botw_tex_follow(const void *tv) {
                           (unsigned long long)live.L.size, t->d.width, t->d.height, t->d.depth, t->d.levels, t->d.format, t->d.target, (unsigned long long)t->L.size);
         return;
     }
+    const nvn_texdesc theirs = live.d, mine = t->d; int other = follow_keeps_selectors(t, &live);   // as the pool slots do (#2484): tex_by_id reaches here with a slot's description when the live texture appears after its own look
     uint64_t from = t->serial; int pinned = dm_nvn_pin_rekey(t, &live);
+    if (other) { static _Atomic uint64_t others; uint64_t k = atomic_fetch_add(&others, 1) + 1; if (!(k & (k - 1)))
+        MLOG("[tex-follow] %s ser=%llu -> %llu (%ux%u nvnfmt=%#x): the live texture has channel selectors %u%u%u%u, the description %u%u%u%u: %s (%llu such follows so far)", pinned ? "recording copy" : "texture",
+             (unsigned long long)from, (unsigned long long)live.serial, mine.width, mine.height, mine.format, theirs.swizzle_r, theirs.swizzle_g, theirs.swizzle_b, theirs.swizzle_a,
+             mine.swizzle_r, mine.swizzle_g, mine.swizzle_b, mine.swizzle_a, reg_follow_own() ? "the description keeps its own" : "TOTK_REG_FOLLOW_OWN=0, it takes the live texture's", (unsigned long long)k); }
     if (!pinned) *t = live;
     static uint64_t n; if (n++ < 8 || n % 1000 == 0)
         MLOG("[tex-follow] %s ser=%llu -> %llu at %p (%ux%u nvnfmt=%#x; %llu so far)", pinned ? "recording copy" : "texture", (unsigned long long)from,

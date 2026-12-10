@@ -222,11 +222,60 @@ static void screenshot_request(void) {}   /* gamepad.m calls the hook; there is 
 static CGFloat drawable_scale(void){static CGFloat f=-1;if(f<0){const char *e=getenv("TOTK_DRAWABLE_SCALE");f=e?atof(e):1;if(f<0.25||f>4)f=1;}return f;}
 /* frame_rate.c: the fastest refresh rate among the connected screens (120 on a ProMotion or 120 Hz external display). */
 int runtime_display_max_hz(void){NSInteger hz=0;for(NSScreen *sc in NSScreen.screens)hz=MAX(hz,sc.maximumFramesPerSecond);return (int)hz;}
+/* game_patches.c (自适应窗口分辨率 at the start): the largest screen's pixels, the size the canvas may have to cover.
+   CoreGraphics, safe on the game's loader thread. 0 without a screen. */
+int runtime_display_max_px(unsigned *w,unsigned *h){
+ CGDirectDisplayID ids[16];uint32_t n=0;unsigned bw=0,bh=0;
+ if(CGGetActiveDisplayList(16,ids,&n)!=kCGErrorSuccess)return 0;
+ for(uint32_t i=0;i<n;i++){CGDisplayModeRef mode=CGDisplayCopyDisplayMode(ids[i]);if(!mode)continue;
+  unsigned pw=(unsigned)CGDisplayModeGetPixelWidth(mode),ph=(unsigned)CGDisplayModeGetPixelHeight(mode);CGDisplayModeRelease(mode);
+  if((double)pw*ph>(double)bw*bh){bw=pw;bh=ph;}}
+ if(!bw||!bh)return 0;*w=bw;*h=bh;return 1;
+}
 static void front_sync_drawable(void){
  NSView *v=window.contentView;if(!v||!metalLayer)return;
  CGFloat s=window.backingScaleFactor>0?window.backingScaleFactor:1,ts=drawable_scale();CGSize px=CGSizeMake(round(v.bounds.size.width*s*ts),round(v.bounds.size.height*s*ts));
- if(px.width<1||px.height<1||CGSizeEqualToSize(metalLayer.drawableSize,px))return;
+ if(px.width<1||px.height<1)return;
+ runtime_aspect_view(px.width,px.height);   /* 自适应窗口分辨率: the camera may take the window's shape (aspect_patch.h) */
+ if(CGSizeEqualToSize(metalLayer.drawableSize,px))return;
  metalLayer.contentsScale=s;metalLayer.drawableSize=px;fprintf(stderr,"[totk] window drawable %.0fx%.0f (scale %.0f)\n",px.width,px.height,s);
+ settings_window_res_view();   /* 自适应窗口分辨率: the canvas follows (settings_game.h), as the Zelda games' */
+}
+/* The settings panel's 画面比例 (as Tears of the Kingdom's, games/totk/runtime/frontend.m): the window takes the ratio, so the
+   picture (stretched over the window while a ratio is set) keeps its proportions. The chosen height is kept across picks,
+   even when a wide window has to shrink to fit the screen; a manual resize sets a new height. Full screen stays. */
+/* input.c test command "window <w> <h>": the window's content at w x h pixels, as a drag would leave it (the drawable,
+   front_sync_drawable and 自适应窗口分辨率 follow); not in full screen. */
+void runtime_front_resize_px(unsigned w,unsigned h){
+ dispatch_async(dispatch_get_main_queue(), ^{
+  if(!window||(window.styleMask&NSWindowStyleMaskFullScreen)||w<64||h<64)return;
+  CGFloat s=window.backingScaleFactor>0?window.backingScaleFactor:1;NSRect old=window.frame;
+  NSRect f=[window frameRectForContentRect:NSMakeRect(0,0,w/s,h/s)];
+  f.origin=NSMakePoint(NSMinX(old),NSMaxY(old)-f.size.height);
+  [window setFrame:f display:YES];
+  fprintf(stderr,"[acnh] test: window content %ux%u pixels\n",w,h);
+ });
+}
+void runtime_front_resize_aspect(double ratio){
+ if(!isfinite(ratio)||ratio<0.5||ratio>8)return;
+ dispatch_async(dispatch_get_main_queue(), ^{
+  if(!window||(window.styleMask&NSWindowStyleMaskFullScreen))return;
+  NSScreen *screen=window.screen?:NSScreen.mainScreen;if(!screen)return;
+  static NSSize lastSize;static CGFloat preferredHeight;
+  NSRect oldFrame=window.frame;NSSize current=window.contentView.bounds.size;
+  if(preferredHeight<=0||fabs(current.width-lastSize.width)>1||fabs(current.height-lastSize.height)>1)preferredHeight=current.height;
+  NSRect visible=screen.visibleFrame,content=[window contentRectForFrameRect:visible];
+  CGFloat h=fmin(preferredHeight,fmin(content.size.height,content.size.width/ratio));
+  if(h<=0)return;
+  NSRect frame=[window frameRectForContentRect:NSMakeRect(0,0,round(h*ratio),round(h))];
+  frame.origin=NSMakePoint(NSMidX(oldFrame)-frame.size.width/2,NSMidY(oldFrame)-frame.size.height/2);
+  frame.origin.x=fmax(NSMinX(visible),fmin(frame.origin.x,NSMaxX(visible)-frame.size.width));
+  frame.origin.y=fmax(NSMinY(visible),fmin(frame.origin.y,NSMaxY(visible)-frame.size.height));
+  [window setFrame:frame display:YES];
+  lastSize=window.contentView.bounds.size;
+  fprintf(stderr,"[acnh] window for ratio %.4f: content %.0fx%.0f points (screen visible %.0fx%.0f, scale %.0f)\n",ratio,lastSize.width,lastSize.height,visible.size.width,visible.size.height,window.backingScaleFactor);
+  front_sync_drawable();
+ });
 }
 @interface TOTKWindowDelegate:NSObject<NSWindowDelegate>
 @end
@@ -359,7 +408,10 @@ static void *guest_main(void *callback){@autoreleasepool{((void(*)(void))callbac
 void runtime_front_run(void(*callback)(void)){
  @autoreleasepool{
   bootStartNS=runtime_now_ns();
-  [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+  [NSApplication sharedApplication];
+  /* TOTK_WINDOW_FLOAT=1 (test scripts only, as Tears of the Kingdom's games/totk/runtime/frontend.m): an accessory app, the only
+     kind whose window macOS shows over another app's full screen Space. */
+  {const char *e=getenv("TOTK_WINDOW_FLOAT");[NSApp setActivationPolicy:e&&!strcmp(e,"1")?NSApplicationActivationPolicyAccessory:NSApplicationActivationPolicyRegular];}
   runtime_gamepad_start();
   /* Default window: the docked output size, 1920x1080 in the screen's own pixels (960x540 points on a 2x Retina screen),
      so the window shows the game picture pixel for pixel instead of stretching 1080p over a larger drawable (reported on
@@ -374,12 +426,15 @@ void runtime_front_run(void(*callback)(void)){
   CGFloat k=fmin(1,fmin(vis.size.width/ww,(vis.size.height-28)/wh));ww=floor(ww*k);wh=floor(wh*k);
   window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,ww,wh) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
   window.releasedWhenClosed=NO;   /* a close that waits for a save (windowWillClose) must not free the window the static pointer still holds */
+  /* TOTK_WINDOW_FLOAT=1: the window floats above the user's other windows, so their work does not cover it (macOS stops the
+     display link of a covered window and the game's presents stop with it: a test's frames would say nothing). */
+  {const char *e=getenv("TOTK_WINDOW_FLOAT");if(e&&!strcmp(e,"1")){window.level=NSFloatingWindowLevel;window.collectionBehavior|=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary;}}
   /* An agent's test game (TOTK_SLOT_OWNER other than user) says so in its title: it plays a save copy and its script closes it. */
   const char *owner=getenv("TOTK_SLOT_OWNER"),*purpose=getenv("TOTK_SLOT_PURPOSE");
   window.title=owner&&*owner&&strcmp(owner,"user")?[NSString stringWithFormat:@(TOTK_UI("测试局（%s）Ver. %s：%s — 存档副本，进度不会存进你的存档，脚本会自己关闭","Test session (%s) Ver. %s: %s — save copy, progress is not saved to your save, the script closes it")),owner,TOTK_GAME_VERSION,purpose&&*purpose?purpose:TOTK_UI("代理测试","agent test")]:[NSString stringWithFormat:@"Animal Crossing: New Horizons — Ver. %s",TOTK_GAME_VERSION];
   windowDelegate=[TOTKWindowDelegate new];window.delegate=windowDelegate;
   front_install_menu();front_start_cursor_hiding();
-  window.collectionBehavior|=NSWindowCollectionBehaviorFullScreenPrimary;
+  if(window.level!=NSFloatingWindowLevel)window.collectionBehavior|=NSWindowCollectionBehaviorFullScreenPrimary;   /* a floating test window is an auxiliary one */
   window.contentView=[[TOTKInputView alloc] initWithFrame:NSMakeRect(0,0,ww,wh)];
   metalLayer=[CAMetalLayer layer];metalLayer.device=MTLCreateSystemDefaultDevice();metalLayer.pixelFormat=MTLPixelFormatBGRA8Unorm;metalLayer.drawableSize=CGSizeMake(ww,wh);
   metalLayer.framebufferOnly=NO;window.contentView.wantsLayer=YES;window.contentView.layer=metalLayer;

@@ -3,6 +3,7 @@
 
     python3.14 games/kirby/scripts/build_kirby.py --game KIRBY.nsp --keys prod.keys
                                                   (--firmware DIR | --shared-fonts DIR) [--work Kirby_build] [--out Kirby.app]
+    python3.14 games/kirby/scripts/build_kirby.py --update --work Kirby_build --out Kirby.app
 
 The game file is the base game 1.0.0 (01004D300C5AE000; NSP or XCI: an XCI carries the system fonts, an NSP needs --firmware
 or --shared-fonts). Updates are not supported yet. Steps (each is skipped when its verified output is already there, so a
@@ -13,7 +14,15 @@ stopped run can be started again):
  4. the runtime tables, SPIRV-Cross, the game binary and the shader translator
  5. the game's ~27,000 shaders translated (scripts/prepare_shader_seed.py) and compiled to Metal libraries
     (scripts/precompile_cached_shaders.py), so play does not stop the first time it meets one (--no-shaders skips it)
- 6. the app (scripts/package_native_app.py: every input checked against assets/expected-v1.0.0.json, then --check)
+ 6. the app (scripts/package_native_app.py: every input checked against assets/expected-v1.0.0.json; the shaders in a
+    ShaderData bundle and the Mac's pipeline archive made from the warm-up lists, as Tears of the Kingdom's app). An
+    installed app is replaced in place only when the new one is complete, keeping its folder and its unchanged files.
+
+--update is MNG Launcher's update of an installed app without the game files (update_runtime.py, games/kirby/build.py):
+what the full build extracted and rewrote is checked against the pins again, the runtime is made again from this
+checkout (step 4), a grown shader list's new shaders are translated and compiled (step 5, when the app has shaders) and
+the app is packed again (step 6). A file still as it was when its digest was recorded (build/verified-inputs.json:
+device, inode, size, times) is not read again, so the 6.1 GB RomFS is hashed once, not at every build and update.
 
 Every extracted and rewritten file is compared with assets/expected-v1.0.0.json, the files of the port author's own build.
 Two are not compared byte for byte: main.npdm (a dump tool may sign it again; the game does not use it) and
@@ -37,6 +46,7 @@ GAME_DIR = Path(__file__).resolve().parents[1]
 if str(GAME_DIR.parents[1]) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(GAME_DIR.parents[1]))
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
+from tools.port_app.digests import Digests  # noqa: E402  the inputs' digests, read once while unchanged
 EXPECTED = json.loads((GAME_DIR / 'assets/expected-v1.0.0.json').read_text())
 FILES = EXPECTED['files']
 TITLE_ID = '01004D300C5AE000'
@@ -47,6 +57,8 @@ SPIRV_CROSS_SOURCES = ('main.cpp', 'spirv_cfg.cpp', 'spirv_cpp.cpp', 'spirv_cros
                        'spirv_reflect.cpp')
 SPIRV_CROSS_FLAGS = ('-O3', '-DNDEBUG', '-std=c++11', '-arch', 'arm64', '-Wno-deprecated-declarations')
 DEPS = ('opus', 'libvpx')   # linked statically by the Makefile (tools/deps)
+VERIFIED = 'build/verified-inputs.json'   # scripts/package_native_app.py VERIFIED: one record for both
+FULL_BUILD = 'a full build with the game files is required'
 
 
 class BuildError(Exception):
@@ -86,16 +98,22 @@ def sha256(path):
     return h.hexdigest()
 
 
-def pinned(work, rel):
+def pinned(work, rel, digests):
     path = work / rel
-    return path.is_file() and path.stat().st_size == FILES[rel]['size'] and sha256(path) == FILES[rel]['sha256']
+    return path.is_file() and path.stat().st_size == FILES[rel]['size'] and digests.sha256(path) == FILES[rel]['sha256']
 
 
-def check(work, rel):
-    if not pinned(work, rel):
-        got = sha256(work / rel)[:16] if (work / rel).is_file() else 'missing'
+def check(work, rel, digests):
+    if not pinned(work, rel, digests):
+        got = digests.sha256(work / rel)[:16] if (work / rel).is_file() else 'missing'
         raise BuildError(f'{rel}: {got} is not the expected {FILES[rel]["sha256"][:16]}... '
                          '(is this Kirby and the Forgotten Land 1.0.0, and the dump complete?)')
+
+
+def need_game(game, what):
+    """In --update there are no game files: what the full build makes from them must already be there."""
+    if game is None:
+        raise BuildError(f'the work folder has no verified {what}: {FULL_BUILD}')
 
 
 def input_kind(game):
@@ -144,9 +162,10 @@ def prepare_tools(work, python, logs):
 
 
 # ---- 2. code ----
-def step_code(work, py, game, keys, logs):
+def step_code(work, py, game, keys, logs, digests):
     exefs = work / 'extracted/exefs'
-    if not all(pinned(work, f'extracted/exefs/{n}') for n in ('rtld', *MODULES)):
+    if not all(pinned(work, f'extracted/exefs/{n}', digests) for n in ('rtld', *MODULES)):
+        need_game(game, 'program modules')
         say('2. code: extracting the ExeFS from the game file')
         if exefs.exists():
             shutil.rmtree(exefs)
@@ -154,20 +173,21 @@ def step_code(work, py, game, keys, logs):
         run([py, 'scripts/extract_exefs.py', game, '--keys', keys, '--title-id', TITLE_ID, '--output', exefs],
             logs / 'extract-exefs.log')
     for name in ('rtld', *MODULES):
-        check(work, f'extracted/exefs/{name}')
-    if not pinned(work, 'extracted/exefs/main.npdm'):
+        check(work, f'extracted/exefs/{name}', digests)
+    if not pinned(work, 'extracted/exefs/main.npdm', digests):
         say('2. code: main.npdm differs from the reference dump (signed again by a dump tool?); the game does not use it')
     out = work / 'rewritten'
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, DM_RULESET='native', DM_PRIVATE_GATES='0')
     for name in MODULES:
         outputs = [f'rewritten/{name}.{kind}' for kind in ('patched.bin', 'fixups.tsv', 'gates.tsv')]
-        if all(pinned(work, rel) for rel in outputs):
+        if all(pinned(work, rel, digests) for rel in outputs):
             continue
         say(f'2. code: rewriting {name} for the Mac' + (' (the big one: about a minute)' if name == 'main' else ''))
         run([py, 'third_party/d2r/patch_nso.py', exefs / name, out, name], logs / f'rewrite-{name}.log', env=env)
         for rel in outputs:
-            check(work, rel)
+            check(work, rel, digests)
+    digests.save()
 
 
 # ---- 3. data ----
@@ -180,19 +200,21 @@ def fonts_valid(folder):
         return False
 
 
-def step_data(work, py, game, keys, logs, firmware=None, shared_fonts=None):
+def step_data(work, py, game, keys, logs, digests, firmware=None, shared_fonts=None):
     romfs = work / 'romfs'
-    if not pinned(work, 'romfs/romfs.bin'):
+    if not pinned(work, 'romfs/romfs.bin', digests):
+        need_game(game, 'game data (RomFS)')
         say(f"3. data: extracting and verifying the RomFS ({FILES['romfs/romfs.bin']['size'] / 1e9:.1f} GB, a minute or two)")
         if romfs.exists():
             shutil.rmtree(romfs)
         run([py, 'scripts/extract_romfs.py', '--keys', keys, '--manifest', work / 'extracted/extraction-manifest.json',
              '--output', romfs], logs / 'extract-romfs.log')
-        check(work, 'romfs/romfs.bin')
-    if not (pinned(work, 'romfs/runtime-index.bin') and pinned(work, 'build/romfs_config.h')):
+        check(work, 'romfs/romfs.bin', digests)
+    if not (pinned(work, 'romfs/runtime-index.bin', digests) and pinned(work, 'build/romfs_config.h', digests)):
         run([py, 'scripts/prepare_romfs_backend.py', '--work', work], logs / 'romfs-backend.log')
-    check(work, 'romfs/runtime-index.bin')
-    check(work, 'build/romfs_config.h')
+    check(work, 'romfs/runtime-index.bin', digests)
+    check(work, 'build/romfs_config.h', digests)
+    digests.save()
     fonts = work / 'fonts'
     if shared_fonts and shared_fonts.resolve() != fonts.resolve():
         if not fonts_valid(shared_fonts):
@@ -201,6 +223,7 @@ def step_data(work, py, game, keys, logs, firmware=None, shared_fonts=None):
             shutil.rmtree(fonts)
         shutil.copytree(shared_fonts, fonts)
     elif not fonts_valid(fonts):
+        need_game(game, 'system fonts')
         if not firmware and input_kind(game) != 'xci':
             raise BuildError('an NSP carries no system fonts: pass --firmware <unpacked firmware NCA folder> or '
                              '--shared-fonts <a verified font folder>')
@@ -241,7 +264,7 @@ def step_binary(work, py, game, keys, logs):
     shutil.copy2(GAME_DIR / 'prebuilt/macos-arm64/totk_xlate', translator)
     run(['make', f'-j{os.cpu_count() or 4}', f'WORK={make_path(work, "kirby")}'], logs / 'runtime.log')
     icon = work / 'build/AppIcon.icns'
-    if not icon.exists():   # the game's own icon from its control data; optional
+    if not icon.exists() and game is not None:   # the game's own icon from its control data; optional
         try:
             run([py, 'scripts/extract_app_icon.py', game, '--keys', keys, '--title', TITLE_ID, '--output', icon],
                 logs / 'app-icon.log')
@@ -263,17 +286,16 @@ def step_shaders(work, py, logs):
 
 # ---- 6. the app ----
 def step_app(work, py, out, icon, logs):
-    if out.exists():
-        raise BuildError(f'{out} already exists: quit the game and move it away (saves stay in "Kirby Data"), or pass --out')
+    """The app at out; one installed there is replaced in place once the new one is complete (saves stay in "Kirby Data")."""
     say(f'6. app: assembling and checking {out}')
     run([py, 'scripts/package_native_app.py', '--work', work, '--shared-fonts', work / 'fonts', '--output', out,
          *(['--icon', icon] if icon else []), '--record-work', work, '--record-python', sys.executable], logs / 'package.log')
 
 
-def main(argv):
+def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--game', type=Path, required=True, help='Kirby and the Forgotten Land 1.0.0 (NSP or XCI)')
-    parser.add_argument('--keys', type=Path, required=True, help='prod.keys from your own Switch')
+    parser.add_argument('--game', type=Path, help='Kirby and the Forgotten Land 1.0.0 (NSP or XCI)')
+    parser.add_argument('--keys', type=Path, help='prod.keys from your own Switch')
     fonts = parser.add_mutually_exclusive_group()
     fonts.add_argument('--firmware', type=Path, help='unpacked firmware NCA folder (an NSP carries no system fonts)')
     fonts.add_argument('--shared-fonts', type=Path, help='a verified font folder from an earlier build (manifest.json and six .bfttf)')
@@ -281,7 +303,21 @@ def main(argv):
     parser.add_argument('--out', type=Path, help='the app (default: Kirby.app next to the game file)')
     parser.add_argument('--no-shaders', action='store_true',
                         help='skip step 5: a faster build whose game stops briefly the first time it meets each shader')
+    parser.add_argument('--update', action='store_true',
+                        help='update the app at --out from the work folder at --work, without the game files')
     args = parser.parse_args(argv)
+    if args.update:
+        given = [name for name in ('game', 'keys', 'firmware', 'shared_fonts', 'no_shaders') if getattr(args, name)]
+        if given:
+            parser.error(f'--update takes no --{given[0].replace("_", "-")}: it uses what the work folder holds')
+        if not (args.work and args.out):
+            parser.error('--update needs --work and --out')
+    elif not (args.game and args.keys):
+        parser.error('--game and --keys are required (or --update with --work and --out)')
+    return args
+
+
+def build(args):
     game, keys = args.game.expanduser().resolve(), args.keys.expanduser().resolve()
     for path in (game, keys):
         if not path.is_file():
@@ -292,9 +328,10 @@ def main(argv):
     logs = work / 'logs'
     work.mkdir(parents=True, exist_ok=True)
     say(f'Kirby and the Forgotten Land {EXPECTED["version"]}; work folder {work}')
+    digests = Digests(work / VERIFIED)
     py = prepare_tools(work, Path(sys.executable), logs)
-    step_code(work, py, game, keys, logs)
-    step_data(work, py, game, keys, logs, firmware=args.firmware and args.firmware.expanduser().resolve(),
+    step_code(work, py, game, keys, logs, digests)
+    step_data(work, py, game, keys, logs, digests, firmware=args.firmware and args.firmware.expanduser().resolve(),
               shared_fonts=args.shared_fonts and args.shared_fonts.expanduser().resolve())
     icon = step_binary(work, py, game, keys, logs)
     if args.no_shaders:
@@ -304,6 +341,32 @@ def main(argv):
     step_app(work, py, out, icon, logs)
     say(f'done in {(time.time() - T0) / 60:.0f} min: {out}')
     say('Open it from Finder. Saves, the shader cache and the log (last-run.log) are in "Kirby Data" next to the app.')
+
+
+def update(args):
+    """The installed app made again from the work folder (--update): no game files, so nothing is extracted; the runtime
+    is built from this checkout, the shaders brought up to the shader list when the app has them, the app packed again."""
+    work, out = args.work.expanduser().resolve(), args.out.expanduser().absolute()
+    if not (work / 'build/kirby-native').is_file():
+        raise BuildError(f'{work} holds no earlier build: {FULL_BUILD}')
+    logs = work / 'logs'
+    say(f'Kirby and the Forgotten Land {EXPECTED["version"]}: updating {out}; work folder {work}')
+    digests = Digests(work / VERIFIED)
+    py = prepare_tools(work, Path(sys.executable), logs)
+    step_code(work, py, None, None, logs, digests)
+    step_data(work, py, None, None, logs, digests)
+    icon = step_binary(work, py, None, None, logs)
+    if (work / 'build/shader-seed/seed-manifest.json').is_file():
+        step_shaders(work, py, logs)
+    else:
+        say('5. shaders: the app was built without them (--no-shaders), so it still has none')
+    step_app(work, py, out, icon, logs)
+    say(f'updated in {(time.time() - T0) / 60:.0f} min: {out}')
+
+
+def main(argv):
+    args = parse(argv)
+    (update if args.update else build)(args)
 
 
 if __name__ == '__main__':

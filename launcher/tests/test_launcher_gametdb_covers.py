@@ -174,7 +174,7 @@ class GameTDBCoverSources(unittest.TestCase):
     def test_the_ids_live_in_one_place_for_catalog_games(self):
         table = swift_table()
         games = catalog()
-        self.assertEqual(len(games), 25, games)
+        self.assertEqual(len(games), 26, games)   # 26 since Mario Kart 8 Deluxe joined (3bb13be2, 2026-12-09)
         self.assertTrue(table)
         self.assertEqual(sorted(set(table) - set(games)), [], 'every key is a GameCatalog game')
         for game, gid in table.items():

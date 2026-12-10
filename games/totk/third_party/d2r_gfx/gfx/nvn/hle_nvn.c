@@ -460,6 +460,10 @@ NVN(nvnTexturePoolRegisterTexture, void, const NVNtexturePool *tp, int id, const
                 vv ? "yes" : "no", vv && vv->set_format ? vv->format : 0, vv && vv->set_levels ? vv->base_level : -1, vv && vv->set_levels ? vv->nlevels : 0); } }
     id += dpool_base(g_tpb, g_ntpb, tp);   // this pool's part of the host table
     totk_life_reg(id, (const tex_t *)t);
+    if (v && totk_life_match((const tex_t *)t)) { const view_t *vv = (const view_t *)v;   // DM_NVN_LIFELOG: what the view changes of the texture's own description
+        totk_life_log("reg id=%d view format=%s%#x levels=%s%u+%u layers=%s%u+%u target=%s%d swizzle=%s%u%u%u%u stencil=%d", id, vv->set_format ? "" : "(none)", vv->set_format ? vv->format : 0,
+                      vv->set_levels ? "" : "(none)", vv->base_level, vv->nlevels, vv->set_layers ? "" : "(none)", vv->min_layer, vv->nlayers, vv->set_target ? "" : "(none)", vv->target,
+                      vv->set_swizzle ? "" : "(none)", vv->swz[0], vv->swz[1], vv->swz[2], vv->swz[3], vv->stencil); }
     mtl_reg_tex(id, (const tex_t *)t, (const view_t *)v); }
 /* An image descriptor: NVN keeps texture and image descriptors in one texture pool under one id space (nvnDeviceGetImageHandle
    is the id here), so the image is registered in the same table a texture is, and BindImage(s) finds it by that id.
@@ -577,8 +581,9 @@ NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b)
     o->serial = nvn_new_serial();
     live_put(o);
     totk_texture_lifetime("initialize", t, o);
-    if (totk_life_match(o)) totk_life_log("init tex=%p ser=%llu mem=%p %ux%ux%u lv%u fmt=%#x flags=%#x pool=%p pool_flags=%#x bytes=%llu", (void *)t, (unsigned long long)o->serial, (void *)o->mem,
-        o->d.width, o->d.height, o->d.depth, o->d.levels, o->d.format, o->d.flags, (void *)o->pool, o->pool ? o->pool->flags : 0, (unsigned long long)o->L.size);
+    if (totk_life_match(o)) totk_life_log("init tex=%p ser=%llu mem=%p %ux%ux%u lv%u fmt=%#x flags=%#x pool=%p pool_flags=%#x bytes=%llu swz=%u%u%u%u", (void *)t, (unsigned long long)o->serial, (void *)o->mem,
+        o->d.width, o->d.height, o->d.depth, o->d.levels, o->d.format, o->d.flags, (void *)o->pool, o->pool ? o->pool->flags : 0, (unsigned long long)o->L.size,
+        o->d.swizzle_r, o->d.swizzle_g, o->d.swizzle_b, o->d.swizzle_a);
     OLOG("Texture %p %ux%ux%u lv%u fmt=%#x tgt=%d flags=%#x size=%#llx", (void *)t, o->d.width, o->d.height, o->d.depth,
          o->d.levels, o->d.format, o->d.target, o->d.flags, o->L.size);
     return 1;
@@ -595,6 +600,7 @@ static void live_put(const tex_t *o) {
 }
 static void live_del(const tex_t *o);
 void live_del_x(const tex_t *o) { live_del(o); }
+void live_put_x(const tex_t *o) { live_put(o); }   // probe-gpu-reg-follow: the texture the game has just initialised at this storage
 static void live_del(const tex_t *o) {
     if (!o->mem) return; uint64_t k = (uint64_t)(uintptr_t)o->mem;
     pthread_mutex_lock(&g_live_mu); tex_t *cur = nvn_hm_get(&g_live_mem, &k); if (cur && cur->serial == o->serial) { nvn_hm_del(&g_live_mem, &k); free(cur); } pthread_mutex_unlock(&g_live_mu);

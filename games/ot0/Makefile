@@ -105,6 +105,8 @@ mods:
 # control data (GAME=<base or update NSP> KEYS=<prod.keys>), or the app goes without one.
 APP ?= Octopath Traveler 0.app
 IN_APP = $(APP)/Contents/Resources/game
+# SIGN=0: scripts/build_ot0.py signs the app itself, after its RomFS image is put in a GameData bundle (tools/port_app/game_data.py)
+SIGN ?= 1
 GAME ?=
 KEYS ?=
 MNG_REPO ?=
@@ -145,7 +147,7 @@ app: runtime shader-tools $(OUT)/launcher $(OUT)/AppIcon.icns
 	if [ -n "$(MNG_WORK)" ]; then plutil -insert MNGSourceRepo -string "$(MNG_REPO)" "$(APP)/Contents/Info.plist" && \
 	  plutil -insert MNGWorkFolder -string "$(MNG_WORK)" "$(APP)/Contents/Info.plist" && \
 	  plutil -insert MNGBuildPython -string "$(MNG_PYTHON)" "$(APP)/Contents/Info.plist"; fi
-	codesign --force --sign - -r='designated => identifier "org.macnativegames.ot0"' "$(APP)"   # the bundle ID as requirement (build_app.sign_app)
+	@if [ "$(SIGN)" = "1" ]; then codesign --force --sign - -r='designated => identifier "org.macnativegames.ot0"' "$(APP)"; fi   # the bundle ID as requirement (build_app.sign_app)
 	@echo "built $(APP) for $(DISPLAY_VERSION)"
 
 # Install the app where Launchpad and Spotlight look: /Applications, or ~/Applications when that is not writable.

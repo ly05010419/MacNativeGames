@@ -322,10 +322,13 @@ def merge_build_patch(mod, name, romfs, index, folder, build_sha):
     if not kept.is_file():
         raise ValueError(f'{name}: {kept.name} is missing, so the mod\'s own archive is unknown; copy the mod\'s file in again')
     blarc = unpack(kept.read_bytes()); members = sarc_members(blarc)
-    for k in MEMBERS:
-        if k not in members or blarc[slice(*members[k])] != original[slice(*om[k])]:
-            raise ValueError(f'{name}: the mod changes {k}, which the build patches too, so the two can\'t be merged')
-    patch_capture(blarc, members, 0.0)
+    # A mod made for another Switch port may carry the same capture edit already (TotK Recomp's UI mods do: their
+    # ShortCutBG / AutoBuilder animations are byte for byte the build's): nothing left to apply
+    if not all(k in members and blarc[slice(*members[k])] == build[slice(*bm[k])] for k in MEMBERS):
+        for k in MEMBERS:
+            if k not in members or blarc[slice(*members[k])] != original[slice(*om[k])]:
+                raise ValueError(f'{name}: the mod changes {k}, which the build patches too, so the two can\'t be merged')
+        patch_capture(blarc, members, 0.0)
     for k in MEMBERS:
         if blarc[slice(*members[k])] != build[slice(*bm[k])]:
             raise ValueError(f'{name}: after the edit, {k} differs from the build\'s (another capture frame?); not merged')

@@ -281,12 +281,28 @@ P5R = GameSpec(
     versions=(VersionSpec('local', '1.0.2', 'expected-1.0.2.json'),),   # runtime/game_version.h TOTK_GAME_DIR
 )
 
+# Mario Kart 8 Deluxe (2026-12-09), built by games/mk8dx/build.py as 4.0.1: its launcher (games/mk8dx/app/launcher.c
+# through shared/app/app_launcher.h launcher_common_env) keeps its data in MK8DX/ (runtime/game_version.h GAME_FOLDER),
+# the profile and shader cache read through TOTK_PROFILE_DIR and TOTK_SHADER_CACHE, controls.txt there (TOTK_CONTROLS).
+# Controls, Storage and Saves: its runtime is Odyssey's, with the settings panel's key bindings and a keyboard_map.h the
+# same as Odyssey's but for the game's name (the key test reads it); the buttons' uses are not confirmed in play yet.
+MK8DX = GameSpec(
+    id='mk8dx',
+    display_name='Mario Kart 8 Deluxe',
+    title_id='0100152000022000',
+    app_name='Mario Kart 8 Deluxe',
+    bundle_id='org.macnativegames.mk8dx',
+    data_folder='MK8DX',
+    assets_dir='games/mk8dx/assets',
+    versions=(VersionSpec('local', '4.0.1', 'expected-4.0.1.json'),),   # runtime/game_version.h TOTK_GAME_DIR
+)
+
 # The games MNG Launcher's game pages serve, and which pages each has (tools/builder_jobs/tabs.py TABS; the window shows
 # these only: launcher/ Model.swift gamePages). Ocarina of Time (user 2026-11-13): Controls, Storage and Saves; Mods
 # since 2026-12-04 (d70cf8f2); its Settings are not written for it yet.
 PAGE_GAMES = {**GAMES, OOT.id: OOT, FEFW.id: FEFW, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
               WONDER.id: WONDER, SSBU.id: SSBU, OT0.id: OT0, ORI.id: ORI,
-              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R}
+              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R, MK8DX.id: MK8DX}
 # 诊断模式 (2026-11-13) was removed 2026-11-15 (user: "去掉诊断模式 快速启动 默认带诊断"): a quick App starts with its
 # diagnostics itself (games/oot/app/launcher.m).
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
@@ -307,4 +323,5 @@ PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'by3': ('saves',),
          'alc': ('storage', 'saves'),
          'lm3': ('controls', 'storage', 'saves'),   # key bindings since PR #2353 (runtime/keyboard_map.h)
-         'p5r': ('storage', 'saves')}
+         'p5r': ('storage', 'saves'),
+         'mk8dx': ('controls', 'storage', 'saves')}

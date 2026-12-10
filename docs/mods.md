@@ -34,6 +34,21 @@ python3.14 scripts/make_button_icons.py "$HOME/Library/Application Support/MacNa
 
 The choice is made once per start: connecting a controller later keeps the keyboard icons until the next start.
 
+#### DualSense: icons and the Basic Controls picture (1.4.3)
+
+For a PlayStation controller the cleanest result today combines two mods, added in MNG Launcher's Mods page in this order:
+
+1. [Simple PS5 UI – DualSense Prompts](https://github.com/eriiksa/totk-recomp-dualsense-ui) (made for TotK Recomp, 1.4.3):
+   the button guide in play, the action guide's petals and the controller in Pause > Basic Controls drawn as a DualSense.
+   Its UI archive carries the same capture-animation edit as this build's (scripts/make_romfs_patches.py), byte for byte;
+   make_mod_manifest.py takes it as it is.
+2. The font archives and size table from `make_button_icons.py --style playstation` (the Launcher's own button-icons mod):
+   the icons in text and menus as Cross, Circle, Triangle, Square, L1/R1/L2/R2, Options and Create. The style also draws the
+   letters A B X Y of the icon font as bare symbols: the DualSense mod prints the petals with that font, and the shipping
+   font has no B, X or Y (they showed as '?').
+
+Then set Settings (key 1) > Input > Button prompts to Off, so the live prompts do not draw over the mods' icons.
+
 ### What `manifest.tsv` is
 
 Only the files listed in `manifest.tsv` are served. Each line has four tab-separated fields:
@@ -578,6 +593,10 @@ These come from how a pack was built, not from its content, and none of them pri
   tables being merged - each value copied byte for byte, the record array kept sorted by key, since the game
   binary-searches it - and check the frame header of the compressed result before installing it. `grow_restbl` in
   `games/totk/scripts/make_button_icons.py` is one writer of that format.
+- **Two mods that both ship the size table (Tears of the Kingdom).** The Mods page's Apply does not let the lower one's
+  table replace the other's: it writes one table, the game's own with each record at the largest size any enabled mod
+  gives it, in the game's layout (`tools/builder/restbl_merge.py`, issue #2510). Such a table is not listed as a
+  conflict.
 
 <a id="chinese"></a>
 ## 中文
@@ -609,6 +628,19 @@ python3.14 scripts/make_button_icons.py "$HOME/Library/Application Support/MacNa
 ```
 
 每次启动只选一次：游戏中途再接上手柄，键盘图标会保留到下次启动。
+
+#### DualSense：按键图标和“基本操作”里的手柄图（1.4.3）
+
+PlayStation 手柄目前效果最好的是两个 mod 一起用，在 MNG Launcher 的 Mods 页按这个顺序添加：
+
+1. [Simple PS5 UI – DualSense Prompts](https://github.com/eriiksa/totk-recomp-dualsense-ui)（为 TotK Recomp 做的，1.4.3）：
+   游戏中的按键指引、动作指引的花瓣，以及 暂停 > 基本操作 里的手柄画成 DualSense。它的 UI 存档里已经带着和本构建
+   （scripts/make_romfs_patches.py）逐字节相同的截图动画修改，make_mod_manifest.py 原样接受。
+2. `make_button_icons.py --style playstation`（Launcher 自带的按键图标 mod）的字体存档和尺寸表：文字和菜单里的图标画成
+   叉、圆、三角、方块、L1/R1/L2/R2、Options 和 Create。这个样式还把图标字体里的字母 A B X Y 画成单独的符号：DualSense mod
+   用这个字体写花瓣，而原版字体没有 B、X、Y（之前显示成“?”）。
+
+然后把 设置（按键 1）> Input > Button prompts 设为 Off，免得实时提示画在 mod 的图标上面。
 
 ### manifest.tsv 是什么
 
@@ -1057,3 +1089,6 @@ support 1”）。mip 级数超过尺寸允许的贴图在 Switch 上没人检�
   按 0 大小加载。槽名是逻辑资源路径（`Actor/...`），不是 RomFS 路径，在索引里查不到属正常。按参与合并的各张表求并集
   重建——值逐字节照抄，记录数组保持按 key 升序（游戏按 key 二分查找）——装进去之前再核对压缩结果的帧头。
   `games/totk/scripts/make_button_icons.py` 里的 `grow_restbl` 就是这种格式的一个写入示例。
+- **两个模组都带资源大小表（王国之泪）。** 模组页的“应用”不再让列表里靠下的那张整份替换别的：它写出一张表，以游戏
+  原表为底，每条记录取所有已打开模组里最大的值，格式照原表（`tools/builder/restbl_merge.py`，issue #2510）。这张表
+  不再算作冲突。

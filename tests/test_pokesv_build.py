@@ -187,6 +187,7 @@ class Steps(Case):
             base, update = Path(cmd[3]), Path(cmd[4])
             (romfs / 'index.json').write_text(json.dumps({
                 'status': 'pass', 'romfs_sha256': self.build.EXPECTED['romfs']['sha256'],
+                'romfs_size': self.build.EXPECTED['romfs']['size'],   # as the real index (game_data.index_sha256)
                 'base': {'source': str(base), 'source_size': base.stat().st_size},
                 'update': {'source': str(update), 'source_size': update.stat().st_size}}))
         elif name == 'shared-fonts':
@@ -225,8 +226,9 @@ class Steps(Case):
         self.assertEqual(self.command('runtime')[:2], ['make', f'-j{os.cpu_count() or 4}'])
         self.assertEqual(self.command('runtime')[2:], ['runtime', *common])
         partial = self.out.resolve().with_name('Pokemon Violet.app.partial')
+        # SIGN=0: build.py signs the app after placing its GameData bundle (tools/port_app/game_data.py), without --deep
         self.assertEqual(self.command('app'), ['make', 'app', *common, f'APP={partial}', f'GAME={self.game.resolve()}',
-                                               f'KEYS={self.keys.resolve()}'])
+                                               f'KEYS={self.keys.resolve()}', 'SIGN=0'])
         for number, name in enumerate(('tools', 'code', 'data', 'shaders', 'runtime', 'app'), 1):
             self.assertRegex(text, rf'(?m)^\[[0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}\] {number}/6 {name}: ', name)   # the time before it: tools/builder/progress.py
         self.assertIn('3/6 data: shared fonts from', text)

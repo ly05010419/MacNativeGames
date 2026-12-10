@@ -114,6 +114,14 @@ class Passes(unittest.TestCase):
         self.assertIn('texture2DDescriptorWithPixelFormat:src.pixelFormat width:src.width height:src.height', prep)
         self.assertIn('smaa_prepare(src, t, slot) : fxaa_quality_prepare(src, t, slot)', prep)
 
+    def test_our_pass_tells_frame_interpolation_the_scene_is_ready(self):
+        # #2485: the draw our pass replaces is the one that marks the scene ready for key 2 (botw_mfx_ui_draw), and
+        # mfxup_draw returns before it is seen: without the mark every frame missed its scene and 60+60 fell to 60 with
+        # SMAA / FXAA Quality / FXAA off (2026-12-09 run: 缺画面 752 -> 3,534 in 50 s, interpolated frames stuck at 4,864).
+        up = branch(FIN, 'static int botw_fin_upscale(', '\n}\n')
+        self.assertLess(up.index('if (!bfin_pass('), up.index('botw_mfx_scene_ready();'))
+        self.assertLess(up.index('botw_mfx_scene_ready();'), up.rindex('return 1;'))
+
     def test_a_failed_prepare_keeps_the_games_fxaa(self):
         # Everything is prepared before any encoder is closed or the draw dropped: a failure returns 0 (the game's draw).
         up = branch(FIN, 'static int botw_fin_upscale(', '\n}\n')

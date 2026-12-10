@@ -59,7 +59,7 @@ Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `buil
 | Animal Crossing: New Horizons | 1.2.1; 3.0.1, 3.0.3 (experimental) | Mac | Community port; 3.0.3 builds from MNG Launcher, 60 FPS, 120 FPS on a 120 Hz screen | [`games/acnh`](games/acnh/README.md) |
 | Octopath Traveler 0 | 1.0.3, 1.0.4, 1.0.5 | Mac | Community port, work in progress; built from MNG Launcher | [`games/ot0`](games/ot0/README.md) |
 | Hyrule Warriors: Age of Calamity | 1.4.1 | Mac | Community port, experimental, on the Zelda runtime; reaches the first battle at 30 fps; it has no Mac app yet | [`games/aocx`](games/aocx/README.md) |
-| Mario Kart 8 Deluxe | 4.0.1 | Mac | Community port, early, on the Zelda runtime; plays VS and Grand Prix races at 60 fps; it has no Mac app yet | [`games/mk8dx`](games/mk8dx/README.md) |
+| Mario Kart 8 Deluxe | 4.0.1 | Mac | Community port, early, on the Zelda runtime; an app, built from MNG Launcher (the Booster Course Pass optional); plays VS and Grand Prix races at 60 fps | [`games/mk8dx`](games/mk8dx/README.md) |
 | Kirby and the Forgotten Land | 1.0.0 | Mac | Community port, early; built from MNG Launcher | [`games/kirby`](games/kirby/README.md) |
 | Luigi's Mansion 3 | 1.2.0 | Mac | Community port, work in progress; playable; built from MNG Launcher | [`games/lm3`](games/lm3/README.md) |
 | Astral Chain | 1.0.1 | Mac | Community port, work in progress; the first frame is presented and the title flow runs; built from MNG Launcher | [`games/alc`](games/alc/README.md) |
@@ -74,7 +74,7 @@ Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `buil
 
 Community ports keep their own runtime, graphics layer and scripts in their folder.
 
-**MNG Launcher** builds Tears of the Kingdom, Breath of the Wild, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal and Fire Emblem: Fortune's Weave. Every other game here is built with the steps in its folder.
+**MNG Launcher** builds Tears of the Kingdom, Breath of the Wild, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal, Fire Emblem: Fortune's Weave and Mario Kart 8 Deluxe. Every other game here is built with the steps in its folder.
 
 ### VR: Tears of the Kingdom and Breath of the Wild on a Meta Quest 3 (6DoF)
 
@@ -143,6 +143,12 @@ It is **on by default**. To turn it off: on a Mac, **MNG Launcher › Settings�
 
 ## What's new
 
+- **2026-12-09: Mario Kart 8 Deluxe as an app (Mac).** MNG Launcher builds it from your base game, the 4.0.1 update,
+  the Booster Course Pass (optional) and your firmware, and updates it without them. On a 100 Hz screen it now shows
+  60 frames a second (it was 50): each frame goes up at the next refresh after it is done
+  ([games/mk8dx](games/mk8dx/README.md)). Updating it, or any of the twelve ports packed the same way
+  (`tools/port_app`), keeps the app's folder and the files that did not change: its first start after an update
+  went from 192 s to 13 s.
 - **2026-12-07: One runtime.** The experimental ports that ran on a second, separate runtime (nxnative's) are removed:
   Super Mario Party Jamboree, Link's Awakening, Skyward Sword HD, WORLDEND SYNDROME, Mario Kart World, and the first ports of
   Age of Calamity and Mario Kart 8 Deluxe. Those two stay as their ports on the Zelda runtime ([games/aocx](games/aocx/README.md),
@@ -289,7 +295,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 集合啦！动物森友会 | 1.2.1；3.0.1、3.0.3（实验性） | Mac | 社区移植；3.0.3 可在 MNG Launcher 里打包，60 帧，120 Hz 屏幕上 120 帧 | [`games/acnh`](games/acnh/README.md) |
 | 歧路旅人0 | 1.0.3、1.0.4、1.0.5 | Mac | 社区移植，开发中；可在 MNG Launcher 里打包 | [`games/ot0`](games/ot0/README.md) |
 | 塞尔达无双 灾厄启示录 | 1.4.1 | Mac | 社区移植，实验，塞尔达运行时；能打到第一场战斗，30 帧，还没有 Mac App | [`games/aocx`](games/aocx/README.md) |
-| 马力欧卡丁车8 豪华版 | 4.0.1 | Mac | 社区移植，早期，塞尔达运行时；能跑对战和大奖赛，60 帧，还没有 Mac App | [`games/mk8dx`](games/mk8dx/README.md) |
+| 马力欧卡丁车8 豪华版 | 4.0.1 | Mac | 社区移植，早期，塞尔达运行时；有 App，可在 MNG Launcher 里打包（新赛道通行证可选）；能跑对战和大奖赛，60 帧 | [`games/mk8dx`](games/mk8dx/README.md) |
 | 星之卡比 探索发现 | 1.0.0 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/kirby`](games/kirby/README.md) |
 | 路易吉洋馆3 | 1.2.0 | Mac | 社区移植，开发中；可以玩；可在 MNG Launcher 里打包 | [`games/lm3`](games/lm3/README.md) |
 | 异界锁链 | 1.0.1 | Mac | 社区移植，开发中；能出第一帧，标题流程能走；可在 MNG Launcher 里打包 | [`games/alc`](games/alc/README.md) |
@@ -304,7 +310,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 
 社区移植的游戏各自在自己的目录里带一份运行时、图形层和脚本。
 
-**MNG Launcher** 能打包：王国之泪、旷野之息、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版、火焰纹章：万缕千丝。其余游戏按各自目录里的步骤构建。
+**MNG Launcher** 能打包：王国之泪、旷野之息、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版、火焰纹章：万缕千丝、马力欧卡丁车8 豪华版。其余游戏按各自目录里的步骤构建。
 
 ### VR：在 Meta Quest 3 里玩王国之泪和旷野之息（6DoF）
 
@@ -366,6 +372,10 @@ MNG Launcher 和每个游戏**每天最多上报一次**到 [mac-native-games.co
 
 ## 更新说明
 
+- **2026-12-09：马力欧卡丁车8 豪华版有 App 了（Mac）。** MNG Launcher 用你自己的本体、4.0.1 更新、新赛道通行证（可选）和固件
+  打包，以后更新不用再放这些文件。在 100 Hz 的屏幕上现在是每秒 60 帧（原来 50 帧）：每帧做完，在下一次刷新时上屏
+  （[games/mk8dx](games/mk8dx/README.md)）。更新它，或者同样打包的 12 个移植游戏（`tools/port_app`）时，保留 App
+  文件夹和没变的文件：更新后第一次启动从 192 秒变成 13 秒。
 - **2026-12-07：只保留一套运行时。** 跑在另一套独立运行时（nxnative 的）上的几个实验移植已删除：超级马力欧派对 空前盛会、
   织梦岛、御天之剑 HD、WORLDEND SYNDROME、马力欧赛车 世界，以及灾厄启示录和马力欧卡丁车 8 豪华版的第一版移植。这两款保留
   塞尔达运行时上的版本（[games/aocx](games/aocx/README.md)、[games/mk8dx](games/mk8dx/README.md)）。

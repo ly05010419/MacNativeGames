@@ -52,6 +52,7 @@ GAMES = {
     'alc': 'Astral Chain',   # games/alc/build.py APP_NAME (Makefile APP)
     'lm3': "Luigi's Mansion 3",   # games/lm3/build.py APP_NAME (Makefile CFBundleName)
     'p5r': 'Persona 5 Royal',   # games/p5r/build.py APP_NAME (scripts/package_app.py NAME)
+    'mk8dx': 'Mario Kart 8 Deluxe',   # games/mk8dx/build.py APP_NAME (scripts/package_app.py NAME), 2026-12-09
 }
 OOT_TITLE = '0400486024DEC000'   # build_app.main_ns2
 FEFW_TITLE = '04007EF01F8AE000'
@@ -82,7 +83,11 @@ GAME_FOLDERS = {'totk': ('totk',), 'botw': ('totk', 'botw'), 'oot': ('oot', 'tot
                 'lm3': ('lm3',),
                 # Persona 5 Royal's scripts/build_p5r.py runs Arceus's extract_exefs.py and extract_app_icon.py
                 # (PLA_SCRIPTS) and Echoes of Wisdom's merge_romfs.py (EOW_SCRIPTS)
-                'p5r': ('p5r', 'pla', 'eow')}
+                'p5r': ('p5r', 'pla', 'eow'),
+                # Mario Kart 8 Deluxe's scripts/build_mk8dx.py runs Arceus's extract_exefs.py, extract_shared_fonts.py
+                # and extract_app_icon.py (its RomFS merge imports Arceus's merge_romfs.py) and Odyssey's shader seed tool
+                # and library precompiler
+                'mk8dx': ('mk8dx', 'pla', 'odyssey')}
 
 
 def game_of_title(title):
@@ -106,6 +111,8 @@ def game_of_title(title):
         return 'eow'
     if application == '0100000000010000':
         return 'odyssey'
+    if application == '0100152000022000':   # games/mk8dx/assets/expected-4.0.1.json title_id
+        return 'mk8dx'
     if application in PORT_TITLES:
         return PORT_TITLES[application]
     return b.TITLES.get(application)

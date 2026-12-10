@@ -48,18 +48,12 @@ def staging(out):
 
 
 def put_in_place(new, out):
-    """The complete new app at out; the one there before is moved aside first and deleted once the new one is in."""
-    old = out.with_name(f'{out.name}.replaced-{os.getpid()}') if out.exists() else None
-    if old:
-        out.rename(old)
-    try:
-        new.rename(out)
-    except OSError:
-        if old:
-            old.rename(out)
-        raise
-    if old:
-        shutil.rmtree(old, ignore_errors=True)
+    """The complete new app at out, as Tears of the Kingdom's build_app.install_app puts it (bundle.install_app; user
+    2026-12-09: "统一 以后 不要问我 必须和 塞尔达 统一！！！"): the installed .app folder stays, and so does every file the new
+    app has unchanged (its GameData bundle among them: the image keeps its inode, so the runtime's record of its full
+    hash still holds and the first start after a rebuild does not hash it again); the app's seal is checked once, and
+    any error leaves the installed app as it was. A new folder in place of the old one was read again by macOS."""
+    bundle.install_app(new, out, check=True)
 
 
 def command(game, keys, work, folder, update, python=sys.executable):

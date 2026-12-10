@@ -1980,6 +1980,16 @@ static void oot_bar_sync(void) {
 static int bar_end_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_END"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_END=0：编码器结束处不设生产者屏障\n"); } return v; }
 static int bar_start_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_START"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_START=0：回放编码器开头不设消费者屏障（有数据竞争，只供测量）\n"); } return v; }
 static MTL4VisibilityOptions bar_vis(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_VIS"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_VIS=0：回放编码器开头屏障不带缓存可见性\n"); } return v ? MTL4VisibilityOptionDevice : MTL4VisibilityOptionNone; }
+static MTL4VisibilityOptions rp_bar_vis(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *rp = getenv("TOTK_RP_BARRIER_VIS");
+        const char *e = rp ? rp : getenv("TOTK_BARRIER_VIS");
+        v = !(e && !strcmp(e, "0"));
+        if (!v && rp) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_RP_BARRIER_VIS=0：渲染通道间屏障不带缓存可见性\n");
+    }
+    return v ? MTL4VisibilityOptionDevice : MTL4VisibilityOptionNone;
+}
 static MTL4VisibilityOptions blit_vis(void) { return bar_vis() | (g_blit_alias ? MTL4VisibilityOptionResourceAlias : 0); }
 static inline void m4_end(id e) {
     atomic_store_explicit(&g_oot_bar_last, 0, memory_order_relaxed);
@@ -2281,13 +2291,13 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin(MTL4RenderPassDescriptor 
             if (!have && g_tf_nrt < 16) g_tf_rt[g_tf_nrt++] = pv;
             if (!tf_is_rt(pv)) g_tf_rt[g_tf_nrt < 16 ? g_tf_nrt++ : 15] = pv; } }
     if (!g_oot_bar_beginning) atomic_store_explicit(&g_oot_bar_last, 0, memory_order_relaxed);
-    if (rs_stream_pass()) { id e = rs_pass_begin(d, g_vt, g_ft, g_cb, bar_start_mode(), (uint64_t)bar_vis()); es_begin(e); return e; }   // TOTK: encode stage (nvn_render_stream.h)
+    if (rs_stream_pass()) { id e = rs_pass_begin(d, g_vt, g_ft, g_cb, bar_start_mode(), (uint64_t)rp_bar_vis()); es_begin(e); return e; }   // TOTK: encode stage (nvn_render_stream.h)
     rs_sync();   // a pass encoded by A itself (stream off, or a diagnostic frame): B must have finished the previous pass on this command buffer
     pt_mark(g_cb, 'R', d); id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d]; es_begin(e);
     { int m = bar_start_mode();
-      if (m == 2) { [e barrierAfterQueueStages:MTLStageBlit | MTLStageDispatch beforeStages:MTLStageVertex | MTLStageFragment visibilityOptions:bar_vis()];
-                    [e barrierAfterQueueStages:MTLStageVertex | MTLStageFragment beforeStages:MTLStageFragment visibilityOptions:bar_vis()]; }
-      else if (m) [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:bar_vis()]; }
+      if (m == 2) { [e barrierAfterQueueStages:MTLStageBlit | MTLStageDispatch beforeStages:MTLStageVertex | MTLStageFragment visibilityOptions:rp_bar_vis()];
+                    [e barrierAfterQueueStages:MTLStageVertex | MTLStageFragment beforeStages:MTLStageFragment visibilityOptions:rp_bar_vis()]; }
+      else if (m) [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:rp_bar_vis()]; }
     [e setArgumentTable:g_vt atStages:MTLRenderStageVertex]; [e setArgumentTable:g_ft atStages:MTLRenderStageFragment]; return e; }
 static inline void enc_r_end(id e) {
     g_oot_bar_prev_writes=g_oot_bar_writes;
@@ -7656,16 +7666,21 @@ static int uw_ui_vs(const char *vs) {
 #ifdef GAME_OOT
 static int oot_ui_draw(void);   /* oot_net_bypass.inc: a draw of this frame's UI (onto the canvas after the upscaler network) */
 #endif
-static void uw_ui_squeeze(const char *vs, const p_draw *dw, const p_draw_idx *di, NSUInteger tw, NSUInteger th, double *ux, double *uy) {
+static void uw_ui_squeeze(const char *vs, const char *fs, const p_draw *dw, const p_draw_idx *di, NSUInteger tw, NSUInteger th, double *ux, double *uy) {
     *ux = *uy = 1;
 #ifdef GAME_OOT
-    (void)vs; (void)dw; (void)di;
+    (void)vs; (void)fs; (void)dw; (void)di;
     if (tw && th && uw_ratio() > 0 && oot_ui_draw()) totk_ui_squeeze(uw_ratio(), ux, uy);
     return;
 #endif
     /* TOTK_UI_SQUEEZE=0: the UI layouts themselves are laid out for the wide canvas (scripts/ultrawide_layout.py, the
        launcher's ultrawide resolution), so nothing is squeezed here. */
     static int off = -1; if (off < 0) { const char *e = getenv("TOTK_UI_SQUEEZE"); off = e && !strcmp(e, "0"); }
+#ifdef GAME_FEFW
+    (void)vs; (void)fs; (void)dw; (void)di; (void)tw; (void)th; (void)off;
+    return;
+#endif
+    (void)fs;
     if (off || !g_uw_ui || !vs || UW_NOT_UI_DRAW(vs, dw, di) || !uw_on_canvas() || !tw || !th) return;
     /* The game lays its UI out for 16:9 and maps it onto the canvas; the picture is shown at the ratio of key 4 (on a
        16:9 canvas: the present stretches it there) or at the canvas's own shape (a canvas as wide as the screen,
@@ -8710,7 +8725,7 @@ static MTLCompileOptions *totk_precise_opts(void) {
         if (@available(macOS 15.0, *)) x.mathMode = MTLMathModeSafe; else x.fastMathEnabled = NO;
         /* TOTK_FAST_MATH=1 (measurement only): fast math for every translated shader. Known to break the tile-light vertex
            shader's integer-division idiom, so pictures from such runs are not evidence of correctness. */
-        if (getenv("TOTK_FAST_MATH") && atoi(getenv("TOTK_FAST_MATH"))) { if (@available(macOS 15.0, *)) x.mathMode = MTLMathModeFast; else x.fastMathEnabled = YES; MLOG("【实验】TOTK_FAST_MATH=1：着色器用快速数学"); }
+        if (getenv("TOTK_FAST_MATH") && atoi(getenv("TOTK_FAST_MATH")) == 1) { if (@available(macOS 15.0, *)) x.mathMode = MTLMathModeFast; else x.fastMathEnabled = YES; MLOG("【实验】TOTK_FAST_MATH=1：着色器用快速数学"); }
         o = x;
     });
     return o;
@@ -8769,12 +8784,67 @@ static NSString *msl_fix_vs_output_w(NSString *src) {
     }
     return init ? [src stringByReplacingCharactersInRange:ir withString:init] : src;
 }
+static MTLCompileOptions *totk_fast_opts(void) {
+    static MTLCompileOptions *o; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        MTLCompileOptions *x = [MTLCompileOptions new];
+        x.preserveInvariance = YES;
+        if (@available(macOS 15.0, *)) x.mathMode = MTLMathModeFast; else x.fastMathEnabled = YES;
+        o = x;
+    });
+    return o;
+}
+static int totk_fast_math_mode(void) {
+    static int m = -1;
+    if (m < 0) {
+        const char *e = getenv("TOTK_FAST_MATH");
+        m = e ? atoi(e) : 0;
+        if (m == 1) MLOG("【实验】TOTK_FAST_MATH=1：全部着色器用快速数学");
+        else if (m == 2) MLOG("【实验】TOTK_FAST_MATH=2：片元/计算着色器用快速数学，顶点保持安全数学");
+    }
+    return m;
+}
+static int totk_fold_support_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("TOTK_FOLD_SUPPORT");
+        on = e && atoi(e) != 0;
+        if (on) MLOG("【实验】TOTK_FOLD_SUPPORT=1：折叠 support_buffer._m5[..].x -> 1.0");
+    }
+    return on;
+}
+static NSString *msl_fold_support_buffer(NSString *src) {
+    if (!src || !totk_fold_support_on() || ![src containsString:@"support_buffer"]) return src;
+    if (![src containsString:@"._m5["]) return src;
+    static NSRegularExpression *re; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        re = [NSRegularExpression regularExpressionWithPattern:@"(?:\\(\\*spvDescriptorSet0\\.support_buffer\\)|support_buffer)\\._m5\\[[^\\]]+\\]\\.x" options:0 error:nil];
+    });
+    return [re stringByReplacingMatchesInString:src options:0 range:NSMakeRange(0, src.length) withTemplate:@"1.0"];
+}
+static int totk_strip_precise_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("TOTK_STRIP_PRECISE");
+        on = e && atoi(e) != 0;
+        if (on) MLOG("【实验】TOTK_STRIP_PRECISE=1：移除片元/计算着色器中的 precise::");
+    }
+    return on;
+}
+static NSString *msl_strip_precise(NSString *src) {
+    if (!src || !totk_strip_precise_on() || ![src containsString:@"precise::"]) return src;
+    return [src stringByReplacingOccurrencesOfString:@"precise::" withString:@""];
+}
 #include "nvn_umul_diagnostic.h"
 static id<MTLLibrary> totk_msl_library(NSString *source, NSError **err) {
     NSError *e = nil;
-    NSString *src = oot_umul_diagnostic_source(msl_fix_vs_output_w(msl_fix_depth_gather(source)));
+    NSString *src = msl_fold_support_buffer(oot_umul_diagnostic_source(msl_fix_vs_output_w(msl_fix_depth_gather(source))));
+    int fm = totk_fast_math_mode();
+    BOOL use_fast = (fm == 1) || (fm == 2 && ![src containsString:@"\nvertex "]);
+    if (use_fast) src = msl_strip_precise(src);
+    MTLCompileOptions *opts = use_fast ? totk_fast_opts() : totk_precise_opts();
     for (int attempt = 1;; attempt++) {
-        id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:totk_precise_opts() error:&e];
+        id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:opts error:&e];
         BOOL interrupted = !lib && [e.localizedDescription containsString:@"XPC_ERROR_CONNECTION_INTERRUPTED"];
         if (lib || !interrupted || attempt == 4) { if (err) *err = e; return lib; }
         MLOG("【红】着色器编译服务连接中断（第 %d 次），%d ms 后重试", attempt, attempt * 100);
@@ -9028,7 +9098,7 @@ static NSData *lib_image_data(NSString *path) {
 }
 static NSString *shader_lib_prebuilt_path(NSData *src) {
     if(oot_umul_diagnostic_on())return nil;
-    if (getenv("TOTK_FAST_MATH") && atoi(getenv("TOTK_FAST_MATH"))) return nil;   // built with safe math (totk_precise_opts)
+    if (totk_fast_math_mode() != 0 || totk_fold_support_on() || totk_strip_precise_on()) return nil;   // prebuilt libs use default safe math (-O1) without source rewrites
     NSString *dir = shader_libs_dir();
     unsigned char md[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(src.bytes, (CC_LONG)src.length, md);
     char hex[2 * sizeof md + 1]; for (size_t i = 0; i < sizeof md; i++) snprintf(hex + 2 * i, 3, "%02x", md[i]);
@@ -20572,6 +20642,84 @@ static int mfxup_draw(NvProg *pr) {
    its frame and layer panel go against the screen edges. In: the squeeze (*ux, *uy); out: the squeeze, edge (-1 / 1 a side
    strip kept at that edge, -2 / 2 a piece stretched from it), world (the map's picture) and map_screen (the map is shown,
    so a scissor of the whole canvas stays whole). TOTK_UI_COVER_WIDE=0 turns it off. */
+#ifdef GAME_FEFW
+static int fefw_ui_vs(const char *vs) {
+    return vs && (!strncmp(vs, "0584a3a584c3bc72", 16) || !strncmp(vs, "303a3cb52eaf06ee", 16) ||
+                  !strncmp(vs, "5d01d7abf8ff3f33", 16) || !strncmp(vs, "8d901b4308cefc3b", 16) ||
+                  !strncmp(vs, "fbac6156b763e218", 16));
+}
+static int fefw_font_box(float box[4]) {
+    if (S.nattr != 1 || S.stream[0].stride != 28 || S.vbuf[0].size < 112) return 0;
+    const p_bind_buf *u = &S.ubo[0][0]; void *vb, *mb; uint64_t vo, mo; const uint8_t *vp_, *mp_;
+    if (!u->addr || u->size < 64 || pend_hits(u->addr, 64) || pend_hits(S.vbuf[0].address, 112)) return 0;
+    if (!mtl_addr(S.vbuf[0].address, 112, &vb, &vo) || !(vp_ = [(__bridge id<MTLBuffer>)vb contents]) ||
+        !mtl_addr(u->addr, 64, &mb, &mo) || !(mp_ = [(__bridge id<MTLBuffer>)mb contents])) return 0;
+    float c[4][4]; memcpy(c, mp_ + mo, sizeof c);
+    float x0 = 9, x1 = -9, y0 = 9, y1 = -9;
+    for (int i = 0; i < 4; i++) {
+        float v[2]; memcpy(v, vp_ + vo + 28 * i, 8);
+        float q[4];
+        for (int r = 0; r < 4; r++) q[r] = c[r][0] * v[0] + c[r][1] * v[1] + c[r][3];
+        if (!(fabsf(q[3]) > 1e-6f)) return 0;
+        float nx = q[0] / q[3], ny = q[1] / q[3];
+        x0 = fminf(x0, nx); x1 = fmaxf(x1, nx); y0 = fminf(y0, ny); y1 = fmaxf(y1, ny);
+    }
+    box[0] = x0; box[1] = x1; box[2] = y0; box[3] = y1;
+    return 1;
+}
+static void fefw_uw_wide_ui(const char *vs, NSUInteger tw, NSUInteger th, double *ux, double *uy, int *edge, int *vedge) {
+    static int off = -1; if (off < 0) { const char *e = getenv("TOTK_UI_SQUEEZE"); off = e && !strcmp(e, "0"); }
+    if (off || !tw || !th || !(uw_ratio() > 0) || !S.color.blend_en || uw_on_canvas() || !fefw_ui_vs(vs)) return;
+    float box[4] = {0}; int have_box = 0;
+    if (!strncmp(vs, "fbac6156b763e218", 16)) have_box = fefw_font_box(box);
+    else if (ui2d_quad_covers_screen() >= 0) { memcpy(box, g_ui2d_box, sizeof box); have_box = 1; }
+    totk_ui_squeeze(uw_ratio(), ux, uy);
+    if (R.has_sc && (R.sc.x > 0 || R.sc.y > 0 || R.sc.w < (int)tw || R.sc.h < (int)th)) {
+        float sx0 = 2.0f * R.sc.x / tw - 1.0f;
+        float sx1 = 2.0f * (R.sc.x + R.sc.w) / tw - 1.0f;
+        float sy1 = 1.0f - 2.0f * R.sc.y / th;
+        float sy0 = 1.0f - 2.0f * (R.sc.y + R.sc.h) / th;
+        if (!have_box) { box[0] = sx0; box[1] = sx1; box[2] = sy0; box[3] = sy1; have_box = 1; }
+        else {
+            box[0] = fmaxf(box[0], sx0); box[1] = fminf(box[1], sx1);
+            box[2] = fmaxf(box[2], sy0); box[3] = fminf(box[3], sy1);
+        }
+    }
+    if (!have_box) return;
+    /* Keep text/icons drawn inside a centered panel (e.g. dialogue box, speaker name plate, modal)
+       locked to that panel instead of pulling narrow left/right sub-draws toward screen edges. */
+    static uint64_t panel_fr;
+    static float panels[16][4];
+    static int npanels;
+    uint64_t fr = atomic_load(&g_cur_frame);
+    if (panel_fr != fr) { panel_fr = fr; npanels = 0; }
+    int in_centered_panel = 0;
+    float cx = 0.5f * (box[0] + box[1]), cy = 0.5f * (box[2] + box[3]);
+    for (int i = 0; i < npanels; i++) {
+        if (cx >= panels[i][0] - 0.04f && cx <= panels[i][1] + 0.04f &&
+            cy >= panels[i][2] && cy <= panels[i][3]) {
+            in_centered_panel = 1;
+            break;
+        }
+    }
+    if (box[0] <= -0.95f && box[1] >= 0.95f) {
+        *ux = 1;
+        if (box[3] - box[2] > 1.5f) *uy = 1;
+    } else if (!in_centered_panel && box[1] < -0.15f) {
+        *edge = -1;
+    } else if (!in_centered_panel && box[0] > 0.15f) {
+        *edge = 1;
+    } else if (!in_centered_panel && strncmp(vs, "fbac6156b763e218", 16) != 0 &&
+               box[1] - box[0] >= 0.25f && box[1] - box[0] < 1.85f && box[3] - box[2] < 1.5f &&
+               npanels < 16) {
+        memcpy(panels[npanels++], box, sizeof box);
+    }
+    if (*uy != 1) {
+        if (box[2] > 0.42f) *vedge = -1;
+        else if (box[3] < -0.45f) *vedge = 1;
+    }
+}
+#endif
 static void totk_uw_wide_ui(NvProg *pr, const p_draw *dw, const p_draw_idx *di, NSUInteger tw, NSUInteger th,
                             double *pux, double *puy, int *pedge, int *pworld, int *map_screen) {
     double ux = *pux, uy = *puy; int edge = 0, world = 0; (void)th;
@@ -21463,13 +21611,17 @@ frz_plain:;
     int world = 0;   // 1: the map's picture, squeezed but not cut to the middle 16:9 (totk_uw_wide_ui)
     int edge = 0;   // a frame's side strip: squeezed, but kept against the left (-1) / right (1) edge of the canvas; +-2: a quad
                     // from that edge past the middle, stretched from the canvas edge to where its inner side is squeezed to
+    int vedge = 0;  // -1: top edge, 1: bottom edge, 0: center (for 16:10 vertical squeeze)
     int map_screen = 0;   // TOTK's map is shown: a scissor of the whole canvas is not squeezed (its markers reach the sides)
-    uw_ui_squeeze(pr && pr->sh[0] ? pr->sh[0]->key : NULL, dw, di, tw, th, &ux, &uy);
-#ifndef GAME_BOTW
+    uw_ui_squeeze(pr && pr->sh[0] ? pr->sh[0]->key : NULL, pr && pr->sh[1] ? pr->sh[1]->key : NULL, dw, di, tw, th, &ux, &uy);
+#ifdef GAME_FEFW
+    fefw_uw_wide_ui(pr && pr->sh[0] ? pr->sh[0]->key : NULL, tw, th, &ux, &uy, &edge, &vedge);
+#elif !defined(GAME_BOTW)
     totk_uw_wide_ui(pr, dw, di, tw, th, &ux, &uy, &edge, &world, &map_screen);
 #endif
     double vx = S.has_vp ? S.vp[0][0] : 0, vw = S.has_vp ? S.vp[0][2] : tw, vy = S.has_vp ? S.vp[0][1] + vo : vo, vh = S.has_vp ? S.vp[0][3] * vs : th * vs;
     double ax = edge == -1 ? vx : edge == 1 ? vx + vw : cx, kx = 1 / ux;   // across: x -> ax + (x - ax) * kx (the centre, or a side strip's own edge)
+    double ay = vedge == -1 ? vy : vedge == 1 ? vy + vh : cy;
     if (ux != 1 && (edge == -2 || edge == 2)) {   // the outer side stays at the canvas edge, the inner side goes where the squeeze puts it
         double X0 = vx + (g_ui2d_box[0] + 1) / 2 * vw, X1 = vx + (g_ui2d_box[1] + 1) / 2 * vw;
         if (X1 - X0 > 1) { ax = edge < 0 ? X0 : X1; kx = edge < 0 ? (cx + (X1 - cx) / ux - X0) / (X1 - X0) : (X1 - cx - (X0 - cx) / ux) / (X1 - X0); }
@@ -21478,7 +21630,7 @@ frz_plain:;
     if (world && ux != 1) { float r = fmaxf(-g_ui2d_box[0], g_ui2d_box[1]); if (r > 1) { xs = 1 / r; kx /= xs; } }
     if (xs != g_ui_xs) { g_ui_xs = xs; args_dirty_stage(0); }
     if (ux != 1) { vx = ax + (vx - ax) * kx; vw *= kx; }
-    if (uy != 1) { vy = cy + (vy - cy) / uy; vh /= uy; }
+    if (uy != 1) { vy = ay + (vy - ay) / uy; vh /= uy; }
     if ((atomic_load(&g_uw_log) > 0 && uw_on_canvas()) || atomic_load(&g_draw_log) > 0)
         MLOG("[uw] F%llu pass %llu ui %d squeeze %.3f/%.3f vs %.16s fs %.16s count %u inst %d vp %s%g,%g,%g,%g sc %s%d,%d,%d,%d blend %#x tex %ux%u fmt %#x ser %llu bl %u,%u,%u/%u,%u,%u cm %#x prim %d",
              (unsigned long long)atomic_load(&g_cur_frame), g_stat_pass, g_uw_ui, ux, uy, pr && pr->sh[0] ? pr->sh[0]->key : "-", pr && pr->sh[1] ? pr->sh[1]->key : "-",
@@ -21542,7 +21694,7 @@ frz_plain:;
         long sx0 = R.sc.x, sx1 = (long)R.sc.x + R.sc.w;
         if (ux != 1 && !world && (!map_screen || sx0 > 0 || sx1 < (long)tw)) { sx0 = lround(ax + (sx0 - ax) * kx); sx1 = lround(ax + (sx1 - ax) * kx); }   // as the viewport, or a side strip is cut away
         long x0 = sx0 < 0 ? 0 : sx0, y0 = R.sc.y <= 0 ? 0 : R.sc.y + so, x1 = sx1, y1 = vs != 1 ? (long)th : (long)R.sc.y + R.sc.h + so;
-        if (uy != 1) { y0 = lround(cy + (R.sc.y - cy) / uy); y1 = lround(cy + ((long)R.sc.y + R.sc.h - cy) / uy); if (y0 < 0) y0 = 0; }   // the Mac only: so = 0, vs = 1
+        if (uy != 1) { y0 = lround(ay + (R.sc.y - ay) / uy); y1 = lround(ay + ((long)R.sc.y + R.sc.h - ay) / uy); if (y0 < 0) y0 = 0; }   // the Mac only: so = 0, vs = 1
         if (x1 > (long)tw) x1 = tw; if (y1 > (long)th) y1 = th;
         if (x1 <= x0 || y1 <= y0) { g_draw_skip[10]++; return; }
         sc = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)};

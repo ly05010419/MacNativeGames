@@ -109,6 +109,13 @@ int runtime_output_res(unsigned *w,unsigned *h);
 uint64_t runtime_output_res_extra_bytes(void);
 int runtime_output_res_toggle(void);                    /* legacy two-state output size switch */
 int runtime_output_mode_cycle(void);                    /* key 3: MetalFX 2K -> native 2K -> off */
+int runtime_acnh_resolution(void);
+int runtime_display_max_px(unsigned *w, unsigned *h);   /* frontend.m (Mac): the largest screen's pixels; 0 without one */
+int runtime_acnh_canvas_reset(void);   /* game_patches.c: the canvas back to the Resolution row's size (at most the framebuffers') */
+int runtime_acnh_canvas_max(unsigned *w, unsigned *h);   /* game_patches.c: the framebuffers' size (the start's); 0 where the canvas cannot change */
+int runtime_acnh_canvas_set(unsigned w, unsigned h, int message);   /* the canvas while running, at most that size; 0 where it cannot */   /* game_patches.c: the resolution table entry in force (3 = the game's 1920x1080) */
+uintptr_t runtime_guest_heap(void);   /* services.c: the guest heap's start (its size: runtime_guest_committed) */
+void runtime_guest_committed(uint64_t *heap_bytes, uint64_t *alias_mapped);   /* services.c: the heap and alias bytes committed now */
 uint64_t runtime_output_size_current(void);              /* configured canvas: width in low 32 bits, height in high 32 bits */
 void runtime_warm_progress(uint64_t done,uint64_t total,uint64_t shaders,uint64_t shader_total,uint64_t pipelines,uint64_t pipeline_total);
 void runtime_warm_done(void);
@@ -120,6 +127,12 @@ int fps_overlay_full_hud(void);
 int runtime_aspect_toggle(void);   /* runtime/aspect_patch.h: key 4, 16:9 <-> ultrawide (Mac, 1.2.1 / 1.4.3); 0 where unavailable */
 float runtime_aspect_now(void);     /* the ratio in force, 0 = the game's own 16:9 */
 void runtime_aspect_view(double w, double h);   /* the drawable's size (frontend.m / frontend_ios.m): the phone's screen shape */
+int runtime_aspect_fit(int on);
+void runtime_aspect_changed(float a);   /* game_patches.c: the ratio to the cameras already made (0 = the game's own) */
+float runtime_aspect_ratio(void);        /* aspect_patch.h: the ratio the panel shows (16:9 for the game's own); 0 = the shape cannot change */
+int runtime_aspect_set_ratio(float r);   /* aspect_patch.h: the panel's 画面比例; 0 where not available */
+void runtime_front_resize_px(unsigned w, unsigned h);   /* frontend.m: test command "window <w> <h>", the window's content in pixels */
+void runtime_front_resize_aspect(double ratio);   /* frontend.m: the window takes that shape (not in full screen) */   /* runtime/aspect_patch.h, Mac: 自适应窗口分辨率, the camera takes the window's shape (1) or not (0) */
 int hud_compact(void);   /* gfx/nvn/fps_overlay.c: the overlay lines go to the window's corner panel (TOTK_HUD=corners: in the picture) */
 int hud_snapshot(int line, char *out, size_t n, int *highlight);   /* line 0..2: FPS, shaders, load; 0 = not published */
 

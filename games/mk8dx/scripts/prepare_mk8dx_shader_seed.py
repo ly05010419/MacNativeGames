@@ -24,6 +24,7 @@ import importlib.util
 import json
 import struct
 import os
+import re
 from pathlib import Path
 import sys
 import time
@@ -66,12 +67,20 @@ def unnamed_sarc(sarc):
     return read
 
 
+def runtime_chain():
+    """This runtime's translation chain (its own dmsh_chain.h), which the seed is made for and the runtime checks on import.
+    Odyssey's tool reads Odyssey's file; the two say the same today, but a change of either must not reach the other."""
+    text = (GAME / 'third_party/d2r_gfx/gfx/nvn/dmsh_chain.h').read_text()
+    return re.search(r'#define DMSH_CHAIN "([^"]+)"', text).group(1)
+
+
 def load_odyssey(work):
     """Odyssey's seed tool, pointed at this work folder and game (its module globals, as its own main() reads them)."""
     spec = importlib.util.spec_from_file_location('odyssey_seed', ODYSSEY_TOOL)
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
     tool.BUILD = work
+    tool.runtime_chain = runtime_chain   # load_upstream() takes seed.CHAIN from it
     seed = tool.load_upstream()
     seed.GAMES['totk'].update(folders=None, min_shaders=MIN_SHADERS, list=GAME / 'assets/shader_list.tsv', all_default=True)
     seed.sarc = unnamed_sarc(seed.sarc)
@@ -117,6 +126,11 @@ def main():
         tool.extend_with_rules(seed, output)
         tool.finish(output, seed.CHAIN)
     manifest = json.loads((output / 'seed-manifest.json').read_text())
+    # finish() wrote every variant index again and hashed every file for the manifest after seed.prepare recorded them:
+    # recorded again with those digests, as Tears of the Kingdom's tool records after its last write, so packaging checks
+    # the seed without reading it (tools/port_app/shader_data.py check_seed). Before, 29,690 of the 90,997 files no
+    # longer matched the record (2026-12-09).
+    seed.record_verified(output, manifest['files'])
     print(f'seed {output}: {manifest.get("shaders")} shaders with an index of {manifest.get("discovered")} discovered, '
           f'{len(manifest.get("skipped", []))} skipped, {len(manifest["files"])} files; {time.monotonic() - started:.0f} s',
           flush=True)
