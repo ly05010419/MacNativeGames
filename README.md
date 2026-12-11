@@ -37,6 +37,7 @@ that runtime in [`games/oot`](games/oot/README.md).
 | Donkey Kong Bananza | update 458752 | Mac | Playable, early; not fully tested. Builds from a `.nup` or a dump folder, with its add-on content (Emerald Rush loads; not played through) |
 | Pokémon Pokopia | 2.0.1 | Mac | Early: plays its opening into the first area (scripted test, not fully played). |
 | Fire Emblem: Fortune's Weave | 1.1.1 (update 131072) | Mac | Community port, early; builds from a `.nup` or dump folder via MNG Launcher or `build_app.py`; live 720p/1080p/2K/4K native & MetalFX modes; [`games/fefw`](games/fefw/README.md) |
+| The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition | 1.4.3 | Mac | Early: Switch 1 saves load into the world (ten saves compared with 1.4.3, scripted) and it was played briefly by hand, not played through; resolution (up to 4K, with MetalFX) and picture ratio as in 1.4.3. Builds from its `.nup` via MNG Launcher or `build_app.py`; [docs/ns2-port.md](docs/ns2-port.md) |
 
 Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `build_app.py`. Not yet: iPhone / iPad (a build path for Ocarina of Time is being tested), add-on content other than Bananza's.
 
@@ -74,7 +75,7 @@ Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `buil
 
 Community ports keep their own runtime, graphics layer and scripts in their folder.
 
-**MNG Launcher** builds Tears of the Kingdom, Breath of the Wild, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal, Fire Emblem: Fortune's Weave and Mario Kart 8 Deluxe. Every other game here is built with the steps in its folder.
+**MNG Launcher** builds Tears of the Kingdom, Tears of the Kingdom – Nintendo Switch 2 Edition, Breath of the Wild, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal, Fire Emblem: Fortune's Weave and Mario Kart 8 Deluxe. Every other game here is built with the steps in its folder.
 
 ### VR: Tears of the Kingdom and Breath of the Wild on a Meta Quest 3 (6DoF)
 
@@ -143,6 +144,9 @@ It is **on by default**. To turn it off: on a Mac, **MNG Launcher › Settings�
 
 ## What's new
 
+- **2026-12-11: Tears of the Kingdom – Nintendo Switch 2 Edition (Switch 2) on Mac, early, built from MNG Launcher.**
+  MNG Launcher builds it from its `.nup` (its case is beside the Switch 1 game's); Switch 1 saves load. Not played through.
+  Bananza's and Pokopia's files dropped beside their installed app now take the express update, no longer a full build.
 - **2026-12-09: Mario Kart 8 Deluxe as an app (Mac).** MNG Launcher builds it from your base game, the 4.0.1 update,
   the Booster Course Pass (optional) and your firmware, and updates it without them. On a 100 Hz screen it now shows
   60 frames a second (it was 50): each frame goes up at the next refresh after it is done
@@ -273,6 +277,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 大金刚 Bananza | 更新 458752 | Mac | 初步可玩，早期，未完整测试。可以用 `.nup` 或导出目录打包，带追加内容（Emerald Rush 能加载，没有玩通） |
 | 宝可梦 Pokopia | 2.0.1 | Mac | 早期：能玩过开场进到第一个区域（脚本测试，没有完整玩过）。 |
 | 火焰纹章：万缕千丝 | 1.1.1（更新 131072） | Mac | 社区移植，早期；可通过 MNG Launcher 或 `build_app.py` 从 `.nup` / 导出目录打包，支持 720p/1080p/2K/4K 原生与 MetalFX 热切换；[`games/fefw`](games/fefw/README.md) |
+| 塞尔达传说 王国之泪 Nintendo Switch 2 Edition | 1.4.3 | Mac | 早期：Switch 1 的存档能读进世界（十个存档和 1.4.3 做过脚本对比），手动玩过一小段，没有通关；分辨率（最高 4K，带 MetalFX）和画面比例和 1.4.3 一样。可通过 MNG Launcher 或 `build_app.py` 用它的 `.nup` 打包；[docs/ns2-port.md](docs/ns2-port.md) |
 
 时之笛、大金刚 Bananza 和 Pokopia 可以用 `build_app.py` 打包成 Mac App。还没有：iPhone / iPad（时之笛的打包路径在测试中）、大金刚以外的追加内容。
 
@@ -310,7 +315,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 
 社区移植的游戏各自在自己的目录里带一份运行时、图形层和脚本。
 
-**MNG Launcher** 能打包：王国之泪、旷野之息、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版、火焰纹章：万缕千丝、马力欧卡丁车8 豪华版。其余游戏按各自目录里的步骤构建。
+**MNG Launcher** 能打包：王国之泪、王国之泪 Nintendo Switch 2 Edition、旷野之息、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版、火焰纹章：万缕千丝、马力欧卡丁车8 豪华版。其余游戏按各自目录里的步骤构建。
 
 ### VR：在 Meta Quest 3 里玩王国之泪和旷野之息（6DoF）
 
@@ -372,6 +377,9 @@ MNG Launcher 和每个游戏**每天最多上报一次**到 [mac-native-games.co
 
 ## 更新说明
 
+- **2026-12-11：塞尔达传说 王国之泪 Nintendo Switch 2 Edition（Switch 2）可以在 Mac 上玩了，早期，用 MNG Launcher 打包。**
+  MNG Launcher 用它的 `.nup` 打包（盒子在 Switch 1 版旁边）；Switch 1 的存档能读。没有通关。大金刚 Bananza 和 Pokopia 已装好
+  App 时再放入它们的文件，现在走极速更新，不再从头完整打包。
 - **2026-12-09：马力欧卡丁车8 豪华版有 App 了（Mac）。** MNG Launcher 用你自己的本体、4.0.1 更新、新赛道通行证（可选）和固件
   打包，以后更新不用再放这些文件。在 100 Hz 的屏幕上现在是每秒 60 帧（原来 50 帧）：每帧做完，在下一次刷新时上屏
   （[games/mk8dx](games/mk8dx/README.md)）。更新它，或者同样打包的 12 个移植游戏（`tools/port_app`）时，保留 App

@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 
 import build_app  # noqa: E402
 import update_runtime  # noqa: E402
-from nup_packages import TOTK2, fmt, make_nup  # noqa: E402
+from nup_packages import TOTK, TOTK2, fmt, make_nup  # noqa: E402
 from tools import launcher_source, nup_title, prebuilt  # noqa: E402
 from tools.builder_jobs import build_job, classify, installed, repo  # noqa: E402
 
@@ -124,6 +124,21 @@ class Nup(unittest.TestCase):
         with mock.patch.dict(os.environ, {'MNG_LANG': 'zh'}):
             note = classify.classify([path])[0].note
         self.assertIn('这个塞尔达传说 王国之泪 Nintendo Switch 2 Edition .nup 的版本是 v65536，打包需要 v0', note)
+
+    def test_a_nup_of_the_switch_1_game_says_xci_or_nsp_and_names_the_edition(self):
+        """A .nup of the Switch 1 game (Tears of the Kingdom 1.4.3 as one base package, which a player may take for the
+        Switch 2 Edition) is built from its XCI or NSP. Until 2026-12-11 its note said to drop a dump folder (base/,
+        updates/), which no Switch 1 game is built from."""
+        path = make_nup(self.dir / 'totk_ns2.nup', (TOTK, fmt.KIND_BASE, 720896))
+        item = classify.classify([path])[0]
+        self.assertEqual((item.role, item.title), ('ignored', f'{TOTK:016X}'))
+        self.assertEqual(item.note, 'this .nup holds Tears of the Kingdom v720896 for Switch 1, which is built from its XCI '
+                                    'or NSP, not from a .nup; Tears of the Kingdom, Nintendo Switch 2 Edition is built from '
+                                    'its own .nup')
+        with mock.patch.dict(os.environ, {'MNG_LANG': 'zh'}):
+            note = classify.classify([path])[0].note
+        self.assertEqual(note, '这个 .nup 里是 Switch 1 版 Tears of the Kingdom v720896，它要用 XCI 或 NSP 打包，不能用 .nup；'
+                               '塞尔达传说 王国之泪 Nintendo Switch 2 Edition 要用它自己的 .nup 打包')
 
     def test_build_command(self):
         nup = str(self.dir / 'tk2.nup')

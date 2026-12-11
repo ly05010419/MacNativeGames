@@ -217,6 +217,8 @@ def _folder(path):
 NUP_NAMES = {'oot': ('Ocarina of Time', '时之笛'), 'fefw': ("Fire Emblem: Fortune's Weave", '火焰纹章：万缕千丝'),
              'dkb': ('Donkey Kong Bananza', '大金刚 Bananza'),
              'tk2': ('Tears of the Kingdom, Nintendo Switch 2 Edition', '塞尔达传说 王国之泪 Nintendo Switch 2 Edition')}
+# The Switch 1 games whose Nintendo Switch 2 Edition is built here, from its own .nup: named on a .nup of the Switch 1 game
+SWITCH_2_EDITIONS = {'totk': 'tk2'}
 
 
 def _nup(path, inside):
@@ -237,8 +239,17 @@ def _nup(path, inside):
         note = t(f'this {en} .nup is version {have}; the build needs {need}', f'这个{zh} .nup 的版本是 {have}，打包需要 {need}')
     elif game := repo.game_of_title(title):
         name = repo.GAMES.get(game, game)
-        note = t(f'{name} is not built from a .nup: drop its dump folder (base/, updates/)',
-                 f'{name} 不能用 .nup 打包：请放入它的游戏文件夹（base/、updates/）')
+        if title in repo.build_app().NS2:   # Pokopia: from its Switch 2 dump folder only
+            note = t(f'{name} is not built from a .nup: drop its dump folder (base/, updates/)',
+                     f'{name} 不能用 .nup 打包：请放入它的游戏文件夹（base/、updates/）')
+        else:   # a Switch 1 game, from its XCI or NSP: never a dump folder, which this said until 2026-12-11 (of Tears
+            # of the Kingdom 1.4.3 as one base package too, which a player may take for the Switch 2 Edition)
+            have = ', '.join(nup_title.version_name(v, title) for v in versions)
+            note = t(f'this .nup holds {name} {have} for Switch 1, which is built from its XCI or NSP, not from a .nup',
+                     f'这个 .nup 里是 Switch 1 版 {name} {have}，它要用 XCI 或 NSP 打包，不能用 .nup')
+            if edition := SWITCH_2_EDITIONS.get(game):
+                en, zh = NUP_NAMES[edition]
+                note += t(f'; {en} is built from its own .nup', f'；{zh} 要用它自己的 .nup 打包')
     else:
         note = t(f'this .nup is of a game this repository does not build (title ID {title})',
                  f'这个 .nup 的游戏本项目不能打包（游戏编号 {title}）')
