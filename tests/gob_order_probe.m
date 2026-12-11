@@ -201,7 +201,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(mode, "gpu3")) { id<MTLDevice> dev = device_or_skip(); gpu_untile(dev, 0); gpu_regions(dev); }
         else if (!strcmp(mode, "gpu4")) {
             id<MTLDevice> dev = device_or_skip();
-            if (![dev respondsToSelector:@selector(newMTL4CommandQueue)]) { printf("no Metal 4\n"); return 77; }
+            /* The GPU's family, as every Metal 4 probe here asks: a macOS 26 SDK has newMTL4CommandQueue on a virtual GPU
+               too (the CI's), whose Metal 4 queue then comes back nil. */
+            if (![dev supportsFamily:MTLGPUFamilyMetal4]) { printf("no Metal 4 GPU here\n"); return 77; }
             gpu_untile(dev, 1);
         } else { fprintf(stderr, "mode: cpu | gpu3 | gpu4\n"); return 2; }
         if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
