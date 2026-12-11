@@ -3,8 +3,9 @@
    cheats.c) reads an Atmosphère cheat file of this build, <data>/cheats/<build id>.txt; this page lists its cheats, one
    switch each, in force at once and kept for the next start, and says why one cannot be used (it would change code the
    app rewrote, an instruction the interpreter does not know, two cheats writing one place). A section without code is a
-   heading. Its buttons: 下载 fetches the build's file from SETTINGS_CHEATS_SOURCE (a printf format taking the build id;
-   the player's Mac fetches it, nothing is shipped), 重新读取 reads the file again after the player changed it, 打开文件夹
+   heading. The app's own cheats for the build come first (Tears of the Kingdom 1.4.3: runtime/cheats_mng.h, under the
+   heading "MacNativeGames 自带"). Its buttons: 下载 fetches the build's file from SETTINGS_CHEATS_SOURCE (a printf format
+   taking the build id; the player's Mac fetches it, the app does not carry it), 重新读取 reads the file again after the player changed it, 打开文件夹
    shows the folder in Finder. A controller moves over the buttons and the switches; A presses or flips. */
 #pragma once
 

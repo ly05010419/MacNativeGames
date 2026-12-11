@@ -634,5 +634,47 @@ class Interpreter(unittest.TestCase):
         self.assertIn('"status":"pass"', out.stdout)
 
 
+class TheAppsOwnCheats(unittest.TestCase):
+    """MacNativeGames' own 1.4.3 cheats (user 2026-12-11: "金手指 做完"): written by scripts/make_mng_cheats.py into
+    runtime/cheats_mng.h, listed before the player's file, each one's writes checked by its probe."""
+    SCRIPT = ROOT/'games/totk/scripts/make_mng_cheats.py'
+
+    def test_the_header_is_what_the_script_writes(self):
+        out = subprocess.run([sys.executable, '-B', str(self.SCRIPT), '--check'], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def test_listed_first_and_named_in_chinese(self):
+        text = CHEATS.read_text()
+        self.assertIn('#include "cheats_mng.h"', text)
+        load = text[text.index('static int load_file(void)'):]
+        self.assertLess(load.index('mng_cheats_text'), load.index('cheats + own'))   # the app's own, then the file
+        self.assertIn('mng_cheat_names_zh', text)
+
+    def test_only_for_1_4_3(self):
+        self.assertIn("BID = '277178B7DBA1B6D4'", self.SCRIPT.read_text())
+        self.assertIn('!strcmp(build_id, MNG_CHEATS_BID)', CHEATS.read_text())
+
+    def test_code_written_only_over_the_retail_word(self):
+        out = subprocess.run([sys.executable, '-B', str(self.SCRIPT), '--text'], capture_output=True, text=True)
+        words = out.stdout.split()
+        for i, w in enumerate(words):   # every code write (04000000 <offset> <word>) follows its check (1405 0000 <offset> <retail word>)
+            if w == '04000000':
+                self.assertEqual(words[i - 3:i - 1], ['14050000', words[i + 1]], f'code write at word {i} without its check')
+
+    def test_each_cheat_fits_the_interpreter(self):
+        limit = int(re.search(r'CHEAT_MAX_WORDS = (0x[0-9a-f]+)', (ROOT/'games/totk/runtime/cheat_vm.h').read_text())[1], 16)
+        self.assertEqual(limit, 0x400)   # Atmosphère's own limit: the app's cheats are split to fit, never the limit raised
+        out = subprocess.run([sys.executable, '-B', str(self.SCRIPT), '--text'], capture_output=True, text=True)
+        for section in out.stdout.split('[')[1:]:
+            name, body = section.split(']', 1)
+            self.assertLessEqual(len(body.split()), limit, name)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'the probe is built with Xcode')
+    def test_probe(self):
+        out = subprocess.run(['make', '-s', '-C', str(ROOT/'games/totk'), 'probe-mng-cheats'], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn('"failures":0', out.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()

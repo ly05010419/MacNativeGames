@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""MacNativeGames' own cheats for Tears of the Kingdom 1.4.3 (build id 277178B7DBA1B6D4), written as Atmosphère cheat
+programs (the format runtime/cheat_vm.c runs) and built into the app: runtime/cheats_mng.h, which this script writes.
+The 金手指 page lists them above the downloaded file's cheats (user 2026-12-11: "只做1，其他不要：1. 可以自己补，用现有的
+金手指页就行"; "金手指 做完").
+
+    python3 games/totk/scripts/make_mng_cheats.py           write runtime/cheats_mng.h
+    python3 games/totk/scripts/make_mng_cheats.py --check   exit 1 when the header is not what this script writes
+    python3 games/totk/scripts/make_mng_cheats.py --text    print the cheat file (to try it as <data>/cheats/<bid>.txt)
+
+Where the numbers come from (all 1.4.3, read in the running game on a save copy, 2026-12-11):
+- The GameData manager: the pointer at main+0x3ad66b0 (found by KyuubiRan's MIT fork, codex/totk-mods-auto-pickup
+  680ace31, inventory_editor_v143.h). Its value tables follow every 0x60 bytes, the data pointer of table k at
+  +0x18+0x60k: Bool +0x18, Int +0xd8, Float +0x198, IntArray +0x138, String64Array +0x678. In memory each table's
+  count equals the entry count of GameData/GameDataList.Product.140.byml in the player's own RomFS (Bool 21414, Int
+  5675, Float 56, IntArray 589, String64Array 281), and an entry's place is its place in that list.
+- Entry layouts (the game's getBool at main+0x4561c; the dumps): Bool 0x18 bytes, value byte +0x16; Int and Float 0x28
+  bytes, value +0x1c; IntArray 0x40 bytes, data pointer +0x28 (4-byte elements); String64Array 0x90 bytes, data
+  pointer +0x78, elements 0x50 bytes with the text at +0xc. Seen values: rupees 75,000, max life 152 (quarters), max
+  stamina 3000.0, max battery 48000.0, slots weapon 20 / bow 14 / shield 20, materials 999, empty places -1 and "".
+- The player: main+0x3ada4e0 is the head of a list whose one node lies at PlayerComponent+0x910 (the node points
+  back to the head; PlayerComponent+0x8f8 points to itself). [PlayerComponent+0x18] = the player actor, [actor+0x228]
+  = its components, +0x160 the effect (buff) component, +0x2f8 the life component (as in the fork). Effect: +0x154
+  buff type, +0x158 level, +0x15c frames left (30 a second); +0x178 = 0x65f40000 and +0x1ac = 0x9a88e165 identify
+  it (the fork checks the same). Life: [+0x1838] the max-life property, value at +8.
+- Buff types and their top levels: the fork's player_editor_v143.h (from the game's CookingTable): attack 14, defence
+  26; types 1-3 go to level 2, 4 8 14-17 20 26-28 41 43 to level 3.
+- An added weapon's life: its MaxLife in the player's own RomFS (Pack/Actor/<actor>.pack.zs, Life/LifeParameters):
+  Master Sword (Weapon_Sword_070) 40, Hylian Shield (Weapon_Shield_030) 800, Demon King's Bow (Weapon_Bow_166) 42.
+- Code (Autobuild costs and the shrine checks): the sites the fork found and checks (cheats_autobuild_v143.h,
+  cheats_shrine_v143.h), each written here only while it is still the retail word, so another build gets nothing.
+"""
+import argparse
+import sys
+from pathlib import Path
+
+BID = '277178B7DBA1B6D4'
+HEADER = Path(__file__).resolve().parents[1] / 'runtime' / 'cheats_mng.h'
+
+GAMEDATA = 0x3ad66b0           # main: the GameData manager
+PLAYER_LIST = 0x3ada4e0        # main: the PlayerComponent list head
+PC_NODE, PC_SELF, PC_ACTOR = 0x910, 0x8f8, 0x18
+ACTOR_PARTS, PART_EFFECT, PART_LIFE = 0x228, 0x160, 0x2f8
+BOOL, INT, FLOAT, INTARRAY, STR64ARRAY = 0x18, 0xd8, 0x198, 0x138, 0x678
+
+
+def value_at(i): return i * 0x28 + 0x1c      # Int, Float
+def intarray(i): return i * 0x40 + 0x28
+def str64array(i): return i * 0x90 + 0x78
+def bool_at(i): return i * 0x18 + 0x16
+
+
+# GameDataList places (file order = place in memory)
+RUPEE, MAX_LIFE = 4190, 4198                         # Int PlayerStatus.CurrentRupee, PlayerStatus.MaxLife
+MAX_ENERGY, MAX_STAMINA = 35, 36                     # Float PlayerStatus.MaxEnergy, PlayerStatus.MaxStamina
+BOW_SLOTS, SHIELD_SLOTS, WEAPON_SLOTS = 53, 70, 82   # IntArray Pouch.*.ValidNum
+MATERIALS, DEVICES = 61, 71                          # IntArray Pouch.Material / SpecialParts .Content.StockNum
+WEAPON_LIFE, BOW_LIFE, SHIELD_LIFE = 79, 51, 68      # IntArray Pouch.*.Content.Life
+WEAPON_NAMES, BOW_NAMES, SHIELD_NAMES, ARMOR_NAMES = 22, 12, 18, 9   # String64Array Pouch.*.Content.Name
+CAPSULE_ALLOWED = 11091                              # Bool IsEnableSpecialPartsCapsule (Murmur3 1c96382f)
+
+
+# --- a small assembler for the Atmosphère cheat format (dmnt cheat VM) -------------------------------------------------
+def w(*words): return [f'{x:08X}' for x in words]
+def hi_lo(v): return (v >> 32) & 0xffffffff, v & 0xffffffff
+def load_main(r, off): return w(0x58000000 | r << 16 | off >> 32, off & 0xffffffff)          # r = [main + off]
+def load_n(n, r, off): return w(0x50001000 | n << 24 | r << 16 | off >> 32, off & 0xffffffff)   # r = [r + off]
+def load(r, off): return load_n(8, r, off)
+def add(r, v): return w(0x78000000 | r << 16, v)
+def sub(r, v): return w(0x78001000 | r << 16, v)
+def put(n, r, v, step=False): return w(0x60000000 | n << 24 | r << 16 | (0x1000 if step else 0), *hi_lo(v))   # [r] = v
+def setr(r, v): return w(0x40000000 | r << 16, *hi_lo(v))
+def mov(r, s): return w(0x98900000 | r << 16 | s << 12)
+def if_regs(n, cond, a, b): return w(0xC0000000 | n << 20 | cond << 16 | a << 12 | 5 << 8 | b << 4)   # if a <cond> b
+def if_cmp(n, cond, r, v):   # if r <cond> v   (1 >, 2 >=, 3 <, 4 <=, 5 ==, 6 !=; unsigned)
+    head = 0xC0000000 | n << 20 | cond << 16 | r << 12 | 4 << 8
+    return w(head, *hi_lo(v)) if n == 8 else w(head, v)
+def if_main(cond, off, v): return w(0x14000000 | cond << 16 | off >> 32, off & 0xffffffff, v)   # if [main + off] (4)
+def end(): return w(0x20000000)
+def loop(r, n): return w(0x30000000 | r << 16, n)
+def loop_end(r): return w(0x31000000 | r << 16)
+def save(slot, r): return w(0xC1000010 | slot << 16 | r << 8)       # saved[slot] = r
+def restore(r, slot): return w(0xC1000000 | r << 16 | slot << 8)    # r = saved[slot]
+def code(off, v): return w(0x04000000 | off >> 32, off & 0xffffffff, v)   # [main + reg 0 (0) + off] = v (4)
+
+F, E, D, C, B, A, I, L, V, N = 15, 14, 13, 12, 11, 10, 9, 8, 7, 6
+EQ, NE, LT = 5, 6, 3
+
+
+def gamedata(table, r=F): return load_main(r, GAMEDATA) + load(r, table)
+
+
+def player_part(part):
+    """F = the player's component `part` (D = the actor), inside one block to close with end(): the list node,
+    PlayerComponent's pointer to itself, then actor -> parts -> part. A pointer the game has not set fails quietly."""
+    return (load_main(F, PLAYER_LIST) + sub(F, PC_NODE) + mov(E, F) + load(E, PC_SELF) + if_regs(8, EQ, E, F) +
+            load(F, PC_ACTOR) + mov(D, F) + load(F, ACTOR_PARTS) + load(F, part))
+
+
+def effect():   # F = the effect component, three blocks to close
+    return (player_part(PART_EFFECT) + mov(E, F) + load_n(4, E, 0x178) + if_cmp(4, EQ, E, 0x65f40000) +
+            mov(E, F) + load_n(4, E, 0x1ac) + if_cmp(4, EQ, E, 0x9a88e165))
+
+
+THIRTY_MINUTES = 0x4752F000   # 54,000.0 frames
+
+
+def buff(kind, level):
+    """The effect pinned to `kind` at `level` with 30 minutes left for as long as the cheat is on."""
+    return effect() + add(F, 0x154) + put(4, F, kind, True) + put(4, F, level, True) + put(4, F, THIRTY_MINUTES) + end() * 3
+
+
+def current_buff_top():
+    """The meal effect the player has now, at its top level, 30 minutes left; nothing without one."""
+    def set_level(lv): return mov(A, F) + add(A, 0x158) + put(4, A, lv, True) + put(4, A, THIRTY_MINUTES)
+    body = effect() + mov(B, F) + load_n(4, B, 0x154)
+    body += if_cmp(4, 2, B, 1) + if_cmp(4, 4, B, 3) + set_level(2) + end() * 2
+    for t in (4, 8, 14, 15, 16, 17, 20, 26, 27, 28, 41, 43):
+        body += if_cmp(4, EQ, B, t) + set_level(3) + end()
+    return body + end() * 3
+
+
+def fill_stock(place, count, to):
+    """Every stack of a pouch list below `to` raised to it; empty places (-1) left alone."""
+    return (gamedata(INTARRAY) + load(F, intarray(place)) + loop(I, count) + mov(B, F) + load_n(4, B, 0) +
+            if_cmp(4, LT, B, to) + put(4, F, to) + end() + add(F, 4) + loop_end(I))
+
+
+def text_words(name):
+    raw = name.encode()
+    assert len(raw) < 24, name
+    raw = raw.ljust(24, b'\0')
+    return [int.from_bytes(raw[i:i + 8], 'little') for i in (0, 8, 16)]
+
+
+def store(n, s, r, step=False): return w(0xA0000000 | n << 24 | s << 20 | r << 16 | (0x1000 if step else 0))   # [r] = s
+def if_mem(n, cond, s, a, off): return w(0xC0000000 | n << 20 | cond << 16 | s << 12 | 2 << 8 | a << 4 | off >> 32, off & 0xffffffff)   # if s <cond> [a + off]
+
+
+def add_items(names_place, items, places, slots_place=None, life_place=None, life=None):
+    """Once each time the cheat is switched on (saved value 0 still 0): each item the pouch does not have yet goes into
+    its first empty place (only below the pouch's slot count when it has one); nothing when there is no room. With a
+    life list, `life` (one per item) goes into the same place of it. Registers: 0 stays 0, 1-3 the name's three words,
+    4 the first place, 5 its life, 7 the slot count, 11 holds 1."""
+    Z, W0, W1, W2, BASE, LIFE, ONE = 0, 1, 2, 3, 4, 5, 11
+    out = restore(N, 0) + if_cmp(4, EQ, N, 0) + setr(ONE, 1)
+    out += gamedata(STR64ARRAY, BASE) + load(BASE, str64array(names_place))
+    out += gamedata(INTARRAY, LIFE) + load(LIFE, intarray(life_place)) if life_place is not None else []
+    out += gamedata(INTARRAY, V) + load(V, intarray(slots_place)) + load_n(4, V, 0) if slots_place is not None else setr(V, places)
+    for k, item in enumerate(items):
+        w0, w1, w2 = text_words(item)
+        out += setr(W0, w0) + setr(W1, w1) + setr(W2, w2) + mov(F, BASE) + mov(L, LIFE) + mov(C, Z) + mov(D, Z) + mov(A, Z)
+        out += loop(I, places)
+        out += if_mem(8, EQ, W0, F, 0xc) + if_mem(8, EQ, W1, F, 0x14) + if_mem(8, EQ, W2, F, 0x1c) + mov(D, ONE) + end() * 3
+        out += if_mem(1, EQ, Z, F, 0xc) + if_regs(8, EQ, C, Z) + if_regs(8, LT, A, V) + mov(C, F) + mov(E, L) + end() * 3
+        out += add(F, 0x50) + add(L, 4) + add(A, 1) + loop_end(I)
+        out += if_regs(8, EQ, D, Z) + if_regs(8, NE, C, Z) + add(C, 0xc) + store(8, W0, C, True) + store(8, W1, C, True) + store(8, W2, C)
+        if life_place is not None: out += put(4, E, life[k])
+        out += end() * 2
+    return out + save(0, ONE) + end()
+
+
+def patch(sites):
+    """Code words, each written only while it is still the retail word."""
+    out = []
+    for off, old, new in sites:
+        out += if_main(EQ, off, old) + code(off, new) + end()
+    return out
+
+
+MOV_W8_WZR, MOV_W0_WZR, NOP = 0x2a1f03e8, 0x2a1f03e0, 0xd503201f
+AUTOBUILD = [  # Autobuild's missing-part Zonaite: the two UI totals and the builder's budget read 0 (ldr w8,[x0,#0x48]),
+    # and the AutoBuilder debit (bl 0x209b754, its result unused: mov x0,x19 follows) is skipped
+    (0x81ad78, 0xb9404808, MOV_W8_WZR), (0x81ae20, 0xb9404808, MOV_W8_WZR), (0x1d40bf4, 0xb9404808, MOV_W8_WZR),
+    (0x1d3c52c, 0x940d7c8a, NOP)]
+SHRINE = [  # Autobuild's three "in a SmallDungeon" calls (bl 0x4cb1a0, then tbz/tbnz w0: admission, wheel, hint) say no
+    (0x1d015fc, 0x979f26e9, MOV_W0_WZR), (0x2181600, 0x978d26e8, MOV_W0_WZR), (0x7113d4, 0x97f6e773, MOV_W0_WZR)]
+
+ARMOR_PLACES = 300   # String64Array Pouch.Armor.Content.Name
+ARMOR_SETS = [  # the armour each "armour set" cheat adds (actor names)
+    ['Armor_1040_Head', 'Armor_1110_Upper', 'Armor_1095_Head', 'Armor_1095_Upper', 'Armor_1095_Lower', 'Armor_061_Head',
+     'Armor_061_Upper', 'Armor_061_Lower', 'Armor_098_Head', 'Armor_098_Upper', 'Armor_098_Lower', 'Armor_151_Upper',
+     'Armor_120_Head', 'Armor_140_Head', 'Armor_1149_Head', 'Armor_1149_Upper', 'Armor_1149_Lower', 'Armor_1050_Head',
+     'Armor_1050_Upper', 'Armor_1050_Lower', 'Armor_1055_Head', 'Armor_1055_Upper', 'Armor_1055_Lower', 'Armor_1070_Head',
+     'Armor_1070_Upper', 'Armor_1070_Lower', 'Armor_1145_Head', 'Armor_1145_Upper', 'Armor_1145_Lower'],
+    ['Armor_064_Head', 'Armor_064_Upper', 'Armor_064_Lower', 'Armor_067_Head', 'Armor_067_Upper', 'Armor_067_Lower',
+     'Armor_073_Head', 'Armor_073_Upper', 'Armor_073_Lower', 'Armor_076_Head', 'Armor_076_Upper', 'Armor_076_Lower',
+     'Armor_086_Head', 'Armor_086_Upper', 'Armor_086_Lower', 'Armor_106_Head', 'Armor_106_Upper', 'Armor_106_Lower',
+     'Armor_114_Head', 'Armor_114_Upper', 'Armor_114_Lower', 'Armor_229_Head', 'Armor_229_Upper', 'Armor_229_Lower',
+     'Armor_090_Head', 'Armor_090_Upper', 'Armor_090_Lower'],
+    ['Armor_204_Head', 'Armor_204_Upper', 'Armor_204_Lower', 'Armor_209_Head', 'Armor_209_Upper', 'Armor_209_Lower',
+     'Armor_219_Head', 'Armor_219_Upper', 'Armor_219_Lower', 'Armor_214_Head', 'Armor_214_Upper', 'Armor_214_Lower',
+     'Armor_234_Head', 'Armor_234_Upper', 'Armor_234_Lower', 'Armor_1100_Head', 'Armor_1100_Upper', 'Armor_1100_Lower',
+     'Armor_015_Head', 'Armor_015_Upper', 'Armor_015_Lower', 'Armor_1156_Head', 'Armor_155_Lower', 'Armor_159_Lower',
+     'Armor_124_Head', 'Armor_128_Head', 'Armor_136_Head', 'Armor_132_Head'],
+    ['Armor_1065_Head', 'Armor_1065_Upper', 'Armor_1065_Lower', 'Armor_1010_Head', 'Armor_1010_Upper', 'Armor_1010_Lower',
+     'Armor_1075_Head', 'Armor_1075_Upper', 'Armor_1075_Lower', 'Armor_079_Head', 'Armor_079_Upper', 'Armor_079_Lower',
+     'Armor_169_Head', 'Armor_189_Head', 'Armor_193_Head', 'Armor_197_Head', 'Armor_224_Head', 'Armor_1304_Head',
+     'Armor_1304_Upper', 'Armor_1304_Lower', 'Armor_171_Head', 'Armor_171_Upper', 'Armor_171_Lower', 'Armor_173_Head',
+     'Armor_180_Head', 'Armor_180_Upper', 'Armor_180_Lower', 'Armor_1086_Head'],
+    ['Armor_1086_Upper', 'Armor_1086_Lower', 'Armor_160_Head', 'Armor_160_Upper', 'Armor_160_Lower', 'Armor_115_Head',
+     'Armor_1150_Upper', 'Armor_022_Head', 'Armor_045_Head', 'Armor_055_Head', 'Armor_056_Head', 'Armor_1076_Head',
+     'Armor_1125_Head', 'Armor_178_Head', 'Armor_174_Head', 'Armor_174_Upper', 'Armor_174_Lower', 'Armor_177_Head',
+     'Armor_1044_Lower', 'Armor_172_Head', 'Armor_176_Head', 'Armor_175_Upper', 'Armor_1043_Upper', 'Armor_1043_Lower',
+     'Armor_1151_Head'],
+]
+ARMOR_PER_CHEAT = 18   # an add of 18 names is some 935 words: under the 1,024 a cheat may have (Atmosphère's, cheat_vm.h)
+ARMOR_SETS = [sum(ARMOR_SETS, [])[k:k + ARMOR_PER_CHEAT] for k in range(0, len(sum(ARMOR_SETS, [])), ARMOR_PER_CHEAT)]
+
+
+def cheats():
+    """(name, Chinese name, words) in the page's order; a name without words is a heading."""
+    life_guard = mov(E, F) + load(E, 0x18) + if_regs(8, EQ, E, D)   # the life component belongs to the actor
+    rows = [
+        ('MacNativeGames', 'MacNativeGames 自带', []),
+        ('MNG: Rupees 999999', '卢比 999999', gamedata(INT) + add(F, value_at(RUPEE)) + put(4, F, 999999)),
+        ('MNG: Max Hearts 40', '心 40 颗', gamedata(INT) + add(F, value_at(MAX_LIFE)) + put(4, F, 160) +
+         player_part(PART_LIFE) + life_guard + load(F, 0x1838) + add(F, 8) + put(4, F, 160) + end() * 2),
+        ('MNG: Max Stamina (3 Wheels)', '精力 3 圈', gamedata(FLOAT) + add(F, value_at(MAX_STAMINA)) + put(4, F, 0x453B8000)),
+        ('MNG: Max Battery', '电池最大', gamedata(FLOAT) + add(F, value_at(MAX_ENERGY)) + put(4, F, 0x473B8000)),
+        ('MNG: Weapon Slots 20', '武器栏 20 格', gamedata(INTARRAY) + load(F, intarray(WEAPON_SLOTS)) + put(4, F, 20)),
+        ('MNG: Bow Slots 14', '弓栏 14 格', gamedata(INTARRAY) + load(F, intarray(BOW_SLOTS)) + put(4, F, 14)),
+        ('MNG: Shield Slots 20', '盾栏 20 格', gamedata(INTARRAY) + load(F, intarray(SHIELD_SLOTS)) + put(4, F, 20)),
+        ('MNG: All Materials 999', '所有材料 999', fill_stock(MATERIALS, 510, 999)),
+        ('MNG: All Zonai Devices 999', '所有左纳乌装置 999', fill_stock(DEVICES, 60, 999)),
+        ('MNG: Attack Up Lv3 (30 min)', '攻击力提升 Lv3（30 分钟）', buff(14, 3)),
+        ('MNG: Defense Up Lv3 (30 min)', '防御力提升 Lv3（30 分钟）', buff(26, 3)),
+        ('MNG: Current Meal Effect Top Level (30 min)', '当前料理效果升到最高级（30 分钟）', current_buff_top()),
+        ('MNG: Add Master Sword', '加大师之剑', add_items(WEAPON_NAMES, ['Weapon_Sword_070'], 20, WEAPON_SLOTS, WEAPON_LIFE, [40])),
+        ('MNG: Add Hylian Shield', '加海利亚之盾', add_items(SHIELD_NAMES, ['Weapon_Shield_030'], 20, SHIELD_SLOTS, SHIELD_LIFE, [800])),
+        ("MNG: Add Demon King's Bow", '加魔王弓', add_items(BOW_NAMES, ['Weapon_Bow_166'], 14, BOW_SLOTS, BOW_LIFE, [42])),
+    ]
+    for k, names in enumerate(ARMOR_SETS):
+        rows.append((f'MNG: Add Armor Set {k + 1}', f'加护甲（第 {k + 1} 组）', add_items(ARMOR_NAMES, names, ARMOR_PLACES)))
+    rows += [
+        ('MNG: Autobuild Without Zonaite', '究极手蓝图不花材料', patch(AUTOBUILD)),
+        ('MNG: Zonai Devices and Autobuild in Shrines', '神庙里也能用左纳乌装置和蓝图',
+         patch(SHRINE) + gamedata(BOOL) + add(F, bool_at(CAPSULE_ALLOWED)) + put(1, F, 1)),
+    ]
+    return rows
+
+
+def cheat_text():
+    out = []
+    for name, _, words in cheats():
+        assert len(words) <= 0x400, f'{name}: {len(words)} words, more than a cheat may have (cheat_vm.h CHEAT_MAX_WORDS)'
+        out.append(f'[{name}]')
+        out += [' '.join(words[i:i + 4]) for i in range(0, len(words), 4)]
+        out.append('')
+    return '\n'.join(out)
+
+
+def c_string(s): return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def header():
+    lines = ['/* Written by games/totk/scripts/make_mng_cheats.py (where every number comes from is there); do not edit. */',
+             '#pragma once', '', f'#define MNG_CHEATS_BID "{BID}"',
+             "/* MacNativeGames' own cheats for 1.4.3, in the Atmosphère cheat format: the 金手指 page lists them first. */",
+             'static const char mng_cheats_text[] =']
+    lines += ['    ' + c_string(l + '\n') .replace('\n', '\\n') for l in cheat_text().split('\n')]
+    lines[-1] += ';'
+    lines += ['/* Their Chinese names (shown when the UI is Chinese). */',
+              'static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {']
+    lines += [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats()]
+    lines += ['};', '']
+    return '\n'.join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--check', action='store_true')
+    ap.add_argument('--text', action='store_true')
+    a = ap.parse_args()
+    if a.text:
+        sys.stdout.write(cheat_text())
+        return 0
+    want = header()
+    if a.check:
+        ok = HEADER.exists() and HEADER.read_text() == want
+        if not ok: print(f'{HEADER} is not what {Path(__file__).name} writes: run it')
+        return 0 if ok else 1
+    HEADER.write_text(want)
+    print(f'wrote {HEADER}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

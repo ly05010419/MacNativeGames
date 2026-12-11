@@ -107,6 +107,12 @@ probe-cheat-vm:
 	xcrun clang -std=c11 -O1 -g -Wall -Wextra -Werror -Iruntime tests/cheats/probe.c runtime/cheat_vm.c -o build/tests/cheat_vm_probe
 	build/tests/cheat_vm_probe
 
+# The app's own 1.4.3 cheats (runtime/cheats_mng.h) run by that interpreter on a copy of 1.4.3's memory layout.
+probe-mng-cheats:
+	mkdir -p build/tests
+	xcrun clang -std=c11 -O1 -g -Wall -Wextra -Werror -Iruntime tests/cheats/mng_probe.c runtime/cheat_vm.c -o build/tests/mng_cheats_probe
+	build/tests/mng_cheats_probe
+
 # The game binary and its launcher run on macOS 26 whatever SDK builds them: with no minimum, clang and ld take the
 # SDK's version (Launcher 1.1.5, made on macOS 27, carried runtimes of minos 27.2 that macOS 26 refused, #2395). Set only on
 # these targets (make passes it to what they are made of): the translator and spirv-cross targets keep their own flags.

@@ -2,8 +2,9 @@
    panel's 金手指 page (cheat_tab.h; user 2026-12-04: "设置页面 添加一个新tab 叫 金手指"). Mac only: the Makefile builds
    this file into the Mac binaries of Tears of the Kingdom, and the loader reaches it through weak references.
 
-   The file: <data>/cheats/<build id>.txt, the first 16 hex digits of main's build id in capitals, as Atmosphère names
-   it (extracted/<version>/exefs/main.build-id has the whole id). The chosen cheats: <build id>.enabled beside it, one
+   The app's own cheats for 1.4.3 (cheats_mng.h, written by scripts/make_mng_cheats.py; user 2026-12-11: "金手指 做完")
+   come first, then the player's file: <data>/cheats/<build id>.txt, the first 16 hex digits of main's build id in
+   capitals, as Atmosphère names it (extracted/<version>/exefs/main.build-id has the whole id). The chosen cheats: <build id>.enabled beside it, one
    name a line. The first time one is switched on the profile is copied to profile-before-cheats.
 
    Where a cheat may write in main's image below its data (the code, the padding after it, the read-only data): only a
@@ -24,6 +25,7 @@
 #include "runtime.h"
 #include "cheat_vm.h"
 #include "cheat_names_zh.h"
+#include "cheats_mng.h"
 #include "game_version.h"
 #include <copyfile.h>
 #include <errno.h>
@@ -92,6 +94,9 @@ const char *runtime_cheats_build_id(void) { return build_id; }
 /* The cheat's Chinese name (cheat_names_zh.h), or NULL: the page then shows the file's own name. */
 const char *runtime_cheats_name_zh(int i) {
     if (i < 0 || i >= ncheat || !build_id[0]) return NULL;
+    if (!strcmp(build_id, MNG_CHEATS_BID))
+        for (size_t k = 0; k < sizeof mng_cheat_names_zh / sizeof *mng_cheat_names_zh; k++)
+            if (!strcmp(mng_cheat_names_zh[k].name, cheats[i].name)) return mng_cheat_names_zh[k].zh;
     return cheat_name_zh(build_id, cheats[i].name);
 }
 /* <data>/cheats/<build id><suffix>; "" when the run has no data folder (a test run without the launcher). */
@@ -355,20 +360,29 @@ static int heading(const Cheat *c) {
     for (unsigned i = 0; i < c->n; i++) if (c->w[i] >> 28 != 2) return 0;
     return 1;
 }
+/* The app's own cheats for this build (cheats_mng.h, 1.4.3 only) first, then the player's file. 1: the file read, 0: no
+   file (the app's own are still there), -1: the file is not a cheat file (the app's own are still there). */
 static int load_file(void) {
-    char path[1100];
-    if (!runtime_cheats_path(path, sizeof path, ".txt")) return 0;
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    static char text[1 << 20];
-    size_t got = fread(text, 1, sizeof text - 1, f);
-    fclose(f);
-    text[got] = 0;
     if (!cheats && !(cheats = calloc(CHEAT_MAX, sizeof *cheats))) return -1;
     char err[128];
-    int n = cheat_parse(text, cheats, CHEAT_MAX, err, sizeof err);
-    if (n < 0) { fprintf(stderr, "[cheats] %s is not a cheat file: %s\n", path, err); return -1; }
-    ncheat = n;
+    int own = 0;
+    if (!strcmp(build_id, MNG_CHEATS_BID)) {
+        own = cheat_parse(mng_cheats_text, cheats, CHEAT_MAX, err, sizeof err);
+        if (own < 0) { fprintf(stderr, "[cheats] the app's own cheats do not parse: %s\n", err); own = 0; }
+    }
+    ncheat = own;
+    int r = 0;
+    char path[1100];
+    FILE *f = runtime_cheats_path(path, sizeof path, ".txt") ? fopen(path, "rb") : NULL;
+    if (f) {
+        static char text[1 << 20];
+        size_t got = fread(text, 1, sizeof text - 1, f);
+        fclose(f);
+        text[got] = 0;
+        int n = cheat_parse(text, cheats + own, CHEAT_MAX - own, err, sizeof err);
+        if (n < 0) { fprintf(stderr, "[cheats] %s is not a cheat file: %s\n", path, err); r = -1; }
+        else { ncheat = own + n; r = 1; }
+    }
     int code = 0, refused = 0;
     for (int k = 0; k < ncheat; k++) {
         if (heading(&cheats[k])) { atomic_fetch_or(&state[k], CHEAT_TITLE); continue; }
@@ -377,8 +391,9 @@ static int load_file(void) {
         if (!(atomic_load(&state[k]) & CHEAT_REFUSED)) fprintf(stderr, "[cheats] %d \"%s\"%s\n", k, cheats[k].name, atomic_load(&state[k]) & CHEAT_CODE ? " (changes code)" : "");
     }
     load_choices();
-    fprintf(stderr, "[cheats] %s: %d sections, %d change main's code, %d refused\n", path, ncheat, code, refused);
-    return 1;
+    fprintf(stderr, "[cheats] %d of the app's own, %s: %d sections, %d change main's code, %d refused\n", own,
+            r > 0 ? path : r < 0 ? "the file not read" : "no file", ncheat - own, code, refused);
+    return r;
 }
 
 /* --- running ----------------------------------------------------------------------------------------------------- */
