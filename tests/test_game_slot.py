@@ -85,6 +85,7 @@ class DefaultFolder(unittest.TestCase):
 class GameProcesses(unittest.TestCase):
     GAME_PATHS = ('/Applications/Ocarina of Time.app/Contents/MacOS/OcarinaOfTime', '/w/scratch/build/oot/build/oot-native',
                   '/w/build/totk-native.base', '/A/Tears of the Kingdom.app/Contents/MacOS/TOTK',
+                  '/A/Tears of the Kingdom NS2.app/Contents/MacOS/TOTK2',
                   '/A/Breath of the Wild.app/Contents/MacOS/BotW',
                   '/A/Pokémon Pokopia.app/Contents/MacOS/Pokopia', '/A/Donkey Kong Bananza.app/Contents/MacOS/Bananza')
     OTHER_PATHS = ('/tmp/OcarinaOfTime', '/A/X.app/Contents/MacOS/OcarinaOfTimeHelper', '/usr/bin/python3', '')
