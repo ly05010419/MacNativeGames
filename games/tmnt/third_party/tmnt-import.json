@@ -431,7 +431,7 @@
       "origin": "games/ssbu/runtime/threads.c",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "b8fd9fc7963fbfb4acbb31492381cee388c44d92",
-      "sha256": "adfdc957c9acd6c3af45152f74cd159f7bbcdf80b6c854ecb3a712e2f41e5a05"
+      "sha256": "f4bb9d9ec8c79ba736f877537b240363d3508245e61edc4ef3f9b6433c80cf88"
     },
     "runtime/time_host.c": {
       "origin": "games/ssbu/runtime/time_host.c",

@@ -1079,7 +1079,7 @@ void runtime_yield_backoff_set(int cap_us, int start_us) {
 /* "flag yield_fast <bits>" (test, 2026-11-24): 1 = a yield takes the scheduler lock only when a thread waits for a core
    (a racy look, as runtime_spin_wait's: a waiter missed now is seen at the next yield); 2 = no host sched_yield when the
    core is not handed over (the Mac has cores to spare; the game's workers poll in short runs of yields between waits). */
-static _Atomic int g_yield_fast;
+static _Atomic int g_yield_fast = 1;   /* bit 1 on by default since 2026-12-11, as every other game (yield_takes_lock) */
 void runtime_yield_fast_set(int bits) { atomic_store(&g_yield_fast, bits); LOG("[flag] yield_fast = %d (1 no lock without a core waiter, 2 no host yield)", bits); }
 static uint64_t yield_backoff_ns(uint64_t run_ns) {
     int64_t cap = atomic_load_explicit(&g_yield_cap, memory_order_relaxed), start = atomic_load_explicit(&g_yield_start, memory_order_relaxed);

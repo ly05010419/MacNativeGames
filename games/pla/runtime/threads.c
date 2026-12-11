@@ -137,6 +137,23 @@ static int64_t block_inner(thr_t *t, int kind, int64_t ns);
 #define NCORE 3
 static thr_t *g_core_owner[NCORE];
 static thr_t *g_core_wait;
+/* A yield takes G only when a thread waits for a core (2026-12-11). Horizon's yield hands the core to a waiting thread of
+   equal or higher priority and, with none waiting, does nothing; the game's workers poll with runs of yields (Tears of
+   the Kingdom NS2: 12 workers, its main thread's first leaf function was __psynch_mutexwait), and every yield took G, the
+   lock of every core hand-over, wait and wake. The look is racy, as the spin waits' (g_core_wait changes only under G): a
+   waiter queued just after it is seen at the next yield, as one queued just after the lock was let go always was.
+   TOTK_YIELD_LOCK=1 takes G at every yield again, to compare ("flag yield_lock 1" where the scheduler takes flags). */
+static int g_yield_lock = -1;
+static int yield_takes_lock(void) {
+    int every = __atomic_load_n(&g_yield_lock, __ATOMIC_RELAXED);
+    if (every < 0) {
+        const char *e = getenv("TOTK_YIELD_LOCK");
+        every = e && !strcmp(e, "1");
+        if (every) fprintf(stderr, "[threads] TOTK_YIELD_LOCK=1: a yield takes the scheduler lock every time\n");
+        __atomic_store_n(&g_yield_lock, every, __ATOMIC_RELAXED);
+    }
+    return every || __atomic_load_n(&g_core_wait, __ATOMIC_RELAXED) != NULL;
+}
 static int g_cores_on = -1;
 static int cores_enabled(void) { if (g_cores_on < 0) g_cores_on = getenv("TOTK_VIRTUAL_CORES") ? 1 : 0; return g_cores_on; }
 /* Default changed 2026-11-04 (stutter fix, PLA): with the virtual cores on, the game's task graph stalls in 60 ms
@@ -466,10 +483,13 @@ int svc_thread(int num, uint64_t *regs) {
             uint64_t y0 = now_ns();
             if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
             if (me) me->yrun_svc = me->nsvc;
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
