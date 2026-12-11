@@ -12,10 +12,10 @@ enum GameCatalog {
     // "18，19 放10后面，23 放15后面", "11，12 放18后面"), then on 2026-12-10 ("动森 放在 大金刚后面 然后是这个 然后是
     // 超级马力欧": Animal Crossing, Mario Kart 8 Deluxe and Super Mario Odyssey right after Donkey Kong Bananza);
     // Tears of the Kingdom's Nintendo Switch 2 Edition (tk2) added on 2026-12-11 ("添加ns2 王国 新游戏到 launcher"),
-    // and on 2026-12-12 the Zelda cases (Tears of the Kingdom, its Switch 2 Edition, Breath of the Wild, in that order)
-    // right after Donkey Kong Bananza ("ns1王国 和 旷野 放在大金刚 后面", "ns2的王国也放大金刚后面"); the website's GAMES
-    // and the iPhone's cases follow it
-    static let all = ["oot", "dkb", "totk", "tk2", "botw", "acnh", "mk8dx", "odyssey", "eow", "pkp", "p5r",
+    // and on 2026-12-12 the Zelda cases right after Donkey Kong Bananza, the Switch 2 Edition of Tears of the Kingdom
+    // before its Switch 1 case, then Breath of the Wild ("ns1王国 和 旷野 放在大金刚 后面", "ns2的王国也放大金刚后面",
+    // "ns2王国 放ns1前面"); the website's GAMES and the iPhone's cases follow it
+    static let all = ["oot", "dkb", "tk2", "totk", "botw", "acnh", "mk8dx", "odyssey", "eow", "pkp", "p5r",
                       "fefw", "xc3", "kirby", "mvdk", "wonder", "ssbu", "lm3", "pokesv", "pla", "ot0",
                       "ori", "unicorn", "by3", "alc", "dread", "tmnt"]
     /// The ones with an iPhone / iPad build in this repository (games/totk/ios: totk, botw, dkb, pkp; games/oot/ios;

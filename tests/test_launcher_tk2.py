@@ -33,7 +33,8 @@ def swift_list(name):
 class Case(unittest.TestCase):
     def test_beside_the_switch_1_case_on_the_mac_only(self):
         games = swift_list('all')
-        self.assertEqual(games[games.index('totk') + 1], 'tk2')
+        # right before its Switch 1 case (user 2026-12-12: "ns2王国 放ns1前面"; both after Donkey Kong Bananza)
+        self.assertEqual(games[games.index('tk2') + 1], 'totk')
         self.assertNotIn('tk2', swift_list('onIPhone'))   # no iPhone / iPad build of it
         self.assertFalse((ROOT / 'games/totk2/ios').exists())
 
