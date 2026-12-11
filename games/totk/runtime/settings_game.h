@@ -199,6 +199,7 @@ static void settings_window_for(int mode) {
  else if(mode==OUTPUT_MODE_NATIVE_5K||mode==OUTPUT_MODE_4K_TO_5K_METALFX){w=5120;h=2880;}
  else if(mode==OUTPUT_MODE_720P){w=1280;h=720;}
  else if(mode==OUTPUT_MODE_NATIVE&&!runtime_output_native(mode,&w,&h)){w=1920;h=1080;}
+ else if(mode==OUTPUT_MODE_OFF&&!runtime_output_native(mode,&w,&h)){w=1920;h=1080;}   /* the game's own canvas where it has one (tk2_canvas.h) */
  double ratio=runtime_aspect_ratio()>0?runtime_aspect_ratio():(double)w/h;
  settings_window_size(w,h,ratio);
 }
@@ -824,7 +825,12 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   OUTPUT_MODE_NATIVE_4K_METALFX,OUTPUT_MODE_NATIVE_6K};   /* the last two: VR only (game_patches_v143.c vr_big_mode) */
  for(unsigned i=0;i<sizeof order/sizeof *order;i++){
   int m=order[i];if(!(modes&1<<m))continue;unsigned nw=0,nh=0;runtime_output_native(m,&nw,&nh);
-  [res addObject:m==OUTPUT_MODE_720P?@"720p":m==OUTPUT_MODE_720P_METALFX?settings_text("720p + MetalFX 放大","720p + MetalFX upscaling"):m==OUTPUT_MODE_OFF?@"1080p":m==OUTPUT_MODE_METALFX?settings_text("1080p + MetalFX 放大","1080p + MetalFX upscaling"):
+  /* OFF / METALFX: 1080p, or the game's own canvas where runtime_output_native gives one (Tears of the Kingdom NS2's
+     2048x1152, tk2_canvas.h) */
+  [res addObject:m==OUTPUT_MODE_720P?@"720p":m==OUTPUT_MODE_720P_METALFX?settings_text("720p + MetalFX 放大","720p + MetalFX upscaling"):
+   m==OUTPUT_MODE_OFF&&nw&&nh?[NSString stringWithFormat:@(TOTK_UI("游戏原尺寸（%u×%u）","The game's own (%u×%u)")),nw,nh]:
+   m==OUTPUT_MODE_METALFX&&nw&&nh?[NSString stringWithFormat:@(TOTK_UI("%u×%u + MetalFX 放大","%u×%u + MetalFX upscaling")),nw,nh]:
+   m==OUTPUT_MODE_OFF?@"1080p":m==OUTPUT_MODE_METALFX?settings_text("1080p + MetalFX 放大","1080p + MetalFX upscaling"):
    m==OUTPUT_MODE_NATIVE_METALFX?settings_text("2K + MetalFX 放大（4K 屏）","2K + MetalFX upscaling (4K screens)"):
    m==OUTPUT_MODE_4K_TO_5K_METALFX?settings_text("4K + MetalFX 放大到 5K","4K + MetalFX to 5K"):
    m==OUTPUT_MODE_NATIVE_5K?settings_text("原生 5K（5120×2880）","Native 5K (5120×2880)"):

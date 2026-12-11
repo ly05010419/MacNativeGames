@@ -77,6 +77,7 @@ static void output_initialize(void) {
 #endif
 }
 #endif
+#ifndef GAME_TOTK2   /* the NS2 Edition's resolution: tk2_canvas.h */
 int runtime_output_res(unsigned *w, unsigned *h) {
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
     pthread_once(&output_once,output_initialize);
@@ -86,7 +87,9 @@ int runtime_output_res(unsigned *w, unsigned *h) {
     (void)w; (void)h; return 0;
 #endif
 }
+#endif
 int runtime_render_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }   /* no larger scene size for the heaps (romfs.c) */
+#ifndef GAME_TOTK2
 uint64_t runtime_output_res_extra_bytes(void) {
 #ifdef GAME_DKB
     unsigned w,h;
@@ -103,6 +106,7 @@ uint64_t runtime_output_size_current(void) {
     return 1920ull|(1080ull<<32);
 #endif
 }
+#endif
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
 int runtime_output_size_set(unsigned w,unsigned h) {
     unsigned mw,mh;uint64_t *p=atomic_load(&output_page);
@@ -121,6 +125,7 @@ int runtime_aspect_toggle(void) { return 0; }
 float runtime_aspect_now(void) { return 0; }
 int runtime_aspect_step(void) { return -1; }   /* the settings panel selects the ratio */
 void runtime_aspect_view(double w, double h) { (void)w; (void)h; }
+#ifndef GAME_TOTK2   /* the NS2 Edition's: tk2_canvas.h */
 int runtime_output_modes(void) { return 0; }
 int runtime_output_mode(void) { return OUTPUT_MODE_OFF; }
 int runtime_output_mode_set(int mode) { (void)mode; return 0; }
@@ -129,6 +134,7 @@ int runtime_output_native(int mode, unsigned *w, unsigned *h) { (void)mode; (voi
    compiled for every game but Bananza and Pokopia) finds none and leaves the picture as it is. */
 int runtime_output_canvas_max(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
 int runtime_output_canvas_set(unsigned w, unsigned h) { (void)w; (void)h; return 0; }
+#endif
 int runtime_aspect_set_ratio(float r) {
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
     if(!isfinite(r)||r<0.5f||r>8)return 0;

@@ -93,6 +93,9 @@ NS2 = {'0400A3A01EE4C000': dict(version='pkp', folder=POKOPIA, update='655360', 
                                 depth_mode='minus-w', defines=['-DGAME_TOTK2=1', '-DGAME_NS2=1'], own_translator=True)}
 for _g in NS2.values():
     VERSIONS[_g['version']] = json.loads((_g['folder'] / 'assets' / _g['expected']).read_text())
+# The heap overlays of a Switch 2 game's larger canvases (scripts/make_output_res_overlay.py --version <v> <size>):
+# Bananza's 2K and 4K; the NS2 Edition's 4K only, its own heaps hold 2560x1440 (games/totk/runtime/tk2_canvas.h).
+NS2_OUTPUT_OVERLAYS = {'dkb': ('2560x1440', '3840x2160'), 'tk2': ('3840x2160',)}
 APPS['pkp'] = ('Pokémon Pokopia', 'org.macnativegames.pokopia', 'Pokopia')
 APPS['dkb'] = ('Donkey Kong Bananza', 'org.macnativegames.bananza', 'Bananza')
 APPS['tk2'] = ('Tears of the Kingdom NS2', 'org.macnativegames.totk2', 'TOTK2')   # its own app and data: never the Switch 1 app's
@@ -3131,10 +3134,9 @@ def main_ns2(args, dump):
     ns2_shared_fonts(tree / 'extracted/firmware/shared-fonts', shared_fonts)
     step_code_ns2(tree, dump, g, env, logs, app=out if out.suffix == '.app' else None)
     step_aoc_ns2(tree, dump, g, logs)
-    if v == 'dkb':
-        for size in ('2560x1440', '3840x2160'):
-            run([py, 'scripts/make_output_res_overlay.py', size, '--version', v],
-                logs / f'output_res_overlay-{v}-{size}.log', cwd=tree, env=env)
+    for size in NS2_OUTPUT_OVERLAYS.get(v, ()):
+        run([py, 'scripts/make_output_res_overlay.py', size, '--version', v],
+            logs / f'output_res_overlay-{v}-{size}.log', cwd=tree, env=env)
     # a Switch 2 dump has no Control data: an original icon, the game's name on its colours, never Nintendo's image (user
     # 2026-12-01: "开源部分 不要有侵权资源", "生成原创图标")
     icon_spec = g['folder'] / 'assets/app-icon-original.json'

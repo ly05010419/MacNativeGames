@@ -32,6 +32,14 @@ graphics creation argument (game_patches_ns2.c). This script grows only that
 pool's parent GSys heap in Product.Nin_Ounce_NVN2.HeapDef.byml.zs, by the same
 additional bytes as the runtime adds to the pool and the application budget.
 Its native GSys size is 518144 KiB; every other heap field stays byte-identical.
+
+Tears of the Kingdom NS2 (--version tk2) reads Product.Nin_Ounce_NVN2.HeapDef.byml.zs: DynamicTextureAllocatorMem
+212992 KiB, parent Graphics 403456 KiB, shipped for the game's own 2048x1152 canvas. A bigger canvas than 2560x1440 made
+the game read a null render target at main+0x4b4b20 (3440x1440 and 3840x2160, 2026-12-11, inspect runs i2/i3-canvas);
+the same formula as 1.4.3's grows both heaps by the pixel ratio above 2048x1152 (3840x2160: 536576 KiB more each, the
+game then ran its 4K canvas, run i4-canvas). The runtime reads extra_kib from this overlay's overlay.json and adds it
+to the application pool (tk2_canvas.h tk2_overlay_kib), so the two cannot drift apart; build_app.py makes only the
+3840x2160 overlay, the largest canvas the NS2 Edition's settings offer (2560x1440 fits the game's own heaps).
 """
 import argparse, hashlib, json, math, struct
 from pathlib import Path
@@ -57,7 +65,7 @@ root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('size', help='<width>x<height>, e.g. 2560x1440')
 parser.add_argument('--output-root', type=Path, default=root / 'extracted/v0/romfs-patches-out')
-parser.add_argument('--version', choices=('v0','v121','v143','dkb'), default='v0')
+parser.add_argument('--version', choices=('v0','v121','v143','dkb','tk2'), default='v0')
 parser.add_argument('--scene', help='<width>x<height> scene render size (TOTK_RENDER_RES, 1.4.3 / 1.2.1) the heaps must also hold')
 parser.add_argument('--heapdef', type=Path,
                     help='a mod\'s replacement HeapDef(.zs) to build on: its heap sizes are kept, the 2K sizes added')
@@ -68,6 +76,11 @@ if version == 'dkb':
     # Its parent GSys heap is data in this table; preserve the other heap budgets.
     HEAPDEF = 'System/HeapSize/Product.Nin_Ounce_NVN2.HeapDef.byml.zs'
     DTA_KIB, GRAPHICS_KIB = 204800, 518144
+elif version == 'tk2':
+    # The Switch 2 table, shipped for the game's own 2048x1152 canvas (the docstring).
+    HEAPDEF = 'System/HeapSize/Product.Nin_Ounce_NVN2.HeapDef.byml.zs'
+    DTA_KIB, GRAPHICS_KIB = 212992, 403456
+    BASE_W, BASE_H = 2048, 1152
 if args.output_root == root / 'extracted/v0/romfs-patches-out': args.output_root = root / f'extracted/{version}/romfs-patches-out'
 w, h = (int(v) for v in args.size.lower().split('x'))
 sw, sh = (int(v) for v in args.scene.lower().split('x')) if args.scene else (0, 0)
@@ -93,7 +106,7 @@ def sarc_members(data):
 with (root / f'extracted/{version}/romfs/romfs.bin').open('rb') as image:
     def read(path): f = files[path]; image.seek(f['offset']); b = image.read(f['size']); assert len(b) == f['size']; return b
     dictionaries = {}
-    if version != 'dkb':
+    if version not in ('dkb', 'tk2'):   # the Switch 2 table is compressed without a dictionary
         pack = zstd.decompress(read('Pack/ZsDic.pack.zs'))
         for name, (lo, hi) in sarc_members(pack).items():
             d = zstd.ZstdDict(pack[lo:hi]); dictionaries[d.dict_id] = d

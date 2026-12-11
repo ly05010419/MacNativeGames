@@ -2,8 +2,9 @@
    GAME_TOTK2): patch a module image laid out as the verified NS2 main (its runtime tables' sizes) that holds the
    verified words at every site, and check what the game's code then runs and reads. Branches are decoded here, not
    with the patch's own encoder. argv[1]: patch (default), as-shipped (the caller sets TOTK_REALTIME=0 and
-   TOTK_HIGHFPS_FIX=0), realtime-only (TOTK_HIGHFPS_FIX=0), no-fade (TOTK_FADE_FIX=0), or a refusal: mismatch-step,
-   mismatch-bounce, mismatch-fade, tail-in-use. */
+   TOTK_HIGHFPS_FIX=0), realtime-only (TOTK_HIGHFPS_FIX=0), no-fade (TOTK_FADE_FIX=0), overlay (the caller names a
+   3840x2160 tk2 heap overlay in TOTK_ROMFS_PATCHES_OUT), no-canvas (TOTK_OUTPUT_RES=0), or a refusal: mismatch-step,
+   mismatch-bounce, mismatch-fade, mismatch-canvas, mismatch-setter, tail-in-use, canvas-tail-in-use. */
 #include "runtime.h"
 #include "game_patches.h"
 #include <math.h>
@@ -34,8 +35,23 @@ static const struct { uint64_t off; uint32_t original; } SITES[] = {
     /* fade counters */
     {0x2a536c, 0x1e380008}, {0x2a5370, 0x3942792a}, {0x2a5374, 0x0b080148}, {0x2a5378, 0x39027928},
     {0x9f682c, 0x1e380008}, {0x9f6830, 0x0b080128}, {0x73b7b4, 0x1e38000a}, {0x73b840, 0x1e38000a},
+    /* canvas (tk2_canvas.h): the three words it branches, then the words the veneers rely on */
+    {0x6104c0, 0x91004008}, {0x60f0a0, 0x37a80da8}, {0x60f344, 0xd360fc64},
+    {0x6104c4, 0x52800189}, {0x6104f4, 0xf900014b}, {0x60f348, 0xf9028663}, {0x60f34c, 0x9001a4a8},
+    {0x60f0d4, 0x37a81388}, {0x60f260, 0xf9400a63}, {0x6104e8, 0x320b016b}, {0x610418, 0x29158801},
 };
-enum { STEP_SITES = 12, BOUNCE_SITES = 3 };
+enum { STEP_SITES = 12, BOUNCE_SITES = 3, FADE_SITES = 8, CANVAS_SITES = 11, CANVAS_BRANCHES = 3,
+       FADE_VENEER = BLOCK + 32, CANVAS_OWN = BLOCK + 112, CANVAS_CHECK = BLOCK + 144, CANVAS_PUBLISH = BLOCK + 208,
+       VENEERS_END = BLOCK + 256 };
+enum { CANVAS_FROM = STEP_SITES + BOUNCE_SITES + FADE_SITES };
+
+/* The graphics layer's MetalFX flags (nvn_mtl.m), which the resolution modes set. */
+static int mfx_output_flag, mfx_upscale_flag;
+int mfxup_output_enabled(void) { return mfx_output_flag; }
+void dm_gfx_set_flag(const char *name, int v) {
+    if (!strcmp(name, "mfx_output")) mfx_output_flag = v;
+    else if (!strcmp(name, "mfx_upscale")) mfx_upscale_flag = v;
+}
 
 static Module m;
 static uint32_t word_at(uint64_t off) { uint32_t w; memcpy(&w, m.base + off, 4); return w; }
@@ -49,6 +65,21 @@ static int64_t b_target(uint64_t off) {
     if ((w & 0xfc000000u) != 0x14000000u) return -1;
     int64_t imm = w & 0x3ffffff;
     if (imm & (1 << 25)) imm -= 1 << 26;
+    return (int64_t)off + imm * 4;
+}
+/* The target of a CBZ / CBNZ / TBZ / TBNZ / B.cond at off, or -1; *bit: a TBZ / TBNZ's bit, else -1. */
+static int64_t cond_target(uint64_t off, int *bit) {
+    uint32_t w = word_at(off);
+    int64_t imm;
+    *bit = -1;
+    if ((w & 0x7e000000u) == 0x34000000u || (w & 0xff000010u) == 0x54000000u) {   /* CBZ / CBNZ, B.cond: imm19 */
+        imm = (w >> 5) & 0x7ffff;
+        if (imm & (1 << 18)) imm -= 1 << 19;
+    } else if ((w & 0x7e000000u) == 0x36000000u) {                                 /* TBZ / TBNZ: imm14 */
+        imm = (w >> 5) & 0x3fff;
+        if (imm & (1 << 13)) imm -= 1 << 14;
+        *bit = (int)((w >> 31) << 5 | ((w >> 19) & 31));
+    } else return -1;
     return (int64_t)off + imm * 4;
 }
 static int64_t adrp_page(uint64_t off, unsigned *reg) {
@@ -139,7 +170,294 @@ static void check_fade(void) {
     CHECK(b_target(v + 44) == 0x9f6834, "mesh fade 2 returns to %#llx", (long long)b_target(v + 44));
     CHECK(b_target(v + 60) == 0x73b7b8, "actor fade 1 returns to %#llx", (long long)b_target(v + 60));
     CHECK(b_target(v + 76) == 0x73b844, "actor fade 2 returns to %#llx", (long long)b_target(v + 76));
-    for (uint64_t i = v + 80; i < DATA_PAGE; i++) if (m.base[i]) { CHECK(0, "a byte past the veneers at main+%#llx", (unsigned long long)i); break; }
+    for (uint64_t i = v + 80; i < CANVAS_OWN; i++) if (m.base[i]) { CHECK(0, "a byte past the fade veneer at main+%#llx", (unsigned long long)i); break; }
+}
+
+static int empty(uint64_t from, uint64_t to) {
+    for (uint64_t i = from; i < to; i++) if (m.base[i]) return 0;
+    return 1;
+}
+/* The canvas veneers (tk2_canvas.h patch_canvas): the setter's entry main+0x6104c0, the game's "publish?" test
+   main+0x60f0a0 and its publication main+0x60f344 go through them, each veneer's adrp names the data page, and every
+   other word they rely on stays. What they do is run below (game_set_canvas, game_frame). */
+static void check_canvas(void) {
+    static const struct { uint64_t site, veneer; unsigned adrp_at, reg; uint64_t back, end; } V[] = {
+        {0x6104c0, CANVAS_OWN, 12, 10, 0x6104c4, CANVAS_OWN + 24},
+        {0x60f0a0, CANVAS_CHECK, 0, 9, 0x60f0a4, CANVAS_CHECK + 60},
+        {0x60f344, CANVAS_PUBLISH, 0, 9, 0x60f34c, CANVAS_PUBLISH + 48},
+    };
+    for (unsigned i = 0; i < 3; i++) {
+        unsigned reg = 99;
+        CHECK(b_target(V[i].site) == (int64_t)V[i].veneer, "main+%#llx: %#x is not a B to its veneer", (unsigned long long)V[i].site, word_at(V[i].site));
+        CHECK(adrp_page(V[i].veneer + V[i].adrp_at, &reg) == DATA_PAGE && reg == V[i].reg, "veneer at main+%#llx: adrp %#x",
+              (unsigned long long)V[i].veneer, word_at(V[i].veneer + V[i].adrp_at));
+        CHECK(b_target(V[i].end - 4) == (int64_t)V[i].back, "veneer at main+%#llx ends with a B to %#llx", (unsigned long long)V[i].veneer,
+              (long long)b_target(V[i].end - 4));
+        CHECK(empty(V[i].end, i < 2 ? V[i + 1].veneer : DATA_PAGE), "a byte past the veneer at main+%#llx", (unsigned long long)V[i].veneer);
+    }
+    check_unchanged(CANVAS_FROM + CANVAS_BRANCHES, CANVAS_FROM + CANVAS_SITES, "canvas");
+}
+
+static uint64_t pack(unsigned w, unsigned h) { return (uint64_t)h << 32 | w; }
+static uint64_t page_u64(unsigned off) { uint64_t v; memcpy(&v, m.base + DATA_PAGE + off, 8); return v; }
+static _Alignas(16) uint8_t display_config[0x600];   /* the game's display configuration (the graphics system's +0xd8) */
+static _Alignas(16) uint32_t setter_arg[2];          /* what the game hands its setter in x1: {w, h} */
+
+/* A small AArch64 interpreter for the canvas veneers: only the instructions they use, anything else fails the test. It
+   runs from a veneer's first word until a B leaves the veneer block and gives that target (a main offset). Loads and
+   stores reach only the data page, the display configuration and the setter's argument. */
+typedef struct { uint64_t x[32]; int z; } Cpu;   /* x[31] reads as zero (xzr); the veneers use no sp */
+static void cpu_fill(Cpu *c) { for (unsigned i = 0; i < 32; i++) c->x[i] = i < 31 ? 0x5a5a5a5a00000000ULL + i : 0; c->z = 0; }
+static int mem_ok(uint64_t a, unsigned n) {
+    const uintptr_t page = (uintptr_t)m.base + DATA_PAGE;
+    return (a >= page && a + n <= page + 0x4000) || (a >= (uintptr_t)display_config && a + n <= (uintptr_t)display_config + sizeof display_config) ||
+           (a >= (uintptr_t)setter_arg && a + n <= (uintptr_t)setter_arg + sizeof setter_arg);
+}
+static int bitmask32(uint32_t w, uint32_t *mask) {   /* a 32-bit logical immediate (N = 0) */
+    unsigned n = w >> 22 & 1, immr = w >> 16 & 63, imms = w >> 10 & 63, not_imms = ~imms & 63;
+    int len = -1;
+    for (int i = 5; i >= 0; i--) if (not_imms >> i & 1) { len = i; break; }
+    if (n || len < 1) return 0;
+    unsigned esize = 1u << len, levels = esize - 1, sbits = imms & levels, r = immr & levels;
+    if (sbits == levels) return 0;
+    uint64_t emask = esize == 64 ? ~0ULL : (1ULL << esize) - 1, elem = (1ULL << (sbits + 1)) - 1;
+    elem = (elem >> r | elem << (esize - r)) & emask;
+    uint32_t out = 0;
+    for (unsigned at = 0; at < 32; at += esize) out |= (uint32_t)(elem << at);
+    *mask = out; return 1;
+}
+static int64_t run_veneer(Cpu *c, int64_t from) {
+    uint64_t pc = (uintptr_t)m.base + (uint64_t)from;
+    for (unsigned step = 0; step < 64; step++) {
+        const uint64_t off = pc - (uintptr_t)m.base;
+        if (off < CANVAS_OWN || off >= VENEERS_END) { CHECK(0, "a canvas veneer ran outside its block at main+%#llx", (unsigned long long)off); return -1; }
+        const uint32_t w = word_at(off);
+        const unsigned rd = w & 31, rn = w >> 5 & 31, rm = w >> 16 & 31;
+        uint64_t next = pc + 4;
+        if ((w & 0xfc000000u) == 0x14000000u) {                                   /* b */
+            const int64_t to = b_target(off);
+            if (to < CANVAS_OWN || to >= VENEERS_END) return to;
+            next = (uintptr_t)m.base + (uint64_t)to;
+        } else if ((w & 0x9f000000u) == 0x90000000u) {                            /* adrp */
+            unsigned reg; c->x[rd] = (uintptr_t)m.base + (uint64_t)adrp_page(off, &reg);
+        } else if ((w & 0xffc00000u) == 0x91000000u && rn != 31 && rd != 31) {    /* add xd, xn, #imm */
+            c->x[rd] = c->x[rn] + (w >> 10 & 0xfff);
+        } else if (((w & 0xffc00000u) == 0xf9400000u || (w & 0xffc00000u) == 0xf9000000u) && rn != 31) {   /* ldr / str x, [xn, #imm] */
+            const uint64_t a = c->x[rn] + (uint64_t)(w >> 10 & 0xfff) * 8;
+            if (!mem_ok(a, 8)) { CHECK(0, "a canvas veneer reached %#llx at main+%#llx", (unsigned long long)a, (unsigned long long)off); return -1; }
+            if (w & 0x00400000u) { if (rd != 31) memcpy(&c->x[rd], (void *)(uintptr_t)a, 8); }
+            else memcpy((void *)(uintptr_t)a, &c->x[rd], 8);
+        } else if ((w & 0x7e000000u) == 0x34000000u || (w & 0x7e000000u) == 0x36000000u || (w & 0xff000010u) == 0x54000000u) {
+            int bit; const int64_t to = cond_target(off, &bit);
+            int take;
+            if ((w & 0x7e000000u) == 0x34000000u) {                                /* cbz / cbnz */
+                const uint64_t v = w >> 31 ? c->x[rd] : (uint32_t)c->x[rd];
+                take = (w >> 24 & 1) ? v != 0 : v == 0;
+            } else if ((w & 0x7e000000u) == 0x36000000u) {                         /* tbz / tbnz */
+                take = (int)(c->x[rd] >> bit & 1) == (int)(w >> 24 & 1);
+            } else {                                                               /* b.eq / b.ne */
+                if ((w & 15) > 1) { CHECK(0, "condition %u at main+%#llx", w & 15, (unsigned long long)off); return -1; }
+                take = (w & 15) ? !c->z : c->z;
+            }
+            if (take) next = (uintptr_t)m.base + (uint64_t)to;
+        } else if ((w & 0xffc0001fu) == 0xf100001fu) {                            /* cmp xn, #imm */
+            c->z = c->x[rn] == (w >> 10 & 0xfff);
+        } else if ((w & 0xffe0fc1fu) == 0xeb00001fu) {                            /* cmp xn, xm */
+            c->z = c->x[rn] == c->x[rm];
+        } else if ((w & 0xff800000u) == 0x32000000u && rd != 31) {                /* orr wd, wn, #imm */
+            uint32_t mask;
+            if (!bitmask32(w, &mask)) { CHECK(0, "logical immediate %#x", w); return -1; }
+            c->x[rd] = (uint32_t)c->x[rn] | mask;
+        } else if ((w & 0xffe00000u) == 0xaa000000u) {                            /* orr xd, xn, xm, lsl #s (mov) */
+            const uint64_t v = (rn == 31 ? 0 : c->x[rn]) | c->x[rm] << (w >> 10 & 63);
+            if (rd != 31) c->x[rd] = v;
+        } else if ((w & 0xffc0fc00u) == 0xd340fc00u) {                            /* lsr xd, xn, #s (ubfm, imms 63) */
+            c->x[rd] = c->x[rn] >> (w >> 16 & 63);
+        } else { CHECK(0, "an instruction the canvas veneers do not use: %#x at main+%#llx", w, (unsigned long long)off); return -1; }
+        c->x[31] = 0;
+        pc = next;
+    }
+    CHECK(0, "a canvas veneer ran 64 instructions from main+%#llx", (unsigned long long)from);
+    return -1;
+}
+static void only_changed(const Cpu *before, const Cpu *after, uint32_t allowed, const char *what) {
+    for (unsigned i = 0; i < 31; i++)
+        if (!(allowed >> i & 1)) CHECK(before->x[i] == after->x[i], "%s changed x%u", what, i);
+}
+
+/* The game's side of its display configuration, as main+0x6104c0 and main+0x60f000 do it (the words SITES holds); each
+   part goes through the veneer the patch put at its word, or runs the game's own word where there is none. */
+static uint64_t cfg_u64(unsigned off) { uint64_t v; memcpy(&v, display_config + off, 8); return v; }
+static void cfg_set(unsigned off, uint64_t v) { memcpy(display_config + off, &v, 8); }
+static uint32_t cfg_flags(void) { uint32_t f; memcpy(&f, display_config + 8, 4); return f; }
+static void cfg_flags_set(uint32_t f) { memcpy(display_config + 8, &f, 4); }
+static uint32_t crop_w, crop_h;
+static unsigned publications;
+
+/* main+0x6104c0 (x0 the configuration, x1 -> {w, h}, w2 = 0: display 0), as its two callers call it. */
+static void game_set_canvas(unsigned w, unsigned h) {
+    setter_arg[0] = w; setter_arg[1] = h;
+    if (b_target(0x6104c0) >= 0) {
+        Cpu c; cpu_fill(&c);
+        c.x[0] = (uintptr_t)display_config; c.x[1] = (uintptr_t)setter_arg; c.x[2] = 0;
+        const Cpu before = c;
+        CHECK(run_veneer(&c, b_target(0x6104c0)) == 0x6104c4, "the own veneer does not return to the setter");
+        CHECK(c.x[8] == (uintptr_t)display_config + 0x10, "the own veneer's add x8, x0, #0x10: %#llx", (unsigned long long)c.x[8]);
+        only_changed(&before, &c, 1u << 8 | 1u << 9 | 1u << 10, "the own veneer");
+    }
+    const uint64_t size = pack(w, h);
+    if (cfg_u64(0x10) != size) { cfg_set(0x10, size); cfg_flags_set(cfg_flags() | 1u << 21); }   /* 0x6104d4..0x6104f4 */
+}
+/* One frame of main+0x60f000 from its "publish?" test on: main+0x60f0a0, the publication part (0x60f254, 0x60f0d0,
+   0x60f0d4, 0x60f344 or the scaled output 0x60f400) and the crop it hands main+0x610404. */
+static void game_frame(void) {
+    uint32_t w8 = cfg_flags();
+    int64_t next;
+    if (b_target(0x60f0a0) >= 0) {
+        Cpu c; cpu_fill(&c);
+        c.x[8] = w8; c.x[19] = (uintptr_t)display_config;
+        const Cpu before = c;
+        next = run_veneer(&c, b_target(0x60f0a0));
+        only_changed(&before, &c, 1u << 8 | 1u << 9 | 1u << 10 | 1u << 11, "the check veneer");
+        CHECK((c.x[8] | 1u << 21) == (w8 | 1u << 21), "the check veneer changed flags other than bit 21: %#llx from %#x", (unsigned long long)c.x[8], w8);
+        w8 = (uint32_t)c.x[8];
+    } else next = w8 >> 21 & 1 ? 0x60f254 : 0x60f0a4;
+    uint64_t x3; uint32_t w9;
+    if (next == 0x60f254) {
+        w9 = w8 & ~(1u << 21); cfg_flags_set(w9);
+        CHECK(!(w8 >> 20 & 1), "the per-display path (bit 20) is not modelled");
+        x3 = cfg_u64(0x10);
+    } else { CHECK(next == 0x60f0a4, "the check veneer went to %#llx", (long long)next); x3 = 0; w9 = w8; }
+    if (w9 >> 4 & 1) {   /* the scaled output: +0x518, past the publication veneer (it enters at 0x60f348) */
+        x3 = cfg_u64(0x518); cfg_set(0x508, x3);
+        crop_w = (uint32_t)x3; crop_h = (uint32_t)(x3 >> 32); publications++;
+        return;
+    }
+    if (!(w8 >> 21 & 1)) return;
+    uint64_t x4;
+    if (b_target(0x60f344) >= 0) {
+        Cpu c; cpu_fill(&c);
+        c.x[3] = x3; c.x[19] = (uintptr_t)display_config;
+        const Cpu before = c;
+        CHECK(run_veneer(&c, b_target(0x60f344)) == 0x60f34c, "the publication veneer does not return to main+0x60f34c");
+        only_changed(&before, &c, 1u << 3 | 1u << 4 | 1u << 9 | 1u << 10, "the publication veneer");
+        x3 = c.x[3]; x4 = c.x[4];
+        CHECK(cfg_u64(0x508) == x3, "published %#llx, crop %#llx", (unsigned long long)cfg_u64(0x508), (unsigned long long)x3);
+    } else { x4 = x3 >> 32; cfg_set(0x508, x3); }
+    crop_w = (uint32_t)x3; crop_h = (uint32_t)x4; publications++;
+}
+/* A frame, then what the game draws at (+0x10), publishes (+0x508) and crops to; a second frame publishes nothing. */
+static void expect_frame(unsigned w, unsigned h, int publishes, const char *what) {
+    const unsigned before = publications;
+    game_frame();
+    CHECK(publications == before + (unsigned)publishes, "%s: %u publications", what, publications - before);
+    CHECK(cfg_u64(0x10) == pack(w, h), "%s: display 0 draws at %ux%u", what, (unsigned)cfg_u64(0x10), (unsigned)(cfg_u64(0x10) >> 32));
+    if (publishes) CHECK(cfg_u64(0x508) == pack(w, h) && crop_w == w && crop_h == h, "%s: published %ux%u, crop %ux%u", what,
+                         (unsigned)cfg_u64(0x508), (unsigned)(cfg_u64(0x508) >> 32), crop_w, crop_h);
+    game_frame();
+    CHECK(publications == before + (unsigned)publishes, "%s: the next frame published again", what);
+}
+static void expect_mode(int mode, unsigned own_w, unsigned own_h, const char *what) {
+    unsigned w = 0, h = 0;
+    CHECK(runtime_output_mode() == mode, "%s: mode %d, want %d", what, runtime_output_mode(), mode);
+    CHECK(runtime_output_native(OUTPUT_MODE_OFF, &w, &h) && w == own_w && h == own_h, "%s: the game's own size %ux%u", what, w, h);
+}
+
+/* The settings panel's side (runtime.h) with the game running through the veneers: nothing before the game has set its
+   canvas; then its own size, 720p, 2K and, with the 4K heap overlay, 4K, each with MetalFX where 1.4.3 has it, and the
+   window's size up to the heaps'. Back to the game's own size after other sizes gives the size the game set (run
+   r1-res gave the previous request, 3840x2160); a size the game sets itself later is followed when its own is picked
+   and kept underneath a picked size. */
+static void check_resolution(int four_k) {
+    unsigned w = 0, h = 0, mw = 0, mh = 0;
+    CHECK(runtime_output_modes() == 0, "modes before the game set its canvas: %#x", runtime_output_modes());
+    CHECK(!runtime_output_mode_set(OUTPUT_MODE_NATIVE) && !runtime_output_mode_set(OUTPUT_MODE_OFF), "a mode set before the game set its canvas");
+    CHECK(page_u64(32) == 0, "a request before the game set its canvas");
+    cfg_flags_set(0x2c43);   /* the flags of the field save (i4-canvas) */
+    game_set_canvas(2048, 1152);   /* the configuration's start (main+0x94e320) */
+    CHECK(page_u64(48) == pack(2048, 1152), "the game's own size on the data page: %#llx", (unsigned long long)page_u64(48));
+    expect_frame(2048, 1152, 1, "the game publishes its own canvas");
+    CHECK(runtime_output_size_current() == pack(2048, 1152), "current %#llx", (unsigned long long)runtime_output_size_current());
+    expect_mode(OUTPUT_MODE_OFF, 2048, 1152, "nothing picked");
+    const int want = 1 << OUTPUT_MODE_OFF | 1 << OUTPUT_MODE_METALFX | 1 << OUTPUT_MODE_720P | 1 << OUTPUT_MODE_720P_METALFX |
+                     1 << OUTPUT_MODE_NATIVE | 1 << OUTPUT_MODE_NATIVE_METALFX | (four_k ? 1 << OUTPUT_MODE_NATIVE_4K : 0);
+    CHECK(runtime_output_modes() == want, "modes %#x, want %#x", runtime_output_modes(), want);
+
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_NATIVE) && page_u64(32) == pack(2560, 1440) && !mfx_output_flag && !mfx_upscale_flag,
+          "2K: request %#llx, MetalFX %d %d", (unsigned long long)page_u64(32), mfx_output_flag, mfx_upscale_flag);
+    expect_frame(2560, 1440, 1, "2K");
+    expect_mode(OUTPUT_MODE_NATIVE, 2048, 1152, "2K");
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_NATIVE_METALFX) && mfx_output_flag && mfx_upscale_flag, "2K + MetalFX: MetalFX %d %d",
+          mfx_output_flag, mfx_upscale_flag);
+    expect_frame(2560, 1440, 0, "2K + MetalFX");
+    expect_mode(OUTPUT_MODE_NATIVE_METALFX, 2048, 1152, "2K + MetalFX");
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_METALFX) && page_u64(32) == 1, "the game's own + MetalFX: request %#llx", (unsigned long long)page_u64(32));
+    expect_frame(2048, 1152, 1, "the game's own + MetalFX");
+    expect_mode(OUTPUT_MODE_METALFX, 2048, 1152, "the game's own + MetalFX");
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_720P) && page_u64(32) == pack(1280, 720) && !mfx_output_flag, "720p");
+    expect_frame(1280, 720, 1, "720p");
+    expect_mode(OUTPUT_MODE_720P, 2048, 1152, "720p");
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_NATIVE_4K) == four_k, "4K offered: %d", !four_k);
+    if (four_k) { expect_frame(3840, 2160, 1, "4K"); expect_mode(OUTPUT_MODE_NATIVE_4K, 2048, 1152, "4K"); }
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_OFF) && page_u64(32) == 1 && !mfx_output_flag && !mfx_upscale_flag, "back to the game's own");
+    expect_frame(2048, 1152, 1, "back to the game's own after other sizes (r1-res)");
+    expect_mode(OUTPUT_MODE_OFF, 2048, 1152, "back to the game's own");
+    CHECK(!runtime_output_mode_set(OUTPUT_MODE_NATIVE_5K) && !runtime_output_mode_set(OUTPUT_MODE_4K_TO_5K_METALFX), "5K offered");
+
+    game_set_canvas(1920, 1080);   /* the game's mode change (main+0x60f2fc) while its own size is picked */
+    expect_frame(1920, 1080, 1, "a size the game sets itself, its own picked");
+    expect_mode(OUTPUT_MODE_OFF, 1920, 1080, "the game's new own size");
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_NATIVE), "2K again");
+    expect_frame(2560, 1440, 1, "2K again");
+    game_set_canvas(1920, 1080);   /* the same own size set again: the setter changes display 0 back, the pick stays */
+    expect_frame(2560, 1440, 1, "the game's own size set again under 2K");
+    expect_mode(OUTPUT_MODE_NATIVE, 1920, 1080, "2K over the game's own");
+    game_set_canvas(2560, 1440);   /* the game's own size now equal to the pick: nothing to publish */
+    expect_frame(2560, 1440, 0, "the game's own size equal to the pick");
+    expect_mode(OUTPUT_MODE_NATIVE, 2560, 1440, "2K picked, the game's own the same size");
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_OFF), "the game's own, now 2560x1440");
+    expect_frame(2560, 1440, 0, "the game's own equal to what it draws");
+    expect_mode(OUTPUT_MODE_OFF, 2560, 1440, "the game's own, 2560x1440");
+
+    /* the scaled output (flags bit 4, main+0x60f400, relative to display 0): the game's own publication. Under a size
+       already drawn at it stays, as without a pick; a pick made meanwhile comes once the bit is clear. */
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_720P), "720p before the scaled output");
+    expect_frame(1280, 720, 1, "720p before the scaled output");
+    cfg_set(0x518, pack(960, 540)); cfg_flags_set(cfg_flags() | 1u << 4);
+    unsigned before = publications;
+    game_frame();
+    CHECK(publications == before + 1 && crop_w == 960 && crop_h == 540 && cfg_u64(0x10) == pack(1280, 720),
+          "the scaled output: crop %ux%u, display 0 %#llx", crop_w, crop_h, (unsigned long long)cfg_u64(0x10));
+    cfg_flags_set(cfg_flags() & ~(1u << 4));
+    expect_frame(1280, 720, 0, "the game's scaled output under 720p");
+    CHECK(crop_w == 960 && crop_h == 540, "the game's scaled output replaced: crop %ux%u", crop_w, crop_h);
+    cfg_flags_set(cfg_flags() | 1u << 4);
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_NATIVE), "2K during the scaled output");
+    before = publications;
+    game_frame();
+    CHECK(publications == before + 1 && crop_w == 960 && cfg_u64(0x10) == pack(1280, 720), "a pick during the scaled output went in");
+    cfg_flags_set(cfg_flags() & ~(1u << 4));
+    expect_frame(2560, 1440, 1, "2K once the scaled output is over");
+
+    CHECK(runtime_output_canvas_max(&mw, &mh) && mw == (four_k ? 3840u : 2560u) && mh == (four_k ? 2160u : 1440u),
+          "window canvas at most %ux%u", mw, mh);
+    CHECK(runtime_output_canvas_set(1600, 900) && page_u64(32) == pack(1600, 900) && !mfx_output_flag, "the window's 1600x900");
+    expect_frame(1600, 900, 1, "the window's 1600x900");
+    CHECK(runtime_output_mode() == -1, "the window's 1600x900: mode %d", runtime_output_mode());
+    CHECK(!runtime_output_canvas_set(mw + 16, mh) && !runtime_output_canvas_set(320, 180), "a canvas outside 640x360..%ux%u", mw, mh);
+    CHECK(runtime_output_res(&w, &h) && w == mw && h == mh, "capacity %ux%u", w, h);
+    CHECK(runtime_output_res_extra_bytes() == (four_k ? 536576ULL << 10 : 0), "pool grows by %llu bytes",
+          (unsigned long long)runtime_output_res_extra_bytes());
+}
+
+/* TOTK_OUTPUT_RES=0: the game's own words run, and the panel offers nothing. */
+static void check_no_canvas(void) {
+    unsigned w = 0, h = 0;
+    cfg_flags_set(0x2c43);
+    game_set_canvas(2048, 1152);
+    expect_frame(2048, 1152, 1, "the game's own words");
+    CHECK(page_u64(48) == 0 && runtime_output_modes() == 0 && !runtime_output_res(&w, &h) && !runtime_output_canvas_max(&w, &h) &&
+          runtime_output_res_extra_bytes() == 0 && !runtime_output_mode_set(OUTPUT_MODE_NATIVE), "TOTK_OUTPUT_RES=0 offers a resolution");
 }
 
 int main(int argc, char **argv) {
@@ -155,7 +473,10 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "mismatch-step")) memcpy(m.base + 0x35845c, &odd, 4);
     if (!strcmp(mode, "mismatch-bounce")) memcpy(m.base + 0x44c518, &odd, 4);
     if (!strcmp(mode, "mismatch-fade")) memcpy(m.base + 0x9f6830, &odd, 4);
+    if (!strcmp(mode, "mismatch-canvas")) memcpy(m.base + 0x60f260, &odd, 4);
     if (!strcmp(mode, "tail-in-use")) m.base[BLOCK + 40] = 1;
+    if (!strcmp(mode, "canvas-tail-in-use")) m.base[CANVAS_PUBLISH + 20] = 1;
+    if (!strcmp(mode, "mismatch-setter")) memcpy(m.base + 0x6104f4, &odd, 4);
     runtime_game_patches(&m);
 
     if (!strcmp(mode, "as-shipped")) {
@@ -166,17 +487,28 @@ int main(int argc, char **argv) {
         CHECK(v[0] == 0 && v[1] == 0 && v[2] == 0, "the data page was written");
     } else if (!strcmp(mode, "realtime-only")) {
         check_frame_step();
-        check_unchanged(STEP_SITES, sizeof SITES / sizeof *SITES, "TOTK_HIGHFPS_FIX=0");
-        CHECK(tail_empty(), "TOTK_HIGHFPS_FIX=0 wrote veneers");
+        check_unchanged(STEP_SITES, CANVAS_FROM, "TOTK_HIGHFPS_FIX=0");
+        CHECK(empty(BLOCK, CANVAS_OWN), "TOTK_HIGHFPS_FIX=0 wrote the high-FPS veneers");
+        check_canvas();
     } else if (!strcmp(mode, "no-fade")) {
         check_frame_step();
         check_bounce();
-        check_unchanged(STEP_SITES + BOUNCE_SITES, sizeof SITES / sizeof *SITES, "TOTK_FADE_FIX=0");
-        for (uint64_t i = BLOCK + 32; i < DATA_PAGE; i++) if (m.base[i]) { CHECK(0, "TOTK_FADE_FIX=0 wrote the fade veneer"); break; }
+        check_unchanged(STEP_SITES + BOUNCE_SITES, CANVAS_FROM, "TOTK_FADE_FIX=0");
+        CHECK(empty(FADE_VENEER, CANVAS_OWN), "TOTK_FADE_FIX=0 wrote the fade veneer");
+        check_canvas();
+    } else if (!strcmp(mode, "no-canvas")) {
+        check_frame_step();
+        check_bounce();
+        check_fade();
+        check_unchanged(CANVAS_FROM, sizeof SITES / sizeof *SITES, "TOTK_OUTPUT_RES=0");
+        CHECK(empty(CANVAS_OWN, DATA_PAGE), "TOTK_OUTPUT_RES=0 wrote the canvas veneers");
+        check_no_canvas();
     } else {
         check_frame_step();
         check_bounce();
         check_fade();
+        check_canvas();
+        check_resolution(!strcmp(mode, "overlay"));
     }
     printf("%u failures; %s\n", failures, mode);
     return failures != 0;

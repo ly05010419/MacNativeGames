@@ -9,9 +9,23 @@ compiled without game files against a module image laid out as the NS2 main that
 - The trampoline check and the fade counters: 1.4.3's high-frame-rate fixes at the NS2 Edition's own sites, in veneers
   in the patch-area tail. Checked: every site and veneer word, and the branch back.
 - Cloth and hair get no patch: the NS2 Edition's clock already includes the frame ratio (the header's comment).
-- TOTK_REALTIME=0, TOTK_HIGHFPS_FIX=0 and TOTK_FADE_FIX=0 leave what they cover as shipped; a module whose code
-  differs, or whose veneer space is in use, is refused."""
+- The settings panel's resolution (tk2_canvas.h; user 2026-12-11: "[分辨率 1080p, 画面比例 16:9] 为什么 不能调整？"): the
+  game's display-0 setter, its "publish?" test and its publication go through three veneers, so the game's own size is
+  what the game sets and a requested canvas is published by the game's own code on its own thread. Checked: the
+  branches, the words they rely on, and what the veneers do, run by a small interpreter of the instructions they use
+  (any other fails) against the game's flow at those words: no register they do not own changes, the game draws at,
+  publishes and crops to each picked size once, back to its own size after other sizes (run r1-res had read the
+  previous request back as the game's own), a size the game sets later followed or kept under a pick, and the scaled
+  output (flags bit 4) left to the game. The modes the panel gets: nothing before the game set its canvas, then its own
+  2048x1152, 720p and 2K (with MetalFX as on 1.4.3), and 4K only with the 3840x2160 heap overlay build_app.py makes (the
+  game's own heaps crashed above 2560x1440; with the overlay its 4K canvas ran, run i4-canvas), whose extra_kib grows
+  the application pool.
+- TOTK_REALTIME=0, TOTK_HIGHFPS_FIX=0, TOTK_FADE_FIX=0 and TOTK_OUTPUT_RES=0 leave what they cover as shipped; a module
+  whose code differs, or whose veneer space is in use, is refused."""
 from pathlib import Path
+import ast
+import json
+import math
 import os
 import shutil
 import subprocess
@@ -21,7 +35,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 TOTK = ROOT / 'games/totk'
-SWITCHES = ('TOTK_REALTIME', 'TOTK_HIGHFPS_FIX', 'TOTK_FADE_FIX', 'TOTK_EXCL_ACQUIRE')
+SWITCHES = ('TOTK_REALTIME', 'TOTK_HIGHFPS_FIX', 'TOTK_FADE_FIX', 'TOTK_EXCL_ACQUIRE', 'TOTK_OUTPUT_RES',
+            'TOTK_ROMFS_PATCHES_OUT')
+OVERLAY_SCRIPT = TOTK / 'scripts/make_output_res_overlay.py'
+TK2_4K_EXTRA_KIB = 536576   # make_output_res_overlay.py --version tk2 3840x2160 (run i4-canvas, 2026-12-11)
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'the runtime builds on macOS')
@@ -51,7 +68,9 @@ class Tk2Patches(unittest.TestCase):
     def run_mode(self, mode, **env):
         environment = {k: v for k, v in os.environ.items() if k not in SWITCHES}
         environment.update(env)
-        return subprocess.run([str(self.executable), mode], capture_output=True, text=True, env=environment, timeout=60)
+        # in an empty folder: the runtime looks for the heap overlay under extracted/tk2/romfs-patches-out by default
+        return subprocess.run([str(self.executable), mode], capture_output=True, text=True, env=environment, timeout=60,
+                              cwd=self.directory.name)
 
     def assert_passes(self, mode, **env):
         result = self.run_mode(mode, **env)
@@ -64,11 +83,46 @@ class Tk2Patches(unittest.TestCase):
         self.assertIn('real-time frame step: producer and second path at 9 guarded words', result.stderr)
         self.assertIn('trampoline check at the game\'s own 60 Hz scale', result.stderr)
         self.assertIn('fade counters at least 1 at 4 sites', result.stderr)
+        self.assertIn('resolution: up to 2560x1440 (the game\'s own heaps; no 3840x2160 heap overlay in this app)', result.stderr)
+        self.assertIn('canvas: the settings panel picks it up to 2560x1440', result.stderr)
+
+    def overlay(self, **record):
+        """A 3840x2160 heap overlay's folder, its overlay.json written as make_output_res_overlay.py writes it."""
+        root = Path(tempfile.mkdtemp(dir=self.directory.name))
+        (root / '3840x2160').mkdir()
+        fields = dict(script='make_output_res_overlay.py', script_sha256='0' * 64, version='tk2', size='3840x2160',
+                      scene=None, extra_kib=TK2_4K_EXTRA_KIB, heapdef=None, heapdef_sha256=None)
+        fields.update(record)
+        (root / '3840x2160/overlay.json').write_text(json.dumps(fields, indent=2) + '\n')
+        return str(root)
+
+    def test_4k_with_the_heap_overlay(self):
+        """With the build's 3840x2160 overlay the panel offers 4K and the pool grows by its extra_kib; another game's
+        overlay is not taken for it."""
+        result = self.assert_passes('overlay', TOTK_ROMFS_PATCHES_OUT=self.overlay())
+        self.assertIn('resolution: up to 3840x2160 (the 3840x2160 heap overlay)', result.stderr)
+        result = self.assert_passes('patch', TOTK_ROMFS_PATCHES_OUT=self.overlay(version='dkb'))
+        self.assertIn('is not a tk2 heap overlay; the game\'s own heaps', result.stderr)
+
+    def test_the_overlay_script_writes_what_the_runtime_reads(self):
+        """The runtime reads "version" and "extra_kib" from the overlay.json the script writes (json.dumps, indent 2),
+        and the script's tk2 heaps grow by the 1.4.3 formula over the game's own 2048x1152: 536576 KiB for 4K."""
+        source = OVERLAY_SCRIPT.read_text()
+        for text in ("elif version == 'tk2':", 'DTA_KIB, GRAPHICS_KIB = 212992, 403456', 'BASE_W, BASE_H = 2048, 1152',
+                     'version=version', 'extra_kib=extra', 'indent=2) + '):
+            self.assertIn(text, source)
+        function = next(node for node in ast.parse(source).body
+                        if isinstance(node, ast.FunctionDef) and node.name == 'extra_kib')
+        space = dict(math=math, BASE_W=2048, BASE_H=1152, DTA_KIB=212992, SCENE_W=1600, SCENE_H=900)
+        exec(compile(ast.Module([function], []), str(OVERLAY_SCRIPT), 'exec'), space)
+        self.assertEqual(space['extra_kib'](3840, 2160), TK2_4K_EXTRA_KIB)
+        self.assertEqual(space['extra_kib'](2048, 1152), 0)
 
     def test_the_switches_leave_the_game_as_shipped(self):
-        self.assert_passes('as-shipped', TOTK_REALTIME='0', TOTK_HIGHFPS_FIX='0')
+        self.assert_passes('as-shipped', TOTK_REALTIME='0', TOTK_HIGHFPS_FIX='0', TOTK_OUTPUT_RES='0')
         self.assert_passes('realtime-only', TOTK_HIGHFPS_FIX='0')
         self.assert_passes('no-fade', TOTK_FADE_FIX='0')
+        self.assert_passes('no-canvas', TOTK_OUTPUT_RES='0')
 
     def test_code_that_differs_is_refused(self):
         """One word differs at a site of each patch, or the veneer space holds a byte: the game stops before anything
@@ -76,7 +130,10 @@ class Tk2Patches(unittest.TestCase):
         for mode, message in (('mismatch-step', 'frame-step code differs from verified 1.4.3'),
                               ('mismatch-bounce', 'trampoline check differs from verified 1.4.3'),
                               ('mismatch-fade', 'fade code differs from verified 1.4.3'),
-                              ('tail-in-use', 'fade veneer space in use')):
+                              ('mismatch-canvas', 'display-configuration code differs from verified 1.4.3'),
+                              ('mismatch-setter', 'display-configuration code differs from verified 1.4.3'),
+                              ('tail-in-use', 'fade veneer space in use'),
+                              ('canvas-tail-in-use', 'canvas veneer space in use')):
             with self.subTest(mode):
                 result = self.run_mode(mode)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)

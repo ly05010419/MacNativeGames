@@ -257,6 +257,12 @@ def check_work_files(tree, data, version):
         if not image.is_file() or sha256(image) != digest:
             raise BuildError(f'{image}: not the app\'s {name} module, so the work folder {tree.parent} cannot make its '
                              f'startup shaders (pass --work <the work folder of the app\'s build>)')
+    check_work_romfs(tree, data, version, 'its startup shaders')
+
+
+def check_work_romfs(tree, data, version, what):
+    """The work folder's RomFS is the app's: the SHA-256 its extraction verified (index.json) and its size, as the game
+    data folder names them (not hashed again)."""
     romfs, want = tree / f'extracted/{version}/romfs', config(data / 'romfs-config.txt')
     try:
         index = json.loads((romfs / 'index.json').read_text())
@@ -266,7 +272,39 @@ def check_work_files(tree, data, version):
         same = False
     if not same:
         raise BuildError(f'{romfs}: not the RomFS of the app (or not extracted there), so the work folder {tree.parent} '
-                         f'cannot make its startup shaders (pass --work <the work folder of the app\'s build>)')
+                         f'cannot make {what} (pass --work <the work folder of the app\'s build>)')
+
+
+def prepare_ns2_overlays(tree, data, res, version, logs, env):
+    """A Switch 2 game's larger-canvas heap overlays (build_app.NS2_OUTPUT_OVERLAYS) that the app lacks or has from another
+    make_output_res_overlay.py, made from the work folder's RomFS once it is checked to be the app's: an express update
+    gives an app packed before them its larger canvases (the NS2 Edition's 4K resolution, games/totk/runtime/tk2_canvas.h),
+    as a full build would. The folders to place in the staged app (place_ns2_overlays); none when the app has them all."""
+    sizes = build_app.NS2_OUTPUT_OVERLAYS.get(version, ())
+    stale = set(check_overlays(res, version))
+    have = res / f'extracted/{version}/romfs-patches-out'
+    wanted = [size for size in sizes if size in stale or not (have / size / 'manifest.tsv').is_file()]
+    if not wanted:
+        return []
+    try:
+        check_work_romfs(tree, data, version, 'its heap overlays')
+    except BuildError as error:   # the runtime then offers what the app's own overlays hold (tk2: up to 2560x1440)
+        say(f'   heap overlays of the larger canvases ({", ".join(wanted)}) not made: {error}; the app keeps what it has')
+        return []
+    for size in wanted:
+        run([env.get('PY', tree / '.venv/bin/python'), 'scripts/make_output_res_overlay.py', size, '--version', version],
+            logs / f'output_res_overlay-{version}-{size}.log', cwd=tree, env=env)
+    say(f'   heap overlays of the larger canvases ({", ".join(wanted)}): made from the work folder\'s RomFS')
+    return [tree / f'extracted/{version}/romfs-patches-out' / size for size in wanted]
+
+
+def place_ns2_overlays(res, version, made):
+    """prepare_ns2_overlays' folders in the staged app, each replacing the app's folder of that size."""
+    for folder in made:
+        target = res / f'extracted/{version}/romfs-patches-out' / folder.name
+        if target.exists():
+            build_app.remove_tree(target)
+        build_app.copy_tree(folder, target)
 
 
 def old_work_name(game):
@@ -978,6 +1016,8 @@ def main(argv):
     stale_overlays = check_overlays(res, version)
     if canvas_action == 'add':   # this promotion also renews the stock 4K overlays; smaller overlays stay as they were
         stale_overlays = [name for name in stale_overlays if not name.startswith(('3840x2160', '5120x2880'))]
+    ns2_overlays = prepare_ns2_overlays(tree, data, res, version, logs, env)   # a Switch 2 game's: made again here
+    stale_overlays = [name for name in stale_overlays if name not in {folder.name for folder in ns2_overlays}]
     if stale_overlays:
         say(f'   the app\'s picture-size RomFS overlays ({", ".join(stale_overlays)}) were made by another '
             f'make_output_res_overlay.py than this repository\'s: the runtime is updated, but only a full rebuild with '
@@ -1042,6 +1082,7 @@ def main(argv):
         elif not shaders:
             migrate_shader_data(tmp, version, logs, work, bundle_id)
         replace_native_5k(new_res, canvas_action, canvas_source, version)
+        place_ns2_overlays(new_res, version, ns2_overlays)
         retail_main = tree / f'extracted/{version}/exefs/main'
         build_app.write_main_build_id(retail_main, new_res / f'extracted/{version}/exefs/main.build-id')   # an app packed before it had one
         build_app.write_rewritten_words(retail_main, new_res, version, game, tree / '.venv/bin/python', logs)   # runtime/cheats.c

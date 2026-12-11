@@ -14,12 +14,15 @@
      real-time step that clock follows real time already; 1.4.3's veneers would scale it by the ratio a second time.
    - the trampoline check (patch_slowmo_bounce): needed, unchanged (patch_bounce below).
    - the fade counters (patch_fade_increment): needed, unchanged (patch_fade below).
+   And as 1.4.3's patch_output_res, the settings panel's resolution (tk2_canvas.h patch_canvas).
    The veneers sit in the rewriter's patch-area tail, from main's file end (16-byte aligned) up to the data page: read
    and executable like the rest of that area (loader.c sets patch_off..page_up(file_size) RX after the patches and
    invalidates its instruction cache) and never written by the rewriter. 1.4.3 keeps its veneer block there too
    (text_padding_v143.h). There is no iOS build: the patches write code when the game starts. */
 #pragma once
 #include "game_patches.h"
+#include "runtime.h"
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -34,11 +37,15 @@
 enum {
     TK2_BOUNCE = 0, TK2_BOUNCE_WORDS = 6,   /* trampoline check (patch_bounce) */
     TK2_FADE = 32, TK2_FADE_WORDS = 20,     /* fade counters (patch_fade) */
-    TK2_VENEERS = 112,                      /* the block */
+    TK2_CANVAS_OWN = 112,                   /* the game's own canvas, at its setter (tk2_canvas.h patch_canvas) */
+    TK2_CANVAS_CHECK = 144,                 /* the canvas's "publish?" test */
+    TK2_CANVAS_PUBLISH = 208,               /* the canvas's publication */
+    TK2_VENEERS = 256,                      /* the block */
 };
 _Static_assert(TK2_BOUNCE + TK2_BOUNCE_WORDS * 4 <= TK2_FADE, "tk2 veneers: the bounce veneer overlaps the fade veneer");
-_Static_assert(TK2_FADE + TK2_FADE_WORDS * 4 <= TK2_VENEERS, "tk2 veneers: the fade veneer runs past the block");
-_Static_assert(TK2_FADE % 16 == 0 && TK2_VENEERS % 16 == 0, "tk2 veneers: 16-byte aligned");
+_Static_assert(TK2_FADE + TK2_FADE_WORDS * 4 <= TK2_CANVAS_OWN, "tk2 veneers: the fade veneer overlaps the canvas veneers");
+_Static_assert(TK2_FADE % 16 == 0 && TK2_CANVAS_OWN % 16 == 0 && TK2_CANVAS_CHECK % 16 == 0 && TK2_CANVAS_PUBLISH % 16 == 0 && TK2_VENEERS % 16 == 0,
+               "tk2 veneers: 16-byte aligned");
 
 typedef struct { uint64_t off; uint32_t original, patched; } Tk2Word;
 
@@ -237,9 +244,12 @@ static void patch_fade(Module *m, uint64_t block) {
             (unsigned long long)stub);
 }
 
+#include "tk2_canvas.h"   /* the settings panel's resolution (patch_canvas) */
+
 static void tk2_patches(Module *m) {
     patch_realtime(m);
     const uint64_t block = tk2_veneer_block(m);
     patch_bounce(m, block);
     patch_fade(m, block);
+    patch_canvas(m, block);
 }
