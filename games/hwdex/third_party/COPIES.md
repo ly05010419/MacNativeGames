@@ -15,7 +15,8 @@ and **not yet rewritten for this port**: read it as the donor's, not as this por
   HEAD:games/hwdex` (docs aside): `runtime/frontend.m`, `runtime/game_info.plist`, `runtime/game_version.h`,
   `runtime/gfx_bridge.c`, `runtime/gpu_path_probe.m`, `runtime/loader.c`, `scripts/prepare_runtime.py`,
   `tests/test_aocx.py`, `third_party/d2r/patch_nso.py`, `third_party/d2r_gfx/gfx/nvn/hle_nvn.c`, `nvn_mtl.h`,
-  `nvn_mtl.m`, `totk_contrib_upload.h`, `totk_shader_contrib.h`, `totk_shader_rt.h` and `totk_shader_rt.m` changed;
+  `nvn_mtl.m`, `nvn_pso_skey.h`, `totk_contrib_upload.h`, `totk_shader_contrib.h`, `totk_shader_rt.h` and
+  `totk_shader_rt.m` changed;
   `assets/expected-1.0.1.json`, `scripts/pack_romfs_image.py`,
   `tests/test_d2r_jump_tables.py`, `tests/test_depth_mode.py`, `tests/test_nv_meminfo.py`,
   `tests/test_shader_upload.py` and `third_party/d2r_gfx/gfx/nvn/nvn_shader_upload_probe.h` are new;
@@ -24,7 +25,11 @@ and **not yet rewritten for this port**: read it as the donor's, not as this por
   `totk_shader_contrib.h`, `totk_shader_rt.h` and `totk_shader_rt.m`: that is the donor's own commit `95aa036c` (the
   sealed seed read where it is, `TOTK_SEED_OVERLAY`, and the loader's per-10,000 relocation counter dropped), brought
   over on 2026-12-10 after main was merged, because this folder was copied before it and was left the only game outside
-  that family. Two changes are this folder's identity alone:
+  that family. The whole of `pso_key_norm` in `third_party/d2r_gfx/gfx/nvn/nvn_pso_skey.h`, the call that ends
+  `pso_skey_parse` there and the one that ends `pso_key_fill` in `nvn_mtl.m` are the donor's own commit `5179ff88` (one
+  pipeline, one key: the state a pipeline does not use cleared before it is keyed), brought over on 2026-12-11 for the
+  same reason, since that commit reached the other twenty ports of this graphics layer and not this folder
+  (`tests/test_pipeline_key_norm.py` measures every one of them). Two changes are this folder's identity alone:
   `third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h` has `GAME_INBOX_ID "hwdex"` instead of the donor's `"aocx"`,
   and `runtime/game_version.h` defines `GAME_HWDEX`.
 * `ios/` and `runtime/frontend_ios.m` were removed (2026-12-09): they were Age of Calamity's iPhone profile and front
