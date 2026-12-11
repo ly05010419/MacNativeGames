@@ -20,6 +20,7 @@
 /* TOTK_INPUT_SCRIPT="sec:keycode:ms,...": press Mac key codes at given seconds after start (diagnostics without a
    picture: does the game react to a button). Key codes go through the fixed script layout (J=38 is A, Return=36 is Plus). */
 static void *input_script(void *arg) {
+    pthread_setname_np("diag-input-script");   /* flag thread_cpu reports it by this name */
     const char *p = arg; uint64_t t0 = runtime_now_ns();
     while (p && *p) {
         double at = strtod(p, (char **)&p); if (*p++ != ':') break;
@@ -53,6 +54,7 @@ __attribute__((weak)) int runtime_thread_flag(const char *name, int v) { (void)n
 /* An agent's test game (runtime/game_slot.c in the games that limit them): any command keeps it open. */
 __attribute__((weak)) void runtime_slot_activity(int user) { (void)user; }
 static void *input_file(void *arg) {
+    pthread_setname_np("diag-input");   /* flag thread_cpu reports it by this name */
     FILE *f = fopen((const char *)arg, "r"); if (!f) runtime_fail("cannot open TOTK_INPUT_FILE");
     char line[1200];
     for (;;) {

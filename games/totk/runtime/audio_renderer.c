@@ -281,6 +281,7 @@ static void advance_voice(AudioRenderer *r, ServerVoice *v, double out_seconds) 
 }
 static void *render_thread(void *p) {
     AudioRenderer *r = p;
+    pthread_setname_np("audio-renderer");   /* flag thread_cpu reports it by this name */
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
     const double frame = (double)r->param.sample_count / r->param.sample_rate;
     struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);

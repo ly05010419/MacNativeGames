@@ -320,6 +320,7 @@ static void agent_close(AgentLimit why, double now, double shown, double last) {
 
 static void *agent_watch(void *arg) {
     (void)arg;
+    pthread_setname_np("game-slot-watch");   /* flag thread_cpu reports it by this name */
     double shown = AGENT_NEVER, closed_at = AGENT_NEVER;
     for (;;) {
         usleep(500000);

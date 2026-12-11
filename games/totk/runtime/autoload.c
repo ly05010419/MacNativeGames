@@ -62,6 +62,7 @@ static void stop(int from, const char *why) {
 }
 static void *press_loop(void *arg) {
     (void)arg;
+    pthread_setname_np("autoload");   /* flag thread_cpu reports it by this name */
     uint64_t t0 = runtime_now_ns();
     for (unsigned n = 1; atomic_load(&g_state) == AL_PRESSING; n++) {
         if (runtime_now_ns() - t0 >= (uint64_t)g_limit_s * 1000000000ull) { stop(AL_PRESSING, "gave up: the load did not start (no progress.sav opened)"); break; }

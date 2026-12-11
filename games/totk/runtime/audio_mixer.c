@@ -156,6 +156,7 @@ static void report_once(Mixer *m, unsigned bit, const char *msg, int value) {
    memory: filesystem writes and close/flush belong to this worker. */
 static void *capture_write(void *ctx) {
     Mixer *m=ctx;
+    pthread_setname_np("audio-capture");   /* flag thread_cpu reports it by this name */
     pthread_mutex_lock(&m->capture_lock);
     while(!m->capture_done && !m->capture_closing)pthread_cond_wait(&m->capture_cond,&m->capture_lock);
     uint64_t n=m->capture_frames;
