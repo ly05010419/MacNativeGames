@@ -7529,9 +7529,20 @@ static void mfx_pass_setup(MTL4RenderPassDescriptor *pd) {
     }
 }
 /* TOTK_MFX: vertex shaders of the game's UI (layout panes, text, icons, the minimap); the first draw into the canvas with
-   one of them ends the scene. */
+   one of them ends the scene.
+   The NS2 Edition builds the same programs for its GPU, so the keys differ: each is the 1.4.3 shader's counterpart at the
+   same place (file, program, stage; games/totk/scripts/ns2_carry_list.py's scanner), in the same order (two where the
+   1.4.3 shader has two builds: 7f2113e2 -> 303a3cb5 / 94fe4f0d, e9fd7b43 -> 4c11d5ed / 48b5b056, a662e313 -> 5d01d7ab /
+   518ecd33; 48c18ae6 is no 1.4.3 shader). Each prefix is one shader of the NS2 Edition's 26,550, a vertex stage of the
+   UI layouts or of main's ui2d / font shaders. A frame on the field at 2560x1440 (2026-12-11, i4-canvas F5371) draws its
+   HUD with nine of them, 6-vertex quads over the whole canvas after the scene, starting with 303a3cb5 as 1.4.3 with
+   7f2113e2. */
 static int mfx_ui_vs(const char *key) {
+#ifdef GAME_TOTK2
+    static const char *const ui[] = {"303a3cb5", "94fe4f0d", "4c11d5ed", "48b5b056", "5d01d7ab", "518ecd33", "0584a3a5", "55bfc0d1", "fbac6156", "81c6c14e", "b30a3b70"};
+#else
     static const char *const ui[] = {"7f2113e2", "e9fd7b43", "a662e313", "16684efc", "3e11cee5", "48c18ae6", "35cbc686", "4872bec9", "9f47ed90"};
+#endif
     for (size_t i = 0; i < sizeof ui / sizeof *ui; i++) if (!strncmp(key, ui[i], 8)) return 1;
     return 0;
 }
@@ -7557,9 +7568,15 @@ static void uw_note_present(const tex_t *t) {
     g_mfx.swap_w = t->d.width; g_mfx.swap_h = t->d.height;
 }
 static int uw_on_canvas(void) { return g_mfx.canvas && R.rt.n > 0 && R.rt.color[0] && R.rt.color[0]->serial == g_mfx.canvas; }
-/* The TOTK_MFX UI vertex shaders and four more that draw UI quads (inventory tab labels, map icons). */
+/* The TOTK_MFX UI vertex shaders and four more that draw UI quads (inventory tab labels, map icons); the NS2 Edition's
+   counterparts as in mfx_ui_vs (1a40e5f5 -> 6e5d9823, agl's common quad, 2117f58b -> f27600e3, 8d4e36d0 -> c1049258,
+   1469983f -> 8e17dc5e). */
 static int uw_ui_vs(const char *vs) {
+#ifdef GAME_TOTK2
+    static const char *const more[] = {"6e5d9823", "f27600e3", "c1049258", "8e17dc5e"};
+#else
     static const char *const more[] = {"1a40e5f5", "2117f58b", "8d4e36d0", "1469983f"};
+#endif
     if (mfx_ui_vs(vs)) return 1;
     for (size_t i = 0; i < sizeof more / sizeof *more; i++) if (!strncmp(vs, more[i], 8)) return 1;
     return 0;

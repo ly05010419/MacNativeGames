@@ -3,8 +3,9 @@
    verified words at every site, and check what the game's code then runs and reads. Branches are decoded here, not
    with the patch's own encoder. argv[1]: patch (default), as-shipped (the caller sets TOTK_REALTIME=0 and
    TOTK_HIGHFPS_FIX=0), realtime-only (TOTK_HIGHFPS_FIX=0), no-fade (TOTK_FADE_FIX=0), overlay (the caller names a
-   3840x2160 tk2 heap overlay in TOTK_ROMFS_PATCHES_OUT), no-canvas (TOTK_OUTPUT_RES=0), or a refusal: mismatch-step,
-   mismatch-bounce, mismatch-fade, mismatch-canvas, mismatch-setter, tail-in-use, canvas-tail-in-use. */
+   3840x2160 tk2 heap overlay in TOTK_ROMFS_PATCHES_OUT), no-canvas (TOTK_OUTPUT_RES=0), aspect-start (the caller sets
+   TOTK_ASPECT=21:9), or a refusal: mismatch-step, mismatch-bounce, mismatch-fade, mismatch-canvas, mismatch-setter,
+   mismatch-aspect, tail-in-use, canvas-tail-in-use, aspect-tail-in-use (and TOTK_ASPECT=wide in any mode). */
 #include "runtime.h"
 #include "game_patches.h"
 #include <math.h>
@@ -17,6 +18,8 @@ _Noreturn void runtime_fail(const char *message) {
     printf("runtime_fail: %s\n", message);
     exit(3);
 }
+/* The aspect patch asks for the game's tanf / atanf only for Vert+ (TOTK_ASPECT_VERT=1, not set here). */
+void *runtime_symbol(const char *name) { (void)name; return NULL; }
 
 static unsigned failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -39,11 +42,16 @@ static const struct { uint64_t off; uint32_t original; } SITES[] = {
     {0x6104c0, 0x91004008}, {0x60f0a0, 0x37a80da8}, {0x60f344, 0xd360fc64},
     {0x6104c4, 0x52800189}, {0x6104f4, 0xf900014b}, {0x60f348, 0xf9028663}, {0x60f34c, 0x9001a4a8},
     {0x60f0d4, 0x37a81388}, {0x60f260, 0xf9400a63}, {0x6104e8, 0x320b016b}, {0x610418, 0x29158801},
+    /* aspect ratio (tk2_patches.h patch_aspect): the four sites it branches, then each one's store to the projection's
+       ratio two words on (str s0, [x<n>, #0xb0]), which stays */
+    {0x6e0748, 0xbd414260}, {0xc3d56c, 0xbd406ac0}, {0x2085338, 0x1e211800}, {0x25fd2ac, 0x1e211800},
+    {0x6e0750, 0xbd00b280}, {0xc3d574, 0xbd00b2e0}, {0x208533c, 0xbd00b100}, {0x25fd2b0, 0xbd00b100},
 };
-enum { STEP_SITES = 12, BOUNCE_SITES = 3, FADE_SITES = 8, CANVAS_SITES = 11, CANVAS_BRANCHES = 3,
-       FADE_VENEER = BLOCK + 32, CANVAS_OWN = BLOCK + 112, CANVAS_CHECK = BLOCK + 144, CANVAS_PUBLISH = BLOCK + 208,
-       VENEERS_END = BLOCK + 256 };
-enum { CANVAS_FROM = STEP_SITES + BOUNCE_SITES + FADE_SITES };
+enum { STEP_SITES = 12, BOUNCE_SITES = 3, FADE_SITES = 8, CANVAS_SITES = 11, CANVAS_BRANCHES = 3, ASPECT_SITES = 8,
+       ASPECT_BRANCHES = 4, FADE_VENEER = BLOCK + 32, CANVAS_OWN = BLOCK + 112, CANVAS_CHECK = BLOCK + 144,
+       CANVAS_PUBLISH = BLOCK + 208, CANVAS_END = BLOCK + 256, ASPECT_STUBS = BLOCK + 256, ASPECT_STUB_BYTES = 32,
+       ASPECT_RATIO = 56 /* the ratio's float on the data page */ };
+enum { CANVAS_FROM = STEP_SITES + BOUNCE_SITES + FADE_SITES, ASPECT_FROM = CANVAS_FROM + CANVAS_SITES };
 
 /* The graphics layer's MetalFX flags (nvn_mtl.m), which the resolution modes set. */
 static int mfx_output_flag, mfx_upscale_flag;
@@ -92,10 +100,6 @@ static int64_t adrp_page(uint64_t off, unsigned *reg) {
 }
 static void data_floats(float out[3]) { memcpy(out, m.base + DATA_PAGE, 12); }
 static int near(float a, double b) { return fabs((double)a - b) <= 1e-6 * (fabs(b) > 1 ? fabs(b) : 1); }
-static int tail_empty(void) {
-    for (uint64_t i = FILE_SIZE; i < DATA_PAGE; i++) if (m.base[i]) return 0;
-    return 1;
-}
 
 static void check_unchanged(unsigned from, unsigned to, const char *what) {
     for (unsigned i = from; i < to; i++)
@@ -193,7 +197,7 @@ static void check_canvas(void) {
               (unsigned long long)V[i].veneer, word_at(V[i].veneer + V[i].adrp_at));
         CHECK(b_target(V[i].end - 4) == (int64_t)V[i].back, "veneer at main+%#llx ends with a B to %#llx", (unsigned long long)V[i].veneer,
               (long long)b_target(V[i].end - 4));
-        CHECK(empty(V[i].end, i < 2 ? V[i + 1].veneer : DATA_PAGE), "a byte past the veneer at main+%#llx", (unsigned long long)V[i].veneer);
+        CHECK(empty(V[i].end, i < 2 ? V[i + 1].veneer : CANVAS_END), "a byte past the veneer at main+%#llx", (unsigned long long)V[i].veneer);
     }
     check_unchanged(CANVAS_FROM + CANVAS_BRANCHES, CANVAS_FROM + CANVAS_SITES, "canvas");
 }
@@ -230,13 +234,13 @@ static int64_t run_veneer(Cpu *c, int64_t from) {
     uint64_t pc = (uintptr_t)m.base + (uint64_t)from;
     for (unsigned step = 0; step < 64; step++) {
         const uint64_t off = pc - (uintptr_t)m.base;
-        if (off < CANVAS_OWN || off >= VENEERS_END) { CHECK(0, "a canvas veneer ran outside its block at main+%#llx", (unsigned long long)off); return -1; }
+        if (off < CANVAS_OWN || off >= CANVAS_END) { CHECK(0, "a canvas veneer ran outside its block at main+%#llx", (unsigned long long)off); return -1; }
         const uint32_t w = word_at(off);
         const unsigned rd = w & 31, rn = w >> 5 & 31, rm = w >> 16 & 31;
         uint64_t next = pc + 4;
         if ((w & 0xfc000000u) == 0x14000000u) {                                   /* b */
             const int64_t to = b_target(off);
-            if (to < CANVAS_OWN || to >= VENEERS_END) return to;
+            if (to < CANVAS_OWN || to >= CANVAS_END) return to;
             next = (uintptr_t)m.base + (uint64_t)to;
         } else if ((w & 0x9f000000u) == 0x90000000u) {                            /* adrp */
             unsigned reg; c->x[rd] = (uintptr_t)m.base + (uint64_t)adrp_page(off, &reg);
@@ -460,6 +464,56 @@ static void check_no_canvas(void) {
           runtime_output_res_extra_bytes() == 0 && !runtime_output_mode_set(OUTPUT_MODE_NATIVE), "TOTK_OUTPUT_RES=0 offers a resolution");
 }
 
+/* The aspect ratio's stubs (tk2_patches.h patch_aspect through aspect_patch.h, as 1.4.3's): each site is a B to its
+   stub, which runs the game's own instruction, then while the data page's ratio (+56) is set puts that in its place
+   (str x10 / adrp x10 to the data page / ldr w10 from +56 / cbz w10 past the fmov / fmov s<d>, w10 / ldr x10 back), and
+   branches back past the site; the store two words on stays, and nothing is written after the four stubs (no Vert+
+   without TOTK_ASPECT_VERT=1). want: the ratio expected on the page (0 = the game's own 16:9). Decoded here. */
+static float page_ratio(void) { float v; memcpy(&v, m.base + DATA_PAGE + ASPECT_RATIO, 4); return v; }
+static void check_aspect(float want) {
+    for (unsigned i = 0; i < ASPECT_BRANCHES; i++) {
+        const uint64_t site = SITES[ASPECT_FROM + i].off, stub = ASPECT_STUBS + ASPECT_STUB_BYTES * i;
+        const uint32_t ins = SITES[ASPECT_FROM + i].original, ldr = word_at(stub + 12), cbz = word_at(stub + 16);
+        unsigned reg = 99;
+        int bit;
+        CHECK(b_target(site) == (int64_t)stub, "aspect site main+%#llx: %#x is not a B to its stub", (unsigned long long)site, word_at(site));
+        CHECK(word_at(stub) == ins, "aspect stub %u: %#x is not the game's instruction %#x", i, word_at(stub), ins);
+        CHECK(word_at(stub + 4) == 0xf81f0fea, "aspect stub %u: %#x is not str x10, [sp, #-16]!", i, word_at(stub + 4));
+        CHECK(adrp_page(stub + 8, &reg) == DATA_PAGE && reg == 10, "aspect stub %u: adrp %#x", i, word_at(stub + 8));
+        CHECK((ldr & 0xffc00000u) == 0xb9400000u && ((ldr >> 5) & 31) == 10 && (ldr & 31) == 10 && ((ldr >> 10) & 0xfff) * 4 == ASPECT_RATIO,
+              "aspect stub %u: %#x is not ldr w10, [x10, #56]", i, ldr);
+        CHECK((cbz & 0xff00001fu) == 0x3400000au && cond_target(stub + 16, &bit) == (int64_t)(stub + 24),
+              "aspect stub %u: %#x is not cbz w10 past the fmov", i, cbz);
+        CHECK(word_at(stub + 20) == (0x1e270000u | 10u << 5 | (ins & 31)), "aspect stub %u: %#x is not fmov s%u, w10", i, word_at(stub + 20), ins & 31);
+        CHECK(word_at(stub + 24) == 0xf84107ea, "aspect stub %u: %#x is not ldr x10, [sp], #16", i, word_at(stub + 24));
+        CHECK(b_target(stub + 28) == (int64_t)(site + 4), "aspect stub %u ends with a B to %#llx", i, (long long)b_target(stub + 28));
+    }
+    check_unchanged(ASPECT_FROM + ASPECT_BRANCHES, ASPECT_FROM + ASPECT_SITES, "aspect stores");
+    CHECK(empty(ASPECT_STUBS + ASPECT_STUB_BYTES * ASPECT_BRANCHES, DATA_PAGE), "a byte past the aspect stubs");
+    CHECK(page_ratio() == want, "aspect ratio on the data page %g, want %g", page_ratio(), want);
+}
+/* The settings panel's ratios (runtime_aspect_set_ratio, settings_game.h), as on 1.4.3: 16:10, 21:9, 32:9 and a window's
+   own shape (自适应窗口分辨率) go on the data page as they are, 16:9 puts 0 (the game's own), a ratio outside 0.5..8 is
+   refused and changes nothing; the frame step, the canvas request and the game's own size beside it stay. */
+static void check_aspect_ratios(void) {
+    uint8_t before[ASPECT_RATIO];
+    memcpy(before, m.base + DATA_PAGE, sizeof before);
+    CHECK(near(runtime_aspect_ratio(), 16.0 / 9) && runtime_aspect_now() == 0 && runtime_aspect_start() == 0,
+          "aspect at the start: ratio %g, now %g, start %g", runtime_aspect_ratio(), runtime_aspect_now(), runtime_aspect_start());
+    static const double ratios[] = {16.0 / 10, 21.0 / 9, 32.0 / 9, 2311.0 / 1300, 2560.0 / 1080, 16.0 / 9};
+    for (unsigned i = 0; i < sizeof ratios / sizeof *ratios; i++) {
+        const float want = fabs(ratios[i] / (16.0 / 9) - 1) < 0.01 ? 0 : (float)ratios[i];
+        CHECK(runtime_aspect_set_ratio((float)ratios[i]) == 1, "ratio %g refused", ratios[i]);
+        CHECK(page_ratio() == want && runtime_aspect_now() == want, "ratio %g: page %g, now %g, want %g", ratios[i], page_ratio(), runtime_aspect_now(), want);
+        CHECK(near(runtime_aspect_ratio(), want ? want : 16.0 / 9), "ratio %g: the panel reads %g", ratios[i], runtime_aspect_ratio());
+    }
+    CHECK(runtime_aspect_set_ratio(21.0f / 9) == 1 && runtime_aspect_set_ratio(0.3f) == 0 && runtime_aspect_set_ratio(9.0f) == 0 &&
+          page_ratio() == 21.0f / 9, "an out-of-range ratio changed the page: %g", page_ratio());
+    CHECK(!memcmp(before, m.base + DATA_PAGE, sizeof before), "an aspect ratio changed the data page below +56");
+    runtime_aspect_set_ratio(16.0f / 9);
+    CHECK(page_ratio() == 0, "back to 16:9: %g", page_ratio());
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "patch";
     m.name = "main";
@@ -477,11 +531,15 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "tail-in-use")) m.base[BLOCK + 40] = 1;
     if (!strcmp(mode, "canvas-tail-in-use")) m.base[CANVAS_PUBLISH + 20] = 1;
     if (!strcmp(mode, "mismatch-setter")) memcpy(m.base + 0x6104f4, &odd, 4);
+    if (!strcmp(mode, "mismatch-aspect")) memcpy(m.base + 0x208533c, &odd, 4);
+    if (!strcmp(mode, "aspect-tail-in-use")) m.base[ASPECT_STUBS + 3 * ASPECT_STUB_BYTES + 8] = 1;
     runtime_game_patches(&m);
 
     if (!strcmp(mode, "as-shipped")) {
-        check_unchanged(0, sizeof SITES / sizeof *SITES, "as shipped");
-        CHECK(tail_empty(), "the patch-area tail was written");
+        /* the aspect stubs stay in, as on 1.4.3: with no ratio picked they keep the game's own value */
+        check_unchanged(0, ASPECT_FROM, "as shipped");
+        CHECK(empty(FILE_SIZE, ASPECT_STUBS), "the patch-area tail was written");
+        check_aspect(0);
         runtime_frame_step_update(1000000000ULL); runtime_frame_step_update(1010000000ULL);
         float v[3]; data_floats(v);
         CHECK(v[0] == 0 && v[1] == 0 && v[2] == 0, "the data page was written");
@@ -490,25 +548,36 @@ int main(int argc, char **argv) {
         check_unchanged(STEP_SITES, CANVAS_FROM, "TOTK_HIGHFPS_FIX=0");
         CHECK(empty(BLOCK, CANVAS_OWN), "TOTK_HIGHFPS_FIX=0 wrote the high-FPS veneers");
         check_canvas();
+        check_aspect(0);
     } else if (!strcmp(mode, "no-fade")) {
         check_frame_step();
         check_bounce();
         check_unchanged(STEP_SITES + BOUNCE_SITES, CANVAS_FROM, "TOTK_FADE_FIX=0");
         CHECK(empty(FADE_VENEER, CANVAS_OWN), "TOTK_FADE_FIX=0 wrote the fade veneer");
         check_canvas();
+        check_aspect(0);
     } else if (!strcmp(mode, "no-canvas")) {
         check_frame_step();
         check_bounce();
         check_fade();
-        check_unchanged(CANVAS_FROM, sizeof SITES / sizeof *SITES, "TOTK_OUTPUT_RES=0");
-        CHECK(empty(CANVAS_OWN, DATA_PAGE), "TOTK_OUTPUT_RES=0 wrote the canvas veneers");
+        check_unchanged(CANVAS_FROM, ASPECT_FROM, "TOTK_OUTPUT_RES=0");
+        CHECK(empty(CANVAS_OWN, ASPECT_STUBS), "TOTK_OUTPUT_RES=0 wrote the canvas veneers");
         check_no_canvas();
+        check_aspect(0);
+        check_aspect_ratios();
+    } else if (!strcmp(mode, "aspect-start")) {
+        check_canvas();
+        check_aspect(21.0f / 9);
+        CHECK(near(runtime_aspect_start(), 21.0 / 9) && near(runtime_aspect_ratio(), 21.0 / 9) && runtime_aspect_now() == 21.0f / 9,
+              "TOTK_ASPECT=21:9: start %g, ratio %g, now %g", runtime_aspect_start(), runtime_aspect_ratio(), runtime_aspect_now());
     } else {
         check_frame_step();
         check_bounce();
         check_fade();
         check_canvas();
         check_resolution(!strcmp(mode, "overlay"));
+        check_aspect(0);
+        check_aspect_ratios();
     }
     printf("%u failures; %s\n", failures, mode);
     return failures != 0;

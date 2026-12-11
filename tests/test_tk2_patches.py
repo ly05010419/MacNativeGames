@@ -20,6 +20,13 @@ compiled without game files against a module image laid out as the NS2 main that
   2048x1152, 720p and 2K (with MetalFX as on 1.4.3), and 4K only with the 3840x2160 heap overlay build_app.py makes (the
   game's own heaps crashed above 2560x1440; with the overlay its 4K canvas ran, run i4-canvas), whose extra_kib grows
   the application pool.
+- The settings panel's aspect ratio (aspect_patch.h through tk2_patches.h patch_aspect, as on 1.4.3; same user question,
+  the "画面比例 16:9" row): the four places that hand sead's perspective projection its ratio (+0xb0) are 1.4.3's four
+  (camera update, camera setup, two viewports), the words around them the same. Checked: each site's B to its stub,
+  every stub word decoded (the game's instruction, the data page's ratio at +56 in its place while one is set, the
+  branch back), the store after each site kept, the panel's ratios (16:10, 21:9, 32:9, a window's shape) on the data
+  page and 16:9 as 0, out-of-range ratios refused, the canvas's slots beside it untouched, and TOTK_ASPECT=21:9 as the
+  starting ratio. The stubs stay in with every switch off, as on 1.4.3: with no ratio they keep the game's own value.
 - TOTK_REALTIME=0, TOTK_HIGHFPS_FIX=0, TOTK_FADE_FIX=0 and TOTK_OUTPUT_RES=0 leave what they cover as shipped; a module
   whose code differs, or whose veneer space is in use, is refused."""
 from pathlib import Path
@@ -36,7 +43,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 TOTK = ROOT / 'games/totk'
 SWITCHES = ('TOTK_REALTIME', 'TOTK_HIGHFPS_FIX', 'TOTK_FADE_FIX', 'TOTK_EXCL_ACQUIRE', 'TOTK_OUTPUT_RES',
-            'TOTK_ROMFS_PATCHES_OUT')
+            'TOTK_ROMFS_PATCHES_OUT', 'TOTK_ASPECT', 'TOTK_ASPECT_VERT')
+ASPECT_LINE = ('Tears of the Kingdom NS2 aspect ratio: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts at %s; '
+               '4 site(s), vertical view kept below 16:9')
 OVERLAY_SCRIPT = TOTK / 'scripts/make_output_res_overlay.py'
 TK2_4K_EXTRA_KIB = 536576   # make_output_res_overlay.py --version tk2 3840x2160 (run i4-canvas, 2026-12-11)
 
@@ -85,6 +94,15 @@ class Tk2Patches(unittest.TestCase):
         self.assertIn('fade counters at least 1 at 4 sites', result.stderr)
         self.assertIn('resolution: up to 2560x1440 (the game\'s own heaps; no 3840x2160 heap overlay in this app)', result.stderr)
         self.assertIn('canvas: the settings panel picks it up to 2560x1440', result.stderr)
+        self.assertIn(ASPECT_LINE % '16:9', result.stderr)
+
+    def test_aspect_ratio_from_the_start(self):
+        """TOTK_ASPECT=21:9 starts on that ratio (the panel then offers it too); a malformed one stops the start."""
+        result = self.assert_passes('aspect-start', TOTK_ASPECT='21:9')
+        self.assertIn(ASPECT_LINE % '2.3333 (TOTK_ASPECT)', result.stderr)
+        result = self.run_mode('patch', TOTK_ASPECT='wide')
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn('TOTK_ASPECT must be <w>:<h>, <w>x<h> or a ratio between 0.5 and 8', result.stdout)
 
     def overlay(self, **record):
         """A 3840x2160 heap overlay's folder, its overlay.json written as make_output_res_overlay.py writes it."""
@@ -132,8 +150,10 @@ class Tk2Patches(unittest.TestCase):
                               ('mismatch-fade', 'fade code differs from verified 1.4.3'),
                               ('mismatch-canvas', 'display-configuration code differs from verified 1.4.3'),
                               ('mismatch-setter', 'display-configuration code differs from verified 1.4.3'),
+                              ('mismatch-aspect', 'aspect-ratio code differs from verified 1.4.3'),
                               ('tail-in-use', 'fade veneer space in use'),
-                              ('canvas-tail-in-use', 'canvas veneer space in use')):
+                              ('canvas-tail-in-use', 'canvas veneer space in use'),
+                              ('aspect-tail-in-use', 'aspect patch: text padding in use')):
             with self.subTest(mode):
                 result = self.run_mode(mode)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)

@@ -14,7 +14,8 @@
      real-time step that clock follows real time already; 1.4.3's veneers would scale it by the ratio a second time.
    - the trampoline check (patch_slowmo_bounce): needed, unchanged (patch_bounce below).
    - the fade counters (patch_fade_increment): needed, unchanged (patch_fade below).
-   And as 1.4.3's patch_output_res, the settings panel's resolution (tk2_canvas.h patch_canvas).
+   And as 1.4.3's patch_output_res, the settings panel's resolution (tk2_canvas.h patch_canvas), and as 1.4.3's
+   aspect_install, its aspect ratio (patch_aspect).
    The veneers sit in the rewriter's patch-area tail, from main's file end (16-byte aligned) up to the data page: read
    and executable like the rest of that area (loader.c sets patch_off..page_up(file_size) RX after the patches and
    invalidates its instruction cache) and never written by the rewriter. 1.4.3 keeps its veneer block there too
@@ -40,12 +41,14 @@ enum {
     TK2_CANVAS_OWN = 112,                   /* the game's own canvas, at its setter (tk2_canvas.h patch_canvas) */
     TK2_CANVAS_CHECK = 144,                 /* the canvas's "publish?" test */
     TK2_CANVAS_PUBLISH = 208,               /* the canvas's publication */
-    TK2_VENEERS = 256,                      /* the block */
+    TK2_ASPECT = 256, TK2_ASPECT_SITES = 4, /* the aspect ratio's stubs (patch_aspect), ASPECT_STUB bytes a site */
+    TK2_ASPECT_VERT = 384,                  /* its Vert+ stubs for the two camera sites (TOTK_ASPECT_VERT=1 only) */
+    TK2_VENEERS = 992,                      /* the block */
 };
 _Static_assert(TK2_BOUNCE + TK2_BOUNCE_WORDS * 4 <= TK2_FADE, "tk2 veneers: the bounce veneer overlaps the fade veneer");
 _Static_assert(TK2_FADE + TK2_FADE_WORDS * 4 <= TK2_CANVAS_OWN, "tk2 veneers: the fade veneer overlaps the canvas veneers");
-_Static_assert(TK2_FADE % 16 == 0 && TK2_CANVAS_OWN % 16 == 0 && TK2_CANVAS_CHECK % 16 == 0 && TK2_CANVAS_PUBLISH % 16 == 0 && TK2_VENEERS % 16 == 0,
-               "tk2 veneers: 16-byte aligned");
+_Static_assert(TK2_FADE % 16 == 0 && TK2_CANVAS_OWN % 16 == 0 && TK2_CANVAS_CHECK % 16 == 0 && TK2_CANVAS_PUBLISH % 16 == 0 &&
+               TK2_ASPECT % 16 == 0 && TK2_ASPECT_VERT % 16 == 0 && TK2_VENEERS % 16 == 0, "tk2 veneers: 16-byte aligned");
 
 typedef struct { uint64_t off; uint32_t original, patched; } Tk2Word;
 
@@ -245,6 +248,33 @@ static void patch_fade(Module *m, uint64_t block) {
 }
 
 #include "tk2_canvas.h"   /* the settings panel's resolution (patch_canvas) */
+#include "aspect_patch.h"   /* the settings panel's aspect ratio (patch_aspect) */
+
+_Static_assert(TK2_ASPECT + ASPECT_STUB * TK2_ASPECT_SITES <= TK2_ASPECT_VERT, "tk2 veneers: the aspect stubs overlap the Vert+ stubs");
+_Static_assert(TK2_ASPECT_VERT + ASPECT_VSTUB * 2 <= TK2_VENEERS, "tk2 veneers: the Vert+ stubs run past the block");
+_Static_assert(ASPECT_DATA_SLOT >= TK2_PAGE_OWN + 8, "tk2 data page: the aspect ratio's slots overlap the canvas's");
+
+/* The settings panel's aspect ratio (16:9 / 16:10 / 21:9 / 32:9, and 自适应窗口分辨率's window shape), as 1.4.3's
+   (game_patches_v143.c: aspect_patch.h at the same four sites). The camera update and the camera setup hand sead's
+   perspective projection its ratio (+0xb0, after the inlined setFovy's +0xa0..+0xac) from main+0x6e0748 (ldr s0, [x19,
+   #0x140]) and main+0xc3d56c (ldr s0, [x22, #0x68]); two viewports divide their width by their height into it at
+   main+0x2085338 and main+0x25fd2ac (fdiv s0, s0, s1). They are 1.4.3's main+0x628c74, 0xb43460, 0x1ff04f4 and 0x253fbb0:
+   main has 42 inlined setFovy followed by a ratio store (1.4.3 44), and only these two load it from the camera's +0x140 /
+   +0x68 as 1.4.3's two do, with the 28 instructions around them the same; and six divisions stored straight to +0xb0
+   (1.4.3 six, in the same order), of which these are the third and fourth, the 15 instructions around each the same as
+   1.4.3's (scratchpad aspect/fovy_sites.py, viewport_sites.py, 2026-12-11). The rewriter leaves the four words as they
+   are (rewritten/tk2/main.patched.bin). */
+static void patch_aspect(Module *m, uint64_t block) {
+    static const uint64_t sites[TK2_ASPECT_SITES] = {0x6e0748, 0xc3d56c, 0x2085338, 0x25fd2ac};
+    /* each site and, two words on, the store of its value to the projection's ratio (str s0, [x<n>, #0xb0]) */
+    static const Tk2Word words[] = {
+        {0x6e0748, 0xbd414260, 0}, {0x6e0750, 0xbd00b280, 0}, {0xc3d56c, 0xbd406ac0, 0}, {0xc3d574, 0xbd00b2e0, 0},
+        {0x2085338, 0x1e211800, 0}, {0x208533c, 0xbd00b100, 0}, {0x25fd2ac, 0x1e211800, 0}, {0x25fd2b0, 0xbd00b100, 0},
+    };
+    tk2_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: aspect-ratio code differs from verified 1.4.3");
+    aspect_install(m, "Tears of the Kingdom NS2", sites, TK2_ASPECT_SITES, 2, block + TK2_ASPECT, block + TK2_ASPECT_VERT,
+                   (m->file_size + 0x3fff) & ~0x3fffULL);
+}
 
 static void tk2_patches(Module *m) {
     patch_realtime(m);
@@ -252,4 +282,5 @@ static void tk2_patches(Module *m) {
     patch_bounce(m, block);
     patch_fade(m, block);
     patch_canvas(m, block);
+    patch_aspect(m, block);
 }

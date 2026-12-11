@@ -141,7 +141,7 @@ static void patch_canvas(Module *m, uint64_t block) {
     };
     _Static_assert((int)sizeof own_code <= TK2_CANVAS_CHECK - TK2_CANVAS_OWN, "tk2 canvas: the own veneer overlaps the check veneer");
     _Static_assert((int)sizeof check_code <= TK2_CANVAS_PUBLISH - TK2_CANVAS_CHECK, "tk2 canvas: the check veneer overlaps the publication's");
-    _Static_assert(TK2_CANVAS_PUBLISH + (int)sizeof publish_code <= TK2_VENEERS, "tk2 canvas: the publication veneer runs past the block");
+    _Static_assert(TK2_CANVAS_PUBLISH + (int)sizeof publish_code <= TK2_ASPECT, "tk2 canvas: the publication veneer overlaps the aspect stubs");
     tk2_place(m, own, own_code, sizeof own_code, "Tears of the Kingdom NS2: canvas veneer space in use");
     tk2_place(m, check, check_code, sizeof check_code, "Tears of the Kingdom NS2: canvas veneer space in use");
     tk2_place(m, publish, publish_code, sizeof publish_code, "Tears of the Kingdom NS2: canvas veneer space in use");

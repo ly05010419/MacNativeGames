@@ -122,9 +122,11 @@ int runtime_output_size_set(unsigned w,unsigned h) {
 int runtime_output_res_toggle(void) { return 0; }
 int runtime_output_mode_cycle(void) { return 0; }
 int runtime_aspect_toggle(void) { return 0; }
-float runtime_aspect_now(void) { return 0; }
 int runtime_aspect_step(void) { return -1; }   /* the settings panel selects the ratio */
+#ifndef GAME_TOTK2   /* the NS2 Edition's aspect ratio: aspect_patch.h (tk2_patches.h patch_aspect) */
+float runtime_aspect_now(void) { return 0; }
 void runtime_aspect_view(double w, double h) { (void)w; (void)h; }
+#endif
 #ifndef GAME_TOTK2   /* the NS2 Edition's: tk2_canvas.h */
 int runtime_output_modes(void) { return 0; }
 int runtime_output_mode(void) { return OUTPUT_MODE_OFF; }
@@ -135,6 +137,7 @@ int runtime_output_native(int mode, unsigned *w, unsigned *h) { (void)mode; (voi
 int runtime_output_canvas_max(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
 int runtime_output_canvas_set(unsigned w, unsigned h) { (void)w; (void)h; return 0; }
 #endif
+#ifndef GAME_TOTK2
 int runtime_aspect_set_ratio(float r) {
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
     if(!isfinite(r)||r<0.5f||r>8)return 0;
@@ -163,6 +166,7 @@ float runtime_aspect_start(void) {
     return 0;
 #endif
 }
+#endif
 
 /* Exclusive loads with acquire (TOTK_EXCL_ACQUIRE=0: as shipped): every plain ldxr / ldxp that opens a real exclusive window
    (a store-exclusive on the same base register within 16 instructions) gets the acquire bit. Why: game_patches_wonder.c. */
