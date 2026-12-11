@@ -96,9 +96,12 @@ class Passes(unittest.TestCase):
 
     def test_zero_percent_encodes_nothing(self):
         up = branch(FIN, 'static int botw_fin_upscale(', '\n}\n')
-        self.assertLess(up.index('if (!pct && (replaced || !ours)) return 0;'), up.index('attachment_texture('))
+        self.assertIn('int post = pct || blut_pct();', up)                # sharpening or the colour filter
+        self.assertLess(up.index('if (!post && (replaced || !ours)) return 0;'), up.index('attachment_texture('))
+        self.assertIn('return p && atomic_load(&g_lut_state) == 1 && !g_blut.tex_failed ? p : 0;', FIN)   # off, or no filter: 0
         before = branch(FIN, 'static void botw_fin_before(', '\n}\n')
-        self.assertLess(before.index('if (!pct || !c) return;'), before.index('rp_end();'))
+        self.assertLess(before.index('if ((!pct && !lut) || !c) return;'), before.index('rp_end();'))
+        self.assertLess(before.index('if (!pct) return;'), before.index('if (!fin_pass(c, g_bfin.scratch, pct)) return;'))
         self.assertLess(before.index("if (!strncmp(fs->key, BOTW_MFXUP_KEY, 65)) return;"), before.index('rp_end();'))
         self.assertIn('fin_pass(c, g_bfin.scratch, pct)', before)        # totk_finish.h's RCAS, then copied back
 

@@ -93,6 +93,10 @@ int dm_gfx_keepalive(void) { return fakeKeepalive; }
 void dm_gfx_keepalive_set(int on) { fakeKeepalive = on != 0; }
 void dm_gfx_sharpen_set(int pct) { fakeSharpen = pct; }
 int dm_gfx_sharpen(void) { return fakeSharpen; }
+static int fakeLut, fakeLutFile = 1;   /* Breath of the Wild 1.9.0's colour filter (gfx/nvn/botw_finish.h): its strength; 1 = color-filter.cube read, -1 = none */
+void dm_gfx_lut_set(int pct) { fakeLut = pct; }
+int dm_gfx_lut(void) { return fakeLut; }
+int dm_gfx_lut_file(void) { return fakeLutFile; }
 static int fakeFxaaReplaced;   /* Breath of the Wild 1.9.0: MetalFX replaces the FXAA / upscale draw (gfx/nvn/botw_finish.h) */
 int dm_gfx_botw_fxaa_replaced(void) { return fakeFxaaReplaced; }
 int dm_gfx_fx_count(void) { return 2; }
@@ -391,6 +395,9 @@ static void persistence_probe(const char *action) {
         pick(@"Anti-aliasing method",@"FXAA");pick(@"Anti-aliasing quality",@"Quality");
         pick(@"Anti-aliasing method",@"SMAA");tick();pick(@"Anti-aliasing quality",@"Ultra");
 #endif
+#ifdef GAME_BOTW190
+        pick(@"Colour filter (color-filter.cube)", @"75%"); assert(fakeLut == 75);
+#endif
         assert(fakeLock == 0 && mfx_requested() == MFX_40); return;
     }
     settings_restore_begin();
@@ -399,6 +406,9 @@ static void persistence_probe(const char *action) {
         assert(fakeSmaa&&fakeSmaaQuality==3&&fakeFxaaQuality==1);
         dm_gfx_aa_method_set(1);assert(atomic_load(&g_fin_fxaa_quality));
         dm_gfx_aa_method_set(2);assert(fakeSmaaQuality==3&&!atomic_load(&g_fin_fxaa_quality));
+#ifdef GAME_BOTW190
+        assert(fakeLut == 75);   /* the colour filter's strength comes back at the next launch */
+#endif
     }
 #endif
     if (!strcmp(action, "corrupt")) {
@@ -1765,7 +1775,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     runtime_input_key_synthetic(18, 1); runtime_input_key_synthetic(18, 1); tick(); runtime_input_key_synthetic(18, 0); tick();
     assert(settingsOpen && fakeSettingsCapture && settingsPanel && !settingsPanel.hidden && settingsPanel.superview == window.contentView);
     assert(NSContainsRect(window.contentView.bounds, settingsPanel.frame));
-    assert(settingsPanel.allRows.count == 33 + 3*TOTK_V143 + 2*BOTW_V190 + 4*SETTINGS_HAS_CLARITY + ((TOTK_V143 || BOTW_V190) && totk_hdr_available() ? SETTINGS_HDR_ROWS : 0));   /* + the HDR rows (PR #1129; BotW 1.9.0), + the 画面清晰度 page's four (1.4.3) */   /* 17 (anisotropy last on the display page, controller
+    assert(settingsPanel.allRows.count == 33 + 3*TOTK_V143 + 3*BOTW_V190 + 4*SETTINGS_HAS_CLARITY + ((TOTK_V143 || BOTW_V190) && totk_hdr_available() ? SETTINGS_HDR_ROWS : 0));   /* + the HDR rows (PR #1129; BotW 1.9.0), + the 画面清晰度 page's four (1.4.3) */   /* 17 (anisotropy last on the display page, controller
                                                                  background input on the input page), the user page's
                                                                  two, then the effects page: FOV, two distances, shadows,
                                                                  depth of field, FXAA, sharpening and effect switches
@@ -2019,6 +2029,13 @@ int main(int argc, const char **argv) { @autoreleasepool {
     pick(@"Anti-aliasing method", @"FXAA"); tick(); pick(@"Anti-aliasing quality", @"Quality"); assert(fakeFxaaQuality == 1 && atomic_load(&g_fin_fxaa_quality));
     pick(@"Anti-aliasing method", @"SMAA"); tick(); assert(!atomic_load(&g_fin_fxaa_quality));   /* never alongside SMAA */
     pick(@"Sharpening", @"75%"); assert(fakeSharpen == 75 && !strcmp(savedName, "graphics-sharpen.txt") && !strcmp(savedWord, "75"));
+    /* The colour filter (user 2026-12-11: "放在第一行"): the page's first row; greyed without a filter file. */
+    assert([[(TOTKSettingRow *)settings_effect_rows()[0] title] isEqualToString:@"Colour filter (color-filter.cube)"]);
+    shows(@"Colour filter (color-filter.cube)", @"Off (as the game has it)");
+    pick(@"Colour filter (color-filter.cube)", @"50%"); assert(fakeLut == 50 && !strcmp(savedName, "graphics-lut.txt") && !strcmp(savedWord, "50"));
+    press(18); fakeLutFile = -1; press(18); assert(settingsOpen && !menu(@"Colour filter (color-filter.cube)").enabled);
+    shows(@"Colour filter (color-filter.cube)", @"No filter file");
+    press(18); fakeLutFile = 1; press(18); assert(settingsOpen && menu(@"Colour filter (color-filter.cube)").enabled);
     press(18); fakeFxaaReplaced = 1; press(18);
     assert(settingsOpen && !menu(@"Anti-aliasing method").enabled && !menu(@"Anti-aliasing quality").enabled);
     shows(@"Anti-aliasing method", @"MetalFX replaces it"); shows(@"Anti-aliasing quality", @"MetalFX replaces it"); assert(menu(@"Sharpening").enabled);
@@ -2028,9 +2045,9 @@ int main(int argc, const char **argv) { @autoreleasepool {
     pick(@"Shadow resolution", @"2048 per cascade"); [settingsPanel selectPage:SETTINGS_PAGE_EFFECTS]; tick();
     removedAll[0] = 0; [settingsPanel.effectsButtons[0] performClick:nil]; tick();
     assert(!runtime_shadow_res_saved() && fakeFxOn[0] && strstr(removedAll, "shadows.txt ") && strstr(removedAll, "graphics-effects.txt "));
-    assert(fakeFxaa && !fakeSmaa && !fakeFxaaQuality && fakeSmaaQuality == 2 && !atomic_load(&g_fin_fxaa_quality) && !fakeSharpen);
+    assert(fakeFxaa && !fakeSmaa && !fakeFxaaQuality && fakeSmaaQuality == 2 && !atomic_load(&g_fin_fxaa_quality) && !fakeSharpen && !fakeLut);
     for (const char *const *f = (const char *const[]){"graphics-fxaa.txt ", "graphics-aa-method.txt ", "graphics-fxaa-quality.txt ",
-                                                     "graphics-smaa-quality.txt ", "graphics-sharpen.txt ", NULL}; *f; f++) assert(strstr(removedAll, *f));
+                                                     "graphics-smaa-quality.txt ", "graphics-sharpen.txt ", "graphics-lut.txt ", NULL}; *f; f++) assert(strstr(removedAll, *f));
     [settingsPanel selectPage:SETTINGS_PAGE_DISPLAY]; tick();
     /* The field of view (Breath of the Wild 1.9.0, the production calls of game_patches_botw.c; the stub itself:
        tests/test_botw_fov.c): 1x, as the game has it; each choice acts at once and is saved in graphics-fov.txt (x100). */
