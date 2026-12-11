@@ -204,6 +204,11 @@ static int64_t block_inner(thr_t *t, int kind, int64_t ns);
 #define NCORE 3
 #endif
 #define ALL_CORES ((1ull << NCORE) - 1)   /* 7 on the Switch, 0x3f on the Switch 2 */
+/* CreateThread's core (w5): -3 to -1, or an application core, 0 to NCORE - 1. The games' own main.npdm allow cores 0-2
+   on the Switch and 0-5 on the Switch 2 (kernel capability ThreadInfo: Tears of the Kingdom 1.4.3 0-2; its NS2 Edition,
+   Donkey Kong Bananza, Pokopia and Ocarina of Time 0-5; read 2026-12-11). Until then every build refused cores 3-5,
+   the Switch 2's too (the check came from the Switch 1 port); Fire Emblem's copy had it right (1b18f424). */
+static int create_core_ok(int core) { return core >= -3 && core < NCORE; }
 static thr_t *g_core_owner[NCORE];
 static thr_t *g_core_wait;
 /* A yield takes G only when a thread waits for a core (2026-12-11). Horizon's yield hands the core to a waiting thread of
@@ -903,7 +908,7 @@ static void core_table(void) {
     int ap_on=g_async_preempt==1;
 #endif
     pthread_mutex_unlock(&G);
-    fprintf(stderr,"[core-table] last %.0f ms; mask: bit 0-2 = virtual cores 0-2\n",span);
+    fprintf(stderr,"[core-table] last %.0f ms; mask: bit 0-%d = virtual cores 0-%d\n",span,NCORE-1,NCORE-1);
     { uint64_t sp = atomic_load_explicit(&g_spin_passes, memory_order_relaxed); if (sp) fprintf(stderr, "[core-table] spin-wait gate passes so far: %llu, core hand-offs %llu%s\n", (unsigned long long)sp, (unsigned long long)atomic_load_explicit(&g_spin_handoffs, memory_order_relaxed), spin_on() ? "" : " (TOTK_SPIN=0: the core is kept)"); }
 #ifndef GAME_BOTW
     if (ap_on) fprintf(stderr,"[core-table] asynchronous preemption so far: %llu signals, %llu cores given up in the handler, %llu refused (host code), "
@@ -1047,7 +1052,7 @@ int svc_thread(int num, uint64_t *regs) {
 
     switch (num) {
     case 0x08: {  // CreateThread(→w1 句柄; x1 入口, x2 参数, x3 栈顶, w4 优先级, w5 核) | CreateThread(→w1 handle; x1 entry, x2 argument, x3 stack top, w4 priority, w5 core)
-        if(!regs[1]||!regs[3]||(regs[3]&15)||(int)regs[4]<28||(int)regs[4]>59||(int)regs[5]<-3||(int)regs[5]>2){regs[0]=R_BAD_STATE;return 1;}
+        if(!regs[1]||!regs[3]||(regs[3]&15)||(int)regs[4]<28||(int)regs[4]>59||!create_core_ok((int)regs[5])){LOG("CreateThread rejected: entry=%#llx arg=%#llx sp=%#llx prio=%d core=%d (allowed prio 28..59, core -3..%d)",(unsigned long long)regs[1],(unsigned long long)regs[2],(unsigned long long)regs[3],(int)regs[4],(int)regs[5],NCORE-1);regs[0]=R_BAD_STATE;return 1;}
         thr_t *t = calloc(1, sizeof *t);
         if(!t)die("thread allocation");
         t->cur_core = -1;
@@ -1066,7 +1071,7 @@ int svc_thread(int num, uint64_t *regs) {
         pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);   // 退出即回收宿主资源（客体经句柄等待，不 join） | Host resources are reclaimed on exit (the guest waits through the handle, no join)
         if (pthread_create(&t->pt, &a, thread_main, t)) die("pthread_create");
         pthread_attr_destroy(&a);
-        LOG("CreateThread h=%#x entry=%#llx sp=%#llx", t->handle,t->entry,t->stack_top);
+        LOG("CreateThread h=%#x entry=%#llx sp=%#llx prio=%d core=%d", t->handle,t->entry,t->stack_top,t->prio,t->core);
         regs[0] = 0; regs[1] = t->handle; return 1;
     }
     case 0x09: {  // StartThread(w0)

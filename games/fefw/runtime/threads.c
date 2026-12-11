@@ -902,7 +902,7 @@ static void core_table(void) {
     int ap_on=g_async_preempt==1;
 #endif
     pthread_mutex_unlock(&G);
-    fprintf(stderr,"[core-table] last %.0f ms; mask: bit 0-2 = virtual cores 0-2\n",span);
+    fprintf(stderr,"[core-table] last %.0f ms; mask: bit 0-%d = virtual cores 0-%d\n",span,NCORE-1,NCORE-1);
     { uint64_t sp = atomic_load_explicit(&g_spin_passes, memory_order_relaxed); if (sp) fprintf(stderr, "[core-table] spin-wait gate passes so far: %llu, core hand-offs %llu%s\n", (unsigned long long)sp, (unsigned long long)atomic_load_explicit(&g_spin_handoffs, memory_order_relaxed), spin_on() ? "" : " (TOTK_SPIN=0: the core is kept)"); }
 #ifndef GAME_BOTW
     if (ap_on) fprintf(stderr,"[core-table] asynchronous preemption so far: %llu signals, %llu cores given up in the handler, %llu refused (host code), "
