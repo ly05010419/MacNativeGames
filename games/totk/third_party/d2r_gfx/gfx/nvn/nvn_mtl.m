@@ -24287,6 +24287,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         g_fl_passes[0] = 0; g_fl_npass = 0; g_fl_cam_pass = -1; g_fl_cam_fov = -1; g_fl_body = 0; g_fl_body_any = 0; g_fl_allpass = 0; g_fl_t1 = 0;
     }
     if (g_vr_cam_taken && !mfx_enabled()) { g_vr_cam_taken = 0; g_mfx.want_cam = 0; }
+    if (g_camlog_taken) { g_camlog_taken = 0; g_mfx.want_cam = 0; }   // TOTK_MFX_CAMLOG with MetalFX off: next frame's camera
     int discard = atomic_load(&g_present_discard) || atomic_load(&g_present_hold);
 #ifdef GAME_BOTW
     if (botw_th_present(!discard && t && !mfx_enabled())) discard = 2;   // #2138: a cleared frame between the world and a menu
@@ -24312,7 +24313,6 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         static double t0, at = -1, dur; static int st; double now = CACurrentMediaTime();
         if (at < 0) { at = 0; const char *e = getenv("DM_TEST_LINK_STALL"); if (e && sscanf(e, "%lf,%lf", &at, &dur) == 2 && at > 0 && dur > 0) { t0 = now; st = 1; } else at = 0; }
         if (st == 1 && link_on() && now - t0 >= at) { st = 2; mtl_link_pause(1); MLOG("DM_TEST_LINK_STALL：暂停显示节拍 %.1f 秒（帧 %llu）", dur, (unsigned long long)atomic_load(&g_cur_frame)); }
-    if (g_camlog_taken) { g_camlog_taken = 0; g_mfx.want_cam = 0; }   // TOTK_MFX_CAMLOG with MetalFX off: next frame's camera
         else if (st == 2 && now - t0 >= at + dur) { st = 3; mtl_link_pause(0); MLOG("DM_TEST_LINK_STALL：放开显示节拍（帧 %llu）", (unsigned long long)atomic_load(&g_cur_frame)); }
     }
     int ring = -1;
