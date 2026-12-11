@@ -2885,6 +2885,14 @@ def ns2_dump_exefs(dump, update=None):
     return (found[-1] if found else dump / 'base') / 'exefs'
 
 
+def ns2_holds_update(source, update):
+    """Whether a Switch 2 source holds the update this repository builds of its game (NS2[title]['update']): a dump folder
+    its updates/<update>/exefs, which main_ns2 refuses one without; a .nup is only taken when it is that version
+    (check_nup, tools/builder_jobs/classify.py _nup). The Launcher asks it too, to tell files of an installed app's
+    version (tools/builder_jobs/build_job.py same_version)."""
+    return source.is_file() or (source / 'updates' / update / 'exefs').is_dir()
+
+
 def ns2_source_title(source):
     """The application a Switch 2 source holds: a .nup's package table, a dump folder's NPDM; None when it has neither."""
     if source.is_file():
@@ -3116,7 +3124,7 @@ def main_ns2(args, dump):
     if not g:
         raise BuildError(f'{dump}: not a supported Switch 2 dump (title {title or "unknown"}); supported: '
                          + ', '.join(f'{APPS[x["version"]][0]} ({t}, update {x["update"]})' for t, x in NS2.items()))
-    if dump.is_dir() and not (dump / 'updates' / g['update'] / 'exefs').is_dir():
+    if dump.is_dir() and not ns2_holds_update(dump, g['update']):
         raise BuildError(f'{dump}: needs updates/{g["update"]} ({VERSIONS[g["version"]]["display_version"]}); this dump has '
                          + ', '.join(p.name for p in sorted((dump / 'updates').glob('*'))) if (dump / 'updates').is_dir() else 'no updates/')
     v = g['version']; app_name, bundle_id, executable = APPS[v]

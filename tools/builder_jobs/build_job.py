@@ -62,6 +62,15 @@ def same_version(plan, update_plan):
         return False
     if plan['game'] in ('oot', 'fefw'):   # one version is built (131072), checked by the build itself
         return True
+    # The Switch 2 games of build_app.py's NS2 table (Bananza, Pokopia, the Nintendo Switch 2 Edition of Tears of the
+    # Kingdom; their game is the table's version, repo.game_of_title) are built of one update each, the one the table
+    # pins (unchanged since each was added; changing one in place would need this revisited). Their plan carries no
+    # update_version, so the comparison below took 0 against Bananza's 458752 and Pokopia's 655360: their files beside an
+    # installed app were built again in full instead of an express update (until 2026-12-11). Files that hold the pinned
+    # update are the app's version; a dump folder of another one takes the full build, which refuses it (main_ns2).
+    ns2 = {g['version']: g for g in repo.build_app().NS2.values()}
+    if plan['game'] in ns2:
+        return bool(plan.get('base')) and repo.build_app().ns2_holds_update(Path(plan['base']), ns2[plan['game']]['update'])
     if plan['game'] == 'tmnt':
         return update_plan.get('version') == 'v0' and not plan.get('update')
     if plan['game'] == 'dread':

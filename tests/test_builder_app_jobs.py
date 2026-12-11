@@ -147,6 +147,42 @@ class Command(unittest.TestCase):
                 script, argv, work, out, kind, _ = build_job.command(dict(plan=self.PLAN, output_dir=str(app.parent), work_root='/w'))
         self.assertEqual((script, argv, kind, out), (repo.UPDATE_RUNTIME, [str(app)], 'express', app))
 
+    def test_switch_2_files_beside_an_installed_app_take_the_express_update(self):
+        """Bananza, Pokopia and the Nintendo Switch 2 Edition of Tears of the Kingdom are built of one update each
+        (build_app.py NS2): their .nup, or a dump folder that holds that update, dropped beside an installed app of the
+        game is the same build. Until 2026-12-11 Bananza's and Pokopia's were built again in full (their plan has no
+        update_version: 0 was compared with 458752 / 655360). A dump folder of another update takes the full build,
+        which refuses it (main_ns2), as before."""
+        b = repo.build_app()
+        for title, g in b.NS2.items():
+            game, update = g['version'], g['update']
+            with self.subTest(game), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                self.assertEqual(repo.game_of_title(title), game)   # a plan's game is the table's version
+                app = tmp / f'Applications/{repo.GAMES[game]}.app'
+                (app / 'Contents').mkdir(parents=True)
+                (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'MNGWorkFolder': str(tmp / 'w')}))
+                nup, dump, other = tmp / 'game.nup', tmp / 'dump', tmp / 'other'
+                nup.write_bytes(b'')
+                (dump / 'updates' / update / 'exefs').mkdir(parents=True)
+                (other / 'updates' / str(int(update) + 65536) / 'exefs').mkdir(parents=True)
+
+                def run(base, kind='express'):
+                    request = dict(plan=dict(game=game, base=str(base), keys=None, blocks=[]), output_dir=str(app.parent),
+                                   work_root='/w')
+                    up = dict(kind=kind, game=game, version=game, work=str(tmp / 'w'))
+                    with mock.patch.object(build_job, 'express_plan', return_value=up):
+                        return build_job.command(request)
+                for base in (nup, dump):
+                    script, argv, work, out, kind, _ = run(base)
+                    self.assertEqual((script, argv, kind, out), (repo.UPDATE_RUNTIME, [str(app)], 'express', app))
+                # a dump folder of another update; an app whose own update plan says full
+                for base, plan_kind in ((other, 'express'), (nup, 'full')):
+                    script, argv, work, out, kind, _ = run(base, plan_kind)
+                    self.assertEqual((script, kind, work, argv[0]), (repo.BUILD_APP, 'full', tmp / 'w', str(base)))
+                self.assertTrue(b.ns2_holds_update(dump, update) and b.ns2_holds_update(nup, update))
+                self.assertFalse(b.ns2_holds_update(other, update))
+
     def test_another_version_or_an_unknown_one_takes_the_full_build_into_the_same_app(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self.app(tmp, Path(tmp) / 'w')
