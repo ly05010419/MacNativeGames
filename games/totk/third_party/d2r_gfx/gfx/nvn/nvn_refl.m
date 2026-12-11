@@ -84,7 +84,17 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
         NSArray *cmp = j[@"compare_slots"];
         if ([cmp isKindOfClass:[NSArray class]]) for (NSNumber *n in cmp) { int r = [n intValue]; if (r >= 0 && r < 128) o->compare[r >> 6] |= UINT64_C(1) << (r & 63); }
         NSDictionary *dr = j[@"drv_reads"];
-        if ([dr isKindOfClass:[NSDictionary class]]) { o->drv_read[0] = dr[@"0"] != nil; o->drv_read[2] = dr[@"2"] != nil; }
+        if ([dr isKindOfClass:[NSDictionary class]]) { o->drv_read[0] = dr[@"0"] != nil; o->drv_read[2] = dr[@"2"] != nil;
+            /* c0+0x644, the draw's base instance (nvn_refl.h NVN_C0_BASE_INSTANCE): the replay writes it into the vertex
+               stage's c0 for the draw being encoded, so a block of such a shader is not reused across base instances */
+            NSDictionary *c0 = dr[@"0"];
+            if ([c0 isKindOfClass:[NSDictionary class]]) {
+                NSArray *words = c0[@"word_offsets"];
+                if ([c0[@"dynamic"] isKindOfClass:[NSNumber class]] && [c0[@"dynamic"] boolValue]) o->drv_binst = 1;
+                if ([words isKindOfClass:[NSArray class]]) for (id w in words)
+                    if ([w isKindOfClass:[NSNumber class]] && [w unsignedIntValue] == NVN_C0_BASE_INSTANCE) o->drv_binst = 1;
+            }
+        }
         /* The translator lists the words it found no fill for ("c0+0x4", "c0 dynamic index"), judged by its own copy of the
            replay's table; a listed word the replay fills (nvn_drv_word_filled) is dropped, any other entry still refuses the
            shader. Stage numbers as the warm-up's (vs 0, ps 1, cs 5); another stage keeps the translator's verdict. */

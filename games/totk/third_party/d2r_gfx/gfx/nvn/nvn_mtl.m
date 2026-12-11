@@ -8097,6 +8097,7 @@ static uint64_t g_pmemo_hit, g_pmemo_none, g_pmemo_uread, g_pmemo_udiff, g_pmemo
     // NvArena owns this allocation through GPU completion and pending CPU reads.
     // A shader caches an address, not ownership of its entire last arena (#2113).
     __unsafe_unretained id<MTLBuffer> ab_buf; uint64_t ab_gpu; size_t ab_off; uint64_t ab_pass; const uint8_t *ab_cpu; uint64_t ab_arena;
+    uint32_t ab_binst;   // the base instance ab_buf's vertex c0 holds (driver_bank_binst)
     id<MTLLibrary> bflib; int bflib_tried; NSMutableDictionary<NSString *, id<MTLFunction>> *bffn; id<MTLFunction> no_depth_fn;
     NSString *src, *src_path; NSDictionary<NSNumber *, NSString *> *io; NSMutableDictionary<NSString *, id<MTLFunction>> *vpatch; id<MTLFunction> mfx_fn[8]; uint8_t mfx_tried[8]; NSMutableDictionary<NSString *, id<MTLFunction>> *bpatch; int border_seen;
     NvBorderKeyCache *border_cache;   // registry lock
@@ -8729,6 +8730,7 @@ static int drv_scan(NvShader *o, NSString *src) {   // src: the full MSL (iOS do
         int dyn = end == q || !(*end == ']' || (*end == 'u' && end[1] == ']'));
         if (!o->rf.drv_read[bank]) o->drv_scanned[bank] = 1;
         o->rf.drv_read[bank] = 1;
+        if (bank == 0 && (dyn || idx == NVN_C0_BASE_INSTANCE / 16)) o->rf.drv_binst = 1;   // the vec4 holding the draw's base instance (nvn_refl.h)
         if (!(dyn || !drv_fillable(o->stage, bank, (unsigned)idx * 16))) continue;
         nunfill++;
         if (nbad < sizeof bad - 24) nbad += (size_t)snprintf(bad + nbad, sizeof bad - nbad, dyn ? " c%d+dynamic" : " c%d+%#lx", bank, idx * 16);
@@ -14212,6 +14214,7 @@ typedef struct {
     p_bind_buf storage[16], uniform[16];
     uint64_t textures[128], samplers[128];
     uint32_t grid[3];
+    uint32_t binst;   // vertex c0+0x644: the base instance written (0 for a shader that does not read it)
 } driver_bank_cache;
 static driver_bank_cache g_driver_bank[6][2];
 static uint64_t g_driver_hit, g_driver_miss, g_driver_check;
@@ -14224,7 +14227,11 @@ static int driver_cache_on(void) {
     if (v < 0) { const char *e = getenv("TOTK_DRV_CACHE"); v = e ? strcmp(e, "0") != 0 : !TOTK_BOTW_BUILD; atomic_store(&g_driver_cache_on, v); }   // default on since 2026-10-21 (self-checked over the full benchmark; TOTK; Breath of the Wild off, 2026-10-27 1.6.0 Hebra same-run 8.94 vs 8.96 ms, =1 on); TOTK_DRV_CACHE=0 off
     return v;
 }
-static void driver_bank_fill(uint8_t *d, int bank, int stage) {
+/* g_draw_binst: the base instance of the draw being encoded (draw_inner), for vertex c0+0x644 (nvn_refl.h
+   NVN_C0_BASE_INSTANCE). An indirect draw's is in its GPU record, so 0 here: draw_inner reports a shader that reads it. */
+static uint32_t g_draw_binst;
+/* binst: what vertex c0+0x644 holds, the draw's base instance for a shader that reads it (rf.drv_binst), else 0 */
+static void driver_bank_fill(uint8_t *d, int bank, int stage, uint32_t binst) {
     memset(d, 0, 0xA00);
     if (bank == 0) {
         int base = stage == 0 ? 0x110 : stage == 5 ? 0x310 : stage == 1 ? 0x510 : stage == 3 ? 0x670 : stage == 4 ? 0x770 : -1;
@@ -14236,23 +14243,41 @@ static void driver_bank_fill(uint8_t *d, int bank, int stage) {
             for (int r = 0; r < 16; r++) { uint64_t a = S.ubo[5][r].addr; uint32_t n = (uint32_t)S.ubo[5][r].size; memcpy(d + 0x210 + 16 * r, &a, 8); memcpy(d + 0x210 + 16 * r + 8, &n, 4); }
         } else if (stage == 0) {   // TOTK: point-size limit the vertex shaders clamp gl_PointSize to (the driver's hardware limit 0x44fffe00 = 2047.9375)
             const float ps_max = 2047.9375f; memcpy(d + 0x610, &ps_max, sizeof ps_max);
+            memcpy(d + NVN_C0_BASE_INSTANCE, &binst, sizeof binst);   // the draw's base instance (Pokopia's instanced vertex shaders)
         }
     } else {
         for (int r = 0; r < 128; r++) { uint32_t th = (uint32_t)S.tex[stage][r], sh_ = (uint32_t)S.samp[stage][r]; memcpy(d + 0x168 + 8 * r, &th, 4); memcpy(d + 0x568 + 8 * r, &sh_, 4); }
         for (int r = 0; r < 32; r++) { uint32_t th = (uint32_t)S.tex[stage][r]; memcpy(d + 0x20 + 8 * r, &th, 4); }   /* TOTK: combined handle table (BindTexture) */
     }
 }
+/* A cached bank is the one driver_bank_fill would write now: the bindings it copies and, for the vertex stage's c0, the
+   base instance (a block written for one base instance is not the bank of a draw at another) */
+static int driver_bank_same(const driver_bank_cache *c, int bank, int stage, uint32_t binst) {
+    if (bank == 0) return !memcmp(c->storage, S.ssbo[stage], sizeof c->storage) && (stage != 0 || c->binst == binst) &&
+        (stage != 5 || (!memcmp(c->uniform, S.ubo[5], sizeof c->uniform) && !memcmp(c->grid, g_dispatch_grid, sizeof c->grid)));
+    return !memcmp(c->textures, S.tex[stage], sizeof c->textures) && !memcmp(c->samplers, S.samp[stage], sizeof c->samplers);
+}
+static void driver_bank_keep(driver_bank_cache *c, int bank, int stage, uint32_t binst) {
+    if (bank == 0) { memcpy(c->storage, S.ssbo[stage], sizeof c->storage); c->binst = stage == 0 ? binst : 0;
+        if (stage == 5) { memcpy(c->uniform, S.ubo[5], sizeof c->uniform); memcpy(c->grid, g_dispatch_grid, sizeof c->grid); }
+    } else { memcpy(c->textures, S.tex[stage], sizeof c->textures); memcpy(c->samplers, S.samp[stage], sizeof c->samplers); }
+}
+/* What vertex c0+0x644 holds for this shader: the draw's base instance if it reads that word, else 0, so the banks and
+   argument blocks of the shaders that do not read it are not made again for every base instance */
+static uint32_t driver_bank_binst(NvShader *sh, int bank, int nvn_stage) {
+    return bank == 0 && nvn_stage == 0 && sh->rf.drv_binst ? g_draw_binst : 0;
+}
 /* TOTK: *out is unretained: every buffer handed out is an arena buffer, alive until the submission completes (as
    g_driver_bank's own copy). As an autoreleasing out parameter each call was a retain + autorelease, plus a retain
-   and release in the caller's strong local. */
-static uint64_t driver_bank_gpu(int bank, int stage, __unsafe_unretained id<MTLBuffer> *out) {
+   and release in the caller's strong local. binst: driver_bank_fill's. */
+static uint64_t driver_bank_gpu(int bank, int stage, uint32_t binst, __unsafe_unretained id<MTLBuffer> *out) {
     /* An indirect grid may be produced by an earlier GPU command. Snapshot it on
        the GPU into this dispatch's immutable driver bank, never through CPU memory
        or a binding-cache hit. Both SDK layouts expose the same three counts. */
     if (bank == 0 && stage == 5 && g_dispatch_indirect.buffer) {
         __unsafe_unretained id<MTLBuffer> buffer; uint8_t *cpu; uint64_t gpu;
         size_t offset = arena_alloc_u(0xA00, &buffer, &cpu, &gpu);
-        driver_bank_fill(cpu, bank, stage);
+        driver_bank_fill(cpu, bank, stage, binst);
         id<MTL4ComputeCommandEncoder> copy = blit();
         enc_b_copy_buffer(copy, g_dispatch_indirect.buffer, g_dispatch_indirect.offset, buffer, offset + 4, 12);
         enc_b_copy_buffer(copy, g_dispatch_indirect.buffer, g_dispatch_indirect.offset, buffer, offset + 0x200, 12);
@@ -14262,31 +14287,25 @@ static uint64_t driver_bank_gpu(int bank, int stage, __unsafe_unretained id<MTLB
     // the default, without computing or copying a cache key when the experiment is off.
     if (!driver_cache_on()) {
         __unsafe_unretained id<MTLBuffer> buffer; uint8_t *bcpu; uint64_t bgpu; (void)arena_alloc_u(0xA00, &buffer, &bcpu, &bgpu);
-        driver_bank_fill(bcpu, bank, stage);
+        driver_bank_fill(bcpu, bank, stage, binst);
         g_driver_miss++; *out = buffer; return bgpu;
     }
     driver_bank_cache *c = &g_driver_bank[stage][bank == 2];
     int same = c->epoch == g_arena_epoch && c->gpu;
-    if (same && !g_driver_probe_stale) {
-        if (bank == 0) same = !memcmp(c->storage, S.ssbo[stage], sizeof c->storage) &&
-            (stage != 5 || (!memcmp(c->uniform, S.ubo[5], sizeof c->uniform) && !memcmp(c->grid, g_dispatch_grid, sizeof c->grid)));
-        else same = !memcmp(c->textures, S.tex[stage], sizeof c->textures) && !memcmp(c->samplers, S.samp[stage], sizeof c->samplers);
-    }
+    if (same && !g_driver_probe_stale) same = driver_bank_same(c, bank, stage, binst);
     int check = atomic_load(&g_driver_cache_check);
     if (check < 0) { check = getenv("TOTK_DRV_CACHE_CHECK") != NULL; atomic_store(&g_driver_cache_check, check); }
     if (same) {
-        if (check) { uint8_t reference[0xA00]; driver_bank_fill(reference, bank, stage);
+        if (check) { uint8_t reference[0xA00]; driver_bank_fill(reference, bank, stage, binst);
             if (memcmp(reference, (const uint8_t *)c->buffer.contents + c->offset, sizeof reference)) MDIE("driver bank cache mismatch: stage %d bank %d", stage, bank);
             g_driver_check++;
         }
         g_driver_hit++; *out = c->buffer; return c->gpu;
     }
     __unsafe_unretained id<MTLBuffer> buffer; uint8_t *bcpu; uint64_t bgpu; size_t offset = arena_alloc_u(0xA00, &buffer, &bcpu, &bgpu);
-    driver_bank_fill(bcpu, bank, stage);
+    driver_bank_fill(bcpu, bank, stage, binst);
     c->epoch = g_arena_epoch; c->gpu = bgpu; c->buffer = buffer; c->offset = offset;
-    if (bank == 0) { memcpy(c->storage, S.ssbo[stage], sizeof c->storage);
-        if (stage == 5) { memcpy(c->uniform, S.ubo[5], sizeof c->uniform); memcpy(c->grid, g_dispatch_grid, sizeof c->grid); }
-    } else { memcpy(c->textures, S.tex[stage], sizeof c->textures); memcpy(c->samplers, S.samp[stage], sizeof c->samplers); }
+    driver_bank_keep(c, bank, stage, binst);
     g_driver_miss++; *out = buffer; return c->gpu;
 }
 /* Diagnostics must capture the immutable bytes actually bound to the GPU, not just the
@@ -15193,6 +15212,7 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
     const int cam_poke = atomic_load_explicit(&g_cam_poke_pct, memory_order_relaxed) != 100;
     int reuse = !cam_poke && (!shader_uses_pool(sh) || epoch_mode) && !ab_noreuse && !passdump() && shader_ab_current(sh) && sh->ab_pass == g_pass.serial && nvn_stage != 5 &&
         !((g_vr_collapse_draw && VR_MATERIAL_STAGE(nvn_stage)) || (g_vr_ui_ray_draw && nvn_stage == 0)) &&   // Per-draw palette/HUD projection copies must be bound anew.
+        sh->ab_binst == driver_bank_binst(sh, 0, nvn_stage) &&   // its vertex c0 holds the base instance it was written for
         (epoch_mode ? epoch_hit : !g_args_dirty[nvn_stage]);
     int verify_epoch = reuse && epoch_mode && atomic_load_explicit(&g_arg_epoch_check, memory_order_relaxed);
     if (reuse) {
@@ -15494,7 +15514,7 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
             int bank = b->kind == NVN_RB_DRV2 ? 2 : 0;
             if (!sh->rf.drv_read[bank] || (sh->drv_scanned[bank] && !drvfill_on())) { slots[aid] = zero_bank_gpu(); USE(zero_bank(), MTLResourceUsageRead); }
             else {
-                __unsafe_unretained id<MTLBuffer> db; slots[aid] = driver_bank_gpu(bank, nvn_stage, &db);
+                __unsafe_unretained id<MTLBuffer> db; slots[aid] = driver_bank_gpu(bank, nvn_stage, driver_bank_binst(sh, bank, nvn_stage), &db);
                 USE(db, MTLResourceUsageRead);
             }
         } else RED_ONCE(46, "绑定种类 %d 未实现", b->kind);
@@ -15540,7 +15560,7 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
        argument-table cache skip the setAddress (and its encode-stage packet) for consecutive draws of the shader. */
     if (shader_ab_current(sh) && sh->ab_cpu && !ab_noreuse && ab_same_on() && !memcmp(sh->ab_cpu, slots, arg_len)) {
         bind_args(en, nvn_stage, metal_vertex, sh->ab_buf, sh->ab_gpu, sh->ab_off, sh->rf.abi);
-        sh->ab_pass = g_pass.serial; sh->ab_epoch = epoch; g_args_dirty[nvn_stage] = 0;
+        sh->ab_pass = g_pass.serial; sh->ab_epoch = epoch; sh->ab_binst = driver_bank_binst(sh, 0, nvn_stage); g_args_dirty[nvn_stage] = 0;
         g_stat_args_enc++; g_ab_same++;
         return 1;
     }
@@ -15548,7 +15568,7 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
     memcpy(acpu, slots, arg_len);
     bind_args(en, nvn_stage, metal_vertex, ab, agpu, off, sh->rf.abi);
     sh->ab_buf = ab; sh->ab_gpu = agpu; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_epoch = epoch; g_args_dirty[nvn_stage] = 0;
-    sh->ab_cpu = acpu; sh->ab_arena = g_arena_epoch;
+    sh->ab_cpu = acpu; sh->ab_arena = g_arena_epoch; sh->ab_binst = driver_bank_binst(sh, 0, nvn_stage);
     g_stat_args_enc++;
     return 1;
 }
@@ -20289,6 +20309,11 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
                      pr->key[0] ? [pr->key[0] substringToIndex:16].UTF8String : "-", pr->key[1] ? [pr->key[1] substringToIndex:16].UTF8String : "-",
                      pr->key[2] ? [pr->key[2] substringToIndex:16].UTF8String : "-", (const void *)S.gst[0], (const void *)S.gst[1], (const void *)S.gst[2]); } }
         draw_skipped(); return; }   // TOTK (iOS): a stage is not translated yet; Mac (async shaders): still in the background
+    /* vertex c0+0x644, the draw's base instance (driver_bank_fill, nvn_refl.h NVN_C0_BASE_INSTANCE). An indirect draw's
+       is in its GPU record, which the CPU does not read here: a vertex shader that reads it gets 0, and is named */
+    g_draw_binst = (uint32_t)(dw ? dw->base_instance : di ? di->base_instance : 0);
+    if (pr && pr->sh[0] && pr->sh[0]->rf.drv_binst && ((dw && dw->ind) || (di && di->ind)))
+        RED_ONCE(212, "间接绘制的顶点着色器 %s 读起始实例号（c0+0x644）：值在 GPU 记录里，这里给的是 0", pr->sh[0]->key);
     oot_bar_before_draw(pr);
     if(mesh_indirect_mode()==2)mesh_indirect_written(pr);
     mesh_batch_written(pr);
@@ -26053,27 +26078,36 @@ int mtl_probe_drv_c0(void) {
        point-size limit, c2 combined handles, separate samplers, compute uniform table. */
     mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
     __unsafe_unretained id<MTLBuffer> bank_buffer;
-    driver_bank_gpu(0,0,&bank_buffer);
+    driver_bank_gpu(0,0,0,&bank_buffer);
     S.ssbo[0][3] = (p_bind_buf){0,3,0x123456789abcdef0ull,12345};
-    driver_bank_gpu(0,0,&bank_buffer);
+    driver_bank_gpu(0,0,0,&bank_buffer);
     driver_bank_cache *bc = &g_driver_bank[0][0];
     const uint8_t *bytes = (const uint8_t *)bank_buffer.contents + bc->offset;
     uint64_t value; memcpy(&value,bytes+0x140,8);
     if (value != 0x123456789abcdef0ull || *(const uint32_t *)(bytes+0x148)!=12345 || *(const float *)(bytes+0x610)!=2047.9375f) MDIE("drv-cache probe: changed vertex storage binding");
     checked += 3;
-    driver_bank_gpu(2,0,&bank_buffer); S.tex[0][3]=0x80000042; TEX_CHANGED(0); S.samp[0][3]=0x123;
-    driver_bank_gpu(2,0,&bank_buffer); bc=&g_driver_bank[0][1]; bytes=(const uint8_t *)bank_buffer.contents+bc->offset;
+    /* vertex c0+0x644, the draw's base instance (nvn_refl.h NVN_C0_BASE_INSTANCE): written, and a bank of one base instance
+       never serves a draw at another */
+    driver_bank_gpu(0,0,61,&bank_buffer); bc=&g_driver_bank[0][0]; bytes=(const uint8_t *)bank_buffer.contents+bc->offset;
+    if (*(const uint32_t *)(bytes+NVN_C0_BASE_INSTANCE)!=61) MDIE("drv-cache probe: vertex c0+0x644 is not the draw's base instance");
+    uint64_t binst_misses=g_driver_miss; driver_bank_gpu(0,0,62,&bank_buffer); bc=&g_driver_bank[0][0]; bytes=(const uint8_t *)bank_buffer.contents+bc->offset;
+    if (g_driver_miss!=binst_misses+1 || *(const uint32_t *)(bytes+NVN_C0_BASE_INSTANCE)!=62) MDIE("drv-cache probe: the bank of base instance 61 served a draw at 62");
+    driver_bank_gpu(0,0,0,&bank_buffer); bc=&g_driver_bank[0][0]; bytes=(const uint8_t *)bank_buffer.contents+bc->offset;
+    if (*(const uint32_t *)(bytes+NVN_C0_BASE_INSTANCE)!=0) MDIE("drv-cache probe: a shader that does not read the base instance got one");
+    checked += 3;
+    driver_bank_gpu(2,0,0,&bank_buffer); S.tex[0][3]=0x80000042; TEX_CHANGED(0); S.samp[0][3]=0x123;
+    driver_bank_gpu(2,0,0,&bank_buffer); bc=&g_driver_bank[0][1]; bytes=(const uint8_t *)bank_buffer.contents+bc->offset;
     if (*(const uint32_t *)(bytes+0x180)!=0x80000042 || *(const uint32_t *)(bytes+0x580)!=0x123 || *(const uint32_t *)(bytes+0x38)!=0x80000042) MDIE("drv-cache probe: changed texture/sampler handle");
     checked += 3;
-    driver_bank_gpu(0,5,&bank_buffer); S.ubo[5][4]=(p_bind_buf){5,4,0x1122334455667788ull,456};
-    driver_bank_gpu(0,5,&bank_buffer); bc=&g_driver_bank[5][0]; bytes=(const uint8_t *)bank_buffer.contents+bc->offset;
+    driver_bank_gpu(0,5,0,&bank_buffer); S.ubo[5][4]=(p_bind_buf){5,4,0x1122334455667788ull,456};
+    driver_bank_gpu(0,5,0,&bank_buffer); bc=&g_driver_bank[5][0]; bytes=(const uint8_t *)bank_buffer.contents+bc->offset;
     memcpy(&value,bytes+0x250,8);
     if(value!=0x1122334455667788ull || *(const uint32_t *)(bytes+0x258)!=456) MDIE("drv-cache probe: changed compute uniform binding");
     checked += 2;
-    uint64_t misses=g_driver_miss; driver_bank_gpu(0,5,&bank_buffer);
+    uint64_t misses=g_driver_miss; driver_bank_gpu(0,5,0,&bank_buffer);
     if(driver_cache_on() && g_driver_miss!=misses) MDIE("drv-cache probe: identical bank was not reused"); checked++;
     mtl_sub_commit(); mtl_finish();
-    mtl_sub_begin(); mtl_exec((const uint8_t *)&end); misses=g_driver_miss; driver_bank_gpu(0,5,&bank_buffer);
+    mtl_sub_begin(); mtl_exec((const uint8_t *)&end); misses=g_driver_miss; driver_bank_gpu(0,5,0,&bank_buffer);
     if(g_driver_miss!=misses+1) MDIE("drv-cache probe: bank survived arena epoch change"); checked++;
     mtl_sub_commit(); mtl_finish();
     memset(&S.ssbo,0,sizeof S.ssbo); memset(&S.ubo,0,sizeof S.ubo); memset(&S.tex,0,sizeof S.tex); for(int st=0;st<6;st++)TEX_CHANGED(st); memset(&S.samp,0,sizeof S.samp);

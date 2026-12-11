@@ -6,6 +6,8 @@
 // while the translator's copy has only 0x200. Tears of the Kingdom NS2's compute shaders f841011d and 41463eb7 number
 // their groups gy * c0[0x4] + gx; the parser refused them from the translator's list and the game stopped at its first
 // such dispatch (2026-12-10). A word the replay fills is accepted; every other listed word still refuses the shader.
+// Vertex c0+0x644 is the draw's base instance (nvn_refl.h NVN_C0_BASE_INSTANCE): Pokopia's 8 instanced vertex shaders
+// read it and were refused until 2026-12-11; the replay writes it for a vertex shader whose drv_reads list it (drv_binst).
 // Built twice: with GAME_NS2 (Switch 2 games) and without (Switch 1 games, whose c0+0x4 has no known meaning).
 #import <Foundation/Foundation.h>
 #include <stdio.h>
@@ -23,6 +25,16 @@ static void expect(NSString *stage, NSArray *unfillable, int accepted, const cha
     cases++;
     if (failed == accepted) { failures++; printf("FAIL %s: %s (%s)\n", what, accepted ? "refused" : "accepted", err); return; }
     if (mentions && !strstr(err, mentions)) { failures++; printf("FAIL %s: the reason does not name %s (%s)\n", what, mentions, err); }
+}
+
+/* drv_binst: the vertex shader reads the draw's base instance, from the translator's drv_reads */
+static void binst(NSDictionary *drv_reads, int expected, const char *what) {
+    NSDictionary *j = @{@"route": @"B", @"bindings": @[], @"stage": @"vs", @"drv_reads": drv_reads};
+    nvn_refl o; char err[256] = "";
+    int failed = nvn_refl_from_json(j, &o, err, sizeof err);
+    free(o.c1);
+    cases++;
+    if (failed || o.drv_binst != expected) { failures++; printf("FAIL %s: drv_binst %d, expected %d (%s)\n", what, o.drv_binst, expected, err); }
 }
 
 int main(void) {
@@ -43,6 +55,15 @@ int main(void) {
         expect(@"ps", @[@"c2+0x168", @"c2+0x20"], 1, NULL, "c2: texture handles");
         expect(@"ps", @[@"c2+0x164"], 0, "c2+0x164", "c2: between the image and texture tables");
         expect(@"gs", @[@"c0+0x410"], 0, "c0+0x410", "geometry: a stage the replay's table does not describe keeps the translator's verdict");
+        expect(@"vs", @[@"c0+0x644"], 1, NULL, "vertex: the draw's base instance (Pokopia's instanced vertex shaders)");
+        expect(@"vs", @[@"c0+0x640"], 0, "c0+0x640", "vertex: c0+0x640 (added to the vertex ID, not established)");
+        expect(@"vs", @[@"c0+0x648"], 0, "c0+0x648", "vertex: the word after the base instance");
+        expect(@"ps", @[@"c0+0x644"], 0, "c0+0x644", "fragment: a base instance only the vertex stage's c0 holds");
+        expect(@"cs", @[@"c0+0x644"], 0, "c0+0x644", "compute: a dispatch has no base instance");
+        binst(@{@"0": @{@"vec4_offsets": @[@1600], @"word_offsets": @[@1604], @"dynamic": @NO}}, 1, "c0 word 0x644 (Pokopia's 71a56745)");
+        binst(@{@"0": @{@"vec4_offsets": @[@1600], @"word_offsets": @[@1600], @"dynamic": @NO}}, 0, "c0 word 0x640 only");
+        binst(@{@"0": @{@"vec4_offsets": @[], @"word_offsets": @[], @"dynamic": @YES}}, 1, "a computed c0 index may land on the base instance");
+        binst(@{@"2": @{@"vec4_offsets": @[@1600], @"word_offsets": @[@1604], @"dynamic": @NO}}, 0, "c2+0x644 is a sampler handle");
 #ifdef GAME_NS2
         expect(@"cs", @[@"c0+0x4"], 1, NULL, "NVN2 compute: the x count (Tears of the Kingdom NS2's f841011d, 41463eb7)");
         expect(@"cs", @[@"c0+0x8", @"c0+0xc"], 1, NULL, "NVN2 compute: the y and z counts");

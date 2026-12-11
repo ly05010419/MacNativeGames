@@ -19,7 +19,8 @@ class ArenaLifetime(unittest.TestCase):
         arena=src[start:src.index('\n//',src.index('static size_t arena_alloc(size_t n, __strong',start))]
         idle=re.search(r'^#define STOR_IDLE_SUBMITS \d+',src,re.M)[0]
         template=(ROOT/'tests/argument_arena_lifetime_probe.m').read_text()
-        source=template.replace('// SHADER_FIELD','@interface NvShader : NSObject { @public\n'+field+'\n} @end\n@implementation NvShader @end')
+        # ab_binst: the base instance a block's vertex c0 holds (2026-12-11), compared by the reuse expression below
+        source=template.replace('// SHADER_FIELD','@interface NvShader : NSObject { @public\n'+field+'\n    uint32_t ab_binst;\n} @end\n@implementation NvShader @end')
         source=source.replace('// ARENA_IMPLEMENTATION',idle+'\n'+arena)
         expression=re.search(r'    int reuse = (.*?);\n    int verify_epoch',src,re.S)[1]
         wiring='''
@@ -28,6 +29,7 @@ static struct { uint64_t serial; } g_pass={1};
 static int g_args_dirty[6],g_vr_collapse_draw,g_vr_ui_ray_draw;
 static int shader_uses_pool(const NvShader *sh) {(void)sh;return 0;}
 static int passdump(void) {return 0;}
+static uint32_t driver_bank_binst(NvShader *sh,int bank,int stage) {(void)sh;(void)bank;(void)stage;return 0;}   /* no base-instance reader here */
 static int production_reuse(NvShader *sh,int epoch_mode) {
     int ab_noreuse=0,nvn_stage=0,epoch_hit=1,cam_poke=0;   /* cam_poke: 4a9cc0e1's VR camera diagnostic in the reuse expression, off here */
     return EXPRESSION;

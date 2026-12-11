@@ -36,6 +36,7 @@ typedef struct {
     uint16_t tg[3];          // 计算线程组大小（无 = 0） | Compute thread group size (none = 0)
     uint8_t route_b, has_c1; // B 路线；有 c1 常数段 | Route B; has a c1 constant segment
     uint8_t drv_read[3];     // B：运行时读驱动段 c0 / c2（下标 0、2；出包时由 MSL 静态统计，tools/dmsh_build.py drv_reads） | B: reads driver segments c0 / c2 at runtime (indices 0, 2; gathered statically from the MSL at packaging time, tools/dmsh_build.py drv_reads)
+    uint8_t drv_binst;       // B: reads c0+0x644, the draw's base instance (drv_reads word_offsets, or a computed c0 index; nvn_mtl.m drv_scan sets it from the MSL too)
     uint16_t c1_len;         // c1 常数段长度（B；全库 0 / 256 / 512 / 768） | Length of the c1 constant segment (B; 0 / 256 / 512 / 768 across the whole library)
     // 全覆盖首绘证明用（dmsh_build.py raster_facts；缺字段 = 不可证）：顶点——位置 xyz 原样取自属性 pos_attr（-1 = 否），w 为常数 1（pos_w1）或取同属性 .w；
     // 片元——可能丢弃、写 sample_mask、写出的颜色号位图
@@ -63,12 +64,19 @@ typedef struct {
    unknown. c2: the combined (0x20), separate texture (0x168) and sampler (0x568) handle tables. One table for the
    load-time scan of the MSL (drv_scan) and for the reflection's list of words the translator found unfilled
    (nvn_refl_from_json): the translator decides from a copy of its own (tools/totk_xlate/Service.cs DrvFillC0), which went
-   without the NVN2 counts and so refused Tears of the Kingdom NS2's shader (2026-12-10). */
+   without the NVN2 counts and so refused Tears of the Kingdom NS2's shader (2026-12-10).
+   Vertex c0+0x644 is the draw's base instance (NVN_C0_BASE_INSTANCE): Maxwell's instance ID leaves it out, and GLSLC adds
+   this word where a shader needs the absolute instance. Pokopia's 8 vertex shaders that read it (71a56745, 7f35ec13, ...)
+   index their per-instance data by (gl_InstanceIndex - gl_BaseInstance) + c0[0x644], 32 bytes each, and were refused
+   until 2026-12-11; seedds/nxnative dmsh_abi.h DMSH_C0_BASE_INSTANCE measured it on Pokémon Legends: Z-A's occlusion boxes
+   (base instance 61, 62, ...). Only the vertex stage: no fragment, task or mesh shader is known to read it. 0x640 (added
+   to the vertex ID) is not established and stays unfilled. */
+#define NVN_C0_BASE_INSTANCE 0x644u
 static inline int nvn_drv_word_filled(int stage, int bank, unsigned off) {
     if (bank == 2) return (off >= 0x20 && off < 0x120) || (off >= 0x168 && off < 0x968);
     if (bank != 0) return 0;
     switch (stage) {
-    case 0: return (off >= 0x110 && off < 0x210) || off == 0x610;
+    case 0: return (off >= 0x110 && off < 0x210) || off == 0x610 || off == NVN_C0_BASE_INSTANCE;
     case 1: return off >= 0x510 && off < 0x610;
     case 3: return off >= 0x670 && off < 0x770;
     case 4: return off >= 0x770 && off < 0x870;
