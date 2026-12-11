@@ -3,22 +3,20 @@
 static id<MTLComputePipelineState> g_nvn_deswz_pipeline, g_nvn_region_pipeline;
 
 /* Which (x segment, row) of its GOB a thread's 16-byte piece is: the Tegra X1 orders a GOB's pieces x5 y2 y1 x4 y0, the
-   Switch 2 x5 y2 x4 y1 y0 (nvn_deswizzle.c gob_off). */
+   Switch 2 x5 y2 x4 y1 y0 (nvn_deswizzle.c gob_off). The texture's own order (nvn_texdesc.gob_switch2: an NVN2 device's
+   unless it asked for the X1's with flag 0x10000, nvn_tex.h) is the kernels' s2; it was a build switch for all of a
+   Switch 2 game's textures, which put Tears of the Kingdom NS2's (Switch 1 files, device flag 0x10000) pieces in the
+   wrong places: its hearts and ground (2026-12-10). */
 /* GOB_OFFSET is gob_off itself, for the texel-region kernel (ReadTexels / WriteTexels). It had the Tegra X1's order
    written into it for every game, so on a Switch 2 game a region of a level of 1 MiB or more was read from and written
    to the wrong pieces of each GOB (2026-11-24, Ocarina of Time: probe-gpu-texels-region, case 0, 148 of 308 bytes of an
    11x7 RGBA8 region differed from the CPU's layout; the upload kernel above had the right order). */
-#ifdef GAME_NS2
-#define GOB_PIECE "uint xseg = ((tid >> 4) << 1) | ((tid >> 2) & 1u), y = (gob_y << 3) | (((tid >> 3) & 1u) << 2) | (((tid >> 1) & 1u) << 1) | (tid & 1u),"
-#define GOB_OFFSET "(x%64u/32u)*256ul+(y%8u/4u)*128ul+(x%32u/16u)*64ul+(y%4u/2u)*32ul+(y%2u)*16ul+x%16u"
-#else
-#define GOB_PIECE "uint xseg = ((tid >> 4) << 1) | ((tid >> 1) & 1u), y = (gob_y << 3) | (((tid >> 2) & 3u) << 1) | (tid & 1u),"
-#define GOB_OFFSET "(x%64u/32u)*256ul+(y%8u/2u)*64ul+(x%32u/16u)*32ul+(y%2u)*16ul+x%16u"
-#endif
+#define GOB_PIECE "uint xseg = ((tid >> 4) << 1) | (p.s2 ? ((tid >> 2) & 1u) : ((tid >> 1) & 1u)), y = (gob_y << 3) | (p.s2 ? ((((tid >> 3) & 1u) << 2) | (((tid >> 1) & 1u) << 1) | (tid & 1u)) : ((((tid >> 2) & 3u) << 1) | (tid & 1u))),"
+#define GOB_OFFSET "(p.s2 ? (x%64u/32u)*256ul+(y%8u/4u)*128ul+(x%32u/16u)*64ul+(y%4u/2u)*32ul+(y%2u)*16ul+x%16u : (x%64u/32u)*256ul+(y%8u/2u)*64ul+(x%32u/16u)*32ul+(y%2u)*16ul+x%16u)"
 static const char *const k_nvn_deswz_msl =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
-    "struct P { ulong src_off, dst_off, base, pitch; uint row_bytes, rows, slices, th, td; };\n"
+    "struct P { ulong src_off, dst_off, base, pitch; uint row_bytes, rows, slices, th, td, s2; };\n"
     "kernel void deswz(device const uchar *src [[buffer(0)]], device uchar *dst [[buffer(1)]], constant P& p [[buffer(2)]], uint3 id [[thread_position_in_grid]]) {\n"
     " uint bh = 1u << p.th, bd = 1u << p.td, gobs_x = (p.row_bytes + 63u) >> 6, blocks_y = (p.rows + (8u * bh) - 1u) >> (3u + p.th);\n"
     " uint tid = id.x & 31u, gob_x = id.x >> 5, gob_y = id.y, z = id.z; " GOB_PIECE " x = (gob_x << 6) | (xseg << 4);\n"
@@ -27,7 +25,7 @@ static const char *const k_nvn_deswz_msl =
     " if (n == 16u && ((so | doff) & 15ul) == 0ul) *(device uint4 *)(dst + doff) = *(device const uint4 *)(src + so);\n"
     " else for (uint i = 0; i < n; i++) dst[doff + i] = src[so + i];\n"
     "}\n"
-    "struct R { ulong pool_off, linear_off, base, pitch, img; uint row_bytes, rows, slices, th, td, x, y, z, w, h, d, to_linear; };\n"
+    "struct R { ulong pool_off, linear_off, base, pitch, img; uint row_bytes, rows, slices, th, td, x, y, z, w, h, d, to_linear, s2; };\n"
     "inline ulong region_bl(constant R& p, uint x, uint y, uint z) {\n"
     " ulong bh=1ul<<p.th, bd=1ul<<p.td, gx=((ulong)p.row_bytes+63ul)/64ul, by=((ulong)p.rows+8ul*bh-1ul)/(8ul*bh);\n"
     " return ((ulong)(z>>p.td)*gx*by+(ulong)(y>>(3u+p.th))*gx+(x>>6))*512ul*bh*bd\n"
@@ -69,8 +67,8 @@ int nvn_deswz_gpu_encode(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> src, ui
     uint64_t base;
     unsigned th, td;
     if (nvn_deswizzle_geom(d, level, layer, &row_bytes, &rows, &slices, &base, &th, &td, &bpb) || dst_pitch < row_bytes) return -1;
-    struct { uint64_t src_off, dst_off, base, pitch; uint32_t row_bytes, rows, slices, th, td; } p = {
-        src_off, dst_off, base, dst_pitch, row_bytes, rows, slices, th, td
+    struct { uint64_t src_off, dst_off, base, pitch; uint32_t row_bytes, rows, slices, th, td, s2; } p = {
+        src_off, dst_off, base, dst_pitch, row_bytes, rows, slices, th, td, d->gob_switch2
     };
     [enc setComputePipelineState:g_nvn_deswz_pipeline];
     [enc setBuffer:src offset:0 atIndex:0];
@@ -91,9 +89,10 @@ int nvn_deswz_gpu_encode_m4(id<MTL4ComputeCommandEncoder> enc, id<MTL4ArgumentTa
     uint64_t base;
     unsigned th, td;
     if (nvn_deswizzle_geom(d, level, layer, &row_bytes, &rows, &slices, &base, &th, &td, &bpb) || dst_pitch < row_bytes) return -1;
-    struct { uint64_t src_off, dst_off, base, pitch; uint32_t row_bytes, rows, slices, th, td; } p = {
-        src_off, dst_off, base, dst_pitch, row_bytes, rows, slices, th, td
+    struct { uint64_t src_off, dst_off, base, pitch; uint32_t row_bytes, rows, slices, th, td, s2; } p = {
+        src_off, dst_off, base, dst_pitch, row_bytes, rows, slices, th, td, d->gob_switch2
     };
+    _Static_assert(sizeof p <= 64, "one parameter slot (nvn_mtl.m up_param_alloc) is 64 bytes");
     memcpy((uint8_t *)params.contents + params_off, &p, sizeof p);
     [enc setArgumentTable:table];
     [enc setComputePipelineState:g_nvn_deswz_pipeline];
@@ -123,8 +122,8 @@ int nvn_texels_gpu_encode(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> pool, 
     span+=(uint64_t)(depth-1)*img;
     if(linear_off>linear.length||span>linear.length-linear_off)return -1;
     if(pool==linear)return -1; /* overlapping source/destination is not a conversion contract */
-    struct { uint64_t pool_off,linear_off,base,pitch,img;uint32_t row_bytes,rows,slices,th,td,x,y,z,w,h,d,to_linear; } p={
-      pool_off,linear_off,base,pitch,img,row,rows,slices,th,td,x,y,z,w,h,depth,to_linear!=0};
+    struct { uint64_t pool_off,linear_off,base,pitch,img;uint32_t row_bytes,rows,slices,th,td,x,y,z,w,h,d,to_linear,s2; } p={
+      pool_off,linear_off,base,pitch,img,row,rows,slices,th,td,x,y,z,w,h,depth,to_linear!=0,d->gob_switch2};
     [enc setComputePipelineState:g_nvn_region_pipeline];
     [enc setBuffer:pool offset:0 atIndex:0];[enc setBuffer:linear offset:0 atIndex:1];
     [enc setBytes:&p length:sizeof p atIndex:2];

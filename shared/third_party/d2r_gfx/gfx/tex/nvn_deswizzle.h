@@ -20,6 +20,10 @@ int nvn_swizzle(const nvn_texdesc *d, unsigned level, unsigned layer, const void
 // 单点地址：本级本层内，线性 (x 字节, y 块行, z 切片) → 相对本级本层起点的块线性字节偏移（单测按手算核）
 // Single-point address: within this level and layer, linear (x byte, y block row, z slice) → block-linear byte offset relative to the start of this level and layer (unit tests verify against hand calculation)
 uint64_t nvn_bl_offset(uint32_t x, uint32_t y, uint32_t z, uint32_t row_bytes, uint32_t rows, unsigned tileH, unsigned tileD);
+// The same in a chosen order inside the GOB: switch2 0 = the Tegra X1's (what nvn_bl_offset uses), 1 = the Switch 2's. A
+// texture's own is nvn_texdesc.gob_switch2 (nvn_tex.h); nvn_deswizzle / nvn_swizzle follow it.
+uint64_t nvn_bl_offset_order(uint32_t x, uint32_t y, uint32_t z, uint32_t row_bytes, uint32_t rows, unsigned tileH, unsigned tileD,
+                             unsigned switch2);
 
 int nvn_deswizzle_geom(const nvn_texdesc *d, unsigned level, unsigned layer,
                        uint32_t *row_bytes, uint32_t *rows, uint32_t *slices,

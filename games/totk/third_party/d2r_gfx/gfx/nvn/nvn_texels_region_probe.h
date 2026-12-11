@@ -5,6 +5,8 @@ int mtl_probe_texels_region(void) {
     for(int c=0;c<14;c++) {@autoreleasepool {
         tex_t t={0};t.serial=0xffffd000u+c;
         t.d=(nvn_texdesc){.width=2048,.height=1024,.depth=1,.levels=2,.target=1,.format=c<10?formats[c]:0x25,.samples=1};
+        t.d.gob_switch2=c&1;   /* odd cases in the Switch 2's order inside a GOB, even ones in the Tegra X1's: the kernels
+                                  take the texture's own (nvn_deswizzle_gpu.m s2), the expectation follows it */
         unsigned lv=0;
         if(c==10){t.d.target=2;t.d.width=1024;t.d.height=512;t.d.depth=4;lv=1;}
         if(c==11){t.d.target=4;t.d.depth=3;lv=1;}
@@ -24,7 +26,7 @@ int mtl_probe_texels_region(void) {
         for(int k=0;k<r.depth;k++){
             unsigned layer=is3d?0:r.zoffset+k;uint32_t rb,rs,zs,bpb_;uint64_t base;unsigned th,td;
             if(nvn_deswizzle_geom(&t.d,lv,layer,&rb,&rs,&zs,&base,&th,&td,&bpb_))MDIE("texels-region probe geometry");
-            for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)want[k*img+j*row+i]=mem[base+nvn_bl_offset(r.xoffset/bw*bpb+i,r.yoffset/bh+j,is3d?r.zoffset+k:0,rb,rs,th,td)];
+            for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)want[k*img+j*row+i]=mem[base+nvn_bl_offset_order(r.xoffset/bw*bpb+i,r.yoffset/bh+j,is3d?r.zoffset+k:0,rb,rs,th,td,t.d.gob_switch2)];
         }
         uint64_t reads=atomic_load(&g_texels_gpu_reads),writes=atomic_load(&g_texels_gpu_writes),res0[4],res1[4];
         mtl_pool_res_stats(res0);
@@ -37,7 +39,7 @@ int mtl_probe_texels_region(void) {
         for(int k=0;k<r.depth;k++){
             unsigned layer=is3d?0:r.zoffset+k;uint32_t rb,rs,zs,bpb_;uint64_t base;unsigned th,td;
             nvn_deswizzle_geom(&t.d,lv,layer,&rb,&rs,&zs,&base,&th,&td,&bpb_);
-            for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)expected[base+nvn_bl_offset(r.xoffset/bw*bpb+i,r.yoffset/bh+j,is3d?r.zoffset+k:0,rb,rs,th,td)]=src[k*img+j*row+i];
+            for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)expected[base+nvn_bl_offset_order(r.xoffset/bw*bpb+i,r.yoffset/bh+j,is3d?r.zoffset+k:0,rb,rs,th,td,t.d.gob_switch2)]=src[k*img+j*row+i];
         }
         nvn_dirty_protect(mem,size);uint64_t stamp=nvn_dirty_now();mtl_write_texels(&t,lv,0,&r,src,row,img);
         if(memcmp(mem,expected,size)||atomic_load(&g_texels_gpu_writes)!=writes+(c!=13)||!nvn_dirty_since(mem,size,stamp))MDIE("texels-region production write case%d data=%d delta=%llu dirty=%d failures=%llu",c,memcmp(mem,expected,size),(unsigned long long)(atomic_load(&g_texels_gpu_writes)-writes),nvn_dirty_since(mem,size,stamp),(unsigned long long)atomic_load(&g_texels_gpu_failures));
@@ -59,13 +61,13 @@ int mtl_probe_texels_region(void) {
             mtl_write_texels(&t,lv,0,&r,src,row,img);memset(got,0xa7,n);mtl_read_texels(&t,lv,0,&r,got,row,img);
             for(size_t j=0;j<hb;j++)if(memcmp(got+j*row,src+j*row,wb))MDIE("texels-region GPU-owned Metal mirror");
             uint32_t rb,rs,zs,bpb_;uint64_t base;unsigned th,td;nvn_deswizzle_geom(&t.d,lv,0,&rb,&rs,&zs,&base,&th,&td,&bpb_);
-            for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)expected[base+nvn_bl_offset(r.xoffset*4+i,r.yoffset+j,0,rb,rs,th,td)]=src[j*row+i];
+            for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)expected[base+nvn_bl_offset_order(r.xoffset*4+i,r.yoffset+j,0,rb,rs,th,td,t.d.gob_switch2)]=src[j*row+i];
             if(memcmp(mem,expected,size))MDIE("texels-region GPU-owned guest pool mirror");res_remove(out);mtl_tex_release(&t);checked+=2;
         }
         if(c==1){
             /* CPU aliases retain the old operation ordering rather than snapshotting all source rows. */
             uint32_t rb,rs,zs,bpb_;uint64_t base;unsigned th,td;nvn_deswizzle_geom(&t.d,lv,0,&rb,&rs,&zs,&base,&th,&td,&bpb_);
-            for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)expected[base+nvn_bl_offset(r.xoffset*3+i,r.yoffset+j,0,rb,rs,th,td)]=mem[3+j*row+i];
+            for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)expected[base+nvn_bl_offset_order(r.xoffset*3+i,r.yoffset+j,0,rb,rs,th,td,t.d.gob_switch2)]=mem[3+j*row+i];
             uint64_t before=atomic_load(&g_texels_gpu_writes);mtl_write_texels(&t,lv,0,&r,mem+3,row,img);
             if(memcmp(mem,expected,size)||atomic_load(&g_texels_gpu_writes)!=before)MDIE("texels-region overlapping source CPU fallback");checked++;
         }
@@ -78,7 +80,7 @@ int mtl_probe_texels_region(void) {
             for(int k=0;k<r.depth;k++){
                 unsigned layer=is3d?0:r.zoffset+k;uint32_t rb,rs,zs,bpb_;uint64_t base;unsigned th,td;
                 nvn_deswizzle_geom(&t.d,lv,layer,&rb,&rs,&zs,&base,&th,&td,&bpb_);
-                for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)expected[base+nvn_bl_offset(r.xoffset/bw*bpb+i,r.yoffset/bh+j,is3d?r.zoffset+k:0,rb,rs,th,td)]=src[k*img+j*row+i];
+                for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)expected[base+nvn_bl_offset_order(r.xoffset/bw*bpb+i,r.yoffset/bh+j,is3d?r.zoffset+k:0,rb,rs,th,td,t.d.gob_switch2)]=src[k*img+j*row+i];
             }
             nvn_dirty_protect(mem,size);
             if(!texels_gpu_region(&t,lv,0,&r,src,row,img,0)||memcmp(mem,expected,size))MDIE("texels-region case%d: a GPU write over read-only tracked pages did not arrive (%s)",c,memcmp(mem,expected,size)?"bytes differ":"not converted");

@@ -37,7 +37,7 @@ Each phase ends with a check that needs no one at the keyboard, and is committed
 | 1 | **Ampere shader translation**: nxnative's decoder and emitters (ALU, memory, tensor, attributes), the NVN2 control section (magic `0x98761234`, version `0xc9`, its lengths and register count), as patch `0006` on `vendor/ryujinx` and in `Service.cs` | Every Bananza shader in nxnative's split translates with our translator, and the MSL matches nxnative's (or each difference is explained) |
 | 2 | **Packing a dump**: a dump folder (`base/`, `updates/<version>/`, `dlc/`) as input, no keys, a control record made up from the profile, the RomFS image; Switch 2 modules (`main`, `sdk`, `subsdk*`) through `patch_nso.py` | `build_app.py` prepares Bananza's modules and data; the rewriter's counts match an instruction census of the modules |
 | 3 | **Host for SDK 20.5**: what nxnative's host answers for the Switch 2 SDK (GetInfo 0x21 for the VAMM granule, 9 GB application pool, the services and SDK calls of its `hle_*` changes) | The game reaches its frame loop on the Mac (log) |
-| 4 | **NVN2**: the 202 new entry points, NVN2 shader keys, compute c0 and push constants, the Switch 2 GOB order in the deswizzle, sync point events | The menu renders |
+| 4 | **NVN2**: the 202 new entry points, NVN2 shader keys, compute c0 and push constants, the Switch 2 GOB order in the deswizzle (per texture, from its device's flag 0x10000), sync point events | The menu renders |
 | 5 | **The rest of the frame**: tensor instructions and agl's NDSR upscaler, mesh geometry, `nn::codec` video | The first level renders and plays with its guide movies |
 | 6 | **Speed and the iPhone** | 60 fps on the Mac as nxnative; then the iPhone build |
 
@@ -409,7 +409,17 @@ frame (5.4). Open:
   and the fade counters at the same four sites. It needs no cloth and hair fix: the NS2 Edition builds that clock from
   FrameRateMgr's frame ratio times the time factor (1.4.3 uses the time factor alone), so with the real-time step it
   follows real time already; 1.4.3's veneers would apply the ratio twice. `tests/test_tk2_patches.py`.
-- **Textures.** Magenta patches on the ground; the hearts, map and sensor ring drawn as blocks; flat cobblestones.
+- **Textures: fixed.** Magenta patches on the ground; the hearts, map and sensor ring drawn as blocks; flat cobblestones.
+  Its device asks nvnDeviceBuilderSetFlags for 0x10000 (its log: `device flags 0x10000`), which on the NVN2 driver keeps
+  the Tegra X1's order of a GOB's 16-byte pieces (seedds/nxnative a3e5ec1e3, MIT, from the drivers of Bananza and Fire
+  Emblem: device bit 16 goes into texture descriptor word 2 bit 24, and the driver's CPU copies follow it); its textures
+  are the Switch 1 game's files, in that order. The layer chose the order by the build (`GAME_NS2`), so it read every
+  texture in the Switch 2's order. Now a texture takes its device's order at nvnTextureInitialize
+  (`nvn_texdesc.gob_switch2`, `nvn_gob_switch2_of_device`) and the CPU tiling, the Metal untiling and the texel-region
+  kernels follow it; Switch 1 games always have the X1's order. Bananza, Pokopia and Ocarina of Time give the flags 0
+  (one boot each, `DM_NVN_LOG=1`), so they keep the Switch 2's. Same save and place, window picture: magenta pixels
+  6,472 → 0; the tower ability icon as the game decodes it, mean jump across its 4-pixel block edges 41.4 → 6.6 (8.7 inside
+  the blocks). `tests/test_gob_order.py` (both orders on the CPU and in the Metal 3 and Metal 4 encoders).
 - **Shaders.** 83 of its 26,396 shaders have no translation (80 vertex, 2 fragment, 1 compute; the seed log
   `ns2-seed-tk2.log`): 81 stop at Ampere instruction 0x310, 1 at subgroup builtins in a vertex shader, 1 at an argument out
   of range in the translator. 4 of them were drawn in that run, and their draws were skipped.

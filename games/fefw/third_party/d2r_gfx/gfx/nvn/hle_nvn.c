@@ -173,6 +173,10 @@ NVN(nvnDeviceInitialize, NVNboolean, NVNdevice *d, const NVNdeviceBuilder *b) {
     dev_t_ *o = (dev_t_ *)d; memset(o, 0, sizeof *o);
     o->magic = MAGIC('D', 'E', 'V', 0); o->flags = ((const dev_builder_t *)b)->flags;
     OLOG("DeviceInitialize %p flags=%#x", (void *)d, o->flags);
+#ifdef GAME_NS2
+    LOG("[nvn] device flags %#x: its textures use the %s order inside a GOB (nvn_tex.h NVN2_DEVICE_FLAG_X1_GOB)", o->flags,
+        nvn_gob_switch2_of_device(o->flags) ? "Switch 2's" : "Tegra X1's");
+#endif
     return 1;
 }
 NVN(nvnDeviceFinalize, void, NVNdevice *d) { ((dev_t_ *)d)->magic = 0; }
@@ -575,6 +579,18 @@ NVN(nvnTextureBuilderGetStorageAlignment, size_t, const NVNtextureBuilder *b) {
 #define TX(t) ((tex_t *)(t))
 #define CTX(t) ((const tex_t *)(t))
 static void live_put(const tex_t *o);
+/* The order inside a GOB of a texture's 16-byte pieces (nvn_tex.h): its device's. Tears of the Kingdom NS2 asks for the
+   Tegra X1's (flag 0x10000; its textures are the Switch 1 game's files); a texture without a device takes NVN2's own.
+   A Switch game's textures always have the Tegra X1's. Every reader and writer of the storage follows o->d.gob_switch2. */
+static unsigned tex_gob_switch2(const tex_builder_t *s) {
+#ifdef GAME_NS2
+    const dev_t_ *dev = (const dev_t_ *)s->dev;
+    return dev && dev->magic == MAGIC('D', 'E', 'V', 0) ? nvn_gob_switch2_of_device(dev->flags) : 1;
+#else
+    (void)s;
+    return 0;
+#endif
+}
 NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b) {
     const tex_builder_t *s = (const tex_builder_t *)b; tex_t *o = TX(t);
     if (o->magic == MAGIC('T', 'E', 'X', 0) && o->serial) {   // re-initialised without Finalize: release the previous serial's host texture, else it leaks
@@ -584,6 +600,7 @@ NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b)
     }
     memset(o, 0, sizeof *o);
     o->magic = MAGIC('T', 'E', 'X', 0); o->d = s->d; o->pool = s->pool; o->off = s->off;
+    o->d.gob_switch2 = tex_gob_switch2(s);   /* its device's order inside a GOB */
     o->has_layout = s->has_layout; memcpy(o->layout, s->layout, 8);
     nvn_tex_layout(&o->d, &o->L);
     o->mem = s->pool && s->pool->mem ? s->pool->mem + s->off : NULL;
