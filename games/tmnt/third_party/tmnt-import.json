@@ -779,7 +779,7 @@
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "ac51c930eb93a7818b1f20c016a92752c94d2328",
-      "sha256": "a4a51ef87506200a8dc44fa727254bb9914441c339dfbfff31e98d76225a0f0e"
+      "sha256": "72ef85b0922954b0fb4466bc5cd7073df86f9f03693a25d1011ff536d2a91fb4"
     },
     "third_party/d2r_gfx/gfx/nvn/nvn_obj.h": {
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/nvn_obj.h",
@@ -875,7 +875,7 @@
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/nvn_texels_region_probe.h",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "277ebb06987c69967429d5f92bbe2f36e7a723d5",
-      "sha256": "41b85b4f760c846028946bfe1393a8d1dacbff0777c23fd65d8139abf7a3c28c"
+      "sha256": "b6a1aa7cb9a2580ffc29da3235cc08cd030839d039efe2b647830e77ae9122ce"
     },
     "third_party/d2r_gfx/gfx/nvn/nvn_texture_plan.h": {
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/nvn_texture_plan.h",
