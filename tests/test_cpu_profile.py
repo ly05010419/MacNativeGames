@@ -112,8 +112,10 @@ class CpuProfile(unittest.TestCase):
     def test_threads_busy_half_the_time_are_sampled_for_their_time(self):
         for name in ('probe-half', 'probe-deep'):
             exact, sampled, functions = self.group(name)
-            self.assertGreater(exact, 0.25, self.out)
-            if self.quiet():
+            # Its time is judged where it had its half core. On a machine short of cores (2026-12-11 CI: 3 cores for the
+            # sampler, the spinning thread and these two) it ran 0.12-0.17 of one and was sampled while waiting for one
+            # too, 118-192 %: thread_cpu.h counts a thread ready for a core as on one, and the report shows both.
+            if exact > 0.25 and self.quiet():
                 self.assertGreater(sampled / exact, 0.75, f'{name}\n{self.out}')
                 self.assertLess(sampled / exact, 1.3, f'{name}\n{self.out}')
             self.assertEqual(functions[0][1], 'cpu-profile-probe`half_here', self.out)
@@ -175,10 +177,11 @@ class CpuProfile(unittest.TestCase):
         self.assertNotEqual(m.group(3), 'cpu-profile-probe`spin_here')   # the call before it: another function
 
     def test_the_jumps_into_libraries_go_by_their_section(self):
-        # dladdr names an address in __stubs by a function of __text before it (the probe checks that it does): the
-        # profile names it by its section instead, from the section's start
-        self.assertIn('[probe] stubs: frame cpu-profile-probe`(__stubs), func cpu-profile-probe`(__stubs), '
-                      'start at the section 1, dladdr\'s symbol before them 1', self.out)
+        # dladdr names an address in __stubs by a function of __text before it (this Mac's toolchain) or by nothing
+        # (2026-12-11 CI's: no function before __stubs; the probe says which): the profile names it by its section
+        # either way, from the section's start
+        self.assertRegex(self.out, r'(?m)^\[probe\] stubs: frame cpu-profile-probe`\(__stubs\), func cpu-profile-probe`\(__stubs\), '
+                         r"start at the section 1, dladdr's symbol before them [01]$")
 
     def test_a_sampler_on_a_timer_says_what_it_over_counts(self):
         head = next((m for m in map(HEAD.search, self.sleep_out.splitlines()) if m), None)

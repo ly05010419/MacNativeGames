@@ -161,7 +161,8 @@ static inline void tcpu_report(FILE *f, const tcpu_row *before, int nb, const tc
    their exported ones), the game's by where() as module+offset, summed by module. A symbol dladdr gives from another
    section than the address is not its function: such code goes by its section, as image`(__stubs) for the jumps into
    other libraries (2026-12-11: the game program's __stubs came out as the 36-byte compiler-rt function before them,
-   __isPlatformOrVariantPlatformVersionAtLeast.cold.1, 1.9-2.6 % of the replay thread and 0.5-1.5 % of the encode stage).
+   __isPlatformOrVariantPlatformVersionAtLeast.cold.1, 1.9-2.6 % of the replay thread and 0.5-1.5 % of the encode stage);
+   so does code outside __text that dladdr gives no symbol for (what lies before __stubs is the toolchain's choice).
    Tests: tests/test_cpu_profile.py (tests/cpu_profile_probe.c). */
 #include <dlfcn.h>
 #include <mach-o/loader.h>
@@ -349,7 +350,7 @@ static inline int cprof_section(const void *base, uintptr_t pc, uintptr_t *start
 
 /* A name for pc: in an image, "image`symbol" (dladdr: the executable's local symbols too) or "image+0x..."; elsewhere
    what where() says ("main+0x1234", summed as "game code in main"). Code whose nearest symbol lies in another section
-   (the __stubs) goes by its section, "image`(__stubs)". */
+   (the __stubs), or that has none outside __text, goes by its section, "image`(__stubs)". */
 static inline uintptr_t cprof_name_with(uintptr_t pc, int ret, char *frame, size_t fn, char *func, size_t un,
                                         cprof_where_fn where) {
     Dl_info di;
@@ -359,12 +360,15 @@ static inline uintptr_t cprof_name_with(uintptr_t pc, int ret, char *frame, size
         image = image ? image + 1 : di.dli_fname;
         uintptr_t s0, s1;
         char sect[24];
-        if (di.dli_sname && di.dli_saddr && cprof_section(di.dli_fbase, code, &s0, &s1, sect, sizeof sect) &&
-            ((uintptr_t)di.dli_saddr < s0 || (uintptr_t)di.dli_saddr >= s1)) {   /* the symbol is of another section */
+        int sym = di.dli_sname && di.dli_saddr;
+        /* the symbol is of another section, or there is none and the code is not in __text (2026-12-11, CI's toolchain
+           put no function before __stubs: dladdr gave no symbol and the jumps came out as image+0x2f58) */
+        if (cprof_section(di.dli_fbase, code, &s0, &s1, sect, sizeof sect) &&
+            (sym ? (uintptr_t)di.dli_saddr < s0 || (uintptr_t)di.dli_saddr >= s1 : strcmp(sect, "__text") != 0)) {
             snprintf(frame, fn, "%s`(%s)", image, sect); snprintf(func, un, "%s`(%s)", image, sect);
             return s0;
         }
-        if (di.dli_sname && di.dli_saddr) {
+        if (sym) {
             snprintf(frame, fn, "%s`%s", image, di.dli_sname); snprintf(func, un, "%s`%s", image, di.dli_sname);
             return (uintptr_t)di.dli_saddr;
         }
