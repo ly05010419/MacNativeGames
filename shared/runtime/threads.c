@@ -631,9 +631,11 @@ static void preempt_signal(int sig, siginfo_t *si, void *context) {
 }
 #endif
 static void thread_cpu_start(int seconds);   /* below, after the module names (runtime_describe_address) */
+static void cpu_profile_start(int seconds);
 /* "flag <name> <v>" lines for the scheduler (input.c, TOTK_INPUT_FILE); 1 when the name is one of these. */
 int runtime_thread_flag(const char *name, int v) {
     if (!strcmp(name, "thread_cpu")) { thread_cpu_start(v); return 1; }   /* every thread's CPU over the next v s (thread_cpu.h) */
+    if (!strcmp(name, "cpu_profile")) { cpu_profile_start(v); return 1; }   /* and the functions it went to (thread_cpu.h cprof_*) */
 #ifdef GAME_BOTW
     if (!strcmp(name, "kick_filter")) {
         atomic_store(&g_kick_filter, v != 0);
@@ -1461,6 +1463,52 @@ static void thread_cpu_start(int seconds) {
     pthread_t th;
     if (pthread_create(&th, NULL, thread_cpu_main, (void *)(intptr_t)seconds)) {
         atomic_store(&g_thread_cpu_busy, 0); fputs("[thread-cpu] no helper thread\n", stderr); return;
+    }
+    pthread_detach(th);
+}
+
+/* ---------- flag cpu_profile <seconds>: the functions that use the CPU over the next seconds (thread_cpu.h cprof_*) ----------
+   On a helper thread like thread_cpu's (one report of the two at a time): the same snapshots and thread groups before and
+   after, the sampling rounds in between, TOTK_CPU_PROFILE_US microseconds apart on average (200 to 100000; 2000). The
+   sampler keeps a core busy reading the clock between rounds (thread_cpu.h: its timer would bring other threads' timers
+   forward); TOTK_CPU_PROFILE_WAIT=sleep has it sleep instead. The report goes to stderr ("[cpu-profile]"), every stack to
+   TOTK_CPU_PROFILE_FILE when it is set (the folded form, written at the end). The game's code is named module+offset
+   (runtime_describe_address, loader.c), ours and the system's by dladdr. 1 to 120 seconds (the stack table's size). */
+static uintptr_t cpu_profile_name(uintptr_t pc, int ret, char *frame, size_t fn, char *func, size_t un) {
+    return cprof_name_with(pc, ret, frame, fn, func, un, runtime_describe_address);
+}
+static void cpu_profile_write(cprof_t *p, const tcpu_row *before, int nb, const tcpu_row *after, int na) {
+    const char *path = getenv("TOTK_CPU_PROFILE_FILE");
+    FILE *stacks = path && *path ? fopen(path, "w") : NULL;
+    if (path && *path && !stacks) fprintf(stderr, "[cpu-profile] cannot write %s: %s\n", path, strerror(errno));
+    cprof_report(stderr, stacks, p, before, nb, after, na, cpu_profile_name);
+    if (stacks && fclose(stacks)) fprintf(stderr, "[cpu-profile] writing %s failed: %s\n", path, strerror(errno));
+    else if (stacks) fprintf(stderr, "[cpu-profile] stacks in %s\n", path);
+}
+static void *cpu_profile_main(void *arg) {
+    int seconds = (int)(intptr_t)arg;
+    pthread_setname_np("cpu-profile");
+    const char *us = getenv("TOTK_CPU_PROFILE_US"), *wait = getenv("TOTK_CPU_PROFILE_WAIT");
+    long step = us ? strtol(us, NULL, 10) : 2000;
+    if (step < 200 || step > 100000) step = 2000;
+    tcpu_row *before = calloc(TCPU_MAX, sizeof *before), *after = calloc(TCPU_MAX, sizeof *after);
+    cprof_t *p = cprof_new((uint64_t)step * 1000);
+    guest_copy_take(); int nb = before ? tcpu_snapshot(before, TCPU_MAX, guest_thread_describe) : -1;
+    if (p && nb >= 0) cprof_run(p, seconds, wait && !strcmp(wait, "sleep") ? CPROF_SLEEP : CPROF_SPIN);
+    guest_copy_take(); int na = after ? tcpu_snapshot(after, TCPU_MAX, guest_thread_describe) : -1;
+    if (!p || nb < 0 || na < 0) fputs("[cpu-profile] no memory or no snapshot (task_threads)\n", stderr);
+    else cpu_profile_write(p, before, nb, after, na);
+    cprof_free(p); free(before); free(after);
+    atomic_store(&g_thread_cpu_busy, 0);
+    return NULL;
+}
+static void cpu_profile_start(int seconds) {
+    if (seconds < 1 || seconds > 120) { fprintf(stderr, "[cpu-profile] flag cpu_profile takes 1..120 seconds, not %d\n", seconds); return; }
+    if (atomic_exchange(&g_thread_cpu_busy, 1)) { fputs("[cpu-profile] a report is already under way\n", stderr); return; }
+    fprintf(stderr, "[cpu-profile] sampling the running threads over the next %d s\n", seconds);
+    pthread_t th;
+    if (pthread_create(&th, NULL, cpu_profile_main, (void *)(intptr_t)seconds)) {
+        atomic_store(&g_thread_cpu_busy, 0); fputs("[cpu-profile] no helper thread\n", stderr); return;
     }
     pthread_detach(th);
 }
