@@ -11,7 +11,9 @@ game's folder): a header behind another game's GAME_ guard, or behind a setting 
 which gamepad_core.h defaults to 0), asks nothing of the game. With -MG a header the compiler cannot find is listed as
 written in the include instead of failing; one of those that is a shared runtime header is a missing link. Each game is
 checked in its plain build and once per GAME_ macro its Makefile defines (The Witcher 3 compiles its runtime with no GAME_
-macro, its graphics with GAME_W3), with the Makefile's -I folders that need no make variable."""
+macro, its graphics with GAME_W3), with the Makefile's -I folders that need no make variable. A game built once per game
+version (VERSIONS := v103 v104 v105 and VERSION_DEFINE := -D<prefix>$(shell echo $(VERSION) | tr a-z A-Z): Octopath
+Traveler 0, Pokémon Scarlet / Violet, Xenoblade 3, whose game_version.h stops without it) is checked in each version."""
 import re
 import shutil
 import subprocess
@@ -24,6 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SHARED = ROOT / 'shared' / 'runtime'
 DEFINE = re.compile(r'-D(GAME_[A-Z0-9_]+)(?:=\S+)?')
 INCDIR = re.compile(r'(?<!\S)-I(\S+)')
+VERSIONS = re.compile(r'^VERSIONS\s*:?=\s*(.+?)\s*$', re.M)
+VERSION_DEFINE = re.compile(r'^VERSION_DEFINE\s*:?=\s*(.*?)\s*$', re.M)
+VERSION_MACRO = re.compile(r'^-D(\w+)\$\(shell echo \$\(VERSION\) \| tr a-z A-Z\)$')
 XCRUN = shutil.which('xcrun')
 
 
@@ -33,11 +38,27 @@ def shared_sources(runtime):
             if p.suffix in ('.c', '.m') and p.is_symlink() and SHARED in p.resolve().parents]
 
 
+def version_macros(text, name):
+    """The game-version macros of a Makefile that builds once per version, [] for one that does not."""
+    define = VERSION_DEFINE.search(text)
+    if not define:
+        return []
+    macro, versions = VERSION_MACRO.match(define.group(1)), VERSIONS.search(text)
+    if not macro or not versions:
+        raise AssertionError(f'{name}: VERSION_DEFINE := {define.group(1)} with VERSIONS {"missing" if not versions else "set"}: '
+                             f'not the form this test reads (-D<prefix>$(shell echo $(VERSION) | tr a-z A-Z) and '
+                             f'VERSIONS := v...): teach builds() the new form')
+    return [macro.group(1) + v.upper() for v in versions.group(1).split()]
+
+
 def builds(makefile):
-    """([macro sets], [-I folders]): the plain build and one per -DGAME_ macro of the Makefile; the -I folders that need
-    no make variable."""
+    """([macro sets], [-I folders]): the plain build and one per -DGAME_ macro of the Makefile, each once per game
+    version when the Makefile builds one version at a time; the -I folders that need no make variable."""
     text = makefile.read_text(errors='replace') if makefile.exists() else ''
     sets = [frozenset()] + [frozenset({m}) for m in sorted(set(DEFINE.findall(text)))]
+    versions = version_macros(text, makefile.parent.name)
+    if versions:
+        sets = [s | {v} for s in sets for v in versions]
     return sets, sorted({d for d in INCDIR.findall(text) if '$' not in d and '"' not in d})
 
 
@@ -99,6 +120,19 @@ class SharedRuntimeIncludes(unittest.TestCase):
             plain = listed(folder, src, frozenset(), [])
         self.assertEqual([n for n in with_a if not n.startswith('runtime/')], ['only_a.h', 'everyone.h'])
         self.assertEqual([n for n in plain if not n.startswith('runtime/')], ['everyone.h'])
+
+
+class GameVersions(unittest.TestCase):
+    def test_a_game_built_per_version_is_checked_in_each(self):
+        text = 'VERSIONS := v103 v105\nVERSION_DEFINE := -DOT0_GAME_$(shell echo $(VERSION) | tr a-z A-Z)\n'
+        self.assertEqual(version_macros(text, 'probe'), ['OT0_GAME_V103', 'OT0_GAME_V105'])
+        self.assertEqual(version_macros('CFLAGS := -O2\n', 'probe'), [])
+
+    def test_a_form_it_cannot_read_stops_the_check(self):
+        with self.assertRaises(AssertionError):
+            version_macros('VERSIONS := v1\nVERSION_DEFINE := -DX_$(VERSION)\n', 'probe')
+        with self.assertRaises(AssertionError):
+            version_macros('VERSION_DEFINE := -DX_$(shell echo $(VERSION) | tr a-z A-Z)\n', 'probe')
 
 
 if __name__ == '__main__':
