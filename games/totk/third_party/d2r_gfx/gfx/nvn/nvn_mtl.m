@@ -8518,10 +8518,30 @@ static NSString *msl_fix_depth_gather(NSString *src) {
     }
     return src;
 }
+/* spirv-cross writes OpUMulExtended / OpSMulExtended through a [[clang::optnone]] template because Metal's compiler may
+   fail on an inlined mulhi (spirv_msl.cpp SPVFuncImplMulExtended). Adding always_inline scalar uint and int overloads that
+   take the halves of the 64-bit product (no mulhi) lets Metal fold Switch 2's constant divisions, while vectors keep the
+   template. From seedds/nxnative PR #1741 (MIT, 37f076a5).
+   The source is patched only for Metal: libraries keep the name of the unpatched source (shader_lib_prebuilt). */
+static NSString *msl_fix_mul_extended(NSString *src) {
+    if (![src containsString:@"spvMulExtended"] || [src containsString:@"spvMulExtended(uint l, uint r)"]) return src;
+    static NSRegularExpression *helper; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        helper = [NSRegularExpression regularExpressionWithPattern:
+            @"template<typename T, typename U, typename V>\\s*\\[\\[clang::optnone\\]\\] T spvMulExtended\\(V l, V r\\)\\s*\\{\\s*return T\\{U\\(l \\* r\\), U\\(mulhi\\(l, r\\)\\)\\};\\s*\\}\\n"
+            options:0 error:nil];
+    });
+    NSArray<NSTextCheckingResult *> *matches = [helper matchesInString:src options:0 range:NSMakeRange(0, src.length)];
+    if (matches.count != 1) return src;
+    static NSString *scalar =
+        @"template<typename T, typename U> static inline __attribute__((always_inline)) T spvMulExtended(uint l, uint r) { ulong p = ulong(l) * ulong(r); return T{U(p), U(p >> 32)}; }\n"
+        @"template<typename T, typename U> static inline __attribute__((always_inline)) T spvMulExtended(int l, int r) { long p = long(l) * long(r); return T{U(p), U(p >> 32)}; }\n";
+    return [src stringByReplacingCharactersInRange:NSMakeRange(NSMaxRange(matches[0].range), 0) withString:scalar];
+}
 #include "nvn_umul_diagnostic.h"
 static id<MTLLibrary> totk_msl_library(NSString *source, NSError **err) {
     NSError *e = nil;
-    NSString *src = oot_umul_diagnostic_source(msl_fix_depth_gather(source));
+    NSString *src = oot_umul_diagnostic_source(msl_fix_mul_extended(msl_fix_depth_gather(source)));
     for (int attempt = 1;; attempt++) {
         id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:totk_precise_opts() error:&e];
         BOOL interrupted = !lib && [e.localizedDescription containsString:@"XPC_ERROR_CONNECTION_INTERRUPTED"];
