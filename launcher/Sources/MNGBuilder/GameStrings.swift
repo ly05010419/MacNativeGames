@@ -21,6 +21,10 @@ enum GameCatalog {
     /// iPhone Launcher looks for their apps (their URL schemes). Not Persona 5 Royal: its games/p5r/ios build stops
     /// before it packs anything (its shader seed tool is not written yet).
     static let onIPhone = ["oot", "totk", "botw", "odyssey", "dkb", "acnh", "pkp", "dread", "tmnt", "pla"]
+    /// The games for the Nintendo Switch 2: their title ids begin 0400, every other one's 0100 (the engine's
+    /// tools/builder_jobs/repo.py game_of_title; launcher/tests/test_launcher_pages.py checks the two agree). A case's band
+    /// says which console the game is for (user 2026-12-11: "游戏名称 放下面 原来的地方 显示switch1 或者 2").
+    static let switch2: Set<String> = ["oot", "tk2", "dkb", "pkp", "fefw"]
     /// Each game's GameTDB id, whose box cover the Mac Launcher downloads (CoverDownload.swift; user 2026-12-02: "用 网上
     /// 找图的 开源方案" → GameTDB): the only place the ids are. GameTDB has no title ids: each is the game's entry matched
     /// by name and region (2026-12-02, switchtdb.xml 20261202091738). No Switch 2 game is in GameTDB (oot, tk2, dkb, pkp,
@@ -83,6 +87,8 @@ extension T {
         default: return g
         }
     }
+    /// What a case's band says: the console the game is for (GameCatalog.switch2), the same in every language.
+    static func gameConsole(_ g: String) -> String { GameCatalog.switch2.contains(g) ? "Switch 2" : "Switch 1" }
     static func gamePlatforms(_ g: String) -> String {
         switch g {
         case "totk": return "Mac · iPhone · iPad · Vision Pro"

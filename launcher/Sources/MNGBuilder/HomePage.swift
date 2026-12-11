@@ -142,8 +142,13 @@ struct HomePage: View {
                         CoverFlowTrace.note("test step: middle case " + chosen)
                     }
                 }
-                // nothing under the stage: no name nor platforms (user 2026-11-19: "去掉 下面这个说明"), no add button
-                // ("这个按钮 去掉 不是盒子里的": the opened case has its own)
+                // the middle case's name under the stage, as the iPod writes it under the cover, back where it was until
+                // 2026-11-19 (user 2026-12-11: "游戏名称 放下面 原来的地方 显示switch1 或者 2": the band says Switch 1 or 2,
+                // CaseHeader); no platforms (2026-11-19: "去掉 下面这个说明"), no add button ("这个按钮 去掉 不是盒子里的":
+                // the opened case has its own)
+                Text(T.gameName(selected)).font(.title2.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity)
                 if let error = model.installedError {
                     Label(T.appsScanFailed(error), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                         .textSelection(.enabled)
