@@ -12,6 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dlfcn.h>
+#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -109,6 +112,15 @@ static void names_line(void) {
     printf("[probe] own: frame %s, start at spin_here %d; as a return address: %s\n", frame2, own == (uintptr_t)spin_here,
            frame3);
     munmap(code, 4096);
+    /* the jumps into libraries (calls to usleep, pthread_*, ...) have no symbols: dladdr gives the symbol before them */
+    unsigned long size = 0;
+    uint8_t *stubs = getsectiondata(&_mh_execute_header, "__TEXT", "__stubs", &size);
+    if (!stubs || size < 16) { puts("[probe] stubs: none"); return; }
+    Dl_info di;
+    int other = dladdr(stubs + 8, &di) && di.dli_saddr && (uint8_t *)di.dli_saddr < stubs;
+    uintptr_t at = probe_name((uintptr_t)stubs + 8, 0, frame, sizeof frame, func, sizeof func);
+    printf("[probe] stubs: frame %s, func %s, start at the section %d, dladdr's symbol before them %d\n", frame, func,
+           at == (uintptr_t)stubs, other);
 }
 
 int main(int argc, char **argv) {

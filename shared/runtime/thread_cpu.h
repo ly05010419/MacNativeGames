@@ -158,9 +158,13 @@ static inline void tcpu_report(FILE *f, const tcpu_row *before, int nb, const tc
    a group its samples do not cover shows it (a thread ready but kept off a core counts as on one; one that blocks
    between the look and the stop is sampled in its wait). A sampled thread waits some 30-50 us per round. Frames are
    named after the span (cprof_name_fn): code in an image by dladdr (the nearest symbol: the system's libraries keep only
-   their exported ones), the game's by where() as module+offset, summed by module.
+   their exported ones), the game's by where() as module+offset, summed by module. A symbol dladdr gives from another
+   section than the address is not its function: such code goes by its section, as image`(__stubs) for the jumps into
+   other libraries (2026-12-11: the game program's __stubs came out as the 36-byte compiler-rt function before them,
+   __isPlatformOrVariantPlatformVersionAtLeast.cold.1, 1.9-2.6 % of the replay thread and 0.5-1.5 % of the encode stage).
    Tests: tests/test_cpu_profile.py (tests/cpu_profile_probe.c). */
 #include <dlfcn.h>
+#include <mach-o/loader.h>
 #include <time.h>
 
 enum { CPROF_DEPTH = 24, CPROF_STACKS = 1 << 18, CPROF_THREADS = 1024, CPROF_JUMPS = 4, CPROF_REFRESH = 50,
@@ -312,14 +316,54 @@ static inline void cprof_run(cprof_t *p, double seconds, int wait) {
     mach_port_deallocate(mach_task_self(), p->self);
 }
 
+/* The section of the image whose mach header is at base (dladdr's dli_fbase) that holds pc: its start and end where the
+   image is loaded, and its name. 0 when no section does. */
+static inline int cprof_section(const void *base, uintptr_t pc, uintptr_t *start, uintptr_t *end, char *name, size_t n) {
+    const struct mach_header_64 *h = (const struct mach_header_64 *)base;
+    if (!h || h->magic != MH_MAGIC_64) return 0;
+    const struct load_command *lc = (const struct load_command *)(h + 1);
+    intptr_t slide = 0;
+    int text = 0;
+    for (uint32_t i = 0; i < h->ncmds && !text; i++, lc = (const struct load_command *)((const char *)lc + lc->cmdsize))
+        if (lc->cmd == LC_SEGMENT_64 && !strncmp(((const struct segment_command_64 *)lc)->segname, "__TEXT", 16)) {
+            slide = (intptr_t)base - (intptr_t)((const struct segment_command_64 *)lc)->vmaddr;
+            text = 1;
+        }
+    if (!text) return 0;
+    lc = (const struct load_command *)(h + 1);
+    for (uint32_t i = 0; i < h->ncmds; i++, lc = (const struct load_command *)((const char *)lc + lc->cmdsize)) {
+        if (lc->cmd != LC_SEGMENT_64) continue;
+        const struct segment_command_64 *sg = (const struct segment_command_64 *)lc;
+        const struct section_64 *s = (const struct section_64 *)(sg + 1);
+        for (uint32_t k = 0; k < sg->nsects; k++, s++) {
+            uintptr_t a = (uintptr_t)((intptr_t)s->addr + slide);
+            if (pc >= a && pc - a < s->size) {
+                *start = a; *end = a + (uintptr_t)s->size;
+                snprintf(name, n, "%.16s", s->sectname);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 /* A name for pc: in an image, "image`symbol" (dladdr: the executable's local symbols too) or "image+0x..."; elsewhere
-   what where() says ("main+0x1234", summed as "game code in main"). */
+   what where() says ("main+0x1234", summed as "game code in main"). Code whose nearest symbol lies in another section
+   (the __stubs) goes by its section, "image`(__stubs)". */
 static inline uintptr_t cprof_name_with(uintptr_t pc, int ret, char *frame, size_t fn, char *func, size_t un,
                                         cprof_where_fn where) {
     Dl_info di;
-    if (dladdr((void *)(ret ? pc - 1 : pc), &di) && di.dli_fname) {   /* a return address may start the next function */
+    uintptr_t code = ret ? pc - 1 : pc;   /* a return address may start the next function */
+    if (dladdr((void *)code, &di) && di.dli_fname) {
         const char *image = strrchr(di.dli_fname, '/');
         image = image ? image + 1 : di.dli_fname;
+        uintptr_t s0, s1;
+        char sect[24];
+        if (di.dli_sname && di.dli_saddr && cprof_section(di.dli_fbase, code, &s0, &s1, sect, sizeof sect) &&
+            ((uintptr_t)di.dli_saddr < s0 || (uintptr_t)di.dli_saddr >= s1)) {   /* the symbol is of another section */
+            snprintf(frame, fn, "%s`(%s)", image, sect); snprintf(func, un, "%s`(%s)", image, sect);
+            return s0;
+        }
         if (di.dli_sname && di.dli_saddr) {
             snprintf(frame, fn, "%s`%s", image, di.dli_sname); snprintf(func, un, "%s`%s", image, di.dli_sname);
             return (uintptr_t)di.dli_saddr;

@@ -10,7 +10,8 @@ round every millisecond on average, the sampler reading the clock between rounds
 - the frame walk: up, a few steps down or far up (where hle_stack.S links the host stack to the guest's), a loop, a
   misaligned or unmapped record, a recursion's repeated return address, the lr read before, a zero return address, the
   depth cap; a return address is named by the call
-  before it; code in no image is named by where() as the game's code in its module;
+  before it; code in no image is named by where() as the game's code in its module; the jumps into libraries
+  (__stubs, no symbols) by their section, not by the function dladdr finds before them;
 - a sampler on a timer says that its numbers over-count the threads that sleep on timers;
 - threads.c answers the flag on a helper thread of its own, with thread_cpu's snapshots, groups and busy flag."""
 import re
@@ -172,6 +173,12 @@ class CpuProfile(unittest.TestCase):
         self.assertEqual(m.group(1), 'cpu-profile-probe`spin_here')
         self.assertEqual(m.group(2), '1')
         self.assertNotEqual(m.group(3), 'cpu-profile-probe`spin_here')   # the call before it: another function
+
+    def test_the_jumps_into_libraries_go_by_their_section(self):
+        # dladdr names an address in __stubs by a function of __text before it (the probe checks that it does): the
+        # profile names it by its section instead, from the section's start
+        self.assertIn('[probe] stubs: frame cpu-profile-probe`(__stubs), func cpu-profile-probe`(__stubs), '
+                      'start at the section 1, dladdr\'s symbol before them 1', self.out)
 
     def test_a_sampler_on_a_timer_says_what_it_over_counts(self):
         head = next((m for m in map(HEAD.search, self.sleep_out.splitlines()) if m), None)
