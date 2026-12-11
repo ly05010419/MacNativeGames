@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 
 import build_app  # noqa: E402
-from nup_packages import KART_WORLD, OOT, POKOPIA, fmt, make_nup  # noqa: E402
+from nup_packages import BANANZA, KART_WORLD, OOT, POKOPIA, fmt, make_nup  # noqa: E402
 from tools.builder_jobs import classify  # noqa: E402
 
 
@@ -72,6 +72,20 @@ class NupGame(unittest.TestCase):
             with self.assertRaisesRegex(build_app.BuildError, '2.0.0'):
                 build_app.main([str(path)])
         oot.assert_not_called()
+
+    def test_another_version_of_bananza_is_named(self):
+        """Bananza is built from a .nup (of 3.2.0) too: one of another version says which version the build needs, not
+        "drop its dump folder", which it said until 2026-12-11 (only Ocarina of Time and Fortune's Weave were named)."""
+        path = make_nup(self.dir / 'dk.nup', (BANANZA + 0x800, fmt.KIND_UPDATE, 393216))
+        plan = self.plan(path)
+        self.assertIsNone(plan.base)
+        self.assertIn('this Donkey Kong Bananza .nup is version v393216; the build needs v458752', plan.blocks[0])
+        self.assertNotIn('dump folder', plan.blocks[0])
+
+    def test_every_game_built_from_a_nup_is_named(self):
+        from tools import nup_title
+        from tools.builder_jobs import repo
+        self.assertEqual(set(classify.NUP_NAMES), {repo.game_of_title(title) for title in nup_title.BUILT})
 
     def test_two_games_in_one_nup_stop(self):
         path = make_nup(self.dir / 'two.nup', (OOT, fmt.KIND_BASE, 0), (KART_WORLD, fmt.KIND_BASE, 0))

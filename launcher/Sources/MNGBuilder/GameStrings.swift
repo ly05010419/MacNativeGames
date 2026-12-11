@@ -11,8 +11,9 @@ enum GameCatalog {
     // the order the user set on 2026-12-04 (the website's shelf first: "6 改到4前面 9，10 放最后，24，25 放8后面",
     // "18，19 放10后面，23 放15后面", "11，12 放18后面"), then on 2026-12-10 ("动森 放在 大金刚后面 然后是这个 然后是
     // 超级马力欧": Animal Crossing, Mario Kart 8 Deluxe and Super Mario Odyssey right after Donkey Kong Bananza);
-    // the website's GAMES and the iPhone's cases follow it
-    static let all = ["oot", "totk", "botw", "dkb", "acnh", "mk8dx", "odyssey", "eow", "pkp", "p5r",
+    // Tears of the Kingdom's Nintendo Switch 2 Edition (tk2) beside its Switch 1 case (2026-12-11, user: "添加ns2 王国
+    // 新游戏到 launcher"; where it stands is the user's to change); the website's GAMES and the iPhone's cases follow it
+    static let all = ["oot", "totk", "tk2", "botw", "dkb", "acnh", "mk8dx", "odyssey", "eow", "pkp", "p5r",
                       "fefw", "xc3", "kirby", "mvdk", "wonder", "ssbu", "lm3", "pokesv", "pla", "ot0",
                       "ori", "unicorn", "by3", "alc", "dread", "tmnt"]
     /// The ones with an iPhone / iPad build in this repository (games/totk/ios: totk, botw, dkb, pkp; games/oot/ios;
@@ -22,8 +23,8 @@ enum GameCatalog {
     static let onIPhone = ["oot", "totk", "botw", "odyssey", "dkb", "acnh", "pkp", "dread", "tmnt", "pla"]
     /// Each game's GameTDB id, whose box cover the Mac Launcher downloads (CoverDownload.swift; user 2026-12-02: "用 网上
     /// 找图的 开源方案" → GameTDB): the only place the ids are. GameTDB has no title ids: each is the game's entry matched
-    /// by name and region (2026-12-02, switchtdb.xml 20261202091738). No Switch 2 game is in GameTDB (oot, dkb, pkp): no
-    /// entry, the case shows its app's icon. Only boxed releases (GameTDB type Switch): an eShop entry's cover is GameTDB's
+    /// by name and region (2026-12-02, switchtdb.xml 20261202091738). No Switch 2 game is in GameTDB (oot, tk2, dkb, pkp,
+    /// fefw): no entry, the case shows its app's icon. Only boxed releases (GameTDB type Switch): an eShop entry's cover is GameTDB's
     /// eShop template, a small banner on red, not a box (user 2026-12-02 on Octopath Traveler 0's, BPRWA: "这个图片 不行");
     /// Octopath Traveler 0 has only that entry, so none.
     static let gameTDB: [String: String] = [
@@ -55,6 +56,7 @@ extension T {
         case "oot": return s("Zelda: Ocarina of Time", "塞尔达传说 时之笛")
         case "fefw": return s("Fire Emblem: Fortune's Weave", "火焰纹章：万缕千丝")
         case "totk": return s("Zelda: Tears of the Kingdom", "塞尔达传说 王国之泪")
+        case "tk2": return s("Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition", "塞尔达传说 王国之泪 Nintendo Switch 2 Edition")
         case "botw": return s("Zelda: Breath of the Wild", "塞尔达传说 旷野之息")
         case "dkb": return s("Donkey Kong Bananza", "大金刚 Bananza")
         case "pkp": return s("Pokémon Pokopia", "宝可梦 Pokopia")
@@ -86,7 +88,7 @@ extension T {
         case "totk": return "Mac · iPhone · iPad · Vision Pro"
         case "botw": return "Mac · iPhone · iPad"
         case "oot": return "Switch 2 · Mac"
-        case "fefw": return s("Switch 2 · Mac · early", "Switch 2 · Mac · 早期")
+        case "tk2", "fefw": return s("Switch 2 · Mac · early", "Switch 2 · Mac · 早期")
         case "acnh": return s("Mac · experimental", "Mac · 实验性")
         case "eow": return s("Mac · early", "Mac · 早期")
         case "odyssey": return s("Mac · early", "Mac · 早期")
@@ -102,6 +104,7 @@ extension T {
         case "oot": return [Color(red: 0.16, green: 0.42, blue: 0.30), Color(red: 0.05, green: 0.18, blue: 0.14)]
         case "fefw": return [Color(red: 0.68, green: 0.22, blue: 0.20), Color(red: 0.24, green: 0.08, blue: 0.12)]
         case "totk": return [Color(red: 0.20, green: 0.55, blue: 0.62), Color(red: 0.06, green: 0.20, blue: 0.30)]
+        case "tk2": return [Color(red: 0.24, green: 0.64, blue: 0.50), Color(red: 0.05, green: 0.22, blue: 0.18)]
         case "botw": return [Color(red: 0.35, green: 0.45, blue: 0.62), Color(red: 0.10, green: 0.14, blue: 0.24)]
         case "dkb": return [Color(red: 0.85, green: 0.42, blue: 0.12), Color(red: 0.40, green: 0.12, blue: 0.08)]
         case "odyssey": return [Color(red: 0.86, green: 0.20, blue: 0.18), Color(red: 0.30, green: 0.06, blue: 0.10)]

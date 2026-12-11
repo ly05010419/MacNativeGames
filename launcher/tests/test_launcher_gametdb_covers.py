@@ -174,12 +174,12 @@ class GameTDBCoverSources(unittest.TestCase):
     def test_the_ids_live_in_one_place_for_catalog_games(self):
         table = swift_table()
         games = catalog()
-        self.assertEqual(len(games), 26, games)   # 26 since Mario Kart 8 Deluxe joined (3bb13be2, 2026-12-09)
+        self.assertEqual(len(games), 27, games)   # 27 since the Nintendo Switch 2 Edition of Tears of the Kingdom joined (2026-12-11)
         self.assertTrue(table)
         self.assertEqual(sorted(set(table) - set(games)), [], 'every key is a GameCatalog game')
         for game, gid in table.items():
             self.assertRegex(gid, r'^[A-Z0-9]{5}$', game)
-        for switch2 in ('oot', 'dkb', 'pkp', 'fefw'):   # GameTDB has no Switch 2 game
+        for switch2 in ('oot', 'tk2', 'dkb', 'pkp', 'fefw'):   # GameTDB has no Switch 2 game
             self.assertNotIn(switch2, table)
         # boxed releases only: an eShop entry's cover is GameTDB's eShop template, not a box (user 2026-12-02 on
         # Octopath Traveler 0's BPRWA: "这个图片 不行"); these are the eShop entries of games in the Launcher

@@ -126,6 +126,9 @@ enum T {
         case "eow": return s("Drop the base game (XCI or NSP), the 1.1.0 update (NSP), and your firmware or the shared-fonts folder of an earlier build.", "拖入游戏本体（XCI 或 NSP）、1.1.0 更新（NSP），以及固件或以前打包留下的系统字体文件夹。")
         case "acnh": return s("Drop the base game (NSP), the 3.0.3 update (NSP), any of the three add-ons, and your firmware or the shared-fonts folder of an earlier build.", "拖入游戏本体（NSP）、3.0.3 更新（NSP）、需要的追加内容，以及固件或以前打包留下的系统字体文件夹。")
         case "dkb": return s("Drop the .nup package, or the Switch 2 dump folder with its updates/ folder.", "拖入 .nup 包，或带 updates/ 文件夹的 Switch 2 游戏文件夹。")
+        // the .nup alone: its one package holds the 1.4.3 program, the RomFS with the upgrade pack's files; no dump folder
+        // of this edition has been built (build_app.py main_ns2 wants updates/0 in one)
+        case "tk2": return s("Drop the .nup package of the Nintendo Switch 2 Edition (1.4.3).", "拖入 Nintendo Switch 2 Edition 的 .nup 包（1.4.3）。")
         case "xc3": return s("Drop the base game (NSP), with the 2.2.1 update (NSP) and any Expansion Pass add-ons for 2.2.1, and your firmware or the shared-fonts folder of an earlier build.", "拖入游戏本体（NSP），要 2.2.1 就加 2.2.1 更新（NSP）和需要的扩充票追加内容，以及固件或以前打包留下的系统字体文件夹。")
         case "kirby": return s("Drop the base game 1.0.0 (XCI or NSP; updates are not supported yet); an NSP also needs your firmware or the shared-fonts folder of an earlier build.", "拖入游戏本体 1.0.0（XCI 或 NSP；还不支持更新）；本体是 NSP 时还要固件或以前打包留下的系统字体文件夹。")
         case "mvdk": return s("Drop the base game (XCI or NSP) and the 1.0.1 update (NSP); an NSP base also needs your firmware or the shared-fonts folder of an earlier build.", "拖入游戏本体（XCI 或 NSP）和 1.0.1 更新（NSP）；本体是 NSP 时还要固件或以前打包留下的系统字体文件夹。")
