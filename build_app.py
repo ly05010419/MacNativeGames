@@ -77,17 +77,20 @@ APPS = {'totk': ('Tears of the Kingdom', 'org.macnativegames.totk', 'TOTK'), 'bo
 # dumpers write it; no keys): the title ID in its main.npdm picks the game. Per game: the work folder name of its version
 # (runtime/game_version.h TOTK_GAME_DIR), its repository folder (expected values, shared shader list) and the defines
 # its launcher is compiled with. The app's executable is the player's data folder name (game_version.h GAME_FOLDER).
+# own_translator: the game's shaders are translated by its own translator, prebuilt/macos-arm64/totk_xlate in its repository
+# folder (game_translator; built by games/totk/tools/totk_xlate/publish_native.sh with that folder's totk_xlate.patches),
+# not by games/totk's, so a fix only its shaders need makes no other game's players translate theirs again (2026-12-11).
 POKOPIA = REPO / 'games/pokopia'
 NS2 = {'0400A3A01EE4C000': dict(version='pkp', folder=POKOPIA, update='655360', expected='expected-v2.0.1.json',
                                 depth_mode='zero', defines=['-DGAME_POKOPIA=1', '-DGAME_NS2=1']),
        '040074A01BF12000': dict(version='dkb', folder=REPO / 'games/dkb', update='458752', expected='expected-v458752.json',
-                                depth_mode='minus-w', defines=['-DGAME_DKB=1', '-DGAME_NS2=1']),
+                                depth_mode='minus-w', defines=['-DGAME_DKB=1', '-DGAME_NS2=1'], own_translator=True),
        # Tears of the Kingdom, Nintendo Switch 2 Edition 1.4.3: its .nup has one program package (0400F2C0115B6001, version
        # 0) whose RomFS already holds the upgrade pack's files (add-on 0100F2C0115B7001, every file the same), so no add-on
        # is imported. The key is the application (program ID & ~0xFFF), as tools/nup_title.py reads a .nup.
        # Its depth mode is the one its device setup sets: the game log's "[nvn] 深度模式 近=-w（GL）" (two boots, 2026-12-10).
        '0400F2C0115B6000': dict(version='tk2', folder=REPO / 'games/totk2', update='0', expected='expected-v1.4.3.json',
-                                depth_mode='minus-w', defines=['-DGAME_TOTK2=1', '-DGAME_NS2=1'])}
+                                depth_mode='minus-w', defines=['-DGAME_TOTK2=1', '-DGAME_NS2=1'], own_translator=True)}
 for _g in NS2.values():
     VERSIONS[_g['version']] = json.loads((_g['folder'] / 'assets' / _g['expected']).read_text())
 APPS['pkp'] = ('Pokémon Pokopia', 'org.macnativegames.pokopia', 'Pokopia')
@@ -98,6 +101,21 @@ APPS['tk2'] = ('Tears of the Kingdom NS2', 'org.macnativegames.totk2', 'TOTK2') 
 def ns2_game(version):
     """The Switch 2 game of a version folder name, or None."""
     return next((g for g in NS2.values() if g['version'] == version), None)
+
+
+def game_translator(tree, version=None):
+    """The shader translator that translates a version's shaders: a Switch 2 game with its own (NS2 own_translator) has it
+    in its repository folder, every other game uses games/totk's. tree: a work folder's games/totk copy (prepare_work puts
+    the Switch 2 folders next to it) or GAME for the repository's own."""
+    g = ns2_game(version) if version else None
+    folder = tree.parent / g['folder'].name if g and g.get('own_translator') else tree
+    return folder / 'prebuilt/macos-arm64/totk_xlate'
+
+
+def game_translator_code(version):
+    """The code SHA-256 of the repository's translator for a version's shaders, as a Switch 2 seed records the translator
+    it was made with (prepare_ns2_seed.py translator_code_sha256; tools/translator_code.py: any signature the same)."""
+    return translator_code.code_sha256(game_translator(GAME, version))
 HACTOOL = ('https://github.com/SciresM/hactool.git', '1d64a83450e025622f3468c28fc4164dad2c5ef6')
 APP_NAME = 'Tears of the Kingdom'
 IOS_APP_NAME = 'TOTK'   # the iPhone / iPad home screen name: "Tears of the Kingdom" was cut to "Tears of the…" (user 2026-10-22)
@@ -380,6 +398,7 @@ def developer_tools(args):
 sys.path.insert(0, str(REPO))
 import tools.deps as deps  # noqa: E402
 import tools.prebuilt as prebuilt  # noqa: E402   the release's programs of this source: no compiler needed for them
+import tools.translator_code as translator_code  # noqa: E402   a translator is its code: another signature is the same one
 
 
 def codec_libraries(target='macos'):
@@ -1357,13 +1376,15 @@ def build_device_translator(tree, logs):
         clone(lib, out / lib.name)
 
 
-def check_translator(tree):
-    """The shader translation service: a native program in this repository (no .NET needed to build or to play)."""
-    translator = tree / 'prebuilt/macos-arm64/totk_xlate'
+def check_translator(tree, version=None):
+    """The shader translation service of a version (game_translator): a native program in this repository (no .NET
+    needed to build or to play)."""
+    translator = game_translator(tree, version)
     want = (translator.parent / 'totk_xlate.sha256').read_text().split()[0]
     if not translator.is_file() or sha256(translator) != want:
         raise BuildError(f'{translator}: not the shader translator this repository ships (its SHA-256 differs from '
-                         f'totk_xlate.sha256); check it out again, or rebuild it with games/totk/tools/totk_xlate/publish_native.sh')
+                         f'totk_xlate.sha256); check it out again, or rebuild it with games/totk/tools/totk_xlate/publish_native.sh '
+                         f'(with its folder, whose totk_xlate.patches names its patches)')
     return translator
 
 
@@ -1843,7 +1864,7 @@ def place_runtime(tree, app, version, logs, *, game='totk', lists=True, prompt_a
             clone(notice, res / f'licenses/{name}.txt')
     clone(tree / ('build/totk-native' if version == 'v0' else f'build/totk-native-{version}'), res / 'build/totk-native')
     clone(tree / 'build/spirv-cross/spirv-cross', res / 'build/spirv-cross/spirv-cross')
-    clone(tree / 'prebuilt/macos-arm64/totk_xlate', res / 'build/shader-service/totk_xlate')   # where totk_shader_rt.m looks for it
+    clone(game_translator(tree, version), res / 'build/shader-service/totk_xlate')   # where totk_shader_rt.m looks for it
     prepare_prompt_assets(tree, app, version, logs, prompt_app=prompt_app)
     if lists:
         resolve_lists(tree, res, game, logs, shared=shared)
@@ -2994,10 +3015,11 @@ def step_shaders_ns2(tree, g, logs):
     if not (tree / 'build/spirv-cross/spirv-cross').exists():
         say('3/4 shaders: building SPIRV-Cross with clang')
         build_spirv_cross(tree, logs)
-    check_translator(tree)
+    translator = check_translator(tree, v)
     say('3/4 shaders: finding and translating every shader of the game (a minute or two)')
     run([tree / '.venv/bin/python', 'scripts/prepare_ns2_seed.py', '--version', v, '--binary', f'build/totk-native-{v}',
-         '--depth-mode', g['depth_mode'], '--list', tree.parent / g['folder'].name / 'assets/shader_list.tsv', '--logs', logs], logs / f'prepare-ns2-seed-{v}.log', cwd=tree)
+         '--depth-mode', g['depth_mode'], '--list', tree.parent / g['folder'].name / 'assets/shader_list.tsv', '--logs', logs,
+         '--translator', translator], logs / f'prepare-ns2-seed-{v}.log', cwd=tree)
 
 
 def record_ns2_device_build(tree, out, g, args):
@@ -3008,7 +3030,7 @@ def record_ns2_device_build(tree, out, g, args):
     suffixes = {'.c', '.h', '.m', '.S', '.inc', '.py', '.cs', '.csproj', '.cpp', '.patch'}
     sources = [p for root in roots for p in (tree / root).rglob('*') if p.is_file() and p.suffix in suffixes]
     sources += [tree / 'Makefile', tree / 'ios/project.yml', tree / 'ios/project.generated.yml',
-                tree / 'prebuilt/ios-arm64/libtotk_xlate.a', tree / 'prebuilt/macos-arm64/totk_xlate']
+                tree / 'prebuilt/ios-arm64/libtotk_xlate.a', game_translator(tree, v)]
     if args.platform == 'macos':
         import plistlib
         app_info = plistlib.loads((out / 'Contents/Info.plist').read_bytes())

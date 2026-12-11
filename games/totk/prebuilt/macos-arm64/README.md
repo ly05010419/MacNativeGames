@@ -36,6 +36,29 @@ reply) for about half the CPU (508 s instead of 961 s, system time 90 s instead 
 
 Patches `0008`-`0016` come from Ocarina of Time's translator (`0031`, `0018`, `0011`, the generic half of `0012`, `0013`-`0016`, `0020`): predicated Ampere deferred writes land only when executed, predicated block-tail instructions keep pending commits, and fixes to uniform bit reverse, the UP2UR predicate mask, F2IP, compare-and-swap, surface reduction and dead-code removal around multi-result producers. Float atomics (`0028`/`0029`) are not included: no RED.F32 occurs in the 749 Bananza and Pokopia shaders checked. Replay against the previous build (2026-11-09): 3,472 TotK shaders byte-identical; 191 of 597 Bananza and 54 of 107 Pokopia shaders changed. Not run in a game. Switch 2 seeds pick up a new cache folder through the translator's hash in `translation_context`; the chain name is unchanged so TotK and BotW caches stay valid.
 
+## Each game's translator (2026-12-11)
+
+`publish_native.sh [dotnet] [prebuilt folder]` builds a translator with the patches its folder's `totk_xlate.patches`
+names, in that order, from the one source in `games/totk/tools/totk_xlate`. This folder's translator (Tears of the
+Kingdom, Breath of the Wild, Pokémon Pokopia, and `games/aocx`, `games/w3`, which link to it) is built with `0001`-`0016`
+and was not changed. A Switch 2 game whose shaders need a fix the others do not has its own (`build_app.py` `NS2`
+`own_translator`, `game_translator`): `games/totk2/prebuilt/macos-arm64` and `games/dkb/prebuilt/macos-arm64`, built with
+`0001`-`0018`, so that the fix makes no other game's players translate every shader again (user: "翻译器 能不能 每个游戏独立，
+这样 ns1的游戏 不用重新更新全部着色器重翻"). The update makes a Switch 2 seed again when it records another translator than its
+game's (`update_runtime.check_seed_chain`). `tests/test_translator_recipes.py` keeps the recipes, the programs and the
+fixtures of `0017` / `0018` in step; `tools/translator_changes.json` answers every change.
+
+- `0017`: a pixel shader's depth register is R(4 x colour targets with any component + 1), where the colours are read;
+  the component count read another register after a partly written target (Ocarina of Time's `0033`).
+- `0018`: Ampere 64-bit float arithmetic (F2F with a double side, DADD, DMUL, DFMA), lowered to single precision for
+  Metal by the service's softfloat64 retry, as the Maxwell double instructions.
+- Checked by making Tears of the Kingdom NS2 Edition's seed again in its work folder with only the translator changed and
+  comparing the two translation caches file by file: of 28,244 variants, the MSL and SPIR-V of 42 (28 shaders, all of
+  them the depth register's) changed, 81 shaders that failed on F2F.F64 translate now, and every other file is
+  byte-identical; 26,557 of 26,559 shaders translate (26,476 before). Donkey Kong Bananza's seed made twice from the
+  same runtime and list, with this folder's translator and with its own: of 24,132 variants, the MSL and SPIR-V of 46
+  (46 shaders, all of them the depth register's) changed and every other file is byte-identical.
+
 ## Licences of what is compiled in
 
 `totk_xlate` contains, besides this repository's own MIT code and Ryujinx's shader recompiler (MIT; see `THIRD_PARTY_NOTICES.md` at the repository root):

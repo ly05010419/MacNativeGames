@@ -40,6 +40,19 @@
     }
    ]
   },
+  "games/dkb/prebuilt/macos-arm64/totk_xlate": {
+   "code_sha256": "678bebaabb27b24098431d77e8dbc6d5f7f9c245bdd97445ed816aaa7fd15ea1",
+   "history": [
+    {
+     "code_sha256": "678bebaabb27b24098431d77e8dbc6d5f7f9c245bdd97445ed816aaa7fd15ea1",
+     "date": "2026-12-11",
+     "commit": "(this commit)",
+     "why": "大金刚 Bananza（dkb）有了自己的翻译器（build_app.py NS2 own_translator，game_translator），用 games/totk 的源码、按本文件夹 totk_xlate.patches 的补丁编（publish_native.sh）。比 games/totk 那份多两个补丁：0017 片元着色器的深度寄存器按“有分量的颜色目标数 × 4 + 1”算（翻译器读颜色时就是每个目标 4 个寄存器，算深度时却按分量个数数，部分写的目标后面深度读错寄存器；时之笛 0033 同一个修法）；0018 Ampere 64 位浮点运算（F2F 的双精度一侧、DADD、DMUL、DFMA，Metal 没有 double，按 Ryujinx 的 DoubleToFloat 降成单精度）。数据：大金刚有 46 个片元着色器在部分写的颜色目标后输出深度，翻译器读错寄存器（深度成了别的值）；它没有 64 位浮点指令，0018 对它不改任何着色器。",
+     "necessary": "必要：不改则这个游戏的着色器画错或画不出来（见 why）。用这个游戏自己的翻译器而不是改 games/totk 那份，是为了王国之泪、旷野之息、Pokopia 和链接它的游戏一个字节都不变、玩家不用重翻（用户 2026-12-11：“翻译器 能不能 每个游戏独立，这样 ns1的游戏 不用重新更新全部着色器重翻”；这两个补丁也不改它们的任何着色器：深度寄存器读错的着色器王国之泪 1.4.3 0 个、旷野之息 1.9 0 个、Pokopia 0 个，它们也没有 64 位浮点翻译失败）。用户同日批准翻译器改动（“允许 做吧”）。",
+     "evidence": "scratch/runs/2026-12/totk2/tools/depthreg-dkb.txt：深度寄存器读错的片元着色器 46 个；games/totk/tools/totk_xlate/patches/0017、0018 的注释；tests/test_translator_recipes.py；scratch/runs/2026-12/totk2（tools/depthreg-*.txt、ff7089-regs.txt、diag/skip-altar-1、xlate-build）；issues_lessons.md 2026-12-11 王国之泪 NS2 版一节。"
+    }
+   ]
+  },
   "games/dread/prebuilt/macos-arm64/totk_xlate": {
    "code_sha256": "50d4721c5ce309bc0cf02310743dcd324eea7911321abda069f18f3a428fffc0",
    "history": [
@@ -303,6 +316,19 @@
      "why": "新增曲面细分两个阶段的翻译（TessService.cs）：控制着色器（tcs）译成 SPIRV-Cross 的多面片计算核，输入改为从顶点抓取记录读；求值着色器（tes）译成普通顶点函数，按 vertex_id 读宿主细分器给出的域点；两个阶段之间的结构（控制点、面片数据）按 SPIR-V 的 Location 排成同一布局（位置 L 在第 L 格，再接 gl_Position），因为两边各自只声明自己写 / 读的成员。Program.cs 的曲面细分模式（面片类型、等距方式、绕序）改为取自作业（求值着色器 NVN 控制段 +0x738 / +0x73c / +0x744），作业不带这些字段时与原来相同；spirv_cross_inproc.cpp 增加带曲面细分选项的入口。巫师3 的地形（远山、地面）用四边形曲面细分画，Metal 4 渲染编码器没有硬件细分（没有 drawPatches），原先这些绘制被跳过，环境只剩底色。",
      "necessary": "必要：不改则巫师3 的地形画不出来（2026-11-23 用户两次指出“环境还是错的”）。只新增 tcs / tes 两种请求；顶点、像素、计算、几何请求的输出不变：改动前后翻译器对同一组顶点 / 像素着色器的 MSL 与反射逐字节相同。与同日 838a10ab（按分量判断驱动数据，同为巫师3）在同一版本发布，玩家只重翻一次。",
      "evidence": "games/w3/CHANGELOG.md；W3_TESS_DUMP 存下的 3 个曲面细分程序（6 个着色器）经服务翻译、Metal 运行时编译全部通过；改动前后输出对比相同。"
+    }
+   ]
+  },
+  "games/totk2/prebuilt/macos-arm64/totk_xlate": {
+   "code_sha256": "678bebaabb27b24098431d77e8dbc6d5f7f9c245bdd97445ed816aaa7fd15ea1",
+   "history": [
+    {
+     "code_sha256": "678bebaabb27b24098431d77e8dbc6d5f7f9c245bdd97445ed816aaa7fd15ea1",
+     "date": "2026-12-11",
+     "commit": "(this commit)",
+     "why": "NS2 版王国之泪（tk2）有了自己的翻译器（build_app.py NS2 own_translator，game_translator），用 games/totk 的源码、按本文件夹 totk_xlate.patches 的补丁编（publish_native.sh）。比 games/totk 那份多两个补丁：0017 片元着色器的深度寄存器按“有分量的颜色目标数 × 4 + 1”算（翻译器读颜色时就是每个目标 4 个寄存器，算深度时却按分量个数数，部分写的目标后面深度读错寄存器；时之笛 0033 同一个修法）；0018 Ampere 64 位浮点运算（F2F 的双精度一侧、DADD、DMUL、DFMA，Metal 没有 double，按 Ryujinx 的 DoubleToFloat 降成单精度）。数据：tk2 远处地形片元 ff7089b556abd505（OmapTargets 0x1000f0f0）把深度写进 R13，翻译器读 R10（常数 0.25），远处地形盖住一切，10 个存档里 8 个有这条带子，跳过这个着色器带子消失；深度寄存器读错的着色器 28 个；81 个着色器（火、火把、灯）停在 F2F.F64 翻译失败，它们的绘制被跳过。",
+     "necessary": "必要：不改则这个游戏的着色器画错或画不出来（见 why）。用这个游戏自己的翻译器而不是改 games/totk 那份，是为了王国之泪、旷野之息、Pokopia 和链接它的游戏一个字节都不变、玩家不用重翻（用户 2026-12-11：“翻译器 能不能 每个游戏独立，这样 ns1的游戏 不用重新更新全部着色器重翻”；这两个补丁也不改它们的任何着色器：深度寄存器读错的着色器王国之泪 1.4.3 0 个、旷野之息 1.9 0 个、Pokopia 0 个，它们也没有 64 位浮点翻译失败）。用户同日批准翻译器改动（“允许 做吧”）。",
+     "evidence": "tk2 种子日志 ns2-seed-tk2.log：82 个着色器翻译失败，81 个停在 Ampere 0x310（F2F.F64）；games/totk/tools/totk_xlate/patches/0017、0018 的注释；tests/test_translator_recipes.py；scratch/runs/2026-12/totk2（tools/depthreg-*.txt、ff7089-regs.txt、diag/skip-altar-1、xlate-build）；issues_lessons.md 2026-12-11 王国之泪 NS2 版一节。"
     }
    ]
   },

@@ -121,7 +121,8 @@ class KeyRuleName(unittest.TestCase):
                 with self.assertRaisesRegex(build_app.BuildError, 'shader key rule.*Pass --seed'):
                     update_runtime.check_seed_chain(res, chain)
                 self.assertTrue(update_runtime.check_seed_chain(res, chain, remake=True), recorded)
-            res = self.seed(Path(tmp), chain=chain, version=ns2, shader_key_rule=rule)
+            res = self.seed(Path(tmp), chain=chain, version=ns2, shader_key_rule=rule,
+                            translator_code_sha256=build_app.game_translator_code(ns2))   # its game's (tests/test_translator_recipes.py)
             self.assertFalse(update_runtime.check_seed_chain(res, chain, remake=True))
             update_runtime.check_seed_chain(res, chain)
 

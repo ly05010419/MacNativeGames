@@ -274,6 +274,8 @@ def main():
     p.add_argument('--list', type=Path, required=True, help="the game's shared shader list")
     p.add_argument('--output', type=Path, help='default build/shader-seed/<version>')
     p.add_argument('--logs', type=Path, default=Path('logs'))
+    p.add_argument('--translator', type=Path, default=Path('prebuilt/macos-arm64/totk_xlate'),
+                   help="the game's shader translator (build_app.py game_translator: its own, or games/totk's)")
     a = p.parse_args()
     v = a.version
     out = a.output or Path(f'build/shader-seed/{v}')
@@ -303,7 +305,7 @@ def main():
         stamp.write_text(json.dumps(want))
 
     service = Path('build/shader-service/totk_xlate')   # where the runtime looks for the translator (totk_shader_rt.m)
-    prebuilt = Path('prebuilt/macos-arm64/totk_xlate')
+    prebuilt = a.translator   # the game's translator (build_app.py game_translator), copied to where the runtime starts it
     spirv_cross = Path('build/spirv-cross/spirv-cross')   # the one the runtime passes to the translator
     # before the service copy is replaced: it is the program the last run translated with (2026-11-18, code identity)
     adopted = adopt_legacy_cache(cache, prebuilt, a.depth_mode, spirv_cross, (service, prebuilt))

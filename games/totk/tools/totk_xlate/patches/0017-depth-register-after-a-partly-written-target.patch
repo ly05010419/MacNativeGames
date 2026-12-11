@@ -1,0 +1,28 @@
+--- a/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
+@@ -160,8 +160,23 @@ namespace Ryujinx.Graphics.Shader.Translation
+ 
+         internal int GetDepthRegister()
+         {
+-            // The depth register is always two registers after the last color output.
+-            return BitOperations.PopCount((uint)Definitions.OmapTargets) + 1;
++            // The colours are read four registers per target with any component enabled (EmitterContext: regIndexBase += 4),
++            // then comes the sample mask register, then the depth: R(4 x enabled targets + 1). Counting the enabled components
++            // agrees only when every enabled target has all four. Tears of the Kingdom NS2 Edition's terrain pixel shader
++            // ff7089b556abd505 (OmapTargets 0x1000f0f0: targets 1 and 3 RGBA, target 7 R) writes its depth to R13; R10 was
++            // read, a constant 0.25 there, so far terrain was drawn in front of everything (2026-12-11). Ocarina of Time's
++            // translator has the same rule (its patch 0033, 2026-11-10).
++            int targets = 0;
++
++            for (int rtIndex = 0; rtIndex < 8; rtIndex++)
++            {
++                if ((Definitions.OmapTargets & (0xf << (rtIndex * 4))) != 0)
++                {
++                    targets++;
++                }
++            }
++
++            return targets * 4 + 1;
+         }
+ 
+         public void SetLayerOutputAttribute(int attr)

@@ -1,0 +1,21 @@
+# The patches games/totk/tools/totk_xlate/publish_native.sh builds this translator with, in this order (one file of
+# games/totk/tools/totk_xlate/patches per line). Tears of the Kingdom, Breath of the Wild, Pokémon Pokopia and the games
+# whose translator links to this one keep it: 0017 and 0018 change none of their shaders (no depth output after a partly
+# written colour target, no 64-bit float instruction; 2026-12-11), and a new translator would make their players translate
+# every shader again.
+0001-keep-call-arguments-in-variables.patch
+0002-keep-live-call-sources-when-removing-dead-node.patch
+0003-keep-side-effect-assignments-in-the-ast-optimizer.patch
+0004-no-else-if-flattening.patch
+0005-initialize-vertex-outputs-without-a-next-stage.patch
+0006-ampere-switch-2-shaders.patch
+0007-fixed-input-geometry-as-compute.patch
+0008-ampere-predicated-deferred-writes-land-only-when-executed.patch
+0009-ampere-predicate-skip-keeps-scoreboard-commit.patch
+0010-ampere-uniform-bit-reverse.patch
+0011-uniform-predicate-mask.patch
+0012-f2ip-low-byte-conversion.patch
+0013-f2ip-two-source-pack-and-rounding.patch
+0014-atomic-cas-and-shared-increment-offset.patch
+0015-ampere-surface-reduction.patch
+0016-preserve-multi-result-producer-inputs.patch
