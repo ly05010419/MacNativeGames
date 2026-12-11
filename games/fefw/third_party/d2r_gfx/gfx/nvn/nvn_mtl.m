@@ -477,7 +477,8 @@ static NSHashTable *g_res_objects;
    of memory wiring what this residency set made resident. Live resident bytes are attributed to the res_add source line
    so unbounded growth can be located, and gpu_budget_check refuses to go on past a budget instead of handing it to the driver. */
 /* unused: tests/test_residency_registration.py builds the lines around here alone, without their readers */
-__attribute__((unused)) static _Atomic uint64_t g_texels_gpu_reads,g_texels_gpu_writes,g_texels_gpu_bytes,g_texels_gpu_failures;   // texels_gpu_region, far below
+__attribute__((unused)) static _Atomic uint64_t g_texels_gpu_reads,g_texels_gpu_writes,g_texels_gpu_bytes,g_texels_gpu_failures,
+    g_texels_gpu_cpu_writes;   // texels_gpu_region, far below (the last: writes left to the CPU, their span not tracked whole)
 /* unused: as the texel counters below, tests/test_residency_registration.py builds these lines without their readers */
 __attribute__((unused)) static _Atomic int g_cam_poke_count = 1; __attribute__((unused)) static _Atomic int g_cam_poke_off, g_cam_poke_pct = 100, g_cam_poke_match, g_cam_poke_off2 = -1, g_cam_poke_stage = -1, g_cam_poke_size; __attribute__((unused)) static _Atomic uint64_t g_cam_poke_n;   // encode_args, far below (diagnostic)
 #define RES_SITES 32768   /* nvn_mtl.m has more than 26,000 lines: at 8192 most registrations were counted under site 0 (2026-11-24) */
@@ -607,8 +608,9 @@ static void res_site_report(int top) {
         for (int i = 0; i < nm && i < ALLOC_MAX; i++) am += (uint64_t)[g_alloc4[i] allocatedSize];
         for (int i = 0; i < nu && i < UP_ALLOC_MAX; i++) au += (uint64_t)[g_up_alloc4[i] allocatedSize];
         for (int i = 0; i < 3; i++) ap += (uint64_t)[g_present_alloc4[i] allocatedSize];
-        MLOG("  texel regions converted on the GPU so far (ReadTexels / WriteTexels of a level of 1 MiB or more): %llu reads, %llu writes, %llu bytes, %llu failures",
-             (unsigned long long)atomic_load(&g_texels_gpu_reads), (unsigned long long)atomic_load(&g_texels_gpu_writes), (unsigned long long)atomic_load(&g_texels_gpu_bytes), (unsigned long long)atomic_load(&g_texels_gpu_failures));
+        MLOG("  texel regions converted on the GPU so far (ReadTexels / WriteTexels of a level of 1 MiB or more): %llu reads, %llu writes, %llu bytes, %llu failures; %llu writes left to the CPU (span not tracked whole)",
+             (unsigned long long)atomic_load(&g_texels_gpu_reads), (unsigned long long)atomic_load(&g_texels_gpu_writes), (unsigned long long)atomic_load(&g_texels_gpu_bytes), (unsigned long long)atomic_load(&g_texels_gpu_failures),
+             (unsigned long long)atomic_load(&g_texels_gpu_cpu_writes));
         MLOG("  命令分配器：主提交 %d 个 %llu MB，上传 %d 个 %llu MB，出图 3 个 %llu MB（不在驻留集里）", nm, (unsigned long long)(am >> 20), nu, (unsigned long long)(au >> 20), (unsigned long long)(ap >> 20));
     }
     for (int i = 0; i < n && i < top; i++) {
@@ -22420,10 +22422,43 @@ static void copy_t2b(const p_copy_b2t *c) {
    Caller-owned pool/texture lifetimes and NVN synchronization requirements are unchanged. */
 
 void mtl_texels_gpu_report(void) {
-    MLOG("[texels-gpu] reads=%llu writes=%llu bytes=%llu failures=%llu",
+    MLOG("[texels-gpu] reads=%llu writes=%llu bytes=%llu failures=%llu cpu_writes=%llu",
          (unsigned long long)atomic_load(&g_texels_gpu_reads),(unsigned long long)atomic_load(&g_texels_gpu_writes),
-         (unsigned long long)atomic_load(&g_texels_gpu_bytes),(unsigned long long)atomic_load(&g_texels_gpu_failures));
+         (unsigned long long)atomic_load(&g_texels_gpu_bytes),(unsigned long long)atomic_load(&g_texels_gpu_failures),
+         (unsigned long long)atomic_load(&g_texels_gpu_cpu_writes));
     fflush(stderr);
+}
+/* TOTK (2026-12-11): the GPU converts a region through a buffer over the texture's own storage, made for the call and
+   bound to its one command buffer, not through its pool's buffer. Looking the pool up for that (mtl_addr: pool_lookup)
+   put the whole pool into the queues' residency set for good, and the GPU driver wires each allocation of the set, all
+   of it, written or not, at every submission (probe, M6, macOS 27.2: a 2 GiB buffer never written, 1.90 GiB more wired
+   at its first submission). Tears of the Kingdom NS2's 4,512 MB texture pool (CPU and GPU cached, its GPU address never
+   asked for) went in at the first ReadTexels of a load (123 reads and 154 writes of 9 MB in all, in the first 30 s); in
+   the shrine the driver then let go of some 5 GB and wired it again every 5-10 s with 0.1 GB free, the GPU idle meanwhile
+   (22-55 % busy, frames of 121-128 ms with 6-8 ms of GPU work). A buffer bound to one command buffer is resident for it
+   alone, over these pages; it costs 0.1-0.6 ms more a call for 1-32 MiB (probe). Made over pages that are read-only at
+   the time (the write tracking's), a buffer takes none of the GPU's writes, with no error (probe; reads go through): for
+   a write it is made with the tracked pages writable (nvn_dirty_gpu_write_begin, as mtl_pool_add's retry), and a span the
+   tracking does not hold whole (a pool over part of another's range) is written by the CPU. TOTK_TEXELS_POOL_BUFFER=1:
+   the pool's buffer, as before, for a comparison. */
+static int texels_pool_buffer(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("TOTK_TEXELS_POOL_BUFFER"); on = e && *e == '1'; }
+    return on;
+}
+static id<MTLBuffer> texels_storage_buffer(const tex_t *t, int gpu_writes, uint64_t *off, int *failed) {
+    uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)t->mem, a = lo & ~(pg - 1), b = (lo + t->L.size + pg - 1) & ~(pg - 1);
+    void *tok = NULL;
+    *failed = 0;
+    if (gpu_writes && (!nvn_dirty_tracked((void *)a, b - a) || !(tok = nvn_dirty_gpu_write_begin((void *)a, b - a)))) {
+        atomic_fetch_add(&g_texels_gpu_cpu_writes, 1);
+        return nil;
+    }
+    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
+    nvn_dirty_gpu_write_end(tok);
+    *failed = !buf;
+    *off = lo - a;
+    return buf;
 }
 static int texels_gpu_region(const tex_t *t,unsigned level,unsigned layer0,const NVNcopyRegion *r,
                              void *cpu,size_t row,size_t img,int to_linear) { @autoreleasepool {
@@ -22450,7 +22485,11 @@ static int texels_gpu_region(const tex_t *t,unsigned level,unsigned layer0,const
     uintptr_t cp=(uintptr_t)cpu,pool=(uintptr_t)t->mem;
     if(cpu_span>UINTPTR_MAX-cp||t->L.size>UINTPTR_MAX-pool)return 0;
     if(cp<pool+t->L.size&&pool<cp+cpu_span)return 0; /* Preserve CPU overlap/order behavior through the old path. */
-    void *mb;uint64_t mo;if(!mtl_addr((uint64_t)t->mem,t->L.size,&mb,&mo))return 0;
+    void *mb;uint64_t mo=0;id<MTLBuffer> storage;
+    if(texels_pool_buffer()){if(!mtl_addr((uint64_t)t->mem,t->L.size,&mb,&mo))return 0;storage=(__bridge id<MTLBuffer>)mb;}
+    else{int failed=0;   /* the storage in a pool, as before, but not that pool's buffer */
+        if(!mtl_addr_known((uint64_t)t->mem,t->L.size)||!(storage=texels_storage_buffer(t,!to_linear,&mo,&failed))){
+            if(failed)atomic_fetch_add(&g_texels_gpu_failures,1);return 0;}}
     id<MTLBuffer> linear=[g_dev newBufferWithLength:total options:MTLResourceStorageModeShared];
     if(!linear){atomic_fetch_add(&g_texels_gpu_failures,1);return 0;}
     if(!to_linear)for(int z=0;z<nz;z++)for(size_t j=0;j<hb;j++)
@@ -22458,7 +22497,7 @@ static int texels_gpu_region(const tex_t *t,unsigned level,unsigned layer0,const
     id<MTLCommandBuffer> cb=q_cb();id<MTLComputeCommandEncoder> ce=[cb computeCommandEncoder];
     int ok=ce!=nil;
     for(int z=0;ok&&z<(is3d?1:nz);z++)
-        ok=nvn_texels_gpu_encode(ce,(__bridge id<MTLBuffer>)mb,mo,&t->d,level,is3d?0:first+z,
+        ok=nvn_texels_gpu_encode(ce,storage,mo,&t->d,level,is3d?0:first+z,
              (uint32_t)x,(uint32_t)y,is3d?(uint32_t)r->zoffset:0,(uint32_t)wb,(uint32_t)hb,is3d?(uint32_t)nz:1,
              linear,(uint64_t)z*tight_img,(size_t)wb,tight_img,to_linear)==0;
     [ce endEncoding];

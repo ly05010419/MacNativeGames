@@ -26,7 +26,8 @@ int mtl_probe_texels_region(void) {
             if(nvn_deswizzle_geom(&t.d,lv,layer,&rb,&rs,&zs,&base,&th,&td,&bpb_))MDIE("texels-region probe geometry");
             for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)want[k*img+j*row+i]=mem[base+nvn_bl_offset(r.xoffset/bw*bpb+i,r.yoffset/bh+j,is3d?r.zoffset+k:0,rb,rs,th,td)];
         }
-        uint64_t reads=atomic_load(&g_texels_gpu_reads),writes=atomic_load(&g_texels_gpu_writes);
+        uint64_t reads=atomic_load(&g_texels_gpu_reads),writes=atomic_load(&g_texels_gpu_writes),res0[4],res1[4];
+        mtl_pool_res_stats(res0);
         mtl_read_texels(&t,lv,0,&r,got,row,img);
         if(memcmp(got,want,n)){size_t nd=0,first=n;for(size_t i=0;i<n;i++)if(got[i]!=want[i]){nd++;if(first==n)first=i;}
             MLOG("[texels-region] case%d read: %zu of %zu bytes differ, the first at %zu (row %zu, column %zu of rows of %zu); got %02x %02x %02x %02x %02x %02x %02x %02x, want %02x %02x %02x %02x %02x %02x %02x %02x; tileH=%u tileD=%u layout size %llu",c,nd,n,first,first%img/row,first%img%row,row,
@@ -40,6 +41,12 @@ int mtl_probe_texels_region(void) {
         }
         nvn_dirty_protect(mem,size);uint64_t stamp=nvn_dirty_now();mtl_write_texels(&t,lv,0,&r,src,row,img);
         if(memcmp(mem,expected,size)||atomic_load(&g_texels_gpu_writes)!=writes+(c!=13)||!nvn_dirty_since(mem,size,stamp))MDIE("texels-region production write case%d data=%d delta=%llu dirty=%d failures=%llu",c,memcmp(mem,expected,size),(unsigned long long)(atomic_load(&g_texels_gpu_writes)-writes),nvn_dirty_since(mem,size,stamp),(unsigned long long)atomic_load(&g_texels_gpu_failures));
+        /* 2026-12-11: the conversion binds the texture's own storage; its pool stays out of the residency set, whose every
+           allocation the driver wires whole at each submission (Tears of the Kingdom NS2's 4,512 MB texture pool went in
+           at a ReadTexels, nvn_mtl.m texels_storage_buffer). TOTK_TEXELS_POOL_BUFFER=1 (the pool's buffer) fails here. */
+        mtl_pool_res_stats(res1);
+        if(res1[2]!=res0[2]||res1[3]!=res0[3])MDIE("texels-region case%d: ReadTexels / WriteTexels put the pool into the residency set (%llu pools of %llu bytes before, %llu of %llu after)",c,(unsigned long long)res0[2],(unsigned long long)res0[3],(unsigned long long)res1[2],(unsigned long long)res1[3]);
+        checked++;
         if(c==0){
             /* First Metal sample must see the completed pool write; an already GPU-owned texture must
                keep BOTH its pool mirror and its Metal texture updated by a later WriteTexels. */
@@ -61,6 +68,28 @@ int mtl_probe_texels_region(void) {
             for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)expected[base+nvn_bl_offset(r.xoffset*3+i,r.yoffset+j,0,rb,rs,th,td)]=mem[3+j*row+i];
             uint64_t before=atomic_load(&g_texels_gpu_writes);mtl_write_texels(&t,lv,0,&r,mem+3,row,img);
             if(memcmp(mem,expected,size)||atomic_load(&g_texels_gpu_writes)!=before)MDIE("texels-region overlapping source CPU fallback");checked++;
+        }
+        if(c!=13&&!texels_pool_buffer()){
+            /* A buffer made over read-only pages takes none of the GPU's writes, with no error (probe, M6): the storage's
+               buffer for a write is made with the tracked pages writable, also when they are protected at the time (another
+               thread protecting them between WriteTexels' write preparation and the conversion). Without that, no byte of
+               this write would arrive. */
+            for(size_t i=0;i<n;i++)src[i]^=0x5a;
+            for(int k=0;k<r.depth;k++){
+                unsigned layer=is3d?0:r.zoffset+k;uint32_t rb,rs,zs,bpb_;uint64_t base;unsigned th,td;
+                nvn_deswizzle_geom(&t.d,lv,layer,&rb,&rs,&zs,&base,&th,&td,&bpb_);
+                for(size_t j=0;j<hb;j++)for(size_t i=0;i<wb;i++)expected[base+nvn_bl_offset(r.xoffset/bw*bpb+i,r.yoffset/bh+j,is3d?r.zoffset+k:0,rb,rs,th,td)]=src[k*img+j*row+i];
+            }
+            nvn_dirty_protect(mem,size);
+            if(!texels_gpu_region(&t,lv,0,&r,src,row,img,0)||memcmp(mem,expected,size))MDIE("texels-region case%d: a GPU write over read-only tracked pages did not arrive (%s)",c,memcmp(mem,expected,size)?"bytes differ":"not converted");
+            /* A span the write tracking does not hold whole may have read-only pages it cannot make writable: the CPU writes
+               it. A read goes through as usual. */
+            nvn_dirty_remove_range(mem);uint64_t left=atomic_load(&g_texels_gpu_cpu_writes);
+            if(texels_gpu_region(&t,lv,0,&r,src,row,img,0)||atomic_load(&g_texels_gpu_cpu_writes)!=left+1)MDIE("texels-region case%d: the GPU wrote a span the write tracking does not hold",c);
+            memset(got,0xa7,n);
+            if(!texels_gpu_region(&t,lv,0,&r,got,row,img,1))MDIE("texels-region case%d: a read of an untracked span was not converted",c);
+            for(int k=0;k<r.depth;k++)for(size_t j=0;j<hb;j++)if(memcmp(got+k*img+j*row,src+k*img+j*row,wb))MDIE("texels-region case%d: an untracked span read back wrong",c);
+            nvn_dirty_add_range(mem,size);checked+=3;
         }
         mtl_pool_del(mem);nvn_dirty_remove_range(mem);mtl_finish();munmap(mem,size);free(expected);free(got);free(want);free(src);checked++;
     }}
