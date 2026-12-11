@@ -1372,6 +1372,7 @@ __attribute__((weak)) void runtime_frametrace_event(int kind) { (void)kind; }   
 __attribute__((weak)) uint64_t runtime_vr_camera_block(void) { return 0; }   // nvn_mtl.m stereo replay: the main scene camera's constant block (game_patches_v143.c; none elsewhere)
 __attribute__((weak)) uint64_t runtime_account_lock_owner(void) { return 0; }   // account.c is not linked into the thread probe
 __attribute__((weak)) void runtime_hle_describe(unsigned i, char *out, size_t n) { snprintf(out, n, "wrapper %u", i); }   // hle_stack.c names it
+__attribute__((weak)) void *runtime_symbol(const char *name) { (void)name; return NULL; }   // loader.c; the thread probes link threads.c without it (flag thread_cpu then reads no game thread names)
 
 /* ---------- flag thread_cpu <seconds>: every thread's CPU over the next seconds (thread_cpu.h; user 2026-12-11: "记录清楚
    cpu gpu 各种成本 详细记录") ----------
