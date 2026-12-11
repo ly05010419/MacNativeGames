@@ -98,18 +98,35 @@ static pthread_cond_t g_qo_kick_cv = PTHREAD_COND_INITIALIZER; static int g_qo_k
    frame (SyncWait), so the frame chain stays GPU done -> CPU signal -> replay the rest -> GPU: 38.0 fps queued against
    39.5 fps in place. Kept for A/B; its lifetime rules (command copies and texture releases after the submissions made
    before them) are needed whenever it is on. */
-static int qo_async(void) { static int on = -1; if (on < 0) { const char *e = getenv("OOT_QO_ASYNC"); on = e && atoi(e); LOG("[nvn] queue replay %s", on ? "on the queue-order thread (OOT_QO_ASYNC)" : "on the guest thread that flushes / signals (OOT_QO_ASYNC=0)"); } return on; }
+/* On by default for Tears of the Kingdom NS2 (2026-12-11, with QO_DEFAULT below): replayed in place, the rest of its frame
+   ran inside nvnEventSignal on the game thread, 124.5 fps against 145.6 before; on this thread 138.1 fps (frames over
+   the sum of their frame times; the same walk, same save, frame rate not capped). Its frame: submit, the CPU signals
+   1.4-2.3 ms later, the rest replays in about 4 ms while the game thread goes on with the next frame, as the GPU does on
+   the console. */
+#ifdef GAME_TOTK2
+#define QO_ASYNC_DEFAULT 1
+#else
+#define QO_ASYNC_DEFAULT 0
+#endif
+static int qo_async(void) { static int on = -1; if (on < 0) { const char *e = getenv("OOT_QO_ASYNC"); on = e ? atoi(e) != 0 : QO_ASYNC_DEFAULT; LOG("[nvn] queue replay %s", on ? "on the queue-order thread (OOT_QO_ASYNC)" : "on the guest thread that flushes / signals (OOT_QO_ASYNC=0)"); } return on; }
 static void qo_kick_locked(void) { g_qo_kick = 1; pthread_cond_signal(&g_qo_kick_cv); }
 static int qo_defer_to_flush(void) { static int on = -1; if (on < 0) { const char *e = getenv("OOT_REPLAY_AT_FLUSH"); on = !(e && !atoi(e)); LOG("[nvn] submissions replay %s", on ? "at nvnQueueFlush (NVN semantics)" : "inside the submit call (OOT_REPLAY_AT_FLUSH=0)"); } return on; }
-/* On by default for Ocarina of Time only (2026-11-13, the shared layer): the other games built here never had an unready
-   cross-queue wait in play (TOTK and BotW parked=0, Bananza 2 parks while loading) and pay for the deferred replay: Donkey
-   Kong Bananza 56.9 fps with it, 60.1 without (60.6 before the merge). OOT_QUEUE_ORDER=1 / 0 forces it either way. */
-#ifdef GAME_OOT
+/* On by default for Ocarina of Time (2026-11-13, the shared layer) and Tears of the Kingdom NS2 (2026-12-11): the other
+   games built here never had an unready cross-queue wait in play (TOTK and BotW parked=0, Bananza 2 parks while loading)
+   and pay for the deferred replay: Donkey Kong Bananza 56.9 fps with it, 60.1 without (60.6 before the merge).
+   OOT_QUEUE_ORDER=1 / 0 forces it either way.
+   Tears of the Kingdom NS2 waits on a CPU-signalled event in every frame, as Ocarina of Time does: it submits the frame,
+   fills the camera's uniform block (one of two, used in turn) and then calls nvnEventSignal. Replayed at the submit, its
+   draws read the block before that write, so the camera of two frames earlier: walking, the camera the GPU drew with went
+   back in 31.3 % of 2,809 frames (frame f equal to f + 2 in 13.7 %; the picture shook; 3.4 % at a 30 fps lock). Queued,
+   the rest replays after the signal and its uniforms are taken then (qo_run): 0 of 2,655 frames, 0 of 345 at the 30 fps
+   lock (TOTK_MFX_CAMLOG, the same walk and save; only frames whose steps both exceed 5 mm count). */
+#if defined(GAME_OOT) || defined(GAME_TOTK2)
 #define QO_DEFAULT 1
 #else
 #define QO_DEFAULT 0
 #endif
-static int qo_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("OOT_QUEUE_ORDER"); on = e ? atoi(e) != 0 : QO_DEFAULT; LOG("[nvn] guest queue ordering %s", on ? "on: cross-queue waits are honoured" : e ? "off (OOT_QUEUE_ORDER=0)" : "off (on by default for Ocarina of Time only; OOT_QUEUE_ORDER=1 turns it on)"); } return on; }
+static int qo_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("OOT_QUEUE_ORDER"); on = e ? atoi(e) != 0 : QO_DEFAULT; LOG("[nvn] guest queue ordering %s", on ? "on: cross-queue waits are honoured" : e ? "off (OOT_QUEUE_ORDER=0)" : "off (on by default for Ocarina of Time and Tears of the Kingdom NS2; OOT_QUEUE_ORDER=1 turns it on)"); } return on; }
 static uint64_t qo_timeout_ns(void) { static uint64_t t; if (!t) { const char *e = getenv("OOT_QUEUE_ORDER_TIMEOUT_MS"); t = (uint64_t)(e ? atoi(e) : 200) * 1000000ull; if (!t) t = 1; } return t; }
 static qo_q *qo_queue(const NVNqueue *q) {
     for (int i = 0; i < g_qo_nq; i++) if (g_qo_q[i].q == q) return &g_qo_q[i];

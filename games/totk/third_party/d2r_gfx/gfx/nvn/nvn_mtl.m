@@ -7498,6 +7498,8 @@ static int g_vr_cam_taken;   // VR head look: this frame's camera was asked for 
    frame at the present: the G-buffer-like passes (3+ colour targets and a 32-bit depth of the same size) in order, the
    one whose camera VR took (and that camera's vertical view), the player's body drawn in colour passes */
 int g_vr_camtake = 1;   // "flag vr_camtake 0" (diagnostic): VR takes no camera from the G-buffer pass
+static int g_camlog_taken;   // TOTK_MFX_CAMLOG with MetalFX off: this frame's G-buffer pass was found (reset at the present)
+static int camlog_on(void) { static int on = -1; if (on < 0) on = getenv("TOTK_MFX_CAMLOG") != NULL; return on; }
 int g_vr_framelog = -1; static char g_fl_passes[256]; static int g_fl_npass, g_fl_cam_pass = -1, g_fl_body, g_fl_body_any, g_fl_allpass, g_fl_t1; static float g_fl_cam_fov = -1;
 static void mfx_pass_setup(MTL4RenderPassDescriptor *pd) {
     canvas_learn(pd);
@@ -7874,6 +7876,18 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
 #endif
     }
     else if (uw_ratio()) canvas_learn(pd);   // key 4: the canvas the UI is squeezed in
+#ifndef GAME_OOT
+    /* TOTK_MFX_CAMLOG=<first>-<last frame> with MetalFX off (diagnostic, 2026-12-11: does the camera move by the same
+       amount every frame?): this frame's camera from the G-buffer pass's first draw, the pass MetalFX takes it from;
+       mfx_take_camera logs it. */
+    if (!mfx_enabled() && !g_vr_cam_taken && !g_camlog_taken && camlog_on()) {
+        const tex_t *t0 = R.rt.n > 0 ? R.rt.color[0] : NULL; id<MTLTexture> c0 = t0 ? pd.colorAttachments[0].texture : nil, dt = pd.depthAttachment.texture;
+        if (dt && c0 && dt.pixelFormat == MTLPixelFormatDepth32Float && dt.width == c0.width && dt.height == c0.height && dt.width >= 320) {
+            int nc = 0; for (int i = 0; i < R.rt.n && i < 8; i++) nc += pd.colorAttachments[i].texture != nil;
+            if (nc >= 3) { g_camlog_taken = 1; g_mfx.want_cam = 1; }
+        }
+    }
+#endif
     if (g_eye_pass) eye_note_pass(pd);   // stereo replay: this eye's picture
     g_enc = oot_bar_render_begin(pd);
     args_dirty_all();
@@ -24242,6 +24256,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         static double t0, at = -1, dur; static int st; double now = CACurrentMediaTime();
         if (at < 0) { at = 0; const char *e = getenv("DM_TEST_LINK_STALL"); if (e && sscanf(e, "%lf,%lf", &at, &dur) == 2 && at > 0 && dur > 0) { t0 = now; st = 1; } else at = 0; }
         if (st == 1 && link_on() && now - t0 >= at) { st = 2; mtl_link_pause(1); MLOG("DM_TEST_LINK_STALL：暂停显示节拍 %.1f 秒（帧 %llu）", dur, (unsigned long long)atomic_load(&g_cur_frame)); }
+    if (g_camlog_taken) { g_camlog_taken = 0; g_mfx.want_cam = 0; }   // TOTK_MFX_CAMLOG with MetalFX off: next frame's camera
         else if (st == 2 && now - t0 >= at + dur) { st = 3; mtl_link_pause(0); MLOG("DM_TEST_LINK_STALL：放开显示节拍（帧 %llu）", (unsigned long long)atomic_load(&g_cur_frame)); }
     }
     int ring = -1;
