@@ -39,13 +39,15 @@
    (runtime/fs_host.c names it after the user's id), so a second user starts a second island; a console shares one
    island between its users instead. The page is the Zelda games': the user this run opened with, the user the next
    launch gets (a popup) and 添加用户….
-   Left out: the 着色器贡献 page (this game's shaders have no list that contributions could go to), VR, rumble
-   strength, gyro aiming and mouse sensitivity (no such settings here). */
+   着色器贡献 (since 2026-12-10, as Mario Kart 8 Deluxe's; user 2026-12-09: "必须和 塞尔达 统一"): the shaders and
+   pipelines the game meets that the app's shader list (games/acnh/assets/shader_list.tsv) lacks go to the contribution
+   file, and the page's switch sends them to the shader inbox (totk_contrib_upload.h, GAME_INBOX_ID "acnh"); the launcher
+   asks no question, so nothing is sent until the switch is on.
+   Left out: VR, rumble strength, gyro aiming and mouse sensitivity (no such settings here). */
 #if SETTINGS_GAME_PART == 1
 #define SETTINGS_HAS_EFFECTS 1
 #define SETTINGS_HAS_BOARD 1
 #define SETTINGS_HAS_SHOTS 1
-#define SETTINGS_HAS_CONTRIB 0
 #define SETTINGS_HAS_USERS 1
 /* Opaque (games/totk: 0.9): Animal Crossing's bright screens, and its own letter keyboard in the name entry, showed through
    the key bindings drawing and read as keys out of place (reported in play, PR #1305). */
@@ -79,6 +81,9 @@ static void settings_aspect_restore(void);   /* 画面比例, below */
 static void settings_window_res_start(void);   /* 自适应窗口分辨率 on at the start, below */
 /* Settings live alongside controls.txt and are restored before the guest starts. */
 static void settings_restore_start(void) {
+ /* The shader contribution (totk_contrib_upload.h): this game asks no question at start (its launcher is a plain C
+    program); the settings panel's switch decides, and when it is on the rows go in the background while playing. */
+ totk_inbox_start(totk_inbox_claim(totk_contrib_path()),@"mac");   /* this game's file only: claimed before the game writes to it */
  int v;
  if(settings_read_int("graphics-overlay.txt",&v)&&v<=HUD_MODE_BARE)fps_overlay_set_hud_mode(v);
  if(!settings_picture_locked()&&settings_read_int("graphics-output.txt",&v)&&(v==0||v==1))settings_picture_set(v);

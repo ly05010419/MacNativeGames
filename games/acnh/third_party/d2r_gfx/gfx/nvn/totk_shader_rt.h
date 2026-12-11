@@ -18,6 +18,9 @@ NSString *totk_rt_text(NSString *path);
 // stage: NVN shader stage (0 vertex, 1 fragment, 5 compute). answers: {"tex","img","attr","fout"} dictionaries.
 // The variants of a shader already in the translation cache (or the seed), without translating anything; empty when none.
 NSArray<NSString *> *totk_rt_known_variants(NSString *shader);
+NSString *totk_rt_portable_variant(NSString *name);   // "<variant>_b" as another player's build names it (pipeline contributions)
+int totk_rt_contrib_on(void);                       // a contribution file is kept (TOTK_SHADER_CONTRIB set, seed on)
+void totk_rt_contrib_line(NSString *line);           // one row into the contribution file (totk_shader_contrib.h)
 // may_defer (Mac, async shaders): queue the translation in the background and return nil; totk_rt_completed() moves when
 // it is recorded. Without may_defer a queued job is taken back and translated now, and a running one is waited for.
 NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, const uint8_t *code, NSDictionary *answers, NSArray *local, int may_defer);   // nil on iOS when the variant is not translated yet (request recorded)

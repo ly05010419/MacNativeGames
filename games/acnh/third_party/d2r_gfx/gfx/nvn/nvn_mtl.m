@@ -22,6 +22,7 @@
 #include "../tex/nvn_deswizzle.h"
 #include "../tex/nvn_deswizzle_gpu.h"
 #include "totk_shader_rt.h"
+#include "totk_shader_contrib.h"   // totk_contrib_list_row (pso_contribute)
 #include "totk_mfx.h"
 #include "totk_mfx_up.h"
 #include "totk_sysload.h"
@@ -6778,6 +6779,7 @@ static void pso_key_fill(pso_key *k, NvShader *vs, NvShader *fs, const uint32_t 
     for (int i = 0; i < 8; i++) if (k->cfmt[i] || lmap) k->blend[i] = S.blend[i];
     const nvn_refl *rf = &vs->rf;
     for (int v = 0; v < rf->nv; v++) { int a = rf->v[v].nvn; if (a < 16 && a < S.nattr) { k->attr[a] = S.attr[a]; int st = S.attr[a].stream; if (st < 16) k->stream[st] = S.stream[st]; } }
+    pso_key_norm(k, lmap);   // one pipeline, one key (nvn_pso_skey.h)
 }
 // ---- 并行预编：首次遇到的管线原先在提交线程一条条同步编，一帧里连着缺 9 条 = 284 ms（真机重场面）。
 // 现在：一次提交里第一次缺管线时，顺着余下的命令往前扫一遍（只重放状态，不画），把后面还会缺的普通通道管线一并丢给后台并行编；
@@ -6833,6 +6835,74 @@ static id<MTLRenderPipelineState> pso_pend_take(const pso_key *k) {   // 提交�
     pthread_mutex_unlock(&g_pp_mu);
     return ps;
 }
+/* Render and compute pipelines into the player's contribution file, as games/totk's (nvn_mtl.m pso_contribute; user
+   2026-12-09: "必须和 塞尔达 统一"): one the game builds in play that the app's warm-up lists (pso_title.tsv,
+   pso_manifest.tsv; iOS: pso_list.tsv) lack, its shaders named as another player's build names them
+   (totk_rt_portable_variant). Before, this game contributed shaders only, so its list never learned a pipeline and every
+   player built each one at its first draw. On a serial background queue: the renaming takes the translation lock and the
+   file is appended to (games/totk: a file write on the submit thread cost 10-30 ms). */
+static dispatch_queue_t pso_contrib_queue(void) {   // nil when contributing is off
+    static int on = -1; static dispatch_queue_t q;
+    if (on < 0) { on = totk_rt_contrib_on(); if (on) q = dispatch_queue_create("totk.pso-contrib", DISPATCH_QUEUE_SERIAL); }
+    return on ? q : nil;
+}
+static NSMutableSet<NSString *> *g_pso_shipped;   // on pso_contrib_queue: the rows the app's lists hold or this run wrote (totk_contrib_list_row)
+static void pso_contrib_send(NSString *dir, NSString *const *rows, NSString *const *locals, int n) {   // on pso_contrib_queue
+    if (!g_pso_shipped) {
+        NSMutableSet *have = [NSMutableSet set];
+        for (NSString *name in @[@"pso_title.tsv", @"pso_manifest.tsv", @"pso_list.tsv"]) @autoreleasepool {
+            NSString *text = dir ? [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil] : nil;
+            for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+                NSString *row = totk_contrib_list_row(line);
+                if (row) [have addObject:row];
+            }
+        }
+        g_pso_shipped = have;
+    }
+    for (int i = 0; i < n; i++) {
+        if (!rows[i] || [g_pso_shipped containsObject:rows[i]] || (locals[i] && [g_pso_shipped containsObject:locals[i]])) continue;
+        [g_pso_shipped addObject:rows[i]];
+        totk_rt_contrib_line(rows[i]);
+    }
+}
+/* A variant as another player's build names it (totk_rt_portable_variant); the name itself when it has no other. */
+static NSString *pso_portable_name(NSString *name) {
+    NSString *portable = name.length ? totk_rt_portable_variant(name) : name;
+    return portable.length ? portable : name;
+}
+/* A pipeline key with its two shaders named so. */
+static void pso_skey_portable(pso_skey *key) {
+    for (int st = 0; st < 2; st++) {
+        char *field = st ? key->fs : key->vs;
+        NSString *name = [[NSString alloc] initWithBytes:field length:strnlen(field, sizeof key->vs) encoding:NSASCIIStringEncoding];
+        NSString *portable = pso_portable_name(name);
+        if (portable && ![portable isEqualToString:name] && portable.length < sizeof key->vs) {
+            memset(field, 0, sizeof key->vs); memcpy(field, portable.UTF8String, portable.length);
+        }
+    }
+}
+static void pso_contribute(const pso_skey *sk) {
+    dispatch_queue_t q = pso_contrib_queue();
+    if (!q) return;
+    pso_skey copy = *sk; NSString *dir = g_shmap_path.stringByDeletingLastPathComponent;
+    dispatch_async(q, ^{
+        pso_skey key = copy;
+        char local[sizeof key * 2 + 1]; pso_skey_hex(&key, local);   // as this build names its shaders: the lists may hold it so
+        pso_skey_portable(&key);
+        char hexs[sizeof key * 2 + 1]; pso_skey_hex(&key, hexs);
+        NSString *rows[1] = {[NSString stringWithFormat:@"R\t%s", hexs]}, *locals[1] = {[NSString stringWithFormat:@"R\t%s", local]};
+        pso_contrib_send(dir, rows, locals, 1);
+    });
+}
+static void pso_contribute_compute(const char *variant) {   // a compute pipeline a dispatch built: its C row
+    dispatch_queue_t q = pso_contrib_queue();
+    if (!q || !variant || !*variant) return;
+    NSString *dir = g_shmap_path.stringByDeletingLastPathComponent, *v = @(variant);
+    dispatch_async(q, ^{
+        NSString *rows[1] = {[@"C\t" stringByAppendingString:pso_portable_name(v)]}, *locals[1] = {[@"C\t" stringByAppendingString:v]};
+        pso_contrib_send(dir, rows, locals, 1);
+    });
+}
 static __unsafe_unretained id<MTLRenderPipelineState> pso_get(NvProg *pr, MTLRenderPassDescriptor *unused) {
     (void)unused;
     __unsafe_unretained NvShader *vs = pr->sh[0], *fs = pr->sh[1];
@@ -6863,6 +6933,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get(NvProg *pr, MTLRen
     if (survey_shader_log()) MLOG("[survey-shader] frame %llu render pipeline %s in %.2f ms", (unsigned long long)atomic_load(&g_cur_frame), shex, (bp_now() - bt) / 1e6);
     pso_record("R\t%s\n", shex);
     pso_user_record("R\t%s\n", shex);
+    pso_contribute(&sk);
     hm_put_id(&g_pso, &k, ps);
     return ps;
 }
@@ -7406,6 +7477,19 @@ static void warm_start(void) {
     warm_claim();
     MLOG("启动关键管线已就绪：等待 %d ms，可用着色器 %lu / 渲染管线 %llu / 计算管线 %llu；其余后台继续预热",
          ms, (unsigned long)g_shcache.count, g_warm_claim_rps, g_warm_claim_cps);
+    /* The title comes once the whole warm-up is done, as Tears of the Kingdom's (its nvn_mtl.m warm_start; user
+       2026-11-11: "所有塞尔达 都是 预热玩 进标题！", "所有游戏都是"; 2026-12-09: "统一 以后 不要问我 必须和 塞尔达 统一！！！"):
+       every list's pipelines made, from the archive the app carries (tools/port_app/pipelines.py, made from the game's
+       shader list while packaging) or compiled and written into this Mac's own. With a valid archive only the lists'
+       pipelines are warmed (files above), about a second on an M-series Mac (2026-12-10: 1,057 items, 1.1 s). Before
+       2026-12-10 the title came after its own list and the rest warmed behind the menu. TOTK_WARM_BEFORE_TITLE=0: that. */
+    const char *bt = getenv("TOTK_WARM_BEFORE_TITLE");
+    if (!(bt && !atoi(bt))) {
+        uint64_t t1 = bp_now();
+        while (atomic_load(&g_warm_running)) usleep(5000);
+        warm_claim();
+        MLOG("预热和管线存档完成后才进标题：又等了 %.1f s，可用渲染管线 %llu / 计算管线 %llu", (bp_now() - t1) / 1e9, g_warm_claim_rps, g_warm_claim_cps);
+    }
 }
 static int g_rt_ovr;   // 运行时外推的模板覆盖：0 不覆盖；1 只在单位 / 特效 / 外推洞位（0xD0）上通过、不写模板；3 照常深度测试，通过处写特效位 0x40 | Stencil override for runtime extrapolation: 0 no override; 1 pass only on the unit / effect / extrapolation-hole bits (0xD0), no stencil write; 3 depth test as usual, write the effect bit 0x40 where it passes
 static id<MTLDepthStencilState> dss_get(int has_depth, int has_stencil) {
@@ -10976,7 +11060,7 @@ static void dispatch(const p_dispatch *dp) {
         if (!ps) { MLOG("【红】建计算管线失败：%s", e.localizedDescription.UTF8String); return; }
         if (survey_shader_log()) MLOG("[survey-shader] frame %llu compute pipeline %s in %.2f ms", (unsigned long long)atomic_load(&g_cur_frame), cs->key, (bp_now() - bt) / 1e6);
         pso_record("C\t%s\n", cs->key);
-        if (cs->key[0]) pso_user_record("C\t%s\n", cs->key);
+        if (cs->key[0]) { pso_user_record("C\t%s\n", cs->key); pso_contribute_compute(cs->key); }
         hm_put_id(&g_cps, &k, ps);
     }
     if (g_nupd) upd_guard_stage(cs, 5);   // TOTK: renamed uniform updates touched by this dispatch's storage / texture buffers

@@ -197,6 +197,26 @@ class Play(Base):
         self.assertEqual(play(Runner(), TOTK, app, self.paths, 'yes').held, ())
         self.assertEqual((self.paths.data / 'TOTK/graphics-frame.txt').read_text(), 'interp-4\n')
 
+    def test_a_frame_lock_or_off_is_never_held(self):
+        # user 2026-12-10: the Launcher started 1.4.3 4 s after it opened (GPU still "checking") with graphics-frame.txt
+        # not asking for interpolation, passed TOTK_MFX=0, and the game then skipped the file and greyed out its frame
+        # lock row ("由 TOTK_MFX 设置"). Only interpolation is held back: a lock or "off" starts with nothing passed.
+        app, frame = self.app('v143'), self.paths.data / 'TOTK/graphics-frame.txt'
+        frame.parent.mkdir(parents=True)
+        for word in ('lock-60\n', 'lock-72\n', 'off\n'):
+            frame.write_text(word)
+            state = read_state(TOTK, app, self.paths)
+            for gpu in ('no', 'checking', None, 'yes', 'unknown'):
+                self.assertEqual(env_for(state, gpu), {}, (word, gpu))
+            result = play(Runner(), TOTK, app, self.paths, 'checking')
+            self.assertEqual((result.ok, result.env, result.held), (True, {}, ()), word)
+            self.assertEqual(frame.read_text(), word)
+        frame.write_text('interp-2\n')                                  # 40+40: the panel's own interpolation, held too
+        state = read_state(TOTK, app, self.paths)
+        self.assertEqual(state.choices['interpolation'], 'panel:interp-2')
+        self.assertEqual(env_for(state, 'checking'), {'TOTK_MFX': '0'})
+        self.assertEqual(env_for(state, 'yes'), {})
+
     def test_refusals(self):
         app = self.app('v143')
         self.hold_slot('TOTK')

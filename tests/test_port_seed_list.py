@@ -183,6 +183,25 @@ class EchoesOfWisdom(Temp):
         self.assertIn('shader_list_sha256=file_digest(list_path)', body)
 
 
+class AnimalCrossing(unittest.TestCase):
+    """games/acnh/build.py: every build and update runs tools/prepare_shader_seed.py, which keeps the published seed while
+    its inputs, translator, tool and list are the same (its identity names the list's SHA-256) and otherwise translates
+    only what its translation cache lacks (games/acnh/tests/test_acnh_shader_seed.py SeedTranslationTests). Until
+    2026-12-10 it translated no list row: 31 of the list's 546 render pipelines had no variant in the seed."""
+
+    def test_every_build_and_update_runs_the_seed_step(self):
+        text = (ROOT / 'games/acnh/build.py').read_text()
+        self.assertIn("GAME / 'tools/prepare_shader_seed.py'", text[text.index('\ndef finish_app('):text.index('\ndef checked_work(')])
+        self.assertIn('finish_app(', text[text.index('\ndef update('):text.index('\ndef main(')])
+
+    def test_the_seed_tool_records_its_list(self):
+        seed = load(ROOT / 'games/acnh/tools/prepare_shader_seed.py', 'acnh_seed_list_test')
+        self.assertEqual(seed.LIST, ROOT / 'games/acnh/assets/shader_list.tsv')
+        with mock.patch.object(seed, 'code_digest', return_value='translator'):
+            ident = seed.identity('romfs', Path('totk_xlate'), seed.LIST)
+        self.assertEqual(ident['shader_list_sha256'], hashlib.sha256(seed.LIST.read_bytes()).hexdigest())
+
+
 class OdysseySeedRecord(unittest.TestCase):
     def test_the_seed_tool_records_the_digests_after_its_last_finish(self):
         """As Mario Kart 8 Deluxe's tool (tests/test_port_shader_data.py MarioKartSeedTool): finish() writes every variant

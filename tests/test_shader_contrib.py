@@ -730,8 +730,9 @@ class NoIssueRouteTests(unittest.TestCase):
 
 
 def upload_copies():
-    """Every game's copy of the shader upload (totk_contrib_upload.h with totk_inbox_send). games/acnh's file of that name
-    holds only the site's identity for its board and screenshots: it sends no shaders, so it is none of these."""
+    """Every game's copy of the shader upload (totk_contrib_upload.h with totk_inbox_send). The files of that name in
+    games/eow, lm3 and pla hold only the site's identity for their boards and screenshots: they send no shaders, so they
+    are none of these (games/acnh's did until 2026-12-10)."""
     return [c for c in sorted(TOTK.parent.glob('*/third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h'))
             if 'totk_inbox_send(' in c.read_text()]
 
