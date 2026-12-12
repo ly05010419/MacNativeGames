@@ -83,6 +83,66 @@ int main(void) {
    result=subprocess.run([str(exe)],capture_output=True,text=True)
    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
  @unittest.skipUnless(sys.platform=='darwin' and platform.machine()=='arm64','native Apple ARM64 required')
+ def test_pokopia_scene_extent_follows_the_committed_size(self):
+  """The scene passes' viewport is scale x the canvas; 2.0.1 compiles the canvas in as 1920.0 x 1080.0.
+  At 2520x1080 the targets are 2520 wide and those passes drew 1920 of them (12-12, pkp-bpif-1)."""
+  source=r'''
+#include "pokopia_display.h"
+#include <sys/mman.h>
+#include <libkern/OSCacheControl.h>
+#include <unistd.h>
+__asm__(".text\n.globl _run_extent\n_run_extent:\nstp x19,x30,[sp,#-16]!\nmov x19,x1\nfmov s0,wzr\nfmov s1,wzr\nblr x0\nstp s0,s1,[x19]\nldp x19,x30,[sp],#16\nret\n");
+extern void run_extent(void *,float *);
+static uint32_t movz_float(unsigned reg,float value){uint32_t bits;memcpy(&bits,&value,4);return 0x52a00000u|(bits>>16)<<5|reg;}
+int main(void) {
+ if(POKOPIA_EXTENT_SITES!=8)return 1;
+ for(unsigned k=0;k<POKOPIA_EXTENT_SITES;k++){
+  const pokopia_extent_site *s=&pokopia_extent_sites[k];
+  if(s->field!=0x10&&s->field!=0x14)return 2;
+  if(s->fmov!=(0x1e270000u|(uint32_t)s->scratch<<5|s->sreg))return 3; /* the site converts the constant's register */
+  if(s->mov!=movz_float(s->scratch,s->field==0x10?1920.0f:1080.0f))return 4; /* ... which holds the canvas constant */
+  if(s->mov_site>=s->site||s->site-s->mov_site>64)return 5;
+ }
+ size_t ps=(size_t)sysconf(_SC_PAGESIZE);
+ unsigned char *m=mmap(0,ps*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+ if(m==MAP_FAILED)return 6;
+ uint64_t *p=(void *)(m+ps);const uint32_t ret=0xd65f03c0;
+ const uint64_t sizes[]={2520ull|(1080ull<<32),960ull|(540ull<<32),3840ull|(2160ull<<32)};
+ for(unsigned k=0;k<POKOPIA_EXTENT_SITES;k++){
+  const pokopia_extent_site *s=&pokopia_extent_sites[k];
+  if(mprotect(m,ps,PROT_READ|PROT_WRITE))return 7;
+  uint32_t code[POKOPIA_EXTENT_WORDS];pokopia_extent_code(code,(uintptr_t)m,(uintptr_t)p,(uintptr_t)m+sizeof code,s);
+  memcpy(m,code,sizeof code);memcpy(m+sizeof code,&ret,4);sys_icache_invalidate(m,sizeof code+4);
+  if(mprotect(m,ps,PROT_READ|PROT_EXEC))return 8;
+  for(unsigned i=0;i<3;i++){
+   p[0]=3840ull|(2160ull<<32);p[1]=1ull;p[2]=sizes[i];   /* only this frame's committed size counts */
+   float out[2]={-1,-1};run_extent(m,out);
+   float want=(float)(unsigned)(s->field==0x10?sizes[i]:sizes[i]>>32);
+   if(out[s->sreg]!=want)return 10+k;
+   if(out[!s->sreg]!=0)return 20+k; /* the other operand register is not touched */
+  }
+ }
+ return munmap(m,ps*2)!=0;
+}
+'''
+  with tempfile.TemporaryDirectory() as d:
+   c=pathlib.Path(d)/'extent.c';exe=pathlib.Path(d)/'extent';c.write_text(source)
+   built=subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'games/totk/runtime'),str(c),'-o',str(exe)],capture_output=True,text=True)
+   self.assertEqual(built.returncode,0,built.stderr)
+   result=subprocess.run([str(exe)],capture_output=True,text=True)
+   self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+ def test_pokopia_patches_every_scene_extent_site(self):
+  """Every site in the table is patched, with the original words checked first (game_patches_ns2.c).
+  TOTK_SCENE_EXTENT=0 leaves them as shipped on the Mac only: an iOS export and the iOS runtime take every site."""
+  text=(ROOT/'games/totk/runtime/game_patches_ns2.c').read_text()
+  body=text[text.index('static void patch_pokopia_display'):]
+  body=body[:body.index('\n}\n')]
+  for needle in ('for(unsigned k=0;k<extent_sites;k++)','pokopia_extent_code(','s->fmov','s->mov',
+                 'Pokopia scene extent veneer not exported',
+                 '#if TARGET_OS_IPHONE\n    const unsigned extent_sites=POKOPIA_EXTENT_SITES;\n#else',
+                 'getenv("TOTK_EXPORT_IOS")||!extent_env||strcmp(extent_env,"0")?POKOPIA_EXTENT_SITES:0;'):
+   self.assertIn(needle,body)
+ @unittest.skipUnless(sys.platform=='darwin' and platform.machine()=='arm64','native Apple ARM64 required')
  def test_live_display_runs_on_game_thread(self):
   source=r'''
 #include "bananza_display.h"

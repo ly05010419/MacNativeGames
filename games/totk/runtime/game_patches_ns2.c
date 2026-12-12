@@ -345,6 +345,32 @@ static void patch_pokopia_display(Module *m) {
     for(unsigned k=0;k<sizeof ui;k++)if(m->base[ui_stub+k])runtime_fail("Pokopia UI camera text padding in use");
     memcpy(m->base+ui_stub,ui,sizeof ui);memcpy(m->base+ui_site,&jump,4);
 #endif
+    /* The scene passes' viewport and scaled extent read this frame's committed size, as the getters that
+       size their targets do, in place of the compiled-in 1920x1080 (pokopia_display.h).
+       TOTK_SCENE_EXTENT=0 (the Mac only, for an A/B): as shipped, the compiled-in size. */
+    const uint64_t extent_stub=(ui_stub+sizeof ui+15)&~15ULL;
+    if(extent_stub+POKOPIA_EXTENT_SITES*POKOPIA_EXTENT_WORDS*4>m->ro_off)runtime_fail("Pokopia scene extent veneers outside text padding");
+#if TARGET_OS_IPHONE
+    const unsigned extent_sites=POKOPIA_EXTENT_SITES;
+#else
+    const char *extent_env=getenv("TOTK_SCENE_EXTENT");
+    const unsigned extent_sites=getenv("TOTK_EXPORT_IOS")||!extent_env||strcmp(extent_env,"0")?POKOPIA_EXTENT_SITES:0;
+#endif
+    for(unsigned k=0;k<extent_sites;k++){
+        const pokopia_extent_site *s=&pokopia_extent_sites[k];
+        const uint64_t at=extent_stub+k*POKOPIA_EXTENT_WORDS*4;
+        uint32_t extent[POKOPIA_EXTENT_WORDS],mov;
+        pokopia_extent_code(extent,(uintptr_t)m->base+at,(uintptr_t)m->base+page,(uintptr_t)m->base+s->site+4,s);
+        jump=bananza_display_branch(s->site,at);memcpy(&word,m->base+s->site,4);memcpy(&mov,m->base+s->mov_site,4);
+        if(mov!=s->mov)runtime_fail("Pokopia scene canvas constant differs from verified 2.0.1");
+#if TARGET_OS_IPHONE
+        if(word!=jump||memcmp(m->base+at,extent,sizeof extent))runtime_fail("Pokopia scene extent veneer not exported");
+#else
+        if(word!=s->fmov)runtime_fail("Pokopia scene canvas constant use differs from verified 2.0.1");
+        for(unsigned i=0;i<sizeof extent;i++)if(m->base[at+i])runtime_fail("Pokopia scene extent text padding in use");
+        memcpy(m->base+at,extent,sizeof extent);memcpy(m->base+s->site,&jump,4);
+#endif
+    }
     /* Native Resize(width,height,maxWidth,maxHeight) must reserve the depth
        target as well as the color swapchain. FSR/view updates retain the old
        color extent during transition; shrinking depth to the requested extent
@@ -366,7 +392,7 @@ static void patch_pokopia_display(Module *m) {
 #endif
     }
     memcpy(&word,m->base+0x17953f4,4);if(word!=0x943ec29b)runtime_fail("Pokopia window creation copy differs from verified 2.0.1");
-    fprintf(stderr,"[totk] Pokopia native live display: start %ux%u, capacity %ux%u; native resize, scene and UI cameras\n",output_start_w,output_start_h,mw,mh);
+    fprintf(stderr,"[totk] Pokopia native live display: start %ux%u, capacity %ux%u; native resize, scene and UI cameras, scene extent at %u sites%s\n",output_start_w,output_start_h,mw,mh,extent_sites,extent_sites?"":" (TOTK_SCENE_EXTENT=0: as shipped)");
 }
 #endif
 

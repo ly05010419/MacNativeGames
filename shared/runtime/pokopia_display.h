@@ -58,6 +58,38 @@ static inline void pokopia_resize_code(uint32_t code[POKOPIA_RESIZE_WORDS],uintp
     code[0]=0x90000010|((imm&3)<<29)|((imm>>2)<<5);
     code[POKOPIA_RESIZE_WORDS-1]=bananza_display_branch(stub+sizeof words-4,resume);
 }
+/* The scene passes' dynamic-resolution extent. 2.0.1 compiles its canvas,
+ * 1920x1080, into the render code as float constants and multiplies them by
+ * the dynamic-resolution scale: the viewport the scene target binds record
+ * (main+0x113ebc0, and +0x113ee90 of the same shape), the one +0x10edc40
+ * records inline, and the scaled extent of +0x10ee374. The canvas itself is
+ * sized by the four getters patch_pokopia_display redirects to this frame's
+ * committed size (page+0x10), so at 2520x1080 the targets were 2520 wide and
+ * these passes drew 1920 of them: the band on the right (12-12, pkp-bpif-1:
+ * 3,745 viewports 1920 wide in 4 s, from these call sites). Each fmov of a
+ * constant becomes a branch to a veneer that converts the committed width or
+ * height instead. At every site the scratch register holds only the constant
+ * and is written again before any read; no branch lands in between. */
+enum { POKOPIA_EXTENT_WORDS=4, POKOPIA_EXTENT_SITES=8 };
+typedef struct { uint32_t site, fmov, mov_site, mov; uint8_t scratch, sreg, field; } pokopia_extent_site;
+static const pokopia_extent_site pokopia_extent_sites[POKOPIA_EXTENT_SITES]={
+    {0x10ee1c8,0x1e270101,0x10ee1c0,0x52a89e08,8,1,0x10},  /* +0x10edc40: fmov s1,w8  (1920.0) */
+    {0x10ee1d4,0x1e270141,0x10ee1a8,0x52a890ea,10,1,0x14}, /*             fmov s1,w10 (1080.0) */
+    {0x10ee3a4,0x1e270101,0x10ee3a0,0x52a89e08,8,1,0x10},  /* +0x10ee374: fmov s1,w8 */
+    {0x10ee3b0,0x1e270121,0x10ee390,0x52a890e9,9,1,0x14},  /*             fmov s1,w9 */
+    {0x113ec90,0x1e270100,0x113ec84,0x52a89e08,8,0,0x10},  /* +0x113ebc0: fmov s0,w8 */
+    {0x113eca8,0x1e270121,0x113ec8c,0x52a890e9,9,1,0x14},  /*             fmov s1,w9 */
+    {0x113ef48,0x1e270100,0x113ef3c,0x52a89e08,8,0,0x10},  /* +0x113ee90: fmov s0,w8 */
+    {0x113ef60,0x1e270121,0x113ef44,0x52a890e9,9,1,0x14},  /*             fmov s1,w9 */
+};
+static inline void pokopia_extent_code(uint32_t code[POKOPIA_EXTENT_WORDS],uintptr_t stub,uintptr_t page,uintptr_t resume,const pokopia_extent_site *s) {
+    int64_t delta=((int64_t)(page&~4095ULL)-(int64_t)(stub&~4095ULL))/4096;
+    uint32_t imm=(uint32_t)delta&0x1fffff,t=s->scratch;
+    code[0]=0x90000000u|((imm&3)<<29)|((imm>>2)<<5)|t;          /* adrp x<t>,page */
+    code[1]=0xb9400000u|(uint32_t)(s->field/4)<<10|t<<5|t;      /* ldr w<t>,[x<t>,#field]: committed width or height */
+    code[2]=0x1e230000u|t<<5|s->sreg;                            /* ucvtf s<sreg>,w<t> */
+    code[3]=bananza_display_branch(stub+12,resume);
+}
 /* Native window creation argument copied at main+0x17953f4. Flag +2
  * enables the engine's bounded resize path; +0x94/+0x98 are its maximum
  * swapchain extent. Without it the engine tears down the entire graphics
