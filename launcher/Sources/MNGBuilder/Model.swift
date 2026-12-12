@@ -117,6 +117,7 @@ final class Model: ObservableObject {
     static let gamePages: [String: [String]] = [
         "totk": ["settings", "mods", "controls", "storage", "saves"],
         "botw": ["settings", "mods", "controls", "storage", "saves"],
+        "tk2": ["settings", "controls", "storage", "saves"],   // the Switch 1 game's pages (2026-12-12); Mods to come
         "oot": ["mods", "controls", "storage", "saves"],   // Mods: 2026-12-04 (user: "做 12")
         "fefw": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
         "acnh": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)

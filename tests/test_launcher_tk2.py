@@ -19,7 +19,8 @@ import build_app  # noqa: E402
 import update_runtime  # noqa: E402
 from nup_packages import TOTK, TOTK2, fmt, make_nup  # noqa: E402
 from tools import launcher_source, nup_title, prebuilt  # noqa: E402
-from tools.builder_jobs import build_job, classify, installed, repo  # noqa: E402
+from tools.builder import game_state, games, gui_controls_table, keyboard_layout, saves, start_options, storage  # noqa: E402
+from tools.builder_jobs import build_job, classify, installed, repo, tab_controls, tab_settings, tabs  # noqa: E402
 
 SWIFT = ROOT / 'launcher/Sources/MNGBuilder'
 
@@ -167,3 +168,58 @@ class Installed(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Pages(unittest.TestCase):
+    """Its card's pages besides building (2026-12-12, user: "ns2的 王国 要和ns1一样都有"): the Switch 1 game's Settings,
+    Controls, Storage and Saves over its own folder TOTK2/, never the Switch 1 app's TOTK/."""
+    PAGES = ('settings', 'controls', 'storage', 'saves')
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__('shutil').rmtree, self.tmp)
+        self.home = self.tmp / 'home'
+        self.app = self.tmp / 'Tears of the Kingdom NS2.app'
+        (self.app / 'Contents/Resources/totk/extracted/tk2').mkdir(parents=True)
+        (self.app / 'Contents/Resources/totk/extracted/firmware').mkdir()
+        (self.app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.macnativegames.totk2'}))
+        self.data = self.home / 'Library/Application Support/MacNativeGames/TOTK2'
+
+    def test_its_own_folder_and_the_pages_it_has(self):
+        self.assertEqual(games.PAGES['tk2'], self.PAGES)
+        self.assertEqual(build_app.APPS['tk2'][1:], (games.PAGE_GAMES['tk2'].bundle_id, games.PAGE_GAMES['tk2'].data_folder))
+        ctx = tabs.context(self.app, self.home)
+        self.assertEqual(ctx.spec.id, 'tk2')
+        self.assertEqual(ctx.data_dir, self.data)
+        self.assertEqual(game_state.app_version(self.app), 'tk2')
+        self.assertEqual(game_state.slot_dir(self.data), self.data / 'game-slot')   # its own launcher's slot
+        self.assertEqual(saves.PROFILE_ENV['tk2'], 'TOTK_PROFILE_DIR')
+        self.assertEqual(storage.SHADER_ENV['tk2'], ('TOTK_SHADER_CACHE',))
+        self.assertEqual(storage.shader_dir(ctx.spec, self.home, environ={}), self.data / 'shader-cache')
+        for tab in tabs.TABS:
+            answer = tabs.call(tab, 'state', self.app, home=self.home)
+            self.assertEqual(answer['ok'], tab in self.PAGES, (tab, answer))
+
+    def test_settings_are_1_4_3_s_with_its_own_picture_words(self):
+        self.assertIs(start_options.OPTIONS['tk2'], start_options.OPTIONS['v143'])
+        view = tabs.call('settings', 'state', self.app, home=self.home)['result']
+        self.assertEqual(view['reason'], '')
+        self.assertEqual([o['id'] for o in view['options']], [o.id for o in start_options.V143])
+        picture = next(o for o in view['options'] if o['id'] == 'picture')
+        words = tab_settings.PICTURE_BY_GAME['tk2']
+        labels = {c['id']: c['label'] for c in picture['choices']}
+        self.assertTrue(labels['auto'].endswith(words['0']), labels)   # not "1080p": the size the game sets itself
+        self.assertEqual(labels['metalfx'], 'MetalFX')
+        self.assertEqual(picture['description'], tab_settings.OPTIONS_BY_GAME['tk2']['picture'][1])
+        tabs.call('settings', 'choose', self.app, {'option': 'picture', 'choice': 'native-2k'}, home=self.home)
+        self.assertEqual((self.data / 'graphics-output.txt').read_text(), '2\n')   # the panel's 2560x1440
+        self.assertFalse((self.data.parent / 'TOTK').exists())
+        view = tabs.call('settings', 'state', self.app, home=self.home)['result']
+        self.assertEqual(next(o for o in view['options'] if o['id'] == 'picture')['chosen'], 'native-2k')
+
+    def test_its_controls_are_the_switch_1_game_s(self):
+        self.assertEqual(gui_controls_table.NAMES['tk2'], gui_controls_table.NAMES['totk'])
+        self.assertEqual(keyboard_layout.titles('tk2'), keyboard_layout.titles('totk'))
+        self.assertNotIn('tk2', tab_controls.KEYMAP)   # its runtime's keyboard_map.h is games/totk's
+        state = tabs.call('controls', 'state', self.app, home=self.home)
+        self.assertTrue(state['ok'], state)

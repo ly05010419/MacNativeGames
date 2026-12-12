@@ -34,6 +34,8 @@ NAMES = {
     'acnh': dict(zip(ORDER, ('Talk / Use Tool', 'Cancel / Run', 'Pockets', 'Pick Up', 'NookPhone', 'Reactions', None,
                              None, None, None, None, None, 'Tool Ring', 'Put Away Tool', None, None))),   # Ocarina of Time (2026-11-13): no use confirmed in play yet, every row "to confirm"
 }
+# Tears of the Kingdom's Nintendo Switch 2 Edition (2026-12-12): the same game and runtime, the Switch 1 game's names
+NAMES['tk2'] = NAMES['totk']
 
 SWITCH_LABELS = {'a': 'A', 'b': 'B', 'x': 'X', 'y': 'Y', 'zl': 'ZL', 'zr': 'ZR', 'l': 'L', 'r': 'R', 'minus': '−',
                  'plus': '+', 'lstick': 'Left stick press', 'rstick': 'Right stick press', 'up': 'D-pad up',

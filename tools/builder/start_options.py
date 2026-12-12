@@ -43,7 +43,10 @@ BOTW190 = (Option('picture', FILE, ('auto', 'metalfx', 'native-2k')),   # native
            Option('interpolation', FILE, ('auto', 'interp30', 'interp', 'interpmax')),
            Option('smoothing', FILE, ('auto', 'on')),
            Option('ground', PLAY, ('auto', '16')))
-OPTIONS = {'v143': V143, 'botw190': BOTW190}
+# The Nintendo Switch 2 Edition (2026-12-12): 1.4.3's options. Its panel offers the same files and words: picture 0 / 1 / 2
+# (runtime/tk2_canvas.h runtime_output_modes: the game's own size, with MetalFX, 2560x1440), interpolation and edge smoothing
+# (totk_mfx.m, totk_taa.m, shared), the shape (settings_game.h graphics-aspect.txt), the ground (TOTK_ANISO).
+OPTIONS = {'v143': V143, 'botw190': BOTW190, 'tk2': V143}
 ENV = {('ground', '16'): {'TOTK_ANISO': '16'}}
 HOLD_ENV = {'interpolation': {'TOTK_MFX': '0'}}   # a held choice: this start without it, the panel's file kept
 # The panel's file and the word it holds for each choice (settings_panel.h: graphics-output.txt the OUTPUT_MODE_*
