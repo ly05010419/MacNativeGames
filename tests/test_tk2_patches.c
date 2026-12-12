@@ -55,12 +55,14 @@ enum { STEP_SITES = 12, BOUNCE_SITES = 3, FADE_SITES = 8, CANVAS_SITES = 11, CAN
 enum { CANVAS_FROM = STEP_SITES + BOUNCE_SITES + FADE_SITES, ASPECT_FROM = CANVAS_FROM + CANVAS_SITES };
 
 /* The graphics layer's MetalFX flags (nvn_mtl.m), which the resolution modes set. */
-static int mfx_output_flag, mfx_upscale_flag;
+static int mfx_output_flag, mfx_upscale_flag, mfx_target_flag;
 int mfxup_output_enabled(void) { return mfx_output_flag; }
 void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "mfx_output")) mfx_output_flag = v;
     else if (!strcmp(name, "mfx_upscale")) mfx_upscale_flag = v;
+    else if (!strcmp(name, "mfx_target")) mfx_target_flag = v;   /* 4K + MetalFX to 5K: 5120 << 16 | 2880 */
 }
+enum { TARGET_5K = 5120 << 16 | 2880 };   /* mfx_target_pack(5120, 2880) */
 
 static Module m;
 static uint32_t word_at(uint64_t off) { uint32_t w; memcpy(&w, m.base + off, 4); return w; }
@@ -385,7 +387,8 @@ static void check_resolution(int four_k) {
     CHECK(runtime_output_size_current() == pack(2048, 1152), "current %#llx", (unsigned long long)runtime_output_size_current());
     expect_mode(OUTPUT_MODE_OFF, 2048, 1152, "nothing picked");
     const int want = 1 << OUTPUT_MODE_OFF | 1 << OUTPUT_MODE_METALFX | 1 << OUTPUT_MODE_720P | 1 << OUTPUT_MODE_720P_METALFX |
-                     1 << OUTPUT_MODE_NATIVE | 1 << OUTPUT_MODE_NATIVE_METALFX | (four_k ? 1 << OUTPUT_MODE_NATIVE_4K : 0);
+                     1 << OUTPUT_MODE_NATIVE | 1 << OUTPUT_MODE_NATIVE_METALFX |
+                     (four_k ? 1 << OUTPUT_MODE_NATIVE_4K | 1 << OUTPUT_MODE_4K_TO_5K_METALFX : 0);
     CHECK(runtime_output_modes() == want, "modes %#x, want %#x", runtime_output_modes(), want);
 
     CHECK(runtime_output_mode_set(OUTPUT_MODE_NATIVE) && page_u64(32) == pack(2560, 1440) && !mfx_output_flag && !mfx_upscale_flag,
@@ -404,10 +407,23 @@ static void check_resolution(int four_k) {
     expect_mode(OUTPUT_MODE_720P, 2048, 1152, "720p");
     CHECK(runtime_output_mode_set(OUTPUT_MODE_NATIVE_4K) == four_k, "4K offered: %d", !four_k);
     if (four_k) { expect_frame(3840, 2160, 1, "4K"); expect_mode(OUTPUT_MODE_NATIVE_4K, 2048, 1152, "4K"); }
+    /* 4K + MetalFX to 5K (1.4.3's picture_4k_to_5k): the 4K canvas, MetalFX to a fixed 5120x2880, its window-scaler flags off */
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_4K_TO_5K_METALFX) == four_k, "4K to 5K offered: %d", !four_k);
+    if (four_k) {
+        CHECK(page_u64(32) == pack(3840, 2160) && mfx_target_flag == TARGET_5K && !mfx_output_flag && !mfx_upscale_flag,
+              "4K to 5K: request %#llx, target %#x, MetalFX %d %d", (unsigned long long)page_u64(32), mfx_target_flag,
+              mfx_output_flag, mfx_upscale_flag);
+        expect_frame(3840, 2160, 0, "4K to 5K, the canvas already 4K");
+        expect_mode(OUTPUT_MODE_4K_TO_5K_METALFX, 2048, 1152, "4K to 5K");
+        CHECK(runtime_output_mode_set(OUTPUT_MODE_NATIVE_4K) && !mfx_target_flag, "native 4K again: target %#x", mfx_target_flag);
+        expect_mode(OUTPUT_MODE_NATIVE_4K, 2048, 1152, "native 4K after 4K to 5K");
+        CHECK(runtime_output_mode_set(OUTPUT_MODE_4K_TO_5K_METALFX) && mfx_target_flag == TARGET_5K, "4K to 5K again");
+    }
     CHECK(runtime_output_mode_set(OUTPUT_MODE_OFF) && page_u64(32) == 1 && !mfx_output_flag && !mfx_upscale_flag, "back to the game's own");
     expect_frame(2048, 1152, 1, "back to the game's own after other sizes (r1-res)");
     expect_mode(OUTPUT_MODE_OFF, 2048, 1152, "back to the game's own");
-    CHECK(!runtime_output_mode_set(OUTPUT_MODE_NATIVE_5K) && !runtime_output_mode_set(OUTPUT_MODE_4K_TO_5K_METALFX), "5K offered");
+    CHECK(!mfx_target_flag, "the game's own after 4K to 5K: target %#x", mfx_target_flag);
+    CHECK(!runtime_output_mode_set(OUTPUT_MODE_NATIVE_5K), "native 5K offered (the swapchain stays 3840x2160, run f2-n5k)");
 
     game_set_canvas(1920, 1080);   /* the game's mode change (main+0x60f2fc) while its own size is picked */
     expect_frame(1920, 1080, 1, "a size the game sets itself, its own picked");

@@ -40,6 +40,7 @@ enum {
     TK2_MIN_W = 640, TK2_MIN_H = 360,
 };
 static _Atomic(uint8_t *) tk2_canvas_page;
+static _Atomic int tk2_out_5k;   /* 4K + MetalFX to 5K: the graphics layer has it as its flag mfx_target (1.4.3's picture_4k_to_5k) */
 static unsigned tk2_cap_w, tk2_cap_h;   /* the largest canvas this start's heaps hold; 0 with TOTK_OUTPUT_RES=0 */
 static uint64_t tk2_extra_bytes;        /* what the heap overlay adds to the application pool */
 static pthread_once_t tk2_cap_once = PTHREAD_ONCE_INIT;
@@ -187,7 +188,18 @@ static int tk2_mode_size(int mode, unsigned *w, unsigned *h) {
     if (mode == OUTPUT_MODE_720P || mode == OUTPUT_MODE_720P_METALFX) { *w = 1280; *h = 720; return 1; }
     if (mode == OUTPUT_MODE_NATIVE || mode == OUTPUT_MODE_NATIVE_METALFX) { *w = 2560; *h = 1440; return 1; }
     if (mode == OUTPUT_MODE_NATIVE_4K && cw >= 3840 && ch >= 2160) { *w = 3840; *h = 2160; return 1; }
+    /* Native 5K is not offered: the game's swapchain stays 3840x2160 (its display settings), and a 5120x2880 canvas
+       with a 5K heap overlay drew but never reached the window ("出图裁切越界 5120x2880 / 3840x2160", run f2-n5k). */
+#if TARGET_OS_OSX   /* 4K + MetalFX to 5K: Mac only, as 1.4.3's picture_4k_to_5k_available; the 4K canvas, MetalFX to 5120x2880 */
+    if (mode == OUTPUT_MODE_4K_TO_5K_METALFX && cw >= 3840 && ch >= 2160) { *w = 3840; *h = 2160; return 1; }
+#endif
     return 0;
+}
+/* 4K + MetalFX to 5K on or off: mfx_target 5120x2880 with the output scaler's own two flags off (1.4.3's picture_4k_to_5k_set). */
+static void tk2_5k_set(int on) {
+    extern void dm_gfx_set_flag(const char *, int);
+    atomic_store(&tk2_out_5k, on != 0);
+    dm_gfx_set_flag("mfx_target", on ? (int)mfx_target_pack(5120, 2880) : 0);
 }
 static int tk2_mode_metalfx(int mode) {
     return mode == OUTPUT_MODE_METALFX || mode == OUTPUT_MODE_720P_METALFX || mode == OUTPUT_MODE_NATIVE_METALFX;
@@ -204,7 +216,7 @@ int runtime_output_modes(void) {
     if (!tk2_page_load(TK2_PAGE_OWN)) return 0;   /* not before the game has set its own canvas */
     int modes = 0;
     static const int all[] = {OUTPUT_MODE_OFF, OUTPUT_MODE_METALFX, OUTPUT_MODE_720P, OUTPUT_MODE_720P_METALFX,
-                              OUTPUT_MODE_NATIVE, OUTPUT_MODE_NATIVE_METALFX, OUTPUT_MODE_NATIVE_4K};
+                              OUTPUT_MODE_NATIVE, OUTPUT_MODE_NATIVE_METALFX, OUTPUT_MODE_NATIVE_4K, OUTPUT_MODE_4K_TO_5K_METALFX};
     for (unsigned i = 0; i < sizeof all / sizeof *all; i++) { unsigned w, h; if (tk2_mode_size(all[i], &w, &h)) modes |= 1 << all[i]; }
     return modes;
 }
@@ -218,7 +230,7 @@ int runtime_output_mode(void) {
     for (unsigned i = 0; i < sizeof all / sizeof *all; i++) {
         unsigned w, h;
         if (!tk2_mode_size(all[i], &w, &h) || tk2_pack(w, h) != now) continue;
-        if (all[i] == OUTPUT_MODE_NATIVE_4K) return OUTPUT_MODE_NATIVE_4K;
+        if (all[i] == OUTPUT_MODE_NATIVE_4K) return atomic_load(&tk2_out_5k) ? OUTPUT_MODE_4K_TO_5K_METALFX : OUTPUT_MODE_NATIVE_4K;
         return mfx ? (all[i] == OUTPUT_MODE_OFF ? OUTPUT_MODE_METALFX : all[i] == OUTPUT_MODE_720P ? OUTPUT_MODE_720P_METALFX : OUTPUT_MODE_NATIVE_METALFX) : all[i];
     }
     return -1;   /* a size no mode has (自适应窗口分辨率) */
@@ -230,7 +242,8 @@ int runtime_output_mode_set(int mode) {
     if (mode == OUTPUT_MODE_OFF || mode == OUTPUT_MODE_METALFX ? !tk2_canvas_own() : !tk2_canvas_request(w, h)) return 0;
     int mfx = tk2_mode_metalfx(mode);
     dm_gfx_set_flag("mfx_output", mfx); dm_gfx_set_flag("mfx_upscale", mfx);
-    fprintf(stderr, "[totk] picture: %ux%u%s\n", w, h, mfx ? " + MetalFX" : "");
+    tk2_5k_set(mode == OUTPUT_MODE_4K_TO_5K_METALFX);
+    fprintf(stderr, "[totk] picture: %ux%u%s\n", w, h, mode == OUTPUT_MODE_4K_TO_5K_METALFX ? ", MetalFX to 5120x2880" : mfx ? " + MetalFX" : "");
     return 1;
 }
 int runtime_output_native(int mode, unsigned *w, unsigned *h) { return tk2_mode_size(mode, w, h); }
@@ -241,7 +254,7 @@ int runtime_output_canvas_max(unsigned *w, unsigned *h) {
 int runtime_output_canvas_set(unsigned w, unsigned h) {
     extern void dm_gfx_set_flag(const char *, int);
     if (!runtime_output_modes() || !tk2_canvas_request(w, h)) return 0;
-    dm_gfx_set_flag("mfx_output", 0); dm_gfx_set_flag("mfx_upscale", 0);
+    dm_gfx_set_flag("mfx_output", 0); dm_gfx_set_flag("mfx_upscale", 0); tk2_5k_set(0);
     fprintf(stderr, "[totk] picture: the window's size, %ux%u\n", w, h);
     return 1;
 }

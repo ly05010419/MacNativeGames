@@ -17,7 +17,9 @@ compiled without game files against a module image laid out as the NS2 main that
   publishes and crops to each picked size once, back to its own size after other sizes (run r1-res had read the
   previous request back as the game's own), a size the game sets later followed or kept under a pick, and the scaled
   output (flags bit 4) left to the game. The modes the panel gets: nothing before the game set its canvas, then its own
-  2048x1152, 720p and 2K (with MetalFX as on 1.4.3), and 4K only with the 3840x2160 heap overlay build_app.py makes (the
+  2048x1152, 720p and 2K (with MetalFX as on 1.4.3), and 4K and 4K + MetalFX to 5K (1.4.3's picture_4k_to_5k: the 4K
+  canvas, MetalFX to a fixed 5120x2880; native 5K is not offered, the swapchain stays 3840x2160, run f2-n5k) only
+  with the 3840x2160 heap overlay build_app.py makes (the
   game's own heaps crashed above 2560x1440; with the overlay its 4K canvas ran, run i4-canvas), whose extra_kib grows
   the application pool.
 - The settings panel's aspect ratio (aspect_patch.h through tk2_patches.h patch_aspect, as on 1.4.3; same user question,
@@ -119,14 +121,15 @@ class Tk2Patches(unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn('TOTK_ASPECT must be <w>:<h>, <w>x<h> or a ratio between 0.5 and 8', result.stdout)
 
-    def overlay(self, **record):
-        """A 3840x2160 heap overlay's folder, its overlay.json written as make_output_res_overlay.py writes it."""
+    def overlay(self, sizes=(('3840x2160', TK2_4K_EXTRA_KIB),), **record):
+        """A folder of heap overlays, each overlay.json written as make_output_res_overlay.py writes it."""
         root = Path(tempfile.mkdtemp(dir=self.directory.name))
-        (root / '3840x2160').mkdir()
-        fields = dict(script='make_output_res_overlay.py', script_sha256='0' * 64, version='tk2', size='3840x2160',
-                      scene=None, extra_kib=TK2_4K_EXTRA_KIB, heapdef=None, heapdef_sha256=None)
-        fields.update(record)
-        (root / '3840x2160/overlay.json').write_text(json.dumps(fields, indent=2) + '\n')
+        for size, kib in sizes:
+            (root / size).mkdir()
+            fields = dict(script='make_output_res_overlay.py', script_sha256='0' * 64, version='tk2', size=size,
+                          scene=None, extra_kib=kib, heapdef=None, heapdef_sha256=None)
+            fields.update(record)
+            (root / size / 'overlay.json').write_text(json.dumps(fields, indent=2) + '\n')
         return str(root)
 
     def test_4k_with_the_heap_overlay(self):

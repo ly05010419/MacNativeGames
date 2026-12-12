@@ -249,6 +249,7 @@ static void patch_fade(Module *m, uint64_t block) {
             (unsigned long long)stub);
 }
 
+#include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* mfx_target_pack: 4K + MetalFX's fixed 5K output */
 #include "tk2_canvas.h"   /* the settings panel's resolution (patch_canvas) */
 #include "aspect_patch.h"   /* the settings panel's aspect ratio (patch_aspect) */
 
