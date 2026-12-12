@@ -17,7 +17,8 @@ from tools.builder import clarity_mod, game_state, icons_mod, mod_add, mod_appli
 
 LATEST = {'totk': 'v143', 'botw': 'botw190', 'oot': 'oot',   # oot: Ocarina of Time's RomFS folder (update 131072)
           'tk2': 'tk2'}   # the Nintendo Switch 2 Edition's RomFS folder (extracted/tk2)
-LABELS = {'oot': '1.1.1'}         # a version whose folder name is not one of the spec's version keys
+LABELS = {'oot': '1.1.1'}
+CLARITY_GAMES = ('totk', 'tk2')   # the 画面清晰度 page (clarity)         # a version whose folder name is not one of the spec's version keys
 
 
 @dataclass(frozen=True)
@@ -212,9 +213,11 @@ class ClarityResult:
 
 def clarity(repo, spec, app, data_dir, preset, caves):
     """The 画面清晰度 page's choice (the caller holds the Mods page's lock): preset None (原版) takes the clarity mod out,
-    a preset makes it from this app's game files into the library (clarity_mod), then Apply. Tears of the Kingdom only."""
+    a preset makes it from this app's game files into the library (clarity_mod), then Apply. Tears of the Kingdom 1.4.3 and
+    its Nintendo Switch 2 Edition, whose three packs (Pack/ZsDic, EnvPalette, CavePalette .pack.zs) are 1.4.3's byte for
+    byte (2026-12-12: the same sizes and SHA-256 read from both apps; no NVN2 palette pack in its RomFS)."""
     version = LATEST[spec.id]
-    if spec.id != 'totk' or game_state.app_version(app) != version:
+    if spec.id not in CLARITY_GAMES or game_state.app_version(app) != version:
         return ClarityResult(False, 'not_supported')
     if game_state.game_running(Path(data_dir) / spec.data_folder):
         return ClarityResult(False, 'running')

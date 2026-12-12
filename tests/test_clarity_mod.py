@@ -300,5 +300,50 @@ class Job(unittest.TestCase):
         self.assertIn('none of its code', src)
 
 
+class NintendoSwitch2Edition(unittest.TestCase):
+    """The page on the NS2 Edition (2026-12-12): its Pack/ZsDic, EnvPalette and CavePalette .pack.zs are 1.4.3's byte for
+    byte (the same sizes and SHA-256 read from both apps), the mod made from the Edition's app validated against it, and
+    the run c1-clarity showed the change in game."""
+    def test_the_controller_takes_tk2_and_no_other_game(self):
+        from tools.builder import controller_mods, games
+        self.assertEqual(controller_mods.CLARITY_GAMES, ('totk', 'tk2'))
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(controller_mods.game_state, 'app_version', return_value='tk2'), \
+                 mock.patch.object(controller_mods.game_state, 'game_running', return_value=True):
+                self.assertEqual(controller_mods.clarity(ROOT, games.TK2, Path(data) / 'Game.app', data, 'balanced', True).reason,
+                                 'running')   # past the support check: stops only because the game runs
+            with mock.patch.object(controller_mods.game_state, 'app_version', return_value='v143'):
+                self.assertEqual(controller_mods.clarity(ROOT, games.TK2, Path(data) / 'Game.app', data, 'balanced', True).reason,
+                                 'not_supported')   # a Switch 1 app is not the Edition
+            with mock.patch.object(controller_mods.game_state, 'app_version', return_value='botw190'):
+                self.assertEqual(controller_mods.clarity(ROOT, games.BOTW, Path(data) / 'Game.app', data, 'balanced', True).reason,
+                                 'not_supported')
+
+    def test_the_panel_reads_the_editions_library(self):
+        text = (ROOT / 'games/totk/runtime/settings_clarity.h').read_text()
+        self.assertIn('#define CLARITY_LIBRARY @"mod-library/tk2/library.json"', text)
+        self.assertIn('stringByAppendingPathComponent:CLARITY_LIBRARY]', text)
+        self.assertNotIn('Component:@"mod-library/v143/library.json"', text)
+
+    def test_the_page_is_built_into_the_edition(self):
+        """Each #define SETTINGS_HAS_CLARITY 1 in settings_game.h with the #if blocks around it: the Edition's stands
+        outside GAME_TOTK (which a GAME_NS2 build leaves unset), 1.4.3's stays as it was."""
+        stack, found = [], []
+        for line in (ROOT / 'games/totk/runtime/settings_game.h').read_text().splitlines():
+            word = line.strip()
+            if word.startswith(('#if ', '#ifdef ', '#ifndef ')):
+                stack.append(word)
+            elif word.startswith(('#elif ', '#else')) and stack:
+                stack[-1] = word
+            elif word.startswith('#endif') and stack:
+                stack.pop()
+            elif word.startswith('#define SETTINGS_HAS_CLARITY 1'):
+                found.append(tuple(stack))
+        part = '#if SETTINGS_GAME_PART == 1'
+        self.assertIn((part, '#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE'), found)
+        self.assertIn((part, '#if defined(GAME_TOTK)', '#if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE'), found)
+        self.assertEqual(len(found), 2, found)
+
+
 if __name__ == '__main__':
     unittest.main()
