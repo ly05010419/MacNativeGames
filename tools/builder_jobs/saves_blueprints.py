@@ -28,8 +28,8 @@ from tools.builder_jobs.tabs import TabError
 from tools.builder_jobs.text import t
 
 
-def _totk(ctx):
-    if ctx.spec.id != 'totk':
+def _totk(ctx):   # the NS2 Edition (tk2) too: its saves and history are 1.4.3's (games/totk/runtime/blueprint_live.h)
+    if ctx.spec.id not in ('totk', 'tk2'):
         raise TabError(t('Blueprints are for Tears of the Kingdom.', '蓝图只支持王国之泪。'))
 
 

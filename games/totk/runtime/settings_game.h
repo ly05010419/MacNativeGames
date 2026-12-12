@@ -145,6 +145,9 @@
    which it has none of yet (2026-12-12: the page says so) */
 #define SETTINGS_HAS_CHEATS 1
 #define SETTINGS_CHEATS_SOURCE "https://raw.githubusercontent.com/Arch9SK7/MyNXCheats/main/The%%20Legend%%20Of%%20Zelda%%20Tears%%20Of%%20The%%20Kingdom/0100F2C0115B6000/cheats/%s.txt"
+/* the 蓝图 page on the NS2 Edition: its saves are 1.4.3's format (0x49e946), its history in the same GameData tables
+   (blueprint_live.h BL_MGR_AT); shared into Tears of the Kingdom's list (blueprint_site.h BLUEPRINT_GAME) */
+#define SETTINGS_HAS_BLUEPRINTS 1
 #endif
 #if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_TOTK2)
 #define SETTINGS_HAS_AA_ROWS 1   /* the effects page's quality row follows the method (settings_aa_rebuild, part 2) */

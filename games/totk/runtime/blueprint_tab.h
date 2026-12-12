@@ -81,6 +81,12 @@ static NSString *blueprint_shared_path(NSString *shareId) {
 
 /* The 选择 dialog (NSAlert, its pop-up the places): the place's tag, NSNotFound for 取消. */
 static NSInteger blueprint_ask_alert(NSString *title, NSPopUpButton *where) {
+ const char *scripted=getenv("TOTK_BLUEPRINT_ANSWER");   /* scripted game runs only: the place's tag (-1: 排第一), no window */
+ if(scripted&&*scripted){
+  NSInteger tag=atoi(scripted),found=[where indexOfItemWithTag:tag]>=0?tag:NSNotFound;
+  fprintf(stderr,"[blueprints] ask \"%s\": answered %ld (TOTK_BLUEPRINT_ANSWER)\n",title.UTF8String,(long)found);
+  return found;
+ }
  NSAlert *alert=[NSAlert new];alert.messageText=title;
  alert.informativeText=settings_text("放到究极建造历史记录的第几个？","Where in the Autobuild history should it go?");
  alert.accessoryView=where;
@@ -108,6 +114,8 @@ static BOOL blueprint_file_reads(NSString *path) {
  return [head isEqualToData:[@"CmbAct" dataUsingEncoding:NSASCIIStringEncoding]];
 }
 static void blueprint_tell_alert(NSString *title, NSString *text) {
+ const char *scripted=getenv("TOTK_BLUEPRINT_ANSWER");   /* scripted game runs: the outcome in the log, no window to close */
+ if(scripted&&*scripted){fprintf(stderr,"[blueprints] tell \"%s\": %s\n",title.UTF8String,text.UTF8String);return;}
  NSAlert *alert=[NSAlert new];alert.messageText=title;alert.informativeText=text;
  [alert addButtonWithTitle:settings_text("好","OK")];[alert runModal];
 }
