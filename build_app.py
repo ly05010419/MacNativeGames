@@ -1510,19 +1510,23 @@ def refused_shader_libs(tree, compiler):
         return frozenset()
 
 
-def step_shader_libs(tree, logs, *, version='v0', required=False):
+def step_shader_libs(tree, logs, *, version='v0', required=False, seed=None, patched_variants=True, stage='3/4 shaders'):
     """Compile the startup shaders ahead of time. Metal's own cache of shaders compiled at launch does not follow the
     app to a folder whose path has another length (step_warm_metal); these files go inside the app. Each is named by the
     SHA-256 of its source, so the game loads only an exact match, and a rebuild reuses every shader that did not change.
     required: no compiler is an error (update_runtime.py --seed / --shader-libs), not a skip. A new seed without its
     libraries leaves the game compiling its shaders from source at every cold start: an app updated that way had
-    libraries for 1,890 of the 17,884 shaders its warm-up loads (2026-11-18)."""
-    sources = sorted((tree/f'build/shader-seed/{version}').glob('*.metal'))
+    libraries for 1,890 of the 17,884 shaders its warm-up loads (2026-11-18).
+    Another game's packaging takes the same step (not a copy) for its own seed: seed, its folder; patched_variants=False,
+    none of Tears of the Kingdom's / Breath of the Wild's patched variants; stage, the progress lines' stage of its own
+    build (tools/builder/progress.py reads 'i/N word:' lines as stages; Animal Crossing, 2026-12-12)."""
+    seed = Path(seed) if seed else tree/f'build/shader-seed/{version}'
+    sources = sorted(seed.glob('*.metal'))
     found = metal_compiler()
     if not found:
         if required:
             raise BuildError(f'{NO_METAL_COMPILER}; the app was not changed')
-        say('3/4 shaders: WARNING: no Metal toolchain (xcodebuild -downloadComponent MetalToolchain), so the startup shaders '
+        say(f'{stage}: WARNING: no Metal toolchain (xcodebuild -downloadComponent MetalToolchain), so the startup shaders '
             "go into Metal's cache for the app's location at the end of the build instead; moving the app makes them cold again")
         return
     metal, compiler, metal_env = found
@@ -1534,16 +1538,17 @@ def step_shader_libs(tree, logs, *, version='v0', required=False):
     libs.mkdir(parents=True, exist_ok=True)
     stamp.write_text(identity)
     todo = {}
-    known = seed_digests(tree/f'build/shader-seed/{version}')   # the digests the seed's preparation checked
+    known = seed_digests(seed)   # the digests the seed's preparation checked
     for src in sources:
         digest = seed_sha256(src.parent, src.name, known)
         if not (libs/f'{digest}.metallib').is_file():
             todo.setdefault(digest, src)
-    variants = [] if ns2_game(version) else variant_sources('botw' if version.startswith('botw') else 'totk')   # patched variants: TOTK / BotW only
+    variants = [] if ns2_game(version) or not patched_variants else variant_sources('botw' if version.startswith('botw') else 'totk')   # patched variants: TOTK / BotW only
     for src in variants:
         if not (libs/f'{src.stem}.metallib').is_file():
             todo.setdefault(src.stem, src)
-    say(f'3/4 shaders: compiling {len(todo)} of {len(sources)} startup shaders and {len(variants)} patched variants ahead of time')
+    patched = f' and {len(variants)} patched variants' if patched_variants else ''
+    say(f'{stage}: compiling {len(todo)} of {len(sources)} startup shaders{patched} ahead of time')
 
     def compile_one(item):
         digest, src = item
@@ -1563,7 +1568,8 @@ def step_shader_libs(tree, logs, *, version='v0', required=False):
     log = logs/'shader-libs.log'
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text('\n'.join(failed))
-    (libs/f'variants-{version}.json').write_text(json.dumps([p.stem for p in variants if (libs/f'{p.stem}.metallib').is_file()]))
+    if patched_variants:
+        (libs/f'variants-{version}.json').write_text(json.dumps([p.stem for p in variants if (libs/f'{p.stem}.metallib').is_file()]))
     if failed:   # the game compiles these from source at launch, as before
         say(f'   {len(failed)} shaders did not compile ahead of time; they are compiled at launch ({log})')
 

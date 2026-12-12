@@ -70,6 +70,39 @@ class VariantLibs(unittest.TestCase):
         self.assertEqual(json.loads((self.tree/'build/shader-libs/variants-v143.json').read_text()), [])
 
 
+class AnotherGamesSeed(unittest.TestCase):
+    """Another game's packaging takes the same step for its own seed (Animal Crossing, 2026-12-12: its app carried no
+    library, so the game compiled 801 shaders from source at the start): the seed's own folder, none of Tears of the
+    Kingdom's patched variants, and the progress line under the caller's own stage (tools/builder/progress.py reads
+    'i/N word:' lines as the build's stages)."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.tree, self.logs = root/'native', root/'logs'
+        self.seed = self.tree/'build/shader-seed'; self.seed.mkdir(parents=True)
+        (self.seed/'a_b.metal').write_text('// acnh shader')
+        (self.seed/'a_b.json').write_text('{}')
+        compiler = root/'metal'
+        compiler.write_text('#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\ncp "$3" "$2"\n')
+        compiler.chmod(compiler.stat().st_mode | stat.S_IEXEC)
+        self.compiler = compiler
+
+    def test_its_seed_folder_without_patched_variants_under_its_stage(self):
+        said = []
+        with patch.object(build_app, 'metal_compiler', return_value=(str(self.compiler), 'fake 1', dict(os.environ))), \
+                patch.object(build_app, 'variant_sources', side_effect=AssertionError('not a Zelda seed')), \
+                patch.object(build_app, 'say', said.append):
+            build_app.step_shader_libs(self.tree, self.logs, version='acnh', seed=self.seed, patched_variants=False,
+                                       stage='6/7 shaders')
+        libs = self.tree/'build/shader-libs'
+        digest = hashlib.sha256(b'// acnh shader').hexdigest()
+        self.assertEqual((libs/f'{digest}.metallib').read_text(), '// acnh shader')
+        self.assertEqual(sorted(p.name for p in libs.iterdir()), sorted([f'{digest}.metallib', 'compiler.txt',
+                                                                          build_app.REFUSED_LIBS]))
+        self.assertTrue(said and all(line.startswith('6/7 shaders: ') for line in said), said)
+
+
 class NoMetalCompiler(unittest.TestCase):
     """Without Apple's offline compiler (the command line tools have none) the libraries cannot be made. An update that
     is there only to make them (update_runtime.py --shader-libs) stops and says how to get one; a build goes on with a

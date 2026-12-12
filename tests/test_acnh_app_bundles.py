@@ -227,6 +227,29 @@ class Pipelines(Temp):
         self.assertIn('预热和管线存档完成后才进标题', tail, "the log line Tears of the Kingdom's start writes")
 
 
+class ShaderLibraries(unittest.TestCase):
+    """The seed's shaders are compiled into the app ahead of play, as Tears of the Kingdom's are (build_app.step_shader_libs,
+    the same step, not a copy): the app carried none and the game compiled 801 shaders from source at the start
+    (2026-12-12). They are made after the seed and before the packaging, which puts build/shader-libs in the ShaderData
+    bundle (place_shader_data)."""
+
+    def test_the_seed_is_compiled_after_it_is_made_and_before_the_app(self):
+        build = load('acnh_build_libs', 'games/acnh/build.py')
+        import build_app
+        order = []
+        with tempfile.TemporaryDirectory() as tmp:
+            work, native = Path(tmp) / 'work', Path(tmp) / 'work/native'
+            with mock.patch.object(build, 'run', side_effect=lambda cmd, work, name, *a, **k: order.append(name)), \
+                    mock.patch.object(build_app, 'step_shader_libs',
+                                      side_effect=lambda *a, **k: order.append(('libs', a, k))):
+                build.finish_app(work, 'python', work / 'prepared', native, work / 'fonts', None, None, work / 'A.app')
+        self.assertEqual([o if isinstance(o, str) else o[0] for o in order], ['shader-seed', 'libs', 'package'])
+        _, args, kwargs = order[1]
+        self.assertEqual(args, (native, work / 'logs'))
+        self.assertEqual(kwargs, {'version': 'acnh', 'seed': native / 'build/shader-seed', 'patched_variants': False,
+                                  'stage': '6/7 shaders'})
+
+
 class Digests(Temp):
     def test_the_inputs_are_read_once_while_they_stay_the_same_files(self):
         prepared, work, fonts, expected = self.fixture()
