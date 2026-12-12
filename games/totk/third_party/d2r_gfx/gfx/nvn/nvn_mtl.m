@@ -19584,9 +19584,11 @@ static void bind_vertex_streams(id<MTL4RenderCommandEncoder> en, NvShader *vs) {
         }
     }
     g_vertex_streams_bound+=bound;g_vertex_streams_omitted+=omitted;
-    static id<MTLBuffer> zero;static uint64_t zero_gpu;
-    if(!zero){zero=[g_dev newBufferWithLength:64 options:MTLResourceStorageModeShared];res_add(zero);zero_gpu=zero.gpuAddress;}
-    enc_r_vbuf(en,30,zero_gpu);
+    // pso_desc's absent attributes read this constant: (0, 0, 0, 1) as on a GPU (integer ones get 1.0f's bits in w, as in
+    // yuzu). TotK's foliage bends a vertex by 1 - colour.a: with w = 0, a Brightbloom's stem without colours left its bud (#2535).
+    static id<MTLBuffer> absent;static uint64_t absent_gpu;
+    if(!absent){absent=[g_dev newBufferWithLength:64 options:MTLResourceStorageModeShared];res_add(absent);absent_gpu=absent.gpuAddress;((float *)absent.contents)[3]=1.0f;}
+    enc_r_vbuf(en,30,absent_gpu);
 }
 static void mfxup_queue_residency(void) {   // the upscaler's own output textures, once they exist
     static int added; if (added) return;
@@ -26540,7 +26542,7 @@ int mtl_probe_vertex_streams(void) {
         if(cache_mode && !g_arg_bind_cache_negative && g_arg_bind_skips==skips)MDIE("argument binding probe did not skip repeated addresses");checked++;
         enc_r_draw(en,MTLPrimitiveTypeTriangle,0,3);enc_r_end(en);
         enc_b_copy_texture_buffer(blit(),texture,0,0,MTLOriginMake(0,0,0),MTLSizeMake(16,16,1),rb,0,64,1024);mtl_sub_commit();mtl_finish();
-        for(unsigned i=0;i<1024;i++){int expected=scenario==2?0:(int[]){64,128,191,255}[i%4];if(abs((int)((uint8_t *)rb.contents)[i]-expected)>1)MDIE("vertex stream probe GPU mismatch mode%d scenario%d byte%u",mode,scenario,i);checked++;}
+        for(unsigned i=0;i<1024;i++){int expected=(scenario==2?(int[]){0,0,0,255}:(int[]){64,128,191,255})[i%4];if(abs((int)((uint8_t *)rb.contents)[i]-expected)>1)MDIE("vertex stream probe GPU mismatch mode%d scenario%d byte%u",mode,scenario,i);checked++;}
     }
     /* The two shader stages both use buffer(0), with distinct addresses. Change
        both inside one pass, then start a new encoder using unchanged addresses. */
