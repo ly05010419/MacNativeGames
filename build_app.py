@@ -1849,7 +1849,7 @@ def romfs_runtime_index(tree, version, logs):
 def prepare_prompt_assets(tree, app, version, logs, *, prompt_app=None):
     """Bind the live HUD masks to this player's verified game image, without packaging pixels."""
     res = app / 'Contents/Resources/totk'
-    if version == 'v143':
+    if version in ('v143', 'tk2'):   # the NS2 Edition's eight HUD masks are 1.4.3's (runtime/tk2_patches.h)
         # A fresh app has not received its GameData bundle yet. Runtime updates
         # can instead read the installed app when no extraction cache is kept.
         # The work folder's image is read only with its runtime index (#2303).

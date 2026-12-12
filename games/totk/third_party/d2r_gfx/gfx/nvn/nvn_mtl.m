@@ -4097,7 +4097,7 @@ static id<MTLTexture> stor_recreate(const stor_key *k, id<MTLTexture> expected, 
    pkg_evict_sweep, reup_retire). As an id return each call was a retain + autorelease in here and a claim in the caller. */
 static void *tex_mtl_p(const tex_t *ct);
 #include "totk_prompt_icons.h"
-#if !defined(GAME_BOTW) && !defined(GAME_NS2) && !TARGET_OS_IPHONE   /* only TotK on the Mac has the prompt hook (1.4.3 turns it on; this file is shared by its versions, so no version macro); other games and iOS skip this lookup */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE   /* only TotK on the Mac has the prompt hook (1.4.3 and the NS2 Edition turn it on: runtime/prompt_cache.h; this file is shared by its versions, so no version macro); other games and iOS skip this lookup */
 #define TOTK_PROMPT_ICONS_ON 1
 static _Atomic int g_prompt_blit = 1;   // the prompt copy of the font atlas is built in the upload batch's staging and blitted into a private texture, not written with replaceRegion (prompt_stage); flag prompt_blit 0 / 1, TOTK_PROMPT_BLIT=0 off
 static void prompt_resident(id<MTLResource> resource) { res_add(resource); }

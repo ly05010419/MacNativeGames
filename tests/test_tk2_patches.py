@@ -171,7 +171,9 @@ class Tk2Patches(unittest.TestCase):
                               ('aspect-tail-in-use', 'aspect patch: text padding in use'),
                               ('mismatch-effects', 'effects page patch: the game\'s code does not match'),
                               ('mismatch-lod', 'effects page patch: the LOD code does not match'),
-                              ('effects-tail-in-use', 'effects page patch: stub space in use')):
+                              ('effects-tail-in-use', 'effects page patch: stub space in use'),
+                              ('mismatch-prompt', 'prompt cache: unexpected flush call'),
+                              ('prompt-tail-in-use', 'prompt cache: veneer space occupied')):
             with self.subTest(mode):
                 result = self.run_mode(mode)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)

@@ -44,7 +44,8 @@ enum {
     TK2_ASPECT = 256, TK2_ASPECT_SITES = 4, /* the aspect ratio's stubs (patch_aspect), ASPECT_STUB bytes a site */
     TK2_ASPECT_VERT = 384,                  /* its Vert+ stubs for the two camera sites (TOTK_ASPECT_VERT=1 only) */
     TK2_EFFECTS = 992,                      /* the effects page's stubs (effects_patch.h, EFFECTS_STUB_BYTES) */
-    TK2_VENEERS = 1408,                     /* the block */
+    TK2_PROMPT = 1408,                      /* the button prompts' veneer (prompt_cache.h, 16 bytes) */
+    TK2_VENEERS = 1424,                     /* the block */
 };
 _Static_assert(TK2_BOUNCE + TK2_BOUNCE_WORDS * 4 <= TK2_FADE, "tk2 veneers: the bounce veneer overlaps the fade veneer");
 _Static_assert(TK2_FADE + TK2_FADE_WORDS * 4 <= TK2_CANVAS_OWN, "tk2 veneers: the fade veneer overlaps the canvas veneers");
@@ -308,7 +309,20 @@ static const EffectsSites TK2_EFFECTS_SITES = {
     .sun = {0x929208, 0x11001dce}, .sun_next = {0x92920c, 0x121d71d3}, .sun_scratch = 16,   /* add w14, w14, #7; and w19, w14, #~7 */
     .dof = {{0x1f4ef40, 0xb9400808}, {0x1f4f030, 0xd503237f}}, .dof_next = {{0x1f4ef44, 0x7100007f}, {0x1f4f034, 0xa9ba7bfd}},
 };
-_Static_assert(TK2_EFFECTS + EFFECTS_STUB_BYTES <= TK2_VENEERS, "tk2 veneers: the effects page's stubs run past the block");
+_Static_assert(TK2_EFFECTS + EFFECTS_STUB_BYTES <= TK2_PROMPT, "tk2 veneers: the effects page's stubs overlap the prompts' veneer");
+_Static_assert(TK2_PROMPT % 16 == 0 && TK2_PROMPT + 16 <= TK2_VENEERS, "tk2 veneers: the prompts' veneer runs past the block");
+
+/* The button prompts (1.4.3's prompt_cache_v143.h): the font cache's flush main+0xcd9e80 is 1.4.3's main+0xcd8810 with a
+   pacibsp in front, its prologue and constants the same and every cache and glyph offset it reads read as often (+0x28,
+   +0x2c, +0x80, +0x1880, +0x1e98, +0x1ea0; glyph +0x30, +0x40..+0x46). Its only two calls are 1.4.3's: main+0xce8ee0 after
+   the glyph loop (1.4.3 main+0xc624e8) and main+0xcd9e64 behind ldr x0, [x0, #0xd8] (main+0xcd87fc); its pool map is
+   the veneer main+0x11024a4 it calls itself at main+0xcda39c with the cache's +0x1e98 (1.4.3 main+0x10b6344 at
+   main+0xcd8d0c). The rewriter leaves both calls as they are (rewritten/tk2/main.patched.bin, checked 2026-12-12). The HUD
+   masks are 1.4.3's eight, byte for byte (scripts/prepare_prompt_hud.py on the Edition's RomFS). */
+#include "prompt_cache.h"
+static const PromptCacheSites TK2_PROMPT_SITES = {
+    .name = "Tears of the Kingdom NS2", .calls = {0xce8ee0, 0xcd9e64}, .original = 0xcd9e80, .map = 0x11024a4,
+};
 _Static_assert(DOF_DATA_SLOT + 4 <= 0x4000 && LOD_DATA_SLOT >= ASPECT_ATANF_SLOT + 8, "tk2 data page: the effects page's slots overlap");
 
 static void tk2_patches(Module *m) {
@@ -319,5 +333,6 @@ static void tk2_patches(Module *m) {
     patch_canvas(m, block);
     patch_aspect(m, block);
     /* after patch_aspect: Vert+ may hold the FOV load */
-    effects_install(m, &TK2_EFFECTS_SITES, block + TK2_EFFECTS, block + TK2_VENEERS, (m->file_size + 0x3fff) & ~0x3fffULL);
+    effects_install(m, &TK2_EFFECTS_SITES, block + TK2_EFFECTS, block + TK2_PROMPT, (m->file_size + 0x3fff) & ~0x3fffULL);
+    prompt_cache_hook(m, &TK2_PROMPT_SITES, block + TK2_PROMPT, block + TK2_VENEERS);
 }
