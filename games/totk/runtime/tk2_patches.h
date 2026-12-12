@@ -43,7 +43,8 @@ enum {
     TK2_CANVAS_PUBLISH = 208,               /* the canvas's publication */
     TK2_ASPECT = 256, TK2_ASPECT_SITES = 4, /* the aspect ratio's stubs (patch_aspect), ASPECT_STUB bytes a site */
     TK2_ASPECT_VERT = 384,                  /* its Vert+ stubs for the two camera sites (TOTK_ASPECT_VERT=1 only) */
-    TK2_VENEERS = 992,                      /* the block */
+    TK2_EFFECTS = 992,                      /* the effects page's stubs (effects_patch.h, EFFECTS_STUB_BYTES) */
+    TK2_VENEERS = 1408,                     /* the block */
 };
 _Static_assert(TK2_BOUNCE + TK2_BOUNCE_WORDS * 4 <= TK2_FADE, "tk2 veneers: the bounce veneer overlaps the fade veneer");
 _Static_assert(TK2_FADE + TK2_FADE_WORDS * 4 <= TK2_CANVAS_OWN, "tk2 veneers: the fade veneer overlaps the canvas veneers");
@@ -251,7 +252,7 @@ static void patch_fade(Module *m, uint64_t block) {
 #include "aspect_patch.h"   /* the settings panel's aspect ratio (patch_aspect) */
 
 _Static_assert(TK2_ASPECT + ASPECT_STUB * TK2_ASPECT_SITES <= TK2_ASPECT_VERT, "tk2 veneers: the aspect stubs overlap the Vert+ stubs");
-_Static_assert(TK2_ASPECT_VERT + ASPECT_VSTUB * 2 <= TK2_VENEERS, "tk2 veneers: the Vert+ stubs run past the block");
+_Static_assert(TK2_ASPECT_VERT + ASPECT_VSTUB * 2 <= TK2_EFFECTS, "tk2 veneers: the Vert+ stubs overlap the effects page's stubs");
 _Static_assert(ASPECT_DATA_SLOT >= TK2_PAGE_OWN + 8, "tk2 data page: the aspect ratio's slots overlap the canvas's");
 
 /* The settings panel's aspect ratio (16:9 / 16:10 / 21:9 / 32:9, and 自适应窗口分辨率's window shape), as 1.4.3's
@@ -276,6 +277,40 @@ static void patch_aspect(Module *m, uint64_t block) {
                    (m->file_size + 0x3fff) & ~0x3fffULL);
 }
 
+/* The settings panel's effects page (effects_patch.h, the same stubs as 1.4.3): model LOD distance, render distance, field
+   of view, shadow resolution, depth of field. Each site is 1.4.3's (game_patches_v143.c V143_EFFECTS), found by its shape
+   and compared instruction by instruction (2026-12-12, scratchpad tk2feat/shape.py, lodfind.py, live.py):
+   - LOD: the function main+0x1f71d64 (1.4.3 0x1ee8424, word for word but for the renderer's fields 0xca4 -> 0xdf4 and
+     0xc50 -> 0xda0) and its copies: main has 12 `fadd` followed by `ldr s, [x8, #0xda0]`, as 1.4.3 has 12 followed by
+     #0xc50, each adding the depth (s0 / s2) and the table's bias (s1 / s3) as 1.4.3's.
+   - Render distance and field of view: the camera update main+0x6e06f0..0x6e0730, 1.4.3's 0x628c1c..0x628c5c word for
+     word but for the sinf / cosf calls' targets (PLT main+0x2c987e0 / 0x2c987b0: sinf, cosf; they read s0 only); x8 is
+     reloaded at main+0x6e0740 as at 0x628c6c.
+   - Shadow resolution: the cascade setup's multiplies main+0x2dabb4 / 0x2dabd4 (1.4.3 0xf5998 / 0xf59b8; the same 33
+     words around them, +0x190 / +0x194 base size, +0x3d8 / +0x3f8 stores); s3 is next met at the call to main+0x2db574,
+     whose path reaches nn::os::LockMutex before any FP use. The sun's size: main+0x929208 `add w14, w14, #7` (1.4.3
+     0x683604 `add w11, w11, #7`), where the table path and the other meet (b.eq main+0x929208), then the same and, mov
+     #0xbb0 and stores to +0x3d8 / +0xf4 / +0xf8; s18, s19, w16 and the flags are written before they are read on every
+     path from there.
+   - Depth of field: the requester main+0x1f4ef40 (1.4.3 0x1ec606c, the same body with ldset for the ldxr / stxr loops)
+     and the final blur main+0x1f4f030, whose first word is pacibsp (1.4.3 0x1ec6180 has none): the stub replays it before
+     going on, and returns with nothing signed when DOF is off.
+   The rewriter leaves every one of these words as it is (rewritten/tk2/main.patched.bin, checked 2026-12-12). */
+#include "effects_patch.h"
+static const EffectsSites TK2_EFFECTS_SITES = {
+    .name = "Tears of the Kingdom NS2",
+    .lod = {0x28e16c, 0x28f070, 0x28fc70, 0x291278, 0x2914e4, 0x1f71db4, 0x294d3d8, 0x294ef00, 0x294f92c, 0x29517ec, 0x2951bb8, 0x295c694},
+    .lod_next = 0xbd4da000,   /* ldr s<n>, [x0..x31, #0xda0] */
+    .far = {0x6e0704, 0xbd413a60}, .fov = {0x6e0710, 0xbd413e60},   /* ldr s0, [x19, #0x138] / [x19, #0x13c] */
+    .camera_guards = {{0x6e070c, 0xbd009e80}, {0x6e0714, 0x1e210808}, {0x6e0718, 0xbd00a280}, {0x6e0740, 0x91051268}},
+    .shadow = {{0x2dabb4, 0x1e220801}, {0x2dabd4, 0x1e210800}}, .shadow_next = {{0x2dabb8, 0x1e380029}, {0x2dabd8, 0x1e38000a}},
+    .shadow_by_k = {0x1e230821, 0x1e230800},   /* fmul s1, s1, s3 / fmul s0, s0, s3 */
+    .sun = {0x929208, 0x11001dce}, .sun_next = {0x92920c, 0x121d71d3}, .sun_scratch = 16,   /* add w14, w14, #7; and w19, w14, #~7 */
+    .dof = {{0x1f4ef40, 0xb9400808}, {0x1f4f030, 0xd503237f}}, .dof_next = {{0x1f4ef44, 0x7100007f}, {0x1f4f034, 0xa9ba7bfd}},
+};
+_Static_assert(TK2_EFFECTS + EFFECTS_STUB_BYTES <= TK2_VENEERS, "tk2 veneers: the effects page's stubs run past the block");
+_Static_assert(DOF_DATA_SLOT + 4 <= 0x4000 && LOD_DATA_SLOT >= ASPECT_ATANF_SLOT + 8, "tk2 data page: the effects page's slots overlap");
+
 static void tk2_patches(Module *m) {
     patch_realtime(m);
     const uint64_t block = tk2_veneer_block(m);
@@ -283,4 +318,6 @@ static void tk2_patches(Module *m) {
     patch_fade(m, block);
     patch_canvas(m, block);
     patch_aspect(m, block);
+    /* after patch_aspect: Vert+ may hold the FOV load */
+    effects_install(m, &TK2_EFFECTS_SITES, block + TK2_EFFECTS, block + TK2_VENEERS, (m->file_size + 0x3fff) & ~0x3fffULL);
 }

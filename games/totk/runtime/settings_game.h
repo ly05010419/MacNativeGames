@@ -162,7 +162,13 @@ int dm_gfx_aa_method(void); void dm_gfx_aa_method_set(int method);
 int dm_gfx_fxaa_quality(void); void dm_gfx_fxaa_quality_set(int q);
 #endif
 void nvn_fps_lock_set(int fps);   /* gfx/nvn/hle_nvn.c: the shared totk_fps_limits choices */
-#ifdef TOTK_GAME_V143   /* the effects page: its shader keys and patch sites are 1.4.3's */
+/* The effects page's game-code rows (effects_patch.h): 1.4.3 and its NS2 Edition. Its shader rows (effect switches, AA,
+   sharpening) know 1.4.3's shader keys only: the NS2 Edition's shaders are other code, so there they say "not in this
+   version" (dm_gfx_fx_available is 0). */
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
+#define SETTINGS_EFFECTS_PATCHED 1
+#endif
+#ifdef SETTINGS_EFFECTS_PATCHED
 int dm_gfx_fx_count(void); const char *dm_gfx_fx_id(int i); const char *dm_gfx_fx_name(int i, int english);   /* totk_fx.h */
 int dm_gfx_fx_available(int i); int dm_gfx_fx_on(int i); void dm_gfx_fx_set(int i, int on);
 double runtime_lod_scale(void); void runtime_lod_scale_set(double k); int runtime_lod_scale_locked(void);   /* game_patches_v143.c */
@@ -290,7 +296,7 @@ static void settings_ssao_restore(void) {
 }
 /* The effects page: graphics-effects.txt holds the ids of the effects that are off, one word each ("none" when all are
    on); graphics-lod.txt the model detail distance x100, graphics-far.txt the render distance in percent (0.1 to 100). */
-#ifdef TOTK_GAME_V143
+#ifdef SETTINGS_EFFECTS_PATCHED
 /* "Always the finest": a factor no distance in the map reaches, so a model keeps the level it has up close. */
 #define SETTINGS_LOD_MAX 1e6
 static void settings_effects_save(void) {
@@ -298,21 +304,24 @@ static void settings_effects_save(void) {
  for(int i=0;i<dm_gfx_fx_count();i++)if(!dm_gfx_fx_on(i))n+=(size_t)snprintf(line+n,sizeof line-n,"%s%s",n?" ":"",dm_gfx_fx_id(i));
  runtime_setting_save("graphics-effects.txt",n?line:"none","effects");
 }
+#ifdef TOTK_GAME_V143
 static void settings_aa_save(void) {
  settings_save_int("graphics-fxaa-quality.txt",dm_gfx_fxaa_quality(),"FXAA quality");
  settings_save_int("graphics-smaa-quality.txt",dm_gfx_smaa_quality(),"SMAA quality");
  settings_save_int("graphics-aa-method.txt",dm_gfx_aa_method(),"anti-aliasing method");
 }
+#endif
 static void settings_effects_restore(void) {
  char line[512];
  if(runtime_setting_word("graphics-effects.txt",line,sizeof line))
   for(char *w=strtok(line," \t\r\n");w;w=strtok(NULL," \t\r\n"))
-   for(int i=0;i<dm_gfx_fx_count();i++)if(!strcmp(w,dm_gfx_fx_id(i)))dm_gfx_fx_set(i,0);
+   for(int i=0;i<dm_gfx_fx_count();i++)if(!strcmp(w,dm_gfx_fx_id(i)))dm_gfx_fx_set(i,0);   /* dm_gfx_fx_set ignores an unavailable one */
  double d;char word[16];
  if(!runtime_lod_scale_locked()&&runtime_setting_word("graphics-lod.txt",word,sizeof word)&&!strncmp(word,"max",3))runtime_lod_scale_set(SETTINGS_LOD_MAX);
  else if(!runtime_lod_scale_locked()&&settings_read_number("graphics-lod.txt",100,10000,&d))runtime_lod_scale_set(d/100);
  if(!runtime_fov_scale_locked()&&settings_read_number("graphics-fov.txt",50,200,&d))runtime_fov_scale_set(d/100);
  if(!runtime_shadow_scale_locked()&&settings_read_number("graphics-shadow.txt",25,800,&d))runtime_shadow_scale_set(d/100);
+#ifdef TOTK_GAME_V143   /* the AA and sharpening rows: 1.4.3's shaders */
  if(runtime_setting_word("graphics-fxaa.txt",word,sizeof word)&&!strncmp(word,"off",3))dm_gfx_fxaa_set(0);
  int method,sq;
  if(settings_read_int("graphics-aa-method.txt",&method)&&method>=0&&method<=2){
@@ -321,6 +330,7 @@ static void settings_effects_restore(void) {
   dm_gfx_aa_method_set(method);
  }
  if(settings_read_number("graphics-sharpen.txt",0,100,&d))dm_gfx_sharpen_set((int)d);
+#endif
  if(runtime_setting_word("graphics-dof.txt",word,sizeof word)&&!strncmp(word,"off",3))runtime_dof_set(0);
  if(!runtime_far_scale_locked()&&settings_read_number("graphics-far.txt",0.1,1000,&d))runtime_far_scale_set(d/100);
 }
@@ -627,7 +637,7 @@ static void settings_hdr_rows(NSMutableArray<TOTKSettingRow *> *rows){
   return [NSString stringWithFormat:@"%g×",v/1000.0];})];
 }
 #endif
-#ifdef TOTK_GAME_V143
+#ifdef SETTINGS_EFFECTS_PATCHED
 static TOTKSettingRow *settings_distance_row(int lod) {
  NSString *t=lod?settings_text("模型细节距离（LOD）","Model detail distance (LOD)"):settings_text("渲染距离","Render distance");
  /* the row's values: the factor x100 for the detail distance, x1000 for the render distance (0.1% = 1) */
@@ -681,6 +691,15 @@ static TOTKSettingRow *settings_shadow_row(void) {
 }
 static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {
  NSMutableArray<TOTKSettingRow *> *rows=[NSMutableArray arrayWithObjects:settings_fov_row(),settings_distance_row(1),settings_distance_row(0),settings_shadow_row(),nil];
+#ifndef TOTK_GAME_V143   /* the NS2 Edition: the game-code rows; the shader rows know 1.4.3's shaders only */
+ NSString *none=settings_text("这个版本没有","Not in this version");
+ [rows addObject:settings_fixed(settings_text("抗锯齿方式","Anti-aliasing method"),none)];
+ [rows addObject:settings_row(settings_text("景深","Depth of field"),nil,nil,^int{return runtime_dof_on();},^(int v){
+  runtime_dof_set(v);runtime_setting_save("graphics-dof.txt",v?"on":"off","depth of field");})];
+ [rows addObject:settings_fixed(settings_text("锐化","Sharpening"),none)];
+ for(int i=0;i<dm_gfx_fx_count();i++)if(strcmp(dm_gfx_fx_id(i),"shadow"))[rows addObject:settings_fixed(@(TOTK_UI(dm_gfx_fx_name(i,0),dm_gfx_fx_name(i,1))),none)];
+ return rows;
+#else
  /* FXAA (the game's edge smoothing of the 3D picture) and sharpening (FSR 1 RCAS on the 3D picture, not the UI) */
  [rows addObject:settings_row(settings_text("抗锯齿方式","Anti-aliasing method"),@[settings_text("关","Off"),@"FXAA",@"SMAA"],@[@0,@1,@2],
   ^int{return dm_gfx_aa_method();},^(int v){dm_gfx_aa_method_set(v);settings_aa_save();})];
@@ -702,6 +721,7 @@ static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {
  }
  if(totk_hdr_available())settings_hdr_rows(rows);
  return rows;
+#endif
 }
 #else
 static TOTKSettingRow *settings_botw_shadow_row(void);   /* below: Breath of the Wild 1.9.0's, greyed elsewhere */
@@ -733,7 +753,7 @@ static void settings_effects_reset(void) {
  if(!dm_gfx_ssao_locked()&&dm_gfx_ssao_live()){settingsSsao=0;dm_gfx_ssao_set(0);runtime_setting_remove("ssao.txt");}
 #endif
  if(!dm_gfx_aniso_locked()){dm_gfx_aniso_set(0);runtime_setting_remove("graphics-aniso.txt");}
-#ifdef TOTK_GAME_V143
+#ifdef SETTINGS_EFFECTS_PATCHED
  if(!runtime_fov_scale_locked())runtime_fov_scale_set(1);
  if(!runtime_lod_scale_locked())runtime_lod_scale_set(1);
  if(!runtime_far_scale_locked())runtime_far_scale_set(1);
@@ -754,7 +774,7 @@ static void settings_effects_reset(void) {
    map once, at the start, so for the sizes the row shows and saves the next launch's choice, never this run's; off acts at
    once (P9, 2026-11-05: on the Great Plateau the shadows of Link, rocks and cliffs go, with no other evident fault in that scene; AO and other conditions not checked). Where the patch does not act
    (the iOS export's run) the row offers nothing to save. On the effects page of the other versions (TOTK 1.4.3 has its own). */
-#ifndef TOTK_GAME_V143
+#ifndef SETTINGS_EFFECTS_PATCHED
 static TOTKSettingRow *settings_botw_shadow_row(void) {
  NSString *t=settings_text("阴影分辨率","Shadow resolution");
 #ifndef GAME_BOTW190

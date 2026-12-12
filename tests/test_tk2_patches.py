@@ -43,7 +43,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 TOTK = ROOT / 'games/totk'
 SWITCHES = ('TOTK_REALTIME', 'TOTK_HIGHFPS_FIX', 'TOTK_FADE_FIX', 'TOTK_EXCL_ACQUIRE', 'TOTK_OUTPUT_RES',
-            'TOTK_ROMFS_PATCHES_OUT', 'TOTK_ASPECT', 'TOTK_ASPECT_VERT')
+            'TOTK_ROMFS_PATCHES_OUT', 'TOTK_ASPECT', 'TOTK_ASPECT_VERT', 'TOTK_LOD_SCALE', 'TOTK_FAR_SCALE',
+            'TOTK_FOV_SCALE', 'TOTK_SHADOW_SCALE', 'TOTK_EXPORT_IOS')
 ASPECT_LINE = ('Tears of the Kingdom NS2 aspect ratio: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts at %s; '
                '4 site(s), vertical view kept below 16:9')
 OVERLAY_SCRIPT = TOTK / 'scripts/make_output_res_overlay.py'
@@ -95,6 +96,20 @@ class Tk2Patches(unittest.TestCase):
         self.assertIn('resolution: up to 2560x1440 (the game\'s own heaps; no 3840x2160 heap overlay in this app)', result.stderr)
         self.assertIn('canvas: the settings panel picks it up to 2560x1440', result.stderr)
         self.assertIn(ASPECT_LINE % '16:9', result.stderr)
+        self.assertIn('Tears of the Kingdom NS2 effects page: LOD distance x1 at 12 sites, render distance x1, field of view '
+                      'scaled, shadow resolution x1 (cascades and the sun\'s map), depth of field on', result.stderr)
+
+    def test_effects_page_from_the_environment(self):
+        """TOTK_*_SCALE set the start factors; out of range stops the start; the iOS export leaves the game's code."""
+        result = self.run_mode('as-shipped', TOTK_REALTIME='0', TOTK_HIGHFPS_FIX='0', TOTK_OUTPUT_RES='0',
+                               TOTK_LOD_SCALE='4', TOTK_FAR_SCALE='2', TOTK_FOV_SCALE='1.2', TOTK_SHADOW_SCALE='2')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('LOD distance x4 at 12 sites, render distance x2, field of view scaled, shadow resolution x2', result.stderr)
+        result = self.run_mode('patch', TOTK_FOV_SCALE='3')
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn('factor out of range', result.stdout)
+        result = self.run_mode('patch', TOTK_EXPORT_IOS='1')
+        self.assertNotIn('effects page:', result.stderr)
 
     def test_aspect_ratio_from_the_start(self):
         """TOTK_ASPECT=21:9 starts on that ratio (the panel then offers it too); a malformed one stops the start."""
@@ -153,7 +168,10 @@ class Tk2Patches(unittest.TestCase):
                               ('mismatch-aspect', 'aspect-ratio code differs from verified 1.4.3'),
                               ('tail-in-use', 'fade veneer space in use'),
                               ('canvas-tail-in-use', 'canvas veneer space in use'),
-                              ('aspect-tail-in-use', 'aspect patch: text padding in use')):
+                              ('aspect-tail-in-use', 'aspect patch: text padding in use'),
+                              ('mismatch-effects', 'effects page patch: the game\'s code does not match'),
+                              ('mismatch-lod', 'effects page patch: the LOD code does not match'),
+                              ('effects-tail-in-use', 'effects page patch: stub space in use')):
             with self.subTest(mode):
                 result = self.run_mode(mode)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)

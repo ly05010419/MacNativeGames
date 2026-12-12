@@ -5,7 +5,8 @@
    TOTK_HIGHFPS_FIX=0), realtime-only (TOTK_HIGHFPS_FIX=0), no-fade (TOTK_FADE_FIX=0), overlay (the caller names a
    3840x2160 tk2 heap overlay in TOTK_ROMFS_PATCHES_OUT), no-canvas (TOTK_OUTPUT_RES=0), aspect-start (the caller sets
    TOTK_ASPECT=21:9), or a refusal: mismatch-step, mismatch-bounce, mismatch-fade, mismatch-canvas, mismatch-setter,
-   mismatch-aspect, tail-in-use, canvas-tail-in-use, aspect-tail-in-use (and TOTK_ASPECT=wide in any mode). */
+   mismatch-aspect, mismatch-effects, mismatch-lod, tail-in-use, canvas-tail-in-use, aspect-tail-in-use,
+   effects-tail-in-use (and TOTK_ASPECT=wide in any mode). */
 #include "runtime.h"
 #include "game_patches.h"
 #include <math.h>
@@ -489,7 +490,9 @@ static void check_aspect(float want) {
         CHECK(b_target(stub + 28) == (int64_t)(site + 4), "aspect stub %u ends with a B to %#llx", i, (long long)b_target(stub + 28));
     }
     check_unchanged(ASPECT_FROM + ASPECT_BRANCHES, ASPECT_FROM + ASPECT_SITES, "aspect stores");
-    CHECK(empty(ASPECT_STUBS + ASPECT_STUB_BYTES * ASPECT_BRANCHES, DATA_PAGE), "a byte past the aspect stubs");
+    /* then the Vert+ stubs' room (unused here) and the effects page's 404 bytes of stubs (test_tk2_effects.h) at +992 */
+    CHECK(empty(ASPECT_STUBS + ASPECT_STUB_BYTES * ASPECT_BRANCHES, BLOCK + 992) && empty(BLOCK + 992 + 404, DATA_PAGE),
+          "a byte past the aspect stubs");
     CHECK(page_ratio() == want, "aspect ratio on the data page %g, want %g", page_ratio(), want);
 }
 /* The settings panel's ratios (runtime_aspect_set_ratio, settings_game.h), as on 1.4.3: 16:10, 21:9, 32:9 and a window's
@@ -514,6 +517,8 @@ static void check_aspect_ratios(void) {
     CHECK(page_ratio() == 0, "back to 16:9: %g", page_ratio());
 }
 
+#include "test_tk2_effects.h"   /* the effects page's patches (effects_patch.h) */
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "patch";
     m.name = "main";
@@ -523,6 +528,7 @@ int main(int argc, char **argv) {
     m.base = mmap(NULL, m.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (m.base == MAP_FAILED) return 2;
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) memcpy(m.base + SITES[i].off, &SITES[i].original, 4);
+    place_effect_words();
     uint32_t odd = 0x1e201821;
     if (!strcmp(mode, "mismatch-step")) memcpy(m.base + 0x35845c, &odd, 4);
     if (!strcmp(mode, "mismatch-bounce")) memcpy(m.base + 0x44c518, &odd, 4);
@@ -533,6 +539,9 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "mismatch-setter")) memcpy(m.base + 0x6104f4, &odd, 4);
     if (!strcmp(mode, "mismatch-aspect")) memcpy(m.base + 0x208533c, &odd, 4);
     if (!strcmp(mode, "aspect-tail-in-use")) m.base[ASPECT_STUBS + 3 * ASPECT_STUB_BYTES + 8] = 1;
+    if (!strcmp(mode, "mismatch-effects")) memcpy(m.base + EFFECT_SUN, &odd, 4);
+    if (!strcmp(mode, "mismatch-lod")) memcpy(m.base + EFFECT_LOD[6] + 4, &odd, 4);
+    if (!strcmp(mode, "effects-tail-in-use")) m.base[EFFECT_STUBS + 300] = 1;
     runtime_game_patches(&m);
 
     if (!strcmp(mode, "as-shipped")) {
@@ -578,6 +587,7 @@ int main(int argc, char **argv) {
         check_resolution(!strcmp(mode, "overlay"));
         check_aspect(0);
         check_aspect_ratios();
+        check_effects();
     }
     printf("%u failures; %s\n", failures, mode);
     return failures != 0;

@@ -300,8 +300,8 @@ static int input_game_command(char *line) {
         line[strcspn(line, "\r\n")] = 0; if (!line[6]) runtime_fail("diagnostic ashot path");
         extern void dm_gfx_ashot(const char *path); dm_gfx_ashot(line + 6);
 #endif
-#if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE   /* high-frame-rate diagnostics (game_patches_v143.c) */
-    } else if (!strncmp(line, "lodscale ", 9)) {   /* "lodscale <K>": model detail distance x K (the settings panel's effects page, game_patches_v143.c) */
+#if (defined(TOTK_GAME_V143) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE   /* the effects page's factors (effects_patch.h) */
+    } else if (!strncmp(line, "lodscale ", 9)) {   /* "lodscale <K>": model detail distance x K (the settings panel's effects page, effects_patch.h) */
         extern void runtime_lod_scale_set(double k);
         char *end; double k = strtod(line + 9, &end); if (end == line + 9 || !(k >= 0.1 && k <= 1e6)) runtime_fail("lodscale takes 0.1 to 1000000 (1000000: always the finest)");
         runtime_lod_scale_set(k);
@@ -317,6 +317,8 @@ static int input_game_command(char *line) {
         extern void runtime_fov_scale_set(double k);
         char *end; double k = strtod(line + 9, &end); if (end == line + 9 || !(k >= 0.5 && k <= 2)) runtime_fail("fovscale takes 0.5 to 2");
         runtime_fov_scale_set(k);
+#endif
+#if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE   /* high-frame-rate diagnostics (game_patches_v143.c) */
     } else if (!strncmp(line, "frmwatch ", 9) || !strncmp(line, "frmwatchx ", 10)) {   /* "frmwatch[x] <seconds> [hex offset]": who reads a time value */
         extern void runtime_diag_frm_watch(double secs, unsigned off, int in_x);
         int in_x = line[8] == 'x'; double secs; unsigned off = 0x10;

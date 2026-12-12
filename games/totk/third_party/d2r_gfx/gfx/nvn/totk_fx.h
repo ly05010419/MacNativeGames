@@ -73,8 +73,8 @@ const char *dm_gfx_fx_name(int i, int english) { return i >= 0 && i < FX_N ? (en
 int dm_gfx_fx_available(int i) {
 #if defined(GAME_BOTW190)
     return (i == FX_AO && ssao_on()) || i == FX_GRASS || i == FX_SHADOW;   // grass: its own key pair above; the others' keys are TOTK's; AO is the AO patch's own switch (0eeb23f2's c1[3].w), shadows the comparison samplers (its shadow pre-pass compares by sampler; the AO patch's bit 1 is TOTK's only)
-#elif defined(GAME_BOTW)
-    (void)i; return 0;   // the keys are TOTK's
+#elif defined(GAME_BOTW) || defined(GAME_TOTK2)
+    (void)i; return 0;   // the keys are TOTK 1.4.3's (the NS2 Edition's shaders are other code: none of these keys is in its seed, 2026-12-12)
 #else
     return i >= 0 && i < FX_N && ((i != FX_AO && i != FX_SHADOW) || ssao_on());
 #endif
