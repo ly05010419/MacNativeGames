@@ -10,14 +10,15 @@ Commands go through the runtime command channel, one per line appended to `input
 | `mscan changed`, `unchanged`, `inc`, `dec` | Keep the candidates that did that since the last step |
 | `mscan show [n]` | List candidates with their values |
 | `mscan watch <hex address> <seconds> [rw]` | Hardware watchpoint in the guest threads: every writing (or reading) instruction, with count, callers and registers |
-| `mscan bp <hex main offset> <seconds>` | Hardware breakpoint: how often one instruction runs, with registers |
+| `mscan bp <hex main offset> <seconds>` | Hardware breakpoint: how often one instruction runs, one line per return address, with the registers and callers of the first run from each |
+| `mscan bpif <hex main offset> <seconds> <register> <hex offset \| -> <value>` | The same, counting only the runs where the 32-bit word at register + offset (`-`: the register itself) equals the value |
 | `mscan code <hex main offset> <words>` | Read words (code, or any address as `address - main`) |
 | `mscan poke <hex address> <value>` | Write a value |
 | `mscan find <hex bytes> [max]` | Every address where those bytes (up to 64) sit in the touched memory (default at most 32) |
 | `mscan dump <hex address> <hex bytes> <file>` | The memory there to a file (up to 64 MiB; unreadable pages written as 0) |
 | `mscan base` | Module bases, heap and alias region |
 
-Input to drive a test comes through the same channel: `key <Mac keycode> <ms>`, `down <keycode>`, `up <keycode>` (the arrow keys 123–126 are the right stick, so `down 126` holds it fully up), and `wshot <path>` for a screenshot. A command blocks the channel while it runs, so hold a key with `down` before a `watch` or `bp` and release it with `up` after.
+Input to drive a test comes through the same channel: `key <Mac keycode> <ms>`, `down <keycode>`, `up <keycode>` (the arrow keys 123–126 are the right stick, so `down 126` holds it fully up), and `wshot <path>` for a screenshot. `watch`, `bp` and `bpif` run on their own thread, so the keys that drive the game to the moment keep coming through while they are armed; one runs at a time, and its hits are written when the time is up, or first thing if the game crashes before then. The other commands block the channel while they run.
 
 ## A workflow that works
 
