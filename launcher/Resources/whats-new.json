@@ -2,32 +2,32 @@
   "version": "1.2.4",
   "items": [
     {
-      "zh": "王国之泪、旷野之息：打包和极速更新不再因为缺少 lz4 失败（#2516）。",
-      "en": "Tears of the Kingdom and Breath of the Wild: building and Express update no longer fail for want of lz4 (#2516)."
+      "zh": "新游戏：塞尔达传说 王国之泪 Nintendo Switch 2 Edition",
+      "en": "New game: The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition"
     },
     {
-      "zh": "旷野之息 1.9.0：抗锯齿选 SMAA、FXAA 高质量或关闭时，补帧恢复正常（#2485）。",
-      "en": "Breath of the Wild 1.9.0: frame interpolation works again with SMAA, FXAA Quality or anti-aliasing off (#2485)."
+      "zh": "新游戏：马力欧卡丁车8 豪华版",
+      "en": "New game: Mario Kart 8 Deluxe"
     },
     {
-      "zh": "旷野之息：背包里下一页的第一列不再偶尔闪一帧、盖住林克的剑和物品说明（#2484）。",
-      "en": "Breath of the Wild: in the inventory the next page's first column no longer flashes over Link's sword and the item description for a frame (#2484)."
+      "zh": "动物森友会：自适应窗口分辨率",
+      "en": "Animal Crossing: Resolution follows the window"
     },
     {
-      "zh": "王国之泪：同时装清晰度和汉化等几个带资源大小表的模组时，表会合并，游戏不再开局停住（#2510）。",
-      "en": "Tears of the Kingdom: several mods that each carry a resource size table (Clarity with a translation, for example) have their tables merged, and the game no longer stops at start (#2510)."
+      "zh": "旷野之息：1.9.0 ：新增调色滤镜，补帧恢复正常；背包不再闪",
+      "en": "Breath of the Wild 1.9.0: new colour filter, frame interpolation works again; the inventory no longer flashes"
     },
     {
-      "zh": "王国之泪：12 月 7 日以后的更新漏放了管线存档，现在又能正常放进 App。",
-      "en": "Tears of the Kingdom: updates since 7 December left the pipeline archive out of the app; it goes in again."
+      "zh": "王国之泪：金手指页自带 1.4.3 金手指（卢比、心、耐力、电池、材料、左纳乌装置、攻防 Lv3、大师之剑等）；",
+      "en": "Tears of the Kingdom: the cheats page has its own 1.4.3 cheats (rupees, hearts, stamina, battery, materials, Zonai devices, attack / defence Lv3, the Master Sword and more)."
+    },
+    {
+      "zh": "王国之泪、旷野之息：打包和极速更新不再因为缺少 lz4 失败",
+      "en": "Tears of the Kingdom and Breath of the Wild: building and Express update no longer fail for want of lz4"
     },
     {
       "zh": "时之笛：瞬移的地点、物品和人物用游戏自己的中文名。",
       "en": "Ocarina of Time: Fast Travel names places, items and characters with the game's own Chinese names."
-    },
-    {
-      "zh": "王国之泪：DualSense 按键图标支持 Simple PS5 UI 模组。火焰纹章：万缕千丝：可以切换画面比例，4K 下实时切换分辨率不再出错。",
-      "en": "Tears of the Kingdom: DualSense button icons work with the Simple PS5 UI mod. Fire Emblem: Fortune's Weave: the aspect ratio can be switched, and switching to 4K while playing no longer fails."
     }
   ]
 }
