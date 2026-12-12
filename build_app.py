@@ -2537,7 +2537,8 @@ def carried_rewritten_words(version):
     longer has the retail main still gets its record (user 2026-12-06: "如果用户删除了 原版main 也没事"). Made with
     games/totk/scripts/rewritten_words.py from the verified retail and rewritten mains; tests/test_rewritten_words.py
     checks each against expected-*.json, so a rewriter that changes the image asks for them again."""
-    return (BOTW if version.startswith('botw') else GAME) / f'assets/rewritten-words/{version}.bin'
+    ns2 = next((g['folder'] for g in NS2.values() if g['version'] == version), None)   # the NS2 Edition: games/totk2
+    return (ns2 or (BOTW if version.startswith('botw') else GAME)) / f'assets/rewritten-words/{version}.bin'
 
 
 def write_rewritten_words(retail, res, version, game, python, logs):
@@ -2548,7 +2549,7 @@ def write_rewritten_words(retail, res, version, game, python, logs):
     python: the work folder's environment (prepare_work: requirements.txt), which reads the retail main's LZ4-compressed
     segments; this process may be MNG Launcher's own Python, standard library only: reading it here stopped every update
     and build of both games on Launcher 1.2.2 and 1.2.3 (#2516, tests/test_rewritten_words.py WithTheLaunchersPython)."""
-    if game not in ('totk', 'botw'):
+    if game not in ('totk', 'botw', 'tk2'):   # tk2: the NS2 Edition's own cheats (make_mng_cheats.py BUILDS['tk2'])
         return
     import rewritten_words
     patched = res / f'rewritten/{version}/main.patched.bin'

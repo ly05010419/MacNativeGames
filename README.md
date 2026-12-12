@@ -146,8 +146,9 @@ It is **on by default**. To turn it off: on a Mac, **MNG Launcher › Settings�
 
 - **2026-12-12: the Nintendo Switch 2 Edition of Tears of the Kingdom gets the Switch 1 game's features (Mac).** The
   effects page (LOD, render distance, FOV, shadows, depth of field, effect switches, FXAA / SMAA, sharpening, ambient
-  occlusion), button prompts for keyboard, Xbox, PlayStation and Switch, the DualSense bow trigger, the clarity page, and
-  MNG Launcher's Settings, Controls, Storage, Saves and Mods pages. Not yet: HDR, cheats, blueprints, 5K and VR.
+  occlusion), button prompts for keyboard, Xbox, PlayStation and Switch, the DualSense bow trigger, the clarity page, the
+  app's own cheats, and MNG Launcher's Settings, Controls, Storage, Saves and Mods pages. Not yet: HDR, blueprints, 5K
+  and VR.
 - **2026-12-11: Tears of the Kingdom – Nintendo Switch 2 Edition (Switch 2) on Mac, early, built from MNG Launcher.**
   MNG Launcher builds it from its `.nup` (its case is beside the Switch 1 game's); Switch 1 saves load. Not played through.
   Bananza's and Pokopia's files dropped beside their installed app now take the express update, no longer a full build.
@@ -383,7 +384,7 @@ MNG Launcher 和每个游戏**每天最多上报一次**到 [mac-native-games.co
 
 - **2026-12-12：王国之泪 Nintendo Switch 2 Edition 有了 Switch 1 版的功能（Mac）。** 效果页（细节距离、视距、视野、阴影、
   景深、各项效果开关、FXAA / SMAA、锐化、环境光遮蔽）、键盘 / Xbox / PlayStation / Switch 按键图标、DualSense 拉弓扳机、
-  画面清晰度页，以及 MNG Launcher 的设置、按键、存储、存档和模组页。还没有：HDR、金手指、蓝图、5K 和 VR。
+  画面清晰度页、App 自带的金手指，以及 MNG Launcher 的设置、按键、存储、存档和模组页。还没有：HDR、蓝图、5K 和 VR。
 - **2026-12-11：塞尔达传说 王国之泪 Nintendo Switch 2 Edition（Switch 2）可以在 Mac 上玩了，早期，用 MNG Launcher 打包。**
   MNG Launcher 用它的 `.nup` 打包（盒子在 Switch 1 版旁边）；Switch 1 的存档能读。没有通关。大金刚 Bananza 和 Pokopia 已装好
   App 时再放入它们的文件，现在走极速更新，不再从头完整打包。

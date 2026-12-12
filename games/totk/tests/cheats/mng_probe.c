@@ -1,7 +1,8 @@
 /* Unit test for MacNativeGames' own 1.4.3 cheats (runtime/cheats_mng.h, written by scripts/make_mng_cheats.py), run by
    the real interpreter (runtime/cheat_vm.c) against a small copy of the game's memory as 1.4.3 lays it out (the
    GameData manager behind main+0x3ad66b0, the player behind the list at main+0x3ada4e0, the code words the cheats
-   change). Checks what each cheat writes, that the add-item cheats add once, never twice and never past the slot
+   change; built with GAME_TOTK2, the Nintendo Switch 2 Edition's: main+0x3c21540, main+0x3c253c0 and its code words,
+   make_mng_cheats.py BUILDS). Checks what each cheat writes, that the add-item cheats add once, never twice and never past the slot
    count, and that nothing is written when the layout is not 1.4.3's (another build's code word, a missing player, a
    component that is not the effect). Prints one JSON line; exit 1 on failure. */
 #include "cheat_vm.h"
@@ -14,7 +15,12 @@
 static int failures, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
 
-enum { MAIN_SIZE = 0x3b00000, HEAP_SIZE = 0x400000 };
+enum { MAIN_SIZE = 0x3d00000, HEAP_SIZE = 0x400000 };
+#if defined(GAME_TOTK2)
+enum { GAMEDATA_AT = 0x3c21540, PLAYER_AT = 0x3c253c0 };
+#else
+enum { GAMEDATA_AT = 0x3ad66b0, PLAYER_AT = 0x3ada4e0 };
+#endif
 static uint8_t *main_mem, *heap;
 static size_t heap_used;
 static int inside(uint64_t a, unsigned n, const uint8_t *b, size_t size) { return a >= (uintptr_t)b && a - (uintptr_t)b + n <= size; }
@@ -41,12 +47,19 @@ static const char *name_at(const uint8_t *list, unsigned k) { return (const char
 static unsigned count_name(const uint8_t *list, unsigned n, const char *s) { unsigned c = 0; for (unsigned k = 0; k < n; k++) c += !strcmp(name_at(list, k), s); return c; }
 
 static uint8_t *weapon_slots, *bow_slots, *shield_slots, *materials, *devices, *weapon_life, *weapons, *armor;
+/* the three Autobuild totals, the AutoBuilder debit, the three SmallDungeon calls */
+#if defined(GAME_TOTK2)
+static const uint32_t retail[][2] = {{0x6a6684, 0xb9404808}, {0x6a6734, 0xb9404808}, {0x1dc3264, 0xb9404808}, {0x1dbeb94, 0x940de2f6},
+                                     {0x1d7c610, 0x979270b4}, {0x2226d64, 0x977fc6df}, {0x7c6068, 0x97e94a1e}};
+#else
 static const uint32_t retail[][2] = {{0x81ad78, 0xb9404808}, {0x81ae20, 0xb9404808}, {0x1d40bf4, 0xb9404808}, {0x1d3c52c, 0x940d7c8a},
                                      {0x1d015fc, 0x979f26e9}, {0x2181600, 0x978d26e8}, {0x7113d4, 0x97f6e773}};
+#endif
+#define AT(i) (main_mem + retail[i][0])
 static void world(void) {
     memset(main_mem, 0, MAIN_SIZE); memset(heap, 0, HEAP_SIZE); heap_used = 0;
     mgr = alloc(0x800);
-    p64(main_mem + 0x3ad66b0, (uintptr_t)mgr);
+    p64(main_mem + GAMEDATA_AT, (uintptr_t)mgr);
     p64(mgr + 0x18, (uintptr_t)(bools = alloc(21414 * 0x18)));
     p64(mgr + 0xd8, (uintptr_t)(ints = alloc(5675 * 0x28)));
     p64(mgr + 0x198, (uintptr_t)(floats = alloc(56 * 0x28)));
@@ -66,8 +79,8 @@ static void world(void) {
     for (unsigned i = 0; i < sizeof retail / sizeof *retail; i++) p32(main_mem + retail[i][0], retail[i][1]);
     /* the player */
     pc = alloc(0xc00); actor = alloc(0x800); parts = alloc(0x400); effect = alloc(0x300); life = alloc(0x1900); prop = alloc(0x10);
-    p64(main_mem + 0x3ada4e0, (uintptr_t)(pc + 0x910));
-    p64(pc + 0x910, (uintptr_t)(main_mem + 0x3ada4e0));
+    p64(main_mem + PLAYER_AT, (uintptr_t)(pc + 0x910));
+    p64(pc + 0x910, (uintptr_t)(main_mem + PLAYER_AT));
     p64(pc + 0x8f8, (uintptr_t)pc);
     p64(pc + 0x18, (uintptr_t)actor);
     p64(actor + 0x228, (uintptr_t)parts);
@@ -143,24 +156,24 @@ int main(void) {
 
     /* code: only over the retail words; another build's word stays */
     run("MNG: Autobuild Without Zonaite");
-    CHECK(g32(main_mem + 0x81ad78) == 0x2a1f03e8 && g32(main_mem + 0x1d40bf4) == 0x2a1f03e8 && g32(main_mem + 0x1d3c52c) == 0xd503201f, "autobuild");
+    CHECK(g32(AT(0)) == 0x2a1f03e8 && g32(AT(1)) == 0x2a1f03e8 && g32(AT(2)) == 0x2a1f03e8 && g32(AT(3)) == 0xd503201f, "autobuild");
     run("MNG: Zonai Devices and Autobuild in Shrines");
-    CHECK(g32(main_mem + 0x1d015fc) == 0x2a1f03e0 && g32(main_mem + 0x7113d4) == 0x2a1f03e0 && bools[11091 * 0x18 + 0x16] == 1, "shrine");
-    world(); p32(main_mem + 0x81ad78, 0x12345678);
+    CHECK(g32(AT(4)) == 0x2a1f03e0 && g32(AT(5)) == 0x2a1f03e0 && g32(AT(6)) == 0x2a1f03e0 && bools[11091 * 0x18 + 0x16] == 1, "shrine");
+    world(); p32(AT(0), 0x12345678);
     run("MNG: Autobuild Without Zonaite");
-    CHECK(g32(main_mem + 0x81ad78) == 0x12345678 && g32(main_mem + 0x81ae20) == 0x2a1f03e8, "another build's word stays");
+    CHECK(g32(AT(0)) == 0x12345678 && g32(AT(1)) == 0x2a1f03e8, "another build's word stays");
 
     /* no player, or not the effect: nothing written */
-    world(); p64(main_mem + 0x3ada4e0, (uintptr_t)(main_mem + 0x3ada4e0));
+    world(); p64(main_mem + PLAYER_AT, (uintptr_t)(main_mem + PLAYER_AT));
     run("MNG: Attack Up Lv3 (30 min)"); run("MNG: Max Hearts 40");
     CHECK(g32(effect + 0x154) == 0 && g32(prop + 8) == 12 && g32(ints + 4198 * 0x28 + 0x1c) == 160, "empty list: the player untouched");
     world(); p32(effect + 0x1ac, 0);
     run("MNG: Attack Up Lv3 (30 min)"); CHECK(g32(effect + 0x154) == 0, "not the effect component");
     world(); p64(life + 0x18, 0);
     run("MNG: Max Hearts 40"); CHECK(g32(prop + 8) == 12, "life component of another actor");
-    world(); p64(main_mem + 0x3ad66b0, 0);
+    world(); p64(main_mem + GAMEDATA_AT, 0);
     CHECK(run("MNG: Rupees 999999") == 0, "no GameData yet: a quiet failure");
 
-    printf("{\"probe\":\"mng-cheats\",\"cheats\":%d,\"checks\":%d,\"failures\":%d}\n", ncs, checks, failures);
+    printf("{\"probe\":\"mng-cheats\",\"build\":\"%s\",\"cheats\":%d,\"checks\":%d,\"failures\":%d}\n", MNG_CHEATS_BID, ncs, checks, failures);
     return failures ? 1 : 0;
 }

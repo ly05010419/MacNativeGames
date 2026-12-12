@@ -140,6 +140,11 @@
 /* the 画面清晰度 page on the NS2 Edition (outside GAME_TOTK, which a GAME_NS2 build leaves unset): its three palette packs
    are 1.4.3's byte for byte, the job makes the mod into its own library (settings_clarity.h CLARITY_LIBRARY) */
 #define SETTINGS_HAS_CLARITY 1
+/* the 金手指 page on the NS2 Edition: the app's own cheats for its build (6FC84352F8FF2990, cheats_mng.h under
+   GAME_TOTK2, scripts/make_mng_cheats.py BUILDS['tk2']); 下载 asks the same collection as 1.4.3 for this build's file,
+   which it has none of yet (2026-12-12: the page says so) */
+#define SETTINGS_HAS_CHEATS 1
+#define SETTINGS_CHEATS_SOURCE "https://raw.githubusercontent.com/Arch9SK7/MyNXCheats/main/The%%20Legend%%20Of%%20Zelda%%20Tears%%20Of%%20The%%20Kingdom/0100F2C0115B6000/cheats/%s.txt"
 #endif
 #if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_TOTK2)
 #define SETTINGS_HAS_AA_ROWS 1   /* the effects page's quality row follows the method (settings_aa_rebuild, part 2) */

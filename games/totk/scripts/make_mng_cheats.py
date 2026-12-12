@@ -87,42 +87,42 @@ F, E, D, C, B, A, I, L, V, N = 15, 14, 13, 12, 11, 10, 9, 8, 7, 6
 EQ, NE, LT = 5, 6, 3
 
 
-def gamedata(table, r=F): return load_main(r, GAMEDATA) + load(r, table)
+def gamedata(at, table, r=F): return load_main(r, at['gamedata']) + load(r, table)
 
 
-def player_part(part):
+def player_part(at, part):
     """F = the player's component `part` (D = the actor), inside one block to close with end(): the list node,
     PlayerComponent's pointer to itself, then actor -> parts -> part. A pointer the game has not set fails quietly."""
-    return (load_main(F, PLAYER_LIST) + sub(F, PC_NODE) + mov(E, F) + load(E, PC_SELF) + if_regs(8, EQ, E, F) +
+    return (load_main(F, at['player_list']) + sub(F, PC_NODE) + mov(E, F) + load(E, PC_SELF) + if_regs(8, EQ, E, F) +
             load(F, PC_ACTOR) + mov(D, F) + load(F, ACTOR_PARTS) + load(F, part))
 
 
-def effect():   # F = the effect component, three blocks to close
-    return (player_part(PART_EFFECT) + mov(E, F) + load_n(4, E, 0x178) + if_cmp(4, EQ, E, 0x65f40000) +
+def effect(at):   # F = the effect component, three blocks to close
+    return (player_part(at, PART_EFFECT) + mov(E, F) + load_n(4, E, 0x178) + if_cmp(4, EQ, E, 0x65f40000) +
             mov(E, F) + load_n(4, E, 0x1ac) + if_cmp(4, EQ, E, 0x9a88e165))
 
 
 THIRTY_MINUTES = 0x4752F000   # 54,000.0 frames
 
 
-def buff(kind, level):
+def buff(at, kind, level):
     """The effect pinned to `kind` at `level` with 30 minutes left for as long as the cheat is on."""
-    return effect() + add(F, 0x154) + put(4, F, kind, True) + put(4, F, level, True) + put(4, F, THIRTY_MINUTES) + end() * 3
+    return effect(at) + add(F, 0x154) + put(4, F, kind, True) + put(4, F, level, True) + put(4, F, THIRTY_MINUTES) + end() * 3
 
 
-def current_buff_top():
+def current_buff_top(at):
     """The meal effect the player has now, at its top level, 30 minutes left; nothing without one."""
     def set_level(lv): return mov(A, F) + add(A, 0x158) + put(4, A, lv, True) + put(4, A, THIRTY_MINUTES)
-    body = effect() + mov(B, F) + load_n(4, B, 0x154)
+    body = effect(at) + mov(B, F) + load_n(4, B, 0x154)
     body += if_cmp(4, 2, B, 1) + if_cmp(4, 4, B, 3) + set_level(2) + end() * 2
     for t in (4, 8, 14, 15, 16, 17, 20, 26, 27, 28, 41, 43):
         body += if_cmp(4, EQ, B, t) + set_level(3) + end()
     return body + end() * 3
 
 
-def fill_stock(place, count, to):
+def fill_stock(at, place, count, to):
     """Every stack of a pouch list below `to` raised to it; empty places (-1) left alone."""
-    return (gamedata(INTARRAY) + load(F, intarray(place)) + loop(I, count) + mov(B, F) + load_n(4, B, 0) +
+    return (gamedata(at, INTARRAY) + load(F, intarray(place)) + loop(I, count) + mov(B, F) + load_n(4, B, 0) +
             if_cmp(4, LT, B, to) + put(4, F, to) + end() + add(F, 4) + loop_end(I))
 
 
@@ -137,16 +137,16 @@ def store(n, s, r, step=False): return w(0xA0000000 | n << 24 | s << 20 | r << 1
 def if_mem(n, cond, s, a, off): return w(0xC0000000 | n << 20 | cond << 16 | s << 12 | 2 << 8 | a << 4 | off >> 32, off & 0xffffffff)   # if s <cond> [a + off]
 
 
-def add_items(names_place, items, places, slots_place=None, life_place=None, life=None):
+def add_items(at, names_place, items, places, slots_place=None, life_place=None, life=None):
     """Once each time the cheat is switched on (saved value 0 still 0): each item the pouch does not have yet goes into
     its first empty place (only below the pouch's slot count when it has one); nothing when there is no room. With a
     life list, `life` (one per item) goes into the same place of it. Registers: 0 stays 0, 1-3 the name's three words,
     4 the first place, 5 its life, 7 the slot count, 11 holds 1."""
     Z, W0, W1, W2, BASE, LIFE, ONE = 0, 1, 2, 3, 4, 5, 11
     out = restore(N, 0) + if_cmp(4, EQ, N, 0) + setr(ONE, 1)
-    out += gamedata(STR64ARRAY, BASE) + load(BASE, str64array(names_place))
-    out += gamedata(INTARRAY, LIFE) + load(LIFE, intarray(life_place)) if life_place is not None else []
-    out += gamedata(INTARRAY, V) + load(V, intarray(slots_place)) + load_n(4, V, 0) if slots_place is not None else setr(V, places)
+    out += gamedata(at, STR64ARRAY, BASE) + load(BASE, str64array(names_place))
+    out += gamedata(at, INTARRAY, LIFE) + load(LIFE, intarray(life_place)) if life_place is not None else []
+    out += gamedata(at, INTARRAY, V) + load(V, intarray(slots_place)) + load_n(4, V, 0) if slots_place is not None else setr(V, places)
     for k, item in enumerate(items):
         w0, w1, w2 = text_words(item)
         out += setr(W0, w0) + setr(W1, w1) + setr(W2, w2) + mov(F, BASE) + mov(L, LIFE) + mov(C, Z) + mov(D, Z) + mov(A, Z)
@@ -175,6 +175,29 @@ AUTOBUILD = [  # Autobuild's missing-part Zonaite: the two UI totals and the bui
     (0x1d3c52c, 0x940d7c8a, NOP)]
 SHRINE = [  # Autobuild's three "in a SmallDungeon" calls (bl 0x4cb1a0, then tbz/tbnz w0: admission, wheel, hint) say no
     (0x1d015fc, 0x979f26e9, MOV_W0_WZR), (0x2181600, 0x978d26e8, MOV_W0_WZR), (0x7113d4, 0x97f6e773, MOV_W0_WZR)]
+
+
+def bl(at, to): return 0x94000000 | ((to - at) >> 2 & 0x3ffffff)
+
+
+# The Nintendo Switch 2 Edition (build id 6FC84352F8FF2990): 1.4.3's code compiled again (user 2026-12-12: "ns2的 王国 要和
+# ns1一样都有"). Its addresses found by matching 1.4.3's code (each site's neighbours the same instructions up to register
+# numbers and branch targets; the data pointers by the instructions that load them: GameData 143 loads, the list head
+# the one reader at 1.4.3 cace7c / Edition d18cc8), then read in its running game on a save copy (run k1-chain,
+# 2026-12-12): every table count, entry layout, the values above, PlayerComponent's node and self pointer, the actor
+# "Player", the effect component's two identifying words and the life component as in 1.4.3; its GameDataList is
+# 1.4.3's byte for byte (so the places are). The words: ldr w8,[x0,#0x48] as in 1.4.3; each bl to its own target
+# (the AutoBuilder debit 0x213776c, SmallDungeon 0x2188e0).
+TK2_DEBIT, TK2_SMALL_DUNGEON = 0x213776c, 0x2188e0
+TK2_AUTOBUILD = [(0x6a6684, 0xb9404808, MOV_W8_WZR), (0x6a6734, 0xb9404808, MOV_W8_WZR), (0x1dc3264, 0xb9404808, MOV_W8_WZR),
+                 (0x1dbeb94, bl(0x1dbeb94, TK2_DEBIT), NOP)]
+TK2_SHRINE = [(site, bl(site, TK2_SMALL_DUNGEON), MOV_W0_WZR) for site in (0x1d7c610, 0x2226d64, 0x7c6068)]
+BID_TK2 = '6FC84352F8FF2990'
+BUILDS = {
+    'v143': dict(bid=BID, game='1.4.3', define=None, gamedata=GAMEDATA, player_list=PLAYER_LIST, autobuild=AUTOBUILD, shrine=SHRINE),
+    'tk2': dict(bid=BID_TK2, game='the Nintendo Switch 2 Edition', define='GAME_TOTK2', gamedata=0x3c21540,
+                player_list=0x3c253c0, autobuild=TK2_AUTOBUILD, shrine=TK2_SHRINE),
+}
 
 ARMOR_PLACES = 300   # String64Array Pouch.Armor.Content.Name
 ARMOR_SETS = [  # the armour each "armour set" cheat adds (actor names)
@@ -208,41 +231,43 @@ ARMOR_PER_CHEAT = 18   # an add of 18 names is some 935 words: under the 1,024 a
 ARMOR_SETS = [sum(ARMOR_SETS, [])[k:k + ARMOR_PER_CHEAT] for k in range(0, len(sum(ARMOR_SETS, [])), ARMOR_PER_CHEAT)]
 
 
-def cheats():
-    """(name, Chinese name, words) in the page's order; a name without words is a heading."""
+def cheats(at=None):
+    """(name, Chinese name, words) in the page's order for one build (BUILDS; 1.4.3 when none); a name without words
+    is a heading."""
+    at = at or BUILDS['v143']
     life_guard = mov(E, F) + load(E, 0x18) + if_regs(8, EQ, E, D)   # the life component belongs to the actor
     rows = [
         ('MacNativeGames', 'MacNativeGames 自带', []),
-        ('MNG: Rupees 999999', '卢比 999999', gamedata(INT) + add(F, value_at(RUPEE)) + put(4, F, 999999)),
-        ('MNG: Max Hearts 40', '心 40 颗', gamedata(INT) + add(F, value_at(MAX_LIFE)) + put(4, F, 160) +
-         player_part(PART_LIFE) + life_guard + load(F, 0x1838) + add(F, 8) + put(4, F, 160) + end() * 2),
-        ('MNG: Max Stamina (3 Wheels)', '精力 3 圈', gamedata(FLOAT) + add(F, value_at(MAX_STAMINA)) + put(4, F, 0x453B8000)),
-        ('MNG: Max Battery', '电池最大', gamedata(FLOAT) + add(F, value_at(MAX_ENERGY)) + put(4, F, 0x473B8000)),
-        ('MNG: Weapon Slots 20', '武器栏 20 格', gamedata(INTARRAY) + load(F, intarray(WEAPON_SLOTS)) + put(4, F, 20)),
-        ('MNG: Bow Slots 14', '弓栏 14 格', gamedata(INTARRAY) + load(F, intarray(BOW_SLOTS)) + put(4, F, 14)),
-        ('MNG: Shield Slots 20', '盾栏 20 格', gamedata(INTARRAY) + load(F, intarray(SHIELD_SLOTS)) + put(4, F, 20)),
-        ('MNG: All Materials 999', '所有材料 999', fill_stock(MATERIALS, 510, 999)),
-        ('MNG: All Zonai Devices 999', '所有左纳乌装置 999', fill_stock(DEVICES, 60, 999)),
-        ('MNG: Attack Up Lv3 (30 min)', '攻击力提升 Lv3（30 分钟）', buff(14, 3)),
-        ('MNG: Defense Up Lv3 (30 min)', '防御力提升 Lv3（30 分钟）', buff(26, 3)),
-        ('MNG: Current Meal Effect Top Level (30 min)', '当前料理效果升到最高级（30 分钟）', current_buff_top()),
-        ('MNG: Add Master Sword', '加大师之剑', add_items(WEAPON_NAMES, ['Weapon_Sword_070'], 20, WEAPON_SLOTS, WEAPON_LIFE, [40])),
-        ('MNG: Add Hylian Shield', '加海利亚之盾', add_items(SHIELD_NAMES, ['Weapon_Shield_030'], 20, SHIELD_SLOTS, SHIELD_LIFE, [800])),
-        ("MNG: Add Demon King's Bow", '加魔王弓', add_items(BOW_NAMES, ['Weapon_Bow_166'], 14, BOW_SLOTS, BOW_LIFE, [42])),
+        ('MNG: Rupees 999999', '卢比 999999', gamedata(at, INT) + add(F, value_at(RUPEE)) + put(4, F, 999999)),
+        ('MNG: Max Hearts 40', '心 40 颗', gamedata(at, INT) + add(F, value_at(MAX_LIFE)) + put(4, F, 160) +
+         player_part(at, PART_LIFE) + life_guard + load(F, 0x1838) + add(F, 8) + put(4, F, 160) + end() * 2),
+        ('MNG: Max Stamina (3 Wheels)', '精力 3 圈', gamedata(at, FLOAT) + add(F, value_at(MAX_STAMINA)) + put(4, F, 0x453B8000)),
+        ('MNG: Max Battery', '电池最大', gamedata(at, FLOAT) + add(F, value_at(MAX_ENERGY)) + put(4, F, 0x473B8000)),
+        ('MNG: Weapon Slots 20', '武器栏 20 格', gamedata(at, INTARRAY) + load(F, intarray(WEAPON_SLOTS)) + put(4, F, 20)),
+        ('MNG: Bow Slots 14', '弓栏 14 格', gamedata(at, INTARRAY) + load(F, intarray(BOW_SLOTS)) + put(4, F, 14)),
+        ('MNG: Shield Slots 20', '盾栏 20 格', gamedata(at, INTARRAY) + load(F, intarray(SHIELD_SLOTS)) + put(4, F, 20)),
+        ('MNG: All Materials 999', '所有材料 999', fill_stock(at, MATERIALS, 510, 999)),
+        ('MNG: All Zonai Devices 999', '所有左纳乌装置 999', fill_stock(at, DEVICES, 60, 999)),
+        ('MNG: Attack Up Lv3 (30 min)', '攻击力提升 Lv3（30 分钟）', buff(at, 14, 3)),
+        ('MNG: Defense Up Lv3 (30 min)', '防御力提升 Lv3（30 分钟）', buff(at, 26, 3)),
+        ('MNG: Current Meal Effect Top Level (30 min)', '当前料理效果升到最高级（30 分钟）', current_buff_top(at)),
+        ('MNG: Add Master Sword', '加大师之剑', add_items(at, WEAPON_NAMES, ['Weapon_Sword_070'], 20, WEAPON_SLOTS, WEAPON_LIFE, [40])),
+        ('MNG: Add Hylian Shield', '加海利亚之盾', add_items(at, SHIELD_NAMES, ['Weapon_Shield_030'], 20, SHIELD_SLOTS, SHIELD_LIFE, [800])),
+        ("MNG: Add Demon King's Bow", '加魔王弓', add_items(at, BOW_NAMES, ['Weapon_Bow_166'], 14, BOW_SLOTS, BOW_LIFE, [42])),
     ]
     for k, names in enumerate(ARMOR_SETS):
-        rows.append((f'MNG: Add Armor Set {k + 1}', f'加护甲（第 {k + 1} 组）', add_items(ARMOR_NAMES, names, ARMOR_PLACES)))
+        rows.append((f'MNG: Add Armor Set {k + 1}', f'加护甲（第 {k + 1} 组）', add_items(at, ARMOR_NAMES, names, ARMOR_PLACES)))
     rows += [
-        ('MNG: Autobuild Without Zonaite', '究极手蓝图不花材料', patch(AUTOBUILD)),
+        ('MNG: Autobuild Without Zonaite', '究极手蓝图不花材料', patch(at['autobuild'])),
         ('MNG: Zonai Devices and Autobuild in Shrines', '神庙里也能用左纳乌装置和蓝图',
-         patch(SHRINE) + gamedata(BOOL) + add(F, bool_at(CAPSULE_ALLOWED)) + put(1, F, 1)),
+         patch(at['shrine']) + gamedata(at, BOOL) + add(F, bool_at(CAPSULE_ALLOWED)) + put(1, F, 1)),
     ]
     return rows
 
 
-def cheat_text():
+def cheat_text(at=None):
     out = []
-    for name, _, words in cheats():
+    for name, _, words in cheats(at):
         assert len(words) <= 0x400, f'{name}: {len(words)} words, more than a cheat may have (cheat_vm.h CHEAT_MAX_WORDS)'
         out.append(f'[{name}]')
         out += [' '.join(words[i:i + 4]) for i in range(0, len(words), 4)]
@@ -254,13 +279,20 @@ def c_string(s): return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
 def header():
+    """One build's cheats in each app: the NS2 Edition's under GAME_TOTK2 (its own runtime build), 1.4.3's otherwise; the
+    same names, so one table of Chinese names."""
     lines = ['/* Written by games/totk/scripts/make_mng_cheats.py (where every number comes from is there); do not edit. */',
-             '#pragma once', '', f'#define MNG_CHEATS_BID "{BID}"',
-             "/* MacNativeGames' own cheats for 1.4.3, in the Atmosphère cheat format: the 金手指 page lists them first. */",
-             'static const char mng_cheats_text[] =']
-    lines += ['    ' + c_string(l + '\n') .replace('\n', '\\n') for l in cheat_text().split('\n')]
-    lines[-1] += ';'
-    lines += ['/* Their Chinese names (shown when the UI is Chinese). */',
+             '#pragma once', '']
+    tk2, v143 = BUILDS['tk2'], BUILDS['v143']
+    assert [n for n, _, _ in cheats(tk2)] == [n for n, _, _ in cheats(v143)]
+    for k, at in enumerate((tk2, v143)):
+        lines += [f'#if defined({at["define"]})' if k == 0 else '#else',
+                  f'#define MNG_CHEATS_BID "{at["bid"]}"',
+                  f"/* MacNativeGames' own cheats for {at['game']}, in the Atmosphère cheat format: the 金手指 page lists them first. */",
+                  'static const char mng_cheats_text[] =']
+        lines += ['    ' + c_string(l + '\n').replace('\n', '\\n') for l in cheat_text(at).split('\n')]
+        lines[-1] += ';'
+    lines += ['#endif', '/* Their Chinese names (shown when the UI is Chinese). */',
               'static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {']
     lines += [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats()]
     lines += ['};', '']
@@ -271,9 +303,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--check', action='store_true')
     ap.add_argument('--text', action='store_true')
+    ap.add_argument('--build', choices=sorted(BUILDS), default='v143', help='with --text: whose cheats')
     a = ap.parse_args()
     if a.text:
-        sys.stdout.write(cheat_text())
+        sys.stdout.write(cheat_text(BUILDS[a.build]))
         return 0
     want = header()
     if a.check:

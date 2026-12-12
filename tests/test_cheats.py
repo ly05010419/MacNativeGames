@@ -83,23 +83,26 @@ class TheTwoZeldaGames(unittest.TestCase):
     def test_the_download_names_the_build(self):
         """One source per binary: the build id once, every other % doubled; Breath of the Wild's name the binary's version."""
         sources = re.findall(r'#define SETTINGS_CHEATS_SOURCE "([^"]+)"', game_text(self.GAME))
-        self.assertEqual(len(sources), 3)                              # Tears of the Kingdom, BotW 1.9.0, BotW 1.6.0
+        self.assertEqual(len(sources), 4)                              # Tears of the Kingdom, BotW 1.9.0, BotW 1.6.0, the NS2 Edition
         for source in sources:
             self.assertEqual(source.count('%s'), 1)
             self.assertEqual(len(re.findall(r'%(?!%|s)', source.replace('%%', ''))), 0)
         self.assertIn('v1.9.0_', sources[1])
         self.assertIn('v1.6.0_', sources[2])
+        self.assertEqual(sources[3], sources[0])   # the NS2 Edition asks the same collection for its own build
 
     def test_built_into_the_zelda_binaries_only(self):
         lines = [l for l in game_text(MAKEFILE).splitlines() if l.startswith('\txcrun clang') and 'runtime/loader.c' in l]
         with_cheats = [l for l in lines if 'runtime/cheats.c runtime/cheat_vm.c' in l]
-        self.assertEqual(len(with_cheats), 5)                          # 1.0.0 / 1.2.1 / 1.4.3, BotW 1.6.0 / 1.9.0
+        self.assertEqual(len(with_cheats), 6)                          # 1.0.0 / 1.2.1 / 1.4.3, BotW 1.6.0 / 1.9.0, the NS2 Edition
         self.assertEqual(sum('GAME_BOTW=1' in l for l in with_cheats), 2)
-        self.assertTrue(all('GAME_NS2' not in l for l in with_cheats))
+        ns2 = [l for l in with_cheats if 'GAME_NS2' in l]
+        self.assertEqual(len(ns2), 1)                                  # of the Switch 2 games only the Edition (no Bananza, Pokopia)
+        self.assertIn('-DGAME_TOTK2=1', ns2[0])
 
     def test_the_rewrite_record_for_both(self):
         build = game_text((ROOT/'build_app.py'))
-        self.assertIn("if game not in ('totk', 'botw'):", build[build.index('def write_rewritten_words('):])
+        self.assertIn("if game not in ('totk', 'botw', 'tk2'):", build[build.index('def write_rewritten_words('):])
 
     def test_no_pop_up_menu_on_the_pages(self):
         """A pop-up menu runs its own loop on the main thread: the window's close waited for a mouse pick (2026-12-05,
@@ -126,7 +129,7 @@ class TheEngine(unittest.TestCase):
         """An iPhone's code is a signed file's shared pages: no cheat may write it (loader.c)."""
         self.assertIn('#if !TARGET_OS_IPHONE', self.src.split('\n#include "runtime.h"')[0])
         loader = game_text((ROOT/'games/totk/runtime/loader.c'))
-        self.assertEqual(loader.count('#if (defined(GAME_TOTK) || defined(GAME_BOTW)) && !TARGET_OS_IPHONE'), 2)
+        self.assertEqual(loader.count('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'), 2)
 
     def test_the_runtime_patches_are_seen_around_them(self):
         loader = game_text((ROOT/'games/totk/runtime/loader.c'))
@@ -162,7 +165,8 @@ class TheEngine(unittest.TestCase):
         shared = game_text((ROOT/'shared/runtime/input_file.h'))
         self.assertIn('sscanf(line, "cheat %u %u %n"', shared)
         call = shared[shared.index('sscanf(line, "cheat %u %u %n"'):]
-        self.assertLess(call.index('#if (defined(GAME_TOTK) || defined(GAME_BOTW)) && !TARGET_OS_IPHONE'), call.index('runtime_cheats_set('))   # every other game: none
+        self.assertLess(call.index('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'),
+                        call.index('runtime_cheats_set('))   # every other game: none
         self.assertNotIn('__attribute__((weak)) int runtime_cheats_set', shared)   # a definition here clashes with the probes' stubs
 
     def test_an_express_update_writes_the_build_id_too(self):
@@ -675,7 +679,66 @@ class TheAppsOwnCheats(unittest.TestCase):
     def test_probe(self):
         out = subprocess.run(['make', '-s', '-C', str(ROOT/'games/totk'), 'probe-mng-cheats'], capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertIn('"failures":0', out.stdout)
+        for build in ('277178B7DBA1B6D4', '6FC84352F8FF2990'):   # 1.4.3, then the NS2 Edition (GAME_TOTK2)
+            self.assertIn(f'"build":"{build}","cheats":26,', out.stdout)
+        self.assertEqual(out.stdout.count('"failures":0'), 2)
+
+
+class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
+    """The 金手指 page on the NS2 Edition (user 2026-12-12: "ns2的 王国 要和ns1一样都有"): its own build's cheats (BUILDS['tk2'],
+    addresses matched from 1.4.3's code and read in its running game), under GAME_TOTK2 in the same header; its runtime
+    links the engine; its app gets the rewrite record (build_app.write_rewritten_words, carried in games/totk2)."""
+    SCRIPT = ROOT/'games/totk/scripts/make_mng_cheats.py'
+
+    def text(self, build):
+        out = subprocess.run([sys.executable, '-B', str(self.SCRIPT), '--text', '--build', build], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout
+
+    def test_its_own_addresses_and_words(self):
+        tk2, v143 = self.text('tk2'), self.text('v143')
+        self.assertNotEqual(tk2, v143)
+        self.assertEqual(re.findall(r'^\[(.*)\]$', tk2, re.M), re.findall(r'^\[(.*)\]$', v143, re.M))
+        words = tk2.split()
+        self.assertIn('03C21540', words)   # GameData manager
+        self.assertIn('03C253C0', words)   # PlayerComponent list head
+        self.assertNotIn('03AD66B0', words)
+        self.assertNotIn('03ADA4E0', words)
+        for site, retail in (('006A6684', 'B9404808'), ('01DBEB94', '940DE2F6'), ('01D7C610', '979270B4'), ('02226D64', '977FC6DF'),
+                             ('007C6068', '97E94A1E')):   # each code write behind its own retail word
+            i = words.index(site, words.index('14050000'))
+            self.assertEqual(words[i + 1], retail, site)
+        for i, w in enumerate(words):
+            if w == '04000000':
+                self.assertEqual(words[i - 3:i - 1], ['14050000', words[i + 1]], f'code write at word {i} without its check')
+
+    def test_the_header_picks_the_build(self):
+        header = (ROOT/'games/totk/runtime/cheats_mng.h').read_text()
+        tk2 = header.index('#if defined(GAME_TOTK2)')
+        self.assertLess(tk2, header.index('#define MNG_CHEATS_BID "6FC84352F8FF2990"'))
+        self.assertLess(header.index('#define MNG_CHEATS_BID "6FC84352F8FF2990"'), header.index('#else'))
+        self.assertLess(header.index('#else'), header.index('#define MNG_CHEATS_BID "277178B7DBA1B6D4"'))
+
+    def test_the_runtime_page_and_record(self):
+        make = (ROOT/'games/totk/Makefile').read_text()
+        link = next(l for l in make.splitlines() if '-DGAME_TOTK2=1 -DGAME_NS2=1 -Ibuild' in l and 'runtime/loader.c' in l)
+        self.assertIn('runtime/cheats.c runtime/cheat_vm.c', link)
+        settings = (ROOT/'games/totk/runtime/settings_game.h').read_text()
+        block = settings[settings.index('#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE'):]
+        block = block[:block.index('#endif')]
+        self.assertIn('#define SETTINGS_HAS_CHEATS 1', block)
+        self.assertIn('#define SETTINGS_CHEATS_SOURCE', block)
+        import build_app
+        self.assertEqual(build_app.carried_rewritten_words('tk2'), ROOT/'games/totk2/assets/rewritten-words/tk2.bin')
+        src = (ROOT/'build_app.py').read_text()
+        self.assertIn("if game not in ('totk', 'botw', 'tk2'):", src)
+        # the loader starts the engine (and the input file's "cheat" command reaches it) on the Edition too: a GAME_NS2 build
+        # leaves GAME_TOTK unset (run k2-cheats, 2026-12-12: linked but never started, no "[cheats]" line)
+        guard = '#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'
+        loader = (ROOT/'games/totk/runtime/loader.c').read_text()
+        self.assertIn(guard + '\n /* cheats.c:', loader)
+        self.assertIn(guard + '\n if(!strcmp(argv[2],"boot"))runtime_cheats_start();', loader)
+        self.assertIn(guard + '\n            runtime_cheats_set(', (ROOT/'games/totk/runtime/input_file.h').read_text())
 
 
 if __name__ == '__main__':
