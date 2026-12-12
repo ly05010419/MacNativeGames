@@ -19828,6 +19828,38 @@ static int mfxup_draw(NvProg *pr) {
     return 0;
 }
 #include "nvn_cube_group.h"
+#ifdef GAME_OOT
+#include "oot_ui_cover.h"
+/* 1: this UI draw is a quad over the whole 16:9 layout (oot_ui_cover.h), so it keeps the canvas instead of being squeezed
+   into the middle 16:9. TOTK_UI_COVER_WIDE=0 squeezes it as before; TOTK_UW_CATALOG=1 logs each kind once. */
+static int oot_ui_keeps_canvas(NvProg *pr, const p_draw_idx *di) {
+    static int off = -1; if (off < 0) { const char *e = getenv("TOTK_UI_COVER_WIDE"); off = e && !strcmp(e, "0"); }
+    NvShader *vs = pr ? pr->sh[0] : nil, *fs = pr ? pr->sh[1] : nil; vfmt_desc fmt;
+    if (off || !vs || !fs || !di || di->count != OOT_UI_INDICES || S.nattr != 2 || S.attr[0].stream != 0 || S.stream[0].stride != OOT_UI_STRIDE ||
+        S.vbuf[0].size != OOT_UI_VERTS * OOT_UI_STRIDE || !S.vbuf[0].address || !vfmt_describe(S.attr[0].fmt, &fmt) || fmt.n < 2 ||
+        S.attr[0].offset + fmt.n * fmt.size > OOT_UI_STRIDE) return 0;
+    const p_bind_buf *cb = NULL, *sb = NULL;   // the projection: the constant buffer with the lowest number; the pane: the only storage block
+    for (int i = 0, low = 16; i < vs->rf.nb; i++) { const nvn_rbind *b = &vs->rf.b[i];
+        if (b->kind == NVN_RB_CBUF && b->reg >= 0 && b->reg < low) { low = b->reg; cb = &S.ubo[0][low]; }
+        else if (b->kind == NVN_RB_SBUFP && b->reg >= 0 && b->reg < 16) { if (sb) return 0; sb = &S.ssbo[0][b->reg]; } }
+    float pane[OOT_UI_PANE_FLOATS], proj[16], v[OOT_UI_VERTS][4], box[4]; uint8_t raw[OOT_UI_VERTS * OOT_UI_STRIDE];
+    if (!cb || !sb || !cb->addr || !sb->addr || cb->size < sizeof proj || sb->size < sizeof pane) return 0;
+    pend_materialize(S.vbuf[0].address, raw, sizeof raw, 0); pend_materialize(sb->addr, (uint8_t *)pane, sizeof pane, 0); pend_materialize(cb->addr, (uint8_t *)proj, sizeof proj, 0);
+    for (int i = 0; i < OOT_UI_VERTS; i++) for (int c = 0; c < 4; c++) v[i][c] = c < fmt.n ? (float)va_get(raw + i * OOT_UI_STRIDE + S.attr[0].offset, &fmt, c) : c == 3;
+    const int told = oot_ui_quad_box(v, OOT_UI_VERTS, pane, proj, box), keep = told && oot_ui_covers(pane, box);
+    static int cat = -1; if (cat < 0) { const char *e = getenv("TOTK_UW_CATALOG"); cat = e && strcmp(e, "0"); }
+    if (cat && (keep || !told || (box[1] - box[0] > 1 && box[3] - box[2] > 1))) {   // the covers and whatever else is large
+        static uint64_t seen[128]; static int nseen; const uint64_t h = ghost_tex(); const int tid = (int)(h & 0xfffff);
+        const tex_t *t = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid].t : NULL;
+        uint64_t k = strtoull([[@(fs->key) substringToIndex:8] UTF8String], NULL, 16) << 32 ^ (uint64_t)(t ? t->d.width : 0) << 16 ^ (t ? t->d.height : 0) ^ (uint64_t)keep << 63 ^ (uint64_t)told << 62;
+        int known = 0; for (int i = 0; i < nseen; i++) known |= seen[i] == k;
+        if (!known && nseen < 128) { seen[nseen++] = k;
+            MLOG("[uw-oot] F%llu vs %.8s fs %.8s tex %ux%u told %d kept %d box %.3f..%.3f x %.3f..%.3f size %g x %g attr0 fmt %#x+%u", (unsigned long long)atomic_load(&g_cur_frame), vs->key, fs->key,
+                 t ? t->d.width : 0, t ? t->d.height : 0, told, keep, box[0], box[1], box[2], box[3], pane[28], pane[29], S.attr[0].fmt, (unsigned)S.attr[0].offset); }
+    }
+    return keep;
+}
+#endif
 #ifndef GAME_BOTW
 /* TOTK only (PR #990; Breath of the Wild's UI is not measured with it and keeps the squeeze as it was): on a screen wider
    than 16:9, what uw_ui_squeeze squeezed into the middle 16:9 is looked at once more by where its nn::ui2d quad lands
@@ -19838,6 +19870,9 @@ static int mfxup_draw(NvProg *pr) {
 static void totk_uw_wide_ui(NvProg *pr, const p_draw *dw, const p_draw_idx *di, NSUInteger tw, NSUInteger th,
                             double *pux, double *puy, int *pedge, int *pworld, int *map_screen) {
     double ux = *pux, uy = *puy; int edge = 0, world = 0; (void)th;
+#ifdef GAME_OOT
+    if ((ux != 1 || uy != 1) && oot_ui_keeps_canvas(pr, di)) { *pux = *puy = 1; return; }   // the curtain of a scene change (oot_ui_cover.h)
+#endif
     if ((ux != 1 || uy != 1) && dw && dw->count == 4 && S.nattr == 2 && S.stream[0].stride == 20 && ui_covers_layout()) ux = uy = 1;   // a backdrop keeps the canvas
     if (ux != 1 || uy != 1) {   // a TOTK backdrop keeps the canvas: by where its quad lands, or else by the scene picture it samples
         static int off = -1; if (off < 0) { const char *e = getenv("TOTK_UI_COVER_WIDE"); off = e && !strcmp(e, "0"); }
