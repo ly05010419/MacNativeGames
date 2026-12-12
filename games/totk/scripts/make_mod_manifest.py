@@ -36,7 +36,8 @@ import struct
 import sys
 
 VERSIONS = ('v0', 'v121', 'v143')
-APP_VERSIONS = VERSIONS + ('botw160', 'botw190')   # the folders an app's RomFS can sit in (VERSIONS: Tears of the Kingdom only)
+APP_VERSIONS = VERSIONS + ('botw160', 'botw190', 'tk2')   # the folders an app's RomFS can sit in (VERSIONS: Tears of the Kingdom only;
+# tk2: its Nintendo Switch 2 Edition, the 1.4.3 data with its own platform's files beside them)
 CHUNK = 8 << 20
 # Windows/macOS droppings that mod managers (TKMM, Ryujinx output folders) leave in a RomFS tree: never a game file.
 JUNK = {'desktop.ini', 'thumbs.db', '.ds_store'}

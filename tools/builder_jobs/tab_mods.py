@@ -96,6 +96,8 @@ TEXT = {
     'invalid.only_adds': ('Not valid: it replaces no file of the game, it only adds files (is its folder one level off, '
                           'or is it for another game?).',
                           '无效：它没有替换游戏的任何文件，只是新增文件（是不是文件夹差了一层，或者是别的游戏的？）。'),
+    'invalid.all_unread': ("Not valid here: every file it changes is the Switch 1 game's version of one the Nintendo Switch 2 "
+                           'Edition reads its own version of.', '这里无效：它改的文件都是 Switch 1 版的，NS2 版读的是这些文件它自己的版本。'),
     'invalid.all_taken': ('Not valid here: everything it changes the app already replaces; it needs a build with this '
                           'mod (build_app.py --mod).',
                           '这里无效：它改的文件 App 自己都已替换；要带这个模组打包（build_app.py --mod）。'),
@@ -116,6 +118,11 @@ TEXT = {
     'code.other_build': ('Code patches for another build of the game: not usable here.', '代码补丁是给游戏另一个版本的：这里用不了。'),
     'code.not_for_game': ('Code patches (exefs/) are not supported for Breath of the Wild: only the romfs/ part is used.',
                           '旷野之息不支持代码补丁（exefs/）：只用 romfs/ 部分。'),
+    'code.not_for_game.tk2': ("Code patches (exefs/) are for the Switch 1 game's program, not the Nintendo Switch 2 Edition's: only "
+                              'the romfs/ part is used.', '代码补丁（exefs/）是给 Switch 1 版程序的，不是 NS2 版的：只用 romfs/ 部分。'),
+    'unread': ('The game reads its own version of these files, not these: {paths}', '游戏读的是这些文件它自己的版本，不读这些：{paths}'),
+    'unread.tk2': ("The Nintendo Switch 2 Edition reads its own version of these files, not the Switch 1 game's: they do nothing "
+                   'there: {paths}', 'NS2 版读的是这些文件它自己的版本，不读 Switch 1 版的：在这里不起作用：{paths}'),
     'code.unchecked': ('Code patches (an .ips) whose build cannot be checked here: build_app.py checks them when it '
                        'merges them.', '代码补丁（.ips）在这里查不出是给哪个版本的：build_app.py 合进去时会检查。'),
     'code.whole_module': ('A whole replacement main (exefs/main): it cannot be merged, a patch is needed (.pchtxt or .ips).',
@@ -287,6 +294,8 @@ def _details(mod, outdated, game=''):
         lines.append(say('other_ignored'))
     if v.taken:
         lines.append(say('taken', paths=', '.join(v.taken[:3])))
+    if v.unread:
+        lines.append(say(_for('unread', game), paths=', '.join(v.unread[:3])))
     if v.code != 'none':
         lines.append(say(_for(f'code.{v.code}', game)))
     lines += [say(f'notes.{n}') for n in mod.notes]

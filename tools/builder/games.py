@@ -323,7 +323,7 @@ PAGE_GAMES = {**GAMES, OOT.id: OOT, TK2.id: TK2, FEFW.id: FEFW, ACNH.id: ACNH, E
 # diagnostics itself (games/oot/app/launcher.m).
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'botw': ('settings', 'mods', 'controls', 'storage', 'saves'),
-         'tk2': ('settings', 'controls', 'storage', 'saves'),   # the Switch 1 game's pages; Mods to come (2026-12-12)
+         'tk2': ('settings', 'mods', 'controls', 'storage', 'saves'),   # the Switch 1 game's pages (2026-12-12)
          'oot': ('mods', 'controls', 'storage', 'saves'),   # Mods: RomFS mods and code patches (2026-12-04)
          'fefw': ('controls', 'storage', 'saves'),
          'acnh': ('controls', 'storage', 'saves'),

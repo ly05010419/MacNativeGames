@@ -34,10 +34,29 @@ KEY_FILES = {'oot': 'games/oot/assets/expected-v131072.json'}
 KEY_COMMENT = 'Signed 32-bit offset tables added in TOTK 1.4.3'
 
 
+# The Nintendo Switch 2 Edition (tk2) reads its own platform's files: its main names
+# System/Resource/ResourceSizeTable.%s.%s.Nin_Ounce_NVN2.rsizetable (and Pack/Bootup.Nin_Ounce_NVN2.pack, ...), never the
+# Switch 1 game's Nin_NX_NVN ones, though its RomFS holds them too (its 1.4.3 NX table is the Switch 1 game's, record for
+# record: 379,283 hash records; its own has 379,228, 363,192 of the 377,580 both have the same size, 13,996 larger).
+PLATFORMS = {'tk2': ('.Nin_NX_NVN.', '.Nin_Ounce_NVN2.')}   # version: (the platform the mods are made for, the one it reads)
+
+
+TABLE = re.compile(r'^System/Resource/ResourceSizeTable\.Product\.[^/]*\.rsizetable\.zs$')   # restbl_merge.TABLE
+
+
+def unread_on(version, index, paths):
+    """The mod paths a game does not read (PLATFORMS): the mods' platform's files whose twin of the game's own platform is
+    in its RomFS index. Size tables are carried (restbl_merge.carry_into), never unread."""
+    if version not in PLATFORMS:
+        return []
+    made_for, reads = PLATFORMS[version]
+    return [p for p in paths if made_for in p and not TABLE.match(p) and p.replace(made_for, reads) in index]
+
+
 @dataclass(frozen=True)
 class Validation:
     valid: bool
-    reason: str = ''        # '' or: misspelt, other_version, only_adds, all_taken, no_romfs, no_app_romfs
+    reason: str = ''        # '' or: misspelt, other_version, only_adds, all_taken, all_unread, no_romfs, no_app_romfs
     replaced: int = 0
     added: int = 0
     taken: tuple = ()       # paths the app replaces itself: they need a build with this mod
@@ -45,7 +64,8 @@ class Validation:
     code: str = 'none'      # none, ok, other_build, unchecked, whole_module
     versions: tuple = ()    # S5.5: the other versions its versioned files are for ('1.1.0', ...)
     other_ignored: bool = False     # S5.5: it also holds files for other versions, which the game ignores
-    rules: int = 0          # RULES when it was made; 0 for a validation stored before S5.5
+    rules: int = 0
+    unread: tuple = ()      # files the game does not read (unread_on: the Nintendo Switch 2 Edition's twins)          # RULES when it was made; 0 for a validation stored before S5.5
 
 
 def game_tree(repo, version=''):
@@ -124,8 +144,9 @@ def code_check(repo, version, exefs):
     exefs = Path(exefs)
     if not exefs.is_dir():
         return 'none'
-    if version.startswith('botw'):
-        return 'not_for_game'                        # S9.2: code mods are merged for Tears of the Kingdom only
+    if version.startswith('botw') or version == 'tk2':
+        return 'not_for_game'                        # S9.2: code mods are merged for Tears of the Kingdom only, and for the
+                                                     # Switch 1 game's main: the Nintendo Switch 2 Edition's is another program
     if (exefs / 'main').is_file():
         return 'whole_module'                        # S5.4 R3: mod_exefs refuses a whole replacement main
     key = main_key(repo) if version == 'v143' else other_key(repo, version)
@@ -274,16 +295,20 @@ def validate(repo, app, version, mod_dir):
     found = _found(repo, app, version, romfs)
     added, replaced = len(found.added), len(found.lines) - len(found.added)
     taken, misspelt = tuple(sorted(found.taken)), tuple(name for name, _ in found.misspelt)
-    versions, ignored = other_versions(romfs, tools(repo, version)[0].read_index(index))
+    names = tools(repo, version)[0].read_index(index)
+    versions, ignored = other_versions(romfs, names)
+    unread = tuple(unread_on(version, names, (line.split('\t', 1)[0] for line in found.lines
+                                              if line.split('\t', 1)[0] not in found.added)))
+    replaced -= len(unread)
     if misspelt:
         reason = 'misspelt'
     elif versions:
         reason = 'other_version'
     elif replaced == 0:
-        reason = 'all_taken' if taken else 'only_adds'
+        reason = 'all_unread' if unread else 'all_taken' if taken else 'only_adds'
     else:
         reason = ''
-    return Validation(not reason, reason, replaced, added, taken, misspelt, code, versions, ignored, RULES)
+    return Validation(not reason, reason, replaced, added, taken, misspelt, code, versions, ignored, RULES, unread)
 
 
 def recheck(repo, app, version, load):

@@ -32,7 +32,8 @@ from tools.builder import game_state, mod_botw, mod_shared, mod_tkmm, mod_tools,
 MARKER, STATE, IMPORTED = '.made-by-builder', 'library.json', 'installed-before-the-builder'
 ICONS = 'builder-button-icons'      # E6 S6.3: the builder's icons mod, reserved, always last (its size table wins)
 CLARITY = 'builder-clarity'         # the 画面清晰度 mod (clarity_mod), reserved
-TITLE_IDS = {'v143': '0100F2C0115B6000', 'botw190': '01007EF00011E000', 'oot': '0400486024DEC000'}
+# tk2: the Nintendo Switch 2 Edition plays the Switch 1 game's data, and the mods players have sit under its title
+TITLE_IDS = {'v143': '0100F2C0115B6000', 'botw190': '01007EF00011E000', 'oot': '0400486024DEC000', 'tk2': '0100F2C0115B6000'}
 MARGIN = 1 << 30                    # free space kept beyond the composed size
 COPY_S = 1800.0
 
@@ -150,14 +151,14 @@ def revalidate(repo, app, version, library, ids=None):
     for mod_id in ids or list(library.state['order']):
         v = mod_tools.validate(repo, app, version, library.path(mod_id))
         library.state['validation'][mod_id] = v.__dict__ | {'taken': list(v.taken), 'misspelt': list(v.misspelt),
-                                                            'versions': list(v.versions)}
+                                                            'versions': list(v.versions), 'unread': list(v.unread)}
         if not v.valid and mod_id in library.state['enabled']:
             library.state['enabled'].remove(mod_id)
 
 
 def validation(library, mod_id):
     data = dict(library.state['validation'].get(mod_id) or {'valid': False, 'reason': 'unchecked'})
-    for key in ('taken', 'misspelt', 'versions'):
+    for key in ('taken', 'misspelt', 'versions', 'unread'):
         data[key] = tuple(data.get(key, ()))
     return mod_tools.Validation(**data)
 
@@ -334,6 +335,8 @@ def apply(repo, spec, app, version, library, data_dir, stage=False):
         if mod_tkmm.TOTK.match(version):             # several size tables: one, merged (issue #2510)
             try:
                 lines = restbl_merge.merge_into(repo, app, version, sources, staging / 'romfs')
+                # the Nintendo Switch 2 Edition reads its own platform's table: the mods' changes carried into it
+                lines += restbl_merge.carry_into(repo, app, version, staging / 'romfs')
             except restbl_merge.TableError as e:
                 return ApplyResult(False, 'table_failed', (str(e),))
         library.load.parent.mkdir(parents=True, exist_ok=True)

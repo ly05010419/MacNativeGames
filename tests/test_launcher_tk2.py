@@ -173,7 +173,7 @@ if __name__ == '__main__':
 class Pages(unittest.TestCase):
     """Its card's pages besides building (2026-12-12, user: "ns2的 王国 要和ns1一样都有"): the Switch 1 game's Settings,
     Controls, Storage and Saves over its own folder TOTK2/, never the Switch 1 app's TOTK/."""
-    PAGES = ('settings', 'controls', 'storage', 'saves')
+    PAGES = ('settings', 'mods', 'controls', 'storage', 'saves')
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

@@ -68,6 +68,59 @@ def merge_into(repo, app, version, sources, romfs):
     return lines
 
 
+PLATFORMS = mod_tools.PLATFORMS   # version: (the platform the mods are made for, the one the game reads)
+
+
+def _carried(game_from, game_to, mods_from):
+    """{key: size} of the game's own table (game_to) with what the mods changed in the other one carried over: a record the
+    mods grow grows by as much (the game's own reservation of it kept, the mods' growth added), one they add is added
+    (or kept at its size here when larger), nothing shrinks; game_from is the game's own other table, mods_from the mods'."""
+    out = dict(game_to)
+    for key, size in mods_from.items():
+        own = game_from.get(key)
+        if own is None:
+            out[key] = max(size, out.get(key, 0))
+        elif size > own:
+            out[key] = out[key] + size - own if key in out else size
+    return out
+
+
+def carry(game_from, game_to, mods_from, base=None):
+    """The game's own compressed table (game_to) with the mods' changes of the other platform's carried over (_carried):
+    game_from is the game's own table of that platform, mods_from the composed one. base: the table a mod brought for this
+    platform, which takes the game's place. Compressed as merge() writes."""
+    zstd = _zstd()
+    _, _, from_hash, from_name = parse(zstd.decompress(game_from), "the game's table it was made for")
+    version, width, to_hash, to_name = parse(zstd.decompress(base or game_to), "the game's own table")
+    _, _, mods_hash, mods_name = parse(zstd.decompress(mods_from), "the mods' table")
+    raw = write(version, width, _carried(from_hash, to_hash, mods_hash), _carried(from_name, to_name, mods_name))
+    packed = zstd.compress(raw, level=9)
+    if not _declares_size(packed) or zstd.decompress(packed) != raw:
+        raise TableError('the carried table does not read back the same, or its frame has no content size')
+    return packed
+
+
+def carry_into(repo, app, version, romfs):
+    """Apply's part for a game that reads another platform's table than the mods carry (PLATFORMS): each composed table of
+    the mods' platform carried into the game's own (carry), written beside it in romfs. The lines that say so."""
+    if version not in PLATFORMS:
+        return []
+    made_for, reads = PLATFORMS[version]
+    lines = []
+    folder = Path(romfs) / 'System/Resource'
+    for file in sorted(folder.glob(f'ResourceSizeTable.Product.*{made_for}rsizetable.zs')) if folder.is_dir() else ():
+        path_from = f'System/Resource/{file.name}'
+        path_to = path_from.replace(made_for, reads)
+        game_from, game_to = game_table(repo, app, version, path_from), game_table(repo, app, version, path_to)
+        if game_from is None or game_to is None:
+            continue
+        brought = Path(romfs) / path_to
+        packed = carry(game_from, game_to, file.read_bytes(), brought.read_bytes() if brought.is_file() else None)
+        brought.write_bytes(packed)
+        lines.append(f'{path_to}: what the mods change in {file.name} carried over (the game reads this one)')
+    return lines
+
+
 def is_table(path):
     """Whether a romfs path is a resource size table."""
     return bool(TABLE.match(path))
@@ -111,6 +164,13 @@ def write(version, width, by_hash, by_name):
     return b''.join(out)
 
 
+def _declares_size(packed):
+    """Whether a zstd frame declares its content size (RFC 8878 3.1.1.1.1): a Frame_Content_Size_Flag, or the
+    Single_Segment_Flag, with which a size under 256 takes one byte and the flag stays 0."""
+    descriptor = packed[4]
+    return bool((descriptor >> 6) & 3 or (descriptor >> 5) & 1)
+
+
 def _largest(base, tables):
     merged = dict(base)
     for table in tables:
@@ -126,6 +186,6 @@ def merge(game_table, mod_tables):
     mods = [parse(zstd.decompress(raw), f'mod table {i + 1}') for i, raw in enumerate(mod_tables)]
     raw = write(version, width, _largest(by_hash, [m[2] for m in mods]), _largest(by_name, [m[3] for m in mods]))
     packed = zstd.compress(raw, level=9)
-    if not (packed[4] >> 6) & 3 or zstd.decompress(packed) != raw:
+    if not _declares_size(packed) or zstd.decompress(packed) != raw:
         raise TableError('the merged table does not read back the same, or its frame has no content size')
     return packed

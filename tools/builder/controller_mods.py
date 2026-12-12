@@ -15,7 +15,8 @@ import shutil
 
 from tools.builder import clarity_mod, game_state, icons_mod, mod_add, mod_applied, mod_code, mod_find, mod_library, mod_outfits, mod_tools
 
-LATEST = {'totk': 'v143', 'botw': 'botw190', 'oot': 'oot'}   # oot: Ocarina of Time's RomFS folder (update 131072)
+LATEST = {'totk': 'v143', 'botw': 'botw190', 'oot': 'oot',   # oot: Ocarina of Time's RomFS folder (update 131072)
+          'tk2': 'tk2'}   # the Nintendo Switch 2 Edition's RomFS folder (extracted/tk2)
 LABELS = {'oot': '1.1.1'}         # a version whose folder name is not one of the spec's version keys
 
 

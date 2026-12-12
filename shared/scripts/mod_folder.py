@@ -33,8 +33,8 @@ import time
 def mods_folder(version):
     """<data>/mods/<version>: where the launcher points the game for a player's RomFS mods (runtime/romfs.c,
     TOTK_ROMFS_MODS). <data> is the game's own folder (app/launcher.m, GAME_FOLDER): BotW for Breath of the Wild's
-    versions, TOTK for the others."""
-    game = 'BotW' if version.startswith('botw') else 'TOTK'
+    versions, TOTK2 for the Nintendo Switch 2 Edition's (tk2; never the Switch 1 app's), TOTK for the others."""
+    game = 'BotW' if version.startswith('botw') else 'TOTK2' if version == 'tk2' else 'TOTK'
     return Path.home() / 'Library/Application Support/MacNativeGames' / game / 'mods' / version
 
 
