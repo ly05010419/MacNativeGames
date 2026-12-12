@@ -136,7 +136,7 @@
 #define SETTINGS_GAMEBANANA_CHARACTERS 10051
 #define SETTINGS_GAMEBANANA_MODELS 10047
 #endif
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)
+#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_TOTK2)
 #define SETTINGS_HAS_AA_ROWS 1   /* the effects page's quality row follows the method (settings_aa_rebuild, part 2) */
 #endif
 #include "totk_fps_limit.h"   /* totk_fps_limits: the frame lock choices */
@@ -162,9 +162,8 @@ int dm_gfx_aa_method(void); void dm_gfx_aa_method_set(int method);
 int dm_gfx_fxaa_quality(void); void dm_gfx_fxaa_quality_set(int q);
 #endif
 void nvn_fps_lock_set(int fps);   /* gfx/nvn/hle_nvn.c: the shared totk_fps_limits choices */
-/* The effects page's game-code rows (effects_patch.h): 1.4.3 and its NS2 Edition. Its shader rows (effect switches, AA,
-   sharpening) know 1.4.3's shader keys only: the NS2 Edition's shaders are other code, so there they say "not in this
-   version" (dm_gfx_fx_available is 0). */
+/* The effects page (effects_patch.h's game-code rows and the shader rows): 1.4.3 and its NS2 Edition, whose shader rows
+   (effect switches, AA, sharpening, AO) use its own shaders' keys (totk_fx.h, totk_finish.h, totk_ssao.h; 2026-12-12). */
 #if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
 #define SETTINGS_EFFECTS_PATCHED 1
 #endif
@@ -281,7 +280,7 @@ static void settings_save_frame(void) {
 }
 /* Ambient occlusion (PR #1316): ssao.txt holds off or the strength and radius in percent, read before the guest starts
    because the shaders are patched as they load. The levels the row offers; a hand-written percent is kept too. */
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(TOTK_GAME_V121)
+#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(TOTK_GAME_V121) || defined(GAME_TOTK2)
 #define SETTINGS_SSAO 1
 #endif
 static int settingsSsao;   /* the saved choice: 0 off, else percent */
@@ -304,7 +303,7 @@ static void settings_effects_save(void) {
  for(int i=0;i<dm_gfx_fx_count();i++)if(!dm_gfx_fx_on(i))n+=(size_t)snprintf(line+n,sizeof line-n,"%s%s",n?" ":"",dm_gfx_fx_id(i));
  runtime_setting_save("graphics-effects.txt",n?line:"none","effects");
 }
-#ifdef TOTK_GAME_V143
+#ifdef SETTINGS_EFFECTS_PATCHED   /* inside it: 1.4.3 and the NS2 Edition */
 static void settings_aa_save(void) {
  settings_save_int("graphics-fxaa-quality.txt",dm_gfx_fxaa_quality(),"FXAA quality");
  settings_save_int("graphics-smaa-quality.txt",dm_gfx_smaa_quality(),"SMAA quality");
@@ -321,7 +320,7 @@ static void settings_effects_restore(void) {
  else if(!runtime_lod_scale_locked()&&settings_read_number("graphics-lod.txt",100,10000,&d))runtime_lod_scale_set(d/100);
  if(!runtime_fov_scale_locked()&&settings_read_number("graphics-fov.txt",50,200,&d))runtime_fov_scale_set(d/100);
  if(!runtime_shadow_scale_locked()&&settings_read_number("graphics-shadow.txt",25,800,&d))runtime_shadow_scale_set(d/100);
-#ifdef TOTK_GAME_V143   /* the AA and sharpening rows: 1.4.3's shaders */
+#ifdef SETTINGS_EFFECTS_PATCHED   /* the AA and sharpening rows: 1.4.3's shaders and the NS2 Edition's (totk_finish.h) */
  if(runtime_setting_word("graphics-fxaa.txt",word,sizeof word)&&!strncmp(word,"off",3))dm_gfx_fxaa_set(0);
  int method,sq;
  if(settings_read_int("graphics-aa-method.txt",&method)&&method>=0&&method<=2){
@@ -691,15 +690,6 @@ static TOTKSettingRow *settings_shadow_row(void) {
 }
 static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {
  NSMutableArray<TOTKSettingRow *> *rows=[NSMutableArray arrayWithObjects:settings_fov_row(),settings_distance_row(1),settings_distance_row(0),settings_shadow_row(),nil];
-#ifndef TOTK_GAME_V143   /* the NS2 Edition: the game-code rows; the shader rows know 1.4.3's shaders only */
- NSString *none=settings_text("这个版本没有","Not in this version");
- [rows addObject:settings_fixed(settings_text("抗锯齿方式","Anti-aliasing method"),none)];
- [rows addObject:settings_row(settings_text("景深","Depth of field"),nil,nil,^int{return runtime_dof_on();},^(int v){
-  runtime_dof_set(v);runtime_setting_save("graphics-dof.txt",v?"on":"off","depth of field");})];
- [rows addObject:settings_fixed(settings_text("锐化","Sharpening"),none)];
- for(int i=0;i<dm_gfx_fx_count();i++)if(strcmp(dm_gfx_fx_id(i),"shadow"))[rows addObject:settings_fixed(@(TOTK_UI(dm_gfx_fx_name(i,0),dm_gfx_fx_name(i,1))),none)];
- return rows;
-#else
  /* FXAA (the game's edge smoothing of the 3D picture) and sharpening (FSR 1 RCAS on the 3D picture, not the UI) */
  [rows addObject:settings_row(settings_text("抗锯齿方式","Anti-aliasing method"),@[settings_text("关","Off"),@"FXAA",@"SMAA"],@[@0,@1,@2],
   ^int{return dm_gfx_aa_method();},^(int v){dm_gfx_aa_method_set(v);settings_aa_save();})];
@@ -719,9 +709,10 @@ static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {
   if(!dm_gfx_fx_available(i)){[rows addObject:settings_fixed(t,settings_text("这个版本没有","Not in this version"))];continue;}
   [rows addObject:settings_row(t,nil,nil,^int{return dm_gfx_fx_on(i);},^(int v){dm_gfx_fx_set(i,v);settings_effects_save();})];
  }
+#ifdef TOTK_GAME_V143   /* HDR: not on the NS2 Edition (user 2026-12-11: "hdr 先不做了") */
  if(totk_hdr_available())settings_hdr_rows(rows);
- return rows;
 #endif
+ return rows;
 }
 #else
 static TOTKSettingRow *settings_botw_shadow_row(void);   /* below: Breath of the Wild 1.9.0's, greyed elsewhere */

@@ -49,7 +49,7 @@ class AoSwitch(unittest.TestCase):
         botw190 = branch(table, '#if defined(GAME_BOTW190)', '#else')
         self.assertIn('{"grass", "草", "Grass", {"d0cead9357ae8c7b/9a3f53268b7c3433"}, {0}},', botw190)   # P8: the pair seen
         self.assertIn('{"grass", "草", "Grass", {"33099f8c133950f5"}, {0}},', branch(table, '#else', '#endif'))   # TOTK's unchanged
-        self.assertEqual(table.count('{"grass", '), 2)
+        self.assertEqual(table.count('{"grass", '), 3)   # 1.9.0's, the NS2 Edition's (test_tk2_shader_rows), 1.4.3's
         self.assertIn('FX_GRASS = 2', FX)
         ids = re.findall(r'\{"(\w+)", "', table)
         self.assertEqual(ids[:3], ['ao', 'shadow', 'grass'])   # FX_GRASS = 2 names it, on both sides of the #if
