@@ -52,14 +52,13 @@ static int triggers_wanted(void) {
     if (strcmp(w, "on")) fprintf(stderr, "[triggers] dualsense-triggers.txt: not on or off; on\n");
     return triggerChoice = 1;
 }
-static int bow_state_supported(void) {
-#if defined(GAME_BOTW190) || defined(TOTK_GAME_V143)
-    return 1;
+#if defined(GAME_BOTW190) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
+#define BOW_STATE_SUPPORTED 1
 #else
-    return 0;
+#define BOW_STATE_SUPPORTED 0
 #endif
-}
-#if defined(GAME_BOTW190) || defined(TOTK_GAME_V143)
+static int bow_state_supported(void) { return BOW_STATE_SUPPORTED; }
+#if BOW_STATE_SUPPORTED
 static int bow_read(uint64_t address, void *out, size_t size) {   /* fails instead of faulting on a bad address */
     mach_vm_size_t got = 0;
     return mach_vm_read_overwrite(mach_task_self(), address, size, (mach_vm_address_t)(uintptr_t)out, &got) == KERN_SUCCESS && got == size;
@@ -73,6 +72,10 @@ static int bow_state_now(void) {   /* the bow thread only */
     static BowTotkCache player;
     uint64_t main_base = (uintptr_t)runtime_module_base("main");
     return main_base ? bow_state_totk143(main_base, GAME_ADDR(0x4663f08), GAME_ACTOR_NAME, bow_read, &player) : BOW_UNKNOWN;
+#elif defined(GAME_TOTK2)
+    static BowTotkCache player;
+    uint64_t main_base = (uintptr_t)runtime_module_base("main");
+    return main_base ? bow_state_totk_at(main_base, TOTK2_SCENE_SLOT, TOTK2_SCENE, TOTK2_ACTOR_NAME, bow_read, &player) : BOW_UNKNOWN;
 #else
     return BOW_UNKNOWN;
 #endif
@@ -105,12 +108,62 @@ static void triggers_off(void) {
 void runtime_triggers_release(void) { if (triggerPad) { triggers_off(); usleep(50000); } }
 /* The bow thread: every 10 ms the bow's state and whether the game gets the controllers; the main queue hears of a change.
    A line the first time the state can be read (the world is up), and every 30 s one with the draws that ended, if any;
-   TOTK_TRIGGER_LOG=1 also logs each change of the state. */
+   TOTK_TRIGGER_LOG=1 also logs each change of the state.
+   TOTK_BOW_PROBE=1 (diagnostics, off by default): the thread runs from the start with no DualSense, logs each change of the
+   state and, once a second, the raw chain bow_state_totk143 reads (Tears of the Kingdom), to place a version's offsets. */
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
+static void bow_probe_chain(void) {
+    uint64_t main_base = (uintptr_t)runtime_module_base("main"), module = 0, scene = 0, comps = 0, resident = 0, links = 0;
+    int32_t sc = 0, count = 0;
+#if defined(GAME_TOTK2)
+    const uint64_t slot = TOTK2_SCENE_SLOT, scene_at = TOTK2_SCENE, name_at = TOTK2_ACTOR_NAME;
+#else
+    const uint64_t slot = GAME_ADDR(0x4663f08), scene_at = TOTK_SCENE, name_at = GAME_ACTOR_NAME;
+#endif
+    if (!main_base || !bow_read_u64(bow_read, main_base + slot, &module) || !bow_read_u64(bow_read, module + scene_at, &scene) ||
+        !bow_read(scene + TOTK_SCENE_COUNT, &sc, 4) || !bow_read_u64(bow_read, scene + TOTK_SCENE_COMPONENTS, &comps) ||
+        sc <= TOTK_RESIDENT || !bow_read_u64(bow_read, comps + TOTK_RESIDENT * 8, &resident) ||
+        !bow_read(resident + TOTK_LINK_COUNT, &count, 4) || !bow_read_u64(bow_read, resident + TOTK_LINKS, &links)) {
+        fprintf(stderr, "[bow-probe] chain: module %#llx scene %#llx count %d components %#llx resident %#llx links %d\n",
+                (unsigned long long)module, (unsigned long long)scene, sc, (unsigned long long)comps, (unsigned long long)resident, count);
+        return;
+    }
+    for (int32_t i = 0; i < count && i < 64; i++) {
+        uint64_t actor = bow_totk_link_actor(links, i, bow_read), name = 0, block = 0, state = 0; char text[16] = {0};
+        uint32_t flags = 0; uint8_t byte = 0;
+        if (!actor || !bow_read_u64(bow_read, actor + name_at, &name) || !bow_read(name, text, sizeof text - 1)) continue;
+        if (memcmp(text, "Player", 7)) continue;
+        bow_read(actor + TOTK143_ACTOR_FLAGS, &flags, 4);
+        bow_read_u64(bow_read, actor + TOTK143_PLAYER_BLOCK, &block);
+        if (block) bow_read_u64(bow_read, block + TOTK143_BLOCK_STATE, &state);
+        if (state) bow_read(state + TOTK143_STATE_BYTE, &byte, 1);
+        fprintf(stderr, "[bow-probe] Player at link %d/%d: actor %#llx flags %#x block %#llx state %#llx byte %#x\n", i, count,
+                (unsigned long long)actor, flags, (unsigned long long)block, (unsigned long long)state, byte);
+        return;
+    }
+    fprintf(stderr, "[bow-probe] %d links, no actor named Player at +%#llx\n", count, (unsigned long long)name_at);
+    static int named;   /* once: where link 0's actor keeps pointers to text, to place the name */
+    uint64_t actor = bow_totk_link_actor(links, 0, bow_read);
+    if (actor && !named++) {
+        for (uint64_t at = 0x180; at < 0x300; at += 8) {
+            uint64_t p = 0; char text[24] = {0};
+            if (!bow_read_u64(bow_read, actor + at, &p) || !bow_read(p, text, sizeof text - 1)) continue;
+            int ok = text[0] >= 'A' && text[0] <= 'z';
+            for (int k = 0; ok && text[k]; k++) ok = text[k] >= 0x20 && text[k] < 0x7f;
+            if (ok) fprintf(stderr, "[bow-probe] link 0 actor +%#llx -> \"%s\"\n", (unsigned long long)at, text);
+        }
+    }
+}
+#else
+static void bow_probe_chain(void) {}
+#endif
 static void *bow_watch(void *arg) {
     (void)arg;
     pthread_setname_np("bow-state");
     static const char *names[] = {"unknown", "not drawn", "drawn", "paused"};
-    BOOL found = NO, log = getenv("TOTK_TRIGGER_LOG") != NULL;
+    const BOOL probe = getenv("TOTK_BOW_PROBE") != NULL;
+    BOOL found = NO, log = getenv("TOTK_TRIGGER_LOG") != NULL || probe;
+    uint64_t probeAt = 0;
     int last = BOW_UNKNOWN, lastInput = 1;
     unsigned draws = 0; uint64_t since = 0, longest = 0, logAt = runtime_now_ns();
     for (;;) {
@@ -127,6 +180,7 @@ static void *bow_watch(void *arg) {
             last = state; lastInput = input;
             dispatch_async(dispatch_get_main_queue(), ^{ bowState = state; gameInput = input; triggers_r2(NO); });
         }
+        if (probe && t - probeAt >= 1000000000ull) { probeAt = t; bow_probe_chain(); }
         if (t - logAt >= 30000000000ull) {
             if (draws) fprintf(stderr, "[triggers] last 30 s: bow drawn %u times, longest %.1f s\n", draws, longest / 1e9);
             draws = 0; longest = 0; logAt = t;
@@ -149,6 +203,21 @@ static void triggers_watch(void) {   /* main queue, every 250 ms */
         fprintf(stderr, "[triggers] %s mode %ld status %ld arm %.2f pressed %.2f\n", i ? "R2" : "L2", now[0], now[1], t[i].armPosition, t[i].value);
     }
 }
+/* The bow thread, once (a DualSense's first attach, or TOTK_BOW_PROBE at start). */
+static void bow_thread_start(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pthread_t thread; pthread_attr_t attr;
+        pthread_attr_init(&attr); pthread_attr_set_qos_class_np(&attr, QOS_CLASS_UTILITY, 0);
+        int r = pthread_create(&thread, &attr, bow_watch, NULL);
+        pthread_attr_destroy(&attr);
+        if (r) fprintf(stderr, "[triggers] the bow thread could not start (%d): R2 stays slack\n", r);
+        else pthread_detach(thread);
+    });
+}
+__attribute__((constructor)) static void bow_probe_start(void) {
+    if (getenv("TOTK_BOW_PROBE") && bow_state_supported()) { fprintf(stderr, "[bow-probe] on: the bow thread runs without a DualSense\n"); bow_thread_start(); }
+}
 static void triggers_apply(GCController *c, const char *name) {   /* main queue */
     if (![c.extendedGamepad isKindOfClass:GCDualSenseGamepad.class] || !triggers_wanted()) return;
     if (!bow_state_supported()) { fprintf(stderr, "[triggers] %s: no bow state for this game version; triggers left alone\n", name); return; }
@@ -167,12 +236,7 @@ static void triggers_apply(GCController *c, const char *name) {   /* main queue 
             dispatch_source_set_event_handler(watch, ^{ triggers_watch(); });
             dispatch_resume(watch);
         }
-        pthread_t thread; pthread_attr_t attr;
-        pthread_attr_init(&attr); pthread_attr_set_qos_class_np(&attr, QOS_CLASS_UTILITY, 0);
-        int r = pthread_create(&thread, &attr, bow_watch, NULL);
-        pthread_attr_destroy(&attr);
-        if (r) fprintf(stderr, "[triggers] the bow thread could not start (%d): R2 stays slack\n", r);
-        else pthread_detach(thread);
+        bow_thread_start();
     });
     if (triggerPad && triggerPad != c.extendedGamepad) { [triggerPad.leftTrigger setModeOff]; [triggerPad.rightTrigger setModeOff]; }   /* a newer pad takes the bow; the old one goes slack */
     triggerPad = (GCDualSenseGamepad *)c.extendedGamepad;

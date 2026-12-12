@@ -1,5 +1,5 @@
 /* Test the bow-drawn reader (games/totk/runtime/bow_state.h) on a fake guest memory: the pointer paths of Breath of the
-   Wild 1.9.0 and Tears of the Kingdom 1.4.3 (with 1.4.3's pause word), every way a path can be missing, wrong or stale,
+   Wild 1.9.0, Tears of the Kingdom 1.4.3 (with 1.4.3's pause word) and its Nintendo Switch 2 Edition, every way a path can be missing, wrong or stale,
    and the rule that lets R2 resist only when every part agrees. */
 #include "../games/totk/runtime/bow_state.h"
 #include <math.h>
@@ -68,6 +68,15 @@ static void totk(int links, int player, uint8_t flags, int components) {
         uint64_t block = 0x7200000000, sub = 0x7200010000;
         put64(actor_of(player) + 0x248, block); put64(block + 0x760, sub); put8(sub + 9, flags);
     }
+}
+
+/* The NS2 Edition: the same chain from its own slot, main+0x3c28300, with the scene at module+0x2b0 (1.4.3: +0x1e8). */
+static void totk2(int links, int player, uint8_t flags, uint32_t pause) {
+    totk(links, player, flags, 55);
+    uint64_t module = 0x7000010000, scene = 0x7000020000;
+    put64(MAIN + 0x3add238, 0); put64(module + 0x1e8, 0);
+    put64(MAIN + TOTK2_SCENE_SLOT, module); put64(module + TOTK2_SCENE, scene);
+    if (player >= 0) put32(actor_of(player) + 0x5ac, pause);
 }
 
 int main(void) {
@@ -146,6 +155,18 @@ int main(void) {
     expect(cache.actor == 0, "totk_stale_no_player: the cache is dropped");
     totk(9, 3, 0x20, 257); cache = (BowTotkCache){0, 0};
     expect(bow_state_totk143(MAIN, TOTK_SCENE_SLOT, TOTK_ACTOR, fake_read, &cache) == BOW_UNKNOWN, "totk_count_out_of_range: 257 components is unknown");
+
+    /* the NS2 Edition, as read in run b2-bow (2026-12-12): byte 0x20 while ZR was held, the word 0x8000122 in play and
+       0x80001e2 with the map open */
+    totk2(9, 8, 0x20, 0x08000122); cache = (BowTotkCache){0, 0};
+    expect(bow_state_totk_at(MAIN, TOTK2_SCENE_SLOT, TOTK2_SCENE, TOTK2_ACTOR_NAME, fake_read, &cache) == BOW_DRAWN, "tk2_drawn: Player's bit 0x20 is drawn");
+    totk2(9, 8, 0x00, 0x08000122); cache = (BowTotkCache){0, 0};
+    expect(bow_state_totk_at(MAIN, TOTK2_SCENE_SLOT, TOTK2_SCENE, TOTK2_ACTOR_NAME, fake_read, &cache) == BOW_NOT_DRAWN, "tk2_idle: not drawn");
+    totk2(9, 8, 0x00, 0x080001e2); cache = (BowTotkCache){0, 0};
+    expect(bow_state_totk_at(MAIN, TOTK2_SCENE_SLOT, TOTK2_SCENE, TOTK2_ACTOR_NAME, fake_read, &cache) == BOW_PAUSED, "tk2_paused: the map pauses Player");
+    totk2(9, 8, 0x20, 0x08000122); cache = (BowTotkCache){0, 0};
+    expect(bow_state_totk143(MAIN, TOTK2_SCENE_SLOT, TOTK2_ACTOR_NAME, fake_read, &cache) == BOW_UNKNOWN, "tk2_old_offset: 1.4.3's +0x1e8 finds no scene on the Edition");
+    expect(bow_state_totk143(MAIN, TOTK_SCENE_SLOT, TOTK_ACTOR, fake_read, &cache) == BOW_UNKNOWN, "tk2_old_slot: 1.4.3's slot is empty on the Edition");
 
     /* R2 resists only when every part agrees */
     expect(bow_resists(BOW_DRAWN, 1, 1), "resists: drawn, the game has the controller, the app in front");
