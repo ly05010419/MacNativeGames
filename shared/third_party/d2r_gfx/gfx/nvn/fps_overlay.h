@@ -85,7 +85,7 @@ void kinds_overlay_text(char *out, size_t n, uint64_t compute, uint64_t mesh, ui
 void misc_overlay_text(char *out, size_t n, uint64_t unlisted, int64_t fill_failed);   /* "不进清单的 HDR / 宿主管线 N · 存档填充失败 M" */
 /* Pipeline archive misses (nvn_mtl.m par_lookup_note): at a draw, not archived / archived but refused by Metal; in the
    warm-up of the App's own lists (a packaging defect) and of this device's list (not prepared). */
-void miss_overlay_text(char *out, size_t n, uint64_t draw_none, uint64_t draw_refused, uint64_t app_list, uint64_t device_list);
+void miss_overlay_text(char *out, size_t n, uint64_t draw_none, uint64_t draw_refused, uint64_t app_list, uint64_t device_list, uint64_t ahead);
 /* Record that the game's present number `ticket` reached the screen at now_s (seconds). The rate of game presents is
    re-measured every half second; fps_overlay_value() returns it, or -1 before the first measurement. */
 void fps_overlay_note(uint64_t ticket, double now_s);

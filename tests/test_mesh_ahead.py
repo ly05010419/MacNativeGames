@@ -121,3 +121,36 @@ class MeshAhead(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BuiltAheadCountedOnTheirOwn(unittest.TestCase):
+    """2026-12-12: the box said "现编 97 · 绘制时 没存过 97" in the user's session with no draw compiling a pipeline; a
+    replay without the device's mesh archive gave [mesh-ahead] 244 built, the box 174 "at a draw" and 0 "[mesh] compiled
+    ... at the draw". The background builds went through mtk_build on threads whose par_at was never set (PAR_AT_DRAW)."""
+    GAMES = ('totk', 'fefw')
+
+    def nvn(self, game, name):
+        return (Path(__file__).resolve().parents[1] / f'games/{game}/third_party/d2r_gfx/gfx/nvn' / name).read_text()
+
+    def test_the_background_build_is_its_own_place(self):
+        for game in self.GAMES:
+            with self.subTest(game=game):
+                mtl, ahead = self.nvn(game, 'nvn_mtl.m'), self.nvn(game, 'nvn_mesh_ahead.inc')
+                self.assertIn('enum { PAR_AT_DRAW, PAR_AT_APP_LIST, PAR_AT_USER_LIST, PAR_AT_AHEAD, PAR_AT_N };', mtl)
+                build = body(ahead, 'static void mtk_ahead_build(NSString *task, NSString *mesh, NSString *frag) {')
+                start, end = build.index('par_at = PAR_AT_AHEAD;'), build.index('par_at = was_at;')
+                self.assertLess(start, build.index('mtk_build(r.ts, r.ms, r.fs'), 'set before the first build')
+                self.assertLess(build.index('mtk_build(r.ts, r.ms, r.fs'), end, 'restored after the last')
+                self.assertNotIn('return', build[start:end], 'no way out of the loop leaves a dispatch worker marked ahead')
+
+    def test_not_counted_as_built_in_play(self):
+        for game in self.GAMES:
+            with self.subTest(game=game):
+                count = body(self.nvn(game, 'nvn_mtl.m'), 'static void par_count(int hit) {')
+                self.assertIn('if (par_at == PAR_AT_AHEAD) return;', count.split('\n')[1])
+
+    def test_the_box_shows_them(self):
+        for game in self.GAMES:
+            with self.subTest(game=game):
+                self.assertIn('miss[PAR_AT_AHEAD][1] + miss[PAR_AT_AHEAD][2]);', self.nvn(game, 'nvn_mtl.m'))
+                self.assertIn('后台预编 %s', self.nvn(game, 'fps_overlay.c'))

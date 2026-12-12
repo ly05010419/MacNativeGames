@@ -11883,7 +11883,15 @@ static void nan_trace_bind(id<MTL4RenderCommandEncoder> en) {
 static _Atomic uint64_t g_par_hits, g_par_misses;   // also the box's in-play line (play_base_take, play_overlay_text)
 static NSArray<NSString *> *g_par_fill_lists;   // the first run's pipeline lists for the background fill (warm_fill_archive)
 static NSString *g_warm_after_title;            // warm_start: the memory saver's played list, warmed (kept) after the title
+/* Where this thread builds pipelines: warm_build_rows sets it for the list being warmed, nvn_mesh_ahead.inc for its
+   background builds. PAR_AT_AHEAD: a mesh pipeline built ahead of any draw, with pass states taken from the lists' rows
+   (2026-12-12: the user's box said "现编 97 · 绘制时 没存过 97" with no draw compiling any; a replay without the
+   device's mesh archive: [mesh-ahead] 244 built, the box 174 "at a draw", 0 "[mesh] compiled ... at the draw"). Its
+   lookups are counted on their own and not in the in-play line (par_count). */
+enum { PAR_AT_DRAW, PAR_AT_APP_LIST, PAR_AT_USER_LIST, PAR_AT_AHEAD, PAR_AT_N };
+static __thread int par_at;
 static void par_count(int hit) {
+    if (par_at == PAR_AT_AHEAD) return;   // not built in play: the box's in-play line counts what a draw or the warm-up built
     uint64_t h = hit ? atomic_fetch_add(&g_par_hits, 1) + 1 : atomic_load(&g_par_hits), m = hit ? atomic_load(&g_par_misses) : atomic_fetch_add(&g_par_misses, 1) + 1;
     if ((h + m) % 1000 == 0) MLOG("管线存档：建管线 %llu 次，从存档取 %llu 次，现编 %llu 次", (unsigned long long)(h + m), (unsigned long long)h, (unsigned long long)m);
 }
@@ -11895,12 +11903,10 @@ static void par_count(int hit) {
    under it) or refused (a file holds the key and Metal does not take the descriptor: functions or state differ from the
    archived ones; Metal's own reason is logged). A first start's background fill (par_filling) is not counted; the
    packaging tool's is (mtl_pipeline_archive_tool prints its counts), to compare with the game's. */
-enum { PAR_AT_DRAW, PAR_AT_APP_LIST, PAR_AT_USER_LIST, PAR_AT_N };
 enum { PAR_RENDER, PAR_COMPUTE, PAR_MESH, PAR_KINDS };
-static __thread int par_at;   // where this thread builds pipelines: warm_build_rows sets it for the list being warmed
 static _Atomic int g_par_at_warm = PAR_AT_APP_LIST;   // the list warm_worker is on
 static _Atomic uint64_t g_par_look[PAR_AT_N][PAR_KINDS][3];   // [where][kind][hit, no file, refused]
-static const char *const PAR_AT_NAME[PAR_AT_N] = {"绘制时", "预热 App 自带清单", "预热玩家清单"};
+static const char *const PAR_AT_NAME[PAR_AT_N] = {"绘制时", "预热 App 自带清单", "预热玩家清单", "后台预编"};
 static const char *const PAR_KIND_NAME[PAR_KINDS] = {"渲染", "计算", "网格"};
 static void par_lookup_note(int kind, NSString *key, int had_file, int hit, NSError *why) {
     if (!key || !g_par_on || (atomic_load(&par_filling) && !g_compute_archive_tool)) return;   // a first start's background fill: no
@@ -24346,7 +24352,7 @@ static void hud_more_lines(uint64_t now) {
         uint64_t miss[PAR_AT_N][3] = {{0}};   // par_lookup_note's counts, every kind (render, compute, mesh) added up
         for (int at = 0; at < PAR_AT_N; at++) for (int k = 0; k < PAR_KINDS; k++) for (int w = 1; w < 3; w++) miss[at][w] += atomic_load(&g_par_look[at][k][w]);
         miss_overlay_text(l, sizeof l, miss[PAR_AT_DRAW][1], miss[PAR_AT_DRAW][2], miss[PAR_AT_APP_LIST][1] + miss[PAR_AT_APP_LIST][2],
-                          miss[PAR_AT_USER_LIST][1] + miss[PAR_AT_USER_LIST][2]);
+                          miss[PAR_AT_USER_LIST][1] + miss[PAR_AT_USER_LIST][2], miss[PAR_AT_AHEAD][1] + miss[PAR_AT_AHEAD][2]);
         hud_line_publish(HUD_MISS, l, now);
         /* What the settings' rendering row and the MetalFX stages are doing right now, and the size the game really
            renders against the size shown (user 2026-12-04: "切换超分模式后，右上角性能监控面板需要显示 metalfx和目标分辨表(基础分辨率)").

@@ -146,6 +146,7 @@ static void mtk_ahead_build(NSString *task, NSString *mesh, NSString *frag) {
     r.ms = warm_shader(dict, mv, 4); r.fs = fv ? warm_shader(dict, fv, 1) : nil; r.ts = tv ? warm_shader(dict, tv, 3) : nil;
     if (!r.ms || r.ms->mesh_kind != 2 || (fv && !r.fs) || (tv && (!r.ts || r.ts->mesh_kind != 1))) { atomic_fetch_add(&g_ahead_skipped, 1); return; }
     r.mkey = mv; r.fkey = fv; r.tkey = tv;
+    int was_at = par_at; par_at = PAR_AT_AHEAD;   // counted as built ahead, not at a draw (par_lookup_note, par_count)
     g_mtk_in_ahead = 1; par_write_in_place = 1;   // written into the archive here, as the start-up warm-up writes (par_add), then flushed below
     for (NSData *st in states) @autoreleasepool {
         memset(&r.key, 0, sizeof r.key); memcpy(&r.key.p, st.bytes, sizeof r.key.p);
@@ -166,7 +167,7 @@ static void mtk_ahead_build(NSString *task, NSString *mesh, NSString *frag) {
         if (!archived && dt > 100000000ull)
             MLOG("[mesh-ahead] built task %s mesh %s fragment %s in %.1f ms ahead of its draw", tv ? tv.UTF8String : "-", mv.UTF8String, fv ? fv.UTF8String : "-", dt / 1e6);
     }
-    par_flush_thread(); par_write_in_place = 0; g_mtk_in_ahead = 0;
+    par_flush_thread(); par_write_in_place = 0; g_mtk_in_ahead = 0; par_at = was_at;
     mtk_ahead_report();
 }
 /* From mtl_prog_prefetch (nvnProgramSetShaders, the game's thread): a program with a mesh stage is queued once. */
