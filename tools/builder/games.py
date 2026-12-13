@@ -57,9 +57,9 @@ BOTW = GameSpec(
 GAMES = {spec.id: spec for spec in (TOTK, BOTW)}
 
 # Ocarina of Time (Switch 2): built by games/oot/build.py, not build_app.py, so not in GAMES (the catalog the build pages
-# and tests/builder_buildapp_source.py compare with build_app.py). MNG Launcher's game pages serve it (PAGES). Its launcher
-# takes the game slot in TOTK/ (games/oot/app/launcher.m: TOTK_GAME_SLOT_DIR's default), its other files are in its own
-# folder as TOTK's are: profile/, shader-cache/, controls.txt (same app/launcher.m).
+# and tests/builder_buildapp_source.py compare with build_app.py). MNG Launcher's game pages serve it (PAGES). Its files
+# are in its own folder as TOTK's are: profile/, shader-cache/, controls.txt, and since 2026-12-13 game-slot/ too (it
+# took TOTK's until then, so the two never ran at once; user: "允许 同时启动多个游戏").
 OOT = GameSpec(
     id='oot',
     display_name='Ocarina of Time',
@@ -69,7 +69,6 @@ OOT = GameSpec(
     data_folder='OcarinaOfTime',
     assets_dir='games/oot/assets',
     versions=(VersionSpec('v131072', 'v131072', 'expected-v131072.json'),),
-    slot_folder='TOTK',
 )
 
 # Tears of the Kingdom, Nintendo Switch 2 Edition (2026-12-12, user: "ns2的 王国 要和ns1一样都有"): built by build_app.py from

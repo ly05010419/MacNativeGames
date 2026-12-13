@@ -1,6 +1,6 @@
 """MNG Launcher's game pages per game (user 2026-11-13: Ocarina of Time gets Controls, Storage and Saves): the backend's
 table (tools/builder/games.py PAGES) and the window's (Model.swift gamePages) are the same, a page a game does not have is
-refused, OOT's pages read its own folder but its launcher's game slot (TOTK/game-slot), and its keyboard page names the
+refused, OOT's pages read its own folder and its own game slot (since 2026-12-13), and its keyboard page names the
 buttons only (their uses in OOT are not confirmed)."""
 import fcntl
 import json
@@ -71,15 +71,15 @@ class Pages(unittest.TestCase):
 
     def test_ocarina_s_game_slot_is_the_one_its_launcher_takes(self):
         support = self.home / 'Library/Application Support/MacNativeGames'
-        self.assertEqual(game_state.slot_dir(support / 'OcarinaOfTime'), support / 'TOTK/game-slot')
+        self.assertEqual(game_state.slot_dir(support / 'OcarinaOfTime'), support / 'OcarinaOfTime/game-slot')
         self.assertEqual(game_state.slot_dir(support / 'TOTK'), support / 'TOTK/game-slot')
         self.assertEqual(game_state.slot_dir(support / 'BotW'), support / 'BotW/game-slot')
-        slot = support / 'TOTK/game-slot'; slot.mkdir(parents=True)
+        slot = support / 'OcarinaOfTime/game-slot'; slot.mkdir(parents=True)
         (slot / 'lock').write_text('')
-        fd = open(slot / 'lock'); fcntl.flock(fd, fcntl.LOCK_EX)   # a game holds TOTK/game-slot
+        fd = open(slot / 'lock'); fcntl.flock(fd, fcntl.LOCK_EX)   # a game holds OcarinaOfTime/game-slot
         try:
             saves = tabs.call('saves', 'state', self.app, home=self.home)
-            self.assertTrue(saves['result']['running'], 'OOT runs while its slot (TOTK/game-slot) is held')
+            self.assertTrue(saves['result']['running'], 'OOT runs while its slot (OcarinaOfTime/game-slot) is held')
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN); fd.close()
 

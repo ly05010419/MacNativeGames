@@ -297,7 +297,9 @@ void runtime_game_slot_acquire(const char *mode) {
 
     lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lock_fd < 0) slot_fail("cannot open", lock_path);
-    int user = !strcmp(owner, "user"), ignore_legacy = test_ignores_legacy();
+    /* the user's game never waits for games in other slots: several games may run at once (user 2026-12-13: "允许 同时启动多个游戏，
+       除非测试性能"); a test game (owner not user) still waits until no other game runs, so its numbers are its own */
+    int user = !strcmp(owner, "user"), ignore_legacy = user || test_ignores_legacy();
     const char *mw = getenv("TOTK_GAME_SLOT_WAIT");
     double max_wait = mw ? atof(mw) : -1;
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
@@ -654,7 +656,9 @@ void runtime_game_slot_acquire(const char *mode) {
 
     lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lock_fd < 0) slot_fail("cannot open", lock_path);
-    int user = !strcmp(owner, "user"), ignore_legacy = test_ignores_legacy();
+    /* the user's game never waits for games in other slots: several games may run at once (user 2026-12-13: "允许 同时启动多个游戏，
+       除非测试性能"); a test game (owner not user) still waits until no other game runs, so its numbers are its own */
+    int user = !strcmp(owner, "user"), ignore_legacy = user || test_ignores_legacy();
     const char *mw = getenv("TOTK_GAME_SLOT_WAIT");
     double max_wait = mw ? atof(mw) : -1;
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
@@ -1011,7 +1015,9 @@ void runtime_game_slot_acquire(const char *mode) {
 
     lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lock_fd < 0) slot_fail("cannot open", lock_path);
-    int user = !strcmp(owner, "user"), ignore_legacy = test_ignores_legacy();
+    /* the user's game never waits for games in other slots: several games may run at once (user 2026-12-13: "允许 同时启动多个游戏，
+       除非测试性能"); a test game (owner not user) still waits until no other game runs, so its numbers are its own */
+    int user = !strcmp(owner, "user"), ignore_legacy = user || test_ignores_legacy();
     const char *mw = getenv("TOTK_GAME_SLOT_WAIT");
     double max_wait = mw ? atof(mw) : -1;
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
@@ -1367,7 +1373,9 @@ void runtime_game_slot_acquire(const char *mode) {
 
     lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lock_fd < 0) slot_fail("cannot open", lock_path);
-    int user = !strcmp(owner, "user"), ignore_legacy = test_ignores_legacy();
+    /* the user's game never waits for games in other slots: several games may run at once (user 2026-12-13: "允许 同时启动多个游戏，
+       除非测试性能"); a test game (owner not user) still waits until no other game runs, so its numbers are its own */
+    int user = !strcmp(owner, "user"), ignore_legacy = user || test_ignores_legacy();
     const char *mw = getenv("PSV_GAME_SLOT_WAIT");
     double max_wait = mw ? atof(mw) : -1;
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
@@ -1724,7 +1732,9 @@ void runtime_game_slot_acquire(const char *mode) {
 
     lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lock_fd < 0) slot_fail("cannot open", lock_path);
-    int user = !strcmp(owner, "user"), ignore_legacy = test_ignores_legacy();
+    /* the user's game never waits for games in other slots: several games may run at once (user 2026-12-13: "允许 同时启动多个游戏，
+       除非测试性能"); a test game (owner not user) still waits until no other game runs, so its numbers are its own */
+    int user = !strcmp(owner, "user"), ignore_legacy = user || test_ignores_legacy();
     const char *mw = getenv("TOTK_GAME_SLOT_WAIT");
     double max_wait = mw ? atof(mw) : -1;
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
@@ -2081,7 +2091,9 @@ void runtime_game_slot_acquire(const char *mode) {
 
     lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lock_fd < 0) slot_fail("cannot open", lock_path);
-    int user = !strcmp(owner, "user"), ignore_legacy = test_ignores_legacy();
+    /* the user's game never waits for games in other slots: several games may run at once (user 2026-12-13: "允许 同时启动多个游戏，
+       除非测试性能"); a test game (owner not user) still waits until no other game runs, so its numbers are its own */
+    int user = !strcmp(owner, "user"), ignore_legacy = user || test_ignores_legacy();
     const char *mw = getenv("TOTK_GAME_SLOT_WAIT");
     double max_wait = mw ? atof(mw) : -1;
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
@@ -2438,7 +2450,9 @@ void runtime_game_slot_acquire(const char *mode) {
 
     lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lock_fd < 0) slot_fail("cannot open", lock_path);
-    int user = !strcmp(owner, "user"), ignore_legacy = test_ignores_legacy();
+    /* the user's game never waits for games in other slots: several games may run at once (user 2026-12-13: "允许 同时启动多个游戏，
+       除非测试性能"); a test game (owner not user) still waits until no other game runs, so its numbers are its own */
+    int user = !strcmp(owner, "user"), ignore_legacy = user || test_ignores_legacy();
     const char *mw = getenv("TOTK_GAME_SLOT_WAIT");
     double max_wait = mw ? atof(mw) : -1;
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
@@ -2902,7 +2916,9 @@ void runtime_game_slot_acquire(const char *mode) {
 
     lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lock_fd < 0) slot_fail("cannot open", lock_path);
-    int user = !strcmp(owner, "user"), ignore_legacy = test_ignores_legacy();
+    /* the user's game never waits for games in other slots: several games may run at once (user 2026-12-13: "允许 同时启动多个游戏，
+       除非测试性能"); a test game (owner not user) still waits until no other game runs, so its numbers are its own */
+    int user = !strcmp(owner, "user"), ignore_legacy = user || test_ignores_legacy();
     const char *mw = getenv("TOTK_GAME_SLOT_WAIT");
     double max_wait = mw ? atof(mw) : -1;
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);

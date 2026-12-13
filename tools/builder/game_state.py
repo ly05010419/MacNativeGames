@@ -51,7 +51,7 @@ def _alive(pid):
 
 def slot_dir(data_dir):
     """The game-slot folder of the game whose data folder is data_dir: its own, or the one its launcher takes
-    (GameSpec.slot_folder: Ocarina of Time's is TOTK/game-slot)."""
+    (GameSpec.slot_folder; no game takes another's since 2026-12-13)."""
     from tools.builder.games import PAGE_GAMES
     data_dir = Path(data_dir)
     spec = next((s for s in PAGE_GAMES.values() if s.data_folder == data_dir.name and s.slot_folder), None)
