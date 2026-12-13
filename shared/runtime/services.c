@@ -1222,6 +1222,10 @@ void *runtime_observer(const char *name) {
  for(size_t i=0;i<sizeof(entries)/sizeof(entries[0]);i++)if(!strcmp(name,entries[i].name))return entries[i].fn;return NULL;
 }
 void *runtime_override(const char *name) {
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+ void *runtime_dave_ro_override(const char *);
+ void *ro=runtime_dave_ro_override(name);if(ro)return ro;
+#endif
  static const struct {const char *name;void *fn;} entries[]={
   {"_ZN2nn2oe18GetDesiredLanguageEv",desired_language},
   {"_ZN2nn2oe27SetPerformanceConfigurationENS0_15PerformanceModeEi",performance_config},

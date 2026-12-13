@@ -1696,7 +1696,11 @@ static void abort_report(int num) {
  signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+ need(argc==3,"usage: dave-native rewritten-dir probe|boot");
+#else
  need(argc==3,"usage: totk-native rewritten-dir probe|boot");
+#endif
  /* One game or GPU probe at a time (memory, GPU time): wait for the slot before anything is loaded. */
  if(!strcmp(argv[2],"boot")||!strncmp(argv[2],"probe-gpu",9))runtime_game_slot_acquire(argv[2]);
  if(strcmp(argv[2],"boot"))setenv("TOTK_PROBE_GPU","1",1);   /* standalone probes submit GPU work; the game does not unless TOTK_GPU_ALLOW_SUBMIT=1 */

@@ -23,7 +23,11 @@
 #endif
 
 #if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * PAD, MAX_CHARS = 96 };   // the load line with three CPU tiers is 85
+#else
 enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * PAD, MAX_CHARS = 96 };   // the load line with three CPU tiers is 85 (shared fps_overlay.c, 2026-12-05)
+#endif
 #else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_XC3)
 enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * PAD, MAX_CHARS = 96 };   // the load line with three CPU tiers is 85 (shared fps_overlay.c, 2026-12-05)
@@ -78,9 +82,38 @@ int fps_overlay_toggle_hints(void) {
     return next;
 }
 #elif defined(GAME_ORI) || defined(GAME_UNICORN)
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+/* The settings panel's overlay choice (key 1 opens it, runtime/frontend.m): all, FPS full information, minimal (FPS only)
+   or off. */
+static _Atomic int g_hud_mode = HUD_MODE_ALL;
+/* TOTK_HUD_MODE=<HUD_MODE_*> starts on that mode: the iPhone / iPad's choice (the Settings pane's and Advanced's
+   "性能信息" row, games/totk/ios; user 2026-11-20: "进阶 可以选 fps格式 比如 关闭"), as the Mac's graphics-overlay.txt. */
+static pthread_once_t g_hud_once = PTHREAD_ONCE_INIT;
+static void hud_mode_from_env(void) {
+    const char *e = getenv("TOTK_HUD_MODE"); char *end;
+    if (e && *e) { long v = strtol(e, &end, 10); if (!*end && v >= HUD_MODE_OFF && v <= HUD_MODE_BARE) atomic_store(&g_hud_mode, (int)v); }
+}
+int fps_overlay_hud_mode(void) { pthread_once(&g_hud_once, hud_mode_from_env); return atomic_load_explicit(&g_hud_mode, memory_order_relaxed); }
+int fps_overlay_hints_enabled(void) { return fps_overlay_hud_mode() != HUD_MODE_OFF; }
+int fps_overlay_full_hud(void) { int m = fps_overlay_hud_mode(); return m == HUD_MODE_ALL || m == HUD_MODE_FULL; }
+void fps_overlay_set_hud_mode(int mode) {
+    pthread_once(&g_hud_once, hud_mode_from_env);   // a choice made now is not overwritten by the start's
+    if (mode == HUD_MODE_OFF || mode == HUD_MODE_ALL || mode == HUD_MODE_MINIMAL || mode == HUD_MODE_FULL || mode == HUD_MODE_BARE)
+        atomic_store_explicit(&g_hud_mode, mode, memory_order_relaxed);
+}
+int hud_line_shown(int line) {
+    switch (fps_overlay_hud_mode()) {
+    case HUD_MODE_FULL: return line >= 0 && line < HUD_LINES;
+    case HUD_MODE_ALL: return line == HUD_FPS || line == HUD_SHADER || line == HUD_PSO || line == HUD_LOAD;
+    case HUD_MODE_MINIMAL: case HUD_MODE_BARE: return line == HUD_FPS;
+    default: return 0;
+    }
+}
+#else
 static _Atomic int g_hints_visible = 1;
 int fps_overlay_hints_enabled(void) { return atomic_load_explicit(&g_hints_visible, memory_order_relaxed); }
 int fps_overlay_toggle_hints(void) { return !atomic_fetch_xor_explicit(&g_hints_visible, 1, memory_order_relaxed); }
+#endif
 #elif defined(GAME_TOMODACHI)
 static _Atomic int g_overlays_hidden;
 void totk_overlays_toggle(void) {
@@ -245,7 +278,13 @@ int fps_overlay_enabled(void) {
 int fps_overlay_scale(double view_h) {
     int s = (int)lround(view_h * 0.03 / BOX_ROWS);
 #if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+    if (s < 1) s = 1;
+    if (fps_overlay_hud_mode() == HUD_MODE_BARE) s *= HUD_BARE_SCALE;   // its one line; the raster lowers it to what the texture holds
+    return s > FPS_OVERLAY_MAX_SCALE ? FPS_OVERLAY_MAX_SCALE : s;
+#else
     return s < 1 ? 1 : s > FPS_OVERLAY_MAX_SCALE ? FPS_OVERLAY_MAX_SCALE : s;
+#endif
 #else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
     return s < 1 ? 1 : s > FPS_OVERLAY_MAX_SCALE ? FPS_OVERLAY_MAX_SCALE : s;
@@ -372,7 +411,11 @@ void fps_overlay_text(const fps_overlay_info *info, char *text, size_t n) {
     char fps[8], ss[12];   // ss: the output resolution, then the internal one in brackets
 #elif defined(GAME_ORI) || defined(GAME_UNICORN)
 void fps_overlay_text(const fps_overlay_info *info, char *text, size_t n) {
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+    char fps[8], ss[12];   // ss: the output resolution, then the internal one in brackets
+#else
     char fps[8], ss[12];
+#endif
 #elif defined(GAME_TOMODACHI)
 void fps_overlay_raster(const fps_overlay_info *info, int scale, uint8_t *out, int *box_w, int *box_h) {
     char text[MAX_CHARS + 1], fps[8], ss[12];
@@ -417,6 +460,14 @@ void fps_overlay_text(const fps_overlay_info *info, char *text, size_t n) {
 #endif
     char gen[8] = "";
     if (info->gen > 0 && info->fps >= 0) snprintf(gen, sizeof gen, "+%d", info->gen > 999 ? 999 : info->gen);   // interpolated frames a second (key 2)
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+    if (fps_overlay_hud_mode() == HUD_MODE_BARE) {   // "极简 FPS": the frame rate and the output resolution, nothing else
+        snprintf(text, n, "FPS %s%s  %s", fps, gen, ss);
+        return;
+    }
+    char sc[16] = "";
+    if (info->scene_w > 0 && info->scene_h > 0) snprintf(sc, sizeof sc, " (%dx%d)", info->scene_w > 9999 ? 9999 : info->scene_w, info->scene_h > 9999 ? 9999 : info->scene_h);
+#endif
 #if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
 #else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
@@ -445,7 +496,11 @@ void fps_overlay_raster(const fps_overlay_info *info, int scale, uint8_t *out, i
     char text[MAX_CHARS + 1];
     fps_overlay_text(info, text, sizeof text);
 #elif defined(GAME_ORI)
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+    snprintf(text, n, "FPS %s%s  %s%s%s%s", fps, gen, ss, sc, info->mfx ? TOTK_UI("  MetalFX已开启", "  MetalFX on") : "", info->big == 3 ? "  5K" : info->big == 2 ? "  4K" : info->big ? "  2K" : "");
+#else
     snprintf(text, n, "FPS %s%s  %s%s%s", fps, gen, ss, info->mfx ? TOTK_UI("  MetalFX已开启", "  MetalFX on") : "", info->big ? "  2K" : "");
+#endif
 }
 
 void fps_overlay_raster(const fps_overlay_info *info, int scale, uint8_t *out, int *box_w, int *box_h) {
@@ -529,7 +584,11 @@ int hud_compact(void) {
 }
 
 static pthread_mutex_t g_hud_mu = PTHREAD_MUTEX_INITIALIZER;
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+static char g_hud_text[HUD_LINES][HUD_TEXT_MAX];
+#else
 static char g_hud_text[HUD_LINES][128];
+#endif
 static int g_hud_hl[HUD_LINES], g_hud_set[HUD_LINES];
 void hud_publish(int line, const char *text, int highlight) {
     if (line < 0 || line >= HUD_LINES) return;
@@ -603,10 +662,16 @@ int shader_overlay_enabled(void) {
     if (on < 0) { const char *e = getenv("TOTK_SHADER_OVERLAY"); on = e ? strcmp(e, "0") != 0 : def; }
     return on;
 #elif defined(GAME_ORI) || defined(GAME_UNICORN)
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+    /* On by default on the iPhone too since it shows the render pipelines (user 2026-10-22: only the FPS was there when the
+       game was opened from the home screen); it was off there because the phone translates no shaders. */
+    const int def = 1;
+#else
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
     const int def = 0;   // the phone translates nothing (misses go to shader-requests/)
 #else
     const int def = 1;
+#endif
 #endif
     if (on < 0) { const char *e = getenv("TOTK_SHADER_OVERLAY"); on = e ? strcmp(e, "0") != 0 : def; }
     return on;
@@ -689,7 +754,105 @@ void pso_overlay_text(char *out, size_t n, uint64_t fresh, int64_t total) {
     if (total < 0) snprintf(t, sizeof t, "--"); else snprintf(t, sizeof t, "%lld", (long long)(total > 999999 ? 999999 : total));
     snprintf(out, n, TOTK_UI("新渲染管线 %llu / 总计 %s", "New render pipelines %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
 #elif defined(GAME_ORI) || defined(GAME_UNICORN)
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    // The phone translates nothing: "fresh" is the shaders it was missing this run (their draws are skipped until the
+    // Mac fills them, ios/tools/fill_shaders.py).
+    snprintf(out, n, TOTK_UI("缺着色器 %llu / 总计 %s", "Missing shaders %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
+#else
     snprintf(out, n, TOTK_UI("新着色器 %llu / 总计 %s", "New shaders %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
+#endif
+}
+/* The render pipeline line under the shaders (user 2026-10-22: "fps和着色器下面 现在显示渲染管线 信息，新/总计"): pipelines
+   this run built that this profile had never built (new to its warm list), and every render pipeline ready this run
+   (warm-up and play). */
+void pso_overlay_text(char *out, size_t n, uint64_t fresh, int64_t total) {
+    char t[16];
+    if (total < 0) snprintf(t, sizeof t, "--"); else snprintf(t, sizeof t, "%lld", (long long)(total > 999999 ? 999999 : total));
+    snprintf(out, n, TOTK_UI("新渲染管线 %llu / 总计 %s", "New render pipelines %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
+}
+/* The rest of what the box once left out (user 2026-11-16: "都要显示 不要有隐藏"): a count < 0 is "--" (not known yet). */
+static const char *count_word(char *t, size_t n, int64_t v) {
+    if (v < 0) snprintf(t, n, "--"); else snprintf(t, n, "%lld", (long long)(v > 999999 ? 999999 : v));
+    return t;
+}
+void lib_overlay_text(char *out, size_t n, uint64_t fresh, int64_t played, int64_t compiled) {
+    char a[16], b[16];
+    snprintf(out, n, TOTK_UI("着色器库 本机新 %llu · 游玩中加载 %s（现编 %s）", "Shader libraries new here %llu · loaded in play %s (compiled %s)"),
+             (unsigned long long)(fresh > 99999 ? 99999 : fresh), count_word(a, sizeof a, played), count_word(b, sizeof b, compiled));
+}
+void play_overlay_text(char *out, size_t n, int64_t built, int64_t archived, int64_t compiled) {
+    char a[16], b[16], c[16];
+    snprintf(out, n, TOTK_UI("游玩中建管线 %s（存档取 %s · 现编 %s）", "Pipelines made in play %s (archive %s · compiled %s)"),
+             count_word(a, sizeof a, built), count_word(b, sizeof b, archived), count_word(c, sizeof c, compiled));
+}
+void kinds_overlay_text(char *out, size_t n, uint64_t compute, uint64_t mesh, uint64_t tileread, uint64_t border) {
+    char a[16], b[16], c[16], d[16];
+    snprintf(out, n, TOTK_UI("本机新 计算 %s · 网格 %s · 贴图读取 %s · 边框 %s", "New here: compute %s · mesh %s · tile-read %s · border %s"),
+             count_word(a, sizeof a, (int64_t)compute), count_word(b, sizeof b, (int64_t)mesh), count_word(c, sizeof c, (int64_t)tileread), count_word(d, sizeof d, (int64_t)border));
+}
+/* Hitches (fps_overlay.h hitch_info). How long one held the picture: the frame interval or, when the submit and present
+   of the frame took longer (a pipeline made while it was replayed), that. The parts are the long-frame line's own; the
+   rest of the submit and present is shown as it is, not split further, so the parts always add up to what was measured. */
+void hitch_text(char *out, size_t n, const hitch_info *h) {
+    double held = h->frame_ms > h->submit_ms ? h->frame_ms : h->submit_ms;
+    double rest = h->submit_ms - h->make_ms - h->upload_ms;
+    if (rest < 0) rest = 0;
+    /* The time of the frame interval outside the submit and present (the game's own work between two frames, or a wait):
+       with it the parts add up to the hitch (2026-11-16: a 63 ms hitch showed 8 ms of submit and nothing for the rest). */
+    double outside = h->frame_ms - h->submit_ms;
+    if (outside < 0) outside = 0;
+    snprintf(out, n, TOTK_UI("卡顿 %.0f ms @%.1f s：建管线 %u + 库 %u 共 %.0f ms · 贴图 %u 张 %.0f ms · 其余提交 %.0f ms · 提交外 %.0f ms · GPU %.0f ms%s",
+                             "Hitch %.0f ms @%.1f s: pipelines %u + libraries %u %.0f ms · textures %u %.0f ms · rest of submit %.0f ms · outside submit %.0f ms · GPU %.0f ms%s"),
+             held, h->at_s, h->pipelines, h->libraries, h->make_ms, h->uploads + h->reuploads, h->upload_ms, rest, outside, h->gpu_ms,
+             h->hidden ? TOTK_UI("（读取画面里）", " (loading screen)") : "");
+}
+void hitch_count_text(char *out, size_t n, uint64_t all, uint64_t shown, uint64_t hidden, double shown_ms) {
+    snprintf(out, n, TOTK_UI("长帧 %llu 次 · ≥%.0f ms 的卡顿 %llu 次（读取画面里 %llu 次）", "Long frames %llu · hitches of %.0f ms or more %llu (%llu on the loading screen)"),
+             (unsigned long long)all, shown_ms, (unsigned long long)shown, (unsigned long long)hidden);
+}
+static pthread_mutex_t g_hitch_mu = PTHREAD_MUTEX_INITIALIZER;
+static hitch_info g_hitch[HITCH_KEEP];   // [0] the newest
+static uint64_t g_hitch_all, g_hitch_shown, g_hitch_hidden, g_hitch_ns, g_hitch_kept;
+static double hitch_shown_ms(void) {
+    static double ms = -1;
+    if (ms < 0) { const char *e = getenv("TOTK_HITCH_MS"); ms = e && atof(e) > 0 ? atof(e) : HITCH_SHOWN_MS; }
+    return ms;
+}
+void hitch_overlay_note(const hitch_info *h, uint64_t now_ns) {
+    double held = h->frame_ms > h->submit_ms ? h->frame_ms : h->submit_ms;
+    pthread_mutex_lock(&g_hitch_mu);
+    g_hitch_all++;
+    if (held >= hitch_shown_ms()) {
+        memmove(&g_hitch[1], &g_hitch[0], sizeof g_hitch - sizeof *g_hitch);
+        g_hitch[0] = *h; g_hitch_shown++; g_hitch_hidden += h->hidden != 0; g_hitch_ns = now_ns;
+        if (g_hitch_kept < HITCH_KEEP) g_hitch_kept++;
+    }
+    pthread_mutex_unlock(&g_hitch_mu);
+}
+void hitch_overlay_publish(uint64_t now_ns) {
+    char t[HUD_TEXT_MAX];
+    pthread_mutex_lock(&g_hitch_mu);
+    int fresh = g_hitch_ns && now_ns - g_hitch_ns < 3000000000ull;
+    hitch_count_text(t, sizeof t, g_hitch_all, g_hitch_shown, g_hitch_hidden, hitch_shown_ms());
+    hud_publish(HUD_HITCHES, t, fresh);
+    for (unsigned i = 0; i < g_hitch_kept; i++) { hitch_text(t, sizeof t, &g_hitch[i]); hud_publish(HUD_HITCH0 + (int)i, t, fresh && i == 0); }
+    pthread_mutex_unlock(&g_hitch_mu);
+}
+void miss_overlay_text(char *out, size_t n, uint64_t draw_none, uint64_t draw_refused, uint64_t app_list, uint64_t device_list, uint64_t ahead) {
+    char a[16], b[16], c[16], d[16], e[16];
+    snprintf(out, n, TOTK_UI("存档没命中 绘制时 没存过 %s · 不认 %s · 预热 App 清单 %s · 本机清单 %s · 后台预编 %s",
+                             "Archive misses: draw not archived %s · refused %s · App lists %s · device list %s · built ahead %s"),
+             count_word(a, sizeof a, (int64_t)draw_none), count_word(b, sizeof b, (int64_t)draw_refused),
+             count_word(c, sizeof c, (int64_t)app_list), count_word(d, sizeof d, (int64_t)device_list), count_word(e, sizeof e, (int64_t)ahead));
+}
+void misc_overlay_text(char *out, size_t n, uint64_t unlisted, int64_t fill_failed) {
+    char a[16], b[16];
+    snprintf(out, n, TOTK_UI("不进清单的 HDR / 宿主管线 %s · 存档填充失败 %s", "HDR / host pipelines (in no list) %s · archive fill failed %s"),
+             count_word(a, sizeof a, (int64_t)unlisted), count_word(b, sizeof b, fill_failed));
+#else
+    snprintf(out, n, TOTK_UI("新着色器 %llu / 总计 %s", "New shaders %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
+#endif
 #elif defined(GAME_TOMODACHI)
     snprintf(out, n, "新着色器 %llu / 总计 %s", (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
 #else
@@ -866,7 +1029,10 @@ int fps_overlay_value(void) { return atomic_load(&g_game.value); }
 void fps_overlay_note_gen(uint64_t n, double now_s) { rate_note(&g_gen, n, now_s); }
 int fps_overlay_gen_value(void) { return atomic_load(&g_gen.value); }
 #if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+#else
 
+#endif
 #elif defined(GAME_UNICORN)
 #else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)

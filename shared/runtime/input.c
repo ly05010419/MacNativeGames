@@ -2078,6 +2078,10 @@ static int gesture_states(void *out,int max){(void)out;(void)max;return 0;}
 #endif
 #endif
 void *runtime_input_override(const char *name){
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+ void *runtime_dave_hid_override(const char *);
+ void *dave=runtime_dave_hid_override(name);if(dave)return dave;
+#endif
 #if defined(GAME_ORI)
  void *settings=controller_settings(name);if(settings)return settings;
 #endif

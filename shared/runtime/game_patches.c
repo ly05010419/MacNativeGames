@@ -797,9 +797,109 @@ static void patch_pchtxt(Module *m) {
     fprintf(stderr, "[totk] TOTK_PCHTXT %s: %u patches, %u bytes in main (build id %s)\n", path, count, bytes, want);
 }
 
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+/* Experimental native high-res (e.g. 2K 2560x1440 or 4K 3840x2160) for Dave base v1.0.0.209:
+   Set DAVE_NATIVE_RES=<W>x<H> (640..4095 x 360..4095) or DAVE_NATIVE_2K=1 (alias for 2560x1440).
+   Raises Unity's hardcoded Switch docked resolution (1920x1080) in ScreenManagerSwitch::SetResolution,
+   GfxDeviceNVN default backbuffer, GetDockedResolution, and NVN swapchain color/depth TextureBuilder
+   calls. Swapchain pool storage size is computed dynamically via nvnTextureBuilderGetStorageSize.
+   Every site is verified against its original instruction first. */
+extern int runtime_dave_saved_native_res(unsigned *w, unsigned *h);
+extern void runtime_dave_note_native_res(unsigned w, unsigned h);
+static void patch_dave_native_res(Module *m) {
+    unsigned w = 1920, h = 1080;
+    const char *res = getenv("DAVE_NATIVE_RES");
+    const char *e2k = getenv("DAVE_NATIVE_2K");
+    if (res && *res) {
+        if (!strcmp(res, "0")) { runtime_dave_note_native_res(1920, 1080); return; }
+        if (sscanf(res, "%ux%u", &w, &h) != 2 || w < 640 || h < 360 || w > 4095 || h > 4095)
+            runtime_fail("DAVE_NATIVE_RES must be <W>x<H> (640..4095 x 360..4095)");
+    } else if (e2k && *e2k) {
+        if (!strcmp(e2k, "0")) { runtime_dave_note_native_res(1920, 1080); return; }
+        w = 2560; h = 1440;
+    } else {
+        runtime_dave_saved_native_res(&w, &h);
+    }
+    runtime_dave_note_native_res(w, h);
+    if (w == 1920 && h == 1080) return;
+    static const struct { uint64_t offset; uint32_t original; uint8_t is_h, is_cmp; } sites[] = {
+        {0x614090, 0x711e02bfu, 0, 1},   /* cmp w21, #0x780 */
+        {0x614094, 0x5280f008u, 0, 0},   /* mov w8, #0x780  */
+        {0x61409c, 0x7110e29fu, 1, 1},   /* cmp w20, #0x438 */
+        {0x6140a4, 0x52808708u, 1, 0},   /* mov w8, #0x438  */
+        {0x6140e4, 0x711e02bfu, 0, 1},   /* cmp w21, #0x780 */
+        {0x6140ec, 0x7110e29fu, 1, 1},   /* cmp w20, #0x438 */
+        {0xbc76f0, 0x52808703u, 1, 0},   /* mov w3, #0x438  */
+        {0xbc76fc, 0x5280f002u, 0, 0},   /* mov w2, #0x780  */
+        {0xbc88cc, 0x5280f008u, 0, 0},   /* mov w8, #0x780  */
+        {0xbc88d4, 0x52808709u, 1, 0},   /* mov w9, #0x438  */
+        {0xbc88e4, 0x5280f008u, 0, 0},   /* mov w8, #0x780  */
+        {0xbc88ec, 0x52808708u, 1, 0},   /* mov w8, #0x438  */
+        {0xbde8c0, 0x52808715u, 1, 0},   /* mov w21, #0x438 */
+        {0xbde8c8, 0x5280f001u, 0, 0},   /* mov w1, #0x780  */
+        {0xbde95c, 0x5280f001u, 0, 0},   /* mov w1, #0x780  */
+        {0xbdeb3c, 0x5280f001u, 0, 0},   /* mov w1, #0x780  */
+        {0xbdeb40, 0x52808702u, 1, 0},   /* mov w2, #0x438  */
+    };
+    const size_t n = sizeof sites / sizeof sites[0];
+    for (size_t i = 0; i < n; i++) {
+        if (sites[i].offset + 4 > m->text_end) runtime_fail("DAVE_NATIVE_RES site outside main text");
+        uint32_t word; memcpy(&word, m->base + sites[i].offset, 4);
+        if (word != sites[i].original) {
+            fprintf(stderr, "[dave] DAVE_NATIVE_RES main+%#llx: found %08x, expected %08x\n",
+                    (unsigned long long)sites[i].offset, word, sites[i].original);
+            runtime_fail("DAVE_NATIVE_RES: main does not match v1.0.0.209");
+        }
+    }
+    for (size_t i = 0; i < n; i++) {
+        uint32_t val = sites[i].is_h ? h : w;
+        uint32_t repl = sites[i].is_cmp
+            ? ((sites[i].original & ~(0xfffu << 10)) | (val << 10))
+            : ((sites[i].original & ~(0xffffu << 5)) | (val << 5));
+        memcpy(m->base + sites[i].offset, &repl, 4);
+    }
+    fprintf(stderr, "[dave] DAVE_NATIVE_RES=%ux%u: patched %zu verified instructions (1920x1080 -> %ux%u)\n", w, h, n, w, h);
+}
+
+/* Fix frame-rate-dependent movement speed in SushiBarPlayerHanlder (v1.0.0.209):
+   Both walk (0x3db0500) and move/dash (0x3db08e0) compute the target position for FixedUpdate
+   (50 Hz) using Time.deltaTime (0x27a7180) instead of Time.fixedDeltaTime (0x27a7340), causing
+   Dave's speed in the sushi bar to scale inversely with FPS above 50 Hz (half speed at 120 FPS).
+   Switching those four calls to Time.get_fixedDeltaTime keeps speed identical at 60 and 120 FPS.
+   Set DAVE_SUSHIBAR_SPEED_FIX=0 to disable. */
+static void patch_dave_sushibar_speed(Module *m) {
+    const char *e = getenv("DAVE_SUSHIBAR_SPEED_FIX");
+    if (e && !strcmp(e, "0")) return;
+    static const GamePatch sites[] = {
+        {0x3db05c0, 0x97a7daf0u, 0x97a7db60u, "bl Time.get_deltaTime -> bl Time.get_fixedDeltaTime"},
+        {0x3db0600, 0x97a7dae0u, 0x97a7db50u, "bl Time.get_deltaTime -> bl Time.get_fixedDeltaTime"},
+        {0x3db09a0, 0x97a7d9f8u, 0x97a7da68u, "bl Time.get_deltaTime -> bl Time.get_fixedDeltaTime"},
+        {0x3db09e0, 0x97a7d9e8u, 0x97a7da58u, "bl Time.get_deltaTime -> bl Time.get_fixedDeltaTime"},
+    };
+    const size_t n = sizeof sites / sizeof sites[0];
+    for (size_t i = 0; i < n; i++) {
+        if (sites[i].offset + 4 > m->text_end) runtime_fail("DAVE_SUSHIBAR_SPEED_FIX site outside main text");
+        uint32_t word; memcpy(&word, m->base + sites[i].offset, 4);
+        if (word != sites[i].original) {
+            fprintf(stderr, "[dave] sushibar speed fix main+%#llx: found %08x, expected %08x\n",
+                    (unsigned long long)sites[i].offset, word, sites[i].original);
+            runtime_fail("DAVE_SUSHIBAR_SPEED_FIX: main does not match v1.0.0.209");
+        }
+    }
+    for (size_t i = 0; i < n; i++) memcpy(m->base + sites[i].offset, &sites[i].replacement, 4);
+    fprintf(stderr, "[dave] sushi bar movement fix: patched %zu verified instructions (Time.deltaTime -> Time.fixedDeltaTime)\n", n);
+}
+
+#endif
 void runtime_game_patches(Module *m) {
 #ifdef GAME_ORI
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+    patch_pchtxt(m);
+    patch_dave_native_res(m);
+    patch_dave_sushibar_speed(m);
+#else
     patch_pchtxt(m);   /* no patch of this port's own: Ori runs as shipped */
+#endif
     return;
 #endif
     runtime_survey_init(m);

@@ -917,7 +917,20 @@ static const char *rom_path(const char *path) {
 static uint64_t lower(const char *name) {uint64_t lo=0,hi=file_count;while(lo<hi){uint64_t m=lo+(hi-lo)/2;if(strcmp(entry_name(entry(m)),name)<0)lo=m+1;else hi=m;}return lo;}
 static unsigned mount_rom(const char *name,void *cache,uint64_t size) {
  (void)cache;(void)size;runtime_fs_init();if(!name||!path_ok(name)||strlen(name)>=sizeof(mount_name)||strchr(name,'/')||strchr(name,':'))return INVALID;
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+ pthread_mutex_lock(&lock);
+ if(*mount_name&&strcmp(name,mount_name)){pthread_mutex_unlock(&lock);runtime_fail("second RomFS mount not implemented");}
+ strcpy(mount_name,name);pthread_mutex_unlock(&lock);return 0;
+}
+/* 直接查询宿主挂载状态，不经过 Switch fsp-srv 的访问日志初始化。 */
+int runtime_romfs_mounted(const char *name) {
+ pthread_mutex_lock(&lock);int found=name&&*mount_name&&!strcmp(name,mount_name);pthread_mutex_unlock(&lock);return found;
+}
+int runtime_romfs_unmount(const char *name) {
+ pthread_mutex_lock(&lock);int found=name&&*mount_name&&!strcmp(name,mount_name);if(found)*mount_name=0;pthread_mutex_unlock(&lock);return found;
+#else
  if(*mount_name&&strcmp(name,mount_name))runtime_fail("second RomFS mount not implemented");strcpy(mount_name,name);return 0;
+#endif
 }
 static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 0;}
 /* TOTK_FS_LOG=1: log every RomFS open with the time since start (shows how far the game gets without a picture). */
@@ -995,23 +1008,56 @@ void *runtime_fs_override(const char *name) {
 }
 void runtime_fs_probe(void) {
  runtime_fs_init();need(mount_rom("rom",NULL,0)==0,"mount RomFS");unsigned count=0;uint8_t buffer[257];uint64_t sum=0;
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+ /* 从本游戏的索引选择样本；探针不能依赖其他游戏特定的音频文件名。 */
+#else
  /* Audio stream paths include an extra slash after the mount root. Verify
     actual resource lookup and bytes, while still rejecting path traversal. */
+#endif
  {
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+  need(file_count>0,"RomFS probe needs at least one file");
+  Entry chosen=entry(0);
+  for(uint64_t i=0;i<file_count;i++){Entry e=entry(i);if(e.size>=257){chosen=e;break;}}
+  const char *name=entry_name(chosen);
+  char path[4096];uint8_t expected[257],actual[257];uint64_t h,n;
+  uint64_t wanted=chosen.size<sizeof expected?chosen.size:sizeof expected;
+  need(snprintf(path,sizeof path,"rom:/%s",name)<(int)sizeof path,"probe resource path");
+  need(!runtime_romfs_open(&h,path,1),"open normal resource path");
+  need(!runtime_romfs_read(&n,h,0,expected,sizeof expected)&&n==wanted,"read normal resource path");runtime_romfs_close(h);
+#else
   const char *name="Sound/Resource/Stream/Dm_OP_0001.bwav";
   char path[256];uint8_t expected[257],actual[257];uint64_t h,n;
   snprintf(path,sizeof path,"rom:/%s",name);
   need(!runtime_romfs_open(&h,path,1),"open normal audio path");
   need(!runtime_romfs_read(&n,h,0,expected,sizeof expected)&&n==sizeof expected,"read normal audio path");runtime_romfs_close(h);
+#endif
   for(int slashes=2;slashes<=3;slashes++){
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+   need(snprintf(path,sizeof path,slashes==2?"rom://%s":"rom:///%s",name)<(int)sizeof path,"normalized probe path");
+   int type=-1;need(!runtime_romfs_entry_type(&type,path)&&type==1,"normalized resource entry type");
+   need(!runtime_romfs_open(&h,path,1),"open normalized resource path");
+   need(!runtime_romfs_read(&n,h,0,actual,sizeof actual)&&n==wanted&&!memcmp(actual,expected,(size_t)wanted),"normalized resource bytes");runtime_romfs_close(h);
+#else
    snprintf(path,sizeof path,slashes==2?"rom://%s":"rom:///%s",name);
    int type=-1;need(!runtime_romfs_entry_type(&type,path)&&type==1,"normalized audio entry type");
    need(!runtime_romfs_open(&h,path,1),"open normalized audio stream path");
    need(!runtime_romfs_read(&n,h,0,actual,sizeof actual)&&n==sizeof actual&&!memcmp(actual,expected,sizeof actual),"normalized audio stream bytes");runtime_romfs_close(h);
+#endif
   }
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+  need(snprintf(path,sizeof path,"rom://../%s",name)<(int)sizeof path,"traversal probe path");
+  need(runtime_romfs_open(&h,path,1)!=0,"reject traversal after repeated root separator");
+#else
   need(runtime_romfs_open(&h,"rom://../Sound/Resource/Stream/Dm_OP_0001.bwav",1)!=0,"reject traversal after repeated root separator");
+#endif
  }
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+ uint64_t step=file_count/64;if(!step)step=1;
+ for(uint64_t i=0;i<file_count;i+=step){Entry e=entry(i);char p[4096];need(snprintf(p,sizeof(p),"rom:/%s",entry_name(e))<(int)sizeof(p),"probe path");uint64_t h=0,n=0;int64_t size;need(!runtime_romfs_open(&h,p,1)&&!runtime_romfs_size(&size,h)&&(uint64_t)size==e.size,"probe open/size");need(!runtime_romfs_read(&n,h,0,buffer,sizeof(buffer)),"probe partial read");for(uint64_t j=0;j<n;j++)sum=sum*131+buffer[j];need(!runtime_romfs_read(&n,h,size,buffer,1)&&n==0,"probe EOF");runtime_romfs_close(h);count++;}
+#else
  for(uint64_t i=0;i<file_count;i+=file_count/64){Entry e=entry(i);char p[4096];need(snprintf(p,sizeof(p),"rom:/%s",entry_name(e))<(int)sizeof(p),"probe path");uint64_t h=0,n=0;int64_t size;need(!runtime_romfs_open(&h,p,1)&&!runtime_romfs_size(&size,h)&&(uint64_t)size==e.size,"probe open/size");need(!runtime_romfs_read(&n,h,0,buffer,sizeof(buffer)),"probe partial read");for(uint64_t j=0;j<n;j++)sum=sum*131+buffer[j];need(!runtime_romfs_read(&n,h,size,buffer,1)&&n==0,"probe EOF");runtime_romfs_close(h);count++;}
+#endif
  for(size_t k=0;k<noverlay;k++){char p[4096];need(snprintf(p,sizeof(p),"rom:/%s",overlays[k].name)<(int)sizeof(p),"probe overlay path");
   if(overlays[k].index>=file_count){int type=-1;char *slash=strchr(overlays[k].name,'/')?strrchr(p,'/'):NULL;
    if(slash){*slash=0;need(!runtime_romfs_entry_type(&type,p)&&type==0,"probe added file's folder");*slash='/';}

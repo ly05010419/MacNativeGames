@@ -25,7 +25,10 @@
 #include <math.h>
 #include "runtime.h"
 #include "game_version.h"
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+#else
 #import "mng_active.h"   /* the day's report of active players (on unless turned off in the Launcher's settings) */
+#endif
 #if defined(GAME_MVDK)
 #include "totk_ui_lang.h"
 #include "gamepad_layout.h"
@@ -38,6 +41,10 @@ int mfxup_output_enabled(void);
 #import "playtime.h"
 #elif defined(GAME_ORI) || defined(GAME_UNICORN)
 #include "totk_ui_lang.h"
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+#import "mng_active.h"
+#include "../third_party/d2r_gfx/gfx/nvn/fps_overlay.h"
+#endif
 #include "../third_party/d2r_gfx/gfx/nvn/totk_mfx_mode.h"
 int mfxup_output_enabled(void);
 #elif defined(GAME_TOMODACHI)
@@ -1151,6 +1158,9 @@ static CGFloat drawable_scale(void){static CGFloat f=-1;if(f<0){const char *e=ge
 -(BOOL)canBecomeMainWindow{return YES;}
 @end
 static int cheat_panel_key(NSEvent *e);
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+static BOOL dave_settings_open(void);
+#endif
 static NSView *cheatPanel;
 @interface TOTKInputView:NSView
 @end
@@ -1161,9 +1171,15 @@ static NSView *cheatPanel;
  unsigned mods=((e.modifierFlags&NSEventModifierFlagCommand)?1:0)|((e.modifierFlags&NSEventModifierFlagOption)?2:0)|((e.modifierFlags&NSEventModifierFlagControl)?4:0)|((e.modifierFlags&NSEventModifierFlagShift)?8:0);
  if(!e.isARepeat)runtime_input_key_modifiers(e.keyCode,1,mods);
 }
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+-(void)keyUp:(NSEvent *)e{if((cheatPanel&&!cheatPanel.hidden)||dave_settings_open())return;runtime_input_key_modifiers(e.keyCode,0,0);}
+#else
 -(void)keyUp:(NSEvent *)e{if(cheatPanel&&!cheatPanel.hidden)return;runtime_input_key_modifiers(e.keyCode,0,0);}
+#endif
 -(void)flagsChanged:(NSEvent *)e{if(e.keyCode==56)runtime_input_key(56,!!(e.modifierFlags&NSEventModifierFlagShift));if(e.keyCode==58)runtime_input_key(58,!!(e.modifierFlags&NSEventModifierFlagOption));}
 @end
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+#else
 /* Text attributes of the corner box (main thread). monospacedSystemFontOfSize:weight: is declared nonnull but returns
    nil now and then on macOS 27 while other threads of the process make fonts, and a nil value in an NSDictionary
    literal throws; the box's first refresh runs before [NSApp run], where a throw ends the app. So refresh makes its
@@ -1175,6 +1191,7 @@ static NSDictionary *hud_text_style(NSFont *font,NSColor *color) {
  if(color)style[NSForegroundColorAttributeName]=color;
  return style;
 }
+#endif
 @interface TOTKShortcutHelp:NSView
 @property(strong) NSTextField *label;
 @property(strong) NSTimer *timer;
@@ -1192,12 +1209,21 @@ static NSDictionary *hud_text_style(NSFont *font,NSColor *color) {
  if(compact){self.label.alignment=NSTextAlignmentLeft;self.label.lineBreakMode=NSLineBreakByClipping;[self refresh];
   __weak TOTKShortcutHelp *weak=self;self.timer=[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){(void)t;[weak refresh];}];}}return self;}
 -(void)refresh{
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+ NSFont *mono=[NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightMedium];
+#else
  static NSFont *monoFont;   // made once (hud_text_style)
  NSFont *mono=monoFont?:(monoFont=[NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightMedium]);
+#endif
  NSColor *green=[NSColor colorWithCalibratedRed:80/255.0 green:1 blue:120/255.0 alpha:1],*yellow=[NSColor colorWithCalibratedRed:1 green:230/255.0 blue:40/255.0 alpha:1];
  NSMutableAttributedString *a=[NSMutableAttributedString new];
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+ for(int i=0;i<HUD_LINES;i++){char t[128];int hl=0;if(!hud_snapshot(i,t,sizeof t,&hl))continue;
+  [a appendAttributedString:[[NSAttributedString alloc] initWithString:[([NSString stringWithUTF8String:t] ?: @"") stringByAppendingString:@"\n"] attributes:@{NSFontAttributeName:mono,NSForegroundColorAttributeName:hl?yellow:green}]];}
+#else
  for(int i=0;i<3;i++){char t[128];int hl=0;if(!hud_snapshot(i,t,sizeof t,&hl))continue;
   [a appendAttributedString:[[NSAttributedString alloc] initWithString:[([NSString stringWithUTF8String:t] ?: @"") stringByAppendingString:@"\n"] attributes:hud_text_style(mono,hl?yellow:green)]];}
+#endif
 
  if([a isEqualToAttributedString:self.label.attributedStringValue])return;
  self.label.attributedStringValue=a;NSSize z=[self.label sizeThatFits:NSMakeSize(CGFLOAT_MAX,CGFLOAT_MAX)];self.textSize=NSMakeSize(ceil(z.width),ceil(z.height));[self position];}
@@ -3822,7 +3848,11 @@ void runtime_front_resize_aspect(double ratio){
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
 #elif defined(GAME_ORI) || defined(GAME_UNICORN)
 -(void)windowWillClose:(NSNotification *)n{(void)n;
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");runtime_cloud_save_quit();_exit(0);}
+#else
  if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+#endif
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
 #elif defined(GAME_TOMODACHI)
 -(void)windowWillClose:(NSNotification *)n{(void)n;
@@ -3905,7 +3935,11 @@ void runtime_front_resize_aspect(double ratio){
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
   uint64_t t0=runtime_now_ns();while(runtime_fs_save_busy()&&runtime_now_ns()-t0<15000000000ull)usleep(20000);
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);runtime_cloud_save_quit();_exit(0);});
+#else
   fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);_exit(0);});
+#endif
 #elif defined(GAME_TOMODACHI)
   uint64_t t0=runtime_now_ns();while(front_storage_busy()&&runtime_now_ns()-t0<15000000000ull)usleep(20000);
   fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",front_storage_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);_exit(0);});
@@ -4332,16 +4366,75 @@ static int cheat_panel_key(NSEvent *e){
  }
  return 1;
 }
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+/* Save sync (runtime/cloud_save.m): the folder the saves are copied to, e.g. an iCloud Drive folder shared with the
+   iPhone / iPad or another Apple ID. Stored in RUNTIME_SAVE_SYNC_DEFAULTS (TOTK_CLOUD_SAVE_FOLDER, read by runtime/cloud_save.m)
+   and used from the next start: the running game already chose its save. A sheet, so the game keeps drawing. */
+static NSUserDefaults *syncDefaults(void){static NSUserDefaults *d;static dispatch_once_t once;dispatch_once(&once,^{d=[[NSUserDefaults alloc] initWithSuiteName:@RUNTIME_SAVE_SYNC_DEFAULTS];});return d;}
+@interface TOTKCloudMenu:NSObject @property(nonatomic,strong) NSMenuItem *status; @end
+@implementation TOTKCloudMenu
+-(void)refresh{NSString *f=[syncDefaults() stringForKey:@"TOTK_CLOUD_SAVE_FOLDER"];
+ self.status.title=f.length?[NSString stringWithFormat:@(TOTK_UI("同步文件夹：%@","Sync folder: %@")),[f stringByAbbreviatingWithTildeInPath]]:@(TOTK_UI("未选择同步文件夹","No sync folder chosen"));}
+-(void)note:(NSString *)text{NSAlert *a=[NSAlert new];a.messageText=text;a.informativeText=@(TOTK_UI("下次启动游戏时生效。","Takes effect the next time the game starts."));[a beginSheetModalForWindow:window completionHandler:nil];}
+-(void)choose:(id)sender{(void)sender;
+ NSOpenPanel *p=[NSOpenPanel openPanel];p.canChooseFiles=NO;p.canChooseDirectories=YES;p.canCreateDirectories=YES;p.allowsMultipleSelection=NO;
+ p.message=@(TOTK_UI("选择每台设备都能看到的文件夹（例如 iCloud 云盘里共享的文件夹）。存档仍保存在本机，只把副本放进这里。","Choose a folder every device can see (e.g. a shared folder in iCloud Drive). Saves stay on this Mac; only a copy goes here."));
+ p.prompt=@(TOTK_UI("选择","Choose"));
+ NSString *cur=[syncDefaults() stringForKey:@"TOTK_CLOUD_SAVE_FOLDER"];
+ NSString *drive=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Mobile Documents/com~apple~CloudDocs"];
+ p.directoryURL=[NSURL fileURLWithPath:cur.length?cur:drive isDirectory:YES];
+ [p beginSheetModalForWindow:window completionHandler:^(NSModalResponse r){
+  if(r!=NSModalResponseOK||!p.URL)return;
+  [syncDefaults() setObject:p.URL.path forKey:@"TOTK_CLOUD_SAVE_FOLDER"];[self refresh];
+  dispatch_async(dispatch_get_main_queue(),^{[self note:[NSString stringWithFormat:@(TOTK_UI("存档会同步到 %@","Saves will sync through %@")),[p.URL.path stringByAbbreviatingWithTildeInPath]]];});
+ }];}
+-(void)stop:(id)sender{(void)sender;[syncDefaults() removeObjectForKey:@"TOTK_CLOUD_SAVE_FOLDER"];[syncDefaults() setBool:YES forKey:@"TOTK_CLOUD_SAVE_ASKED"];[self refresh];
+ [self note:@(TOTK_UI("不再使用同步文件夹","The sync folder is no longer used"))];}
+-(BOOL)validateMenuItem:(NSMenuItem *)item{return item.action!=@selector(stop:)||[syncDefaults() stringForKey:@"TOTK_CLOUD_SAVE_FOLDER"].length>0;}
+@end
+static TOTKCloudMenu *cloudMenu;
+static void front_menu_cloud_add(NSMenu *appMenu){
+ cloudMenu=[TOTKCloudMenu new];
+ NSMenu *sub=[[NSMenu alloc] initWithTitle:@(TOTK_UI("存档同步","Save Sync"))];
+ cloudMenu.status=[[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];cloudMenu.status.enabled=NO;[sub addItem:cloudMenu.status];
+ NSMenuItem *choose=[[NSMenuItem alloc] initWithTitle:@(TOTK_UI("选择同步文件夹…","Choose Sync Folder…")) action:@selector(choose:) keyEquivalent:@""];choose.target=cloudMenu;[sub addItem:choose];
+ NSMenuItem *stop=[[NSMenuItem alloc] initWithTitle:@(TOTK_UI("停止同步","Stop Syncing")) action:@selector(stop:) keyEquivalent:@""];stop.target=cloudMenu;[sub addItem:stop];
+ NSMenuItem *item=[[NSMenuItem alloc] initWithTitle:sub.title action:nil keyEquivalent:@""];item.submenu=sub;[appMenu addItem:item];
+ [appMenu addItem:[NSMenuItem separatorItem]];[cloudMenu refresh];
+}
+/* A notice from the game's services (runtime/cloud_save.m: the folder's newer save did not load), as a sheet on the
+   game window; the game keeps running behind it. */
+void runtime_front_notice(const char *title,const char *detail){
+ NSString *t=@(title?title:""),*d=@(detail?detail:"");
+ dispatch_async(dispatch_get_main_queue(),^{
+  NSAlert *a=[NSAlert new];a.messageText=t;a.informativeText=d;[a addButtonWithTitle:@(TOTK_UI("好","OK"))];
+  if(window&&window.visible)[a beginSheetModalForWindow:window completionHandler:nil];else [a runModal];
+ });
+}
+#endif
 /* Use the window-close path, not terminate:, so Command-Q also waits for active saves. */
 static void front_install_menu(void){
  NSMenu *menu=[NSMenu new],*appMenu=[NSMenu new];
  NSMenuItem *appItem=[NSMenuItem new];appItem.submenu=appMenu;[menu addItem:appItem];
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+ NSMenuItem *quit=[[NSMenuItem alloc] initWithTitle:@(TOTK_UI("退出 潜水员戴夫","Quit DAVE THE DIVER")) action:@selector(performClose:) keyEquivalent:@"q"];
+#else
  NSMenuItem *quit=[[NSMenuItem alloc] initWithTitle:@(TOTK_UI("退出 奥日与黑暗森林","Quit Ori and the Blind Forest")) action:@selector(performClose:) keyEquivalent:@"q"];
+#endif
  quit.keyEquivalentModifierMask=NSEventModifierFlagCommand;quit.target=window;
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+ daveSettingsPanel=[DaveSettingsPanel new];
+ NSMenuItem *settings=[[NSMenuItem alloc] initWithTitle:@(TOTK_UI("设置…","Settings…")) action:@selector(toggle:) keyEquivalent:@","];
+ settings.keyEquivalentModifierMask=NSEventModifierFlagCommand;settings.target=daveSettingsPanel;
+#else
  displaySettings=[TOTKDisplaySettings new];
  NSMenuItem *settings=[[NSMenuItem alloc] initWithTitle:@(TOTK_UI("控制菜单…","Game Controls…")) action:@selector(showSettings:) keyEquivalent:@","];
  settings.keyEquivalentModifierMask=NSEventModifierFlagCommand;settings.target=displaySettings;
+#endif
  [appMenu addItem:settings];[appMenu addItem:NSMenuItem.separatorItem];
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+ front_menu_cloud_add(appMenu);
+#endif
  [appMenu addItem:quit];
  NSMenu *cheats=[[NSMenu alloc] initWithTitle:@(TOTK_UI("作弊","Cheats"))];cheatMenu=[TOTKCheatMenu new];cheats.delegate=cheatMenu;cheats.autoenablesItems=NO;
  NSMenuItem *cheatsItem=[NSMenuItem new];cheatsItem.submenu=cheats;if(runtime_cheats_count())[menu addItem:cheatsItem];   /* LM3: no menu without cheats */
@@ -4814,6 +4907,12 @@ void runtime_front_run(void(*callback)(void)){
   window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,ww,wh) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
 #elif defined(GAME_LM3) || defined(GAME_ORI)
   [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+  const char *reportOwner = getenv("TOTK_SLOT_OWNER");
+  const char *report = getenv("DAVE_USAGE_STATS");
+  if (report && !strcmp(report, "1") && (!reportOwner || !*reportOwner || !strcmp(reportOwner, "user")))
+    mng_active_start(@"dave", mng_active_version());
+#endif
   runtime_gamepad_start();if(!controlsLoaded)display_load();
   /* Default window: the docked output size, 1920x1080, scaled down (16:9 kept) when the screen's visible area is smaller. */
   /* TOTK_WINDOW_SIZE=<w>x<h> (test scripts only, e.g. the 2K output test; the desktop launcher never sets it): another starting size. */
@@ -5308,16 +5407,29 @@ void runtime_front_run(void(*callback)(void)){
   /* Keep discovery/warm-up visible; the help appears after the opaque boot
      overlay is hidden. Key 1 still controls its requested visibility. */
   [window.contentView addSubview:shortcutHelp positioned:NSWindowBelow relativeTo:bootOverlay];
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+  [(TOTKShortcutHelp *)shortcutHelp position];dave_sync_hud_visibility();}
+#else
   [(TOTKShortcutHelp *)shortcutHelp position];}
+#endif
   cheatPanel=[[TOTKCheatPanel alloc] initWithFrame:NSZeroRect];cheatPanel.hidden=YES;cheatPanel.autoresizingMask=NSViewMinXMargin|NSViewMaxXMargin|NSViewMinYMargin|NSViewMaxYMargin;
   [window.contentView addSubview:cheatPanel];runtime_gamepad_set_overlay(cheat_panel_pad);
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+  /* Forked translucent glass Settings panel (key 1 / Cmd+,): replaces the old top-left button. */
+  [window.contentView addSubview:daveSettingsPanel positioned:NSWindowAbove relativeTo:bootOverlay];
+  [daveSettingsPanel positionInWindow];
+#else
   /* The FPS, shader and load lines: in the corner panel above (compact HUD), or with TOTK_HUD=corners drawn into the game picture's corners by the present encoder (gfx/nvn/fps_overlay.c). */
   NSButton *controlButton=[NSButton buttonWithTitle:@(TOTK_UI("控制菜单","Game Controls")) target:displaySettings action:@selector(showSettings:)];
   controlButton.frame=NSMakeRect(14,wh-46,120,30);controlButton.autoresizingMask=NSViewMaxXMargin|NSViewMinYMargin;
   [window.contentView addSubview:controlButton positioned:NSWindowAbove relativeTo:bootOverlay];
+#endif
   [window makeFirstResponder:window.contentView];[window center];front_sync_drawable();
   if(assume_focus()){[window orderFrontRegardless];}else{[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}   /* in front of other apps' windows, keyboard left alone */
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+#else
   mng_active_start(@"ori", mng_active_version());
+#endif
 #elif defined(GAME_TOMODACHI)
   /* The FPS counter is drawn into the game picture's top-right corner (with the on-screen size) by the present encoder (gfx/nvn/fps_overlay.c). */
   [window makeFirstResponder:window.contentView];

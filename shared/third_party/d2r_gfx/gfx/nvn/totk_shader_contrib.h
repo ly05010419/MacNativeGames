@@ -86,10 +86,15 @@
 // (tests/test_shader_contrib.py test_every_copy_sends_rows_the_inbox_takes).
 #else
 // file (TOTK_SHADER_CONTRIB, set by app/launcher.m and ios/Sources/main.m; unset in development runs, which then write
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+// nothing) as a shader-list V row: the shader key and the bind state, no game data.
+// DAVE currently records locally only; no upload or contribution prompt is installed by its launcher.
+#else
 // nothing) as a shader-list V row: the shader key and the bind state, no game data. Contributions reach the
 // shared lists only through the shader inbox (totk_contrib_upload.h, collected with
 // games/totk/scripts/collect_shaders.py --inbox; the GitHub issue route ended 2026-11-12). This game does not
 // upload yet, so its file stays where it is. Header-only: the runtime and the Mac launcher share it.
+#endif
 #endif
 #endif
 #endif
@@ -1245,7 +1250,12 @@ static inline void totk_contrib_add(NSString *shader, NSDictionary *deps) {
     fseek(f, 0, SEEK_END);
     if (ftell(f) == 0)
         fputs("# Shaders this game met that the shared shader list does not have yet (docs/shader-list.md).\n"
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+              "# Only shader keys and bind states: no game data, saves or personal information.\n"
+              "# Local DAVE shader keys; no automatic upload.\n", f);
+#else
               "# Only shader keys and bind states: no game data, saves or personal information.\n", f);
+#endif
     fprintf(f, "V\t%s\n", row.UTF8String);
     fclose(f);
     [rows addObject:row];

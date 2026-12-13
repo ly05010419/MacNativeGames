@@ -14,19 +14,6 @@
     }
    ]
   },
-  "games/dave/prebuilt/macos-arm64/totk_xlate": {
-   "code_sha256": "09a4a4f1eade31360d392229722c28b8a2c75eab79ee0951959d21a8c6fd671f",
-   "history": [
-    {
-     "code_sha256": "09a4a4f1eade31360d392229722c28b8a2c75eab79ee0951959d21a8c6fd671f",
-     "date": "2026-12-13",
-     "commit": "(this commit)",
-     "why": "Add the self-contained DAVE port with the unchanged Ori shader service from 9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca; no shader translation code was changed or rebuilt.",
-     "necessary": "A local copy keeps the standalone DAVE Makefile and App independent of other game directories. It does not require changing any existing game translator or cache.",
-     "evidence": "Byte-for-byte comparison with git show 9fe3fdc1:games/ori/prebuilt/macos-arm64/totk_xlate; games/dave/prebuilt/macos-arm64/totk_xlate.sha256 and games/dave/COPIES.md."
-    }
-   ]
-  },
   "games/dkb/prebuilt/macos-arm64/totk_xlate": {
    "code_sha256": "678bebaabb27b24098431d77e8dbc6d5f7f9c245bdd97445ed816aaa7fd15ea1",
    "history": [

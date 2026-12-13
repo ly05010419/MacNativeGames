@@ -8719,6 +8719,8 @@ static void bindprog_log(const prog_t *o, int stages) {
     LOG("%s", b);
 }
 #ifdef GAME_ORI
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+#else
 /* Luigi's Mansion 3 keeps every shader in its own one-stage program and binds the vertex and fragment programs
    separately, each with the stages it sets. The replay layer resolves one program per draw, so the stages bound per
    command buffer are merged into one combined program, made once per (vertex, fragment) pair and kept for the run.
@@ -8758,9 +8760,14 @@ static const prog_t *combine_bound(NVNcommandBuffer *c, const prog_t *p, int sta
     return out;
 }
 #endif
+#endif
 NVN(nvnCommandBufferBindProgram, void, NVNcommandBuffer *c, const NVNprogram *p, int stages) {
 #ifdef GAME_ORI
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+    /* 阶段合并放在回放端，录制时保留原始程序和掩码。 */
+#else
     p = (const NVNprogram *)combine_bound(c, (const prog_t *)p, stages);
+#endif
 #endif
     *REC(c, OP_BIND_PROGRAM, p_bind_program) = (p_bind_program){(const prog_t *)p, stages};
     bindprog_log((const prog_t *)p, stages);

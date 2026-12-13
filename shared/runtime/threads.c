@@ -628,6 +628,9 @@ static int yield_takes_lock(void) {
     }
     return every || __atomic_load_n(&g_core_wait, __ATOMIC_RELAXED) != NULL;
 }
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+
+#endif
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
 static uint64_t g_core_wait_all_ns, g_core_wait_all_n;   // all guest threads' waits in core_take (holding G; dm_core_wait_stats)
 #elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
@@ -4343,7 +4346,11 @@ int svc_thread(int num, uint64_t *regs) {
         if (type != 0) {
             int32_t nv = val + 1;
             if (type == 2) {
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+                if (cnt <= 0) nv = nw > 0 ? val - 2 : val + 1;   /* Horizon: ModifyByWaitingCountIfEqual with count<=0 and waiters writes value-2 */
+#else
                 if (cnt <= 0) nv = nw > 0 ? val - 1 : val + 1;
+#endif
                 else nv = nw == 0 ? val + 1 : nw <= cnt ? val - 1 : val;
             }
             uint32_t e = (uint32_t)val;

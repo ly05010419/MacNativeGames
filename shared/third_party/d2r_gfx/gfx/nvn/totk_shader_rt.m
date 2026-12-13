@@ -6,8 +6,13 @@
 // translation ("variant") also records the translator answers it depended on (texture slot types, vertex
 // input and colour output component types). A variant is reused only when those answers match the current
 // bound state; otherwise a new one is produced by the translation service and cached on disk: the native program
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+// build/shader-service/totk_xlate --service (tools/totk_xlate/Service.cs, NativeAOT).
+// Runtime translation needs neither Python nor .NET; a missing native tool stops with a diagnostic.
+#else
 // build/shader-service/totk_xlate --service when it is there (tools/totk_xlate/Service.cs, NativeAOT: no Python, no .NET
 // runtime; 2026-10-17), else scripts/shader_service.py with the .NET translator. Same requests, replies and cache files.
+#endif
 #import <Foundation/Foundation.h>
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
 #include "compute_shared.h"

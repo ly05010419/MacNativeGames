@@ -75,6 +75,33 @@ static unsigned initialize(void) { initialized = 1; pthread_once(&once, make_sou
 static unsigned finalize(void) { initialized = 0; return 0; }
 static unsigned char is_initialized(void) { return (unsigned char)initialized; }
 static unsigned user_time(int64_t *out) { if (!out) return R_INVALID; *out = posix_now(); return 0; }
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+static SystemClockContext base_user_ctx;
+static pthread_once_t ctx_once = PTHREAD_ONCE_INIT;
+static void init_user_ctx(void) {
+    SteadyClockTimePoint steady = steady_now();
+    int64_t now = posix_now();
+    base_user_ctx = (SystemClockContext){now - steady.value, steady};
+}
+static unsigned user_clock_context(SystemClockContext *out) {
+    if (!out) return R_INVALID;
+    pthread_once(&ctx_once, init_user_ctx);
+    *out = base_user_ctx;
+    return 0;
+}
+static unsigned to_posix_local(int *out_count, int64_t *out_list, int count, const CalendarTime *c) {
+    if (!out_count || !out_list || count <= 0 || !c) return R_INVALID;
+    struct tm tm = {0};
+    tm.tm_year = c->year - 1900; tm.tm_mon = c->month - 1; tm.tm_mday = c->day;
+    tm.tm_hour = c->hour; tm.tm_min = c->minute; tm.tm_sec = c->second;
+    tm.tm_isdst = -1;
+    time_t t = mktime(&tm);
+    if (t == (time_t)-1) return R_INVALID;
+    out_list[0] = (int64_t)t;
+    *out_count = 1;
+    return 0;
+}
+#endif
 /* StandardSteadyClock::now() returns the chrono-style time_point: the int64 seconds value only, 0 without a source
    (sdk+0x3d1d88 returns it in x0; returning the 0x18-byte struct made the host write through the caller's stale x8). */
 static int64_t steady_clock_now(void) { return steady_now().value; }
@@ -548,6 +575,10 @@ void *runtime_time_override(const char *name) {
         {"_ZN2nn4time10InitializeEv", initialize}, {"_ZN2nn4time8FinalizeEv", finalize}, {"_ZN2nn4time13IsInitializedEv", is_initialized},
         {"_ZN2nn4time23StandardUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", user_time},
         {"_ZN2nn4time26StandardNetworkSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", user_time},
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+        {"_ZN2nn4time23StandardUserSystemClock21GetSystemClockContextEPNS0_18SystemClockContextE", user_clock_context},
+        {"_ZN2nn4time26StandardNetworkSystemClock21GetSystemClockContextEPNS0_18SystemClockContextE", user_clock_context},
+#endif
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
 #elif defined(GAME_ACNH)
         {"_ZN2nn4time25AdjustableUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", user_time},
@@ -595,6 +626,9 @@ void *runtime_time_override(const char *name) {
 #endif
 #endif
         {"_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeE", to_calendar},
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+        {"_ZN2nn4time11ToPosixTimeEPiPNS0_9PosixTimeEiRKNS0_12CalendarTimeE", to_posix_local},
+#endif
         {"_ZN2nn4time19ToCalendarTimeInUtcERKNS0_9PosixTimeE", to_calendar_utc},
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
         {"_ZN2nn4time18ToPosixTimeFromUtcERKNS0_12CalendarTimeE", to_posix_utc},

@@ -2,7 +2,7 @@
 # rewriter, NVN-on-Metal changes and unchanged shader translator here, while common helpers and the HUD use shared/.
 # Nothing here reads another games/ folder. Runtime dependencies use the repository's pinned tools/deps.
 # Extraction and integrity checks must be completed before these development targets run.
-GAME_DEFINE := -DGAME_DAVE=1
+GAME_DEFINE := -DGAME_DAVE=1 -DGAME_ORI=1   # Ori plus GAME_DAVE: the shared files hold Dave's own lines behind GAME_DAVE (as mvdk on wonder)
 export MACOSX_DEPLOYMENT_TARGET := 26.0
 GFX_SRC := $(wildcard third_party/d2r_gfx/gfx/nvn/*.c third_party/d2r_gfx/gfx/nvn/*.m third_party/d2r_gfx/gfx/nvn/*.S third_party/d2r_gfx/gfx/tex/*.c third_party/d2r_gfx/gfx/tex/*.m)
 GFX_OBJECTS := $(addprefix build/gfx/,$(addsuffix .o,$(GFX_SRC)))
@@ -45,7 +45,8 @@ build/dave-native: Makefile $(RUNTIME_SRC) $(wildcard runtime/*.h) build/runtime
 
 runtime: build/dave-native build/shader-service/totk_xlate build/spirv-cross/spirv-cross
 
-# The shader translator service: this folder's prebuilt copy (source and patches in tools/totk_xlate), checked by SHA-256.
+# The shader translator service: Ori's (prebuilt/macos-arm64/totk_xlate links games/ori's; source and patches in
+# games/ori/tools/totk_xlate), checked by SHA-256.
 build/shader-service/totk_xlate: prebuilt/macos-arm64/totk_xlate
 	@mkdir -p "$(dir $@)"
 	test "$$(shasum -a 256 "$<" | cut -d" " -f1)" = "$$(awk '{print $$1}' prebuilt/macos-arm64/totk_xlate.sha256)"

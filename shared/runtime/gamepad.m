@@ -82,6 +82,9 @@
 #endif
 #include <math.h>
 #include <pthread.h>
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+#include <stdatomic.h>
+#endif
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_WONDER)
 #include <stdatomic.h>
 #elif defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
@@ -1141,8 +1144,56 @@ static int32_t stronger_axis(int32_t a, int32_t b) {
     return abs(b) > abs(a) ? b : a;
 }
 
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+static _Atomic int gamepadTypeOverride;   /* 0=auto, 1=Xbox, 2=PlayStation, 3=Switch */
+static _Atomic int gamepadBgEvents;
+
+void runtime_gamepad_type_set(int type) {
+    if (type < 0 || type > 3) type = 0;
+    atomic_store(&gamepadTypeOverride, type);
+}
+int runtime_gamepad_type_get(void) { return atomic_load(&gamepadTypeOverride); }
+void runtime_gamepad_background_set(int on) {
+    atomic_store(&gamepadBgEvents, on ? 1 : 0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        GCController.shouldMonitorBackgroundEvents = on ? YES : NO;
+    });
+}
+void runtime_gamepad_detected_name(char *out, size_t cap) {
+    if (!out || !cap) return;
+    out[0] = 0;
+    for (GCController *c in GCController.controllers) {
+        if (!c.extendedGamepad) continue;
+        const char *name = c.vendorName.UTF8String ?: c.productCategory.UTF8String;
+        if (name && *name) { snprintf(out, cap, "%s", name); return; }
+    }
+}
+
+static int gamepad_names_playstation(const char *text) {
+    if (!text) return 0;
+    return strcasestr(text, "playstation") || strcasestr(text, "dualsense") ||
+           strcasestr(text, "dualshock") || strcasestr(text, "sony");
+}
+
+#endif
 static int face_by_position(GCController *controller) {
+#if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
+    int ov = atomic_load(&gamepadTypeOverride);
+    const char *cat = controller.productCategory.UTF8String;
+    const char *ven = controller.vendorName.UTF8String;
+    int is_nintendo = gamepad_names_nintendo(cat) || gamepad_names_nintendo(ven);
+    if (ov == 1) return 0;                    /* Xbox: match A/B/X/Y labels (Xbox A->A, B->B, X->X, Y->Y) */
+    if (ov == 2 || ov == 3) return is_nintendo ? 0 : 1;   /* PlayStation / Switch physical positions (right->A, bottom->B) */
+    /* Auto: respect explicit TOTK_FACE_BUTTONS if set; otherwise Xbox & Nintendo match A/B/X/Y labels, PlayStation uses physical positions. */
+    const char *e = getenv("TOTK_FACE_BUTTONS");
+    if (e && !strcmp(e, "label")) return 0;
+    if (e && !strcmp(e, "position")) return 1;
+    if (is_nintendo) return 0;
+    if (gamepad_names_playstation(cat) || gamepad_names_playstation(ven)) return 1;
+    return 0;
+#else
     return gamepad_face_by_position(controller.productCategory.UTF8String, controller.vendorName.UTF8String);
+#endif
 }
 
 /* The physical buttons held, bit i = controller_physical_names[i]; the face buttons by where they sit

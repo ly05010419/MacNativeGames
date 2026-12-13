@@ -3,14 +3,16 @@
 This verifies only the call-window transformation, not a whole Dave rewrite.
 Run with .venv/bin/python -I tests/test_call_window.py.
 """
+import importlib.util
 import random
 import struct
 import sys
 import unittest
 from pathlib import Path
 
-from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
-from unicorn import arm64_const as reg
+# unicorn is games/dave/requirements.txt's, not the Launcher's test environment: asked first, imported by the tests
+# (tests/test_tests_environment.py)
+HAVE_UNICORN = importlib.util.find_spec('unicorn') is not None
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'third_party/d2r'))
 from call_window import BLR_X18, BLR_X30, branch, prepare_call
@@ -23,8 +25,6 @@ KEY = 0x210000
 STACK = 0x300000
 SP = STACK + 0x8000
 SLOT = 0x80
-GP = [getattr(reg, f'UC_ARM64_REG_X{i}') for i in range(31)]
-SIMD = [getattr(reg, f'UC_ARM64_REG_Q{i}') for i in range(32)]
 FCSEL_S0_S10_S0_VS = 0x1E206D40
 STR_W9_SP = 0xB90003E9
 
@@ -73,7 +73,16 @@ def run_window(prefix_word, flags, seed, patch_address=None, mutate=False):
     }
 
 
+@unittest.skipUnless(HAVE_UNICORN, 'needs the unicorn package (games/dave/requirements.txt)')
 class CallWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        global Uc, UC_ARCH_ARM64, UC_MODE_ARM, reg, GP, SIMD
+        from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
+        from unicorn import arm64_const as reg
+        GP = [getattr(reg, f'UC_ARM64_REG_X{i}') for i in range(31)]
+        SIMD = [getattr(reg, f'UC_ARM64_REG_Q{i}') for i in range(32)]
+
     def test_fcsel_all_flags_and_patch_directions(self):
         for patch in (0xF0000, 0x120000):
             for flags in range(16):

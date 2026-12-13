@@ -23,9 +23,8 @@
 | `runtime/movie_host.c`、`movie_host.h` | `games/mvdk/runtime` | 仓库 MIT；复用 AudioToolbox AAC、VideoToolbox H.264 及 libvpx 解码路径；Dave 增加错误输出保护和 Vorbis 解码 |
 | `third_party/d2r/` 的基线 | `games/ori/third_party/d2r` | MIT，保留 `third_party/d2r/LICENSE`；Dave 增加 FCSEL 调用窗口、隔离模式和逐模块来源凭据 |
 | `third_party/d2r_gfx/` 的基线 | `games/ori/third_party/d2r_gfx` | 保留该目录的 `LICENSE`、`LICENSE.deko3d` 和 `third_party/bcdec/LICENSE`；Dave 修正按阶段绑定程序的状态维护 |
-| `prebuilt/macos-arm64/totk_xlate` 及 SHA-256 | `games/ori/prebuilt/macos-arm64` | 原样复制的 NativeAOT 着色器工具，不含游戏着色器；说明见同目录 README 和 `tools/totk_xlate/LICENSE` |
-| `tools/totk_xlate/` 基线及补丁 | `games/ori/tools/totk_xlate` | 保留其 MIT 许可；重建脚本已改为只使用本目录 `tooling/ryujinx`，输出候选到 `build/`，不会覆盖其他游戏工具 |
-| `tools/hactool.patch` | `games/ori/tools/hactool.patch` | 仓库 MIT；本体提取使用 Python，不要求此可选工具 |
+| `prebuilt/macos-arm64/totk_xlate` 及 SHA-256 | `games/ori/prebuilt/macos-arm64` | 链接到 Ori 的同一份 NativeAOT 着色器工具（逐字节相同，代码身份不变），不含游戏着色器；源码和补丁在 `games/ori/tools/totk_xlate` |
+| `tools/hactool.patch` | `games/ori/tools/hactool.patch` | 链接到 Ori 的同一份；仓库 MIT；本体提取使用 Python，不要求此可选工具 |
 | `Makefile` 的基线 | `games/ori/Makefile` | 仓库 MIT；绑定 Dave、依赖校验、测试和 App 打包入口 |
 
 以下为本次 Dave 适配新增的实现：`runtime/dave_ro.c`、`runtime/dave_hid.c`、
