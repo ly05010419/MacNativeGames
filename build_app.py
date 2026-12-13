@@ -1498,6 +1498,32 @@ NO_METAL_COMPILER = ('no Metal shader compiler was found: it comes with an Xcode
 REFUSED_LIBS = 'refused.json'   # build/shader-libs/: the digests the compiler of compiler.txt did not compile
 
 
+def shader_lib_options(identity):
+    """The compile options a compiler.txt names (its words that start with '-'): what the libraries' code depends on."""
+    return [word for word in identity.split() if word.startswith('-')]
+
+
+def shader_libs_restart(stamp, options):
+    """Why the libraries beside compiler.txt `stamp` must all be compiled again, or None. Only other compile options
+    (`options`: what this run compiles with) change what a library's code does. Another Metal compiler does not: each
+    library is named by its source's SHA-256, compiled once and kept, as the translator that wrote that source is never
+    upgraded day to day (user 2026-12-13: "ns1游戏的翻译器不允许升级 为什么要重新编译着色器？？？"). Until then a new compiler
+    compiled all of them again, which changes only their bytes, and new bytes make every pipeline archive entry made with
+    the old ones miss: Breath of the Wild 1.9's update that day added one shader and compiled all 15,500 (5.5 min) because
+    the Mac's compiler had gone from 32023.883 to 32023.922.4; the app's archive was made again (93 s) and the player's
+    own missed at the next start. Libraries of an older compiler work on a newer macOS: a second Tears of the Kingdom copy
+    made its pipelines from 28,058 libraries of 32023.864 on macOS 27.2.1 that day.
+    compiler.txt names the compiler of the last run (refused.json is its), not of every library. To compile them all
+    again with the Mac's compiler on purpose, remove the folder."""
+    try:
+        was = shader_lib_options(Path(stamp).read_text())
+    except OSError:
+        return None
+    if was != list(options):
+        return f'the compile options changed ({" ".join(was) or "none"} -> {" ".join(options) or "none"})'
+    return None
+
+
 def refused_shader_libs(tree, compiler):
     """The startup shaders (by their source's SHA-256) the Metal compiler `compiler` (metal_compiler()'s second item)
     refused in the work folder's last step_shader_libs; empty when another compiler made those libraries or none did."""
@@ -1533,8 +1559,13 @@ def step_shader_libs(tree, logs, *, version='v0', required=False, seed=None, pat
     libs = tree/'build/shader-libs'
     stamp = libs/'compiler.txt'
     identity = ' '.join([compiler, *METAL_FLAGS])
-    if stamp.is_file() and stamp.read_text() != identity:
+    restart = shader_libs_restart(stamp, METAL_FLAGS)
+    if restart:
+        say(f'{stage}: compiling every startup shader again: {restart}')
         shutil.rmtree(libs)
+    elif stamp.is_file() and stamp.read_text() != identity:
+        say(f'{stage}: the Mac has another Metal compiler ({compiler}); the libraries already compiled are kept and only '
+            'shaders without one are compiled (shader_libs_restart)')
     libs.mkdir(parents=True, exist_ok=True)
     stamp.write_text(identity)
     todo = {}

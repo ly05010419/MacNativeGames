@@ -21,7 +21,7 @@ import sys
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
-from build_app import METAL_FLAGS as BASE_METAL_FLAGS, metal_compiler   # noqa: E402
+from build_app import METAL_FLAGS as BASE_METAL_FLAGS, metal_compiler, shader_lib_options, shader_libs_restart   # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'dev'))
 from game_slot import GameSlot
 
@@ -108,13 +108,19 @@ def main():
         sys.exit(f'[RED] {a.cache}: no translated shaders (*_b.metal)')
     identity = ' '.join([compiler, *METAL_FLAGS])
     stamp = a.out/'compiler.txt'
-    if stamp.is_file() and stamp.read_text() != identity:
+    restart = shader_libs_restart(stamp, METAL_FLAGS)
+    if restart:
+        print(f'compiling every shader again: {restart}', flush=True)
         a.out.rename(a.out.with_name(a.out.name + '.previous-' + str(os.getpid())))
+    elif stamp.is_file() and stamp.read_text() != identity:
+        print(f'another Metal compiler ({compiler}): the libraries already compiled are kept', flush=True)
     a.out.mkdir(parents=True, exist_ok=True)
     stamp.write_text(identity)
     manifest = a.out/'libraries-manifest.json'
     prior = json.loads(manifest.read_text()) if manifest.exists() else {}
-    known = prior.get('files', {}) if prior.get('compiler') == identity else {}
+    # The libraries the last run recorded stay this run's, also when another Metal compiler made them: only other options
+    # make them another generation (build_app.shader_libs_restart; the manifest's compiler names the last run's).
+    known = prior.get('files', {}) if shader_lib_options(prior.get('compiler', '')) == METAL_FLAGS else {}
     parser_depths = dict(prior.get('parser_depths', {})) if known else {}
     todo, source_hashes = {}, {}
     # A source the seed recorded as checked (prepare_ns2_seed.py record_verified) keeps that digest; the rest, and every
