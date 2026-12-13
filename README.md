@@ -147,7 +147,8 @@ It is **on by default**. To turn it off: on a Mac, **MNG Launcher › Settings�
 - **2026-12-12: the Nintendo Switch 2 Edition of Tears of the Kingdom gets the Switch 1 game's features (Mac).** The
   effects page (LOD, render distance, FOV, shadows, depth of field, effect switches, FXAA / SMAA, sharpening, ambient
   occlusion), button prompts for keyboard, Xbox, PlayStation and Switch, the DualSense bow trigger, the clarity page, the
-  app's own cheats, the blueprint page, native 5K (build_app.py --native-5k) and 4K + MetalFX to 5K, and MNG Launcher's
+  app's own cheats, the blueprint page, native 5K (build_app.py --native-5k) and 4K + MetalFX to 5K, code mods
+  (build_app.py --mod, or switched on on the Mods page), the button-icons mod for your controls, and MNG Launcher's
   Settings, Controls, Storage, Saves and Mods pages. Not yet: HDR and VR.
 - **2026-12-11: Tears of the Kingdom – Nintendo Switch 2 Edition (Switch 2) on Mac, early, built from MNG Launcher.**
   MNG Launcher builds it from its `.nup` (its case is beside the Switch 1 game's); Switch 1 saves load. Not played through.

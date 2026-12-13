@@ -44,7 +44,9 @@ def table_name(repo, app, version):
         return None
     manifest_tool, _ = mod_tools.tools(repo)
     index = manifest_tool.read_index(mod_tools.app_index(app, version))
-    return next(p for p in index if p.startswith('System/Resource/ResourceSizeTable.') and p.endswith('.rsizetable.zs'))
+    reads = mod_tools.PLATFORMS.get(version, ('', ''))[1]   # the Nintendo Switch 2 Edition: its own NVN2 table, the one
+    return next(p for p in index if p.startswith('System/Resource/ResourceSizeTable.') and p.endswith('.rsizetable.zs')
+                and reads in p)                             # the generator grows (make_button_icons.platform_of)
 
 
 def others(library):
