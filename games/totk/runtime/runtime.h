@@ -221,6 +221,10 @@ void runtime_controller_map_reset(void);
 int runtime_mouse_sensitivity(void);          /* runtime/gamepad.m: mouse mode's sensitivity, 1-100 (50) */
 int runtime_mouse_sensitivity_locked(void);   /* TOTK_MOUSE_SENSITIVITY decides (the panel's slider greyed out) */
 void runtime_mouse_sensitivity_set(int value);   /* the settings panel's slider: at once, saved in mouse-sensitivity.txt */
+#define RUNTIME_L2_DEADZONE 10               /* L2 (ZL, the lock-on) ignores this much of its travel, in percent, until the player picks */
+int runtime_l2_deadzone(void);               /* runtime/gamepad_core.h: the dead zone in force, 0-50; 0 is off */
+int runtime_l2_deadzone_locked(void);        /* TOTK_L2_DEADZONE decides (the panel's row greyed out) */
+void runtime_l2_deadzone_set(int percent);   /* the settings panel's row: at once, saved in l2-deadzone.txt */
 int runtime_mouse_set(int on);              /* runtime/gamepad.m: the settings panel's mouse mode, saved; returns it */
 int runtime_mouse_enabled(void);
 void runtime_mouse_set_hook(void (*hook)(void));   /* the window (frontend.m): mouse mode changed, on the main queue */

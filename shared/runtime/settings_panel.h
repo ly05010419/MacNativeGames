@@ -193,6 +193,19 @@ __attribute__((unused)) static TOTKSettingRow *settings_gain_row(void) {
  NSMutableArray<NSString *> *choices=[NSMutableArray array];for(NSNumber *v in values)[choices addObject:text(v.intValue)];
  return settings_row(t,choices,values,^int{return settings_gain_now();},^(int v){runtime_rumble_gain_set(v/1000.0f);});
 }
+#ifdef RUNTIME_L2_DEADZONE
+/* L2's dead zone in percent of its travel, and the one in force when l2-deadzone.txt holds another. */
+static TOTKSettingRow *settings_l2_row(void) {
+ NSString *t=settings_text("L2（ZL）死区","L2 (ZL) deadzone");
+ int now=runtime_l2_deadzone();
+ NSString *(^text)(int)=^NSString *(int v){return v?[NSString stringWithFormat:@"%d%%",v]:settings_text("关","Off");};
+ if(runtime_l2_deadzone_locked())return settings_fixed(t,text(now));
+ NSMutableArray<NSNumber *> *values=[@[@0,@5,@10,@15,@20,@30] mutableCopy];
+ if(![values containsObject:@(now)]){[values addObject:@(now)];[values sortUsingSelector:@selector(compare:)];}
+ NSMutableArray<NSString *> *choices=[NSMutableArray array];for(NSNumber *v in values)[choices addObject:text(v.intValue)];
+ return settings_row(t,choices,values,^int{return runtime_l2_deadzone();},^(int v){runtime_l2_deadzone_set(v);});
+}
+#endif
 /* Mouse mode's sensitivity: a slider from 1 to 100 (50: 20 points of movement turn the camera at full speed). */
 __attribute__((unused)) static TOTKSettingRow *settings_sensitivity_row(void) {
  NSString *t=settings_text("鼠标灵敏度","Mouse sensitivity");

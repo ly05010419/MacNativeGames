@@ -28,6 +28,8 @@
                                                              dualsense-triggers.txt; Breath of the Wild 1.9.0 and Tears of
                                                              the Kingdom 1.4.3 only; TOTK_DUALSENSE_TRIGGERS or an agent's
                                                              test session decide first (greyed out)
+     L2 (ZL) deadzone     off / 5 / 10 / 15 / 20 / 30 %, 10  runtime_l2_deadzone_set (gamepad_core.h), l2-deadzone.txt;
+                                                             TOTK_L2_DEADZONE decides first
      mouse                switch                             runtime_mouse_set (gamepad.m), saved
      mouse sensitivity    slider 1-100 (50)                  runtime_mouse_sensitivity_set (gamepad.m), saved in
                                                              mouse-sensitivity.txt; TOTK_MOUSE_SENSITIVITY decides first
@@ -897,6 +899,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  if(!runtime_triggers_available())[rows addObject:settings_fixed(bow,settings_text("这个版本没有","Not in this version"))];
  else if(runtime_triggers_locked())[rows addObject:settings_fixed(bow,settings_on_off(runtime_triggers_choice()))];
  else [rows addObject:settings_row(bow,nil,nil,^int{return runtime_triggers_choice();},^(int v){runtime_triggers_choose(v);})];
+ [rows addObject:settings_l2_row()];
  [rows addObject:settings_row(settings_text("鼠标操作（视角、按键）","Mouse (camera, buttons)"),nil,nil,
   ^int{return runtime_mouse_enabled();},^(int v){runtime_mouse_set(v);})];
  [rows addObject:settings_sensitivity_row()];

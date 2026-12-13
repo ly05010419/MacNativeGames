@@ -74,6 +74,28 @@ int main(int argc, char **argv) { @autoreleasepool {
     check(pad.buttonOptions.preferredSystemGestureState == GCSystemGestureStateDisabled, "reattach applies the mapped preference again");
     gamepad_options_gesture(nil);
 
+    /* L2's dead zone on the same snapshot: 10 % unless picked, saved, read back, and each controller on its own. */
+    const uint64_t L2 = 1ull << 8, R2 = 1ull << 9;
+    char l2file[1100]; snprintf(l2file, sizeof l2file, "%s/l2-deadzone.txt", argv[1]);
+    setenv("TOTK_CONTROLS", controls, 1); unsetenv("TOTK_L2_DEADZONE"); l2Deadzone = -1;
+    check(runtime_l2_deadzone() == RUNTIME_L2_DEADZONE && !runtime_l2_deadzone_locked(), "L2 dead zone: the default without a file");
+    GCExtendedGamepad *other = [GCController controllerWithExtendedGamepad].extendedGamepad;
+#define AT(p, v) ([(p).leftTrigger setValue:(v)], gamepad_buttons((p), 1) & L2)
+    check(!AT(pad, 0.08f) && !AT(pad, 0.13f), "L2 resting or barely pulled: nothing");
+    check(AT(pad, 0.2f) && AT(pad, 0.12f), "L2 pressed, and held while it eases back to 12 %");
+    check(!AT(other, 0.12f) && AT(pad, 0.12f), "another controller's L2 at 12 % is its own");
+    check(!AT(pad, 0.05f) && !AT(pad, 0.12f) && AT(pad, 1.0f) && !AT(pad, 0.0f), "L2 released in the dead zone, then pressed anew");
+    [pad.rightTrigger setValue:0.02f]; check(gamepad_buttons(pad, 1) & R2, "R2 still fires at its first step"); [pad.rightTrigger setValue:0];
+    runtime_l2_deadzone_set(20); check(file_says(l2file, "20\n") && !AT(pad, 0.22f) && AT(pad, 0.3f) && !AT(pad, 0.0f), "a pick of 20 % is saved and acts at once");
+    runtime_l2_deadzone_set(51); runtime_l2_deadzone_set(-1); check(runtime_l2_deadzone() == 20, "not a dead zone: unchanged");
+    l2Deadzone = -1; check(runtime_l2_deadzone() == 20, "the next start reads the saved dead zone");
+    runtime_l2_deadzone_set(0); check(file_says(l2file, "0\n") && AT(pad, 0.02f) && !AT(pad, 0.0f), "off: L2 fires at its first step, as before");
+    l2Deadzone = -1; check(runtime_l2_deadzone() == 0, "off is read back");
+    write_text(l2file, "much\n"); l2Deadzone = -1; check(runtime_l2_deadzone() == RUNTIME_L2_DEADZONE, "a word that is not a number: the default");
+    setenv("TOTK_L2_DEADZONE", "30", 1); runtime_l2_deadzone_set(5);
+    check(runtime_l2_deadzone() == 30 && runtime_l2_deadzone_locked() && file_says(l2file, "much\n"), "the environment decides first");
+    unsetenv("TOTK_L2_DEADZONE"); unlink(l2file);
+
     printf("{\"status\":\"%s\",\"probe\":\"gamepad-type\",\"checked\":%d,\"failures\":%d}\n", failures ? "fail" : "pass", checked, failures);
     return failures != 0;
 }}

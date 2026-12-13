@@ -187,6 +187,9 @@ int runtime_mouse_set(int on){return on;}
 int runtime_mouse_sensitivity(void){return 50;}
 int runtime_mouse_sensitivity_locked(void){return 0;}
 void runtime_mouse_sensitivity_set(int sensitivity){(void)sensitivity;}
+int runtime_l2_deadzone(void){return 10;}
+int runtime_l2_deadzone_locked(void){return 0;}
+void runtime_l2_deadzone_set(int percent){(void)percent;}
 #endif
 static int fixtureFrameLimit;
 void nvn_fps_lock_set(int fps){fixtureFrameLimit=fps;}
