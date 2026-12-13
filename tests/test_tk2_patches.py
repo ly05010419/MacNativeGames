@@ -45,7 +45,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TOTK = ROOT / 'games/totk'
 SWITCHES = ('TOTK_REALTIME', 'TOTK_HIGHFPS_FIX', 'TOTK_FADE_FIX', 'TOTK_EXCL_ACQUIRE', 'TOTK_OUTPUT_RES',
             'TOTK_ROMFS_PATCHES_OUT', 'TOTK_ASPECT', 'TOTK_ASPECT_VERT', 'TOTK_LOD_SCALE', 'TOTK_FAR_SCALE',
-            'TOTK_FOV_SCALE', 'TOTK_SHADOW_SCALE', 'TOTK_EXPORT_IOS')
+            'TOTK_FOV_SCALE', 'TOTK_SHADOW_SCALE', 'TOTK_EXPORT_IOS', 'TOTK_VR_HEADLOOK', 'TOTK_VR_CONTROL',
+            'TOTK_CAMERA_SETTINGS')
 ASPECT_LINE = ('Tears of the Kingdom NS2 aspect ratio: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts at %s; '
                '4 site(s), vertical view kept below 16:9')
 OVERLAY_SCRIPT = TOTK / 'scripts/make_output_res_overlay.py'
@@ -100,6 +101,24 @@ class Tk2Patches(unittest.TestCase):
         self.assertIn(ASPECT_LINE % '16:9', result.stderr)
         self.assertIn('Tears of the Kingdom NS2 effects page: LOD distance x1 at 12 sites, render distance x1, field of view '
                       'scaled, shadow resolution x1 (cascades and the sun\'s map), depth of field on', result.stderr)
+
+    def test_the_camera_distance_hook(self):
+        """1.4.3's camera hook (totk_vr_headlook.h) at this program's camera update and view-0 setter: the harness checks
+        the veneers and runs the real path, entry -> shared hook -> back, the camera moved 3 m back (2026-12-13)."""
+        result = self.assert_passes('patch')
+        self.assertIn('[vr] head look: camera hook at main+0x6e0664, all native views at main+0x2b8d7c', result.stderr)
+        self.assertIn('camera distance (third person): +300 cm', result.stderr)
+
+    def test_a_head_look_that_cannot_go_in_switches_off(self):
+        """As on 1.4.3: the camera code differs, its veneer space holds a byte, or TOTK_VR_HEADLOOK=0: the game's code
+        stays as it is and the settings panel leaves the camera distance row out; nothing else changes."""
+        for mode, env, message in (('mismatch-headlook', {}, "[vr] head look: the camera code is not Tears of the Kingdom NS2's"),
+                                   ('headlook-tail-in-use', {}, '[vr] head look: patch area tail at'),
+                                   ('no-headlook', {'TOTK_VR_HEADLOOK': '0'}, '')):
+            with self.subTest(mode):
+                result = self.assert_passes(mode, **env)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn('[vr] head look: camera hook', result.stderr)
 
     def test_effects_page_from_the_environment(self):
         """TOTK_*_SCALE set the start factors; out of range stops the start; the iOS export leaves the game's code."""

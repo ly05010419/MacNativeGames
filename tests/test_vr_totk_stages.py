@@ -24,8 +24,9 @@ class TotKStages(unittest.TestCase):
 #include <pthread.h>
 #include "vr_projection.h"
 #include "vr_view_math.h"
-static struct {uint64_t callee,main_vs,cam;}g_vr_cam;
-static struct {uint8_t *base;}module,*diag_main=&module;
+static struct {uint64_t callee,main_vs,cam;uint32_t calls;}g_vr_cam;
+/* the program and its sites (totk_vr_headlook.h's totk_vr_bind): 1.4.3's projection vtable */
+static struct {uint8_t *base;}module,*totk_vr_main=&module;static struct {uint64_t vtable;}sites={0x39023e0},*totk_vr_sites=&sites;
 static uint8_t projection[0xc0];static unsigned calls[3];static float seen[3][7];
 static int active=1,calibrated=1;
 static const float rays[2][4]={{-.94f,.70f,.77f,-.96f},{-.70f,.94f,.77f,-.96f}};
@@ -78,7 +79,7 @@ int main(void){
 #include <assert.h>
 #include <string.h>
 static uintptr_t unreadable;
-static int jd_read(uint64_t address,void *out,size_t bytes){
+static int totk_vr_read(uint64_t address,void *out,size_t bytes){
     if(address==unreadable)return 0;memcpy(out,(const void *)(uintptr_t)address,bytes);return 1;
 }
 HEADER

@@ -504,6 +504,7 @@ static void check_no_canvas(void) {
    (str x10 / adrp x10 to the data page / ldr w10 from +56 / cbz w10 past the fmov / fmov s<d>, w10 / ldr x10 back), and
    branches back past the site; the store two words on stays, and nothing is written after the four stubs (no Vert+
    without TOTK_ASPECT_VERT=1). want: the ratio expected on the page (0 = the game's own 16:9). Decoded here. */
+#include "test_tk2_headlook.h"   /* the camera distance / VR head look (totk_vr_headlook.h) */
 static float page_ratio(void) { float v; memcpy(&v, m.base + DATA_PAGE + ASPECT_RATIO, 4); return v; }
 static void check_aspect(float want) {
     for (unsigned i = 0; i < ASPECT_BRANCHES; i++) {
@@ -526,7 +527,7 @@ static void check_aspect(float want) {
     check_unchanged(ASPECT_FROM + ASPECT_BRANCHES, ASPECT_FROM + ASPECT_SITES, "aspect stores");
     /* then the Vert+ stubs' room (unused here) and the effects page's 404 bytes of stubs (test_tk2_effects.h) at +992 */
     CHECK(empty(ASPECT_STUBS + ASPECT_STUB_BYTES * ASPECT_BRANCHES, BLOCK + 992) && empty(BLOCK + 992 + 404, BLOCK + 1408) &&
-          empty(BLOCK + 1424, DATA_PAGE), "a byte past the aspect stubs");   /* +1408: the button prompts' veneer */
+          empty(BLOCK + 1424, HEADLOOK_V1), "a byte past the aspect stubs");   /* +1408: the button prompts' veneer */
     CHECK(page_ratio() == want, "aspect ratio on the data page %g, want %g", page_ratio(), want);
 }
 /* The settings panel's ratios (runtime_aspect_set_ratio, settings_game.h), as on 1.4.3: 16:10, 21:9, 32:9 and a window's
@@ -565,6 +566,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) memcpy(m.base + SITES[i].off, &SITES[i].original, 4);
     place_effect_words();
     place_prompt_words();
+    place_headlook_words();
     uint32_t odd = 0x1e201821;
     if (!strcmp(mode, "mismatch-step")) memcpy(m.base + 0x35845c, &odd, 4);
     if (!strcmp(mode, "mismatch-bounce")) memcpy(m.base + 0x44c518, &odd, 4);
@@ -581,6 +583,8 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "effects-tail-in-use")) m.base[EFFECT_STUBS + 300] = 1;
     if (!strcmp(mode, "mismatch-prompt")) memcpy(m.base + PROMPT_CALLS[1], &odd, 4);
     if (!strcmp(mode, "prompt-tail-in-use")) m.base[PROMPT_VENEER + 12] = 1;
+    if (!strcmp(mode, "mismatch-headlook")) memcpy(m.base + CAM_SITE, &odd, 4);
+    if (!strcmp(mode, "headlook-tail-in-use")) m.base[HEADLOOK_V2 + 4] = 1;
     /* sites: every word of main's text the patches check (the verified words this harness places, which every patch
        compares before it writes) or write, one "0x<offset>" a line: games/totk/scripts/tk2_runtime_sites.txt, the sites
        a code mod may not change (scripts/patch_sites.py). The caller names the 5K heap overlay, so every patch is in. */
@@ -643,6 +647,15 @@ int main(int argc, char **argv) {
         check_aspect_ratios();
         check_effects();
         check_prompts();
+        if (!strcmp(mode, "mismatch-headlook") || !strcmp(mode, "headlook-tail-in-use") || !strcmp(mode, "no-headlook")) {
+            /* switched off, the game's code as it was (the panel's row left out) */
+            CHECK(word_at(CAM_SITE) == (!strcmp(mode, "mismatch-headlook") ? odd : HEADLOOK_WORDS[0].word) &&
+                  word_at(CAM_SETTER) == HEADLOOK_WORDS[2].word, "a refused head look wrote the game's code");
+            CHECK(!runtime_camera_distance_available(), "a refused head look left the camera distance row on");
+        } else {
+            check_headlook_words();
+            check_headlook_run();
+        }
     }
     printf("%u failures; %s\n", failures, mode);
     return failures != 0;

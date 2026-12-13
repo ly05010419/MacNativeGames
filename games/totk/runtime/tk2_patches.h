@@ -326,6 +326,39 @@ static const PromptCacheSites TK2_PROMPT_SITES = {
 };
 _Static_assert(DOF_DATA_SLOT + 4 <= 0x4000 && LOD_DATA_SLOT >= ASPECT_ATANF_SLOT + 8, "tk2 data page: the effects page's slots overlap");
 
+/* The third-person camera distance and the VR head look (zeldaVR), 1.4.3's hook (totk_vr_headlook.h) at this program's
+   sites (2026-12-13, scratchpad match/: dis.py, callers.py, live.py, adrp_refs.py, the vtables compared entry by entry):
+   - the camera update main+0x6e05c0..0x6e0660 is 1.4.3's 0x628900..0x6289a0 instruction for instruction (the view
+     matrix's rows stored to the camera's +8..+0x38), but the camera is in x8, not x20, and the next instruction (the
+     hook's site, main+0x6e0664) is ldr x9, [x19, #0x20], not ldr x8: so tk2_cam_entry puts the camera where the shared
+     hook takes it (x20: written at main+0x6e066c before any read on every path from here, as x16, x17 and the flags,
+     which the shared hook uses) and tk2_cam_back puts it back into x8 (read after the site: main+0x6e09b0, 0x6e0f1c ...)
+     and runs the replaced load;
+   - the view-set setter main+0x2b8d7c (1.4.3 0xb33e8, the same 0x480-byte views, its first word pacibsp: the veneer
+     replays it, so its retab authenticates what it signed) and its view-0 call main+0x2b84b8 (1.4.3 0xbea74: the 4th
+     of both programs' 13 calls to it, the same arguments);
+   - VR only: the setter's mov x2, x3 (main+0x2b8dd0), PerspectiveProjection's calculator main+0x28b268c and vtable
+     main+0x3a47428 (its 14 entries 1.4.3's, word for word at each target), the controller -> holder -> camera /
+     projection loads (main+0x6e0394 .. 0x6e06f8; the camera into x8 at +0x6e03a4), the scene manager main+0x3c18958
+     (1.4.3 0x3acda18: three of its loads compared). First person needs the player's position, which this program's
+     runtime does not have yet (world_survey.c). */
+uint64_t tk2_cam_resume;
+extern void tk2_cam_entry(void), tk2_cam_back(void);
+__asm__(".text\n.p2align 4\n.globl _tk2_cam_entry\n_tk2_cam_entry:\n"
+        "  mov x20, x8\n  b _vr_cam_owner_hook\n"
+        ".globl _tk2_cam_back\n_tk2_cam_back:\n"
+        "  mov x8, x20\n  ldr x9, [x19, #0x20]\n"
+        "  adrp x16, _tk2_cam_resume@PAGE\n  ldr x16, [x16, _tk2_cam_resume@PAGEOFF]\n  br x16\n");
+#include "totk_vr_headlook.h"
+static const TotkVrSites TK2_VR = {
+    .name = "Tears of the Kingdom NS2", .site = 0x6e0664, .site_word = 0xf9401269 /* ldr x9, [x19, #0x20] */,
+    .call = 0x2b84b8, .callee = 0x2b8d7c, .callee_entry = 0xd503237f /* pacibsp */,
+    .entry = tk2_cam_entry, .back = (void *)tk2_cam_back, .resume = &tk2_cam_resume,
+    .arg = 0x2b8dd0, .calc = 0x28b268c, .vtable = 0x3a47428, .vtable_type = 0x2cf840,
+    .owners = {{0x6e0394, 0xf9400e68}, {0x6e03a4, 0xf9400508}, {0x6e06e8, 0xf9400e68}, {0x6e06f8, 0xf9400914}},
+    .scene_mgr = 0x3c18958, .first_person = 0,
+};
+
 static void tk2_patches(Module *m) {
     patch_realtime(m);
     const uint64_t block = tk2_veneer_block(m);
@@ -336,4 +369,7 @@ static void tk2_patches(Module *m) {
     /* after patch_aspect: Vert+ may hold the FOV load */
     effects_install(m, &TK2_EFFECTS_SITES, block + TK2_EFFECTS, block + TK2_PROMPT, (m->file_size + 0x3fff) & ~0x3fffULL);
     prompt_cache_hook(m, &TK2_PROMPT_SITES, block + TK2_PROMPT, block + TK2_VENEERS);
+    /* last: its two veneers take the tail's top 64 bytes and check they are free */
+    totk_vr_bind(m, &TK2_VR);
+    vr_headlook_install(m, &TK2_VR);
 }
