@@ -492,7 +492,7 @@ static void patch_pokopia_display(Module *m) {
     memcpy(m->base+stub,code,sizeof code);memcpy(m->base+site,&jump,4);
 #endif
     uint32_t resize[POKOPIA_RESIZE_WORDS];const uint64_t resize_site=0x22d648,resize_stub=stub+64;
-    pokopia_resize_code(resize,(uintptr_t)m->base+resize_stub,(uintptr_t)m->base+page,(uintptr_t)m->base+resize_site+4);
+    pokopia_resize_code(resize,(uintptr_t)m->base+resize_stub,(uintptr_t)m->base+page,(uintptr_t)m->base+resize_site+4,0);
     jump=bananza_display_branch(resize_site,resize_stub);memcpy(&word,m->base+resize_site,4);
 #if TARGET_OS_IPHONE
     if(word!=jump||memcmp(m->base+resize_stub,resize,sizeof resize))runtime_fail("Pokopia native resize veneer not exported");
