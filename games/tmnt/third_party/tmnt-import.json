@@ -3498,6 +3498,7 @@
     "prebuilt/macos-arm64/totk_xlate",
     "prebuilt/macos-arm64/totk_xlate.sha256",
     "requirements-dev.txt",
+    "runtime/crash_log.h",
     "runtime/graphics_phase.c",
     "runtime/graphics_phase.h",
     "runtime/guest_window.h",
