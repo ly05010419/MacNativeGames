@@ -5,6 +5,7 @@
 // The replay hot path uses it instead of NSDictionary: keys are not boxed, no allocation, a lookup does only one hash + memcmp.
 // No locking: callers protect it with their own locks. Ownership of values belongs to the caller (put / del return the replaced / deleted old value). Unit test tests/t_hmap.c.
 #pragma once
+#include "../../host/exit_reason.h"   /* every way out says why */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,7 +52,7 @@ static inline void nvn_hm_grow(nvn_hmap *m) {
     nvn_hmap o = *m;
     m->cap = o.cap ? o.cap * 2 : 64; m->n = 0;
     m->keys = malloc((size_t)m->cap * m->klen); m->vals = calloc(m->cap, sizeof *m->vals);
-    if (!m->keys || !m->vals) abort();
+    if (!m->keys || !m->vals) mng_abort("exit-out-of-memory", "a hash map could not grow");
     for (uint32_t i = 0; i < o.cap; i++) if (o.vals[i]) nvn_hm_put(m, o.keys + (size_t)i * o.klen, o.vals[i]);
     free(o.keys); free(o.vals);
 }

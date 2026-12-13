@@ -1,3 +1,4 @@
+#include "../../host/exit_reason.h"   /* MDIE: every way out says why */
 #if defined(GAME_MVDK) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
 // TOTK: MetalFX frame interpolation (TOTK_MFX=interp30 / interp / interpmax, or key 2 / flag mfx_interp at run time; not in
 // D2R). MetalFX makes one more frame between two game frames. Modes (totk_mfx.h): the game at 30 fps ("30+30"), at every
@@ -77,7 +78,7 @@
 #include <TargetConditionals.h>
 
 #define MLOG(...) do { fprintf(stderr, "[dm] [nvn-mtl] [mfx] " __VA_ARGS__); fputc('\n', stderr); } while (0)
-#define MDIE(...) do { MLOG("FATAL " __VA_ARGS__); abort(); } while (0)
+#define MDIE(...) do { char mdie_[600]; snprintf(mdie_, sizeof mdie_, __VA_ARGS__); MLOG("FATAL %s", mdie_); mng_abort("exit-metal-fatal", "%s", mdie_); } while (0)
 
 #if TARGET_OS_VISION
 /* visionOS has no MetalFX frame interpolator. Keep every entry point off, including environment initialization. */
@@ -503,7 +504,7 @@ void mfx_stats(char *out, size_t n) {
    stubs at the end: interpolation is off and the replay still presents (just without extra frames). */
 
 #define MLOG(...) do { fprintf(stderr, "[dm] [nvn-mtl] [mfx] " __VA_ARGS__); fputc('\n', stderr); } while (0)
-#define MDIE(...) do { MLOG("FATAL " __VA_ARGS__); abort(); } while (0)
+#define MDIE(...) do { char mdie_[600]; snprintf(mdie_, sizeof mdie_, __VA_ARGS__); MLOG("FATAL %s", mdie_); mng_abort("exit-metal-fatal", "%s", mdie_); } while (0)
 
 #define MFX_OUT 3
 static struct {
@@ -891,7 +892,7 @@ void mfx_dump(long frame, id<MTLTexture> swap_prev, id<MTLTexture> swap_cur) { (
 #include <TargetConditionals.h>
 
 #define MLOG(...) do { fprintf(stderr, "[dm] [nvn-mtl] [mfx] " __VA_ARGS__); fputc('\n', stderr); } while (0)
-#define MDIE(...) do { MLOG("FATAL " __VA_ARGS__); abort(); } while (0)
+#define MDIE(...) do { char mdie_[600]; snprintf(mdie_, sizeof mdie_, __VA_ARGS__); MLOG("FATAL %s", mdie_); mng_abort("exit-metal-fatal", "%s", mdie_); } while (0)
 
 #if TARGET_OS_VISION
 /* visionOS has no MetalFX frame interpolator. Keep every entry point off, including environment initialization. */
@@ -1329,7 +1330,7 @@ extern int mtl_display_hz(void);
 #endif
 
 #define MLOG(...) do { fprintf(stderr, "[dm] [nvn-mtl] [mfx] " __VA_ARGS__); fputc('\n', stderr); } while (0)
-#define MDIE(...) do { MLOG("FATAL " __VA_ARGS__); abort(); } while (0)
+#define MDIE(...) do { char mdie_[600]; snprintf(mdie_, sizeof mdie_, __VA_ARGS__); MLOG("FATAL %s", mdie_); mng_abort("exit-metal-fatal", "%s", mdie_); } while (0)
 
 #define MFX_OUT 3
 static struct {

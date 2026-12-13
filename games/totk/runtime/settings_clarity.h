@@ -9,6 +9,7 @@
    What is in force is read from the mod library (<data>/mod-library/<v143 | tk2>/library.json, CLARITY_LIBRARY: the mod 'builder-clarity'
    enabled, its record 'clarity'); how the last 应用并重启 went, from <data>/clarity-apply.log (read once). */
 #pragma once
+#include "exit_reason.h"   /* mng_close_because */
 static void settings_show(int open);          /* settings_panel.h */
 void runtime_front_request_close(void);       /* frontend.m */
 
@@ -93,7 +94,7 @@ static void clarity_restart(void) {
  if(![task launchAndReturnError:&error]){clarity_said=[NSString stringWithFormat:settings_text("没能重启（%@）","Could not restart (%@)"),error.localizedDescription];settings_refresh_all();return;}
  fprintf(stderr,"[clarity] restart to apply %s\n",json.UTF8String);
  clarity_said=settings_text("正在关闭游戏，做好清晰度模组后自动重新打开并读取最新存档…","Closing the game; it opens again with the change, in your newest save…");
- settings_show(0);runtime_front_request_close();
+ settings_show(0);mng_close_because("the settings page's restart (the clarity mod)");runtime_front_request_close();
 }
 static NSString *clarity_name(int preset) {
  switch(preset){

@@ -13,6 +13,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "exit_reason.h"   /* mng_close_because: the close command names itself */
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -144,7 +145,7 @@ static void *input_file(void *arg) {
 #endif
         } else if (!strcmp(line, "threads\n")) {   /* every guest thread's wait state and guest return chain, now (a hang: what is each thread waiting for) */
             runtime_dump_threads();
-        } else if (!strcmp(line, "close\n")) { runtime_front_request_close(); break; }
+        } else if (!strcmp(line, "close\n")) { mng_close_because("the input file's close command"); runtime_front_request_close(); break; }
         else runtime_fail("invalid diagnostic input command");
     }
     fclose(f); return NULL;

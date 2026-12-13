@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#include "../runtime/exit_reason.h"   /* every way out says why */
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
@@ -79,7 +80,7 @@ static const CGFloat kWidth = 520, kLabelWidth = 120;
     self.note = [NSTextField wrappingLabelWithString:@""]; self.note.textColor = NSColor.systemOrangeColor; self.note.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
     self.note.preferredMaxLayoutWidth = kWidth;
     self.play = [NSButton buttonWithTitle:@"Play" target:self action:@selector(start:)]; self.play.keyEquivalent = @"\r";
-    NSButton *quit = [NSButton buttonWithTitle:@"Quit" target:NSApp action:@selector(terminate:)]; quit.keyEquivalent = @"\033";
+    NSButton *quit = [NSButton buttonWithTitle:@"Quit" target:self action:@selector(quitButton:)]; quit.keyEquivalent = @"\033";
     [self.play.widthAnchor constraintGreaterThanOrEqualToConstant:80].active = YES; [quit.widthAnchor constraintGreaterThanOrEqualToConstant:80].active = YES;
 
     NSMutableArray *rows = [NSMutableArray arrayWithArray:@[
@@ -177,7 +178,8 @@ static const CGFloat kWidth = 520, kLabelWidth = 120;
 - (void)start:(id)sender { (void)sender; [self save]; self.launch = YES; [NSApp stop:nil]; [self.window orderOut:nil];
     NSEvent *e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0];
     [NSApp postEvent:e atStart:YES]; }
-- (void)windowWillClose:(NSNotification *)n { (void)n; if (!self.launch) { [self save]; [NSApp terminate:nil]; } }
+- (void)quitButton:(id)sender { (void)sender; mng_quit("exit-settings-quit", "the settings window's Quit button"); }
+- (void)windowWillClose:(NSNotification *)n { (void)n; if (!self.launch) { [self save]; mng_quit("exit-settings-close", "the settings window was closed without starting the game"); } }
 @end
 
 static void fail(NSString *s) {
@@ -190,7 +192,7 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
         Launcher *l = [Launcher new]; NSApp.delegate = l;
-        [NSApp run];
+        mng_quit_watch(); [NSApp run];
         if (!l.launch) return 0;
         NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
         NSString *game = game_folder(), *home = NSHomeDirectory();

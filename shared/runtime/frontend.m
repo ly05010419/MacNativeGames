@@ -1,5 +1,6 @@
 /* Native macOS window and VI service adapter. No guest frame is synthesized. */
 #import <Cocoa/Cocoa.h>
+#include "exit_reason.h"   /* every way out says why: the window's close names who closed it */
 #if defined(GAME_TOMODACHI)
 #import <CoreGraphics/CoreGraphics.h>
 #endif
@@ -3837,96 +3838,96 @@ void runtime_front_resize_aspect(double ratio){
 /* The process ends with the window. Save writes go straight to the files (runtime/fs_host.c), so a close in the middle of a
    save waits (up to 15 s, the window already gone) until the game has written and committed it (runtime_fs_save_busy). */
 #if defined(GAME_MVDK)
--(void)windowWillClose:(NSNotification *)n{(void)n;
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;
  [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];
  if(mouseHeld){mouseHeld=NO;CGAssociateMouseAndMouseCursorPosition(true);[NSCursor unhide];}
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
 #elif defined(GAME_LM3)
--(void)windowWillClose:(NSNotification *)n{(void)n;front_playtime_tick(YES);
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;front_playtime_tick(YES);
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
 #elif defined(GAME_ORI) || defined(GAME_UNICORN)
--(void)windowWillClose:(NSNotification *)n{(void)n;
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;
 #if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");runtime_cloud_save_quit();_exit(0);}
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");runtime_cloud_save_quit();mng_window_closed("the window closed: %s",closeWhy);}
 #else
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
 #endif
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
 #elif defined(GAME_TOMODACHI)
--(void)windowWillClose:(NSNotification *)n{(void)n;
- if(!front_storage_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;
+ if(!front_storage_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
 #elif defined(GAME_WONDER)
--(void)windowWillClose:(NSNotification *)n{(void)n;front_playtime_tick(YES);
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;front_playtime_tick(YES);
  if(totk_sr_closing)totk_sr_closing();
  [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];
  if(mouseHeld){mouseHeld=NO;CGAssociateMouseAndMouseCursorPosition(true);[NSCursor unhide];}
  runtime_triggers_release();   /* _exit skips atexit; a save can also keep the game running a while without its window */
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
 #else
 #if defined(GAME_OT0) || defined(GAME_PLA)
--(void)windowWillClose:(NSNotification *)n{(void)n;
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
 #elif defined(GAME_XC3)
--(void)windowWillClose:(NSNotification *)n{(void)n;front_playtime_tick(YES);
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;front_playtime_tick(YES);
  if(totk_sr_closing)totk_sr_closing();
  [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];
  if(mouseHeld){mouseHeld=NO;CGAssociateMouseAndMouseCursorPosition(true);[NSCursor unhide];}
  runtime_triggers_release();   /* _exit skips atexit; a save can also keep the game running a while without its window */
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
 #elif defined(GAME_PSV)
--(void)windowWillClose:(NSNotification *)n{(void)n;
- if(!runtime_fs_save_busy()){fprintf(stderr,"[psv] window closed; graceful guest shutdown pending\n");_exit(0);}
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[psv] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
  fprintf(stderr,"[psv] window closed while the game is saving: quitting when the save is done\n");
 #elif defined(GAME_SSBU)
--(void)windowWillClose:(NSNotification *)n{(void)n;
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;
  [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];
  if(mouseHeld){mouseHeld=NO;CGAssociateMouseAndMouseCursorPosition(true);[NSCursor unhide];}
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
 #elif defined(GAME_TMNT)
--(void)windowWillClose:(NSNotification *)n{(void)n;
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;
  [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];
  if(mouseHeld){mouseHeld=NO;CGAssociateMouseAndMouseCursorPosition(true);[NSCursor unhide];}
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");runtime_cloud_save_quit();_exit(0);}
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");runtime_cloud_save_quit();mng_window_closed("the window closed: %s",closeWhy);}
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
 #else
 #if defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
--(void)windowWillClose:(NSNotification *)n{(void)n;
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
 #elif defined(GAME_ALC)
--(void)windowWillClose:(NSNotification *)n{(void)n;front_playtime_tick(YES);
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;front_playtime_tick(YES);
  if(totk_sr_closing)totk_sr_closing();
  [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];
  if(mouseHeld){mouseHeld=NO;CGAssociateMouseAndMouseCursorPosition(true);[NSCursor unhide];}
  runtime_triggers_release();   /* _exit skips atexit; a save can also keep the game running a while without its window */
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
 #elif defined(GAME_EOW)
--(void)windowWillClose:(NSNotification *)n{(void)n;front_playtime_tick(YES);
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;front_playtime_tick(YES);
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
 #else
 #if defined(GAME_ACNH)
--(void)windowWillClose:(NSNotification *)n{(void)n;front_playtime_tick(YES);
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;front_playtime_tick(YES);
 #elif defined(GAME_KIRBY)
--(void)windowWillClose:(NSNotification *)n{(void)n;
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;
 #else
--(void)windowWillClose:(NSNotification *)n{(void)n;front_playtime_tick(YES);
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;front_playtime_tick(YES);
  [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];
 #endif
  window_closing=1;front_update_awake();
 #if defined(GAME_ACNH)
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");runtime_cloud_save_quit();_exit(0);}
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");runtime_cloud_save_quit();mng_window_closed("the window closed: %s",closeWhy);}
 #elif defined(GAME_KIRBY)
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
 #else
  if(mouseHeld){mouseHeld=NO;CGAssociateMouseAndMouseCursorPosition(true);[NSCursor unhide];}
  runtime_triggers_release();   /* _exit skips atexit; a save can also keep the game running a while without its window */
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");mng_window_closed("the window closed: %s",closeWhy);}
 #endif
 #endif
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
@@ -3936,29 +3937,29 @@ void runtime_front_resize_aspect(double ratio){
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
   uint64_t t0=runtime_now_ns();while(runtime_fs_save_busy()&&runtime_now_ns()-t0<15000000000ull)usleep(20000);
 #if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
-  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);runtime_cloud_save_quit();_exit(0);});
+  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);runtime_cloud_save_quit();mng_window_closed("the window closed: %s (after the save in progress)",closeWhy);});
 #else
-  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);_exit(0);});
+  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);mng_window_closed("the window closed: %s (after the save in progress)",closeWhy);});
 #endif
 #elif defined(GAME_TOMODACHI)
   uint64_t t0=runtime_now_ns();while(front_storage_busy()&&runtime_now_ns()-t0<15000000000ull)usleep(20000);
-  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",front_storage_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);_exit(0);});
+  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",front_storage_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);mng_window_closed("the window closed: %s (after the save in progress)",closeWhy);});
 #else
   uint64_t t0=runtime_now_ns();while(runtime_fs_save_busy()&&runtime_now_ns()-t0<15000000000ull)usleep(20000);
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_XC3)
-  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);_exit(0);});
+  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);mng_window_closed("the window closed: %s (after the save in progress)",closeWhy);});
 #elif defined(GAME_PSV)
-  fprintf(stderr,"[psv] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);_exit(0);});
+  fprintf(stderr,"[psv] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);mng_window_closed("the window closed: %s (after the save in progress)",closeWhy);});
 #elif defined(GAME_TMNT)
-  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);runtime_cloud_save_quit();_exit(0);});
+  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);runtime_cloud_save_quit();mng_window_closed("the window closed: %s (after the save in progress)",closeWhy);});
 #else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
-  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);_exit(0);});
+  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);mng_window_closed("the window closed: %s (after the save in progress)",closeWhy);});
 #else
 #if defined(GAME_ACNH)
-  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);runtime_cloud_save_quit();_exit(0);});
+  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);runtime_cloud_save_quit();mng_window_closed("the window closed: %s (after the save in progress)",closeWhy);});
 #else
-  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);_exit(0);});
+  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);mng_window_closed("the window closed: %s (after the save in progress)",closeWhy);});
 #endif
 #endif
 #endif
@@ -4653,12 +4654,13 @@ static void *headless_close(void *arg){
  extern int mtl_quiesce(uint64_t timeout_ns);extern uint64_t mtl_last_fence(void);
  fprintf(stderr,"[totk] headless close: waiting for the GPU to finish fence %llu (up to 10 s)\n",(unsigned long long)mtl_last_fence());
  int ok=mtl_quiesce(10000000000ull);
- fprintf(stderr,"[totk] headless close: GPU %s; exiting\n",ok?"idle":"still busy after 10 s");fflush(stderr);
- _exit(ok?0:4);
+ fprintf(stderr,"[totk] headless close: GPU %s; exiting\n",ok?"idle":"still busy after 10 s");
+ mng__exit(ok?0:4,"exit-close","the headless close (%s): the GPU %s",mng_close_reason(),ok?"idle":"still busy after 10 s");
 }
 static int headlessSignalPipe[2]={-1,-1};
-static void headless_signal(int sig){(void)sig;char c=1;if(headlessSignalPipe[1]>=0)(void)!write(headlessSignalPipe[1],&c,1);}
-static void *headless_signal_wait(void *arg){(void)arg;char c;while(read(headlessSignalPipe[0],&c,1)!=1){}headless_close(NULL);return NULL;}
+static void headless_signal(int sig){char c=(char)sig;if(headlessSignalPipe[1]>=0)(void)!write(headlessSignalPipe[1],&c,1);}
+static void *headless_signal_wait(void *arg){(void)arg;char c;while(read(headlessSignalPipe[0],&c,1)!=1){}
+ mng_close_because(c==SIGTERM?"SIGTERM (a headless run)":c==SIGINT?"SIGINT (a headless run)":"a signal (a headless run)");headless_close(NULL);return NULL;}
 static void headless_close_setup(void){
  if(pipe(headlessSignalPipe))return;
  pthread_t t;if(pthread_create(&t,NULL,headless_signal_wait,NULL))return;pthread_detach(t);
@@ -5759,7 +5761,7 @@ void runtime_front_run(void(*callback)(void)){
 #endif
 #endif
   pthread_t guest;pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setstacksize(&attr,8*1024*1024);int err=pthread_create(&guest,&attr,guest_main,(void *)callback);pthread_attr_destroy(&attr);if(err)runtime_fail("native game thread creation");
-  [NSApp run];runtime_fail("native event loop returned unexpectedly");
+  mng_game_window_runs();[NSApp run];runtime_fail("native event loop returned unexpectedly");
  }
 }
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_UNICORN)

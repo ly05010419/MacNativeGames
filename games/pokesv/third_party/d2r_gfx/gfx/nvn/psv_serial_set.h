@@ -2,12 +2,13 @@
 // The caller provides synchronization, just as for nvn_hmap. A serial is cleared (psv_serial_del) only once no
 // texture-pool slot and no deferred recording refers to it any more (nvn_mtl.m serial_forget_if_unreferenced).
 #pragma once
+#include "../../host/exit_reason.h"   /* every way out says why */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #ifndef PSV_SERIAL_SET_FAIL   // out of memory; nvn_mtl.m logs it as FATAL first
-#define PSV_SERIAL_SET_FAIL() abort()
+#define PSV_SERIAL_SET_FAIL() mng_abort("exit-serial-set", "a serial set's table could not grow")
 #endif
 #define PSV_SERIAL_PAGE_BITS 16
 #define PSV_SERIAL_WORDS (1u << (PSV_SERIAL_PAGE_BITS - 6))

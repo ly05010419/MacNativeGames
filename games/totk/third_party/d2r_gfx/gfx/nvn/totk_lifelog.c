@@ -1,5 +1,6 @@
 // TOTK diagnostic DM_NVN_LIFELOG: see totk_lifelog.h.
 #include "totk_lifelog.h"
+#include "../../host/exit_reason.h"   /* every way out says why */
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -54,7 +55,7 @@ int totk_life_on(void) {
         const char *mem = getenv("DM_NVN_LIFELOG_MEM");
         g_mem = mem ? strtoull(mem, NULL, 0) : 0;
         g_w = w; g_h = h; g_fmt = n == 3 ? (int)f : -1;
-        if ((n >= 2 || g_mem) && !(g_reg = calloc(LIFE_IDS, sizeof *g_reg))) { fprintf(stderr, "[life] cannot allocate the registration shadow\n"); abort(); }
+        if ((n >= 2 || g_mem) && !(g_reg = calloc(LIFE_IDS, sizeof *g_reg))) { fprintf(stderr, "[life] cannot allocate the registration shadow\n"); mng_abort("exit-out-of-memory", "the life log cannot allocate its registration shadow"); }
         if (n >= 2) fprintf(stderr, "[life] lifecycle log on: %ux%u format %s%x\n", w, h, g_fmt < 0 ? "any " : "0x", g_fmt < 0 ? 0 : (unsigned)g_fmt);
         if (g_mem) fprintf(stderr, "[life] lifecycle log on: storage %#llx, all layouts\n", (unsigned long long)g_mem);
         g_on = n >= 2 || g_mem;

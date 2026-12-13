@@ -5,12 +5,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include "exit_reason.h"   /* every way out says why (die below) */
 #if defined(GAME_PSV)
 #define LOG(...) do {fprintf(stderr,"[psv-gfx] " __VA_ARGS__);fputc('\n',stderr);}while(0)
 #else
 #define LOG(...) do {fprintf(stderr,"[totk-gfx] " __VA_ARGS__);fputc('\n',stderr);}while(0)
 #endif
-#define die(...) do {LOG(__VA_ARGS__);exit(2);}while(0)
+#define die(...) do { char die_[600]; snprintf(die_, sizeof die_, __VA_ARGS__); LOG("%s", die_); mng_fail(2, "exit-die", "%s", die_); } while (0)
 typedef struct {const char *name;uint8_t *base;size_t size;} module_t;
 module_t *module_of(const void *p);
 uint64_t now_ns(void);uint64_t guest_ns(void);

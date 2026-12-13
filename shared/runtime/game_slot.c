@@ -1,3 +1,4 @@
+#include "exit_reason.h"   /* every way out says why (each game's part below) */
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
 /* Game slot: at most one game (or GPU probe) runs at a time on this Mac.
    One game takes about 6.6 GB of the 16 GB; two need about 13 GB, and exhausted memory is what made the GPU driver
@@ -261,7 +262,7 @@ static void dry_run(void) {   /* tests: hold the slot like a game would, without
     double s = atof(e);
     fprintf(stderr, "[game-slot] dry run: holding the slot %.1f s\n", s);
     for (double t = 0; t < s; t += 0.05) usleep(50000);
-    exit(0);
+    mng_exit(0, "exit-slot-dryrun", "TOTK_GAME_SLOT_DRYRUN: held the slot %.1f s (a test)", s);
 }
 
 void runtime_game_slot_acquire(const char *mode) {
@@ -334,7 +335,7 @@ void runtime_game_slot_acquire(const char *mode) {
         time_t now = time(NULL);
         if (max_wait >= 0 && now - start >= max_wait) {
             fprintf(stderr, "[game-slot] 等了 %lld 秒还没轮到（%s）；TOTK_GAME_SLOT_WAIT=%s，退出 75\n", (long long)(now - start), reason, mw);
-            exit(75);
+            mng_exit(75, "exit-slot-wait", "waited %lld s for the game slot (%s); TOTK_GAME_SLOT_WAIT=%s", (long long)(now - start), reason, mw);
         }
         if (strcmp(key, last_key) || now - last_log >= 30) {
             fprintf(stderr, "[game-slot] 等待游戏位置：%s\n", reason);
@@ -618,7 +619,7 @@ static void dry_run(void) {   /* tests: hold the slot like a game would, without
     double s = atof(e);
     fprintf(stderr, "[game-slot] dry run: holding the slot %.1f s\n", s);
     for (double t = 0; t < s; t += 0.05) usleep(50000);
-    exit(0);
+    mng_exit(0, "exit-slot-dryrun", "TOTK_GAME_SLOT_DRYRUN: held the slot %.1f s (a test)", s);
 }
 
 void runtime_game_slot_acquire(const char *mode) {
@@ -691,7 +692,7 @@ void runtime_game_slot_acquire(const char *mode) {
         time_t now = time(NULL);
         if (max_wait >= 0 && now - start >= max_wait) {
             fprintf(stderr, "[game-slot] 等了 %lld 秒还没轮到（%s）；TOTK_GAME_SLOT_WAIT=%s，退出 75\n", (long long)(now - start), reason, mw);
-            exit(75);
+            mng_exit(75, "exit-slot-wait", "waited %lld s for the game slot (%s); TOTK_GAME_SLOT_WAIT=%s", (long long)(now - start), reason, mw);
         }
         if (strcmp(key, last_key) || now - last_log >= 30) {
             fprintf(stderr, "[game-slot] 等待游戏位置：%s\n", reason);
@@ -975,7 +976,7 @@ static void dry_run(void) {   /* tests: hold the slot like a game would, without
     double s = atof(e);
     fprintf(stderr, "[game-slot] dry run: holding the slot %.1f s\n", s);
     for (double t = 0; t < s; t += 0.05) usleep(50000);
-    exit(0);
+    mng_exit(0, "exit-slot-dryrun", "TOTK_GAME_SLOT_DRYRUN: held the slot %.1f s (a test)", s);
 }
 
 void runtime_game_slot_acquire(const char *mode) {
@@ -1048,7 +1049,7 @@ void runtime_game_slot_acquire(const char *mode) {
         time_t now = time(NULL);
         if (max_wait >= 0 && now - start >= max_wait) {
             fprintf(stderr, "[game-slot] 等了 %lld 秒还没轮到（%s）；TOTK_GAME_SLOT_WAIT=%s，退出 75\n", (long long)(now - start), reason, mw);
-            exit(75);
+            mng_exit(75, "exit-slot-wait", "waited %lld s for the game slot (%s); TOTK_GAME_SLOT_WAIT=%s", (long long)(now - start), reason, mw);
         }
         if (strcmp(key, last_key) || now - last_log >= 30) {
             fprintf(stderr, "[game-slot] 等待游戏位置：%s\n", reason);
@@ -1331,7 +1332,7 @@ static void dry_run(void) {   /* tests: hold the slot like a game would, without
     double s = atof(e);
     fprintf(stderr, "[game-slot] dry run: holding the slot %.1f s\n", s);
     for (double t = 0; t < s; t += 0.05) usleep(50000);
-    exit(0);
+    mng_exit(0, "exit-slot-dryrun", "TOTK_GAME_SLOT_DRYRUN: held the slot %.1f s (a test)", s);
 }
 
 void runtime_game_slot_acquire(const char *mode) {
@@ -1404,7 +1405,7 @@ void runtime_game_slot_acquire(const char *mode) {
         time_t now = time(NULL);
         if (max_wait >= 0 && now - start >= max_wait) {
             fprintf(stderr, "[game-slot] 等了 %lld 秒还没轮到（%s）；PSV_GAME_SLOT_WAIT=%s，退出 75\n", (long long)(now - start), reason, mw);
-            exit(75);
+            mng_exit(75, "exit-slot-wait", "waited %lld s for the game slot (%s); PSV_GAME_SLOT_WAIT=%s", (long long)(now - start), reason, mw);
         }
         if (strcmp(key, last_key) || now - last_log >= 30) {
             fprintf(stderr, "[game-slot] 等待游戏位置：%s\n", reason);
@@ -1688,7 +1689,7 @@ static void dry_run(void) {   /* tests: hold the slot like a game would, without
     double s = atof(e);
     fprintf(stderr, "[game-slot] dry run: holding the slot %.1f s\n", s);
     for (double t = 0; t < s; t += 0.05) usleep(50000);
-    exit(0);
+    mng_exit(0, "exit-slot-dryrun", "TOTK_GAME_SLOT_DRYRUN: held the slot %.1f s (a test)", s);
 }
 
 void runtime_game_slot_acquire(const char *mode) {
@@ -1761,7 +1762,7 @@ void runtime_game_slot_acquire(const char *mode) {
         time_t now = time(NULL);
         if (max_wait >= 0 && now - start >= max_wait) {
             fprintf(stderr, "[game-slot] 等了 %lld 秒还没轮到（%s）；TOTK_GAME_SLOT_WAIT=%s，退出 75\n", (long long)(now - start), reason, mw);
-            exit(75);
+            mng_exit(75, "exit-slot-wait", "waited %lld s for the game slot (%s); TOTK_GAME_SLOT_WAIT=%s", (long long)(now - start), reason, mw);
         }
         if (strcmp(key, last_key) || now - last_log >= 30) {
             fprintf(stderr, "[game-slot] 等待游戏位置：%s\n", reason);
@@ -2045,7 +2046,7 @@ static void dry_run(void) {   /* tests: hold the slot like a game would, without
     double s = atof(e);
     fprintf(stderr, "[game-slot] dry run: holding the slot %.1f s\n", s);
     for (double t = 0; t < s; t += 0.05) usleep(50000);
-    exit(0);
+    mng_exit(0, "exit-slot-dryrun", "TOTK_GAME_SLOT_DRYRUN: held the slot %.1f s (a test)", s);
 }
 
 void runtime_game_slot_acquire(const char *mode) {
@@ -2118,7 +2119,7 @@ void runtime_game_slot_acquire(const char *mode) {
         time_t now = time(NULL);
         if (max_wait >= 0 && now - start >= max_wait) {
             fprintf(stderr, "[game-slot] 等了 %lld 秒还没轮到（%s）；TOTK_GAME_SLOT_WAIT=%s，退出 75\n", (long long)(now - start), reason, mw);
-            exit(75);
+            mng_exit(75, "exit-slot-wait", "waited %lld s for the game slot (%s); TOTK_GAME_SLOT_WAIT=%s", (long long)(now - start), reason, mw);
         }
         if (strcmp(key, last_key) || now - last_log >= 30) {
             fprintf(stderr, "[game-slot] 等待游戏位置：%s\n", reason);
@@ -2402,7 +2403,7 @@ static void dry_run(void) {   /* tests: hold the slot like a game would, without
     double s = atof(e);
     fprintf(stderr, "[game-slot] dry run: holding the slot %.1f s\n", s);
     for (double t = 0; t < s; t += 0.05) usleep(50000);
-    exit(0);
+    mng_exit(0, "exit-slot-dryrun", "TOTK_GAME_SLOT_DRYRUN: held the slot %.1f s (a test)", s);
 }
 
 void runtime_game_slot_acquire(const char *mode) {
@@ -2475,7 +2476,7 @@ void runtime_game_slot_acquire(const char *mode) {
         time_t now = time(NULL);
         if (max_wait >= 0 && now - start >= max_wait) {
             fprintf(stderr, "[game-slot] 等了 %lld 秒还没轮到（%s）；TOTK_GAME_SLOT_WAIT=%s，退出 75\n", (long long)(now - start), reason, mw);
-            exit(75);
+            mng_exit(75, "exit-slot-wait", "waited %lld s for the game slot (%s); TOTK_GAME_SLOT_WAIT=%s", (long long)(now - start), reason, mw);
         }
         if (strcmp(key, last_key) || now - last_log >= 30) {
             fprintf(stderr, "[game-slot] 等待游戏位置：%s\n", reason);
@@ -2780,7 +2781,7 @@ static void dry_run(void) {   /* tests: hold the slot like a game would, without
     double s = atof(e);
     fprintf(stderr, "[game-slot] dry run: holding the slot %.1f s\n", s);
     for (double t = 0; t < s; t += 0.05) usleep(50000);
-    exit(0);
+    mng_exit(0, "exit-slot-dryrun", "TOTK_GAME_SLOT_DRYRUN: held the slot %.1f s (a test)", s);
 }
 
 /* An agent's game closes itself when nobody uses it (agent_slot_limit.h). input.c reports each input-file command and
@@ -2813,6 +2814,9 @@ static void agent_close(AgentLimit why, double now, double shown, double last) {
     }
     fprintf(stderr, "[slot] agent game %s closed: %s\n", owner, line);
     history("agent-close", extra);
+    static char close_why[320];   /* kept: mng_close_because keeps the pointer */
+    snprintf(close_why, sizeof close_why, "the test slot's watchdog (agent game %s: %s)", owner, line);
+    mng_close_because(close_why);
     runtime_front_request_close();
 }
 
@@ -2827,9 +2831,7 @@ static void *agent_watch(void *arg) {
             if (now - closed_at < AGENT_CLOSE_STOP_S) continue;
             fprintf(stderr, "[slot] agent game %s still running %d s after its close request: stopping it (SIGTERM)\n", owner, AGENT_CLOSE_STOP_S);
             history("agent-stop", "reason=close-request-ignored");
-            kill(getpid(), SIGTERM);
-            closed_at = now;   /* once more after another AGENT_CLOSE_STOP_S if it is still there */
-            continue;
+            mng__fail(128 + SIGTERM, "exit-agent-stop", "an agent\'s game still running %d s after its close request", AGENT_CLOSE_STOP_S);
         }
         if (shown < 0 && dm_nvn_frame_count()) shown = now;
         double cmd = agent_clock_s(atomic_load(&agent_command_ns)), user = agent_clock_s(atomic_load(&agent_user_ns));
@@ -2938,7 +2940,7 @@ void runtime_game_slot_acquire(const char *mode) {
         time_t now = time(NULL);
         if (max_wait >= 0 && now - start >= max_wait) {
             fprintf(stderr, "[game-slot] 等了 %lld 秒还没轮到（%s）；TOTK_GAME_SLOT_WAIT=%s，退出 75\n", (long long)(now - start), reason, mw);
-            exit(75);
+            mng_exit(75, "exit-slot-wait", "waited %lld s for the game slot (%s); TOTK_GAME_SLOT_WAIT=%s", (long long)(now - start), reason, mw);
         }
         if (strcmp(key, last_key) || now - last_log >= 30) {
             fprintf(stderr, "[game-slot] 等待游戏位置：%s\n", reason);

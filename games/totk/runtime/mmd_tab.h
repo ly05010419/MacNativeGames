@@ -12,6 +12,7 @@
    A running game cannot take it in place: it keeps a worn armour's model cached and reads it again neither when the
    armour is put back on nor across a fast travel (TOTK_FS_LOG, 2026-12-08: Armor_215 opened once at the load, 474.7 s). */
 #pragma once
+#include "exit_reason.h"   /* mng_close_because */
 
 #define MMD_TAB_PYTHON "/Applications/Blender.app/Contents/Resources/5.2/python/bin/python3.13"
 #define MMD_TAB_MOD "mmd-swap"   /* the mod's id in the Launcher's library: its folder's name (an ASCII one; 换模型 became "mod") */
@@ -197,7 +198,7 @@ static NSString *mmd_tab_in_use(void){
  if(![task launchAndReturnError:&error]){self.busy=NO;[self say:[NSString stringWithFormat:settings_text("没能重启（%@）","Could not restart (%@)"),error.localizedDescription]];return;}
  [self say:settings_text("正在关闭游戏，应用后自动重新打开并读取最新存档…","Closing the game; it opens again with the model, in your newest save…")];
  fprintf(stderr,"[mmd-swap] restarting the game with the mods\n");
- settings_show(0);runtime_front_request_close();
+ settings_show(0);mng_close_because("the settings page's restart (a model swap)");runtime_front_request_close();
 }
 @end
 

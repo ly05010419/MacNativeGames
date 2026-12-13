@@ -7,12 +7,13 @@
 // texture-pool slot and no deferred recording refers to it any more (nvn_mtl.m serial_forget_if_unreferenced).
 #endif
 #pragma once
+#include "../../host/exit_reason.h"   /* every way out says why */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #ifndef TOTK_SERIAL_SET_FAIL   // out of memory; nvn_mtl.m logs it as FATAL first
-#define TOTK_SERIAL_SET_FAIL() abort()
+#define TOTK_SERIAL_SET_FAIL() mng_abort("exit-serial-set", "a serial set's table could not grow")
 #endif
 #define TOTK_SERIAL_PAGE_BITS 16
 #define TOTK_SERIAL_WORDS (1u << (TOTK_SERIAL_PAGE_BITS - 6))

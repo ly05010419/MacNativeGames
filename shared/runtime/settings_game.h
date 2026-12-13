@@ -1,3 +1,4 @@
+#include "exit_reason.h"   /* every way out says why (each game's part below) */
 #if defined(GAME_LM3)
 /* Luigi's Mansion 3's part of the settings panel (shared/runtime/settings_panel.h reads it, SETTINGS_GAME_PART 1 and 2), as
    the Zelda games have it: key 1 (or Command-,) opens and closes it. It replaces the "Game Controls" window and its F1-F4
@@ -613,7 +614,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
    if(runtime_frame_rate_active()==runtime_frame_rate_choice()){settings_footer_note(settings_text("已经是这个帧率","Already at this frame rate"),NO);return;}
    runtime_setting_save("restart-requested.txt","frame rate","restart");
    fprintf(stderr,"[acnh-fps] restart requested for %d FPS\n",runtime_frame_rate_choice());
-   runtime_front_request_close();};
+   mng_close_because("the settings page's restart (the frame rate)");runtime_front_request_close();};
   [rows addObject:restart];
  } else {
   [rows addObject:settings_fixed(settings_text("帧率上限","Frame rate"),

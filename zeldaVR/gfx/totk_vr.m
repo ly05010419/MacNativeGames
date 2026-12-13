@@ -19,6 +19,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "../runtime/exit_reason.h"   /* every way out says why */
 
 #define VLOG(...) do { fprintf(stderr, "[dm] [nvn-mtl] [vr] " __VA_ARGS__); fputc('\n', stderr); } while (0)
 
@@ -2284,7 +2285,7 @@ failed:
 #else
     fprintf(stderr,"VR resolution lifecycle probe requires BotW160 graphics objects\n");
 #endif
-    exit(1);
+    mng_exit(1, "exit-vr-probe", "the VR resolution lifecycle probe failed (the line above)");
 }
 
 /* Audio (user 2026-10-26: "没有声音 加上声音"): the game's own mix goes to the headset over the same link (message 100,

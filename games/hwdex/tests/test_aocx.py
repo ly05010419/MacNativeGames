@@ -361,7 +361,7 @@ class HostAnswers(unittest.TestCase):
         # SIGINT end a headless run after the submitted work completes (mtl_quiesce), at most 10 s later
         front = game_text((HERE / 'runtime/frontend.m'))
         close = front[front.index('static void *headless_close(void *arg){'):front.index('static int headlessSignalPipe')]
-        self.assertLess(close.index('int ok=mtl_quiesce(10000000000ull);'), close.index('_exit(ok?0:4);'))
+        self.assertLess(close.index('int ok=mtl_quiesce(10000000000ull);'), close.index('mng__exit(ok?0:4,"exit-close",'))   # the end says why (exit_reason.h)
         self.assertIn('signal(SIGTERM,headless_signal);signal(SIGINT,headless_signal);', front)
         self.assertIn('if(getenv("TOTK_HEADLESS")){pthread_t t;if(!pthread_create(&t,NULL,headless_close,NULL))', front)
         self.assertIn('int mtl_quiesce(uint64_t timeout_ns) { return mtl_wait(g_fence, timeout_ns); }', game_text((NVN / 'nvn_mtl.m')))

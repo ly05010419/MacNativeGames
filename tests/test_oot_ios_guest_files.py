@@ -89,7 +89,7 @@ class GuestFiles(unittest.TestCase):
 
     def test_the_game_stops_before_the_disk_fills(self):
         body = function(self.source, 'static void *gf_thread')
-        self.assertIn('_exit(87)', body)
+        self.assertIn('mng__fail(87,"exit-disk-low"', body)   # the end says why (exit_reason.h)
         self.assertIn('gf_free_important()', body)
         self.assertIn('MINCORE_MODIFIED', function(self.source, 'static double gf_dirty'))
         self.assertRegex(self.source, r'gf_min_free=2ULL<<30')

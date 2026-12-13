@@ -55,7 +55,7 @@ class Runtime(unittest.TestCase):
         src = game_view('w3', HERE / 'runtime/loader.c')
         crash = src[src.index('static void crash('):]
         crash = crash[:crash.index('\n}\n')]
-        self.assertLess(crash.index('mtl_quiesce(10000000000ull)'), crash.index('_exit(128+num);'))
+        self.assertLess(crash.index('mtl_quiesce(10000000000ull)'), crash.index('mng_exit_signal(128 + num, "exit-crash"'))   # the end says why (exit_reason.h)
 
 
 class Textures(unittest.TestCase):

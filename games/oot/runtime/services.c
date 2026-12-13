@@ -1,5 +1,6 @@
 /* Horizon services reached by the current TOTK startup. Unknown operations fail. */
 #include "runtime.h"
+#include "exit_reason.h"   /* every way out says why */
 #include <TargetConditionals.h>
 #include "ipc.h"
 #include <mach/mach.h>
@@ -374,7 +375,7 @@ static void *gf_thread(void *arg){
    if(imp<0||sec-imp_at>=10){imp=gf_free_important();imp_at=sec;}
    if(room<gf_min_free/2.0||imp-need<(double)gf_min_free){
     fprintf(stderr,"[totk-mem] 【红】guest file: %.1f GB free on its disk (%.1f with what the system can purge), %.1f GB of it still to be taken by dirty pages: under %.1f GB left, stopping the game\n",avail/G,imp/G,need/G,gf_min_free/G);
-    _exit(87);}
+    mng__fail(87,"exit-disk-low","the guest file\'s disk: %.1f GB free, %.1f GB of it still to be taken by dirty pages, under %.1f GB left",avail/G,need/G,gf_min_free/G);}
    if(!purge_told){purge_told=1;fprintf(stderr,"[totk-mem] guest file: %.1f GB free on its disk, less %.1f GB for dirty pages, is under %.1f GB, but %.1f GB with what the system can purge: going on (stopping under %.1f GB of it)\n",avail/G,need/G,gf_min_free/G,imp/G,gf_min_free/2.0/G);}
   }
   if(sec%10||lines>=360)continue;

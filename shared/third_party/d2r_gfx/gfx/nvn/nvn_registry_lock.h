@@ -1,4 +1,5 @@
 #pragma once
+#include "../../host/exit_reason.h"   /* every way out says why */
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
 /* A lock with explicit per-thread ownership depth. All entry/exit paths
    for this lock must use these helpers and the same thread-local depth counter.
@@ -89,13 +90,13 @@ static inline int nvn_registry_enter(pthread_mutex_t *mutex, unsigned *thread_de
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     if (outer) os_unfair_lock_lock(lock);
 #else
-    if (outer && pthread_mutex_lock(mutex)) abort();
+    if (outer && pthread_mutex_lock(mutex)) mng_abort("exit-registry-lock", "the registry lock could not be taken");
 #endif
 #endif
 #endif
 #endif
 #endif
-    if (++*thread_depth == 0) abort();
+    if (++*thread_depth == 0) mng_abort("exit-registry-lock", "the registry lock's depth count overflowed");
     return outer;
 }
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
@@ -119,7 +120,7 @@ static inline void nvn_registry_leave(pthread_mutex_t *mutex, unsigned *thread_d
 #endif
 #endif
 #endif
-    if (!*thread_depth) abort();
+    if (!*thread_depth) mng_abort("exit-registry-lock", "the registry lock released by a thread that does not hold it");
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
     if (!--*thread_depth) os_unfair_lock_unlock(lock);
 #else
@@ -135,7 +136,7 @@ static inline void nvn_registry_leave(pthread_mutex_t *mutex, unsigned *thread_d
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     if (!--*thread_depth) os_unfair_lock_unlock(lock);
 #else
-    if (!--*thread_depth && pthread_mutex_unlock(mutex)) abort();
+    if (!--*thread_depth && pthread_mutex_unlock(mutex)) mng_abort("exit-registry-lock", "the registry lock could not be released");
 #endif
 #endif
 #endif

@@ -17,6 +17,7 @@
    (TOTK_INPUT_FILE) is not run a second time: TOTK_INPUT_SKIP tells the new process how much of it was already there
    (input.c). */
 #include "runtime.h"
+#include "exit_reason.h"   /* every way out says why */
 #include <errno.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -72,8 +73,7 @@ _Noreturn void runtime_relaunch(const char *why) {
         }
         fprintf(stderr, "[totk] restart (%s): the app %s opens again once pid %d has ended (waiter pid %d)\n", why, bundle,
                 (int)getpid(), (int)child);
-        fflush(NULL);
-        _exit(0);
+        mng__exit(0, "exit-restart", "restart (%s): the app opens again once this pid has ended", why);
     }
     int e = posix_spawn(&child, exe, &files, &attr, runtime_main_argv, environ);
     if (e) {
@@ -81,6 +81,5 @@ _Noreturn void runtime_relaunch(const char *why) {
         runtime_fail("restart (posix_spawn)");
     }
     fprintf(stderr, "[totk] restart (%s): started %s again as pid %d; pid %d ends\n", why, exe, (int)child, (int)getpid());
-    fflush(NULL);
-    _exit(0);
+    mng__exit(0, "exit-restart", "restart (%s): started again as pid %d", why, (int)child);
 }

@@ -2,6 +2,7 @@
    The app (ios/app/Sources/main.m) owns UIKit: it creates the full-screen Metal view, hands its layer over with
    runtime_ios_attach_layer, and calls the loader's main on a game thread. No guest frame is synthesized. */
 #import <UIKit/UIKit.h>
+#include "exit_reason.h"   /* every way out says why */
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
 #include <stdatomic.h>
@@ -108,7 +109,7 @@ void runtime_front_request_close(void){
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
    while(runtime_fs_save_busy())usleep(20000);
    fprintf(stderr,"[totk] save idle; closing iOS test session\n");
-   runtime_cloud_save_quit();fflush(NULL);_exit(0);
+   runtime_cloud_save_quit();mng__exit(0,"exit-close","the iOS test session's close: %s",mng_close_reason());
   });
  });
 }

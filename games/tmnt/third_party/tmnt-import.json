@@ -3499,6 +3499,7 @@
     "prebuilt/macos-arm64/totk_xlate.sha256",
     "requirements-dev.txt",
     "runtime/crash_log.h",
+    "runtime/exit_reason.h",
     "runtime/graphics_phase.c",
     "runtime/graphics_phase.h",
     "runtime/guest_window.h",
@@ -3572,6 +3573,7 @@
     "third_party/d2r_gfx/gfx/nvn/nvn_async_skip_policy.h",
     "third_party/d2r_gfx/gfx/nvn/nvn_startup_present_policy.h",
     "third_party/d2r_gfx/gfx/nvn/nvn_window_serial_set.h",
-    "third_party/d2r_gfx/gfx/nvn/tmnt_split_table.h"
+    "third_party/d2r_gfx/gfx/nvn/tmnt_split_table.h",
+    "third_party/d2r_gfx/host/exit_reason.h"
   ]
 }

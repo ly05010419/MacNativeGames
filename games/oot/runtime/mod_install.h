@@ -10,6 +10,7 @@
    records (MNGBuildPython, MNGSourceRepo), in the repository folder. One ModInstall per mod (character_install.h) gives its
    job, files and words. */
 #pragma once
+#include "exit_reason.h"   /* mng_close_because */
 static void settings_show(int open);          /* settings_panel.h */
 void runtime_front_request_close(void);       /* frontend.m */
 
@@ -127,7 +128,7 @@ static void modinst_press(const ModInstall *k) {
    if(!profile)modinst_said[k->index]=settings_text("这次启动没有存档目录（TOTK_PROFILE_DIR）：从桌面或 Launcher 打开游戏再试","This start has no profile folder (TOTK_PROFILE_DIR): open the game from the Finder or the Launcher");
    if(!finish){settings_refresh_all();return;}
    fprintf(stderr,"[%s] restart: finishing the install, then opening the game again\n",k->tag);
-   settings_show(0);runtime_front_request_close();return;}
+   settings_show(0);mng_close_because("the mods page's restart (an install)");runtime_front_request_close();return;}
  }
  NSString *status=modinst_file(k->status);
  if(status)[NSFileManager.defaultManager removeItemAtPath:status error:NULL];

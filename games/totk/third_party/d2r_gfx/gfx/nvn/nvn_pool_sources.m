@@ -1,4 +1,5 @@
 #include "nvn_pool_sources.h"
+#include "../../host/exit_reason.h"   /* every way out says why */
 #include <os/lock.h>
 typedef struct { uint64_t sources; int ok, masked, floating; } proof;
 /* Each pattern compiled once (2026-11-18): the proof below asks the same few patterns thousands of times per shader (every
@@ -64,7 +65,7 @@ static int pe_code(NSString *op) {
 }
 static PoolExpr *node(NSString *op,int type,uint32_t value,NSArray *args) {
     PoolExpr *p=[PoolExpr new];p->op=op;p->type=type;p->value=value;p->args=args;p->code=pe_code(op);
-    p->argc=(int)args.count;if(p->argc){p->argv=(__unsafe_unretained PoolExpr **)calloc((size_t)p->argc,sizeof *p->argv);if(!p->argv)abort();for(int i=0;i<p->argc;i++)p->argv[i]=args[i];}   // args keeps them alive
+    p->argc=(int)args.count;if(p->argc){p->argv=(__unsafe_unretained PoolExpr **)calloc((size_t)p->argc,sizeof *p->argv);if(!p->argv)mng_abort("exit-out-of-memory","pool sources: no memory for an expression's arguments");for(int i=0;i<p->argc;i++)p->argv[i]=args[i];}   // args keeps them alive
     return p;
 }
 static NSDictionary *pool_uniforms(const nvn_refl *rf,NSArray *bindings,NSString *src) {

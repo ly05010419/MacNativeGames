@@ -20,6 +20,7 @@
 #ifndef MNG_CRASH_LOG_H
 #define MNG_CRASH_LOG_H
 #include <TargetConditionals.h>
+#include "exit_reason.h"   /* every way out says why; an end nobody asked for starts this log (mng_exit_hook) */
 #if TARGET_OS_IPHONE
 static inline void crash_log_start(void) {}
 static inline void crash_log_begin(const char *why) { (void)why; }
@@ -62,9 +63,16 @@ static void *crash_ring_reader(void *arg) {
     }
 }
 
+static void crash_log_begin(const char *why);
+
 static void crash_log_start(void) {
     static int started;
     if (started++) return;
+    /* exit_reason.h: an end nobody asked for (mng_fail, mng_abort, a signal's) writes its reason here; signals that would
+       end the game with no word get a handler; an exit() that names no reason still writes a line */
+    __atomic_store_n(&mng_exit_hook, crash_log_begin, __ATOMIC_RELEASE);
+    mng_exit_signals();
+    mng_exit_watch();
     const char *home = getenv("HOME"), *prog = getprogname();
     if (!home || !*home) return;
     snprintf(crash_program, sizeof crash_program, "%s", prog && *prog ? prog : "game");

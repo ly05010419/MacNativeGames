@@ -1,0 +1,430 @@
+/* Every way out of a game's process says why (user 2026-12-13: "代码里不允许 无声退出，退出都要有原因").
+
+   Why: a player's Tears of the Kingdom NS2 ended one or two minutes after each of five starts, and nothing said why. The
+   log is off for players (the app's launcher sends stdout / stderr to /dev/null unless TOTK_DEBUG_LOG, or to the crash
+   log's memory ring, crash_log.h), so runtime_fail's line, die()'s line, the memory watchdog's line and the window's
+   "window closed" were lost, and macOS only records that the process quit "voluntarily". Our own long run at 4K then
+   ended with "window closed" and no word on who closed the window.
+
+   Every exit of a game's process goes through one of these; tests/test_exit_reasons.py refuses a plain exit(), _exit(),
+   _Exit(), quick_exit(), abort(), terminate: or kill(getpid(), ...) anywhere in a game's code:
+
+     mng_exit(code, why, fmt, ...)    an end the player or a test asked for, through exit(): atexit handlers run.
+     mng__exit(code, why, fmt, ...)   the same through _exit(): nothing else runs (the window's close, the game's threads
+                                      still running and maybe holding a lock an atexit handler takes).
+     mng_fail(code, why, fmt, ...)    an end nobody asked for (runtime_fail, die(), a watchdog), through exit().
+     mng__fail(code, why, fmt, ...)   the same through _exit().
+     mng_abort(why, fmt, ...)         an end nobody asked for, through abort() (macOS's crash report and the host stack).
+     mng_exit_signal(code, why, text) in a signal handler: async-signal-safe (write() and friends only), through _exit().
+     mng_quit(why, fmt, ...)          an AppKit app's end through [NSApp terminate:] (Objective-C, macOS).
+
+   Each, before the process ends:
+     1. writes the reason line "[exit] <why> (code N): <reason>" on stderr: the game's log with the log on, the crash
+        log's memory ring with it off;
+     2. appends the same line, with the time, the program and its pid, to ~/Library/Logs/MacNativeGames/exits.log (at
+        1 MiB it moves to exits.previous.log), so every end leaves a word on the disk, the log on or off;
+     3. for an end nobody asked for (mng_fail, mng__fail, mng_abort, mng_exit_signal): starts the crash log
+        (mng_exit_hook, which crash_log_start sets to crash_log_begin): crashes/<program>-<seconds>.txt with the game's
+        whole output, this reason its last line (2b's error_reports.py sends it to the site with that line as its
+        message). Without the crash log (tools, probes, an app's launcher) 1 and 2 only.
+
+   why: "exit-" and a short name, only [A-Za-z0-9._-], at most 20 characters (the site groups the reports by it).
+
+   The window's close (frontend.m windowWillClose) names who asked for it, mng_close_reason(): whoever called
+   mng_close_because() first (the input file's close, the test slot's watchdog, the settings page's restart, the Quit
+   menu, ...), or, when nobody did, the window's close button. mng_exit_signals() (crash_log_start) gives every signal
+   that would end the process with no word (SIGTERM, SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGALRM, SIGXCPU, ...) and still
+   has macOS's default action a handler that writes its reason, with the sender's pid and name, and then ends the process
+   by the same signal, so the exit status is what it was. */
+#ifndef MNG_EXIT_REASON_H
+#define MNG_EXIT_REASON_H
+#include <TargetConditionals.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <execinfo.h>
+#include <limits.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/param.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#if !TARGET_OS_IPHONE
+#include <libproc.h>
+#endif
+
+/* crash_log.h crash_log_begin once the game's loader has started the crash log; NULL in tools, probes and launchers.
+   Weak: one definition per program, wherever this header is included (Mach-O coalesces them). */
+__attribute__((weak)) void (*mng_exit_hook)(const char *why);
+/* Who asked the window to close (mng_close_because); NULL: nobody did, so its close button. */
+__attribute__((weak)) const char *mng_close_why;
+/* mng_quit has written the line of the app's end: applicationWillTerminate: (mng_quit_noted) writes no second one */
+__attribute__((weak)) int mng_quit_recorded;
+/* an end has written its reason: the atexit catch-all (mng_exit_watch) writes no second one */
+__attribute__((weak)) int mng_exit_named;
+/* the game's window runs (mng_game_window_runs): an exit() that names no reason is then an end nobody asked for */
+__attribute__((weak)) int mng_exit_in_game;
+/* the window closed with no reason named and no key or click being handled (mng_window_close_reason): an end nobody
+   asked for, which the crash log takes (mng_window_closed, mng_quit_noted) */
+__attribute__((weak)) int mng_close_unasked;
+
+#define MNG_EXIT_LEDGER_MAX (1 << 20)
+
+/* async-signal-safe string building */
+static inline void mng_exit_cat(char *dst, size_t cap, size_t *n, const char *s) {
+    for (; s && *s && *n + 1 < cap; s++) dst[(*n)++] = *s;
+    dst[*n] = 0;
+}
+static inline void mng_exit_num(char *dst, size_t cap, size_t *n, long long v) {
+    char b[24]; int k = sizeof b; unsigned long long u = v < 0 ? 0ull - (unsigned long long)v : (unsigned long long)v;
+    do { b[--k] = (char)('0' + u % 10); u /= 10; } while (u && k > 1);
+    if (v < 0) b[--k] = '-';
+    for (; k < (int)sizeof b && *n + 1 < cap; k++) dst[(*n)++] = b[k];
+    dst[*n] = 0;
+}
+static inline void mng_exit_two(char *dst, size_t cap, size_t *n, unsigned v) {
+    char b[3] = {(char)('0' + v / 10 % 10), (char)('0' + v % 10), 0};
+    mng_exit_cat(dst, cap, n, b);
+}
+/* UTC, 2026-12-13T14:28:24Z, from the seconds alone (gmtime may take a lock; this is arithmetic) */
+static inline void mng_exit_time(char *dst, size_t cap, size_t *n, long long t) {
+    long long days = t / 86400, s = t % 86400;
+    if (s < 0) { s += 86400; days--; }
+    long long z = days + 719468, era = (z >= 0 ? z : z - 146096) / 146097;
+    unsigned doe = (unsigned)(z - era * 146097), yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    long long y = (long long)yoe + era * 400;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153, d = doy - (153 * mp + 2) / 5 + 1,
+             m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) y++;
+    mng_exit_num(dst, cap, n, y); mng_exit_cat(dst, cap, n, "-"); mng_exit_two(dst, cap, n, m);
+    mng_exit_cat(dst, cap, n, "-"); mng_exit_two(dst, cap, n, d); mng_exit_cat(dst, cap, n, "T");
+    mng_exit_two(dst, cap, n, (unsigned)(s / 3600)); mng_exit_cat(dst, cap, n, ":");
+    mng_exit_two(dst, cap, n, (unsigned)(s / 60 % 60)); mng_exit_cat(dst, cap, n, ":");
+    mng_exit_two(dst, cap, n, (unsigned)(s % 60)); mng_exit_cat(dst, cap, n, "Z");
+}
+
+/* "[exit] <why> (code N): <reason>\n" */
+static inline size_t mng_exit_line(char *dst, size_t cap, int code, const char *why, const char *reason) {
+    size_t n = 0;
+    mng_exit_cat(dst, cap, &n, "[exit] "); mng_exit_cat(dst, cap, &n, why && *why ? why : "exit-unnamed");
+    if (code == INT_MIN) mng_exit_cat(dst, cap, &n, ": ");   /* exit()'s code is not known to an atexit handler */
+    else { mng_exit_cat(dst, cap, &n, " (code "); mng_exit_num(dst, cap, &n, code); mng_exit_cat(dst, cap, &n, "): "); }
+    mng_exit_cat(dst, cap, &n, reason && *reason ? reason : "(no reason given)");
+    if (n + 2 > cap) n = cap - 2;
+    dst[n++] = '\n'; dst[n] = 0;
+    return n;
+}
+
+/* ~/Library/Logs/MacNativeGames/exits.log: one line per end, every game; async-signal-safe (getenv reads environ) */
+static inline void mng_exit_ledger(const char *line, size_t len) {
+    const char *home = getenv("HOME");
+    if (!home || !*home) return;
+    char dir[PATH_MAX], path[PATH_MAX], old[PATH_MAX], rec[1400];
+    size_t n = 0;
+    mng_exit_cat(dir, sizeof dir, &n, home);
+    static const char *const parts[] = {"/Library", "/Logs", "/MacNativeGames"};
+    for (unsigned i = 0; i < 3; i++) { mng_exit_cat(dir, sizeof dir, &n, parts[i]); mkdir(dir, 0755); }
+    n = 0; mng_exit_cat(path, sizeof path, &n, dir); mng_exit_cat(path, sizeof path, &n, "/exits.log");
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_size > MNG_EXIT_LEDGER_MAX) {   /* keep it small: the last 1 to 2 MiB */
+        n = 0; mng_exit_cat(old, sizeof old, &n, dir); mng_exit_cat(old, sizeof old, &n, "/exits.previous.log");
+        close(fd);
+        rename(path, old);
+        fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (fd < 0) return;
+    }
+    const char *prog = getprogname();
+    n = 0;
+    mng_exit_time(rec, sizeof rec, &n, (long long)time(NULL)); mng_exit_cat(rec, sizeof rec, &n, " ");
+    mng_exit_cat(rec, sizeof rec, &n, prog && *prog ? prog : "?"); mng_exit_cat(rec, sizeof rec, &n, "[");
+    mng_exit_num(rec, sizeof rec, &n, (long long)getpid()); mng_exit_cat(rec, sizeof rec, &n, "] ");
+    for (size_t i = 0; i < len && n + 1 < sizeof rec; i++) rec[n++] = line[i];
+    if (n && rec[n - 1] != '\n') { if (n + 1 >= sizeof rec) n = sizeof rec - 2; rec[n++] = '\n'; }
+    write(fd, rec, n);
+    close(fd);
+}
+
+/* The line on stderr, then the ledger, then (an end nobody asked for) the crash log. */
+static inline void mng_exit_record(int code, const char *why, const char *reason, int failed) {
+    __atomic_store_n(&mng_exit_named, 1, __ATOMIC_RELEASE);
+    /* a stderr nobody reads any more (a closed pipe) returns EPIPE here instead of ending the process before the ledger
+       has the line; the process ends right after, so SIGPIPE stays blocked (mng_exit_on_signal unblocks its own) */
+    sigset_t pipe_only;
+    sigemptyset(&pipe_only);
+    sigaddset(&pipe_only, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_only, NULL);
+    char line[1200];
+    size_t n = mng_exit_line(line, sizeof line, code, why, reason);
+    mng_exit_ledger(line, n);
+    write(2, line, n);
+    void (*hook)(const char *) = __atomic_load_n(&mng_exit_hook, __ATOMIC_ACQUIRE);
+    if (failed && hook) {
+        /* the crash log's reader thread copies stderr into its ring: give it the line before the ring is written out */
+        struct timespec ts = {0, 20 * 1000 * 1000};
+        nanosleep(&ts, NULL);
+        struct stat before, after;
+        int had = fstat(2, &before) == 0;
+        hook(why && *why ? why : "exit-unnamed");
+        /* the crash log put its file on stderr (the log was off): the line once more after its "--- crash ---" mark, in
+           case the ring had not taken it yet; with the log on stderr is still the log, which has it */
+        if (had && fstat(2, &after) == 0 && (after.st_ino != before.st_ino || after.st_dev != before.st_dev)) write(2, line, n);
+    }
+}
+
+__attribute__((format(printf, 3, 0))) static inline void mng_exit_vtext(char *dst, size_t cap, const char *fmt, va_list ap) {
+    if (!fmt) { dst[0] = 0; return; }
+    vsnprintf(dst, cap, fmt, ap);
+    for (char *c = dst; *c; c++) if (*c == '\n' || *c == '\r') *c = ' ';   /* one line */
+}
+
+#define MNG_EXIT_BODY(failed)                                                                                           \
+    char text_[1000];                                                                                                   \
+    va_list ap_;                                                                                                        \
+    va_start(ap_, fmt);                                                                                                 \
+    mng_exit_vtext(text_, sizeof text_, fmt, ap_);                                                                      \
+    va_end(ap_);                                                                                                        \
+    fflush(stdout);                                                                                                     \
+    fflush(stderr);                                                                                                     \
+    mng_exit_record(code, why, text_, failed)
+
+__attribute__((noreturn, format(printf, 3, 4))) static inline void mng_exit(int code, const char *why, const char *fmt, ...) {
+    MNG_EXIT_BODY(0);
+    exit(code);
+}
+__attribute__((noreturn, format(printf, 3, 4))) static inline void mng__exit(int code, const char *why, const char *fmt, ...) {
+    MNG_EXIT_BODY(0);
+    _exit(code);
+}
+__attribute__((noreturn, format(printf, 3, 4))) static inline void mng_fail(int code, const char *why, const char *fmt, ...) {
+    MNG_EXIT_BODY(1);
+    exit(code);
+}
+__attribute__((noreturn, format(printf, 3, 4))) static inline void mng__fail(int code, const char *why, const char *fmt, ...) {
+    MNG_EXIT_BODY(1);
+    _exit(code);
+}
+__attribute__((noreturn, format(printf, 2, 3))) static inline void mng_abort(const char *why, const char *fmt, ...) {
+    int code = 128 + SIGABRT;
+    MNG_EXIT_BODY(1);
+    abort();
+}
+/* The game's window closed (windowWillClose:, after mng_window_close_reason): code 0 through _exit(), why exit-close; an
+   end nobody asked for when nobody named a reason and no key or click closed it. */
+__attribute__((noreturn, format(printf, 1, 2))) static inline void mng_window_closed(const char *fmt, ...) {
+    int code = 0;
+    const char *why = "exit-close";
+    MNG_EXIT_BODY(__atomic_load_n(&mng_close_unasked, __ATOMIC_ACQUIRE));
+    _exit(code);
+}
+#undef MNG_EXIT_BODY
+
+/* In a signal handler: no stdio, no malloc. */
+__attribute__((noreturn)) static inline void mng_exit_signal(int code, const char *why, const char *text) {
+    mng_exit_record(code, why, text, 1);
+    _exit(code);
+}
+
+/* Name who asks the window to close, before asking; the first name stays (the close it started is the one that runs). */
+static inline void mng_close_because(const char *who) {
+    const char *none = NULL;
+    __atomic_compare_exchange_n(&mng_close_why, &none, who, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+static inline const char *mng_close_reason(void) {
+    const char *who = __atomic_load_n(&mng_close_why, __ATOMIC_ACQUIRE);
+    return who ? who : "nobody named a reason";
+}
+
+/* The catch-all: an exit() that came through none of the above (a return from main, a library's exit(), AppKit's
+   terminate: when mng_quit_watch was not set) still writes a line, naming the functions that called exit(). The code
+   exit() was given is not known here. crash_log_start sets it for a game; a launcher's main calls it first. */
+static inline void mng_exit_unnamed(void) {
+    if (__atomic_load_n(&mng_exit_named, __ATOMIC_ACQUIRE)) return;
+    char text[700];
+    size_t n = 0;
+    mng_exit_cat(text, sizeof text, &n, "main returned or exit() was called with no reason line; the callers:");
+    void *frames[10];
+    int k = backtrace(frames, 10);
+    for (int i = 1; i < k; i++) {
+        Dl_info d;
+        if (!dladdr(frames[i], &d)) continue;
+        const char *name = d.dli_sname ? d.dli_sname : d.dli_fname ? strrchr(d.dli_fname, '/') : NULL;
+        if (!name || !strcmp(name, "mng_exit_unnamed")) continue;
+        mng_exit_cat(text, sizeof text, &n, " ");
+        mng_exit_cat(text, sizeof text, &n, name[0] == '/' ? name + 1 : name);
+    }
+    /* in the game (its window runs) nobody asked for this end: the crash log takes it; a tool's or probe's end is a line */
+    mng_exit_record(INT_MIN, "exit-unnamed", text, __atomic_load_n(&mng_exit_in_game, __ATOMIC_ACQUIRE));
+}
+static inline void mng_exit_watch(void) {
+    static int watching;
+    if (watching++) return;
+    atexit(mng_exit_unnamed);
+}
+
+/* AppKit's own end (terminate:, which ends in exit()): macOS ending the app (the Dock's Quit, logout, shutdown, an
+   Apple event from another app) writes its line; an end through mng_quit has written its own already. */
+static inline void mng_quit_noted(void) {
+    if (__atomic_load_n(&mng_quit_recorded, __ATOMIC_ACQUIRE)) return;
+    const char *who = __atomic_load_n(&mng_close_why, __ATOMIC_ACQUIRE);
+    if (who) {   /* an app that ends with its last window (applicationShouldTerminateAfterLastWindowClosed:) */
+        char text[400];
+        snprintf(text, sizeof text, "the window closed (%s), and the app ends with its last window", who);
+        mng_exit_record(0, "exit-close", text, __atomic_load_n(&mng_close_unasked, __ATOMIC_ACQUIRE));
+        return;
+    }
+    mng_exit_record(0, "exit-macos-quit", "macOS asked the app to quit (the Dock's or menu's Quit, logout, shutdown, or an "
+                    "Apple event from another app)", 0);
+}
+
+#if !TARGET_OS_IPHONE
+/* The signals that end a process with no word. Each gets a handler that writes the reason and ends the process by the
+   same signal; only those still at macOS's default action (a runtime's own handler, or an ignore from nohup, stays).
+   asked: a request to end from someone (a terminal, kill, another program); it is a failure (the crash log, the site)
+   only while a game window runs: in a tool mode it is a cancel (packaging's pipeline-archive and seed-shaders runs get
+   the build's SIGINT when the player stops the build, tools/builder_jobs/build_job.py). The rest always fail. */
+__attribute__((unused)) static const struct { int sig; const char *name, *why, *what; int asked; } mng_exit_signal_table[] = {
+    {SIGHUP, "SIGHUP", "exit-sighup", "the terminal it ran in went away", 1},
+    {SIGINT, "SIGINT", "exit-sigint", "interrupted (Control-C in its terminal, or a build stopped)", 1},
+    {SIGQUIT, "SIGQUIT", "exit-sigquit", "asked to quit with a core dump (Control-\\ in its terminal)", 1},
+    {SIGEMT, "SIGEMT", "exit-sigemt", "an emulator trap", 0},
+    {SIGSYS, "SIGSYS", "exit-sigsys", "a bad system call", 0},
+    {SIGPIPE, "SIGPIPE", "exit-sigpipe", "wrote to a pipe or socket nobody reads", 0},
+    {SIGALRM, "SIGALRM", "exit-sigalrm", "an alarm timer went off with nobody to take it", 0},
+    {SIGTERM, "SIGTERM", "exit-sigterm", "asked to end (kill, Activity Monitor's Quit, another program)", 1},
+    {SIGXCPU, "SIGXCPU", "exit-sigxcpu", "over its CPU time limit", 0},
+    {SIGXFSZ, "SIGXFSZ", "exit-sigxfsz", "over its file size limit", 0},
+    {SIGVTALRM, "SIGVTALRM", "exit-sigvtalrm", "a virtual timer went off with nobody to take it", 0},
+    {SIGPROF, "SIGPROF", "exit-sigprof", "a profiling timer went off with nobody to take it", 0},
+    {SIGUSR1, "SIGUSR1", "exit-sigusr1", "a user signal 1 nobody takes", 0},
+    {SIGUSR2, "SIGUSR2", "exit-sigusr2", "a user signal 2 nobody takes", 0},
+};
+
+static inline void mng_exit_on_signal(int sig, siginfo_t *info, void *context) {
+    (void)context;
+    unsigned i = 0, count = sizeof mng_exit_signal_table / sizeof mng_exit_signal_table[0];
+    while (i < count && mng_exit_signal_table[i].sig != sig) i++;
+    char text[400];
+    size_t n = 0;
+    mng_exit_cat(text, sizeof text, &n, i < count ? mng_exit_signal_table[i].name : "a signal");
+    mng_exit_cat(text, sizeof text, &n, " (");
+    mng_exit_num(text, sizeof text, &n, sig);
+    mng_exit_cat(text, sizeof text, &n, "): ");
+    mng_exit_cat(text, sizeof text, &n, i < count ? mng_exit_signal_table[i].what : "");
+    if (info && info->si_pid > 0) {   /* who sent it: its pid and program name */
+        char who[2 * MAXCOMLEN + 1] = "";
+        mng_exit_cat(text, sizeof text, &n, "; sent by pid ");
+        mng_exit_num(text, sizeof text, &n, (long long)info->si_pid);
+        if (proc_name(info->si_pid, who, sizeof who) > 0) {
+            mng_exit_cat(text, sizeof text, &n, " (");
+            mng_exit_cat(text, sizeof text, &n, who);
+            mng_exit_cat(text, sizeof text, &n, ")");
+        }
+        if (info->si_pid == getpid()) mng_exit_cat(text, sizeof text, &n, ", the game itself");
+    }
+    int failed = !(i < count && mng_exit_signal_table[i].asked) || __atomic_load_n(&mng_exit_in_game, __ATOMIC_ACQUIRE);
+    mng_exit_record(128 + sig, i < count ? mng_exit_signal_table[i].why : "exit-signal", text, failed);
+    /* SA_RESETHAND put the default action back and SA_NODEFER left the signal unblocked (mng_exit_record blocked
+       SIGPIPE: unblocked again for SIGPIPE's own end): this ends the process as the signal would have, so the exit
+       status is the same as before */
+    if (sig == SIGPIPE) {
+        sigset_t pipe_only;
+        sigemptyset(&pipe_only);
+        sigaddset(&pipe_only, SIGPIPE);
+        pthread_sigmask(SIG_UNBLOCK, &pipe_only, NULL);
+    }
+    raise(sig);
+    _exit(128 + sig);
+}
+
+static inline void mng_exit_signals(void) {
+    for (unsigned i = 0; i < sizeof mng_exit_signal_table / sizeof mng_exit_signal_table[0]; i++) {
+        struct sigaction now;
+        if (sigaction(mng_exit_signal_table[i].sig, NULL, &now) || (now.sa_flags & SA_SIGINFO) || now.sa_handler != SIG_DFL)
+            continue;
+        struct sigaction a;
+        memset(&a, 0, sizeof a);
+        a.sa_sigaction = mng_exit_on_signal;
+        a.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_NODEFER | SA_ONSTACK;
+        sigemptyset(&a.sa_mask);
+        sigaction(mng_exit_signal_table[i].sig, &a, NULL);
+    }
+}
+#else
+static inline void mng_exit_signals(void) {}
+#endif
+#endif
+
+/* The AppKit part, for an Objective-C file on macOS that imports AppKit (or Cocoa): its own guard, so a file that
+   included this header before its AppKit import still gets it from a later include. */
+#if defined(__OBJC__) && TARGET_OS_OSX && defined(APPKIT_EXTERN) && !defined(MNG_EXIT_REASON_APPKIT_H)
+#define MNG_EXIT_REASON_APPKIT_H
+/* AppKit is in this file (APPKIT_EXTERN), but maybe only part of it: GameController defines APPKIT_EXTERN without the
+   window classes (an input probe that builds gamepad.m and input.c as one file, games/odyssey/tests/test_input.py), and
+   AppKit's headers define no macro to tell. The few headers these use, each imported once (a no-op after Cocoa.h). */
+#import <AppKit/NSApplication.h>
+#import <AppKit/NSButton.h>
+#import <AppKit/NSEvent.h>
+#import <AppKit/NSWindow.h>
+/* An AppKit app's end through terminate: (its delegate's applicationWillTerminate: and the rest run); for a file that
+   imports AppKit before this header. */
+__attribute__((noreturn, format(printf, 2, 3))) static inline void mng_quit(const char *why, const char *fmt, ...) {
+    char text[1000];
+    va_list ap;
+    va_start(ap, fmt);
+    mng_exit_vtext(text, sizeof text, fmt, ap);
+    va_end(ap);
+    fflush(stdout);
+    fflush(stderr);
+    mng_exit_record(0, why, text, 0);
+    __atomic_store_n(&mng_quit_recorded, 1, __ATOMIC_RELEASE);
+    [NSApp terminate:nil];
+    exit(0);   /* terminate: does not return; were it to, end here as it would have */
+}
+/* Before [NSApp run] (tests/test_exit_reasons.py checks every one): AppKit's terminate: writes its line. */
+static inline void mng_quit_watch(void) {
+    static int watching;
+    if (watching++) return;
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil
+                                                  usingBlock:^(NSNotification *note) { (void)note; mng_quit_noted(); }];
+}
+/* The game's frontend, before its [NSApp run]: AppKit's terminate: writes its line, and an exit() that names no reason
+   from here on is an end nobody asked for (mng_exit_unnamed starts the crash log). */
+static inline void mng_game_window_runs(void) {
+    mng_quit_watch();
+    __atomic_store_n(&mng_exit_in_game, 1, __ATOMIC_RELEASE);
+}
+/* The window's close (windowWillClose:): who asked (mng_close_because), or else what AppKit was handling when it closed:
+   a key (the Quit menu's Command-Q, Command-W) or a click (on the window's close button or not). The close request runs
+   inside that event's handling, so the event is the one that closed it; from elsewhere (no event) it says so. */
+static inline const char *mng_window_close_reason(NSWindow *closing) {
+    const char *who = __atomic_load_n(&mng_close_why, __ATOMIC_ACQUIRE);
+    if (who) return who;
+    static char text[240];
+    NSEvent *e = NSApp.currentEvent;
+    if (!e) snprintf(text, sizeof text, "nobody named a reason, and AppKit was handling no event");
+    else if (e.type == NSEventTypeKeyDown || e.type == NSEventTypeKeyUp) {
+        const char *key = e.charactersIgnoringModifiers.UTF8String;
+        NSEventModifierFlags m = e.modifierFlags;
+        snprintf(text, sizeof text, "nobody named a reason; AppKit was handling a key %s: %s%s%s%s%s", e.type == NSEventTypeKeyDown ? "down" : "up",
+                 (m & NSEventModifierFlagControl) ? "Control-" : "", (m & NSEventModifierFlagOption) ? "Option-" : "",
+                 (m & NSEventModifierFlagShift) ? "Shift-" : "", (m & NSEventModifierFlagCommand) ? "Command-" : "", key && *key ? key : "?");
+    } else if (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeLeftMouseUp) {
+        NSButton *button = [closing standardWindowButton:NSWindowCloseButton];
+        BOOL on = button && e.window == closing && NSPointInRect([button convertPoint:e.locationInWindow fromView:nil], button.bounds);
+        snprintf(text, sizeof text, "nobody named a reason; AppKit was handling a click %s the window's close button", on ? "on" : "not on");
+    } else
+        snprintf(text, sizeof text, "nobody named a reason; AppKit was handling an event of type %ld", (long)e.type);
+    BOOL user = e && (e.type == NSEventTypeKeyDown || e.type == NSEventTypeKeyUp || e.type == NSEventTypeLeftMouseDown ||
+                      e.type == NSEventTypeLeftMouseUp);
+    if (!user) __atomic_store_n(&mng_close_unasked, 1, __ATOMIC_RELEASE);
+    return text;
+}
+#endif
