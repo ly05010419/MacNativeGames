@@ -309,6 +309,22 @@ __attribute__((unused)) static const struct { int sig; const char *name, *why, *
 
 static inline void mng_exit_on_signal(int sig, siginfo_t *info, void *context) {
     (void)context;
+    /* Called while another handler is the signal's: a library that put its own in front of this one (mng_exit_signals
+       found the signal at macOS's default and gave it this one first) and passes each signal it takes on to the handler
+       it replaced. The signal was taken: nothing to record, nothing ends. .NET NativeAOT does so with SIGUSR1, its
+       thread-suspension signal on macOS, at every GC: OoT's write-proof analyzer (oot_write_proof.dylib, which the game
+       loads during the opening movie, nvn_raw_write_auto.inc) ended the game with "exit-sigusr1 ... the game itself" at
+       the movie's frame 188 (2026-12-13; 4 threads calling that library for 0.6 s passed SIGUSR1 on 271 times, macOS
+       handed it here 0 times). Only while this is the handler did nobody else take the signal. */
+    struct sigaction now;
+    if (!sigaction(sig, NULL, &now) && now.sa_sigaction != mng_exit_on_signal) return;
+    /* The default action back at once, as SA_RESETHAND would have put it: that flag is not used, since the handler it
+       resets is what tells a signal from macOS from one passed on (above) */
+    struct sigaction dfl;
+    memset(&dfl, 0, sizeof dfl);
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(sig, &dfl, NULL);
     unsigned i = 0, count = sizeof mng_exit_signal_table / sizeof mng_exit_signal_table[0];
     while (i < count && mng_exit_signal_table[i].sig != sig) i++;
     char text[400];
@@ -331,9 +347,9 @@ static inline void mng_exit_on_signal(int sig, siginfo_t *info, void *context) {
     }
     int failed = !(i < count && mng_exit_signal_table[i].asked) || __atomic_load_n(&mng_exit_in_game, __ATOMIC_ACQUIRE);
     mng_exit_record(128 + sig, i < count ? mng_exit_signal_table[i].why : "exit-signal", text, failed);
-    /* SA_RESETHAND put the default action back and SA_NODEFER left the signal unblocked (mng_exit_record blocked
-       SIGPIPE: unblocked again for SIGPIPE's own end): this ends the process as the signal would have, so the exit
-       status is the same as before */
+    /* The default action is back (above) and SA_NODEFER left the signal unblocked (mng_exit_record blocked SIGPIPE:
+       unblocked again for SIGPIPE's own end): this ends the process as the signal would have, so the exit status is the
+       same as before */
     if (sig == SIGPIPE) {
         sigset_t pipe_only;
         sigemptyset(&pipe_only);
@@ -352,7 +368,7 @@ static inline void mng_exit_signals(void) {
         struct sigaction a;
         memset(&a, 0, sizeof a);
         a.sa_sigaction = mng_exit_on_signal;
-        a.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_NODEFER | SA_ONSTACK;
+        a.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;   /* no SA_RESETHAND: mng_exit_on_signal */
         sigemptyset(&a.sa_mask);
         sigaction(mng_exit_signal_table[i].sig, &a, NULL);
     }

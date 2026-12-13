@@ -184,11 +184,31 @@ class NoSilentExit(unittest.TestCase):
 
 PROGRAM = r'''
 #include "crash_log.h"
+/* A library's handler in front of crash_log_start's, as .NET NativeAOT's for SIGUSR1: it takes each signal, then passes
+   it on to the handler it replaced */
+static struct sigaction library_replaced;
+static volatile sig_atomic_t library_took;
+static void library_handler(int sig, siginfo_t *info, void *context) {
+    library_took++;
+    if (library_replaced.sa_flags & SA_SIGINFO) library_replaced.sa_sigaction(sig, info, context);
+    else if (library_replaced.sa_handler != SIG_IGN && library_replaced.sa_handler != SIG_DFL) library_replaced.sa_handler(sig);
+}
 int main(int argc, char **argv) {
     (void)argc;
     crash_log_start();
     puts("[test] the game's output before its end");
     const char *what = argv[1];
+    if (!strcmp(what, "chained")) {
+        mng_exit_in_game = 1;
+        struct sigaction a;
+        memset(&a, 0, sizeof a);
+        a.sa_sigaction = library_handler;
+        a.sa_flags = SA_SIGINFO | SA_RESTART;
+        sigemptyset(&a.sa_mask);
+        sigaction(SIGUSR1, &a, &library_replaced);
+        for (int i = 0; i < 5; i++) raise(SIGUSR1);
+        mng_exit(0, "exit-test-chained", "the library took %d signals", (int)library_took);
+    }
     if (!strcmp(what, "fail")) mng_fail(7, "exit-test-fail", "the reason %d", 42);
     if (!strcmp(what, "asked")) mng_exit(0, "exit-test-asked", "a test's own end");
     if (!strcmp(what, "unnamed")) { mng_exit_in_game = 1; exit(5); }
@@ -315,6 +335,16 @@ class RealProgram(unittest.TestCase):
         self.assertIn('[exit] exit-sigusr1 (code 158): SIGUSR1 (30): a user signal 1 nobody takes', entry)
         fields, _, _ = self.crash()
         self.assertEqual(fields['why'], 'exit-sigusr1')
+
+    def test_a_signal_another_handler_took_and_passed_on_ends_nothing(self):
+        """A library that puts its handler in front of the reason handler and passes each signal it takes on to the
+        handler it replaced: .NET NativeAOT does so with SIGUSR1 at every GC, and OoT loads such a library (its
+        write-proof analyzer) during the opening movie. 2026-12-13 the reason handler ended the game at the first one
+        ("exit-sigusr1 ... the game itself"); the signal was taken, so the game goes on and nothing is recorded."""
+        self.assertEqual(self.run_to_end('chained'), 0)
+        self.assertEqual([x.split('] ', 1)[1] for x in self.ledger()],
+                         ['[exit] exit-test-chained (code 0): the library took 5 signals'])
+        self.assertEqual(self.crash_files(), [])
 
 if __name__ == '__main__':
     unittest.main()
