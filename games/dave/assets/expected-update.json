@@ -1,0 +1,15 @@
+{
+  "title_id": "010097F018538000",
+  "version": "v1.0.5.1111",
+  "status": "extracted-and-analyzed-not-playable",
+  "verification": "NCA filesystem and NSO segment hashes checked; RSA signatures not checked",
+  "exefs": {
+    "main": "82364a6db7e1e4eb36b4c663e88930f844ef79db61752a5d51098428190f6377",
+    "main.npdm": "3b05dc94244e839dd0711531a99c2034d5c4bf25221398e653a7ce3eef3f325d",
+    "rtld": "f03529bfa2f26f1282782a9088919b41b40689b575b185ac9b267edad043fc63",
+    "sdk": "2c3e65f69fb9f44dc0708c4ec905a84435b6f59783c094cc2fac097452a295cc",
+    "subsdk0": "4e339cac4e5b0a3036a183d7987c842341cb6d4fbf802a7e490a54a69889e278"
+  },
+  "main_build_id": "e7f88252816ee27f256dfaffbb15f83100000000000000000000000000000000",
+  "rewrite_blocker": "Main text is 181450300 bytes; patch_nso.py requires TEXT_END + PRE <= 128 MiB - 64 KiB. A multi-island rewriter is needed."
+}

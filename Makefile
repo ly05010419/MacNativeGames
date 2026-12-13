@@ -3,7 +3,7 @@
 #
 #   make check
 #
-# The Python tests need the packages in games/totk/requirements.txt; install them once
+# The Python tests need games/totk/requirements.txt and games/dave/requirements.txt; install them once
 # (the CI does the same with pip) and this stays offline.
 
 # The tests import compression.zstd (games/totk/scripts/make_romfs_patches.py), which is standard only from Python 3.14;
@@ -30,7 +30,12 @@ C_TESTS = \
 	agent_slot_limit \
 	agent_slot_limit_oot \
 	hdr_auto \
-	dm_save_override
+	dm_save_override \
+	dave_hid \
+	dave_program_bindings
+C_TEST_SRC_dave_hid = games/dave/tests/test_dave_hid.c
+C_TEST_EXTRA_dave_hid = games/dave/runtime/dave_hid.c
+C_TEST_SRC_dave_program_bindings = games/dave/tests/test_program_bindings.c
 C_TEST_EXTRA_users = games/totk/runtime/account.c -Igames/totk/runtime -DTEST_EXTERNAL_SAVE=1   # TotK reads DM_SAVE (tests/test_users.py builds it the same way)
 C_TEST_EXTRA_dm_save_override = games/totk/runtime/fs_host.c games/totk/runtime/account.c -Igames/totk/runtime
 C_TEST_SRC_screenshot_botw = tests/test_screenshot.c
@@ -42,6 +47,7 @@ C_TEST_EXTRA_agent_slot_limit_oot = -DAGENT_SLOT_LIMIT_H_PATH='"../games/oot/run
 
 check:
 	$(PYTHON) -m unittest discover -s tests -q
+	$(PYTHON) .github/run_source_tests.py games
 	@$(MAKE) --no-print-directory check-c
 
 check-c:

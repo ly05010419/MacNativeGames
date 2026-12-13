@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 # The games whose own tests CI runs (the group "games"). Ocarina of Time's since 2026-12-07: three of them had failed on
 # main for three weeks unseen (32fd23c9), because nothing ran games/oot/tests.
-GAME_TESTS = ('oot',)
+GAME_TESTS = ('oot', 'dave')
 
 
 def select(suite, group):
