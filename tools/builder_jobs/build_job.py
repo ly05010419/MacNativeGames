@@ -383,8 +383,16 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
     message = error[0] if error else (t(f'the build was cancelled (exit {code})', f'打包已停止（退出码 {code}）')
                                       if cancelled.is_set() else
                                       t(f'{Path(script).name} stopped (exit {code})', f'{Path(script).name} 停下了（退出码 {code}）'))
-    emit('done', ok=False, cancelled=cancelled.is_set(), message=message, detail='\n'.join(error[1:])[-6000:],
-         step_log=failed_log, log=str(keep), elapsed=round(end - start),
+    detail = '\n'.join(error[1:])[-6000:]
+    # the error log to the site, unless turned off (build_errors.py; user 2026-12-13); not a cancel, not a test's script
+    reported = False
+    if real_build and not cancelled.is_set():
+        from tools.builder_jobs import build_errors
+        fields = build_errors.report(game=game, kind=kind, message=message, detail=detail, step_log=failed_log,
+                                     build_log=keep, work=work, source=os.environ.get('MNG_JOB_SOURCE'))
+        reported = bool(fields) and build_errors.send(fields)
+    emit('done', ok=False, cancelled=cancelled.is_set(), message=message, detail=detail,
+         step_log=failed_log, log=str(keep), elapsed=round(end - start), reported=reported,
          note=mods_note(game, out, False, '\n'.join(error)) if kind == 'full' else '')
     return code or 1
 

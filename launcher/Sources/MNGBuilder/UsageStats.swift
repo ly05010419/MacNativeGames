@@ -82,9 +82,25 @@ enum UsageStats {
     }
 }
 
-/// MNG Launcher > Settings… (⌘,): the one switch, for the Launcher and every game of this Mac.
+/// A failed build's error log to the site (user 2026-12-13: "编译错误log … 自动上传到网站"), on by default: the switch is
+/// the file build-errors-off next to usage-stats-off, which tools/builder_jobs/build_errors.py reads before sending.
+enum BuildErrors {
+    static var offFile: URL { UsageStats.dir.appendingPathComponent("build-errors-off") }
+    static var on: Bool {
+        get { !FileManager.default.fileExists(atPath: offFile.path) }
+        set {
+            try? FileManager.default.createDirectory(at: UsageStats.dir, withIntermediateDirectories: true)
+            if newValue { try? FileManager.default.removeItem(at: offFile) }
+            else { try? Data("off\n".utf8).write(to: offFile) }
+        }
+    }
+}
+
+/// MNG Launcher > Settings… (⌘,): the active players' switch, for the Launcher and every game of this Mac, and the
+/// build errors' one.
 struct UsageStatsSettings: View {
     @State private var on = UsageStats.on
+    @State private var errorsOn = BuildErrors.on
     /// How a game case opens on the home page (CaseOpening; user 2026-11-19: "旧方案 保留 可以切换").
     @AppStorage(CaseOpening.key) private var caseOpening = CaseOpening.book.rawValue
 
@@ -98,6 +114,8 @@ struct UsageStatsSettings: View {
             Divider()
             Toggle(T.usageStats, isOn: Binding(get: { on }, set: { on = $0; UsageStats.on = $0 }))
             Text(T.usageStatsHelp).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle(T.buildErrors, isOn: Binding(get: { errorsOn }, set: { errorsOn = $0; BuildErrors.on = $0 }))
+            Text(T.buildErrorsHelp).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
         .frame(width: 460)

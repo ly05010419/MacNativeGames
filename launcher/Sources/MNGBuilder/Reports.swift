@@ -92,4 +92,5 @@ struct BuildEvent: Decodable {
     let fraction: Double?, left: Double?, elapsed: Double?, step_done: Int?, step_total: Int?, step_left: Double?
     // done
     let ok: Bool?, cancelled: Bool?, message: String?, detail: String?, step_log: String?, note: String?
+    let reported: Bool?   // the error log went to the site (tools/builder_jobs/build_errors.py; BuildErrors)
 }

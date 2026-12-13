@@ -53,6 +53,8 @@ enum Paths {
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["MNG_LANG"] = T.zh ? "zh" : "en"
         env["MNG_JOB_SOURCE"] = Job.source
+        // a failed build's error log names the Launcher that ran it (tools/builder_jobs/build_errors.py)
+        env["MNG_LAUNCHER_VERSION"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         process.environment = env
     }
 }
