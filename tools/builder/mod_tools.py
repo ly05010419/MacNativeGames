@@ -30,7 +30,7 @@ VERSION_NAMES = {'100': '1.0.0', '110': '1.1.0', '111': '1.1.1', '112': '1.1.2',
                  '140': '1.4.0', '141': '1.4.1', '142': '1.4.2', '143': '1.4.3'}
 KEY_SOURCE = 'games/totk/third_party/d2r/patch_nso.py'
 # Another game's main build id, from its pinned version file (Ocarina of Time: the verified retail main's NSO header)
-KEY_FILES = {'oot': 'games/oot/assets/expected-v131072.json'}
+KEY_FILES = {'oot': 'games/oot/assets/expected-v131072.json', 'tk2': 'games/totk2/assets/expected-v1.4.3.json'}
 KEY_COMMENT = 'Signed 32-bit offset tables added in TOTK 1.4.3'
 
 
@@ -140,13 +140,14 @@ def code_check(repo, version, exefs):
     """'none' without exefs/, 'other_build' when a patch names another main, 'ok' when every named one is this version's
     (1.4.3's from the rewriter's table, Ocarina of Time's from its version file),
     'unchecked' when none names its build (an .ips called main) or the version has no key here; 'not_for_game' for
-    Breath of the Wild (S9.2: its exefs/ is never used)."""
+    Breath of the Wild (S9.2: its exefs/ is never used). The Nintendo Switch 2 Edition's main is another program than
+    the Switch 1 game's: a 1.4.3 patch names 1.4.3's build and is 'other_build' there (2026-12-13: merged as 1.4.3's,
+    build_app.step_code_ns2)."""
     exefs = Path(exefs)
     if not exefs.is_dir():
         return 'none'
-    if version.startswith('botw') or version == 'tk2':
-        return 'not_for_game'                        # S9.2: code mods are merged for Tears of the Kingdom only, and for the
-                                                     # Switch 1 game's main: the Nintendo Switch 2 Edition's is another program
+    if version.startswith('botw'):
+        return 'not_for_game'                        # S9.2: code mods are merged for Tears of the Kingdom only
     if (exefs / 'main').is_file():
         return 'whole_module'                        # S5.4 R3: mod_exefs refuses a whole replacement main
     key = main_key(repo) if version == 'v143' else other_key(repo, version)

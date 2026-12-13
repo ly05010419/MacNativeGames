@@ -6,7 +6,9 @@
    3840x2160 tk2 heap overlay in TOTK_ROMFS_PATCHES_OUT), no-canvas (TOTK_OUTPUT_RES=0), aspect-start (the caller sets
    TOTK_ASPECT=21:9), or a refusal: mismatch-step, mismatch-bounce, mismatch-fade, mismatch-canvas, mismatch-setter,
    mismatch-aspect, mismatch-effects, mismatch-lod, tail-in-use, canvas-tail-in-use, aspect-tail-in-use,
-   effects-tail-in-use, mismatch-prompt, prompt-tail-in-use (and TOTK_ASPECT=wide in any mode). */
+   effects-tail-in-use, mismatch-prompt, prompt-tail-in-use, mismatch-swapchain (and TOTK_ASPECT=wide in any mode);
+   overlay5k (a 5120x2880 overlay as well), or sites: every text offset whose word a patch checks (it is non-zero in the
+   image laid out here) or writes, one per line, for scripts/tk2_runtime_sites.txt (what a code mod may not change). */
 #include "runtime.h"
 #include "game_patches.h"
 #include <math.h>
@@ -579,7 +581,22 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "effects-tail-in-use")) m.base[EFFECT_STUBS + 300] = 1;
     if (!strcmp(mode, "mismatch-prompt")) memcpy(m.base + PROMPT_CALLS[1], &odd, 4);
     if (!strcmp(mode, "prompt-tail-in-use")) m.base[PROMPT_VENEER + 12] = 1;
+    /* sites: every word of main's text the patches check (the verified words this harness places, which every patch
+       compares before it writes) or write, one "0x<offset>" a line: games/totk/scripts/tk2_runtime_sites.txt, the sites
+       a code mod may not change (scripts/patch_sites.py). The caller names the 5K heap overlay, so every patch is in. */
+    uint32_t *before = NULL;
+    if (!strcmp(mode, "sites")) {
+        before = malloc(TEXT_END);
+        if (!before) return 2;
+        memcpy(before, m.base, TEXT_END);
+    }
     runtime_game_patches(&m);
+    if (before) {
+        for (uint64_t off = 0; off < TEXT_END; off += 4)
+            if (before[off / 4] || word_at(off) != before[off / 4]) printf("%#llx\n", (unsigned long long)off);
+        free(before);
+        return 0;
+    }
 
     if (!strcmp(mode, "as-shipped")) {
         /* the aspect stubs stay in, as on 1.4.3: with no ratio picked they keep the game's own value */

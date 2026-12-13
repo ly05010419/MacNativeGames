@@ -2963,9 +2963,11 @@ def ns2_import_addon(py, tree, source, source_args, index, pin, aoc, staging, lo
         shutil.rmtree(staging, ignore_errors=True)
 
 
-def step_code_ns2(tree, dump, g, env, logs, app=None):
+def step_code_ns2(tree, dump, g, env, logs, app=None, mod=None):
     """The dump's ExeFS and RomFS into the work folder (import_dump.py), checked against the verified values, and the code
-    rewritten for Apple silicon as for Tears of the Kingdom, the result checked against the verified rewrite."""
+    rewritten for Apple silicon as for Tears of the Kingdom, the result checked against the verified rewrite. With mod
+    (Tears of the Kingdom NS2 only), its main-module code patches are merged first, as 1.4.3's (merge_mod_exefs): the
+    rewrite of the merged main is then bound by its hash instead."""
     v = g['version']; expected = VERSIONS[v]
     py = tree / '.venv/bin/python'
     exefs, romfs = tree / f'extracted/{v}/exefs', tree / f'extracted/{v}/romfs'
@@ -2991,29 +2993,45 @@ def step_code_ns2(tree, dump, g, env, logs, app=None):
         check(f'ExeFS {n}', sha256(exefs / n), h)
     index = json.loads((romfs / 'index.json').read_text())
     check('RomFS', index.get('romfs_sha256'), expected['romfs']['sha256'])
+    merged, merged_path = merge_mod_exefs(tree, mod, v, logs) if mod else (None, None)
     if not (tree / f'extracted/{v}/elf/main-inventory.json').exists():
         run([py, 'scripts/prepare_modules.py', exefs, '--output', tree / f'extracted/{v}/elf'], logs / f'prepare_modules-{v}.log', cwd=tree)
     out = tree / f'rewritten/{v}'
     out.mkdir(parents=True, exist_ok=True)
     names = sorted(n.removesuffix('.patched.bin') for n in expected['rewritten_sha256'])
     for name in names:
-        image, target = out / f'{name}.patched.bin', expected['rewritten_sha256'][f'{name}.patched.bin']
-        if image.exists() and sha256(image) == target:
+        modded = merged is not None and name == 'main'
+        source = tree / f'extracted/{v}/mod-exefs/main' if modded else exefs / name
+        image = out / f'{name}.patched.bin'
+        target = merged['rewritten_main_sha256'] if modded else expected['rewritten_sha256'][f'{name}.patched.bin']
+        if image.exists() and target and sha256(image) == target:
             continue
         say(f'1/4 code: rewriting {name} for Apple silicon' + (' (the big one: about a minute)' if name == 'main' else ''))
-        run([py, 'third_party/d2r/patch_nso.py', exefs / name, out, name], logs / f'rewrite_{v}_{name}.log', cwd=tree,
+        run([py, 'third_party/d2r/patch_nso.py', source, out, name], logs / f'rewrite_{v}_{name}.log', cwd=tree,
             env=dict(env, DM_RULESET='native', DM_PRIVATE_GATES='0'))
-        check(f'rewritten {name}', sha256(image), target)
+        if modded:   # not the verified retail rewrite any more: the mod's edits are bound by the module's hash
+            merged['rewritten_main_sha256'] = sha256(image)
+            merged_path.write_text(json.dumps(merged, indent=2) + '\n')
+        else:
+            check(f'rewritten {name}', sha256(image), target)
     nro = expected.get('nro', {}).get('modules', {})
     if nro:   # the modules main loads through nn::ro (Tears of the Kingdom NS2: its online services library)
         run([py, 'scripts/prepare_nro.py', '--version', v, '--expected', g['folder'] / 'assets' / g['expected']],
             logs / f'prepare_nro-{v}.log', cwd=tree, env=env)
     digests = {f'{n}.patched.bin': sha256(out / f'{n}.patched.bin') for n in names}
-    report = dict(format=1, status='pass', rom_version=v, scope=f'hash match with verified {expected["display_version"]} rewrite',
+    scope = f'hash match with verified {expected["display_version"]} rewrite'
+    if merged:
+        scope = (f'verified {expected["display_version"]} rewrite, with the main-module patches of {merged["folder"]} '
+                 f'merged before it ({merged["patched_main_sha256"][:16]}...); the mod\u2019s bytes are bound by hash')
+    report = dict(format=1, status='pass', rom_version=v, scope=scope,
                   module_file_sha256={**{f'extracted/{v}/exefs/{n}': expected['exefs_sha256'][n] for n in names},
                                       **{f'rewritten/{v}/{n}': digests[n] for n in digests},
                                       **{f'rewritten/{v}/nro/{d}.{s}': sha256(out / f'nro/{d}.{s}')
-                                         for d in sorted(nro) for s in sorted(nro[d]['rewritten_sha256'])}})
+                                         for d in sorted(nro) for s in sorted(nro[d]['rewritten_sha256'])}},
+                  **({'mod_exefs': {key: merged[key] for key in
+                                    ('folder', 'folder_sha256', 'build_id', 'patches', 'edit_bytes', 'reserved_sites',
+                                     'retail_main_sha256', 'patched_main_sha256', 'rewritten_main_sha256',
+                                     'rewriter_sha256', 'notes')}} if merged else {}))
     for rel, h in report['module_file_sha256'].items():
         if '/nro/' in rel:
             d, s = rel.rsplit('/', 1)[1].split('.', 1)
@@ -3123,8 +3141,11 @@ def main_ns2(args, dump):
     title = ns2_source_title(dump)
     if title == '0400486024DEC000':
         return build_oot(args, dump)        # --mod: Ocarina of Time merges a mod's code patches (games/oot/build.py)
-    if args.mod:
+    if args.mod and NS2.get(title or '', {}).get('version') != 'tk2':   # tk2: merged below, as 1.4.3's (merge_mod_exefs)
         raise BuildError('--mod (code patches) is for Tears of the Kingdom and Ocarina of Time; leave it out for this game')
+    if args.install_mod_romfs:
+        raise BuildError('--install-mod-romfs is for Tears of the Kingdom 1.4.3: put a Switch 2 game\'s data mods on the '
+                         'Mods page of MNG Launcher')
     if title == '04007EF01F8AE000':
         return build_fefw(args, dump)
     g = NS2.get(title or '')
@@ -3147,7 +3168,11 @@ def main_ns2(args, dump):
     tree = prepare_work(work, py, logs)
     say(f'{app_name} {VERSIONS[v]["display_version"]} from {dump}; work folder {work} ({why})')
     ns2_shared_fonts(tree / 'extracted/firmware/shared-fonts', shared_fonts)
-    step_code_ns2(tree, dump, g, env, logs, app=out if out.suffix == '.app' else None)
+    mod = args.mod.expanduser().resolve() if args.mod else None
+    if mod and not mod.is_dir():
+        raise BuildError(f'--mod needs a mod folder (with exefs/ for code patches): {mod}')
+    step_code_ns2(tree, dump, g, env, logs, app=out if out.suffix == '.app' else None,
+                  mod=mod if mod and (mod / 'exefs').is_dir() else None)
     step_aoc_ns2(tree, dump, g, logs)
     sizes = NS2_OUTPUT_OVERLAYS.get(v, ())
     if v == 'tk2':   # native 5K as on 1.4.3 (tk2_canvas.h): with --native-5k, or by default on 32 GB-plus Macs

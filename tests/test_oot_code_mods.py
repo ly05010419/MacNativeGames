@@ -252,7 +252,8 @@ class Build(unittest.TestCase):
         app = (ROOT / 'build_app.py').read_text()
         self.assertRegex(app, r"if title == '0400486024DEC000':\n\s+return build_oot\(args, dump\)")
         at = app.index("if title == '0400486024DEC000':")
-        self.assertIn("if args.mod:", app[at:at + 400])                       # the other Switch 2 games still refuse it
+        self.assertIn("if args.mod and NS2.get(title or '', {}).get('version') != 'tk2':", app[at:at + 400])   # the other
+        # Switch 2 games still refuse it; Tears of the Kingdom NS2 merges it as 1.4.3 does (build_app.step_code_ns2, 2026-12-13)
 
 
 class Guard(unittest.TestCase):

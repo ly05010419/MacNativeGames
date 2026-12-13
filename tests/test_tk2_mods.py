@@ -9,6 +9,7 @@ grows grows there by as much (the Edition reserves more than the Switch 1 game f
 added to that), a record a mod adds is added, nothing shrinks. A mod's Nin_NX_NVN file whose Nin_Ounce_NVN2 twin is in the
 Edition's RomFS is not read there: the page says which. Code mods are for the Switch 1 game's main: not for this one."""
 import importlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -58,12 +59,21 @@ class Folders(unittest.TestCase):
         # the mods players have sit under the Switch 1 game's title (atmosphere/contents/0100F2C0115B6000/romfs)
         self.assertEqual(mod_library.TITLE_IDS['tk2'], mod_library.TITLE_IDS['v143'])
 
-    def test_code_mods_are_not_for_it(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            exefs = Path(tmp) / 'exefs'
-            exefs.mkdir()
-            (exefs / ('0' * 32 + '.ips')).write_bytes(b'PATCHEOF')
-            self.assertEqual(mod_tools.code_check(ROOT, 'tk2', exefs), 'not_for_game')
+    def test_code_mods_are_checked_by_its_own_build(self):
+        """Its main is another program than the Switch 1 game's (build 6fc84352..., games/totk2's version file): a patch
+        named for it is ok, one for 1.4.3's main is another build's, and the build merges what is switched on
+        (mod_code.CODE_GAMES: the dump holds the update)."""
+        from tools.builder import mod_code
+        own = json.loads((ROOT / 'games/totk2/assets/expected-v1.4.3.json').read_text())['main_build_id']
+        self.assertEqual(own, '6fc84352f8ff29908d3e708f11be183a9593c8e6')
+        for name, want in ((own + '.ips', 'ok'), (own[:32] + '.ips', 'ok'),
+                           ('277178b7dba1b6d4949a84778d4abc58.ips', 'other_build'), ('main.ips', 'unchecked')):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                exefs = Path(tmp) / 'exefs'
+                exefs.mkdir()
+                (exefs / name).write_bytes(b'PATCHEOF')
+                self.assertEqual(mod_tools.code_check(ROOT, 'tk2', exefs), want)
+        self.assertIn('tk2', mod_code.CODE_GAMES)
 
 
 class Carry(unittest.TestCase):
@@ -132,3 +142,47 @@ class Unread(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CodeIntoTheBuild(unittest.TestCase):
+    """A code patch for the Edition's own main is switched on on the Mods page and goes into the next full build
+    (tools/builder_jobs/code_mods.compose: --mod; build_app.step_code_ns2 merges it, 2026-12-13). A fake built app (no
+    game file), HOME inside the test folder as in test_builder_mods_oot."""
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "tests"))
+        from test_mod_manifest import fake_romfs
+        from tools.builder import mod_add
+        from tools.builder.ports import CommandRunner, RealClock
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        self.tmp = Path(tmp).resolve()
+        home = mock.patch.dict(os.environ, HOME=str(self.tmp / 'home'))
+        home.start()
+        self.addCleanup(home.stop)
+        _, folder_tool = mod_tools.tools(ROOT, 'tk2')
+        self.app = self.tmp / 'Tears of the Kingdom NS2.app'
+        fake_romfs(self.app / 'Contents/Resources/totk/extracted/tk2/romfs', {'Pack/Actor/A.pack.zs': b'a'})
+        data = self.tmp / 'home/Library/Application Support/MacNativeGames'
+        self.library = mod_library.open_library(data / 'TOTK2', 'tk2', Path(folder_tool.mods_folder('tk2')))
+        self.add = lambda source: mod_add.add(CommandRunner(RealClock()), ROOT, self.app, 'tk2', self.library, source)
+
+    def test_its_own_patch_goes_into_the_next_full_build(self):
+        from tools.builder import mod_code
+        from tools.builder_jobs import code_mods
+        source = self.tmp / 'mods/Nop'
+        (source / 'exefs').mkdir(parents=True)
+        (source / 'exefs/nop.pchtxt').write_text('@nsobid-6fc84352f8ff29908d3e708f11be183a9593c8e6\n'
+                                                 '@flag offset_shift 0x100\n@enabled\n628dc 1f2003d5\n@stop\n')
+        [mod_id] = self.add(source)
+        validation = mod_library.validation(self.library, mod_id)
+        self.assertEqual(validation.code, 'ok')
+        mod_code.set_code(self.library, mod_id, True, validation)
+        mod_library.save(self.library)
+        self.assertEqual(mod_code.planned(self.library, 'tk2', False), (mod_id,))   # the dump holds the update
+        extra, record = code_mods.compose({'game': 'tk2'}, self.tmp / 'home')
+        self.assertEqual(extra[0], '--mod')
+        self.assertEqual([p.name for p in (Path(extra[1]) / 'exefs').iterdir()], [f'{mod_id}-nop.pchtxt'])
+        self.assertTrue(code_mods.pending({'game': 'tk2'}, self.tmp / 'home', self.app))   # a full build, not express
+        self.assertNotIn('tk2', code_mods.UPDATE_MERGES)
+        record(self.app)
+        self.assertFalse(code_mods.pending({'game': 'tk2'}, self.tmp / 'home', self.app))

@@ -150,6 +150,24 @@ class Tk2Patches(unittest.TestCase):
         self.assertIn('resolution: up to 5120x2880 (the 5120x2880 heap overlay)', result.stderr)
         self.assertIn('swapchain 5120x2880 (the largest canvas)', result.stderr)
 
+    def test_the_sites_a_code_mod_may_not_change(self):
+        """games/totk/scripts/tk2_runtime_sites.txt is what the runtime's patches check or write in main's text (the
+        harness's sites mode, every patch on): scripts/patch_sites.py refuses a code mod that edits one of them
+        (mod_exefs.py), so a patch added to the runtime cannot be left out of it. TK2_SITES_WRITE=1 writes it again."""
+        result = self.run_mode('sites', TOTK_ROMFS_PATCHES_OUT=self.overlay(
+            (('3840x2160', TK2_4K_EXTRA_KIB), ('5120x2880', TK2_5K_EXTRA_KIB))))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        found = [line for line in result.stdout.splitlines() if line.startswith('0x')]
+        self.assertGreater(len(found), 50)   # 87 on 2026-12-13
+        self.assertIn('0xc0b22c', found)   # the swapchain's size, only written with the 5K overlay
+        table = TOTK / 'scripts/tk2_runtime_sites.txt'
+        text = ('# The words of the Nintendo Switch 2 Edition main\'s text that the runtime\'s patches check or write\n'
+                '# (tests/test_tk2_patches.py writes it with TK2_SITES_WRITE=1; scripts/patch_sites.py reads it)\n'
+                + ''.join(line + '\n' for line in found))
+        if os.environ.get('TK2_SITES_WRITE') == '1':
+            table.write_text(text)
+        self.assertEqual(table.read_text(), text, 'run the test with TK2_SITES_WRITE=1 after changing a tk2 patch')
+
     def test_the_swapchain_code_is_checked(self):
         """With the 5K overlay the game's display size is rewritten (main+0xc0b22c / 0xc0b230): a word that differs stops
         the game; with only the 4K one those words are not read."""

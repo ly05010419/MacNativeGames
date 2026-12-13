@@ -86,6 +86,18 @@ TEXT = {
                     'naming the patch, when one changes code this app patches itself.',
                     '有给 1.1.1 的代码补丁：打开“代码合进下次打包”，再打包才会合进去；它要是改到 App 自己也改的代码，'
                     '游戏启动时会停下并说明是哪个补丁。'),
+    # The Nintendo Switch 2 Edition (2026-12-13): its dump holds the update; a full build merges the code switched on
+    # (build_app.step_code_ns2, as 1.4.3's), an express update keeps the app's code. Its main is not the Switch 1 game's.
+    'code_line.tk2': ('Code switched on: {names}. The next full build on the Build page merges it (an express update '
+                      'does not).', '打开了代码的模组：{names}。下一次在打包页完整打包时会合进去（极速更新不会）。'),
+    'code_other_build.tk2': ("A code mod is for another program (patches for the Switch 1 game's 1.4.3 do not fit the "
+                             'Nintendo Switch 2 Edition): take its code out on the Mods page.',
+                             '有代码模组是给别的程序的（给 Switch 1 版 1.4.3 的补丁不适用于 NS2 版）：在模组页关掉它的代码。'),
+    'code.ok.tk2': ('Code patches for the Nintendo Switch 2 Edition: switch on "its code" and build again to merge them.',
+                    '有给 NS2 版的代码补丁：打开“代码合进下次打包”，再打包才会合进去。'),
+    'code.other_build.tk2': ("Code patches for another program (the Switch 1 game's 1.4.3, or another version): not usable "
+                             'here; the Nintendo Switch 2 Edition is another program.',
+                             '代码补丁是给别的程序的（Switch 1 版 1.4.3 或别的版本）：这里用不了；NS2 版是另一个程序。'),
     'code.unchecked.oot': ('Code patches (an .ips) whose version cannot be checked here: the build checks them when it '
                            'merges them.', '代码补丁（.ips）在这里查不出是给哪个版本的：打包合进去时会检查。'),
     'after_build': ('Your applied mods no longer fit this app: open the Mods tab and Apply mods again before playing, '
@@ -118,8 +130,6 @@ TEXT = {
     'code.other_build': ('Code patches for another build of the game: not usable here.', '代码补丁是给游戏另一个版本的：这里用不了。'),
     'code.not_for_game': ('Code patches (exefs/) are not supported for Breath of the Wild: only the romfs/ part is used.',
                           '旷野之息不支持代码补丁（exefs/）：只用 romfs/ 部分。'),
-    'code.not_for_game.tk2': ("Code patches (exefs/) are for the Switch 1 game's program, not the Nintendo Switch 2 Edition's: only "
-                              'the romfs/ part is used.', '代码补丁（exefs/）是给 Switch 1 版程序的，不是 NS2 版的：只用 romfs/ 部分。'),
     'unread': ('The game reads its own version of these files, not these: {paths}', '游戏读的是这些文件它自己的版本，不读这些：{paths}'),
     'unread.tk2': ("The Nintendo Switch 2 Edition reads its own version of these files, not the Switch 1 game's: they do nothing "
                    'there: {paths}', 'NS2 版读的是这些文件它自己的版本，不读 Switch 1 版的：在这里不起作用：{paths}'),

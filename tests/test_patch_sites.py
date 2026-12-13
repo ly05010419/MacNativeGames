@@ -79,6 +79,20 @@ class Extraction(unittest.TestCase):
         self.assertIn(0xcb4b10, offsets('v121'))        # ... and its own version still has it
         self.assertIn(0x19b36f0, offsets('v121'))
 
+    def test_the_switch_2_editions_runtime_sites_come_from_its_table(self):
+        """tk2 has no GAME_ADDR table or Patch rows: its runtime's sites are tk2_runtime_sites.txt (tests/test_tk2_patches.py
+        keeps it equal to what the patches check or write), with the rewriter's own for its build."""
+        table = [int(line, 16) for line in (ROOT / 'games/totk/scripts/tk2_runtime_sites.txt').read_text().splitlines()
+                 if line.startswith('0x')]
+        found = patch_sites.sites('tk2', NS2_BUILD_ID)
+        offsets = {site.offset for site in found}
+        self.assertTrue(set(table) <= offsets)
+        for offset in (0xc0b22c, 0xc0b230, 0x6104c0):   # the swapchain's size and the canvas setter's entry
+            self.assertIn(offset, offsets)
+        self.assertEqual(len(found), len(set(table)) + len(patch_sites.signed_table_sites(NS2_BUILD_ID))
+                         + len(patch_sites.rewriter_sites(NS2_BUILD_ID)))
+        self.assertEqual(found, patch_sites.sites('tk2', NS2_BUILD_ID + '9593c8e6'))   # the 20 bytes the build passes
+
     def test_v121_sites_include_the_ultrawide_and_cloth_sites(self):
         found = offsets('v121', BUILD_ID_V0)
         self.assertIn(0x8f273c, found)                  # 0x8f6c60 in 1.2.1

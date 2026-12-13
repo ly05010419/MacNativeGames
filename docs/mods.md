@@ -144,6 +144,14 @@ carries on, its code half is in the app, and its data half takes effect once the
 (`--install-mod-romfs`, or by hand). With `--update` the patch is merged into the updated module, which is the one
 the app runs.
 
+**Nintendo Switch 2 Edition.** `--mod` works the same way with the Edition's `.nup` or dump folder (it holds the
+update, so no `--update`), and MNG Launcher's full build merges the code switched on on the Mods page. Its main is
+another program than the Switch 1 game's: the `@nsobid-` line must name the Edition's main
+(`6FC84352F8FF29908D3E708F11BE183A9593C8E6`), so a patch made for the Switch 1 game's 1.4.3 is refused. A patch on a
+word the app's own patches check or write (`games/totk/scripts/tk2_runtime_sites.txt`, which
+`tests/test_tk2_patches.py` keeps equal to the runtime) or on a site the rewriter changes stops the build.
+`--install-mod-romfs` is refused here: put the data half on the Mods page.
+
 ### Code patches at launch (`TOTK_PCHTXT`, Mac)
 
 A main `.pchtxt` can also be applied when the game starts, without a build:
