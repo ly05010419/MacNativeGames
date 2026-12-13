@@ -1,9 +1,11 @@
 # Switch 2 (NS2) in the Tears of the Kingdom runtime
 
-NS2 dumps containing only ExeFS/RomFS have no Control-NCA icon. A game's `assets/app-icon.json` can identify its official
-image by URL and SHA-256; preparation caches the verified image and generates `build/AppIcon.icns` outside the source
-tree. Both the Mac app and the iOS asset catalog use that icon. Check the packaged `CFBundleIcons`, `Assets.car`, and
-the installed phone's SpringBoard icon image; a successful build alone does not prove that a home-screen icon exists.
+NS2 dumps containing only ExeFS/RomFS have no Control-NCA icon. A `.nup` carries its game's own icon in its package
+table's meta block (TLV ICON, a JPEG, the picture a card image's control NCA holds for a Switch 1 game), so an app built
+from one takes that icon; a dump folder has none and gets an original one drawn on this Mac (the game's name on its two
+colours, `games/*/assets/app-icon-original.json`). Either becomes `build/AppIcon.icns` outside the source tree, and both
+the Mac app and the iOS asset catalog use it. Check the packaged `CFBundleIcons`, `Assets.car`, and the installed phone's
+SpringBoard icon image; a successful build alone does not prove that a home-screen icon exists.
 
 Branch `ns2` (started 2026-11-02). Goal: Switch 2 games run on the same runtime as Tears of the Kingdom and Breath of the
 Wild (`games/totk/runtime`, `third_party/d2r_gfx`, the `totk_xlate` translator), not as a separate copy of another
