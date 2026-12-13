@@ -201,8 +201,16 @@ class ExitingProcesses(unittest.TestCase):
 
 
 class SeveralGames(unittest.TestCase):
-    """The real runtime/game_slot.c (tests/game_slot_probe.c): with another game running in another slot, the user's game
-    starts at once and a test game waits for it to end."""
+    """Every copy of runtime/game_slot.c lets the user's game start beside others. The real one (tests/game_slot_probe.c):
+    with another game running in another slot, the user's game starts at once and a test game waits for it to end."""
+    def test_every_game_slot_copy_lets_the_users_game_start_beside_others(self):
+        copies = {p.resolve() for p in ROOT.glob('games/*/runtime/game_slot.c')} | {ROOT / 'shared/runtime/game_slot.c'}
+        for path in sorted(copies):
+            source = path.read_text(encoding='utf-8')
+            with self.subTest(copy=str(path.relative_to(ROOT))):
+                self.assertNotIn('ignore_legacy = test_ignores_legacy();', source)
+                self.assertGreater(source.count('ignore_legacy = user || test_ignores_legacy();'), 0)
+
     def test_the_users_game_starts_beside_another_and_a_test_game_waits(self):
         compiler = shutil.which('clang')
         if not compiler:
