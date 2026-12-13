@@ -86,3 +86,61 @@ static inline int bananza_set_render_pool(void *buffer,size_t n,unsigned w,unsig
     memcpy((uint8_t *)buffer+0x20,&pool,sizeof pool);
     return 1;
 }
+
+/* Pokopia 2.0.1's GPU buffer heap. The graphics manager's 0x1c8-byte creation
+   argument (built at main+0x112ef2c, copied at +0x1793ffc) has at +0x38 the
+   size of the heap at manager+0x4398: main+0x179432c takes that much from the
+   allocator at +0x30 and +0x1794364 makes a memory pool of it (flags 0x22).
+   The render graph's buffers come from it (main+0x2144674 through the
+   allocation callback +0x113013c), and they follow the pixels: at the title
+   it held 254,705,168 bytes at 1920x1080, 295,745,552 at 2560x1440 and
+   325,674,256 at 3360x1440, 25.4-26.0 bytes a pixel (12-13, pkp-heapa-*).
+   At 3840x2160 it was full, 347,246,588 bytes in use, when a 4,261,120-byte
+   graph buffer was asked for: the graph was not built and the game ended at
+   boot (pkp-4k-default-8..11). It grows by 26 bytes a pixel over 1920x1080,
+   whole MiB, so every size keeps the room 1920x1080 has. */
+#define POKOPIA_BUFFER_HEAP 0x14c00000ULL
+static inline uint64_t pokopia_buffer_heap_bytes(unsigned w,unsigned h) {
+    const uint64_t pixels=(uint64_t)w*h, base=1920ULL*1080;
+    if(pixels<=base)return POKOPIA_BUFFER_HEAP;
+    return (POKOPIA_BUFFER_HEAP+(pixels-base)*26+0xfffff)&~0xfffffULL;
+}
+/* The memory heap the graphics manager's heaps come from (its allocator is the creation argument's +0x30):
+   main+0x112fae4 / +0x112faf0 / +0x112faf8 build its size, 0x137c07008, in x8 (movz, movk lsl 16, movk lsl 32), and
+   +0x112fafc stores it in the memory configuration (+0x48), which main+0x22e480 copies into that heap's description.
+   It is sized for the pools exactly: at 1920x1080 400 MiB + 24 KiB were free when its last pool (400 MiB,
+   main+0x112e8e0) was taken, so a bigger buffer heap left that pool without room and the game ended 1.2 s in
+   (12-13, pkp-4k-fail-2). It grows by what the graphics manager's heaps grow (pokopia_graphics_heaps_growth). */
+#define POKOPIA_MEMORY_HEAP 0x137c07008ULL
+static inline int pokopia_memory_heap_code(uint32_t code[3],uint64_t bytes) {
+    if(bytes>>48||(bytes&0xffff)!=(POKOPIA_MEMORY_HEAP&0xffff))return 0;
+    code[0]=0xd2800008u|(uint32_t)(bytes&0xffff)<<5;          /* movz x8,#bits 0-15 */
+    code[1]=0xf2a00008u|(uint32_t)(bytes>>16&0xffff)<<5;      /* movk x8,#bits 16-31,lsl #16 */
+    code[2]=0xf2c00008u|(uint32_t)(bytes>>32&0xffff)<<5;      /* movk x8,#bits 32-47,lsl #32 */
+    return 1;
+}
+/* Its render-target heap, the creation argument's +0x98 (3500 MiB, main+0x112ef30), made the same way at
+   main+0x179423c. The render graph's targets come from it and follow the pixels too: its peak from the boot into the
+   world was 2,916,972,416 bytes at 1920x1080, 3,142,975,360 at 2560x1440 and 3,309,132,672 at 3360x1440, 140-144
+   bytes a pixel, reached at the title and not passed in the world (12-13, pkp-rt2-*, pkp-rtw-*). At 3840x2160 it ran
+   out 23 s in (peak 0xdab86d40 when a 16 MiB target did not fit): the graph was left without its renderer and the game
+   crashed (pkp-4k-mem-1..4). It grows by 145 bytes a pixel over 1920x1080, whole MiB. */
+#define POKOPIA_TARGET_HEAP 0xdac00000ULL
+static inline uint64_t pokopia_target_heap_bytes(unsigned w,unsigned h) {
+    const uint64_t pixels=(uint64_t)w*h, base=1920ULL*1080;
+    if(pixels<=base)return POKOPIA_TARGET_HEAP;
+    return (POKOPIA_TARGET_HEAP+(pixels-base)*145+0xfffff)&~0xfffffULL;
+}
+/* Both come out of the memory heap below, which grows by what they grow, and so does the application pool. */
+static inline uint64_t pokopia_graphics_heaps_growth(unsigned w,unsigned h) {
+    return pokopia_buffer_heap_bytes(w,h)-POKOPIA_BUFFER_HEAP+pokopia_target_heap_bytes(w,h)-POKOPIA_TARGET_HEAP;
+}
+static inline int pokopia_set_graphics_heaps(void *buffer,size_t n,unsigned w,unsigned h) {
+    if(n!=0x1c8)return 0;
+    uint64_t heap,target;
+    memcpy(&heap,(uint8_t *)buffer+0x38,sizeof heap);memcpy(&target,(uint8_t *)buffer+0x98,sizeof target);
+    if(heap!=POKOPIA_BUFFER_HEAP||target!=POKOPIA_TARGET_HEAP)return 0;
+    heap=pokopia_buffer_heap_bytes(w,h);target=pokopia_target_heap_bytes(w,h);
+    memcpy((uint8_t *)buffer+0x38,&heap,sizeof heap);memcpy((uint8_t *)buffer+0x98,&target,sizeof target);
+    return 1;
+}

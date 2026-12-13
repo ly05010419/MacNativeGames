@@ -238,6 +238,46 @@ int main(void) {
  memcpy(memory+0x20,saved+0x20,8);if(memcmp(memory,saved,sizeof memory))return 16;
  pool=1;memcpy(memory+0x20,&pool,8);memcpy(saved,memory,sizeof memory);
  if(bananza_set_render_pool(memory,sizeof memory,3840,2160)||memcmp(memory,saved,sizeof memory))return 17;
+ /* Pokopia's GPU buffer heap (manager+0x4398, creation argument +0x38): 26 bytes a pixel over 1920x1080, whole MiB */
+ if(pokopia_buffer_heap_bytes(1920,1080)!=0x14c00000ULL||pokopia_buffer_heap_bytes(1280,720)!=0x14c00000ULL)return 30;
+ if(pokopia_buffer_heap_bytes(3840,2160)!=0x1e700000ULL)return 31;
+ if(pokopia_buffer_heap_bytes(2560,1440)!=0x17400000ULL)return 32;
+ /* the title's use measured at three sizes (12-13 pkp-heapa-*): each keeps at least 1920x1080's room */
+ const struct { unsigned w,h; uint64_t used; } seen[]={{1920,1080,254705168},{2560,1440,295745552},{3360,1440,325674256}};
+ for(unsigned i=0;i<3;i++)if(pokopia_buffer_heap_bytes(seen[i].w,seen[i].h)-seen[i].used<0x14c00000ULL-seen[0].used)return 33;
+ /* 3840x2160's boot: 347,246,588 bytes in use when a 4,261,120-byte graph buffer did not fit (pkp-4k-default-11) */
+ if(pokopia_buffer_heap_bytes(3840,2160)<347246588ULL+4261120ULL)return 34;
+ /* its render-target heap (creation argument +0x98): 145 bytes a pixel over 1920x1080, whole MiB */
+ if(pokopia_target_heap_bytes(1920,1080)!=0xdac00000ULL||pokopia_target_heap_bytes(1280,720)!=0xdac00000ULL)return 50;
+ if(pokopia_target_heap_bytes(3840,2160)!=0x110900000ULL||pokopia_target_heap_bytes(2560,1440)!=0xe8c00000ULL)return 51;
+ /* its peak from the boot into the world at three sizes (12-13 pkp-rt2-*, pkp-rtw-*): each keeps 1920x1080's room */
+ const struct { unsigned w,h; uint64_t peak; } targets[]={{1920,1080,2916972416ULL},{2560,1440,3142975360ULL},{3360,1440,3309132672ULL}};
+ for(unsigned i=0;i<3;i++)if(pokopia_target_heap_bytes(targets[i].w,targets[i].h)-targets[i].peak<0xdac00000ULL-targets[0].peak)return 52;
+ /* 3840x2160: its peak was 0xdab86d40 when a 16 MiB target did not fit (pkp-4k-mem-4) */
+ if(pokopia_target_heap_bytes(3840,2160)<0xdab86d40ULL+0x1000000ULL)return 53;
+ if(pokopia_graphics_heaps_growth(1920,1080)||pokopia_graphics_heaps_growth(3840,2160)!=0x9b00000ULL+0x35d00000ULL)return 54;
+ unsigned char arg[0x1c8],kept[0x1c8];memset(arg,0x5a,sizeof arg);
+ uint64_t heap=0x14c00000ULL,target=0xdac00000ULL;memcpy(arg+0x38,&heap,8);memcpy(arg+0x98,&target,8);memcpy(kept,arg,sizeof arg);
+ if(pokopia_set_graphics_heaps(arg,sizeof arg-8,3840,2160)||memcmp(arg,kept,sizeof arg))return 35;
+ if(!pokopia_set_graphics_heaps(arg,sizeof arg,1920,1080)||memcmp(arg,kept,sizeof arg))return 36;
+ if(!pokopia_set_graphics_heaps(arg,sizeof arg,3840,2160))return 37;
+ memcpy(&heap,arg+0x38,8);memcpy(&target,arg+0x98,8);if(heap!=0x1e700000ULL||target!=0x110900000ULL)return 38;
+ memcpy(arg+0x38,kept+0x38,8);memcpy(arg+0x98,kept+0x98,8);if(memcmp(arg,kept,sizeof arg))return 39;
+ heap=0x10000000ULL;memcpy(arg+0x38,&heap,8);memcpy(kept,arg,sizeof arg);
+ if(pokopia_set_graphics_heaps(arg,sizeof arg,3840,2160)||memcmp(arg,kept,sizeof arg))return 40;
+ heap=0x14c00000ULL;target=0x100000000ULL;memcpy(arg+0x38,&heap,8);memcpy(arg+0x98,&target,8);memcpy(kept,arg,sizeof arg);
+ if(pokopia_set_graphics_heaps(arg,sizeof arg,3840,2160)||memcmp(arg,kept,sizeof arg))return 55;
+ /* the memory heap those heaps come from: 2.0.1's three instructions at main+0x112fae4 / +0x112faf0 / +0x112faf8 */
+ uint32_t mem[3];const uint32_t shipped[3]={0xd28e0108,0xf2a6f808,0xf2c00028};
+ if(!pokopia_memory_heap_code(mem,POKOPIA_MEMORY_HEAP)||memcmp(mem,shipped,sizeof mem))return 41;
+ const uint64_t grown=POKOPIA_MEMORY_HEAP+pokopia_graphics_heaps_growth(3840,2160);
+ const uint32_t at4k[3]={0xd28e0108,0xf2aee808,0xf2c00028};
+ if(grown!=0x177407008ULL||!pokopia_memory_heap_code(mem,grown)||memcmp(mem,at4k,sizeof mem))return 42;
+ if(pokopia_memory_heap_code(mem,POKOPIA_MEMORY_HEAP+1)||pokopia_memory_heap_code(mem,1ULL<<48|0x7008))return 43;
+ /* 12-13 pkp-4k-fail-2: with the buffer heap grown for 3840x2160 and the memory heap as shipped, 0xf506000 was free
+    when the last pool, 0x19000000 bytes, was asked for; the memory heap grown by both heaps' growth (the render-target
+    heap's comes out of it before that pool) leaves what 1920x1080 leaves, 0x6000 */
+ if(0xf506000ULL+(grown-POKOPIA_MEMORY_HEAP)-(pokopia_target_heap_bytes(3840,2160)-POKOPIA_TARGET_HEAP)-0x19000000ULL!=0x6000ULL)return 44;
  unsigned sw=0,sh=0;
  if(!ns2_parse_saved_resolution("3840x2160\n",&sw,&sh)||sw!=3840||sh!=2160)return 18;
  if(ns2_parse_saved_resolution("3840x2160x\n",&sw,&sh))return 19;
@@ -248,6 +288,36 @@ int main(void) {
    c=pathlib.Path(d)/'probe.c';exe=pathlib.Path(d)/'probe';c.write_text(source)
    subprocess.run([compiler,'-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'games/totk/runtime'),str(c),'-o',str(exe)],check=True,capture_output=True)
    p=subprocess.run([str(exe)],capture_output=True,text=True);self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+ def test_pokopia_buffer_heap_follows_the_capacity(self):
+  """Pokopia's GPU buffer heap (332 MiB, main+0x112ef2c) was full when 3840x2160 booted: the render graph was not built
+  and the game ended 2-4 s in (12-13, pkp-4k-default-8..11). The graphics manager's creation argument, copied at
+  main+0x1793ffc (the hook sees it returning to +0x1794000, 0x1c8 bytes), is checked and its +0x38 sized for the
+  capacity; the application pool grows by the same, so no other heap shrinks (as Bananza's render pool)."""
+  text=(ROOT/'games/totk/runtime/game_patches_ns2.c').read_text()
+  hook=text[text.index('void *runtime_pokopia_memcpy('):]
+  hook=hook[:hook.index('\n}\n')]
+  for needle in ('n==0x1c8&&(uintptr_t)__builtin_return_address(0)==pokopia_main+0x1794000',
+                 'if(!pokopia_set_graphics_heaps(dst,n,w,h))runtime_fail('):
+   self.assertIn(needle,hook)
+  extra=text[text.index('uint64_t runtime_output_res_extra_bytes(void) {'):]
+  extra=extra[:extra.index('\n}\n')]
+  self.assertIn('#elif defined(GAME_POKOPIA)',extra)
+  self.assertIn('return pokopia_heap_growth();',extra)
+  growth=text[text.index('static uint64_t pokopia_heap_growth(void) {'):]
+  growth=growth[:growth.index('\n}\n')]
+  self.assertIn('#if TARGET_OS_IPHONE\n    return 0;',growth)
+  self.assertIn('pokopia_graphics_heaps_growth(w,h)',growth)
+  # the memory heap they come from grows by the same, checked against 2.0.1 first, and never in an iOS export
+  body=text[text.index('static void patch_pokopia_display'):]
+  body=body[:body.index('\n}\n')]
+  for needle in ('const uint64_t heap_sites[3]={0x112fae4,0x112faf0,0x112faf8},grow=pokopia_heap_growth();',
+                 'runtime_fail("Pokopia memory heap differs from verified 2.0.1")',
+                 'runtime_fail("Pokopia memory heap was patched in the iOS export")',
+                 'if(!getenv("TOTK_EXPORT_IOS")&&grow){'):
+   self.assertIn(needle,body)
+  # that growth is in the code, not in a HeapDef overlay: romfs.c must not ask for one (pkp-4k-fix-1 stopped 1.2 s in)
+  romfs=(ROOT/'games/totk/runtime/romfs.c').read_text()
+  self.assertIn('#if defined(GAME_BOTW) || defined(GAME_POKOPIA)\n unsigned w=1920,h=1080,sw,sh;if(0){',romfs)
  def test_phone_pane_uses_engine_parameter(self):
   import plistlib
   path=ROOT/'games/totk/ios/tools';sys.path.insert(0,str(path))

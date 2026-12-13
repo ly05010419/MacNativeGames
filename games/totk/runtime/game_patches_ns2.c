@@ -90,10 +90,27 @@ int runtime_output_res(unsigned *w, unsigned *h) {
 #endif
 int runtime_render_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }   /* no larger scene size for the heaps (romfs.c) */
 #ifndef GAME_TOTK2
+#ifdef GAME_POKOPIA
+/* How much Pokopia's graphics manager heaps (its GPU buffer and render-target heaps) grow for the capacity, and with them
+   the memory heap they come from (patch_pokopia_display) and the application pool. The iOS export carries the memory
+   heap as shipped: iOS grows none. TOTK_POKOPIA_HEAPS=0 (diagnostic) grows none on the Mac either. */
+static uint64_t pokopia_heap_growth(void) {
+#if TARGET_OS_IPHONE
+    return 0;
+#else
+    unsigned w,h;
+    const char *off=getenv("TOTK_POKOPIA_HEAPS");
+    if(off&&!strcmp(off,"0"))return 0;
+    return runtime_output_res(&w,&h)?pokopia_graphics_heaps_growth(w,h):0;
+#endif
+}
+#endif
 uint64_t runtime_output_res_extra_bytes(void) {
 #ifdef GAME_DKB
     unsigned w,h;
     if(runtime_output_res(&w,&h))return bananza_render_pool_bytes(w,h)-(200ULL<<20);
+#elif defined(GAME_POKOPIA)
+    return pokopia_heap_growth();
 #endif
     return 0;
 }
@@ -273,6 +290,14 @@ __attribute__((noinline)) void *runtime_bananza_memcpy(void *dst,const void *src
 static uintptr_t pokopia_main;
 __attribute__((noinline)) void *runtime_pokopia_memcpy(void *dst,const void *src,size_t n) {
     void *result=memcpy(dst,src,n);
+    /* The graphics manager's creation argument: its GPU buffer and render-target heaps sized for the capacity (ns2_resolution.h) */
+    if(n==0x1c8&&(uintptr_t)__builtin_return_address(0)==pokopia_main+0x1794000){
+        unsigned w,h;if(!pokopia_heap_growth()||!runtime_output_res(&w,&h))return result;
+        if(!pokopia_set_graphics_heaps(dst,n,w,h))runtime_fail("Pokopia graphics manager heaps differ from verified 2.0.1");
+        fprintf(stderr,"[totk] Pokopia graphics heaps for %ux%u: GPU buffers 332 -> %.2f MiB, render targets 3500 -> %.2f MiB (graphics manager creation argument)\n",
+                w,h,pokopia_buffer_heap_bytes(w,h)/1048576.0,pokopia_target_heap_bytes(w,h)/1048576.0);
+        return result;
+    }
     if(n==0xa0&&(uintptr_t)__builtin_return_address(0)==pokopia_main+0x17953f8){
         unsigned w,h;if(!runtime_output_res(&w,&h))return result;
         if(!pokopia_window_capacity(dst,n,w,h))runtime_fail("Pokopia native bounded window creation argument mismatch");
@@ -391,6 +416,21 @@ static void patch_pokopia_display(Module *m) {
         memcpy(m->base+capacity_sites[k],&capacity_code[k],4);
 #endif
     }
+    /* The memory heap the graphics manager's heaps come from grows by what they grow (ns2_resolution.h). */
+    const uint64_t heap_sites[3]={0x112fae4,0x112faf0,0x112faf8},grow=pokopia_heap_growth();
+    uint32_t heap_was[3],heap_now[3];
+    if(!pokopia_memory_heap_code(heap_was,POKOPIA_MEMORY_HEAP)||!pokopia_memory_heap_code(heap_now,POKOPIA_MEMORY_HEAP+grow))
+        runtime_fail("Pokopia memory heap size cannot be encoded");
+#if TARGET_OS_IPHONE
+    for(unsigned k=0;k<3;k++)if(memcmp(m->base+heap_sites[k],&heap_was[k],4))runtime_fail("Pokopia memory heap was patched in the iOS export");
+#else
+    for(unsigned k=0;k<3;k++)if(memcmp(m->base+heap_sites[k],&heap_was[k],4))runtime_fail("Pokopia memory heap differs from verified 2.0.1");
+    if(!getenv("TOTK_EXPORT_IOS")&&grow){
+        for(unsigned k=0;k<3;k++)memcpy(m->base+heap_sites[k],&heap_now[k],4);
+        fprintf(stderr,"[totk] Pokopia memory heap: %.2f -> %.2f MiB (main+0x112fae4), for the graphics heaps at capacity %ux%u\n",
+                POKOPIA_MEMORY_HEAP/1048576.0,(POKOPIA_MEMORY_HEAP+grow)/1048576.0,mw,mh);
+    }
+#endif
     memcpy(&word,m->base+0x17953f4,4);if(word!=0x943ec29b)runtime_fail("Pokopia window creation copy differs from verified 2.0.1");
     fprintf(stderr,"[totk] Pokopia native live display: start %ux%u, capacity %ux%u; native resize, scene and UI cameras, scene extent at %u sites%s\n",output_start_w,output_start_h,mw,mh,extent_sites,extent_sites?"":" (TOTK_SCENE_EXTENT=0: as shipped)");
 }
