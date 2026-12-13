@@ -22,6 +22,7 @@
 #include "game_data.h"
 #include "game_patches.h"
 #include "game_version.h"
+#include "symbol_bind.h"   /* rtld's rule for which definition a symbol reference binds to (relocate) */
 #include <errno.h>
 pthread_key_t runtime_keys[8];
 static uint64_t timer_calls, svc_calls;
@@ -86,7 +87,8 @@ static unsigned hash_name(const char *s) { unsigned h=2166136261u; for(;*s;s++)h
 static void make_hash(Module *m) {
  unsigned cap=16;while(cap<m->nsym*2)cap<<=1;
  m->hash=calloc(cap,sizeof(unsigned));need(m->hash!=NULL,"symbol hash allocation");m->hash_mask=cap-1;
- for(unsigned i=1;i<m->nsym;i++)if(m->symbols[i].defined) {
+ /* the lookup by name (runtime_symbol, rtld's lookup_global_auto) finds definitions that are not LOCAL */
+ for(unsigned i=1;i<m->nsym;i++)if(m->symbols[i].defined&&m->symbols[i].binding) {
   const char *s=m->symbols[i].name;unsigned p=hash_name(s)&m->hash_mask;
   while(m->hash[p]&&strcmp(s,m->symbols[m->hash[p]].name))p=(p+1)&m->hash_mask;
   if(!m->hash[p])m->hash[p]=i;
@@ -376,6 +378,8 @@ static void lazy_ready(void){
 }
 #endif
 static void relocate(Module *m) {
+ const uint8_t *dynsym=symbol_table_of(m->base,m->key_off,m->data_off,m->nsym);
+ need(dynsym!=NULL,"module dynamic symbol table (MOD0, DT_SYMTAB)");
  for(unsigned i=0;i<m->nreloc;i++) {
   const Reloc *r=&m->relocs[i];
   need(r->where>=m->data_off&&r->where+8<=m->key_off&&r->symbol<m->nsym,"relocation bounds");
@@ -386,7 +390,13 @@ static void relocate(Module *m) {
    const Symbol *s=&m->symbols[r->symbol];void *p=r->kind==1026?runtime_observer(s->name):NULL;
    if(!p)p=runtime_override(s->name);
    if(p)p=runtime_hle_wrap_named(p,s->name);   /* host replacements run on the thread's host stack */
-   if(!p)p=s->defined?(s->value<m->key_off?m->base+s->value:NULL):runtime_symbol(s->name);
+   if(!p) {   /* symbol_bind.h: default visibility binds the first definition in load order, as rtld does */
+    uint64_t value;unsigned visibility=symbol_visibility(dynsym,r->symbol,&value);
+    need(value==s->value,"module dynamic symbol table differs from the game tables");
+    void *own=s->defined&&s->value<m->key_off?m->base+s->value:NULL;
+    p=symbol_bind(s->defined,s->binding,visibility,own,runtime_symbol,s->name);
+    if(p&&s->defined&&p!=own){if(!m->interposed)m->first_interposed=s->name;m->interposed++;}
+   }
 #ifdef GAME_LOADS_NRO
    /* a JUMP_SLOT whose symbol only an NRO module defines (porter::global, ro_host.c): bound at its first call */
    if(!p&&s->binding!=2&&r->kind==1026&&!s->defined)p=runtime_lazy_defer((uintptr_t)m->base+r->where,s->name);
@@ -772,6 +782,8 @@ int main(int argc,char **argv) {
  runtime_rewritten_dir=argv[1];
 #endif
  for(unsigned i=0;i<NM;i++)relocate(&modules[i]);
+ for(unsigned i=0;i<NM;i++)if(modules[i].interposed)fprintf(stderr,"[loader] %s: %u references bound to an earlier module's definition, as rtld binds them (first: %s)\n",
+  modules[i].name,modules[i].interposed,modules[i].first_interposed);
 #ifdef GAME_LOADS_NRO
  lazy_ready();
 #endif

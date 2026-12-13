@@ -3506,6 +3506,7 @@
     "runtime/mng_active.h",
     "runtime/movie_pace.h",
     "runtime/romfs_read_exact.h",
+    "runtime/symbol_bind.h",
     "runtime/symbols.c",
     "runtime/symbols.h",
     "runtime/tmnt_movie_compat.h",

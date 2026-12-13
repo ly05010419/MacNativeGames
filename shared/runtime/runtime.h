@@ -66,6 +66,7 @@ typedef struct {
  const Symbol *symbols; unsigned nsym; const Reloc *relocs; unsigned nreloc;
  const Gate *gates; unsigned ngate; unsigned *hash, hash_mask;
  uint8_t *base; unsigned relative, symbolic, cross, weak;
+ unsigned interposed; const char *first_interposed;   /* references bound to an earlier module's definition (symbol_bind.h) */
 } Module;
 extern pthread_key_t runtime_keys[8];
 _Noreturn void runtime_fail(const char *message);

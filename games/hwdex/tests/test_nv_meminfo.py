@@ -36,8 +36,7 @@ class TheLoaderPicksTheHost(unittest.TestCase):
         """
         loader = game_text((HERE / 'runtime/loader.c'))
         override = loader.index('p=runtime_override(')
-        module_own = min(loader.index('p=runtime_symbol(s->name)'),
-                         loader.index("p=s->defined?(s->value<m->key_off?m->base+s->value:NULL)"))
+        module_own = loader.index('p=symbol_bind(')   # a module's definition, by rtld's rule (shared/runtime/symbol_bind.h)
         self.assertLess(override, module_own,
                         'runtime_override must be consulted before a module\'s own definition')
 

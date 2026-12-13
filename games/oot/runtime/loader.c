@@ -1,5 +1,6 @@
 /* Native ARM64 module loader. Guest images and generated metadata stay local. */
 #include "runtime.h"
+#include "symbol_bind.h"   /* rtld's rule for which definition a symbol reference binds to (relocate) */
 #include "crash_log.h"   /* a crash's whole story for the site's crash log */
 #include "totk_ui_lang.h"
 #include <TargetConditionals.h>
@@ -86,7 +87,8 @@ static unsigned hash_name(const char *s) { unsigned h=2166136261u; for(;*s;s++)h
 static void make_hash(Module *m) {
  unsigned cap=16;while(cap<m->nsym*2)cap<<=1;
  m->hash=calloc(cap,sizeof(unsigned));need(m->hash!=NULL,"symbol hash allocation");m->hash_mask=cap-1;
- for(unsigned i=1;i<m->nsym;i++)if(m->symbols[i].defined) {
+ /* the lookup by name (runtime_symbol, rtld's lookup_global_auto) finds definitions that are not LOCAL */
+ for(unsigned i=1;i<m->nsym;i++)if(m->symbols[i].defined&&m->symbols[i].binding) {
   const char *s=m->symbols[i].name;unsigned p=hash_name(s)&m->hash_mask;
   while(m->hash[p]&&strcmp(s,m->symbols[m->hash[p]].name))p=(p+1)&m->hash_mask;
   if(!m->hash[p])m->hash[p]=i;
@@ -274,6 +276,8 @@ static void export_ios_text(const char *rewritten,const char *out) {
 }
 #endif
 static void relocate(Module *m) {
+ const uint8_t *dynsym=symbol_table_of(m->base,m->key_off,m->data_off,m->nsym);
+ need(dynsym!=NULL,"module dynamic symbol table (MOD0, DT_SYMTAB)");
  for(unsigned i=0;i<m->nreloc;i++) {
   const Reloc *r=&m->relocs[i];
   need(r->where>=m->data_off&&r->where+8<=m->key_off&&r->symbol<m->nsym,"relocation bounds");
@@ -284,7 +288,13 @@ static void relocate(Module *m) {
    const Symbol *s=&m->symbols[r->symbol];void *p=r->kind==1026?runtime_observer(s->name):NULL;
    if(!p)p=runtime_override(s->name);
    if(p)p=runtime_hle_wrap_named(p,s->name);   /* host replacements run on the thread's host stack */
-   if(!p)p=s->defined?(s->value<m->key_off?m->base+s->value:NULL):runtime_symbol(s->name);
+   if(!p) {   /* symbol_bind.h: default visibility binds the first definition in load order, as rtld does */
+    uint64_t value;unsigned visibility=symbol_visibility(dynsym,r->symbol,&value);
+    need(value==s->value,"module dynamic symbol table differs from the game tables");
+    void *own=s->defined&&s->value<m->key_off?m->base+s->value:NULL;
+    p=symbol_bind(s->defined,s->binding,visibility,own,runtime_symbol,s->name);
+    if(p&&s->defined&&p!=own){if(!m->interposed)m->first_interposed=s->name;m->interposed++;}
+   }
    if(!p&&s->binding!=2){fprintf(stderr,"%s unresolved %s\n",m->name,s->name);runtime_fail("strong import unresolved");}
    if(!p)m->weak++;
    if(p&&!s->defined)m->cross++;
@@ -673,6 +683,8 @@ int main(int argc,char **argv) {
  load_tables();
  for(unsigned i=0;i<NM;i++)map_module(&modules[i],argv[1]);
  for(unsigned i=0;i<NM;i++)relocate(&modules[i]);
+ for(unsigned i=0;i<NM;i++)if(modules[i].interposed)fprintf(stderr,"[loader] %s: %u references bound to an earlier module's definition, as rtld binds them (first: %s)\n",
+  modules[i].name,modules[i].interposed,modules[i].first_interposed);
 #if !TARGET_OS_IPHONE
  if(!getenv("TOTK_EXPORT_IOS"))redirect_fs_bodies();   /* not into exported code: the targets are this process's */
 #endif
