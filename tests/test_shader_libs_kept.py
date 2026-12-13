@@ -5,8 +5,8 @@ their source is never upgraded day to day (user 2026-12-13: "ns1游戏的翻译�
 A new compiler changes only a library's bytes, and new bytes make every pipeline archive entry made with the old ones
 miss. Breath of the Wild 1.9's update at 19:45 that day added one shader and compiled all 15,500 libraries again
 (5.5 min) because the Mac's compiler had gone from 32023.883 to 32023.922.4; the app's archive was then made again (93 s)
-and the player's own archive missed at the next start. Libraries of the old compiler work: the Tears of the Kingdom copy
-on /Volumes/mac-win made its pipelines from 28,058 libraries of 32023.864 on macOS 27.2.1 the same day.
+and the player's own archive missed at the next start. Libraries of the old compiler work: another Tears of the Kingdom
+copy on this Mac made its pipelines from 28,058 libraries of 32023.864 on macOS 27.2.1 the same day.
 
 Covers every Zelda path that compiles them: build_app.step_shader_libs (Tears of the Kingdom, Breath of the Wild),
 games/totk/scripts/build_shader_libs.py, games/oot/scripts/build_shader_libs.py, games/eow/scripts/build_shader_libs.py.
