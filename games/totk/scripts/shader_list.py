@@ -397,7 +397,7 @@ class ShaderList:
                     names[name] = name
                 elif same := next((r['variant'] for r in mine if r['variant'].endswith('-' + suffix)), None):
                     names[name] = same + '_b'   # the same bind state of the shader translated for this one (prepare_shader_seed.py translation_input)
-                elif suffix == DEFAULT_SUFFIX:
+                elif suffix == DEFAULT_SUFFIX or suffix not in self.answers:   # a port list keeps no A rows (save): a bind state its V rows do not name
                     names[name] = None
                 else:
                     answers = json.loads(self.answers[suffix])
