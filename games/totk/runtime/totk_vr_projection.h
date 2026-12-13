@@ -45,8 +45,8 @@ __attribute__((used,noinline)) static void totk_vr_view_set(uint64_t views,uint3
        Dirty stays set: the cached matrix was rebuilt for the view just copied. */
     if(!memcmp(owner+0xa0,values,sizeof values)){memcpy(owner+0xa0,saved,sizeof saved);owner[8]=1;}
     static unsigned logs;if(logs++<6)fprintf(stderr,
-        "[vr-totk-projection] one picture for both eyes: view=%u native-camera=%#llx projection=%#llx vtable=main+39023e0 fovy=%.7f aspect=%.7f shift=%.7f,%.7f\n",
-        index,(unsigned long long)camera,(unsigned long long)projection,target[0],target[1],target[2],target[3]);
+        "[vr-totk-projection] one picture for both eyes: view=%u native-camera=%#llx projection=%#llx vtable=main+%llx fovy=%.7f aspect=%.7f shift=%.7f,%.7f\n",
+        index,(unsigned long long)camera,(unsigned long long)projection,(unsigned long long)totk_vr_sites->vtable,target[0],target[1],target[2],target[3]);
     pthread_mutex_unlock(&totk_vr_projection_mu);
 }
 void runtime_totk_projection_probe(void){

@@ -107,12 +107,20 @@ enum { KEY_VR_DSTEREO = 32 };
 extern int vr_dstereo(void) __attribute__((weak_import));
 extern void vr_set_dstereo(int on) __attribute__((weak_import));
 static void vr_dstereo_key(void){
-#ifdef TOTK_GAME_V143
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)   /* the NS2 Edition: 1.4.3's VR design (totk_vr.m TOTK_VR_143) */
  extern void dm_gfx_set_flag(const char *name,int v);
  if(!vr_on()||!vr_dstereo||!vr_set_dstereo)return;
  const int depth=!vr_dstereo();
+#ifdef GAME_TOTK2
+ /* The NS2 Edition replays in queue order (nvn_queue_order.inc qo_run: its camera block is written after the submit,
+    before the event the queue waits on), and that replay has no per-eye pass: U switches between depth reprojection
+    and one picture for both eyes, both one render. */
+ vr_set_dstereo(depth);
+ fprintf(stderr,"[totk-input] U: VR %s\n",depth?"stereo by depth reprojection (one render)":"one picture for both eyes (one render)");
+#else
  if(depth){dm_gfx_set_flag("stereo_replay",0);vr_set_dstereo(1);}else{vr_set_dstereo(0);dm_gfx_set_flag("stereo_replay",2);}
  fprintf(stderr,"[totk-input] U: VR stereo by %s\n",depth?"depth reprojection (one render)":"rendering each eye (two renders)");
+#endif
 #endif
 }
 /* The screenshot action (keyboard_map.h KEYMAP_SCREENSHOT, P by default; user 2026-11-11): a press of one of its inputs takes
@@ -281,7 +289,7 @@ static int input_game_command(char *line) {
         fprintf(stderr, "[totk-input] file: settings page %d\n", page); runtime_settings_page(page);
     } else if (sscanf(line, "settings press %d %n", &page, &used) == 1 && used && !line[used]) {   /* "settings press <n>": the open page's target n pressed (tests) */
         fprintf(stderr, "[totk-input] file: settings press %d\n", page); runtime_settings_press(page);
-#if defined(GAME_BOTW160) || defined(TOTK_GAME_V143)
+#if defined(GAME_BOTW160) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
     } else if (!strncmp(line,"vr_resolution ",14)) {
         int w,h,n=0;extern int vr_set_resolution(int w,int h);
         if(sscanf(line+14,"%dx%d %n",&w,&h,&n)==2&&n&&!line[14+n]) {

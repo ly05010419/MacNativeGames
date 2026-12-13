@@ -149,7 +149,9 @@ It is **on by default**. To turn it off: on a Mac, **MNG Launcher › Settings�
   occlusion), button prompts for keyboard, Xbox, PlayStation and Switch, the DualSense bow trigger, the clarity page, the
   app's own cheats, the blueprint page, native 5K (build_app.py --native-5k) and 4K + MetalFX to 5K, code mods
   (build_app.py --mod, or switched on on the Mods page), the button-icons mod for your controls, the third-person camera
-  distance (settings panel), and MNG Launcher's Settings, Controls, Storage, Saves and Mods pages. Not yet: HDR and VR.
+  distance (settings panel), VR (build_app.py --vr: head look, one picture for both eyes or depth reprojection on U,
+  first person, the eye size as the canvas), and MNG Launcher's Settings, Controls, Storage, Saves and Mods pages. Not
+  yet: HDR, and VR's rendering of each eye (the Edition's queue-order replay has no per-eye pass).
 - **2026-12-11: Tears of the Kingdom – Nintendo Switch 2 Edition (Switch 2) on Mac, early, built from MNG Launcher.**
   MNG Launcher builds it from its `.nup` (its case is beside the Switch 1 game's); Switch 1 saves load. Not played through.
   Bananza's and Pokopia's files dropped beside their installed app now take the express update, no longer a full build.

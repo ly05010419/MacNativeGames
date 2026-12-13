@@ -6,8 +6,9 @@
 #include "world_survey.h"
 #include "../zeldaVR/gfx/totk_vr_link.h"
 #include "../zeldaVR/runtime/vr_camera.h"
-void runtime_player_init(Module *main_module) { (void)main_module; }   /* world_survey.c: no player position on NS2 */
+void runtime_player_init(Module *main_module) { (void)main_module; }   /* world_survey.c (its tk2 branch reads the Player; not linked here) */
 int vr_link_views(vr_views *out) { (void)out; return 0; }            /* the VR link (totk_vr_link.c): no headset */
+void vr_resolution(int *w, int *h) { *w = *h = 0; }                 /* the VR settings (settings_game.h): no eye size */
 extern vr_cam_state g_vr_cam;
 extern uint64_t tk2_cam_resume;
 extern void tk2_cam_entry(void), tk2_cam_back(void), vr_cam_owner_hook(void), vr_view0_hook(void);

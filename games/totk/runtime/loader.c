@@ -789,7 +789,7 @@ int main(int argc,char **argv) {
 #if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"boot"))runtime_cheats_start();   /* cheats.c: the cheat file of this build, its thread */
 #endif
-#if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
+#if (defined(TOTK_GAME_V143) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"probe-quest-fov")){extern void runtime_totk_projection_probe(void);runtime_totk_projection_probe();return 0;}
 #endif
 #ifdef GAME_BOTW

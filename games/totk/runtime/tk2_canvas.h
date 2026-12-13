@@ -83,6 +83,7 @@ static void tk2_capacity_decide(void) {
 }
 static void tk2_capacity(unsigned *w, unsigned *h) { pthread_once(&tk2_cap_once, tk2_capacity_decide); *w = tk2_cap_w; *h = tk2_cap_h; }
 
+static void tk2_vr_start(void);   /* below: VR's start size */
 static void patch_canvas(Module *m, uint64_t block) {
     unsigned cw, ch; tk2_capacity(&cw, &ch);
     if (!cw) return;
@@ -173,6 +174,7 @@ static void patch_canvas(Module *m, uint64_t block) {
         fprintf(stderr, "[totk] Tears of the Kingdom NS2: swapchain %ux%u (the largest canvas)\n", cw, ch);
     }
     atomic_store(&tk2_canvas_page, page);
+    tk2_vr_start();
     fprintf(stderr, "[totk] Tears of the Kingdom NS2 canvas: the settings panel picks it up to %ux%u; veneers main+%#llx, main+%#llx, main+%#llx\n",
             cw, ch, (unsigned long long)own, (unsigned long long)check, (unsigned long long)publish);
 }
@@ -197,6 +199,20 @@ static int tk2_canvas_own(void) {
     atomic_store(want, TK2_REQUEST_OWN);
     fprintf(stderr, "[totk] Tears of the Kingdom NS2 canvas: the game's own again (published on its next frame)\n");
     return 1;
+}
+/* VR (zeldaVR), as 1.4.3's patch_output_res: the canvas is the headset's render size per eye (the VR page's, totk_vr.m
+   vr_resolution: 1280x1380 by default), asked for at the start and live from the VR page (vr_set_resolution); the resolution
+   modes and the window's size are not offered then. A size above this start's heaps is refused (1.4.3: above its 4096x4416
+   swapchain); the 3840x2160 overlay holds 1280x1380 to 1792x1932, the 5120x2880 one to 2560x2760. */
+static int vr_active(void);   /* TOTK_VR_CONTROL set: totk_vr_headlook.h */
+int runtime_vr_render_size_set(unsigned w, unsigned h) { return vr_active() && tk2_canvas_request(w, h); }
+static void tk2_vr_start(void) {
+    extern void vr_resolution(int *, int *);   /* the VR settings (settings_game.h) */
+    int w = 0, h = 0;
+    if (!vr_active()) return;
+    vr_resolution(&w, &h);
+    if (w > 0 && h > 0 && tk2_canvas_request((unsigned)w, (unsigned)h)) fprintf(stderr, "[vr] Tears of the Kingdom NS2 starts with %dx%d eye targets\n", w, h);
+    else fprintf(stderr, "[vr] Tears of the Kingdom NS2: the eye size %dx%d does not fit this start's canvas; the game's own\n", w, h);
 }
 /* The size of a resolution mode; the game's own (OUTPUT_MODE_OFF / _METALFX) once it has set one. */
 static int tk2_mode_size(int mode, unsigned *w, unsigned *h) {
@@ -234,6 +250,7 @@ int runtime_output_res(unsigned *w, unsigned *h) {
 uint64_t runtime_output_res_extra_bytes(void) { unsigned w, h; tk2_capacity(&w, &h); return tk2_extra_bytes; }
 uint64_t runtime_output_size_current(void) { return tk2_canvas_now(); }
 int runtime_output_modes(void) {
+    if (vr_active()) return 1 << OUTPUT_MODE_NATIVE;   /* as 1.4.3: the VR page has the size */
     if (!tk2_page_load(TK2_PAGE_OWN)) return 0;   /* not before the game has set its own canvas */
     int modes = 0;
     static const int all[] = {OUTPUT_MODE_OFF, OUTPUT_MODE_METALFX, OUTPUT_MODE_720P, OUTPUT_MODE_720P_METALFX,
@@ -243,6 +260,7 @@ int runtime_output_modes(void) {
 }
 int runtime_output_mode(void) {
     extern int mfxup_output_enabled(void);
+    if (vr_active()) return OUTPUT_MODE_NATIVE;
     uint64_t want = tk2_page_load(TK2_PAGE_REQUEST), now = tk2_canvas_now();
     int mfx = mfxup_output_enabled();
     if (want <= TK2_REQUEST_OWN) return !tk2_page_load(TK2_PAGE_OWN) ? -1 : mfx ? OUTPUT_MODE_METALFX : OUTPUT_MODE_OFF;
@@ -260,6 +278,7 @@ int runtime_output_mode(void) {
 int runtime_output_mode_set(int mode) {
     extern void dm_gfx_set_flag(const char *, int);
     unsigned w, h;
+    if (vr_active()) return 0;   /* the VR page's size stays */
     if (mode < OUTPUT_MODE_OFF || mode > OUTPUT_MODE_LAST || !(runtime_output_modes() & 1 << mode) || !tk2_mode_size(mode, &w, &h)) return 0;
     if (mode == OUTPUT_MODE_OFF || mode == OUTPUT_MODE_METALFX ? !tk2_canvas_own() : !tk2_canvas_request(w, h)) return 0;
     int mfx = tk2_mode_metalfx(mode);
@@ -270,12 +289,12 @@ int runtime_output_mode_set(int mode) {
 }
 int runtime_output_native(int mode, unsigned *w, unsigned *h) { return tk2_mode_size(mode, w, h); }
 int runtime_output_canvas_max(unsigned *w, unsigned *h) {
-    if (!runtime_output_modes()) return 0;
+    if (vr_active() || !runtime_output_modes()) return 0;
     return runtime_output_res(w, h);
 }
 int runtime_output_canvas_set(unsigned w, unsigned h) {
     extern void dm_gfx_set_flag(const char *, int);
-    if (!runtime_output_modes() || !tk2_canvas_request(w, h)) return 0;
+    if (vr_active() || !runtime_output_modes() || !tk2_canvas_request(w, h)) return 0;
     dm_gfx_set_flag("mfx_output", 0); dm_gfx_set_flag("mfx_upscale", 0); tk2_5k_set(0);
     fprintf(stderr, "[totk] picture: the window's size, %ux%u\n", w, h);
     return 1;

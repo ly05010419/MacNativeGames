@@ -68,8 +68,9 @@ static inline uint64_t bow_totk_link_actor(uint64_t links, int32_t i, BowRead re
    are the same (the eleven reads above). */
 enum { TOTK2_SCENE_SLOT = 0x3c28300, TOTK2_SCENE = 0x2b0, TOTK2_ACTOR_NAME = 0x218 };
 typedef struct { uint64_t actor; int32_t index; } BowTotkCache;
-static inline int bow_state_totk_at(uint64_t main_base, uint64_t scene_slot, uint64_t scene_at, uint64_t actor_name, BowRead read,
-                                    BowTotkCache *cache) {
+/* The Player actor (0: none: the title, a world being loaded); also VR's first person on the NS2 Edition (world_survey.c). */
+static inline uint64_t bow_totk_player(uint64_t main_base, uint64_t scene_slot, uint64_t scene_at, uint64_t actor_name, BowRead read,
+                                       BowTotkCache *cache) {
     uint64_t module, scene, components, resident, links, actor = 0; int32_t scene_count, count;
     if (!bow_read_u64(read, main_base + scene_slot, &module) || !bow_read_u64(read, module + scene_at, &scene) ||
         !read(scene + TOTK_SCENE_COUNT, &scene_count, 4) || scene_count <= TOTK_RESIDENT || scene_count > 256 ||
@@ -77,7 +78,7 @@ static inline int bow_state_totk_at(uint64_t main_base, uint64_t scene_slot, uin
         !bow_read_u64(read, components + TOTK_RESIDENT * 8, &resident) ||
         !read(resident + TOTK_LINK_COUNT, &count, 4) || count < 1 || count > 64 || !bow_read_u64(read, resident + TOTK_LINKS, &links)) {
         *cache = (BowTotkCache){0, 0};
-        return BOW_UNKNOWN;
+        return 0;
     }
     if (cache->actor && cache->index >= 0 && cache->index < count && bow_totk_link_actor(links, cache->index, read) == cache->actor &&
         bow_totk_is_player(cache->actor, actor_name, read))
@@ -86,7 +87,13 @@ static inline int bow_state_totk_at(uint64_t main_base, uint64_t scene_slot, uin
         uint64_t candidate = bow_totk_link_actor(links, i, read);
         if (candidate && bow_totk_is_player(candidate, actor_name, read)) { actor = candidate; *cache = (BowTotkCache){actor, i}; }
     }
-    if (!actor) { *cache = (BowTotkCache){0, 0}; return BOW_UNKNOWN; }
+    if (!actor) *cache = (BowTotkCache){0, 0};
+    return actor;
+}
+static inline int bow_state_totk_at(uint64_t main_base, uint64_t scene_slot, uint64_t scene_at, uint64_t actor_name, BowRead read,
+                                    BowTotkCache *cache) {
+    const uint64_t actor = bow_totk_player(main_base, scene_slot, scene_at, actor_name, read, cache);
+    if (!actor) return BOW_UNKNOWN;
     uint64_t block, state; uint8_t flags; uint32_t actor_flags;
     if (!read(actor + TOTK143_ACTOR_FLAGS, &actor_flags, 4) || !bow_read_u64(read, actor + TOTK143_PLAYER_BLOCK, &block) ||
         !bow_read_u64(read, block + TOTK143_BLOCK_STATE, &state) || !read(state + TOTK143_STATE_BYTE, &flags, 1))

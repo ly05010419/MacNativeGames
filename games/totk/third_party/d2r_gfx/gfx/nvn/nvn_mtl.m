@@ -4462,7 +4462,7 @@ void dm_gfx_set_flag(const char *name, int v) {
 #ifndef GAME_BOTW
     if (!strcmp(name, "vr_lean")) { vr_set_lean_cm(v); return; }       // first person: looking down moves the eyes forward, cm
 #endif
-#if !defined(GAME_BOTW) && !defined(TOTK_GAME_V143)
+#if !defined(GAME_BOTW) && !defined(TOTK_GAME_V143) && !defined(GAME_TOTK2)
     if (!strcmp(name, "vr_deadband")) { vr_set_deadband(v); return; }   // tenths of a degree (0 off)
     if (!strcmp(name, "vr_afr")) { vr_set_afr(v); return; }            // stereo by alternating eyes: 1 on, 0 one camera
 #endif
@@ -20109,6 +20109,20 @@ static void vr_native_projection_draw(NvProg *pr) {
             }
         }
     }
+    /* Diagnostic (passdump with TOTK_VR_PROJECTION_LOG): a draw that samples an image with a known camera and writes colour,
+       with its shaders and whether it counts as an image-coordinate producer: how a program's scene -> tone -> canvas chain
+       is found (vr_totk_image_vertex lists those vertex programs per game). */
+#ifndef GAME_BOTW
+    if(passdump()&&getenv("TOTK_VR_PROJECTION_LOG")&&R.rt.n&&R.rt.color[0]&&pr->sh[0]&&pr->sh[1])
+        for(size_t k=0;k<source_count;k++){float kf[4];if(!vr_projection_graph_get(sources[k],kf))continue;
+            vr_projection_image target=vr_native_image(R.rt.color[0],&R.rt.cview[0],R.rt.has_cview[0]);
+            MLOG("[vr-provenance] F%llu P%llu reads-known vs=%.16s fs=%.16s src=%p+%llx %ux%u%s tgt=%p+%llx %ux%u depth-test=%d post=%d ui=%d",
+                (unsigned long long)atomic_load(&g_cur_frame),(unsigned long long)g_stat_pass,pr->sh[0]->key,pr->sh[1]->key,
+                (__bridge void *)sources[k].allocation,(unsigned long long)sources[k].offset,sources[k].width,sources[k].height,
+                sources[k].allocation==coordinate_source.allocation&&sources[k].offset==coordinate_source.offset?" (texture 0)":"",
+                (__bridge void *)target.allocation,(unsigned long long)target.offset,target.width,target.height,S.ds.dt,image_post,ui);
+            break;}
+#endif
     for (int i = 0; i < R.rt.n; i++) if (R.rt.color[i]) {
         vr_projection_image target=vr_native_image(R.rt.color[i],&R.rt.cview[i],R.rt.has_cview[i]);
         int action=

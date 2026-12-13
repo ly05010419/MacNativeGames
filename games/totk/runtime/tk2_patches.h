@@ -275,6 +275,8 @@ static void patch_aspect(Module *m, uint64_t block) {
         {0x2085338, 0x1e211800, 0}, {0x208533c, 0xbd00b100, 0}, {0x25fd2ac, 0x1e211800, 0}, {0x25fd2b0, 0xbd00b100, 0},
     };
     tk2_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: aspect-ratio code differs from verified 1.4.3");
+    /* VR head look widens the game's field of view to the headset's through the Vert+ stubs (runtime_aspect_vr), as 1.4.3 */
+    { const char *ctl = getenv("TOTK_VR_CONTROL"), *hl = getenv("TOTK_VR_HEADLOOK"); if (ctl && *ctl && !(hl && !strcmp(hl, "0"))) setenv("TOTK_ASPECT_VERT", "1", 0); }
     aspect_install(m, "Tears of the Kingdom NS2", sites, TK2_ASPECT_SITES, 2, block + TK2_ASPECT, block + TK2_ASPECT_VERT,
                    (m->file_size + 0x3fff) & ~0x3fffULL);
 }
@@ -340,8 +342,8 @@ _Static_assert(DOF_DATA_SLOT + 4 <= 0x4000 && LOD_DATA_SLOT >= ASPECT_ATANF_SLOT
    - VR only: the setter's mov x2, x3 (main+0x2b8dd0), PerspectiveProjection's calculator main+0x28b268c and vtable
      main+0x3a47428 (its 14 entries 1.4.3's, word for word at each target), the controller -> holder -> camera /
      projection loads (main+0x6e0394 .. 0x6e06f8; the camera into x8 at +0x6e03a4), the scene manager main+0x3c18958
-     (1.4.3 0x3acda18: three of its loads compared). First person needs the player's position, which this program's
-     runtime does not have yet (world_survey.c). */
+     (1.4.3 0x3acda18: three of its loads compared). First person: the player's position from world_survey.c (the bow
+     trigger's Player, his position at 1.4.3's +0x2b4). */
 uint64_t tk2_cam_resume;
 extern void tk2_cam_entry(void), tk2_cam_back(void);
 __asm__(".text\n.p2align 4\n.globl _tk2_cam_entry\n_tk2_cam_entry:\n"
@@ -356,7 +358,7 @@ static const TotkVrSites TK2_VR = {
     .entry = tk2_cam_entry, .back = (void *)tk2_cam_back, .resume = &tk2_cam_resume,
     .arg = 0x2b8dd0, .calc = 0x28b268c, .vtable = 0x3a47428, .vtable_type = 0x2cf840,
     .owners = {{0x6e0394, 0xf9400e68}, {0x6e03a4, 0xf9400508}, {0x6e06e8, 0xf9400e68}, {0x6e06f8, 0xf9400914}},
-    .scene_mgr = 0x3c18958, .first_person = 0,
+    .scene_mgr = 0x3c18958, .first_person = 1,
 };
 
 static void tk2_patches(Module *m) {
