@@ -3,7 +3,7 @@
 #
 #   make check
 #
-# The Python tests need the packages in games/totk/requirements.txt; install them once
+# The Python tests need games/totk/requirements.txt and games/dave/requirements.txt; install them once
 # (the CI does the same with pip) and this stays offline.
 
 # The tests import compression.zstd (games/totk/scripts/make_romfs_patches.py), which is standard only from Python 3.14;
@@ -42,6 +42,7 @@ C_TEST_EXTRA_agent_slot_limit_oot = -DAGENT_SLOT_LIMIT_H_PATH='"../games/oot/run
 
 check:
 	$(PYTHON) -m unittest discover -s tests -q
+	$(PYTHON) .github/run_source_tests.py games
 	@$(MAKE) --no-print-directory check-c
 
 check-c:

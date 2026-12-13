@@ -1,0 +1,15 @@
+{
+  "title_id": "010097F018538000",
+  "version": "v1.0.0.209",
+  "status": "experimental-native-port",
+  "verification": "NCA filesystem and NSO segment hashes checked; RSA signatures not checked",
+  "exefs": {
+    "main": "461ed8ea428687851a2248079fbd4e8b0ca2969a0a1cbba04bb897e39e25563e",
+    "main.npdm": "10e79dd7c4e6be3f50a69f9887101e032fe0b6627ced7e079ee154729ceafbfc",
+    "rtld": "a80d86eb5ae6ddec62c78e06d5ebf45142a7e2f173d0bfd9da224526d1872e47",
+    "sdk": "adc1ae2f67c278b7501312a0a3a410585c2e33db0fa6b6733672904e6e87c960",
+    "subsdk0": "aa9dd7e5a20cba0e850e68967e380be58de8e3de19fdd93c5a60486b4e0901f0"
+  },
+  "main_build_id": "45ee85a7e3c0574e23034a3621b1aafd00000000000000000000000000000000",
+  "romfs_sha256": "61c6d1f755f1af678480dfa4c7447adc97a2ab1469794c1e435484d89d48d848"
+}

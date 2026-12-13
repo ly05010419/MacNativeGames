@@ -53,6 +53,7 @@ Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `buil
 | Super Mario Bros. Wonder | 1.0.0, 1.2.1 | Mac | Community port, early; built from MNG Launcher | [`games/wonder`](games/wonder/README.md) |
 | Pokémon Legends: Arceus | 1.1.1 | Mac | Community port, early; built from MNG Launcher | [`games/pla`](games/pla/README.md) |
 | Ori and the Blind Forest: Definitive Edition | 1.0.1 | Mac | Community port; built from MNG Launcher | [`games/ori`](games/ori/README.md) |
+| DAVE THE DIVER | 1.0.0.209 (base only) | Mac (Apple silicon) | Community port, experimental; standalone Makefile build, native 1080p / 1440p / 4K and 30 / 60 / 120 FPS options; not played through | [`games/dave`](games/dave/README.md) |
 | Mario vs. Donkey Kong | 1.0.1 | Mac | Community port, early; built from MNG Launcher | [`games/mvdk`](games/mvdk/README.md) |
 | Metroid Dread | 2.1.0 (base + update) | Mac (validated); iPhone / iPad scripts updated, not yet built or validated on 2.1.0 | Community port, early | [`games/dread`](games/dread/README.md) |
 | Unicorn Overlord (Asian release) | 1.05 | Mac | Community port, early; DLC optional; built from MNG Launcher | [`games/unicorn`](games/unicorn/README.md) |
@@ -293,6 +294,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 超级马力欧兄弟 惊奇 | 1.0.0、1.2.1 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/wonder`](games/wonder/README.md) |
 | 宝可梦传说 阿尔宙斯 | 1.1.1 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/pla`](games/pla/README.md) |
 | 奥日与黑暗森林 终极版 | 1.0.1 | Mac | 社区移植；可在 MNG Launcher 里打包 | [`games/ori`](games/ori/README.md) |
+| 潜水员戴夫 | 1.0.0.209（仅本体） | Mac（Apple silicon） | 社区移植，实验性；独立 Makefile 构建，原生 1080p / 1440p / 4K 和 30 / 60 / 120 帧选项；尚未完整通关验证 | [`games/dave`](games/dave/README.md) |
 | 马力欧 vs. 大金刚 | 1.0.1 | Mac | 社区移植，早期；可在 MNG Launcher 里打包 | [`games/mvdk`](games/mvdk/README.md) |
 | 密特罗德 生存恐惧 | 2.1.0（本体 + 更新） | Mac（已验证）；iPhone / iPad 脚本已更新，尚未在 2.1.0 上构建或验证 | 社区移植，早期 | [`games/dread`](games/dread/README.md) |
 | 圣兽之王（亚洲版） | 1.05 | Mac | 社区移植，早期；DLC 可选；可在 MNG Launcher 里打包 | [`games/unicorn`](games/unicorn/README.md) |

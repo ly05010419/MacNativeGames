@@ -32,7 +32,6 @@ lm3/scripts/extract_romfs.py
 lm3/scripts/extract_shared_fonts.py
 lm3/scripts/extract_update_romfs.py
 lm3/third_party/d2r/structck.py
-lm3/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
 mk8dx/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
 mvdk/scripts/extract_app_icon.py
 mvdk/scripts/extract_exefs.py
@@ -56,7 +55,6 @@ oot/third_party/d2r/nsoimg.py
 oot/third_party/d2r/structck.py
 ori/scripts/extract_romfs.py
 ori/scripts/extract_shared_fonts.py
-ori/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
 ot0/scripts/extract_app_icon.py
 ot0/scripts/extract_exefs.py
 ot0/scripts/extract_romfs.py
