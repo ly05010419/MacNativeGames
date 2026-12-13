@@ -792,7 +792,7 @@ class ShaderInboxUploadTests(unittest.TestCase):
                 with self.subTest(game=game), tempfile.TemporaryDirectory() as tmp:
                     tmp = Path(tmp)
                     probe = self.build(tmp, f'http://127.0.0.1:{port}/v1/contrib', copy.parent,
-                                       ContributionOwnerTests.GAME_DEFINES.get(game, ()))
+                                       ContributionOwnerTests.GAME_DEFINES.get(game, game_define(game)))
                     run = subprocess.run([str(probe), str(tmp / 'shader-list-contribution.txt'), 'up'], capture_output=True,
                                          text=True, timeout=120)
                     self.assertEqual(run.returncode, 0, run.stderr)
