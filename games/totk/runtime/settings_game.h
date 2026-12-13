@@ -902,6 +902,10 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  [rows addObject:settings_sensitivity_row()];
  [rows addObject:settings_feedback_row(0)];
  [rows addObject:settings_gain_row()];
+ NSString *grips=settings_text("DualSense 触觉反馈（USB 线）","DualSense haptics (cable)");
+ if(!runtime_haptics_available())[rows addObject:settings_fixed(grips,settings_text("这个版本没有","Not in this version"))];
+ else if(runtime_haptics_locked())[rows addObject:settings_fixed(grips,settings_on_off(runtime_haptics_choice()))];
+ else [rows addObject:settings_row(grips,nil,nil,^int{return runtime_haptics_choice();},^(int v){runtime_haptics_choose(v);})];
  [rows addObject:settings_feedback_row(1)];
  settings_dsu_rows(rows);
  NSUInteger input=rows.count;

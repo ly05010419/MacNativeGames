@@ -19,6 +19,7 @@ C_TEST_CFLAGS = -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitiz
 C_TESTS = \
 	romfs_paths \
 	feedback_settings \
+	haptics_synth \
 	controller_map \
 	keyboard_map \
 	users \

@@ -206,6 +206,10 @@ void runtime_feedback_choose(int gyro,int on){(void)gyro;(void)on;}
 int runtime_rumble_gain_locked(void){return 0;}
 float runtime_rumble_gain(void){return 1;}
 void runtime_rumble_gain_set(float gain){(void)gain;}
+int runtime_haptics_available(void){return 0;}
+int runtime_haptics_locked(void){return 0;}
+int runtime_haptics_choice(void){return 0;}
+void runtime_haptics_choose(int on){(void)on;}
 int runtime_triggers_available(void){return 0;}
 int runtime_triggers_locked(void){return 0;}
 int runtime_triggers_choice(void){return 0;}

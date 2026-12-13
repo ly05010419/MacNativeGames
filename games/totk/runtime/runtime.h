@@ -256,6 +256,13 @@ int runtime_rumble_gain_locked(void);
 float runtime_rumble_gain(void);
 void runtime_rumble_gain_set(float gain);
 void runtime_hid_feedback_stats(uint64_t *values, uint64_t *motion_reads);
+/* The settings panel's DualSense haptics switch (runtime/dualsense_haptics.h, main queue): the game's HD rumble on the grips of a
+   DualSense on a cable instead of through Core Haptics. Locked when TOTK_DUALSENSE_HAPTICS is set; choosing saves
+   dualsense-haptics.txt and acts at once. */
+int runtime_haptics_available(void);
+int runtime_haptics_locked(void);
+int runtime_haptics_choice(void);
+void runtime_haptics_choose(int on);
 void runtime_rumble_set(unsigned side, float amp_low, float freq_low, float amp_high, float freq_high);   /* side 0 left, 1 right */
 /* The settings panel's DualSense bow trigger switch (runtime/gamepad_feedback.m, main queue): available for Breath of the Wild
    1.9.0 and Tears of the Kingdom 1.4.3; locked when TOTK_DUALSENSE_TRIGGERS or an agent's test session decides; the choice
