@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int par_pub_lock(NSString *lock, int op) {   // a new open of the lock file holding op (LOCK_SH, LOCK_EX | LOCK_NB), or -1
@@ -105,6 +106,108 @@ static NSArray<NSString *> *par_pub_scan_ext(NSString *dir, NSString *lock, BOOL
 }
 static NSArray<NSString *> *par_pub_scan(NSString *dir, NSString *lock, BOOL clean, NSSet<NSString *> *keep) {
     return par_pub_scan_ext(dir, lock, clean, keep, @"metalarchive");
+}
+
+/* The keys batch base lists, in order; nil when its key list cannot be read. */
+static NSArray<NSString *> *par_pub_keys(NSString *dir, NSString *base) {
+    NSString *list = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:[base stringByAppendingPathExtension:@"keys"]]
+                                               encoding:NSUTF8StringEncoding error:nil];
+    if (!list) return nil;
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (NSString *k in [list componentsSeparatedByString:@"\n"]) if (k.length) [keys addObject:k];
+    return keys;
+}
+
+/* With the exclusive lock held: batch base's key list becomes left, keeping the list's modification time (st: its stat),
+   so par_pub_scan_ext orders the batch as before and every key it still lists belongs where it did; with left empty the
+   batch goes, its list first (an archive left without it is a remnant the next scan removes). NO when the list could not
+   be written or removed. */
+static BOOL par_pub_relist(NSString *dir, NSString *base, const struct stat *st, NSArray<NSString *> *left, NSString *ext) {
+    NSString *list = [dir stringByAppendingPathComponent:[base stringByAppendingPathExtension:@"keys"]];
+    if (!left.count) {
+        if (unlink(list.fileSystemRepresentation)) return NO;
+        unlink([dir stringByAppendingPathComponent:[base stringByAppendingPathExtension:ext]].fileSystemRepresentation);
+        return YES;
+    }
+    NSString *temp = par_pub_temp(dir);
+    struct timespec times[2] = {st->st_atimespec, st->st_mtimespec};
+    BOOL ok = temp && [[left componentsJoinedByString:@"\n"] writeToFile:temp atomically:NO encoding:NSUTF8StringEncoding error:nil] &&
+              !utimensat(AT_FDCWD, temp.fileSystemRepresentation, times, 0) && !rename(temp.fileSystemRepresentation, list.fileSystemRepresentation);
+    if (!ok && temp) unlink(temp.fileSystemRepresentation);
+    return ok;
+}
+
+/* Each key only in the batch that holds it, the last of bases (oldest first, as par_pub_scan_ext gives them) to list it:
+   the batches none of whose keys are theirs any more go, and the others' lists lose the keys a later batch lists. Until
+   2026-12-13 only packaging removed whole batches (par_prune_superseded) and no list lost a key: a player's own folder
+   kept every batch, and the Tears of the Kingdom folder had 6,376 of its 7,695 files (2.7 GB of 3.3 GB) with no key of
+   their own, Breath of the Wild's 2,696 of 5,758; of the 1,319 TotK files left, 330 still listed 1,874 keys a later file
+   held (up to 6 files a key). When the later file's pipeline was refused and the key taken out of its list
+   (par_app_retry), the start after found the key in the next older file, refused again: one layer a start (988 keys on
+   the second start that day). lists: each base's keys as the caller read them (par_load_dir), nil to read them here; a
+   base without a list is kept. Under the lock a changed list is read again: lists only lose keys, so the keys read
+   before still decide whose a key is, and a key another start took out is not written back. Only with the exclusive
+   lock, not waited for: nothing changes while anyone publishes. Returns the bases removed; adds their archives' bytes to
+   *bytes and the keys taken out of the lists that stay to *unlisted. */
+__attribute__((unused)) static NSSet<NSString *> *par_pub_prune(NSString *dir, NSString *lock, NSArray<NSString *> *bases,
+                                                                NSDictionary<NSString *, NSArray<NSString *> *> *lists, NSString *ext,
+                                                                uint64_t *bytes, NSUInteger *unlisted) {
+    NSMutableSet<NSString *> *removed = [NSMutableSet set];
+    int fd = par_pub_lock(lock, LOCK_EX | LOCK_NB);
+    if (fd < 0) return removed;
+    NSDictionary<NSString *, NSArray<NSString *> *> *read = lists;
+    if (!read) {
+        NSMutableDictionary<NSString *, NSArray<NSString *> *> *got = [NSMutableDictionary dictionary];
+        for (NSString *base in bases) { NSArray<NSString *> *keys = par_pub_keys(dir, base); if (keys) got[base] = keys; }
+        read = got;
+    }
+    NSMutableDictionary<NSString *, NSString *> *owner = [NSMutableDictionary dictionary];
+    for (NSString *base in bases) for (NSString *k in read[base]) owner[k] = base;
+    for (NSString *base in bases) {
+        NSArray<NSString *> *keys = read[base];
+        if (!keys) continue;   // unreadable: kept
+        NSUInteger own = 0;
+        for (NSString *k in keys) if ([owner[k] isEqualToString:base]) own++;
+        if (own == keys.count) continue;
+        NSString *list = [dir stringByAppendingPathComponent:[base stringByAppendingPathExtension:@"keys"]];
+        struct stat st;
+        if (stat(list.fileSystemRepresentation, &st)) continue;
+        NSArray<NSString *> *now = par_pub_keys(dir, base);
+        if (!now) continue;
+        NSMutableArray<NSString *> *left = [NSMutableArray array];
+        for (NSString *k in now) if ([owner[k] isEqualToString:base]) [left addObject:k];
+        if (left.count == now.count) continue;
+        struct stat ast;
+        NSString *archive = [dir stringByAppendingPathComponent:[base stringByAppendingPathExtension:ext]];
+        uint64_t size = 0;
+        if (!left.count && !stat(archive.fileSystemRepresentation, &ast)) size = (uint64_t)ast.st_size;
+        if (!par_pub_relist(dir, base, &st, left, ext)) continue;
+        if (left.count) { if (unlisted) *unlisted += now.count - left.count; continue; }
+        [removed addObject:base];
+        if (bytes) *bytes += size;
+    }
+    par_pub_unlock(fd);
+    return removed;
+}
+
+/* Takes the keys drop out of batch base's key list (par_pub_relist: its place in the order kept; a batch left with no
+   key goes). Only with the exclusive lock, not waited for: NO, and nothing changed, while anyone publishes or when the
+   list cannot be read or written; YES also when the batch is gone already (removed by another start's par_pub_prune). */
+__attribute__((unused)) static BOOL par_pub_drop(NSString *dir, NSString *lock, NSString *base, NSSet<NSString *> *drop, NSString *ext) {
+    int fd = par_pub_lock(lock, LOCK_EX | LOCK_NB);
+    if (fd < 0) return NO;
+    NSString *list = [dir stringByAppendingPathComponent:[base stringByAppendingPathExtension:@"keys"]];
+    struct stat st;
+    BOOL gone = stat(list.fileSystemRepresentation, &st) != 0 && errno == ENOENT;
+    NSArray<NSString *> *keys = gone ? nil : par_pub_keys(dir, base);
+    BOOL ok = gone || (keys && !stat(list.fileSystemRepresentation, &st));
+    if (ok && !gone) {
+        NSMutableArray<NSString *> *left = [NSMutableArray array];
+        for (NSString *k in keys) if (![drop containsObject:k]) [left addObject:k];
+        if (left.count != keys.count) ok = par_pub_relist(dir, base, &st, left, ext);
+    }
+    par_pub_unlock(fd);
+    return ok;
 }
 
 /* Removes dir (its files are another identity's) unless someone publishes there now: YES when it is gone. */

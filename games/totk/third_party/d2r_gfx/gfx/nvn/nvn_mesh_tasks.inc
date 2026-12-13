@@ -196,7 +196,14 @@ static id<MTLRenderPipelineState> mtk_build(NvShader *ts,NvShader *ms,NvShader *
         m.binaryArchives=@[a];
         NSError *why=nil;
         id<MTLRenderPipelineState> ps=[g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&why];
-        par_pre_note(ps!=nil);m.binaryArchives=nil;par_lookup_note(PAR_MESH,akey,1,ps!=nil,why);
+        par_pre_note(ps!=nil);
+#if !defined(GAME_FEFW)
+        if(!ps)ps=par_app_retry(g_dev,akey,^id(id<MTLBinaryArchive> app){   // the device's own file missed: the app's (totk_pipeline_archive.h)
+            m.binaryArchives=@[app];
+            return [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+        });
+#endif
+        m.binaryArchives=nil;par_lookup_note(PAR_MESH,akey,1,ps!=nil,why);
         if(ps){par_count(1);atomic_fetch_add(&g_mtk_archive_hits,1);if(from_archive)*from_archive=1;return ps;}
 #if defined(GAME_FEFW)
         par_stale(akey);   // its file holds another description: written again (fefw_pipeline_archive.h)

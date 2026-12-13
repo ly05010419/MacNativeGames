@@ -5,7 +5,9 @@
      publish <dir> fail     a writer that fails, before or after publishing its archive, removes only its own files
      publish <dir> stale    a start with no writer removes temp files and halves; complete batches and identity.json stay
      publish <dir> threads  two threads publish; one finishes: the other's half batch is still guarded
-     publish <dir> wipe     wiping the folder for another identity waits for a publication; the lock file stays the same */
+     publish <dir> wipe     wiping the folder for another identity waits for a publication; the lock file stays the same
+     publish <dir> prune    a start removes the batches whose every key a later batch lists, not while anyone publishes
+     publish <dir> drop     keys taken out of a batch's list keep its place in the order; a batch left with none goes */
 #include <stdio.h>
 #include <stdlib.h>
 #include "../../third_party/d2r_gfx/gfx/nvn/totk_pipeline_archive_publish.h"
@@ -150,8 +152,73 @@ static void case_wipe(const char *self) {
     puts("PASS: the folder is wiped only once no one publishes, the lock file stays");
 }
 
+/* Batches published one after another (their key lists' modification times in this order). */
+static void publish_in_order(NSArray<NSArray<NSString *> *> *batches) {
+    for (NSArray<NSString *> *b in batches) {
+        if (![publish(b[0], b[0], b[1], nil) isEqualToString:b[0]]) FAIL("batch %s was not published", b[0].UTF8String);
+        usleep(20000);
+    }
+}
+static NSString *joined(NSArray<NSString *> *bases) { return [bases componentsJoinedByString:@","]; }
+static void case_prune(void) {
+    // a-1 lists k1 k2, b-1 then k1 and c-1 k2 k3: every key of a-1 is a later batch's, so a-1 is never read again
+    publish_in_order(@[@[@"a-1", @"k1\nk2"], @[@"b-1", @"k1"], @[@"c-1", @"k2\nk3"]]);
+    NSArray<NSString *> *bases = par_pub_scan(g_dir, g_lock, NO, nil);
+    int busy = par_pub_lock(g_lock, LOCK_SH);   // someone publishing: nothing goes
+    uint64_t bytes = 0;
+    NSUInteger unlisted = 0;
+    if (busy < 0 || par_pub_prune(g_dir, g_lock, bases, nil, @"metalarchive", &bytes, &unlisted).count || !there(@"a-1.keys") || unlisted)
+        FAIL("a batch was removed while someone published");
+    par_pub_unlock(busy);
+    NSSet<NSString *> *gone = par_pub_prune(g_dir, g_lock, bases, nil, @"metalarchive", &bytes, &unlisted);
+    if (![gone isEqualToSet:[NSSet setWithObject:@"a-1"]] || bytes != 3 || unlisted) FAIL("the superseded batch was not the one removed (%llu bytes)", (unsigned long long)bytes);
+    if (there(@"a-1.keys") || there(@"a-1.metalarchive")) FAIL("a-1 is still there");
+    if (![joined(par_pub_scan(g_dir, g_lock, NO, nil)) isEqualToString:@"b-1,c-1"]) FAIL("the batches holding keys changed: %s", joined(par_pub_scan(g_dir, g_lock, NO, nil)).UTF8String);
+    // the key lists the caller read: c-1 read as listing k1 too takes k1 from b-1, which is then removed; no list read for
+    // b-1 or c-1 keeps it
+    gone = par_pub_prune(g_dir, g_lock, @[@"b-1", @"c-1"], @{@"b-1": @[@"k1"], @"c-1": @[@"k1", @"k2", @"k3"]}, @"metalarchive", NULL, NULL);
+    if (![gone isEqualToSet:[NSSet setWithObject:@"b-1"]] || there(@"b-1.keys")) FAIL("the lists given were not the ones used");
+    if (par_pub_prune(g_dir, g_lock, @[@"c-1"], @{}, @"metalarchive", NULL, NULL).count || !there(@"c-1.keys")) FAIL("a batch with no list read was removed");
+    // f-1 lists k5 k6 k7, then g-1 k6 and h-1 k7 k8: f-1 keeps only k5, with its list's modification time, so its place
+    publish_in_order(@[@[@"f-1", @"k5\nk6\nk7"], @[@"g-1", @"k6"], @[@"h-1", @"k7\nk8"]]);
+    struct stat before, after;
+    if (stat(path(@"f-1.keys").fileSystemRepresentation, &before)) FAIL("no key list");
+    unlisted = 0;
+    gone = par_pub_prune(g_dir, g_lock, par_pub_scan(g_dir, g_lock, NO, nil), nil, @"metalarchive", NULL, &unlisted);
+    if (gone.count || unlisted != 2 || ![text(@"f-1.keys") isEqualToString:@"k5"] || ![text(@"h-1.keys") isEqualToString:@"k7\nk8"])
+        FAIL("f-1 lists %s, h-1 %s, %lu keys taken out (want k5, k7 k8, 2)", text(@"f-1.keys").UTF8String, text(@"h-1.keys").UTF8String, (unsigned long)unlisted);
+    if (stat(path(@"f-1.keys").fileSystemRepresentation, &after) || before.st_mtimespec.tv_sec != after.st_mtimespec.tv_sec ||
+        before.st_mtimespec.tv_nsec != after.st_mtimespec.tv_nsec) FAIL("f-1's key list changed its modification time");
+    if (![joined(par_pub_scan(g_dir, g_lock, NO, nil)) isEqualToString:@"c-1,f-1,g-1,h-1"]) FAIL("the order changed");
+    // the lists as read before another start took k10 out of i-1: i-1 goes, k10 is not written back
+    publish_in_order(@[@[@"i-1", @"k10\nk11"], @[@"j-1", @"k11"]]);
+    if (!par_pub_drop(g_dir, g_lock, @"i-1", [NSSet setWithObject:@"k10"], @"metalarchive")) FAIL("k10 was not taken out");
+    gone = par_pub_prune(g_dir, g_lock, @[@"i-1", @"j-1"], @{@"i-1": @[@"k10", @"k11"], @"j-1": @[@"k11"]}, @"metalarchive", NULL, NULL);
+    if (![gone isEqualToSet:[NSSet setWithObject:@"i-1"]] || there(@"i-1.keys")) FAIL("i-1 was written back from the lists read before (%s)", there(@"i-1.keys") ? text(@"i-1.keys").UTF8String : "gone");
+    puts("PASS: a start removes the batches whose every key a later batch lists and the keys a later batch lists from the others' lists, not while anyone publishes");
+}
+static void case_drop(void) {
+    publish_in_order(@[@[@"d-1", @"k1\nk2\nk3"], @[@"e-1", @"k4"]]);
+    struct stat before, after;
+    if (stat(path(@"d-1.keys").fileSystemRepresentation, &before)) FAIL("no key list");
+    int busy = par_pub_lock(g_lock, LOCK_SH);
+    if (busy < 0 || par_pub_drop(g_dir, g_lock, @"d-1", [NSSet setWithObject:@"k2"], @"metalarchive") || ![text(@"d-1.keys") containsString:@"k2"]) FAIL("a list changed while someone published");
+    par_pub_unlock(busy);
+    if (!par_pub_drop(g_dir, g_lock, @"d-1", [NSSet setWithObject:@"k2"], @"metalarchive")) FAIL("k2 was not taken out");
+    if (stat(path(@"d-1.keys").fileSystemRepresentation, &after)) FAIL("the key list went");
+    NSArray<NSString *> *keys = [text(@"d-1.keys") componentsSeparatedByString:@"\n"];
+    if (![keys isEqualToArray:(@[@"k1", @"k3"])]) FAIL("d-1 lists %s", text(@"d-1.keys").UTF8String);
+    if (before.st_mtimespec.tv_sec != after.st_mtimespec.tv_sec || before.st_mtimespec.tv_nsec != after.st_mtimespec.tv_nsec) FAIL("the key list's modification time changed");
+    if (![joined(par_pub_scan(g_dir, g_lock, NO, nil)) isEqualToString:@"d-1,e-1"]) FAIL("the order changed");
+    if (!par_pub_drop(g_dir, g_lock, @"d-1", [NSSet setWithObjects:@"k1", @"k3", nil], @"metalarchive") || there(@"d-1.keys") || there(@"d-1.metalarchive"))
+        FAIL("a batch left with no key stayed");
+    if (![joined(par_pub_scan(g_dir, g_lock, YES, nil)) isEqualToString:@"e-1"] || !there(@"e-1.metalarchive")) FAIL("another batch was touched");
+    if (!par_pub_drop(g_dir, g_lock, @"d-1", [NSSet setWithObject:@"k1"], @"metalarchive") || there(@"d-1.keys")) FAIL("dropping from a batch already gone is not done");
+    puts("PASS: keys taken out of a batch's list keep its place in the order; a batch left with none goes");
+}
+
 int main(int argc, char **argv) {
-    if (argc != 3) FAIL("usage: publish <dir> same|midload|fail|stale|threads|wipe");
+    if (argc != 3) FAIL("usage: publish <dir> same|midload|fail|stale|threads|wipe|prune|drop");
     @autoreleasepool {
         g_dir = [@(argv[1]) stringByAppendingPathComponent:@"pipelines"];
         g_lock = [@(argv[1]) stringByAppendingPathComponent:@"pipelines.lock"];
@@ -164,6 +231,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(c, "stale")) case_stale();
         else if (!strcmp(c, "threads")) case_threads(argv[0]);
         else if (!strcmp(c, "wipe")) case_wipe(argv[0]);
+        else if (!strcmp(c, "prune")) case_prune();
+        else if (!strcmp(c, "drop")) case_drop();
         else FAIL("unknown case %s", c);
     }
     return 0;

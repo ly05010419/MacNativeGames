@@ -2,7 +2,8 @@
 2026-11-13): a recheck run (TOTK_PAR_RECHECK=1, build_app.mac_pipelines and device_pipelines.mac_cache) records the keys
 it used (g_par_used) and removes the files holding none of them. Before, a translator change that gave about half of
 Ocarina of Time's shaders new keys left every old file in place (0 removed), and the iPad's device archive was compiled
-with them."""
+with them. Every start (par_load_dir, 2026-12-13) removes the files whose keys all moved to newer files, unless another
+process publishes: the player's own folders kept them all (Tears of the Kingdom 6,376 of 7,695 files)."""
 from pathlib import Path
 import shutil
 import subprocess

@@ -463,12 +463,30 @@ static void par_ga_remove_new(NSSet<NSString *> *before) {
    chain and the architecture they name (MTLDevice.architecture); the device's own files win. TOTK_PIPELINE_PREBUILT=0
    ignores them. Called under par_open_dir's once, after par_load_dir. Returns how many keys they added. */
 static NSString *g_par_pre_base;              // <seed>/pipelines-<arch>-
-static NSMutableSet<NSString *> *g_par_pre;   // their file names (g_par_mu)
+static NSMutableSet<NSString *> *g_par_pre;   // their names in g_par_where and g_par_open (par_app_name; g_par_mu)
+static NSMutableDictionary<NSString *, NSString *> *g_par_shadow;   // key -> its app file's name, for the keys a file of the
+                                                                    // device's own holds (par_app_retry; g_par_mu)
 static _Atomic uint64_t g_par_pre_hit, g_par_pre_miss;
 static __thread int par_last_pre;             // par_archive_for's archive was one of them
-static NSString *par_pre_file(NSString *name) { return [g_par_pre_base stringByAppendingFormat:@"%@.metalarchive", name]; }
+/* An app file's name in g_par_where, g_par_pre and g_par_open: "app:<stem>", which no file of the device's own is called.
+   Both are named <first key>-<count> (par_flush_thread), so the stem alone was also the name of a device file: on
+   2026-12-13, 348 of Tears of the Kingdom's 7,695 own files and 353 of Breath of the Wild's 5,758 had the name of one of
+   the app's files, 335 and 353 of them with other keys, and a key such a file held was looked up in the app's file of
+   that name, missed, and was compiled and written into one more file. Metal 4 files keep their names ("m4-" the app's,
+   "m4:" the device's own, nvn_pso4.h). */
+static NSString *const k_par_app = @"app:";
+static NSString *par_app_name(NSString *stem) {
+#ifdef PSO4_BUILT
+    if (par4_name(stem)) return stem;
+#endif
+    return [k_par_app stringByAppendingString:stem];
+}
+static NSString *par_pre_file(NSString *name) {
+    NSString *stem = [name hasPrefix:k_par_app] ? [name substringFromIndex:k_par_app.length] : name;
+    return [g_par_pre_base stringByAppendingFormat:@"%@.metalarchive", stem];
+}
 static NSUInteger par_load_prebuilt(id<MTLDevice> dev) {
-    g_par_pre = [NSMutableSet set];
+    g_par_pre = [NSMutableSet set]; g_par_shadow = [NSMutableDictionary dictionary];
     const char *off = getenv("TOTK_PIPELINE_PREBUILT"), *seed = getenv("TOTK_SHADER_SEED_DIR");
     NSString *arch = dev.architecture.name, *dir = seed && *seed ? @(seed) : nil;
 #if !TARGET_OS_IPHONE
@@ -509,13 +527,18 @@ static NSUInteger par_load_prebuilt(id<MTLDevice> dev) {
            stale pipeline, which Metal refused (14 mesh pipelines compiled again at every start): red, so it is seen. */
         if ([listed containsObject:c[0]]) { twice++; continue; }
         [listed addObject:c[0]];
-        NSString *own = g_par_where[c[0]];
+        NSString *own = g_par_where[c[0]], *app = par_app_name(c[1]);
+        /* The device's own file wins; the app's is asked when it misses (par_app_retry): it was written after one of the
+           app's files missed (an older macOS took them), or by another app of the game (other libraries). */
 #ifdef PSO4_BUILT
-        if (own && !(par4_name(c[1]) && !par4_name(own))) continue;   // the device's own file wins, but not an old file over a Metal 4 one (nvn_pso4.h)
+        if (own && !(par4_name(c[1]) && !par4_name(own))) {   // but not an old file over a Metal 4 one (nvn_pso4.h)
+            if (!par4_name(c[1]) && !par4_name(own)) g_par_shadow[c[0]] = app;
+            continue;
+        }
 #else
-        if (own) continue;   // the device's own file wins
+        if (own) { g_par_shadow[c[0]] = app; continue; }
 #endif
-        [g_par_have addObject:c[0]]; g_par_where[c[0]] = c[1]; [g_par_pre addObject:c[1]]; n++;
+        [g_par_have addObject:c[0]]; g_par_where[c[0]] = app; [g_par_pre addObject:app]; n++;
     }
     if (twice) MLOG("【红】管线存档：App 带的索引里有 %lu 个键重复（每个键应只对应一个文件；用的是先列的那个，可能是旧的），重新打包", (unsigned long)twice);
     g_par_pre_base = [base stringByAppendingString:@"-"];
@@ -1005,7 +1028,9 @@ static void par_add(id<MTLDevice> dev, NSString *key, id desc) {
 /* Before a fill: if this system's Metal took less than half of what it looked up in the app's files (an iOS update whose
    compiler no longer takes their code; a wrong architecture is never loaded), they are dropped, so the fill builds those
    pipelines on the device and writes them into its own files, as without them. */
+static void par_app_drops_flush(const char *when);
 static void par_pre_check(void) {
+    par_app_drops_flush(NULL);   // the ports call this when their warm-up has written its pipelines
     uint64_t hit = atomic_load(&g_par_pre_hit), miss = atomic_load(&g_par_pre_miss);
     if (miss < 16 || miss <= hit) return;
 #endif
@@ -1017,7 +1042,7 @@ static void par_pre_check(void) {
     NSUInteger n = 0;
     for (NSString *k in g_par_where.allKeys) if ([g_par_pre containsObject:g_par_where[k]]) { [g_par_have removeObject:k]; [g_par_where removeObjectForKey:k]; n++; }
     for (NSString *name in g_par_pre) [g_par_open removeObjectForKey:name];
-    [g_par_pre removeAllObjects];
+    [g_par_pre removeAllObjects]; [g_par_shadow removeAllObjects];   // no retry in them either (par_app_retry)
 #endif
     pthread_mutex_unlock(&g_par_mu);
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
@@ -1116,6 +1141,65 @@ static void par_stale(NSString *key) {
         [g_par_have removeObject:key]; [g_par_where removeObjectForKey:key]; atomic_fetch_add(&g_par_stale, 1);
     }
     pthread_mutex_unlock(&g_par_mu);
+}
+static NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *g_par_drops;   // device file -> keys to take out (g_par_mu)
+static _Atomic uint64_t g_par_app_took, g_par_app_dropped;
+/* Takes the keys par_app_retry found in the app's files out of the key lists of the device's own files that missed them
+   (par_pub_drop), when no process publishes. The start-up warm-up publishes nearly all the time, so this is called once
+   it is done (nvn_mtl.m; the ports' par_pre_check); keys still waiting when the game ends are found again at the next
+   start. when: log the counts. */
+static void par_app_drops_flush(const char *when) {
+    pthread_mutex_lock(&g_par_mu);
+    NSDictionary<NSString *, NSMutableSet<NSString *> *> *todo = g_par_drops; g_par_drops = nil;
+    pthread_mutex_unlock(&g_par_mu);
+    NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *left = [NSMutableDictionary dictionary];
+    for (NSString *base in todo) {
+        if (par_pub_drop(par_dir(), par_lock_file(), base, todo[base], @"metalarchive")) atomic_fetch_add(&g_par_app_dropped, todo[base].count);
+        else left[base] = todo[base];
+    }
+    NSUInteger waiting = 0;
+    pthread_mutex_lock(&g_par_mu);
+    if (left.count && !g_par_drops) g_par_drops = [NSMutableDictionary dictionary];
+    for (NSString *base in left) { NSMutableSet<NSString *> *keys = g_par_drops[base]; if (keys) [keys unionSet:left[base]]; else g_par_drops[base] = left[base]; }
+    for (NSString *base in g_par_drops) waiting += g_par_drops[base].count;
+    pthread_mutex_unlock(&g_par_mu);
+    if (when && atomic_load(&g_par_app_took))
+        MLOG("管线存档（%s）：本机文件不认、改用 App 带的 %llu 条（不用现编），已从本机的键表去掉 %llu 条%s", when,
+             (unsigned long long)atomic_load(&g_par_app_took), (unsigned long long)atomic_load(&g_par_app_dropped),
+             waiting ? [NSString stringWithFormat:@"，还有 %lu 条等别的进程写完再去掉", (unsigned long)waiting].UTF8String : "");
+}
+/* The device's own file for key missed its pipeline (Metal took it from none of the file's entries): the app's file for
+   the key, when the app has one (2026-12-13). The app's files were made and checked at packaging with the app's own shader
+   libraries; a device file that misses was written with others, by another app of the game or before the app's libraries
+   were compiled again: that day a second Tears of the Kingdom, its libraries compiled by an older Metal compiler, had
+   written the files of 7,430 pipelines Metal then refused to the app on this drive, 7,146 of them in the app's files.
+   Until then such a pipeline was compiled again and written into one more device file, and the app's file was never
+   asked: the two apps took turns, each compiling what the other had written. Call it right after the miss (par_last_pre
+   still says which file missed): make tries the pipeline with the archive (MTLPipelineOptionFailOnBinaryArchiveMiss) and
+   returns it, or nil. When the app's file holds it, the key's file is the app's from then on (g_par_where) and the key
+   goes from the device file's key list (par_app_drops_flush), so the next start takes it from the app's file at once.
+   Returns the pipeline, or nil: the caller forgets the key (par_stale) and compiles it, as before. */
+__attribute__((unused)) static id par_app_retry(id<MTLDevice> dev, NSString *key, id (^make)(id<MTLBinaryArchive> archive)) {
+    if (!key || !g_par_on || par_last_pre) return nil;   // the file that missed was one of the app's
+    pthread_mutex_lock(&g_par_mu);
+    NSString *app = g_par_shadow[key], *own = g_par_where[key];
+    if (app && own && ![g_par_pre containsObject:own]) { [g_par_shadow removeObjectForKey:key]; g_par_where[key] = app; [g_par_pre addObject:app]; }
+    else own = nil;   // no app file for it, or another thread has pointed the key at it already
+    pthread_mutex_unlock(&g_par_mu);
+    id<MTLBinaryArchive> a = par_archive_for(dev, key);
+    if (!a || !par_last_pre) return nil;
+    id ps = make(a);
+    par_pre_note(ps != nil);
+    if (!ps) return nil;
+    atomic_fetch_add(&g_par_app_took, 1);
+    if (own) {
+        pthread_mutex_lock(&g_par_mu);
+        if (!g_par_drops) g_par_drops = [NSMutableDictionary dictionary];
+        NSMutableSet<NSString *> *keys = g_par_drops[own];
+        if (keys) [keys addObject:key]; else g_par_drops[own] = [NSMutableSet setWithObject:key];
+        pthread_mutex_unlock(&g_par_mu);
+    }
+    return ps;
 }
 // Called after a pipeline the archive did not have was compiled. The warm-up writes it at once; one compiled in play is in
 // the device's list (pso_collected.tsv), so the next start's warm-up builds it and writes it then.

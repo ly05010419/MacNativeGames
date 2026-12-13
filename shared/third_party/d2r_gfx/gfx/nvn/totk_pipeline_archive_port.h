@@ -38,8 +38,12 @@ static id<MTLRenderPipelineState> pso_new_(MTLRenderPipelineDescriptor *d, NSStr
     if (a) {
         d.binaryArchives = @[a];
         ps = [g_dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
-        d.binaryArchives = nil;
         par_pre_note(ps != nil);
+        if (!ps) ps = par_app_retry(g_dev, key, ^id(id<MTLBinaryArchive> app) {   // the device's own file missed: the app's (totk_pipeline_archive.h)
+            d.binaryArchives = @[app];
+            return [g_dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+        });
+        d.binaryArchives = nil;
         if (ps) { par_count(1); return ps; }
         par_stale(key);
     }
@@ -64,8 +68,12 @@ static id<MTLComputePipelineState> cs_new_(NvShader *cs, NSError **e) {
     if (a) {
         d.binaryArchives = @[a];
         ps = [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
-        d.binaryArchives = nil;
         par_pre_note(ps != nil);
+        if (!ps) ps = par_app_retry(g_dev, key, ^id(id<MTLBinaryArchive> app) {   // the device's own file missed: the app's (totk_pipeline_archive.h)
+            d.binaryArchives = @[app];
+            return [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+        });
+        d.binaryArchives = nil;
         if (ps) { par_count(1); return ps; }
         par_stale(key);
     }

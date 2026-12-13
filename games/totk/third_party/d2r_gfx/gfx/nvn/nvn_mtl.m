@@ -11510,9 +11510,16 @@ static id<MTLRenderPipelineState> pso_new(MTLRenderPipelineDescriptor *d, NSStri
         d.binaryArchives = @[a];
         NSError *why = nil;
         ps = [g_dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&why];
-        par_pre_note(ps != nil); par_lookup_note(PAR_RENDER, key, 1, ps != nil, why);
+        par_pre_note(ps != nil);
+        if (!ps) {
+            par_miss_note("miss", key, d);
+            ps = par_app_retry(g_dev, key, ^id(id<MTLBinaryArchive> app) {   // the device's own file missed: the app's (totk_pipeline_archive.h)
+                d.binaryArchives = @[app];
+                return [g_dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+            });
+        }
+        par_lookup_note(PAR_RENDER, key, 1, ps != nil, why);
         if (ps) { par_count(1); return ps; }
-        par_miss_note("miss", key, d);
         par_stale(key);
     } else { par_miss_note(atomic_load(&par_filling) ? "fill" : "nofile", key, d); par_lookup_note(PAR_RENDER, key, 0, 0, nil); }
     if (key && g_par_on) par_count(0);
@@ -11547,7 +11554,12 @@ static id<MTLComputePipelineState> cs_new_(NvShader *cs, MTLComputePipelineDescr
         d.binaryArchives = @[a];
         NSError *why = nil;
         ps = [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&why];
-        par_pre_note(ps != nil); par_lookup_note(PAR_COMPUTE, key, 1, ps != nil, why);
+        par_pre_note(ps != nil);
+        if (!ps) ps = par_app_retry(g_dev, key, ^id(id<MTLBinaryArchive> app) {   // the device's own file missed: the app's (totk_pipeline_archive.h)
+            d.binaryArchives = @[app];
+            return [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+        });
+        par_lookup_note(PAR_COMPUTE, key, 1, ps != nil, why);
         if (ps) { atomic_fetch_add(par_last_pre?&g_compute_bundle_hits:&g_compute_device_hits,1); par_count(1); return ps; }
         d.binaryArchives = nil;
         par_stale(key);
@@ -12800,6 +12812,7 @@ static void warm_worker(NSArray<NSString *> *paths, NSArray<NSString *> *files,
         par_miss_summary("预热结束");
     }
     par_flush_thread(); g_variant_bg = 0; par_write_in_place = 0;   // a queue thread: other work may run on it next
+    par_app_drops_flush("预热结束");   // the warm-up's pipelines are written: what came from the app's files leaves the device's key lists
     atomic_store(&g_warm_running, 0);
     if (runtime_warm_done) runtime_warm_done();
 }
@@ -27521,10 +27534,81 @@ static int par_probe_mesh(void) {
     MLOG("pipeline archive probe: a mesh pipeline written, taken from its file after compiling its functions again, another one refused");
     return 3;
 }
+/* A device file that misses, and the app's file for the same keys (par_app_retry, 2026-12-13): another app of the game
+   wrote the device file with its own shader libraries (here the fragment function compiled from other code), and under
+   the name of one of the app's files, as both name a file after its first key and count. Those pipelines come from the
+   app's file without compiling; their keys leave the device file's list, which goes with its last key; the next start
+   takes them from the app's file at once. A pipeline neither file holds is compiled and written into a new device file,
+   as before. descs / keys: the probe's pipelines, whose app files are base-<name>.metalarchive (pipeline 0's file holds
+   0, 4, ..., 28: thread 0's first batch). */
+static int par_probe_app_retry(NSArray<MTLRenderPipelineDescriptor *> *descs, NSArray<NSString *> *keys, int n, NSString *base) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray<id<MTLFunction>> *(^code)(float) = ^NSArray<id<MTLFunction>> *(float g) {   // the probe's functions, the fragment's green g
+        NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\nstruct V { float4 p [[position]]; };\n"
+            "vertex V vmain(uint i [[vertex_id]]) { return {float4(float(i & 1), float(i >> 1), 0, 1)}; }\n"
+            "fragment float4 fmain(V in [[stage_in]]) { return float4(in.p.x * 0.001, %.2f, 0.5, 1); }\n", g];
+        NSError *e = nil; id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:nil error:&e];
+        if (!lib) MDIE("pipeline archive probe: other library: %s", e.localizedDescription.UTF8String);
+        return @[[lib newFunctionWithName:@"vmain"], [lib newFunctionWithName:@"fmain"]];
+    };
+    NSArray<id<MTLFunction>> *b26 = code(0.26f), *b27 = code(0.27f);
+    MTLRenderPipelineDescriptor *(^other)(int, NSArray<id<MTLFunction>> *) = ^MTLRenderPipelineDescriptor *(int i, NSArray<id<MTLFunction>> *f) {
+        MTLRenderPipelineDescriptor *d = [descs[i] copy]; d.vertexFunction = f[0]; d.fragmentFunction = f[1];
+        return d;
+    };
+    const int R = par_batch_size() < 24 ? par_batch_size() : 24;   // thread 0's first file: pipelines 0, 4, ...
+    NSString *name = [keys[0] stringByAppendingFormat:@"-%d", R];
+    if (![fm fileExistsAtPath:[base stringByAppendingFormat:@"-%@.metalarchive", name]]) MDIE("pipeline archive probe: the app has no file %s", name.UTF8String);
+    int owip = par_write_in_place; par_write_in_place = 1;
+    for (int j = 0; j < R; j++) @autoreleasepool { par_add(g_dev, keys[4 * j], other(4 * j, b26)); }
+    par_flush_thread(); par_write_in_place = owip;
+    if (![fm fileExistsAtPath:par_keys_file(name)]) MDIE("pipeline archive probe: the other app's file is not called %s, as the app's is", name.UTF8String);
+    __block NSUInteger files = 0, pre = 0, shadowed = 0;
+    void (^start)(void) = ^{   // what a start reads: the device's folder, then the app's files
+        pthread_mutex_lock(&g_par_mu); par_load_dir(&files); pre = par_load_prebuilt(g_dev); shadowed = g_par_shadow.count; pthread_mutex_unlock(&g_par_mu);
+    };
+    start();
+    if (files != 1 || pre != (NSUInteger)(n - R) || shadowed != (NSUInteger)R || g_par_have.count != (NSUInteger)n)
+        MDIE("pipeline archive probe: %lu own files, %lu keys from the app's files, %lu with both, %lu known (want 1, %d, %d, %d)",
+             (unsigned long)files, (unsigned long)pre, (unsigned long)shadowed, (unsigned long)g_par_have.count, n - R, R, n);
+    uint64_t took = atomic_load(&g_par_app_took), compiled = atomic_load(&g_par_misses);
+    for (int j = 0; j < R; j++) @autoreleasepool {
+        NSError *e = nil;
+        if (!pso_new([descs[4 * j] copy], keys[4 * j], &e)) MDIE("pipeline archive probe: pipeline %d: %s", 4 * j, e.localizedDescription.UTF8String);
+        if (!par_last_pre) MDIE("pipeline archive probe: pipeline %d was not taken from the app's file after the device's missed", 4 * j);
+    }
+    if (atomic_load(&g_par_app_took) - took != (uint64_t)R || atomic_load(&g_par_misses) != compiled)
+        MDIE("pipeline archive probe: %llu taken from the app's file after the device's missed, %llu compiled (want %d, 0)",
+             (unsigned long long)(atomic_load(&g_par_app_took) - took), (unsigned long long)(atomic_load(&g_par_misses) - compiled), R);
+    par_app_drops_flush("probe");
+    if ([fm fileExistsAtPath:par_keys_file(name)] || [fm fileExistsAtPath:par_file(name)]) MDIE("pipeline archive probe: the device's file stayed without a key of its own");
+    start();
+    if (files || pre != (NSUInteger)n || shadowed) MDIE("pipeline archive probe: the next start has %lu own files, %lu keys from the app's files, %lu with both (want 0, %d, 0)",
+                                                        (unsigned long)files, (unsigned long)pre, (unsigned long)shadowed, n);
+    // neither file holds the pipeline: compiled, and the warm-up writes it into a new file of the device's own. First the
+    // other app writes pipeline 4 again (par_write skips a key it knows: par_stale, as pso_new before it compiles).
+    owip = par_write_in_place; par_write_in_place = 1;
+    par_stale(keys[4]); par_add(g_dev, keys[4], other(4, b26)); par_flush_thread();
+    start();
+    if (files != 1 || shadowed != 1) MDIE("pipeline archive probe: %lu own files, %lu with both (want 1, 1)", (unsigned long)files, (unsigned long)shadowed);
+    uint64_t pre_miss = atomic_load(&g_par_pre_miss); took = atomic_load(&g_par_app_took); compiled = atomic_load(&g_par_misses);
+    NSError *e = nil;
+    if (!pso_new(other(4, b27), keys[4], &e)) MDIE("pipeline archive probe: pipeline 4 with other code: %s", e.localizedDescription.UTF8String);
+    par_flush_thread(); par_write_in_place = owip;
+    pthread_mutex_lock(&g_par_mu); NSString *now = g_par_where[keys[4]]; pthread_mutex_unlock(&g_par_mu);
+    if (atomic_load(&g_par_misses) - compiled != 1 || atomic_load(&g_par_app_took) != took || atomic_load(&g_par_pre_miss) - pre_miss != 1 || !now || [now hasPrefix:k_par_app])
+        MDIE("pipeline archive probe: a pipeline neither file holds: %llu compiled, %llu taken, %llu missed in the app's file, now in %s (want 1, 0, 1, a new file of the device's own)",
+             (unsigned long long)(atomic_load(&g_par_misses) - compiled), (unsigned long long)(atomic_load(&g_par_app_took) - took),
+             (unsigned long long)(atomic_load(&g_par_pre_miss) - pre_miss), now.UTF8String ?: "none");
+    for (NSString *f in [fm contentsOfDirectoryAtPath:par_dir() error:nil]) if (![f isEqualToString:@"identity.json"]) [fm removeItemAtPath:[par_dir() stringByAppendingPathComponent:f] error:nil];
+    MLOG("pipeline archive probe: %d pipelines a device file missed taken from the app's file, the device's file gone, the next start reads the app's; one neither held compiled and written", R);
+    return R + 4;
+}
 int mtl_probe_pipeline_archive(void) {
     NSString *dir = [NSTemporaryDirectory() stringByAppendingFormat:@"totk-probe-pipeline-archive-%d", getpid()];
     [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
     setenv("TOTK_SHADER_CACHE", dir.fileSystemRepresentation, 1); setenv("TOTK_SHADER_SEED", "off", 1);
+    setenv("TOTK_PSO_MTL4", "0", 1);   // pso_new below takes the archive files' path (Ocarina of Time tries Metal 4 first)
     mtl_init();
     if (![totk_rt_dir() isEqualToString:dir]) MDIE("pipeline archive probe: the cache folder was chosen before the probe (%s)", totk_rt_dir().UTF8String);
     int cleanup_checks = par_probe_startup_cleanup(dir);
@@ -27630,6 +27714,7 @@ int mtl_probe_pipeline_archive(void) {
     if (atomic_load(&g_par_pre_hit) != N || g_par_have.count != N) MDIE("pipeline archive probe: %llu found in the app's files, %lu kept (want %d)", (unsigned long long)atomic_load(&g_par_pre_hit), (unsigned long)g_par_have.count, N);
     atomic_store(&g_par_pre_hit, 1); atomic_store(&g_par_pre_miss, 16); par_pre_check();   // a system whose Metal takes none of them
     if (g_par_have.count || g_par_pre.count || g_par_open.count) MDIE("pipeline archive probe: missed files not dropped (%lu keys, %lu files)", (unsigned long)g_par_have.count, (unsigned long)g_par_pre.count);
+    int retry_checks = par_probe_app_retry(descs, keys, N, base);
     [stamp(@"applegpu_none") writeToFile:[base stringByAppendingString:@".json"] atomically:NO];
     pthread_mutex_lock(&g_par_mu); par_load_dir(&files); pre = par_load_prebuilt(g_dev); pthread_mutex_unlock(&g_par_mu);
     if (pre || g_par_have.count) MDIE("pipeline archive probe: files stamped for another GPU were taken (%lu)", (unsigned long)pre);
@@ -27637,7 +27722,7 @@ int mtl_probe_pipeline_archive(void) {
     int identity_checks = par_probe_identity_lock();
     int mesh_checks = par_probe_mesh();
     [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
-    return cleanup_checks + atomic_load(&built) + from_archive + 2 * N + 3 + identity_checks + mesh_checks;
+    return cleanup_checks + atomic_load(&built) + from_archive + 2 * N + 3 + identity_checks + mesh_checks + retry_checks;
 }
 
 /* seed-shaders <corpus> (loader.c; docs/ns2-port.md): every shader a Switch 2 game ships, as
