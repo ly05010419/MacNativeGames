@@ -308,6 +308,23 @@ class Installed(unittest.TestCase):
             with self.assertRaises(ValueError):                    # a typo is not taken off silently
                 installed.forget([str(Path(tmp) / 'copies/Tears of the Kingdon.app')], known)
 
+    def test_an_app_whose_folder_went_too_leaves_the_list_while_its_disk_is_connected(self):
+        # 2026-12-13: a test copy deleted with its whole folder (mac-win/unify-smoke/acnh-smoke.app) stayed in the list as
+        # if its disk were not connected; only a disk that is not mounted keeps its apps remembered
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / 'smoke/copy.app'
+            (app / 'Contents').mkdir(parents=True)
+            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.macnativegames.totk'}))
+            real = os.path.realpath(app)
+            known = Path(tmp) / 'known-apps.json'
+            unplugged = '/Volumes/mng-test-disk-not-connected/Games/Old.app'
+            known.write_text(json.dumps({'apps': [real, unplugged]}))
+            shutil.rmtree(Path(tmp) / 'smoke')                    # the app and the folder it was in
+            self.assertTrue(installed.gone(real))
+            self.assertFalse(installed.gone(unplugged))
+            installed.remember([], known)
+            self.assertEqual(json.loads(known.read_text())['apps'], [unplugged])
+
     def test_one_folder_spelled_two_ways_is_one_app(self):
         # 2026-12-13: the window listed TotK-smoke.app and totk-smoke.app (one folder on a case-insensitive volume), and
         # Pokémon Pokopia.app with é composed and decomposed (one folder on APFS), each twice

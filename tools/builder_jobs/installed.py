@@ -185,11 +185,20 @@ def known_apps(path=KNOWN, last_list=LAST_LIST):
         return []
 
 
+def disk_connected(path):
+    """The disk the path is on is connected: one under /Volumes/<name> is when that volume is mounted; any other path is
+    on this Mac's own disk."""
+    parts = Path(os.path.realpath(path)).parts
+    if len(parts) > 2 and parts[:2] == ('/', 'Volumes'):
+        return os.path.ismount(os.path.join('/Volumes', parts[2]))
+    return True
+
+
 def gone(path):
-    """The app was deleted or moved: its folder is there and it is not. An app on a disk that is not connected (its
-    folder missing too) stays remembered for when the disk is back."""
-    p = Path(path)
-    return p.parent.is_dir() and not usable(path)
+    """The app was deleted or moved: its disk is connected and it is not there, even when its folder went too
+    (2026-12-13: a test copy deleted with its folder stayed listed as if its disk were not connected). An app on a disk
+    that is not connected stays remembered for when the disk is back."""
+    return disk_connected(path) and not usable(path)
 
 
 def remember(paths, path=KNOWN):
