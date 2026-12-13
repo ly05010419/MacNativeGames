@@ -1,7 +1,8 @@
 """The game apps this Mac already has, for MNG Launcher's list (user 2026-11-12: "目录规范要和 launcher 统一 这样用launcher的
 时候 就可以极速打包了"): every Mac app of a game this repository builds that macOS knows (LaunchServices) and that is still
 there, plus those in the Launcher's apps folder, each with the update it needs (update_runtime.py --plan): an installed
-game is updated in place, with the work folder it records, by the fastest update that fits.
+game is updated in place, with the work folder it records, by the fastest update that fits. An app taken off the list
+(forget, user 2026-12-13) stays off whatever finds it, until a build into it.
 
 Contract: apps(apps_dir) returns a list of dicts {app, name, game, version, kind, reason, work, commit, current, shaders};
 it never raises. shaders is the App's MNGShaders: 'title' for a quick App (only the title's shaders), else 'full'.
@@ -122,6 +123,54 @@ def plan(app, python=sys.executable, work=None, env=None):
 BUILDER = Path.home() / 'Library/Application Support/MacNativeGames/Builder'
 KNOWN = BUILDER / 'known-apps.json'
 LAST_LIST = BUILDER / 'installed.json'   # the window's last list (Model.rememberedInstalled): seeds a first known-apps.json
+# The apps taken off the list (forget), next to known-apps.json: a file of its own, as an older Launcher writes
+# known-apps.json with its apps only
+REMOVED_NAME = 'removed-apps.json'
+
+
+def app_key(path):
+    """One app folder however its path is spelled: a case-insensitive volume takes TotK-smoke.app for totk-smoke.app, and
+    APFS takes é composed or not (2026-12-13: the window listed both spellings of each, one card apiece). The path itself
+    when it cannot be read (a disk not connected)."""
+    try:
+        s = os.stat(path)
+        return (s.st_dev, s.st_ino)
+    except OSError:
+        return str(path)
+
+
+def removed_apps(known_file=KNOWN):
+    """The apps taken off the Launcher's list (forget); [] when there are none."""
+    try:
+        return [str(p) for p in json.loads(Path(known_file).with_name(REMOVED_NAME).read_text())['apps'] if p]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def write_list(path, apps):
+    """{'apps': apps} written whole: a temporary file renamed."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    part = Path(path).with_suffix('.partial')
+    part.write_text(json.dumps({'apps': apps}, indent=1, ensure_ascii=False) + '\n')
+    os.replace(part, path)
+
+
+def forget(paths, known_file=KNOWN):
+    """Take these apps off the Launcher's list (user 2026-12-13 "去掉": the other copies of a game, which share one user
+    data folder with the copy played). The app files stay; whatever finds one again (macOS, the folder next to a
+    listed app) leaves it off, until a build into it puts it back (remember). Returns the apps taken off; raises
+    ValueError for a path that is not an app folder and OSError when the list cannot be written."""
+    apps = []
+    for p in paths:
+        if not (str(p).endswith('.app') and Path(p).is_dir()):
+            raise ValueError(f'{p}: not an app folder')
+        apps.append(os.path.realpath(p))
+    off = removed_apps(known_file)
+    keys = {app_key(a) for a in off}
+    write_list(Path(known_file).with_name(REMOVED_NAME), off + [a for a in apps if app_key(a) not in keys])
+    gone_keys = {app_key(a) for a in apps}
+    write_list(known_file, [a for a in known_apps(known_file) if app_key(a) not in gone_keys])
+    return apps
 
 
 def known_apps(path=KNOWN, last_list=LAST_LIST):
@@ -144,17 +193,23 @@ def gone(path):
 
 
 def remember(paths, path=KNOWN):
-    """Add these apps to the Launcher's list and drop the remembered ones that are gone; written whole (a temporary
-    file renamed), never raises."""
+    """Add these apps to the Launcher's list, each folder once, and drop the remembered ones that are gone or taken off
+    (forget); these apps come off the taken-off list (a build into one puts it back). Written whole, never raises: a
+    list that cannot be written is looked for again at the next look."""
     try:
+        back = {app_key(p) for p in paths}
+        off = removed_apps(path)
+        if any(app_key(a) in back for a in off):
+            off = [a for a in off if app_key(a) not in back]
+            write_list(Path(path).with_name(REMOVED_NAME), off)
+        skip = {app_key(a) for a in off}
         kept = []
         for app in known_apps(path) + [str(p) for p in paths]:
-            if app not in kept and not gone(app):
+            key = app_key(app)
+            if key not in skip and not gone(app):
                 kept.append(app)
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        part = Path(path).with_suffix('.partial')
-        part.write_text(json.dumps({'apps': kept}, indent=1, ensure_ascii=False) + '\n')
-        os.replace(part, path)
+                skip.add(key)
+        write_list(path, kept)
     except OSError:
         pass
 
@@ -180,17 +235,22 @@ def apps(apps_dir=None, python=sys.executable, known_file=KNOWN):
         candidates += [str(p) for p in sorted(Path(apps_dir).expanduser().glob('*.app'))]
     candidates += registered(ids)
     candidates += neighbours([c for c in candidates if usable(c)])
-    found = {}   # real path: Info.plist, each app once
+    found = {}   # real path: Info.plist, each app folder once (app_key), none taken off the list (forget)
+    seen = {app_key(a) for a in removed_apps(known_file)}
     for path in candidates:
         if not usable(path):
             continue
         real = os.path.realpath(path)
+        key = app_key(real)
+        if key in seen:
+            continue
         try:
             info = plistlib.loads((Path(real) / 'Contents/Info.plist').read_bytes())
         except Exception:   # unreadable or not a property list (plistlib raises expat's errors too)
             continue
-        if real not in found and info.get('CFBundleIdentifier') in ids:
+        if info.get('CFBundleIdentifier') in ids:
             found[real] = info
+            seen.add(key)
     # each app's plan is its own process and reads only its own app: asked at the same time
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(found)))) as pool:
         plans = dict(zip(found, pool.map(lambda real: plan(real, python), found)))
