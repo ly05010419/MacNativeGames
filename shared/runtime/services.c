@@ -76,6 +76,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <mach/mach_time.h>
+#include "guest_window.h"   /* where stack + heap and the alias region go, in either order */
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
 /* Guest address layout. The SDK encodes IPC buffer addresses with 39 bits (HIPC descriptor bits 36..38),
    so all guest memory must lie below 2^39. Darwin arm64 keeps 0x10_0000_0000..0x70_0000_0000 reserved,
@@ -184,19 +185,22 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 /* TOTK: application memory pool reported to the game (default: retail 3.2 GiB; TOTK_OUTPUT_RES adds what its HeapDef overlay gives the texture heaps) */
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39 */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39 */
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  mach_vm_address_t a=at;   /* FIXED without OVERWRITE: fails instead of replacing an existing mapping */
  return mach_vm_map(mach_task_self(),&a,size,0,VM_FLAGS_FIXED,MEMORY_OBJECT_NULL,0,FALSE,VM_PROT_NONE,VM_PROT_ALL,VM_INHERIT_DEFAULT)==KERN_SUCCESS?(uint8_t *)(uintptr_t)a:NULL;
 }
 #define GUEST_ALIGN (2ULL<<20)
+#if TARGET_OS_IPHONE
 /* Reserve size bytes in a free gap (2 MiB aligned). The end of the map is
-   not reported, so the last gap is only tried; FIXED fails there with KERN_NO_SPACE when it reaches past the end. */
+   not reported, so the last gap is only tried; FIXED fails there with KERN_NO_SPACE when it reaches past the end.
+   macOS places stack + heap and the alias region through guest_window.h (the alias region below 2^39); these find
+   the iOS reservation. */
 static uint8_t *reserve_in_gap_from(uint64_t size,int log,uint64_t prev){
  for(;;){
   mach_vm_address_t r=prev;mach_vm_size_t rsize=0;vm_region_basic_info_data_64_t info;mach_msg_type_number_t n=VM_REGION_BASIC_INFO_COUNT_64;mach_port_t obj=MACH_PORT_NULL;
@@ -209,13 +213,8 @@ static uint8_t *reserve_in_gap_from(uint64_t size,int log,uint64_t prev){
   prev=r+rsize;
  }
 }
-static uint8_t *reserve_in_gap(uint64_t size,int log){
-#if TARGET_OS_IPHONE
- return reserve_in_gap_from(size,log,1ULL<<32);
-#else
- return reserve_in_gap_from(size,log,LOW_SEARCH_FROM);
+static uint8_t *reserve_in_gap(uint64_t size,int log){return reserve_in_gap_from(size,log,1ULL<<32);}
 #endif
-}
 static void memory_init(void) {
  if(alias_space)return;
 #if TARGET_OS_IPHONE
@@ -227,7 +226,11 @@ static void memory_init(void) {
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack, heap and alias regions");}
  alias_space=low_space+LOW_SIZE;
 #else
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
@@ -236,29 +239,22 @@ static void memory_init(void) {
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
   alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("TOTK_ALIAS_GIB")?want:(8ULL<<30);
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
   if(!low_space){
-   /* ASLR can leave only ~13 GiB holes, or a 14 GiB hole missed by the old
-      1 GiB stride. Preserve successful layouts; only a previously failing
-      startup queries exact gaps, then tries separate stack/heap and alias
-      reservations (already supported by the original fixed layout). */
-   for(uint64_t g=want;!low_space;g-=4ULL<<30){
-    if((low_space=reserve_in_gap(LOW_SIZE+g,0))){alias_space=low_space+LOW_SIZE;alias_len=g;break;}
-    /* Keep low below alias: GetInfo's ASLR span and QueryMemory use that order,
-       including an explicit TOTK_ALIAS_GIB smaller than LOW_SIZE. */
-    uint8_t *separate_low=reserve_in_gap(LOW_SIZE,0);
-    if(separate_low){
-     if((alias_space=reserve_in_gap_from(g,0,(uintptr_t)separate_low+LOW_SIZE))){low_space=separate_low;alias_len=g;break;}
-     mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)separate_low,LOW_SIZE);
-    }
-    if(g<least+(4ULL<<30))break;
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
    }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
   }
-  if(!low_space)runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
   if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #endif
@@ -520,7 +516,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -603,11 +599,11 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 /* TOTK: application memory pool reported to the game (default: retail 3.2 GiB; TOTK_OUTPUT_RES adds what its HeapDef overlay gives the texture heaps) */
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39 */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39 */
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  mach_vm_address_t a=at;   /* FIXED without OVERWRITE: fails instead of replacing an existing mapping */
@@ -641,21 +637,36 @@ static void memory_init(void) {
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack, heap and alias regions");}
  alias_space=low_space+LOW_SIZE;
 #else
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
      0x70_0000_0000..2^39, so neither fixed region fits. As on iOS, put stack+heap and the alias region side by side in one
      free hole, shrinking the alias region (the game uses < 3 GiB of it) until it fits. TOTK_ALIAS_GIB pins one size. */
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
+  alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("TOTK_ALIAS_GIB")?want:(8ULL<<30);
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
-  if(!low_space)runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
-  alias_space=low_space+LOW_SIZE;
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
+  if(!low_space){
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
+   }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
+  }
+  if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #endif
  heap=low_space+HEAP_OFF;
@@ -890,7 +901,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(addr>=1ULL<<39){base=1ULL<<39;size=0-base;state=0x10;perm=0;}   /* past the 39-bit space: Inaccessible to the end (SDK 7 walks it) */
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
@@ -967,11 +978,11 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 /* TOTK: application memory pool reported to the game (default: retail 3.2 GiB; TOTK_OUTPUT_RES adds what its HeapDef overlay gives the texture heaps) */
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39 */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39 */
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  mach_vm_address_t a=at;   /* FIXED without OVERWRITE: fails instead of replacing an existing mapping */
@@ -1005,21 +1016,36 @@ static void memory_init(void) {
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack, heap and alias regions");}
  alias_space=low_space+LOW_SIZE;
 #else
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
      0x70_0000_0000..2^39, so neither fixed region fits. As on iOS, put stack+heap and the alias region side by side in one
      free hole, shrinking the alias region (the game uses < 3 GiB of it) until it fits. TOTK_ALIAS_GIB pins one size. */
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
+  alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("TOTK_ALIAS_GIB")?want:(8ULL<<30);
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
-  if(!low_space)runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
-  alias_space=low_space+LOW_SIZE;
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
+  if(!low_space){
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
+   }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
+  }
+  if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #endif
  heap=low_space+HEAP_OFF;
@@ -1258,7 +1284,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(addr>=1ULL<<39){base=1ULL<<39;size=0-base;state=0x10;perm=0;}   /* past the 39-bit space: Inaccessible to the end (SDK 7 walks it) */
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
@@ -1329,11 +1355,11 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 /* TOTK: application memory pool reported to the game (default: retail 3.2 GiB; TOTK_OUTPUT_RES adds what its HeapDef overlay gives the texture heaps) */
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39 */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39 */
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  mach_vm_address_t a=at;   /* FIXED without OVERWRITE: fails instead of replacing an existing mapping */
@@ -1341,8 +1367,11 @@ static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
 }
 /* macOS 27 reservation fallback from fork main f1d0077 (parent PR #138). */
 #define GUEST_ALIGN (2ULL<<20)
+#if TARGET_OS_IPHONE
 /* Reserve size bytes in a free gap (2 MiB aligned). The end of the map is
-   not reported, so the last gap is only tried; FIXED fails there with KERN_NO_SPACE when it reaches past the end. */
+   not reported, so the last gap is only tried; FIXED fails there with KERN_NO_SPACE when it reaches past the end.
+   macOS places stack + heap and the alias region through guest_window.h (the alias region below 2^39); these find
+   the iOS reservation. */
 static uint8_t *reserve_in_gap_from(uint64_t size,int log,uint64_t prev){
  for(;;){
   mach_vm_address_t r=prev;mach_vm_size_t rsize=0;vm_region_basic_info_data_64_t info;mach_msg_type_number_t n=VM_REGION_BASIC_INFO_COUNT_64;mach_port_t obj=MACH_PORT_NULL;
@@ -1355,13 +1384,8 @@ static uint8_t *reserve_in_gap_from(uint64_t size,int log,uint64_t prev){
   prev=r+rsize;
  }
 }
-static uint8_t *reserve_in_gap(uint64_t size,int log){
-#if TARGET_OS_IPHONE
- return reserve_in_gap_from(size,log,1ULL<<32);
-#else
- return reserve_in_gap_from(size,log,LOW_SEARCH_FROM);
+static uint8_t *reserve_in_gap(uint64_t size,int log){return reserve_in_gap_from(size,log,1ULL<<32);}
 #endif
-}
 static void memory_init(void) {
  if(alias_space)return;
 #if TARGET_OS_IPHONE
@@ -1373,7 +1397,11 @@ static void memory_init(void) {
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack, heap and alias regions");}
  alias_space=low_space+LOW_SIZE;
 #else
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
@@ -1382,29 +1410,22 @@ static void memory_init(void) {
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
   alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("TOTK_ALIAS_GIB")?want:(8ULL<<30);
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
   if(!low_space){
-   /* ASLR can leave only ~13 GiB holes, or a 14 GiB hole missed by the old
-      1 GiB stride. Preserve successful layouts; only a previously failing
-      startup queries exact gaps, then tries separate stack/heap and alias
-      reservations (already supported by the original fixed layout). */
-   for(uint64_t g=want;!low_space;g-=4ULL<<30){
-    if((low_space=reserve_in_gap(LOW_SIZE+g,0))){alias_space=low_space+LOW_SIZE;alias_len=g;break;}
-    /* Keep low below alias: GetInfo's ASLR span and QueryMemory use that order,
-       including an explicit TOTK_ALIAS_GIB smaller than LOW_SIZE. */
-    uint8_t *separate_low=reserve_in_gap(LOW_SIZE,0);
-    if(separate_low){
-     if((alias_space=reserve_in_gap_from(g,0,(uintptr_t)separate_low+LOW_SIZE))){low_space=separate_low;alias_len=g;break;}
-     mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)separate_low,LOW_SIZE);
-    }
-    if(g<least+(4ULL<<30))break;
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
    }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
   }
-  if(!low_space)runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
   if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #endif
@@ -1620,7 +1641,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -1696,11 +1717,11 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 /* TOTK: application memory pool reported to the game (default: retail 3.2 GiB; TOTK_OUTPUT_RES adds what its HeapDef overlay gives the texture heaps) */
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39 */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39 */
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  mach_vm_address_t a=at;   /* FIXED without OVERWRITE: fails instead of replacing an existing mapping */
@@ -1734,21 +1755,36 @@ static void memory_init(void) {
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack, heap and alias regions");}
  alias_space=low_space+LOW_SIZE;
 #else
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
      0x70_0000_0000..2^39, so neither fixed region fits. As on iOS, put stack+heap and the alias region side by side in one
      free hole, shrinking the alias region (the game uses < 3 GiB of it) until it fits. TOTK_ALIAS_GIB pins one size. */
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
+  alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("TOTK_ALIAS_GIB")?want:(8ULL<<30);
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
-  if(!low_space)runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
-  alias_space=low_space+LOW_SIZE;
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
+  if(!low_space){
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
+   }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
+  }
+  if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #endif
  heap=low_space+HEAP_OFF;
@@ -2006,7 +2042,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -2097,19 +2133,22 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 /* TOTK: application memory pool reported to the game (default: retail 3.2 GiB, or 6.8 GiB as in an emulator's 8 GB DRAM mode with TOTK_DRAM_8GB; TOTK_OUTPUT_RES adds what its HeapDef overlay gives the texture heaps) */
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39 */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39 */
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  mach_vm_address_t a=at;   /* FIXED without OVERWRITE: fails instead of replacing an existing mapping */
  return mach_vm_map(mach_task_self(),&a,size,0,VM_FLAGS_FIXED,MEMORY_OBJECT_NULL,0,FALSE,VM_PROT_NONE,VM_PROT_ALL,VM_INHERIT_DEFAULT)==KERN_SUCCESS?(uint8_t *)(uintptr_t)a:NULL;
 }
 #define GUEST_ALIGN (2ULL<<20)
+#if TARGET_OS_IPHONE
 /* Reserve size bytes in a free gap (2 MiB aligned). The end of the map is
-   not reported, so the last gap is only tried; FIXED fails there with KERN_NO_SPACE when it reaches past the end. */
+   not reported, so the last gap is only tried; FIXED fails there with KERN_NO_SPACE when it reaches past the end.
+   macOS places stack + heap and the alias region through guest_window.h (the alias region below 2^39); these find
+   the iOS reservation. */
 static uint8_t *reserve_in_gap_from(uint64_t size,int log,uint64_t prev){
  for(;;){
   mach_vm_address_t r=prev;mach_vm_size_t rsize=0;vm_region_basic_info_data_64_t info;mach_msg_type_number_t n=VM_REGION_BASIC_INFO_COUNT_64;mach_port_t obj=MACH_PORT_NULL;
@@ -2122,13 +2161,8 @@ static uint8_t *reserve_in_gap_from(uint64_t size,int log,uint64_t prev){
   prev=r+rsize;
  }
 }
-static uint8_t *reserve_in_gap(uint64_t size,int log){
-#if TARGET_OS_IPHONE
- return reserve_in_gap_from(size,log,1ULL<<32);
-#else
- return reserve_in_gap_from(size,log,LOW_SEARCH_FROM);
+static uint8_t *reserve_in_gap(uint64_t size,int log){return reserve_in_gap_from(size,log,1ULL<<32);}
 #endif
-}
 static void memory_init(void) {
  if(alias_space)return;
 #if TARGET_OS_IPHONE
@@ -2140,7 +2174,11 @@ static void memory_init(void) {
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack, heap and alias regions");}
  alias_space=low_space+LOW_SIZE;
 #else
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
@@ -2149,29 +2187,22 @@ static void memory_init(void) {
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
   alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("TOTK_ALIAS_GIB")?want:(8ULL<<30);
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
   if(!low_space){
-   /* ASLR can leave only ~13 GiB holes, or a 14 GiB hole missed by the old
-      1 GiB stride. Preserve successful layouts; only a previously failing
-      startup queries exact gaps, then tries separate stack/heap and alias
-      reservations (already supported by the original fixed layout). */
-   for(uint64_t g=want;!low_space;g-=4ULL<<30){
-    if((low_space=reserve_in_gap(LOW_SIZE+g,0))){alias_space=low_space+LOW_SIZE;alias_len=g;break;}
-    /* Keep low below alias: GetInfo's ASLR span and QueryMemory use that order,
-       including an explicit TOTK_ALIAS_GIB smaller than LOW_SIZE. */
-    uint8_t *separate_low=reserve_in_gap(LOW_SIZE,0);
-    if(separate_low){
-     if((alias_space=reserve_in_gap_from(g,0,(uintptr_t)separate_low+LOW_SIZE))){low_space=separate_low;alias_len=g;break;}
-     mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)separate_low,LOW_SIZE);
-    }
-    if(g<least+(4ULL<<30))break;
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
    }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
   }
-  if(!low_space)runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
   if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #endif
@@ -2433,7 +2464,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -2518,11 +2549,11 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 /* TOTK: application memory pool reported to the game (default: retail 3.2 GiB; TOTK_OUTPUT_RES adds what its HeapDef overlay gives the texture heaps) */
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE || GUEST_ALIAS_HIGH
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39 */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39 */
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  mach_vm_address_t a=at;   /* FIXED without OVERWRITE: fails instead of replacing an existing mapping */
@@ -2572,21 +2603,36 @@ static void memory_init(void) {
  }
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack and heap below 2^39 outside the alias mirror");}
 #else
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
      0x70_0000_0000..2^39, so neither fixed region fits. As on iOS, put stack+heap and the alias region side by side in one
      free hole, shrinking the alias region (the game uses < 3 GiB of it) until it fits. TOTK_ALIAS_GIB pins one size. */
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
+  alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("TOTK_ALIAS_GIB")?want:(8ULL<<30);
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
-  if(!low_space)runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
-  alias_space=low_space+LOW_SIZE;
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
+  if(!low_space){
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
+   }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
+  }
+  if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #endif
  heap=low_space+HEAP_OFF;
@@ -2825,7 +2871,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
   else if(GUEST_ALIAS_HIGH&&runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -2901,11 +2947,11 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 /* TOTK: application memory pool reported to the game (default: retail 3.2 GiB; TOTK_OUTPUT_RES adds what its HeapDef overlay gives the texture heaps) */
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE || GUEST_ALIAS_HIGH
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39 */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39 */
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  mach_vm_address_t a=at;   /* FIXED without OVERWRITE: fails instead of replacing an existing mapping */
@@ -2955,21 +3001,36 @@ static void memory_init(void) {
  }
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack and heap below 2^39 outside the alias mirror");}
 #else
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
      0x70_0000_0000..2^39, so neither fixed region fits. As on iOS, put stack+heap and the alias region side by side in one
      free hole, shrinking the alias region (the game uses < 3 GiB of it) until it fits. TOTK_ALIAS_GIB pins one size. */
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
+  alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("TOTK_ALIAS_GIB")?want:(8ULL<<30);
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
-  if(!low_space)runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
-  alias_space=low_space+LOW_SIZE;
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
+  if(!low_space){
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
+   }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
+  }
+  if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #endif
  heap=low_space+HEAP_OFF;
@@ -3228,7 +3289,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
   else if(GUEST_ALIAS_HIGH&&runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -3314,11 +3375,11 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("PS
 /* application memory pool reported to the game (default: retail 3.2 GiB; PSV_OUTPUT_RES adds what its HeapDef overlay gives the texture heaps) */
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE || GUEST_ALIAS_HIGH
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39 */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39 */
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  mach_vm_address_t a=at;   /* FIXED without OVERWRITE: fails instead of replacing an existing mapping */
@@ -3368,21 +3429,36 @@ static void memory_init(void) {
  }
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack and heap below 2^39 outside the alias mirror");}
 #else
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
      0x70_0000_0000..2^39, so neither fixed region fits. As on iOS, put stack+heap and the alias region side by side in one
      free hole, shrinking the alias region (the game uses < 3 GiB of it) until it fits. PSV_ALIAS_GIB pins one size. */
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
+  alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("PSV_ALIAS_GIB")?want:(8ULL<<30);
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
-  if(!low_space)runtime_fail(getenv("PSV_ALIAS_GIB")?"reserve guest stack, heap and the PSV_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
-  alias_space=low_space+LOW_SIZE;
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
+  if(!low_space){
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("PSV_ALIAS_GIB")?"reserve guest stack, heap and the PSV_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
+   }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
+  }
+  if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #endif
  heap=low_space+HEAP_OFF;
@@ -3640,7 +3716,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
   else if(GUEST_ALIAS_HIGH&&runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -3751,11 +3827,11 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 #endif
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39 */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39 */
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  mach_vm_address_t a=at;   /* FIXED without OVERWRITE: fails instead of replacing an existing mapping */
@@ -3791,22 +3867,37 @@ static void memory_init(void) {
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack, heap and alias regions");}
  alias_space=low_space+LOW_SIZE;
 #else
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
      0x70_0000_0000..2^39, so neither fixed region fits. As on iOS, put stack+heap and the alias region side by side in one
      free hole, shrinking the alias region (the game uses < 3 GiB of it) until it fits. TOTK_ALIAS_GIB pins one size. */
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
+  alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("TOTK_ALIAS_GIB")?want:(8ULL<<30);
   reserve_in_gap(UINT64_MAX,getenv("TOTK_MEM_LOG")?1:0);   /* print this process's free gaps below 2^39 */
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
-  if(!low_space)runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
-  alias_space=low_space+LOW_SIZE;
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
+  if(!low_space){
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
+   }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
+  }
+  if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #endif
  heap=low_space+HEAP_OFF;
@@ -4132,7 +4223,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -4263,11 +4354,11 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 /* TOTK: application memory pool reported to the game (default: retail 3.2 GiB; TOTK_OUTPUT_RES adds what its HeapDef overlay gives the texture heaps) */
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE || GUEST_ALIAS_HIGH
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39; high alias: the span reaches it */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39; high alias: the span reaches it */
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  mach_vm_address_t a=at;   /* FIXED without OVERWRITE: fails instead of replacing an existing mapping */
@@ -4338,7 +4429,11 @@ static void memory_init(void) {
  }
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack and heap below 2^39 outside the alias mirror");}
 #else
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
@@ -4347,29 +4442,22 @@ static void memory_init(void) {
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
   alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("TOTK_ALIAS_GIB")?want:(8ULL<<30);
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
   if(!low_space){
-   /* ASLR can leave only ~13 GiB holes, or a 14 GiB hole missed by the old
-      1 GiB stride. Preserve successful layouts; only a previously failing
-      startup queries exact gaps, then tries separate stack/heap and alias
-      reservations (already supported by the original fixed layout). */
-   for(uint64_t g=want;!low_space;g-=4ULL<<30){
-    if((low_space=reserve_in_gap(LOW_SIZE+g,0))){alias_space=low_space+LOW_SIZE;alias_len=g;break;}
-    /* Keep low below alias: GetInfo's ASLR span and QueryMemory use that order,
-       including an explicit TOTK_ALIAS_GIB smaller than LOW_SIZE. */
-    uint8_t *separate_low=reserve_in_gap(LOW_SIZE,0);
-    if(separate_low){
-     if((alias_space=reserve_in_gap_from(g,0,(uintptr_t)separate_low+LOW_SIZE))){low_space=separate_low;alias_len=g;break;}
-     mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)separate_low,LOW_SIZE);
-    }
-    if(g<least+(4ULL<<30))break;
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
    }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
   }
-  if(!low_space)runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
   if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #endif
@@ -4671,7 +4759,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
   else if(GUEST_ALIAS_HIGH&&runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}   /* high alias: the modules lie between stack/heap and the alias region */
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -4759,11 +4847,11 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 /* TOTK: application memory pool reported to the game (default: retail 3.2 GiB; TOTK_OUTPUT_RES adds what its HeapDef overlay gives the texture heaps) */
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE || GUEST_ALIAS_HIGH
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39; high alias: the span reaches it */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39; high alias: the span reaches it */
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  mach_vm_address_t a=at;   /* FIXED without OVERWRITE: fails instead of replacing an existing mapping */
@@ -4774,8 +4862,11 @@ static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
  return kr==KERN_SUCCESS?(uint8_t *)(uintptr_t)a:NULL;
 }
 #define GUEST_ALIGN (2ULL<<20)
+#if TARGET_OS_IPHONE || GUEST_ALIAS_HIGH
 /* Reserve size bytes in a free gap (2 MiB aligned). The end of the map is
-   not reported, so the last gap is only tried; FIXED fails there with KERN_NO_SPACE when it reaches past the end. */
+   not reported, so the last gap is only tried; FIXED fails there with KERN_NO_SPACE when it reaches past the end.
+   macOS places stack + heap and the alias region through guest_window.h (the alias region below 2^39); these find
+   the iOS reservation and, with GUEST_ALIAS_HIGH, the stack + heap block under the alias mirror. */
 static uint8_t *reserve_in_gap_from(uint64_t size,int log,uint64_t prev){
  for(;;){
   mach_vm_address_t r=prev;mach_vm_size_t rsize=0;vm_region_basic_info_data_64_t info;mach_msg_type_number_t n=VM_REGION_BASIC_INFO_COUNT_64;mach_port_t obj=MACH_PORT_NULL;
@@ -4795,6 +4886,7 @@ static uint8_t *reserve_in_gap(uint64_t size,int log){
  return reserve_in_gap_from(size,log,LOW_SEARCH_FROM);
 #endif
 }
+#endif
 /* HIPC buffer descriptors carry 39 address bits from the SDK. With the alias region above 2^39 (GUEST_ALIAS_HIGH), an
    address in its mirror window lost bit 39 on the way; nothing else of the guest lies in that window (memory_init). */
 uint64_t runtime_ipc_address(uint64_t a){
@@ -4848,7 +4940,11 @@ static void memory_init(void) {
  }
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack and heap below 2^39 outside the alias mirror");}
 #else
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
@@ -4857,29 +4953,22 @@ static void memory_init(void) {
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
   alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("TOTK_ALIAS_GIB")?want:(8ULL<<30);
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
   if(!low_space){
-   /* ASLR can leave only ~13 GiB holes, or a 14 GiB hole missed by the old
-      1 GiB stride. Preserve successful layouts; only a previously failing
-      startup queries exact gaps, then tries separate stack/heap and alias
-      reservations (already supported by the original fixed layout). */
-   for(uint64_t g=want;!low_space;g-=4ULL<<30){
-    if((low_space=reserve_in_gap(LOW_SIZE+g,0))){alias_space=low_space+LOW_SIZE;alias_len=g;break;}
-    /* Keep low below alias: GetInfo's ASLR span and QueryMemory use that order,
-       including an explicit TOTK_ALIAS_GIB smaller than LOW_SIZE. */
-    uint8_t *separate_low=reserve_in_gap(LOW_SIZE,0);
-    if(separate_low){
-     if((alias_space=reserve_in_gap_from(g,0,(uintptr_t)separate_low+LOW_SIZE))){low_space=separate_low;alias_len=g;break;}
-     mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)separate_low,LOW_SIZE);
-    }
-    if(g<least+(4ULL<<30))break;
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
    }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
   }
-  if(!low_space)runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
   if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #endif
@@ -5141,7 +5230,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
   else if(GUEST_ALIAS_HIGH&&runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}   /* high alias: the modules lie between stack/heap and the alias region */
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -5270,14 +5359,14 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 /* TOTK: application memory pool reported to the game (default: retail 3.2 GiB; TOTK_OUTPUT_RES adds what its HeapDef overlay gives the texture heaps) */
 #define ALIAS_START ((uintptr_t)alias_space)
 #define STACK_START ((uintptr_t)low_space+STACK_OFF)
-#define ASLR_START ((uintptr_t)low_space)
+#define ASLR_START guest_first(low_space,alias_space)   /* the lower of the two: the alias region can lie below */
 #if TARGET_OS_IPHONE
-#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-(uintptr_t)low_space)   /* iOS: everything the process can map ends far below 2^39 */
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)   /* iOS: everything the process can map ends far below 2^39 */
 #else
 #if defined(GAME_XCX)
-#define ASLR_SIZE ((runtime_extended_va()?ALIAS_START+ALIAS_SIZE:GUEST_ADDRESS_LIMIT)-(uintptr_t)low_space)
+#define ASLR_SIZE ((runtime_extended_va()?ALIAS_START+ALIAS_SIZE:GUEST_ADDRESS_LIMIT)-ASLR_START)
 #else
-#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-(uintptr_t)low_space)
+#define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
 #endif
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
@@ -5323,21 +5412,36 @@ static void memory_init(void) {
   alias_len=want;alias_space=low_space+LOW_SIZE;
  }else{
 #endif
- alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
+ if(getenv("TOTK_MEM_MAP"))guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"before placing");
+ /* TOTK_MEM_PLACE=below (tests): skip the layouts above and put the alias region under stack + heap, as the last way
+    below does when nothing fits above */
+ const char *place=getenv("TOTK_MEM_PLACE");int order=place&&!strcmp(place,"below")?GUEST_ALIAS_BELOW:GUEST_ALIAS_EITHER;
+ if(order==GUEST_ALIAS_EITHER)alias_space=reserve_fixed(ALIAS_SPACE_AT,ALIAS_SIZE);
  if(alias_space)for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=ALIAS_SPACE_AT&&!low_space;at+=1ULL<<30)low_space=reserve_fixed(at,LOW_SIZE);
  if(!low_space){
   /* macOS 27: the shared cache fills 0x1_8000_0000..0xF_C000_0000 and the system reserves ~24 GiB at a random place in
      0x70_0000_0000..2^39, so neither fixed region fits. As on iOS, put stack+heap and the alias region side by side in one
      free hole, shrinking the alias region (the game uses < 3 GiB of it) until it fits. TOTK_ALIAS_GIB pins one size. */
   if(alias_space)mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)(uintptr_t)alias_space,ALIAS_SIZE);
+  alias_space=NULL;
   uint64_t want=alias_requested(),least=getenv("TOTK_ALIAS_GIB")?want:(8ULL<<30);
-  for(uint64_t g=want;!low_space;g-=4ULL<<30){
+  for(uint64_t g=want;!low_space&&order==GUEST_ALIAS_EITHER;g-=4ULL<<30){
    for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE+g<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
     if((low_space=reserve_fixed(at,LOW_SIZE+g)))alias_len=g;
    if(g<least+(4ULL<<30))break;
   }
-  if(!low_space)runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
-  alias_space=low_space+LOW_SIZE;
+  /* The free space can be pieces no one of which holds stack + heap and the alias region together (macOS 27 leaves
+     two or three; guest_window.h): place the two apart, the alias region above stack + heap at any size from want
+     down to least, and below it only when none fits above (Horizon randomizes that order too). */
+  if(!low_space){
+   if(!guest_place_apart(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,LOW_SIZE,want,least,4ULL<<30,order,&low_space,&alias_space,&alias_len)){
+    fprintf(stderr,"[totk-mem] no room: stack + heap need %#llx bytes in one gap and the alias region %llu..%llu GiB in another\n",(unsigned long long)LOW_SIZE,(unsigned long long)(least>>30),(unsigned long long)(want>>30));
+    guest_window_map(LOW_SEARCH_FROM,GUEST_ADDRESS_LIMIT,"no room");
+    runtime_fail(getenv("TOTK_ALIAS_GIB")?"reserve guest stack, heap and the TOTK_ALIAS_GIB alias region below 2^39":"reserve guest stack, heap and alias regions below 2^39");
+   }
+   fprintf(stderr,"[totk-mem] stack + heap and a %llu GiB alias region placed apart, the alias region %s\n",(unsigned long long)(alias_len>>30),(uintptr_t)alias_space<(uintptr_t)low_space?"below":"above");
+  }
+  if(!alias_space)alias_space=low_space+LOW_SIZE;
  }
 #if defined(GAME_XCX)
  }
@@ -5587,7 +5691,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -5835,7 +5939,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -6087,7 +6191,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -6335,7 +6439,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -6584,7 +6688,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -6902,7 +7006,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -7175,7 +7279,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -7456,7 +7560,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -7748,7 +7852,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -8043,7 +8147,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -8341,7 +8445,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
@@ -8635,7 +8739,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
-  else if(addr>=(uintptr_t)low_space+LOW_SIZE&&addr<ALIAS_START){base=(uintptr_t)low_space+LOW_SIZE;size=ALIAS_START-base;state=0x10;perm=0;}   /* host-owned: Inaccessible */
+  else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
   else {state=3;perm=5;}
