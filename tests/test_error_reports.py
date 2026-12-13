@@ -191,6 +191,15 @@ class Crashes(Base):
                   '2   libsystem_c.dylib  0x000000018b000000 abort + 128\n3   TOTK   0x0000000100002000 runtime_die + 44\n')
         self.assertEqual(er.crash_message('abort', report), 'abort at TOTK runtime_die')
 
+    def test_a_fatal_exit_is_reported_by_its_reason(self):
+        path, _ = self.crash_file(output='boot\n[totk-gfx] pool 7 overflow at 0x1234\n\n', report='')
+        path.write_text(path.read_text().replace('why: signal', 'why: exit-die', 1))
+        sender = Sender()
+        self.run_sender(sender)
+        body = sender.bodies[0]
+        self.assertEqual((body['kind'], body['message']), ('exit-die', 'exit-die: [totk-gfx] pool 7 overflow at 0x1234'))
+        self.assertEqual(body['detail'], 'boot\n[totk-gfx] pool 7 overflow at 0x1234\n')
+
     def test_a_test_runs_crash_is_not_sent(self):
         path, _ = self.crash_file()
         path.write_text(path.read_text().replace('time: ', 'owner: claude\ntime: ', 1))

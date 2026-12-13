@@ -6,7 +6,8 @@
                                    the build's whole log (whole_build_log: the failed step's log, the build's own log,
                                    every other step log of that build)
   crashes/<program>-<time>.txt     a game that crashed (shared/runtime/crash_log.h): the game's output up to the crash
-                                   and the crash's report, or the path of the game's log when the log was on; a test
+                                   and the crash's report (a fatal exit that is no signal, why exit-…: its reason is the
+                                   output's last line, the message here), or the path of the game's log when the log was on; a test
                                    run's (owner: other than user, TOTK_SLOT_OWNER) is dropped, never sent
   DiagnosticReports/*.ips          macOS's own report of a crash of one of our apps (bundle id org.macnativegames.*),
                                    sent with the crash file it belongs to, or alone when the game left none (a crash
@@ -243,7 +244,12 @@ def crash_body(path, ips_path=None, head=None, folder=None):
     ips = _read(ips_path) if ips_path else ''
     if not path:   # a crash only macOS saw: its report is the macOS one's exception and thread
         report = ips[:DETAIL_MAX]
-    message = crash_message(why, report) if path else f'{program} ended by macOS (no crash log)'
+    if path and why.startswith('exit'):   # a fatal exit that is no signal (exit-die, exit-fail, …): its reason is the
+        lines = [line for line in output.rstrip().splitlines() if line.strip()]   # output's last line, printed before
+        report = '\n'.join(lines[-80:]) + '\n' if lines else ''
+        message = f"{why}: {lines[-1].strip() if lines else 'no reason printed'}"
+    else:
+        message = crash_message(why, report) if path else f'{program} ended by macOS (no crash log)'
     where = ips_location(ips) if ips else ''
     if where and ' at ' not in message:
         message += f' at {where}'
