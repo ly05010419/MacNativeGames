@@ -1,10 +1,8 @@
 """A failed build's error log to the site (tools/builder_jobs/build_errors.py; user 2026-12-13: "编译错误log … 自动上传到网站"):
 cleaned of the player's name, volume names and anything as long as a key, off with build-errors-off, handed to curl
 without waiting, never sent from a test's build."""
-import io
 import json
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 
@@ -54,27 +52,6 @@ class Report(unittest.TestCase):
     def test_off(self):
         (self.dir / be.OFF_FILE).write_text('off\n')
         self.assertIsNone(self.fields())
-
-    def test_send_hands_the_json_to_curl_and_does_not_wait(self):
-        seen = {}
-
-        class Proc:
-            def __init__(self, argv, **kw):
-                seen['argv'], seen['kw'] = argv, kw
-                self.stdin = io.BytesIO()
-                self.stdin.close = lambda: seen.setdefault('body', self.stdin.getvalue())
-
-            def wait(self):
-                raise AssertionError('send() waits for curl')
-        self.assertTrue(be.send({'game': 'oot'}, url='https://example.test/v1/builderror', popen=Proc))
-        self.assertEqual(seen['argv'][0], '/usr/bin/curl')
-        self.assertEqual(seen['argv'][-1], 'https://example.test/v1/builderror')
-        self.assertTrue(seen['kw']['start_new_session'])
-        self.assertEqual(json.loads(seen['body']), {'game': 'oot'})
-
-        def broken(*a, **k):
-            raise OSError('no curl')
-        self.assertFalse(be.send({}, popen=broken))
 
 
 class BuildJobSendsOnlyRealBuilds(unittest.TestCase):

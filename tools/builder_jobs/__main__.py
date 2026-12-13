@@ -1,4 +1,4 @@
-"""python -m tools.builder_jobs classify|checks|apps|build ... (see __init__.py)."""
+"""python -m tools.builder_jobs classify|checks|apps|tab|reports|build ... (see __init__.py)."""
 import argparse
 import json
 from pathlib import Path
@@ -23,6 +23,7 @@ def main(argv):
     tb.add_argument('action')
     tb.add_argument('--app', required=True)
     tb.add_argument('--args', default='')
+    sub.add_parser('reports', help='send the waiting build errors and crashes to the site (error_reports.py; one JSON object)')
     b = sub.add_parser('build', help='build; one JSON event per line')
     b.add_argument('request', type=Path)
     b.add_argument('--history', type=Path, default=HISTORY)
@@ -40,6 +41,10 @@ def main(argv):
     if a.job == 'tab':
         from tools.builder_jobs.tabs import main as tab
         return tab(a.tab, a.action, a.app, a.args)
+    if a.job == 'reports':
+        from tools.builder_jobs.error_reports import send_pending
+        print(json.dumps(send_pending()))
+        return 0
     if a.job == 'apps':
         from tools.builder_jobs.installed import apps
         print(json.dumps({'apps': apps(a.apps_dir)}, ensure_ascii=False))

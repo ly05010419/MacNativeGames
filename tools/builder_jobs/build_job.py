@@ -384,13 +384,15 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
                                       if cancelled.is_set() else
                                       t(f'{Path(script).name} stopped (exit {code})', f'{Path(script).name} 停下了（退出码 {code}）'))
     detail = '\n'.join(error[1:])[-6000:]
-    # the error log to the site, unless turned off (build_errors.py; user 2026-12-13); not a cancel, not a test's script
+    # the error report with the build's whole log, unless turned off (build_errors.py, error_reports.py; user
+    # 2026-12-13): saved to ~/Library/Logs/MacNativeGames/build-errors, then sent; not a cancel, not a test's script
     reported = False
     if real_build and not cancelled.is_set():
-        from tools.builder_jobs import build_errors
+        from tools.builder_jobs import build_errors, error_reports
         fields = build_errors.report(game=game, kind=kind, message=message, detail=detail, step_log=failed_log,
                                      build_log=keep, work=work, source=os.environ.get('MNG_JOB_SOURCE'))
-        reported = bool(fields) and build_errors.send(fields)
+        saved = fields and error_reports.queue_build(fields, error_reports.whole_build_log(failed_log, keep, start))
+        reported = bool(saved) and error_reports.start_sending()
     emit('done', ok=False, cancelled=cancelled.is_set(), message=message, detail=detail,
          step_log=failed_log, log=str(keep), elapsed=round(end - start), reported=reported,
          note=mods_note(game, out, False, '\n'.join(error)) if kind == 'full' else '')

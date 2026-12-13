@@ -1,0 +1,290 @@
+"""Build errors and game crashes to the site with their whole logs (tools/builder_jobs/error_reports.py,
+shared/runtime/crash_log.h; user 2026-12-13: "奔溃错误 也发送到网站来， log要全", "每个游戏的 编译错误和游玩奔溃错误 都在
+确定的目录吗？ … 每次启动launcher 或者每10分钟 有新错误 就可以自动上传了"): both wait in ~/Library/Logs/MacNativeGames,
+one sender sends them, moves what went to sent/, keeps what could not go for the next time, and sends nothing with
+its switch off. A real program built with crash_log.h leaves the crash file the sender reads."""
+import base64
+import gzip
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+from tools.builder_jobs import build_errors as be
+from tools.builder_jobs import error_reports as er
+
+ROOT = Path(__file__).resolve().parents[1]
+KEY = '0123456789abcdef0123456789abcdef'
+REPORT = ('[totk] signal=000000000000000b\nfault=0000000000000010\npc=0000000300a1b2c4\n'
+          'main offset=00000000001a2b3c\nframe lr=0000000300a1c000\nmain offset=00000000001a3000\n')
+
+
+def unpack(b64):
+    return gzip.decompress(base64.b64decode(b64)).decode()
+
+
+class Sender:
+    def __init__(self, ok=True):
+        self.bodies, self.ok = [], ok
+
+    def __call__(self, body, url):
+        self.bodies.append(json.loads(json.dumps(body)))
+        return self.ok
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.folder, self.logs, self.diag = self.tmp / 'support', self.tmp / 'Logs', self.tmp / 'Diagnostics'
+        for d in (self.folder, self.logs, self.diag):
+            d.mkdir()
+        (self.folder / 'install-id.txt').write_text('a' * 32)
+
+    def run_sender(self, sender, now=None):
+        return er.send_pending(folder=self.folder, logs=self.logs, diagnostics=self.diag, url='https://x.test/v1/builderror',
+                               send=sender, now=now or time.time() + 60)
+
+    def crash_file(self, program='TOTK', at=None, output='line 1\nline 2\n', report=REPORT):
+        at = int(at or time.time() - 120)
+        d = self.logs / 'crashes'
+        d.mkdir(exist_ok=True)
+        path = d / f'{program}-{at}.txt'
+        path.write_text(f'MNG crash report 1\nprogram: {program}\nwhy: signal\ntime: {at}\noutput: {len(output)} bytes, all below\n'
+                        f'--- output ---\n{output}--- crash ---\n{report}')
+        os.utime(path, (at + 1, at + 1))
+        return path, at
+
+    def ips(self, program='TOTK', bundle='org.macnativegames.totk', at=None, name=None):
+        at = at or time.time() - 100
+        path = self.diag / (name or f'{program}-{int(at)}.ips')
+        path.write_text(json.dumps({'app_name': program, 'bundleID': bundle, 'app_version': '1.4.3'}) +
+                        '\n{"exception": {"type": "EXC_BAD_ACCESS"}, "procPath": "/Users/bob/x"}\n')
+        os.utime(path, (at, at))
+        return path
+
+
+class BuildErrors(Base):
+    def test_the_whole_log_of_the_build_is_saved_then_sent_and_moved(self):
+        work = self.tmp / 'work/logs'
+        work.mkdir(parents=True)
+        old = work / 'old-step.log'
+        old.write_text('from an earlier build')
+        os.utime(old, (1, 1))
+        step, other = work / 'shader-translate.log', work / 'code.log'
+        other.write_text('code step\n')
+        step.write_text('x\n' * 100_000 + f'key {KEY}\n/Users/bob/game.nsp\nfailed\n')
+        own = self.tmp / 'builder-app.log'
+        own.write_text('1/4 code\n')
+        log = er.whole_build_log(str(step), str(own), since=100)
+        self.assertTrue(log.startswith('===== shader-translate.log ====='))
+        self.assertIn('===== builder-app.log =====\n1/4 code', log)
+        self.assertIn('===== code.log =====\ncode step', log)
+        self.assertNotIn('earlier build', log)
+        self.assertNotIn(KEY, log)
+        self.assertNotIn('bob', log)
+        fields = {'game': 'oot', 'kind': 'full', 'message': 'shader-translate failed'}
+        path = er.queue_build(fields, log, logs=self.logs)
+        self.assertEqual(path.parent, self.logs / 'build-errors')
+        offline = Sender(ok=False)
+        self.assertEqual(self.run_sender(offline), {'sent': 0, 'waiting': 1})
+        self.assertTrue(path.exists())   # no network: it waits
+        sender = Sender()
+        self.assertEqual(self.run_sender(sender), {'sent': 1, 'waiting': 0})
+        body = sender.bodies[0]
+        self.assertEqual((body['type'], body['game']), ('build', 'oot'))
+        self.assertEqual(unpack(body['log_gz']), log)
+        self.assertTrue((self.logs / 'sent' / path.name).exists())
+        self.assertEqual(self.run_sender(Sender()), {'sent': 0, 'waiting': 0})
+
+    def test_off_sends_nothing_and_drops_what_waits(self):
+        er.queue_build({'game': 'oot'}, 'log', logs=self.logs)
+        (self.folder / be.OFF_FILE).write_text('off\n')
+        sender = Sender()
+        self.assertEqual(self.run_sender(sender), {'sent': 0, 'waiting': 0})
+        self.assertEqual(sender.bodies, [])
+
+    def test_a_long_log_keeps_its_end(self):
+        text = ''.join(f'{i:08d} {os.urandom(24).hex()[:40]}\n' for i in range(200_000))
+        got = unpack(er.packed(text))
+        self.assertLessEqual(len(base64.b64decode(er.packed(text))), er.GZ_MAX)
+        self.assertTrue(text.endswith(got))
+        self.assertLess(len(got), len(text))
+
+    def test_the_build_job_saves_then_starts_the_sender(self):
+        src = (ROOT / 'tools/builder_jobs/build_job.py').read_text()
+        self.assertIn('error_reports.queue_build(fields, error_reports.whole_build_log(failed_log, keep, start))', src)
+        self.assertIn('error_reports.start_sending()', src)
+        self.assertNotIn('build_errors.send(', src)
+
+
+class Crashes(Base):
+    def test_a_crash_goes_with_its_macos_report_once(self):
+        path, at = self.crash_file(output=f'loading /Users/bob/x\nkey {KEY}\n')
+        ips = self.ips(at=at + 3)
+        sender = Sender()
+        self.assertEqual(self.run_sender(sender), {'sent': 1, 'waiting': 0})
+        body = sender.bodies[0]
+        self.assertEqual((body['type'], body['game'], body['kind'], body['step']), ('crash', 'totk', 'signal', 'TOTK'))
+        self.assertEqual(body['message'], 'signal 11 at main offset=00000000001a2b3c')
+        self.assertTrue(body['detail'].startswith('[totk] signal='))
+        self.assertEqual(body['app_version'], '1.4.3')
+        whole = unpack(body['log_gz'])
+        self.assertIn('--- output ---\nloading ~/x\nkey <hex>\n--- crash ---\n[totk] signal=', whole)
+        self.assertIn('EXC_BAD_ACCESS', unpack(body['ips_gz']))
+        self.assertNotIn('bob', unpack(body['ips_gz']))
+        self.assertTrue((self.logs / 'sent' / path.name).exists())
+        self.assertIn(ips.name, (self.logs / 'ips-sent.txt').read_text())
+        again = Sender()
+        self.run_sender(again)
+        self.assertEqual(again.bodies, [])   # neither the crash nor its macOS report a second time
+
+    def test_a_crash_only_macos_saw_goes_alone_others_apps_never(self):
+        self.ips('Bananza', 'org.macnativegames.bananza')
+        self.ips('Safari', 'com.apple.Safari')
+        old = self.ips('TOTK', at=time.time() - (er.IPS_DAYS + 1) * 86400, name='TOTK-old.ips')
+        sender = Sender()
+        self.assertEqual(self.run_sender(sender)['sent'], 1)
+        body = sender.bodies[0]
+        self.assertEqual((body['game'], body['kind']), ('bananza', 'killed'))
+        self.assertIn('no crash log', body['message'])
+        self.assertIn('EXC_BAD_ACCESS', body['detail'])
+        self.assertNotIn(old.name, (self.logs / 'ips-sent.txt').read_text())
+        again = Sender()
+        self.run_sender(again)
+        self.assertEqual(again.bodies, [])
+
+    def test_a_crash_with_the_log_on_reads_the_log(self):
+        log = self.tmp / 'game.log'
+        log.write_text('boot\nworld\n' + REPORT)
+        d = self.logs / 'crashes'
+        d.mkdir()
+        (d / 'TOTK-100.txt').write_text(f'MNG crash report 1\nprogram: TOTK\nwhy: signal\ntime: 100\nlog: {log}\n')
+        os.utime(d / 'TOTK-100.txt', (100, 100))
+        sender = Sender()
+        self.run_sender(sender)
+        body = sender.bodies[0]
+        self.assertEqual(body['step_log'], 'boot\nworld\n')
+        self.assertTrue(body['detail'].startswith('[totk] signal='))
+        self.assertIn('--- output ---\nboot\nworld\n--- crash ---\n[totk]', unpack(body['log_gz']))
+
+    def test_where_macos_saw_it_when_the_report_has_no_offset(self):
+        ips = (json.dumps({'app_name': 'TOTK2'}) + '\n' + json.dumps({'usedImages': [{'name': 'libsystem_kernel.dylib'}, {'name': 'libsystem_c.dylib'}, {'name': 'TOTK2'}],
+               'threads': [{'frames': []}, {'triggered': True, 'frames': [{'imageIndex': 0, 'symbol': '__pthread_kill'}, {'imageIndex': 1, 'symbol': 'abort'},
+                                                                           {'imageIndex': 2, 'symbol': '<deduplicated_symbol>', 'imageOffset': 4562876},
+                                                                           {'imageIndex': 2, 'symbol': 'prog_stage_set'}]}]}))
+        self.assertEqual(er.ips_location(ips), 'TOTK2+0x459fbc')
+        path, at = self.crash_file(report='[totk] signal=0x000000000000000b\nfault=0x0000000000000000\npc=0x000000018d13ac14\n')
+        (self.diag / f'TOTK-{at}.ips').write_text(ips.replace('TOTK2"}', 'TOTK", "bundleID": "org.macnativegames.totk"}', 1))
+        os.utime(self.diag / f'TOTK-{at}.ips', (at + 2, at + 2))
+        sender = Sender()
+        self.run_sender(sender)
+        self.assertEqual(sender.bodies[0]['message'], 'signal 11 at TOTK2+0x459fbc')
+
+    def test_an_abort_names_its_first_frame_past_the_handler(self):
+        report = ('[totk] host abort, call stack:\n0   TOTK   0x0000000100001000 abort_report + 20\n'
+                  '1   libsystem_platform.dylib 0x000000018a1b2c3d _sigtramp + 56\n'
+                  '2   libsystem_c.dylib  0x000000018b000000 abort + 128\n3   TOTK   0x0000000100002000 runtime_die + 44\n')
+        self.assertEqual(er.crash_message('abort', report), 'abort at TOTK runtime_die')
+
+    def test_a_test_runs_crash_is_not_sent(self):
+        path, _ = self.crash_file()
+        path.write_text(path.read_text().replace('time: ', 'owner: claude\ntime: ', 1))
+        sender = Sender()
+        self.run_sender(sender)
+        self.assertEqual(sender.bodies, [])
+        self.assertFalse(path.exists())
+
+    def test_off_sends_no_crash(self):
+        self.crash_file()
+        self.ips()
+        (self.folder / er.CRASH_OFF).write_text('off\n')
+        sender = Sender()
+        self.assertEqual(self.run_sender(sender), {'sent': 0, 'waiting': 0})
+        self.assertEqual(sender.bodies, [])
+
+    def test_a_crash_file_still_being_written_waits(self):
+        path, _ = self.crash_file(at=time.time())
+        sender = Sender()
+        er.send_pending(folder=self.folder, logs=self.logs, diagnostics=self.diag, send=sender, now=time.time())
+        self.assertEqual(sender.bodies, [])
+        self.assertTrue(path.exists())
+
+
+@unittest.skipUnless(shutil.which('xcrun'), 'needs Xcode command line tools')
+class CrashLogHeader(Base):
+    """A program built with crash_log.h, its output thrown away as a player's game's is, crashes: the crash file has
+    the output (oldest first, the last 8 MiB of a longer one) and the report, and the sender reads it."""
+
+    def build(self, lines, owner=None):
+        src = self.tmp / 'crash.c'
+        src.write_text(f'''#include "crash_log.h"
+#include <signal.h>
+static void handler(int num) {{ crash_log_begin("signal"); const char m[] = "[totk] signal=000000000000000b\\nmain offset=00000000001a2b3c\\n";
+  write(2, m, sizeof m - 1); signal(num, SIG_DFL); raise(num); }}
+int main(void) {{
+  int f = open("/dev/null", O_WRONLY); dup2(f, 1); dup2(f, 2); close(f);
+  crash_log_start();
+  for (int i = 0; i < {lines}; i++) printf("line %d of the game's output\\n", i);
+  fprintf(stderr, "last words\\n");
+  usleep(200000);
+  signal(SIGSEGV, handler); raise(SIGSEGV); return 0; }}
+''')
+        exe = self.tmp / 'Crasher'
+        subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', f'-I{ROOT / "shared/runtime"}',
+                        str(src), '-o', str(exe)], check=True, capture_output=True)
+        home = self.tmp / 'home'
+        home.mkdir()
+        env = {k: v for k, v in os.environ.items() if k != 'TOTK_SLOT_OWNER'}
+        r = subprocess.run([str(exe)], env={**env, 'HOME': str(home), **(owner and {'TOTK_SLOT_OWNER': owner} or {})},
+                           capture_output=True)
+        self.assertLess(r.returncode, 0)   # died of its signal
+        (found,) = (home / 'Library/Logs/MacNativeGames/crashes').iterdir()
+        return found
+
+    def test_the_whole_output_and_the_report(self):
+        path = self.build(2000)
+        fields, output, report = er.parse_crash(path.read_text())
+        self.assertEqual((fields['program'], fields['why']), ('Crasher', 'signal'))
+        self.assertTrue(output.startswith('line 0 of'))
+        self.assertTrue(output.endswith('line 1999 of the game\'s output\nlast words\n'))
+        self.assertTrue(report.startswith('[totk] signal='))
+        self.assertEqual(er.crash_message('signal', report), 'signal 11 at main offset=00000000001a2b3c')
+
+    def test_a_test_run_is_marked(self):
+        fields, _, _ = er.parse_crash(self.build(10, owner='claude').read_text())
+        self.assertEqual(fields['owner'], 'claude')
+
+    def test_a_long_output_keeps_its_last_8_mib_in_order(self):
+        path = self.build(400_000)
+        _, output, _ = er.parse_crash(path.read_text())
+        lines = [line for line in output.splitlines() if line.startswith('line ')]
+        self.assertEqual(len(output.encode()), 8 << 20)
+        numbers = [int(line.split()[1]) for line in lines[1:]]
+        self.assertEqual(numbers, list(range(numbers[0], 400_000)))
+
+
+class Wiring(unittest.TestCase):
+    def test_every_loader_starts_and_writes_the_crash_log(self):
+        loaders = sorted(ROOT.glob('games/*/runtime/loader.c'))
+        self.assertGreater(len(loaders), 20)
+        for loader in loaders:
+            with self.subTest(loader=loader.parent.parent.name):
+                header = loader.parent / 'crash_log.h'
+                self.assertTrue(header.exists())
+                self.assertEqual(header.resolve(), (ROOT / 'shared/runtime/crash_log.h').resolve())
+                src = loader.read_text()
+                self.assertIn('#include "crash_log.h"', src)
+                # every install starts the ring, every crash handler starts the file before its report, every abort too
+                self.assertEqual(src.count('crash_log_start();'), src.count('sigaction(SIGSEGV'))
+                handlers = src.count('] signal=",num)') + src.count('] signal=", num)')
+                self.assertEqual(src.count('crash_log_begin("signal");'), handlers)
+                self.assertEqual(src.count('crash_log_begin("abort");'), src.count('static void abort_report('))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -5,6 +5,7 @@
    twice. The module is entered at its crt0 (offset 0) as Horizon's loader enters an NSO: x0 = 0, x1 = the main thread's
    handle. */
 #include "runtime.h"
+#include "crash_log.h"   /* a crash's whole story for the site's crash log */
 #include "game_patches.h"
 #include <TargetConditionals.h>
 #include <dlfcn.h>
@@ -257,7 +258,7 @@ static void crash(int num, siginfo_t *info, void *context) {
    uintptr_t a = rt == 31 ? 0 : (uintptr_t)u->uc_mcontext->__ss.__x[rt]; sys_icache_invalidate((void *)(a & ~(uintptr_t)127), 128); u->uc_mcontext->__ss.__pc += 4; return; }
  }
  uint64_t pc = u->uc_mcontext->__ss.__pc, fp = u->uc_mcontext->__ss.__fp;
- signal_hex("[totk] signal=", num); signal_hex("fault=", (uintptr_t)info->si_addr); signal_hex("esr=", u->uc_mcontext->__es.__esr);
+ crash_log_begin("signal");signal_hex("[totk] signal=", num); signal_hex("fault=", (uintptr_t)info->si_addr); signal_hex("esr=", u->uc_mcontext->__es.__esr);
  signal_hex("pc=", pc); signal_hex("lr=", u->uc_mcontext->__ss.__lr); signal_hex("fp=", fp);
  { uint32_t w[8]; mach_vm_size_t got = 0; if (mach_vm_read_overwrite(mach_task_self(), (pc & ~3ULL) - 16, 32, (uintptr_t)w, &got) == KERN_SUCCESS && got == 32) for (unsigned i = 0; i < 8; i++) signal_hex(i == 4 ? "insn at pc=" : "insn=", w[i]); }
  for (unsigned i = 0; i < NM; i++) if (pc >= (uintptr_t)modules[i].base && pc < (uintptr_t)modules[i].base + modules[i].size) { write(2, modules[i].name, strlen(modules[i].name)); signal_hex(" offset=", pc - (uintptr_t)modules[i].base); }
@@ -272,7 +273,7 @@ static void crash(int num, siginfo_t *info, void *context) {
  _exit(128 + num);
 }
 static void abort_report(int num) {
- (void)num; void *frames[64]; int n = backtrace(frames, 64); write(2, "[totk] host abort, call stack:\n", 31); backtrace_symbols_fd(frames, n, 2);
+ (void)num;crash_log_begin("abort"); void *frames[64]; int n = backtrace(frames, 64); write(2, "[totk] host abort, call stack:\n", 31); backtrace_symbols_fd(frames, n, 2);
  signal(SIGABRT, SIG_DFL); raise(SIGABRT);
 }
 
@@ -343,7 +344,7 @@ int main(int argc, char **argv) {
  need(argc == 3, "usage: mj2013-native <rewritten dir> boot|probe|export-ios");
  need(sysconf(_SC_PAGESIZE) == 0x4000, "expected 16KB Apple pages");
  struct sigaction a = {0}; a.sa_sigaction = crash; a.sa_flags = SA_SIGINFO | SA_ONSTACK; sigemptyset(&a.sa_mask);
- sigaction(SIGSEGV, &a, NULL); sigaction(SIGBUS, &a, NULL); sigaction(SIGILL, &a, NULL); sigaction(SIGTRAP, &a, NULL);
+ crash_log_start();sigaction(SIGSEGV, &a, NULL); sigaction(SIGBUS, &a, NULL); sigaction(SIGILL, &a, NULL); sigaction(SIGTRAP, &a, NULL);
  { struct sigaction ab = {0}; ab.sa_handler = abort_report; ab.sa_flags = SA_ONSTACK; sigemptyset(&ab.sa_mask); sigaction(SIGABRT, &ab, NULL); }
  for (unsigned i = 0; i < 8; i++) need(pthread_key_create(&runtime_keys[i], NULL) == 0 && runtime_keys[i] != 0, "allocate Darwin key");
  runtime_hle_stack_init((uint64_t)runtime_keys[4] * 8);

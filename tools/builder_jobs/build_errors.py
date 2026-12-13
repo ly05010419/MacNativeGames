@@ -9,8 +9,9 @@ text is cleaned (clean()): home folders become ~, volume names <volume>, and eve
 length of keys; SHA-256 sums too) <hex>; nothing of the player's keys or game files beyond their names in the logs.
 The install id is the one the usage report uses (install-id.txt), which the site keeps only as a salted hash.
 
-It never holds the build up: curl (/usr/bin/curl, as every download here) runs on its own and the job does not wait;
-without a network the report is lost, nothing is retried."""
+These fields keep the logs' ends for the site's list; error_reports.py adds the build's whole log, saves the report to
+~/Library/Logs/MacNativeGames/build-errors and sends it (at once, and again at the Launcher's next start or within ten
+minutes when there was no network). It never holds the build up."""
 import json
 import os
 from pathlib import Path
@@ -109,16 +110,3 @@ def report(*, game, kind, message, detail, step_log, build_log, work, source, fo
         'build_log': clean(tail(build_log, BUILD_TAIL)) if build_log else '',
     }
 
-
-def send(fields, url=None, popen=subprocess.Popen):
-    """Hands the report to curl and returns at once; True when curl started."""
-    url = url or os.environ.get('MNG_BUILD_ERRORS_URL') or URL
-    try:
-        proc = popen(['/usr/bin/curl', '-sS', '-m', '30', '-o', '/dev/null', '-X', 'POST',
-                      '-H', 'content-type: application/json', '--data-binary', '@-', url],
-                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        proc.stdin.write(json.dumps(fields).encode())
-        proc.stdin.close()
-        return True
-    except (OSError, ValueError):
-        return False
