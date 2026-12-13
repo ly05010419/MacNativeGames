@@ -47,7 +47,9 @@ class RomfsPaths(unittest.TestCase):
         self.assertNotIn('second RomFS mount not implemented', source)
         self.assertNotIn('static char mount_name[', source)
         host = (ROOT / 'games/totk/runtime/fs_host.c').read_text()
-        self.assertIn('if (!runtime_romfs_unmount(name)) runtime_fail("unmount of unknown fs mount");', host)
+        # a name RomFS does not own either still fails (after a line naming it, 12-13)
+        tail = host[host.index('if (!runtime_romfs_unmount(name)) {'):]
+        self.assertIn('runtime_fail("unmount of unknown fs mount");', tail[:tail.index('\n    }\n')])
 
 
 if __name__ == '__main__':

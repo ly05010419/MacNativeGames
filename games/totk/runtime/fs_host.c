@@ -267,10 +267,16 @@ static unsigned read_cache_list(int *count, CacheStorageInfo *out, uint64_t h, i
 }
 static void close_cache_list(uint64_t h) { free((void *)(uintptr_t)h); }
 static void unmount(const char *name) {
+    const uintptr_t from = (uintptr_t)__builtin_return_address(0), main = (uintptr_t)runtime_module_base("main");
+    if (main && from > main) fprintf(stderr, "[totk] fs unmount %s (called from main+%#lx)\n", name ? name : "(null)", (unsigned long)(from - main));
+    else fprintf(stderr, "[totk] fs unmount %s (called from %#lx)\n", name ? name : "(null)", (unsigned long)from);
     pthread_mutex_lock(&lock);
     for (int i = 0; i < 16; i++) if (mounts[i].kind && !strcmp(mounts[i].name, name)) { mounts[i].kind = M_FREE; pthread_mutex_unlock(&lock); return; }
     pthread_mutex_unlock(&lock);
-    BOTW_AOC_UNMOUNT(name) if (!runtime_romfs_unmount(name)) runtime_fail("unmount of unknown fs mount");
+    BOTW_AOC_UNMOUNT(name) if (!runtime_romfs_unmount(name)) {
+        fprintf(stderr, "[totk] fs unmount %s: not a mount of this game (save, cache, RomFS or add-on content)\n", name);
+        runtime_fail("unmount of unknown fs mount");
+    }
 }
 static unsigned commit(const char *name) {
     pthread_mutex_lock(&lock); int found = 0, save = 0;
