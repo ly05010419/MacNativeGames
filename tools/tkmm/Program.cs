@@ -13,6 +13,8 @@
 // the other. Of each option group the package's default options are taken (TKMM's own defaults: a required group with
 // none takes its first option). One line of JSON on stdout says what was merged; a failure is one line on stderr and
 // exit status 1, and no output folder.
+//
+//   tkmm_merge --check-enums     the values of every [Flags] enum the model libraries check strictly (MngEnumArrays.cs)
 using System.Text.Json.Nodes;
 using TkSharp.Core;
 using TkSharp.Core.Models;
@@ -64,6 +66,10 @@ internal static class Program
         // this program's one line of JSON, so their output goes nowhere (to stderr with TKMM_MERGE_TRACE=1).
         var stdout = Console.Out;
         Console.SetOut(Environment.GetEnvironmentVariable("TKMM_MERGE_TRACE") == "1" ? Console.Error : TextWriter.Null);
+        if (args is ["--check-enums"]) {   // build.py and the tests: every [Flags] enum a model's strict checks can meet lists its values (#2551)
+            return MngEnumArrays.Check(stdout);
+        }
+        GC.KeepAlive(MngEnumArrays.Kept);
         string? romfs = null, image = null, cache = null, output = null, work = null, tables = null;
         List<string> packages = [];
         for (var i = 0; i < args.Length; i++) {

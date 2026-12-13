@@ -365,6 +365,33 @@ class Program(unittest.TestCase):
             self.assertIn('tkmm_merge: InvalidDataException: not a RomFS index', run.stderr)
             self.assertFalse((Path(d) / 'out').exists())
 
+    def test_every_flags_enum_of_the_model_libraries_lists_its_values(self):
+        """#2551: Syroot.BinaryData checks a [Flags] value it reads or writes strictly that is not one named value with
+        Enum.GetValues, which this NativeAOT program can do only for an enum whose array type it names (MngEnumArrays.cs).
+        Without it a model with both of its shape's flags set could not be saved (TkSharp saves a model it changed, as when
+        a 1.2.1 package's materials are brought to 1.4.3) and Weapons of Legend Redux did not merge:
+        "'BfresLibrary.ShapeFlags[]' is missing native code or metadata". The program checks every such enum itself."""
+        run = subprocess.run([str(PROGRAM), '--check-enums'], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        result = json.loads(run.stdout)
+        self.assertGreaterEqual(result['checked'], 10, result)     # BfresLibrary's nine and Bntx's AccessFlags (2026-12-14)
+        self.assertEqual(result['missing'], [], result)
+
+    def test_the_build_checks_the_enums_before_it_copies_the_program(self):
+        """A rebuild (another TkSharp, another BfresLibrary) cannot bring the failure back unseen: build.py compiles
+        MngEnumArrays.cs and stops before copying a program whose --check-enums fails."""
+        build = (REPO / 'tools/tkmm/build.py').read_text()
+        self.assertIn("'MngEnumArrays.cs'", build)
+        self.assertIn("'--check-enums'", build)
+        self.assertLess(build.index("'--check-enums'"), build.index('shutil.copy2(built, OUT)'))
+        self.assertIn('MngEnumArrays.Check(stdout)', (REPO / 'tools/tkmm/Program.cs').read_text())
+
+    def test_the_notice_names_every_source_file(self):
+        """The program is AGPL as a whole: its corresponding source table names every source file of tools/tkmm."""
+        notice = (PROGRAM.parent / 'NOTICE.md').read_text()
+        for source in sorted((REPO / 'tools/tkmm').glob('*.cs')) + [REPO / 'tools/tkmm/TkmmMerge.csproj']:
+            self.assertIn(f'{source.name}`', notice)
+
 
 @unittest.skipUnless(os.environ.get('MNG_TKMM_TEST_PACKAGE') and (APP / 'Contents/Resources/totk/extracted/v143/romfs/runtime-index.bin').is_file(),
                      'MNG_TKMM_TEST_PACKAGE (a .tkcl) and an installed Tears of the Kingdom 1.4.3 app')

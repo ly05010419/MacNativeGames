@@ -12,7 +12,7 @@ The program is built by `python3 tools/tkmm/build.py` (NativeAOT, osx-arm64) fro
 
 | Part | Source | License |
 |---|---|---|
-| `tools/tkmm/Program.cs`, `MngRom.cs`, `MngMals.cs`, `MngTables.cs`, `TkmmMerge.csproj`, `no_game_data.targets`, `build.py` | this repository | MIT (as the repository); AGPL-3.0-or-later in this combined program |
+| `tools/tkmm/Program.cs`, `MngRom.cs`, `MngMals.cs`, `MngEnumArrays.cs`, `MngTables.cs`, `TkmmMerge.csproj`, `no_game_data.targets`, `build.py` | this repository | MIT (as the repository); AGPL-3.0-or-later in this combined program |
 | TkSharp | [TKMM-Team/TkSharp](https://github.com/TKMM-Team/TkSharp) at `7e90148826d293cd79d92bdcc8decb7beb078cb7` (`tools/deps/pins.py` DEV_SOURCES) | MIT (`TkSharp.LICENSE`) |
 | Tkmm.BymlLibrary 1.2.3 | [TKMM-Team/Tkmm.BymlLibrary](https://github.com/TKMM-Team/Tkmm.BymlLibrary) at `6f6ac2d38410d8e797262b7132fde08982938e53` | AGPL-3.0-or-later |
 | SarcLibrary 3.3.4 | [EPD-Libraries/SarcLibrary](https://github.com/EPD-Libraries/SarcLibrary) at `7d1b8679273b20f36bcde3df517055cf9928e0da` | AGPL-3.0-or-later |
