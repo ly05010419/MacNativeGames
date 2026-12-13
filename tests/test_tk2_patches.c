@@ -47,12 +47,15 @@ static const struct { uint64_t off; uint32_t original; } SITES[] = {
        ratio two words on (str s0, [x<n>, #0xb0]), which stays */
     {0x6e0748, 0xbd414260}, {0xc3d56c, 0xbd406ac0}, {0x2085338, 0x1e211800}, {0x25fd2ac, 0x1e211800},
     {0x6e0750, 0xbd00b280}, {0xc3d574, 0xbd00b2e0}, {0x208533c, 0xbd00b100}, {0x25fd2b0, 0xbd00b100},
+    /* the swapchain's size (tk2_canvas.h patch_canvas): mov x8, #3840; movk x8, #2160, lsl #32; the store it feeds */
+    {0xc0b22c, 0xd281e008}, {0xc0b230, 0xf2c10e08}, {0xc0b234, 0xf8014288},
 };
 enum { STEP_SITES = 12, BOUNCE_SITES = 3, FADE_SITES = 8, CANVAS_SITES = 11, CANVAS_BRANCHES = 3, ASPECT_SITES = 8,
        ASPECT_BRANCHES = 4, FADE_VENEER = BLOCK + 32, CANVAS_OWN = BLOCK + 112, CANVAS_CHECK = BLOCK + 144,
        CANVAS_PUBLISH = BLOCK + 208, CANVAS_END = BLOCK + 256, ASPECT_STUBS = BLOCK + 256, ASPECT_STUB_BYTES = 32,
        ASPECT_RATIO = 56 /* the ratio's float on the data page */ };
-enum { CANVAS_FROM = STEP_SITES + BOUNCE_SITES + FADE_SITES, ASPECT_FROM = CANVAS_FROM + CANVAS_SITES };
+enum { CANVAS_FROM = STEP_SITES + BOUNCE_SITES + FADE_SITES, ASPECT_FROM = CANVAS_FROM + CANVAS_SITES,
+       SWAP_FROM = ASPECT_FROM + ASPECT_SITES, SWAP_SITES = 3 };
 
 /* The graphics layer's MetalFX flags (nvn_mtl.m), which the resolution modes set. */
 static int mfx_output_flag, mfx_upscale_flag, mfx_target_flag;
@@ -375,7 +378,8 @@ static void expect_mode(int mode, unsigned own_w, unsigned own_h, const char *wh
    window's size up to the heaps'. Back to the game's own size after other sizes gives the size the game set (run
    r1-res gave the previous request, 3840x2160); a size the game sets itself later is followed when its own is picked
    and kept underneath a picked size. */
-static void check_resolution(int four_k) {
+static void check_resolution(int big) {   /* 0: the game's own heaps; 1: the 3840x2160 heap overlay; 2: the 5120x2880 one (native 5K) */
+    const int four_k = big >= 1, five_k = big == 2;
     unsigned w = 0, h = 0, mw = 0, mh = 0;
     CHECK(runtime_output_modes() == 0, "modes before the game set its canvas: %#x", runtime_output_modes());
     CHECK(!runtime_output_mode_set(OUTPUT_MODE_NATIVE) && !runtime_output_mode_set(OUTPUT_MODE_OFF), "a mode set before the game set its canvas");
@@ -388,7 +392,7 @@ static void check_resolution(int four_k) {
     expect_mode(OUTPUT_MODE_OFF, 2048, 1152, "nothing picked");
     const int want = 1 << OUTPUT_MODE_OFF | 1 << OUTPUT_MODE_METALFX | 1 << OUTPUT_MODE_720P | 1 << OUTPUT_MODE_720P_METALFX |
                      1 << OUTPUT_MODE_NATIVE | 1 << OUTPUT_MODE_NATIVE_METALFX |
-                     (four_k ? 1 << OUTPUT_MODE_NATIVE_4K | 1 << OUTPUT_MODE_4K_TO_5K_METALFX : 0);
+                     (four_k ? 1 << OUTPUT_MODE_NATIVE_4K | 1 << OUTPUT_MODE_4K_TO_5K_METALFX : 0) | (five_k ? 1 << OUTPUT_MODE_NATIVE_5K : 0);
     CHECK(runtime_output_modes() == want, "modes %#x, want %#x", runtime_output_modes(), want);
 
     CHECK(runtime_output_mode_set(OUTPUT_MODE_NATIVE) && page_u64(32) == pack(2560, 1440) && !mfx_output_flag && !mfx_upscale_flag,
@@ -423,7 +427,18 @@ static void check_resolution(int four_k) {
     expect_frame(2048, 1152, 1, "back to the game's own after other sizes (r1-res)");
     expect_mode(OUTPUT_MODE_OFF, 2048, 1152, "back to the game's own");
     CHECK(!mfx_target_flag, "the game's own after 4K to 5K: target %#x", mfx_target_flag);
-    CHECK(!runtime_output_mode_set(OUTPUT_MODE_NATIVE_5K), "native 5K offered (the swapchain stays 3840x2160, run f2-n5k)");
+    /* the swapchain is made 5120x2880 only with the 5K overlay, as 1.4.3's patch_output_res; else it stays the game's */
+    if (five_k) CHECK(word_at(0xc0b22c) == 0xd2828008 && word_at(0xc0b230) == 0xf2c16808 && word_at(0xc0b234) == 0xf8014288,
+                      "swapchain words %08x %08x", word_at(0xc0b22c), word_at(0xc0b230));
+    else check_unchanged(SWAP_FROM, SWAP_FROM + SWAP_SITES, "the swapchain");
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_NATIVE_5K) == five_k, "native 5K offered: %d", !five_k);
+    if (five_k) {
+        CHECK(page_u64(32) == pack(5120, 2880) && !mfx_target_flag && !mfx_output_flag, "native 5K: request %#llx", (unsigned long long)page_u64(32));
+        expect_frame(5120, 2880, 1, "native 5K");
+        expect_mode(OUTPUT_MODE_NATIVE_5K, 2048, 1152, "native 5K");
+        CHECK(runtime_output_mode_set(OUTPUT_MODE_OFF), "the game's own after native 5K");
+        expect_frame(2048, 1152, 1, "the game's own after native 5K");
+    }
 
     game_set_canvas(1920, 1080);   /* the game's mode change (main+0x60f2fc) while its own size is picked */
     expect_frame(1920, 1080, 1, "a size the game sets itself, its own picked");
@@ -460,14 +475,15 @@ static void check_resolution(int four_k) {
     cfg_flags_set(cfg_flags() & ~(1u << 4));
     expect_frame(2560, 1440, 1, "2K once the scaled output is over");
 
-    CHECK(runtime_output_canvas_max(&mw, &mh) && mw == (four_k ? 3840u : 2560u) && mh == (four_k ? 2160u : 1440u),
+    CHECK(runtime_output_canvas_max(&mw, &mh) && mw == (five_k ? 5120u : four_k ? 3840u : 2560u) && mh == (five_k ? 2880u : four_k ? 2160u : 1440u),
           "window canvas at most %ux%u", mw, mh);
     CHECK(runtime_output_canvas_set(1600, 900) && page_u64(32) == pack(1600, 900) && !mfx_output_flag, "the window's 1600x900");
     expect_frame(1600, 900, 1, "the window's 1600x900");
     CHECK(runtime_output_mode() == -1, "the window's 1600x900: mode %d", runtime_output_mode());
     CHECK(!runtime_output_canvas_set(mw + 16, mh) && !runtime_output_canvas_set(320, 180), "a canvas outside 640x360..%ux%u", mw, mh);
     CHECK(runtime_output_res(&w, &h) && w == mw && h == mh, "capacity %ux%u", w, h);
-    CHECK(runtime_output_res_extra_bytes() == (four_k ? 536576ULL << 10 : 0), "pool grows by %llu bytes",
+    const char *kib = getenv("TK2_TEST_EXTRA_KIB");   /* the overlay.json's extra_kib the test wrote */
+    CHECK(runtime_output_res_extra_bytes() == (four_k ? strtoull(kib ? kib : "536576", NULL, 10) << 10 : 0), "pool grows by %llu bytes",
           (unsigned long long)runtime_output_res_extra_bytes());
 }
 
@@ -555,6 +571,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "tail-in-use")) m.base[BLOCK + 40] = 1;
     if (!strcmp(mode, "canvas-tail-in-use")) m.base[CANVAS_PUBLISH + 20] = 1;
     if (!strcmp(mode, "mismatch-setter")) memcpy(m.base + 0x6104f4, &odd, 4);
+    if (!strcmp(mode, "mismatch-swapchain")) memcpy(m.base + 0xc0b230, &odd, 4);
     if (!strcmp(mode, "mismatch-aspect")) memcpy(m.base + 0x208533c, &odd, 4);
     if (!strcmp(mode, "aspect-tail-in-use")) m.base[ASPECT_STUBS + 3 * ASPECT_STUB_BYTES + 8] = 1;
     if (!strcmp(mode, "mismatch-effects")) memcpy(m.base + EFFECT_SUN, &odd, 4);
@@ -604,7 +621,7 @@ int main(int argc, char **argv) {
         check_bounce();
         check_fade();
         check_canvas();
-        check_resolution(!strcmp(mode, "overlay"));
+        check_resolution(!strcmp(mode, "overlay5k") ? 2 : !strcmp(mode, "overlay"));
         check_aspect(0);
         check_aspect_ratios();
         check_effects();

@@ -18,8 +18,7 @@ compiled without game files against a module image laid out as the NS2 main that
   previous request back as the game's own), a size the game sets later followed or kept under a pick, and the scaled
   output (flags bit 4) left to the game. The modes the panel gets: nothing before the game set its canvas, then its own
   2048x1152, 720p and 2K (with MetalFX as on 1.4.3), and 4K and 4K + MetalFX to 5K (1.4.3's picture_4k_to_5k: the 4K
-  canvas, MetalFX to a fixed 5120x2880; native 5K is not offered, the swapchain stays 3840x2160, run f2-n5k) only
-  with the 3840x2160 heap overlay build_app.py makes (the
+  canvas, MetalFX to a fixed 5120x2880) only with the 3840x2160 heap overlay build_app.py makes (the
   game's own heaps crashed above 2560x1440; with the overlay its 4K canvas ran, run i4-canvas), whose extra_kib grows
   the application pool.
 - The settings panel's aspect ratio (aspect_patch.h through tk2_patches.h patch_aspect, as on 1.4.3; same user question,
@@ -51,6 +50,7 @@ ASPECT_LINE = ('Tears of the Kingdom NS2 aspect ratio: the settings panel picks 
                '4 site(s), vertical view kept below 16:9')
 OVERLAY_SCRIPT = TOTK / 'scripts/make_output_res_overlay.py'
 TK2_4K_EXTRA_KIB = 536576   # make_output_res_overlay.py --version tk2 3840x2160 (run i4-canvas, 2026-12-11)
+TK2_5K_EXTRA_KIB = 1118208  # make_output_res_overlay.py --version tk2 5120x2880 (the same formula, 6.25 times the pixels)
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'the runtime builds on macOS')
@@ -122,7 +122,8 @@ class Tk2Patches(unittest.TestCase):
         self.assertIn('TOTK_ASPECT must be <w>:<h>, <w>x<h> or a ratio between 0.5 and 8', result.stdout)
 
     def overlay(self, sizes=(('3840x2160', TK2_4K_EXTRA_KIB),), **record):
-        """A folder of heap overlays, each overlay.json written as make_output_res_overlay.py writes it."""
+        """A folder of heap overlays (3840x2160, and 5120x2880 for native 5K), each overlay.json written as
+        make_output_res_overlay.py writes it."""
         root = Path(tempfile.mkdtemp(dir=self.directory.name))
         for size, kib in sizes:
             (root / size).mkdir()
@@ -140,6 +141,24 @@ class Tk2Patches(unittest.TestCase):
         result = self.assert_passes('patch', TOTK_ROMFS_PATCHES_OUT=self.overlay(version='dkb'))
         self.assertIn('is not a tk2 heap overlay; the game\'s own heaps', result.stderr)
 
+    def test_native_5k_with_its_heap_overlay(self):
+        """build_app.py --native-5k adds the 5120x2880 overlay beside the 4K one: the panel then offers native 5K too, the
+        pool grows by the 5K overlay's extra_kib (romfs.c loads the capacity's folder), and 4K and 4K + MetalFX to 5K
+        stay. As on 1.4.3, native 5K is the Mac's only."""
+        result = self.assert_passes('overlay5k', TK2_TEST_EXTRA_KIB=str(TK2_5K_EXTRA_KIB), TOTK_ROMFS_PATCHES_OUT=self.overlay(
+            (('3840x2160', TK2_4K_EXTRA_KIB), ('5120x2880', TK2_5K_EXTRA_KIB))))
+        self.assertIn('resolution: up to 5120x2880 (the 5120x2880 heap overlay)', result.stderr)
+        self.assertIn('swapchain 5120x2880 (the largest canvas)', result.stderr)
+
+    def test_the_swapchain_code_is_checked(self):
+        """With the 5K overlay the game's display size is rewritten (main+0xc0b22c / 0xc0b230): a word that differs stops
+        the game; with only the 4K one those words are not read."""
+        overlays = self.overlay((('3840x2160', TK2_4K_EXTRA_KIB), ('5120x2880', TK2_5K_EXTRA_KIB)))
+        result = self.run_mode('mismatch-swapchain', TOTK_ROMFS_PATCHES_OUT=overlays)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn('the display-size code differs from the verified program', result.stdout)
+        self.assertNotIn('swapchain', self.assert_passes('overlay', TOTK_ROMFS_PATCHES_OUT=self.overlay()).stderr)
+
     def test_the_overlay_script_writes_what_the_runtime_reads(self):
         """The runtime reads "version" and "extra_kib" from the overlay.json the script writes (json.dumps, indent 2),
         and the script's tk2 heaps grow by the 1.4.3 formula over the game's own 2048x1152: 536576 KiB for 4K."""
@@ -152,6 +171,7 @@ class Tk2Patches(unittest.TestCase):
         space = dict(math=math, BASE_W=2048, BASE_H=1152, DTA_KIB=212992, SCENE_W=1600, SCENE_H=900)
         exec(compile(ast.Module([function], []), str(OVERLAY_SCRIPT), 'exec'), space)
         self.assertEqual(space['extra_kib'](3840, 2160), TK2_4K_EXTRA_KIB)
+        self.assertEqual(space['extra_kib'](5120, 2880), TK2_5K_EXTRA_KIB)
         self.assertEqual(space['extra_kib'](2048, 1152), 0)
 
     def test_the_switches_leave_the_game_as_shipped(self):

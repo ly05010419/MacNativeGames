@@ -52,11 +52,12 @@ static _Atomic uint64_t *tk2_page_word(unsigned off) {
 }
 static uint64_t tk2_page_load(unsigned off) { _Atomic uint64_t *p = tk2_page_word(off); return p ? atomic_load(p) : 0; }
 
-/* The heap overlay of a 3840x2160 canvas the build made (romfs.c loads <romfs-patches-out>/<w>x<h> when the pool grows):
-   its overlay.json says how many KiB it added, so the pool grows by exactly that. */
-static uint64_t tk2_overlay_kib(const char *dir) {
+/* The heap overlay of a 3840x2160 or (native 5K, build_app.py --native-5k) 5120x2880 canvas the build made (romfs.c
+   loads <romfs-patches-out>/<w>x<h>, the capacity's, when the pool grows): its overlay.json says how many KiB it added,
+   so the pool grows by exactly that. */
+static uint64_t tk2_overlay_kib(const char *dir, const char *size) {
     char path[4096], text[2048];
-    if (snprintf(path, sizeof path, "%s/3840x2160/overlay.json", dir) >= (int)sizeof path) return 0;
+    if (snprintf(path, sizeof path, "%s/%s/overlay.json", dir, size) >= (int)sizeof path) return 0;
     FILE *f = fopen(path, "r");
     if (!f) return 0;
     size_t n = fread(text, 1, sizeof text - 1, f); fclose(f); text[n] = 0;
@@ -69,10 +70,16 @@ static void tk2_capacity_decide(void) {
     if (e && !strcmp(e, "0")) { fprintf(stderr, "[totk] Tears of the Kingdom NS2 resolution: the game's own (TOTK_OUTPUT_RES=0)\n"); return; }
     tk2_cap_w = TK2_HEAP_W; tk2_cap_h = TK2_HEAP_H;
     const char *out = getenv("TOTK_ROMFS_PATCHES_OUT");
-    uint64_t kib = tk2_overlay_kib(out && *out ? out : "extracted/tk2/romfs-patches-out");
-    if (kib) { tk2_cap_w = 3840; tk2_cap_h = 2160; tk2_extra_bytes = kib << 10; }
+    const char *dir = out && *out ? out : "extracted/tk2/romfs-patches-out";
+    uint64_t kib = 0;
+#if TARGET_OS_OSX   /* native 5K: Mac only, as 1.4.3's */
+    if ((kib = tk2_overlay_kib(dir, "5120x2880"))) { tk2_cap_w = 5120; tk2_cap_h = 2880; }
+#endif
+    if (!kib && (kib = tk2_overlay_kib(dir, "3840x2160"))) { tk2_cap_w = 3840; tk2_cap_h = 2160; }
+    tk2_extra_bytes = kib << 10;
     fprintf(stderr, "[totk] Tears of the Kingdom NS2 resolution: up to %ux%u (%s)\n", tk2_cap_w, tk2_cap_h,
-            kib ? "the 3840x2160 heap overlay" : "the game's own heaps; no 3840x2160 heap overlay in this app");
+            !kib ? "the game's own heaps; no 3840x2160 heap overlay in this app" :
+            tk2_cap_w == 5120 ? "the 5120x2880 heap overlay" : "the 3840x2160 heap overlay");
 }
 static void tk2_capacity(unsigned *w, unsigned *h) { pthread_once(&tk2_cap_once, tk2_capacity_decide); *w = tk2_cap_w; *h = tk2_cap_h; }
 
@@ -150,6 +157,21 @@ static void patch_canvas(Module *m, uint64_t block) {
     atomic_store((_Atomic uint64_t *)(void *)(page + TK2_PAGE_REQUEST), 0);
     atomic_store((_Atomic uint64_t *)(void *)(page + TK2_PAGE_OWN), 0);
     tk2_write(m, words, 3);   /* the three branches; the other words are only checked */
+    /* The swapchain as large as the largest canvas, as 1.4.3's patch_output_res (its main+0xbdb578 / 0xbdb584, 1920x1080):
+       the game packs its display size, 3840x2160, at main+0xc0b22c / 0xc0b230 into the start's configuration (+0x14), which
+       becomes the configuration's +0x9c / +0xa0, then the two window textures (main+0x10835a8, run s2-sizechain). Only for
+       a capacity above it, the 5K overlay's 5120x2880: a 5120x2880 canvas in the 3840x2160 swapchain drew, but every
+       present was refused ("出图裁切越界 5120x2880 / 3840x2160", run f2-n5k). The game's own canvas keeps its size. */
+    if ((uint64_t)cw * ch > 3840ull * 2160) {
+        const Tk2Word swap[] = {
+            {0xc0b22c, 0xd281e008 /* mov x8, #3840 */, 0xd2800008 | cw << 5},
+            {0xc0b230, 0xf2c10e08 /* movk x8, #2160, lsl #32 */, 0xf2c00008 | ch << 5},
+            {0xc0b234, 0xf8014288 /* stur x8, [x20, #0x14]: kept */, 0xf8014288},
+        };
+        tk2_check(m, swap, 3, "Tears of the Kingdom NS2: the display-size code differs from the verified program");
+        tk2_write(m, swap, 2);
+        fprintf(stderr, "[totk] Tears of the Kingdom NS2: swapchain %ux%u (the largest canvas)\n", cw, ch);
+    }
     atomic_store(&tk2_canvas_page, page);
     fprintf(stderr, "[totk] Tears of the Kingdom NS2 canvas: the settings panel picks it up to %ux%u; veneers main+%#llx, main+%#llx, main+%#llx\n",
             cw, ch, (unsigned long long)own, (unsigned long long)check, (unsigned long long)publish);
@@ -188,8 +210,7 @@ static int tk2_mode_size(int mode, unsigned *w, unsigned *h) {
     if (mode == OUTPUT_MODE_720P || mode == OUTPUT_MODE_720P_METALFX) { *w = 1280; *h = 720; return 1; }
     if (mode == OUTPUT_MODE_NATIVE || mode == OUTPUT_MODE_NATIVE_METALFX) { *w = 2560; *h = 1440; return 1; }
     if (mode == OUTPUT_MODE_NATIVE_4K && cw >= 3840 && ch >= 2160) { *w = 3840; *h = 2160; return 1; }
-    /* Native 5K is not offered: the game's swapchain stays 3840x2160 (its display settings), and a 5120x2880 canvas
-       with a 5K heap overlay drew but never reached the window ("出图裁切越界 5120x2880 / 3840x2160", run f2-n5k). */
+    if (mode == OUTPUT_MODE_NATIVE_5K && cw >= 5120 && ch >= 2880) { *w = 5120; *h = 2880; return 1; }   /* the 5K overlay and swapchain */
 #if TARGET_OS_OSX   /* 4K + MetalFX to 5K: Mac only, as 1.4.3's picture_4k_to_5k_available; the 4K canvas, MetalFX to 5120x2880 */
     if (mode == OUTPUT_MODE_4K_TO_5K_METALFX && cw >= 3840 && ch >= 2160) { *w = 3840; *h = 2160; return 1; }
 #endif
@@ -216,7 +237,7 @@ int runtime_output_modes(void) {
     if (!tk2_page_load(TK2_PAGE_OWN)) return 0;   /* not before the game has set its own canvas */
     int modes = 0;
     static const int all[] = {OUTPUT_MODE_OFF, OUTPUT_MODE_METALFX, OUTPUT_MODE_720P, OUTPUT_MODE_720P_METALFX,
-                              OUTPUT_MODE_NATIVE, OUTPUT_MODE_NATIVE_METALFX, OUTPUT_MODE_NATIVE_4K, OUTPUT_MODE_4K_TO_5K_METALFX};
+                              OUTPUT_MODE_NATIVE, OUTPUT_MODE_NATIVE_METALFX, OUTPUT_MODE_NATIVE_4K, OUTPUT_MODE_4K_TO_5K_METALFX, OUTPUT_MODE_NATIVE_5K};
     for (unsigned i = 0; i < sizeof all / sizeof *all; i++) { unsigned w, h; if (tk2_mode_size(all[i], &w, &h)) modes |= 1 << all[i]; }
     return modes;
 }
@@ -226,11 +247,12 @@ int runtime_output_mode(void) {
     int mfx = mfxup_output_enabled();
     if (want <= TK2_REQUEST_OWN) return !tk2_page_load(TK2_PAGE_OWN) ? -1 : mfx ? OUTPUT_MODE_METALFX : OUTPUT_MODE_OFF;
     /* a picked size first: one that is also the game's own is still the size picked */
-    static const int all[] = {OUTPUT_MODE_720P, OUTPUT_MODE_NATIVE, OUTPUT_MODE_NATIVE_4K, OUTPUT_MODE_OFF};
+    static const int all[] = {OUTPUT_MODE_720P, OUTPUT_MODE_NATIVE, OUTPUT_MODE_NATIVE_4K, OUTPUT_MODE_NATIVE_5K, OUTPUT_MODE_OFF};
     for (unsigned i = 0; i < sizeof all / sizeof *all; i++) {
         unsigned w, h;
         if (!tk2_mode_size(all[i], &w, &h) || tk2_pack(w, h) != now) continue;
         if (all[i] == OUTPUT_MODE_NATIVE_4K) return atomic_load(&tk2_out_5k) ? OUTPUT_MODE_4K_TO_5K_METALFX : OUTPUT_MODE_NATIVE_4K;
+        if (all[i] == OUTPUT_MODE_NATIVE_5K) return OUTPUT_MODE_NATIVE_5K;
         return mfx ? (all[i] == OUTPUT_MODE_OFF ? OUTPUT_MODE_METALFX : all[i] == OUTPUT_MODE_720P ? OUTPUT_MODE_720P_METALFX : OUTPUT_MODE_NATIVE_METALFX) : all[i];
     }
     return -1;   /* a size no mode has (自适应窗口分辨率) */

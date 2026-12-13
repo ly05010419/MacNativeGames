@@ -1253,7 +1253,7 @@ def native_5k_default(memory=None):
 
 def native_5k_enabled(platform, version, requested=None, native_4k=None):
     """The build's capability, not its selected resolution. Explicit choices take priority over memory."""
-    if platform != 'macos' or version not in ('v143', 'botw160', 'botw190'):
+    if platform != 'macos' or version not in ('v143', 'botw160', 'botw190', 'tk2'):   # tk2: the NS2 Edition (main_ns2)
         return False
     if requested is not None:
         return requested
@@ -3149,7 +3149,16 @@ def main_ns2(args, dump):
     ns2_shared_fonts(tree / 'extracted/firmware/shared-fonts', shared_fonts)
     step_code_ns2(tree, dump, g, env, logs, app=out if out.suffix == '.app' else None)
     step_aoc_ns2(tree, dump, g, logs)
-    for size in NS2_OUTPUT_OVERLAYS.get(v, ()):
+    sizes = NS2_OUTPUT_OVERLAYS.get(v, ())
+    if v == 'tk2':   # native 5K as on 1.4.3 (tk2_canvas.h): with --native-5k, or by default on 32 GB-plus Macs
+        remove_large_output_overlays(tree, v)   # an earlier build's 5K overlay would still be read without the option
+        if native_5k_enabled(args.platform, v, args.native_5k):
+            sizes += ('5120x2880',)
+        say('native 5K: ' + ('on (a 5120x2880 canvas)' if '5120x2880' in sizes else 'off')
+            + (' (automatic with 32 GB or more; --native-5k / --no-native-5k decide)' if args.native_5k is None else ''))
+    elif args.native_5k:
+        raise BuildError(f'--native-5k is not available for {app_name}')
+    for size in sizes:
         run([py, 'scripts/make_output_res_overlay.py', size, '--version', v],
             logs / f'output_res_overlay-{v}-{size}.log', cwd=tree, env=env)
     # a Switch 2 dump has no Control data: an original icon, the game's name on its colours, never Nintendo's image (user
@@ -3540,7 +3549,7 @@ def parse_args(argv):
                          'reserves its swapchain and texture heaps for 4K (about 1.4 GiB more memory, whatever is shown). '
                          'On by default on a Mac with 16 GB of memory or more; --no-native-4k turns it off')
     ap.add_argument('--native-5k', action=argparse.BooleanOptionalAction, default=None,
-                    help='Mac, Tears of the Kingdom 1.4.3 and Breath of the Wild 1.6.0 / 1.9.0: include native 5120x2880 canvas, UI and scene, plus the 4K modes; '
+                    help='Mac, Tears of the Kingdom 1.4.3 (and its Nintendo Switch 2 Edition) and Breath of the Wild 1.6.0 / 1.9.0: include native 5120x2880 canvas, UI and scene, plus the 4K modes; '
                          'on by default with 32 GB of memory or more. --no-native-5k leaves it out. '
                          'Reserves the larger game heaps at every start, whatever resolution is selected')
     ap.add_argument('--vr', action='store_true',

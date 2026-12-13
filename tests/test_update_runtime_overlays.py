@@ -120,7 +120,19 @@ class Ns2Overlays(unittest.TestCase):
         self.assertEqual(update_runtime.build_app.NS2_OUTPUT_OVERLAYS['tk2'], ('3840x2160',))
         self.assertEqual(update_runtime.build_app.NS2_OUTPUT_OVERLAYS['dkb'], ('2560x1440', '3840x2160'))
         source = (ROOT / 'build_app.py').read_text()
-        self.assertIn("for size in NS2_OUTPUT_OVERLAYS.get(v, ()):", source)
+        self.assertIn("sizes = NS2_OUTPUT_OVERLAYS.get(v, ())", source)
+        self.assertIn("for size in sizes:", source)
+
+    def test_native_5k_of_the_edition_is_the_builds_choice(self):
+        """tk2's 5120x2880 overlay comes only from a full build with native 5K (--native-5k, or 32 GB-plus by default);
+        the build first removes an earlier one, and an express update neither makes nor removes it (the table has 4K)."""
+        source = (ROOT / 'build_app.py').read_text()
+        block = source[source.index("    sizes = NS2_OUTPUT_OVERLAYS.get(v, ())"):source.index("    for size in sizes:")]
+        for text in ("if v == 'tk2':", 'remove_large_output_overlays(tree, v)', 'native_5k_enabled(args.platform, v, args.native_5k)',
+                     "sizes += ('5120x2880',)", "elif args.native_5k:"):
+            self.assertIn(text, block)
+        self.assertLess(block.index('remove_large_output_overlays'), block.index("sizes += ('5120x2880',)"))
+        self.assertNotIn('5120x2880', update_runtime.build_app.NS2_OUTPUT_OVERLAYS['tk2'])
 
 
 if __name__ == '__main__':
