@@ -165,6 +165,12 @@ NSString *totk_rt_dir(void) {
         for (NSString *from in totk_rt_carry_over(g_dir))
             LOG("[shader-cache] 本机的 %s 从上一个缓存目录接过来：%s（翻译链或翻译上下文变了；管线由 Metal 逐条核对，着色器变了的才重编）",
                 from.lastPathComponent.UTF8String, from.stringByDeletingLastPathComponent.lastPathComponent.UTF8String);
+        uint64_t stale_bytes = 0;
+        NSArray<NSString *> *stale = totk_rt_drop_stale_archives(g_dir, &stale_bytes);
+        if (stale.count)
+            LOG("[shader-cache] 删掉旧缓存目录里没人再读的管线存档 %lu 个（%.1f MB，第一个 %s/%s）：本目录有自己的，旧的不会再接过来",
+                (unsigned long)stale.count, stale_bytes / 1048576.0, stale[0].stringByDeletingLastPathComponent.lastPathComponent.UTF8String,
+                stale[0].lastPathComponent.UTF8String);
         const char *seedMode = getenv("TOTK_SHADER_SEED");
         if (!(seedMode && !strcmp(seedMode, "off"))) {
             NSError *error = nil;
