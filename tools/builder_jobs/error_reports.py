@@ -142,6 +142,22 @@ def parse_crash(text):
     return fields, output, report
 
 
+_HEADER_ONLY = ('program', 'why', 'time', 'owner', 'log', 'output')
+_REGISTER = re.compile(r'^x=', re.M)
+
+
+def crash_state(fields):
+    """What the game was doing (crash_log.h crash_put_state: uptime, thread, memory, the picture settings), as lines for
+    the top of the report the site shows."""
+    return ''.join(f'{k}: {v}\n' for k, v in fields.items() if k not in _HEADER_ONLY)
+
+
+def name_registers(report):
+    """The handlers print x0..x28 as 29 lines of "x=" in order: name them, so x21 need not be counted."""
+    count = iter(range(1 << 30))
+    return _REGISTER.sub(lambda m: f'x{next(count) % 29}=', report)
+
+
 _LOCATION = re.compile(r'^(?:[\w.-]+ offset=(?:0x)?[0-9a-f]+|[pl]c host \S+)', re.M)
 _SIGNAL = re.compile(r'\] signal=(?:0x)?([0-9a-f]+)')   # the games' own loaders print 0x…, the shared one not
 _FRAME = re.compile(r'^\d+\s+(\S+)\s+0x[0-9a-f]+ (\S+)', re.M)
@@ -181,6 +197,27 @@ def ips_location(ips):
             continue
         return f'{image} {symbol}' if symbol and not symbol.startswith('<') else f"{image}+0x{frame.get('imageOffset', 0):x}"
     return ''
+
+
+def ips_reason(ips):
+    """Why macOS ended the process, from its report: 'SIGABRT (EXC_CRASH): abort() called', 'SIGKILL (EXC_CRASH): JETSAM
+    per-process-limit', or ''. A crash without a crash file of our own would otherwise say only "ended by macOS"."""
+    try:
+        body = json.loads(ips.split('\n', 1)[1])
+    except (IndexError, ValueError):
+        return ''
+    if not isinstance(body, dict):
+        return ''
+    exc = body.get('exception') if isinstance(body.get('exception'), dict) else {}
+    what = ' '.join(x for x in (str(exc.get('signal') or ''), f"({exc['type']})" if exc.get('type') else '') if x)
+    why = []
+    for lines in (body.get('asi') or {}).values() if isinstance(body.get('asi'), dict) else ():
+        why += [str(line).strip() for line in lines if str(line).strip()] if isinstance(lines, list) else []
+    term = body.get('termination') if isinstance(body.get('termination'), dict) else {}
+    if not why and term:
+        why = [' '.join(str(term[k]) for k in ('namespace', 'indicator') if term.get(k))]
+    reason = '; '.join(w for w in why if w)[:160]
+    return f'{what}: {reason}' if what and reason else what or reason
 
 
 def ips_header(path):
@@ -244,12 +281,15 @@ def crash_body(path, ips_path=None, head=None, folder=None):
     ips = _read(ips_path) if ips_path else ''
     if not path:   # a crash only macOS saw: its report is the macOS one's exception and thread
         report = ips[:DETAIL_MAX]
+    state = crash_state(fields) if path else ''
     if path and why.startswith('exit'):   # a fatal exit that is no signal (exit-die, exit-fail, …): its reason is the
         lines = [line for line in output.rstrip().splitlines() if line.strip()]   # output's last line, printed before
         report = '\n'.join(lines[-80:]) + '\n' if lines else ''
         message = f"{why}: {lines[-1].strip() if lines else 'no reason printed'}"
     else:
-        message = crash_message(why, report) if path else f'{program} ended by macOS (no crash log)'
+        reason = ips_reason(ips) if not path else ''
+        message = crash_message(why, report) if path else (f'{program} ended by macOS: {reason} (no crash log)' if reason
+                                                           else f'{program} ended by macOS (no crash log)')
     where = ips_location(ips) if ips else ''
     if where and ' at ' not in message:
         message += f' at {where}'
@@ -259,7 +299,7 @@ def crash_body(path, ips_path=None, head=None, folder=None):
         'source': 'launcher', 'launcher': os.environ.get('MNG_LAUNCHER_VERSION', '')[:32],
         'app_version': str(head.get('app_version', ''))[:20], **machine,
         'message': clean(message),
-        'detail': clean(report[:DETAIL_MAX]), 'step': re.sub(r'[^0-9A-Za-z._-]', '_', program)[:80],
+        'detail': clean((state + name_registers(report))[:DETAIL_MAX]), 'step': re.sub(r'[^0-9A-Za-z._-]', '_', program)[:80],
         'step_log': clean(output[-OUTPUT_TAIL:]),
         **({'log_gz': packed(clean(whole))} if whole else {}),
         **({'ips_gz': packed(clean(ips))} if ips else {}),

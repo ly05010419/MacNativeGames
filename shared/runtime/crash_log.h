@@ -15,6 +15,11 @@
    the header and the log's path, and the report goes on into the log as before. Only open / write / read / fcntl / dup2
    run at the crash (async-signal-safe); the path is made at the start.
 
+   The header also says what the game was doing (2026-12-13, the site's first crash reports needed a second run to tell):
+   how long it had run, the crashing thread (name, id, main or not), the process's memory (footprint, its peak, the
+   Mac's free memory) and every graphics-*.txt setting the player picked (the folder of TOTK_CONTROLS, where all games
+   keep them). Only Mach calls, open / read and the thread's own name: nothing that allocates or locks.
+
    MNG Launcher sends each file once, with macOS's own report of the crash (the .ips in DiagnosticReports), unless the player
    turned crash reports off (tools/builder_jobs/crash_reports.py). Nothing here on iPhone / iPad. */
 #ifndef MNG_CRASH_LOG_H
@@ -27,6 +32,7 @@ static inline void crash_log_begin(const char *why) { (void)why; }
 #else
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -45,6 +51,16 @@ static char crash_dir[PATH_MAX];
 static char crash_log_file[PATH_MAX];     /* stderr's file with the log on */
 static char crash_program[64];
 static char crash_owner[32];            /* TOTK_SLOT_OWNER: a test run's crash is not sent (error_reports.py) */
+static char crash_settings[PATH_MAX];   /* the settings folder (TOTK_CONTROLS's), with a trailing slash */
+static uint64_t crash_started_ns;
+/* every graphics setting file the games write (settings panels, 2026-12-13 grep of games/ and shared/) */
+static const char *const crash_setting_files[] = {
+    "graphics-output.txt", "graphics-canvas.txt", "graphics-resolution.txt", "graphics-output-size.txt",
+    "graphics-window-res.txt", "graphics-aspect.txt", "graphics-overlay.txt", "graphics-frame.txt", "graphics-profile.txt",
+    "graphics-mfx-target.txt", "graphics-effects.txt", "graphics-lod.txt", "graphics-far.txt", "graphics-fov.txt",
+    "graphics-shadow.txt", "graphics-aniso.txt", "graphics-sharpen.txt", "graphics-aa-method.txt", "graphics-taa.txt",
+    "graphics-taa-mode.txt", "graphics-fxaa.txt", "graphics-fxaa-quality.txt", "graphics-smaa-quality.txt",
+    "graphics-dof.txt", "graphics-lut.txt", "graphics-fefw-render.txt", NULL};
 
 static void *crash_ring_reader(void *arg) {
     (void)arg;
@@ -78,6 +94,12 @@ static void crash_log_start(void) {
     snprintf(crash_program, sizeof crash_program, "%s", prog && *prog ? prog : "game");
     const char *owner = getenv("TOTK_SLOT_OWNER");
     snprintf(crash_owner, sizeof crash_owner, "%s", owner ? owner : "");
+    crash_started_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const char *controls = getenv("TOTK_CONTROLS"), *slash = controls ? strrchr(controls, '/') : NULL;
+    if (slash && (size_t)(slash - controls) + 2 < sizeof crash_settings) {
+        memcpy(crash_settings, controls, (size_t)(slash - controls) + 1);
+        crash_settings[slash - controls + 1] = 0;
+    }
     snprintf(crash_dir, sizeof crash_dir, "%s/Library", home);
     for (const char *const *d = (const char *const[]){"/Logs", "/MacNativeGames", "/crashes", NULL}; mkdir(crash_dir, 0755), *d; d++)
         strlcat(crash_dir, *d, sizeof crash_dir);
@@ -110,6 +132,45 @@ static void crash_put_u64(int fd, uint64_t v) {
     write(fd, b + n, sizeof b - (size_t)n);
 }
 
+/* "12.3" from a count of tenths */
+static void crash_put_tenths(int fd, uint64_t tenths) {
+    crash_put_u64(fd, tenths / 10); crash_put(fd, "."); crash_put_u64(fd, tenths % 10);
+}
+
+/* What the game was doing: header lines (key: value), read by error_reports.py and shown on the site. */
+static void crash_put_state(int fd) {
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (crash_started_ns && now > crash_started_ns) { crash_put(fd, "\nuptime: "); crash_put_tenths(fd, (now - crash_started_ns) / 100000000ull); crash_put(fd, " s"); }
+    char name[64] = {0}; uint64_t tid = 0;
+    pthread_getname_np(pthread_self(), name, sizeof name);
+    pthread_threadid_np(NULL, &tid);
+    crash_put(fd, "\nthread: "); crash_put(fd, name[0] ? name : "(no name)");
+    crash_put(fd, " (id "); crash_put_u64(fd, tid); crash_put(fd, pthread_main_np() ? ", main)" : ")");
+    task_vm_info_data_t vm; mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS) {
+        crash_put(fd, "\nmemory: footprint "); crash_put_u64(fd, vm.phys_footprint >> 20); crash_put(fd, " MB");
+        if (count >= TASK_VM_INFO_REV4_COUNT) { crash_put(fd, ", peak "); crash_put_u64(fd, vm.ledger_phys_footprint_peak >> 20); crash_put(fd, " MB"); }
+    }
+    vm_statistics64_data_t vs; mach_msg_type_number_t vc = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vs, &vc) == KERN_SUCCESS) {
+        crash_put(fd, ", Mac free "); crash_put_u64(fd, ((uint64_t)vs.free_count + vs.inactive_count) * vm_kernel_page_size >> 20); crash_put(fd, " MB");
+        crash_put(fd, ", compressed "); crash_put_u64(fd, (uint64_t)vs.compressor_page_count * vm_kernel_page_size >> 20); crash_put(fd, " MB");
+    }
+    if (!crash_settings[0]) return;
+    for (const char *const *s = crash_setting_files; *s; s++) {
+        char path[PATH_MAX], word[64]; size_t n = strlcpy(path, crash_settings, sizeof path);
+        if (n >= sizeof path || strlcat(path, *s, sizeof path) >= sizeof path) continue;
+        int f = open(path, O_RDONLY | O_CLOEXEC);
+        if (f < 0) continue;
+        ssize_t r = read(f, word, sizeof word - 1);
+        close(f);
+        if (r <= 0) continue;
+        word[r] = 0;
+        for (ssize_t i = 0; i < r; i++) if (word[i] == '\n' || word[i] == '\r') { word[i] = 0; break; }
+        crash_put(fd, "\nsetting "); crash_put(fd, *s); crash_put(fd, ": "); crash_put(fd, word);
+    }
+}
+
 static void crash_log_begin(const char *why) {
     static int begun;
     if (__atomic_fetch_add(&begun, 1, __ATOMIC_SEQ_CST) || !crash_dir[0]) return;
@@ -127,6 +188,7 @@ static void crash_log_begin(const char *why) {
     crash_put(fd, "\nwhy: "); crash_put(fd, why);
     crash_put(fd, "\ntime: "); crash_put_u64(fd, now);
     if (crash_owner[0]) { crash_put(fd, "\nowner: "); crash_put(fd, crash_owner); }
+    crash_put_state(fd);
     if (crash_log_file[0]) {   /* the log is on: the report goes on into it */
         crash_put(fd, "\nlog: "); crash_put(fd, crash_log_file); crash_put(fd, "\n");
         close(fd);

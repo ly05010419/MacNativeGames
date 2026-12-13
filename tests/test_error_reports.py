@@ -172,6 +172,22 @@ class Crashes(Base):
         self.assertTrue(body['detail'].startswith('[totk] signal='))
         self.assertIn('--- output ---\nboot\nworld\n--- crash ---\n[totk]', unpack(body['log_gz']))
 
+    def test_a_crash_only_macos_saw_names_its_reason(self):
+        """2026-12-13: the site said "TOTK2 ended by macOS (no crash log)" while the report it carried said SIGABRT,
+        abort() called: the reason macOS wrote goes into the message."""
+        body = lambda d: json.dumps({'app_name': 'TOTK2'}) + '\n' + json.dumps(d)
+        abort = body({'exception': {'type': 'EXC_CRASH', 'signal': 'SIGABRT'}, 'asi': {'libsystem_c.dylib': ['abort() called']}})
+        self.assertEqual(er.ips_reason(abort), 'SIGABRT (EXC_CRASH): abort() called')
+        killed = body({'exception': {'type': 'EXC_CRASH', 'signal': 'SIGKILL'},
+                       'termination': {'namespace': 'JETSAM', 'indicator': 'per-process-limit'}})
+        self.assertEqual(er.ips_reason(killed), 'SIGKILL (EXC_CRASH): JETSAM per-process-limit')
+        self.assertEqual(er.ips_reason('not json'), '')
+        path = self.diag / 'TOTK2-1.ips'
+        path.write_text(abort.replace('"TOTK2"}', '"TOTK2", "bundleID": "org.macnativegames.totk2"}', 1))
+        sender = Sender()
+        self.run_sender(sender)
+        self.assertEqual(sender.bodies[0]['message'], 'TOTK2 ended by macOS: SIGABRT (EXC_CRASH): abort() called (no crash log)')
+
     def test_where_macos_saw_it_when_the_report_has_no_offset(self):
         ips = (json.dumps({'app_name': 'TOTK2'}) + '\n' + json.dumps({'usedImages': [{'name': 'libsystem_kernel.dylib'}, {'name': 'libsystem_c.dylib'}, {'name': 'TOTK2'}],
                'threads': [{'frames': []}, {'triggered': True, 'frames': [{'imageIndex': 0, 'symbol': '__pthread_kill'}, {'imageIndex': 1, 'symbol': 'abort'},
@@ -229,7 +245,7 @@ class CrashLogHeader(Base):
     """A program built with crash_log.h, its output thrown away as a player's game's is, crashes: the crash file has
     the output (oldest first, the last 8 MiB of a longer one) and the report, and the sender reads it."""
 
-    def build(self, lines, owner=None):
+    def build(self, lines, owner=None, controls=None):
         src = self.tmp / 'crash.c'
         src.write_text(f'''#include "crash_log.h"
 #include <signal.h>
@@ -241,6 +257,7 @@ int main(void) {{
   for (int i = 0; i < {lines}; i++) printf("line %d of the game's output\\n", i);
   fprintf(stderr, "last words\\n");
   usleep(200000);
+  pthread_setname_np("GameWorker");
   signal(SIGSEGV, handler); raise(SIGSEGV); return 0; }}
 ''')
         exe = self.tmp / 'Crasher'
@@ -248,8 +265,9 @@ int main(void) {{
                         str(src), '-o', str(exe)], check=True, capture_output=True)
         home = self.tmp / 'home'
         home.mkdir()
-        env = {k: v for k, v in os.environ.items() if k != 'TOTK_SLOT_OWNER'}
-        r = subprocess.run([str(exe)], env={**env, 'HOME': str(home), **(owner and {'TOTK_SLOT_OWNER': owner} or {})},
+        env = {k: v for k, v in os.environ.items() if k not in ('TOTK_SLOT_OWNER', 'TOTK_CONTROLS')}
+        r = subprocess.run([str(exe)], env={**env, 'HOME': str(home), **(owner and {'TOTK_SLOT_OWNER': owner} or {}),
+                                            **(controls and {'TOTK_CONTROLS': str(controls)} or {})},
                            capture_output=True)
         self.assertLess(r.returncode, 0)   # died of its signal
         (found,) = (home / 'Library/Logs/MacNativeGames/crashes').iterdir()
@@ -263,6 +281,32 @@ int main(void) {{
         self.assertTrue(output.endswith('line 1999 of the game\'s output\nlast words\n'))
         self.assertTrue(report.startswith('[totk] signal='))
         self.assertEqual(er.crash_message('signal', report), 'signal 11 at main offset=00000000001a2b3c')
+
+    def test_the_state_the_game_was_in(self):
+        """2026-12-13: the first reports on the site needed another run to tell how long the game had run, which thread
+        crashed, its memory and the player's picture settings."""
+        data = self.tmp / 'data'
+        data.mkdir()
+        (data / 'graphics-output.txt').write_text('10\n')
+        (data / 'graphics-aspect.txt').write_text('21:9')
+        fields, _, report = er.parse_crash(self.build(10, controls=data / 'controls.txt').read_text())
+        self.assertRegex(fields['uptime'], r'^\d+\.\d s$')
+        self.assertRegex(fields['thread'], r'^GameWorker \(id \d+, main\)$')
+        self.assertRegex(fields['memory'], r'^footprint \d+ MB, peak \d+ MB, Mac free \d+ MB, compressed \d+ MB$')
+        self.assertEqual((fields['setting graphics-output.txt'], fields['setting graphics-aspect.txt']), ('10', '21:9'))
+        self.assertNotIn('setting graphics-fov.txt', fields)
+        state = er.crash_state(fields)
+        self.assertTrue(state.startswith('uptime: '))
+        self.assertIn('setting graphics-output.txt: 10\n', state)
+        self.assertNotIn('program:', state)
+
+    def test_registers_are_named(self):
+        report = '[totk] signal=0xb\npc=0x1\nmain offset=0x2\n' + ''.join(f'x=0x{i:x}\n' for i in range(29)) + 'sp=0x9\nframe lr=0x3\n'
+        named = er.name_registers(report)
+        self.assertIn('\nx0=0x0\nx1=0x1\n', named)
+        self.assertIn('\nx28=0x1c\nsp=0x9\n', named)
+        self.assertNotIn('\nx=', named)
+        self.assertEqual(er.name_registers('x=0x1\n'), 'x0=0x1\n')
 
     def test_a_test_run_is_marked(self):
         fields, _, _ = er.parse_crash(self.build(10, owner='claude').read_text())
