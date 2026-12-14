@@ -140,7 +140,8 @@ static void triggers_off(void) {
    closes (frontend.m): its _exit skips atexit, and a save can keep the game running a while after it. */
 void runtime_triggers_release(void) { if (triggerPad) { triggers_off(); usleep(50000); } }
 /* ---- a rumble for some of Link's moves (runtime/link_moves.h; version 1.4.3) ----
-   Looked at by the bow thread, every 10 ms. On by default: link-rumble.txt next to controls.txt saying "off" turns it off
+   Looked at by the bow thread, every 10 ms. Off by default (#2557: the moves are the port's, not the game's, so the player
+   asks for them): link-rumble.txt next to controls.txt saying "on", or the settings panel's switch, turns it on
    (TOTK_LINK_RUMBLE=on / off decides first; an agent's test session leaves it off unless set). link-rumble-moves.txt there
    changes the moves it names in the built-in list (LINK_MOVES_DEFAULT) and is read again when it changes, also while the game runs. */
 static _Atomic int movesChoice = -1;   /* the settings panel's pick, or the file's word once read; -1 not yet */
@@ -150,7 +151,7 @@ static int moves_wanted(void) {
     if (owner && (!strcmp(owner, "claude") || !strcmp(owner, "codex"))) return 0;
     if (atomic_load(&movesChoice) < 0) {
         char word[16] = {0};
-        atomic_store(&movesChoice, !(runtime_setting_word("link-rumble.txt", word, sizeof word) && feedback_word_on(word) == 0));
+        atomic_store(&movesChoice, runtime_setting_word("link-rumble.txt", word, sizeof word) && feedback_word_on(word) == 1);
     }
     return atomic_load(&movesChoice);
 }

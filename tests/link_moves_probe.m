@@ -44,6 +44,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     at(step, MOVE_STEP2, player); at(player, 0, image + MOVE_PLAYER_VTABLE); at(player, MOVE_COMMAND, text);
     bowPlayer.actor = (uintptr_t)actor;
 
+    assert(!runtime_moves_choice()); link_does("SwimDash", 0); assert(peak(40) == 0);   /* off without link-rumble.txt (#2557) */
+    link_does("Move", 0); runtime_moves_choose(1); assert(!strcmp(saved, "link-rumble.txt=on")); assert(runtime_moves_choice());
+
     link_does("Wait", 0); link_does("Wait", 5); assert(peak(60) == 0);
     link_does("SwimDash", 0); assert(peak(120) > 0.2f); usleep(550000); assert(peak(60) == 0);   /* over, and quiet again */
     link_does("SwimDash", 9); assert(peak(40) == 0);                       /* the same one, still going */
