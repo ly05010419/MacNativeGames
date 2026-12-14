@@ -87,3 +87,46 @@ def developer_tools(add):
     add('cxx', cxx, t('C++ headers of the developer tools', '开发工具里的 C++ 头文件'),
         'sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install')
     add('git', shutil.which('git', path=os.pathsep.join(['/opt/homebrew/bin', '/usr/bin'])), 'git', 'xcode-select --install')
+
+
+# The developer folders a compiling build takes when the one xcode-select names has an older SDK (build_sdk)
+DEVELOPER_FOLDERS = (Path('/Applications/Xcode.app/Contents/Developer'), Path('/Library/Developer/CommandLineTools'))
+
+
+def _sdk_version(env):
+    """The macOS SDK version xcrun gives with env ('' when it gives none)."""
+    try:
+        done = subprocess.run(['xcrun', '--show-sdk-version'], capture_output=True, text=True, env=env, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    return done.stdout.strip() if done.returncode == 0 else ''
+
+
+def _sdk_major(version):
+    """26 for '26.1'; 0 when it says nothing readable (build_app.sdk_major)."""
+    head = version.split('.')[0]
+    return int(head) if head.isdigit() else 0
+
+
+def build_sdk(env):
+    """(DEVELOPER_DIR for the build or None, what to do or None) for a build that compiles on this Mac, a game the
+    release's programs do not cover (build_job.py with_build_sdk). Metal 4 and MetalFX frame interpolation come with the
+    macOS 26 SDK: the folder env names (DEVELOPER_DIR, else the one xcode-select names) when its SDK is 26 or later, else
+    Xcode's or the command line tools' that is, else what to do. 2026-12-14: a player's Mario Kart 8 Deluxe build
+    (Launcher 1.2.5, macOS 26.1) ran five steps, then stopped at "cannot find protocol declaration for
+    'MTL4CommandBuffer'" with the command line tools' older SDK, which nothing had checked."""
+    sdk = _sdk_version(env)
+    if _sdk_major(sdk) >= 26:
+        return None, None
+    for folder in DEVELOPER_FOLDERS:
+        if str(folder) != env.get('DEVELOPER_DIR') and (folder / 'usr/bin').is_dir() \
+                and _sdk_major(_sdk_version({**env, 'DEVELOPER_DIR': str(folder)})) >= 26:
+            return str(folder), None
+    return None, t(
+        f'this game is compiled on this Mac, and the developer tools have the macOS {sdk or "?"} SDK, which has no Metal 4 '
+        '(the build needs the macOS 26 SDK or later): install Xcode 26 from the App Store, or the command line tools for '
+        'macOS 26 (sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install). xcode-select -p and xcrun '
+        '--show-sdk-version show what is used',
+        f'这个游戏要在这台 Mac 上编译，但开发工具里是 macOS {sdk or "?"} 的 SDK，没有 Metal 4（打包要 macOS 26 或更新的 SDK）：'
+        '请从 App Store 安装 Xcode 26，或者装 macOS 26 的命令行工具（sudo rm -rf /Library/Developer/CommandLineTools && '
+        'xcode-select --install）。xcode-select -p 和 xcrun --show-sdk-version 能看到现在用的是哪个')

@@ -238,6 +238,32 @@ def job_env(request, game):
     return env
 
 
+def compiles_here(request, kind, game):
+    """A Mac build or update of a game the release's programs do not cover (classify.PREBUILT_GAMES): its runtime is
+    compiled on this Mac with the developer tools. Ocarina of Time's shaders and mods and an iPhone build are not."""
+    from tools.builder_jobs import classify
+    return (kind in ('full', 'express', 'fast') and bool(game) and game not in classify.PREBUILT_GAMES
+            and (request.get('platform') or 'macos') == 'macos')
+
+
+def with_build_sdk(env, game, emit):
+    """The build's environment once its developer tools are checked, before it starts (checks.build_sdk): refused at
+    once without them or without a macOS 26 SDK, not minutes later at the compile (2026-12-14, a player's Mario Kart 8
+    Deluxe build); with DEVELOPER_DIR when the folder xcode-select names has an older SDK and Xcode's or the command line
+    tools' has 26."""
+    from tools.builder_jobs import checks, classify
+    if classify.no_developer_tools():   # read from the files: xcrun would open Apple's install dialog
+        raise Refused(classify.needs_developer_tools(game))
+    folder, problem = checks.build_sdk(env)
+    if problem:
+        raise Refused(problem)
+    if folder:
+        emit('log', text=t(f'the developer tools xcode-select names have an older macOS SDK, without Metal 4: this build '
+                           f'uses {folder}', f'xcode-select 选的开发工具 SDK 太旧（没有 Metal 4）：这次打包用 {folder}'))
+        env = {**env, 'DEVELOPER_DIR': folder}
+    return env
+
+
 def with_open_fonts(argv, emit, make=None):
     """用开源字体 (user 2026-11-18): the build's arguments with --shared-fonts <the open-source Noto fonts of
     tools/deps/open_fonts.py>, made once per Mac, as Ocarina of Time takes them (games/oot/build.py prepare_fonts). Every
@@ -261,6 +287,8 @@ def with_open_fonts(argv, emit, make=None):
 def run(request, emit, history_dir, python=sys.executable, script=None, record=None):
     chosen, argv, work, out, kind, game = command(request, python)
     env = job_env(request, game)
+    if script is None and compiles_here(request, kind, game):   # a real build (tests pass a script of their own)
+        env = with_build_sdk(env, game, emit)
     if record is not None:   # the shared record names the job for a window that did not start it (shared.py)
         shared.describe(record, game=game, app=str(out), kind=kind)
     home = Path(os.environ.get('MNG_HOME') or Path.home())
