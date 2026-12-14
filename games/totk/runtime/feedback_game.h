@@ -18,7 +18,8 @@
 /* ---- DualSense adaptive triggers ----
    R2 (ZR: draw the bow) resists like a bowstring, more the further it is pressed. It is set before the pull, whenever Link
    is in play and R2 is up, so a quick pull meets it too; it lets go when the arrow flies or the draw ends, until R2 is up
-   again, and when R2 is held without a draw (trigger_ready.h). L2 never resists. The game sends a controller nothing for this, so
+   again, and when R2 is held without a draw (trigger_ready.h). L2 (ZL) has a faint click a third of the way down while Link is
+   in play, for the feel only: where it fires is the dead zone's business (gamepad_core.h). The game sends a controller nothing for this, so
    a thread reads it from the game's memory every 10 ms (runtime/bow_state.h: Breath of the Wild 1.9.0 and Tears of the
    Kingdom 1.4.3; other versions leave the triggers alone) and R2 changes through GameController only when the state does.
    On by default: dualsense-triggers.txt next to controls.txt saying "off" turns it off (TOTK_DUALSENSE_TRIGGERS
@@ -35,6 +36,7 @@ static GCDualSenseGamepad *triggerPad;   /* main queue */
 static int bowState = BOW_UNKNOWN;       /* main queue: the bow thread's last reading */
 static BOOL gameInput = YES, appActive;  /* main queue: the game gets the controllers; the app is in front */
 static TriggerReady r2Ready;             /* main queue: R2 before and after a draw */
+static BOOL l2Clicks;                    /* main queue: what L2 was last set to */
 static BOOL r2Resists;                   /* main queue: what R2 was last set to */
 static int triggerChoice = -1;   /* main queue: the settings panel's pick, or the file's word once read; -1 not yet */
 static int triggers_wanted(void) {
@@ -103,15 +105,27 @@ static void triggers_pull(void) {   /* main queue */
     waiting = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, TRIGGER_READY_NS + 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ waiting = NO; triggers_pull(); });
 }
+/* main queue: L2's click, a faint bump a third of the way down and no other resistance (the player's pick, 2026-12-13).
+   Set ahead of the pull, as R2's; sent when that changes, or always (force). */
+static void triggers_l2(BOOL force) {
+    if (!triggerPad) return;
+    BOOL clicks = bow_ready(bowState, gameInput, appActive);
+    if (clicks == l2Clicks && !force) return;
+    GCDualSenseAdaptiveTriggerPositionalResistiveStrengths bump = {{0, 0, 0, L2_CLICK_STRENGTH, 0, 0, 0, 0, 0, 0}};
+    if (clicks) [triggerPad.leftTrigger setModeFeedbackWithResistiveStrengths:bump];
+    else [triggerPad.leftTrigger setModeOff];
+    if (clicks != l2Clicks && getenv("TOTK_TRIGGER_LOG")) fprintf(stderr, "[triggers] L2 %s\n", clicks ? "clicks" : "slack");
+    l2Clicks = clicks;
+}
 static void triggers_send(void) {   /* main queue: both triggers, at attach and when the app is active again */
     if (!triggerPad) return;
-    [triggerPad.leftTrigger setModeOff];
+    triggers_l2(YES);
     triggers_r2(YES);
 }
 static void triggers_off(void) {
     if (!triggerPad) return;
     [triggerPad.leftTrigger setModeOff]; [triggerPad.rightTrigger setModeOff];
-    triggerPad.rightTrigger.valueChangedHandler = nil; triggerPad = nil; r2Resists = NO; r2Ready = (TriggerReady){0, 0, 0};
+    triggerPad.rightTrigger.valueChangedHandler = nil; triggerPad = nil; l2Clicks = r2Resists = NO; r2Ready = (TriggerReady){0, 0, 0};
 }
 /* The game ends: both triggers off, and a moment for the report to reach the controller. At exit, and when the window
    closes (frontend.m): its _exit skips atexit, and a save can keep the game running a while after it. */
@@ -138,7 +152,7 @@ static void *bow_watch(void *arg) {
             if (log && state != last) fprintf(stderr, "[triggers] bow %s\n", names[state + 1]);
             if (log && input != lastInput) fprintf(stderr, "[triggers] the game %s the controllers\n", input ? "has" : "does not have");
             last = state; lastInput = input;
-            dispatch_async(dispatch_get_main_queue(), ^{ bowState = state; gameInput = input; triggers_r2(NO); });
+            dispatch_async(dispatch_get_main_queue(), ^{ bowState = state; gameInput = input; triggers_l2(NO); triggers_r2(NO); });
         }
         if (t - logAt >= 30000000000ull) {
             if (draws) fprintf(stderr, "[triggers] last 30 s: bow drawn %u times, longest %.1f s\n", draws, longest / 1e9);
@@ -172,7 +186,7 @@ static void triggers_apply(GCController *c, const char *name) {   /* main queue 
         [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(NSNotification *n) { (void)n; appActive = YES; triggers_send(); }];
         [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                                                    usingBlock:^(NSNotification *n) { (void)n; appActive = NO; triggers_r2(YES); }];
+                                                    usingBlock:^(NSNotification *n) { (void)n; appActive = NO; triggers_l2(YES); triggers_r2(YES); }];
         if (getenv("TOTK_TRIGGER_LOG")) {
             static dispatch_source_t watch;
             watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
@@ -191,7 +205,7 @@ static void triggers_apply(GCController *c, const char *name) {   /* main queue 
     triggerPad = (GCDualSenseGamepad *)c.extendedGamepad;
     triggerPad.rightTrigger.valueChangedHandler = ^(GCControllerButtonInput *b, float v, BOOL p) { (void)b; (void)v; (void)p; triggers_pull(); };
     triggers_send();
-    fprintf(stderr, "[triggers] %s: R2 is a bowstring for the bow, ready before the pull (slope 0.2 -> 0.8 over 5-95 %%), L2 slack\n", name);
+    fprintf(stderr, "[triggers] %s: R2 is a bowstring for the bow, ready before the pull (slope 0.2 -> 0.8 over 5-95 %%), L2 clicks\n", name);
 }
 /* The DualSense to take the bow when none has it (the settings turned it on, or the one that had it went away): the pad in
    use, else any connected one; never `gone`, which is disconnecting. */
@@ -222,7 +236,7 @@ void runtime_triggers_choose(int on) {
     if (!on) {   /* every DualSense's triggers go slack, also one that an earlier pad took the bow from */
         for (GCController *c in GCController.controllers)
             if ([c.extendedGamepad isKindOfClass:GCDualSenseGamepad.class]) { GCDualSenseGamepad *p = (GCDualSenseGamepad *)c.extendedGamepad; [p.leftTrigger setModeOff]; [p.rightTrigger setModeOff]; p.rightTrigger.valueChangedHandler = nil; }
-        triggerPad = nil; r2Resists = NO; r2Ready = (TriggerReady){0, 0, 0}; fprintf(stderr, "[triggers] off (settings): both triggers slack\n"); return;
+        triggerPad = nil; l2Clicks = r2Resists = NO; r2Ready = (TriggerReady){0, 0, 0}; fprintf(stderr, "[triggers] off (settings): both triggers slack\n"); return;
     }
     triggers_pick(nil);
 }

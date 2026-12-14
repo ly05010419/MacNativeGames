@@ -8,6 +8,7 @@
 #include <stdint.h>
 #define TRIGGER_READY_UP 0.03f          /* R2 up: below this much of its travel */
 #define TRIGGER_READY_NS 400000000ull
+#define L2_CLICK_STRENGTH 0.125f        /* the lowest of the controller's eight steps */
 typedef struct { int drew, spent; uint64_t since; } TriggerReady;
 /* drawn: the game reads drawing; pull: R2, 0..1; now: ns. 1 while R2 takes its effect. */
 static inline int trigger_ready(TriggerReady *r, int drawn, float pull, uint64_t now) {
