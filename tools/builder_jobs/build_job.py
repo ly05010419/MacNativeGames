@@ -264,6 +264,21 @@ def with_build_sdk(env, game, emit):
     return env
 
 
+# The jobs that write into a work folder and sign an app: what their folders' disks must do is tried first (check_folders)
+FOLDER_KINDS = ('full', 'express', 'fast', 'shaders', 'mod-install')
+
+
+def check_folders(work, out):
+    """Refused before the build starts when the disk of its work folder or of its app's folder cannot do what the build
+    does there (tools/folder_check.py: hard links, extended attributes kept with the file). Three Breath of the Wild
+    builds of 2026-12-14 on an exFAT disk (reports 64-66) stopped a minute into the shader seed with "OSError: [Errno 45]
+    Operation not supported", and an app signed on such a disk does not verify."""
+    from tools import folder_check
+    found = folder_check.problems(work, out)
+    if found:
+        raise Refused('\n'.join(t(*p) for p in found))
+
+
 def with_open_fonts(argv, emit, make=None):
     """用开源字体 (user 2026-11-18): the build's arguments with --shared-fonts <the open-source Noto fonts of
     tools/deps/open_fonts.py>, made once per Mac, as Ocarina of Time takes them (games/oot/build.py prepare_fonts). Every
@@ -286,6 +301,8 @@ def with_open_fonts(argv, emit, make=None):
 
 def run(request, emit, history_dir, python=sys.executable, script=None, record=None):
     chosen, argv, work, out, kind, game = command(request, python)
+    if script is None and kind in FOLDER_KINDS:   # a real build (tests pass a script of their own)
+        check_folders(work, out)
     env = job_env(request, game)
     if script is None and compiles_here(request, kind, game):   # a real build (tests pass a script of their own)
         env = with_build_sdk(env, game, emit)

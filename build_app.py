@@ -423,6 +423,7 @@ sys.path.insert(0, str(REPO))
 import tools.deps as deps  # noqa: E402
 import tools.prebuilt as prebuilt  # noqa: E402   the release's programs of this source: no compiler needed for them
 import tools.translator_code as translator_code  # noqa: E402   a translator is its code: another signature is the same one
+import tools.folder_check as folder_check  # noqa: E402   the disks of the work folder and of the app can hold the build
 
 
 def codec_libraries(target='macos'):
@@ -2464,6 +2465,15 @@ def record_update_source(info, work):
 WORK_FOLDERS = 'MacNativeGames-work'   # docs/install.md, Folders; MNG Launcher (tools/builder_jobs) uses the same
 
 
+def check_folders(work, out):
+    """The disk of the work folder and of the app's folder (out; None for a device app) do what the build does there
+    (tools/folder_check.py: hard links, extended attributes kept with the file), said before the build starts: on an
+    exFAT disk three builds of 2026-12-14 stopped a minute into the shader seed (reports 64-66)."""
+    found = folder_check.problems(work, out)
+    if found:
+        raise BuildError('\n'.join(en for en, _ in found))
+
+
 def default_work(out, game):
     """The work folder of a build run without --work, and why, one rule for build_app.py, update_runtime.py and MNG Launcher
     (user 2026-11-12: "目录规范要和 launcher 统一"): the one the app at out records, when there is one (a rebuild then
@@ -3216,6 +3226,7 @@ def main_ns2(args, dump):
     if out.suffix.lower() not in (('.app', '.ipa') if device_app else ('.app',)):
         raise BuildError('the output must end in .app' + (' or .ipa' if device_app else '') + f': {out}')
     shared_fonts = args.shared_fonts.expanduser().resolve() if args.shared_fonts else None
+    check_folders(work, None if device_app else out)
     py = prerequisites(args)
     logs = work / 'logs'
     env = dict(os.environ, PATH=os.pathsep.join(TOOL_PATHS + [os.environ.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')]))
@@ -3754,6 +3765,7 @@ def main(argv):
     no_fonts = BuildError('NSP files do not include system shared fonts. Supply --firmware <unpacked firmware NCA directory> '
                           'or --shared-fonts <previously extracted font directory>; valid fonts in --work are also reused.')
     fonts_given = firmware or shared_fonts or fonts_valid(work / 'totk/extracted/firmware/shared-fonts')
+    check_folders(work, None if device_app else out)
     if kind == 'nsp' and not (fonts_given or (not args.work and fonts_valid(default_work(out if args.out else game.parent / f'{APPS["botw"][0]}.app', 'botw')[0] / 'totk/extracted/firmware/shared-fonts'))):   # Breath of the Wild's default work folder
         raise no_fonts
     py = prerequisites(args)
