@@ -8,9 +8,13 @@
    first. The rumble switch and strength apply here too. TOTK_HAPTICS_CURVE (0.2..2, default 0.5) is the power the game's
    amplitudes are raised to: below 1 lifts the weak ones.
    A game that wants it has this file and haptics_synth.h in its runtime folder. Included once, by gamepad_feedback.m,
-   after its Core Haptics code. NOT YET TRIED ON A CONTROLLER (2026-12-12): whether the grips play while macOS also sets
-   the triggers, the strength and the curve are to be checked. */
+   after its Core Haptics code.
+   The grips have two modes, sound and the older controllers' motors, and macOS puts them in the second with every trigger
+   effect it sets: the sound then plays to nobody (2026-12-13: no rumble at all while R2 was a bowstring, back in a menu).
+   So ds_grips_wake sends the controller an output report that asks for neither motors nor anything else, which is sound
+   again and leaves the triggers as they are: after the triggers change, and as a rumble begins or goes on. */
 #include <CoreAudio/CoreAudio.h>
+#include <IOKit/hid/IOHIDLib.h>
 
 static AudioObjectID dsDevice;          /* rumbleQueue: the open device, 0 none */
 static AudioDeviceIOProcID dsProc;      /* rumbleQueue */
@@ -18,6 +22,9 @@ static BOOL dsPad, dsListening;         /* rumbleQueue: the rumble's controller 
 static int dsTries;                     /* rumbleQueue: openings that failed since the last change */
 static double dsRate;                   /* set before the audio thread starts */
 static float dsCurve = 0.5f;
+static CFMutableArrayRef dsGrips;       /* rumbleQueue: the HID devices of the DualSenses on a cable, open while dsDevice is */
+static _Atomic uint64_t dsWokenAt;
+enum { DS_WAKE_MS = 100, DS_REPORT = 2, DS_REPORT_SIZE = 48, DS_REPORT_MAX = 64 };   /* an Edge's report is longer */
 static _Atomic int dsChoice = -1;       /* the settings panel's pick, or the file's word once read; -1 not yet */
 
 static int ds_haptics_wanted(void) {
@@ -87,11 +94,59 @@ static OSStatus ds_render(AudioObjectID d, const AudioTimeStamp *now, const Audi
     for (int s = 0; s < 2; s++) haptics_render(&dsSide[s], x + 2 + s, 4, frames, start, dsRate, gain, dsCurve);
     return noErr;
 }
+static int ds_hid_number(IOHIDDeviceRef d, CFStringRef key) {
+    CFTypeRef v = IOHIDDeviceGetProperty(d, key); int n = 0;
+    if (v && CFGetTypeID(v) == CFNumberGetTypeID()) CFNumberGetValue(v, kCFNumberIntType, &n);
+    return n;
+}
+static void ds_grips_open(void) {   /* rumbleQueue */
+    dsGrips = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    IOHIDManagerRef m = IOHIDManagerCreate(NULL, kIOHIDOptionsTypeNone);
+    IOHIDManagerSetDeviceMatching(m, (__bridge CFDictionaryRef)@{@kIOHIDVendorIDKey: @0x054c, @kIOHIDTransportKey: @"USB"});
+    CFSetRef all = IOHIDManagerCopyDevices(m);
+    for (id one in (__bridge NSSet *)all) {
+        IOHIDDeviceRef d = (__bridge IOHIDDeviceRef)one;
+        int product = ds_hid_number(d, CFSTR(kIOHIDProductIDKey));
+        if (product != 0x0ce6 && product != 0x0df2) continue;
+        IOReturn r = IOHIDDeviceOpen(d, kIOHIDOptionsTypeNone);
+        if (r == kIOReturnSuccess) CFArrayAppendValue(dsGrips, d);
+        else fprintf(stderr, "[haptics] the DualSense could not be opened (0x%x): no rumble while its triggers have an effect\n", r);
+    }
+    if (all) CFRelease(all);
+    CFRelease(m);
+}
+static void ds_grips_close(void) {   /* rumbleQueue */
+    for (CFIndex i = 0; dsGrips && i < CFArrayGetCount(dsGrips); i++) IOHIDDeviceClose((IOHIDDeviceRef)CFArrayGetValueAtIndex(dsGrips, i), kIOHIDOptionsTypeNone);
+    if (dsGrips) CFRelease(dsGrips);
+    dsGrips = NULL;
+}
+static void ds_grips_send(void) {   /* rumbleQueue */
+    static BOOL failed;
+    for (CFIndex i = 0; dsGrips && i < CFArrayGetCount(dsGrips); i++) {
+        IOHIDDeviceRef d = (IOHIDDeviceRef)CFArrayGetValueAtIndex(dsGrips, i);
+        uint8_t report[DS_REPORT_MAX] = {DS_REPORT};   /* every "set this" bit off */
+        int size = ds_hid_number(d, CFSTR(kIOHIDMaxOutputReportSizeKey));
+        IOReturn r = IOHIDDeviceSetReport(d, kIOHIDReportTypeOutput, DS_REPORT, report, size >= DS_REPORT_SIZE && size <= DS_REPORT_MAX ? size : DS_REPORT_SIZE);
+        if (r != kIOReturnSuccess && !failed) { failed = YES; fprintf(stderr, "[haptics] the DualSense did not take a report (0x%x; not logged again)\n", r); }
+    }
+}
+/* A rumble plays: any thread, with every value; sends at most ten times a second. */
+static void ds_grips_wake(void) {
+    uint64_t now = runtime_now_ns(), last = atomic_load_explicit(&dsWokenAt, memory_order_relaxed);
+    if (!dsPlaying || (last && now - last < DS_WAKE_MS * NSEC_PER_MSEC) || !atomic_compare_exchange_strong(&dsWokenAt, &last, now)) return;
+    dispatch_async(rumbleQueue, ^{ ds_grips_send(); });
+}
+/* The triggers were set: macOS sends that a little later, so after it and once more for a slow one. */
+__attribute__((unused)) static void ds_grips_triggers(void) {
+    if (!dsPlaying) return;
+    for (int ms = 20; ms <= 120; ms += 100) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), rumbleQueue, ^{ ds_grips_send(); });
+}
 static void ds_close(const char *why) {   /* rumbleQueue */
     if (!dsDevice) return;
     pthread_mutex_lock(&wantLock); atomic_store(&dsPlaying, 0); pthread_mutex_unlock(&wantLock);
     AudioDeviceStop(dsDevice, dsProc); AudioDeviceDestroyIOProcID(dsDevice, dsProc);
     dsDevice = 0; dsProc = NULL;
+    ds_grips_close();
     fprintf(stderr, "[haptics] %s: rumble on Core Haptics\n", why);
 }
 static BOOL ds_open(AudioObjectID d) {   /* rumbleQueue */
@@ -108,6 +163,7 @@ static BOOL ds_open(AudioObjectID d) {   /* rumbleQueue */
     if (err != noErr) { dsProc = NULL; fprintf(stderr, "[haptics] opening the DualSense's sound device failed (%d)\n", (int)err); return NO; }
     dsDevice = d;
     for (int s = 0; s < 2; s++) { if (players[s]) [players[s] stopAtTime:CHHapticTimeImmediate error:nil]; forget_side(s); }   /* Core Haptics lets the grips go */
+    ds_grips_open(); ds_grips_send();
     pthread_mutex_lock(&wantLock); atomic_store(&dsPlaying, 1); pthread_mutex_unlock(&wantLock);
     fprintf(stderr, "[haptics] DualSense on a cable: the game's HD rumble on its grips (%.0f Hz, %u frames)\n", dsRate, frames);
     return YES;

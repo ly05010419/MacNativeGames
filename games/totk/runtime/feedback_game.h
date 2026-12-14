@@ -95,6 +95,7 @@ static void triggers_r2(BOOL force) {
     if (resists == r2Resists && !force) return;
     if (resists) [triggerPad.rightTrigger setModeSlopeFeedbackWithStartPosition:0.05f endPosition:0.95f startStrength:0.2f endStrength:0.8f];
     else [triggerPad.rightTrigger setModeOff];
+    ds_grips_triggers();
     if (resists != r2Resists && getenv("TOTK_TRIGGER_LOG"))
         fprintf(stderr, "[triggers] R2 %s\n", resists ? "bowstring" : !appActive ? "slack: the app is not in front" :
                 !gameInput ? "slack: the settings panel or keyboard has the controller" : bowState == BOW_PAUSED ? "slack: the game is paused" :
@@ -118,6 +119,7 @@ static void triggers_l2(BOOL force) {
     GCDualSenseAdaptiveTriggerPositionalResistiveStrengths bump = {{0, 0, 0, L2_CLICK_STRENGTH, 0, 0, 0, 0, 0, 0}};
     if (clicks) [triggerPad.leftTrigger setModeFeedbackWithResistiveStrengths:bump];
     else [triggerPad.leftTrigger setModeOff];
+    ds_grips_triggers();
     if (clicks != l2Clicks && getenv("TOTK_TRIGGER_LOG")) fprintf(stderr, "[triggers] L2 %s\n", clicks ? "clicks" : "slack");
     l2Clicks = clicks;
 }

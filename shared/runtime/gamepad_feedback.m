@@ -71,6 +71,7 @@ static _Atomic int rumbleSlow;
 #define FEEDBACK_DS_HAPTICS 1
 #include "haptics_synth.h"
 static HapticsSide dsSide[2];       /* queued under wantLock */
+static void ds_grips_wake(void);    /* the grips listen to sound again (runtime/dualsense_haptics.h) */
 static _Atomic int dsPlaying;       /* changed under wantLock */
 #else
 #define FEEDBACK_DS_HAPTICS 0
@@ -93,6 +94,7 @@ static float rumble_put(unsigned side, const float game[4], uint64_t now) {   /*
 #endif
 #if FEEDBACK_DS_HAPTICS
     if (dsPlaying) haptics_push(&dsSide[side], want[side], now);
+    if (dsPlaying && (want[side][0] > 0 || want[side][2] > 0)) ds_grips_wake();
 #endif
     return want[side][0] > want[side][2] ? want[side][0] : want[side][2];
 }
@@ -175,6 +177,7 @@ static void rumble_failed(int side, const char *what, NSError *err) {
 #include "dualsense_haptics.h"
 #else
 static void ds_haptics_pad(BOOL is) { (void)is; }
+__attribute__((unused)) static void ds_grips_triggers(void) {}
 int runtime_haptics_available(void) { return 0; }
 int runtime_haptics_locked(void) { return 1; }
 int runtime_haptics_choice(void) { return 0; }

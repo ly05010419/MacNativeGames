@@ -43,6 +43,21 @@ OSStatus AudioDeviceDestroyIOProcID(AudioObjectID d, AudioDeviceIOProcID p) { as
 OSStatus AudioDeviceStart(AudioObjectID d, AudioDeviceIOProcID p) { assert(d == PAD && p == proc); if (startFails) return -1; starts++; return noErr; }
 OSStatus AudioDeviceStop(AudioObjectID d, AudioDeviceIOProcID p) { assert(d == PAD && p == proc); stops++; return noErr; }
 
+/* a pretend controller: the reports that make its grips listen to sound again */
+static _Atomic int woken, hidOpens, hidCloses; static const void *hidPad;
+CFSetRef IOHIDManagerCopyDevices(IOHIDManagerRef m) { (void)m; hidPad = CFSTR("pad"); return CFSetCreate(NULL, &hidPad, 1, &kCFTypeSetCallBacks); }
+CFTypeRef IOHIDDeviceGetProperty(IOHIDDeviceRef d, CFStringRef key) {
+    assert((const void *)d == hidPad);
+    return CFEqual(key, CFSTR(kIOHIDProductIDKey)) ? (__bridge CFTypeRef)@0x0ce6 : CFEqual(key, CFSTR(kIOHIDMaxOutputReportSizeKey)) ? (__bridge CFTypeRef)@48 : NULL;
+}
+IOReturn IOHIDDeviceOpen(IOHIDDeviceRef d, IOOptionBits o) { assert((const void *)d == hidPad && o == kIOHIDOptionsTypeNone); hidOpens++; return kIOReturnSuccess; }
+IOReturn IOHIDDeviceClose(IOHIDDeviceRef d, IOOptionBits o) { (void)o; assert((const void *)d == hidPad); hidCloses++; return kIOReturnSuccess; }
+IOReturn IOHIDDeviceSetReport(IOHIDDeviceRef d, IOHIDReportType t, CFIndex id, const uint8_t *r, CFIndex n) {
+    assert((const void *)d == hidPad && t == kIOHIDReportTypeOutput && id == 2 && n == 48 && r[0] == 2);
+    for (int i = 1; i < 48; i++) assert(!r[i]);   /* sets nothing: not the motors, not the triggers, not the lights */
+    woken++; return kIOReturnSuccess;
+}
+
 _Noreturn void runtime_fail(const char *what) { fprintf(stderr, "runtime_fail: %s\n", what); abort(); }
 uint64_t runtime_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 int runtime_setting_word(const char *name, char *word, size_t size) { (void)name; (void)word; (void)size; return 0; }
@@ -81,8 +96,15 @@ int main(void) { @autoreleasepool {
     rumble_start();
     ds_haptics_pad(YES); settle();
     assert(!dsPlaying && !starts && listener);                       /* Bluetooth: no device, so Core Haptics */
+    runtime_rumble_set(0, 0.5f, 160, 0, 320); ds_grips_triggers(); usleep(200000); settle(); assert(!woken && !hidOpens);
 
     cable(1); assert(dsPlaying && starts == 1);                      /* plugged in while playing */
+    assert(hidOpens == 1 && woken == 1);
+    runtime_rumble_set(0, 0, 160, 0, 320); settle(); assert(woken == 1);   /* silence wakes nothing */
+    runtime_rumble_set(0, 0.1f, 160, 0, 320); settle(); assert(woken == 2);   /* a rumble begins */
+    runtime_rumble_set(1, 0.1f, 160, 0, 320); settle(); assert(woken == 2);   /* not with every value */
+    usleep(110000); runtime_rumble_set(0, 0, 160, 0.1f, 320); settle(); assert(woken == 3);   /* it goes on */
+    ds_grips_triggers(); usleep(200000); settle(); assert(woken == 5);        /* after a trigger effect */
     cable(1); assert(dsPlaying && starts == 1 && !stops);            /* some other device changed: not opened twice */
     run(w); fprintf(stderr, "channels: %.2f %.2f %.2f %.2f\n", w[0], w[1], w[2], w[3]);
     assert(w[0] == 0 && w[1] == 0);                                  /* the controller's speaker stays silent */
@@ -95,7 +117,7 @@ int main(void) { @autoreleasepool {
     cable(0); cable(1); assert(!dsPlaying);                          /* off stays off */
     runtime_haptics_choose(1); settle(); assert(dsPlaying && starts == 2);
 
-    cable(0); assert(!dsPlaying && stops == 2);                      /* unplugged */
+    cable(0); assert(!dsPlaying && stops == 2 && hidCloses == hidOpens);                      /* unplugged */
     formatReady = 0; cable(1); assert(!dsPlaying && starts == 2);    /* not ready: tried again by itself */
     formatReady = 1; usleep(1300000); settle(); assert(dsPlaying && starts == 3);
 

@@ -86,6 +86,7 @@ static void triggers_r2(BOOL force) {
     else if (effect == OOT_AIM_SLINGSHOT) [r2 setModeSlopeFeedbackWithStartPosition:0.05f endPosition:0.95f startStrength:0.1f endStrength:0.5f];
     else if (effect == OOT_AIM_HOOKSHOT) [r2 setModeFeedbackWithStartPosition:0.1f resistiveStrength:0.25f];
     else [r2 setModeOff];
+    ds_grips_triggers();
     if (effect != r2Effect && getenv("TOTK_TRIGGER_LOG"))
         fprintf(stderr, "[triggers] R2 %s\n", effect == OOT_AIM_BOW ? "bowstring" : effect == OOT_AIM_SLINGSHOT ? "slingshot band" :
                 effect == OOT_AIM_HOOKSHOT ? "hookshot hold" : !appActive ? "slack: the app is not in front" :
@@ -109,6 +110,7 @@ static void triggers_l2(BOOL force) {
     GCDualSenseAdaptiveTriggerPositionalResistiveStrengths bump = {{0, 0, 0, L2_CLICK_STRENGTH, 0, 0, 0, 0, 0, 0}};
     if (clicks) [triggerPad.leftTrigger setModeFeedbackWithResistiveStrengths:bump];
     else [triggerPad.leftTrigger setModeOff];
+    ds_grips_triggers();
     if (clicks != l2Clicks && getenv("TOTK_TRIGGER_LOG")) fprintf(stderr, "[triggers] L2 %s\n", clicks ? "clicks" : "slack");
     l2Clicks = clicks;
 }
