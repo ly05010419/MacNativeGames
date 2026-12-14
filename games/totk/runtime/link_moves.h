@@ -48,26 +48,33 @@ static inline const RumblePulse *link_move_pulse(const LinkMoves *m, const char 
     for (int i = 0; i < m->count; i++) if (!strcmp(m->at[i].name, name)) return &m->at[i].pulse;
     return NULL;
 }
-/* One move a line: its name, strength (0-1, as the game's own: its creatures use 0.1 to 0.15), Hz, ms, and for a tail
-   after the first push its strength and ms. '#' starts a comment. Returns how many lines did not read. */
+/* One move a line: its name, then its rumble's points (rumble_pulse.h). '#' starts a comment. Strengths are as the game's
+   own: its creatures use 0.1 to 0.15. Returns how many lines did not read. */
 static inline int link_moves_parse(const char *text, LinkMoves *out) {
     int bad = 0; out->count = 0;
     while (*text) {
-        char line[160]; size_t n = strcspn(text, "\n"), k = n < sizeof line - 1 ? n : sizeof line - 1;
+        char line[512]; size_t n = strcspn(text, "\n"), k = n < sizeof line ? n : 0;
+        if (n && !k) bad++;   /* too long */
         memcpy(line, text, k); line[k] = 0; text += n + (text[n] == '\n');
         line[strcspn(line, "#\r")] = 0;
-        LinkMove m = {{0}, {0, 0, 0, 0, 0}}; char rest;
-        int got = sscanf(line, " %47[A-Za-z0-9_] %f %f %f %f %f %c", m.name, &m.pulse.amp, &m.pulse.hz, &m.pulse.ms, &m.pulse.tail, &m.pulse.tail_ms, &rest);
-        if (got < 1 && strspn(line, " \t") == strlen(line)) continue;
-        if ((got != 4 && got != 6) || !rumble_pulse_ok(&m.pulse) || out->count == MOVES_MAX) { bad++; continue; }
+        LinkMove m; int at = 0;
+        memset(&m, 0, sizeof m);
+        if (strspn(line, " \t") == strlen(line)) continue;
+        if (sscanf(line, " %47[A-Za-z0-9_]%n", m.name, &at) != 1 || (line[at] != ' ' && line[at] != '\t') ||
+            !rumble_pulse_parse(line + at, &m.pulse) || out->count == MOVES_MAX) { bad++; continue; }
         out->at[out->count++] = m;
     }
     return bad;
 }
+/* Timed to his animations at 30 frames a second: a climbing jump takes 18 frames until he can move again, a dash 18. */
 #define LINK_MOVES_DEFAULT \
-    "# Move          strength  Hz   ms   tail  ms\n" \
-    "ClimbJump       0.10      75   90\n" \
-    "SwimDash        0.22      60   150\n" \
-    "SwimWaterfallUp 0.40      55   220  0.04  700\n" \
-    "GuardJust       0.35      170  60\n" \
-    "ParaEquipOn     0.03      120  50\n"
+    "# the push off the wall, then one hand and the other catching it\n" \
+    "ClimbJump 0:0.01@55 60:0.03@65 65:0.07@85+0.006@200 150:0.02@60+0 220:0 470:0 475:0.03@110+0.01@260 505:0.008@90+0 530:0 570:0 575:0.015@100+0.004@240 610:0+0\n" \
+    "# the kick, then the water rushing past\n" \
+    "SwimDash 0:0.04@50 80:0.22@62 180:0.12@75~14x 420:0.04@95~18x 600:0\n" \
+    "# the burst into the fall, then water beating down\n" \
+    "SwimWaterfallUp 0:0.4@50+0.02@160 130:0.22@58+0.004@180 240:0.04@62+0.003@180~16x 900:0.03@70+0.002@200~16x 1100:0+0\n" \
+    "# metal on metal, then it rings\n" \
+    "GuardJust 0:0.3@160+0.25@420 25:0.15@150+0.06@400 45:0.01+0.01 60:0.02@190+0.012@440~30 280:0+0\n" \
+    "# the handle, the cloth catching the air, then a little flapping\n" \
+    "ParaEquipOn 0:0.008@90+0.002@240 30:0+0 95:0 100:0.03@70+0.005@180 145:0.01@60+0 150:0.012@65~18x 480:0\n"

@@ -90,7 +90,7 @@ static float gameWant[2][4] = {{0, 160, 0, 320}, {0, 160, 0, 320}}; static uint6
 static float rumble_put(unsigned side, const float game[4], uint64_t now) {   /* wantLock: the value to play; its amplitude */
     memcpy(want[side], game, sizeof want[side]); wantAt[side] = now;
 #if FEEDBACK_PULSE
-    if (pulseAt) rumble_pulse_mix(&pulse, (now - pulseAt) / 1e6f, want[side]);
+    if (pulseAt) rumble_pulse_mix(&pulse, side, (now - pulseAt) / 1e6f, want[side]);
 #endif
 #if FEEDBACK_DS_HAPTICS
     if (dsPlaying) haptics_push(&dsSide[side], want[side], now);

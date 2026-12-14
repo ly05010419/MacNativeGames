@@ -36,18 +36,26 @@ int main(void) {
 
     LinkMoves m;
     expect(link_moves_parse(LINK_MOVES_DEFAULT, &m) == 0 && m.count == 5, "list: the built-in one reads");
-    const RumblePulse *fall = link_move_pulse(&m, "SwimWaterfallUp");
-    expect(fall && fall->tail_ms == 700 && link_move_pulse(&m, "ClimbJump") && !link_move_pulse(&m, "Move") && !link_move_pulse(&m, "Climb"), "list: found by the whole name");
-    expect(link_moves_parse("# only words\n\nSwimDash 0.2 60 150 # a dash\r\nBad\nSwimDash 9 60 150\nSwimDash 0.2 60 150 0.1\nJump 0.1 80 50 0.05 100", &m) == 3 && m.count == 2, "list: comments, and lines that do not read");
-    char *big = calloc(1, 4000); for (int i = 0; i < 70; i++) strcat(big, "Jump 0.1 80 50\n");
-    expect(link_moves_parse(big, &m) == 6 && m.count == MOVES_MAX, "list: no more than fits"); free(big);
+    const RumblePulse *jump = link_move_pulse(&m, "ClimbJump");
+    expect(jump && rumble_pulse_length(jump) == 610 && !link_move_pulse(&m, "Move") && !link_move_pulse(&m, "Climb"), "list: found by the whole name");
+    expect(link_moves_parse("# only words\n\nSwimDash 0:0.2@60 150:0 # a dash\r\nBad\nSwimDash 0:9@60 150:0\nJump 0:0.1@80\nJump\t5:0.1 9:0", &m) == 3 && m.count == 2, "list: comments, and lines that do not read");
+    char *big = calloc(1, 4000); for (int i = 0; i < 70; i++) strcat(big, "Jump 0:0.1 80:0\n");
+    expect(link_moves_parse(big, &m) == 6 && m.count == MOVES_MAX, "list: no more than fits");
+    memset(big, 'a', 600); big[600] = 0; strcat(big, "\nJump 0:0.1 80:0"); expect(link_moves_parse(big, &m) == 1 && m.count == 1, "list: a line too long"); free(big);
 
-    RumblePulse p = {0.4f, 60, 90, 0.05f, 100};
-    expect(rumble_pulse_level(&p, -1) == 0 && rumble_pulse_level(&p, 0) == 0.4f && rumble_pulse_level(&p, 29) == 0.4f, "pulse: full at once");
-    expect(rumble_pulse_level(&p, 60) < 0.3f && rumble_pulse_level(&p, 60) > 0.1f, "pulse: dies away");
-    expect(rumble_pulse_level(&p, 120) == 0.05f && rumble_pulse_level(&p, 190) == 0, "pulse: the tail, then nothing");
-    float v[4] = {0.1f, 160, 0.2f, 320}; rumble_pulse_mix(&p, 0, v); expect(v[0] == 0.4f && v[1] == 60 && v[2] == 0.2f && v[3] == 320, "mix: the stronger wins");
-    float w[4] = {0.5f, 160, 0, 320}; rumble_pulse_mix(&p, 0, w); expect(w[0] == 0.5f && w[1] == 160, "mix: a stronger one of the game's stays");
+    RumblePulse p;
+    static const char *const bad[] = {"", "0:0.1", "0:0.1 0:0", "10:0.1 5:0", "0:0.1@20 5:0", "0:0.1~60 5:0", "0:0.1+ 5:0", "0:0.1y 5:0", "0 0.1", "0:nan 5:0", "0:0.1 9000:0",
+                                      "0:0 1:0 2:0 3:0 4:0 5:0 6:0 7:0 8:0 9:0 10:0 11:0 12:0 13:0 14:0 15:0 16:0"};
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) expect(!rumble_pulse_parse(bad[i], &p), bad[i]);
+    expect(rumble_pulse_parse("10:0.4@60+0.1@200 110:0.2@80+0 210:0", &p) && p.count == 3 && p.at[2].hz[0] == 80 && p.at[2].hz[1] == 200, "points: a frequency holds on");
+    float v[4] = {0, 160, 0, 320}; rumble_pulse_mix(&p, 0, 5, v); expect(v[0] == 0, "mix: nothing before the first point");
+    rumble_pulse_mix(&p, 0, 60, v); expect(fabsf(v[0] - 0.3f) < 1e-5f && fabsf(v[1] - 70) < 1e-3f && fabsf(v[2] - 0.05f) < 1e-5f && v[3] == 200, "mix: halfway between two points, in both bands");
+    float w[4] = {0.5f, 160, 0, 320}; rumble_pulse_mix(&p, 0, 60, w); expect(w[0] == 0.5f && w[1] == 160 && w[2] > 0, "mix: in each band the stronger stays");
+    float e[4] = {0, 160, 0, 320}; rumble_pulse_mix(&p, 0, 210, e); rumble_pulse_mix(&p, 1, -1, e); expect(e[0] == 0, "mix: over at the last point");
+    expect(rumble_pulse_parse("0:0.2@60~10x 1000:0.2", &p), "points: a flutter");
+    float l[4] = {0, 160, 0, 320}, r[4] = {0, 160, 0, 320}; rumble_pulse_mix(&p, 0, 100, l); rumble_pulse_mix(&p, 1, 100, r);
+    expect(l[0] > 0.199f && r[0] < 0.001f, "flutter: the sides take turns");
+    float l2[4] = {0, 160, 0, 320}; rumble_pulse_mix(&p, 0, 150, l2); expect(l2[0] < 0.001f, "flutter: down to nothing between");
     if (failures) return 1;
     puts("link_moves: ok");
     return 0;

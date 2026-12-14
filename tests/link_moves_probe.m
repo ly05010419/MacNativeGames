@@ -45,31 +45,31 @@ int main(int argc, char **argv) { @autoreleasepool {
     bowPlayer.actor = (uintptr_t)actor;
 
     link_does("Wait", 0); link_does("Wait", 5); assert(peak(60) == 0);
-    link_does("SwimDash", 0); assert(fabsf(peak(60) - 0.22f) < 0.001f); assert(peak(150) < 0.22f); assert(peak(60) == 0);   /* over, and quiet again */
+    link_does("SwimDash", 0); assert(peak(120) > 0.2f); usleep(550000); assert(peak(60) == 0);   /* over, and quiet again */
     link_does("SwimDash", 9); assert(peak(40) == 0);                       /* the same one, still going */
-    link_does("SwimDash", 0.5f); assert(peak(40) > 0.2f);                  /* another dash */
-    link_does("Move", 0); usleep(250000);
-    link_does("SwimWaterfallUp", 0); assert(peak(60) > 0.39f); usleep(300000); float tail = peak(40); assert(tail > 0.039f && tail < 0.041f); usleep(700000); assert(peak(40) == 0);
+    link_does("SwimDash", 0.5f); assert(peak(120) > 0.2f);                 /* another dash */
+    link_does("Move", 0); usleep(650000);
+    link_does("SwimWaterfallUp", 0); assert(peak(60) > 0.3f); usleep(300000); float tail = peak(150); assert(tail > 0.02f && tail < 0.05f); usleep(800000); assert(peak(40) == 0);
 
     /* the game's own value is neither lost nor lowered, and comes back when the pulse ends */
     link_does("Move", 0); runtime_rumble_set(0, 0.9f, 160, 0, 320); runtime_rumble_set(1, 0.05f, 160, 0, 320);
-    link_does("ClimbJump", 0); usleep(5000);
-    pthread_mutex_lock(&wantLock); assert(want[0][0] == 0.9f && want[0][1] == 160 && fabsf(want[1][0] - 0.10f) < 0.001f); pthread_mutex_unlock(&wantLock);
-    usleep(130000); pthread_mutex_lock(&wantLock); assert(want[0][0] == 0.9f && want[1][0] == 0.05f); pthread_mutex_unlock(&wantLock);
-    usleep(300000); link_does("Move", 0); link_does("ClimbJump", 0); usleep(200000);
+    link_does("ClimbJump", 0); usleep(80000);
+    pthread_mutex_lock(&wantLock); assert(want[0][0] == 0.9f && want[0][1] == 160 && want[1][0] > 0.051f); pthread_mutex_unlock(&wantLock);
+    usleep(80000); pthread_mutex_lock(&wantLock); assert(want[0][0] == 0.9f && want[1][0] == 0.05f); pthread_mutex_unlock(&wantLock);
+    usleep(600000); link_does("Move", 0); link_does("ClimbJump", 0); usleep(700000);
     pthread_mutex_lock(&wantLock); assert(want[0][0] == 0); pthread_mutex_unlock(&wantLock);   /* a value the game stopped sending does not come back */
 
     link_does("Move", 0); moves_look(BOW_PAUSED); link_does("Move", 3); assert(peak(40) == 0);
     rumbleOn = 0; link_does("SwimDash", 0); assert(peak(40) == 0); rumbleOn = 1;                  /* the Rumble switch */
     link_does("Move", 0); input = 0; link_does("SwimDash", 0); assert(peak(40) == 0); input = 1;   /* the settings panel has the pad */
     link_does("Move", 0); runtime_moves_choose(0); assert(!strcmp(saved, "link-rumble.txt=off")); link_does("SwimDash", 0); assert(peak(40) == 0);
-    link_does("Move", 0); runtime_moves_choose(1); link_does("SwimDash", 0); assert(peak(40) > 0.2f); usleep(200000);
+    link_does("Move", 0); runtime_moves_choose(1); link_does("SwimDash", 0); assert(peak(120) > 0.2f); usleep(600000);
     moves_look(BOW_UNKNOWN); link_does("SwimDash", 0); assert(peak(40) == 0);                    /* right after a load */
     link_does("Move", 0); link_does("SwimDash", 0); runtime_feedback_quiet(); assert(peak(40) == 0);   /* the controller went away */
 
-    tune(argv[1], "SwimDash 0.5 60 100\n"); link_does("Move", 0); link_does("SwimDash", 0); assert(peak(40) == 0.5f); usleep(150000);
+    tune(argv[1], "SwimDash 0:0.5@60 50:0.5 100:0\n"); link_does("Move", 0); link_does("SwimDash", 0); assert(peak(40) == 0.5f); usleep(150000);
     link_does("ClimbJump", 0); assert(peak(40) == 0);                      /* not on the player's list */
-    tune(argv[1], NULL); link_does("Move", 0); link_does("ClimbJump", 0); assert(peak(40) > 0.09f);
+    tune(argv[1], NULL); link_does("Move", 0); link_does("ClimbJump", 0); assert(peak(100) > 0.05f);
     puts("Link's moves: ok");
     return 0;
 } }
