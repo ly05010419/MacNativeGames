@@ -35,6 +35,34 @@ def bnsh(stage=1):
 
 
 class NintendoCorpus(unittest.TestCase):
+    def test_bahs_reads_only_the_records_its_binary_table_names(self):
+        """An agl package's code region holds many control-like bytes: the game loads the table's records, not every
+        lookalike inside an entry's payload (issue #2547's compute shader was one of those)."""
+        data = bytearray(0x1000)
+        data[:4] = b'BAHS'
+        struct.pack_into('<3I', data, 20, 0x40, 0x800, 0x800)   # table start, code region size, code region
+        struct.pack_into('<II', data, 0x60, 0x88, 1)             # table size, one entry
+        struct.pack_into('<I', data, 0x68, 0x80)                 # entry size
+        record = 0x78
+        struct.pack_into('<IIIi', data, record, 0, 0, 0xd0, 0x108)   # code offset, 0, control size, control from record
+        control = record + 0x108
+        data[control:control + 8] = corpus.CTL_MAGIC + b'\xc9\0\0\0'
+        struct.pack_into('<I', data, control + 0x30, 0xd0)
+        struct.pack_into('<I', data, control + 0x44, 0x100)
+        data[control + 0x56] = 0                                 # vertex
+        struct.pack_into('<I', data, 0x800, (1 << 10) | 1)       # SPH type vertex
+        decoy = 0x100
+        struct.pack_into('<IIIi', data, decoy, 0x100, 0, 0xd0, 0x200)
+        fake = decoy + 0x200
+        data[fake:fake + 8] = corpus.CTL_MAGIC + b'\xc9\0\0\0'
+        struct.pack_into('<I', data, fake + 0x30, 0xd0)
+        struct.pack_into('<I', data, fake + 0x44, 0x80)
+        data[fake + 0x56] = 5                                    # compute
+        found = corpus.nintendo_shaders(bytes(data), 'agl')
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1], 0)
+        self.assertEqual(found[0][4], 'agl#BAHS@0x78')
+
     def test_embedded_bnsh_offsets_are_relative_to_the_bnsh(self):
         data = bnsh()
         found = corpus.nintendo_shaders(b'prefix' * 5 + data, 'main')

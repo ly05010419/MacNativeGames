@@ -16,11 +16,15 @@ static class VertexCounterLowering
     // 1.1.2's s0[8304 + vertex_id*4]. The guarded ballot/popcount/atomic tail
     // has the same reduction: one increment for every passing invocation.
     const string InstanceCodeHash = "F5F4D23149565ACD852F6B7091F64CC8CB3AA019CCB33BA3F88CED62C6D1FF7B";
+    // The Nintendo Switch 2 Edition 1.4.3 emits the same counter as Ampere code (issue #2547): its vertex stage uses
+    // SubgroupLocalInvocationId, Ballot(true), FindUMsb and PopCount before the guarded atomic; the same singleton
+    // reduction gives one atomic per passing vertex.
+    const string Switch2InstanceCodeHash = "D7755AB4D474DB43F180DFCF0DCB4EFD1DCD9E97255D8ACB4C6563B5D3DF89D9";
     internal static byte[] Apply(byte[] code, string stage, byte[] spirv, List<string> notes)
     {
         if (stage != "vs") return spirv;
         string codeHash=Convert.ToHexString(SHA256.HashData(code));
-        if(codeHash!=VertexCodeHash&&codeHash!=InstanceCodeHash)return spirv;
+        if(codeHash!=VertexCodeHash&&codeHash!=InstanceCodeHash&&codeHash!=Switch2InstanceCodeHash)return spirv;
         uint[] w = new uint[spirv.Length / 4]; Buffer.BlockCopy(spirv, 0, w, 0, spirv.Length);
         uint lane = 0, uintType = 0, vectorType = 0, trueId = 0;
         int ballots = 0, loads = 0;
