@@ -897,7 +897,8 @@ def update_code(app,work=None,mod=None,stage=False):
                     part=target.with_name('.'+name+'.part');clone_file(source,part);os.replace(part,target)
         print('App files replaced: '+(', '.join(str(t.relative_to(data)) for t,_ in changed) or 'none'),flush=True)
         build_helpers().sign_app(app,logs)
-        if not build_helpers().app_seal_valid(app):raise ValueError(f'{app}: its signature does not verify after the code update')
+        problem=build_helpers().seal_problem(app)
+        if problem:raise ValueError(f'{app}: its signature does not verify after the code update (codesign --verify --strict: {problem})')
     except BaseException:
         for target,kept in reversed(changed):
             target.unlink(missing_ok=True)

@@ -382,8 +382,18 @@ def data_bundle(tree, logs):
     return bundle
 
 
+def seal_problem(app):
+    """None when the app's own seal verifies, else what codesign said, its first lines on one line (build_app.seal_problem;
+    the site's report 115 said only that a seal did not verify)."""
+    done = subprocess.run(['codesign', '--verify', '--strict', '-v', app], capture_output=True, text=True, errors='replace')
+    if done.returncode == 0:
+        return None
+    said = [line.strip() for line in (done.stderr + done.stdout).splitlines() if line.strip()]
+    return '; '.join(said[:6]) or f'codesign exit {done.returncode}, nothing printed'
+
+
 def app_seal_valid(app):
-    return subprocess.run(['codesign', '--verify', '--strict', app], capture_output=True).returncode == 0
+    return seal_problem(app) is None
 
 
 def keep_game_data(new, old):
@@ -423,7 +433,8 @@ def install_app(new, out):
     are deleted in the background."""
     kept = out.exists() and keep_game_data(new, out)
     if not kept and not app_seal_valid(new):
-        raise BuildError(f'{new}: the new app\'s signature does not verify (codesign --verify --strict); the installed app is unchanged')
+        raise BuildError(f'{new}: the new app\'s signature does not verify (codesign --verify --strict: '
+                         f'{seal_problem(new) or "it verified when asked again"}); the installed app is unchanged')
     leftovers = sorted(out.parent.glob(f'{glob.escape(out.name)}.replaced-*'))
     if out.exists():
         old = out.with_name(f'{out.name}.replaced-{os.getpid()}')

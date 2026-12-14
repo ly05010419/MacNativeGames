@@ -1975,9 +1975,20 @@ def place_library_image(tree, game, version, base=None, *, expected_romfs=None):
     return True
 
 
+def seal_problem(app):
+    """None when the app's own seal verifies (it records each helper bundle's signature; not --deep: that hashes the 16 GB
+    image), else what codesign said, its first lines on one line. The site's report 115 (2026-12-14) said only that a new
+    app's seal did not verify: codesign's own words were dropped."""
+    done = subprocess.run(['codesign', '--verify', '--strict', '-v', app], capture_output=True, text=True, errors='replace')
+    if done.returncode == 0:
+        return None
+    said = [line.strip() for line in (done.stderr + done.stdout).splitlines() if line.strip()]
+    return '; '.join(said[:6]) or f'codesign exit {done.returncode}, nothing printed'
+
+
 def app_seal_valid(app):
     """The app's own seal, which records each helper bundle's signature (not --deep: that hashes the 16 GB image)."""
-    return subprocess.run(['codesign', '--verify', '--strict', app], capture_output=True).returncode == 0
+    return seal_problem(app) is None
 
 
 class _AppMoves:
@@ -2092,7 +2103,8 @@ def install_app(new, out, *, verify=None, remove=None):
     with _AppMoves() as moves:
         kept = out.exists() and keep_game_data(new, out, verify=verify, _moves=moves)
         if not kept and not verify(new):
-            raise BuildError(f'{new}: the new app\'s signature does not verify (codesign --verify --strict); the installed app is unchanged')
+            raise BuildError(f'{new}: the new app\'s signature does not verify (codesign --verify --strict: '
+                             f'{seal_problem(new) or "it verified when asked again"}); the installed app is unchanged')
         leftovers = sorted(out.parent.glob(f'{glob.escape(out.name)}.replaced-*'))
         if out.exists():
             # The .app folder itself stays: macOS keeps its first-run check of an app (Gatekeeper / XProtect read the whole

@@ -84,6 +84,15 @@ class DataBundle(unittest.TestCase):
         shown = subprocess.run(['codesign', '-d', '-r-', app], capture_output=True, text=True).stdout
         self.assertIn('designated => identifier "test.data.app"', shown)
         self.assertNotIn('cdhash', shown)
+        # a file changed after signing: the build stops with codesign's own words (the site's report 115 had none)
+        self.assertIsNone(build_app.seal_problem(app))
+        (app / 'Contents/Resources/extra.txt').write_text('added after signing')
+        problem = build_app.seal_problem(app)
+        self.assertIn('extra.txt', problem)
+        with self.assertRaises(build_app.BuildError) as stopped:
+            build_app.install_app(app, app.with_name('Installed.app'))
+        self.assertIn(problem, str(stopped.exception))
+        self.assertFalse(app.with_name('Installed.app').exists())
 
 
 if __name__ == '__main__':
