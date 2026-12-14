@@ -1,5 +1,6 @@
 """The drag-and-drop builder's job layer (tools/builder_jobs): what a dropped file is, the plan, the progress record and a
 whole build run against a stand-in build_app.py (events, a failure, a cancel)."""
+import dataclasses
 import io
 import json
 import os
@@ -114,6 +115,32 @@ class Classify(unittest.TestCase):
         u = sp.nsp(self.dir / 'u.nsp', [('0100F2C0115B6800', 'update', 720896)])
         p = classify.plan(classify.classify([u, self.keys()]))
         self.assertIn('an update alone', p.blocks[0])
+
+    def test_a_game_built_from_its_base_only_refuses_an_update_before_the_build(self):
+        """TMNT builds its 1.0.0 base game only and its build takes no --update: an update dropped beside it is refused
+        with the reason, never handed to the build (the site's report 113 of 2026-12-14: a 1.0.9 update, v589824, stopped
+        games/tmnt/build.py on "unrecognized arguments: --update"). Every game whose builds take the base only is in
+        classify.BASE_ONLY, so a new one cannot be left out."""
+        base = sp.nsp(self.dir / 'TMNT [0100FE701475A000][v0].nsp', [('0100FE701475A000', 'base', 0)])
+        update = sp.nsp(self.dir / 'TMNT v1.0.9 [0100FE701475A800][589824][UPD].nsp',
+                        [('0100FE701475A800', 'update', 589824)])
+        p = classify.plan(classify.classify([base, update, self.keys()]))
+        self.assertEqual((p.game, p.update), ('tmnt', str(update.resolve())))
+        self.assertIn(classify.BASE_ONLY['tmnt'][0], p.blocks)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(build_job.Refused):
+            build_job.command(dict(plan=dataclasses.asdict(p), output_dir=tmp, work_root='/w'))
+        with mock.patch.dict(os.environ, {'MNG_LANG': 'zh'}):
+            self.assertIn('只能打包 1.0.0 本体', ' '.join(classify.plan(classify.classify([base, update, self.keys()])).blocks))
+        p = classify.plan(classify.classify([base, self.keys()]))
+        self.assertEqual((p.game, p.update, p.blocks), ('tmnt', None, []))
+        with tempfile.TemporaryDirectory() as tmp:
+            script, argv, _, _, _, _ = build_job.command(dict(plan=dataclasses.asdict(p), output_dir=tmp, work_root='/w'))
+        self.assertEqual(script, ROOT / 'games/tmnt/build.py')
+        self.assertNotIn('--update', argv)
+        # the builds the Launcher hands an update to with --update: games/<game>/build.py (build_app.py takes every update
+        # and says which it needs; a Switch 2 game, tk2 among them, is built from its dump folder or .nup, never an NSP)
+        base_only = {g for g in build_job.OWN_BUILDS if classify._supported(g) == {0}}
+        self.assertEqual(base_only, set(classify.BASE_ONLY))
 
 
 class Command(unittest.TestCase):

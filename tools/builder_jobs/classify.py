@@ -117,6 +117,15 @@ METAL_GAMES = ('xc3', 'kirby', 'ssbu')
 # and Bayonetta 3 (they draw with their own fonts; games/<game>/build.py font_source: none is fine) take the fonts given
 # but need none; Persona 5 Royal asks for no system font (app/launcher.c; its build.py does not use the fonts given)
 NO_SYSTEM_FONTS = ('dread', 'tmnt', 'ot0', 'pla', 'unicorn', 'by3', 'p5r')
+# The games built from their base game only (_supported: {0}): an update dropped beside it is refused before the build,
+# with the reason. The plan above hands a build an update of a version it does not take (when no dropped one is), so that
+# the build says which it needs; these builds take none: games/kirby/scripts/build_kirby.py refuses one, and
+# games/tmnt/build.py has no --update at all (the site's report 113 of 2026-12-14: a 1.0.9 update stopped the build on
+# "unrecognized arguments: --update")
+BASE_ONLY = {'kirby': ('Kirby and the Forgotten Land builds 1.0.0 only: its updates are not supported yet, leave the update out',
+                       '星之卡比 探索发现只能打包 1.0.0：还不支持更新，请不要放入更新'),
+             'tmnt': ("TMNT: Shredder's Revenge builds its 1.0.0 base game only: its updates are not supported, leave the "
+                      'update out', '忍者神龟：施莱德的复仇只能打包 1.0.0 本体：不支持更新，请不要放入更新')}
 
 
 def _version(name, game=None):
@@ -567,6 +576,8 @@ def _plan(items, work=None, open_fonts=False):
     # is no font_block. open_fonts (the button's) is kept for callers that pass it and changes nothing now.
     if font_block:
         p.open_fonts = True
+    if p.game in BASE_ONLY and p.update:
+        p.blocks.append(t(*BASE_ONLY[p.game]))
     if p.game in ('dread', 'tmnt') and p.dlc:
         p.blocks.append(t('This game does not accept add-on packages', '此游戏不接收附加内容包'))
     if p.game == 'eow' and p.update_version != 196608:
@@ -620,9 +631,6 @@ def _port_blocks(p):
         if p.dlc and not p.update:
             p.blocks.append(t('Xenoblade Chronicles 3\'s add-ons need the 2.2.1 update next to the base game',
                               '异度神剑3 的追加内容需要和本体一起放入 2.2.1 更新'))
-    if p.game == 'kirby' and p.update:
-        p.blocks.append(t('Kirby and the Forgotten Land builds 1.0.0 only: its updates are not supported yet, leave the update out',
-                          '星之卡比 探索发现只能打包 1.0.0：还不支持更新，请不要放入更新'))
     if p.game == 'mvdk':
         if not p.update:
             p.blocks.append(t('Mario vs. Donkey Kong is built as 1.0.1: drop its 1.0.1 update (NSP) next to the base game',
