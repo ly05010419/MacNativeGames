@@ -25,7 +25,11 @@ static inline int link_move_read(uint64_t main_base, uint64_t actor, BowRead rea
         !bow_read_u64(read, player, &vtable) || vtable != main_base + MOVE_PLAYER_VTABLE ||
         !read(player + MOVE_FRAME, frame, 4) || !isfinite(*frame) || !bow_read_u64(read, player + MOVE_COMMAND, &text))
         return 0;
-    for (int i = 0; i < MOVE_NAME; i++) {   /* one at a time: the name may end near a page's end */
+    if (read(text, name, 24) && memchr(name, 0, 24)) {   /* nearly every name, in one read */
+        for (int i = 0; name[i]; i++) if (!isalnum((unsigned char)name[i]) && name[i] != '_') return 0;
+        return name[0] != 0;
+    }
+    for (int i = 0; i < MOVE_NAME; i++) {   /* a long one, or one that ends near a page's end */
         if (!read(text + (uint64_t)i, name + i, 1)) return 0;
         if (!name[i]) return i > 0;
         if (!isalnum((unsigned char)name[i]) && name[i] != '_') return 0;
@@ -43,6 +47,19 @@ static inline int link_move_began(LinkNow *now, int known, const char *name, flo
     now->known = known;
     if (known) { snprintf(now->name, sizeof now->name, "%s", name); now->frame = frame; }
     return began;
+}
+/* 1 when an attack connects. The game then plays his swing at a fifth of its speed for about a tenth of a second (recorded
+   2026-12-13: both swings and the sneakstrike that hit, none of the misses): the frames go on in steps of 0.1 where a late
+   picture makes one step longer, not shorter. Call it with every look; once for each time it slows. */
+typedef struct { char name[MOVE_NAME]; float frame; double ms; int slow; } LinkHit;
+static inline int link_move_hit(LinkHit *h, int known, const char *name, float frame, double ms) {
+    if (!known || (strncmp(name, "Cut", 3) && strncmp(name, "Charge", 6)) || !strcmp(name, "ChargeWait") || !strcmp(name, "ChargeMove")) { h->name[0] = 0; return 0; }
+    if (strcmp(h->name, name) || frame < h->frame) { snprintf(h->name, sizeof h->name, "%s", name); h->frame = frame; h->ms = ms; h->slow = 0; return 0; }
+    float step = frame - h->frame; double took = ms - h->ms;
+    if (step < 0.02f) return 0;   /* the same picture still */
+    int slow = step < 0.3f && step < took * 0.015, hit = slow && !h->slow;   /* under half of 30 frames a second */
+    h->frame = frame; h->ms = ms; h->slow = slow;
+    return hit;
 }
 static inline const RumblePulse *link_move_pulse(const LinkMoves *m, const char *name) {
     for (int i = 0; i < m->count; i++) if (!strcmp(m->at[i].name, name)) return &m->at[i].pulse;
@@ -107,7 +124,8 @@ static inline int link_moves_parse(const char *text, LinkMoves *out) {
     "SurfingSlide 0:0.006@75 150:0.009@75+0.001@200~17x* 1150:0.012@85+0.001@220~19x 2150:0.009@75+0.001@200* 2250:0+0\n" \
     "SurfingJump 0:0.03@70 70:0\n" \
     "SurfingLand 0:0.06@55+0.004@150 110:0+0\n" \
-    "# weapons: the swing, since the port cannot see a hit\n" \
+    "# weapons: the swing, and Hit as one connects\n" \
+    "Hit 0:0.25@75+0.03@210 35:0.14@62+0.006@180 110:0.025@58+0 190:0\n" \
     "CutS1 0:0@80 50:0.02@80 120:0.035@105+0.001@220 190:0+0\n" \
     "CutS2 0:0@80 50:0.02@80 120:0.035@105+0.001@220 190:0+0\n" \
     "CutS3 0:0@80 50:0.02@80 120:0.035@105+0.001@220 190:0+0\n" \

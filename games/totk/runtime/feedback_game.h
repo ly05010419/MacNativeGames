@@ -185,7 +185,7 @@ static const LinkMoves *moves_list(uint64_t now) {   /* the bow thread only */
 }
 static void moves_look(int bow) {   /* the bow thread only, after bow_state_now */
     static LinkNow now; char name[MOVE_NAME]; float frame = 0;
-    static int hold = PULSE_LET_GO;
+    static int hold = PULSE_LET_GO; static LinkHit hits;
     const int wanted = moves_wanted() && runtime_feedback_choice(0);
     const int how = !now.known || !wanted ? PULSE_LET_GO : bow == BOW_PAUSED || !runtime_gamepad_game_input() ? PULSE_WAITS : PULSE_HELD;
     if (bow == BOW_PAUSED) {   /* a menu holds him: the same move goes on after it */
@@ -196,8 +196,14 @@ static void moves_look(int bow) {   /* the bow thread only, after bow_state_now 
     if (!link_move_began(&now, known, name, frame)) {
         const int still = known ? how : PULSE_LET_GO;
         if (hold != PULSE_LET_GO && still != hold) runtime_rumble_hold(hold = still);
+        if (link_move_hit(&hits, known, name, frame, runtime_now_ns() / 1e6) && how == PULSE_HELD) {
+            const RumblePulse *p = link_move_pulse(moves_list(runtime_now_ns()), "Hit");
+            if (getenv("TOTK_MOVES_LOG")) fprintf(stderr, "[moves] %s hits at frame %.1f\n", name, frame);
+            if (p) { runtime_rumble_pulse(p); hold = PULSE_HELD; }
+        }
         return;
     }
+    link_move_hit(&hits, known, name, frame, runtime_now_ns() / 1e6);   /* a new swing */
     if (hold != PULSE_LET_GO) runtime_rumble_hold(hold = PULSE_LET_GO);   /* the move it was for is over; its end still plays */
     const RumblePulse *p = wanted && runtime_gamepad_game_input() ? link_move_pulse(moves_list(runtime_now_ns()), name) : NULL;
     if (getenv("TOTK_MOVES_LOG")) fprintf(stderr, "[moves] %s%s\n", name, p ? ": rumble" : "");

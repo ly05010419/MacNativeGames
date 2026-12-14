@@ -34,8 +34,20 @@ int main(void) {
     expect(!link_move_began(&now, 1, "SwimDash", 0), "began: not twice on one frame");
     expect(!link_move_began(&now, 0, "", 0) && !link_move_began(&now, 1, "ClimbJump", 0), "began: not right after a load");
 
+    /* as recorded in the game, ms and frame: a miss, two hits, a miss with a late picture */
+    static const struct { int hits; double at[16][2]; } swings[] = {
+        {0, {{0, 0}, {25, 0.5}, {74, 2}, {106, 3}, {131, 4}, {178, 5}, {191, 5.5}, {229, 6.5}, {248, 7.5}, {273, 8}, {311, 9}, {326, 9.5}, {375, 11}}},
+        {1, {{0, 0}, {47, 0.2}, {66, 0.2}, {81, 0.3}, {104, 0.5}, {154, 1.6}, {194, 3.1}, {209, 3.6}, {229, 4.1}, {257, 4.6}, {280, 5.6}, {310, 6.6}}},
+        {1, {{0, 0}, {12, 0.5}, {24, 0.5}, {55, 0.6}, {77, 0.7}, {92, 0.8}, {128, 1.3}, {140, 1.3}, {185, 2.6}, {219, 3.6}, {238, 4.1}, {249, 4.6}}},
+        {0, {{0, 0}, {20, 0.5}, {120, 1}, {140, 1.5}, {160, 2}, {290, 5.5}, {310, 6}, {327, 6.5}}}};
+    for (unsigned s = 0; s < sizeof swings / sizeof *swings; s++) {
+        LinkHit h = {{0}, 0, 0, 0}; int hits = 0;
+        for (int i = 0; i < 16 && (!i || swings[s].at[i][0]); i++) hits += link_move_hit(&h, 1, "CutS1", (float)swings[s].at[i][1], swings[s].at[i][0]);
+        expect(hits == swings[s].hits, "hit: once for a swing that connects, never for a miss");
+        expect(!link_move_hit(&h, 1, "Wait", 0.1f, 1000) && !link_move_hit(&h, 0, "", 0, 1001), "hit: only an attack");
+    }
     LinkMoves m;
-    expect(link_moves_parse(LINK_MOVES_DEFAULT, &m) == 0 && m.count == 56, "list: the built-in one reads");
+    expect(link_moves_parse(LINK_MOVES_DEFAULT, &m) == 0 && m.count == 57, "list: the built-in one reads");
     expect(sizeof LINK_MOVES_DEFAULT < 8192, "list: the built-in one fits the buffer that reads it");
     for (int i = 0; i < m.count; i++) for (int k = 0; k < i; k++) expect(strcmp(m.at[i].name, m.at[k].name), m.at[i].name);   /* once each */
     const RumblePulse *jump = link_move_pulse(&m, "ClimbJump");

@@ -58,7 +58,7 @@ static NSString *title_of(NSString *name) {
         @"Glide": @"Skydiving", @"Jump": @"Jump", @"BackFlip": @"Backflip", @"SideStep": @"Sidestep", @"Land": @"Landing", @"ClimbMove": @"Climbing", @"ClimbEd": @"Over the edge",
         @"ClimbSlip": @"Slipping", @"WallOff": @"Letting go of the wall", @"LadderUp": @"Up a ladder", @"LadderDown": @"Down a ladder", @"SwimMove": @"Swimming",
         @"SwimDiveLanding": @"Dive into water", @"SwimAttack": @"Swimming attack", @"SwimWaterfallJump": @"Top of the waterfall", @"SurfingOn": @"Onto the shield", @"SurfingSlide": @"Shield surfing",
-        @"SurfingJump": @"Shield jump", @"SurfingLand": @"Shield landing", @"CutS1": @"First swing", @"CutS2": @"Second swing", @"CutS3": @"Third swing", @"CutS4": @"Fourth swing",
+        @"SurfingJump": @"Shield jump", @"SurfingLand": @"Shield landing", @"Hit": @"Hit lands", @"CutS1": @"First swing", @"CutS2": @"Second swing", @"CutS3": @"Third swing", @"CutS4": @"Fourth swing",
         @"CutSF": @"Last swing", @"CutDash": @"Running swing", @"CutJumpLand": @"Jump attack lands", @"CutJustRush": @"Flurry rush", @"CutJustFinish": @"Flurry rush finish",
         @"ChargeWait": @"Charging", @"ChargeAttack": @"Charged attack", @"ChargeLSwordSpin": @"Heavy weapon spin", @"BowShoot": @"Bow shot", @"GuardFailHit": @"Blocked hit",
         @"GuardBreak": @"Guard broken", @"DamageS": @"Light hit taken", @"DamageM": @"Medium hit taken", @"DamageL": @"Heavy hit taken", @"DamageShock": @"Electric shock",
@@ -68,7 +68,7 @@ static NSString *title_of(NSString *name) {
 }
 static NSString *section_of(NSString *n) {
     struct { NSString *starts, *section; } s[] = {{@"ClimbJump", @"Climbing"}, {@"Climb", @"Climbing"}, {@"Ladder", @"Climbing"}, {@"WallOff", @"Climbing"}, {@"Swim", @"Water"}, {@"Para", @"Air"}, {@"Glide", @"Air"},
-        {@"Fall", @"Air"}, {@"Surfing", @"Shield surfing"}, {@"Cut", @"Attacking"}, {@"Charge", @"Attacking"}, {@"BowShoot", @"Attacking"}, {@"Guard", @"Defending"}, {@"Damage", @"Defending"},
+        {@"Fall", @"Air"}, {@"Surfing", @"Shield surfing"}, {@"Hit", @"Attacking"}, {@"Cut", @"Attacking"}, {@"Charge", @"Attacking"}, {@"BowShoot", @"Attacking"}, {@"Guard", @"Defending"}, {@"Damage", @"Defending"},
         {@"LandDamage", @"Defending"}, {@"Lift", @"Hands"}, {@"UltraHand", @"Hands"}, {@"WarpHeight", @"Ascend"}};
     for (size_t i = 0; i < sizeof s / sizeof *s; i++) if ([n hasPrefix:s[i].starts]) return s[i].section;
     return @"On foot";
