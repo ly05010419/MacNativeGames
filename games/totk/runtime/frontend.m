@@ -340,10 +340,14 @@ void runtime_warm_title(void){
  dispatch_async(dispatch_get_main_queue(), ^{if(atomic_load(&presentedFrames))boot_overlay_hide();});
 }
 uint64_t front_game_res(int docked){(void)docked;return (720ULL<<32)|1280;}
+/* TOTK_NO_RAISE=1: start without activating or raising the window above other apps (for example open -g from a script). The window
+   opens behind them. A window that is not raised cannot become key, so assume_focus also returns true here: the game must still be
+   told it is focused or it waits for focus before its first frame. */
+static int no_raise(void){static int v=-1;if(v<0){const char *e=getenv("TOTK_NO_RAISE");v=e&&atoi(e);}return v;}
 /* TOTK_ASSUME_FOCUS=1: unattended test runs. macOS refuses to activate an app launched from the background while the user is working in
    another one; the window then never becomes key, GetCurrentFocusState stays 0 and the game waits before its first frame. In this mode the
    game is told it is focused, and the window is shown without taking the keyboard from the user (scripted input does not need it). */
-static int assume_focus(void){static int v=-1;if(v<0){const char *e=getenv("TOTK_ASSUME_FOCUS");v=e&&atoi(e);}return v;}
+static int assume_focus(void){static int v=-1;if(v<0){const char *e=getenv("TOTK_ASSUME_FOCUS");v=e&&atoi(e);}return v||no_raise();}
 /* Keep the guest active when the macOS window loses key status. Window keys and mouse input are cleared
    in windowDidResignKey so they cannot stick; physical controllers follow their saved background-input choice. */
 int runtime_front_focus(void){return 1;}
@@ -877,7 +881,7 @@ void runtime_front_run(void(*callback)(void)){
   [window makeFirstResponder:window.contentView];[window center];
   if(window.level==NSFloatingWindowLevel){NSRect f=window.frame;[window setFrameOrigin:NSMakePoint(NSMaxX(vis)-f.size.width,NSMaxY(vis)-f.size.height)];}   /* TOTK_WINDOW_FLOAT: top-right corner */
   front_sync_drawable();
-  if(assume_focus()){[window orderFrontRegardless];}else{[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}   /* in front of other apps' windows, keyboard left alone */
+  if(no_raise()){[window orderBack:nil];}else if(assume_focus()){[window orderFrontRegardless];}else{[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}   /* in front of other apps' windows, keyboard left alone */
   front_start_fullscreen();   /* --fullscreen / MNG_FULLSCREEN / fullscreen.txt (#2357) */
   totk_board_start();   /* the leaderboard's rounds (board_upload.h): nothing is sent unless the player turned 我要上榜 on */
 #ifdef GAME_INBOX_ID   /* game_version.h names Breath of the Wild, Bananza and Pokopia; Tears of the Kingdom otherwise */

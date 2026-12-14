@@ -331,6 +331,7 @@ Tears of the Kingdom; for Breath of the Wild replace `TOTK` with `BotW` and `tot
 - Shaders the shared list lacks: `~/Library/Application Support/MacNativeGames/TOTK/shader-list-contribution.txt` (the game asks before it starts whether to send them; see the [shared shader list](shader-list.md))
 - Mods: `~/Library/Application Support/MacNativeGames/TOTK/mods/<v0|v121|v143>`; see [mods.md](mods.md)
 - Log: off by default. `defaults write org.macnativegames.totk TOTK_DEBUG_LOG -bool YES` turns it on from the next start, written to `~/Library/Logs/MacNativeGames/totk.log`. On an iPhone: Settings › TOTK › Debug log, written to the app's `Documents/log.txt`.
+- Window: `TOTK_NO_RAISE=1` (set in the environment, for example `open -g --env TOTK_NO_RAISE=1 <app>`) starts the game without activating it or raising its window above other apps: the window opens behind them and the game is told it has focus. macOS does not present a window that is fully covered, but the game keeps running behind it; uncover part of the window to see it. Off by default.
 
 ## Known issues
 
