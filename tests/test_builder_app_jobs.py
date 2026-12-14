@@ -527,6 +527,14 @@ class Run(unittest.TestCase):
         self.assertTrue(done['step_log'].endswith('prepare-shader-seed.log'))
         self.assertTrue(Path(done['log']).is_file())
 
+    def test_the_log_starts_with_the_disks_of_its_folders(self):
+        """A failed build's report sends this log whole: its first line says what kind of disk the work folder and the
+        app's folder are on, and the space free there (tools/folder_check.py disks; the site's reports 83 and 85 of
+        2026-12-14 gave only the free space of an external disk that a write into the work folder failed on)."""
+        _, events = self.events('fail')
+        first = Path(events[-1]['log']).read_text().splitlines()[0]
+        self.assertRegex(first, r'^\[launcher\] disks: work folder \w+, \d+ GB free; app folder \w+, \d+ GB free$')
+
     def test_a_failure_naming_its_log_otherwise_names_it_too(self):
         """Ocarina of Time's "the reason is in <log>" (games/oot/build.py missing_compute_message) names the log its error
         report carries, as build_app.py's "full output: <log>" does: the site's report 114 of 2026-12-14 (an M5 whose

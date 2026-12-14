@@ -398,6 +398,10 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
     error, failed_log = [], None
     try:
         with keep.open('w') as log:
+            # the kind of disk each folder is on, first: a failed build's report sends this log (tools/folder_check.py disks)
+            from tools import folder_check
+            log.write(f'[launcher] {folder_check.disks(work, out)}\n')
+            log.flush()
             for line in proc.stdout:
                 log.write(line)
                 log.flush()

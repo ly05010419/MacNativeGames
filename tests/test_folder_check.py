@@ -78,6 +78,21 @@ class Probe(unittest.TestCase):
     def test_the_type_of_a_mac_disk(self):
         self.assertIn(folder_check.filesystem(self.root), ('apfs', 'hfs'))
 
+    def test_the_disks_line_names_each_folders_disk(self):
+        """The first line of a build's log (MNG Launcher's build job), which a failed build's report sends whole: the
+        site's reports 83 and 85 (2026-12-14) stopped writing into a work folder on an external disk and said only the
+        space free there, not what kind of disk it was."""
+        kind = folder_check.filesystem(self.root)
+        self.assertRegex(folder_check.disks(self.root / 'not yet' / 'w', self.root / 'Game.app'),
+                         rf'^disks: work folder {kind}, \d+ GB free; app folder {kind}, \d+ GB free$')
+        self.assertRegex(folder_check.disks(self.root, None), rf'^disks: work folder {kind}, \d+ GB free$')
+        self.assertEqual(folder_check.disks(None, None), 'disks: none')
+        with mock.patch.object(folder_check, 'filesystem', return_value=''), \
+                mock.patch.object(folder_check.shutil, 'disk_usage', side_effect=OSError(errno.EIO, 'Input/output error')):
+            self.assertEqual(folder_check.disks(self.root, None),
+                             'disks: work folder of an unknown type, free space unknown (Input/output error)')
+        self.assertEqual(list(self.root.iterdir()), [])
+
 
 class RealExFAT(unittest.TestCase):
     """An exFAT disk image made and mounted for the test (hdiutil, part of macOS), as a player's external disk."""
@@ -109,6 +124,8 @@ class RealExFAT(unittest.TestCase):
                          [f'the work folder {self.disk / "build/botw"}', f"the app's folder {self.disk}"])
         self.assertEqual(sorted(p.name for p in self.disk.iterdir() if not p.name.startswith('.')), [])
         self.assertEqual([p.name for p in self.disk.iterdir() if p.name.startswith('.mng-disk-check-')], [])
+        self.assertRegex(folder_check.disks(self.disk / 'build/botw', self.disk / 'Breath of the Wild.app'),
+                         r'^disks: work folder exfat, \d+ GB free; app folder exfat, \d+ GB free$')
 
 
 class Callers(unittest.TestCase):

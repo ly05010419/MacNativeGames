@@ -125,3 +125,20 @@ def problems(work, app):
     if app:
         found.append(problem(Path(app).parent, 'app'))
     return [p for p in found if p]
+
+
+def disks(work, app):
+    """One line for a build's log: the type of the disk of its work folder and of its app's folder, and the space free
+    on each, e.g. "disks: work folder apfs, 26 GB free; app folder exfat, 3 GB free". A failed build's report sends the
+    log whole (MNG Launcher's build job): the site's reports 83 and 85 (2026-12-14) stopped writing into a work folder
+    on an external disk and said only how much space was free there, not what kind of disk it was."""
+    parts = []
+    for name, folder in (('work folder', work), ('app folder', Path(app).parent if app else None)):
+        if not folder:
+            continue
+        try:
+            free = f'{round(shutil.disk_usage(existing(folder)).free / 1e9)} GB free'
+        except OSError as e:
+            free = f'free space unknown ({e.strerror or e})'
+        parts.append(f'{name} {filesystem(folder) or "of an unknown type"}, {free}')
+    return 'disks: ' + ('; '.join(parts) or 'none')
