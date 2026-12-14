@@ -20,16 +20,19 @@ DEF = sl.DEFAULT_SUFFIX
 NAME = sl.NAME
 
 
+TABLE = 0x40 + 0x150   # the header's start + 0x150, as in every package of 1.4.3, the NS2 Edition and Bananza
+
+
 def bahs(sizes, total=None):
-    """An agl package whose binary table holds entries of these sizes."""
+    """An agl package whose binary table, at its start + 0x150, holds entries of these sizes."""
     d = bytearray(0x400)
     d[:4] = b'BAHS'
     struct.pack_into('<3I', d, 20, 0x40, 0x40, 0x3c0)   # start, code pool size, code pool
-    at = 0x68
+    at = TABLE + 8
     for size in sizes:
         struct.pack_into('<I', d, at, size)
         at += size
-    struct.pack_into('<II', d, 0x60, at - 0x60 if total is None else total, len(sizes))
+    struct.pack_into('<II', d, TABLE, at - TABLE if total is None else total, len(sizes))
     return bytes(d)
 
 
@@ -87,7 +90,7 @@ class Layouts(unittest.TestCase):
         self.assertEqual(carry.neutral('Effect/static.Nin_Ounce_NVN2.esetb.byml.zs'), 'Effect/static.@.esetb.byml.zs')
 
     def test_an_agl_packages_binary_table_is_walked_entry_by_entry(self):
-        self.assertEqual(carry.bahs_entries(bahs([0x30, 0x28])), [0x78, 0xa8])
+        self.assertEqual(carry.bahs_entries(bahs([0x30, 0x28])), [TABLE + 0x18, TABLE + 0x48])
 
     def test_a_table_that_does_not_walk_to_its_size_is_refused(self):
         with self.assertRaises(ValueError):

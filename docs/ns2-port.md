@@ -428,7 +428,9 @@ frame (5.4). Open:
 - **Issue #2547's two shaders (2026-12-14).** The corpus reader now follows the agl package's BAHS table, not every
   CTL-looking record in the file: the compute `0b58f095…` the issue named was a lookalike inside another entry's payload
   and is not one of the game's shaders (the same over-scan had counted two more lookalikes). The corpus is now 26,556
-  shaders. The vertex `8a7d656a…` is the NS2 Edition's visibility counter; `VertexCounterLowering.cs` now lowers its
+  shaders. The table is at the header's start + 0x150 in all 35 packages of 1.4.3, the NS2 Edition and Bananza; Bananza's
+  agl_common.sharcb keeps names in those 0x150 bytes, so the first non-zero word is not the table there (taking it
+  stopped Bananza's corpus). Read that way, Bananza loses two lookalikes, each inside another entry's data. The vertex `8a7d656a…` is the NS2 Edition's visibility counter; `VertexCounterLowering.cs` now lowers its
   exact code hash the way 1.4.3's counter is (one atomic per passing vertex). The 2026-12-14 seed translated
   26,556 / 26,556 default variants and 1,708 / 1,708 listed bind states.
 - **Pipelines: carried from the Switch 1 list.** With no list it had no pipeline archive: 738 render pipelines and 60 shader

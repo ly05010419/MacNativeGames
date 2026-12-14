@@ -266,19 +266,24 @@ def zstd_decoder(root):
     return _DECODERS[root]
 
 
+# Where an agl package's binary table starts, after the header's start: in all 35 packages of Tears of the Kingdom 1.4.3,
+# its NS2 Edition (BAHS version 9) and Donkey Kong Bananza (version 0xb), with a start of 0x1000 or 0x2000 (2026-12-14)
+BAHS_TABLE_AT = 0x150
+
+
 def bahs_entries(data):
-    """The record addresses of an agl package's (BAHS) binary table. The table starts at the first non-zero word after
-    the header's start and walks to its size: <u32 size, u32 count>, then count entries <u32 entry size, ...> with each
-    record at +0x10; ns2_carry_list.py uses this same walk. Records are taken only where the table names them: a
-    valid-looking CTL inside an entry's payload is not a shader the game loads."""
+    """The record addresses of an agl package's (BAHS) binary table. The table is at the header's start + BAHS_TABLE_AT
+    and walks to its size: <u32 size, u32 count>, then count entries <u32 entry size, ...> with each record at +0x10;
+    ns2_carry_list.py uses this same walk. Records are taken only where the table names them: a valid-looking CTL inside
+    an entry's payload is not a shader the game loads. The 0x150 bytes before the table are zeros in most packages, but
+    Bananza's agl_common.sharcb keeps names there: taking the first non-zero word for the table (PR #2563) read a name
+    as its size and count and stopped Bananza's whole corpus."""
     if len(data) < 32 or data[:4] != b'BAHS':
         raise ValueError('not a BAHS package')
     start, _, pool = struct.unpack_from('<3I', data, 20)
     if not (0 <= start <= pool <= len(data)):
         raise ValueError('BAHS table start or code pool outside the file')
-    t = start
-    while t + 4 <= pool and not struct.unpack_from('<I', data, t)[0]:
-        t += 4
+    t = start + BAHS_TABLE_AT
     if t + 8 > pool:
         raise ValueError('agl package without its binary table')
     size, count = struct.unpack_from('<II', data, t)
