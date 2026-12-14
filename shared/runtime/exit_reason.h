@@ -62,6 +62,9 @@
 /* crash_log.h crash_log_begin once the game's loader has started the crash log; NULL in tools, probes and launchers.
    Weak: one definition per program, wherever this header is included (Mach-O coalesces them). */
 __attribute__((weak)) void (*mng_exit_hook)(const char *why);
+/* crash_log.h crash_log_end: at the end of an end nobody asked for, after its reason line (the log on: the crash file
+   takes what the log got since the crash) */
+__attribute__((weak)) void (*mng_exit_end_hook)(void);
 /* Who asked the window to close (mng_close_because); NULL: nobody did, so its close button. */
 __attribute__((weak)) const char *mng_close_why;
 /* mng_quit has written the line of the app's end: applicationWillTerminate: (mng_quit_noted) writes no second one */
@@ -177,6 +180,8 @@ static inline void mng_exit_record(int code, const char *why, const char *reason
            case the ring had not taken it yet; with the log on stderr is still the log, which has it */
         if (had && fstat(2, &after) == 0 && (after.st_ino != before.st_ino || after.st_dev != before.st_dev)) write(2, line, n);
     }
+    void (*end)(void) = __atomic_load_n(&mng_exit_end_hook, __ATOMIC_ACQUIRE);
+    if (failed && end) end();
 }
 
 __attribute__((format(printf, 3, 0))) static inline void mng_exit_vtext(char *dst, size_t cap, const char *fmt, va_list ap) {

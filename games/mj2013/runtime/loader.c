@@ -274,7 +274,7 @@ static void crash(int num, siginfo_t *info, void *context) {
 }
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort"); void *frames[64]; int n = backtrace(frames, 64); write(2, "[totk] host abort, call stack:\n", 31); backtrace_symbols_fd(frames, n, 2);
- signal(SIGABRT, SIG_DFL); raise(SIGABRT);
+ crash_log_end();signal(SIGABRT, SIG_DFL); raise(SIGABRT);
 }
 
 /* ---------- what the game prints ----------

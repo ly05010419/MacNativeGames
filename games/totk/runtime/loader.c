@@ -728,7 +728,7 @@ static void boot(void) {
 void (*runtime_abort_hook)(void);   /* graphics layer diagnostics printed before the stack (nvn_queue_order.inc's event ring) */
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);if(runtime_abort_hook)runtime_abort_hook();write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 /* TOTK_EXIT_TRACE=1: an atexit handler runs on the stack of whoever called exit(), so it names the caller: the return
    addresses on the frame chain, as module+offset or host symbol, then any guest return addresses further up the stack

@@ -11,9 +11,13 @@
    crash_log_begin(why) is the first thing a real crash does (the signal handler where its report starts, abort_report):
    it creates ~/Library/Logs/MacNativeGames/crashes/<program>-<seconds>.txt, writes a header, the ring (the game's output
    so far, oldest first) and what is still in the pipe, then puts the file on stderr, so the handler's report that
-   follows (fault, registers, the guest module and offset, the frames) goes into it too. With the log on, the file holds
-   the header and the log's path, and the report goes on into the log as before. Only open / write / read / fcntl / dup2
-   run at the crash (async-signal-safe); the path is made at the start.
+   follows (fault, registers, the guest module and offset, the frames) goes into it too. With the log on, the report
+   goes on into the log as before, and the file is still whole by itself: it takes the log's end (the last CRASH_RING
+   bytes) at the crash, and at the process's end (mng_exit_end_hook, crash_log_end) all the log got since, the report
+   and the reason line. It used to hold only the log's path, read when the Launcher sent it, minutes later: by then the
+   player had started the game again, the launcher had made a new log, and five reports went to the site with another
+   run's output and no crash in it (2026-12-14). Only open / write / read / pread / fstat / fcntl / dup2 run at the
+   crash (async-signal-safe); the path is made at the start, and the log is opened for reading there.
 
    The header also says what the game was doing (2026-12-13, the site's first crash reports needed a second run to tell):
    how long it had run, the crashing thread (name, id, main or not), the process's memory (footprint, its peak, the
@@ -29,6 +33,7 @@
 #if TARGET_OS_IPHONE
 static inline void crash_log_start(void) {}
 static inline void crash_log_begin(const char *why) { (void)why; }
+static inline void crash_log_end(void) {}
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -49,6 +54,9 @@ static uint64_t crash_ring_head;          /* bytes ever written; the ring holds 
 static int crash_pipe = -1;               /* the pipe's read end, ring mode only */
 static char crash_dir[PATH_MAX];
 static char crash_log_file[PATH_MAX];     /* stderr's file with the log on */
+static int crash_log_read = -1;           /* that file, opened for reading at the start (log mode) */
+static int crash_file = -1;               /* the crash file, kept open for crash_log_end (log mode) */
+static uint64_t crash_log_copied;         /* the log's bytes the crash file has (log mode) */
 static char crash_program[64];
 static char crash_owner[32];            /* TOTK_SLOT_OWNER: a test run's crash is not sent (error_reports.py) */
 static char crash_settings[PATH_MAX];   /* the settings folder (TOTK_CONTROLS's), with a trailing slash */
@@ -80,6 +88,7 @@ static void *crash_ring_reader(void *arg) {
 }
 
 static void crash_log_begin(const char *why);
+static void crash_log_end(void);
 
 static void crash_log_start(void) {
     static int started;
@@ -87,6 +96,7 @@ static void crash_log_start(void) {
     /* exit_reason.h: an end nobody asked for (mng_fail, mng_abort, a signal's) writes its reason here; signals that would
        end the game with no word get a handler; an exit() that names no reason still writes a line */
     __atomic_store_n(&mng_exit_hook, crash_log_begin, __ATOMIC_RELEASE);
+    __atomic_store_n(&mng_exit_end_hook, crash_log_end, __ATOMIC_RELEASE);
     mng_exit_signals();
     mng_exit_watch();
     const char *home = getenv("HOME"), *prog = getprogname();
@@ -105,7 +115,16 @@ static void crash_log_start(void) {
         strlcat(crash_dir, *d, sizeof crash_dir);
     struct stat err, null;
     if (fstat(2, &err) != 0) return;
-    if (S_ISREG(err.st_mode)) { if (fcntl(2, F_GETPATH, crash_log_file) == -1) crash_log_file[0] = 0; return; }
+    if (S_ISREG(err.st_mode)) {   /* the log is on: read back at a crash, whatever becomes of the log after */
+        if (fcntl(2, F_GETPATH, crash_log_file) == -1) { crash_log_file[0] = 0; return; }
+        struct stat same;
+        crash_log_read = open(crash_log_file, O_RDONLY | O_CLOEXEC);
+        if (crash_log_read >= 0 && (fstat(crash_log_read, &same) != 0 || same.st_ino != err.st_ino || same.st_dev != err.st_dev)) {
+            close(crash_log_read);
+            crash_log_read = -1;
+        }
+        return;
+    }
     if (stat("/dev/null", &null) != 0 || !S_ISCHR(err.st_mode) || err.st_rdev != null.st_rdev) return;   /* a terminal, a pipe: left alone */
     int p[2];
     if (pipe(p) != 0) return;
@@ -130,6 +149,19 @@ static void crash_put_u64(int fd, uint64_t v) {
     char b[24]; int n = sizeof b;
     do { b[--n] = (char)('0' + v % 10); v /= 10; } while (v && n);
     write(fd, b + n, sizeof b - (size_t)n);
+}
+
+/* The bytes [from, to) of a file (pread: the log, appended to meanwhile by the game's threads) to fd */
+static void crash_copy(int src, uint64_t from, uint64_t to, int fd) {
+    char buf[8192];
+    while (from < to) {
+        size_t want = to - from < sizeof buf ? (size_t)(to - from) : sizeof buf;
+        ssize_t r = pread(src, buf, want, (off_t)from);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return;
+        write(fd, buf, (size_t)r);
+        from += (uint64_t)r;
+    }
 }
 
 /* "12.3" from a count of tenths */
@@ -189,9 +221,19 @@ static void crash_log_begin(const char *why) {
     crash_put(fd, "\ntime: "); crash_put_u64(fd, now);
     if (crash_owner[0]) { crash_put(fd, "\nowner: "); crash_put(fd, crash_owner); }
     crash_put_state(fd);
-    if (crash_log_file[0]) {   /* the log is on: the report goes on into it */
-        crash_put(fd, "\nlog: "); crash_put(fd, crash_log_file); crash_put(fd, "\n");
-        close(fd);
+    if (crash_log_file[0]) {   /* the log is on: the report goes on into it, and from there into this file (crash_log_end) */
+        crash_put(fd, "\nlog: "); crash_put(fd, crash_log_file);
+        struct stat st;
+        if (crash_log_read < 0 || fstat(crash_log_read, &st) != 0) { crash_put(fd, "\n"); close(fd); return; }
+        uint64_t size = (uint64_t)st.st_size, from = size > CRASH_RING ? size - CRASH_RING : 0;
+        crash_put(fd, "\noutput: "); crash_put_u64(fd, size); crash_put(fd, from ? " bytes, the last 8 MiB below\n" : " bytes, all below\n");
+        crash_put(fd, "--- output ---\n");
+        crash_copy(crash_log_read, from, size, fd);
+        char last = '\n';
+        if (size && pread(crash_log_read, &last, 1, (off_t)size - 1) == 1 && last != '\n') crash_put(fd, "\n");
+        crash_put(fd, "--- crash ---\n");
+        crash_log_copied = size;
+        crash_file = fd;
         return;
     }
     uint64_t head = __atomic_load_n(&crash_ring_head, __ATOMIC_ACQUIRE);
@@ -215,6 +257,17 @@ static void crash_log_begin(const char *why) {
     dup2(fd, 2);   /* the handler's report follows into the file */
     dup2(fd, 1);
     close(fd);
+}
+
+/* The process's end: with the log on, what the log got since crash_log_begin (the handler's report, the reason line)
+   into the crash file. mng_exit_record calls it after the reason line of an end nobody asked for (a signal handler's
+   mng_exit_signal, mng_fail, mng_abort), and every abort_report before it raises SIGABRT again (its call stack, after
+   an mng_abort's line). Nothing in ring mode: stderr is the file. */
+static void crash_log_end(void) {
+    struct stat st;
+    if (crash_file < 0 || crash_log_read < 0 || fstat(crash_log_read, &st) != 0 || (uint64_t)st.st_size <= crash_log_copied) return;
+    crash_copy(crash_log_read, crash_log_copied, (uint64_t)st.st_size, crash_file);
+    crash_log_copied = (uint64_t)st.st_size;
 }
 #endif
 #endif

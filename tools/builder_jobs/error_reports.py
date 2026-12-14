@@ -260,6 +260,33 @@ def ips_for(program, at, ips):
     return best and best[1:]
 
 
+LOG_GONE = ('(the game\'s log was on, and a later start of the game replaced it before this report was sent: the crash\'s '
+            'output and report are lost; a game built from 2026-12-14 keeps them in its crash file)\n')
+
+
+def crashed_runs_log(fields):
+    """The log of the run that crashed, for a crash file that holds only the log's path (crash_log.h before 2026-12-14):
+    the log, or the one the next start moved aside (<name>.previous.log, games/totk/app/launcher.m), whichever was made
+    at that run's start: born after the run started (time - uptime, two minutes' leeway for the app's launcher) and not
+    after the crash. A later run's log (born after the crash) or one a port's launcher emptied and wrote again (born at
+    its first start) is never read: 2026-12-14 five reports went with the output of the run being played when they were
+    sent, and no crash in it. None: neither is the crashed run's."""
+    try:
+        crashed = float(fields['time'])
+        started = crashed - float(fields.get('uptime', '0').split()[0])
+    except (KeyError, ValueError, IndexError):
+        return None
+    log = Path(fields['log']).expanduser()
+    for candidate in (log, log.with_name(f'{log.stem}.previous{log.suffix}')):
+        try:
+            born = candidate.stat().st_birthtime
+        except (OSError, AttributeError):
+            continue
+        if started - 120 <= born <= crashed:
+            return _read(candidate, 8 << 20)
+    return None
+
+
 def crash_body(path, ips_path=None, head=None, folder=None):
     """The report of one crash: from its crash file (and macOS's report), or from macOS's report alone."""
     machine = build_errors.machine(Path.home())
@@ -267,12 +294,15 @@ def crash_body(path, ips_path=None, head=None, folder=None):
         fields, output, report = parse_crash(_read(path))
         program, why = fields.get('program', ''), fields.get('why', '')
         whole = _read(path)
-        if fields.get('log'):   # the log was on: the output and the report are at the log's end
-            log = _read(fields['log'], 8 << 20)
-            at = max(log.rfind('] signal='), log.rfind('] host abort'))
-            cut = log.rfind('\n', 0, at) + 1 if at >= 0 else len(log)
-            output, report = log[:cut], log[cut:]
-            whole += f'--- output ---\n{output}--- crash ---\n{report}'
+        if fields.get('log') and 'output' not in fields:   # a crash file from before 2026-12-14 with the log on: its path
+            log = crashed_runs_log(fields)
+            if log is None:
+                report = LOG_GONE
+            else:
+                at = max(log.rfind('] signal='), log.rfind('] host abort'))
+                cut = log.rfind('\n', 0, at) + 1 if at >= 0 else len(log)
+                output, report = log[:cut], log[cut:]
+                whole += f'--- output ---\n{output}--- crash ---\n{report}'
     else:
         program, why, output, report, whole = head.get('app_name', ''), 'killed', '', '', ''
     head = head or {}
@@ -282,7 +312,9 @@ def crash_body(path, ips_path=None, head=None, folder=None):
     if not path:   # a crash only macOS saw: its report is the macOS one's exception and thread
         report = ips[:DETAIL_MAX]
     state = crash_state(fields) if path else ''
-    if path and why.startswith('exit'):   # a fatal exit that is no signal (exit-die, exit-fail, …): its reason is the
+    if path and why.startswith('exit') and report == LOG_GONE:   # its reason line went with the replaced log
+        message = f'{why}: its log was replaced by a later start before this report was sent'
+    elif path and why.startswith('exit'):   # a fatal exit that is no signal (exit-die, exit-fail, …): its reason is the
         lines = [line for line in output.rstrip().splitlines() if line.strip()]   # output's last line, printed before
         report = '\n'.join(lines[-80:]) + '\n' if lines else ''
         message = f"{why}: {lines[-1].strip() if lines else 'no reason printed'}"

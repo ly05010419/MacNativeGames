@@ -8,6 +8,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -158,19 +159,68 @@ class Crashes(Base):
         self.run_sender(again)
         self.assertEqual(again.bodies, [])
 
-    def test_a_crash_with_the_log_on_reads_the_log(self):
-        log = self.tmp / 'game.log'
-        log.write_text('boot\nworld\n' + REPORT)
+    def old_log_crash(self, why='signal'):
+        """A crash file of before 2026-12-14 with the log on: its header and the log's path only. The run started at
+        9,950 (uptime 50 s) and crashed at 10,000."""
         d = self.logs / 'crashes'
-        d.mkdir()
-        (d / 'TOTK-100.txt').write_text(f'MNG crash report 1\nprogram: TOTK\nwhy: signal\ntime: 100\nlog: {log}\n')
-        os.utime(d / 'TOTK-100.txt', (100, 100))
+        d.mkdir(exist_ok=True)
+        path = d / 'TOTK-10000.txt'
+        path.write_text(f'MNG crash report 1\nprogram: TOTK\nwhy: {why}\ntime: 10000\nowner: user\nuptime: 50.0 s\n'
+                        f'log: {self.tmp / "game.log"}\n')
+        os.utime(path, (10000, 10000))
+        return path
+
+    def log(self, name, text, born=None):
+        """A log; born: its birth time (macOS moves a file's birth time back to an earlier modification time)."""
+        path = self.tmp / name
+        path.write_text(text)
+        if born is not None:
+            os.utime(path, (born, born))
+            if path.stat().st_birthtime != born:
+                self.skipTest('this file system keeps no birth time')
+            os.utime(path, (10001, 10001))
+        return path
+
+    def test_an_old_crash_file_reads_the_log_of_the_run_that_crashed(self):
+        self.log('game.log', 'boot\nworld\n' + REPORT, born=9949)
+        self.old_log_crash()
         sender = Sender()
         self.run_sender(sender)
         body = sender.bodies[0]
         self.assertEqual(body['step_log'], 'boot\nworld\n')
-        self.assertTrue(body['detail'].startswith('[totk] signal='))
+        self.assertIn('[totk] signal=', body['detail'])
         self.assertIn('--- output ---\nboot\nworld\n--- crash ---\n[totk]', unpack(body['log_gz']))
+
+    def test_an_old_crash_file_reads_the_log_the_next_start_moved_aside(self):
+        """games/totk/app/launcher.m moves the log to <name>.previous.log at each start with the log on."""
+        self.log('game.previous.log', 'boot\nworld\n' + REPORT, born=9949)
+        self.log('game.log', 'the next run\n')
+        self.old_log_crash()
+        sender = Sender()
+        self.run_sender(sender)
+        body = sender.bodies[0]
+        self.assertEqual(body['step_log'], 'boot\nworld\n')
+        self.assertNotIn('the next run', unpack(body['log_gz']))
+
+    def test_an_old_crash_file_never_sends_another_runs_log(self):
+        """2026-12-14: five reports went to the site with the output of the run being played when they were sent (the
+        player had started the game again), and no crash in it. A log born after the crash, or one emptied and written
+        again since the game's first start (a port's last-run.log), is not the crashed run's."""
+        self.log('game.log', 'the next run\n')
+        self.log('game.previous.log', 'a run before\n', born=5000)
+        self.old_log_crash()
+        sender = Sender()
+        self.run_sender(sender)
+        body = sender.bodies[0]
+        self.assertEqual(body['step_log'], '')
+        self.assertIn('a later start of the game replaced it', body['detail'])
+        self.assertNotIn('the next run', unpack(body['log_gz']))
+        self.assertNotIn('a run before', unpack(body['log_gz']))
+        self.assertEqual(body['message'], 'signal')
+        self.old_log_crash(why='exit-fail')
+        again = Sender()
+        self.run_sender(again)
+        self.assertEqual(again.bodies[0]['message'], 'exit-fail: its log was replaced by a later start before this report was sent')
 
     def test_a_crash_only_macos_saw_names_its_reason(self):
         """2026-12-13: the site said "TOTK2 ended by macOS (no crash log)" while the report it carried said SIGABRT,
@@ -312,6 +362,92 @@ int main(void) {{
         fields, _, _ = er.parse_crash(self.build(10, owner='claude').read_text())
         self.assertEqual(fields['owner'], 'claude')
 
+    def logged(self, how):
+        """The program with the log on (stdout and stderr a file, as the app's launcher makes it with TOTK_DEBUG_LOG):
+        a crash whose handler ends as the loaders' do (mng_exit_signal), or an mng_abort whose abort_report ends the
+        crash log before it raises SIGABRT again. The crash file, the log, and the exit status."""
+        src = self.tmp / 'logged.c'
+        src.write_text('''#include "crash_log.h"
+#include <signal.h>
+static void crash(int num, siginfo_t *info, void *context) {
+  (void)info; (void)context;
+  crash_log_begin("signal");
+  const char m[] = "[totk] signal=000000000000000b\\nmain offset=00000000001a2b3c\\n";
+  write(2, m, sizeof m - 1);
+  mng_exit_signal(128 + num, "exit-crash", "a crash: the report above");
+}
+static void abort_report(int num) {
+  (void)num;
+  crash_log_begin("abort");
+  const char m[] = "[totk] host abort, call stack:\\n1   Logged   0x0000000100003f00 the_caller + 12\\n";
+  write(2, m, sizeof m - 1);
+  crash_log_end(); signal(SIGABRT, SIG_DFL); raise(SIGABRT);
+}
+int main(int argc, char **argv) {
+  if (argc < 3) return 2;
+  int f = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0644); dup2(f, 1); dup2(f, 2); close(f);
+  crash_log_start();
+  for (int i = 0; i < 2000; i++) printf("line %d of the game's output\\n", i);
+  fflush(stdout);
+  fprintf(stderr, "last words\\n");
+  struct sigaction a;
+  memset(&a, 0, sizeof a);
+  a.sa_sigaction = crash;
+  a.sa_flags = SA_SIGINFO;
+  sigemptyset(&a.sa_mask);
+  sigaction(SIGSEGV, &a, NULL);
+  signal(SIGABRT, abort_report);
+  if (!strcmp(argv[2], "abort")) mng_abort("exit-test-abort", "a fatal error %d", 3);
+  raise(SIGSEGV);
+  return 0;
+}
+''')
+        exe = self.tmp / 'Logged'
+        subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', f'-I{ROOT / "shared/runtime"}',
+                        str(src), '-o', str(exe)], check=True, capture_output=True)
+        home, log = self.tmp / 'home', self.tmp / 'game.log'
+        home.mkdir()
+        env = {k: v for k, v in os.environ.items() if k not in ('TOTK_SLOT_OWNER', 'TOTK_CONTROLS')}
+        status = subprocess.run([str(exe), str(log), how], env={**env, 'HOME': str(home)}, capture_output=True).returncode
+        (found,) = (home / 'Library/Logs/MacNativeGames/crashes').iterdir()
+        return found, log, status
+
+    def next_start(self, log):
+        """What the app's launcher does at the next start with the log on (games/totk/app/launcher.m)."""
+        log.rename(log.with_name('game.previous.log'))
+        log.write_text('the next run\n')
+
+    def test_with_the_log_on_the_crash_file_is_whole_by_itself(self):
+        """2026-12-14: the crash file held only the log's path, read when the Launcher sent it minutes later; the
+        player had started the game again by then, and the site got that run's output and no crash. Now the file
+        takes the log's end at the crash and the handler's report at its end; the log keeps everything as before."""
+        path, log, status = self.logged('signal')
+        self.assertEqual(status, 139)
+        fields, output, report = er.parse_crash(path.read_text())
+        self.assertEqual((fields['why'], fields['log']), ('signal', str(log.resolve())))
+        self.assertTrue(output.startswith('line 0 of'))
+        self.assertTrue(output.endswith("line 1999 of the game's output\nlast words\n"))
+        self.assertTrue(report.startswith('[totk] signal=000000000000000b\nmain offset=00000000001a2b3c\n'))
+        self.assertIn('[exit] exit-crash (code 139): a crash: the report above', report)
+        self.assertTrue(log.read_text().endswith(report), 'the log keeps the report too')
+        self.next_start(log)
+        body = er.crash_body(path)
+        self.assertEqual(body['message'], 'signal 11 at main offset=00000000001a2b3c')
+        self.assertTrue(body['step_log'].endswith('last words\n'))
+        self.assertNotIn('the next run', unpack(body['log_gz']))
+
+    def test_with_the_log_on_an_abort_keeps_its_reason_and_call_stack(self):
+        path, log, status = self.logged('abort')
+        self.assertEqual(status, -6)
+        fields, output, report = er.parse_crash(path.read_text())
+        self.assertEqual(fields['why'], 'exit-test-abort')
+        self.assertEqual(output.splitlines()[-1], '[exit] exit-test-abort (code 134): a fatal error 3')
+        self.assertIn('[totk] host abort, call stack:', report)
+        self.next_start(log)
+        body = er.crash_body(path)
+        self.assertEqual(body['message'], 'exit-test-abort: [exit] exit-test-abort (code 134): a fatal error 3')
+        self.assertIn('host abort, call stack', unpack(body['log_gz']))
+
     def test_a_long_output_keeps_its_last_8_mib_in_order(self):
         path = self.build(400_000)
         _, output, _ = er.parse_crash(path.read_text())
@@ -337,6 +473,8 @@ class Wiring(unittest.TestCase):
                 handlers = src.count('] signal=",num)') + src.count('] signal=", num)')
                 self.assertEqual(src.count('crash_log_begin("signal");'), handlers)
                 self.assertEqual(src.count('crash_log_begin("abort");'), src.count('static void abort_report('))
+                # with the log on, the abort's call stack reaches the crash file before SIGABRT ends the game
+                self.assertEqual(len(re.findall(r'crash_log_end\(\);\s*signal\(SIGABRT', src)), src.count('static void abort_report('))
 
 
 if __name__ == '__main__':

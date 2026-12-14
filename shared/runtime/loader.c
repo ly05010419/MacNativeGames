@@ -914,7 +914,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: totk-native rewritten-dir probe|boot");
@@ -1306,7 +1306,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: totk-native rewritten-dir probe|boot");
@@ -1710,7 +1710,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
 #if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
@@ -2067,7 +2067,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[tomodachi] host abort, call stack:\n",sizeof("[tomodachi] host abort, call stack:\n")-1);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  char *app_arguments[4];
@@ -2404,7 +2404,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: totk-native rewritten-dir probe|boot");
@@ -2863,7 +2863,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: totk-native rewritten-dir probe|boot");
@@ -3195,7 +3195,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: totk-native rewritten-dir probe|boot");
@@ -3532,7 +3532,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: totk-native rewritten-dir probe|boot");
@@ -3862,7 +3862,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[psv] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: psv-native rewritten-dir probe|boot");
@@ -4252,7 +4252,7 @@ static void module_finis(void) { runtime_fail("guest exited: module finalizers n
 #include <mach-o/dyld.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  setenv("MTL_ERROR_MODE","ignore",0);   /* PLA: Metal descriptor errors return nil instead of aborting; pso_get logs them */
@@ -4670,7 +4670,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: totk-native rewritten-dir probe|boot");
@@ -5071,7 +5071,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: totk-native rewritten-dir probe|boot");
@@ -5402,7 +5402,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: totk-native rewritten-dir probe|boot");
@@ -5744,7 +5744,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: totk-native rewritten-dir probe|boot");
@@ -6080,7 +6080,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
     if (getenv("DM_PSO_OFFLINE")) { extern int mng_build_pipeline_archive(void); return mng_build_pipeline_archive(); }
@@ -6406,7 +6406,7 @@ static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
  /* EOW_QUIET_CRASH=1 (scripted test runs): end here, so macOS shows no crash-report dialog for an expected stop. */
  {const char *q=getenv("EOW_QUIET_CRASH");if(q&&*q=='1')mng_exit_signal(134,"exit-quiet-abort","EOW_QUIET_CRASH=1: a test run ends at the abort, after its report");}
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: totk-native rewritten-dir probe|boot");
@@ -6728,7 +6728,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3,"usage: xcx-native rewritten-dir probe|boot");
@@ -7096,7 +7096,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3||(argc>3&&!strcmp(argv[2],"pipeline-archive")),"usage: acnh-native rewritten-dir probe-map|probe|probe-startup|boot (pipeline-archive <list>...)");
@@ -7430,7 +7430,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3||(argc>3&&!strcmp(argv[2],"pipeline-archive")),"usage: totk-native rewritten-dir probe|boot (pipeline-archive <list>...)");
@@ -7772,7 +7772,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3||(argc>3&&!strcmp(argv[2],"pipeline-archive")),"usage: totk-native rewritten-dir probe|boot (pipeline-archive <list>...)");
@@ -8117,7 +8117,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3||(argc>3&&!strcmp(argv[2],"pipeline-archive")),"usage: totk-native rewritten-dir probe|boot (pipeline-archive <list>...)");
@@ -8462,7 +8462,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3||(argc>3&&!strcmp(argv[2],"pipeline-archive")),"usage: totk-native rewritten-dir probe|boot (pipeline-archive <list>...)");
@@ -8787,7 +8787,7 @@ static void boot(void) {
 #include <execinfo.h>
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort");void *frames[64];int n=backtrace(frames,64);write(2,"[totk] host abort, call stack:\n",31);backtrace_symbols_fd(frames,n,2);
- signal(SIGABRT,SIG_DFL);raise(SIGABRT);
+ crash_log_end();signal(SIGABRT,SIG_DFL);raise(SIGABRT);
 }
 int main(int argc,char **argv) {
  need(argc==3||(argc>3&&!strcmp(argv[2],"pipeline-archive")),"usage: totk-native rewritten-dir probe|boot (pipeline-archive <list>...)");
