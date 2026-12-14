@@ -53,6 +53,7 @@
 #endif
 #include "dmsh_chain.h"
 #include "../../host/hle.h"
+#include "../../host/service_exit.h"   /* the service's exit code or signal when its answers stop (#2559) */
 #include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
 #include <pthread.h>
@@ -865,28 +866,28 @@ static void service_spawn(FILE **svc_in, FILE **svc_out) {
 #endif
     close(to[0]); close(from[1]);
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
-    svc->in = fdopen(to[1], "w"); svc->out = fdopen(from[0], "r");
+    svc->in = fdopen(to[1], "w"); svc->out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
     if (!svc->in || !svc->out) die("shader service streams");
 #elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
-    g_svc_in = fdopen(to[1], "w"); g_svc_out = fdopen(from[0], "r");
+    g_svc_in = fdopen(to[1], "w"); g_svc_out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
     if (!g_svc_in || !g_svc_out) die("shader service streams");
 #else
 #if defined(GAME_W3)
-    *svc_in = fdopen(to[1], "w"); *svc_out = fdopen(from[0], "r");
+    *svc_in = fdopen(to[1], "w"); *svc_out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
     if (!*svc_in || !*svc_out) die("shader service streams");
 #else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_XC3)
-    g_svc_in = fdopen(to[1], "w"); g_svc_out = fdopen(from[0], "r");
+    g_svc_in = fdopen(to[1], "w"); g_svc_out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
     if (!g_svc_in || !g_svc_out) die("shader service streams");
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
-    svc->in = fdopen(to[1], "w"); svc->out = fdopen(from[0], "r");
+    svc->in = fdopen(to[1], "w"); svc->out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
     if (!svc->in || !svc->out) die("shader service streams");
 #else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
-    g_svc_in = fdopen(to[1], "w"); g_svc_out = fdopen(from[0], "r");
+    g_svc_in = fdopen(to[1], "w"); g_svc_out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
     if (!g_svc_in || !g_svc_out) die("shader service streams");
 #else
-    *svc_in = fdopen(to[1], "w"); *svc_out = fdopen(from[0], "r");
+    *svc_in = fdopen(to[1], "w"); *svc_out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
     if (!*svc_in || !*svc_out) die("shader service streams");
 #endif
 #endif
@@ -1482,7 +1483,7 @@ static NSDictionary *translate(rt_svc *svc, NSDictionary *rq, uint64_t started) 
     service_start(svc);
     fprintf(svc->in, "%s\n", json_string(rq).UTF8String); fflush(svc->in);
     char line[2048];
-    if (!fgets(line, sizeof line, svc->out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, svc->out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(svc->out));
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
         LOG("[survey-shader] frame %llu translation FAILED %s %s after %.2f ms: %s",
@@ -1771,7 +1772,7 @@ NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, c
     if (trace) { LOG("[rt-trace] send %s soft=%d len=%lu nil=%d", variant.UTF8String, g_rt_soft, (unsigned long)rqs.length, rqs == nil); }
     fprintf(g_svc_in, "%s\n", rqs.UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     if (trace) LOG("[rt-trace] reply %.200s", line);
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
@@ -1926,7 +1927,7 @@ NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, c
     if (trace) { LOG("[rt-trace] send %s soft=%d len=%lu nil=%d", variant.UTF8String, g_rt_soft, (unsigned long)rqs.length, rqs == nil); }
     fprintf(g_svc_in, "%s\n", rqs.UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     if (trace) LOG("[rt-trace] reply %.200s", line);
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
@@ -2082,7 +2083,7 @@ NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, c
     service_start();
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
         LOG("[survey-shader] frame %llu translation FAILED %s %s after %.2f ms: %s",
@@ -2196,7 +2197,7 @@ NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, c
     service_start();
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
         LOG("[survey-shader] frame %llu translation FAILED %s %s after %.2f ms: %s",
@@ -2392,7 +2393,7 @@ static NSDictionary *translate(rt_svc *svc, NSDictionary *rq, uint64_t started) 
     service_start(svc);
     fprintf(svc->in, "%s\n", json_string(rq).UTF8String); fflush(svc->in);
     char line[2048];
-    if (!fgets(line, sizeof line, svc->out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, svc->out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(svc->out));
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
         LOG("[survey-shader] frame %llu translation FAILED %s %s after %.2f ms: %s",
@@ -2693,7 +2694,7 @@ static void *async_worker(void *arg) {
         uint64_t started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         fprintf(in, "%s\n", json_string(rq).UTF8String); fflush(in);
         char line[2048];
-        if (!fgets(line, sizeof line, out)) die("shader service exited while translating %s", variant.UTF8String);
+        if (!fgets(line, sizeof line, out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(out));
         NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
         BOOL ok = [reply[@"ok"] boolValue];
         NSDictionary *rec = ok ? variant_record(variant, [rq[@"depth_minus_w"] boolValue]) : nil;
@@ -2834,7 +2835,7 @@ NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, c
     DM_SP_BEGIN(sp, "shader-translate", "%{public}s %{public}s", stage_name.UTF8String, variant.UTF8String);   // Odyssey: synchronous translation on the calling thread
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     DM_SP_END(sp, "shader-translate");
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
@@ -3022,7 +3023,7 @@ static NSString *rt_translate(NSDictionary *rq, NSString *shader, NSString *vari
     service_start();
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     pthread_mutex_unlock(&g_svc_lock);
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue] && !fatal) {
@@ -3311,7 +3312,7 @@ static NSString *rt_translate(NSDictionary *rq, NSString *shader, NSString *vari
     service_start();
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     pthread_mutex_unlock(&g_svc_lock);
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue] && !fatal) {
@@ -3599,7 +3600,7 @@ NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, c
     service_start();
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
         LOG("[survey-shader] frame %llu translation FAILED %s %s after %.2f ms: %s",
@@ -3779,7 +3780,7 @@ static NSDictionary *translate(rt_svc *svc, NSDictionary *rq, uint64_t started) 
     service_start(svc);
     fprintf(svc->in, "%s\n", json_string(rq).UTF8String); fflush(svc->in);
     char line[2048];
-    if (!fgets(line, sizeof line, svc->out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, svc->out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(svc->out));
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     static _Atomic int fail_test = -1, fail_tested; if (fail_test < 0) { const char *e = getenv("TOTK_SHADER_FAIL_TEST"); fail_test = e ? atoi(e) : 0; }
     BOOL forced = fail_test > 0 && atomic_fetch_add(&fail_tested, 1) < fail_test;
@@ -4136,7 +4137,7 @@ static NSDictionary *translate(rt_svc *svc, NSDictionary *rq, uint64_t started) 
 #else
     fprintf(svc->in, "%s\n", json_string(rq).UTF8String); fflush(svc->in);
     char line[2048];
-    if (!fgets(line, sizeof line, svc->out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, svc->out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(svc->out));
 #endif
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     static _Atomic int fail_test = -1, fail_tested; if (fail_test < 0) { const char *e = getenv("TOTK_SHADER_FAIL_TEST"); fail_test = e ? atoi(e) : 0; }
@@ -4414,7 +4415,7 @@ NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, c
     service_start();
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
         LOG("[survey-shader] frame %llu translation FAILED %s %s after %.2f ms: %s",
@@ -4519,7 +4520,7 @@ NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, c
     service_start();
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
         LOG("[survey-shader] frame %llu translation FAILED %s %s after %.2f ms: %s",
@@ -4609,7 +4610,7 @@ static void *async_worker(void *arg) {
         uint64_t started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         fprintf(in, "%s\n", json_string(rq).UTF8String); fflush(in);
         char line[2048];
-        if (!fgets(line, sizeof line, out)) die("shader service exited while translating %s", variant.UTF8String);
+        if (!fgets(line, sizeof line, out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(out));
         NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
         BOOL ok = [reply[@"ok"] boolValue];
         NSDictionary *rec = ok ? variant_record(variant, [rq[@"depth_minus_w"] boolValue]) : nil;
@@ -4751,7 +4752,7 @@ NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, c
     DM_SP_BEGIN(sp, "shader-translate", "%{public}s %{public}s", stage_name.UTF8String, variant.UTF8String);   // Odyssey: synchronous translation on the calling thread
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     DM_SP_END(sp, "shader-translate");
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
@@ -4891,7 +4892,7 @@ static void *async_worker(void *arg) {
         uint64_t started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         fprintf(in, "%s\n", json_string(rq).UTF8String); fflush(in);
         char line[2048];
-        if (!fgets(line, sizeof line, out)) die("shader service exited while translating %s", variant.UTF8String);
+        if (!fgets(line, sizeof line, out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(out));
         NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
         BOOL ok = [reply[@"ok"] boolValue];
         NSDictionary *rec = ok ? variant_record(variant, [rq[@"depth_minus_w"] boolValue]) : nil;
@@ -5031,7 +5032,7 @@ NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, c
     DM_SP_BEGIN(sp, "shader-translate", "%{public}s %{public}s", stage_name.UTF8String, variant.UTF8String);   // Odyssey: synchronous translation on the calling thread
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     DM_SP_END(sp, "shader-translate");
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
@@ -5130,7 +5131,7 @@ static void *async_worker(void *arg) {
         uint64_t started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         fprintf(in, "%s\n", json_string(rq).UTF8String); fflush(in);
         char line[2048];
-        if (!fgets(line, sizeof line, out)) die("shader service exited while translating %s", variant.UTF8String);
+        if (!fgets(line, sizeof line, out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(out));
         NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
         BOOL ok = [reply[@"ok"] boolValue];
         NSDictionary *rec = ok ? variant_record(variant, [rq[@"depth_minus_w"] boolValue]) : nil;
@@ -5271,7 +5272,7 @@ NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, c
     DM_SP_BEGIN(sp, "shader-translate", "%{public}s %{public}s", stage_name.UTF8String, variant.UTF8String);   // Odyssey: synchronous translation on the calling thread
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     DM_SP_END(sp, "shader-translate");
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {

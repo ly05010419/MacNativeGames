@@ -10,6 +10,7 @@
 #include "psv_shader_rt.h"
 #include "dmsh_chain.h"
 #include "../../host/hle.h"
+#include "../../host/service_exit.h"   /* the service's exit code or signal when its answers stop (#2559) */
 #include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
 #include <pthread.h>
@@ -133,7 +134,7 @@ static void service_start(void) {
     }
     posix_spawn_file_actions_destroy(&fa);
     close(to[0]); close(from[1]);
-    g_svc_in = fdopen(to[1], "w"); g_svc_out = fdopen(from[0], "r");
+    g_svc_in = fdopen(to[1], "w"); g_svc_out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
     if (!g_svc_in || !g_svc_out) die("shader service streams");
     LOG("[shader] runtime translation service started (pid %d, %s), cache %s", pid,
         use_native ? "native build/shader-service/psv_xlate" : "python3 scripts/shader_service.py + .NET", psv_rt_dir().UTF8String);
@@ -289,7 +290,7 @@ static NSString *rt_translate(NSDictionary *rq, NSString *shader, NSString *vari
     service_start();
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     pthread_mutex_unlock(&g_svc_lock);
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue] && !fatal) {
