@@ -16,10 +16,13 @@ typedef struct {
     uint16_t controller[CONTROLLER_BUTTONS];
     int mouse_enabled;
 } PromptBindings;
+/* Clockwise from the left, the physical D-pad order. */
+enum { PROMPT_LEFT = 1, PROMPT_UP = 2, PROMPT_RIGHT = 4, PROMPT_DOWN = 8, PROMPT_ALL = 15 };
 typedef struct {
     PromptDevice device;
     unsigned count;
     int input[4];              /* Mac key codes / mouse inputs, or physical pad buttons. */
+    unsigned stick_directions; /* Zero for button presses, including a thumbstick click. */
 } PromptIcon;
 
 /* Fresh input selects a pad; a held button or resting/noisy stick does not
@@ -76,10 +79,6 @@ static inline int prompt_resolve(const PromptBindings *b, unsigned cp, PromptIco
                 /* Movement is a stick for pads; keyboard prompts name the
                    configured directional keys. Odd code points are camera. */
                 if (!((cp >= 0xe050 && cp <= 0xe055) || (cp >= 0xe058 && cp <= 0xe05f) || cp == 0xe068)) return 0;
-                if (b->device != PROMPT_KEYBOARD) {
-                    out->count = 1; out->input[0] = cp & 1 || cp == 0xe068 ? 5 : 4;
-                    return 1;
-                }
                 int base = cp & 1 || cp == 0xe068 ? KEYMAP_CAMERA_UP : KEYMAP_MOVE_UP;
                 switch (cp & ~1u) {
                     case 0xe050: actions[0] = base + 1; break;
@@ -90,6 +89,13 @@ static inline int prompt_resolve(const PromptBindings *b, unsigned cp, PromptIco
                     case 0xe05c: count = 2; actions[0] = base; actions[1] = base + 1; break;
                     default: count = 4; actions[0] = base; actions[1] = base + 2;
                         actions[2] = base + 1; actions[3] = base + 3; break;
+                }
+                if (b->device != PROMPT_KEYBOARD) {
+                    static const unsigned directions[] = {PROMPT_UP, PROMPT_DOWN, PROMPT_LEFT, PROMPT_RIGHT};
+                    out->count = 1;
+                    out->input[0] = base == KEYMAP_CAMERA_UP ? 5 : 4;
+                    for (int i = 0; i < count; i++) out->stick_directions |= directions[actions[i] - base];
+                    return 1;
                 }
             }
         }
