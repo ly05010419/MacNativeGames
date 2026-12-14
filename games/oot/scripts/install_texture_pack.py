@@ -15,7 +15,7 @@ from pathlib import Path
 from compression import zstd
 
 from make_mod_manifest import HEAPDEF, MANIFEST_HEADER, app_image_dir, read_index, sha256_range
-from texture_pack_tables import fit_heapdef, grow_restbl, heap_size_fields, restbl_entries
+from texture_pack_tables import fit_heapdef, grow_restbl, resolution_heap, restbl_entries
 
 
 def keep_pack_budgets(table, pack_tables, paths):
@@ -38,22 +38,6 @@ def keep_pack_budgets(table, pack_tables, paths):
                 struct.pack_into('<I', out, dst, budget)
                 raised.add(path)
     return bytes(out), len(raised)
-
-
-def resolution_heap(original, fitted, canvas):
-    """Carry exactly the installed app's two canvas-heap increments onto the fitted texture-pack table."""
-    base, out_fields, canvas_fields = (heap_size_fields(b) for b in (original, fitted, canvas))
-    out = bytearray(fitted)
-    for name, at in base.items():
-        old = struct.unpack_from('<i', original, at)[0]
-        new = struct.unpack_from('<i', canvas, canvas_fields[name])[0]
-        if new != old:
-            if name not in ('Graphics', 'DynamicTextureAllocatorMem') or new < old:
-                raise ValueError(f'app canvas changes unrelated heap {name}; rebuild stock canvas overlays first')
-            target = out_fields[name]
-            value = struct.unpack_from('<i', fitted, target)[0] + new - old
-            struct.pack_into('<i', out, target, value)
-    return bytes(out)
 
 
 def prepare(pack, app, version, output):
