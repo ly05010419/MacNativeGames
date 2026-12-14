@@ -14,6 +14,7 @@ import time
 GAME=Path(__file__).resolve().parent
 if str(GAME.parents[1]) not in sys.path:sys.path.append(str(GAME.parents[1]))   # the repository root, after this folder
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)   # first here (#2045)
+from tools.port_app import adapter  # noqa: E402  a step that fails names its log (run_logged, run_to_log)
 VERSION='oot'
 TITLE='0400486024DEC000'
 # The App's languages, Info.plist CFBundleLocalizations: macOS offers a per-app language in System Settings only for an app
@@ -83,6 +84,16 @@ def prebuilt_runtime(work):
     import tools.prebuilt as prebuilt
     return all(prebuilt.keep_placed(GAME.parents[1],name,work/'build'/made) for name,made in prebuilt.OOT_PROGRAMS.items())
 
+def step_runner(work,env,tree):
+    """run(cmd,name[,cwd]): one step of the build, its whole output in <work>/logs/<name>.log. A failure is a ValueError
+    naming the step and its log (tools/port_app/adapter.run_logged): build_app.py and update_runtime.py print it as the
+    ERROR line and MNG Launcher sends that log with the error report. subprocess.run(check=True) left a Python traceback
+    and no step log: reports 32-34 of 2026-12-14 said only that import_nup.py "returned non-zero exit status"."""
+    def run(cmd,name,cwd=tree):
+        print(name,flush=True)
+        adapter.run_logged(cmd,work,name,env=env,cwd=cwd)
+    return run
+
 def build_runtime(work,log,jobs,env):
     """make the runtime into work/build; with -B when the sources' content is not the last build's (above). The
     release's prebuilt programs when the source has them: nothing is compiled."""
@@ -98,7 +109,7 @@ def build_runtime(work,log,jobs,env):
     if old!=digest:
         cmd.append('-B')
         print('runtime: built anew, '+('its sources differ from the last build' if old else 'no record of the sources it was built from'),flush=True)
-    with Path(log).open('w') as f:subprocess.run(cmd,cwd=work,stdout=f,stderr=subprocess.STDOUT,check=True,env=env)
+    adapter.run_to_log(cmd,log,Path(log).stem,env=env,cwd=work)   # a failure names the log (step_runner)
     stamp.parent.mkdir(parents=True,exist_ok=True);stamp.write_text(digest+'\n')
 
 def binary_chain(program):
@@ -229,9 +240,8 @@ def resolve_lists(tree, folder, logs, shared=None, mode='full'):
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
     title,manifest=folder/'pso_title.tsv',folder/'pso_manifest.tsv'
     for path in (title,manifest):path.unlink(missing_ok=True)   # never an older package's file
-    log=Path(logs)/'shader-list-resolve.log';log.parent.mkdir(parents=True,exist_ok=True)
-    with log.open('w') as f:
-        subprocess.run([sys.executable,'-I','-B',GAME/'scripts/shader_list.py','resolve',seed,shared,manifest,title],cwd=GAME,stdout=f,stderr=subprocess.STDOUT,check=True)
+    log=Path(logs)/'shader-list-resolve.log'
+    adapter.run_to_log([sys.executable,'-I','-B',GAME/'scripts/shader_list.py','resolve',seed,shared,manifest,title],log,'shader-list-resolve',cwd=GAME)
     for path in (title,manifest):
         if not path.is_file():raise ValueError(f'the shader list resolve wrote no {path}; see {log}')
     print(log.read_text().strip(),flush=True)
@@ -811,9 +821,7 @@ def update_runtime(app,work=None,remake=False,shared=None,code=False,mod=None):
     print('building the runtime',flush=True)
     env=dict(os.environ,DM_RULESET='native',DM_PRIVATE_GATES='0')
     build_runtime(work,logs/'native-runtime.log',os.cpu_count() or 4,env)
-    def run(cmd,name,cwd=tree):
-        print(name,flush=True)
-        with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
+    run=step_runner(work,env,tree)
     if code:
         py=work/'venv/bin/python'
         if not py.exists():raise ValueError(f'{py} is missing: run the full build once with this work folder')
@@ -866,9 +874,7 @@ def update_code(app,work=None,mod=None,stage=False):
     start=time.monotonic()
     logs=work/'logs';logs.mkdir(exist_ok=True)
     env=dict(os.environ,DM_RULESET='native',DM_PRIVATE_GATES='0')
-    def run(cmd,name,cwd=tree):
-        print(name,flush=True)
-        with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
+    run=step_runner(work,env,tree)
     print('code mods: '+(f'merging {Path(mod).name} into main' if mod else 'main without code mods'),flush=True)
     code_steps(tree,Path(mod).expanduser().resolve() if mod else None,run,py)
     if stage:
@@ -923,9 +929,7 @@ def update_shaders(app,listfile,work=None):
         time.sleep(5)
     start=time.monotonic();logs=work/'logs';logs.mkdir(exist_ok=True)
     env=dict(os.environ,DM_RULESET='native',DM_PRIVATE_GATES='0')
-    def run(cmd,name,cwd=tree):
-        print(name,flush=True)
-        with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
+    run=step_runner(work,env,tree)
     install_translator(tree)   # the App's in-game translator is the one the seed is checked against above
     shader_steps(work,tree,logs,run,shared=listfile)   # every shader: a quick App becomes a full one (补全着色器)
     folder=plistlib.loads((app/'Contents/Info.plist').read_bytes()).get('MNGGameDataFolder')
@@ -1132,9 +1136,7 @@ def build(args, source):
     work.mkdir(parents=True,exist_ok=True);tree=work/'oot';logs=work/'logs';logs.mkdir(exist_ok=True)
     sync_tree(GAME,tree)
     env=dict(os.environ,DM_RULESET='native',DM_PRIVATE_GATES='0')
-    def run(cmd,name,cwd=tree):
-        print(name,flush=True)
-        with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
+    run=step_runner(work,env,tree)
     py=work/'venv/bin/python'
     if not py.exists():run([sys.executable,'-m','venv',work/'venv'],'python-environment',work)
     dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
@@ -1177,7 +1179,7 @@ def build(args, source):
     icon_spec=GAME/'assets/app-icon-original.json'   # the dump has no Control data: an original icon (game name, colours), as Donkey Kong Bananza; never Nintendo's image (user 2026-12-01)
     if icon_spec.is_file():   # optional: an icon that cannot be drawn only costs the icon, never the build
      try:run([py,'scripts/extract_app_icon.py','--original',icon_spec,'--output','build/AppIcon.icns'],'app-icon')
-     except subprocess.CalledProcessError:print('   no app icon, the app gets the default one (logs/app-icon.log says why)',flush=True)
+     except ValueError:print('   no app icon, the app gets the default one (logs/app-icon.log says why)',flush=True)
     mode='full' if device else shader_mode()
     if mode=='none':print('Shaders are not bundled (OOT_BUNDLE_SHADERS=0): translated at first use',flush=True)
     else:

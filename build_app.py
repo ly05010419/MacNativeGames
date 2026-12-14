@@ -48,7 +48,7 @@ For iPhone/iPad: Xcode 26+ with iOS/Metal toolchains (XcodeGen, CMake and Ninja 
 Optional: Xcode's Metal toolchain (xcodebuild -downloadComponent MetalToolchain) compiles the startup shaders into the
 app, so moving or rebuilding it does not repeat that work at launch.
 """
-import argparse, concurrent.futures, ctypes, errno, glob, hashlib, itertools, json, os, platform, plistlib, shutil, struct, subprocess, sys, threading, time
+import argparse, concurrent.futures, contextlib, ctypes, errno, glob, hashlib, itertools, json, os, platform, plistlib, shutil, struct, subprocess, sys, threading, time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
@@ -205,8 +205,29 @@ def run(cmd, log, cwd=None, env=None, quiet=True):
         done.set()
     if p.returncode:
         tail = log.read_text(errors='replace').splitlines()[-25:]
-        raise BuildError(f'{Path(cmd[1] if Path(cmd[0]).name.startswith("python") else cmd[0]).name} failed (exit {p.returncode}); '
-                         f'full output: {log}\n' + '\n'.join(tail))
+        raise BuildError(f'{command_name(cmd)} failed (exit {p.returncode}); full output: {log}\n' + '\n'.join(tail))
+
+
+def command_name(cmd):
+    """The script a Python command runs, else the program: what an ERROR line names."""
+    cmd = [str(c) for c in cmd] if isinstance(cmd, (list, tuple)) else str(cmd).split()
+    if not cmd:
+        return 'a command'
+    return Path(cmd[1] if len(cmd) > 1 and Path(cmd[0]).name.startswith('python') else cmd[0]).name
+
+
+@contextlib.contextmanager
+def port_errors():
+    """A port that carries its own build.py (Ocarina of Time, Fire Emblem: Fortune's Weave; their build and their update)
+    stops with a ValueError whose words say what stopped it (#2070), or with a command that failed: both become a
+    BuildError, the ERROR line the player and MNG Launcher read, never a Python traceback (reports 32-34 of 2026-12-14
+    said only that import_nup.py "returned non-zero exit status")."""
+    try:
+        yield
+    except ValueError as e:
+        raise BuildError(str(e)) from e
+    except subprocess.CalledProcessError as e:
+        raise BuildError(f'{command_name(e.cmd)} failed (exit {e.returncode}); its output is above') from e
 
 
 def sha256(path):
@@ -3639,10 +3660,8 @@ def _build_standalone_ns2(args, source, version, executable, depth_mode):
     spec = importlib.util.spec_from_file_location(f'{version}_build', folder / 'build.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    try:
+    with port_errors():   # the port's checks say what stopped it; the player reads it on the ERROR line (#2070)
         out, tree, expected, shader_chain = module.build(args, source)
-    except ValueError as e:   # the port's checks say what stopped it; the player reads it on the ERROR line (#2070)
-        raise BuildError(str(e)) from e
     record_ns2_device_build(tree, out, dict(version=version, expected=expected, folder=folder,
                            executable=executable, depth_mode=depth_mode,
                            shader_chain=shader_chain), args)

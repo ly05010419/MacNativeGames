@@ -61,7 +61,7 @@ class LauncherSource(unittest.TestCase):
     def test_oot_shader_packaging_from_carried_source(self):
         # Use only files selected by the release pathspecs, in a fresh Python process.
         sources = {'games/oot/build.py', 'games/oot/scripts/romfs_pin.py', 'games/oot/scripts/seed_image.py',
-                   'tools/port_app/__init__.py', 'tools/port_app/make_path.py'}
+                   'tools/port_app/__init__.py', 'tools/port_app/make_path.py', 'tools/port_app/adapter.py'}
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name in sources.intersection(self.files):

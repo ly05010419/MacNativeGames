@@ -43,7 +43,15 @@ def stage(number, total, words):
 
 def run_logged(cmd, work, name, env=None, cwd=REPO):
     """One step, its output in <work>/logs/<name>.log (MNG Launcher shows the logs a build starts as its steps)."""
-    log = Path(work) / 'logs' / f'{name}.log'
+    run_to_log(cmd, Path(work) / 'logs' / f'{name}.log', name, env=env, cwd=cwd)
+
+
+def run_to_log(cmd, log, name, env=None, cwd=REPO):
+    """One step with its whole output in log. A failure is a ValueError naming the step and the log, with the log's last
+    lines: build_app.py prints it as the ERROR line, and MNG Launcher sends the log a 'full output: <log>' names with
+    the error report (tools/builder_jobs/build_job.py). A bare subprocess.run(check=True) left the player a Python
+    traceback and the report no log of the step (Ocarina of Time's import_nup.py, reports 32-34 of 2026-12-14)."""
+    log = Path(log)
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open('w') as out:
         result = subprocess.run([str(c) for c in cmd], cwd=cwd, stdout=out, stderr=subprocess.STDOUT,

@@ -146,8 +146,9 @@ def _standalone_ns2_module(game):
 
 def _update_standalone_ns2(game, app, work, remake=False, shared=None):
     os.environ['PATH'] = os.pathsep.join(build_app.TOOL_PATHS + [os.environ.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')])
-    build_app.codec_libraries()
-    _standalone_ns2_module(game).update_runtime(app, work, remake=remake, shared=shared)
+    with build_app.port_errors():   # its ERROR line, as the build's (build_app._build_standalone_ns2)
+        build_app.codec_libraries()
+        _standalone_ns2_module(game).update_runtime(app, work, remake=remake, shared=shared)
 
 
 def update_ocarina(app, work, remake=False, shared=None, code=False, mod=None, code_only=False, stage=False):
@@ -157,17 +158,18 @@ def update_ocarina(app, work, remake=False, shared=None, code=False, mod=None, c
     code_only): only the work folder's part, while the game plays; nothing when code only is not enough."""
     os.environ['PATH'] = os.pathsep.join(build_app.TOOL_PATHS + [os.environ.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')])
     module = _standalone_ns2_module('oot')
-    if code_only:
-        blocker = module.code_only_blocker(app, Path(work) / 'oot')
-        if not blocker:
-            return module.update_code(app, work, mod=mod, stage=stage)
-        if stage:
-            say(f'code only is not enough ({blocker}): nothing staged, the update after the game closed does it all')
-            return
-        say(f'code only is not enough ({blocker}): the express update with the code')
-        code = True
-    build_app.codec_libraries()
-    module.update_runtime(app, work, remake=remake, shared=shared, code=code, mod=mod)
+    with build_app.port_errors():   # its ERROR line, as the build's (build_app._build_standalone_ns2)
+        if code_only:
+            blocker = module.code_only_blocker(app, Path(work) / 'oot')
+            if not blocker:
+                return module.update_code(app, work, mod=mod, stage=stage)
+            if stage:
+                say(f'code only is not enough ({blocker}): nothing staged, the update after the game closed does it all')
+                return
+            say(f'code only is not enough ({blocker}): the express update with the code')
+            code = True
+        build_app.codec_libraries()
+        module.update_runtime(app, work, remake=remake, shared=shared, code=code, mod=mod)
 
 
 def update_fefw(app, work, remake=False, shared=None):
