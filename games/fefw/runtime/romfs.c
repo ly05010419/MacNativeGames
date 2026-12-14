@@ -1,5 +1,6 @@
 /* Read-only game RomFS, backed by the player's fully IVFC-verified image. */
 #include "runtime.h"
+#include "handle_close.h"   /* the closes of RomFS files (PR #2564) */
 #include "fefw_ui_lang.h"
 #include "game_data.h"
 #include "game_version.h"
@@ -73,6 +74,7 @@ static char mount_name[32];
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t read_calls,read_bytes,read_ns,read_prepare_ns,read_report_ns;
 static uint64_t handles[NH]; /* file index + 1; 0 is free */
+static uint64_t handle_last[NH],handle_closer[NH]; /* a free slot: the file index + 1 it last held and the thread that closed it (handle_close.h) */
 /* Overlays: files listed in a directory's manifest.tsv are served in place of the originals. Each line names a RomFS
    path, the overlay's size and SHA-256 and the original's SHA-256; a missing path, a size or hash mismatch or a changed
    original stops the start. The directories, in this order: the build's patches (scripts/make_romfs_patches.py;
@@ -465,7 +467,13 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
@@ -485,6 +493,7 @@ typedef struct { RomfsDirEntry *v; size_t n,cap; } RomfsChildList;
 #define ROMFS_NDIRS 64
 typedef struct { RomfsChildList list; size_t pos; int mode; } RomfsDirState;
 static RomfsDirState romfs_dirs[ROMFS_NDIRS];
+static HandleNote romfs_dir_notes[ROMFS_NDIRS];   /* what each RomFS folder slot last held and who closed it (handle_close.h) */
 static int romfs_child_push(RomfsChildList *l,const char *name,int is_dir,int64_t size){
  if(l->n>=l->cap){l->cap=l->cap?l->cap*2:64;l->v=realloc(l->v,l->cap*sizeof *l->v);need(l->v!=NULL,"RomFS directory list");}
  RomfsDirEntry *c=&l->v[l->n++];
@@ -543,7 +552,7 @@ unsigned runtime_romfs_open_dir(uint64_t *out,const char *path,int mode){
  l.n=w;
  pthread_mutex_lock(&lock);
  for(unsigned j=0;j<ROMFS_NDIRS;j++)if(!romfs_dirs[j].mode){
-  romfs_dirs[j].list=l;romfs_dirs[j].pos=0;romfs_dirs[j].mode=mode;
+  romfs_dirs[j].list=l;romfs_dirs[j].pos=0;romfs_dirs[j].mode=mode;handle_note_open(&romfs_dir_notes[j],path);
   *out=0x200000000ULL+j;pthread_mutex_unlock(&lock);return 0;}
  pthread_mutex_unlock(&lock);free(l.v);runtime_fail("RomFS directory handle table full");return INVALID;
 }
@@ -565,9 +574,10 @@ unsigned runtime_romfs_read_dir(int64_t *out,void *entries,uint64_t h,int64_t ma
  *out=n;pthread_mutex_unlock(&lock);return 0;
 }
 void runtime_romfs_close_dir(uint64_t h){
- if(!runtime_romfs_dir_handle(h))runtime_fail("close invalid RomFS directory handle");
- pthread_mutex_lock(&lock);unsigned j=(unsigned)(h-0x200000000ULL);
- free(romfs_dirs[j].list.v);memset(&romfs_dirs[j],0,sizeof romfs_dirs[j]);pthread_mutex_unlock(&lock);
+ if(h<0x200000000ULL||h>=0x200000000ULL+ROMFS_NDIRS)handle_close_fail("close invalid RomFS directory handle",h,NULL,0);
+ pthread_mutex_lock(&lock);unsigned j=(unsigned)(h-0x200000000ULL);   /* the check and the release under one lock (PR #2564) */
+ if(!romfs_dirs[j].mode){HandleNote was=romfs_dir_notes[j];pthread_mutex_unlock(&lock);handle_close_fail("close invalid RomFS directory handle",h,was.held,was.closer);}
+ free(romfs_dirs[j].list.v);memset(&romfs_dirs[j],0,sizeof romfs_dirs[j]);handle_note_close(&romfs_dir_notes[j]);pthread_mutex_unlock(&lock);
 }
 
 int runtime_romfs_handle(uint64_t h) {return h>0x100000000ULL&&h<0x100000000ULL+NH;}

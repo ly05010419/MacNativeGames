@@ -1,5 +1,6 @@
 /* Read-only game RomFS, backed by the player's fully IVFC-verified image. */
 #include "runtime.h"
+#include "handle_close.h"   /* the closes of RomFS files (PR #2564) */
 #if defined(GAME_MVDK)
 #include "totk_ui_lang.h"
 #include "romfs_config.h"
@@ -106,6 +107,7 @@ static char mount_name[32];
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t read_calls,read_bytes,read_ns,read_prepare_ns,read_report_ns;
 static uint64_t handles[NH]; /* file index + 1; 0 is free */
+static uint64_t handle_last[NH],handle_closer[NH]; /* a free slot: the file index + 1 it last held and the thread that closed it (handle_close.h) */
 #if defined(GAME_MVDK)
 /* Overlays: files listed in a directory's manifest.tsv are served in place of the originals. Each line names a RomFS
    path, the overlay's size and SHA-256 and the original's SHA-256; a missing path, a size or hash mismatch or a changed
@@ -384,7 +386,13 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
@@ -669,7 +677,13 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
@@ -967,7 +981,13 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
@@ -1258,7 +1278,12 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");pthread_mutex_lock(&lock);handles[h-0x100000000ULL]=0;handle_ovl[h-0x100000000ULL]=0;pthread_mutex_unlock(&lock);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ handles[j]=0;handle_ovl[j]=0;handle_last[j]=i;handle_closer[j]=handle_thread();pthread_mutex_unlock(&lock);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;uint64_t i=lower(p);if(i<file_count&&!strcmp(entry_name(entry(i)),p)){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;i=lower(dir);if(i<file_count&&!strncmp(entry_name(entry(i)),dir,strlen(dir))){*out=0;return 0;}return NOT_FOUND;
@@ -1575,7 +1600,13 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
@@ -1862,7 +1893,13 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
@@ -2188,7 +2225,13 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;
  /* A folder may be named with one trailing '/': Pokémon Violet's Wwise checks its base path "data:/audio/wwise/bin/Switch/"
@@ -2537,7 +2580,13 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;
  /* A folder may be named with one trailing '/': Pokemon Legends: Arceus' Wwise (like Violet's, see games/pokesv) checks
@@ -2880,7 +2929,13 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
@@ -3223,7 +3278,13 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
@@ -3629,7 +3690,13 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;

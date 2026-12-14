@@ -3503,6 +3503,7 @@
     "runtime/graphics_phase.c",
     "runtime/graphics_phase.h",
     "runtime/guest_window.h",
+    "runtime/handle_close.h",
     "runtime/mng_active.h",
     "runtime/movie_pace.h",
     "runtime/romfs_read_exact.h",
