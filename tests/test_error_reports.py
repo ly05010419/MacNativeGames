@@ -304,6 +304,10 @@ static void handler(int num) {{ crash_log_begin("signal"); const char m[] = "[to
 int main(void) {{
   int f = open("/dev/null", O_WRONLY); dup2(f, 1); dup2(f, 2); close(f);
   crash_log_start();
+  /* this program waits for the ring's reader; a game's write end never does (test_a_full_pipe_never_holds_a_game_up):
+     on a busy machine the reader falls behind, and the lines it misses would be lost, not kept in order (2026-12-14
+     the CI's run of dc53be38 lost lines 66804-74992 of the 400,000 below) */
+  fcntl(1, F_SETFL, fcntl(1, F_GETFL) & ~O_NONBLOCK);
   for (int i = 0; i < {lines}; i++) printf("line %d of the game's output\\n", i);
   fprintf(stderr, "last words\\n");
   usleep(200000);
@@ -455,6 +459,28 @@ int main(int argc, char **argv) {
         self.assertEqual(len(output.encode()), 8 << 20)
         numbers = [int(line.split()[1]) for line in lines[1:]]
         self.assertEqual(numbers, list(range(numbers[0], 400_000)))
+
+    def test_a_full_pipe_never_holds_a_game_up(self):
+        """The output's pipe: stdout and stderr both, its write end not blocking, so a reader that falls behind loses a
+        line and never holds a game thread up (crash_log.h). The tests above clear the flag to wait for the reader."""
+        src = self.tmp / 'pipe.c'
+        src.write_text('''#include "crash_log.h"
+int main(void) {
+  int f = open("/dev/null", O_WRONLY); dup2(f, 1); dup2(f, 2); close(f);
+  crash_log_start();
+  struct stat out, err;
+  if (fstat(1, &out) != 0 || fstat(2, &err) != 0) return 3;
+  if (!S_ISFIFO(out.st_mode) || out.st_ino != err.st_ino || out.st_dev != err.st_dev) return 4;
+  return fcntl(1, F_GETFL) & O_NONBLOCK ? 0 : 5;
+}
+''')
+        exe = self.tmp / 'Pipe'
+        subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', f'-I{ROOT / "shared/runtime"}',
+                        str(src), '-o', str(exe)], check=True, capture_output=True)
+        home = self.tmp / 'home'
+        home.mkdir()
+        env = {k: v for k, v in os.environ.items() if k not in ('TOTK_SLOT_OWNER', 'TOTK_CONTROLS')}
+        self.assertEqual(subprocess.run([str(exe)], env={**env, 'HOME': str(home)}, capture_output=True).returncode, 0)
 
 
 class Wiring(unittest.TestCase):
