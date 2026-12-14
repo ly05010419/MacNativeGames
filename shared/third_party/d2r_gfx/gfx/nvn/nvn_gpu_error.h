@@ -1,3 +1,4 @@
+#include <mach/mach.h>   /* task_info: gpu_memory_words */
 /* CPU-side evidence for #2112. Only the replay thread records pipeline binds;
  * feedback owns an immutable copy, never the next submission's live state.
  * Labels identify candidates in a failed submission, not the guilty shader.
@@ -68,6 +69,35 @@ static int gpu_error_is_hang(NSError *error) {
         current = [underlying isKindOfClass:NSError.class] ? underlying : nil;
     }
     return 0;
+}
+/* Whether a failed submission ran out of GPU memory: Metal 4's MTL4CommandQueueErrorOutOfMemory, the old queue's
+   MTLCommandBufferErrorOutOfMemory or IOGPU's kIOGPUCommandBufferCallbackErrorOutOfMemory, in the error itself or any error
+   under it (NSUnderlyingErrorKey, NSMultipleUnderlyingErrorsKey). Report 77 of 2026-12-14 (Tears of the Kingdom's Switch 2
+   Edition on a 24 GB Mac, the game at 24,532 MB): the outer error was MTL4CommandQueueErrorTimeout (code 1), every error
+   under it OutOfMemory (code 3), so gpu_error_is_hang held and the stop said "GPU 连续超时 / 挂起". */
+static int gpu_error_is_out_of_memory(NSError *error) {
+    NSMutableArray<NSError *> *left = error ? [NSMutableArray arrayWithObject:error] : [NSMutableArray array];
+    for (unsigned seen = 0; left.count && seen < 64; seen++) {
+        NSError *current = left.firstObject;
+        [left removeObjectAtIndex:0];
+        if (([current.domain isEqualToString:MTL4CommandQueueErrorDomain] && current.code == MTL4CommandQueueErrorOutOfMemory) ||
+            ([current.domain isEqualToString:MTLCommandBufferErrorDomain] && current.code == MTLCommandBufferErrorOutOfMemory) ||
+            [current.localizedDescription containsString:@"kIOGPUCommandBufferCallbackErrorOutOfMemory"]) return 1;
+        id under = current.userInfo[NSUnderlyingErrorKey];
+        if ([under isKindOfClass:NSError.class]) [left addObject:under];
+        id several = current.userInfo[NSMultipleUnderlyingErrorsKey];
+        if ([several isKindOfClass:NSArray.class])
+            for (id each in (NSArray *)several) if ([each isKindOfClass:NSError.class]) [left addObject:each];
+    }
+    return 0;
+}
+/* The memory the game holds and the Mac has, for the line that stops a game the GPU ran out of memory for */
+static NSString *gpu_memory_words(void) {
+    task_vm_info_data_t vm; mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    unsigned long long footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS
+        ? vm.phys_footprint >> 20 : 0;
+    return [NSString stringWithFormat:@"游戏占用 %llu MB，这台 Mac 共 %llu GB", footprint,
+            (unsigned long long)(NSProcessInfo.processInfo.physicalMemory >> 30)];
 }
 static void gpu_error_write(NSString *text) {
     /* Separate, failure-only file: normal launcher stderr can be /dev/null.
