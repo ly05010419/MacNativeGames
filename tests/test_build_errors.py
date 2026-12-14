@@ -22,6 +22,25 @@ class Clean(unittest.TestCase):
         self.assertIn('shader 3b1f0c2d4e5f6a7b', out)   # 16 hex digits (a shader key, a title id) stay
         self.assertIn('1.4.3', out)
 
+    def test_names_escaped_dashed_or_bare_go(self):
+        """2026-12-14: eight reports on the site kept the player's name: a crash report's JSON escapes its slashes
+        ("\\/Users\\/<name>\\/..."), and a tool's folder spells a path with dashes ("-Users-<name>-Library-...")."""
+        text = ('"procPath" : "\\/Users\\/carol\\/Applications\\/Zelda.app\\/Contents\\/MacOS\\/TOTK"\n'
+                '"path" : "\\/Volumes\\/Carol Disk\\/NS\\/build"\n'
+                'log: /private/tmp/claude-501/-Users-carol-Library-Application-Support-x/run.log\n'
+                'thread of Carol Jones on carol-mbp, user carol; caroline and carolyn stay\n')
+        out = be.clean(text, names=['Carol Jones', 'carol', 'Carol', 'Jones'])
+        for gone in ('carol', 'Carol', 'Jones', 'Carol Disk'):
+            self.assertNotRegex(out, rf'(?<![A-Za-z]){gone}(?![A-Za-z])')
+        self.assertIn('"~\\/Applications\\/Zelda.app', out)
+        self.assertIn('\\/Volumes\\/<volume>\\/NS\\/build', out)
+        self.assertIn('/claude-501/-Users-<user>-Library-Application-Support-x/run.log', out)
+        self.assertIn('caroline and carolyn stay', out)
+
+    def test_this_macs_user_goes_by_default(self):
+        name = Path.home().name
+        self.assertNotIn(name, be.clean(f'opened by {name} at -Users-{name}-Library and \\/Users\\/{name}\\/x'))
+
 
 class Report(unittest.TestCase):
     def setUp(self):

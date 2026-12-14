@@ -37,15 +37,35 @@ def on(folder=None):
     return not (Path(folder or data_dir()) / OFF_FILE).exists()
 
 
-_HOME = re.compile(r'/(?:Users|home)/[^/\s"\']+')
-_VOLUME = re.compile(r'/Volumes/[^/\n"\']+')
+# A path's slashes may come escaped (macOS's crash reports, .ips, are JSON: "\/Users\/<name>\/...") or turned into
+# dashes (a tool's folder named after a path: "/private/tmp/claude-501/-Users-<name>-Library-..."). Eight reports on the
+# site (2026-12-14: 17, 56, 57, 77, 81, 97, 105, 106) kept the player's name in those two forms.
+_HOME = re.compile(r'\\?/(?:Users|home)\\?/[^/\\\s"\']+')
+_DASHED_HOME = re.compile(r'(?<![A-Za-z0-9])-(Users|home)-[^-/\\\s"\']+')
+_VOLUME = re.compile(r'(\\?/)Volumes(\\?/)[^/\\\n"\']+')
 _HEX = re.compile(r'(?i)(?<![0-9a-f])[0-9a-f]{32,}(?![0-9a-f])')
 
 
-def clean(text):
-    """The text without the player's name, their volumes' names or anything as long as a key."""
+def _names():
+    """This Mac's user: the login name and the account's full name, and each word of it of three letters or more."""
+    names = {Path.home().name, os.environ.get('USER', ''), os.environ.get('LOGNAME', '')}
+    try:
+        import pwd
+        entry = pwd.getpwuid(os.getuid())
+        names |= {entry.pw_name, entry.pw_gecos, *(w for w in entry.pw_gecos.split() if len(w) >= 3)}
+    except (ImportError, KeyError):
+        pass
+    return sorted((n for n in names if len(n) >= 2 and n not in ('root', 'Shared')), key=len, reverse=True)
+
+
+def clean(text, names=None):
+    """The text without the player's name (in a home folder's path, written plainly, escaped or with dashes, and the
+    login and full name wherever they stand as a word), their volumes' names or anything as long as a key."""
     text = _HOME.sub('~', text)
-    text = _VOLUME.sub('/Volumes/<volume>', text)
+    text = _DASHED_HOME.sub(r'-\1-<user>', text)
+    text = _VOLUME.sub(r'\1Volumes\2<volume>', text)
+    for name in (_names() if names is None else names):
+        text = re.sub(rf'(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])', '<user>', text)
     return _HEX.sub('<hex>', text)
 
 
