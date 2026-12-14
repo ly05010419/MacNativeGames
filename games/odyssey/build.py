@@ -130,6 +130,17 @@ def seed_step(work):
         raise ValueError(f'the shader seed failed: {error}') from error
 
 
+def spirv_cross_step(work):
+    """scripts/build_odyssey.py spirv_cross: True when the release's spirv-cross is in place (make gets
+    PREBUILT_SPIRV_CROSS=1), else the pinned sources are there. Before 2026-12-14 the update ran make without it, and a
+    work folder built with the release's program has no sources: "No rule to make target .../obj/main.cpp.o"."""
+    from tools import prebuilt
+    try:
+        return build_script().spirv_cross(work)
+    except (subprocess.CalledProcessError, prebuilt.Missing) as error:   # git, or MNG_PREBUILT_ONLY=1 forbidding a compile
+        raise ValueError(f'SPIRV-Cross: {error}') from error
+
+
 def update(app, work):
     ready = adapter.update_in_venv(__file__, app, work, blocker=blocker, python=python_for, check=checked_work,
                                    stopped=STOPPED)
@@ -147,7 +158,10 @@ def update(app, work):
         adapter.stage(number, 8, words)   # build_odyssey.py's numbering: the update runs its steps 5 to 8
         if cmd is None:   # after the runtime, whose step builds the translator the seed tool runs
             seed_step(work)
-        elif subprocess.run([str(c) for c in cmd], cwd=GAME, env={**env, **extra}).returncode:
+            continue
+        if number == 6 and spirv_cross_step(work):   # the full build's step 6: the release's program, no sources
+            cmd = [*cmd, 'PREBUILT_SPIRV_CROSS=1']
+        if subprocess.run([str(c) for c in cmd], cwd=GAME, env={**env, **extra}).returncode:
             raise ValueError(f'{words} failed')
     say(f'Built: {app}')
     return None

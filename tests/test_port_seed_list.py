@@ -138,7 +138,8 @@ class OdysseyUpdate(Temp):
                          'runtime' if words[0] == 'make' else 'app' if words[1].endswith('package_native_app.py') else words)
             return subprocess.CompletedProcess(cmd, 0)
         seeded = []
-        script = types.SimpleNamespace(shader_seed=lambda *a, **k: (calls.append('seed'), seeded.append((a, k))))
+        script = types.SimpleNamespace(shader_seed=lambda *a, **k: (calls.append('seed'), seeded.append((a, k))),
+                                       spirv_cross=lambda work: False)   # step 6's spirv-cross (test_launcher_odyssey)
         with mock.patch.object(game.adapter, 'update_in_venv', return_value=(app, work, sys.executable)), \
                 mock.patch.object(game.adapter, 'stage'), mock.patch.object(game, 'say'), \
                 mock.patch.object(game.subprocess, 'run', side_effect=run), \

@@ -131,6 +131,25 @@ def run(cmd, env=None, cwd=GAME_DIR):
     subprocess.run([str(c) for c in cmd], check=True, cwd=cwd, env={**os.environ, **(env or {})})
 
 
+def spirv_cross(work):
+    """Step 6's spirv-cross: the release's (tools/prebuilt.py: build_app.build_spirv_cross, the same commit, sources and
+    flags as the Makefile's rules; user 2026-11-22: a player compiles nothing), True, and make gets
+    PREBUILT_SPIRV_CROSS=1; else SPIRV-Cross's pinned sources in work/src, False. The Launcher's update (build.py) takes
+    it too: it ran make alone, and a work folder whose full build placed the release's program has no sources (2026-12-14,
+    a player's update: "No rule to make target .../spirv-cross/obj/main.cpp.o")."""
+    if sys.path[:1] != [str(GAME_DIR.parents[1])]:   # the repository's tools package before any other "tools", once
+        sys.path.insert(0, str(GAME_DIR.parents[1]))
+    import tools.prebuilt as prebuilt
+    if prebuilt.keep_placed(GAME_DIR.parents[1], "spirv-cross", work / "build/spirv-cross/spirv-cross"):
+        return True
+    prebuilt.compiler_needed("SPIRV-Cross")
+    src = work / "src/SPIRV-Cross"
+    if not (src / ".git").is_dir():
+        run(["git", "clone", "--quiet", SPIRV_CROSS[0], src])
+    run(["git", "-C", src, "checkout", "--quiet", SPIRV_CROSS[1]])
+    return False
+
+
 def link(path: Path, target: str):
     if path.is_symlink() or path.exists():
         return
@@ -266,17 +285,7 @@ def main():
     done(t)
 
     t = step(6, "Shader tools and the runtime")
-    # the release's spirv-cross (tools/prebuilt.py: build_app.build_spirv_cross, the same commit, sources and flags as
-    # the Makefile's rules; user 2026-11-22: a player compiles nothing): no sources fetched, PREBUILT_SPIRV_CROSS=1
-    sys.path.insert(0, str(GAME_DIR.parents[1]))
-    import tools.prebuilt as prebuilt
-    placed = prebuilt.keep_placed(GAME_DIR.parents[1], "spirv-cross", work / "build/spirv-cross/spirv-cross")
-    if not placed:
-        prebuilt.compiler_needed("SPIRV-Cross")
-        src = work / "src/SPIRV-Cross"
-        if not (src / ".git").is_dir():
-            run(["git", "clone", "--quiet", SPIRV_CROSS[0], src])
-        run(["git", "-C", src, "checkout", "--quiet", SPIRV_CROSS[1]])
+    placed = spirv_cross(work)
     # make cannot handle spaces in target paths: the work folder goes in relative to games/odyssey (the checkout itself
     # may sit in a folder with a space), and a work folder with a space through make_path's link without one.
     make_work = os.path.relpath(make_path(work, "odyssey"), GAME_DIR)
