@@ -7,6 +7,10 @@ import subprocess
 import tempfile
 from pathlib import Path
 ROOT = Path(os.path.abspath(__file__)).parents[1]
+# Every run below checks this build, and the altered image fails on purpose: a test's runs, whose crash files MNG
+# Launcher does not send (runtime/crash_log.h owner, tools/builder_jobs/error_reports.py). An agent's own owner stays.
+if os.environ.get('TOTK_SLOT_OWNER', 'user') in ('', 'user'):
+    os.environ['TOTK_SLOT_OWNER'] = 'verify-loader'
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--version',choices=('v0','v121'),default='v0');version=p.parse_args().version
 exe = ROOT / ('build/totk-native' if version=='v0' else f'build/totk-native-{version}')
 out=ROOT/('analysis' if version=='v0' else f'analysis/{version}-port')

@@ -155,15 +155,16 @@ boot: runtime
 # game's maximum length and must fail.
 # A window close in the middle of a save waits for it (runtime/fs_host.c runtime_fs_save_busy, runtime/frontend.m).
 # Negative control 23: commit does not end the save, must fail.
+# The negative controls are a test's runs (TOTK_SLOT_OWNER): their crash files are not sent (error_reports.py).
 probe-save: runtime
 	build/totk-native rewritten/v0 probe-save > analysis/native-probe-save.json
 	@cat analysis/native-probe-save.json
-	@if TOTK_PROBE_NEGATIVE=23 build/totk-native rewritten/v0 probe-save > /dev/null 2>&1; then echo "save negative control passed unexpectedly"; exit 1; else echo "save negative control (commit does not end the save) failed as expected"; fi
+	@if TOTK_PROBE_NEGATIVE=23 TOTK_SLOT_OWNER=make-probe build/totk-native rewritten/v0 probe-save > /dev/null 2>&1; then echo "save negative control passed unexpectedly"; exit 1; else echo "save negative control (commit does not end the save) failed as expected"; fi
 
 probe-swkbd: runtime
 	build/totk-native rewritten/v0 probe-swkbd > analysis/native-probe-swkbd.json
 	@cat analysis/native-probe-swkbd.json
-	@if TOTK_PROBE_NEGATIVE=22 build/totk-native rewritten/v0 probe-swkbd > /dev/null 2>&1; then echo "swkbd negative control passed unexpectedly"; exit 1; else echo "swkbd negative control (maximum length ignored) failed as expected"; fi
+	@if TOTK_PROBE_NEGATIVE=22 TOTK_SLOT_OWNER=make-probe build/totk-native rewritten/v0 probe-swkbd > /dev/null 2>&1; then echo "swkbd negative control passed unexpectedly"; exit 1; else echo "swkbd negative control (maximum length ignored) failed as expected"; fi
 
 probe-romfs: runtime
 	"$(PY)" scripts/verify_romfs.py

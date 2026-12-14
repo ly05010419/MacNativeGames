@@ -3,6 +3,10 @@
 import argparse,hashlib,json,os,re,subprocess
 from pathlib import Path
 root=Path(os.path.abspath(__file__)).parents[1]
+# Every run below checks this build, and the identity control fails on purpose: a test's runs, whose crash files
+# MNG Launcher does not send (runtime/crash_log.h owner, tools/builder_jobs/error_reports.py). Unmarked, this control's
+# crash reached the site as a player's (2026-12-14). An agent's own owner stays.
+if os.environ.get('TOTK_SLOT_OWNER','user') in ('','user'):os.environ['TOTK_SLOT_OWNER']='verify-boot'
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--version',choices=('v0','v121','v143'),default='v0');version=p.parse_args().version
 exe=root/('build/totk-native' if version=='v0' else f'build/totk-native-{version}')
 out=root/('analysis' if version=='v0' else f'analysis/{version}-port')
