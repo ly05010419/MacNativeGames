@@ -81,7 +81,8 @@ enum { dsPlaying = 0 };
 #if TARGET_OS_OSX && __has_include("rumble_pulse.h")
 #define FEEDBACK_PULSE 1
 #include "rumble_pulse.h"
-static RumblePulse pulse; static uint64_t pulseAt;                     /* wantLock */
+static RumblePulse pulse; static uint64_t pulseAt, pulseId;            /* wantLock; pulseAt 0: none plays */
+enum { PULSE_LET_GO, PULSE_HELD, PULSE_WAITS }; static int pulseHold;  /* wantLock: what repeats in it goes on; or it stands still, silent */
 static float gameWant[2][4] = {{0, 160, 0, 320}, {0, 160, 0, 320}}; static uint64_t gameAt[2];   /* wantLock: the game's own */
 #else
 #define FEEDBACK_PULSE 0
@@ -90,7 +91,7 @@ static float gameWant[2][4] = {{0, 160, 0, 320}, {0, 160, 0, 320}}; static uint6
 static float rumble_put(unsigned side, const float game[4], uint64_t now) {   /* wantLock: the value to play; its amplitude */
     memcpy(want[side], game, sizeof want[side]); wantAt[side] = now;
 #if FEEDBACK_PULSE
-    if (pulseAt) rumble_pulse_mix(&pulse, side, (now - pulseAt) / 1e6f, want[side]);
+    if (pulseAt && pulseHold != PULSE_WAITS) rumble_pulse_mix(&pulse, side, (now - pulseAt) / 1e6f, want[side]);
 #endif
 #if FEEDBACK_DS_HAPTICS
     if (dsPlaying) haptics_push(&dsSide[side], want[side], now);
@@ -120,19 +121,24 @@ void runtime_rumble_set(unsigned side, float al, float fl, float ah, float fh) {
 }
 #if FEEDBACK_PULSE
 /* Any thread. The game may send nothing while it plays, so this sends on both sides every 5 ms until it is over, and once
-   more to end on the game's own value. A newer pulse takes the place of one still playing. */
+   more to end on the game's own value. A newer pulse takes the place of one still playing. It starts out held:
+   runtime_rumble_hold lets it go, which ends what repeats in it. */
+__attribute__((unused)) static void runtime_rumble_hold(int how) { pthread_mutex_lock(&wantLock); pulseHold = how; pthread_mutex_unlock(&wantLock); }
 __attribute__((unused)) static void runtime_rumble_pulse(const RumblePulse *p) {
     if (!runtime_rumble_enabled()) return;
     static dispatch_queue_t queue; static dispatch_once_t once;
     dispatch_once(&once, ^{ queue = dispatch_queue_create("rumble-pulse", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0)); });
-    const RumblePulse mine = *p; const uint64_t start = runtime_now_ns();
-    pthread_mutex_lock(&wantLock); pulse = mine; pulseAt = start; pthread_mutex_unlock(&wantLock);
+    const RumblePulse mine = *p; __block uint64_t last = runtime_now_ns();
+    pthread_mutex_lock(&wantLock); pulse = mine; pulseAt = last; pulseHold = PULSE_HELD; const uint64_t id = ++pulseId; pthread_mutex_unlock(&wantLock);
     dispatch_async(queue, ^{
         for (int more = 1; more;) {
             float a = 0; const uint64_t now = runtime_now_ns();
             pthread_mutex_lock(&wantLock);
-            if (pulseAt != start) { pthread_mutex_unlock(&wantLock); return; }   /* a newer one */
-            more = (now - start) / 1e6f < rumble_pulse_length(&mine);
+            if (pulseId != id || !pulseAt) { pthread_mutex_unlock(&wantLock); return; }   /* a newer one, or runtime_feedback_quiet */
+            if (pulseHold == PULSE_WAITS) pulseAt += now - last;
+            else if (pulseHold == PULSE_HELD && mine.until > mine.again && (now - pulseAt) / 1e6f >= mine.until) pulseAt += (uint64_t)((mine.until - mine.again) * 1e6f);
+            last = now;
+            more = (now - pulseAt) / 1e6f < rumble_pulse_length(&mine);
             if (!more) pulseAt = 0;
             for (unsigned s = 0; s < 2; s++) {
                 float v[4] = {0, 160, 0, 320};

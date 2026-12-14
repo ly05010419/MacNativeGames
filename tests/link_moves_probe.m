@@ -49,7 +49,14 @@ int main(int argc, char **argv) { @autoreleasepool {
     link_does("SwimDash", 9); assert(peak(40) == 0);                       /* the same one, still going */
     link_does("SwimDash", 0.5f); assert(peak(120) > 0.2f);                 /* another dash */
     link_does("Move", 0); usleep(650000);
-    link_does("SwimWaterfallUp", 0); assert(peak(60) > 0.3f); usleep(300000); float tail = peak(150); assert(tail > 0.02f && tail < 0.05f); usleep(800000); assert(peak(40) == 0);
+    link_does("SwimWaterfallUp", 0); assert(peak(60) > 0.3f);
+    for (int i = 0; i < 4; i++) { usleep(600000); link_does("SwimWaterfallUp", 20 * (i + 1)); float on = peak(150); assert(on > 0.02f && on <= 0.051f); }   /* as long as he swims up */
+    moves_look(BOW_PAUSED); usleep(20000); assert(peak(150) == 0); usleep(1500000); assert(peak(150) == 0);   /* a menu: silent */
+    link_does("SwimWaterfallUp", 90); usleep(20000); assert(peak(150) > 0.02f);                               /* and on again */
+    link_does("SwimWaterfallJump", 0); usleep(1500000); assert(peak(40) == 0);                                 /* the top */
+    link_does("SwimWaterfallUp", 0); usleep(1600000); assert(peak(150) > 0.02f); rumbleOn = 0; link_does("SwimWaterfallUp", 50); usleep(1500000); assert(peak(40) == 0); rumbleOn = 1;   /* switched off meanwhile */
+    link_does("Move", 0); link_does("SwimWaterfallUp", 0); usleep(1600000); moves_look(BOW_UNKNOWN); usleep(1500000); assert(peak(40) == 0);   /* a load */
+    link_does("Wait", 0);
 
     /* the game's own value is neither lost nor lowered, and comes back when the pulse ends */
     link_does("Move", 0); runtime_rumble_set(0, 0.9f, 160, 0, 320); runtime_rumble_set(1, 0.05f, 160, 0, 320);

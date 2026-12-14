@@ -185,12 +185,23 @@ static const LinkMoves *moves_list(uint64_t now) {   /* the bow thread only */
 }
 static void moves_look(int bow) {   /* the bow thread only, after bow_state_now */
     static LinkNow now; char name[MOVE_NAME]; float frame = 0;
-    if (bow == BOW_PAUSED) return;   /* a menu holds him: the same move goes on after it */
+    static int hold = PULSE_LET_GO;
+    const int wanted = moves_wanted() && runtime_feedback_choice(0);
+    const int how = !now.known || !wanted ? PULSE_LET_GO : bow == BOW_PAUSED || !runtime_gamepad_game_input() ? PULSE_WAITS : PULSE_HELD;
+    if (bow == BOW_PAUSED) {   /* a menu holds him: the same move goes on after it */
+        if (hold != PULSE_LET_GO && how != hold) runtime_rumble_hold(hold = how);
+        return;
+    }
     int known = bow != BOW_UNKNOWN && bowPlayer.actor && link_move_read((uintptr_t)runtime_module_base("main"), bowPlayer.actor, bow_read, name, &frame);
-    if (!link_move_began(&now, known, name, frame)) return;
-    const RumblePulse *p = moves_wanted() && runtime_feedback_choice(0) && runtime_gamepad_game_input() ? link_move_pulse(moves_list(runtime_now_ns()), name) : NULL;
+    if (!link_move_began(&now, known, name, frame)) {
+        const int still = known ? how : PULSE_LET_GO;
+        if (hold != PULSE_LET_GO && still != hold) runtime_rumble_hold(hold = still);
+        return;
+    }
+    if (hold != PULSE_LET_GO) runtime_rumble_hold(hold = PULSE_LET_GO);   /* the move it was for is over; its end still plays */
+    const RumblePulse *p = wanted && runtime_gamepad_game_input() ? link_move_pulse(moves_list(runtime_now_ns()), name) : NULL;
     if (getenv("TOTK_MOVES_LOG")) fprintf(stderr, "[moves] %s%s\n", name, p ? ": rumble" : "");
-    if (p) runtime_rumble_pulse(p);
+    if (p) { runtime_rumble_pulse(p); hold = PULSE_HELD; }
 }
 #endif
 /* The bow thread: every 10 ms the bow's state and whether the game gets the controllers; the main queue hears of a change.
