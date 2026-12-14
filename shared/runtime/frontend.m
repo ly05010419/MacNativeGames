@@ -4682,6 +4682,9 @@ static NSURL *front_log_file(void){NSURL *d=front_data_folder();NSURL *f=[d URLB
 static void front_overlays_apply(int mode);
 #endif
 @implementation TOTKMenuTarget
+#if defined(GAME_MK8DX)
+-(void)openSettings:(id)sender{(void)sender;settings_show(1);}
+#endif
 -(void)showLog:(id)s{(void)s;NSURL *f=front_log_file();if(f)[NSWorkspace.sharedWorkspace openURL:f];}
 -(void)openDataFolder:(id)s{(void)s;NSURL *d=front_data_folder();if(d)[NSWorkspace.sharedWorkspace openURL:d];}
 #if defined(GAME_KIRBY)
@@ -4704,7 +4707,14 @@ static void front_overlays_apply(int mode);
  if(item.action==@selector(setLanguage:)){item.state=kirby_language_choice()==item.tag?NSControlStateValueOn:NSControlStateValueOff;return YES;}
  return item.action==@selector(showLog:)?front_log_file()!=nil:front_data_folder()!=nil;}
 #else
+#if defined(GAME_MK8DX)
+-(BOOL)validateMenuItem:(NSMenuItem *)item{
+ if(item.action==@selector(openSettings:))return window!=nil&&!textEntryOpen;
+ return item.action==@selector(showLog:)?front_log_file()!=nil:front_data_folder()!=nil;
+}
+#else
 -(BOOL)validateMenuItem:(NSMenuItem *)item{return item.action==@selector(showLog:)?front_log_file()!=nil:front_data_folder()!=nil;}
+#endif
 #endif
 @end
 static TOTKMenuTarget *menuTarget;
@@ -4832,6 +4842,10 @@ static void front_install_menu(void){
  [appMenu addItem:quit];NSApp.mainMenu=menu;
 #else
  menuTarget=[TOTKMenuTarget new];
+#if defined(GAME_MK8DX)
+ menu_item(appMenu,TOTK_UI("设置…","Settings…"),@selector(openSettings:),@",",NSEventModifierFlagCommand,menuTarget);
+ [appMenu addItem:NSMenuItem.separatorItem];
+#endif
  menu_item(appMenu,TOTK_UI("显示日志","Show Log"),@selector(showLog:),@"",0,menuTarget);
  menu_item(appMenu,TOTK_UI("打开数据文件夹","Open Data Folder"),@selector(openDataFolder:),@"",0,menuTarget);
  [appMenu addItem:NSMenuItem.separatorItem];
