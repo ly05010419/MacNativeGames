@@ -102,6 +102,13 @@ int main(void) {
     GamepadHidReach full = {0};
     check(gamepad_hid_reach(&full, 1.0f) == 1.0f && fabsf(gamepad_hid_reach(&full, 0.5f) - 0.5f / full_at) < 1e-5f,
           "a stick reaching the range's end: only the full point");
+    // L2's dead zone of 10 %: pressed from 15 %, released at 10 %, so in between it stays as it was
+    check(!gamepad_l2_pressed(0, 0.0f, 10) && !gamepad_l2_pressed(0, 0.10f, 10) && !gamepad_l2_pressed(0, 0.14f, 10), "L2 in its dead zone and up to the press point");
+    check(gamepad_l2_pressed(0, 0.16f, 10) && gamepad_l2_pressed(0, 1.0f, 10), "L2 past the press point");
+    check(gamepad_l2_pressed(1, 0.12f, 10) && !gamepad_l2_pressed(1, 0.09f, 10) && !gamepad_l2_pressed(1, 0.0f, 10), "L2 held until it is back in the dead zone");
+    check(gamepad_l2_pressed(0, 1.0f, GAMEPAD_L2_DEADZONE_MAX) && !gamepad_l2_pressed(1, 0.0f, GAMEPAD_L2_DEADZONE_MAX), "a digital L2 passes the widest dead zone");
+    check(gamepad_l2_parse("10\n") == 10 && gamepad_l2_parse(" 0 ") == 0 && gamepad_l2_parse("50") == 50, "dead zones read");
+    check(gamepad_l2_parse("") == -1 && gamepad_l2_parse("51") == -1 && gamepad_l2_parse("-5") == -1 && gamepad_l2_parse("10%") == -1 && gamepad_l2_parse("off") == -1, "not a dead zone");
     printf("{\"status\":\"%s\",\"probe\":\"gamepad-layout\",\"checked\":%d,\"failures\":%d}\n", failures ? "fail" : "pass", checked, failures);
     return failures != 0;
 }

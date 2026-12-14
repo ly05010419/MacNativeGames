@@ -143,6 +143,7 @@
    The game sends values every few milliseconds from its own threads; those only store the latest one, and a timer on our
    own queue applies it 100 times a second. The player stops after 150 ms of silence, and the value counts as silence once
    the game has sent nothing for 250 ms (paused, frozen, window lost focus), so the controller never keeps buzzing alone.
+   A DualSense on a cable instead plays both bands on its own haptics in the games that have runtime/dualsense_haptics.h.
    A Switch Pro Controller, and a paired set of original Joy-Con, instead get the game's HD rumble written to their HID
    reports (see rumble_tick_hid; rumble-hid.txt saying off keeps Core Haptics).
    Motion: each GCMotion sample (a DualSense: 250 a second; acceleration in G with gravity, rotation rate in rad/s) goes
@@ -5570,13 +5571,41 @@ static _Atomic float gain = 1.0f;   /* the rumble queue reads it; the settings p
 /* Idle rumble ticks once a second instead of 100 times: a connected controller should not keep the CPU waking while
    the game sends nothing. A new value switches back to 100 Hz. */
 static _Atomic int rumbleSlow;
+/* A DualSense's own haptics on a cable (runtime/dualsense_haptics.h), in the games that have that file. While they play,
+   Core Haptics leaves the grips alone. */
+#if TARGET_OS_OSX && __has_include("dualsense_haptics.h")
+#define FEEDBACK_DS_HAPTICS 1
+#include "haptics_synth.h"
+static HapticsSide dsSide[2];       /* queued under wantLock */
+static void ds_grips_wake(void);    /* the grips listen to sound again (runtime/dualsense_haptics.h) */
+static _Atomic int dsPlaying;       /* changed under wantLock */
+#else
+#define FEEDBACK_DS_HAPTICS 0
+enum { dsPlaying = 0 };
+#endif
+/* A short rumble of our own on top of the game's (runtime/rumble_pulse.h), in the games that have that file. */
+#if TARGET_OS_OSX && __has_include("rumble_pulse.h")
+#define FEEDBACK_PULSE 1
+#include "rumble_pulse.h"
+static RumblePulse pulse; static uint64_t pulseAt, pulseId;            /* wantLock; pulseAt 0: none plays */
+enum { PULSE_LET_GO, PULSE_HELD, PULSE_WAITS }; static int pulseHold;  /* wantLock: what repeats in it goes on; or it stands still, silent */
+static float gameWant[2][4] = {{0, 160, 0, 320}, {0, 160, 0, 320}}; static uint64_t gameAt[2];   /* wantLock: the game's own */
+#else
+#define FEEDBACK_PULSE 0
+#endif
 
-void runtime_rumble_set(unsigned side, float al, float fl, float ah, float fh) {
-    if (side > 1) return;
-    pthread_mutex_lock(&wantLock);
-    want[side][0] = al; want[side][1] = fl; want[side][2] = ah; want[side][3] = fh; wantAt[side] = runtime_now_ns(); wantCount++;
-    float a = al > ah ? al : ah; if (a > strongest) strongest = a;
-    pthread_mutex_unlock(&wantLock);
+static float rumble_put(unsigned side, const float game[4], uint64_t now) {   /* wantLock: the value to play; its amplitude */
+    memcpy(want[side], game, sizeof want[side]); wantAt[side] = now;
+#if FEEDBACK_PULSE
+    if (pulseAt && pulseHold != PULSE_WAITS) rumble_pulse_mix(&pulse, side, (now - pulseAt) / 1e6f, want[side]);
+#endif
+#if FEEDBACK_DS_HAPTICS
+    if (dsPlaying) haptics_push(&dsSide[side], want[side], now);
+    if (dsPlaying && (want[side][0] > 0 || want[side][2] > 0)) ds_grips_wake();
+#endif
+    return want[side][0] > want[side][2] ? want[side][0] : want[side][2];
+}
+static void rumble_wake(float a) {
     if (a > 0.02f && rumbleQueue && atomic_load_explicit(&rumbleSlow, memory_order_relaxed)) {
         atomic_store_explicit(&rumbleSlow, 0, memory_order_relaxed);
         dispatch_async(rumbleQueue, ^{
@@ -5584,8 +5613,60 @@ void runtime_rumble_set(unsigned side, float al, float fl, float ah, float fh) {
         });
     }
 }
+void runtime_rumble_set(unsigned side, float al, float fl, float ah, float fh) {
+    if (side > 1) return;
+    pthread_mutex_lock(&wantLock);
+    const float v[4] = {al, fl, ah, fh}; const uint64_t now = runtime_now_ns();
+#if FEEDBACK_PULSE
+    memcpy(gameWant[side], v, sizeof v); gameAt[side] = now;
+#endif
+    float a = rumble_put(side, v, now); wantCount++;
+    if (a > strongest) strongest = a;
+    pthread_mutex_unlock(&wantLock);
+    rumble_wake(a);
+}
+#if FEEDBACK_PULSE
+/* Any thread. The game may send nothing while it plays, so this sends on both sides every 5 ms until it is over, and once
+   more to end on the game's own value. A newer pulse takes the place of one still playing. It starts out held:
+   runtime_rumble_hold lets it go, which ends what repeats in it. */
+__attribute__((unused)) static void runtime_rumble_hold(int how) { pthread_mutex_lock(&wantLock); pulseHold = how; pthread_mutex_unlock(&wantLock); }
+__attribute__((unused)) static void runtime_rumble_pulse(const RumblePulse *p) {
+    if (!runtime_rumble_enabled()) return;
+    static dispatch_queue_t queue; static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("rumble-pulse", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0)); });
+    const RumblePulse mine = *p; __block uint64_t last = runtime_now_ns();
+    pthread_mutex_lock(&wantLock); pulse = mine; pulseAt = last; pulseHold = PULSE_HELD; const uint64_t id = ++pulseId; pthread_mutex_unlock(&wantLock);
+    dispatch_async(queue, ^{
+        for (int more = 1; more;) {
+            float a = 0; const uint64_t now = runtime_now_ns();
+            pthread_mutex_lock(&wantLock);
+            if (pulseId != id || !pulseAt) { pthread_mutex_unlock(&wantLock); return; }   /* a newer one, or runtime_feedback_quiet */
+            if (pulseHold == PULSE_WAITS) pulseAt += now - last;
+            else if (pulseHold == PULSE_HELD && mine.until > mine.again && (now - pulseAt) / 1e6f >= mine.until) pulseAt += (uint64_t)((mine.until - mine.again) * 1e6f);
+            last = now;
+            more = (now - pulseAt) / 1e6f < rumble_pulse_length(&mine);
+            if (!more) pulseAt = 0;
+            for (unsigned s = 0; s < 2; s++) {
+                float v[4] = {0, 160, 0, 320};
+                if (gameAt[s] && now - gameAt[s] < RUMBLE_STALE_MS * NSEC_PER_MSEC) memcpy(v, gameWant[s], sizeof v);
+                float b = rumble_put(s, v, now); if (b > a) a = b;
+            }
+            pthread_mutex_unlock(&wantLock);
+            rumble_wake(a);
+            if (more) usleep(5000);
+        }
+    });
+}
+#endif
 void runtime_feedback_quiet(void) {
-    pthread_mutex_lock(&wantLock); wantAt[0] = wantAt[1] = 0; pthread_mutex_unlock(&wantLock);
+    pthread_mutex_lock(&wantLock); wantAt[0] = wantAt[1] = 0;
+#if FEEDBACK_PULSE
+    gameAt[0] = gameAt[1] = pulseAt = 0;
+#endif
+#if FEEDBACK_DS_HAPTICS
+    for (int s = 0; s < 2 && dsPlaying; s++) haptics_push(&dsSide[s], (const float[4]){0, 160, 0, 320}, runtime_now_ns());
+#endif
+    pthread_mutex_unlock(&wantLock);
 }
 static float intensity_of(const float v[4]) {
     float a = sqrtf(v[0] * v[0] + v[2] * v[2]) * gain;
@@ -5604,6 +5685,16 @@ static void rumble_failed(int side, const char *what, NSError *err) {
             err ? err.localizedDescription.UTF8String : "no reason given");
     forget_side(side); retryAt[side] = runtime_now_ns() + 5000000000ull;
 }
+#if FEEDBACK_DS_HAPTICS
+#include "dualsense_haptics.h"
+#else
+static void ds_haptics_pad(BOOL is) { (void)is; }
+__attribute__((unused)) static void ds_grips_triggers(void) {}
+int runtime_haptics_available(void) { return 0; }
+int runtime_haptics_locked(void) { return 1; }
+int runtime_haptics_choice(void) { return 0; }
+void runtime_haptics_choose(int on) { (void)on; }
+#endif
 static BOOL ensure_engine(int side) {   /* rumbleQueue */
     if (engines[side]) return YES;
     if (!rumblePad.haptics || runtime_now_ns() < retryAt[side]) return NO;
@@ -5840,7 +5931,7 @@ static void hid_rumble_attach(GCController *c) {   /* main queue: c has no hapti
     if (!found) { CFRelease(m); return; }
     IOReturn r = IOHIDDeviceOpen(d, kIOHIDOptionsTypeNone);
     if (r != kIOReturnSuccess) { fprintf(stderr, "[rumble] HID device %04x:%04x found but did not open (0x%x): no rumble from it\n", vendor, product, r); CFRelease(m); return; }
-    hidRumbleManager = m; padRumblePad = c; rumbleOwner = c; hidRumbleFailed = NO;
+    hidRumbleManager = m; padRumblePad = c; rumbleOwner = c; ds_haptics_pad(NO); hidRumbleFailed = NO;
     HidRumbleProfile pr = *found;
     IOHIDDeviceRef held = (IOHIDDeviceRef)CFRetain(d);
     dispatch_async(rumbleQueue, ^{   /* nothing held over from the pad before (games/odyssey) */
@@ -5867,7 +5958,7 @@ static BOOL hid_rumble_active(void) { return NO; }
 #endif
 static void rumble_tick(void) {   /* rumbleQueue, every 10 ms */
     uint64_t now = runtime_now_ns();
-    for (int side = 0; side < 2 && !hid_rumble_active(); side++) {
+    for (int side = 0; side < 2 && !hid_rumble_active() && !dsPlaying; side++) {
         float v[4]; uint64_t at;
         pthread_mutex_lock(&wantLock); memcpy(v, want[side], sizeof v); at = wantAt[side]; pthread_mutex_unlock(&wantLock);
         float intensity = at && now - at < RUMBLE_STALE_MS * 1000000ull ? intensity_of(v) : 0, sharpness = sharpness_of(v);
@@ -5909,7 +6000,7 @@ static void rumble_tick(void) {   /* rumbleQueue, every 10 ms */
         pthread_mutex_lock(&wantLock); uint64_t n = wantCount - wantCountLogged; float peak = strongest; wantCountLogged = wantCount; strongest = 0; pthread_mutex_unlock(&wantLock);
         for (int side = 0; side < 2; side++) if (playing[side]) { playedNs[side] += now - playingSince[side]; playingSince[side] = now; }
         if (n) fprintf(stderr, "[rumble] last 30 s: %llu values from the game, strongest amplitude %.2f, played left %.1f s / right %.1f s%s\n",
-                       (unsigned long long)n, peak, playedNs[0] / 1e9, playedNs[1] / 1e9, hid_rumble_active() ? " (HID)" : rumblePad.haptics ? "" : " (no controller with haptics)");
+                       (unsigned long long)n, peak, playedNs[0] / 1e9, playedNs[1] / 1e9, hid_rumble_active() ? " (HID)" : dsPlaying ? " (DualSense haptics)" : rumblePad.haptics ? "" : " (no controller with haptics)");
         playedNs[0] = playedNs[1] = 0; lastLog = now;
     }
 }
@@ -6416,11 +6507,13 @@ static void rumble_take(GCController *c, const char *name) {   /* main queue */
         dispatch_async(rumbleQueue, ^{ for (int s = 0; s < 2; s++) { if (players[s]) haptics_stop(players[s]); forget_side(s); } rumblePad = nil; });
 #endif
     if (tookHid) {
+        ds_haptics_pad(NO);
         rumbleOwner = c;   /* nothing further: hid_rumble_start writes the game's rumble to the pad itself */
     } else if (c.haptics) {
         rumbleOwner = c;
         dispatch_async(rumbleQueue, ^{ for (int s = 0; s < 2; s++) { if (players[s]) haptics_stop(players[s]); forget_side(s); retryAt[s] = 0; } rumblePad = c; });
         NSMutableArray *where = [NSMutableArray array]; for (NSString *l in c.haptics.supportedLocalities) [where addObject:l];
+        ds_haptics_pad([c.extendedGamepad isKindOfClass:GCDualSenseGamepad.class]);
         fprintf(stderr, "[rumble] %s: haptics (%s)\n", name, [where componentsJoinedByString:@", "].UTF8String);
     } else {
         fprintf(stderr, "[rumble] %s has no haptics\n", name);
@@ -6483,6 +6576,9 @@ void runtime_feedback_detach(GCController *c) {   /* main queue */
             if (rumblePad != c) return;
             for (int s = 0; s < 2; s++) { haptics_stop(players[s]); forget_side(s); }
             rumblePad = nil;
+#if FEEDBACK_DS_HAPTICS
+            dsPad = NO; ds_update();
+#endif
         });
 #if TARGET_OS_OSX
     if (hidRumblePad == c) hid_rumble_stop();

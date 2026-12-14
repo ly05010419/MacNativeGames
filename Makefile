@@ -19,12 +19,16 @@ C_TEST_CFLAGS = -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitiz
 C_TESTS = \
 	romfs_paths \
 	feedback_settings \
+	haptics_synth \
 	controller_map \
 	keyboard_map \
 	users \
 	game_language \
 	audio_ramp \
 	bow_state \
+	oot_bow_state \
+	trigger_ready \
+	link_moves \
 	screenshot \
 	screenshot_botw \
 	agent_slot_limit \

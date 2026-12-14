@@ -1,0 +1,1 @@
+../../../shared/runtime/haptics_synth.h

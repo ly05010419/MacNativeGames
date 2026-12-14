@@ -32,6 +32,10 @@ enum { BOW_UNKNOWN = -1, BOW_NOT_DRAWN = 0, BOW_DRAWN = 1, BOW_PAUSED = 2 };
 static inline int bow_resists(int state, int game_has_input, int app_active) {
     return state == BOW_DRAWN && game_has_input && app_active;
 }
+/* Link is in play and could draw, or draws: what R2 can be made ready for before the pull (trigger_ready.h says when). */
+static inline int bow_ready(int state, int game_has_input, int app_active) {
+    return (state == BOW_NOT_DRAWN || state == BOW_DRAWN) && game_has_input && app_active;
+}
 
 static inline int bow_read_u64(BowRead read, uint64_t address, uint64_t *out) { *out = 0; return address && read(address, out, 8) && *out; }
 

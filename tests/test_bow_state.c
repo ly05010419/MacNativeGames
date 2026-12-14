@@ -175,6 +175,9 @@ int main(void) {
     expect(!bow_resists(BOW_UNKNOWN, 1, 1), "resists: not when the state is unknown");
     expect(!bow_resists(BOW_DRAWN, 0, 1), "resists: not while the settings panel or keyboard has the controller");
     expect(!bow_resists(BOW_DRAWN, 1, 0), "resists: not while the app is in the background");
+    expect(bow_ready(BOW_NOT_DRAWN, 1, 1) && bow_ready(BOW_DRAWN, 1, 1), "ready: in play, drawn or not");
+    expect(!bow_ready(BOW_PAUSED, 1, 1) && !bow_ready(BOW_UNKNOWN, 1, 1), "ready: not under a menu, not while the state is unknown");
+    expect(!bow_ready(BOW_NOT_DRAWN, 0, 1) && !bow_ready(BOW_NOT_DRAWN, 1, 0), "ready: not without the controller or in the background");
     expect(!bow_resists(7, 1, 1) && !bow_resists(-2, 1, 1), "resists: not for a value no reader returns");
 
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }

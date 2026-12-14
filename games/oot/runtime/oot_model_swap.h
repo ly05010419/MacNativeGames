@@ -48,7 +48,8 @@ static const Module *oot_ms_module;
 static _Atomic uint64_t oot_ms_frames;
 static _Atomic int oot_ms_hooked_frame;   /* the frame step's hook is in */
 static int oot_ms_swap_on;                /* step 2 runs (OOT_MODEL_SWAP=1) */
-static uint64_t oot_ms_checked_scene, oot_ms_checked_holder;   /* the scene object RESIDENT_HOLDER saw last, and its holder */
+static _Atomic uint64_t oot_ms_checked_scene, oot_ms_checked_holder;   /* the scene object RESIDENT_HOLDER saw last, and its holder
+                                                                       (atomic: the DualSense trigger thread reads them, runtime_oot_scene) */
 
 static int oot_ms_readable(uint64_t p) { return p >= 0x10000 && p < 0x800000000000ull && !(p & 7); }
 
@@ -89,6 +90,13 @@ static oot_guest_call *oot_ms_holder_seen(oot_hook_regs *r) {
     if (oot_ms_diag) { oot_ms_find_global(scene, "the scene object"); oot_ms_find_global(a, "[node+8]"); }
 
     return NULL;
+}
+
+/* The scene object RESIDENT_HOLDER saw last and its component holder then, for the DualSense trigger thread's reads of
+   Link's aim (runtime/oot_bow_state.h, feedback_game.h; any thread). 0 when the hook is not in or has not run yet. */
+int runtime_oot_scene(uint64_t *scene, uint64_t *holder) {
+    *holder = atomic_load(&oot_ms_checked_holder); *scene = atomic_load(&oot_ms_checked_scene);
+    return *scene && *holder;
 }
 
 /* ---- step 2: the swap from the frame step ----------------------------------------------------------------------

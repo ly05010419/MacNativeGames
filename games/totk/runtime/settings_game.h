@@ -28,6 +28,8 @@
                                                              dualsense-triggers.txt; Breath of the Wild 1.9.0 and Tears of
                                                              the Kingdom 1.4.3 only; TOTK_DUALSENSE_TRIGGERS or an agent's
                                                              test session decide first (greyed out)
+     L2 (ZL) deadzone     off / 5 / 10 / 15 / 20 / 30 %, 10  runtime_l2_deadzone_set (gamepad_core.h), l2-deadzone.txt;
+                                                             TOTK_L2_DEADZONE decides first
      mouse                switch                             runtime_mouse_set (gamepad.m), saved
      mouse sensitivity    slider 1-100 (50)                  runtime_mouse_sensitivity_set (gamepad.m), saved in
                                                              mouse-sensitivity.txt; TOTK_MOUSE_SENSITIVITY decides first
@@ -927,11 +929,21 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  if(!runtime_triggers_available())[rows addObject:settings_fixed(bow,settings_text("这个版本没有","Not in this version"))];
  else if(runtime_triggers_locked())[rows addObject:settings_fixed(bow,settings_on_off(runtime_triggers_choice()))];
  else [rows addObject:settings_row(bow,nil,nil,^int{return runtime_triggers_choice();},^(int v){runtime_triggers_choose(v);})];
+ [rows addObject:settings_l2_row()];
  [rows addObject:settings_row(settings_text("鼠标操作（视角、按键）","Mouse (camera, buttons)"),nil,nil,
   ^int{return runtime_mouse_enabled();},^(int v){runtime_mouse_set(v);})];
  [rows addObject:settings_sensitivity_row()];
  [rows addObject:settings_feedback_row(0)];
  [rows addObject:settings_gain_row()];
+ NSString *grips=settings_text("DualSense 触觉反馈（USB 线）","DualSense haptics (cable)");
+ if(!runtime_haptics_available())[rows addObject:settings_fixed(grips,settings_text("这个版本没有","Not in this version"))];
+ else if(runtime_haptics_locked())[rows addObject:settings_fixed(grips,settings_on_off(runtime_haptics_choice()))];
+ else [rows addObject:settings_row(grips,nil,nil,^int{return runtime_haptics_choice();},^(int v){runtime_haptics_choose(v);})];
+ if(runtime_moves_available()){
+  NSString *moves=settings_text("林克动作的震动","Rumble for Link\u2019s moves");
+  if(runtime_moves_locked())[rows addObject:settings_fixed(moves,settings_on_off(runtime_moves_choice()))];
+  else [rows addObject:settings_row(moves,nil,nil,^int{return runtime_moves_choice();},^(int v){runtime_moves_choose(v);})];
+ }
  [rows addObject:settings_feedback_row(1)];
  settings_dsu_rows(rows);
  NSUInteger input=rows.count;

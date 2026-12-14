@@ -1070,3 +1070,24 @@ static inline float gamepad_hid_reach(GamepadHidReach *r, float v) {   /* v in -
 #endif
 #endif
 #endif
+
+#include <ctype.h>
+#include <stdlib.h>
+/* Every game (#2557): L2 as ZL with a dead zone, in percent of its travel (0-50; 0 leaves L2 to GameController): pressed from
+   GAMEPAD_L2_STEP past it, released at its edge, so a light lift lets go and a finger that trembles does not repeat the
+   press. A digital trigger reads 0 or 1 and passes either way. */
+#define GAMEPAD_L2_STEP 5
+#define GAMEPAD_L2_DEADZONE_MAX 50
+static inline int gamepad_l2_pressed(int was, float value, int deadzone) {   /* value 0..1 */
+    float percent = value * 100;
+    return was ? percent > deadzone : percent >= deadzone + GAMEPAD_L2_STEP;
+}
+/* l2-deadzone.txt or TOTK_L2_DEADZONE: a whole number from 0 to GAMEPAD_L2_DEADZONE_MAX, else -1. */
+static inline int gamepad_l2_parse(const char *text) {
+    char *end = NULL;
+    while (isspace((unsigned char)*text)) text++;
+    if (!isdigit((unsigned char)*text)) return -1;
+    long v = strtol(text, &end, 10);
+    while (isspace((unsigned char)*end)) end++;
+    return *end || v > GAMEPAD_L2_DEADZONE_MAX ? -1 : (int)v;
+}

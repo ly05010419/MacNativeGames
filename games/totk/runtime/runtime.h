@@ -236,6 +236,10 @@ void runtime_controller_map_reset(void);
 int runtime_mouse_sensitivity(void);          /* runtime/gamepad.m: mouse mode's sensitivity, 1-100 (50) */
 int runtime_mouse_sensitivity_locked(void);   /* TOTK_MOUSE_SENSITIVITY decides (the panel's slider greyed out) */
 void runtime_mouse_sensitivity_set(int value);   /* the settings panel's slider: at once, saved in mouse-sensitivity.txt */
+#define RUNTIME_L2_DEADZONE 10               /* L2 (ZL, the lock-on) ignores this much of its travel, in percent, until the player picks */
+int runtime_l2_deadzone(void);               /* runtime/gamepad_core.h: the dead zone in force, 0-50; 0 is off */
+int runtime_l2_deadzone_locked(void);        /* TOTK_L2_DEADZONE decides (the panel's row greyed out) */
+void runtime_l2_deadzone_set(int percent);   /* the settings panel's row: at once, saved in l2-deadzone.txt */
 int runtime_mouse_set(int on);              /* runtime/gamepad.m: the settings panel's mouse mode, saved; returns it */
 int runtime_mouse_enabled(void);
 void runtime_mouse_set_hook(void (*hook)(void));   /* the window (frontend.m): mouse mode changed, on the main queue */
@@ -271,6 +275,19 @@ int runtime_rumble_gain_locked(void);
 float runtime_rumble_gain(void);
 void runtime_rumble_gain_set(float gain);
 void runtime_hid_feedback_stats(uint64_t *values, uint64_t *motion_reads);
+/* The settings panel's DualSense haptics switch (runtime/dualsense_haptics.h, main queue): the game's HD rumble on the grips of a
+   DualSense on a cable instead of through Core Haptics. Locked when TOTK_DUALSENSE_HAPTICS is set; choosing saves
+   dualsense-haptics.txt and acts at once. */
+int runtime_haptics_available(void);
+int runtime_haptics_locked(void);
+int runtime_haptics_choice(void);
+void runtime_haptics_choose(int on);
+/* The settings panel's switch for the rumble of Link's moves (runtime/feedback_game.h, main queue): Tears of the Kingdom 1.4.3
+   only. Locked when TOTK_LINK_RUMBLE is set; choosing saves link-rumble.txt and acts at once. */
+int runtime_moves_available(void);
+int runtime_moves_locked(void);
+int runtime_moves_choice(void);
+void runtime_moves_choose(int on);
 void runtime_rumble_set(unsigned side, float amp_low, float freq_low, float amp_high, float freq_high);   /* side 0 left, 1 right */
 /* The settings panel's DualSense bow trigger switch (runtime/gamepad_feedback.m, main queue): available for Breath of the Wild
    1.9.0 and Tears of the Kingdom 1.4.3; locked when TOTK_DUALSENSE_TRIGGERS or an agent's test session decides; the choice
