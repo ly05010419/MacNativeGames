@@ -368,21 +368,36 @@ def compile_free(args):
     return getattr(args, 'platform', 'macos') == 'macos' and prebuilt.complete(REPO)
 
 
+def _xcrun_out(*xcrun_args):
+    r = subprocess.run(['xcrun', *xcrun_args], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ''
+
+
 def developer_tools(args):
     """The command line tools a build that compiles needs, and the codec libraries it links."""
     if subprocess.run(['xcrun', '--find', 'clang'], capture_output=True).returncode:
         raise BuildError('the Xcode command line tools are missing: xcode-select --install')
     # Metal 4 and MetalFX frame interpolation come with the macOS 26 SDK: an older Xcode on macOS 26 passes the checks
     # here and the build stops minutes later at "cannot find protocol declaration for 'MTL4CommandBuffer'" (#2250)
-    sdk = subprocess.run(['xcrun', '--show-sdk-version'], capture_output=True, text=True).stdout.strip()
+    sdk = _xcrun_out('--show-sdk-version')
+    sdk_path = ''
+    if not sdk:
+        # When full Xcode and Command Line Tools are both installed, bare `xcrun --show-sdk-version` can resolve to
+        # CLT's MacOSX.sdk and fail in xcodebuild; query `--sdk macosx` directly as fallback.
+        sdk = _xcrun_out('--sdk', 'macosx', '--show-sdk-version')
+        if sdk:
+            sdk_path = _xcrun_out('--sdk', 'macosx', '--show-sdk-path')
+            if sdk_path and getattr(args, 'platform', 'macos') == 'macos' and not os.environ.get('SDKROOT'):
+                os.environ['SDKROOT'] = sdk_path
     if sdk_major(sdk) < 26:
         raise BuildError(f'the developer tools use the macOS {sdk or "?"} SDK, which has no Metal 4; the build needs the macOS 26 '
                          'SDK or later. Update Xcode from the App Store, or use the command line tools: sudo xcode-select -s '
                          '/Library/Developer/CommandLineTools (if they are old too: sudo rm -rf /Library/Developer/CommandLineTools '
                          '&& xcode-select --install). xcode-select -p and xcrun --show-sdk-version show what is used')
     # SPIRV-Cross is C++: without the SDK's libc++ headers the build stops much later at "'string' file not found" (#41)
+    cxx_kw = {'env': {**os.environ, 'SDKROOT': sdk_path}} if sdk_path and not os.environ.get('SDKROOT') else {}
     cxx = subprocess.run(['xcrun', 'clang++', '-std=c++11', '-x', 'c++', '-fsyntax-only', '-'], input='#include <string>\n',
-                         capture_output=True, text=True)
+                         capture_output=True, text=True, **cxx_kw)
     if cxx.returncode:
         raise BuildError('clang++ finds no C++ standard library headers, so the developer tools or their SDK are incomplete. '
                          'With Xcode: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer; with the command line '
