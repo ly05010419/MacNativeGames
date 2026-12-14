@@ -1,6 +1,8 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdatomic.h>
 #include <pthread.h>
 typedef struct { uint64_t where; unsigned kind, symbol; int64_t addend; } Reloc;
 typedef struct { const char *name; uint64_t value, size; unsigned defined, binding, type; } Symbol;
@@ -15,6 +17,18 @@ typedef struct {
 } Module;
 extern pthread_key_t runtime_keys[8];
 _Noreturn void runtime_fail(const char *message);
+/* Stale or doubled close is not worth ending the game. */
+static inline void runtime_warn_invalid_close(const char *kind, uint64_t handle) {
+    static _Atomic unsigned n;
+    unsigned i = atomic_fetch_add_explicit(&n, 1, memory_order_relaxed);
+    if (i >= 8) return;
+    if (i == 7)
+        fprintf(stderr, "[totk] WARN invalid close: %s handle=0x%llx (ignored; further ones are suppressed)\n",
+                kind, (unsigned long long)handle);
+    else
+        fprintf(stderr, "[totk] WARN invalid close: %s handle=0x%llx (ignored)\n",
+                kind, (unsigned long long)handle);
+}
 int runtime_app_mode(void);   /* loader.c: 1 when this binary is the Mac app's own executable (Contents/MacOS), started as the app */
 int runtime_app_launch(int argc, char **argv, char ***boot);   /* app/launcher.m: the player's folders and settings, then -1 to boot */
 void runtime_input_file_start(void);   /* input.c: the TOTK_INPUT_FILE command channel (at start, or after runtime_app_launch) */
