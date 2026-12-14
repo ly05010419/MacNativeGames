@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 
+from tools import macos_sdk
 from tools.builder_jobs.text import t
 
 # No game's build takes a library or tool from Homebrew: opus, libvpx and dav1d are built from pinned sources by
@@ -22,14 +23,6 @@ def _ok(cmd, **kw):
         return subprocess.run(cmd, capture_output=True, timeout=60, **kw).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
-
-
-def _out(cmd):
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        return r.stdout.strip() if r.returncode == 0 else ''
-    except (OSError, subprocess.TimeoutExpired):
-        return ''
 
 
 def _free_gb(path):
@@ -77,61 +70,32 @@ def developer_tools(add):
     """A source without the prebuilt programs (a checkout) compiles them: the command line tools and their SDK."""
     clang = _ok(['xcrun', '--find', 'clang'])
     add('clt', clang, t('Xcode command line tools', 'Xcode 命令行工具'), 'xcode-select --install', 'install-clt')
-    sdk = _out(['xcrun', '--show-sdk-version']) if clang else ''
-    cxx_env = None
-    if clang and not sdk:
-        sdk = _out(['xcrun', '--sdk', 'macosx', '--show-sdk-version'])
-        if sdk and not os.environ.get('SDKROOT'):
-            sdk_path = _out(['xcrun', '--sdk', 'macosx', '--show-sdk-path'])
-            if sdk_path:
-                cxx_env = {**os.environ, 'SDKROOT': sdk_path}
-    head = sdk.split('.')[0]
-    add('sdk', head.isdigit() and int(head) >= 26,
-        t(f'the macOS 26 SDK or later, with Metal 4 (the developer tools use: {sdk or "?"})',
-          f'macOS 26 或更新的 SDK，带 Metal 4（开发工具现在用的是：{sdk or "?"}）'),
+    # the SDK a build compiles with, as build_app and the build job take it (tools/macos_sdk.py)
+    sdk, changes = macos_sdk.sdk(dict(os.environ)) if clang else ('', None)
+    using = ''.join(f', {name}={value}' for name, value in (changes or {}).items())
+    add('sdk', changes is not None,
+        t(f'the macOS 26 SDK or later, with Metal 4 (the developer tools use: {sdk or "?"}{using})',
+          f'macOS 26 或更新的 SDK，带 Metal 4（开发工具现在用的是：{sdk or "?"}{using}）'),
         t('update Xcode from the App Store, or use the command line tools: sudo xcode-select -s /Library/Developer/CommandLineTools',
           '在 App Store 更新 Xcode，或改用命令行工具：sudo xcode-select -s /Library/Developer/CommandLineTools'))
     cxx = clang and _ok(['xcrun', 'clang++', '-std=c++11', '-x', 'c++', '-fsyntax-only', '-'], input=b'#include <string>\n',
-                        **({'env': cxx_env} if cxx_env else {}))
+                        **({'env': {**os.environ, **changes}} if changes else {}))
     add('cxx', cxx, t('C++ headers of the developer tools', '开发工具里的 C++ 头文件'),
         'sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install')
     add('git', shutil.which('git', path=os.pathsep.join(['/opt/homebrew/bin', '/usr/bin'])), 'git', 'xcode-select --install')
 
 
-# The developer folders a compiling build takes when the one xcode-select names has an older SDK (build_sdk)
-DEVELOPER_FOLDERS = (Path('/Applications/Xcode.app/Contents/Developer'), Path('/Library/Developer/CommandLineTools'))
-
-
-def _sdk_version(env):
-    """The macOS SDK version xcrun gives with env ('' when it gives none)."""
-    try:
-        done = subprocess.run(['xcrun', '--show-sdk-version'], capture_output=True, text=True, env=env, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return ''
-    return done.stdout.strip() if done.returncode == 0 else ''
-
-
-def _sdk_major(version):
-    """26 for '26.1'; 0 when it says nothing readable (build_app.sdk_major)."""
-    head = version.split('.')[0]
-    return int(head) if head.isdigit() else 0
-
-
 def build_sdk(env):
-    """(DEVELOPER_DIR for the build or None, what to do or None) for a build that compiles on this Mac, a game the
+    """(the environment entries the build needs, what to do or None) for a build that compiles on this Mac, a game the
     release's programs do not cover (build_job.py with_build_sdk). Metal 4 and MetalFX frame interpolation come with the
-    macOS 26 SDK: the folder env names (DEVELOPER_DIR, else the one xcode-select names) when its SDK is 26 or later, else
-    Xcode's or the command line tools' that is, else what to do. 2026-12-14: a player's Mario Kart 8 Deluxe build
-    (Launcher 1.2.5, macOS 26.1) ran five steps, then stopped at "cannot find protocol declaration for
-    'MTL4CommandBuffer'" with the command line tools' older SDK, which nothing had checked."""
-    sdk = _sdk_version(env)
-    if _sdk_major(sdk) >= 26:
-        return None, None
-    for folder in DEVELOPER_FOLDERS:
-        if str(folder) != env.get('DEVELOPER_DIR') and (folder / 'usr/bin').is_dir() \
-                and _sdk_major(_sdk_version({**env, 'DEVELOPER_DIR': str(folder)})) >= 26:
-            return str(folder), None
-    return None, t(
+    macOS 26 SDK (tools/macos_sdk.py): none when the folder env names gives it; DEVELOPER_DIR when Xcode's or the command
+    line tools' folder has it; SDKROOT when only `xcrun --sdk macosx` names it (PR #2555); else what to do. 2026-12-14: a
+    player's Mario Kart 8 Deluxe build (Launcher 1.2.5, macOS 26.1) ran five steps, then stopped at "cannot find
+    protocol declaration for 'MTL4CommandBuffer'" with the command line tools' older SDK, which nothing had checked."""
+    sdk, changes = macos_sdk.sdk(env)
+    if changes is not None:
+        return changes, None
+    return {}, t(
         f'this game is compiled on this Mac, and the developer tools have the macOS {sdk or "?"} SDK, which has no Metal 4 '
         '(the build needs the macOS 26 SDK or later): install Xcode 26 from the App Store, or the command line tools for '
         'macOS 26 (sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install). xcode-select -p and xcrun '

@@ -359,12 +359,6 @@ def _bfttf_valid(path):
 
 
 # ---- prerequisites ----
-def sdk_major(version):
-    """26 for '26.0' (xcrun --show-sdk-version); 0 when it says nothing readable."""
-    head = version.split('.')[0]
-    return int(head) if head.isdigit() else 0
-
-
 def prerequisites(args):
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         raise BuildError('needs a Mac with Apple silicon')
@@ -389,34 +383,27 @@ def compile_free(args):
     return getattr(args, 'platform', 'macos') == 'macos' and prebuilt.complete(REPO)
 
 
-def _xcrun_out(*xcrun_args):
-    r = subprocess.run(['xcrun', *xcrun_args], capture_output=True, text=True)
-    return r.stdout.strip() if r.returncode == 0 else ''
-
-
 def developer_tools(args):
     """The command line tools a build that compiles needs, and the codec libraries it links."""
     if subprocess.run(['xcrun', '--find', 'clang'], capture_output=True).returncode:
         raise BuildError('the Xcode command line tools are missing: xcode-select --install')
     # Metal 4 and MetalFX frame interpolation come with the macOS 26 SDK: an older Xcode on macOS 26 passes the checks
-    # here and the build stops minutes later at "cannot find protocol declaration for 'MTL4CommandBuffer'" (#2250)
-    sdk = _xcrun_out('--show-sdk-version')
-    sdk_path = ''
-    if not sdk:
-        # When full Xcode and Command Line Tools are both installed, bare `xcrun --show-sdk-version` can resolve to
-        # CLT's MacOSX.sdk and fail in xcodebuild; query `--sdk macosx` directly as fallback.
-        sdk = _xcrun_out('--sdk', 'macosx', '--show-sdk-version')
-        if sdk:
-            sdk_path = _xcrun_out('--sdk', 'macosx', '--show-sdk-path')
-            if sdk_path and getattr(args, 'platform', 'macos') == 'macos' and not os.environ.get('SDKROOT'):
-                os.environ['SDKROOT'] = sdk_path
-    if sdk_major(sdk) < 26:
+    # here and the build stops minutes later at "cannot find protocol declaration for 'MTL4CommandBuffer'" (#2250). The
+    # SDK is the one MNG Launcher's checks and build job take (tools/macos_sdk.py): a Mac build gets the DEVELOPER_DIR or
+    # SDKROOT it needs for it (PR #2555: SDKROOT from `xcrun --sdk macosx` when a bare xcrun names none); a build for
+    # iPhone or iPad keeps the folder xcode-select names, with its iOS SDK, and gets no macOS SDKROOT.
+    mac = getattr(args, 'platform', 'macos') == 'macos'
+    sdk, changes = macos_sdk.sdk(dict(os.environ), None if mac else ())
+    if changes is None:
         raise BuildError(f'the developer tools use the macOS {sdk or "?"} SDK, which has no Metal 4; the build needs the macOS 26 '
                          'SDK or later. Update Xcode from the App Store, or use the command line tools: sudo xcode-select -s '
                          '/Library/Developer/CommandLineTools (if they are old too: sudo rm -rf /Library/Developer/CommandLineTools '
                          '&& xcode-select --install). xcode-select -p and xcrun --show-sdk-version show what is used')
+    for name, value in changes.items() if mac else ():
+        os.environ[name] = value
+        say(f'   {name}={value}: the macOS {sdk} SDK, which the developer tools xcode-select names do not give by themselves')
     # SPIRV-Cross is C++: without the SDK's libc++ headers the build stops much later at "'string' file not found" (#41)
-    cxx_kw = {'env': {**os.environ, 'SDKROOT': sdk_path}} if sdk_path and not os.environ.get('SDKROOT') else {}
+    cxx_kw = {'env': {**os.environ, **changes}} if changes and not mac else {}
     cxx = subprocess.run(['xcrun', 'clang++', '-std=c++11', '-x', 'c++', '-fsyntax-only', '-'], input='#include <string>\n',
                          capture_output=True, text=True, **cxx_kw)
     if cxx.returncode:
@@ -436,6 +423,7 @@ def developer_tools(args):
 # game, so a build needs no Homebrew (user 2026-11-12: "玩家完全不用装 Homebrew", "全部 24 款，用共用的 tools/deps").
 sys.path.insert(0, str(REPO))
 import tools.deps as deps  # noqa: E402
+import tools.macos_sdk as macos_sdk  # noqa: E402   the SDK a compiling build uses, as the Launcher sees it
 import tools.prebuilt as prebuilt  # noqa: E402   the release's programs of this source: no compiler needed for them
 import tools.translator_code as translator_code  # noqa: E402   a translator is its code: another signature is the same one
 import tools.folder_check as folder_check  # noqa: E402   the disks of the work folder and of the app can hold the build

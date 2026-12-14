@@ -250,17 +250,18 @@ def with_build_sdk(env, game, emit):
     """The build's environment once its developer tools are checked, before it starts (checks.build_sdk): refused at
     once without them or without a macOS 26 SDK, not minutes later at the compile (2026-12-14, a player's Mario Kart 8
     Deluxe build); with DEVELOPER_DIR when the folder xcode-select names has an older SDK and Xcode's or the command line
-    tools' has 26."""
+    tools' has 26, with SDKROOT when only `xcrun --sdk macosx` names the SDK (tools/macos_sdk.py)."""
     from tools.builder_jobs import checks, classify
     if classify.no_developer_tools():   # read from the files: xcrun would open Apple's install dialog
         raise Refused(classify.needs_developer_tools(game))
-    folder, problem = checks.build_sdk(env)
+    changes, problem = checks.build_sdk(env)
     if problem:
         raise Refused(problem)
-    if folder:
-        emit('log', text=t(f'the developer tools xcode-select names have an older macOS SDK, without Metal 4: this build '
-                           f'uses {folder}', f'xcode-select 选的开发工具 SDK 太旧（没有 Metal 4）：这次打包用 {folder}'))
-        env = {**env, 'DEVELOPER_DIR': folder}
+    if changes:
+        using = ', '.join(f'{name}={value}' for name, value in changes.items())
+        emit('log', text=t(f'the developer tools xcode-select names do not give a macOS SDK with Metal 4 by themselves: '
+                           f'this build uses {using}', f'xcode-select 选的开发工具自己给不出带 Metal 4 的 macOS SDK：这次打包用 {using}'))
+        env = {**env, **changes}
     return env
 
 
