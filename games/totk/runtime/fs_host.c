@@ -354,8 +354,16 @@ static unsigned set_file_size(uint64_t h, int64_t size) {
 static unsigned flush_file(uint64_t h) { int fd; if (!file_of(h, &fd, NULL)) return R_INVALID_ARGUMENT; fcntl(fd, F_FULLFSYNC); return 0; }
 static void close_file(uint64_t h) {
     if (runtime_romfs_handle(h)) { runtime_romfs_close(h); return; } BOTW_AOC_CLOSE(h)
-    if (!file_of(h, NULL, NULL)) runtime_fail("close invalid file handle");
-    pthread_mutex_lock(&lock); int fd = files[h - FILE_BASE].fd, save = files[h - FILE_BASE].save; files[h - FILE_BASE].fd = 0; pthread_mutex_unlock(&lock);
+    /* Stale or doubled close is not worth ending the game. */
+    pthread_mutex_lock(&lock);
+    if (h < FILE_BASE || h >= FILE_BASE + NFILES || files[h - FILE_BASE].fd <= 0) {
+        pthread_mutex_unlock(&lock);
+        runtime_warn_invalid_close("file", h);
+        return;
+    }
+    int fd = files[h - FILE_BASE].fd, save = files[h - FILE_BASE].save;
+    files[h - FILE_BASE].fd = 0;
+    pthread_mutex_unlock(&lock);
     close(fd);
     if (save) { save_touched(); atomic_fetch_sub(&save_writers, 1); }
 }
