@@ -192,6 +192,32 @@ class TheEngine(unittest.TestCase):
         self.assertIn('-before-cheats', self.src)
         self.assertIn('runtime_fs_save_busy()', self.src)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'the probe is built with Xcode')
+    def test_a_cheat_for_the_switchs_module_layout_is_refused_whole(self):
+        """A cheat file names main+offset as the Switch lays the modules out: a store past main's image, or a branch
+        written into main's code that leaves the code, aims at the next module there and at something else here. Such a
+        cheat is refused before it runs, none of it written. Before, its stores inside main went in and the rest were
+        "tried again": BotW 1.9.0's "武器耐久度不减" left a branch to main+0x21a1bd0 at main+0xb95424 with its code cave
+        unwritten, and three threads crashed in another module's code there (crash reports 10 and 11, 2026-12-14). The
+        probe chooses every cheat of a made-up file and checks every word of memory after one run; with the engine as
+        it was, 10 of its checks fail (main+0x100 holds the branch, as the players' main+0xb95424 did)."""
+        out = subprocess.run(['make', '-s', '-C', str(ROOT/'games/totk'), 'probe-cheat-engine'], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn('"probe":"cheat-engine","status":"pass"', out.stdout)
+        self.assertIn('"failures":0}', out.stdout)
+        classify = self.src[self.src.index('static int classify('):self.src.index('static int conflict(')]
+        self.assertIn('if (off + t > main_size) {', classify)   # checked when the file is read, not when the cheat runs
+        self.assertIn('to >= main_rx', classify)
+
+    def test_the_interpreters_reasons_print_no_null(self):
+        """set_err hands each format two numbers: a "%s" in one printed "(null)" in the players' logs ("write refused
+        at word 6(null)", crash report 11)."""
+        for path in (ROOT/'games/totk/runtime/cheat_vm.c', ROOT/'shared/runtime/cheat_vm.c'):
+            formats = re.findall(r'set_err\(err, errn, ("(?:[^"\\]|\\.)*")', path.read_text())
+            self.assertGreater(len(formats), 10, path)
+            for fmt in formats:
+                self.assertNotIn('%s', fmt, path)
+
 
 @unittest.skipUnless(sys.platform == 'darwin', 'built with Xcode')
 class ChineseNames(unittest.TestCase):

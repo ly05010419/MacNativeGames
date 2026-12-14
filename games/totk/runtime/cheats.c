@@ -60,6 +60,7 @@ static unsigned long writes[CHEAT_MAX];   /* the writes each cheat made while on
 
 static uint8_t *main_base, *main_alias, *snapshot;
 static uint64_t main_size, ro_size;   /* ro_size: main's code, padding and read-only data, below its data */
+static uint64_t main_rx;              /* main's code and the padding after it, up to its next 4 KiB segment (the Switch's) */
 static const char *main_digest;
 static uint8_t *owned;                /* one bit per word of ro_size: not the retail word (the rewrite or the runtime) */
 static int rewrite_known;             /* main.rewritten-words read and bound to this image */
@@ -140,6 +141,7 @@ void runtime_cheats_snapshot(Module *m) {
     if (!find_data_dir()) { fprintf(stderr, "[cheats] off: no TOTK_PROFILE_DIR (the app's launcher sets it)\n"); return; }
     main_base = m->base; main_size = m->key_off; main_digest = m->digest;   /* the game's own image: not the key page, the patch area or the runtime's veneers */
     ro_size = m->data_off & ~3ull;
+    main_rx = (m->text_end + 0xFFF) & ~0xFFFull;
     snapshot = malloc(ro_size);
     owned = calloc(ro_size / 32 + 1, 1);
     if (!snapshot || !owned) { free(snapshot); free(owned); snapshot = owned = NULL; ro_size = 0; return; }
@@ -261,9 +263,21 @@ typedef struct { uint32_t off; uint8_t n, v[8]; } Target;
 static Target targets[CHEAT_MAX][TARGETS];
 static unsigned ntargets[CHEAT_MAX];
 
+static int branch_target(uint32_t insn, uint64_t at, uint64_t *to) {   /* B / BL imm26, as shared/runtime/cheats.c */
+    if ((insn & 0x7C000000) != 0x14000000) return 0;
+    *to = at + (uint64_t)((int64_t)((uint64_t)(insn & 0x03FFFFFF) << 38) >> 36);   /* sign-extended words, times 4 */
+    return 1;
+}
 /* Static stores into main's read-only part (type 0, memory 0, its offset register never loaded before): checked against
    the words that are the app's own before the cheat can be switched on, and kept to find two cheats writing one place.
-   Stores through registers are checked when they happen (ro_write). Returns 0, or -1 with problem[k] set. */
+   Stores through registers are checked when they happen (ro_write). Returns 0, or -1 with problem[k] set.
+   A cheat file names main+offset as the Switch lays the modules out: past main's image (its code, data and bss) comes
+   the next module there, and here something else (the rewrite's patch area and a key page follow main, the next module
+   is further on). So a static store past main's image, or a branch written into main's code that leaves the code, is
+   refused before the cheat runs: refused then, none of it is written. Run, its stores inside main went in and the
+   others failed, and a branch to a code cave that was never written stayed in the game's code (2026-12-14, crash
+   reports 10 and 11: BotW 1.9.0's "武器耐久度不减" wrote "b main+0x21a1bd0" at main+0xb95424, its cave there failed,
+   and three threads ran subsdk0's code at main+0x21a1bd0 and crashed; the shared engine refuses such a branch too). */
 static int classify(int k) {
     const Cheat *c = &cheats[k];
     unsigned loaded = 0;   /* registers given a value so far */
@@ -278,13 +292,24 @@ static int classify(int k) {
         else if (op == 0xC && t != 0) loaded = 0xFFFF;   /* restored from the saved values: unknown */
         else if (op == 0 && (x >> 20 & 0xF) == 0 && !(loaded >> r & 1)) {
             uint64_t off = (uint64_t)(x & 0xFF) << 32 | c->w[i + 1];
+            uint64_t v = t == 8 ? (uint64_t)c->w[i + 2] << 32 | c->w[i + 3] : c->w[i + 2];   /* stored low word first */
+            if (off + t > main_size) {
+                snprintf(problem[k], PROBLEM, "要写的 main+%#llx 在游戏主程序之外（文件按 Switch 的模块位置写，这里那里是别的代码），不能用", (unsigned long long)off);
+                return -1;
+            }
+            for (unsigned j = 0; t >= 4 && !(off & 3) && j < t / 4; j++) {
+                uint64_t at = off + 4 * j, to;
+                if (at < main_rx && branch_target((uint32_t)(v >> 32 * j), at, &to) && to >= main_rx) {
+                    snprintf(problem[k], PROBLEM, "写进 main+%#llx 的跳转跳到游戏代码之外（main+%#llx），不能用", (unsigned long long)at, (unsigned long long)to);
+                    return -1;
+                }
+            }
             if (off < ro_size) {
                 atomic_fetch_or(&state[k], CHEAT_CODE);
                 if (!rewrite_known || !main_alias) { snprintf(problem[k], PROBLEM, "要改游戏代码：这个 App 还没有改写记录，更新一次 App（极速更新即可）后才能用"); return -1; }
                 for (uint64_t w = off & ~3ull; w < off + t; w += 4)
                     if (is_owned(w)) { snprintf(problem[k], PROBLEM, "要改的 main+%#llx 是 App 自己改过的代码，不能用", (unsigned long long)w); return -1; }
                 if (off + t > ro_size || (t != 1 && t != 2 && t != 4 && t != 8)) { snprintf(problem[k], PROBLEM, "写入位置不对（main+%#llx）", (unsigned long long)off); return -1; }
-                uint64_t v = t == 8 ? (uint64_t)c->w[i + 2] << 32 | c->w[i + 3] : c->w[i + 2];
                 if (ntargets[k] < TARGETS) { Target *g = &targets[k][ntargets[k]++]; g->off = (uint32_t)off; g->n = (uint8_t)t; memcpy(g->v, &v, t); }
             }
         }

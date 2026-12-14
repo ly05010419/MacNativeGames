@@ -46,7 +46,7 @@ int cheat_parse(const char *s, Cheat *out, int max, char *err, size_t errn) {
             set_err(err, errn, "cheat %u: expected an 8-digit hex word", (unsigned)count, 0);
             return -1;
         }
-        if (!cur) { set_err(err, errn, "instruction words before the first [name]%s", 0, 0); return -1; }
+        if (!cur) { set_err(err, errn, "instruction words before the first [name]", 0, 0); return -1; }
         if (cur->n == CHEAT_MAX_WORDS) { set_err(err, errn, "cheat %u: more than %u words", (unsigned)count, CHEAT_MAX_WORDS); return -1; }
         cur->w[cur->n++] = v;
         s += 8;
@@ -139,7 +139,7 @@ int cheat_run(const Cheat *c, const CheatEnv *env, char *err, size_t errn) {
     unsigned loop_top[16] = {0};
     unsigned steps = 0, i = 0;
     while (i < c->n) {
-        if (++steps > 1u << 20) return set_err(err, errn, "more than %u steps (endless loop?)%s", 1u << 20, 0);
+        if (++steps > 1u << 20) return set_err(err, errn, "more than %u steps (endless loop?)", 1u << 20, 0);
         unsigned len = cheat_insn_len(c->w, c->n, i);
         if (!len) return set_err(err, errn, "malformed instruction %08x at word %u", c->w[i], i);
         const uint32_t *w = &c->w[i];
@@ -151,7 +151,7 @@ int cheat_run(const Cheat *c, const CheatEnv *env, char *err, size_t errn) {
             if (!width_ok(t) || m > 3) goto bad;
             uint64_t addr = env->base[m] + reg[r] + ((uint64_t)(x & 0xFF) << 32 | w[1]);
             uint64_t v = t == 8 ? (uint64_t)w[2] << 32 | w[3] : w[2];
-            if (!env->write(env->ctx, addr, &v, t)) return set_err(err, errn, "write refused at word %u%s", i, 0);
+            if (!env->write(env->ctx, addr, &v, t)) return set_err(err, errn, "write refused at word %u", i, 0);
             break;
         }
         case 0x1: {   // 1TMC00AA AAAAAAAA VVVVVVVV (VVVVVVVV): if [base(M) + address] <cond> value
@@ -187,7 +187,7 @@ int cheat_run(const Cheat *c, const CheatEnv *env, char *err, size_t errn) {
             unsigned r = NIB(x, 3), inc = NIB(x, 4), useofs = NIB(x, 5), ro = NIB(x, 6);
             if (!width_ok(t)) goto bad;
             uint64_t v = (uint64_t)w[1] << 32 | w[2];
-            if (!env->write(env->ctx, reg[r] + (useofs ? reg[ro] : 0), &v, t)) return set_err(err, errn, "write refused at word %u%s", i, 0);
+            if (!env->write(env->ctx, reg[r] + (useofs ? reg[ro] : 0), &v, t)) return set_err(err, errn, "write refused at word %u", i, 0);
             if (inc) reg[r] += t;
             break;
         }
@@ -222,7 +222,7 @@ int cheat_run(const Cheat *c, const CheatEnv *env, char *err, size_t errn) {
             default: goto bad;
             }
             uint64_t v = reg[s];
-            if (!env->write(env->ctx, addr, &v, t)) return set_err(err, errn, "write refused at word %u%s", i, 0);
+            if (!env->write(env->ctx, addr, &v, t)) return set_err(err, errn, "write refused at word %u", i, 0);
             if (inc) reg[r] += t;
             break;
         }

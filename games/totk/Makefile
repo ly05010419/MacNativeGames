@@ -108,6 +108,13 @@ probe-cheat-vm:
 	xcrun clang $(GAME_DEFINE) -std=c11 -O1 -g -Wall -Wextra -Werror -Iruntime tests/cheats/probe.c runtime/cheat_vm.c -o build/tests/cheat_vm_probe
 	build/tests/cheat_vm_probe
 
+# The cheat engine (runtime/cheats.c) on a made-up main, built as BotW 1.9.0: a cheat whose stores leave main's image or
+# whose branch leaves main's code is refused before it runs (crash reports 10 and 11, 2026-12-14).
+probe-cheat-engine:
+	mkdir -p build/tests
+	xcrun clang $(GAME_DEFINE) -DGAME_BOTW190=1 -std=c11 -O1 -g -Wall -Wextra -Werror -Iruntime tests/cheats/engine_probe.c runtime/cheat_vm.c -o build/tests/cheat_engine_probe
+	build/tests/cheat_engine_probe
+
 # The app's own cheats (runtime/cheats_mng.h) run by that interpreter on a copy of 1.4.3's memory layout, then the NS2 Edition's.
 probe-mng-cheats:
 	mkdir -p build/tests

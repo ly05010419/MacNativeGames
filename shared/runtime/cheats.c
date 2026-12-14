@@ -58,7 +58,7 @@ static int state_file(char *out, size_t n) {
 static uint32_t word_at(uint64_t off) { uint32_t v; memcpy(&v, main_base + off, 4); return v; }
 static int branch_target(uint32_t insn, uint64_t at, uint64_t *to) {   // B / BL imm26
     if ((insn & 0x7C000000) != 0x14000000) return 0;
-    int64_t imm = (int64_t)(insn & 0x03FFFFFF) << 38 >> 36;
+    int64_t imm = (int64_t)((uint64_t)(insn & 0x03FFFFFF) << 38) >> 36;   // sign-extended words, times 4 (unsigned shift: no overflow)
     *to = at + (uint64_t)imm;
     return 1;
 }
