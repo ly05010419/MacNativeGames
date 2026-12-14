@@ -28,6 +28,7 @@ C_TESTS = \
 	bow_state \
 	oot_bow_state \
 	trigger_ready \
+	link_moves \
 	screenshot \
 	screenshot_botw \
 	agent_slot_limit \

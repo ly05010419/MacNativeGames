@@ -14,6 +14,8 @@
 #include <mach/mach_vm.h>
 #include "bow_state.h"
 #include "trigger_ready.h"
+#include "link_moves.h"
+#include <sys/stat.h>
 #include "game_version.h"   /* Tears of the Kingdom 1.4.3's scene slot and actor name offsets, for the bow state */
 /* ---- DualSense adaptive triggers ----
    R2 (ZR: draw the bow) resists like a bowstring, more the further it is pressed. It is set before the pull, whenever Link
@@ -69,14 +71,16 @@ static int bow_read(uint64_t address, void *out, size_t size) {   /* fails inste
     return mach_vm_read_overwrite(mach_task_self(), address, size, (mach_vm_address_t)(uintptr_t)out, &got) == KERN_SUCCESS && got == size;
 }
 #endif
+#if defined(TOTK_GAME_V143)
+static BowTotkCache bowPlayer;   /* the bow thread only: the Player actor, also for his moves */
+#endif
 static int bow_state_now(void) {   /* the bow thread only */
 #if defined(GAME_BOTW190)
     uint64_t main_base = (uintptr_t)runtime_module_base("main");
     return main_base ? bow_state_botw190(main_base, bow_read) : BOW_UNKNOWN;
 #elif defined(TOTK_GAME_V143)
-    static BowTotkCache player;
     uint64_t main_base = (uintptr_t)runtime_module_base("main");
-    return main_base ? bow_state_totk143(main_base, GAME_ADDR(0x4663f08), GAME_ACTOR_NAME, bow_read, &player) : BOW_UNKNOWN;
+    return main_base ? bow_state_totk143(main_base, GAME_ADDR(0x4663f08), GAME_ACTOR_NAME, bow_read, &bowPlayer) : BOW_UNKNOWN;
 #else
     return BOW_UNKNOWN;
 #endif
@@ -130,6 +134,63 @@ static void triggers_off(void) {
 /* The game ends: both triggers off, and a moment for the report to reach the controller. At exit, and when the window
    closes (frontend.m): its _exit skips atexit, and a save can keep the game running a while after it. */
 void runtime_triggers_release(void) { if (triggerPad) { triggers_off(); usleep(50000); } }
+/* ---- a rumble for some of Link's moves (runtime/link_moves.h; version 1.4.3) ----
+   Looked at by the bow thread, every 10 ms. On by default: link-rumble.txt next to controls.txt saying "off" turns it off
+   (TOTK_LINK_RUMBLE=on / off decides first; an agent's test session leaves it off unless set). link-rumble-moves.txt there
+   replaces the built-in list (LINK_MOVES_DEFAULT) and is read again when it changes, also while the game runs. */
+static _Atomic int movesChoice = -1;   /* the settings panel's pick, or the file's word once read; -1 not yet */
+static int moves_wanted(void) {
+    const char *e = getenv("TOTK_LINK_RUMBLE"), *owner = getenv("TOTK_SLOT_OWNER");
+    if (e && *e) return !strcmp(e, "on") || !strcmp(e, "1");
+    if (owner && (!strcmp(owner, "claude") || !strcmp(owner, "codex"))) return 0;
+    if (atomic_load(&movesChoice) < 0) {
+        char word[16] = {0};
+        atomic_store(&movesChoice, !(runtime_setting_word("link-rumble.txt", word, sizeof word) && feedback_word_on(word) == 0));
+    }
+    return atomic_load(&movesChoice);
+}
+int runtime_moves_available(void) {
+#if defined(TOTK_GAME_V143)
+    return 1;
+#else
+    return 0;
+#endif
+}
+int runtime_moves_locked(void) { const char *e = getenv("TOTK_LINK_RUMBLE"); return e && *e; }
+int runtime_moves_choice(void) { return moves_wanted(); }
+void runtime_moves_choose(int on) {
+    if (runtime_moves_locked()) return;
+    atomic_store(&movesChoice, !!on);
+    runtime_setting_save("link-rumble.txt", on ? "on" : "off", "Link rumble setting");
+}
+#if defined(TOTK_GAME_V143)
+static const LinkMoves *moves_list(uint64_t now) {   /* the bow thread only */
+    static LinkMoves moves; static uint64_t looked; static struct timespec seen; static int own = -1;
+    if (looked && now - looked < 1000000000ull) return &moves;
+    looked = now;
+    char path[4096]; struct stat st;
+    const char *controls = getenv("TOTK_CONTROLS"), *slash = controls ? strrchr(controls, '/') : NULL;
+    int there = slash && snprintf(path, sizeof path, "%.*s/link-rumble-moves.txt", (int)(slash - controls), controls) < (int)sizeof path && !stat(path, &st);
+    if (there == own && (!there || !memcmp(&seen, &st.st_mtimespec, sizeof seen))) return &moves;
+    own = there; char text[8192] = LINK_MOVES_DEFAULT;
+    if (there) {
+        seen = st.st_mtimespec; FILE *f = fopen(path, "r");
+        if (f) { text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f); }
+    }
+    int bad = link_moves_parse(text, &moves);
+    fprintf(stderr, "[moves] %d of Link's moves rumble (%s)%s\n", moves.count, there ? "link-rumble-moves.txt" : "built in", bad ? "; some lines did not read" : "");
+    return &moves;
+}
+static void moves_look(int bow) {   /* the bow thread only, after bow_state_now */
+    static LinkNow now; char name[MOVE_NAME]; float frame = 0;
+    if (bow == BOW_PAUSED) return;   /* a menu holds him: the same move goes on after it */
+    int known = bow != BOW_UNKNOWN && bowPlayer.actor && link_move_read((uintptr_t)runtime_module_base("main"), bowPlayer.actor, bow_read, name, &frame);
+    if (!link_move_began(&now, known, name, frame)) return;
+    const RumblePulse *p = moves_wanted() && runtime_feedback_choice(0) && runtime_gamepad_game_input() ? link_move_pulse(moves_list(runtime_now_ns()), name) : NULL;
+    if (getenv("TOTK_MOVES_LOG")) fprintf(stderr, "[moves] %s%s\n", name, p ? ": rumble" : "");
+    if (p) runtime_rumble_pulse(p);
+}
+#endif
 /* The bow thread: every 10 ms the bow's state and whether the game gets the controllers; the main queue hears of a change.
    A line the first time the state can be read (the world is up), and every 30 s one with the draws that ended, if any;
    TOTK_TRIGGER_LOG=1 also logs each change of the state. */
@@ -143,6 +204,9 @@ static void *bow_watch(void *arg) {
     for (;;) {
         int state = bow_state_now(), input = runtime_gamepad_game_input();
         uint64_t t = runtime_now_ns();
+#if defined(TOTK_GAME_V143)
+        moves_look(state);
+#endif
         if (state != BOW_UNKNOWN && !found) { found = YES; fprintf(stderr, "[triggers] bow state found: R2 follows the bow\n"); }
         if (state != last || input != lastInput) {
             if ((state == BOW_DRAWN) != (last == BOW_DRAWN)) {
@@ -176,6 +240,17 @@ static void triggers_watch(void) {   /* main queue, every 250 ms */
         fprintf(stderr, "[triggers] %s mode %ld status %ld arm %.2f pressed %.2f\n", i ? "R2" : "L2", now[0], now[1], t[i].armPosition, t[i].value);
     }
 }
+static void bow_watch_start(void) {   /* main queue; once, for the bow trigger or Link's moves, whichever comes first */
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pthread_t thread; pthread_attr_t attr;
+        pthread_attr_init(&attr); pthread_attr_set_qos_class_np(&attr, QOS_CLASS_UTILITY, 0);
+        int r = pthread_create(&thread, &attr, bow_watch, NULL);
+        pthread_attr_destroy(&attr);
+        if (r) fprintf(stderr, "[triggers] the bow thread could not start (%d): R2 stays slack, Link's moves have no rumble\n", r);
+        else pthread_detach(thread);
+    });
+}
 static void triggers_apply(GCController *c, const char *name) {   /* main queue */
     if (![c.extendedGamepad isKindOfClass:GCDualSenseGamepad.class] || !triggers_wanted()) return;
     if (!bow_state_supported()) { fprintf(stderr, "[triggers] %s: no bow state for this game version; triggers left alone\n", name); return; }
@@ -194,12 +269,7 @@ static void triggers_apply(GCController *c, const char *name) {   /* main queue 
             dispatch_source_set_event_handler(watch, ^{ triggers_watch(); });
             dispatch_resume(watch);
         }
-        pthread_t thread; pthread_attr_t attr;
-        pthread_attr_init(&attr); pthread_attr_set_qos_class_np(&attr, QOS_CLASS_UTILITY, 0);
-        int r = pthread_create(&thread, &attr, bow_watch, NULL);
-        pthread_attr_destroy(&attr);
-        if (r) fprintf(stderr, "[triggers] the bow thread could not start (%d): R2 stays slack\n", r);
-        else pthread_detach(thread);
+        bow_watch_start();
     });
     if (triggerPad && triggerPad != c.extendedGamepad) { [triggerPad.leftTrigger setModeOff]; [triggerPad.rightTrigger setModeOff]; triggerPad.rightTrigger.valueChangedHandler = nil; }   /* a newer pad takes the bow; the old one goes slack */
     triggerPad = (GCDualSenseGamepad *)c.extendedGamepad;
@@ -241,6 +311,10 @@ void runtime_triggers_choose(int on) {
     triggers_pick(nil);
 }
 #else
+int runtime_moves_available(void) { return 0; }
+int runtime_moves_locked(void) { return 1; }
+int runtime_moves_choice(void) { return 0; }
+void runtime_moves_choose(int on) { (void)on; }
 int runtime_triggers_available(void) { return 0; }
 int runtime_triggers_locked(void) { return 1; }
 int runtime_triggers_choice(void) { return 0; }
@@ -252,6 +326,7 @@ void runtime_triggers_release(void) {}
 static void feedback_game_attach(GCController *c, const char *name) {   /* main queue */
 #if TARGET_OS_OSX
     triggers_apply(c, name);
+    if (runtime_moves_available() && runtime_rumble_enabled()) bow_watch_start();   /* any controller, also with the bow trigger off */
 #else
     (void)c; (void)name;
 #endif

@@ -909,6 +909,11 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  if(!runtime_haptics_available())[rows addObject:settings_fixed(grips,settings_text("这个版本没有","Not in this version"))];
  else if(runtime_haptics_locked())[rows addObject:settings_fixed(grips,settings_on_off(runtime_haptics_choice()))];
  else [rows addObject:settings_row(grips,nil,nil,^int{return runtime_haptics_choice();},^(int v){runtime_haptics_choose(v);})];
+ if(runtime_moves_available()){
+  NSString *moves=settings_text("林克动作的震动","Rumble for Link\u2019s moves");
+  if(runtime_moves_locked())[rows addObject:settings_fixed(moves,settings_on_off(runtime_moves_choice()))];
+  else [rows addObject:settings_row(moves,nil,nil,^int{return runtime_moves_choice();},^(int v){runtime_moves_choose(v);})];
+ }
  [rows addObject:settings_feedback_row(1)];
  settings_dsu_rows(rows);
  NSUInteger input=rows.count;

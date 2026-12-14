@@ -213,6 +213,10 @@ int runtime_haptics_available(void){return 0;}
 int runtime_haptics_locked(void){return 0;}
 int runtime_haptics_choice(void){return 0;}
 void runtime_haptics_choose(int on){(void)on;}
+int runtime_moves_available(void){return 0;}
+int runtime_moves_locked(void){return 0;}
+int runtime_moves_choice(void){return 0;}
+void runtime_moves_choose(int on){(void)on;}
 int runtime_triggers_available(void){return 0;}
 int runtime_triggers_locked(void){return 0;}
 int runtime_triggers_choice(void){return 0;}

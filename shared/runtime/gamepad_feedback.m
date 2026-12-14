@@ -76,16 +76,27 @@ static _Atomic int dsPlaying;       /* changed under wantLock */
 #define FEEDBACK_DS_HAPTICS 0
 enum { dsPlaying = 0 };
 #endif
-
-void runtime_rumble_set(unsigned side, float al, float fl, float ah, float fh) {
-    if (side > 1) return;
-    pthread_mutex_lock(&wantLock);
-    want[side][0] = al; want[side][1] = fl; want[side][2] = ah; want[side][3] = fh; wantAt[side] = runtime_now_ns(); wantCount++;
-#if FEEDBACK_DS_HAPTICS
-    if (dsPlaying) haptics_push(&dsSide[side], want[side], wantAt[side]);
+/* A short rumble of our own on top of the game's (runtime/rumble_pulse.h), in the games that have that file. */
+#if TARGET_OS_OSX && __has_include("rumble_pulse.h")
+#define FEEDBACK_PULSE 1
+#include "rumble_pulse.h"
+static RumblePulse pulse; static uint64_t pulseAt;                     /* wantLock */
+static float gameWant[2][4] = {{0, 160, 0, 320}, {0, 160, 0, 320}}; static uint64_t gameAt[2];   /* wantLock: the game's own */
+#else
+#define FEEDBACK_PULSE 0
 #endif
-    float a = al > ah ? al : ah; if (a > strongest) strongest = a;
-    pthread_mutex_unlock(&wantLock);
+
+static float rumble_put(unsigned side, const float game[4], uint64_t now) {   /* wantLock: the value to play; its amplitude */
+    memcpy(want[side], game, sizeof want[side]); wantAt[side] = now;
+#if FEEDBACK_PULSE
+    if (pulseAt) rumble_pulse_mix(&pulse, (now - pulseAt) / 1e6f, want[side]);
+#endif
+#if FEEDBACK_DS_HAPTICS
+    if (dsPlaying) haptics_push(&dsSide[side], want[side], now);
+#endif
+    return want[side][0] > want[side][2] ? want[side][0] : want[side][2];
+}
+static void rumble_wake(float a) {
     if (a > 0.02f && rumbleQueue && atomic_load_explicit(&rumbleSlow, memory_order_relaxed)) {
         atomic_store_explicit(&rumbleSlow, 0, memory_order_relaxed);
         dispatch_async(rumbleQueue, ^{
@@ -93,8 +104,51 @@ void runtime_rumble_set(unsigned side, float al, float fl, float ah, float fh) {
         });
     }
 }
+void runtime_rumble_set(unsigned side, float al, float fl, float ah, float fh) {
+    if (side > 1) return;
+    pthread_mutex_lock(&wantLock);
+    const float v[4] = {al, fl, ah, fh}; const uint64_t now = runtime_now_ns();
+#if FEEDBACK_PULSE
+    memcpy(gameWant[side], v, sizeof v); gameAt[side] = now;
+#endif
+    float a = rumble_put(side, v, now); wantCount++;
+    if (a > strongest) strongest = a;
+    pthread_mutex_unlock(&wantLock);
+    rumble_wake(a);
+}
+#if FEEDBACK_PULSE
+/* Any thread. The game may send nothing while it plays, so this sends on both sides every 5 ms until it is over, and once
+   more to end on the game's own value. A newer pulse takes the place of one still playing. */
+__attribute__((unused)) static void runtime_rumble_pulse(const RumblePulse *p) {
+    if (!runtime_rumble_enabled()) return;
+    static dispatch_queue_t queue; static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("rumble-pulse", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0)); });
+    const RumblePulse mine = *p; const uint64_t start = runtime_now_ns();
+    pthread_mutex_lock(&wantLock); pulse = mine; pulseAt = start; pthread_mutex_unlock(&wantLock);
+    dispatch_async(queue, ^{
+        for (int more = 1; more;) {
+            float a = 0; const uint64_t now = runtime_now_ns();
+            pthread_mutex_lock(&wantLock);
+            if (pulseAt != start) { pthread_mutex_unlock(&wantLock); return; }   /* a newer one */
+            more = (now - start) / 1e6f < rumble_pulse_length(&mine);
+            if (!more) pulseAt = 0;
+            for (unsigned s = 0; s < 2; s++) {
+                float v[4] = {0, 160, 0, 320};
+                if (gameAt[s] && now - gameAt[s] < RUMBLE_STALE_MS * NSEC_PER_MSEC) memcpy(v, gameWant[s], sizeof v);
+                float b = rumble_put(s, v, now); if (b > a) a = b;
+            }
+            pthread_mutex_unlock(&wantLock);
+            rumble_wake(a);
+            if (more) usleep(5000);
+        }
+    });
+}
+#endif
 void runtime_feedback_quiet(void) {
     pthread_mutex_lock(&wantLock); wantAt[0] = wantAt[1] = 0;
+#if FEEDBACK_PULSE
+    gameAt[0] = gameAt[1] = pulseAt = 0;
+#endif
 #if FEEDBACK_DS_HAPTICS
     for (int s = 0; s < 2 && dsPlaying; s++) haptics_push(&dsSide[s], (const float[4]){0, 160, 0, 320}, runtime_now_ns());
 #endif

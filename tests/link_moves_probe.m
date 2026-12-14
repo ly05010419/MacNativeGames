@@ -1,0 +1,75 @@
+/* The rumble of Link's moves (games/totk/runtime/feedback_game.h, link_moves.h) from a pretend Link in this program's memory
+   to the value each grip plays, with the real gamepad_feedback.m. Nothing is played. Built and run by
+   tests/test_link_moves_rumble.py. */
+#include "../games/totk/runtime/gamepad_feedback.m"
+#include <assert.h>
+static int rumbleOn = 1, input = 1; static char saved[64], fileWord[16];
+_Noreturn void runtime_fail(const char *what) { fprintf(stderr, "runtime_fail: %s\n", what); abort(); }
+uint64_t runtime_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+int runtime_setting_word(const char *name, char *word, size_t size) { if (strcmp(name, "link-rumble.txt") || !*fileWord) return 0; snprintf(word, size, "%s", fileWord); return 1; }
+void runtime_setting_save(const char *name, const char *word, const char *what) { (void)what; snprintf(saved, sizeof saved, "%s=%s", name, word); }
+int runtime_dsu_motion_active(void) { return 0; }
+int runtime_gamepad_game_input(void) { return input; }
+void runtime_gamepad_hid_battery(int left, int percent) { (void)left; (void)percent; }
+void runtime_gamepad_switch_capture(void *c, int pressed) { (void)c; (void)pressed; }
+void runtime_gamepad_switch_left(void *c, int x, int y) { (void)c; (void)x; (void)y; }
+void runtime_gamepad_switch_right(void *c, int x, int y) { (void)c; (void)x; (void)y; }
+int runtime_rumble_enabled(void) { return 1; }
+int runtime_feedback_choice(int gyro) { return !gyro && rumbleOn; }
+int runtime_gyro_enabled(void) { return 0; }
+void runtime_hid_feedback_stats(uint64_t *values, uint64_t *reads) { *values = *reads = 0; }
+static uint8_t image[16];
+uint8_t *runtime_module_base(const char *name) { (void)name; return image; }
+
+static uint64_t actor[0x100], list[16], part[32], step[16], player[0x200]; static char text[MOVE_NAME];
+static void at(uint64_t *o, int offset, const void *v) { o[offset / 8] = (uintptr_t)v; }
+static void link_does(const char *name, float frame) {
+    snprintf(text, sizeof text, "%s", name); memcpy((char *)player + MOVE_FRAME, &frame, 4); moves_look(BOW_NOT_DRAWN);
+}
+static float peak(int ms) {   /* the strongest value on the weaker side */
+    float p[2] = {0, 0};
+    for (uint64_t end = runtime_now_ns() + ms * 1000000ull; runtime_now_ns() < end; usleep(1000)) {
+        pthread_mutex_lock(&wantLock); for (int s = 0; s < 2; s++) p[s] = fmaxf(p[s], want[s][0]); pthread_mutex_unlock(&wantLock);
+    }
+    return fminf(p[0], p[1]);
+}
+static void tune(const char *dir, const char *moves) {
+    char path[1024]; snprintf(path, sizeof path, "%s/link-rumble-moves.txt", dir);
+    if (!moves) unlink(path); else { FILE *f = fopen(path, "w"); assert(f); fputs(moves, f); fclose(f); }
+    usleep(1100000);   /* looked at once a second */
+}
+int main(int argc, char **argv) { @autoreleasepool {
+    assert(argc == 2); char controls[1024]; snprintf(controls, sizeof controls, "%s/controls.txt", argv[1]); setenv("TOTK_CONTROLS", controls, 1);
+    at(actor, MOVE_COMPONENTS, list); at(list, MOVE_ANIMATION, part); at(part, 0, image + MOVE_ANIMATION_VTABLE); at(part, MOVE_STEP1, step);
+    at(step, MOVE_STEP2, player); at(player, 0, image + MOVE_PLAYER_VTABLE); at(player, MOVE_COMMAND, text);
+    bowPlayer.actor = (uintptr_t)actor;
+
+    link_does("Wait", 0); link_does("Wait", 5); assert(peak(60) == 0);
+    link_does("SwimDash", 0); assert(fabsf(peak(60) - 0.22f) < 0.001f); assert(peak(150) < 0.22f); assert(peak(60) == 0);   /* over, and quiet again */
+    link_does("SwimDash", 9); assert(peak(40) == 0);                       /* the same one, still going */
+    link_does("SwimDash", 0.5f); assert(peak(40) > 0.2f);                  /* another dash */
+    link_does("Move", 0); usleep(250000);
+    link_does("SwimWaterfallUp", 0); assert(peak(60) > 0.39f); usleep(300000); float tail = peak(40); assert(tail > 0.039f && tail < 0.041f); usleep(700000); assert(peak(40) == 0);
+
+    /* the game's own value is neither lost nor lowered, and comes back when the pulse ends */
+    link_does("Move", 0); runtime_rumble_set(0, 0.9f, 160, 0, 320); runtime_rumble_set(1, 0.05f, 160, 0, 320);
+    link_does("ClimbJump", 0); usleep(5000);
+    pthread_mutex_lock(&wantLock); assert(want[0][0] == 0.9f && want[0][1] == 160 && fabsf(want[1][0] - 0.10f) < 0.001f); pthread_mutex_unlock(&wantLock);
+    usleep(130000); pthread_mutex_lock(&wantLock); assert(want[0][0] == 0.9f && want[1][0] == 0.05f); pthread_mutex_unlock(&wantLock);
+    usleep(300000); link_does("Move", 0); link_does("ClimbJump", 0); usleep(200000);
+    pthread_mutex_lock(&wantLock); assert(want[0][0] == 0); pthread_mutex_unlock(&wantLock);   /* a value the game stopped sending does not come back */
+
+    link_does("Move", 0); moves_look(BOW_PAUSED); link_does("Move", 3); assert(peak(40) == 0);
+    rumbleOn = 0; link_does("SwimDash", 0); assert(peak(40) == 0); rumbleOn = 1;                  /* the Rumble switch */
+    link_does("Move", 0); input = 0; link_does("SwimDash", 0); assert(peak(40) == 0); input = 1;   /* the settings panel has the pad */
+    link_does("Move", 0); runtime_moves_choose(0); assert(!strcmp(saved, "link-rumble.txt=off")); link_does("SwimDash", 0); assert(peak(40) == 0);
+    link_does("Move", 0); runtime_moves_choose(1); link_does("SwimDash", 0); assert(peak(40) > 0.2f); usleep(200000);
+    moves_look(BOW_UNKNOWN); link_does("SwimDash", 0); assert(peak(40) == 0);                    /* right after a load */
+    link_does("Move", 0); link_does("SwimDash", 0); runtime_feedback_quiet(); assert(peak(40) == 0);   /* the controller went away */
+
+    tune(argv[1], "SwimDash 0.5 60 100\n"); link_does("Move", 0); link_does("SwimDash", 0); assert(peak(40) == 0.5f); usleep(150000);
+    link_does("ClimbJump", 0); assert(peak(40) == 0);                      /* not on the player's list */
+    tune(argv[1], NULL); link_does("Move", 0); link_does("ClimbJump", 0); assert(peak(40) > 0.09f);
+    puts("Link's moves: ok");
+    return 0;
+} }
