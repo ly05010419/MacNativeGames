@@ -123,7 +123,7 @@ def seed_step(work):
     """A shader list the inbox grew since the seed was made has its new bind states translated now, the rest of the seed
     reused, as Tears of the Kingdom's express update translates a grown list's new shaders (update_runtime.py
     list_adds_shaders; user 2026-11-17: "极速更新也要补新着色器"). Before 2026-12-09 the update had no seed step."""
-    developer = adapter.xcode_env().get('DEVELOPER_DIR') or os.environ.get('DEVELOPER_DIR') or '/Applications/Xcode.app/Contents/Developer'
+    developer = adapter.developer_dir()   # as build_odyssey.py's --developer-dir: the command line tools without Xcode
     try:
         build_script().shader_seed(sys.executable, work, os.cpu_count() or 8, developer, update=True)
     except subprocess.CalledProcessError as error:

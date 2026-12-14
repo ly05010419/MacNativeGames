@@ -29,6 +29,7 @@ ROOT = HERE.parents[1]
 if str(ROOT) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(ROOT))
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
+from tools.port_app.adapter import developer_dir  # noqa: E402  Xcode's, else the command line tools' (as Odyssey)
 EXPECTED = json.loads((HERE / 'assets/expected-1.4.1.json').read_text())
 MODULES = ('main', 'subsdk0', 'sdk')
 PLA_SCRIPTS = ROOT / 'games/pla/scripts'
@@ -55,7 +56,8 @@ def main():
     ap.add_argument('--update', type=Path, required=True, help='the 1.4.1 update NSP')
     ap.add_argument('--dlc', type=Path, nargs='*', default=[], help='add-on NSPs or folders of them (optional)')
     ap.add_argument('--keys', type=Path, required=True)
-    ap.add_argument('--developer-dir', default='/Applications/Xcode.app/Contents/Developer')
+    ap.add_argument('--developer-dir', default=developer_dir(),
+                    help="default: DEVELOPER_DIR, else Xcode's when it is installed, else what xcode-select names")
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 8)
     args = ap.parse_args()
     work, py = args.work.resolve(), sys.executable

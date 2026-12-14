@@ -307,6 +307,26 @@ def xcode_env():
     return {'DEVELOPER_DIR': str(XCODE)} if XCODE.parent.parent.is_dir() else {}
 
 
+def developer_dir():
+    """The developer folder a build script hands make and the compilers: DEVELOPER_DIR when it is set (MNG Launcher sets
+    it when the selected folder's SDK is older than macOS 26, tools/builder_jobs/checks.py build_sdk), else Xcode's when
+    Xcode is installed (its Metal compiler with it), else the folder xcode-select names: the command line tools, on a Mac
+    without Xcode. Super Mario Odyssey's build took Xcode's path whatever was installed, and six builds of 2026-12-14 on
+    Macs with only the command line tools stopped at "Xcode or the command line tools not found at
+    /Applications/Xcode.app/Contents/Developer" (reports 68-75). Xcode's path when nothing is selected either, so the
+    message names where it looked."""
+    given = os.environ.get('DEVELOPER_DIR')
+    if given:
+        return given
+    if (XCODE / 'usr/bin').is_dir():
+        return str(XCODE)
+    try:
+        selected = subprocess.run(['xcode-select', '-p'], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        selected = ''
+    return selected or str(XCODE)
+
+
 def metal_env():
     """The Metal compiler for the shader libraries: the selected developer folder's, else Xcode's."""
     if subprocess.run(['xcrun', '-f', 'metal'], capture_output=True).returncode == 0:

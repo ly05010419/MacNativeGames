@@ -33,6 +33,7 @@ GAMES = GAME_DIR.parent
 if str(GAME_DIR.parents[1]) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(GAME_DIR.parents[1]))
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
+from tools.port_app.adapter import developer_dir  # noqa: E402  Xcode's, else the command line tools' (reports 68-75)
 SPIRV_CROSS = ("https://github.com/KhronosGroup/SPIRV-Cross.git", "aa217aeb6c9f0ace7a0ab233b28807edf45eb165")
 MODULES = ("main", "sdk", "subsdk0")
 LIST = GAME_DIR / "assets/shader_list.tsv"   # the shader list the seed tool translates (prepare_odyssey_shader_seed.py)
@@ -176,7 +177,8 @@ def preflight(args, py):
         # tools have both. Without Xcode's metal compiler precompile_cached_shaders.py fails
         # and the game compiles those libraries on first use (step 7 already allows that).
         if not Path(args.developer_dir, "usr/bin/clang").exists():   # the developer dir's own clang, as make uses it
-            problems.append(f"Xcode or the command line tools not found at {args.developer_dir} (--developer-dir)")
+            problems.append(f"Xcode or the command line tools not found at {args.developer_dir} (--developer-dir): "
+                            "install the command line tools (xcode-select --install) or Xcode")
     for path in (args.game, args.keys):
         if not path.is_file():
             problems.append(f"{path} not found")
@@ -201,7 +203,9 @@ def main():
     p.add_argument("--keys", type=Path, required=True, help="prod.keys dumped from your own Switch")
     p.add_argument("--work", type=Path, default=GAME_DIR / "Odyssey_build", help="build folder (default Odyssey_build)")
     p.add_argument("--firmware", type=Path, help="unpacked firmware NCA directory, for the system fonts of an NSP build")
-    p.add_argument("--developer-dir", default=os.environ.get("DEVELOPER_DIR") or "/Applications/Xcode.app/Contents/Developer")
+    p.add_argument("--developer-dir", default=developer_dir(),
+                   help="the developer folder make and the compilers use (default: DEVELOPER_DIR, else Xcode's when it is "
+                        "installed, else what xcode-select names, as the command line tools)")
     p.add_argument("--skip-seed", action="store_true", help="leave out the whole-game shader seed (more first-play stutter)")
     p.add_argument("--render-res", default="2560x1440",
                    help="the largest docked 3D scene key 3 goes up to (default 2560x1440; the game starts at the shipped "
