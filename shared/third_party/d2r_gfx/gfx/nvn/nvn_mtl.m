@@ -5633,7 +5633,7 @@ static void variant_record(NSData *raw) {
     NSString *dir = [totk_rt_dir() stringByAppendingPathComponent:@"variants"], *path = [dir stringByAppendingFormat:@"/%s.metal", hex];
     if ([NSFileManager.defaultManager fileExistsAtPath:path]) return;
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    if (![raw writeToFile:path atomically:YES]) { static int said; if (!said++) MLOG("【红】补丁变体的源码存不下：%s", path.UTF8String); }
+    if (!dm_write_file(raw, path)) { static int said; if (!said++) MLOG("【红】补丁变体的源码存不下：%s：%s", path.UTF8String, dm_file_why()); }
 }
 #endif
 static id<MTLLibrary> variant_library(NSString *src, NSError **err) {
@@ -78216,7 +78216,7 @@ static void variant_record(NSData *raw) {
     NSString *dir = [totk_rt_dir() stringByAppendingPathComponent:@"variants"], *path = [dir stringByAppendingFormat:@"/%s.metal", hex];
     if ([NSFileManager.defaultManager fileExistsAtPath:path]) return;
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    if (![raw writeToFile:path atomically:YES]) { static int said; if (!said++) MLOG("【红】补丁变体的源码存不下：%s", path.UTF8String); }
+    if (!dm_write_file(raw, path)) { static int said; if (!said++) MLOG("【红】补丁变体的源码存不下：%s：%s", path.UTF8String, dm_file_why()); }
 }
 #endif
 static id<MTLLibrary> variant_library(NSString *src, NSError **err) {
@@ -140499,7 +140499,7 @@ int mtl_msl_rewrite_tool(const char *folder) {
         NSString *out = [stage isEqual:@"vs"] ? msl_init_vertex_outputs(src) : msl_zero_unwritten_colors(src);
         if ([out isEqualToString:src]) continue;
         [fm removeItemAtPath:path error:nil];   // a clone of the seed's file: replaced, never written through
-        if (![out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]) { fprintf(stderr, "msl-rewrite: cannot write %s\n", path.UTF8String); return 1; }
+        if (!dm_write_file([out dataUsingEncoding:NSUTF8StringEncoding], path)) { fprintf(stderr, "msl-rewrite: cannot write %s: %s\n", path.UTF8String, dm_file_why()); return 1; }
         changed++;
     }
     printf("{\"shaders\": %u, \"changed\": %u}\n", seen, changed);
@@ -155444,7 +155444,7 @@ static void variant_record(NSData *raw) {
     NSString *dir = [totk_rt_dir() stringByAppendingPathComponent:@"variants"], *path = [dir stringByAppendingFormat:@"/%s.metal", hex];
     if ([NSFileManager.defaultManager fileExistsAtPath:path]) return;
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    if (![raw writeToFile:path atomically:YES]) { static int said; if (!said++) MLOG("【红】补丁变体的源码存不下：%s", path.UTF8String); }
+    if (!dm_write_file(raw, path)) { static int said; if (!said++) MLOG("【红】补丁变体的源码存不下：%s：%s", path.UTF8String, dm_file_why()); }
 }
 #endif
 static id<MTLLibrary> variant_library(NSString *src, NSError **err) {
@@ -171412,7 +171412,7 @@ static void variant_record(NSData *raw) {
     NSString *dir = [totk_rt_dir() stringByAppendingPathComponent:@"variants"], *path = [dir stringByAppendingFormat:@"/%s.metal", hex];
     if ([NSFileManager.defaultManager fileExistsAtPath:path]) return;
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    if (![raw writeToFile:path atomically:YES]) { static int said; if (!said++) MLOG("【红】补丁变体的源码存不下：%s", path.UTF8String); }
+    if (!dm_write_file(raw, path)) { static int said; if (!said++) MLOG("【红】补丁变体的源码存不下：%s：%s", path.UTF8String, dm_file_why()); }
 }
 #endif
 static id<MTLLibrary> variant_library(NSString *src, NSError **err) {

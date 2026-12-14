@@ -131,7 +131,7 @@ NSString *totk_rt_dir(void) {
 #else
         g_dir = e ? @(e) : [root_dir() stringByAppendingFormat:@"/build/shader-cache/rt-%@", cacheChain];
 #endif
-        [NSFileManager.defaultManager createDirectoryAtPath:g_dir withIntermediateDirectories:YES attributes:nil error:nil];
+        if (!dm_make_folder(g_dir)) LOG("[shader-cache] [RED] cannot make the cache folder %s: %s (every translation written there fails)", g_dir.UTF8String, dm_file_why());
 #if !TARGET_OS_IPHONE
         { /* The translator that will write into this folder (start_service's program) is the one it records; a folder
              another translator wrote is set aside, its pipeline archive and collected list still carried below
@@ -590,7 +590,7 @@ static NSMutableDictionary *variant_request(NSString *shader, int stage, const u
     size_t skip = stage == 5 || nvn2 ? 0 : 0x30, end = nvn2 ? ninst : c1t;
     NSData *bytes = [NSData dataWithBytes:code + skip length:end - skip];
     if (code_out) *code_out = bytes;
-    else if (![bytes writeToFile:code_path atomically:YES]) die("write shader code %s", code_path.UTF8String);
+    else if (!dm_write_file(bytes, code_path)) die("write shader code %s: %s", code_path.UTF8String, dm_file_why());
     NSMutableDictionary *rq = [NSMutableDictionary dictionaryWithDictionary:@{@"variant": variant, @"stage": stage_name(stage), @"code": code_path, @"c1": hex(code + c1o, c1t - c1o)}];
     [rq addEntriesFromDictionary:answers];
     if (local) rq[@"local"] = local;
@@ -735,10 +735,10 @@ static NSDictionary *blend_zero_guard(NSString *variant, NSDictionary *refl) {
     NSString *msl = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
     int guarded = 0; NSString *out = msl_blend_zero(msl, &guarded);
     if (!guarded) { if (msl && [msl containsString:@"[[color("]) atomic_fetch_add(&g_bz_skipped, 1); return refl; }
-    if (![out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]) die("shader %s: cannot write the blend guard", variant.UTF8String);
+    if (!dm_write_file([out dataUsingEncoding:NSUTF8StringEncoding], path)) die("shader %s: cannot write the blend guard: %s", variant.UTF8String, dm_file_why());
     NSMutableDictionary *r = [refl mutableCopy]; r[@"blend_zero"] = @YES;
     NSData *jd = [NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingSortedKeys error:nil];
-    if (!jd || ![jd writeToFile:[totk_rt_dir() stringByAppendingFormat:@"/%@_b.json", variant] atomically:YES]) die("shader %s: cannot write its reflection", variant.UTF8String);
+    if (!dm_write_file(jd, [totk_rt_dir() stringByAppendingFormat:@"/%@_b.json", variant])) die("shader %s: cannot write its reflection: %s", variant.UTF8String, dm_file_why());
     atomic_fetch_add(&g_bz_guarded, 1);
     return r;
 }
@@ -756,7 +756,7 @@ static NSDictionary *translate(rt_svc *svc, NSDictionary *rq, uint64_t started) 
         unsigned char digest[32];CC_SHA256(code.bytes,(CC_LONG)code.length,digest);evidence[@"code_sha256"]=hex(digest,32);
         NSData *request=[NSJSONSerialization dataWithJSONObject:evidence options:NSJSONWritingSortedKeys error:nil];
         NSString *path=[totk_rt_dir() stringByAppendingFormat:@"/%@.request.json",variant];
-        if(![request writeToFile:path atomically:YES])die("write shader request %s",path.UTF8String);
+        if(!dm_write_file(request, path))die("write shader request %s: %s",path.UTF8String, dm_file_why());
     }
     service_start(svc);
     char line[2048];
@@ -855,7 +855,7 @@ uint64_t totk_rt_ready_gen(void) { return atomic_load(&g_rt_gen); }
 /* One job: translate on svc, compile its Metal library (the ready hook), record it and wake the waiters. */
 static void rt_job_run(NSString *shader, NSMutableArray *job, rt_svc *svc, uint64_t queued) {
     NSDictionary *rq = job[1]; int stage = [job[2] intValue]; BOOL existed = [job[3] boolValue]; NSData *code = job[4];
-    if (![code writeToFile:rq[@"code"] atomically:YES]) die("write shader code %s", [rq[@"code"] UTF8String]);
+    if (!dm_write_file(code, rq[@"code"])) die("write shader code %s: %s", [rq[@"code"] UTF8String], dm_file_why());
     uint64_t started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     NSDictionary *refl = translate(svc, rq, started);
     if (refl && g_rt_ready_hook) g_rt_ready_hook(rq[@"variant"], stage);   // the Metal library too, off the submit thread
