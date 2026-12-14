@@ -9,10 +9,12 @@ games/oot/scripts for Ocarina of Time (version oot, 2026-12-04; SCRIPTS), each l
 - validate: make_mod_manifest.manifest() on the mod's romfs/ against the app's RomFS, with the app's own overlays and
   the merges main()'s --check would do. Not valid when a path is misspelt (wrong case), or when it replaces no file of
   the game: it only adds files (a folder one level off, or another game), or everything it changes the app already
-  replaces (that needs a build with this mod). A code part (exefs/) is only marked: each .pchtxt's @nsobid (and an .ips
-  named after a build id) compared on its first 32 hex digits with 1.4.3's main key in the repo's own table
+  replaces (that needs a build with this mod). The heap table is not one of those: a mod's own heap sizes go to the load
+  folder's .heap, which the game loads in place of the app's (make_mod_manifest heap_tables, #2551). A code part
+  (exefs/) is only marked: each .pchtxt's @nsobid (and an .ips named after a build id) compared on its first 32 hex
+  digits with 1.4.3's main key in the repo's own table
   (third_party/d2r/patch_nso.py, under "added in TOTK 1.4.3"), the same comparison mod_exefs makes with a 16-byte id.
-- recheck: the load folder's manifest.tsv compared with the one make_mod_manifest would write for the current app.
+- recheck: the load folder's manifest.tsv and .heap compared with what make_mod_manifest would write for the current app.
 - S5.5 C1: a mod made for another version. A family is a RomFS name with its Product.<n> replaced by Product.*; when the
   mod holds a family the app has, with other numbers and none of the app's, it is not valid (other_version, the versions
   named); when it holds the app's number too, the other ones are only noted (other_ignored). RULES stamps each stored
@@ -24,7 +26,8 @@ import sys
 
 SCRIPTS = 'games/totk/scripts'     # Tears of the Kingdom and Breath of the Wild
 GAME_SCRIPTS = {'oot': 'games/oot/scripts'}   # a game whose mod tools are its own copy, by version (its RomFS folder)
-RULES = 2                           # S5.5: the validation rules a stored validation was made with
+RULES = 3                           # S5.5: the validation rules a stored validation was made with (3, 2026-12-14:
+                                    # a mod's own heap table counts as a file it replaces, not as one the app takes)
 PRODUCT = re.compile(r'\.Product\.(\d{3})(?=\.)')
 VERSION_NAMES = {'100': '1.0.0', '110': '1.1.0', '111': '1.1.1', '112': '1.1.2', '120': '1.2.0', '121': '1.2.1',
                  '140': '1.4.0', '141': '1.4.1', '142': '1.4.2', '143': '1.4.3'}
@@ -192,7 +195,10 @@ def _found(repo, app, version, folder):
         present = (folder / name).is_file() or (folder / (name + manifest_tool.KEPT)).is_file()
         if name in index and present and manifest_tool.changes_original(name, folder, romfs, index):
             merged[name] = build_sha
-    return manifest_tool.manifest(folder, romfs, [], replaced, merged)
+    heap = getattr(manifest_tool, 'app_heap_table', None)   # a mod's own heap table goes to .heap (#2551)
+    if heap is None:
+        return manifest_tool.manifest(folder, romfs, [], replaced, merged)
+    return manifest_tool.manifest(folder, romfs, [], replaced, merged, heap(Path(app), version))
 
 
 def other_versions(mod_romfs, app_names):
@@ -294,7 +300,8 @@ def validate(repo, app, version, mod_dir):
     if not index.is_file():
         return Validation(False, 'no_app_romfs', code=code, rules=RULES)
     found = _found(repo, app, version, romfs)
-    added, replaced = len(found.added), len(found.lines) - len(found.added)
+    # the heap table a mod changes counts as a file it replaces: the game loads its sizes (make_mod_manifest heap_tables)
+    added, replaced = len(found.added), len(found.lines) - len(found.added) + bool(getattr(found, 'heap', None))
     taken, misspelt = tuple(sorted(found.taken)), tuple(name for name, _ in found.misspelt)
     names = tools(repo, version)[0].read_index(index)
     versions, ignored = other_versions(romfs, names)
@@ -313,9 +320,20 @@ def validate(repo, app, version, mod_dir):
 
 
 def recheck(repo, app, version, load):
-    """True when the load folder's manifest.tsv is no longer what make_mod_manifest would write for this app."""
+    """True when the load folder's manifest.tsv, or the heap tables beside it (.heap), are no longer what
+    make_mod_manifest would write for this app: the app's output overlays they were made from changed with a build."""
     manifest_tool, _ = tools(repo, version)
     written = Path(load) / 'manifest.tsv'
     if not written.is_file():
         return False
-    return manifest_tool.manifest_text(_found(repo, app, version, Path(load))) != written.read_text()
+    found = _found(repo, app, version, Path(load))
+    if manifest_tool.manifest_text(found) != written.read_text():
+        return True
+    if not hasattr(manifest_tool, 'heap_tables_held'):
+        return False
+    try:
+        want = manifest_tool.heap_tables(Path(load), Path(app), version, _app_romfs(app, version), found.heap) \
+            if found.heap else {}
+    except ValueError:
+        return True                             # Apply says why
+    return want != manifest_tool.heap_tables_held(Path(load))

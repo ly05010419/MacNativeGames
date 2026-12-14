@@ -6,6 +6,7 @@
 #include "fs_host.h"
 #include "romfs_path.h"
 #include "romfs_mounts.h"
+#include "romfs_heap.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
 #include <fcntl.h>
@@ -315,9 +316,14 @@ static int folder_exists(const char *folder) {
 static uint32_t overlay_slot(uint64_t i) {size_t lo=0,hi=noverlay;while(lo<hi){size_t m=lo+(hi-lo)/2;if(overlays[m].index<i)lo=m+1;else hi=m;}return lo<noverlay&&overlays[lo].index==i?(uint32_t)(lo+1):0;}
 /* TOTK_ROMFS_PATCHES (default extracted/<version>/romfs-patches; 0 = none); with a true-2K output bigger than 1920x1080
    also <TOTK_ROMFS_PATCHES_OUT, default extracted/<version>/romfs-patches-out>/<w>x<h> (the HeapDef sizes,
-   scripts/make_output_res_overlay.py); then the player's mods in TOTK_ROMFS_MODS (0 = none). */
+   scripts/make_output_res_overlay.py); then the player's mods in TOTK_ROMFS_MODS (0 = none). When the mods change the heap
+   table, their own tables (<mods>/.heap, romfs_heap.h) take the place of the app's: of its output overlay of the player's
+   size, or of the game's table when no output overlay applies (#2551). */
 static void overlay_init(void) {
  int texture=runtime_texture_pack_active();
+ const char *mods=getenv("TOTK_ROMFS_MODS");char heap[4096];int heapmods=romfs_heap_mods(mods,heap,sizeof heap);
+ if(texture&&heapmods){fprintf(stderr,"[totk] RomFS overlay: the texture pack %s and the mods in %s both change the heap table; switch one of them off\n",texture_pack_dir,mods);
+  runtime_fail("the texture pack and the mods both change the heap table (see the line above)");}
  if(texture){char m[4200];snprintf(m,sizeof m,"%s/manifest.tsv",texture_pack_dir);need(!access(m,R_OK),"installed texture pack manifest missing (reconnect its disk or disable the pack)");
   overlay_load(texture_pack_dir,1,0);
   fprintf(stderr,"[totk] texture pack enabled: %s (8 GB memory layout)\n",texture_pack_dir);}
@@ -339,9 +345,16 @@ static void overlay_init(void) {
   char m[4200];snprintf(m,sizeof(m),"%s/manifest.tsv",d);
   if(access(m,R_OK)){fprintf(stderr,"[totk] RomFS overlay %s missing: make it with\n  .venv/bin/python scripts/make_output_res_overlay.py %ux%u%s%s --version " TOTK_GAME_DIR "%s%s\n",d,w,h,*scene?" --scene ":"",*scene?scene+7:"",out?" --output-root ":"",out?out:"");
    runtime_fail("HeapDef overlay for this output / scene size missing (see the line above)");}
-  overlay_load(d,1,0);}
+  if(heapmods){char mine[4200];need(snprintf(mine,sizeof mine,"%s/romfs-patches-out/%ux%u%s",heap,w,h,scene)<(int)sizeof mine,"RomFS output overlay path");
+   int why=romfs_heap_mode(mine,d);   /* made from the app's overlay of this size, as it is now */
+   if(why){fprintf(stderr,"[totk] RomFS overlay: the mods in %s change the heap table, and their table for %ux%u%s %s; apply the mods again (MNG Launcher's Mods page, or scripts/make_mod_manifest.py <the mods folder> --app <this app>)\n",mods,w,h,scene,why==ROMFS_HEAP_MISSING?"is missing":"was made for another build of this app");
+    runtime_fail(why==ROMFS_HEAP_MISSING?"the mods' heap table for this output / scene size is missing (apply the mods again; see the line above)":"the mods' heap table was made for another build of this app (apply the mods again; see the line above)");}
+   fprintf(stderr,"[totk] RomFS overlay: the mods' heap table for %ux%u%s takes the place of the app's (%s)\n",w,h,scene,mine);
+   overlay_load(mine,1,0);}
+  else overlay_load(d,1,0);}
  else if(texture){char d[4200];snprintf(d,sizeof d,"%s/heap-default",texture_pack_dir);overlay_load(d,1,0);}
- const char *mods=getenv("TOTK_ROMFS_MODS");if(mods&&*mods&&strcmp(mods,"0"))overlay_load(mods,0,1);
+ else if(heapmods){char d[4200];snprintf(d,sizeof d,"%s/heap-default",heap);fprintf(stderr,"[totk] RomFS overlay: the mods' heap table takes the place of the game's (%s)\n",d);overlay_load(d,1,0);}
+ if(mods&&*mods&&strcmp(mods,"0"))overlay_load(mods,0,1);
  added_init();
  if(noverlay)qsort(overlays,noverlay,sizeof(*overlays),overlay_order);
  for(size_t k=1;k<noverlay;k++)if(overlays[k].index==overlays[k-1].index){
