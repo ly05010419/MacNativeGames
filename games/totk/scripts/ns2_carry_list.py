@@ -146,26 +146,9 @@ def ns2_stage_key(b, stage):
 
 
 def bahs_entries(d):
-    """The records of an agl package's (BAHS) binary table, in order: at the first non-zero word after the header's
-    start, <u32 size, u32 count>, then count entries <u32 entry size, u32 stage, u32, u32> each with its record at +0x10.
-    Both versions' packages have as many entries of the same stages."""
-    start, _, pool = struct.unpack_from('<3I', d, 20)
-    t = start
-    while t < pool and not struct.unpack_from('<I', d, t)[0]:
-        t += 4
-    if t + 8 > pool:
-        raise ValueError('agl package without its binary table')
-    size, count = struct.unpack_from('<II', d, t)
-    at, out = t + 8, []
-    for _ in range(count):
-        step = struct.unpack_from('<I', d, at)[0] if at + 4 <= len(d) else 0
-        if not step:
-            raise ValueError('agl package table entry outside the file')
-        out.append(at + 0x10)
-        at += step
-    if at - t != size:
-        raise ValueError('agl package table does not walk to its size')
-    return out
+    """The records of an agl package's (BAHS) binary table: the corpus reader's walk, so the two never disagree about
+    which records are shaders."""
+    return corpus.bahs_entries(d)
 
 
 def switch1_agl_key(d, record):

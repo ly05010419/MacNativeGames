@@ -266,6 +266,34 @@ def zstd_decoder(root):
     return _DECODERS[root]
 
 
+def bahs_entries(data):
+    """The record addresses of an agl package's (BAHS) binary table. The table starts at the first non-zero word after
+    the header's start and walks to its size: <u32 size, u32 count>, then count entries <u32 entry size, ...> with each
+    record at +0x10; ns2_carry_list.py uses this same walk. Records are taken only where the table names them: a
+    valid-looking CTL inside an entry's payload is not a shader the game loads."""
+    if len(data) < 32 or data[:4] != b'BAHS':
+        raise ValueError('not a BAHS package')
+    start, _, pool = struct.unpack_from('<3I', data, 20)
+    if not (0 <= start <= pool <= len(data)):
+        raise ValueError('BAHS table start or code pool outside the file')
+    t = start
+    while t + 4 <= pool and not struct.unpack_from('<I', data, t)[0]:
+        t += 4
+    if t + 8 > pool:
+        raise ValueError('agl package without its binary table')
+    size, count = struct.unpack_from('<II', data, t)
+    at, out = t + 8, []
+    for _ in range(count):
+        step = struct.unpack_from('<I', data, at)[0] if at + 4 <= len(data) else 0
+        if not step:
+            raise ValueError('agl package table entry outside the file')
+        out.append(at + 0x10)
+        at += step
+    if at - t != size:
+        raise ValueError('agl package table does not walk to its size')
+    return out
+
+
 def nintendo_shaders(data, label, depth=0, decode=None):
     """Nintendo's NVN2 resources. Layouts: seedds/nxnative shader_split.py (MIT), BNSH, BAHS, NDSR and sead primitives.
     Bounds are checked before a record is accepted; keys are the host's full SHA-256, not nxnative's short names.
@@ -321,14 +349,14 @@ def nintendo_shaders(data, label, depth=0, decode=None):
         rsz, region = struct.unpack_from('<II', data, 0x18)
         if region + rsz > len(data):
             raise ValueError(f'{label}: invalid BAHS code region')
-        for a in range(0, region - 16, 4):
-            off, zero, nc, rel = struct.unpack_from('<IIIi', data, a)
-            c = a + rel
+        for record in bahs_entries(data):
+            off, zero, nc, rel = struct.unpack_from('<IIIi', data, record)
+            c = record + rel
             if zero or off % 256 or not (0x58 <= nc < 0x10000 and 0 <= c <= region - nc):
                 continue
             if data[c:c + 8] == CTL_MAGIC + b'\xc9\0\0\0':
                 nk = struct.unpack_from('<I', data, c + 0x44)[0]
-                add(c, nc, region + off, nk, f'{label}#BAHS@{a:#x}')
+                add(c, nc, region + off, nk, f'{label}#BAHS@{record:#x}')
     if data[:4] == b'NDSR':
         def score(o):
             return sum(data[c:c + 8] == CTL_MAGIC + b'\xc9\0\0\0'

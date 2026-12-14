@@ -425,6 +425,12 @@ frame (5.4). Open:
 - **Shaders.** 83 of its 26,396 shaders have no translation (80 vertex, 2 fragment, 1 compute; the seed log
   `ns2-seed-tk2.log`): 81 stop at Ampere instruction 0x310, 1 at subgroup builtins in a vertex shader, 1 at an argument out
   of range in the translator. 4 of them were drawn in that run, and their draws were skipped.
+- **Issue #2547's two shaders (2026-12-14).** The corpus reader now follows the agl package's BAHS table, not every
+  CTL-looking record in the file: the compute `0b58f095…` the issue named was a lookalike inside another entry's payload
+  and is not one of the game's shaders (the same over-scan had counted two more lookalikes). The corpus is now 26,556
+  shaders. The vertex `8a7d656a…` is the NS2 Edition's visibility counter; `VertexCounterLowering.cs` now lowers its
+  exact code hash the way 1.4.3's counter is (one atomic per passing vertex). The 2026-12-14 seed translated
+  26,556 / 26,556 default variants and 1,708 / 1,708 listed bind states.
 - **Pipelines: carried from the Switch 1 list.** With no list it had no pipeline archive: 738 render pipelines and 60 shader
   libraries were built after it reached the world (9 and 7 of them after its first 10 s there); 26 frames took 100 ms or
   more, the longest 3.7 s. Its shaders are Nintendo's Switch 2 builds of the Switch 1 game's, each where the Switch 1
