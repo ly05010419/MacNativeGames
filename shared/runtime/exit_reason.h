@@ -275,7 +275,12 @@ static inline void mng_exit_watch(void) {
 }
 
 /* AppKit's own end (terminate:, which ends in exit()): macOS ending the app (the Dock's Quit, logout, shutdown, an
-   Apple event from another app) writes its line; an end through mng_quit has written its own already. */
+   Apple event from another app) writes its line; an end through mng_quit has written its own already. terminate:
+   closes the app's windows after this notification (windowWillClose: runs with an event of AppKit's own, type 13), so
+   the close is named here: it is the quit's, not one nobody asked for (players' quits came to the site as crashes,
+   2026-12-14). */
+#define MNG_MACOS_QUIT "macOS asked the app to quit (the Dock's or menu's Quit, logout, shutdown, or an Apple event from " \
+                       "another app)"
 static inline void mng_quit_noted(void) {
     if (__atomic_load_n(&mng_quit_recorded, __ATOMIC_ACQUIRE)) return;
     const char *who = __atomic_load_n(&mng_close_why, __ATOMIC_ACQUIRE);
@@ -285,8 +290,8 @@ static inline void mng_quit_noted(void) {
         mng_exit_record(0, "exit-close", text, __atomic_load_n(&mng_close_unasked, __ATOMIC_ACQUIRE));
         return;
     }
-    mng_exit_record(0, "exit-macos-quit", "macOS asked the app to quit (the Dock's or menu's Quit, logout, shutdown, or an "
-                    "Apple event from another app)", 0);
+    mng_close_because(MNG_MACOS_QUIT);
+    mng_exit_record(0, "exit-macos-quit", MNG_MACOS_QUIT, 0);
 }
 
 #if !TARGET_OS_IPHONE
@@ -404,6 +409,10 @@ __attribute__((noreturn, format(printf, 2, 3))) static inline void mng_quit(cons
     va_end(ap);
     fflush(stdout);
     fflush(stderr);
+    /* terminate: closes the windows: their close is this quit's (mng_quit_noted) */
+    static char closing[1100];
+    snprintf(closing, sizeof closing, "the app quit (%s): %s", why ? why : "", text);
+    mng_close_because(closing);
     mng_exit_record(0, why, text, 0);
     __atomic_store_n(&mng_quit_recorded, 1, __ATOMIC_RELEASE);
     [NSApp terminate:nil];

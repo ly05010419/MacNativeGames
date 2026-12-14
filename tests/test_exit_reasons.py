@@ -195,9 +195,13 @@ static void library_handler(int sig, siginfo_t *info, void *context) {
 }
 int main(int argc, char **argv) {
     (void)argc;
+    const char *what = argv[1];
+    /* The signals at their default, as a game the Launcher starts gets them: a test runner started in the background of
+       a shell passes SIGINT and SIGQUIT on ignored, crash_log_start keeps an ignore it inherits (mng_exit_signals), and
+       the test's SIGINT then ended nothing (2026-12-14: a 30 s timeout in a background run, none in the foreground) */
+    if (!strcmp(what, "signal") || !strcmp(what, "game-signal")) { signal(SIGINT, SIG_DFL); signal(SIGQUIT, SIG_DFL); }
     crash_log_start();
     puts("[test] the game's output before its end");
-    const char *what = argv[1];
     if (!strcmp(what, "chained")) {
         mng_exit_in_game = 1;
         struct sigaction a;
@@ -220,17 +224,8 @@ int main(int argc, char **argv) {
 '''
 
 
-@unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun'), 'builds a Mac program')
-class RealProgram(unittest.TestCase):
-    """A program built with crash_log.h (the loaders' way), its stderr on /dev/null as the players' launcher leaves it."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.dir = Path(tempfile.mkdtemp(prefix='exit-reasons-'))
-        (cls.dir / 'main.c').write_text(PROGRAM)
-        cls.exe = cls.dir / 'game'
-        subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', f'-I{ROOT / "shared/runtime"}',
-                        str(cls.dir / 'main.c'), '-o', str(cls.exe)], check=True)
+class ProgramRun:
+    """A built program (cls.dir, cls.exe) run with its own home folder: its ledger and its crash files."""
 
     @classmethod
     def tearDownClass(cls):
@@ -258,6 +253,19 @@ class RealProgram(unittest.TestCase):
         files = self.crash_files()
         self.assertEqual(len(files), 1, files)
         return error_reports.parse_crash(files[0].read_text())
+
+
+@unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun'), 'builds a Mac program')
+class RealProgram(ProgramRun, unittest.TestCase):
+    """A program built with crash_log.h (the loaders' way), its stderr on /dev/null as the players' launcher leaves it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = Path(tempfile.mkdtemp(prefix='exit-reasons-'))
+        (cls.dir / 'main.c').write_text(PROGRAM)
+        cls.exe = cls.dir / 'game'
+        subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', f'-I{ROOT / "shared/runtime"}',
+                        str(cls.dir / 'main.c'), '-o', str(cls.exe)], check=True)
 
     def test_the_header_builds_where_only_part_of_appkit_is(self):
         """GameController defines APPKIT_EXTERN without the window classes: a file with it and the header (an input probe
@@ -345,6 +353,85 @@ class RealProgram(unittest.TestCase):
         self.assertEqual([x.split('] ', 1)[1] for x in self.ledger()],
                          ['[exit] exit-test-chained (code 0): the library took 5 signals'])
         self.assertEqual(self.crash_files(), [])
+
+
+QUIT_PROGRAM = r'''
+#import <AppKit/AppKit.h>
+#import <CoreGraphics/CoreGraphics.h>
+#include "crash_log.h"
+/* A game's window as the frontends close it (shared/runtime/frontend.m windowWillClose:) */
+@interface Closer : NSObject <NSWindowDelegate> @end
+@implementation Closer
+- (void)windowWillClose:(NSNotification *)n {
+    const char *closeWhy = mng_window_close_reason((NSWindow *)n.object);
+    mng_window_closed("the window closed: %s", closeWhy);
+}
+@end
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        crash_log_start();
+        if (argc < 2) return 2;
+        CFDictionaryRef session = CGSessionCopyCurrentDictionary();
+        if (!session) return 77;   /* no window server: nothing to test */
+        CFRelease(session);
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];   /* no Dock icon, never takes the focus */
+        NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(-20000, -20000, 40, 40)
+                                                  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                                    backing:NSBackingStoreBuffered defer:NO];
+        Closer *closer = [Closer new];
+        w.delegate = closer;
+        w.releasedWhenClosed = NO;
+        w.alphaValue = 0;
+        [w orderFrontRegardless];
+        mng_game_window_runs();
+        const char *what = argv[1];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (!strcmp(what, "macos-quit")) [NSApp terminate:nil];
+            else if (!strcmp(what, "own-quit")) mng_quit("exit-test-quit", "the test's own quit");
+            else mng_exit(3, "exit-test-unknown", "%s", what);
+        });
+        [NSApp run];
+    }
+    return 9;
+}
+'''
+
+
+@unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun'), 'builds a Mac program')
+class AppKitQuit(ProgramRun, unittest.TestCase):
+    """A quit is no crash (2026-12-14: three players' Quit came to the site as crashes). terminate: posts
+    NSApplicationWillTerminateNotification (mng_quit_noted writes exit-macos-quit) and then closes the windows, inside an
+    event of AppKit's own (type 13): the close nobody had named was taken for one nobody asked for, with a crash log."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = Path(tempfile.mkdtemp(prefix='exit-quit-'))
+        (cls.dir / 'quit.m').write_text(QUIT_PROGRAM)
+        cls.exe = cls.dir / 'game'
+        subprocess.run(['xcrun', 'clang', '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
+                        f'-I{ROOT / "shared/runtime"}', '-framework', 'AppKit', str(cls.dir / 'quit.m'), '-o', str(cls.exe)],
+                       check=True)
+
+    def quit(self, what):
+        status = self.run_to_end(what)
+        if status == 77:
+            self.skipTest('no window server')
+        self.assertEqual(status, 0)
+        self.assertEqual(self.crash_files(), [], 'a quit is no crash: nothing goes to the site')
+        return [x.split('] ', 1)[1] for x in self.ledger()]
+
+    def test_macos_asking_to_quit_names_the_close(self):
+        quit = '(the Dock\'s or menu\'s Quit, logout, shutdown, or an Apple event from another app)'
+        self.assertEqual(self.quit('macos-quit'), [
+            f'[exit] exit-macos-quit (code 0): macOS asked the app to quit {quit}',
+            f'[exit] exit-close (code 0): the window closed: macOS asked the app to quit {quit}'])
+
+    def test_the_apps_own_quit_names_the_close(self):
+        self.assertEqual(self.quit('own-quit'), [
+            "[exit] exit-test-quit (code 0): the test's own quit",
+            "[exit] exit-close (code 0): the window closed: the app quit (exit-test-quit): the test's own quit"])
+
 
 if __name__ == '__main__':
     unittest.main()
