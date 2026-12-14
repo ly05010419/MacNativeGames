@@ -21,6 +21,7 @@
 #include <string.h>
 #include "runtime.h"
 #include "phone_settings.h"
+#include "haptics_call.h"   /* every Core Haptics call (report 81) */
 
 #if TARGET_OS_IOS
 
@@ -76,9 +77,9 @@ static float sharpness_of(const float v[4]) {
     return log2f(f / 40.f) / log2f(1250.f / 40.f);
 }
 static void stop_all(void) {   /* queue */
-    if (player) [player stopAtTime:CHHapticTimeImmediate error:nil];
+    if (player) haptics_stop(player);
     player = nil; playing = NO; sentIntensity = -1;
-    if (engine) { [engine stopWithCompletionHandler:nil]; engine = nil; }
+    if (engine) { haptics_engine_stop(engine); engine = nil; }
 }
 static void forget_engine(void) {   /* queue: the engine stopped or was reset; build it again on the next value */
     player = nil; playing = NO; sentIntensity = -1; engine = nil;
@@ -103,7 +104,7 @@ static BOOL ensure_engine(void) {   /* queue */
     e.playsHapticsOnly = YES;   /* never touch the game's audio session */
     e.resetHandler = ^{ dispatch_async(queue, ^{ forget_engine(); }); };
     e.stoppedHandler = ^(CHHapticEngineStoppedReason reason) { (void)reason; dispatch_async(queue, ^{ forget_engine(); }); };
-    if (![e startAndReturnError:&err]) { failed("starting the haptic engine", err); return NO; }
+    if (!haptics_engine_start(e, &err)) { failed("starting the haptic engine", err); return NO; }
     engine = e;
     if (!pattern) {
         CHHapticEventParameter *intensity = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f];
@@ -119,17 +120,17 @@ static BOOL send_params(float intensity, float sharpness) {   /* queue */
     NSError *err = nil;
     CHHapticDynamicParameter *i = [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:intensity relativeTime:0];
     CHHapticDynamicParameter *s = [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl value:sharpness - 0.5f relativeTime:0];
-    if (![player sendParameters:@[i, s] atTime:CHHapticTimeImmediate error:&err]) { failed("updating the player", err); return NO; }
+    if (!haptics_send(player, @[i, s], &err)) { failed("updating the player", err); return NO; }
     sentIntensity = intensity; sentSharpness = sharpness;
     return YES;
 }
 static BOOL start_player(float intensity, float sharpness, uint64_t now) {   /* queue */
     NSError *err = nil;
-    id<CHHapticPatternPlayer> p = [engine createPlayerWithPattern:pattern error:&err];
+    id<CHHapticPatternPlayer> p = haptics_player(engine, pattern, &err);
     if (!p) { failed("creating the player", err); return NO; }
     player = p;
     if (!send_params(intensity, sharpness)) return NO;
-    if (![p startAtTime:CHHapticTimeImmediate error:&err]) { failed("starting the player", err); return NO; }
+    if (!haptics_start(p, &err)) { failed("starting the player", err); return NO; }
     if (!playing) {
         playing = YES; playingSince = now;
         if (!atomic_exchange(&announced, 1)) fprintf(stderr, "[phone-haptics] playing (left and right mixed)\n");
@@ -158,7 +159,7 @@ static void tick(void) {   /* queue, every 10 ms */
         if (sentIntensity != 0 && !send_params(0, sharpness)) return;
         if (!quietSince) quietSince = now;
         else if (now - quietSince > HOLD_MS * 1000000ull) {
-            [player stopAtTime:CHHapticTimeImmediate error:nil]; player = nil;
+            haptics_stop(player); player = nil;
             playing = NO; playedNs += now - playingSince;
         }
         return;

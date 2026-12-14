@@ -3504,6 +3504,7 @@
     "runtime/graphics_phase.h",
     "runtime/guest_window.h",
     "runtime/handle_close.h",
+    "runtime/haptics_call.h",
     "runtime/mng_active.h",
     "runtime/movie_pace.h",
     "runtime/romfs_read_exact.h",
