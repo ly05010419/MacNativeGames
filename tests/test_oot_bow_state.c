@@ -86,6 +86,18 @@ int main(void) {
     expect(state() == OOT_AIM_NONE, "bow_not_drawn: a bow the game does not call drawn is no aim");
     world(0, 0x48, 0x2000446, NULL, 0);
     expect(state() == OOT_AIM_NONE, "no_weapon: an empty ranged slot is no aim");
+    {   /* the slot R2 is made ready for, aimed or not */
+        int slot;
+        world(0, 0x48, 0x441, "Weapon_Range_Bow", 1);
+        expect(oot_bow_read131(MAIN, SCENE, HOLDER, fake_read, &slot) == OOT_AIM_NONE && slot == OOT_AIM_BOW, "slot: the bow out at rest");
+        world(1, 0x38, 0x441, "Weapon_Range_SlingShot", 0);
+        expect(oot_bow_read131(MAIN, SCENE, HOLDER, fake_read, &slot) == OOT_AIM_NONE && slot == OOT_AIM_SLINGSHOT, "slot: the slingshot put away");
+        world(0, 0x48, 0x2000446, "Weapon_Range_Bow", 1);
+        expect(oot_bow_read131(MAIN, SCENE, HOLDER, fake_read, &slot) == OOT_AIM_BOW && slot == OOT_AIM_BOW, "slot: the bow drawn");
+        world(0, 0x48, 0x441, "Weapon_Boomerang", 1);
+        expect(oot_bow_read131(MAIN, SCENE, HOLDER, fake_read, &slot) == OOT_AIM_NONE && slot == OOT_AIM_NONE, "slot: another item is none");
+        expect(oot_bow_read131(MAIN, 0, HOLDER, fake_read, &slot) == OOT_AIM_UNKNOWN && slot == OOT_AIM_NONE, "slot: none when unknown");
+    }
     world(0, 0x48, 0x2000446, "Weapon_Boomerang", 1);
     expect(state() == OOT_AIM_NONE, "boomerang: another item in the slot is no aim");
 

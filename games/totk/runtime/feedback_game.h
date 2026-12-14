@@ -13,16 +13,17 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include "bow_state.h"
+#include "trigger_ready.h"
 #include "game_version.h"   /* Tears of the Kingdom 1.4.3's scene slot and actor name offsets, for the bow state */
 /* ---- DualSense adaptive triggers ----
-   R2 (ZR: draw the bow) resists like a bowstring, more the further it is pressed, but only while Link is drawing the
-   bow; at any other time both triggers are slack, and L2 never resists. The game sends a controller nothing for this, so
+   R2 (ZR: draw the bow) resists like a bowstring, more the further it is pressed. It is set before the pull, whenever Link
+   is in play and R2 is up, so a quick pull meets it too; it lets go when the arrow flies or the draw ends, until R2 is up
+   again, and when R2 is held without a draw (trigger_ready.h). L2 never resists. The game sends a controller nothing for this, so
    a thread reads it from the game's memory every 10 ms (runtime/bow_state.h: Breath of the Wild 1.9.0 and Tears of the
    Kingdom 1.4.3; other versions leave the triggers alone) and R2 changes through GameController only when the state does.
-   It follows the draw within a frame; over Bluetooth the controller takes another 30-45 ms, so the very start of the pull
-   is slack. On by default: dualsense-triggers.txt next to controls.txt saying "off" turns it off (TOTK_DUALSENSE_TRIGGERS
+   On by default: dualsense-triggers.txt next to controls.txt saying "off" turns it off (TOTK_DUALSENSE_TRIGGERS
    =on / off overrides the file; an agent's test session, TOTK_SLOT_OWNER claude / codex, leaves it off unless set).
-   R2 resists only while bow_resists (bow_state.h) says so, and lets go the moment one part does not: the draw ends, a menu
+   R2 resists only while bow_ready (bow_state.h) and trigger_ready say so, and lets go the moment one part does not: a menu
    pauses the world (Tears of the Kingdom: BOW_PAUSED; Breath of the Wild's timer drops to 0), the state cannot be read (a
    load, the title screen), the settings panel or the on-screen keyboard takes the controller (until its buttons are
    released), or the app leaves the front (it lets go then, as macOS would, and sends the state again when it is back).
@@ -33,6 +34,7 @@ enum { BOW_POLL_MS = 10 };
 static GCDualSenseGamepad *triggerPad;   /* main queue */
 static int bowState = BOW_UNKNOWN;       /* main queue: the bow thread's last reading */
 static BOOL gameInput = YES, appActive;  /* main queue: the game gets the controllers; the app is in front */
+static TriggerReady r2Ready;             /* main queue: R2 before and after a draw */
 static BOOL r2Resists;                   /* main queue: what R2 was last set to */
 static int triggerChoice = -1;   /* main queue: the settings panel's pick, or the file's word once read; -1 not yet */
 static int triggers_wanted(void) {
@@ -77,19 +79,29 @@ static int bow_state_now(void) {   /* the bow thread only */
     return BOW_UNKNOWN;
 #endif
 }
-/* main queue: R2 as bow_resists says; sent when that changes, or always (force: a new pad, the app active again, whose
+/* main queue: R2 as bow_ready and trigger_ready say; sent when that changes, or always (force: a new pad, the app active again, whose
    effects macOS dropped) */
 static void triggers_r2(BOOL force) {
     if (!triggerPad) return;
-    BOOL resists = bow_resists(bowState, gameInput, appActive);
+    BOOL resists = bow_ready(bowState, gameInput, appActive);
+    if (!resists) r2Ready = (TriggerReady){0, 0, 0};
+    else resists = trigger_ready(&r2Ready, bowState == BOW_DRAWN, triggerPad.rightTrigger.value, runtime_now_ns());
     if (resists == r2Resists && !force) return;
     if (resists) [triggerPad.rightTrigger setModeSlopeFeedbackWithStartPosition:0.05f endPosition:0.95f startStrength:0.2f endStrength:0.8f];
     else [triggerPad.rightTrigger setModeOff];
     if (resists != r2Resists && getenv("TOTK_TRIGGER_LOG"))
         fprintf(stderr, "[triggers] R2 %s\n", resists ? "bowstring" : !appActive ? "slack: the app is not in front" :
                 !gameInput ? "slack: the settings panel or keyboard has the controller" : bowState == BOW_PAUSED ? "slack: the game is paused" :
-                bowState == BOW_UNKNOWN ? "slack: no bow state" : "slack: the bow is not drawn");
+                bowState == BOW_UNKNOWN ? "slack: no bow state" : "slack: the draw is over, or no draw");
     r2Resists = resists;
+}
+/* R2 moved (its own handler; the controller's whole-pad one is gamepad.m's) or the hold ran out. */
+static void triggers_pull(void) {   /* main queue */
+    static BOOL waiting;
+    triggers_r2(NO);
+    if (!r2Ready.since || r2Ready.spent || waiting) return;
+    waiting = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, TRIGGER_READY_NS + 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ waiting = NO; triggers_pull(); });
 }
 static void triggers_send(void) {   /* main queue: both triggers, at attach and when the app is active again */
     if (!triggerPad) return;
@@ -98,7 +110,8 @@ static void triggers_send(void) {   /* main queue: both triggers, at attach and 
 }
 static void triggers_off(void) {
     if (!triggerPad) return;
-    [triggerPad.leftTrigger setModeOff]; [triggerPad.rightTrigger setModeOff]; triggerPad = nil; r2Resists = NO;
+    [triggerPad.leftTrigger setModeOff]; [triggerPad.rightTrigger setModeOff];
+    triggerPad.rightTrigger.valueChangedHandler = nil; triggerPad = nil; r2Resists = NO; r2Ready = (TriggerReady){0, 0, 0};
 }
 /* The game ends: both triggers off, and a moment for the report to reach the controller. At exit, and when the window
    closes (frontend.m): its _exit skips atexit, and a save can keep the game running a while after it. */
@@ -174,10 +187,11 @@ static void triggers_apply(GCController *c, const char *name) {   /* main queue 
         if (r) fprintf(stderr, "[triggers] the bow thread could not start (%d): R2 stays slack\n", r);
         else pthread_detach(thread);
     });
-    if (triggerPad && triggerPad != c.extendedGamepad) { [triggerPad.leftTrigger setModeOff]; [triggerPad.rightTrigger setModeOff]; }   /* a newer pad takes the bow; the old one goes slack */
+    if (triggerPad && triggerPad != c.extendedGamepad) { [triggerPad.leftTrigger setModeOff]; [triggerPad.rightTrigger setModeOff]; triggerPad.rightTrigger.valueChangedHandler = nil; }   /* a newer pad takes the bow; the old one goes slack */
     triggerPad = (GCDualSenseGamepad *)c.extendedGamepad;
+    triggerPad.rightTrigger.valueChangedHandler = ^(GCControllerButtonInput *b, float v, BOOL p) { (void)b; (void)v; (void)p; triggers_pull(); };
     triggers_send();
-    fprintf(stderr, "[triggers] %s: R2 is a bowstring while the bow is drawn (slope 0.2 -> 0.8 over 5-95 %%), L2 slack\n", name);
+    fprintf(stderr, "[triggers] %s: R2 is a bowstring for the bow, ready before the pull (slope 0.2 -> 0.8 over 5-95 %%), L2 slack\n", name);
 }
 /* The DualSense to take the bow when none has it (the settings turned it on, or the one that had it went away): the pad in
    use, else any connected one; never `gone`, which is disconnecting. */
@@ -207,8 +221,8 @@ void runtime_triggers_choose(int on) {
     runtime_setting_save("dualsense-triggers.txt", on ? "on" : "off", "DualSense trigger setting");
     if (!on) {   /* every DualSense's triggers go slack, also one that an earlier pad took the bow from */
         for (GCController *c in GCController.controllers)
-            if ([c.extendedGamepad isKindOfClass:GCDualSenseGamepad.class]) { GCDualSenseGamepad *p = (GCDualSenseGamepad *)c.extendedGamepad; [p.leftTrigger setModeOff]; [p.rightTrigger setModeOff]; }
-        triggerPad = nil; r2Resists = NO; fprintf(stderr, "[triggers] off (settings): both triggers slack\n"); return;
+            if ([c.extendedGamepad isKindOfClass:GCDualSenseGamepad.class]) { GCDualSenseGamepad *p = (GCDualSenseGamepad *)c.extendedGamepad; [p.leftTrigger setModeOff]; [p.rightTrigger setModeOff]; p.rightTrigger.valueChangedHandler = nil; }
+        triggerPad = nil; r2Resists = NO; r2Ready = (TriggerReady){0, 0, 0}; fprintf(stderr, "[triggers] off (settings): both triggers slack\n"); return;
     }
     triggers_pick(nil);
 }

@@ -14,17 +14,18 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include "oot_bow_state.h"
+#include "trigger_ready.h"
 int runtime_oot_scene(uint64_t *scene, uint64_t *holder);   /* runtime/oot_model_swap.h: the scene its hook saw last */
 /* ---- DualSense adaptive triggers ----
-   R2 (ZR: aim and shoot) resists only while Link aims a ranged item, and lets go when the shot flies or the aim ends:
+   R2 (ZR: aim and shoot) resists for the ranged item Link has ready. It is set before the pull, so a quick one meets it too,
+   and lets go when the shot flies or the aim ends, until R2 is up again, and when R2 is held without an aim (trigger_ready.h):
      the Fairy Bow        a bowstring, more the further R2 is pressed (slope 0.2 -> 0.8 over 5-95 %, games/totk's)
      the Fairy Slingshot  a lighter band, the same rise (slope 0.1 -> 0.5)
      the Hookshot or      an even, light hold from 10 % (feedback 0.25): the chain is held back, nothing is drawn
      Longshot
-   At any other time both triggers are slack, and L2 never resists. The game sends a controller nothing for this, so a
+   Without a ranged item both triggers are slack, and L2 never resists. The game sends a controller nothing for this, so a
    thread reads it from the game's memory every 10 ms (runtime/oot_bow_state.h: update 131072 only) and R2 changes through
-   GameController only when it does. Over Bluetooth the controller takes another 30-45 ms, so the very start of the pull is
-   slack. The reads start from the scene the model swap's hook records (runtime/oot_model_swap.h); OOT_MODEL_SWAP=0 leaves
+   GameController only when it does. The reads start from the scene the model swap's hook records (runtime/oot_model_swap.h); OOT_MODEL_SWAP=0 leaves
    that hook out, and then R2 stays slack. On by default: dualsense-triggers.txt next to controls.txt saying "off" turns it
    off (TOTK_DUALSENSE_TRIGGERS=on / off overrides the file; an agent's test session, TOTK_SLOT_OWNER claude / codex, leaves
    it off unless set), as in games/totk.
@@ -38,6 +39,8 @@ enum { AIM_POLL_MS = 10 };
 static GCDualSenseGamepad *triggerPad;   /* main queue */
 static int aimState = OOT_AIM_UNKNOWN;   /* main queue: the aim thread's last reading */
 static BOOL gameInput = YES, appActive;  /* main queue: the game gets the controllers; the app is in front */
+static int aimItem;                      /* main queue: the item in his ranged slot, aimed or not (OOT_AIM_NONE: none) */
+static TriggerReady r2Ready;             /* main queue: R2 before and after an aim */
 static int r2Effect;                     /* main queue: what R2 was last set to (OOT_AIM_NONE: slack) */
 static int triggerChoice = -1;   /* main queue: the settings panel's pick, or the file's word once read; -1 not yet */
 static const char *const aimNames[] = {"unknown", "no aim", "the bow drawn", "the slingshot drawn", "the hookshot aimed"};
@@ -62,16 +65,19 @@ static int aim_read(uint64_t address, void *out, size_t size) {   /* fails inste
     mach_vm_size_t got = 0;
     return mach_vm_read_overwrite(mach_task_self(), address, size, (mach_vm_address_t)(uintptr_t)out, &got) == KERN_SUCCESS && got == size;
 }
-static int aim_state_now(void) {   /* the aim thread only */
+static int aim_state_now(int *item) {   /* the aim thread only */
+    *item = OOT_AIM_NONE;
     uint64_t scene = 0, holder = 0, main_base = (uintptr_t)runtime_module_base("main");
     if (!main_base || !runtime_oot_scene(&scene, &holder)) return OOT_AIM_UNKNOWN;
-    return oot_bow_state131(main_base, scene, holder, aim_read);
+    return oot_bow_read131(main_base, scene, holder, aim_read, item);
 }
 /* main queue: R2 as oot_bow_effect says; sent when that changes, or always (force: a new pad, the app active again, whose
    effects macOS dropped) */
 static void triggers_r2(BOOL force) {
     if (!triggerPad) return;
-    int effect = oot_bow_effect(aimState, gameInput, appActive);
+    int effect = oot_bow_effect(aimState > OOT_AIM_NONE ? aimState : aimState == OOT_AIM_NONE ? aimItem : OOT_AIM_UNKNOWN, gameInput, appActive);
+    if (!effect) r2Ready = (TriggerReady){0, 0, 0};
+    else if (!trigger_ready(&r2Ready, aimState > OOT_AIM_NONE, triggerPad.rightTrigger.value, runtime_now_ns())) effect = OOT_AIM_NONE;
     if (effect == r2Effect && !force) return;
     GCDualSenseAdaptiveTrigger *r2 = triggerPad.rightTrigger;
     if (effect == OOT_AIM_BOW) [r2 setModeSlopeFeedbackWithStartPosition:0.05f endPosition:0.95f startStrength:0.2f endStrength:0.8f];
@@ -81,8 +87,16 @@ static void triggers_r2(BOOL force) {
     if (effect != r2Effect && getenv("TOTK_TRIGGER_LOG"))
         fprintf(stderr, "[triggers] R2 %s\n", effect == OOT_AIM_BOW ? "bowstring" : effect == OOT_AIM_SLINGSHOT ? "slingshot band" :
                 effect == OOT_AIM_HOOKSHOT ? "hookshot hold" : !appActive ? "slack: the app is not in front" :
-                !gameInput ? "slack: the settings panel or keyboard has the controller" : aimState == OOT_AIM_UNKNOWN ? "slack: no aim state" : "slack: no aim");
+                !gameInput ? "slack: the settings panel or keyboard has the controller" : aimState == OOT_AIM_UNKNOWN ? "slack: no aim state" : aimItem ? "slack: the aim is over, or no aim" : "slack: no ranged item");
     r2Effect = effect;
+}
+/* R2 moved (its own handler; the controller's whole-pad one is gamepad.m's) or the hold ran out. */
+static void triggers_pull(void) {   /* main queue */
+    static BOOL waiting;
+    triggers_r2(NO);
+    if (!r2Ready.since || r2Ready.spent || waiting) return;
+    waiting = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, TRIGGER_READY_NS + 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ waiting = NO; triggers_pull(); });
 }
 static void triggers_send(void) {   /* main queue: both triggers, at attach and when the app is active again */
     if (!triggerPad) return;
@@ -91,7 +105,8 @@ static void triggers_send(void) {   /* main queue: both triggers, at attach and 
 }
 static void triggers_off(void) {
     if (!triggerPad) return;
-    [triggerPad.leftTrigger setModeOff]; [triggerPad.rightTrigger setModeOff]; triggerPad = nil; r2Effect = OOT_AIM_NONE;
+    [triggerPad.leftTrigger setModeOff]; [triggerPad.rightTrigger setModeOff];
+    triggerPad.rightTrigger.valueChangedHandler = nil; triggerPad = nil; r2Effect = OOT_AIM_NONE; r2Ready = (TriggerReady){0, 0, 0};
 }
 /* The game ends: both triggers off, and a moment for the report to reach the controller. At exit, and when the window
    closes (frontend.m): its _exit skips atexit, and a save can keep the game running a while after it. */
@@ -103,21 +118,22 @@ static void *aim_watch(void *arg) {
     (void)arg;
     pthread_setname_np("aim-state");
     BOOL found = NO, log = getenv("TOTK_TRIGGER_LOG") != NULL;
-    int last = OOT_AIM_UNKNOWN, lastInput = 1;
+    int last = OOT_AIM_UNKNOWN, lastItem = OOT_AIM_NONE, lastInput = 1;
     unsigned aims = 0; uint64_t since = 0, longest = 0, logAt = runtime_now_ns();
     for (;;) {
-        int state = aim_state_now(), input = runtime_gamepad_game_input();
+        int item, state = aim_state_now(&item), input = runtime_gamepad_game_input();
         uint64_t t = runtime_now_ns();
         if (state != OOT_AIM_UNKNOWN && !found) { found = YES; fprintf(stderr, "[triggers] Link found: R2 follows the bow, slingshot and hookshot\n"); }
-        if (state != last || input != lastInput) {
+        if (state != last || item != lastItem || input != lastInput) {
             if ((state > OOT_AIM_NONE) != (last > OOT_AIM_NONE)) {
                 if (state > OOT_AIM_NONE) since = t;
                 else { aims++; if (t - since > longest) longest = t - since; }
             }
             if (log && state != last) fprintf(stderr, "[triggers] aim: %s\n", aimNames[state + 1]);
+            if (log && item != lastItem) fprintf(stderr, "[triggers] ranged slot: %s\n", item == OOT_AIM_BOW ? "bow" : item == OOT_AIM_SLINGSHOT ? "slingshot" : item == OOT_AIM_HOOKSHOT ? "hookshot" : "nothing");
             if (log && input != lastInput) fprintf(stderr, "[triggers] the game %s the controllers\n", input ? "has" : "does not have");
-            last = state; lastInput = input;
-            dispatch_async(dispatch_get_main_queue(), ^{ aimState = state; gameInput = input; triggers_r2(NO); });
+            last = state; lastItem = item; lastInput = input;
+            dispatch_async(dispatch_get_main_queue(), ^{ aimState = state; aimItem = item; gameInput = input; triggers_r2(NO); });
         }
         if (t - logAt >= 30000000000ull) {
             if (aims) fprintf(stderr, "[triggers] last 30 s: aimed %u times, longest %.1f s\n", aims, longest / 1e9);
@@ -165,10 +181,11 @@ static void triggers_apply(GCController *c, const char *name) {   /* main queue 
         if (r) fprintf(stderr, "[triggers] the aim thread could not start (%d): R2 stays slack\n", r);
         else pthread_detach(thread);
     });
-    if (triggerPad && triggerPad != c.extendedGamepad) { [triggerPad.leftTrigger setModeOff]; [triggerPad.rightTrigger setModeOff]; }   /* a newer pad takes over; the old one goes slack */
+    if (triggerPad && triggerPad != c.extendedGamepad) { [triggerPad.leftTrigger setModeOff]; [triggerPad.rightTrigger setModeOff]; triggerPad.rightTrigger.valueChangedHandler = nil; }   /* a newer pad takes over; the old one goes slack */
     triggerPad = (GCDualSenseGamepad *)c.extendedGamepad;
+    triggerPad.rightTrigger.valueChangedHandler = ^(GCControllerButtonInput *b, float v, BOOL p) { (void)b; (void)v; (void)p; triggers_pull(); };
     triggers_send();
-    fprintf(stderr, "[triggers] %s: R2 resists while Link aims the bow, slingshot or hookshot, L2 slack\n", name);
+    fprintf(stderr, "[triggers] %s: R2 resists for the bow, slingshot or hookshot, ready before the pull, L2 slack\n", name);
 }
 /* The DualSense to take over when none has it (the settings turned it on, or the one that had it went away): the pad in
    use, else any connected one; never `gone`, which is disconnecting. */
@@ -198,8 +215,8 @@ void runtime_triggers_choose(int on) {
     runtime_setting_save("dualsense-triggers.txt", on ? "on" : "off", "DualSense trigger setting");
     if (!on) {   /* every DualSense's triggers go slack, also one that an earlier pad took over from */
         for (GCController *c in GCController.controllers)
-            if ([c.extendedGamepad isKindOfClass:GCDualSenseGamepad.class]) { GCDualSenseGamepad *p = (GCDualSenseGamepad *)c.extendedGamepad; [p.leftTrigger setModeOff]; [p.rightTrigger setModeOff]; }
-        triggerPad = nil; r2Effect = OOT_AIM_NONE; fprintf(stderr, "[triggers] off (settings): both triggers slack\n"); return;
+            if ([c.extendedGamepad isKindOfClass:GCDualSenseGamepad.class]) { GCDualSenseGamepad *p = (GCDualSenseGamepad *)c.extendedGamepad; [p.leftTrigger setModeOff]; [p.rightTrigger setModeOff]; p.rightTrigger.valueChangedHandler = nil; }
+        triggerPad = nil; r2Effect = OOT_AIM_NONE; r2Ready = (TriggerReady){0, 0, 0}; fprintf(stderr, "[triggers] off (settings): both triggers slack\n"); return;
     }
     triggers_pick(nil);
 }

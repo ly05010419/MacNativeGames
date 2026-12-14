@@ -73,8 +73,10 @@ static inline uint64_t oot_bow_player_on(uint64_t main_base, uint64_t list, BowR
         return 0;
     return player;
 }
-/* The ranged weapon in Link's hand: OOT_AIM_BOW, _SLINGSHOT, _HOOKSHOT, or OOT_AIM_NONE (none, another, or not drawn). */
-static inline int oot_bow_ranged_item(uint64_t components, BowRead read) {
+/* The ranged weapon in Link's hand: OOT_AIM_BOW, _SLINGSHOT, _HOOKSHOT, or OOT_AIM_NONE (none, another, or not drawn).
+   *slot gets the one in his ranged slot, drawn or not: what R2 is made ready for before the pull. */
+static inline int oot_bow_ranged_item(uint64_t components, BowRead read, int *slot) {
+    *slot = OOT_AIM_NONE;
     uint64_t user, text, parts, equipment; uint8_t enabled; uint32_t state; char name[24] = {0};
     if (!bow_read_u64(read, components + OOT131_COMPONENTS_EQUIP, &user)) return OOT_AIM_NONE;
     const uint64_t actor = oot_bow_handle_actor(user + OOT131_EQUIP_SLOTS + OOT131_RANGED_SLOT * OOT131_EQUIP_SLOT_SIZE, read);
@@ -82,6 +84,7 @@ static inline int oot_bow_ranged_item(uint64_t components, BowRead read) {
     if (!read(text, name, sizeof name - 1) && !read(text, name, 16)) return OOT_AIM_NONE;   /* the shorter read: a name ending near a page's end */
     const int item = !strncmp(name, "Weapon_Range_SlingShot", 22) ? OOT_AIM_SLINGSHOT : !strncmp(name, "Weapon_Range_Bow", 16) ? OOT_AIM_BOW :
                      !strncmp(name, "Weapon_Range_Hookshot", 21) || !strncmp(name, "Weapon_Range_Longshot", 21) ? OOT_AIM_HOOKSHOT : OOT_AIM_NONE;
+    *slot = item;
     if (!item || !bow_read_u64(read, actor + OOT131_ACTOR_COMPONENTS, &parts) || !bow_read_u64(read, parts + OOT131_COMPONENTS_EQUIPMENT, &equipment) ||
         !read(equipment + OOT131_EQUIPMENT_ENABLED, &enabled, 1) || !(enabled & 1) || !read(equipment + OOT131_EQUIPMENT_STATE, &state, 4) || state != 1)
         return OOT_AIM_NONE;
@@ -94,8 +97,10 @@ static inline int oot_bow_aims(int item, uint32_t action) {
     if (item == OOT_AIM_HOOKSHOT) return (action & OOT131_HOOK_AIM) != 0;
     return 0;
 }
-/* scene: the one runtime_oot_scene gave, with the holder it had then (a scene whose holder changed is not used). */
-static inline int oot_bow_state131(uint64_t main_base, uint64_t scene, uint64_t scene_holder, BowRead read) {
+/* scene: the one runtime_oot_scene gave, with the holder it had then (a scene whose holder changed is not used).
+   *slot as oot_bow_ranged_item's, OOT_AIM_NONE when the state is unknown. */
+static inline int oot_bow_read131(uint64_t main_base, uint64_t scene, uint64_t scene_holder, BowRead read, int *slot) {
+    *slot = OOT_AIM_NONE;
     uint64_t holder, components, mgr; int32_t count; uint8_t age;
     if (!main_base || !scene || !scene_holder || !bow_read_u64(read, scene + OOT131_SCENE_HOLDER, &holder) || holder != scene_holder ||
         !read(holder + OOT131_HOLDER_COUNT, &count, 4) || count <= OOT131_RESIDENT || count > 256 ||
@@ -107,8 +112,12 @@ static inline int oot_bow_state131(uint64_t main_base, uint64_t scene, uint64_t 
     if (!player) player = oot_bow_player_on(main_base, second, read, &parts);
     uint32_t action;
     if (!player || !read(player + OOT131_PLAYER_ACTION, &action, 4)) return OOT_AIM_UNKNOWN;
-    const int item = oot_bow_ranged_item(parts, read);
+    const int item = oot_bow_ranged_item(parts, read, slot);
     return oot_bow_aims(item, action) ? item : OOT_AIM_NONE;
+}
+static inline int oot_bow_state131(uint64_t main_base, uint64_t scene, uint64_t scene_holder, BowRead read) {
+    int slot;
+    return oot_bow_read131(main_base, scene, scene_holder, read, &slot);
 }
 
 /* R2 takes an effect only while everything agrees: the game reads aiming (not unknown), the game gets the controller's input

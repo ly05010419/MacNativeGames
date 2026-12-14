@@ -27,6 +27,7 @@ C_TESTS = \
 	audio_ramp \
 	bow_state \
 	oot_bow_state \
+	trigger_ready \
 	screenshot \
 	screenshot_botw \
 	agent_slot_limit \
