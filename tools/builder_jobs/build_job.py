@@ -21,7 +21,13 @@ from tools.builder_jobs.events import Emitter
 from tools.builder_jobs.text import t
 
 LOGS = Path.home() / 'Library/Logs/MacNativeGames'   # tests replace it with a temporary folder
-_FULL_OUTPUT = re.compile(r'full output: (\S.*\.log)')
+# The log a failure names, which its error report carries as the failed step's (build_errors.report, error_reports.
+# whole_build_log): build_app.py's and the ports' "full output: <log>", and Ocarina of Time's and Fortune's Weave's "the
+# reason is in <log>" and "see <log>" (games/oot/build.py, games/fefw/build.py). Only "full output:" was read until
+# 2026-12-14: the site's report 114, an M5 whose Metal compiler failed on two compute pipelines, came with the Launcher's
+# log alone and the reason stayed in the player's compute-pipelines.log. A path may hold spaces ("…/The Legend of Zelda
+# Ocarina of Time/build/oot/logs/…"): it ends at the first ".log" that no letter, digit or "-" follows.
+_FULL_OUTPUT = re.compile(r'(?:full output: |the reason is in |see )([/~][^\n]*?\.log)(?![\w-])')
 _COUNT = re.compile(r'(?<![\d/.])(\d{1,9}) ?/ ?(\d{1,9})(?![\d/.])')   # 'prepared 16590/25787' in a step's log
 
 
@@ -402,7 +408,7 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
                 elif isinstance(event, parse.Failure) or error:
                     error.append(event.text if isinstance(event, parse.Failure) else line.rstrip('\n'))
                     found = _FULL_OUTPUT.search(line)
-                    failed_log = failed_log or (found and found.group(1))
+                    failed_log = failed_log or (found and os.path.expanduser(found.group(1)))
                 else:
                     emit('log', text=getattr(event, 'text', line.rstrip('\n')))
         code = proc.wait()

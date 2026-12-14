@@ -1,6 +1,7 @@
 """The drag-and-drop builder's job layer (tools/builder_jobs): what a dropped file is, the plan, the progress record and a
 whole build run against a stand-in build_app.py (events, a failure, a cancel)."""
 import dataclasses
+import importlib.util
 import io
 import json
 import os
@@ -464,6 +465,13 @@ FAKE_BUILD = textwrap.dedent('''
         print('\\nERROR: tool failed (exit 3); full output: ' + str(work / 'logs/prepare-shader-seed.log'), file=sys.stderr)
         print('last line of the tool', file=sys.stderr)
         sys.exit(1)
+    if mode == 'compute':   # games/oot/build.py's error (the test writes it) naming its log, in a folder with spaces
+        log = work / 'The Legend of Zelda/logs/compute-pipelines.log'
+        log.parent.mkdir(parents=True)
+        log.write_text('[RED] compute shader 2772aad01da8f00d: Compiler encountered XPC_ERROR_CONNECTION_INTERRUPTED\\n')
+        print('[RED] 2 listed pipelines were not built; see ' + str(log), flush=True)
+        print('\\nERROR: ' + (work / 'message').read_text().replace('LOG', str(log)), file=sys.stderr)
+        sys.exit(1)
     if mode == 'slow':
         time.sleep(30)
     say('done in 0 min: ' + args[args.index('-o') + 1])
@@ -518,6 +526,28 @@ class Run(unittest.TestCase):
         self.assertIn('last line of the tool', done['detail'])
         self.assertTrue(done['step_log'].endswith('prepare-shader-seed.log'))
         self.assertTrue(Path(done['log']).is_file())
+
+    def test_a_failure_naming_its_log_otherwise_names_it_too(self):
+        """Ocarina of Time's "the reason is in <log>" (games/oot/build.py missing_compute_message) names the log its error
+        report carries, as build_app.py's "full output: <log>" does: the site's report 114 of 2026-12-14 (an M5 whose
+        Metal compiler failed on two compute pipelines) came with the Launcher's log alone."""
+        spec = importlib.util.spec_from_file_location('oot_build_message', ROOT / 'games/oot/build.py')
+        oot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(oot)
+        keys = ['2772aad01da8' + 'f' * 52 + '-b7530f698e76_b', '265296965a53' + 'e' * 52 + '-b7530f698e76_b']
+        (self.dir / 'work/dkb').mkdir(parents=True)
+        (self.dir / 'work/dkb/message').write_text(oot.missing_compute_message(keys, 'applegpu_g17g', Path('LOG')))
+        code, events = self.events('compute')
+        done = events[-1]
+        self.assertNotEqual(code, 0)
+        self.assertTrue(done['message'].startswith('2 compute pipelines could not be built on this Mac'), done['message'])
+        self.assertEqual(done['step_log'], str(self.dir / 'work/dkb/The Legend of Zelda/logs/compute-pipelines.log'))
+        for line, log in (('ERROR: x failed (exit 1); full output: /w/logs/a b.log', '/w/logs/a b.log'),
+                          ('ERROR: x (full output: /w/logs/x.log)', '/w/logs/x.log'),
+                          ('ERROR: could not read the game file (see /w/logs/read.log)', '/w/logs/read.log'),
+                          ('ERROR: the reason is in /w/my.logs/c.log. Please report', '/w/my.logs/c.log')):
+            self.assertEqual(build_job._FULL_OUTPUT.search(line).group(1), log)
+        self.assertIsNone(build_job._FULL_OUTPUT.search('ERROR: see the log above'))
 
     def test_a_cancel_stops_the_build_group(self):
         (self.dir / 'work/dkb').mkdir(parents=True)
