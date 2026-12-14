@@ -612,12 +612,39 @@ def probe_runtime(tree, tmp, version, logs):
         raise BuildError(f'the new runtime does not load the app\'s game files ({last}; {log}); the app was not changed')
 
 
+def staged_state(tmp):
+    """What is there when the staged app has no Info.plist: whether it is, what its Contents holds, whether the installed
+    app still has its Info.plist, and the other processes naming the app. A player's express update of Tears of the
+    Kingdom NS2 (2026-12-14, Launcher 1.2.5) found it gone about a second after the clone, and nothing in its log said
+    why."""
+    app = tmp.with_name(tmp.name.removesuffix('.partial'))
+
+    def entries(folder):
+        try:
+            return ', '.join(sorted(p.name for p in folder.iterdir())[:20]) or 'empty'
+        except OSError as error:
+            return f'unreadable ({error.strerror})'
+    try:
+        listed = subprocess.run(['/bin/ps', '-Ao', 'pid=,command='], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        listed = ''
+    others = [line.strip()[:240] for line in listed.splitlines()
+              if app.name in line and line.split(None, 1)[0] != str(os.getpid())]
+    contents = tmp / 'Contents'
+    return (f'{tmp.name} {"is there" if tmp.is_dir() else "is gone"}; Contents: '
+            f'{entries(contents) if contents.is_dir() else "none"}; the installed app\'s Info.plist '
+            f'{"is there" if (app / "Contents/Info.plist").is_file() else "is gone too"}; other processes naming '
+            f'{app.name}: {"; ".join(others) or "none"}')
+
+
 def record_commit(tmp, work, *, native_5k=None):
     """The commit this runtime is built from, in the app's Info.plist: MNGSourceCommit (build_app.source_commit) for
     the HUD, which would otherwise keep showing the commit of the app's first build; and where the Update page's update
     finds the checkout, the work folder and the Python (build_app.record_update_source), so an app made before those were
     recorded updates itself from then on."""
     path = tmp / 'Contents/Info.plist'
+    if not path.is_file():   # 2026-12-14, a player's express update: gone a second after the clone, the log said not why
+        raise BuildError(f'{path} is missing right after the installed app was cloned there: {staged_state(tmp)}')
     info = plistlib.loads(path.read_bytes())
     commit = build_app.source_commit()
     if commit:
