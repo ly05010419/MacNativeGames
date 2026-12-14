@@ -17,7 +17,9 @@ BANANZA_TITLE = '040074A01BF12000'
 BANANZA_VERSION = 458752   # its 3.2.0 update: build_app.py NS2, games/dkb/assets/expected-v458752.json
 FEFW_TITLE = '04007EF01F8AE000'
 FEFW_VERSION = 131072   # Fortune's Weave 1.1.1 update: build_app.py NS2, games/fefw/assets/expected-v131072.json
-BUILT = {OOT_TITLE: OOT_VERSION, BANANZA_TITLE: BANANZA_VERSION, FEFW_TITLE: FEFW_VERSION}
+CP77_TITLE = '0400DDB020648000'
+CP77_VERSION = 262144   # Cyberpunk 2077 update: games/cp77/scripts/import_nup.py, games/cp77/assets/expected-v262144.json
+BUILT = {OOT_TITLE: OOT_VERSION, BANANZA_TITLE: BANANZA_VERSION, FEFW_TITLE: FEFW_VERSION, CP77_TITLE: CP77_VERSION}
 READ_ERRORS = (NupError, OSError, ValueError, struct.error, IndexError)
 
 

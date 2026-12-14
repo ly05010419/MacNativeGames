@@ -1,0 +1,213 @@
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
+@@ -42,6 +42,7 @@
+             x(0x367, InstName.Tld, ATex, InstProps.Tex);
+             x(0xf60, InstName.Tex, ATex, InstProps.Tex);
+             x(0xf63, InstName.Tld4, ATex, InstProps.Tex);
++            x(0xf66, InstName.Tld, ATex, InstProps.Tex);
+             x(0xf6c, InstName.Txd, ATex, InstProps.Tex);
+             x(0xb60, InstName.Tex, ATex, InstProps.Tex);
+             x(0xb66, InstName.Tld, ATex, InstProps.Tex);
+@@ -49,12 +50,21 @@
+             x(0xb69, InstName.Tmml, ATex, InstProps.Tex);
+             x(0xb6c, InstName.Txd, ATex, InstProps.Tex);
+             x(0xb6f, InstName.Txq, ATxq, InstProps.Tex);
++            x(0xf6f, InstName.Txq, ATxq, InstProps.Tex);
+             x(0xb97, InstName.Suld, ASurface, N);
+             x(0xb99, InstName.Suld, ASurface, N);
+             x(0xb9b, InstName.Sust, ASurface, N, writesRd: false);
+             x(0xb9d, InstName.Sust, ASurface, N, writesRd: false);
+             x(0x593, InstName.Suatom, ASuatom, N);
+             x(0x59f, InstName.Sured, ASured, N, writesRd: false);
++            // The same seven with the handle in a register (64..72) instead of a constant buffer word: each 0x1ff below its bound form (Mesa NAK encodes only these, its
++            // sm70_encode OpSuLd 0x998 / 0x99a, OpSuSt 0x99c / 0x99e, OpSuAtom 0x394 / 0x396 and 0x3a0), its other fields the bound form's (ASurfaceHandle)
++            x(0x998, InstName.Suld, ASurface, N);
++            x(0x99a, InstName.Suld, ASurface, N);
++            x(0x99c, InstName.Sust, ASurface, N, writesRd: false);
++            x(0x99e, InstName.Sust, ASurface, N, writesRd: false);
++            x(0x394, InstName.Suatom, ASuatom, N);
++            x(0x3a0, InstName.Sured, ASured, N, writesRd: false);
+             x(0xb1d, InstName.Bar, ABar, N, writesRd: false);
+             x(0x992, InstName.Membar, AMembar, N, writesRd: false);
+             x(0x38c, InstName.Atoms, AAtoms, N);
+@@ -526,37 +536,53 @@
+         }
+ 
+         // ---- surfaces ----
++
++        // A surface instruction's handle. The bound forms (0xb97..0xb9d, 0x593, 0x595, 0x59f) name its constant buffer word as a texture's (40..59). The register
++        // forms, 0x1ff below them, hold it in the register at 64..72 (Rc), and bindless elimination finds the word the register was loaded from, as for TEX through
++        // a register. Orbitals' (Unreal Engine 5.6) global compute shaders take an Unreal ShaderPrint counter with SUATOM.ADD.U32 on a 1D buffer image whose handle a MOV
++        // read from c[3][0] (45389d82b79dbf0c +0x1850: MOV R12, c[3][0]; MOV R20, R12; SUATOM R12, [R12], R24, R20); 5 shaders stopped at the opcode.
++        private static (int Handle, int CbufSlot, bool Bindless) ASurfaceHandle(EmitterContext context, AmpereOp x)
++        {
++            if (x.Opcode is 0x394 or 0x396 or 0x3a0 or 0x998 or 0x99a or 0x99c or 0x99e)
++            {
++                return (0, TextureOperation.DefaultCbufSlot, true);
++            }
++
++            (int handle, int cbufSlot) = ATexHandle(context, x);
+ 
++            return (handle, cbufSlot, false);
++        }
++
+         // SULD Rd, [Ra] (0xb97 formatted with a channel mask at 72..76, 0xb99 binary with a size at 73..76) and SUST [Ra], Rb (0xb9b, 0xb9d): the handle as
+-        // a texture's (40..59), the dimension at 61..64 (1D, 1D buffer, 1D array, 2D, 2D array, 3D: Maxwell's SuDim)
++        // a texture's (40..59), the dimension at 61..64 (1D, 1D buffer, 1D array, 2D, 2D array, 3D: Maxwell's SuDim). 0x998..0x99e: the same with the handle in Rc
+         public static void ASurface(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+-            (int handle, int cbufSlot) = ATexHandle(context, x);
+-            bool formatted = x.Opcode is 0xb97 or 0xb9b;
++            (int handle, int cbufSlot, bool bindless) = ASurfaceHandle(context, x);
++            bool formatted = x.Opcode is 0xb97 or 0xb9b or 0x998 or 0x99c;
+             SuDim dim = (SuDim)x.Bits(61, 64);
+             SuSize size = formatted ? 0 : (SuSize)x.Bits(73, 76);
+             SuRgba mask = formatted ? (SuRgba)x.Bits(72, 76) : 0;
+ 
+-            if (x.Opcode is 0xb97 or 0xb99)
++            if (x.Opcode is 0xb97 or 0xb99 or 0x998 or 0x99a)
+             {
+-                EmitSuld(context, CacheOpLd.Ca, dim, size, handle, mask, x.Ra, x.Rd, 0, formatted, false, false, cbufSlot);
++                EmitSuld(context, CacheOpLd.Ca, dim, size, handle, mask, x.Ra, x.Rd, x.Rc, formatted, false, bindless, cbufSlot);
+             }
+             else
+             {
+-                EmitSust(context, CacheOpSt.Wb, dim, size, handle, mask, x.Ra, x.Rb, 0, formatted, false, false, cbufSlot);
++                EmitSust(context, CacheOpSt.Wb, dim, size, handle, mask, x.Ra, x.Rb, x.Rc, formatted, false, bindless, cbufSlot);
+             }
+         }
+ 
+         // SUATOM Rd, [Ra], Rb (0x593): an atomic on an image through a handle, laid out as SUST's (handle 40..59, dimension 61..64) and as ATOMG's (operation
+         // 87..91, size 73..76, Pu 81..83). Donkey Kong Bananza's append compute shaders take a counter with it (SUATOM.ADD.U32 on a 1D image, the old value
+-        // shuffled to the warp) before their SUST. Another handle bank or a predicate result is not met in a game: refused.
++        // shuffled to the warp) before their SUST. 0x394: the handle in Rc (ASurfaceHandle). Another handle bank or a predicate result is not met in a game: refused.
+         public static void ASuatom(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+-            (int handle, int cbufSlot) = ATexHandle(context, x);
++            (int handle, int cbufSlot, bool bindless) = ASurfaceHandle(context, x);
+ 
+-            if (cbufSlot != TextureOperation.DefaultCbufSlot)
++            if (!bindless && cbufSlot != TextureOperation.DefaultCbufSlot)
+             {
+                 throw AFail(context, $"SUATOM handle in bank {cbufSlot}");
+             }
+@@ -566,27 +592,28 @@
+                 throw AFail(context, "SUATOM with a predicate result");
+             }
+ 
+-            EmitSuatom(context, (SuDim)x.Bits(61, 64), 0, (SuatomOp)x.Bits(87, 91), (SuatomSize)x.Bits(73, 76), handle, x.Ra, x.Rb, 0, x.Rd, false, isBindless: false, compareAndSwap: false);
++            EmitSuatom(context, (SuDim)x.Bits(61, 64), 0, (SuatomOp)x.Bits(87, 91), (SuatomSize)x.Bits(73, 76), handle, x.Ra, x.Rb, x.Rc, x.Rd, false, isBindless: bindless, compareAndSwap: false);
+         }
+ 
+         // SURED: surface reduction without an old-value result. Descriptor,
+         // coordinates and integer operation use the existing surface ABI. Scope
+         // encoding follows Mesa NAK SM80 set_mem_order; PTX sured defines the
+         // reduction and byte/pixel addressing. No CPU read/modify/write is used.
++        // 0x3a0: the handle in Rc (ASurfaceHandle).
+         public static void ASured(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+-            (int handle, int cbufSlot) = ATexHandle(context, x);
++            (int handle, int cbufSlot, bool bindless) = ASurfaceHandle(context, x);
+             int size = x.Bits(73, 76), operation = x.Bits(87, 91), order = x.Bits(77, 81);
+             int dimension = x.Bits(61, 64);
+-            if (cbufSlot != TextureOperation.DefaultCbufSlot || size > 1 || operation > 7 ||
++            if ((!bindless && cbufSlot != TextureOperation.DefaultCbufSlot) || size > 1 || operation > 7 ||
+                 dimension > 5 || (order != 0 && order != 5 && order != 7) ||
+                 (operation == 3 || operation == 4))
+                 throw AFail(context, "SURED 32-bit integer descriptor/reduction/scope form");
+             if (order == 5) context.GroupMemoryBarrier();
+             if (order == 7) context.MemoryBarrier();
+             EmitSured(context, (SuDim)dimension, Clamp.Ign, (RedOp)operation,
+-                (SuatomSize)size, handle, x.Ra, x.Rb, 0, x.Bit(72), isBindless: false);
++                (SuatomSize)size, handle, x.Ra, x.Rb, x.Rc, x.Bit(72), isBindless: bindless);
+             if (order == 5) context.GroupMemoryBarrier();
+             if (order == 7) context.MemoryBarrier();
+         }
+@@ -739,9 +766,9 @@
+             // before the LOD (a census of Fire Emblem Fortune's Weave's 3,327: of the sources that an LDC just wrote, always that place, with and without .SCR). Rc stays the second destination in both
+             Operand boundHandle = null;
+             bool handleInB = opcode is 0x361 or 0x364 or 0x367;
+-            bool bindless = handleInB || opcode is 0xf60 or 0xf63 or 0xf6c;
++            bool bindless = handleInB || opcode is 0xf60 or 0xf63 or 0xf66 or 0xf6c;
+ 
+-            if (opcode is 0xf60 or 0xf63 or 0xf6c)
++            if (opcode is 0xf60 or 0xf63 or 0xf66 or 0xf6c)
+             {
+                 int ur = x.Bits(40, 46);
+ 
+@@ -750,7 +777,7 @@
+ 
+             if (bindless)
+             {
+-                opcode = opcode is 0xf63 or 0xf6c ? opcode - 0x400 : opcode is 0x364 or 0x367 ? opcode + 0x7ff : 0xb60;
++                opcode = opcode is 0xf63 or 0xf66 or 0xf6c ? opcode - 0x400 : opcode is 0x364 or 0x367 ? opcode + 0x7ff : 0xb60;
+             }
+ 
+             TexDim dim = ATexDim(context, x.Bits(61, 64));
+@@ -1007,14 +1034,17 @@
+             }
+         }
+ 
+-        // TXQ Rd, Ra: query 62..64 (dimensions with Ra the LOD, texture type); results as the other texture instructions
++        // TXQ Rd, Ra: query 62..64 (dimensions with Ra the LOD, texture type); results as the other texture instructions.
++        // 0xf6f: the handle in a uniform register at 40..46 (as 0xf60 to 0xb60), Ra the LOD; the type is 2D before bindless elimination names it
+         public static void ATxq(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+             int query = x.Bits(62, 64);
+             int mask = x.Bits(72, 76);
+-            (int handle, int cbufSlot) = ATexHandle(context, x);
+-            SamplerType type = context.TranslatorContext.GpuAccessor.QuerySamplerType(handle);
++            bool inUniform = x.Opcode == 0xf6f;
++            (int handle, int cbufSlot) = inUniform ? (0, TextureOperation.DefaultCbufSlot) : ATexHandle(context, x);
++            SamplerType type = inUniform ? SamplerType.Texture2D : context.TranslatorContext.GpuAccessor.QuerySamplerType(handle);
++            TextureFlags flags = inUniform ? TextureFlags.Bindless : TextureFlags.None;
+ 
+             int count = BitOperations.PopCount((uint)mask);
+             Operand[] results = new Operand[count];
+@@ -1024,11 +1054,15 @@
+                 results[i] = Local();
+             }
+ 
+-            Operand[] sources = [x.Ra >= RegisterConsts.RegisterZeroIndex ? Const(0) : context.Copy(Register(x.Ra, RegisterType.Gpr))];
++            Operand Src(int reg) => reg >= RegisterConsts.RegisterZeroIndex ? Const(0) : context.Copy(Register(reg, RegisterType.Gpr));
+ 
++            Operand Ur(int ur) => ur == RegisterConsts.UniformZeroIndex ? Const(0) : context.Copy(Register(ur, RegisterType.Uniform));
++
++            Operand[] sources = inUniform ? [Ur(x.Bits(40, 46)), Src(x.Ra)] : [Src(x.Ra)];
++
+             if (query == 0)
+             {
+-                SetBindingPair setAndBinding = context.ResourceManager.GetTextureOrImageBinding(
++                SetBindingPair setAndBinding = inUniform ? default : context.ResourceManager.GetTextureOrImageBinding(
+                     Instruction.TextureQuerySize, type, TextureFormat.Unknown, TextureFlags.None, cbufSlot, handle);
+                 int r = 0;
+ 
+@@ -1036,13 +1070,13 @@
+                 {
+                     if ((mask & (1 << comp)) != 0)
+                     {
+-                        context.Copy(results[r++], context.TextureQuerySize(type, TextureFlags.None, setAndBinding, comp, sources));
++                        context.Copy(results[r++], context.TextureQuerySize(type, flags, setAndBinding, comp, sources));
+                     }
+                 }
+             }
+             else if (query == 1)
+             {
+-                SetBindingPair setAndBinding = context.ResourceManager.GetTextureOrImageBinding(
++                SetBindingPair setAndBinding = inUniform ? default : context.ResourceManager.GetTextureOrImageBinding(
+                     Instruction.TextureQuerySamples, type, TextureFormat.Unknown, TextureFlags.None, cbufSlot, handle);
+                 int r = 0;
+ 
+@@ -1050,7 +1084,7 @@
+                 {
+                     if ((mask & (1 << comp)) != 0)
+                     {
+-                        context.Copy(results[r++], comp == 2 ? context.TextureQuerySamples(type, TextureFlags.None, setAndBinding, sources) : Const(0));
++                        context.Copy(results[r++], comp == 2 ? context.TextureQuerySamples(type, flags, setAndBinding, sources) : Const(0));
+                     }
+                 }
+             }

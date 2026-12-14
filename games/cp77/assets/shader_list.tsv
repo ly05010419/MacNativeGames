@@ -1,0 +1,3 @@
+# Cyberpunk 2077 (Switch 2, update v262144). No pipelines recorded yet.
+# REDengine 4 shader caches live in the player's RomFS (engine/shaderemporium_final.cache,
+# engine/staticshaderemporium_final.cache, r6/cache/final.redscripts). This file holds identifiers only.

@@ -1,0 +1,37 @@
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
+@@ -114,6 +114,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+ 
+             alu(0x124, InstName.Out, AOut);
+             x(0x923, InstName.Isberd, AIsberd, N);
++            x(0x925, InstName.Pixld, APixld, N);
+             x(0x927, InstName.Ast, AStageOut, N, writesRd: false);
+             x(0x34e, InstName.Lepc, ALepc, N);
+             x(0x357, InstName.Nop, ANop, N, writesRd: false);
+@@ -136,6 +137,26 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             }
+         }
+ 
++        // PIXLD Rd, [Ra] (0x925): pixel/sample metadata load in fragment shaders (bits 78..81: mode; bits 81..84: Pd).
++        // Mode 0/1 = COVMASK/COVMASK_V (1 for 1x single-sample), mode 2/3/4/5 = OFFSET/INNER/CENTROID/MY_INDEX (0 for 1x).
++        public static void APixld(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++            int mode = x.Bits(78, 81);
++            int pd = x.Bits(81, 84);
++
++            if (x.Rd < RegisterConsts.RegisterZeroIndex)
++            {
++                int val = (mode == 0 || mode == 1) ? 1 : 0;
++                context.Copy(Register(x.Rd, RegisterType.Gpr), Const(val));
++            }
++
++            if (pd < RegisterConsts.PredicateTrueIndex)
++            {
++                context.Copy(Register(pd, RegisterType.Predicate), Const(0));
++            }
++        }
++
+         public static void AIsberd(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);

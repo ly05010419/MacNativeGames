@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res)
+typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res; uint64_t last_use; int prob; int refcnt; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res); last_use: nsec uptime of the last pool_res (bind lookup / wire), for TOTK_POOL_PROBATION_SEC; prob: on probation — unwired and the raw-table rebuild must not auto-rewire (only a bind lookup does); refcnt: extra duplicate registrations on the same range (CP77)
 typedef struct { pidx_ent *e; uintptr_t *maxhi; int n, cap; } pidx;   // maxhi[i] = largest hi among e[0..i]
 
 static inline void pidx_fix_maxhi(pidx *x, int from) {

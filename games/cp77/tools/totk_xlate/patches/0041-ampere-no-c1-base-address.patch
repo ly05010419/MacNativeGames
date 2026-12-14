@@ -1,0 +1,28 @@
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+@@ -1501,8 +1501,11 @@
+             // (Donkey Kong Bananza's effect compute shaders: c0 storage entry + offset from c1, by UIMAD.WIDE),
+             // and the IR keeps the order of their sources.
+ 
++            // Bank 1 (c[1]) is the shader's compile-time constant pool (struct offsets and jump tables), never a
++            // 64-bit GPU buffer address; when paired with a push-constant (c[24]) or UBO pointer, prefer the pointer.
+             if (src1.Type == OperandType.ConstantBuffer && src2.Type == OperandType.ConstantBuffer &&
+-                src1.GetCbufSlot() == DriverReservedCb && src2.GetCbufSlot() != DriverReservedCb)
++                ((src1.GetCbufSlot() == DriverReservedCb && src2.GetCbufSlot() != DriverReservedCb) ||
++                 (src2.GetCbufSlot() == 1 && src1.GetCbufSlot() != 1)))
+             {
+                 return GetBaseAddressCbWithOffset(src1, src2, constOffset);
+             }
+@@ -1548,6 +1551,12 @@
+                 int sbCbSlot = baseAddress.GetCbufSlot();
+                 int sbCbOffset = baseAddress.GetCbufOffset();
+ 
++                // Compiler constant bank c[1] holds compile-time literals, not a runtime 64-bit storage buffer address.
++                if (sbCbSlot == 1)
++                {
++                    return SearchResult.NotFound;
++                }
++
+                 // We require the offset to be aligned to 1 word (64 bits),
+                 // since the address size is 64-bit and the GPU only supports aligned memory access.
+                 if ((sbCbOffset & 1) == 0)

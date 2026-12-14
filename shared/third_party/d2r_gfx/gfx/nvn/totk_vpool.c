@@ -92,6 +92,68 @@ static void vt_forget(const pool_t *v) {
 static uint64_t host_page(void) { return (uint64_t)getpagesize(); }
 static uint64_t round_up(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
 
+/* CPU-visible physical pools whose game storage is not on host pages (Cyberpunk 2077's 2.75 GB streaming pool sits on
+   4 KiB-aligned game memory) cannot be remapped from: darwin remaps whole 16 KiB pages only, so every MapVirtual into a
+   virtual pool failed and the game fell back to allocating each texture whole, past its own pool allocator's cap (its
+   oomHandlerBreak, 2026-12-11). Such a pool gets an aligned mirror at Initialize: remaps alias the mirror, the game
+   keeps writing its own storage, and dirty-run tracking copies what it wrote into the mirror before each submission
+   (totk_vpool_sync, called at queue submit/flush). The mirrored pools are GPU_NO_ACCESS on this game, so the GPU never
+   writes the game's view and no write-back is needed; the game reads GPU results through the virtual pool itself.
+   nxnative's general two-tier version is vshadow_map (dm/gfx/nvn/hle_nvn.c, MIT). */
+typedef struct { pool_t *p; uint64_t stamp; } pmirror;
+static pmirror g_pm[16]; static int g_npm; static _Atomic int g_pm_used;
+typedef struct { uintptr_t va, cpu; uint64_t size; } vmap_ent;
+enum { VMAP_MAX = 65536 };
+static vmap_ent g_vmap[VMAP_MAX]; static int g_nvmap;
+static void vmap_note(uintptr_t va, uint64_t size, uintptr_t cpu) {
+    if (g_nvmap > 0 && cpu) {
+        vmap_ent *last = &g_vmap[g_nvmap - 1];
+        if (last->cpu && last->va + last->size == va && last->cpu + last->size == cpu) { last->size += size; return; }
+    }
+    for (int i = 0; i < g_nvmap; i++) {
+        if (g_vmap[i].va == va && g_vmap[i].size == size) { g_vmap[i].cpu = cpu; return; }
+    }
+    if (g_nvmap < VMAP_MAX) g_vmap[g_nvmap++] = (vmap_ent){va, cpu, size};
+}
+static void mirror_copy_run(void *ctx, uintptr_t lo, uintptr_t hi) {
+    pool_t *p = ctx;
+    uintptr_t base = (uintptr_t)p->game_mem, end = base + (uintptr_t)p->size;
+    if (lo < base) lo = base;
+    if (hi > end) hi = end;
+    if (hi <= lo) return;
+    uintptr_t mlo = (uintptr_t)p->host + (lo - base), len = hi - lo, mhi = mlo + len;
+    nvn_dirty_protect((const void *)lo, len);   /* arm BEFORE copy: our read still succeeds on PROT_READ, and any concurrent game write faults and is re-copied next submit */
+    memcpy((void *)mlo, (const void *)lo, len);
+#ifdef GAME_CP77
+    for (int j = 0; j < g_nvmap; j++) {
+        const vmap_ent *e = &g_vmap[j];
+        if (!e->cpu) continue;
+        uintptr_t elo = e->cpu, ehi = elo + (uintptr_t)e->size;
+        uintptr_t olo = mlo > elo ? mlo : elo, ohi = mhi < ehi ? mhi : ehi;
+        if (olo < ohi) nvn_dirty_mark((const void *)(e->va + (olo - elo)), (size_t)(ohi - olo));
+    }
+#endif
+    { static _Atomic uint64_t bytes; uint64_t b = atomic_fetch_add(&bytes, len);
+      if (!(b >> 27)) return; if (b & (0x4000000ull - 1)) return;   /* every 64 MiB, once */
+      LOG("[vpool] mirror sync: %llu MiB copied so far (pool %p)", (unsigned long long)(b >> 20), (const void *)p->game_mem); }
+}
+void totk_vpool_sync(void) {
+    if (!atomic_load_explicit(&g_pm_used, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_map_mu);
+    for (int i = 0; i < g_npm; i++) {
+        pmirror *m = &g_pm[i];
+        /* Capture stamp BEFORE scanning so any concurrent guest write faulting after nvn_dirty_protect
+           in mirror_copy_run gets gen > next_stamp (and subtracting 1 closes the 1-step window where
+           unprotect_page has incremented g_now once before storing gen[p]). Previously calling
+           nvn_dirty_now() AFTER nvn_dirty_runs_since() swallowed concurrent writes and left those
+           16 KiB pages permanently unprotected and stale in the mirror (frozen vertex/texture corruption). */
+        uint64_t next_stamp = nvn_dirty_now();
+        nvn_dirty_runs_since(m->p->game_mem, m->p->size, m->stamp, mirror_copy_run, m->p);
+        if (next_stamp > m->stamp) m->stamp = next_stamp - 1;
+    }
+    pthread_mutex_unlock(&g_map_mu);
+}
+
 static uint8_t *vm_fresh(uint64_t span) {
     mach_vm_address_t a = 0;
     kern_return_t kr = mach_vm_allocate(mach_task_self(), &a, span, VM_FLAGS_ANYWHERE);
@@ -108,6 +170,27 @@ int totk_vpool_init(pool_t *o) {
     if (phys && !o->mem) { LOG("【红】vpool: physical pool without storage"); return 0; }
     static int said; const int say = said++ < 8;   /* 2026-12-05: what OOT's pools are (a mapped alias turns several optimisations off) */
     if (phys && !(o->flags & F_CPU_NO_ACCESS)) {   // keeps the game storage: a whole mapping shares it, a remap needs 16 KiB aligned pages
+#ifdef GAME_CP77
+        /* Cyberpunk 2077: the game maps pages of this pool into its virtual pools (true sparse, no whole first mapping),
+           so the remap path is the only one that can serve it and the misaligned storage would fail every request. */
+        if ((uintptr_t)o->mem % host_page() && !(o->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) {
+            if (g_npm >= (int)(sizeof g_pm / sizeof *g_pm)) { LOG("【红】vpool: more than %d misaligned CPU-visible physical pools; %p keeps its game storage (remaps of it fail)", (int)(sizeof g_pm / sizeof *g_pm), (const void *)o->mem); return 1; }
+            o->span = round_up(o->size, host_page());
+            uint8_t *const mirror = vm_fresh(o->span);
+            if (!mirror) return 0;   /* the pool fails loudly: without a mirror every MapVirtual into it would fail */
+            nvn_dirty_add_range(o->mem, o->size);
+            nvn_dirty_protect(o->mem, o->size);   /* arm BEFORE recording stamp so no concurrent write is missed */
+            pthread_mutex_lock(&g_map_mu);
+            uint64_t init_stamp = nvn_dirty_now();
+            g_pm[g_npm++] = (pmirror){.p = o, .stamp = init_stamp > 0 ? init_stamp - 1 : 0};
+            atomic_store_explicit(&g_pm_used, 1, memory_order_release);
+            pthread_mutex_unlock(&g_map_mu);
+            o->host = mirror; o->mem = mirror;    /* game_mem keeps the game's own view; MemoryPoolMap returns it (hle_nvn.c) */
+            if (say) LOG("vpool: physical pool %p size %#llx flags %#x is not on %#llx-byte host pages: mirrored at %p, the game keeps %p (dirty-run sync at submit)",
+                         (void *)o->game_mem, (unsigned long long)o->size, o->flags, (unsigned long long)host_page(), (void *)o->host, (void *)o->game_mem);
+            return 1;
+        }
+#endif
         if (say) LOG("vpool: physical pool %p size %#llx flags %#x (CPU-visible: the game storage%s)", (void *)o->mem, (unsigned long long)o->size, o->flags,
                      (uintptr_t)o->mem % host_page() ? ", not 16 KiB aligned: shared by a whole mapping, not remapped" : "");
         return 1;
@@ -122,6 +205,16 @@ int totk_vpool_init(pool_t *o) {
 
 int totk_vpool_fini(pool_t *o) {
     if (o->flags & F_VIRTUAL) vt_forget(o);
+    int mirrored = 0;
+    pthread_mutex_lock(&g_map_mu);
+    for (int i = 0; i < g_npm; i++) if (g_pm[i].p == o) {   /* a mirrored physical pool: drop its dirty-run tracking */
+        g_pm[i] = g_pm[--g_npm];
+        if (!g_npm) atomic_store_explicit(&g_pm_used, 0, memory_order_release);
+        mirrored = 1;
+        break;
+    }
+    pthread_mutex_unlock(&g_map_mu);
+    if (mirrored) nvn_dirty_remove_range(o->game_mem);
     if (!o->host) return 0;
     mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)o->host, o->span);
     o->host = NULL; o->mem = o->game_mem; o->span = 0;
@@ -190,14 +283,7 @@ static int point_at(pool_t *v, int count, const totk_mapping_request *r) {
     return 1;
 }
 
-// TOTK diagnostics: mapping table (virtual range -> CPU address of the physical backing) so a watch on a GPU
-// address can protect the pages the CPU actually touches (the game reads/writes physical pools through their own view).
-typedef struct { uintptr_t va, cpu; uint64_t size; } vmap_ent;
-static vmap_ent g_vmap[512]; static int g_nvmap;
-static void vmap_note(uintptr_t va, uint64_t size, uintptr_t cpu) {
-    for (int i = 0; i < g_nvmap; i++) if (g_vmap[i].va == va) { g_vmap[i] = (vmap_ent){va, cpu, size}; return; }
-    if (g_nvmap < 512) g_vmap[g_nvmap++] = (vmap_ent){va, cpu, size};
-}
+// TOTK diagnostics: mapping table (virtual range -> CPU address of the physical backing) defined above.
 int totk_vpool_backing(uintptr_t va, uint64_t len, uintptr_t *cpu) {
     pthread_mutex_lock(&g_map_mu); int r = 0;
     for (int i = 0; i < g_nvmap; i++) { const vmap_ent *e = &g_vmap[i]; if (e->cpu && va >= e->va && va + len <= e->va + e->size) { *cpu = e->cpu + (va - e->va); r = 1; break; } }
@@ -238,6 +324,28 @@ int totk_vpool_map(pool_t *v, int count, const totk_mapping_request *r) {
     const int shared = point_at(v, count, r);
     if (shared >= 0) { pthread_mutex_unlock(&g_map_mu); return shared; }
     for (int i = 0; i < count; i++) if (!check_remap(v, &r[i], i)) { pthread_mutex_unlock(&g_map_mu); return 0; }
+    /* CP77（2026-12-12，agent-2 定位）：重映射把整个虚拟池的 Metal 派生数据（存储共享条目
+       g_by_storage、序列号→纹理表）一次性作废，客方随后每个序号都重新 newTexture ——
+       实测每帧上百张、撤销登记 60 GB 而驱动只回收得极慢，是 P1 内存增长的主因之一。
+       若这一次重映射与上一次逐字段相同（后备池、池内偏移、虚拟偏移、长度全没变），
+       虚拟地址上的物理页没换，纹理内容与布局都仍然有效：只做 VM 重映，不作废派生数据。
+       CP77_VPOOL_KEEP=0 可关（默认开，用于 A/B）。 */
+    static struct { const pool_t *v; void *vmem; int n; totk_mapping_request r[16]; } keep[8];
+    int same = 0;
+    const char *e_keep = getenv("CP77_VPOOL_KEEP");
+    if ((!e_keep || *e_keep != '0') && count > 0 && count <= 16) {
+        for (int k = 0; k < 8; k++) {
+            if (keep[k].v != v || keep[k].vmem != (void *)v->mem || keep[k].n != count) continue;
+            same = 1;
+            for (int i = 0; i < count && same; i++)
+                same = keep[k].r[i].physical_pool == r[i].physical_pool &&
+                       keep[k].r[i].physical_offset == r[i].physical_offset &&
+                       keep[k].r[i].virtual_offset == r[i].virtual_offset &&
+                       keep[k].r[i].size == r[i].size;
+            if (same) { static long said; if (said++ < 6) LOG("vpool: 重映射与上次逐字段相同（虚拟池 %p，%d 段）：跳过页表重映与 Metal 池重建", (void *)v->mem, count); break; }
+        }
+    }
+    if (same) { pthread_mutex_unlock(&g_map_mu); return 1; }
     // GPU page tables of the old zero-copy buffer and dirty-page protections refer to the replaced pages.
     __atomic_store_n(&g_aliases_used, 1, __ATOMIC_RELEASE);
     nvn_dirty_remove_range(v->mem);
@@ -246,6 +354,17 @@ int totk_vpool_map(pool_t *v, int count, const totk_mapping_request *r) {
     for (int i = 0; ok && i < count; i++) ok = apply_request(v, &r[i]);
     mtl_pool_add(v->mem, v->size);
     nvn_dirty_add_range(v->mem, v->size);
+#ifdef GAME_CP77
+    for (int i = 0; i < count; i++)
+        if (r[i].physical_pool && r[i].size) nvn_dirty_mark(v->mem + r[i].virtual_offset, (size_t)r[i].size);
+#endif
+    if (!same && count > 0 && count <= 16) {   /* 记下这一次重映射，供下一次比较 */
+        int slot = -1;
+        for (int k = 0; k < 8; k++) if (keep[k].v == v) { slot = k; break; }
+        if (slot < 0) for (int k = 0; k < 8; k++) if (!keep[k].v) { slot = k; break; }
+        if (slot >= 0) { keep[slot].v = v; keep[slot].vmem = (void *)v->mem; keep[slot].n = count;
+                         for (int i = 0; i < count; i++) keep[slot].r[i] = r[i]; }
+    }
     pthread_mutex_unlock(&g_map_mu);
     if (!ok) die("vpool: mapping failed after validation; virtual pool %p is inconsistent", (void *)v);
     { static int said; if (said++ < 8) {   /* 2026-12-05: which ranges are aliased (diagnostic, the first calls only) */

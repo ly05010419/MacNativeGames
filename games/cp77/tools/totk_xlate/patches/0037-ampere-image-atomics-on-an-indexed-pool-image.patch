@@ -1,0 +1,20 @@
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+@@ -650,12 +650,15 @@
+             }
+             // Metal's texture atomics (MSL 3.1) cover buffer, 2D, 2D-array and 3D textures of
+             // R32Uint / R32Sint; source 1D surfaces arrive here already normalized to 2D.
+-            if (bounded && (declaration.IsIndexed ||
++            // An indexed declaration is an image pool array (BindlessElimination.GenerateBindlessAccess): the atomic
++            // is written on the indexed element through an AccessChain (nxnative BindlessElimination/Instructions;
++            // Cyberpunk 2077: 6 engine compute shaders atomic a pool image whose handle a table word names)
++            if (bounded && (
+                 (texOp.Type != SamplerType.TextureBuffer && texOp.Type != SamplerType.Texture2D &&
+                  texOp.Type != (SamplerType.Texture2D | SamplerType.Array) && texOp.Type != SamplerType.Texture3D) ||
+                 (texOp.Format != TextureFormat.R32Uint && texOp.Format != TextureFormat.R32Sint)))
+             {
+-                throw new NotSupportedException("Metal image atomics support non-indexed 32-bit buffer/2D/2D-array/3D images only.");
++                throw new NotSupportedException("Metal image atomics support 32-bit buffer/2D/2D-array/3D images only.");
+             }
+ 
+             SpvInstruction resultType = context.GetType(componentType);

@@ -3513,8 +3513,13 @@ def build_fefw(args, source):
     return _build_standalone_ns2(args, source, 'fefw', 'FortunesWeave', 'zero')
 
 
+def build_cp77(args, source):
+    # Cyberpunk 2077 carries its own runtime, GPU backend, rewriter and build inputs. Depth mode is zero (near = 0).
+    return _build_standalone_ns2(args, source, 'cp77', 'Cyberpunk2077', 'zero')
+
+
 def check_nup(source):
-    """The game of a .nup, from its package table (#2333); Ocarina of Time 2.0.0, Bananza 3.2.0 and Fortune's Weave 1.1.1 are built from one."""
+    """The game of a .nup, from its package table (#2333); Ocarina of Time 2.0.0, Bananza 3.2.0, Fortune's Weave 1.1.1 and Cyberpunk 2077 v262144 are built from one."""
     from tools import nup_title
     try:
         title, versions = nup_title.read(source)
@@ -3524,8 +3529,9 @@ def check_nup(source):
         have = ', '.join(nup_title.version_name(v, title) for v in versions)
         raise BuildError(f'{source.name}: title {title} version {have}; only Ocarina of Time '
                          f'{nup_title.version_name(nup_title.OOT_VERSION)}, Donkey Kong Bananza 3.2.0 '
-                         f'(v{nup_title.BANANZA_VERSION}) and Fire Emblem: Fortune\'s Weave 1.1.1 '
-                         f'(v{nup_title.FEFW_VERSION}) are built from a .nup')
+                         f'(v{nup_title.BANANZA_VERSION}), Fire Emblem: Fortune\'s Weave 1.1.1 '
+                         f'(v{nup_title.FEFW_VERSION}) and Cyberpunk 2077 '
+                         f'(v{nup_title.CP77_VERSION}) are built from a .nup')
     return title
 
 
@@ -3539,6 +3545,8 @@ def main(argv):
             return build_oot(args, source)
         if title == nup_title.FEFW_TITLE:
             return build_fefw(args, source)
+        if title == nup_title.CP77_TITLE:
+            return build_cp77(args, source)
         return main_ns2(args, source)
     if args.game.expanduser().is_dir():   # a Switch 2 dump folder
         return main_ns2(args, args.game.expanduser().resolve())

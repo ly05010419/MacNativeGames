@@ -197,10 +197,16 @@ int runtime_users_choose(int index){
  return 0;
 }
 
-#if defined(GAME_MK8DX) || defined(GAME_W3) || defined(GAME_ACNH)
-/* Mario Kart 8 Deluxe (SDK 4.4), The Witcher 3 and Animal Crossing open a user by its id (OpenUser): only the user the
+#if defined(GAME_MK8DX) || defined(GAME_W3) || defined(GAME_ACNH) || defined(GAME_CP77)
+/* Mario Kart 8 Deluxe (SDK 4.4), The Witcher 3, Animal Crossing and Cyberpunk 2077 open a user by its id (OpenUser): only the user the
    game plays as can be opened. */
 static uint32_t open_user(UserHandle *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();lock_acquire();int mine=uid->lo==local.lo&&uid->hi==local.hi;lock_release();return mine&&preselected(out)?0:0x7c67;}
+#endif
+#if defined(GAME_CP77)
+static uint32_t show_user_selector(Uid *out,const void *settings){(void)settings;if(!out)return 0x7c67;initialize();lock_acquire();*out=local;lock_release();fprintf(stderr,"[totk] account: ShowUserSelector -> local user %016llx%016llx\n",(unsigned long long)out->hi,(unsigned long long)out->lo);return 0;}
+static uint32_t show_user_selector_default(Uid *out){return show_user_selector(out,NULL);}
+static uint32_t cp77_user_count(int *out){if(!out)return 0x7c67;initialize();lock_acquire();*out=usersCount?usersCount:1;lock_release();return 0;}
+static uint32_t cp77_list_all_users(int *count,Uid *out,int capacity){if(!count||capacity<0||(capacity>0&&!out))return 0x7c67;initialize();lock_acquire();*count=0;if(capacity>0){out[0]=local;*count=1;}lock_release();return 0;}
 #endif
 #if defined(GAME_BOTW) || defined(GAME_MK8DX)
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md) opens the preselected user with the aborting variant and lists the users.
@@ -284,8 +290,15 @@ void *runtime_account_override(const char *name){
  ,{"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected},{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",list_users}
  ,{"_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi",pop_open_users}
 #endif
-#if defined(GAME_MK8DX) || defined(GAME_W3) || defined(GAME_ACNH)   /* The Witcher 3 opens the user it was given (main+0x1619ac) */
+#if defined(GAME_MK8DX) || defined(GAME_W3) || defined(GAME_ACNH) || defined(GAME_CP77)   /* The Witcher 3 / CP77 open the user they were given */
  ,{"_ZN2nn7account8OpenUserEPNS0_10UserHandleERKNS0_3UidE",open_user}
+#endif
+#if defined(GAME_CP77)
+ ,{"_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE",show_user_selector}
+ ,{"_ZN2nn7account16ShowUserSelectorEPNS0_3UidE",show_user_selector_default}
+ ,{"_ZN2nn7account12GetUserCountEPi",cp77_user_count}
+ ,{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",cp77_list_all_users}
+ ,{"_ZN2nn7account18ListQualifiedUsersEPiPNS0_3UidEi",cp77_list_all_users}
 #endif
 #if defined(GAME_ACNH)
  ,{"_ZN2nn7account12GetUserCountEPi",user_count},{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",list_all_users}

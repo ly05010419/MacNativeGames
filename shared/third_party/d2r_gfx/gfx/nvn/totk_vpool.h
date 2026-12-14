@@ -35,3 +35,7 @@ int totk_vpool_aliases_used(void);
 // address-only tracking stays exact (2026-12-05: the global answer above turned descriptor demand proofs, mesh batches
 // and raw writes off for every buffer once Ocarina of Time's one virtual mapping succeeded).
 int totk_vpool_range_aliased(uint64_t addr, uint64_t len);
+// Copy what the game wrote since the last call (dirty-run tracking) into every mirrored physical pool's aligned
+// storage: call at each queue submission, before the GPU may read a virtual alias of the mirror (totk_vpool.c).
+// Cheap when no pool is mirrored.
+void totk_vpool_sync(void);

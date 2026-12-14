@@ -60,7 +60,7 @@ def same_version(plan, update_plan):
     when it is known: a card image without [vNNN] in its name, or files of another version, take the full build."""
     if update_plan.get('game') != plan.get('game'):
         return False
-    if plan['game'] in ('oot', 'fefw'):   # one version is built (131072), checked by the build itself
+    if plan['game'] in ('oot', 'fefw', 'cp77'):   # one version is built, checked by the build itself
         return True
     if plan['game'] == 'tmnt':
         return update_plan.get('version') == 'v0' and not plan.get('update')
@@ -130,8 +130,9 @@ def command(request, python=sys.executable):
     platform = request.get('platform', 'macos')
     if platform != 'macos':
         raise Refused(t('this builder makes Mac apps so far', '这个打包器目前只打 Mac 包'))
+    app_name = 'Cyberpunk2077' if plan['game'] == 'cp77' else repo.GAMES[plan['game']]   # not in the launcher catalog yet
     out = Path(request['app']).expanduser() if request.get('app') else \
-        Path(request['output_dir']).expanduser() / f'{repo.GAMES[plan["game"]]}.app'
+        Path(request['output_dir']).expanduser() / f'{app_name}.app'
     work_root = (request.get('work_root') or '').strip()
     work = b.default_work(out, plan['game'])[0] if out.is_dir() or not work_root else Path(work_root).expanduser() / plan['game']
     if out.is_dir():
