@@ -48,8 +48,9 @@ static inline int link_move_began(LinkNow *now, int known, const char *name, flo
     if (known) { snprintf(now->name, sizeof now->name, "%s", name); now->frame = frame; }
     return began;
 }
-/* 1 when an attack connects. The game then plays his swing at a fifth of its speed for about a tenth of a second (recorded
-   2026-12-13: both swings and the sneakstrike that hit, none of the misses): the frames go on in steps of 0.1 where a late
+/* 1 when an attack connects with an enemy. The game then plays his swing at a fifth of its speed for about a tenth of a
+   second (recorded 2026-12-13: most swings of three fights, no swing at the air; but not for a tree, a rock or a fox either,
+   and nothing else found yet shows those): the frames go on in steps of 0.1 where a late
    picture makes one step longer, not shorter. Call it with every look; once for each time it slows. */
 typedef struct { char name[MOVE_NAME]; float frame; double ms; int slow; } LinkHit;
 static inline int link_move_hit(LinkHit *h, int known, const char *name, float frame, double ms) {
