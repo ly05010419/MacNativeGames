@@ -1,33 +1,21 @@
 {
-  "version": "1.2.4",
+  "version": "1.2.5",
   "items": [
     {
-      "zh": "新游戏：塞尔达传说 王国之泪 Nintendo Switch 2 Edition",
-      "en": "New game: The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition"
+      "zh": "王国之泪 Nintendo Switch 2 Edition：加上 1.4.3 的功能（设置、按键、存储、存档、模组、效果、清晰度、蓝图、金手指、按键图标、5K、VR）；App 图标用你自己游戏文件里的",
+      "en": "Tears of the Kingdom – Nintendo Switch 2 Edition: 1.4.3's features (settings, controls, storage, saves, mods, effects, clarity, blueprints, cheats, button icons, 5K, VR); the app's icon comes from your own game file"
     },
     {
-      "zh": "新游戏：马力欧卡丁车8 豪华版",
-      "en": "New game: Mario Kart 8 Deluxe"
+      "zh": "王国之泪 Nintendo Switch 2 Edition：一放过场动画就崩溃，已修好（#2546）",
+      "en": "Tears of the Kingdom – Nintendo Switch 2 Edition: a cutscene no longer crashes the game (#2546)"
     },
     {
-      "zh": "动物森友会：自适应窗口分辨率",
-      "en": "Animal Crossing: Resolution follows the window"
+      "zh": "王国之泪：模组页能合并 Weapons of Legend Redux 等 TKMM 模组，开局不再崩溃；更新游戏后在模组页重新应用一次（#2551）",
+      "en": "Tears of the Kingdom: the Mods page merges TKMM mods such as Weapons of Legend Redux, and the game no longer crashes at start with them; after updating the game, apply the mods once more on the Mods page (#2551)"
     },
     {
-      "zh": "旷野之息：1.9.0 ：新增调色滤镜，补帧恢复正常；背包不再闪",
-      "en": "Breath of the Wild 1.9.0: new colour filter, frame interpolation works again; the inventory no longer flashes"
-    },
-    {
-      "zh": "王国之泪：金手指页自带 1.4.3 金手指（卢比、心、耐力、电池、材料、左纳乌装置、攻防 Lv3、大师之剑等）；",
-      "en": "Tears of the Kingdom: the cheats page has its own 1.4.3 cheats (rupees, hearts, stamina, battery, materials, Zonai devices, attack / defence Lv3, the Master Sword and more)."
-    },
-    {
-      "zh": "王国之泪、旷野之息：打包和极速更新不再因为缺少 lz4 失败",
-      "en": "Tears of the Kingdom and Breath of the Wild: building and Express update no longer fail for want of lz4"
-    },
-    {
-      "zh": "时之笛：瞬移的地点、物品和人物用游戏自己的中文名。",
-      "en": "Ocarina of Time: Fast Travel names places, items and characters with the game's own Chinese names."
+      "zh": "王国之泪：光花的花苞不再飘离花茎（#2535）",
+      "en": "Tears of the Kingdom: a Brightbloom's bud no longer floats off its stem (#2535)"
     }
   ]
 }
