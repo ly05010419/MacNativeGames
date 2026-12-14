@@ -53,9 +53,13 @@ int main(void) {
     const RumblePulse *jump = link_move_pulse(&m, "ClimbJump");
     expect(jump && rumble_pulse_length(jump) == 610 && !link_move_pulse(&m, "Move") && !link_move_pulse(&m, "Climb"), "list: found by the whole name");
     expect(link_moves_parse("# only words\n\nSwimDash 0:0.2@60 150:0 # a dash\r\nBad\nSwimDash 0:9@60 150:0\nJump 0:0.1@80\nJump\t5:0.1 9:0", &m) == 3 && m.count == 2, "list: comments, and lines that do not read");
-    char *big = calloc(1, 4000); for (int i = 0; i < 70; i++) strcat(big, "Jump 0:0.1 80:0\n");
+    char *big = calloc(1, 4000); for (int i = 0; i < MOVES_MAX + 6; i++) strcat(big, "Jump 0:0.1 80:0\n");
     expect(link_moves_parse(big, &m) == 6 && m.count == MOVES_MAX, "list: no more than fits");
     memset(big, 'a', 600); big[600] = 0; strcat(big, "\nJump 0:0.1 80:0"); expect(link_moves_parse(big, &m) == 1 && m.count == 1, "list: a line too long"); free(big);
+
+    static LinkMoves own, all; link_moves_parse(LINK_MOVES_DEFAULT, &all); int built = all.count;
+    link_moves_parse("SwimDash 0:0.5 80:0\nTalk 0:0.1 50:0", &own); link_moves_over(&all, &own);
+    expect(all.count == built + 1 && link_move_pulse(&all, "SwimDash")->count == 2 && link_move_pulse(&all, "Talk") && link_move_pulse(&all, "ClimbJump")->count > 5, "list: the player's changes what it names");
 
     RumblePulse p;
     static const char *const bad[] = {"", "0:0.1", "0:0.1 0:0", "10:0.1 5:0", "0:0.1@20 5:0", "0:0.1~60 5:0", "0:0.1+ 5:0", "0:0.1* 5:0", "0:0.1* 5:0* 9:0*", "0:0.1y 5:0", "0 0.1", "0:nan 5:0", "0:0.1 9000:0",

@@ -15,7 +15,7 @@
 #include <stdio.h>
 
 enum { MOVE_NAME = 48, MOVE_COMPONENTS = 0x228, MOVE_ANIMATION = 0x40, MOVE_STEP1 = 0x70, MOVE_STEP2 = 0x58, MOVE_FRAME = 0xbac,
-       MOVE_COMMAND = 0xbb0, MOVES_MAX = 64 };
+       MOVE_COMMAND = 0xbb0, MOVES_MAX = 96 };
 static const uint64_t MOVE_ANIMATION_VTABLE = 0x3947c00, MOVE_PLAYER_VTABLE = 0x3923f00;
 static inline int link_move_read(uint64_t main_base, uint64_t actor, BowRead read, char name[MOVE_NAME], float *frame) {
     uint64_t list, part, vtable, step, player, text;
@@ -82,6 +82,14 @@ static inline int link_moves_parse(const char *text, LinkMoves *out) {
         out->at[out->count++] = m;
     }
     return bad;
+}
+/* The player's own list over the built-in one: a move it names is as it says, the others stay. */
+static inline void link_moves_over(LinkMoves *moves, const LinkMoves *own) {
+    for (int i = 0; i < own->count; i++) {
+        int at = 0; while (at < moves->count && strcmp(moves->at[at].name, own->at[i].name)) at++;
+        if (at == MOVES_MAX) continue;
+        moves->at[at] = own->at[i]; if (at == moves->count) moves->count++;
+    }
 }
 /* Timed to his animations at 30 frames a second: a climbing jump takes 18 frames until he can move again, a dash 18. */
 #define LINK_MOVES_DEFAULT \

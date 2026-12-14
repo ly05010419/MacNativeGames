@@ -75,7 +75,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     link_does("Move", 0); link_does("SwimDash", 0); runtime_feedback_quiet(); assert(peak(40) == 0);   /* the controller went away */
 
     tune(argv[1], "SwimDash 0:0.5@60 50:0.5 100:0\n"); link_does("Move", 0); link_does("SwimDash", 0); assert(peak(40) == 0.5f); usleep(150000);
-    link_does("ClimbJump", 0); assert(peak(40) == 0);                      /* not on the player's list */
+    link_does("ClimbJump", 0); assert(peak(100) > 0.05f); usleep(700000);   /* not on the player's list: as built in */
     tune(argv[1], NULL); link_does("Move", 0); link_does("ClimbJump", 0); assert(peak(100) > 0.05f);
     puts("Link's moves: ok");
     return 0;

@@ -152,7 +152,7 @@ static void *player(void *arg) {   /* as runtime_rumble_pulse: a value a side ev
 }
 
 /* ---- the window ---- */
-enum { LIST_MAX = 8191 };   /* what runtime/feedback_game.h reads of the file */
+enum { LIST_MAX = 16383 };   /* what runtime/feedback_game.h reads of the file */
 static NSString *testFolder;
 static NSString *folder(void) { return testFolder ?: [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/MacNativeGames/TOTK"]; }
 static NSString *list_path(void) { return [folder() stringByAppendingPathComponent:@"link-rumble-moves.txt"]; }
@@ -207,7 +207,7 @@ static NSTextField *label(NSString *s, CGFloat size, BOOL bold, NSColor *c) { NS
     link_moves_parse(LINK_MOVES_DEFAULT, &_built); _saved = _built;
     NSString *text = [NSString stringWithContentsOfFile:list_path() encoding:NSUTF8StringEncoding error:nil];
     LinkMoves *own = calloc(1, sizeof *own);
-    if (text) { link_moves_parse(text.UTF8String, own); if (own->count) _saved = *own; }
+    if (text) { link_moves_parse(text.UTF8String, own); link_moves_over(&_saved, own); }
     free(own); _moves = _saved;
     NSString *g = [NSString stringWithContentsOfFile:[folder() stringByAppendingPathComponent:@"rumble-gain.txt"] encoding:NSUTF8StringEncoding error:nil];
     if (g.floatValue > 0) gain = g.floatValue;
@@ -246,6 +246,14 @@ static NSTextField *label(NSString *s, CGFloat size, BOOL bold, NSColor *c) { NS
     [_table reloadData]; [self pick:[_rows[1] intValue]]; [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO]; [self refresh];
 }
 - (void)pick:(int)i { _pick = i; _base = _moves.at[i].pulse; for (int k = 0; k < 3; k++) _sliders[k].doubleValue = 100; [self refresh]; _points.stringValue = pulse_text(&_base); }
+- (NSString *)changesText {   /* what the file holds: the moves that are not as built in, so the rest can still change with the game */
+    NSMutableString *s = [NSMutableString string];
+    for (int i = 0; i < _moves.count; i++) {
+        const RumblePulse *b = link_move_pulse(&_built, _moves.at[i].name);
+        if (!b || ![pulse_text(b) isEqualToString:pulse_text(&_moves.at[i].pulse)]) [s appendFormat:@"%s %@\n", _moves.at[i].name, pulse_text(&_moves.at[i].pulse)];
+    }
+    return s;
+}
 - (BOOL)changed { return ![list_text(&_moves) isEqualToString:list_text(&_saved)]; }
 - (void)refresh {
     NSString *name = @(_moves.at[_pick].name); _title.stringValue = title_of(name); _name.stringValue = name; _graph.pulse = _moves.at[_pick].pulse; _graph.needsDisplay = YES;
@@ -282,11 +290,12 @@ static NSTextField *label(NSString *s, CGFloat size, BOOL bold, NSColor *c) { NS
 }
 - (void)save:(id)x {
     (void)x; NSError *e = nil; BOOL ok;
-    if (list_text(&_moves).length >= LIST_MAX) e = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:@{NSLocalizedDescriptionKey: @"The list is too long for the game. Use fewer points."}];
+    NSString *changes = [self changesText];
+    if (changes.length >= LIST_MAX) e = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:@{NSLocalizedDescriptionKey: @"The list is too long for the game. Use fewer points."}];
     if (e) { [[NSAlert alertWithError:e] beginSheetModalForWindow:_window completionHandler:nil]; return; }
-    if ([list_text(&_moves) isEqualToString:list_text(&_built)])   /* no file: the game's own list, also as it changes later */
+    if (!changes.length)   /* no file: the game's own list */
         ok = ![NSFileManager.defaultManager fileExistsAtPath:list_path()] || [NSFileManager.defaultManager removeItemAtPath:list_path() error:&e];
-    else ok = [list_text(&_moves) writeToFile:list_path() atomically:YES encoding:NSUTF8StringEncoding error:&e];
+    else ok = [changes writeToFile:list_path() atomically:YES encoding:NSUTF8StringEncoding error:&e];
     if (!ok) { [[NSAlert alertWithError:e] beginSheetModalForWindow:_window completionHandler:nil]; return; }
     _saved = _moves; [self refresh]; _status.stringValue = @"Saved";
 }
@@ -336,7 +345,7 @@ static NSTextField *label(NSString *s, CGFloat size, BOOL bold, NSColor *c) { NS
     _sliders[0].doubleValue = 50; [self slid:_sliders[0]]; float was = _built.at[_pick].pulse.at[2].amp[0], is = _moves.at[_pick].pulse.at[2].amp[0];
     if (fabsf(is - was / 4) > 1e-3f || !_save.enabled || !_reset.enabled) { printf("half as strong: %g from %g\n", is, was); fails++; }
     [self save:nil]; NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
-    if (!text || link_moves_parse(text.UTF8String, m) || m->count != _built.count || m->at[_pick].pulse.at[2].amp[0] != is || _save.enabled) { puts("not saved as it was set"); fails++; }
+    if (!text || link_moves_parse(text.UTF8String, m) || m->count != 1 || strcmp(m->at[0].name, _moves.at[_pick].name) || m->at[0].pulse.at[2].amp[0] != is || _save.enabled) { puts("not saved as it was set"); fails++; }
     Window *again = [Window new]; [again load]; if (![list_text(&again->_moves) isEqualToString:list_text(&_moves)]) { puts("not loaded as saved"); fails++; }
     _points.stringValue = @"0:0.1"; [self controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:_points]]; if (_save.enabled || _moves.at[_pick].pulse.count < 3) { puts("unreadable points were taken"); fails++; }
     [self resetAll:nil]; [self save:nil]; if ([NSFileManager.defaultManager fileExistsAtPath:path] || [self changed]) { puts("the game's own list still needs a file"); fails++; }

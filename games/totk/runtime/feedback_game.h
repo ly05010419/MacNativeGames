@@ -139,7 +139,7 @@ void runtime_triggers_release(void) { if (triggerPad) { triggers_off(); usleep(5
 /* ---- a rumble for some of Link's moves (runtime/link_moves.h; version 1.4.3) ----
    Looked at by the bow thread, every 10 ms. On by default: link-rumble.txt next to controls.txt saying "off" turns it off
    (TOTK_LINK_RUMBLE=on / off decides first; an agent's test session leaves it off unless set). link-rumble-moves.txt there
-   replaces the built-in list (LINK_MOVES_DEFAULT) and is read again when it changes, also while the game runs. */
+   changes the moves it names in the built-in list (LINK_MOVES_DEFAULT) and is read again when it changes, also while the game runs. */
 static _Atomic int movesChoice = -1;   /* the settings panel's pick, or the file's word once read; -1 not yet */
 static int moves_wanted(void) {
     const char *e = getenv("TOTK_LINK_RUMBLE"), *owner = getenv("TOTK_SLOT_OWNER");
@@ -174,13 +174,13 @@ static const LinkMoves *moves_list(uint64_t now) {   /* the bow thread only */
     const char *controls = getenv("TOTK_CONTROLS"), *slash = controls ? strrchr(controls, '/') : NULL;
     int there = slash && snprintf(path, sizeof path, "%.*s/link-rumble-moves.txt", (int)(slash - controls), controls) < (int)sizeof path && !stat(path, &st);
     if (there == own && (!there || !memcmp(&seen, &st.st_mtimespec, sizeof seen))) return &moves;
-    own = there; char text[8192] = LINK_MOVES_DEFAULT;
+    own = there; int bad = link_moves_parse(LINK_MOVES_DEFAULT, &moves);
     if (there) {
+        static char text[16384]; static LinkMoves theirs;
         seen = st.st_mtimespec; FILE *f = fopen(path, "r");
-        if (f) { text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f); }
+        if (f) { text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f); bad += link_moves_parse(text, &theirs); link_moves_over(&moves, &theirs); }
     }
-    int bad = link_moves_parse(text, &moves);
-    fprintf(stderr, "[moves] %d of Link's moves rumble (%s)%s\n", moves.count, there ? "link-rumble-moves.txt" : "built in", bad ? "; some lines did not read" : "");
+    fprintf(stderr, "[moves] %d of Link's moves rumble (%s)%s\n", moves.count, there ? "with link-rumble-moves.txt" : "built in", bad ? "; some lines did not read" : "");
     return &moves;
 }
 static void moves_look(int bow) {   /* the bow thread only, after bow_state_now */
