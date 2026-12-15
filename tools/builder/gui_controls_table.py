@@ -23,6 +23,9 @@ NAMES = {
     'eow': dict.fromkeys(ORDER),
     # Luigi's Mansion 3 (PR #2353: the settings panel's key bindings, Echoes of Wisdom's table): every row "to confirm"
     'lm3': dict.fromkeys(ORDER),
+    'ark': dict(zip(ORDER, ('Jump / Confirm', 'Inventory / Cancel', 'Use / Harvest', 'Reload', 'LB', 'RB',
+                            'Aim', 'Attack', 'Map / Minus', 'Pause / Plus', 'Sprint', 'Crouch / Prone',
+                            None, None, None, None))),
     # Xenoblade Chronicles 3 (2026-12-01, games/xc3/README.md names the keys, not their uses): every row "to confirm"
     'xc3': dict.fromkeys(ORDER),
     # Super Mario Odyssey (games/odyssey/README.md, Keys): the uses that table names

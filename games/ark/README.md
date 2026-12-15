@@ -1,23 +1,31 @@
 # ARK: Survival Evolved
 
-Nintendo Switch title `0100D4A00B284000`, version 2.0.15 (update v1114112). Unreal Engine 4.26.2, SDK 18.3.7, NVN. A native Mac port in progress: the game's own ARM64 code, rewritten where the operating system requires it, on the host in this folder.
+Nintendo Switch title `0100D4A00B284000`, version 2.0.15 (update `v1114112`). Unreal Engine 4.26.2, SDK 18.3.7, NVN. A native Apple silicon Mac port: the game's own ARM64 code, rewritten where the operating system requires it, running on the Horizon HLE + NVN-to-Metal runtime in this folder.
 
 Bring your own XCI and `prod.keys`. This folder contains no game data.
 
 ## What works
 
-Nothing plays yet. The tree is identified as this game (`GAME_ARK`), and the rewriter knows this `main` is too large for a patch area after the image. See [CHANGELOG.md](CHANGELOG.md).
+- **Playable 3D world & all 8 DLCs**: Main menu, single-player **TheIsland**, and **Scorched Earth** load and render in 3D (terrain, foliage, rocks, water, sky, first-person hands/implant, full HUD, and audio). All 8 DLC packs (`aoc0:`–`aoc7:`: Scorched Earth, Aberration, Extinction, Ragnarok, Genesis Part 1/2, Ark Season Pass, Genesis Season Pass) mount and index into the unified multi-pak VFS (`221,334` paths).
+- **Live graphics & MetalFX upscaling (`1` → `画面` / `画面效果`)**: Live UE4 CVar switching with no restart — FPS cap (`30 / 60 / 90 / 120 / Uncapped`), 4 quality presets (`原版 / 中 / 高 / 史诗`), internal render scale (`动态 / 75% / 100% / 125% / 150%`), beach bloom reduction, and **MetalFX spatial upscaling** (`Window / 2K / 4K / 5K`).
+- **PC keyboard & trackpad/mouse controls**: `WASD` move, mouse/trackpad look (`` ` `` toggles lock; when unlocked, clicks work on menu buttons), `Left Click / J` = `ZR`, `Right Click / Q` = `ZL`, `Space / Return` = `A`, `E / F` = `X`, `I / Backspace` = `B`, `R / O` = `Y`, `Shift` = `L3`, `C / Control` = `R3`, `Esc` = `+`, `Tab / M` = `-`.
+
+The graphics menu also supports live aspect ratios and ten individual effects controls. Online play is unavailable. See [saves.md](docs/saves.md) for save locations.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full porting and optimization log.
 
 ## Build
 
 From this folder, after `make dependencies`:
 
 ```sh
-make extract    # ROM is the XCI path in the Makefile; KEYS is prod.keys
+make extract ROM=/path/to/ark-v2.0.15.xci KEYS=/path/to/prod.keys
+make extract-aoc ROM=/path/to/ark-v2.0.15.xci KEYS=/path/to/prod.keys
 make rewrite-sdk
 make rewrite-main
+make runtime
+make app        # packages build/ARK Survival Evolved.app (self-contained with all 8 DLCs)
+make boot
 ```
 
-The default XCI path is the 2.0.15 card image used for the survey. Override `ROM` and `KEYS`.
-
-Saves, when the game reaches them, go under `~/Library/Application Support/MacNativeGames/ARK`. The log is `~/Library/Logs/MacNativeGames/ark.log`.
+Saves go under `~/Library/Application Support/MacNativeGames/ARK`. The log is `~/Library/Logs/MacNativeGames/ark.log`.

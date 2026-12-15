@@ -48,7 +48,7 @@ class Games(unittest.TestCase):
     def test_every_game_with_pages_is_a_case(self):
         catalog = re.search(r'static let all = \[[^\]]*\]', (SWIFT / 'GameStrings.swift').read_text()).group(0)
         for game in ('fefw', 'acnh', 'eow', 'odyssey', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori',
-                     'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r'):
+                     'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r', 'ark'):
             self.assertIn(f'"{game}"', catalog, game)
 
     def test_every_game_the_engine_builds_is_a_case_with_its_name(self):
@@ -63,14 +63,14 @@ class Games(unittest.TestCase):
         # the order the user set on 2026-12-04 (GameStrings.swift says how)
         self.assertEqual(listed, ['oot', 'totk', 'botw', 'dkb', 'eow', 'odyssey', 'acnh', 'pkp', 'p5r', 'fefw',
                                   'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'lm3', 'pokesv', 'pla', 'ot0', 'ori',
-                                  'unicorn', 'by3', 'alc', 'dread', 'tmnt'])
+                                  'unicorn', 'by3', 'alc', 'dread', 'tmnt', 'ark'])
         self.assertEqual(set(listed), set(repo.GAMES))
         iphone = re.search(r'static let onIPhone = \[([^\]]*)\]', source).group(1)
         names = source[source.index('static func gameName'):source.index('static func gamePlatforms')]
         colors = source[source.index('static func gameColors'):]
         hints = (SWIFT / 'Strings.swift').read_text()
         hints = hints[hints.index('static func filesFor'):]
-        for game in ('fefw', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori', 'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r'):
+        for game in ('fefw', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori', 'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r', 'ark'):
             self.assertIn(f'case "{game}": return s(', names, game)
             self.assertIn(f'case "{game}": return [Color(', colors, game)
             self.assertIn(f'case "{game}": return s("Drop', hints, game)
@@ -102,6 +102,8 @@ class Games(unittest.TestCase):
             self.assertIn(f'"{game}": ["storage", "saves"]', model)
         self.assertEqual(games.PAGES['lm3'], ('controls', 'storage', 'saves'))   # key bindings since PR #2353
         self.assertIn('"lm3": ["controls", "storage", "saves"]', model)
+        self.assertEqual(games.PAGES['ark'], ('controls', 'storage', 'saves'))
+        self.assertIn('"ark": ["controls", "storage", "saves"]', model)
         for game in ('pla', 'by3'):   # a shader cache inside the app, an app that runs the game from its work folder
             self.assertEqual(games.PAGES[game], ('saves',))
             self.assertIn(f'"{game}": ["saves"]', model)

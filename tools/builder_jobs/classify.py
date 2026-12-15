@@ -101,7 +101,8 @@ PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v
                  'by3': {0, 131072},      # games/by3/build.py: 1.2.0 only (assets/expected-v1.2.0.json), its update required
                  'alc': {0, 65536},       # games/alc/build.py: 1.0.1 only (assets/expected-v1.0.1.json)
                  'lm3': None,             # games/lm3/build.py: 1.2.0 only, by main's SHA-256 (scripts/prepare_runtime.py MAIN_120)
-                 'p5r': {0, 65536}}       # games/p5r/build.py: 1.0.2 only (assets/expected-1.0.2.json version_raw)
+                 'p5r': {0, 65536},       # games/p5r/build.py: 1.0.2 only (assets/expected-1.0.2.json version_raw)
+                 'ark': {0, 1114112}}     # games/ark/build.py: 2.0.15 only (assets/expected-v2.0.15.json)
 # The games that compile their shaders with Xcode's Metal compiler while building (as Ocarina of Time): Xenoblade Chronicles
 # 3 (make shader-libs, scripts/build_shader_libs.py), Kirby (scripts/precompile_cached_shaders.py) and Smash (make
 # shader-libs: its scripts/build_shader_libs.py exits without a Metal toolchain) stop there without it. Ori compiles its
@@ -112,7 +113,7 @@ METAL_GAMES = ('xc3', 'kirby', 'ssbu')
 # The third batch: Arceus (on the Mac its runtime serves macOS's Arial Unicode, runtime/shared_font.c), Unicorn Overlord
 # and Bayonetta 3 (they draw with their own fonts; games/<game>/build.py font_source: none is fine) take the fonts given
 # but need none; Persona 5 Royal asks for no system font (app/launcher.c; its build.py does not use the fonts given)
-NO_SYSTEM_FONTS = ('dread', 'tmnt', 'ot0', 'pla', 'unicorn', 'by3', 'p5r')
+NO_SYSTEM_FONTS = ('dread', 'tmnt', 'ot0', 'pla', 'unicorn', 'by3', 'p5r', 'ark')
 
 
 def _version(name, game=None):
@@ -651,7 +652,8 @@ _ONE_VERSION = {'pokesv': ('Pokémon Violet', '宝可梦 紫', '4.0.0', False),
                 'by3': ('Bayonetta 3', '猎天使魔女3', '1.2.0', False),
                 'alc': ('Astral Chain', '异界锁链', '1.0.1', True),
                 'lm3': ("Luigi's Mansion 3", '路易吉洋馆3', '1.2.0', False),
-                'p5r': ('Persona 5 Royal', '女神异闻录5 皇家版', '1.0.2', False)}
+                'p5r': ('Persona 5 Royal', '女神异闻录5 皇家版', '1.0.2', False),
+                'ark': ('ARK: Survival Evolved', '方舟：生存进化', '2.0.15', True)}
 _EN_NAMES = {game: one[0] for game, one in _ONE_VERSION.items()}
 
 

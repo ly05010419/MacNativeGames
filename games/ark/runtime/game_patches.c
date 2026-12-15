@@ -767,10 +767,71 @@ static void patch_pool_offset(Module *m) {
             (unsigned long long)words[0].site, (unsigned long long)words[1].site);
 }
 
+#if defined(GAME_ARK)
+static _Atomic(uint32_t) g_ark_aspect_slot;
+
+/* Live dynamic Hor+ aspect ratio for ARK (UE 4.26.2 FMinimalViewInfo::CalculateProjectionMatrixGivenView).
+   Hooks main+0x28a7d20 (str s2, [x19, #0x50], M[0][0] of the perspective projection matrix) and scales M[0][0]
+   by (16/9) / target_aspect while keeping M[1][1] (vertical FOV) unchanged. Present pass (nvn_mtl.m) stretches
+   the 16:9 canvas to runtime_aspect_now() and frontend.m resizes the window immediately. */
+static void ark_aspect_install(Module *m) {
+    const uint64_t site = 0x28a7d20ULL;
+    const uint32_t orig = 0xbd005262u; /* str s2, [x19, #0x50] */
+    uint32_t got = 0;
+    if (site + 4 > m->text_end) return;
+    memcpy(&got, m->base + site, 4);
+    if (got != orig) {
+        fprintf(stderr, "[ark] aspect patch main+%#llx: found %08x, expected %08x; disabled\n",
+                (unsigned long long)site, got, orig);
+        return;
+    }
+    const uint64_t stub_off = (m->text_end + 15ULL) & ~15ULL;
+    const uint64_t text_page_end = (m->text_end + 0x3fffULL) & ~0x3fffULL;
+    if (stub_off + 48 > text_page_end) {
+        fprintf(stderr, "[ark] aspect patch: no padding in last text page; disabled\n");
+        return;
+    }
+    for (uint64_t p = stub_off; p < stub_off + 48; p += 4) {
+        uint32_t z = 0; memcpy(&z, m->base + p, 4);
+        if (z != 0) {
+            fprintf(stderr, "[ark] aspect patch: non-zero padding at main+%#llx; disabled\n", (unsigned long long)p);
+            return;
+        }
+    }
+    double req = aspect_requested();
+    g_aspect_slot = &g_ark_aspect_slot;
+    atomic_store(g_aspect_slot, 0);
+    g_aspect_wide = (float)(req > 0 ? req : ASPECT_WIDE);
+    g_aspect_named = req > 0;
+    atomic_store(&g_aspect_step, req > 0 ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME);
+    aspect_apply();
+
+    uint32_t stub[10] = {
+        0x58000148u, /* +0:  ldr  x8, .+40          (&g_ark_aspect_slot) */
+        0xbd400101u, /* +4:  ldr  s1, [x8]          (target aspect, 0 = 16:9) */
+        0x1e202028u, /* +8:  fcmp s1, #0.0 */
+        0x5400008du, /* +12: b.le +16               (-> +28: skip scaling) */
+        0x1c0000a3u, /* +16: ldr  s3, .+20          (16.0f / 9.0f at +36) */
+        0x1e211861u, /* +20: fdiv s1, s3, s1        ((16/9) / target_aspect) */
+        0x1e210842u, /* +24: fmul s2, s2, s1        (M[0][0] *= scale, Hor+) */
+        orig,        /* +28: str  s2, [x19, #0x50]  (original store) */
+        aspect_b(stub_off + 32, site + 4), /* +32: b main+0x28a7d24 */
+        0x3fe38e39u, /* +36: 16.0f / 9.0f */
+    };
+    uint64_t slot_addr = (uint64_t)(uintptr_t)&g_ark_aspect_slot;
+    memcpy(m->base + stub_off, stub, sizeof stub);
+    memcpy(m->base + stub_off + 40, &slot_addr, sizeof slot_addr);
+    uint32_t br = aspect_b(site, stub_off);
+    memcpy(m->base + site, &br, 4);
+    fprintf(stderr, "[ark] dynamic aspect ratio patch installed at main+%#llx (stub main+%#llx)\n",
+            (unsigned long long)site, (unsigned long long)stub_off);
+}
+#endif
+
 void runtime_game_patches(Module *m) {
 #if defined(GAME_ARK)
-    /* Tears of the Kingdom's sites are not in this main. ARK's own cuts wait on the host allocator. */
     if (strcmp(m->name, "main")) runtime_fail("game patches expect the main module");
+    ark_aspect_install(m);
     return;
 #endif
     runtime_survey_init(m);

@@ -14230,13 +14230,26 @@ static uint64_t driver_bank_gpu(int bank, int stage, __unsafe_unretained id<MTLB
         else same = !memcmp(c->textures, S.tex[stage], sizeof c->textures) && !memcmp(c->samplers, S.samp[stage], sizeof c->samplers) && !memcmp(c->images, S.img[stage], sizeof c->images);
     }
     int check = atomic_load(&g_driver_cache_check);
-    if (check < 0) { check = getenv("TOTK_DRV_CACHE_CHECK") != NULL; atomic_store(&g_driver_cache_check, check); }
+    if (check < 0) {
+#ifdef GAME_ARK
+        check = 1;   /* ARK: per-frame VT/instance churn; verify cached driver banks and fall back to a refill on mismatch */
+#else
+        check = getenv("TOTK_DRV_CACHE_CHECK") != NULL;
+#endif
+        atomic_store(&g_driver_cache_check, check);
+    }
     if (same) {
         if (check) { uint8_t reference[0xA00]; driver_bank_fill(reference, bank, stage);
-            if (memcmp(reference, (const uint8_t *)c->buffer.contents + c->offset, sizeof reference)) MDIE("driver bank cache mismatch: stage %d bank %d", stage, bank);
-            g_driver_check++;
+            if (memcmp(reference, (const uint8_t *)c->buffer.contents + c->offset, sizeof reference)) {
+#ifdef GAME_ARK
+                RED_ONCE(46, "driver bank cache mismatch: stage %d bank %d (refilling)", stage, bank);
+                g_driver_check++; same = 0;
+#else
+                MDIE("driver bank cache mismatch: stage %d bank %d", stage, bank);
+#endif
+            } else g_driver_check++;
         }
-        g_driver_hit++; *out = c->buffer; return c->gpu;
+        if (same) { g_driver_hit++; *out = c->buffer; return c->gpu; }
     }
     __unsafe_unretained id<MTLBuffer> buffer; uint8_t *bcpu; uint64_t bgpu; size_t offset = arena_alloc_u(0xA00, &buffer, &bcpu, &bgpu);
     driver_bank_fill(bcpu, bank, stage);
@@ -27262,11 +27275,18 @@ void runtime_shader_seed(const char *path, const char *list) { @autoreleasepool 
         uint32_t st, cn, kn; uint16_t ln; memcpy(&st, p, 4); memcpy(&cn, p + 4, 4); memcpy(&kn, p + 8, 4); memcpy(&ln, p + 12, 2); p += 14;
         if ((size_t)(end - p) < (size_t)ln + cn + kn) MDIE("seed-shaders: %s ends inside shader %u of %u", path, i, n);
         const uint8_t *ctl = p + ln, *code = ctl + cn; p = code + kn;
+#ifdef GAME_ARK
+        int nvn1_ok = !nvn2_ctl(ctl) && cn >= 0x7cc && cn <= 0x880 && ctl_code_len(ctl) == kn;
+        if (!nvn1_ok && (cn < 0x60 || !nvn2_ctl(ctl) || ctl_code_len(ctl) != kn)) { if (bad++ < 4) MLOG("[seed] [RED] shader %u (%.*s): not an NVN control section with its code area; left out", i, (int)ln, (const char *)ctl - ln); continue; }
+        int stage = ctl_stage(ctl, code);
+        if (stage != 0 && stage != 1 && stage != 5) { other_stage++; continue; }
+#else
         if (cn < 0x60 || !nvn2_ctl(ctl) || ctl_code_len(ctl) != kn) { if (bad++ < 4) MLOG("[seed] [RED] shader %u (%.*s): not an NVN2 control section with its code area; left out", i, (int)ln, (const char *)ctl - ln); continue; }
         int stage = ctl_stage(ctl, code);
         /* NVN2 stages 3/4 are task/mesh, not the NVN1 tessellation stages.
            Use the same translator entry points as prog_get, including mesh_ctl. */
         if (stage < 0 || stage > 5) { other_stage++; continue; }
+#endif
         char key[65]; shader_key_of(ctl, code, kn, key);
         [shaders addObject:@[@(key), @(stage), [NSValue valueWithPointer:ctl], [NSValue valueWithPointer:code]]];
         [keys addObject:@(key)];

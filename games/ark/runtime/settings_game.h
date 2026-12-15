@@ -338,9 +338,15 @@ static void settings_restore_begin(void) {
  if(settings_read_int("graphics-overlay.txt",&v)&&v<=HUD_MODE_BARE)fps_overlay_set_hud_mode(v);
  if(!getenv("TOTK_MFX")&&runtime_setting_word("graphics-frame.txt",word,sizeof word)){
   int n=0;char tail=0;
+#ifdef GAME_ARK
+  nvn_fps_lock_set(0);
+  if(sscanf(word,"interp-%d %c",&n,&tail)==1&&n>=MFX_30&&n<MFX_NMODES)dm_gfx_set_flag("mfx_interp",n);
+  else if(!strcmp(word,"off")||!strcmp(word,"off\n"))dm_gfx_set_flag("mfx_interp",MFX_OFF);
+#else
   if(sscanf(word,"lock-%d %c",&n,&tail)==1&&(n>0&&totk_fps_limit_valid(n))){dm_gfx_set_flag("mfx_interp",MFX_OFF);nvn_fps_lock_set(n);}
   else if(sscanf(word,"interp-%d %c",&n,&tail)==1&&n>=MFX_30&&n<MFX_NMODES){nvn_fps_lock_set(0);dm_gfx_set_flag("mfx_interp",n);}
   else if(!strcmp(word,"off")||!strcmp(word,"off\n")){nvn_fps_lock_set(0);dm_gfx_set_flag("mfx_interp",MFX_OFF);}
+#endif
  }
  if(!getenv("TOTK_TAA")&&settings_read_int("graphics-taa.txt",&v)&&(v==0||v==1))taa_set(v);
  settings_ssao_restore();
@@ -717,8 +723,7 @@ static TOTKSettingRow *settings_aniso_row(void) {
    a row the environment decides stays. */
 static void settings_effects_reset(void) {
 #ifdef GAME_ARK
- ark_quality_set(ARK_QUALITY_HIGH);ark_scale_set(100);ark_bloom_set(1);
- runtime_setting_remove("ark-quality.txt");runtime_setting_remove("ark-scale.txt");runtime_setting_remove("ark-bloom.txt");
+ ark_graphics_reset_effects();
  return;
 #endif
  if(!getenv("TOTK_TAA")){taa_set(0);runtime_setting_remove("graphics-taa.txt");}
@@ -834,6 +839,13 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   ^int{return fps_overlay_hud_mode();},^(int v){fps_overlay_set_hud_mode(v);settings_save_int("graphics-overlay.txt",v,"overlay");[(TOTKHudBox *)hudBox refresh];})];
  [rows addObject:settings_row(settings_text("帧率图","FPS graph"),nil,nil,
   ^int{return fpsGraphEnabled;},^(int v){fpsGraphEnabled=v;runtime_shared_setting_save("fps-graph.txt",v?"on":"off","FPS graph");[(TOTKFpsGraph *)fpsGraphBox setEnabled:v];[(TOTKHudBox *)hudBox refresh];})];
+#ifdef GAME_ARK
+ [rows addObject:settings_row(settings_text("游戏帧率上限（实时生效）","In-game FPS cap (live)"),
+  @[settings_text("原版 30 帧","Stock 30 fps"),settings_text("60 帧（推荐）","60 fps (recommended)"),
+    settings_text("90 帧","90 fps"),settings_text("120 帧","120 fps"),settings_text("不限帧","Unlimited")],
+  @[@30,@60,@90,@120,@0],
+  ^int{return ark_fps_get();},^(int v){ark_fps_set(v);})];
+#else
  NSMutableArray<NSString *> *lockChoices=[NSMutableArray array];
  NSMutableArray<NSNumber *> *lockValues=[NSMutableArray array];
  for(unsigned i=0;i<TOTK_FPS_LIMIT_COUNT;i++){
@@ -844,6 +856,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  if(getenv("TOTK_MFX"))[rows addObject:settings_fixed(settings_text("锁帧","Frame lock"),settings_text("由 TOTK_MFX 设置","Set by TOTK_MFX"))];
  else { [rows addObject:settings_row(settings_text("锁帧","Frame lock"),lockChoices,lockValues,
   ^int{return nvn_fps_lock();},^(int v){nvn_fps_lock_set(v);if(v)dm_gfx_set_flag("mfx_interp",MFX_OFF);settings_save_frame();})]; }
+#endif
  [rows addObject:settings_row(settings_text("补帧（MetalFX）","Frame interpolation (MetalFX)"),
   @[settings_on_off(0),@"30+30",@"40+40",@"50+50",@"60+60",settings_text("不限帧","Unlimited")],
   @[@(MFX_OFF),@(MFX_30),@(MFX_40),@(MFX_50),@(MFX_60),@(MFX_MAX)],
@@ -882,11 +895,6 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  [rows addObject:settings_ns2_resolution_row()];
 #elif defined(GAME_ARK)
  (void)resolution;
- [rows addObject:settings_row(settings_text("游戏帧率上限（实时生效）","In-game FPS cap (live)"),
-  @[settings_text("原版 30 帧","Stock 30 fps"),settings_text("60 帧（推荐）","60 fps (recommended)"),
-    settings_text("90 帧","90 fps"),settings_text("120 帧","120 fps"),settings_text("不限帧","Unlimited")],
-  @[@30,@60,@90,@120,@0],
-  ^int{return ark_fps_get();},^(int v){ark_fps_set(v);})];
  [rows addObject:settings_row(settings_text("MetalFX 超分","MetalFX spatial upscaling"),nil,nil,
   ^int{return ark_mfx_up_get();},^(int v){ark_mfx_up_set(v);dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();});})];
  {NSString *upTitle=settings_text("超分至","Upscale to");
@@ -978,8 +986,56 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
     settings_text("100%（原生 1080p）","100% (Native 1080p)"),@"125%",@"150%"],
   @[@0,@75,@100,@125,@150],
   ^int{return ark_scale_get();},^(int v){ark_scale_set(v);})];
+ [rows addObject:settings_row(settings_text("阴影质量与分辨率","Shadow quality & resolution"),
+  @[settings_text("跟随预设","Follow preset"),settings_on_off(0),
+    settings_text("低（1024）","Low (1024)"),settings_text("中（1536）","Medium (1536)"),
+    settings_text("高（2048）","High (2048)"),settings_text("史诗（4096）","Epic (4096)")],
+  @[@(ARK_FOLLOW_PRESET),@0,@1,@2,@3,@4],
+  ^int{return ark_shadow_get();},^(int v){ark_shadow_set(v);})];
+ [rows addObject:settings_row(settings_text("视距与模型细节","View distance & LOD"),
+  @[settings_text("跟随预设","Follow preset"),@"0.5×",@"1.0×",@"1.5×",@"2.0×",@"3.0×"],
+  @[@(ARK_FOLLOW_PRESET),@50,@100,@150,@200,@300],
+  ^int{return ark_view_dist_get();},^(int v){ark_view_dist_set(v);})];
+ [rows addObject:settings_row(settings_text("植被与草地密度","Foliage & grass density"),
+  @[settings_text("跟随预设","Follow preset"),settings_on_off(0),
+    settings_text("低（50%）","Low (50%)"),settings_text("中（80%）","Medium (80%)"),
+    settings_text("高（100%）","High (100%)"),settings_text("浓密（140%）","Dense (140%)")],
+  @[@(ARK_FOLLOW_PRESET),@0,@50,@80,@100,@140],
+  ^int{return ark_foliage_get();},^(int v){ark_foliage_set(v);})];
+ [rows addObject:settings_row(settings_text("抗锯齿（TAA）","Anti-aliasing (TAA)"),
+  @[settings_text("跟随预设","Follow preset"),settings_on_off(0),
+    settings_text("低","Low"),settings_text("中","Medium"),settings_text("高","High")],
+  @[@(ARK_FOLLOW_PRESET),@0,@1,@2,@3],
+  ^int{return ark_aa_get();},^(int v){ark_aa_set(v);})];
+ [rows addObject:settings_row(settings_text("环境光遮蔽（SSAO）","Ambient occlusion (SSAO)"),
+  @[settings_text("跟随预设","Follow preset"),settings_on_off(0),
+    settings_text("中","Medium"),settings_text("高","High")],
+  @[@(ARK_FOLLOW_PRESET),@0,@1,@2],
+  ^int{return ark_ao_get();},^(int v){ark_ao_set(v);})];
+ [rows addObject:settings_row(settings_text("屏幕空间反射（SSR）","Screen-space reflections (SSR)"),
+  @[settings_text("跟随预设","Follow preset"),settings_on_off(0),
+    settings_text("低","Low"),settings_text("中","Medium"),settings_text("高","High")],
+  @[@(ARK_FOLLOW_PRESET),@0,@1,@2,@3],
+  ^int{return ark_ssr_get();},^(int v){ark_ssr_set(v);})];
+ [rows addObject:settings_row(settings_text("各向异性过滤","Anisotropic filtering"),
+  @[settings_text("跟随预设","Follow preset"),@"1×",@"4×",@"8×",@"16×"],
+  @[@(ARK_FOLLOW_PRESET),@1,@4,@8,@16],
+  ^int{return ark_aniso_get();},^(int v){ark_aniso_set(v);})];
+ [rows addObject:settings_row(settings_text("雾效与体积光束","Fog & light shafts"),
+  @[settings_text("跟随预设","Follow preset"),settings_text("关闭雾与光束","Off (no fog/shafts)"),
+    settings_text("仅开启雾效","Fog only"),settings_text("雾效 + 光束","Fog + light shafts")],
+  @[@(ARK_FOLLOW_PRESET),@0,@1,@2],
+  ^int{return ark_fog_get();},^(int v){ark_fog_set(v);})];
  [rows addObject:settings_row(settings_text("海滩过曝优化（降泛光）","Reduce bloom / overexposure"),nil,nil,
   ^int{return ark_bloom_get();},^(int v){ark_bloom_set(v);})];
+ [rows addObject:settings_row(settings_text("动态模糊","Motion blur"),
+  @[settings_on_off(0),settings_text("低","Low"),settings_text("高","High")],
+  @[@0,@2,@4],
+  ^int{return ark_motion_blur_get();},^(int v){ark_motion_blur_set(v);})];
+ [rows addObject:settings_row(settings_text("纹理流送显存池","Texture streaming pool"),
+  @[settings_text("跟随预设","Follow preset"),@"700 MB",@"1536 MB",@"2048 MB",@"3072 MB",@"4096 MB"],
+  @[@(ARK_FOLLOW_PRESET),@700,@1536,@2048,@3072,@4096],
+  ^int{return ark_tex_pool_get();},^(int v){ark_tex_pool_set(v);})];
 #else
  /* Effects (user 2026-10-30: edge smoothing, stronger AO and anisotropy moved here from the display page) */
  /* Edge smoothing: off, fast (a classic TAA resolve in one compute pass) or MetalFX (its temporal network; on macOS 27 about

@@ -2,7 +2,7 @@
 
 ## Status
 
-The main menu and single-player TheIsland both load and render in 3D: island terrain, vegetation, rocks, ocean/river water, sky, first-person wake-up animation, and the full HUD all render, and the player spawns and survives on solid ground. Mouse clicks on menu buttons are still inactive because `GetTouchScreenState` is stubbed in `runtime/input.c` (keyboard navigation `F/T/H/G` D-Pad, `J` = A, `Return` = Plus works).
+The main menu and single-player TheIsland both load and render in 3D: island terrain, vegetation, rocks, ocean/river water, sky, first-person wake-up animation, and the full HUD all render, and the player spawns and survives on solid ground. All 8 Add-On Content packages mount (Scorched Earth and Genesis Part 2 verified in world), and 设置 → 画面 changes the frame cap, quality preset, render scale, beach exposure and MetalFX upscaling live. Mouse clicks on menu buttons work through the touch screen (`GetTouchScreenState<1>`/`<16>` at 1280x720); press `` ` `` to release the trackpad camera lock. Online/multiplayer is offline-stubbed, and `.bk2` movie playback has no verified record.
 
 ## Where the folder comes from
 
@@ -162,3 +162,48 @@ The base pass does submit meshes: 23226, 18720 and 62580 vertices into the 1344�
   - Generalized `pak_fs.c` to index all 9 paks (`ShooterGame-Switch.pak` + all 8 DLC `.pak`s: 221,334 paths total), parsing each pak's footer compression method table and mount prefix (`../../../ShooterGame/` → `ShooterGame/`), prioritizing base v2.0.15 `src 0` on duplicate paths, raising `PAK_MAX` to 1 GiB / 65536 blocks, and switching lookups to case-insensitive `strcasecmp`/`strncasecmp`.
   - Added `runtime_aoc_pak_count()` / `runtime_aoc_pak_info()` and pak-backed fallback in `runtime/ark_aoc.c` so `aoc0:/AssetRegistry.bin`..`aoc7:/AssetRegistry.bin` resolve directly.
 - **Verification.** Rebuilt `build/ark-native` (exit 0); live test selected **焦土 (Scorched Earth)**, clicked `开始单人游戏`, enumerated all 158 sublevels in `ShooterGame/Content/Maps/ScorchedEarth/`, and entered the 3D world (`[world] entered at frame 3705` / `frame 2159`) with 0 fatal errors and 0 GPU errors.
+
+### 2026-12-09: P0–P1 hygiene, reproducible DLC extraction, streaming `pak_fs`, lock-free small-block `ue_malloc`, and ARK shader list
+
+- **CI hygiene & cleanup (`tests/test_no_game_content.py`, `tools/translator_changes.json`, `Makefile`, `assets/`, `README.md`, `PORTING-PLAN.md`).**
+  - Removed unused TOTK leftovers (`games/ark/ios/`, `games/ark/prebuilt/ios-arm64/` 36 MB, `assets/mac-v143-smoke-points.tsv`, `assets/ui_pack_keys_v143.tsv`, `assets/rewritten-words/`).
+  - Registered `games/ark/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m` in `BIG_FILES` and `games/ark/prebuilt/macos-arm64/totk_xlate` in `tools/translator_changes.json`.
+  - Replaced hardcoded local `/Volumes/...` `ROM` path and `v0` targets in `Makefile` with `VER ?= v1114112` and added `scripts/extract_ark_aoc.py` (`make extract-aoc`) to extract all 8 `PublicData` DLC NCAs into `DMROMFS1` `.img` files directly from XCI/NSP.
+  - Replaced the 31.8 MB TOTK `assets/shader_list.tsv` with an ARK-only list generated from `build/shader-cache/` (`865` shaders over `48` bind states, 126 KB) and updated `games/ark/README.md`, `PORTING-PLAN.md`, and root `README.md`.
+- **I/O & allocator performance (`runtime/pak_fs.c`, `runtime/romfs.c`, `runtime/fs_host.h`, `runtime/ue_malloc.c`).**
+  - `pak_fs.c`: queried base `ShooterGame-Switch.pak` size dynamically via `runtime_romfs_loose_size()` (removed hardcoded `7540668556ull`), replaced global `oodle_mu` with `pthread_once` + per-thread 4 MiB TLS scratch for parallel Oodle decompression, added chunked `PakStream` (4-slot LRU block cache + zero-copy `pread` for uncompressed files) wired into `romfs.c` to eliminate 300+ MB open-time decompression spikes, and switched `runtime_pak_list()` to `O(log N)` binary-search prefix lookup.
+  - `ue_malloc.c`: moved small allocations (`< 16 KiB`) and the per-thread deferred-free ring onto a completely lock-free fast path backed by macOS `posix_memalign` + `malloc_size()`, keeping the global mutex and page hash table exclusively for `>= 16 KiB` `mmap` blocks (`MapMemory` / Wwise 64 KiB masking).
+- **Verification.** `make -C games/ark build/ark-native probe-input probe-input-file` exited 0; `python3 -m unittest tests/test_no_game_content.py tests/test_translator_changes.py` passed 13/13; 12 s live boot smoke test mounted all 8 DLCs (`221334 paths (9 paks)`), initialized TLS parallel Oodle, applied live CVars, and reached `first presented frame` in `1.034 s` with 0 errors.
+
+### 2026-12-09: P2-1 self-contained `ARK Survival Evolved.app` packager and MNG Launcher integration
+
+- **Packager & Launcher build (`scripts/package_app.py`, `build.py`, `Makefile`).**
+  - Added `scripts/package_app.py` (`make app`) to assemble a self-contained `ARK Survival Evolved.app` (APFS copy-on-write cloning of `ark-native`, rewritten modules, `game-data`, `totk_xlate`, embedded `romfs.bin` or `--external-romfs`, all 8 `aoc/*.img` DLCs, `.icns` icon via `iconutil`, `LSSupportsGameMode=false`, designated bundle-ID ad-hoc signing `org.macnativegames.ark`, and `--check` verification).
+  - Added `games/ark/build.py` conforming to `tools/port_app/adapter.py` so MNG Launcher can build ARK end-to-end.
+- **MNG Launcher registration (`tools/builder/`, `tools/builder_jobs/`, `launcher/`).**
+  - Registered `ark` in `tools/builder/{games,saves,storage,gui_controls_table}.py`, `tools/builder_jobs/{build_job,classify,installed,tab_controls}.py`, `launcher/Sources/MNGBuilder/{GameStrings,Model,Strings}.swift`, and `launcher/tests/test_porting_contract.py` with `controls`, `storage`, and `saves` pages and DLC support.
+- **Verification.** `package_app.py` produced `games/ark/build/ARK Survival Evolved.app` (version `2.0.15`, 8 DLC packs, `codesign` `org.macnativegames.ark`, `--check` OK); `test_no_game_content.py` + `test_translator_changes.py` (13/13) and `launcher/tests/test_porting_contract.py` (13/13) all passed; live launch of the packaged `.app` verified the embedded 7.89 GB RomFS SHA-256, mounted all 8 DLCs (`221334 paths (9 paks)`), and reached `first presented frame` with 0 errors.
+
+### 2026-12-09: Deduplicated live FPS cap (default 60) & live Hor+ dynamic aspect ratio (`16:9 / 16:10 / 21:9 / 32:9`)
+
+- **FPS cap cleanup (`runtime/settings_game.h`).**
+  - Removed the duplicate host `锁帧` row under `GAME_ARK` and kept only `游戏帧率上限（实时生效）` (default `60` fps in `ark_graphics.c`); prevented `settings_restore_begin()` from restoring legacy `lock-XX` into `nvn_fps_lock_set` under `GAME_ARK`.
+- **Live Hor+ dynamic aspect ratio (`runtime/game_patches.c`).**
+  - Added `ark_aspect_install()` hooking UE 4.26.2 `FMinimalViewInfo::CalculateProjectionMatrixGivenView` (`main+0x28a7d20`, `str s2, [x19, #0x50]`, verified original word `0xbd005262`) via a 48-byte RX stub at `main+0x41c9fa0` that scales `M[0][0]` by `(16/9) / target_aspect` while preserving vertical FOV (Hor+).
+  - Unlocks the `画面比例` row in `设置 → 画面` (`16:9 / 16:10 / 21:9 / 32:9` + `TOTK_ASPECT`), immediately updating 3D projection, Metal present viewport, and window aspect ratio with persistence in `graphics-aspect.txt`.
+- **Verification.** Rebuilt `build/ark-native` (exit 0); live smoke test with `TOTK_ASPECT=21:9` logged `[totk] aspect ratio 2.3333`, `[ark] dynamic aspect ratio patch installed at main+0x28a7d20 (stub main+0x41c9fa0)`, `fps=60`, and reached `first presented frame` in `1.077 s` with 0 errors.
+
+### 2026-12-09: Extended live Effects settings & full 57,812-shader corpus extraction + pre-translation / pipeline precompilation
+
+- **Extended live Effects menu (`runtime/ark_graphics.h`, `runtime/ark_graphics.c`, `runtime/settings_game.h`).**
+  - Added 10 live, persisted, preset-overriding UE4 CVar controls to `设置 → 画面效果` (`-1` = follow preset, all wired to `恢复默认`): `阴影质量与分辨率`, `视距与模型细节`, `植被与草地密度`, `抗锯齿（TAA）`, `环境光遮蔽（SSAO）`, `屏幕空间反射（SSR）`, `各向异性过滤`, `雾效与体积光束`, `动态模糊`, and `纹理流送显存池`.
+- **Full NVN1 shader corpus extraction & precompilation (`runtime/pak_fs.c`, `runtime/loader.c`, `third_party/d2r_gfx/gfx/nvn/nvn_mtl.m`).**
+  - Added `extract-shaders <corpus.bin>` to `ark-native`: scans `.bin`/`.uexp` files on 8 threads via TLS parallel Oodle, decodes UE 4.26.2 LZ4 `"LSLG"` shader blocks, extracts NVN1 `(control, code)` pairs, deduplicates by runtime SHA-256 key, and writes `NS2SHC01`. Extracted **57,812 unique shaders** across base + all 8 DLC paks (`VS=16,659`, `FS=40,522`, `GS=3`, `CS=628`; **99.86%** cryptographic overlap with live observed cache, 1,395/1,397).
+  - Enabled NVN1 support in `nvn_mtl.m` `runtime_shader_seed()` under `GAME_ARK` and pre-translated **57,809 / 57,809 (100%)** non-variant shaders + **1,384 / 1,384 (100%)** listed variants in 208 s (`TOTK_SEED_DEPTH_MODE=zero`).
+  - Precompiled **1,991 / 2,006** observed Metal pipelines into 385 `.metalarchive` files and synced the entire pre-translated/precompiled cache into `~/Library/Application Support/MacNativeGames/ARK/shader-cache/rt-totk-native-v9-unverified/`.
+- **Verification.** Live boot confirmed `[ark-gfx] applied live CVars: fps=60 quality=2 scale=100% bloom=1 sh=-1 vd=-1 fol=-1 aa=-1 ao=-1 ssr=-1 aniso=-1 mb=0 fog=-1 pool=-1 mfx_up=0`, loaded precompiled `.metalarchive` pipelines, and reached `first presented frame` with 0 errors.
+### 2026-12-09: map smoke runs
+
+- **TheIsland.** 21,900 presented frames; `[world] entered at frame 14243`; walked and rotated the camera; the window closed and the guest shut down gracefully (`/tmp/ark_ti.log`, screenshots `/tmp/ark_ti/ti_stand.png`, `/tmp/ark_ti/ti_walk.png`).
+- **Genesis Part 2.** 12,000 presented frames; `[world] entered at frame 6638`; the window closed and the guest shut down gracefully (`/tmp/ark_g2.log`, screenshots `/tmp/ark_g2/g_idle*.png`). This is the second DLC map entered in world after Scorched Earth.
+- **Additional runs.** `ns` entered the world at frame 5621; `vf` and `lk` ran to a graceful close; no `FAIL` in any of the five logs.

@@ -23,6 +23,7 @@
    move can protect those pages without touching the rest of the heap. A per-thread ring of 16 freed
    blocks up to 32 KiB answers TMap::Add, which reads a block it just freed. */
 #include "runtime.h"
+#include <malloc/malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,12 +31,11 @@
 
 #define UE_VT 0x6771cc0u
 #define RING_N 16u
-#define RING_MAX (32u * 1024u)
 #define PAGE 16384u
 
 typedef struct {
     uintptr_t user, raw;
-    uint64_t used, capacity, span; /* span 0: posix_memalign; else the mmap length at raw */
+    uint64_t used, capacity, span; /* always mmap-backed (span > 0) */
     uint32_t live;
 } Block;
 
@@ -45,7 +45,7 @@ typedef struct {
     uint8_t state; /* 0 empty, 1 live, 2 tomb */
 } Slot;
 
-typedef struct { void *p[RING_N]; unsigned n; } Ring;
+typedef struct { void *p[RING_N]; size_t cap[RING_N]; unsigned n; } Ring;
 
 static Block *blocks;
 static uint32_t nblocks, block_cap, *spare, nspare, spare_cap;
@@ -54,7 +54,13 @@ static uint32_t cap, fill;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_key_t ring_key;
 static pthread_once_t ring_once = PTHREAD_ONCE_INIT;
-static void ring_init(void) { if (pthread_key_create(&ring_key, free)) runtime_fail("FMalloc ring"); }
+static void ring_destroy(void *arg) {
+    Ring *r = (Ring *)arg;
+    if (!r) return;
+    for (unsigned i = 0; i < r->n; i++) free(r->p[i]);
+    free(r);
+}
+static void ring_init(void) { if (pthread_key_create(&ring_key, ring_destroy)) runtime_fail("FMalloc ring"); }
 
 static uint32_t mix(uintptr_t key) {
     uint64_t x = (uint64_t)key;
@@ -177,16 +183,21 @@ static int ring_has(Ring *r, void *p) {
 }
 
 static void ring_drop(Ring *r, void *p) {
-    for (unsigned i = 0; i < r->n; i++) if (r->p[i] == p) { r->p[i] = r->p[--r->n]; return; }
+    for (unsigned i = 0; i < r->n; i++) if (r->p[i] == p) {
+        r->n--;
+        r->p[i] = r->p[r->n];
+        r->cap[i] = r->cap[r->n];
+        return;
+    }
 }
 
-/* Drop the oldest ring entry and free it. The lock is held. */
+/* Drop the oldest ring entry and free it (lock-free, small malloc blocks only). */
 static void ring_evict(Ring *r) {
     void *old = r->p[0];
     memmove(r->p, r->p + 1, (RING_N - 1) * sizeof(void *));
+    memmove(r->cap, r->cap + 1, (RING_N - 1) * sizeof(size_t));
     r->n--;
-    uint32_t idx;
-    if (find_block((uintptr_t)old, &idx)) release_idx(idx);
+    free(old);
 }
 
 static uint64_t fit_align(uint32_t ask) {
@@ -194,44 +205,47 @@ static uint64_t fit_align(uint32_t ask) {
     if (a < 16 || (a & (a - 1))) a = 16;
     return a;
 }
+/* TOTK_UE_MALLOC_LOCK=1: diagnostic A/B — route every allocation through the
+   locked mmap-block path (no per-thread lock-free small-block ring). */
+static int ue_malloc_locked(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("TOTK_UE_MALLOC_LOCK"); v = e && !strcmp(e, "1"); }
+    return v;
+}
 
-static void *create_block(uint64_t size, uint64_t align) {
-    uintptr_t raw = 0; uint64_t span = 0; void *user = NULL;
+static void *create_mmap_block(uint64_t size, uint64_t align) {
     if (size >= 0x10000 && align < 0x10000) align = 0x10000;
     if (!size) size = 16;
-    if (size >= PAGE || align >= PAGE) {
-        uint64_t span_n = (size + align + PAGE + (PAGE - 1)) & ~(uint64_t)(PAGE - 1);
-        void *map = mmap(NULL, (size_t)span_n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        if (map == MAP_FAILED) return NULL;
-        uintptr_t u = ((uintptr_t)map + align - 1) & ~(align - 1);
-        if (u + size > (uintptr_t)map + span_n) { munmap(map, (size_t)span_n); return NULL; }
-        raw = (uintptr_t)map; span = span_n; user = (void *)u;
-    } else {
-        if (posix_memalign(&user, (size_t)align, (size_t)size)) return NULL;
-        raw = (uintptr_t)user;
-    }
+    uint64_t span_n = (size + align + PAGE + (PAGE - 1)) & ~(uint64_t)(PAGE - 1);
+    void *map = mmap(NULL, (size_t)span_n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (map == MAP_FAILED) return NULL;
+    uintptr_t u = ((uintptr_t)map + align - 1) & ~(align - 1);
+    if (u + size > (uintptr_t)map + span_n) { munmap(map, (size_t)span_n); return NULL; }
     uint32_t idx = new_block();
-    blocks[idx] = (Block){(uintptr_t)user, raw, size, size, span, 1};
+    blocks[idx] = (Block){u, (uintptr_t)map, size, size, span_n, 1};
     index_block(idx);
-    return user;
+    return (void *)u;
 }
 
 static void *ue_malloc(void *self, uint64_t size, uint32_t align_ask) {
     (void)self;
     uint64_t align = fit_align(align_ask), need = size ? size : 16;
-    Ring *r = get_ring();
-    pthread_mutex_lock(&lock);
-    for (unsigned i = 0; i < r->n; i++) {
-        uint32_t idx;
-        if (!find_block((uintptr_t)r->p[i], &idx)) continue;
-        Block *b = &blocks[idx];
-        if (b->capacity < need || (b->user & (align - 1))) continue;
-        void *p = r->p[i]; r->p[i] = r->p[--r->n];
-        b->used = need;
-        pthread_mutex_unlock(&lock);
+    if (need < PAGE && align < PAGE && !ue_malloc_locked()) {
+        Ring *r = get_ring();
+        for (unsigned i = 0; i < r->n; i++) {
+            if (r->cap[i] < need || ((uintptr_t)r->p[i] & (align - 1))) continue;
+            void *p = r->p[i];
+            r->n--;
+            r->p[i] = r->p[r->n];
+            r->cap[i] = r->cap[r->n];
+            return p;
+        }
+        void *p = NULL;
+        if (posix_memalign(&p, (size_t)align, (size_t)need) != 0) return NULL;
         return p;
     }
-    void *p = create_block(size, align);
+    pthread_mutex_lock(&lock);
+    void *p = create_mmap_block(need, align);
     pthread_mutex_unlock(&lock);
     return p;
 }
@@ -239,20 +253,19 @@ static void *ue_malloc(void *self, uint64_t size, uint32_t align_ask) {
 static void ue_free(void *self, void *ptr) {
     (void)self;
     if (!ptr) return;
-    Ring *r = get_ring();
-    pthread_mutex_lock(&lock);
-    uint32_t idx;
-    if (!find_block((uintptr_t)ptr, &idx)) { pthread_mutex_unlock(&lock); return; }
-    Block *b = &blocks[idx];
-    void *base = (void *)b->user;
-    if (ring_has(r, base)) { pthread_mutex_unlock(&lock); return; }
-    if (!b->span && b->capacity <= RING_MAX) {
+    size_t msz = malloc_size(ptr);
+    if (msz) {
+        Ring *r = get_ring();
+        if (ring_has(r, ptr)) return;
         if (r->n == RING_N) ring_evict(r);
-        r->p[r->n++] = base;
-        pthread_mutex_unlock(&lock);
+        r->p[r->n] = ptr;
+        r->cap[r->n] = msz;
+        r->n++;
         return;
     }
-    release_idx(idx);
+    pthread_mutex_lock(&lock);
+    uint32_t idx;
+    if (find_block((uintptr_t)ptr, &idx)) release_idx(idx);
     pthread_mutex_unlock(&lock);
 }
 
@@ -261,12 +274,21 @@ static void *ue_realloc(void *self, void *ptr, uint64_t size, uint32_t align_ask
     if (!ptr) return ue_malloc(NULL, size, align_ask);
     if (!size) { ue_free(NULL, ptr); return NULL; }
     uint64_t align = fit_align(align_ask);
-    Ring *r = get_ring();
+    size_t msz = malloc_size(ptr);
+    if (msz) {
+        Ring *r = get_ring();
+        ring_drop(r, ptr);
+        if (size <= msz && !((uintptr_t)ptr & (align - 1))) return ptr;
+        void *next = ue_malloc(NULL, size, align_ask);
+        if (!next) return NULL;
+        memcpy(next, ptr, msz < size ? msz : (size_t)size);
+        ue_free(NULL, ptr);
+        return next;
+    }
     pthread_mutex_lock(&lock);
     uint32_t idx;
     if (!find_block((uintptr_t)ptr, &idx)) { pthread_mutex_unlock(&lock); return NULL; }
     Block *b = &blocks[idx];
-    ring_drop(r, (void *)b->user);
     if (size <= b->capacity && !(b->user & (align - 1))) {
         b->used = size;
         void *same = (void *)b->user;
@@ -294,6 +316,11 @@ static uint64_t ue_quantize(void *self, uint64_t size, uint32_t align_ask) {
 static int ue_getsize(void *self, void *ptr, uint64_t *out) {
     (void)self;
     if (!ptr) return 0;
+    size_t msz = malloc_size(ptr);
+    if (msz) {
+        if (out) *out = msz;
+        return 1;
+    }
     pthread_mutex_lock(&lock);
     uint32_t idx; int ok = find_block((uintptr_t)ptr, &idx);
     if (ok && out) *out = blocks[idx].capacity;
@@ -304,9 +331,8 @@ static int ue_getsize(void *self, void *ptr, uint64_t *out) {
 static void ue_trim(void *self, uint32_t flush) {
     (void)self; (void)flush;
     Ring *r = get_ring();
-    pthread_mutex_lock(&lock);
-    while (r->n) ring_evict(r);
-    pthread_mutex_unlock(&lock);
+    for (unsigned i = 0; i < r->n; i++) free(r->p[i]);
+    r->n = 0;
 }
 
 static void ue_nop(void *self) { (void)self; }

@@ -314,8 +314,23 @@ static const char synth_uproject[] =
 static int synth_path(const char *p) {return p&&!strcmp(p,"ShooterGame/ShooterGame.uproject");}
 #define SYNTH_HANDLE 0xfffffffeULL
 #define PAK_MARK 0xfffffffdULL
-static uint8_t *pak_data[NH];
+static PakStream *pak_stream[NH];
 static uint64_t pak_size[NH];
+static uint8_t *pak_whole[NH];
+/* TOTK_PAK_STREAM=0: diagnostic A/B — serve pak files from a whole-file buffer
+   (runtime_pak_load) instead of the chunked PakStream, to isolate streaming reads. */
+static int pak_no_stream(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("TOTK_PAK_STREAM"); v = e && !strcmp(e, "0"); }
+    return v;
+}
+/* TOTK_PAK_VERIFY=1: keep a whole-file reference buffer alongside the stream and
+   compare every served read against it, logging the first divergent byte. */
+static int pak_verify(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("TOTK_PAK_VERIFY"); v = e && !strcmp(e, "1"); }
+    return v;
+}
 static int handle_mark(uint64_t h,uint64_t mark) {
  if(h<=0x100000000ULL||h>=0x100000000ULL+NH)return 0;
  pthread_mutex_lock(&lock);uint64_t i=handles[h-0x100000000ULL];pthread_mutex_unlock(&lock);return i==mark;
@@ -327,6 +342,10 @@ static uint64_t file_index(const char *p) {
  uint64_t i=lower(p);if(i<file_count&&!strcmp(p,entry_name(entry(i))))return i;
  size_t lo=0,hi=nadded;while(lo<hi){size_t m=lo+(hi-lo)/2;if(strcmp(added[m],p)<0)lo=m+1;else hi=m;}
  return lo<nadded&&!strcmp(added[lo],p)?file_count+lo:UINT64_MAX;
+}
+int runtime_romfs_loose_size(const char *rel,uint64_t *out) {
+ runtime_fs_init();uint64_t i=file_index(rel);if(i==UINT64_MAX||i>=file_count||!out)return -1;
+ *out=entry(i).size;return 0;
 }
 int runtime_romfs_loose_pread(const char *rel,uint64_t off,void *buf,uint64_t n) {
  runtime_fs_init();uint64_t i=file_index(rel);if(i==UINT64_MAX||i>=file_count||!buf)return -1;Entry e=entry(i);if(off>e.size||n>e.size-off)return -1;
@@ -430,7 +449,7 @@ unsigned runtime_romfs_open(uint64_t *out,const char *path,int mode) {
  if(synth_path(p)){pthread_mutex_lock(&lock);for(unsigned j=1;j<NH;j++)if(!handles[j]){handles[j]=SYNTH_HANDLE;handle_ovl[j]=0;handle_fd[j]=-1;*out=0x100000000ULL+j;pthread_mutex_unlock(&lock);fprintf(stderr,"[ark] RomFS has no ShooterGame.uproject; serving a 4.26 project descriptor\n");return 0;}pthread_mutex_unlock(&lock);runtime_fail("file handle table full");}
  uint64_t i=file_index(p);
 #ifdef GAME_ARK
- if(i==UINT64_MAX&&runtime_pak_kind(p)==1){uint8_t *data=NULL;uint64_t sz=0;if(runtime_pak_load(p,&data,&sz)){fprintf(stderr,"[ark] pak load failed for %s\n",p);return NOT_FOUND;}pthread_mutex_lock(&lock);for(unsigned j=1;j<NH;j++)if(!handles[j]){handles[j]=PAK_MARK;pak_data[j]=data;pak_size[j]=sz;*out=0x100000000ULL+j;pthread_mutex_unlock(&lock);return 0;}pthread_mutex_unlock(&lock);free(data);runtime_fail("file handle table full");}
+ if(i==UINT64_MAX&&runtime_pak_kind(p)==1){uint64_t sz=0;PakStream *st=NULL;uint8_t *whole=NULL;if(pak_no_stream()||!strcasecmp(p,"ShooterGame/Config/DefaultEngine.ini")){if(runtime_pak_load(p,&whole,&sz)){fprintf(stderr,"[ark] pak load failed for %s\n",p);return NOT_FOUND;}}else{st=runtime_pak_stream_open(p,&sz);if(!st){fprintf(stderr,"[ark] pak stream open failed for %s\n",p);return NOT_FOUND;}if(pak_verify()&&sz>=(1u<<20)){uint8_t *ref=NULL;uint64_t rsz=0;if(runtime_pak_load(p,&ref,&rsz)==0&&rsz==sz)whole=ref;else free(ref);}}pthread_mutex_lock(&lock);for(unsigned j=1;j<NH;j++)if(!handles[j]){handles[j]=PAK_MARK;pak_stream[j]=st;pak_whole[j]=whole;pak_size[j]=sz;*out=0x100000000ULL+j;pthread_mutex_unlock(&lock);return 0;}pthread_mutex_unlock(&lock);if(st)runtime_pak_stream_close(st);free(whole);runtime_fail("file handle table full");}
 #endif
  if(i==UINT64_MAX)return NOT_FOUND;
  uint32_t ov=overlay_slot(i);int fd=-1;
@@ -448,7 +467,7 @@ static void handle_source(uint64_t h,const Entry *e,int *fd,uint64_t *base,uint6
 }
 unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer,uint64_t size) {
  if(handle_synth(h)){if(!out||offset<0)return INVALID;uint64_t fsize=sizeof synth_uproject-1;if((uint64_t)offset>fsize||(!buffer&&size))return INVALID;uint64_t n=size;if(n>fsize-(uint64_t)offset)n=fsize-(uint64_t)offset;if(n){dm_guest_write_prepare(buffer,(size_t)n);memcpy(buffer,synth_uproject+(uint64_t)offset,(size_t)n);}*out=n;return 0;}
- if(handle_pak(h)){if(!out||offset<0)return INVALID;uint64_t slot=h-0x100000000ULL;uint64_t fsize=pak_size[slot];if((uint64_t)offset>fsize||(!buffer&&size))return INVALID;uint64_t n=size;if(n>fsize-(uint64_t)offset)n=fsize-(uint64_t)offset;if(n&&pak_data[slot]){dm_guest_write_prepare(buffer,(size_t)n);memcpy(buffer,pak_data[slot]+(uint64_t)offset,(size_t)n);}*out=n;return 0;}
+ if(handle_pak(h)){if(!out||offset<0)return INVALID;uint64_t slot=h-0x100000000ULL;pthread_mutex_lock(&lock);PakStream *st=pak_stream[slot];uint8_t *whole=pak_whole[slot];uint64_t fsize=pak_size[slot];pthread_mutex_unlock(&lock);if((!st&&!whole)||(uint64_t)offset>fsize||(!buffer&&size))return INVALID;uint64_t n=size;if(n>fsize-(uint64_t)offset)n=fsize-(uint64_t)offset;if(n){dm_guest_write_prepare(buffer,(size_t)n);if(st){if(runtime_pak_stream_read(st,(uint64_t)offset,buffer,n))return INVALID;if(whole&&memcmp(buffer,whole+(uint64_t)offset,(size_t)n)){static int nlog=0;if(nlog<40){nlog++;uint64_t i=0;while(i<n&&((uint8_t*)buffer)[i]==whole[(uint64_t)offset+i])i++;fprintf(stderr,"[pak-verify] MISMATCH slot=%llu off=%llu+%llu n=%llu first=%llu stream=%02x whole=%02x\n",(unsigned long long)slot,(unsigned long long)offset,(unsigned long long)i,(unsigned long long)n,(unsigned long long)i,((uint8_t*)buffer)[i],whole[(uint64_t)offset+i]);}}}else if(whole)memcpy(buffer,whole+(uint64_t)offset,(size_t)n);else return INVALID;}*out=n;return 0;}
  Entry e;if(!out||offset<0||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,fsize;handle_source(h,&e,&fd,&base,&fsize);if((uint64_t)offset>fsize||(!buffer&&size))return INVALID;
  uint64_t n=size;if(n>fsize-(uint64_t)offset)n=fsize-(uint64_t)offset;uint64_t done=0;
  static _Atomic int profile_mode=-1;int profile=atomic_load(&profile_mode);if(profile<0){profile=getenv("TOTK_FS_TIMING")!=NULL;atomic_store(&profile_mode,profile);}uint64_t prep_start=profile?runtime_now_ns():0;
@@ -464,7 +483,7 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {if(handle_synth(h)){if(!out)return INVALID;*out=(int64_t)(sizeof synth_uproject-1);return 0;}if(handle_pak(h)){if(!out)return INVALID;*out=(int64_t)pak_size[h-0x100000000ULL];return 0;}Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {if(handle_pak(h)){uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);free(pak_data[j]);pak_data[j]=NULL;pak_size[j]=0;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);return;}Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {if(handle_pak(h)){uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);PakStream *st=pak_stream[j];uint8_t *whole=pak_whole[j];pak_stream[j]=NULL;pak_whole[j]=NULL;pak_size[j]=0;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(st)runtime_pak_stream_close(st);free(whole);return;}Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  fs_log("type",path?path:"(null)");
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(synth_path(p)||file_index(p)!=UINT64_MAX){*out=1;return 0;}

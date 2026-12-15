@@ -71,7 +71,7 @@ Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `buil
 | Persona 5 Royal | 1.0.2 | Mac | Early: title, menus and the opening casino at the game's 30 fps, as a Mac app; battles and longer saves not tested; built from MNG Launcher | [`games/p5r`](games/p5r/README.md) |
 | The Witcher 3: Wild Hunt | 4.04b | Mac | Bring-up: the first in-engine scene, and gameplay at Kaer Morhen from a save, at 30 fps; no Mac app yet | [`games/w3`](games/w3/README.md) |
 | 明星三缺一 2013 | v0 | Mac | Early: title, menus and a game of mahjong against the AI at 30 fps, as a Mac app | [`games/mj2013`](games/mj2013/README.md) |
-| ARK: Survival Evolved | 2.0.15 (update 1114112) | Mac | Bring-up: identified, rewrite in progress; no Mac app yet | [`games/ark`](games/ark/README.md) |
+| ARK: Survival Evolved | 2.0.15 (update 1114112) | Mac | Playable: TheIsland and Scorched Earth in 3D, all 8 DLCs mounted, live 30–120 fps / quality presets and MetalFX upscaling, PC mouse/keyboard controls, as a Mac app; built from MNG Launcher | [`games/ark`](games/ark/README.md) |
 
 Community ports keep their own runtime, graphics layer and scripts in their folder.
 
@@ -302,7 +302,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 女神异闻录 5 皇家版 | 1.0.2 | Mac | 早期：标题、菜单和开场赌场，游戏原本的 30 帧，有 Mac App；战斗和长时间存读档没测；可在 MNG Launcher 里打包 | [`games/p5r`](games/p5r/README.md) |
 | 巫师 3：狂猎 | 4.04b | Mac | 开发中：第一个引擎内场景，以及读档后在凯尔莫罕游玩，30 帧；还没有 Mac App | [`games/w3`](games/w3/README.md) |
 | 明星三缺一 2013 | v0 | Mac | 早期：标题、菜单和一局对电脑的麻将，30 帧，有 Mac App | [`games/mj2013`](games/mj2013/README.md) |
-| 方舟：生存进化 | 2.0.15（更新 1114112） | Mac | 开工：身份已换，指令改写进行中；还没有 Mac App | [`games/ark`](games/ark/README.md) |
+| 方舟：生存进化 | 2.0.15（更新 1114112） | Mac | 可玩：孤岛与焦土 3D 场景可正常游玩，已挂载全部 8 个 DLC，支持实时 30–120 帧/画质预设与 MetalFX 超分、PC 键鼠操作，有 Mac App；可在 MNG Launcher 里打包 | [`games/ark`](games/ark/README.md) |
 
 社区移植的游戏各自在自己的目录里带一份运行时、图形层和脚本。
 

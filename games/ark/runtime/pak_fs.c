@@ -5,9 +5,10 @@
    OodleLZ_Decompress, called in this process with a caller scratch buffer. */
 #include "fs_host.h"
 #include "runtime.h"
+#include <CommonCrypto/CommonDigest.h>
 #include <errno.h>
-#include <pthread.h>
 #include <stdatomic.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,12 +40,13 @@ static Rec *recs;
 static char *strs;
 static uint32_t nrec, recs_cap, strs_len, strs_cap;
 static const char *sort_strs;
+static int sort_desc;   /* 1: later pak sources (DLCs) win duplicate paths; 0: base-first */
 
 static int rec_cmp(const void *a, const void *b) {
     const Rec *ra = (const Rec *)a, *rb = (const Rec *)b;
     int c = strcasecmp(sort_strs + ra->str, sort_strs + rb->str);
     if (c) return c;
-    return (int)ra->src - (int)rb->src;
+    return sort_desc ? (int)rb->src - (int)ra->src : (int)ra->src - (int)rb->src;
 }
 static int rec_key(const void *key, const void *elem) {
     return strcasecmp(key, sort_strs + ((const Rec *)elem)->str);
@@ -180,10 +182,13 @@ static int load_one_pak(int src_idx) {
     return 0;
 }
 static void load_index(void) {
-    /* Source 0: base ShooterGame-Switch.pak inside RomFS. */
-    srcs[0] = (PakSrc){ .fd = -1, .base = 0, .size = 7540668556ull };
-    nsrcs = 1;
-    load_one_pak(0);
+    /* Source 0: base ShooterGame-Switch.pak inside RomFS (size queried dynamically). */
+    nsrcs = 0;
+    uint64_t base_sz = 0;
+    if (runtime_romfs_loose_size(PAK_REL, &base_sz) == 0 && base_sz > 220) {
+        srcs[0] = (PakSrc){ .fd = -1, .base = 0, .size = base_sz };
+        if (load_one_pak(0) == 0) nsrcs = 1;
+    }
 #ifdef GAME_ARK
     int n_aoc = runtime_aoc_pak_count();
     for (int i = 0; i < n_aoc && nsrcs < PAK_MAX_SRCS; i++) {
@@ -194,8 +199,15 @@ static void load_index(void) {
         }
     }
 #endif
-    sort_strs = strs; qsort(recs, nrec, sizeof *recs, rec_cmp);
-    /* Drop duplicate paths. A file beats a directory; base v2.0.15 pak (src 0) and earlier DLCs win. */
+    sort_strs = strs;
+    /* Base-first is the historical (and card-image) order. ARK_PAK_PRIORITY=dlc selects
+       later-pak-wins for A/B runs; the DLC6 pak carries older duplicates of base maps. */
+    const char *pak_priority = getenv("ARK_PAK_PRIORITY");
+    sort_desc = pak_priority && (!strcasecmp(pak_priority, "dlc") || !strcmp(pak_priority, "1"));
+    fprintf(stderr, "[ark] pak priority: %s\n", sort_desc ? "dlc-first" : "base-first");
+    qsort(recs, nrec, sizeof *recs, rec_cmp);
+    /* Drop duplicate paths. A file beats a directory; the default base-first order keeps
+       src 0, while ARK_PAK_PRIORITY=dlc lets the later DLC copy win for A/B runs. */
     uint32_t w = 0;
     for (uint32_t i = 0; i < nrec; i++) {
         if (w && !strcasecmp(strs + recs[w - 1].str, strs + recs[i].str)) {
@@ -361,8 +373,16 @@ static void patch_default_engine_ini(uint8_t **bufp, uint64_t *lenp) {
         fprintf(stderr, "[ark] DefaultEngine.ini: applied %d physics/streaming overrides (substepping=1, ccd=1, max_dt=0.016667, async_limit=20ms)\n", hits);
     }
 }
-int runtime_pak_load(const char *rel, uint8_t **out, uint64_t *size) {
-    Rec *r = find_rec(rel); if (!r || r->dir || !out || !size || r->src >= nsrcs) return -1;
+typedef struct {
+    const PakSrc *s;
+    uint64_t offset;
+    uint64_t uncompressed;
+    uint32_t comp_slot;
+    uint32_t comp;
+} PakMeta;
+
+static int parse_pak_meta(const Rec *r, PakMeta *m) {
+    if (!r || r->dir || r->src >= nsrcs) return -1;
     const PakSrc *s = &srcs[r->src];
     const uint8_t *encoded = s->encoded;
     uint32_t encoded_size = s->encoded_size;
@@ -373,53 +393,178 @@ int runtime_pak_load(const char *rel, uint8_t **out, uint64_t *size) {
     uint32_t off32 = flags >> 31, un32 = (flags >> 30) & 1, sz32 = (flags >> 29) & 1;
     if ((flags & 0x3f) == 0x3f) q += 4;
     if (q + (off32 ? 4 : 8) + (un32 ? 4 : 8) > encoded_size) return -1;
-    uint64_t offset, uncompressed, compressed;
+    uint64_t offset, uncompressed;
     if (off32) { uint32_t v; memcpy(&v, encoded + q, 4); offset = v; q += 4; } else { memcpy(&offset, encoded + q, 8); q += 8; }
     if (un32) { uint32_t v; memcpy(&v, encoded + q, 4); uncompressed = v; q += 4; } else { memcpy(&uncompressed, encoded + q, 8); q += 8; }
     if (comp_slot) {
         if (q + (sz32 ? 4 : 8) > encoded_size) return -1;
-        if (sz32) { uint32_t v; memcpy(&v, encoded + q, 4); compressed = v; q += 4; } else { memcpy(&compressed, encoded + q, 8); q += 8; }
-    } else compressed = uncompressed;
-    if (uncompressed > PAK_MAX) { fprintf(stderr, "[ark] pak file %s is %llu bytes\n", rel, (unsigned long long)uncompressed); return -1; }
-    if (!uncompressed) { *out = NULL; *size = 0; return 0; }
-    if (comp_slot && comp != COMP_ZLIB && comp != COMP_OODLE) { fprintf(stderr, "[ark] pak file %s compression slot %u\n", rel, comp_slot); return -1; }
-    uint8_t *data = malloc(uncompressed); if (!data) return -1;
-    if (!comp_slot) {
-        if (pread_src(s, offset + 53, data, uncompressed)) { free(data); return -1; }
+    }
+    if (uncompressed > PAK_MAX) return -1;
+    if (comp_slot && comp != COMP_ZLIB && comp != COMP_OODLE) return -1;
+    *m = (PakMeta){ s, offset, uncompressed, comp_slot, comp };
+    return 0;
+}
+
+int runtime_pak_load(const char *rel, uint8_t **out, uint64_t *size) {
+    Rec *r = find_rec(rel);
+    PakMeta m;
+    if (!out || !size || parse_pak_meta(r, &m) != 0) return -1;
+    if (!m.uncompressed) { *out = NULL; *size = 0; return 0; }
+    uint8_t *data = malloc((size_t)m.uncompressed); if (!data) return -1;
+    if (!m.comp_slot) {
+        if (pread_src(m.s, m.offset + 53, data, m.uncompressed)) { free(data); return -1; }
     } else {
-        uint8_t top[56]; if (pread_src(s, offset, top, sizeof top)) { free(data); return -1; }
+        uint8_t top[56]; if (pread_src(m.s, m.offset, top, sizeof top)) { free(data); return -1; }
         uint32_t nb; memcpy(&nb, top + 48, 4);
         if (!nb || nb > 65536) { free(data); return -1; }
         uint32_t table = 52 + nb * 16 + 5;
-        uint8_t *hdr = malloc(table); if (!hdr || pread_src(s, offset, hdr, table)) { free(hdr); free(data); return -1; }
+        uint8_t *hdr = malloc(table); if (!hdr || pread_src(m.s, m.offset, hdr, table)) { free(hdr); free(data); return -1; }
         uint32_t block_size; memcpy(&block_size, hdr + 52 + nb * 16 + 1, 4);
         uint64_t filled = 0;
-        uint8_t *src = NULL;
-        uint32_t src_cap = 0;
+        uint8_t *src = NULL; uint32_t src_cap = 0;
         for (uint32_t i = 0; i < nb; i++) {
             uint64_t a, b; memcpy(&a, hdr + 52 + i * 16, 8); memcpy(&b, hdr + 60 + i * 16, 8);
-            if (b < a || b - a > PAK_MAX || filled >= uncompressed) { free(src); free(hdr); free(data); return -1; }
+            if (b < a || b - a > PAK_MAX || filled >= m.uncompressed) { free(src); free(hdr); free(data); return -1; }
             uint32_t cn = (uint32_t)(b - a);
-            uint32_t expect = (uint32_t)(uncompressed - filled);
+            uint32_t expect = (uint32_t)(m.uncompressed - filled);
             if (block_size && expect > block_size) expect = block_size;
             if (cn > src_cap) {
                 uint8_t *ns = realloc(src, cn);
                 if (!ns) { free(src); free(hdr); free(data); return -1; }
                 src = ns; src_cap = cn;
             }
-            int bad = pread_src(s, offset + a, src, cn) || (comp == COMP_OODLE ? inflate_oodle(src, cn, data + filled, expect) : inflate_zlib(src, cn, data + filled, expect));
+            int bad = pread_src(m.s, m.offset + a, src, cn) || (m.comp == COMP_OODLE ? inflate_oodle(src, cn, data + filled, expect) : inflate_zlib(src, cn, data + filled, expect));
             if (bad) { free(src); free(hdr); free(data); return -1; }
             filled += expect;
         }
-        free(src);
+        free(src); free(hdr);
+        if (filled != m.uncompressed) { free(data); return -1; }
+    }
+    if (!strcasecmp(rel, "ShooterGame/Config/DefaultEngine.ini"))
+        patch_default_engine_ini(&data, &m.uncompressed);
+    *out = data; *size = m.uncompressed; return 0;
+}
+
+/* Streaming chunked reader: avoids decompressing multi-hundred-MB .uexp/.ubulk files on open. */
+#define PAK_CACHE_SLOTS 4u
+typedef struct { uint64_t a, b; } PakBlock;
+struct PakStream {
+    PakMeta m;
+    uint32_t nb;
+    uint32_t block_size;
+    PakBlock *blocks;
+    pthread_mutex_t mu;
+    uint8_t *comp_buf;
+    uint32_t comp_cap;
+    uint8_t *cache_data[PAK_CACHE_SLOTS];
+    uint32_t cache_blk[PAK_CACHE_SLOTS];
+    uint32_t cache_len[PAK_CACHE_SLOTS];
+    uint32_t cache_age[PAK_CACHE_SLOTS];
+    uint32_t clock;
+};
+
+PakStream *runtime_pak_stream_open(const char *rel, uint64_t *size) {
+    Rec *r = find_rec(rel);
+    PakMeta m;
+    if (!size || parse_pak_meta(r, &m) != 0) return NULL;
+    PakStream *st = calloc(1, sizeof *st);
+    if (!st) return NULL;
+    st->m = m;
+    pthread_mutex_init(&st->mu, NULL);
+    for (unsigned i = 0; i < PAK_CACHE_SLOTS; i++) st->cache_blk[i] = UINT32_MAX;
+    if (m.comp_slot && m.uncompressed) {
+        uint8_t top[56];
+        if (pread_src(m.s, m.offset, top, sizeof top)) { pthread_mutex_destroy(&st->mu); free(st); return NULL; }
+        uint32_t nb; memcpy(&nb, top + 48, 4);
+        if (!nb || nb > 65536) { pthread_mutex_destroy(&st->mu); free(st); return NULL; }
+        uint32_t table = 52 + nb * 16 + 5;
+        uint8_t *hdr = malloc(table);
+        if (!hdr || pread_src(m.s, m.offset, hdr, table)) { free(hdr); pthread_mutex_destroy(&st->mu); free(st); return NULL; }
+        uint32_t bsz; memcpy(&bsz, hdr + 52 + nb * 16 + 1, 4);
+        if (!bsz) {
+            if (nb == 1 && m.uncompressed <= UINT32_MAX) bsz = (uint32_t)m.uncompressed;
+            else { free(hdr); pthread_mutex_destroy(&st->mu); free(st); return NULL; }
+        }
+        PakBlock *blks = malloc((size_t)nb * sizeof *blks);
+        if (!blks) { free(hdr); pthread_mutex_destroy(&st->mu); free(st); return NULL; }
+        for (uint32_t i = 0; i < nb; i++) {
+            memcpy(&blks[i].a, hdr + 52 + i * 16, 8);
+            memcpy(&blks[i].b, hdr + 60 + i * 16, 8);
+            if (blks[i].b < blks[i].a || blks[i].b - blks[i].a > PAK_MAX) {
+                free(blks); free(hdr); pthread_mutex_destroy(&st->mu); free(st); return NULL;
+            }
+        }
         free(hdr);
-        if (filled != uncompressed) { free(data); return -1; }
-        (void)compressed;
+        st->nb = nb;
+        st->block_size = bsz;
+        st->blocks = blks;
     }
-    if (!strcasecmp(rel, "ShooterGame/Config/DefaultEngine.ini")) {
-        patch_default_engine_ini(&data, &uncompressed);
+    *size = m.uncompressed;
+    return st;
+}
+
+int runtime_pak_stream_read(PakStream *st, uint64_t off, void *buf, uint64_t n) {
+    if (!st || off > st->m.uncompressed || n > st->m.uncompressed - off) return -1;
+    if (!n) return 0;
+    if (!st->m.comp_slot) return pread_src(st->m.s, st->m.offset + 53 + off, buf, n);
+    pthread_mutex_lock(&st->mu);
+    uint64_t done = 0;
+    while (done < n) {
+        uint64_t cur = off + done;
+        uint32_t bi = (uint32_t)(cur / st->block_size);
+        uint32_t boff = (uint32_t)(cur % st->block_size);
+        if (bi >= st->nb) { pthread_mutex_unlock(&st->mu); return -1; }
+        unsigned slot = PAK_CACHE_SLOTS;
+        for (unsigned k = 0; k < PAK_CACHE_SLOTS; k++) {
+            if (st->cache_blk[k] == bi) { slot = k; break; }
+        }
+        if (slot == PAK_CACHE_SLOTS) {
+            /* Pick empty or LRU slot. */
+            slot = 0;
+            for (unsigned k = 1; k < PAK_CACHE_SLOTS; k++) {
+                if (st->cache_blk[k] == UINT32_MAX) { slot = k; break; }
+                if (st->cache_blk[slot] != UINT32_MAX && st->cache_age[k] < st->cache_age[slot]) slot = k;
+            }
+            uint64_t blk_start = (uint64_t)bi * st->block_size;
+            uint32_t expect = (uint32_t)(st->m.uncompressed - blk_start);
+            if (expect > st->block_size) expect = st->block_size;
+            if (!st->cache_data[slot]) {
+                st->cache_data[slot] = malloc(st->block_size);
+                if (!st->cache_data[slot]) { pthread_mutex_unlock(&st->mu); return -1; }
+            }
+            uint32_t cn = (uint32_t)(st->blocks[bi].b - st->blocks[bi].a);
+            if (cn > st->comp_cap) {
+                uint8_t *nc = realloc(st->comp_buf, cn);
+                if (!nc) { pthread_mutex_unlock(&st->mu); return -1; }
+                st->comp_buf = nc; st->comp_cap = cn;
+            }
+            int bad = pread_src(st->m.s, st->m.offset + st->blocks[bi].a, st->comp_buf, cn) ||
+                      (st->m.comp == COMP_OODLE
+                           ? inflate_oodle(st->comp_buf, cn, st->cache_data[slot], expect)
+                           : inflate_zlib(st->comp_buf, cn, st->cache_data[slot], expect));
+            if (bad) { st->cache_blk[slot] = UINT32_MAX; pthread_mutex_unlock(&st->mu); return -1; }
+            st->cache_blk[slot] = bi;
+            st->cache_len[slot] = expect;
+        }
+        st->cache_age[slot] = ++st->clock;
+        if (boff >= st->cache_len[slot]) { pthread_mutex_unlock(&st->mu); return -1; }
+        uint32_t avail = st->cache_len[slot] - boff;
+        uint64_t take = n - done;
+        if (take > avail) take = avail;
+        memcpy((uint8_t *)buf + done, st->cache_data[slot] + boff, (size_t)take);
+        done += take;
     }
-    *out = data; *size = uncompressed; return 0;
+    pthread_mutex_unlock(&st->mu);
+    return 0;
+}
+
+void runtime_pak_stream_close(PakStream *st) {
+    if (!st) return;
+    for (unsigned i = 0; i < PAK_CACHE_SLOTS; i++) free(st->cache_data[i]);
+    free(st->comp_buf);
+    free(st->blocks);
+    pthread_mutex_destroy(&st->mu);
+    free(st);
 }
 
 unsigned runtime_pak_list(const char *dir, int (*emit)(void *, const char *, int, int64_t), void *ctx) {
@@ -430,9 +575,19 @@ unsigned runtime_pak_list(const char *dir, int (*emit)(void *, const char *, int
     if (dl && snprintf(prefix, sizeof prefix, "%.*s/", (int)dl, dir) >= (int)sizeof prefix) return 0;
     const char *pre = dl ? prefix : "";
     size_t pl = strlen(pre);
-    for (uint32_t i = 0; i < nrec; i++) {
+    uint32_t start = 0;
+    if (pl) {
+        uint32_t lo = 0, hi = nrec;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            if (strncasecmp(strs + recs[mid].str, pre, pl) < 0) lo = mid + 1;
+            else hi = mid;
+        }
+        start = lo;
+    }
+    for (uint32_t i = start; i < nrec; i++) {
         const char *path = strs + recs[i].str;
-        if (strncasecmp(path, pre, pl)) continue;
+        if (pl && strncasecmp(path, pre, pl) != 0) break;
         const char *rest = path + pl;
         if (!*rest || strchr(rest, '/')) continue;
         uint64_t sz = 0;
@@ -448,3 +603,246 @@ unsigned runtime_pak_list(const char *dir, int (*emit)(void *, const char *, int
     }
     return 0;
 }
+
+#ifdef GAME_ARK
+/* Parallel NVN1 shader extractor: scans base ShooterGame-Switch.pak (GlobalShaderCache + all .uexp)
+   using native TLS parallel Oodle, extracts every unique (control, code) pair matching NVN1 magic
+   (0x98761234 + 0x12345678/0x12345679), deduplicates by exact runtime SHA-256 key, and writes NS2SHC01. */
+typedef struct {
+    uint8_t key[32];
+    uint8_t used;
+} ShKeySlot;
+
+typedef struct {
+    FILE *fp;
+    pthread_mutex_t mu;
+    ShKeySlot *ht;
+    uint32_t ht_cap, ht_cnt;
+    uint32_t written;
+    uint32_t by_stage[6];
+    _Atomic uint32_t next_idx;
+    _Atomic uint32_t files_done;
+    uint32_t *targets;
+    uint32_t ntargets;
+} ExtractCtx;
+
+static int sh_ht_insert(ExtractCtx *c, const uint8_t key[32]) {
+    if (!c->ht || (c->ht_cnt + 1) * 10 > c->ht_cap * 7) {
+        uint32_t ncap = c->ht_cap ? c->ht_cap * 2 : 16384;
+        ShKeySlot *nht = calloc(ncap, sizeof *nht);
+        if (!nht) return 0;
+        for (uint32_t i = 0; i < c->ht_cap; i++) {
+            if (!c->ht[i].used) continue;
+            uint32_t h; memcpy(&h, c->ht[i].key, 4);
+            uint32_t j = h & (ncap - 1);
+            while (nht[j].used) j = (j + 1) & (ncap - 1);
+            nht[j] = c->ht[i];
+        }
+        free(c->ht); c->ht = nht; c->ht_cap = ncap;
+    }
+    uint32_t h; memcpy(&h, key, 4);
+    uint32_t j = h & (c->ht_cap - 1);
+    for (;;) {
+        if (!c->ht[j].used) {
+            memcpy(c->ht[j].key, key, 32);
+            c->ht[j].used = 1;
+            c->ht_cnt++;
+            return 1;
+        }
+        if (memcmp(c->ht[j].key, key, 32) == 0) return 0;
+        j = (j + 1) & (c->ht_cap - 1);
+    }
+}
+
+/* Raw LZ4 block decoder (UE4 FShaderMapResourceCode / GlobalShaderCache / Material .uexp). */
+static size_t lz4_block_decode(const uint8_t *src, size_t src_n, uint8_t *dst, size_t dst_cap) {
+    size_t i = 0, o = 0;
+    while (i < src_n) {
+        uint8_t tok = src[i++];
+        size_t lit = tok >> 4;
+        if (lit == 15) {
+            while (i < src_n) { uint8_t b = src[i++]; lit += b; if (b != 255) break; }
+        }
+        if (i + lit > src_n || o + lit > dst_cap) break;
+        memcpy(dst + o, src + i, lit);
+        i += lit; o += lit;
+        if (i >= src_n) break;
+        if (i + 2 > src_n) break;
+        size_t off = (size_t)src[i] | ((size_t)src[i + 1] << 8);
+        i += 2;
+        if (!off || off > o) break;
+        size_t ml = (size_t)(tok & 15) + 4;
+        if ((tok & 15) == 15) {
+            while (i < src_n) { uint8_t b = src[i++]; ml += b; if (b != 255) break; }
+        }
+        if (o + ml > dst_cap) break;
+        size_t s = o - off;
+        for (size_t k = 0; k < ml; k++) dst[o++] = dst[s + k];
+    }
+    return o;
+}
+
+static void emit_nvn1_from_lslg(ExtractCtx *c, const char *label, const uint8_t *out, size_t out_n) {
+    if (out_n < 0x900 || memcmp(out, "LSLG", 4) != 0) return;
+    static const uint8_t ctl_mag[4] = {0x34, 0x12, 0x76, 0x98};
+    static const uint8_t gfx_mag[4] = {0x78, 0x56, 0x34, 0x12};
+    static const uint8_t cmp_mag[4] = {0x79, 0x56, 0x34, 0x12};
+    const uint8_t *ctl = memmem(out, out_n, ctl_mag, 4);
+    if (!ctl || (size_t)((out + out_n) - ctl) < 0x7cc) return;
+    uint32_t ver = 0, sz20 = 0, code_len = 0, stage = 0;
+    memcpy(&ver, ctl + 4, 4);
+    if (ver == 0xc9u) return;
+    memcpy(&sz20, ctl + 0x20, 4);
+    uint32_t ctl_len = (sz20 >= 0x7ccu && sz20 < 0x880u) ? sz20 : 0x880u;
+    if ((size_t)((out + out_n) - ctl) < ctl_len) return;
+    memcpy(&code_len, ctl + 0x704, 4);
+    memcpy(&stage, ctl + 0x714, 4);
+    if (stage > 5 || code_len < 0x30u || code_len > out_n || (code_len & 3u)) return;
+    const uint8_t *code = memmem(out, (size_t)(ctl - out), stage == 5 ? cmp_mag : gfx_mag, 4);
+    if (!code || (size_t)((out + out_n) - code) < code_len) return;
+
+    uint8_t key[32];
+    CC_SHA256_CTX sha;
+    CC_SHA256_Init(&sha);
+    CC_SHA256_Update(&sha, ctl, ctl_len);
+    CC_SHA256_Update(&sha, code, code_len);
+    CC_SHA256_Final(key, &sha);
+
+    pthread_mutex_lock(&c->mu);
+    if (sh_ht_insert(c, key)) {
+        uint16_t ln = (uint16_t)(strlen(label) > 200 ? 200 : strlen(label));
+        uint8_t hdr[14];
+        memcpy(hdr, &stage, 4);
+        memcpy(hdr + 4, &ctl_len, 4);
+        memcpy(hdr + 8, &code_len, 4);
+        memcpy(hdr + 12, &ln, 2);
+        fwrite(hdr, 1, 14, c->fp);
+        fwrite(label, 1, ln, c->fp);
+        fwrite(ctl, 1, ctl_len, c->fp);
+        fwrite(code, 1, code_len, c->fp);
+        c->written++;
+        c->by_stage[stage]++;
+    }
+    pthread_mutex_unlock(&c->mu);
+}
+
+static void scan_blob_for_nvn1(ExtractCtx *c, const char *label, const uint8_t *buf, uint64_t len, uint8_t *dec, size_t dec_cap) {
+    if (!buf || len < 64) return;
+    static const uint8_t lslg[4] = {'L', 'S', 'L', 'G'};
+    const uint8_t *p = buf, *end = buf + len;
+    while (p + 4 <= end) {
+        const uint8_t *hit = memmem(p, (size_t)(end - p), lslg, 4);
+        if (!hit) break;
+        p = hit + 4;
+        /* 1. Try LZ4-compressed LSLG block (token 1 or 2 bytes before "LSLG"). */
+        int found = 0;
+        for (size_t back = 2; back >= 1; back--) {
+            if ((size_t)(hit - buf) < back) continue;
+            const uint8_t *src = hit - back;
+            size_t avail = (size_t)(end - src);
+            size_t src_n = avail > 131072 ? 131072 : avail;
+            if ((size_t)(src - buf) >= 4) {
+                uint32_t cl = 0; memcpy(&cl, src - 4, 4);
+                if (cl >= 32 && cl <= avail && cl <= (4u << 20)) src_n = cl;
+            }
+            size_t out_n = lz4_block_decode(src, src_n, dec, dec_cap);
+            if (out_n >= 0x900 && memcmp(dec, "LSLG", 4) == 0) {
+                emit_nvn1_from_lslg(c, label, dec, out_n);
+                found = 1;
+                break;
+            }
+        }
+        /* 2. Fallback: uncompressed LSLG block. */
+        if (!found && (size_t)(end - hit) >= 0x900) {
+            size_t span = (size_t)(end - hit);
+            if (span > dec_cap) span = dec_cap;
+            emit_nvn1_from_lslg(c, label, hit, span);
+        }
+    }
+}
+
+static void *extract_worker(void *arg) {
+    ExtractCtx *c = (ExtractCtx *)arg;
+    const size_t dec_cap = 512u << 10;
+    uint8_t *dec = malloc(dec_cap);
+    if (!dec) return NULL;
+    for (;;) {
+        uint32_t k = atomic_fetch_add(&c->next_idx, 1);
+        if (k >= c->ntargets) break;
+        const char *rel = strs + recs[c->targets[k]].str;
+        uint8_t *data = NULL; uint64_t sz = 0;
+        if (runtime_pak_load(rel, &data, &sz) == 0 && data) {
+            scan_blob_for_nvn1(c, rel, data, sz, dec, dec_cap);
+            free(data);
+        }
+        uint32_t done = atomic_fetch_add(&c->files_done, 1) + 1;
+        if (done % 5000u == 0 || done == c->ntargets) {
+            fprintf(stderr, "[ark-extract] scanned %u / %u files -> %u unique shaders (VS=%u FS=%u GS=%u CS=%u)\n",
+                    done, c->ntargets, c->written, c->by_stage[0], c->by_stage[1], c->by_stage[2], c->by_stage[5]);
+        }
+    }
+    free(dec);
+    return NULL;
+}
+
+int runtime_ark_extract_shaders(const char *out_corpus) {
+    ensure();
+    if (!ready) { fprintf(stderr, "[ark-extract] pak index not ready\n"); return 1; }
+    const char *dump_rel = getenv("ARK_DUMP_PAK_FILE");
+    if (dump_rel && *dump_rel) {
+        uint8_t *data = NULL; uint64_t sz = 0;
+        if (runtime_pak_load(dump_rel, &data, &sz) != 0 || !data) {
+            fprintf(stderr, "[ark-extract] failed to load %s\n", dump_rel);
+            return 1;
+        }
+        FILE *df = fopen(out_corpus, "wb");
+        if (!df) { free(data); return 1; }
+        fwrite(data, 1, (size_t)sz, df);
+        fclose(df);
+        free(data);
+        fprintf(stderr, "[ark-extract] dumped %s (%llu bytes) -> %s\n", dump_rel, (unsigned long long)sz, out_corpus);
+        return 0;
+    }
+    int all_paks = getenv("ARK_EXTRACT_ALL_PAKS") && atoi(getenv("ARK_EXTRACT_ALL_PAKS")) != 0;
+    uint32_t *targets = malloc((size_t)nrec * sizeof *targets);
+    if (!targets) return 1;
+    uint32_t nt = 0;
+    for (uint32_t i = 0; i < nrec; i++) {
+        if (recs[i].dir) continue;
+        if (!all_paks && recs[i].src != 0) continue;
+        const char *p = strs + recs[i].str;
+        size_t l = strlen(p);
+        if ((l > 5 && !strcasecmp(p + l - 5, ".uexp")) ||
+            (l > 4 && !strcasecmp(p + l - 4, ".bin"))) {
+            targets[nt++] = i;
+        }
+    }
+    FILE *fp = fopen(out_corpus, "wb");
+    if (!fp) { free(targets); fprintf(stderr, "[ark-extract] cannot open %s\n", out_corpus); return 1; }
+    uint8_t magic[12] = {'N','S','2','S','H','C','0','1', 0,0,0,0};
+    fwrite(magic, 1, 12, fp);
+
+    ExtractCtx ctx = {0};
+    ctx.fp = fp;
+    pthread_mutex_init(&ctx.mu, NULL);
+    ctx.targets = targets;
+    ctx.ntargets = nt;
+    fprintf(stderr, "[ark-extract] scanning %u candidate files (%s) on 8 threads...\n",
+            nt, all_paks ? "base + all DLC paks" : "base game pak");
+
+    pthread_t th[8];
+    for (int i = 0; i < 8; i++) pthread_create(&th[i], NULL, extract_worker, &ctx);
+    for (int i = 0; i < 8; i++) pthread_join(th[i], NULL);
+
+    fseek(fp, 8, SEEK_SET);
+    fwrite(&ctx.written, 4, 1, fp);
+    fclose(fp);
+    free(ctx.ht);
+    free(targets);
+    pthread_mutex_destroy(&ctx.mu);
+    fprintf(stderr, "[ark-extract] done: %u unique shaders written to %s (VS=%u FS=%u GS=%u TC=%u TE=%u CS=%u)\n",
+            ctx.written, out_corpus, ctx.by_stage[0], ctx.by_stage[1], ctx.by_stage[2],
+            ctx.by_stage[3], ctx.by_stage[4], ctx.by_stage[5]);
+    return 0;
+}
+#endif

@@ -318,4 +318,4 @@ PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'alc': ('storage', 'saves'),
          'lm3': ('controls', 'storage', 'saves'),   # key bindings since PR #2353 (runtime/keyboard_map.h)
          'p5r': ('storage', 'saves'),
-         'ark': ('saves',)}
+         'ark': ('controls', 'storage', 'saves')}

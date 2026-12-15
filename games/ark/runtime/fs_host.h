@@ -6,11 +6,19 @@
 void *runtime_fs_host_override(const char *name);
 
 /* romfs.c */
+int runtime_romfs_loose_size(const char *rel, uint64_t *out);
 int runtime_romfs_loose_pread(const char *rel, uint64_t off, void *buf, uint64_t n);
-/* pak_fs.c: files inside ShooterGame-Switch.pak. 1 = file, 0 = directory, -1 = absent. */
+/* pak_fs.c: files inside ShooterGame-Switch.pak and DLC paks. 1 = file, 0 = directory, -1 = absent. */
+typedef struct PakStream PakStream;
 int runtime_pak_kind(const char *rel);
 int runtime_pak_load(const char *rel, uint8_t **out, uint64_t *size);
+PakStream *runtime_pak_stream_open(const char *rel, uint64_t *size);
+int runtime_pak_stream_read(PakStream *st, uint64_t off, void *buf, uint64_t n);
+void runtime_pak_stream_close(PakStream *st);
 unsigned runtime_pak_list(const char *dir, int (*emit)(void *ctx, const char *name, int is_dir, int64_t size), void *ctx);
+#ifdef GAME_ARK
+int runtime_ark_extract_shaders(const char *out_corpus);
+#endif
 int runtime_romfs_owns(const char *path);
 int runtime_romfs_handle(uint64_t h);
 unsigned runtime_romfs_open(uint64_t *out, const char *path, int mode);

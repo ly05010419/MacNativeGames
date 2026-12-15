@@ -22,6 +22,16 @@ static _Atomic int g_ark_scale    = 100;
 static _Atomic int g_ark_bloom    = 1;
 static _Atomic int g_ark_mfx_up   = 0;
 static _Atomic uint32_t g_ark_mfx_target = 0;
+static _Atomic int g_ark_shadow   = ARK_FOLLOW_PRESET;
+static _Atomic int g_ark_view_dist = ARK_FOLLOW_PRESET;
+static _Atomic int g_ark_foliage  = ARK_FOLLOW_PRESET;
+static _Atomic int g_ark_aa       = ARK_FOLLOW_PRESET;
+static _Atomic int g_ark_ao       = ARK_FOLLOW_PRESET;
+static _Atomic int g_ark_ssr      = ARK_FOLLOW_PRESET;
+static _Atomic int g_ark_aniso    = ARK_FOLLOW_PRESET;
+static _Atomic int g_ark_mblur    = 0;
+static _Atomic int g_ark_fog      = ARK_FOLLOW_PRESET;
+static _Atomic int g_ark_tex_pool = ARK_FOLLOW_PRESET;
 static _Atomic uint32_t g_ark_gen = 1;
 static _Atomic uint32_t g_ark_applied_gen = 0;
 static _Atomic int g_ark_loaded = 0;
@@ -81,8 +91,61 @@ void ark_graphics_load(void) {
     atomic_store(&g_ark_bloom, bl);
     atomic_store(&g_ark_mfx_up, mfx);
     atomic_store(&g_ark_mfx_target, tgt);
+    atomic_store(&g_ark_shadow, ark_read_int("ark-shadow.txt", ARK_FOLLOW_PRESET));
+    atomic_store(&g_ark_view_dist, ark_read_int("ark-view-dist.txt", ARK_FOLLOW_PRESET));
+    atomic_store(&g_ark_foliage, ark_read_int("ark-foliage.txt", ARK_FOLLOW_PRESET));
+    atomic_store(&g_ark_aa, ark_read_int("ark-aa.txt", ARK_FOLLOW_PRESET));
+    atomic_store(&g_ark_ao, ark_read_int("ark-ao.txt", ARK_FOLLOW_PRESET));
+    atomic_store(&g_ark_ssr, ark_read_int("ark-ssr.txt", ARK_FOLLOW_PRESET));
+    atomic_store(&g_ark_aniso, ark_read_int("ark-aniso.txt", ARK_FOLLOW_PRESET));
+    atomic_store(&g_ark_mblur, ark_read_int("ark-mblur.txt", 0));
+    atomic_store(&g_ark_fog, ark_read_int("ark-fog.txt", ARK_FOLLOW_PRESET));
+    atomic_store(&g_ark_tex_pool, ark_read_int("ark-tex-pool.txt", ARK_FOLLOW_PRESET));
     atomic_fetch_add(&g_ark_gen, 1);
     ark_mfx_apply();
+}
+
+#define ARK_INT_SETTING(fn, var, file, label) \
+    int ark_##fn##_get(void) { ark_graphics_load(); return atomic_load(&var); } \
+    void ark_##fn##_set(int v) { \
+        ark_graphics_load(); atomic_store(&var, v); \
+        ark_save_int(file, v, label); atomic_fetch_add(&g_ark_gen, 1); \
+    }
+
+ARK_INT_SETTING(shadow, g_ark_shadow, "ark-shadow.txt", "ARK shadow quality")
+ARK_INT_SETTING(view_dist, g_ark_view_dist, "ark-view-dist.txt", "ARK view distance")
+ARK_INT_SETTING(foliage, g_ark_foliage, "ark-foliage.txt", "ARK foliage density")
+ARK_INT_SETTING(aa, g_ark_aa, "ark-aa.txt", "ARK anti-aliasing")
+ARK_INT_SETTING(ao, g_ark_ao, "ark-ao.txt", "ARK ambient occlusion")
+ARK_INT_SETTING(ssr, g_ark_ssr, "ark-ssr.txt", "ARK screen-space reflections")
+ARK_INT_SETTING(aniso, g_ark_aniso, "ark-aniso.txt", "ARK anisotropy")
+ARK_INT_SETTING(motion_blur, g_ark_mblur, "ark-mblur.txt", "ARK motion blur")
+ARK_INT_SETTING(fog, g_ark_fog, "ark-fog.txt", "ARK fog and light shafts")
+ARK_INT_SETTING(tex_pool, g_ark_tex_pool, "ark-tex-pool.txt", "ARK texture pool size")
+
+void ark_graphics_reset_effects(void) {
+    ark_graphics_load();
+    atomic_store(&g_ark_quality, ARK_QUALITY_HIGH);
+    atomic_store(&g_ark_scale, 100);
+    atomic_store(&g_ark_bloom, 1);
+    atomic_store(&g_ark_shadow, ARK_FOLLOW_PRESET);
+    atomic_store(&g_ark_view_dist, ARK_FOLLOW_PRESET);
+    atomic_store(&g_ark_foliage, ARK_FOLLOW_PRESET);
+    atomic_store(&g_ark_aa, ARK_FOLLOW_PRESET);
+    atomic_store(&g_ark_ao, ARK_FOLLOW_PRESET);
+    atomic_store(&g_ark_ssr, ARK_FOLLOW_PRESET);
+    atomic_store(&g_ark_aniso, ARK_FOLLOW_PRESET);
+    atomic_store(&g_ark_mblur, 0);
+    atomic_store(&g_ark_fog, ARK_FOLLOW_PRESET);
+    atomic_store(&g_ark_tex_pool, ARK_FOLLOW_PRESET);
+    static const char *const files[] = {
+        "ark-quality.txt", "ark-scale.txt", "ark-bloom.txt",
+        "ark-shadow.txt", "ark-view-dist.txt", "ark-foliage.txt",
+        "ark-aa.txt", "ark-ao.txt", "ark-ssr.txt",
+        "ark-aniso.txt", "ark-mblur.txt", "ark-fog.txt", "ark-tex-pool.txt",
+    };
+    for (unsigned i = 0; i < sizeof files / sizeof *files; i++) runtime_setting_remove(files[i]);
+    atomic_fetch_add(&g_ark_gen, 1);
 }
 
 int ark_fps_get(void) { ark_graphics_load(); return atomic_load(&g_ark_fps); }
@@ -370,9 +433,116 @@ static void ark_apply_all_cvars(void *mgr) {
     ark_set_cvar(mgr, "r.BloomQuality", bl ? "1" : "3");
     ark_set_cvar(mgr, "r.LightShaftQuality", bl ? "0" : "1");
     ark_apply_physics_and_streaming(mgr, q);
+    ark_set_cvar(mgr, "r.Fog", "1");
 
-    fprintf(stderr, "[ark-gfx] applied live CVars: fps=%d quality=%d scale=%d%% reduce_bloom=%d mfx_up=%d phys_fix=%d\n",
-            fps, q, sc, bl, atomic_load(&g_ark_mfx_up), ark_physics_fix_enabled());
+    /* Fine-grained per-feature overrides (-1 = follow preset). */
+    int sh = atomic_load(&g_ark_shadow);
+    if (sh == 0) {
+        ark_set_cvar(mgr, "sg.ShadowQuality", "0");
+        ark_set_cvar(mgr, "r.ShadowQuality", "0");
+        ark_set_cvar(mgr, "r.AllowLandscapeShadows", "0");
+        ark_set_cvar(mgr, "grass.DisableDynamicShadows", "1");
+    } else if (sh == 1) {
+        ark_set_cvar(mgr, "sg.ShadowQuality", "1");
+        ark_set_cvar(mgr, "r.ShadowQuality", "2");
+        ark_set_cvar(mgr, "r.Shadow.MaxResolution", "1024");
+        ark_set_cvar(mgr, "r.Shadow.MaxCSMResolution", "1024");
+        ark_set_cvar(mgr, "r.Shadow.CSM.MaxCascades", "2");
+        ark_set_cvar(mgr, "r.AllowLandscapeShadows", "0");
+        ark_set_cvar(mgr, "grass.DisableDynamicShadows", "1");
+    } else if (sh == 2) {
+        ark_set_cvar(mgr, "sg.ShadowQuality", "2");
+        ark_set_cvar(mgr, "r.ShadowQuality", "3");
+        ark_set_cvar(mgr, "r.Shadow.MaxResolution", "1536");
+        ark_set_cvar(mgr, "r.Shadow.MaxCSMResolution", "1536");
+        ark_set_cvar(mgr, "r.Shadow.CSM.MaxCascades", "3");
+        ark_set_cvar(mgr, "r.AllowLandscapeShadows", "1");
+        ark_set_cvar(mgr, "grass.DisableDynamicShadows", "1");
+    } else if (sh == 3) {
+        ark_set_cvar(mgr, "sg.ShadowQuality", "3");
+        ark_set_cvar(mgr, "r.ShadowQuality", "4");
+        ark_set_cvar(mgr, "r.Shadow.MaxResolution", "2048");
+        ark_set_cvar(mgr, "r.Shadow.MaxCSMResolution", "2048");
+        ark_set_cvar(mgr, "r.Shadow.CSM.MaxCascades", "4");
+        ark_set_cvar(mgr, "r.AllowLandscapeShadows", "1");
+        ark_set_cvar(mgr, "grass.DisableDynamicShadows", "0");
+    } else if (sh >= 4) {
+        ark_set_cvar(mgr, "sg.ShadowQuality", "3");
+        ark_set_cvar(mgr, "r.ShadowQuality", "5");
+        ark_set_cvar(mgr, "r.Shadow.MaxResolution", "4096");
+        ark_set_cvar(mgr, "r.Shadow.MaxCSMResolution", "3072");
+        ark_set_cvar(mgr, "r.Shadow.CSM.MaxCascades", "4");
+        ark_set_cvar(mgr, "r.AllowLandscapeShadows", "1");
+        ark_set_cvar(mgr, "grass.DisableDynamicShadows", "0");
+    }
+
+    int vd = atomic_load(&g_ark_view_dist);
+    if (vd > 0) {
+        snprintf(buf, sizeof buf, "%.2f", vd / 100.0);
+        ark_set_cvar(mgr, "r.ViewDistanceScale", buf);
+        ark_set_cvar(mgr, "foliage.LODDistanceScale", buf);
+        snprintf(buf, sizeof buf, "%.2f", vd >= 200 ? 0.5 : vd >= 150 ? 0.75 : vd >= 100 ? 1.0 : 2.0);
+        ark_set_cvar(mgr, "r.StaticMeshLODDistanceScale", buf);
+    }
+
+    int fol = atomic_load(&g_ark_foliage);
+    if (fol >= 0) {
+        snprintf(buf, sizeof buf, "%.2f", fol / 100.0);
+        ark_set_cvar(mgr, "foliage.DensityScale", buf);
+        ark_set_cvar(mgr, "grass.DensityScale", buf);
+        snprintf(buf, sizeof buf, "%.2f", fol == 0 ? 0.0 : fol >= 120 ? 2.0 : fol >= 100 ? 1.5 : 1.0);
+        ark_set_cvar(mgr, "grass.CullDistanceScale", buf);
+    }
+
+    int aa = atomic_load(&g_ark_aa);
+    if (aa >= 0) {
+        snprintf(buf, sizeof buf, "%d", aa);
+        ark_set_cvar(mgr, "sg.AntiAliasingQuality", buf);
+        ark_set_cvar(mgr, "r.PostProcessAAQuality", aa == 0 ? "0" : aa == 1 ? "2" : aa == 2 ? "4" : "6");
+    }
+
+    int ao = atomic_load(&g_ark_ao);
+    if (ao >= 0) {
+        ark_set_cvar(mgr, "r.AmbientOcclusionLevels", ao == 0 ? "0" : ao == 1 ? "2" : "3");
+        ark_set_cvar(mgr, "r.AmbientOcclusionMaxQuality", ao == 0 ? "0" : ao == 1 ? "50" : "100");
+    }
+
+    int ssr = atomic_load(&g_ark_ssr);
+    if (ssr >= 0) {
+        snprintf(buf, sizeof buf, "%d", ssr);
+        ark_set_cvar(mgr, "r.SSR.Quality", buf);
+    }
+
+    int aniso = atomic_load(&g_ark_aniso);
+    if (aniso > 0) {
+        snprintf(buf, sizeof buf, "%d", aniso);
+        ark_set_cvar(mgr, "r.MaxAnisotropy", buf);
+    }
+
+    int mb = atomic_load(&g_ark_mblur);
+    snprintf(buf, sizeof buf, "%d", mb > 0 ? mb : 0);
+    ark_set_cvar(mgr, "r.MotionBlurQuality", buf);
+
+    int fog = atomic_load(&g_ark_fog);
+    if (fog == 0) {
+        ark_set_cvar(mgr, "r.Fog", "0");
+        ark_set_cvar(mgr, "r.LightShaftQuality", "0");
+    } else if (fog == 1) {
+        ark_set_cvar(mgr, "r.Fog", "1");
+        ark_set_cvar(mgr, "r.LightShaftQuality", "0");
+    } else if (fog >= 2) {
+        ark_set_cvar(mgr, "r.Fog", "1");
+        ark_set_cvar(mgr, "r.LightShaftQuality", "1");
+    }
+
+    int pool = atomic_load(&g_ark_tex_pool);
+    if (pool > 0) {
+        snprintf(buf, sizeof buf, "%d", pool);
+        ark_set_cvar(mgr, "r.Streaming.PoolSize", buf);
+    }
+
+    fprintf(stderr, "[ark-gfx] applied live CVars: fps=%d quality=%d scale=%d%% bloom=%d sh=%d vd=%d fol=%d aa=%d ao=%d ssr=%d aniso=%d mb=%d fog=%d pool=%d mfx_up=%d phys_fix=%d\n",
+            fps, q, sc, bl, sh, vd, fol, aa, ao, ssr, aniso, mb, fog, pool, atomic_load(&g_ark_mfx_up), ark_physics_fix_enabled());
 }
 
 static void ark_keep_fps_and_scale(void *mgr) {

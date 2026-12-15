@@ -42,6 +42,7 @@ BIG_FILES = {
     'tools/tkmm/prebuilt/macos-arm64/tkmm_merge': 'the TKMM merge program (AGPL, its NOTICE.md; user 2026-12-05)',
     'games/totk/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m': 'source: the Metal back end',
     'games/fefw/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m': "source: Fire Emblem's copy of the Metal back end",
+    'games/ark/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m': "source: ARK: Survival Evolved's copy of the Metal back end",
     'games/oot/assets/romfs-v131072.tsv.gz': "Ocarina of Time's RomFS index: path, size and a 16-digit hash per file, "
                                              'no file content (romfs_pin)',
 }

@@ -17,7 +17,8 @@ PY := .venv/bin/python
 # GPU work outside build/ark-native waits for the game slot too (the game binary takes it itself): one game or GPU
 # probe at a time, see scripts/dev/game_slot.py. TOTK_SLOT_OWNER (claude, codex ...) names who is waiting.
 GAME_SLOT_RUN = python3 scripts/dev/game_slot.py run --no-retry --purpose "make $@" --
-ROM ?= "/Volumes/bit2t/switch/games/方舟：生存进化/方舟：生存进化ARK Survival Evolved-v2.0.15-8dlc-中文30帧.xci"
+VER ?= v1114112
+ROM ?= path/to/ark-v2.0.15.xci
 KEYS ?= $(HOME)/Library/Application Support/Ryujinx/system/prod.keys
 
 .PHONY: help dependencies extract modules probe probe-call rewrite-sdk rewrite-main verify test-call-window
@@ -30,28 +31,34 @@ dependencies:
 	"$(PY)" -m pip install -r requirements.txt
 
 extract:
-	"$(PY)" scripts/extract_exefs.py "$(ROM)" --keys "$(KEYS)" --output extracted/v0/exefs
+	"$(PY)" scripts/extract_exefs.py "$(ROM)" --keys "$(KEYS)" --output extracted/$(VER)/exefs
+
+extract-aoc:
+	"$(PY)" scripts/extract_ark_aoc.py "$(ROM)" --keys "$(KEYS)" --output extracted/$(VER)/aoc
+
+extract-icon:
+	"$(PY)" scripts/extract_app_icon.py "$(ROM)" --keys "$(KEYS)" --title 0100d4a00b284000 --output build/AppIcon.icns
 
 modules:
-	"$(PY)" scripts/prepare_modules.py extracted/v0/exefs --output extracted/v0/elf
-	"$(PY)" scripts/map_dependencies.py extracted/v0/elf --output analysis/dependency-map.json > analysis/dependency-summary.json
+	"$(PY)" scripts/prepare_modules.py extracted/$(VER)/exefs --output extracted/$(VER)/elf
+	"$(PY)" scripts/map_dependencies.py extracted/$(VER)/elf --output analysis/dependency-map.json > analysis/dependency-summary.json
 
 build/native_leaf_probe: scripts/native_leaf_probe.c
 	mkdir -p build
 	xcrun clang -std=c11 -O2 -Wall -Wextra -Werror "$<" -o "$@"
 
 probe: build/native_leaf_probe
-	build/native_leaf_probe extracted/v0/elf/main.elf > analysis/native-leaf-probe.json
+	build/native_leaf_probe extracted/$(VER)/elf/main.elf > analysis/native-leaf-probe.json
 	@cat analysis/native-leaf-probe.json
 
 rewrite-sdk:
-	@mkdir -p rewritten/v0
-	DM_RULESET=native DM_PRIVATE_GATES=0 "$(PY)" third_party/d2r/patch_nso.py extracted/v0/exefs/sdk rewritten/v0 sdk
-	DM_RULESET=native DM_PRIVATE_GATES=0 "$(PY)" third_party/d2r/patch_nso.py extracted/v0/exefs/subsdk0 rewritten/v0 subsdk0
+	@mkdir -p rewritten/$(VER)
+	DM_RULESET=native DM_PRIVATE_GATES=0 "$(PY)" third_party/d2r/patch_nso.py extracted/$(VER)/exefs/sdk rewritten/$(VER) sdk
+	DM_RULESET=native DM_PRIVATE_GATES=0 "$(PY)" third_party/d2r/patch_nso.py extracted/$(VER)/exefs/subsdk0 rewritten/$(VER) subsdk0
 
 rewrite-main:
-	@mkdir -p rewritten/v0
-	DM_RULESET=native DM_PRIVATE_GATES=0 "$(PY)" third_party/d2r/patch_nso.py extracted/v0/exefs/main rewritten/v0 main
+	@mkdir -p rewritten/$(VER)
+	DM_RULESET=native DM_PRIVATE_GATES=0 "$(PY)" third_party/d2r/patch_nso.py extracted/$(VER)/exefs/main rewritten/$(VER) main
 
 build/native_call_probe: scripts/native_call_probe.c
 	mkdir -p build
@@ -231,6 +238,11 @@ probe-gpu-vr-ui-layout probe-gpu-visibility probe-gpu-pool-retire probe-gpu-tex-
 # One desktop alias opens the packaged app, with its standard user-data folder.
 DESKTOP_APP ?= $(HOME)/Desktop/ARK Survival Evolved Mac.app
 DESKTOP_TARGET ?= ../../out/ARK Survival Evolved.app
+APP_OUT ?= build/ARK Survival Evolved.app
+.PHONY: app
+app: build/ark-native
+	python3 scripts/package_app.py --work "$(CURDIR)" -o "$(APP_OUT)"
+
 desktop-launcher:
 	"$(PY)" tools/install_desktop_entry.py --app "$(DESKTOP_TARGET)" --desktop "$(DESKTOP_APP)"
 .PHONY: probe-fps60 probe-realtime probe-fp64-fallback probe-fps-overlay

@@ -8,7 +8,7 @@ Copied from this repository's `games/totk/` at commit `c1a7beca8b7d0392c9e0a5050
 
 The identity is `GAME_ARK` (`0100D4A00B284000`, 2.0.15 / update v1114112). `GAME_TOTK` stays unset, the same way `GAME_BOTW` is excluded. The three shared probe addresses are `0xffffffff`.
 
-`assets/shader_list.tsv` and `prebuilt/macos-arm64/totk_xlate` are still the Tears of the Kingdom corpus that came with the copy. This game builds its own list and, if the translator has to change, its own binary. They are not a verification of ARK.
+`assets/shader_list.tsv` is the shared 114,743-entry shader list ("the one list for every platform") copied with the runtime; it is a warm-cache corpus, not a verification of ARK. `prebuilt/macos-arm64/totk_xlate` is the translator binary the runtime starts; rebuilding it from `tools/totk_xlate` is the path if it has to change.
 
 ## Rewriter, not a copy of another port's output
 

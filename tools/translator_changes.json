@@ -27,6 +27,19 @@
     }
    ]
   },
+  "games/ark/prebuilt/macos-arm64/totk_xlate": {
+   "code_sha256": "7658efb0d7f2d5fec224ea0ee2b0e540935968b728833c60b69f34b6898d8bf5",
+   "history": [
+    {
+     "code_sha256": "7658efb0d7f2d5fec224ea0ee2b0e540935968b728833c60b69f34b6898d8bf5",
+     "date": "2026-12-08",
+     "commit": "19cc6744",
+     "why": "新增：ARK: Survival Evolved (v2.0.15) 独立移植目录自包含翻译器，逐字节复用 games/totk/prebuilt/macos-arm64/totk_xlate。",
+     "necessary": "社区移植目录需保持自包含（CONTRIBUTING.md），与 games/totk 翻译器字节一致，无独立分叉。",
+     "evidence": "shasum -a 256 games/totk/prebuilt/macos-arm64/totk_xlate games/ark/prebuilt/macos-arm64/totk_xlate"
+    }
+   ]
+  },
   "games/by3/prebuilt/macos-arm64/totk_xlate": {
    "code_sha256": "50d4721c5ce309bc0cf02310743dcd324eea7911321abda069f18f3a428fffc0",
    "history": [

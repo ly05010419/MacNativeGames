@@ -7,7 +7,7 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
-from extract_exefs import read_at, require, container_entries, common_tickets, nca_inventory
+from extract_exefs import read_at, require, container_entries, common_tickets, read_nca_header
 from extract_romfs import index_romfs
 from extract_shared_fonts import Slice, load_keys, nca_romfs
 
@@ -19,12 +19,19 @@ def control_nca(game, keys, title):
     with game.open('rb') as f:
         _, entries = container_entries(f, game.stat().st_size)
         tickets = common_tickets(f, entries)
-        records = nca_inventory(f, entries, keys)
+        records = []
+        for name, offset, length in entries:
+            if not name.endswith('.nca'):
+                continue
+            try:
+                hdr = read_nca_header(f, offset, length, keys)
+            except ValueError:
+                continue  # sparse/truncated base Program NCA in combined 1G+1U XCI
+            tid = f'{int.from_bytes(hdr[0x210:0x218], "little"):016x}'
+            records.append(({'name': name, 'nca_offset': offset, 'size': length, 'content_type': hdr[0x205], 'title_id': tid}, hdr))
         controls = [r for r, _ in records if r['content_type'] == 2 and r['title_id'].lower() == title.lower()]
         require(controls, 'Expected a control NCA for this title in the game file')
         if len(controls) > 1:
-            # a card image holding the base game and its update (Breath of the Wild) has a control NCA for each: the
-            # update's follows its Program NCA (the one with a BKTR section) in the file; else the last one
             bktr = [i for i, (r, h) in enumerate(records) if r['content_type'] == 0 and r['title_id'].lower() == title.lower()
                     and any(h[0x400 + s * 512 + 4] == 4 for s in range(4))]
             later = [r for i, (r, _) in enumerate(records) if r in controls and bktr and i > bktr[0]]
@@ -112,7 +119,7 @@ def main():
     ap.add_argument('game', type=Path, nargs='?')
     ap.add_argument('--keys', type=Path)
     ap.add_argument('--original', type=Path, help='an original icon (title, two colours) for a dump without Control data')
-    ap.add_argument('--title', default='0100f2c0115b6000')
+    ap.add_argument('--title', default='0100d4a00b284000')
     ap.add_argument('--output', type=Path, default=Path('build/AppIcon.icns'))
     a = ap.parse_args()
     if a.original:

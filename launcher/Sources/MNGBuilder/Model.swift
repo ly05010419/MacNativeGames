@@ -134,6 +134,7 @@ final class Model: ObservableObject {
         "alc": ["storage", "saves"],
         "lm3": ["controls", "storage", "saves"],   // key bindings since PR #2353
         "p5r": ["storage", "saves"],
+        "ark": ["controls", "storage", "saves"],
     ]
     static func pages(_ game: String?) -> [String] { game.flatMap { gamePages[$0] } ?? [] }
     /// The installed apps the pages besides building serve.
