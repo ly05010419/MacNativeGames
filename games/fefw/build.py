@@ -639,9 +639,7 @@ def package_app(work, tree, out, game_data_mode='app', game_data_folder=None, sh
     prepared = shader_bundle(tree, shader_record, mode) if shader_record else None
     piped = pipeline_bundle(tree, pipelines, suffix) if pipelines else None
     took('shader data and pipeline bundles')
-    temporary = out.with_name('.' + out.name + '.ready')
-    if temporary.exists():
-        raise ValueError('unfinished App staging directory exists; left untouched: ' + str(temporary))
+    temporary = build_helpers().new_app_staging(out)
     mac = temporary / 'Contents/MacOS'
     res = temporary / 'Contents/Resources'
     data = res / 'totk'

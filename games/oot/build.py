@@ -619,8 +619,7 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     named=subprocess.run([sys.executable,GAME/'scripts/make_place_names.py','--romfs',tree/'extracted/oot/romfs','--output',place_names])
     if named.returncode:print('   瞬移: the game\'s Chinese names could not be read: the page shows English names',flush=True)
     took('瞬移 names')
-    temporary=out.with_name('.'+out.name+'.ready')
-    if temporary.exists():raise ValueError('unfinished App staging directory exists; left untouched: '+str(temporary))
+    temporary=build_helpers().new_app_staging(out)
     mac=temporary/'Contents/MacOS';res=temporary/'Contents/Resources';data=res/'totk'
     mac.mkdir(parents=True);data.mkdir(parents=True)
     clone_file(work/'build/oot-native',mac/'OcarinaOfTime')

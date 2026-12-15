@@ -2093,6 +2093,22 @@ def remove_in_background(path):
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+def new_app_staging(out):
+    """The free path .<app>.ready the new app is put together in (install_app then moves it in). One left by a build that was
+    stopped, or whose installing failed, is moved aside to a .replaced- name: it may hold bundles of the installed app, so
+    nothing is deleted until install_app has the new app in place, and then it goes with the other leftovers. 2026-12-15:
+    it was refused ("left untouched"), so after one failed update every later build of that app ended here."""
+    staging = out.with_name(f'.{out.name}.ready')
+    if staging.exists() or staging.is_symlink():
+        aside = out.with_name(f'{out.name}.replaced-ready-{os.getpid()}-{time.time_ns()}')
+        try:
+            staging.rename(aside)
+        except OSError as error:
+            raise BuildError(f'an unfinished app of an earlier build is in the way and macOS did not let it be moved '
+                             f'({error.strerror}): delete {staging} in Finder (Command-Shift-. shows it) and run this again')
+    return staging
+
+
 def install_app(new, out, *, verify=None, remove=None):
     """Put the signed app `new` at `out`. Its seal is checked once, before the installed app is touched: by keep_game_data
     when the installed game data is kept, else here (a seal that does not verify stops the build and leaves the installed
@@ -2477,6 +2493,7 @@ def record_update_source(info, work):
     info['MNGBuildPython'] = sys.executable
 
 
+OLD_WORK_GAMES = {'OcarinaOfTime_build': 'oot', 'FortunesWeave_build': 'fefw'}   # recorded_work_folder's names of the games not in APPS
 WORK_FOLDERS = 'MacNativeGames-work'   # docs/install.md, Folders; MNG Launcher (tools/builder_jobs) uses the same
 
 
@@ -2487,6 +2504,22 @@ def check_folders(work, out):
     found = folder_check.problems(work, out)
     if found:
         raise BuildError('\n'.join(en for en, _ in found))
+
+
+def can_make(folder):
+    """Whether this user can write in a folder, or make it when it does not exist: the nearest folder above it that does
+    exist takes new entries."""
+    nearest = next((place for place in (Path(folder), *Path(folder).parents) if place.is_dir()), None)
+    return nearest is not None and os.access(nearest, os.W_OK | os.X_OK)
+
+
+def new_work_folder(out, game):
+    """Where the work folder of an app that has none goes: <the folder above the apps folder>/MacNativeGames-work/<game>,
+    or ~/MacNativeGames-work/<game> when that folder cannot be written (the apps in /Applications)."""
+    base = Path(out).parent.parent
+    if base == Path(base.anchor) or not os.access(base, os.W_OK):
+        base = Path.home()
+    return base / WORK_FOLDERS / game
 
 
 def default_work(out, game):
@@ -2501,12 +2534,9 @@ def default_work(out, game):
         recorded = plistlib.loads((out / 'Contents/Info.plist').read_bytes()).get('MNGWorkFolder')
     except (OSError, ValueError, plistlib.InvalidFileException, AttributeError):
         recorded = None
-    if isinstance(recorded, str) and recorded and Path(recorded).parent.is_dir():
+    if isinstance(recorded, str) and recorded and Path(recorded).parent.is_dir() and can_make(recorded):
         return Path(recorded), f'recorded by {out.name}'
-    base = out.parent.parent
-    if base == Path(base.anchor) or not os.access(base, os.W_OK):
-        base = Path.home()
-    return base / WORK_FOLDERS / game, f'{WORK_FOLDERS}/{game} beside the folder of the app'
+    return new_work_folder(out, game), f'{WORK_FOLDERS}/{game} beside the folder of the app'
 
 
 def recorded_work_folder(app, name, volumes=Path('/Volumes'), mounted=os.path.ismount):
@@ -2517,7 +2547,10 @@ def recorded_work_folder(app, name, volumes=Path('/Volumes'), mounted=os.path.is
     together with the folder it was in, while its disk is connected. A recorded folder on a volume that is not mounted
     (a disk not connected, a volume deleted) is an error naming both ways out, never a new folder next to the app and
     never a folder made under the volume's name on the system disk. 2026-11-11: the fallback was the only default, and an update of an app built with --work
-    made a second 2.2 GB work folder in the folder that holds the apps, which the updated app then recorded."""
+    made a second 2.2 GB work folder in the folder that holds the apps, which the updated app then recorded.
+    A recorded folder this user cannot write or make (an app copied from another Mac or another user's account: the path is
+    in a home folder that is not theirs) is not used: the work folder goes where a new one goes (new_work_folder), and the
+    updated app records it. 2026-12-15: six updates of one player's app ended in mkdir's PermissionError."""
     app = Path(app)
     try:
         recorded = plistlib.loads((app / 'Contents/Info.plist').read_bytes()).get('MNGWorkFolder')
@@ -2525,10 +2558,14 @@ def recorded_work_folder(app, name, volumes=Path('/Volumes'), mounted=os.path.is
         recorded = None
     fallback = app.parent / name
     if isinstance(recorded, str) and recorded:
+        def elsewhere():
+            game = next((key for key, names in APPS.items() if f'{names[2]}_build' == name), OLD_WORK_GAMES.get(name, name))
+            return new_work_folder(app, game), (f'the app records {recorded}, where this user cannot write (the app was made on '
+                                                'another Mac or by another user); its updates work here from now on')
         if Path(recorded).is_dir():
-            return Path(recorded).resolve(), 'recorded by the app'
+            return (Path(recorded).resolve(), 'recorded by the app') if can_make(recorded) else elsewhere()
         if Path(recorded).parent.is_dir():
-            return Path(recorded), 'recorded by the app; it was deleted, so it is made again there'
+            return (Path(recorded), 'recorded by the app; it was deleted, so it is made again there') if can_make(recorded) else elsewhere()
         # The folder it was in is gone too. On a disk that is connected that is only a larger deletion, and the folder is
         # made again where it was (2026-11-25: <drive>/app/build/oot, deleted with build/ while the disk stayed
         # connected, was taken for a disk that is not connected and the Launcher could not update the game). Only a
@@ -2537,6 +2574,8 @@ def recorded_work_folder(app, name, volumes=Path('/Volumes'), mounted=os.path.is
         parts = Path(recorded).parts[:len(Path(volumes).parts) + 1]
         volume = Path(*parts) if len(parts) > len(Path(volumes).parts) and Path(*parts[:-1]) == Path(volumes) else None
         if volume is None or mounted(volume):
+            if not can_make(recorded):
+                return elsewhere()
             return Path(recorded), 'recorded by the app; it and the folder it was in were deleted, so it is made again there'
         raise BuildError(f'the work folder {app.name} records, {recorded}, cannot be found, nor the folder it was in: it is on '
                          f'{volume}, a disk that is not connected: connect that disk and run the same command again, or pass '
