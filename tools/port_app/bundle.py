@@ -18,6 +18,8 @@ import subprocess
 import sys
 import time
 
+from tools import finder_marks
+
 REPO = Path(__file__).resolve().parents[2]
 LSREGISTER = Path('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister')
 CLANG = ('xcrun', 'clang', '-O2', '-Wall', '-Wextra', '-Werror')
@@ -97,8 +99,11 @@ def sign(app, bundle_id, *, deep):
     "files on a removable volume" by that requirement; the ad hoc default (this build's code hash) asked again after
     every build. deep: nested code signed too (games/mj2013's app, its image still loose, as Animal Crossing's was until
     2026-12-10; not an app with GameData or ShaderData bundles, each signed once by itself, tools/port_app/game_data.py)."""
-    done = subprocess.run(['codesign', '--force', *(['--deep'] if deep else []), '--sign', '-', f'-r=designated => identifier "{bundle_id}"', str(app)],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    def attempt():
+        done = subprocess.run(['codesign', '--force', *(['--deep'] if deep else []), '--sign', '-', f'-r=designated => identifier "{bundle_id}"', str(app)],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        return done, done.stderr if done.returncode else ''
+    done = finder_marks.without(app, attempt)   # in a folder iCloud Drive syncs Finder marks the app, and codesign refuses it
     if done.returncode:
         raise subprocess.CalledProcessError(done.returncode, done.args, stderr=done.stderr)
 
@@ -167,6 +172,7 @@ def install_app(stage, output, *, check=False, verify=None, remove=None):
     go in. Any error puts the installed app back as it was. Returns the number of files kept."""
     stage, output = Path(stage), Path(output)
     verify, remove = verify or seal_valid, remove or remove_in_background
+    finder_marks.clear(stage)   # Finder may have marked it since it was signed (a folder iCloud Drive syncs)
     if not (output.exists() or output.is_symlink()):
         if check and not verify(stage):
             raise subprocess.CalledProcessError(1, [*VERIFY, str(stage)])

@@ -198,9 +198,15 @@ def run(cmd, log, cwd=None, env=None, quiet=True):
             say(f'   ... still running ({(time.time() - t0) / 60:.0f} min)')
     if quiet:
         threading.Thread(target=beat, daemon=True).start()
-    try:
+    def once():
         with open(log, 'w') as f:
-            p = subprocess.run(cmd, cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT)
+            return subprocess.run(cmd, cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT)
+
+    def sign():
+        done = once()
+        return done, log.read_text(errors='replace') if done.returncode else ''
+    try:
+        p = finder_marks.without(cmd[-1], sign) if cmd[0] == 'codesign' else once()
     finally:
         done.set()
     if p.returncode:
@@ -426,6 +432,7 @@ import tools.deps as deps  # noqa: E402
 import tools.macos_sdk as macos_sdk  # noqa: E402   the SDK a compiling build uses, as the Launcher sees it
 import tools.prebuilt as prebuilt  # noqa: E402   the release's programs of this source: no compiler needed for them
 import tools.translator_code as translator_code  # noqa: E402   a translator is its code: another signature is the same one
+import tools.finder_marks as finder_marks  # noqa: E402   what Finder puts on an app's folder and codesign refuses
 import tools.folder_check as folder_check  # noqa: E402   the disks of the work folder and of the app can hold the build
 
 
@@ -2122,6 +2129,7 @@ def install_app(new, out, *, verify=None, remove=None):
     name is not an app's, deleted in the background with any left by an earlier packaging. Returns whether the installed
     game data was kept."""
     verify, remove = verify or app_seal_valid, remove or remove_in_background
+    finder_marks.clear(new)   # signed a while ago (wait_until_closed): Finder may have marked it since
     with _AppMoves() as moves:
         kept = out.exists() and keep_game_data(new, out, verify=verify, _moves=moves)
         if not kept and not verify(new):
