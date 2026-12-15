@@ -47,7 +47,7 @@ static void show(const char *what, const char *script) {
 int main(void) {
     show("exit", "echo answer; exit 3");
     show("signal", "kill -9 $$");
-    show("closed", "exec 1>&-; sleep 4");
+    show("closed", "exec 1>&- 2>&-; exec sleep 30");   /* stderr too: the test reads it until everyone closed it */
     FILE *other = fdopen(dup(1), "w");
     printf("untracked|%s\n", mng_service_why(other));
     return 0;

@@ -53,13 +53,19 @@ static inline const char *mng_service_why(FILE *stream) {
         return mng_service_why_;
     }
     int status = 0;
-    for (int waited = 0;; waited += 10) {
+    /* By the clock, not by counting the naps: on a busy Mac a 10 ms nap takes far longer (the CI's machine, 2026-12-15:
+       200 of them took over 4 s, so "up to 2 s" was not kept). */
+    struct timespec from, now;
+    clock_gettime(CLOCK_MONOTONIC, &from);
+    for (;;) {
         pid_t got = waitpid(pid, &status, WNOHANG);
         if (got == pid) break;
         if (got < 0) {
             snprintf(mng_service_why_, sizeof mng_service_why_, "pid %d: waitpid: %s (errno %d)", (int)pid, strerror(errno), errno);
             return mng_service_why_;
         }
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int waited = (int)((now.tv_sec - from.tv_sec) * 1000 + (now.tv_nsec - from.tv_nsec) / 1000000);
         if (waited >= MNG_SERVICE_WAIT_MS) {
             snprintf(mng_service_why_, sizeof mng_service_why_, "pid %d still running %d ms after it closed its output", (int)pid, waited);
             return mng_service_why_;

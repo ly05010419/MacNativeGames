@@ -1,11 +1,43 @@
 /* The rumble of Link's moves (games/totk/runtime/feedback_game.h, link_moves.h) from a pretend Link in this program's memory
    to the value each grip plays, with the real gamepad_feedback.m. Nothing is played. Built and run by
-   tests/test_link_moves_rumble.py. */
+   tests/test_link_moves_rumble.py.
+
+   Time here is this file's: runtime_now_ns and usleep (ours and the pulse thread's) run on a clock that only the main
+   thread's sleep moves, a millisecond at a time, and each step waits until the pulse thread has done what was due. By the
+   real clock the CI's busy machine slept through the 85 ms in which a value was to be seen (2026-12-15). */
+#include <unistd.h>
+static int probe_sleep(unsigned us);
+#define usleep probe_sleep
 #include "../games/totk/runtime/gamepad_feedback.m"
 #include <assert.h>
 static int rumbleOn = 1, input = 1; static char saved[64], fileWord[16];
 _Noreturn void runtime_fail(const char *what) { fprintf(stderr, "runtime_fail: %s\n", what); abort(); }
-uint64_t runtime_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static pthread_mutex_t clockLock = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t clockMoved = PTHREAD_COND_INITIALIZER;
+static uint64_t clockNow = 10000000000ull, pulseWakes;   /* clockLock; when the pulse thread's sleep ends, 0: it is not asleep */
+uint64_t runtime_now_ns(void) { pthread_mutex_lock(&clockLock); uint64_t t = clockNow; pthread_mutex_unlock(&clockLock); return t; }
+static void pulse_settled(void) {   /* no pulse plays, or its thread sleeps until later than now */
+    for (;;) {
+        pthread_mutex_lock(&wantLock); int plays = pulseAt != 0; pthread_mutex_unlock(&wantLock);
+        pthread_mutex_lock(&clockLock); int asleep = pulseWakes > clockNow; pthread_mutex_unlock(&clockLock);
+        if (!plays || asleep) return;
+        nanosleep(&(struct timespec){0, 20000}, NULL);
+    }
+}
+static int probe_sleep(unsigned us) {
+    if (!pthread_main_np()) {
+        pthread_mutex_lock(&clockLock); pulseWakes = clockNow + us * 1000ull;
+        while (clockNow < pulseWakes) pthread_cond_wait(&clockMoved, &clockLock);
+        pulseWakes = 0; pthread_mutex_unlock(&clockLock);
+        return 0;
+    }
+    pulse_settled();
+    for (uint64_t left = us * 1000ull; left;) {
+        uint64_t step = left < 1000000 ? left : 1000000; left -= step;
+        pthread_mutex_lock(&clockLock); clockNow += step; pthread_cond_broadcast(&clockMoved); pthread_mutex_unlock(&clockLock);
+        pulse_settled();
+    }
+    return 0;
+}
 int runtime_setting_word(const char *name, char *word, size_t size) { if (strcmp(name, "link-rumble.txt") || !*fileWord) return 0; snprintf(word, size, "%s", fileWord); return 1; }
 void runtime_setting_save(const char *name, const char *word, const char *what) { (void)what; snprintf(saved, sizeof saved, "%s=%s", name, word); }
 int runtime_dsu_motion_active(void) { return 0; }
