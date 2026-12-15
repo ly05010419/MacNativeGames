@@ -18,6 +18,7 @@
    software fallback (M1/M2, refused streams, or FEFW_AV1_DAV1D=1). Other NS2 games link no dav1d. */
 #if defined(GAME_FEFW)
 #include <CoreMedia/CoreMedia.h>
+#include <dispatch/dispatch.h>
 #include <VideoToolbox/VideoToolbox.h>
 #include <dav1d/dav1d.h>
 #define HAVE_DAV1D 1
@@ -265,7 +266,7 @@ static Result stpl_open_session(uint8_t *info, const void *cfg) { (void)cfg; if 
    These symbols are strong imports from main and are not defined by sdk/subsdk0. The older
    movie::Decoder host (movie_host.c) only matches that class name prefix, so FEFW's Video*
    API is served here. Object layouts are unknown: state lives in side tables keyed by `this`.
-   Events are bound and never signaled; AcquireVideoFrame fails so cutscene loops stay idle. */
+   The input event advertises queue space. Output requires a free frame and a due picture. */
 enum { NS2_MOVIE_VF = 64, NS2_MOVIE_VD = 8, NS2_MOVIE_Q = 16 };
 typedef struct {
     Dav1dPicture pic;
@@ -310,6 +311,7 @@ typedef struct {
     Ns2MoviePic q[NS2_MOVIE_Q];
     int q_head, q_count;
     Ns2MovieClock clock;   /* the movie's own wall clock: ns2_vd_acquire shows a picture when its timestamp is due */
+    int64_t last_pts;      /* detect a loop without Flush */
     uint64_t dropped;      /* pictures recycled because the queue fell behind that clock */
 #endif
 } Ns2VideoDecoder;
@@ -1194,8 +1196,61 @@ __attribute__((naked)) static Result ns2_vf_native(void *self, void *handle) {
         "b _ns2_vf_native_body\n\t");
 }
 #ifdef HAVE_DAV1D
+/* AcquireVideoFrame runs on the player's message loop. Sleeping there also
+   stalls packet submission, releases and control messages. Keep the head in
+   the queue and wake its SystemEvent at the PTS instead. The side table lives
+   longer than a decoder (including its mutex and guest event). A callback
+   must own the current ticket before touching either the event or its slot. */
+typedef struct { Ns2VideoDecoder *decoder; } MovieWake;
+static pthread_mutex_t movie_wake_mu = PTHREAD_MUTEX_INITIALIZER;
+static MovieWake *movie_wakes[NS2_MOVIE_VD];
+
+static void movie_wake_fire(void *ctx) {
+    MovieWake *wake = ctx;
+    Ns2VideoDecoder *d = wake->decoder;
+    pthread_mutex_lock(&movie_wake_mu);
+    if (movie_wakes[d - ns2_vds] == wake) {
+        movie_wakes[d - ns2_vds] = NULL;
+        hle_signal_system_event(d->out_event);
+    }
+    pthread_mutex_unlock(&movie_wake_mu);
+    free(wake);
+}
+
+/* Called under d->mu. Cancellation also waits out an in-progress signal
+   before Flush clears the event or the destructor unbinds it. */
+static void movie_wake_cancel(Ns2VideoDecoder *d) {
+    pthread_mutex_lock(&movie_wake_mu);
+    movie_wakes[d - ns2_vds] = NULL;
+    pthread_mutex_unlock(&movie_wake_mu);
+}
+
+static int movie_wake_pending(Ns2VideoDecoder *d) {
+    pthread_mutex_lock(&movie_wake_mu);
+    int pending = movie_wakes[d - ns2_vds] != NULL;
+    pthread_mutex_unlock(&movie_wake_mu);
+    return pending;
+}
+
+static int movie_wake_after(Ns2VideoDecoder *d, int64_t delay) {
+    if (!d->out_bound) return 1;  /* polling client */
+    if (movie_wake_pending(d)) return 1;
+    MovieWake *wake = malloc(sizeof *wake);
+    if (!wake) return 0;
+    wake->decoder = d;
+    ns2_clear_event(d->out_event);
+    pthread_mutex_lock(&movie_wake_mu);
+    movie_wakes[d - ns2_vds] = wake;
+    pthread_mutex_unlock(&movie_wake_mu);
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, delay),
+                     dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), wake, movie_wake_fire);
+    return 1;
+}
+
 static void ns2_vd_clear_queues(Ns2VideoDecoder *d) {
     if (!d) return;
+    movie_wake_cancel(d);
+    d->last_pts = 0;
     while (d->q_count > 0) {
         Ns2MoviePic *s = &d->q[d->q_head];
         ns2_pic_release(&s->pic, &s->cv_pic, &s->has_pic);
@@ -1466,10 +1521,10 @@ static Result ns2_vd_decode(void *self, const void *buf) {
             pthread_mutex_unlock(&dec->mu);
         }
         pthread_mutex_lock(&dec->mu);
-        int qn = dec->q_count;
+        if (dec->q_count && dec->out_bound && !movie_wake_pending(dec))
+            hle_signal_system_event(dec->out_event);
+        if (dec->q_count >= 8 && dec->in_bound) ns2_clear_event(dec->in_event);
         pthread_mutex_unlock(&dec->mu);
-        if (qn > 0 && dec->out_bound) hle_signal_system_event(dec->out_event);
-        if (qn >= 8 && dec->in_bound) ns2_clear_event(dec->in_event);
     }
 #endif
     return RES_OK;
@@ -1500,12 +1555,14 @@ static Result ns2_vd_acquire(void *self, void **out) {
     /* The movie's own wall clock, from the first picture's timestamp: the clip is 30 fps content and the game loop is
        held at 60 during it (runtime_cutscene_fps), so a picture is handed over when its timestamp is due. */
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    if (!d->clock.started && d->q_count > 0) {
+    if (free_idx >= 0 && d->q_count > 0) {
         Ns2MoviePic *h = &d->q[d->q_head];
+        if (h->has_pic && d->clock.started && h->ts_ns < d->last_pts)
+            d->clock = (Ns2MovieClock){0};
         if (h->has_pic) ns2_movie_clock_start(&d->clock, now, h->ts_ns);
     }
     for (;;) {
-        if (d->q_count == 0 || !d->clock.started || !movie_sync()) break;
+        if (free_idx < 0 || d->q_count == 0 || !d->clock.started || !movie_sync()) break;
         int64_t target = ns2_movie_clock_target(&d->clock, now);
         Ns2MoviePic *h = &d->q[d->q_head];
         /* Behind the clock: recycle the pictures the game can no longer show in time, so the one it takes next is the
@@ -1519,19 +1576,12 @@ static Result ns2_vd_acquire(void *self, void **out) {
             }
         }
         if (!h->has_pic || h->eos || h->ts_ns <= target) break;   // due, or nothing to wait for
-        int64_t remain = h->ts_ns - target;                       // how long this picture is early
-        if (remain > 50000000ll) break;      // a gap of over 50 ms is not pacing: hand it over rather than stall here
-        pthread_mutex_unlock(&d->mu);        // wait it out with the lock off, so Release and DecodeAsync keep running
-        struct timespec sl = { .tv_sec = remain / 1000000000ll, .tv_nsec = remain % 1000000000ll };
-        nanosleep(&sl, NULL);
-        pthread_mutex_lock(&d->mu);
-        now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        for (int i = 0; i < d->nframes; i++) {                   // a frame may have been released while we waited
-            Ns2VideoFrame *cand = ns2_vf_get(d->frames[i]);
-            if (cand && !cand->busy) { free_idx = i; break; }
-        }
-        if (free_idx < 0) break;
+        uint64_t remain = (uint64_t)h->ts_ns - (uint64_t)target;
+        if (remain > 50000000 || !movie_wake_after(d, (int64_t)remain)) break;
+        pthread_mutex_unlock(&d->mu);
+        return 0x7bu;   /* same try-again result as an empty queue */
     }
+    movie_wake_cancel(d);
     if (free_idx < 0 || (d->q_count == 0 && !(want > 0 && d->acquired >= want))) {
         if (d->out_bound) ns2_clear_event(d->out_event);
         pthread_mutex_unlock(&d->mu);
@@ -1543,6 +1593,7 @@ static Result ns2_vd_acquire(void *self, void **out) {
     int have_slot = 0;
     if (d->q_count > 0) {
         slot = d->q[d->q_head];
+        if (slot.has_pic) d->last_pts = slot.ts_ns;
         memset(&d->q[d->q_head], 0, sizeof slot);
         d->q_head = (d->q_head + 1) % NS2_MOVIE_Q;
         d->q_count--;
@@ -1580,9 +1631,8 @@ static Result ns2_vd_acquire(void *self, void **out) {
         if (cand && !cand->busy) { more_free = 1; break; }
     }
     if ((!has_more_out || !more_free) && d->out_bound) ns2_clear_event(d->out_event);
-    int wake_in = d->q_count < 8;
+    if (d->q_count < 8 && d->in_bound) hle_signal_system_event(d->in_event);
     pthread_mutex_unlock(&d->mu);
-    if (wake_in && d->in_bound) hle_signal_system_event(d->in_event);
     static int logged; if (logged++ < 8) fprintf(stderr, "[ns2] VideoDecoder %p acquire #%d eos=%d\n", self, k, fd ? fd->eos : 0);
     *out = f;
     return RES_OK;
@@ -1614,13 +1664,13 @@ static Result ns2_vd_release(void *self, void *frame) {
             fd->busy = 0;
         }
 #ifdef HAVE_DAV1D
-        int wake_out = d->q_count > 0;
+        int wake_out = d->q_count > 0 && !movie_wake_pending(d);
         int wake_in = d->q_count < 8;
 #else
         int wake_out = 0, wake_in = 1;
 #endif
-        pthread_mutex_unlock(&d->mu);
         if (wake_out && d->out_bound) hle_signal_system_event(d->out_event);
+        pthread_mutex_unlock(&d->mu);
         if (wake_in && d->in_bound && d->started) hle_signal_system_event(d->in_event);
     } else if (fd) {
 #ifdef HAVE_DAV1D
