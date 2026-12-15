@@ -3,6 +3,7 @@
 #include "dlc.h"
 #include "romfs_path.h"
 #include "fs_host.h"
+#include "image_steady.h"   /* a file that changes while it is hashed */
 #include <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -79,16 +80,20 @@ static void init(void) {
             fprintf(stderr, "[acnh] DLC unchanged; reused full SHA256 verification record: %s index=%d files=%zu\n", image->title, image->index, image->count);
             continue;
         }
-        CC_SHA256_CTX hash; CC_SHA256_Init(&hash);
-        for (uint64_t pos = 0; pos < image->size;) {
-            size_t size = image->size - pos > (8u << 20) ? (8u << 20) : (size_t)(image->size - pos);
-            ssize_t n = pread(fd, buffer, size, (off_t)pos); need(n > 0, "DLC image hash read");
-            CC_SHA256_Update(&hash, buffer, (CC_LONG)n); pos += (uint64_t)n;
+        for (int pass = 1, steady = 0; !steady; pass++) {
+            CC_SHA256_CTX hash; CC_SHA256_Init(&hash);
+            for (uint64_t pos = 0; pos < image->size;) {
+                size_t size = image->size - pos > (8u << 20) ? (8u << 20) : (size_t)(image->size - pos);
+                ssize_t n = pread(fd, buffer, size, (off_t)pos); need(n > 0, "DLC image hash read");
+                CC_SHA256_Update(&hash, buffer, (CC_LONG)n); pos += (uint64_t)n;
+            }
+            uint8_t digest[32]; char hex[65]; CC_SHA256_Final(digest, &hash);
+            for (unsigned j = 0; j < 32; j++) snprintf(hex + j * 2, 3, "%02x", digest[j]);
+            need(!strcmp(hex, image->sha256), "DLC image SHA-256 mismatch");
+            need(!fstat(fd, &after), "DLC image stat after hash");
+            steady = image_steady("add-on content", &before, &after, pass); need(steady >= 0, "DLC image changed during verification");
+            before = after; want = proof_for(&before, image->sha256);
         }
-        uint8_t digest[32]; char hex[65]; CC_SHA256_Final(digest, &hash);
-        for (unsigned j = 0; j < 32; j++) snprintf(hex + j * 2, 3, "%02x", digest[j]);
-        need(!strcmp(hex, image->sha256), "DLC image SHA-256 mismatch");
-        need(!fstat(fd, &after) && same_file(&before, &after), "DLC image changed during verification");
         image_fds[i] = fd; image_stats[i] = after; proof_save(image->title, &want);
         fprintf(stderr, "[acnh] DLC verified: %s index=%d files=%zu\n", image->title, image->index, image->count);
     }

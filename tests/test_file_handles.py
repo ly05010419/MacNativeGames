@@ -73,7 +73,7 @@ def run(args, **kw):
     return subprocess.run([str(a) for a in args], capture_output=True, text=True, **kw)
 
 
-def build(folder, name, sources, flags):
+def build(folder, name, sources, flags, libraries=()):
     """Compiles and links sources; a symbol they need and do not define gets a stub that stops the program."""
     cc, objects = compiler(), []
     for i, (source, extra) in enumerate(sources):
@@ -84,7 +84,7 @@ def build(folder, name, sources, flags):
             return None, f'compile {Path(source).name}: {made.stderr[-3000:]}'
         objects.append(obj)
     exe = folder / name
-    linked = run([cc, *objects, '-o', exe])
+    linked = run([cc, *objects, *libraries, '-o', exe])
     if linked.returncode:
         missing = sorted(set(MISSING.findall(linked.stderr)))
         if not missing:
@@ -94,7 +94,7 @@ def build(folder, name, sources, flags):
             f'void {s}(void) {{ fputs("FAIL: the test called {s}, which it does not stub\\n", stderr); abort(); }}\n'
             for s in missing))
         made = run([cc, '-c', stubs, '-o', folder / f'{name}-stubs.o'])
-        linked = run([cc, *objects, folder / f'{name}-stubs.o', '-o', exe])
+        linked = run([cc, *objects, folder / f'{name}-stubs.o', *libraries, '-o', exe])
         if made.returncode or linked.returncode:
             return None, f'link with stubs: {made.stderr[-1500:]}{linked.stderr[-1500:]}'
     return exe, ''

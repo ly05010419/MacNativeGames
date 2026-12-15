@@ -14,6 +14,7 @@
 #endif
 #include "runtime.h"
 #include "handle_close.h"   /* the closes of add-on content files (PR #2564) */
+#include "image_steady.h"   /* a file that changes while it is hashed */
 #include "game_data.h"
 #include "game_version.h"
 #include "fs_host.h"
@@ -106,9 +107,12 @@ static void verify_image(Vol *v, const char *dir) {
         if (ok && !force && !memcmp(&saved, &want, sizeof want)) { fprintf(stderr, AOC_TAG "add-on content %d unchanged; reused the SHA-256 verification record\n", v->index); return; } }
     char what[64]; snprintf(what, sizeof what, "%s %d", TOTK_UI("校验追加内容", "Verifying add-on content"), v->index);
     fprintf(stderr, AOC_TAG "verifying add-on content %d SHA-256 (%llu bytes)%s\n", v->index, (unsigned long long)v->image_size, force ? " [forced]" : "");
-    sha_fd(v->image_fd, v->image_sha, v->image_size, what);
-    need(fstat(v->image_fd, &st) == 0 && (uint64_t)st.st_size == v->image_size, "add-on content image stat");
-    Proof after = proof_for(&st, v->image_sha); need(!memcmp(&after, &want, sizeof want), "add-on content changed during verification");
+    for (int pass = 1, steady = 0; !steady; pass++) {
+        sha_fd(v->image_fd, v->image_sha, v->image_size, what);
+        struct stat now; need(fstat(v->image_fd, &now) == 0 && (uint64_t)now.st_size == v->image_size, "add-on content image stat");
+        steady = image_steady("add-on content", &st, &now, pass); need(steady >= 0, "add-on content changed during verification");
+        st = now; want = proof_for(&st, v->image_sha);
+    }
     if (snprintf(tmp, sizeof tmp, "%s/.aoc%d-verified-v1.%ld.tmp", dir, v->index, (long)getpid()) >= (int)sizeof tmp) return;
     int out = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (out >= 0) { int ok = write(out, &want, sizeof want) == (ssize_t)sizeof want && fsync(out) == 0; close(out); if (!ok || rename(tmp, path) != 0) unlink(tmp); }
