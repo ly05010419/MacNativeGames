@@ -169,7 +169,9 @@ static void front_playtime_start(void) {
    (void)n;playtimeSleeping=NO;[playtime tick:runtime_now_ns()/1e9 active:NO];
   }];
 }
+#include "vsync_link.h"
 static CVDisplayLinkRef displayLink;
+static CVReturn vsync_callback(CVDisplayLinkRef,const CVTimeStamp *,const CVTimeStamp *,CVOptionFlags,CVOptionFlags *,void *);
 static _Atomic int focused;
 static pthread_mutex_t vsyncLock=PTHREAD_MUTEX_INITIALIZER;
 static void *vsyncEvents[16];
@@ -200,8 +202,9 @@ static void note_window_screen(void){
  NSNumber *n=window.screen.deviceDescription[@"NSScreenNumber"];uint32_t d=n?n.unsignedIntValue:CGMainDisplayID();
  CGDisplayModeRef m=CGDisplayCopyDisplayMode(d);int hz=m?(int)(CGDisplayModeGetRefreshRate(m)+0.5):0;if(m)CGDisplayModeRelease(m);
  uint32_t was=atomic_exchange(&windowDisplay,d);int wasHz=atomic_exchange(&windowDisplayHz,hz);
- if(was==d&&wasHz==hz)return;
- if(displayLink&&was!=d)CVDisplayLinkSetCurrentCGDisplay(displayLink,d);
+ int fresh=vsync_link_retry(&displayLink,vsync_callback);
+ if(was==d&&wasHz==hz&&!fresh)return;
+ if(displayLink&&(was!=d||fresh))CVDisplayLinkSetCurrentCGDisplay(displayLink,d);
  fprintf(stderr,"[totk] window on display %u (%d Hz%s)\n",d,hz,d==CGMainDisplayID()?", the main display":"");
 }
 /* The start-up screen goes once a frame was presented and the warm-up is done, or lets the title come before it ends
@@ -283,9 +286,10 @@ static int assume_focus(void){static int v=-1;if(v<0){const char *e=getenv("TOTK
 /* Keep the guest active when the macOS window loses key status. Window keys and mouse input are cleared
    in windowDidResignKey so they cannot stick; physical controllers follow their saved background-input choice. */
 int runtime_front_focus(void){return 1;}
+static void vsync_tick(void){pthread_mutex_lock(&vsyncLock);for(unsigned i=0;i<vsyncCount;i++)hle_signal_system_event(vsyncEvents[i]);pthread_mutex_unlock(&vsyncLock);}
 static CVReturn vsync_callback(CVDisplayLinkRef link,const CVTimeStamp *now,const CVTimeStamp *output,CVOptionFlags flags,CVOptionFlags *out,void *ctx){
  (void)link;(void)now;(void)output;(void)flags;(void)out;(void)ctx;
- pthread_mutex_lock(&vsyncLock);for(unsigned i=0;i<vsyncCount;i++)hle_signal_system_event(vsyncEvents[i]);pthread_mutex_unlock(&vsyncLock);return kCVReturnSuccess;
+ vsync_tick();return kCVReturnSuccess;
 }
 /* 1 / 0: the modifier key e (a flag change) is down / up; -1: not one the layout takes (Command, Caps Lock, fn). Each side
    has its own device bit; a flag change without them (a synthesized event) goes by the shared flag. */
@@ -828,7 +832,7 @@ void runtime_front_run(void(*callback)(void)){
   window_diag_start(window);
   atomic_store(&focused,1);
   runtime_gamepad_focus(window.isKeyWindow||assume_focus());   /* a test window never becomes key (TOTK_ASSUME_FOCUS) */
-  if(CVDisplayLinkCreateWithActiveCGDisplays(&displayLink)||CVDisplayLinkSetOutputCallback(displayLink,vsync_callback,NULL)||CVDisplayLinkStart(displayLink))runtime_fail("native display link initialization");
+  if(!vsync_link_start(&displayLink,vsync_callback,vsync_tick))runtime_fail("native display link initialization");   /* a 60 Hz timer while macOS gives no link */
   note_window_screen();
   pthread_t guest;pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setstacksize(&attr,8*1024*1024);int err=pthread_create(&guest,&attr,guest_main,(void *)callback);pthread_attr_destroy(&attr);if(err)runtime_fail("native game thread creation");
   mng_game_window_runs();[NSApp run];runtime_fail("native event loop returned unexpectedly");
