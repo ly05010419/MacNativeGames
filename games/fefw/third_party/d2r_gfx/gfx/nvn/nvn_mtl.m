@@ -20711,13 +20711,23 @@ static int fefw_font_box(float box[4]) {
     box[0] = x0; box[1] = x1; box[2] = y0; box[3] = y1;
     return 1;
 }
-static void fefw_uw_wide_ui(const char *vs, NSUInteger tw, NSUInteger th, double *ux, double *uy, int *edge, int *vedge) {
+static void fefw_uw_wide_ui(const char *vs, const char *fs, NSUInteger tw, NSUInteger th, double *ux, double *uy, int *edge, double *anchor_y) {
     static int off = -1; if (off < 0) { const char *e = getenv("TOTK_UI_SQUEEZE"); off = e && !strcmp(e, "0"); }
-    if (off || !tw || !th || !(uw_ratio() > 0) || !S.color.blend_en || uw_on_canvas() || !fefw_ui_vs(vs)) return;
+    if (off || !tw || !th || !S.color.blend_en || uw_on_canvas()) return;
+    double ratio = uw_ratio();
+    if (!(ratio > 0)) return;
+    /* The animated dialogue portrait is composited from a square offscreen
+       texture. Only its final quad needs correction. Keep its cropped lower
+       edge flush with the screen while the dialogue controls stay centred. */
+    if (fefw_dialogue_portrait(vs, fs)) {
+        fefw_portrait_layout(ratio, th, uy, anchor_y);
+        return;
+    }
+    if (!fefw_ui_vs(vs)) return;
     float box[4] = {0}; int have_box = 0;
     if (!strncmp(vs, "fbac6156b763e218", 16)) have_box = fefw_font_box(box);
     else if (ui2d_quad_covers_screen() >= 0) { memcpy(box, g_ui2d_box, sizeof box); have_box = 1; }
-    totk_ui_squeeze(uw_ratio(), ux, uy);
+    totk_ui_squeeze(ratio, ux, uy);
     if (R.has_sc && (R.sc.x > 0 || R.sc.y > 0 || R.sc.w < (int)tw || R.sc.h < (int)th)) {
         float sx0 = 2.0f * R.sc.x / tw - 1.0f;
         float sx1 = 2.0f * (R.sc.x + R.sc.w) / tw - 1.0f;
@@ -20757,10 +20767,6 @@ static void fefw_uw_wide_ui(const char *vs, NSUInteger tw, NSUInteger th, double
                box[1] - box[0] >= 0.25f && box[1] - box[0] < 1.85f && box[3] - box[2] < 1.5f &&
                npanels < 16) {
         memcpy(panels[npanels++], box, sizeof box);
-    }
-    if (*uy != 1) {
-        if (box[2] > 0.42f) *vedge = -1;
-        else if (box[3] < -0.45f) *vedge = 1;
     }
 }
 #endif
@@ -21655,17 +21661,19 @@ frz_plain:;
     int world = 0;   // 1: the map's picture, squeezed but not cut to the middle 16:9 (totk_uw_wide_ui)
     int edge = 0;   // a frame's side strip: squeezed, but kept against the left (-1) / right (1) edge of the canvas; +-2: a quad
                     // from that edge past the middle, stretched from the canvas edge to where its inner side is squeezed to
-    int vedge = 0;  // -1: top edge, 1: bottom edge, 0: center (for 16:10 vertical squeeze)
     int map_screen = 0;   // TOTK's map is shown: a scissor of the whole canvas is not squeezed (its markers reach the sides)
     uw_ui_squeeze(pr && pr->sh[0] ? pr->sh[0]->key : NULL, pr && pr->sh[1] ? pr->sh[1]->key : NULL, dw, di, tw, th, &ux, &uy);
 #ifdef GAME_FEFW
-    fefw_uw_wide_ui(pr && pr->sh[0] ? pr->sh[0]->key : NULL, tw, th, &ux, &uy, &edge, &vedge);
+    fefw_uw_wide_ui(pr && pr->sh[0] ? pr->sh[0]->key : NULL, pr && pr->sh[1] ? pr->sh[1]->key : NULL,
+                    tw, th, &ux, &uy, &edge, &cy);
 #elif !defined(GAME_BOTW)
     totk_uw_wide_ui(pr, dw, di, tw, th, &ux, &uy, &edge, &world, &map_screen);
 #endif
     double vx = S.has_vp ? S.vp[0][0] : 0, vw = S.has_vp ? S.vp[0][2] : tw, vy = S.has_vp ? S.vp[0][1] + vo : vo, vh = S.has_vp ? S.vp[0][3] * vs : th * vs;
     double ax = edge == -1 ? vx : edge == 1 ? vx + vw : cx, kx = 1 / ux;   // across: x -> ax + (x - ax) * kx (the centre, or a side strip's own edge)
-    double ay = vedge == -1 ? vy : vedge == 1 ? vy + vh : cy;
+    /* FEFW draws a menu, its labels and its cursor separately. Use the same
+       vertical origin for all menu viewports and scissors. At 16:10, anchoring
+       even one quad to the top instead moves it by 5% of the screen. */
     if (ux != 1 && (edge == -2 || edge == 2)) {   // the outer side stays at the canvas edge, the inner side goes where the squeeze puts it
         double X0 = vx + (g_ui2d_box[0] + 1) / 2 * vw, X1 = vx + (g_ui2d_box[1] + 1) / 2 * vw;
         if (X1 - X0 > 1) { ax = edge < 0 ? X0 : X1; kx = edge < 0 ? (cx + (X1 - cx) / ux - X0) / (X1 - X0) : (X1 - cx - (X0 - cx) / ux) / (X1 - X0); }
@@ -21674,7 +21682,7 @@ frz_plain:;
     if (world && ux != 1) { float r = fmaxf(-g_ui2d_box[0], g_ui2d_box[1]); if (r > 1) { xs = 1 / r; kx /= xs; } }
     if (xs != g_ui_xs) { g_ui_xs = xs; args_dirty_stage(0); }
     if (ux != 1) { vx = ax + (vx - ax) * kx; vw *= kx; }
-    if (uy != 1) { vy = ay + (vy - ay) / uy; vh /= uy; }
+    if (uy != 1) { vy = cy + (vy - cy) / uy; vh /= uy; }
     if ((atomic_load(&g_uw_log) > 0 && uw_on_canvas()) || atomic_load(&g_draw_log) > 0)
         MLOG("[uw] F%llu pass %llu ui %d squeeze %.3f/%.3f vs %.16s fs %.16s count %u inst %d vp %s%g,%g,%g,%g sc %s%d,%d,%d,%d blend %#x tex %ux%u fmt %#x ser %llu bl %u,%u,%u/%u,%u,%u cm %#x prim %d",
              (unsigned long long)atomic_load(&g_cur_frame), g_stat_pass, g_uw_ui, ux, uy, pr && pr->sh[0] ? pr->sh[0]->key : "-", pr && pr->sh[1] ? pr->sh[1]->key : "-",
@@ -21738,7 +21746,7 @@ frz_plain:;
         long sx0 = R.sc.x, sx1 = (long)R.sc.x + R.sc.w;
         if (ux != 1 && !world && (!map_screen || sx0 > 0 || sx1 < (long)tw)) { sx0 = lround(ax + (sx0 - ax) * kx); sx1 = lround(ax + (sx1 - ax) * kx); }   // as the viewport, or a side strip is cut away
         long x0 = sx0 < 0 ? 0 : sx0, y0 = R.sc.y <= 0 ? 0 : R.sc.y + so, x1 = sx1, y1 = vs != 1 ? (long)th : (long)R.sc.y + R.sc.h + so;
-        if (uy != 1) { y0 = lround(ay + (R.sc.y - ay) / uy); y1 = lround(ay + ((long)R.sc.y + R.sc.h - ay) / uy); if (y0 < 0) y0 = 0; }   // the Mac only: so = 0, vs = 1
+        if (uy != 1) { y0 = lround(cy + (R.sc.y - cy) / uy); y1 = lround(cy + ((long)R.sc.y + R.sc.h - cy) / uy); if (y0 < 0) y0 = 0; }   // the Mac only: so = 0, vs = 1
         if (x1 > (long)tw) x1 = tw; if (y1 > (long)th) y1 = th;
         if (x1 <= x0 || y1 <= y0) { g_draw_skip[10]++; return; }
         sc = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)};
