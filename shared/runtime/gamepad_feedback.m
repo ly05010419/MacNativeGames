@@ -6513,7 +6513,9 @@ static void rumble_take(GCController *c, const char *name) {   /* main queue */
         rumbleOwner = c;
         dispatch_async(rumbleQueue, ^{ for (int s = 0; s < 2; s++) { if (players[s]) haptics_stop(players[s]); forget_side(s); retryAt[s] = 0; } rumblePad = c; });
         NSMutableArray *where = [NSMutableArray array]; for (NSString *l in c.haptics.supportedLocalities) [where addObject:l];
+#if FEEDBACK_DS_HAPTICS   /* only the games with runtime/dualsense_haptics.h ask which kind of pad it is */
         ds_haptics_pad([c.extendedGamepad isKindOfClass:GCDualSenseGamepad.class]);
+#endif
         fprintf(stderr, "[rumble] %s: haptics (%s)\n", name, [where componentsJoinedByString:@", "].UTF8String);
     } else {
         fprintf(stderr, "[rumble] %s has no haptics\n", name);
