@@ -1,21 +1,25 @@
 {
-  "version": "1.2.5",
+  "version": "1.2.6",
   "items": [
     {
-      "zh": "王国之泪 Nintendo Switch 2 Edition：加上 1.4.3 的功能（设置、按键、存储、存档、模组、效果、清晰度、蓝图、金手指、按键图标、5K、VR）；App 图标用你自己游戏文件里的",
-      "en": "Tears of the Kingdom – Nintendo Switch 2 Edition: 1.4.3's features (settings, controls, storage, saves, mods, effects, clarity, blueprints, cheats, button icons, 5K, VR); the app's icon comes from your own game file"
+      "zh": "王国之泪 Nintendo Switch 2 Edition：血月等过场动画从约 15 帧提高到约 60 帧",
+      "en": "Tears of the Kingdom – Nintendo Switch 2 Edition: the blood moon and other movies play at about 60 fps instead of about 15"
     },
     {
-      "zh": "王国之泪 Nintendo Switch 2 Edition：一放过场动画就崩溃，已修好（#2546）",
-      "en": "Tears of the Kingdom – Nintendo Switch 2 Edition: a cutscene no longer crashes the game (#2546)"
+      "zh": "王国之泪、时之笛：DualSense 用数据线连接时，用手柄自己的 HD 震动；L2 有可调的小死区，R2 的扳机阻力提前就位（#2557）",
+      "en": "Tears of the Kingdom, Ocarina of Time: a DualSense on a cable plays the HD rumble on its own haptics; L2 has a small dead zone you can adjust, and R2's resistance is there before you pull (#2557)"
     },
     {
-      "zh": "王国之泪：模组页能合并 Weapons of Legend Redux 等 TKMM 模组，开局不再崩溃；更新游戏后在模组页重新应用一次（#2551）",
-      "en": "Tears of the Kingdom: the Mods page merges TKMM mods such as Weapons of Legend Redux, and the game no longer crashes at start with them; after updating the game, apply the mods once more on the Mods page (#2551)"
+      "zh": "手柄在震动时断开，游戏不再崩溃",
+      "en": "A controller that disconnects while it rumbles no longer ends the game"
     },
     {
-      "zh": "王国之泪：光花的花苞不再飘离花茎（#2535）",
-      "en": "Tears of the Kingdom: a Brightbloom's bud no longer floats off its stem (#2535)"
+      "zh": "马力欧赛车 8 豪华版：Mac 的语言是中文时，游戏按简体或繁体中文显示（#2538）",
+      "en": "Mario Kart 8 Deluxe: with the Mac set to Chinese, the game shows Simplified or Traditional Chinese (#2538)"
+    },
+    {
+      "zh": "Xbox 手柄的按键提示按实际按键的形状显示",
+      "en": "Xbox controller prompts show the shape of the actual button"
     }
   ]
 }
