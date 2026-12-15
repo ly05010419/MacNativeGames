@@ -6,12 +6,24 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 # The games whose own tests CI runs (the group "games"). Ocarina of Time's since 2026-12-07: three of them had failed on
 # main for three weeks unseen (32fd23c9), because nothing ran games/oot/tests.
 GAME_TESTS = ('oot', 'dave')
+# The core tests are shared out over jobs that run side by side: all 493 files in one job took 20 to 25 minutes, by how fast
+# GitHub's Mac was, and one run was cut off at its limit after the last test had passed (2026-12-15).
+CORE_GROUPS = ('core-1', 'core-2')
+GROUPS = (*CORE_GROUPS, 'settings', 'games')
+
+
+def group_of(module):
+    """The group a test module runs in: by its name alone, so a new test file needs no list and is in one group only."""
+    if module == 'test_settings_panel':
+        return 'settings'
+    return CORE_GROUPS[zlib.crc32(module.encode()) % len(CORE_GROUPS)]
 
 
 def select(suite, group):
@@ -19,7 +31,7 @@ def select(suite, group):
     for test in suite:
         if isinstance(test, unittest.TestSuite):
             selected.addTest(select(test, group))
-        elif (type(test).__module__ == 'test_settings_panel') == (group == 'settings'):
+        elif group_of(type(test).__module__) == group:
             selected.addTest(test)
     return selected
 
@@ -40,7 +52,7 @@ def run_games():
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('group', choices=('core', 'settings', 'games'))
+    parser.add_argument('group', choices=GROUPS)
     args = parser.parse_args()
     if args.group == 'games':
         run_games()
