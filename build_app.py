@@ -1719,14 +1719,20 @@ def clone(src, dst):
 
 
 def copy_tree(src, dst):
-    """The files of src in dst: one clone of the whole folder when dst does not exist yet, else file by file."""
+    """The files and folders of src in dst: one clone of the whole folder when dst does not exist yet, else file by file. An
+    empty folder too: without Metal's compiler the ShaderData bundle's shader-libs is empty, and on a disk that cannot
+    clone (HFS+) it was left out, so the app's link to it led nowhere and codesign --verify --strict refused the app
+    ("No such file or directory", every Breath of the Wild build of that Mac, 2026-12-15)."""
     if not dst.exists():
         dst.parent.mkdir(parents=True, exist_ok=True)
         if clonefile(src, dst):
             return
+    dst.mkdir(parents=True, exist_ok=True)
     for p in sorted(src.rglob('*')):
         if p.is_file():
             clone(p, dst / p.relative_to(src))
+        elif p.is_dir() and not p.is_symlink():
+            (dst / p.relative_to(src)).mkdir(parents=True, exist_ok=True)
 
 
 class run_outside_bundle:
