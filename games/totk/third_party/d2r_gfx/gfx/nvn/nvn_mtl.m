@@ -8545,9 +8545,15 @@ static NSString *msl_fix_depth_gather(NSString *src) {
     return src;
 }
 #include "nvn_umul_diagnostic.h"
+#include "msl_fast_paths.h"   // #2560: the translator's HMMA helper on the matrix unit, CAS(0) loads first
 static id<MTLLibrary> totk_msl_library(NSString *source, NSError **err) {
     NSError *e = nil;
-    NSString *src = oot_umul_diagnostic_source(msl_fix_depth_gather(source));
+    NSString *fast = msl_fast_paths(source);
+    if (fast != source) {
+        uint64_t hmma, cas; msl_fast_count(&hmma, &cas);
+        static _Atomic int said; if (atomic_fetch_add(&said, 1) < 4) MLOG("[msl-fast] shader with the translator's HMMA helper on the matrix unit / CAS(0) loads first: %llu helpers, %llu swaps so far (TOTK_MSL_FAST=0 turns it off)", (unsigned long long)hmma, (unsigned long long)cas);
+    }
+    NSString *src = oot_umul_diagnostic_source(msl_fix_depth_gather(fast));
     for (int attempt = 1;; attempt++) {
         id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:totk_precise_opts() error:&e];
         BOOL interrupted = !lib && [e.localizedDescription containsString:@"XPC_ERROR_CONNECTION_INTERRUPTED"];
@@ -8797,6 +8803,7 @@ static NSData *lib_image_data(NSString *path) {
 static NSString *shader_lib_prebuilt_path(NSData *src) {
     if(oot_umul_diagnostic_on())return nil;
     if (getenv("TOTK_FAST_MATH") && atoi(getenv("TOTK_FAST_MATH"))) return nil;   // built with safe math (totk_precise_opts)
+    if (msl_fast_paths_change(src)) return nil;   // compiled from the source as it is: the slower code
     NSString *dir = shader_libs_dir();
     unsigned char md[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(src.bytes, (CC_LONG)src.length, md);
     char hex[2 * sizeof md + 1]; for (size_t i = 0; i < sizeof md; i++) snprintf(hex + 2 * i, 3, "%02x", md[i]);
