@@ -11,5 +11,5 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>link-rumble</string><key>CFBundlePackageType</key><string>APPL</string><key>NSHighResolutionCapable</key><true/></dict></plist>
 P
 xcrun clang -std=gnu11 -fobjc-arc -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations "$here/link_rumble_window.m" -framework Cocoa -framework CoreAudio -framework IOKit -o "$app/Contents/MacOS/link-rumble"
-codesign --force --sign - "$app" 2>/dev/null
+codesign --force --sign - -r='designated => identifier "org.macnativegames.link-rumble"' "$app"
 [[ $1 == --build ]] || open "$app"

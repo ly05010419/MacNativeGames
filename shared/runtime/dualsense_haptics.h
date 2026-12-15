@@ -15,6 +15,7 @@
    again and leaves the triggers as they are: after the triggers change, and as a rumble begins or goes on. */
 #include <CoreAudio/CoreAudio.h>
 #include <IOKit/hid/IOHIDLib.h>
+#include "haptics_call.h"   /* every Core Haptics call (report 81) */
 
 static AudioObjectID dsDevice;          /* rumbleQueue: the open device, 0 none */
 static AudioDeviceIOProcID dsProc;      /* rumbleQueue */
@@ -162,7 +163,7 @@ static BOOL ds_open(AudioObjectID d) {   /* rumbleQueue */
     if (err == noErr && (err = AudioDeviceStart(d, dsProc)) != noErr) AudioDeviceDestroyIOProcID(d, dsProc);
     if (err != noErr) { dsProc = NULL; fprintf(stderr, "[haptics] opening the DualSense's sound device failed (%d)\n", (int)err); return NO; }
     dsDevice = d;
-    for (int s = 0; s < 2; s++) { if (players[s]) [players[s] stopAtTime:CHHapticTimeImmediate error:nil]; forget_side(s); }   /* Core Haptics lets the grips go */
+    for (int s = 0; s < 2; s++) { if (players[s]) haptics_stop(players[s]); forget_side(s); }   /* Core Haptics lets the grips go */
     ds_grips_open(); ds_grips_send();
     pthread_mutex_lock(&wantLock); atomic_store(&dsPlaying, 1); pthread_mutex_unlock(&wantLock);
     fprintf(stderr, "[haptics] DualSense on a cable: the game's HD rumble on its grips (%.0f Hz, %u frames)\n", dsRate, frames);
