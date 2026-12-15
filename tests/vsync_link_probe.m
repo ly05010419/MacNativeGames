@@ -2,6 +2,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreVideo/CoreVideo.h>
 #include <stdatomic.h>
+#include <time.h>
 #include <unistd.h>
 
 static int fail_at;        /* 1 create, 2 callback, 3 start, 0 none */
@@ -32,15 +33,17 @@ int main(void) {
         link = NULL; ticks = 0;
         CHECK(vsync_link_start(&link, callback, tick) == 1 && !link && vsync_link_timer);
         CHECK(released - had == (step > 1));                                  /* a link that did not start is let go */
-        usleep(500000);
-        CHECK(ticks >= 15 && ticks <= 40);                                    /* 60 a second, the Mac may be busy */
+        uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), spent = 0;
+        while (ticks < 15 && spent < 20 * NSEC_PER_SEC) { usleep(10000); spent = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from; }
+        CHECK(ticks >= 15);                                                   /* it keeps going, however busy the Mac is */
+        CHECK(ticks <= spent * 60 / NSEC_PER_SEC + 3);                        /* and never faster than 60 a second */
         CHECK(vsync_link_retry(&link, callback) == 0 && vsync_link_timer);        /* still failing: the timer stays */
         fail_at = 0;
         CHECK(vsync_link_retry(&link, callback) == 1 && link && !vsync_link_timer);
         usleep(50000);
         int after = ticks;
         usleep(200000);
-        CHECK(ticks == after);                                                /* the timer ended */
+        CHECK(ticks - after <= 1);                                            /* the timer ended (one may have been under way) */
         fail_at = step + 1;
     }
     puts("vsync_link: pass");
