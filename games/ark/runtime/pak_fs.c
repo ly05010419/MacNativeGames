@@ -7,6 +7,7 @@
 #include "runtime.h"
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -239,10 +240,20 @@ static int inflate_zlib(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t ou
    demands, so it does not ask the game allocator for a workspace. */
 typedef int64_t (*OodleDec)(const void *, int64_t, void *, int64_t, int64_t, int64_t, int64_t,
     void *, int64_t, void *, void *, void *, int64_t, int64_t);
-static OodleDec oodle_dec;
-static uint8_t *oodle_scratch;
+static _Atomic(OodleDec) oodle_dec;
+static pthread_key_t oodle_scratch_key;
+static int oodle_key_ready;
 static pthread_mutex_t oodle_mu = PTHREAD_MUTEX_INITIALIZER;
 enum { OODLE_SCRATCH = 16u << 20 };
+
+static uint8_t *oodle_thread_scratch(void) {
+    uint8_t *s = pthread_getspecific(oodle_scratch_key);
+    if (s) return s;
+    void *mem = NULL;
+    if (posix_memalign(&mem, 64, OODLE_SCRATCH)) return NULL;
+    pthread_setspecific(oodle_scratch_key, mem);
+    return (uint8_t *)mem;
+}
 
 static int span_at(uint64_t address, const uint8_t **start, size_t *n) {
     uint64_t base = 0, size = 0; unsigned state = 0, perm = 0, attr = 0;
@@ -255,16 +266,18 @@ static const uint8_t *find_bytes(const uint8_t *p, size_t n, const void *needle,
     return hit;
 }
 static int oodle_ready(void) {
-    if (oodle_dec) return 0;
+    if (atomic_load_explicit(&oodle_dec, memory_order_acquire)) return 0;
+    pthread_mutex_lock(&oodle_mu);
+    if (atomic_load_explicit(&oodle_dec, memory_order_relaxed)) { pthread_mutex_unlock(&oodle_mu); return 0; }
     uint8_t *mod = runtime_module_base("main");
-    if (!mod) return -1;
+    if (!mod) { pthread_mutex_unlock(&oodle_mu); return -1; }
     const uint8_t *text = NULL, *ro = NULL; size_t text_n = 0, ro_n = 0;
-    if (span_at((uint64_t)(uintptr_t)mod, &text, &text_n) != 1) return -1;
+    if (span_at((uint64_t)(uintptr_t)mod, &text, &text_n) != 1) { pthread_mutex_unlock(&oodle_mu); return -1; }
     if (span_at((uint64_t)(uintptr_t)(text + text_n), &ro, &ro_n) != 0) { ro = text; ro_n = text_n; }
     static const char name[] = "OodleLZ_Decompress";
     const uint8_t *str = find_bytes(ro, ro_n, name, sizeof name);
     if (!str && ro != text) str = find_bytes(text, text_n, name, sizeof name);
-    if (!str) { fprintf(stderr, "[ark] OodleLZ_Decompress was not found\n"); return -1; }
+    if (!str) { fprintf(stderr, "[ark] OodleLZ_Decompress was not found\n"); pthread_mutex_unlock(&oodle_mu); return -1; }
     uint64_t str_off = (uint64_t)(str - mod);
     const uint8_t *hit = NULL;
     for (size_t i = 0; i + 4 <= text_n; i += 4) {
@@ -285,27 +298,68 @@ static int oodle_ready(void) {
         }
         if (hit) break;
     }
-    if (!hit) { fprintf(stderr, "[ark] OodleLZ_Decompress was not found\n"); return -1; }
+    if (!hit) { fprintf(stderr, "[ark] OodleLZ_Decompress was not found\n"); pthread_mutex_unlock(&oodle_mu); return -1; }
     const uint8_t *fn = NULL;
     for (size_t back = 4; back <= 0x100 && hit - back >= text; back += 4) {
         uint32_t w; memcpy(&w, hit - back, 4);
         if (w == 0xa9ba6ffcu) { fn = hit - back; break; } /* stp x28, x27, [sp, #-0x60]! */
     }
-    if (!fn) { fprintf(stderr, "[ark] OodleLZ_Decompress was not found\n"); return -1; }
-    void *scratch = NULL;
-    if (posix_memalign(&scratch, 64, OODLE_SCRATCH)) return -1;
-    oodle_scratch = scratch;
-    oodle_dec = (OodleDec)(void *)fn;
-    fprintf(stderr, "[ark] OodleLZ_Decompress at main+0x%llx\n", (unsigned long long)(fn - mod));
+    if (!fn) { fprintf(stderr, "[ark] OodleLZ_Decompress was not found\n"); pthread_mutex_unlock(&oodle_mu); return -1; }
+    if (!oodle_key_ready) {
+        if (pthread_key_create(&oodle_scratch_key, free) != 0) { pthread_mutex_unlock(&oodle_mu); return -1; }
+        oodle_key_ready = 1;
+    }
+    atomic_store_explicit(&oodle_dec, (OodleDec)(void *)fn, memory_order_release);
+    fprintf(stderr, "[ark] OodleLZ_Decompress at main+0x%llx (per-thread scratch)\n", (unsigned long long)(fn - mod));
+    pthread_mutex_unlock(&oodle_mu);
     return 0;
 }
 static int inflate_oodle(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t out_n) {
     if (oodle_ready()) return -1;
-    pthread_mutex_lock(&oodle_mu);
-    int64_t got = oodle_dec(in, n, out, out_n, 1, 0, 0, out, out_n, NULL, NULL, oodle_scratch, OODLE_SCRATCH, 3);
-    pthread_mutex_unlock(&oodle_mu);
+    uint8_t *scratch = oodle_thread_scratch();
+    if (!scratch) return -1;
+    OodleDec fn = atomic_load_explicit(&oodle_dec, memory_order_acquire);
+    int64_t got = fn(in, n, out, out_n, 1, 0, 0, out, out_n, NULL, NULL, scratch, OODLE_SCRATCH, 3);
     if (got != (int64_t)out_n) fprintf(stderr, "[ark] Oodle block %u bytes decoded %lld of %u\n", n, (long long)got, out_n);
     return got == (int64_t)out_n ? 0 : -1;
+}
+
+static int ini_replace_once(uint8_t **bufp, uint64_t *lenp, const char *from, const char *to) {
+    size_t flen = strlen(from), tlen = strlen(to);
+    uint8_t *buf = *bufp;
+    uint64_t len = *lenp;
+    if (len < flen) return 0;
+    uint8_t *hit = (uint8_t *)memmem(buf, (size_t)len, from, flen);
+    if (!hit) return 0;
+    size_t pre = (size_t)(hit - buf);
+    size_t post = (size_t)len - pre - flen;
+    uint64_t nlen = (uint64_t)(pre + tlen + post);
+    uint8_t *nbuf = malloc((size_t)nlen);
+    if (!nbuf) return 0;
+    if (pre) memcpy(nbuf, buf, pre);
+    if (tlen) memcpy(nbuf + pre, to, tlen);
+    if (post) memcpy(nbuf + pre + tlen, hit + flen, post);
+    free(buf);
+    *bufp = nbuf;
+    *lenp = nlen;
+    return 1;
+}
+
+static void patch_default_engine_ini(uint8_t **bufp, uint64_t *lenp) {
+    const char *env = getenv("ARK_PHYSICS_FIX");
+    if (env && !strcmp(env, "0")) return;
+    int hits = 0;
+    hits += ini_replace_once(bufp, lenp, "MaxPhysicsDeltaTime=0.033333", "MaxPhysicsDeltaTime=0.016667");
+    hits += ini_replace_once(bufp, lenp, "bSubstepping=False", "bSubstepping=True");
+    hits += ini_replace_once(bufp, lenp, "MaxSubstepDeltaTime=0.0167", "MaxSubstepDeltaTime=0.016667");
+    hits += ini_replace_once(bufp, lenp, "bDisableCCD=True", "bDisableCCD=False");
+    hits += ini_replace_once(bufp, lenp, "PhysXTreeRebuildRate=100", "PhysXTreeRebuildRate=50");
+    hits += ini_replace_once(bufp, lenp, "AsyncLoadingTimeLimit=5.000000", "AsyncLoadingTimeLimit=20.000000");
+    static int logged = 0;
+    if (hits > 0 && !logged) {
+        logged = 1;
+        fprintf(stderr, "[ark] DefaultEngine.ini: applied %d physics/streaming overrides (substepping=1, ccd=1, max_dt=0.016667, async_limit=20ms)\n", hits);
+    }
 }
 int runtime_pak_load(const char *rel, uint8_t **out, uint64_t *size) {
     Rec *r = find_rec(rel); if (!r || r->dir || !out || !size || r->src >= nsrcs) return -1;
@@ -340,20 +394,30 @@ int runtime_pak_load(const char *rel, uint8_t **out, uint64_t *size) {
         uint8_t *hdr = malloc(table); if (!hdr || pread_src(s, offset, hdr, table)) { free(hdr); free(data); return -1; }
         uint32_t block_size; memcpy(&block_size, hdr + 52 + nb * 16 + 1, 4);
         uint64_t filled = 0;
+        uint8_t *src = NULL;
+        uint32_t src_cap = 0;
         for (uint32_t i = 0; i < nb; i++) {
             uint64_t a, b; memcpy(&a, hdr + 52 + i * 16, 8); memcpy(&b, hdr + 60 + i * 16, 8);
-            if (b < a || b - a > PAK_MAX || filled >= uncompressed) { free(hdr); free(data); return -1; }
+            if (b < a || b - a > PAK_MAX || filled >= uncompressed) { free(src); free(hdr); free(data); return -1; }
             uint32_t cn = (uint32_t)(b - a);
             uint32_t expect = (uint32_t)(uncompressed - filled);
             if (block_size && expect > block_size) expect = block_size;
-            uint8_t *src = malloc(cn); if (!src) { free(hdr); free(data); return -1; }
+            if (cn > src_cap) {
+                uint8_t *ns = realloc(src, cn);
+                if (!ns) { free(src); free(hdr); free(data); return -1; }
+                src = ns; src_cap = cn;
+            }
             int bad = pread_src(s, offset + a, src, cn) || (comp == COMP_OODLE ? inflate_oodle(src, cn, data + filled, expect) : inflate_zlib(src, cn, data + filled, expect));
             if (bad) { free(src); free(hdr); free(data); return -1; }
-            free(src); filled += expect;
+            filled += expect;
         }
+        free(src);
         free(hdr);
         if (filled != uncompressed) { free(data); return -1; }
         (void)compressed;
+    }
+    if (!strcasecmp(rel, "ShooterGame/Config/DefaultEngine.ini")) {
+        patch_default_engine_ini(&data, &uncompressed);
     }
     *out = data; *size = uncompressed; return 0;
 }

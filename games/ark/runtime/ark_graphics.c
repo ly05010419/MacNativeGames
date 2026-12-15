@@ -142,23 +142,40 @@ void ark_mfx_target_set(uint32_t packed) {
     ark_mfx_apply();
 }
 
-static void ark_set_cvar(void *mgr, const char *name, const char *val) {
-    if (!mgr || !name || !val) return;
-    uint16_t uname[128], uval[64];
+static void *ark_find_cvar(void *mgr, const char *name) {
+    if (!mgr || !name) return NULL;
+    uint16_t uname[128];
     size_t i = 0;
     for (; name[i] && i + 1 < 128; i++) uname[i] = (uint16_t)(unsigned char)name[i];
     uname[i] = 0;
-    i = 0;
+    void **mgr_vt = *(void ***)mgr;
+    if (!mgr_vt) return NULL;
+    typedef void *(*FindFn)(void *, const uint16_t *, int);
+    FindFn find_fn = (FindFn)mgr_vt[0xb0 / sizeof(void *)];
+    return find_fn ? find_fn(mgr, uname, 0) : NULL;
+}
+
+static float ark_get_cvar_float(void *mgr, const char *name) {
+    void *cvar = ark_find_cvar(mgr, name);
+    if (!cvar) return -9999.f;
+    void **cv_vt = *(void ***)cvar;
+    typedef float (*GetFloatFn)(void *);
+    GetFloatFn get_fn = cv_vt ? (GetFloatFn)cv_vt[0xa0 / sizeof(void *)] : NULL;
+    return get_fn ? get_fn(cvar) : -9999.f;
+}
+
+static void ark_set_cvar(void *mgr, const char *name, const char *val) {
+    if (!mgr || !name || !val) return;
+    uint16_t uval[64];
+    size_t i = 0;
     for (; val[i] && i + 1 < 64; i++) uval[i] = (uint16_t)(unsigned char)val[i];
     uval[i] = 0;
 
-    void **mgr_vt = *(void ***)mgr;
-    if (!mgr_vt) return;
-    typedef void *(*FindFn)(void *, const uint16_t *, int);
-    FindFn find_fn = (FindFn)mgr_vt[0xb0 / sizeof(void *)];
-    if (!find_fn) return;
-    void *cvar = find_fn(mgr, uname, 0);
-    if (!cvar) return;
+    void *cvar = ark_find_cvar(mgr, name);
+    if (!cvar) {
+        fprintf(stderr, "[ark-gfx] CVar not found: %s\n", name);
+        return;
+    }
 
     void **cv_vt = *(void ***)cvar;
     if (!cv_vt) return;
@@ -166,6 +183,61 @@ static void ark_set_cvar(void *mgr, const char *name, const char *val) {
     SetFn set_fn = (SetFn)cv_vt[0x88 / sizeof(void *)];
     if (!set_fn) return;
     set_fn(cvar, uval, ARK_ECVF_SET_BY_CONSOLE);
+}
+
+static int ark_physics_fix_enabled(void) {
+    const char *v = getenv("ARK_PHYSICS_FIX");
+    return !v || strcmp(v, "0") != 0;
+}
+
+static void ark_apply_physics_and_streaming(void *mgr, int q) {
+    if (!ark_physics_fix_enabled()) return;
+    /* Tighten PhysX penetration recovery & streaming budget. */
+    ark_set_cvar(mgr, "p.PenetrationPullbackDistance", "0.25");
+    ark_set_cvar(mgr, "p.PenetrationOverlapCheckInflation", "0.2");
+
+    /* Give UE4 WorldComposition & AsyncLoadingThread enough budget on Apple Silicon so
+       sublevel Landscape/rock PhysX collision registers before the player walks onto it. */
+    ark_set_cvar(mgr, "s.AsyncLoadingTimeLimit", "20.0");
+    ark_set_cvar(mgr, "s.PriorityAsyncLoadingExtraTime", "30.0");
+    ark_set_cvar(mgr, "s.LevelStreamingActorsUpdateTimeLimit", "15.0");
+    ark_set_cvar(mgr, "s.LevelStreamingComponentsRegistrationGranularity", "50");
+
+    /* Keep visual landscape mesh aligned with highest-detail PhysX heightfield collision. */
+    static int diag = -1;
+    if (diag < 0) diag = getenv("ARK_LANDSCAPE_DIAG") != NULL;
+    if (diag) {
+        fprintf(stderr, "[ark-gfx-land-pre] Bias=%.3f Dist=%.3f LOD0Dist=%.3f LOD0Scr=%.3f StaticDist=%.3f\n",
+                ark_get_cvar_float(mgr, "r.LandscapeLODBias"),
+                ark_get_cvar_float(mgr, "r.LandscapeLODDistributionScale"),
+                ark_get_cvar_float(mgr, "r.LandscapeLOD0DistributionScale"),
+                ark_get_cvar_float(mgr, "r.LandscapeLOD0ScreenSizeScale"),
+                ark_get_cvar_float(mgr, "r.StaticMeshLODDistanceScale"));
+    }
+    ark_set_cvar(mgr, "r.LandscapeLODBias", "0");
+    if (q == ARK_QUALITY_SWITCH) {
+        ark_set_cvar(mgr, "r.LandscapeLOD0DistributionScale", "1.5");
+        ark_set_cvar(mgr, "r.LandscapeLODDistributionScale", "1.5");
+        ark_set_cvar(mgr, "r.LandscapeDontInterpLod0", "0");
+    } else if (q == ARK_QUALITY_MEDIUM) {
+        ark_set_cvar(mgr, "r.LandscapeLOD0DistributionScale", "2.0");
+        ark_set_cvar(mgr, "r.LandscapeLODDistributionScale", "2.0");
+        ark_set_cvar(mgr, "r.LandscapeDontInterpLod0", "1");
+    } else {
+        ark_set_cvar(mgr, "r.LandscapeLOD0DistributionScale", "3.0");
+        ark_set_cvar(mgr, "r.LandscapeLODDistributionScale", "3.0");
+        ark_set_cvar(mgr, "r.LandscapeDontInterpLod0", "1");
+    }
+    const char *scr_env = getenv("ARK_LAND_SCREEN_SCALE");
+    if (scr_env && *scr_env) ark_set_cvar(mgr, "r.LandscapeLOD0ScreenSizeScale", scr_env);
+    if (diag) {
+        fprintf(stderr, "[ark-gfx-land-post] Bias=%.3f Dist=%.3f LOD0Dist=%.3f LOD0Scr=%.3f StaticDist=%.3f\n",
+                ark_get_cvar_float(mgr, "r.LandscapeLODBias"),
+                ark_get_cvar_float(mgr, "r.LandscapeLODDistributionScale"),
+                ark_get_cvar_float(mgr, "r.LandscapeLOD0DistributionScale"),
+                ark_get_cvar_float(mgr, "r.LandscapeLOD0ScreenSizeScale"),
+                ark_get_cvar_float(mgr, "r.StaticMeshLODDistanceScale"));
+    }
 }
 
 static void ark_apply_all_cvars(void *mgr) {
@@ -297,9 +369,10 @@ static void ark_apply_all_cvars(void *mgr) {
 
     ark_set_cvar(mgr, "r.BloomQuality", bl ? "1" : "3");
     ark_set_cvar(mgr, "r.LightShaftQuality", bl ? "0" : "1");
+    ark_apply_physics_and_streaming(mgr, q);
 
-    fprintf(stderr, "[ark-gfx] applied live CVars: fps=%d quality=%d scale=%d%% reduce_bloom=%d mfx_up=%d\n",
-            fps, q, sc, bl, atomic_load(&g_ark_mfx_up));
+    fprintf(stderr, "[ark-gfx] applied live CVars: fps=%d quality=%d scale=%d%% reduce_bloom=%d mfx_up=%d phys_fix=%d\n",
+            fps, q, sc, bl, atomic_load(&g_ark_mfx_up), ark_physics_fix_enabled());
 }
 
 static void ark_keep_fps_and_scale(void *mgr) {
@@ -313,6 +386,27 @@ static void ark_keep_fps_and_scale(void *mgr) {
         snprintf(buf, sizeof buf, "%d", sc);
         ark_set_cvar(mgr, "r.DynamicRes.OperationMode", "0");
         ark_set_cvar(mgr, "r.ScreenPercentage", buf);
+    }
+    if (ark_physics_fix_enabled()) {
+        ark_set_cvar(mgr, "s.AsyncLoadingTimeLimit", "20.0");
+        ark_set_cvar(mgr, "r.LandscapeLODBias", "0");
+        ark_set_cvar(mgr, "r.LandscapeDontInterpLod0", "1");
+        const char *scr_env = getenv("ARK_LAND_SCREEN_SCALE");
+        if (scr_env && *scr_env) ark_set_cvar(mgr, "r.LandscapeLOD0ScreenSizeScale", scr_env);
+        if (getenv("ARK_LANDSCAPE_DIAG")) {
+            static int ticks = 0;
+            if (ticks++ < 30) {
+                fprintf(stderr, "[ark-gfx-land-tick#%d] Bias=%.3f Dist=%.3f LOD0Dist=%.3f LOD0Scr=%.3f DontInterp=%.1f StaticDist=%.3f ViewDist=%.3f\n",
+                        ticks,
+                        ark_get_cvar_float(mgr, "r.LandscapeLODBias"),
+                        ark_get_cvar_float(mgr, "r.LandscapeLODDistributionScale"),
+                        ark_get_cvar_float(mgr, "r.LandscapeLOD0DistributionScale"),
+                        ark_get_cvar_float(mgr, "r.LandscapeLOD0ScreenSizeScale"),
+                        ark_get_cvar_float(mgr, "r.LandscapeDontInterpLod0"),
+                        ark_get_cvar_float(mgr, "r.StaticMeshLODDistanceScale"),
+                        ark_get_cvar_float(mgr, "r.ViewDistanceScale"));
+            }
+        }
     }
 }
 

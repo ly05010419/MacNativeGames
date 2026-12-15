@@ -15318,6 +15318,64 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
             if (t && tid < g_ntreg) tp_note_fs(sh->key, g_treg[tid].t.serial, &g_treg[tid].t);   // TOTK: DM_NVN_TEXPNG_FS
             if (t && tid < g_ntreg && watch_tex_is(g_treg[tid].t.serial)) watch_tex_req(t, g_treg[tid].t.serial);
             UI_PACK_HARVEST(t && tid < g_ntreg && nvn_stage == 1, sh->key, &g_treg[tid].t)
+#ifdef GAME_ARK
+            if (nvn_stage == 0 && reg == 0 && sh && !strncmp(sh->key, "4c7e4bc2791ff158", 16)) {
+                static int ldiag = -1, lcnt = 0;
+                static uint64_t seen_sec[128], reset_f = 0; static int nseen = 0;
+                if (ldiag < 0) ldiag = getenv("ARK_LANDSCAPE_DIAG") != NULL;
+                const treg_t *tr = (tid > 0 && tid < g_ntreg) ? &g_treg[tid] : NULL;
+                uint64_t curf = atomic_load(&g_cur_frame);
+                if (curf > reset_f + 300) { nseen = 0; reset_f = curf; }
+                if (ldiag && lcnt < 200 && tr && tr->t.d.width == 512) {
+                    int secx = -1, secy = -1, secw = 0, sech = 0;
+                    float c6[28] = {0};
+                    if (S.ubo[0][3].addr && S.ubo[0][3].size >= 112) {
+                        memcpy(c6, (const void *)(uintptr_t)S.ubo[0][3].addr, 112);
+                        const int *c6i = (const int *)(const void *)c6;
+                        secx = c6i[0]; secy = c6i[1];
+                    }
+                    int c5_i[4] = {0};
+                    if (S.ubo[0][2].addr && S.ubo[0][2].size >= 16) memcpy(c5_i, (const void *)(uintptr_t)S.ubo[0][2].addr, 16);
+                    secw = c5_i[2]; sech = c5_i[3];
+                    uint64_t sk = ((uint64_t)(uint32_t)secx << 32) | (uint32_t)secy;
+                    int dup = 0;
+                    for (int k = 0; k < nseen; k++) if (seen_sec[k] == sk) { dup = 1; break; }
+                    if (!dup && nseen < 128) {
+                        seen_sec[nseen++] = sk;
+                        lcnt++;
+                        int c3_226 = 0;
+                        if (S.ubo[0][0].addr && S.ubo[0][0].size >= 227 * 16) memcpy(&c3_226, (const uint8_t *)(uintptr_t)S.ubo[0][0].addr + 226 * 16, 4);
+                        int sid0 = (int)(S.samp[0][0] >> 20);
+                        samp_par sp = (sid0 > 0 && sid0 < g_nsreg && g_sreg_ok[sid0]) ? g_sreg[sid0] : (samp_par){0};
+                        int tid1 = (int)(S.tex[0][1] & 0xfffff), tid2 = (int)(S.tex[0][2] & 0xfffff);
+                        const treg_t *tb1 = (tid1 > 0 && tid1 < g_ntreg) ? &g_treg[tid1] : NULL;
+                        const treg_t *tb2 = (tid2 > 0 && tid2 < g_ntreg) ? &g_treg[tid2] : NULL;
+                        int sx = secx - c5_i[0], sy = secy - c5_i[1];
+                        int idx = (secw > 0 && sx >= 0 && sy >= 0) ? (sy * secw + sx) : -1;
+                        float bias = -99.f, lod_c = -99.f, lod_l = -99.f, lod_r = -99.f, lod_u = -99.f, lod_d = -99.f;
+                        if (tb1 && tb1->t.mem && tb1->t.d.format == 0x0a && idx >= 0 && idx < (int)tb1->t.d.width)
+                            bias = ((const float *)tb1->t.mem)[idx];
+                        if (tb2 && tb2->t.mem && tb2->t.d.format == 0x0a && idx >= 0 && idx < (int)tb2->t.d.width) {
+                            const float *f2 = (const float *)tb2->t.mem;
+                            lod_c = f2[idx];
+                            int w2 = (int)tb2->t.d.width;
+                            lod_l = (sx > 0) ? f2[idx - 1] : lod_c;
+                            lod_r = (sx + 1 < secw && idx + 1 < w2) ? f2[idx + 1] : lod_c;
+                            lod_u = (sy > 0 && idx >= secw) ? f2[idx - secw] : lod_c;
+                            lod_d = (sy + 1 < sech && idx + secw < w2) ? f2[idx + secw] : lod_c;
+                        }
+                        float c4[16] = {0};
+                        if (S.ubo[0][1].addr && S.ubo[0][1].size >= 64) memcpy(c4, (const void *)(uintptr_t)S.ubo[0][1].addr, 64);
+                        MLOG("[ark-land-sec] #%d f%llu sec=(%d,%d)/(%d,%d) idx=%d tid=%d ser=%llu swz=[%u,%u,%u,%u] v=%d:[%u,%u,%u,%u] fl=%#x c3_226=%d bias=%.2f lod=[c=%.2f l=%.2f r=%.2f u=%.2f d=%.2f] c6_2=[%.4f,%.4f,%.4f,%.4f] c6_5=[%.1f,%.6f,%.1f,%.1f] c4_2=[%.2f,%.2f,%.2f,%.2f] sid=%d(min=%d,mag=%d)",
+                             lcnt, (unsigned long long)curf, secx, secy, secw, sech, idx, tid, (unsigned long long)tr->t.serial,
+                             tr->t.d.swizzle_r, tr->t.d.swizzle_g, tr->t.d.swizzle_b, tr->t.d.swizzle_a,
+                             tr->has_v, tr->v.swz[0], tr->v.swz[1], tr->v.swz[2], tr->v.swz[3], tr->t.d.flags,
+                             c3_226, bias, lod_c, lod_l, lod_r, lod_u, lod_d,
+                             c6[8], c6[9], c6[10], c6[11], c6[20], c6[21], c6[22], c6[23], c4[8], c4[9], c4[10], c4[11], sid0, (int)sp.minf, (int)sp.magf);
+                    }
+                }
+            }
+#endif
             if (bl) PD("B %llu st%d tex reg%d tid=%d %s ser=%llu nvnfmt=%#x vfmt=%#x fmt=%lu %lux%lux%lu view_lv=%lu+%lu view_sl=%lu array=%lu target=%lu", g_stat_pass, nvn_stage, reg, tid, t ? "实" : "哑", t && tid < g_ntreg ? g_treg[tid].t.serial : 0,
                        tid < g_ntreg ? g_treg[tid].t.d.format : 0, tid < g_ntreg && g_treg[tid].has_v && g_treg[tid].v.set_format ? g_treg[tid].v.format : 0u,
                        (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.depth,
@@ -21411,6 +21469,42 @@ static void copy_b2t(const p_copy_b2t *c) {
       if (on > 0 && (long)atomic_load(&g_cur_frame) >= on && left > 0 && c->tex) { left--;
           MLOG("[%s] f%llu tex ser=%llu %ux%u fmt=%#x mem=%p buf=%#llx", "b2t", (unsigned long long)atomic_load(&g_cur_frame), (unsigned long long)c->tex->serial, c->tex->d.width, c->tex->d.height, c->tex->d.format, (void *)c->tex->mem, (unsigned long long)c->src); } }
     if (c->tex) { zskip_del(c->tex->serial); netbp_note_upload(c->tex->serial); }   // OOT: a movie's decoded planes (oot_movie_bypass.h)
+#ifdef GAME_ARK
+    if (c->tex && c->tex->d.format == 0x9a && c->tex->d.width == 512 && c->tex->d.height == 512 && getenv("ARK_LANDSCAPE_DIAG")) {
+        static int b2t_512 = 0;
+        if (b2t_512 < 128) {
+            b2t_512++;
+            void *mb2; uint64_t mo2;
+            uint8_t px[16] = {0};
+            unsigned lv_b = c->has_view && c->view.set_levels ? c->view.base_level : 0;
+            if (mtl_addr(c->src, c->r.width * c->r.height * 4, &mb2, &mo2)) {
+                const uint8_t *sp2 = (const uint8_t *)[(__bridge id<MTLBuffer>)mb2 contents];
+                if (sp2) {
+                    memcpy(px, sp2 + mo2, 16);
+                    static int grid_cnt = 0;
+                    if (lv_b == 0 && c->r.width == 512 && grid_cnt < 6 && (px[2] != 0 || px[1] != 0)) {
+                        grid_cnt++;
+                        for (int gy = 256; gy < 264; gy++) {
+                            char rowbuf[256]; int o = 0;
+                            for (int gx = 128; gx < 136; gx++) {
+                                const uint8_t *p = sp2 + mo2 + (gy * 512 + gx) * 4;
+                                unsigned h = ((unsigned)p[2] << 8) | p[1];
+                                o += snprintf(rowbuf + o, sizeof rowbuf - o, " %5u(%02x%02x:%02x%02x)", h, p[2], p[1], p[0], p[3]);
+                            }
+                            MLOG("[ark-land-grid] ser=%llu y=%d:%s", (unsigned long long)c->tex->serial, gy, rowbuf);
+                        }
+                    }
+                }
+            }
+            MLOG("[ark-land-b2t512] #%d f%llu ser=%llu %ux%u lv=%u reg=%d,%d %dx%d stride=%llu img_stride=%llu src=%#llx px0=[%02x %02x %02x %02x | %02x %02x %02x %02x]",
+                 b2t_512, (unsigned long long)atomic_load(&g_cur_frame), (unsigned long long)c->tex->serial, c->tex->d.width, c->tex->d.height,
+                 lv_b,
+                 c->r.xoffset, c->r.yoffset, c->r.width, c->r.height,
+                 (unsigned long long)S.copy_stride, (unsigned long long)S.copy_image_stride, (unsigned long long)c->src,
+                 px[0], px[1], px[2], px[3], px[4], px[5], px[6], px[7]);
+        }
+    }
+#endif
     tex_whole(c->tex, "a copy or clear");   // mip_drop_of: the command names the game's own levels
     id<MTLTexture> t = tex_mtl(c->tex);
     PD("C ser=%llu", c->tex->serial);
@@ -21597,6 +21691,20 @@ static void copy_t2t(const p_copy_t2t *c) {
     PD("T src=%llu dst=%llu %dx%dx%d→%dx%dx%d flags=%#x", c->src->serial, c->dst->serial, c->sr.width, c->sr.height, c->sr.depth, c->dr.width, c->dr.height, c->dr.depth, c->flags);
     if (!s || !d) return;
     unsigned sl = c->has_sv && c->sv.set_levels ? c->sv.base_level : 0, dl = c->has_dv && c->dv.set_levels ? c->dv.base_level : 0;
+#ifdef GAME_ARK
+    if (((c->dst->d.format == 0x9a && c->dst->d.width >= 256) || (c->src->d.format == 0x9a && c->src->d.width >= 256)) && getenv("ARK_LANDSCAPE_DIAG")) {
+        static int t2t_512 = 0;
+        if (t2t_512 < 128) {
+            t2t_512++;
+            MLOG("[ark-land-t2t] #%d f%llu src ser=%llu %ux%u/%u fmt=%#x lv=%u (%d,%d %dx%d) -> dst ser=%llu %ux%u/%u fmt=%#x lv=%u (%d,%d %dx%d) flags=%#x",
+                 t2t_512, (unsigned long long)atomic_load(&g_cur_frame),
+                 (unsigned long long)c->src->serial, c->src->d.width, c->src->d.height, c->src->d.levels, c->src->d.format, sl,
+                 c->sr.xoffset, c->sr.yoffset, c->sr.width, c->sr.height,
+                 (unsigned long long)c->dst->serial, c->dst->d.width, c->dst->d.height, c->dst->d.levels, c->dst->d.format, dl,
+                 c->dr.xoffset, c->dr.yoffset, c->dr.width, c->dr.height, c->flags);
+        }
+    }
+#endif
     { static int on = -1, left = 24; if (on < 0) on = getenv("TOTK_T2T_LOG") != NULL;
       if (on && left > 0) { left--; MLOG("[t2t-storage] src ser=%llu guest=%ux%u/%u mips Metal=%lux%lu/%lu mips level=%u -> dst ser=%llu guest=%ux%u/%u mips Metal=%lux%lu/%lu mips level=%u",
           (unsigned long long)c->src->serial,c->src->d.width,c->src->d.height,c->src->d.levels,(unsigned long)s.width,(unsigned long)s.height,(unsigned long)s.mipmapLevelCount,sl,

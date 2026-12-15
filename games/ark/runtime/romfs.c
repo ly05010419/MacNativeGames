@@ -430,7 +430,7 @@ unsigned runtime_romfs_open(uint64_t *out,const char *path,int mode) {
  if(synth_path(p)){pthread_mutex_lock(&lock);for(unsigned j=1;j<NH;j++)if(!handles[j]){handles[j]=SYNTH_HANDLE;handle_ovl[j]=0;handle_fd[j]=-1;*out=0x100000000ULL+j;pthread_mutex_unlock(&lock);fprintf(stderr,"[ark] RomFS has no ShooterGame.uproject; serving a 4.26 project descriptor\n");return 0;}pthread_mutex_unlock(&lock);runtime_fail("file handle table full");}
  uint64_t i=file_index(p);
 #ifdef GAME_ARK
- if(i==UINT64_MAX&&runtime_pak_kind(p)==1){uint8_t *data=NULL;uint64_t sz=0;if(runtime_pak_load(p,&data,&sz))return NOT_FOUND;pthread_mutex_lock(&lock);for(unsigned j=1;j<NH;j++)if(!handles[j]){handles[j]=PAK_MARK;pak_data[j]=data;pak_size[j]=sz;*out=0x100000000ULL+j;pthread_mutex_unlock(&lock);return 0;}pthread_mutex_unlock(&lock);free(data);runtime_fail("file handle table full");}
+ if(i==UINT64_MAX&&runtime_pak_kind(p)==1){uint8_t *data=NULL;uint64_t sz=0;if(runtime_pak_load(p,&data,&sz)){fprintf(stderr,"[ark] pak load failed for %s\n",p);return NOT_FOUND;}pthread_mutex_lock(&lock);for(unsigned j=1;j<NH;j++)if(!handles[j]){handles[j]=PAK_MARK;pak_data[j]=data;pak_size[j]=sz;*out=0x100000000ULL+j;pthread_mutex_unlock(&lock);return 0;}pthread_mutex_unlock(&lock);free(data);runtime_fail("file handle table full");}
 #endif
  if(i==UINT64_MAX)return NOT_FOUND;
  uint32_t ov=overlay_slot(i);int fd=-1;
