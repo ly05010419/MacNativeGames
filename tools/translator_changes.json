@@ -15,7 +15,7 @@
    ]
   },
   "games/dkb/prebuilt/macos-arm64/totk_xlate": {
-   "code_sha256": "678bebaabb27b24098431d77e8dbc6d5f7f9c245bdd97445ed816aaa7fd15ea1",
+   "code_sha256": "e751421d31c4f6f7d88e85253ddafaec02577441d9469d0a392fb74daa23ea77",
    "history": [
     {
      "code_sha256": "678bebaabb27b24098431d77e8dbc6d5f7f9c245bdd97445ed816aaa7fd15ea1",
@@ -24,6 +24,14 @@
      "why": "大金刚 Bananza（dkb）有了自己的翻译器（build_app.py NS2 own_translator，game_translator），用 games/totk 的源码、按本文件夹 totk_xlate.patches 的补丁编（publish_native.sh）。比 games/totk 那份多两个补丁：0017 片元着色器的深度寄存器按“有分量的颜色目标数 × 4 + 1”算（翻译器读颜色时就是每个目标 4 个寄存器，算深度时却按分量个数数，部分写的目标后面深度读错寄存器；时之笛 0033 同一个修法）；0018 Ampere 64 位浮点运算（F2F 的双精度一侧、DADD、DMUL、DFMA，Metal 没有 double，按 Ryujinx 的 DoubleToFloat 降成单精度）。数据：大金刚有 46 个片元着色器在部分写的颜色目标后输出深度，翻译器读错寄存器（深度成了别的值）；它没有 64 位浮点指令，0018 对它不改任何着色器。",
      "necessary": "必要：不改则这个游戏的着色器画错或画不出来（见 why）。用这个游戏自己的翻译器而不是改 games/totk 那份，是为了王国之泪、旷野之息、Pokopia 和链接它的游戏一个字节都不变、玩家不用重翻（用户 2026-12-11：“翻译器 能不能 每个游戏独立，这样 ns1的游戏 不用重新更新全部着色器重翻”；这两个补丁也不改它们的任何着色器：深度寄存器读错的着色器王国之泪 1.4.3 0 个、旷野之息 1.9 0 个、Pokopia 0 个，它们也没有 64 位浮点翻译失败）。用户同日批准翻译器改动（“允许 做吧”）。",
      "evidence": "scratch/runs/2026-12/totk2/tools/depthreg-dkb.txt：深度寄存器读错的片元着色器 46 个；games/totk/tools/totk_xlate/patches/0017、0018 的注释；tests/test_translator_recipes.py；scratch/runs/2026-12/totk2（tools/depthreg-*.txt、ff7089-regs.txt、diag/skip-altar-1、xlate-build）；issues_lessons.md 2026-12-11 王国之泪 NS2 版一节。"
+    },
+    {
+     "code_sha256": "e751421d31c4f6f7d88e85253ddafaec02577441d9469d0a392fb74daa23ea77",
+     "date": "2026-12-15",
+     "commit": "(this commit)",
+     "why": "Switch 2 游戏的电影（王国之泪 NS2 版的血月过场等，#2560）只有 15.5 fps：GPU 每帧 63.6 ms，全在电影的 15 次计算派发里，两处都是翻译器生成的代码：① 写全局内存时的页记录每次写做 8 段 relaxed CAS(0→页)，同一 simdgroup 的线程反复对同一个字比较交换，而运行时从不读这份记录（nvn_mtl.m GML_CONTROL_WORD：“The host never consumes the per-page GPU log”，启用字默认写 0），这两款的翻译器却不看启用字（时之笛的翻译器有 0022 看它）；不记约省 24 ms；② HMMA.16816 按线程经线程组内存模拟（dmsh_hmma16816_f16），电影放大网络（241 次调用）每帧 20.5 ms。补丁 0019（照时之笛 0022）：先读启用字（第 1025 个字），是 0 就跳过页记录，游戏自己的写照常执行；TensorMsl.cs：HMMA 函数体换成 simdgroup_matrix（half 输入、float 累加、最后舍成 half，和原来逐位相同）。",
+     "necessary": "必要：慢的代码是翻译器自己生成的，不改翻译器就只能在运行时改写 MSL（6db4ec54 先这样做，用户 2026-12-15 要“根修”，运行时补丁已删）。只改 tk2 和大金刚自己的翻译器，王国之泪、旷野之息、Pokopia 共用的那份和 iOS 库一个字节不变、玩家不用重翻；这两款的着色器要重翻一次（tk2 28,249 个在 M4 上约 4 分钟），输出变了的只有用到 HMMA 和全局写的着色器，其余 Metal 库按源码复用。用户同日点名要求（“根修”）。",
+     "evidence": "运行时补丁实测（同一存档、同一采样 TOTK_PASS_GPU）：过场 GPU p50 63.6 → 21.7 ms，15.5 → 约 51 fps（scratch/runs/2026-12/tk2-movie-gpu gpu2、fix1）；分项 gpu7（不记页记录）39.3 ms、gpu6（先读）43.1 ms、gpu9 逐派发；离线放大网络 20.3 → 3.6 ms；tests/test_xlate_hmma_matrix.py：GPU 上 4,194,304 个半精度结果逐位相同；issues_lessons.md 2026-12-15 #2560。"
     }
    ]
   },
@@ -255,7 +263,7 @@
    ]
   },
   "games/totk2/prebuilt/macos-arm64/totk_xlate": {
-   "code_sha256": "4d8fd5bf5fe792470862e1e45410434c38354d89908e4cf5f8fd2d9fced09d3c",
+   "code_sha256": "4a5fcdd351f44fc8aa2ad9891bb53be587dae9595525dec870d7784a4a407a2f",
    "history": [
     {
      "code_sha256": "678bebaabb27b24098431d77e8dbc6d5f7f9c245bdd97445ed816aaa7fd15ea1",
@@ -272,6 +280,14 @@
      "why": "NS2 版王国之泪 1.4.3 的可见性计数顶点着色器 8a7d656a…（issue #2547）用 SubgroupLocalInvocationId、Ballot(true)、FindUMsb、PopCount 和受守卫的 atomicAdd 统计通过测试的顶点；Metal 顶点函数不能直接使用子组内建，SPIRV-Cross 报 'Subgroup builtins are not available in this type of function'，该管线被跳过。VertexCounterLowering.cs 现在认识这段 Ampere 代码的精确 SHA-256，把它降为每个通过的顶点一次 atomic 自增，和王国之泪 1.4.3 的可见性计数着色器已有的降级相同。",
      "necessary": "必要：不降级则这个真实着色器在种子和游戏里都翻译失败，它的绘制被跳过；通用的子组内建在顶点阶段没有可用的 Metal 语义（shuffle、依赖 lane 的输出、原子分配都不同），所以只能对已核对的精确着色器代码做这个等价的单例归约。只改 tk2 的预编译翻译器，其他游戏已有的翻译器文件和它们的翻译缓存不变。",
      "evidence": "issue #2547；新种子日志 logs/ns2-seed-tk2.log：26,556 / 26,556 个默认着色器和 1,708 / 1,708 个清单绑定状态全部翻译；8a7d656a…-b7530f698e76_b.metal 的 notes 为 'verified vertex visibility counter: singleton reduction (one atomic per passing vertex)'，SPIRV-Cross 不再报子组内建错误；原始代码 SHA-256 D7755AB4D474DB43F180DFCF0DCB4EFD1DCD9E97255D8ACB4C6563B5D3DF89D9；tests/test_translator_changes.py、tests/test_ns2_nintendo_corpus.py。；维护者核对（2026-12-14，keep/tools/xlate-rebuild/replay_ns2.py）：用 .NET SDK 10.0.401、SPIRV-Cross aa217aeb 按本文件夹的 totk_xlate.patches 重编（publish_native.sh），同一份源码两次编出的文件有 144 个字节不同，所以按输出核对：从语料和种子缓存重建 28,246 条翻译请求（28,244 条和打包时记下的请求摘要逐条相同，另两条是没翻成的 0b58f095、8a7d656a），合并前的翻译器 714b8741… 的 112,978 个输出和打包时的种子缓存逐字节相同；作者的和重编的 112,980 个输出逐字节相同；和合并前比只有 8a7d656a 的 4 个文件不同（多了 _b.json、_b.metal），其余 112,976 个相同；0b58f095 照旧翻译失败（它不是游戏的着色器，语料不再读它）。数据在 scratch/runs/2026-12/pr-review/xlate-2563。"
+    },
+    {
+     "code_sha256": "4a5fcdd351f44fc8aa2ad9891bb53be587dae9595525dec870d7784a4a407a2f",
+     "date": "2026-12-15",
+     "commit": "(this commit)",
+     "why": "Switch 2 游戏的电影（王国之泪 NS2 版的血月过场等，#2560）只有 15.5 fps：GPU 每帧 63.6 ms，全在电影的 15 次计算派发里，两处都是翻译器生成的代码：① 写全局内存时的页记录每次写做 8 段 relaxed CAS(0→页)，同一 simdgroup 的线程反复对同一个字比较交换，而运行时从不读这份记录（nvn_mtl.m GML_CONTROL_WORD：“The host never consumes the per-page GPU log”，启用字默认写 0），这两款的翻译器却不看启用字（时之笛的翻译器有 0022 看它）；不记约省 24 ms；② HMMA.16816 按线程经线程组内存模拟（dmsh_hmma16816_f16），电影放大网络（241 次调用）每帧 20.5 ms。补丁 0019（照时之笛 0022）：先读启用字（第 1025 个字），是 0 就跳过页记录，游戏自己的写照常执行；TensorMsl.cs：HMMA 函数体换成 simdgroup_matrix（half 输入、float 累加、最后舍成 half，和原来逐位相同）。",
+     "necessary": "必要：慢的代码是翻译器自己生成的，不改翻译器就只能在运行时改写 MSL（6db4ec54 先这样做，用户 2026-12-15 要“根修”，运行时补丁已删）。只改 tk2 和大金刚自己的翻译器，王国之泪、旷野之息、Pokopia 共用的那份和 iOS 库一个字节不变、玩家不用重翻；这两款的着色器要重翻一次（tk2 28,249 个在 M4 上约 4 分钟），输出变了的只有用到 HMMA 和全局写的着色器，其余 Metal 库按源码复用。用户同日点名要求（“根修”）。",
+     "evidence": "运行时补丁实测（同一存档、同一采样 TOTK_PASS_GPU）：过场 GPU p50 63.6 → 21.7 ms，15.5 → 约 51 fps（scratch/runs/2026-12/tk2-movie-gpu gpu2、fix1）；分项 gpu7（不记页记录）39.3 ms、gpu6（先读）43.1 ms、gpu9 逐派发；离线放大网络 20.3 → 3.6 ms；tests/test_xlate_hmma_matrix.py：GPU 上 4,194,304 个半精度结果逐位相同；issues_lessons.md 2026-12-15 #2560。"
     }
    ]
   },

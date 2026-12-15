@@ -1,7 +1,7 @@
-"""The Switch 2 translator's HMMA.16816 (f16) helper as spirv-cross writes it for Tears of the Kingdom (Switch 2 Edition)
-and Donkey Kong Bananza (2026-12-15, the one form in both: 26 shaders), the form msl_fast_paths.h replaces. Generated
-code of the translator's TensorPass (no game content); its names are renumbered _100, _101, ... in order of first use,
-which msl_fast_paths.h's form check does not see. tests/test_msl_fast_paths.py uses it."""
+"""The Switch 2 translator's per-lane HMMA.16816 (f16) helper as spirv-cross writes it for Tears of the Kingdom (Switch 2
+Edition) and Donkey Kong Bananza before TensorMsl.cs (2026-12-15, the one form in both: 26 shaders). Generated code of the
+translator's TensorPass (no game content); its names are renumbered _100, _101, ... in order of first use.
+tests/test_xlate_hmma_matrix.py compares TensorMsl.cs's body with it on the GPU."""
 
 HELPER = '''int dmsh_hmma16816_f16(thread const int& _100, thread const int& _101, thread const int& _102, thread const int& _103, thread const int& _104, thread const int& _105, thread const int& _106, thread const int& _107, thread const int& _108, thread const int& _109, thread int& _110, threadgroup spvUnsafeArray<uint, 1024>& _111)
 {
