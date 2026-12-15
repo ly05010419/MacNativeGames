@@ -164,6 +164,15 @@ _FRAME = re.compile(r'^\d+\s+(\S+)\s+0x[0-9a-f]+ (\S+)', re.M)
 _CRASH_FILE = re.compile(r'^(.+)-(\d+)(?:~\d+)?\.txt$')
 
 
+_MEMORY = re.compile(r'^--- memory ---\n.*?(?:^--- end of memory ---\n|\Z)', re.M | re.S)
+
+
+def without_memory(report):
+    """The report without the memory near the crash (crash_log.h crash_put_memory): that is in the whole log, and in the
+    summary it would push out what comes after it."""
+    return _MEMORY.sub('', report)
+
+
 def crash_message(why, report):
     """'signal 11 at main offset=…' / 'abort at …': what the site groups and lists."""
     signal = _SIGNAL.search(report)
@@ -331,7 +340,7 @@ def crash_body(path, ips_path=None, head=None, folder=None):
         'source': 'launcher', 'launcher': os.environ.get('MNG_LAUNCHER_VERSION', '')[:32],
         'app_version': str(head.get('app_version', ''))[:20], **machine,
         'message': clean(message),
-        'detail': clean((state + name_registers(report))[:DETAIL_MAX]), 'step': re.sub(r'[^0-9A-Za-z._-]', '_', program)[:80],
+        'detail': clean((state + name_registers(without_memory(report)))[:DETAIL_MAX]), 'step': re.sub(r'[^0-9A-Za-z._-]', '_', program)[:80],
         'step_log': clean(output[-OUTPUT_TAIL:]),
         **({'log_gz': packed(clean(whole))} if whole else {}),
         **({'ips_gz': packed(clean(ips))} if ips else {}),

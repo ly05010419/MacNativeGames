@@ -643,7 +643,7 @@ static void crash(int num,siginfo_t *info,void *context) {
 #if !TARGET_OS_IPHONE
  {extern void runtime_mem_scan_crash(void);runtime_mem_scan_crash();}   /* mscan watch / bp armed: the hits so far (runtime/mem_scan.h) */
 #endif
- mng_exit_signal(128 + num, "exit-crash", "a crash: the report above");
+ crash_put_memory(context); mng_exit_signal(128 + num, "exit-crash", "a crash: the report above");
 }
 static void *probe_thread(void *unused) {
  (void)unused;runtime_thread_init();

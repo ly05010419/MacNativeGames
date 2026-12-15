@@ -270,7 +270,7 @@ static void crash(int num, siginfo_t *info, void *context) {
   for (unsigned i = 0; i < NM; i++) if (frame[1] >= (uintptr_t)modules[i].base && frame[1] < (uintptr_t)modules[i].base + modules[i].size) { write(2, modules[i].name, strlen(modules[i].name)); signal_hex(" offset=", frame[1] - (uintptr_t)modules[i].base); }
   if (frame[0] == fp) break; fp = frame[0];
  }
- mng_exit_signal(128 + num, "exit-crash", "a crash: the report above");
+ crash_put_memory(context); mng_exit_signal(128 + num, "exit-crash", "a crash: the report above");
 }
 static void abort_report(int num) {
  (void)num;crash_log_begin("abort"); void *frames[64]; int n = backtrace(frames, 64); write(2, "[totk] host abort, call stack:\n", 31); backtrace_symbols_fd(frames, n, 2);
