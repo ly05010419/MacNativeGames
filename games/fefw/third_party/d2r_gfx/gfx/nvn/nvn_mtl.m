@@ -288,9 +288,11 @@ static void treg_drop_serial(uint64_t serial);
 static void treg_sweep_replaced(void);
 static uint64_t g_treg_replaced_views;
 static void type_views_sweep_retired(void);
+static void mip_views_sweep(void);
 static void pkg_evict_sweep(void);
 static void pkg_orphan_report(void);
 static uint64_t g_type_retired_views;
+static uint64_t g_mip_views_made, g_mip_views_let_go;
 static void tp_note_fs(const char *key, uint64_t ser, const tex_t *t);
 static _Atomic int g_q4_inflight;        // game command buffers committed and not yet completed (GPU keep-alive, keepalive_start)
 static dispatch_semaphore_t g_ka_idle;   // signalled when g_q4_inflight drops to 0
@@ -3943,6 +3945,7 @@ uint64_t mtl_sub_commit(void) {
     stor_sweep(fence);   // TOTK: storage-shared textures nobody held for a while
     treg_sweep_replaced();   // descriptor caches must not retain replaced CPU-uploaded storage indefinitely
     type_views_sweep_retired();
+    mip_views_sweep();
     pkg_evict_sweep();   // TOTK (iPhone): drop long-unused copies of CPU-pool textures under memory pressure
     pkg_orphan_report();
     g_alloc_fence[g_alloc_cur] = fence;
@@ -6782,6 +6785,7 @@ void mtl_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
          (unsigned long long)atomic_load_explicit(&g_draw_ubo_hits, memory_order_relaxed),
          (unsigned long long)atomic_load_explicit(&g_draw_ubo_misses, memory_order_relaxed));
     MLOG("贴图类型缓存已回收退役视图 %llu 个", (unsigned long long)g_type_retired_views);
+    MLOG("[mip-views] made %llu, let go %llu", (unsigned long long)g_mip_views_made, (unsigned long long)g_mip_views_let_go);
     buffer_reuse_report();
     pthread_mutex_lock(&g_rt_heap_mu); MLOG("[heap-reuse] made %llu reused %llu freed %llu waiting %u / %llu bytes", (unsigned long long)g_rt_heap_made, (unsigned long long)g_rt_heap_reused, (unsigned long long)g_rt_heap_freed, g_rt_heap_n, (unsigned long long)g_rt_heap_bytes); pthread_mutex_unlock(&g_rt_heap_mu);
     res_site_report(8);
@@ -14370,6 +14374,35 @@ static void writer_boundary_seal(void) {
 }
 // useResource 在同一编码器内对同一（资源, 用法, 阶段）是幂等的：记下本渲染编码器已声明过的，重复的跳过（计算编码器每次派发新建，不去重）
 // useResource is idempotent for the same (resource, usage, stage) within one encoder: remember what this render encoder has already declared and skip repeats (a compute encoder is created anew for each dispatch, no dedup)
+/* The views mip_feedback_view made. A view keeps its root texture alive, so a view stays here only while passes use it: one no pass
+   used for 64 submissions is let go once the last submission is done (a pass binds its textures again, so nothing encoded later holds
+   it). It has no residency registration of its own, as tex_type_view's have none: its memory is the root's, which is resident. Until
+   2026-12-15 each view was registered and never removed, which kept every re-uploaded root for good (Tears of the Kingdom, Switch 2
+   Edition: 38,505 views after 17 minutes, 1,870 MB of textures the game had replaced). */
+@interface NvMipView : NSObject { @public id<MTLTexture> view; uint64_t used; } @end
+@implementation NvMipView @end
+static NSMutableDictionary<NSString *, NvMipView *> *g_mip_views;
+static id<MTLTexture> mip_view_take(id<MTLTexture> root, MTLPixelFormat pf, MTLTextureType ty, NSRange levels, NSRange slices) {
+    if (!g_mip_views) g_mip_views = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"%p/%lu/%lu/%lu/%lu/%lu/%lu", (__bridge void *)root, (unsigned long)levels.location, (unsigned long)levels.length,
+                     (unsigned long)ty, (unsigned long)pf, (unsigned long)slices.location, (unsigned long)slices.length];
+    NvMipView *e = g_mip_views[key];
+    if (!e) {
+        id<MTLTexture> v = [root newTextureViewWithPixelFormat:pf textureType:ty levels:levels slices:slices];
+        if (!v) return nil;
+        e = [NvMipView new]; e->view = v; g_mip_views[key] = e; g_mip_views_made++;
+    }
+    e->used = g_sub_serial;
+    return e->view;
+}
+static void mip_views_sweep(void) {
+    if (g_sub_serial & 63) return;
+    for (NSString *key in g_mip_views.allKeys) {
+        NvMipView *e = g_mip_views[key];
+        if (g_sub_serial - e->used < 64) continue;
+        defer_obj_unref(e->view); [g_mip_views removeObjectForKey:key]; g_mip_views_let_go++;
+    }
+}
 /* A mip-chain pass: it renders level n of a texture while its shader samples another level of it through a view covering the
    whole chain. NVIDIA's GPU reads that level only. Reading level n - 1 with a linear mip filter, Metal may also fetch level n,
    at weight 0 but fetched, and an attached level read through a texture holds no defined data on Apple's GPUs: 0 x NaN is NaN.
@@ -14422,17 +14455,9 @@ static id<MTLTexture> mip_feedback_view(id<MTLTexture> t, uint64_t serial, const
         NSUInteger slices = ty == MTLTextureTypeCube ? 6 : ty == MTLTextureTypeCubeArray ? t.arrayLength * 6 : t.arrayLength;
         if (ty == MTLTextureType3D) slices = 1;
         NSUInteger first = t.parentTexture ? t.parentRelativeSlice : 0;
-        static NSMutableDictionary *cache; if (!cache) cache = [NSMutableDictionary dictionary];
-        NSString *key = [NSString stringWithFormat:@"%p/%d/%d/%lu/%lu/%lu/%lu", (__bridge void *)root, from, count,
-                         (unsigned long)ty, (unsigned long)t.pixelFormat, (unsigned long)first, (unsigned long)slices];
-        id<MTLTexture> v = cache[key];
-        if (!v) {
-            if (cache.count > 512) [cache removeAllObjects];
-            v = [root newTextureViewWithPixelFormat:t.pixelFormat textureType:ty levels:NSMakeRange((NSUInteger)from, (NSUInteger)count) slices:NSMakeRange(first, slices)];
-            if (!v) { RED_ONCE(100, "mip-chain feedback view failed (levels %d+%d)", from, count); return nil; }
-            res_add(v); cache[key] = v;
-            static int once; if (!once++) MLOG("[totk] a mip-chain pass samples the texture it renders level %d of: the draw reads levels %d..%d only", lv, from, from + count - 1);
-        }
+        id<MTLTexture> v = mip_view_take(root, t.pixelFormat, ty, NSMakeRange((NSUInteger)from, (NSUInteger)count), NSMakeRange(first, slices));
+        if (!v) { RED_ONCE(100, "mip-chain feedback view failed (levels %d+%d)", from, count); return nil; }
+        static int once; if (!once++) MLOG("[totk] a mip-chain pass samples the texture it renders level %d of: the draw reads levels %d..%d only", lv, from, from + count - 1);
         return v;
     }
     return nil;
