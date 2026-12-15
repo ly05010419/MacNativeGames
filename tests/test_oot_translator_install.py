@@ -120,7 +120,7 @@ class TranslatorInstall(unittest.TestCase):
     def test_package_app_checks_before_it_stages_anything(self):
         source = (GAME / 'build.py').read_text()
         body = source[source.index('def package_app('):]
-        self.assertLess(body.index('check_translator(tree,mode)'), body.index("temporary=out.with_name("))
+        self.assertLess(body.index('check_translator(tree,mode)'), body.index("new_app_staging(out)"))
 
     def app(self):
         app = self.base / 'Ocarina of Time.app'
