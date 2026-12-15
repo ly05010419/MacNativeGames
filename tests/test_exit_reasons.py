@@ -308,14 +308,14 @@ class RealProgram(ProgramRun, unittest.TestCase):
         self.assertIn('exit-unnamed', self.ledger()[0])
         self.assertEqual(self.crash_files(), [])
 
-    def signalled(self, what, sig):
+    def signalled(self, what, sig, send=None):
         """The program waiting, then the signal from this test: its exit status and its ledger line."""
         game = self.start(what)
         deadline = time.time() + 20
         while time.time() < deadline and not (self.logs / 'crashes').is_dir():
             time.sleep(0.05)
         time.sleep(0.3)   # past crash_log_start: the handlers are in
-        game.send_signal(sig)
+        send(game) if send else game.send_signal(sig)
         status = game.wait(timeout=30)
         self.assertEqual(len(self.ledger()), 1)
         return status, self.ledger()[0]
@@ -328,6 +328,19 @@ class RealProgram(ProgramRun, unittest.TestCase):
         fields, output, _ = self.crash()
         self.assertEqual(fields['why'], 'exit-sigterm')
         self.assertTrue([x for x in output.splitlines() if x.strip()][-1].startswith('[exit] exit-sigterm (code 143)'))
+
+    def test_the_end_of_the_session_is_no_crash(self):
+        """Logging out, restarting or shutting down with a game open: loginwindow sends it SIGTERM. The line says so, and
+        no crash log goes to the site."""
+        sender = self.home / 'loginwindow'
+        subprocess.run(['xcrun', 'clang', '-x', 'c', '-', '-o', sender], check=True, text=True,
+                       input='#include <signal.h>\n#include <stdlib.h>\n#include <unistd.h>\n'
+                             'int main(int c, char **v) { int e = kill(atoi(v[1]), SIGTERM); sleep(1); return e; }\n')
+        status, entry = self.signalled('game-signal', signal.SIGTERM,
+                                       send=lambda game: subprocess.Popen([sender, str(game.pid)]).wait())
+        self.assertEqual(status, -signal.SIGTERM)
+        self.assertIn('(loginwindow): the Mac logs out, restarts or shuts down', entry)
+        self.assertEqual(self.crash_files(), [])
 
     def test_a_request_to_end_a_tool_is_a_cancel(self):
         """Packaging runs the game's program as a tool (pipeline-archive, seed-shaders); stopping the build sends the
