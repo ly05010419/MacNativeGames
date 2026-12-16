@@ -87,6 +87,19 @@ TK2 = GameSpec(
     versions=(VersionSpec('tk2', '1.4.3', 'expected-v1.4.3.json'),),   # its app's extracted/tk2 (build_app.py VERSIONS)
 )
 
+# Breath of the Wild, Nintendo Switch 2 Edition (2026-12-16, user: "支持 ns2的旷野"): as TK2, from its .nup (APPS['bw2'],
+# GAME_BOTW2), its data in BotW2/.
+BW2 = GameSpec(
+    id='bw2',
+    display_name='Breath of the Wild – Nintendo Switch 2 Edition',
+    title_id='04007EF00011E001',   # runtime/game_version.h GAME_TITLE_ID
+    app_name='Breath of the Wild NS2',
+    bundle_id='org.macnativegames.botw2',
+    data_folder='BotW2',
+    assets_dir='games/botw2/assets',
+    versions=(VersionSpec('bw2', '1.9.0', 'expected-v1.9.0.json'),),   # its app's extracted/bw2 (build_app.py VERSIONS)
+)
+
 # Animal Crossing: New Horizons (community port): built by games/acnh/build.py. Its launcher keeps one data folder per game
 # version (games/acnh/scripts/acnh_app_launcher.c ACNH_DATA_FOLDER); the Launcher's pages serve 3.0.3, the version it
 # builds by default. Its settings live in the game's own panel (key 1), so it has no Settings or Mods page here.
@@ -315,7 +328,7 @@ MK8DX = GameSpec(
 # The games MNG Launcher's game pages serve, and which pages each has (tools/builder_jobs/tabs.py TABS; the window shows
 # these only: launcher/ Model.swift gamePages). Ocarina of Time (user 2026-11-13): Controls, Storage and Saves; Mods
 # since 2026-12-04 (d70cf8f2); its Settings are not written for it yet.
-PAGE_GAMES = {**GAMES, OOT.id: OOT, TK2.id: TK2, FEFW.id: FEFW, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
+PAGE_GAMES = {**GAMES, OOT.id: OOT, TK2.id: TK2, BW2.id: BW2, FEFW.id: FEFW, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
               WONDER.id: WONDER, SSBU.id: SSBU, OT0.id: OT0, ORI.id: ORI,
               POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R, MK8DX.id: MK8DX}
 # 诊断模式 (2026-11-13) was removed 2026-11-15 (user: "去掉诊断模式 快速启动 默认带诊断"): a quick App starts with its
@@ -323,6 +336,7 @@ PAGE_GAMES = {**GAMES, OOT.id: OOT, TK2.id: TK2, FEFW.id: FEFW, ACNH.id: ACNH, E
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'botw': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'tk2': ('settings', 'mods', 'controls', 'storage', 'saves'),   # the Switch 1 game's pages (2026-12-12)
+         'bw2': ('controls', 'storage', 'saves'),   # Settings and Mods once its panel has been checked in play (2026-12-16)
          'oot': ('mods', 'controls', 'storage', 'saves'),   # Mods: RomFS mods and code patches (2026-12-04)
          'fefw': ('controls', 'storage', 'saves'),
          'acnh': ('controls', 'storage', 'saves'),

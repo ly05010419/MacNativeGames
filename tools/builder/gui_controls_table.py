@@ -36,6 +36,7 @@ NAMES = {
 }
 # Tears of the Kingdom's Nintendo Switch 2 Edition (2026-12-12): the same game and runtime, the Switch 1 game's names
 NAMES['tk2'] = NAMES['totk']
+NAMES['bw2'] = NAMES['botw']
 
 SWITCH_LABELS = {'a': 'A', 'b': 'B', 'x': 'X', 'y': 'Y', 'zl': 'ZL', 'zr': 'ZR', 'l': 'L', 'r': 'R', 'minus': '−',
                  'plus': '+', 'lstick': 'Left stick press', 'rstick': 'Right stick press', 'up': 'D-pad up',

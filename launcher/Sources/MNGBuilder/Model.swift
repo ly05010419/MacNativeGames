@@ -118,6 +118,7 @@ final class Model: ObservableObject {
         "totk": ["settings", "mods", "controls", "storage", "saves"],
         "botw": ["settings", "mods", "controls", "storage", "saves"],
         "tk2": ["settings", "mods", "controls", "storage", "saves"],   // the Switch 1 game's pages (2026-12-12)
+        "bw2": ["controls", "storage", "saves"],   // Settings and Mods once its panel has been checked in play (2026-12-16)
         "oot": ["mods", "controls", "storage", "saves"],   // Mods: 2026-12-04 (user: "做 12")
         "fefw": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
         "acnh": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)

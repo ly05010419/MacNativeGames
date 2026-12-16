@@ -225,15 +225,16 @@ def _folder(path):
 # Each game built from a .nup (tools/nup_title.py BUILT), named in both languages for the note on a .nup of another version
 NUP_NAMES = {'oot': ('Ocarina of Time', '时之笛'), 'fefw': ("Fire Emblem: Fortune's Weave", '火焰纹章：万缕千丝'),
              'dkb': ('Donkey Kong Bananza', '大金刚 Bananza'),
-             'tk2': ('Tears of the Kingdom, Nintendo Switch 2 Edition', '塞尔达传说 王国之泪 Nintendo Switch 2 Edition')}
+             'tk2': ('Tears of the Kingdom, Nintendo Switch 2 Edition', '塞尔达传说 王国之泪 Nintendo Switch 2 Edition'),
+             'bw2': ('Breath of the Wild, Nintendo Switch 2 Edition', '塞尔达传说 旷野之息 Nintendo Switch 2 Edition')}
 # The Switch 1 games whose Nintendo Switch 2 Edition is built here, from its own .nup: named on a .nup of the Switch 1 game
-SWITCH_2_EDITIONS = {'totk': 'tk2'}
+SWITCH_2_EDITIONS = {'totk': 'tk2', 'botw': 'bw2'}
 
 
 def _nup(path, inside):
     """A .nup by its package table (#2333), never by its extension: the games of nup_title.BUILT, each at one version
-    (Ocarina of Time 2.0.0, Bananza 3.2.0, Fortune's Weave 1.1.1, the Nintendo Switch 2 Edition of Tears of the Kingdom
-    1.4.3), are built from one."""
+    (Ocarina of Time 2.0.0, Bananza 3.2.0, Fortune's Weave 1.1.1, the Nintendo Switch 2 Editions of Tears of the
+    Kingdom 1.4.3 and Breath of the Wild 1.9.0), are built from one."""
     from tools import nup_title
     try:
         title, versions = nup_title.read(path)
@@ -428,7 +429,7 @@ def card_update_ncas(path):
 # The games whose Mac build tools/prebuilt.py covers (build_app.py's runtimes of games/totk/Makefile), so a release's
 # Launcher builds them with no developer tools; Ocarina of Time needs Xcode (oot_needs_metal), which brings them. The
 # others (dread, tmnt, acnh: their own games/<game>/build.py) compile on this Mac.
-PREBUILT_GAMES = {'totk', 'tk2', 'botw', 'dkb', 'pkp', 'oot', 'fefw'}
+PREBUILT_GAMES = {'totk', 'tk2', 'bw2', 'botw', 'dkb', 'pkp', 'oot', 'fefw'}
 
 
 def no_developer_tools():
