@@ -34,6 +34,8 @@
 #if TARGET_OS_IPHONE
 #error "Tears of the Kingdom NS2 has no iOS build: its patches write code when the game starts"
 #endif
+#define EDITION_NAME "Tears of the Kingdom NS2"
+#include "ns2_edition_patches.h"   /* checked words, veneers, the measured frame step */
 
 enum {
     TK2_BOUNCE = 0, TK2_BOUNCE_WORDS = 6,   /* trampoline check (patch_bounce) */
@@ -52,46 +54,6 @@ _Static_assert(TK2_FADE + TK2_FADE_WORDS * 4 <= TK2_CANVAS_OWN, "tk2 veneers: th
 _Static_assert(TK2_FADE % 16 == 0 && TK2_CANVAS_OWN % 16 == 0 && TK2_CANVAS_CHECK % 16 == 0 && TK2_CANVAS_PUBLISH % 16 == 0 &&
                TK2_ASPECT % 16 == 0 && TK2_ASPECT_VERT % 16 == 0 && TK2_VENEERS % 16 == 0, "tk2 veneers: 16-byte aligned");
 
-typedef struct { uint64_t off; uint32_t original, patched; } Tk2Word;
-
-static uint32_t tk2_branch(uint64_t from, uint64_t to) {
-    const int64_t delta = (int64_t)to - (int64_t)from;
-    if ((delta & 3) || delta < -(1LL << 27) || delta >= (1LL << 27)) runtime_fail("Tears of the Kingdom NS2: veneer branch out of range");
-    return 0x14000000u | ((uint32_t)(delta >> 2) & 0x3ffffffu);
-}
-static uint32_t tk2_adrp(unsigned reg, uint64_t pc, uint64_t target) {
-    int64_t pages = (int64_t)(target >> 12) - (int64_t)(pc >> 12);
-    if (pages < -(1 << 20) || pages >= (1 << 20)) runtime_fail("Tears of the Kingdom NS2: frame-step data outside ADRP range");
-    uint32_t imm = (uint32_t)pages & 0x1fffff;
-    return 0x90000000u | ((imm & 3) << 29) | ((imm >> 2) << 5) | reg;
-}
-/* Every original word, all inside main's text, before any is written. */
-static void tk2_check(const Module *m, const Tk2Word *w, unsigned n, const char *failure) {
-    for (unsigned i = 0; i < n; i++) {
-        uint32_t word;
-        if (w[i].off + 4 > m->text_end) runtime_fail(failure);
-        memcpy(&word, m->base + w[i].off, 4);
-        if (word != w[i].original) {
-            fprintf(stderr, "[totk] Tears of the Kingdom NS2: main+%#llx is %08x where the verified program has %08x\n",
-                    (unsigned long long)w[i].off, word, w[i].original);
-            runtime_fail(failure);
-        }
-    }
-}
-static void tk2_write(Module *m, const Tk2Word *w, unsigned n) {
-    for (unsigned i = 0; i < n; i++) memcpy(m->base + w[i].off, &w[i].patched, 4);
-}
-/* The veneer block: the patch-area tail, from main's file end up to the data page. */
-static uint64_t tk2_veneer_block(const Module *m) {
-    const uint64_t at = (m->file_size + 15) & ~15ULL, end = (m->file_size + 0x3fff) & ~0x3fffULL;
-    if (at < m->patch_off || at + TK2_VENEERS > end) runtime_fail("Tears of the Kingdom NS2: no room for the veneers in the patch-area tail");
-    return at;
-}
-static void tk2_place(Module *m, uint64_t at, const uint32_t *code, size_t bytes, const char *failure) {
-    for (size_t i = 0; i < bytes; i++) if (m->base[at + i]) runtime_fail(failure);
-    memcpy(m->base + at, code, bytes);
-}
-
 /* Real-time frame step, as TotK 1.4.3's (game_patches_v143.c patch_realtime). FrameRateMgr's producer
    (main+0x35842c..0x358468) turns the nominal interval 60 / FPS (its system object's integer FPS now at +0x2a0, was
    +0x250) into the step with the game's 0.5 / 1.0 selector (+0x224 bit 0, was +0x1da), and a second path
@@ -102,40 +64,6 @@ static void tk2_place(Module *m, uint64_t at, const uint32_t *code, size_t bytes
    above 120 fps, 2338bb0), a hitch cut at 1/15 s, a gap over 0.25 s or under 1 ms starting the mean again. Its data is
    the page after main's file (loader.c: main's size is page_up(file_size) + 0x4000, readable and writable): +0 seconds
    * 30, +4 seconds, +8 seconds * 60, the layout of 1.4.3. */
-static _Atomic uint64_t *frame_step_data;
-static _Atomic uint32_t *frame_interval_data;
-static _Atomic uint32_t pinned_step_us;
-static uint64_t last_present_ns;
-static double frame_samples[5];
-static unsigned frame_sample_count, frame_sample_next;
-static void frame_step_store(float seconds) {
-    float values[3] = {seconds * 30.0f, seconds, seconds * 60.0f};
-    uint64_t bits; uint32_t interval;
-    memcpy(&bits, values, 8); memcpy(&interval, values + 2, 4);
-    atomic_store_explicit(frame_step_data, bits, memory_order_release);
-    atomic_store_explicit(frame_interval_data, interval, memory_order_release);
-}
-static void tk2_frame_step_pin(double ms) {
-    uint32_t us = ms > 0 ? (uint32_t)(ms * 1000.0 + 0.5) : 0;
-    atomic_store(&pinned_step_us, us);
-    if (frame_step_data && us) frame_step_store((float)(us / 1e6));
-    fprintf(stderr, "[totk] Tears of the Kingdom NS2 frame step %s (pin %.3f ms)%s\n", us ? "pinned" : "real time", us / 1000.0,
-            frame_step_data ? "" : " -- but the real-time patch is off, nothing changes");
-}
-static void tk2_frame_step_update(uint64_t now_ns) {
-    if (!frame_step_data || !now_ns) return;
-    if (atomic_load_explicit(&pinned_step_us, memory_order_relaxed)) { last_present_ns = now_ns; return; }
-    if (!last_present_ns) { last_present_ns = now_ns; return; }
-    double dt = (double)(now_ns - last_present_ns) * 1e-9;
-    last_present_ns = now_ns;
-    if (dt > 0.25 || dt < 0.001) { frame_sample_count = frame_sample_next = 0; return; }
-    if (dt > 1.0 / 15.0) dt = 1.0 / 15.0;
-    frame_samples[frame_sample_next++ % 5] = dt;
-    if (frame_sample_count < 5) frame_sample_count++;
-    double sum = 0;
-    for (unsigned i = 0; i < frame_sample_count; i++) sum += frame_samples[i];
-    frame_step_store((float)(sum / frame_sample_count));
-}
 /* The producer: x8 is free from its mov #60.0 until the ldrb w8 two instructions later, and nothing between reads s1,
    so s1 = seconds * 60 and s0 = s1 replace 60.0 and 60 / FPS; the selector is kept, as on 1.4.3. The second path: x9 is
    free until its ldrh w9, so s0 = seconds * 30 replaces 60 / FPS * 0.5 (its fmov s1, #0.5 stays: s1 is 0.5 afterwards
@@ -149,22 +77,20 @@ static void patch_realtime(Module *m) {
     const uint64_t data = (m->file_size + 0x3fff) & ~0x3fffULL;
     if (data + 0x4000 != m->size) runtime_fail("Tears of the Kingdom NS2: frame-step data page layout");
     const uintptr_t base = (uintptr_t)m->base;
-    const Tk2Word words[] = {
-        {0x358438, 0x52a84e08 /* mov w8, #60.0 */, tk2_adrp(8, base + 0x358438, base + data)},
+    const EditionWord words[] = {
+        {0x358438, 0x52a84e08 /* mov w8, #60.0 */, edition_adrp(8, base + 0x358438, base + data)},
         {0x35843c, 0x1e270101 /* fmov s1, w8 */, 0xbd400901 /* ldr s1, [x8, #8]: seconds * 60 */},
         {0x35845c, 0x1e201820 /* fdiv s0, s1, s0 */, 0x1e204020 /* fmov s0, s1 */},
         {0x358468, 0x1e210808 /* fmul s8, s0, s1: the selector, kept */, 0x1e210808},
-        {0x2c1dcd8, 0xbd42a260 /* ldr s0, [x19, #0x2a0] */, tk2_adrp(9, base + 0x2c1dcd8, base + data)},
+        {0x2c1dcd8, 0xbd42a260 /* ldr s0, [x19, #0x2a0] */, edition_adrp(9, base + 0x2c1dcd8, base + data)},
         {0x2c1dcdc, 0x52a84e08 /* mov w8, #60.0 */, 0xbd400120 /* ldr s0, [x9]: seconds * 30 */},
         {0x2c1dcf0, 0x5e21d800 /* scvtf s0, s0 */, 0xd503201f},
         {0x2c1dcf4, 0x1e201820 /* fdiv s0, s1, s0 */, 0xd503201f},
         {0x2c1dcfc, 0x1e210800 /* fmul s0, s0, s1 */, 0xd503201f},
     };
-    tk2_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: frame-step code differs from verified 1.4.3");
-    tk2_write(m, words, sizeof words / sizeof *words);
-    frame_step_data = (_Atomic uint64_t *)(void *)(m->base + data);
-    frame_interval_data = (_Atomic uint32_t *)(void *)(m->base + data + 8);
-    frame_step_store(1.0f / 60.0f);
+    edition_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: frame-step code differs from verified 1.4.3");
+    edition_write(m, words, sizeof words / sizeof *words);
+    edition_frame_step_start(m, data);
     fprintf(stderr, "[totk] Tears of the Kingdom NS2 real-time frame step: producer and second path at 9 guarded words; "
                     "the game's 0.5 / 1.0 selector kept\n");
 }
@@ -186,16 +112,16 @@ static void patch_bounce(Module *m, uint64_t block) {
         0x1e210800,   /* fmul s0, s0, s1 */
         0x1e202800,   /* fadd s0, s0, s0: times 2, the 60 Hz ratio being 0.5 */
         0x52a85908,   /* mov w8, #100.0 (0x42c80000), as the original */
-        tk2_branch(stub + 20, 0x44c518),
+        edition_branch(stub + 20, 0x44c518),
     };
-    const Tk2Word words[] = {
-        {0x44c510, 0xbd402900 /* ldr s0, [x8, #0x28] */, tk2_branch(0x44c510, stub)},
+    const EditionWord words[] = {
+        {0x44c510, 0xbd402900 /* ldr s0, [x8, #0x28] */, edition_branch(0x44c510, stub)},
         {0x44c514, 0x52a85908 /* mov w8, #100.0 */, 0x52a85908},
         {0x44c518, 0x1e270101 /* fmov s1, w8 */, 0x1e270101},
     };
-    tk2_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: trampoline check differs from verified 1.4.3");
-    tk2_place(m, stub, code, sizeof code, "Tears of the Kingdom NS2: trampoline veneer space in use");
-    tk2_write(m, words, sizeof words / sizeof *words);
+    edition_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: trampoline check differs from verified 1.4.3");
+    edition_place(m, stub, code, sizeof code, "Tears of the Kingdom NS2: trampoline veneer space in use");
+    edition_write(m, words, sizeof words / sizeof *words);
     fprintf(stderr, "[totk] Tears of the Kingdom NS2 high-FPS fix: trampoline check at the game's own 60 Hz scale, veneer main+%#llx\n",
             (unsigned long long)stub);
 }
@@ -218,33 +144,33 @@ static void patch_fade(Module *m, uint64_t block) {
         0x3942792a,   /* ldrb w10, [x9, #0x9e] */
         0x0b080148,   /* add w8, w10, w8 */
         0x39027928,   /* strb w8, [x9, #0x9e] */
-        tk2_branch(stub + 24, 0x2a537c),
+        edition_branch(stub + 24, 0x2a537c),
         /* +28: mesh fade 2 */
         0x1e380008, 0x7100011f, 0x1a9f1508,
         0x0b080128,   /* add w8, w9, w8 */
-        tk2_branch(stub + 44, 0x9f6834),
+        edition_branch(stub + 44, 0x9f6834),
         /* +48: actor fade 1 */
         0x1e38000a,   /* fcvtzs w10, s0 */
         0x7100015f,   /* cmp w10, #0 */
         0x1a9f154a,   /* csinc w10, w10, wzr, ne */
-        tk2_branch(stub + 60, 0x73b7b8),
+        edition_branch(stub + 60, 0x73b7b8),
         /* +64: actor fade 2 */
         0x1e38000a, 0x7100015f, 0x1a9f154a,
-        tk2_branch(stub + 76, 0x73b844),
+        edition_branch(stub + 76, 0x73b844),
     };
-    const Tk2Word words[] = {
-        {0x2a536c, 0x1e380008 /* fcvtzs w8, s0 */, tk2_branch(0x2a536c, stub)},
+    const EditionWord words[] = {
+        {0x2a536c, 0x1e380008 /* fcvtzs w8, s0 */, edition_branch(0x2a536c, stub)},
         {0x2a5370, 0x3942792a /* ldrb w10, [x9, #0x9e] */, 0xd503201f},
         {0x2a5374, 0x0b080148 /* add w8, w10, w8 */, 0xd503201f},
         {0x2a5378, 0x39027928 /* strb w8, [x9, #0x9e] */, 0xd503201f},
-        {0x9f682c, 0x1e380008 /* fcvtzs w8, s0 */, tk2_branch(0x9f682c, stub + 28)},
+        {0x9f682c, 0x1e380008 /* fcvtzs w8, s0 */, edition_branch(0x9f682c, stub + 28)},
         {0x9f6830, 0x0b080128 /* add w8, w9, w8 */, 0xd503201f},
-        {0x73b7b4, 0x1e38000a /* fcvtzs w10, s0 */, tk2_branch(0x73b7b4, stub + 48)},
-        {0x73b840, 0x1e38000a /* fcvtzs w10, s0 */, tk2_branch(0x73b840, stub + 64)},
+        {0x73b7b4, 0x1e38000a /* fcvtzs w10, s0 */, edition_branch(0x73b7b4, stub + 48)},
+        {0x73b840, 0x1e38000a /* fcvtzs w10, s0 */, edition_branch(0x73b840, stub + 64)},
     };
-    tk2_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: fade code differs from verified 1.4.3");
-    tk2_place(m, stub, code, sizeof code, "Tears of the Kingdom NS2: fade veneer space in use");
-    tk2_write(m, words, sizeof words / sizeof *words);
+    edition_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: fade code differs from verified 1.4.3");
+    edition_place(m, stub, code, sizeof code, "Tears of the Kingdom NS2: fade veneer space in use");
+    edition_write(m, words, sizeof words / sizeof *words);
     fprintf(stderr, "[totk] Tears of the Kingdom NS2 high-FPS fix: fade counters at least 1 at 4 sites, veneer main+%#llx\n",
             (unsigned long long)stub);
 }
@@ -270,11 +196,11 @@ _Static_assert(ASPECT_DATA_SLOT >= TK2_PAGE_OWN + 8, "tk2 data page: the aspect 
 static void patch_aspect(Module *m, uint64_t block) {
     static const uint64_t sites[TK2_ASPECT_SITES] = {0x6e0748, 0xc3d56c, 0x2085338, 0x25fd2ac};
     /* each site and, two words on, the store of its value to the projection's ratio (str s0, [x<n>, #0xb0]) */
-    static const Tk2Word words[] = {
+    static const EditionWord words[] = {
         {0x6e0748, 0xbd414260, 0}, {0x6e0750, 0xbd00b280, 0}, {0xc3d56c, 0xbd406ac0, 0}, {0xc3d574, 0xbd00b2e0, 0},
         {0x2085338, 0x1e211800, 0}, {0x208533c, 0xbd00b100, 0}, {0x25fd2ac, 0x1e211800, 0}, {0x25fd2b0, 0xbd00b100, 0},
     };
-    tk2_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: aspect-ratio code differs from verified 1.4.3");
+    edition_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: aspect-ratio code differs from verified 1.4.3");
     /* VR head look widens the game's field of view to the headset's through the Vert+ stubs (runtime_aspect_vr), as 1.4.3 */
     { const char *ctl = getenv("TOTK_VR_CONTROL"), *hl = getenv("TOTK_VR_HEADLOOK"); if (ctl && *ctl && !(hl && !strcmp(hl, "0"))) setenv("TOTK_ASPECT_VERT", "1", 0); }
     aspect_install(m, "Tears of the Kingdom NS2", sites, TK2_ASPECT_SITES, 2, block + TK2_ASPECT, block + TK2_ASPECT_VERT,
@@ -363,7 +289,7 @@ static const TotkVrSites TK2_VR = {
 
 static void tk2_patches(Module *m) {
     patch_realtime(m);
-    const uint64_t block = tk2_veneer_block(m);
+    const uint64_t block = edition_veneer_block(m, TK2_VENEERS);
     patch_bounce(m, block);
     patch_fade(m, block);
     patch_canvas(m, block);

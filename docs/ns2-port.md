@@ -471,6 +471,17 @@ needed beyond Tears of the Kingdom NS2:
   a smaller threadgroup scratch for the one matrix shader that asked for more than Metal's 32,768 bytes
   (`TensorMsl.cs`; every other shader of it is byte-identical). All 21,203 shaders translate, none fails.
 - Its device gives the flags 0x10000, so its textures keep the Tegra X1's order, as Tears of the Kingdom NS2's do.
+- **Game speed** (`runtime/bw2_patches.h`, with the helpers it shares with Tears of the Kingdom NS2 in
+  `ns2_edition_patches.h`). It steps a fixed 1/60 s per presented frame and the presenter is uncapped, so it ran faster
+  than real time above 60 frames a second. It now has 1.9.0's real-time frame step, and what follows it: held buttons,
+  the first step of a camera blend, the sound's frame, the arrows' fall, the moving platforms' small turns and the
+  particle emitters' waits; each has its own switch. Same save, standing still in Kakariko Village, the HUD clock (whole
+  5 minutes) read from a picture every 4 s: 815 to 905 minutes in 93.4 s at about 83 frames a second, which only a rate
+  of 0.987 to 1.000 game minutes a second explains. As shipped (`TOTK_REALTIME=0`, which also holds the presenter at
+  60 Hz: about 47 frames a second on this display) 0.80 to 0.85, as a fixed 1/60 s per frame gives. The physics needs no
+  patch of its own: it already takes its substeps from the frame ratio. `tests/test_bw2_patches.py` runs the patched
+  code. The arrows, platforms and emitters were tested that way only, not looked at in the game; 1.9.0's Havok sleep
+  counters are not ported.
 
 Two runs of the packaged app (M6 Mac, 100 Hz display): the opening from a new game to Link in the Shrine of Resurrection
 (150 s), and a Switch 1 save of 1.6.0 (Hebra, 170 s): the save loads into the world, walking, climbing, the pouch and the

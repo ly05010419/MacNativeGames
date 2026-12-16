@@ -26,9 +26,14 @@
 #ifdef GAME_TOTK2
 /* Tears of the Kingdom NS2: the real-time frame step and the high-frame-rate fixes it needs (tk2_patches.h). */
 #include "tk2_patches.h"
+#elif defined(GAME_BOTW2)
+/* Breath of the Wild NS2: the same for 1.9.0's code built again (bw2_patches.h). */
+#include "bw2_patches.h"
+#endif
+#if defined(GAME_TOTK2) || defined(GAME_BOTW2)
 /* What the input file's "framestep" command (shared/runtime/input_file.h) and the present path (hle_nvn.c) call. */
-void runtime_frame_step_pin(double ms) { tk2_frame_step_pin(ms); }
-void runtime_frame_step_update(uint64_t now_ns) { tk2_frame_step_update(now_ns); }
+void runtime_frame_step_pin(double ms) { edition_frame_step_pin(ms); }
+void runtime_frame_step_update(uint64_t now_ns) { edition_frame_step_update(now_ns); }
 #else
 /* No frame-step patch: these are what the frontend and the frame lock call. */
 void runtime_frame_step_pin(double ms) { (void)ms; }
@@ -1169,6 +1174,8 @@ void runtime_game_patches(Module *m) {
     patch_pokopia_display(m);
 #elif defined(GAME_TOTK2)
     tk2_patches(m);
+#elif defined(GAME_BOTW2)
+    bw2_patches(m);
 #endif
     const char *a = getenv("TOTK_EXCL_ACQUIRE");
     if (TARGET_OS_IPHONE || getenv("TOTK_EXPORT_IOS") || !a || strcmp(a, "0")) {
