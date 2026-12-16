@@ -22877,7 +22877,7 @@ static void hud_more_lines(uint64_t now) {
         uint64_t miss[PAR_AT_N][3] = {{0}};   // par_lookup_note's counts, every kind (render, compute, mesh) added up
         for (int at = 0; at < PAR_AT_N; at++) for (int k = 0; k < PAR_KINDS; k++) for (int w = 1; w < 3; w++) miss[at][w] += atomic_load(&g_par_look[at][k][w]);
         miss_overlay_text(l, sizeof l, miss[PAR_AT_DRAW][1], miss[PAR_AT_DRAW][2], miss[PAR_AT_APP_LIST][1] + miss[PAR_AT_APP_LIST][2],
-                          miss[PAR_AT_USER_LIST][1] + miss[PAR_AT_USER_LIST][2]);
+                          miss[PAR_AT_USER_LIST][1] + miss[PAR_AT_USER_LIST][2], 0);
         hud_line_publish(HUD_MISS, l, now);
 }
 #include "hud_panel.inc"   /* shared: the FPS / shader / load boxes and the corner panel */

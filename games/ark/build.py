@@ -53,7 +53,7 @@ def _ensure_work_tree(work: Path):
         vr_dst = src / 'zeldaVR'
         if vr_dst.is_symlink():
             vr_dst.unlink()
-        subprocess.run(['rsync', '-a', '--delete', '--exclude', '__pycache__', '--exclude', '.DS_Store',
+        subprocess.run(['rsync', '-aL', '--delete', '--exclude', '__pycache__', '--exclude', '.DS_Store',
                         f'{vr_src}/', f'{vr_dst}/'], check=True)
     adapter.resolve_outside_links(
         GAME, src, skip=('.venv', 'build', 'extracted', 'rewritten', 'analysis', 'user-data',
