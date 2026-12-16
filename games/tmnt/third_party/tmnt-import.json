@@ -3515,6 +3515,7 @@
     "runtime/tmnt_movie_compat.h",
     "runtime/tmnt_movie_support.c",
     "runtime/tmnt_settings.h",
+    "runtime/vsync_link.h",
     "scripts/build_private_bundle.py",
     "scripts/build_shader_tools.py",
     "scripts/expected_inputs.py",
