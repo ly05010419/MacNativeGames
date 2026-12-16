@@ -37,6 +37,7 @@ void runtime_frame_step_update(uint64_t now_ns) {
     edition_frame_step_update(now_ns);
 #ifdef GAME_BOTW2
     bw2_canvas_present();
+    botw_aspect_apply();
 #endif
 }
 #else
@@ -161,7 +162,7 @@ int runtime_output_res_toggle(void) { return 0; }
 int runtime_output_mode_cycle(void) { return 0; }
 int runtime_aspect_toggle(void) { return 0; }
 int runtime_aspect_step(void) { return -1; }   /* the settings panel selects the ratio */
-#ifndef GAME_TOTK2   /* the NS2 Edition's aspect ratio: aspect_patch.h (tk2_patches.h patch_aspect) */
+#if !defined(GAME_TOTK2) && !defined(GAME_BOTW2)   /* the Editions' aspect ratio: aspect_patch.h (tk2_patches.h patch_aspect), botw_aspect.h */
 float runtime_aspect_now(void) { return 0; }
 void runtime_aspect_view(double w, double h) { (void)w; (void)h; }
 #endif
@@ -175,7 +176,7 @@ int runtime_output_native(int mode, unsigned *w, unsigned *h) { (void)mode; (voi
 int runtime_output_canvas_max(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
 int runtime_output_canvas_set(unsigned w, unsigned h) { (void)w; (void)h; return 0; }
 #endif
-#ifndef GAME_TOTK2
+#if !defined(GAME_TOTK2) && !defined(GAME_BOTW2)
 int runtime_aspect_set_ratio(float r) {
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
     if(!isfinite(r)||r<0.5f||r>8)return 0;

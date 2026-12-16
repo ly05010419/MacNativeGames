@@ -308,8 +308,17 @@ extern _Thread_local int botw_bra_attach;   /* tex_mtl for a render target: its 
 #else
 #define MFX_UI_DRAW(pr) mfx_ui_vs(pr->sh[0]->key)
 #endif
+#ifdef GAME_BOTW2
+/* Breath of the Wild's Nintendo Switch 2 Edition: the rule of the versions above. Its canvas (2560x1440, R11G11B10) holds
+   the finished scene and the menus' blurred picture as full-screen triangles and nothing else but the UI's 6-index quads
+   (2026-12-16, every draw of a frame in the world, the pouch and the map). */
+#define UW_UI_BEGINS(pr) 1
+int botw_uw_scene_picture(void);   /* end of nvn_mtl.m */
+#define UW_NOT_UI_DRAW(vs, dw, di) ((dw ? dw->count : di ? di->count : 0) != 6 || botw_uw_scene_picture())
+#else
 #define UW_UI_BEGINS(pr) mfx_ui_vs(pr->sh[0]->key)
 #define UW_NOT_UI_DRAW(vs, dw, di) !uw_ui_vs(vs) || (dw ? dw->count : di ? di->count : 0) != 6
+#endif
 #define BOTW_MFX_FRAME_RESET()
 #define BOTW_MFX_NO_UI_SCENE()
 #define MFX_CAM_SLOT 1

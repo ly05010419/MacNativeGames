@@ -18109,6 +18109,7 @@ static int ui_covers_layout(void) {
    the left / right edge past the middle (the map's tint, 1310 x 1080), or of part of the height (its corner pieces), -1 when this draw does not
    have that shape or its data cannot be read now. Its NDC box stays in g_ui2d_box (x0, x1, y0, y1). */
 static float g_ui2d_box[4];
+#include "ui_map_picture.h"
 static int g_uw_seq, g_uw_phase;   // catalogue: order in the frame; 0 not the map screen, 1 the map, 2 its markers, 3 the rest
 static int ui2d_quad_covers_screen(void) {
     if (S.nattr != 1 || S.stream[0].stride != 8 || S.vbuf[0].size < 32) return -1;
@@ -19974,7 +19975,7 @@ static int oot_ui_keeps_canvas(NvProg *pr, const p_draw_idx *di) {
     return keep;
 }
 #endif
-#ifndef GAME_BOTW
+#if !defined(GAME_BOTW) && !defined(GAME_BOTW2)
 /* TOTK only (PR #990; Breath of the Wild's UI is not measured with it and keeps the squeeze as it was): on a screen wider
    than 16:9, what uw_ui_squeeze squeezed into the middle 16:9 is looked at once more by where its nn::ui2d quad lands
    (ui2d_quad_covers_screen): a backdrop keeps the canvas, the map is squeezed in its own proportions without the 16:9 cut,
@@ -19995,7 +19996,7 @@ static void totk_uw_wide_ui(NvProg *pr, const p_draw *dw, const p_draw_idx *di, 
         /* The map (user 2026-10-26: stretched, and its markers slid on it): its picture is wider than the Switch's screen
            (2250 x 1080, NDC -1.17..1.17), so squeezed like the markers over it, in its own proportions, it nearly fills the
            wide screen (+-0.96): it is squeezed, but its scissor is not, so the 16:9 middle does not cut it (nor the markers over it: a scissor of the whole canvas is never squeezed). */
-        if (cover == 1 && (g_ui2d_box[0] < -1.05f || g_ui2d_box[1] > 1.05f)) { kept = 0; world = 1; }
+        if (ui_map_picture(cover, g_ui2d_box)) { kept = 0; world = 1; }
         /* Then, once the map's chrome starts (its frame strips and bars come after the markers), what lies in a side quarter
            of the map screen - the layer panel on the left, its divider, the gradients on the right - goes against its edge
            with the frame, as on the Switch, instead of leaving a band between the frame and the middle 16:9 (user
@@ -20062,7 +20063,10 @@ static void totk_uw_wide_ui(NvProg *pr, const p_draw *dw, const p_draw_idx *di, 
    and bottom bars, x -3.5..3.6) keeps the width, as TOTK's; one against the layout's top or bottom edge (y up to 1, down
    to -1) is also stretched from that edge (*pvedge 1 top, -1 bottom): its outer side stays at the canvas edge, its inner
    side goes where the squeeze puts it (at 16:10 squeezed like the rest it left the 54 px strips). TOTK_UI_COVER_WIDE=0
-   squeezes it as before; "flag uw_log <frames>" logs each squeezed draw's vertex layout and box. */
+   squeezes it as before; "flag uw_log <frames>" logs each squeezed draw's vertex layout and box.
+   The map's ground (ui_map_picture.h) is no backdrop: squeezed, the whole map screen stands in the middle 16:9 as on the
+   Switch, its ground under its markers and its rope frame in one piece. TOTK's frame, with its strips against the screen's
+   sides, has no such rope: here it ended in the air where the corners had been (2026-12-16, 21:9 and 32:9). */
 static void botw_uw_backdrop(NvProg *pr, double *pux, double *puy, int *pvedge) {
     if (*pux == 1 && *puy == 1) return;
     static int off = -1; if (off < 0) { const char *e = getenv("TOTK_UI_COVER_WIDE"); off = e && !strcmp(e, "0"); }
@@ -20072,7 +20076,8 @@ static void botw_uw_backdrop(NvProg *pr, double *pux, double *puy, int *pvedge) 
              (unsigned long long)atomic_load(&g_cur_frame), pr && pr->sh[0] ? pr->sh[0]->key : "-", S.nattr, S.stream[0].stride,
              (unsigned long long)S.vbuf[0].size, (unsigned long long)S.ubo[0][0].size, cover,
              cover >= 0 ? g_ui2d_box[0] : 0, cover >= 0 ? g_ui2d_box[1] : 0, cover >= 0 ? g_ui2d_box[2] : 0, cover >= 0 ? g_ui2d_box[3] : 0,
-             cover == 1 ? " kept (covers the layout)" : cover == 4 ? " full width" : "");
+             ui_map_picture(cover, g_ui2d_box) ? " the map" : cover == 1 ? " kept (covers the layout)" : cover == 4 ? " full width" : "");
+    if (ui_map_picture(cover, g_ui2d_box)) return;
     if (cover == 1) *pux = *puy = 1;
     else if (cover == 4) { *pux = 1; if (*puy != 1) *pvedge = g_ui2d_box[3] >= 0.99f ? 1 : g_ui2d_box[2] <= -0.99f ? -1 : 0; }
 }
@@ -20898,7 +20903,7 @@ frz_plain:;
     int map_screen = 0;   // TOTK's map is shown: a scissor of the whole canvas is not squeezed (its markers reach the sides)
     int vedge = 0;   // BotW: a full-width band against the top (1) / bottom (-1) edge, stretched from it (botw_uw_backdrop)
     uw_ui_squeeze(pr && pr->sh[0] ? pr->sh[0]->key : NULL, dw, di, tw, th, &ux, &uy);
-#ifndef GAME_BOTW
+#if !defined(GAME_BOTW) && !defined(GAME_BOTW2)
     totk_uw_wide_ui(pr, dw, di, tw, th, &ux, &uy, &edge, &world, &map_screen);
 #else
     botw_uw_backdrop(pr, &ux, &uy, &vedge);   // a quad over the whole layout keeps the canvas, a band against an edge stays there
@@ -27089,6 +27094,8 @@ void botw_mfx_no_ui_scene(void) {
     }
     if (++g_botw_noui_n <= 2 || g_botw_noui_n % 100 == 0) MLOG("[mfx] %d frames without UI so far (game frame %llu): the canvas is the scene, the UI layer is empty", g_botw_noui_n, (unsigned long long)atomic_load(&g_cur_frame));
 }
+#endif
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* Key 4: the quad draws a picture of the scene (the menus' blurred game picture): its fragment texture 0 was rendered by
    the GPU at about 16:9 and is at least 320 pixels wide. It keeps the full width (UW_NOT_UI_DRAW, nvn_obj.h). */
 int botw_uw_scene_picture(void) {
@@ -27096,6 +27103,8 @@ int botw_uw_scene_picture(void) {
     const tex_t *t = tid > 0 && tid < g_ntreg ? &g_treg[tid].t : NULL;
     return t && t->d.width >= 320 && t->d.height && fabs((double)t->d.width / t->d.height * 9 / 16 - 1) < 0.02 && gpu_owned(t->serial);
 }
+#endif
+#ifdef GAME_BOTW
 /* DM_NVN_TILELOG diagnostics: serials a [tile] line was logged for are remembered (what == NULL), and the serial table's
    deletions of them are logged with the reason (what), to see who drops a watched texture's host record. */
 static uint64_t g_bsn_seen[64]; static _Atomic int g_bsn_n;

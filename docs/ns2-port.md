@@ -492,6 +492,14 @@ needed beyond Tears of the Kingdom NS2:
   2560x1440, 9.7 ms at 4K, 9.6 ms at 4K with MetalFX to 5K, 3.0 ms at 720p (different views). Footprint standing at its
   own size 6.0 GB, as before; after 4K and back about 0.4 GB more than the same kind of route without it.
   `TOTK_OUTPUT_RES=0` leaves the code as shipped.
+- **Picture ratio** (`runtime/botw_aspect.h`, shared with the Switch 1 game; `bw2_patches.h` has this program's words).
+  The main camera takes the picked ratio at its update (main+0xdb6df0), the present stretches the 16:9 canvas over the
+  window and the graphics layer squeezes the UI back (`nvn_obj.h`, the Switch 1 game's rule). New here: the pouch's Link
+  is a scene of the whole canvas with a camera of his own (made at main+0x9e768c), not a picture the UI shows, so that
+  camera follows the ratio too, with its centre and angle (`bw2_patch_pouch`, after main+0x9ea920).
+  `tests/test_bw2_patches.py` runs both patched cameras at 16:10, 64:27, 21:9 and 32:9. One scripted run (Hebra): the
+  world, pouch and map right at 16:10, 21:9, 32:9 and back at 16:9, also changed with the pouch open. Not looked at:
+  cutscenes, shrines, the album and the other menus.
 
 Two runs of the packaged app (M6 Mac, 100 Hz display): the opening from a new game to Link in the Shrine of Resurrection
 (150 s), and a Switch 1 save of 1.6.0 (Hebra, 170 s): the save loads into the world, walking, climbing, the pouch and the

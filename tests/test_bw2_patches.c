@@ -49,6 +49,13 @@ static const struct { uint32_t off, word; } SITES[] = {
     {0xf3da84, 0x2a1f03e2}, {0xf3da88, 0x52814003}, {0xf3da8c, 0xf9400100}, {0xf3da90, 0x5280b404}, {0xf3da94, 0x97f05868},
     {0xd2cdb4, 0x7100043f}, {0xd2cdb8, 0x540000e0}, {0xd2cdbc, 0x35000141}, {0xd2cdc0, 0xb9400048}, {0xd2cdc4, 0xb904c008},
     {0xd2cdc8, 0xb9400448}, {0xd2cdcc, 0xb904c408}, {0xd2cdd0, 0xd65f03c0},
+    /* the main camera's update (the picture ratio) */
+    {0xdb6df0, 0xbd406e80}, {0xdb6df4, 0x39006276}, {0xdb6df8, 0xbd00aa60}, {0xdb6dfc, 0xbd407280}, {0xdb6e00, 0x39006276},
+    {0xdb6e04, 0xbd00ae60}, {0xdb6e08, 0x2d4806a0}, {0xdb6e0c, 0x2d470ea2}, {0xdb6e10, 0x39006276}, {0xdb6e14, 0x1e233821},
+    {0xdb6e18, 0x1e223800}, {0xdb6e1c, 0x1e211800}, {0xdb6e20, 0xbd00c260},
+    /* the pouch's Link's camera (the picture ratio) */
+    {0x9e768c, 0x9406172e}, {0x9eac98, 0xa94a2269}, {0x9eac9c, 0xbd407920}, {0x9eaca0, 0xbd00b500}, {0x9eaca4, 0xbd407d20},
+    {0x9eacac, 0x39002109}, {0x9eacb0, 0xbd00b900}, {0x9eacb4, 0xa94a0268}, {0x9eacbc, 0xbd407500}, {0x9eacc8, 0x1406095a},
     /* the size statics' initialisers and the heaps */
     {0x8f9974, 0xd2814009}, {0x8f9980, 0xf2c0b409}, {0x8f99a8, 0xd2814009}, {0x8f99b4, 0xf2c0b409}, {0xf39104, 0xd2814009}, {0xf39110, 0xf2c0b409},
     {0x8f990c, 0xd281e009}, {0x8f9918, 0xf2c10e09}, {0x8f9940, 0xd281e009}, {0x8f994c, 0xf2c10e09},
@@ -65,7 +72,7 @@ __asm__(".text\n.p2align 2\n.globl _enter\n_enter:\n"
         "  stp x29, x30, [sp, #-176]!\n  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n  stp x23, x24, [sp, #48]\n"
         "  stp x25, x26, [sp, #64]\n  stp x27, x28, [sp, #80]\n  stp d8, d9, [sp, #96]\n  str x0, [sp, #112]\n  mov x16, x1\n"
         "  mov x17, x0\n  ldp s0, s1, [x17, #232]\n  ldp s2, s8, [x17, #240]\n  ldr s9, [x17, #248]\n"
-        "  ldr x8, [x17, #64]\n  ldp x19, x20, [x17, #152]\n  ldr x24, [x17, #192]\n  ldr x0, [x17]\n"
+        "  ldr x8, [x17, #64]\n  ldp x19, x20, [x17, #152]\n  ldp x21, x22, [x17, #168]\n  ldr x24, [x17, #192]\n  ldr x0, [x17]\n"
         "  adr x28, 1f\n  sub sp, sp, #32\n  blr x16\n1:\n  add sp, sp, #32\n"
         "  ldr x17, [sp, #112]\n  stp s0, s1, [x17, #232]\n  stp s2, s8, [x17, #240]\n  str s9, [x17, #248]\n"
         "  ldp x19, x20, [sp, #16]\n  ldp x21, x22, [sp, #32]\n  ldp x23, x24, [sp, #48]\n"
@@ -170,6 +177,52 @@ static void pick(int mode, unsigned w, unsigned h, const char *what) {
     CHECK(u64_at(0x1f314f0) == pack(w, h) && runtime_output_size_current() == pack(w, h), "%s: the static %#llx", what, (unsigned long long)u64_at(0x1f314f0));
     present(); CHECK(gfx[0x11bd] == 0xff, "%s: asked again although it is drawn", what);
 }
+/* The main camera's update, as patched, on a camera of the game's shape: the view at +0x28 of the singleton, its projection
+   at +0x10 of that (near / far at +0x98, the ratio at +0xb0), and a 2560x1440 layer. */
+static uint8_t singleton[0x208], source[0x80], layer[0x48];
+static float camera_update(const char *what) {
+    uint8_t *view = singleton + 0x28;
+    float f[2] = {0.1f, 30000.0f}; memcpy(source + 0x6c, f, 8);
+    f[0] = -1280; f[1] = -720; memcpy(layer + 0x38, f, 8); f[0] = 1280; f[1] = 720; memcpy(layer + 0x40, f, 8);
+    view[0x18] = 0; memset(view + 0xa8, 0, 8);
+    Regs r; memset(&r, 0, sizeof r); r.x[19] = (uintptr_t)view; r.x[20] = (uintptr_t)source; r.x[21] = (uintptr_t)layer; r.x[22] = 1;
+    run(0xdb6df0, 0xdb6e24, &r);
+    CHECK(view[0x18] == 1 && !memcmp(view + 0xa8, source + 0x6c, 8), "%s: near, far or the dirty mark", what);
+    float ratio; memcpy(&ratio, view + 0xc0, 4); return ratio;
+}
+/* The pouch's Link through his camera, stretched by the present: where a point of the menu's layout ends up must be where
+   the squeezed UI puts it, (x, y) of the 16:9 picture in the middle (x / f wider than 16:9, y / f below it). */
+static void check_pouch(float ratio) {
+    const float own = 16.0f / 9.0f, angle = 0.5235988f, shift[2] = {-0.295f, 0.125f}, f = ratio / own;
+    float lens[0xc0 / 4] = {0};
+    lens[0xb0 / 4] = own; lens[0xb4 / 4] = shift[0]; lens[0xb8 / 4] = shift[1];
+    Regs r; memset(&r, 0, sizeof r); r.x[0] = (uintptr_t)lens; r.s0 = angle;
+    run(0x9eacc8, 0xb6d230, &r);
+    const float sx = f > 1 ? f : 1, sy = f < 1 ? 1 / f : 1, half = tanf(r.s0 / 2), was = tanf(angle / 2);
+    CHECK(lens[0xb0 / 4] == ratio, "pouch ratio %g, not %g", lens[0xb0 / 4], ratio);
+    if (ratio == own) CHECK(r.s0 == angle && lens[0xb4 / 4] == shift[0] && lens[0xb8 / 4] == shift[1], "16:9 is the game's own pouch");
+    for (int i = 0; i < 4; i++) {
+        const float px = i & 1 ? 0.4f : -0.3f, py = i & 2 ? 0.25f : -0.25f;   /* at depth 1 (main+0xb6d3e8's matrix) */
+        const float x = px / (half * lens[0xb0 / 4]) - 2 * lens[0xb4 / 4], y = py / half - 2 * lens[0xb8 / 4];
+        const float wx = (px / (was * own) - 2 * shift[0]) / sx, wy = (py / was - 2 * shift[1]) / sy;
+        CHECK(fabsf(x - wx) < 0.01f && fabsf(y - wy) < 0.01f, "pouch at %g: (%g, %g), not (%g, %g)", ratio, x, y, wx, wy);
+    }
+}
+static void check_aspect(void) {
+    const float own = 16.0f / 9.0f;
+    CHECK(camera_update("as shipped") == own, "the game's own ratio"); check_pouch(own);
+    CHECK(runtime_aspect_ratio() > 1.77f && runtime_aspect_ratio() < 1.78f && runtime_aspect_now() == 0, "the panel starts at 16:9");
+    present();   /* no camera yet */
+    put64(0x1f26c30, (uintptr_t)singleton); *(uint64_t *)(singleton + 0x38) = (uintptr_t)m.base + 0x1dc3978;
+    for (int i = 0; i < 4; i++) {
+        const float want = (const float[]){21.0f / 9, 32.0f / 9, 1.6f, 64.0f / 27}[i];
+        camera_update("before"); CHECK(runtime_aspect_set_ratio(want), "ratio %g refused", want);
+        CHECK(camera_update("picked") == want, "the camera's ratio is not %g", want); check_pouch(want);
+        present(); CHECK(runtime_aspect_now() == want && runtime_aspect_ratio() == want, "the picture's ratio is not %g", want);
+    }
+    CHECK(runtime_aspect_set_ratio(own) && runtime_aspect_now() == 0 && camera_update("16:9 again") == own, "back to 16:9"); check_pouch(own);
+    CHECK(!runtime_aspect_set_ratio(0.1f) && !runtime_aspect_set_ratio(9), "a ratio outside 0.5..8");
+}
 static void check_canvas(int five_k) {
     const unsigned cw = five_k ? 5120 : 3840, ch = five_k ? 2880 : 2160, gpu = five_k ? 1852 : 1036, swap = five_k ? 352 : 192, more = five_k ? 1600 : 576;
     unsigned w = 0, h = 0;
@@ -222,7 +275,7 @@ int main(int argc, char **argv) {
     unsigned changed = 0;
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) if (word_at(SITES[i].off) != SITES[i].word) { changed++; printf("changed main+%#x\n", SITES[i].off); }
     if (!strcmp(mode, "patch")) {
-        CHECK(changed == 14 + 9, "%u words changed", changed);
+        CHECK(changed == 14 + 9 + 13, "%u words changed", changed);
         CHECK(near_to(page_float(0), 0.5f), "the first frames' ratio is %g", page_float(0));
         const float ratios[] = {0.5f, 0.23f, 0.3f, 0.6f, 1.0f, 1.7f};
         for (unsigned i = 0; i < sizeof ratios / sizeof *ratios; i++) { runtime_frame_step_pin(ratios[i] / 30 * 1000); run_all(roundf(ratios[i] / 30 * 1e6f) / 1e6f * 30); }
@@ -236,6 +289,7 @@ int main(int argc, char **argv) {
         runtime_frame_step_update(now += 300000000); runtime_frame_step_update(now += 8000000);
         CHECK(fabsf(page_float(4) - 0.008f) < 1e-6f, "after a gap %g", page_float(4));
         check_canvas(0);   /* last: it presents frames */
+        check_aspect();
     } else if (!strcmp(mode, "5k")) check_canvas(1);
     else printf("%u words changed\n", changed);
     printf("%u failures; %s\n", failures, mode);

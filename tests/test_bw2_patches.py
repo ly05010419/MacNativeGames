@@ -23,6 +23,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 TOTK = ROOT / 'games/totk'
+RATIO = 13   # the words the picture ratio changes: the main camera's update and the pouch's Link's
 SWITCHES = {'TOTK_PAD_REPEAT': 2, 'TOTK_BLEND_FIRST_STEP': 1, 'TOTK_SOUND_FRAME': 1, 'TOTK_ARROW_GRAVITY': 1,
             'TOTK_KF_ANGLE': 1, 'TOTK_EMIT_WAIT': 1, 'TOTK_OUTPUT_RES': 9}   # the words each one's patch changes
 
@@ -64,11 +65,11 @@ class Bw2Patches(unittest.TestCase):
     def test_as_shipped(self):
         result = self.run_mode('as-shipped', TOTK_REALTIME='0', TOTK_OUTPUT_RES='0')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('0 words changed', result.stdout)
+        self.assertIn(f'\n{RATIO} words changed', result.stdout)   # the camera's update: with no ratio picked it gives the game's
 
     def test_the_resolution_does_not_need_the_frame_step(self):
         result = self.run_mode('as-shipped', TOTK_REALTIME='0')
-        self.assertIn('9 words changed', result.stdout, result.stderr)
+        self.assertIn(f'{9 + RATIO} words changed', result.stdout, result.stderr)
 
     def test_native_5k_needs_its_mark(self):
         with tempfile.TemporaryDirectory() as app:
@@ -83,20 +84,20 @@ class Bw2Patches(unittest.TestCase):
             with self.subTest(name):
                 result = self.run_mode('switch', **{name: '0'})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn(f'{14 + 9 - words} words changed', result.stdout)
+                self.assertIn(f'{14 + 9 + RATIO - words} words changed', result.stdout)
 
     def test_other_code_is_refused(self):
         for offset, message in (('13cc988', 'frame-step'), ('f3690c', 'frame-step'), ('b69768', 'held-button'),
                                 ('8c9f68', 'camera blend'), ('1400fa8', 'sound frame'), ('252548', 'arrow'),
                                 ('16606d4', 'moving platform'), ('52074', 'particle emitter'),
-                                ('f3da60', 'display mode and heap'), ('f38f4c', 'display mode and heap')):
+                                ('f3da60', 'display mode and heap'), ('db6e20', 'camera ratio'), ('9eacb0', 'pouch camera'), ('f38f4c', 'display mode and heap')):
             with self.subTest(offset):
                 result = self.run_mode('mismatch', offset)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
                 self.assertIn(f'runtime_fail: Breath of the Wild NS2: {message} code differs', result.stdout)
 
     def test_veneer_space_in_use_is_refused(self):
-        for at in (0, 33, 70, 100, 180):
+        for at in (0, 33, 70, 100, 180, 260):
             with self.subTest(at):
                 result = self.run_mode('tail-in-use', str(at))
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
