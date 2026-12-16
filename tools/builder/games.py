@@ -308,6 +308,16 @@ P5R = GameSpec(
     assets_dir='games/p5r/assets',
     versions=(VersionSpec('local', '1.0.2', 'expected-1.0.2.json'),),   # runtime/game_version.h TOTK_GAME_DIR
 )
+ARK = GameSpec(
+    id='ark',
+    display_name='ARK: Survival Evolved',
+    title_id='0100D4A00B284000',
+    app_name='ARK Survival Evolved',
+    bundle_id='org.macnativegames.ark',
+    data_folder='ARK',   # runtime/game_version.h GAME_FOLDER
+    assets_dir='games/ark/assets',
+    versions=(VersionSpec('v1114112', '2.0.15', 'expected-v2.0.15.json'),),
+)
 
 # Mario Kart 8 Deluxe (2026-12-09), built by games/mk8dx/build.py as 4.0.1: its launcher (games/mk8dx/app/launcher.c
 # through shared/app/app_launcher.h launcher_common_env) keeps its data in MK8DX/ (runtime/game_version.h GAME_FOLDER),
@@ -330,7 +340,7 @@ MK8DX = GameSpec(
 # since 2026-12-04 (d70cf8f2); its Settings are not written for it yet.
 PAGE_GAMES = {**GAMES, OOT.id: OOT, TK2.id: TK2, BW2.id: BW2, FEFW.id: FEFW, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
               WONDER.id: WONDER, SSBU.id: SSBU, OT0.id: OT0, ORI.id: ORI,
-              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R, MK8DX.id: MK8DX}
+              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R, MK8DX.id: MK8DX, ARK.id: ARK}
 # 诊断模式 (2026-11-13) was removed 2026-11-15 (user: "去掉诊断模式 快速启动 默认带诊断"): a quick App starts with its
 # diagnostics itself (games/oot/app/launcher.m).
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
@@ -354,4 +364,5 @@ PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'alc': ('storage', 'saves'),
          'lm3': ('controls', 'storage', 'saves'),   # key bindings since PR #2353 (runtime/keyboard_map.h)
          'p5r': ('storage', 'saves'),
-         'mk8dx': ('controls', 'storage', 'saves')}
+         'mk8dx': ('controls', 'storage', 'saves'),
+         'ark': ('controls', 'storage', 'saves')}

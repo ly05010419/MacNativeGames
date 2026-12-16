@@ -42,10 +42,10 @@ CHARACTER_SELECT = Path(__file__).resolve().parent / 'character_select.py'
 # arguments (game, -k, --update, --dlc, --firmware / --shared-fonts, --work, -o)
 PORTS = ('xc3', 'kirby', 'mvdk', 'wonder',
          'ssbu', 'ot0', 'ori',   # the second batch (user 2026-12-01: "第一档 加入")
-         'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r')   # the third batch (2026-12-01)
+         'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r', 'ark')   # the third batch (2026-12-01) + ark
 # The games whose build reads no fonts at all, so none is passed: TMNT (after PR #2125), Octopath Traveler 0 (no fonts
 # step) and Persona 5 Royal (app/launcher.c asks for no system font; its build.py says the fonts given are not used)
-NO_FONTS_PASSED = ('tmnt', 'ot0', 'p5r')
+NO_FONTS_PASSED = ('tmnt', 'ot0', 'p5r', 'ark')
 # The games built by their own games/<game>/build.py: those with an update without game files (update_runtime.py
 # standalone_game: Mario Kart 8 Deluxe since 2026-12-09, as Odyssey) and the ports above, which have none
 OWN_BUILDS = ('dread', 'tmnt', 'acnh', 'eow', 'odyssey', 'mk8dx', *PORTS)

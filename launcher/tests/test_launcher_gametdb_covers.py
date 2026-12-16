@@ -174,7 +174,7 @@ class GameTDBCoverSources(unittest.TestCase):
     def test_the_ids_live_in_one_place_for_catalog_games(self):
         table = swift_table()
         games = catalog()
-        self.assertEqual(len(games), 28, games)   # 28 since the Nintendo Switch 2 Edition of Breath of the Wild joined (2026-12-16)
+        self.assertEqual(len(games), 29, games)   # 28 + ARK: Survival Evolved
         self.assertTrue(table)
         self.assertEqual(sorted(set(table) - set(games)), [], 'every key is a GameCatalog game')
         for game, gid in table.items():
