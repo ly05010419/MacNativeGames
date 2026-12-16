@@ -17,3 +17,9 @@ uint64_t runtime_prompt_generation(void);
 /* Draw an 8-bit coverage mask, top row first. Returns zero for an unrelated glyph. */
 int runtime_prompt_draw(const PromptBindings *bindings, unsigned cp, uint8_t *pixels,
                         unsigned width, unsigned height, size_t stride);
+#ifdef GAME_OOT
+int runtime_prompt_label(const PromptBindings *bindings, unsigned cp, uint8_t *pixels, unsigned width);
+/* Parts of the basic controls layout, separate from font codepoints. */
+enum { OOT_PAD_BODY = 0x110000, OOT_PAD_MOVE, OOT_PAD_DPAD };
+int runtime_prompt_diagram(PromptDevice device, unsigned part, uint8_t *pixels, unsigned width, unsigned height);
+#endif

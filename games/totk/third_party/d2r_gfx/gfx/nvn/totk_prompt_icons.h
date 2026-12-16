@@ -10,6 +10,19 @@ uint64_t totk_prompt_revision(void);
 #ifdef __OBJC__
 #import <Metal/Metal.h>
 #include "nvn_obj.h"
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+int oot_prompt_capture(const tex_t *source, const tex_t *target);
+int oot_prompt_page(const tex_t *t);
+void oot_prompt_tab_viewport(const tex_t *t, double viewport[4]);
+static inline int oot_pad_source(const tex_t *t) {
+    return t->d.format == 0x87 && t->d.width == 1160 && t->d.height == 680;
+}
+static inline int oot_prompt_hud_candidate(const tex_t *t) {
+    const unsigned w = t->d.width, h = t->d.height;
+    return (t->d.format == 0x49 && ((w == 64 && h == 64) || (w == 1555 && h == 1511))) ||
+           (t->d.format == 0x87 && w == 93 && h == 93);
+}
+#endif
 id<MTLTexture> totk_prompt_texture(const tex_t *texture, id<MTLTexture> original,
                                   void (*resident)(id<MTLResource>), void (*retire)(id));
 /* Optional (replay thread): where totk_prompt_texture builds a copy and what makes its texture. stage gives memory for
