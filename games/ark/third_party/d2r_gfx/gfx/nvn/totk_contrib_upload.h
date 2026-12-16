@@ -31,15 +31,12 @@
 #ifndef TOTK_CONTRIB_INBOX
 #define TOTK_CONTRIB_INBOX "https://mac-native-games.com/v1/contrib"   /* empty: nothing is sent and nothing is asked */
 #endif
-#if !defined(GAME_INBOX_ID) && defined(GAME_OOT)
-#define GAME_INBOX_ID "oot"     /* Ocarina of Time builds this shared layer with GAME_OOT */
-#endif
 #ifndef GAME_INBOX_ID
-#define GAME_INBOX_ID "totk"    /* the game's id in the inbox (its lib/validate.js GAMES); game_version.h sets the others' */
+#define GAME_INBOX_ID "ark"     /* the game's id in the inbox (its lib/validate.js GAMES); game_version.h sets it too */
 #endif
 #define TOTK_INBOX_CHUNK 2000           /* rows per request (the inbox takes 5,000; a row is about 1.2 KB at most) */
 #define TOTK_INBOX_FIRST 20             /* seconds after start: the game's own start-up goes first */
-#define TOTK_INBOX_EVERY (30 * 60)      /* then every half hour, for the rows play adds (user 2026-11-11: "开机和半小时间隔") */
+#define TOTK_INBOX_EVERY (60 * 60)      /* then every hour, for the rows play adds */
 #define TOTK_INBOX_TIMEOUT 60.0
 
 static inline BOOL totk_inbox_configured(void) { return TOTK_CONTRIB_INBOX[0] != 0; }

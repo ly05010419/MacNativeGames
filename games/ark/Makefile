@@ -1,3 +1,4 @@
+GAME_DEFINE := -DGAME_ARK=1   # the game's identity macro on every compile (tests/test_game_define.py)
 GFX_SRC := $(wildcard third_party/d2r_gfx/gfx/nvn/*.c third_party/d2r_gfx/gfx/nvn/*.m third_party/d2r_gfx/gfx/nvn/*.S third_party/d2r_gfx/gfx/tex/*.c third_party/d2r_gfx/gfx/tex/*.m) \
            $(wildcard zeldaVR/gfx/*.c zeldaVR/gfx/*.m)   # zeldaVR: the VR modules (off unless TOTK_VR_CONTROL is set)
 GFX_OBJECTS := $(addprefix build/gfx/,$(addsuffix .o,$(GFX_SRC)))
@@ -45,7 +46,7 @@ modules:
 
 build/native_leaf_probe: scripts/native_leaf_probe.c
 	mkdir -p build
-	xcrun clang -std=c11 -O2 -Wall -Wextra -Werror "$<" -o "$@"
+	xcrun clang $(GAME_DEFINE) -std=c11 -O2 -Wall -Wextra -Werror "$<" -o "$@"
 
 probe: build/native_leaf_probe
 	build/native_leaf_probe extracted/$(VER)/elf/main.elf > analysis/native-leaf-probe.json
@@ -62,7 +63,7 @@ rewrite-main:
 
 build/native_call_probe: scripts/native_call_probe.c
 	mkdir -p build
-	xcrun clang -std=c11 -O2 -Wall -Wextra -Werror "$<" -o "$@"
+	xcrun clang $(GAME_DEFINE) -std=c11 -O2 -Wall -Wextra -Werror "$<" -o "$@"
 
 build/native-call-fixture.bin: scripts/emit_native_call_fixture.py third_party/d2r/call_window.py
 	mkdir -p build
@@ -115,7 +116,7 @@ probe-cheat-vm:
 # these targets (make passes it to what they are made of): the translator and spirv-cross targets keep their own flags.
 build/ark-native: export MACOSX_DEPLOYMENT_TARGET := 26.0
 build/ark-native: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
-	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -DGAME_ARK=1 -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include runtime/loader.c runtime/cheats.c runtime/cheat_vm.c runtime/game_data.c runtime/game_patches.c runtime/world_survey.c runtime/game_slot.c runtime/services.c runtime/ue_malloc.c runtime/nifm_host.c runtime/bsd_host.c runtime/romfs.c runtime/pak_fs.c runtime/ark_aoc.c runtime/ark_graphics.c runtime/offline_host.c runtime/threads.c runtime/gate.S runtime/hle_stack.S runtime/hle_stack.c runtime/thread_enter.S runtime/gfx_bridge.c runtime/frontend.m runtime/account.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c runtime/gamepad.m runtime/input_prompts.m runtime/gamepad_feedback.m runtime/gfx_probe.c runtime/vpool_probe.m runtime/gpu_path_probe.m runtime/memory_probe.c runtime/shared_font.c runtime/ipc.c runtime/audio_renderer.c runtime/audio_mixer.c runtime/audio_reverb.c runtime/audio_effects.c runtime/fs_host.c runtime/opus_codec.c runtime/movie_host.c runtime/time_host.c runtime/applet_host.c runtime/swkbd_host.c app/launcher.m runtime/cloud_save.m $(GFX_OBJECTS) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework IOSurface -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -lz -o "$@"
+	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include $(GAME_DEFINE) -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include runtime/loader.c runtime/cheats.c runtime/cheat_vm.c runtime/game_data.c runtime/game_patches.c runtime/world_survey.c runtime/game_slot.c runtime/services.c runtime/ue_malloc.c runtime/nifm_host.c runtime/bsd_host.c runtime/romfs.c runtime/pak_fs.c runtime/ark_aoc.c runtime/ark_graphics.c runtime/offline_host.c runtime/threads.c runtime/gate.S runtime/hle_stack.S runtime/hle_stack.c runtime/thread_enter.S runtime/gfx_bridge.c runtime/frontend.m runtime/account.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c runtime/gamepad.m runtime/input_prompts.m runtime/gamepad_feedback.m runtime/gfx_probe.c runtime/vpool_probe.m runtime/gpu_path_probe.m runtime/memory_probe.c runtime/shared_font.c runtime/ipc.c runtime/audio_renderer.c runtime/audio_mixer.c runtime/audio_reverb.c runtime/audio_effects.c runtime/fs_host.c runtime/opus_codec.c runtime/movie_host.c runtime/time_host.c runtime/applet_host.c runtime/swkbd_host.c app/launcher.m runtime/cloud_save.m $(GFX_OBJECTS) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework IOSurface -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -lz -o "$@"
 
 # Both warm-up lists come from the one shared shader list (docs/shader-list.md): pso_title.tsv is what the title screen,
 # its menu and the save list use, the only list the first frame waits for (nvn_mtl.m warm_start); pso_manifest.tsv the rest.
@@ -170,14 +171,14 @@ GFX_HEADERS := $(wildcard runtime/input_prompts.h runtime/prompt_bindings.h runt
 
 build/gfx/%.o: % $(GFX_HEADERS) Makefile
 	@mkdir -p "$(dir $@)"
-	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -DGAME_ARK=1 -c "$<" -o "$@"
+	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) $(GAME_DEFINE) -c "$<" -o "$@"
 
 .PHONY: verify-shaders probe-thread probe-system-event
 verify-shaders:
 	"$(PY)" scripts/verify_shader_compilation.py
 
 build/thread-probe: scripts/thread_probe.c runtime/threads.c runtime/thread_compat.h runtime/thread_enter.S
-	xcrun clang -std=c11 -O1 -g -Wall -Wextra -Werror -Ithird_party/d2r_gfx/gfx/nvn/include scripts/thread_probe.c runtime/threads.c runtime/thread_enter.S -o "$@"
+	xcrun clang $(GAME_DEFINE) -std=c11 -O1 -g -Wall -Wextra -Werror -Ithird_party/d2r_gfx/gfx/nvn/include scripts/thread_probe.c runtime/threads.c runtime/thread_enter.S -o "$@"
 
 probe-thread: build/thread-probe
 	build/thread-probe > analysis/thread-probe.json
@@ -257,7 +258,7 @@ probe-vertex-i2f:
 .PHONY: clock-ocr-tool
 # build/read-game-clock reads the in-game clock from a screenshot (scripts/verify_running_clock.py runs it).
 clock-ocr-tool:
-	xcrun clang -fobjc-arc scripts/diag/read_game_clock.m -framework Foundation -framework Vision -framework ImageIO -framework CoreGraphics -o build/read-game-clock
+	xcrun clang $(GAME_DEFINE) -fobjc-arc scripts/diag/read_game_clock.m -framework Foundation -framework Vision -framework ImageIO -framework CoreGraphics -o build/read-game-clock
 # On-screen FPS counter: glyph pixels, bounds and present-rate measurement (CPU only).
 probe-fps-overlay:
 	@mkdir -p build/tests
@@ -302,7 +303,7 @@ probe-memory: runtime
 
 .PHONY: probe-input
 build/input-probe: scripts/input_probe.c runtime/input.c runtime/hid_feedback.c runtime/feedback_settings.h runtime/motion_fusion.c runtime/autoload.c runtime/autoload.h runtime/runtime.h
-	xcrun clang -std=c11 -O1 -Wall -Wextra -Werror -DGAME_ARK=1 -Wl,-undefined,dynamic_lookup scripts/input_probe.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c -o "$@"
+	xcrun clang -std=c11 -O1 -Wall -Wextra -Werror $(GAME_DEFINE) -Wl,-undefined,dynamic_lookup scripts/input_probe.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c -o "$@"
 probe-input: build/input-probe
 	build/input-probe > analysis/native-input-probe.json
 	@cat analysis/native-input-probe.json
@@ -312,7 +313,7 @@ probe-input: build/input-probe
 # list (devicectl device copy to an iPhone) and by a new, shorter list.
 .PHONY: probe-input-file
 build/input-file-probe: scripts/input_file_probe.c runtime/input.c runtime/hid_feedback.c runtime/feedback_settings.h runtime/motion_fusion.c runtime/autoload.c runtime/autoload.h runtime/runtime.h
-	xcrun clang -std=c11 -O1 -Wall -Wextra -Werror -DGAME_ARK=1 -Wl,-undefined,dynamic_lookup scripts/input_file_probe.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c -o "$@"
+	xcrun clang -std=c11 -O1 -Wall -Wextra -Werror $(GAME_DEFINE) -Wl,-undefined,dynamic_lookup scripts/input_file_probe.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c -o "$@"
 probe-input-file: build/input-file-probe
 	build/input-file-probe
 
@@ -322,13 +323,13 @@ probe-input-file: build/input-file-probe
 .PHONY: probe-movie
 # Host VP9 movie::Decoder (runtime/movie_host.c) against ffmpeg's own VP9 decode of the blood-moon cutscene, frame by frame.
 build/movie-probe: scripts/movie_probe.c runtime/movie_host.c runtime/movie_host.h runtime/runtime.h
-	xcrun clang -std=c11 -O2 -Wall -Wextra -Werror -I$(VPX_PREFIX)/include scripts/movie_probe.c runtime/movie_host.c $(VPX_PREFIX)/lib/libvpx.a -o "$@"
+	xcrun clang $(GAME_DEFINE) -std=c11 -O2 -Wall -Wextra -Werror -I$(VPX_PREFIX)/include scripts/movie_probe.c runtime/movie_host.c $(VPX_PREFIX)/lib/libvpx.a -o "$@"
 probe-movie: build/movie-probe
 	python3 scripts/movie_probe_inputs.py analysis/movie-probe
 	build/movie-probe analysis/movie-probe/frames.ivf analysis/movie-probe/reference.nv12 $$(cat analysis/movie-probe/meta.txt) buffers | tee analysis/movie-probe.json
 	build/movie-probe analysis/movie-probe/frames.ivf analysis/movie-probe/reference.nv12 $$(cat analysis/movie-probe/meta.txt) paced | tee -a analysis/movie-probe.json
 build/autoload-probe: scripts/autoload_probe.c runtime/autoload.c runtime/autoload.h runtime/input.c runtime/hid_feedback.c runtime/feedback_settings.h runtime/motion_fusion.c runtime/runtime.h
-	xcrun clang -std=c11 -O1 -Wall -Wextra -Werror scripts/autoload_probe.c runtime/autoload.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c -o "$@"
+	xcrun clang $(GAME_DEFINE) -std=c11 -O1 -Wall -Wextra -Werror scripts/autoload_probe.c runtime/autoload.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c -o "$@"
 probe-autoload: build/autoload-probe
 	TOTK_AUTOLOAD=1 TOTK_AUTOLOAD_PERIOD_MS=400 build/autoload-probe press
 	TOTK_AUTOLOAD=1 TOTK_AUTOLOAD_PERIOD_MS=400 build/autoload-probe nosave
@@ -425,7 +426,7 @@ probe-audio-effects: runtime probe-reverb
 # Host-only validation of live survey parsing and actor pointer traversal; no GPU or game.
 .PHONY: probe-world-survey
 build/world-survey-probe: scripts/world_survey_probe.c runtime/world_survey.c runtime/world_survey.h runtime/runtime.h
-	xcrun clang -std=c11 -O1 -Wall -Wextra -Werror scripts/world_survey_probe.c -o "$@"
+	xcrun clang $(GAME_DEFINE) -std=c11 -O1 -Wall -Wextra -Werror scripts/world_survey_probe.c -o "$@"
 probe-world-survey: build/world-survey-probe
 	build/world-survey-probe
 	@TOTK_PROBE_NEGATIVE=1 build/world-survey-probe > analysis/world-survey-negative.log 2>&1; test $$? -eq 1
