@@ -482,6 +482,16 @@ needed beyond Tears of the Kingdom NS2:
   patch of its own: it already takes its substeps from the frame ratio. `tests/test_bw2_patches.py` runs the patched
   code. The arrows, platforms and emitters were tested that way only, not looked at in the game; 1.9.0's Havok sleep
   counters are not ported.
+- **Resolution** (`runtime/bw2_canvas.h`; the settings panel's part is `ns2_edition_output.h`, shared with Tears of the
+  Kingdom NS2). The game draws at 2560x1440 docked and lets its 3840x2160 swapchain show it. The docked branch of its
+  display-mode routine (main+0xf3da48) now takes the size from the settings panel, and a change in play asks the game to
+  apply its display mode again: 720p and 2560x1440 (its own, the default), each also with MetalFX, 4K, 4K with MetalFX to
+  5K, and native 5K in an app with the `native-5k` mark. The texture heaps grow for 4K at every start (+576 MiB of address space, committed on demand).
+  `tests/test_bw2_patches.py` runs the patched branch at every size. One scripted run in the world (M6 Mac, 16 GB, Hebra):
+  every choice but 5K, which this Mac does not include, pressed in the panel and drawn right; GPU time 5.4 ms a frame at
+  2560x1440, 9.7 ms at 4K, 9.6 ms at 4K with MetalFX to 5K, 3.0 ms at 720p (different views). Footprint standing at its
+  own size 6.0 GB, as before; after 4K and back about 0.4 GB more than the same kind of route without it.
+  `TOTK_OUTPUT_RES=0` leaves the code as shipped.
 
 Two runs of the packaged app (M6 Mac, 100 Hz display): the opening from a new game to Link in the Shrine of Resurrection
 (150 s), and a Switch 1 save of 1.6.0 (Hebra, 170 s): the save loads into the world, walking, climbing, the pouch and the

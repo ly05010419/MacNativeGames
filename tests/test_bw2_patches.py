@@ -6,7 +6,12 @@ The Edition advances a fixed 1/60 s per presented frame and the presenter is unc
 ran more than twice too fast (2026-12-16). Checked: the frame ratio and what follows it (a fade, the UI's animation, held
 buttons) at 18 to 130 frames a second; at 60 each companion gives the Edition's own value (the arrows' 0.46875, the
 sound's floor 0.5, an emitter's cleared counter); the step is the mean of the last five presents; each switch leaves its
-code as shipped; code that differs, and veneer space in use, are refused."""
+code as shipped; code that differs, and veneer space in use, are refused.
+
+The settings panel's resolution (bw2_canvas.h): the patched docked branch runs at each size and gives the screen and
+render widths, the task's size and the viewport that size; a pick made before the graphics exist, or in handheld mode, is
+applied once the game is docked; the game's own request is never replaced; 2560x1440, the Edition's own, has one row;
+heaps, root, memory and the application pool grow together, 5120x2880 only with the app's native-5k mark."""
 from pathlib import Path
 import os
 import platform
@@ -19,7 +24,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 TOTK = ROOT / 'games/totk'
 SWITCHES = {'TOTK_PAD_REPEAT': 2, 'TOTK_BLEND_FIRST_STEP': 1, 'TOTK_SOUND_FRAME': 1, 'TOTK_ARROW_GRAVITY': 1,
-            'TOTK_KF_ANGLE': 1, 'TOTK_EMIT_WAIT': 1}   # the words each one's patch changes
+            'TOTK_KF_ANGLE': 1, 'TOTK_EMIT_WAIT': 1, 'TOTK_OUTPUT_RES': 9}   # the words each one's patch changes
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and platform.machine() == 'arm64', 'runs the patched code: an Apple chip')
@@ -45,10 +50,11 @@ class Bw2Patches(unittest.TestCase):
     def tearDownClass(cls):
         cls.directory.cleanup()
 
-    def run_mode(self, *arguments, **env):
+    def run_mode(self, *arguments, cwd=None, **env):
         environment = {k: v for k, v in os.environ.items() if k not in SWITCHES and k != 'TOTK_REALTIME'}
         environment.update(env)
-        return subprocess.run([str(self.executable), *arguments], capture_output=True, text=True, env=environment, timeout=60)
+        return subprocess.run([str(self.executable), *arguments], capture_output=True, text=True, env=environment, timeout=60,
+                              cwd=cwd or self.directory.name)
 
     def test_the_patched_code_follows_the_measured_frame(self):
         result = self.run_mode('patch')
@@ -56,21 +62,34 @@ class Bw2Patches(unittest.TestCase):
         self.assertIn('0 failures; patch', result.stdout)
 
     def test_as_shipped(self):
-        result = self.run_mode('as-shipped', TOTK_REALTIME='0')
+        result = self.run_mode('as-shipped', TOTK_REALTIME='0', TOTK_OUTPUT_RES='0')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('0 words changed', result.stdout)
+
+    def test_the_resolution_does_not_need_the_frame_step(self):
+        result = self.run_mode('as-shipped', TOTK_REALTIME='0')
+        self.assertIn('9 words changed', result.stdout, result.stderr)
+
+    def test_native_5k_needs_its_mark(self):
+        with tempfile.TemporaryDirectory() as app:
+            mark = Path(app) / 'extracted/bw2/native-5k'
+            mark.parent.mkdir(parents=True)
+            mark.write_text('5120x2880\n')
+            result = self.run_mode('5k', cwd=app)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_each_switch_leaves_its_own_code(self):
         for name, words in SWITCHES.items():
             with self.subTest(name):
                 result = self.run_mode('switch', **{name: '0'})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn(f'{14 - words} words changed', result.stdout)
+                self.assertIn(f'{14 + 9 - words} words changed', result.stdout)
 
     def test_other_code_is_refused(self):
         for offset, message in (('13cc988', 'frame-step'), ('f3690c', 'frame-step'), ('b69768', 'held-button'),
                                 ('8c9f68', 'camera blend'), ('1400fa8', 'sound frame'), ('252548', 'arrow'),
-                                ('16606d4', 'moving platform'), ('52074', 'particle emitter')):
+                                ('16606d4', 'moving platform'), ('52074', 'particle emitter'),
+                                ('f3da60', 'display mode and heap'), ('f38f4c', 'display mode and heap')):
             with self.subTest(offset):
                 result = self.run_mode('mismatch', offset)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)

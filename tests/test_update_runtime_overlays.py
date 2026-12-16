@@ -129,7 +129,7 @@ class Ns2Overlays(unittest.TestCase):
         source = (ROOT / 'build_app.py').read_text()
         block = source[source.index("    sizes = NS2_OUTPUT_OVERLAYS.get(v, ())"):source.index("    for size in sizes:")]
         for text in ("if v == 'tk2':", 'remove_large_output_overlays(tree, v)', 'native_5k_enabled(args.platform, v, args.native_5k)',
-                     "sizes += ('5120x2880',)", "elif args.native_5k:"):
+                     "sizes += ('5120x2880',)", "elif args.native_5k and v != 'bw2':"):
             self.assertIn(text, block)
         self.assertLess(block.index('remove_large_output_overlays'), block.index("sizes += ('5120x2880',)"))
         self.assertNotIn('5120x2880', update_runtime.build_app.NS2_OUTPUT_OVERLAYS['tk2'])

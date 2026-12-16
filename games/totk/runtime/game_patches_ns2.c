@@ -33,7 +33,12 @@
 #if defined(GAME_TOTK2) || defined(GAME_BOTW2)
 /* What the input file's "framestep" command (shared/runtime/input_file.h) and the present path (hle_nvn.c) call. */
 void runtime_frame_step_pin(double ms) { edition_frame_step_pin(ms); }
-void runtime_frame_step_update(uint64_t now_ns) { edition_frame_step_update(now_ns); }
+void runtime_frame_step_update(uint64_t now_ns) {
+    edition_frame_step_update(now_ns);
+#ifdef GAME_BOTW2
+    bw2_canvas_present();
+#endif
+}
 #else
 /* No frame-step patch: these are what the frontend and the frame lock call. */
 void runtime_frame_step_pin(double ms) { (void)ms; }
@@ -89,7 +94,7 @@ static void output_initialize(void) {
 #endif
 }
 #endif
-#ifndef GAME_TOTK2   /* the NS2 Edition's resolution: tk2_canvas.h */
+#if !defined(GAME_TOTK2) && !defined(GAME_BOTW2)   /* the Editions' resolution: ns2_edition_output.h */
 int runtime_output_res(unsigned *w, unsigned *h) {
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
     pthread_once(&output_once,output_initialize);
@@ -101,7 +106,7 @@ int runtime_output_res(unsigned *w, unsigned *h) {
 }
 #endif
 int runtime_render_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }   /* no larger scene size for the heaps (romfs.c) */
-#ifndef GAME_TOTK2
+#if !defined(GAME_TOTK2) && !defined(GAME_BOTW2)
 #ifdef GAME_POKOPIA
 /* How much Pokopia's graphics manager heaps (its GPU buffer and render-target heaps) grow for the capacity, and with them
    the memory heap they come from (patch_pokopia_display) and the application pool. The iOS export carries the memory
@@ -160,7 +165,7 @@ int runtime_aspect_step(void) { return -1; }   /* the settings panel selects the
 float runtime_aspect_now(void) { return 0; }
 void runtime_aspect_view(double w, double h) { (void)w; (void)h; }
 #endif
-#ifndef GAME_TOTK2   /* the NS2 Edition's: tk2_canvas.h */
+#if !defined(GAME_TOTK2) && !defined(GAME_BOTW2)   /* the Editions': ns2_edition_output.h */
 int runtime_output_modes(void) { return 0; }
 int runtime_output_mode(void) { return OUTPUT_MODE_OFF; }
 int runtime_output_mode_set(int mode) { (void)mode; return 0; }

@@ -724,7 +724,7 @@ def prepare_vr_render_overlay(tree, res, data, version, logs, env):
 def prepare_native_5k(tree, res, data, version, logs, preference):
     """Prepare a canvas upgrade from the matching cached game files, before touching the installed app.
     Existing 5K apps keep their capability on smaller Macs. A recorded or requested False takes priority."""
-    if version in ('botw160', 'botw190'):
+    if version in ('botw160', 'botw190', 'bw2'):   # bw2, the NS2 Edition: 4K always, 5K with the mark (bw2_canvas.h)
         folder = res / f'extracted/{version}'
         present = (folder / 'native-5k').is_file()
         enabled = preference if preference is not None else present or build_app.native_5k_default()
@@ -770,7 +770,7 @@ def prepare_native_5k(tree, res, data, version, logs, preference):
 
 def replace_native_5k(res, action, made, version='v143'):
     """Only the staged app changes; explicit disabling drops 5K while retaining its 4K resources."""
-    if version in ('botw160', 'botw190'):
+    if version in ('botw160', 'botw190', 'bw2'):   # bw2, the NS2 Edition: 4K always, 5K with the mark (bw2_canvas.h)
         folder = res / f'extracted/{version}'
         if action == 'remove':
             (folder / 'native-5k').unlink(missing_ok=True)
@@ -1014,7 +1014,7 @@ def main(argv):
                                   code_only=args.code_only)
         return update_fefw(app, work, remake=args.seed, shared=listfile)
     game, version = app_identity(app)
-    if args.native_5k and version not in ('v143', 'botw160', 'botw190'):
+    if args.native_5k and version not in ('v143', 'botw160', 'botw190', 'bw2'):
         raise BuildError('--native-5k needs Tears of the Kingdom 1.4.3 or Breath of the Wild 1.6.0 / 1.9.0 on Mac')
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     preference = args.native_5k if args.native_5k is not None else info.get('MNGNative5K')

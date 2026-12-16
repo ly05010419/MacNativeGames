@@ -1293,7 +1293,7 @@ def native_5k_default(memory=None):
 
 def native_5k_enabled(platform, version, requested=None, native_4k=None):
     """The build's capability, not its selected resolution. Explicit choices take priority over memory."""
-    if platform != 'macos' or version not in ('v143', 'botw160', 'botw190', 'tk2'):   # tk2: the NS2 Edition (main_ns2)
+    if platform != 'macos' or version not in ('v143', 'botw160', 'botw190', 'tk2', 'bw2'):   # tk2, bw2: the NS2 Editions (main_ns2)
         return False
     if requested is not None:
         return requested
@@ -2749,6 +2749,9 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
         (res / f'extracted/{version}/native-4k').write_text('3840x2160\n')   # game_patches_botw.c native_4k_app
     if botw_5k:
         (res / f'extracted/{version}/native-5k').write_text('5120x2880\n')
+    if version == 'bw2' and native_5k_enabled('macos', version, native_5k):   # bw2_canvas.h: 4K always, 5K with this mark
+        for name, size in (('native-4k', '3840x2160'), ('native-5k', '5120x2880')):   # both, as an update leaves them
+            (res / f'extracted/{version}' / name).write_text(size + '\n')
     place_seed(tree, tmp, res, version, logs, game=game, bundle_id=bundle_id)
     # after the checks above: signing it is slow
     place_game_data(tree, res, version)
@@ -3328,7 +3331,7 @@ def main_ns2(args, dump):
             sizes += ('5120x2880',)
         say('native 5K: ' + ('on (a 5120x2880 canvas)' if '5120x2880' in sizes else 'off')
             + (' (automatic with 32 GB or more; --native-5k / --no-native-5k decide)' if args.native_5k is None else ''))
-    elif args.native_5k:
+    elif args.native_5k and v != 'bw2':   # Breath of the Wild NS2's heaps are in its code: step_app leaves a mark
         raise BuildError(f'--native-5k is not available for {app_name}')
     for size in sizes:
         run([py, 'scripts/make_output_res_overlay.py', size, '--version', v],
@@ -3370,7 +3373,7 @@ def main_ns2(args, dump):
         say(f'done in {(time.time() - t0) / 60:.0f} min: {out}; unsigned, install with ios/tools/install_device.py')
         return
     step_shader_libs(tree, logs, version=v)
-    step_app(tree, out, logs, version=v, game=v, game_data=args.mac_game_data or 'app')
+    step_app(tree, out, logs, version=v, game=v, game_data=args.mac_game_data or 'app', native_5k=args.native_5k if v == 'bw2' else None)
     run([LSREGISTER, '-f', out], logs / 'register-app.log')
     say('4/4 app: macOS checks the app once (seconds when this app folder was checked before, a few minutes for a new one)')
     t1 = time.time()
@@ -3734,7 +3737,7 @@ def parse_args(argv):
                          'reserves its swapchain and texture heaps for 4K (about 1.4 GiB more memory, whatever is shown). '
                          'On by default on a Mac with 16 GB of memory or more; --no-native-4k turns it off')
     ap.add_argument('--native-5k', action=argparse.BooleanOptionalAction, default=None,
-                    help='Mac, Tears of the Kingdom 1.4.3 (and its Nintendo Switch 2 Edition) and Breath of the Wild 1.6.0 / 1.9.0: include native 5120x2880 canvas, UI and scene, plus the 4K modes; '
+                    help='Mac, Tears of the Kingdom 1.4.3 (and its Nintendo Switch 2 Edition) and Breath of the Wild 1.6.0 / 1.9.0 (and its Nintendo Switch 2 Edition): include native 5120x2880 canvas, UI and scene, plus the 4K modes; '
                          'on by default with 32 GB of memory or more. --no-native-5k leaves it out. '
                          'Reserves the larger game heaps at every start, whatever resolution is selected')
     ap.add_argument('--vr', action='store_true',

@@ -11,11 +11,14 @@
      Edition's own 60; above 60 they run faster still. Open.
    The Edition asks for the present interval in 87 places where 1.9.0 asks in 16: Nintendo's own adjustments for 60
    (interval 1). Of these only the arrows' gravity is added every frame and patched here; the rest stay as at 60.
+   And as 1.9.0's patch_output_res, the settings panel's resolution (bw2_canvas.h).
    The veneers sit in the rewriter's patch-area tail, as Tears of the Kingdom NS2's (tk2_patches.h). No iOS build. */
 #pragma once
 #include "game_patches.h"
 #include "runtime.h"
 #include <TargetConditionals.h>
+#include <pthread.h>
+#include <unistd.h>
 
 #if TARGET_OS_IPHONE
 #error "Breath of the Wild NS2 has no iOS build: its patches write code when the game starts"
@@ -249,13 +252,17 @@ static void bw2_patch_emitters(Module *m, uint64_t page, uint64_t stub) {
     fprintf(stderr, "[totk] " EDITION_NAME ": particle emitters wait by real time (TOTK_EMIT_WAIT=0: as shipped)\n");
 }
 
+#include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* mfx_target_pack: 4K + MetalFX's fixed 5K output */
+#include "bw2_canvas.h"   /* the settings panel's resolution (bw2_patch_canvas) */
+
 static void bw2_patches(Module *m) {
+    const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
+    if (page + 0x4000 != m->size) runtime_fail(EDITION_NAME ": data page layout");
+    bw2_patch_canvas(m, page);
     if (bw2_off("TOTK_REALTIME")) {   /* the others read the page the step fills */
         fprintf(stderr, "[totk] " EDITION_NAME " frame step as shipped (TOTK_REALTIME=0): one fixed step per frame\n");
         return;
     }
-    const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
-    if (page + 0x4000 != m->size) runtime_fail(EDITION_NAME ": frame-step data page layout");
     const uint64_t block = edition_veneer_block(m, BW2_VENEERS);
     bw2_patch_realtime(m, page);
     bw2_patch_pad_repeat(m, page);

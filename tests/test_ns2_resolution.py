@@ -785,7 +785,7 @@ int main(void) {
    self.assertIn(needle,body)
   # that growth is in the code, not in a HeapDef overlay: romfs.c must not ask for one (pkp-4k-fix-1 stopped 1.2 s in)
   romfs=(ROOT/'games/totk/runtime/romfs.c').read_text()
-  self.assertIn('#if defined(GAME_BOTW) || defined(GAME_POKOPIA)\n unsigned w=1920,h=1080,sw,sh;if(0){',romfs)
+  self.assertIn('#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_POKOPIA)\n unsigned w=1920,h=1080,sw,sh;if(0){',romfs)
  def test_phone_pane_uses_engine_parameter(self):
   import plistlib
   path=ROOT/'games/totk/ios/tools';sys.path.insert(0,str(path))
