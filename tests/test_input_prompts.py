@@ -28,14 +28,21 @@ class InputPrompts(unittest.TestCase):
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_live_texture_replacements(self):
-        gfx = RUNTIME.parent / 'third_party/d2r_gfx/gfx'
+        self.check_textures(RUNTIME, 'test_prompt_textures.m', [])
+
+    def test_oot_controller_change(self):
+        self.check_textures(ROOT / 'games/oot/runtime', 'test_oot_prompts.m', ['-DGAME_OOT=1', '-DGAME_NS2=1'])
+
+    def check_textures(self, runtime, source, flags):
+        gfx = runtime.parent / 'third_party/d2r_gfx/gfx'
         with tempfile.TemporaryDirectory() as tmp:
             (pathlib.Path(tmp) / 'build').mkdir()
             binary = pathlib.Path(tmp) / 'prompt-textures'
             args = ['xcrun', 'clang', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations', '-fobjc-arc',
-                    '-I', str(RUNTIME), '-I', str(gfx / 'nvn'), '-I', str(gfx / 'nvn/include'),
-                    str(ROOT / 'tests/test_prompt_textures.m'), str(RUNTIME / 'input_prompts.m'),
+                    *flags, '-I', str(runtime), '-I', str(gfx / 'nvn'), '-I', str(gfx / 'nvn/include'),
+                    str(ROOT / 'tests' / source), str(runtime / 'input_prompts.m'),
                     str(gfx / 'nvn/totk_prompt_icons.m'), str(gfx / 'nvn/nvn_tex.c'), str(gfx / 'tex/nvn_deswizzle.c'),
+                    str(gfx / 'tex/nvn_bcdec.c'),
                     '-framework', 'Foundation', '-framework', 'CoreText', '-framework', 'CoreGraphics',
                     '-framework', 'Metal', '-o', str(binary)]
             build = subprocess.run(args, capture_output=True, text=True)

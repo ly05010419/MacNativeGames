@@ -12,7 +12,11 @@
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static PromptBindings bindings;
+#ifdef GAME_OOT
+static PromptDevice active = PROMPT_SWITCH;   // preserve original prompts until a controller is used
+#else
 static PromptDevice active = PROMPT_KEYBOARD;
+#endif
 static int style;
 static _Atomic int off;
 static _Atomic uint64_t generation = 1;
@@ -119,10 +123,10 @@ static void fill_rounded(CGContextRef ctx, CGRect box, CGFloat radius) {
     CGContextAddPath(ctx, path); CGContextFillPath(ctx); CGPathRelease(path);
 }
 
-static void draw_label(CGContextRef ctx, CGRect box, NSString *label) {
+static void draw_label_color(CGContextRef ctx, CGRect box, NSString *label, CGColorRef color) {
     CTFontRef font = CTFontCreateWithName(CFSTR("Helvetica-Bold"), box.size.height * .58, NULL);
     NSDictionary *attrs = @{(__bridge id)kCTFontAttributeName: (__bridge id)font,
-                            (__bridge id)kCTForegroundColorAttributeName: (__bridge id)CGColorGetConstantColor(kCGColorBlack)};
+                            (__bridge id)kCTForegroundColorAttributeName: (__bridge id)color};
     CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)[[NSAttributedString alloc] initWithString:label attributes:attrs]);
     CGRect ink = CTLineGetBoundsWithOptions(line, kCTLineBoundsUseGlyphPathBounds);
     CGFloat scale = ink.size.width > 0 && ink.size.height > 0 ?
@@ -133,6 +137,37 @@ static void draw_label(CGContextRef ctx, CGRect box, NSString *label) {
     CGContextScaleCTM(ctx, scale, scale); CGContextSetTextPosition(ctx, 0, 0); CTLineDraw(line, ctx);
     CGContextRestoreGState(ctx); CFRelease(line); CFRelease(font);
 }
+
+static void draw_label(CGContextRef ctx, CGRect box, NSString *label) {
+    draw_label_color(ctx, box, label, CGColorGetConstantColor(kCGColorBlack));
+}
+
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+#include "oot_prompt_style.h"
+#include "oot_controller_diagram.h"
+
+/* Standalone face-button labels: the game already supplies the button background. */
+int runtime_prompt_label(const PromptBindings *b, unsigned cp, uint8_t *pixels, unsigned width) {
+    PromptIcon icon;
+    if (!pixels || !width || !prompt_resolve(b, cp, &icon) || icon.count != 1) return 0;
+    @autoreleasepool {
+        CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+        CGContextRef ctx = CGBitmapContextCreate(pixels, width, width, 8, width, gray, (CGBitmapInfo)kCGImageAlphaNone);
+        CGColorSpaceRelease(gray);
+        if (!ctx) return 0;
+        memset(pixels, 0, (size_t)width * width);
+        CGRect cell = CGRectMake(0, 0, width, width);
+        int input = icon.input[0];
+        if (icon.device == PROMPT_PLAYSTATION && input >= 0 && input < 4)
+            oot_face_mark(ctx, CGRectInset(cell, width * .09, width * .09), input, 1);
+        else
+            draw_label_color(ctx, CGRectInset(cell, width * .15, width * .15),
+                             pad_label(icon.device, input), CGColorGetConstantColor(kCGColorWhite));
+        CGContextRelease(ctx);
+    }
+    return 1;
+}
+#endif
 
 /* Physical indices from controller_map.h, after prompt_resolve has applied any remapping. */
 enum { XBOX_LS = 4, XBOX_RS, XBOX_LB, XBOX_RB, XBOX_LT, XBOX_RT, XBOX_MENU, XBOX_VIEW,
@@ -194,7 +229,12 @@ static void draw_xbox_shoulder(CGContextRef ctx, int input) {
     }
     CGContextFillPath(ctx);
     CGContextRestoreGState(ctx);   /* mirror only the silhouette, never the label */
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+    /* Keep the letters clear of the tapered inside edge and lift them off the base. */
+    CGRect label = trigger ? CGRectMake(4, 7, 77, 66) : CGRectMake(8, 18, 89, 62);
+#else
     CGRect label = trigger ? CGRectMake(6, 4, 78, 60) : CGRectMake(6, 18, 92, 60);
+#endif
     if (right) label.origin.x = 100 - CGRectGetMaxX(label);
     draw_label(ctx, label, pad_label(PROMPT_XBOX, input));
 }
@@ -227,6 +267,13 @@ static void draw_xbox_stick(CGContextRef ctx, NSString *label, unsigned directio
 static void draw_xbox(CGContextRef ctx, CGRect cell, int input, unsigned directions, unsigned stick) {
     CGFloat size = fmin(cell.size.width, cell.size.height);
     if (size <= 0) return;
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+    /* Match the visual weight of OoT's other controller prompts. Bumpers
+       occupy only the middle 64% of the square, so use the full wide slot. */
+    if (input == XBOX_LB || input == XBOX_RB) size = fmin(cell.size.width, 1.3 * size);
+    else if (input == XBOX_LT || input == XBOX_RT) size *= .93;
+    else if (!directions && input != XBOX_LS && input != XBOX_RS) size *= .90;
+#endif
     CGContextSaveGState(ctx);
     CGContextTranslateCTM(ctx, CGRectGetMidX(cell) - size / 2, CGRectGetMidY(cell) - size / 2);
     CGContextScaleCTM(ctx, size / 100, size / 100);
@@ -254,7 +301,11 @@ static void draw_xbox(CGContextRef ctx, CGRect cell, int input, unsigned directi
             CGContextFillRect(ctx, front);
             CGContextStrokeRect(ctx, front);
         } else {
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+            draw_label(ctx, CGRectMake(7, 7, 86, 86), pad_label(PROMPT_XBOX, input));
+#else
             draw_label(ctx, CGRectMake(3, 3, 94, 94), pad_label(PROMPT_XBOX, input));
+#endif
         }
     }
     CGContextRestoreGState(ctx);
@@ -271,6 +322,17 @@ int runtime_prompt_draw(const PromptBindings *b, unsigned cp, uint8_t *pixels,
         if (!ctx) return 0;
         CGContextSetGrayFillColor(ctx, 0, 1); CGContextFillRect(ctx, CGRectMake(0, 0, width, height));
         CGFloat margin = fmax(1, fmin(width, height) * .04);
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+        /* The single-glyph tab masks also render at 2x for the enlarged quad. */
+        if ((icon.device == PROMPT_XBOX || icon.device == PROMPT_PLAYSTATION) &&
+            (cp == 0xe044 || cp == 0xe045) &&
+            ((height == 36 && (width == 44 || width == 45)) || (height == 72 && (width == 88 || width == 90))) &&
+            (icon.input[0] == XBOX_LB || icon.input[0] == XBOX_RB)) {
+            margin = height / 72.;
+            CGContextTranslateCTM(ctx, 0, height * -.12);
+            CGContextScaleCTM(ctx, 1, 1.24);
+        }
+#endif
         CGRect box = CGRectInset(CGRectMake(0, 0, width, height), margin, margin);
         unsigned directions = icon.device == PROMPT_XBOX ? xbox_directions(icon.input, icon.count) : 0;
         unsigned count = directions ? 1 : icon.count;
@@ -287,6 +349,12 @@ int runtime_prompt_draw(const PromptBindings *b, unsigned cp, uint8_t *pixels,
                 draw_xbox(ctx, cell, icon.input[i], arrows, icon.stick_directions);
                 continue;
             }
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+            if (icon.device == PROMPT_PLAYSTATION) {
+                oot_playstation_key(ctx, cell, icon.input[i]);
+                continue;
+            }
+#endif
             BOOL keyboard = icon.device == PROMPT_KEYBOARD;
             CGContextSetGrayFillColor(ctx, 1, 1);
             fill_rounded(ctx, cell, cell.size.height * (keyboard ? .13 : .5));

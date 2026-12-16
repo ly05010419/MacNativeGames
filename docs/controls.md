@@ -224,6 +224,19 @@ When the game asks for text (naming a horse), the window dims and shows an on-sc
 
 ## Button icons
 
+**Ocarina of Time on Mac (131072)** — Press **1**, open **Input**, and set both **Controller type** and
+**Button prompts** to **Auto**. Press a button or move a stick on another controller to switch prompts
+while the inventory stays open. With the default bindings, Equip and Back show Circle and Cross on
+PlayStation, B and A on Xbox, and A and B on Switch.
+
+The Basic Controls diagram on the System tab switches with the prompts. PlayStation shows side-by-side
+sticks, Xbox shows offset sticks, and Switch keeps the original diagram. The guide lines show the default
+layout. Buttons embedded in animations retain their original artwork.
+
+You can also pin the prompt style or choose **Off** to keep the original artwork. This setting only changes
+the display and is saved in `prompt-icons.txt` beside `controls.txt`. If you select a specific controller type,
+automatic prompts follow that choice.
+
 **Tears of the Kingdom 1.4.3 on Mac:** Settings (key **1**) → Input → **Button prompts**
 offers Auto, Keyboard / mouse, Xbox, PlayStation and Switch. Prompts follow the
 configured bindings, and binding/style changes apply while playing. Auto follows

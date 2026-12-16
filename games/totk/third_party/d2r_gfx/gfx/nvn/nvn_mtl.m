@@ -4112,7 +4112,17 @@ static id<MTLTexture> stor_recreate(const stor_key *k, id<MTLTexture> expected, 
    pkg_evict_sweep, reup_retire). As an id return each call was a retain + autorelease in here and a claim in the caller. */
 static void *tex_mtl_p(const tex_t *ct);
 #include "totk_prompt_icons.h"
-#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE   /* only TotK on the Mac has the prompt hook (1.4.3 and the NS2 Edition turn it on: runtime/prompt_cache.h; this file is shared by its versions, so no version macro); other games and iOS skip this lookup */
+static inline int prompt_candidate(const tex_t *t) {
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+    return (t->d.format == NVN_FORMAT_R8 && nvn_tex_is_linear(&t->d)) ||
+           (t->d.format == 0x25 && t->d.width <= 128 && t->d.height <= 128) ||
+           oot_prompt_hud_candidate(t) || oot_pad_source(t) ||
+           (t->d.format == 0x25 && t->d.width == 1706 && t->d.height == 906);
+#else
+    return t->d.format == NVN_FORMAT_R8;
+#endif
+}
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2) || defined(GAME_OOT)) && !TARGET_OS_IPHONE
 #define TOTK_PROMPT_ICONS_ON 1
 static _Atomic int g_prompt_blit = 1;   // the prompt copy of the font atlas is built in the upload batch's staging and blitted into a private texture, not written with replaceRegion (prompt_stage); flag prompt_blit 0 / 1, TOTK_PROMPT_BLIT=0 off
 static void prompt_resident(id<MTLResource> resource) { res_add(resource); }
@@ -4120,7 +4130,7 @@ static uint8_t *prompt_stage(size_t bytes);
 static id<MTLTexture> prompt_upload(MTLPixelFormat format, unsigned width, unsigned height);
 static void *prompt_texture(const tex_t *t) {
     __unsafe_unretained id<MTLTexture> original = (__bridge id<MTLTexture>)tex_mtl_p(t);
-    if (!t || t->d.format != NVN_FORMAT_R8) return (__bridge void *)original;
+    if (!t || !prompt_candidate(t)) return (__bridge void *)original;
     static int env = -1; if (env < 0) { const char *e = getenv("TOTK_PROMPT_BLIT"); env = !(e && !strcmp(e, "0")); if (!env) atomic_store(&g_prompt_blit, 0); }
     int blit = atomic_load_explicit(&g_prompt_blit, memory_order_relaxed);
     totk_prompt_set_upload(blit ? prompt_stage : NULL, blit ? prompt_upload : NULL);
@@ -4129,7 +4139,12 @@ static void *prompt_texture(const tex_t *t) {
     if (n != logged && (n <= 4 || n % 50 == 0)) { logged = n; MLOG("[prompt] prompt copies built: %llu in %.1f ms (%s)", (unsigned long long)n, ns / 1e6, blit ? "staged and blitted" : "replaceRegion"); }
     return (__bridge void *)shown;
 }
+#if defined(GAME_OOT)
+/* Some button images are themselves render targets. Change sampling only. */
+#define tex_mtl(t) ((__bridge id<MTLTexture>)tex_mtl_p(t))
+#else
 #define tex_mtl(t) ((__bridge id<MTLTexture>)prompt_texture(t))
+#endif
 #else
 #define TOTK_PROMPT_ICONS_ON 0
 #define tex_mtl(t) ((__bridge id<MTLTexture>)tex_mtl_p(t))
@@ -9732,12 +9747,25 @@ static int follow_keeps_selectors(const tex_t *own, tex_t *live) {
     if (other && reg_follow_own()) { live->d.swizzle_r = own->d.swizzle_r; live->d.swizzle_g = own->d.swizzle_g; live->d.swizzle_b = own->d.swizzle_b; live->d.swizzle_a = own->d.swizzle_a; }
     return other;
 }
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+#include "oot_prompt_page.h"
+static void *oot_sample_texture(const tex_t *t) {
+    if ((t->d.format == NVN_FORMAT_R8 || oot_pad_source(t)) && R.has_rt && R.rt.n && oot_prompt_capture(t, R.rt.color[0]))
+        return tex_mtl_p(t);
+    if (t->d.format == 0x25 && oot_prompt_page(t))
+        return (__bridge void *)oot_prompt_page_texture(t, tex_mtl(t));
+    return prompt_texture(t);
+}
+#define sampled_texture(t) ((__bridge id<MTLTexture>)oot_sample_texture(t))
+#else
+#define sampled_texture(t) tex_mtl(t)
+#endif
 static void *tex_by_id_p(int tid) {   // 调用方持 g_rmu | Caller holds g_rmu
     g_up_tid = tid;   // the [uptime] line's ID (DM_NVN_UPTIME)
     { int pn = bound_tex_pool_n(); if (pn && tid >= pn) { if (!g_stat_tex_oob++) MLOG("池外贴图号 %d（绑定的池容量 %d）按空槽处理：读出 0", tid, pn); return NULL; } }
     if (tid < 0 || tid >= g_ntreg || !g_treg[tid].ok) { RED_ONCE(10, "贴图号 %d 未登记", tid); return NULL; }
     treg_t *rp = &g_treg[tid];
-    if (TOTK_PROMPT_ICONS_ON && rp->t.d.format == NVN_FORMAT_R8) {
+    if (TOTK_PROMPT_ICONS_ON && prompt_candidate(&rp->t)) {
         uint64_t revision = totk_prompt_revision();
         if (rp->prompt_revision != revision) {
             treg_clear_view_locked(tid);
@@ -9783,7 +9811,7 @@ static void *tex_by_id_p(int tid) {   // 调用方持 g_rmu | Caller holds g_rmu
     /* TOTK: the stored view is compared by pointer (cur, view_parent: no retain, no parentTexture message); a strong local
        was a retain + release each time a guest write or serial step sent a bound texture through here. */
     if (rp->view) {   // 序号表或客体内存有过变动：核基贴图是否被重传换新，换了则视图作废 | The serial table or guest memory has changed: check whether the base texture was re-uploaded and replaced; if so the view is invalidated
-        g_dead_by_id = 1; __unsafe_unretained id<MTLTexture> cur = tex_mtl(&rp->t); g_dead_by_id = 0; UI_PACK_BASE(rp, cur)   // held by the serial table / its NvPkg
+        g_dead_by_id = 1; __unsafe_unretained id<MTLTexture> cur = sampled_texture(&rp->t); g_dead_by_id = 0; UI_PACK_BASE(rp, cur)   // held by the serial table / its NvPkg
         if (g_tex_prepare_split) return NULL;
         if ((cur || g_upstream_negative==1) && ((__bridge void *)cur == rp->view || (__bridge void *)cur == rp->view_parent)) { rp->view_ser = sg; rp->view_pkg = treg_kind(&rp->t); rp->view_dirty = rp->view_pkg == 2 || (rp->view_pkg == 1 && tex_check_once()) ? g_sub_serial : dg; return rp->view; }
         treg_clear_view_locked(tid);
@@ -9792,10 +9820,19 @@ static void *tex_by_id_p(int tid) {   // 调用方持 g_rmu | Caller holds g_rmu
     treg_t r = *rp;
     if (!r.has_v) memset(&r.v, 0, sizeof r.v);   // only a registered view may change format, levels, layers or target
     uint64_t dead_t0 = dead && dead_stat_on() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0, dead_made0 = g_dead_put_total;
-    g_dead_by_id = 1; id<MTLTexture> base = tex_mtl(&rp->t); g_dead_by_id = 0;
+    g_dead_by_id = 1; id<MTLTexture> base = sampled_texture(&rp->t); g_dead_by_id = 0;
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+    if (g_tex_prepare_split) return NULL;
+#endif
     if (dead_t0 && g_dead_put_total != dead_made0) atomic_fetch_add_explicit(&g_dead_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - dead_t0, memory_order_relaxed);
     UI_PACK_VIEW(rp, r, base)
     if (!base) return NULL;
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+    /* The generated label uses an uncompressed format with the same channels. */
+    if (r.has_v && r.v.set_format && prompt_candidate(&r.t) &&
+        ((r.t.d.format == 0x49 && base.pixelFormat == MTLPixelFormatR8Unorm) ||
+         (r.t.d.format == 0x87 && base.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB))) r.v.set_format = 0;
+#endif
     v = base;
     MTLTextureSwizzleChannels vsw = MTLTextureSwizzleChannelsDefault;
     int need_swz = tex_swizzle_sel(&r.t, r.has_v && r.v.set_swizzle ? r.v.swz : NULL, r.has_v && r.v.set_format ? r.v.format : r.t.d.format, &vsw) || (!swizzle_eq(base.swizzle, MTLTextureSwizzleChannelsDefault) && g_reg_follow_negative != 2);
@@ -9863,6 +9900,9 @@ static inline __attribute__((always_inline)) int tex_view_valid(int tid) {   // 
     if (!(tid > 0 && tid < g_ntreg)) return 0;
     treg_t *r = &g_treg[tid];
     if (!r->ok || !r->view || (r->view_pkg && r->view_dirty != treg_stamp(r->view_pkg))) return 0;
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+    if (prompt_candidate(&r->t) && r->prompt_revision != totk_prompt_revision()) return 0;
+#endif
     uint64_t sg = g_ser_gen;
     if (r->view_ser == sg) return 1;
     if (r->dead_pending || !tex_ser_fast_on() || totk_life_on() || !ser_unaffected_since(r->view_ser, r->t.serial)) return 0;
@@ -20951,6 +20991,17 @@ frz_plain:;
     if(native_output){native_vp[0]=native_vp[1]=0;native_vp[2]=native_output_width;native_vp[3]=native_output_height;
         sc=(MTLScissorRect){0,0,native_output_width,native_output_height};}
     if(!sc.width||!sc.height){g_draw_skip[10]++;return;}
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+    /* The inventory label pass samples one glyph from fragment slot 11.
+       Apply the zoom to this draw only, after the game's aspect correction. */
+    if (nv == 30 && pr->sh[0] && pr->sh[1] && !strncmp(pr->sh[0]->key, "b19e1bdd247555ec", 16) &&
+        !strncmp(pr->sh[1]->key, "09ab31c69af710c9", 16)) {
+        registry_lock();
+        const treg_t *label = bound_tex(S.tex[1][11]);
+        if (label) oot_prompt_tab_viewport(&label->t, native_vp);
+        registry_unlock();
+    }
+#endif
     enc_r_viewport(en,(MTLViewport){native_vp[0],native_vp[1],native_vp[2],native_vp[3],S.has_vp?S.dr[0]:0,S.has_vp?S.dr[1]:1});
     enc_r_scissor(en, sc);
     if (anom_vis_on()) {   // TOTK_ANOMALY: what this draw was given, for its record
