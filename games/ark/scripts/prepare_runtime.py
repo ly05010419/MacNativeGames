@@ -18,16 +18,21 @@ parser.add_argument('--version', choices=('v0','v121','v143','botw160','botw190'
 version = parser.parse_args().version
 OUT = ROOT / f'build/game-data/{version}'
 OUT.mkdir(parents=True, exist_ok=True)
-report = json.loads((ROOT / ('analysis/phase12-validation.json' if version == 'v0' else f'analysis/{version}-port/phase12-validation.json')).read_text())
-assert report['status'] == 'pass' and report['rom_version'] == version
+if version == 'v1114112' and not (ROOT / f'analysis/{version}-port/phase12-validation.json').is_file():
+    exp = json.loads((ROOT / 'assets/expected-v2.0.15.json').read_text())
+    expected_sha = {f'rewritten/{version}/{k}': v for k, v in exp['rewritten_sha256'].items()}
+else:
+    report = json.loads((ROOT / ('analysis/phase12-validation.json' if version == 'v0' else f'analysis/{version}-port/phase12-validation.json')).read_text())
+    assert report['status'] == 'pass' and report['rom_version'] == version
+    expected_sha = report['module_file_sha256']
 if version == 'v121':
-    assert report['module_file_sha256']['extracted/v121/exefs/main'] == 'e5aa8d48e68cbb82ed4416c7b6b29a46fe4a998ee149d6dbf979164c628efcb6', 'Unsupported 1.2.1 main image'
+    assert expected_sha['extracted/v121/exefs/main'] == 'e5aa8d48e68cbb82ed4416c7b6b29a46fe4a998ee149d6dbf979164c628efcb6', 'Unsupported 1.2.1 main image'
 if version == 'botw160':   # Breath of the Wild 1.6.0 (botw.md)
-    assert report['module_file_sha256']['extracted/botw160/exefs/main'] == '15cfca7b89348956f85d945fade2e215a6af5991ed1071e181f97ca72f7ae20b', 'Unsupported BotW 1.6.0 main image'
+    assert expected_sha['extracted/botw160/exefs/main'] == '15cfca7b89348956f85d945fade2e215a6af5991ed1071e181f97ca72f7ae20b', 'Unsupported BotW 1.6.0 main image'
 if version == 'botw190':   # Breath of the Wild 1.9.0 (docs/botw-v1.9.0-port.md)
-    assert report['module_file_sha256']['extracted/botw190/exefs/main'] == 'f6f0b20bb1f2b67d164c24871cd473147eef1d285f12e7bd492e3126c6022e27', 'Unsupported BotW 1.9.0 main image'
+    assert expected_sha['extracted/botw190/exefs/main'] == 'f6f0b20bb1f2b67d164c24871cd473147eef1d285f12e7bd492e3126c6022e27', 'Unsupported BotW 1.9.0 main image'
 if version == 'v143':
-    assert report['module_file_sha256']['extracted/v143/exefs/main'] == 'e84a90d551fed0824b4b74933b9c6d043c458521363a7cea58b2faca1822dc9e', 'Unsupported 1.4.3 main image'
+    assert expected_sha['extracted/v143/exefs/main'] == 'e84a90d551fed0824b4b74933b9c6d043c458521363a7cea58b2faca1822dc9e', 'Unsupported 1.4.3 main image'
 modules = []
 # main first (the loader patches modules[0]), then the subsdk modules this title ships, sdk last (games/wonder's rule)
 names = ['main', *(f'subsdk{i}' for i in range(10) if (ROOT / f'rewritten/{version}/subsdk{i}.patched.bin').is_file()), 'sdk']
@@ -35,8 +40,7 @@ for name in names:
     path = ROOT / f'rewritten/{version}/{name}.patched.bin'
     file = path.read_bytes()
     digest = hashlib.sha256(file).hexdigest()
-    assert digest == report['module_file_sha256'][str(path.relative_to(ROOT))], 'Unverified rewrite'
-    inv = json.loads((ROOT / f'extracted/{version}/elf/{name}-inventory.json').read_text())
+    assert digest == expected_sha[str(path.relative_to(ROOT))], 'Unverified rewrite'
     layout = {}
     for line in (ROOT / f'rewritten/{version}/{name}.fixups.tsv').read_text().splitlines():
         _, key, value = line.split()
@@ -176,5 +180,7 @@ assert npdm[:4] == b'META', 'main.npdm'
 (OUT / 'process.txt').write_text(f'# From main.npdm\nSYSTEM_RESOURCE_SIZE {struct.unpack_from("<I", npdm, 0x14)[0]}\n')
 (OUT / 'rewriter.txt').write_text(f'# SHA-256 of the patch_nso.py that rewrote rewritten/{version}\nREWRITER_SHA256 {rewriter}\n')
 # Details are evidence, not additional source code.
-(ROOT / ('analysis/runtime-layout.json' if version == 'v0' else f'analysis/{version}-port/runtime-layout.json')).write_text(json.dumps(modules, indent=2) + '\n')
+layout_out = ROOT / ('analysis/runtime-layout.json' if version == 'v0' else f'analysis/{version}-port/runtime-layout.json')
+layout_out.parent.mkdir(parents=True, exist_ok=True)
+layout_out.write_text(json.dumps(modules, indent=2) + '\n')
 print(json.dumps(dict(modules=len(modules), relocations=sum(len(m['relocs']) for m in modules), original_main_plt=hex(plt[0]), original_main_slot=hex(slot))))

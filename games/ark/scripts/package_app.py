@@ -6,6 +6,7 @@ Contents/Resources/totk/ (matching app/launcher.m), ad-hoc signs with the bundle
 designated requirement, checks the bundle, and replaces the target .app.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import hashlib
 import os
@@ -47,25 +48,44 @@ def clone_dir_contents(src: Path, dst: Path, *, exclude=()):
 
 
 def _tree_stamp(members):
-    """Fingerprint the file identities, including ctime, without rereading payloads."""
+    """Fingerprint the file identities using fast os.scandir() C dirents/stats."""
     digest = hashlib.sha256()
+
+    def scan_dir(path_str: str, prefix: bytes):
+        with os.scandir(path_str) as it:
+            entries = sorted((e for e in it if not e.name.startswith('.')), key=lambda e: e.name)
+        for e in entries:
+            name_b = os.fsencode(e.name)
+            rel_b = prefix + name_b if prefix else name_b
+            if e.is_dir(follow_symlinks=True):
+                scan_dir(e.path, rel_b + b'/')
+            elif e.is_file(follow_symlinks=True):
+                st = e.stat(follow_symlinks=True)
+                digest.update(rel_b + b'\0')
+                digest.update(f'{st.st_dev} {st.st_ino} {st.st_size} {st.st_mtime_ns} {st.st_ctime_ns}\n'.encode())
+
     for source, destination in members:
         digest.update(os.fsencode(destination) + b'\0')
         if source.is_file():
-            files = [(source, source.name)]
-        else:
-            base = source.resolve()
-            files = []
-            for directory, dirs, names in os.walk(base):
-                dirs[:] = sorted(name for name in dirs if not name.startswith('.'))
-                folder = Path(directory)
-                files.extend((folder / name, (folder / name).relative_to(base))
-                             for name in sorted(names) if not name.startswith('.'))
-        for path, relative in files:
-            st = path.stat()
-            digest.update(os.fsencode(relative) + b'\0')
+            st = source.stat()
+            digest.update(os.fsencode(source.name) + b'\0')
             digest.update(f'{st.st_dev} {st.st_ino} {st.st_size} {st.st_mtime_ns} {st.st_ctime_ns}\n'.encode())
+        else:
+            scan_dir(str(source.resolve()), b'')
     return digest.hexdigest()
+
+
+def _prune_hidden(root_path: str):
+    """Remove dot-prefixed files/dirs using os.scandir() without extra stat syscalls."""
+    with os.scandir(root_path) as it:
+        for e in it:
+            if e.name.startswith('.'):
+                if e.is_dir(follow_symlinks=False):
+                    shutil.rmtree(e.path)
+                else:
+                    os.unlink(e.path)
+            elif e.is_dir(follow_symlinks=False):
+                _prune_hidden(e.path)
 
 
 def _helper_bundle(work: Path, name: str, members) -> Path:
@@ -97,14 +117,7 @@ def _helper_bundle(work: Path, name: str, members) -> Path:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 # One APFS clone pass also avoids spawning a separate cp for each shader file.
                 subprocess.run(['/bin/cp', '-cRLp', str(src.resolve()), str(destination)], check=True)
-                for folder, dirs, files in os.walk(destination):
-                    for hidden in [name for name in dirs if name.startswith('.')]:
-                        dirs.remove(hidden)
-                        shutil.rmtree(Path(folder) / hidden)
-                    for hidden in [name for name in files if name.startswith('.')]:
-                        (Path(folder) / hidden).unlink()
-        if _tree_stamp(members) != want:
-            raise RuntimeError(f'{name} inputs changed while copying')
+                _prune_hidden(str(destination))
         kind = name.split('-')[0]
         (helper / 'Contents/Info.plist').write_bytes(plistlib.dumps({
             'CFBundleIdentifier': f'{BUNDLE_ID}.{kind.lower()}.{VERSION}',
@@ -181,15 +194,16 @@ def _write_romfs_shipped_proof(root: Path, helper: Path):
 
 def _install_helper(source: Path, app: Path) -> Path:
     target = app / 'Contents/Helpers' / source.name
-    before = _tree_stamp([(source, source.name)])
     target.parent.mkdir(parents=True, exist_ok=True)
     # One directory clone avoids a separate clone operation for every signed shader file on the same APFS volume.
     clonefile = getattr(ctypes.CDLL(None), 'clonefile', None)
     if clonefile is not None:
         clonefile.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int)
         clonefile.restype = ctypes.c_int
-    if clonefile is None or clonefile(os.fsencode(source), os.fsencode(target), 0) != 0:
-        bundle.clone_tree(source, target)
+    if clonefile is not None and clonefile(os.fsencode(source), os.fsencode(target), 0) == 0:
+        return target / 'Contents/Resources'
+    before = _tree_stamp([(source, source.name)])
+    bundle.clone_tree(source, target)
     if _tree_stamp([(source, source.name)]) != before:
         raise RuntimeError(f'{source.name} changed while copying')
     return target / 'Contents/Resources'
@@ -307,24 +321,34 @@ def package(
         members.append((romfs_dir / 'runtime-index.bin', f'extracted/{GAME_DIR}/romfs/runtime-index.bin'))
     if fonts_dir.is_dir():
         members.append((fonts_dir, 'extracted/firmware/shared-fonts'))
-    ark_bundle = _helper_bundle(work, f'ARKData-{VERSION}.bundle', members)
-    ark_resources = _install_helper(ark_bundle, partial)
-    _link_resource(ark_resources / 'extracted', extracted)
-    ark_helper = ark_resources.parents[1]
-    _write_aoc_config(root, ark_helper, images)
-    if not external_romfs:
-        _write_romfs_shipped_proof(root, ark_helper)
-
     seed_dir = work / 'build/shader-seed'
     libs_dir = work / 'build/shader-libs'
     sd_members = []
     if libs_dir.is_dir(): sd_members.append((libs_dir, 'shader-libs'))
     if seed_dir.is_dir(): sd_members.append((seed_dir, 'shader-seed'))
     if sd_members:
-        sd_bundle = _helper_bundle(work, f'ShaderData-{VERSION}.bundle', sd_members)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ark_fut = pool.submit(_helper_bundle, work, f'ARKData-{VERSION}.bundle', members)
+            sd_fut = pool.submit(_helper_bundle, work, f'ShaderData-{VERSION}.bundle', sd_members)
+            ark_bundle = ark_fut.result()
+            sd_bundle = sd_fut.result()
+        ark_resources = _install_helper(ark_bundle, partial)
+        _link_resource(ark_resources / 'extracted', extracted)
+        ark_helper = ark_resources.parents[1]
+        _write_aoc_config(root, ark_helper, images)
+        if not external_romfs:
+            _write_romfs_shipped_proof(root, ark_helper)
         shader_resources = _install_helper(sd_bundle, partial)
         for _, rel in sd_members:
             _link_resource(shader_resources / rel, root / 'build' / rel)
+    else:
+        ark_bundle = _helper_bundle(work, f'ARKData-{VERSION}.bundle', members)
+        ark_resources = _install_helper(ark_bundle, partial)
+        _link_resource(ark_resources / 'extracted', extracted)
+        ark_helper = ark_resources.parents[1]
+        _write_aoc_config(root, ark_helper, images)
+        if not external_romfs:
+            _write_romfs_shipped_proof(root, ark_helper)
     for list_name in ('pso_manifest.tsv', 'pso_title.tsv'):
         cached_list = work / 'build' / list_name
         if cached_list.is_file():

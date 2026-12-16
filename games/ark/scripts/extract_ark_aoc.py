@@ -5,25 +5,94 @@ Each PublicData NCA under title range 0100D4A00B285001..0100D4A00B2850FF (base t
 is IVFC-verified via extract_romfs.verify_ivfc and repacked into extracted/<ver>/aoc/<index>.img in the
 DMROMFS1 layout read by runtime/ark_aoc.c.
 """
+from concurrent.futures import ProcessPoolExecutor
 import argparse
+import hashlib
+import os
 import struct
 import tempfile
 from pathlib import Path
+from cryptography.hazmat.primitives.ciphers import modes
 
 from extract_exefs import (
     common_tickets,
     container_entries,
+    decrypt,
     load_keys,
     nca_ctr_key,
     nca_inventory,
+    read_at,
     record_offset,
     require,
 )
-from extract_romfs import index_romfs, verify_ivfc
+from extract_romfs import index_romfs
 
 BASE_TITLE_ID = 0x0100D4A00B284000
 AOC_BASE_ID = BASE_TITLE_ID + 0x1000
 CONTENT_TYPE_PUBLIC_DATA = 5
+IVFC_CHUNK = 16 << 20
+
+
+def verify_ivfc_fast(f, nca_offset, hdr, ctr_key, image_path):
+    """Verify FS header hash + all six IVFC levels using zero-copy memoryviews."""
+    sha256 = hashlib.sha256
+    for i in range(4):
+        start, end = struct.unpack_from('<II', hdr, 0x240 + i * 16)
+        if not start:
+            continue
+        fs = hdr[0x400 + 512 * i:0x600 + 512 * i]
+        require(sha256(fs).digest() == hdr[0x280 + 32 * i:0x2a0 + 32 * i], 'FS header hash')
+        if fs[2:5] != bytes([0, 3, 3]):
+            continue
+        require(fs[8:12] == b'IVFC' and struct.unpack_from('<III', fs, 12) == (0x20000, 32, 7), 'Unsupported IVFC layout')
+        levels = [struct.unpack_from('<QQII', fs, 0x18 + j * 24) for j in range(6)]
+        iv_prefix = fs[0x140:0x148][::-1]
+        sec_off = start * 512
+        sec_size = (end - start) * 512
+
+        def read(relative, size):
+            require(0 <= relative <= relative + size <= sec_size, 'Section bounds')
+            absolute = sec_off + relative
+            aligned = absolute & ~15
+            skip = absolute - aligned
+            iv = iv_prefix + (aligned // 16).to_bytes(8, 'big')
+            return decrypt(ctr_key, modes.CTR(iv), read_at(f, nca_offset + aligned, size + skip))[skip:]
+
+        image_path.parent.mkdir(parents=True, exist_ok=True)
+        digest = sha256()
+        counts = []
+        parent = fs[0xc8:0xe8]
+        with image_path.open('wb') as image:
+            for level, (offset, size, power, reserved) in enumerate(levels):
+                require(12 <= power <= 24 and reserved == 0, 'IVFC block size')
+                block = 1 << power
+                require(len(parent) >= (size + block - 1) // block * 32, 'IVFC parent size')
+                captured = bytearray() if level < 5 else None
+                pview = memoryview(parent)
+                index = 0
+                for pos in range(0, size, IVFC_CHUNK):
+                    chunk = read(offset + pos, min(IVFC_CHUNK, size - pos))
+                    mv = memoryview(chunk)
+                    n_full = (len(chunk) // block) * block
+                    for j in range(0, n_full, block):
+                        require(sha256(mv[j:j + block]).digest() == pview[index * 32:(index + 1) * 32],
+                                f'IVFC level {level} block {index} failed')
+                        index += 1
+                    if n_full < len(chunk):
+                        tail = bytes(mv[n_full:]) + bytes(block - (len(chunk) - n_full))
+                        require(sha256(tail).digest() == pview[index * 32:(index + 1) * 32],
+                                f'IVFC level {level} block {index} failed')
+                        index += 1
+                    if captured is not None:
+                        captured.extend(chunk)
+                    else:
+                        image.write(chunk)
+                        digest.update(chunk)
+                counts.append(index)
+                if captured is not None:
+                    parent = bytes(captured)
+        return dict(section=i, ivfc_blocks=counts, romfs_size=levels[-1][1], romfs_sha256=digest.hexdigest())
+    raise ValueError('No supported RomFS found')
 
 
 def pack_dmromfs(romfs_bin: Path, out_img: Path) -> int:
@@ -74,7 +143,7 @@ def pack_dmromfs(romfs_bin: Path, out_img: Path) -> int:
             rem = node[1]
             src.seek(node[4])
             while rem > 0:
-                chunk = src.read(min(rem, 8 << 20))
+                chunk = src.read(min(rem, 16 << 20))
                 require(bool(chunk), "Truncated RomFS data while packing DMROMFS1")
                 dst.write(chunk)
                 rem -= len(chunk)
@@ -104,16 +173,28 @@ def pack_dmromfs(romfs_bin: Path, out_img: Path) -> int:
     return len(files)
 
 
+def _extract_one(job):
+    container, nca_offset, hdr, ctr_key, tid, aoc_index, out_dir = job
+    out_img = out_dir / f"{aoc_index}.img"
+    with container.open("rb") as f:
+        with tempfile.TemporaryDirectory(prefix=f".tmp-aoc-{aoc_index}-", dir=out_dir) as tmp:
+            romfs_bin = Path(tmp) / "romfs.bin"
+            verify_ivfc_fast(f, nca_offset, hdr, ctr_key, romfs_bin)
+            nfiles = pack_dmromfs(romfs_bin, out_img)
+    return aoc_index, tid, nfiles, out_img
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("containers", nargs="+", type=Path, help="Combined XCI and/or DLC NSP files")
     parser.add_argument("--keys", type=Path, required=True, help="Path to prod.keys")
     parser.add_argument("--output", type=Path, default=Path("extracted/v1114112/aoc"), help="Output aoc/ directory")
+    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 4), help="Parallel worker processes")
     args = parser.parse_args()
 
     keys = load_keys(args.keys)
     args.output.mkdir(parents=True, exist_ok=True)
-    extracted = []
+    jobs = []
 
     for container in args.containers:
         with container.open("rb") as f:
@@ -126,14 +207,20 @@ def main():
                 if not (AOC_BASE_ID < tid <= AOC_BASE_ID + 255):
                     continue
                 aoc_index = tid - AOC_BASE_ID
-                out_img = args.output / f"{aoc_index}.img"
                 ctr_key = nca_ctr_key(hdr, keys, tickets)
-                with tempfile.TemporaryDirectory(prefix=f"ark-aoc-{aoc_index}-") as tmp:
-                    romfs_bin = Path(tmp) / "romfs.bin"
-                    verify_ivfc(f, record_offset(rec), hdr, ctr_key, romfs_bin)
-                    nfiles = pack_dmromfs(romfs_bin, out_img)
-                extracted.append((aoc_index, nfiles, out_img))
-                print(f"[ark-aoc] DLC #{aoc_index} ({tid:016x}): {nfiles} files -> {out_img}", flush=True)
+                jobs.append((container, record_offset(rec), hdr, ctr_key, tid, aoc_index, args.output))
+
+    jobs.sort(key=lambda j: j[5])
+    extracted = []
+    if len(jobs) <= 1 or args.jobs <= 1:
+        results = [_extract_one(j) for j in jobs]
+    else:
+        with ProcessPoolExecutor(max_workers=min(args.jobs, len(jobs))) as pool:
+            results = list(pool.map(_extract_one, jobs))
+
+    for aoc_index, tid, nfiles, out_img in results:
+        extracted.append((aoc_index, nfiles, out_img))
+        print(f"[ark-aoc] DLC #{aoc_index} ({tid:016x}): {nfiles} files -> {out_img}", flush=True)
 
     print(f"[ark-aoc] done: {len(extracted)} DLC pack(s) extracted", flush=True)
 

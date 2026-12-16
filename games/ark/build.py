@@ -10,6 +10,8 @@ Everything is written in the work folder and the output .app; this repository fo
 Saves, shader cache, and logs live under ~/Library/Application Support/MacNativeGames/ARK.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import os
 import shutil
 import subprocess
@@ -40,12 +42,22 @@ def _ensure_work_tree(work: Path):
             'rsync', '-a', '--delete',
             '--exclude', '.venv', '--exclude', 'build', '--exclude', 'extracted',
             '--exclude', 'rewritten', '--exclude', 'analysis', '--exclude', 'user-data',
+            '--exclude', 'tooling', '--exclude', 'ghidra-projects', '--exclude', 'zeldaVR',
             '--exclude', '__pycache__', '--exclude', '.DS_Store',
             f'{GAME}/', f'{src}/',
         ],
         check=True,
     )
-    adapter.resolve_outside_links(GAME, src, skip=('build', 'extracted', 'rewritten', 'analysis', 'user-data'))
+    vr_src = (GAME / 'zeldaVR').resolve()
+    if vr_src.is_dir():
+        vr_dst = src / 'zeldaVR'
+        if vr_dst.is_symlink():
+            vr_dst.unlink()
+        subprocess.run(['rsync', '-a', '--delete', '--exclude', '__pycache__', '--exclude', '.DS_Store',
+                        f'{vr_src}/', f'{vr_dst}/'], check=True)
+    adapter.resolve_outside_links(
+        GAME, src, skip=('.venv', 'build', 'extracted', 'rewritten', 'analysis', 'user-data',
+                         'tooling', 'ghidra-projects', 'zeldaVR'))
     return src
 
 
@@ -80,29 +92,23 @@ def build(args):
 
     adapter.stage(1, STEPS, 'code: syncing build tree and extracting ExeFS')
     src = _ensure_work_tree(work)
-    py = adapter.python_for(work, GAME / 'requirements.txt')
+    py = adapter.python_for(work, requirements=GAME / 'requirements.txt')
     exefs_dir = work / 'extracted' / GAME_DIR / 'exefs'
     if not (exefs_dir / 'main').is_file():
         exefs_src = Path(args.update).expanduser().resolve() if args.update else game_file
         adapter.run_logged(
-            [py, str(src / 'scripts/extract_exefs.py'), str(exefs_src), '--keys', str(keys_file), '--output', str(exefs_dir)],
+            [py, str(src / 'scripts/extract_exefs.py'), str(exefs_src), '--update', '--keys', str(keys_file), '--output', str(exefs_dir)],
             work, 'extract-exefs', cwd=src,
         )
 
     adapter.stage(2, STEPS, 'data: verifying RomFS and extracting DLC packs')
     romfs_dir = work / 'extracted' / GAME_DIR / 'romfs'
     if not (romfs_dir / 'romfs.bin').is_file():
+        merge_cmd = [py, str(src / 'scripts/merge_ark_romfs.py'), str(game_file)]
         if args.update:
-            adapter.run_logged(
-                [py, str(src / 'scripts/extract_update_romfs.py'), str(game_file), str(Path(args.update).expanduser().resolve()),
-                 '--keys', str(keys_file), '--output', str(romfs_dir)],
-                work, 'extract-romfs', cwd=src,
-            )
-        else:
-            raise ValueError(
-                'Standalone combined XCI BKTR RomFS is not yet auto-extracted into an empty work folder; '
-                'pass --update <2.0.15.nsp> with base game, or reuse a work folder containing extracted/v1114112/romfs/romfs.bin'
-            )
+            merge_cmd.append(str(Path(args.update).expanduser().resolve()))
+        merge_cmd.extend(['--keys', str(keys_file), '--output', str(romfs_dir)])
+        adapter.run_logged(merge_cmd, work, 'extract-romfs', cwd=src)
 
     aoc_dir = work / 'extracted' / GAME_DIR / 'aoc'
     dlc_inputs = [game_file] + [Path(d).expanduser().resolve() for d in (args.dlc or [])]
@@ -122,12 +128,19 @@ def build(args):
     rewritten_dir = work / 'rewritten' / GAME_DIR
     rewritten_dir.mkdir(parents=True, exist_ok=True)
     rw_env = {'DM_RULESET': 'native', 'DM_PRIVATE_GATES': '0'}
-    for mod in ('sdk', 'subsdk0', 'main'):
-        if not (rewritten_dir / f'{mod}.patched.bin').is_file():
-            adapter.run_logged(
-                [py, str(src / 'third_party/d2r/patch_nso.py'), str(exefs_dir / mod), str(rewritten_dir), mod],
-                work, f'rewrite-{mod}', env=rw_env, cwd=src,
-            )
+    todo_rw = [mod for mod in ('sdk', 'subsdk0', 'main') if not (rewritten_dir / f'{mod}.patched.bin').is_file()]
+    if todo_rw:
+        with ThreadPoolExecutor(max_workers=len(todo_rw)) as pool:
+            futs = [
+                pool.submit(
+                    adapter.run_logged,
+                    [py, str(src / 'third_party/d2r/patch_nso.py'), str(exefs_dir / mod), str(rewritten_dir), mod],
+                    work, f'rewrite-{mod}', env=rw_env, cwd=src,
+                )
+                for mod in todo_rw
+            ]
+            for fut in futs:
+                fut.result()
 
     adapter.stage(4, STEPS, 'runtime: preparing runtime tables and compiling ark-native')
     for link_name in ('extracted', 'rewritten', 'build'):
@@ -140,15 +153,39 @@ def build(args):
                 shutil.rmtree(link_path)
         link_path.symlink_to(work / link_name)
 
+    prep_jobs = []
     if not (work / 'build/game-data' / GAME_DIR / 'runtime-tables.bin').is_file():
-        adapter.run_logged([py, str(src / 'scripts/prepare_runtime.py'), '--version', GAME_DIR], work, 'prepare-runtime', cwd=src)
+        prep_jobs.append(([py, str(src / 'scripts/prepare_runtime.py'), '--version', GAME_DIR], 'prepare-runtime'))
     if not (work / 'build/game-data' / GAME_DIR / 'romfs-config.txt').is_file():
-        adapter.run_logged([py, str(src / 'scripts/prepare_romfs_backend.py'), '--version', GAME_DIR], work, 'prepare-romfs', cwd=src)
+        prep_jobs.append(([py, str(src / 'scripts/prepare_romfs_backend.py'), '--version', GAME_DIR], 'prepare-romfs'))
+    if prep_jobs:
+        with ThreadPoolExecutor(max_workers=len(prep_jobs)) as pool:
+            for fut in [pool.submit(adapter.run_logged, cmd, work, label, cwd=src) for cmd, label in prep_jobs]:
+                fut.result()
 
     env = _deps_env()
-    adapter.run_logged(['make', '-C', str(src), 'build/ark-native'], work, 'build-runtime', env=env, cwd=src)
+    jobs = str(os.cpu_count() or 8)
+    adapter.run_logged(['make', '-C', str(src), f'-j{jobs}', 'build/ark-native'], work, 'build-runtime', env=env, cwd=src)
 
-    # Reuse the prepared cache when this checkout has one. rsync keeps unchanged files and directory trees in place.
+    # Reuse prepared shader caches cleanly; fast-stamp avoids 100k-file rsync churn & preserves Helper bundle cache hits.
+    def _dir_stamp(root_dir: Path) -> str:
+        h = hashlib.sha256()
+
+        def walk(p: str, prefix: bytes):
+            with os.scandir(p) as it:
+                entries = sorted((e for e in it if not e.name.startswith('.')), key=lambda e: e.name)
+            for e in entries:
+                rel_b = prefix + os.fsencode(e.name)
+                if e.is_dir(follow_symlinks=True):
+                    walk(e.path, rel_b + b'/')
+                elif e.is_file(follow_symlinks=True):
+                    st = e.stat(follow_symlinks=True)
+                    h.update(rel_b + b'\0')
+                    h.update(f'{st.st_size}:{st.st_mtime_ns}\n'.encode())
+
+        walk(str(root_dir.resolve()), b'')
+        return h.hexdigest()
+
     for rel in ('build/shader-libs', 'build/shader-seed', 'build/pso_manifest.tsv', 'build/pso_title.tsv'):
         src_item = GAME / rel
         dst_item = work / rel
@@ -163,10 +200,23 @@ def build(args):
             continue
         dst_item.parent.mkdir(parents=True, exist_ok=True)
         if src_item.is_dir():
+            stamp_file = dst_item.parent / f'.{dst_item.name}.sync.sha256'
+            want_stamp = _dir_stamp(src_item)
+            if dst_item.is_dir() and stamp_file.is_file() and stamp_file.read_text().strip() == want_stamp:
+                continue
+            if not dst_item.exists():
+                if subprocess.run(['/bin/cp', '-cRLp', str(src_item), str(dst_item)]).returncode == 0:
+                    stamp_file.write_text(want_stamp + '\n')
+                    continue
+                shutil.rmtree(dst_item, ignore_errors=True)
             dst_item.mkdir(exist_ok=True)
-            subprocess.run(['rsync', '-a', '--delete', f'{src_item}/', f'{dst_item}/'], check=True)
+            subprocess.run(['rsync', '-aL', '--delete', f'{src_item}/', f'{dst_item}/'], check=True)
+            stamp_file.write_text(want_stamp + '\n')
         elif not dst_item.is_file() or src_item.read_bytes() != dst_item.read_bytes():
-            shutil.copy2(src_item, dst_item)
+            if dst_item.is_symlink() or dst_item.exists():
+                dst_item.unlink()
+            if subprocess.run(['/bin/cp', '-c', str(src_item), str(dst_item)]).returncode != 0:
+                shutil.copy2(src_item, dst_item)
 
     adapter.stage(5, STEPS, 'icon: extracting app icon from Control NCA')
     icon_out = work / 'build/AppIcon.icns'

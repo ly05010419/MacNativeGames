@@ -126,7 +126,10 @@ def read_nca_header(f, offset, size, keys):
     require(struct.unpack_from('<Q', hdr, 0x208)[0] == size, 'NCA size does not match container entry')
     for i in range(4):
         start, end = struct.unpack_from('<II', hdr, 0x240 + i * 16)
-        require((start == end == 0) or 0xc00 <= start * 512 < end * 512 <= size, 'NCA section out of bounds')
+        sparse_gen = struct.unpack_from('<H', hdr, 0x400 + i * 512 + 0x170)[0] if hdr[0x205] == 0 else 0
+        limit = end * 512 if sparse_gen else size
+        require((start == end == 0) or (0xc00 <= start * 512 < end * 512 <= limit and (sparse_gen or end * 512 <= size)),
+                'NCA section out of bounds')
     return hdr
 
 
@@ -157,32 +160,37 @@ def nca_inventory(f, entries, keys):
     return records
 
 
+ARK_BASE_TITLE = '0100D4A00B284000'
+ARK_UPDATE_TITLE = '0100D4A00B284800'
+SUPPORTED_BASE_TITLES = (ARK_BASE_TITLE, '0100F2C0115B6000')
+
+
+def _is_same_family(tid: str, base_title: str) -> bool:
+    base_val = int(base_title, 16)
+    tid_val = int(tid, 16)
+    return tid_val == base_val or tid_val == base_val + 0x800 or (base_val + 0x1000 < tid_val <= base_val + 0x10FF)
+
+
 def program_nca(records, update=False):
+    bktr = [(r, h) for r, h in records if r['content_type'] == 0 and any(h[0x400 + i * 512 + 4] == 4 for i in range(4))]
     if update:
-        programs = [(r, h) for r, h in records if r["content_type"] == 0]
-        require(len(programs) == 1, "Expected one update Program NCA; combined packages are unsupported")
+        programs = bktr if len(bktr) == 1 and any(r['content_type'] == 0 for r, _ in records) else [
+            (r, h) for r, h in records if r['content_type'] == 0]
+        require(len(programs) == 1, 'Expected one update Program NCA; combined packages without BKTR are unsupported')
         record, hdr = programs[0]
-        require(record["title_id"] == "0100F2C0115B6000", "Update belongs to another game")
-        require(any(hdr[0x400 + i*512 + 4] == 4 for i in range(4)), "Expected a BKTR update, not a base game")
-        require(all(r["title_id"] in ("0100F2C0115B6000", "0100F2C0115B6800") for r, _ in records), "Mixed-title update package")
+        require(record['title_id'] in SUPPORTED_BASE_TITLES, 'Update belongs to another game')
+        require(any(hdr[0x400 + i * 512 + 4] == 4 for i in range(4)), 'Expected a BKTR update, not a base game')
+        require(all(_is_same_family(r['title_id'], record['title_id']) for r, _ in records), 'Mixed-title update package')
         return record, hdr
-    # Update Program NCAs can retain the base title ID; their Meta NCA carries the update ID. A card image can also hold
-    # the update it shipped with (base + update Meta, base + BKTR Program): the base Program is the one without BKTR.
-    metadata = [r for r, _ in records if r['content_type'] == 1]
-    base_meta = [r for r in metadata if r['title_id'] == '0100F2C0115B6000']
-    update_meta = [r for r in metadata if r['title_id'] == '0100F2C0115B6800']
-    require(len(base_meta) <= 1 and len(update_meta) <= 1 and len(base_meta) + len(update_meta) == len(metadata) and
-            (base_meta or not update_meta),
-            'Expected base game metadata; updates, DLC and combined packages are unsupported')
     programs = [(r, h) for r, h in records if r['content_type'] == 0]
-    if update_meta:
-        bktr = [(r, h) for r, h in programs if any(h[0x400 + i*512 + 4] == 4 for i in range(4))]
-        require(len(programs) == 2 and len(bktr) == 1, 'Expected one base and one update Program NCA in a card image with its update')
+    if bktr:
+        require(len(bktr) == 1 and len(programs) == 2,
+                'Expected one base and one update Program NCA in a card image with its update')
         programs = [(r, h) for r, h in programs if (r, h) not in bktr]
     require(len(programs) == 1, 'Expected one base Program NCA; updates, DLC and combined packages are unsupported')
     record, hdr = programs[0]
-    require(record['title_id'] == '0100F2C0115B6000',
-            'Expected Tears of the Kingdom base game 1.0.0; updates, DLC and other games are unsupported')
+    require(record['title_id'] in SUPPORTED_BASE_TITLES,
+            'Expected ARK: Survival Evolved (0100D4A00B284000) base game')
     return record, hdr
 
 
