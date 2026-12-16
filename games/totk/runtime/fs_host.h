@@ -71,7 +71,7 @@ unsigned runtime_romfs_directory_read(int64_t *count,RuntimeDirectoryEntry *out,
 unsigned runtime_romfs_directory_count(int64_t *out,uint64_t h);
 void runtime_romfs_directory_close(uint64_t h);
 #else
-#if defined(GAME_BOTW) || defined(GAME_DKB)
+#if defined(GAME_BOTW) || defined(GAME_DKB) || defined(GAME_BOTW2)
 /* aoc_romfs.c (Breath of the Wild only): the add-on content volumes. fs_host.c and services.c call them through these
    macros, appended to their existing lines, so the Tears of the Kingdom builds preprocess to the same text. */
 void runtime_aoc_announce(void);

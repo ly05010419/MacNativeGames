@@ -3,11 +3,15 @@
 
 Tears of the Kingdom, Nintendo Switch 2 Edition loads .nro/libPorterDll.Nin_Ounce_NVN2.nro.zs (porter::global, its online
 services library) at boot and main calls into it, so without it the game stops at its first import. The module is game
-data (in the RomFS, zstd with the game's dictionary): this script takes it from the player's imported RomFS, checks it
+data (in the RomFS, zstd with the game's dictionary; Breath of the Wild NS2 keeps it Yaz0-compressed in its upgrade pack,
+add-on content 3: "aoc" beside its path): this script takes it from the player's imported RomFS, checks it
 against the NRR the game registers (.nrr/*.nrr: the SHA-256 of every module the game may load, exactly the ones the
 verified values name) and against the verified size and SHA-256 (expected-<version>.json "nro"), writes it as an NSO
 (an NSO header in front of the same bytes) and rewrites it with third_party/d2r/patch_nso.py as build_app.py rewrites
-main (DM_RULESET=native DM_PRIVATE_GATES=0). The outputs (rewritten/<version>/nro/<SHA-256>.patched.bin, .fixups.tsv,
+main (DM_RULESET=native DM_PRIVATE_GATES=0). Breath of the Wild NS2's .nup holds no NRR ("nrr_absent" in its verified
+values: its program's own RomFS, which is that file alone, is not in the package): the verified SHA-256 alone names its
+module, and an NRR that lists it is written as a file added to the RomFS (extracted/<version>/romfs-patches, romfs.c), for
+the game to read and register (the host takes no decision from it, ro_host.c). The outputs (rewritten/<version>/nro/<SHA-256>.patched.bin, .fixups.tsv,
 .gates.tsv) must be the verified rewrite, and its gate table empty: ro_host.c maps no NRO with host gates.
 
 usage: prepare_nro.py --version <folder> --expected <expected-<version>.json>  (in the work folder, build_app.py)"""
@@ -52,6 +56,31 @@ def nso_from_nro(nro):
     return bytes(header) + nro
 
 
+def nrr_image(program, digests):
+    """An NRR of program (an int) that lists digests (32-byte SHA-256 values), in the Switch 2 SDK's layout and whole pages
+    as nn::ro asks. Its certificate and signature are zeros: nothing here is Nintendo's, and the host checks none."""
+    base, offset = NRR_LAYOUTS[0], NRR_LAYOUTS[0] + 0x20
+    size = (offset + 32 * len(digests) + 0xfff) & ~0xfff
+    nrr = bytearray(size)
+    nrr[:4] = b'NRR0'
+    struct.pack_into('<QIIII', nrr, base, program, size, 0, offset, len(digests))
+    for i, digest in enumerate(sorted(digests)):
+        nrr[offset + 32 * i:offset + 32 * i + 32] = digest
+    return bytes(nrr)
+
+
+def add_nrr(folder, spec):
+    """The NRR of a package that holds none, as an added file of the RomFS overlay in folder (romfs.c: "-" in place of the
+    original's SHA-256)."""
+    nrr = nrr_image(int(spec['program'], 16), [bytes.fromhex(d) for d in spec['modules']])
+    path = Path(folder) / spec['nrr']
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(nrr)
+    (Path(folder) / 'manifest.tsv').write_text(
+        f'# The module registration the package lacks (scripts/prepare_nro.py)\n{spec["nrr"]}\t{len(nrr)}\t'
+        f'{hashlib.sha256(nrr).hexdigest()}\t-\n')
+
+
 def nrr_digests(nrr, program):
     """The module digests (32-byte SHA-256 values) an NRR of program (an int) lists. Its layout is the one whose program
     ID is the game's; a list outside the file is refused."""
@@ -68,13 +97,9 @@ def nrr_digests(nrr, program):
     raise ValueError(f'the NRR is not registered for program {program:016x}')
 
 
-def modules(romfs, spec):
-    """{SHA-256: NRO image} for every module spec names (expected-<version>.json "nro"), read from the imported RomFS
-    (romfs: its folder, index.json and romfs.bin) and decompressed with the game's dictionaries. The NRR spec names must
-    list exactly these modules; each image must have its verified size and SHA-256."""
-    from prepare_shader_seed import decoder   # zstd with the game's dictionaries (Pack/ZsDic.pack.zs)
-    romfs = Path(romfs)
-    index = json.loads((romfs / 'index.json').read_text())
+def reader(folder):
+    """read(path) -> a file's bytes, from an imported RomFS (its folder: index.json and romfs.bin)."""
+    index = json.loads((folder / 'index.json').read_text())
     if index.get('status') != 'pass':
         raise ValueError('RomFS has not passed integrity verification')
     files = {f['path']: f for f in index['files']}
@@ -83,22 +108,36 @@ def modules(romfs, spec):
         entry = files.get(path)
         if entry is None:
             raise ValueError(f'{path} is not in the RomFS')
-        with (romfs / 'romfs.bin').open('rb') as blob:
+        with (folder / 'romfs.bin').open('rb') as blob:
             blob.seek(entry['offset'])
             data = blob.read(entry['size'])
         if len(data) != entry['size']:
             raise ValueError(f'{path}: the RomFS image ends inside it')
         return data
+    return read
 
-    listed = nrr_digests(read(spec['nrr']), int(spec['program'], 16))
+
+def modules(romfs, spec, aoc=None):
+    """{SHA-256: NRO image} for every module spec names (expected-<version>.json "nro"), read from the imported RomFS
+    (romfs: its folder, index.json and romfs.bin), or from the add-on pack a module names (aoc: the folder of the packs),
+    and decompressed. The NRR spec names must list exactly these modules (unless the package has none, "nrr_absent"); each
+    image must have its verified size and SHA-256."""
+    from prepare_shader_seed import decoder, yaz0   # zstd with the game's dictionaries (Pack/ZsDic.pack.zs); Yaz0
+    romfs = Path(romfs)
+    read = reader(romfs)
     named = {bytes.fromhex(d) for d in spec['modules']}
+    listed = named if spec.get('nrr_absent') else nrr_digests(read(spec['nrr']), int(spec['program'], 16))
     if listed != named:
         extra, missing = sorted(d.hex() for d in listed - named), sorted(d.hex() for d in named - listed)
         raise ValueError(f'the NRR {spec["nrr"]} does not list the verified modules: not verified {extra}, not listed {missing}')
-    decode = decoder(romfs, read)
-    images = {}
+    decode, images = None, {}
     for digest, module in spec['modules'].items():
-        image = decode(read(module['path']))
+        raw = (reader(Path(aoc) / str(module['aoc'])) if 'aoc' in module else read)(module['path'])
+        if raw[:4] == b'Yaz0':
+            image = yaz0(raw)
+        else:
+            decode = decode or decoder(romfs, read)
+            image = decode(raw)
         if len(image) != module['size']:
             raise ValueError(f'{module["path"]}: {len(image)} bytes, the verified size is {module["size"]}')
         actual = hashlib.sha256(image).hexdigest()
@@ -149,11 +188,13 @@ def main():
     args = parser.parse_args()
     spec = json.loads(args.expected.read_text())['nro']
     out = ROOT / f'rewritten/{args.version}/nro'
+    if spec.get('nrr_absent'):
+        add_nrr(ROOT / f'extracted/{args.version}/romfs-patches', spec)
     pending = {d: m for d, m in spec['modules'].items() if output_mismatches(out, d, m['rewritten_sha256'])}
     if not pending:
         print(f'{len(spec["modules"])} NRO module(s): the verified rewrites are in place')
         return
-    images = modules(ROOT / f'extracted/{args.version}/romfs', spec)
+    images = modules(ROOT / f'extracted/{args.version}/romfs', spec, aoc=ROOT / f'extracted/{args.version}/aoc')
     folder = ROOT / f'extracted/{args.version}/nro'
     folder.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)

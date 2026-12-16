@@ -1391,7 +1391,7 @@ static int valid(int type){if(type<0||type>=SHARED_FONT_COUNT)runtime_fail("inva
 static int load_state(int type){valid(type);return 1;}   /* SharedFontLoadState_Loaded */
 static const void *address(int type){return region+offsets[valid(type)];}
 static size_t size(int type){return (size_t)rows[valid(type)].font_bytes;}
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md): it asks for each font to be loaded before reading it; the fonts are loaded at
    startup. Labo's display mode is supplied by the optional Mac VR integration. */
 static void request_load(int type){(void)type;}
@@ -1402,14 +1402,14 @@ static void vr_mode_change(void){} /* Game Labo cannot control our renderer. */
    (as in games/ssbu). The game option is always unavailable, including our VR
    and explicit research sessions. Our stereo renderer has a separate entry. */
 /* 1.9.0 asks whether it runs on a Switch 2 ("Ounce"): no, it gets the original Switch's paths. */
-static unsigned char running_on_ounce(void){return 0;}
+static unsigned char running_on_ounce(void){return 0;}   /* the Switch 2 Edition (GAME_BOTW2) does not ask */
 #endif
 void *runtime_font_override(const char *name){
  static const struct{const char *name;void *fn;} entries[]={
   {"_ZN2nn2pl22GetSharedFontLoadStateENS0_14SharedFontTypeE",load_state},
   {"_ZN2nn2pl20GetSharedFontAddressENS0_14SharedFontTypeE",address},
   {"_ZN2nn2pl17GetSharedFontSizeENS0_14SharedFontTypeE",size}
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
   ,{"_ZN2nn2pl21RequestSharedFontLoadENS0_14SharedFontTypeE",request_load},{"_ZN2nn2pl8IsVrModeEv",vr_mode},
   {"_ZN2nn2pl11BeginVrModeEv",vr_mode_change},{"_ZN2nn2pl9EndVrModeEv",vr_mode_change},
   {"_ZN2nn4pctl27CheckStereoVisionPermissionEb",vr_labo_option_permitted},

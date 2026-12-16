@@ -3,11 +3,12 @@
    (index 1: the expansion pass packs, 7,094 files; index 2: one file) and mounts index 1 only. Each volume is the image
    games/botw/scripts/extract_aoc_romfs.py extracted and indexed, verified against aoc-config.txt in the game data folder
    (game_data.h, scripts/prepare_romfs_backend.py --aoc: SHA-256 of the image
-   once, then a proof record as romfs.c keeps one; the index on every start). Built into the Breath of the Wild runtime
-   and Donkey Kong Bananza runtimes only (Bananza's one pack: its .nup or dump folder through scripts/import_dump.py --addons);
+   once, then a proof record as romfs.c keeps one; the index on every start). Built into the Breath of the Wild runtimes
+   and the Donkey Kong Bananza runtime only (Bananza's one pack: its .nup or dump folder through scripts/import_dump.py --addons).
+   Breath of the Wild, Nintendo Switch 2 Edition (GAME_BOTW2) has a third: its upgrade pack, mounted as "aocup", from its .nup;
    fs_host.c and services.c reach it through the macros of fs_host.h. */
-#if defined(GAME_BOTW) || defined(GAME_DKB)
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_DKB) || defined(GAME_BOTW2)
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 #define AOC_TAG "[botw] "
 #else
 #define AOC_TAG "[dkb] "
@@ -34,7 +35,11 @@
 #define NOT_FOUND 0x202u
 #define UNSUPPORTED 0x6402u
 #define INVALID 0xe402u
+#ifdef GAME_BOTW2
+#define AOC_MAX 3
+#else
 #define AOC_MAX 2
+#endif
 #define AOC_NH 1024
 #define AOC_HANDLE_BASE 0x400000000ULL   /* its own range: fs_host.c uses 0x200000000 (files) and 0x300000000 (directories), romfs.c 0x100000000 */
 typedef struct { uint64_t offset, size; uint32_t name, len; } Entry;
@@ -45,6 +50,9 @@ typedef struct {
 static Vol vols[AOC_MAX] = {   /* sizes and hashes: config_load */
     {1, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0},
     {2, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0},
+#ifdef GAME_BOTW2
+    {3, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0},
+#endif
 };
 static struct { uint8_t vol, last_vol; uint64_t entry, last, closer; } handles[AOC_NH];   /* entry = file index + 1; 0 is free;
    last, last_vol, closer: what a free slot last held and the thread that closed it (handle_close.h) */
@@ -155,7 +163,7 @@ int runtime_aoc_list(int *out, int offset, int count) {
 unsigned runtime_aoc_cache_size(uint64_t *out, int index) {
     if (!out || index < 1 || index > AOC_MAX) return INVALID;
     *out = 0;
-#ifdef GAME_DKB   /* a real mount's cache is the size of the pack's file table (nxnative hle_fs.c): this index's, at least a page */
+#if defined(GAME_DKB) || defined(GAME_BOTW2)   /* a real mount's cache is the size of the pack's file table (nxnative hle_fs.c): this index's, at least a page */
     *out = 0x1000; const Vol *v = &vols[index - 1]; char dir[4096], path[4200]; struct stat st;
     if (present(v)) { vol_dir(v, dir, sizeof dir);
         if (snprintf(path, sizeof path, "%s/runtime-index.bin", dir) < (int)sizeof path && !stat(path, &st) && (uint64_t)st.st_size > *out) *out = (uint64_t)st.st_size; }

@@ -1,0 +1,3 @@
+# TOTK shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.
+# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v9-unverified.
+# Shader key rule: nvn2-ctl48-zero-08-20-30

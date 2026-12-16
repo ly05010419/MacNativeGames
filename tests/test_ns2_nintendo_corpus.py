@@ -111,6 +111,31 @@ class NintendoCorpus(unittest.TestCase):
             corpus.nintendo_shaders(data + bytes(0x100), 'broken')
 
 
+@unittest.skipIf(zstd is None, 'needs Python 3.14 (compression.zstd)')
+class BreathOfTheWild(unittest.TestCase):
+    """Breath of the Wild NS2: Yaz0 archives, and roulibr's file of movie upscaling networks with no table of them all."""
+    @staticmethod
+    def networks():
+        data = bytearray(0x600)
+        for at, stage in ((0x40, 5), (0x300, 0)):   # a compute shader, and bytes like a control section of another stage
+            data[at:at + 8] = corpus.CTL_MAGIC + b'\xc9\0\0\0'
+            struct.pack_into('<I', data, at + 0x30, 0xd8)
+            struct.pack_into('<I', data, at + 0x44, 0x80)
+            data[at + 0x56] = stage
+            data[at + 0xd8:at + 0xd8 + 0x80] = bytes([at & 0xff | 1]) * 0x80
+        return bytes(data)
+
+    def test_a_yaz0_archive_is_read(self):
+        from test_prepare_nro import fake_sarc, stored_yaz0
+        packed = stored_yaz0(fake_sarc({'a.bnsh': bytes(bnsh())}))
+        self.assertEqual([s[0] for s in corpus.nintendo_shaders(packed, 'Pack/Bootup.pack')],
+                         [s[0] for s in corpus.nintendo_shaders(bytes(bnsh()), 'a')])
+
+    def test_the_movie_networks_compute_shaders_are_read(self):
+        found = corpus.nintendo_shaders(self.networks(), 'System/Rouleau/rouleau.ssarc/roulibr_nvn.dat')
+        self.assertEqual([(s[1], s[3]) for s in found], [(5, b'\x41' * 0x80)])
+        self.assertEqual(corpus.nintendo_shaders(self.networks(), 'Pack/other.dat'), [], 'only in that file')
+
 
 @unittest.skipIf(zstd is None, 'needs Python 3.14 (compression.zstd)')
 class DictionaryCompressed(unittest.TestCase):
@@ -166,6 +191,15 @@ class ShaderFiles(unittest.TestCase):
                          ['Layout/Boot.Nin_Ounce_NVN2.blarc.zs', 'Shader/material.Product.140.product.Nin_Ounce_NVN2.bfsha.zs',
                           'UI/LayoutArchive/Common.Product.140.Nin_Ounce_NVN2.blarc.zs',
                           'UI/LayoutArchive/Title.Product.140.Nin_Ounce_NVN2.blarc.zs'])
+
+    def test_breath_of_the_wilds_come_from_its_upgrade_pack_alone(self):
+        """Its base RomFS and DLC packs hold the Switch 1 game's archives, which the NS2 Edition never loads."""
+        names = ['Effect/AncientBall.sesetlist', 'Event/Demo016_0.sbeventpack', 'Pack/Bootup.pack',
+                 'Aoc/0010/Pack/AocMainField.pack', 'System/Rouleau/rouleau_resource-legacy.Nin_Ounce_NVN2.ssarc',
+                 'Model/Animal_Bass.TexH.sbfres', 'UI/StockItem/AncientArrow.sbitemico']
+        self.assertEqual(corpus.nintendo_files(self.FakeSource(names)), [])
+        self.assertEqual(corpus.nintendo_files(self.FakeSource([*names, corpus.UPGRADE_PACK])),
+                         sorted(names[:5]))
 
     def test_rekeying_reads_the_same_files_as_the_corpus(self):
         rekey = (SCRIPTS / 'ns2_rekey.py').read_text()

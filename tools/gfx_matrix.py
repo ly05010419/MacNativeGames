@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GAME_DIR = ROOT / 'games/totk'
 GFX = 'third_party/d2r_gfx'
 # games/totk/Makefile: build/gfx (TOTK 1.0.0 / 1.2.1), build/gfx-v143 (only zeldaVR differs), build/gfx-botw,
-# build/gfx-botw190, build/gfx-dkb, build/gfx-pkp
+# build/gfx-botw190, build/gfx-dkb, build/gfx-pkp, build/gfx-tk2, build/gfx-bw2
 CONFIGS = {
     'totk': [],
     'totk143': ['-DTOTK_GAME_V143=1'],
@@ -31,6 +31,8 @@ CONFIGS = {
     'botw190': ['-DGAME_BOTW=1', '-DGAME_BOTW190=1'],
     'dkb': ['-DGAME_DKB=1', '-DGAME_NS2=1'],
     'pokopia': ['-DGAME_POKOPIA=1', '-DGAME_NS2=1'],
+    'tk2': ['-DGAME_TOTK2=1', '-DGAME_NS2=1'],
+    'bw2': ['-DGAME_BOTW2=1', '-DGAME_NS2=1'],
     'fefw': ['-DGAME_FEFW=1', '-DGAME_NS2=1'],
     'oot': ['-DGAME_OOT=1', '-DGAME_NS2=1'],   # games/oot/Makefile GFX_FLAGS (Ocarina of Time moves onto this layer)
 }

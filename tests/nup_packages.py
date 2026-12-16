@@ -11,6 +11,7 @@ OOT = 0x0400486024DEC000
 POKOPIA = 0x0400A3A01EE4C000
 KART_WORLD = 0x0400C3F00006E000
 BANANZA = 0x040074A01BF12000
+BOTW2 = 0x04007EF00011E000   # Breath of the Wild, Nintendo Switch 2 Edition
 TOTK2 = 0x0400F2C0115B6000   # Tears of the Kingdom, Nintendo Switch 2 Edition: its .nup holds the program 0400F2C0115B6001
 TOTK = 0x0100F2C0115B6000    # Tears of the Kingdom for Switch 1: a .nup of it holds one base package at 1.4.3 (720896)
 

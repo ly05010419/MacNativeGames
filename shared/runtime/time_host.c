@@ -151,7 +151,7 @@ static unsigned user_timespec(GuestTimespec *out) {
     *out = (GuestTimespec){(int64_t)now.tv_sec + time_offset(), (int64_t)now.tv_nsec};
     return 0;
 }
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md): the steady clock is read into a time point, and a span is only defined between
    points of the same clock source. */
 static uint32_t steady_time_point(SteadyClockTimePoint *out) { if (!out) runtime_fail("steady clock time point"); *out = steady_now(); return 0; }
@@ -620,7 +620,7 @@ void *runtime_time_override(const char *name) {
         {"_ZN2nn4time23StandardUserSystemClock3nowEv", user_clock_now},
         {"_ZN2nn4time41GetStandardUserSystemClockCurrentTimespecEP8timespec", user_timespec},
         {"_ZN2nn4time43GetAdjustableUserSystemClockCurrentTimespecEP8timespec", user_timespec},
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
         {"_ZN2nn4time19StandardSteadyClock19GetCurrentTimePointEPNS0_20SteadyClockTimePointE", steady_time_point},
         {"_ZN2nn4time14GetSpanBetweenEPlRKNS0_20SteadyClockTimePointES4_", span_between_points},
 #endif

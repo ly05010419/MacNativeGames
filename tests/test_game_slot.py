@@ -94,6 +94,7 @@ class GameProcesses(unittest.TestCase):
                   '/w/build/totk-native.base', '/A/Tears of the Kingdom.app/Contents/MacOS/TOTK',
                   '/A/Tears of the Kingdom NS2.app/Contents/MacOS/TOTK2',
                   '/A/Breath of the Wild.app/Contents/MacOS/BotW',
+                  '/A/Breath of the Wild NS2.app/Contents/MacOS/BotW2',
                   '/A/Pokémon Pokopia.app/Contents/MacOS/Pokopia', '/A/Donkey Kong Bananza.app/Contents/MacOS/Bananza')
     OTHER_PATHS = ('/tmp/OcarinaOfTime', '/A/X.app/Contents/MacOS/OcarinaOfTimeHelper', '/usr/bin/python3', '')
 

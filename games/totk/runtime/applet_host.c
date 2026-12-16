@@ -57,6 +57,12 @@ static uint64_t reports;
 static unsigned report_save(const void *report) { (void)report; if (!(reports++ % 100)) fprintf(stderr, "[totk] play report kept local (not transmitted), count %llu\n", (unsigned long long)reports); return 0; }
 static unsigned report_save_uid(const void *report, const void *uid) { (void)uid; return report_save(report); }
 static unsigned immediate_transmission(void) { return 0; }
+#ifdef GAME_BOTW2
+/* Breath of the Wild, Nintendo Switch 2 Edition, sends its reports (main+0x11ae3d0) and reads the answer later: Send gives
+   its nn::prepo::AsyncContext, {the request, its result}, in the caller's memory (x8, a C++ object; sdk+0x526c80 writes the
+   same two fields). Kept local like the others: no request, result 0. The SDK's own Send aborts, its session is not open. */
+__attribute__((naked)) static void report_send(void) { __asm__("stp xzr, xzr, [x8]\n\tret"); }
+#endif
 static unsigned connection_status(void *report, const char *a, const char *b, const char *c) { (void)report; (void)a; (void)b; (void)c; return 0; }
 
 /* ---------- nn::nfp: the host has no NFC reader ---------- */
@@ -82,7 +88,7 @@ static uint32_t show_aoc_shop_user(const void *user) {
 }
 #endif
 
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md). Exit requests are handled by the window (the section brackets change nothing);
    video recording has no Mac counterpart; the DLC shop and the DLC-version error screen are console applets. */
 static void exit_section(void) {}
@@ -105,6 +111,9 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn2oe17FinishStartupLogoEv", finish_startup_logo}, {"_ZN2nn2oe25TryPopNotificationMessageEPj", try_pop},
         {"_ZN2nn2oe22PopNotificationMessageEv", pop},
         {"_ZN2nn5prepo10PlayReport4SaveEv", report_save}, {"_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", report_save_uid},
+#ifdef GAME_BOTW2
+        {"_ZN2nn5prepo10PlayReport4SendERKNS_7account3UidE", report_send},
+#endif
         {"_ZN2nn5prepo28RequestImmediateTransmissionEv", immediate_transmission},
         {"_ZN2nn5prepo27AddInternetConnectionStatusEPNS0_10PlayReportEPKcS4_S4_", connection_status},
         {"_ZN2nn3nfp10InitializeEv", nfp_initialize}, {"_ZN2nn3nfp8FinalizeEv", nfp_finalize}, {"_ZN2nn3nfp8GetStateEv", nfp_get_state},
@@ -122,7 +131,7 @@ void *runtime_applet_override(const char *name) {
 #if defined(GAME_FEFW)
         {"_ZN2nn2ec24ShowShopAddOnContentListERKNS_7account10UserHandleE", show_aoc_shop_user},
 #endif
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
         {"_ZN2nn2oe31EnterExitRequestHandlingSectionEv", exit_section}, {"_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", exit_section},
         {"_ZN2nn2oe15EnableRecordingEv", enable_recording},
         {"_ZN2nn3err40ShowUnacceptableAddOnContentVersionErrorEv", unacceptable_aoc_version},

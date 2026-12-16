@@ -90,7 +90,14 @@ NS2 = {'0400A3A01EE4C000': dict(version='pkp', folder=POKOPIA, update='655360', 
        # is imported. The key is the application (program ID & ~0xFFF), as tools/nup_title.py reads a .nup.
        # Its depth mode is the one its device setup sets: the game log's "[nvn] 深度模式 近=-w（GL）" (two boots, 2026-12-10).
        '0400F2C0115B6000': dict(version='tk2', folder=REPO / 'games/totk2', update='0', expected='expected-v1.4.3.json',
-                                depth_mode='minus-w', defines=['-DGAME_TOTK2=1', '-DGAME_NS2=1'], own_translator=True)}
+                                depth_mode='minus-w', defines=['-DGAME_TOTK2=1', '-DGAME_NS2=1'], own_translator=True),
+       # Breath of the Wild, Nintendo Switch 2 Edition 1.9.0: program 04007EF00011E001. Its add-on packs keep the Switch 1
+       # game's title IDs (aoc_title): the two expansion pass packs and the upgrade pack, which the game cannot do without.
+       # Its depth mode is NVN's default: it never calls nvnDeviceSetDepthMode (no "[nvn] 深度模式" in a game log that
+       # reaches the Shrine of Resurrection, 2026-12-16).
+       '04007EF00011E000': dict(version='bw2', folder=REPO / 'games/botw2', update='1114112', expected='expected-v1.9.0.json',
+                                aoc_title='01007EF00011E000',
+                                depth_mode='minus-w', defines=['-DGAME_BOTW2=1', '-DGAME_NS2=1'], own_translator=True)}
 for _g in NS2.values():
     VERSIONS[_g['version']] = json.loads((_g['folder'] / 'assets' / _g['expected']).read_text())
 # The heap overlays of a Switch 2 game's larger canvases (scripts/make_output_res_overlay.py --version <v> <size>):
@@ -99,6 +106,7 @@ NS2_OUTPUT_OVERLAYS = {'dkb': ('2560x1440', '3840x2160'), 'tk2': ('3840x2160',)}
 APPS['pkp'] = ('Pokémon Pokopia', 'org.macnativegames.pokopia', 'Pokopia')
 APPS['dkb'] = ('Donkey Kong Bananza', 'org.macnativegames.bananza', 'Bananza')
 APPS['tk2'] = ('Tears of the Kingdom NS2', 'org.macnativegames.totk2', 'TOTK2')   # its own app and data: never the Switch 1 app's
+APPS['bw2'] = ('Breath of the Wild NS2', 'org.macnativegames.botw2', 'BotW2')   # as above
 
 
 def ns2_game(version):
@@ -1657,7 +1665,7 @@ def build_warm_tool(tree, logs, env):
 # games/totk/Makefile's SHADER_LIST ?= of each version (the list its pso_manifest.tsv / pso_title.tsv come from)
 SHADER_LISTS = {'botw160': '../botw/assets/shader_list.tsv', 'botw190': '../botw/assets/shader_list.tsv',
                 'dkb': '../dkb/assets/shader_list.tsv', 'pkp': '../pokopia/assets/shader_list.tsv',
-                'tk2': '../totk2/assets/shader_list.tsv'}
+                'tk2': '../totk2/assets/shader_list.tsv', 'bw2': '../botw2/assets/shader_list.tsv'}
 
 
 def make_game_data(tree, version, logs, env):
@@ -1865,7 +1873,7 @@ GAME_DATA = ('runtime-tables.bin', 'romfs-config.txt', 'shared-fonts.txt', 'rewr
 
 
 def game_data_files(version):
-    return GAME_DATA + (('aoc-config.txt',) if version.startswith('botw') else ()) + \
+    return GAME_DATA + (('aoc-config.txt',) if version.startswith('botw') or version == 'bw2' else ()) + \
         (('process.txt',) if ns2_game(version) else ()) + \
         (('nro.txt',) if VERSIONS[version].get('nro') else ())   # the NRO rewrites runtime/ro_host.c checks (prepare_runtime.py)
 
@@ -3047,13 +3055,14 @@ def ns2_source_args(source):
 def step_aoc_ns2(tree, source, g, logs):
     """The add-on content of a Switch 2 game, from its .nup or its dump folder's dlc/, into extracted/<version>/aoc/<index>
     for runtime/aoc_romfs.c. A pack goes in only when it is the one this version pins; any other leaves the build going
-    without it, as a dump folder's dlc/ was ignored before 2026-11-23. A pack the source no longer holds is removed."""
+    without it, as a dump folder's dlc/ was ignored before 2026-11-23, unless the pin says the game needs it ("required":
+    Breath of the Wild NS2's upgrade pack). A pack the source no longer holds is removed."""
     v = g['version']
     pins = VERSIONS[v].get('aoc') or {}
     if not pins:
         return
     py, aoc = tree / '.venv/bin/python', tree / f'extracted/{v}/aoc'
-    title = next(t for t, x in NS2.items() if x['version'] == v)
+    title = g.get('aoc_title') or next(t for t, x in NS2.items() if x['version'] == v)
     source_args = [*ns2_source_args(source), '--title', title]
     log = logs / f'addons-{v}.log'
     run([py, 'scripts/import_dump.py', source, '--list-addons', *source_args], log, cwd=tree)
@@ -3072,6 +3081,10 @@ def step_aoc_ns2(tree, source, g, logs):
         shutil.rmtree(p) if p.is_dir() else p.unlink()
     if stale:   # the Makefile only sees packs that appear, so the old mask goes with the pack
         (tree / 'build/game-data' / v / 'aoc-config.txt').unlink(missing_ok=True)
+    lacking = [pins[i]['title_id'] for i in sorted(pins) if pins[i].get('required') and i not in keep]
+    if lacking:
+        raise BuildError(f'{APPS[v][0]} cannot run without its upgrade pack {", ".join(lacking)}, and {source.name} does not '
+                         'hold the verified one: use a game file that contains it')
 
 
 def ns2_import_addon(py, tree, source, source_args, index, pin, aoc, staging, log):
@@ -3305,9 +3318,9 @@ def main_ns2(args, dump):
     mod = args.mod.expanduser().resolve() if args.mod else None
     if mod and not mod.is_dir():
         raise BuildError(f'--mod needs a mod folder (with exefs/ for code patches): {mod}')
+    step_aoc_ns2(tree, dump, g, logs)   # before the code: Breath of the Wild NS2's online library is in a pack (prepare_nro.py)
     step_code_ns2(tree, dump, g, env, logs, app=out if out.suffix == '.app' else None,
                   mod=mod if mod and (mod / 'exefs').is_dir() else None)
-    step_aoc_ns2(tree, dump, g, logs)
     sizes = NS2_OUTPUT_OVERLAYS.get(v, ())
     if v == 'tk2':   # native 5K as on 1.4.3 (tk2_canvas.h): with --native-5k, or by default on 32 GB-plus Macs
         remove_large_output_overlays(tree, v)   # an earlier build's 5K overlay would still be read without the option
@@ -3768,8 +3781,9 @@ def check_nup(source):
         raise BuildError(f'{source.name}: title {title} version {have}; only Ocarina of Time '
                          f'{nup_title.version_name(nup_title.OOT_VERSION)}, Donkey Kong Bananza 3.2.0 '
                          f'(v{nup_title.BANANZA_VERSION}), Fire Emblem: Fortune\'s Weave 1.1.1 '
-                         f'(v{nup_title.FEFW_VERSION}) and Tears of the Kingdom, Nintendo Switch 2 Edition 1.4.3 '
-                         f'(v{nup_title.TOTK2_VERSION}) are built from a .nup')
+                         f'(v{nup_title.FEFW_VERSION}), Tears of the Kingdom, Nintendo Switch 2 Edition 1.4.3 '
+                         f'(v{nup_title.TOTK2_VERSION}) and Breath of the Wild, Nintendo Switch 2 Edition 1.9.0 '
+                         f'(v{nup_title.BOTW2_VERSION}) are built from a .nup')
     return title
 
 

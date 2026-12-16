@@ -456,6 +456,28 @@ frame (5.4). Open:
   13.6 s), its warm-up building 36,044 pipelines from a 2,058 MB archive of 4,689 files (4,910 files opened; Switch 1:
   33,029 pipelines, 4,999 files opened).
 
+### Breath of the Wild, Nintendo Switch 2 Edition (bw2), 2026-12-16
+
+The fourth Switch 2 game on this runtime (`GAME_BOTW2`, `games/botw2`, app `Breath of the Wild NS2.app`, data folder
+`BotW2`): built from the player's `.nup` (program 04007EF00011E001, version 1.9.0, with its add-on contents). It is a
+Switch 2 program over the Switch 1 game's data: the base RomFS and the two DLC packs hold the Switch 1 files, and add-on
+content 3, the upgrade pack, holds the Switch 2 ones (its shaders, its layouts), which the game mounts over them
+(`romfs_mounts.h`, `aoc_romfs.c`). Its save data owner is the Switch 1 game's, so a Switch 1 save loads as it is. What it
+needed beyond Tears of the Kingdom NS2:
+- **NVN2 command memory sizes** (`nvn2_driver_sizes.h`). The game asks the driver how much command memory its calls take
+  and carves its buffers by the answers; the Switch 1 driver's numbers made it write past one (main+0x140aadc).
+- **Translator** (its own copy, `games/botw2/prebuilt`; no other game's changed): the Ampere instruction 0x80d (patch 0020,
+  guard-band culling), the 64-bit integer conversions and the carries of its films' upscaling networks (patch 0021), and
+  a smaller threadgroup scratch for the one matrix shader that asked for more than Metal's 32,768 bytes
+  (`TensorMsl.cs`; every other shader of it is byte-identical). All 21,203 shaders translate, none fails.
+- Its device gives the flags 0x10000, so its textures keep the Tegra X1's order, as Tears of the Kingdom NS2's do.
+
+Two runs of the packaged app (M6 Mac, 100 Hz display): the opening from a new game to Link in the Shrine of Resurrection
+(150 s), and a Switch 1 save of 1.6.0 (Hebra, 170 s): the save loads into the world, walking, climbing, the pouch and the
+map drawn right, both closed cleanly; footprint 5.2 GB. The build's structural check of the rewritten code passes for its
+three modules; the equivalence check (`verify_rewrites.py`, needs unicorn) was not run. Not played through. No iPhone or
+iPad build.
+
 ## HDR and late image stores
 
 Bananza's final compute upscale can write a scene texture already promoted to an
@@ -500,7 +522,7 @@ validation run. This does not constitute a full-game or iOS playthrough.
 ## Offline shader depth mode
 
 Offline preparation does not execute the game's `nvnDeviceSetDepthMode` call. Its depth mode must therefore be an
-explicit build input: Bananza and Tears of the Kingdom Nintendo Switch 2 Edition use `minus-w`, Pokopia uses `zero`, as observed in their device setup. `build_app.py`
+explicit build input: Bananza and the Nintendo Switch 2 Editions of Tears of the Kingdom and Breath of the Wild use `minus-w`, Pokopia uses `zero`, as observed in their device setup. `build_app.py`
 passes this to `prepare_ns2_seed.py --depth-mode`; direct `seed-shaders` invocations must set `TOTK_SEED_DEPTH_MODE`.
 For `minus-w`, vertex translation converts clip z to `(z+w)/2` for Metal. Applying the wrong convention can clip the
 entire fullscreen copy and leave the swapchain's previous contents on screen even with no missing shaders.

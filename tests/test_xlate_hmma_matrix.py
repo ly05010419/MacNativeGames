@@ -22,7 +22,7 @@ from dev.game_slot import GameSlot
 SOURCE = ROOT / 'games/totk/tools/totk_xlate'
 TENSOR = (SOURCE / 'TensorMsl.cs').read_text()
 LOG_FIX = '0019-optional-unconsumed-raw-write-log.patch'
-OWN = ('games/totk2', 'games/dkb')
+OWN = ('games/totk2', 'games/dkb', 'games/botw2')
 
 
 def constant(path, name):
@@ -37,20 +37,25 @@ CHECK = '''
 kernel void hmma_check(device const uint *in [[buffer(0)]], device uint *out [[buffer(1)]], uint gid [[thread_position_in_grid]],
                        uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]])
 {
-    threadgroup spvUnsafeArray<uint, 1024> _34;
+    threadgroup spvUnsafeArray<uint, 1024> _34, _35;   // each body its own: the smaller layout puts a subgroup's words elsewhere
     int l = int(lane), b = int(sg) * 256, a[8];
     for (int i = 0; i < 8; i++) a[i] = int(in[gid * 8 + i]);
     int d1o, d1n;
     int d0o = hmma_orig(l, b, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], d1o, _34);
-    int d0n = hmma_new(l, b, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], d1n, _34);
+    int d0n = hmma_new(l, b, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], d1n, _35);
     out[gid * 4 + 0] = uint(d0o); out[gid * 4 + 1] = uint(d1o); out[gid * 4 + 2] = uint(d0n); out[gid * 4 + 3] = uint(d1n);
 }
 '''
 
 
-def tensor_rewrite(helper):
-    """TensorMsl.Rewrite on one helper: its body (Body), placeholders (Keys) and their order (Longest), from the C# file."""
+def tensor_rewrite(helper, small=False):
+    """TensorMsl.Rewrite on one helper: its body (Body, or SmallBody() for a shader over Metal's threadgroup memory),
+    placeholders (Keys) and their order (Longest), from the C# file."""
     body = re.search(r'const string Body = """\n(.*?)\n""";', TENSOR, re.S)[1]
+    if small:
+        after = re.search(r'const string AfterStage = "(.*?)\\n";', TENSOR)[1]
+        stage = re.search(r'const string SmallStage = """\n(.*?)\n""";', TENSOR, re.S)[1]
+        body = stage + body[body.index(after):].replace('&S[B]', '&S[B >> 1]')
     keys = re.findall(r'"(\w+)"', re.search(r'string\[\] Keys = \{([^}]*)\}', TENSOR)[1])
     longest = [int(x) for x in re.search(r'int\[\] Longest = \{([^}]*)\}', TENSOR)[1].split(',')]
     head = r'\nint dmsh_hmma16816_f16\(' + r'thread const int& (\w+), ' * 10 + r'thread int& (\w+), threadgroup spvUnsafeArray<uint, \d+>& (\w+)\)\n\{\n'
@@ -83,7 +88,12 @@ class TensorBody(unittest.TestCase):
             self.assertIn('simdgroup_multiply_accumulate', new)
             wrong = new.replace('return int(as_type<uint>(half2(r0)));', 'return int(as_type<uint>(half2(r0))) ^ 1;')
             self.assertNotEqual(wrong, new)
-            for name, body, want in (('right', new, (0, ' 0 differ')), ('wrong', wrong, (1, None))):
+            small = tensor_rewrite(HELPER, small=True)
+            self.assertNotIn('+ 192 +', small)
+            swapped = small.replace('h + 128, 8, ulong2(0, 8)', 'h + 128, 8, ulong2(0, 0)')
+            self.assertNotEqual(swapped, small)
+            for name, body, want in (('right', new, (0, ' 0 differ')), ('wrong', wrong, (1, None)),
+                                     ('small', small, (0, ' 0 differ')), ('small-wrong', swapped, (1, None))):
                 src = HEAD + INLINE + HELPER.replace('dmsh_hmma16816_f16(', 'hmma_orig(') + '\n' + INLINE + \
                     body.replace('dmsh_hmma16816_f16(', 'hmma_new(') + '\n' + CHECK
                 (work / f'{name}.metal').write_text(src)
@@ -100,7 +110,7 @@ class TensorBody(unittest.TestCase):
                             p.wait(timeout=5)
                 if p.returncode == 77:
                     self.skipTest('needs Metal 4')
-                self.assertEqual(p.returncode, want[0], out + err)
+                self.assertEqual(p.returncode, want[0], f'{name}: {out}{err}')
                 if want[1]:
                     self.assertIn('4194304 halves,' + want[1], out)   # random halves, then arbitrary bit patterns
 
