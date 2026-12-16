@@ -222,6 +222,21 @@ When the game asks for text (naming a horse), the window dims and shows an on-sc
 - AZERTY is the first choice on a French Mac, QWERTY otherwise. The choice is kept in `keyboard-layout.txt` next to `controls.txt`.
 - `python -m unittest tests.test_text_keyboard` checks it without game files; `games/totk/tests/text_keyboard/test.py --preview` opens it to look at.
 
+## Playing the ocarina on a DualSense touchpad
+
+In Ocarina of Time on Mac (update 131072), press **D-pad Left** to take out the ocarina. When the game is waiting for notes, touch the pad with one finger. Hold to sustain, slide to change notes and lift to stop. Lift and tap again to repeat a note. No click or microphone is needed.
+
+| Touchpad area | Left | Middle | Right |
+| --- | --- | --- | --- |
+| Upper half, near USB, three equal zones | □ B4 | △ D5 | ○ A4 |
+| Lower half, near sticks, two equal zones | L1 D4 | | R1 F4 |
+
+Open **1 → Ocarina** to view the songs. Without a DualSense, including when only an Xbox controller is connected, the page shows the original six-note scores such as **← ↑ → ← ↑ →**. Connecting a DualSense reveals the touchpad switch, diagram and color-coded fingerings. Disconnecting it restores the original scores.
+
+Practice silently on this page. The white dot tracks your fingertip on the touchpad diagram. The highlighted zone and the readout show the current note. The icons match the default DualSense buttons. Follow the colors in the song guide. For Zelda's Lullaby, tap the top row from left to right **□, △, ○** and repeat once.
+
+Close Settings to play. Touchpad play starts on. The switch on that page saves to `ocarina-touchpad.txt` beside `controls.txt`. Your existing touchpad click binding still works.
+
 ## Button icons
 
 **Ocarina of Time on Mac (131072)** — Press **1**, open **Input**, and set both **Controller type** and
