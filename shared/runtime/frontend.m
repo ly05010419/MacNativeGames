@@ -495,7 +495,17 @@ static void front_playtime_start(void) {
 #endif
 #endif
 #endif
+#include "vsync_link.h"
 static CVDisplayLinkRef displayLink;
+static CVReturn vsync_callback(CVDisplayLinkRef,const CVTimeStamp *,const CVTimeStamp *,CVOptionFlags,CVOptionFlags *,void *);
+/* While macOS gives no display link the events come from vsync_link.h's 60 Hz timer, through the same callback (no game's
+   reads the link's arguments without a check). The screens changed: try the link again, on the window's screen. */
+static void vsync_timer_tick(void){vsync_callback(NULL,NULL,NULL,0,NULL,NULL);}
+static void vsync_screens_changed(void){
+ if(!vsync_link_retry(&displayLink,vsync_callback))return;
+ CGDirectDisplayID d=[window.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+ if(d)CVDisplayLinkSetCurrentCGDisplay(displayLink,d);
+}
 static _Atomic int focused;
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
 #elif defined(GAME_TOMODACHI)
@@ -1708,7 +1718,6 @@ static void front_sr_window(void){if(totk_sr_window&&window)totk_sr_window(windo
 #endif
 }
 #if defined(GAME_OT0)
-static dispatch_source_t vsyncTimer;
 @interface TOTKInputView:NSView
 @property(strong) NSTimer *cursorTimer;
 -(void)restartCursorTimer;
@@ -1732,7 +1741,6 @@ static int front_modifier_down(NSEvent *e){
 @property BOOL cursorIsHidden;
 -(void)setCursorAutoHideEnabled:(BOOL)enabled;
 #elif defined(GAME_PSV)
-static dispatch_source_t vsyncTimer;
 #include "settings_panel.h"
 @interface PSVInputView:NSView
 @property(strong) NSTimer *cursorTimer;
@@ -5735,44 +5743,13 @@ void runtime_front_run(void(*callback)(void)){
 #endif
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{note_occlusion(" 3 s after opening");});
   atomic_store(&focused,1);
-#if defined(GAME_MVDK) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
-  if(CVDisplayLinkCreateWithActiveCGDisplays(&displayLink)||CVDisplayLinkSetOutputCallback(displayLink,vsync_callback,NULL)||CVDisplayLinkStart(displayLink))runtime_fail("native display link initialization");
-#elif defined(GAME_LM3) || defined(GAME_ORI)
+#if defined(GAME_LM3) || defined(GAME_ORI)
   displayWindowFrame=window.frame;display_apply_mode();
-  if(CVDisplayLinkCreateWithActiveCGDisplays(&displayLink)||CVDisplayLinkSetOutputCallback(displayLink,vsync_callback,NULL)||CVDisplayLinkStart(displayLink))runtime_fail("native display link initialization");
-#else
-#if defined(GAME_OT0)
-  if(CVDisplayLinkCreateWithActiveCGDisplays(&displayLink)||CVDisplayLinkSetOutputCallback(displayLink,vsync_callback,NULL)||CVDisplayLinkStart(displayLink)){
-   if(displayLink){CVDisplayLinkRelease(displayLink);displayLink=NULL;}
-   fprintf(stderr,"[totk] no active display (screen locked or asleep, or lid closed): vsync from a 60 Hz timer\n");
-   vsyncTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0));
-   if(!vsyncTimer)runtime_fail("vsync timer");
-   dispatch_source_set_timer(vsyncTimer,dispatch_time(DISPATCH_TIME_NOW,0),NSEC_PER_SEC/60,NSEC_PER_SEC/2000);
-   dispatch_source_set_event_handler(vsyncTimer,^{vsync_tick();});
-   dispatch_resume(vsyncTimer);
-  }
-#elif defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
-  if(CVDisplayLinkCreateWithActiveCGDisplays(&displayLink)||CVDisplayLinkSetOutputCallback(displayLink,vsync_callback,NULL)||CVDisplayLinkStart(displayLink))runtime_fail("native display link initialization");
-#elif defined(GAME_PSV)
-  if(CVDisplayLinkCreateWithActiveCGDisplays(&displayLink)||CVDisplayLinkSetOutputCallback(displayLink,vsync_callback,NULL)||CVDisplayLinkStart(displayLink)){
-   if(displayLink){CVDisplayLinkRelease(displayLink);displayLink=NULL;}
-   fprintf(stderr,"[psv] no active display (screen locked or asleep, or lid closed): vsync from a 60 Hz timer\n");
-   vsyncTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0));
-   if(!vsyncTimer)runtime_fail("vsync timer");
-   dispatch_source_set_timer(vsyncTimer,dispatch_time(DISPATCH_TIME_NOW,0),NSEC_PER_SEC/60,NSEC_PER_SEC/2000);
-   dispatch_source_set_event_handler(vsyncTimer,^{vsync_tick();});
-   dispatch_resume(vsyncTimer);
-  }
-#else
-  if(CVDisplayLinkCreateWithActiveCGDisplays(&displayLink)||CVDisplayLinkSetOutputCallback(displayLink,vsync_callback,NULL)||CVDisplayLinkStart(displayLink))runtime_fail("native display link initialization");
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
-#else
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
-#else
+#endif
+  if(!vsync_link_start(&displayLink,vsync_callback,vsync_timer_tick))runtime_fail("native display link initialization");   /* a 60 Hz timer while macOS gives no link */
+  [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){(void)n;vsync_screens_changed();}];
+#if defined(GAME_AOCX) || defined(GAME_MK8DX) || defined(GAME_ODYSSEY) || defined(GAME_P5R) || defined(GAME_W3)
   front_sync_drawable();   /* the link exists now: point it at the window's screen (the call above came before it) */
-#endif
-#endif
-#endif
 #endif
   pthread_t guest;pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setstacksize(&attr,8*1024*1024);int err=pthread_create(&guest,&attr,guest_main,(void *)callback);pthread_attr_destroy(&attr);if(err)runtime_fail("native game thread creation");
   mng_game_window_runs();[NSApp run];runtime_fail("native event loop returned unexpectedly");
