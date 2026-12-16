@@ -30,7 +30,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prepare_shader_seed import CHAIN, shader_key_scope, record_verified   # noqa: E402
-from ns2_shader_corpus import KEY_RULE, list_key_rule   # noqa: E402  (the key rule the seed's keys are made with; update_runtime.py checks it)
+from ns2_shader_corpus import KEY_RULE, corpus_stages, list_key_rule   # noqa: E402  (the key rule the seed's keys are made with; update_runtime.py checks it)
 
 VARIANTS = re.compile(r'^[0-9a-f]{64}\.variants$')
 VARIANT = re.compile(r'^[0-9a-f]{64}-[0-9a-f]{12}$')
@@ -180,6 +180,19 @@ def write_identity(folder, identity):
         path.write_text(text)
 
 
+def new_staging(out):
+    """The empty folder <out>.partial a seed is put together in. What an interrupted run left there is moved aside first
+    and deleted in the background: deleting it in place can leave the folder behind (Finder puts a .DS_Store back while
+    it is emptied), and the new one could then not be made (2026-12-15: an update stopped here after 10 minutes)."""
+    staging = out.with_name(out.name + '.partial')
+    if staging.exists() or staging.is_symlink():
+        aside = staging.with_name(f'.{out.name}.old-{os.getpid()}-{time.time_ns()}')
+        staging.rename(aside)
+        subprocess.Popen(['/bin/rm', '-rf', str(aside)], start_new_session=True)
+    staging.mkdir(parents=True)
+    return staging
+
+
 def seed_unchanged(out, files, inputs):
     """Whether the published seed already is this one: made from the same inputs (translator, chain, depth mode, game
     files, shader list, corpus and the scripts that write it), and every translation and index file is the very file it has
@@ -202,6 +215,27 @@ def seed_unchanged(out, files, inputs):
             return all(pool.map(same, files.items(), chunksize=512))
     except (OSError, ValueError, AttributeError):
         return False
+
+
+COMPUTE = 5   # ns2_shader_corpus.py stage_of
+
+
+def compute_rows(seed, compute):
+    """'C <variant>_b' for every compute variant the seed folder holds (compute: the keys of the game's compute shaders):
+    as Tears of the Kingdom's seed (prepare_shader_seed.py) lists a compute pipeline for each compute variant it makes,
+    so the packaging's pipeline archive (build_app.mac_pipelines) and the warm-up before the title make them. Before
+    2026-12-10 a Switch 2 seed listed none and every compute pipeline was made in play (26 in three minutes of Tears of
+    the Kingdom NS2; Switch 1's seed lists 246)."""
+    rows = []
+    for key in sorted(compute):
+        index = seed / f'{key}.variants'
+        if not index.is_file():
+            continue
+        for entry in json.loads(index.read_text()):
+            name = entry.get('variant') if isinstance(entry, dict) else None
+            if isinstance(name, str) and VARIANT.match(name) and (seed / f'{name}_b.metal').is_file():
+                rows.append(f'C\t{name}_b')
+    return rows
 
 
 def seed_files(cache, verified=None):
@@ -253,6 +287,8 @@ def main():
     p.add_argument('--list', type=Path, required=True, help="the game's shared shader list")
     p.add_argument('--output', type=Path, help='default build/shader-seed/<version>')
     p.add_argument('--logs', type=Path, default=Path('logs'))
+    p.add_argument('--translator', type=Path, default=Path('prebuilt/macos-arm64/totk_xlate'),
+                   help="the game's shader translator (build_app.py game_translator: its own, or games/totk's)")
     a = p.parse_args()
     v = a.version
     out = a.output or Path(f'build/shader-seed/{v}')
@@ -282,7 +318,7 @@ def main():
         stamp.write_text(json.dumps(want))
 
     service = Path('build/shader-service/totk_xlate')   # where the runtime looks for the translator (totk_shader_rt.m)
-    prebuilt = Path('prebuilt/macos-arm64/totk_xlate')
+    prebuilt = a.translator   # the game's translator (build_app.py game_translator), copied to where the runtime starts it
     spirv_cross = Path('build/spirv-cross/spirv-cross')   # the one the runtime passes to the translator
     # before the service copy is replaced: it is the program the last run translated with (2026-11-18, code identity)
     adopted = adopt_legacy_cache(cache, prebuilt, a.depth_mode, spirv_cross, (service, prebuilt))
@@ -331,9 +367,7 @@ def main():
         print(f'seed unchanged: its {len(files)} translation files are the ones published, from the same inputs; '
               'kept as it is (no new links, digests or manifest)', flush=True)
         return
-    staging = out.with_name(out.name + '.partial')
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
+    staging = new_staging(out)
     for name, src in files.items():
         if name in indexes:   # only the variants this run checked or made
             (staging / name).write_text(json.dumps(indexes[name], sort_keys=True, separators=(',', ':'), ensure_ascii=False))
@@ -341,9 +375,13 @@ def main():
         os.link(src, staging / name) if src.stat().st_dev == staging.stat().st_dev else shutil.copy2(src, staging / name)
     scope = shader_key_scope(keys, v, romfs_sha)
     (staging / 'shader-keys.json').write_text(json.dumps(scope, separators=(',', ':')) + '\n')
-    # Unlike the shaders, a complete render-pipeline description needs the game's bind state. NS2 starts without
-    # recorded pipeline rows; the shared list adds real rows as the game is played (never invent descriptors).
-    (staging / 'pso_manifest.tsv').write_text('# NS2 startup shaders; render pipelines come from the shared list.\n')
+    # A compute pipeline is its shader alone: one for every compute variant of the seed. A render pipeline needs the game's
+    # bind state, so those come from the shared list's recorded rows (never invent descriptors).
+    compute = {key for key, stage in corpus_stages(corpus).items() if stage == COMPUTE}
+    rows = compute_rows(staging, compute)
+    (staging / 'pso_manifest.tsv').write_text('# The seed\'s compute pipelines; render pipelines come from the shared list.\n'
+                                              + ''.join(row + '\n' for row in rows))
+    print(f'pso_manifest.tsv: {len(rows)} compute pipelines of the seed\'s variants', flush=True)
     report = dict(schema=1, chain=CHAIN, shader_key_rule=KEY_RULE, version=v, game=v, source_romfs_sha256=romfs_sha,
                   translation_context_sha256=context,
                   nvn_depth_mode=a.depth_mode,

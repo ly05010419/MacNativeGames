@@ -25,6 +25,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
 ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / 'tests'))
+from game_build import game_define, game_view   # the game's view of shared files (unification)
 NVN = HERE / 'third_party/d2r_gfx/gfx/nvn'
 sys.path.insert(0, str(HERE / 'tests'))
 sys.path.insert(0, str(HERE / 'scripts'))
@@ -199,15 +201,15 @@ class LeadingPatchArea(unittest.TestCase):
         prepare = (HERE / 'scripts/prepare_runtime.py').read_text()
         self.assertIn("image = data[layout['PATCH_LEAD']:]", prepare)
         self.assertIn('.patch_lead={l["PATCH_LEAD"]}ULL', prepare)
-        loader = (HERE / 'runtime/loader.c').read_text()
+        loader = game_view('aocx', HERE / 'runtime/loader.c')
         self.assertIn('m->base=reserved+m->patch_lead;', loader)
         self.assertIn('fseeko(f,(off_t)m->patch_lead,SEEK_SET)', loader)
-        self.assertIn('int64_t patch_off; uint64_t patch_lead, patch_size, image_size;', (HERE / 'runtime/runtime.h').read_text())
+        self.assertIn('int64_t patch_off; uint64_t patch_lead, patch_size, image_size;', game_view('aocx', HERE / 'runtime/runtime.h'))
 
 
 class Graphics(unittest.TestCase):
     def test_a_compute_unbind_keeps_the_graphics_program(self):
-        src = (NVN / 'nvn_mtl.m').read_text()
+        src = game_view('aocx', NVN / 'nvn_mtl.m')
         self.assertIn('const prog_t *prog, *cprog;', src)
         self.assertIn('if (stages && !(stages & NVN_SHADER_STAGE_ALL_GRAPHICS_BITS)) return S.prog;', src)
         self.assertIn('if ((bp->stages & NVN_SHADER_STAGE_COMPUTE_BIT) && prog_has_compute(bp->prog)) S.cprog = bp->prog;', src)
@@ -215,16 +217,16 @@ class Graphics(unittest.TestCase):
         self.assertLess(body.index('S.prog = S.cprog;'), body.index('dispatch_bound(dp);\n    S.prog = graphics;'))
 
     def test_a_buffer_copy_owns_its_texture(self):
-        src = (NVN / 'nvn_mtl.m').read_text()
+        src = game_view('aocx', NVN / 'nvn_mtl.m')
         b2t = src[src.index('static void copy_b2t(const p_copy_b2t *c) {'):]
         b2t = b2t[:b2t.index('\n}\n')]
         self.assertIn('gpu_owned_mark(c->tex->serial);', b2t)
         self.assertLess(b2t.index('mtl_addr(c->src'), b2t.index('gpu_owned_mark('))
 
     def test_copy_image_stride(self):
-        hle = (NVN / 'hle_nvn.c').read_text()
+        hle = game_view('aocx', NVN / 'hle_nvn.c')
         self.assertIn('NVN(nvnCommandBufferSetCopyImageStride, void, NVNcommandBuffer *c, ptrdiff_t st) { *REC(c, OP_COPY_STRIDE, p_copy_stride) = (p_copy_stride){st, 1, 0}; }', hle)
-        self.assertEqual((NVN / 'nvn_mtl.m').read_text().count('img = S.copy_image_stride ? (size_t)S.copy_image_stride : row * rows;'), 2)
+        self.assertEqual(game_view('aocx', NVN / 'nvn_mtl.m').count('img = S.copy_image_stride ? (size_t)S.copy_image_stride : row * rows;'), 2)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Foundation')
     def test_c1_beyond_4_kb(self):
@@ -247,12 +249,12 @@ int main(void) { @autoreleasepool {
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / 'p.m').write_text(probe)
             exe = Path(d) / 'p'
-            build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-I', str(NVN), '-I', str(NVN / 'include'), str(Path(d) / 'p.m'),
+            build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', *game_define('aocx'), '-I', str(NVN), '-I', str(NVN / 'include'), str(Path(d) / 'p.m'),
                                     str(NVN / 'nvn_refl.m'), '-framework', 'Foundation', '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr[-2000:])
             out = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual((out.returncode, out.stdout.strip()), (0, 'ok 4352 1'))
-        self.assertIn('- (void)dealloc { free(rf.c1); }', (NVN / 'nvn_mtl.m').read_text())
+        self.assertIn('- (void)dealloc { free(rf.c1); }', game_view('aocx', NVN / 'nvn_mtl.m'))
 
 
 class TranslatorAndBuffers(unittest.TestCase):
@@ -270,7 +272,7 @@ class TranslatorAndBuffers(unittest.TestCase):
         self.assertIn('if (bytes >= CombinedBase && bytes < CombinedBase + 8 * CombinedSlots && (bytes - CombinedBase) % 8 == 0) return (bytes - CombinedBase) / 8;', program)
 
     def test_a_new_chain_and_its_users(self):
-        chain = re.search(r'#define DMSH_CHAIN "([^"]+)"', (NVN / 'dmsh_chain.h').read_text()).group(1)
+        chain = re.search(r'#define DMSH_CHAIN "([^"]+)"', game_view('aocx', NVN / 'dmsh_chain.h')).group(1)
         self.assertEqual(chain, 'aocx-native-v6-shared-memory', 'no translation made without the kernels\' shared memory is reused')
         for f in ('ios/tools/build_ipa.py', 'scripts/prepare_aocx_shader_seed.py'):
             self.assertIn(f"CHAIN_CACHE = 'shader-cache/rt-{chain}'", (HERE / f).read_text(), f)
@@ -279,7 +281,7 @@ class TranslatorAndBuffers(unittest.TestCase):
         self.assertIn('seed.CHAIN = runtime_chain()', (HERE / 'scripts/prepare_aocx_shader_seed.py').read_text())
 
     def test_a_texture_buffer_never_sits_in_another_types_slot(self):
-        src = (NVN / 'nvn_mtl.m').read_text()
+        src = game_view('aocx', NVN / 'nvn_mtl.m')
         guard = 'if (t && t.textureType == MTLTextureTypeTextureBuffer && b->dtt != MTLTextureTypeTextureBuffer) {'
         self.assertIn(guard, src)
         bind = src[src.index(guard):]
@@ -288,7 +290,7 @@ class TranslatorAndBuffers(unittest.TestCase):
     def test_an_integer_texture_buffer_is_read_with_the_declared_class(self):
         # the light grid (R32 / RG32 integer) read through texture_buffer<float>: undefined on Metal, the deferred-lighting
         # loop counts were garbage (the maintainer's run, fragment 3f17774d); a same-bits view of the declared class
-        src = (NVN / 'nvn_mtl.m').read_text()
+        src = game_view('aocx', NVN / 'nvn_mtl.m')
         self.assertIn('{MTLPixelFormatR32Float, MTLPixelFormatR32Uint, MTLPixelFormatR32Sint},', src)
         self.assertIn('{MTLPixelFormatRG32Float, MTLPixelFormatRG32Uint, MTLPixelFormatRG32Sint},', src)
         self.assertIn('{MTLPixelFormatRGBA32Float, MTLPixelFormatRGBA32Uint, MTLPixelFormatRGBA32Sint}};', src)
@@ -316,7 +318,7 @@ class TranslatorAndBuffers(unittest.TestCase):
                 self.assertEqual(rq['local'], [64, 1, 1])
             vs = seed.translation_request('v', 'vs', bytes(control), bytes(0x40), {}, Path(d) / 'code')
             self.assertNotIn('shared', vs, 'compute only')
-        rt = (NVN / 'totk_shader_rt.m').read_text()
+        rt = game_view('aocx', NVN / 'totk_shader_rt.m')
         self.assertIn('#include "compute_shared.h"', rt, 'the shared rule (tests/test_compute_shared_memory.py)')
         self.assertEqual((NVN / 'compute_shared.h').resolve(), (ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/compute_shared.h').resolve())
         self.assertIn('if (stage == 5 && totk_rt_compute_shared_request(control)) rq[@"shared"] = @(totk_rt_compute_shared_request(control));', rt)
@@ -327,44 +329,44 @@ class TranslatorAndBuffers(unittest.TestCase):
 
     def test_the_seed_and_the_host_cap_loops(self):
         self.assertIn('msl_loop_cap.cap_folder(output)', (HERE / 'scripts/prepare_aocx_shader_seed.py').read_text())
-        self.assertIn('NSString *src = msl_loop_cap(msl);', (NVN / 'nvn_mtl.m').read_text())
+        self.assertIn('NSString *src = msl_loop_cap(msl);', game_view('aocx', NVN / 'nvn_mtl.m'))
 
 
 class HostAnswers(unittest.TestCase):
     def test_sdk9_entry_point(self):
-        loader = (HERE / 'runtime/loader.c').read_text()
+        loader = game_view('aocx', HERE / 'runtime/loader.c')
         self.assertIn('required("_ZN2nn4init5StartEmmPFvvES2_"))(main_handle,0,loader_ready,module_inits);', loader)
         self.assertNotIn('S2_S2_', loader)
 
     def test_this_games_answers(self):
-        applet = (HERE / 'runtime/applet_host.c').read_text()
+        applet = game_view('aocx', HERE / 'runtime/applet_host.c')
         for name in ('_ZN2nn2oe30InitializeCopyrightFrameBufferEPvm', '_ZN2nn2oe17SetCopyrightImageEPKvmiiiiNS0_16WindowOriginModeE',
                      '_ZN2nn2oe22SetCopyrightVisibilityEb', '_ZN2nn3err9ShowErrorENS0_9ErrorCodeE'):
             self.assertIn(f'"{name}"', applet)
         self.assertIn('static void show_error_code(uint64_t code)', applet, 'ErrorCode comes by value in x0')
-        self.assertIn('{"_ZN2nn3hid18GetNpadJoyHoldTypeEv",get_hold_type}', (HERE / 'runtime/input.c').read_text())
-        services = (HERE / 'runtime/services.c').read_text()
+        self.assertIn('{"_ZN2nn3hid18GetNpadJoyHoldTypeEv",get_hold_type}', game_view('aocx', HERE / 'runtime/input.c'))
+        services = game_view('aocx', HERE / 'runtime/services.c')
         self.assertIn('void *movie=runtime_movie_override(name);if(movie)return movie;', services)
         self.assertIn('#define SYSTEM_RESOURCE_BUDGET 0ULL', services)
-        self.assertIn('if (movie_host_tick) movie_host_tick();', (NVN / 'hle_nvn.c').read_text())
+        self.assertIn('if (movie_host_tick) movie_host_tick();', game_view('aocx', NVN / 'hle_nvn.c'))
 
     def test_headless_layer(self):
-        front = (HERE / 'runtime/frontend.m').read_text()
+        front = game_view('aocx', HERE / 'runtime/frontend.m')
         self.assertIn('static void vi_initialize(void){headless_layer();', front)
         self.assertIn('if(metalLayer||!getenv("TOTK_HEADLESS"))return;', front)
 
     def test_a_headless_run_ends_after_the_gpu(self):
         # runs killed in the middle of GPU work left the GPU busy and its memory held (2026-11-22): "close", SIGTERM and
         # SIGINT end a headless run after the submitted work completes (mtl_quiesce), at most 10 s later
-        front = (HERE / 'runtime/frontend.m').read_text()
+        front = game_view('aocx', HERE / 'runtime/frontend.m')
         close = front[front.index('static void *headless_close(void *arg){'):front.index('static int headlessSignalPipe')]
-        self.assertLess(close.index('int ok=mtl_quiesce(10000000000ull);'), close.index('_exit(ok?0:4);'))
+        self.assertLess(close.index('int ok=mtl_quiesce(10000000000ull);'), close.index('mng__exit(ok?0:4,"exit-close",'))   # the end says why (exit_reason.h)
         self.assertIn('signal(SIGTERM,headless_signal);signal(SIGINT,headless_signal);', front)
         self.assertIn('if(getenv("TOTK_HEADLESS")){pthread_t t;if(!pthread_create(&t,NULL,headless_close,NULL))', front)
-        self.assertIn('int mtl_quiesce(uint64_t timeout_ns) { return mtl_wait(g_fence, timeout_ns); }', (NVN / 'nvn_mtl.m').read_text())
+        self.assertIn('int mtl_quiesce(uint64_t timeout_ns) { return mtl_wait(g_fence, timeout_ns); }', game_view('aocx', NVN / 'nvn_mtl.m'))
 
     def test_gpu_hang_guard(self):
-        src = (NVN / 'nvn_mtl.m').read_text()
+        src = game_view('aocx', NVN / 'nvn_mtl.m')
         wait = src[src.index('int mtl_wait(uint64_t fence, uint64_t timeout_ns) {'):]
         wait = wait[:wait.index('\n}\n')]
         self.assertIn('if (timeout_ns == UINT64_MAX && gpu_hang_s())', wait)
@@ -427,8 +429,8 @@ class ZeldaLine(unittest.TestCase):
         self.assertIn('defined(GAME_AOCX)', (ROOT / 'shared/runtime/offline_host.c').read_text())
 
     def test_game_switch(self):
-        self.assertIn('#define GAME_AOCX 1', (HERE / 'runtime/game_version.h').read_text())
-        self.assertIn('mng_active_start(@"aocx"', (HERE / 'runtime/frontend.m').read_text())
+        self.assertIn('#define GAME_AOCX 1', game_view('aocx', HERE / 'runtime/game_version.h'))
+        self.assertIn('mng_active_start(@"aocx"', game_view('aocx', HERE / 'runtime/frontend.m'))
         self.assertIn('org.macnativegames.aocx-native', (HERE / 'runtime/game_info.plist').read_text())
         pins = json.loads((HERE / 'assets/expected-1.4.1.json').read_text())
         self.assertEqual((pins['title_id'], pins['version_raw']), ('01002B00111A2000', 458752))

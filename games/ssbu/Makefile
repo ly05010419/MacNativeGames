@@ -9,6 +9,7 @@
 
 # opus, libvpx, ogg and vorbis come from the repository's tools/deps: made once per Mac from pinned sources (no Homebrew).
 # make runs here (games/<game>); set a *_PREFIX to use another build.
+GAME_DEFINE := -DGAME_SSBU=1   # the game's identity macro on every compile (tests/test_game_define.py)
 OPUS_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix opus),$(error tools/deps could not make opus))
 VPX_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix libvpx),$(error tools/deps could not make libvpx))
 OGG_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix ogg),$(error tools/deps could not make ogg))
@@ -45,7 +46,7 @@ $(GENERATED):
 
 $(OUT)/obj/%.o: % $(GFX_HEADERS) Makefile
 	@mkdir -p "$(dir $@)"
-	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -c "$<" -o "$@"
+	xcrun clang $(GAME_DEFINE) $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -c "$<" -o "$@"
 
 $(OUT)/version-$(VERSION):
 	@mkdir -p "$(OUT)" && rm -f "$(OUT)"/version-v* && touch "$@"
@@ -55,7 +56,7 @@ $(OUT)/version-$(VERSION):
 # these targets (make passes it to what they are made of): the translator and spirv-cross targets keep their own flags.
 $(OUT)/ssbu-native: export MACOSX_DEPLOYMENT_TARGET := 26.0
 $(OUT)/ssbu-native: $(RUNTIME_SRC) $(RUNTIME_HEADERS) $(GENERATED) $(GFX_OBJECTS) $(OUT)/version-$(VERSION) Makefile
-	xcrun clang -std=c11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations $(VERSION_FLAGS) \
+	xcrun clang $(GAME_DEFINE) -std=c11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations $(VERSION_FLAGS) \
 	  -Ithird_party/d2r_gfx/gfx/nvn/include -I$(OUT) -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include -I$(VORBIS_PREFIX)/include -I$(OGG_PREFIX)/include \
 	  $(RUNTIME_SRC) $(GFX_OBJECTS) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a $(VORBIS_PREFIX)/lib/libvorbis.a $(OGG_PREFIX)/lib/libogg.a \
 	  -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics \

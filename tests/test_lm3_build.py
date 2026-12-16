@@ -104,7 +104,9 @@ out.mkdir(parents=True, exist_ok=True); (out / "modules.json").write_text("[]")
 a = sys.argv; out = Path(a[a.index("--output") + 1]); log("extract_update_romfs", a[1:])
 assert not out.exists(); out.mkdir(parents=True)
 (out / "romfs.bin").write_bytes(b"R" * 10)
-(out / "index.json").write_text(json.dumps({"status": "pass", "romfs_size": 10, "files": []}))
+import hashlib   # the index as scripts/extract_update_romfs.py writes it: the GameData bundle checks its SHA-256
+(out / "index.json").write_text(json.dumps({"status": "pass", "romfs_size": 10,
+                                            "romfs_sha256": hashlib.sha256(b"R" * 10).hexdigest(), "files": []}))
 ''',
     'scripts/extract_shared_fonts.py': '''
 a = sys.argv; out = Path(a[a.index("--output") + 1]); log("extract_shared_fonts", a[1:])

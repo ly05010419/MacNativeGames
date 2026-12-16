@@ -8,6 +8,9 @@ import unittest
 from pathlib import Path
 
 from local_only import in_repository
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 PANEL = ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/hud_panel.inc'
@@ -15,7 +18,7 @@ PANEL = ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/hud_panel.inc'
 OWN = ('fps_overlay_prepare', 'shader_overlay_prepare', 'load_overlay_prepare', 'mtl_hud_safe_area', 'hud_line_publish',
        'hud_inset_right', 'dm_gfx_fps_now')
 HOOKS = ('hud_fps_sizes', 'hud_pso_counts', 'hud_pso_total', 'hud_more_lines')
-UNIFIED = {'totk', 'acnh', 'odyssey', 'eow', 'mk8dx', 'aocx', 'p5r', 'w3', 'fefw', 'ark'}   # oot shares totk's graphics folder (a link)
+UNIFIED = {'dave', 'totk', 'acnh', 'odyssey', 'eow', 'mk8dx', 'aocx', 'p5r', 'w3', 'fefw', 'hwdex', 'ark'}   # oot shares totk's graphics folder (a link)
 # Graphics layers that still carry their own (older) panel: to be moved onto hud_panel.inc. Only ever remove names.
 PENDING = {'alc', 'by3', 'dread', 'kirby', 'lm3', 'mvdk', 'ori', 'ot0', 'pla', 'pokesv', 'ssbu', 'tmnt',
            'tomodachi', 'unicorn', 'wonder', 'xc3', 'xcx'}
@@ -40,7 +43,7 @@ def defines(text, name):
 
 class SharedPanel(unittest.TestCase):
     def test_the_panel_lives_in_shared(self):
-        text = PANEL.read_text()
+        text = game_text(PANEL)
         for name in OWN:
             self.assertTrue(defines(text, name), name)
 
@@ -54,7 +57,7 @@ class SharedPanel(unittest.TestCase):
         for game in sorted(UNIFIED):
             with self.subTest(game=game):
                 folder = ROOT / 'games' / game / 'third_party/d2r_gfx/gfx/nvn'
-                text = (folder / 'nvn_mtl.m').read_text()
+                text = game_text((folder / 'nvn_mtl.m'))
                 self.assertIn('#include "hud_panel.inc"', text)
                 for name in OWN:
                     self.assertFalse(defines(text, name), f'{name}: its own copy of the shared panel')
@@ -67,11 +70,11 @@ class SharedPanel(unittest.TestCase):
         layers = graphics_layers()
         for game in sorted(PENDING):
             with self.subTest(game=game):
-                self.assertNotIn('#include "hud_panel.inc"', layers[game].read_text(), 'now unified: move it to UNIFIED')
+                self.assertNotIn('#include "hud_panel.inc"', game_text(layers[game]), 'now unified: move it to UNIFIED')
 
     def test_phone_front_ends_report_the_safe_area(self):
         for game in ('totk', 'acnh'):
-            front = (ROOT / 'games' / game / 'runtime/frontend_ios.m').read_text()
+            front = game_text((ROOT / 'games' / game / 'runtime/frontend_ios.m'))
             self.assertIn('mtl_hud_safe_area(', front, game)
 
 

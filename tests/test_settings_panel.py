@@ -13,6 +13,8 @@ import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 # The shader inbox (its own project, beside this one; tests/test_shot_share.py): the 截图分享 page's pictures.
 INBOX = Path(os.environ.get('SHADER_INBOX_DIR') or ROOT.parent / 'MacNativeGamesWeb/shader-inbox')
 HAS_INBOX = bool(shutil.which('node')) and (INBOX / 'node_modules/@electric-sql/pglite').is_dir()
@@ -82,7 +84,7 @@ class OnePanel(unittest.TestCase):
     def test_odyssey_has_the_zelda_pages_but_vr(self):
         """User, Effects, 排行榜 and 截图分享 too (2026-11-17, their modules shared in shared/runtime); VR and the 1.4.3
         anti-aliasing quality rows stay the Zelda games' own."""
-        game = (ROOT / 'games/odyssey/runtime/settings_game.h').read_text()
+        game = game_text(ROOT / 'games/odyssey/runtime/settings_game.h')   # as Odyssey compiles it (unification)
         self.assertEqual(sorted(re.findall(r'#define (SETTINGS_HAS_\w+) 1', game)),
                          ['SETTINGS_HAS_BOARD', 'SETTINGS_HAS_EFFECTS', 'SETTINGS_HAS_SHOTS', 'SETTINGS_HAS_USERS'])
         self.assertIn('static void settings_effects_reset(void)', game)   # the panel's Reset to defaults calls the game's own

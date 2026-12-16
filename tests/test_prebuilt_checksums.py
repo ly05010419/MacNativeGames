@@ -29,6 +29,15 @@ class PrebuiltChecksums(unittest.TestCase):
                     self.assertEqual(words[1:], [binary.name])
                 self.assertEqual(hashlib.sha256(binary.read_bytes()).hexdigest(), words[0])
 
+    def test_a_linked_binary_has_its_digest_linked_with_it(self):
+        # A released Launcher carries signed tools: signing rewrites the .sha256 beside the file it signs, so a game that
+        # links another game's translator must link that one's .sha256 too. Persona 5 Royal had its own copy, and its
+        # runtime could not be made from any released Launcher (2026-12-15).
+        for sha_file in pinned():
+            binary = sha_file.with_name(sha_file.name[:-len('.sha256')])
+            with self.subTest(file=str(sha_file.relative_to(REPO))):
+                self.assertEqual(sha_file.resolve(), binary.resolve().with_name(binary.resolve().name + '.sha256'))
+
     def test_builds_compare_the_digest_word(self):
         # A comparison of the whole line (read_text().strip()) refuses `<digest>  <name>`.
         whole_line = re.compile(r"sha256['\"]?\)*\.read_text\(\)\.strip\(\)")

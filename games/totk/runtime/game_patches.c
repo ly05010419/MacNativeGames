@@ -540,6 +540,19 @@ int runtime_output_mode_set(int mode) {
             mode == OUTPUT_MODE_METALFX ? "MetalFX 2K" : "off (1080p)");
     return 1;
 }
+/* The settings panel's 自适应窗口分辨率 (user 2026-12-08, "画面跟着窗口大小渲染"): the canvas at the window's size (the panel
+   picks a 16:9 w x h that fits the window and the swapchain), nothing scaled after it, so MetalFX is off. Not a picture
+   mode: graphics-output.txt keeps the player's pick for when the switch is off. */
+int runtime_output_canvas_max(unsigned *w, unsigned *h) { if (!output_page) return 0; *w = output_w; *h = output_h; return 1; }
+int runtime_output_canvas_set(unsigned w, unsigned h) {
+    extern void dm_gfx_set_flag(const char *name, int value);
+    if (!output_page || w < 640 || h < 360 || w > output_w || h > output_h) return 0;
+    output_size_set(pack_size(w, h));
+    dm_gfx_set_flag("mfx_output", 0); dm_gfx_set_flag("mfx_upscale", 0);
+    out_4k_mfx = 0; dm_gfx_set_flag("mfx_target", 0);
+    fprintf(stderr, "[totk] picture: the window's size, %ux%u\n", w, h);
+    return 1;
+}
 
 /* Diagnostic (Mac): TOTK_TRAP_AT=<main offset> writes brk #0 there; the crash handler (runtime/loader.c, SIGTRAP) then prints
    the registers and the call chain at that moment, plus what TOTK_CRASH_MEM / TOTK_CRASH_HEAPFIND / TOTK_CRASH_HEAPWALK ask for,

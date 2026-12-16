@@ -354,5 +354,48 @@ class SavesTab(Base):
         self.assertIn('save_error', result)
 
 
+
+class TheNintendoSwitch2Edition(unittest.TestCase):
+    """The 蓝图 page on the NS2 Edition (user 2026-12-12: "ns2的 王国 要和ns1一样都有"): its saves are 1.4.3's format (its
+    own slots read 0x49e946, 30 entries), its history in the same GameData tables behind main+0x3c21540 (run k1-chain),
+    and it shares into Tears of the Kingdom's list, the one game the site takes."""
+    RUNTIME = REPO / 'games/totk/runtime'
+
+    def test_the_job_takes_the_edition(self):
+        from types import SimpleNamespace
+        from tools.builder_jobs import saves_blueprints
+        for game in ('totk', 'tk2'):
+            saves_blueprints._totk(SimpleNamespace(spec=SimpleNamespace(id=game)))
+        with self.assertRaises(tabs.TabError):
+            saves_blueprints._totk(SimpleNamespace(spec=SimpleNamespace(id='botw')))
+
+    def test_the_manager_of_each_build(self):
+        live = (self.RUNTIME / 'blueprint_live.h').read_text()
+        block = live[live.index('#if defined(GAME_TOTK2)'):]
+        block = block[:block.index('#endif') + 6]
+        lines = [l for l in block.splitlines() if l.startswith(('#', 'enum'))]
+        self.assertEqual(lines, ['#if defined(GAME_TOTK2)', 'enum { BL_MGR_AT = 0x3c21540 };', '#else',
+                                 'enum { BL_MGR_AT = 0x3ad66b0 };', '#endif'])
+        self.assertEqual(live.count('BL_MGR_AT ='), 2)   # one manager address per build, nowhere else
+
+    def test_page_on_and_one_shared_list(self):
+        settings = (self.RUNTIME / 'settings_game.h').read_text()
+        block = settings[settings.index('#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE'):]
+        self.assertIn('#define SETTINGS_HAS_BLUEPRINTS 1', block[:block.index('#endif')])
+        site = (self.RUNTIME / 'blueprint_site.h').read_text()
+        self.assertIn('#define BLUEPRINT_GAME "totk"', site)
+        self.assertNotIn('GAME_INBOX_ID', site)   # the Edition's inbox id (totk2) is not a blueprint game on the site
+        self.assertEqual(site.count('@BLUEPRINT_GAME'), 3)   # the list, the share, the picker
+
+    def test_scripted_runs_answer_the_dialogs(self):
+        """A game run with TOTK_BLUEPRINT_ANSWER (tests only, unset for players) gets no modal window: run k4-blueprints
+        stood at the 选择 dialog until its close timed out. The place it names, the outcome in the log."""
+        tab = (self.RUNTIME / 'blueprint_tab.h').read_text()
+        for function in ('static NSInteger blueprint_ask_alert(', 'static void blueprint_tell_alert('):
+            body = tab[tab.index(function):]
+            self.assertLess(body.index('getenv("TOTK_BLUEPRINT_ANSWER")'), body.index('NSAlert *alert=[NSAlert new]'))
+        self.assertIn('[where indexOfItemWithTag:tag]>=0?tag:NSNotFound', tab)   # a place the pop-up lacks: not imported
+
+
 if __name__ == '__main__':
     unittest.main()

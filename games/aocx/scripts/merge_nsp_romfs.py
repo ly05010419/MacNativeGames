@@ -13,12 +13,13 @@ Integrity: every block of the merged image is checked against the update's IVFC 
 the bytes taken from the base too; RSA signatures are not checked (as the other extraction scripts). Keys stay in memory.
 Writes romfs.bin and index.json (games/pla's report shape, which scripts/prepare_runtime.py reads).
 """
+import os
 import argparse
 import json
 import sys
 from pathlib import Path
 
-GAMES = Path(__file__).resolve().parents[2]
+GAMES = Path(os.path.abspath(__file__)).parents[2]
 sys.path.insert(0, str(GAMES / 'pla/scripts'))
 from pla_artifact_paths import outside_source  # noqa: E402
 from extract_exefs import (require, load_keys, container_entries, common_tickets, nca_inventory,  # noqa: E402

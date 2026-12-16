@@ -40,8 +40,7 @@ def scan(romfs, modules, jobs):
     src = corpus.Source(romfs)
     rdbs = sorted(f for f in src.files if f.endswith(('.fdata', '.file')))
     link = ('LI_C0_R.IDX', 'LD_C0_R.BIN') if {'LI_C0_R.IDX', 'LD_C0_R.BIN'} <= src.files.keys() else None
-    nintendo = sorted(f for f in src.files if f.startswith(('Shader/', 'Lib/', 'Effect/', 'Layout/'))
-                      and f.endswith(('.zs', '.bnsh', '_nvn2_shader.bin')))
+    nintendo = corpus.nintendo_files(src)
     found = []
     with concurrent.futures.ProcessPoolExecutor(jobs) as ex:
         work = [ex.submit(corpus.scan_module, m) for m in modules] + [ex.submit(corpus.scan_rdb, romfs, f) for f in rdbs]

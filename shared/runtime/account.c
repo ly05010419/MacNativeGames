@@ -1,3 +1,15 @@
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+/* Offline local user identity. Handles are validated; profile survives restarts. */
+#else
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+/* Offline local user identity. Handles are validated; profile survives restarts. */
+#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+/* Offline local user identity. Handles are validated; profile survives restarts. */
+#else
+#if defined(GAME_KIRBY)
+/* Offline local user identity. Handles are validated; profile survives restarts. */
+#else
 /* Offline local users, one save area each (fs_host.c names the save directory after the user's id). Handles are
    validated; the users survive restarts in <TOTK_PROFILE_DIR>/users.txt. The user in force is the preselected
    one, as on a console: chosen before the game starts (settings_panel.h's User page, from the next launch), and a
@@ -5,22 +17,66 @@
    shared/runtime/account.c: Tears of the Kingdom (and Breath of the Wild, Bananza, Pokopia), Ocarina of Time, Super
    Mario Odyssey and Animal Crossing link it (runtime/account.c in each); a profile from before the users keeps its
    account.uid identity as the user "Local", so its save area stays the one in use. */
+#endif
+#endif
+#endif
+#endif
 #include "runtime.h"
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+#else
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
+#if defined(GAME_KIRBY)
+#else
 #include "game_version.h"   /* GAME_ODYSSEY / GAME_ACNH: the game this link builds (game_version.h is per game) */
 void hle_signal_system_event(void *event);
 #include "users.h"
+#endif
+#endif
+#endif
+#endif
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <unistd.h>
 #include <errno.h>
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+#else
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
+#if defined(GAME_KIRBY)
+#else
 #include <dirent.h>
+#endif
+#endif
+#endif
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+#include <CoreGraphics/CoreGraphics.h>
+#include <ImageIO/ImageIO.h>
+#endif
 typedef struct{uint64_t lo,hi;} Uid;
 typedef struct{Uid uid;uint64_t token;} UserHandle;
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+static Uid local;
+#else
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+static Uid local;
+#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+static Uid local;
+#else
+#if defined(GAME_KIRBY)
+static Uid local;
+#else
 static Uid local;   /* the user this run opened with; runtime_users_choose never touches it */
 static RuntimeUser users[RUNTIME_USERS_MAX];
 static int usersCount,usersActive,externalSaveMode;   /* usersActive: the user the next launch opens with */
@@ -33,16 +89,44 @@ static char usersDir[4096];
 #else
 #define ACCOUNT_NICKNAME_BYTES 32
 #endif
+#endif
+#endif
+#endif
+#endif
 /* Canaries around the lock: an intermittent hang showed this mutex's internal words changed while nobody held it. */
 #define GUARD 0x6163636f756e7447ULL
 static struct{uint64_t pre[8];pthread_mutex_t m;uint64_t post[8];} guarded={{GUARD,GUARD,GUARD,GUARD,GUARD,GUARD,GUARD,GUARD},PTHREAD_MUTEX_INITIALIZER,{GUARD,GUARD,GUARD,GUARD,GUARD,GUARD,GUARD,GUARD}};
 #define lock_ guarded.m
 static _Atomic(uint64_t) lock_owner;
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
 static void check_guard(void){for(unsigned i=0;i<8;i++)if(guarded.pre[i]!=GUARD||guarded.post[i]!=GUARD){fprintf(stderr,"[totk] account lock guard %s[%u] overwritten: %#llx\n",guarded.pre[i]!=GUARD?"pre":"post",i,(unsigned long long)(guarded.pre[i]!=GUARD?guarded.pre[i]:guarded.post[i]));runtime_fail("host memory near the account lock was overwritten");}}
+#else
+#if defined(GAME_PSV)
+static void check_guard(void){for(unsigned i=0;i<8;i++)if(guarded.pre[i]!=GUARD||guarded.post[i]!=GUARD){fprintf(stderr,"[psv] account lock guard %s[%u] overwritten: %#llx\n",guarded.pre[i]!=GUARD?"pre":"post",i,(unsigned long long)(guarded.pre[i]!=GUARD?guarded.pre[i]:guarded.post[i]));runtime_fail("host memory near the account lock was overwritten");}}
+#else
+static void check_guard(void){for(unsigned i=0;i<8;i++)if(guarded.pre[i]!=GUARD||guarded.post[i]!=GUARD){fprintf(stderr,"[totk] account lock guard %s[%u] overwritten: %#llx\n",guarded.pre[i]!=GUARD?"pre":"post",i,(unsigned long long)(guarded.pre[i]!=GUARD?guarded.pre[i]:guarded.post[i]));runtime_fail("host memory near the account lock was overwritten");}}
+#endif
+#endif
 static void lock_acquire(void){check_guard();pthread_mutex_lock(&lock_);uint64_t t;pthread_threadid_np(NULL,&t);lock_owner=t;}
 static void lock_release(void){lock_owner=0;pthread_mutex_unlock(&lock_);check_guard();}
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
 uint64_t runtime_account_lock_owner(void){const uint32_t *w=(const uint32_t *)(const void *)&guarded;fprintf(stderr,"[totk-dump] account lock with guards @%p:",(void *)&guarded);for(unsigned i=0;i<sizeof(guarded)/4;i++)fprintf(stderr," %08x",w[i]);fputc('\n',stderr);return lock_owner;}
+#else
+#if defined(GAME_PSV)
+uint64_t runtime_account_lock_owner(void){const uint32_t *w=(const uint32_t *)(const void *)&guarded;fprintf(stderr,"[psv-dump] account lock with guards @%p:",(void *)&guarded);for(unsigned i=0;i<sizeof(guarded)/4;i++)fprintf(stderr," %08x",w[i]);fputc('\n',stderr);return lock_owner;}
+#else
+uint64_t runtime_account_lock_owner(void){const uint32_t *w=(const uint32_t *)(const void *)&guarded;fprintf(stderr,"[totk-dump] account lock with guards @%p:",(void *)&guarded);for(unsigned i=0;i<sizeof(guarded)/4;i++)fprintf(stderr," %08x",w[i]);fputc('\n',stderr);return lock_owner;}
+#endif
+#endif
 static uint64_t tokens[64],nextToken=1;
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+#else
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
+#if defined(GAME_KIRBY)
+#else
 
 static const RuntimeUser *user_of(const Uid *uid){for(int i=0;i<usersCount;i++)if(users[i].lo==uid->lo&&users[i].hi==uid->hi)return &users[i];return NULL;}
 static void hex32(char out[33],const RuntimeUser *u){snprintf(out,33,"%016llx%016llx",(unsigned long long)u->hi,(unsigned long long)u->lo);}
@@ -106,8 +190,24 @@ static int users_file_load(void){
  }
  fclose(f);return marked;
 }
+#endif
+#endif
+#endif
+#endif
 static void initialize(void){
  lock_acquire();if(local.lo||local.hi){lock_release();return;}
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+ const char *dir=getenv("TOTK_PROFILE_DIR");if(!dir)dir="user-data";
+#else
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+ const char *dir=getenv("TOTK_PROFILE_DIR");if(!dir)dir="user-data";
+#elif defined(GAME_PSV)
+ const char *dir=getenv("PSV_PROFILE_DIR");if(!dir)dir="user-data";
+#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
+#if defined(GAME_KIRBY)
+#else
 #ifdef RUNTIME_EXTERNAL_SAVE   /* runtime.h: only where fs_host.c mounts DM_SAVE; elsewhere the saves stay under their own user */
  const char *dmSave=getenv("DM_SAVE");
  if(dmSave&&*dmSave){
@@ -121,8 +221,51 @@ static void initialize(void){
  }
 #endif
  externalSaveMode=0;
+#endif
+#endif
  const char *dir=getenv("TOTK_PROFILE_DIR");if(!dir)dir="user-data";
+#endif
+#endif
  if(mkdir(dir,0700)&&errno!=EEXIST)runtime_fail("create local account directory");
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+ char path[4096];if(snprintf(path,sizeof(path),"%s/account.uid",dir)>=(int)sizeof(path))runtime_fail("local account path length");
+ int fd=open(path,O_RDWR|O_CREAT|O_NOFOLLOW,0600);if(fd<0||flock(fd,LOCK_EX))runtime_fail("open local account identity");
+ struct stat st;if(fstat(fd,&st)||!S_ISREG(st.st_mode))runtime_fail("invalid local account identity file");
+ if(st.st_size==0){do{arc4random_buf(&local,sizeof(local));}while(!local.lo&&!local.hi);if(write(fd,&local,sizeof(local))!=sizeof(local)||fsync(fd))runtime_fail("persist local account identity");}
+ else if(st.st_size!=sizeof(local)||pread(fd,&local,sizeof(local),0)!=sizeof(local)||(!local.lo&&!local.hi))runtime_fail("corrupt local account identity");
+ close(fd);lock_release();fprintf(stderr,"[totk] persistent local account initialized\n");
+#else
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+ char path[4096];if(snprintf(path,sizeof(path),"%s/account.uid",dir)>=(int)sizeof(path))runtime_fail("local account path length");
+ int fd=open(path,O_RDWR|O_CREAT|O_NOFOLLOW,0600);if(fd<0||flock(fd,LOCK_EX))runtime_fail("open local account identity");
+ struct stat st;if(fstat(fd,&st)||!S_ISREG(st.st_mode))runtime_fail("invalid local account identity file");
+ if(st.st_size==0){do{arc4random_buf(&local,sizeof(local));}while(!local.lo&&!local.hi);if(write(fd,&local,sizeof(local))!=sizeof(local)||fsync(fd))runtime_fail("persist local account identity");}
+ else if(st.st_size!=sizeof(local)||pread(fd,&local,sizeof(local),0)!=sizeof(local)||(!local.lo&&!local.hi))runtime_fail("corrupt local account identity");
+ close(fd);lock_release();fprintf(stderr,"[totk] persistent local account initialized\n");
+#elif defined(GAME_PSV)
+ char path[4096];if(snprintf(path,sizeof(path),"%s/account.uid",dir)>=(int)sizeof(path))runtime_fail("local account path length");
+ int fd=open(path,O_RDWR|O_CREAT|O_NOFOLLOW,0600);if(fd<0||flock(fd,LOCK_EX))runtime_fail("open local account identity");
+ struct stat st;if(fstat(fd,&st)||!S_ISREG(st.st_mode))runtime_fail("invalid local account identity file");
+ if(st.st_size==0){do{arc4random_buf(&local,sizeof(local));}while(!local.lo&&!local.hi);if(write(fd,&local,sizeof(local))!=sizeof(local)||fsync(fd))runtime_fail("persist local account identity");}
+ else if(st.st_size!=sizeof(local)||pread(fd,&local,sizeof(local),0)!=sizeof(local)||(!local.lo&&!local.hi))runtime_fail("corrupt local account identity");
+ close(fd);lock_release();fprintf(stderr,"[psv] persistent local account initialized\n");
+#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+ char path[4096];if(snprintf(path,sizeof(path),"%s/account.uid",dir)>=(int)sizeof(path))runtime_fail("local account path length");
+ int fd=open(path,O_RDWR|O_CREAT|O_NOFOLLOW,0600);if(fd<0||flock(fd,LOCK_EX))runtime_fail("open local account identity");
+ struct stat st;if(fstat(fd,&st)||!S_ISREG(st.st_mode))runtime_fail("invalid local account identity file");
+ if(st.st_size==0){do{arc4random_buf(&local,sizeof(local));}while(!local.lo&&!local.hi);if(write(fd,&local,sizeof(local))!=sizeof(local)||fsync(fd))runtime_fail("persist local account identity");}
+ else if(st.st_size!=sizeof(local)||pread(fd,&local,sizeof(local),0)!=sizeof(local)||(!local.lo&&!local.hi))runtime_fail("corrupt local account identity");
+ close(fd);lock_release();fprintf(stderr,"[totk] persistent local account initialized\n");
+#else
+#if defined(GAME_KIRBY)
+ char path[4096];if(snprintf(path,sizeof(path),"%s/account.uid",dir)>=(int)sizeof(path))runtime_fail("local account path length");
+ int fd=open(path,O_RDWR|O_CREAT|O_NOFOLLOW,0600);if(fd<0||flock(fd,LOCK_EX))runtime_fail("open local account identity");
+ struct stat st;if(fstat(fd,&st)||!S_ISREG(st.st_mode))runtime_fail("invalid local account identity file");
+ if(st.st_size==0){do{arc4random_buf(&local,sizeof(local));}while(!local.lo&&!local.hi);if(write(fd,&local,sizeof(local))!=sizeof(local)||fsync(fd))runtime_fail("persist local account identity");}
+ else if(st.st_size!=sizeof(local)||pread(fd,&local,sizeof(local),0)!=sizeof(local)||(!local.lo&&!local.hi))runtime_fail("corrupt local account identity");
+ close(fd);lock_release();fprintf(stderr,"[totk] persistent local account initialized\n");
+#else
  if(snprintf(usersDir,sizeof usersDir,"%s",dir)>=(int)sizeof usersDir)runtime_fail("local account path length");
  int marked=users_file_load();
  if(!usersCount){
@@ -152,15 +295,145 @@ loaded:
  local.lo=users[usersActive].lo;local.hi=users[usersActive].hi;
  lock_release();
  fprintf(stderr,"[totk] %d local user(s), \"%s\" in force\n",usersCount,users[usersActive].name);
+#endif
+#endif
+#endif
+#endif
 }
 static bool same(const Uid *uid){return uid&&uid->lo==local.lo&&uid->hi==local.hi;}
 static bool valid(const UserHandle *handle){if(!handle||!same(&handle->uid))return false;for(unsigned i=0;i<64;i++)if(tokens[i]&&tokens[i]==handle->token)return true;return false;}
 static unsigned preselected(UserHandle *out){if(!out)runtime_fail("account null user handle");initialize();lock_acquire();for(unsigned i=0;i<64;i++)if(!tokens[i]){tokens[i]=nextToken++;*out=(UserHandle){local,tokens[i]};lock_release();return 1;}lock_release();return 0;}
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+#else
+#if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#elif defined(GAME_PLA)
+/* PLA: the game opens the preselected user through the non-Try variant as well (E3); nn::Result 0 = success. */
+static uint32_t open_preselected(UserHandle *out){return preselected(out)?0:0x7c67;}
+#else
+#if defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#elif defined(GAME_ALC)
+/* OpenPreselectedUser returns an nn::Result instead of TryOpenPreselectedUser's bool; the game asserts on
+ * the failure, and the sdk-native path reads its own (empty) preselected cache, so answer from the same
+ * persistent local identity. */
+static uint32_t open_preselected(UserHandle *out){return preselected(out)?0:0x7c67;}
+#else
+#if defined(GAME_KIRBY)
+/* Odyssey calls the Result-returning variant after Initialize. The SDK variant
+   expects Switch account state that the native local-account host does not use. */
+static uint32_t open_preselected(UserHandle *out){return preselected(out)?0:0x7c67;}
+#endif
+#endif
+#endif
+#endif
 static uint32_t user_id(Uid *out,const UserHandle *handle){lock_acquire();bool ok=out&&valid(handle);if(ok)*out=local;lock_release();return ok?0:0x7c67;}
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+#else
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
+#if defined(GAME_KIRBY)
+static uint32_t last_opened_user(Uid *out){if(!out)return 0x7c67;initialize();*out=local;return 0;}
+#endif
+#endif
+#endif
+#endif
 static void close_user(const UserHandle *handle){lock_acquire();if(!valid(handle))runtime_fail("invalid local account handle close");for(unsigned i=0;i<64;i++)if(tokens[i]==handle->token){tokens[i]=0;break;}lock_release();}
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+static uint32_t existence(unsigned char *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();*out=same(uid);return 0;}
+static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!same(uid))return 0x7c67;memset(out,0,33);memcpy(out,"Local",5);return 0;}
+/* The one local user is the only qualified user, the selector picks it, and it has no network service account. */
+#define NSA_UNAVAILABLE (124u|(280u<<9))
+static uint32_t qualified_users(int *count,Uid *out,int max){if(!count)return 0x7c67;initialize();*count=max>0&&out?1:0;if(*count)out[0]=local;return 0;}
+static uint32_t user_count(int *out){if(!out)return 0x7c67;initialize();*out=1;return 0;}
+static uint32_t open_user(UserHandle *out,const Uid *uid){if(!out)runtime_fail("account null user handle");initialize();if(!same(uid))return 0x7c67;lock_acquire();for(unsigned i=0;i<64;i++)if(!tokens[i]){tokens[i]=nextToken++;*out=(UserHandle){local,tokens[i]};lock_release();return 0;}lock_release();return 0x7c67;}
+static uint32_t select_user(Uid *out,const void *settings){(void)settings;if(!out)return 0x7c67;initialize();*out=local;return 0;}
+static uint32_t nsa_available(unsigned char *out,const UserHandle *handle){if(!out)return 0x7c67;lock_acquire();bool ok=valid(handle);lock_release();*out=0;return ok?0:0x7c67;}
+static uint32_t nsa_unavailable(void){return NSA_UNAVAILABLE;}
+/* The console's profile image is a 256x256 JPEG; the local user's is a plain one, made once (under the account lock). */
+static CFMutableDataRef jpeg;
+static CFMutableDataRef make_profile_jpeg(void){
+ CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();CGContextRef c=CGBitmapContextCreate(NULL,256,256,8,0,cs,kCGImageAlphaNoneSkipLast);
+ CGContextSetRGBFillColor(c,0.85,0.15,0.15,1);CGContextFillRect(c,CGRectMake(0,0,256,256));CGImageRef img=CGBitmapContextCreateImage(c);
+ CFMutableDataRef d=CFDataCreateMutable(NULL,0);CGImageDestinationRef dst=CGImageDestinationCreateWithData(d,CFSTR("public.jpeg"),1,NULL);
+ bool ok=img&&dst;if(ok){CGImageDestinationAddImage(dst,img,NULL);ok=CGImageDestinationFinalize(dst);}
+ if(dst)CFRelease(dst);if(img)CGImageRelease(img);CGContextRelease(c);CGColorSpaceRelease(cs);if(!ok){CFRelease(d);d=NULL;}
+ return d;
+}
+static uint32_t profile_image(uint64_t *size,void *out,uint64_t capacity,const Uid *uid){
+ initialize();if(!size||!same(uid))return 0x7c67;lock_acquire();if(!jpeg)jpeg=make_profile_jpeg();lock_release();if(!jpeg)runtime_fail("local profile image");
+ uint64_t n=(uint64_t)CFDataGetLength(jpeg);*size=n;if(out)memcpy(out,CFDataGetBytePtr(jpeg),n<capacity?n:capacity);return 0;
+}
+#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+static uint32_t existence(unsigned char *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();*out=same(uid);return 0;}
+static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!same(uid))return 0x7c67;memset(out,0,33);memcpy(out,"Local",5);return 0;}
+#else
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT)
+static uint32_t existence(unsigned char *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();*out=same(uid);return 0;}
+static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!same(uid))return 0x7c67;memset(out,0,33);memcpy(out,"Local",5);return 0;}
+#elif defined(GAME_PSV) || defined(GAME_XC3)
+static uint32_t existence(unsigned char *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();*out=same(uid);return 0;}
+static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!same(uid))return 0x7c67;memset(out,0,33);memcpy(out,"Local",5);return 0;}
+/* ListAllUsers (Xenoblade Chronicles 3): the one local account. */
+static uint32_t list_all_users(int *count,Uid *out,int max){if(!count||(max>0&&!out))return 0x7c67;initialize();*count=max>0;if(max>0)out[0]=local;return 0;}
+#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+static uint32_t existence(unsigned char *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();*out=same(uid);return 0;}
+static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!same(uid))return 0x7c67;memset(out,0,33);memcpy(out,"Local",5);return 0;}
+#else
+#if defined(GAME_KIRBY)
+static uint32_t existence(unsigned char *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();*out=same(uid);return 0;}
+static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!same(uid))return 0x7c67;memset(out,0,33);memcpy(out,"Local",5);return 0;}
+static int query_play_stats_uid(void *out, const void *uid, const uint64_t *app_id, int count) {
+    (void)uid; (void)app_id;
+    if (out && count > 0) memset(out, 0, (size_t)count * 16);
+    return count > 0 ? count : 0;
+}
+static int query_play_stats(void *out, const uint64_t *app_id, int count) {
+    (void)app_id;
+    if (out && count > 0) memset(out, 0, (size_t)count * 16);
+    return count > 0 ? count : 0;
+}
+#else
 static uint32_t existence(unsigned char *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();lock_acquire();*out=user_of(uid)!=NULL;lock_release();return 0;}
 static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!uid)return 0x7c67;lock_acquire();const RuntimeUser *u=user_of(uid);if(u){memset(out,0,ACCOUNT_NICKNAME_BYTES);memcpy(out,u->name,strlen(u->name));}lock_release();return u?0:0x7c67;}
+#endif
+#endif
+#endif
+#endif
 void runtime_account_uid(uint64_t out[2]){initialize();out[0]=local.lo;out[1]=local.hi;}
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+#if defined(GAME_BOTW) || defined(WONDER_V121)
+/* SDK 7 (Breath of the Wild 1.6.0, botw.md) opens the preselected user with the aborting variant and lists the users. */
+static void open_preselected(UserHandle *out){if(!preselected(out))runtime_fail("open preselected user");}
+static uint32_t list_users(int *count,Uid *out,int max){initialize();if(!count||(max>0&&!out))return 0x7c67;*count=0;if(max>0){out[0]=local;*count=1;}return 0;}
+/* SDK 20.5 (1.9.0) and Super Mario Bros. Wonder 1.2.1 take the users the system opened at launch instead: the one local user. */
+static uint32_t pop_open_users(int *count,UserHandle *out,int max){if(!count||(max>0&&!out))return 0x7c67;*count=0;if(max>0){open_preselected(&out[0]);*count=1;}return 0;}
+#endif
+#elif defined(GAME_LM3) || defined(GAME_ORI)
+/* SDK 7.3.2 user enumeration and selection: one local user, selected without the applet. */
+static uint32_t user_count(int *out){if(!out)return 0x7c67;initialize();*out=1;return 0;}
+static uint32_t list_users(int *count,Uid *out,int max){if(!count||(max>0&&!out))return 0x7c67;initialize();*count=max>0;if(max>0)out[0]=local;return 0;}
+static uint32_t last_opened(Uid *out){if(!out)return 0x7c67;initialize();*out=local;return 0;}
+static uint32_t open_user(UserHandle *out,const Uid *uid){if(!out||!same(uid))return 0x7c67;return preselected(out)?0:0x7c67;}
+static uint32_t select_user(Uid *out,const void *settings){(void)settings;return last_opened(out);}
+#elif defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+#else
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_XC3)
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+/* SDK 7 (Breath of the Wild 1.6.0, botw.md) opens the preselected user with the aborting variant and lists the users. */
+static void open_preselected(UserHandle *out){if(!preselected(out))runtime_fail("open preselected user");}
+static uint32_t list_users(int *count,Uid *out,int max){initialize();if(!count||(max>0&&!out))return 0x7c67;*count=0;if(max>0){out[0]=local;*count=1;}return 0;}
+/* Super Mario Odyssey 1.4.1 asks for the last opened user right after nnMain's start (main+0x74c0e4); the SDK's own
+   version reads the account service object the host never creates. The one local user is always the last opened. */
+static uint32_t last_opened(Uid *out){initialize();if(!out)return 0x7c67;*out=local;return 0;}
+/* SDK 20.5 (1.9.0) takes the users the system opened at launch instead: the one local user. */
+static uint32_t pop_open_users(int *count,UserHandle *out,int max){if(!count||(max>0&&!out))return 0x7c67;*count=0;if(max>0){open_preselected(&out[0]);*count=1;}return 0;}
+#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
+#if defined(GAME_KIRBY)
+#else
 
 /* ---------- the settings panel's User page (runtime/users.h) ---------- */
 int runtime_users_get(RuntimeUser *out,int max){
@@ -202,7 +475,7 @@ int runtime_users_choose(int index){
    game plays as can be opened. */
 static uint32_t open_user(UserHandle *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();lock_acquire();int mine=uid->lo==local.lo&&uid->hi==local.hi;lock_release();return mine&&preselected(out)?0:0x7c67;}
 #endif
-#if defined(GAME_BOTW) || defined(GAME_MK8DX)
+#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_MK8DX)
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md) opens the preselected user with the aborting variant and lists the users.
    A launched game plays as the one preselected user, so the list answers with that one, however many users the Mac has.
    SDK 4.4 (Mario Kart 8 Deluxe, games/mk8dx) does the same, and opens a listed user by its id (OpenUser): only the user
@@ -246,12 +519,105 @@ static int query_play_stats(void *out,const uint64_t *app_id,int count){
  (void)app_id;if(out&&count>0)memset(out,0,(size_t)count*16);return count>0?count:0;
 }
 #endif
-#if defined(GAME_ODYSSEY) || defined(GAME_ACNH)
+#if defined(GAME_ODYSSEY) || defined(GAME_ACNH) || defined(GAME_HWDEX)
 /* Super Mario Odyssey and Animal Crossing open the preselected user with the Result-returning variant after
-   Initialize; the SDK's own variant expects Switch account state this host does not keep. */
+   Initialize; the SDK's own variant expects Switch account state this host does not keep.
+   Hyrule Warriors: Definitive Edition (SDK 3.5.1, games/hwdex) is the same case, and its own code says why: its
+   nn::account::OpenPreselectedUser (sdk+0xabed8, 184 bytes) reads the preselected Uid out of its account-state block
+   at 0x933530/0x933538 and, finding both halves zero -- nothing fills them without the account service this host does
+   not run -- branches to +0xabf78 and aborts (that abort's return address, 0xabf90, is the first byte of CloseUser,
+   which is why a frame walk blames CloseUser for it). Its success path returns a Result in w0 and stores the Uid at
+   the handle's +0 and +8 with an account object pointer at +0x10, so the Result-returning variant is the right one.
+   Nothing in this game dereferences that +0x10: main imports exactly three account symbols -- Initialize,
+   OpenPreselectedUser and GetUserId -- and the last is answered here too, so the handle only ever travels between
+   this file's own functions, where it is {Uid, token}. */
 static uint32_t open_preselected_result(UserHandle *out){return preselected(out)?0:0x7c67;}
 #endif
+#endif
+#endif
+#endif
+#endif
 void *runtime_account_override(const char *name){
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+ static const struct{const char *name;void *fn;} entries[]={
+ {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
+ {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
+ {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname},
+ {"_ZN2nn7account18ListQualifiedUsersEPiPNS0_3UidEi",qualified_users},{"_ZN2nn7account12GetUserCountEPi",user_count},
+ {"_ZN2nn7account8OpenUserEPNS0_10UserHandleERKNS0_3UidE",open_user},{"_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE",select_user},
+ {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",nsa_available},
+ {"_ZN2nn7account16LoadProfileImageEPmPvmRKNS0_3UidE",profile_image},
+ {"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE",nsa_unavailable},
+ {"_ZN2nn7account26GetNetworkServiceAccountIdEPNS0_23NetworkServiceAccountIdERKNS0_10UserHandleE",nsa_unavailable},
+ {"_ZN2nn7account44EnsureNetworkServiceAccountIdTokenCacheAsyncEPNS0_12AsyncContextERKNS0_10UserHandleE",nsa_unavailable},
+ {"_ZN2nn7account37LoadNetworkServiceAccountIdTokenCacheEPmPcmRKNS0_10UserHandleE",nsa_unavailable}
+#if defined(GAME_BOTW) || defined(WONDER_V121)
+ ,{"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected},{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",list_users}
+ ,{"_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi",pop_open_users}
+#endif
+ };
+#elif defined(GAME_LM3) || defined(GAME_ORI)
+ static const struct{const char *name;void *fn;} entries[]={
+ {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
+ {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
+ {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname},
+ {"_ZN2nn7account12GetUserCountEPi",user_count},{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",list_users},
+ {"_ZN2nn7account17GetLastOpenedUserEPNS0_3UidE",last_opened},{"_ZN2nn7account8OpenUserEPNS0_10UserHandleERKNS0_3UidE",open_user},
+ {"_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE",select_user}};
+#elif defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+ static const struct{const char *name;void *fn;} entries[]={
+ {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
+ {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
+ {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}};
+#else
+#if defined(GAME_OT0)
+ static const struct{const char *name;void *fn;} entries[]={
+ {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
+ {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
+ {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}};
+#elif defined(GAME_PSV) || defined(GAME_XC3)
+ static const struct{const char *name;void *fn;} entries[]={
+ {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
+ {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
+ {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname},
+ {"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",list_all_users}};
+#elif defined(GAME_PLA)
+ static const struct{const char *name;void *fn;} entries[]={
+ {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
+ {"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected}, {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
+ {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}};
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+ static const struct{const char *name;void *fn;} entries[]={
+ {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
+ {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
+ {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}
+ ,{"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected},{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",list_users}
+ ,{"_ZN2nn7account17GetLastOpenedUserEPNS0_3UidE",last_opened}
+ ,{"_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi",pop_open_users}
+ };
+#else
+#if defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+ static const struct{const char *name;void *fn;} entries[]={
+ {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
+ {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
+ {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}};
+#elif defined(GAME_ALC)
+ static const struct{const char *name;void *fn;} entries[]={
+ {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
+ {"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected},
+ {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
+ {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}};
+#else
+#if defined(GAME_KIRBY)
+ static const struct{const char *name;void *fn;} entries[]={
+ {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
+ {"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected},
+ {"_ZN2nn7account17GetLastOpenedUserEPNS0_3UidE",last_opened_user},
+ {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
+ {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname},
+ {"_ZN2nn3pdm30QueryApplicationPlayStatisticsEPNS0_25ApplicationPlayStatisticsERKNS_7account3UidEPKNS_13ApplicationIdEi",query_play_stats_uid},
+ {"_ZN2nn3pdm30QueryApplicationPlayStatisticsEPNS0_25ApplicationPlayStatisticsEPKNS_13ApplicationIdEi",query_play_stats}};
+#else
 #ifdef GAME_ODYSSEY
 /* Super Mario Odyssey (games/odyssey, linked here since 2026-11-17) keeps the entries its single-user account.c had: its SDK
    is statically linked, so every entry below replaces game code, and the network-service and AsyncContext ones the other
@@ -284,12 +650,15 @@ void *runtime_account_override(const char *name){
  {"_ZN2nn7account29LoadCachedNintendoAccountInfoEPNS0_25CachedNintendoAccountInfoERKNS0_10UserHandleEPvm",no_nintendo_account},
  {"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE",no_nintendo_account},
  {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",nsa_available},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}
-#if defined(GAME_BOTW) || defined(GAME_MK8DX)
+#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_MK8DX)
  ,{"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected},{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",list_users}
  ,{"_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi",pop_open_users}
 #endif
 #if defined(GAME_MK8DX) || defined(GAME_W3) || defined(GAME_ACNH)   /* The Witcher 3 opens the user it was given (main+0x1619ac) */
  ,{"_ZN2nn7account8OpenUserEPNS0_10UserHandleERKNS0_3UidE",open_user}
+#endif
+#if defined(GAME_HWDEX)   /* SDK 3.5.1 (games/hwdex): the Result-returning variant, for the reason above */
+ ,{"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected_result}
 #endif
 #if defined(GAME_ACNH)
  ,{"_ZN2nn7account12GetUserCountEPi",user_count},{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",list_all_users}
@@ -300,6 +669,10 @@ void *runtime_account_override(const char *name){
  ,{"_ZN2nn3pdm30QueryApplicationPlayStatisticsEPNS0_25ApplicationPlayStatisticsEPKNS_13ApplicationIdEi",query_play_stats}
 #endif
  };
+#endif
+#endif
+#endif
+#endif
 #endif
  for(unsigned i=0;i<sizeof(entries)/sizeof(*entries);i++)if(!strcmp(name,entries[i].name))return entries[i].fn;return NULL;
 }

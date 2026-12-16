@@ -21,7 +21,13 @@ from tools.builder_jobs.events import Emitter
 from tools.builder_jobs.text import t
 
 LOGS = Path.home() / 'Library/Logs/MacNativeGames'   # tests replace it with a temporary folder
-_FULL_OUTPUT = re.compile(r'full output: (\S.*\.log)')
+# The log a failure names, which its error report carries as the failed step's (build_errors.report, error_reports.
+# whole_build_log): build_app.py's and the ports' "full output: <log>", and Ocarina of Time's and Fortune's Weave's "the
+# reason is in <log>" and "see <log>" (games/oot/build.py, games/fefw/build.py). Only "full output:" was read until
+# 2026-12-14: the site's report 114, an M5 whose Metal compiler failed on two compute pipelines, came with the Launcher's
+# log alone and the reason stayed in the player's compute-pipelines.log. A path may hold spaces ("…/The Legend of Zelda
+# Ocarina of Time/build/oot/logs/…"): it ends at the first ".log" that no letter, digit or "-" follows.
+_FULL_OUTPUT = re.compile(r'(?:full output: |the reason is in |see )([/~][^\n]*?\.log)(?![\w-])')
 _COUNT = re.compile(r'(?<![\d/.])(\d{1,9}) ?/ ?(\d{1,9})(?![\d/.])')   # 'prepared 16590/25787' in a step's log
 
 
@@ -40,6 +46,9 @@ PORTS = ('xc3', 'kirby', 'mvdk', 'wonder',
 # The games whose build reads no fonts at all, so none is passed: TMNT (after PR #2125), Octopath Traveler 0 (no fonts
 # step) and Persona 5 Royal (app/launcher.c asks for no system font; its build.py says the fonts given are not used)
 NO_FONTS_PASSED = ('tmnt', 'ot0', 'p5r', 'ark')
+# The games built by their own games/<game>/build.py: those with an update without game files (update_runtime.py
+# standalone_game: Mario Kart 8 Deluxe since 2026-12-09, as Odyssey) and the ports above, which have none
+OWN_BUILDS = ('dread', 'tmnt', 'acnh', 'eow', 'odyssey', 'mk8dx', *PORTS)
 
 
 def express_plan(app, python=sys.executable, work=None, quick=False):
@@ -59,6 +68,15 @@ def same_version(plan, update_plan):
         return False
     if plan['game'] in ('oot', 'fefw'):   # one version is built (131072), checked by the build itself
         return True
+    # The Switch 2 games of build_app.py's NS2 table (Bananza, Pokopia, the Nintendo Switch 2 Edition of Tears of the
+    # Kingdom; their game is the table's version, repo.game_of_title) are built of one update each, the one the table
+    # pins (unchanged since each was added; changing one in place would need this revisited). Their plan carries no
+    # update_version, so the comparison below took 0 against Bananza's 458752 and Pokopia's 655360: their files beside an
+    # installed app were built again in full instead of an express update (until 2026-12-11). Files that hold the pinned
+    # update are the app's version; a dump folder of another one takes the full build, which refuses it (main_ns2).
+    ns2 = {g['version']: g for g in repo.build_app().NS2.values()}
+    if plan['game'] in ns2:
+        return bool(plan.get('base')) and repo.build_app().ns2_holds_update(Path(plan['base']), ns2[plan['game']]['update'])
     if plan['game'] == 'tmnt':
         return update_plan.get('version') == 'v0' and not plan.get('update')
     if plan['game'] == 'dread':
@@ -70,6 +88,8 @@ def same_version(plan, update_plan):
         return False
     if plan['game'] == 'eow':   # one version is built (1.1.0)
         return plan.get('update_version') == 196608
+    if plan['game'] == 'mk8dx':   # one version is built (4.0.1: games/mk8dx/assets/expected-4.0.1.json version_raw)
+        return plan.get('update_version') == 1507328
     if plan['game'] == 'acnh':   # update_runtime.plan: 'v<update version>' of the app
         return plan.get('update') is not None and update_plan.get('version') == f'v{plan.get("update_version")}'
     app_version = repo.build_app().VERSIONS.get(update_plan.get('version') or '', {}).get('version')
@@ -138,7 +158,7 @@ def command(request, python=sys.executable):
             return (repo.UPDATE_RUNTIME, [str(out)] + (['--seed'] if up['kind'] == 'fast' else []), Path(up['work']), out,
                     up['kind'], plan['game'])
     argv = [plan['base']]
-    if plan.get('keys') and plan['game'] in ('totk', 'botw', 'dread', 'tmnt', 'acnh', 'eow', 'odyssey', *PORTS):
+    if plan.get('keys') and plan['game'] in ('totk', 'botw', 'dread', 'tmnt', 'acnh', 'eow', 'odyssey', 'mk8dx', *PORTS):
         argv += ['-k', plan['keys']]
     if plan.get('update'):
         argv += ['--update', plan['update']]
@@ -149,7 +169,7 @@ def command(request, python=sys.executable):
     elif plan.get('fonts') and plan['game'] not in NO_FONTS_PASSED:
         argv += ['--shared-fonts', plan['fonts']]
     argv += ['--work', str(work), '-o', str(out)]
-    script = repo.REPO/f'games/{plan["game"]}/build.py' if plan['game'] in ('dread', 'tmnt', 'acnh', 'eow', 'odyssey', *PORTS) else repo.BUILD_APP
+    script = repo.REPO/f'games/{plan["game"]}/build.py' if plan['game'] in OWN_BUILDS else repo.BUILD_APP
     return script, argv, work, out, 'full', plan['game']
 
 
@@ -224,6 +244,48 @@ def job_env(request, game):
     return env
 
 
+def compiles_here(request, kind, game):
+    """A Mac build or update of a game the release's programs do not cover (classify.PREBUILT_GAMES): its runtime is
+    compiled on this Mac with the developer tools. Ocarina of Time's shaders and mods and an iPhone build are not."""
+    from tools.builder_jobs import classify
+    return (kind in ('full', 'express', 'fast') and bool(game) and game not in classify.PREBUILT_GAMES
+            and (request.get('platform') or 'macos') == 'macos')
+
+
+def with_build_sdk(env, game, emit):
+    """The build's environment once its developer tools are checked, before it starts (checks.build_sdk): refused at
+    once without them or without a macOS 26 SDK, not minutes later at the compile (2026-12-14, a player's Mario Kart 8
+    Deluxe build); with DEVELOPER_DIR when the folder xcode-select names has an older SDK and Xcode's or the command line
+    tools' has 26, with SDKROOT when only `xcrun --sdk macosx` names the SDK (tools/macos_sdk.py)."""
+    from tools.builder_jobs import checks, classify
+    if classify.no_developer_tools():   # read from the files: xcrun would open Apple's install dialog
+        raise Refused(classify.needs_developer_tools(game))
+    changes, problem = checks.build_sdk(env)
+    if problem:
+        raise Refused(problem)
+    if changes:
+        using = ', '.join(f'{name}={value}' for name, value in changes.items())
+        emit('log', text=t(f'the developer tools xcode-select names do not give a macOS SDK with Metal 4 by themselves: '
+                           f'this build uses {using}', f'xcode-select 选的开发工具自己给不出带 Metal 4 的 macOS SDK：这次打包用 {using}'))
+        env = {**env, **changes}
+    return env
+
+
+# The jobs that write into a work folder and sign an app: what their folders' disks must do is tried first (check_folders)
+FOLDER_KINDS = ('full', 'express', 'fast', 'shaders', 'mod-install')
+
+
+def check_folders(work, out):
+    """Refused before the build starts when the disk of its work folder or of its app's folder cannot do what the build
+    does there (tools/folder_check.py: hard links, extended attributes kept with the file). Three Breath of the Wild
+    builds of 2026-12-14 on an exFAT disk (reports 64-66) stopped a minute into the shader seed with "OSError: [Errno 45]
+    Operation not supported", and an app signed on such a disk does not verify."""
+    from tools import folder_check
+    found = folder_check.problems(work, out)
+    if found:
+        raise Refused('\n'.join(t(*p) for p in found))
+
+
 def with_open_fonts(argv, emit, make=None):
     """用开源字体 (user 2026-11-18): the build's arguments with --shared-fonts <the open-source Noto fonts of
     tools/deps/open_fonts.py>, made once per Mac, as Ocarina of Time takes them (games/oot/build.py prepare_fonts). Every
@@ -246,7 +308,11 @@ def with_open_fonts(argv, emit, make=None):
 
 def run(request, emit, history_dir, python=sys.executable, script=None, record=None):
     chosen, argv, work, out, kind, game = command(request, python)
+    if script is None and kind in FOLDER_KINDS:   # a real build (tests pass a script of their own)
+        check_folders(work, out)
     env = job_env(request, game)
+    if script is None and compiles_here(request, kind, game):   # a real build (tests pass a script of their own)
+        env = with_build_sdk(env, game, emit)
     if record is not None:   # the shared record names the job for a window that did not start it (shared.py)
         shared.describe(record, game=game, app=str(out), kind=kind)
     home = Path(os.environ.get('MNG_HOME') or Path.home())
@@ -332,6 +398,10 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
     error, failed_log = [], None
     try:
         with keep.open('w') as log:
+            # the kind of disk each folder is on, first: a failed build's report sends this log (tools/folder_check.py disks)
+            from tools import folder_check
+            log.write(f'[launcher] {folder_check.disks(work, out)}\n')
+            log.flush()
             for line in proc.stdout:
                 log.write(line)
                 log.flush()
@@ -342,7 +412,7 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
                 elif isinstance(event, parse.Failure) or error:
                     error.append(event.text if isinstance(event, parse.Failure) else line.rstrip('\n'))
                     found = _FULL_OUTPUT.search(line)
-                    failed_log = failed_log or (found and found.group(1))
+                    failed_log = failed_log or (found and os.path.expanduser(found.group(1)))
                 else:
                     emit('log', text=getattr(event, 'text', line.rstrip('\n')))
         code = proc.wait()
@@ -369,8 +439,18 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
     message = error[0] if error else (t(f'the build was cancelled (exit {code})', f'打包已停止（退出码 {code}）')
                                       if cancelled.is_set() else
                                       t(f'{Path(script).name} stopped (exit {code})', f'{Path(script).name} 停下了（退出码 {code}）'))
-    emit('done', ok=False, cancelled=cancelled.is_set(), message=message, detail='\n'.join(error[1:])[-6000:],
-         step_log=failed_log, log=str(keep), elapsed=round(end - start),
+    detail = '\n'.join(error[1:])[-6000:]
+    # the error report with the build's whole log, unless turned off (build_errors.py, error_reports.py; user
+    # 2026-12-13): saved to ~/Library/Logs/MacNativeGames/build-errors, then sent; not a cancel, not a test's script
+    reported = False
+    if real_build and not cancelled.is_set():
+        from tools.builder_jobs import build_errors, error_reports
+        fields = build_errors.report(game=game, kind=kind, message=message, detail=detail, step_log=failed_log,
+                                     build_log=keep, work=work, source=os.environ.get('MNG_JOB_SOURCE'))
+        saved = fields and error_reports.queue_build(fields, error_reports.whole_build_log(failed_log, keep, start))
+        reported = bool(saved) and error_reports.start_sending()
+    emit('done', ok=False, cancelled=cancelled.is_set(), message=message, detail=detail,
+         step_log=failed_log, log=str(keep), elapsed=round(end - start), reported=reported,
          note=mods_note(game, out, False, '\n'.join(error)) if kind == 'full' else '')
     return code or 1
 

@@ -15,6 +15,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 HERE = Path(__file__).resolve().parents[1]
 ROOT = HERE.parents[1]
@@ -34,7 +36,7 @@ class MiiAndCache(unittest.TestCase):
             aoc.mkdir()
             (aoc / 'contents.dat').write_bytes(bytes(4096))
             (aoc / 'version.txt').write_bytes(b'10002')
-            subprocess.run(['xcrun', 'clang', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-DMII_HOST_TEST',
+            subprocess.run(['xcrun', 'clang', *game_define('mk8dx'), '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-DMII_HOST_TEST',
                             str(HERE / 'tests/mii_probe.c'), str(HERE / 'runtime/mii_host.c'), '-o', str(exe)], check=True)
             out = subprocess.run([str(exe), str(aoc)], capture_output=True, text=True)
             self.assertEqual(out.returncode, 0, out.stderr)
@@ -53,7 +55,7 @@ class MoviePacing(unittest.TestCase):
             self.skipTest('libvpx from tools/deps is not built on this Mac')
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / 'movie_pace_probe'
-            subprocess.run(['xcrun', 'clang', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', f'-I{HERE}/runtime', f'-I{prefix}/include',
+            subprocess.run(['xcrun', 'clang', *game_define('mk8dx'), '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', f'-I{HERE}/runtime', f'-I{prefix}/include',
                             str(ROOT / 'tests/movie_pace_probe.c'), str(HERE / 'runtime/movie_host.c'), str(prefix / 'lib/libvpx.a'),
                             '-framework', 'VideoToolbox', '-framework', 'CoreMedia', '-framework', 'CoreVideo',
                             '-framework', 'CoreFoundation', '-o', str(exe)], check=True)
@@ -123,8 +125,11 @@ class ZeldaLine(unittest.TestCase):
 
     def test_runtime_links_the_shared_files_odyssey_links(self):
         ody = ROOT / 'games/odyssey/runtime'
+        # fs_host.c: Odyssey's became a link on 2026-12-10 (byte-identical in several games, tests/test_no_copied_code.py);
+        # Mario Kart 8 Deluxe's is its own version (device save data, read-only add-on / system folders), to be merged
+        # into the shared one behind GAME_MK8DX (unification step 2)
         for f in ody.iterdir():
-            if f.is_symlink() and 'shared/runtime' in str(f.readlink()) and f.name != 'threads.c':
+            if f.is_symlink() and 'shared/runtime' in str(f.readlink()) and f.name not in ('threads.c', 'fs_host.c'):
                 mine = HERE / 'runtime' / f.name
                 self.assertTrue(mine.is_symlink() and mine.resolve() == f.resolve(), f.name)
         self.assertEqual((HERE / 'runtime/offline_host.c').resolve(), (ROOT / 'shared/runtime/offline_host.c').resolve())

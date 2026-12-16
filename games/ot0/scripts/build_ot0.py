@@ -16,8 +16,12 @@ import versions
 if str(OT0.parents[1]) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(OT0.parents[1]))
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
+from tools.port_app import bundle, game_data  # noqa: E402  the app's signing and its GameData bundle
+from tools.port_app.digests import Digests  # noqa: E402  the RomFS image's digest, read once while unchanged
 
 APP_NAME = 'Octopath Traveler 0'
+BUNDLE_ID = 'org.macnativegames.ot0'   # Makefile app: CFBundleIdentifier
+VERIFIED = 'build/verified-inputs.json'   # the digest record (tools/port_app/digests.py)
 MODULES = ('sdk', 'subsdk0', 'main')
 REWRITE_FILES = ('patched.bin', 'fixups.tsv', 'gates.tsv', 'cuts.tsv', 'obs.tsv', 'params.tsv', 'sites.tsv')
 DEPS = ('opus', 'libvpx')   # linked statically by the Makefile (tools/deps)
@@ -173,18 +177,24 @@ def code(py, update, keys, work, logs):
     return version
 
 
-def romfs_matches(romfs, version):
+def romfs_matches(romfs, version, digests):
+    """The merged image is the pinned one: its index's and its own SHA-256, the image read only when it is not the file
+    the digest record (digests) names, as Tears of the Kingdom's packaging keeps the digests of its verified game files
+    (it was read whole at every build)."""
     pinned = versions.expected(version)['romfs']
     image, index = romfs / 'romfs.bin', romfs / 'index.json'
     if not image.is_file() or not index.is_file() or image.stat().st_size != pinned['size']:
         return False
     report = json.loads(index.read_text())
-    return report.get('status') == 'pass' and report.get('romfs_sha256') == pinned['sha256'] and sha256(image) == pinned['sha256']
+    return (report.get('status') == 'pass' and report.get('romfs_sha256') == pinned['sha256']
+            and digests.sha256(image) == pinned['sha256'])
 
 
 def data(py, game, update, keys, work, version, logs):
     romfs = work / f'extracted/{version}/romfs'
-    if romfs_matches(romfs, version):
+    digests = Digests(work / VERIFIED)
+    if romfs_matches(romfs, version, digests):
+        digests.save()
         return
     shutil.rmtree(romfs, ignore_errors=True)
     need = versions.expected(version)['romfs']['size'] + HEADROOM
@@ -193,8 +203,9 @@ def data(py, game, update, keys, work, version, logs):
                          f'{need / 2**30:.0f} GB free in {existing(work)}')
     say('2/5 data: merging the RomFS with the update and verifying it')
     run([py, 'scripts/merge_romfs.py', game, update, '--keys', keys, '--work', work], logs / 'merge_romfs.log')
-    if not romfs_matches(romfs, version):
+    if not romfs_matches(romfs, version, digests):
         raise BuildError(f'the merged RomFS does not match assets/{versions.FILES[version]}; see {logs / "merge_romfs.log"}')
+    digests.save()
 
 
 def rewrite_hashes(rewritten, module):
@@ -261,10 +272,20 @@ def main(argv):
         # what made the app, as build_app.record_update_source writes it (MNGSourceRepo, MNGWorkFolder, MNGBuildPython):
         # a rebuild without --work (MNG Launcher, build_app.default_work) reuses this work folder
         record = [f'MNG_REPO={OT0.parents[1]}', f'MNG_WORK={work.resolve()}', f'MNG_PYTHON={sys.executable}']
-        run([*make, 'app', f'APP={app}', f'GAME={update}', f'KEYS={keys}', *record], logs / 'app.log')
-    except BuildError as error:
+        run([*make, 'app', f'APP={app}', f'GAME={update}', f'KEYS={keys}', 'SIGN=0', *record], logs / 'app.log')
+        # The RomFS image as Tears of the Kingdom's app carries it (build_app.data_bundle; user 2026-12-09: "统一 以后 不要问我
+        # 必须和 塞尔达 统一！！！"): a bundle of its own, Contents/Helpers/GameData-<version>.bundle, signed once in the work
+        # folder and kept while the image is the same; make app's clone gives way to a link to it, and the app's seal
+        # records only the bundle's signature, so a packaging no longer hashes the image (tools/port_app/game_data.py)
+        pin = versions.expected(version)
+        game_data.carry(app, work / f'extracted/{version}/romfs',
+                        app / f'Contents/Resources/game/extracted/{version}/romfs/romfs.bin', pin['display_version'],
+                        BUNDLE_ID, work, pin['romfs'])
+        bundle.sign(app, BUNDLE_ID, deep=False)
+    except (BuildError, ValueError, OSError, subprocess.CalledProcessError) as error:   # the bundle's and the signing's too
         shutil.rmtree(app, ignore_errors=True)
-        raise BuildError(f'{error}\nthe unfinished app was removed') from None
+        detail = (getattr(error, 'stderr', None) or '').strip()
+        raise BuildError(f'{error}{chr(10) + detail if detail else ""}\nthe unfinished app was removed') from None
     say(f'done in {elapsed(time.time() - t0)}: {app} ({versions.expected(version)["display_version"]})')
 
 

@@ -86,6 +86,18 @@ TEXT = {
                     'naming the patch, when one changes code this app patches itself.',
                     '有给 1.1.1 的代码补丁：打开“代码合进下次打包”，再打包才会合进去；它要是改到 App 自己也改的代码，'
                     '游戏启动时会停下并说明是哪个补丁。'),
+    # The Nintendo Switch 2 Edition (2026-12-13): its dump holds the update; a full build merges the code switched on
+    # (build_app.step_code_ns2, as 1.4.3's), an express update keeps the app's code. Its main is not the Switch 1 game's.
+    'code_line.tk2': ('Code switched on: {names}. The next full build on the Build page merges it (an express update '
+                      'does not).', '打开了代码的模组：{names}。下一次在打包页完整打包时会合进去（极速更新不会）。'),
+    'code_other_build.tk2': ("A code mod is for another program (patches for the Switch 1 game's 1.4.3 do not fit the "
+                             'Nintendo Switch 2 Edition): take its code out on the Mods page.',
+                             '有代码模组是给别的程序的（给 Switch 1 版 1.4.3 的补丁不适用于 NS2 版）：在模组页关掉它的代码。'),
+    'code.ok.tk2': ('Code patches for the Nintendo Switch 2 Edition: switch on "its code" and build again to merge them.',
+                    '有给 NS2 版的代码补丁：打开“代码合进下次打包”，再打包才会合进去。'),
+    'code.other_build.tk2': ("Code patches for another program (the Switch 1 game's 1.4.3, or another version): not usable "
+                             'here; the Nintendo Switch 2 Edition is another program.',
+                             '代码补丁是给别的程序的（Switch 1 版 1.4.3 或别的版本）：这里用不了；NS2 版是另一个程序。'),
     'code.unchecked.oot': ('Code patches (an .ips) whose version cannot be checked here: the build checks them when it '
                            'merges them.', '代码补丁（.ips）在这里查不出是给哪个版本的：打包合进去时会检查。'),
     'after_build': ('Your applied mods no longer fit this app: open the Mods tab and Apply mods again before playing, '
@@ -96,6 +108,8 @@ TEXT = {
     'invalid.only_adds': ('Not valid: it replaces no file of the game, it only adds files (is its folder one level off, '
                           'or is it for another game?).',
                           '无效：它没有替换游戏的任何文件，只是新增文件（是不是文件夹差了一层，或者是别的游戏的？）。'),
+    'invalid.all_unread': ("Not valid here: every file it changes is the Switch 1 game's version of one the Nintendo Switch 2 "
+                           'Edition reads its own version of.', '这里无效：它改的文件都是 Switch 1 版的，NS2 版读的是这些文件它自己的版本。'),
     'invalid.all_taken': ('Not valid here: everything it changes the app already replaces; it needs a build with this '
                           'mod (build_app.py --mod).',
                           '这里无效：它改的文件 App 自己都已替换；要带这个模组打包（build_app.py --mod）。'),
@@ -116,6 +130,9 @@ TEXT = {
     'code.other_build': ('Code patches for another build of the game: not usable here.', '代码补丁是给游戏另一个版本的：这里用不了。'),
     'code.not_for_game': ('Code patches (exefs/) are not supported for Breath of the Wild: only the romfs/ part is used.',
                           '旷野之息不支持代码补丁（exefs/）：只用 romfs/ 部分。'),
+    'unread': ('The game reads its own version of these files, not these: {paths}', '游戏读的是这些文件它自己的版本，不读这些：{paths}'),
+    'unread.tk2': ("The Nintendo Switch 2 Edition reads its own version of these files, not the Switch 1 game's: they do nothing "
+                   'there: {paths}', 'NS2 版读的是这些文件它自己的版本，不读 Switch 1 版的：在这里不起作用：{paths}'),
     'code.unchecked': ('Code patches (an .ips) whose build cannot be checked here: build_app.py checks them when it '
                        'merges them.', '代码补丁（.ips）在这里查不出是给哪个版本的：build_app.py 合进去时会检查。'),
     'code.whole_module': ('A whole replacement main (exefs/main): it cannot be merged, a patch is needed (.pchtxt or .ips).',
@@ -214,18 +231,21 @@ TEXT = {
     'applied.nothing': ('No mod is on: the mod folder was set aside, the game starts without mods.',
                         '没有打开的模组：模组文件夹已移到一边，游戏不带模组启动。'),
     'applied.set_aside': ('The mods on load nothing: the mod folder was set aside.', '打开的模组不会加载任何文件：模组文件夹已移到一边。'),
+    'applied.staged': ('The mods are ready: they go in when the game is closed.', '模组已准备好：关掉游戏后放进去。'),
     'applied.running': ('The game is running: close it, then Apply mods.', '游戏开着：先关掉游戏，再应用模组。'),
     'applied.no_space': ('Not enough free disk space to apply these mods.', '磁盘空间不够，应用不了这些模组。'),
     'applied.install_failed': ('The mods could not be applied:', '模组没能应用：'),
     'applied.tkmm_failed': ('The TKMM mods could not be merged together:', '几个 TKMM 模组没能合并到一起：'),
     'applied.botw_failed': ('The mods could not be merged together:', '几个模组没能合并到一起：'),
+    'applied.table_failed': ("The mods' resource size tables could not be merged:", '几个模组的资源大小表没能合并：'),
     'reason.no_game_file': ('No app chosen.', '没有选 App。'),
     'reason.no_app': ('No built app here: build it first.', '这里没有打好的 App：先打包。'),
     'reason.not_latest': ('Mods here are for {name} {version} only: build that version to use them.',
                           '这里的模组只支持{name} {version}：打包这个版本才能用。'),
     'reason.not_supported': ("Mods for {name} {version} come when MacNativeGames' mod tools support it.",
                              '{name} {version} 的模组要等 MacNativeGames 的模组工具支持它。'),
-    'clarity.not_supported': ('Clarity is for Tears of the Kingdom 1.4.3.', '画面清晰度只支持王国之泪 1.4.3。'),
+    'clarity.not_supported': ('Clarity is for Tears of the Kingdom 1.4.3 and its Nintendo Switch 2 Edition.',
+                              '画面清晰度只支持王国之泪 1.4.3 和 Nintendo Switch 2 Edition。'),
     'clarity.running': ('The game is running: close it first.', '游戏开着：先关掉游戏。'),
     'clarity.invalid': ('The clarity mod made from your game files is not valid for this app.', '用你的游戏文件做出的清晰度模组对这个 App 无效。'),
     'clarity.build': ('The clarity mod could not be made:', '清晰度模组没能做出来：'),
@@ -285,6 +305,8 @@ def _details(mod, outdated, game=''):
         lines.append(say('other_ignored'))
     if v.taken:
         lines.append(say('taken', paths=', '.join(v.taken[:3])))
+    if v.unread:
+        lines.append(say(_for('unread', game), paths=', '.join(v.unread[:3])))
     if v.code != 'none':
         lines.append(say(_for(f'code.{v.code}', game)))
     lines += [say(f'notes.{n}') for n in mod.notes]
@@ -473,14 +495,20 @@ def remove_backups(ctx, names):
         return view(_change(ctx, 'remove_backups', tuple(names)))
 
 
-def apply(ctx):
-    """Apply mods (controller_mods.apply: mod_applied.apply_and_record), then the full read, as the old tab did."""
+def apply(ctx, read=True, stage=False):
+    """Apply mods (controller_mods.apply: mod_applied.apply_and_record), then the full read, as the old tab did.
+    read=False: no read after it (state null; the in-game install, which has no page to show it on, 2026-12-07: 12 s).
+    stage: only the work before the swap, while the game plays (controller_mods.stage_apply)."""
     with _session(ctx):
         _ready(ctx)
-        result = controller_mods.apply(ctx.repo, ctx.spec, ctx.app, _support(ctx))
-        after = view(_read(ctx, True))
+        if _flag(stage, 'stage'):
+            result = controller_mods.stage_apply(ctx.repo, ctx.spec, ctx.app, _support(ctx))
+        else:
+            result = controller_mods.apply(ctx.repo, ctx.spec, ctx.app, _support(ctx))
+        after = view(_read(ctx, True)) if _flag(read, 'read') else None
     message = say(f'applied.{result.reason or "ok"}')
-    return {'ok': result.ok, 'message': message, 'lines': [] if result.ok else list(result.lines[-3:]), 'state': after}
+    return {'ok': result.ok, 'message': message, 'lines': [] if result.ok else list(result.lines[-3:]), 'state': after,
+            'reason': result.reason}
 
 
 def after_build(ctx, ok, error=''):

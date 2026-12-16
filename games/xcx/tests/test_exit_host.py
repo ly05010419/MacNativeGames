@@ -3,6 +3,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
@@ -51,7 +54,7 @@ class ExitHostTest(unittest.TestCase):
             source = Path(tmp) / 'probe.c'
             binary = Path(tmp) / 'probe'
             source.write_text(HARNESS)
-            subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
+            subprocess.run(['xcrun', 'clang', *game_define('xcx'), '-std=c11', '-Wall', '-Wextra', '-Werror',
                             '-I', str(ROOT / 'runtime'), str(source),
                             str(ROOT / 'runtime/exit_host.c'), str(ROOT / 'runtime/applet_host.c'), '-o', str(binary)], check=True)
             self.assertEqual(subprocess.run([str(binary)]).returncode, 0)

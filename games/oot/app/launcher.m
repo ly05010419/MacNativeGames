@@ -202,6 +202,10 @@ static void start_diagnostics(NSString *home, const char *why) {
        so a ground that turns to crossed streaks in play is traced in that very game: 2026-12-02 one was left empty in
        the GPU until a reload (user: "这个调试 设置成默认 我以后玩游戏 自动打开") */
     setenv("DM_NVN_TILELOG", "260x260", 0);
+    /* the window server's view of the game's menus and full screens (shared/runtime/window_diag.h): 2026-12-08 the
+       settings panel's drop-down menus were made but not shown and the first full screen stayed black until a full
+       screen round trip (user: "加上下拉问题的日志 以后遇到 可以看看 默认加入 debug模式里") */
+    setenv("TOTK_WINDOW_DIAG", "1", 0);
     fprintf(stderr, "[launcher] %s: diagnostics on (game log, long frames, per-frame record in %s)\n", why,
             getenv("DM_NVN_TSV") ?: "nowhere: the run folder could not be made");
 }
@@ -372,7 +376,9 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
         NSString *(^env_or)(const char *, NSString *) = ^NSString *(const char *name, NSString *fallback) {
             const char *v = getenv(name); return v && *v ? @(v) : fallback; };
         NSString *profile = env_or("TOTK_PROFILE_DIR", [data stringByAppendingPathComponent:@"profile"]);
-        NSString *slot = env_or("TOTK_GAME_SLOT_DIR", [home stringByAppendingPathComponent:@"Library/Application Support/MacNativeGames/TOTK/game-slot"]);
+        /* its own slot (was TOTK/game-slot until 2026-12-13: Tears of the Kingdom open, this one only brought it to the front;
+           user: "允许 同时启动多个游戏"). Test scripts keep theirs (scripts/dev/game_slot.py, TOTK_GAME_SLOT_DIR). */
+        NSString *slot = env_or("TOTK_GAME_SLOT_DIR", [data stringByAppendingPathComponent:@"game-slot"]);
         /* One cache per prepared seed, as totk_shader_rt.m totk_rt_dir names it: its translations are another translator's
            otherwise. (Until 61e7c86d the cache's variants also came before the seed's.) The pipeline archive and the
            collected list are not lost with the folder: a new one takes them over (totk_rt_carry.h, 2026-11-16). */

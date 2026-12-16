@@ -269,3 +269,17 @@ class Mod(LibraryBase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TableName(unittest.TestCase):
+    """The table the icons mod seeds and the generator grows is the one the game reads: the Nintendo Switch 2 Edition's
+    RomFS holds the Switch 1 game's NX table too (2026-12-13)."""
+    def test_the_edition_names_its_nvn2_table(self):
+        from test_mod_manifest import fake_romfs
+        nx = 'System/Resource/ResourceSizeTable.Product.143.Nin_NX_NVN.rsizetable.zs'
+        nvn2 = 'System/Resource/ResourceSizeTable.Product.143.Nin_Ounce_NVN2.rsizetable.zs'
+        with tempfile.TemporaryDirectory() as tmp:
+            for version, files, want in (('tk2', {nx: b'a', nvn2: b'b'}, nvn2), ('v143', {nx: b'a'}, nx)):
+                app = Path(tmp) / f'{version}.app'
+                fake_romfs(app / f'Contents/Resources/totk/extracted/{version}/romfs', files)
+                self.assertEqual(icons_mod.table_name(REPO, app, version), want)

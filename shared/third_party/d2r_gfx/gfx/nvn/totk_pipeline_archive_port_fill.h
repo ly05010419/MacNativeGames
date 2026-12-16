@@ -4,8 +4,10 @@
    every R (render) and C (compute) row of the lists is made from the device seed's own libraries (TOTK_SHADER_DEVICE_LIBS:
    the seed's .metallib files, so the archive names the very libraries the device loads), one pipeline per file in
    TOTK_SHADER_CACHE/pipelines with its keys (<name>.keys), and device_pipelines.py compiles those for the device GPU with
-   metal-tt into the seed (pipelines-<arch>-*, par_load_prebuilt). Rows the ports' lists carry that Tears of the Kingdom's
-   do not need here (border, tile-read and mesh rows, its Metal 4 archive, the Mac app's own packaging) are not made.
+   metal-tt into the seed (pipelines-<arch>-*, par_load_prebuilt). With TOTK_PIPELINE_ARCHIVE_HOST=1 it makes the Mac
+   app's own archive instead, from the libraries the Mac game loads (tools/port_app/pipelines.py, the ports' packaging, as
+   Tears of the Kingdom's build_app.py mac_pipelines; user 2026-12-09: "必须和 塞尔达 统一"). Rows the ports' lists carry
+   that Tears of the Kingdom's do not need here (border, tile-read and mesh rows, its Metal 4 archive) are not made.
    Included by the port's nvn_mtl.m after the warm-up's helpers (warm_shader, warm_load_rows, warm_threads, pso_desc,
    pso_skey_parse); totk_pipeline_archive_port.h before. */
 #pragma once
@@ -112,7 +114,12 @@ static void warm_fill_archive(NSArray<NSString *> *paths, dispatch_semaphore_t d
 int mtl_pipeline_archive_tool(int argc, char **argv) {
     if (argc < 1 || !getenv("TOTK_SHADER_CACHE") || !getenv("TOTK_SHADER_SEED_DIR"))
         MDIE("pipeline-archive: TOTK_SHADER_CACHE=<folder> TOTK_SHADER_SEED_DIR=<device seed> <host> <rewritten> pipeline-archive <list>...");
-    setenv("TOTK_SHADER_DEVICE_LIBS", "1", 1); setenv("TOTK_PIPELINE_ARCHIVE_BATCH", "1", 1);
+    /* TOTK_PIPELINE_ARCHIVE_HOST=1: the Mac app's own archive, made while packaging (tools/port_app/pipelines.py, as Tears of
+       the Kingdom's build_app.py mac_pipelines and its nvn_mtl.m mtl_pipeline_archive_tool): the pipelines are made from
+       the libraries the Mac game loads (the translations, then the precompiled build/shader-libs beside the program it was
+       started as: shader_load, exe_rel) in the Mac's batch size, for this Mac's GPU. Else the device's (above). */
+    const char *host = getenv("TOTK_PIPELINE_ARCHIVE_HOST");
+    if (!(host && !strcmp(host, "1"))) { setenv("TOTK_SHADER_DEVICE_LIBS", "1", 1); setenv("TOTK_PIPELINE_ARCHIVE_BATCH", "1", 1); }
     setenv("TOTK_PIPELINE_PREBUILT", "0", 1); unsetenv("TOTK_PIPELINE_ARCHIVE");
     mtl_init();
     par_open_dir(g_dev);

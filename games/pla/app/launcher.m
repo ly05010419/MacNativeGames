@@ -14,6 +14,7 @@
    Patches come from <work>/patches (scripts/prepare_patches.py, make_res_patch.py); a missing one is left out and the
    window says so. */
 #import <Cocoa/Cocoa.h>
+#include "../runtime/exit_reason.h"   /* every way out says why */
 #include <stdarg.h>
 #include <errno.h>
 #include <string.h>
@@ -106,7 +107,7 @@ static NSString *screen_name(NSScreen *s) { return s.localizedName ?: @"?"; }
     self.hud = [NSButton checkboxWithTitle:T("Mostrar FPS y resolución (tecla 1 lo oculta)", "Show FPS and resolution (key 1 hides it)") target:self action:@selector(changed:)];
     self.note = [NSTextField wrappingLabelWithString:@""]; self.note.textColor = NSColor.secondaryLabelColor; self.note.font = [NSFont systemFontOfSize:11];
     self.play = [NSButton buttonWithTitle:T("Jugar", "Play") target:self action:@selector(start:)]; self.play.keyEquivalent = @"\r";
-    NSButton *quit = [NSButton buttonWithTitle:T("Salir", "Quit") target:NSApp action:@selector(terminate:)]; quit.keyEquivalent = @"\033";
+    NSButton *quit = [NSButton buttonWithTitle:T("Salir", "Quit") target:self action:@selector(quitButton:)]; quit.keyEquivalent = @"\033";
 
     NSGridView *grid = [NSGridView gridViewWithViews:@[
         @[[self label:T("Preset", "Preset")], self.preset],
@@ -221,7 +222,8 @@ static NSString *screen_name(NSScreen *s) { return s.localizedName ?: @"?"; }
 - (void)start:(id)sender { (void)sender; [self save]; self.launch = YES; [NSApp stop:nil]; [self.window orderOut:nil];
     NSEvent *e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0];
     [NSApp postEvent:e atStart:YES]; }
-- (void)windowWillClose:(NSNotification *)n { (void)n; if (!self.launch) { [self save]; [NSApp terminate:nil]; } }
+- (void)quitButton:(id)sender { (void)sender; mng_quit("exit-settings-quit", "the settings window's Quit button"); }
+- (void)windowWillClose:(NSNotification *)n { (void)n; if (!self.launch) { [self save]; mng_quit("exit-settings-close", "the settings window was closed without starting the game"); } }
 @end
 
 static void fail(NSString *s) {
@@ -242,7 +244,7 @@ int main(int argc, char **argv) {
         Launcher *l = [Launcher new]; NSApp.delegate = l;
         /* PLA_AUTOSTART=1 (tests, packaging check): skip the window and go straight to the game, the way a player's
            Start click would. */
-        if (getenv("PLA_AUTOSTART")) { l.launch = YES; NSApp.delegate = l; } else [NSApp run];
+        if (getenv("PLA_AUTOSTART")) { l.launch = YES; NSApp.delegate = l; } else mng_quit_watch(); [NSApp run];
         if (!l.launch) return 0;
         NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
         pla_trace("launch=1");

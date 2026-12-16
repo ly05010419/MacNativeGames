@@ -1,4 +1,8 @@
+#if defined(GAME_FEFW)
+// A compute kernel's shared memory, for every Zelda-line port's runtime translation (fefw_shader_rt.m).
+#else
 // A compute kernel's shared memory, for every Zelda-line port's runtime translation (totk_shader_rt.m).
+#endif
 //
 // The translator declares a kernel's shared memory from the request's "shared" bytes (totk_xlate Program.cs
 // QueryComputeSharedMemorySize) and falls back to 4 KiB when it is not given. NVN keeps the size in the compute control

@@ -59,6 +59,7 @@ struct InstalledReport: Codable {
         let reason: String
         let work: String?
         let commit: String?
+        let current: Bool?      // built from the source this Launcher carries: an express / fast update brings nothing new
         let shaders: String?    // "title": a quick app (only the title's shaders), offered 补全着色器
     }
     let apps: [App]
@@ -91,4 +92,5 @@ struct BuildEvent: Decodable {
     let fraction: Double?, left: Double?, elapsed: Double?, step_done: Int?, step_total: Int?, step_left: Double?
     // done
     let ok: Bool?, cancelled: Bool?, message: String?, detail: String?, step_log: String?, note: String?
+    let reported: Bool?   // the error log went to the site (tools/builder_jobs/build_errors.py; BuildErrors)
 }

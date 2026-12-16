@@ -67,16 +67,26 @@ class Phases(Base):
                       mock.patch.object(cs, 'make_models'),
                       mock.patch.object(cs, 'library_call', side_effect=library)]
 
-    def test_prepare_adds_and_switches_on_but_never_applies(self):
+    def test_prepare_adds_switches_on_and_stages_but_never_applies(self):
+        # 2026-12-07 "做 123": the restart's work that does not need the game closed is done here, while it plays
         calls = []
         work, patches = self.prepare_mocks(calls)
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
         status = cs.Status(self.status)
-        cs.prepare(self.tmp / 'app', work, self.tmp / 'cache', status)
-        self.assertEqual(calls, ['state', 'add', 'enable', 'code'])
-        self.assertEqual(self.read_status()['step'], 3)
+        code = []
+        with mock.patch.object(cs, 'update_code', side_effect=lambda app, work, **a: code.append(a)), \
+             mock.patch.object(cs, 'library_call', side_effect=lambda app, action, **a: calls.append((action, a)) or
+                               {'state': {'mods': []}, 'add': {'status': {'ok': True}, 'mods': [{'id': 'm1', 'name': cs.MOD_NAME}]},
+                                'apply': {'ok': True}}.get(action, {})):
+            cs.prepare(self.tmp / 'app', work, self.tmp / 'cache', status)
+        # the first state: Fast Travel switched off if it is there (character_select.switch_off, user 2026-12-08)
+        self.assertEqual([c[0] for c in calls], ['state', 'state', 'add', 'enable', 'code', 'apply'])
+        self.assertEqual(calls[-1][1], {'read': False, 'stage': True})   # staged, never applied
+        self.assertEqual(code, [{'code_only': True, 'stage': True, 'progress': status}])   # main in the work folder only;
+        # the page's progress bar is fed from the status (user 2026-12-08: "大约 2 分钟 要有进度条")
+        self.assertEqual(self.read_status()['step'], 5)
         self.assertFalse((work / cs.FOLDER).exists())   # the library holds its own copy; the RomFS sources are gone
 
     def test_finish_replaces_the_code_first_then_applies(self):
@@ -85,7 +95,7 @@ class Phases(Base):
              mock.patch.object(cs, 'library_call', side_effect=lambda app, action, **a: order.append(action) or {'ok': True}):
             cs.finish(self.tmp / 'app', self.tmp / 'work', self.tmp / 'cache', None, cs.Status(self.status))
         self.assertEqual(order, [('code', True), 'apply'])
-        self.assertEqual(self.read_status()['step'], 6)
+        self.assertEqual(self.read_status()['step'], 8)
 
     def test_a_failed_code_update_applies_nothing_and_the_page_hears_why(self):
         app = self.tmp / 'Ocarina of Time.app'
@@ -148,7 +158,7 @@ class CodeOnlyUpdate(Base):
 
     def update(self, seal=True):
         helpers = mock.Mock()
-        helpers.app_seal_valid.return_value = seal
+        helpers.seal_problem.return_value = None if seal else 'a sealed resource is missing or invalid'   # codesign's words
         with mock.patch.object(self.build, 'code_steps', side_effect=self.code_steps), \
              mock.patch.object(self.build, 'build_helpers', return_value=helpers), \
              mock.patch.object(self.build, 'app_running', return_value=False):
@@ -167,8 +177,9 @@ class CodeOnlyUpdate(Base):
         self.assertFalse(self.app.with_name('.' + self.app.name + '.code-backup').exists())
 
     def test_a_seal_that_does_not_verify_puts_the_old_files_back(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValueError) as raised:
             self.update(seal=False)
+        self.assertIn('a sealed resource is missing or invalid', str(raised.exception))   # report 115: the reason goes along
         self.assertEqual((self.data / 'rewritten/oot/main.patched.bin').read_text(), 'retail main')
         self.assertFalse((self.data / 'rewritten/oot' / self.build.MOD_EDITS).exists())
         self.assertEqual((self.data / 'build/game-data/oot/runtime-tables.bin').read_text(), 'retail tables')
@@ -191,16 +202,84 @@ class CodeOnlyUpdate(Base):
         module.code_only_blocker.return_value = ''
         with mock.patch.object(update_runtime, '_standalone_ns2_module', return_value=module):
             update_runtime.update_ocarina(self.app, self.work, mod='m', code_only=True)
-        module.update_code.assert_called_once_with(self.app, self.work, mod='m')
+        module.update_code.assert_called_once_with(self.app, self.work, mod='m', stage=False)
+        module.reset_mock()
+        module.code_only_blocker.return_value = 'the App\'s rewriter.txt is not the work folder\'s'
+        with mock.patch.object(update_runtime, '_standalone_ns2_module', return_value=module):
+            update_runtime.update_ocarina(self.app, self.work, mod='m', code_only=True, stage=True)
+        module.update_code.assert_not_called()   # nothing staged: the update after the game closed does it all
+        module.update_runtime.assert_not_called()
 
     def test_code_only_goes_with_a_code_mod_switch(self):
         with self.assertRaises(update_runtime.BuildError):
             update_runtime.main([str(self.app), '--code-only'])
+        with self.assertRaises(update_runtime.BuildError):
+            update_runtime.main([str(self.app), '--no-code-mod', '--stage'])
+
+    def test_staging_rewrites_main_in_the_work_folder_and_never_touches_the_app(self):
+        before = {p: p.read_bytes() for p in self.app.rglob('*') if p.is_file()}
+        helpers = mock.Mock()
+        running = mock.Mock(return_value=True)   # the game plays on: staging does not wait for it
+        with mock.patch.object(self.build, 'code_steps', side_effect=self.code_steps), \
+             mock.patch.object(self.build, 'build_helpers', return_value=helpers), \
+             mock.patch.object(self.build, 'app_running', running):
+            self.build.update_code(self.app, self.work, mod=self.tmp / 'mod', stage=True)
+        self.assertEqual({p: p.read_bytes() for p in self.app.rglob('*') if p.is_file()}, before)
+        self.assertEqual((self.tree / 'rewritten/oot/main.patched.bin').read_text(), 'modded main')
+        helpers.sign_app.assert_not_called()
+        running.assert_not_called()
+
+
+class StructckOnce(Base):
+    """structck is not run twice on the same bytes with the same checker (the restart checked the main the install had
+    just checked: 37 s); any input changed runs it again"""
+    def setUp(self):
+        super().setUp()
+        self.build = oot_build()
+        self.tree = self.tmp / 'oot'
+        self.game = self.tmp / 'game'
+        expected = {}
+        for name in ('main', 'subsdk0', 'sdk'):
+            (self.tree / 'extracted/oot/exefs').mkdir(parents=True, exist_ok=True)
+            (self.tree / 'extracted/oot/exefs' / name).write_text('retail ' + name)
+            target = self.tree / 'rewritten/oot' / (name + '.patched.bin')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text('rewritten ' + name)
+            expected[name + '.patched.bin'] = self.build.sha(target)
+        (self.tree / 'rewritten/oot/main.cuts.tsv').write_text('cuts')
+        (self.tree / 'third_party/d2r').mkdir(parents=True)
+        (self.tree / 'third_party/d2r/structck.py').write_text('checker 1')
+        (self.game / 'assets').mkdir(parents=True)
+        (self.game / 'assets/expected-v131072.json').write_text(json.dumps({'rewritten_sha256': expected}))
+
+    def steps(self):
+        ran = []
+        with mock.patch.object(self.build, 'GAME', self.game):
+            self.build.code_steps(self.tree, None, lambda cmd, name, cwd=None: ran.append(name), 'py')
+        return sorted(n for n in ran if n.startswith('verify-'))
+
+    def test_the_same_bytes_are_checked_once(self):
+        everything = ['verify-rewrite-main', 'verify-rewrite-sdk', 'verify-rewrite-subsdk0']
+        self.assertEqual(self.steps(), everything)
+        self.assertEqual(self.steps(), [])
+        (self.tree / 'rewritten/oot/main.cuts.tsv').write_text('other cuts')   # a record of the rewrite changed
+        self.assertEqual(self.steps(), ['verify-rewrite-main'])
+        (self.tree / 'third_party/d2r/structck.py').write_text('checker 2')     # another checker: all again
+        self.assertEqual(self.steps(), everything)
+
+    def test_a_failed_check_records_nothing(self):
+        def run(cmd, name, cwd=None):
+            if name.startswith('verify-'):
+                raise subprocess.CalledProcessError(1, cmd)
+        with mock.patch.object(self.build, 'GAME', self.game), self.assertRaises(subprocess.CalledProcessError):
+            self.build.code_steps(self.tree, None, run, 'py')
+        self.assertFalse(list((self.tree / 'rewritten/oot').glob('*' + self.build.STRUCTCK_RECORD)))
 
 
 class Page(unittest.TestCase):
     """the 模型选择 page: the install row while the mod's code is not in the game, its two phases, the restart"""
-    PAGE = (ROOT / 'games/oot/runtime/character_install.h').read_text()
+    # the install engine is mod_install.h (shared with Fast Travel since 2026-12-08), the mod's words character_install.h
+    PAGE = (ROOT / 'games/oot/runtime/mod_install.h').read_text() + (ROOT / 'games/oot/runtime/character_install.h').read_text()
     SETTINGS = (ROOT / 'games/oot/runtime/settings_game.h').read_text()
 
     def test_the_row_shows_while_the_mods_code_is_missing(self):
@@ -223,7 +302,8 @@ class Page(unittest.TestCase):
     def test_the_button_says_what_it_does_now(self):
         panel = (ROOT / 'shared/runtime/settings_panel.h').read_text()
         self.assertIn('NSString *(^buttonText)(void);', panel)
-        self.assertIn('r.buttonText=^NSString *{return charsel_button();};', self.PAGE)
+        self.assertIn('r.buttonText=^NSString *{return modinst_button(k);};', self.PAGE)
+        self.assertIn('return modinst_row(&charsel_kind,@"OoT Character Select"', self.PAGE)
         for title in ('一键安装', '安装中…', '重启生效'):
             self.assertIn(title, self.PAGE)
 

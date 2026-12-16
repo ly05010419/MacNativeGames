@@ -76,7 +76,7 @@ NO_UPDATE = (f'{APP_NAME} has no update without its game files: build it again w
              'records is reused)')
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
-from tools.port_app import adapter, bundle  # noqa: E402  MNG Launcher's side every port's build.py shares
+from tools.port_app import adapter, bundle, game_data  # noqa: E402  MNG Launcher's side every port's build.py shares
 from tools.port_app.adapter import say  # noqa: E402
 
 
@@ -522,10 +522,18 @@ def step_app(job, python, found):
     check_space_for_app(job)
     say(f'6/{STEPS} app: packing the app (the RomFS is cloned on the same volume) and signing it')
     with bundle.staged(job.out) as partial:
-        make(job, python, found, 'app', 'app', extra=[f'APP={partial}', f'ROM={job.game}', f'KEYS={job.keys}'])
+        make(job, python, found, 'app', 'app', extra=[f'APP={partial}', f'ROM={job.game}', f'KEYS={job.keys}', 'SIGN=0'])
         for needed in ('Contents/Info.plist', 'Contents/MacOS/LM3', 'Contents/Resources/game/build/lm3-native'):
             if not (partial / needed).is_file():
                 raise ValueError(f'make app made no {needed} in {partial}')
+        # The RomFS image as Tears of the Kingdom's app carries it (build_app.data_bundle; user 2026-12-09: "统一 以后 不要问我 必须和
+        # 塞尔达 统一！！！"): a bundle of its own, Contents/Helpers/GameData-<version>.bundle, signed once in the work folder and
+        # kept while the image is the same; make app's clone gives way to a link to it, and the app's seal records only the
+        # bundle's signature, so a packaging no longer hashes the image (tools/port_app/game_data.py). The image's SHA-256
+        # is its index's, the one scripts/prepare_romfs_backend.py builds into the runtime.
+        game_data.carry(partial, romfs_folder(job),
+                        partial / f'Contents/Resources/game/extracted/{version_folder(job.shown)}/romfs/romfs.bin', job.shown,
+                        BUNDLE_ID, job.work)
         record(partial, job.work)
         bundle.sign(partial, BUNDLE_ID, deep=False)
     bundle.register(job.out)

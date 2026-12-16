@@ -21,14 +21,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/compute_shared.h'
-ALREADY = {'ori', 'ot0', 'xc3', 'tomodachi'}   # passed control+0x754 before the shared header existed
+ALREADY = {'ori', 'ot0', 'xc3', 'tomodachi', 'dave'}   # passed control+0x754 before the shared header existed (DAVE forks Ori)
 
 
 def port_runtime_files():
-    """{port: its totk_shader_rt.m}, each real file once (oot shares Tears of the Kingdom's folder)."""
+    """{port: its totk_shader_rt.m}, each graphics-layer folder once (oot's folder is Tears of the Kingdom's). Several
+    ports' files are links to one shared/ file since 2026-12-10: each port still counts, its folder is its own."""
     seen, out = set(), {}
     for f in sorted(ROOT.glob('games/*/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.m')):
-        real = f.resolve()
+        real = f.parent.resolve()
         if real in seen:
             continue
         seen.add(real)

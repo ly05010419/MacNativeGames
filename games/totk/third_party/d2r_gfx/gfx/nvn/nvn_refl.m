@@ -43,10 +43,39 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
             NSString *k = b[@"kind"]; nvn_rbind *r = &o->b[o->nb];
             id rg = b[@"reg"]; int reg = [rg isKindOfClass:[NSNumber class]] ? [rg intValue] : -1, aid = [b[@"arg_id"] intValue];
             r->aid = (uint16_t)aid; r->reg = reg < 0 ? 0 : (uint16_t)reg;
+#if defined(GAME_FEFW)
+            {   /* The msl_name's user uniform bank (fp_t2d_cb6_0 → 6, fp_t_tcb_8 → 2): bank ≥ 4 marks a handle the shader
+                   fetches from that uniform block — the game's own texture-handle table — instead of a BindTexture slot. */
+                NSString *nm = b[@"msl_name"];
+                if ([nm isKindOfClass:NSString.class]) {
+                    NSRange cb = [nm rangeOfString:@"_cb"];
+                    if (cb.location != NSNotFound) {
+                        NSUInteger p = cb.location + 3; unsigned v = 0, any = 0;
+                        while (p < nm.length && [nm characterAtIndex:p] >= '0' && [nm characterAtIndex:p] <= '9') { v = v * 10 + (unsigned)[nm characterAtIndex:p] - '0'; p++; any = 1; }
+                        if (any && v > 2 && v < 32) r->bank = (uint8_t)v;
+                    }
+                }
+            }
+#endif
             if ([k isEqualToString:@"cbuf"]) r->kind = NVN_RB_CBUF;
             else if ([k isEqualToString:@"samp"]) r->kind = NVN_RB_SAMP;
             else if ([k isEqualToString:@"samp_tex"]) r->kind = NVN_RB_SAMPT;
+#if defined(GAME_FEFW)
+            else if ([k isEqualToString:@"tex"]) {
+                /* NVN c2 (tcb) maps texture slots 0..31 to tcb_8..tcb_46 (reg 0..31) and image slots 0..7 to tcb_48..tcb_56 (reg 32..39).
+                   When a shader queries imageSize() (TXQ) on a bound image, the translator emits a read-only tex binding (e.g. cp_t_tcb_48,
+                   reg 32, bank 0) alongside cp_i_tcb_48_ (img, reg 0). Route it to S.img[stage][reg - 32] (read-only) so get_width/get_height
+                   sees the real image instead of a 1x1 dummy. */
+                NSString *nm = b[@"msl_name"];
+                if (!r->bank && reg >= 32 && reg < 64 && [nm isKindOfClass:NSString.class] && [nm containsString:@"_tcb_"]) {
+                    r->kind = NVN_RB_IMG; r->reg = (uint16_t)(reg - 32); r->rw = 0; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf);
+                } else {
+                    r->kind = NVN_RB_TEX; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf);
+                }
+            }
+#else
             else if ([k isEqualToString:@"tex"]) { r->kind = NVN_RB_TEX; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf); }
+#endif
             else if ([k isEqualToString:@"img"]) { r->kind = NVN_RB_IMG; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf); r->rw = refl_rw(b); }
             else if ([k isEqualToString:@"tbuf"]) { r->kind = NVN_RB_TBUF; uint8_t tt; dummy_kind(b[@"msl_type"], &tt, &r->dpf); }
             else if ([k isEqualToString:@"sbuf"]) { r->kind = NVN_RB_SBUFP; r->rw = refl_rw(b); }
@@ -84,9 +113,43 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
         NSArray *cmp = j[@"compare_slots"];
         if ([cmp isKindOfClass:[NSArray class]]) for (NSNumber *n in cmp) { int r = [n intValue]; if (r >= 0 && r < 128) o->compare[r >> 6] |= UINT64_C(1) << (r & 63); }
         NSDictionary *dr = j[@"drv_reads"];
+#if defined(GAME_FEFW)
         if ([dr isKindOfClass:[NSDictionary class]]) { o->drv_read[0] = dr[@"0"] != nil; o->drv_read[2] = dr[@"2"] != nil; }
+#else
+        if ([dr isKindOfClass:[NSDictionary class]]) { o->drv_read[0] = dr[@"0"] != nil; o->drv_read[2] = dr[@"2"] != nil;
+            /* c0+0x644, the draw's base instance (nvn_refl.h NVN_C0_BASE_INSTANCE): the replay writes it into the vertex
+               stage's c0 for the draw being encoded, so a block of such a shader is not reused across base instances */
+            NSDictionary *c0 = dr[@"0"];
+            if ([c0 isKindOfClass:[NSDictionary class]]) {
+                NSArray *words = c0[@"word_offsets"];
+                if ([c0[@"dynamic"] isKindOfClass:[NSNumber class]] && [c0[@"dynamic"] boolValue]) o->drv_binst = 1;
+                if ([words isKindOfClass:[NSArray class]]) for (id w in words)
+                    if ([w isKindOfClass:[NSNumber class]] && [w unsignedIntValue] == NVN_C0_BASE_INSTANCE) o->drv_binst = 1;
+            }
+        }
+#endif
+#if defined(GAME_FEFW)
+#else
+        /* The translator lists the words it found no fill for ("c0+0x4", "c0 dynamic index"), judged by its own copy of the
+           replay's table; a listed word the replay fills (nvn_drv_word_filled) is dropped, any other entry still refuses the
+           shader. Stage numbers as the warm-up's (vs 0, ps 1, cs 5); another stage keeps the translator's verdict. */
+#endif
         NSArray *uf = j[@"drv_unfillable"];
+#if defined(GAME_FEFW)
         if ([uf isKindOfClass:[NSArray class]] && uf.count) FAIL("运行时读驱动段的回放层填不了的位置：%s", [[uf componentsJoinedByString:@" "] UTF8String]);
+#else
+        if ([uf isKindOfClass:[NSArray class]] && uf.count) {
+            NSString *sn = j[@"stage"];
+            int st = [sn isEqual:@"vs"] ? 0 : [sn isEqual:@"ps"] ? 1 : [sn isEqual:@"cs"] ? 5 : -1;
+            NSMutableArray *left = [NSMutableArray array];
+            for (id u in uf) {
+                const char *s = [u isKindOfClass:[NSString class]] ? [(NSString *)u UTF8String] : "";
+                int bank = -1; unsigned off = 0; char tail = 0;
+                if (st < 0 || sscanf(s, "c%d+0x%x%c", &bank, &off, &tail) != 2 || !nvn_drv_word_filled(st, bank, off)) [left addObject:[u description]];
+            }
+            if (left.count) FAIL("运行时读驱动段的回放层填不了的位置：%s", [[left componentsJoinedByString:@" "] UTF8String]);
+        }
+#endif
         NSString *c1 = j[@"c1"];
         if (c1.length % 2 || c1.length / 2 > 4096) FAIL("c1 长 %lu 字节，超上限或不成对", (unsigned long)c1.length / 2);
         if (c1.length && !(o->c1 = malloc(c1.length / 2))) FAIL("c1 的 %lu 字节分配失败", (unsigned long)c1.length / 2);

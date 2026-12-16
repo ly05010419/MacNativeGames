@@ -1,0 +1,129 @@
+/* The DualSense haptics' life (shared/runtime/dualsense_haptics.h) with the real gamepad_feedback.m and a pretend sound
+   system: a cable in and out, the switch, another controller, a device that is not ready, and what reaches the four
+   channels. Nothing is played. Built and run by tests/test_dualsense_haptics.py. */
+#include "../games/oot/runtime/gamepad_feedback.m"
+#include <assert.h>
+
+enum { SPEAKERS = 10, PAD = 11, USB_DAC = 12 };
+static _Atomic int plugged, formatReady = 1, startFails, starts, stops;
+static AudioDeviceIOProc proc;
+static AudioObjectPropertyListenerBlock listener;
+static dispatch_queue_t listenerQueue;
+static char saved[64];
+
+static UInt32 devices(AudioObjectID *d) { UInt32 n = 0; d[n++] = SPEAKERS; d[n++] = USB_DAC; if (plugged) d[n++] = PAD; return n; }
+OSStatus AudioObjectGetPropertyDataSize(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 q, const void *qd, UInt32 *size) {
+    (void)o; (void)q; (void)qd; AudioObjectID d[4];
+    *size = a->mSelector == kAudioHardwarePropertyDevices ? devices(d) * 4 : 4;
+    return noErr;
+}
+OSStatus AudioObjectGetPropertyData(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 q, const void *qd, UInt32 *size, void *out) {
+    (void)q; (void)qd;
+    switch (a->mSelector) {
+        case kAudioHardwarePropertyDevices: { AudioObjectID d[4]; *size = devices(d) * 4; memcpy(out, d, *size); return noErr; }
+        case kAudioDevicePropertyTransportType: *(UInt32 *)out = o == SPEAKERS ? kAudioDeviceTransportTypeBuiltIn : kAudioDeviceTransportTypeUSB; return noErr;
+        case kAudioDevicePropertyModelUID: *(CFStringRef *)out = CFStringCreateWithCString(NULL, o == PAD ? "Wireless Controller:054C:0CE6" : "Other:1234:5678", kCFStringEncodingUTF8); return noErr;
+        case kAudioObjectPropertyName: *(CFStringRef *)out = CFStringCreateWithCString(NULL, "Sound", kCFStringEncodingUTF8); return noErr;
+        case kAudioDevicePropertyStreams: *(AudioStreamID *)out = o + 100; return noErr;
+        case kAudioDevicePropertyBufferFrameSizeRange: *(AudioValueRange *)out = (AudioValueRange){15, 4096}; return noErr;
+        case kAudioStreamPropertyVirtualFormat: assert(o == PAD + 100);
+            *(AudioStreamBasicDescription *)out = (AudioStreamBasicDescription){48000, kAudioFormatLinearPCM, kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, 16, 1, 16, formatReady ? 4 : 2, 32, 0};
+            return noErr;
+    }
+    return kAudioHardwareUnknownPropertyError;
+}
+OSStatus AudioObjectSetPropertyData(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 q, const void *qd, UInt32 size, const void *in) {
+    (void)q; (void)qd; (void)size; assert(o == PAD && a->mSelector == kAudioDevicePropertyBufferFrameSize && *(const UInt32 *)in == 128); return noErr;
+}
+OSStatus AudioObjectAddPropertyListenerBlock(AudioObjectID o, const AudioObjectPropertyAddress *a, dispatch_queue_t queue, AudioObjectPropertyListenerBlock b) {
+    assert(o == kAudioObjectSystemObject && a->mSelector == kAudioHardwarePropertyDevices && !listener); listener = [b copy]; listenerQueue = queue; return noErr;
+}
+OSStatus AudioDeviceCreateIOProcID(AudioObjectID d, AudioDeviceIOProc p, void *ctx, AudioDeviceIOProcID *out) { (void)ctx; assert(d == PAD && !proc); proc = p; *out = p; return noErr; }
+OSStatus AudioDeviceDestroyIOProcID(AudioObjectID d, AudioDeviceIOProcID p) { assert(d == PAD && p == proc); proc = NULL; return noErr; }
+OSStatus AudioDeviceStart(AudioObjectID d, AudioDeviceIOProcID p) { assert(d == PAD && p == proc); if (startFails) return -1; starts++; return noErr; }
+OSStatus AudioDeviceStop(AudioObjectID d, AudioDeviceIOProcID p) { assert(d == PAD && p == proc); stops++; return noErr; }
+
+/* a pretend controller: the reports that make its grips listen to sound again */
+static _Atomic int woken, hidOpens, hidCloses; static const void *hidPad;
+CFSetRef IOHIDManagerCopyDevices(IOHIDManagerRef m) { (void)m; hidPad = CFSTR("pad"); return CFSetCreate(NULL, &hidPad, 1, &kCFTypeSetCallBacks); }
+CFTypeRef IOHIDDeviceGetProperty(IOHIDDeviceRef d, CFStringRef key) {
+    assert((const void *)d == hidPad);
+    return CFEqual(key, CFSTR(kIOHIDProductIDKey)) ? (__bridge CFTypeRef)@0x0ce6 : CFEqual(key, CFSTR(kIOHIDMaxOutputReportSizeKey)) ? (__bridge CFTypeRef)@48 : NULL;
+}
+IOReturn IOHIDDeviceOpen(IOHIDDeviceRef d, IOOptionBits o) { assert((const void *)d == hidPad && o == kIOHIDOptionsTypeNone); hidOpens++; return kIOReturnSuccess; }
+IOReturn IOHIDDeviceClose(IOHIDDeviceRef d, IOOptionBits o) { (void)o; assert((const void *)d == hidPad); hidCloses++; return kIOReturnSuccess; }
+IOReturn IOHIDDeviceSetReport(IOHIDDeviceRef d, IOHIDReportType t, CFIndex id, const uint8_t *r, CFIndex n) {
+    assert((const void *)d == hidPad && t == kIOHIDReportTypeOutput && id == 2 && n == 48 && r[0] == 2);
+    for (int i = 1; i < 48; i++) assert(!r[i]);   /* sets nothing: not the motors, not the triggers, not the lights */
+    woken++; return kIOReturnSuccess;
+}
+
+_Noreturn void runtime_fail(const char *what) { fprintf(stderr, "runtime_fail: %s\n", what); abort(); }
+uint64_t runtime_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+int runtime_setting_word(const char *name, char *word, size_t size) { (void)name; (void)word; (void)size; return 0; }
+void runtime_setting_save(const char *name, const char *word, const char *what) { (void)what; snprintf(saved, sizeof saved, "%s=%s", name, word); }
+/* the rest of the runtime that gamepad_feedback.m names; not reached here */
+int runtime_dsu_motion_active(void) { return 0; }
+int runtime_gamepad_game_input(void) { return 1; }
+void runtime_gamepad_hid_battery(int left, int percent) { (void)left; (void)percent; }
+void runtime_gamepad_switch_capture(void *c, int pressed) { (void)c; (void)pressed; }
+void runtime_gamepad_switch_left(void *c, int x, int y) { (void)c; (void)x; (void)y; }
+void runtime_gamepad_switch_right(void *c, int x, int y) { (void)c; (void)x; (void)y; }
+int runtime_rumble_enabled(void) { return 1; }
+int runtime_gyro_enabled(void) { return 0; }
+void runtime_hid_feedback_stats(uint64_t *values, uint64_t *reads) { *values = *reads = 0; }
+uint8_t *runtime_module_base(const char *name) { (void)name; return NULL; }
+int runtime_oot_scene(uint64_t *scene, uint64_t *holder) { (void)scene; (void)holder; return 0; }
+
+static void settle(void) { dispatch_sync(rumbleQueue, ^{}); }
+static void cable(int in) { plugged = in; dispatch_sync(listenerQueue, ^{ AudioObjectPropertyAddress a = {0}; listener(1, &a); }); }
+/* 200 ms of the audio thread's work, in real time, while the game sends both sides; the swing on each channel */
+static void run(float swing[4]) {
+    memset(swing, 0, 4 * sizeof *swing);
+    for (int i = 0; i < 75; i++) {
+        runtime_rumble_set(0, 0.5f, 160, 0, 320); runtime_rumble_set(1, 0, 160, 0.25f, 320);
+        float x[128 * 4]; memset(x, 0x7f, sizeof x);   /* the runtime clears it */
+        AudioBufferList l = {1, {{4, sizeof x, x}}}, in = {0}; AudioTimeStamp at = {0};
+        proc(PAD, &at, &in, &at, &l, &at, NULL);
+        for (int s = 0; s < 512; s++) swing[s % 4] = fmaxf(swing[s % 4], fabsf(x[s]));
+        usleep(2667);
+    }
+}
+
+int main(void) { @autoreleasepool {
+    float w[4];
+    setenv("TOTK_RUMBLE_GAIN", "1", 1);
+    rumble_start();
+    ds_haptics_pad(YES); settle();
+    assert(!dsPlaying && !starts && listener);                       /* Bluetooth: no device, so Core Haptics */
+    runtime_rumble_set(0, 0.5f, 160, 0, 320); ds_grips_triggers(); usleep(200000); settle(); assert(!woken && !hidOpens);
+
+    cable(1); assert(dsPlaying && starts == 1);                      /* plugged in while playing */
+    assert(hidOpens == 1 && woken == 1);
+    runtime_rumble_set(0, 0, 160, 0, 320); settle(); assert(woken == 1);   /* silence wakes nothing */
+    runtime_rumble_set(0, 0.1f, 160, 0, 320); settle(); assert(woken == 2);   /* a rumble begins */
+    runtime_rumble_set(1, 0.1f, 160, 0, 320); settle(); assert(woken == 2);   /* not with every value */
+    usleep(110000); runtime_rumble_set(0, 0, 160, 0.1f, 320); settle(); assert(woken == 3);   /* it goes on */
+    ds_grips_triggers(); usleep(200000); settle(); assert(woken == 5);        /* after a trigger effect */
+    cable(1); assert(dsPlaying && starts == 1 && !stops);            /* some other device changed: not opened twice */
+    run(w); fprintf(stderr, "channels: %.2f %.2f %.2f %.2f\n", w[0], w[1], w[2], w[3]);
+    assert(w[0] == 0 && w[1] == 0);                                  /* the controller's speaker stays silent */
+    assert(fabsf(w[2] - 0.8f * sqrtf(0.5f)) < 0.03f && fabsf(w[3] - 0.8f * 0.5f) < 0.03f);   /* left, right */
+
+    runtime_feedback_quiet(); usleep(5000); run(w);                  /* still works after the quiet of a lost controller */
+    assert(w[2] > 0.5f);
+
+    runtime_haptics_choose(0); settle(); assert(!dsPlaying && stops == 1 && !proc && !strcmp(saved, "dualsense-haptics.txt=off"));
+    cable(0); cable(1); assert(!dsPlaying);                          /* off stays off */
+    runtime_haptics_choose(1); settle(); assert(dsPlaying && starts == 2);
+
+    cable(0); assert(!dsPlaying && stops == 2 && hidCloses == hidOpens);                      /* unplugged */
+    formatReady = 0; cable(1); assert(!dsPlaying && starts == 2);    /* not ready: tried again by itself */
+    formatReady = 1; usleep(1300000); settle(); assert(dsPlaying && starts == 3);
+
+    ds_haptics_pad(NO); settle(); assert(!dsPlaying && stops == 3);  /* an Xbox controller took over */
+    startFails = 1; ds_haptics_pad(YES); settle(); assert(!dsPlaying && !proc);   /* the device refuses: Core Haptics */
+    startFails = 0; cable(1); assert(dsPlaying);
+    puts("DualSense haptics: ok");
+    return 0;
+} }

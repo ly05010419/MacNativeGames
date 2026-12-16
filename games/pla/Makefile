@@ -10,6 +10,7 @@
 
 # opus and libvpx come from the repository's tools/deps: made once per Mac from pinned sources (no Homebrew).
 # make runs here (games/<game>); set a *_PREFIX to use another build.
+GAME_DEFINE := -DGAME_PLA=1   # the game's identity macro on every compile (tests/test_game_define.py)
 OPUS_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix opus),$(error tools/deps could not make opus))
 VPX_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix libvpx),$(error tools/deps could not make libvpx))
 
@@ -47,10 +48,10 @@ $(GENERATED):
 
 $(OUT)/obj/%.o: % $(GFX_HEADERS) Makefile | check-paths
 	@mkdir -p "$(dir $@)"
-	xcrun clang $(MACOS_MIN) $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -c "$<" -o "$@"
+	xcrun clang $(GAME_DEFINE) $(MACOS_MIN) $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -c "$<" -o "$@"
 
 $(OUT)/pla-native: $(RUNTIME_SRC) $(RUNTIME_HEADERS) $(GENERATED) $(GFX_OBJECTS) runtime/game_info.plist Makefile
-	xcrun clang $(MACOS_MIN) -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
+	xcrun clang $(GAME_DEFINE) $(MACOS_MIN) -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
 	  -DSCENECAP_HOOKS=$(SCENECAP) \
 	  -Ithird_party/d2r_gfx/gfx/nvn/include -I$(OUT) -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include \
 	  $(RUNTIME_SRC) $(GFX_OBJECTS) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a \
@@ -114,7 +115,7 @@ SIGN ?= 1
 GAME ?=
 KEYS ?=
 $(OUT)/launcher: app/launcher.m Makefile | check-paths
-	xcrun clang -std=gnu11 -O2 -Wall -Wextra -Werror -fobjc-arc app/launcher.m $(MACOS_MIN) -framework Cocoa -o "$@"
+	xcrun clang $(GAME_DEFINE) -std=gnu11 -O2 -Wall -Wextra -Werror -fobjc-arc app/launcher.m $(MACOS_MIN) -framework Cocoa -o "$@"
 $(OUT)/AppIcon.icns: | check-paths
 	@if [ -n "$(GAME)" ] && [ -n "$(KEYS)" ]; then cd scripts && "$(PY)" extract_app_icon.py "$(GAME)" --keys "$(KEYS)" --title 01001f5010dfa000 --output "$(abspath $@)"; \
 	 else echo "no GAME= / KEYS=: the app gets no icon"; fi

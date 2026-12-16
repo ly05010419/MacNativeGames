@@ -3,6 +3,7 @@
    drawable, scaled to the window with the picture's shape kept. Keys go to input.c (the console's keyboard and the
    controller layout), the mouse is the touch screen and the console's mouse. */
 #import <Cocoa/Cocoa.h>
+#include "exit_reason.h"   /* every way out says why */
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include "runtime.h"
@@ -26,8 +27,8 @@ void runtime_front_present(const uint32_t *rgba, unsigned width, unsigned height
 }
 void runtime_boot_status(const char *stage, const char *detail) { fprintf(stderr, "[totk-boot] %s: %s\n", stage, detail); }
 void runtime_front_request_close(void) {
-    if (!NSApp) { fflush(stderr); _exit(0); }   /* TOTK_HEADLESS: no window, no run loop to end */
-    dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+    if (!NSApp) mng__exit(0, "exit-close", "the headless close: %s", mng_close_reason());   /* TOTK_HEADLESS: no window, no run loop to end */
+    dispatch_async(dispatch_get_main_queue(), ^{ mng_quit("exit-close", "the game's close: %s", mng_close_reason()); });
 }
 
 @interface GameView : NSView
@@ -112,6 +113,8 @@ void runtime_front_request_close(void) {
     self.boot();
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { (void)a; return YES; }
+/* the app ends with its window (above): who closed it is the end's reason (mng_quit_noted) */
+- (void)windowWillClose:(NSNotification *)n { mng_close_because(mng_window_close_reason((NSWindow *)n.object)); }
 - (void)windowDidResignKey:(NSNotification *)n { (void)n; runtime_input_clear(); }
 @end
 
@@ -119,6 +122,6 @@ void runtime_front_run(void (*boot)(void)) {
     @autoreleasepool {
         [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
         AppDelegate *d = [AppDelegate new]; d.boot = boot; NSApp.delegate = d;
-        [NSApp run];
+        mng_game_window_runs(); [NSApp run];
     }
 }

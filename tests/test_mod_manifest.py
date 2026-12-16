@@ -283,6 +283,19 @@ class MergeWithBuildPatch(unittest.TestCase):
         self.assertEqual(found.lines, ['\t'.join([COMMON, str(len(data)), hashlib.sha256(data).hexdigest(),
                                                   hashlib.sha256(self.build).hexdigest()])])
 
+    def test_mod_that_already_carries_the_build_edit_is_merged(self):
+        # a UI mod made for another port (TotK Recomp's "Simple PS5 UI") ships the capture animations with the same
+        # edit the build makes: the merge keeps them instead of refusing the mod
+        patched = {name: self.member(self.build, name) for name in CAPTURE}
+        mod = self.put_mod({**self.members, **patched, 'timg/__Combined.bntx': b'dualsense textures' * 40})
+        result = run(self.mod, '--romfs', self.romfs)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        merged = (self.mod/COMMON).read_bytes()
+        self.assertEqual(self.member(merged, 'timg/__Combined.bntx'), b'dualsense textures' * 40)
+        for name in CAPTURE:
+            self.assertEqual(self.member(merged, name), self.member(self.build, name))
+        self.assertEqual((self.mod/(COMMON + '.mod-original')).read_bytes(), mod)
+
     def test_mod_that_changes_a_patched_member_is_refused(self):
         changed = bflan(CAPTURE['anim/AutoBuilder_00_In.bflan'], frame=0.5)
         self.put_mod({**self.members, 'anim/AutoBuilder_00_In.bflan': changed})
@@ -322,7 +335,8 @@ class TheWriterToolsShare(unittest.TestCase):
         self.put('Sound/B.bwav', b'dubbed')
         self.put('UI/Tex/New/Gold.bntx.zs', b'new texture')
         found = make_mod_manifest.write_manifest(self.mod, self.romfs)
-        self.assertEqual(found._fields, ('lines', 'same', 'added', 'misspelt', 'excluded', 'taken'))
+        self.assertEqual(found._fields, ('lines', 'same', 'added', 'misspelt', 'excluded', 'taken', 'heap'))
+        self.assertIsNone(found.heap)                  # no app: no heap table of its own to keep (#2551)
         self.assertEqual(found.misspelt, [])
         self.assertEqual(found.added, ['UI/Tex/New/Gold.bntx.zs'])
         self.assertEqual([line.split('\t')[0] for line in found.lines], ['Sound/B.bwav', 'UI/Tex/New/Gold.bntx.zs'])

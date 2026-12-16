@@ -152,6 +152,19 @@ def write_identity(folder, identity):
         path.write_text(text)
 
 
+def new_staging(out):
+    """The empty folder <out>.partial a seed is put together in. What an interrupted run left there is moved aside first
+    and deleted in the background: deleting it in place can leave the folder behind (Finder puts a .DS_Store back while
+    it is emptied), and the new one could then not be made (2026-12-15: an update stopped here after 10 minutes)."""
+    staging = out.with_name(out.name + '.partial')
+    if staging.exists() or staging.is_symlink():
+        aside = staging.with_name(f'.{out.name}.old-{os.getpid()}-{time.time_ns()}')
+        staging.rename(aside)
+        subprocess.Popen(['/bin/rm', '-rf', str(aside)], start_new_session=True)
+    staging.mkdir(parents=True)
+    return staging
+
+
 def seed_unchanged(out, files, inputs):
     try:
         old = json.loads((out / 'seed-manifest.json').read_text())
@@ -410,9 +423,7 @@ def main():
         print(f'seed unchanged: its {len(files)} translation files are the ones published, from the same inputs; '
               'kept as it is (no new links, digests or manifest)', flush=True)
         return
-    staging = out.with_name(out.name + '.partial')
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
+    staging = new_staging(out)
     for name, src in files.items():
         if name in indexes:
             (staging / name).write_text(json.dumps(indexes[name], sort_keys=True, separators=(',', ':'), ensure_ascii=False))

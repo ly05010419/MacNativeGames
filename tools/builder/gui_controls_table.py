@@ -28,6 +28,8 @@ NAMES = {
                             None, None, None, None))),
     # Xenoblade Chronicles 3 (2026-12-01, games/xc3/README.md names the keys, not their uses): every row "to confirm"
     'xc3': dict.fromkeys(ORDER),
+    # Mario Kart 8 Deluxe (2026-12-09): no use confirmed in play yet, every row "to confirm"
+    'mk8dx': dict.fromkeys(ORDER),
     # Super Mario Odyssey (games/odyssey/README.md, Keys): the uses that table names
     'odyssey': dict(zip(ORDER, ('Jump / Confirm', 'Jump / Cancel', 'Throw Cap', 'Throw Cap', 'Crouch / Ground Pound',
                                 'Crouch / Ground Pound', None, None, 'Map', 'Game Menu', None, None, None, None, None, None))),
@@ -35,6 +37,9 @@ NAMES = {
     'acnh': dict(zip(ORDER, ('Talk / Use Tool', 'Cancel / Run', 'Pockets', 'Pick Up', 'NookPhone', 'Reactions', None,
                              None, None, None, None, None, 'Tool Ring', 'Put Away Tool', None, None))),   # Ocarina of Time (2026-11-13): no use confirmed in play yet, every row "to confirm"
 }
+# Tears of the Kingdom's Nintendo Switch 2 Edition (2026-12-12): the same game and runtime, the Switch 1 game's names
+NAMES['tk2'] = NAMES['totk']
+NAMES['bw2'] = NAMES['botw']
 
 SWITCH_LABELS = {'a': 'A', 'b': 'B', 'x': 'X', 'y': 'Y', 'zl': 'ZL', 'zr': 'ZR', 'l': 'L', 'r': 'R', 'minus': '−',
                  'plus': '+', 'lstick': 'Left stick press', 'rstick': 'Right stick press', 'up': 'D-pad up',

@@ -1,0 +1,17 @@
+# Future local extraction and build outputs must never be committed.
+/extracted
+/rewritten
+/analysis
+/build
+/work
+/tooling
+/user-data
+/.venv/
+*.keys
+*.xci
+*.nsp
+*.nca
+*.app/
+
+/tools/totk_xlate/obj/
+/tools/totk_xlate/bin/

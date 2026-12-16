@@ -196,9 +196,20 @@ static id<MTLRenderPipelineState> mtk_build(NvShader *ts,NvShader *ms,NvShader *
         m.binaryArchives=@[a];
         NSError *why=nil;
         id<MTLRenderPipelineState> ps=[g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&why];
-        par_pre_note(ps!=nil);m.binaryArchives=nil;par_lookup_note(PAR_MESH,akey,1,ps!=nil,why);
+        par_pre_note(ps!=nil);
+#if !defined(GAME_FEFW)
+        if(!ps)ps=par_app_retry(g_dev,akey,^id(id<MTLBinaryArchive> app){   // the device's own file missed: the app's (totk_pipeline_archive.h)
+            m.binaryArchives=@[app];
+            return [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
+        });
+#endif
+        m.binaryArchives=nil;par_lookup_note(PAR_MESH,akey,1,ps!=nil,why);
         if(ps){par_count(1);atomic_fetch_add(&g_mtk_archive_hits,1);if(from_archive)*from_archive=1;return ps;}
+#if defined(GAME_FEFW)
+        par_stale(akey);   // its file holds another description: written again (fefw_pipeline_archive.h)
+#else
         par_stale(akey);   // its file holds another description: written again (totk_pipeline_archive.h)
+#endif
     }else par_lookup_note(PAR_MESH,akey,0,0,nil);
     /* nvn_mesh_ahead.inc: the background is compiling this very pipeline (the game set its program earlier): wait for it and
        take what it made, instead of compiling it a second time side by side (2026-11-30: one drawn while its ahead build
@@ -466,6 +477,10 @@ static void mesh_tasks_draw(const p_draw *dw) {
     { extern _Atomic uint32_t g_skip_ms; uint32_t sk=atomic_load_explicit(&g_skip_ms,memory_order_relaxed);   // diagnostic "flag skip_ms": leave out this mesh shader's draws
       if(sk){char h[8];memcpy(h,ms->key,7);h[7]=0;if((uint32_t)strtoul(h,NULL,16)==sk)return;} }
     g_mtk.on=1;g_mtk.ts=ts;g_mtk.ms=ms;g_mtk.fs=pr->sh[1];g_mtk.first=(uint32_t)dw->first;g_mtk.count=(uint32_t)dw->count;
+#if defined(GAME_FEFW)
+    { static _Atomic long mk; long mn = atomic_fetch_add(&mk, 1);
+      if (mn < 5 || (mn % 1000) == 0) MLOG("[meshdraw] #%ld count=%u first=%u ind=%d ms=%.12s", mn, (unsigned)dw->count, (unsigned)dw->first, dw->ind != 0, ms->key); }
+#endif
     g_mtk.first_gpu=g_mtk.indirect_gpu=0;
     g_mtk.profile_grid=-1;
     if(dw->ind){

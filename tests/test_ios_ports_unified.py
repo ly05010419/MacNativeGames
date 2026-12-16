@@ -3,10 +3,13 @@
 its GAME_<NAME> branches), one iOS front end (shared/runtime/frontend_ios.m), one installer. A port's games/<game>/ios holds
 its profile (tools/build_ipa.py) and its answers to the shell (Sources/ios_front.m), nothing else."""
 import re
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 PORTS = {'acnh': 'GAME_ACNH', 'odyssey': 'GAME_ODYSSEY', 'pla': 'GAME_PLA', 'mk8dx': 'GAME_MK8DX', 'aocx': 'GAME_AOCX'}
 SHARED_BUILD = ROOT / 'games/totk/ios/tools/build_port_ipa.py'
 
@@ -88,8 +91,10 @@ class Ports(unittest.TestCase):
             __import__('re').search(r"SEED_NAME = re.compile\(r'(.*?)'\)", build).group(1)))
         for game in PORTS:
             gfx = (ROOT / 'games' / game / 'third_party/d2r_gfx/gfx/nvn/nvn_mtl.m').read_text()
-            self.assertIn('totk_rt_dir(), pc]', gfx, f'{game}: its shader loader takes the device library from the cache')
-            self.assertIn('.metallib", totk_rt_dir()', gfx, game)
+            # from the cache, or (a runtime reading its seed in place, test_port_seed_in_place) the seed's file by name
+            in_place = 'NSString *rt_lib = totk_rt_file([pc stringByAppendingString:@".metallib"]);' in gfx
+            self.assertTrue(in_place or 'totk_rt_dir(), pc]' in gfx, f'{game}: its shader loader takes the device library from the cache')
+            self.assertTrue(in_place or '.metallib", totk_rt_dir()' in gfx, game)
 
     def test_damaged_device_index_does_not_refuse_the_seed(self):
         # an empty .variants a crash left in the iPad's cache made the import refuse the whole seed (ACNH, 2026-11-21)
@@ -196,7 +201,7 @@ class PipelineArchive(unittest.TestCase):
         self.assertIn('if (!merged && ((k->a2c & PSO_VBORDER) || k->fsfn)) return nil;', hooks, 'a border variant is not archived (PAR_SCHEMA 5)')
         for game in PORTS:
             with self.subTest(game=game):
-                gfx = (ROOT / 'games' / game / NVN / 'nvn_mtl.m').read_text()
+                gfx = game_text(ROOT / 'games' / game / NVN / 'nvn_mtl.m')
                 self.assertIn('#include "totk_pipeline_archive_port.h"', gfx)
                 self.assertIn('#include "totk_pipeline_archive_port_fill.h"', gfx)
                 self.assertNotIn('#include "totk_pipeline_archive.h"', gfx, 'through the ports\' hooks only')
@@ -206,16 +211,17 @@ class PipelineArchive(unittest.TestCase):
     def test_warm_up_skips_the_libraries_with_an_archive(self):
         for game in PORTS:
             with self.subTest(game=game):
-                gfx = (ROOT / 'games' / game / NVN / 'nvn_mtl.m').read_text()
+                gfx = game_text(ROOT / 'games' / game / NVN / 'nvn_mtl.m')
                 start = gfx[gfx.index('static void warm_start(void) {'):]
                 self.assertLess(start.index('par_open_dir(g_dev);'), start.index('warm_plan(paths,files'))
                 self.assertIn('g_warm_pipelines_only = g_par_valid;', start)
-                self.assertRegex(start, r'(warm_observed\(\) \|\| )?g_par_valid \? @\[\] :\s*(cache_names\(totk_rt_dir\(\)\)|\[\[NSFileManager\.defaultManager contentsOfDirectoryAtPath:totk_rt_dir\(\))',
+                # totk_rt_list: a runtime reading its seed in place lists the cache and the seed (test_port_seed_in_place)
+                self.assertRegex(start, r'(warm_observed\(\) \|\| )?g_par_valid \? @\[\] :\s*(cache_names\(totk_rt_dir\(\)\)|totk_rt_list\(\)|\[\[NSFileManager\.defaultManager contentsOfDirectoryAtPath:totk_rt_dir\(\))',
                                  'no cache-wide libraries')
                 self.assertIn('if (g_warm_pipelines_only || !warm_available(c[1])) continue;', gfx, 'no S rows')
                 worker = gfx[gfx.index('MLOG("后台预热：着色器库用'):gfx.index('int mtl_warm_wait(int timeout_ms) {')]
                 self.assertIn('par_write_in_place = 1;', worker, 'what the archive lacked is written by the warm-up')
-                self.assertRegex(worker, r'(warm_observed\(\) \|\| )?g_par_valid \? @\[\] :[^\n]*\n?\s*(cache_names\(rt\)|\[\[NSFileManager\.defaultManager contentsOfDirectoryAtPath:rt)')
+                self.assertRegex(worker, r'(warm_observed\(\) \|\| )?g_par_valid \? @\[\] :[^\n]*\n?\s*(cache_names\(rt\)|totk_rt_list\(\)|\[\[NSFileManager\.defaultManager contentsOfDirectoryAtPath:rt)')
                 self.assertIn('par_flush_thread(); par_write_in_place = 0;', worker)
                 self.assertIn('if (shader_device_libs())', gfx, 'the Mac\'s packaging mode loads the device libraries')
 
@@ -234,7 +240,7 @@ class PipelineArchive(unittest.TestCase):
                 # Metal's archive builder needs a cache folder of the binary's own (totk_pipeline_archive_folders.h): a bundle id
                 make = (ROOT / 'games' / game / 'Makefile').read_text()
                 self.assertIn('GAME_INFO := -Wl,-sectcreate,__TEXT,__info_plist,runtime/game_info.plist', make)
-                self.assertRegex(make, rf'xcrun clang (\$\(MACOS_MIN\) )?-std=c11 \$\(NATIVE_OPT\) \$\(GAME_INFO\)')
+                self.assertRegex(make, rf'xcrun clang (\$\(GAME_DEFINE\) )?(\$\(MACOS_MIN\) )?-std=c11 \$\(NATIVE_OPT\) \$\(GAME_INFO\)')
                 self.assertIn(f'org.macnativegames.{game}-native', (ROOT / 'games' / game / 'runtime/game_info.plist').read_text())
         self.assertIn("'game_info.plist'", SHARED_BUILD.read_text().split('mac_only: tuple = ')[1].split('\n')[0], 'not an app resource')
 
@@ -305,14 +311,14 @@ class PhoneCodeHoldsNoHostAddress(unittest.TestCase):
     iPad crashed about 20 s in (2026-11-21). As Zelda's game_patches_botw.c, such a patch stays out of the phone's code."""
 
     def test_odyssey_scene_pick_is_mac_only(self):
-        src = (ROOT / 'games/odyssey/runtime/game_patches.c').read_text()
+        src = game_text(ROOT / 'games/odyssey/runtime/game_patches.c')
         self.assertIn('int phone_code = TARGET_OS_IPHONE || getenv("TOTK_EXPORT_IOS") != NULL;', src)
         self.assertIn('if (!phone_code) patch_scene_pick(main_module);', src)
         self.assertEqual(src.count('patch_scene_pick(main_module)'), 1, 'called only behind the phone check')
 
     def test_odyssey_render_size_is_mac_only(self):
         # the export took the Mac's 2560x1440 (romfs-patches/render-res.txt) into the phone's code; the iPad froze
-        src = (ROOT / 'games/odyssey/runtime/game_patches.c').read_text()
+        src = game_text(ROOT / 'games/odyssey/runtime/game_patches.c')
         body = src[src.index('static int render_size('):]
         body = body[:body.index('\n}\n')]
         self.assertIn('if (TARGET_OS_IPHONE || getenv("TOTK_EXPORT_IOS")) { *w = 0; *h = 0;', body)
@@ -501,7 +507,7 @@ class Mk8dxPort(unittest.TestCase):
     def test_phone_code_holds_no_host_address(self):
         # its game patches write nothing into the game's text (the iOS export embeds that text): no host address, no
         # Mac-only switch (PhoneCodeHoldsNoHostAddress)
-        patches = (MK8DX / 'runtime/game_patches.c').read_text()
+        patches = game_text(MK8DX / 'runtime/game_patches.c')
         body = patches[patches.index('void runtime_game_patches(Module *main_module) {'):]
         body = body[:body.index('\n}\n')]
         self.assertIn('(void)main_module;', body)
@@ -559,7 +565,7 @@ class PlaPhoneMapping(unittest.TestCase):
     def test_phone_maps_the_room_behind_the_image_as_the_mac(self):
         # Arceus's relative relocations past its image need zero-filled room behind it; the phone's mapping lacked it
         # and stopped at "relative addend" (iPhone 14, 2026-11-21): one sizing rule for both
-        src = (ROOT / 'games/pla/runtime/loader.c').read_text()
+        src = game_text(ROOT / 'games/pla/runtime/loader.c')
         self.assertEqual(src.count('m->size=module_map_size(m);'), 2, 'the Mac and the phone paths')
         self.assertNotIn('m->size=page_up(m->file_size)', src)
 
@@ -582,7 +588,7 @@ class PortEntitlements(unittest.TestCase):
         self.assertIn("'get-task-allow', ENTITLEMENT, *extra) if k in ents", inst)
 
     def test_arceus_reserves_its_region_where_the_phone_can(self):
-        src = (ROOT / 'games/pla/runtime/services.c').read_text()
+        src = game_text(ROOT / 'games/pla/runtime/services.c')
         self.assertIn('TARGET_OS_IPHONE?VM_FLAGS_ANYWHERE:VM_FLAGS_FIXED', src)
         self.assertIn('#define VAMM_SPACE_AT ((uint64_t)(uintptr_t)vamm_space)', src)
         ios = src[src.index('static void memory_init(void) {'):]
@@ -597,7 +603,7 @@ class PlaOfflineConsole(unittest.TestCase):
         link = ROOT / 'games/pla/runtime/offline_host.c'
         self.assertTrue(link.is_symlink() and link.resolve() == (ROOT / 'shared/runtime/offline_host.c').resolve())
         self.assertIn('defined(GAME_PLA)', (ROOT / 'shared/runtime/offline_host.c').read_text())
-        src = (ROOT / 'games/pla/runtime/services.c').read_text()
+        src = game_text(ROOT / 'games/pla/runtime/services.c')
         self.assertIn('return runtime_offline_override(name);', src)
 
 
@@ -606,11 +612,13 @@ class PhoneFrontAnswersTheMacsDisplayCalls(unittest.TestCase):
         # Mario Kart 8 Deluxe crashed at boot on the iPhone in nn::vi::SetLayerScalingMode: its Mac front end answers it,
         # the shared phone front end did not (2026-11-22). Every vi entry of a port's Mac frontend.m is in the phone's.
         import re
-        phone = (ROOT / 'shared/runtime/frontend_ios.m').read_text()
+        phone = None
         for game in ('acnh', 'odyssey', 'mk8dx', 'pla', 'aocx'):
             mac = ROOT / 'games' / game / 'runtime/frontend.m'
             if not mac.is_file(): continue
-            for name in sorted(set(re.findall(r'"(_ZN2nn2vi\w+)"', mac.read_text()))):
+            phone = game_text(mac.parent / 'frontend_ios.m') if (mac.parent / 'frontend_ios.m').is_file() else \
+                game_text(ROOT / 'shared/runtime/frontend_ios.m')   # the phone front end as this game builds it
+            for name in sorted(set(re.findall(r'"(_ZN2nn2vi\w+)"', game_text(mac)))):
                 with self.subTest(game=game, name=name):
                     self.assertIn(name, phone)
 

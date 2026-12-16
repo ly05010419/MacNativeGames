@@ -56,18 +56,18 @@ static void voice_reset(ServerVoice *v) {
     v->index = 0; v->offset = 0; v->fraction = 0; v->played = 0; v->consumed = 0; v->loops_done = 0;
     memset(&v->adpcm, 0, sizeof v->adpcm); v->adpcm.buffer = -1;
     memset(v->biquad_state, 0, sizeof v->biquad_state);
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     v->ramp_ready = 0; v->was_started = 0; memset(v->last, 0, sizeof v->last);   /* a new voice starts at its volume, with no depop */
 #endif
 }
 static void update_voice(AudioRenderer *r, const AudrenVoiceIn *in) {
     need(in->id < (uint32_t)r->param.voice_count, "voice id out of range");
     ServerVoice *v = &r->voices[in->id];
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     int tail = (in->is_new || !in->in_use) && audio_mixer_voice_release(r, v);   /* v->in still holds the old mix: a voice stopped in this request fades out instead of being cut */
 #endif
     if (in->is_new || !in->in_use) voice_reset(v);
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     if (tail) v->fade_in = 1;   /* until the next frame, a new voice in this slot ramps up over the old tail, so the two do not add to a step (kept through later resets) */
 #endif
     for (int i = 0; i < 2; i++) if (!in->biquads[i].enable)
@@ -281,6 +281,7 @@ static void advance_voice(AudioRenderer *r, ServerVoice *v, double out_seconds) 
 }
 static void *render_thread(void *p) {
     AudioRenderer *r = p;
+    pthread_setname_np("audio-renderer");   /* flag thread_cpu reports it by this name */
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
     const double frame = (double)r->param.sample_count / r->param.sample_rate;
     struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
@@ -338,14 +339,29 @@ static void renderer_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
     }
     case 5: pthread_mutex_lock(&r->lock); r->state = 0;audio_mixer_set_running(r,1); pthread_mutex_unlock(&r->lock); return;
     case 6: pthread_mutex_lock(&r->lock); r->state = 1;audio_mixer_set_running(r,0); pthread_mutex_unlock(&r->lock); return;
+#if defined(GAME_FEFW)
+    case 7: { uint32_t evh = runtime_event_readable(r->event);
+        static int logged7; if (!logged7++) fprintf(stderr, "[totk-audio] IAudioRenderer cmd 7 QuerySystemEvent -> readable=%#x\n", evh);
+        rs->copy[rs->ncopy++] = evh; return; }
+#else
     case 7: rs->copy[rs->ncopy++] = runtime_event_readable(r->event); return;
+#endif
     case 8: r->time_limit = IPC_ARG(rq, uint32_t, 0); return;
     case 9: { uint32_t v = r->time_limit ? r->time_limit : 100; IPC_OUT(rs, v); return; }
-#ifdef GAME_BOTW
+#if defined(GAME_OOT)
+#if defined(GAME_BOTW) || defined(GAME_NS2)
     /* Set/GetVoiceDropParameter (15.0.0+, Breath of the Wild 1.9.0): the scale of the voice-drop estimate when rendering
        runs over its time limit. This mixer never drops voices, so the value is only kept and given back (default 1). */
     case 12: r->voice_drop = IPC_ARG(rq, float, 0); r->voice_drop_set = 1; return;
     case 13: { float v = r->voice_drop_set ? r->voice_drop : 1.0f; IPC_OUT(rs, v); return; }
+#endif
+#else
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+    /* Set/GetVoiceDropParameter (15.0.0+, Breath of the Wild 1.9.0): the scale of the voice-drop estimate when rendering
+       runs over its time limit. This mixer never drops voices, so the value is only kept and given back (default 1). */
+    case 12: r->voice_drop = IPC_ARG(rq, float, 0); r->voice_drop_set = 1; return;
+    case 13: { float v = r->voice_drop_set ? r->voice_drop : 1.0f; IPC_OUT(rs, v); return; }
+#endif
 #endif
     default: ipc_unimplemented(s, rq);
     }
@@ -401,16 +417,26 @@ static int near(float a, float b) { return fabsf(a - b) <= 1e-4f; }
 /* Full positional tables, including unused records whose metadata id is zero.
  * Actual wire parsing must preserve both active voices and their matrices,
  * update gain on the next request, and release only the specified slot. */
+#if defined(GAME_OOT)
+static int probe_positional_voice_tables(unsigned revision, int shuffled) {
+#else
 static int probe_positional_voice_tables(unsigned revision) {
+#endif
     AudrenParameter p={.sample_rate=48000,.sample_count=240,.mix_buffer_count=2,.voice_count=3,.sink_count=1,.revision=REV(revision)};
-#ifdef GAME_BOTW
+#if defined(GAME_OOT)
+#else
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     /* The tables, not the smoothing: Breath of the Wild ramps volume steps and fades a stopped voice (probe_ramp and
        probe_ramp_edge check that), so this renderer's mixer is opened without ramps and the expected samples stay exact. */
     char *ramp_was=getenv("TOTK_AUDIO_RAMP");ramp_was=ramp_was?strdup(ramp_was):NULL;setenv("TOTK_AUDIO_RAMP","0",1);
 #endif
+#endif
     AudioRenderer *r=renderer_new(&p);audio_mixer_open(r);
-#ifdef GAME_BOTW
+#if defined(GAME_OOT)
+#else
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     if(ramp_was){setenv("TOTK_AUDIO_RAMP",ramp_was,1);free(ramp_was);}else unsetenv("TOTK_AUDIO_RAMP");
+#endif
 #endif
     float pcm[2][720];for(unsigned i=0;i<720;i++){pcm[0][i]=0.25f;pcm[1][i]=0.125f;}
     AudrenHeader h={.revision=REV(revision),.behavior=16,.memory_pools=12*sizeof(AudrenPoolIn),.voice_resources=3*sizeof(AudrenChannelIn),.voices=3*sizeof(AudrenVoiceInV2),.mixes=sizeof(AudrenMixIn),.sinks=sizeof(AudrenSinkIn),.performance=16};
@@ -423,9 +449,16 @@ static int probe_positional_voice_tables(unsigned revision) {
         AudrenChannelIn channels[3]={{.id=0,.mix={gain,0},.in_use=1},{.id=1,.mix={0,gain},.in_use=block<2},{.id=0,.in_use=0}};
         memcpy(at,channels,sizeof channels);at+=sizeof channels;
         for(unsigned i=0;i<3;i++) {
+#if defined(GAME_OOT)
+            unsigned id = shuffled && block == 1 && i < 2 ? 1 - i : i;
+            unsigned active=id<2 && !(block==2&&id==1);
+            AudrenVoiceIn voice={.id=active?id:0,.is_new=!block,.in_use=active,.play_state=PLAY_STARTED,.sample_format=FMT_PCMF32,.sample_rate=48000,.channel_count=1,.pitch=1,.volume=1,.mix_id=0,.splitter_id=0xffffffff,.channel_ids={id}};
+            voice.wave_buffers[0]=(AudrenWaveBuffer){.address=(uintptr_t)pcm[id<2?id:0],.size=sizeof pcm[0],.end=720,.sent=block!=0};
+#else
             unsigned active=i<2 && !(block==2&&i==1);
             AudrenVoiceIn voice={.id=active?i:0,.is_new=!block,.in_use=active,.play_state=PLAY_STARTED,.sample_format=FMT_PCMF32,.sample_rate=48000,.channel_count=1,.pitch=1,.volume=1,.mix_id=0,.splitter_id=0xffffffff,.channel_ids={i}};
             voice.wave_buffers[0]=(AudrenWaveBuffer){.address=(uintptr_t)pcm[i<2?i:0],.size=sizeof pcm[0],.end=720,.sent=block!=0};
+#endif
             for(unsigned j=1;j<4;j++)voice.wave_buffers[j].sent=1;
             AudrenVoiceInV2 wire={0};memcpy(wire.prefix,&voice,sizeof wire.prefix);memcpy(wire.tail,(uint8_t *)&voice+0x3c,sizeof wire.tail);
             memcpy(at,&wire,sizeof wire);at+=sizeof wire;
@@ -484,7 +517,7 @@ static int probe_rev15(void){
     free(input);audio_mixer_close(r);free(r->voices);free(r->pools);free(r->mixes);free(r->sinks);free(r->effects);free(r->channels);free(r);
     return checked;
 }
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* Volume ramps and depop (audio_mixer.c voice_ramp_mix): a loud constant voice whose volume drops from 1 to 0.25 between
    two frames, then stops. Neither may step the output: each sample stays within the ramp's per-sample change of the one
    before, and after the stop the output decays from the last sample instead of jumping to 0. TOTK_AUDIO_RAMP=0 must fail. */
@@ -563,8 +596,15 @@ void runtime_audio_probe(void) {
     const int neg = getenv("TOTK_PROBE_NEGATIVE") != NULL;
     AudrenParameter p = {48000, 240, 8, 1, 4, 1, 2, 0, 0, 0, 0, 0, 1, 2, 0, REV(11)};
     AudioRenderer *r = renderer_new(&p); audio_mixer_open(r);
+#if defined(GAME_OOT)
+    int checked = probe_rev15() + probe_positional_voice_tables(15,0) + probe_positional_voice_tables(15,1) + probe_positional_voice_tables(16,0) + probe_positional_voice_tables(16,1);
+#ifdef GAME_NS2
+    { int runtime_ns2_input_stream_probe(void); checked += runtime_ns2_input_stream_probe(); }
+#endif
+#else
     int checked = probe_rev15() + probe_positional_voice_tables(15) + probe_positional_voice_tables(16);
-#ifdef GAME_BOTW
+#endif
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     checked += probe_ramp();
     for (int kind = EDGE_RELEASE; kind <= EDGE_REUSE_TWICE; kind++) checked += probe_ramp_edge(kind);
 #endif

@@ -16,6 +16,65 @@ static unsigned mask_hash(const PromptBindings *b, unsigned cp) {
     for (unsigned i = 0; i < sizeof pixels; i++) h = (h ^ pixels[i]) * 16777619u;
     return h;
 }
+
+/* Inspect the silhouettes and arrow positions, independent of the system font. */
+static void xbox_masks(PromptBindings b) {
+    uint8_t p[64][72];
+    memset(p, 0x5a, sizeof p);
+    assert(runtime_prompt_draw(&b, 0xe044, *p, 64, 64, sizeof *p));  /* LB: low, outer corner on the left */
+    assert(!p[6][32] && !p[57][32] && p[48][9] > 200);
+    assert(!p[17][7] && p[17][56] > 200);
+    for (int y = 0; y < 64; y++)
+        for (int x = 64; x < 72; x++) assert(p[y][x] == 0x5a);
+    assert(runtime_prompt_draw(&b, 0xe045, *p, 64, 64, sizeof *p));
+    assert(p[17][7] > 200 && !p[17][56]);
+    assert(runtime_prompt_draw(&b, 0xe046, *p, 64, 64, sizeof *p));  /* LT, RT: tall, mirrored crowns */
+    assert(p[9][21] > 200 && !p[9][42] && p[57][32] > 200);
+    assert(runtime_prompt_draw(&b, 0xe047, *p, 64, 64, sizeof *p));
+    assert(!p[9][21] && p[9][42] > 200 && p[57][32] > 200);
+    assert(runtime_prompt_draw(&b, 0xe056, *p, 64, 64, sizeof *p));  /* L click: arrow, gap, cap */
+    assert(p[6][32] > 200 && !p[17][32] && p[30][8] > 200);
+    assert(runtime_prompt_draw(&b, 0xe05e, *p, 64, 64, sizeof *p));  /* free movement: rim and gap */
+    assert(p[4][32] > 200 && !p[8][32] && p[13][32] > 200);
+    assert(runtime_prompt_draw(&b, 0xe054, *p, 64, 64, sizeof *p));  /* horizontal axis */
+    assert(p[32][6] > 200 && p[32][57] > 200 && !p[6][32] && !p[57][32]);
+    assert(runtime_prompt_draw(&b, 0xe05d, *p, 64, 64, sizeof *p));  /* vertical axis */
+    assert(!p[32][6] && !p[32][57] && p[6][32] > 200 && p[57][32] > 200);
+
+    assert(runtime_prompt_draw(&b, 0xe04b, *p, 64, 64, sizeof *p));  /* Menu: three short bars */
+    assert(!p[22][32] && !p[32][32] && !p[42][32] && p[26][32] > 200 && p[32][13] > 200);
+    assert(runtime_prompt_draw(&b, 0xe04c, *p, 64, 64, sizeof *p));  /* View: overlapping outlines */
+    assert(!p[21][15] && !p[41][48] && p[32][32] > 200);
+
+    const unsigned cp[] = {0xe062, 0xe060, 0xe063, 0xe061, 0xe064, 0xe065, 0xe049};
+    const unsigned arrows[] = {1, 2, 4, 8, 10, 5, 15};  /* left, up, right, down */
+    for (unsigned i = 0; i < sizeof cp / sizeof *cp; i++) {
+        assert(runtime_prompt_draw(&b, cp[i], *p, 64, 64, sizeof *p));
+        assert(!p[14][14] && p[32][32] > 200);
+        unsigned marks = (p[32][12] < 128) | ((p[12][32] < 128) << 1) |
+                         ((p[32][51] < 128) << 2) | ((p[51][32] < 128) << 3);
+        assert(marks == arrows[i]);
+    }
+
+    /* Shapes follow the physical input, even for an action normally on a face button. */
+    unsigned click = mask_hash(&b, 0xe057);
+    b.controller[5] = 1u << KEYMAP_B;
+    b.controller[0] = 0;
+    assert(mask_hash(&b, 0xe041) == click);
+    assert(mask_hash(&b, 0xe05f) != click);
+    unsigned trigger = mask_hash(&b, 0xe047);
+    b.controller[1] = 0;
+    b.controller[9] = 1u << KEYMAP_A;
+    assert(mask_hash(&b, 0xe040) == trigger);
+    b.controller[12] = 0;
+    b.controller[9] = 1u << KEYMAP_DLEFT;
+    assert(runtime_prompt_draw(&b, 0xe065, *p, 64, 64, sizeof *p));
+    assert(!p[32][32] && p[32][48] > 200);  /* RT and right must remain two separate buttons */
+    b.controller[9] = 0;
+    assert(runtime_prompt_draw(&b, 0xe065, *p, 64, 64, sizeof *p));
+    assert(!p[32][32] && p[32][48] > 200 && p[24][16] > 200 && p[32][16] < 128);  /* dash and right */
+}
+
 int main(void) {
     PromptBindings b;
     uint64_t first = runtime_prompt_snapshot(&b);
@@ -27,6 +86,7 @@ int main(void) {
     assert(runtime_prompt_snapshot(&b) > first && b.device == PROMPT_PLAYSTATION);
     unsigned ps = mask_hash(&b, 0xe040); assert(ps != keyboard);
     runtime_prompt_note_input(PROMPT_XBOX); runtime_prompt_snapshot(&b);
+    xbox_masks(b);
     unsigned xbox = mask_hash(&b, 0xe040); assert(xbox != ps && xbox != keyboard);
     runtime_prompt_style_set(PROMPT_KEYBOARD);
     uint64_t fixed = runtime_prompt_snapshot(&b);

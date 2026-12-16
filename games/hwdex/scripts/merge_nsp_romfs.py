@@ -1,0 +1,1 @@
+../../aocx/scripts/merge_nsp_romfs.py

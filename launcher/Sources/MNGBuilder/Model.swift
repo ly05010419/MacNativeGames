@@ -117,6 +117,8 @@ final class Model: ObservableObject {
     static let gamePages: [String: [String]] = [
         "totk": ["settings", "mods", "controls", "storage", "saves"],
         "botw": ["settings", "mods", "controls", "storage", "saves"],
+        "tk2": ["settings", "mods", "controls", "storage", "saves"],   // the Switch 1 game's pages (2026-12-12)
+        "bw2": ["controls", "storage", "saves"],   // Settings and Mods once its panel has been checked in play (2026-12-16)
         "oot": ["mods", "controls", "storage", "saves"],   // Mods: 2026-12-04 (user: "做 12")
         "fefw": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
         "acnh": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
@@ -134,6 +136,7 @@ final class Model: ObservableObject {
         "alc": ["storage", "saves"],
         "lm3": ["controls", "storage", "saves"],   // key bindings since PR #2353
         "p5r": ["storage", "saves"],
+        "mk8dx": ["controls", "storage", "saves"],   // Odyssey's runtime: its settings panel's key bindings
         "ark": ["controls", "storage", "saves"],
     ]
     static func pages(_ game: String?) -> [String] { game.flatMap { gamePages[$0] } ?? [] }

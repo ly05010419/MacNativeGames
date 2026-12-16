@@ -66,7 +66,11 @@ from pathlib import Path
 HEADER = ('# TOTK shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
           '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v9-unverified.\n')
 HEADERS = {'botw': ('# Breath of the Wild shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
-                    '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v9-unverified.\n')}
+                    '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v9-unverified.\n'),
+           'mk8dx': ('# Mario Kart 8 Deluxe shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
+                     '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v4-unverified (games/mk8dx).\n'),
+           'acnh': ('# Animal Crossing: New Horizons shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
+                    '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v4-unverified (games/acnh).\n')}
 EXPORT = '# Generated from {} by scripts/shader_list.py; edit that list, not this file.\n'
 KEY = re.compile(r'^[0-9a-f]{64}$')
 VARIANT = re.compile(r'^[0-9a-f]{64}-[0-9a-f]{12}_b$')
@@ -204,7 +208,7 @@ def list_name(path):
 
 # The games run by this runtime (games/totk): their lists carry A rows and packed pipeline keys. Every other game's own
 # tools read only V and warm rows, as hex.
-OUR_RUNTIME = (None, 'totk', 'botw', 'dkb', 'pokopia')
+OUR_RUNTIME = (None, 'totk', 'botw', 'dkb', 'pokopia', 'totk2', 'botw2')
 
 
 def list_game(path):
@@ -281,9 +285,13 @@ class ShaderList:
         self.answers[answers_suffix(answers)] = answers
 
     def knows(self, row):
-        """Whether every variant a warm row names is the default one or one of a bind state the list keeps."""
-        return all(name[:-2].rpartition('-')[2] in self.answers or name[:-2].rpartition('-')[2] == DEFAULT_SUFFIX
-                   for name in row_variants(row) if VARIANT.match(name))
+        """Whether every variant a warm row names is one of this runtime ("<key>-<suffix>_b", VARIANT) and of the default
+        bind state or one the list keeps. A name of another form is no shader a seed holds: 2026-12-06 the inbox put 17
+        render pipelines of "<key>-original-indir" into Tears of the Kingdom's list, skipped by the old check, and every
+        packaging since lost its pipeline archive to them ("vertex shader missing", tests/test_shader_list.py)."""
+        return all(VARIANT.match(name) and (name[:-2].rpartition('-')[2] in self.answers
+                                            or name[:-2].rpartition('-')[2] == DEFAULT_SUFFIX)
+                   for name in row_variants(row))
 
     def add_warm(self, row, flag):
         old = self.warm.get(row, '')
@@ -363,7 +371,11 @@ class ShaderList:
         (neither in the seed's shader-keys.json nor in the seed) or one the seed cannot build. Returns rows and counts."""
         from prepare_shader_seed import deps_match   # it imports this module
         seed = Path(seed)
-        keys = set(json.loads((seed/'shader-keys.json').read_text())['keys'])
+        # A port's whole-game seed (Super Mario Odyssey's seed tool, games/odyssey/third_party/totk-scripts: Mario Kart 8
+        # Deluxe's too) writes no shader-keys.json; it holds every shader of the game's one version, each with its index.
+        listing = seed/'shader-keys.json'
+        keys = (set(json.loads(listing.read_text())['keys']) if listing.is_file()
+                else {p.stem for p in seed.glob('*.variants') if KEY.match(p.stem)})
         index, names = {}, {}
         def variants_of(key):   # the seed's variants of a shader, as totk_shader_rt.m variants_of
             if key not in index:
@@ -374,8 +386,8 @@ class ShaderList:
                 index[key] = [r for r in rows if isinstance(r, dict) and isinstance(r.get('variant'), str)]
             return index[key]
         def served(name):   # "<key>-<suffix>_b" -> the seed's name for it, '' another version's, None the seed lacks it
-            if name not in names and not VARIANT.match(name):   # no variant name (a hand-made row): as it is
-                names[name] = name
+            if name not in names and not VARIANT.match(name):   # no variant of this runtime: no seed builds it (knows; the
+                names[name] = None                               # 17 "<key>-original-indir" rows of 2026-12-06 went to the app)
             if name not in names:
                 key, _, suffix = name[:-2].partition('-')
                 mine = variants_of(key)
@@ -385,7 +397,7 @@ class ShaderList:
                     names[name] = name
                 elif same := next((r['variant'] for r in mine if r['variant'].endswith('-' + suffix)), None):
                     names[name] = same + '_b'   # the same bind state of the shader translated for this one (prepare_shader_seed.py translation_input)
-                elif suffix == DEFAULT_SUFFIX:
+                elif suffix == DEFAULT_SUFFIX or suffix not in self.answers:   # a port list keeps no A rows (save): a bind state its V rows do not name
                     names[name] = None
                 else:
                     answers = json.loads(self.answers[suffix])
@@ -477,7 +489,7 @@ def main(argv):
     elif argv[:1] == ['export'] and len(argv) == 3:
         Path(argv[2]).write_text(ShaderList.load(argv[1]).export('t', 'm', source=list_name(argv[1])))
     elif argv[:1] == ['prune'] and len(argv) == 3:
-        if list_game(argv[1]) in ('dkb', 'pokopia'):   # a Switch 2 game's V rows are what its seed translates (prepare_ns2_seed.py)
+        if list_game(argv[1]) in ('dkb', 'pokopia', 'totk2', 'botw2'):   # a Switch 2 game's V rows are what its seed translates (prepare_ns2_seed.py)
             sys.exit(f'{argv[1]}: a Switch 2 game\'s list is not pruned: its V rows name the shaders its seed takes from the game files')
         sys.path.insert(0, str(Path(__file__).resolve().parent))   # also when run with python -I
         from prepare_shader_seed import builtin_serves   # it imports this module

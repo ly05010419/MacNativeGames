@@ -107,3 +107,27 @@ _runtime_hle_thunks:
     brk #0xb5
 .set hle_i, hle_i+1
 .endr
+#if defined(GAME_FEFW)
+
+/* One-shot guest probe: a call site is rewritten to `bl _runtime_probe_stub`, which records x0..x7, x29, x30
+   and tail-calls the original target. Used to look at arguments of guest functions that take no host call
+   (TOTK_PROBE_SITE=<site offset>[:<target offset>], offsets relative to main). */
+    .globl _runtime_probe_stub
+    .p2align 2
+_runtime_probe_stub:
+    stp x29, x30, [sp, #-16]!
+    stp x0, x1, [sp, #-16]!
+    stp x2, x3, [sp, #-16]!
+    stp x4, x5, [sp, #-16]!
+    stp x6, x7, [sp, #-16]!
+    add x0, sp, #16              /* &{x6,x7}... layout: [sp]=x6,x7 [sp+16]=x4,x5 [sp+32]=x2,x3 [sp+48]=x0,x1 */
+    bl _runtime_probe_report
+    ldp x6, x7, [sp], #16
+    ldp x4, x5, [sp], #16
+    ldp x2, x3, [sp], #16
+    ldp x0, x1, [sp], #16
+    ldp x29, x30, [sp], #16
+    adrp x16, _runtime_probe_target@PAGE
+    ldr x16, [x16, _runtime_probe_target@PAGEOFF]
+    br x16
+#endif

@@ -43,6 +43,10 @@ BIG_FILES = {
     'games/totk/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m': 'source: the Metal back end',
     'games/fefw/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m': "source: Fire Emblem's copy of the Metal back end",
     'games/ark/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m': "source: ARK: Survival Evolved's copy of the Metal back end",
+    'shared/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m': "source: the ports' Metal back end, each game's lines behind GAME_<X> "
+                                                    '(unification 2026-12-10)',
+    'shared/third_party/d2r_gfx/gfx/nvn/hle_nvn.c': "source: the ports' NVN entry points, each game's lines behind GAME_<X> "
+                                                    '(unification 2026-12-10)',
     'games/oot/assets/romfs-v131072.tsv.gz': "Ocarina of Time's RomFS index: path, size and a 16-digit hash per file, "
                                              'no file content (romfs_pin)',
 }

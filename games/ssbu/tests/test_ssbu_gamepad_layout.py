@@ -5,6 +5,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 SSBU = Path(__file__).resolve().parents[1]
 
@@ -14,7 +17,7 @@ class GamepadLayoutTests(unittest.TestCase):
     def test_probe(self):
         with tempfile.TemporaryDirectory() as tmp:
             probe = Path(tmp) / 'probe'
-            build = subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', f'-I{SSBU}/runtime',
+            build = subprocess.run(['xcrun', 'clang', *game_define('ssbu'), '-std=c11', '-Wall', '-Wextra', '-Werror', f'-I{SSBU}/runtime',
                                     str(SSBU / 'tests/gamepad_layout/probe.c'), '-o', str(probe)], capture_output=True, text=True)
             if build.returncode:
                 self.skipTest(f'clang could not build the probe: {build.stderr[-300:]}')

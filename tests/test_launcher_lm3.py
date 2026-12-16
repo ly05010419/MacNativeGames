@@ -13,6 +13,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from launcher_port_cases import ROOT, PortCase, games, load_build  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 
 class Lm3(PortCase, unittest.TestCase):
@@ -25,7 +27,7 @@ class Lm3(PortCase, unittest.TestCase):
     SIGNED_IN = 'games/lm3/Makefile'
 
     def test_its_app_script_and_controls_page(self):
-        make = (ROOT / 'games/lm3/Makefile').read_text()
+        make = game_text((ROOT / 'games/lm3/Makefile'))
         for name in ('MacNativeGames/LM3', 'TOTK_PROFILE_DIR="$$D/profile"', 'TOTK_SHADER_CACHE="$$D/shader-cache"',
                      'TOTK_CONTROLS="$$D/controls.txt"', 'extracted/$(VER)/romfs', 'rewritten/$(VER)'):
             self.assertIn(name, make)
@@ -35,15 +37,15 @@ class Lm3(PortCase, unittest.TestCase):
         from tools.builder_jobs import tab_controls
         header = ROOT / 'games/lm3/runtime/keyboard_map.h'
         self.assertEqual(tab_controls.KEYMAP['lm3'], 'games/lm3/runtime/keyboard_map.h')
-        text = header.read_text()
+        text = game_text(header)
         default = text[text.index('static inline void keymap_default'):text.index('#undef KEYMAP_SET')]
-        eow = (ROOT / 'games/eow/runtime/keyboard_map.h').read_text()
+        eow = game_text((ROOT / 'games/eow/runtime/keyboard_map.h'))
         self.assertEqual(default, eow[eow.index('static inline void keymap_default'):eow.index('#undef KEYMAP_SET')])
         self.assertIs(kb.defaults_for('lm3'), kb.defaults_for('eow'))
 
     def test_the_version_is_told_by_main(self):
         build = load_build('lm3')
-        runtime = (ROOT / 'games/lm3/scripts/prepare_runtime.py').read_text()
+        runtime = game_text((ROOT / 'games/lm3/scripts/prepare_runtime.py'))
         self.assertEqual(set(build.MAINS), {'1.2.0', '1.4.0'})
         for shown, digest in build.MAINS.items():
             self.assertIn(f"'{shown}': '{digest}'", runtime)
@@ -61,7 +63,7 @@ class Lm3(PortCase, unittest.TestCase):
         from tools.deps import offline_pack
         import re
         pins = set(offline_pack.git_pins())
-        make = (ROOT / 'games/lm3/Makefile').read_text()
+        make = game_text((ROOT / 'games/lm3/Makefile'))
         for repo_name, var in (('SPIRV-Cross', 'SPIRV_CROSS_COMMIT'), ('hactool', 'HACTOOL_COMMIT')):
             url = re.search(rf'git clone -q (https://\S+/{repo_name}\.git)', make).group(1)
             commit = re.search(rf'^{var}\s*:?=\s*([0-9a-f]{{40}})', make, re.M).group(1)

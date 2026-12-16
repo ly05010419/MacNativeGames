@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 NVN = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
@@ -22,8 +24,8 @@ def body(text, head, end='\n}\n'):
 
 
 class SeedCheck(unittest.TestCase):
-    rt = (NVN / 'totk_shader_rt.m').read_text()
-    mtl = (NVN / 'nvn_mtl.m').read_text()
+    rt = game_text((NVN / 'totk_shader_rt.m'))
+    mtl = game_text((NVN / 'nvn_mtl.m'))
 
     def test_the_seed_run_prefetches_before_it_asks(self):
         seed = body(self.mtl, 'void runtime_shader_seed(', '\n}}\n')   # its body is an @autoreleasepool block
@@ -44,8 +46,8 @@ class SeedCheck(unittest.TestCase):
 
 
 class ArchiveCheck(unittest.TestCase):
-    archive = (NVN / 'totk_pipeline_archive.h').read_text()
-    mtl = (NVN / 'nvn_mtl.m').read_text()
+    archive = game_text((NVN / 'totk_pipeline_archive.h'))
+    mtl = game_text((NVN / 'nvn_mtl.m'))
 
     def test_an_archive_file_is_opened_outside_the_lock(self):
         lookup = body(self.archive, 'static id<MTLBinaryArchive> par_archive_for(')

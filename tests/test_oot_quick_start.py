@@ -337,7 +337,7 @@ class QuickStartCarriesDiagnostics(unittest.TestCase):
     # every upload, GPU render and write-back, so a ground that turns to crossed streaks in play can be traced in that
     # very game (issues_lessons.md 2026-12-02, a tile normal map left empty)
     SWITCHES = ('TOTK_DEBUG_LOG', 'TOTK_LONGFRAME_DETAIL', 'TOTK_SVC_STATS', 'TOTK_SURVEY_SHADER_LOG', 'DM_NVN_TSV', 'DM_NVN_UPTIME',
-                'DM_NVN_TILELOG')
+                'DM_NVN_TILELOG', 'TOTK_WINDOW_DIAG')
 
     def parts(self):
         text = (GAME / 'app/launcher.m').read_text()

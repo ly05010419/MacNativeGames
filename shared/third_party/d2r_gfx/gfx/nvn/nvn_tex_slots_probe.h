@@ -2,7 +2,11 @@
    pixel checks. Inputs are immutable until mtl_finish. Probe caches stay isolated. */
 int mtl_probe_tex_slots(void) {
     mtl_init(); int checked = 0;
+#if defined(GAME_PSV)
+    const char *ne = getenv("PSV_PROBE_NEGATIVE"); int negative = ne ? atoi(ne) : 0;
+#else
     const char *ne = getenv("TOTK_PROBE_NEGATIVE"); int negative = ne ? atoi(ne) : 0;
+#endif
     void *mem = NULL;
     if (posix_memalign(&mem, 16384, 16384) || !mem) MDIE("texture slots probe memory");
     memset(mem, 0, 16384); mtl_pool_add(mem, 16384);

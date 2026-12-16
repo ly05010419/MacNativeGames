@@ -1,6 +1,7 @@
 # Local source-build checkpoint for the TMNT host. Generated headers and all
 # outputs stay under WORK, outside the checkout. Runtime behavior is not yet
 # validated; this target must not be packaged as a playable application.
+GAME_DEFINE := -DGAME_TMNT=1   # the game's identity macro on every compile (tests/test_game_define.py)
 WORK ?= /tmp/tmnt-port-build
 OUT := $(WORK)/build
 CLANG ?= clang
@@ -60,7 +61,7 @@ $(GENERATED):
 
 $(OUT)/obj/%.o: % $(GFX_HEADERS) Makefile
 	@mkdir -p "$(dir $@)"
-	$(CLANG) $(NATIVE_OPT) -g -Wall -Wextra -Wno-error -Wno-unused-function -Wno-unused-parameter -fobjc-arc -Ithird_party/d2r_gfx/gfx/nvn/include -c "$<" -o "$@"
+	$(CLANG) $(GAME_DEFINE) $(NATIVE_OPT) -g -Wall -Wextra -Wno-error -Wno-unused-function -Wno-unused-parameter -fobjc-arc -Ithird_party/d2r_gfx/gfx/nvn/include -c "$<" -o "$@"
 
 # The game binary and its launcher run on macOS 26 whatever SDK builds them: with no minimum, clang and ld take the
 # SDK's version (Launcher 1.1.5, made on macOS 27, carried runtimes of minos 27.2 that macOS 26 refused, #2395). Set only on
@@ -68,7 +69,7 @@ $(OUT)/obj/%.o: % $(GFX_HEADERS) Makefile
 $(OUT)/tmnt-native: export MACOSX_DEPLOYMENT_TARGET := 26.0
 $(OUT)/tmnt-native: $(RUNTIME_SRC) $(RUNTIME_HEADERS) $(GENERATED) $(GFX_OBJECTS) Makefile
 	@for archive in $(CODEC_ARCHIVES); do test -f "$$archive" || { echo "missing static codec archive: $$archive" >&2; exit 1; }; done
-	$(CLANG) -std=c11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
+	$(CLANG) $(GAME_DEFINE) -std=c11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
 	  -Ithird_party/d2r_gfx/gfx/nvn/include -I$(OUT) $(CODEC_CFLAGS) \
 	  $(RUNTIME_SRC) $(GFX_OBJECTS) $(CODEC_ARCHIVES) \
 	  -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics \

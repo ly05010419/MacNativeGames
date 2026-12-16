@@ -14,6 +14,8 @@ import types
 import unittest
 from pathlib import Path
 from unittest import mock
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 GAME = ROOT / 'games/oot'
@@ -111,7 +113,7 @@ class ArchiveLists(unittest.TestCase):
         self.assertNotIn(str(self.seed_list), self.argv)
 
     def test_the_record_names_the_lists_and_their_render_rows(self):
-        record = json.loads((self.archive() / 'compute-manifest.json').read_text())
+        record = json.loads(game_text((self.archive() / 'compute-manifest.json')))
         self.assertEqual(record['listed_render'], 5)
         self.assertEqual(record['listed_mesh'], 2)
         self.assertEqual(record['mesh_indexed'], 2)
@@ -132,7 +134,7 @@ class ArchiveLists(unittest.TestCase):
 
     def test_an_archive_record_without_its_lists_is_refused(self):
         build = self.app_build(self.archive(), self.title, self.manifest)
-        record = json.loads((build / 'pipelines/compute-manifest.json').read_text())
+        record = json.loads(game_text((build / 'pipelines/compute-manifest.json')))
         del record['lists_sha256']
         (build / 'pipelines/compute-manifest.json').write_text(json.dumps(record))
         with self.assertRaisesRegex(ValueError, 'lists_sha256'):
@@ -140,7 +142,7 @@ class ArchiveLists(unittest.TestCase):
 
     def test_a_render_count_that_differs_is_refused(self):
         build = self.app_build(self.archive(), self.title, self.manifest)
-        record = json.loads((build / 'pipelines/compute-manifest.json').read_text())
+        record = json.loads(game_text((build / 'pipelines/compute-manifest.json')))
         record['listed_render'] = 2957
         (build / 'pipelines/compute-manifest.json').write_text(json.dumps(record))
         with self.assertRaisesRegex(ValueError, '2957'):
@@ -154,7 +156,7 @@ class ArchiveLists(unittest.TestCase):
 
     def test_a_mesh_count_that_differs_is_refused(self):
         build = self.app_build(self.archive(), self.title, self.manifest)
-        record = json.loads((build / 'pipelines/compute-manifest.json').read_text())
+        record = json.loads(game_text((build / 'pipelines/compute-manifest.json')))
         record['listed_mesh'] = 0
         (build / 'pipelines/compute-manifest.json').write_text(json.dumps(record))
         with self.assertRaisesRegex(ValueError, 'mesh'):
@@ -164,7 +166,7 @@ class ArchiveLists(unittest.TestCase):
         self.build.check_archive_lists(Path(self.tmp.name) / 'no-archive')
 
     def test_packaging_checks_the_app_before_it_is_installed(self):
-        body = (GAME / 'build.py').read_text()
+        body = game_text((GAME / 'build.py'))
         package = body[body.index('def package_app'):body.index('\ndef ', body.index('def package_app') + 1)]
         check = package.index("check_archive_lists(data/'build')")
         self.assertLess(package.index("clone_file(manifest,data/'build/pso_manifest.tsv')"), check)
@@ -184,9 +186,9 @@ class MeshPipelinesInTheArchive(unittest.TestCase):
     """2026-11-11: the archive tool left the M rows out and a mesh pipeline never looked in the archive, so OOT's 124 listed
     mesh pipelines were compiled at every start. The GPU check is probe-gpu-pipeline-archive (par_probe_mesh); these keep
     the wiring in place."""
-    mtl = (NVN / 'nvn_mtl.m').read_text()
-    mesh = (NVN / 'nvn_mesh_tasks.inc').read_text()
-    archive = (NVN / 'totk_pipeline_archive.h').read_text()
+    mtl = game_text((NVN / 'nvn_mtl.m'))
+    mesh = game_text((NVN / 'nvn_mesh_tasks.inc'))
+    archive = game_text((NVN / 'totk_pipeline_archive.h'))
 
     def test_the_archive_tool_takes_mesh_rows(self):
         self.assertIn("t != 'M'", function(self.mtl, 'static void warm_fill_archive'))
@@ -247,7 +249,7 @@ class CacheKeptAcrossChains(unittest.TestCase):
         self.assertEqual(self.build.pipeline_cache(self.folder, ''), self.folder / 'archive')
 
     def test_the_archive_step_no_longer_names_its_cache_after_the_chain(self):
-        source = (GAME / 'build.py').read_text()
+        source = game_text((GAME / 'build.py'))
         self.assertIn('cache=pipeline_cache(folder,suffix)', source)
         self.assertNotIn('cache=folder/(chain+suffix)', source)
 

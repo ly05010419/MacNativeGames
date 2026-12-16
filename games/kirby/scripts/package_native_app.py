@@ -1,38 +1,67 @@
 #!/usr/bin/env python3
-"""Package an already prepared, verified Kirby 1.0.0 work directory.
+"""Package an already prepared, verified Kirby 1.0.0 work directory as the app.
 
-This is not an NSP extraction or rewriting tool. It accepts only the exact
-prepared inputs listed in assets/expected-v1.0.0.json, and never replaces an app.
+This is not an NSP extraction or rewriting tool. It accepts only the exact prepared inputs listed in
+assets/expected-v1.0.0.json. The app is assembled beside the one it replaces and put in its place only when complete,
+keeping the installed .app folder and every file it has unchanged (tools/port_app/bundle.staged, as Tears of the
+Kingdom's build_app.install_app); the game keeps its saves, shader cache and log in "Kirby Data" next to the app.
+
+What it carries as Tears of the Kingdom's app does (user 2026-12-09: "统一 以后 不要问我 必须和 塞尔达 统一！！！"):
+ - the whole-game shader seed and the precompiled Metal libraries in a ShaderData bundle of their own, signed once and
+   kept in the work folder while they are unchanged (tools/port_app/shader_data.py); the seed is checked against its
+   manifest with the digests recorded for it, and the game reads it in place (totk_shader_seed.h totk_seed_sealed);
+ - the warm-up lists resolved from the game's shader list and the Mac's pipeline archive made from them while packaging
+   (tools/port_app/pipelines.py), so the first start compiles none of the lists' pipelines;
+ - the RomFS image (6.1 GB) in a GameData bundle of its own, signed once in the work folder and kept while the image is
+   the same, opened through the link romfs/romfs.bin (tools/port_app/game_data.py): the app's seal records the bundle's
+   signature, so a packaging does not hash the image for it.
+Nothing runs inside the new app. An input whose file is as it was when it was last verified (device, inode, size, times:
+<work>/build/verified-inputs.json) is not read again, so the 6.1 GB RomFS is hashed once, not at every packaging.
 """
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
-import shutil
 import subprocess
+import sys
 
 HERE = Path(__file__).resolve().parent
 GAME = HERE.parent
+REPO = GAME.parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+from tools.port_app import bundle, game_data, pipelines, shader_data  # noqa: E402
+from tools.port_app.digests import Digests  # noqa: E402
 EXPECTED = GAME / "assets/expected-v1.0.0.json"
 # MNG Launcher finds and pages the app by its bundle ID (user 2026-12-01: "加入 建议第一批"; tools/builder_jobs/installed.py);
 # until then it was local.projectidea.kirby
 BUNDLE_ID = "org.macnativegames.kirby"
+VERIFIED = "build/verified-inputs.json"   # in the work folder: each input's identity with its digest (build_kirby.py's too)
+IMAGE = "romfs/romfs.bin"   # in the GameData bundle; the game opens it through a link at this place (assemble)
 
 
-def identity(path):
-    with path.open("rb") as f:
-        return {"size": path.stat().st_size, "sha256": hashlib.file_digest(f, "sha256").hexdigest()}
+def runtime_chain():
+    """The translation chain this runtime reads (its dmsh_chain.h): the seed must be made for it."""
+    text = (GAME / "third_party/d2r_gfx/gfx/nvn/dmsh_chain.h").read_text()
+    return re.search(r'#define DMSH_CHAIN "([^"]+)"', text).group(1)
 
 
-def verify_file(path, expected):
+def identity(path, digests):
+    return {"size": path.stat().st_size, "sha256": digests.sha256(path)}
+
+
+def plain_identity(path):
+    """Size and SHA-256 of a small file, read now (the receipt's entries for the packager, its launcher, the seed manifest)."""
+    return {"size": path.stat().st_size, "sha256": shader_data.file_sha256(path)}
+
+
+def verify_file(path, expected, digests):
     if not path.is_file():
         raise ValueError(f"Missing required input: {path}")
     if path.stat().st_size != expected["size"]:
         raise ValueError(f"Unsupported or damaged build: size mismatch for {path.name}")
-    actual = identity(path)
+    actual = identity(path, digests)
     if actual["sha256"] != expected["sha256"]:
         raise ValueError(f"Unsupported or damaged build: SHA-256 mismatch for {path.name}")
     if "build_id" in expected:
@@ -57,14 +86,14 @@ def font_rows(header):
     return result
 
 
-def verify_inputs(work, data_work, fonts):
+def verify_inputs(work, data_work, fonts, digests):
     expected = json.loads(EXPECTED.read_text())
     verified = {}
     for rel, entry in expected["files"].items():
         source = (work if rel.startswith("build/") else data_work) / rel
-        if rel == "extracted/exefs/main.npdm" and source.is_file() and identity(source)["sha256"] != entry["sha256"]:
+        if rel == "extracted/exefs/main.npdm" and source.is_file() and digests.sha256(source) != entry["sha256"]:
             # A dump tool may sign it again; the game does not use it (as games/mvdk/scripts/build_mvdk.py).
-            verified[rel] = identity(source)
+            verified[rel] = identity(source, digests)
             continue
         if rel == "build/runtime_tables.h":
             # Generated by scripts/prepare_runtime.py from the rewritten modules pinned above; a different generator
@@ -74,9 +103,9 @@ def verify_inputs(work, data_work, fonts):
                 digest = expected["files"][f"rewritten/{name}.patched.bin"]["sha256"]
                 if f'.name="{name}",.digest="{digest}"' not in text:
                     raise ValueError(f"runtime_tables.h does not bind the supported {name} rewrite")
-            verified[rel] = identity(source)
+            verified[rel] = identity(source, digests)
             continue
-        verified[rel] = verify_file(source, entry)
+        verified[rel] = verify_file(source, entry, digests)
     runtime = work / "build/kirby-native"
     runtime_bytes = runtime.read_bytes()
     # These identities are compiled into runtime_tables.h. The loader also checks
@@ -85,52 +114,34 @@ def verify_inputs(work, data_work, fonts):
         digest = expected["files"][f"rewritten/{name}.patched.bin"]["sha256"]
         if digest.encode() not in runtime_bytes:
             raise ValueError(f"Runtime was not built with the supported {name} identity")
-    verified["build/kirby-native"] = identity(runtime)
+    verified["build/kirby-native"] = identity(runtime, digests)
     rows = font_rows(work / "build/shared_fonts_config.h")
     for name, entry in rows.items():
-        verified["fonts/" + name] = verify_file(fonts / name, entry)
+        verified["fonts/" + name] = verify_file(fonts / name, entry, digests)
         if entry["sha256"].encode() not in runtime_bytes:
             raise ValueError(f"Runtime font metadata does not match: {name}")
     for rel in ("romfs/romfs.bin", "romfs/runtime-index.bin"):
         if expected["files"][rel]["sha256"].encode() not in runtime_bytes:
             raise ValueError(f"Runtime RomFS metadata does not match: {rel}")
-    verified["build/shared_fonts_config.h"] = identity(work / "build/shared_fonts_config.h")
+    verified["build/shared_fonts_config.h"] = identity(work / "build/shared_fonts_config.h", digests)
     translator = work / "build/shader-service/totk_xlate"
-    translator_identity = identity(translator)
+    translator_identity = identity(translator, digests)
     wanted = (GAME / "prebuilt/macos-arm64/totk_xlate.sha256").read_text().split()[0]
     if translator_identity["sha256"] != wanted:
         raise ValueError("Shader translator differs from the pinned Kirby translator")
     verified["build/shader-service/totk_xlate"] = translator_identity
-    verified["build/spirv-cross/spirv-cross"] = identity(work / "build/spirv-cross/spirv-cross")
+    verified["build/spirv-cross/spirv-cross"] = identity(work / "build/spirv-cross/spirv-cross", digests)
     for rel in ("build/kirby-native", "build/shader-service/totk_xlate", "build/spirv-cross/spirv-cross"):
         if not os.access(work / rel, os.X_OK):
             raise ValueError(f"Input is not executable: {rel}")
     return expected, verified, rows
 
 
-def clone(source, destination):
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(["/bin/cp", "-c", str(source), str(destination)], capture_output=True)
-    if result.returncode:
-        shutil.copy2(source, destination)
-
-
-def clone_all(sources, folder):
-    """Clone many files into one folder, a thousand per cp (the shader libraries and seed are tens of thousands)."""
-    folder.mkdir(parents=True, exist_ok=True)
-    sources = [str(s) for s in sources]
-    for start in range(0, len(sources), 1000):
-        result = subprocess.run(["/bin/cp", "-c", *sources[start:start + 1000], str(folder)], capture_output=True)
-        if result.returncode:
-            for source in sources[start:start + 1000]:
-                shutil.copy2(source, folder)
-
-
-def require_new_output(output):
+def check_output(output):
     if output.suffix != ".app":
-        raise ValueError("--output must name a new .app directory")
-    if os.path.lexists(output):
-        raise ValueError(f"Refusing to replace existing output: {output}; choose a new name")
+        raise ValueError("--output must name a .app directory")
+    if output.is_symlink():
+        raise ValueError(f"{output} is a link: give the path of the app itself")
     if not output.parent.is_dir():
         raise ValueError("The output parent directory must already exist")
 
@@ -144,88 +155,124 @@ def update_record(record_work, record_python):
             "MNGBuildPython": str(record_python or "")}
 
 
+def place_shader_data(app, game, work, version, logs):
+    """The whole-game shader seed and the precompiled Metal libraries in a ShaderData bundle of their own (tools/port_app/
+    shader_data.py, as Tears of the Kingdom's build_app.shader_bundle), placed in Contents/Helpers and read through
+    build/shader-seed and build/shader-libs. The seed is checked against its manifest first, by the digests recorded for
+    it (only a file changed since is read). Returns whether there are libraries."""
+    seed = work / "build/shader-seed"
+    seed = seed if (seed / "seed-manifest.json").is_file() else None
+    libs = sorted((work / "build/shader-libs").glob("*.metallib"))
+    for lib in libs:
+        with lib.open("rb") as f:
+            if f.read(4) != b"MTLB":
+                raise ValueError(f"Invalid Metal library: {lib.name}")
+    if seed is not None:
+        try:
+            shader_data.check_seed(seed, runtime_chain())
+        except shader_data.SeedProblem as problem:
+            raise ValueError(f"the shader seed does not check out: {problem} (build_kirby.py makes it again)") from None
+    if seed is None and not libs:
+        return False
+    helper = shader_data.shader_bundle(seed, libs, work / "build/shader-bundles", version, BUNDLE_ID, logs)
+    shader_data.place(helper, app, game / "build")
+    return bool(libs)
+
+
+def place_pipelines(app, macos, game, work, data_work, logs):
+    """The warm-up lists and the Mac's pipeline archive made from them, as Tears of the Kingdom's app carries them
+    (tools/port_app/pipelines.py: build_app.resolve_lists, mac_pipelines, pipeline_bundle). The lists are the rows of
+    assets/shader_list.tsv (which the shader inbox grows), each variant named as the app's seed serves its bind state; the
+    archive is made from them by the work folder's runtime (its pipeline-archive mode) with build/shader-libs beside it,
+    the libraries the app carries, on this Mac's GPU. The runtime reads them beside the path it is started by (nvn_mtl.m
+    exe_rel: Contents/MacOS), so they are linked there."""
+    seed = work / "build/shader-seed"
+    seed = seed if (seed / "seed-manifest.json").is_file() else None
+    build = game / "build"
+    pipelines.warm_lists(GAME / "assets/shader_list.tsv", seed, build, logs)
+    helper = pipelines.mac_archive(work / "build/kirby-native", "rewritten", build, seed, work, BUNDLE_ID, logs,
+                                   cwd=data_work)
+    if helper:
+        pipelines.place(helper, app, build)
+    for name in ("pso_title.tsv", "pso_manifest.tsv", "pipelines"):
+        if (build / name).exists():
+            os.symlink(f"../Resources/game/build/{name}", macos / name)
+
+
+def assemble(app, work, data_work, fonts, icon, expected, verified, record_work, record_python, logs):
+    """The bundle at app (the staging folder beside the output), signed."""
+    contents = app / "Contents"
+    macos = contents / "MacOS"
+    resources = contents / "Resources"
+    game = resources / "game"
+    macos.mkdir(parents=True)
+    game.mkdir(parents=True)
+    bundle.compile_launcher(HERE / "kirby_app_launcher.c", macos / "Kirby")
+    for rel in verified:
+        if rel.startswith("extracted/") or rel.endswith(".h") or rel == IMAGE:
+            continue
+        source = fonts / Path(rel).name if rel.startswith("fonts/") else (
+            work if rel.startswith("build/") else data_work) / rel
+        bundle.clone_file(source, game / rel)
+    # The image, its SHA-256 the pinned one verify_inputs checked, in a signed bundle of its own (tools/port_app/game_data.py)
+    helper = game_data.data_bundle(data_work / IMAGE, verified[IMAGE]["sha256"], work / "build/data-bundles",
+                                   expected["version"], BUNDLE_ID, logs)
+    game_data.place(helper, app, game / IMAGE)
+    os.symlink("../Resources/game/build/kirby-native", macos / "kirby-native")
+    # The runtime looks for shader-libs beside its unresolved executable path (Contents/MacOS/kirby-native); without
+    # this link every precompiled library is skipped and compiled again in play.
+    if place_shader_data(app, game, work, expected["version"], logs):
+        os.symlink("../Resources/game/build/shader-libs", macos / "shader-libs")
+    place_pipelines(app, macos, game, work, data_work, logs)
+    notices = resources / "Licenses"
+    for path in sorted((GAME / "third_party").rglob("*")):
+        if path.is_file() and (path.name.lower().startswith("license") or path.parent.name == "licenses"):
+            bundle.clone_file(path, notices / path.relative_to(GAME / "third_party"))
+    bundle.clone_file(GAME.parents[1] / "LICENSE", notices / "MacNativeGames-MIT.txt")
+    info = {
+        "CFBundleDevelopmentRegion": "en", "CFBundleDisplayName": expected["game"],
+        "CFBundleLocalizations": ["en", "zh-Hans"],
+        "CFBundleExecutable": "Kirby", "CFBundleIdentifier": BUNDLE_ID,
+        "CFBundleInfoDictionaryVersion": "6.0", "CFBundleName": "Kirby",
+        "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0.0",
+        "CFBundleVersion": "1", "LSApplicationCategoryType": "public.app-category.games",
+        "LSMinimumSystemVersion": "26.0", "NSHighResolutionCapable": True,
+        **update_record(record_work, record_python),
+    }
+    if icon:
+        bundle.clone_file(icon, resources / "KirbyIcon.icns")
+        info["CFBundleIconFile"] = "KirbyIcon"
+    bundle.write_info(app, info)
+    seed_manifest = work / "build/shader-seed/seed-manifest.json"
+    inputs = {**verified, **({"build/shader-seed/seed-manifest.json": plain_identity(seed_manifest)}
+                             if seed_manifest.is_file() else {})}
+    receipt = {"game": expected["game"], "version": expected["version"], "title_id": expected["title_id"],
+               "reference_commit": expected["reference_commit"], "inputs": inputs,
+               "packager": plain_identity(Path(__file__)), "launcher_source": plain_identity(HERE / "kirby_app_launcher.c")}
+    (resources / "build-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    if not os.access(macos / "Kirby", os.X_OK) or not os.access(macos / "kirby-native", os.X_OK):
+        raise ValueError("the app's launcher or its runtime link is missing")
+    # Not deep: the ShaderData and Pipelines bundles keep their own signatures; the bundle ID is the designated
+    # requirement (build_app.sign_app), so macOS keeps the player's "removable volume" answer across builds.
+    bundle.sign(app, BUNDLE_ID, deep=False)
+    bundle.verify_signature(app)
+
+
 def package(work, data_work, fonts, output, icon=None, record_work=None, record_python=None):
-    require_new_output(output)
-    expected, verified, rows = verify_inputs(work, data_work, fonts)
+    check_output(output)
+    digests = Digests(work / VERIFIED)
+    expected, verified, _ = verify_inputs(work, data_work, fonts, digests)
+    digests.save()
+    print(f"   inputs: {len(verified)} checked against the pins ({digests.read_again()} read, the rest by the digests "
+          f"recorded for them in {VERIFIED})", flush=True)
     if icon is not None and not icon.is_file():
         raise ValueError(f"Missing icon: {icon}")
-    # mkdir is exclusive: an existing app, file or symlink cannot be overwritten.
-    output.mkdir()
-    try:
-        contents = output / "Contents"
-        macos = contents / "MacOS"
-        resources = contents / "Resources"
-        game = resources / "game"
-        macos.mkdir(parents=True)
-        game.mkdir(parents=True)
-        subprocess.run(["xcrun", "clang", "-O2", "-Wall", "-Wextra", str(HERE / "kirby_app_launcher.c"),
-                        "-o", str(macos / "Kirby")], check=True)
-        for rel in verified:
-            if rel.startswith("extracted/") or rel.endswith(".h"):
-                continue
-            source = fonts / Path(rel).name if rel.startswith("fonts/") else (
-                work if rel.startswith("build/") else data_work) / rel
-            clone(source, game / rel)
-        os.symlink("../Resources/game/build/kirby-native", macos / "kirby-native")
-        libraries = work / "build/shader-libs"
-        if libraries.is_dir():
-            libs = sorted(libraries.glob("*.metallib"))
-            for lib in libs:
-                with lib.open("rb") as f:
-                    if f.read(4) != b"MTLB":
-                        raise ValueError(f"Invalid Metal library: {lib.name}")
-            clone_all(libs, game / "build/shader-libs")
-            if (libraries / "compiler.txt").is_file():
-                clone(libraries / "compiler.txt", game / "build/shader-libs/compiler.txt")
-            # The runtime looks for shader-libs beside its unresolved executable path (Contents/MacOS/kirby-native);
-            # without this link every precompiled library is skipped and compiled again in play.
-            os.symlink("../Resources/game/build/shader-libs", macos / "shader-libs")
-        seed = work / "build/shader-seed"
-        if (seed / "seed-manifest.json").is_file():
-            # Shaders translated from the game files at build time (scripts/prepare_shader_seed.py); the runtime imports
-            # them into "Kirby Data/shader-cache" at its first start and checks every file against the manifest.
-            manifest = json.loads((seed / "seed-manifest.json").read_text())
-            for name in manifest["files"]:
-                if not re.fullmatch(r"[0-9a-f]{64}(\.variants|-[0-9a-f]{12}_b\.(metal|json))", name) or not (seed / name).is_file():
-                    raise ValueError(f"Invalid shader seed entry: {name}")
-            clone_all([seed / name for name in sorted(manifest["files"])] + [seed / "seed-manifest.json"],
-                      game / "build/shader-seed")
-            verified["build/shader-seed/seed-manifest.json"] = identity(seed / "seed-manifest.json")
-        notices = resources / "Licenses"
-        for path in sorted((GAME / "third_party").rglob("*")):
-            if path.is_file() and (path.name.lower().startswith("license") or path.parent.name == "licenses"):
-                clone(path, notices / path.relative_to(GAME / "third_party"))
-        clone(GAME.parents[1] / "LICENSE", notices / "MacNativeGames-MIT.txt")
-        info = {
-            "CFBundleDevelopmentRegion": "en", "CFBundleDisplayName": expected["game"],
-            "CFBundleLocalizations": ["en", "zh-Hans"],
-            "CFBundleExecutable": "Kirby", "CFBundleIdentifier": BUNDLE_ID,
-            "CFBundleInfoDictionaryVersion": "6.0", "CFBundleName": "Kirby",
-            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0.0",
-            "CFBundleVersion": "1", "LSApplicationCategoryType": "public.app-category.games",
-            "LSMinimumSystemVersion": "26.0", "NSHighResolutionCapable": True,
-            **update_record(record_work, record_python),
-        }
-        if icon:
-            clone(icon, resources / "KirbyIcon.icns")
-            info["CFBundleIconFile"] = "KirbyIcon"
-        with (contents / "Info.plist").open("wb") as f:
-            plistlib.dump(info, f)
-        receipt = {"game": expected["game"], "version": expected["version"], "title_id": expected["title_id"],
-                   "reference_commit": expected["reference_commit"], "inputs": verified,
-                   "packager": identity(Path(__file__)), "launcher_source": identity(HERE / "kirby_app_launcher.c")}
-        (resources / "build-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-        # the bundle ID as the designated requirement (build_app.sign_app): macOS keeps the player's "removable volume"
-        # answer across builds, which an ad hoc signature's code hash does not (tests/test_app_signature_requirement.py)
-        subprocess.run(["codesign", "--force", "--deep", "--sign", "-", f'-r=designated => identifier "{BUNDLE_ID}"', str(output)], check=True)
-        subprocess.run(["codesign", "--verify", "--deep", "--strict", str(output)], check=True)
-        subprocess.run([str(macos / "Kirby"), "--check"], check=True)
-    except BaseException:
-        # Only the directory exclusively created by this invocation is removed.
-        shutil.rmtree(output)
-        raise
+    logs = work / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    with bundle.staged(output) as app:   # assembled beside output, which it replaces only when complete
+        assemble(app, work, data_work, fonts, icon, expected, verified, record_work, record_python, logs)
+    bundle.register(output)
     print(f"Packaged and signature-checked: {output}")
-    print("Launcher --check passed; this does not establish gameplay correctness.")
 
 
 def main():
@@ -233,9 +280,9 @@ def main():
     parser.add_argument("--work", type=Path, required=True, help="prepared build directory containing build/")
     parser.add_argument("--data-work", type=Path, help="prepared extracted/, rewritten/ and romfs/ directory; default: --work")
     parser.add_argument("--shared-fonts", type=Path, required=True, help="your six BFTTF files matching the generated runtime header")
-    parser.add_argument("--output", type=Path, required=True, help="new .app path; existing outputs are refused")
+    parser.add_argument("--output", type=Path, required=True, help="the .app to write; an installed one is replaced in place")
     parser.add_argument("--icon", type=Path, help="optional local .icns file")
-    parser.add_argument("--verify-only", action="store_true", help="verify prepared inputs without creating or launching an app")
+    parser.add_argument("--verify-only", action="store_true", help="verify prepared inputs without creating an app")
     parser.add_argument("--record-work", type=Path, help="the work folder to record in Info.plist (MNGWorkFolder)")
     parser.add_argument("--record-python", type=Path, help="the build's Python to record in Info.plist (MNGBuildPython)")
     args = parser.parse_args()
@@ -243,12 +290,16 @@ def main():
     data_work = (args.data_work or args.work).resolve()
     try:
         if args.verify_only:
-            verify_inputs(work, data_work, args.shared_fonts.resolve())
+            digests = Digests(work / VERIFIED)
+            verify_inputs(work, data_work, args.shared_fonts.resolve(), digests)
+            digests.save()
             print("Prepared inputs match Kirby and the Forgotten Land 1.0.0.")
         else:
             package(work, data_work, args.shared_fonts.resolve(), args.output.absolute(), args.icon,
                     args.record_work, args.record_python)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except subprocess.CalledProcessError as error:   # a tool that failed (clang, codesign): its own words too
+        parser.exit(1, f"Kirby packaging failed: {error}{': ' + error.stderr.strip() if error.stderr else ''}\n")
+    except (OSError, ValueError) as error:
         parser.exit(1, f"Kirby packaging failed: {error}\n")
 
 

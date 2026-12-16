@@ -332,6 +332,13 @@ static int input_game_command(char *line) {
         if(sscanf(line+11,"%31s %n",mode,&n)==1&&n&&!line[11+n]&&(!strcmp(mode,"native")||!strcmp(mode,"metalfx"))) {
             runtime_fefw_native_mode_set(!strcmp(mode,"native"));
         } else fprintf(stderr,"[totk] rendermode command needs native or metalfx\n");
+    } else if (!strncmp(line,"aspect ",7)) {
+        float w=0,h=0;int n=0;
+        float r=0;
+        if(sscanf(line+7,"%f:%f %n",&w,&h,&n)==2&&n&&!line[7+n]&&w>0&&h>0) r=w/h;
+        else if(sscanf(line+7,"%f %n",&w,&n)==1&&n&&!line[7+n]&&w>0) r=w;
+        if(r>0&&runtime_aspect_set_ratio(r)) runtime_front_resize_aspect((double)r);
+        else fprintf(stderr,"[totk] aspect command rejected: %s",line+7);
 #endif
 #endif
 #ifdef GAME_BOTW

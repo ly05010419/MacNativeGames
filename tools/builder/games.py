@@ -57,9 +57,9 @@ BOTW = GameSpec(
 GAMES = {spec.id: spec for spec in (TOTK, BOTW)}
 
 # Ocarina of Time (Switch 2): built by games/oot/build.py, not build_app.py, so not in GAMES (the catalog the build pages
-# and tests/builder_buildapp_source.py compare with build_app.py). MNG Launcher's game pages serve it (PAGES). Its launcher
-# takes the game slot in TOTK/ (games/oot/app/launcher.m: TOTK_GAME_SLOT_DIR's default), its other files are in its own
-# folder as TOTK's are: profile/, shader-cache/, controls.txt (same app/launcher.m).
+# and tests/builder_buildapp_source.py compare with build_app.py). MNG Launcher's game pages serve it (PAGES). Its files
+# are in its own folder as TOTK's are: profile/, shader-cache/, controls.txt, and since 2026-12-13 game-slot/ too (it
+# took TOTK's until then, so the two never ran at once; user: "允许 同时启动多个游戏").
 OOT = GameSpec(
     id='oot',
     display_name='Ocarina of Time',
@@ -69,7 +69,35 @@ OOT = GameSpec(
     data_folder='OcarinaOfTime',
     assets_dir='games/oot/assets',
     versions=(VersionSpec('v131072', 'v131072', 'expected-v131072.json'),),
-    slot_folder='TOTK',
+)
+
+# Tears of the Kingdom, Nintendo Switch 2 Edition (2026-12-12, user: "ns2的 王国 要和ns1一样都有"): built by build_app.py from
+# the .nup package (APPS['tk2']), the Switch 1 game's runtime with GAME_TOTK2 (games/totk/app/launcher.m), so its pages
+# are the Switch 1 game's: its data in TOTK2/ (runtime/game_version.h GAME_FOLDER; never the Switch 1 app's TOTK), its own
+# game slot there, the profile and shader cache through TOTK_PROFILE_DIR / TOTK_SHADER_CACHE, controls.txt and the panel's
+# graphics-*.txt beside them. Not in GAMES: build_app.py builds it from the package, not from the versions GAMES lists.
+TK2 = GameSpec(
+    id='tk2',
+    display_name='Tears of the Kingdom – Nintendo Switch 2 Edition',
+    title_id='0400F2C0115B6001',   # runtime/game_version.h GAME_TITLE_ID (its save data is the Switch 1 game's: GAME_SAVE_OWNER_ID)
+    app_name='Tears of the Kingdom NS2',
+    bundle_id='org.macnativegames.totk2',
+    data_folder='TOTK2',
+    assets_dir='games/totk2/assets',
+    versions=(VersionSpec('tk2', '1.4.3', 'expected-v1.4.3.json'),),   # its app's extracted/tk2 (build_app.py VERSIONS)
+)
+
+# Breath of the Wild, Nintendo Switch 2 Edition (2026-12-16, user: "支持 ns2的旷野"): as TK2, from its .nup (APPS['bw2'],
+# GAME_BOTW2), its data in BotW2/.
+BW2 = GameSpec(
+    id='bw2',
+    display_name='Breath of the Wild – Nintendo Switch 2 Edition',
+    title_id='04007EF00011E001',   # runtime/game_version.h GAME_TITLE_ID
+    app_name='Breath of the Wild NS2',
+    bundle_id='org.macnativegames.botw2',
+    data_folder='BotW2',
+    assets_dir='games/botw2/assets',
+    versions=(VersionSpec('bw2', '1.9.0', 'expected-v1.9.0.json'),),   # its app's extracted/bw2 (build_app.py VERSIONS)
 )
 
 # Animal Crossing: New Horizons (community port): built by games/acnh/build.py. Its launcher keeps one data folder per game
@@ -291,16 +319,34 @@ ARK = GameSpec(
     versions=(VersionSpec('v1114112', '2.0.15', 'expected-v2.0.15.json'),),
 )
 
+# Mario Kart 8 Deluxe (2026-12-09), built by games/mk8dx/build.py as 4.0.1: its launcher (games/mk8dx/app/launcher.c
+# through shared/app/app_launcher.h launcher_common_env) keeps its data in MK8DX/ (runtime/game_version.h GAME_FOLDER),
+# the profile and shader cache read through TOTK_PROFILE_DIR and TOTK_SHADER_CACHE, controls.txt there (TOTK_CONTROLS).
+# Controls, Storage and Saves: its runtime is Odyssey's, with the settings panel's key bindings and a keyboard_map.h the
+# same as Odyssey's but for the game's name (the key test reads it); the buttons' uses are not confirmed in play yet.
+MK8DX = GameSpec(
+    id='mk8dx',
+    display_name='Mario Kart 8 Deluxe',
+    title_id='0100152000022000',
+    app_name='Mario Kart 8 Deluxe',
+    bundle_id='org.macnativegames.mk8dx',
+    data_folder='MK8DX',
+    assets_dir='games/mk8dx/assets',
+    versions=(VersionSpec('local', '4.0.1', 'expected-4.0.1.json'),),   # runtime/game_version.h TOTK_GAME_DIR
+)
+
 # The games MNG Launcher's game pages serve, and which pages each has (tools/builder_jobs/tabs.py TABS; the window shows
 # these only: launcher/ Model.swift gamePages). Ocarina of Time (user 2026-11-13): Controls, Storage and Saves; Mods
 # since 2026-12-04 (d70cf8f2); its Settings are not written for it yet.
-PAGE_GAMES = {**GAMES, OOT.id: OOT, FEFW.id: FEFW, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
+PAGE_GAMES = {**GAMES, OOT.id: OOT, TK2.id: TK2, BW2.id: BW2, FEFW.id: FEFW, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
               WONDER.id: WONDER, SSBU.id: SSBU, OT0.id: OT0, ORI.id: ORI,
-              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R, ARK.id: ARK}
+              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R, MK8DX.id: MK8DX, ARK.id: ARK}
 # 诊断模式 (2026-11-13) was removed 2026-11-15 (user: "去掉诊断模式 快速启动 默认带诊断"): a quick App starts with its
 # diagnostics itself (games/oot/app/launcher.m).
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'botw': ('settings', 'mods', 'controls', 'storage', 'saves'),
+         'tk2': ('settings', 'mods', 'controls', 'storage', 'saves'),   # the Switch 1 game's pages (2026-12-12)
+         'bw2': ('controls', 'storage', 'saves'),   # Settings and Mods once its panel has been checked in play (2026-12-16)
          'oot': ('mods', 'controls', 'storage', 'saves'),   # Mods: RomFS mods and code patches (2026-12-04)
          'fefw': ('controls', 'storage', 'saves'),
          'acnh': ('controls', 'storage', 'saves'),
@@ -318,4 +364,5 @@ PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'alc': ('storage', 'saves'),
          'lm3': ('controls', 'storage', 'saves'),   # key bindings since PR #2353 (runtime/keyboard_map.h)
          'p5r': ('storage', 'saves'),
+         'mk8dx': ('controls', 'storage', 'saves'),
          'ark': ('controls', 'storage', 'saves')}

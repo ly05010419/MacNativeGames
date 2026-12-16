@@ -19,6 +19,11 @@ typedef struct {
  * Separate cache identity from the original vertex-input pipeline. */
 #define PSO_HOST_RECT 64u
 #define PSO_HOST_OUTPUT 128u   /* Plain native SBS output; no Labo lens fragment. */
+#if defined(GAME_FEFW)
+/* "hilitekey" (live material isolation): this draw's pipeline has a solid red fragment function. A separate cache
+   identity (bit 8) so the archive / memo do not hand back the normal pipeline. */
+#define PSO_DIAG_HILITE 256u
+#endif
 /* The host bits: such a pipeline is built in play from a host function and never archived (pso_archive_key), so a listed
    row is never one: a row with them comes from a runtime where the bits meant nothing (Ocarina of Time's list holds 69,
    recorded 2026-11-09) or from a VR session. pso_skey_parse refuses it, as building it would ask for the VR host function

@@ -1,0 +1,22 @@
+# The patches games/totk/tools/totk_xlate/publish_ios_lib.sh builds this device translator with, in this order (one file
+# of games/totk/tools/totk_xlate/patches per line): the iPhone / iPad apps of every game translate with it. The library was
+# built with these (committed with 0008-0016 in dd48c2de, 2026-11-09), as the Mac translator beside it
+# (../macos-arm64/totk_xlate.patches). 0017 and 0018 are only in the Switch 2 games' own Mac translators (2026-12-11):
+# their device translators are not made yet, so on an iPhone or iPad those two games translate the shaders their seed
+# lacks without them.
+0001-keep-call-arguments-in-variables.patch
+0002-keep-live-call-sources-when-removing-dead-node.patch
+0003-keep-side-effect-assignments-in-the-ast-optimizer.patch
+0004-no-else-if-flattening.patch
+0005-initialize-vertex-outputs-without-a-next-stage.patch
+0006-ampere-switch-2-shaders.patch
+0007-fixed-input-geometry-as-compute.patch
+0008-ampere-predicated-deferred-writes-land-only-when-executed.patch
+0009-ampere-predicate-skip-keeps-scoreboard-commit.patch
+0010-ampere-uniform-bit-reverse.patch
+0011-uniform-predicate-mask.patch
+0012-f2ip-low-byte-conversion.patch
+0013-f2ip-two-source-pack-and-rounding.patch
+0014-atomic-cas-and-shared-increment-offset.patch
+0015-ampere-surface-reduction.patch
+0016-preserve-multi-result-producer-inputs.patch

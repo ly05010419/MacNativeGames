@@ -55,7 +55,8 @@ def game_data(res, work, L, extra):
 
 
 def pane(specs):
-    """The save-sync folder rows stay (runtime/cloud_save.m); no shader inbox (as on its Mac); the profiles' footer."""
+    """The save-sync folder rows stay (runtime/cloud_save.m); no shader inbox on the phone, as Mario Kart 8 Deluxe's (the
+    Mac's settings panel has the contribution page since 2026-12-10); the profiles' footer."""
     port_ipa.drop_group(specs, 'TOTK_CONTRIBUTE_SHADERS', {'TOTK_CONTRIBUTE_SHADERS'})
     at = next(i for i, x in enumerate(specs) if x.get('Key') == 'TOTK_PICTURE_PROFILE')
     specs[at - 1]['FooterText'] = (

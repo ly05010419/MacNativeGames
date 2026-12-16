@@ -1,29 +1,25 @@
 {
-  "version": "1.2.2",
+  "version": "1.2.6",
   "items": [
     {
-      "zh": "王国之泪：新增“蓝图下载和分享”。下载大家分享的究极建造蓝图，选好放在第几个，直接进游戏，不用重启；也能分享自己的蓝图。",
-      "en": "Tears of the Kingdom: new Blueprints page. Download Autobuild blueprints other players shared, pick where each goes, and it is in your game at once, no restart; share your own too."
+      "zh": "王国之泪 Nintendo Switch 2 Edition：血月等过场动画从约 15 帧提高到约 60 帧",
+      "en": "Tears of the Kingdom – Nintendo Switch 2 Edition: the blood moon and other movies play at about 60 fps instead of about 15"
     },
     {
-      "zh": "王国之泪：新增“画面清晰度”。雾、天空雾气和泛光可以调淡（轻度 / 均衡 / 极清），应用后自动重启回到存档。",
-      "en": "Tears of the Kingdom: new Clarity page. Lighter fog, sky haze and bloom (light / balanced / crystal), applied with a restart back into your save."
+      "zh": "王国之泪、时之笛：DualSense 用数据线连接时，用手柄自己的 HD 震动；L2 有可调的小死区，R2 的扳机阻力提前就位（#2557）",
+      "en": "Tears of the Kingdom, Ocarina of Time: a DualSense on a cable plays the HD rumble on its own haptics; L2 has a small dead zone you can adjust, and R2's resistance is there before you pull (#2557)"
     },
     {
-      "zh": "王国之泪 / 旷野之息：新增“金手指”；模组页支持 TKMM 模组（王国之泪）和 BCML 模组（旷野之息）。",
-      "en": "Tears of the Kingdom / Breath of the Wild: new Cheats page; the Mods page takes TKMM mods (Tears of the Kingdom) and BCML mods (Breath of the Wild)."
+      "zh": "手柄在震动时断开，游戏不再崩溃",
+      "en": "A controller that disconnects while it rumbles no longer ends the game"
     },
     {
-      "zh": "时之笛：新增“模型选择”，变成 Character Select 里的任意角色，马上换上；模组页支持时之笛模组。",
-      "en": "Ocarina of Time: new Models page: be any character of Character Select, swapped in at once; the Mods page takes Ocarina of Time mods."
+      "zh": "马力欧赛车 8 豪华版：Mac 的语言是中文时，游戏按简体或繁体中文显示（#2538）",
+      "en": "Mario Kart 8 Deluxe: with the Mac set to Chinese, the game shows Simplified or Traditional Chinese (#2538)"
     },
     {
-      "zh": "旷野之息：高帧率下打开快捷选单不再黑屏。",
-      "en": "Breath of the Wild: no black frames when the quick select opens at high frame rates."
-    },
-    {
-      "zh": "超级马力欧 奥德赛：修好遇到几何着色器时游戏崩溃。",
-      "en": "Super Mario Odyssey: no more crash on geometry-shader draws."
+      "zh": "Xbox 手柄的按键提示按实际按键的形状显示",
+      "en": "Xbox controller prompts show the shape of the actual button"
     }
   ]
 }

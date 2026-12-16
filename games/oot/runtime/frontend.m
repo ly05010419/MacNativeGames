@@ -1,5 +1,6 @@
 /* Native macOS window and VI service adapter. No guest frame is synthesized. */
 #import <Cocoa/Cocoa.h>
+#include "exit_reason.h"   /* every way out says why: the window's close names who closed it */
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/CATransaction.h>
 #import <QuartzCore/CAShapeLayer.h>
@@ -168,7 +169,9 @@ static void front_playtime_start(void) {
    (void)n;playtimeSleeping=NO;[playtime tick:runtime_now_ns()/1e9 active:NO];
   }];
 }
+#include "vsync_link.h"
 static CVDisplayLinkRef displayLink;
+static CVReturn vsync_callback(CVDisplayLinkRef,const CVTimeStamp *,const CVTimeStamp *,CVOptionFlags,CVOptionFlags *,void *);
 static _Atomic int focused;
 static pthread_mutex_t vsyncLock=PTHREAD_MUTEX_INITIALIZER;
 static void *vsyncEvents[16];
@@ -199,8 +202,9 @@ static void note_window_screen(void){
  NSNumber *n=window.screen.deviceDescription[@"NSScreenNumber"];uint32_t d=n?n.unsignedIntValue:CGMainDisplayID();
  CGDisplayModeRef m=CGDisplayCopyDisplayMode(d);int hz=m?(int)(CGDisplayModeGetRefreshRate(m)+0.5):0;if(m)CGDisplayModeRelease(m);
  uint32_t was=atomic_exchange(&windowDisplay,d);int wasHz=atomic_exchange(&windowDisplayHz,hz);
- if(was==d&&wasHz==hz)return;
- if(displayLink&&was!=d)CVDisplayLinkSetCurrentCGDisplay(displayLink,d);
+ int fresh=vsync_link_retry(&displayLink,vsync_callback);
+ if(was==d&&wasHz==hz&&!fresh)return;
+ if(displayLink&&(was!=d||fresh))CVDisplayLinkSetCurrentCGDisplay(displayLink,d);
  fprintf(stderr,"[totk] window on display %u (%d Hz%s)\n",d,hz,d==CGMainDisplayID()?", the main display":"");
 }
 /* The start-up screen goes once a frame was presented and the warm-up is done, or lets the title come before it ends
@@ -282,9 +286,10 @@ static int assume_focus(void){static int v=-1;if(v<0){const char *e=getenv("TOTK
 /* Keep the guest active when the macOS window loses key status. Window keys and mouse input are cleared
    in windowDidResignKey so they cannot stick; physical controllers follow their saved background-input choice. */
 int runtime_front_focus(void){return 1;}
+static void vsync_tick(void){pthread_mutex_lock(&vsyncLock);for(unsigned i=0;i<vsyncCount;i++)hle_signal_system_event(vsyncEvents[i]);pthread_mutex_unlock(&vsyncLock);}
 static CVReturn vsync_callback(CVDisplayLinkRef link,const CVTimeStamp *now,const CVTimeStamp *output,CVOptionFlags flags,CVOptionFlags *out,void *ctx){
  (void)link;(void)now;(void)output;(void)flags;(void)out;(void)ctx;
- pthread_mutex_lock(&vsyncLock);for(unsigned i=0;i<vsyncCount;i++)hle_signal_system_event(vsyncEvents[i]);pthread_mutex_unlock(&vsyncLock);return kCVReturnSuccess;
+ vsync_tick();return kCVReturnSuccess;
 }
 /* 1 / 0: the modifier key e (a flag change) is down / up; -1: not one the layout takes (Command, Caps Lock, fn). Each side
    has its own device bit; a flag change without them (a synthesized event) goes by the shared flag. */
@@ -373,6 +378,7 @@ static void front_mouse_update(void){   /* main thread; also runtime/gamepad.m's
 }
 #include "hud_box.h"   /* shared/runtime/hud_box.h: the corner box and the FPS graph */
 #include "fullscreen_start.h"   /* shared/runtime/fullscreen_start.h: --fullscreen, MNG_FULLSCREEN, fullscreen.txt (#2357) */
+#include "window_diag.h"   /* shared/runtime/window_diag.h: a menu or a full screen the window server does not show (2026-12-08) */
 /* Once the window is on screen: full screen when the launch argument, MNG_FULLSCREEN or fullscreen.txt asks for it, as
    the menu's Ctrl-Cmd-F (a Steam shortcut can pass --fullscreen but no environment, #2357). */
 static void front_start_fullscreen(void){
@@ -558,6 +564,7 @@ static void front_sync_drawable(void){
  CGFloat s=window.backingScaleFactor>0?window.backingScaleFactor:1,ts=drawable_scale();CGSize px=CGSizeMake(round(v.bounds.size.width*s*ts),round(v.bounds.size.height*s*ts));
  if(px.width<1||px.height<1||CGSizeEqualToSize(metalLayer.drawableSize,px))return;
  metalLayer.contentsScale=s;metalLayer.drawableSize=px;fprintf(stderr,"[totk] window drawable %.0fx%.0f (scale %.0f)\n",px.width,px.height,s);runtime_aspect_view(px.width,px.height);
+ settings_window_res_view();   /* 自适应窗口分辨率: the canvas follows (settings_game.h) */
  front_sr_view();
 }
 /* BotW, the settings panel's aspect ratio: the window takes the selected camera ratio. Keep the chosen height across toggles, even when a wide
@@ -590,21 +597,21 @@ void runtime_front_resize_aspect(double ratio){
 -(void)windowDidResignKey:(NSNotification *)n{(void)n;front_playtime_tick(YES);atomic_store(&focused,0);[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];front_mouse_update();runtime_gamepad_focus(0);runtime_input_clear_window();runtime_oe_push_message(15);fprintf(stderr,"[totk] window lost focus\n");front_sr_window();}
 /* The process ends with the window. Save writes go straight to the files (runtime/fs_host.c), so a close in the middle of a
    save waits (up to 15 s, the window already gone) until the game has written and committed it (runtime_fs_save_busy). */
--(void)windowWillClose:(NSNotification *)n{(void)n;front_playtime_tick(YES);front_hdr_parameters_flush();
+-(void)windowWillClose:(NSNotification *)n{(void)n;const char *closeWhy=mng_window_close_reason((NSWindow *)n.object);(void)closeWhy;front_playtime_tick(YES);front_hdr_parameters_flush();
  if(totk_sr_closing)totk_sr_closing();
  [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];
  if(mouseHeld){mouseHeld=NO;CGAssociateMouseAndMouseCursorPosition(true);[NSCursor unhide];}
  runtime_triggers_release();   /* _exit skips atexit; a save can also keep the game running a while without its window */
  if(mtl_pipeline_archive_quit)mtl_pipeline_archive_quit();   /* the Metal 4 pipeline archive's last pipelines (nvn_pso4.h) */
- if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");runtime_cloud_save_quit();_exit(0);}
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");runtime_cloud_save_quit();mng_window_closed("the window closed: %s",closeWhy);}
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
   uint64_t t0=runtime_now_ns();while(runtime_fs_save_busy()&&runtime_now_ns()-t0<15000000000ull)usleep(20000);
-  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);runtime_cloud_save_quit();_exit(0);});
+  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);runtime_cloud_save_quit();mng_window_closed("the window closed: %s (after the save in progress)",closeWhy);});
 }
 -(void)windowDidResize:(NSNotification *)n{(void)n;front_sync_drawable();}
--(void)windowDidEnterFullScreen:(NSNotification *)n{(void)n;[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:window.isKeyWindow];front_sr_view();}
--(void)windowDidExitFullScreen:(NSNotification *)n{(void)n;[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];front_sr_view();}
+-(void)windowDidEnterFullScreen:(NSNotification *)n{(void)n;[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:window.isKeyWindow];front_sr_view();window_diag_fullscreen(window,YES);}
+-(void)windowDidExitFullScreen:(NSNotification *)n{(void)n;[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];front_sr_view();window_diag_fullscreen(window,NO);}
 -(void)windowDidChangeScreen:(NSNotification *)n{(void)n;note_window_screen();front_sr_view();front_hdr_update();}
 /* Whether any part of the window can be seen (TOTK, 2026-10-16 night): macOS stops the display link's callbacks for a
    fully covered window, so presents stop and per-picture measurements of that stretch are void; a test session's log
@@ -822,12 +829,13 @@ void runtime_front_run(void(*callback)(void)){
   front_sr_view();
   [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){(void)n;note_window_screen();front_sr_view();}];   /* a refresh rate changed on the same screen */
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{note_occlusion(" 3 s after opening");});
+  window_diag_start(window);
   atomic_store(&focused,1);
   runtime_gamepad_focus(window.isKeyWindow||assume_focus());   /* a test window never becomes key (TOTK_ASSUME_FOCUS) */
-  if(CVDisplayLinkCreateWithActiveCGDisplays(&displayLink)||CVDisplayLinkSetOutputCallback(displayLink,vsync_callback,NULL)||CVDisplayLinkStart(displayLink))runtime_fail("native display link initialization");
+  if(!vsync_link_start(&displayLink,vsync_callback,vsync_tick))runtime_fail("native display link initialization");   /* a 60 Hz timer while macOS gives no link */
   note_window_screen();
   pthread_t guest;pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setstacksize(&attr,8*1024*1024);int err=pthread_create(&guest,&attr,guest_main,(void *)callback);pthread_attr_destroy(&attr);if(err)runtime_fail("native game thread creation");
-  [NSApp run];runtime_fail("native event loop returned unexpectedly");
+  mng_game_window_runs();[NSApp run];runtime_fail("native event loop returned unexpectedly");
  }
 }
 /* AppKit text entry, including controller navigation; independent of the renderer. */

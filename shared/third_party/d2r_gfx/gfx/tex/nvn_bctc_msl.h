@@ -1,7 +1,11 @@
 // Generated from nvn_bctc.metal by gen_bctc_msl.py -- edit the .metal file, then rerun the script.
 #pragma once
 static const char k_bctc_msl[] =
+#if defined(GAME_PSV)
+"// the earlier port, GPUs without BC (A15/A16): BC2/BC3/BC7 -> ASTC 4x4 and BC4/BC5 (unsigned) -> EAC R11/RG11, one thread per 4x4\n"
+#else
 "// TOTK, GPUs without BC (A15/A16): BC2/BC3/BC7 -> ASTC 4x4 and BC4/BC5 (unsigned) -> EAC R11/RG11, one thread per 4x4\n"
+#endif
 "// block, run on the deswizzled blocks of an upload (nvn_mtl.m, up_flush). Decompressed instead, these textures took\n"
 "// 4x (RGBA8) and 2x (R8/RG8) the memory of the transcoded ones. The block is decoded to texels and encoded again, so\n"
 "// the result is lossy (probe-gpu-bctc measures it against bcdec through Metal's own decoders).\n"

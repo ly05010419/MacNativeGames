@@ -10,6 +10,7 @@
 
 # opus and libvpx come from the repository's tools/deps: made once per Mac from pinned sources (no Homebrew).
 # make runs here (games/<game>); set a *_PREFIX to use another build.
+GAME_DEFINE := -DGAME_XC3=1   # the game's identity macro on every compile (tests/test_game_define.py)
 OPUS_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix opus),$(error tools/deps could not make opus))
 VPX_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix libvpx),$(error tools/deps could not make libvpx))
 
@@ -44,14 +45,14 @@ $(GENERATED):
 
 $(OUT)/obj/%.o: % $(GFX_HEADERS) Makefile
 	@mkdir -p "$(dir $@)"
-	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -c "$<" -o "$@"
+	xcrun clang $(GAME_DEFINE) $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -c "$<" -o "$@"
 
 # The game binary and its launcher run on macOS 26 whatever SDK builds them: with no minimum, clang and ld take the
 # SDK's version (Launcher 1.1.5, made on macOS 27, carried runtimes of minos 27.2 that macOS 26 refused, #2395). Set only on
 # these targets (make passes it to what they are made of): the translator and spirv-cross targets keep their own flags.
 $(OUT)/xc3-native-$(VERSION): export MACOSX_DEPLOYMENT_TARGET := 26.0
 $(OUT)/xc3-native-$(VERSION): $(RUNTIME_SRC) $(RUNTIME_HEADERS) $(GENERATED) $(GFX_OBJECTS) Makefile
-	xcrun clang -std=c11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations $(VERSION_DEFINE) \
+	xcrun clang $(GAME_DEFINE) -std=c11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations $(VERSION_DEFINE) \
 	  -Ithird_party/d2r_gfx/gfx/nvn/include -I$(VOUT) -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include \
 	  $(RUNTIME_SRC) $(GFX_OBJECTS) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a \
 	  -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics \
@@ -127,11 +128,13 @@ mods:
 # control data (GAME=<base or update NSP> KEYS=<prod.keys>), or the app goes without one.
 APP ?= Xenoblade Chronicles 3.app
 IN_APP = $(APP)/Contents/Resources/game
+# SIGN=0: build.py signs the app itself, after its RomFS image is put in a GameData bundle (tools/port_app/game_data.py)
+SIGN ?= 1
 GAME ?=
 KEYS ?=
 $(OUT)/launcher: export MACOSX_DEPLOYMENT_TARGET := 26.0
 $(OUT)/launcher: app/launcher.m Makefile
-	xcrun clang -std=gnu11 -O2 -Wall -Wextra -Werror -fobjc-arc app/launcher.m -framework Cocoa -o "$@"
+	xcrun clang $(GAME_DEFINE) -std=gnu11 -O2 -Wall -Wextra -Werror -fobjc-arc app/launcher.m -framework Cocoa -o "$@"
 $(OUT)/AppIcon.icns:
 	@if [ -n "$(GAME)" ] && [ -n "$(KEYS)" ]; then cd scripts && "$(PY)" extract_app_icon.py "$(GAME)" --keys "$(KEYS)" --title 010074F013262000 --output "$(abspath $@)"; \
 	 else echo "no GAME= / KEYS=: the app gets no icon"; fi
@@ -164,7 +167,7 @@ app: runtime shader-tools $(OUT)/launcher $(OUT)/AppIcon.icns
 	  '<key>NSHighResolutionCapable</key><true/>' \
 	  '<key>XC3Version</key><string>$(VERSION)</string>' \
 	  '</dict></plist>' > "$(APP)/Contents/Info.plist"
-	codesign --force --sign - -r='designated => identifier "org.macnativegames.xc3"' "$(APP)"   # the bundle ID as requirement (build_app.sign_app)
+	@if [ "$(SIGN)" = "1" ]; then codesign --force --sign - -r='designated => identifier "org.macnativegames.xc3"' "$(APP)"; fi   # the bundle ID as requirement (build_app.sign_app)
 	@echo "built $(APP) for $(DISPLAY_VERSION)"
 
 # Install the app where Launchpad and Spotlight look: /Applications, or ~/Applications when that is not writable.

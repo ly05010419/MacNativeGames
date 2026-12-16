@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 import zlib
@@ -21,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.port_app import adapter, bundle  # noqa: E402
 
-GAMES = ('odyssey', 'acnh', 'eow')
+GAMES = ('odyssey', 'acnh', 'eow', 'mk8dx')
 
 
 def load_build(game):
@@ -207,7 +208,8 @@ class GameAdapters(Temp):
     def test_identity(self):
         names = {'odyssey': ('Super Mario Odyssey', 'org.macnativegames.odyssey'),
                  'acnh': ('Animal Crossing New Horizons', 'org.macnativegames.acnh'),
-                 'eow': ('The Legend of Zelda Echoes of Wisdom', 'org.macnativegames.eow')}
+                 'eow': ('The Legend of Zelda Echoes of Wisdom', 'org.macnativegames.eow'),
+                 'mk8dx': ('Mario Kart 8 Deluxe', 'org.macnativegames.mk8dx')}
         for name, (app, bundle_id) in names.items():
             build = load_build(name)
             self.assertEqual((build.APP_NAME, build.BUNDLE_ID), (app, bundle_id))
@@ -255,18 +257,147 @@ class Bundle(Temp):
         out = self.root / 'G.app'
         (out / 'Contents').mkdir(parents=True)
         (out / 'Contents/old').write_text('old')
+        folder = out.stat().st_ino
         with self.assertRaises(RuntimeError):
             with bundle.staged(out) as stage:
                 (stage / 'Contents').mkdir(parents=True)
                 raise RuntimeError('packaging failed')
         self.assertEqual((out / 'Contents/old').read_text(), 'old')
         self.assertFalse(out.with_name('G.app.partial').exists())
-        with bundle.staged(out) as stage:
+        with mock.patch.object(bundle, 'remove_in_background', shutil.rmtree), bundle.staged(out) as stage:
             self.assertEqual(stage.name, 'G.app.partial')
             (stage / 'Contents').mkdir(parents=True)
             (stage / 'Contents/new').write_text('new')
         self.assertEqual(sorted(p.name for p in (out / 'Contents').iterdir()), ['new'])
         self.assertFalse(stage.exists())
+        # the .app folder itself stays: macOS keeps its first look at an app with the folder (build_app.install_app)
+        self.assertEqual(out.stat().st_ino, folder)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
+
+    def test_leftovers_of_an_earlier_packaging_go(self):
+        out = self.root / 'G.app'
+        (out / 'Contents').mkdir(parents=True)
+        for leftover in ('G.app.partial/Contents/x', 'G.app.replaced-1/Contents/y'):
+            (self.root / leftover).parent.mkdir(parents=True)
+            (self.root / leftover).write_text('left')
+        with mock.patch.object(bundle, 'remove_in_background', shutil.rmtree), bundle.staged(out) as stage:
+            self.assertFalse((stage / 'Contents/x').exists())
+            (stage / 'Contents').mkdir(parents=True)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
+
+    def test_a_link_in_place_of_the_app_is_refused(self):
+        (self.root / 'real.app/Contents').mkdir(parents=True)
+        os.symlink('real.app', self.root / 'G.app')
+        with self.assertRaises(ValueError):
+            with bundle.staged(self.root / 'G.app'):
+                self.fail('the block must not run')
+        self.assertTrue((self.root / 'real.app/Contents').is_dir())
+
+
+@unittest.skipUnless(shutil.which('codesign') and shutil.which('xcrun'), 'needs codesign and the command line tools')
+class InstalledApp(Temp):
+    """Packaging again keeps the installed app's folder and every file the new app has unchanged (the same entry in both
+    apps' seals, the same mode): such a file is not moved, so it keeps its inode and times, and the runtime's RomFS record
+    (runtime/romfs.c proof_for: dev, inode, size, mtime, ctime, birth) still matches after an update (Mario Kart 8 Deluxe,
+    2026-12-09: the 12 GB image was hashed again for 31 s at the first start after every express update)."""
+    GAME = {'game/romfs/romfs.bin': b'R' * 300000, 'game/romfs/index.json': b'{}', 'game/notes.txt': b'one',
+            'game/gone.txt': b'gone', 'game/tool': b'T'}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.programs = tempfile.TemporaryDirectory()
+        source = Path(cls.programs.name) / 'hello.c'
+        source.write_text('int main(void) { return 0; }\n')
+        cls.program = Path(cls.programs.name) / 'S'
+        bundle.compile_launcher(source, cls.program)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.programs.cleanup()
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(bundle, 'remove_in_background', shutil.rmtree)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.out = self.root / 'G.app'
+
+    def assemble(self, app, files, modes=None):
+        (app / 'Contents/MacOS').mkdir(parents=True)
+        bundle.clone_file(self.program, app / 'Contents/MacOS/S')
+        for rel, data in files.items():
+            path = app / 'Contents/Resources' / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            os.chmod(path, (modes or {}).get(rel, 0o644))
+        bundle.write_info(app, bundle.bundle_info(executable='S', bundle_id='org.example.s', name='S', display_name='S',
+                                                 version='1', build='1', minimum_system='26.0'))
+        bundle.sign(app, 'org.example.s', deep=True)
+
+    def install(self, files, modes=None, check=False):
+        with bundle.staged(self.out) as stage:
+            self.assemble(stage, files, modes)
+            if check:
+                bundle.verify_signature(stage)
+
+    def identity(self, rel):
+        s = os.stat(self.out / 'Contents/Resources' / rel)
+        return s.st_ino, s.st_ctime_ns, s.st_birthtime, s.st_mtime_ns
+
+    def sealed(self):
+        return subprocess.run(['codesign', '--verify', '--deep', '--strict', str(self.out)], capture_output=True).returncode == 0
+
+    def test_unchanged_files_stay_and_the_rest_is_the_new_app_s(self):
+        self.install(self.GAME)
+        folder, image, index = self.out.stat().st_ino, self.identity('game/romfs/romfs.bin'), self.identity('game/romfs/index.json')
+        tool = self.identity('game/tool')
+        time.sleep(0.05)
+        new = {**self.GAME, 'game/notes.txt': b'two', 'game/added.txt': b'added'}
+        del new['game/gone.txt']
+        self.install(new, modes={'game/tool': 0o755})
+        self.assertEqual(self.out.stat().st_ino, folder)
+        self.assertEqual(self.identity('game/romfs/romfs.bin'), image)
+        self.assertEqual(self.identity('game/romfs/index.json'), index)
+        game = self.out / 'Contents/Resources/game'
+        self.assertEqual((game / 'notes.txt').read_bytes(), b'two')
+        self.assertEqual((game / 'added.txt').read_bytes(), b'added')
+        self.assertFalse((game / 'gone.txt').exists())
+        # the same bytes with another mode are the new app's file: an executable bit is part of what the app needs
+        self.assertNotEqual(self.identity('game/tool')[0], tool[0])
+        self.assertEqual(os.stat(game / 'tool').st_mode & 0o777, 0o755)
+        self.assertTrue(self.sealed())
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
+
+    def test_a_kept_file_changed_since_its_app_was_signed_is_the_new_app_s(self):
+        self.install(self.GAME)
+        image = self.out / 'Contents/Resources/game/romfs/romfs.bin'
+        image.write_bytes(b'X' * 300000)   # the seal of the installed app no longer matches this file
+        self.install(self.GAME)
+        self.assertEqual(image.read_bytes(), b'R' * 300000)
+        self.assertTrue(self.sealed())
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
+
+    def test_the_packagers_seal_check_runs_once_after_the_install(self):
+        self.install(self.GAME)
+        checked = []
+        real = bundle.seal_valid
+        with mock.patch.object(bundle, 'seal_valid', side_effect=lambda app: checked.append(Path(app)) or real(app)):
+            self.install({**self.GAME, 'game/notes.txt': b'two'}, check=True)
+        self.assertEqual(checked, [self.out])
+        with mock.patch.object(bundle, 'seal_valid', return_value=False), self.assertRaises(subprocess.CalledProcessError):
+            self.install({**self.GAME, 'game/notes.txt': b'three'}, check=True)
+        self.assertEqual((self.out / 'Contents/Resources/game/notes.txt').read_bytes(), b'two')
+
+    def test_an_interrupted_install_puts_the_installed_app_back(self):
+        self.install(self.GAME)
+        def files():
+            return {str(p.relative_to(self.out)): (os.lstat(p).st_ino, p.read_bytes() if p.is_file() else None)
+                    for p in sorted(self.out.rglob('*'))}
+        before = files()
+        with mock.patch.object(bundle, 'seal_valid', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.install({**self.GAME, 'game/notes.txt': b'two', 'game/added.txt': b'added'})
+        self.assertEqual(files(), before)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
 
     @unittest.skipUnless(shutil.which('codesign') and shutil.which('xcrun'), 'needs codesign and the command line tools')
     def test_a_signed_app_names_its_bundle_id_and_verifies(self):

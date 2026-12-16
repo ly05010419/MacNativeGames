@@ -7,9 +7,12 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SHARED = ROOT / 'shared/runtime'
+sys.path.insert(0, str(ROOT / 'tests'))
+from game_build import game_view  # noqa: E402  each game's view of a shared file (unification)
 
 PROBE = r'''
 #include <stdio.h>
@@ -49,12 +52,13 @@ class SwitchFallbackReach(unittest.TestCase):
         """Every game's gamepad.m with the fallback scales what it reads, and resets the reach with the fallback (2026-11-28:
         the fix went to all eleven copies; a game that copies an older gamepad.m fails here)."""
         found = 0
+        # Each game's view of its gamepad.m (a link to shared/ holds every game's lines behind GAME_<X>: unification),
+        # every game counted, those that link shared/ too.
         for pad in sorted(ROOT.glob('games/*/runtime/gamepad.m')) + [SHARED / 'gamepad.m']:
-            if pad.is_symlink():
-                continue
-            text = pad.read_text()
+            game = pad.parents[1].name if pad.parents[1].parent.name == 'games' else None
             core = pad.with_name('gamepad_core.h')
-            resets = text + (core.read_text() if core.exists() else '')
+            text = game_view(game, pad) if game else pad.read_text()
+            resets = text + ((game_view(game, core) if game else core.read_text()) if core.exists() else '')
             for side, slot in (('rawLeft', 'rawLeftReach'), ('rawRight', 'rawRightReach')):
                 if f'switch_left_get(&{side},' not in text:
                     continue

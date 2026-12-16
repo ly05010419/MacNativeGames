@@ -1,5 +1,9 @@
 // Ocarina of Time on the Mac: the Metal 4 pipeline archive (2026-11-17, user: "好 开始做").
+#if defined(GAME_FEFW)
+// Why: the old archive (MTLBinaryArchive, fefw_pipeline_archive.h) keeps every pipeline's whole description in its file and
+#else
 // Why: the old archive (MTLBinaryArchive, totk_pipeline_archive.h) keeps every pipeline's whole description in its file and
+#endif
 // Metal copies them all out when it opens one, so a file can hold only a few pipelines: 8 a file on the Mac, 4,033 files in
 // the App. Probe (scratch/runs/2026-11/par-probe, M4, 1,024 pipelines in one file): opened +782 MB through the old API,
 // +1.0 MB through Metal 4's archive holding GPU code only (MTL4PipelineDataSetSerializerConfigurationCaptureBinaries), 1-4 ms.
@@ -20,7 +24,11 @@
 //    lib_fn, nvn_pso4_fn.h) and the mesh pipelines keep the old path and the old archive, as does every key the old files
 //    hold (until the App is packaged again: the packaging tool builds those through Metal 4 and the old files go).
 // Off: TOTK_PSO_MTL4=0. Not for an iPad build's run (TOTK_SHADER_DEVICE_LIBS=1): device_pipelines.py reads the old files'
+#if defined(GAME_FEFW)
+// descriptions. Included by nvn_mtl.m after fefw_pipeline_archive.h.
+#else
 // descriptions. Included by nvn_mtl.m after totk_pipeline_archive.h.
+#endif
 #pragma once
 #ifdef PSO4_BUILT
 #define PAR4_PERIOD_MAX 2000
@@ -50,9 +58,12 @@ static NSString *par4_own(NSString *base) { return [@"m4:" stringByAppendingStri
    first all-digit part after the key, or 0. PAR4_SMALL or fewer: a small file (the rows kept before the title, packaged
    apart, nvn_pso4_build.h g_par4_compact; this device's own). */
 #define PAR4_SMALL 1024
+#if defined(GAME_FEFW)
+#else
 /* Packaging's pass over the rows kept before the title (nvn_pso4_build.h): set while it runs, so its periods are written as
    small files (par4_period_cap). */
 static int g_par4_compact;
+#endif
 static NSUInteger par4_name_count(NSString *name) {
     NSArray<NSString *> *parts = [name componentsSeparatedByString:@"-"];
     NSCharacterSet *notDigit = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
@@ -176,7 +187,11 @@ static id<MTL4Archive> par4_archive_for(id<MTLDevice> dev, NSString *key, int *o
 
 /* A flush period: its compiler captures what it compiles into its serializer. busy: compiles under way in it. */
 @interface Par4Period : NSObject { @public id<MTL4PipelineDataSetSerializer> ser; id<MTL4Compiler> comp; dispatch_group_t busy;
+#if defined(GAME_FEFW)
+    NSMutableArray<NSString *> *keys; NSMutableArray *descs; NSUInteger captured; int batch; uint64_t deaths; }   // descs: each key's Metal 4 description (par4_resplit); deaths: g_par4_deaths when it began
+#else
     NSMutableArray<NSString *> *keys; NSMutableArray *descs; NSUInteger captured, entered; int batch; uint64_t deaths; }   // entered: compiles let into it (par4_enter); descs: each key's Metal 4 description (par4_resplit); deaths: g_par4_deaths when it began
+#endif
 @end
 @implementation Par4Period
 @end
@@ -228,7 +243,11 @@ static id<MTL4Compiler> par4_plain(id<MTLDevice> dev) {   // no serializer: pipe
 static Par4Period *par4_new_period(id<MTLDevice> dev) {
     Par4Period *p = [Par4Period new]; p->busy = dispatch_group_create(); p->keys = [NSMutableArray array]; p->descs = [NSMutableArray array];
     p->deaths = atomic_load(&g_par4_deaths);
+#if defined(GAME_FEFW)
+    p->batch = par_batch_begin();   // Metal's build folder of this serializer is removed once it is written (fefw_pipeline_archive_folders.h)
+#else
     p->batch = par_batch_begin();   // Metal's build folder of this serializer is removed once it is written (totk_pipeline_archive_folders.h)
+#endif
     MTL4PipelineDataSetSerializerDescriptor *sd = [MTL4PipelineDataSetSerializerDescriptor new];
     sd.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;   // descriptions too: no file is written (nxnative)
     p->ser = p->batch ? [dev newPipelineDataSetSerializerWithDescriptor:sd] : nil;
@@ -239,11 +258,14 @@ static Par4Period *par4_new_period(id<MTLDevice> dev) {
     MLOG("【红】Metal 4 管线存档：建不了捕获用的编译器（%s）", e.localizedDescription.UTF8String ?: "no batch lock");
     return nil;
 }
+#if defined(GAME_FEFW)
+#else
 /* The most pipelines a period may hold: par4_period_max(), and PAR4_SMALL in packaging's pass over the rows kept before the
    title, whose files must be small ones (par4_in_small_file counts the number in the name) or the next packaging compiles
    every one of them again (2026-12-07, user: "oot 更新 为什么重新预热": files of 2,007 and 1,190 pipelines, 3,197 compiled
    again at every update, 328 s). */
 static NSUInteger par4_period_cap(void) { return g_par4_compact ? MIN((NSUInteger)PAR4_SMALL, par4_period_max()) : par4_period_max(); }
+#endif
 static void par4_release(Par4Period *p) { p->comp = nil; p->ser = nil; p->descs = nil; if (p->batch) par_batch_end(); p->batch = 0; }
 /* The period a compile goes into (its busy group entered), or nil: no capturing (off, or the batch lock is not held). */
 static Par4Period *par4_enter(id<MTLDevice> dev) {
@@ -254,12 +276,19 @@ static Par4Period *par4_enter(id<MTLDevice> dev) {
         if (!p) { g_par4_capture_off = 1; MLOG("【红】Metal 4 管线存档：这次新编的管线不存"); }
         else g_par4_period = p;
     }
+#if defined(GAME_FEFW)
+    if (p) dispatch_group_enter(p->busy);
+#else
     /* the cap is counted here, as compiles are let in: counted when they are captured (par4_leave), the compiles already
        under way went in too, and a period of 2,000 was written with 2,007 */
     BOOL full = NO;
     if (p) { dispatch_group_enter(p->busy); if (++p->entered >= par4_period_cap()) { g_par4_period = nil; full = YES; } }
+#endif
     pthread_mutex_unlock(&g_par4_mu);
+#if defined(GAME_FEFW)
+#else
     if (full) dispatch_async(par4_queue(), ^{ par4_write(p); });   // par4_write waits for its compiles
+#endif
     return p;
 }
 static void par4_timer_fire(void);

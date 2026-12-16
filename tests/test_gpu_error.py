@@ -24,7 +24,7 @@ class GpuError(unittest.TestCase):
             run = subprocess.run([str(exe), str(Path(folder) / 'gpu-error.log')], stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout)
-            self.assertIn('gpu-error: 23 checks passed', run.stdout)
+            self.assertIn('gpu-error: 32 checks passed', run.stdout)
 
     def test_bind_trace_is_on_for_ocarina_only_unless_asked(self):
         # Each recorded bind reads a label and retains it on the replay thread; the other games skip it by default.
@@ -46,6 +46,15 @@ class GpuError(unittest.TestCase):
         source = (NVN / 'nvn_mtl.m').read_text()
         self.assertIn('if (gpu_trace_on()) gpu_trace_pipeline(p.label);', source)
         self.assertIn('if (!strcmp(name, "gpu_trace")) { gpu_trace_set(v);', source)
+
+    def test_out_of_memory_is_said_as_such_in_every_copy(self):
+        # report 77 (2026-12-14): Metal's timeout had OutOfMemory under it, and the stop said "GPU 连续超时 / 挂起"
+        for game in ('totk', 'fefw'):
+            source = (ROOT / f'games/{game}/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m').read_text()
+            start = source.index('static void gpu_hang_guard(NSError *error) {')
+            body = source[start:source.index('\n}', start)]
+            self.assertIn('int oom = gpu_error_is_out_of_memory(error);', body, game)
+            self.assertLess(body.index('if (n >= 2 && oom) MDIE("GPU 内存不足'), body.index('if (n >= 2) MDIE("GPU 连续超时'), game)
 
     def test_failure_is_saved_before_waiters_or_guard_can_abort(self):
         source = (NVN / 'nvn_mtl.m').read_text()

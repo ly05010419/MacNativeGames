@@ -67,7 +67,7 @@ NO_FONTS = ('Astral Chain loads the system shared fonts: give --firmware <unpack
             '--shared-fonts <a verified font folder>')
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
-from tools.port_app import adapter, bundle  # noqa: E402  MNG Launcher's side every port's build.py shares
+from tools.port_app import adapter, bundle, game_data  # noqa: E402  MNG Launcher's side every port's build.py shares
 from tools.port_app.adapter import say  # noqa: E402
 
 
@@ -406,6 +406,13 @@ def step_app(job, python, found):
         make(job, python, found, 'app', 'app', extra=[f'APP={partial}', 'GAME=', 'KEYS=', 'SELF_CONTAINED=1', 'SIGN=0'])
         if not (partial / 'Contents/Info.plist').is_file():
             raise ValueError(f'make app made no app at {partial}')
+    # The RomFS image as Tears of the Kingdom's app carries it (build_app.data_bundle; user 2026-12-09: "统一 以后 不要问我 必须和
+    # 塞尔达 统一！！！"): a bundle of its own, Contents/Helpers/GameData-<version>.bundle, signed once in the work folder and kept
+    # while the image is the same; make app's clone gives way to a link to it, and the app's seal records only the bundle's
+    # signature, so a packaging no longer hashes the image (tools/port_app/game_data.py)
+        game_data.carry(partial, job.work / f'extracted/{VERSION}/romfs',
+                        partial / f'Contents/Resources/work/extracted/{VERSION}/romfs/romfs.bin', SHOWN, BUNDLE_ID, job.work,
+                        EXPECTED['romfs'])
         record(partial, job.work)
         bundle.sign(partial, BUNDLE_ID, deep=False)
     bundle.register(job.out)

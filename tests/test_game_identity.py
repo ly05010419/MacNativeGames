@@ -5,6 +5,9 @@ Mansion 3 and Ori kept their display settings in Tears of the Kingdom's settings
 import re
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 REPO = Path(__file__).resolve().parents[1]
 PORT = re.compile(r'port_ipa\.Port\((.*?)\)\s*$', re.S | re.M)
@@ -44,7 +47,7 @@ class EveryGameIsItself(unittest.TestCase):
         for header in sorted((REPO / 'games').glob('*/runtime/display_settings.h')):
             folder = header.parts[-3]
             wrong += [f'games/{folder}/runtime/display_settings.h: org.macnativegames.{name}.display'
-                      for name in sorted(set(SETTINGS_DOMAIN.findall(header.read_text()))) if name != folder]
+                      for name in sorted(set(SETTINGS_DOMAIN.findall(game_text(header)))) if name != folder]
         self.assertEqual(wrong, [], 'a game keeps its display settings in another game\'s settings domain:\n' + '\n'.join(wrong))
 
     def test_the_check_tells_a_copied_identity(self):

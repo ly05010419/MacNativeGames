@@ -302,6 +302,16 @@ class Case(unittest.TestCase):
         with self.assertRaisesRegex(mod_exefs.ModError, 'overlaps a site'):
             self.apply(sites=[site])
 
+    def test_the_switch_2_editions_sites_are_its_runtimes(self):
+        # tk2 (build_app.step_code_ns2): its reserved sites are the runtime's table (patch_sites.tk2_runtime_sites), so an
+        # edit away from them merges and the report counts them
+        self.retail()
+        self.patch(pchtxt([(0x40, b'\xaa\xbb\xcc\xdd')]))
+        report = self.apply(version='tk2')
+        self.assertEqual(report['version'], 'tk2')
+        self.assertEqual(report['reserved_sites'], len(patch_sites.sites('tk2', BUILD_ID.hex())))   # with this module's
+        self.assertGreaterEqual(report['reserved_sites'], len(patch_sites.tk2_runtime_sites()))         # rewriter tables
+
     def test_the_20_byte_build_id_still_finds_the_rewriters_cuts(self):
         # The build passes the 20 bytes at 0x40 while patch_nso.py's tables are keyed on the first 16: the report's
         # count must include the CUTS/OBS/PARAMS sites, or a mod patch on one is only stopped later by the rewriter.

@@ -16,6 +16,7 @@ import patch_sites            # noqa: E402
 
 BUILD_ID_V0 = 'db0507f36b84200ac05f75d76ed5026f'      # the build ID patch_nso.py's tables are keyed on
 SIGNED_BUILD_ID = '277178b7dba1b6d4949a84778d4abc58'  # the one SIGNED_TABLES is keyed on
+NS2_BUILD_ID = '6fc84352f8ff29908d3e708f11be183a'     # Tears of the Kingdom, Nintendo Switch 2 Edition (games/totk2)
 OTHER = '00' * 16
 
 
@@ -61,6 +62,15 @@ class Extraction(unittest.TestCase):
         self.assertIn((0x2d8626c, 24), found)           # the six signed offsets it jumps through
         self.assertIn((0x2d88e7c, 28), found)           # the table with negative offsets, 7 entries
 
+    def test_the_switch_2_editions_dispatches_are_reserved_from_their_adr(self):
+        # its adr is up to 28 bytes before the br: patch_nso.py checks every byte from the adr to the br, so all are reserved
+        found = {(site.offset, site.size) for site in patch_sites.signed_table_sites(NS2_BUILD_ID)}
+        self.assertEqual(len(found), 10)
+        self.assertIn((0x5e928, 0x18), found)           # adr .. br x18 of 0x5e93c: six words
+        self.assertIn((0x60f74, 0x20), found)           # ... of 0x60f90: eight
+        self.assertIn((0x4f6888, 0x10), found)          # ... of 0x4f6894: four
+        self.assertIn((0x2e8ebc8, 36), found)           # the nine offsets 0x5e93c jumps through
+
     def test_another_versions_block_is_not_reserved(self):
         # game_patches.c's ultrawide list is in the 1.2.1 branch only: a 1.0.0 / 1.1.2 mod patch there is unrelated
         # code and must not be refused with "the app patches this".
@@ -68,6 +78,20 @@ class Extraction(unittest.TestCase):
         self.assertNotIn(0x12521cc, offsets('v0'))
         self.assertIn(0xcb4b10, offsets('v121'))        # ... and its own version still has it
         self.assertIn(0x19b36f0, offsets('v121'))
+
+    def test_the_switch_2_editions_runtime_sites_come_from_its_table(self):
+        """tk2 has no GAME_ADDR table or Patch rows: its runtime's sites are tk2_runtime_sites.txt (tests/test_tk2_patches.py
+        keeps it equal to what the patches check or write), with the rewriter's own for its build."""
+        table = [int(line, 16) for line in (ROOT / 'games/totk/scripts/tk2_runtime_sites.txt').read_text().splitlines()
+                 if line.startswith('0x')]
+        found = patch_sites.sites('tk2', NS2_BUILD_ID)
+        offsets = {site.offset for site in found}
+        self.assertTrue(set(table) <= offsets)
+        for offset in (0xc0b22c, 0xc0b230, 0x6104c0):   # the swapchain's size and the canvas setter's entry
+            self.assertIn(offset, offsets)
+        self.assertEqual(len(found), len(set(table)) + len(patch_sites.signed_table_sites(NS2_BUILD_ID))
+                         + len(patch_sites.rewriter_sites(NS2_BUILD_ID)))
+        self.assertEqual(found, patch_sites.sites('tk2', NS2_BUILD_ID + '9593c8e6'))   # the 20 bytes the build passes
 
     def test_v121_sites_include_the_ultrawide_and_cloth_sites(self):
         found = offsets('v121', BUILD_ID_V0)

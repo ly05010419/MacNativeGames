@@ -1,9 +1,11 @@
 # Switch 2 (NS2) in the Tears of the Kingdom runtime
 
-NS2 dumps containing only ExeFS/RomFS have no Control-NCA icon. A game's `assets/app-icon.json` can identify its official
-image by URL and SHA-256; preparation caches the verified image and generates `build/AppIcon.icns` outside the source
-tree. Both the Mac app and the iOS asset catalog use that icon. Check the packaged `CFBundleIcons`, `Assets.car`, and
-the installed phone's SpringBoard icon image; a successful build alone does not prove that a home-screen icon exists.
+NS2 dumps containing only ExeFS/RomFS have no Control-NCA icon. A `.nup` carries its game's own icon in its package
+table's meta block (TLV ICON, a JPEG, the picture a card image's control NCA holds for a Switch 1 game), so an app built
+from one takes that icon; a dump folder has none and gets an original one drawn on this Mac (the game's name on its two
+colours, `games/*/assets/app-icon-original.json`). Either becomes `build/AppIcon.icns` outside the source tree, and both
+the Mac app and the iOS asset catalog use it. Check the packaged `CFBundleIcons`, `Assets.car`, and the installed phone's
+SpringBoard icon image; a successful build alone does not prove that a home-screen icon exists.
 
 Branch `ns2` (started 2026-11-02). Goal: Switch 2 games run on the same runtime as Tears of the Kingdom and Breath of the
 Wild (`games/totk/runtime`, `third_party/d2r_gfx`, the `totk_xlate` translator), not as a separate copy of another
@@ -37,7 +39,7 @@ Each phase ends with a check that needs no one at the keyboard, and is committed
 | 1 | **Ampere shader translation**: nxnative's decoder and emitters (ALU, memory, tensor, attributes), the NVN2 control section (magic `0x98761234`, version `0xc9`, its lengths and register count), as patch `0006` on `vendor/ryujinx` and in `Service.cs` | Every Bananza shader in nxnative's split translates with our translator, and the MSL matches nxnative's (or each difference is explained) |
 | 2 | **Packing a dump**: a dump folder (`base/`, `updates/<version>/`, `dlc/`) as input, no keys, a control record made up from the profile, the RomFS image; Switch 2 modules (`main`, `sdk`, `subsdk*`) through `patch_nso.py` | `build_app.py` prepares Bananza's modules and data; the rewriter's counts match an instruction census of the modules |
 | 3 | **Host for SDK 20.5**: what nxnative's host answers for the Switch 2 SDK (GetInfo 0x21 for the VAMM granule, 9 GB application pool, the services and SDK calls of its `hle_*` changes) | The game reaches its frame loop on the Mac (log) |
-| 4 | **NVN2**: the 202 new entry points, NVN2 shader keys, compute c0 and push constants, the Switch 2 GOB order in the deswizzle, sync point events | The menu renders |
+| 4 | **NVN2**: the 202 new entry points, NVN2 shader keys, compute c0 and push constants, the Switch 2 GOB order in the deswizzle (per texture, from its device's flag 0x10000), sync point events | The menu renders |
 | 5 | **The rest of the frame**: tensor instructions and agl's NDSR upscaler, mesh geometry, `nn::codec` video | The first level renders and plays with its guide movies |
 | 6 | **Speed and the iPhone** | 60 fps on the Mac as nxnative; then the iPhone build |
 
@@ -386,6 +388,117 @@ about 6.9 ms); what was measured and planned:
 - Where the GPU time goes, per pass (games/totk/scripts/metal_perf_report.py, merged from main), before choosing the next
   GPU change; then mesh shaders (above).
 
+### Tears of the Kingdom, Nintendo Switch 2 Edition (tk2), 2026-12-10
+
+The third Switch 2 game on this runtime (`GAME_TOTK2`, `games/totk2`, app `Tears of the Kingdom NS2.app`, data folder
+`TOTK2`): built from the player's `.nup` (one program package, 0400F2C0115B6001, whose RomFS already holds the upgrade
+pack's files), with its own app, data and saves, never the Switch 1 app's. Its save data owner is the Switch 1 game's
+(`main.npdm`), so a Switch 1 save loads as it is. What it needed beyond Bananza and Pokopia: the porter NRO through `nn::ro`
+(`runtime/ro_host.c`, `lazy_bind.S`, `scripts/prepare_nro.py`), `nn::socket::EventFd` offline
+(`shared/runtime/eventfd_host.h`), the user clock's timespec (`shared/runtime/time_host.c`), a RomFS mounted under several
+names (`romfs_mounts.h`), `gs::SetGraphicsFrameLengthMode`, its dictionary-compressed shader archives
+(`ns2_shader_corpus.py`), and the driver words an NVN2 compute shader reads (`nvn_refl.h nvn_drv_word_filled`: its
+dispatch counts at c0+0x4, which the translator's older table still lists as unfillable).
+
+One run from the Switch 1 test save at Lookout Landing (same save, both apps express-updated to the same runtime, 60 s
+standing still, M6 Mac, 100 Hz display): it loads the save and renders the world, 98 fps (Switch 1: 125), GPU 5.8 ms a
+frame (5.4). Open:
+- **Game speed: fixed.** The in-game clock ran 50 minutes in 30 s (Switch 1: 30): the game steps a fixed 1/60 s per
+  presented frame and the presenter is uncapped. `runtime/tk2_patches.h` gives it 1.4.3's real-time frame step (the same
+  producer, its offsets moved); with it the clock runs 0.935 game minutes a second against the Switch 1 version's 0.957
+  (same save, a picture every 2 s in both, 28 pictures read with Apple's Vision, 2026-12-10). Of 1.4.3's other
+  high-frame-rate fixes it takes the trampoline check (normalised to its own 60 Hz, where 1.4.3's is normalised to 30 Hz)
+  and the fade counters at the same four sites. It needs no cloth and hair fix: the NS2 Edition builds that clock from
+  FrameRateMgr's frame ratio times the time factor (1.4.3 uses the time factor alone), so with the real-time step it
+  follows real time already; 1.4.3's veneers would apply the ratio twice. `tests/test_tk2_patches.py`.
+- **Textures: fixed.** Magenta patches on the ground; the hearts, map and sensor ring drawn as blocks; flat cobblestones.
+  Its device asks nvnDeviceBuilderSetFlags for 0x10000 (its log: `device flags 0x10000`), which on the NVN2 driver keeps
+  the Tegra X1's order of a GOB's 16-byte pieces (seedds/nxnative a3e5ec1e3, MIT, from the drivers of Bananza and Fire
+  Emblem: device bit 16 goes into texture descriptor word 2 bit 24, and the driver's CPU copies follow it); its textures
+  are the Switch 1 game's files, in that order. The layer chose the order by the build (`GAME_NS2`), so it read every
+  texture in the Switch 2's order. Now a texture takes its device's order at nvnTextureInitialize
+  (`nvn_texdesc.gob_switch2`, `nvn_gob_switch2_of_device`) and the CPU tiling, the Metal untiling and the texel-region
+  kernels follow it; Switch 1 games always have the X1's order. Bananza, Pokopia and Ocarina of Time give the flags 0
+  (one boot each, `DM_NVN_LOG=1`), so they keep the Switch 2's. Same save and place, window picture: magenta pixels
+  6,472 → 0; the tower ability icon as the game decodes it, mean jump across its 4-pixel block edges 41.4 → 6.6 (8.7 inside
+  the blocks). `tests/test_gob_order.py` (both orders on the CPU and in the Metal 3 and Metal 4 encoders).
+- **Shaders.** 83 of its 26,396 shaders have no translation (80 vertex, 2 fragment, 1 compute; the seed log
+  `ns2-seed-tk2.log`): 81 stop at Ampere instruction 0x310, 1 at subgroup builtins in a vertex shader, 1 at an argument out
+  of range in the translator. 4 of them were drawn in that run, and their draws were skipped.
+- **Issue #2547's two shaders (2026-12-14).** The corpus reader now follows the agl package's BAHS table, not every
+  CTL-looking record in the file: the compute `0b58f095…` the issue named was a lookalike inside another entry's payload
+  and is not one of the game's shaders (the same over-scan had counted two more lookalikes). The corpus is now 26,556
+  shaders. The table is at the header's start + 0x150 in all 35 packages of 1.4.3, the NS2 Edition and Bananza; Bananza's
+  agl_common.sharcb keeps names in those 0x150 bytes, so the first non-zero word is not the table there (taking it
+  stopped Bananza's corpus). Read that way, Bananza loses two lookalikes, each inside another entry's data. The vertex `8a7d656a…` is the NS2 Edition's visibility counter; `VertexCounterLowering.cs` now lowers its
+  exact code hash the way 1.4.3's counter is (one atomic per passing vertex). The 2026-12-14 seed translated
+  26,556 / 26,556 default variants and 1,708 / 1,708 listed bind states.
+- **Pipelines: carried from the Switch 1 list.** With no list it had no pipeline archive: 738 render pipelines and 60 shader
+  libraries were built after it reached the world (9 and 7 of them after its first 10 s there); 26 frames took 100 ms or
+  more, the longest 3.7 s. Its shaders are Nintendo's Switch 2 builds of the Switch 1 game's, each where the Switch 1
+  build sits (the same file without its platform tag, BNSH file, program and stage; agl's BAHS entries; the modules'
+  BNSH files by name: 101,629 Switch 1 and 101,545 NS2 program stages), so `games/totk/scripts/ns2_carry_list.py`
+  carries the Switch 1 list's rows to the NS2 shaders at the same places: bind states by depth slot rank (the NS2 runtime
+  names a variant by the default translation's deps with the depth slots marked), vertex attributes to the NS2 inputs of
+  the same name, T and B argument ids by texture slot, a program's two shaders to the NS2 program at that position only
+  (pairing each shader by all its places first carried 25,195 pairs no NS2 program has, 41% of the rows; the Switch 1
+  list has 494). A row it cannot carry the same way is left out (72 rows, each with its reason). Written to
+  `games/totk2/assets/shader_list.tsv`: R 32,854, T 2,201, B 827, C 76, S 61 and the 1,687 bind states they name. Of the
+  first run's played rows: R 1,011 / 1,031, T 52 / 55, B 18 / 18. Two more gaps the seed had: `ns2_shader_corpus.py`
+  reads `UI/LayoutArchive` (163 shaders of its UI layouts, 139 of them drawn in that run, in no seed before), and
+  `prepare_ns2_seed.py` lists a compute pipeline for every compute variant it makes, as `prepare_shader_seed.py` does
+  (261; before, none, so every compute pipeline was built in play; Bananza's and Pokopia's archives, with the 51 and 22
+  compute pipelines of their lists for 206 and 535 compute shaders, get theirs at their next update). Same save, same
+  place, a fresh shader cache (2026-12-10: `ns2-lookout-4`, the first start after packaging, and `ns2-lookout-5`, the
+  second; Switch 1 `s1-lookout-2` and `-3`): pipelines built after reaching the world 738 → 17 and 16, shader libraries
+  60 → 3 (Switch 1: 5 and 0); frames of 100 ms or more after reaching the world 26 → 6 (Switch 1: 4), the longest
+  3,714 → 770 and 309 ms (Switch 1: 198 ms); the wait for the title 29.0 → 21.6 and 19.0 s (Switch 1: 24.3 and
+  13.6 s), its warm-up building 36,044 pipelines from a 2,058 MB archive of 4,689 files (4,910 files opened; Switch 1:
+  33,029 pipelines, 4,999 files opened).
+
+### Breath of the Wild, Nintendo Switch 2 Edition (bw2), 2026-12-16
+
+The fourth Switch 2 game on this runtime (`GAME_BOTW2`, `games/botw2`, app `Breath of the Wild NS2.app`, data folder
+`BotW2`): built from the player's `.nup` (program 04007EF00011E001, version 1.9.0, with its add-on contents). It is a
+Switch 2 program over the Switch 1 game's data: the base RomFS and the two DLC packs hold the Switch 1 files, and add-on
+content 3, the upgrade pack, holds the Switch 2 ones (its shaders, its layouts), which the game mounts over them
+(`romfs_mounts.h`, `aoc_romfs.c`). Its save data owner is the Switch 1 game's, so a Switch 1 save loads as it is. What it
+needed beyond Tears of the Kingdom NS2:
+- **NVN2 command memory sizes** (`nvn2_driver_sizes.h`). The game asks the driver how much command memory its calls take
+  and carves its buffers by the answers; the Switch 1 driver's numbers made it write past one (main+0x140aadc).
+- **Translator** (its own copy, `games/botw2/prebuilt`; no other game's changed): the Ampere instruction 0x80d (patch 0020,
+  guard-band culling), the 64-bit integer conversions and the carries of its films' upscaling networks (patch 0021), and
+  a smaller threadgroup scratch for the one matrix shader that asked for more than Metal's 32,768 bytes
+  (`TensorMsl.cs`; every other shader of it is byte-identical). All 21,203 shaders translate, none fails.
+- Its device gives the flags 0x10000, so its textures keep the Tegra X1's order, as Tears of the Kingdom NS2's do.
+- **Game speed** (`runtime/bw2_patches.h`, with the helpers it shares with Tears of the Kingdom NS2 in
+  `ns2_edition_patches.h`). It steps a fixed 1/60 s per presented frame and the presenter is uncapped, so it ran faster
+  than real time above 60 frames a second. It now has 1.9.0's real-time frame step, and what follows it: held buttons,
+  the first step of a camera blend, the sound's frame, the arrows' fall, the moving platforms' small turns and the
+  particle emitters' waits; each has its own switch. Same save, standing still in Kakariko Village, the HUD clock (whole
+  5 minutes) read from a picture every 4 s: 815 to 905 minutes in 93.4 s at about 83 frames a second, which only a rate
+  of 0.987 to 1.000 game minutes a second explains. As shipped (`TOTK_REALTIME=0`, which also holds the presenter at
+  60 Hz: about 47 frames a second on this display) 0.80 to 0.85, as a fixed 1/60 s per frame gives. The physics needs no
+  patch of its own: it already takes its substeps from the frame ratio. `tests/test_bw2_patches.py` runs the patched
+  code. The arrows, platforms and emitters were tested that way only, not looked at in the game; 1.9.0's Havok sleep
+  counters are not ported.
+
+Two runs of the packaged app (M6 Mac, 100 Hz display): the opening from a new game to Link in the Shrine of Resurrection
+(150 s), and a Switch 1 save of 1.6.0 (Hebra, 170 s): the save loads into the world, walking, climbing, the pouch and the
+map drawn right, both closed cleanly; footprint 5.2 GB. The build's structural check of the rewritten code passes for its
+three modules; the equivalence check (`verify_rewrites.py`, needs unicorn) was not run. Not played through. No iPhone or
+iPad build.
+- **Pipelines: carried from the Switch 1 1.9.0 list**, as Tears of the Kingdom's (`ns2_carry_list.py --game botw`), and the
+  rows the first runs met merged in. Its material shader file holds more programs than the Switch 1 one (28,800 and 28,296
+  program stages) in another order, so a program there is found by its options, not its index. Fewer rows carry than in Tears
+  of the Kingdom: 75,869 name a vertex input the NS2 program does not have, and many NS2 material programs read more
+  inputs (a second texture coordinate, the vertex colour), whose layout no Switch 1 row says. Those rows are left out, not
+  guessed: of 1,112 played render pipelines 629 were carried exactly, and players' contributions bring the rest (a pipeline
+  is new when any part of it differs, its vertex layout too). Measured 2026-12-16 with an empty shader cache: on the route
+  of the first runs, pipelines new to the list 796 -> 66 and none built while the save loaded (before: over 400, 16 frames of
+  100 ms or more there); on a save no merged run had played (Vah Medoh), 76 new, and after loading 4 frames of 100 ms
+  or more, the longest 118 ms. The wait for the title is 19 s the first time.
+
 ## HDR and late image stores
 
 Bananza's final compute upscale can write a scene texture already promoted to an
@@ -430,7 +543,7 @@ validation run. This does not constitute a full-game or iOS playthrough.
 ## Offline shader depth mode
 
 Offline preparation does not execute the game's `nvnDeviceSetDepthMode` call. Its depth mode must therefore be an
-explicit build input: Bananza uses `minus-w`, Pokopia uses `zero`, as observed in their device setup. `build_app.py`
+explicit build input: Bananza and the Nintendo Switch 2 Editions of Tears of the Kingdom and Breath of the Wild use `minus-w`, Pokopia uses `zero`, as observed in their device setup. `build_app.py`
 passes this to `prepare_ns2_seed.py --depth-mode`; direct `seed-shaders` invocations must set `TOTK_SEED_DEPTH_MODE`.
 For `minus-w`, vertex translation converts clip z to `(z+w)/2` for Metal. Applying the wrong convention can clip the
 entire fullscreen copy and leave the swapchain's previous contents on screen even with no missing shaders.

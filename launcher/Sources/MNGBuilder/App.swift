@@ -65,6 +65,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)   // a bare executable (swift run) gets a Dock icon and focus too
         NSApp.activate(ignoringOtherApps: true)
         UsageStats.start()   // the day's report of active players, unless turned off (UsageStats.swift)
+        ErrorReports.start()   // build errors and game crashes to the site, at the start and every ten minutes (UsageStats.swift)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }

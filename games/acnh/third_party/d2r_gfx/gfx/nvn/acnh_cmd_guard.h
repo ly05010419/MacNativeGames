@@ -16,6 +16,7 @@
      sense and log the first violations with every field, the thread and the game code that called (diagnostics only). */
 #ifndef ACNH_CMD_GUARD_H
 #define ACNH_CMD_GUARD_H
+#include "../../host/exit_reason.h"   /* every way out says why */
 #ifdef GAME_ACNH
 #include <limits.h>
 
@@ -170,10 +171,10 @@ static int acnh_rec_other(int i) { return i >= 0 && !pthread_equal(g_acnh_rec[i]
 static void acnh_rec_drop(int i) { g_acnh_rec[i] = g_acnh_rec[--g_acnh_rec_n]; pthread_cond_broadcast(&g_acnh_rec_cv); }
 static void acnh_rec_reserve(void) {
     if (g_acnh_rec_n < g_acnh_rec_cap) return;
-    if (g_acnh_rec_cap > INT_MAX / 2) { LOG("[cmd] recorder ownership table capacity overflow"); abort(); }
+    if (g_acnh_rec_cap > INT_MAX / 2) { LOG("[cmd] recorder ownership table capacity overflow"); mng_abort("exit-cmd-guard", "the recorder ownership table's capacity overflowed"); }
     int cap = g_acnh_rec_cap ? g_acnh_rec_cap * 2 : ACNH_REC_INITIAL_CAP;
     void *p = realloc(g_acnh_rec, (size_t)cap * sizeof *g_acnh_rec);
-    if (!p) { LOG("[cmd] cannot grow recorder ownership table"); abort(); }
+    if (!p) { LOG("[cmd] cannot grow recorder ownership table"); mng_abort("exit-out-of-memory", "the recorder ownership table could not grow"); }
     g_acnh_rec = p;
     g_acnh_rec_cap = cap;
 }

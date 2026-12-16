@@ -1,0 +1,25 @@
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+@@ -880,12 +880,20 @@
+ 
+             if (writes)
+             {
++                // The host does not consume the per-page log (nvn_mtl.m GML_CONTROL_WORD: raw writes are invalidated from the
++                // shader's GMEML reflection); word 1025, which the host writes 0 unless OOT_RAW_WRITE_LOG=1 or a raw write
++                // capture asks for it, turns the bookkeeping on for diagnostics. As the Ocarina of Time translator's patch
++                // 0022. Logging every store took a third of a Switch 2 movie frame of Tears of the Kingdom (Switch 2 Edition)
++                // (#2560: every lane of a subgroup swapping one word, 63.6 -> 39.3 ms a frame without it on an M4).
++                // The guest's write below always executes, in its original order.
++                Operand lblLogged = Label();
++                Operand logEnabled = context.Load(StorageKind.StorageBuffer, logBinding, Const(0), Const((1 << GmemLogLog2) + 1));
++                context.BranchIfTrue(lblLogged, context.ICompareEqual(logEnabled, Const(0)));
++
+                 // A page in a pool is never 0 (the guest's first page is not mapped), so 0 marks an empty slot
+                 Operand page = context.BitwiseOr(context.ShiftLeft(addrHigh, Const(20)), context.ShiftRightU32(addrLow, Const(12)));
+                 Operand hash = context.ShiftRightU32(context.IMultiply(page, Const(unchecked((int)0x9e3779b1))), Const(32 - GmemLogLog2));
+ 
+-                Operand lblLogged = Label();
+-
+                 for (int probe = 0; probe < GmemLogProbes; probe++)
+                 {
+                     Operand slot = context.IAdd(context.BitwiseAnd(context.IAdd(hash, Const(probe)), Const((1 << GmemLogLog2) - 1)), Const(1));

@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define, game_text  # noqa: E402  the game's own macros and view of a file (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 NVN = GAME / "third_party/d2r_gfx/gfx/nvn"
@@ -20,7 +22,7 @@ class OdysseyRegressions(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="odyssey-regression-") as folder:
             binary = Path(folder) / "probe"
             build = subprocess.run([
-                "xcrun", "clang", "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra",
+                "xcrun", "clang", *game_define("odyssey"), "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra",
                 "-I" + str(GAME / "runtime"), "-I" + str(NVN / "include"),
                 "-Wl,-dead_strip", *flags, *map(str, sources), "-o", str(binary),
             ], capture_output=True, text=True, timeout=120)
@@ -48,7 +50,7 @@ class OdysseyRegressions(unittest.TestCase):
     def test_uniform_handle_replay_reads(self):
         # Compile the actual replay helper with a tiny pending-write reader. This keeps
         # the probe CPU-only while testing the same bounds and byte offsets as Metal.
-        source = (NVN / "nvn_mtl.m").read_text()
+        source = game_text(NVN / "nvn_mtl.m")
         start = source.index("static uint32_t ubo_tex_handle(")
         end = source.index("\n}", start) + 2
         helper = source[start:end]

@@ -2,7 +2,11 @@
    Controller focus is separate: south selects / east cancels (reversed for Switch), west deletes, north inserts space,
    L3 changes case, R3 changes QWERTY/AZERTY, L1/R1 move the caret, L2 changes symbols and R2/menu confirm. No game data or renderer dependency. */
 #pragma once
+#if defined(GAME_FEFW)
+#include "fefw_ui_lang.h"   /* totk_ui_zh: the host text's language */
+#else
 #include "totk_ui_lang.h"   /* totk_ui_zh: the host text's language */
+#endif
 
 /* A shortcut badge belongs to its key, not to a separate legend the player has to memorise. */
 @interface TOTKKeyboardKey:NSButton

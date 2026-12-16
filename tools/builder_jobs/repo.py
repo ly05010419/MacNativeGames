@@ -24,6 +24,8 @@ def build_app():
 # The app each game builds into: the names build_app.py gives them (APPS; Ocarina of Time in games/oot/build.py).
 GAMES = {
     'totk': 'Tears of the Kingdom',
+    'tk2': 'Tears of the Kingdom NS2',   # build_app.py APPS['tk2']: the Nintendo Switch 2 Edition, from its .nup (2026-12-11)
+    'bw2': 'Breath of the Wild NS2',   # APPS['bw2']: the Nintendo Switch 2 Edition, from its .nup (2026-12-16)
     'botw': 'Breath of the Wild',
     'oot': 'Ocarina of Time',
     'fefw': "Fire Emblem Fortune's Weave",   # games/fefw/build.py APP_BUNDLE_NAME (no ':' in .app or backup folder names)
@@ -52,6 +54,7 @@ GAMES = {
     'alc': 'Astral Chain',   # games/alc/build.py APP_NAME (Makefile APP)
     'lm3': "Luigi's Mansion 3",   # games/lm3/build.py APP_NAME (Makefile CFBundleName)
     'p5r': 'Persona 5 Royal',   # games/p5r/build.py APP_NAME (scripts/package_app.py NAME)
+    'mk8dx': 'Mario Kart 8 Deluxe',   # games/mk8dx/build.py APP_NAME (scripts/package_app.py NAME), 2026-12-09
     'ark': 'ARK Survival Evolved',   # games/ark/runtime/game_version.h GAME_NAME (games/ark/build.py APP_NAME)
 }
 OOT_TITLE = '0400486024DEC000'   # build_app.main_ns2
@@ -75,8 +78,10 @@ PORT_TITLES = {'010074F013262000': 'xc3',      # games/xc3/game.json title_id
                '0100D4A00B284000': 'ark'}      # games/ark/runtime/game_version.h GAME_TITLE_ID
 
 # The games/ folders each game's Mac build reads (Breath of the Wild: Tears of the Kingdom's code and its own shader list;
-# Bananza and Pokopia: Tears of the Kingdom's code and their own assets). tools/launcher_source.py carries these alone.
-GAME_FOLDERS = {'totk': ('totk',), 'botw': ('totk', 'botw'), 'oot': ('oot', 'totk'), 'fefw': ('fefw',), 'dkb': ('totk', 'dkb'),
+# Bananza, Pokopia and the Nintendo Switch 2 Editions of the two: Tears of the Kingdom's code and their own
+# assets). tools/launcher_source.py carries every game's folders (the union), so the expected file build_app.py reads of
+# every Switch 2 game when it is imported, games/totk2/assets/expected-v1.4.3.json among them, is always there.
+GAME_FOLDERS = {'totk': ('totk',), 'tk2': ('totk', 'totk2'), 'bw2': ('totk', 'botw2'), 'botw': ('totk', 'botw'), 'oot': ('oot', 'totk'), 'fefw': ('fefw',), 'dkb': ('totk', 'dkb'),
                 'pkp': ('totk', 'pokopia'), 'dread': ('dread',), 'tmnt': ('tmnt',), 'acnh': ('acnh',), 'eow': ('eow',),
                 'odyssey': ('odyssey',), 'xc3': ('xc3',), 'kirby': ('kirby',), 'mvdk': ('mvdk',), 'wonder': ('wonder',),
                 'ssbu': ('ssbu',), 'ot0': ('ot0',), 'ori': ('ori',),
@@ -85,6 +90,10 @@ GAME_FOLDERS = {'totk': ('totk',), 'botw': ('totk', 'botw'), 'oot': ('oot', 'tot
                 # Persona 5 Royal's scripts/build_p5r.py runs Arceus's extract_exefs.py and extract_app_icon.py
                 # (PLA_SCRIPTS) and Echoes of Wisdom's merge_romfs.py (EOW_SCRIPTS)
                 'p5r': ('p5r', 'pla', 'eow'),
+                # Mario Kart 8 Deluxe's scripts/build_mk8dx.py runs Arceus's extract_exefs.py, extract_shared_fonts.py
+                # and extract_app_icon.py (its RomFS merge imports Arceus's merge_romfs.py) and Odyssey's shader seed tool
+                # and library precompiler
+                'mk8dx': ('mk8dx', 'pla', 'odyssey'),
                 'ark': ('ark',)}
 
 
@@ -109,6 +118,8 @@ def game_of_title(title):
         return 'eow'
     if application == '0100000000010000':
         return 'odyssey'
+    if application == '0100152000022000':   # games/mk8dx/assets/expected-4.0.1.json title_id
+        return 'mk8dx'
     if application in PORT_TITLES:
         return PORT_TITLES[application]
     return b.TITLES.get(application)

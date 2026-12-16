@@ -2,6 +2,9 @@
    (shared/README.md). Included once, by gamepad.m, after its state (gamepadState) and before gamepad_core.h. */
 #ifndef OOT_GAMEPAD_GAME_H
 #define OOT_GAMEPAD_GAME_H
+#if TARGET_OS_OSX
+#include "gamepad_prompts.h"
+#endif
 
 /* Mouse mode (the settings panel, mouse.txt): the mouse turns the camera and aims the gyro; its buttons are physical
    buttons 17-21 (mouse lines in controls.txt). */

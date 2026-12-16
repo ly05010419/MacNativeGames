@@ -14,6 +14,9 @@ storage becomes the physical pool's (no remap, one set of pages, nothing for wri
 """
 from pathlib import Path
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 VPOOL = ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/totk_vpool.c'
@@ -22,8 +25,8 @@ HLE = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn/hle_nvn.c'
 
 class WholeMapping(unittest.TestCase):
     def setUp(self):
-        self.src = VPOOL.read_text()
-        self.hle = HLE.read_text()
+        self.src = game_text(VPOOL)
+        self.hle = game_text(HLE)
 
     def test_misaligned_cpu_visible_physical_pools_initialise(self):
         init = self.src[self.src.index('int totk_vpool_init(pool_t *o) {'):self.src.index('int totk_vpool_fini(pool_t *o) {')]
@@ -59,7 +62,7 @@ class WholeMapping(unittest.TestCase):
 
     def test_the_probe_covers_it(self):
         for game in ('totk', 'oot'):
-            probe = (ROOT / f'games/{game}/runtime/vpool_probe.m').read_text()
+            probe = game_text((ROOT / f'games/{game}/runtime/vpool_probe.m'))
             self.assertIn('whole_mapping_checks(size);', probe)
             self.assertIn('"the virtual pool\'s storage is the physical pool\'s"', probe)
 

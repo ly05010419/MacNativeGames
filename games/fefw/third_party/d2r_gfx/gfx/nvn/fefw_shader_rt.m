@@ -23,6 +23,7 @@ static NSUInteger rt_list_put_on_seed(void);   // below totk_rt_row_prefer_seed;
 __attribute__((used)) static const char g_test_shader_chain[] = "MNG_SHADER_CHAIN=" DMSH_CHAIN;
 #include "nvn_blend_zero.h"
 #include "../../host/hle.h"
+#include "../../host/service_exit.h"   /* the service's exit code or signal when its answers stop (#2559) */
 #include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
 #include <pthread.h>
@@ -131,7 +132,7 @@ NSString *totk_rt_dir(void) {
 #else
         g_dir = e ? @(e) : [root_dir() stringByAppendingFormat:@"/build/shader-cache/rt-%@", cacheChain];
 #endif
-        [NSFileManager.defaultManager createDirectoryAtPath:g_dir withIntermediateDirectories:YES attributes:nil error:nil];
+        if (!dm_make_folder(g_dir)) LOG("[shader-cache] [RED] cannot make the cache folder %s: %s (every translation written there fails)", g_dir.UTF8String, dm_file_why());
 #if !TARGET_OS_IPHONE
         { /* The translator that will write into this folder (start_service's program) is the one it records; a folder
              another translator wrote is set aside, its pipeline archive and collected list still carried below
@@ -326,7 +327,7 @@ static void service_start(rt_svc *svc) {
     if ((xe && *xe) || dm) LOG("[shader] translator %s, DebugMode %s", native.UTF8String, dm ? dm : "default");
     posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&sa);
     close(to[0]); close(from[1]);
-    svc->in = fdopen(to[1], "w"); svc->out = fdopen(from[0], "r");
+    svc->in = fdopen(to[1], "w"); svc->out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
     if (!svc->in || !svc->out) die("shader service streams");
     LOG("[shader] runtime translation service started (pid %d, %s), cache %s", pid, native.UTF8String, totk_rt_dir().UTF8String);
     pthread_mutex_unlock(&g_svc_start_lock);
@@ -590,7 +591,7 @@ static NSMutableDictionary *variant_request(NSString *shader, int stage, const u
     size_t skip = stage == 5 || nvn2 ? 0 : 0x30, end = nvn2 ? ninst : c1t;
     NSData *bytes = [NSData dataWithBytes:code + skip length:end - skip];
     if (code_out) *code_out = bytes;
-    else if (![bytes writeToFile:code_path atomically:YES]) die("write shader code %s", code_path.UTF8String);
+    else if (!dm_write_file(bytes, code_path)) die("write shader code %s: %s", code_path.UTF8String, dm_file_why());
     NSMutableDictionary *rq = [NSMutableDictionary dictionaryWithDictionary:@{@"variant": variant, @"stage": stage_name(stage), @"code": code_path, @"c1": hex(code + c1o, c1t - c1o)}];
     [rq addEntriesFromDictionary:answers];
     if (local) rq[@"local"] = local;
@@ -735,10 +736,10 @@ static NSDictionary *blend_zero_guard(NSString *variant, NSDictionary *refl) {
     NSString *msl = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
     int guarded = 0; NSString *out = msl_blend_zero(msl, &guarded);
     if (!guarded) { if (msl && [msl containsString:@"[[color("]) atomic_fetch_add(&g_bz_skipped, 1); return refl; }
-    if (![out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]) die("shader %s: cannot write the blend guard", variant.UTF8String);
+    if (!dm_write_file([out dataUsingEncoding:NSUTF8StringEncoding], path)) die("shader %s: cannot write the blend guard: %s", variant.UTF8String, dm_file_why());
     NSMutableDictionary *r = [refl mutableCopy]; r[@"blend_zero"] = @YES;
     NSData *jd = [NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingSortedKeys error:nil];
-    if (!jd || ![jd writeToFile:[totk_rt_dir() stringByAppendingFormat:@"/%@_b.json", variant] atomically:YES]) die("shader %s: cannot write its reflection", variant.UTF8String);
+    if (!dm_write_file(jd, [totk_rt_dir() stringByAppendingFormat:@"/%@_b.json", variant])) die("shader %s: cannot write its reflection: %s", variant.UTF8String, dm_file_why());
     atomic_fetch_add(&g_bz_guarded, 1);
     return r;
 }
@@ -756,7 +757,7 @@ static NSDictionary *translate(rt_svc *svc, NSDictionary *rq, uint64_t started) 
         unsigned char digest[32];CC_SHA256(code.bytes,(CC_LONG)code.length,digest);evidence[@"code_sha256"]=hex(digest,32);
         NSData *request=[NSJSONSerialization dataWithJSONObject:evidence options:NSJSONWritingSortedKeys error:nil];
         NSString *path=[totk_rt_dir() stringByAppendingFormat:@"/%@.request.json",variant];
-        if(![request writeToFile:path atomically:YES])die("write shader request %s",path.UTF8String);
+        if(!dm_write_file(request, path))die("write shader request %s: %s",path.UTF8String, dm_file_why());
     }
     service_start(svc);
     char line[2048];
@@ -764,7 +765,7 @@ static NSDictionary *translate(rt_svc *svc, NSDictionary *rq, uint64_t started) 
     totk_xlate_request(json_string(request_sent(rq)).UTF8String, line, sizeof line);   // the service's reply line, as below
 #else
     fprintf(svc->in, "%s\n", json_string(request_sent(rq)).UTF8String); fflush(svc->in);
-    if (!fgets(line, sizeof line, svc->out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, svc->out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(svc->out));
 #endif
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {
@@ -855,7 +856,7 @@ uint64_t totk_rt_ready_gen(void) { return atomic_load(&g_rt_gen); }
 /* One job: translate on svc, compile its Metal library (the ready hook), record it and wake the waiters. */
 static void rt_job_run(NSString *shader, NSMutableArray *job, rt_svc *svc, uint64_t queued) {
     NSDictionary *rq = job[1]; int stage = [job[2] intValue]; BOOL existed = [job[3] boolValue]; NSData *code = job[4];
-    if (![code writeToFile:rq[@"code"] atomically:YES]) die("write shader code %s", [rq[@"code"] UTF8String]);
+    if (!dm_write_file(code, rq[@"code"])) die("write shader code %s: %s", [rq[@"code"] UTF8String], dm_file_why());
     uint64_t started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     NSDictionary *refl = translate(svc, rq, started);
     if (refl && g_rt_ready_hook) g_rt_ready_hook(rq[@"variant"], stage);   // the Metal library too, off the submit thread

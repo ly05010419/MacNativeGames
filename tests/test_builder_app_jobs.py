@@ -1,5 +1,7 @@
 """The drag-and-drop builder's job layer (tools/builder_jobs): what a dropped file is, the plan, the progress record and a
 whole build run against a stand-in build_app.py (events, a failure, a cancel)."""
+import dataclasses
+import importlib.util
 import io
 import json
 import os
@@ -115,6 +117,32 @@ class Classify(unittest.TestCase):
         p = classify.plan(classify.classify([u, self.keys()]))
         self.assertIn('an update alone', p.blocks[0])
 
+    def test_a_game_built_from_its_base_only_refuses_an_update_before_the_build(self):
+        """TMNT builds its 1.0.0 base game only and its build takes no --update: an update dropped beside it is refused
+        with the reason, never handed to the build (the site's report 113 of 2026-12-14: a 1.0.9 update, v589824, stopped
+        games/tmnt/build.py on "unrecognized arguments: --update"). Every game whose builds take the base only is in
+        classify.BASE_ONLY, so a new one cannot be left out."""
+        base = sp.nsp(self.dir / 'TMNT [0100FE701475A000][v0].nsp', [('0100FE701475A000', 'base', 0)])
+        update = sp.nsp(self.dir / 'TMNT v1.0.9 [0100FE701475A800][589824][UPD].nsp',
+                        [('0100FE701475A800', 'update', 589824)])
+        p = classify.plan(classify.classify([base, update, self.keys()]))
+        self.assertEqual((p.game, p.update), ('tmnt', str(update.resolve())))
+        self.assertIn(classify.BASE_ONLY['tmnt'][0], p.blocks)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(build_job.Refused):
+            build_job.command(dict(plan=dataclasses.asdict(p), output_dir=tmp, work_root='/w'))
+        with mock.patch.dict(os.environ, {'MNG_LANG': 'zh'}):
+            self.assertIn('只能打包 1.0.0 本体', ' '.join(classify.plan(classify.classify([base, update, self.keys()])).blocks))
+        p = classify.plan(classify.classify([base, self.keys()]))
+        self.assertEqual((p.game, p.update, p.blocks), ('tmnt', None, []))
+        with tempfile.TemporaryDirectory() as tmp:
+            script, argv, _, _, _, _ = build_job.command(dict(plan=dataclasses.asdict(p), output_dir=tmp, work_root='/w'))
+        self.assertEqual(script, ROOT / 'games/tmnt/build.py')
+        self.assertNotIn('--update', argv)
+        # the builds the Launcher hands an update to with --update: games/<game>/build.py (build_app.py takes every update
+        # and says which it needs; a Switch 2 game, tk2 among them, is built from its dump folder or .nup, never an NSP)
+        base_only = {g for g in build_job.OWN_BUILDS if classify._supported(g) == {0}}
+        self.assertEqual(base_only, set(classify.BASE_ONLY))
+
 
 class Command(unittest.TestCase):
     PLAN = dict(game='totk', base='/g/b.xci', keys='/k/prod.keys', update='/g/u.nsp', update_version=720896, dlc=[],
@@ -146,6 +174,42 @@ class Command(unittest.TestCase):
             with mock.patch.object(build_job, 'express_plan', return_value=up):
                 script, argv, work, out, kind, _ = build_job.command(dict(plan=self.PLAN, output_dir=str(app.parent), work_root='/w'))
         self.assertEqual((script, argv, kind, out), (repo.UPDATE_RUNTIME, [str(app)], 'express', app))
+
+    def test_switch_2_files_beside_an_installed_app_take_the_express_update(self):
+        """Bananza, Pokopia and the Nintendo Switch 2 Edition of Tears of the Kingdom are built of one update each
+        (build_app.py NS2): their .nup, or a dump folder that holds that update, dropped beside an installed app of the
+        game is the same build. Until 2026-12-11 Bananza's and Pokopia's were built again in full (their plan has no
+        update_version: 0 was compared with 458752 / 655360). A dump folder of another update takes the full build,
+        which refuses it (main_ns2), as before."""
+        b = repo.build_app()
+        for title, g in b.NS2.items():
+            game, update = g['version'], g['update']
+            with self.subTest(game), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                self.assertEqual(repo.game_of_title(title), game)   # a plan's game is the table's version
+                app = tmp / f'Applications/{repo.GAMES[game]}.app'
+                (app / 'Contents').mkdir(parents=True)
+                (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'MNGWorkFolder': str(tmp / 'w')}))
+                nup, dump, other = tmp / 'game.nup', tmp / 'dump', tmp / 'other'
+                nup.write_bytes(b'')
+                (dump / 'updates' / update / 'exefs').mkdir(parents=True)
+                (other / 'updates' / str(int(update) + 65536) / 'exefs').mkdir(parents=True)
+
+                def run(base, kind='express'):
+                    request = dict(plan=dict(game=game, base=str(base), keys=None, blocks=[]), output_dir=str(app.parent),
+                                   work_root='/w')
+                    up = dict(kind=kind, game=game, version=game, work=str(tmp / 'w'))
+                    with mock.patch.object(build_job, 'express_plan', return_value=up):
+                        return build_job.command(request)
+                for base in (nup, dump):
+                    script, argv, work, out, kind, _ = run(base)
+                    self.assertEqual((script, argv, kind, out), (repo.UPDATE_RUNTIME, [str(app)], 'express', app))
+                # a dump folder of another update; an app whose own update plan says full
+                for base, plan_kind in ((other, 'express'), (nup, 'full')):
+                    script, argv, work, out, kind, _ = run(base, plan_kind)
+                    self.assertEqual((script, kind, work, argv[0]), (repo.BUILD_APP, 'full', tmp / 'w', str(base)))
+                self.assertTrue(b.ns2_holds_update(dump, update) and b.ns2_holds_update(nup, update))
+                self.assertFalse(b.ns2_holds_update(other, update))
 
     def test_another_version_or_an_unknown_one_takes_the_full_build_into_the_same_app(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -239,6 +303,76 @@ class Installed(unittest.TestCase):
             self.assertIn(botw, kept)
             self.assertNotIn(oot, kept)
 
+    def test_an_app_taken_off_the_list_stays_off_until_a_build_into_it(self):
+        # user 2026-12-13 "去掉": the other copies of a game, which share one user data folder with the copy played. Taking
+        # them out of known-apps.json did not last: macOS (LaunchServices) and the folder next to a listed app found them again
+        # at the next look, and the look wrote them back
+        with tempfile.TemporaryDirectory() as tmp:
+            def make(rel, bundle):
+                app = Path(tmp) / rel
+                (app / 'Contents').mkdir(parents=True)
+                (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': bundle}))
+                return os.path.realpath(app)
+            keep = make('keep/Tears of the Kingdom.app', 'org.macnativegames.totk')
+            copy = make('copies/Tears of the Kingdom.app', 'org.macnativegames.totk')
+            other = make('copies/Super Mario Odyssey.app', 'org.macnativegames.odyssey')   # its folder is looked in
+            known = Path(tmp) / 'known-apps.json'
+            known.write_text(json.dumps({'apps': [keep, copy, other]}))
+            plan = lambda app, python: {'game': Path(app).stem, 'kind': 'express'}
+            look = lambda: sorted(a['app'] for a in installed.apps(known_file=known))
+            with mock.patch.object(installed, 'registered', return_value=[copy]), \
+                 mock.patch.object(installed, 'plan', side_effect=plan):
+                self.assertEqual(look(), sorted([keep, copy, other]))
+                self.assertEqual(installed.forget([copy], known), [copy])
+                self.assertNotIn(copy, json.loads(known.read_text())['apps'])
+                self.assertEqual(look(), sorted([keep, other]))    # macOS and the folder next to the Odyssey find it: off
+                self.assertNotIn(copy, json.loads(known.read_text())['apps'])
+                self.assertTrue((Path(copy) / 'Contents/Info.plist').is_file())   # only the list changed
+                known.write_text(json.dumps({'apps': [keep, copy, other]}))   # an older Launcher's look wrote it back
+                self.assertEqual(look(), sorted([keep, other]))
+                installed.remember([copy], known)                  # a build into it puts it back
+                self.assertEqual(look(), sorted([keep, copy, other]))
+                self.assertEqual(installed.removed_apps(known), [])
+            with self.assertRaises(ValueError):                    # a typo is not taken off silently
+                installed.forget([str(Path(tmp) / 'copies/Tears of the Kingdon.app')], known)
+
+    def test_an_app_whose_folder_went_too_leaves_the_list_while_its_disk_is_connected(self):
+        # 2026-12-13: a test copy deleted with its whole folder (mac-win/unify-smoke/acnh-smoke.app) stayed in the list as
+        # if its disk were not connected; only a disk that is not mounted keeps its apps remembered
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / 'smoke/copy.app'
+            (app / 'Contents').mkdir(parents=True)
+            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.macnativegames.totk'}))
+            real = os.path.realpath(app)
+            known = Path(tmp) / 'known-apps.json'
+            unplugged = '/Volumes/mng-test-disk-not-connected/Games/Old.app'
+            known.write_text(json.dumps({'apps': [real, unplugged]}))
+            shutil.rmtree(Path(tmp) / 'smoke')                    # the app and the folder it was in
+            self.assertTrue(installed.gone(real))
+            self.assertFalse(installed.gone(unplugged))
+            installed.remember([], known)
+            self.assertEqual(json.loads(known.read_text())['apps'], [unplugged])
+
+    def test_one_folder_spelled_two_ways_is_one_app(self):
+        # 2026-12-13: the window listed TotK-smoke.app and totk-smoke.app (one folder on a case-insensitive volume), and
+        # Pokémon Pokopia.app with é composed and decomposed (one folder on APFS), each twice
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / 'keep/Pokémon Pokopia.app'
+            (app / 'Contents').mkdir(parents=True)
+            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.macnativegames.pokopia'}))
+            real = os.path.realpath(app)
+            spelled = [real, real.replace('Pokémon', 'Pokémon'), real.replace('Pokopia.app', 'POKOPIA.app')]
+            spelled = [s for s in spelled if os.path.isdir(s)]     # a case-sensitive volume has fewer spellings
+            known = Path(tmp) / 'known-apps.json'
+            known.write_text(json.dumps({'apps': spelled}))
+            plan = lambda app, python: {'game': 'pkp', 'kind': 'express'}
+            with mock.patch.object(installed, 'registered', return_value=spelled), \
+                 mock.patch.object(installed, 'plan', side_effect=plan):
+                self.assertEqual([a['app'] for a in installed.apps(known_file=known)], [real])
+            self.assertEqual(json.loads(known.read_text())['apps'], [real])
+            installed.remember(spelled, known)
+            self.assertEqual(json.loads(known.read_text())['apps'], [real])
+
 
 class StepCounter(unittest.TestCase):
     def setUp(self):
@@ -331,6 +465,13 @@ FAKE_BUILD = textwrap.dedent('''
         print('\\nERROR: tool failed (exit 3); full output: ' + str(work / 'logs/prepare-shader-seed.log'), file=sys.stderr)
         print('last line of the tool', file=sys.stderr)
         sys.exit(1)
+    if mode == 'compute':   # games/oot/build.py's error (the test writes it) naming its log, in a folder with spaces
+        log = work / 'The Legend of Zelda/logs/compute-pipelines.log'
+        log.parent.mkdir(parents=True)
+        log.write_text('[RED] compute shader 2772aad01da8f00d: Compiler encountered XPC_ERROR_CONNECTION_INTERRUPTED\\n')
+        print('[RED] 2 listed pipelines were not built; see ' + str(log), flush=True)
+        print('\\nERROR: ' + (work / 'message').read_text().replace('LOG', str(log)), file=sys.stderr)
+        sys.exit(1)
     if mode == 'slow':
         time.sleep(30)
     say('done in 0 min: ' + args[args.index('-o') + 1])
@@ -385,6 +526,36 @@ class Run(unittest.TestCase):
         self.assertIn('last line of the tool', done['detail'])
         self.assertTrue(done['step_log'].endswith('prepare-shader-seed.log'))
         self.assertTrue(Path(done['log']).is_file())
+
+    def test_the_log_starts_with_the_disks_of_its_folders(self):
+        """A failed build's report sends this log whole: its first line says what kind of disk the work folder and the
+        app's folder are on, and the space free there (tools/folder_check.py disks; the site's reports 83 and 85 of
+        2026-12-14 gave only the free space of an external disk that a write into the work folder failed on)."""
+        _, events = self.events('fail')
+        first = Path(events[-1]['log']).read_text().splitlines()[0]
+        self.assertRegex(first, r'^\[launcher\] disks: work folder \w+, \d+ GB free; app folder \w+, \d+ GB free$')
+
+    def test_a_failure_naming_its_log_otherwise_names_it_too(self):
+        """Ocarina of Time's "the reason is in <log>" (games/oot/build.py missing_compute_message) names the log its error
+        report carries, as build_app.py's "full output: <log>" does: the site's report 114 of 2026-12-14 (an M5 whose
+        Metal compiler failed on two compute pipelines) came with the Launcher's log alone."""
+        spec = importlib.util.spec_from_file_location('oot_build_message', ROOT / 'games/oot/build.py')
+        oot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(oot)
+        keys = ['2772aad01da8' + 'f' * 52 + '-b7530f698e76_b', '265296965a53' + 'e' * 52 + '-b7530f698e76_b']
+        (self.dir / 'work/dkb').mkdir(parents=True)
+        (self.dir / 'work/dkb/message').write_text(oot.missing_compute_message(keys, 'applegpu_g17g', Path('LOG')))
+        code, events = self.events('compute')
+        done = events[-1]
+        self.assertNotEqual(code, 0)
+        self.assertTrue(done['message'].startswith('2 compute pipelines could not be built on this Mac'), done['message'])
+        self.assertEqual(done['step_log'], str(self.dir / 'work/dkb/The Legend of Zelda/logs/compute-pipelines.log'))
+        for line, log in (('ERROR: x failed (exit 1); full output: /w/logs/a b.log', '/w/logs/a b.log'),
+                          ('ERROR: x (full output: /w/logs/x.log)', '/w/logs/x.log'),
+                          ('ERROR: could not read the game file (see /w/logs/read.log)', '/w/logs/read.log'),
+                          ('ERROR: the reason is in /w/my.logs/c.log. Please report', '/w/my.logs/c.log')):
+            self.assertEqual(build_job._FULL_OUTPUT.search(line).group(1), log)
+        self.assertIsNone(build_job._FULL_OUTPUT.search('ERROR: see the log above'))
 
     def test_a_cancel_stops_the_build_group(self):
         (self.dir / 'work/dkb').mkdir(parents=True)

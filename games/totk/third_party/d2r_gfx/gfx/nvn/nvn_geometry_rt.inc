@@ -14,7 +14,11 @@
 // All their captures go into one render encoder and all their kernels into one compute encoder, ahead of the render pass, each
 // with the state the replay will have at its draw (a copy of S taken on the walk); each draw then only rasterizes, inside the
 // pass. Bananza's terrain: some 300 geometry draws a frame, which split into three encoders each took the frame to 160 ms.
+#if defined(GAME_FEFW)
+// The translator side (geometry requests, capture entry, reflection "geometry") is games/fefw/tools/fefw_xlate Geometry.cs /
+#else
 // The translator side (geometry requests, capture entry, reflection "geometry") is games/totk/tools/totk_xlate Geometry.cs /
+#endif
 // GeometryService.cs and patch 0007; the scheme and its ABI follow seedds/nxnative (dmsh_geometry.py, nvn_geometry.inc; MIT).
 // Not yet: indirect geometry draws, transform feedback, splitting a draw whose scratch exceeds the bound (reported in red).
 #include "nvn_geometry.h"
@@ -107,7 +111,11 @@ static int geo_prep(NvProg *pr, const p_draw *dw, const p_draw_idx *di, geo_job 
     uint32_t record = lean ? (uint32_t)MAX(lean->geo_words, 1) : GEO_CAPTURE_WORDS;
 
     // The draw's vertex numbers (indices as the CPU sees them now; the index range sets the capture's vertices) and its primitives.
+#if defined(GAME_FEFW)
+    // Primitive restart as the rest of the replay draws it: Metal restarts at the all-ones index (fefw_nvn_ext.c
+#else
     // Primitive restart as the rest of the replay draws it: Metal restarts at the all-ones index (totk_nvn_ext.c
+#endif
     // nvnCommandBufferSetPrimitiveRestart names any other index in red).
     if (di && (di->itype < 0 || di->itype > 2)) { RED_ONCE(166, "geometry draw index type %d", di->itype); return 0; }
     int restart = di != NULL, isz = di ? 1 << di->itype : 0;
@@ -156,6 +164,9 @@ static int geo_prep(NvProg *pr, const p_draw *dw, const p_draw_idx *di, geo_job 
 }
 static void geo_capture_one(id<MTL4RenderCommandEncoder> re, const geo_job *j) {
     enc_r_pso(re, j->cap); bind_vertex_streams(re, j->vsc);
+#if defined(GAME_FEFW)
+    g_draw_params[0] = 0; g_draw_params[1] = (int32_t)j->first_instance; g_draw_params[2] = 0;
+#endif
     args_dirty_all(); encode_args(re, j->vsc, 0, 1); enc_r_vbuf(re, 13, j->g_cap);
     enc_r_draw_instanced(re, MTLPrimitiveTypePoint, j->first, j->span, j->instances, j->first_instance);
 }
@@ -279,6 +290,15 @@ static void geo_raster(NvProg *pr, const geo_job *j) {
        that, the run's later draws in one pass reused the first one's block and drew their indices over its vertices (full-screen
        garbage triangles in Bananza); one draw at a time hid it, as each geometry draw opened a pass of its own. */
     g_geo_bind[1] = j->g_out; args_dirty_stage(0);
+#if defined(GAME_FEFW)
+    { static _Atomic long gd; long gn = atomic_fetch_add(&gd,1);   // [geodump] kernel output buffer content (previous run's result is fine for triage)
+      if (gn < 16) { void *mb; uint64_t mo, gpu;
+        if (j->g_out && mtl_gpu_addr(j->g_out, 4096, &mb, &mo, &gpu)) {
+          const uint8_t *q = (const uint8_t *)((uint8_t*)mb + mo);
+          uint64_t nz = 0; for (int k = 0; k < 4096; k++) nz += q[k] != 0;
+          MLOG("[geodump] #%ld out=%llx nz=%llu/4096 first=%02x%02x%02x%02x%02x%02x%02x%02x", gn, (unsigned long long)j->g_out, (unsigned long long)nz, q[0],q[1],q[2],q[3],q[4],q[5],q[6],q[7]);
+        } else MLOG("[geodump] #%ld out=%llx 解析失败", gn, (unsigned long long)j->g_out); } }
+#endif
     draw_inner(NULL, &od);
     memset(&g_geo_ras, 0, sizeof g_geo_ras); memset(g_geo_bind, 0, sizeof g_geo_bind); args_dirty_stage(0); g_pso_dirty = 1;
 }

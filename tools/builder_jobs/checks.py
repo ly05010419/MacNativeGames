@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 
+from tools import macos_sdk
 from tools.builder_jobs.text import t
 
 # No game's build takes a library or tool from Homebrew: opus, libvpx and dav1d are built from pinned sources by
@@ -22,13 +23,6 @@ def _ok(cmd, **kw):
         return subprocess.run(cmd, capture_output=True, timeout=60, **kw).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
-
-
-def _out(cmd):
-    try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout.strip()
-    except (OSError, subprocess.TimeoutExpired):
-        return ''
 
 
 def _free_gb(path):
@@ -76,14 +70,36 @@ def developer_tools(add):
     """A source without the prebuilt programs (a checkout) compiles them: the command line tools and their SDK."""
     clang = _ok(['xcrun', '--find', 'clang'])
     add('clt', clang, t('Xcode command line tools', 'Xcode 命令行工具'), 'xcode-select --install', 'install-clt')
-    sdk = _out(['xcrun', '--show-sdk-version']) if clang else ''
-    head = sdk.split('.')[0]
-    add('sdk', head.isdigit() and int(head) >= 26,
-        t(f'the macOS 26 SDK or later, with Metal 4 (the developer tools use: {sdk or "?"})',
-          f'macOS 26 或更新的 SDK，带 Metal 4（开发工具现在用的是：{sdk or "?"}）'),
+    # the SDK a build compiles with, as build_app and the build job take it (tools/macos_sdk.py)
+    sdk, changes = macos_sdk.sdk(dict(os.environ)) if clang else ('', None)
+    using = ''.join(f', {name}={value}' for name, value in (changes or {}).items())
+    add('sdk', changes is not None,
+        t(f'the macOS 26 SDK or later, with Metal 4 (the developer tools use: {sdk or "?"}{using})',
+          f'macOS 26 或更新的 SDK，带 Metal 4（开发工具现在用的是：{sdk or "?"}{using}）'),
         t('update Xcode from the App Store, or use the command line tools: sudo xcode-select -s /Library/Developer/CommandLineTools',
           '在 App Store 更新 Xcode，或改用命令行工具：sudo xcode-select -s /Library/Developer/CommandLineTools'))
-    cxx = clang and _ok(['xcrun', 'clang++', '-std=c++11', '-x', 'c++', '-fsyntax-only', '-'], input=b'#include <string>\n')
+    cxx = clang and _ok(['xcrun', 'clang++', '-std=c++11', '-x', 'c++', '-fsyntax-only', '-'], input=b'#include <string>\n',
+                        **({'env': {**os.environ, **changes}} if changes else {}))
     add('cxx', cxx, t('C++ headers of the developer tools', '开发工具里的 C++ 头文件'),
         'sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install')
     add('git', shutil.which('git', path=os.pathsep.join(['/opt/homebrew/bin', '/usr/bin'])), 'git', 'xcode-select --install')
+
+
+def build_sdk(env):
+    """(the environment entries the build needs, what to do or None) for a build that compiles on this Mac, a game the
+    release's programs do not cover (build_job.py with_build_sdk). Metal 4 and MetalFX frame interpolation come with the
+    macOS 26 SDK (tools/macos_sdk.py): none when the folder env names gives it; DEVELOPER_DIR when Xcode's or the command
+    line tools' folder has it; SDKROOT when only `xcrun --sdk macosx` names it (PR #2555); else what to do. 2026-12-14: a
+    player's Mario Kart 8 Deluxe build (Launcher 1.2.5, macOS 26.1) ran five steps, then stopped at "cannot find
+    protocol declaration for 'MTL4CommandBuffer'" with the command line tools' older SDK, which nothing had checked."""
+    sdk, changes = macos_sdk.sdk(env)
+    if changes is not None:
+        return changes, None
+    return {}, t(
+        f'this game is compiled on this Mac, and the developer tools have the macOS {sdk or "?"} SDK, which has no Metal 4 '
+        '(the build needs the macOS 26 SDK or later): install Xcode 26 from the App Store, or the command line tools for '
+        'macOS 26 (sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install). xcode-select -p and xcrun '
+        '--show-sdk-version show what is used',
+        f'这个游戏要在这台 Mac 上编译，但开发工具里是 macOS {sdk or "?"} 的 SDK，没有 Metal 4（打包要 macOS 26 或更新的 SDK）：'
+        '请从 App Store 安装 Xcode 26，或者装 macOS 26 的命令行工具（sudo rm -rf /Library/Developer/CommandLineTools && '
+        'xcode-select --install）。xcode-select -p 和 xcrun --show-sdk-version 能看到现在用的是哪个')

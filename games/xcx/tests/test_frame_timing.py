@@ -4,6 +4,9 @@ import os
 import subprocess
 import tempfile
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
@@ -102,7 +105,7 @@ class FrameTimingTest(unittest.TestCase):
             for version in ('2.0.0', '1.0.0'):
                 (root / 'xcx_version_config.h').write_text(
                     f'#define TOTK_GAME_VERSION "{version}"\n')
-                subprocess.run(['xcrun', 'clang', '-std=c11', '-D_DARWIN_C_SOURCE',
+                subprocess.run(['xcrun', 'clang', *game_define('xcx'), '-std=c11', '-D_DARWIN_C_SOURCE',
                                 '-Wall', '-Wextra', '-Werror', '-I', str(root),
                                 '-I', str(ROOT / 'runtime'), str(source),
                                 str(ROOT / 'runtime/game_patches.c'), '-o', str(binary)], check=True)

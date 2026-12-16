@@ -282,6 +282,29 @@ void SyncGuest(const Movie& m) {
   Wr32(m.guest + kLastFrameNum, m.frame_num > 1 ? m.frame_num - 1 : 0);
 }
 
+// Moves to frame `target` (1-based): back by seeking to the start, forward
+// by decoding; playback time continues from the new frame.
+void GotoFrame(Movie& m, uint32_t target) {
+  target = std::clamp<uint32_t>(target, 1, std::max(m.frames, 1u));
+  if (target < m.decoded) {
+    if (av_seek_frame(m.fmt, m.vs, 0, AVSEEK_FLAG_BACKWARD) < 0)
+      FatalF("binkw32: BinkGoto(%u): cannot rewind the movie", target);
+    avcodec_flush_buffers(m.vdec);
+    for (Track& t : m.tracks) {
+      if (t.dec) avcodec_flush_buffers(t.dec);
+      if (t.queue) t.queue->Clear();
+    }
+    m.decoded = 0;
+    m.video_eof = false;
+  }
+  while (m.decoded < target)
+    if (!DecodeNextFrame(m)) break;
+  m.frame_num = target;
+  m.start = Clock::now() - std::chrono::duration_cast<Clock::duration>(
+                               std::chrono::duration<double>((target - 1) / m.fps));
+  SyncGuest(m);
+}
+
 // BinkSetSoundSystem(open, param): `open` is the address of BinkOpenMiles
 // or BinkOpenDirectSound (resolved through the import table).
 HLE_NAMED("binkw32.dll", "_BinkSetSoundSystem@8", BinkSetSoundSystem, 2) {
@@ -580,8 +603,16 @@ HLE_NAMED("binkw32.dll", "_BinkNextFrame@4", BinkNextFrame, 1) {
   std::lock_guard<std::mutex> l(g_mu);
   Movie* m = Find(Arg(c, 0), "BinkNextFrame");
   if (!m) return 0;
-  if (m->frame_num < m->frames) m->frame_num++;
-  SyncGuest(*m);
+  // On the last frame Bink loops back to the first, as the real library
+  // does: Yuri's Revenge's briefing videos rely on it. Its frame loop
+  // catches up until BinkWait says the next frame is early; a movie held on
+  // its last frame is never early again, so that loop never ended.
+  if (m->frame_num < m->frames) {
+    m->frame_num++;
+    SyncGuest(*m);
+  } else {
+    GotoFrame(*m, 1);
+  }
   return 0;
 }
 
@@ -771,24 +802,7 @@ HLE_NAMED("binkw32.dll", "_BinkGoto@12", BinkGoto, 3) {
   std::lock_guard<std::mutex> l(g_mu);
   Movie* m = Find(Arg(c, 0), "BinkGoto");
   if (!m) return 0;
-  uint32_t target = std::clamp<uint32_t>(Arg(c, 1), 1, std::max(m->frames, 1u));
-  if (target < m->decoded) {
-    if (av_seek_frame(m->fmt, m->vs, 0, AVSEEK_FLAG_BACKWARD) < 0)
-      FatalF("binkw32: BinkGoto(%u): cannot rewind the movie", target);
-    avcodec_flush_buffers(m->vdec);
-    for (Track& t : m->tracks) {
-      avcodec_flush_buffers(t.dec);
-      if (t.queue) t.queue->Clear();
-    }
-    m->decoded = 0;
-    m->video_eof = false;
-  }
-  while (m->decoded < target)
-    if (!DecodeNextFrame(*m)) break;
-  m->frame_num = target;
-  m->start = Clock::now() - std::chrono::duration_cast<Clock::duration>(
-                                std::chrono::duration<double>((target - 1) / m->fps));
-  SyncGuest(*m);
+  GotoFrame(*m, Arg(c, 1));
   return 0;
 }
 

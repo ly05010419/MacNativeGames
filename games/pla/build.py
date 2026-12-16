@@ -67,7 +67,7 @@ NEEDS_UPDATE = (f'Pokémon Legends: Arceus is built as {SHOWN} (assets/expected-
 NO_ADDONS = 'Pokémon Legends: Arceus takes no add-on packages: leave out --dlc'
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
-from tools.port_app import adapter, bundle  # noqa: E402  MNG Launcher's side every port's build.py shares
+from tools.port_app import adapter, bundle, game_data  # noqa: E402  MNG Launcher's side every port's build.py shares
 from tools.port_app.adapter import say  # noqa: E402
 
 
@@ -424,11 +424,16 @@ def step_app(job, python, found):
              extra=[f'APP={partial}', f'GAME={job.game}', f'KEYS={job.keys}', 'SIGN=0'])
         if not (partial / 'Contents/Info.plist').is_file():
             raise ValueError(f'make app made no app at {partial}')
+        # The RomFS image as Tears of the Kingdom's app carries it (build_app.data_bundle; user 2026-12-09: "统一 以后 不要问我 必须和
+        # 塞尔达 统一！！！"): a bundle of its own, Contents/Helpers/GameData-<version>.bundle, signed once in the work folder and
+        # kept while the image is the same; make app's clone gives way to a link to it. The app is then signed once and without
+        # --deep, as Tears of the Kingdom's (build_app.sign_app): its seal records the bundle's signature, not the 12 GB image,
+        # which the two --deep passes here hashed twice at every packaging (tools/port_app/game_data.py)
+        game_data.carry(partial, romfs_folder(job.work), partial / f'Contents/Resources/Work/extracted/{VERSION}/romfs/romfs.bin',
+                        SHOWN, BUNDLE_ID, job.work, EXPECTED['romfs'])
         record(partial, job.work)
-        say(f'6/{STEPS} app: signing (the game data inside is sealed too)')
-        with heartbeat():
-            for _ in range(2):   # two passes, as the Makefile: the first seal of the large tree can still be open
-                bundle.sign(partial, BUNDLE_ID, deep=True)
+        say(f'6/{STEPS} app: signing')
+        bundle.sign(partial, BUNDLE_ID, deep=False)
     bundle.register(job.out)
     say(f'6/{STEPS} app: {job.out}')
 

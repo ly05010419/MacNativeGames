@@ -102,6 +102,14 @@ int main(void) { @autoreleasepool {
     guide.serial = 4;
     id<MTLTexture> plain = texture(device, 108, hud);
     assert(totk_prompt_texture(&guide, plain, resident, retire) == plain && stage_calls == 3 && stage_none == 1 && !stage_memory);
+    /* Glyphs of which none is a prompt: looked at once, remembered, not copied again at every lookup. */
+    uint8_t other[32 * 32] = {0};
+    TotkPromptRegion unknown = {0xe0ff, 4, 4, 20, 20};
+    totk_prompt_set_atlas(other, 32, 32, 32, &unknown, 1);
+    tex_t words = atlas; words.serial = 5; words.mem = other;
+    id<MTLTexture> text = texture(device, 32, other);
+    for (int i = 0; i < 3; i++) assert(totk_prompt_texture(&words, text, resident, retire) == text);
+    assert(stage_calls == 4 && stage_none == 2 && !stage_memory);
     totk_prompt_set_upload(NULL, NULL);
     totk_prompt_remove_pool(source, sizeof source);
     assert(totk_prompt_texture(&atlas, original, resident, retire) == original);

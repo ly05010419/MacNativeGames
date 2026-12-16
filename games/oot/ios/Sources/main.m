@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#include "../../runtime/exit_reason.h"   /* every way out says why */
 #import <AVFAudio/AVFAudio.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <GameController/GameController.h>
@@ -747,7 +748,7 @@ static void apply_settings(void) {
     unsetenv("TOTK_AUTOLOAD");
     chdir(docs.fileSystemRepresentation);
     const char *probe = getenv("TOTK_IOS_PROBE");
-    if (probe && strncmp(probe, "probe", 5)) { fprintf(stderr,"invalid TOTK_IOS_PROBE\n"); abort(); }
+    if (probe && strncmp(probe, "probe", 5)) { mng_abort("exit-ios-probe", "an invalid TOTK_IOS_PROBE: %s", probe); }
     host_argv[0] = strdup("TOTK"); host_argv[1] = strdup(res.fileSystemRepresentation); host_argv[2] = strdup(probe ? probe : "boot");
     return YES;   // the window is made when the window scene connects (TOTKSceneDelegate)
 }

@@ -1,0 +1,88 @@
+"""Breath of the Wild NS2's game-code patches (games/totk/runtime/bw2_patches.h through game_patches_ns2.c, GAME_BOTW2),
+compiled without game files against an image laid out as the NS2 main (tests/test_bw2_patches.c), which then runs the
+patched instructions with the registers the game has there.
+
+The Edition advances a fixed 1/60 s per presented frame and the presenter is uncapped: at about 130 frames a second it
+ran more than twice too fast (2026-12-16). Checked: the frame ratio and what follows it (a fade, the UI's animation, held
+buttons) at 18 to 130 frames a second; at 60 each companion gives the Edition's own value (the arrows' 0.46875, the
+sound's floor 0.5, an emitter's cleared counter); the step is the mean of the last five presents; each switch leaves its
+code as shipped; code that differs, and veneer space in use, are refused."""
+from pathlib import Path
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+TOTK = ROOT / 'games/totk'
+SWITCHES = {'TOTK_PAD_REPEAT': 2, 'TOTK_BLEND_FIRST_STEP': 1, 'TOTK_SOUND_FRAME': 1, 'TOTK_ARROW_GRAVITY': 1,
+            'TOTK_KF_ANGLE': 1, 'TOTK_EMIT_WAIT': 1}   # the words each one's patch changes
+
+
+@unittest.skipUnless(sys.platform == 'darwin' and platform.machine() == 'arm64', 'runs the patched code: an Apple chip')
+class Bw2Patches(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        compiler = shutil.which('cc') or shutil.which('clang')
+        if not compiler:
+            raise unittest.SkipTest('A C compiler is required for the patch harness')
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.executable = Path(cls.directory.name) / 'test-bw2-patches'
+        build = subprocess.run(
+            [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations',
+             '-DGAME_BOTW2=1', '-DGAME_NS2=1', '-I' + str(TOTK / 'runtime'),
+             '-I' + str(TOTK / 'third_party/d2r_gfx/gfx/nvn/include'),
+             str(ROOT / 'tests/test_bw2_patches.c'), str(TOTK / 'runtime/game_patches_ns2.c'),
+             '-o', str(cls.executable)], capture_output=True, text=True)
+        if build.returncode:
+            cls.directory.cleanup()
+            raise AssertionError(build.stdout + build.stderr)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def run_mode(self, *arguments, **env):
+        environment = {k: v for k, v in os.environ.items() if k not in SWITCHES and k != 'TOTK_REALTIME'}
+        environment.update(env)
+        return subprocess.run([str(self.executable), *arguments], capture_output=True, text=True, env=environment, timeout=60)
+
+    def test_the_patched_code_follows_the_measured_frame(self):
+        result = self.run_mode('patch')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('0 failures; patch', result.stdout)
+
+    def test_as_shipped(self):
+        result = self.run_mode('as-shipped', TOTK_REALTIME='0')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('0 words changed', result.stdout)
+
+    def test_each_switch_leaves_its_own_code(self):
+        for name, words in SWITCHES.items():
+            with self.subTest(name):
+                result = self.run_mode('switch', **{name: '0'})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f'{14 - words} words changed', result.stdout)
+
+    def test_other_code_is_refused(self):
+        for offset, message in (('13cc988', 'frame-step'), ('f3690c', 'frame-step'), ('b69768', 'held-button'),
+                                ('8c9f68', 'camera blend'), ('1400fa8', 'sound frame'), ('252548', 'arrow'),
+                                ('16606d4', 'moving platform'), ('52074', 'particle emitter')):
+            with self.subTest(offset):
+                result = self.run_mode('mismatch', offset)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertIn(f'runtime_fail: Breath of the Wild NS2: {message} code differs', result.stdout)
+
+    def test_veneer_space_in_use_is_refused(self):
+        for at in (0, 33, 70, 100, 180):
+            with self.subTest(at):
+                result = self.run_mode('tail-in-use', str(at))
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertIn('veneer space in use', result.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

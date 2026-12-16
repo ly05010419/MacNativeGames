@@ -29,10 +29,12 @@ NVN = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
 def clean_imports(folder=None):
     """sys.path and sys.modules as they were afterwards: Ocarina of Time and Tears of the Kingdom both have a
     prepare_shader_seed.py and an ns2_shader_corpus.py, and other tests import the other game's
-    (tests/test_ns2_shader_seed.py); games/oot/build.py puts its scripts on the path when it is called."""
+    (tests/test_ns2_shader_seed.py); games/oot/build.py puts its scripts on the path when it is called, but leaves them
+    where they are when another test has put them there, behind another game's: no game's scripts are on it here."""
     shared = {n: sys.modules.pop(n) for n in ('prepare_shader_seed', 'prepare_ns2_seed', 'ns2_shader_corpus', 'shader_list')
               if n in sys.modules}   # another game's of the same name, imported by another test module
     path_before, modules_before = list(sys.path), set(sys.modules)
+    sys.path[:] = [entry for entry in sys.path if not Path(entry, 'prepare_shader_seed.py').is_file()]
     if folder:
         sys.path.insert(0, str(folder))
     try:
@@ -245,6 +247,13 @@ class SeedContext(unittest.TestCase):
     def test_a_seed_of_the_repository_translator_matches(self):
         self.assertTrue(self.matches(dict(
             nvn_depth_mode='minus-w', translation_context_sha256=seed.translation_context(self.repo, 'minus-w'))))
+
+    def test_another_games_scripts_on_the_path_change_nothing(self):
+        """As other test modules leave them: Tears of the Kingdom's first (CI's core-2 group, 2026-12-15)."""
+        before = list(sys.path)
+        self.addCleanup(lambda: sys.path.__setitem__(slice(None), before))
+        sys.path[:0] = [str(ROOT / 'games/totk/scripts'), str(GAME / 'scripts')]
+        self.test_a_seed_of_the_repository_translator_matches()
 
     def test_a_seed_named_by_another_signature_of_the_same_code_matches(self):
         resigned = self.service(self.repo)

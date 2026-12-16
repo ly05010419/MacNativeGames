@@ -1,0 +1,1 @@
+../../../shared/scripts/nca_romfs_section.py

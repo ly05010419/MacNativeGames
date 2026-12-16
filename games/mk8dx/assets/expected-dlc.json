@@ -1,0 +1,7 @@
+{
+  "note": "Mario Kart 8 Deluxe add-on content (0100152000023000 + index), measured from the player's own NSPs by scripts/extract_dlc.py --measure (2026-12-09): the data NCA and the RomFS it holds. Index 1 is the Booster Course Pass: two small files; its courses ship in the 4.0.1 update",
+  "addons": {
+    "1": {"title": "0100152000023001", "data_nca": {"name": "a3e030a30e112d39de059a24f7c80b63.nca", "size": 114688},
+          "romfs": {"size": 4752, "sha256": "26c7c7530cb1f99b9ea674c4437a89e712e781c7b2035f011fd6fddd7d422ce6", "files": 2}}
+  }
+}

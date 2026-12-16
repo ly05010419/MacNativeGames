@@ -258,6 +258,10 @@ def main():
         seed.prepare(BUILD / "extracted/local/romfs", a.output, BUILD / "build/shader-service/totk_xlate",
                      BUILD / "build/spirv-cross/spirv-cross", "1.3.0", modules=BUILD / "rewritten", game="totk")
     finish(a.output, seed.CHAIN)
+    # finish() wrote every variant index again and hashed every file for the manifest after seed.prepare recorded them:
+    # recorded again with those digests, as Tears of the Kingdom's tool records after its last write, so packaging checks
+    # the seed without reading it (tools/port_app/shader_data.py check_seed; Mario Kart 8 Deluxe's tool, 2026-12-09).
+    seed.record_verified(a.output, json.loads((a.output / "seed-manifest.json").read_text())["files"])
 
 
 if __name__ == "__main__":

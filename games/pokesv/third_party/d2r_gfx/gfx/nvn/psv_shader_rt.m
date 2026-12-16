@@ -10,6 +10,7 @@
 #include "psv_shader_rt.h"
 #include "dmsh_chain.h"
 #include "../../host/hle.h"
+#include "../../host/service_exit.h"   /* the service's exit code or signal when its answers stop (#2559) */
 #include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
 #include <pthread.h>
@@ -59,7 +60,7 @@ NSString *psv_rt_dir(void) {
 #else
         g_dir = e ? @(e) : [root_dir() stringByAppendingFormat:@"/build/shader-cache/rt-%s", DMSH_CHAIN];
 #endif
-        [NSFileManager.defaultManager createDirectoryAtPath:g_dir withIntermediateDirectories:YES attributes:nil error:nil];
+        if (!dm_make_folder(g_dir)) LOG("[shader-cache] [RED] cannot make the cache folder %s: %s (every translation written there fails)", g_dir.UTF8String, dm_file_why());
         const char *seedMode = getenv("PSV_SHADER_SEED");
         if (!(seedMode && !strcmp(seedMode, "off"))) {
             NSError *error = nil;
@@ -133,7 +134,7 @@ static void service_start(void) {
     }
     posix_spawn_file_actions_destroy(&fa);
     close(to[0]); close(from[1]);
-    g_svc_in = fdopen(to[1], "w"); g_svc_out = fdopen(from[0], "r");
+    g_svc_in = fdopen(to[1], "w"); g_svc_out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
     if (!g_svc_in || !g_svc_out) die("shader service streams");
     LOG("[shader] runtime translation service started (pid %d, %s), cache %s", pid,
         use_native ? "native build/shader-service/psv_xlate" : "python3 scripts/shader_service.py + .NET", psv_rt_dir().UTF8String);
@@ -213,7 +214,7 @@ int psv_rt_fix_bindless_data(NSString *base, NSData *have) {   /* have: the .met
         }
         if (!changed) return 0;
         NSData *jo = [NSJSONSerialization dataWithJSONObject:j options:NSJSONWritingPrettyPrinted error:nil];
-        if (!jo || ![jo writeToFile:jp atomically:YES]) die("bindless fix: cannot write %s", jp.UTF8String);
+        if (!dm_write_file(jo, jp)) die("bindless fix: cannot write %s: %s", jp.UTF8String, dm_file_why());
         return 1;
     }
     NSRegularExpression *decl = [NSRegularExpression regularExpressionWithPattern:@"array<((?:texture\\w*<[^>]*>)|sampler), (\\d+)> ([vfc]p_(?:t|tb|s)_cb0_[0-9A-Fa-f]+) \\[\\[id\\((\\d+)\\)\\]\\];" options:0 error:nil];
@@ -244,7 +245,7 @@ int psv_rt_fix_bindless_data(NSString *base, NSData *have) {   /* have: the .met
     if (expanded != (int)decls.count) return 0;
     j[@"bindings"] = bindings; j[@"bindless_slots"] = @YES;
     NSData *jo = [NSJSONSerialization dataWithJSONObject:j options:NSJSONWritingPrettyPrinted error:nil];
-    if (!jo || ![jo writeToFile:jp atomically:YES]) die("bindless fix: cannot write %s", jp.UTF8String);
+    if (!dm_write_file(jo, jp)) die("bindless fix: cannot write %s: %s", jp.UTF8String, dm_file_why());
     LOG("[shader] bindless arrays bound by slot (handles in c2 are slot numbers for this shader): %s", base.lastPathComponent.UTF8String);
     return 1;
 }
@@ -289,7 +290,7 @@ static NSString *rt_translate(NSDictionary *rq, NSString *shader, NSString *vari
     service_start();
     fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
     char line[2048];
-    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s (%s)", variant.UTF8String, mng_service_why(g_svc_out));
     pthread_mutex_unlock(&g_svc_lock);
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue] && !fatal) {
@@ -328,7 +329,7 @@ static NSString *rt_translate(NSDictionary *rq, NSString *shader, NSString *vari
 static NSMutableDictionary *rt_request(NSString *shader, NSString *variant, NSString *stage_name, int stage, const uint8_t *control, const uint8_t *code, uint32_t c1o, uint32_t c1t, NSDictionary *answers, NSArray *local) {
     NSString *code_path = [psv_rt_dir() stringByAppendingFormat:@"/%@.code", variant];
     size_t skip = stage == 5 ? 0 : 0x30;
-    if (![[NSData dataWithBytes:code + skip length:c1t - skip] writeToFile:code_path atomically:YES]) die("write shader code %s", code_path.UTF8String);
+    if (!dm_write_file([NSData dataWithBytes:code + skip length:c1t - skip], code_path)) die("write shader code %s: %s", code_path.UTF8String, dm_file_why());
     NSMutableDictionary *rq = [NSMutableDictionary dictionaryWithDictionary:@{@"variant": variant, @"stage": stage_name, @"code": code_path, @"c1": hex(code + c1o, c1t - c1o)}];
     [rq addEntriesFromDictionary:answers];
     if (local) rq[@"local"] = local;
@@ -439,14 +440,14 @@ NSString *psv_rt_vtg(NSString *gs_shader, NSString *part, const uint8_t *vs_ctl,
     uint32_t c1o, c1t; memcpy(&c1o, ctl + 0x700, 4); memcpy(&c1t, ctl + 0x704, 4);
     if (!c1t || c1t > 16u << 20 || c1o > c1t || c1o < 0x30) die("geometry part %s: code area %#x / c1 %#x", variant.UTF8String, c1t, c1o);
     NSString *code_path = [dir stringByAppendingFormat:@"/%@.code", variant];
-    if (![[NSData dataWithBytes:code + 0x30 length:c1t - 0x30] writeToFile:code_path atomically:YES]) die("write shader code %s", code_path.UTF8String);
+    if (!dm_write_file([NSData dataWithBytes:code + 0x30 length:c1t - 0x30], code_path)) die("write shader code %s: %s", code_path.UTF8String, dm_file_why());
     NSMutableDictionary *rq = [NSMutableDictionary dictionaryWithDictionary:@{@"variant": variant, @"stage": part, @"code": code_path, @"c1": hex(code + c1o, c1t - c1o), @"topology": topology}];
     [rq addEntriesFromDictionary:answers ?: @{}];
     if (!vs) {
         uint32_t v1o, v1t; memcpy(&v1o, vs_ctl + 0x700, 4); memcpy(&v1t, vs_ctl + 0x704, 4);
         if (!v1t || v1t > 16u << 20 || v1o > v1t || v1o < 0x30) die("geometry part %s: vertex code area %#x / c1 %#x", variant.UTF8String, v1t, v1o);
         NSString *vs_path = [dir stringByAppendingFormat:@"/%@.vs.code", variant];
-        if (![[NSData dataWithBytes:vs_code + 0x30 length:v1t - 0x30] writeToFile:vs_path atomically:YES]) die("write shader code %s", vs_path.UTF8String);
+        if (!dm_write_file([NSData dataWithBytes:vs_code + 0x30 length:v1t - 0x30], vs_path)) die("write shader code %s: %s", vs_path.UTF8String, dm_file_why());
         rq[@"vs_code"] = vs_path;
         rq[@"vs_c1"] = hex(vs_code + v1o, v1t - v1o);
     }

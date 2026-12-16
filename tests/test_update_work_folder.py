@@ -91,6 +91,34 @@ class RecordedWorkFolder(unittest.TestCase):
         self.assertEqual(folder, recorded)
         self.assertIn('made again', why)
 
+    def test_a_folder_this_user_cannot_make_is_not_used(self):
+        # 2026-12-15: an app made by another user records a folder in that user's home; every update of it ended in mkdir's
+        # PermissionError. The work folder goes where a new one goes, and the updated app records it.
+        theirs = self.base / 'Users/someone'
+        (theirs / 'kept/totk').mkdir(parents=True)
+        here = self.base / 'MacNativeGames-work'
+        for recorded in ('gone/zelda/work/totk', 'new', 'kept/totk'):   # deleted with its parents, deleted alone, still there
+            with self.subTest(recorded=recorded):
+                app = app_with(self.base / f'apps{len(recorded)}', {'MNGWorkFolder': str(theirs / recorded)})
+                for place in (theirs / 'kept/totk', theirs): place.chmod(0o555)
+                try:
+                    for name, game in (('TOTK_build', 'totk'), ('BotW_build', 'botw'), ('OcarinaOfTime_build', 'oot'),
+                                       ('FortunesWeave_build', 'fefw'), ('Pokopia_build', 'pkp')):
+                        folder, why = build_app.recorded_work_folder(app, name, volumes=self.base / 'Volumes')
+                        self.assertEqual(folder, here / game)
+                        self.assertIn('cannot write', why)
+                        self.assertEqual(build_app.default_work(app, game)[0], here / game)
+                finally:
+                    for place in (theirs, theirs / 'kept/totk'): place.chmod(0o755)
+
+    def test_every_old_work_folder_name_names_its_game(self):
+        import update_runtime
+        for game in build_app.APPS:
+            app = app_with(self.base / game, {'MNGWorkFolder': '/no-such-root-folder/work'})
+            with self.subTest(game=game):
+                folder, _ = build_app.recorded_work_folder(app, update_runtime.old_work_name(game))
+                self.assertEqual(folder, self.base / 'MacNativeGames-work' / game)
+
     def test_a_damaged_info_plist_falls_back(self):
         app = self.base / 'apps/Broken.app'; (app / 'Contents').mkdir(parents=True)
         (app / 'Contents/Info.plist').write_bytes(b'not a plist')

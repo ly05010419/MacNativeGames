@@ -231,10 +231,11 @@ class PrepareTests(unittest.TestCase):
         self.assertFalse(self.libs.exists())
 
     def test_what_a_kill_between_the_exchanges_leaves(self):
-        """Only the libraries published (the process killed before the seed exchange): with the same compiler the new
-        libraries serve the old seed; after a compiler change they lack its shaders and --check says so."""
+        """Only the libraries published (the process killed before the seed exchange): the new libraries serve the old
+        seed, also after a compiler change (a library is kept across compilers, only other options start over:
+        build_shader_libs.options, user 2026-12-13), and --check says they were built for another seed."""
         built = SEED.libraries_module()
-        for compiler, served in (('1', True), ('2', False)):
+        for compiler, served in (('1', True), ('2', True)):
             with self.subTest(compiler=compiler):
                 self.prepare()
                 self.new_seed(compiler)
@@ -245,7 +246,7 @@ class PrepareTests(unittest.TestCase):
                 old = built.seed_sources(self.output)
                 self.assertEqual(all((self.libs / f'{d}.metallib').is_file() for d in old), served)
                 with self.assertRaises(SystemExit):
-                    self.check_pair()   # built for another seed (and, after a compiler change, libraries missing)
+                    self.check_pair()   # built for another seed
                 shutil.rmtree(staging)
                 shutil.rmtree(other)
                 os.environ['FAKE_METAL_VERSION'], os.environ['FAKE_MSL'] = '1', ''

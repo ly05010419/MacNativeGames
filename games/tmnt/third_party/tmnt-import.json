@@ -233,7 +233,7 @@
       "origin": "games/ssbu/runtime/gpu_path_probe.m",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "919590ee34de60f6c90abc709961e6b00a2b9bc8",
-      "sha256": "4a753f38328fe0637fac9394c39675723342ba6ec18ae14040c779d109c3ba63"
+      "sha256": "4dacaccfdc061bdf3edb38dc5dc9574c9e04d5c4e652fd9bdc849bd6f99ae17e"
     },
     "runtime/hid_feedback.c": {
       "origin": "games/ssbu/runtime/hid_feedback.c",
@@ -365,7 +365,7 @@
       "origin": "games/ssbu/runtime/romfs.c",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "a533f5994db732751bace464b7ff3e1e8643abab",
-      "sha256": "95b1b9b03f4a65a8274816f0b278e0eed6f5e18af776c40018052b65e22129cf"
+      "sha256": "e31958d6912176ab880b77a6ee6a470822b47b3dd8dc17178e4631b16565eca8"
     },
     "runtime/romfs_path.h": {
       "origin": "games/ssbu/runtime/romfs_path.h",
@@ -431,7 +431,7 @@
       "origin": "games/ssbu/runtime/threads.c",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "b8fd9fc7963fbfb4acbb31492381cee388c44d92",
-      "sha256": "adfdc957c9acd6c3af45152f74cd159f7bbcdf80b6c854ecb3a712e2f41e5a05"
+      "sha256": "f4bb9d9ec8c79ba736f877537b240363d3508245e61edc4ef3f9b6433c80cf88"
     },
     "runtime/time_host.c": {
       "origin": "games/ssbu/runtime/time_host.c",
@@ -779,7 +779,7 @@
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "ac51c930eb93a7818b1f20c016a92752c94d2328",
-      "sha256": "a4a51ef87506200a8dc44fa727254bb9914441c339dfbfff31e98d76225a0f0e"
+      "sha256": "119c1ec1aa0b0e29f56e0a317ffce1f285c08a1c2f6e82d3b6c0b08517164430"
     },
     "third_party/d2r_gfx/gfx/nvn/nvn_obj.h": {
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/nvn_obj.h",
@@ -875,7 +875,7 @@
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/nvn_texels_region_probe.h",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "277ebb06987c69967429d5f92bbe2f36e7a723d5",
-      "sha256": "41b85b4f760c846028946bfe1393a8d1dacbff0777c23fd65d8139abf7a3c28c"
+      "sha256": "b6a1aa7cb9a2580ffc29da3235cc08cd030839d039efe2b647830e77ae9122ce"
     },
     "third_party/d2r_gfx/gfx/nvn/nvn_texture_plan.h": {
       "origin": "games/ssbu/third_party/d2r_gfx/gfx/nvn/nvn_texture_plan.h",
@@ -3498,16 +3498,24 @@
     "prebuilt/macos-arm64/totk_xlate",
     "prebuilt/macos-arm64/totk_xlate.sha256",
     "requirements-dev.txt",
+    "runtime/crash_log.h",
+    "runtime/exit_reason.h",
     "runtime/graphics_phase.c",
     "runtime/graphics_phase.h",
+    "runtime/guest_window.h",
+    "runtime/handle_close.h",
+    "runtime/haptics_call.h",
+    "runtime/image_steady.h",
     "runtime/mng_active.h",
     "runtime/movie_pace.h",
     "runtime/romfs_read_exact.h",
+    "runtime/symbol_bind.h",
     "runtime/symbols.c",
     "runtime/symbols.h",
     "runtime/tmnt_movie_compat.h",
     "runtime/tmnt_movie_support.c",
     "runtime/tmnt_settings.h",
+    "runtime/vsync_link.h",
     "scripts/build_private_bundle.py",
     "scripts/build_shader_tools.py",
     "scripts/expected_inputs.py",
@@ -3570,6 +3578,8 @@
     "third_party/d2r_gfx/gfx/nvn/nvn_async_skip_policy.h",
     "third_party/d2r_gfx/gfx/nvn/nvn_startup_present_policy.h",
     "third_party/d2r_gfx/gfx/nvn/nvn_window_serial_set.h",
-    "third_party/d2r_gfx/gfx/nvn/tmnt_split_table.h"
+    "third_party/d2r_gfx/gfx/nvn/tmnt_split_table.h",
+    "third_party/d2r_gfx/host/exit_reason.h",
+    "third_party/d2r_gfx/host/service_exit.h"
   ]
 }

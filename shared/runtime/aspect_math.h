@@ -19,14 +19,109 @@
 #define ASPECT_TANF_SLOT 64   /* the game's tanf and atanf (8 bytes each), for the Vert+ stubs */
 #define ASPECT_ATANF_SLOT 72
 #define ASPECT_STUB 32        /* bytes per plain stub */
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+#define ASPECT_VSTUB 304      /* bytes per Vert+ stub (74 words, padded) */
+#else
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#define ASPECT_VSTUB 304      /* bytes per Vert+ stub (74 words, padded) */
+#else
+#if defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#define ASPECT_VSTUB 304      /* bytes per Vert+ stub (74 words, padded) */
+#else
+#if defined(GAME_ALC)
+#define ASPECT_VSTUB 304      /* bytes per Vert+ stub (74 words, padded) */
+#else
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#define ASPECT_VSTUB 304      /* bytes per Vert+ stub (74 words, padded) */
+#else
 #define ASPECT_VSTUB 304      /* bytes per Vert+ stub (76 words; the next stub, and the fade veneer after both, leave no more) */
+#endif
+#endif
+#endif
+#endif
+#endif
 
+#if defined(GAME_MVDK)
+enum { ASPECT_BAD = -1, ASPECT_DISPLAY = -2 };
+#elif defined(GAME_WONDER)
 enum { ASPECT_BAD = -1 };
+#else
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+enum { ASPECT_BAD = -1, ASPECT_DISPLAY = -2 };
+#else
+#if defined(GAME_XC3)
+enum { ASPECT_BAD = -1 };
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+enum { ASPECT_BAD = -1, ASPECT_DISPLAY = -2 };
+#else
+#if defined(GAME_ALC)
+enum { ASPECT_BAD = -1 };
+#else
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+enum { ASPECT_BAD = -1, ASPECT_DISPLAY = -2 };
+#else
+enum { ASPECT_BAD = -1 };
+#endif
+#endif
+#endif
+#endif
+#endif
 
+#if defined(GAME_MVDK)
+/* TOTK_ASPECT as a ratio: 0 when unset or "0", ASPECT_DISPLAY for "display" (the window's shape), ASPECT_BAD when it is
+   not <w>:<h>, <w>x<h> or a ratio between 0.5 and 8. */
+#elif defined(GAME_WONDER)
 /* TOTK_ASPECT as a ratio: 0 when unset or "0", ASPECT_BAD when it is not <w>:<h>, <w>x<h> or a ratio between 0.5 and 8
    ("display", the window's shape, was dropped with fitting the window, user 2026-10-25). */
+#else
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+/* TOTK_ASPECT as a ratio: 0 when unset or "0", ASPECT_DISPLAY for "display" (the window's shape), ASPECT_BAD when it is
+   not <w>:<h>, <w>x<h> or a ratio between 0.5 and 8. */
+#else
+#if defined(GAME_XC3)
+/* TOTK_ASPECT as a ratio: 0 when unset or "0", ASPECT_BAD when it is not <w>:<h>, <w>x<h> or a ratio between 0.5 and 8
+   ("display", the window's shape, was dropped with fitting the window, user 2026-10-25). */
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+/* TOTK_ASPECT as a ratio: 0 when unset or "0", ASPECT_DISPLAY for "display" (the window's shape), ASPECT_BAD when it is
+   not <w>:<h>, <w>x<h> or a ratio between 0.5 and 8. */
+#else
+#if defined(GAME_ALC)
+/* TOTK_ASPECT as a ratio: 0 when unset or "0", ASPECT_BAD when it is not <w>:<h>, <w>x<h> or a ratio between 0.5 and 8
+   ("display", the window's shape, was dropped with fitting the window, user 2026-10-25). */
+#else
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+/* TOTK_ASPECT as a ratio: 0 when unset or "0", ASPECT_DISPLAY for "display" (the window's shape), ASPECT_BAD when it is
+   not <w>:<h>, <w>x<h> or a ratio between 0.5 and 8. */
+#else
+/* TOTK_ASPECT as a ratio: 0 when unset or "0", ASPECT_BAD when it is not <w>:<h>, <w>x<h> or a ratio between 0.5 and 8
+   ("display", the window's shape, was dropped with fitting the window, user 2026-10-25). */
+#endif
+#endif
+#endif
+#endif
+#endif
 static inline double aspect_parse(const char *e) {
     if (!e || !*e || !strcmp(e, "0")) return 0;
+#if defined(GAME_MVDK)
+    if (!strcmp(e, "display")) return ASPECT_DISPLAY;
+#elif defined(GAME_WONDER)
+#else
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    if (!strcmp(e, "display")) return ASPECT_DISPLAY;
+#else
+#if defined(GAME_XC3)
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+    if (!strcmp(e, "display")) return ASPECT_DISPLAY;
+#else
+#if defined(GAME_ALC)
+#else
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    if (!strcmp(e, "display")) return ASPECT_DISPLAY;
+#endif
+#endif
+#endif
+#endif
+#endif
     double a = 0, w, h; char rest;
     if ((sscanf(e, "%lf:%lf%c", &w, &h, &rest) == 2 || sscanf(e, "%lfx%lf%c", &w, &h, &rest) == 2) && w > 0 && h > 0) a = w / h;
     else if (sscanf(e, "%lf%c", &w, &rest) == 1) a = w;
@@ -42,9 +137,81 @@ static inline float aspect_effective(double a) {
     return (float)a;
 }
 
+#if defined(GAME_MVDK)
+/* Key 4's steps: 16:9 -> fit to the window / display -> wide -> 16:9. wide is 21:9, or TOTK_ASPECT's ratio when set. */
+#elif defined(GAME_WONDER)
 /* The steps: the game's 16:9, the screen's shape (the phone), wide (the Mac settings panel's ratio, TOTK_ASPECT's, or 21:9). */
+#else
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+/* Key 4's steps: 16:9 -> fit to the window / display -> wide -> 16:9. wide is 21:9, or TOTK_ASPECT's ratio when set. */
+#else
+#if defined(GAME_XC3)
+/* The steps: the game's 16:9, the screen's shape (the phone), wide (the Mac settings panel's ratio, TOTK_ASPECT's, or 21:9). */
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+/* Key 4's steps: 16:9 -> fit to the window / display -> wide -> 16:9. wide is 21:9, or TOTK_ASPECT's ratio when set. */
+#else
+#if defined(GAME_ALC)
+/* The steps: the game's 16:9, the screen's shape (the phone), wide (the Mac settings panel's ratio, TOTK_ASPECT's, or 21:9). */
+#else
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+/* Key 4's steps: 16:9 -> fit to the window / display -> wide -> 16:9. wide is 21:9, or TOTK_ASPECT's ratio when set. */
+#else
+/* The steps: the game's 16:9, the screen's shape (the phone), wide (the Mac settings panel's ratio, TOTK_ASPECT's, or 21:9). */
+#endif
+#endif
+#endif
+#endif
+#endif
 #define ASPECT_WIDE (21.0 / 9.0)
 enum { ASPECT_STEP_GAME, ASPECT_STEP_FIT, ASPECT_STEP_WIDE };
+#if defined(GAME_MVDK)
+
+/* The step after `step` for a window of shape view: fitting is skipped when it would show the same as 16:9 or wide
+   (the window within 1% of either, or no window shape yet). */
+static inline int aspect_next_step(int step, double view, double wide) {
+    if (step == ASPECT_STEP_GAME)
+        return !(view > 0) || aspect_near(view, ASPECT_GAME) || aspect_near(view, wide) ? ASPECT_STEP_WIDE : ASPECT_STEP_FIT;
+    return step == ASPECT_STEP_FIT ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME;
+}
+#elif defined(GAME_WONDER)
+#else
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+
+/* The step after `step` for a window of shape view: fitting is skipped when it would show the same as 16:9 or wide
+   (the window within 1% of either, or no window shape yet). */
+static inline int aspect_next_step(int step, double view, double wide) {
+    if (step == ASPECT_STEP_GAME)
+        return !(view > 0) || aspect_near(view, ASPECT_GAME) || aspect_near(view, wide) ? ASPECT_STEP_WIDE : ASPECT_STEP_FIT;
+    return step == ASPECT_STEP_FIT ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME;
+}
+#else
+#if defined(GAME_XC3)
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+
+/* The step after `step` for a window of shape view: fitting is skipped when it would show the same as 16:9 or wide
+   (the window within 1% of either, or no window shape yet). */
+static inline int aspect_next_step(int step, double view, double wide) {
+    if (step == ASPECT_STEP_GAME)
+        return !(view > 0) || aspect_near(view, ASPECT_GAME) || aspect_near(view, wide) ? ASPECT_STEP_WIDE : ASPECT_STEP_FIT;
+    return step == ASPECT_STEP_FIT ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME;
+}
+#else
+#if defined(GAME_ALC)
+#else
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+
+/* The step after `step` for a window of shape view: fitting is skipped when it would show the same as 16:9 or wide
+   (the window within 1% of either, or no window shape yet). */
+static inline int aspect_next_step(int step, double view, double wide) {
+    if (step == ASPECT_STEP_GAME)
+        return !(view > 0) || aspect_near(view, ASPECT_GAME) || aspect_near(view, wide) ? ASPECT_STEP_WIDE : ASPECT_STEP_FIT;
+    return step == ASPECT_STEP_FIT ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME;
+}
+#endif
+#endif
+#endif
+#endif
+#endif
 
 /* The ratio a step wants (0 = the game's own); aspect_effective turns it into the one put in. */
 static inline double aspect_step_ratio(int step, double view, double wide) {
@@ -124,6 +291,46 @@ static inline const char *aspect_stub(uint32_t ins, uint64_t s, uint64_t site, u
     return NULL;
 }
 
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+/* The Vert+ stub (74 words) at offset s for the fovy load ins of a camera site: run it and, while the Vert+ factor k is
+   set, widen s<f> to 2 atanf(k tanf(s<f> / 2)), calling the game's tanf and atanf (data page +64, +72). The game's
+   code runs on as if nothing had happened: x0-x17, x30, q0-q31 and the flags are kept on the stack (672 bytes), and
+   s<f> comes back from its slot there. */
+static inline const char *aspect_vstub(uint32_t ins, uint64_t s, uint64_t site, uint64_t data_off, uint32_t out[74]) {
+    uint32_t adrp1 = aspect_adrp(16, s + 29 * 4, data_off), adrp2 = aspect_adrp(16, s + 37 * 4, data_off), back = aspect_b(s + 73 * 4, site + 4);
+#else
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+/* The Vert+ stub (74 words) at offset s for the fovy load ins of a camera site: run it and, while the Vert+ factor k is
+   set, widen s<f> to 2 atanf(k tanf(s<f> / 2)), calling the game's tanf and atanf (data page +64, +72). The game's
+   code runs on as if nothing had happened: x0-x17, x30, q0-q31 and the flags are kept on the stack (672 bytes), and
+   s<f> comes back from its slot there. */
+static inline const char *aspect_vstub(uint32_t ins, uint64_t s, uint64_t site, uint64_t data_off, uint32_t out[74]) {
+    uint32_t adrp1 = aspect_adrp(16, s + 29 * 4, data_off), adrp2 = aspect_adrp(16, s + 37 * 4, data_off), back = aspect_b(s + 73 * 4, site + 4);
+#else
+#if defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+/* The Vert+ stub (74 words) at offset s for the fovy load ins of a camera site: run it and, while the Vert+ factor k is
+   set, widen s<f> to 2 atanf(k tanf(s<f> / 2)), calling the game's tanf and atanf (data page +64, +72). The game's
+   code runs on as if nothing had happened: x0-x17, x30, q0-q31 and the flags are kept on the stack (672 bytes), and
+   s<f> comes back from its slot there. */
+static inline const char *aspect_vstub(uint32_t ins, uint64_t s, uint64_t site, uint64_t data_off, uint32_t out[74]) {
+    uint32_t adrp1 = aspect_adrp(16, s + 29 * 4, data_off), adrp2 = aspect_adrp(16, s + 37 * 4, data_off), back = aspect_b(s + 73 * 4, site + 4);
+#else
+#if defined(GAME_ALC)
+/* The Vert+ stub (74 words) at offset s for the fovy load ins of a camera site: run it and, while the Vert+ factor k is
+   set, widen s<f> to 2 atanf(k tanf(s<f> / 2)), calling the game's tanf and atanf (data page +64, +72). The game's
+   code runs on as if nothing had happened: x0-x17, x30, q0-q31 and the flags are kept on the stack (672 bytes), and
+   s<f> comes back from its slot there. */
+static inline const char *aspect_vstub(uint32_t ins, uint64_t s, uint64_t site, uint64_t data_off, uint32_t out[74]) {
+    uint32_t adrp1 = aspect_adrp(16, s + 29 * 4, data_off), adrp2 = aspect_adrp(16, s + 37 * 4, data_off), back = aspect_b(s + 73 * 4, site + 4);
+#else
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+/* The Vert+ stub (74 words) at offset s for the fovy load ins of a camera site: run it and, while the Vert+ factor k is
+   set, widen s<f> to 2 atanf(k tanf(s<f> / 2)), calling the game's tanf and atanf (data page +64, +72). The game's
+   code runs on as if nothing had happened: x0-x17, x30, q0-q31 and the flags are kept on the stack (672 bytes), and
+   s<f> comes back from its slot there. */
+static inline const char *aspect_vstub(uint32_t ins, uint64_t s, uint64_t site, uint64_t data_off, uint32_t out[74]) {
+    uint32_t adrp1 = aspect_adrp(16, s + 29 * 4, data_off), adrp2 = aspect_adrp(16, s + 37 * 4, data_off), back = aspect_b(s + 73 * 4, site + 4);
+#else
 /* The Vert+ stub (76 words) at offset s for the fovy load ins of a camera site: run it and, while the Vert+ factor k is
    set, widen s<f> to 2 atanf(k tanf(s<f> / 2)), calling the game's tanf and atanf (data page +64, +72). A negative k is
    the half-angle tangent itself (VR, user 2026-10-31: flying a Zonai device the headset's picture stretched, the game
@@ -132,10 +339,35 @@ static inline const char *aspect_stub(uint32_t ins, uint64_t s, uint64_t site, u
    the stack (672 bytes), and s<f> comes back from its slot there. */
 static inline const char *aspect_vstub(uint32_t ins, uint64_t s, uint64_t site, uint64_t data_off, uint32_t out[76]) {
     uint32_t adrp1 = aspect_adrp(16, s + 29 * 4, data_off), adrp2 = aspect_adrp(16, s + 42 * 4, data_off), back = aspect_b(s + 75 * 4, site + 4);
+#endif
+#endif
+#endif
+#endif
+#endif
     if (!adrp1 || !adrp2) return "aspect patch: data page out of ADRP range";
     if (!back) return "aspect patch: branch out of range";
     const uint32_t QF = 160 + 16 * (ins & 31);   /* s<f>'s slot */
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+    uint32_t w[74], n = 0;
+#else
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    uint32_t w[74], n = 0;
+#else
+#if defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+    uint32_t w[74], n = 0;
+#else
+#if defined(GAME_ALC)
+    uint32_t w[74], n = 0;
+#else
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    uint32_t w[74], n = 0;
+#else
     uint32_t w[76], n = 0;
+#endif
+#endif
+#endif
+#endif
+#endif
     w[n++] = ins;                                                            /*  0 the camera's fovy into s<f> */
     w[n++] = 0xd10a83ff;                                                     /*  1 sub sp, sp, #672 */
     for (uint32_t i = 0; i < 18; i += 2) w[n++] = 0xa9000000u | (i << 15) | ((i + 1) << 10) | (31 << 5) | i;   /* stp x<i>, x<i+1>, [sp, #8i] */
@@ -144,6 +376,101 @@ static inline const char *aspect_vstub(uint32_t ins, uint64_t s, uint64_t site, 
     for (uint32_t i = 0; i < 32; i += 2) w[n++] = 0xad000000u | (((160 + 16 * i) / 16) << 15) | ((i + 1) << 10) | (31 << 5) | i;   /* stp q<i>, q<i+1> */
     w[n++] = adrp1;                                                          /* 29 adrp x16, <data page> */
     w[n++] = 0xb9400000u | ((ASPECT_VERT_SLOT / 4) << 10) | (16 << 5) | 17;  /* 30 ldr w17, [x16, #k] */
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+    w[n++] = 0x34000000u | ((45 - 31) << 5) | 17;                            /* 31 cbz w17, 45: no Vert+ */
+    w[n++] = 0xbd400000u | ((QF / 4) << 10) | (31 << 5) | 0;                 /* 32 ldr s0, [sp, #s<f>] */
+    w[n++] = 0x1e2c1001;                                                     /* 33 fmov s1, #0.5 */
+    w[n++] = 0x1e210800;                                                     /* 34 fmul s0, s0, s1 */
+    w[n++] = 0xf9400000u | ((ASPECT_TANF_SLOT / 8) << 10) | (16 << 5) | 16;  /* 35 ldr x16, [x16, #tanf] */
+    w[n++] = 0xd63f0200;                                                     /* 36 blr x16 */
+    w[n++] = adrp2;                                                          /* 37 adrp x16, <data page> */
+    w[n++] = 0xb9400000u | ((ASPECT_VERT_SLOT / 4) << 10) | (16 << 5) | 17;  /* 38 ldr w17, [x16, #k] */
+    w[n++] = 0x1e270221;                                                     /* 39 fmov s1, w17 */
+    w[n++] = 0x1e210800;                                                     /* 40 fmul s0, s0, s1 */
+    w[n++] = 0xf9400000u | ((ASPECT_ATANF_SLOT / 8) << 10) | (16 << 5) | 16; /* 41 ldr x16, [x16, #atanf] */
+    w[n++] = 0xd63f0200;                                                     /* 42 blr x16 */
+    w[n++] = 0x1e202800;                                                     /* 43 fadd s0, s0, s0 */
+    w[n++] = 0xbd000000u | ((QF / 4) << 10) | (31 << 5) | 0;                 /* 44 str s0, [sp, #s<f>]: the wider fovy */
+    for (uint32_t i = 0; i < 32; i += 2) w[n++] = 0xad400000u | (((160 + 16 * i) / 16) << 15) | ((i + 1) << 10) | (31 << 5) | i;   /* 45 ldp q<i>, q<i+1> */
+    w[n++] = 0xa9400000u | (18u << 15) | (16 << 10) | (31 << 5) | 30;        /* 61 ldp x30, x16, [sp, #144] */
+    w[n++] = 0xd51b4210;                                                     /* 62 msr nzcv, x16 */
+#else
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    w[n++] = 0x34000000u | ((45 - 31) << 5) | 17;                            /* 31 cbz w17, 45: no Vert+ */
+    w[n++] = 0xbd400000u | ((QF / 4) << 10) | (31 << 5) | 0;                 /* 32 ldr s0, [sp, #s<f>] */
+    w[n++] = 0x1e2c1001;                                                     /* 33 fmov s1, #0.5 */
+    w[n++] = 0x1e210800;                                                     /* 34 fmul s0, s0, s1 */
+    w[n++] = 0xf9400000u | ((ASPECT_TANF_SLOT / 8) << 10) | (16 << 5) | 16;  /* 35 ldr x16, [x16, #tanf] */
+    w[n++] = 0xd63f0200;                                                     /* 36 blr x16 */
+    w[n++] = adrp2;                                                          /* 37 adrp x16, <data page> */
+    w[n++] = 0xb9400000u | ((ASPECT_VERT_SLOT / 4) << 10) | (16 << 5) | 17;  /* 38 ldr w17, [x16, #k] */
+    w[n++] = 0x1e270221;                                                     /* 39 fmov s1, w17 */
+    w[n++] = 0x1e210800;                                                     /* 40 fmul s0, s0, s1 */
+    w[n++] = 0xf9400000u | ((ASPECT_ATANF_SLOT / 8) << 10) | (16 << 5) | 16; /* 41 ldr x16, [x16, #atanf] */
+    w[n++] = 0xd63f0200;                                                     /* 42 blr x16 */
+    w[n++] = 0x1e202800;                                                     /* 43 fadd s0, s0, s0 */
+    w[n++] = 0xbd000000u | ((QF / 4) << 10) | (31 << 5) | 0;                 /* 44 str s0, [sp, #s<f>]: the wider fovy */
+    for (uint32_t i = 0; i < 32; i += 2) w[n++] = 0xad400000u | (((160 + 16 * i) / 16) << 15) | ((i + 1) << 10) | (31 << 5) | i;   /* 45 ldp q<i>, q<i+1> */
+    w[n++] = 0xa9400000u | (18u << 15) | (16 << 10) | (31 << 5) | 30;        /* 61 ldp x30, x16, [sp, #144] */
+    w[n++] = 0xd51b4210;                                                     /* 62 msr nzcv, x16 */
+#else
+#if defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+    w[n++] = 0x34000000u | ((45 - 31) << 5) | 17;                            /* 31 cbz w17, 45: no Vert+ */
+    w[n++] = 0xbd400000u | ((QF / 4) << 10) | (31 << 5) | 0;                 /* 32 ldr s0, [sp, #s<f>] */
+    w[n++] = 0x1e2c1001;                                                     /* 33 fmov s1, #0.5 */
+    w[n++] = 0x1e210800;                                                     /* 34 fmul s0, s0, s1 */
+    w[n++] = 0xf9400000u | ((ASPECT_TANF_SLOT / 8) << 10) | (16 << 5) | 16;  /* 35 ldr x16, [x16, #tanf] */
+    w[n++] = 0xd63f0200;                                                     /* 36 blr x16 */
+    w[n++] = adrp2;                                                          /* 37 adrp x16, <data page> */
+    w[n++] = 0xb9400000u | ((ASPECT_VERT_SLOT / 4) << 10) | (16 << 5) | 17;  /* 38 ldr w17, [x16, #k] */
+    w[n++] = 0x1e270221;                                                     /* 39 fmov s1, w17 */
+    w[n++] = 0x1e210800;                                                     /* 40 fmul s0, s0, s1 */
+    w[n++] = 0xf9400000u | ((ASPECT_ATANF_SLOT / 8) << 10) | (16 << 5) | 16; /* 41 ldr x16, [x16, #atanf] */
+    w[n++] = 0xd63f0200;                                                     /* 42 blr x16 */
+    w[n++] = 0x1e202800;                                                     /* 43 fadd s0, s0, s0 */
+    w[n++] = 0xbd000000u | ((QF / 4) << 10) | (31 << 5) | 0;                 /* 44 str s0, [sp, #s<f>]: the wider fovy */
+    for (uint32_t i = 0; i < 32; i += 2) w[n++] = 0xad400000u | (((160 + 16 * i) / 16) << 15) | ((i + 1) << 10) | (31 << 5) | i;   /* 45 ldp q<i>, q<i+1> */
+    w[n++] = 0xa9400000u | (18u << 15) | (16 << 10) | (31 << 5) | 30;        /* 61 ldp x30, x16, [sp, #144] */
+    w[n++] = 0xd51b4210;                                                     /* 62 msr nzcv, x16 */
+#else
+#if defined(GAME_ALC)
+    w[n++] = 0x34000000u | ((45 - 31) << 5) | 17;                            /* 31 cbz w17, 45: no Vert+ */
+    w[n++] = 0xbd400000u | ((QF / 4) << 10) | (31 << 5) | 0;                 /* 32 ldr s0, [sp, #s<f>] */
+    w[n++] = 0x1e2c1001;                                                     /* 33 fmov s1, #0.5 */
+    w[n++] = 0x1e210800;                                                     /* 34 fmul s0, s0, s1 */
+    w[n++] = 0xf9400000u | ((ASPECT_TANF_SLOT / 8) << 10) | (16 << 5) | 16;  /* 35 ldr x16, [x16, #tanf] */
+    w[n++] = 0xd63f0200;                                                     /* 36 blr x16 */
+    w[n++] = adrp2;                                                          /* 37 adrp x16, <data page> */
+    w[n++] = 0xb9400000u | ((ASPECT_VERT_SLOT / 4) << 10) | (16 << 5) | 17;  /* 38 ldr w17, [x16, #k] */
+    w[n++] = 0x1e270221;                                                     /* 39 fmov s1, w17 */
+    w[n++] = 0x1e210800;                                                     /* 40 fmul s0, s0, s1 */
+    w[n++] = 0xf9400000u | ((ASPECT_ATANF_SLOT / 8) << 10) | (16 << 5) | 16; /* 41 ldr x16, [x16, #atanf] */
+    w[n++] = 0xd63f0200;                                                     /* 42 blr x16 */
+    w[n++] = 0x1e202800;                                                     /* 43 fadd s0, s0, s0 */
+    w[n++] = 0xbd000000u | ((QF / 4) << 10) | (31 << 5) | 0;                 /* 44 str s0, [sp, #s<f>]: the wider fovy */
+    for (uint32_t i = 0; i < 32; i += 2) w[n++] = 0xad400000u | (((160 + 16 * i) / 16) << 15) | ((i + 1) << 10) | (31 << 5) | i;   /* 45 ldp q<i>, q<i+1> */
+    w[n++] = 0xa9400000u | (18u << 15) | (16 << 10) | (31 << 5) | 30;        /* 61 ldp x30, x16, [sp, #144] */
+    w[n++] = 0xd51b4210;                                                     /* 62 msr nzcv, x16 */
+#else
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    w[n++] = 0x34000000u | ((45 - 31) << 5) | 17;                            /* 31 cbz w17, 45: no Vert+ */
+    w[n++] = 0xbd400000u | ((QF / 4) << 10) | (31 << 5) | 0;                 /* 32 ldr s0, [sp, #s<f>] */
+    w[n++] = 0x1e2c1001;                                                     /* 33 fmov s1, #0.5 */
+    w[n++] = 0x1e210800;                                                     /* 34 fmul s0, s0, s1 */
+    w[n++] = 0xf9400000u | ((ASPECT_TANF_SLOT / 8) << 10) | (16 << 5) | 16;  /* 35 ldr x16, [x16, #tanf] */
+    w[n++] = 0xd63f0200;                                                     /* 36 blr x16 */
+    w[n++] = adrp2;                                                          /* 37 adrp x16, <data page> */
+    w[n++] = 0xb9400000u | ((ASPECT_VERT_SLOT / 4) << 10) | (16 << 5) | 17;  /* 38 ldr w17, [x16, #k] */
+    w[n++] = 0x1e270221;                                                     /* 39 fmov s1, w17 */
+    w[n++] = 0x1e210800;                                                     /* 40 fmul s0, s0, s1 */
+    w[n++] = 0xf9400000u | ((ASPECT_ATANF_SLOT / 8) << 10) | (16 << 5) | 16; /* 41 ldr x16, [x16, #atanf] */
+    w[n++] = 0xd63f0200;                                                     /* 42 blr x16 */
+    w[n++] = 0x1e202800;                                                     /* 43 fadd s0, s0, s0 */
+    w[n++] = 0xbd000000u | ((QF / 4) << 10) | (31 << 5) | 0;                 /* 44 str s0, [sp, #s<f>]: the wider fovy */
+    for (uint32_t i = 0; i < 32; i += 2) w[n++] = 0xad400000u | (((160 + 16 * i) / 16) << 15) | ((i + 1) << 10) | (31 << 5) | i;   /* 45 ldp q<i>, q<i+1> */
+    w[n++] = 0xa9400000u | (18u << 15) | (16 << 10) | (31 << 5) | 30;        /* 61 ldp x30, x16, [sp, #144] */
+    w[n++] = 0xd51b4210;                                                     /* 62 msr nzcv, x16 */
+#else
     w[n++] = 0x34000000u | ((47 - 31) << 5) | 17;                            /* 31 cbz w17, 47: no Vert+ */
     w[n++] = 0x1e270228;                                                     /* 32 fmov s8, w17: k (tanf keeps d8) */
     w[n++] = 0x36000000u | (31u << 19) | ((36 - 33) << 5) | 17;              /* 33 tbz w17, #31, 36: k > 0, a factor */
@@ -163,10 +490,45 @@ static inline const char *aspect_vstub(uint32_t ins, uint64_t s, uint64_t site, 
     for (uint32_t i = 0; i < 32; i += 2) w[n++] = 0xad400000u | (((160 + 16 * i) / 16) << 15) | ((i + 1) << 10) | (31 << 5) | i;   /* 47 ldp q<i>, q<i+1> */
     w[n++] = 0xa9400000u | (18u << 15) | (16 << 10) | (31 << 5) | 30;        /* 63 ldp x30, x16, [sp, #144] */
     w[n++] = 0xd51b4210;                                                     /* 64 msr nzcv, x16 */
+#endif
+#endif
+#endif
+#endif
+#endif
     for (uint32_t i = 0; i < 18; i += 2) w[n++] = 0xa9400000u | (i << 15) | ((i + 1) << 10) | (31 << 5) | i;   /* ldp x<i>, x<i+1> */
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+    w[n++] = 0x910a83ff;                                                     /* 72 add sp, sp, #672 */
+    w[n++] = back;                                                           /* 73 b <after the load> */
+    if (n != 74) return "aspect patch: Vert+ stub size";
+#else
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    w[n++] = 0x910a83ff;                                                     /* 72 add sp, sp, #672 */
+    w[n++] = back;                                                           /* 73 b <after the load> */
+    if (n != 74) return "aspect patch: Vert+ stub size";
+#else
+#if defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+    w[n++] = 0x910a83ff;                                                     /* 72 add sp, sp, #672 */
+    w[n++] = back;                                                           /* 73 b <after the load> */
+    if (n != 74) return "aspect patch: Vert+ stub size";
+#else
+#if defined(GAME_ALC)
+    w[n++] = 0x910a83ff;                                                     /* 72 add sp, sp, #672 */
+    w[n++] = back;                                                           /* 73 b <after the load> */
+    if (n != 74) return "aspect patch: Vert+ stub size";
+#else
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    w[n++] = 0x910a83ff;                                                     /* 72 add sp, sp, #672 */
+    w[n++] = back;                                                           /* 73 b <after the load> */
+    if (n != 74) return "aspect patch: Vert+ stub size";
+#else
     w[n++] = 0x910a83ff;                                                     /* 74 add sp, sp, #672 */
     w[n++] = back;                                                           /* 75 b <after the load> */
     if (n != 76) return "aspect patch: Vert+ stub size";
+#endif
+#endif
+#endif
+#endif
+#endif
     memcpy(out, w, sizeof w);
     return NULL;
 }

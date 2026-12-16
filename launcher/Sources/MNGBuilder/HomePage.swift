@@ -142,8 +142,13 @@ struct HomePage: View {
                         CoverFlowTrace.note("test step: middle case " + chosen)
                     }
                 }
-                // nothing under the stage: no name nor platforms (user 2026-11-19: "去掉 下面这个说明"), no add button
-                // ("这个按钮 去掉 不是盒子里的": the opened case has its own)
+                // the middle case's name under the stage, as the iPod writes it under the cover, back where it was until
+                // 2026-11-19 (user 2026-12-11: "游戏名称 放下面 原来的地方 显示switch1 或者 2": the band says Switch 1 or 2,
+                // CaseHeader); no platforms (2026-11-19: "去掉 下面这个说明"), no add button ("这个按钮 去掉 不是盒子里的":
+                // the opened case has its own)
+                Text(T.gameName(selected)).font(.title2.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity)
                 if let error = model.installedError {
                     Label(T.appsScanFailed(error), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                         .textSelection(.enabled)
@@ -535,8 +540,14 @@ struct GameActions: View {
                 let busy = model.phase == .building || model.phase == .cancelling
                 switch app.kind {
                 case "express", "fast":
-                    Button { model.update(app) } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
-                        .buttonStyle(.borderedProminent).disabled(busy)
+                    // blue only when it brings something new (user 2026-12-08: "极速更新 这个按钮 总是蓝色，要求 只有需要更新的时候
+                    // 显示蓝色 比如 laungcher 更新了"): an App built from this Launcher's source has a plain button, still usable
+                    let update = Button { model.update(app) } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
+                    if app.current == true {
+                        update.buttonStyle(.bordered).disabled(busy)
+                    } else {
+                        update.buttonStyle(.borderedProminent).disabled(busy)
+                    }
                 case "full":
                     Button { if let g = app.game { model.buildGame(g) } } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
                         .buttonStyle(.borderedProminent).disabled(busy)

@@ -4,6 +4,9 @@ import os
 import subprocess
 import tempfile
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
@@ -27,7 +30,7 @@ class PseudoDeviceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source, binary = Path(tmp) / "probe.c", Path(tmp) / "probe"
             source.write_text(HARNESS)
-            subprocess.run(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+            subprocess.run(["xcrun", "clang", *game_define("xcx"), "-std=c11", "-Wall", "-Wextra", "-Werror",
                             "-Wno-deprecated-declarations", "-I", str(ROOT / "runtime"), str(source),
                             str(ROOT / "runtime/pseudo_device.c"), str(ROOT / "runtime/account.c"),
                             "-o", str(binary)], check=True)

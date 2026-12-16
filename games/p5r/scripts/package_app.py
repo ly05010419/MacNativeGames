@@ -8,6 +8,12 @@ then signed ad hoc with its bundle ID as the designated requirement and asked --
 tools/port_app/bundle.py (as games/mj2013/scripts/package_app.py and games/eow/scripts/package_app.py); what the app
 carries and how it is checked are this file's.
 
+As Tears of the Kingdom's app (build_app.data_bundle; user 2026-12-09: "统一 以后 不要问我 必须和 塞尔达 统一！！！"), the
+RomFS image is a signed bundle of its own, Contents/Helpers/GameData-<version>.bundle, signed once in the work folder and
+kept while the image is the same, opened through the link romfs/romfs.bin (tools/port_app/game_data.py). The app is
+signed without --deep, which would sign that bundle again (it has no other nested code: the runtime and its tools are
+in Resources/game/build), and checked without it (bundle.VERIFY), so a packaging does not hash the image for the seal.
+
     python3 scripts/package_app.py --work <work> --output "<folder>/Persona 5 Royal.app" [--icon <AppIcon.icns or image>]
            [--record-work <work>]"""
 import argparse
@@ -22,13 +28,13 @@ GAME = Path(__file__).resolve().parents[1]
 REPO = GAME.parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
-from tools.port_app import bundle  # noqa: E402
+from tools.port_app import bundle, game_data  # noqa: E402
 EXPECTED = json.loads((GAME / 'assets/expected-1.0.2.json').read_text())
 BUNDLE_ID = 'org.macnativegames.p5r'   # runtime/game_info.plist
 EXECUTABLE = 'P5R'                     # Contents/MacOS: the player's data folder name (runtime/game_version.h GAME_FOLDER)
 NAME = DISPLAY_NAME = 'Persona 5 Royal'
 VERSION = EXPECTED['version']
-ROMFS_FILES = ('index.json', 'runtime-index.bin', 'romfs.bin')
+ROMFS_FILES = ('index.json', 'runtime-index.bin')   # beside the image, which is in the GameData bundle (assemble)
 
 
 def require(condition, message):
@@ -59,10 +65,12 @@ def verify(work):
         require(path.is_file() and sha256(path) == want, f'unverified rewrite: {path} (run make prepare)')
     files['modules'] = modules
     romfs = work / 'extracted/local/romfs'
-    for name in ROMFS_FILES:
+    for name in (*ROMFS_FILES, 'romfs.bin'):
         require((romfs / name).is_file(), f'RomFS {name} missing: {romfs} (run make prepare)')
     require((romfs / 'romfs.bin').stat().st_size > 1 << 30, f'RomFS image too small: {romfs / "romfs.bin"}')
     files['romfs'] = romfs
+    # the SHA-256 the runtime checks the image against (prepare_runtime.py romfs_config: its index's)
+    files['romfs_sha256'] = game_data.index_sha256(romfs)
     return files
 
 
@@ -74,13 +82,13 @@ def package(work, output, icon=None, record=None):
     if icon is None and (work / 'build/AppIcon.icns').is_file():
         icon = work / 'build/AppIcon.icns'
     with bundle.staged(output) as stage:   # assembled beside the output, which it replaces only when complete
-        assemble(stage, files, icon, record)
+        assemble(stage, files, icon, record, work)
     bundle.register(output)
     print(f'Packaged: {output}')
     return output
 
 
-def assemble(stage, files, icon, record):
+def assemble(stage, files, icon, record, work):
     """The bundle at stage, signed, verified and asked --check."""
     contents, macos = stage / 'Contents', stage / 'Contents/MacOS'
     game = contents / 'Resources/game'
@@ -91,6 +99,10 @@ def assemble(stage, files, icon, record):
     bundle.clone_tree(files['modules'], game / 'rewritten/local')
     for name in ROMFS_FILES:
         bundle.clone_file(files['romfs'] / name, game / 'romfs' / name)
+    # The image in a signed bundle of its own, opened through romfs/romfs.bin (tools/port_app/game_data.py)
+    helper = game_data.data_bundle(files['romfs'] / 'romfs.bin', files['romfs_sha256'], work / 'build/data-bundles',
+                                   VERSION, BUNDLE_ID, work / 'logs')
+    game_data.place(helper, stage, game / 'romfs/romfs.bin')
     (game / 'fonts').mkdir(parents=True)   # the game asks for no system font
     bundle.compile_launcher(GAME / 'app/launcher.c', macos / EXECUTABLE)
     icon_file = bundle.icon(icon, contents / 'Resources', 'AppIcon')
@@ -98,7 +110,7 @@ def assemble(stage, files, icon, record):
                               version=VERSION, build='1', minimum_system=bundle.deployment_target(), icon_file=icon_file)
     commit = bundle.source_commit(REPO)
     bundle.write_info(stage, {**info, **({'MNGSourceCommit': commit} if commit else {}), **(record or {})})
-    bundle.sign(stage, BUNDLE_ID, deep=True)
+    bundle.sign(stage, BUNDLE_ID, deep=False)   # the GameData bundle keeps its own signature (build_app.sign_app)
     bundle.verify_signature(stage)
     bundle.check_launcher(macos / EXECUTABLE)
 

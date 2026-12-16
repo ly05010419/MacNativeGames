@@ -1,15 +1,28 @@
 #pragma once
+#if defined(GAME_PSV)
+/* memory pools sorted by guest address.
+   The world scene keeps about 3,200 pools alive, and the replay resolves several dozen buffer addresses per draw
+   (vertex / index / uniform / storage bindings). A linear scan of all pools for each of them was the largest part of
+   the ~87k instructions per draw. Lookups are now a binary search on the range start plus a backwards walk that is
+   bounded by a running maximum of the range ends, so a pool nested inside or overlapping another is still found.
+   Not thread-safe: the caller holds the pool mutex for every call. */
+#else
 /* TOTK: memory pools sorted by guest address.
    The world scene keeps about 3,200 pools alive, and the replay resolves several dozen buffer addresses per draw
    (vertex / index / uniform / storage bindings). A linear scan of all pools for each of them was the largest part of
    the ~87k instructions per draw. Lookups are now a binary search on the range start plus a backwards walk that is
    bounded by a running maximum of the range ends, so a pool nested inside or overlapping another is still found.
    Not thread-safe: the caller holds the pool mutex for every call. */
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(GAME_PLA)
+typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res, failed; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res); failed: zero-copy buffer refused, do not retry
+#else
 typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res)
+#endif
 typedef struct { pidx_ent *e; uintptr_t *maxhi; int n, cap; } pidx;   // maxhi[i] = largest hi among e[0..i]
 
 static inline void pidx_fix_maxhi(pidx *x, int from) {

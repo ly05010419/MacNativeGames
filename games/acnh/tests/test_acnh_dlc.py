@@ -10,6 +10,9 @@ import unittest
 from unittest.mock import patch
 
 from games.acnh.tools import prepare_dlc
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 
@@ -115,7 +118,7 @@ int main(int argc,char **argv) {
                 f'static const DlcImage dlc_images[]={{{{300,"first",5,"{sha1}",first,1}},{{1000,"second",5,"{sha2}",second,1}}}};\n')
             probe, binary = root / 'probe.c', root / 'probe'
             probe.write_text(source)
-            build = subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
+            build = subprocess.run(['xcrun', 'clang', *game_define('acnh'), '-std=c11', '-Wall', '-Wextra', '-Werror',
                 '-Wno-deprecated-declarations', '-I', str(root), '-I', str(GAME / 'runtime'),
                 str(probe), str(GAME / 'runtime/dlc.c'), '-o', str(binary)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
@@ -161,7 +164,7 @@ int main(void) {
             root = Path(temporary); probe = root / 'empty.c'; binary = root / 'empty'
             probe.write_text(source)
             (root / 'dlc_config.h').write_text('#define ACNH_DLC_COUNT 0\n#define ACNH_DLC_MARKER "MNG_ACNH_DLC:none"\n')
-            build = subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
+            build = subprocess.run(['xcrun', 'clang', *game_define('acnh'), '-std=c11', '-Wall', '-Wextra', '-Werror',
                 '-Wno-deprecated-declarations', '-I', str(root), '-I', str(GAME / 'runtime'),
                 str(probe), str(GAME / 'runtime/dlc.c'), '-o', str(binary)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)

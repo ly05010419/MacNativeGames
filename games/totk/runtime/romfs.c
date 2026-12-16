@@ -1,10 +1,14 @@
 /* Read-only game RomFS, backed by the player's fully IVFC-verified image. */
 #include "runtime.h"
+#include "handle_close.h"   /* the closes of RomFS files (PR #2564) */
+#include "image_steady.h"   /* a file that changes while it is hashed */
 #include "totk_ui_lang.h"
 #include "game_data.h"
 #include "game_version.h"
 #include "fs_host.h"
 #include "romfs_path.h"
+#include "romfs_mounts.h"
+#include "romfs_heap.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
 #include <fcntl.h>
@@ -69,10 +73,13 @@ static ssize_t src_pread(int fd,void *buf,size_t n,off_t off) {
  return pread(chunk_fds[c],buf,n,(off_t)o);
 }
 static const uint8_t *image_map;
-static char mount_name[32];
+/* The names the game mounted the RomFS under (nn::fs::MountRom, romfs_mounts.h): Horizon mounts the same RomFS under each. */
+static RomfsMounts rom_mounts;
+static pthread_rwlock_t rom_mounts_lock=PTHREAD_RWLOCK_INITIALIZER;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t read_calls,read_bytes,read_ns,read_prepare_ns,read_report_ns;
 static uint64_t handles[NH]; /* file index + 1; 0 is free */
+static uint64_t handle_last[NH],handle_closer[NH]; /* a free slot: the file index + 1 it last held and the thread that closed it (handle_close.h) */
 /* Overlays: files listed in a directory's manifest.tsv are served in place of the originals. Each line names a RomFS
    path, the overlay's size and SHA-256 and the original's SHA-256; a missing path, a size or hash mismatch or a changed
    original stops the start. The directories, in this order: the build's patches (scripts/make_romfs_patches.py;
@@ -179,9 +186,11 @@ static void verify_image(int fd,const char *dir) {
  if(proof_fd>=0){struct stat ps;int ok=fstat(proof_fd,&ps)==0&&S_ISREG(ps.st_mode)&&ps.st_size==sizeof(saved)&&read(proof_fd,&saved,sizeof(saved))==sizeof(saved);close(proof_fd);
   if(ok&&!force&&proof_equal(&saved,&want)){fprintf(stderr,"[totk] RomFS unchanged; reused full SHA256 verification record (%llu bytes)\n",(unsigned long long)want.size);runtime_boot_progress(TOTK_UI("游戏资源校验记录有效","Game data verification record is valid"),want.size,want.size);return;}}
  fprintf(stderr,"[totk] verifying local RomFS SHA256 (%llu bytes)%s\n",(unsigned long long)want.size,force?" [forced]":"");
- runtime_boot_progress(TOTK_UI("校验游戏资源","Verifying game data"),0,want.size);sha_fd(fd,ROMFS_IMAGE_SHA256,want.size,TOTK_UI("校验游戏资源","Verifying game data"));
- need(fstat(fd,&after)==0,"RomFS image stat after hash");
- RomfsProof finished=proof_for(&after);need(proof_equal(&want,&finished),"RomFS changed during verification");
+ for(int pass=1,steady=0;!steady;pass++){
+  runtime_boot_progress(TOTK_UI("校验游戏资源","Verifying game data"),0,want.size);sha_fd(fd,ROMFS_IMAGE_SHA256,want.size,TOTK_UI("校验游戏资源","Verifying game data"));
+  need(fstat(fd,&after)==0,"RomFS image stat after hash");
+  steady=image_steady("RomFS",&before,&after,pass);need(steady>=0,"RomFS changed during verification");
+  before=after;want=proof_for(&after);}
  if(snprintf(tmp,sizeof(tmp),"%s/.romfs-verified-v1.%ld.tmp",dir,(long)getpid())>=(int)sizeof(tmp))return;
  int out=open(tmp,O_WRONLY|O_CREAT|O_EXCL,0600);
  if(out>=0){ssize_t n=write(out,&want,sizeof(want));int ok=n==sizeof(want)&&fsync(out)==0;close(out);
@@ -312,16 +321,23 @@ static int folder_exists(const char *folder) {
 static uint32_t overlay_slot(uint64_t i) {size_t lo=0,hi=noverlay;while(lo<hi){size_t m=lo+(hi-lo)/2;if(overlays[m].index<i)lo=m+1;else hi=m;}return lo<noverlay&&overlays[lo].index==i?(uint32_t)(lo+1):0;}
 /* TOTK_ROMFS_PATCHES (default extracted/<version>/romfs-patches; 0 = none); with a true-2K output bigger than 1920x1080
    also <TOTK_ROMFS_PATCHES_OUT, default extracted/<version>/romfs-patches-out>/<w>x<h> (the HeapDef sizes,
-   scripts/make_output_res_overlay.py); then the player's mods in TOTK_ROMFS_MODS (0 = none). */
+   scripts/make_output_res_overlay.py); then the player's mods in TOTK_ROMFS_MODS (0 = none). When the mods change the heap
+   table, their own tables (<mods>/.heap, romfs_heap.h) take the place of the app's: of its output overlay of the player's
+   size, or of the game's table when no output overlay applies (#2551). */
 static void overlay_init(void) {
  int texture=runtime_texture_pack_active();
+ const char *mods=getenv("TOTK_ROMFS_MODS");char heap[4096];int heapmods=romfs_heap_mods(mods,heap,sizeof heap);
+ if(texture&&heapmods){fprintf(stderr,"[totk] RomFS overlay: the texture pack %s and the mods in %s both change the heap table; switch one of them off\n",texture_pack_dir,mods);
+  runtime_fail("the texture pack and the mods both change the heap table (see the line above)");}
  if(texture){char m[4200];snprintf(m,sizeof m,"%s/manifest.tsv",texture_pack_dir);need(!access(m,R_OK),"installed texture pack manifest missing (reconnect its disk or disable the pack)");
   overlay_load(texture_pack_dir,1,0);
   fprintf(stderr,"[totk] texture pack enabled: %s (8 GB memory layout)\n",texture_pack_dir);}
  const char *dir=getenv("TOTK_ROMFS_PATCHES");if(!dir||strcmp(dir,"0"))overlay_load(dir?dir:"extracted/" TOTK_GAME_DIR "/romfs-patches",0,0);
  /* A scene bigger than 1600x900 (TOTK_RENDER_RES, 1.4.3) grows the same heaps: its overlay is <w>x<h>-scene-<sw>x<sh>. */
- /* Breath of the Wild has no HeapDef: its heaps are patched in the code (game_patches_botw.c patch_output_res). */
-#ifdef GAME_BOTW
+ /* Breath of the Wild has no HeapDef: its heaps are patched in the code (game_patches_botw.c patch_output_res).
+    Pokopia neither: its GPU buffer heap is sized in its graphics manager's creation argument (game_patches_ns2.c
+    runtime_pokopia_memcpy, ns2_resolution.h pokopia_buffer_heap_bytes). */
+#if defined(GAME_BOTW) || defined(GAME_POKOPIA)
  unsigned w=1920,h=1080,sw,sh;if(0){
 #else
  unsigned w=1920,h=1080,sw,sh;if(runtime_output_res_extra_bytes()){
@@ -334,9 +350,16 @@ static void overlay_init(void) {
   char m[4200];snprintf(m,sizeof(m),"%s/manifest.tsv",d);
   if(access(m,R_OK)){fprintf(stderr,"[totk] RomFS overlay %s missing: make it with\n  .venv/bin/python scripts/make_output_res_overlay.py %ux%u%s%s --version " TOTK_GAME_DIR "%s%s\n",d,w,h,*scene?" --scene ":"",*scene?scene+7:"",out?" --output-root ":"",out?out:"");
    runtime_fail("HeapDef overlay for this output / scene size missing (see the line above)");}
-  overlay_load(d,1,0);}
+  if(heapmods){char mine[4200];need(snprintf(mine,sizeof mine,"%s/romfs-patches-out/%ux%u%s",heap,w,h,scene)<(int)sizeof mine,"RomFS output overlay path");
+   int why=romfs_heap_mode(mine,d);   /* made from the app's overlay of this size, as it is now */
+   if(why){fprintf(stderr,"[totk] RomFS overlay: the mods in %s change the heap table, and their table for %ux%u%s %s; apply the mods again (MNG Launcher's Mods page, or scripts/make_mod_manifest.py <the mods folder> --app <this app>)\n",mods,w,h,scene,why==ROMFS_HEAP_MISSING?"is missing":"was made for another build of this app");
+    runtime_fail(why==ROMFS_HEAP_MISSING?"the mods' heap table for this output / scene size is missing (apply the mods again; see the line above)":"the mods' heap table was made for another build of this app (apply the mods again; see the line above)");}
+   fprintf(stderr,"[totk] RomFS overlay: the mods' heap table for %ux%u%s takes the place of the app's (%s)\n",w,h,scene,mine);
+   overlay_load(mine,1,0);}
+  else overlay_load(d,1,0);}
  else if(texture){char d[4200];snprintf(d,sizeof d,"%s/heap-default",texture_pack_dir);overlay_load(d,1,0);}
- const char *mods=getenv("TOTK_ROMFS_MODS");if(mods&&*mods&&strcmp(mods,"0"))overlay_load(mods,0,1);
+ else if(heapmods){char d[4200];snprintf(d,sizeof d,"%s/heap-default",heap);fprintf(stderr,"[totk] RomFS overlay: the mods' heap table takes the place of the game's (%s)\n",d);overlay_load(d,1,0);}
+ if(mods&&*mods&&strcmp(mods,"0"))overlay_load(mods,0,1);
  added_init();
  if(noverlay)qsort(overlays,noverlay,sizeof(*overlays),overlay_order);
  for(size_t k=1;k<noverlay;k++)if(overlays[k].index==overlays[k-1].index){
@@ -373,17 +396,30 @@ void runtime_fs_init(void) {
 }
 static int path_ok(const char *p) {return romfs_path_valid_relative(p);}
 static const char *rom_path(const char *path) {
- return romfs_path_relative(mount_name,path);
+ pthread_rwlock_rdlock(&rom_mounts_lock);const char *p=romfs_mounts_relative(&rom_mounts,path);pthread_rwlock_unlock(&rom_mounts_lock);
+ return p;
 }
 static uint64_t lower(const char *name) {uint64_t lo=0,hi=file_count;while(lo<hi){uint64_t m=lo+(hi-lo)/2;if(strcmp(entry_name(entry(m)),name)<0)lo=m+1;else hi=m;}return lo;}
+/* folder: the only folder of the RomFS this name shows, NULL for all of it (romfs_mounts.h). */
+static unsigned mount_folder(const char *name,const char *folder) {
+ runtime_fs_init();if(!name||!path_ok(name)||strlen(name)>=ROMFS_MOUNT_NAME_SIZE||strchr(name,'/')||strchr(name,':'))return INVALID;
+ pthread_rwlock_wrlock(&rom_mounts_lock);int added=romfs_mounts_add_folder(&rom_mounts,name,folder),names=romfs_mounts_count(&rom_mounts);pthread_rwlock_unlock(&rom_mounts_lock);
+ if(added<0){fprintf(stderr,"[totk] fs mount %s: the RomFS is already mounted under %d names\n",name,names);runtime_fail("too many RomFS mount names");}
+ if(added)fprintf(stderr,"[totk] fs mount %s: -> the application's RomFS%s%s (%d name%s)\n",name,folder?", its folder ":"",folder?folder:"",names,names>1?"s":"");
+ return 0;
+}
 static unsigned mount_rom(const char *name,void *cache,uint64_t size) {
- (void)cache;(void)size;runtime_fs_init();if(!name||!path_ok(name)||strlen(name)>=sizeof(mount_name)||strchr(name,'/')||strchr(name,':'))return INVALID;
- if(*mount_name&&strcmp(name,mount_name))runtime_fail("second RomFS mount not implemented");strcpy(mount_name,name);return 0;
+ (void)cache;(void)size;
+#ifdef GAME_ROMFS_OWN_FOLDER   /* Breath of the Wild NS2: its own program's RomFS is that folder; the rest is program index 0's (mount_rom_index) */
+ return mount_folder(name,GAME_ROMFS_OWN_FOLDER);
+#else
+ return mount_folder(name,NULL);
+#endif
 }
 static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 0;}
 /* SDK 20's forms (Pokemon Pokopia): MountRom without a cache, and with a program index (0: the application's own RomFS). */
 static unsigned mount_rom_nocache(const char *name) {return mount_rom(name,NULL,0);}
-static unsigned mount_rom_index(const char *name,int index,void *cache,uint64_t size) {if(index)runtime_fail("MountRom of another program index not implemented");return mount_rom(name,cache,size);}
+static unsigned mount_rom_index(const char *name,int index,void *cache,uint64_t size) {if(index)runtime_fail("MountRom of another program index not implemented");(void)cache;(void)size;return mount_folder(name,NULL);}
 static unsigned cache_size_index(uint64_t *out,int index) {(void)index;return cache_size(out);}
 /* TOTK_FS_LOG=1: log every RomFS open with the time since start (shows how far the game gets without a picture). */
 static void fs_log(const char *what,const char *path){static int on=-1;static uint64_t t0;if(on<0){on=getenv("TOTK_FS_LOG")!=NULL;t0=runtime_now_ns();}if(on)fprintf(stderr,"[totk-fs] %8.3f %s %s\n",(runtime_now_ns()-t0)/1e9,what,path);}
@@ -420,12 +456,24 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {   /* the check and the release under one lock (PR #2564, handle_close.h) */
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
- char dir[4096];if(snprintf(dir,sizeof(dir),"%s/",p)>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
+ char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
 }
-int runtime_romfs_owns(const char *path) {size_t n=strlen(mount_name);return n&&path&&!strncmp(path,mount_name,n)&&path[n]==':';}
+int runtime_romfs_owns(const char *path) {pthread_rwlock_rdlock(&rom_mounts_lock);int own=romfs_mounts_owns(&rom_mounts,path);pthread_rwlock_unlock(&rom_mounts_lock);return own;}
+/* nn::fs::Unmount of a name the RomFS is mounted under (fs_host.c): that name goes, the others stay; open files stay open. */
+int runtime_romfs_unmount(const char *name) {
+ pthread_rwlock_wrlock(&rom_mounts_lock);int gone=romfs_mounts_remove(&rom_mounts,name),names=romfs_mounts_count(&rom_mounts);pthread_rwlock_unlock(&rom_mounts_lock);
+ if(gone)fprintf(stderr,"[totk] fs unmount %s: the RomFS stays under %d other name%s\n",name,names,names==1?"":"s");
+ return gone;
+}
 int runtime_romfs_handle(uint64_t h) {return h>0x100000000ULL&&h<0x100000000ULL+NH;}
 unsigned runtime_romfs_read_options(uint64_t *out,uint64_t h,int64_t off,void *buf,uint64_t size) {return runtime_romfs_read(out,h,off,buf,size);}
 void *runtime_fs_override(const char *name) {
@@ -435,7 +483,7 @@ void *runtime_fs_override(const char *name) {
  for(size_t i=0;i<sizeof(map)/sizeof(map[0]);i++)if(!strcmp(name,map[i].name))return map[i].fn;return runtime_fs_host_override(name);
 }
 void runtime_fs_probe(void) {
- runtime_fs_init();need(mount_rom("rom",NULL,0)==0,"mount RomFS");unsigned count=0;uint8_t buffer[257];uint64_t sum=0;
+ runtime_fs_init();need(mount_folder("rom",NULL)==0,"mount RomFS");unsigned count=0;uint8_t buffer[257];uint64_t sum=0;
  /* Audio stream paths include an extra slash after the mount root. Verify
     actual resource lookup and bytes, while still rejecting path traversal. */
  {

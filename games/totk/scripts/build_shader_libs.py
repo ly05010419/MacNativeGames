@@ -5,7 +5,8 @@ The runtime loads <folder of the game binary>/shader-libs/<SHA-256 of the MSL>.m
 shader's MSL when a draw first needs it (nvn_mtl.m shader_lib_prebuilt; build_app.py step_shader_libs does the same for
 the startup shaders it packs into the app, with the same compiler flags). After `seed-shaders` (scripts/ns2_shader_corpus.py)
 has translated every shader a Switch 2 game ships, this compiles all of them, so none is compiled while playing.
-Each library is named by its source, so a run reuses every one already built; a different compiler starts over.
+Each library is named by its source, so a run reuses every one already built, also one another Metal compiler built
+(build_app.shader_libs_restart: only other compile options start over).
 
   build_shader_libs.py --cache <translation cache (TOTK_SHADER_CACHE)> --out <folder of the game binary>/shader-libs
 """
@@ -20,7 +21,7 @@ import sys
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
-from build_app import METAL_FLAGS, metal_compiler, metal_flags   # noqa: E402
+from build_app import METAL_FLAGS, metal_compiler, metal_flags, shader_libs_restart   # noqa: E402
 
 
 def main():
@@ -38,8 +39,12 @@ def main():
         sys.exit(f'[RED] {a.cache}: no translated shaders (*_b.metal)')
     identity = ' '.join([compiler, *METAL_FLAGS])
     stamp = a.out/'compiler.txt'
-    if stamp.is_file() and stamp.read_text() != identity:
+    restart = shader_libs_restart(stamp, METAL_FLAGS)
+    if restart:
+        print(f'compiling every shader again: {restart}', flush=True)
         shutil.rmtree(a.out)
+    elif stamp.is_file() and stamp.read_text() != identity:
+        print(f'another Metal compiler ({compiler}): the libraries already compiled are kept', flush=True)
     a.out.mkdir(parents=True, exist_ok=True)
     stamp.write_text(identity)
     todo = {}

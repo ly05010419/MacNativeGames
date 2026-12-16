@@ -13,7 +13,7 @@
 #include "audio_mixer.h"
 #include "audio_reverb.h"
 #include "audio_effects.h"
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 #include "audio_ramp.h"
 #endif
 #include <AudioToolbox/AudioToolbox.h>
@@ -52,7 +52,7 @@ typedef struct Mixer {
     FILE *capture;float *capture_buf;uint64_t capture_frames,capture_limit,capture_skip;
     pthread_t capture_thread;pthread_mutex_t capture_lock;pthread_cond_t capture_cond;
     int capture_started,capture_done,capture_closing,capture_worker;
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     int ramp; float (*prev_mix)[24], *depop;   /* volume ramps and depop (voice_ramp_mix); TOTK_AUDIO_RAMP=0 turns them off */
 #endif
 } Mixer;
@@ -156,6 +156,7 @@ static void report_once(Mixer *m, unsigned bit, const char *msg, int value) {
    memory: filesystem writes and close/flush belong to this worker. */
 static void *capture_write(void *ctx) {
     Mixer *m=ctx;
+    pthread_setname_np("audio-capture");   /* flag thread_cpu reports it by this name */
     pthread_mutex_lock(&m->capture_lock);
     while(!m->capture_done && !m->capture_closing)pthread_cond_wait(&m->capture_cond,&m->capture_lock);
     uint64_t n=m->capture_frames;
@@ -388,7 +389,7 @@ void audio_mixer_open(AudioRenderer *r) {
         m->capture_worker=1;
         fprintf(stderr,"[totk-audio] diagnostic capture armed: %d Hz %s float32, 30 seconds after %lu-second delay from first nonzero frame\n",r->param.sample_rate,m->channels==6?"5.1":"stereo",seconds);
     }else fprintf(stderr,"[totk-audio] diagnostic capture unavailable (file exists or cannot be opened)\n");}
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     { const char *e=getenv("TOTK_AUDIO_RAMP"); m->ramp=!(e && !strcmp(e,"0"));
       m->prev_mix=calloc((size_t)r->param.voice_count*6,sizeof *m->prev_mix); m->depop=calloc((size_t)m->nbuf,sizeof(float));
       if(!m->prev_mix || !m->depop)runtime_fail("audio ramp tables");
@@ -417,7 +418,7 @@ void audio_mixer_close(AudioRenderer *r) {
     }
     for (int i = 0; i < m->nsplit; i++) free(m->split[i].ids);
     for (int i = 0; i < r->param.effect_count; i++) { audio_reverb_free(m->effect[i].reverb); audio_effect_free(m->effect[i].dsp); free(m->effect[i].delay); }
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     free(m->prev_mix);free(m->depop);
 #endif
     free(m->sink_address);free(m->sink_size);free(m->sink_offset);free(m->sink_old);free(m->sink_written);
@@ -618,7 +619,7 @@ static void accumulate(Mixer *m, int buffer, const float *src, float vol, int fr
     if (vol == 0 || buffer < 0 || buffer >= m->nbuf) return;
     float *d = mixbuf(m, buffer); for (int k = 0; k < frames; k++) d[k] += src[k] * vol;
 }
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* The DSP never applies a new volume as a step: Breath of the Wild changes voice and channel volumes from one 5-ms
    frame to the next (fades, ducking the music under a menu or a scene change) and stops voices in the middle of
    their sound, and a step on a loud sample is a click. As Ryujinx.Audio does it (CommandGenerator.GenerateVoice):
@@ -883,7 +884,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     float (*vs)[MAX_FRAME]=m->voice_scratch,*filtered=m->filter_scratch;
     for (int i = 0; i < r->param.voice_count; i++) {
         ServerVoice *v = &r->voices[i];
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
         const int fade_in = v->fade_in; v->fade_in = 0;   /* a tail was queued in this slot since the last frame */
         if (m->ramp && v->in.in_use) {
             if (!v->ramp_ready) {   /* new voice: no ramp from an older volume, unless it starts over a kept tail */
@@ -924,7 +925,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 for (int b = 0; b < r->mixes[d->dest].buffer_count && b < 24; b++) accumulate(m, m->offset[d->dest] + b, source, d->vol[b] * v->in.volume, frames);
             }
         } else if (mix_valid(r, v->in.mix_id)) {
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
             if (m->ramp) { voice_ramp_mix(r, v, vs, cc, frames); continue; }
 #endif
             for (int c = 0; c < cc; c++) {
@@ -940,7 +941,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     for (int i = 1; i < mc && n < 256; i++) if (r->mixes[i].in_use) { mix_depth(r, i, depth, visiting); order[n++] = i; }
     for (int a = 0; a < n; a++) for (int b = a + 1; b < n; b++) if (depth[order[b]] > depth[order[a]]) { int t = order[a]; order[a] = order[b]; order[b] = t; }
     for (int a = 0; a < n; a++) {
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
         if (m->ramp) mix_depop(r, order[a]);
 #endif
         mix_effects(r, order[a]);
@@ -958,7 +959,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 for (int b = 0; b < r->mixes[x->dest_mix_id].buffer_count && b < 24; b++) accumulate(m, m->offset[x->dest_mix_id] + b, mixbuf(m, src + c), x->mix[c][b] * x->volume, frames);
         }
     }
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     if (m->ramp && r->mixes[0].in_use) mix_depop(r, 0);
 #endif
     if (r->mixes[0].in_use) mix_effects(r, 0);
@@ -1006,8 +1007,23 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
       for (int k = 0; k < total_samples; k++) { double x = out[k];m->level_sum+=x*x;if(fabs(x)>m->level_peak)m->level_peak=fabs(x); }
       m->level_count+=(uint64_t)total_samples;m->level_frames+=(uint64_t)frames;
       if (m->level_frames >= (uint64_t)r->param.sample_rate * 5) {
+#if defined(GAME_FEFW)
+          unsigned nuse=0,nstart=0,nvalid=0,nvol=0;
+          for (int k = 0; k < r->param.voice_count; k++) {
+              const ServerVoice *v = &r->voices[k];
+              if (!v->in.in_use) continue;
+              nuse++;
+              if (v->state == SV_STARTED) nstart++;
+              for (int i = 0; i < 4; i++) if (v->valid[i]) nvalid++;
+              if (v->in.volume > 0.0001f) nvol++;
+          }
+          fprintf(stderr, "[totk-audio] output level: rms %.4f peak %.4f over %.1f s, underruns %llu, overruns %llu, missing frames %llu, backlog trims %llu (%llu frames), callback frames %llu / nonzero %llu, voices in_use=%u started=%u valid_buf=%u vol>0=%u\n", sqrt(m->level_sum/(double)m->level_count),m->level_peak,
+                  m->level_frames/(double)r->param.sample_rate,(unsigned long long)atomic_load(&m->underruns),(unsigned long long)atomic_load(&m->overruns),(unsigned long long)atomic_load(&m->missing_frames),(unsigned long long)atomic_load(&m->trims),(unsigned long long)atomic_load(&m->trimmed_frames),(unsigned long long)atomic_load(&m->callback_frames),(unsigned long long)atomic_load(&m->callback_nonzero),
+                  nuse,nstart,nvalid,nvol);
+#else
           fprintf(stderr, "[totk-audio] output level: rms %.4f peak %.4f over %.1f s, underruns %llu, overruns %llu, missing frames %llu, backlog trims %llu (%llu frames), callback frames %llu / nonzero %llu\n", sqrt(m->level_sum/(double)m->level_count),m->level_peak,
                   m->level_frames/(double)r->param.sample_rate,(unsigned long long)atomic_load(&m->underruns),(unsigned long long)atomic_load(&m->overruns),(unsigned long long)atomic_load(&m->missing_frames),(unsigned long long)atomic_load(&m->trims),(unsigned long long)atomic_load(&m->trimmed_frames),(unsigned long long)atomic_load(&m->callback_frames),(unsigned long long)atomic_load(&m->callback_nonzero));
+#endif
           m->level_sum=m->level_peak=0;m->level_count=m->level_frames=0;
       } }
     capture_copy(m,out,frames);
@@ -1044,15 +1060,36 @@ static IpcBuffer out_buffer(const IpcRequest *rq, int *pointer) {
 }
 void audio_device_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
     int pointer;
+#if defined(GAME_FEFW)
+    { static unsigned seen; if (seen < 24) { seen++; fprintf(stderr, "[totk-audio] IAudioDevice cmd %u (type %u, args %u bytes, %u copy in)\n", rq->cmd, rq->type, (unsigned)rq->data_size, rq->ncopy); } }
+#endif
     switch (rq->cmd) {
     case 0: case 6: { IpcBuffer b = out_buffer(rq, &pointer); int32_t n = b.size >= 0x100 ? 1 : 0; if (n) put_name(&b, rs, pointer); IPC_OUT(rs, n); return; }   /* ListAudioDeviceName(Auto) */
     case 1: case 7: device_volume = IPC_ARG(rq, float, 0); return;                                    /* SetAudioDeviceOutputVolume(Auto) */
     case 2: case 8: {float volume=atomic_load(&device_volume);IPC_OUT(rs,volume);return;}             /* GetAudioDeviceOutputVolume(Auto) */
+#if defined(GAME_FEFW)
+    case 3: case 10: case 16: { IpcBuffer b = out_buffer(rq, &pointer); put_name(&b, rs, pointer); return; }  /* GetActiveAudioDeviceName(Auto); 16 = GetActiveAudioOutputDeviceName [SDK 20 client, vtable slot 16] */
+#else
     case 3: case 10: { IpcBuffer b = out_buffer(rq, &pointer); put_name(&b, rs, pointer); return; }  /* GetActiveAudioDeviceName(Auto) */
+#endif
     case 5: { int32_t n = get_active_channel_count(); IPC_OUT(rs, n); return; }                       /* GetActiveChannelCount */
+#if defined(GAME_FEFW)
+    case 13: { IpcBuffer b = out_buffer(rq, &pointer); put_name(&b, rs, pointer); return; }           /* GetActiveAudioOutputDeviceName [13.0.0+] */
+#else
     case 13: { IpcBuffer b = out_buffer(rq, &pointer); put_name(&b, rs, pointer); return; }          /* GetActiveAudioOutputDeviceName [13.0.0+] */
+#endif
     case 14: { IpcBuffer b = out_buffer(rq, &pointer); int32_t n = b.size >= 0x100 ? 1 : 0; if (n) put_name(&b, rs, pointer); IPC_OUT(rs, n); return; }   /* ListAudioOutputDeviceName [13.0.0+] */
+#if defined(GAME_OOT)
+    case 4: case 11: case 12: case 17: { static uint32_t ev; if (!ev) ev = runtime_event_new(); rs->copy[rs->ncopy++] = runtime_event_readable(ev); return; }   /* device change events: never signalled, the device does not change */
+#elif defined(GAME_FEFW)
+    /* 17 = QueryAudioDeviceSystemEvent [SDK 20 client]: FEFW's nn::audio::detail::DeviceSessionCoordinator
+       sends it and attaches the returned copy handle into the game's device-notification SystemEvent
+       (AttachReadableHandleToSystemEvent). Previously this slot answered a device NAME, so the guest
+       attached handle 0 and every poll became a ResetSignal(0) storm that starved the audio monitor. */
+    case 4: case 11: case 12: case 17: { static uint32_t ev; if (!ev) ev = runtime_event_new(); rs->copy[rs->ncopy++] = runtime_event_readable(ev); return; }   /* device change events: never signalled, the device does not change */
+#else
     case 4: case 11: case 12: { static uint32_t ev; if (!ev) ev = runtime_event_new(); rs->copy[rs->ncopy++] = runtime_event_readable(ev); return; }   /* device change events: never signalled, the device does not change */
+#endif
     default: ipc_unimplemented(s, rq);
     }
 }

@@ -4,6 +4,16 @@
 #import <Foundation/Foundation.h>
 #include <stdint.h>
 NSString *totk_rt_dir(void);
+// A file of the translation cache by name, as games/totk's: the cache folder, or the seed inside the signed app for the
+// files it brings (read in place, never copied; totk_shader_seed.h totk_seed_sealed). totk_rt_list: every file name of
+// both, sorted.
+NSString *totk_rt_file(NSString *name);
+NSArray<NSString *> *totk_rt_list(void);
+// A file of totk_rt_file's: its bytes, whether it exists, its text. The seed's per-shader files may be in its image
+// (<seed>.img.000 ..., totk_seed_image.h) rather than its folder; these read either. nil / 0 when there is no such file.
+NSData *totk_rt_read(NSString *path);
+int totk_rt_exists(NSString *path);
+NSString *totk_rt_text(NSString *path);
 // Returns the variant name whose <dir>/<variant>_b.{metal,json} match the answers, translating when needed.
 // stage: NVN shader stage (0 vertex, 1 fragment, 5 compute). answers: {"tex","img","attr","fout"} dictionaries.
 // The variants of a shader already in the translation cache (or the seed), without translating anything; empty when none.

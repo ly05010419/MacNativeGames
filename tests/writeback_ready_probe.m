@@ -1,0 +1,91 @@
+/* The test driver inserts production wb_ready_nolock_on, wb_list_ready and wb_write_list, and wb_stage_stale_locked,
+   here (nvn_mtl.m). A ready list (every rendering copied to its stage by a completed submission) is written back
+   without the replay section and without the GPU wait; every other list takes the section, as before. A copy, clear or
+   storage write after a stage copy makes the stage stale, so that texture is read back again. No Metal or game data
+   needed: the replay section, the body and the timeline are stand-ins that record what wb_write_list asked of them. */
+#include "nvn_impl.h"
+#include "nvn_obj.h"
+#include "totk_timeline.h"
+#include "nvn_hmap.h"
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#undef MLOG
+#define MLOG(...) ((void)0)
+
+typedef struct { BOTW_WB_ENT_FIELDS } wb_ent;
+static uint64_t g_done;
+static _Atomic int g_wb_ready_nolock = -1;
+static int enters, leaves, bodies, body_ready = -1, steps4;
+
+/* weak, as nvn_mtl.m declares them (hle_nvn.c defines them in the game) */
+void nvn_replay_enter(void) __attribute__((weak));
+void nvn_replay_leave(void) __attribute__((weak));
+void nvn_replay_enter(void) { enters++; }
+void nvn_replay_leave(void) { leaves++; }
+int totk_tl_on(void) { return 1; }
+void totk_tl(int kind, uint64_t a, uint64_t b) { (void)b; if (kind == TL_WB_STEP && a == 4) steps4++; }
+static void wb_write_list_body(wb_ent **list, int nl, int force, int ready) {
+    (void)list; (void)nl; (void)force;
+    assert(ready ? enters == leaves : enters == leaves + 1);   /* a ready list runs outside the section, any other inside */
+    bodies++; body_ready = ready;
+}
+
+/* PRODUCTION_READY */
+
+static nvn_hmap g_wb = {.klen = 8};
+/* PRODUCTION_STALE */
+
+static int stage_token;
+static void run(wb_ent **list, int nl, int expect_ready) {
+    enters = leaves = bodies = steps4 = 0; body_ready = -1;
+    wb_write_list(list, nl, 0);
+    assert(bodies == 1 && body_ready == expect_ready);
+    assert(enters == (expect_ready ? 0 : 1) && leaves == enters);
+    assert(steps4 == (expect_ready ? 1 : 0));
+}
+
+int main(void) {
+    void *stage = &stage_token;
+    g_done = 20;
+    wb_ent staged = {.fence=12, .stage=stage, .stage_fence=12}, staged2 = {.fence=15, .stage=stage, .stage_fence=15};
+    wb_ent *both[] = {&staged, &staged2};
+    run(both, 2, 1);                       /* every rendering in a completed stage: no section */
+
+    wb_ent plain = {.fence=12};            /* too large to stage, or never staged: needs the read-back blit */
+    wb_ent *mixed[] = {&staged, &plain};
+    run(mixed, 2, 0);
+
+    wb_ent pending = {.fence=21, .stage=stage, .stage_fence=21};   /* its submission has not completed */
+    wb_ent *late[] = {&staged, &pending};
+    run(late, 2, 0);
+
+    wb_ent stale = {.fence=18, .stage=stage, .stage_fence=12};     /* rendered again after the copy: the stage is old */
+    wb_ent *again[] = {&stale};
+    run(again, 1, 0);
+
+    setenv("TOTK_WB_READY_NOLOCK", "0", 1);   /* the switch restores the section for every list */
+    atomic_store(&g_wb_ready_nolock, -1);
+    run(both, 2, 0);
+    unsetenv("TOTK_WB_READY_NOLOCK");
+    atomic_store(&g_wb_ready_nolock, -1);
+    run(both, 2, 1);
+    /* Stale stages: a later copy, clear or storage write into a staged texture (gpu_written) */
+    wb_ent cur = {.fence=12, .stage=stage, .stage_fence=12};        /* staged by a finished command buffer */
+    wb_ent again2 = {.fence=22, .stage=stage, .stage_fence=12};     /* rendered again in the one being encoded */
+    wb_ent never = {.fence=12};                                     /* not staged */
+    uint64_t k1 = 1, k2 = 2, k3 = 3;
+    nvn_hm_put(&g_wb, &k1, &cur); nvn_hm_put(&g_wb, &k2, &again2); nvn_hm_put(&g_wb, &k3, &never);
+    wb_stage_stale_locked(1); assert(cur.stage_fence == 0 && !WB_STAGED(&cur));   /* the stage is older than the texture */
+    wb_stage_stale_locked(2); assert(again2.stage_fence == 12);                    /* its copy at the end of this command buffer covers the write */
+    wb_stage_stale_locked(3); assert(never.stage_fence == 0 && !never.stage);
+    wb_stage_stale_locked(4);                                                       /* no record */
+    assert(atomic_load(&g_wb_stage_stale) == 1);
+    wb_ent *was_ready[] = {&cur};
+    run(was_ready, 1, 0);                                                           /* read back, inside the section */
+    puts("ready write-back lists skip the replay section; others and the switch keep it; stale stages are read back");
+    return 0;
+}

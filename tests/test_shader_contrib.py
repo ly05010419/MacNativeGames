@@ -15,6 +15,8 @@ from pathlib import Path
 
 TOTK = Path(__file__).resolve().parents[1] / 'games/totk'
 sys.path.insert(0, str(TOTK / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from game_build import game_define, game_text  # noqa: E402  each game's own macros (unification)
 from shader_list import ShaderList, canonical  # noqa: E402
 from prepare_shader_seed import answers_for, suffix  # noqa: E402
 
@@ -32,7 +34,7 @@ class ContributionFileTests(unittest.TestCase):
             run = subprocess.run([str(probe), str(contrib)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual(json.loads(run.stdout)['status'], 'pass')
-            rows = [line.split('\t') for line in contrib.read_text().splitlines() if line.startswith('V\t')]
+            rows = [line.split('\t') for line in game_text(contrib).splitlines() if line.startswith('V\t')]
             self.assertTrue(rows and all(canonical(json.loads(deps)) == deps for _, _, deps in rows), 'deps as canonical() writes them')
             shared = ShaderList()
             shared.add_rows(contrib, 'm')
@@ -48,7 +50,7 @@ class ContributionFileTests(unittest.TestCase):
             game = subprocess.run([str(probe), str(contrib), 'game'], capture_output=True, text=True)   # the iPhone / iPad app's tag
             self.assertEqual(game.returncode, 0, game.stderr)
             self.assertEqual(json.loads(game.stdout)['status'], 'pass')
-            self.assertIn('\n# Game: TOTK 1.4.3\n', contrib.read_text())
+            self.assertIn('\n# Game: TOTK 1.4.3\n', game_text(contrib))
             prune = subprocess.run([str(probe), str(contrib), 'prune'], capture_output=True, text=True)   # served and sent rows leave
             self.assertEqual(prune.returncode, 0, prune.stderr)
             self.assertEqual(json.loads(prune.stdout)['status'], 'pass')
@@ -562,31 +564,31 @@ class MeshAndComputeRowsTests(unittest.TestCase):
     def test_the_runtime_contributes_the_mesh_and_compute_pipelines_it_builds(self):
         # every place that records an M or C row for this Mac (pso_user_record) also hands it to the contribution file
         nvn = TOTK / 'third_party/d2r_gfx/gfx/nvn'
-        mesh = (nvn / 'nvn_mesh_tasks.inc').read_text()
+        mesh = game_text((nvn / 'nvn_mesh_tasks.inc'))
         at = mesh.index('pso_user_record("M\\t%s\\t%s\\n"')
         self.assertIn('pso_contribute_mesh(', mesh[at:at + 200], 'a mesh pipeline built at its draw')
-        mtl = (nvn / 'nvn_mtl.m').read_text()
+        mtl = game_text((nvn / 'nvn_mtl.m'))
         at = mtl.index('pso_user_record("C\\t%s\\n", cs->key)')
         self.assertIn('pso_contribute_compute(cs->key)', mtl[at:at + 120], 'a compute pipeline built at its dispatch')
         self.assertEqual(mtl.count('pso_user_record("C\\t'), 1, 'one place records compute pipelines')
-        contrib = (nvn / 'totk_shader_contrib.h').read_text()
+        contrib = game_text((nvn / 'totk_shader_contrib.h'))
         self.assertIn('[line hasPrefix:@"M\\t"] || [line hasPrefix:@"C\\t"]', contrib, 'M and C rows are rows of the file')
 
     def test_every_copy_that_contributes_render_pipelines_contributes_compute_ones(self):
         # the other games carry their own copy of the graphics layer (2026-11-30: Wonder's and Mario Kart World's had the
         # same gap, ported from games/totk 68c61df4); a copy with no pso_contribute sends no pipeline at all
         copies = [p for p in sorted(TOTK.parent.glob('*/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m'))
-                  if not p.parents[2].is_symlink() and 'static void pso_contribute(' in p.read_text(errors='replace')]
+                  if not p.parents[2].is_symlink() and 'static void pso_contribute(' in game_text(p)]
         self.assertGreaterEqual(len(copies), 3, [str(p) for p in copies])
         for mtl in copies:
             with self.subTest(game=mtl.parents[4].name):
-                text = mtl.read_text(errors='replace')
+                text = game_text(mtl)
                 at = text.index('pso_user_record("C\\t%s\\n", cs->key)')
                 self.assertIn('pso_contribute_compute(cs->key)', text[at:at + 120])
                 # the header this copy includes: Fortune's Weave's is fefw_shader_contrib.h (after PR #2471)
                 named = re.search(r'#include "(\w*shader_contrib\.h)"', text)
                 header = named.group(1) if named else 'totk_shader_contrib.h'
-                self.assertIn('[line hasPrefix:@"C\\t"]', (mtl.parent / header).read_text(errors='replace'))
+                self.assertIn('[line hasPrefix:@"C\\t"]', game_text(mtl.parent / header))
 
     @unittest.skipUnless((TOTK.parent / 'oot/assets/shader_list.tsv').is_file(), 'needs the Ocarina of Time list')
     def test_a_new_mesh_row_merges_into_ocarina_of_times_list(self):
@@ -595,7 +597,7 @@ class MeshAndComputeRowsTests(unittest.TestCase):
             shutil.copy2(TOTK.parent / 'oot/assets/shader_list.tsv', path)
             shared = collect_shaders.load_list('oot', path)
             oot = collect_shaders.own_module('oot')
-            listed = next(oot.warm_row(line.rstrip('\n').split('\t')) for line in path.read_text().splitlines() if line.startswith('M\t'))
+            listed = next(oot.warm_row(line.rstrip('\n').split('\t')) for line in game_text(path).splitlines() if line.startswith('M\t'))
             key = bytearray(bytes.fromhex(listed[2])); key[-1] ^= 0x01   # the same shaders (their bind states are known), another state
             row = f'M\t{listed[1]}\t{key.hex()}'
             meshes = sum(1 for r in shared.warm if r[0] == 'M')
@@ -632,7 +634,7 @@ class OcarinaOfTimeListTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'games/oot/assets/shader_list.tsv'; path.parent.mkdir(parents=True)
             shutil.copy2(self.LIST, path)
-            meshes = sum(1 for line in path.read_text().splitlines() if line.startswith('M\t'))
+            meshes = sum(1 for line in game_text(path).splitlines() if line.startswith('M\t'))
             self.assertGreater(meshes, 0)
             shared = collect_shaders.load_list('oot', path)
             key = 'f' * 64
@@ -645,7 +647,7 @@ class OcarinaOfTimeListTests(unittest.TestCase):
                 collect_shaders.save_list('oot', shared)
             finally:
                 collect_shaders.GAMES['oot'] = saved
-            text = path.read_text()
+            text = game_text(path)
             self.assertTrue(text.startswith('# Ocarina of Time'), text[:60])
             self.assertEqual(sum(1 for line in text.splitlines() if line.startswith('M\t')), meshes)
             self.assertIn(f'V\t{key}\t{{}}', text)
@@ -662,11 +664,11 @@ class ListFileTests(unittest.TestCase):
             try:
                 shared = ShaderList(); shared.variants.add((self.KEY_W, '{}'))
                 collect_shaders.save_list('odyssey', shared)   # a new list: a header naming the game
-                self.assertTrue(path.read_text().startswith('# Super Mario Odyssey shader list v1'))
-                path.write_text('# Odyssey list, chain v4\n' + path.read_text().split('\n', 2)[2])
+                self.assertTrue(game_text(path).startswith('# Super Mario Odyssey shader list v1'))
+                path.write_text('# Odyssey list, chain v4\n' + game_text(path).split('\n', 2)[2])
                 shared.variants.add((self.KEY_A, '{}'))
                 collect_shaders.save_list('odyssey', shared)
-                text = path.read_text()
+                text = game_text(path)
                 self.assertTrue(text.startswith('# Odyssey list, chain v4\nV\t'), text[:80])
                 self.assertEqual(len(ShaderList.load(path).variants), 2)
             finally:
@@ -723,17 +725,18 @@ class NoIssueRouteTests(unittest.TestCase):
     """User 2026-11-12: contributions come only through the apps' upload; nothing reads or asks for GitHub issues."""
 
     def test_the_collector_reads_no_issues(self):
-        text = (TOTK / 'scripts/collect_shaders.py').read_text()
+        text = game_text((TOTK / 'scripts/collect_shaders.py'))
         for word in ('gh issue', "'gh'", 'issues/new', 'gist', '--close', 'reply'):
             self.assertNotIn(word, text)
         self.assertFalse((TOTK / 'scripts/collect_shader_issues.py').exists())
 
 
 def upload_copies():
-    """Every game's copy of the shader upload (totk_contrib_upload.h with totk_inbox_send). games/acnh's file of that name
-    holds only the site's identity for its board and screenshots: it sends no shaders, so it is none of these."""
+    """Every game's copy of the shader upload (totk_contrib_upload.h with totk_inbox_send). The files of that name in
+    games/eow, lm3 and pla hold only the site's identity for their boards and screenshots: they send no shaders, so they
+    are none of these (games/acnh's did until 2026-12-10)."""
     return [c for c in sorted(TOTK.parent.glob('*/third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h'))
-            if 'totk_inbox_send(' in c.read_text()]
+            if 'totk_inbox_send(' in game_text(c)]
 
 
 class ShaderInboxScheduleTests(unittest.TestCase):
@@ -746,7 +749,7 @@ class ShaderInboxScheduleTests(unittest.TestCase):
         copies = upload_copies()
         self.assertGreaterEqual(len(copies), 7)
         for copy in copies:
-            text = copy.read_text()
+            text = game_text(copy)
             ask = text[text.index('static inline NSUInteger totk_inbox_should_ask'):]
             ask = ask[:ask.index('\n}\n')]
             self.assertNotIn('totk_contrib_due', ask, f'{copy}: the question waits for rows')
@@ -765,13 +768,39 @@ INBOX = Path(os.environ.get('SHADER_INBOX_DIR') or TOTK.parents[2] / 'MacNativeG
 class ShaderInboxUploadTests(unittest.TestCase):
     """The app's upload (totk_contrib_upload.h) against the inbox's own handlers on 127.0.0.1 (test/local-server.js)."""
 
-    def build(self, tmp, url):
+    def build(self, tmp, url, headers=TOTK / 'third_party/d2r_gfx/gfx/nvn', defines=()):
         probe = tmp / f'probe-{len(list(tmp.iterdir()))}'
         build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', f'-DTOTK_CONTRIB_INBOX="{url}"',
-                                f'-I{TOTK}/third_party/d2r_gfx/gfx/nvn', str(TOTK / 'tests/shader_contrib/inbox_probe.m'),
+                                *defines, f'-I{headers}', str(TOTK / 'tests/shader_contrib/inbox_probe.m'),
                                 '-framework', 'Foundation', '-o', str(probe)], capture_output=True, text=True)
         self.assertEqual(build.returncode, 0, build.stderr[-600:])
         return probe
+
+    def test_every_copy_sends_rows_the_inbox_takes(self):
+        # 2026-12-09: the copies games/odyssey's was made from (aocx, mk8dx, odyssey, p5r, w3) read the file's rows without
+        # their kind ("V\t" cut off) and sent them so: the inbox refused every one ("unknown row kind", the answer still
+        # 200) and none left the file, so the same rows went again every hour and none ever reached a list. Each copy's
+        # upload, built as its game builds it, against the inbox's own handlers: a shader row and two pipeline rows taken.
+        server = subprocess.Popen(['node', str(INBOX / 'test/local-server.js')], cwd=INBOX, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            port = int(server.stdout.readline().split()[1])
+            copies = upload_copies()
+            self.assertGreaterEqual(len(copies), 7)
+            for copy in copies:
+                game = copy.relative_to(TOTK.parent).parts[0]
+                with self.subTest(game=game), tempfile.TemporaryDirectory() as tmp:
+                    tmp = Path(tmp)
+                    probe = self.build(tmp, f'http://127.0.0.1:{port}/v1/contrib', copy.parent,
+                                       ContributionOwnerTests.GAME_DEFINES.get(game, game_define(game)))
+                    run = subprocess.run([str(probe), str(tmp / 'shader-list-contribution.txt'), 'up'], capture_output=True,
+                                         text=True, timeout=120)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    with urllib.request.urlopen(f'http://127.0.0.1:{port}/admin/rows?game={game}', timeout=30) as reply:
+                        rows = json.loads(reply.read())['data']['rows']
+                    self.assertEqual(sorted(r['kind'] for r in rows), ['B', 'R', 'V'], run.stderr[-600:])
+        finally:
+            server.stdin.close(); server.wait(timeout=30); server.stdout.close()
 
     def test_rows_go_to_the_inbox_once_and_leave_the_file(self):
         server = subprocess.Popen(['node', str(INBOX / 'test/local-server.js')], cwd=INBOX, stdin=subprocess.PIPE,
@@ -805,7 +834,7 @@ class ShaderInboxUploadTests(unittest.TestCase):
         # and the inbox's export pairs it with the build (what the merge reads: collect_shaders.sent_under).
         with self.bananza() as (run, path, exported):
             self.assertEqual(run('claim-write').returncode, 0)
-            self.assertIn(f'# Shader key rule: {collect_shaders.KEY_RULE}', path.read_text().splitlines(),
+            self.assertIn(f'# Shader key rule: {collect_shaders.KEY_RULE}', game_text(path).splitlines(),
                           'the rule Bananza and Pokopia name their shaders by is the one the lists and seeds use')
             self.assertEqual(run('claim-send').stdout.strip(), '1')
             rows = exported()
@@ -819,11 +848,11 @@ class ShaderInboxUploadTests(unittest.TestCase):
         with self.bananza() as (run, path, exported):
             path.write_text(f'# header\n# Inbox game: dkb\n{old}\n')
             self.assertEqual(run('claim-send').stdout.strip(), '1')
-            lines = path.read_text().splitlines()
+            lines = game_text(path).splitlines()
             self.assertEqual(lines, ['# header', '# Inbox game: dkb', f'# Shader key rule: {collect_shaders.KEY_RULE}'])
             self.assertEqual(run('claim-write').returncode, 0)
             self.assertEqual(run('claim-send').stdout.strip(), '1')
-            self.assertEqual(path.read_text().splitlines(), lines, 'named once, whatever is retired later')
+            self.assertEqual(game_text(path).splitlines(), lines, 'named once, whatever is retired later')
             self.assertEqual({r['body']: r['sources'] for r in exported()},
                              {old: [['dev', None]], row: [['dev', collect_shaders.KEY_RULE]]})
 
@@ -870,7 +899,7 @@ class OneContributionFilePerGameTests(unittest.TestCase):
     file; the inbox had 464 Pokopia rows sent as Breath of the Wild 1.6.0's)."""
 
     def test_the_totk_launcher_names_each_games_file(self):
-        text = (TOTK / 'app/launcher.m').read_text()
+        text = game_text((TOTK / 'app/launcher.m'))
         body = text[text.index('static NSString *contrib_file'):]
         body = body[:body.index('\n}\n')]
         self.assertIn('!strcmp(GAME_FOLDER, "TOTK") ? @"shader-list-contribution.txt"', body)
@@ -881,18 +910,18 @@ class OneContributionFilePerGameTests(unittest.TestCase):
         # the game gets its id from the claim and writes only to a file of it (ContributionOwnerTests); a launcher or app that
         # set the file without claiming it would leave the game writing without the check
         starts = [p for p in sorted(TOTK.parent.glob('*/**/*.[mhc]'))
-                  if 'third_party' not in p.parts and 'tests' not in p.parts and 'setenv("TOTK_SHADER_CONTRIB"' in p.read_text(errors='replace')
-                  and 'totk_inbox_start' in p.read_text(errors='replace')]
+                  if 'third_party' not in p.parts and 'tests' not in p.parts and 'setenv("TOTK_SHADER_CONTRIB"' in game_text(p)
+                  and 'totk_inbox_start' in game_text(p)]
         self.assertGreaterEqual(len(starts), 8)
         for path in starts:
-            self.assertIn('totk_inbox_claim(', path.read_text(), f'{path}: sets the contribution file without claiming it')
-        odyssey = (TOTK.parent / 'odyssey/runtime/settings_game.h').read_text()   # its launcher is C: the panel's restore claims it
+            self.assertIn('totk_inbox_claim(', game_text(path), f'{path}: sets the contribution file without claiming it')
+        odyssey = game_text((TOTK.parent / 'odyssey/runtime/settings_game.h'))   # its launcher is C: the panel's restore claims it
         self.assertIn('totk_inbox_start(totk_inbox_claim(totk_contrib_path())', odyssey)
 
     def test_no_launcher_gives_every_other_game_one_file(self):
         shared = re.compile(r'strcmp\(GAME_FOLDER, "\w+"\) \? @"shader-list-contribution[^"]*"\s*: @"shader-list-contribution')
         for launcher in sorted(TOTK.parent.glob('*/app/launcher.m')):
-            self.assertIsNone(shared.search(launcher.read_text()), f'{launcher}: one contribution file for several games')
+            self.assertIsNone(shared.search(game_text(launcher)), f'{launcher}: one contribution file for several games')
 
 
 @unittest.skipUnless((INBOX / 'lib/validate.js').is_file(), 'needs the shader inbox checkout (SHADER_INBOX_DIR)')
@@ -904,14 +933,14 @@ class InboxKnowsEveryGameTests(unittest.TestCase):
 
     @staticmethod
     def inbox_games():
-        text = (INBOX / 'lib/validate.js').read_text()
+        text = game_text((INBOX / 'lib/validate.js'))
         body = re.search(r'export const GAMES = Object\.freeze\(new Set\(\[(.*?)\]\)\)', text, re.S)
         return set(re.findall(r"'(\w+)'", body.group(1)))
 
     def test_every_id_a_game_reports_is_one_the_inbox_takes(self):
         reported = {}
         for path in sorted(TOTK.parent.glob('*/runtime/game_version.h')) + upload_copies():
-            for game in re.findall(r'#define GAME_INBOX_ID "(\w+)"', path.read_text()):
+            for game in re.findall(r'#define GAME_INBOX_ID "(\w+)"', game_text(path)):
                 reported.setdefault(game, path)
         self.assertGreaterEqual(len(reported), 8)
         known = self.inbox_games()
@@ -933,8 +962,8 @@ class ContributionOwnerTests(unittest.TestCase):
     PROBE = TOTK / 'tests/shader_contrib/owner_probe.m'
     ROW = f'V\t{7:064x}\t{{}}'
 
-    # A game that builds the shared layer (games/<game>/third_party/d2r_gfx links to games/totk's) compiles it with its
-    # own macros, as its Makefile does (图形层统一).
+    # Each copy compiles with its game's own macros, as its Makefile does (图形层统一; tests/game_build.py game_define):
+    # files several games share keep each game's lines behind #if defined(GAME_<X>).
     GAME_DEFINES = {'oot': ['-DGAME_OOT=1', '-DGAME_NS2=1']}
 
     @classmethod
@@ -946,7 +975,7 @@ class ContributionOwnerTests(unittest.TestCase):
             out = Path(cls.tmp.name) / f'probe-{game}'
             build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
                                     '-DTOTK_CONTRIB_INBOX="http://127.0.0.1:9/v1/contrib"', '-DTOTK_GAME_VERSION="1.0.0"',
-                                    *cls.GAME_DEFINES.get(game, []), f'-I{copy.parent}', str(cls.PROBE),
+                                    *cls.GAME_DEFINES.get(game, game_define(game)), f'-I{copy.parent}', str(cls.PROBE),
                                     '-framework', 'Foundation', '-o', str(out)], capture_output=True, text=True)
             cls.probes[game] = out if build.returncode == 0 else build.stderr[-800:]
 
@@ -972,7 +1001,7 @@ class ContributionOwnerTests(unittest.TestCase):
                 path = Path(tmp) / 'shader-list-contribution.txt'
                 run = self.run_probe(game, 'claim-write', str(path))
                 self.assertEqual(run.returncode, 0, run.stderr)
-                lines = path.read_text().splitlines()
+                lines = game_text(path).splitlines()
                 self.assertIn(f'# Inbox game: {self.run_probe(game, "id").stdout.strip()}', lines)
                 self.assertIn(self.ROW, lines)
 
@@ -988,9 +1017,9 @@ class ContributionOwnerTests(unittest.TestCase):
                     aside = [p for p in Path(tmp).iterdir() if p.name.startswith('shader-list-contribution.txt.')]
                     self.assertEqual(len(aside), 1, sorted(p.name for p in Path(tmp).iterdir()))
                     self.assertIn(f'of-{owner}-' if owner else 'unclaimed-', aside[0].name)
-                    self.assertIn('a' * 64, aside[0].read_text())
+                    self.assertIn('a' * 64, game_text(aside[0]))
                     self.assertTrue((Path(tmp) / f'.{aside[0].name}.done').is_file(), 'its done file goes with it')
-                    self.assertNotIn('a' * 64, path.read_text(), 'the new file holds only this game\'s rows')
+                    self.assertNotIn('a' * 64, game_text(path), 'the new file holds only this game\'s rows')
                     self.assertFalse(done.exists())
 
     def test_the_game_writes_nothing_to_another_games_file(self):
@@ -1002,7 +1031,7 @@ class ContributionOwnerTests(unittest.TestCase):
                 own = self.run_probe(game, 'id').stdout.strip()
                 run = self.run_probe(game, 'write', str(path), env={'TOTK_CONTRIB_GAME_ID': own})
                 self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertEqual(path.read_text(), text)
+                self.assertEqual(game_text(path), text)
                 self.assertIn('nothing is written', run.stderr)
 
     # The copies built as a Switch 2 game (GAME_NS2 in GAME_DEFINES): its shader keys follow a named rule (nvn_ctl.h
@@ -1017,14 +1046,14 @@ class ContributionOwnerTests(unittest.TestCase):
             with self.subTest(game=game), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / 'shader-list-contribution.txt'
                 self.assertEqual(self.run_probe(game, 'claim-write', str(path)).returncode, 0)
-                named = [line for line in path.read_text().splitlines() if line.startswith(self.RULE_LINE)]
+                named = [line for line in game_text(path).splitlines() if line.startswith(self.RULE_LINE)]
                 self.assertEqual(named, [self.RULE_LINE + self.RULES[game]] if game in self.RULES else [])
             if game not in self.RULES:   # nor from the environment it was started in (a Switch 2 game's launcher before it)
                 with self.subTest(game=game, inherited=True), tempfile.TemporaryDirectory() as tmp:
                     path = Path(tmp) / 'shader-list-contribution.txt'
                     run = self.run_probe(game, 'claim-write', str(path), env={'TOTK_CONTRIB_KEY_RULE': 'nvn2-of-another-game'})
                     self.assertEqual(run.returncode, 0, run.stderr)
-                    self.assertNotIn(self.RULE_LINE, path.read_text())
+                    self.assertNotIn(self.RULE_LINE, game_text(path))
 
     def test_a_file_of_another_key_rule_moves_aside_unsent(self):
         for game in self.RULES:
@@ -1036,9 +1065,9 @@ class ContributionOwnerTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr)
                 aside = [p for p in Path(tmp).iterdir() if p.name.startswith('shader-list-contribution.txt.')]
                 self.assertEqual([p.name.rsplit('-', 2)[0] for p in aside], ['shader-list-contribution.txt.rule-nvn2-an-older-rule'])
-                self.assertIn('a' * 64, aside[0].read_text())
+                self.assertIn('a' * 64, game_text(aside[0]))
                 self.assertTrue((Path(tmp) / f'.{aside[0].name}.done').is_file(), 'its done file names the old rule\'s keys too')
-                lines = path.read_text().splitlines()
+                lines = game_text(path).splitlines()
                 self.assertIn(self.RULE_LINE + self.RULES[game], lines)
                 self.assertEqual([line for line in lines if not line.startswith('#')], [self.ROW])
 
@@ -1049,17 +1078,17 @@ class ContributionOwnerTests(unittest.TestCase):
                 old = f'V\t{"a" * 64}\t{{}}'
                 path.write_text(f'# header\n# Inbox game: {game}\n{old}\n')   # rows of a rule nothing names: they go without one
                 self.assertEqual(self.run_probe(game, 'claim-write', str(path)).returncode, 0)
-                lines = path.read_text().splitlines()
+                lines = game_text(path).splitlines()
                 self.assertEqual([line for line in lines if not line.startswith('#')], [old, self.ROW])
                 self.assertFalse(any(line.startswith(self.RULE_LINE) for line in lines), 'not every row is of this rule')
                 self.assertEqual([p.name for p in Path(tmp).iterdir()], [path.name], 'nothing moved aside')
                 path.write_text(f'# header\n# Inbox game: {game}\n')   # every row sent since: the file is this rule's from now on
                 self.assertEqual(self.run_probe(game, 'claim-write', str(path)).returncode, 0)
-                lines = path.read_text().splitlines()
+                lines = game_text(path).splitlines()
                 self.assertEqual(lines.count(self.RULE_LINE + self.RULES[game]), 1)
                 self.assertEqual([line for line in lines if not line.startswith('#')], [self.ROW])
                 self.assertEqual(self.run_probe(game, 'claim', str(path)).returncode, 0)
-                self.assertEqual(path.read_text().splitlines().count(self.RULE_LINE + self.RULES[game]), 1, 'named once')
+                self.assertEqual(game_text(path).splitlines().count(self.RULE_LINE + self.RULES[game]), 1, 'named once')
 
     def test_the_game_writes_nothing_to_a_file_of_another_key_rule(self):
         for game in self.RULES:
@@ -1070,7 +1099,7 @@ class ContributionOwnerTests(unittest.TestCase):
                 run = self.run_probe(game, 'write', str(path), env={'TOTK_CONTRIB_GAME_ID': game,
                                                                     'TOTK_CONTRIB_KEY_RULE': self.RULES[game]})
                 self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertEqual(path.read_text(), text)
+                self.assertEqual(game_text(path), text)
                 self.assertIn('nothing is written', run.stderr)
 
     def test_the_upload_sends_no_other_games_file(self):
@@ -1084,7 +1113,7 @@ class ContributionOwnerTests(unittest.TestCase):
                     self.assertEqual(run.returncode, 0, run.stderr)
                     self.assertEqual(run.stdout.strip(), '0')
                     self.assertIn('not sent', run.stderr)
-                    self.assertEqual(path.read_text(), text)
+                    self.assertEqual(game_text(path), text)
 
 
 class CiHistoryTests(unittest.TestCase):
@@ -1093,7 +1122,7 @@ class CiHistoryTests(unittest.TestCase):
     source tests takes the whole history."""
 
     def test_the_source_tests_check_out_the_whole_history(self):
-        workflow = (TOTK.parents[1] / '.github/workflows/tests.yml').read_text()
+        workflow = game_text((TOTK.parents[1] / '.github/workflows/tests.yml'))
         source = workflow.split('\n  source:\n', 1)[1].split('\n  launcher-distribution:\n', 1)[0]
         checkouts = re.findall(r'- uses: actions/checkout@[^\n]*\n((?: {8,}[^\n]*\n)*)', source)
         self.assertTrue(checkouts, 'the source job checks the repository out')

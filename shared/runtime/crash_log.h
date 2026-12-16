@@ -1,0 +1,440 @@
+/* A crash's whole story in one file, for the site's crash log (user 2026-12-13: "奔溃错误 也发送到网站来， log要全
+   方便我们优化和改进"). Included once by every loader.c (the shared one and the games' own).
+
+   The game's log is off for players (the app's launcher sends stdout / stderr to /dev/null unless TOTK_DEBUG_LOG: log
+   writes once lined up with long frames, 2026-10-23). crash_log_start(), where the crash handlers are installed, then
+   joins stdout and stderr to a pipe that one thread copies into a ring in memory (CRASH_RING bytes; nothing touches the
+   disk, the pages are used only as the output fills them). The pipe's write end does not block: were the thread ever
+   behind, a line would be lost rather than a game thread held up. With the log on (stderr a file) it only notes the
+   log's path.
+
+   crash_log_begin(why) is the first thing a real crash does (the signal handler where its report starts, abort_report):
+   it creates ~/Library/Logs/MacNativeGames/crashes/<program>-<seconds>.txt, writes a header, the ring (the game's output
+   so far, oldest first) and what is still in the pipe, then puts the file on stderr, so the handler's report that
+   follows (fault, registers, the guest module and offset, the frames) goes into it too. With the log on, the report
+   goes on into the log as before, and the file is still whole by itself: it takes the log's end (the last CRASH_RING
+   bytes) at the crash, and at the process's end (mng_exit_end_hook, crash_log_end) all the log got since, the report
+   and the reason line. It used to hold only the log's path, read when the Launcher sent it, minutes later: by then the
+   player had started the game again, the launcher had made a new log, and five reports went to the site with another
+   run's output and no crash in it (2026-12-14). Only open / write / read / pread / fstat / fcntl / dup2 run at the
+   crash (async-signal-safe); the path is made at the start, and the log is opened for reading there.
+
+   The header also says what the game was doing (2026-12-13, the site's first crash reports needed a second run to tell):
+   how long it had run, the crashing thread (name, id, main or not), the process's memory (footprint, its peak, the
+   Mac's free memory) and every graphics-*.txt setting the player picked (the folder of TOTK_CONTROLS, where all games
+   keep them). Only Mach calls, open / read and the thread's own name: nothing that allocates or locks.
+
+   crash_put_memory(context), each signal handler's last call before it ends the game, adds the memory the crashing code was
+   working on (user 2026-12-15: four crashes of one player showed a bad pointer in a register and nothing of the data it
+   was read from): the crashed function's stack, the registers its callers saved, what each register points at and what
+   that points at in turn. Words only, bytes that read as text are masked (a player's name must not be in a report), and
+   only into a crash file. See CRASH_MEM_BUDGET for how much.
+
+   MNG Launcher sends each file once, with macOS's own report of the crash (the .ips in DiagnosticReports), unless the player
+   turned crash reports off (tools/builder_jobs/crash_reports.py). Nothing here on iPhone / iPad. */
+#ifndef MNG_CRASH_LOG_H
+#define MNG_CRASH_LOG_H
+#include <TargetConditionals.h>
+#include "exit_reason.h"   /* every way out says why; an end nobody asked for starts this log (mng_exit_hook) */
+#if TARGET_OS_IPHONE
+static inline void crash_log_start(void) {}
+static inline void crash_log_begin(const char *why) { (void)why; }
+static inline void crash_log_end(void) {}
+static inline void crash_put_memory(const void *context) { (void)context; }
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/param.h>
+#include <sys/stat.h>
+#include <sys/ucontext.h>
+#include <time.h>
+#include <unistd.h>
+
+#define CRASH_RING (8u << 20)
+static char *crash_ring;
+static uint64_t crash_ring_head;          /* bytes ever written; the ring holds the last CRASH_RING of them */
+static int crash_pipe = -1;               /* the pipe's read end, ring mode only */
+static char crash_dir[PATH_MAX];
+static char crash_log_file[PATH_MAX];     /* stderr's file with the log on */
+static int crash_log_read = -1;           /* that file, opened for reading at the start (log mode) */
+static int crash_file = -1;               /* the crash file, kept open for crash_log_end (log mode) */
+static uint64_t crash_log_copied;         /* the log's bytes the crash file has (log mode) */
+static int crash_writing;                 /* a crash file takes what goes to stderr from here on */
+static char crash_program[64];
+static char crash_owner[32];            /* TOTK_SLOT_OWNER: a test run's crash is not sent (error_reports.py) */
+static char crash_settings[PATH_MAX];   /* the settings folder (TOTK_CONTROLS's), with a trailing slash */
+static uint64_t crash_started_ns;
+/* every graphics setting file the games write (settings panels, 2026-12-13 grep of games/ and shared/) */
+static const char *const crash_setting_files[] = {
+    "graphics-output.txt", "graphics-canvas.txt", "graphics-resolution.txt", "graphics-output-size.txt",
+    "graphics-window-res.txt", "graphics-aspect.txt", "graphics-overlay.txt", "graphics-frame.txt", "graphics-profile.txt",
+    "graphics-mfx-target.txt", "graphics-effects.txt", "graphics-lod.txt", "graphics-far.txt", "graphics-fov.txt",
+    "graphics-shadow.txt", "graphics-aniso.txt", "graphics-sharpen.txt", "graphics-aa-method.txt", "graphics-taa.txt",
+    "graphics-taa-mode.txt", "graphics-fxaa.txt", "graphics-fxaa-quality.txt", "graphics-smaa-quality.txt",
+    "graphics-dof.txt", "graphics-lut.txt", "graphics-fefw-render.txt", NULL};
+
+static void *crash_ring_reader(void *arg) {
+    (void)arg;
+    char buf[65536];
+    for (;;) {
+        ssize_t n = read(crash_pipe, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return NULL;
+        uint64_t h = __atomic_load_n(&crash_ring_head, __ATOMIC_RELAXED);
+        for (ssize_t i = 0; i < n;) {
+            size_t at = (size_t)((h + (uint64_t)i) % CRASH_RING), room = CRASH_RING - at, part = (size_t)(n - i) < room ? (size_t)(n - i) : room;
+            memcpy(crash_ring + at, buf + i, part);
+            i += (ssize_t)part;
+        }
+        __atomic_store_n(&crash_ring_head, h + (uint64_t)n, __ATOMIC_RELEASE);
+    }
+}
+
+static void crash_log_begin(const char *why);
+static void crash_log_end(void);
+
+static void crash_log_start(void) {
+    static int started;
+    if (started++) return;
+    /* exit_reason.h: an end nobody asked for (mng_fail, mng_abort, a signal's) writes its reason here; signals that would
+       end the game with no word get a handler; an exit() that names no reason still writes a line */
+    __atomic_store_n(&mng_exit_hook, crash_log_begin, __ATOMIC_RELEASE);
+    __atomic_store_n(&mng_exit_end_hook, crash_log_end, __ATOMIC_RELEASE);
+    mng_exit_signals();
+    mng_exit_watch();
+    const char *home = getenv("HOME"), *prog = getprogname();
+    if (!home || !*home) return;
+    snprintf(crash_program, sizeof crash_program, "%s", prog && *prog ? prog : "game");
+    const char *owner = getenv("TOTK_SLOT_OWNER");
+    snprintf(crash_owner, sizeof crash_owner, "%s", owner ? owner : "");
+    crash_started_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const char *controls = getenv("TOTK_CONTROLS"), *slash = controls ? strrchr(controls, '/') : NULL;
+    if (slash && (size_t)(slash - controls) + 2 < sizeof crash_settings) {
+        memcpy(crash_settings, controls, (size_t)(slash - controls) + 1);
+        crash_settings[slash - controls + 1] = 0;
+    }
+    snprintf(crash_dir, sizeof crash_dir, "%s/Library", home);
+    for (const char *const *d = (const char *const[]){"/Logs", "/MacNativeGames", "/crashes", NULL}; mkdir(crash_dir, 0755), *d; d++)
+        strlcat(crash_dir, *d, sizeof crash_dir);
+    struct stat err, null;
+    if (fstat(2, &err) != 0) return;
+    if (S_ISREG(err.st_mode)) {   /* the log is on: read back at a crash, whatever becomes of the log after */
+        if (fcntl(2, F_GETPATH, crash_log_file) == -1) { crash_log_file[0] = 0; return; }
+        struct stat same;
+        crash_log_read = open(crash_log_file, O_RDONLY | O_CLOEXEC);
+        if (crash_log_read >= 0 && (fstat(crash_log_read, &same) != 0 || same.st_ino != err.st_ino || same.st_dev != err.st_dev)) {
+            close(crash_log_read);
+            crash_log_read = -1;
+        }
+        return;
+    }
+    if (stat("/dev/null", &null) != 0 || !S_ISCHR(err.st_mode) || err.st_rdev != null.st_rdev) return;   /* a terminal, a pipe: left alone */
+    int p[2];
+    if (pipe(p) != 0) return;
+    crash_ring = (char *)malloc(CRASH_RING);
+    if (!crash_ring) { close(p[0]); close(p[1]); return; }
+    fcntl(p[0], F_SETFD, FD_CLOEXEC);
+    fcntl(p[1], F_SETFL, fcntl(p[1], F_GETFL) | O_NONBLOCK);   /* a full pipe drops a line, never holds a game thread up */
+    crash_pipe = p[0];
+    pthread_t t;
+    if (pthread_create(&t, NULL, crash_ring_reader, NULL) != 0) { close(p[0]); close(p[1]); crash_pipe = -1; return; }
+    pthread_detach(t);
+    fflush(stdout); fflush(stderr);
+    dup2(p[1], 1);
+    dup2(p[1], 2);
+    close(p[1]);
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* lines reach the ring as they are printed, as they reached the log file */
+}
+
+static void crash_put(int fd, const char *s) { if (s) write(fd, s, strlen(s)); }
+
+static void crash_put_u64(int fd, uint64_t v) {
+    char b[24]; int n = sizeof b;
+    do { b[--n] = (char)('0' + v % 10); v /= 10; } while (v && n);
+    write(fd, b + n, sizeof b - (size_t)n);
+}
+
+/* The bytes [from, to) of a file (pread: the log, appended to meanwhile by the game's threads) to fd */
+static void crash_copy(int src, uint64_t from, uint64_t to, int fd) {
+    char buf[8192];
+    while (from < to) {
+        size_t want = to - from < sizeof buf ? (size_t)(to - from) : sizeof buf;
+        ssize_t r = pread(src, buf, want, (off_t)from);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return;
+        write(fd, buf, (size_t)r);
+        from += (uint64_t)r;
+    }
+}
+
+/* "12.3" from a count of tenths */
+static void crash_put_tenths(int fd, uint64_t tenths) {
+    crash_put_u64(fd, tenths / 10); crash_put(fd, "."); crash_put_u64(fd, tenths % 10);
+}
+
+/* What the game was doing: header lines (key: value), read by error_reports.py and shown on the site. */
+static void crash_put_state(int fd) {
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (crash_started_ns && now > crash_started_ns) { crash_put(fd, "\nuptime: "); crash_put_tenths(fd, (now - crash_started_ns) / 100000000ull); crash_put(fd, " s"); }
+    char name[64] = {0}; uint64_t tid = 0;
+    pthread_getname_np(pthread_self(), name, sizeof name);
+    pthread_threadid_np(NULL, &tid);
+    crash_put(fd, "\nthread: "); crash_put(fd, name[0] ? name : "(no name)");
+    crash_put(fd, " (id "); crash_put_u64(fd, tid); crash_put(fd, pthread_main_np() ? ", main)" : ")");
+    task_vm_info_data_t vm; mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS) {
+        crash_put(fd, "\nmemory: footprint "); crash_put_u64(fd, vm.phys_footprint >> 20); crash_put(fd, " MB");
+        if (count >= TASK_VM_INFO_REV4_COUNT) { crash_put(fd, ", peak "); crash_put_u64(fd, vm.ledger_phys_footprint_peak >> 20); crash_put(fd, " MB"); }
+    }
+    vm_statistics64_data_t vs; mach_msg_type_number_t vc = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vs, &vc) == KERN_SUCCESS) {
+        crash_put(fd, ", Mac free "); crash_put_u64(fd, ((uint64_t)vs.free_count + vs.inactive_count) * vm_kernel_page_size >> 20); crash_put(fd, " MB");
+        crash_put(fd, ", compressed "); crash_put_u64(fd, (uint64_t)vs.compressor_page_count * vm_kernel_page_size >> 20); crash_put(fd, " MB");
+    }
+    if (!crash_settings[0]) return;
+    for (const char *const *s = crash_setting_files; *s; s++) {
+        char path[PATH_MAX], word[64]; size_t n = strlcpy(path, crash_settings, sizeof path);
+        if (n >= sizeof path || strlcat(path, *s, sizeof path) >= sizeof path) continue;
+        int f = open(path, O_RDONLY | O_CLOEXEC);
+        if (f < 0) continue;
+        ssize_t r = read(f, word, sizeof word - 1);
+        close(f);
+        if (r <= 0) continue;
+        word[r] = 0;
+        for (ssize_t i = 0; i < r; i++) if (word[i] == '\n' || word[i] == '\r') { word[i] = 0; break; }
+        crash_put(fd, "\nsetting "); crash_put(fd, *s); crash_put(fd, ": "); crash_put(fd, word);
+    }
+}
+
+static void crash_log_begin(const char *why) {
+    static int begun;
+    if (__atomic_fetch_add(&begun, 1, __ATOMIC_SEQ_CST) || !crash_dir[0]) return;
+    char path[PATH_MAX]; size_t n = 0;
+    uint64_t now = (uint64_t)time(NULL);
+    char num[24]; int k = sizeof num; uint64_t v = now;
+    do { num[--k] = (char)('0' + v % 10); v /= 10; } while (v && k);
+    for (const char *parts[] = {crash_dir, "/", crash_program, "-", NULL}, **q = parts; *q; q++)
+        for (const char *c = *q; *c && n < sizeof path - 40; c++) path[n++] = *c;
+    for (int i = k; i < (int)sizeof num; i++) path[n++] = num[i];
+    memcpy(path + n, ".txt", 5);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    crash_put(fd, "MNG crash report 1\nprogram: "); crash_put(fd, crash_program);
+    crash_put(fd, "\nwhy: "); crash_put(fd, why);
+    crash_put(fd, "\ntime: "); crash_put_u64(fd, now);
+    if (crash_owner[0]) { crash_put(fd, "\nowner: "); crash_put(fd, crash_owner); }
+    crash_put_state(fd);
+    if (crash_log_file[0]) {   /* the log is on: the report goes on into it, and from there into this file (crash_log_end) */
+        crash_put(fd, "\nlog: "); crash_put(fd, crash_log_file);
+        struct stat st;
+        if (crash_log_read < 0 || fstat(crash_log_read, &st) != 0) { crash_put(fd, "\n"); close(fd); return; }
+        uint64_t size = (uint64_t)st.st_size, from = size > CRASH_RING ? size - CRASH_RING : 0;
+        crash_put(fd, "\noutput: "); crash_put_u64(fd, size); crash_put(fd, from ? " bytes, the last 8 MiB below\n" : " bytes, all below\n");
+        crash_put(fd, "--- output ---\n");
+        crash_copy(crash_log_read, from, size, fd);
+        char last = '\n';
+        if (size && pread(crash_log_read, &last, 1, (off_t)size - 1) == 1 && last != '\n') crash_put(fd, "\n");
+        crash_put(fd, "--- crash ---\n");
+        crash_log_copied = size;
+        crash_file = fd;
+        crash_writing = 1;
+        return;
+    }
+    uint64_t head = __atomic_load_n(&crash_ring_head, __ATOMIC_ACQUIRE);
+    crash_put(fd, "\noutput: "); crash_put_u64(fd, head); crash_put(fd, head > CRASH_RING ? " bytes, the last 8 MiB below\n" : " bytes, all below\n");
+    crash_put(fd, "--- output ---\n");
+    if (crash_ring && head) {
+        uint64_t from = head > CRASH_RING ? head - CRASH_RING : 0;
+        size_t at = (size_t)(from % CRASH_RING), len = (size_t)(head - from);
+        size_t first = len < CRASH_RING - at ? len : CRASH_RING - at;
+        write(fd, crash_ring + at, first);
+        if (len > first) write(fd, crash_ring, len - first);
+    }
+    if (crash_pipe >= 0) {   /* what the reader has not taken yet */
+        int fl = fcntl(crash_pipe, F_GETFL);
+        if (fl != -1 && fcntl(crash_pipe, F_SETFL, fl | O_NONBLOCK) != -1) {
+            char buf[4096]; ssize_t r;
+            while ((r = read(crash_pipe, buf, sizeof buf)) > 0) write(fd, buf, (size_t)r);
+        }
+    }
+    crash_put(fd, "--- crash ---\n");
+    dup2(fd, 2);   /* the handler's report follows into the file */
+    dup2(fd, 1);
+    close(fd);
+    crash_writing = 1;
+}
+
+/* The memory near the crash. All reads go through mach_vm_read_overwrite, which answers for an address that is not mapped
+   instead of faulting; nothing here allocates or locks. One line is an address and the four words from there; a line of
+   zeros is left out, one that cannot be read says so. */
+#define CRASH_MEM_BUDGET (128u << 10)   /* bytes of memory shown at most, about 300 KB of text */
+#define CRASH_MEM_BLOCK 64u
+#define CRASH_MEM_WINDOW 1024u
+static struct {
+    uint64_t from[1024], to[1024];      /* what was shown: nothing is shown twice */
+    unsigned shown, left, n;
+    char out[8192];
+} crash_mem;
+
+static void crash_mem_flush(void) { write(2, crash_mem.out, crash_mem.n); crash_mem.n = 0; }
+static void crash_mem_text(const char *t) {
+    while (*t) { if (crash_mem.n == sizeof crash_mem.out) crash_mem_flush(); crash_mem.out[crash_mem.n++] = *t++; }
+}
+static void crash_mem_hex(uint64_t v) {
+    char b[19]; int n = sizeof b - 1;
+    b[n] = 0;
+    do { b[--n] = "0123456789abcdef"[v & 15]; v >>= 4; } while (v);
+    b[--n] = 'x'; b[--n] = '0';
+    crash_mem_text(b + n);
+}
+
+static int crash_mem_read(uint64_t at, void *to, size_t size) {
+    mach_vm_size_t got = 0;
+    return mach_vm_read_overwrite(mach_task_self(), at, size, (mach_vm_address_t)(uintptr_t)to, &got) == KERN_SUCCESS && got == size;
+}
+
+/* Data of this process: readable, and not code (the games' code is the same for everyone and is not sent) */
+static int crash_mem_is_data(uint64_t at) {
+    if (at < 0x100000000ull || at >= 0x800000000000ull) return 0;
+    mach_vm_address_t a = at; mach_vm_size_t size = 0; mach_port_t object = MACH_PORT_NULL;
+    vm_region_basic_info_data_64_t info; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    if (mach_vm_region(mach_task_self(), &a, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object) != KERN_SUCCESS) return 0;
+    return a <= at && (info.protection & VM_PROT_READ) && !(info.protection & VM_PROT_EXECUTE);
+}
+
+/* One character of UTF-8 at b[i]: its length, 0 when it is none; *wide for one of three bytes (Chinese, kana, Hangul) */
+static unsigned crash_utf8(const uint8_t *b, size_t i, size_t n, int *letter, int *wide) {
+    uint8_t c = b[i];
+    *wide = 0;
+    *letter = (c | 32) >= 'a' && (c | 32) <= 'z';
+    if (c >= 0x20 && c < 0x7f) return 1;
+    *letter = 1;
+    if (c >= 0xc3 && c <= 0xd3 && i + 1 < n && (b[i + 1] & 0xc0) == 0x80) return 2;
+    if (c >= 0xe3 && c <= 0xed && i + 2 < n && (b[i + 1] & 0xc0) == 0x80 && (b[i + 2] & 0xc0) == 0x80) { *wide = 1; return 3; }
+    return 0;
+}
+
+/* The script of one UTF-16 unit: 0 none, 1 Latin, Greek or Cyrillic, 2 Chinese or kana, 3 Hangul. Hangul is apart from
+   Chinese because a negative float's upper half falls in its range and the lower half can be anything. */
+static int crash_utf16(uint16_t c) {
+    if ((c >= 0x20 && c < 0x7f) || (c >= 0xa1 && c < 0x250) || (c >= 0x370 && c < 0x530)) return 1;
+    if ((c >= 0x3041 && c < 0x3100) || (c >= 0x4e00 && c < 0xa000)) return 2;
+    return c >= 0xac00 && c < 0xd7a4 ? 3 : 0;
+}
+
+/* Marks the bytes of b that read as text, as a name would. Text ends with a zero, and a short run counts only with that zero
+   after it: UTF-8 of three letters, eight characters of any kind or two wide ones; UTF-16 of three units of an alphabet or
+   two of Chinese or Hangul. A long run counts in any case. Without the zero, the bytes of neighbouring numbers read as short
+   words all the time: of random floats between -4000 and 4000 a quarter was masked, and the report is there for numbers. */
+static void crash_mem_mask(const uint8_t *b, size_t n, uint8_t *mask) {
+    for (size_t i = 0; i < n;) {
+        size_t from = i; unsigned chars = 0, letters = 0, wides = 0, len; int letter, wide;
+        while (i < n && (len = crash_utf8(b, i, n, &letter, &wide))) { chars++; letters += letter != 0; wides += wide != 0; i += len; }
+        int ends = i >= n || !b[i];
+        if (chars >= 10 || wides >= 4 || (ends && ((chars >= 3 && letters >= 3) || chars >= 8 || wides >= 2))) memset(mask + from, 1, i - from);
+        if (i == from) i++;
+    }
+    for (size_t i = 0; i + 1 < n;) {
+        int script = crash_utf16((uint16_t)(b[i] | b[i + 1] << 8)); size_t from = i;
+        if (!script) { i += 2; continue; }
+        while (i + 1 < n && crash_utf16((uint16_t)(b[i] | b[i + 1] << 8)) == script) i += 2;
+        size_t run = (i - from) / 2;
+        int ends = i + 1 >= n || !(b[i] | b[i + 1]);
+        if (run >= 6 || (ends && run >= (script == 1 ? 3u : 2u))) memset(mask + from, 1, i - from);
+    }
+}
+
+/* The memory [at, at + size), less what was shown already; size at most CRASH_MEM_WINDOW. A block on each side is read too,
+   so that text cut by the edge is still known as text. */
+static void crash_mem_window(uint64_t at, uint64_t size) {
+    static uint8_t b[CRASH_MEM_WINDOW + 4 * CRASH_MEM_BLOCK], mask[sizeof b], ok[sizeof b / CRASH_MEM_BLOCK];
+    uint64_t from = (at & ~(uint64_t)(CRASH_MEM_BLOCK - 1)) - CRASH_MEM_BLOCK;
+    uint64_t to = ((at + size + CRASH_MEM_BLOCK - 1) & ~(uint64_t)(CRASH_MEM_BLOCK - 1)) + CRASH_MEM_BLOCK;
+    size_t n = (size_t)(to - from);
+    if (n > sizeof b) return;
+    memset(mask, 0, sizeof mask);
+    for (size_t i = 0; i < n; i += CRASH_MEM_BLOCK)
+        if (!(ok[i / CRASH_MEM_BLOCK] = (uint8_t)crash_mem_read(from + i, b + i, CRASH_MEM_BLOCK))) memset(b + i, 0, CRASH_MEM_BLOCK);
+    crash_mem_mask(b, n, mask);
+    for (size_t i = CRASH_MEM_BLOCK; i < n - CRASH_MEM_BLOCK; i += CRASH_MEM_BLOCK) {
+        uint64_t a = from + i; unsigned k = 0;
+        while (k < crash_mem.shown && !(a >= crash_mem.from[k] && a < crash_mem.to[k])) k++;
+        if (k < crash_mem.shown || crash_mem.left < CRASH_MEM_BLOCK) continue;
+        if (crash_mem.shown && crash_mem.to[crash_mem.shown - 1] == a) crash_mem.to[crash_mem.shown - 1] = a + CRASH_MEM_BLOCK;
+        else if (crash_mem.shown < sizeof crash_mem.from / sizeof crash_mem.from[0]) {
+            crash_mem.from[crash_mem.shown] = a; crash_mem.to[crash_mem.shown++] = a + CRASH_MEM_BLOCK;
+        } else return;
+        crash_mem.left -= CRASH_MEM_BLOCK;
+        if (!ok[i / CRASH_MEM_BLOCK]) { crash_mem_hex(a); crash_mem_text(": not readable\n"); continue; }
+        for (size_t line = i; line < i + CRASH_MEM_BLOCK; line += 32) {
+            uint64_t w[4]; memcpy(w, b + line, sizeof w);
+            if (!(w[0] | w[1] | w[2] | w[3])) continue;
+            crash_mem_hex(from + line); crash_mem_text(":");
+            for (unsigned j = 0; j < 4; j++) {
+                uint64_t masked; memcpy(&masked, mask + line + 8 * j, sizeof masked);
+                crash_mem_text(" ");
+                /* a pointer whose upper bytes are letters (0x78e8... starts the games' heap: "x") stays a number: five bytes
+                   long, what reads as text does not start it, and it does point at data */
+                if (masked && !(mask[line + 8 * j] || w[j] >> 40 || w[j] & 3) && crash_mem_is_data(w[j])) masked = 0;
+                if (masked) crash_mem_text("text"); else crash_mem_hex(w[j]);
+            }
+            crash_mem_text("\n");
+        }
+    }
+}
+
+static inline void crash_put_memory(const void *context) {
+#if defined(__arm64__)
+    static int begun;
+    if (!context || !crash_writing || __atomic_fetch_add(&begun, 1, __ATOMIC_SEQ_CST)) return;
+    const ucontext_t *u = (const ucontext_t *)context;
+    const uint64_t sp = u->uc_mcontext->__ss.__sp, *x = u->uc_mcontext->__ss.__x;
+    uint64_t fp = u->uc_mcontext->__ss.__fp;
+    crash_mem.left = CRASH_MEM_BUDGET;
+    crash_mem_text("--- memory ---\naddress: four words from there; text is masked, a line of zeros is left out\nstack:\n");
+    if (crash_mem_is_data(sp)) {   /* this function's own frame, 16 KiB of it at most */
+        uint64_t end = fp > sp && fp - sp < 0x4000 ? fp + 16 : sp + (fp > sp && fp - sp < 0x100000 ? 0x4000 : 0x400);
+        for (uint64_t a = sp; a < end; a += CRASH_MEM_WINDOW) crash_mem_window(a, end - a < CRASH_MEM_WINDOW ? end - a : CRASH_MEM_WINDOW);
+    }
+    crash_mem_text("callers' saved registers:\n");
+    for (unsigned depth = 0; depth < 12 && fp && !(fp & 15) && crash_mem_is_data(fp); depth++) {
+        uint64_t next;
+        crash_mem_window(fp - 0x60, 0x80);
+        if (!crash_mem_read(fp, &next, sizeof next) || next <= fp) break;
+        fp = next;
+    }
+    crash_mem_text("at the registers:\n");
+    for (unsigned i = 0; i < 29; i++) if (crash_mem_is_data(x[i])) crash_mem_window(x[i] - 0x40, 0x180);
+    crash_mem_text("at the pointers there:\n");
+    for (unsigned i = 0; i < 29; i++) {
+        uint64_t w[16], base = x[i] & ~7ull;
+        if (!crash_mem_is_data(base) || !crash_mem_read(base, w, sizeof w)) continue;
+        for (unsigned j = 0; j < 16; j++) if (crash_mem_is_data(w[j])) crash_mem_window(w[j], 0x80);
+    }
+    if (crash_mem.left < CRASH_MEM_BLOCK) crash_mem_text("(the rest is left out)\n");
+    crash_mem_text("--- end of memory ---\n");
+    crash_mem_flush();
+#else
+    (void)context;
+#endif
+}
+
+/* The process's end: with the log on, what the log got since crash_log_begin (the handler's report, the reason line)
+   into the crash file. mng_exit_record calls it after the reason line of an end nobody asked for (a signal handler's
+   mng_exit_signal, mng_fail, mng_abort), and every abort_report before it raises SIGABRT again (its call stack, after
+   an mng_abort's line). Nothing in ring mode: stderr is the file. */
+static void crash_log_end(void) {
+    struct stat st;
+    if (crash_file < 0 || crash_log_read < 0 || fstat(crash_log_read, &st) != 0 || (uint64_t)st.st_size <= crash_log_copied) return;
+    crash_copy(crash_log_read, crash_log_copied, (uint64_t)st.st_size, crash_file);
+    crash_log_copied = (uint64_t)st.st_size;
+}
+#endif
+#endif

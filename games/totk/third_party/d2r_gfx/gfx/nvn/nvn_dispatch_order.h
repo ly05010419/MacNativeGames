@@ -27,10 +27,18 @@
 #include <TargetConditionals.h>
 
 #ifndef DSP_BARRIER_DEFAULT
+#if defined(GAME_FEFW)
+#if (defined(GAME_OOT) || defined(GAME_FEFW)) && !TARGET_OS_IPHONE
+#define DSP_BARRIER_DEFAULT 1
+#else
+#define DSP_BARRIER_DEFAULT 0
+#endif
+#else
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
 #define DSP_BARRIER_DEFAULT 1
 #else
 #define DSP_BARRIER_DEFAULT 0
+#endif
 #endif
 #endif
 

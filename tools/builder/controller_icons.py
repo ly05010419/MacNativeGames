@@ -10,7 +10,7 @@ from tools.builder import game_state, icons_env, icons_mod, icons_plan
 from tools.builder import controller_controls
 from tools.builder.controller_mods import LATEST, _library
 
-ICONS = ('totk', 'botw')            # the games whose button icons the builder can make (make_button_icons.py, and
+ICONS = ('totk', 'botw', 'tk2')     # the games whose button icons the builder can make (make_button_icons.py, and
 NO_ENV = ('botw',)                  # make_botw_button_icons.py, which needs no fontTools: no venv for these)
 
 

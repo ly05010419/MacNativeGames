@@ -68,7 +68,8 @@ def padded_size(blocks_x, blocks_y, block_height):
 def gob_offset(x, y, gobs_wide, block_height):
     """Byte x, row y of a block-linear surface whose rows are gobs_wide GOBs (64 bytes x 8 rows) wide, in the Switch 2's
     order of a GOB's 16-byte pieces (x5 y2 x4 y1 y0; the Tegra X1's is x5 y2 y1 x4 y0): the order our runtime's own
-    deswizzle uses for this game (third_party/d2r_gfx/gfx/tex/nvn_deswizzle.c, GAME_NS2). Checked on the icons: decoded
+    deswizzle uses for this game's textures (nvn_deswizzle.c, nvn_texdesc.gob_switch2: its NVN2 device gives the flags 0, so
+    not the Tegra X1's order that flag 0x10000 asks for, nvn_tex.h; measured 2026-12-10). Checked on the icons: decoded
     in the Tegra X1 order every 4x4 block steps against its neighbours; in this order the block edges are as smooth as
     the inside of the blocks (the only one of the 120 orders of these five bits that is)."""
     return ((y // (8 * block_height)) * 512 * block_height * gobs_wide + (x // 64) * 512 * block_height

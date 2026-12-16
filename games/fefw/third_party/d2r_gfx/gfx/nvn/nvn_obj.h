@@ -301,7 +301,11 @@ extern _Thread_local int botw_bra_attach;   /* tex_mtl for a render target: its 
 #define BOTW_ATTACH_TEX_U(t) ((__bridge id<MTLTexture>)({ botw_bra_attach = 1; void *r_ = tex_mtl_p(t); botw_bra_attach = 0; r_; }))
 #define BOTW_PKG_RENDER_ALIAS(pk, t) if (pk && pk->tex && !pk->owned && !botw_bra_attach) { void *a_ = botw_render_alias(t, (__bridge const void *)pk->tex); if (a_) return a_; }
 #else
+#ifdef GAME_FEFW
+#define MFX_CANVAS_FMT_OK(f) 1
+#else
 #define MFX_CANVAS_FMT_OK(f) pf_is_float(f)
+#endif
 #ifdef GAME_OOT
 /* Ocarina of Time's frame interpolation (2026-11-10, run g44): the scene ends at the first draw into the canvas after the
    frame's upscaler network (oot_net_bypass.inc oot_ui_draw: those are the HUD's), and the camera is the game's 13,568-byte

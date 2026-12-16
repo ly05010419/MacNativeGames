@@ -25,6 +25,7 @@
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdint.h>
+#include "exit_reason.h"   /* mng_close_because */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -114,6 +115,7 @@ static void input_tape(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx,
         if (!g_tape_closed && seg == g_tape_end_seg && frame > g_tape_end_frame + 120) {
             g_tape_closed = 1;
             fprintf(stderr, "[input-tape] the recording ended (%c %" PRIu64 "): closing the game\n", seg, g_tape_end_frame);
+            mng_close_because("the input tape: its recording ended");
             runtime_front_request_close();
         }
     }

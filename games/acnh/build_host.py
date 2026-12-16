@@ -20,6 +20,31 @@ from games.acnh.tools.runtime_preflight import prepare as preflight
 from games.acnh.tools.prepare_fps import prepare_fps
 from games.acnh.tools.prepare_dlc import config_header as dlc_config_header
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
+from tools.port_app.digests import Digests  # noqa: E402
+
+# In the host work folder: each input's identity with the digest it was checked with (tools/port_app/digests.py), shared
+# with scripts/package_native_app.py (its VERIFIED), which checks the same image after this at every update
+VERIFIED = "build/verified-inputs.json"
+
+
+def pinned_translator(here: Path = HERE, root: Path = ROOT) -> Path:
+    """prebuilt/macos-arm64/totk_xlate, the file it names. Games whose translators are byte-identical keep one file and link
+    to it (here games/mvdk's); the link is followed only inside the repository, and the file it names must be a regular
+    file of the pinned SHA-256 (verified_file), as the unlinked copy had to be (2026-12-12: the link made the host build
+    stop with "missing regular input")."""
+    link = here / "prebuilt/macos-arm64/totk_xlate"
+    real = link.resolve()
+    require(real.is_relative_to(root.resolve()), f"translator outside the repository: {link} -> {real}")
+    verified_file(real, (here / "prebuilt/macos-arm64/totk_xlate.sha256").read_text().split()[0])
+    return real
+
+
+def check_image(image, sha256, digests):
+    """The RomFS image is the pinned one: a regular file (not a link) whose SHA-256, read once while it stays the same file
+    (digests, a Digests record), is sha256. The 10.4 GB image (3.0.3) was read here at every update, and again by the
+    packaging (2026-12-10: now once, as Tears of the Kingdom's record_verified keeps its game files')."""
+    require(not image.is_symlink() and image.is_file(), f"missing regular input: {image}")
+    require(digests.sha256(image) == sha256, f"SHA-256 mismatch: {image}")
 
 
 def write_changed(path, data):
@@ -119,14 +144,15 @@ def prepare_host(prepared, work, fonts, fps_mod=None, dlc=None, forget=()):
             dlc = Path(info["dlc"])
     check_exefs(json.loads((target / "extraction-manifest.json").read_text()), expected)
     index = json.loads((target / "romfs/index.json").read_text())
-    verified_file(target / "romfs/romfs.bin", expected["romfs_sha256"])
+    digests = Digests(work / VERIFIED)
+    check_image(target / "romfs/romfs.bin", expected["romfs_sha256"], digests)
     require(index["romfs_sha256"] == expected["romfs_sha256"], "RomFS index identity mismatch")
     # The runtime starts build/shader-service/totk_xlate (totk_shader_rt.m): the pinned prebuilt translator.
-    translator = HERE / "prebuilt/macos-arm64/totk_xlate"
-    verified_file(translator, (HERE / "prebuilt/macos-arm64/totk_xlate.sha256").read_text().split()[0])
+    translator = pinned_translator()
     work.mkdir(parents=True, exist_ok=True)
     for folder in ("build", "rewritten", "logs"):
         (work / folder).mkdir(exist_ok=True)
+    digests.save()   # now that the work folder is there: written earlier, it would make one without host-info.json
     write_changed(work / "build/version-config.h",
         f'#define ACNH_VERSION_RAW {expected["cnmt_version_raw"]}\n')
     clone_file(translator, work / "build/shader-service/totk_xlate")

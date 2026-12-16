@@ -1,0 +1,59 @@
+{
+  "_comment": "Breath of the Wild, Nintendo Switch 2 Edition 1.9.0: program 04007EF00011E001 (its main.npdm), package version 1114112, from the player's .nup. That package's one program RomFS holds the Switch 1 program's 41,062 files; its own program's RomFS (the folder .nrr, the module registration) is not in it, and the upgrade pack is add-on content 3 (docs/ns2-port.md). ExeFS: the .nup table's SHA-256 (sdk, subsdk0 and rtld are Tears of the Kingdom NS2's). RomFS and add-ons: import_dump.py of that .nup, every file checked against the table. Rewritten modules: patch_nso.py of these (DM_RULESET=native DM_PRIVATE_GATES=0), two runs byte for byte the same (2026-12-16); equiv.py's site-by-site check (scripts/verify_rewrites.py --version bw2) not run yet.",
+  "title_id": "04007EF00011E000",
+  "version": 1114112,
+  "display_version": "1.9.0",
+  "main_build_id": "417ada05f4c747cd9a2b408ff581a52600000000",
+  "exefs_sha256": {
+    "main": "fcb05e1a41944e5188b5cd0bd18546afaaf1be0200b2e3a16cb8aea8f456fc82",
+    "main.npdm": "61371339c29a57bab9c326beb72f90db056442ca95ba7d557ec4790c1ce75872",
+    "rtld": "e8ef0da5d4e54a16e302c0080131ebd865950e34714e36839571dd56cfc4557b",
+    "sdk": "6628bc5bbab89382006e8bd39990f98103c07f58c6697fc351369f76176769d9",
+    "subsdk0": "32dca1eb85b5a8ee333a855b936b5fd71b46e2d122bc7c0256ea07d85bff2488"
+  },
+  "rewritten_sha256": {
+    "main.patched.bin": "d9c01a22c22392ad5bd7f81f0fd1aeb2dd004499ae90803f146ea72af421406c",
+    "sdk.patched.bin": "7b78874e772046bf02dc780ffde999554e87733b4af78bdacd2925e34d190474",
+    "subsdk0.patched.bin": "5bb636b6e063cd48629f15374a559f99b8f53d61558ecb87841daeab6c7fc2de"
+  },
+  "romfs": {
+    "size": 15129876656,
+    "sha256": "28d3fe5e13865f67de858eeb45ca806a93d9b33403e4b68fcc97b5780d3dee1d"
+  },
+  "aoc": {
+    "1": {
+      "title_id": "01007EF00011F001",
+      "size": 1389965104,
+      "sha256": "295ba62ea1f072818b7632df00ad6e5ded217cf6dd5fc7b7968d922446411cb3"
+    },
+    "2": {
+      "title_id": "01007EF00011F002",
+      "size": 3,
+      "sha256": "a416ea84421fa7e1351582da48235bac88380a337ec5cb5a9239dc7d57908b4b"
+    },
+    "3": {
+      "title_id": "01007EF00011F003",
+      "size": 9906134653,
+      "sha256": "c18e0a7a9014935a93900cac3ba9ed328d76344ed946ca1b240c8b99c9342a99",
+      "required": true
+    }
+  },
+  "nro": {
+    "_comment": "The module main loads through nn::ro (runtime/ro_host.c, scripts/prepare_nro.py), Yaz0-compressed in the upgrade pack (add-on content 3), by the SHA-256 of its decompressed image. nrr_absent: the .nup has no NRR, so the build writes one that lists this module.",
+    "program": "04007EF00011E001",
+    "nrr": ".nrr/AllDll.Nin_Ounce_NVN2.nrr",
+    "nrr_absent": true,
+    "modules": {
+      "b31cf200509e902cf0eb6dd6f782de030d407868bdcbbebe40423ed5ece0e0a0": {
+        "aoc": "3",
+        "path": ".nro/libPorterDll.Nin_Ounce_NVN2.snro",
+        "size": 7286784,
+        "rewritten_sha256": {
+          "patched.bin": "6278e7fa50f4727ac015f81dec8ac699779973dbeb09e07f863c54c7267e6831",
+          "fixups.tsv": "402e7da38e4ac7fad2b2e9e5b6b23b37170fbd4f6195c6760d8f3b3bb60f3176",
+          "gates.tsv": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      }
+    }
+  }
+}

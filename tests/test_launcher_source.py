@@ -53,13 +53,15 @@ class LauncherSource(unittest.TestCase):
             self.assertFalse(re.match(r'(tests|windows_games)/', name), name)
             self.assertFalse(re.match(r'games/[^/]+/(ios|prebuilt/ios-arm64)/', name), name)
             self.assertNotIn(name.split('/')[1] if name.startswith('games/') else None, self.left_out, name)
-        self.assertIn('mk8dx', self.left_out)   # mk8d until it was removed (2026-12-07); Wonder until it became a Launcher game (2026-12-01)
+        self.assertIn('tomodachi', self.left_out)   # mk8dx until it became a Launcher game (2026-12-09); mk8d until it was
+        # removed (2026-12-07); Wonder until it became a Launcher game (2026-12-01)
+        self.assertNotIn('mk8dx', self.left_out)
         self.assertNotIn('totk', self.left_out)
 
     def test_oot_shader_packaging_from_carried_source(self):
         # Use only files selected by the release pathspecs, in a fresh Python process.
         sources = {'games/oot/build.py', 'games/oot/scripts/romfs_pin.py', 'games/oot/scripts/seed_image.py',
-                   'tools/port_app/__init__.py', 'tools/port_app/make_path.py'}
+                   'tools/port_app/__init__.py', 'tools/port_app/make_path.py', 'tools/port_app/adapter.py'}
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name in sources.intersection(self.files):

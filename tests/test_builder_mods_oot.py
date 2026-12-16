@@ -108,6 +108,90 @@ class Library(Base):
         self.assertEqual((state.game, state.version_label, state.reason), ('oot', '1.1.1', ''))
 
 
+class StagedApply(Base):
+    """Apply's work before the swap done while the game plays (2026-12-07, the in-game install of OoT Character Select:
+    the restart spent 25 s applying 6,904 files; user "做 123"): the Apply after the game closed only swaps it in, and
+    does the whole Apply again when anything it rests on changed"""
+    def setUp(self):
+        super().setUp()
+        [self.mod_id] = self.add(self.source('Playable Zelda', {'Model/Player/Link.bfres.zs': b'zelda'}))
+        mod_library.set_enabled(self.library, self.mod_id, True)
+        _, self.tool = mod_tools.tools(REPO, 'oot')
+        self.staged = self.load.with_name(self.load.name + '.new')
+
+    def stage(self):
+        with patch.object(mod_library.game_state, 'game_running', return_value=True):   # the game plays on
+            return mod_library.apply(REPO, OOT, self.app, 'oot', self.library, self.data, stage=True)
+
+    def test_staging_while_the_game_plays_leaves_its_folder_alone(self):
+        self.load.mkdir(parents=True)
+        (self.load / 'theirs.txt').write_text('what the game loads now')
+        result = self.stage()
+        self.assertEqual((result.ok, result.reason), (True, 'staged'))
+        self.assertEqual(snapshot(self.load), {'theirs.txt': b'what the game loads now'})
+        self.assertEqual((self.staged / 'Model/Player/Link.bfres.zs').read_bytes(), b'zelda')
+        self.assertTrue((self.staged / 'manifest.tsv').is_file())
+
+    def test_the_apply_after_it_only_swaps_it_in(self):
+        self.assertEqual(self.stage().reason, 'staged')
+        with patch.object(self.tool, 'install', side_effect=AssertionError('the whole install ran again')):
+            result = self.apply()
+        self.assertTrue(result.ok, result)
+        self.assertIn('only swapped in', result.lines[0])
+        self.assertEqual((self.load / 'Model/Player/Link.bfres.zs').read_bytes(), b'zelda')
+        self.assertTrue((self.load / mod_library.MARKER).is_file())
+        self.assertFalse(self.staged.exists())
+
+    def test_a_changed_mod_is_applied_in_full(self):
+        self.stage()
+        changed = self.library.path(self.mod_id) / 'romfs/Model/Player/Link.bfres.zs'
+        changed.write_bytes(b'zelda 2')
+        os.utime(changed, ns=(1, 1))
+        result = self.apply()
+        self.assertTrue(result.ok, result)
+        self.assertNotIn('only swapped in', ' '.join(result.lines))
+        self.assertEqual((self.load / 'Model/Player/Link.bfres.zs').read_bytes(), b'zelda 2')
+
+    def test_a_staged_folder_touched_since_is_not_swapped_in(self):
+        self.stage()
+        (self.staged / 'Model/Player/Link.bfres.zs').write_bytes(b'not what was staged')
+        result = self.apply()
+        self.assertNotIn('only swapped in', ' '.join(result.lines))
+        self.assertEqual((self.load / 'Model/Player/Link.bfres.zs').read_bytes(), b'zelda')
+
+    def test_another_app_is_applied_in_full(self):
+        self.stage()
+        index = self.app / 'Contents/Resources/totk/extracted/oot/romfs/runtime-index.bin'
+        os.utime(index, ns=(2, 2))
+        self.assertNotIn('only swapped in', ' '.join(self.apply().lines))
+
+    def test_a_whole_apply_drops_an_older_staging(self):
+        self.stage()
+        mod_library.set_enabled(self.library, self.mod_id, False)
+        mod_library.set_enabled(self.library, self.mod_id, True)
+        self.tool._drop_staged('oot')
+        self.assertFalse(self.staged.exists())
+        self.assertFalse(self.staged.with_name(self.staged.name + '.json').exists())
+
+    def test_clones_replace_and_keep_times(self):
+        source = self.tmp / 'a.bin'
+        source.write_bytes(b'new')
+        os.utime(source, ns=(5_000_000_000, 5_000_000_000))
+        dest = self.tmp / 'b.bin'
+        dest.write_bytes(b'old')
+        mod_library.clone_file(source, dest)
+        self.assertEqual(dest.read_bytes(), b'new')
+        out = self.tmp / 'copy'
+        out.mkdir()
+        self.assertEqual(self.tool.copy_tree(self.tmp / 'mods', out), 1)
+        copied = out / 'Playable Zelda/romfs/Model/Player/Link.bfres.zs'
+        original = self.tmp / 'mods/Playable Zelda/romfs/Model/Player/Link.bfres.zs'
+        self.assertEqual(copied.read_bytes(), b'zelda')
+        self.assertEqual(copied.stat().st_mtime_ns, original.stat().st_mtime_ns)
+        copied.write_bytes(b'changed')                     # a clone: the original stays
+        self.assertEqual(original.read_bytes(), b'zelda')
+
+
 class Code(Base):
     def test_a_patch_for_this_main_can_go_into_the_next_build(self):
         [mod_id] = self.add(self.source('Fast Travel', {}, f'@nsobid-{OOT_MAIN}\n@flag offset_shift 0x100\n@enabled\n10 00000000\n@stop\n'))

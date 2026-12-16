@@ -29,12 +29,12 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parent))
 import ktgl_shaders  # noqa: E402
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'totk/ios/tools'))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parents[2] / 'totk/ios/tools'))
 import msl_loop_cap  # noqa: E402
 
-GAME = Path(__file__).resolve().parents[1]
+GAME = Path(os.path.abspath(__file__)).parents[1]
 ODYSSEY_TOOL = GAME.parent / 'odyssey/scripts/prepare_odyssey_shader_seed.py'
 VERSION = '1.4.1'
 CHAIN_CACHE = 'shader-cache/rt-aocx-native-v6-shared-memory'   # third_party/d2r_gfx/gfx/nvn/dmsh_chain.h

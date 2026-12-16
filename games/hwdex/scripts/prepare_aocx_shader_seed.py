@@ -1,0 +1,1 @@
+../../aocx/scripts/prepare_aocx_shader_seed.py

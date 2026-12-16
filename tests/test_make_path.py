@@ -1,9 +1,11 @@
-"""Work folders with spaces (issue #2284): MNG Launcher puts a port's work folder next to the game, named after it
-("Super Mario Odyssey/build/odyssey"), and make splits target and prerequisite names at spaces. Every port's
-`make ... WORK=` goes through the one tools/port_app/make_path.py, which hands such a folder over as a link without a
-space in the temporary folder; the build's files still land in the work folder."""
+"""Work folders with spaces (issue #2284) or the shell's characters (report 42, 2026-12-14: "(EUR)" and "[BASE]" in an
+Echoes of Wisdom folder): MNG Launcher puts a port's work folder next to the game, named after it ("Super Mario
+Odyssey/build/odyssey"), make splits target and prerequisite names at spaces, and its recipes name the folder unquoted
+in /bin/sh. Every port's `make ... WORK=` goes through the one tools/port_app/make_path.py, which hands such a folder
+over as a link without any of them in the temporary folder; the build's files still land in the work folder."""
 import os
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,6 +77,36 @@ class MakePath(unittest.TestCase):
         with mock.patch.object(mp.tempfile, 'gettempdir', return_value=str(spaced)):
             with self.assertRaisesRegex(ValueError, 'TMPDIR'):
                 mp.make_path(work, 'g')
+
+    def test_a_path_with_the_shells_characters_becomes_a_link_too(self):
+        # report 42 (2026-12-14): "syntax error near unexpected token `('" at the first compile of Echoes of Wisdom
+        work = self.root / 'switch' / 'TLOZ-EOWISDM-(EUR)-NSwiTcH-[BASE]-NSP-(eShop)-Ziperto' / 'build' / 'eow'
+        work.mkdir(parents=True)
+        alias = mp.make_path(work, 'eow')
+        self.assertEqual(mp.unsafe(alias), '')
+        self.assertTrue(alias.is_symlink())
+        self.assertEqual(alias.resolve(), work.resolve())
+        for c in ' \t()[]{}<>|&;\'"`$\\*?!#~%:=,^':
+            self.assertEqual(mp.unsafe(f'/a/b{c}c'), c, repr(c))
+
+    def test_other_scripts_letters_and_plain_punctuation_are_handed_over_as_they_are(self):
+        for name in ('旷野之息', 'ゼルダ', 'build-1.2_x+y@z'):
+            work = self.root / name / 'w'
+            self.assertEqual(mp.make_path(work, 'g'), work, name)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_make_runs_a_recipe_in_such_a_folder_through_the_link(self):
+        # the real thing: a recipe that names the folder unquoted, as the ports' -I$(WORK)/build does
+        work = self.root / 'TLOZ-(EUR)-[BASE]-it' / 'build' / 'eow'   # no space: the shell's characters alone
+        (work / 'build').mkdir(parents=True)
+        makefile = self.root / 'Makefile'
+        makefile.write_text('all:\n\ttest -d $(WORK)/build && touch $(WORK)/build/made\n')
+        raw = subprocess.run(['make', '-f', str(makefile), f'WORK={work}'], capture_output=True, text=True)
+        self.assertNotEqual(raw.returncode, 0, 'the folder itself must break the recipe, or this test proves nothing')
+        done = subprocess.run(['make', '-f', str(makefile), f'WORK={mp.make_path(work, "eow")}'], capture_output=True,
+                              text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue((work / 'build/made').is_file(), 'what make made through the link is in the work folder')
 
     def test_a_link_another_build_made_meanwhile_is_taken(self):
         work = self.root / 'a game' / 'w'

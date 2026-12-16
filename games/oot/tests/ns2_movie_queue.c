@@ -19,6 +19,7 @@ const char *mav1_backend(const mav1 *a) { (void)a; return "test"; }
 /* The working-ahead path (dav1d without hardware AV1) is tested against the real decoder by tests/av1_pipeline.c. */
 int mav1_pipelined(const mav1 *a) { (void)a; return 0; }
 int mav1_pipeline_depth(void) { return 1; }
+int oot_gohma_hold_fps(void) { return 0; }   /* oot_gohma.h (game_patches_ns2.c): no Gohma here */
 int mav1_send(mav1 *a, const uint8_t *data, size_t n, int64_t ts) { (void)a; (void)data; (void)n; (void)ts; return -1; }
 void mav1_drain(mav1 *a) { (void)a; }
 int mav1_drained(const mav1 *a) { (void)a; return 1; }

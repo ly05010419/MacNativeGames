@@ -1,5 +1,6 @@
 /* UIKit shell for the TMNT host. Game code and resources are prepared locally. */
 #import <UIKit/UIKit.h>
+#include "../../runtime/exit_reason.h"   /* every way out says why */
 #import <QuartzCore/CAMetalLayer.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -93,7 +94,7 @@ static void *run_game(void *unused) {
     pthread_t gameThread;
     int result = pthread_create(&gameThread, &attributes, run_game, NULL);
     pthread_attr_destroy(&attributes);
-    if (result) abort();
+    if (result) mng_abort("exit-game-thread", "the game thread could not start: %s", strerror(result));
     pthread_detach(gameThread);
 }
 @end

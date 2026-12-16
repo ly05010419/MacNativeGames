@@ -120,6 +120,16 @@ class CallWindowTest(unittest.TestCase):
                 with self.subTest(prefix=hex(prefix_word), seed=seed):
                     self.assertEqual(execute(seed, False, prefix_word=prefix_word),
                                      execute(seed, True, prefix_word=prefix_word))
+    def test_switch_2_edition_register_moves(self):
+        # TotK's Nintendo Switch 2 Edition, main: mov x25, x1 (0x5ff094) and mov w23, w17 (0x10ee038) before blr x18
+        for prefix_word in (0xAA0103F9, 0x2A1103F7):
+            for seed in range(64):
+                with self.subTest(prefix=hex(prefix_word), seed=seed):
+                    self.assertEqual(execute(seed, False, prefix_word=prefix_word),
+                                     execute(seed, True, prefix_word=prefix_word))
+        self.assertNotEqual(execute(15, False, prefix_word=0xAA0103F9),
+                            execute(15, True, mutation='no_original_store', prefix_word=0xAA0103F9))
+
     def test_actual_stack_store_and_callee_return(self):
         for seed in range(256):
             with self.subTest(seed=seed):

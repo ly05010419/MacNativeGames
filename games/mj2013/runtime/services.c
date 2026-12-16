@@ -2,6 +2,7 @@
    memory (svc_memory.c), and the few left (process exit, break, debug output). An unknown SVC stops the game with its
    number and caller. */
 #include "hb.h"
+#include "exit_reason.h"   /* every way out says why */
 #include <stdatomic.h>
 #include <unistd.h>
 
@@ -59,7 +60,7 @@ uint64_t runtime_svc(unsigned num, uint64_t *r, const char *module, uint64_t off
     switch (num) {
     case 0x07:                                                   /* ExitProcess */
         fprintf(stderr, "[totk] the game exited (svcExitProcess)\n"); fflush(stderr);
-        runtime_front_request_close(); _exit(0);
+        mng_close_because("the game exited (svcExitProcess)"); runtime_front_request_close(); mng__exit(0, "exit-guest", "the game exited (svcExitProcess)");
     case 0x26: {                                                 /* Break(reason, x1 info, x2 size) */
         uint32_t result = 0; if (r[1] && r[2] >= 4) memcpy(&result, (void *)(uintptr_t)r[1], 4);
         fprintf(stderr, "[totk] guest Break reason=%#llx result=%#x (module %u, description %u)\n", (unsigned long long)r[0], result, result & 0x1ff, (result >> 9) & 0x1fff);

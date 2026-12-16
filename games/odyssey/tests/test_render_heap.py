@@ -4,6 +4,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 
@@ -58,7 +60,7 @@ int main(int argc, char **argv) {
     free(m.base); return 0;
 }
 ''')
-        subprocess.run(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+        subprocess.run(["xcrun", "clang", *game_define("odyssey"), "-std=c11", "-Wall", "-Wextra", "-Werror",
                         "-I" + str(GAME / "runtime"),
                         "-I" + str(GAME / "third_party/d2r_gfx/gfx/nvn/include"),
                         str(source), "-framework", "CoreFoundation", "-o", str(cls.exe)],

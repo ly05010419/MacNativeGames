@@ -27,6 +27,7 @@ ROOT = HERE.parents[1]
 if str(ROOT) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(ROOT))
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
+from tools.port_app.adapter import developer_dir  # noqa: E402  Xcode's, else the command line tools' (as Odyssey)
 EXPECTED = json.loads((HERE / 'assets/expected-4.04b.json').read_text())
 MODULES = ('main', 'sdk')
 PLA_SCRIPTS = ROOT / 'games/pla/scripts'
@@ -65,7 +66,8 @@ def main():
     ap.add_argument('--keys', type=Path, required=True)
     ap.add_argument('--title', default=EXPECTED['title_id'], help='base title ID (the American release)')
     ap.add_argument('--update-title', default=EXPECTED['update_title_id'])
-    ap.add_argument('--developer-dir', default='/Applications/Xcode.app/Contents/Developer')
+    ap.add_argument('--developer-dir', default=developer_dir(),
+                    help="default: DEVELOPER_DIR, else Xcode's when it is installed, else what xcode-select names")
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 8)
     args = ap.parse_args()
     for path in (args.base, args.update, args.keys):

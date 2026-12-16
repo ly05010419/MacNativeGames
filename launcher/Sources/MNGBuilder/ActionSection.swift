@@ -120,6 +120,7 @@ struct ActionSection: View {
                     NSPasteboard.general.setString([f.message ?? "", f.detail ?? ""].joined(separator: "\n"), forType: .string)
                 }
             }
+            if f.reported == true { Text(T.buildErrorSent).font(.caption).foregroundStyle(.secondary) }
         }
     }
 

@@ -11,6 +11,7 @@
    A waiter gives the virtual core up so the holder can run; it never proceeds until that holder releases the context.
    The hook entry is acnh_ctx_lock.S. */
 #include "runtime.h"
+#include "exit_reason.h"   /* every way out says why */
 #include <limits.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -38,10 +39,10 @@ static int ctx_other(int i) { return i >= 0 && !pthread_equal(g_ctx[i].owner, pt
 
 static void ctx_reserve(void) {
     if (g_ctx_n < g_ctx_cap) return;
-    if (g_ctx_cap > INT_MAX / 2) { LOG("[ctxlock] context table capacity overflow"); abort(); }
+    if (g_ctx_cap > INT_MAX / 2) { LOG("[ctxlock] context table capacity overflow"); mng_abort("exit-ctx-lock", "the context ownership table's capacity overflowed"); }
     int cap = g_ctx_cap ? g_ctx_cap * 2 : CTX_INITIAL_CAP;
     void *p = realloc(g_ctx, (size_t)cap * sizeof *g_ctx);
-    if (!p) { LOG("[ctxlock] cannot grow context ownership table"); abort(); }
+    if (!p) { LOG("[ctxlock] cannot grow context ownership table"); mng_abort("exit-out-of-memory", "the context ownership table could not grow"); }
     g_ctx = p;
     g_ctx_cap = cap;
 }

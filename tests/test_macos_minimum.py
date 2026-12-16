@@ -157,6 +157,7 @@ class MakefileMinimum(unittest.TestCase):
                          'build/totk-native-botw160', 'build/totk-native-botw190', 'build/totk-native-dkb',
                          'build/totk-native-pkp'],
                 'oot': ['oot-native'], 'acnh': ['acnh-native'], 'eow': ['eow-native'], 'odyssey': ['odyssey-native'],
+                'mk8dx': ['mk8dx-native'],
                 'dread': ['dread-native', 'launcher'], 'tmnt': ['tmnt-native']}
         for game, names in want.items():
             variables, targets = make_database(game)

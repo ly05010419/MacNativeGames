@@ -138,7 +138,7 @@ class Decoder(unittest.TestCase):
 
 class Script(unittest.TestCase):
     def test_the_switch_2_gob_order(self):
-        """16-byte pieces x5 y2 x4 y1 y0 (games/oot/third_party/d2r_gfx/gfx/tex/nvn_deswizzle.c, GAME_NS2)."""
+        """16-byte pieces x5 y2 x4 y1 y0 (nvn_deswizzle.c for a texture of a device without flag 0x10000, as this game's)."""
         self.assertEqual([icons.gob_offset(x, y, 1, 1) for x, y in ((0, 1), (0, 2), (16, 0), (0, 4), (32, 0))], [16, 32, 64, 128, 256])
         self.assertEqual(sorted(icons.gob_offset(x, y, 1, 1) for x in range(0, 64, 16) for y in range(8)), list(range(0, 512, 16)))
         self.assertEqual(icons.gob_offset(64, 0, 2, 2), 1024)     # the next GOB across skips a whole block (2 GOBs high)

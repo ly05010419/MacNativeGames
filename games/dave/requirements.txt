@@ -1,0 +1,5 @@
+# Same versions as the Unity reference port in games/ori.
+cryptography==50.0.2   # NCA/NSP decryption and integrity verification
+lz4==4.4.5             # compressed NSO segments
+capstone==5.0.9        # ARM64 disassembly for static rewriting
+unicorn==2.1.4         # rewritten-instruction equivalence checks

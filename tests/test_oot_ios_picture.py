@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / 'games/oot/ios'
 TOOLS = IOS / 'tools'
 sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from game_build import game_define, game_text  # noqa: E402  a file as a game compiles it (unification)
 spec = importlib.util.spec_from_file_location('oot_build_ipa_picture', TOOLS / 'build_ipa.py')
 build_ipa = importlib.util.module_from_spec(spec)
 # build_ipa.py imports compile_seed by name: load this game's copy, not one another game's tests imported first,
@@ -61,7 +63,7 @@ class OOTPhonePicture(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source, exe = Path(tmp) / 'harness.c', Path(tmp) / 'harness'
             source.write_text(HARNESS)
-            build = subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(IOS / 'Sources'),
+            build = subprocess.run([compiler, *game_define('oot'), '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(IOS / 'Sources'),
                                     str(source), str(IOS / 'Sources/settings_map.c'), '-o', str(exe)],
                                    capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
@@ -81,8 +83,8 @@ class OOTPhonePicture(unittest.TestCase):
             self.assertNotIn(gone, rows)
 
     def test_same_labels_as_the_macs_row(self):
-        panel = (ROOT / 'games/oot/runtime/settings_game.h').read_text()   # its rows (shared/runtime/settings_panel.h reads it)
-        start = (IOS / 'Sources/start_screen.m').read_text()
+        panel = game_text(ROOT / 'games/oot/runtime/settings_game.h')   # its rows (shared/runtime/settings_panel.h reads it)
+        start = game_text(IOS / 'Sources/start_screen.m')
         # The Mac marks its own default entry ("，默认"); the phone's default is the lowest, so the stems are compared.
         for label in ('720p（480p 放大', '720p（原生', '1080p（720p 放大', '1080p（原生）'):   # 720p native is the Mac's default since 2026-11-10
             self.assertIn(label, panel)
@@ -90,7 +92,7 @@ class OOTPhonePicture(unittest.TestCase):
         self.assertIn('OOT_RESOLUTION', start)
 
     def test_phone_reads_the_pick(self):
-        main = (IOS / 'Sources/main.m').read_text()
+        main = (IOS / 'Sources/main.m').read_text()   # the #ifdef GAME_OOT block itself
         start = main.index('#ifdef GAME_OOT', main.index('static void apply_display_settings'))
         block = main[start:main.index('#endif', start)]
         self.assertIn('OOT_RESOLUTION', block)
@@ -98,7 +100,7 @@ class OOTPhonePicture(unittest.TestCase):
         self.assertIn('@"0"', block)
 
     def test_mac_run_unchanged_export_and_ios_write_the_scale(self):
-        patches = (ROOT / 'games/oot/runtime/game_patches_ns2.c').read_text()
+        patches = game_text(ROOT / 'games/oot/runtime/game_patches_ns2.c')
         fixed = patches[patches.index('static void patch_oot_fixed_res'):]
         fixed = fixed[:fixed.index('\n}\n')]
         self.assertIn('if (getenv("TOTK_EXPORT_IOS")) return;', fixed)   # the Mac's own patch is as it was

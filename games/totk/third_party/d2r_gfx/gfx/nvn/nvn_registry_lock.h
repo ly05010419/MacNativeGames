@@ -1,4 +1,5 @@
 #pragma once
+#include "../../host/exit_reason.h"   /* every way out says why */
 /* A lock with explicit per-thread ownership depth. All entry/exit paths
    for this lock must use these helpers and the same thread-local depth counter.
    A failed trylock can never distinguish nesting from another thread's ownership.
@@ -11,10 +12,10 @@
 static inline int nvn_registry_enter(os_unfair_lock_t lock, unsigned *thread_depth) {
     int outer = *thread_depth == 0;
     if (outer) os_unfair_lock_lock(lock);
-    if (++*thread_depth == 0) abort();
+    if (++*thread_depth == 0) mng_abort("exit-registry-lock", "the registry lock's depth count overflowed");
     return outer;
 }
 static inline void nvn_registry_leave(os_unfair_lock_t lock, unsigned *thread_depth) {
-    if (!*thread_depth) abort();
+    if (!*thread_depth) mng_abort("exit-registry-lock", "the registry lock released by a thread that does not hold it");
     if (!--*thread_depth) os_unfair_lock_unlock(lock);
 }

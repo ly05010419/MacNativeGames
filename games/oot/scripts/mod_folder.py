@@ -24,6 +24,9 @@ Nothing outside the folder is touched: the move never follows a symlink out of i
 folder is the version's own (one game version, one mod set).
 """
 from collections import namedtuple
+import ctypes
+import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -60,13 +63,25 @@ def files_below(folder):
     return sorted(p for p in folder.rglob('*') if p.is_file())
 
 
+def _clonefile(source, dest):
+    """clonefile(2): dest an APFS clone of source (its data shared until either changes); False where it cannot be."""
+    try:
+        call = ctypes.CDLL(None, use_errno=True).clonefile
+    except (OSError, AttributeError):
+        return False
+    call.argtypes, call.restype = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32], ctypes.c_int
+    return call(os.fsencode(str(source)), os.fsencode(str(dest)), 0) == 0
+
+
 def copy_tree(source, dest):
-    """Copy every file under `source` into `dest`, keeping modification times; returns the count."""
+    """Every file under `source` into `dest` (a new folder), keeping modification times: APFS clones on one volume
+    (2026-12-07: full copies of OoT Character Select's 6,904 files took 17 s), else copies; returns the count."""
     copied = 0
     for file in files_below(source):
         target = dest / file.relative_to(source)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(file, target)
+        if not _clonefile(file.resolve(), target):
+            shutil.copy2(file, target)
         copied += 1
     return copied
 
@@ -109,11 +124,10 @@ def _would_hold(lines):
     return 0
 
 
-def install(mod, version, app, py, tree, *, say=print):
-    """Replace the player's mod folder for `version` with `mod`'s romfs/ and write its manifest against `app`.
-
-    Returns Installed, or None when nothing was installed - no romfs/, an empty one, or one whose files the game would
-    all load from the app instead - in which case the player's folder is exactly as it was."""
+def _prepare(mod, version, app, py, tree, say):
+    """install's work before the swap: the checks, <folder>.new with the mod's romfs/ (APFS clones), its manifest and the
+    模型选择 page's names. Returns (staged folder, files copied, manifest lines), or None when nothing would load (the
+    player's folder is left as it is)."""
     source = mod/'romfs'
     folder = mods_folder(version)
     if not source.is_dir():
@@ -129,16 +143,12 @@ def install(mod, version, app, py, tree, *, say=print):
         say(f'{mod.name}/romfs would replace or add no file the game loads (every file is the original, or one the app '
             f'replaces itself), so {folder} is left as it is and no manifest is written')
         return None
-
-    staged, backup = folder.with_name(f'{folder.name}.new'), backup_name(folder)
+    staged = folder.with_name(f'{folder.name}.new')
     try:
         if folder.exists() and not folder.is_dir():
             raise InstallError(f'{folder} is not a folder')
         folder.parent.mkdir(parents=True, exist_ok=True)
-        if staged.is_symlink():
-            staged.unlink()
-        elif staged.exists():
-            shutil.rmtree(staged)          # left over from an interrupted build: a copy, never the player's files
+        _drop_staged(version)              # left over from an interrupted build or an older staging: never the player's
         staged.mkdir()
         copied = copy_tree(source, staged)
         manifest = _manifest(py, tree, staged, app, version, check=False)   # writes manifest.tsv inside the staged copy
@@ -152,13 +162,29 @@ def install(mod, version, app, py, tree, *, say=print):
                 say(f'{count} character names for the 模型选择 page ({model_names.LIST})')
         except Exception as e:              # the mod is installed either way; the page then says the list is missing
             say(f'no character list for the 模型选择 page: {e}')
-        # the tool names the folder it wrote into; that is the player's folder once the swap below is done, so name that
+        # the tool names the folder it wrote into; that is the player's folder once the swap is done, so name that
         manifest = [line.replace(str(staged), str(folder)) for line in manifest]
         if not (staged/'manifest.tsv').is_file():
             raise InstallError(f'{staged} holds no manifest.tsv after make_mod_manifest.py ran, so nothing was swapped in',
                                '\n'.join(manifest))
+    except InstallError:
+        raise
+    except OSError as error:
+        raise InstallError(f'{error.filename or folder}: {error.strerror or error}; {folder} holds what it held before',
+                           '') from None
+    return staged, copied, manifest
+
+
+def _swap(version, staged, name, say):
+    """<folder>.new renamed into place; what the folder held is kept beside it (<folder>.backup-<date>-<time>) when it
+    held anything. Returns that backup, or None."""
+    folder = mods_folder(version)
+    try:
         kept = None
         if folder.exists():
+            if folder.is_symlink() or not folder.is_dir():
+                raise InstallError(f'{folder} is not a real folder; nothing was swapped in')
+            backup = backup_name(folder)
             folder.rename(backup)          # kept: what the player had there (another mod, files copied by hand)
             try:
                 staged.rename(folder)
@@ -171,11 +197,100 @@ def install(mod, version, app, py, tree, *, say=print):
                 backup.rmdir()             # it held nothing: no backup to keep
         else:
             staged.rename(folder)
-        say(f'{folder}: replaced by {mod.name}/romfs and its manifest.tsv (--install-mod-romfs)'
+        say(f'{folder}: replaced by {name}/romfs and its manifest.tsv (--install-mod-romfs)'
             + (f'; what it held before is kept in {kept}' if kept else ''))
     except InstallError:
         raise
     except OSError as error:
         raise InstallError(f'{error.filename or folder}: {error.strerror or error}; {folder} holds what it held before',
                            '') from None
-    return Installed(folder, copied, kept, manifest)
+    return kept
+
+
+def install(mod, version, app, py, tree, *, say=print):
+    """Replace the player's mod folder for `version` with `mod`'s romfs/ and write its manifest against `app`.
+
+    Returns Installed, or None when nothing was installed - no romfs/, an empty one, or one whose files the game would
+    all load from the app instead - in which case the player's folder is exactly as it was."""
+    prepared = _prepare(mod, version, app, py, tree, say)
+    if prepared is None:
+        return None
+    staged, copied, manifest = prepared
+    kept = _swap(version, staged, mod.name, say)
+    return Installed(mods_folder(version), copied, kept, manifest)
+
+
+# ---- staged: install's work before the swap done while the game plays (tools/builder/mod_library.py apply stage;
+#      2026-12-07, the in-game install of OoT Character Select, user "做 123"). The swap after the game closed then
+#      takes a moment instead of the whole install (25 s for its 6,904 files).
+def _ready_record(version):
+    staged = mods_folder(version).with_name(f'{mods_folder(version).name}.new')
+    return staged, staged.with_name(staged.name + '.json')
+
+
+def _listing(folder):
+    return sorted([p.relative_to(folder).as_posix(), p.stat().st_size, p.stat().st_mtime_ns] for p in files_below(folder))
+
+
+def _drop_staged(version):
+    staged, record = _ready_record(version)
+    record.unlink(missing_ok=True)         # first: a staged folder without its record is never swapped in
+    if staged.is_symlink():
+        staged.unlink()
+    elif staged.exists():
+        shutil.rmtree(staged)
+
+
+def app_key(app, version):
+    """What the manifest and the names read of the App (make_mod_manifest.py, model_names.py): every file under its
+    extracted/<version> (path, size, mtime), its Info.plist, and the RomFS image it plays (path, size, mtime). Replacing
+    only the App's code (games/oot/build.py update_code) leaves all of it as it is."""
+    root = Path(app)/'Contents/Resources/totk/extracted'/version
+    import hashlib
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('oot_make_mod_manifest', Path(__file__).with_name('make_mod_manifest.py'))
+    manifest_tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(manifest_tool)
+    image = [root/'romfs/romfs.bin', manifest_tool.app_image_dir(Path(app), version)/'romfs.bin']
+    try:
+        info = hashlib.sha256((Path(app)/'Contents/Info.plist').read_bytes()).hexdigest()
+    except OSError:
+        info = None
+    return [_listing(root) if root.is_dir() else None, info,
+            [[str(p), p.stat().st_size, p.stat().st_mtime_ns] for p in image if p.is_file()]]
+
+
+def stage(mod, version, app, py, tree, key, *, say=print):
+    """install's work before the swap, while the game plays: <folder>.new made ready and recorded with key (the caller's
+    compose_key) and its listing. Returns Installed (backup None: nothing of the player's was touched), or None when
+    nothing would load (then nothing is staged)."""
+    _drop_staged(version)
+    prepared = _prepare(mod, version, app, py, tree, say)
+    if prepared is None:
+        return None
+    staged, copied, manifest = prepared
+    _, record = _ready_record(version)
+    record.write_text(json.dumps(dict(key=key, name=mod.name, copied=copied, manifest=manifest,
+                                      listing=_listing(staged))) + '\n')
+    say(f'{staged}: ready, swapped in when the game is closed')
+    return Installed(mods_folder(version), copied, None, manifest)
+
+
+def staged(version, key):
+    """Whether <folder>.new is a staged install for key, untouched since (the same files, sizes and mtimes)."""
+    folder, record = _ready_record(version)
+    try:
+        ready = json.loads(record.read_text())
+    except (OSError, ValueError):
+        return False
+    return (ready.get('key') == key and folder.is_dir() and not folder.is_symlink()
+            and ready.get('listing') == _listing(folder))
+
+
+def install_staged(version, *, say=print):
+    """The staged <folder>.new swapped in (staged() said it is ready). Returns Installed."""
+    folder, record = _ready_record(version)
+    ready = json.loads(record.read_text())
+    record.unlink()
+    kept = _swap(version, folder, ready['name'], say)
+    return Installed(mods_folder(version), ready['copied'], kept, ready['manifest'])

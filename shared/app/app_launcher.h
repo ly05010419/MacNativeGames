@@ -19,6 +19,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <dirent.h>
 #include <errno.h>
+#include "../runtime/exit_reason.h"   /* every way out says why */
 #include <fcntl.h>
 #include <libgen.h>
 #include <limits.h>
@@ -36,7 +37,7 @@
 #define LAUNCHER_DATA_ROOT "Library/Application Support/MacNativeGames"   /* under HOME; MNG Launcher's Storage and Saves pages look there */
 
 static LAUNCHER_UNUSED void launcher_join(char *out, const char *dir, const char *name) {
-    if (snprintf(out, PATH_MAX, "%s/%s", dir, name) >= PATH_MAX) { fputs("path too long\n", stderr); exit(1); }
+    if (snprintf(out, PATH_MAX, "%s/%s", dir, name) >= PATH_MAX) { mng_fail(1, "exit-launch-path", "a path is too long: %s/%s", dir, name); }
 }
 static LAUNCHER_UNUSED void launcher_parent_of(char *out, const char *path) {
     char copy[PATH_MAX]; snprintf(copy, sizeof copy, "%s", path); snprintf(out, PATH_MAX, "%s", dirname(copy));
@@ -44,7 +45,7 @@ static LAUNCHER_UNUSED void launcher_parent_of(char *out, const char *path) {
 /* A system tool, waited for: its exit code, -1 when it could not run. */
 static LAUNCHER_UNUSED int launcher_run(const char *const argv[]) {
     pid_t pid = fork();
-    if (pid == 0) { execv(argv[0], (char *const *)argv); _exit(127); }
+    if (pid == 0) { execv(argv[0], (char *const *)argv); mng__fail(127, "exit-exec", "cannot run %s: %s", argv[0], strerror(errno)); }
     int status = 0; if (pid < 0 || waitpid(pid, &status, 0) < 0) return -1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
@@ -227,7 +228,7 @@ static LAUNCHER_UNUSED int launcher_play(const struct launcher_play *p) {
             if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
             execl(p->runtime, p->argv0, p->modules, "boot", (char *)NULL);
             char message[128]; snprintf(message, sizeof message, "%s: could not start the game", p->name);
-            perror(message); _exit(127);
+            mng__fail(127, "exit-launch", "%s: %s", message, strerror(errno));
         }
         int code = (p->wait ? p->wait : launcher_wait)(child, stamp, p->context);
         if (unlink(restart)) return code;   /* no restart asked: the game's own end */

@@ -43,7 +43,10 @@ BOTW190 = (Option('picture', FILE, ('auto', 'metalfx', 'native-2k')),   # native
            Option('interpolation', FILE, ('auto', 'interp30', 'interp', 'interpmax')),
            Option('smoothing', FILE, ('auto', 'on')),
            Option('ground', PLAY, ('auto', '16')))
-OPTIONS = {'v143': V143, 'botw190': BOTW190}
+# The Nintendo Switch 2 Edition (2026-12-12): 1.4.3's options. Its panel offers the same files and words: picture 0 / 1 / 2
+# (runtime/tk2_canvas.h runtime_output_modes: the game's own size, with MetalFX, 2560x1440), interpolation and edge smoothing
+# (totk_mfx.m, totk_taa.m, shared), the shape (settings_game.h graphics-aspect.txt), the ground (TOTK_ANISO).
+OPTIONS = {'v143': V143, 'botw190': BOTW190, 'tk2': V143}
 ENV = {('ground', '16'): {'TOTK_ANISO': '16'}}
 HOLD_ENV = {'interpolation': {'TOTK_MFX': '0'}}   # a held choice: this start without it, the panel's file kept
 # The panel's file and the word it holds for each choice (settings_panel.h: graphics-output.txt the OUTPUT_MODE_*
@@ -222,10 +225,17 @@ def _with_note(state, note):
     return replace(state, notes=state.notes + (note,))
 
 
+def asks_interpolation(choice):
+    """Whether the interpolation option's choice turns MetalFX frame interpolation on. graphics-frame.txt also holds a
+    frame lock (lock-<fps>) or off, read as the panel's own value: those are no interpolation, and holding them back
+    with TOTK_MFX=0 made the game skip the file and grey out its frame lock row (user 2026-12-10)."""
+    return choice in PANEL['interpolation'][1] or choice.startswith(PANEL_CHOICE + 'interp-')
+
+
 def held_back(state, gpu):
     """Chosen options Play must not pass now: interpolation unless the GPU said yes or the warning for "unknown" was
     shown (while it is still being checked, or after "no", the game could stop at start)."""
-    chosen = state.choices.get('interpolation', 'auto') != 'auto'
+    chosen = asks_interpolation(state.choices.get('interpolation', 'auto'))
     return ('interpolation',) if chosen and gpu not in GPU_OK else ()
 
 

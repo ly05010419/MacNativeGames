@@ -18,6 +18,20 @@
 static int fakeDisplayHz = 60;
 int runtime_display_max_hz(void) { return fakeDisplayHz; }
 uint64_t runtime_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+/* The 显示 page's window-shape, resolution and aspect rows (settings_game.h; the window resize itself is frontend.m's, included
+   above). The harness links with dynamic_lookup, so a
+   missing one is a null call: each has a stand-in. */
+static float fakeAspect = 16.0f / 9.0f; static int fakeAspectFit;
+int runtime_aspect_fit(int on) { fakeAspectFit = on; return 0; }
+float runtime_aspect_ratio(void) { return fakeAspect; }
+int runtime_aspect_set_ratio(float r) { fakeAspect = r; return 0; }
+static int fakeCamerasTold;   /* game_patches.c runtime_aspect_changed: the ratio to the cameras already made */
+void runtime_aspect_changed(float a) { (void)a; fakeCamerasTold++; }
+int runtime_acnh_resolution(void) { return 3; }
+static unsigned fakeCanvasW, fakeCanvasH;   /* 自适应窗口分辨率's canvas (game_patches.c runtime_acnh_canvas_set) */
+int runtime_acnh_canvas_max(unsigned *w, unsigned *h) { *w = 3840; *h = 2160; return 1; }
+int runtime_acnh_canvas_set(unsigned w, unsigned h, int message) { (void)message; fakeCanvasW = w; fakeCanvasH = h; return 1; }
+int runtime_acnh_canvas_reset(void) { fakeCanvasW = 1920; fakeCanvasH = 1080; return 1; }
 _Noreturn void runtime_fail(const char *message) { fprintf(stderr, "runtime_fail: %s\n", message); abort(); }
 /* runtime/gamepad.m's setting files, in SETTINGS_TEST_DIR. */
 static char savedName[64], savedWord[16], removedName[64];
@@ -177,22 +191,26 @@ int main(int argc, const char **argv) { @autoreleasepool {
     /* Opaque (PR #1305): the game's bright screens do not show through. */
     assert(CGColorGetAlpha(settingsPanel.tint.layer.backgroundColor) == 1.0);   /* the colour over the glass: solid */
 
-    /* The tabs (2026-11-25: the User page too, after Input; without the shader contribution or VR). */
-    assert(settings_pages() == 7 && settingsPanel.tabs.segmentCount == 7);
-    { NSArray *labels = @[@"Display", @"Input", @"User", @"Effects", @"Key bindings", @"Performance", @"Screenshots"];
-      for (NSInteger t = 0; t < 7; t++) assert([[settingsPanel.tabs labelForSegment:t] isEqualToString:labels[(NSUInteger)t]]); }
-    assert(settings_page_present(SETTINGS_PAGE_USERS) && !settings_page_present(SETTINGS_PAGE_CONTRIB) && !settings_page_present(SETTINGS_PAGE_VR));
+    /* The tabs (2026-11-25: the User page too, after Input; 2026-12-10: 着色器贡献 after Key bindings, as Mario Kart 8
+       Deluxe's; no VR). */
+    assert(settings_pages() == 8 && settingsPanel.tabs.segmentCount == 8);
+    { NSArray *labels = @[@"Display", @"Input", @"User", @"Effects", @"Key bindings", @"Shaders", @"Performance", @"Screenshots"];
+      for (NSInteger t = 0; t < 8; t++) assert([[settingsPanel.tabs labelForSegment:t] isEqualToString:labels[(NSUInteger)t]]); }
+    assert(settings_page_present(SETTINGS_PAGE_USERS) && settings_page_present(SETTINGS_PAGE_CONTRIB) && !settings_page_present(SETTINGS_PAGE_VR));
     assert(settings_tab_page(3) == SETTINGS_PAGE_EFFECTS && settings_tab_page(4) == SETTINGS_PAGE_BINDINGS &&
-           settings_tab_page(5) == SETTINGS_PAGE_BOARD && settings_tab_page(6) == SETTINGS_PAGE_SHOTS);
+           settings_tab_page(5) == SETTINGS_PAGE_CONTRIB && settings_tab_page(6) == SETTINGS_PAGE_BOARD &&
+           settings_tab_page(7) == SETTINGS_PAGE_SHOTS);
 
-    /* Animal Crossing's rows: Display 6, Input 6 (controller type, rumble, the 4 DSU rows), User 2, Effects 1. */
-    { NSArray *display = @[@"Overlay", @"FPS graph", @"Frame rate", @"Frame rate in use", @"Frame interpolation (MetalFX)", @"Game language (from the next launch)"];
+    /* Animal Crossing's rows: Display 9 (2026-12-09: resolution, window-shaped resolution and aspect ratio, as the Zelda
+       games), Input 6 (controller type, rumble, the 4 DSU rows), User 2, Effects 1. */
+    { NSArray *display = @[@"Overlay", @"FPS graph", @"Frame rate", @"Frame rate in use", @"Resolution (from the next launch)",
+                           @"Resolution follows the window", @"Aspect ratio", @"Frame interpolation (MetalFX)", @"Game language (from the next launch)"];
       assert([titles(SETTINGS_PAGE_DISPLAY) isEqualToArray:display]);
       NSArray *input = @[@"Controller type", @"Rumble", @"DSU input", @"DSU server", @"DSU controller slot", @"DSU status"];
       assert([titles(SETTINGS_PAGE_INPUT) isEqualToArray:input]);
       assert([titles(SETTINGS_PAGE_USERS) isEqualToArray:(@[@"User this run", @"User (from the next launch)"])]);
       assert([titles(SETTINGS_PAGE_EFFECTS) isEqualToArray:@[@"Picture"]]);
-      assert(settingsPanel.allRows.count == 15); }
+      assert(settingsPanel.allRows.count == 18); }
 
     /* User (as the Zelda games): the user this run opened with, and the popup for the next launch's. The page's picture
        is kept for the test. */
@@ -305,11 +323,12 @@ int main(int argc, const char **argv) { @autoreleasepool {
     settings_home_open = probe_home_open; [settingsPanel.homeButton performClick:nil]; settings_home_open = settings_home_open_default;
     assert(homeOpens == 1 && [homeOpened.host isEqualToString:@"127.0.0.1"] && [homeOpened.query containsString:@"game=acnh"]);
 
-    /* L1 / R1 go round the seven tabs. */
+    /* L1 / R1 go round the eight tabs. */
     [settingsPanel selectPage:SETTINGS_PAGE_DISPLAY];
     [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:100 active:YES];
-    { const NSInteger order[] = {SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_DISPLAY};
-      for (int k = 0; k < 7; k++) {
+    { const NSInteger order[] = {SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_CONTRIB,
+                                 SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_DISPLAY};
+      for (int k = 0; k < 8; k++) {
         [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:100.2 + k active:YES];
         [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 7} time:100.3 + k active:YES];
         if (settingsPanel.page != order[k]) { tick(); }   /* the bindings page may be made again on the next turn */
@@ -328,8 +347,10 @@ int main(int argc, const char **argv) { @autoreleasepool {
 
     /* Chinese labels. */
     setenv("TOTK_UI_LANG", "zh", 1); press(18); assert(settingsOpen);
-    shows(@"手柄类型", @"自动（PlayStation）"); assert([[settingsPanel.tabs labelForSegment:5] isEqualToString:@"性能排行榜"]);
+    shows(@"手柄类型", @"自动（PlayStation）");
+    assert([[settingsPanel.tabs labelForSegment:5] isEqualToString:@"着色器贡献"] &&
+           [[settingsPanel.tabs labelForSegment:6] isEqualToString:@"性能排行榜"]);
     [settingsPanel.timer invalidate];
-    puts("pass: settings panel (key 1 / Esc, opaque, seven tabs, user page, overlay and box, 30/60/120 on 60 and 120 Hz screens, rumble, DSU, effects and reset, screenshot key and hold, board, screenshots, homepage, L1 / R1, panelshot, Chinese)");
+    puts("pass: settings panel (key 1 / Esc, opaque, eight tabs, user page, overlay and box, 30/60/120 on 60 and 120 Hz screens, rumble, DSU, effects and reset, screenshot key and hold, board, screenshots, homepage, L1 / R1, panelshot, Chinese)");
     return 0;
 }}

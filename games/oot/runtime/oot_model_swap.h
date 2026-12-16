@@ -24,6 +24,7 @@
 #include "runtime.h"
 #include "oot_stub_area.h"
 #include "oot_vr_hooks.h"
+#include "oot_warp.h"       /* 瞬移: its frames run here while no swap does */
 #include <mach/mach.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -47,7 +48,8 @@ static const Module *oot_ms_module;
 static _Atomic uint64_t oot_ms_frames;
 static _Atomic int oot_ms_hooked_frame;   /* the frame step's hook is in */
 static int oot_ms_swap_on;                /* step 2 runs (OOT_MODEL_SWAP=1) */
-static uint64_t oot_ms_checked_scene, oot_ms_checked_holder;   /* the scene object RESIDENT_HOLDER saw last, and its holder */
+static _Atomic uint64_t oot_ms_checked_scene, oot_ms_checked_holder;   /* the scene object RESIDENT_HOLDER saw last, and its holder
+                                                                       (atomic: the DualSense trigger thread reads them, runtime_oot_scene) */
 
 static int oot_ms_readable(uint64_t p) { return p >= 0x10000 && p < 0x800000000000ull && !(p & 7); }
 
@@ -88,6 +90,13 @@ static oot_guest_call *oot_ms_holder_seen(oot_hook_regs *r) {
     if (oot_ms_diag) { oot_ms_find_global(scene, "the scene object"); oot_ms_find_global(a, "[node+8]"); }
 
     return NULL;
+}
+
+/* The scene object RESIDENT_HOLDER saw last and its component holder then, for the DualSense trigger thread's reads of
+   Link's aim (runtime/oot_bow_state.h, feedback_game.h; any thread). 0 when the hook is not in or has not run yet. */
+int runtime_oot_scene(uint64_t *scene, uint64_t *holder) {
+    *holder = atomic_load(&oot_ms_checked_holder); *scene = atomic_load(&oot_ms_checked_scene);
+    return *scene && *holder;
 }
 
 /* ---- step 2: the swap from the frame step ----------------------------------------------------------------------
@@ -263,6 +272,7 @@ static oot_guest_call *oot_ms_frame(oot_hook_regs *r) {
     (void)r;
     atomic_fetch_add_explicit(&oot_ms_frames, 1, memory_order_relaxed);
     oot_guest_call *c = oot_ms_swap_on ? oot_ms_step() : NULL;
+    if (!c && oot_ms_state == MS_IDLE) c = oot_warp_frame();   /* 瞬移 (oot_warp.h) in the frames no swap needs */
     if (oot_ms_state == MS_SHOW || oot_ms_state == MS_IDLE) oot_ms_last_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     return c;
 }
@@ -304,7 +314,7 @@ static void oot_model_swap_install(Module *m) {
         if (err || !to) { fprintf(stderr, "[model-swap] %s: %s\n", h->what, err ? err : "out of branch range"); continue; }
         memcpy(m->base + at, stub, sizeof stub);
         memcpy(m->base + h->site, &to, 4);
-        if (k == 0) atomic_store(&oot_ms_hooked_frame, 1);
+        if (k == 0) { atomic_store(&oot_ms_hooked_frame, 1); oot_warp_install(m); }
         installed++;
     }
     fprintf(stderr, "[model-swap] %d hooks (the swap %s, the global search %s)\n", installed, oot_ms_swap_on ? "on" : "off", oot_ms_diag ? "on" : "off");

@@ -37,11 +37,12 @@ def set_code(library, mod_id, on, validation):
 
 def planned(library, game_id, has_update):
     """The mods whose code the next build would include ((), when --mod would not be passed). Ocarina of Time's dump or
-    .nup holds its update itself, so its build always can (2026-12-04)."""
+    .nup holds its update itself, so its build always can (2026-12-04), as the Nintendo Switch 2 Edition's (2026-12-13)."""
     return tuple(included(library)) if (game_id == 'totk' and has_update) or game_id in CODE_GAMES else ()
 
 
-CODE_GAMES = ('oot',)   # games whose build merges code mods without an update file (games/oot/build.py --mod)
+CODE_GAMES = ('oot', 'tk2')   # games whose build merges code mods without an update file: their dump holds the update
+                              # (games/oot/build.py --mod; Tears of the Kingdom NS2, build_app.step_code_ns2)
 
 
 def folder(library):

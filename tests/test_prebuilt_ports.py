@@ -46,7 +46,7 @@ class Recipes(unittest.TestCase):
     """The prebuilt programs stand in for these builds' own only because they are made the same way."""
     def test_spirv_cross_is_the_same_in_every_rule(self):
         commit, sources, flags = build_app.SPIRV_CROSS[1], ' '.join(build_app.SPIRV_CROSS_SOURCES), ' '.join(build_app.SPIRV_CROSS_FLAGS)
-        for game in ('eow', 'odyssey'):
+        for game in ('eow', 'odyssey', 'mk8dx'):   # mk8dx: PREBUILT_SPIRV_CROSS since 2026-12-09
             make = (ROOT / f'games/{game}/Makefile').read_text()
             self.assertIn(f'SPIRV_CROSS_COMMIT := {commit}', make, game)
             listed = re.search(r'SPIRV_CROSS_SOURCES := (.*?)\n(?!  )', make, re.S)[1].replace('\\\n', ' ')

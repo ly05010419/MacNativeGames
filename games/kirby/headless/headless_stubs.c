@@ -35,3 +35,4 @@ void dm_gfx_set_flag(const char *name, int v) { (void)name; (void)v; }
 void dm_gfx_shot_at(long frames, const char *path) { (void)frames; (void)path; }
 void dm_gfx_texdump_next(const char *path) { (void)path; }
 void dm_gfx_window_shot(const char *path) { (void)path; }
+int mtl_pipeline_archive_tool(int argc, char **argv) { (void)argc; (void)argv; return 1; }   /* no graphics layer here */

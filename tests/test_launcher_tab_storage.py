@@ -82,6 +82,10 @@ class StorageTab(unittest.TestCase):
         self.assertEqual(self.ok('state')['folders'][0]['kind'], 'recreated')
         record(self.app, self.tmp / 'gone/folder/totk')   # deleted with the folder it was in, its disk connected
         self.assertEqual(self.ok('state')['folders'][0]['kind'], 'recreated')
+        record(self.app, Path('/no-such-root-folder/totk'))   # not this user's to make: the next update works elsewhere
+        moved = self.ok('state')['folders'][0]
+        self.assertEqual((moved['kind'], Path(moved['path']).name), ('moved', 'totk'))
+        self.assertIn('cannot write', moved['where'])
         record(self.app, Path('/Volumes/mng-no-such-disk-for-tests/work/totk'))   # a disk that is not connected
         self.assertEqual(self.ok('state')['folders'][0]['kind'], 'unreachable')
         self.assertIn('cannot be found', self.refused('clean', folder='work'))

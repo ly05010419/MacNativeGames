@@ -12,17 +12,11 @@
      GPU keep-alive       switch, default on                 dm_gfx_keepalive_set (gfx/nvn/nvn_mtl.m), at once;
                                                              gpu-keepalive.txt above the game's folder (both games);
                                                              TOTK_GPU_KEEPALIVE first (greyed out)
-     resolution           slider: 720p / 1080p / 2K /        the render size; runtime_output_mode_set (game_patches*.c) with
-                          4K / 5K (what the app offers)      MetalFX's mode (OUTPUT_MODE_*) when the switch is on; 1080p is
-                                                             the start until a choice is saved (graphics-output.txt); the
-                                                             window takes that size at once (settings_window_for)
-     MetalFX              switch                             the render size's MetalFX mode; greyed where it has none (5K)
-     upscale to           slider: window / 1920×1080 /       the flag mfx_target (gfx/nvn/mfx_target.h, nvn_mtl.m
-                          2560×1440 / 3840×2160 / 5120×2880   output_upscale): only sizes larger than the render (4K: 5K
-                                                             only), greyed while MetalFX is off (then no target is sent);
-                                                             graphics-mfx-target.txt (window or WxH; missing: window). A
-                                                             larger render the pick is not larger than drops it to window.
-                                                             The VR page keeps the one pop-up of picture modes
+     resolution           720p / + MetalFX / 1080p /         runtime_output_mode_set (game_patches*.c); the player picks,
+                          + MetalFX / 2K /
+                          2K + MetalFX (a 4K screen)
+                                                             1080p is the start until a choice is saved; the window
+                                                             takes that size at once (settings_window_for)
      aspect ratio         16:9 / 16:10 / 21:9 / 32:9         runtime_aspect_set_ratio (aspect_patch.h, game_patches_botw.c);
                                                              the window takes that shape at once, its height kept
                                                              (runtime_front_resize_aspect; user 2026-10-25: no fitting the
@@ -34,6 +28,8 @@
                                                              dualsense-triggers.txt; Breath of the Wild 1.9.0 and Tears of
                                                              the Kingdom 1.4.3 only; TOTK_DUALSENSE_TRIGGERS or an agent's
                                                              test session decide first (greyed out)
+     L2 (ZL) deadzone     off / 5 / 10 / 15 / 20 / 30 %, 10  runtime_l2_deadzone_set (gamepad_core.h), l2-deadzone.txt;
+                                                             TOTK_L2_DEADZONE decides first
      mouse                switch                             runtime_mouse_set (gamepad.m), saved
      mouse sensitivity    slider 1-100 (50)                  runtime_mouse_sensitivity_set (gamepad.m), saved in
                                                              mouse-sensitivity.txt; TOTK_MOUSE_SENSITIVITY decides first
@@ -119,6 +115,7 @@
 #if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
 #define SETTINGS_HAS_CLARITY 1   /* the 画面清晰度 page (settings_clarity.h; user 2026-12-05) */
 #define SETTINGS_HAS_BLUEPRINTS 1   /* the 蓝图 page (settings_blueprints.h; user 2026-12-05) */
+#define SETTINGS_HAS_MMD 1   /* the 换模型 page (mmd_tab.h; its tab hidden: SETTINGS_SHOW_MMD) */
 #endif
 #define SETTINGS_GAMEBANANA_GAME 7617
 #define SETTINGS_GAMEBANANA_CHARACTERS 36350
@@ -141,7 +138,20 @@
 #define SETTINGS_GAMEBANANA_CHARACTERS 10051
 #define SETTINGS_GAMEBANANA_MODELS 10047
 #endif
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+/* the 画面清晰度 page on the NS2 Edition (outside GAME_TOTK, which a GAME_NS2 build leaves unset): its three palette packs
+   are 1.4.3's byte for byte, the job makes the mod into its own library (settings_clarity.h CLARITY_LIBRARY) */
+#define SETTINGS_HAS_CLARITY 1
+/* the 金手指 page on the NS2 Edition: the app's own cheats for its build (6FC84352F8FF2990, cheats_mng.h under
+   GAME_TOTK2, scripts/make_mng_cheats.py BUILDS['tk2']); 下载 asks the same collection as 1.4.3 for this build's file,
+   which it has none of yet (2026-12-12: the page says so) */
+#define SETTINGS_HAS_CHEATS 1
+#define SETTINGS_CHEATS_SOURCE "https://raw.githubusercontent.com/Arch9SK7/MyNXCheats/main/The%%20Legend%%20Of%%20Zelda%%20Tears%%20Of%%20The%%20Kingdom/0100F2C0115B6000/cheats/%s.txt"
+/* the 蓝图 page on the NS2 Edition: its saves are 1.4.3's format (0x49e946), its history in the same GameData tables
+   (blueprint_live.h BL_MGR_AT); shared into Tears of the Kingdom's list (blueprint_site.h BLUEPRINT_GAME) */
+#define SETTINGS_HAS_BLUEPRINTS 1
+#endif
+#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_TOTK2)
 #define SETTINGS_HAS_AA_ROWS 1   /* the effects page's quality row follows the method (settings_aa_rebuild, part 2) */
 #endif
 #include "totk_fps_limit.h"   /* totk_fps_limits: the frame lock choices */
@@ -150,7 +160,6 @@
 #include "input_prompts.h"
 #include "feedback_settings.h"   /* feedback_word: ssao.txt */
 #include "users.h"           /* the local users (runtime/account.c): the User page */
-#include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* Upscale to's stops and the packed target */
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
 #include "ns2_resolution.h"
 #endif
@@ -168,7 +177,12 @@ int dm_gfx_aa_method(void); void dm_gfx_aa_method_set(int method);
 int dm_gfx_fxaa_quality(void); void dm_gfx_fxaa_quality_set(int q);
 #endif
 void nvn_fps_lock_set(int fps);   /* gfx/nvn/hle_nvn.c: the shared totk_fps_limits choices */
-#ifdef TOTK_GAME_V143   /* the effects page: its shader keys and patch sites are 1.4.3's */
+/* The effects page (effects_patch.h's game-code rows and the shader rows): 1.4.3 and its NS2 Edition, whose shader rows
+   (effect switches, AA, sharpening, AO) use its own shaders' keys (totk_fx.h, totk_finish.h, totk_ssao.h; 2026-12-12). */
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
+#define SETTINGS_EFFECTS_PATCHED 1
+#endif
+#ifdef SETTINGS_EFFECTS_PATCHED
 int dm_gfx_fx_count(void); const char *dm_gfx_fx_id(int i); const char *dm_gfx_fx_name(int i, int english);   /* totk_fx.h */
 int dm_gfx_fx_available(int i); int dm_gfx_fx_on(int i); void dm_gfx_fx_set(int i, int on);
 double runtime_lod_scale(void); void runtime_lod_scale_set(double k); int runtime_lod_scale_locked(void);   /* game_patches_v143.c */
@@ -183,57 +197,6 @@ int dm_gfx_aa_method(void); void dm_gfx_aa_method_set(int method);
 int dm_gfx_fxaa_quality(void); void dm_gfx_fxaa_quality_set(int q);
 #endif
 int nvn_fps_lock(void);
-
-/* Resolution, MetalFX and Upscale to: three rows in place of one pop-up, so the render size, the upscaler and its output
-   size are chosen apart (MetalFX on any render size, to the window or to a fixed size). The engine's picture modes
-   (OUTPUT_MODE_*, graphics-output.txt) stay: a render size alone ("plain") or the same size with MetalFX. */
-static int settings_mode_plain(int mode) {
- return mode==OUTPUT_MODE_720P_METALFX?OUTPUT_MODE_720P:mode==OUTPUT_MODE_METALFX?OUTPUT_MODE_OFF:mode==OUTPUT_MODE_NATIVE_METALFX?OUTPUT_MODE_NATIVE:
-        mode==OUTPUT_MODE_4K_TO_5K_METALFX?OUTPUT_MODE_NATIVE_4K:mode;
-}
-/* The render size with MetalFX: -1 where this run does not offer it (5K: nothing larger to upscale to). */
-static int settings_mode_mfx(int plain) {
- int m=plain==OUTPUT_MODE_720P?OUTPUT_MODE_720P_METALFX:plain==OUTPUT_MODE_OFF?OUTPUT_MODE_METALFX:plain==OUTPUT_MODE_NATIVE?OUTPUT_MODE_NATIVE_METALFX:
-       plain==OUTPUT_MODE_NATIVE_4K?OUTPUT_MODE_4K_TO_5K_METALFX:-1;
- return m>=0&&(runtime_output_modes()&1<<m)?m:-1;
-}
-static void settings_mode_render(int mode,unsigned *w,unsigned *h) {   /* the canvas a mode renders (and MetalFX upscales) */
- *w=1920;*h=1080;
- if(mode==OUTPUT_MODE_720P||mode==OUTPUT_MODE_720P_METALFX){*w=1280;*h=720;}
- else if(mode!=OUTPUT_MODE_OFF&&mode!=OUTPUT_MODE_METALFX&&!runtime_output_native(mode,w,h)){*w=1920;*h=1080;}
-}
-/* Upscale to as the player picked it (packed, mfx_target.h; 0 the window), kept while MetalFX is off and in
-   graphics-mfx-target.txt; and the MetalFX switch as the player left it, kept over a render size without MetalFX (5K). */
-static uint32_t settingsMfxTarget;
-static int settingsMfxWanted;
-static uint32_t settings_mfx_target_now(int mode) {   /* what MetalFX upscales to in that mode: 0 the window, or no MetalFX */
- if(settings_mode_plain(mode)==mode)return 0;
- unsigned w,h;settings_mode_render(mode,&w,&h);return mfx_target_valid(settingsMfxTarget,w,h);
-}
-static void settings_mfx_wanted_sync(void) {   /* the switch as the mode shows it, where the render size has MetalFX */
- int mode=runtime_output_mode(),plain=settings_mode_plain(mode);
- if(plain!=mode)settingsMfxWanted=1;else if(settings_mode_mfx(plain)>=0)settingsMfxWanted=0;
-}
-/* The graphics layer's fixed target (its flag mfx_target) for the mode now: none without MetalFX, so a fixed target costs
-   nothing then. A render size the pick is no longer larger than drops it to the window; 4K has no window stop, so its
-   window is 5120x2880 (mfx_target_valid), as 4K + MetalFX to 5K always was. */
-static void settings_mfx_target_apply(void) {
- int mode=runtime_output_mode();unsigned w,h;
- if(settings_mode_plain(mode)!=mode){settings_mode_render(mode,&w,&h);if(mfx_target_valid(settingsMfxTarget,w,h)!=settingsMfxTarget)settingsMfxTarget=0;}
- dm_gfx_set_flag("mfx_target",(int)settings_mfx_target_now(mode));
- char word[32]="window";mfx_target_unpack(settingsMfxTarget,&w,&h);
- if(settingsMfxTarget)snprintf(word,sizeof word,"%ux%u",w,h);
- runtime_setting_save("graphics-mfx-target.txt",word,"MetalFX upscale target");
-}
-/* graphics-mfx-target.txt: window or one of the fixed sizes; anything else, or no file, the window. */
-static uint32_t settings_mfx_target_read(void) {
- char word[32];if(!runtime_setting_word("graphics-mfx-target.txt",word,sizeof word))return 0;
- word[strcspn(word," \t\r\n")]=0;if(!strcmp(word,"window"))return 0;
- unsigned w,h;char tail;
- if(sscanf(word,"%ux%u%c",&w,&h,&tail)==2)for(int i=0;i<4;i++)if(mfx_target_sizes[i][0]==w&&mfx_target_sizes[i][1]==h)return mfx_target_pack(w,h);
- fprintf(stderr,"[totk] graphics-mfx-target.txt: \"%s\" is not window, 1920x1080, 2560x1440, 3840x2160 or 5120x2880; the window\n",word);
- return 0;
-}
 
 /* Picking a resolution sizes the window to it at once (user 2026-10-25): 720p 1280x720, 1080p and 720p + MetalFX 1920x1080, MetalFX 2560x1440, native its own size (2K), 2K + MetalFX and native 4K 3840x2160, in the window's points as the first window (frontend.m runtime_front_run), the picture's shape kept
    (the aspect ratio picked) and shrunk to fit the screen's visible area. Full screen stays as it is. */
@@ -250,16 +213,73 @@ static void settings_window_size(unsigned w,unsigned h,double ratio) {
  fprintf(stderr,"[totk] settings: window %.0fx%.0f for render %ux%u\n",cw,ch,w,h);
 }
 static void settings_window_for(int mode) {
- unsigned w=1920,h=1080;uint32_t target=settings_mfx_target_now(mode);
- if(target)mfx_target_unpack(target,&w,&h);   /* MetalFX to a fixed size: the window takes that size */
- else if(mode==OUTPUT_MODE_METALFX){w=2560;h=1440;}
+ unsigned w=1920,h=1080;
+ if(mode==OUTPUT_MODE_METALFX){w=2560;h=1440;}
  else if(mode==OUTPUT_MODE_NATIVE_METALFX||mode==OUTPUT_MODE_NATIVE_4K||mode==OUTPUT_MODE_NATIVE_4K_METALFX||mode==OUTPUT_MODE_NATIVE_6K){w=3840;h=2160;}
  else if(mode==OUTPUT_MODE_NATIVE_5K||mode==OUTPUT_MODE_4K_TO_5K_METALFX){w=5120;h=2880;}
  else if(mode==OUTPUT_MODE_720P){w=1280;h=720;}
  else if(mode==OUTPUT_MODE_NATIVE&&!runtime_output_native(mode,&w,&h)){w=1920;h=1080;}
+ else if(mode==OUTPUT_MODE_OFF&&!runtime_output_native(mode,&w,&h)){w=1920;h=1080;}   /* the game's own canvas where it has one (tk2_canvas.h) */
  double ratio=runtime_aspect_ratio()>0?runtime_aspect_ratio():(double)w/h;
  settings_window_size(w,h,ratio);
 }
+
+/* 自适应窗口分辨率 (user 2026-12-08: "添加一个新的 可以打开和关闭 叫自适应窗口分辨率", picked "画面跟着窗口大小渲染"; then
+   "有黑边 比例也要自适应"): on, the picture takes the window's shape and size. The aspect ratio is the window's (the game
+   keeps its 16:9 canvas with the camera at that ratio and the present widens it over the window, as the Aspect ratio row
+   does: runtime_aspect_set_ratio), so there are no bars; the canvas is the 16:9 size that covers the window's pixels both
+   ways (no axis upscaled), at most this start's swapchain; MetalFX is off. Resolution and Aspect ratio are greyed. A resize
+   applies once the window has stayed put for half a second (each new canvas makes the game lay out its targets again).
+   Off: the Resolution row's pick and the saved aspect ratio again. graphics-window-res.txt keeps on / off. */
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+static int settingsWindowRes;
+static int settingsPendingWindowRes;   /* on at start: applied once the output patches are in (settings_restore_ready) */
+static unsigned settingsWindowResGen;
+/* The canvas for a window of pw x ph pixels: 16:9 and a multiple of 32 x 18, as large as the window both ways once the
+   present has widened or narrowed it to the window's shape, at most the swapchain. 0 below 640x360 or before the output
+   patches are in. */
+static int settings_window_res_fit(double pw,double ph,unsigned *w,unsigned *h){
+ unsigned mw=0,mh=0;if(!runtime_output_canvas_max(&mw,&mh)||!mw||!mh||!(pw>=1)||!(ph>=1))return 0;
+ double fh=fmin(fmax(ph,pw*9.0/16),fmin((double)mh,mw*9.0/16));
+ unsigned u=(unsigned)floor(fh/18+1e-3);if(u<20)return 0;
+ *w=u*32;*h=u*18;return 1;
+}
+/* The window's pixels: the drawable (front_sync_drawable), or the content view at the backing scale before it has one. */
+static CGSize settings_window_px(void){
+ if(metalLayer&&metalLayer.drawableSize.width>0)return metalLayer.drawableSize;
+ NSView *v=window.contentView;CGFloat s=window.backingScaleFactor>0?window.backingScaleFactor:1;
+ return v?CGSizeMake(round(v.bounds.size.width*s),round(v.bounds.size.height*s)):CGSizeZero;
+}
+static void settings_window_res_apply(void){
+ if(!settingsWindowRes||!window)return;
+ CGSize px=settings_window_px();unsigned w,h;
+ if(px.width>=1&&px.height>=1&&runtime_aspect_ratio()>0){   /* the window's shape, not saved as the Aspect ratio row's pick */
+  float r=(float)fmin(8,fmax(0.5,px.width/px.height));
+  if(fabsf(runtime_aspect_ratio()-r)>1e-3f)runtime_aspect_set_ratio(r);
+ }
+ if(!settings_window_res_fit(px.width,px.height,&w,&h))return;
+ if(runtime_output_size_current()==((uint64_t)h<<32|w))return;
+ if(runtime_output_canvas_set(w,h))fprintf(stderr,"[totk] settings: 自适应窗口分辨率, canvas %ux%u for the window %.0fx%.0f\n",w,h,px.width,px.height);
+}
+/* frontend.m front_sync_drawable: the window's pixels changed. */
+static void settings_window_res_view(void){
+ if(!settingsWindowRes)return;
+ unsigned g=++settingsWindowResGen;
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(g==settingsWindowResGen)settings_window_res_apply();});
+}
+static void settings_window_res_set(int on){
+ settingsWindowRes=on!=0;settingsPendingWindowRes=0;
+ runtime_setting_save("graphics-window-res.txt",settingsWindowRes?"on":"off","window resolution");
+ if(settingsWindowRes){settings_window_res_apply();return;}
+ char word[32];float ratio=16.0f/9;   /* the saved aspect ratio (settings_restore_begin's reading), else the game's own */
+ if(runtime_setting_word("graphics-aspect.txt",word,sizeof word)){char *end;float r=strtof(word,&end);if(end!=word&&isfinite(r)&&r>=0.5f&&r<=8)ratio=r;}
+ if(runtime_aspect_ratio()>0)runtime_aspect_set_ratio(ratio);
+ int v;if(settings_read_int("graphics-output.txt",&v)&&v>=0&&v<=OUTPUT_MODE_LAST&&runtime_output_mode_set(v)){settings_window_for(v);return;}
+ if(runtime_output_mode_set(OUTPUT_MODE_OFF))settings_window_for(OUTPUT_MODE_OFF);   /* no pick saved: 1080p */
+}
+#else
+static void settings_window_res_view(void){}
+#endif
 
 /* Settings live alongside controls.txt. Restore the graphics switches before the guest starts; output and aspect
    patches become available later, so restore those on the main thread when the guest has installed them. */
@@ -275,7 +295,7 @@ static void settings_save_frame(void) {
 }
 /* Ambient occlusion (PR #1316): ssao.txt holds off or the strength and radius in percent, read before the guest starts
    because the shaders are patched as they load. The levels the row offers; a hand-written percent is kept too. */
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(TOTK_GAME_V121)
+#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(TOTK_GAME_V121) || defined(GAME_TOTK2)
 #define SETTINGS_SSAO 1
 #endif
 static int settingsSsao;   /* the saved choice: 0 off, else percent */
@@ -290,7 +310,7 @@ static void settings_ssao_restore(void) {
 }
 /* The effects page: graphics-effects.txt holds the ids of the effects that are off, one word each ("none" when all are
    on); graphics-lod.txt the model detail distance x100, graphics-far.txt the render distance in percent (0.1 to 100). */
-#ifdef TOTK_GAME_V143
+#ifdef SETTINGS_EFFECTS_PATCHED
 /* "Always the finest": a factor no distance in the map reaches, so a model keeps the level it has up close. */
 #define SETTINGS_LOD_MAX 1e6
 static void settings_effects_save(void) {
@@ -298,21 +318,24 @@ static void settings_effects_save(void) {
  for(int i=0;i<dm_gfx_fx_count();i++)if(!dm_gfx_fx_on(i))n+=(size_t)snprintf(line+n,sizeof line-n,"%s%s",n?" ":"",dm_gfx_fx_id(i));
  runtime_setting_save("graphics-effects.txt",n?line:"none","effects");
 }
+#ifdef SETTINGS_EFFECTS_PATCHED   /* inside it: 1.4.3 and the NS2 Edition */
 static void settings_aa_save(void) {
  settings_save_int("graphics-fxaa-quality.txt",dm_gfx_fxaa_quality(),"FXAA quality");
  settings_save_int("graphics-smaa-quality.txt",dm_gfx_smaa_quality(),"SMAA quality");
  settings_save_int("graphics-aa-method.txt",dm_gfx_aa_method(),"anti-aliasing method");
 }
+#endif
 static void settings_effects_restore(void) {
  char line[512];
  if(runtime_setting_word("graphics-effects.txt",line,sizeof line))
   for(char *w=strtok(line," \t\r\n");w;w=strtok(NULL," \t\r\n"))
-   for(int i=0;i<dm_gfx_fx_count();i++)if(!strcmp(w,dm_gfx_fx_id(i)))dm_gfx_fx_set(i,0);
+   for(int i=0;i<dm_gfx_fx_count();i++)if(!strcmp(w,dm_gfx_fx_id(i)))dm_gfx_fx_set(i,0);   /* dm_gfx_fx_set ignores an unavailable one */
  double d;char word[16];
  if(!runtime_lod_scale_locked()&&runtime_setting_word("graphics-lod.txt",word,sizeof word)&&!strncmp(word,"max",3))runtime_lod_scale_set(SETTINGS_LOD_MAX);
  else if(!runtime_lod_scale_locked()&&settings_read_number("graphics-lod.txt",100,10000,&d))runtime_lod_scale_set(d/100);
  if(!runtime_fov_scale_locked()&&settings_read_number("graphics-fov.txt",50,200,&d))runtime_fov_scale_set(d/100);
  if(!runtime_shadow_scale_locked()&&settings_read_number("graphics-shadow.txt",25,800,&d))runtime_shadow_scale_set(d/100);
+#ifdef SETTINGS_EFFECTS_PATCHED   /* the AA and sharpening rows: 1.4.3's shaders and the NS2 Edition's (totk_finish.h) */
  if(runtime_setting_word("graphics-fxaa.txt",word,sizeof word)&&!strncmp(word,"off",3))dm_gfx_fxaa_set(0);
  int method,sq;
  if(settings_read_int("graphics-aa-method.txt",&method)&&method>=0&&method<=2){
@@ -321,6 +344,7 @@ static void settings_effects_restore(void) {
   dm_gfx_aa_method_set(method);
  }
  if(settings_read_number("graphics-sharpen.txt",0,100,&d))dm_gfx_sharpen_set((int)d);
+#endif
  if(runtime_setting_word("graphics-dof.txt",word,sizeof word)&&!strncmp(word,"off",3))runtime_dof_set(0);
  if(!runtime_far_scale_locked()&&settings_read_number("graphics-far.txt",0.1,1000,&d))runtime_far_scale_set(d/100);
 }
@@ -356,7 +380,16 @@ static void settings_restore_begin(void) {
     !vr_enabled()&&
 #endif
     (!output||!*output||!strcmp(output,"auto"))&&!getenv("TOTK_MFX_OUTPUT")&&!getenv("TOTK_MFX_UPSCALE")&&
-    settings_read_int("graphics-output.txt",&v)&&v<=OUTPUT_MODE_LAST){settingsPendingOutput=v;settingsMfxTarget=settings_mfx_target_read();}
+    settings_read_int("graphics-output.txt",&v)&&v<=OUTPUT_MODE_LAST)settingsPendingOutput=v;
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+ if(
+#if defined(GAME_BOTW160)
+    !vr_enabled()&&
+#endif
+    (!output||!*output||!strcmp(output,"auto"))&&runtime_setting_word("graphics-window-res.txt",word,sizeof word)&&!strncmp(word,"on",2)){
+  settingsWindowRes=1;settingsPendingWindowRes=1;settingsPendingOutput=-1;settingsPendingAspect=0;   /* the window decides, not the saved picks */
+ }
+#endif
  if(
 #if defined(GAME_BOTW160)
     !vr_enabled()&&
@@ -365,9 +398,11 @@ static void settings_restore_begin(void) {
   char *end;float ratio=strtof(word,&end);while(*end==' '||*end=='\n'||*end=='\r'||*end=='\t')end++;
   if(end!=word&&!*end&&isfinite(ratio)&&ratio>=0.5f&&ratio<=8)settingsPendingAspect=ratio;
  }
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+ if(settingsWindowRes)settingsPendingAspect=0;   /* 自适应窗口分辨率: the window's shape, not the saved ratio */
+#endif
 }
 #if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
-static void settings_picture_rebuild(void);   /* part 2: the rows made again, the controller kept on its row */
 #endif
 static void settings_restore_ready(void) {
  if(settingsPendingAspect>0&&runtime_aspect_ratio()>0){
@@ -382,18 +417,22 @@ static void settings_restore_ready(void) {
 #endif
  if(settingsPendingOutput>=0&&outputModes){
   int mode=settingsPendingOutput;settingsPendingOutput=-1;
-  if((outputModes&(1<<mode))&&runtime_output_mode_set(mode)){settings_mfx_wanted_sync();settings_mfx_target_apply();settings_window_for(mode);
-#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
-   /* a panel open while the saved mode comes in: Upscale to's stops follow the new render size */
-   dispatch_async(dispatch_get_main_queue(),^{settings_picture_rebuild();});
-#endif
-  }
+  if((outputModes&(1<<mode))&&runtime_output_mode_set(mode))settings_window_for(mode);
  }
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+ if(settingsPendingWindowRes&&outputModes){settingsPendingWindowRes=0;settings_window_res_apply();}
+ if(settingsPendingOutput<0&&settingsPendingAspect<=0&&!settingsPendingWindowRes){[settingsRestoreTimer invalidate];settingsRestoreTimer=nil;}
+#else
  if(settingsPendingOutput<0&&settingsPendingAspect<=0){[settingsRestoreTimer invalidate];settingsRestoreTimer=nil;}
+#endif
 }
 static void settings_restore_start(void) {
  settings_restore_begin();
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+ if(settingsPendingOutput<0&&settingsPendingAspect<=0&&!settingsPendingWindowRes)return;
+#else
  if(settingsPendingOutput<0&&settingsPendingAspect<=0)return;
+#endif
  settingsRestoreTimer=[NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){(void)t;settings_restore_ready();}];
  [NSRunLoop.mainRunLoop addTimer:settingsRestoreTimer forMode:NSRunLoopCommonModes];
 }
@@ -510,7 +549,7 @@ static void settings_vr_rows(NSMutableArray<TOTKSettingRow *> *rows) {
  if(!vr_enabled())return;
 #ifdef GAME_BOTW190
  [rows addObject:settings_fixed(settings_text("VR 设置 · 视角","VR · view"),settings_text("第三人称","Third person"))];
-#elif defined(GAME_BOTW) || defined(TOTK_GAME_V143)
+#elif defined(GAME_BOTW) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
  [rows addObject:settings_row(settings_text("VR 设置 · 视角","VR · view"),@[settings_text("第三人称","Third person"),settings_text("第一人称","First person")],@[@0,@1],
   ^int{return vr_first_person();},^(int v){vr_set_first_person(v);})];
 #else
@@ -528,7 +567,7 @@ static void settings_vr_rows(NSMutableArray<TOTKSettingRow *> *rows) {
   settings_text("摄像头 左右（厘米）","Camera right / left (cm)")];
  for(int a=0;a<3;a++){TOTKSettingRow *r=settings_row(axes[(NSUInteger)a],nil,nil,^int{return vr_offset_cm(a);},^(int v){vr_set_offset_cm(a,v);});
   r.sliderMin=-100;r.sliderMax=100;[rows addObject:r];}
-#if !defined(GAME_BOTW) && !defined(TOTK_GAME_V143)
+#if !defined(GAME_BOTW) && !defined(TOTK_GAME_V143) && !defined(GAME_TOTK2)
  /* What the Mac window shows (user 2026-10-29: "屏幕 显示 类似vr 那种 两个屏幕"): both eyes as the headset gets them, or the game's picture. */
  /* "显示 Quest 画面" (user 2026-10-30: "桌面显示 和 quest里面 一样的画面 设置里加一个 按钮 叫 显示quest画面"): the Mac window shows
     both eyes; on, each inside its lens opening as in the headset; off, uncovered ("就是 不遮挡状态"). */
@@ -545,7 +584,7 @@ static void settings_vr_rows(NSMutableArray<TOTKSettingRow *> *rows) {
  [rows addObject:settings_row(settings_text("体感操作（挥剑、举盾、拉弓、手势）","Motion controls (swing, shield, bow, gestures)"),nil,nil,^int{return vr_motion();},^(int v){vr_set_motion(v);})];
  [rows addObject:settings_row(settings_text("转身方式","Turning"),@[settings_text("平滑","Smooth"),settings_text("分段（小）","Snap (small)"),settings_text("分段（中）","Snap (medium)"),settings_text("分段（大）","Snap (large)")],
   @[@0,@120,@200,@300],^int{return vr_snap_ms();},^(int v){vr_set_snap_ms(v);})];
-#if defined(GAME_BOTW160) || defined(TOTK_GAME_V143)
+#if defined(GAME_BOTW160) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
  static const int sizes[][2]={{1280,1380},{1536,1656},{1792,1932},{2048,2208},{2560,2760},{3072,3312},{3584,3864},{4096,4416}};
  NSArray<NSString *> *names=@[@"0.625×　1280×1380",@"0.75×　1536×1656",@"0.875×　1792×1932",@"1.0×　2048×2208",@"1.25×　2560×2760",@"1.5×　3072×3312",@"1.75×　3584×3864",@"2.0×　4096×4416"];
 #else
@@ -556,7 +595,7 @@ static void settings_vr_rows(NSMutableArray<TOTKSettingRow *> *rows) {
   @"2048×2208"];
 #endif
  NSString *title=settings_text("VR 设置 · 分辨率（每眼）","VR · resolution (per eye)");
-#if defined(GAME_BOTW160) || defined(TOTK_GAME_V143)
+#if defined(GAME_BOTW160) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
  title=settings_text("渲染分辨率（每眼，立即生效）","Render resolution (per eye, immediate)");
  int stream_w=0,stream_h=0;vr_stream_resolution(&stream_w,&stream_h);
  [rows addObject:settings_fixed(settings_text("串流分辨率（每眼）","Stream resolution (per eye)"),
@@ -612,7 +651,7 @@ static void settings_hdr_rows(NSMutableArray<TOTKSettingRow *> *rows){
   return [NSString stringWithFormat:@"%g×",v/1000.0];})];
 }
 #endif
-#ifdef TOTK_GAME_V143
+#ifdef SETTINGS_EFFECTS_PATCHED
 static TOTKSettingRow *settings_distance_row(int lod) {
  NSString *t=lod?settings_text("模型细节距离（LOD）","Model detail distance (LOD)"):settings_text("渲染距离","Render distance");
  /* the row's values: the factor x100 for the detail distance, x1000 for the render distance (0.1% = 1) */
@@ -685,7 +724,9 @@ static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {
   if(!dm_gfx_fx_available(i)){[rows addObject:settings_fixed(t,settings_text("这个版本没有","Not in this version"))];continue;}
   [rows addObject:settings_row(t,nil,nil,^int{return dm_gfx_fx_on(i);},^(int v){dm_gfx_fx_set(i,v);settings_effects_save();})];
  }
+#ifdef TOTK_GAME_V143   /* HDR: not on the NS2 Edition (user 2026-12-11: "hdr 先不做了") */
  if(totk_hdr_available())settings_hdr_rows(rows);
+#endif
  return rows;
 }
 #else
@@ -718,7 +759,7 @@ static void settings_effects_reset(void) {
  if(!dm_gfx_ssao_locked()&&dm_gfx_ssao_live()){settingsSsao=0;dm_gfx_ssao_set(0);runtime_setting_remove("ssao.txt");}
 #endif
  if(!dm_gfx_aniso_locked()){dm_gfx_aniso_set(0);runtime_setting_remove("graphics-aniso.txt");}
-#ifdef TOTK_GAME_V143
+#ifdef SETTINGS_EFFECTS_PATCHED
  if(!runtime_fov_scale_locked())runtime_fov_scale_set(1);
  if(!runtime_lod_scale_locked())runtime_lod_scale_set(1);
  if(!runtime_far_scale_locked())runtime_far_scale_set(1);
@@ -739,7 +780,7 @@ static void settings_effects_reset(void) {
    map once, at the start, so for the sizes the row shows and saves the next launch's choice, never this run's; off acts at
    once (P9, 2026-11-05: on the Great Plateau the shadows of Link, rocks and cliffs go, with no other evident fault in that scene; AO and other conditions not checked). Where the patch does not act
    (the iOS export's run) the row offers nothing to save. On the effects page of the other versions (TOTK 1.4.3 has its own). */
-#ifndef TOTK_GAME_V143
+#ifndef SETTINGS_EFFECTS_PATCHED
 static TOTKSettingRow *settings_botw_shadow_row(void) {
  NSString *t=settings_text("阴影分辨率","Shadow resolution");
 #ifndef GAME_BOTW190
@@ -764,49 +805,6 @@ static TOTKSettingRow *settings_botw_fov_row(void) {
  NSMutableArray<NSString *> *choices=[NSMutableArray array];for(NSNumber *v in values)[choices addObject:text(v.intValue)];
  return settings_row(t,choices,values,^int{return (int)lround(runtime_fov_scale()*100);},^(int v){runtime_fov_scale_set(v/100.0);settings_save_int("graphics-fov.txt",v,"field of view");});
 #endif
-}
-#endif
-
-#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
-static void settings_picture_set(int mode) {   /* the mode, then the target it allows, then the window */
- settingsPendingOutput=-1;
- if(runtime_output_mode_set(mode)){settings_mfx_target_apply();settings_save_int("graphics-output.txt",mode,"resolution");settings_window_for(mode);}
- /* Upscale to's stops follow the render size: the rows are made again once this pick's action has returned */
- dispatch_async(dispatch_get_main_queue(),^{settings_picture_rebuild();});
-}
-/* The Display page's Resolution (the render sizes this run offers), MetalFX (greyed where the size has no MetalFX mode or
-   nothing larger to upscale to) and Upscale to (the window or a fixed size larger than the render; greyed while MetalFX
-   is off). */
-static void settings_picture_rows(NSMutableArray<TOTKSettingRow *> *rows, int modes, NSString *resolution) {
- settings_mfx_wanted_sync();
- static const int order[]={OUTPUT_MODE_720P,OUTPUT_MODE_OFF,OUTPUT_MODE_NATIVE,OUTPUT_MODE_NATIVE_4K,OUTPUT_MODE_NATIVE_5K};
- NSMutableArray<NSString *> *sizes=[NSMutableArray array];NSMutableArray<NSNumber *> *plains=[NSMutableArray array];
- for(unsigned i=0;i<sizeof order/sizeof *order;i++){
-  int m=order[i];if(!(modes&1<<m))continue;unsigned nw=0,nh=0;runtime_output_native(m,&nw,&nh);
-  [sizes addObject:m==OUTPUT_MODE_720P?@"720p":m==OUTPUT_MODE_OFF?@"1080p":
-   m==OUTPUT_MODE_NATIVE_4K?settings_text("4K（3840×2160）","4K (3840×2160)"):m==OUTPUT_MODE_NATIVE_5K?settings_text("5K（5120×2880）","5K (5120×2880)"):
-   nw==2560&&nh==1440?settings_text("2K（2560×1440）","2K (2560×1440)"):[NSString stringWithFormat:@(TOTK_UI("原生 %u×%u","Native %u×%u")),nw,nh]];
-  [plains addObject:@(m)];
- }
- if(sizes.count<2)[rows addObject:settings_fixed(resolution,sizes.firstObject?:@"1080p")];
- else [rows addObject:settings_stops(resolution,sizes,plains,^int{return settings_mode_plain(runtime_output_mode());},^(int plain){
-  settings_mfx_wanted_sync();int mfx=settings_mode_mfx(plain);settings_picture_set(settingsMfxWanted&&mfx>=0?mfx:plain);})];
- TOTKSettingRow *mfx=settings_row(@"MetalFX",nil,nil,^int{int m=runtime_output_mode();return settings_mode_plain(m)!=m;},^(int on){
-  settingsMfxWanted=on;int plain=settings_mode_plain(runtime_output_mode()),m=settings_mode_mfx(plain);settings_picture_set(on&&m>=0?m:plain);});
- mfx.enabled=^BOOL{int m=runtime_output_mode();unsigned w,h;uint32_t s[5];settings_mode_render(m,&w,&h);
-  return settings_mode_mfx(settings_mode_plain(m))>=0&&mfx_target_stops(w,h,s)>0;};
- [rows addObject:mfx];
- unsigned rw,rh;settings_mode_render(runtime_output_mode(),&rw,&rh);
- uint32_t stops[5];unsigned n=mfx_target_stops(rw,rh,stops);
- NSString *upscale=settings_text("放大到","Upscale to");
- if(!n){[rows addObject:settings_fixed(upscale,@"—")];return;}   /* 5K: nothing larger */
- NSMutableArray<NSString *> *names=[NSMutableArray array];NSMutableArray<NSNumber *> *values=[NSMutableArray array];
- for(unsigned i=0;i<n;i++){unsigned w,h;mfx_target_unpack(stops[i],&w,&h);
-  [names addObject:stops[i]?[NSString stringWithFormat:@"%u×%u",w,h]:settings_text("窗口","Window")];[values addObject:@((int)stops[i])];}
- TOTKSettingRow *to=settings_stops(upscale,names,values,^int{return (int)mfx_target_valid(settingsMfxTarget,rw,rh);},^(int t){
-  settingsMfxTarget=(uint32_t)t;settings_mfx_target_apply();settings_window_for(runtime_output_mode());});
- to.enabled=^BOOL{int m=runtime_output_mode();return settings_mode_plain(m)!=m;};
- [rows addObject:to];
 }
 #endif
 
@@ -853,7 +851,12 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   OUTPUT_MODE_NATIVE_4K_METALFX,OUTPUT_MODE_NATIVE_6K};   /* the last two: VR only (game_patches_v143.c vr_big_mode) */
  for(unsigned i=0;i<sizeof order/sizeof *order;i++){
   int m=order[i];if(!(modes&1<<m))continue;unsigned nw=0,nh=0;runtime_output_native(m,&nw,&nh);
-  [res addObject:m==OUTPUT_MODE_720P?@"720p":m==OUTPUT_MODE_720P_METALFX?settings_text("720p + MetalFX 放大","720p + MetalFX upscaling"):m==OUTPUT_MODE_OFF?@"1080p":m==OUTPUT_MODE_METALFX?settings_text("1080p + MetalFX 放大","1080p + MetalFX upscaling"):
+  /* OFF / METALFX: 1080p, or the game's own canvas where runtime_output_native gives one (Tears of the Kingdom NS2's
+     2048x1152, tk2_canvas.h) */
+  [res addObject:m==OUTPUT_MODE_720P?@"720p":m==OUTPUT_MODE_720P_METALFX?settings_text("720p + MetalFX 放大","720p + MetalFX upscaling"):
+   m==OUTPUT_MODE_OFF&&nw&&nh?[NSString stringWithFormat:@(TOTK_UI("游戏原尺寸（%u×%u）","The game's own (%u×%u)")),nw,nh]:
+   m==OUTPUT_MODE_METALFX&&nw&&nh?[NSString stringWithFormat:@(TOTK_UI("%u×%u + MetalFX 放大","%u×%u + MetalFX upscaling")),nw,nh]:
+   m==OUTPUT_MODE_OFF?@"1080p":m==OUTPUT_MODE_METALFX?settings_text("1080p + MetalFX 放大","1080p + MetalFX upscaling"):
    m==OUTPUT_MODE_NATIVE_METALFX?settings_text("2K + MetalFX 放大（4K 屏）","2K + MetalFX upscaling (4K screens)"):
    m==OUTPUT_MODE_4K_TO_5K_METALFX?settings_text("4K + MetalFX 放大到 5K","4K + MetalFX to 5K"):
    m==OUTPUT_MODE_NATIVE_5K?settings_text("原生 5K（5120×2880）","Native 5K (5120×2880)"):
@@ -874,7 +877,12 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  [rows addObject:settings_ns2_resolution_row()];
 #else
  if(res.count<2)[rows addObject:settings_fixed(resolution,@"1080p")];
- else settings_picture_rows(rows,modes,resolution);
+ else{TOTKSettingRow *pick=settings_row(resolution,res,resModes,
+  ^int{return runtime_output_mode();},^(int v){settingsPendingOutput=-1;if(runtime_output_mode_set(v)){settings_window_for(v);settings_save_int("graphics-output.txt",v,"resolution");}});
+  pick.enabled=^BOOL{return !settingsWindowRes;};   /* 自适应窗口分辨率 on: the window decides */
+  [rows addObject:pick];
+  [rows addObject:settings_row(settings_text("自适应窗口分辨率","Resolution follows the window"),nil,nil,
+   ^int{return settingsWindowRes;},^(int v){settings_window_res_set(v);})];}
 #endif
  NSString *aspect=settings_text("画面比例","Aspect ratio");
  if(!(runtime_aspect_ratio()>0))[rows addObject:settings_fixed(aspect,@"16:9")];
@@ -897,7 +905,11 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
 #else
     runtime_front_resize_aspect(r);char word[32];snprintf(word,sizeof word,"%.8g",r);runtime_setting_save("graphics-aspect.txt",word,"aspect ratio");
 #endif
-   }})];}
+   }})];
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+  rows.lastObject.enabled=^BOOL{return !settingsWindowRes;};   /* 自适应窗口分辨率 on: the window's shape */
+#endif
+  }
  }
  NSUInteger display=rows.count;
  /* Input */
@@ -905,7 +917,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   @[@(GAMEPAD_TYPE_AUTO),@(GAMEPAD_TYPE_XBOX),@(GAMEPAD_TYPE_PLAYSTATION),@(GAMEPAD_TYPE_SWITCH)],
   ^int{return runtime_gamepad_type(NULL);},^(int v){runtime_gamepad_type_set(v);});
  pad.firstTitle=^NSString *{return settings_pad_auto_text();};[rows addObject:pad];
-#if defined(TOTK_GAME_V143)
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)   /* the font cache hook: prompt_cache.h */
  [rows addObject:settings_row(settings_text("按键提示图标","Button prompts"),
   @[settings_text("自动","Auto"),settings_text("键盘和鼠标","Keyboard / mouse"),@"Xbox",@"PlayStation",@"Switch",settings_text("关闭（游戏原图标）","Off (the game's icons)")],
   @[@(PROMPT_AUTO),@(PROMPT_KEYBOARD),@(PROMPT_XBOX),@(PROMPT_PLAYSTATION),@(PROMPT_SWITCH),@(PROMPT_STYLE_OFF)],
@@ -917,11 +929,21 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  if(!runtime_triggers_available())[rows addObject:settings_fixed(bow,settings_text("这个版本没有","Not in this version"))];
  else if(runtime_triggers_locked())[rows addObject:settings_fixed(bow,settings_on_off(runtime_triggers_choice()))];
  else [rows addObject:settings_row(bow,nil,nil,^int{return runtime_triggers_choice();},^(int v){runtime_triggers_choose(v);})];
+ [rows addObject:settings_l2_row()];
  [rows addObject:settings_row(settings_text("鼠标操作（视角、按键）","Mouse (camera, buttons)"),nil,nil,
   ^int{return runtime_mouse_enabled();},^(int v){runtime_mouse_set(v);})];
  [rows addObject:settings_sensitivity_row()];
  [rows addObject:settings_feedback_row(0)];
  [rows addObject:settings_gain_row()];
+ NSString *grips=settings_text("DualSense 触觉反馈（USB 线）","DualSense haptics (cable)");
+ if(!runtime_haptics_available())[rows addObject:settings_fixed(grips,settings_text("这个版本没有","Not in this version"))];
+ else if(runtime_haptics_locked())[rows addObject:settings_fixed(grips,settings_on_off(runtime_haptics_choice()))];
+ else [rows addObject:settings_row(grips,nil,nil,^int{return runtime_haptics_choice();},^(int v){runtime_haptics_choose(v);})];
+ if(runtime_moves_available()){
+  NSString *moves=settings_text("林克动作的震动","Rumble for Link\u2019s moves");
+  if(runtime_moves_locked())[rows addObject:settings_fixed(moves,settings_on_off(runtime_moves_choice()))];
+  else [rows addObject:settings_row(moves,nil,nil,^int{return runtime_moves_choice();},^(int v){runtime_moves_choose(v);})];
+ }
  [rows addObject:settings_feedback_row(1)];
  settings_dsu_rows(rows);
  NSUInteger input=rows.count;
@@ -961,7 +983,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  if(vr_enabled()){   /* zeldaVR, its own page: the game's render resolution again (the display page's setting), camera, VR settings */
   NSUInteger vr=rows.count;
   if(res.count>=2)[rows addObject:settings_row(settings_text("游戏渲染分辨率","Game render resolution"),res,resModes,
-   ^int{return runtime_output_mode();},^(int v){settingsPendingOutput=-1;if(runtime_output_mode_set(v)){settings_mfx_target_apply();settings_window_for(v);settings_save_int("graphics-output.txt",v,"resolution");}})];
+   ^int{return runtime_output_mode();},^(int v){settingsPendingOutput=-1;if(runtime_output_mode_set(v)){settings_window_for(v);settings_save_int("graphics-output.txt",v,"resolution");}})];
   settings_camera_rows(rows);
   settings_vr_rows(rows);
   for(NSUInteger i=vr;i<rows.count;i++)rows[i].page=SETTINGS_PAGE_VR;
@@ -1006,20 +1028,6 @@ static const SettingsAction *settings_actions(int *count) {
  return list;
 }
 #elif SETTINGS_GAME_PART == 2
-#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
-/* After a Resolution or MetalFX pick (settings_picture_set): the rows made again with the controller on the row it was
-   on, so stepping the resolution with a controller does not jump back to the first row. */
-static void settings_picture_rebuild(void) {
- if(!window||!settingsOpen)return;
- TOTKSettingsPanel *old=settingsPanel;NSInteger index=old.controllerIndex;
- NSString *selected=index>=0&&index<(NSInteger)old.rows.count?old.rows[(NSUInteger)index].title:nil;
- settings_rebuild();
- settingsPanel.previousButtons=old.previousButtons;settingsPanel.previousDirection=old.previousDirection;
- settingsPanel.controllerArmed=old.controllerArmed;settingsPanel.repeatAt=old.repeatAt;
- for(NSUInteger i=0;selected&&i<settingsPanel.rows.count;i++)if([settingsPanel.rows[i].title isEqualToString:selected]){settingsPanel.controllerIndex=(NSInteger)i;break;}
- [settingsPanel controllerHighlight];
-}
-#endif
 #if SETTINGS_HAS_AA_ROWS   /* 1.4.3; Breath of the Wild 1.9.0 */
 /* Changing method adds, removes or replaces the quality row. Preserve the selected row, held-controller state and
    scroll distance from the top; rebuilding must not jump the player back to FOV or repeat a held button. */

@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 OBJC = ["-fobjc-arc", "-framework", "Foundation", "-framework", "GameController", "-framework", "IOKit"]
@@ -27,19 +29,19 @@ class OdysseyInput(unittest.TestCase):
                 self.assertIn("pass:", run.stdout)
 
     def test_keyboard_mapping(self):
-        self.run_probe(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+        self.run_probe(["xcrun", "clang", *game_define("odyssey"), "-std=c11", "-Wall", "-Wextra", "-Werror",
                         str(GAME / "tests/keyboard_map/probe.c")], False)
 
     def test_layout(self):
-        self.run_probe(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I" + str(GAME / "runtime"),
+        self.run_probe(["xcrun", "clang", *game_define("odyssey"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-I" + str(GAME / "runtime"),
                         str(GAME / "tests/gamepad_layout/probe.c")], False)
 
     def test_controller_type(self):
-        self.run_probe(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+        self.run_probe(["xcrun", "clang", *game_define("odyssey"), "-std=c11", "-Wall", "-Wextra", "-Werror",
                         str(GAME / "tests/gamepad_type/probe.m"), *OBJC], True)
 
     def run_npad_probe(self, *args):
-        self.run_probe(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-Wl,-dead_strip",
+        self.run_probe(["xcrun", "clang", *game_define("odyssey"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-Wl,-dead_strip",
                         "-Wl,-undefined,dynamic_lookup", str(GAME / "tests/two_player/probe.m"), *OBJC], False, *args)
 
     def test_two_player(self):
@@ -49,7 +51,7 @@ class OdysseyInput(unittest.TestCase):
         self.run_npad_probe("--disconnect")
 
     def run_feedback_probe(self, *args):
-        self.run_probe(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-Wl,-dead_strip",
+        self.run_probe(["xcrun", "clang", *game_define("odyssey"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-Wl,-dead_strip",
                         "-Wl,-undefined,dynamic_lookup", str(GAME / "tests/feedback_routing/probe.m"),
                         str(GAME / "runtime/motion_fusion.c"), *OBJC, "-framework", "CoreHaptics"], False, *args)
 
@@ -60,11 +62,11 @@ class OdysseyInput(unittest.TestCase):
         self.run_feedback_probe("--motion")
 
     def test_mouse_look(self):
-        self.run_probe(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I" + str(GAME / "runtime"),
+        self.run_probe(["xcrun", "clang", *game_define("odyssey"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-I" + str(GAME / "runtime"),
                         str(GAME / "tests/mouse_look/probe.c")], False)
 
     def test_mouse_mode(self):
-        self.run_probe(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+        self.run_probe(["xcrun", "clang", *game_define("odyssey"), "-std=c11", "-Wall", "-Wextra", "-Werror",
                         str(GAME / "tests/mouse/probe.m"), *OBJC], True)
 
 

@@ -5,6 +5,8 @@ import sys
 import subprocess
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define, game_text  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'third_party/d2r_gfx/gfx/nvn/nvn_mtl.m'
@@ -41,13 +43,13 @@ int main(int argc, char **argv) {
 @unittest.skipUnless(sys.platform == 'darwin', 'requires the macOS Metal SDK')
 class ShaderCompileOptionsTest(unittest.TestCase):
     def test_invariant_default_and_explicit_diagnostic_controls(self):
-        source = SOURCE.read_text()
+        source = game_text(SOURCE)
         start = source.index('static MTLCompileOptions *totk_precise_opts(void) {')
         end = source.index('/* Compile translated MSL', start)
         with tempfile.TemporaryDirectory() as tmp:
             probe, binary = Path(tmp) / 'probe.m', Path(tmp) / 'probe'
             probe.write_text(HARNESS % source[start:end])
-            subprocess.run(['xcrun', 'clang', '-std=gnu11', '-fobjc-arc',
+            subprocess.run(['xcrun', 'clang', *game_define('xcx'), '-std=gnu11', '-fobjc-arc',
                             '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations', str(probe),
                             '-framework', 'Foundation', '-framework', 'Metal',
                             '-o', str(binary)], check=True)

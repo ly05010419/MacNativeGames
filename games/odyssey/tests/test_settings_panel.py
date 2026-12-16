@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 GFX = GAME / 'third_party/d2r_gfx/gfx/nvn'
@@ -16,7 +18,7 @@ class OdysseySettingsPanel(unittest.TestCase):
     def test_controller_navigation_and_shortcut(self):
         with tempfile.TemporaryDirectory(prefix='odyssey-controller-panel-') as directory:
             exe = Path(directory) / 'probe'
-            build = subprocess.run(['xcrun', 'clang', '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
+            build = subprocess.run(['xcrun', 'clang', *game_define('odyssey'), '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
                                     '-Wno-deprecated-declarations', '-I' + str(GFX / 'include'), '-Wl,-undefined,dynamic_lookup', '-Wl,-dead_strip',
                                     str(GAME / 'tests/settings_controller/probe.m'), '-framework', 'Cocoa',
                                     '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'CoreVideo',
@@ -32,7 +34,7 @@ class OdysseySettingsPanel(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='odyssey-settings-') as directory:
             root = Path(directory)
             exe = root / 'panel'
-            command = ['xcrun', 'clang', '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
+            command = ['xcrun', 'clang', *game_define('odyssey'), '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
                        '-Wno-deprecated-declarations', '-Wno-unused-function', '-I' + str(GFX / 'include'),
                        '-Wl,-undefined,dynamic_lookup', '-Wl,-dead_strip',
                        str(GAME / 'tests/settings_panel/probe.m'), str(GAME / 'tests/settings_panel/output_fixture.c'),

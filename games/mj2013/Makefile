@@ -1,6 +1,7 @@
 # 明星三缺一 2013 (a libnx homebrew) on the Zelda-line runtime: the rewriter, the host gate, threads and IPC from
 # games/totk and shared/ (third_party/COPIES.md); no NVN graphics layer (the game draws in software).
 # Game files and generated outputs stay in the work folder (WORK, outside the checkout).
+GAME_DEFINE := -DGAME_MJ2013=1   # the game's identity macro on every compile (tests/test_game_define.py)
 WORK ?= $(error Set WORK to the work folder (README.md))
 OUT := $(WORK)/build
 PY ?= python3
@@ -21,7 +22,7 @@ $(OUT)/runtime_tables.h:
 # these targets (make passes it to what they are made of): the translator and spirv-cross targets keep their own flags.
 $(OUT)/mj2013-native: export MACOSX_DEPLOYMENT_TARGET := 26.0
 $(OUT)/mj2013-native: $(RUNTIME_SRC) $(RUNTIME_HEADERS) $(OUT)/runtime_tables.h runtime/game_info.plist Makefile
-	xcrun clang -std=gnu11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Wno-unused-parameter \
+	xcrun clang $(GAME_DEFINE) -std=gnu11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Wno-unused-parameter \
 	  -Wl,-sectcreate,__TEXT,__info_plist,runtime/game_info.plist -I$(OUT) -Iruntime $(RUNTIME_SRC) -fobjc-arc \
 	  -framework Metal -framework QuartzCore -framework Foundation -framework Cocoa -framework CoreGraphics -framework ImageIO \
 	  -framework CoreFoundation -framework AudioToolbox -o "$@"

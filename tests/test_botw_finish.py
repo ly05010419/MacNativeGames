@@ -96,9 +96,12 @@ class Passes(unittest.TestCase):
 
     def test_zero_percent_encodes_nothing(self):
         up = branch(FIN, 'static int botw_fin_upscale(', '\n}\n')
-        self.assertLess(up.index('if (!pct && (replaced || !ours)) return 0;'), up.index('attachment_texture('))
+        self.assertIn('int post = pct || blut_pct();', up)                # sharpening or the colour filter
+        self.assertLess(up.index('if (!post && (replaced || !ours)) return 0;'), up.index('attachment_texture('))
+        self.assertIn('return p && atomic_load(&g_lut_state) == 1 && !g_blut.tex_failed ? p : 0;', FIN)   # off, or no filter: 0
         before = branch(FIN, 'static void botw_fin_before(', '\n}\n')
-        self.assertLess(before.index('if (!pct || !c) return;'), before.index('rp_end();'))
+        self.assertLess(before.index('if ((!pct && !lut) || !c) return;'), before.index('rp_end();'))
+        self.assertLess(before.index('if (!pct) return;'), before.index('if (!fin_pass(c, g_bfin.scratch, pct)) return;'))
         self.assertLess(before.index("if (!strncmp(fs->key, BOTW_MFXUP_KEY, 65)) return;"), before.index('rp_end();'))
         self.assertIn('fin_pass(c, g_bfin.scratch, pct)', before)        # totk_finish.h's RCAS, then copied back
 
@@ -113,6 +116,14 @@ class Passes(unittest.TestCase):
         prep = branch(FIN, 'static id<MTLTexture> bfin_aa_prepare(', '\n}\n')
         self.assertIn('texture2DDescriptorWithPixelFormat:src.pixelFormat width:src.width height:src.height', prep)
         self.assertIn('smaa_prepare(src, t, slot) : fxaa_quality_prepare(src, t, slot)', prep)
+
+    def test_our_pass_tells_frame_interpolation_the_scene_is_ready(self):
+        # #2485: the draw our pass replaces is the one that marks the scene ready for key 2 (botw_mfx_ui_draw), and
+        # mfxup_draw returns before it is seen: without the mark every frame missed its scene and 60+60 fell to 60 with
+        # SMAA / FXAA Quality / FXAA off (2026-12-09 run: 缺画面 752 -> 3,534 in 50 s, interpolated frames stuck at 4,864).
+        up = branch(FIN, 'static int botw_fin_upscale(', '\n}\n')
+        self.assertLess(up.index('if (!bfin_pass('), up.index('botw_mfx_scene_ready();'))
+        self.assertLess(up.index('botw_mfx_scene_ready();'), up.rindex('return 1;'))
 
     def test_a_failed_prepare_keeps_the_games_fxaa(self):
         # Everything is prepared before any encoder is closed or the draw dropped: a failure returns 0 (the game's draw).
