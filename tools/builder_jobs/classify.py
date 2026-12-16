@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from tools import open_packages
 from tools.builder_jobs import repo
 from tools.builder_jobs.text import t
 
@@ -583,6 +584,12 @@ def _plan(items, work=None, open_fonts=False):
         p.blocks.append(t('This game does not accept add-on packages', '此游戏不接收附加内容包'))
     if p.game == 'eow' and p.update_version != 196608:
         p.blocks.append(t('Echoes of Wisdom needs its 1.1.0 update next to the base game', '智慧的再现需要和本体一起放入 1.1.0 更新'))
+    # games/odyssey/scripts/extract_code.py: the app is the 1.3.0 or 1.4.1 update's code; a base NSP alone stopped there
+    # after its preparations (the website's reports 219, 364, 365, 387, 415). One that holds the update passes
+    # (its content metas were read: base.version is known).
+    if p.game == 'odyssey' and not p.update and base.version is not None and base.holds_update is None:
+        p.blocks.append(t('Super Mario Odyssey is built as 1.3.0 or 1.4.1: drop that update (NSP) next to the base game',
+                          '超级马力欧 奥德赛要打包成 1.3.0 或 1.4.1：请和本体一起放入这个更新（NSP）'))
     if p.game == 'odyssey' and p.dlc:
         p.blocks.append(t('Super Mario Odyssey does not accept add-on packages', '超级马力欧 奥德赛不接收附加内容包'))
     if p.game == 'eow' and p.dlc:
@@ -592,7 +599,7 @@ def _plan(items, work=None, open_fonts=False):
                           '动物森友会需要和本体一起放入 3.0.3 更新（或 3.0.1 / 1.2.1）'))
     if p.game == 'acnh' and p.dlc and p.update_version not in (2097152, 2228224):
         p.blocks.append(t('Animal Crossing\'s add-ons need the 3.0.1 or 3.0.3 update', '动物森友会的追加内容需要 3.0.1 或 3.0.3 更新'))
-    _port_blocks(p)
+    _port_blocks(p, base.holds_update)
     # games/mk8dx/build.py: the game stops at its start without the console's Mii parts (runtime/mii_model.c), which come
     # from the player's firmware; a work folder that already holds them needs none
     if p.game == 'mk8dx' and not p.firmware and not _mii_parts_in(work):
@@ -617,7 +624,7 @@ def _mii_parts_in(work):
         return False
 
 
-def _port_blocks(p):
+def _port_blocks(p, holds_update=None):
     """What the builds of the ports added 2026-12-01 refuse, said before they start (each games/<game>/build.py refuses
     the same with the same reason). An update whose version is not known yet (no keys) is left to the keys' block."""
     wrong_update = (p.update and p.update_version is not None
@@ -659,7 +666,10 @@ def _port_blocks(p):
     one = _ONE_VERSION.get(p.game)
     if one:
         name, zh, shown, card_holds_it = one
-        if not p.update and not (card_holds_it and GAME_SUFFIXES.get(Path(p.base).suffix.lower()) == 'xci'):
+        # a combined card is split for the builds that take one title per file (tools/open_packages.py ONE_TITLE)
+        card = GAME_SUFFIXES.get(Path(p.base).suffix.lower()) == 'xci'
+        split = card and p.game in open_packages.ONE_TITLE and (holds_update is not None or (card_titles(p.base) or 0) > 1)
+        if not p.update and not split and not (card_holds_it and card):
             where = ' (or a card image holding it)' if card_holds_it else ''
             zh_where = '（或用带这个更新的卡带镜像）' if card_holds_it else ''
             p.blocks.append(t(f'{name} is built as {shown}: drop its {shown} update (NSP) next to the base game{where}',
@@ -667,11 +677,6 @@ def _port_blocks(p):
         elif wrong_update:
             p.blocks.append(t(f'{name} builds {shown} only: this update is another version',
                               f'{zh}只能打包 {shown}：这个更新是别的版本'))
-    # games/p5r/build.py and games/mk8dx/build.py suffix_ok: a compressed package is refused (their scripts read .nsp and
-    # .xci only)
-    if p.game in ('p5r', 'mk8dx') and any(Path(f).suffix.lower() in ('.nsz', '.xcz') for f in (p.base, p.update, *p.dlc) if f):
-        p.blocks.append(t(f'{_EN_NAMES[p.game]} is not built from compressed packages (.nsz, .xcz): decompress it to an .nsp / .xci first',
-                          f'{_ZH_NAMES[p.game]}不能用压缩包（.nsz、.xcz）打包：请先解压成 .nsp / .xci'))
     # Unicorn Overlord takes its two add-ons (games/unicorn/build.py --dlc, each pinned by its package hash)
     if p.game in ('kirby', 'mvdk', 'wonder', 'ot0', 'ori', 'pokesv', 'pla', 'by3', 'alc', 'lm3', 'p5r') and p.dlc:
         p.blocks.append(t(f'{_EN_NAMES.get(p.game, repo.GAMES[p.game])} does not accept add-on packages',

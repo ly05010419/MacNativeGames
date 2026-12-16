@@ -951,7 +951,7 @@ def build(args, source):
 
     py = work / 'venv/bin/python'
     if not py.exists():
-        run([sys.executable, '-m', 'venv', work / 'venv'], 'python-environment', work)
+        run([sys.executable, '-m', 'venv', '--clear', work / 'venv'], 'python-environment', work)
     dependencies = subprocess.run([py, '-c', 'import cryptography,lz4.block,capstone,zbic'], capture_output=True)
     if dependencies.returncode:
         run([py, '-m', 'pip', 'install', '-r', GAME / 'requirements.txt'], 'python-dependencies', work)

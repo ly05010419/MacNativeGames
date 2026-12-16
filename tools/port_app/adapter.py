@@ -143,17 +143,19 @@ def python_for(work, *, packages=None, requirements=None):
     venv = Path(work) / 'venv'
     python = venv / 'bin/python'
     base = shutil.which('python3.14') or sys.executable
+    # an environment whose Python is gone (a Launcher moved away): venv stops at its links, so it is made from nothing
+    clear = ['--clear'] if venv.is_dir() and not python.is_file() else []
     if packages is not None:
         marker = venv / '.packages'
         if not python.is_file() or not marker.is_file() or marker.read_text().split() != list(packages):
-            subprocess.run([base, '-m', 'venv', str(venv)], check=True)
+            subprocess.run([base, '-m', 'venv', *clear, str(venv)], check=True)
             subprocess.run([str(python), '-m', 'pip', 'install', '-q', '--disable-pip-version-check', *packages], check=True)
             marker.write_text('\n'.join(packages) + '\n')
         return python
     marker = venv / '.requirements.sha256'
     wanted = hashlib.sha256(Path(requirements).read_bytes()).hexdigest()
     if not python.is_file() or not marker.is_file() or marker.read_text().strip() != wanted:
-        run_logged([base, '-m', 'venv', venv], work, 'venv')
+        run_logged([base, '-m', 'venv', *clear, venv], work, 'venv')
         run_logged([python, '-m', 'pip', 'install', '-q', '-r', requirements], work, 'pip')
         marker.write_text(wanted + '\n')
     return python

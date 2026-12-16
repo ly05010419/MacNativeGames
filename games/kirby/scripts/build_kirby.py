@@ -154,7 +154,7 @@ def prepare_tools(work, python, logs):
     venv = work / '.venv'
     if not (venv / 'bin/python').exists():
         say('1. Python environment for the build tools')
-        run([python, '-m', 'venv', venv], logs / 'venv.log')
+        run([python, '-m', 'venv', '--clear', venv], logs / 'venv.log')
     run([venv / 'bin/python', '-m', 'pip', 'install', '-q', '-r', GAME_DIR / 'requirements.txt'], logs / 'pip.log')
     say('1. fetching the pinned SPIRV-Cross sources')
     git_fetch(*SPIRV_CROSS, work / 'src/SPIRV-Cross', logs / 'fetch-spirv-cross.log')

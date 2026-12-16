@@ -95,12 +95,13 @@ def import_package(source, output, version=131072):
                 print('reusing the verified NUP RomFS',flush=True)
                 return old
             raise ValueError('existing RomFS has different provenance; use another work directory')
+        image = romfs / 'romfs.bin'; partial = romfs / 'romfs.bin.partial'
+        partial.unlink(missing_ok=True)   # a build that was stopped: nothing reads it, and it is written from the start again
         needed = sum((reader.files[i][1]+15)//16*16 for _, i in data)
         if shutil.disk_usage(romfs).free < needed + (3 << 30):
             raise ValueError(f'not enough disk space: need {needed/2**30:.1f} GiB plus reserve')
-        image = romfs / 'romfs.bin'; partial = romfs / 'romfs.bin.partial'
-        if image.exists() or partial.exists():
-            raise ValueError('existing image/partial is left untouched; use another work directory')
+        if image.exists():
+            raise ValueError('existing image is left untouched; use another work directory')
         digest = hashlib.sha256(); offset = 0; rows = []; start = last = time.monotonic()
         with partial.open('xb') as f:
             for count, (path, index) in enumerate(data,1):

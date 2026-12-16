@@ -587,12 +587,21 @@ def prepare_work(work, py, logs):
     venv = work / 'venv'
     if not (venv / 'bin/python').exists():
         say('Python environment for the build tools')
-        run([py, '-m', 'venv', venv], logs / 'venv.log')
+        run([py, '-m', 'venv', '--clear', venv], logs / 'venv.log')   # --clear: its Python can be gone (a Launcher moved away), and venv stops at such a link
     run([venv / 'bin/python', '-m', 'pip', 'install', '-q', '-r', tree / 'requirements.txt'], logs / 'pip.log')
     link(tree / '.venv', venv)
     (tree / 'analysis').mkdir(exist_ok=True)
     (tree / 'build').mkdir(exist_ok=True)
     return tree
+
+
+def register_app(app, logs):
+    """Tell macOS about the app (its icon and version in the Finder). The app is built: a Mac where the registration
+    fails (one without its services running) keeps it all the same, and the Finder registers it when it is opened."""
+    with open(logs / 'register-app.log', 'w') as log:
+        done = subprocess.run([LSREGISTER, '-f', app], stdout=log, stderr=subprocess.STDOUT)
+    if done.returncode:
+        say(f'   macOS did not register the app now (exit {done.returncode}); it does when the app is first opened')
 
 
 # ---- steps ----
@@ -3131,6 +3140,7 @@ def step_code_ns2(tree, dump, g, env, logs, app=None, mod=None):
                 *ns2_source_args(dump), '--adopted-image', source, '--sha256', digest, '--romfs-output', image.parent]):
         say(f'1/4 code: importing the dump (its code and the {expected["romfs"]["size"] / 2**30:.1f} GB of game data; a few minutes)'
             + ('' if romfs_mismatch(romfs, expected) is None else f': {romfs_mismatch(romfs, expected)}'))
+        shutil.rmtree(exefs, ignore_errors=True)   # of an import that was stopped after its code: import_dump.py would refuse
         run([py, 'scripts/import_dump.py', dump, '--output', tree / f'extracted/{v}', '--update', g['update'],
              *ns2_source_args(dump)], logs / f'import_dump-{v}.log', cwd=tree)
     for n, h in expected['exefs_sha256'].items():
@@ -3302,8 +3312,8 @@ def main_ns2(args, dump):
         raise BuildError(f'{dump}: not a supported Switch 2 dump (title {title or "unknown"}); supported: '
                          + ', '.join(f'{APPS[x["version"]][0]} ({t}, update {x["update"]})' for t, x in NS2.items()))
     if dump.is_dir() and not ns2_holds_update(dump, g['update']):
-        raise BuildError(f'{dump}: needs updates/{g["update"]} ({VERSIONS[g["version"]]["display_version"]}); this dump has '
-                         + ', '.join(p.name for p in sorted((dump / 'updates').glob('*'))) if (dump / 'updates').is_dir() else 'no updates/')
+        held = ', '.join(p.name for p in sorted((dump / 'updates').glob('*'))) or 'no updates/'
+        raise BuildError(f'{dump}: needs updates/{g["update"]} ({VERSIONS[g["version"]]["display_version"]}); this dump has {held}')
     v = g['version']; app_name, bundle_id, executable = APPS[v]
     out = args.out.expanduser().resolve() if args.out else dump.parent / f'{app_name}.app'
     work, why = (args.work.expanduser().resolve(), 'given with --work') if args.work else default_work(out, v)
@@ -3374,7 +3384,7 @@ def main_ns2(args, dump):
         return
     step_shader_libs(tree, logs, version=v)
     step_app(tree, out, logs, version=v, game=v, game_data=args.mac_game_data or 'app', native_5k=args.native_5k if v == 'bw2' else None)
-    run([LSREGISTER, '-f', out], logs / 'register-app.log')
+    register_app(out, logs)
     say('4/4 app: macOS checks the app once (seconds when this app folder was checked before, a few minutes for a new one)')
     t1 = time.time()
     r = subprocess.run([out / f'Contents/MacOS/{executable}', '--check'], capture_output=True, text=True, timeout=1800)
@@ -3945,7 +3955,7 @@ def main(argv):
             return
         step_app(tree, out, logs, version=version, game='botw', game_data=args.mac_game_data, game_data_folder=game_data_folder,
                  native_4k=native_4k, native_5k=native_5k if args.native_5k is not None else (False if args.native_4k is False else None))
-        run([LSREGISTER, '-f', out], logs / 'register-app.log')
+        register_app(out, logs)
         say('4/4 app: macOS checks the app once (seconds when this app folder was checked before, a few minutes for a new one)')
         t1 = time.time()
         r = subprocess.run([out / f'Contents/MacOS/{APPS["botw"][2]}', '--check'], capture_output=True, text=True, timeout=1800)
@@ -4039,7 +4049,7 @@ def main(argv):
                  native_5k=False if args.native_4k is False else args.native_5k)
     # Refresh an existing app's version, executable and signing identity before
     # the next Finder launch; the desktop alias keeps pointing to this bundle.
-    if args.platform=='macos': run([LSREGISTER, '-f', out], logs / 'register-app.log')
+    if args.platform=='macos': register_app(out, logs)
     # macOS scans a new app the first time it runs (minutes for 16 GB, with nothing on screen): run it once here, in its
     # check-only mode, so the player's first start is immediate.
     if args.platform=='macos':

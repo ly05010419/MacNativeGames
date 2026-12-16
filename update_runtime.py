@@ -687,6 +687,19 @@ def restore_replaced(app, replaced):
     return failed
 
 
+def renew_open_fonts(folder):
+    """The open-source fonts of a work folder, or of the app being put together, made again when an older build made them
+    without the button icons and too large for a game's font engine (tools/deps/open_fonts.py compact): an update takes the
+    fonts it finds, so Mario Kart 8 Deluxe would go on ending at its start (the website's reports 434-439)."""
+    from tools.deps import DepsError
+    from tools.deps.open_fonts import renew
+    try:
+        if renew(folder):
+            say('   the open-source system fonts were made again, with button icons')
+    except (DepsError, OSError) as e:
+        raise BuildError(f'the open-source system fonts could not be made again: {e}') from None
+
+
 def game_data(tree, res, version, logs, env):
     """The app's game data folder, or else one made once from the work folder (an app made before the folder existed)."""
     installed = res / f'build/game-data/{version}'
@@ -915,13 +928,13 @@ def plan(app, work=None):
 def check_installed(app, game, logs, replaced):
     """An app just put in place (build_app.install_app, the replaced folders in replaced): registered with macOS and
     started with --check; when that fails the previous app is put back (shader_update.py uses it too)."""
-    t = time.time(); run([build_app.LSREGISTER, '-f', app], logs / 'register-app.log'); say(f'   registered with macOS ({time.time() - t:.0f} s)')
+    t = time.time(); build_app.register_app(app, logs); say(f'   registered with macOS ({time.time() - t:.0f} s)')
     t = time.time(); r = subprocess.run([app / f'Contents/MacOS/{APPS[game][2]}', '--check'], capture_output=True, text=True, timeout=1800)
     say(f'   the app\'s own check ({time.time() - t:.0f} s)')
     mine = app.with_name(f'{app.name}.replaced-{os.getpid()}')
     if r.returncode and mine in replaced and mine.is_dir():
         build_app.remove_in_background(restore_replaced(app, mine))
-        run([build_app.LSREGISTER, '-f', app], logs / 'register-app.log')
+        build_app.register_app(app, logs)
         for path in replaced:
             if path != mine:
                 build_app.remove_in_background(path)
@@ -987,6 +1000,7 @@ def main(argv):
         work, why = (args.work.expanduser().resolve(), 'given with --work') if args.work else build_app.default_work(app, game)
         say(f'work folder {work} ({why})')
         module = standalone_module(game)
+        renew_open_fonts(work)
         try:
             return module.update(app, work)
         except Exception as error:
@@ -1006,6 +1020,7 @@ def main(argv):
         say(f'work folder {work} ({why})')
         if port_game == 'oot' and args.code_only:   # no shaders and no network: only main and the App's code files
             return update_ocarina(app, work, mod=args.code_mod, code_only=True, stage=args.stage)
+        renew_open_fonts(work)
         listfile, where = newest_shader_list(port_game, work, args.list)
         say(f'shader list: {listfile} ({where})')
         if port_game == 'oot':
@@ -1106,6 +1121,7 @@ def main(argv):
         if data != res / f'build/game-data/{version}':
             for name in build_app.game_data_files(version) + tuple(n for n in build_app.game_data_optional(version) if (data / n).is_file()):
                 clone(data / name, new_data / name)
+        renew_open_fonts(new_res)
         if translate:
             replace_seed(tree, tmp, version, game, logs, bundle_id)
         elif not shaders:

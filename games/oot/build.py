@@ -822,8 +822,7 @@ def update_runtime(app,work=None,remake=False,shared=None,code=False,mod=None):
     build_runtime(work,logs/'native-runtime.log',os.cpu_count() or 4,env)
     run=step_runner(work,env,tree)
     if code:
-        py=work/'venv/bin/python'
-        if not py.exists():raise ValueError(f'{py} is missing: run the full build once with this work folder')
+        py=tools_python(work,run)
         print('code mods: '+(f'merging {Path(mod).name} into main' if mod else 'main without code mods'),flush=True)
         code_steps(tree,Path(mod).expanduser().resolve() if mod else None,run,py)
     install_translator(tree)   # the seed below is this repository's translator's; so must the App's in-game one be
@@ -936,11 +935,21 @@ def update_shaders(app,listfile,work=None):
     package_app(work,tree,app,'library' if folder else 'app',folder,shared=listfile,mode='full')
     print(f'updated the shaders of {app} in {time.monotonic()-start:.0f} s',flush=True)
 
+def tools_python(work,run):
+    """<work>/venv's Python with requirements.txt, made when it is missing or broken (a Launcher moved away, the folder
+    tidied up): an update makes it as the full build does, not only tells of it (the website's reports 401-403)."""
+    py=work/'venv/bin/python'
+    if not py.exists():run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
+    dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
+    if dependencies.returncode:run([py,'-m','pip','install','-r',GAME/'requirements.txt'],'python-dependencies',work)
+    return py
+
+
 def shader_steps(work,tree,logs,run,device=False,shared=None,mode='full'):
     """The seed of the full build and of a runtime update: every translation the runtime asks for, a cached one kept when
     the runtime's request for it is the one it was made from (prepare_ns2_seed.py; user 2026-11-11: "如何让 快速更新 不要这么
     容易失效"), and on the Mac the Metal libraries, compiled only where the translation changed (build_shader_libs.py)."""
-    py=work/'venv/bin/python'
+    py=tools_python(work,run)
     shared=Path(shared) if shared else GAME/'assets/shader_list.tsv'   # recorded bind states and pipelines (scripts/shader_list.py merge): listed variants and the warm-up lists; shader_update.py gives the newest from GitHub
     only=title_shader_file(tree,shared) if mode=='title' else None   # a quick build: the title rows' shaders only
     seed,libraries,_=shader_dirs(tree,mode)
@@ -1137,10 +1146,7 @@ def build(args, source):
     sync_tree(GAME,tree)
     env=dict(os.environ,DM_RULESET='native',DM_PRIVATE_GATES='0')
     run=step_runner(work,env,tree)
-    py=work/'venv/bin/python'
-    if not py.exists():run([sys.executable,'-m','venv',work/'venv'],'python-environment',work)
-    dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
-    if dependencies.returncode:run([py,'-m','pip','install','-r',GAME/'requirements.txt'],'python-dependencies',work)
+    py=tools_python(work,run)
     extracted=tree/'extracted/oot';index=extracted/'romfs/index.json'
     expected=json.loads((GAME/'assets/expected-v131072.json').read_text())
     if source.is_file():run([py,'scripts/import_nup.py',source,'--output',extracted],'import-original-nup')
@@ -1155,7 +1161,9 @@ def build(args, source):
             except (subprocess.CalledProcessError,ValueError) as e:
                 print(f'RomFS: the game library image {library} is not this dump\'s ({e}): packing the folder',flush=True)
                 shutil.rmtree(extracted,ignore_errors=True);library=None
-        if not library:run([py,'scripts/import_dump.py',source,'--output',extracted,'--update','131072'],'import-original-dump')
+        if not library:
+            shutil.rmtree(extracted/'exefs',ignore_errors=True)   # of an import that was stopped after its code: import_dump.py would refuse
+            run([py,'scripts/import_dump.py',source,'--output',extracted,'--update','131072'],'import-original-dump')
     code=extracted/'exefs'
     for name,digest in expected['exefs_sha256'].items():
         if sha(code/name)!=digest:raise ValueError('unsupported or damaged original ExeFS: '+name)
