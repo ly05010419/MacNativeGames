@@ -45,13 +45,23 @@ static void oot_prompt_install(Module *m) {
     const uint64_t site = 0x1515e74, finish = 0x150f520, stub = oot_pad_begin(m) + 0x4000;
     const uint32_t bl = 0x80000000u, branch = oot_vr_b(site, stub), tail = oot_vr_b(stub + 20, finish);
     if (!branch || !tail || site + 4 > m->text_end || stub + 32 > oot_pad_end(m) ||
-        oot_prompt_u32(m->base + site) != (oot_vr_b(site, finish) | bl)) return;
-    for (unsigned i = 0; i < 32; i++) if (m->base[stub+i]) return;
+        oot_prompt_u32(m->base + site) != (oot_vr_b(site, finish) | bl)) {
+        fprintf(stderr, "[oot] controller prompts: main+%#llx differs from update 131072 (a code mod?); the game's own icons\n",
+                (unsigned long long)site);
+        return;
+    }
+    for (unsigned i = 0; i < 32; i++) if (m->base[stub+i]) {
+        fprintf(stderr, "[oot] controller prompts: stub area in use; the game's own icons\n");
+        return;
+    }
     /* Preserve the page and return address, pass the run in x19 to the
        host, then tail-call the original page finalizer on the game stack. */
     uint32_t code[] = {0xa9bf7be0, 0xaa1303e1, 0x58000090, 0xd63f0200, 0xa8c17be0, tail, 0, 0};
     void *host = runtime_hle_wrap_named((void *)oot_prompt_line, "OoT button prompts");
-    if (!host) return;
+    if (!host) {
+        fprintf(stderr, "[oot] controller prompts: no host call left; the game's own icons\n");
+        return;
+    }
     memcpy(code + 6, &host, sizeof host);
     uint32_t call = branch | bl;
     memcpy(m->base + stub, code, sizeof code);

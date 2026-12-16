@@ -163,9 +163,11 @@ void totk_prompt_invalidate(void) {
     atomic_fetch_add(&atlas_revision, 1);
 }
 
+/* The copy with the prompts drawn in, or nil: none of its glyphs is a prompt (remembered by the caller), or with *failed it
+   could not be made (tried again at the next lookup). */
 static id<MTLTexture> prompt_mask_texture(const tex_t *t, id<MTLTexture> original,
                                            void (*resident)(id<MTLResource>), const PromptAtlas *atlas,
-                                           const PromptBindings *b, TotkPromptTexture *entry) {
+                                           const PromptBindings *b, TotkPromptTexture *entry, int *failed) {
     (void)entry;
     unsigned scale = 1;
 #if OOT_PROMPT_LINES
@@ -181,7 +183,7 @@ static id<MTLTexture> prompt_mask_texture(const tex_t *t, id<MTLTexture> origina
     if (scale > 1) memset(pixels, 0, width * height);
     else if (atlas->memory && nvn_tex_is_linear(&t->d)) {
         for (size_t y = 0; y < height; y++) memcpy(pixels + y * width, t->mem + y * atlas->stride, width);
-    } else if (nvn_deswizzle(&t->d, 0, 0, t->mem, pixels, width)) { if (staged) stage_upload(original.pixelFormat, 0, 0); return nil; }
+    } else if (nvn_deswizzle(&t->d, 0, 0, t->mem, pixels, width)) { if (staged) stage_upload(original.pixelFormat, 0, 0); *failed = 1; return nil; }
     if (atlas->memory) {
         for (unsigned i = 0; i < atlas->count; i++) {
             const TotkPromptRegion *r = &atlas->regions[i];
@@ -208,13 +210,14 @@ static id<MTLTexture> prompt_mask_texture(const tex_t *t, id<MTLTexture> origina
     id<MTLTexture> replacement = nil;
     if (staged) {
         replacement = stage_upload(original.pixelFormat, changed ? (unsigned)width : 0, (unsigned)height);
+        if (changed && !replacement) *failed = 1;
     } else if (changed) {
         MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:original.pixelFormat
                                                                                    width:width height:height mipmapped:NO];
         desc.storageMode = MTLStorageModeShared;
         desc.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
         replacement = [original.device newTextureWithDescriptor:desc];
-        if (!replacement) return nil;
+        if (!replacement) { *failed = 1; return nil; }
         [replacement replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:pixels bytesPerRow:width];
         resident(replacement);
     }
@@ -277,8 +280,9 @@ id<MTLTexture> totk_prompt_texture(const tex_t *t, id<MTLTexture> original,
     } else
 #endif
     {
-        replacement = prompt_mask_texture(t, original, resident, &atlas, &b, entry);
-        if (atlas.count && !replacement) return original;
+        int failed = 0;
+        replacement = prompt_mask_texture(t, original, resident, &atlas, &b, entry, &failed);
+        if (failed) return original;
     }
     if (entry.texture) retire(entry.texture);
     entry.texture = replacement; entry.source = (uintptr_t)(__bridge void *)original; entry.revision = revision;
