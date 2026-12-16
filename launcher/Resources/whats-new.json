@@ -1,25 +1,17 @@
 {
-  "version": "1.2.6",
+  "version": "1.2.7",
   "items": [
     {
-      "zh": "王国之泪 Nintendo Switch 2 Edition：血月等过场动画从约 15 帧提高到约 60 帧",
-      "en": "Tears of the Kingdom – Nintendo Switch 2 Edition: the blood moon and other movies play at about 60 fps instead of about 15"
+      "zh": "新游戏：塞尔达传说 旷野之息 Nintendo Switch 2 Edition",
+      "en": "New game: The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition"
     },
     {
-      "zh": "王国之泪、时之笛：DualSense 用数据线连接时，用手柄自己的 HD 震动；L2 有可调的小死区，R2 的扳机阻力提前就位（#2557）",
-      "en": "Tears of the Kingdom, Ocarina of Time: a DualSense on a cable plays the HD rumble on its own haptics; L2 has a small dead zone you can adjust, and R2's resistance is there before you pull (#2557)"
+      "zh": "火焰纹章：万缕千丝：修复过场动画卡顿",
+      "en": "Fire Emblem: Fortune's Weave: stuttering movies fixed"
     },
     {
-      "zh": "手柄在震动时断开，游戏不再崩溃",
-      "en": "A controller that disconnects while it rumbles no longer ends the game"
-    },
-    {
-      "zh": "马力欧赛车 8 豪华版：Mac 的语言是中文时，游戏按简体或繁体中文显示（#2538）",
-      "en": "Mario Kart 8 Deluxe: with the Mac set to Chinese, the game shows Simplified or Traditional Chinese (#2538)"
-    },
-    {
-      "zh": "Xbox 手柄的按键提示按实际按键的形状显示",
-      "en": "Xbox controller prompts show the shape of the actual button"
+      "zh": "修复各种崩溃问题",
+      "en": "Various crashes fixed"
     }
   ]
 }
