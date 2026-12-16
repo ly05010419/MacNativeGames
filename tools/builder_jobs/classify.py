@@ -84,7 +84,8 @@ _DISPLAY_VERSIONS = {'acnh': {'1.2.1': 458752, '3.0.1': 2097152, '3.0.3': 222822
                      # the third batch: the update each builds (assets/expected-v*.json 'version'; Persona 5 Royal's
                      # 'version_raw'). Arceus's manifest says 65793 for 1.1.1, not a title version a build checks (its
                      # build tells the update by its code hashes), and Luigi's Mansion 3 pins none (main's SHA-256)
-                     'pokesv': {'4.0.0': 786432}, 'by3': {'1.2.0': 131072}, 'alc': {'1.0.1': 65536}, 'p5r': {'1.0.2': 65536}}
+                     'pokesv': {'4.0.0': 786432}, 'by3': {'1.2.0': 131072}, 'alc': {'1.0.1': 65536}, 'p5r': {'1.0.2': 65536},
+                     'ark': {'2.0.15': 1114112}}
 # Those four: the title versions each build takes (the base's 0 and its one update; Kirby builds 1.0.0 only)
 PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v221 (expected-v2.2.1.json)
                  'kirby': {0},            # games/kirby/scripts/build_kirby.py: "Updates are not supported yet"

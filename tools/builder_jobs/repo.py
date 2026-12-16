@@ -52,7 +52,7 @@ GAMES = {
     'alc': 'Astral Chain',   # games/alc/build.py APP_NAME (Makefile APP)
     'lm3': "Luigi's Mansion 3",   # games/lm3/build.py APP_NAME (Makefile CFBundleName)
     'p5r': 'Persona 5 Royal',   # games/p5r/build.py APP_NAME (scripts/package_app.py NAME)
-    'ark': 'ARK Survival Evolved',   # games/ark/runtime/game_version.h GAME_NAME; no launcher build yet
+    'ark': 'ARK Survival Evolved',   # games/ark/runtime/game_version.h GAME_NAME (games/ark/build.py APP_NAME)
 }
 OOT_TITLE = '0400486024DEC000'   # build_app.main_ns2
 FEFW_TITLE = '04007EF01F8AE000'

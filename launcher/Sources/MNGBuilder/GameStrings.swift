@@ -34,6 +34,7 @@ enum GameCatalog {
         "unicorn": "BACCC",
         "by3": "AXB7A", "alc": "AB48A", "lm3": "AG3JA",
         "p5r": "A42UC",   // USA, EUR: 01005CA01580E000, the American release (games/p5r/build.py)
+        "ark": "AQDWB",   // Switch retail entry (EN, JA, ZHTW, ZHCN)
     ]
 }
 
