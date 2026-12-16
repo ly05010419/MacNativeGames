@@ -488,6 +488,16 @@ Two runs of the packaged app (M6 Mac, 100 Hz display): the opening from a new ga
 map drawn right, both closed cleanly; footprint 5.2 GB. The build's structural check of the rewritten code passes for its
 three modules; the equivalence check (`verify_rewrites.py`, needs unicorn) was not run. Not played through. No iPhone or
 iPad build.
+- **Pipelines: carried from the Switch 1 1.9.0 list**, as Tears of the Kingdom's (`ns2_carry_list.py --game botw`), and the
+  rows the first runs met merged in. Its material shader file holds more programs than the Switch 1 one (28,800 and 28,296
+  program stages) in another order, so a program there is found by its options, not its index. Fewer rows carry than in Tears
+  of the Kingdom: 75,869 name a vertex input the NS2 program does not have, and many NS2 material programs read more
+  inputs (a second texture coordinate, the vertex colour), whose layout no Switch 1 row says. Those rows are left out, not
+  guessed: of 1,112 played render pipelines 629 were carried exactly, and players' contributions bring the rest (a pipeline
+  is new when any part of it differs, its vertex layout too). Measured 2026-12-16 with an empty shader cache: on the route
+  of the first runs, pipelines new to the list 796 -> 66 and none built while the save loaded (before: over 400, 16 frames of
+  100 ms or more there); on a save no merged run had played (Vah Medoh), 76 new, and after loading 4 frames of 100 ms
+  or more, the longest 118 ms. The wait for the title is 19 s the first time.
 
 ## HDR and late image stores
 
