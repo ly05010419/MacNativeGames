@@ -1,4 +1,4 @@
-"""Execute production capture dequeue/early-return code and source-region checks."""
+"""Execute production capture dequeue/early-return code, source-region checks and the saved picture's shape."""
 from pathlib import Path
 import os
 import subprocess
@@ -68,9 +68,27 @@ int main(int argc, char **argv) { @autoreleasepool {
     for (unsigned i=0;i<sizeof bad/sizeof bad[0];i++) assert(!nvn_capture_source_region(2560,1440,bad[i],&r));
     assert(!nvn_capture_source_region(SIZE_MAX,4,NULL,&r));
     assert(!nvn_capture_source_region(0,4,NULL,&r));
-    puts("PASS capture callbacks and original source regions");
+    /* the saved picture's shape: the one the present shows the frame in (16:10 in the settings panel saved 2560x1440) */
+    size_t sw, sh;
+    assert(!nvn_capture_shown_size(2560, 1440, 0, &sw, &sh) && sw == 2560 && sh == 1440);            /* the game's own 16:9 */
+    assert(!nvn_capture_shown_size(2560, 1440, 16.0 / 9, &sw, &sh) && sw == 2560 && sh == 1440);
+    assert(nvn_capture_shown_size(2560, 1440, 1.6, &sw, &sh) && sw == 2560 && sh == 1600);           /* 16:10: taller */
+    assert(nvn_capture_shown_size(1920, 1080, 1.6, &sw, &sh) && sw == 1920 && sh == 1200);
+    assert(nvn_capture_shown_size(2560, 1440, 21.0 / 9, &sw, &sh) && sw == 3360 && sh == 1440);      /* 21:9: wider */
+    assert(nvn_capture_shown_size(1920, 1080, 32.0 / 9, &sw, &sh) && sw == 3840 && sh == 1080);
+    assert(!nvn_capture_shown_size(3440, 1440, 3440.0 / 1440, &sw, &sh) && sw == 3440 && sh == 1440);   /* a canvas of the screen's own shape */
+    assert(!nvn_capture_shown_size(1952, 900, 2868.0 / 1320, &sw, &sh) && sw == 1952 && sh == 900);     /* within 1%: the present fills too */
+    assert(!nvn_capture_shown_size(2560, 1440, 0.0 / 0.0, &sw, &sh) && sw == 2560 && sh == 1440);       /* no ratio */
+    assert(!nvn_capture_shown_size(2560, 1440, -1.6, &sw, &sh) && !nvn_capture_shown_size(2560, 1440, 1e9, &sw, &sh));
+    assert(!nvn_capture_shown_size(0, 1440, 1.6, &sw, &sh) && !nvn_capture_shown_size(2560, 0, 1.6, &sw, &sh));
+    assert(!nvn_capture_shown_size(15360, 8640, 32.0 / 9, &sw, &sh) && sw == 15360 && sh == 8640);      /* no texture is that large */
+    puts("PASS capture callbacks, original source regions and the shown shape");
 }}
 '''.replace('    BODY', body)
+        at = source.index('    if (game_buf) { void (^g)(CGImageRef) = grab_game;')   # the game frame's hand-over
+        frame = source[at:source.index('    if (grab_buf) {', at)]
+        self.assertIn('nvn_capture_shown_size(w, h, runtime_aspect_now ? runtime_aspect_now() : 0, &shown_w, &shown_h)', frame)
+        self.assertIn('capture_shown_image(frame, shown_w, shown_h)', frame)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp); (path/'probe.m').write_text(probe)
             subprocess.run(['xcrun','clang','-fobjc-arc','-fsanitize=address,undefined','-g',

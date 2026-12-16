@@ -17,4 +17,21 @@ static inline int nvn_capture_source_region(size_t width, size_t height, const i
     *out = r;
     return 1;
 }
+
+/* The game frame's size in the shape the present shows it in. With an aspect ratio in force (runtime_aspect_now: the
+   settings panel's 16:10 or 21:9, TOTK_ASPECT, a phone's screen) the canvas holds the view squeezed across and the present
+   draws it at that ratio (present_viewport), so the canvas copied pixel for pixel has the wrong proportions. The squeezed
+   side grows, so no pixel of the frame is lost: 2560x1440 shown at 16:10 is 2560x1600, at 21:9 3360x1440. 0, and the
+   frame's own size, with no ratio in force, within 1% of the frame's own shape (where the present fills as well) or for a
+   size no texture has. */
+static inline int nvn_capture_shown_size(size_t width, size_t height, double aspect, size_t *out_w, size_t *out_h) {
+    *out_w = width; *out_h = height;
+    if (!width || !height || !(aspect > 0.1 && aspect < 10)) return 0;   /* not a number is no ratio either */
+    double w = (double)width, h = (double)height, off = w / h / aspect - 1;
+    if (off > -0.01 && off < 0.01) return 0;
+    if (off < 0) w = h * aspect; else h = w / aspect;
+    if (w > 16384 || h > 16384) return 0;
+    *out_w = (size_t)(w + 0.5); *out_h = (size_t)(h + 0.5);
+    return 1;
+}
 #endif
