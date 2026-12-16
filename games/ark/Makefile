@@ -93,17 +93,14 @@ build/game-data/$(1)/process.txt: build/game-data/$(1)/runtime-tables.bin
 	@test -f $$@ || "$$(PY)" scripts/prepare_runtime.py --version $(1)
 build/game-data/$(1)/romfs-config.txt: scripts/prepare_romfs_backend.py extracted/$(1)/romfs/index.json
 	"$$(PY)" scripts/prepare_romfs_backend.py --version $(1)
-build/game-data/$(1)/shared-fonts.txt: scripts/prepare_shared_fonts.py extracted/firmware/shared-fonts/manifest.json
-	"$$(PY)" scripts/prepare_shared_fonts.py --version $(1)
-game-data-$(1): build/game-data/$(1)/runtime-tables.bin build/game-data/$(1)/rewriter.txt build/game-data/$(1)/process.txt build/game-data/$(1)/romfs-config.txt build/game-data/$(1)/shared-fonts.txt
+build/game-data/$(1)/aoc-config.txt: scripts/prepare_ark_aoc_config.py $(wildcard extracted/$(1)/aoc/*.img)
+	"$$(PY)" scripts/prepare_ark_aoc_config.py --version $(1)
+game-data-$(1): build/game-data/$(1)/runtime-tables.bin build/game-data/$(1)/rewriter.txt build/game-data/$(1)/process.txt build/game-data/$(1)/romfs-config.txt build/game-data/$(1)/aoc-config.txt
 endef
-$(eval $(call GAME_DATA,v0,analysis/phase12-validation.json))
-$(eval $(call GAME_DATA,v121,analysis/v121-port/phase12-validation.json))
-$(eval $(call GAME_DATA,v143,analysis/v143-port/phase12-validation.json))
-$(eval $(call GAME_DATA,botw160,analysis/botw160-port/phase12-validation.json))
-$(eval $(call GAME_DATA,botw190,analysis/botw190-port/phase12-validation.json))
-$(eval $(call GAME_DATA,dkb,analysis/dkb-port/phase12-validation.json))
-$(eval $(call GAME_DATA,pkp,analysis/pkp-port/phase12-validation.json))
+$(eval $(call GAME_DATA,v1114112,analysis/v1114112-port/phase12-validation.json))
+.PHONY: game-data aoc-config
+game-data: game-data-$(VER)
+aoc-config: build/game-data/$(VER)/aoc-config.txt
 
 .PHONY: runtime binary probe-loader boot
 
@@ -434,22 +431,6 @@ probe-world-survey: build/world-survey-probe
 	@TOTK_PROBE_NEGATIVE=1 build/world-survey-probe > analysis/world-survey-negative.log 2>&1; test $$? -eq 1
 	@rg 'FAIL: position actually changed' analysis/world-survey-negative.log
 
-# Isolated 1.2.1 build (the same SDK modules as 1.0.0); never replace the validated v0 executable or its game data.
-.PHONY: runtime-v121 binary-v121
-build/totk-native-v121: export MACOSX_DEPLOYMENT_TARGET := 26.0
-build/totk-native-v121: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
-	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -DGAME_ARK=1 -DTOTK_GAME_V121=1 -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include runtime/loader.c runtime/cheats.c runtime/cheat_vm.c runtime/game_data.c runtime/game_patches.c runtime/world_survey.c runtime/game_slot.c runtime/services.c runtime/ue_malloc.c runtime/nifm_host.c runtime/bsd_host.c runtime/romfs.c runtime/pak_fs.c runtime/ark_aoc.c runtime/ark_graphics.c runtime/offline_host.c runtime/threads.c runtime/gate.S runtime/hle_stack.S runtime/hle_stack.c runtime/thread_enter.S runtime/gfx_bridge.c runtime/frontend.m runtime/account.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c runtime/gamepad.m runtime/input_prompts.m runtime/gamepad_feedback.m runtime/gfx_probe.c runtime/vpool_probe.m runtime/gpu_path_probe.m runtime/memory_probe.c runtime/shared_font.c runtime/ipc.c runtime/audio_renderer.c runtime/audio_mixer.c runtime/audio_reverb.c runtime/audio_effects.c runtime/fs_host.c runtime/opus_codec.c runtime/movie_host.c runtime/time_host.c runtime/applet_host.c runtime/swkbd_host.c app/launcher.m runtime/cloud_save.m $(GFX_OBJECTS) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -framework IOSurface -lz -o "$@"
-binary-v121: build/totk-native-v121 build/pso_manifest.tsv build/pso_title.tsv
-runtime-v121: binary-v121 game-data-v121
-
-# Isolated 1.4.3 build; never replace the validated v0 executable or its game data.
-.PHONY: runtime-v143 binary-v143
-build/totk-native-v143: export MACOSX_DEPLOYMENT_TARGET := 26.0
-build/totk-native-v143: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(filter-out build/gfx/zeldaVR/gfx/totk_vr.m.o,$(GFX_OBJECTS)) build/gfx-v143/zeldaVR/gfx/totk_vr.m.o Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
-	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -DGAME_ARK=1 -DTOTK_GAME_V143=1 -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include runtime/loader.c runtime/cheats.c runtime/cheat_vm.c runtime/game_data.c runtime/game_patches_v143.c runtime/world_survey.c runtime/game_slot.c runtime/services.c runtime/ue_malloc.c runtime/nifm_host.c runtime/bsd_host.c runtime/romfs.c runtime/pak_fs.c runtime/ark_aoc.c runtime/ark_graphics.c runtime/offline_host.c runtime/threads.c runtime/gate.S runtime/hle_stack.S runtime/hle_stack.c runtime/thread_enter.S runtime/gfx_bridge.c runtime/frontend.m runtime/account.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c runtime/gamepad.m runtime/input_prompts.m runtime/gamepad_feedback.m runtime/gfx_probe.c runtime/vpool_probe.m runtime/gpu_path_probe.m runtime/memory_probe.c runtime/shared_font.c runtime/ipc.c runtime/audio_renderer.c runtime/audio_mixer.c runtime/audio_reverb.c runtime/audio_effects.c runtime/fs_host.c runtime/opus_codec.c runtime/movie_host.c runtime/time_host.c runtime/applet_host.c runtime/swkbd_host.c app/launcher.m runtime/cloud_save.m $(filter-out build/gfx/zeldaVR/gfx/totk_vr.m.o,$(GFX_OBJECTS)) build/gfx-v143/zeldaVR/gfx/totk_vr.m.o $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -framework IOSurface -lz -o "$@"
-binary-v143: build/totk-native-v143 build/pso_manifest.tsv build/pso_title.tsv
-runtime-v143: binary-v143 game-data-v143
-
 # Keep standalone rendering probe binaries outside the source checkout.
 RENDER_PROBE_DIR ?= $(abspath $(CURDIR)/../../../TOTK_build/rendering-probes)
 .PHONY: probe-texture-auto-layout
@@ -467,9 +448,6 @@ probe-depth16-clear: $(RENDER_PROBE_DIR)/depth16-clear-probe
 	$(GAME_SLOT_RUN) "$(RENDER_PROBE_DIR)/depth16-clear-probe"
 
 .PHONY: probe-fbread
-.PHONY: probe-gpu-writeback
-probe-gpu-writeback: runtime-botw160
-	MTL_DEBUG_LAYER=1 build/totk-native-botw160 rewritten/botw160 probe-gpu-writeback
 
 # Decals reading the attachment they write (nvn_fbread.h): overlapping draws see each other only through the tile read.
 $(RENDER_PROBE_DIR)/fbread-probe: tests/fbread/probe.m third_party/d2r_gfx/gfx/nvn/nvn_fbread.h third_party/d2r_gfx/gfx/nvn/nvn_fbdep.h
@@ -492,72 +470,6 @@ test-audio-effects:
 	xcrun clang -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -Iruntime tests/audio_effects/mixer_probe.c runtime/audio_effects.c runtime/audio_reverb.c -framework AudioToolbox -o "$(AUDIO_TEST_WORK)/mixer-probe"
 	"$(AUDIO_TEST_WORK)/mixer-probe" "$(AUDIO_TEST_WORK)/reference.bin"
 
-# ---- The Legend of Zelda: Breath of the Wild 1.6.0 (botw.md) ----
-# The shared runtime and graphics layer compiled with GAME_BOTW: the graphics objects go to build/gfx-botw, so every TOTK
-# binary keeps exactly the code it had. game_patches_botw.c replaces game_patches.c.
-GFX_OBJECTS_BOTW := $(addprefix build/gfx-botw/,$(addsuffix .o,$(GFX_SRC)))
-build/gfx-botw/%.o: % $(GFX_HEADERS) Makefile
-	@mkdir -p "$(dir $@)"
-	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -DGAME_BOTW=1 -DGAME_BOTW160=1 -c "$<" -o "$@"
-.PHONY: runtime-botw160 binary-botw160
-# The add-on content volumes (games/botw/scripts/extract_aoc_romfs.py -> extracted/botw160/aoc/<index>); a missing index is not listed.
-build/game-data/botw160/aoc-config.txt: scripts/prepare_romfs_backend.py $(wildcard extracted/botw160/aoc/*/index.json)
-	"$(PY)" scripts/prepare_romfs_backend.py --version botw160 --aoc
-game-data-botw160: build/game-data/botw160/aoc-config.txt
-build/totk-native-botw160: export MACOSX_DEPLOYMENT_TARGET := 26.0
-build/totk-native-botw160: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS_BOTW) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
-	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -DGAME_BOTW=1 -DGAME_BOTW160=1 -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include runtime/loader.c runtime/cheats.c runtime/cheat_vm.c runtime/game_data.c runtime/game_patches_botw.c runtime/aoc_romfs.c runtime/settings_service.c runtime/world_survey.c runtime/game_slot.c runtime/services.c runtime/ue_malloc.c runtime/nifm_host.c runtime/bsd_host.c runtime/romfs.c runtime/pak_fs.c runtime/threads.c runtime/gate.S runtime/hle_stack.S runtime/hle_stack.c runtime/thread_enter.S runtime/gfx_bridge.c runtime/frontend.m runtime/account.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c runtime/gamepad.m runtime/input_prompts.m runtime/gamepad_feedback.m runtime/gfx_probe.c runtime/vpool_probe.m runtime/gpu_path_probe.m runtime/memory_probe.c runtime/shared_font.c runtime/ipc.c runtime/audio_renderer.c runtime/audio_mixer.c runtime/audio_reverb.c runtime/audio_effects.c runtime/fs_host.c runtime/opus_codec.c runtime/movie_host.c runtime/time_host.c runtime/applet_host.c runtime/swkbd_host.c app/launcher.m runtime/cloud_save.m $(GFX_OBJECTS_BOTW) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -framework IOSurface -lz -o "$@"
-runtime-botw160 binary-botw160: SHADER_LIST ?= ../botw/assets/shader_list.tsv
-binary-botw160: build/totk-native-botw160 build/pso_manifest.tsv build/pso_title.tsv
-runtime-botw160: binary-botw160 game-data-botw160
-# Breath of the Wild 1.9.0 (docs/botw-v1.9.0-port.md): the same runtime, and the graphics objects compiled with GAME_BOTW190
-# as well (build/gfx-botw190; the NVN version it reports differs from 1.6.0's).
-GFX_OBJECTS_BOTW190 := $(addprefix build/gfx-botw190/,$(addsuffix .o,$(GFX_SRC)))
-build/gfx-botw190/%.o: % $(GFX_HEADERS) Makefile
-	@mkdir -p "$(dir $@)"
-	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -DGAME_BOTW=1 -DGAME_BOTW190=1 -c "$<" -o "$@"
-.PHONY: runtime-botw190 binary-botw190
-# 1.9.0: the add-on content volumes the build imported from the --dlc NSPs (extracted/botw190/aoc/<index>).
-build/game-data/botw190/aoc-config.txt: scripts/prepare_romfs_backend.py $(wildcard extracted/botw190/aoc/*/index.json)
-	"$(PY)" scripts/prepare_romfs_backend.py --version botw190 --aoc
-game-data-botw190: build/game-data/botw190/aoc-config.txt
-build/totk-native-botw190: export MACOSX_DEPLOYMENT_TARGET := 26.0
-build/totk-native-botw190: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS_BOTW190) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
-	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -DGAME_BOTW=1 -DGAME_BOTW190=1 -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include runtime/loader.c runtime/cheats.c runtime/cheat_vm.c runtime/game_data.c runtime/game_patches_botw.c runtime/aoc_romfs.c runtime/settings_service.c runtime/world_survey.c runtime/game_slot.c runtime/services.c runtime/ue_malloc.c runtime/nifm_host.c runtime/bsd_host.c runtime/romfs.c runtime/pak_fs.c runtime/threads.c runtime/gate.S runtime/hle_stack.S runtime/hle_stack.c runtime/thread_enter.S runtime/gfx_bridge.c runtime/frontend.m runtime/account.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c runtime/gamepad.m runtime/input_prompts.m runtime/gamepad_feedback.m runtime/gfx_probe.c runtime/vpool_probe.m runtime/gpu_path_probe.m runtime/memory_probe.c runtime/shared_font.c runtime/ipc.c runtime/audio_renderer.c runtime/audio_mixer.c runtime/audio_reverb.c runtime/audio_effects.c runtime/fs_host.c runtime/opus_codec.c runtime/movie_host.c runtime/time_host.c runtime/applet_host.c runtime/swkbd_host.c app/launcher.m runtime/cloud_save.m $(GFX_OBJECTS_BOTW190) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -framework IOSurface -lz -o "$@"
-runtime-botw190 binary-botw190: SHADER_LIST ?= ../botw/assets/shader_list.tsv
-binary-botw190: build/totk-native-botw190 build/pso_manifest.tsv build/pso_title.tsv
-runtime-botw190: binary-botw190 game-data-botw190
-# ---- Switch 2: Donkey Kong Bananza v458752 (docs/ns2-port.md) ----
-# The same runtime and graphics layer compiled with GAME_DKB / GAME_NS2 (graphics objects in build/gfx-dkb, so the TOTK and
-# BotW binaries keep exactly their code); game_patches_ns2.c replaces game_patches.c. Its modules are main and sdk only.
-GFX_OBJECTS_DKB := $(addprefix build/gfx-dkb/,$(addsuffix .o,$(GFX_SRC)))
-build/gfx-dkb/%.o: % $(GFX_HEADERS) Makefile
-	@mkdir -p "$(dir $@)"
-	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -DGAME_DKB=1 -DGAME_NS2=1 -c "$<" -o "$@"
-.PHONY: runtime-dkb binary-dkb
-# The add-on content volumes (build_app.py step_aoc_ns2 -> extracted/dkb/aoc/<index>); a missing index is not listed.
-build/game-data/dkb/aoc-config.txt: scripts/prepare_romfs_backend.py $(wildcard extracted/dkb/aoc/*/index.json)
-	"$(PY)" scripts/prepare_romfs_backend.py --version dkb --aoc
-game-data-dkb: build/game-data/dkb/aoc-config.txt
-build/totk-native-dkb: export MACOSX_DEPLOYMENT_TARGET := 26.0
-build/totk-native-dkb: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS_DKB) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
-	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -DGAME_DKB=1 -DGAME_NS2=1 -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include runtime/loader.c runtime/game_data.c runtime/game_patches_ns2.c runtime/ns2_host.c runtime/aoc_romfs.c runtime/ns2_codec.c runtime/ns2_audio_out.c runtime/ns2_opus_ms.c runtime/offline_host.c runtime/world_survey.c runtime/game_slot.c runtime/services.c runtime/ue_malloc.c runtime/nifm_host.c runtime/bsd_host.c runtime/romfs.c runtime/pak_fs.c runtime/threads.c runtime/gate.S runtime/hle_stack.S runtime/hle_stack.c runtime/thread_enter.S runtime/gfx_bridge.c runtime/frontend.m runtime/account.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c runtime/gamepad.m runtime/input_prompts.m runtime/gamepad_feedback.m runtime/gfx_probe.c runtime/vpool_probe.m runtime/gpu_path_probe.m runtime/memory_probe.c runtime/shared_font.c runtime/ipc.c runtime/audio_renderer.c runtime/audio_mixer.c runtime/audio_reverb.c runtime/audio_effects.c runtime/fs_host.c runtime/opus_codec.c runtime/movie_host.c runtime/time_host.c runtime/applet_host.c runtime/swkbd_host.c app/launcher.m runtime/cloud_save.m $(GFX_OBJECTS_DKB) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -framework IOSurface -lz -o "$@"
-runtime-dkb binary-dkb: SHADER_LIST ?= ../dkb/assets/shader_list.tsv
-binary-dkb: build/totk-native-dkb build/pso_manifest.tsv build/pso_title.tsv
-runtime-dkb: binary-dkb game-data-dkb
-# ---- Switch 2: Pokemon Pokopia 2.0.1 (v655360) (docs/ns2-port.md) ----
-# As Bananza's targets above, with GAME_POKOPIA (graphics objects in build/gfx-pkp). Its modules are main, subsdk0 and sdk.
-GFX_OBJECTS_PKP := $(addprefix build/gfx-pkp/,$(addsuffix .o,$(GFX_SRC)))
-build/gfx-pkp/%.o: % $(GFX_HEADERS) Makefile
-	@mkdir -p "$(dir $@)"
-	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -DGAME_POKOPIA=1 -DGAME_NS2=1 -c "$<" -o "$@"
-.PHONY: runtime-pkp binary-pkp
-build/totk-native-pkp: export MACOSX_DEPLOYMENT_TARGET := 26.0
-build/totk-native-pkp: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS_PKP) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
-	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -DGAME_POKOPIA=1 -DGAME_NS2=1 -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include runtime/loader.c runtime/game_data.c runtime/game_patches_ns2.c runtime/ns2_host.c runtime/ns2_codec.c runtime/ns2_audio_out.c runtime/ns2_opus_ms.c runtime/offline_host.c runtime/world_survey.c runtime/game_slot.c runtime/services.c runtime/ue_malloc.c runtime/nifm_host.c runtime/bsd_host.c runtime/romfs.c runtime/pak_fs.c runtime/threads.c runtime/gate.S runtime/hle_stack.S runtime/hle_stack.c runtime/thread_enter.S runtime/gfx_bridge.c runtime/frontend.m runtime/account.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c runtime/gamepad.m runtime/input_prompts.m runtime/gamepad_feedback.m runtime/gfx_probe.c runtime/vpool_probe.m runtime/gpu_path_probe.m runtime/memory_probe.c runtime/shared_font.c runtime/ipc.c runtime/audio_renderer.c runtime/audio_mixer.c runtime/audio_reverb.c runtime/audio_effects.c runtime/fs_host.c runtime/opus_codec.c runtime/movie_host.c runtime/time_host.c runtime/applet_host.c runtime/swkbd_host.c app/launcher.m runtime/cloud_save.m $(GFX_OBJECTS_PKP) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -framework IOSurface -lz -o "$@"
-runtime-pkp binary-pkp: SHADER_LIST ?= ../pokopia/assets/shader_list.tsv
-binary-pkp: build/totk-native-pkp build/pso_manifest.tsv build/pso_title.tsv
-runtime-pkp: binary-pkp game-data-pkp
 # Production Opus-wrapper regression checks; no game assets or audio device needed.
 OPUS_TEST_WORK ?= /tmp/totk-native-opus-codec
 OPUS_SANITIZERS ?= address,undefined
@@ -569,25 +481,8 @@ test-opus-codec:
 	@probe_status=0; "$(OPUS_TEST_WORK)/probe" --bad-range > "$(OPUS_TEST_WORK)/negative-range.log" 2>&1 || probe_status=$$?; test "$$probe_status" -eq 1
 	@grep -q 'Opus stream integrity' "$(OPUS_TEST_WORK)/negative-range.log"
 
-.PHONY: probe-gpu-sampler-border
-probe-gpu-sampler-border: runtime-v143
-	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; TOTK_BORDER_PLAIN=0 TOTK_PROFILE_DIR="$$tmp/profile" TOTK_SHADER_CACHE="$$tmp/cache" DM_PSO_RECORD="$$tmp/pso.tsv" $(GAME_SLOT_RUN) build/totk-native-v143 rewritten/v143 probe-gpu-sampler-border
-
-.PHONY: probe-gpu-sampler-border-edge
-probe-gpu-sampler-border-edge: probe-gpu-sampler-border
-
 .PHONY: probe-playtime
 probe-playtime:
 	@mkdir -p build
 	xcrun clang -Wall -Wextra -Werror -fobjc-arc tests/playtime/probe.m -framework Foundation -o build/playtime-probe
 	build/playtime-probe
-
-# The build and launch-time mod readers share ranges derived from the actual runtime sources.
-runtime/botw_pchtxt_sites.h: scripts/emit_botw_pchtxt_sites.py scripts/patch_sites.py runtime/game_patches_botw.c runtime/game_version.h runtime/botw_shadow_res.h runtime/botw_fov.h runtime/botw_stereo.h runtime/botw_vr_camera.h runtime/botw_vr_projection.h runtime/botw_vr_ui_profile.h
-	"$(PY)" scripts/emit_botw_pchtxt_sites.py --out "$@"
-build/totk-native-botw160 build/totk-native-botw190: runtime/botw_pchtxt_sites.h
-
-# The TotK adapter has per-game VR metadata and fixed stream/render controls.
-build/gfx-v143/zeldaVR/gfx/totk_vr.m.o: zeldaVR/gfx/totk_vr.m $(GFX_HEADERS) Makefile
-	@mkdir -p "$(dir $@)"
-	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -DGAME_ARK=1 -DTOTK_GAME_V143=1 -c "$<" -o "$@"

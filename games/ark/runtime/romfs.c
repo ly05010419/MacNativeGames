@@ -51,6 +51,10 @@ static uint64_t romfs_image_size;static const char *romfs_image_sha256,*romfs_in
 #define ROMFS_IMAGE_SIZE romfs_image_size
 #define ROMFS_IMAGE_SHA256 romfs_image_sha256
 #define ROMFS_INDEX_SHA256 romfs_index_sha256
+#ifdef GAME_ARK
+uint64_t runtime_aoc_total_bytes(void);
+void runtime_aoc_verify_progress(uint64_t base, uint64_t total);
+#endif
 static uint8_t *index_bytes;
 static size_t index_size;
 static uint64_t file_count,strings_offset;
@@ -125,10 +129,7 @@ static int proof_equal(const RomfsProof *a,const RomfsProof *b) {
  return !memcmp(a->magic,b->magic,sizeof a->magic)&&!memcmp(a->sha256,b->sha256,sizeof a->sha256)
   &&a->size==b->size
 #if TARGET_OS_IPHONE
-  /* iOS rewrites ctime and birthtime when a sealed app bundle is read for the first time, so a fresh
-     install never matched its own before/after stat ("FAIL: RomFS changed during verification").
-     The record exists to identify the bytes, and the SHA256 pass above already proved them. */
-  ;
+  ; /* iOS may change the installed file's ctime and birth time on its first read. */
 #else
   &&a->dev==b->dev&&a->ino==b->ino
   &&a->mtime_sec==b->mtime_sec&&a->mtime_nsec==b->mtime_nsec
@@ -136,6 +137,28 @@ static int proof_equal(const RomfsProof *a,const RomfsProof *b) {
   &&a->birth_sec==b->birth_sec&&a->birth_nsec==b->birth_nsec;
 #endif
 }
+#ifdef GAME_ARK
+/* The packager writes this record for the cloned file after comparing the Helper's sealed digest with romfs-config.txt.
+   Renaming the enclosing .app preserves this identity. A different copy or an edited image requires its own hash. */
+static int packaged_proof_matches(const RomfsProof *want) {
+ struct {
+  char magic[16],sha256[64];
+  uint64_t dev,ino,size;
+  int64_t mtime_ns,ctime_ns;
+ } proof;
+ _Static_assert(sizeof(proof)==120,"packaged RomFS proof format");
+ char path[4096];runtime_game_data_path("romfs-packaged-v2",path,sizeof path);
+ int fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+ if(fd<0)return 0;
+ struct stat st;
+ int ok=fstat(fd,&st)==0&&S_ISREG(st.st_mode)&&st.st_size==sizeof proof&&read(fd,&proof,sizeof proof)==sizeof proof;
+ close(fd);
+ return ok&&!memcmp(proof.magic,"ARKRFS-PACKED-2",16)&&!memcmp(proof.sha256,want->sha256,64)
+  &&proof.dev==want->dev&&proof.ino==want->ino&&proof.size==want->size
+  &&proof.mtime_ns==want->mtime_sec*1000000000LL+want->mtime_nsec
+  &&proof.ctime_ns==want->ctime_sec*1000000000LL+want->ctime_nsec;
+}
+#endif
 /* Split image: one record per part, all of which must be unchanged for the earlier full hash to be reused. */
 static void chunk_proofs(RomfsProof *out) {
  /* ctime is left out: reinstalling the iOS app touches the data container's file metadata (ctime) without changing a
@@ -173,19 +196,36 @@ static void verify_image(int fd,const char *dir) {
  const char *pdir=getenv("TOTK_ROMFS_PROOF_DIR");if(pdir&&*pdir)dir=pdir;
  struct stat before,after;need(fstat(fd,&before)==0&&S_ISREG(before.st_mode),"RomFS image stat");
  RomfsProof want=proof_for(&before),saved;
+ uint64_t verify_total=want.size;
+#ifdef GAME_ARK
+ verify_total+=runtime_aoc_total_bytes();
+#endif
  char path[4096],tmp[4096];need(snprintf(path,sizeof(path),"%s/.romfs-verified-v1",dir)<(int)sizeof(path),"RomFS proof path");
  int force=getenv("TOTK_ROMFS_VERIFY")&&!strcmp(getenv("TOTK_ROMFS_VERIFY"),"full");
+ int record_ok=0;
  int proof_fd=open(path,O_RDONLY|O_NOFOLLOW);
  if(proof_fd>=0){struct stat ps;int ok=fstat(proof_fd,&ps)==0&&S_ISREG(ps.st_mode)&&ps.st_size==sizeof(saved)&&read(proof_fd,&saved,sizeof(saved))==sizeof(saved);close(proof_fd);
-  if(ok&&!force&&proof_equal(&saved,&want)){fprintf(stderr,"[totk] RomFS unchanged; reused full SHA256 verification record (%llu bytes)\n",(unsigned long long)want.size);runtime_boot_progress(TOTK_UI("游戏资源校验记录有效","Game data verification record is valid"),want.size,want.size);return;}}
+  if(ok&&!force&&proof_equal(&saved,&want))record_ok=1;}
+#ifdef GAME_ARK
+ if(!record_ok&&!force&&packaged_proof_matches(&want))record_ok=2;
+#endif
+ if(record_ok){fprintf(stderr,"[totk] RomFS unchanged; reused %s SHA256 verification record (%llu bytes)\n",record_ok==2?"packaging":"runtime",(unsigned long long)want.size);
+  runtime_boot_progress(TOTK_UI("游戏资源校验记录有效","Game data verification record is valid"),want.size,verify_total);
+#ifdef GAME_ARK
+  runtime_aoc_verify_progress(want.size,verify_total);
+#endif
+   return;}
  fprintf(stderr,"[totk] verifying local RomFS SHA256 (%llu bytes)%s\n",(unsigned long long)want.size,force?" [forced]":"");
- runtime_boot_progress(TOTK_UI("校验游戏资源","Verifying game data"),0,want.size);sha_fd(fd,ROMFS_IMAGE_SHA256,want.size,TOTK_UI("校验游戏资源","Verifying game data"));
+ runtime_boot_progress(TOTK_UI("校验游戏资源","Verifying game data"),0,verify_total);sha_fd(fd,ROMFS_IMAGE_SHA256,verify_total,TOTK_UI("校验游戏资源","Verifying game data"));
  need(fstat(fd,&after)==0,"RomFS image stat after hash");
  RomfsProof finished=proof_for(&after);need(proof_equal(&want,&finished),"RomFS changed during verification");
  if(snprintf(tmp,sizeof(tmp),"%s/.romfs-verified-v1.%ld.tmp",dir,(long)getpid())>=(int)sizeof(tmp))return;
  int out=open(tmp,O_WRONLY|O_CREAT|O_EXCL,0600);
  if(out>=0){ssize_t n=write(out,&want,sizeof(want));int ok=n==sizeof(want)&&fsync(out)==0;close(out);
   if(ok){if(rename(tmp,path)!=0)unlink(tmp);}else unlink(tmp);}
+#ifdef GAME_ARK
+ runtime_aoc_verify_progress(want.size,verify_total);
+#endif
 }
 static void sha_range(int fd,uint64_t offset,uint64_t size,const char *expected,const char *what) {
  size_t cap=size<(8u<<20)?(size_t)size:(8u<<20);CC_SHA256_CTX c;CC_SHA256_Init(&c);uint8_t *buffer=malloc(cap?cap:1);need(buffer!=NULL,"hash buffer");

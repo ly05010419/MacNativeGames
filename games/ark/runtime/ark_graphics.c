@@ -227,6 +227,8 @@ static float ark_get_cvar_float(void *mgr, const char *name) {
     return get_fn ? get_fn(cvar) : -9999.f;
 }
 
+static int g_diag_log_apply = 0;
+
 static void ark_set_cvar(void *mgr, const char *name, const char *val) {
     if (!mgr || !name || !val) return;
     uint16_t uval[64];
@@ -240,16 +242,59 @@ static void ark_set_cvar(void *mgr, const char *name, const char *val) {
         return;
     }
 
+    float before = 0.f;
+    if (g_diag_log_apply) {
+        void **cv_vt0 = *(void ***)cvar;
+        typedef float (*GetFloatFn)(void *);
+        GetFloatFn get_fn = cv_vt0 ? (GetFloatFn)cv_vt0[0xa0 / sizeof(void *)] : NULL;
+        before = get_fn ? get_fn(cvar) : -9999.f;
+    }
+
     void **cv_vt = *(void ***)cvar;
     if (!cv_vt) return;
     typedef void (*SetFn)(void *, const uint16_t *, uint32_t);
     SetFn set_fn = (SetFn)cv_vt[0x88 / sizeof(void *)];
     if (!set_fn) return;
     set_fn(cvar, uval, ARK_ECVF_SET_BY_CONSOLE);
+
+    if (g_diag_log_apply) {
+        typedef float (*GetFloatFn)(void *);
+        GetFloatFn get_fn = (GetFloatFn)cv_vt[0xa0 / sizeof(void *)];
+        float after = get_fn ? get_fn(cvar) : -9999.f;
+        uint32_t flags = *(const uint32_t *)((const uint8_t *)cvar + 0x18);
+        uint8_t *base = runtime_module_base("main");
+        float gt = -9999.f, rt = -9999.f;
+        if (base && *(const uintptr_t *)cvar == (uintptr_t)(base + 0x6771260ULL)) {
+            gt = *(const float *)((const uint8_t *)cvar + 0x44);
+            rt = *(const float *)((const uint8_t *)cvar + 0x48);
+        } else if (base && *(const uintptr_t *)cvar == (uintptr_t)(base + 0x6771190ULL)) {
+            gt = (float)*(const int32_t *)((const uint8_t *)cvar + 0x44);
+            rt = (float)*(const int32_t *)((const uint8_t *)cvar + 0x48);
+        }
+        if (before != after || (rt != -9999.f && gt != rt)) {
+            fprintf(stderr, "[ark-gfx-apply-chg] %s: %.4f -> %s -> %.4f flags=%#x (gt=%.3f rt=%.3f)\n",
+                    name, before, val, after, flags, gt, rt);
+        }
+    }
 }
 
 static int ark_physics_fix_enabled(void) {
     const char *v = getenv("ARK_PHYSICS_FIX");
+    return !v || strcmp(v, "0") != 0;
+}
+
+/* The Landscape LOD lift (bias 0, LOD0 distribution scales, no interpolation) must stay ON by default: turning it off
+   (2026-12-16 morning) brought back the terrain-vs-collision mismatch and the character sinking into the ground — the
+   cache fix did not make the stock LOD correct. `ARK_LANDSCAPE_FIX=0` only for an A/B test; default on again. */
+static int ark_landscape_fix_enabled(void) {
+    const char *v = getenv("ARK_LANDSCAPE_FIX");
+    return !v || strcmp(v, "0") != 0;
+}
+
+/* The texture streamer's decision task leaves the lowest-priority pool (see ark_apply_all_cvars). `ARK_STREAM_FIX=0` only
+   for an A/B test; default on. */
+static int ark_stream_fix_enabled(void) {
+    const char *v = getenv("ARK_STREAM_FIX");
     return !v || strcmp(v, "0") != 0;
 }
 
@@ -266,6 +311,7 @@ static void ark_apply_physics_and_streaming(void *mgr, int q) {
     ark_set_cvar(mgr, "s.LevelStreamingActorsUpdateTimeLimit", "15.0");
     ark_set_cvar(mgr, "s.LevelStreamingComponentsRegistrationGranularity", "50");
 
+    if (ark_landscape_fix_enabled()) {
     /* Keep visual landscape mesh aligned with highest-detail PhysX heightfield collision. */
     static int diag = -1;
     if (diag < 0) diag = getenv("ARK_LANDSCAPE_DIAG") != NULL;
@@ -300,6 +346,7 @@ static void ark_apply_physics_and_streaming(void *mgr, int q) {
                 ark_get_cvar_float(mgr, "r.LandscapeLOD0DistributionScale"),
                 ark_get_cvar_float(mgr, "r.LandscapeLOD0ScreenSizeScale"),
                 ark_get_cvar_float(mgr, "r.StaticMeshLODDistanceScale"));
+    }
     }
 }
 
@@ -433,6 +480,17 @@ static void ark_apply_all_cvars(void *mgr) {
     ark_set_cvar(mgr, "r.BloomQuality", bl ? "1" : "3");
     ark_set_cvar(mgr, "r.LightShaftQuality", bl ? "0" : "1");
     ark_apply_physics_and_streaming(mgr, q);
+    if (ark_stream_fix_enabled()) {
+    /* The streamer's per-cycle decision task (wanted and budgeted mips, then the load requests) runs on
+       GBackgroundPriorityThreadPool, created at TPri_Lowest, and the game thread issues no stream-in until the task
+       returns. The host's virtual-core scheduler (three cores, handed by Horizon priority) runs a lowest-priority
+       thread only while a better one sleeps: at 30 fps t.MaxFPS makes the game thread release its core every frame,
+       at 60 fps it does not, so after the loading flushes no stream-in is decided and the landscape heightmaps stay
+       at 7 of 10 mips. The landscape vertex shader reads mip (SectionLOD - SectionLODBias) with SectionLODBias =
+       NumMips - NumResidentMips, so the near ground keeps coarse heights: flat facets, the surface drawn below the
+       collision heightfield (the character sinking). GThreadPool (TPri_SlightlyBelowNormal) keeps running. */
+    ark_set_cvar(mgr, "r.Streaming.UseBackgroundThreadPool", "0");
+    }
     ark_set_cvar(mgr, "r.Fog", "1");
 
     /* Fine-grained per-feature overrides (-1 = follow preset). */
@@ -541,8 +599,69 @@ static void ark_apply_all_cvars(void *mgr) {
         ark_set_cvar(mgr, "r.Streaming.PoolSize", buf);
     }
 
-    fprintf(stderr, "[ark-gfx] applied live CVars: fps=%d quality=%d scale=%d%% bloom=%d sh=%d vd=%d fol=%d aa=%d ao=%d ssr=%d aniso=%d mb=%d fog=%d pool=%d mfx_up=%d phys_fix=%d\n",
-            fps, q, sc, bl, sh, vd, fol, aa, ao, ssr, aniso, mb, fog, pool, atomic_load(&g_ark_mfx_up), ark_physics_fix_enabled());
+    fprintf(stderr, "[ark-gfx] applied live CVars: fps=%d quality=%d scale=%d%% bloom=%d sh=%d vd=%d fol=%d aa=%d ao=%d ssr=%d aniso=%d mb=%d fog=%d pool=%d mfx_up=%d phys_fix=%d land_fix=%d stream_fix=%d\n",
+            fps, q, sc, bl, sh, vd, fol, aa, ao, ssr, aniso, mb, fog, pool, atomic_load(&g_ark_mfx_up), ark_physics_fix_enabled(), ark_landscape_fix_enabled(), ark_stream_fix_enabled());
+}
+
+#include <pthread.h>
+
+static void ark_diag_read_static_rt(float *out_gt, float *out_rt, float *out_last) {
+    *out_gt = -9999.f; *out_rt = -9999.f; *out_last = -9999.f;
+    uint8_t *base = runtime_module_base("main");
+    if (!base) return;
+    void *cvar = *(void **)(base + 0x6d6fb98ULL);
+    if (cvar) {
+        const float *sd = *(const float **)((const uint8_t *)cvar + 0x10);
+        if (sd) { *out_gt = sd[0]; *out_rt = sd[1]; }
+    }
+    *out_last = *(const float *)(base + 0x6d82884ULL);
+}
+
+/* nn::hid::GetNpadStates (input.c pad_states) is called by both UE4's GameThread (GGameThreadId) and a secondary
+   HID/worker thread. UE4's FConsoleVariable::Set only propagates ECVF_RenderThreadSafe ShadowedValue[1] (RT) and
+   fires render-thread sinks when GetCurrentThreadId() == GGameThreadId; calling Set off the GameThread writes
+   ShadowedValue[0] (GT) only and leaves RT stuck at Switch boot defaults (e.g. r.StaticMeshLODDistanceScale=2.0,
+   r.ViewDistanceScale=0.5, shadow/scalability CVars). `ARK_GT_ONLY=0` disables this guard for A/B reproduction. */
+static int ark_is_game_thread(uint8_t *base) {
+    const char *gt_only = getenv("ARK_GT_ONLY");
+    if (gt_only && !strcmp(gt_only, "0")) return 1;
+    if (!base) return 0;
+    uint32_t gtid = *(const uint32_t *)(base + 0x73642b8ULL);
+    if (!gtid) return 0;
+    typedef void *(*GetCurThreadFn)(void);
+    typedef uint32_t (*GetTidFn)(void *);
+    GetCurThreadFn get_cur = *(GetCurThreadFn *)(base + 0x6d7a078ULL);
+    GetTidFn get_tid = *(GetTidFn *)(base + 0x6d7a080ULL);
+    if (!get_cur || !get_tid) return 1;
+    void *cur = get_cur();
+    uint32_t ctid = cur ? get_tid(cur) : 0;
+    if (ctid != gtid) {
+        if (getenv("ARK_LANDSCAPE_DIAG")) {
+            static _Atomic int logged_skip = 0;
+            if (!atomic_exchange(&logged_skip, 1)) {
+                fprintf(stderr, "[ark-gfx-diag] skipped off-GameThread call: cur_tid=%#x GGameThreadId=%#x (pthread=%p)\n",
+                        ctid, gtid, (void *)pthread_self());
+            }
+        }
+        return 0;
+    }
+    return 1;
+}
+
+static void ark_diag_check_thread(const char *tag) {
+    if (!getenv("ARK_LANDSCAPE_DIAG")) return;
+    uint8_t *base = runtime_module_base("main");
+    if (base) {
+        static uint32_t last_gtid = 0;
+        static uint8_t last_tr = 255;
+        uint32_t gtid = *(const uint32_t *)(base + 0x73642b8ULL);
+        uint8_t tr = *(const uint8_t *)(base + 0x73642c8ULL);
+        if (gtid != last_gtid || tr != last_tr) {
+            last_gtid = gtid; last_tr = tr;
+            fprintf(stderr, "[ark-gfx-diag] %s tid=%p GGameThreadId=%#x GIsThreadedRendering=%u\n",
+                    tag, (void *)pthread_self(), gtid, tr);
+        }
+    }
 }
 
 static void ark_keep_fps_and_scale(void *mgr) {
@@ -559,6 +678,7 @@ static void ark_keep_fps_and_scale(void *mgr) {
     }
     if (ark_physics_fix_enabled()) {
         ark_set_cvar(mgr, "s.AsyncLoadingTimeLimit", "20.0");
+        if (ark_landscape_fix_enabled()) {
         ark_set_cvar(mgr, "r.LandscapeLODBias", "0");
         ark_set_cvar(mgr, "r.LandscapeDontInterpLod0", "1");
         const char *scr_env = getenv("ARK_LAND_SCREEN_SCALE");
@@ -576,12 +696,76 @@ static void ark_keep_fps_and_scale(void *mgr) {
                         ark_get_cvar_float(mgr, "r.StaticMeshLODDistanceScale"),
                         ark_get_cvar_float(mgr, "r.ViewDistanceScale"));
             }
+            /* Whenever one of the landscape LOD or FPS/DynRes inputs changes, say so. */
+            static float seen[12]; static int have_seen = 0;
+            float sgt, srt, slast;
+            ark_diag_read_static_rt(&sgt, &srt, &slast);
+            float now[12] = {
+                ark_get_cvar_float(mgr, "r.StaticMeshLODDistanceScale"),
+                srt,
+                slast,
+                ark_get_cvar_float(mgr, "r.ViewDistanceScale"),
+                ark_get_cvar_float(mgr, "r.LandscapeLODDistributionScale"),
+                ark_get_cvar_float(mgr, "r.LandscapeLOD0DistributionScale"),
+                ark_get_cvar_float(mgr, "r.LandscapeLODBias"),
+                ark_get_cvar_float(mgr, "r.LandscapeDontInterpLod0"),
+                ark_get_cvar_float(mgr, "r.DynamicRes.FrameTimeBudget"),
+                ark_get_cvar_float(mgr, "r.DynamicRes.OperationMode"),
+                ark_get_cvar_float(mgr, "r.ScreenPercentage"),
+                ark_get_cvar_float(mgr, "r.VSync"),
+            };
+            int changed = !have_seen;
+            for (int i = 0; i < 12; i++) if (now[i] != seen[i]) changed = 1;
+            if (changed) {
+                have_seen = 1;
+                memcpy(seen, now, sizeof seen);
+                uint8_t *base = runtime_module_base("main");
+                float cache_vd = base ? *(const float *)(base + 0x7af9484ULL + 0x18) : -1.f;
+                float cache_sm = base ? *(const float *)(base + 0x7af9484ULL + 0x24) : -1.f;
+                uint8_t cache_init = base ? *(const uint8_t *)(base + 0x7af9484ULL) : 0;
+                fprintf(stderr, "[ark-gfx-land-chg] StaticDist=%.3f StaticRT=%.3f LastStatic=%.3f ViewDist=%.3f LODDist=%.3f LOD0Dist=%.3f Bias=%.3f DontInterp=%.1f DynB=%.1f DynM=%.0f Scr=%.1f VSync=%.0f MaxFPS=%.0f Cache=(%u,vd=%.3f,sm=%.3f)\n",
+                        now[0], now[1], now[2], now[3], now[4], now[5], now[6], now[7], now[8], now[9], now[10], now[11],
+                        ark_get_cvar_float(mgr, "t.MaxFPS"), cache_init, cache_vd, cache_sm);
+            }
+        }
         }
     }
 }
 
+/* Diagnostics only (TOTK_INPUT_FILE "cvar <name> <value>"): queue a single CVar write from the input-file pthread so
+   it runs on the UE4 GameThread inside ark_graphics_tick() with proper guest TLS. */
+static char g_diag_cvar_name[80];
+static char g_diag_cvar_val[64];
+static _Atomic int g_diag_cvar_pending = 0;
+
+void ark_diag_cvar_set(const char *name, const char *value) {
+    if (!name || !value) return;
+    while (atomic_load(&g_diag_cvar_pending) != 0) {
+        struct timespec ts = {0, 1000000};
+        nanosleep(&ts, NULL);
+    }
+    snprintf(g_diag_cvar_name, sizeof g_diag_cvar_name, "%s", name);
+    snprintf(g_diag_cvar_val, sizeof g_diag_cvar_val, "%s", value);
+    atomic_store_explicit(&g_diag_cvar_pending, 1, memory_order_release);
+}
+
+static void ark_diag_cvar_flush(void *mgr) {
+    if (atomic_load_explicit(&g_diag_cvar_pending, memory_order_acquire) == 0) return;
+    float before = ark_get_cvar_float(mgr, g_diag_cvar_name);
+    ark_set_cvar(mgr, g_diag_cvar_name, g_diag_cvar_val);
+    float sgt, srt, slast;
+    ark_diag_read_static_rt(&sgt, &srt, &slast);
+    fprintf(stderr, "[ark-gfx-diag] cvar %s: %.4f -> %s -> %.4f (StaticGT=%.3f RT=%.3f Last=%.3f)\n",
+            g_diag_cvar_name, before, g_diag_cvar_val, ark_get_cvar_float(mgr, g_diag_cvar_name), sgt, srt, slast);
+    atomic_store_explicit(&g_diag_cvar_pending, 0, memory_order_release);
+}
+
 void ark_graphics_tick(void) {
     ark_graphics_load();
+    uint8_t *base = runtime_module_base("main");
+    if (!ark_is_game_thread(base)) return;
+    void *mgr = base ? *(void **)(base + ARK_CONSOLE_MGR_OFF) : NULL;
+    if (!mgr) return;
     static _Atomic uint32_t poll_cnt = 0;
     uint32_t gen = atomic_load(&g_ark_gen);
     uint32_t done = atomic_load(&g_ark_applied_gen);
@@ -592,20 +776,18 @@ void ark_graphics_tick(void) {
             atomic_fetch_add(&g_ark_gen, 1);
             return;
         }
+        ark_diag_check_thread("poll");
+        ark_diag_cvar_flush(mgr);
         /* Every ~120 polls (~2s), guard t.MaxFPS / r.VSync / ScreenPercentage against map-load resets. */
-        if ((n % 120u) == 0) {
-            uint8_t *base = runtime_module_base("main");
-            void *mgr = base ? *(void **)(base + ARK_CONSOLE_MGR_OFF) : NULL;
-            if (mgr) ark_keep_fps_and_scale(mgr);
-        }
+        if ((n % 120u) == 0) ark_keep_fps_and_scale(mgr);
         return;
     }
-    uint8_t *base = runtime_module_base("main");
-    if (!base) return;
-    void *mgr = *(void **)(base + ARK_CONSOLE_MGR_OFF);
-    if (!mgr) return;
+    ark_diag_check_thread("tick");
     if (done == 0) atomic_store(&g_ark_reapply_frames, 120);
+    g_diag_log_apply = getenv("ARK_LANDSCAPE_DIAG") != NULL;
     ark_apply_all_cvars(mgr);
+    g_diag_log_apply = 0;
+    ark_diag_cvar_flush(mgr);
     atomic_store(&g_ark_applied_gen, gen);
 }
 

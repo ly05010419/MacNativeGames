@@ -5,6 +5,9 @@
 #include "runtime.h"
 #include "game_version.h"
 #include "fs_host.h"
+#include "game_data.h"
+#include "totk_ui_lang.h"
+#include <CommonCrypto/CommonDigest.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -46,10 +49,12 @@ typedef struct {
     char plugin[64];
     uint64_t pak_off;
     uint64_t pak_size;
+    char image_sha[65];  /* AOC<n>_IMAGE_SHA256 from aoc-config.txt */
 } AocVol;
 
 static AocVol vols[ARK_AOC_MAX];
 static int nvols;
+static char aoc_root_dir[1024];
 typedef struct {
     int vol;
     uint64_t node;      /* loose node index + 1; UINT64_MAX = pak-backed buffer; 0 = free */
@@ -99,6 +104,7 @@ static int load_dmromfs(const char *path, int index, AocVol *v) {
     v->plugin[0] = 0;
     v->pak_off = 0;
     v->pak_size = 0;
+    v->image_sha[0] = 0;
     for (uint64_t i = 0; i < cnt; i++) {
         if (!nodes[i].is_file || (size_t)nodes[i].name_off + nodes[i].name_len > slen) continue;
         const char *nm = strs + nodes[i].name_off;
@@ -119,6 +125,7 @@ static void scan_aoc(void) {
     const char *dir = getenv("TOTK_AOC");
     char root[1024];
     snprintf(root, sizeof root, "%s", (dir && *dir) ? dir : "extracted/" TOTK_GAME_DIR "/aoc");
+    snprintf(aoc_root_dir, sizeof aoc_root_dir, "%s", root);
     DIR *d = opendir(root);
     if (!d) {
         fprintf(stderr, "[ark] add-on content: directory %s not found (no DLC)\n", root);
@@ -133,7 +140,14 @@ static void scan_aoc(void) {
         if (end != dot || idx <= 0 || idx > 255) continue;
         char full[2048];
         if (snprintf(full, sizeof full, "%s/%s", root, e->d_name) >= (int)sizeof full) continue;
-        if (load_dmromfs(full, (int)idx, &vols[nvols]) == 0) nvols++;
+        if (load_dmromfs(full, (int)idx, &vols[nvols]) == 0) {
+            char key[64];
+            snprintf(key, sizeof key, "AOC%d_IMAGE_SIZE", (int)idx);
+            if (runtime_game_number("aoc-config.txt", key) != vols[nvols].file_size) runtime_fail("add-on content image size does not match aoc-config.txt");
+            snprintf(key, sizeof key, "AOC%d_IMAGE_SHA256", (int)idx);
+            snprintf(vols[nvols].image_sha, sizeof vols[nvols].image_sha, "%s", runtime_game_sha256("aoc-config.txt", key));
+            nvols++;
+        }
     }
     closedir(d);
     if (nvols > 1) qsort(vols, (size_t)nvols, sizeof *vols, vol_cmp);
@@ -142,6 +156,105 @@ static void scan_aoc(void) {
     for (int i = 0; i < nvols && pos + 8 < sizeof list; i++)
         pos += (size_t)snprintf(list + pos, sizeof list - pos, "%s%d", i ? ", " : "", vols[i].index);
     fprintf(stderr, "[ark] add-on content: %d DLC packs ready (%s)\n", nvols, nvols ? list : "none");
+}
+
+
+static void ensure_scanned(void);
+/* --- add-on content integrity: the same SHA-256 + proof record the RomFS image has ---------
+   aoc-config.txt (build/game-data/<ver>, from scripts/prepare_ark_aoc_config.py) holds
+   AOC<n>_IMAGE_SIZE and AOC<n>_IMAGE_SHA256 for every extracted volume. The first start hashes
+   each image (reported through runtime_boot_progress as part of 校验游戏资源, the running total
+   covers the RomFS first); a proof record of the identity of the file then skips the hash until
+   the file changes. TOTK_ROMFS_VERIFY=full hashes again. */
+typedef struct {
+    uint64_t size, dev, ino;
+    int64_t mtime_s, mtime_ns, ctime_s, ctime_ns;
+    char sha[65];
+} AocProof;
+
+static AocProof aoc_proof_for(const struct stat *s, const char *sha) {
+    AocProof p; memset(&p, 0, sizeof p);
+    p.size = (uint64_t)s->st_size; p.dev = (uint64_t)s->st_dev; p.ino = (uint64_t)s->st_ino;
+    p.mtime_s = s->st_mtimespec.tv_sec; p.mtime_ns = s->st_mtimespec.tv_nsec;
+    p.ctime_s = s->st_ctimespec.tv_sec; p.ctime_ns = s->st_ctimespec.tv_nsec;
+    snprintf(p.sha, sizeof p.sha, "%s", sha);
+    return p;
+}
+
+static void aoc_verify_one(AocVol *v, uint64_t base, uint64_t total) {
+    struct stat st, after;
+    if (fstat(v->fd, &st) != 0 || !S_ISREG(st.st_mode) || (uint64_t)st.st_size != v->file_size) runtime_fail("add-on content image stat");
+    AocProof want = aoc_proof_for(&st, v->image_sha), saved;
+    char path[4096], tmp[4096];
+    const char *pdir = getenv("TOTK_ROMFS_PROOF_DIR");
+    if (pdir && *pdir) snprintf(path, sizeof path, "%s/.aoc%d-verified-v1", pdir, v->index);
+    else snprintf(path, sizeof path, "%s/.aoc%d-verified-v1", aoc_root_dir, v->index);
+    int force = getenv("TOTK_ROMFS_VERIFY") && !strcmp(getenv("TOTK_ROMFS_VERIFY"), "full");
+    int pf = open(path, O_RDONLY | O_NOFOLLOW), cached = 0;
+    if (pf >= 0) {
+        struct stat ps;
+        int ok = fstat(pf, &ps) == 0 && S_ISREG(ps.st_mode) && ps.st_size == (off_t)sizeof(saved) && read(pf, &saved, sizeof saved) == (ssize_t)sizeof saved;
+        close(pf);
+        if (ok && !force && !memcmp(&saved, &want, sizeof want)) cached = 1;
+    }
+    if (cached) { fprintf(stderr, "[ark] add-on content %d unchanged; reused the SHA-256 verification record\n", v->index); return; }
+    if (!force) {
+        /* The full SHA-256 of the 10.4 GB of DLC takes ~5 minutes on this disk: longer than the game's 120 s
+           GameThread RenderThread wait (measured 2026-12-16). The default start therefore checks the header
+           (load_dmromfs) and the size against aoc-config.txt, and reports the DLC bytes in the same 校验游戏资源
+           progress as the RomFS (the caller gives the combined total); the full hash is an explicit check. */
+        fprintf(stderr, "[ark] add-on content %d size matches aoc-config.txt (%llu bytes); full SHA-256 only with TOTK_ROMFS_VERIFY=full\n", v->index, (unsigned long long)v->file_size);
+        runtime_boot_progress(TOTK_UI("校验游戏资源", "Verifying game data"), base + v->file_size, total);
+        return;
+    }
+    fprintf(stderr, "[ark] verifying add-on content %d SHA-256 (%llu bytes)%s\n", v->index, (unsigned long long)v->file_size, force ? " [forced]" : "");
+    CC_SHA256_CTX c; CC_SHA256_Init(&c);
+    uint8_t *buf = malloc(8 << 20); if (!buf) runtime_fail("add-on content hash buffer");
+    uint64_t done = 0;
+    for (;;) {
+        ssize_t n = pread(v->fd, buf, 8 << 20, (off_t)done);
+        if (n < 0) runtime_fail("add-on content read");
+        if (!n) break;
+        CC_SHA256_Update(&c, buf, (CC_LONG)n); done += (uint64_t)n;
+        if ((done % (256u << 20)) < (8u << 20)) runtime_boot_progress(TOTK_UI("校验游戏资源", "Verifying game data"), base + done, total);
+    }
+    free(buf);
+    uint8_t d[32]; char hex[65]; CC_SHA256_Final(d, &c);
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+    if (strcmp(hex, v->image_sha)) {
+        fprintf(stderr, "[ark] add-on content %d SHA-256 %s, expected %s\n", v->index, hex, v->image_sha);
+        runtime_fail("add-on content image does not match the extraction record");
+    }
+    if (fstat(v->fd, &after) != 0) runtime_fail("add-on content image stat after hash");
+    AocProof finished = aoc_proof_for(&after, v->image_sha);
+    if (memcmp(&want, &finished, sizeof want)) runtime_fail("add-on content changed during verification");
+    if (snprintf(tmp, sizeof tmp, "%s.%ld.tmp", path, (long)getpid()) < (int)sizeof tmp) {
+        int out = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (out >= 0) {
+            ssize_t n = write(out, &want, sizeof want);
+            int ok = n == (ssize_t)sizeof want && fsync(out) == 0;
+            close(out);
+            if (ok) { if (rename(tmp, path) != 0) unlink(tmp); } else unlink(tmp);
+        }
+    }
+    runtime_boot_progress(TOTK_UI("校验游戏资源", "Verifying game data"), base + done, total);
+}
+
+uint64_t runtime_aoc_total_bytes(void) {
+    ensure_scanned();
+    uint64_t t = 0;
+    for (int i = 0; i < nvols; i++) t += vols[i].file_size;
+    return t;
+}
+
+/* Called by runtime/romfs.c after the RomFS image is verified: the running total starts at base (the RomFS size) and
+   ends at total (base + all DLC images). Per-volume default check is cheap (header+size); a full SHA-256 is the
+   TOTK_ROMFS_VERIFY=full opt-in. */
+void runtime_aoc_verify_progress(uint64_t base, uint64_t total) {
+    ensure_scanned();
+    uint64_t off = base;
+    for (int i = 0; i < nvols; i++) { aoc_verify_one(&vols[i], off, total); off += vols[i].file_size; }
+    runtime_boot_progress(TOTK_UI("校验游戏资源", "Verifying game data"), total, total);
 }
 
 static void ensure_scanned(void) { pthread_once(&scan_once, scan_aoc); }

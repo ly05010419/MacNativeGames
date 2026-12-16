@@ -362,6 +362,22 @@ static int input_game_command(char *line) {
         fprintf(stderr, "[totk-input] file: settings page %d\n", page); runtime_settings_page(page);
     } else if (sscanf(line, "settings press %d %n", &page, &used) == 1 && used && !line[used]) {   /* "settings press <n>": the open page's target n pressed (tests) */
         fprintf(stderr, "[totk-input] file: settings press %d\n", page); runtime_settings_press(page);
+#ifdef GAME_ARK
+    } else if (!strncmp(line, "cvar ", 5)) {   /* "cvar <name> <value>": set one UE console variable live (diagnostics) */
+        char cn[80] = {0}, cv[64] = {0};
+        if (sscanf(line + 5, "%79s %63s", cn, cv) == 2) {
+            extern void ark_diag_cvar_set(const char *name, const char *value);
+            fprintf(stderr, "[totk-input] file: cvar %s %s\n", cn, cv);
+            ark_diag_cvar_set(cn, cv);
+        }
+    } else if (!strncmp(line, "fps ", 4)) {   /* "fps <n>": the host FPS limit preset, same as the settings panel */
+        int f;
+        if (sscanf(line + 4, "%d", &f) == 1) {
+            extern void ark_fps_set(int fps);
+            fprintf(stderr, "[totk-input] file: fps %d\n", f);
+            ark_fps_set(f);
+        }
+#endif
 #if defined(GAME_BOTW160) || defined(TOTK_GAME_V143)
     } else if (!strncmp(line,"vr_resolution ",14)) {
         int w,h,n=0;extern int vr_set_resolution(int w,int h);

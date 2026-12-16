@@ -13084,6 +13084,8 @@ static void play_base_take(void) {
 static void warm_start(void) {
     if (g_warm_started++) return;
     warm_filled();
+    if (runtime_boot_status) runtime_boot_status(TOTK_UI("预热着色器与管线","Warming shaders and pipelines"),
+                                                 TOTK_UI("正在收集本机着色器与管线缓存","Collecting the local shader and pipeline cache"));
     const char *e = getenv("DM_PSO_MANIFEST");
     if (e && !strcmp(e, "off")) { warm_light(); play_base_take(); if (runtime_audio_hold) runtime_audio_hold(0); return; }
     NSString *dir = g_shmap_path.stringByDeletingLastPathComponent;

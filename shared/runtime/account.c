@@ -262,7 +262,7 @@ void *runtime_account_override(const char *name){
  {"_ZN2nn7account17GetLastOpenedUserEPNS0_3UidE",last_opened},
  {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
  {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}};
- (void)list_open_users;(void)no_nintendo_account;(void)async_noop;(void)async_event;(void)license_kind;
+ (void)list_open_users;(void)no_nintendo_account;(void)nsa_available;(void)async_noop;(void)async_event;(void)license_kind;
 #else
  static const struct{const char *name;void *fn;} entries[]={
  {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},

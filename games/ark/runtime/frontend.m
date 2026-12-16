@@ -180,6 +180,13 @@ void runtime_front_hdr_set(int enabled){if(NSThread.isMainThread)front_hdr_apply
 void runtime_front_hdr_toggle(void){dispatch_async(dispatch_get_main_queue(),^{front_hdr_apply(!front_hdr_enabled());});}
 
 static NSView *bootOverlay;
+/* The start-up screen (and the warm-up progress shown in it again, frontend.m runtime_warm_progress) never takes an
+   input: clicks and keys fall through to the game, so a slow warm-up cannot hold the title (2026-10-30's complaint). */
+@interface TOTKBootOverlay : NSView
+@end
+@implementation TOTKBootOverlay
+- (NSView *)hitTest:(NSPoint)p { (void)p; return nil; }
+@end
 static NSTextField *bootStage,*bootDetail;
 static NSProgressIndicator *bootProgress;
 static NSView *hudBox;   /* the FPS / shader / load box (TOTKHudBox), nil with TOTK_HUD=corners */
@@ -275,6 +282,17 @@ static void boot_overlay_hide(void){
  fprintf(stderr,"[totk-boot] %.3f start-up screen hidden\n",(runtime_now_ns()-bootStartNS)/1e9);
  if(totk_sr_picture)totk_sr_picture(window.isKeyWindow,runtime_front_window_visible()!=0);
 }
+/* A later warm-up stage (runtime_boot_status, runtime_warm_progress) brings the start-up screen back after the first
+   frame hid it: on a Mac with a complete pipeline archive the warm-up starts behind the title, after that first frame.
+   The overlay takes no input (TOTKBootOverlay), so the game stays playable under it. */
+static void boot_overlay_show_again(void){
+ if(!bootOverlay||!bootOverlay.hidden)return;
+ dispatch_async(dispatch_get_main_queue(), ^{
+  if(!bootOverlay||!bootOverlay.hidden)return;
+  bootOverlay.hidden=NO;
+  if(totk_sr_picture)totk_sr_picture(window.isKeyWindow,runtime_front_window_visible()!=0);
+ });
+}
 void front_frame_presented(void){
  if(atomic_fetch_add_explicit(&presentedFrames,1,memory_order_relaxed)==0){
   fprintf(stderr,"[totk-boot] %.3f first presented frame\n",(runtime_now_ns()-bootStartNS)/1e9);
@@ -305,7 +323,11 @@ void runtime_boot_count(const char *stage,uint64_t done,uint64_t total){
  });
 }
 void runtime_boot_status(const char *stage,const char *detail){
- if(bootStartNS)fprintf(stderr,"[totk-boot] %.3f %s — %s\n",(runtime_now_ns()-bootStartNS)/1e9,stage?stage:"startup",detail?detail:"");
+  /* The first frame hides this screen before the pipeline warm-up sets warmPending (the warm-up starts later, behind the
+     title on a Mac with a complete archive), so a late stage brings it back: the player sees the progress, and the
+     overlay takes no input (TOTKBootOverlay). */
+  if(bootStartNS)boot_overlay_show_again();
+  if(bootStartNS)fprintf(stderr,"[totk-boot] %.3f %s — %s\n",(runtime_now_ns()-bootStartNS)/1e9,stage?stage:"startup",detail?detail:"");
  NSString *s=[NSString stringWithUTF8String:stage?stage:TOTK_UI("正在启动","Starting")];
  NSString *d=[NSString stringWithUTF8String:detail?detail:TOTK_UI("正在处理，请稍候","Working, please wait")];
  dispatch_async(dispatch_get_main_queue(), ^{
@@ -316,8 +338,8 @@ void runtime_boot_status(const char *stage,const char *detail){
 }
 void runtime_warm_progress(uint64_t done,uint64_t total,uint64_t shaders,uint64_t shader_total,uint64_t pipelines,uint64_t pipeline_total){
  atomic_store(&warmPending,1);
+ boot_overlay_show_again();
  dispatch_async(dispatch_get_main_queue(), ^{
-  if(!bootOverlay||bootOverlay.hidden)return;
   double percent=total ? fmin(100.0,(double)done/(double)total*100.0) : 100.0;
   bootStage.stringValue=[NSString stringWithFormat:@(TOTK_UI("预热着色器与管线 %.0f%%","Warming shaders and pipelines %.0f%%")),floor(percent)];
   bootDetail.stringValue=[NSString stringWithFormat:@(TOTK_UI("着色器 %llu/%llu · 管线 %llu/%llu","shaders %llu/%llu · pipelines %llu/%llu")),
@@ -873,9 +895,9 @@ void runtime_front_run(void(*callback)(void)){
   }
   metalLayer.drawableSize=CGSizeMake(ww,wh);runtime_aspect_view(ww,wh);
   metalLayer.framebufferOnly=NO;window.contentView.wantsLayer=YES;window.contentView.layer=metalLayer;
-  bootOverlay=[[NSView alloc] initWithFrame:window.contentView.bounds];bootOverlay.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
+  bootOverlay=[[TOTKBootOverlay alloc] initWithFrame:window.contentView.bounds];bootOverlay.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
   bootOverlay.wantsLayer=YES;bootOverlay.layer.backgroundColor=[NSColor colorWithCalibratedRed:0.035 green:0.075 blue:0.09 alpha:1].CGColor;
-  bootStage=[NSTextField labelWithString:@(TOTK_UI("正在启动海拉鲁","Starting Hyrule"))];
+  bootStage=[NSTextField labelWithString:[NSString stringWithFormat:@(TOTK_UI("正在启动 %@","Starting %@")),@(GAME_NAME)]];
   bootStage.font=[NSFont systemFontOfSize:25 weight:NSFontWeightSemibold];bootStage.textColor=NSColor.whiteColor;
   bootStage.alignment=NSTextAlignmentCenter;bootStage.frame=NSMakeRect(0,wh/2+20,ww,40);bootStage.autoresizingMask=NSViewWidthSizable|NSViewMinYMargin|NSViewMaxYMargin;
   bootDetail=[NSTextField labelWithString:@(TOTK_UI("正在准备游戏环境","Preparing the game environment"))];

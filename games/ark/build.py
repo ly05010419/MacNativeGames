@@ -148,6 +148,26 @@ def build(args):
     env = _deps_env()
     adapter.run_logged(['make', '-C', str(src), 'build/ark-native'], work, 'build-runtime', env=env, cwd=src)
 
+    # Reuse the prepared cache when this checkout has one. rsync keeps unchanged files and directory trees in place.
+    for rel in ('build/shader-libs', 'build/shader-seed', 'build/pso_manifest.tsv', 'build/pso_title.tsv'):
+        src_item = GAME / rel
+        dst_item = work / rel
+        if rel == 'build/shader-seed' and not src_item.is_dir():
+            prepared = GAME / 'build/ark-seed-meta'
+            if (prepared / 'seed-manifest.json').is_file() and (prepared / 'shader-keys.json').is_file():
+                src_item = prepared
+        if src_item.resolve() == dst_item.resolve():
+            continue
+        if not src_item.exists():
+            adapter.say(f'runtime: no {rel} to sync from the build tree')
+            continue
+        dst_item.parent.mkdir(parents=True, exist_ok=True)
+        if src_item.is_dir():
+            dst_item.mkdir(exist_ok=True)
+            subprocess.run(['rsync', '-a', '--delete', f'{src_item}/', f'{dst_item}/'], check=True)
+        elif not dst_item.is_file() or src_item.read_bytes() != dst_item.read_bytes():
+            shutil.copy2(src_item, dst_item)
+
     adapter.stage(5, STEPS, 'icon: extracting app icon from Control NCA')
     icon_out = work / 'build/AppIcon.icns'
     if not icon_out.is_file() and (src / 'scripts/extract_app_icon.py').is_file():
@@ -159,7 +179,7 @@ def build(args):
 
     adapter.stage(6, STEPS, f'app: packaging {output.name}')
     pkg_cmd = [
-        py, str(src / 'scripts/package_app.py'),
+        py, str(GAME / 'scripts/package_app.py'),
         '--work', str(work), '-o', str(output),
         '--build-python', py,
     ]
