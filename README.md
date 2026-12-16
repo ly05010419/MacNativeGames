@@ -38,6 +38,7 @@ that runtime in [`games/oot`](games/oot/README.md).
 | Pokémon Pokopia | 2.0.1 | Mac | Early: plays its opening into the first area (scripted test, not fully played). |
 | Fire Emblem: Fortune's Weave | 1.1.1 (update 131072) | Mac | Community port, early; builds from a `.nup` or dump folder via MNG Launcher or `build_app.py`; live 720p/1080p/2K/4K native & MetalFX modes; [`games/fefw`](games/fefw/README.md) |
 | The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition | 1.4.3 | Mac | Early: Switch 1 saves load into the world (ten saves compared with 1.4.3, scripted) and it was played briefly by hand, not played through; resolution (up to 4K, with MetalFX) and picture ratio as in 1.4.3. Builds from its `.nup` via MNG Launcher or `build_app.py`; [docs/ns2-port.md](docs/ns2-port.md) |
+| The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition | 1.9.0 | Mac | Early: the opening of a new game and Switch 1 saves run in the world at the game's right speed at the display's rate (scripted runs of a few minutes), not played through; the resolution, picture ratio, cheats, mods and VR of the Switch 1 game are not in yet. Builds from its `.nup` (with its add-on contents) via MNG Launcher or `build_app.py`; [docs/ns2-port.md](docs/ns2-port.md) |
 
 Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `build_app.py`. Not yet: iPhone / iPad (a build path for Ocarina of Time is being tested), add-on content other than Bananza's.
 
@@ -76,7 +77,7 @@ Ocarina of Time, Donkey Kong Bananza and Pokopia package as a Mac app with `buil
 
 Community ports keep their own runtime, graphics layer and scripts in their folder.
 
-**MNG Launcher** builds Tears of the Kingdom, Tears of the Kingdom – Nintendo Switch 2 Edition, Breath of the Wild, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal, Fire Emblem: Fortune's Weave and Mario Kart 8 Deluxe. Every other game here is built with the steps in its folder.
+**MNG Launcher** builds Tears of the Kingdom, Tears of the Kingdom – Nintendo Switch 2 Edition, Breath of the Wild, Breath of the Wild – Nintendo Switch 2 Edition, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal, Fire Emblem: Fortune's Weave and Mario Kart 8 Deluxe. Every other game here is built with the steps in its folder.
 
 ### VR: Tears of the Kingdom and Breath of the Wild on a Meta Quest 3 (6DoF)
 
