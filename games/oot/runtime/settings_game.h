@@ -1,3 +1,6 @@
+#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#include "switch2_pro.h"
+#endif
 /* Ocarina of Time's part of the settings panel (shared/runtime/settings_panel.h reads it, SETTINGS_GAME_PART 1 and 2).
    Its rows are those of the Tears of the Kingdom runtime it was made from, as they were then (no GPU keep-alive switch,
    edge smoothing a plain switch), with the branches of the other games left out; and its own (the GAME_OOT blocks): the
@@ -783,6 +786,16 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   @[settings_text("自动","Auto"),@"Xbox",@"PlayStation",@"Switch",settings_text("关闭（游戏原图标）","Off (the game's icons)")],
   @[@(PROMPT_AUTO),@(PROMPT_XBOX),@(PROMPT_PLAYSTATION),@(PROMPT_SWITCH),@(PROMPT_STYLE_OFF)],
   ^int{return runtime_prompt_style();},^(int v){runtime_prompt_style_set(v);})];
+#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+ NSString *sw2=settings_text("Switch 2 Pro \u624b\u67c4\uff08\u91cd\u542f\u751f\u6548\uff09","Switch 2 Pro Controller (next launch)");
+ if(getenv("DM_SW2"))[rows addObject:settings_fixed(sw2,settings_on_off(switch2_pro_enabled()))];
+ else [rows addObject:settings_row(sw2,nil,nil,^int{return switch2_pro_enabled();},
+    ^(int v){settings_save_int("switch2-pro.txt",!!v,"Switch 2 Pro Controller");})];
+ if(switch2_pro_connected()){
+  unsigned iv=switch2_pro_interval_ms();
+  [rows addObject:settings_fixed(@"Switch 2 Pro",iv?[NSString stringWithFormat:@"%u ms / %.1f Hz",iv,1000.0/iv]:settings_text("\u5df2\u8fde\u63a5","Connected"))];
+ }
+#endif
  [rows addObject:settings_row(settings_text("后台手柄输入","Controller input in background"),nil,nil,
   ^int{return runtime_gamepad_background_enabled();},^(int v){runtime_gamepad_background_set(v);})];
  NSString *bow=settings_text("DualSense 拉弓扳机（R2）","DualSense bow trigger (R2)");
