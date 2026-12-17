@@ -41,7 +41,7 @@ Key **1** opens the settings panel. The first page:
 
 ## Switch 2 Pro Controller on Mac
 
-In the game press **1**, open the input page and enable **Switch 2 Pro Controller (next launch)**. Restart the game and allow Bluetooth access. Press a button on a controller paired with this Mac or hold Sync until the lights sweep to pair one. Reopen the input page to see the estimated report interval. The rate shown is derived from the controller clock, so it can vary with rounding and gaps.
+In the game press **1**, open the input page and enable **Switch 2 Pro Controller (next launch)**. Restart the game and allow Bluetooth access. Press a button on a controller paired with this Mac or hold Sync until the lights sweep to pair one. Pairing points the controller at this Mac: a button press then wakes it for the Mac and no longer for the console it was paired with, so pair it with the console again to go back. Reopen the input page to see the estimated report interval. The rate shown is derived from the controller clock, so it can vary with rounding and gaps.
 
 One Nintendo Switch 2 Pro Controller joins player 1 over Bluetooth LE. The regular button map, capture button, both sticks, gyro aiming and rumble settings apply. Home requests the settings panel. An active DSU source or another controller already supplying motion takes precedence. Joy-Con 2 and rear button bindings are outside this port.
 

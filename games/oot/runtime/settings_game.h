@@ -673,7 +673,7 @@ static void settings_oot_model_rows(NSMutableArray<TOTKSettingRow *> *rows) {
   ^(int v){if(oot_model_pick(v)==0)settings_show(0);else settings_refresh_all();})];
 }
 static TOTKSettingRow *settings_oot_mic_row(void) {
- return settings_row(settings_text("麦克风吹陶笛（重启生效）","Microphone input (restart required)"),nil,nil,
+ return settings_row(settings_text("麦克风吹陶笛（下次启动生效；游戏里也要开 Ocarina Mic Input）","Play the ocarina into the microphone (from the next start; also turn on the game's Ocarina Mic Input)"),nil,nil,
   ^int{return settings_oot_mic_on();},
   ^(int v){settings_save_int("microphone.txt",v?1:0,"microphone");
    if(v&&AVAudioApplication.sharedInstance.recordPermission==AVAudioApplicationRecordPermissionUndetermined)
