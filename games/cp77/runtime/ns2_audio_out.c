@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 void hle_signal_system_event(void *event);
@@ -179,14 +180,55 @@ static int input_state(const void *stream) { return dm_audio_input_state(input_s
 static InputStreamStatistics input_statistics(void *stream, _Bool reset) { (void)stream; (void)reset; return (InputStreamStatistics){{0, 0, 0}}; }
 static int input_filled(const void *stream) { return dm_audio_input_filled(input_stream_of(stream)); }
 
-/* OutputStream is the SDK 21 virtual-device path. Unanswered, nn::audio::detail asks sm: for
-   auddmg:u and the open aborts. The host has one output; these calls keep the stream open and
-   drop the samples, and signal its event so a waiter is not stuck. */
+/* OutputStream is the SDK 20/21 virtual-device path (used by Cyberpunk 2077 / Wwise via
+   GetDefaultVirtualOutputDevice -> OpenOutputStream). Plays PCM16 or PCM Float32 (format 5)
+   through an AudioQueue per stream, drains queued frame counts as blocks complete, signals
+   the stream's event on completion, and returns the frame count written from WriteOutputStream. */
 #define VDEV_NAME 0x100
+#define OS_MAX 8
+#define OS_MAX_BLKS 63
+#define OS_FMT_PCM16 2
+#define OS_FMT_FLOAT 5
 static const char VDEV_OUT[] = "AudioVirtualOutput";
-typedef struct { void *guest, *event; int started, cap, queued; } OutStream;
-static OutStream g_os[8];
+typedef struct {
+    void *guest, *event;
+    AudioQueueRef queue;
+    int rate, channels, fmt, cap, queued, nblk, started;
+    float gain;
+    uint64_t frames_written, nonzero_blocks, off_last_ns;
+    pthread_mutex_t mu;
+} OutStream;
+static OutStream g_os[OS_MAX];
 static pthread_mutex_t g_os_mu = PTHREAD_MUTEX_INITIALIZER;
+static int os_audio_off(void) {
+    static int off = -1;
+    if (off < 0) { const char *e = getenv("TOTK_AUDIO_OFF"); off = e && atoi(e) != 0; }
+    return off;
+}
+static void os_off_drain_locked(OutStream *o) {
+    if (o->queue || !o->started || o->queued <= 0) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (!o->off_last_ns) { o->off_last_ns = now; return; }
+    uint64_t dt_ns = now - o->off_last_ns;
+    int drained = (int)((dt_ns * (uint64_t)o->rate) / 1000000000ull);
+    if (drained > 0) {
+        o->queued -= drained;
+        if (o->queued < 0) o->queued = 0;
+        o->off_last_ns = now;
+        if (o->event) hle_signal_system_event(o->event);
+    }
+}
+static void os_played(void *user, AudioQueueRef q, AudioQueueBufferRef b) {
+    OutStream *o = user;
+    int frames = (int)(intptr_t)b->mUserData;
+    AudioQueueFreeBuffer(q, b);
+    pthread_mutex_lock(&o->mu);
+    o->queued -= frames;
+    if (o->queued < 0) o->queued = 0;
+    if (o->nblk > 0) o->nblk--;
+    pthread_mutex_unlock(&o->mu);
+    if (o->event) hle_signal_system_event(o->event);
+}
 static void default_virtual_output(char *name) {
     if (!name) runtime_fail("virtual output device name");
     memset(name, 0, VDEV_NAME);
@@ -194,31 +236,67 @@ static void default_virtual_output(char *name) {
     fprintf(stderr, "[ns2-audio] default virtual output %s\n", VDEV_OUT);
 }
 static OutStream *os_of(const void *guest) {
-    for (int i = 0; i < 8; i++) if (g_os[i].guest == guest) return &g_os[i];
+    for (int i = 0; i < OS_MAX; i++) if (g_os[i].guest == guest) return &g_os[i];
     fprintf(stderr, "[ns2-audio] OutputStream %p was not opened (host caller %p)\n", guest, __builtin_return_address(0));
     runtime_fail("OutputStream not opened by the host");
 }
 static uint32_t open_output_stream(void *guest, void *event, void *buf, uint64_t size, const char *dev, const int32_t *fmt, int frames, int threshold, uint32_t flags) {
     (void)buf; (void)size; (void)threshold; (void)flags;
+    int fmt_id = fmt ? fmt[0] : OS_FMT_PCM16;
+    int ch = fmt && fmt[1] ? fmt[1] : 2;
+    int rate = fmt && fmt[2] ? fmt[2] : 48000;
+    if (fmt_id != OS_FMT_PCM16 && fmt_id != OS_FMT_FLOAT) {
+        fprintf(stderr, "[ns2-audio] [RED] OutputStream unsupported sample format %d\n", fmt_id);
+        return 0x199u;
+    }
+    if (ch <= 0 || ch > 6 || rate <= 0) {
+        fprintf(stderr, "[ns2-audio] [RED] OutputStream unsupported config %d Hz x%d\n", rate, ch);
+        return 0x199u;
+    }
     pthread_mutex_lock(&g_os_mu);
-    OutStream *o = NULL; for (int i = 0; i < 8 && !o; i++) if (!g_os[i].guest) o = &g_os[i];
+    OutStream *o = NULL; for (int i = 0; i < OS_MAX && !o; i++) if (!g_os[i].guest) o = &g_os[i];
     if (!o) { pthread_mutex_unlock(&g_os_mu); runtime_fail("more than 8 OutputStreams"); }
-    memset(o, 0, sizeof *o); o->guest = guest; o->event = event; o->cap = frames > 0 ? frames : 2048;
+    memset(o, 0, sizeof *o);
+    o->guest = guest; o->event = event; o->rate = rate; o->channels = ch;
+    o->fmt = fmt_id; o->cap = frames > 0 ? frames : 2048; o->gain = 1.0f;
+    pthread_mutex_init(&o->mu, NULL);
     pthread_mutex_unlock(&g_os_mu);
+    if (!os_audio_off()) {
+        AudioStreamBasicDescription f = {
+            .mSampleRate = rate, .mFormatID = kAudioFormatLinearPCM,
+            .mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+            .mBytesPerPacket = 2u * (UInt32)ch, .mFramesPerPacket = 1,
+            .mBytesPerFrame = 2u * (UInt32)ch, .mChannelsPerFrame = (UInt32)ch, .mBitsPerChannel = 16,
+        };
+        OSStatus st = AudioQueueNewOutput(&f, os_played, o, NULL, kCFRunLoopCommonModes, 0, &o->queue);
+        if (st) {
+            fprintf(stderr, "[ns2-audio] [RED] OutputStream AudioQueueNewOutput failed (%d): silent sink\n", (int)st);
+            o->queue = NULL;
+        }
+    }
     if (event) hle_bind_system_event(event, 0);
-    fprintf(stderr, "[ns2-audio] OpenOutputStream %p %d Hz x%d format %d, %d frames, %.32s\n",
-            guest, fmt ? fmt[2] : 0, fmt ? fmt[1] : 0, fmt ? fmt[0] : 0, frames, dev ? dev : "");
+    fprintf(stderr, "[ns2-audio] OpenOutputStream %p %d Hz x%d format %d, %d frames, %.32s%s\n",
+            guest, rate, ch, fmt_id, o->cap, dev ? dev : "", o->queue ? "" : " (silent)");
     return 0;
 }
 static uint32_t open_output_stream_noevent(void *guest, void *buf, uint64_t size, const char *dev, const int32_t *fmt, int frames, uint32_t flags) {
     return open_output_stream(guest, NULL, buf, size, dev, fmt, frames, 0, flags);
 }
 static void set_output_gain(void *guest, float gain, int64_t fade) {
-    (void)fade; (void)os_of(guest);
-    fprintf(stderr, "[ns2-audio] OutputStream gain %g\n", gain);
+    (void)fade;
+    OutStream *o = os_of(guest);
+    float g = gain < 0.0f ? 0.0f : gain;
+    o->gain = g;
+    if (o->queue) AudioQueueSetParameter(o->queue, kAudioQueueParam_Volume, g);
+    fprintf(stderr, "[ns2-audio] OutputStream gain %g\n", g);
 }
 static uint32_t start_output_stream(void *guest) {
-    OutStream *o = os_of(guest); o->started = 1;
+    OutStream *o = os_of(guest);
+    pthread_mutex_lock(&o->mu);
+    o->started = 1;
+    o->off_last_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    pthread_mutex_unlock(&o->mu);
+    if (o->queue) AudioQueueStart(o->queue, NULL);
     if (o->event) hle_signal_system_event(o->event);
     fprintf(stderr, "[ns2-audio] OutputStream started\n");
     return 0;
@@ -227,31 +305,119 @@ static uint32_t start_output_streams(void *const *guests, int n) {
     for (int i = 0; i < n; i++) { uint32_t r = start_output_stream(guests[i]); if (r) return r; }
     return 0;
 }
-static uint32_t stop_output_stream(void *guest) { os_of(guest)->started = 0; return 0; }
-static uint32_t purge_output_stream(void *guest) { (void)os_of(guest); return 0; }
+static uint32_t stop_output_stream(void *guest) {
+    OutStream *o = os_of(guest);
+    o->started = 0;
+    if (o->queue) AudioQueueStop(o->queue, true);
+    return 0;
+}
+static uint32_t purge_output_stream(void *guest) {
+    OutStream *o = os_of(guest);
+    if (o->queue) AudioQueueReset(o->queue);
+    pthread_mutex_lock(&o->mu);
+    o->queued = 0; o->nblk = 0;
+    pthread_mutex_unlock(&o->mu);
+    return 0;
+}
 static uint32_t close_output_stream(void *guest) {
-    OutStream *o = os_of(guest); o->guest = NULL; o->started = 0; return 0;
+    OutStream *o = os_of(guest);
+    fprintf(stderr, "[ns2-audio] CloseOutputStream %p: %llu frames written, %llu non-silent blocks\n",
+            guest, (unsigned long long)o->frames_written, (unsigned long long)o->nonzero_blocks);
+    AudioQueueRef q = o->queue;
+    o->queue = NULL;
+    o->started = 0;
+    if (q) { AudioQueueStop(q, true); AudioQueueDispose(q, true); }
+    pthread_mutex_lock(&g_os_mu);
+    o->guest = NULL;
+    pthread_mutex_unlock(&g_os_mu);
+    pthread_mutex_destroy(&o->mu);
+    return 0;
 }
 static int output_stream_state(const void *guest) {
     /* 0 not open, 1 open and stopped, 2 started. A stream this host did not open reads as not open,
        which is what the SDK returns when the stream's inner pointer is null. */
-    for (int i = 0; i < 8; i++) if (g_os[i].guest == guest) return g_os[i].started ? 2 : 1;
+    for (int i = 0; i < OS_MAX; i++) if (g_os[i].guest == guest) return g_os[i].started ? 2 : 1;
     return 0;
 }
 static int output_stream_free(const void *guest) {
     OutStream *o = os_of(guest);
-    int free_frames = o->cap - o->queued;
+    pthread_mutex_lock(&o->mu);
+    os_off_drain_locked(o);
+    int free_frames = o->nblk >= OS_MAX_BLKS ? 0 : o->cap - o->queued;
+    pthread_mutex_unlock(&o->mu);
     return free_frames > 0 ? free_frames : 0;
 }
-static uint32_t write_output_stream(void *guest, const void *pcm, int frames) {
-    (void)pcm;
+static int write_output_stream(void *guest, const void *pcm, int frames) {
     OutStream *o = os_of(guest);
-    if (frames > 0) {
-        o->queued += frames;
-        if (o->queued > o->cap) o->queued = o->cap;
+    if (!pcm || frames <= 0) return 0;
+    pthread_mutex_lock(&o->mu);
+    os_off_drain_locked(o);
+    if (o->nblk >= OS_MAX_BLKS || frames > o->cap - o->queued) {
+        pthread_mutex_unlock(&o->mu);
+        return 0;
     }
-    if (o->event) hle_signal_system_event(o->event);
-    return 0;
+    size_t n = (size_t)frames * (size_t)o->channels;
+    int nonzero = 0;
+    if (!o->queue) {
+        if (o->fmt == OS_FMT_FLOAT) {
+            const float *in = pcm;
+            for (size_t i = 0; i < n; i++) if (in[i] != 0.0f) { nonzero = 1; break; }
+        } else {
+            const int16_t *in = pcm;
+            for (size_t i = 0; i < n; i++) if (in[i] != 0) { nonzero = 1; break; }
+        }
+        o->queued += frames;
+        o->frames_written += (uint64_t)frames;
+        if (nonzero) o->nonzero_blocks++;
+        uint64_t fw = o->frames_written, nzb = o->nonzero_blocks;
+        int qd = o->queued, cap = o->cap;
+        pthread_mutex_unlock(&o->mu);
+        if (nonzero && (nzb == 1 || nzb % 1000 == 0))
+            fprintf(stderr, "[ns2-audio] OutputStream %p (silent): %llu frames, %llu non-silent blocks (queued %d/%d)\n",
+                    guest, (unsigned long long)fw, (unsigned long long)nzb, qd, cap);
+        return frames;
+    }
+    pthread_mutex_unlock(&o->mu);
+    UInt32 bytes = (UInt32)(n * sizeof(int16_t));
+    AudioQueueBufferRef qb = NULL;
+    if (AudioQueueAllocateBuffer(o->queue, bytes, &qb) || !qb) return 0;
+    int16_t *dst = (int16_t *)qb->mAudioData;
+    if (o->fmt == OS_FMT_FLOAT) {
+        const float *in = pcm;
+        for (size_t i = 0; i < n; i++) {
+            float v = in[i] * 32767.0f;
+            int16_t s = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : v);
+            dst[i] = s;
+            if (s != 0) nonzero = 1;
+        }
+    } else {
+        const int16_t *in = pcm;
+        memcpy(dst, in, bytes);
+        for (size_t i = 0; i < n; i++) if (in[i] != 0) { nonzero = 1; break; }
+    }
+    qb->mAudioDataByteSize = bytes;
+    qb->mUserData = (void *)(intptr_t)frames;
+    pthread_mutex_lock(&o->mu);
+    o->queued += frames;
+    o->nblk++;
+    o->frames_written += (uint64_t)frames;
+    if (nonzero) o->nonzero_blocks++;
+    uint64_t fw = o->frames_written, nzb = o->nonzero_blocks;
+    int qd = o->queued, cap = o->cap;
+    pthread_mutex_unlock(&o->mu);
+    if (AudioQueueEnqueueBuffer(o->queue, qb, 0, NULL)) {
+        AudioQueueFreeBuffer(o->queue, qb);
+        pthread_mutex_lock(&o->mu);
+        o->queued -= frames;
+        if (o->queued < 0) o->queued = 0;
+        if (o->nblk > 0) o->nblk--;
+        pthread_mutex_unlock(&o->mu);
+        return 0;
+    }
+    if (nonzero && (nzb == 1 || nzb % 1000 == 0))
+        fprintf(stderr, "[ns2-audio] OutputStream %p active: %llu frames written, %llu non-silent blocks (queued %d/%d)\n",
+                guest, (unsigned long long)fw, (unsigned long long)nzb, qd, cap);
+    return frames;
 }
 typedef struct { int64_t a, b, c; } OutputStreamStatistics;
 static OutputStreamStatistics output_stream_statistics(void *guest, _Bool reset) {

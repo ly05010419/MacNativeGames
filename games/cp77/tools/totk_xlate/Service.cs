@@ -464,7 +464,7 @@ static partial class ShaderService
         bool kindFree = TextureKindFree(job, variant, res, tex, msl);
         var compareSlots = CompareSlots(src);
         if (stage == "vs") src = VertexBaseInstance(src);
-        src = TensorMsl.Rewrite(src);
+        if (stage == "cs") src = TensorMsl.Rewrite(src);   // HMMA.16816 on the matrix unit (TensorMsl.cs)
         src = PostProcess(src);
         src = GatherOffsets.Rewrite(src);   // textureGatherOffsets with its offsets written out (GatherOffsets.cs)
         if (stage == "ps") src = FragZSnap.Rewrite(src, out _);   // gl_FragCoord.z against a stored depth of its own surface (FragZSnap.cs)

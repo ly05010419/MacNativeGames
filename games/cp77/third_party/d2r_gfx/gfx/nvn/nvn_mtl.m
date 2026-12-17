@@ -1647,6 +1647,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
        write-protected (a guest thread was faulting on one at the same moment). Retry with the tracked pages writable for
        the call (nvn_dirty_gpu_write_begin / _end restore them), then a few more times before giving up. */
     for (int k = 0; !buf && k < 8; k++) {
+        if (k == 0 && b - a > g_dev.maxBufferLength) break;   /* pool longer than Metal's maxBufferLength will never succeed; do not retry */
         void *tok = nvn_dirty_tracked((void *)a, b - a) ? nvn_dirty_gpu_write_begin((void *)a, b - a) : NULL;
         buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
         tex_acc(10, buf ? (uint64_t)buf.length : 0);
@@ -1654,7 +1655,10 @@ void mtl_pool_add(const void *mem, uint64_t size) {
         MLOG("【红】内存池 %p+%#llx 零拷贝缓冲第 %d 次重试%s（保护页 %s）", mem, (unsigned long long)size, k + 1, buf ? "成功" : "失败", tok ? "临时解开" : "无");
         if (!buf) usleep(2000 << k);
     }
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败", mem, (unsigned long long)size);
+    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败：%s（这台 Mac：Metal 单个缓冲最多 %llu MiB，推荐工作集 %llu MiB，已分配 %llu MiB，内存 %llu MiB）",
+                   mem, (unsigned long long)size, (b - a > g_dev.maxBufferLength) ? "比 Metal 单个缓冲的上限还长" : "重试 8 次仍被拒绝",
+                   (unsigned long long)(g_dev.maxBufferLength >> 20), (unsigned long long)(g_dev.recommendedMaxWorkingSetSize >> 20),
+                   (unsigned long long)(g_dev.currentAllocatedSize >> 20), (unsigned long long)(NSProcessInfo.processInfo.physicalMemory >> 20));
     pthread_mutex_lock(&g_mu);
     int over = pidx_overlaps(&g_pools, lo, hi);
     if (over) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
@@ -2362,6 +2366,18 @@ static void oot_bar_sync(void) {
 static int bar_end_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_END"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_END=0：编码器结束处不设生产者屏障\n"); } return v; }
 static int bar_start_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_START"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_START=0：回放编码器开头不设消费者屏障（有数据竞争，只供测量）\n"); } return v; }
 static MTL4VisibilityOptions bar_vis(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_VIS"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_VIS=0：回放编码器开头屏障不带缓存可见性\n"); } return v ? MTL4VisibilityOptionDevice : MTL4VisibilityOptionNone; }
+static MTL4VisibilityOptions rp_bar_vis(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("TOTK_BARRIER_VIS");
+#if (defined(GAME_FEFW) || defined(GAME_CP77)) && !TARGET_OS_IPHONE
+        v = e ? atoi(e) != 0 : 0;   // Mac: render-to-render barriers need execution ordering only; compute/blit/raw-write barriers keep Device visibility
+#else
+        v = !(e && !strcmp(e, "0"));
+#endif
+    }
+    return v ? MTL4VisibilityOptionDevice : MTL4VisibilityOptionNone;
+}
 static MTL4VisibilityOptions blit_vis(void) { return bar_vis() | (g_blit_alias ? MTL4VisibilityOptionResourceAlias : 0); }
 static inline void m4_end(id e) {
     atomic_store_explicit(&g_oot_bar_last, 0, memory_order_relaxed);
@@ -2642,13 +2658,13 @@ static inline void blit_close(void) { if (g_blit) { m4_end(g_blit); g_blit = nil
 #include "nvn_mesh_profile.inc"
 static inline id<MTL4RenderCommandEncoder> enc_r_begin(MTL4RenderPassDescriptor *d) { blit_close();
     if (!g_oot_bar_beginning) atomic_store_explicit(&g_oot_bar_last, 0, memory_order_relaxed);
-    if (rs_stream_pass()) { id e = rs_pass_begin(d, g_vt, g_ft, g_cb, bar_start_mode(), (uint64_t)bar_vis()); es_begin(e); return e; }   // TOTK: encode stage (nvn_render_stream.h)
+    if (rs_stream_pass()) { id e = rs_pass_begin(d, g_vt, g_ft, g_cb, bar_start_mode(), (uint64_t)rp_bar_vis()); es_begin(e); return e; }   // TOTK: encode stage (nvn_render_stream.h)
     rs_sync();   // a pass encoded by A itself (stream off, or a diagnostic frame): B must have finished the previous pass on this command buffer
     pt_mark(g_cb, 'R', d); id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d]; es_begin(e);
     { int m = bar_start_mode();
-      if (m == 2) { [e barrierAfterQueueStages:MTLStageBlit | MTLStageDispatch beforeStages:MTLStageVertex | MTLStageFragment visibilityOptions:bar_vis()];
-                    [e barrierAfterQueueStages:MTLStageVertex | MTLStageFragment beforeStages:MTLStageFragment visibilityOptions:bar_vis()]; }
-      else if (m) [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:bar_vis()]; }
+      if (m == 2) { [e barrierAfterQueueStages:MTLStageBlit | MTLStageDispatch beforeStages:MTLStageVertex | MTLStageFragment visibilityOptions:rp_bar_vis()];
+                    [e barrierAfterQueueStages:MTLStageVertex | MTLStageFragment beforeStages:MTLStageFragment visibilityOptions:rp_bar_vis()]; }
+      else if (m) [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:rp_bar_vis()]; }
     [e setArgumentTable:g_vt atStages:MTLRenderStageVertex]; [e setArgumentTable:g_ft atStages:MTLRenderStageFragment]; return e; }
 static inline void enc_r_end(id e) {
     g_oot_bar_prev_writes=g_oot_bar_writes;
@@ -4057,10 +4073,14 @@ static void gpu_hang_guard(NSError *error) {
     NSString *d = error.description ?: @"";
     int hang = gpu_error_is_hang(error);
     if (!hang) return;
+    /* A submission the GPU had no memory for fails as a timeout with OutOfMemory under it: stop saying so with memory info. */
+    int oom = gpu_error_is_out_of_memory(error);
     int n = atomic_fetch_add(&hangs, 1) + 1;
-    MLOG("【红】GPU 超时 / 挂起（第 %d 次）：%s", n, d.UTF8String);
+    if (oom) MLOG("【红】GPU 内存不足（第 %d 次，%s）：%s", n, gpu_memory_words().UTF8String, d.UTF8String);
+    else MLOG("【红】GPU 超时 / 挂起（第 %d 次）：%s", n, d.UTF8String);
     mtk_ring_dump();
     if (n == 1) mtk_scratch_hang_report();   // the first hang: the mesh stage memory as the GPU left it
+    if (n >= 2 && oom) MDIE("GPU 内存不足（Metal：Insufficient Memory），停止游戏；%s：%s", gpu_memory_words().UTF8String, d.UTF8String);
     if (n >= 2) MDIE("GPU 连续超时 / 挂起，停止游戏以保护系统（WindowServer 看门狗会让整机重启）：%s", d.UTF8String);
 }
 static void rp_flush_(int from);
@@ -4823,16 +4843,53 @@ static void dead_put_note(const tex_t *t) {
     g_dead_put[g_dead_put_n++] = k; g_dead_put_total++;
     pthread_mutex_unlock(&g_smu);
 }
-/* Called at the end of every submission: textures created for already-finalized serials are released after it completes. */
+/* Called at the end of every submission: textures created for already-finalized serials are released after it completes.
+   If a finalized serial is still cached in a descriptor-pool treg slot (GAME_CP77), hold it briefly (default 60
+   submissions) so live draws do not re-create it every frame, then drop it once stale so unloaded scenes do not leak
+   storage textures indefinitely. */
+#ifdef GAME_CP77
+typedef struct { uint64_t serial, sub; } dead_hold_ent;
+static dead_hold_ent *g_dead_hold;
+static int g_dead_hold_n, g_dead_hold_cap;
+static uint64_t dead_hold_submits(void) {
+    static int64_t v = -1;
+    if (v < 0) { const char *e = getenv("CP77_DEAD_VIEW_HOLD_SUBMITS"); v = e ? atoll(e) : 60; if (v < 0) v = 0; }
+    return (uint64_t)v;
+}
+#endif
 static void dead_put_flush(void) {
     pthread_mutex_lock(&g_smu); int n = g_dead_put_n; uint64_t *l = n ? malloc(n * sizeof *l) : NULL; if (n) memcpy(l, g_dead_put, n * sizeof *l); g_dead_put_n = 0; pthread_mutex_unlock(&g_smu);
     for (int i = 0; i < n; i++) {
 #ifdef GAME_CP77
-        if (treg_has_view(l[i])) continue;
+        if (treg_has_view(l[i]) && dead_hold_submits() > 0) {
+            int seen = 0;
+            for (int k = 0; k < g_dead_hold_n; k++) if (g_dead_hold[k].serial == l[i]) { seen = 1; break; }
+            if (!seen) {
+                if (g_dead_hold_n == g_dead_hold_cap) {
+                    g_dead_hold_cap = g_dead_hold_cap ? g_dead_hold_cap * 2 : 256;
+                    g_dead_hold = realloc(g_dead_hold, (size_t)g_dead_hold_cap * sizeof *g_dead_hold);
+                    if (!g_dead_hold) MDIE("dead-hold list");
+                }
+                g_dead_hold[g_dead_hold_n++] = (dead_hold_ent){l[i], g_sub_serial};
+            }
+            continue;
+        }
 #endif
         BOTW_DEAD_KEEP(l[i]) BOTW_SERIAL_NOTE(l[i], "dead_put_flush") serial_del(l[i]); treg_drop_serial(l[i]);
     }
     free(l);
+#ifdef GAME_CP77
+    uint64_t hold = dead_hold_submits();
+    for (int i = 0; i < g_dead_hold_n; ) {
+        if (!treg_has_view(g_dead_hold[i].serial) || g_sub_serial >= g_dead_hold[i].sub + hold) {
+            uint64_t s = g_dead_hold[i].serial;
+            g_dead_hold[i] = g_dead_hold[--g_dead_hold_n];
+            serial_del(s); treg_drop_serial(s);
+        } else {
+            i++;
+        }
+    }
+#endif
 }
 uint64_t mtl_dead_serial_textures(void) { return g_dead_put_total; }
 // 预排布贴图的宿主记录：当前 MTLTexture、上传戳、上次检查时的全局写代号
@@ -6033,9 +6090,26 @@ static void stor_collect_drop(int (^pick)(const stor_ent *), uint64_t *counter) 
     pthread_mutex_unlock(&g_smu);
     free(gone);
 }
+static uint64_t stor_idle_submits(void) {
+    static int64_t v = -1;
+    if (v < 0) {
+        const char *e = getenv("TOTK_STOR_IDLE_SUBMITS");
+        if (e && *e) { v = atoll(e); }
+        else {
+#ifdef GAME_CP77
+            v = (NSProcessInfo.processInfo.physicalMemory <= (16ULL << 30)) ? 90 : STOR_IDLE_SUBMITS;
+#else
+            v = STOR_IDLE_SUBMITS;
+#endif
+        }
+        if (v < 0) v = 0;
+    }
+    return (uint64_t)v;
+}
 static void stor_sweep(uint64_t fence) {
-    stor_collect_drop(^int(const stor_ent *e) { return !e->nser && fence > e->idle_fence + STOR_IDLE_SUBMITS; }, &g_stor_swept);
-    stor_det_sweep(^int(const stor_ent *e) { return !e->nser && fence > e->idle_fence + STOR_IDLE_SUBMITS; }, &g_stor_swept);
+    uint64_t idle = stor_idle_submits();
+    stor_collect_drop(^int(const stor_ent *e) { return !e->nser && fence > e->idle_fence + idle; }, &g_stor_swept);
+    stor_det_sweep(^int(const stor_ent *e) { return !e->nser && fence > e->idle_fence + idle; }, &g_stor_swept);
 }
 /* Opt-in exact ownership inventory for GPU memory failures. A memory total
    cannot distinguish live guest storage from the no-holder retention window.
@@ -9277,7 +9351,7 @@ static MTLCompileOptions *totk_precise_opts(void) {
         if (@available(macOS 15.0, *)) x.mathMode = MTLMathModeSafe; else x.fastMathEnabled = NO;
         /* TOTK_FAST_MATH=1 (measurement only): fast math for every translated shader. Known to break the tile-light vertex
            shader's integer-division idiom, so pictures from such runs are not evidence of correctness. */
-        if (getenv("TOTK_FAST_MATH") && atoi(getenv("TOTK_FAST_MATH"))) { if (@available(macOS 15.0, *)) x.mathMode = MTLMathModeFast; else x.fastMathEnabled = YES; MLOG("【实验】TOTK_FAST_MATH=1：着色器用快速数学"); }
+        if (getenv("TOTK_FAST_MATH") && atoi(getenv("TOTK_FAST_MATH")) == 1) { if (@available(macOS 15.0, *)) x.mathMode = MTLMathModeFast; else x.fastMathEnabled = YES; MLOG("【实验】TOTK_FAST_MATH=1：着色器用快速数学"); }
         o = x;
     });
     return o;
@@ -9304,12 +9378,77 @@ static NSString *msl_fix_depth_gather(NSString *src) {
     }
     return src;
 }
+static MTLCompileOptions *totk_fast_opts(void) {
+    static MTLCompileOptions *o; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        MTLCompileOptions *x = [MTLCompileOptions new];
+        x.preserveInvariance = YES;
+        if (@available(macOS 15.0, *)) x.mathMode = MTLMathModeFast; else x.fastMathEnabled = YES;
+        o = x;
+    });
+    return o;
+}
+static int totk_fast_math_mode(void) {
+    static int m = -1;
+    if (m < 0) {
+        const char *e = getenv("TOTK_FAST_MATH");
+#if defined(GAME_FEFW) && !TARGET_OS_IPHONE
+        m = e ? atoi(e) : 2;   // FEFW Mac: fragment/compute fast math, vertex shaders keep safe math
+#else
+        m = e ? atoi(e) : 0;   // CP77: default safe math until A/B verified; TOTK_FAST_MATH=2 tests fragment/compute fast math
+#endif
+        if (m == 1) MLOG("【实验】TOTK_FAST_MATH=1：全部着色器用快速数学");
+        else if (m == 2 && e) MLOG("TOTK_FAST_MATH=2：片元/计算着色器用快速数学，顶点保持安全数学");
+    }
+    return m;
+}
+static int totk_fold_support_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("TOTK_FOLD_SUPPORT");
+#if (defined(GAME_FEFW) || defined(GAME_CP77)) && !TARGET_OS_IPHONE
+        on = !(e && !strcmp(e, "0"));   // support_buffer._m5[0..72].x is always 1.0f in MacNativeGames
+#else
+        on = e && atoi(e) != 0;
+#endif
+    }
+    return on;
+}
+static NSString *msl_fold_support_buffer(NSString *src) {
+    if (!src || !totk_fold_support_on() || ![src containsString:@"support_buffer"]) return src;
+    if (![src containsString:@"._m5["]) return src;
+    static NSRegularExpression *re; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        re = [NSRegularExpression regularExpressionWithPattern:@"(?:\\(\\*spvDescriptorSet0\\.support_buffer\\)|support_buffer)\\._m5\\[[^\\]]+\\]\\.x" options:0 error:nil];
+    });
+    return [re stringByReplacingMatchesInString:src options:0 range:NSMakeRange(0, src.length) withTemplate:@"1.0"];
+}
+static int totk_strip_precise_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("TOTK_STRIP_PRECISE");
+#if defined(GAME_FEFW) && !TARGET_OS_IPHONE
+        on = !(e && !strcmp(e, "0"));
+#else
+        on = e && atoi(e) != 0;
+#endif
+    }
+    return on;
+}
+static NSString *msl_strip_precise(NSString *src) {
+    if (!src || !totk_strip_precise_on() || ![src containsString:@"precise::"]) return src;
+    return [src stringByReplacingOccurrencesOfString:@"precise::" withString:@""];
+}
 #include "nvn_umul_diagnostic.h"
 static id<MTLLibrary> totk_msl_library(NSString *source, NSError **err) {
     NSError *e = nil;
-    NSString *src = oot_umul_diagnostic_source(msl_fix_depth_gather(source));
+    NSString *src = msl_fold_support_buffer(oot_umul_diagnostic_source(msl_fix_depth_gather(source)));
+    int fm = totk_fast_math_mode();
+    BOOL use_fast = (fm == 1) || (fm == 2 && ![src containsString:@"\nvertex "]);
+    if (use_fast) src = msl_strip_precise(src);
+    MTLCompileOptions *opts = use_fast ? totk_fast_opts() : totk_precise_opts();
     for (int attempt = 1;; attempt++) {
-        id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:totk_precise_opts() error:&e];
+        id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:opts error:&e];
         BOOL interrupted = !lib && [e.localizedDescription containsString:@"XPC_ERROR_CONNECTION_INTERRUPTED"];
         if (lib || !interrupted || attempt == 4) { if (err) *err = e; return lib; }
         MLOG("【红】着色器编译服务连接中断（第 %d 次），%d ms 后重试", attempt, attempt * 100);
@@ -9632,7 +9771,7 @@ static NSData *lib_image_data(NSString *path) {
 }
 static NSString *shader_lib_prebuilt_path(NSData *src) {
     if(oot_umul_diagnostic_on())return nil;
-    if (getenv("TOTK_FAST_MATH") && atoi(getenv("TOTK_FAST_MATH"))) return nil;   // built with safe math (totk_precise_opts)
+    if (totk_fast_math_mode() != 0 || !totk_fold_support_on() || totk_strip_precise_on()) return nil;   // must match default compile options
     NSString *dir = shader_libs_dir();
     unsigned char md[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(src.bytes, (CC_LONG)src.length, md);
     char hex[2 * sizeof md + 1]; for (size_t i = 0; i < sizeof md; i++) snprintf(hex + 2 * i, 3, "%02x", md[i]);
@@ -15474,8 +15613,20 @@ static int descriptor_pool_once(void) {
 #endif
     return v&&tex_check_once();
 }
-static int descriptor_pool_matches(const oot_pool_snapshot *p,const nvn_rbind *b) {
+static int descriptor_pool_table_n(const nvn_rbind *b, int *out_base) {
     int samp=b->kind==NVN_RB_SAMPP,base=samp?S.samp_base:S.tex_base,n=samp?S.samp_pool_n:S.tex_pool_n-base;if(n<1)n=1;
+    if(n>(samp?4096:1048576))MDIE("descriptor pool exceeds NVN handle range");
+#ifdef GAME_CP77
+    if(base<0)base=0;
+    int max_reg=samp?(g_nsreg>base?g_nsreg-base:0):(g_ntreg>base?g_ntreg-base:0);
+    if(n>max_reg)n=max_reg;
+    if(n<1)n=1;
+#endif
+    if(out_base)*out_base=base;
+    return n;
+}
+static int descriptor_pool_matches(const oot_pool_snapshot *p,const nvn_rbind *b) {
+    int base=0,n=descriptor_pool_table_n(b,&base);
     return p->buffer&&p->base==base&&p->n==n&&p->kind==b->kind&&p->tt==b->dtt&&p->pf==b->dpf;
 }
 static int descriptor_pool_valid(const oot_pool_snapshot *p) {
@@ -15497,9 +15648,7 @@ static uint64_t descriptor_pool_gpu_need(const nvn_rbind *binding,const uint64_t
 /* h (2026-11-08): the hint of `need` (pool_need_hint): its nonzero words, so the coverage check touches those instead of all
    n/64 words (2,100 checks of ~212 words a frame, 1.3 ms), and the slot / mask epoch it was last found covered under. */
 static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64_t *need,pool_need_hint *h) {
-    int samp=binding->kind==NVN_RB_SAMPP,base=samp?S.samp_base:S.tex_base;
-    int n=samp?S.samp_pool_n:S.tex_pool_n-base;if(n<1)n=1;
-    if(n>(samp?4096:1048576))MDIE("descriptor pool exceeds NVN handle range");
+    int samp=binding->kind==NVN_RB_SAMPP,base=0,n=descriptor_pool_table_n(binding,&base);
     oot_pool_snapshot *slot=NULL;
     for(int i=0;i<16;i++)if(descriptor_pool_matches(&g_descriptor_pools[i],binding)){
         slot=&g_descriptor_pools[i];if(!need&&!slot->partial&&descriptor_pool_valid(slot)){g_descriptor_pool_hits++;return slot->buffer.gpuAddress;}break;
@@ -15520,7 +15669,14 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
         } else for(size_t w=0;covered&&w<words;w++)if(need[w]&~slot->valid_mask[w])covered=0;
         if(covered){g_descriptor_pool_need_hits++;if(h){h->cover_slot=slot;h->cover_epoch=slot->cover_epoch;}return slot->buffer.gpuAddress;}
     }
-    int replace=slot==NULL;if(replace)slot=&g_descriptor_pools[g_descriptor_pool_next++%16];
+    int replace=slot==NULL;
+    if(replace){
+        for(int i=0;i<16;i++){
+            oot_pool_snapshot *cand=&g_descriptor_pools[i];
+            if(cand->buffer&&cand->base==base&&cand->kind==binding->kind&&cand->tt==binding->dtt&&cand->pf==binding->dpf){slot=cand;break;}
+        }
+        if(!slot)slot=&g_descriptor_pools[g_descriptor_pool_next++%16];
+    }
     uint64_t reg=g_reg_gen,ser=g_ser_gen,dirty=nvn_dirty_now(),revision=g_descriptor_revision,memory=atomic_load_explicit(&g_pool_gen,memory_order_acquire);
     uint64_t storage_revision=atomic_load_explicit(&g_storage_revision,memory_order_acquire);
     size_t words=((size_t)n+63)/64;

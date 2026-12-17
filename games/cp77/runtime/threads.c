@@ -83,6 +83,7 @@ typedef struct thr {
     volatile uintptr_t *hle_slot;   // TOTK: this thread's host-stack TSD slot (0 while it runs a host function), read by core waiters (totk_kick)
     volatile uint16_t *tlr16;       // TOTK: its ThreadLocalRegion (+0x100 disable_count, +0x102 interrupt_flag)
     uint64_t ap_sig_ns;             // TOTK/OOT: when an unhandled preemption signal was sent (0 once handled)
+    uint64_t eff_v; int eff_p;      // 3.3 L3: effective priority cached for wait-generation eff_v
 #ifdef GAME_BOTW
     uint64_t cwait_ns;            // when it last queued for a virtual core (starvation rule, core_beats)
     uint64_t protect_until;       // given a core by the starvation rule: no priority preemption before this
@@ -177,7 +178,14 @@ static thr_t *cur(void) {
 
 // ---------- 等待原语（持 G 调用）----------
 // ---------- Wait primitives (called holding G) ----------
+#ifndef GAME_BOTW
+static uint64_t g_wait_version = 1;   // 3.3 L3: bumped whenever a mutex waiter enters or leaves g_wait
+#endif
+static int lock_fast_level(void);
 static void wait_unlink(thr_t *t) {
+#ifndef GAME_BOTW
+    if (lock_fast_level() >= 2 && t->wkind == 1) g_wait_version++;   // 3.3 L3: a mutex waiter leaves the graph
+#endif
     for (thr_t **p = &g_wait; *p; p = &(*p)->next) if (*p == t) { *p = t->next; break; }
     t->next = NULL;
 }
@@ -229,10 +237,18 @@ static int64_t block_inner(thr_t *t, int kind, int64_t ns);
 #define ALL_CORES ((1ull << NCORE) - 1)   /* 7 on the Switch, 0x3f on the Switch 2 */
 static thr_t *g_core_owner[NCORE];
 static thr_t *g_core_wait;
+#ifndef GAME_BOTW
+static int g_core_wait_n[NCORE];   // 3.3 L2: waiters whose mask allows each virtual core
+#endif
 static uint64_t g_core_wait_all_ns, g_core_wait_all_n;   // all guest threads' waits in core_take (holding G; dm_core_wait_stats)
 static int g_cores_on = -1;
 static int cores_enabled(void) { if (g_cores_on < 0) g_cores_on = getenv("TOTK_FREE_CORES") ? 0 : 1; return g_cores_on; }
 static int core_allowed(const thr_t *t, int c) { return (int)((t->mask >> c) & 1); }
+#ifndef GAME_BOTW
+/* 3.3 L2 (TOTK_LOCK_FAST=2): per-core waiter counts, so core_grant can skip a scan for a core nobody may use. */
+static void core_wait_note(const thr_t *t, int d) { for (int c = 0; c < NCORE; c++) if (core_allowed(t, c)) g_core_wait_n[c] += d; }
+static int in_core_wait(const thr_t *t) { for (const thr_t *w = g_core_wait; w; w = w->cnext) if (w == t) return 1; return 0; }
+#endif
 #ifdef GAME_BOTW
 /* Priority inheritance (Breath of the Wild, botw.md): a thread that owns a guest mutex runs, for the virtual cores, at
    the priority of the best thread blocked on that mutex, as Horizon raises a mutex owner. The owner is read from the
@@ -269,9 +285,15 @@ static int starved(const thr_t *w, uint64_t now) { sched_knobs(); return g_starv
    it that preemption stopped the game at its first "Continue" (a better thread took the core from the low-priority
    owner of a mutex it then waited for). With the preemption off the scheduling is exactly as before. Holding G. */
 static int eff_prio_(const thr_t *o) {
+#ifndef GAME_BOTW
+    if (lock_fast_level() >= 2 && o->eff_v == g_wait_version) return o->eff_p;   // 3.3 L3: the mutex wait graph did not change since the last scan
+#endif
     int p = o->prio;
     for (const thr_t *w = g_wait; w; w = w->next)
         if (w->wkind == 1 && w->waddr && (__atomic_load_n((const uint32_t *)(uintptr_t)w->waddr, __ATOMIC_RELAXED) & ~WAITERS_BIT) == o->handle && w->prio < p) p = w->prio;
+#ifndef GAME_BOTW
+    if (lock_fast_level() >= 2) { ((thr_t *)o)->eff_v = g_wait_version; ((thr_t *)o)->eff_p = p; }
+#endif
     return p;
 }
 static int eff_prio(const thr_t *o) { int p = 0; SCHED_TIMED(3, p = eff_prio_(o)); return p; }
@@ -303,6 +325,9 @@ static int core_migrate(thr_t *w) {
             o->cur_core = f; g_core_owner[f] = o;
             for (thr_t **p = &g_core_wait; *p; p = &(*p)->cnext) if (*p == w) { *p = w->cnext; break; }
             w->cnext = NULL;
+#ifndef GAME_BOTW
+            if (lock_fast_level() >= 2) core_wait_note(w, -1);   // 3.3 L2
+#endif
 #ifdef GAME_BOTW
             w->cqueued = 0;
 #endif
@@ -318,7 +343,11 @@ static int core_migrate(thr_t *w) {
 static void core_grant_(int c);
 static void core_grant(int c) { SCHED_TIMED(1, core_grant_(c)); }
 static void core_grant_(int c) {   // holding G: give free core c to the best waiter
+    if (!g_core_wait) return;   // 3.3 L1: no thread queued for a core, no scan
     thr_t *b = NULL, **bp = NULL;
+#ifndef GAME_BOTW
+    if (lock_fast_level() >= 2 && !g_core_wait_n[c]) goto try_migrate;   // 3.3 L2: nobody queued may use c directly, but an owner on another core might migrate onto c
+#endif
 #ifdef GAME_BOTW
     uint64_t now = now_ns(); int bpri = 0, bst = 0;   // starved waiters first, then by effective priority, then first come
     for (thr_t **p = &g_core_wait; *p; p = &(*p)->cnext) {
@@ -340,8 +369,15 @@ static void core_grant_(int c) {   // holding G: give free core c to the best wa
     for (thr_t **p = &g_core_wait; *p; p = &(*p)->cnext)
         if (core_allowed(*p, c) && (!b || (*p)->prio < b->prio || ((*p)->prio == b->prio && (*p)->cseq < b->cseq))) { b = *p; bp = p; }
 #endif
+#ifndef GAME_BOTW
+try_migrate:
+#endif
     if (!b) { for (thr_t *w = g_core_wait; w; w = w->cnext) if (core_migrate(w)) break; return; }   // no waiter may use c: perhaps an owner may
-    *bp = b->cnext; b->cnext = NULL; b->cur_core = c; b->core_since = now_ns(); core_wait_complete(b, b->core_since); g_core_owner[c] = b; pthread_cond_signal(&b->cv);
+    *bp = b->cnext; b->cnext = NULL;
+#ifndef GAME_BOTW
+    if (lock_fast_level() >= 2) core_wait_note(b, -1);   // 3.3 L2
+#endif
+    b->cur_core = c; b->core_since = now_ns(); core_wait_complete(b, b->core_since); g_core_owner[c] = b; pthread_cond_signal(&b->cv);
 }
 static void core_put(thr_t *t) {   // holding G
     if (t->cur_core < 0) return;
@@ -615,6 +651,7 @@ static void core_take(thr_t *t) {   // holding G; waits until a core in t's mask
 #else
     if (c >= 0) { t->cur_core = c; t->core_since = now_ns(); g_core_owner[c] = t; return; }
     t->cseq = ++g_wseq; t->cnext = g_core_wait; g_core_wait = t;
+    if (lock_fast_level() >= 2) core_wait_note(t, +1);   // 3.3 L2
     if (core_migrate(t)) return;
     int reported = 0, tlc = tl_on();
     if (tlc) totk_tl(TLK_CW_IN, 0, 0);   // TOTK_TIMELINE: the wait for a virtual core (OOT 2026-11-09: the lock hand-off chain's missing link)
@@ -675,6 +712,8 @@ void runtime_core_back(int *away) {
 static _Atomic uint64_t g_spin_passes, g_spin_handoffs;
 static int spin_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_SPIN"); v = !(e && !strcmp(e, "0")); } return v; }
 static uint64_t spin_handoff_ns(void) { static int64_t v = -1; if (v < 0) { const char *e = getenv("TOTK_SPIN_HANDOFF_US"); v = (e ? atoll(e) : 50) * 1000; } return (uint64_t)v; }
+static int lock_fast_level(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_LOCK_FAST"); v = e ? atoi(e) : 2; } return v; }
+static int lock_fast_on(void) { return lock_fast_level() >= 1; }   // 3.3 L1; level 2 adds L2/L3
 static __thread uint64_t sw_head, sw_t0, sw_last, sw_nsvc;
 void runtime_spin_wait(unsigned module, uint64_t head) {
     atomic_fetch_add_explicit(&g_spin_passes, 1, memory_order_relaxed);
@@ -744,6 +783,9 @@ static int64_t block(thr_t *t,int kind,int64_t ns) {
 }
 static int64_t block_inner(thr_t *t, int kind, int64_t ns) {
     t->wkind = kind; t->woke = 0; t->next = g_wait; g_wait = t; t->wseq = ++g_wseq;
+#ifndef GAME_BOTW
+    if (lock_fast_level() >= 2 && kind == 1) g_wait_version++;   // 3.3 L3: a mutex waiter enters the graph
+#endif
     if (ns == 0) { wait_unlink(t); t->wkind = 0; return R_TIMEOUT; }
     struct timespec dl;
     int det_wait = ns > 0 && dm_detclock_enabled();
@@ -844,6 +886,9 @@ static void lock_acquire_for(thr_t *t, uint64_t addr, uint32_t tag) {
         if (cas32(addr, &v, v | WAITERS_BIT)) break;
     }
     t->wkind = 1; t->waddr = addr; t->wtag = tag;      // 仍在 g_wait 里，改为锁等待 | Still in g_wait, changed to a lock wait
+#ifndef GAME_BOTW
+    if (lock_fast_level() >= 2) g_wait_version++;   // 3.3 L3: the thread's wait became a mutex wait
+#endif
     t->wseq = ++g_wseq;                                  // 内核把它新插进锁持有者的等待队列：同优先级排在已有锁等待者之后 | The kernel inserts it anew into the lock owner's wait queue: at equal priority it goes after the existing lock waiters
 }
 
@@ -1174,7 +1219,7 @@ static int svc_thread_(int num, uint64_t *regs) {
             if (me) me->yrun_svc = me->nsvc;
             const int fast = atomic_load_explicit(&g_yield_fast, memory_order_relaxed);
             int give = 0; uint64_t sb0 = svc_stats_on() ? runtime_now_ns() : 0;   // TOTK_SVC_STATS: a yield's core hand-over, sleep and sched_yield count as blocked time
-            if (!(fast & 1) || __atomic_load_n(&g_core_wait, __ATOMIC_RELAXED)) {
+            if (!((lock_fast_on() || (fast & 1)) && !__atomic_load_n(&g_core_wait, __ATOMIC_RELAXED))) {
             pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
             for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
             if (give) { core_put(me); core_take(me); }
@@ -1215,7 +1260,9 @@ static int svc_thread_(int num, uint64_t *regs) {
                            if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); } }   // migrate off a core no longer allowed
                  regs[0] = r; pthread_mutex_unlock(&G); return 1; }
 #else
-        if (t) { int c = (int)regs[1]; if (c >= 0) t->core = c; else if (c == -1) t->core = 0; if (regs[2]) t->mask = regs[2];
+        if (t) { int c = (int)regs[1]; int q = lock_fast_level() >= 2 && in_core_wait(t); if (q) core_wait_note(t, -1);   // 3.3 L2: keep the per-core counts exact across a mask change
+                 if (c >= 0) t->core = c; else if (c == -1) t->core = 0; if (regs[2]) t->mask = regs[2];
+                 if (q) core_wait_note(t, +1);
                  if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); } }   // migrate off a core no longer allowed
 #endif
         regs[0] = t ? 0 : R_BAD_HANDLE;pthread_mutex_unlock(&G); return 1;

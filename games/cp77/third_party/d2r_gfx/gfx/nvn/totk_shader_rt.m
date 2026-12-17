@@ -23,6 +23,7 @@ static NSUInteger rt_list_put_on_seed(void);   // below totk_rt_row_prefer_seed;
 __attribute__((used)) static const char g_test_shader_chain[] = "MNG_SHADER_CHAIN=" DMSH_CHAIN;
 #include "nvn_blend_zero.h"
 #include "../../host/hle.h"
+#include "../../host/service_exit.h"   /* the service's exit code or signal when its answers stop (#2559) */
 #include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
 #include <pthread.h>
@@ -326,7 +327,7 @@ static void service_start(rt_svc *svc) {
     if ((xe && *xe) || dm) LOG("[shader] translator %s, DebugMode %s", native.UTF8String, dm ? dm : "default");
     posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&sa);
     close(to[0]); close(from[1]);
-    svc->in = fdopen(to[1], "w"); svc->out = fdopen(from[0], "r");
+    svc->in = fdopen(to[1], "w"); svc->out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
     if (!svc->in || !svc->out) die("shader service streams");
     LOG("[shader] runtime translation service started (pid %d, %s), cache %s", pid, native.UTF8String, totk_rt_dir().UTF8String);
     pthread_mutex_unlock(&g_svc_start_lock);
@@ -764,7 +765,11 @@ static NSDictionary *translate(rt_svc *svc, NSDictionary *rq, uint64_t started) 
     totk_xlate_request(json_string(request_sent(rq)).UTF8String, line, sizeof line);   // the service's reply line, as below
 #else
     fprintf(svc->in, "%s\n", json_string(request_sent(rq)).UTF8String); fflush(svc->in);
-    if (!fgets(line, sizeof line, svc->out)) die("shader service exited while translating %s", variant.UTF8String);
+    if (!fgets(line, sizeof line, svc->out)) {
+        const char *why = mng_service_why(svc->out);
+        if (g_rt_fail_soft) { LOG("[shader] [RED] %s (%s): the translation service exited (%s); skipped this run", variant.UTF8String, stage, why); rt_failed(variant); return nil; }
+        die("shader service exited while translating %s (%s)", variant.UTF8String, why);
+    }
 #endif
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
     if (![reply[@"ok"] boolValue]) {

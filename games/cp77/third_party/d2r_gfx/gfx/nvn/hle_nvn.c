@@ -27,6 +27,7 @@
 #include "nvn_hmap.h"
 #include "nvn_mtl.h"
 #include "nvn_pace.h"
+#include "flat_rng_sort.h"
 #include "nvn_diag_range.h"
 #include "cp77_nvn_dlss.h"   // cp77（NS2）：DLSS 客体布局；EvaluateDlss 读参数客体
 #include "../../host/front.h"
@@ -1348,11 +1349,11 @@ static void flat_note(flat_lists *l, const op_hdr *h, const uint8_t *q, size_t o
         l->coff[l->ncall] = (uint32_t)off; l->call[l->ncall++] = t;
     }
 }
-static int flat_rng_cmp(const void *a, const void *b) { const uint64_t *x = a, *y = b; return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] < y[1] ? -1 : x[1] > y[1]; }
+/* flat_rng_sort.h: one linear sorted check; a few adjacent inversions are fixed by insertion sort, the rest by qsort. */
 static void flat_store(copy_prefix *c, flat_lists *l, size_t len) {
     uint32_t *last = NULL;
     if (l->nubo) {
-        if (l->nubo > 1) qsort(l->ubo, l->nubo, 3 * sizeof *l->ubo, flat_rng_cmp);
+        if (l->nubo > 1) flat_rng_sort(l->ubo, l->nubo);
         last = malloc((size_t)l->nubo * sizeof *last); if (!last) die("uniform range offsets");
         uint32_t m = 0;   // deduplicated in place, (start, end, offset) triples packed down to (start, end) pairs; the offset kept is the largest
         for (uint32_t i = 0; i < l->nubo; i++) {
