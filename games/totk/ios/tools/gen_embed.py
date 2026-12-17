@@ -13,6 +13,11 @@ if '--text-dir' in args:
     i = args.index('--text-dir')
     text_dir = Path(args[i + 1])
     del args[i:i + 2]
+nro_dir = None
+if '--nro-dir' in args:
+    i = args.index('--nro-dir')
+    nro_dir = Path(args[i + 1])
+    del args[i:i + 2]
 # --alt-text <name>=<dir>: a second exported text of that module, as section __<name>x0f, which a loader can map in place
 # of x0 (Animal Crossing's main with the 60 FPS speed corrections applied, exported with ACNH_FPS=60: games/acnh/runtime/
 # loader.c map_module). Its hash is the header's x0alt ("" for a module without one).
@@ -84,11 +89,49 @@ for name in names:
         x0alt = hashlib.sha256(alt_data).hexdigest()
     entries.append({'name':name,'x0':hashes[0],'w':hashes[1],'x1':hashes[2],'x0alt':x0alt})
     flags.append(f'-Wl,-segprot,__TOTK{name}W,rw,rw')
+nro_entries = []
+if nro_dir and nro_dir.is_dir():
+    for idx, image in enumerate(sorted(nro_dir.glob('*.patched.bin'))):
+        digest = image.name.removesuffix('.patched.bin')
+        if len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+            raise ValueError(f'invalid rewritten NRO filename: {image.name}')
+        gates = nro_dir / f'{digest}.gates.tsv'
+        if not gates.is_file() or gates.stat().st_size:
+            raise ValueError(f'NRO {digest}: non-empty or missing gates.tsv is not supported on iOS')
+        hdr = dict(line[2:].split() for line in (nro_dir / f'{digest}.fixups.tsv').read_text().splitlines() if line.startswith('# '))
+        data = image.read_bytes()
+        text_end = int(hdr['TEXT_END'], 16); data_off = int(hdr['DATA_OFF'], 16)
+        key = int(hdr['KEY_PAGE_OFF'], 16); patch = int(hdr['PATCH_OFF'], 16)
+        x0, x1 = up(text_end), up(len(data))
+        if patch % PG or key % PG or x0 > key or key + PG > patch or patch > len(data):
+            raise ValueError(f'NRO {digest}: invalid patch layout')
+        tag = f'nro{idx}'
+        parts = [(f'__TOTKX,__{tag}x0', 0, x0), (f'__TOTK{tag}W,__img', x0, patch), (f'__TOTKX,__{tag}x1', patch, x1)]
+        hashes = []
+        for sect, lo, hi in parts:
+            if any(len(s) > 16 for s in sect.split(',')):
+                raise ValueError(f'NRO {digest}: Mach-O section name too long: {sect}')
+            asm += [f'    .section {sect}', '    .p2align 14']
+            real = max(0, min(hi, len(data)) - lo)
+            if real: asm += [f'    .incbin "{image.resolve()}", {lo:#x}, {real:#x}']
+            if hi - lo > real: asm += [f'    .space {hi - lo - real:#x}']
+            asm += ['    .p2align 14']
+            chunk = data[lo:min(hi, len(data))] if lo < len(data) else b''
+            if len(chunk) < hi - lo: chunk += bytes(hi - lo - len(chunk))
+            hashes.append(hashlib.sha256(chunk).hexdigest())
+        nro_entries.append({'digest': digest, 'tag': tag, 'x0': hashes[0], 'w': hashes[1], 'x1': hashes[2],
+                            'file_size': len(data), 'text_end': text_end, 'data_off': data_off, 'key_off': key, 'patch_off': patch})
+        flags.append(f'-Wl,-segprot,__TOTK{tag}W,rw,rw')
 flags.append('-Wl,-segprot,__TOTKX,r-x,r-x')
 out.write_text('\n'.join(asm)+'\n')
 header = ['/* Generated locally; hashes bind app contents to the verified rewrites. */',
+          '#include <stdint.h>',
           'typedef struct { const char *name, *x0, *w, *x1, *x0alt; } IosEmbed;', 'static const IosEmbed ios_embed[] = {']
 header += [f'{{"{e["name"]}","{e["x0"]}","{e["w"]}","{e["x1"]}","{e["x0alt"]}"}},' for e in entries]
-header += ['};']
+header += ['};',
+           'typedef struct { const char *digest, *tag, *x0, *w, *x1; uint64_t file_size, text_end, data_off, key_off, patch_off; } IosNroEmbed;',
+           'static const IosNroEmbed ios_nro_embed[] = {']
+header += [f'{{"{e["digest"]}","{e["tag"]}","{e["x0"]}","{e["w"]}","{e["x1"]}",{e["file_size"]}ULL,{e["text_end"]}ULL,{e["data_off"]}ULL,{e["key_off"]}ULL,{e["patch_off"]}ULL}},' for e in nro_entries]
+header += ['{0},', '};']
 (out.parent/'ios_embed.h').write_text('\n'.join(header)+'\n')
 print(' '.join(flags))

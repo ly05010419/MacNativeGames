@@ -19,7 +19,7 @@
    The veneers sit in the rewriter's patch-area tail, from main's file end (16-byte aligned) up to the data page: read
    and executable like the rest of that area (loader.c sets patch_off..page_up(file_size) RX after the patches and
    invalidates its instruction cache) and never written by the rewriter. 1.4.3 keeps its veneer block there too
-   (text_padding_v143.h). There is no iOS build: the patches write code when the game starts. */
+   (text_padding_v143.h). On iOS the patches are baked at build time (TOTK_EXPORT_IOS) and verified at launch. */
 #pragma once
 #include "game_patches.h"
 #include "runtime.h"
@@ -31,9 +31,6 @@
 #include <string.h>
 #include <TargetConditionals.h>
 
-#if TARGET_OS_IPHONE
-#error "Tears of the Kingdom NS2 has no iOS build: its patches write code when the game starts"
-#endif
 #define EDITION_NAME "Tears of the Kingdom NS2"
 #include "ns2_edition_patches.h"   /* checked words, veneers, the measured frame step */
 
@@ -69,11 +66,13 @@ _Static_assert(TK2_FADE % 16 == 0 && TK2_CANVAS_OWN % 16 == 0 && TK2_CANVAS_CHEC
    free until its ldrh w9, so s0 = seconds * 30 replaces 60 / FPS * 0.5 (its fmov s1, #0.5 stays: s1 is 0.5 afterwards
    as before). TOTK_REALTIME=0: as shipped (a fixed step per frame). */
 static void patch_realtime(Module *m) {
+#if !TARGET_OS_IPHONE
     const char *enabled = getenv("TOTK_REALTIME");
-    if (enabled && !strcmp(enabled, "0")) {
+    if (!getenv("TOTK_EXPORT_IOS") && enabled && !strcmp(enabled, "0")) {
         fprintf(stderr, "[totk] Tears of the Kingdom NS2 frame step as shipped (TOTK_REALTIME=0): one fixed step per frame\n");
         return;
     }
+#endif
     const uint64_t data = (m->file_size + 0x3fff) & ~0x3fffULL;
     if (data + 0x4000 != m->size) runtime_fail("Tears of the Kingdom NS2: frame-step data page layout");
     const uintptr_t base = (uintptr_t)m->base;
@@ -103,8 +102,10 @@ static void patch_realtime(Module *m) {
    as 1.4.3's veneer gives 1.4.3's 30 Hz value. x8 is X here and the mov the veneer replays sets w8 again; s1 is set by
    the fmov it returns to. TOTK_HIGHFPS_FIX=0: as shipped. */
 static void patch_bounce(Module *m, uint64_t block) {
+#if !TARGET_OS_IPHONE
     const char *e = getenv("TOTK_HIGHFPS_FIX");
-    if (e && !strcmp(e, "0")) return;
+    if (!getenv("TOTK_EXPORT_IOS") && e && !strcmp(e, "0")) return;
+#endif
     const uint64_t stub = block + TK2_BOUNCE;
     const uint32_t code[TK2_BOUNCE_WORDS] = {
         0xbd402900,   /* ldr s0, [x8, #0x28] */
@@ -133,8 +134,10 @@ static void patch_bounce(Module *m, uint64_t block) {
    function, nothing reads the flags after them; at the actor sites the next flag reader follows the cmp of their cas
    loop, which branches back after the changed word. TOTK_FADE_FIX=0 or TOTK_HIGHFPS_FIX=0: as shipped. */
 static void patch_fade(Module *m, uint64_t block) {
+#if !TARGET_OS_IPHONE
     const char *e = getenv("TOTK_HIGHFPS_FIX"), *f = getenv("TOTK_FADE_FIX");
-    if ((e && !strcmp(e, "0")) || (f && !strcmp(f, "0"))) return;
+    if (!getenv("TOTK_EXPORT_IOS") && ((e && !strcmp(e, "0")) || (f && !strcmp(f, "0")))) return;
+#endif
     const uint64_t stub = block + TK2_FADE;
     const uint32_t code[TK2_FADE_WORDS] = {
         /* +0: mesh fade 1 */
@@ -270,6 +273,7 @@ _Static_assert(DOF_DATA_SLOT + 4 <= 0x4000 && LOD_DATA_SLOT >= ASPECT_ATANF_SLOT
      projection loads (main+0x6e0394 .. 0x6e06f8; the camera into x8 at +0x6e03a4), the scene manager main+0x3c18958
      (1.4.3 0x3acda18: three of its loads compared). First person: the player's position from world_survey.c (the bow
      trigger's Player, his position at 1.4.3's +0x2b4). */
+#if !TARGET_OS_IPHONE
 uint64_t tk2_cam_resume;
 extern void tk2_cam_entry(void), tk2_cam_back(void);
 __asm__(".text\n.p2align 4\n.globl _tk2_cam_entry\n_tk2_cam_entry:\n"
@@ -286,6 +290,7 @@ static const TotkVrSites TK2_VR = {
     .owners = {{0x6e0394, 0xf9400e68}, {0x6e03a4, 0xf9400508}, {0x6e06e8, 0xf9400e68}, {0x6e06f8, 0xf9400914}},
     .scene_mgr = 0x3c18958, .first_person = 1,
 };
+#endif
 
 static void tk2_patches(Module *m) {
     patch_realtime(m);
@@ -296,8 +301,10 @@ static void tk2_patches(Module *m) {
     patch_aspect(m, block);
     /* after patch_aspect: Vert+ may hold the FOV load */
     effects_install(m, &TK2_EFFECTS_SITES, block + TK2_EFFECTS, block + TK2_PROMPT, (m->file_size + 0x3fff) & ~0x3fffULL);
+#if !TARGET_OS_IPHONE
     prompt_cache_hook(m, &TK2_PROMPT_SITES, block + TK2_PROMPT, block + TK2_VENEERS);
-    /* last: its two veneers take the tail's top 64 bytes and check they are free */
+    /* last: its two veneers take the tail's top 64 bytes and check they are free; never export Mac host pointers to iOS */
     totk_vr_bind(m, &TK2_VR);
-    vr_headlook_install(m, &TK2_VR);
+    if (!getenv("TOTK_EXPORT_IOS")) vr_headlook_install(m, &TK2_VR);
+#endif
 }
