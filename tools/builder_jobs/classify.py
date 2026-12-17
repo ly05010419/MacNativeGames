@@ -219,8 +219,8 @@ def _folder(path):
         game = repo.game_of_title(title) if title else None
         if game and not _has_file(npdm.parent.parent / 'romfs'):   # reports 470, 518-525 (2026-12-17): the build stopped at it
             return Item(str(path), 'ignored', title=title, note=t(
-                f'{npdm.parent.parent.name}/romfs is empty: this dump folder holds no game data, it was not copied out completely',
-                f'{npdm.parent.parent.name}/romfs 是空的：这个游戏文件夹里没有游戏数据，没有复制完整，请重新复制'))
+                f'{npdm.parent.parent.name}/romfs is missing or empty: this dump folder holds no game data, it was not copied out completely',
+                f'{npdm.parent.parent.name}/romfs 没有或是空的：这个游戏文件夹里没有游戏数据，没有复制完整，请重新复制'))
         if game:
             return Item(str(path), 'ns2_dump', game=game, title=title)
         return Item(str(path), 'ignored', title=title, note=t('a dump folder of a game this repository does not build', '本项目不能打包这个游戏的文件夹')
