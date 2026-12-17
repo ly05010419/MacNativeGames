@@ -452,5 +452,61 @@ class TouchButtonsPress(unittest.TestCase):
         loop = loop[:loop.index('\n    }')]
         self.assertIn('CGContextSetStrokeColorWithColor(c, ink.CGColor)', loop)
 
+class TotkNs2Ios(unittest.TestCase):
+    """Tears of the Kingdom Nintendo Switch 2 Edition (tk2, GAME_TOTK2) iOS/iPadOS support."""
+    def test_build_ipa_and_runtime_wire_tk2_ios(self):
+        build = (TOOLS / 'build_ipa.py').read_text()
+        self.assertIn("'tk2'", build)
+        self.assertIn("'tk2':'GAME_TOTK2'", build.replace(' ', ''))
+        self.assertIn("'tk2':'totk2'", build.replace(' ', ''))
+        self.assertIn("--nro-dir", build)
+        self.assertEqual(build_ipa.url_scheme('tk2'), 'mng-tk2')
+        tk2_patches = (TOOLS.parents[1] / 'runtime/tk2_patches.h').read_text()
+        self.assertNotIn('#error "Tears of the Kingdom NS2 has no iOS build', tk2_patches)
+        self.assertIn('if (!getenv("TOTK_EXPORT_IOS")) vr_headlook_install(m, &TK2_VR);', tk2_patches)
+        ro_host = (TOOLS.parents[1] / 'runtime/ro_host.c').read_text()
+        self.assertNotIn('#error "ro_host.c is not built for iOS', ro_host)
+        self.assertIn('ios_nro_embed', ro_host)
+        self.assertIn('mach_vm_remap', ro_host)
+        main = (TOOLS.parent / 'Sources/main.m').read_text()
+        self.assertIn('#ifdef GAME_TOTK2', main)
+        self.assertIn('setenv("TOTK_OUTPUT_RES", [d boolForKey:@"TOTK_DOCKED"] ? "1920x1080" : "1280x720", 0);', main)
+
+    def test_gen_embed_embeds_rewritten_nro_sections(self):
+        import hashlib, subprocess
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d); rew = root / 'rew'; nro = rew / 'nro'; txt = root / 'txt'; out = root / 'embed.S'
+            nro.mkdir(parents=True); txt.mkdir()
+            pg = 0x4000
+            # Minimal main module: 1 page text, 1 page data, 1 page key, 1 page patch
+            main_img = b'\x11' * pg + b'\x22' * pg + b'\x00' * pg + b'\x33' * pg
+            (rew / 'main.patched.bin').write_bytes(main_img)
+            (rew / 'main.fixups.tsv').write_text(
+                f'# TEXT_END\t{pg:#x}\n# DATA_OFF\t{pg:#x}\n# KEY_PAGE_OFF\t{2*pg:#x}\n# PATCH_OFF\t{3*pg:#x}\n')
+            (txt / 'main.x0.bin').write_bytes(b'\x44' * pg)
+            # Minimal rewritten NRO module with empty gates.tsv
+            digest = 'a' * 64
+            nro_img = b'\x55' * pg + b'\x66' * pg + b'\x00' * pg + b'\x77' * pg
+            (nro / f'{digest}.patched.bin').write_bytes(nro_img)
+            (nro / f'{digest}.gates.tsv').write_text('')
+            (nro / f'{digest}.fixups.tsv').write_text(
+                f'# TEXT_END\t{pg:#x}\n# DATA_OFF\t{pg:#x}\n# KEY_PAGE_OFF\t{2*pg:#x}\n# PATCH_OFF\t{3*pg:#x}\n')
+            flags = subprocess.check_output(
+                [sys.executable, str(TOOLS / 'gen_embed.py'), str(rew), str(out), '--text-dir', str(txt), '--nro-dir', str(nro), 'main'],
+                text=True).strip()
+            self.assertIn('-Wl,-segprot,__TOTKmainW,rw,rw', flags)
+            self.assertIn('-Wl,-segprot,__TOTKnro0W,rw,rw', flags)
+            self.assertIn('-Wl,-segprot,__TOTKX,r-x,r-x', flags)
+            asm = out.read_text()
+            for sect in ('__TOTKX,__nro0x0', '__TOTKnro0W,__img', '__TOTKX,__nro0x1'):
+                self.assertIn(f'.section {sect}', asm)
+            hdr = (root / 'ios_embed.h').read_text()
+            self.assertIn('IosNroEmbed', hdr)
+            self.assertIn(f'"{digest}","nro0"', hdr)
+            self.assertIn(hashlib.sha256(b'\x55' * pg).hexdigest(), hdr)
+            self.assertIn(hashlib.sha256(b'\x66' * pg + b'\x00' * pg).hexdigest(), hdr)
+            self.assertIn(hashlib.sha256(b'\x77' * pg).hexdigest(), hdr)
+
+
 if __name__ == '__main__':
     unittest.main()

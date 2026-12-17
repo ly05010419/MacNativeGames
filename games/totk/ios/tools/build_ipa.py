@@ -187,7 +187,7 @@ def url_scheme(version):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--tree',type=Path,required=True);p.add_argument('--out',type=Path,required=True)
-    p.add_argument('--version',choices=['v0','v121','v143','botw160','botw190','dkb','pkp'],required=True);p.add_argument('--logs',type=Path,required=True)
+    p.add_argument('--version',choices=['v0','v121','v143','botw160','botw190','dkb','pkp','tk2'],required=True);p.add_argument('--logs',type=Path,required=True)
     p.add_argument('--platform',choices=['ios','visionos'],default='ios')
     p.add_argument('--device-gpu',action='append',default=[],metavar='ARCH',help='compile the pipeline archive here for this device GPU (applegpu_g14p: iPhone 14); auto (default): the iPhones / iPads on the cable; none')
     p.add_argument('--image-outside',action='store_true',help='leave romfs.bin out: the device keeps it in Documents/GameData');p.add_argument('--app-name',default='Tears of the Kingdom');p.add_argument('--bundle-id',default='org.macnativegames.totk')
@@ -204,7 +204,7 @@ def main():
     generator=program('xcodegen')
     gen.mkdir(parents=True,exist_ok=True)
     botw=a.version.startswith('botw')
-    ns2=a.version in ('dkb','pkp')
+    ns2=a.version in ('dkb','pkp','tk2')
     # The runtime's tables and hashes from the player's files (runtime/game_data.h) go into the app as files, not into its code.
     game_data=tree/f'build/game-data/{a.version}'
     if not (game_data/'runtime-tables.bin').is_file(): raise RuntimeError(f'missing game data: {game_data} (make game-data-{a.version})')
@@ -217,7 +217,10 @@ def main():
     e=dict(env,TOTK_EXPORT_IOS=str(modules),TOTK_RENDER_RES='1280x720')
     run([host,rewritten,'export-ios'],tree,logs/'export-ios.log',e)
     names=['main',*(f'subsdk{i}' for i in range(10) if (rewritten/f'subsdk{i}.patched.bin').is_file()),'sdk']
-    flags=subprocess.check_output([sys.executable,ios/'tools/gen_embed.py',rewritten,gen/'embed.S','--text-dir',modules,*names],text=True,env=env).strip()
+    embed_cmd=[sys.executable,ios/'tools/gen_embed.py',rewritten,gen/'embed.S','--text-dir',modules]
+    if (rewritten/'nro').is_dir(): embed_cmd+=['--nro-dir',rewritten/'nro']
+    embed_cmd+=names
+    flags=subprocess.check_output(embed_cmd,text=True,env=env).strip()
     # The app's sources use version-specific patch and generated runtime tables.
     project=project_for_platform((ios/'project.yml').read_text(),a.platform)
     # The Settings pane, copied so it can be changed for the game and given its languages (settings_strings.py: one language,
@@ -226,7 +229,9 @@ def main():
     project=project.replace('      - Settings.bundle','      - path: Gen/Settings.bundle',1)
     if ns2:
         project=project.replace('          - game_patches_ns2.c','          - game_patches.c\n          - game_patches_v143.c')
-        define='GAME_DKB' if a.version=='dkb' else 'GAME_POKOPIA'
+        if a.version=='tk2':
+            project='\n'.join(line for line in project.splitlines() if not line.lstrip().startswith(('- ro_host.c','- lazy_bind.S')))+'\n'
+        define={'dkb':'GAME_DKB','pkp':'GAME_POKOPIA','tk2':'GAME_TOTK2'}[a.version]
         project=project.replace('-I../build\n',f'-I../build -D{define}=1 -DGAME_NS2=1\n')
         root=plistlib.loads((settings/'Root.plist').read_bytes())
         root=bananza_pane(root) if a.version=='dkb' else pane_for(root,'ns2')
@@ -328,7 +333,7 @@ def main():
     # The list's other warm rows (its render pipelines) go in as pso_list.tsv: shader-seed/pso_manifest.tsv is the seed's own
     # list there, and the runtime reads both (nvn_mtl.m warm_start). Before 2026-10-22 they stayed in the build logs.
     lists=tree/'build/ios-seed-lists';shutil.rmtree(lists,ignore_errors=True);lists.mkdir(parents=True)
-    folder='dkb' if a.version=='dkb' else 'pokopia'
+    folder={'dkb':'dkb','pkp':'pokopia','tk2':'totk2'}[a.version] if ns2 else ''
     shader_list=(tree.parent/folder/'assets/shader_list.tsv' if ns2 else
                  tree.parent/'botw/assets/shader_list.tsv' if botw else tree/'assets/shader_list.tsv')
     # This version's rows, each variant named as the device seed serves its bind state (shader_list.py resolve).

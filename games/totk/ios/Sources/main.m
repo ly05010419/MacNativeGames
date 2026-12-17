@@ -617,6 +617,10 @@ static void apply_display_settings(void) {
     if (prenv.drawable) setenv("TOTK_IOS_DRAWABLE_H", prenv.drawable, 0);
     if (prenv.scene)   // docked Tears of the Kingdom: the Switch's 1600x900 or HD 1920x1080 (the pane's TOTK_DOCKED_SCENE row)
         setenv("TOTK_RENDER_RES", totk_docked_scene([d stringForKey:@"TOTK_DOCKED_SCENE"].UTF8String), 0);
+#ifdef GAME_TOTK2
+    if (!outputResolutionFromEnvironment)
+        setenv("TOTK_OUTPUT_RES", [d boolForKey:@"TOTK_DOCKED"] ? "1920x1080" : "1280x720", 0);
+#endif
     setenv("TOTK_MFX_OUTPUT", prenv.output_upscale, 0);
     apply_operation_mode(prenv.operation);
     /* Breath of the Wild's docked scene (its pane's TOTK_BOTW_SCENE row; the start screen's 1080p original / HD), set

@@ -16,7 +16,8 @@
    SetMemoryAttribute on the module's data come here through loader.c (runtime_ro_permission, runtime_ro_lock_permission:
    the semantics loader.c gives main, 4 KiB guest pages, a 16 KiB Darwin page gets the union of its four); QueryMemory
    reports the module as Horizon does (runtime_ro_query: ModuleCode, ModuleCodeData), which the SDK's exception
-   unwinder walks to find a throwing module's .eh_frame_hdr. Mac only: no game that loads an NRO is built for iOS. */
+   unwinder walks to find a throwing module's .eh_frame_hdr. On iOS, rewritten NRO images are embedded into signed
+   executable Mach-O sections at build time (ios/tools/gen_embed.py --nro-dir) and remapped via mach_vm_remap. */
 #include "runtime.h"
 #include "game_data.h"
 #include "game_version.h"
@@ -24,11 +25,16 @@
 #ifndef GAME_LOADS_NRO
 #error "ro_host.c is built only for a game whose main loads NRO modules (GAME_LOADS_NRO, game_version.h)"
 #endif
-#if TARGET_OS_IPHONE
-#error "ro_host.c is not built for iOS (games/totk/ios/project.yml excludes it)"
-#endif
 #include <CommonCrypto/CommonDigest.h>
+#if TARGET_OS_IPHONE
+#include <mach/mach.h>
+#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
+#include "mach_vm_compat.h"
+#include "ios_embed.h"
+#else
 #include <libkern/OSCacheControl.h>
+#endif
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -70,6 +76,18 @@ static int nro_header(const void *image, NroHeader *h) {
     memcpy(h, image, sizeof *h);
     return !memcmp(h->magic, "NRO0", 4) && h->size >= sizeof *h && h->size < (512u << 20);
 }
+#if TARGET_OS_IPHONE
+static void ro_remap_at(const char *tag, uintptr_t to, const void *from, size_t size, boolean_t copy, vm_prot_t need_prot) {
+    mach_vm_address_t a = to; vm_prot_t cur = 0, max = 0;
+    kern_return_t kr = mach_vm_remap(mach_task_self(), &a, size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+                                     mach_task_self(), (uintptr_t)from, copy, &cur, &max, VM_INHERIT_NONE);
+    if (kr != KERN_SUCCESS || a != to) {
+        fprintf(stderr, "[totk] NRO %s vm_remap %p -> %#lx (%#zx bytes) failed: %d\n", tag, from, (unsigned long)to, size, kr);
+        runtime_fail("remap embedded NRO");
+    }
+    if ((cur & need_prot) != need_prot) runtime_fail("embedded NRO permissions after remap");
+}
+#else
 static uint64_t layout_value(const char *text, const char *key) {
     char want[64]; snprintf(want, sizeof want, "# %s\t", key);
     const char *p = strstr(text, want);
@@ -93,6 +111,7 @@ static char *read_artifact(const char *digest, const char *suffix, size_t *n) {
     if (strcmp(hex, want)) { fprintf(stderr, "[totk] nn::ro: %s is %s, the verified rewrite is %s\n", path, hex, want); runtime_fail("rewritten NRO differs from the verified rewrite"); }
     return b;
 }
+#endif
 
 /* The module's exports, for runtime_symbol (loader.c) and the lazy binder. */
 static void make_hash(RoMod *m) {
@@ -267,6 +286,14 @@ static uint32_t ro_load(void *module, const void *image, void *buffer, uint64_t 
     if (!module || !nro_header(image, &h)) runtime_fail("nn::ro::LoadModule: not an NRO image");
     char hex[65]; digest_hex(image, h.size, hex);
     fprintf(stderr, "[totk] nn::ro::LoadModule: NRO %s (%u bytes)\n", hex, h.size);
+#if TARGET_OS_IPHONE
+    const IosNroEmbed *emb = NULL;
+    for (size_t i = 0; ios_nro_embed[i].digest; i++) {
+        if (!strcmp(ios_nro_embed[i].digest, hex)) { emb = &ios_nro_embed[i]; break; }
+    }
+    if (!emb) runtime_fail("NRO missing from ios_embed.h (gen_embed.py --nro-dir)");
+    uint64_t patch_off = emb->patch_off, key_off = emb->key_off, text_end = emb->text_end, data_off = emb->data_off;
+#else
     size_t n = 0;
     char *gates = read_artifact(hex, "gates.tsv", &n);
     if (n) { fprintf(stderr, "[totk] NRO %s carries host gates\n", hex); runtime_fail("an NRO with svc / timer gates is not wired"); }
@@ -275,12 +302,39 @@ static uint32_t ro_load(void *module, const void *image, void *buffer, uint64_t 
     uint64_t patch_off = layout_value(layout, "PATCH_OFF"), key_off = layout_value(layout, "KEY_PAGE_OFF");
     uint64_t text_end = layout_value(layout, "TEXT_END"), data_off = layout_value(layout, "DATA_OFF");
     free(layout);
+#endif
     pthread_rwlock_wrlock(&g_lock);
     RoMod *m = NULL; for (int i = 0; i < MAX_MODS && !m; i++) if (!atomic_load(&g_mods[i].base)) m = &g_mods[i];
     pthread_rwlock_unlock(&g_lock);
     if (!m) runtime_fail("more than 16 NRO modules loaded");
     memset(m->ro_object, 0, sizeof m->ro_object); m->guest = module; snprintf(m->digest, sizeof m->digest, "%s", hex);
     m->data_off = data_off; m->key_off = key_off; m->patch_off = patch_off;
+#if TARGET_OS_IPHONE
+    m->file_size = emb->file_size; m->map_size = page_up(emb->file_size);
+    if (key_off % 0x4000 || key_off + 0x4000 > patch_off || patch_off > m->file_size || data_off % 0x1000 || text_end > data_off ||
+        text_end > h.size || h.size > key_off) runtime_fail("rewritten NRO layout");
+    char sx0[17], sx1[17], sw[17];
+    snprintf(sx0, sizeof sx0, "__%sx0", emb->tag);
+    snprintf(sx1, sizeof sx1, "__%sx1", emb->tag);
+    snprintf(sw, sizeof sw, "__TOTK%sW", emb->tag);
+    unsigned long z0 = 0, zw = 0, z1 = 0;
+    const uint8_t *x0 = getsectiondata(&_mh_execute_header, "__TOTKX", sx0, &z0);
+    const uint8_t *w = getsectiondata(&_mh_execute_header, sw, "__img", &zw);
+    const uint8_t *x1 = getsectiondata(&_mh_execute_header, "__TOTKX", sx1, &z1);
+    if (!x0 || !w || (!x1 && m->map_size > patch_off)) runtime_fail("embedded NRO sections missing");
+    if (z0 != page_up(text_end) || z0 + zw != patch_off || patch_off + z1 != m->map_size) runtime_fail("embedded NRO section layout");
+    if (((uintptr_t)x0 & 0x3fff) || ((uintptr_t)w & 0x3fff) || (z1 && ((uintptr_t)x1 & 0x3fff))) runtime_fail("embedded NRO sections not 16 KiB aligned");
+    char got[65];
+    digest_hex(x0, z0, got); if (strcmp(got, emb->x0)) runtime_fail("embedded NRO text SHA256 mismatch");
+    digest_hex(w, zw, got); if (strcmp(got, emb->w)) runtime_fail("embedded NRO data SHA256 mismatch");
+    digest_hex(x1, z1, got); if (strcmp(got, emb->x1)) runtime_fail("embedded NRO patch area SHA256 mismatch");
+    mach_vm_address_t addr = 0;
+    if (mach_vm_allocate(mach_task_self(), &addr, m->map_size, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) runtime_fail("reserve embedded NRO range");
+    ro_remap_at(emb->tag, addr, x0, z0, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+    ro_remap_at(emb->tag, addr + z0, w, zw, TRUE, VM_PROT_READ | VM_PROT_WRITE);
+    if (z1) ro_remap_at(emb->tag, addr + patch_off, x1, z1, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+    uint8_t *base = (uint8_t *)(uintptr_t)addr;
+#else
     /* The rewritten image: the NRO's memory image with its bss, the key page and the patch area (patch_nso.py). */
     uint8_t *base = (uint8_t *)read_artifact(hex, "patched.bin", &n);   /* checked against the verified rewrite */
     m->file_size = n; m->map_size = page_up(n);
@@ -289,6 +343,7 @@ static uint32_t ro_load(void *module, const void *image, void *buffer, uint64_t 
     uint8_t *mapped = mmap(NULL, m->map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (mapped == MAP_FAILED) runtime_fail("map rewritten NRO");
     memcpy(mapped, base, m->file_size); free(base); base = mapped;
+#endif
     /* The rewrite changes only text words and appends after the image: everything else equals what the game read. */
     if (memcmp(base + text_end, (const uint8_t *)image + text_end, h.size - text_end)) runtime_fail("rewritten NRO data differs from the game's NRO");
     uint64_t *key = (uint64_t *)(base + key_off); for (int i = 0; i < 8; i++) key[i] = runtime_keys[i] * 8;
@@ -309,10 +364,16 @@ static uint32_t ro_load(void *module, const void *image, void *buffer, uint64_t 
     relocate(m, base, tags);
     /* Seal as loader.c seals main: text r-x, rodata r--, data and bss rw-, key page r--, patch area r-x. */
     size_t rx = page_up(text_end), ro_end = data_off & ~(size_t)0x3fff;
+#if TARGET_OS_IPHONE
+    /* Code and patch area are already r-x shared pages remapped from the signed executable. */
+    if ((ro_end > rx && mprotect(base + rx, ro_end - rx, PROT_READ)) || mprotect(base + key_off, 0x4000, PROT_READ))
+        runtime_fail("seal embedded NRO");
+#else
     if (mprotect(base, rx, PROT_READ | PROT_EXEC) || (ro_end > rx && mprotect(base + rx, ro_end - rx, PROT_READ)) ||
         mprotect(base + key_off, 0x4000, PROT_READ) ||
         (m->map_size > patch_off && mprotect(base + patch_off, m->map_size - patch_off, PROT_READ | PROT_EXEC))) runtime_fail("seal NRO");
     sys_icache_invalidate(base, rx); if (m->map_size > patch_off) sys_icache_invalidate(base + patch_off, m->map_size - patch_off);
+#endif
     /* The SDK's RoModule (the layout games/ssbu fills): list links, relocation tables, base, dynamic, init / fini, hash,
        string and symbol tables, GOT. The module's own object (MOD0's) stays as the image has it. */
     uint64_t *o = (uint64_t *)m->ro_object;
@@ -347,7 +408,11 @@ static uint32_t ro_unload(void *module) {
     pthread_rwlock_unlock(&g_lock);
     runtime_lazy_forget((uintptr_t)base, (uintptr_t)base + m->map_size);
     unsigned unbound = runtime_lazy_unbind((uintptr_t)base, (uintptr_t)base + m->map_size);   /* calls into it bind again */
+#if TARGET_OS_IPHONE
+    mach_vm_deallocate(mach_task_self(), (uintptr_t)base, m->map_size);
+#else
     munmap(base, m->map_size);
+#endif
     fprintf(stderr, "[totk] nn::ro::UnloadModule: NRO %.16s, %u import slots of other modules bind again at their next call\n", m->digest, unbound);
     memset(module, 0, 0x20);
     return 0;
