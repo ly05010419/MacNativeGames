@@ -57,6 +57,8 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
     /// 效果（关闭的时候） 放在iphone上 用 陀螺仪 模拟"): -1...1 across and down the middle case; nil (the Mac), the pointer.
     /// Handed over by a call, not as a value of the view, so a turn redraws the middle case only, not what holds it.
     var turns: TurnFeed? = nil
+    var openRequest: Binding<Bool> = .constant(false)
+    var focusOnAppear = true
     /// An animation of the stage at the slow-motion rate.
     private func paced(_ animation: Animation) -> Animation { animation.speed(1 / max(1, slow)) }
     @ViewBuilder let front: (Int) -> Front
@@ -224,9 +226,17 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
         }
         .onKeyPress(.escape) { guard flipped else { return .ignored }; turn(false); return .handled }
         .onChange(of: index) { turn(false); settleMove() }
+        .onChange(of: openRequest.wrappedValue, initial: true) {
+            guard openRequest.wrappedValue else { return }
+            openRequest.wrappedValue = false
+            focused = true
+            // The selected index can change in the same transaction. Let the old case close first.
+            DispatchQueue.main.async { turn(true) }
+        }
         .onChange(of: launches) { turn(false) }   // a game was started: back to the games, the way the case was opened
         .onAppear {
-            focused = true; watchSwipes()
+            if focusOnAppear { focused = true }
+            watchSwipes()
             turns?.onTurn = { turn in follow(turn) }   // the phone's turn (MotionTilt)
         }
         .onDisappear {
@@ -260,9 +270,9 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
         var to = CGPoint.zero, on = 0.0, side = -1
         if let p, let stage, !flipped, !dragging, !moving, abs(position - Double(index)) < 0.01, let i = stage.cover(at: p) {
             if i == index {
-                to = CGPoint(x: (p.x - stage.backCenter.x) / (stage.w / 2), y: (p.y - stage.backCenter.y) / (stage.h / 2))
+                to = CGPoint(x: (p.x - stage.backCenter.x) / (stage.w * stage.rowScale / 2), y: (p.y - stage.backCenter.y) / (stage.h * stage.rowScale / 2))
                 on = 1
-            } else {
+            } else if !stage.tiled {
                 side = i
                 let q = stage.frontQuad(i), xs = q.map(\.x), ys = q.map(\.y)
                 let left = xs.min() ?? 0, right = xs.max() ?? 1, top = ys.min() ?? 0, bottom = ys.max() ?? 1
@@ -425,16 +435,31 @@ struct CoverFlowGeometry {
     var depth: CGFloat { size * 0.075 }
     /// The room above the middle box (user 2026-11-17: "和 上面 保持一点距离").
     static func top(_ size: CGFloat) -> CGFloat { size * 0.09 }
-    var floorY: CGFloat { Self.top(size) + h }   // the boxes stand on it; their reflections hang below it
+    var floorY: CGFloat { Self.top(size) + h * (1 + rowScale) / 2 }   // the boxes stand on it; their reflections hang below it
     /// Between a box and its reflection (user 2026-11-17: "阴影 和上面的盒子 保持一点距离").
-    var gap: CGFloat { size * 0.025 }
+    var gap: CGFloat { size * 0.025 * rowScale }
     private let tilt = 64.0 * Double.pi / 180
     private var eye: CGFloat { size * 3.2 } // the camera's distance: the perspective
+
+    // Keep every case facing forward when the whole row fits. A short row also fits narrow windows by scaling.
+    var tiled: Bool {
+        #if os(macOS)
+        return count <= 4 || CGFloat(count) * w * 1.12 + 24 <= width
+        #else
+        return false
+        #endif
+    }
+    var rowScale: CGFloat {
+        tiled ? min(1, max(1, width - 24) / (CGFloat(max(1, count)) * w * 1.12)) : 1
+    }
+    private func rowX(_ i: Int) -> CGFloat {
+        width / 2 + (CGFloat(i) - CGFloat(count - 1) / 2) * w * 1.12 * rowScale
+    }
 
     /// Place from the middle, in boxes, and how far turned (0 in the middle, ±1 once turned).
     func place(_ i: Int) -> (d: Double, side: Double) {
         let d = Double(i) - position
-        return (d, max(-1, min(1, d)))
+        return (d, tiled ? 0 : max(-1, min(1, d)))
     }
 
     /// The box in the middle (the one that turns over).
@@ -444,13 +469,13 @@ struct CoverFlowGeometry {
     /// The back of the turned-over box faces the camera at depth/2 + lift: its scale and centre on the stage, where the
     /// live back is laid (camera.m34 = -1/eye, then the move to the stage's centre line).
     var backScale: CGFloat { 1 / (1 - (depth / 2 + lift) / eye) }
-    var backCenter: CGPoint { CGPoint(x: width / 2, y: floorY - h / 2) }
+    var backCenter: CGPoint { CGPoint(x: tiled ? rowX(center) : width / 2, y: floorY - h * rowScale / 2) }
     /// The opened case's cover (CaseDetail): as large as its left 44% and the stage's height let it be, and its centre.
     var coverScale: CGFloat { min(height * 0.84 / h, width * 0.44 * 0.82 / w) }
     var coverCenter: CGPoint { CGPoint(x: width * 0.22, y: height / 2) }
     /// The middle case's front at rest is at depth/2 towards the camera: its scale on the stage (centred at backCenter),
     /// where CaseDetail starts.
-    var frontScale: CGFloat { 1 / (1 - (depth / 2) / eye) }
+    var frontScale: CGFloat { rowScale / (1 - (depth / 2) / eye) }
     /// The middle front pressed `press` in (boxTransform: w·0.1·press further from the camera): its scale against the
     /// front at rest, for CaseDetail to start the turn where the press left it.
     func pressedScale(_ press: CGFloat) -> CGFloat { (eye - depth / 2) / (eye - depth / 2 + w * 0.1 * press) }
@@ -488,7 +513,7 @@ struct CoverFlowGeometry {
         let (d, side) = place(i)
         let (over, away) = turned(i)
         let pull = CGFloat(pulls[i]), aside: CGFloat = d > 0 ? 1 : d < 0 ? -1 : 0
-        let x = (CGFloat(side) * w * 1.02 + CGFloat(d - side) * w * 0.3) * (1 + 0.35 * CGFloat(away))
+        let x = tiled ? 0 : (CGFloat(side) * w * 1.02 + CGFloat(d - side) * w * 0.3) * (1 + 0.35 * CGFloat(away))
             + aside * (CGFloat(pushed(i)) * w * 0.2 + pull * w * 0.02)
         let y = -pull * h * 0.015
         let pressed = i == center ? CGFloat(press) * w * 0.1 : 0   // the middle case pushed in by a click, then back
@@ -507,6 +532,13 @@ struct CoverFlowGeometry {
         var camera = CATransform3DIdentity
         camera.m34 = -1 / eye
         m = CATransform3DConcat(m, camera)
+        if tiled {
+            // Project each case around its own centre. Selection moves along the row during a swipe.
+            let weight = 1 - min(1, abs(CGFloat(d)))
+            let scale = rowScale * (0.91 + 0.09 * weight)
+            let local = CATransform3DConcat(m, CATransform3DMakeScale(scale, scale, 1))
+            return CATransform3DConcat(local, CATransform3DMakeTranslation(rowX(i), floorY - h * scale / 2, 0))
+        }
         return CATransform3DConcat(m, CATransform3DMakeTranslation(width / 2, floorY - h / 2, 0))
     }
 
@@ -665,7 +697,7 @@ private struct CoverFlowStage<Front: View, Spine: View, Back: View>: View, Anima
         let leaning = i == g.center ? Double(g.pointer.x) : 0   // leaning right shows its spine a little, left its edge
         let m = g.boxTransform(i, mirrored: mirrored)
         // the turned ones darker, as away from the light, a pulled-out one lit again; dimmer behind a turned-over one
-        let shade = abs(side) * 0.18 * (1 - 0.85 * pulls[i]) + away * 0.45
+        let shade = (g.tiled ? 0.15 * min(1, abs(Double(i) - g.position)) : abs(side) * 0.18 * (1 - 0.85 * pulls[i])) + away * 0.45
         ZStack(alignment: .topLeading) {
             // only the side that faces the camera: a box turned towards the middle shows its outer side, so one on the
             // left shows its spine (the hinge side), one on the right its opening edge (each side's normal against the

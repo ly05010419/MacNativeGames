@@ -116,7 +116,20 @@ struct SavesPage: View {
     private func sourceRow(_ source: SavesState.Source, _ s: SavesState) -> some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 4) {
-                Text(source.name)
+                HStack {
+                    Text(source.name)
+                    Spacer()
+                    Button(T.s("Open saves folder", "打开存档文件夹")) {
+                        let url = URL(fileURLWithPath: source.path, isDirectory: true)
+                        guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                              NSWorkspace.shared.open(url) else {
+                            statusIsError = true
+                            status = T.s("Cannot open saves folder", "无法打开存档目录") + " · " + source.path
+                            return
+                        }
+                        status = ""
+                    }.controlSize(.small)
+                }
                 Text(source.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 Text(source.line).font(.caption).foregroundStyle(.secondary)
                 HStack {
