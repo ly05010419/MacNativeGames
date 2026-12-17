@@ -6,6 +6,10 @@
       "en": "Fixed: The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition could not be built for the first time (since the last version)"
     },
     {
+      "zh": "修复：宝可梦紫、旷野之息的闪退，以及时之笛打包中断",
+      "en": "Fixed: crashes in Pokémon Violet and Breath of the Wild, and Ocarina of Time's packaging stopping halfway"
+    },
+    {
       "zh": "旷野之息 Nintendo Switch 2 Edition：减少游玩中的卡顿",
       "en": "Breath of the Wild – Nintendo Switch 2 Edition: less stuttering while playing"
     },
