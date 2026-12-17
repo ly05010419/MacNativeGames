@@ -1,4 +1,6 @@
-"""The Launcher checks for a newer upstream build before offering an update."""
+"""MNG Launcher's express / fast update button is blue only when it brings something new (user 2026-12-08: "极速更新 这个按钮
+总是蓝色，要求 只有需要更新的时候 显示蓝色 比如 laungcher 更新了"): tools/builder_jobs/installed.py reports current (the App's
+MNGSourceCommit is the Launcher's source commit), HomePage.swift draws a plain button for a current App."""
 import os
 import plistlib
 import sys
@@ -51,23 +53,14 @@ class Current(unittest.TestCase):
 
 
 class Button(unittest.TestCase):
-    def test_check_is_plain_and_only_a_confirmed_update_is_prominent(self):
-        source = ROOT / 'launcher/Sources/MNGBuilder'
-        home = (source / 'HomePage.swift').read_text()
+    def test_blue_only_when_not_current(self):
+        home = (ROOT / 'launcher/Sources/MNGBuilder/HomePage.swift').read_text()
         case = home[home.index('case "express", "fast":'):home.index('case "full":')]
-        self.assertIn('GameUpdateButton(app: app', case)
-        update = (source / 'GameUpdate.swift').read_text()
-        button, panel = update.split('struct GameUpdatePanel:')
-        self.assertIn('.buttonStyle(.bordered)', button)
-        self.assertNotIn('borderedProminent', button)
-        self.assertIn('GameRevision.same(installed, head.sha)', button)
-        self.assertIn('已是最新版本', button)
-        self.assertEqual(button.count('model.updatePreview = UpdatePreview'), 1)
-        self.assertIn('model.updatePreview = UpdatePreview', button.split('case "ahead":')[1].split('case "identical":')[0])
-        self.assertNotIn('model.update(app)', button)
-        self.assertIn('if canInstall {', panel)
-        self.assertIn('.buttonStyle(.borderedProminent)', panel)
-        self.assertIn('model.update(app)', panel)
+        self.assertIn('if app.current == true {', case)
+        plain, blue = case.split('} else {')
+        self.assertIn('update.buttonStyle(.bordered)', plain)
+        self.assertNotIn('borderedProminent', plain)
+        self.assertIn('update.buttonStyle(.borderedProminent)', blue)
         reports = (ROOT / 'launcher/Sources/MNGBuilder/Reports.swift').read_text()
         self.assertIn('let current: Bool?', reports)
 
