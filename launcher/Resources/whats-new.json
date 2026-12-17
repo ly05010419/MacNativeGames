@@ -1,17 +1,29 @@
 {
-  "version": "1.2.7",
+  "version": "1.2.8",
   "items": [
     {
-      "zh": "新游戏：塞尔达传说 旷野之息 Nintendo Switch 2 Edition",
-      "en": "New game: The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition"
+      "zh": "修复：王国之泪 Nintendo Switch 2 Edition 第一次打包失败（上一版引入）",
+      "en": "Fixed: The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition could not be built for the first time (since the last version)"
     },
     {
-      "zh": "火焰纹章：万缕千丝：修复过场动画卡顿",
-      "en": "Fire Emblem: Fortune's Weave: stuttering movies fixed"
+      "zh": "旷野之息 Nintendo Switch 2 Edition：减少游玩中的卡顿",
+      "en": "Breath of the Wild – Nintendo Switch 2 Edition: less stuttering while playing"
     },
     {
-      "zh": "修复各种崩溃问题",
-      "en": "Various crashes fixed"
+      "zh": "首页可以搜索游戏、只看已安装或未安装的，还有支持游戏列表；存档页可以直接打开存档文件夹",
+      "en": "Home page: search the games, show only the installed or the missing ones, and a list of supported games; the saves page opens the saves folder"
+    },
+    {
+      "zh": "时之笛：可以用 DualSense 手柄的触控板吹陶笛",
+      "en": "Ocarina of Time: play the ocarina on a DualSense controller's touchpad"
+    },
+    {
+      "zh": "时之笛：实验性支持 Switch 2 Pro 手柄（蓝牙，默认关，在设置里打开）",
+      "en": "Ocarina of Time: experimental support for the Switch 2 Pro Controller (Bluetooth, off by default, in the settings)"
+    },
+    {
+      "zh": "16:10、21:9 等画面比例下，截图按屏幕上看到的比例保存",
+      "en": "Screenshots at 16:10, 21:9 and other picture ratios are saved in the shape shown on the screen"
     }
   ]
 }
