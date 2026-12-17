@@ -136,7 +136,8 @@ def pack_tree(tree, output, **record):
     """The image of a RomFS tree and its index.json; record: more fields for the index (an add-on pack's index and title)."""
     files = tree.files()
     if not files:
-        raise SystemExit(f'{tree.label}: no files')
+        raise SystemExit(f'{tree.label}: no files. This holds no game data (an empty romfs): the game was not copied out '
+                         'completely. Copy it again from the start')
     rows, total = layout(files)
     output.mkdir(parents=True, exist_ok=True)
     image = output / 'romfs.bin'

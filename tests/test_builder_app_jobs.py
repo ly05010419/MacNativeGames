@@ -75,6 +75,13 @@ class Classify(unittest.TestCase):
         npdm[0x100:0x104] = b'ACI0'
         npdm[0x110:0x118] = int('040074A01BF12000', 16).to_bytes(8, 'little')
         (exefs / 'main.npdm').write_bytes(bytes(npdm))
+        self.assertEqual(self.roles(self.dir / 'dump')['dump'][0], 'ignored')   # an empty romfs: nothing to build from
+        self.assertIn('romfs', classify.classify([self.dir / 'dump'])[0].note)
+        romfs = exefs.parent / 'romfs/a/b'
+        romfs.mkdir(parents=True)
+        (romfs / '.DS_Store').write_bytes(b'x')
+        self.assertEqual(self.roles(self.dir / 'dump')['dump'][0], 'ignored')
+        (romfs / 'file.bin').write_bytes(b'x')
         self.assertEqual(self.roles(self.dir / 'dump')['dump'], ('ns2_dump', 'dkb', None))
 
     def test_plan_picks_the_newest_supported_update_and_needs_keys_and_fonts(self):

@@ -9,6 +9,7 @@ version), else its ticket (the title ID of its rights ID; no version), a Switch 
 still blocks a build: files of more than one game, a game this repository does not build among them included."""
 from dataclasses import asdict, dataclass, field
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -204,6 +205,11 @@ def _package(path, keys=None, inside=False):
                 problem=problem or '', inside=inside, holds_update=max(updates) if role == 'base' and updates else None)
 
 
+def _has_file(folder):
+    """Whether a folder holds any file, at any depth (stops at the first)."""
+    return any(not _hidden(Path(name)) for _, _, names in os.walk(folder) for name in names)
+
+
 def _folder(path):
     """A Switch 2 dump, a firmware or a shared-fonts folder, or None for a folder to look into."""
     b = repo.build_app()
@@ -211,6 +217,10 @@ def _folder(path):
         npdm = b.ns2_dump_exefs(path) / 'main.npdm'
         title = b.npdm_program_id(npdm) if npdm.is_file() else None
         game = repo.game_of_title(title) if title else None
+        if game and not _has_file(npdm.parent.parent / 'romfs'):   # reports 470, 518-525 (2026-12-17): the build stopped at it
+            return Item(str(path), 'ignored', title=title, note=t(
+                f'{npdm.parent.parent.name}/romfs is empty: this dump folder holds no game data, it was not copied out completely',
+                f'{npdm.parent.parent.name}/romfs 是空的：这个游戏文件夹里没有游戏数据，没有复制完整，请重新复制'))
         if game:
             return Item(str(path), 'ns2_dump', game=game, title=title)
         return Item(str(path), 'ignored', title=title, note=t('a dump folder of a game this repository does not build', '本项目不能打包这个游戏的文件夹')
