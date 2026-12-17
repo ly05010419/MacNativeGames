@@ -309,6 +309,11 @@ class GameSlot:
                     "TOTK_SLOT_OWNER": self.owner, "TOTK_SLOT_PURPOSE": self.purpose, "TOTK_SLOT_TOKEN": self.token,
                     "TOTK_SLOT_SINCE": str(self.since), "TOTK_SLOT_EXPECT_S": str(self.expect),
                     "TOTK_SLOT_WRAPPER_PID": str(os.getpid())})
+        if self.owner == "build":
+            # A packaging step runs until its work is done, not a test session's time (runtime/agent_slot_limit.h): on a
+            # slower Mac the translation of Ocarina of Time's 42,848 shaders passed 21 minutes, and the runtime closed
+            # itself at 17,760 of them (reports 447-450, 2026-12-17). Who waits on it has its own timeout.
+            env.update({"TOTK_AGENT_LIMIT_S": "0", "TOTK_AGENT_IDLE_S": "0"})
         return env
 
     def popen(self, argv, env=None, **kwargs):
