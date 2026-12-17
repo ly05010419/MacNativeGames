@@ -11,8 +11,8 @@ import SwiftUI
 /// one faces the player in the middle;
 /// the others stand turned towards it on both sides, packed close, so their spine shows; each has its reflection on a
 /// dark floor. The faces are flat views placed in 3D by one camera (projectionEffect with the same matrices), so the
-/// spine's width is what the turn shows, not drawn by guess. A side box, an arrow, the arrow keys or a drag brings a box
-/// to the middle.
+/// spine's width is what the turn shows, not drawn by guess. A side box, an arrow, the arrow keys, a drag or the mouse
+/// wheel (WheelSteps) brings a box to the middle.
 ///
 /// The middle box turns over (user 2026-11-17, scheme A of the sketch: "先做 a"): a click on it or Return turns it round
 /// in place (the left edge going back first, so its opening edge shows; "这个方向好"), a little towards the player, the
@@ -90,6 +90,9 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
     @State private var hovering = false    // the pointer is over the stage: a sideways swipe moves the cases
     @State private var swipeMonitor: Any?
     @State private var swipes = 0          // swipe events so far: the last one's wait settles the cases
+    #if os(macOS)
+    @State private var wheel = WheelSteps()   // the mouse wheel's turn so far
+    #endif
     @FocusState private var focused: Bool
 
     /// Where the cases are: the index less the drag, held back past either end (half a case at most, as a rubber band).
@@ -322,17 +325,42 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
     /// A two-finger sideways swipe on the trackpad moves the cases while the pointer is over the stage, with the
     /// trackpad's own momentum after the fingers lift, and settles on a case when it stops; an up-and-down swipe still
     /// scrolls the page. (SwiftUI has no scroll-wheel event of its own here: an app-local NSEvent monitor.)
+    /// A mouse wheel moves them too, a notch a case (`turnWheel`); it has no gesture phase, which a trackpad's and a
+    /// Magic Mouse's swipes have. The monitor sees every window's events: a sheet over the stage (the supported games)
+    /// keeps its own, though the pointer is still over the stage under it.
     /// On an iPhone or iPad the finger's drag (above) is the swipe: nothing to watch.
     private func watchSwipes() {
         #if os(macOS)
         guard swipeMonitor == nil else { return }
         swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
             let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY, fine = event.hasPreciseScrollingDeltas
-            let used = MainActor.assumeIsolated { swipe(dx: dx, dy: dy, fine: fine) }
+            let isWheel = event.phase.isEmpty && event.momentumPhase.isEmpty, time = event.timestamp
+            let used = MainActor.assumeIsolated {
+                if CoverFlowTrace.on {
+                    CoverFlowTrace.note("scroll \(dx),\(dy) fine \(fine) wheel \(isWheel) over the stage \(hovering) window "
+                                        + "\(event.window?.windowNumber ?? -1) sheet \(event.window?.attachedSheet != nil)")
+                }
+                if let window = event.window, window.sheetParent != nil || window.attachedSheet != nil { return false }
+                return isWheel ? turnWheel(dx: dx, dy: dy, fine: fine, at: time) : swipe(dx: dx, dy: dy, fine: fine)
+            }
             return used ? nil : event
         }
         #endif
     }
+
+    #if os(macOS)
+    /// The mouse wheel over the closed cases: down or right, the next case; up or left, the one before. The page does not
+    /// scroll under it, at either end neither (it would jump away once the last case is reached).
+    private func turnWheel(dx: CGFloat, dy: CGFloat, fine: Bool, at time: Double) -> Bool {
+        guard hovering, !flipped else { return false }
+        let step = wheel.step(across: Double(dx), down: Double(dy), fine: fine, at: time)
+        if step != 0, (0..<count).contains(index + step) {
+            CoverFlowTrace.note("wheel: case \(index + step) (was \(index))")
+            move(step)
+        }
+        return true
+    }
+    #endif
 
     private func swipe(dx: CGFloat, dy: CGFloat, fine: Bool) -> Bool {
         guard hovering, fine, !flipped, abs(dx) > abs(dy) * 1.2 || (dragging && abs(dx) >= abs(dy)) else { return false }

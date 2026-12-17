@@ -132,8 +132,8 @@ struct HomePage: View {
                         Button(T.s("Reset filters", "清除筛选")) { filter = .all; query = "" }
                     }.frame(minHeight: 300)
                 } else {
-                    // no arrow buttons (user 2026-11-19: "mac 左右箭头去掉"): the arrow keys, a drag, a click on a side case
-                    // and the trackpad's swipe move the cases
+                    // no arrow buttons (user 2026-11-19: "mac 左右箭头去掉"): the arrow keys, a drag, a click on a side case,
+                    // the trackpad's swipe and the mouse wheel move the cases
                     CoverFlow(count: cases.count, index: center, launches: launches, name: { T.gameName(cases[$0]) },
                               arrows: false, opening: CaseOpening(rawValue: caseOpening) ?? .book,
                               inside: { i in
