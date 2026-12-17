@@ -1145,7 +1145,14 @@ static void patch_render_1080(Module *m) {
    above 4 GiB, guarded 64-bit heap veneers replace the original 32-bit moves. The host heap cap follows the application pool (services.c HEAP_CAP). This Mac's 3456x2234 panel gives 3456x1944; 2560x1664 gives 2560x1440; 3024x1964 gives 2944x1656. The heaps
    go through the two tested sizes (2560x1440: display 80, GPU 192 MiB, memory and root heaps +512 MiB; 3456x1944: 112,
    352, +768, soaked 10 min at Kakariko; 3840x2160: 112, 448, +960, Kakariko 2026-11-01, peak footprint 5298 MiB) and
-   stay at the 2K values below 2K. */
+   stay at the 2K values below 2K.
+   The GPU heap is larger than that since 2026-12-17: the render targets of one frame come from it, and opening the scope
+   at 2560x1440 asks for one more the size of the scene (gfx::IDAnalyzer, 14 MiB in one piece). Measured there, one save:
+   160 MiB read the null pointer at main+0xed7128 and 192 did not; with the 2048 shadow map 176 did and 192 did not. So
+   192 left next to nothing for a busier frame (five reports of one player: 451, 452, 526, 527, 542). It now keeps the
+   game's own ratio of heap to scene, 115 MiB for 1600x900: 304 MiB at 2560x1440 (1.6.0 gives its render targets 320
+   there, the Nintendo Switch 2 Edition 460), 544 at 3456x1944, 672 at 4K, 1184 at 5K; the heaps around it grow by the
+   same. Address space until the game draws into it. */
 enum { NATIVE_K_MAX = 320 };   /* 5120x2880: native 5K; startup/root heaps use 64-bit veneers above 4 GiB */
 static int native_k_from_screen(unsigned w, unsigned h) {   /* 0 = 1920x1080 or less: the shipped canvas */
     unsigned k = w / 16 < h / 9 ? w / 16 : h / 9;
@@ -1177,13 +1184,17 @@ static void native_screen_pixels(unsigned *w, unsigned *h) {   /* the main displ
     if (!*w) { CGDisplayModeRef cur = CGDisplayCopyDisplayMode(d); if (cur) { *w = (unsigned)CGDisplayModeGetPixelWidth(cur); *h = (unsigned)CGDisplayModeGetPixelHeight(cur); CGDisplayModeRelease(cur); } }
 }
 #endif
+static int shadow_res_on(void);   /* the 2048 sun shadow map, below */
 static unsigned native_round_up(double mib, unsigned step) { return (unsigned)ceil(mib / step) * step; }
 static void native_heaps(int k, unsigned *display_mib, unsigned *gpu_mib, unsigned *extra_mib) {
     double px = 144.0 * k * k, f = (px - 2560.0 * 1440) / (3456.0 * 1944 - 2560.0 * 1440);
     if (f < 0) f = 0;
     *display_mib = native_round_up(48 + 2 * px * 4 / (1 << 20), 16);   /* the swapchain pool: two 4-byte canvases */
-    *gpu_mib = native_round_up(192 + 160 * f, 16);
-    *extra_mib = native_round_up(512 + 256 * f, 64);
+    unsigned least = native_round_up(192 + 160 * f, 16);   /* what the size was until 2026-12-17; extra_mib was measured with it */
+    *gpu_mib = native_round_up(115.0 * px / (1600 * 900), 16);   /* the game's own ratio: 115 MiB for its 1600x900 scene */
+    if (*gpu_mib < least) *gpu_mib = least;
+    if (shadow_res_on()) *gpu_mib += SHADOW_RES_HEAP_MIB;
+    *extra_mib = native_round_up(512 + 256 * f, 64) + (*gpu_mib - least);
 }
 enum { NK_CANVAS_W, NK_CANVAS_H, NK_FLOAT_W, NK_DISPLAY_HEAP, NK_GPU_HEAP, NK_MEMORY_HEAP, NK_ROOT_HEAP };
 static uint32_t native_word(uint32_t original, int kind, int k) {   /* the same movz / movk with a new 16-bit immediate */
@@ -1248,11 +1259,25 @@ static void patch_phone_render(Module *m) {
    off by default. A value that is neither leaves the game's sizes and says so; a site that is not as shipped stops the
    game. */
 static struct shadow_res_state g_shadow;
+/* Read once, by whoever asks first: the heaps (native_heaps) are sized before the table is patched. They belong to the
+   canvas patch, so with that off (TOTK_OUTPUT_RES=0) the larger map has no room and stays off. */
+static int shadow_res_on(void) {
+    static int read; if (read) return g_shadow.applied != 0;
+    read = 1;
+    if (ios_code()) return 0;
+    char word[32];
+    int have = runtime_setting_word("shadows.txt", word, sizeof word);
+    g_shadow = shadow_res_start(getenv("TOTK_SHADOW_RES"), have ? word : NULL);
+    if (g_shadow.applied && !runtime_output_res(NULL, NULL)) {
+        g_shadow.applied = 0;
+        fprintf(stderr, "[botw] sun shadow map as shipped: the 2048 one needs the larger heaps that TOTK_OUTPUT_RES=0 turns off\n");
+    }
+    return g_shadow.applied != 0;
+}
 static void patch_shadow_res(Module *m) {
     if (ios_code()) return;
-    char word[32]; const char *env = getenv("TOTK_SHADOW_RES");
-    int have = runtime_setting_word("shadows.txt", word, sizeof word);
-    g_shadow = shadow_res_start(env, have ? word : NULL);
+    const char *env = getenv("TOTK_SHADOW_RES");
+    shadow_res_on();
     if (g_shadow.bad && g_shadow.from == SHADOW_FROM_ENV) fprintf(stderr, "[botw] TOTK_SHADOW_RES=%s: not 0 or 2048; shadows as shipped\n", env);
     if (g_shadow.bad && g_shadow.from == SHADOW_FROM_FILE) fprintf(stderr, "[botw] shadows.txt: not off or 2048; shadows as shipped\n");
     if (!g_shadow.applied) { fprintf(stderr, "[botw] sun shadow map as shipped (480/720/720/896 per level; TOTK_SHADOW_RES=2048 or the settings panel for 2048)\n"); return; }
