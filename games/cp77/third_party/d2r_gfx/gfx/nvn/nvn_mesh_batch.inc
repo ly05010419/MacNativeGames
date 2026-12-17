@@ -135,7 +135,7 @@ static void mesh_batch_op(unsigned op,const void *a) {
         if(!cp){mesh_batch_whole(&g_mb_inv_op);return;}
         g_prog_for_draw=1;NvProg *pr=prog_get(cp);g_prog_for_draw=0;
         if(!pr||pr->missing||!pr->sh[5])mesh_batch_whole(&g_mb_inv_op);else mesh_batch_shader_writes(pr->sh[5],5,&g_mb_inv_op);}
-    else if(op==OP_COPY_B2T||op==OP_COPY_T2T||op==OP_CLEAR_TEX){g_mb_op_tex++;const tex_t *t=op==OP_COPY_B2T?((const p_copy_b2t *)a)->tex:op==OP_COPY_T2T?((const p_copy_t2t *)a)->dst:((const p_clear_tex *)a)->tex;uint64_t lo,n;
+    else if(op==OP_COPY_B2T||op==OP_COPY_T2T||op==OP_CLEAR_TEX||op==OP_DLSS){g_mb_op_tex++;const tex_t *t=op==OP_COPY_B2T?((const p_copy_b2t *)a)->tex:op==OP_COPY_T2T?((const p_copy_t2t *)a)->dst:op==OP_DLSS?((const p_dlss *)a)->tex[DLSS_OUTPUT]:((const p_clear_tex *)a)->tex;uint64_t lo,n;
         if(mesh_batch_tex_range(t,&lo,&n))mesh_batch_write_why(lo,n,NULL,&g_mb_inv_op);else mesh_batch_whole(&g_mb_inv_op);}
     else if(op==OP_CLEAR_COLOR){g_mb_op_tex++;const p_clear_color *c=a;uint64_t lo,n;
         if(R.has_rt&&c->index>=0&&c->index<R.rt.n&&mesh_batch_tex_range(R.rt.color[c->index],&lo,&n))mesh_batch_write_why(lo,n,NULL,&g_mb_inv_op);else mesh_batch_whole(&g_mb_inv_op);}
@@ -197,7 +197,7 @@ static void mesh_batch_prepare(uint64_t current) {
         for(unsigned guard=0;guard<200000&&n<MESH_BATCH_CAP;guard++){
             const uint8_t *p;op_hdr h;const void *a;if(!fz_next(&c,&p,&h,&a)){why=c.bad==2?8:c.bad?1:0;break;}
             if(h.size<8||(h.size&7)||h.op>=OP_COUNT_){why=2;break;}
-            if(h.op==OP_DISPATCH||h.op==OP_COPY_B2B||h.op==OP_CLEAR_BUF||h.op==OP_COPY_T2B||h.op==OP_COPY_B2T||h.op==OP_COPY_T2T||h.op==OP_CLEAR_TEX||h.op==OP_FENCE_SYNC){why=3;break;}
+            if(h.op==OP_DISPATCH||h.op==OP_COPY_B2B||h.op==OP_CLEAR_BUF||h.op==OP_COPY_T2B||h.op==OP_COPY_B2T||h.op==OP_COPY_T2T||h.op==OP_CLEAR_TEX||h.op==OP_DLSS||h.op==OP_FENCE_SYNC){why=3;break;}
             if(h.op==OP_UPDATE_UB){uint64_t lo,size;memcpy(&lo,a,8);memcpy(&size,(const uint8_t *)a+8,8);int overlap=!size||size>UINT64_MAX-lo;for(unsigned k=0;k<n&&!overlap;k++)overlap=sources[k]<lo+size&&lo<sources[k]+8;if(overlap){why=4;break;}
                 if(h.size<16+size||nu==MESH_BATCH_UPD_CAP){g_mb_updfull++;why=5;break;}upd[nu++]=(mb_upd){lo,size,a};}
             if(h.op==OP_DRAW&&h.size>=8+sizeof(p_draw)){const p_draw *draw=a;if(draw->prim==0x40&&draw->ind){unsigned n0=n;

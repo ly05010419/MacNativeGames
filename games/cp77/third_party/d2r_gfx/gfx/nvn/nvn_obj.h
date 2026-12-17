@@ -128,6 +128,7 @@ enum {
     OP_STENCIL, OP_POLY_OFFSET, OP_DRAW, OP_DRAW_IDX, OP_DISPATCH, OP_BARRIER,
     OP_SET_TEX_POOL, OP_SET_SAMP_POOL, OP_COPY_B2T, OP_COPY_STRIDE, OP_BLEND_COLOR, OP_COPY_T2B, OP_BIND_IMG, OP_COPY_T2T, OP_RESET_COUNTER, OP_CLEAR_TEX, OP_DEPTH_CLAMP, OP_RENDER_ENABLE, OP_RASTER_DISCARD, OP_RENDER_COND, OP_PUSH_CONST, OP_FENCE_SYNC,
     OP_WAIT_EVENT,   // nvnCommandBufferWaitEvent {volatile uint32_t *val; uint32_t mode, value} (2026-11-08: recorded for cross-queue ordering)
+    OP_DLSS,
     OP_COUNT_
 };
 // 载荷（紧跟 op_hdr）
@@ -448,6 +449,17 @@ typedef struct { const tex_t *src, *dst; view_t sv, dv; uint8_t has_sv, has_dv; 
 typedef struct { const tex_t *tex; view_t view; uint8_t has_view, is_uint; NVNcopyRegion r; int32_t mask; union { float f[4]; uint32_t u[4]; } c; } p_clear_tex;
 typedef struct { int64_t stride; int32_t image, pad_; } p_copy_stride;   // image: SetCopyImageStride (the bytes between 2D slices of a 3D / array copy), else SetCopyRowStride
 typedef struct { float rgba[4]; } p_blend_color;
+enum { DLSS_COLOR = 0, DLSS_OUTPUT = 1, DLSS_MOTION = 2, DLSS_DEPTH = 3, DLSS_BIAS = 4, DLSS_EXPOSURE = 5, DLSS_TEXTURES = 6 };
+typedef struct {
+    const tex_t *tex[DLSS_TEXTURES];
+    uint64_t net;
+    int32_t iw, ih, ow, oh;
+    int32_t base[DLSS_TEXTURES][2];
+    float mv[2], jitter[2], pre_exposure;
+    uint32_t flags, reset;
+} p_dlss;
+uint64_t nvn_new_serial(void);
+void mtl_dlss_forget(uint64_t serial);
 
 // Metal 回放层入口（nvn_mtl.m）：把一组命令句柄回放进当前提交
 // Entry point of the Metal replay layer (nvn_mtl.m): replays a set of command handles into the current submission

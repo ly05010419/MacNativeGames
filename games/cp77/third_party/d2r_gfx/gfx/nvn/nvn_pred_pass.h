@@ -23,7 +23,7 @@ enum { DS_NEED_DEPTH = 1, DS_NEED_STENCIL = 2, DS_NEED_BOTH = 3 };
 static inline int ds_op_ends_pass(uint32_t op) {
     switch (op) {
         case OP_SET_RT: case OP_CLEAR_BUF: case OP_COPY_B2B: case OP_UPDATE_UB: case OP_COPY_B2T: case OP_COPY_T2B:
-        case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_DISPATCH: return 1;
+        case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_DISPATCH: case OP_DLSS: return 1;
         default: return 0;
     }
 }

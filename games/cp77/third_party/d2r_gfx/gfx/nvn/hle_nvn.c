@@ -393,7 +393,7 @@ static void pool_mark_addressed(const pool_t *p) {
     if(!p)return;
     int once=atomic_load_explicit(&g_pool_issue_once,memory_order_relaxed);
     if(once<0){const char*s=getenv("OOT_POOL_ISSUE_ONCE");
-#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+#if (defined(GAME_OOT) || defined(GAME_CP77)) && !TARGET_OS_IPHONE
         once=s?atoi(s)!=0:1;
 #else
         once=s&&atoi(s);
@@ -2004,6 +2004,7 @@ static void pin_mark_ops(const uint8_t *p) {   /* one recording copy: OP_BEGIN .
             case OP_COPY_B2T: case OP_COPY_T2B: pin_mark(((const p_copy_b2t *)(const void *)a)->tex); break;
             case OP_CLEAR_TEX: pin_mark(((const p_clear_tex *)(const void *)a)->tex); break;
             case OP_COPY_T2T: { const p_copy_t2t *c = (const void *)a; pin_mark(c->src); pin_mark(c->dst); break; }
+            case OP_DLSS: { const p_dlss *c = (const void *)a; for (int k = 0; k < DLSS_TEXTURES; k++) pin_mark(c->tex[k]); break; }
             default: break;
         }
         p += h.size;
@@ -2736,45 +2737,54 @@ NVN(nvnCommandBufferCopyTextureToTexture, void, NVNcommandBuffer *c, const NVNte
     p_copy_t2t *o = REC(c, OP_COPY_T2T, p_copy_t2t); o->src = tex_pin(s); o->dst = tex_pin(d);
     copy_view(&o->sv, &o->has_sv, sv); copy_view(&o->dv, &o->has_dv, dv); o->sr = *sr; o->dr = *dr; o->flags = flags;
 }
-/* cp77（NS2）：DLSS 求值。真机同样是把命令录进命令缓冲（不是设备调用）；本宿主没有放大器，按 GetOptimalSettings 的 1:1 约定
-   录一条输入色 → 输出色的贴图拷贝（子矩形起点取参数客体里的输入色 / 输出起点）。输入与输出尺寸不一致（游戏自己按比例渲染）
-   时照实记一条日志：宿主没有放大器，拷贝只覆盖输出贴图左上角那一块。 */
+/* cp77（NS2）：NVN2 DLSS 求值 → OP_DLSS，回放层由 MTLFXTemporalScaler 执行时域放大 */
 NVN_NOPROTO(nvnCommandBufferEvaluateDlss, void, NVNcommandBuffer *c, const void *net, const void *par) {
     static int said;
-    if (!par) { if (said++ < 4) LOG("[cp77-ns2] EvaluateDlss 跳过：参数客体是空指针（网络 %p）", net); return; }
-    const tex_t *src = (const tex_t *)cp77_getp(par, DLP_COLOR), *dst = (const tex_t *)cp77_getp(par, DLP_OUTPUT);
-    const NVNtextureView *sv = (const NVNtextureView *)cp77_getp(par, DLP_COLOR + 8), *dv = (const NVNtextureView *)cp77_getp(par, DLP_OUTPUT + 8);
-    if (!src || !dst || !src->serial || !dst->serial || src == dst) {
-        if (said++ < 4) LOG("[cp77-ns2] EvaluateDlss 跳过：输入色 %p（序号 %llu）输出色 %p（序号 %llu）网络 %p", (const void *)src,
-                            src ? (unsigned long long)src->serial : 0ull, (const void *)dst, dst ? (unsigned long long)dst->serial : 0ull, net);
+    if (!par || !net) { if (said++ < 4) LOG("[cp77-ns2] EvaluateDlss 跳过：参数=%p 网络=%p", par, net); return; }
+    const tex_t *col = (const tex_t *)cp77_getp(par, DLP_COLOR), *out = (const tex_t *)cp77_getp(par, DLP_OUTPUT);
+    if (!col || !out || !col->serial || !out->serial || col == out) {
+        if (said++ < 4) LOG("[cp77-ns2] EvaluateDlss 跳过：输入色 %p（序号 %llu）输出色 %p（序号 %llu）网络 %p", (const void *)col,
+                            col ? (unsigned long long)col->serial : 0ull, (const void *)out, out ? (unsigned long long)out->serial : 0ull, net);
         return;
     }
-    int32_t sw = (int32_t)src->d.width, sh = (int32_t)src->d.height;
+    const tex_t *mot = (const tex_t *)cp77_getp(par, DLP_MOTION);
+    const tex_t *dep = (const tex_t *)cp77_getp(par, DLP_DEPTH);
+    const tex_t *bias = (const tex_t *)cp77_getp(par, DLP_BIAS);
+    const tex_t *expo = (const tex_t *)cp77_getp(par, DLP_EXPOSURE);
     int32_t in_w = (int32_t)cp77_get32(par, DLP_INSIZE), in_h = (int32_t)cp77_get32(par, DLP_INSIZE + 4);
-    if (in_w > 0 && in_w < sw) sw = in_w;
-    if (in_h > 0 && in_h < sh) sh = in_h;
-    int32_t sx = (int32_t)cp77_get32(par, DLP_BASE_COLOR), sy = (int32_t)cp77_get32(par, DLP_BASE_COLOR + 4);
-    int32_t dx = (int32_t)cp77_get32(par, DLP_BASE_OUTPUT), dy = (int32_t)cp77_get32(par, DLP_BASE_OUTPUT + 4);
-    if (sx < 0) sx = 0;
-    if (sy < 0) sy = 0;
-    if (dx < 0) dx = 0;
-    if (dy < 0) dy = 0;
-    if (sx + sw > (int32_t)src->d.width) sw = (int32_t)src->d.width - sx;
-    if (sy + sh > (int32_t)src->d.height) sh = (int32_t)src->d.height - sy;
-    if (dx + sw > (int32_t)dst->d.width) sw = (int32_t)dst->d.width - dx;
-    if (dy + sh > (int32_t)dst->d.height) sh = (int32_t)dst->d.height - dy;
-    if (sw <= 0 || sh <= 0) { if (said++ < 4) LOG("[cp77-ns2] EvaluateDlss 跳过：算出来的拷贝区域 %dx%d（输入起点 %d,%d 输出起点 %d,%d）", sw, sh, sx, sy, dx, dy); return; }
+    if (in_w <= 0) in_w = (int32_t)col->d.width;
+    if (in_h <= 0) in_h = (int32_t)col->d.height;
+    int32_t ow = (int32_t)cp77_get32(net, DLN_OUT_W), oh = (int32_t)cp77_get32(net, DLN_OUT_H);
+    if (ow <= 0) ow = (int32_t)out->d.width;
+    if (oh <= 0) oh = (int32_t)out->d.height;
+    p_dlss *o = REC(c, OP_DLSS, p_dlss);
+    memset(o, 0, sizeof *o);
+    o->tex[DLSS_COLOR]    = tex_pin((const NVNtexture *)col);
+    o->tex[DLSS_OUTPUT]   = tex_pin((const NVNtexture *)out);
+    o->tex[DLSS_MOTION]   = (mot && mot->serial)   ? tex_pin((const NVNtexture *)mot)  : NULL;
+    o->tex[DLSS_DEPTH]    = (dep && dep->serial)   ? tex_pin((const NVNtexture *)dep)  : NULL;
+    o->tex[DLSS_BIAS]     = (bias && bias->serial) ? tex_pin((const NVNtexture *)bias) : NULL;
+    o->tex[DLSS_EXPOSURE] = (expo && expo->serial) ? tex_pin((const NVNtexture *)expo) : NULL;
+    static const unsigned base_at[DLSS_TEXTURES] = {DLP_BASE_COLOR, DLP_BASE_OUTPUT, DLP_BASE_MOTION, DLP_BASE_DEPTH, DLP_BASE_BIAS, 0};
+    for (int k = 0; k < DLSS_TEXTURES; k++) {
+        if (!base_at[k]) continue;
+        o->base[k][0] = (int32_t)cp77_get32(par, base_at[k]);
+        o->base[k][1] = (int32_t)cp77_get32(par, base_at[k] + 4);
+    }
+    o->net = (uint64_t)cp77_getp(net, DLN_SERIAL);
+    if (!o->net) o->net = (uint64_t)(uintptr_t)net;
+    o->iw = in_w; o->ih = in_h; o->ow = ow; o->oh = oh;
+    o->flags = cp77_get32(net, DLN_FLAGS);
+    o->mv[0] = cp77_getf(par, DLP_MVSCALE); o->mv[1] = cp77_getf(par, DLP_MVSCALE + 4);
+    o->jitter[0] = cp77_getf(par, DLP_JITTER); o->jitter[1] = cp77_getf(par, DLP_JITTER + 4);
+    o->pre_exposure = cp77_getf(par, DLP_PREEXP);
+    o->reset = (((const uint8_t *)par)[DLP_RESET]) != 0;
     if (said++ < 4)
-        LOG("[cp77-ns2] EvaluateDlss 网络 %p（输出 %ux%u 标志 %#x 方法 %u）：输入色 %ux%u fmt %#x → 输出色 %ux%u fmt %#x，拷 %dx%d（输入起点 %d,%d 输出起点 %d,%d）%s",
-            net, cp77_get32(net, DLN_OUT_W), cp77_get32(net, DLN_OUT_H), cp77_get32(net, DLN_FLAGS), cp77_get32(net, DLN_METHOD),
-            src->d.width, src->d.height, src->d.format, dst->d.width, dst->d.height, dst->d.format, sw, sh, sx, sy, dx, dy,
-            (sw != (int32_t)dst->d.width || sh != (int32_t)dst->d.height) ? "；宿主没有放大器，输出贴图只填了左上角" : "");
-    p_copy_t2t *o = REC(c, OP_COPY_T2T, p_copy_t2t);
-    o->src = tex_pin((const NVNtexture *)src); o->dst = tex_pin((const NVNtexture *)dst);
-    copy_view(&o->sv, &o->has_sv, sv); copy_view(&o->dv, &o->has_dv, dv);
-    o->sr = (NVNcopyRegion){.xoffset = sx, .yoffset = sy, .zoffset = 0, .width = sw, .height = sh, .depth = 1};
-    o->dr = (NVNcopyRegion){.xoffset = dx, .yoffset = dy, .zoffset = 0, .width = sw, .height = sh, .depth = 1};
-    o->flags = 0;
+        LOG("[cp77-ns2] EvaluateDlss serial=%llu (out %dx%d flags %#x method %u): in %dx%d (col %ux%u fmt %#x) -> out %ux%u fmt %#x dep=%ux%u mot=%ux%u bias=%p expo=%p mv=(%.2f,%.2f) jit=(%.3f,%.3f) reset=%u",
+            (unsigned long long)o->net, ow, oh, o->flags, cp77_get32(net, DLN_METHOD), in_w, in_h,
+            col->d.width, col->d.height, col->d.format, out->d.width, out->d.height, out->d.format,
+            dep ? dep->d.width : 0, dep ? dep->d.height : 0, mot ? mot->d.width : 0, mot ? mot->d.height : 0,
+            (const void *)bias, (const void *)expo, o->mv[0], o->mv[1], o->jitter[0], o->jitter[1], o->reset);
 }
 NVN(nvnCommandBufferSetCopyRowStride, void, NVNcommandBuffer *c, ptrdiff_t st) { *REC(c, OP_COPY_STRIDE, p_copy_stride) = (p_copy_stride){st, 0, 0}; }
 /* The bytes between the 2D images of a 3D texture or an array copied to or from a buffer (0 = rows x row stride, packed);

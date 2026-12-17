@@ -10,6 +10,7 @@
 //   六个出参一律答输出分辨率（1:1），EvaluateDlss 录一条输入色 → 输出色的贴图拷贝（见 hle_nvn.c）。
 #pragma once
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 // NVNdlssNetworkBuilder 0xC0：+0x00 设备、+0x08 纹理池、+0x10/+0x18 存储与大小、+0x20 标志、+0x24 方法、+0x28 预设、
@@ -20,7 +21,7 @@ enum { DLB_DEVICE = 0x00, DLB_POOL = 0x08, DLB_MEM = 0x10, DLB_MEMSZ = 0x18, DLB
 //   +0x1d4 方法、+0x1e0 预设、+0x1ec/+0x1f0 输出宽高、+0x210 构建标志；后端句柄（+0xa0）宿主用不到，写一个非 0 标记表示已初始化。
 //   DLN_MAX_W / H（+0x1f4 / +0x1f8，驱动 20.5 的 +0x210/+0x214 记它，宿主那里放了构建标志）：Initialize 时的输出分辨率 = Resize 的上限
 enum { DLN_DEVICE = 0x08, DLN_POOL = 0x10, DLN_IDS = 0x18, DLN_HANDLE = 0xa0, DLN_MAXENT = 0x1c8, DLN_METHOD = 0x1d4, DLN_PRESET = 0x1e0,
-       DLN_OUT_W = 0x1ec, DLN_OUT_H = 0x1f0, DLN_MAX_W = 0x1f4, DLN_MAX_H = 0x1f8, DLN_FLAGS = 0x210, DLN_SIZE = 0x218 };
+       DLN_OUT_W = 0x1ec, DLN_OUT_H = 0x1f0, DLN_MAX_W = 0x1f4, DLN_MAX_H = 0x1f8, DLN_SERIAL = 0x200, DLN_FLAGS = 0x210, DLN_SIZE = 0x218 };
 // NVNdlssParameters 0xC8：(贴图, 视图) 对在 +0x00 输入色、+0x10 输出色、+0x20 运动向量、+0x30 深度、+0x40 偏置掩码、+0x68 曝光；
 //   +0x50 抖动 xy、+0x58 运动向量缩放 xy（缺省 1）、+0x60 预曝光（缺省 1）、+0x78 历史重置、+0x7c 求值序号、
 //   +0x80 输入子矩形大小（0 = 输入贴图大小）、+0x88/+0x90/+0x98/+0xa0/+0xa8 输入色 / 深度 / 运动 / 偏置 / 输出子矩形起点、
@@ -60,8 +61,44 @@ static inline double cp77_dlss_ratio(int method) {
 
 // GetOptimalSettings 的六个出参（NGX 次序：最佳宽高、最大宽高、最小宽高）。本宿主没有放大器：六个都答输出分辨率（1:1），
 // 游戏因此按输出分辨率渲染，EvaluateDlss 的 1:1 拷贝就是整幅画面。
+// optimal / min / max render resolution for NVN2 DLSS (MetalFX Temporal Scaler stand-in)
+// o = {opt_w, opt_h, min_w, min_h, max_w, max_h}. Diagnostic CP77_DLSS_1TO1=1 forces 1:1.
+static inline int cp77_dlss_ceil_div(int v, int d) { return (v + d - 1) / d; }
+static inline void cp77_dlss_optimal_for(int out_w, int out_h, int method, int o[6]) {
+    if (out_w <= 0 || out_h <= 0) { memset(o, 0, sizeof(int) * 6); return; }
+    const char *e = getenv("CP77_DLSS_1TO1");
+    if (e && *e && strcmp(e, "0") != 0) {
+        for (int i = 0; i < 6; i++) o[i] = (i & 1) ? out_h : out_w;
+        return;
+    }
+    int min_w = cp77_dlss_ceil_div(out_w, 3), min_h = cp77_dlss_ceil_div(out_h, 3);
+    min_w = (min_w + 1) & ~1; min_h = (min_h + 1) & ~1;
+    if (min_w > out_w) min_w = out_w;
+    if (min_h > out_h) min_h = out_h;
+    double r = cp77_dlss_ratio(method);
+    int opt_w = r >= 0.999 ? out_w : (((int)(out_w * r + 0.5) + 1) & ~1);
+    int opt_h = r >= 0.999 ? out_h : (((int)(out_h * r + 0.5) + 1) & ~1);
+    if (opt_w < min_w) opt_w = min_w; else if (opt_w > out_w) opt_w = out_w;
+    if (opt_h < min_h) opt_h = min_h; else if (opt_h > out_h) opt_h = out_h;
+    o[0] = opt_w; o[1] = opt_h;
+    o[2] = min_w; o[3] = min_h;
+    o[4] = out_w; o[5] = out_h;
+    const char *mp = getenv("CP77_DLSS_MAX_PCT");
+    int pct = mp ? atoi(mp) : 50;
+    if (pct > 0 && pct < 100) {
+        int mw = (int)(((out_w * (uint32_t)pct + 99u) / 100u) & ~1u);
+        int mh = (int)(((out_h * (uint32_t)pct + 99u) / 100u) & ~1u);
+        if (mw < o[2]) mw = o[2];
+        if (mh < o[3]) mh = o[3];
+        if (mw > (int)out_w) mw = (int)out_w;
+        if (mh > (int)out_h) mh = (int)out_h;
+        o[4] = mw; o[5] = mh;
+        if (o[0] > o[4]) o[0] = o[4];
+        if (o[1] > o[5]) o[1] = o[5];
+    }
+}
 static inline void cp77_dlss_optimal(int out_w, int out_h, int o[6]) {
-    for (int i = 0; i < 6; i++) o[i] = (i & 1) ? out_h : out_w;
+    cp77_dlss_optimal_for(out_w, out_h, 0, o);
 }
 
 // 客方地址判定（DLSS 的出参 / 客体指针用）：客方地址空间在本机是 alias 0x7d5a800000 + 0x1000000000（64 GiB）以内，

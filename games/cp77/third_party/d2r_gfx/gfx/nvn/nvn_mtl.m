@@ -4,6 +4,7 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #import <Metal/Metal.h>
+#import <MetalFX/MetalFX.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include "nvn_counted.h"   // every library / pipeline outside the game's paths is counted (mtl_counted_*)
@@ -450,6 +451,8 @@ static void eseg_op(uint32_t op, const void *a) {   // the left replay, every op
         case OP_COPY_B2T: { const p_copy_b2t *c = a; if (c->tex) eseg_write(EKEY(c->tex), 0); break; }
         case OP_COPY_T2T: { const p_copy_t2t *c = a; const eye_mem *sm = c->src && (uintptr_t)c->src > 0x10000 ? emem_get(EKEY((const tex_t *)c->src), 0) : NULL;
             if (c->dst && (uintptr_t)c->dst > 0x10000) eseg_write(EKEY(c->dst), sm && sm->dirty); break; }
+        case OP_DLSS: { const p_dlss *c = a; const eye_mem *sm = c->tex[DLSS_COLOR] && (uintptr_t)c->tex[DLSS_COLOR] > 0x10000 ? emem_get(EKEY(c->tex[DLSS_COLOR]), 0) : NULL;
+            if (c->tex[DLSS_OUTPUT] && (uintptr_t)c->tex[DLSS_OUTPUT] > 0x10000) eseg_write(EKEY(c->tex[DLSS_OUTPUT]), sm && sm->dirty); break; }
         default: break;
     }
 }
@@ -1557,11 +1560,22 @@ void mtl_pool_code_address(const void *mem, uint64_t size) {
     if(fresh&&(n==1||n%50==0))MLOG("raw global memory: shader-code pools whose own address the game asks for stay out of the pool table, so nothing makes them resident for its sake: %llu pools, %llu MB so far",
                                    (unsigned long long)n,(unsigned long long)(b>>20));
 }
+#define POOL_DROP_LOG 1024
+typedef struct { uintptr_t lo, hi; } pool_drop_rng;
+static pool_drop_rng g_pool_drop_log[POOL_DROP_LOG];
+static _Atomic uint64_t g_pool_drop_seq;
+static inline void pool_drop_record(uintptr_t lo, uintptr_t hi) {
+    uint64_t s = atomic_load_explicit(&g_pool_drop_seq, memory_order_relaxed) + 1;
+    g_pool_drop_log[s % POOL_DROP_LOG] = (pool_drop_rng){lo, hi};
+    atomic_store_explicit(&g_pool_drop_seq, s, memory_order_release);
+}
 void mtl_pool_forget_address(const void *owner) {
     pthread_mutex_lock(&g_mu);
     pidx_ent removed;
-    if(pidx_remove(&g_addressed,owner,&removed) && pool_addressed_changes(removed.lo, removed.hi))
+    if(pidx_remove(&g_addressed,owner,&removed) && pool_addressed_changes(removed.lo, removed.hi)) {
+        pool_drop_record(removed.lo, removed.hi);
         atomic_store_explicit(&g_pool_drop_gen,atomic_fetch_add_explicit(&g_pool_gen,1,memory_order_release)+1,memory_order_release);
+    }
     pthread_mutex_unlock(&g_mu);
 }
 static int mtl_addr_known(uint64_t addr,uint64_t len) {
@@ -1667,7 +1681,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     if (!pidx_insert(&g_pools, &ent)) MDIE("内存池表扩容失败（%d 个）", g_pools.n);
     pidx_query_invalidate(&g_pool_queries);
     { uint64_t gen = atomic_fetch_add_explicit(&g_pool_gen, 1, memory_order_release) + 1;
-      if (over) atomic_store_explicit(&g_pool_drop_gen, gen, memory_order_release); }   // it changes what an address in the shared range resolves to
+      if (over) { pool_drop_record(lo, hi); atomic_store_explicit(&g_pool_drop_gen, gen, memory_order_release); } }   // it changes what an address in the shared range resolves to
     g_pool_adds++; g_pool_bytes += hi - lo;
     [g_keep addObject:buf];
     pthread_mutex_unlock(&g_mu);
@@ -1775,6 +1789,7 @@ void mtl_pool_del(const void *mem) {
     pidx_ent ent;
     if (pidx_remove(&g_pools, mem, &ent)) {
         g_reg_gen++;
+        pool_drop_record(ent.lo, ent.hi);
         pidx_query_invalidate(&g_pool_queries); atomic_store_explicit(&g_pool_drop_gen, atomic_fetch_add_explicit(&g_pool_gen, 1, memory_order_release) + 1, memory_order_release);
         __unsafe_unretained id<MTLBuffer> buf = (__bridge id<MTLBuffer>)ent.buf;
         lo = ent.lo; hi = ent.hi; g_pool_bytes -= hi - lo;
@@ -2232,6 +2247,7 @@ static uint64_t g_sub_serial;   // 第几次提交（并行预编「每次提交
 static void pt_apply_request(void);
 static int g_sub_chunks; static uint64_t g_chunk_mark, g_stat_draw; static void chunk_cfg(void);   // mid-submission commits, defined before mtl_sub_commit
 static int g_nupd, g_nshadow; static inline int upd_guard(uint64_t lo, uint64_t hi);   // renamed uniform updates, defined with mtl_sub_update
+static void dlss_retire_drain(void);
 void mtl_sub_begin(void) {
     g_fc_begin0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     /* The submission's autorelease pool, drained in mtl_sub_commit, opens before anything else: the guest's submit
@@ -2244,6 +2260,7 @@ void mtl_sub_begin(void) {
     { static int ka; if (!ka) { ka = 1; keepalive_start(); } atomic_store(&g_last_sub_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)); }
     if (tbdr_on() == 0 && g_ruler_pending) { g_ruler_truth = 0; g_ruler_pending = 0; MLOG("DM_NVN_RULER：切到被测模式"); }
     defer_drain();
+    dlss_retire_drain();
     rt_heap_trim_at(clock_gettime_nsec_np(CLOCK_UPTIME_RAW), !rt_heap_on());
     defer_reset();
     warm_claim();
@@ -4110,7 +4127,7 @@ static void chunk_cfg(void) {
     if (base_first < 0) {
         const char *e = getenv("TOTK_CHUNK_DRAWS"), *f = getenv("TOTK_CHUNK_FIRST");
 #ifdef GAME_CP77
-        base_size = e ? atoi(e) : 250; base_first = f ? atoi(f) : 200;
+        base_size = e ? atoi(e) : 0; base_first = f ? atoi(f) : 0;
 #else
         base_size = e ? atoi(e) : 40; base_first = f ? atoi(f) : 30;
 #endif
@@ -7225,9 +7242,19 @@ static void *tex_mtl_p(const tex_t *ct) {
                 if (!pk->tex && pk->restores < 255) pk->restores++;   // dropped and wanted again (pkg_evict_sweep keeps it longer)
                 if (pk->hashed) { pk->csub = g_sub_serial; if (!pkg_hash_guarded(t, &h)) h = 0; }   // a fault: the upload below refuses too
             } else
-            if (pk->hashed) {   // TOTK: small texture, content hash once per submission (see pkg_hashed)
+            if (pk->hashed) {   // TOTK: small texture, content hash once per submission; skip hashing when its tracked host page wasn't written
                 if (pk->csub == g_sub_serial) return (__bridge void *)pk->tex;
-                pk->csub = g_sub_serial; clean = !pkg_hash_guarded(t, &h) || h == pk->chash;   // memory gone: keep the texture it has
+                pk->csub = g_sub_serial;
+                int trk = (now == pk->seen && pk->tracked) ? 1 : nvn_dirty_tracked(t->mem, t->L.size);
+                if (trk && (now == pk->seen || !nvn_dirty_since(t->mem, t->L.size, pk->stamp))) {
+                    pk->seen = now; pk->tracked = 1; clean = 1;
+                } else {
+                    uint64_t st = trk ? nvn_dirty_now() : 0;
+                    if (trk) nvn_dirty_protect(t->mem, t->L.size);
+                    clean = !pkg_hash_guarded(t, &h) || h == pk->chash;   // memory gone: keep the texture it has
+                    if (clean && trk && !nvn_dirty_since(t->mem, t->L.size, st)) { pk->stamp = st; pk->seen = st; pk->tracked = 1; }
+                    else pk->tracked = trk;
+                }
             } else {
             /* TOTK: once per submission, as for the small hashed ones: the contents are those of the submit call (the rule
                of the uniform snapshot). Re-checking on every use, whenever any game thread had written any page since,
@@ -7301,7 +7328,7 @@ static void *tex_mtl_p(const tex_t *ct) {
         pk->seen = pk->stamp; g_pkg_uploads++; if (dirtycheck()) pk->hash = full_hash(t->mem, t->L.size); UI_PACK_UPLOADED(pk, t)
         serial_put(t->serial, pk);
         pk->owned = gpu_owned(t->serial);   // after it is in the table: a later mark finds it there (pkg_owned_locked)
-        if ((pk->hashed = pkg_hashed(t))) { if (!pkg_hash_guarded(t, &pk->chash)) pk->chash = 0; pk->csub = g_sub_serial; }
+        if ((pk->hashed = pkg_hashed(t))) { if (!pkg_hash_guarded(t, &pk->chash)) pk->chash = 0; pk->csub = g_sub_serial; pk->tracked = nvn_dirty_tracked(t->mem, t->L.size); }
         if (serial_is_dead(t->serial)) dead_put_note(t); BOTW_PKG_RENDER_ALIAS(pk, t)
         return (__bridge void *)pk->tex;
     }
@@ -9392,10 +9419,10 @@ static int totk_fast_math_mode(void) {
     static int m = -1;
     if (m < 0) {
         const char *e = getenv("TOTK_FAST_MATH");
-#if defined(GAME_FEFW) && !TARGET_OS_IPHONE
-        m = e ? atoi(e) : 2;   // FEFW Mac: fragment/compute fast math, vertex shaders keep safe math
+#if (defined(GAME_FEFW) || defined(GAME_CP77)) && !TARGET_OS_IPHONE
+        m = e ? atoi(e) : 2;   // Mac: fragment/compute fast math, vertex shaders keep safe math
 #else
-        m = e ? atoi(e) : 0;   // CP77: default safe math until A/B verified; TOTK_FAST_MATH=2 tests fragment/compute fast math
+        m = e ? atoi(e) : 0;
 #endif
         if (m == 1) MLOG("【实验】TOTK_FAST_MATH=1：全部着色器用快速数学");
         else if (m == 2 && e) MLOG("TOTK_FAST_MATH=2：片元/计算着色器用快速数学，顶点保持安全数学");
@@ -15535,7 +15562,9 @@ static void raw_write_capture(NvShader *sh,int stage,const uint64_t *slots,int r
 typedef struct { __strong id<MTLBuffer> buffer; uint64_t reg,ser,dirty,sub,revision,memory,frame; uint64_t *cpu_mask,*hash_mask,*dead_mask,*trans_mask; int base,n,kind,tt,pf,partial;
     uint64_t *valid_mask;   /* entries checked under the generation tuple above: a draw whose proved demand set lies inside it needs no revalidation (2026-11-08) */
     uint64_t cover_epoch;   /* bumped whenever valid_mask starts over (new slot, tuple change); it only grows in between, so a bitmap once inside it stays inside (pool_memo_ent cover) */ } oot_pool_snapshot;
-static oot_pool_snapshot g_descriptor_pools[16];static unsigned g_descriptor_pool_next;
+#define OOT_DESC_POOL_SLOTS 64
+static oot_pool_snapshot g_descriptor_pools[OOT_DESC_POOL_SLOTS];static unsigned g_descriptor_pool_next;
+static uint64_t g_descriptor_pool_drop_gen[OOT_DESC_POOL_SLOTS];static uint8_t g_descriptor_pool_has_dead[OOT_DESC_POOL_SLOTS];
 static uint64_t g_descriptor_pool_hits,g_descriptor_pool_misses,g_descriptor_pool_scanned,g_descriptor_pool_splits,g_descriptor_pool_need_hits;
 static uint64_t g_descriptor_pool_type_skips,g_descriptor_pool_uncreated_skips;
 static int descriptor_pool_type_filter(void) {
@@ -15632,8 +15661,25 @@ static int descriptor_pool_matches(const oot_pool_snapshot *p,const nvn_rbind *b
 static int descriptor_pool_valid(const oot_pool_snapshot *p) {
     return p->reg==g_reg_gen&&p->ser==g_ser_gen&&(descriptor_pool_once()||p->dirty==nvn_dirty_now())&&p->sub==g_sub_serial&&p->revision==g_descriptor_revision&&p->memory==atomic_load_explicit(&g_pool_gen,memory_order_acquire);
 }
+/* Pool additions (mtl_pool_add -> g_pool_gen) cannot invalidate resolved entries;
+   when g_pool_drop_gen is unchanged, a demand set disjoint from dead_mask stays valid. */
+static int descriptor_pool_valid_for_need(const oot_pool_snapshot *p,const uint64_t *need,const pool_need_hint *h,size_t words) {
+    if(p->reg!=g_reg_gen||p->ser!=g_ser_gen||!(descriptor_pool_once()||p->dirty==nvn_dirty_now())||p->sub!=g_sub_serial||p->revision!=g_descriptor_revision)return 0;
+    if(p->memory==atomic_load_explicit(&g_pool_gen,memory_order_acquire))return 1;
+    if(!need||p->kind==NVN_RB_SAMPP)return 0;
+    int idx=(int)(p-g_descriptor_pools);
+    if(g_descriptor_pool_drop_gen[idx]!=atomic_load_explicit(&g_pool_drop_gen,memory_order_acquire))return 0;
+    if(!g_descriptor_pool_has_dead[idx])return 1;
+    if(!p->dead_mask)return 0;
+    if(h&&h->nnz>=0){
+        for(int k=0;k<h->nnz;k++){size_t w=h->w[k];if(w<words&&(need[w]&p->dead_mask[w]))return 0;}
+        return 1;
+    }
+    for(size_t w=0;w<words;w++)if(need[w]&p->dead_mask[w])return 0;
+    return 1;
+}
 static int descriptor_pool_ready(const nvn_rbind *b) {
-    for(int i=0;i<16;i++)if(descriptor_pool_matches(&g_descriptor_pools[i],b)&&descriptor_pool_valid(&g_descriptor_pools[i]))return 1;
+    for(int i=0;i<OOT_DESC_POOL_SLOTS;i++)if(descriptor_pool_matches(&g_descriptor_pools[i],b)&&descriptor_pool_valid(&g_descriptor_pools[i]))return 1;
     return 0;
 }
 static int shader_uses_pool(NvShader *sh) {
@@ -15650,34 +15696,36 @@ static uint64_t descriptor_pool_gpu_need(const nvn_rbind *binding,const uint64_t
 static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64_t *need,pool_need_hint *h) {
     int samp=binding->kind==NVN_RB_SAMPP,base=0,n=descriptor_pool_table_n(binding,&base);
     oot_pool_snapshot *slot=NULL;
-    for(int i=0;i<16;i++)if(descriptor_pool_matches(&g_descriptor_pools[i],binding)){
+    for(int i=0;i<OOT_DESC_POOL_SLOTS;i++)if(descriptor_pool_matches(&g_descriptor_pools[i],binding)){
         slot=&g_descriptor_pools[i];if(!need&&!slot->partial&&descriptor_pool_valid(slot)){g_descriptor_pool_hits++;return slot->buffer.gpuAddress;}break;
     }
     /* A proved demand set whose entries were all checked under the slot's current generation tuple (nothing about
        textures, pools, serials or dirty pages changed since) reads the same table: skip the per-draw revalidation.
        Time Profiler 2026-11-08: that revalidation was 1.05 ms of a 19 ms frame on the replay threads. */
-    if(need&&slot&&slot->valid_mask&&descriptor_pool_valid(slot)){
+    if(need&&slot&&slot->valid_mask){
         size_t words=((size_t)n+63)/64;
-        if(h&&h->cover_slot==slot&&h->cover_epoch==slot->cover_epoch){
-            if(pool_memo_check_on()){int covered=1;for(size_t w=0;covered&&w<words;w++)if(need[w]&~slot->valid_mask[w])covered=0;if(!covered)g_descriptor_pool_cover_bad++;}
-            g_descriptor_pool_need_hits++;g_descriptor_pool_cover_hits++;return slot->buffer.gpuAddress;
+        if(descriptor_pool_valid_for_need(slot,need,h,words)){
+            if(h&&h->cover_slot==slot&&h->cover_epoch==slot->cover_epoch){
+                if(pool_memo_check_on()){int covered=1;for(size_t w=0;covered&&w<words;w++)if(need[w]&~slot->valid_mask[w])covered=0;if(!covered)g_descriptor_pool_cover_bad++;}
+                g_descriptor_pool_need_hits++;g_descriptor_pool_cover_hits++;return slot->buffer.gpuAddress;
+            }
+            int covered=1;
+            if(h&&h->nnz>=0){   // only the words the proof set (word 0 is always among them)
+                for(int k=0;covered&&k<h->nnz;k++){size_t w=h->w[k];if(w>=words||(need[w]&~slot->valid_mask[w]))covered=0;}
+                if(covered&&pool_memo_check_on()){for(size_t w=0;covered&&w<words;w++)if(need[w]&~slot->valid_mask[w])covered=0;if(!covered)g_descriptor_pool_cover_bad++;}
+            } else for(size_t w=0;covered&&w<words;w++)if(need[w]&~slot->valid_mask[w])covered=0;
+            if(covered){g_descriptor_pool_need_hits++;if(h){h->cover_slot=slot;h->cover_epoch=slot->cover_epoch;}return slot->buffer.gpuAddress;}
         }
-        int covered=1;
-        if(h&&h->nnz>=0){   // only the words the proof set (word 0 is always among them)
-            for(int k=0;covered&&k<h->nnz;k++){size_t w=h->w[k];if(w>=words||(need[w]&~slot->valid_mask[w]))covered=0;}
-            if(covered&&pool_memo_check_on()){for(size_t w=0;covered&&w<words;w++)if(need[w]&~slot->valid_mask[w])covered=0;if(!covered)g_descriptor_pool_cover_bad++;}
-        } else for(size_t w=0;covered&&w<words;w++)if(need[w]&~slot->valid_mask[w])covered=0;
-        if(covered){g_descriptor_pool_need_hits++;if(h){h->cover_slot=slot;h->cover_epoch=slot->cover_epoch;}return slot->buffer.gpuAddress;}
     }
     int replace=slot==NULL;
     if(replace){
-        for(int i=0;i<16;i++){
+        for(int i=0;i<OOT_DESC_POOL_SLOTS;i++){
             oot_pool_snapshot *cand=&g_descriptor_pools[i];
             if(cand->buffer&&cand->base==base&&cand->kind==binding->kind&&cand->tt==binding->dtt&&cand->pf==binding->dpf){slot=cand;break;}
         }
-        if(!slot)slot=&g_descriptor_pools[g_descriptor_pool_next++%16];
+        if(!slot)slot=&g_descriptor_pools[g_descriptor_pool_next++%OOT_DESC_POOL_SLOTS];
     }
-    uint64_t reg=g_reg_gen,ser=g_ser_gen,dirty=nvn_dirty_now(),revision=g_descriptor_revision,memory=atomic_load_explicit(&g_pool_gen,memory_order_acquire);
+    uint64_t reg=g_reg_gen,ser=g_ser_gen,dirty=nvn_dirty_now(),revision=g_descriptor_revision,memory=atomic_load_explicit(&g_pool_gen,memory_order_acquire),drop_gen=atomic_load_explicit(&g_pool_drop_gen,memory_order_acquire);
     uint64_t storage_revision=atomic_load_explicit(&g_storage_revision,memory_order_acquire);
     size_t words=((size_t)n+63)/64;
     uint64_t *dead_mask=replace?calloc(words,sizeof *dead_mask):slot->dead_mask;
@@ -15732,7 +15780,7 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
         }
         pthread_mutex_unlock(&g_smu);
         uint64_t cur_frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
-        int need_cpu = (slot->dirty != dirty) || (slot->frame != cur_frame) || (!descriptor_pool_once() && slot->sub != g_sub_serial);
+        int need_cpu = (slot->frame != cur_frame && slot->dirty != dirty) || (!descriptor_pool_once() && (slot->dirty != dirty || slot->sub != g_sub_serial));
         int need_hash = !need_cpu && (slot->sub != g_sub_serial);
         for(size_t w=0;!samp&&w<words;w++){
             if(g_upstream_negative!=3&&(slot->memory!=memory||slot->ser!=ser))changed[w]|=dead_mask[w];
@@ -15828,11 +15876,20 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
     descriptor_profile_pool(&dp,full,checked,buffer!=nil,0,atomic_load(&g_ser_gen),g_descriptor_revision,g_sub_serial);
     /* The validated mask: entries checked under the generation tuple stored below. A tuple change (or a new slot) starts
        it over; a complete or incremental pass (no demand set) leaves the whole table current. */
-    { int same=!replace&&slot->reg==reg&&slot->ser==ser&&slot->dirty==dirty&&slot->sub==g_sub_serial&&slot->revision==revision&&slot->memory==memory;
+    { int idx=(int)(slot-g_descriptor_pools);
+      int add_only=!replace&&!samp&&g_descriptor_pool_drop_gen[idx]==drop_gen;
+      int same=!replace&&slot->reg==reg&&slot->ser==ser&&slot->dirty==dirty&&slot->sub==g_sub_serial&&slot->revision==revision&&(slot->memory==memory||add_only);
       if(replace){free(slot->valid_mask);slot->valid_mask=calloc(words,sizeof *slot->valid_mask);if(!slot->valid_mask)MDIE("descriptor pool validated mask");slot->cover_epoch++;}
       else if(!same){memset(slot->valid_mask,0,words*sizeof *slot->valid_mask);slot->cover_epoch++;}
+      else if(slot->memory!=memory&&add_only&&g_descriptor_pool_has_dead[idx]){
+          int cleared=0;
+          for(size_t w=0;w<words;w++)if(slot->valid_mask[w]&dead_mask[w]){slot->valid_mask[w]&=~dead_mask[w];cleared=1;}
+          if(cleared)slot->cover_epoch++;
+      }
       if(need)for(size_t w=0;w<words;w++)slot->valid_mask[w]|=changed[w];
-      else{for(size_t w=0;w<words;w++)slot->valid_mask[w]=UINT64_MAX;if(n%64)slot->valid_mask[words-1]=(UINT64_C(1)<<(n%64))-1;} }
+      else{for(size_t w=0;w<words;w++)slot->valid_mask[w]=UINT64_MAX;if(n%64)slot->valid_mask[words-1]=(UINT64_C(1)<<(n%64))-1;}
+      uint8_t has_dead=0;for(size_t w=0;w<words;w++)if(dead_mask[w]){has_dead=1;break;}
+      g_descriptor_pool_drop_gen[idx]=drop_gen;g_descriptor_pool_has_dead[idx]=has_dead; }
     if(h&&need){h->cover_slot=slot;h->cover_epoch=slot->cover_epoch;}   // the mask now holds this bitmap (changed ⊇ need)
     slot->reg=reg;slot->ser=ser;slot->dirty=dirty;slot->sub=g_sub_serial;slot->frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
     slot->partial=need!=NULL;slot->revision=revision;slot->memory=memory;slot->cpu_mask=cpu_mask;slot->hash_mask=hash_mask;slot->dead_mask=dead_mask;slot->trans_mask=trans_mask;slot->base=base;slot->n=n;slot->kind=binding->kind;slot->tt=binding->dtt;slot->pf=binding->dpf;
@@ -16296,7 +16353,72 @@ static id<MTLBuffer> g_imgpool_buf[128];   // ((dtt&15)*4 + (dpf&3))*2 + rw
 static uint64_t g_imgpool_gpu[128];
 static uint64_t g_imgpool_gen[128];        // 注册表代号（g_reg_gen）
 static uint64_t g_imgpool_ser[128];        // 序列号代号（g_ser_gen）
+static uint64_t g_imgpool_rev[128], g_imgpool_pgen[128];
 static int g_imgpool_base[128], g_imgpool_n[128];
+static uint64_t *g_imgpool_sers[128];
+static pool_drop_rng *g_imgpool_mems[128];
+static uint8_t *g_imgpool_in[128];
+static int g_imgpool_nsers[128], g_imgpool_capsers[128], g_imgpool_in_n[128], g_imgpool_in_cap[128];
+static uint64_t g_imgpool_hits, g_imgpool_inc_hits, g_imgpool_rebuilds, g_imgpool_miss_rev, g_imgpool_miss_ser, g_imgpool_miss_pg, g_imgpool_last_f;
+static int img_pool_drop_clean(int slot, uint64_t old_seq, uint64_t new_seq) {
+    if (old_seq == new_seq) return 1;
+    if (new_seq - old_seq >= POOL_DROP_LOG) return 0;
+    const pool_drop_rng *mems = g_imgpool_mems[slot];
+    int ns = g_imgpool_nsers[slot];
+    for (uint64_t q = old_seq + 1; q <= new_seq; q++) {
+        pool_drop_rng d = g_pool_drop_log[q % POOL_DROP_LOG];
+        if (d.hi <= d.lo) continue;
+        for (int i = 0; i < ns; i++) {
+            if (mems[i].lo < d.hi && mems[i].hi > d.lo) return 0;
+        }
+    }
+    return 1;
+}
+static int img_pool_track_eligible(const treg_t *r, int dtt, int rw) {
+    if (!r->ok || !r->t.serial) return 0;
+#ifdef GAME_CP77
+    if (fmt_compressed(r->t.d.format) || fmt_depth(r->t.d.format)) return 0;
+    int tgt = r->v.set_target ? r->v.target : r->t.d.target;
+    MTLTextureType have = tgt == NVN_TEXTURE_TARGET_BUFFER ? MTLTextureTypeTextureBuffer : ttype(tgt, MTLTextureType2D);
+    if ((int)have != dtt) return 0;
+    if (rw && !(r->t.d.flags & NVN_TEXTURE_FLAGS_IMAGE) &&
+        (r->t.d.samples > 1 || (r->t.d.flags & NVN_TEXTURE_FLAGS_VIDEO_DECODE)))
+        return 0;
+    return 1;
+#else
+    if (rw && !(r->t.d.flags & NVN_TEXTURE_FLAGS_IMAGE)) return 0;
+    if (dtt == MTLTextureTypeTextureBuffer && r->t.d.target != 10 && !(r->has_v && r->v.set_target)) return 0;
+    return 1;
+#endif
+}
+static int img_pool_rev_clean(int slot, uint64_t old_rev, uint64_t new_rev, int base, int n, int dtt, int rw) {
+    if (old_rev == new_rev) return 1;
+    if (!old_rev || new_rev - old_rev >= DESCRIPTOR_CHANGE_N) return 0;
+    const uint8_t *in_b = g_imgpool_in[slot];
+    int in_n = g_imgpool_in_n[slot];
+    for (uint64_t r = old_rev + 1; r <= new_rev; r++) {
+        int tid = g_descriptor_changes[r % DESCRIPTOR_CHANGE_N];
+        if (tid < base || tid >= base + n) continue;
+        int idx = tid - base;
+        if (in_b && idx < in_n && (in_b[idx >> 3] & (1u << (idx & 7)))) return 0;
+        if (img_pool_track_eligible(&g_treg[tid], dtt, rw)) return 0;
+    }
+    return 1;
+}
+static int img_pool_sers_clean(int slot, uint64_t old_sg, uint64_t new_sg) {
+    if (old_sg == new_sg) return 1;
+    if (!old_sg || new_sg - old_sg >= SER_CHG_N) return 0;
+    if (atomic_load_explicit(&g_ser_last_all, memory_order_relaxed) > old_sg) return 0;
+    const uint64_t *sers = g_imgpool_sers[slot];
+    int ns = g_imgpool_nsers[slot];
+    for (int i = 0; i < ns; i++) {
+        uint64_t s = sers[i];
+        if (atomic_load_explicit(&g_ser_last[ser_last_slot(s)], memory_order_relaxed) > old_sg &&
+            !ser_unaffected(old_sg, new_sg, s))
+            return 0;
+    }
+    return 1;
+}
 #ifdef GAME_CP77
 /* CP77: Ampere shader translation writes raw bit patterns (e.g. as_type<float>(1u) = 1.4e-45f for indirect dispatch
    grid y/z in deferred lighting classifier 3c76ceba0a6f522f) through texture_buffer<float, access::write> (dpf=0)
@@ -16331,7 +16453,7 @@ static uint64_t cp77_img_pf_fit(id<MTLTexture> t, int dpf, uint64_t orig_rid) {
     if (!v && t.textureType == MTLTextureTypeTextureBuffer && t.buffer) {
         MTLTextureUsage vu = (dpf == 0) ? (t.usage & ~MTLTextureUsageShaderAtomic) : t.usage;
         MTLTextureDescriptor *td = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:want width:t.width resourceOptions:t.buffer.resourceOptions usage:vu];
-        v = [t.buffer newTextureWithDescriptor:td offset:t.bufferOffset bytesPerRow:0];
+        v = [t.buffer newTextureWithDescriptor:td offset:t.bufferOffset bytesPerRow:t.bufferBytesPerRow];
     }
     if (!v) return orig_rid;
     res_add(v);
@@ -16343,6 +16465,8 @@ static uint64_t img_pool_gpu(const nvn_rbind *b,const nvn_rbind *shbinds,int nb,
     // st 仅日志；调用方持 registry 锁 | caller holds the registry lock
     uint64_t rg=atomic_load_explicit(&g_reg_gen,memory_order_acquire);
     uint64_t sg=atomic_load_explicit(&g_ser_gen,memory_order_acquire);
+    uint64_t rev=g_descriptor_revision;
+    uint64_t pg=atomic_load_explicit(&g_pool_drop_seq,memory_order_acquire);
     int dtt=b->dtt&15,dpf=b->dpf&3,rw=b->rw?1:0;
     int slot=(dtt*4+dpf)*2+rw;
     int base=S.tex_base, n=S.tex_pool_n-base;
@@ -16351,8 +16475,20 @@ static uint64_t img_pool_gpu(const nvn_rbind *b,const nvn_rbind *shbinds,int nb,
     if(n>max_reg)n=max_reg;
     if(n<1)n=1;
     if(n>1048576)n=1048576;
-    if(g_imgpool_buf[slot]&&g_imgpool_gen[slot]==rg&&g_imgpool_ser[slot]==sg&&g_imgpool_base[slot]==base&&g_imgpool_n[slot]==n)
-        return g_imgpool_gpu[slot];
+    int exact_hit = (g_imgpool_gen[slot]==rg&&g_imgpool_ser[slot]==sg);
+    if(g_imgpool_buf[slot]&&g_imgpool_base[slot]==base&&g_imgpool_n[slot]==n){
+        if(exact_hit){g_imgpool_hits++;return g_imgpool_gpu[slot];}
+        if(img_pool_drop_clean(slot,g_imgpool_pgen[slot],pg)){
+            int rc=img_pool_rev_clean(slot,g_imgpool_rev[slot],rev,base,n,dtt,rw);
+            if(rc){
+                int sc=img_pool_sers_clean(slot,g_imgpool_ser[slot],sg);
+                if(sc){g_imgpool_inc_hits++;g_imgpool_gen[slot]=rg;g_imgpool_ser[slot]=sg;g_imgpool_rev[slot]=rev;g_imgpool_pgen[slot]=pg;return g_imgpool_gpu[slot];}
+                else g_imgpool_miss_ser++;
+            } else g_imgpool_miss_rev++;
+        } else g_imgpool_miss_pg++;
+    }
+    g_imgpool_rebuilds++;
+    {uint64_t f=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);if(f>=g_imgpool_last_f+300){g_imgpool_last_f=f;MLOG("[img-pool] hit=%llu inc-hit=%llu rebuild=%llu miss-rev=%llu miss-ser=%llu miss-pg=%llu",(unsigned long long)g_imgpool_hits,(unsigned long long)g_imgpool_inc_hits,(unsigned long long)g_imgpool_rebuilds,(unsigned long long)g_imgpool_miss_rev,(unsigned long long)g_imgpool_miss_ser,(unsigned long long)g_imgpool_miss_pg);}}
     size_t bytes=IMG_POOL_HEAD+8*((size_t)n+1);
     id<MTLBuffer> buf=table_buffer_take(bytes);
     if(!buf){static int warned;if(warned++<2)MLOG("image pool: no memory for %zu bytes; falling back to the write sink",bytes);
@@ -16377,13 +16513,16 @@ static uint64_t img_pool_gpu(const nvn_rbind *b,const nvn_rbind *shbinds,int nb,
         if(have!=(MTLTextureType)b->dtt)continue;
         // 像素类粗筛：块压缩 / 深度格式不进图像池（NVN 图像语义） | compressed / depth formats stay out (NVN image semantics)
         if(fmt_compressed(r->t.d.format)||fmt_depth(r->t.d.format))continue;
-        void *view=NULL;uint64_t rid=b->rw?image_fast_rid(id_,&view):tex_fast_rid(id_,&view);g_dead_src=DEAD_SRC_BIND;
+        void *view=NULL;g_dead_src=DEAD_SRC_POOL_WHOLE;uint64_t rid=b->rw?image_fast_rid(id_,&view):tex_fast_rid(id_,&view);g_dead_src=DEAD_SRC_BIND;
         if(!view||!rid)continue;
         id<MTLTexture> t=(__bridge id<MTLTexture>)view;
         if(b->rw&&!(t.usage&MTLTextureUsageShaderWrite)){
             if(nw_log<12){nw_log++;MLOG("image pool no-ShaderWrite id=%d ser=%llu %lux%lu pf=%lu nvn_fmt=%#x flags=%#x usage=%#lx",id_,(unsigned long long)r->t.serial,(unsigned long)t.width,(unsigned long)t.height,(unsigned long)t.pixelFormat,r->t.d.format,r->t.d.flags,(unsigned long)t.usage);}
             no_write++;continue;
         }
+#ifdef GAME_CP77
+        rid = cp77_img_pf_fit(t, dpf, rid);
+#endif
         e[i]=rid;
         real++;
     }
@@ -16392,7 +16531,40 @@ static uint64_t img_pool_gpu(const nvn_rbind *b,const nvn_rbind *shbinds,int nb,
     g_imgpool_buf[slot]=buf;g_imgpool_gpu[slot]=buf.gpuAddress;
     g_imgpool_gen[slot]=atomic_load_explicit(&g_reg_gen,memory_order_acquire);
     g_imgpool_ser[slot]=atomic_load_explicit(&g_ser_gen,memory_order_acquire);
+    g_imgpool_rev[slot]=g_descriptor_revision;
+    g_imgpool_pgen[slot]=atomic_load_explicit(&g_pool_drop_seq,memory_order_acquire);
     g_imgpool_base[slot]=base;g_imgpool_n[slot]=n;
+    {
+        int bbytes=(n+7)>>3;
+        if(bbytes>g_imgpool_in_cap[slot]){
+            free(g_imgpool_in[slot]);
+            g_imgpool_in[slot]=calloc(1,(size_t)bbytes);
+            g_imgpool_in_cap[slot]=g_imgpool_in[slot]?bbytes:0;
+        } else if(g_imgpool_in[slot]){
+            memset(g_imgpool_in[slot],0,(size_t)bbytes);
+        }
+        g_imgpool_in_n[slot]=g_imgpool_in[slot]?n:0;
+        uint8_t *in_b=g_imgpool_in[slot];
+        int ns=0;
+        for(int i=0;i<n;i++){
+            const treg_t *r=&g_treg[base+i];
+            if(!img_pool_track_eligible(r, dtt, rw))continue;
+            if(in_b)in_b[i>>3]|=(uint8_t)(1u<<(i&7));
+            if(ns==g_imgpool_capsers[slot]){
+                int nc=g_imgpool_capsers[slot]?g_imgpool_capsers[slot]*2:256;
+                g_imgpool_sers[slot]=realloc(g_imgpool_sers[slot],(size_t)nc*sizeof(uint64_t));
+                g_imgpool_mems[slot]=realloc(g_imgpool_mems[slot],(size_t)nc*sizeof(pool_drop_rng));
+                g_imgpool_capsers[slot]=nc;
+            }
+            if(g_imgpool_sers[slot]&&g_imgpool_mems[slot]){
+                uintptr_t mlo=(uintptr_t)r->t.mem;
+                uintptr_t mhi=mlo&&r->t.L.size?mlo+(uintptr_t)r->t.L.size:mlo;
+                g_imgpool_mems[slot][ns]=(pool_drop_rng){mlo,mhi};
+                g_imgpool_sers[slot][ns++]=r->t.serial;
+            }
+        }
+        g_imgpool_nsers[slot]=ns;
+    }
     static int logged;if(logged++<12)MLOG("image pool (type %d class %d %s base=%d): %d IDs, %d resolved, %d skipped(no-ShaderWrite)",b->dtt,b->dpf,b->rw?"rw":"ro",base,n,real,no_write);
     (void)shbinds;(void)nb;(void)st;
     return buf.gpuAddress;
@@ -18392,6 +18564,7 @@ static void sdx_walk(const uint8_t *p, int depth) {
                 }
                 break; }
             case OP_COPY_T2T: { const p_copy_t2t *c = a; if (c->src) sdx_ev_add((sdx_ev){seq, 0, c->src->serial, p, 0, 0, SDX_NEED, 0, 0, 3}); if (c->dst) sdx_ev_add((sdx_ev){seq, 0, c->dst->serial, p, 0, 0, SDX_NEED, 0, 0, 3}); break; }
+            case OP_DLSS: { const p_dlss *c = a; for (int k = 0; k < DLSS_TEXTURES; k++) if (c->tex[k]) sdx_ev_add((sdx_ev){seq, 0, c->tex[k]->serial, p, 0, 0, SDX_NEED, 0, 0, 3}); break; }
             case OP_COPY_T2B: case OP_COPY_B2T: { const p_copy_b2t *c = a; if (c->tex) sdx_ev_add((sdx_ev){seq, 0, c->tex->serial, p, 0, 0, SDX_NEED, 0, 0, 3}); break; }
             case OP_CLEAR_TEX: { const p_clear_tex *c = a; if (c->tex) sdx_ev_add((sdx_ev){seq, 0, c->tex->serial, p, 0, 0, SDX_NEED, 0, 0, 4}); break; }
             default: break;
@@ -18527,7 +18700,7 @@ static void hoist_try(void) {
     for (int guard = 0; guard < 200000; guard++) {
         op_hdr h; memcpy(&h, p, sizeof h); const void *a = p + 8;
         switch (h.op) {
-            case OP_END: case OP_CALL: case OP_COPY_T2T: case OP_COPY_B2T: case OP_COPY_T2B: case OP_CLEAR_TEX: case OP_DISPATCH: case OP_WAIT_EVENT: return;
+            case OP_END: case OP_CALL: case OP_COPY_T2T: case OP_COPY_B2T: case OP_COPY_T2B: case OP_CLEAR_TEX: case OP_DISPATCH: case OP_DLSS: case OP_WAIT_EVENT: return;
             case OP_JUMP: { const uint8_t *t; memcpy(&t, a, 8); p = t; continue; }
             case OP_DRAW: case OP_DRAW_IDX: if (in_grp) return; break;
             case OP_SCISSOR: sc = *(const p_scissor *)a; has_sc = 1; break;
@@ -18879,7 +19052,7 @@ static int defer_chain_pre(void) {
             case OP_END: { const uint8_t *nx = defer_cont(&ci); if (!nx) return 0; p = nx; continue; }
             case OP_JUMP: memcpy(&p, a, 8); continue;
             case OP_CALL: case OP_WAIT_EVENT: case OP_SIGNAL_EVENT: case OP_FENCE_SYNC: case OP_REPORT_COUNTER: case OP_UPDATE_UB: case OP_CLEAR_BUF:
-            case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_DISPATCH: return 0;
+            case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_DISPATCH: case OP_DLSS: return 0;
             case OP_DRAW: case OP_DRAW_IDX: if (!seg && ++draws > 63) return 0; break;
             case OP_SET_RT: { const p_set_rt *r = a;
                 if (rt_same(r, &R.rt)) { if (seg) return 1; break; }
@@ -19000,7 +19173,7 @@ static void defer_try(const p_draw *dw, const p_draw_idx *di) {
                 for (int k = 0; k < g_defer.nreads && !bad; k++) if (h_ser(g_defer.p_reads[k]) == ds_) bad = 1;
                 if (g_defer.nreads > 512) bad = 1;
                 if (bad) { g_defer.reason = 3; g_defer.reason_op = h.op; goto fail; } break; }
-            case OP_REPORT_COUNTER: case OP_UPDATE_UB: case OP_CLEAR_BUF: case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_CLEAR_TEX: case OP_DISPATCH: g_defer.reason = 3; g_defer.reason_op = h.op; goto fail;
+            case OP_REPORT_COUNTER: case OP_UPDATE_UB: case OP_CLEAR_BUF: case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_CLEAR_TEX: case OP_DISPATCH: case OP_DLSS: g_defer.reason = 3; g_defer.reason_op = h.op; goto fail;
             case OP_CLEAR_COLOR: { const p_clear_color *c = a; if (!p_end) { g_defer.reason = 16; goto fail; }   // P 续段里的清除：不推迟 | A clear inside P's continuation segment: do not defer
                 if (c->index >= 0 && c->index < scan_rt.n && (defer_rt_hits_reads(&scan_rt, c->index) || (scan_rt.color[c->index] && defer_rt_hits_reads(&g_defer.p_rt, c->index)))) { g_defer.reason = 5; goto fail; } break; }
             case OP_CLEAR_DS: if (!p_end) { g_defer.reason = 16; goto fail; }
@@ -19017,7 +19190,7 @@ static void defer_try(const p_draw *dw, const p_draw_idx *di) {
                         if (he.op == OP_JUMP) { memcpy(&e, e + 8, 8); continue; }
                         if (he.op == OP_END) { const uint8_t *nx = defer_cont(&ec); if (!nx) break; e = nx; continue; }
                         if (he.op == OP_SET_RT) { empty = 1; break; }
-                        if (he.op == OP_DRAW || he.op == OP_DRAW_IDX || he.op == OP_CLEAR_COLOR || he.op == OP_CLEAR_DS || he.op == OP_CALL || he.op == OP_DISPATCH || he.op == OP_CLEAR_TEX || he.op == OP_COPY_T2T || he.op == OP_COPY_B2T || he.op == OP_COPY_T2B) break;
+                        if (he.op == OP_DRAW || he.op == OP_DRAW_IDX || he.op == OP_CLEAR_COLOR || he.op == OP_CLEAR_DS || he.op == OP_CALL || he.op == OP_DISPATCH || he.op == OP_CLEAR_TEX || he.op == OP_COPY_T2T || he.op == OP_COPY_B2T || he.op == OP_COPY_T2B || he.op == OP_DLSS) break;
                         e += he.size; }
                     if (empty) break; }
                 if (!shared) break; if (!p_has_draw || !defer_q_superset(r) || (g_defer.chain && !rt_same(r, &g_defer.p_rt))) { g_defer.reason = 6; goto fail; } q = r; qop = p; goto q_found; }   // the chain: Q has exactly P's targets
@@ -19102,7 +19275,7 @@ static void fuse_try(void) {
     for (int guard = 0; guard < 200000 && !r2; guard++) {
         if (!fz_next(&cur, &p, &h, &a)) return;
         switch (h.op) {
-            case OP_COPY_T2T: case OP_COPY_B2T: case OP_COPY_T2B: case OP_CLEAR_TEX: case OP_DISPATCH:
+            case OP_COPY_T2T: case OP_COPY_B2T: case OP_COPY_T2B: case OP_CLEAR_TEX: case OP_DISPATCH: case OP_DLSS:
             case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_UPDATE_UB: case OP_CLEAR_BUF: case OP_COPY_B2B: return;
             case OP_SCISSOR: sc = *(const p_scissor *)a; has_sc = 1; break;
             case OP_SET_RT: {
@@ -19124,7 +19297,7 @@ static void fuse_try(void) {
     for (int guard = 0; guard < 200000; guard++) {
         if (h.op == OP_DRAW || h.op == OP_DRAW_IDX) break;
         switch (h.op) {
-            case OP_COPY_T2T: case OP_COPY_B2T: case OP_COPY_T2B: case OP_CLEAR_TEX: case OP_DISPATCH: case OP_SET_RT: case OP_UPDATE_UB: case OP_CLEAR_BUF: case OP_COPY_B2B: return;
+            case OP_COPY_T2T: case OP_COPY_B2T: case OP_COPY_T2B: case OP_CLEAR_TEX: case OP_DISPATCH: case OP_DLSS: case OP_SET_RT: case OP_UPDATE_UB: case OP_CLEAR_BUF: case OP_COPY_B2B: return;
             case OP_SCISSOR: sc = *(const p_scissor *)a; has_sc = 1; break;
             case OP_RENDER_ENABLE: if (!((const p_flag *)a)->value) return; break;   // TOTK: conditional clears (see cond_eval)
             case OP_RENDER_COND: if (!cond_eval(a, p)) return; break;
@@ -21718,7 +21891,7 @@ static int clears_wait_for_draw(const uint8_t *next, const p_set_rt *r, int *sto
         switch (h.op) {
             case OP_DRAW: case OP_DRAW_IDX: return 1;
             case OP_SET_RT: if (!rt_same(r, (const p_set_rt *)a)) return 0; break;   // the same targets once more: keep looking
-            case OP_DISPATCH: case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_CLEAR_BUF:
+            case OP_DISPATCH: case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX: case OP_CLEAR_BUF: case OP_DLSS:
             case OP_WAIT_EVENT: case OP_SIGNAL_EVENT: case OP_FENCE_SYNC: return 0;
             default: break;   // state and bindings, further clears (they join the pending set), barriers and uniform updates (nothing drawn yet)
         }
@@ -23688,6 +23861,429 @@ static void copy_t2t(const p_copy_t2t *c) {
     }
 }
 
+// ---------- NVN2 DLSS -> MetalFX Temporal Scaler ----------
+enum { DLSS_F_DEPTH_INVERTED = 1 << 3, DLSS_F_AUTO_EXPOSURE = 1 << 6 };
+enum { DLSS_KEEP = 12 };
+typedef struct {
+    uint64_t net, used;
+    id<MTL4FXTemporalScaler> sc;
+    id<MTLTexture> inputs[DLSS_TEXTURES];
+    NSUInteger key[10];
+    float lo, hi;
+    int fresh, mask, cur, staged;
+} dlss_scaler;
+static dlss_scaler g_dlss[DLSS_KEEP];
+static uint64_t g_dlss_use;
+static id<MTL4Compiler> g_dlss_comp;
+static pthread_mutex_t g_dlss_retire_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t *g_dlss_retire;
+static size_t g_dlss_retire_n, g_dlss_retire_cap;
+static _Atomic size_t g_dlss_retire_pending;
+
+static void dlss_scaler_drop(dlss_scaler *e) {
+    if (e->sc) defer_obj_release(e->sc);
+    e->sc = nil;
+    for (int k = 0; k < DLSS_TEXTURES; k++) {
+        if (e->inputs[k]) defer_obj_release(e->inputs[k]);
+        e->inputs[k] = nil;
+    }
+    e->staged = 0;
+}
+void mtl_dlss_forget(uint64_t serial) {
+    if (!serial) return;
+    pthread_mutex_lock(&g_dlss_retire_mu);
+    if (g_dlss_retire_n == g_dlss_retire_cap) {
+        size_t ncap = g_dlss_retire_cap ? g_dlss_retire_cap * 2 : 16;
+        uint64_t *p = realloc(g_dlss_retire, ncap * sizeof *p);
+        if (!p) { pthread_mutex_unlock(&g_dlss_retire_mu); return; }
+        g_dlss_retire = p; g_dlss_retire_cap = ncap;
+    }
+    g_dlss_retire[g_dlss_retire_n++] = serial;
+    atomic_store_explicit(&g_dlss_retire_pending, g_dlss_retire_n, memory_order_release);
+    pthread_mutex_unlock(&g_dlss_retire_mu);
+}
+static void dlss_retire_drain(void) {
+    if (!atomic_load_explicit(&g_dlss_retire_pending, memory_order_acquire)) return;
+    for (;;) {
+        uint64_t batch[16]; size_t n = 0;
+        pthread_mutex_lock(&g_dlss_retire_mu);
+        n = g_dlss_retire_n < 16 ? g_dlss_retire_n : 16;
+        if (n) {
+            memcpy(batch, g_dlss_retire, n * sizeof *batch);
+            g_dlss_retire_n -= n;
+            if (g_dlss_retire_n) memmove(g_dlss_retire, g_dlss_retire + n, g_dlss_retire_n * sizeof *batch);
+        }
+        atomic_store_explicit(&g_dlss_retire_pending, g_dlss_retire_n, memory_order_release);
+        pthread_mutex_unlock(&g_dlss_retire_mu);
+        if (!n) break;
+        for (size_t k = 0; k < n; k++) for (int i = 0; i < DLSS_KEEP; i++) {
+            if (g_dlss[i].net != batch[k]) continue;
+            dlss_scaler_drop(&g_dlss[i]);
+            g_dlss[i].net = 0; g_dlss[i].used = 0; g_dlss[i].lo = g_dlss[i].hi = 0;
+            g_dlss[i].fresh = g_dlss[i].mask = g_dlss[i].cur = 0;
+            memset(g_dlss[i].key, 0, sizeof g_dlss[i].key);
+        }
+    }
+}
+static int dlss_pf_has_alpha(MTLPixelFormat pf) {
+    switch ((int)pf) {
+        case 10: case 11: case 12: case 13: case 14: case 20: case 22: case 23: case 24: case 25: case 53: case 54: case 55:
+        case 30: case 31: case 32: case 33: case 34: case 60: case 62: case 63: case 64: case 65: case 103: case 104: case 105:
+        case 40: case 92: case 93: return 0;
+        default: return 1;
+    }
+}
+static id<MTL4ArgumentTable> g_dlss_alpha_at;
+static id<MTLSamplerState> g_dlss_alpha_samp;
+static id<MTLRenderPipelineState> dlss_alpha_pso(MTLPixelFormat pf) {
+    static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *cache;
+    static id<MTLFunction> vf, ff; static int failed;
+    if (failed) return nil;
+    if (!cache) {
+        static const char *src =
+            "#include <metal_stdlib>\nusing namespace metal;\n"
+            "struct V { float4 p [[position]]; };\n"
+            "vertex V vs(uint id [[vertex_id]]) { float2 uv = float2((id << 1) & 2, id & 2); V o; o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
+            "fragment float4 fsa(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 *p [[buffer(0)]]) {\n"
+            "  float2 st = p[0].xy + (in.p.xy - p[1].xy) * p[0].zw; st = clamp(st, p[2].xy, p[2].zw);\n"
+            "  return float4(0, 0, 0, t.sample(s, st / p[1].zw, level(0)).a); }\n";
+        NSError *e = nil; id<MTLLibrary> lib = mtl_counted_library(g_dev, @(src), nil, &e);
+        vf = lib ? [lib newFunctionWithName:@"vs"] : nil; ff = lib ? [lib newFunctionWithName:@"fsa"] : nil;
+        MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new];
+        ad.maxTextureBindCount = 1; ad.maxSamplerStateBindCount = 1; ad.maxBufferBindCount = 1;
+        g_dlss_alpha_at = [g_dev newArgumentTableWithDescriptor:ad error:&e];
+        MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+        sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
+        sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        sd.supportArgumentBuffers = YES;
+        g_dlss_alpha_samp = [g_dev newSamplerStateWithDescriptor:sd];
+        if (!vf || !ff || !g_dlss_alpha_at || !g_dlss_alpha_samp) {
+            failed = 1; RED_ONCE(181, "DLSS: alpha-preserving pass failed: %s", e ? e.localizedDescription.UTF8String : "init"); return nil;
+        }
+        cache = [NSMutableDictionary dictionary];
+    }
+    id<MTLRenderPipelineState> ps = cache[@(pf)];
+    if (!ps) {
+        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+        pd.vertexFunction = vf; pd.fragmentFunction = ff;
+        pd.colorAttachments[0].pixelFormat = pf; pd.colorAttachments[0].writeMask = MTLColorWriteMaskAlpha;
+        NSError *e = nil; ps = mtl_counted_render(g_dev, pd, &e);
+        if (!ps) { RED_ONCE(182, "DLSS: alpha-only pipeline failed for format %lu: %s", (unsigned long)pf, e ? e.localizedDescription.UTF8String : "pso"); return nil; }
+        cache[@(pf)] = ps;
+    }
+    return ps;
+}
+static int dlss_can_stage(const p_dlss *c, id<MTLTexture> col, id<MTLTexture> dep, id<MTLTexture> mot, id<MTLTexture> bias,
+                          NSUInteger iw, NSUInteger ih, NSUInteger w, NSUInteger h) {
+    if (iw > w || ih > h) return 0;
+    const id<MTLTexture> inputs[DLSS_TEXTURES] = {col, nil, mot, dep, bias, nil};
+    for (int k = 0; k < DLSS_TEXTURES; k++) {
+        id<MTLTexture> t = inputs[k];
+        if (!t) continue;
+        int x = c->base[k][0], y = c->base[k][1];
+        if (t.textureType != MTLTextureType2D || t.sampleCount != 1 || t2t_fmt_block(t.pixelFormat) ||
+            x < 0 || y < 0 || (NSUInteger)x + iw > t.width || (NSUInteger)y + ih > t.height) return 0;
+    }
+    return 1;
+}
+static dlss_scaler *dlss_scaler_for(const p_dlss *c, id<MTLTexture> col, id<MTLTexture> dep, id<MTLTexture> mot, id<MTLTexture> out, id<MTLTexture> bias, NSUInteger iw, NSUInteger ih) {
+    dlss_retire_drain();
+    NSUInteger bw = MIN(col.width, MIN(dep.width, mot.width)), bh = MIN(col.height, MIN(dep.height, mot.height));
+    if (bias) { bw = MIN(bw, bias.width); bh = MIN(bh, bias.height); }
+    NSUInteger key[10] = {col.pixelFormat, dep.pixelFormat, mot.pixelFormat, out.pixelFormat, bias ? bias.pixelFormat : 0, bw, bh, out.width, out.height, c->flags};
+    float s_lo = MIN((float)out.width / (float)iw, (float)out.height / (float)ih);
+    float s_hi = MAX((float)out.width / (float)iw, (float)out.height / (float)ih);
+    dlss_scaler *prev = NULL;
+    for (int i = 0; i < DLSS_KEEP; i++)
+        if (g_dlss[i].net == c->net && g_dlss[i].net && g_dlss[i].cur) { prev = &g_dlss[i]; break; }
+    const int same_output = prev && !memcmp(prev->key, key, 5 * sizeof(*key)) &&
+        prev->key[7] == key[7] && prev->key[8] == key[8] && prev->key[9] == key[9];
+    const int staged = same_output && (prev->staged || prev->key[5] != bw || prev->key[6] != bh) &&
+        dlss_can_stage(c, col, dep, mot, bias, iw, ih, out.width, out.height);
+    if (staged) { key[5] = bw = out.width; key[6] = bh = out.height; }
+    dlss_scaler *e = NULL, *spare = NULL;
+    for (int i = 0; i < DLSS_KEEP; i++) {
+        dlss_scaler *s = &g_dlss[i];
+        if (s->net == c->net && s->net && !memcmp(s->key, key, sizeof key)) { e = s; break; }
+        if (!spare || (spare->net && (!s->net || s->used < spare->used))) spare = s;
+    }
+    if (!e) { e = spare; if (e == prev) prev = NULL; e->net = c->net; dlss_scaler_drop(e); memset(e->key, 0, sizeof e->key); e->cur = 0; }
+    if (e != prev) { if (prev) prev->cur = 0; e->cur = 1; e->fresh = 1; }
+    e->used = ++g_dlss_use;
+    if (!memcmp(e->key, key, sizeof key) && (!e->sc || (s_lo >= e->lo && s_hi <= e->hi))) {
+        e->staged = staged;
+        return e->sc ? e : NULL;
+    }
+    memcpy(e->key, key, sizeof key); dlss_scaler_drop(e); e->fresh = 1; e->staged = staged;
+    NSError *err = nil;
+    if (!g_dlss_comp) g_dlss_comp = [g_dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&err];
+    e->lo = MIN(s_lo, MAX(MIN((float)out.width / (float)bw, (float)out.height / (float)bh), [MTLFXTemporalScalerDescriptor supportedInputContentMinScaleForDevice:g_dev]));
+    e->hi = MAX(s_hi, [MTLFXTemporalScalerDescriptor supportedInputContentMaxScaleForDevice:g_dev]);
+    MTLFXTemporalScalerDescriptor *d = [MTLFXTemporalScalerDescriptor new];
+    d.colorTextureFormat = col.pixelFormat; d.depthTextureFormat = dep.pixelFormat; d.motionTextureFormat = mot.pixelFormat; d.outputTextureFormat = out.pixelFormat;
+    d.inputWidth = bw; d.inputHeight = bh; d.outputWidth = out.width; d.outputHeight = out.height;
+    d.autoExposureEnabled = (c->flags & DLSS_F_AUTO_EXPOSURE) != 0;
+    d.requiresSynchronousInitialization = YES;
+    d.inputContentPropertiesEnabled = YES; d.inputContentMinScale = e->lo; d.inputContentMaxScale = e->hi;
+    const int fx = g_dlss_comp && [MTLFXTemporalScalerDescriptor supportsMetal4FX:g_dev];
+    e->mask = bias != nil;
+    if (bias) { d.reactiveMaskTextureEnabled = YES; d.reactiveMaskTextureFormat = bias.pixelFormat; }
+    e->sc = fx ? [d newTemporalScalerWithDevice:g_dev compiler:g_dlss_comp] : nil;
+    if (fx && !e->sc && bias) {
+        MLOG("【红】DLSS: MetalFX makes no temporal scaler with reactive mask format %lu; bias mask dropped", (unsigned long)bias.pixelFormat);
+        d.reactiveMaskTextureEnabled = NO; e->mask = 0;
+        e->sc = [d newTemporalScalerWithDevice:g_dev compiler:g_dlss_comp];
+    }
+    if (!e->sc) MLOG("【红】DLSS: MetalFX makes no temporal scaler for colour %lu depth %lu mot %lu out %lu %lux%lu (%.2f-%.2f) -> %lux%lu; using bilinear fallback",
+                     (unsigned long)col.pixelFormat, (unsigned long)dep.pixelFormat, (unsigned long)mot.pixelFormat, (unsigned long)out.pixelFormat,
+                     (unsigned long)bw, (unsigned long)bh, e->lo, e->hi, (unsigned long)out.width, (unsigned long)out.height);
+    else MLOG("DLSS: MetalFX temporal scaler %lux%lu (scale %.2f-%.2f, first content %lux%lu) -> %lux%lu, fmt %lu/%lu/%lu->%lu, mask %lu",
+              (unsigned long)bw, (unsigned long)bh, e->lo, e->hi, (unsigned long)iw, (unsigned long)ih, (unsigned long)out.width, (unsigned long)out.height,
+              (unsigned long)col.pixelFormat, (unsigned long)dep.pixelFormat, (unsigned long)mot.pixelFormat, (unsigned long)out.pixelFormat,
+              e->mask ? (unsigned long)bias.pixelFormat : 0ul);
+    return e->sc ? e : NULL;
+}
+static int dlss_stage_inputs(dlss_scaler *e, p_dlss *a, __strong id<MTLTexture> *src, NSUInteger iw, NSUInteger ih) {
+    id<MTL4FXTemporalScaler> sc = e->sc;
+    MTLTextureUsage mask_usage = 0;
+    if (e->mask) {
+        if (@available(macOS 27.0, iOS 27.0, *)) mask_usage = sc.reactiveMaskTextureUsage;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        else mask_usage = sc.reactiveTextureUsage;
+#pragma clang diagnostic pop
+    }
+    const MTLTextureUsage usage[DLSS_TEXTURES] = {
+        sc.colorTextureUsage | MTLTextureUsageShaderRead, 0, sc.motionTextureUsage, sc.depthTextureUsage, mask_usage, 0,
+    };
+    const int copy_slots[4] = {DLSS_COLOR, DLSS_DEPTH, DLSS_MOTION, DLSS_BIAS};
+    for (int qi = 0; qi < 4; qi++) {
+        int k = copy_slots[qi];
+        id<MTLTexture> t = src[k];
+        if (!t || (k == DLSS_BIAS && !e->mask) || e->inputs[k] ||
+            (t.width == sc.inputWidth && t.height == sc.inputHeight)) continue;
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:t.pixelFormat
+            width:sc.inputWidth height:sc.inputHeight mipmapped:NO];
+        desc.storageMode = MTLStorageModePrivate;
+        desc.usage = usage[k];
+        e->inputs[k] = [g_dev newTextureWithDescriptor:desc];
+        if (!e->inputs[k]) return 0;
+        res_add(e->inputs[k]);
+    }
+    for (int qi = 0; qi < 4; qi++) {
+        int k = copy_slots[qi];
+        id<MTLTexture> t = src[k];
+        if (!t || (k == DLSS_BIAS && !e->mask) || (t.width == sc.inputWidth && t.height == sc.inputHeight)) continue;
+        enc_b_copy_texture(blit(), t, 0, 0, MTLOriginMake((NSUInteger)a->base[k][0], (NSUInteger)a->base[k][1], 0),
+            MTLSizeMake(iw, ih, 1), e->inputs[k], 0, 0, MTLOriginMake(0, 0, 0));
+        src[k] = e->inputs[k];
+        a->base[k][0] = a->base[k][1] = 0;
+    }
+    return 1;
+}
+static void mfx_order(id<MTL4CommandBuffer> cb) {
+    static id<MTLBuffer> words; static dispatch_once_t once;
+    dispatch_once(&once, ^{ words = [g_dev newBufferWithLength:32 options:MTLResourceStorageModePrivate]; words.label = @"MetalFX order words"; res_add(words); res_commit(); });
+    id<MTL4ComputeCommandEncoder> ce = [cb computeCommandEncoder];
+    [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageBlit visibilityOptions:bar_vis()];
+    [ce copyFromBuffer:words sourceOffset:0 toBuffer:words destinationOffset:8 size:4];
+    [ce barrierAfterStages:MTLStageBlit beforeQueueStages:MTLStageAll visibilityOptions:bar_vis()];
+    [ce endEncoding];
+}
+static int dlss_queue_encode(void (^encode)(id<MTL4CommandBuffer>)) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("DM_NVN_DLSS_QUEUE"); on = e ? atoi(e) != 0 : 1; }
+    if (!on || !g_cb || g_enc || g_rt_merged || g_frz_on || tbdr_on() || pt_active()) return 0;
+    static id<MTL4CommandQueue> queue;
+    static id<MTLSharedEvent> event;
+    static MTLSharedEventListener *listener;
+    static uint64_t value;
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        MTL4CommandQueueDescriptor *desc = [MTL4CommandQueueDescriptor new];
+        desc.label = @"NVN temporal MetalFX";
+        NSError *error = nil;
+        queue = [g_dev newMTL4CommandQueueWithDescriptor:desc error:&error];
+        event = [g_dev newSharedEvent];
+        listener = [MTLSharedEventListener new];
+        if (queue && event && listener) {
+            [queue addResidencySet:g_res];
+            MLOG("DLSS: temporal MetalFX on a dedicated queue");
+        } else {
+            queue = nil;
+            MLOG("DLSS: dedicated queue unavailable (%s), using graphics queue", error ? error.localizedDescription.UTF8String : "event allocation");
+        }
+    }
+    if (!queue || !event || !listener) return 0;
+    // Commit current g_cb work on g_q4 so its outputs are visible before the dedicated MetalFX queue runs.
+    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    mtl_sub_split();
+    const uint64_t ready = ++value, done = ++value;
+    static id<MTL4CommandAllocator> allocators[4];
+    static uint64_t retired[4];
+    unsigned slot = (unsigned)(ready / 2) % 4;
+    id<MTL4CommandAllocator> allocator = allocators[slot];
+    if (!allocator || retired[slot] > event.signaledValue) {
+        allocator = [g_dev newCommandAllocatorWithDescriptor:[MTL4CommandAllocatorDescriptor new] error:nil];
+        if (!allocator) MDIE("DLSS: could not allocate commands for dedicated MetalFX queue");
+        allocators[slot] = allocator;
+    } else {
+        [allocator reset];
+    }
+    retired[slot] = done;
+    id<MTL4CommandBuffer> cb = [g_dev newCommandBuffer];
+    if (!cb) MDIE("DLSS: could not create command buffer for dedicated MetalFX queue");
+    [cb beginCommandBufferWithAllocator:allocator];
+    mfx_order(cb);
+    encode(cb);
+    [cb endCommandBuffer];
+    MTL4CommitOptions *opts = [MTL4CommitOptions new];
+    [opts addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+        (void)allocator;
+        if (!feedback.error) return;
+        MLOG("【红】DLSS: dedicated MetalFX queue execution error: %s", feedback.error.description.UTF8String);
+        atomic_store(&g_last_commit_error, 1);
+        gpu_hang_guard(feedback.error);
+        [event notifyListener:listener atValue:ready block:^(id<MTLSharedEvent> ev, uint64_t current) {
+            if (current < done && ev.signaledValue < done) ev.signaledValue = done;
+        }];
+    }];
+    [g_q4 signalEvent:event value:ready];
+    [queue waitForEvent:event value:ready];
+    id<MTL4CommandBuffer> buffers[] = {cb};
+    [queue commit:buffers count:1 options:opts];
+    [queue signalEvent:event value:done];
+    [g_q4 waitForEvent:event value:done];
+    return 1;
+}
+static void dlss_eval(const p_dlss *c) {
+    rp_flush();
+    blit_close();
+    upd_flush();
+    if (c->tex[DLSS_OUTPUT]) zskip_del(c->tex[DLSS_OUTPUT]->serial);
+    for (int k = 0; k < DLSS_TEXTURES; k++) if (c->tex[k]) tex_whole(c->tex[k], "dlss");
+    id<MTLTexture> col = c->tex[DLSS_COLOR] ? tex_mtl(c->tex[DLSS_COLOR]) : nil;
+    id<MTLTexture> dep = c->tex[DLSS_DEPTH] ? tex_mtl(c->tex[DLSS_DEPTH]) : nil;
+    id<MTLTexture> mot = c->tex[DLSS_MOTION] ? tex_mtl(c->tex[DLSS_MOTION]) : nil;
+    id<MTLTexture> out = c->tex[DLSS_OUTPUT] ? tex_mtl(c->tex[DLSS_OUTPUT]) : nil;
+    id<MTLTexture> bias = c->tex[DLSS_BIAS] ? tex_mtl(c->tex[DLSS_BIAS]) : nil;
+    id<MTLTexture> expo = c->tex[DLSS_EXPOSURE] ? tex_mtl(c->tex[DLSS_EXPOSURE]) : nil;
+    if (!col || !out) { static int once; if (!once++) MLOG("【红】DLSS evaluated without %s", col ? "an output" : "an input colour"); return; }
+    NSUInteger iw = c->iw > 0 ? (NSUInteger)c->iw : col.width, ih = c->ih > 0 ? (NSUInteger)c->ih : col.height;
+    {
+        static uint64_t last_log_f; static NSUInteger last_iw, last_ih;
+        uint64_t cf = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+        if (iw != last_iw || ih != last_ih || cf >= last_log_f + 300) {
+            last_iw = iw; last_ih = ih; last_log_f = cf;
+            MLOG("[dlss-eval] frame=%llu content=%lux%lu -> out=%lux%lu tex_col=%lux%lu reset=%d",
+                 (unsigned long long)cf, (unsigned long)iw, (unsigned long)ih,
+                 (unsigned long)out.width, (unsigned long)out.height,
+                 (unsigned long)col.width, (unsigned long)col.height, c->reset ? 1 : 0);
+        }
+    }
+    if (bias && (c->base[DLSS_BIAS][0] < 0 || c->base[DLSS_BIAS][1] < 0 ||
+        (NSUInteger)c->base[DLSS_BIAS][0] + iw > bias.width || (NSUInteger)c->base[DLSS_BIAS][1] + ih > bias.height)) {
+        static int once;
+        if (!once++) MLOG("【红】DLSS: bias mask %lux%lu too small for %lux%lu at %d,%d; ignored",
+                          (unsigned long)bias.width, (unsigned long)bias.height, (unsigned long)iw, (unsigned long)ih,
+                          c->base[DLSS_BIAS][0], c->base[DLSS_BIAS][1]);
+        bias = nil;
+    }
+    static int bilinear = -1;
+    if (bilinear < 0) { const char *be = getenv("DM_NVN_DLSS_BILINEAR"); bilinear = be && atoi(be); if (bilinear) MLOG("DM_NVN_DLSS_BILINEAR=1: DLSS drawn bilinear"); }
+    dlss_scaler *e = dep && mot && !bilinear ? dlss_scaler_for(c, col, dep, mot, out, bias, iw, ih) : NULL;
+    int keep_alpha = dlss_pf_has_alpha(out.pixelFormat);
+    id<MTLRenderPipelineState> alpha_ps = e && keep_alpha ? dlss_alpha_pso(out.pixelFormat) : nil;
+    if (e && keep_alpha && !alpha_ps) e = NULL;
+    p_dlss a = *c;
+    if (e && e->staged) {
+        id<MTLTexture> inputs[DLSS_TEXTURES] = {col, nil, mot, dep, bias, nil};
+        if (dlss_stage_inputs(e, &a, inputs, iw, ih)) {
+            col = inputs[DLSS_COLOR]; dep = inputs[DLSS_DEPTH]; mot = inputs[DLSS_MOTION]; bias = inputs[DLSS_BIAS];
+        } else {
+            static int once; if (!once++) MLOG("【红】DLSS: staged temporal inputs failed; bilinear fallback");
+            e = NULL;
+        }
+    }
+    if (!e) {
+        NVNcopyRegion sr = {c->base[DLSS_COLOR][0], c->base[DLSS_COLOR][1], 0, (int)iw, (int)ih, 1};
+        NVNcopyRegion dr = {c->base[DLSS_OUTPUT][0], c->base[DLSS_OUTPUT][1], 0, (int)out.width, (int)out.height, 1};
+        if (!copy_t2t_draw(c->tex[DLSS_OUTPUT], col, out, 0, 0, 0, 0, &sr, &dr, 1)) {
+            static int once; if (!once++) MLOG("【红】DLSS: bilinear fallback failed for fmt %lu -> %lu", (unsigned long)col.pixelFormat, (unsigned long)out.pixelFormat);
+        }
+        return;
+    }
+    id<MTL4FXTemporalScaler> sc = e->sc;
+    MTLTextureUsage col_use = sc.colorTextureUsage | (keep_alpha ? MTLTextureUsageShaderRead : 0);
+    MTLTextureUsage out_use = sc.outputTextureUsage | (keep_alpha ? MTLTextureUsageRenderTarget : 0);
+    if ((col.usage & col_use) != col_use) col = tex_upgrade_usage(c->tex[DLSS_COLOR], col, col.pixelFormat, col_use);
+    if ((dep.usage & sc.depthTextureUsage) != sc.depthTextureUsage) dep = tex_upgrade_usage(c->tex[DLSS_DEPTH], dep, dep.pixelFormat, sc.depthTextureUsage);
+    if ((mot.usage & sc.motionTextureUsage) != sc.motionTextureUsage) mot = tex_upgrade_usage(c->tex[DLSS_MOTION], mot, mot.pixelFormat, sc.motionTextureUsage);
+    if ((out.usage & out_use) != out_use) out = tex_upgrade_usage(c->tex[DLSS_OUTPUT], out, out.pixelFormat, out_use);
+    if (!e->mask) bias = nil;
+    if (bias) {
+        MTLTextureUsage u;
+        if (@available(macOS 27.0, iOS 27.0, *)) u = sc.reactiveMaskTextureUsage;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        else u = sc.reactiveTextureUsage;
+#pragma clang diagnostic pop
+        if ((bias.usage & u) != u) bias = tex_upgrade_usage(c->tex[DLSS_BIAS], bias, bias.pixelFormat, u);
+    }
+    blit_close();
+    const int reset = c->reset || e->fresh; e->fresh = 0;
+    id<MTLBuffer> alpha_pb = nil; size_t alpha_po = 0; NSUInteger ow = sc.outputWidth, oh = sc.outputHeight;
+    if (keep_alpha) {
+        int sx = a.base[DLSS_COLOR][0], sy = a.base[DLSS_COLOR][1], dx = a.base[DLSS_OUTPUT][0], dy = a.base[DLSS_OUTPUT][1];
+        if (sx < 0 || sy < 0 || dx < 0 || dy < 0 || (NSUInteger)sx + iw > col.width || (NSUInteger)sy + ih > col.height || (NSUInteger)dx + ow > out.width || (NSUInteger)dy + oh > out.height) {
+            keep_alpha = 0;
+        } else {
+            alpha_po = arena_alloc(48, &alpha_pb);
+            float *p = (float *)((uint8_t *)alpha_pb.contents + alpha_po);
+            p[0] = sx; p[1] = sy; p[2] = (float)iw / ow; p[3] = (float)ih / oh;
+            p[4] = dx; p[5] = dy; p[6] = col.width; p[7] = col.height;
+            p[8] = sx + 0.5f; p[9] = sy + 0.5f; p[10] = sx + iw - 0.5f; p[11] = sy + ih - 0.5f;
+        }
+    }
+    res_commit();
+    void (^encode_scaler)(id<MTL4CommandBuffer>) = ^(id<MTL4CommandBuffer> cb) {
+        sc.colorTexture = col; sc.depthTexture = dep; sc.motionTexture = mot; sc.outputTexture = out; sc.exposureTexture = expo; sc.reactiveMaskTexture = bias;
+        sc.inputContentWidth = iw; sc.inputContentHeight = ih;
+        if (@available(macOS 27.0, iOS 27.0, *)) {
+            sc.colorContentOffsetX = (NSUInteger)a.base[DLSS_COLOR][0]; sc.colorContentOffsetY = (NSUInteger)a.base[DLSS_COLOR][1];
+            sc.depthContentOffsetX = (NSUInteger)a.base[DLSS_DEPTH][0]; sc.depthContentOffsetY = (NSUInteger)a.base[DLSS_DEPTH][1];
+            sc.motionContentOffsetX = (NSUInteger)a.base[DLSS_MOTION][0]; sc.motionContentOffsetY = (NSUInteger)a.base[DLSS_MOTION][1];
+            if (bias) { sc.reactiveMaskContentOffsetX = (NSUInteger)a.base[DLSS_BIAS][0]; sc.reactiveMaskContentOffsetY = (NSUInteger)a.base[DLSS_BIAS][1]; }
+            sc.outputOffsetX = (NSUInteger)a.base[DLSS_OUTPUT][0]; sc.outputOffsetY = (NSUInteger)a.base[DLSS_OUTPUT][1];
+        }
+        sc.motionVectorScaleX = a.mv[0]; sc.motionVectorScaleY = a.mv[1];
+        sc.jitterOffsetX = a.jitter[0]; sc.jitterOffsetY = a.jitter[1];
+        sc.preExposure = a.pre_exposure;
+        sc.depthReversed = (a.flags & DLSS_F_DEPTH_INVERTED) != 0;
+        sc.reset = reset;
+        [sc encodeToCommandBuffer:cb];
+        if (keep_alpha) {
+            MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+            rp.colorAttachments[0].texture = out; rp.colorAttachments[0].loadAction = MTLLoadActionLoad; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTL4RenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+            [en barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:bar_vis()];
+            [en setArgumentTable:g_dlss_alpha_at atStages:MTLRenderStageFragment];
+            [g_dlss_alpha_at setTexture:col.gpuResourceID atIndex:0]; [g_dlss_alpha_at setSamplerState:g_dlss_alpha_samp.gpuResourceID atIndex:0];
+            [g_dlss_alpha_at setAddress:alpha_pb.gpuAddress + alpha_po atIndex:0];
+            [en setViewport:(MTLViewport){a.base[DLSS_OUTPUT][0], a.base[DLSS_OUTPUT][1], ow, oh, 0, 1}];
+            [en setScissorRect:(MTLScissorRect){(NSUInteger)a.base[DLSS_OUTPUT][0], (NSUInteger)a.base[DLSS_OUTPUT][1], ow, oh}];
+            [en setRenderPipelineState:alpha_ps]; [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; m4_end(en);
+        }
+    };
+    if (!dlss_queue_encode(encode_scaler)) {
+        mfx_order(g_cb);
+        encode_scaler(g_cb);
+    }
+    gpu_owned_mark(c->tex[DLSS_OUTPUT]->serial);
+    args_dirty_all(); g_pso_dirty = g_dss_dirty = 1;
+}
+
 // GPU：用给定值清贴图区域（原先误列为空操作，初始化调 5 次；Metal 私有贴图初值未定义，游戏依赖清出的初值）。
 // 整级整面、四通道全写 → 每个层 / 深度切片开一个只清不画的通道（硬件按贴图格式换算清除值，含整数、深度）；
 // 视图换格式：在该格式的视图上清；部分区域、部分通道、压缩 / 预排布贴图（无渲染目标用途）：报红待实现
@@ -23949,7 +24545,7 @@ static void rt_set_rt(const p_set_rt *r, int win) {   // 每条设目标（全�
 }
 static int rt_op(unsigned op) {   // 外推帧里非设目标的操作：返回 1 = 不执行 | Non-set-target operations in an extrapolated frame: returns 1 = not executed
     if (g_frz_state == 2 && g_rt_ovr == 1 && op == OP_CLEAR_COLOR) return 1;   // 区域后处理各趟不清：区域外是平移拷进来的上一帧结果 | The region post-processing passes do not clear: outside the region is the previous frame's result copied in with a shift
-    if (g_rt.skipall && (op == OP_DRAW || op == OP_DRAW_IDX || op == OP_CLEAR_COLOR || op == OP_CLEAR_DS || op == OP_COPY_T2T || op == OP_CLEAR_TEX || op == OP_DISPATCH)) return 1;
+    if (g_rt.skipall && (op == OP_DRAW || op == OP_DRAW_IDX || op == OP_CLEAR_COLOR || op == OP_CLEAR_DS || op == OP_COPY_T2T || op == OP_CLEAR_TEX || op == OP_DISPATCH || op == OP_DLSS)) return 1;
     if (op == OP_DRAW || op == OP_DRAW_IDX) {
         if (g_frz_state == 2 && !g_rt.cam_checked) {   // 外推帧的第一个绘制（界面模板趟，阴影 / 预渲染之前）：核本帧相机，跳变就整帧改全画 | First draw of an extrapolated frame (UI stencil pass, before shadows / prepass): check this frame's camera, and on a jump switch the whole frame to fully drawn
             g_rt.cam_checked = 1; const p_bind_buf *u = &S.ubo[0][3]; void *mb; uint64_t mo; const uint8_t *base; int ok = 0;
@@ -24020,7 +24616,7 @@ static int frz_op(unsigned op, const void *a) {   // 返回 1 = 这条操作不�
     }
     if (rt_want() && g_frz_phase != 2) return rt_op(op);
     if (g_frz_drop) return op == OP_DRAW || op == OP_DRAW_IDX;
-    if (g_frz_state == 2 && g_frz_phase == 1) return op == OP_CLEAR_COLOR || op == OP_CLEAR_DS || op == OP_DRAW || op == OP_DRAW_IDX || op == OP_COPY_T2T || op == OP_CLEAR_TEX || op == OP_DISPATCH;
+    if (g_frz_state == 2 && g_frz_phase == 1) return op == OP_CLEAR_COLOR || op == OP_CLEAR_DS || op == OP_DRAW || op == OP_DRAW_IDX || op == OP_COPY_T2T || op == OP_CLEAR_TEX || op == OP_DISPATCH || op == OP_DLSS;
     return 0;
 }
 
@@ -24286,6 +24882,7 @@ static void mtl_exec_list(const uint8_t *p) {
             case OP_COPY_B2T: copy_b2t(a); break;
             case OP_COPY_T2B: copy_t2b(a); break;
             case OP_COPY_T2T: copy_t2t(a); break;
+            case OP_DLSS: dlss_eval(a); break;
             case OP_CLEAR_TEX: clear_tex(a); break;
             case OP_DISPATCH: dispatch(a); break;
             case OP_SET_TEX_POOL: { const dpool_t *tp = ((const p_set_pool *)a)->pool; extern int nvn_tex_pool_base(const void *pool);   // hle_nvn.c: IDs past this pool's part of the table read 0
@@ -27093,7 +27690,7 @@ static int probe_descriptor_pool_epoch(void) {
             if(step==1){nvn_dirty_protect(mem,size);uint64_t before=nvn_dirty_now();dm_guest_write_prepare(mem,size);memset(mem,173,size);if(nvn_dirty_now()==before)MDIE("descriptor epoch fixture did not change dirty generation");checked++;}
             uint64_t before=g_descriptor_pool_scanned;prepare_shader_pools(sh);
             registry_lock();uint64_t gpu=descriptor_pool_gpu(&sh->rf.b[0]);registry_unlock();
-            if(step==0){first_gpu=gpu;for(int i=0;i<16;i++)if(descriptor_pool_matches(&g_descriptor_pools[i],&sh->rf.b[0]))first=g_descriptor_pools[i].buffer;}
+            if(step==0){first_gpu=gpu;for(int i=0;i<OOT_DESC_POOL_SLOTS;i++)if(descriptor_pool_matches(&g_descriptor_pools[i],&sh->rf.b[0]))first=g_descriptor_pools[i].buffer;}
             if(step==1&&mode&&tex_check_once()&&g_descriptor_pool_scanned!=before)MDIE("descriptor epoch rechecked unchanged submission");
             if(step==1&&once&&gpu!=first_gpu)MDIE("descriptor epoch replaced table inside submission");
             if(step==2&&getenv("OOT_POOL_PROBE_STALE"))gpu=first_gpu;
@@ -27180,7 +27777,7 @@ int mtl_probe_storage_view(void) {
             if(same!=table||!g_enc||g_stat_pass!=pass)MDIE("unrelated serial changed the physical descriptor table or split its pass");checked++;
         }
         registry_lock();id<MTLBuffer> old_table=nil;
-        for(int pi=0;pi<16;pi++)if(descriptor_pool_matches(&g_descriptor_pools[pi],&pool_shader->rf.b[0])){old_table=g_descriptor_pools[pi].buffer;break;}
+        for(int pi=0;pi<OOT_DESC_POOL_SLOTS;pi++)if(descriptor_pool_matches(&g_descriptor_pools[pi],&pool_shader->rf.b[0])){old_table=g_descriptor_pools[pi].buffer;break;}
         uint64_t old_id=((const uint64_t *)((const uint8_t *)old_table.contents+8))[1];
         view_t updated=g_treg[1].v;updated.set_swizzle=1;updated.swz[0]=4;updated.swz[1]=3;updated.swz[2]=2;updated.swz[3]=5;
         tex_t same_storage=g_treg[1].t;registry_unlock();mtl_reg_tex(1,&same_storage,&updated);prepare_shader_pools(pool_shader);

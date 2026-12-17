@@ -697,6 +697,32 @@ static void patch_oot_render_target_pool(Module *m) {
     fprintf(stderr, "[oot] render target pool %llu MiB (the game's own is 305 MiB; OOT_RT_POOL_MB)\n", (unsigned long long)(bytes >> 20));
 }
 #endif
+#if defined(GAME_CP77) && !TARGET_OS_IPHONE
+/* REDengine4's worker job-queue semaphore wait at main+0x1d10e0 initializes spin
+   count [x0, #0x40] at main+0x1d10b8 to 0x000fa000 (1,024,000 iterations) before
+   calling AcquireSemaphore. On our 6 virtual cores that burns ~15-20% of guest
+   CPU spinning without yield; CP77_SEM_SPIN (default 16; -1 keeps shipped). */
+static void patch_cp77_worker_spin(Module *m) {
+    const char *e = getenv("CP77_SEM_SPIN");
+    int spin = e && *e ? atoi(e) : 16;
+    if (spin < 0) return;
+    if (spin > 65535) spin = 65535;
+    const uint64_t init_site = 0x1d10b8, wait_site = 0x1d10e0;
+    if (wait_site + 4 > m->text_end) return;
+    uint32_t init_w[3], wait_w = 0;
+    memcpy(init_w, m->base + init_site, sizeof init_w);
+    memcpy(&wait_w, m->base + wait_site, sizeof wait_w);
+    if (init_w[0] != 0x52940008u || init_w[1] != 0x72a001e8u || init_w[2] != 0xb9004268u || wait_w != 0xb9404008u) {
+        fprintf(stderr, "[cp77] worker semaphore spin site differs (%#x/%#x/%#x, %#x); leaving unpatched\n",
+                init_w[0], init_w[1], init_w[2], wait_w);
+        return;
+    }
+    uint32_t mov = 0x52800008u | ((uint32_t)spin << 5);   /* mov w8, #spin */
+    memcpy(m->base + wait_site, &mov, 4);
+    fprintf(stderr, "[cp77] worker semaphore spin clamped %d -> %d iterations (main+%#llx; CP77_SEM_SPIN)\n",
+            0xfa000, spin, (unsigned long long)wait_site);
+}
+#endif
 #if !TARGET_OS_IPHONE
 /* A merged code mod (mod_edits_guard.h): the ranges its patches changed, read from the app before the game patches. */
 static void mod_edits_open(Module *m, ModEdits *me) {
@@ -757,6 +783,8 @@ void runtime_game_patches(Module *m) {
     if (getenv("TOTK_EXPORT_IOS")) export_oot_fixed_res_ios(m);   /* only when exporting for the phone */
 #elif defined(GAME_OOT)
     oot_ios_fixed_res(m);
+#elif defined(GAME_CP77) && !TARGET_OS_IPHONE
+    patch_cp77_worker_spin(m);
 #endif
 #if !TARGET_OS_IPHONE
     mod_edits_verify(m, &mod_edits);   /* before the exclusive-acquire pass, which changes the mod's ldxr too and keeps them */

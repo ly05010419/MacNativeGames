@@ -23,6 +23,9 @@
    - Raw GMEM 查找优化（4 GiB 拆分、同基址合并、2-entry 缓存）。
 3. **压低 CPU 调度与提交开销**：针对 `runtime_gate` / `core_take` / `_sigtramp` / 锁 `G` 热点做 A/B 调优，目标将 NVN 提交+出图 CPU 压至 `≤15 ms`。
 - **验收门**：站姿车库稳态 **≥30 FPS（p50 ≤33.3 ms）**，动态分辨率与 MetalFX 时域画面无重影/左上角黑块。
+- **阶段 2 实测结果（`stage2_default.log`，默认无性能覆盖变量）**：
+  - 过场 Bink 视频（`Morning, Night City!`）与车库均正常出图（修复 `img_pool_gpu` 缺少 `cp77_img_pf_fit` 与 `img_pool_track_eligible` 忽略无 `NVN_TEXTURE_FLAGS_IMAGE` 的 `R32Uint` 间接派发缓冲贴图导致的黑屏）。
+  - 流浪者车库 `AutoSave-0` 稳态（帧 6000–6900，连续 4 个 300 帧窗口）：整帧 **p50 `28.04–28.16 ms`（~35.5–35.7 FPS）** / **p95 `29.55–30.59 ms`**，**NVN 提交+出图 p50 `14.20–14.38 ms`**，GPU p50 `21.82–22.22 ms`，`等 GPU 0 次`，MetalFX 时域升采样 `768x432 -> 1536x864` 画面干净。
 
 ## 阶段 3：REDengine 4 离线全量着色器覆盖与管线预建
 

@@ -122,15 +122,16 @@ NVN_NOPROTO(nvnDlssNetworkBuilderGetTextureIDs, void, const void *b, int *ids) {
 NVN_NOPROTO(nvnDlssNetworkBuilderGetStorageSize, size_t, const void *b) {
     (void)b;
     cp77_note(E_NetBldGetStorageSize, "NetBldGetStorageSize", b, 0, __builtin_return_address(0), 0, 0);
-    return 0;
+    return 0x1000;
 }
-// 六个出参（NGX 次序：最佳宽高、最大宽高、最小宽高）。本宿主不做放大：六个都答输出分辨率。
+// 六个出参（NVN2 次序：最佳宽高、最小宽高、最大宽高；参见 nxnative hle_nvn.c NVN2 DLSS）。
 // 只有「六个都像客方 int 出参，且挤在同一小段内存里（max-min ≤ 256）」才全写 —— 上一轮首崩
 // （fault=0x17624512120）就是往寄存器残留值上写。实测 cp77 这六个指针是**降序**连续的栈槽
 // （0x…eaac, 0x…eaa8, …, 0x…ea98），所以不能假定升序；真正要防的是「有指针是野值」。
-NVN_NOPROTO(nvnDlssNetworkBuilderGetOptimalSettings, void, const void *b, int *ow, int *oh, int *xw, int *xh, int *nw, int *nh) {
+NVN_NOPROTO(nvnDlssNetworkBuilderGetOptimalSettings, uint64_t, const void *b, int *ow, int *oh, int *xw, int *xh, int *nw, int *nh) {
     int o[6];
-    cp77_dlss_optimal((int)cp77_get32(b, DLB_OUT_W), (int)cp77_get32(b, DLB_OUT_H), o);
+    int method = (int)cp77_get32(b, DLB_METHOD);
+    cp77_dlss_optimal_for((int)cp77_get32(b, DLB_OUT_W), (int)cp77_get32(b, DLB_OUT_H), method, o);
     int *out[6] = {ow, oh, xw, xh, nw, nh};
     int wrote = 0, cluster = 1;
     const char *lo = (const char *)out[0], *hi = (const char *)out[0];
@@ -144,12 +145,13 @@ NVN_NOPROTO(nvnDlssNetworkBuilderGetOptimalSettings, void, const void *b, int *o
         for (int i = 0; i < 6; i++) { *out[i] = o[i]; wrote++; }
     }
     if ((long)atomic_fetch_add(&g_cp77_cnt[E_NetBldGetOptimal], 1) < 4) {
-        LOG("[cp77-ns2] NetBldGetOptimalSettings 输出 %ux%u 方法 %u（档位比例 %.2f，本宿主不做放大）→ 六个出参 %d/%d 写了%s："
-            "最佳 %dx%d、最大 %dx%d、最小 %dx%d；指针 %p %p %p %p %p %p",
-            cp77_get32(b, DLB_OUT_W), cp77_get32(b, DLB_OUT_H), cp77_get32(b, DLB_METHOD), cp77_dlss_ratio((int)cp77_get32(b, DLB_METHOD)),
+        LOG("[cp77-ns2] NetBldGetOptimalSettings 输出 %ux%u 方法 %u（档位比例 %.2f，MetalFX Temporal Scaler）→ 六个出参 %d/%d 写了%s："
+            "最佳 %dx%d、最小 %dx%d、最大 %dx%d；指针 %p %p %p %p %p %p",
+            cp77_get32(b, DLB_OUT_W), cp77_get32(b, DLB_OUT_H), cp77_get32(b, DLB_METHOD), cp77_dlss_ratio(method),
             wrote, 6, cluster ? "" : "（指针不成簇，未写）",
             o[0], o[1], o[2], o[3], o[4], o[5], (void *)ow, (void *)oh, (void *)xw, (void *)xh, (void *)nw, (void *)nh);
     }
+    return 1;
 }
 
 // ---------- DLSS：网络（客体 0x218）----------
@@ -165,16 +167,20 @@ NVN_NOPROTO(nvnDlssNetworkInitialize, uint64_t, void *n, const void *b) {
     cp77_put32(n, DLN_OUT_W, cp77_get32(b, DLB_OUT_W));
     cp77_put32(n, DLN_OUT_H, cp77_get32(b, DLB_OUT_H));
     cp77_put32(n, DLN_FLAGS, cp77_get32(b, DLB_FLAGS));
+    uint64_t serial = nvn_new_serial();
+    cp77_putp(n, DLN_SERIAL, (const void *)(uintptr_t)serial);
     cp77_put32(n, DLN_MAX_W, cp77_get32(b, DLB_OUT_W));   // Resize 的上限
     cp77_put32(n, DLN_MAX_H, cp77_get32(b, DLB_OUT_H));
     cp77_note(E_NetInit, "NetInitialize", n, 0, __builtin_return_address(0), (uint64_t)(uintptr_t)b, 0);
-    LOG("[cp77-ns2] DLSS 网络 %p：输出 %ux%u 方法 %u 预设 %u 标志 %#x 条目 %u（宿主按 1:1 拷贝回放，没有放大器）", n,
-        cp77_get32(b, DLB_OUT_W), cp77_get32(b, DLB_OUT_H), cp77_get32(b, DLB_METHOD), cp77_get32(b, DLB_PRESET),
-        cp77_get32(b, DLB_FLAGS), cp77_get32(b, DLB_MAXENT));
+    LOG("[cp77-ns2] DLSS 网络 %p (serial=%llu)：输出 %ux%u 方法 %u 预设 %u 标志 %#x 条目 %u（MetalFX Temporal Scaler）", n,
+        (unsigned long long)serial, cp77_get32(b, DLB_OUT_W), cp77_get32(b, DLB_OUT_H), cp77_get32(b, DLB_METHOD),
+        cp77_get32(b, DLB_PRESET), cp77_get32(b, DLB_FLAGS), cp77_get32(b, DLB_MAXENT));
     return 1;
 }
 NVN_NOPROTO(nvnDlssNetworkFinalize, void, void *n) {
-    memset(n, 0, DLN_SIZE);
+    uint64_t serial = n ? (uint64_t)cp77_getp(n, DLN_SERIAL) : 0;
+    if (serial) mtl_dlss_forget(serial);
+    if (n) memset(n, 0, DLN_SIZE);
     cp77_note(E_NetFinalize, "NetFinalize", n, 0, __builtin_return_address(0), 0, 0);
 }
 NVN_NOPROTO(nvnDlssNetworkResize, uint64_t, void *n, int w, int h) {

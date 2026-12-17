@@ -70,7 +70,11 @@ static void probe_minimal_layout(void) {
  if(nvn_swizzle(&d,0,0,src,640,pool))runtime_fail("minimal texture upload");
  for(size_t i=bytes;i<capacity;i++)if(pool[i]!=0xcd)runtime_fail("minimal texture overwrote adjacent geometry");
  for(unsigned y=0;y<320;y++)for(unsigned x=0;x<640;x++) {
+#ifdef GAME_NS2
+  size_t address=(y/8)*10*512+(x/64)*512+(x%64/32)*256+(y%8/4)*128+(x%32/16)*64+(y%4/2)*32+(y%2)*16+x%16;
+#else
   size_t address=(y/8)*10*512+(x/64)*512+(x%64/32)*256+(y%8/2)*64+(x%32/16)*32+(y%2)*16+x%16;
+#endif
   if(pool[address]!=src[y*640+x])runtime_fail("minimal one-GOB address differs from reference");
  }
  if(nvn_deswizzle(&d,0,0,pool,readback,640)||memcmp(src,readback,bytes))runtime_fail("minimal texture readback");
@@ -93,14 +97,23 @@ void runtime_gfx_probe(int negative){
  struct{alignas(16) NVNtexture value;unsigned char guard[64];} texture;
  NVNtextureBuilder builder;memset(&builder,0,sizeof(builder));memset(&texture,0xa5,sizeof(texture));
  CALL(nvnTextureBuilderSetDefaults,&builder);CALL(nvnTextureBuilderSetSize2D,&builder,1920,1080);CALL(nvnTextureBuilderSetFormat,&builder,NVN_FORMAT_RGBA8);
+#ifdef GAME_CP77
+ if(CALL(nvnTextureBuilderGetStorageClass,&builder)!=0)runtime_fail("encoded texture storage class");
+#else
  if(CALL(nvnTextureBuilderGetStorageClass,&builder)!=1)runtime_fail("encoded texture storage class");
+#endif
  if(!CALL(nvnTextureInitialize,&texture.value,&builder))runtime_fail("texture initialize");
  if(CALL(nvnTextureGetWidth,&texture.value)!=1920||CALL(nvnTextureGetHeight,&texture.value)!=1080||CALL(nvnTextureGetDepth,&texture.value)!=1)runtime_fail("texture dimensions");
  for(unsigned i=0;i<64;i++)if(texture.guard[i]!=0xa5)runtime_fail("NVN texture wrote past 128-byte object");
  if(CALL(nvnTextureGetStorageClass,&texture.value)!=CALL(nvnTextureBuilderGetStorageClass,&builder))runtime_fail("texture storage class identity");
  CALL(nvnTextureFinalize,&texture.value);
  for(unsigned i=0;i<64;i++)if(texture.guard[i]!=0xa5)runtime_fail("NVN texture finalize overflow");
- int major=0,minor=0;CALL(nvnDeviceGetInteger,NULL,0,&major);CALL(nvnDeviceGetInteger,NULL,1,&minor);if(major!=55||minor<15)runtime_fail("TOTK NVN ABI target");
+ int major=0,minor=0;CALL(nvnDeviceGetInteger,NULL,0,&major);CALL(nvnDeviceGetInteger,NULL,1,&minor);
+#ifdef GAME_NS2
+ if(major!=231||minor<30)runtime_fail("NS2 NVN2 ABI target");
+#else
+ if(major!=55||minor<15)runtime_fail("TOTK NVN ABI target");
+#endif
  if(lookup("TOTK_not_an_nvn_entry"))runtime_fail("unknown NVN lookup should be null");
  probe_linear_layout();
  probe_minimal_layout();
