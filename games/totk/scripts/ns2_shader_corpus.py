@@ -405,7 +405,7 @@ def scan_nintendo(root, path):
     return path, 1, nintendo_shaders(Source(root).open(path)[:], path, decode=zstd_decoder(root))
 
 
-UPGRADE_PACK = 'System/AoCUpgradeVersion.txt'   # a file only Breath of the Wild NS2's upgrade pack has
+UPGRADE_PACK = 'System/AoCUpgradeVersion.txt'   # in Breath of the Wild NS2's upgrade pack; Tears of the Kingdom NS2's RomFS has it too
 
 
 def nintendo_files(src):
@@ -414,8 +414,8 @@ def nintendo_files(src):
     Layout/. Breath of the Wild NS2 has all of its own in its upgrade pack (add-on content 3), in Yaz0 archives: its base
     RomFS and DLC packs hold the Switch 1 game's, which it never loads (the upgrade pack has a file for each).
     ns2_rekey.py reads the same files."""
-    # A file the BotW NS2 upgrade pack has; ToTK NS2's RomFS has it too, so also require that this
-    # source carries no Shader/ package (the ToTK2 build looks at its own Shader/*.sarc.zs files).
+    # The upgrade pack has no Shader/ folder; Tears of the Kingdom NS2, which has the same marker, keeps its packages there
+    # (2026-12-16 to 12-17 its full build found no shader file at all).
     if UPGRADE_PACK in src.files and not any(f.startswith('Shader/') for f in src.files):
         return sorted(f for f in src.files if f.startswith(('Effect/', 'Event/', 'Pack/', 'Aoc/', 'Layout/', 'System/Rouleau/'))
                       and f.endswith(('.sesetlist', '.sbeventpack', '.pack', '.sblarc', '.ssarc')))
