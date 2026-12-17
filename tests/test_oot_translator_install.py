@@ -137,6 +137,8 @@ class TranslatorInstall(unittest.TestCase):
 
     def test_express_update_installs_the_translator_before_the_seed(self):
         self.stale()
+        (self.tree / 'extracted/oot/romfs').mkdir(parents=True)
+        (self.tree / 'extracted/oot/romfs/romfs.bin').touch()
         calls = []
         steps, package = self.ordered(calls)
         with mock.patch.object(self.build, 'update_blocker', return_value=''), \

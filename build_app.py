@@ -711,6 +711,58 @@ def adopt_game_data(tree, app, version, folder, logs, *, index=None, expected_ro
     return True
 
 
+def installed_image(app, version):
+    """The RomFS image of an installed app: in its game data bundle, or in the game library its Info.plist names (Ocarina
+    of Time and Fire Emblem built with --mac-game-data library). None when it has neither."""
+    if not app:
+        return None
+    places = [app_game_data(app, version) / 'Contents/Resources/romfs.bin']
+    try:
+        folder = plistlib.loads((Path(app) / 'Contents/Info.plist').read_bytes()).get('MNGGameDataFolder')
+        if folder:
+            places.append(Path(folder).expanduser() / version / 'romfs.bin')
+    except (OSError, ValueError):
+        pass
+    return next((p for p in places if p.is_file()), None)
+
+
+def image_blocker(tree, version, app):
+    """Why an update cannot have the RomFS image ('' when it can): the work folder's, else the one the app carries of the
+    size the work folder's index.json records (restore_image takes it). Reports 476 and 477 (2026-12-17): a player's work
+    folder had lost its 26 GB romfs.bin and every update ran three minutes before a traceback."""
+    folder = Path(tree) / f'extracted/{version}/romfs'
+    if (folder / 'romfs.bin').is_file():
+        return ''
+    image = installed_image(app, version)
+    try:
+        if image and image.stat().st_size == json.loads((folder / 'index.json').read_text())['romfs_size']:
+            return ''
+    except (OSError, ValueError, KeyError):
+        pass
+    return f'{folder / "romfs.bin"} is missing and the app carries no copy of it: run the full build once with this work folder'
+
+
+def restore_image(tree, version, app):
+    """Put the RomFS image back into a work folder that lost it, from the app being updated: a clone (no extra space on
+    the same volume), kept only when its SHA-256 is the one index.json records. Returns whether it was put back."""
+    folder = Path(tree) / f'extracted/{version}/romfs'
+    if (folder / 'romfs.bin').is_file():
+        return False
+    why = image_blocker(tree, version, app)
+    if why:
+        raise BuildError(why)
+    say('the work folder lost the game data image: taking it back from the app (its SHA-256 is checked)')
+    partial = folder / 'romfs.bin.partial'
+    clone(installed_image(app, version), partial)
+    with partial.open('rb') as f:
+        digest = hashlib.file_digest(f, 'sha256').hexdigest()
+    if digest != json.loads((folder / 'index.json').read_text())['romfs_sha256']:
+        partial.unlink()
+        raise BuildError(f'the game data image in {Path(app).name} is not the one this work folder was built from: run the full build')
+    partial.replace(folder / 'romfs.bin')
+    return True
+
+
 def prepare_update_container(tree, game, keys, logs):
     """Expand and cache a compressed update using NSZ's hash-verified NCA conversion."""
     if game.suffix.lower() != '.nsz':

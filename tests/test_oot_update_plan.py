@@ -46,7 +46,7 @@ class OcarinaPlan(unittest.TestCase):
 
     def test_the_update_refuses_with_the_same_check(self):
         text = (ROOT / 'games/oot/build.py').read_text()
-        self.assertIn('blocker=update_blocker(work,mode,remake=remake,code=code)\n    if blocker:raise ValueError(blocker)', text)
+        self.assertIn('blocker=update_blocker(work,mode,remake=remake,code=code,app=app)\n    if blocker:raise ValueError(blocker)', text)
 
     def test_a_new_chain_is_a_fast_update(self):
         """User 2026-11-17 "oot 加上": when only the chain or translator stops the express update and the work folder can
@@ -98,6 +98,57 @@ def oot_build():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+class LostImage(unittest.TestCase):
+    """A work folder whose romfs.bin is gone (a player freed 26 GB; reports 476 and 477, 2026-12-17): the update takes the
+    image back from the app it updates, its SHA-256 checked, or says at once that the full build is needed. Before, it
+    ran three minutes and ended in make_opening_overlay.py's traceback."""
+
+    def setUp(self):
+        import hashlib
+        import json
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name); self.b = update_runtime.build_app; self.data = b'the game data' * 1000
+        self.tree = self.root / 'work/oot'; self.romfs = self.tree / 'extracted/oot/romfs'; self.romfs.mkdir(parents=True)
+        (self.romfs / 'index.json').write_text(json.dumps(dict(romfs_size=len(self.data), romfs_sha256=hashlib.sha256(self.data).hexdigest())))
+        self.app = oot_app(self.root, self.root / 'work')
+        said = mock.patch.object(self.b, 'say'); said.start(); self.addCleanup(said.stop)
+
+    def carry(self, data, library=False):
+        target = self.root / 'lib/oot/romfs.bin' if library else self.app / 'Contents/Helpers/GameData-oot.bundle/Contents/Resources/romfs.bin'
+        target.parent.mkdir(parents=True); target.write_bytes(data)
+        if library:
+            (self.app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'MNGGameDataFolder': str(self.root / 'lib')}))
+
+    def test_an_app_without_it_needs_the_full_build(self):
+        self.assertIn('run the full build', self.b.image_blocker(self.tree, 'oot', self.app))
+        self.assertIn('is missing', oot_build().update_blocker(self.root / 'work', 'title', app=self.app))
+        with self.assertRaisesRegex(self.b.BuildError, 'full build'):
+            self.b.restore_image(self.tree, 'oot', self.app)
+
+    def test_it_comes_back_from_the_app_or_the_game_library(self):
+        for library in (False, True):
+            with self.subTest(library=library):
+                self.carry(self.data, library)
+                self.assertEqual(self.b.image_blocker(self.tree, 'oot', self.app), '')
+                self.assertTrue(self.b.restore_image(self.tree, 'oot', self.app))
+                self.assertEqual((self.romfs / 'romfs.bin').read_bytes(), self.data)
+                self.assertFalse(self.b.restore_image(self.tree, 'oot', self.app))   # it is there: nothing to do
+                (self.romfs / 'romfs.bin').unlink()
+                self.b.remove_tree(self.app / 'Contents/Helpers') if not library else None
+
+    def test_another_image_is_refused(self):
+        self.carry(b'x' * len(self.data))
+        with self.assertRaisesRegex(self.b.BuildError, 'not the one'):
+            self.b.restore_image(self.tree, 'oot', self.app)
+        self.assertEqual(sorted(p.name for p in self.romfs.iterdir()), ['index.json'])
+
+    def test_both_games_that_package_from_the_work_folder_do_it(self):
+        for game in ('oot', 'fefw'):
+            update = (ROOT / f'games/{game}/build.py').read_text().split('def update_runtime(')[1].split('\ndef ')[0]
+            self.assertRegex(update, rf"restore_image\(tree, ?'{game}', ?app\)", game)
+            self.assertRegex(update, r'update_blocker\([^\n]*app=app\)', game)
 
 
 class FastUpdateBlocker(unittest.TestCase):

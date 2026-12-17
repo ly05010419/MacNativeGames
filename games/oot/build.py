@@ -760,7 +760,7 @@ def seed_context_matches(tree,metadata):
             return True
     return False
 
-def update_blocker(work, mode='full', remake=False, code=False):
+def update_blocker(work, mode='full', remake=False, code=False, app=None):
     """Why this work folder cannot take an update without the full build ('' when it can): its last full build's files
     are missing, its shaders are of another translation chain or translator than this repository's (the seed's
     translation_context), or its rewritten modules are not this repository's. update_runtime refuses then, and
@@ -771,12 +771,16 @@ def update_blocker(work, mode='full', remake=False, code=False):
     remake (the fast update, update_runtime.py --seed; user 2026-11-17: "oot 加上"): every shader is translated again
     from the work folder's game files, as the full build does, so a changed chain or translator does not stop it either.
     The seed's cache is a folder per translation context (prepare_ns2_seed.py), so nothing of the old chain is reused.
-    code: the update rewrites main itself (code_steps), so main need not be the rewrite the work folder has."""
+    code: the update rewrites main itself (code_steps), so main need not be the rewrite the work folder has.
+    app: the App to update; its own game data stands in for a work folder's that is gone (build_app.py image_blocker)."""
     work=Path(work);tree=work/'oot';seed,libraries,_=shader_dirs(tree,'title' if mode=='title' else 'full')
     manifest=seed/'seed-manifest.json'
     shaders=() if mode=='title' or remake else (manifest,libraries/'libraries-manifest.json')
     for needed in (*shaders,tree/'extracted/oot/romfs/index.json',tree/'rewritten/oot'):
         if not needed.exists():return f'{needed} is missing: run the full build once with this work folder'
+    if app:
+        why=build_helpers().image_blocker(tree,'oot',app)
+        if why:return why
     if mode!='title' and not remake:
         scripts=str(GAME/'scripts')
         if scripts not in sys.path:sys.path.insert(0,scripts)
@@ -808,7 +812,7 @@ def update_runtime(app,work=None,remake=False,shared=None,code=False,mod=None):
     tree=work/'oot'
     mode=shader_mode(app)
     if mode=='none':mode='full'   # an update always carries shaders, as before (an App of OOT_BUNDLE_SHADERS=0 gets them all)
-    blocker=update_blocker(work,mode,remake=remake,code=code)
+    blocker=update_blocker(work,mode,remake=remake,code=code,app=app)
     if blocker:raise ValueError(blocker)
     if remake and mode!='title':print('fast update: every shader is translated again from the work folder (a new translation chain or translator)',flush=True)
     told=False
@@ -816,6 +820,7 @@ def update_runtime(app,work=None,remake=False,shared=None,code=False,mod=None):
         if not told:print('waiting for the game to close',flush=True);told=True
         time.sleep(5)
     start=time.monotonic()
+    build_helpers().restore_image(tree,'oot',app)
     sync_tree(GAME,tree)
     logs=work/'logs';logs.mkdir(exist_ok=True)
     print('building the runtime',flush=True)

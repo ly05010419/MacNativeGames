@@ -806,13 +806,13 @@ def replace_native_5k(res, action, made, version='v143'):
 def oot_update_blocker(folder, app=None, remake=False):
     """Why Ocarina of Time's update cannot run with this work folder ('' when it can)."""
     module = _standalone_ns2_module('oot')
-    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake)
+    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake, app=app)
 
 
 def fefw_update_blocker(folder, app=None, remake=False):
     """Why Fire Emblem: Fortune's Weave's update cannot run with this work folder ('' when it can)."""
     module = _standalone_ns2_module('fefw')
-    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake)
+    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake, app=app)
 
 
 def plan(app, work=None):
