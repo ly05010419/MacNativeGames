@@ -34,4 +34,38 @@ static inline int nvn_capture_shown_size(size_t width, size_t height, double asp
     *out_w = (size_t)(w + 0.5); *out_h = (size_t)(h + 0.5);
     return 1;
 }
+
+#ifdef __OBJC__
+#import <CoreGraphics/CoreGraphics.h>
+#import <Foundation/Foundation.h>
+/* The frame redrawn in that shape: with another ratio in force the canvas holds the view squeezed across and the present
+   restores the proportions. A new picture the caller releases, or NULL when it cannot be made. */
+static inline CGImageRef nvn_capture_shown_image(CGImageRef frame, size_t w, size_t h) {
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = cs ? CGBitmapContextCreate(NULL, w, h, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaNoneSkipLast) : NULL;
+    CGImageRef shown = NULL;
+    if (ctx) {
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), frame);
+        shown = CGBitmapContextCreateImage(ctx);
+    }
+    if (ctx) CGContextRelease(ctx);
+    if (cs) CGColorSpaceRelease(cs);
+    return shown;
+}
+/* Hands the game frame (NULL: the capture failed) to `give` in the shape it is shown in; `aspect` is the ratio in force when
+   it was presented, 0 for the canvas's own. Redrawn off the caller's thread, a command buffer's feedback handler (2560x1440
+   to 2560x1600: 15 to 20 ms); the frame itself when that fails. The caller keeps and releases its own reference. */
+static inline void nvn_capture_give(CGImageRef frame, double aspect, void (^give)(CGImageRef)) {
+    size_t w, h;
+    if (!frame || !nvn_capture_shown_size(CGImageGetWidth(frame), CGImageGetHeight(frame), aspect, &w, &h)) { give(frame); return; }
+    CGImageRetain(frame);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        CGImageRef shown = nvn_capture_shown_image(frame, w, h);
+        give(shown ? shown : frame);
+        if (shown) CGImageRelease(shown);
+        CGImageRelease(frame);
+    });
+}
+#endif
 #endif
