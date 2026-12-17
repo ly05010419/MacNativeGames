@@ -6045,6 +6045,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -6081,7 +6091,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -6114,8 +6126,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -21679,6 +21695,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -21715,7 +21741,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -21745,8 +21773,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -35580,6 +35612,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -35616,7 +35658,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -35646,8 +35690,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -49784,6 +49832,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -49820,7 +49878,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -49836,8 +49896,12 @@ void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -63752,6 +63816,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -63788,7 +63862,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -63821,8 +63897,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -78638,6 +78718,16 @@ typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view
 /* TOTK: view_tt / view_parent: textureType and parentTexture of view, read once when it is stored (a Metal texture never
    changes either). view_parent is only compared, never messaged; the view retains its parent while it is stored. */
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -78674,7 +78764,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -78707,8 +78799,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -95591,6 +95687,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -95627,7 +95733,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -95660,8 +95768,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -110175,6 +110287,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -110211,7 +110333,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -110244,8 +110368,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -125666,6 +125794,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used : last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -125702,7 +125840,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -125735,8 +125875,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -140792,6 +140936,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -140828,7 +140982,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -140861,8 +141017,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -155862,6 +156022,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -155898,7 +156068,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -155931,8 +156103,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -171830,6 +172006,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -171866,7 +172052,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -171899,8 +172087,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -187944,6 +188136,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -187980,7 +188182,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -188013,8 +188217,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -200453,6 +200661,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -200489,7 +200707,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -200522,8 +200742,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -213069,6 +213293,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -213105,7 +213339,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -213138,8 +213374,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -225566,6 +225806,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -225602,7 +225852,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -225635,8 +225887,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -238159,6 +238415,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -238195,7 +238461,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -238228,8 +238496,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
@@ -251780,6 +252052,16 @@ void mtl_prog_release(prog_t *p) { if (p->serial) serial_del(p->serial); }
 typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view_id, view_rid, view_ser, view_dirty;
     uint64_t indexed_serial, used; int view_prev, view_next; uint8_t view_pkg, dead_pending; } treg_t;   // used (TOTK): last submission that resolved this id
 static treg_t *g_treg; static int g_ntreg;
+/* The texture and sampler tables never move: their addresses are reserved once, for every texture number a handle holds (20
+   bits) and more samplers than its 12, and memory is used only where a slot is written. They were reallocated as the
+   game registered more, and a reader on another thread without g_rmu then read the freed block: hdr_capture 2026-11-06,
+   the wide screen's UI check (uw_ui_squeeze) in a player's Breath of the Wild, 2026-12-17. */
+enum { TREG_MAX = 1 << 20, SREG_MAX = 1 << 16 };
+static void *table_reserve(size_t bytes) {
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) MDIE("no address space for a descriptor table of %zu bytes", bytes);
+    return p;
+}
 /* Only slots with a cached Metal view need work when an NVN texture is finalized. A linear
    scan of the entire descriptor pool on every finalize dominated the game's render thread. */
 static nvn_hmap g_view_heads = {.klen = 8};   // serial -> slot id + 1; protected by g_rmu
@@ -251816,7 +252098,9 @@ static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; stati
 void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
+    if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
     { treg_t *r = &g_treg[id_];
@@ -251849,8 +252133,12 @@ static _Atomic int g_border_custom_any;   // set once such a sampler is register
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
     registry_lock();
-    if (id_ >= g_nsreg) { int n = id_ + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); g_sreg_ok = realloc(g_sreg_ok, n); g_sview = realloc(g_sview, n * sizeof *g_sview); g_srid = realloc(g_srid, n * sizeof *g_srid);
-        memset(g_sreg_ok + g_nsreg, 0, n - g_nsreg); memset(g_sview + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sview); memset(g_srid + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid); g_nsreg = n; }
+    if (id_ >= SREG_MAX) { registry_unlock(); return; }   // no handle can name it
+    if (!g_sreg) {
+        g_sview = table_reserve(SREG_MAX * sizeof *g_sview); g_srid = table_reserve(SREG_MAX * sizeof *g_srid);
+        g_sreg_ok = table_reserve(SREG_MAX); g_sreg = table_reserve(SREG_MAX * sizeof *g_sreg);
+    }
+    if (id_ >= g_nsreg) g_nsreg = id_ + 256 < SREG_MAX ? id_ + 256 : SREG_MAX;
     if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
     g_reg_gen++;
     g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
