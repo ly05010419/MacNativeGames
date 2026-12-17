@@ -414,7 +414,9 @@ def nintendo_files(src):
     Layout/. Breath of the Wild NS2 has all of its own in its upgrade pack (add-on content 3), in Yaz0 archives: its base
     RomFS and DLC packs hold the Switch 1 game's, which it never loads (the upgrade pack has a file for each).
     ns2_rekey.py reads the same files."""
-    if UPGRADE_PACK in src.files:
+    # A file the BotW NS2 upgrade pack has; ToTK NS2's RomFS has it too, so also require that this
+    # source carries no Shader/ package (the ToTK2 build looks at its own Shader/*.sarc.zs files).
+    if UPGRADE_PACK in src.files and not any(f.startswith('Shader/') for f in src.files):
         return sorted(f for f in src.files if f.startswith(('Effect/', 'Event/', 'Pack/', 'Aoc/', 'Layout/', 'System/Rouleau/'))
                       and f.endswith(('.sesetlist', '.sbeventpack', '.pack', '.sblarc', '.ssarc')))
     return sorted(f for f in src.files if f.startswith(('Shader/', 'Lib/', 'Effect/', 'Layout/', 'UI/LayoutArchive/'))
