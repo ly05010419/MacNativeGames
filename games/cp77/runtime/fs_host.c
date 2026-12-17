@@ -339,11 +339,20 @@ static File *file_of(uint64_t h, int *fd, int *mode) {
     return v ? f : NULL;
 }
 void runtime_fs_log(const char *what, const char *path);
+#ifdef GAME_CP77
+static void cp77_hud_safe_default(const char *path);
+#endif
 static unsigned open_file(uint64_t *out, const char *path, int mode) {
     if (path && !runtime_romfs_owns(path)) runtime_fs_log(mode & 2 ? "write" : "read", path);
     if (runtime_romfs_owns(path)) return runtime_romfs_open(out, path, mode); BOTW_AOC_OPEN(out, path, mode)
     if (!out || !(mode & (OPEN_READ | OPEN_WRITE)) || (mode & ~7)) return R_INVALID_ARGUMENT;
     char p[1100]; int kind = M_FREE; unsigned r = host_path_kind(path, p, sizeof p, &kind); if (r) return r;
+#ifdef GAME_CP77
+    size_t path_length = strlen(path);
+    if (kind == M_SAVE && (mode & OPEN_READ) && path_length >= sizeof "/Settings/settings.json" - 1 &&
+        !strcmp(path + path_length - (sizeof "/Settings/settings.json" - 1), "/Settings/settings.json"))
+        cp77_hud_safe_default(p);
+#endif
     struct stat st; if (stat(p, &st)) return R_PATH_NOT_FOUND; if (!S_ISREG(st.st_mode)) return R_PATH_NOT_FOUND;
     int save_writer = kind == M_SAVE && (mode & OPEN_WRITE);
     int fd = open(p, (mode & OPEN_WRITE ? (mode & OPEN_READ ? O_RDWR : O_WRONLY) : O_RDONLY) | O_NOFOLLOW);
@@ -410,6 +419,98 @@ static void close_file(uint64_t h) {
     close(fd);
     if (save) { save_touched(); atomic_fetch_sub(&save_writers, 1); }
 }
+
+#ifdef GAME_CP77
+static void cp77_hud_safe_default(const char *path) {
+    static _Atomic int logged;
+    const char *choice = getenv("CP77_HUD_SAFE_DEFAULT");
+    if (choice && !strcmp(choice, "0")) return;
+    char marker[1100], temporary[1200];
+    if (snprintf(marker, sizeof marker, "%s/.cp77-hud-safe-default", profile) >= (int)sizeof marker) return;
+    struct stat marker_stat;
+    int marked = !stat(marker, &marker_stat);
+    FILE *file = fopen(path, "rb");
+    if (!file) return;
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    if (size <= 0 || size > 4 * 1024 * 1024) { fclose(file); return; }
+    char *contents = malloc((size_t)size + 1);
+    if (!contents || fread(contents, 1, (size_t)size, file) != (size_t)size) { free(contents); fclose(file); return; }
+    fclose(file);
+    contents[size] = '\0';
+    static const char option[] = "\"PostProcessingReduction\"";
+    static const char value[] = "\"value\"";
+    char *option_at = strstr(contents, option);
+    if (!option_at) { free(contents); return; }
+    char *value_at = strstr(option_at + sizeof option - 1, value);
+    if (!value_at) { free(contents); return; }
+    char *cursor = value_at + sizeof value - 1;
+    while (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' || *cursor == '\n') cursor++;
+    if (*cursor != ':') { free(contents); return; }
+    cursor++;
+    while (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' || *cursor == '\n') cursor++;
+    size_t remaining = (size_t)(contents + size - cursor);
+    size_t token_length = 0;
+    if (remaining >= 5 && !strncmp(cursor, "truee", 5)) token_length = 5;
+    else if (remaining >= 4 && !strncmp(cursor, "true", 4)) token_length = 4;
+    else if (remaining >= 5 && !strncmp(cursor, "false", 5)) token_length = 5;
+    if (!token_length) { free(contents); return; }
+    char following = cursor[token_length];
+    if (following && following != ' ' && following != '\t' && following != '\r' &&
+        following != '\n' && following != ',' && following != '}' && following != ']') {
+        free(contents);
+        return;
+    }
+    int malformed_true = token_length == 5 && !strncmp(cursor, "truee", 5);
+    if (token_length == 4 || malformed_true) {
+        if (malformed_true) {
+            memmove(cursor + 4, cursor + 5, (size_t)(contents + size - cursor - 5));
+            size--;
+            if (snprintf(temporary, sizeof temporary, "%s.tmp-cp77-safe-default", path) >= (int)sizeof temporary) { free(contents); return; }
+            FILE *output = fopen(temporary, "wb");
+            struct stat original_stat;
+            int ok = output && !stat(path, &original_stat) && fwrite(contents, 1, (size_t)size, output) == (size_t)size;
+            free(contents);
+            if (ok) ok = !fflush(output) && !fsync(fileno(output)) && !fclose(output) && !chmod(temporary, original_stat.st_mode & 0777) && !rename(temporary, path);
+            else if (output) fclose(output);
+            if (!ok) { unlink(temporary); return; }
+            marked = 0;
+            if (!atomic_exchange(&logged, 1)) fprintf(stderr, "[cp77] repaired malformed PostProcessingReduction port default\n");
+        } else {
+            free(contents);
+        }
+        if (!marked) {
+            int marker_fd = open(marker, O_WRONLY | O_CREAT | O_EXCL, 0600);
+            if (marker_fd >= 0) close(marker_fd);
+        }
+        if (!malformed_true && !atomic_exchange(&logged, 1))
+            fprintf(stderr, "[cp77] PostProcessingReduction port default already selected\n");
+        return;
+    }
+    if (marked) {
+        free(contents);
+        return;
+    }
+    char *false_at = cursor;
+    if ((size_t)(false_at - contents) > (size_t)size - sizeof "false" + 1) { free(contents); return; }
+    memcpy(false_at, "true", 4);
+    memmove(false_at + 4, false_at + 5, (size_t)(contents + size - (false_at + 5)));
+    size--;
+    if (snprintf(temporary, sizeof temporary, "%s.tmp-cp77-safe-default", path) >= (int)sizeof temporary) { free(contents); return; }
+    FILE *output = fopen(temporary, "wb");
+    struct stat original_stat;
+    int ok = output && !stat(path, &original_stat) && fwrite(contents, 1, (size_t)size, output) == (size_t)size;
+    free(contents);
+    if (ok) ok = !fflush(output) && !fsync(fileno(output)) && !fclose(output) && !chmod(temporary, original_stat.st_mode & 0777) && !rename(temporary, path);
+    else if (output) fclose(output);
+    if (!ok) { unlink(temporary); return; }
+    int marker_fd = open(marker, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (marker_fd >= 0) close(marker_fd);
+    if (!atomic_exchange(&logged, 1)) fprintf(stderr, "[cp77] applied PostProcessingReduction port default; later in-game changes are preserved\n");
+}
+#endif
+
 static unsigned create_file(const char *path, int64_t size) {
     char p[1100]; unsigned r = save_change_path(path, p, sizeof p); if (r) return r; if (size < 0) return R_INVALID_ARGUMENT;
     int fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600); if (fd < 0) return errno_result();
@@ -491,9 +592,70 @@ void runtime_save_probe(void) {
     CHECK(create_file("temp:/t.bin", 4) == 0 && !runtime_fs_save_busy(), "temporary storage does not count");
     CHECK(rename_file("save:/b.sav", "save:/c.sav") == 0 && runtime_fs_save_busy(), "renaming save data");
     CHECK(commit("save") == 0 && !runtime_fs_save_busy() && delete_file("save:/c.sav") == 0 && runtime_fs_save_busy() && commit("save") == 0, "delete and commit");
+#ifdef GAME_CP77
+    static const char settings_json[] = "{\"options\":[{\"name\":\"PostProcessingReduction\",\"type\":\"bool\",\"value\":false,\"default_value\":false}]}";
+    static const char settings_true_json[] = "{\"options\":[{\"name\":\"PostProcessingReduction\",\"type\":\"bool\",\"value\":true,\"default_value\":false}]}";
+    static const char settings_truee_json[] = "{\"options\":[{\"name\":\"PostProcessingReduction\",\"type\":\"bool\",\"value\":truee,\"default_value\":false}]}";
+    uint64_t settings_handle = 0;
+    uint64_t settings_bytes = 0;
+    char settings_result[256] = {0};
+    CHECK(create_directory("save:/Settings") == 0, "creating settings directory");
+    CHECK(create_file("save:/Settings/settings.json", (int64_t)(sizeof settings_json - 1)) == 0, "creating settings");
+    CHECK(open_file(&settings_handle, "save:/Settings/settings.json", OPEN_WRITE) == 0, "opening settings for write");
+    CHECK(write_file(settings_handle, 0, settings_json, sizeof settings_json - 1, NULL) == 0, "writing settings");
+    close_file(settings_handle);
+    settings_handle = 0;
+    CHECK(open_file(&settings_handle, "save:/Settings/settings.json", OPEN_READ) == 0, "reading settings applies default");
+    CHECK(read_file(&settings_bytes, settings_handle, 0, settings_result, sizeof settings_result - 1) == 0, "reading upgraded settings");
+    close_file(settings_handle);
+    const char *safe_default = getenv("CP77_HUD_SAFE_DEFAULT");
+    int default_active = !(safe_default && !strcmp(safe_default, "0"));
+    CHECK(strstr(settings_result, default_active ? "\"value\":true," : "\"value\":false,") != NULL, "PostProcessingReduction startup value");
+    struct stat default_marker;
+    CHECK((stat("build/probe-save-profile/.cp77-hud-safe-default", &default_marker) == 0) == default_active, "one-time default marker state");
+    if (default_active) {
+        settings_handle = 0;
+        memset(settings_result, 0, sizeof settings_result);
+        CHECK(open_file(&settings_handle, "save:/Settings/settings.json", OPEN_WRITE) == 0, "opening settings for legal true");
+        CHECK(set_file_size(settings_handle, (int64_t)(sizeof settings_true_json - 1)) == 0, "resizing settings for legal true");
+        CHECK(write_file(settings_handle, 0, settings_true_json, sizeof settings_true_json - 1, NULL) == 0, "writing legal true");
+        close_file(settings_handle);
+        settings_handle = 0;
+        settings_bytes = 0;
+        CHECK(open_file(&settings_handle, "save:/Settings/settings.json", OPEN_READ) == 0, "reading legal true");
+        CHECK(read_file(&settings_bytes, settings_handle, 0, settings_result, sizeof settings_result - 1) == 0, "reading preserved legal true");
+        close_file(settings_handle);
+        CHECK(!strcmp(settings_result, settings_true_json), "legal PostProcessingReduction true preserved");
+        settings_handle = 0;
+        memset(settings_result, 0, sizeof settings_result);
+        CHECK(open_file(&settings_handle, "save:/Settings/settings.json", OPEN_WRITE) == 0, "opening settings for malformed truee");
+        CHECK(set_file_size(settings_handle, (int64_t)(sizeof settings_truee_json - 1)) == 0, "resizing settings for malformed truee");
+        CHECK(write_file(settings_handle, 0, settings_truee_json, sizeof settings_truee_json - 1, NULL) == 0, "writing malformed truee");
+        close_file(settings_handle);
+        settings_handle = 0;
+        settings_bytes = 0;
+        CHECK(open_file(&settings_handle, "save:/Settings/settings.json", OPEN_READ) == 0, "reading repairs malformed truee");
+        CHECK(read_file(&settings_bytes, settings_handle, 0, settings_result, sizeof settings_result - 1) == 0, "reading repaired truee");
+        close_file(settings_handle);
+        CHECK(!strcmp(settings_result, settings_true_json), "malformed PostProcessingReduction truee repaired");
+        CHECK(stat("build/probe-save-profile/.cp77-hud-safe-default", &default_marker) == 0, "repair preserves default marker");
+    }
+    settings_handle = 0;
+    memset(settings_result, 0, sizeof settings_result);
+    CHECK(open_file(&settings_handle, "save:/Settings/settings.json", OPEN_WRITE) == 0, "opening settings for explicit choice");
+    CHECK(set_file_size(settings_handle, (int64_t)(sizeof settings_json - 1)) == 0, "resizing settings for explicit choice");
+    CHECK(write_file(settings_handle, 0, settings_json, sizeof settings_json - 1, NULL) == 0, "writing explicit false");
+    close_file(settings_handle);
+    settings_handle = 0;
+    settings_bytes = 0;
+    CHECK(open_file(&settings_handle, "save:/Settings/settings.json", OPEN_READ) == 0, "reading explicit choice");
+    CHECK(read_file(&settings_bytes, settings_handle, 0, settings_result, sizeof settings_result - 1) == 0, "reading preserved settings");
+    close_file(settings_handle);
+    CHECK(strstr(settings_result, "\"value\":false,") != NULL, "explicit PostProcessingReduction false preserved");
+#endif
 #undef CHECK
     remove_tree(dir);
-    printf("{\"status\":\"pass\",\"probe\":\"probe-save\",\"checks\":%u,\"scope\":\"save-in-progress state (runtime_fs_save_busy) through open / write / close / create / rename / delete / commit on a save mount; reads and temporary storage do not count; stale uncommitted changes do not hold a close\"}\n", checks);
+    printf("{\"status\":\"pass\",\"probe\":\"probe-save\",\"checks\":%u,\"scope\":\"save-in-progress state (runtime_fs_save_busy) through open / write / close / create / rename / delete / commit on a save mount; reads and temporary storage do not count; stale uncommitted changes do not hold a close; CP77 PostProcessingReduction default and preservation\"}\n", checks);
 }
 
 /* nnMain calls this before any file is opened. The SDK body asks fsp-srv whether the access log is on.

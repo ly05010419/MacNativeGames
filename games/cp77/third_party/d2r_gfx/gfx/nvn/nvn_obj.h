@@ -356,7 +356,7 @@ int totk_wb_fence_on(void);
 #define BOTW_LATE_FILTER(list, nl)
 #define BOTW_LATE_DROP(lo, hi)
 #define UNCAPPED_INTERVAL_FROM_ENV(e) e && atoi(e)
-#ifdef GAME_OOT
+#if defined(GAME_OOT) || defined(GAME_CP77)
 void botw_ashot_poll(const void *t, long cur);   /* OOT (2026-11-09): "ashot" / "ashotn" background screenshots at the real frame rate (flicker measurements) */
 #define BOTW_ASHOT_POLL(t, cur) botw_ashot_poll((t), (cur));
 #else

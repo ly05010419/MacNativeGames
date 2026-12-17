@@ -1,6 +1,6 @@
 #include "nvn_pool_sources.h"
 #include <os/lock.h>
-typedef struct { uint64_t sources; int ok, masked, floating; } proof;
+typedef struct { uint64_t sources; int ok, masked, floating, zero20; } proof;
 /* Each pattern compiled once (2026-11-18): the proof below asks the same few patterns thousands of times per shader (every
    argument of every call, every subexpression), and compiling them anew each time made a 200 KB shader's load take 45 ms on
    the replay thread (OOT second save), 131.8 s over the 40,659 translations of Ocarina of Time. A compiled
@@ -149,31 +149,50 @@ int nvn_pool_index_values(NSArray *programs,nvn_pool_uniform_read read,void *con
    loads, bit-preserving casts, the NVN low-20 mask and redundant clamps.
    All branch assignments must have proved origins; cycles, arithmetic, mutable
    references and unrecognised syntax fail closed. */
-static proof trace(NSString *expr,NSDictionary *defs,NSDictionary *types,NSDictionary *loads,NSMutableDictionary *reads,int depth) {
+static proof trace(NSString *expr,NSDictionary *defs,NSDictionary *types,NSDictionary *loads,NSDictionary *drv2,NSMutableDictionary *reads,int depth) {
     proof bad={0};if(depth>64)return bad;
     NSString *s=trim(expr),*inner;
-    if((inner=inside(s,@"(")))return trace(inner,defs,types,loads,reads,depth+1);
+    if((inner=inside(s,@"(")))return trace(inner,defs,types,loads,drv2,reads,depth+1);
     for(NSString *cast in @[@"as_type<uint>(",@"as_type<int>(",@"as_type<float>(",@"uint(",@"int("]){
         if(!(inner=inside(s,cast)))continue;
-        proof p=trace(inner,defs,types,loads,reads,depth+1);
+        proof p=trace(inner,defs,types,loads,drv2,reads,depth+1);
         if(!p.ok||(![cast hasPrefix:@"as_type"]&&p.floating))return bad;
-        p.floating=[cast isEqualToString:@"as_type<float>("];return p;
+        p.floating=[cast isEqualToString:@"as_type<float>("];if(p.floating)p.zero20=0;return p;
+    }
+    int level=0;NSInteger bar=-1;
+    for(NSUInteger i=0;i+3<=s.length;i++){
+        unichar c=[s characterAtIndex:i];if(c=='('||c=='[')level++;else if(c==')'||c==']')level--;
+        else if(!level&&[[s substringWithRange:NSMakeRange(i,3)] isEqualToString:@" | "])bar=(NSInteger)i;
+    }
+    if(bar>=0){
+        proof a=trace([s substringToIndex:(NSUInteger)bar],defs,types,loads,drv2,reads,depth+1);
+        proof b=trace([s substringFromIndex:(NSUInteger)bar+3],defs,types,loads,drv2,reads,depth+1);
+        if(!a.ok||!b.ok||a.floating||b.floating||(!a.zero20&&!b.zero20))return bad;
+        return (proof){a.sources|b.sources,1,a.masked&&b.masked,0,a.zero20&&b.zero20};
     }
     NSArray *m=matches(s,@"^(.+) & 1048575u?$");
-    if(m.count){proof p=trace(part(s,m[0],1),defs,types,loads,reads,depth+1);if(p.floating)return bad;p.masked=1;return p;}
+    if(m.count){proof p=trace(part(s,m[0],1),defs,types,loads,drv2,reads,depth+1);if(p.floating)return bad;p.masked=1;return p;}
     m=matches(s,@"^min\\((.+), 1048575u\\)$");
-    if(m.count){proof p=trace(part(s,m[0],1),defs,types,loads,reads,depth+1);return p.masked&&!p.floating?p:bad;}
+    if(m.count){proof p=trace(part(s,m[0],1),defs,types,loads,drv2,reads,depth+1);return p.masked&&!p.floating?p:bad;}
+    m=matches(s,@"^\\(\\*spvDescriptorSet0\\.(\\w+)\\)\\._m0\\[([0-9]+)\\]\\.([xyzw])$");
+    if(m.count){
+        NSNumber *d=drv2[part(s,m[0],1)];
+        if(d){
+            uint32_t off=(uint32_t)part(s,m[0],2).intValue*16u+(uint32_t)[@"xyzw" rangeOfString:part(s,m[0],3)].location*4u;
+            if(off>=0x568u&&off<0x968u&&((off-0x568u)&7u)==0)return (proof){UINT64_C(1)<<d.intValue,1,0,0,1};
+        }
+    }
     m=matches(s,@"^\\(\\*spvDescriptorSet0\\.(\\w+)\\)\\._m0\\[([^\\[\\]]+)\\]$");
-    if(m.count){NSNumber *n=loads[part(s,m[0],1)];if(n){NSMutableArray *a=reads[n];if(!a)reads[n]=a=[NSMutableArray array];NSString *index=part(s,m[0],2);if(![a containsObject:index])[a addObject:index];return (proof){n.unsignedLongLongValue,1,0,0};}return bad;}
-    if([s isEqualToString:@"0"]||[s isEqualToString:@"0u"])return (proof){0,1,1,0};
-    if([s isEqualToString:@"0.0"])return (proof){0,1,1,1};
+    if(m.count){NSNumber *n=loads[part(s,m[0],1)];if(n){NSMutableArray *a=reads[n];if(!a)reads[n]=a=[NSMutableArray array];NSString *index=part(s,m[0],2);if(![a containsObject:index])[a addObject:index];return (proof){n.unsignedLongLongValue,1,0,0,0};}return bad;}
+    if([s isEqualToString:@"0"]||[s isEqualToString:@"0u"])return (proof){0,1,1,0,1};
+    if([s isEqualToString:@"0.0"])return (proof){0,1,1,1,0};
     NSArray *d=defs[s];NSString *type=types[s];
     if(!d.count||!type||[type isEqualToString:@"duplicate"])return bad;
-    proof all={0,1,1,[type isEqualToString:@"float"]};
+    proof all={0,1,1,[type isEqualToString:@"float"],1};
     for(NSString *value in d){
-        proof p=trace(value,defs,types,loads,reads,depth+1);
+        proof p=trace(value,defs,types,loads,drv2,reads,depth+1);
         if(!p.ok||p.floating!=all.floating)return bad;
-        all.sources|=p.sources;all.masked&=p.masked;
+        all.sources|=p.sources;all.masked&=p.masked;all.zero20&=p.zero20;
     }
     return all;
 }
@@ -201,7 +220,7 @@ NSDictionary *nvn_pool_sources(nvn_refl *rf,NSArray *bindings,NSString *src) {
     // A bound mutable alias needs interprocedural analysis. Helper parameters
     // alone are harmless; direct lvalue arguments are rejected below instead.
     if(matches(src,@"(?:thread|device)\\s+(?!const\\b)[^;\\n{}]*&\\s*\\w+\\s*=").count||[src containsString:@"const_cast"]||[src containsString:@"[&"])return @{};
-    NSMutableDictionary *defs=[NSMutableDictionary dictionary],*types=[NSMutableDictionary dictionary],*loads=[NSMutableDictionary dictionary];
+    NSMutableDictionary *defs=[NSMutableDictionary dictionary],*types=[NSMutableDictionary dictionary],*loads=[NSMutableDictionary dictionary],*drv2=[NSMutableDictionary dictionary];
     for(NSTextCheckingResult *m in matches(src,@"\\b(int|uint|float)\\s+(_[0-9]+)\\b")){
         NSString *n=part(src,m,2);types[n]=types[n]?@"duplicate":part(src,m,1);
     }
@@ -215,7 +234,8 @@ NSDictionary *nvn_pool_sources(nvn_refl *rf,NSArray *bindings,NSString *src) {
     reject_escaped_locals(src,defs);
     for(int i=0;i<rf->nb;i++){
         const nvn_rbind *b=&rf->b[i];NSDictionary *d=bindings[i];
-        if(b->kind!=NVN_RB_SBUFP||b->rw)continue;
+        if(b->kind==NVN_RB_DRV2){NSString *name=d[@"msl_name"];if(name.length)drv2[name]=@(i);continue;}
+        if((b->kind!=NVN_RB_SBUFP&&b->kind!=NVN_RB_SBUFQ)||b->rw)continue;
         NSString *name=d[@"msl_name"],*type=d[@"msl_type"];
         NSArray *m=matches(type?:@"",@"^const device (\\w+)\\*$");if(m.count!=1)continue;
         NSString *pat=[NSString stringWithFormat:@"struct %@\\s*\\{\\s*uint _m0\\[1\\];\\s*\\};",part(type,m[0],1)];
@@ -231,7 +251,7 @@ NSDictionary *nvn_pool_sources(nvn_refl *rf,NSArray *bindings,NSString *src) {
         NSArray *reads=matches(src,pat);
         if(!reads.count||matches(src,[@"\\b" stringByAppendingString:[e stringByAppendingString:@"\\b"]]).count!=1+2*reads.count)continue;
         uint64_t all=0;int valid=1;NSMutableDictionary *origins=[NSMutableDictionary dictionary];
-        for(NSTextCheckingResult *m in reads){proof p=trace(part(src,m,1),defs,types,loads,origins,0);if(!p.ok||!p.masked||p.floating){valid=0;break;}all|=p.sources;}
+        for(NSTextCheckingResult *m in reads){proof p=trace(part(src,m,1),defs,types,loads,drv2,origins,0);if(!p.ok||!p.masked||p.floating){valid=0;break;}all|=p.sources;}
         if(valid){
             b->pool_sources=all;NSMutableDictionary *indices=[NSMutableDictionary dictionary];
             for(NSNumber *source in origins){NSMutableArray *programs=[NSMutableArray array];
@@ -275,7 +295,7 @@ static int msl_stores_through(NSString *src, NSString *name) {
 void nvn_refl_mark_stores(nvn_refl *rf, NSArray *bs, NSString *src) {
     if (![bs isKindOfClass:[NSArray class]] || (int)bs.count != rf->nb) return;   // nvn_refl_from_json keeps the json order 1:1
     for (int i = 0; i < rf->nb; i++) {
-        nvn_rbind *b = &rf->b[i]; if (b->rw || (b->kind != NVN_RB_SBUFP && b->kind != NVN_RB_SBUFU)) continue;
+        nvn_rbind *b = &rf->b[i]; if (b->rw || (b->kind != NVN_RB_SBUFP && b->kind != NVN_RB_SBUFU && b->kind != NVN_RB_SBUFQ)) continue;
         NSDictionary *d = bs[(NSUInteger)i]; if (![d isKindOfClass:[NSDictionary class]]) continue;
         if (msl_stores_through(src, d[@"msl_name"])) b->rw = 1;
     }

@@ -310,11 +310,12 @@ static int input_game_command(char *line) {
             if(!runtime_output_size_set(w,h))fprintf(stderr,"[totk] " GAME_NAME " live resolution rejected: %ux%u\n",w,h);
         } else fprintf(stderr,"[totk] resolution command needs widthxheight\n");
 #endif
-#if defined(GAME_BOTW) || defined(GAME_OOT)
+#if defined(GAME_BOTW) || defined(GAME_OOT) || defined(GAME_CP77)
     } else if (sscanf(line, "ashotn %u %n", &code, &used) == 1 && used && code > 0 && code <= 60) {
         /* "ashotn <n> <path with %d>": n consecutive game frames written in the background (OOT flicker measurements at the real frame rate) */
         line[strcspn(line, "\r\n")] = 0; const char *fmt = line + used;
-        if (!*fmt || !strstr(fmt, "%d") || strchr(strstr(fmt, "%d") + 2, '%')) runtime_fail("diagnostic ashotn path needs one %d");
+        const char *slot = strchr(fmt, '%');
+        if (!slot || slot[1] != 'd' || strchr(slot + 2, '%')) runtime_fail("diagnostic ashotn path needs one %d");
         extern void dm_gfx_ashot_at(const char *path, long k);
         for (unsigned i = 0; i < code; i++) { char p[1200]; snprintf(p, sizeof p, fmt, (int)i); dm_gfx_ashot_at(p, 1 + (long)i); }
     } else if (!strncmp(line, "ashot ", 6)) {   /* "ashot <path>": the next game frame, written in the background, its present time logged (botw.md) */

@@ -1015,7 +1015,11 @@ int cp77_launcher_trap(void *context) {
 #endif
 static void focus_mode(int mode) {if(mode<0||mode>3)runtime_fail("unknown focus handling mode");focus_policy=mode;runtime_startup_checkpoint((uintptr_t)__builtin_return_address(0));fprintf(stderr,"[totk] focus policy stored: %d (window lifecycle pending)\n",focus_policy);
 #ifdef GAME_CP77
- cp77_arm_launcher_probe();
+ /* These breakpoint handlers are for guest startup diagnostics. The texture
+    descriptor site is also reached in play, so leave the guest instructions
+    intact unless a trace was requested. */
+ const char *probe=getenv("CP77_LAUNCHER_PROBE");
+ if(probe&&strcmp(probe,"1")==0)cp77_arm_launcher_probe();
 #endif
 }
 static int focus_state(void) {return runtime_front_focus();}

@@ -698,6 +698,22 @@ static void patch_oot_render_target_pool(Module *m) {
 }
 #endif
 #if defined(GAME_CP77) && !TARGET_OS_IPHONE
+static void patch_cp77_native_resolution(Module *m) {
+    const char *native = getenv("CP77_NATIVE_1080P");
+    if (!native || strcmp(native, "1")) return;
+
+    /* REDengine passes the display width and height in this descriptor.
+       The branch selects the path that applies the quality preset's height
+       cap. Fall through to the existing path that forwards both dimensions. */
+    const uint64_t site = 0x3a588c8;
+    const uint32_t expected[] = {0x7a491100u, 0x54000068u, 0x290123eau, 0x1400000bu};
+    if (site + 12 > m->text_end || memcmp(m->base + site - 4, expected, sizeof expected))
+        runtime_fail("CP77 native resolution site differs from verified update v262144");
+    const uint32_t nop = 0xd503201fu;
+    memcpy(m->base + site, &nop, sizeof nop);
+    fprintf(stderr, "[cp77] native resolution experiment: keep the display dimensions for DLSS\n");
+}
+
 /* REDengine4's worker job-queue semaphore wait at main+0x1d10e0 initializes spin
    count [x0, #0x40] at main+0x1d10b8 to 0x000fa000 (1,024,000 iterations) before
    calling AcquireSemaphore. On our 6 virtual cores that burns ~15-20% of guest
@@ -785,6 +801,7 @@ void runtime_game_patches(Module *m) {
     oot_ios_fixed_res(m);
 #elif defined(GAME_CP77) && !TARGET_OS_IPHONE
     patch_cp77_worker_spin(m);
+    patch_cp77_native_resolution(m);
 #endif
 #if !TARGET_OS_IPHONE
     mod_edits_verify(m, &mod_edits);   /* before the exclusive-acquire pass, which changes the mod's ldxr too and keeps them */

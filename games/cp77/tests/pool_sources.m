@@ -74,6 +74,17 @@ int main(int argc,const char **argv) { @autoreleasepool {
         assert(!nvn_pool_sources_decode(&r,@"a7 (literal t0 b0 v1)"));checks++;      // a program outside a source
         assert(!nvn_pool_sources_decode(&r,@"a7 s0 (literal t0 b0 v1"));checks++;    // cut short
     }
+    {   // NVN2 sbuf_push + separate sampler ORed from drv2 (0x568..0x967); non-sampler drv2 or two nonzero low-20 ORs fail.
+        nvn_refl r={.nb=3};r.b[0].kind=NVN_RB_DRV2;r.b[1].kind=NVN_RB_SBUFQ;r.b[2].kind=NVN_RB_TEXP;
+        NSArray *b=@[@{@"msl_name":@"fp_c2",@"msl_type":@"constant Cb*"},@{@"msl_name":@"data",@"msl_type":@"const device Words*"},@{@"msl_name":@"textures"}];
+        NSString *ok=fixture(@"int _0 = (*spvDescriptorSet0.data)._m0[0]; int _1 = _0 | as_type<int>((*spvDescriptorSet0.fp_c2)._m0[86].z); int _2 = _1 & 1048575; uint _3 = min(uint(_2), 1048575u);",@"int(_3)");
+        NSDictionary *pr=nvn_pool_sources(&r,b,ok);
+        assert(pr.count==1&&r.b[2].pool_sources==3);round_trip(&r,pr);checks++;
+        NSString *bad_tex=[ok stringByReplacingOccurrencesOfString:@"_m0[86].z" withString:@"_m0[22].z"];
+        assert(!nvn_pool_sources(&r,b,bad_tex).count&&!r.b[2].pool_sources);checks++;
+        NSString *bad_or=[ok stringByReplacingOccurrencesOfString:@"as_type<int>((*spvDescriptorSet0.fp_c2)._m0[86].z)" withString:@"(*spvDescriptorSet0.data)._m0[1]"];
+        assert(!nvn_pool_sources(&r,b,bad_or).count&&!r.b[2].pool_sources);checks++;
+    }
     assert(round_trips>=30);   // every check() and index_program() (2026-11-18: 30 of them)
     printf("pool-sources: PASS %d proof and rejection checks, %d proofs written as a row and read back\n",checks,round_trips);
     if(argc>1){NSUInteger shaders=0,pools=0,proven=0;NSString *root=@(argv[1]);
@@ -81,8 +92,9 @@ int main(int argc,const char **argv) { @autoreleasepool {
             if(![f hasSuffix:@"_b.json"])continue;
             NSDictionary *j=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:[root stringByAppendingPathComponent:f]] options:0 error:NULL];
             NSArray *bs=j[@"bindings"];if(bs.count>64)continue;nvn_refl rf={.nb=(int)bs.count};
-            for(NSUInteger k=0;k<bs.count;k++){NSString *kind=bs[k][@"kind"];rf.b[k].kind=[kind isEqual:@"texpool"]?NVN_RB_TEXP:[kind isEqual:@"sbuf"]?NVN_RB_SBUFP:0;rf.b[k].rw=[bs[k][@"rw"] boolValue];rf.b[k].aid=(int)k;if([kind isEqual:@"cbuf"])rf.b[k].kind=NVN_RB_CBUF;}
+            for(NSUInteger k=0;k<bs.count;k++){NSString *kind=bs[k][@"kind"];rf.b[k].kind=[kind isEqual:@"texpool"]?NVN_RB_TEXP:[kind isEqual:@"sbuf"]?NVN_RB_SBUFP:[kind isEqual:@"sbuf_push"]?NVN_RB_SBUFQ:([kind isEqual:@"drvcb"]&&[bs[k][@"bank"] intValue]==2)?NVN_RB_DRV2:0;rf.b[k].rw=[bs[k][@"rw"] boolValue];rf.b[k].aid=(int)k;if([kind isEqual:@"cbuf"])rf.b[k].kind=NVN_RB_CBUF;if([bs[k][@"reg"] isKindOfClass:NSNumber.class])rf.b[k].reg=(uint8_t)[bs[k][@"reg"] intValue];}
             NSString *src=[NSString stringWithContentsOfFile:[root stringByAppendingPathComponent:[[f stringByDeletingPathExtension] stringByAppendingPathExtension:@"metal"]] encoding:NSUTF8StringEncoding error:NULL];if(!src)continue;
+            nvn_refl_mark_stores(&rf,bs,src);
             NSDictionary *programs=nvn_pool_sources(&rf,bs,src);shaders++; if(argc>2&&[f hasPrefix:@(argv[2])])for(int k=0;k<rf.nb;k++)if(rf.b[k].kind==NVN_RB_TEXP)printf("%s %s sources=%llx index-inputs=%lu\n",f.UTF8String,[bs[k][@"msl_name"] UTF8String],(unsigned long long)rf.b[k].pool_sources,(unsigned long)[programs[@(rf.b[k].aid)] count]);
             for(int k=0;k<rf.nb;k++)if(rf.b[k].kind==NVN_RB_TEXP){pools++;proven+=rf.b[k].pool_sources!=0;}
         }}printf("corpus: shaders=%lu pools=%lu proven=%lu\n",shaders,pools,proven);

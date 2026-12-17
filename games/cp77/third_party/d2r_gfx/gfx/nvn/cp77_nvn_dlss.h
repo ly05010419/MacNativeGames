@@ -67,7 +67,8 @@ static inline int cp77_dlss_ceil_div(int v, int d) { return (v + d - 1) / d; }
 static inline void cp77_dlss_optimal_for(int out_w, int out_h, int method, int o[6]) {
     if (out_w <= 0 || out_h <= 0) { memset(o, 0, sizeof(int) * 6); return; }
     const char *e = getenv("CP77_DLSS_1TO1");
-    if (e && *e && strcmp(e, "0") != 0) {
+    const char *native = getenv("CP77_NATIVE_1080P");
+    if ((e && *e && strcmp(e, "0") != 0) || (native && !strcmp(native, "1"))) {
         for (int i = 0; i < 6; i++) o[i] = (i & 1) ? out_h : out_w;
         return;
     }

@@ -12,6 +12,7 @@
 #include "nvn_impl.h"
 #include "nvn_obj.h"
 #include "cp77_nvn_dlss.h"
+#include <execinfo.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -67,6 +68,14 @@ NVN_NOPROTO(nvnDlssNetworkBuilderGetFlags, uint32_t, const void *b) { return cp7
 NVN_NOPROTO(nvnDlssNetworkBuilderSetOutputResolution, void, void *b, int w, int h) {
     cp77_put32(b, DLB_OUT_W, (uint32_t)w); cp77_put32(b, DLB_OUT_H, (uint32_t)h);
     cp77_note(E_NetBldSetOutRes, "NetBldSetOutputResolution", b, 0, __builtin_return_address(0), (uint32_t)w, (uint32_t)h);
+    static _Atomic unsigned traces;
+    const char *trace = getenv("CP77_DLSS_CALLERS");
+    if (trace && atoi(trace) && atomic_fetch_add_explicit(&traces, 1, memory_order_relaxed) < 8) {
+        void *frames[16];
+        int count = backtrace(frames, (int)(sizeof frames / sizeof frames[0]));
+        LOG("[cp77-ns2] DLSS output %dx%d callers:", w, h);
+        backtrace_symbols_fd(frames, count, 2);
+    }
 }
 NVN_NOPROTO(nvnDlssNetworkBuilderGetOutputResolution, void, const void *b, int *w, int *h) {
     if (w) *w = (int)cp77_get32(b, DLB_OUT_W);
