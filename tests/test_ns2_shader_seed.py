@@ -114,6 +114,15 @@ class ComputePipelines(unittest.TestCase):
         index.write_text(json.dumps(json.loads(index.read_text()) + [{'variant': bad, 'deps': {}}]))
         self.assertNotIn(f'C\t{bad}_b', seed.compute_rows(self.dir, {self.CS}))
 
+    def test_a_kernel_metal_cannot_build_is_not_listed(self):
+        """2026-12-17: one such row failed the whole archive step, and the first start made 37,246 pipelines itself."""
+        def kernel(*words):
+            return 'kernel void main0()\n{' + ''.join(f'\n    threadgroup spvUnsafeArray<uint, {n}> _{i};' for i, n in enumerate(words)) + '\n}\n'
+        self.assertEqual(seed.threadgroup_bytes(kernel(6080, 2304)), 33536)   # as Metal's error names it
+        (self.dir / f'{self.CS}-b7530f698e76_b.metal').write_text(kernel(6080, 2304))
+        (self.dir / f'{self.CS}-de54a198dbf6_b.metal').write_text(kernel(6080, 2112))   # 32,768: allowed
+        self.assertEqual(seed.compute_rows(self.dir, {self.CS}), [f'C\t{self.CS}-de54a198dbf6_b'])
+
     def test_the_corpus_says_which_shaders_are_compute(self):
         import ns2_shader_corpus as corpus
         ctl, code = bytes(range(256)) * (corpus.CTL_SIZE // 256 + 1), b'\x01\x02\x03\x04' * 8

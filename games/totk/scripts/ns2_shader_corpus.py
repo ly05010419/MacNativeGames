@@ -57,6 +57,16 @@ KEY_RULE = 'nvn2-ctl48-zero-08-20-30'   # nvn_ctl.h NVN2_KEY_RULE; a seed record
 # name leaves its old one here: collect_shaders.py marks an inbox row done unmerged only when its app named one of these;
 # a name that is neither KEY_RULE nor here (a fork's, or the next rule's before the lists move to it) decides nothing.
 OLDER_KEY_RULES = ('nvn2-ctl48-zero-30',)
+# Files with shaders of a game that this script reads since its seeds were first made, counted per game: a seed records the
+# number it was made with (prepare_ns2_seed.py corpus_rule) and an update makes an older one again (update_runtime.py
+# corpus_adds_shaders), or the game translates and compiles those shaders in play. Add one when a game's corpus grows.
+CORPUS_RULES = {'tk2': 2}   # 2, 2026-12-16: the movie library's upscaling networks (roulibr_nvn.dat): the first movie stood still 27-45 s (#2570)
+
+
+def corpus_rule(version):
+    return CORPUS_RULES.get(version, 1)
+
+
 # A Switch 2 game's shader list names its shaders by one rule, said in its header (ns2_rekey.py writes it): a list and a
 # seed of other rules name no shader in common, so collect_shaders.py and prepare_ns2_seed.py refuse to mix them.
 KEY_RULE_HEADER = '# Shader key rule: '

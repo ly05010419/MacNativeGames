@@ -30,7 +30,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prepare_shader_seed import CHAIN, shader_key_scope, record_verified   # noqa: E402
-from ns2_shader_corpus import KEY_RULE, corpus_stages, list_key_rule   # noqa: E402  (the key rule the seed's keys are made with; update_runtime.py checks it)
+from ns2_shader_corpus import KEY_RULE, corpus_rule, corpus_stages, list_key_rule   # noqa: E402  (the key rule the seed's keys are made with; update_runtime.py checks it)
 
 VARIANTS = re.compile(r'^[0-9a-f]{64}\.variants$')
 VARIANT = re.compile(r'^[0-9a-f]{64}-[0-9a-f]{12}$')
@@ -218,6 +218,13 @@ def seed_unchanged(out, files, inputs):
 
 
 COMPUTE = 5   # ns2_shader_corpus.py stage_of
+THREADGROUP_LIMIT = 32768   # bytes of threadgroup memory Metal gives a kernel; the Switch 2 has 48 KB of shared memory
+THREADGROUP_ARRAY = re.compile(r'\n    threadgroup spvUnsafeArray<uint, (\d+)> \w+;')
+
+
+def threadgroup_bytes(source):
+    """The threadgroup memory a kernel declares (spirv-cross's declarations; the sum Metal reports)."""
+    return 4 * sum(int(words) for words in THREADGROUP_ARRAY.findall(source))
 
 
 def compute_rows(seed, compute):
@@ -225,7 +232,9 @@ def compute_rows(seed, compute):
     as Tears of the Kingdom's seed (prepare_shader_seed.py) lists a compute pipeline for each compute variant it makes,
     so the packaging's pipeline archive (build_app.mac_pipelines) and the warm-up before the title make them. Before
     2026-12-10 a Switch 2 seed listed none and every compute pipeline was made in play (26 in three minutes of Tears of
-    the Kingdom NS2; Switch 1's seed lists 246)."""
+    the Kingdom NS2; Switch 1's seed lists 246). A kernel of more threadgroup memory than Metal allows has no pipeline on any
+    Mac and is not listed: one row that cannot be built makes the whole archive step fail, and every pipeline is then made at
+    the first start (2026-12-17, a movie upscaler of Tears of the Kingdom NS2 no session was seen to use: 33,536 bytes)."""
     rows = []
     for key in sorted(compute):
         index = seed / f'{key}.variants'
@@ -234,6 +243,10 @@ def compute_rows(seed, compute):
         for entry in json.loads(index.read_text()):
             name = entry.get('variant') if isinstance(entry, dict) else None
             if isinstance(name, str) and VARIANT.match(name) and (seed / f'{name}_b.metal').is_file():
+                asked = threadgroup_bytes((seed / f'{name}_b.metal').read_text(errors='replace'))
+                if asked > THREADGROUP_LIMIT:
+                    print(f'{name}_b: {asked} bytes of threadgroup memory, Metal allows {THREADGROUP_LIMIT}: no pipeline is listed', flush=True)
+                    continue
                 rows.append(f'C\t{name}_b')
     return rows
 
@@ -359,6 +372,8 @@ def main():
     inputs = dict(chain=CHAIN, shader_key_rule=KEY_RULE, version=v, source_romfs_sha256=romfs_sha, translation_context_sha256=context,
                   nvn_depth_mode=a.depth_mode, translator_sha256=sha256(prebuilt), translator_code_sha256=code_sha256(prebuilt), shader_list_sha256=sha256(a.list),
                   corpus_sha256=sha256(corpus), scripts_sha256={n: sha256(here / n) for n in ('prepare_ns2_seed.py', 'prepare_shader_seed.py')})
+    if corpus_rule(v) > 1:   # which of its files were read (update_runtime.py corpus_adds_shaders); the other games' seeds stay as they are
+        inputs['corpus_rule'] = corpus_rule(v)
     identity = shader_key_scope(json.loads(all_keys.read_text()), v, romfs_sha)
     if not set(keys) <= set(identity['keys']):   # the seed translated only shaders the corpus found
         raise SystemExit(f'{len(set(keys) - set(identity["keys"]))} translated shaders are not among the game\'s {len(identity["keys"])}')

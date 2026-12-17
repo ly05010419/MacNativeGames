@@ -476,6 +476,42 @@ def list_adds_shaders(app, version, tree, listfile, logs):
     return True
 
 
+def seed_corpus_behind(res, version):
+    """Whether a Switch 2 app's startup seed was made before this repository read all the game's shader files
+    (games/totk/scripts/ns2_shader_corpus.py CORPUS_RULES; the seed's inputs name the rule it was made with, none is 1)."""
+    if build_app.ns2_game(version) is None:
+        return False
+    scripts = str(build_app.GAME / 'scripts')
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from ns2_shader_corpus import corpus_rule
+    try:
+        made = json.loads((res / 'build/shader-seed/seed-manifest.json').read_text()).get('inputs', {}).get('corpus_rule', 1)
+    except (OSError, ValueError, AttributeError):
+        return False   # check_seed_chain says what is wrong with such a seed
+    return made < corpus_rule(version)
+
+
+def corpus_adds_shaders(app, version, tree, logs):
+    """Whether an express update makes the app's startup seed again because this repository finds more of the game's
+    shaders than it was made with (#2570: the nine of the movie upscaler in Tears of the Kingdom NS2, compiled at the
+    first movie after every update, 27 s on an M6, 45 s on an M4 Max), and the work folder can (files it lacks are taken from
+    the app first, work_files_from_app). Nothing is refused for it: without the files the app keeps the seed it has."""
+    if not seed_corpus_behind(app / 'Contents/Resources/totk', version):
+        return False
+    work_files_from_app(tree, app, version, logs)
+    try:
+        check_work_files(tree, app / f'Contents/Resources/totk/build/game-data/{version}', version)
+        if not (tree / f'extracted/{version}/elf/main.elf').is_file():   # the shaders in the game's own modules are read there
+            raise BuildError(f'{tree}: no extracted/{version}/elf/main.elf')
+    except (BuildError, OSError) as e:
+        say(f'   shaders of the game that this code finds and the app\'s startup seed lacks are left out: {e}; '
+            'a full rebuild with build_app.py brings them')
+        return False
+    say('   this code finds shaders of the game that the app\'s startup seed lacks: the seed is made again with them')
+    return True
+
+
 def replace_seed(tree, tmp, version, game, logs, bundle_id):
     """The new seed and its libraries in the app being assembled (tmp), as its shader data bundle, in place of the old
     ones (moved out of it and deleted in the background: 128,000 files)."""
@@ -917,6 +953,8 @@ def plan(app, work=None):
             reason += f'; without a Metal compiler their compiled libraries are left out ({build_app.NO_METAL_COMPILER})'
         return result('fast', reason, **shown)
     reason = 'the code modules, game data and startup shaders fit this repository: only the runtime is rebuilt'
+    if seed_corpus_behind(res, version):
+        reason += '; shaders of the game its startup seed lacks are added when the work folder has the game files'
     compiler = build_app.metal_compiler()
     gaps = missing_shader_libs(app, build_app.refused_shader_libs(folder / 'totk', compiler[1]) if compiler else frozenset())
     if gaps:   # main(): an express update completes them with a compiler at hand (after PR #2297)
@@ -1082,6 +1120,7 @@ def main(argv):
     # bundle, as a new seed makes). A list with new shaders makes a new seed instead, which takes the app's libraries and
     # compiles every shader still without one (make_seed), gaps included.
     translate = args.seed or args.shader_libs or bool(listfile and list_adds_shaders(app, version, tree, listfile, logs))
+    translate = translate or corpus_adds_shaders(app, version, tree, logs)   # more of a Switch 2 game's files read than its seed was made with
     # startup shaders of the app's seed without a compiled library (a seed made without a compiler), less those this
     # compiler refused before: an express update with a compiler completes them as --shader-libs does, so no player
     # needs to know that option (after PR #2297)
