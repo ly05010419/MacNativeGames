@@ -22664,6 +22664,17 @@ void mtl_grab_next_present(void (^cb)(CGImageRef img)) { pthread_mutex_lock(&g_s
 #include "nvn_present_hold.h"
 static void (^g_grab_game_cb)(CGImageRef img);
 void mtl_grab_next_game_frame(void (^cb)(CGImageRef img)) { pthread_mutex_lock(&g_shotq_mu); g_grab_game_cb = [cb copy]; pthread_mutex_unlock(&g_shotq_mu); }
+/* The game frame redrawn in the shape the present shows it in (nvn_capture_shown_size): with another aspect ratio in force the
+   canvas holds the view squeezed across and present_viewport restores the proportions, so the saved picture takes that
+   shape too instead of the canvas's 16:9. A new picture the caller releases, or NULL when it cannot be made. */
+static CGImageRef capture_shown_image(CGImageRef frame, size_t w, size_t h) {
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = cs ? CGBitmapContextCreate(NULL, w, h, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaNoneSkipLast) : NULL;
+    CGImageRef shown = NULL;
+    if (ctx) { CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh); CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), frame); shown = CGBitmapContextCreateImage(ctx); }
+    if (ctx) CGContextRelease(ctx); if (cs) CGColorSpaceRelease(cs);
+    return shown;
+}
 /* The window picture re-rendered offscreen by the legacy encoder: only for presents that draw no drawable
    (TOTK_PRESENT_SKIP measurement runs); a real present copies its drawable (present_now). */
 static void grab_present(void (^cb)(CGImageRef), id<MTLTexture> src, const int crop[4], CGSize sz) {
@@ -24047,13 +24058,21 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
             res_remove(buf); }]; }
     if (game_buf) { void (^g)(CGImageRef) = grab_game; id<MTLBuffer> buf = game_buf; size_t w = game_w, h = game_h;
         int bgra = src.pixelFormat == MTLPixelFormatBGRA8Unorm || src.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB;   // 字节序同 shot_body | the byte order as shot_body
+        /* Another aspect ratio in force (the settings panel's 16:10, 21:9 ..., a phone's screen): the picture in the shape this
+           present shows it in, not the canvas's own with the view squeezed across (16:10 was saved as 2560x1440). */
+        size_t shown_w = w, shown_h = h; int reshape = nvn_capture_shown_size(w, h, runtime_aspect_now ? runtime_aspect_now() : 0, &shown_w, &shown_h);
         [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
             CGImageRef img = NULL; CGContextRef ctx = NULL; CGColorSpaceRef cs = NULL;
             if (!f.error) { cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
                 CGBitmapInfo bi = bgra ? (kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little) : (CGBitmapInfo)kCGImageAlphaNoneSkipLast;
                 ctx = CGBitmapContextCreate(buf.contents, w, h, 8, w * 4, cs, bi);
                 img = ctx ? CGBitmapContextCreateImage(ctx) : NULL; }
-            g(img);
+            if (img && reshape) {   // redrawn off the feedback handler (2560x1440 to 2560x1600: 15 to 20 ms); the frame itself when that fails
+                CGImageRef frame = img; img = NULL;
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    CGImageRef shown = capture_shown_image(frame, shown_w, shown_h);
+                    g(shown ? shown : frame); if (shown) CGImageRelease(shown); CGImageRelease(frame); });
+            } else g(img);
             if (img) CGImageRelease(img); if (ctx) CGContextRelease(ctx); if (cs) CGColorSpaceRelease(cs);
             res_remove(buf); }]; }
     if (grab_buf) { void (^g)(CGImageRef) = grab; void (^gg)(CGImageRef) = grab_game && !game_sdr ? grab_game : nil; id<MTLBuffer> buf = grab_buf; size_t w = grab_w, h = grab_h;
