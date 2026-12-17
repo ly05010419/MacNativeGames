@@ -4432,6 +4432,28 @@ static RuntimeGamepadState pad_state(const PadSample *s) {
     if (s->leftAt && now - s->leftAt <= 250000000ULL) {
         out.lx = stronger_axis(out.lx, s->lx); out.ly = stronger_axis(out.ly, s->ly);
 #else
+#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+    // Merge before tap/toggle mapping. Keep the calibrated radial dead zone from the BLE report.
+    Switch2ProInput pro;
+    static int homeDown;
+    if (switch2_pro_read(&pro)) {
+        next.connected = 1;
+        physical |= pro.buttons;
+        capture |= pro.capture;
+        next.lx = stronger_axis(next.lx, pro.axes[0]);
+        next.ly = stronger_axis(next.ly, pro.axes[1]);
+        next.rx = stronger_axis(next.rx, pro.axes[2]);
+        next.ry = stronger_axis(next.ry, pro.axes[3]);
+        const float axes[] = {pro.axes[0]/32767.f, pro.axes[1]/32767.f, pro.axes[2]/32767.f, pro.axes[3]/32767.f};
+        gamepad_game_hid_input(pro.buttons, axes);
+        if (pro.home && !homeDown) {
+            pthread_mutex_lock(&gamepadLock);
+            if (settingsShortcutEnabled) settingsShortcutPending = 1;
+            pthread_mutex_unlock(&gamepadLock);
+        }
+        homeDown = pro.home;
+    } else homeDown = 0;
+#endif
     if (hidPad.present) {
         const float axes[] = {hidPad.lx / 32767.f, hidPad.ly / 32767.f, hidPad.rx / 32767.f, hidPad.ry / 32767.f};
         gamepad_game_hid_input(hidPad.buttons, axes);

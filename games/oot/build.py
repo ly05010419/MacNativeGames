@@ -680,6 +680,7 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     # The microphone, off unless the settings panel's switch is on (runtime/audio_input.h, app/launcher.m microphone_setting):
     # macOS shows this when it asks; without it the request ends the process
     info['NSMicrophoneUsageDescription']=MICROPHONE_USAGE
+    info['NSBluetoothAlwaysUsageDescription']='Connect a Nintendo Switch 2 Pro Controller for buttons, sticks, motion and rumble.'
     if game_data_mode=='library':info['MNGGameDataFolder']=str(game_data_folder)
     info['MNGShaders']=mode   # shader_mode: 'title' is a quick build, filled in by MNG Launcher's 补全着色器 (update_shaders)
     info['MNGContributionFolder']=str(contrib_folder())   # app/launcher.m contrib_file: where players find it, as build_app.py sets it
