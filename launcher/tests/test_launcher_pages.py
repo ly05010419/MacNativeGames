@@ -94,12 +94,12 @@ class Pages(unittest.TestCase):
         # reached by the arrows, the arrow keys and a drag, whatever the window's width
         home = (MAC / 'Sources/MNGBuilder/HomePage.swift').read_text()
         self.assertIn('CoverFlow(count: cases.count, index: center, launches: launches, name: { T.gameName(cases[$0]) },\n'
-                      '                          arrows: false, opening: CaseOpening(rawValue: caseOpening) ?? .book,', home)
+                      '                              arrows: false, opening: CaseOpening(rawValue: caseOpening) ?? .book,', home)
         # the shared catalog's order, the same as the iPhone's (user 2026-11-19: "顺序也一样"; replacing 2026-11-17's
         # built games first); the chosen one is kept by game, not place
-        self.assertIn('private var order: [String] { Self.games }', home)
+        self.assertIn('filter.games(Self.games, installed:', home)
         self.assertIn('let cases = order', home)
-        self.assertIn('set: { chosen = order[$0] }', home)
+        self.assertIn('if snapshot.indices.contains($0) { chosen = snapshot[$0] }', home)
         flow =(MAC / 'Sources/MNGBuilder/CoverFlow.swift').read_text()
         for way in ('chevron.left', 'chevron.right', '.onKeyPress(.leftArrow)', '.onKeyPress(.rightArrow)', 'DragGesture('):
             self.assertIn(way, flow)

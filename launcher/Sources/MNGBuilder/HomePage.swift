@@ -30,20 +30,42 @@ struct HomePage: View {
 
     /// The cases' order: the catalog's, the same as the iPhone's (user 2026-11-19: "顺序也一样"; until then the built
     /// games came first, user 2026-11-17, which put the cases in a different order on each device).
-    private var order: [String] { Self.games }
+    @State private var filter = ShelfFilter.all
+    @State private var query = ""
+    @State private var showSupport = false
+    @State private var destination: String?
+    @State private var openRequest = false
+    @FocusState private var searching: Bool
+
+    private func visitGame() {
+        guard let game = destination else { return }
+        destination = nil
+        if !order.contains(game) { filter = .all; query = "" }
+        searching = false
+        gamePage = nil
+        chosen = game
+        defaulted = true
+        openRequest = true
+    }
+    private var order: [String] {
+        filter.games(Self.games, installed: Set(model.installed.compactMap { $0.game }), matching: query)
+    }
     /// Each case's picture, in the cases' order (the ones it has).
     private var picturePaths: [String] {
         order.compactMap { g in GameCard.coverPath(g, model.installed.first { $0.game == g }) }
     }
-    private var selected: String { order.contains(chosen) ? chosen : order[0] }
+    private var selected: String { order.contains(chosen) ? chosen : (order.first ?? "") }
     private var center: Binding<Int> {
-        Binding(get: { order.firstIndex(of: selected) ?? 0 }, set: { chosen = order[$0] })
+        let snapshot = order
+        return Binding(get: { snapshot.firstIndex(of: chosen) ?? 0 }, set: {
+            if snapshot.indices.contains($0) { chosen = snapshot[$0] }
+        })
     }
 
     /// The first built game is open when the page shows (user 2026-11-12: "启动 app 默认选中第一个游戏").
     private func chooseFirst() {
         if let built = model.homeGame {   // a build just finished: its game in the middle
-            chosen = built; defaulted = true; model.homeGame = nil
+            filter = .all; query = ""; chosen = built; defaulted = true; model.homeGame = nil
             return
         }
         guard !defaulted, model.installedLoaded else { return }
@@ -83,72 +105,98 @@ struct HomePage: View {
                     // no update button here any more (user 2026-11-21: "这个按钮 现在 多余了"): a newer MNG Launcher is
                     // offered by the 新功能 sheet's 更新, its progress at the window's bottom right (WhatsNew.swift)
                 }
+                HStack {
+                    Picker("", selection: $filter) {
+                        ForEach(ShelfFilter.allCases, id: \.self) { f in Text(f.title).tag(f) }
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    Button(T.s("Supported games", "支持游戏列表")) { showSupport = true }
+                    Spacer()
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField(T.s("Search games", "搜索游戏"), text: $query).textFieldStyle(.plain).focused($searching)
+                        if !query.isEmpty {
+                            Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
+                        }
+                    }.padding(6).frame(width: 185).background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+                }.sheet(isPresented: $showSupport, onDismiss: visitGame) {
+                    SupportedGames { destination = $0 }
+                }
                 LauncherUpdateFailure()   // why the update did not happen, with the plain download
                 // The games as the iPod classic's Cover Flow (user 2026-11-17): every one is reached by the arrows,
                 // the arrow keys, a drag or a click on a side cover, at any window width
                 let cases = order
-                // no arrow buttons (user 2026-11-19: "mac 左右箭头去掉"): the arrow keys, a drag, a click on a side case
-                // and the trackpad's swipe move the cases
-                CoverFlow(count: cases.count, index: center, launches: launches, name: { T.gameName(cases[$0]) },
-                          arrows: false, opening: CaseOpening(rawValue: caseOpening) ?? .book,
-                          inside: { i in
-                              let game = cases[i]
-                              return CoverImages.shared.cover(at: GameCard.coverPath(game, model.installed.first { $0.game == game }))?.picture
-                          },
-                          cartridge: { i in model.installed.contains { $0.game == cases[i] } },   // built: its cartridge
-                          slow: Paths.isRelease ? 1 : Double(slowMotion)) { i in
-                    let game = cases[i]
-                    GameCard(game: game, app: model.installed.first { $0.game == game }, loading: !model.installedLoaded,
-                             selected: false, cover: true, tap: {})
-                } spine: { i in
-                    CaseSpine(game: cases[i])
-                } back: { i, live in
-                    // the case turned over (scheme A, user 2026-11-17): the game's actions on its back
-                    let game = cases[i]
-                    CaseBack(title: T.gameName(game)) {
+                if cases.isEmpty {
+                    ContentUnavailableView {
+                        Label(T.s("No matching games", "没有符合条件的游戏"), systemImage: "magnifyingglass")
+                    } actions: {
+                        Button(T.s("Reset filters", "清除筛选")) { filter = .all; query = "" }
+                    }.frame(minHeight: 300)
+                } else {
+                    // no arrow buttons (user 2026-11-19: "mac 左右箭头去掉"): the arrow keys, a drag, a click on a side case
+                    // and the trackpad's swipe move the cases
+                    CoverFlow(count: cases.count, index: center, launches: launches, name: { T.gameName(cases[$0]) },
+                              arrows: false, opening: CaseOpening(rawValue: caseOpening) ?? .book,
+                              inside: { i in
+                                  let game = cases[i]
+                                  return CoverImages.shared.cover(at: GameCard.coverPath(game, model.installed.first { $0.game == game }))?.picture
+                              },
+                              cartridge: { i in model.installed.contains { $0.game == cases[i] } },   // built: its cartridge
+                              slow: Paths.isRelease ? 1 : Double(slowMotion),
+                              openRequest: $openRequest, focusOnAppear: !searching) { i in
+                        let game = cases[i]
+                        GameCard(game: game, app: model.installed.first { $0.game == game }, loading: !model.installedLoaded,
+                                 selected: false, cover: true, tap: {})
+                    } spine: { i in
+                        CaseSpine(game: cases[i])
+                    } back: { i, live in
+                        // the case turned over (scheme A, user 2026-11-17): the game's actions on its back
+                        let game = cases[i]
+                        CaseBack(title: T.gameName(game)) {
+                            if let app = model.installed.first(where: { $0.game == game }) {
+                                GameActions(app: app, section: $gamePage, live: live) { launches += 1 }.id(app.app)
+                            } else {
+                                EmptyBack(ready: model.installedLoaded, live: live) { open(game) }
+                            }
+                        }
+                    } detail: { i, live in
+                        // the case opened over the stage ("左边是封面 右边现在的 按钮"): the same actions, laid out wide
+                        let game = cases[i]
                         if let app = model.installed.first(where: { $0.game == game }) {
-                            GameActions(app: app, section: $gamePage, live: live) { launches += 1 }.id(app.app)
+                            GameActions(app: app, section: $gamePage, live: live, wide: true) { launches += 1 }.id(app.app)
                         } else {
-                            EmptyBack(ready: model.installedLoaded, live: live) { open(game) }
+                            EmptyBack(ready: model.installedLoaded, live: live, wide: true, name: T.gameName(game)) { open(game) }
                         }
                     }
-                } detail: { i, live in
-                    // the case opened over the stage ("左边是封面 右边现在的 按钮"): the same actions, laid out wide
-                    let game = cases[i]
-                    if let app = model.installed.first(where: { $0.game == game }) {
-                        GameActions(app: app, section: $gamePage, live: live, wide: true) { launches += 1 }.id(app.app)
-                    } else {
-                        EmptyBack(ready: model.installedLoaded, live: live, wide: true, name: T.gameName(game)) { open(game) }
+                    .id(cases)
+                    .overlay(alignment: .bottomTrailing) {   // the maintainer's test controls (CoverAddOn.testControls)
+                        // a Launcher built here with the private add-on only, never the release players get (user
+                        // 2026-11-19: "龟速模式 按钮 只能我 开发版 看到 用户 不能看到"); the open-source one has none
+                        if !Paths.isRelease, let controls = coverAddOn?.testControls(choice: $threeD, slowMotion: $slowMotion) {
+                            controls.padding(12)
+                        }
                     }
-                }
-                .overlay(alignment: .bottomTrailing) {   // the maintainer's test controls (CoverAddOn.testControls)
-                    // a Launcher built here with the private add-on only, never the release players get (user
-                    // 2026-11-19: "龟速模式 按钮 只能我 开发版 看到 用户 不能看到"); the open-source one has none
-                    if !Paths.isRelease, let controls = coverAddOn?.testControls(choice: $threeD, slowMotion: $slowMotion) {
-                        controls.padding(12)
+                    // the release draws its add-on's choice (CoverAddOn.swift), flat where the add-on has nothing; a test
+                    // build follows its controls
+                    .environment(\.coverAddOnChoice, Paths.isRelease ? coverAddOn?.releaseChoice : (coverAddOn == nil ? nil : threeD))
+                    .task {   // TEST BUILD ONLY: MNG_TEST_STEP=<seconds> moves the cases on by one that often
+                        guard let step = Double(ProcessInfo.processInfo.environment["MNG_TEST_STEP"] ?? "") else { return }
+                        // MNG_TEST_STEP_COUNT: among the first so many only
+                        let span = min(order.count, Int(ProcessInfo.processInfo.environment["MNG_TEST_STEP_COUNT"] ?? "") ?? order.count)
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .seconds(step))
+                            let i = order.firstIndex(of: selected) ?? 0
+                            chosen = order[(i + 1) % max(1, span)]
+                            CoverFlowTrace.note("test step: middle case " + chosen)
+                        }
                     }
+                    // the middle case's name under the stage, as the iPod writes it under the cover, back where it was until
+                    // 2026-11-19 (user 2026-12-11: "游戏名称 放下面 原来的地方 显示switch1 或者 2": the band says Switch 1 or 2,
+                    // CaseHeader); no platforms (2026-11-19: "去掉 下面这个说明"), no add button ("这个按钮 去掉 不是盒子里的":
+                    // the opened case has its own)
+                    Text(T.gameName(selected)).font(.title2.weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                        .frame(maxWidth: .infinity)
                 }
-                // the release draws its add-on's choice (CoverAddOn.swift), flat where the add-on has nothing; a test
-                // build follows its controls
-                .environment(\.coverAddOnChoice, Paths.isRelease ? coverAddOn?.releaseChoice : (coverAddOn == nil ? nil : threeD))
-                .task {   // TEST BUILD ONLY: MNG_TEST_STEP=<seconds> moves the cases on by one that often
-                    guard let step = Double(ProcessInfo.processInfo.environment["MNG_TEST_STEP"] ?? "") else { return }
-                    // MNG_TEST_STEP_COUNT: among the first so many only
-                    let span = min(order.count, Int(ProcessInfo.processInfo.environment["MNG_TEST_STEP_COUNT"] ?? "") ?? order.count)
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(step))
-                        let i = order.firstIndex(of: selected) ?? 0
-                        chosen = order[(i + 1) % max(1, span)]
-                        CoverFlowTrace.note("test step: middle case " + chosen)
-                    }
-                }
-                // the middle case's name under the stage, as the iPod writes it under the cover, back where it was until
-                // 2026-11-19 (user 2026-12-11: "游戏名称 放下面 原来的地方 显示switch1 或者 2": the band says Switch 1 or 2,
-                // CaseHeader); no platforms (2026-11-19: "去掉 下面这个说明"), no add button ("这个按钮 去掉 不是盒子里的":
-                // the opened case has its own)
-                Text(T.gameName(selected)).font(.title2.weight(.semibold))
-                    .lineLimit(1).minimumScaleFactor(0.6)
-                    .frame(maxWidth: .infinity)
                 if let error = model.installedError {
                     Label(T.appsScanFailed(error), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                         .textSelection(.enabled)
@@ -192,6 +240,18 @@ struct HomePage: View {
             }
             .padding(24)
         }
+        // Keep the preview outside the transformed case and its mirrored copy.
+        .allowsHitTesting(model.updatePreview == nil)
+        .accessibilityHidden(model.updatePreview != nil)
+        .overlay {
+            if let preview = model.updatePreview {
+                ZStack {
+                    Color.clear.contentShape(Rectangle()).onTapGesture { model.updatePreview = nil }
+                    GameUpdatePanel(preview: preview).id(preview.app.app)
+                }
+            }
+        }
+        .onDisappear { model.updatePreview = nil }
         .onAppear(perform: chooseFirst)
         .onChange(of: selected) { gamePage = nil }   // another game in the middle: its own pages start closed
         .onChange(of: model.installed) { chooseFirst() }
@@ -472,7 +532,7 @@ struct GameActions: View {
         .frame(maxWidth: wide ? Self.column : .infinity)
         .buttonStyle(.borderedProminent).tint(.green).controlSize(.large)
         .disabled(starting || (model.jobRunning && model.updating == app.app))
-        .keyboardShortcut(live ? KeyboardShortcut.defaultAction : nil)
+        .keyboardShortcut(live && model.updatePreview == nil ? KeyboardShortcut.defaultAction : nil)
     }
 
     var body: some View {
@@ -514,8 +574,8 @@ struct GameActions: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(app.name) \(T.version(app.version))").font((wide ? Font.callout : .caption).weight(.semibold)).lineLimit(2)
                         .help(app.app)   // where the app is
-                    Text(T.kind(app.kind)).font((wide ? Font.callout : .caption2).weight(.semibold))
-                        .foregroundStyle(app.kind == "express" || app.kind == "fast" ? .green : .secondary)
+                    Text(T.s("Build ", "构建版本 ") + (app.commit.map { String($0.prefix(8)) } ?? T.s("Unknown", "未知"))).monospacedDigit().font((wide ? Font.callout : .caption2).weight(.semibold))
+                        .foregroundStyle(.secondary)
                     if app.kind != "express" { Text(app.reason).font(wide ? .caption : .caption2).foregroundStyle(.secondary).lineLimit(4) }
                 }
                 if !wide {   // the start, first on the narrow back (opened: the bottom-right corner, body)
@@ -535,19 +595,10 @@ struct GameActions: View {
                         .help(T.diagnosticsHelp)
                 }
                 if !saverNote.isEmpty { Text(saverNote).font(.caption2).foregroundStyle(.secondary) }
-                // One button named after the update this app can have (user 2026-11-12): express, fast, or a full build
-                // from its game files (the build page, this game chosen).
                 let busy = model.phase == .building || model.phase == .cancelling
                 switch app.kind {
                 case "express", "fast":
-                    // blue only when it brings something new (user 2026-12-08: "极速更新 这个按钮 总是蓝色，要求 只有需要更新的时候
-                    // 显示蓝色 比如 laungcher 更新了"): an App built from this Launcher's source has a plain button, still usable
-                    let update = Button { model.update(app) } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
-                    if app.current == true {
-                        update.buttonStyle(.bordered).disabled(busy)
-                    } else {
-                        update.buttonStyle(.borderedProminent).disabled(busy)
-                    }
+                    GameUpdateButton(app: app, width: buttonWidth).id(app.commit).disabled(busy)
                 case "full":
                     Button { if let g = app.game { model.buildGame(g) } } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
                         .buttonStyle(.borderedProminent).disabled(busy)
