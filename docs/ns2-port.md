@@ -508,14 +508,15 @@ three modules; the equivalence check (`verify_rewrites.py`, needs unicorn) was n
 iPad build.
 - **Pipelines: carried from the Switch 1 1.9.0 list**, as Tears of the Kingdom's (`ns2_carry_list.py --game botw`), and the
   rows the first runs met merged in. Its material shader file holds more programs than the Switch 1 one (28,800 and 28,296
-  program stages) in another order, so a program there is found by its options, not its index. Fewer rows carry than in Tears
-  of the Kingdom: 75,869 name a vertex input the NS2 program does not have, and many NS2 material programs read more
-  inputs (a second texture coordinate, the vertex colour), whose layout no Switch 1 row says. Those rows are left out, not
-  guessed: of 1,112 played render pipelines 629 were carried exactly, and players' contributions bring the rest (a pipeline
-  is new when any part of it differs, its vertex layout too). Measured 2026-12-16 with an empty shader cache: on the route
-  of the first runs, pipelines new to the list 796 -> 66 and none built while the save loaded (before: over 400, 16 frames of
-  100 ms or more there); on a save no merged run had played (Vah Medoh), 76 new, and after loading 4 frames of 100 ms
-  or more, the longest 118 ms. The wait for the title is 19 s the first time.
+  program stages) in another order, so a program there is found by its options, not its index. The option keys are in the
+  order of the shading model's programs, and each of those points at its program in the BNSH file (+0x60, 0x30 bytes each,
+  +0x10), which is another order again: the first list (release 1.2.7) read the two as one, so most of its rows named
+  shaders no mesh draws so, and a walk through Kakariko Village built over 100 pipelines in play, 50 to 150 ms at a time
+  (2026-12-17). Read right, 12 texture slots and 18 missing translations leave rows out instead of 75,869 vertex inputs; of
+  1,563 render pipelines met in play 1,445 are carried exactly (753 before), of the 179 that walk built 168 (none before);
+  and of the 12,361 rows whose material the game's models use, 10,943 have the vertex layout of a mesh of that material. The
+  tool now stops when a program's skinning option and its bone inputs disagree (`check_skinning`). Same save, an empty
+  shader cache, 3 minutes in the village with the pouch and the map: 1 pipeline built in play.
 
 ## HDR and late image stores
 

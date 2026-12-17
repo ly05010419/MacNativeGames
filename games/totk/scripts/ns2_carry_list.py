@@ -131,13 +131,15 @@ def dictionary(b, at):
 
 
 FSHA_MODEL = 0xc0    # the size of a shading model's record
+FSHA_PROGRAM = 0x30  # one program of a shading model: +0x10 <u64 its record in the BNSH file's program table>
+BNSH_PROGRAM = 64     # one record of a BNSH file's program table
 FSHA_OPTION = 0x28   # <u64 name, u64 choices (_DIC), u64, u8 choices, u8 default, ... u8 key word (+30), u8 shift, u32 mask>
 
 
 def shader_options(d):
     """The programs of a material shader file (FSHA 3.1, Breath of the Wild's) named by their options: {a shading model's
-    BNSH file's offset: [name of each program]}, or None for any other file. A model's programs are in the order of their
-    option keys: one option more in the NS2 Edition's uking_mat (uking_ao_force_soften, 14,400 programs for 14,148) moves
+    BNSH file's offset: [name of each BNSH program]}, or None for any other file. A model's programs are in the order of
+    their option keys: one option more in the NS2 Edition's uking_mat (uking_ao_force_soften, 14,400 programs for 14,148) moves
     three programs in four to another index, where another program sits. A name lists the options that are not at their
     default, so a program is found again whatever options the other file adds. The header: +0x48 <u64 models>, +0x70
     <u16 count>."""
@@ -152,8 +154,12 @@ def shader_options(d):
 
 
 def model_programs(d, model):
-    """The names of one shading model's programs. Its record: <u64 name, static options, their _DIC, dynamic options,
-    ...>, +0x68 <u64 key table>, +0xa8 <u16 static options, u16 dynamic options, u32 programs>."""
+    """The names of one shading model's programs, by their index in its BNSH file. Its record: <u64 name, static options,
+    their _DIC, dynamic options, ...>, +0x60 <u64 programs>, +0x68 <u64 key table>, +0x80 <u64 BNSH file>, +0xa8 <u16
+    static options, u16 dynamic options, u32 programs>. The key table is in the order of the model's programs, which is
+    not the BNSH file's: each program says where its BNSH program is. Read as one order (until 2026-12-17) the options
+    named other programs: 750 of the 1,750 NS2 ones called gsys_weight=4 read no bone, and the carried list's pipelines
+    were mostly of shaders no mesh draws so."""
     static, _, dynamic = struct.unpack_from('<3Q', d, model + 8)
     keys = struct.unpack_from('<Q', d, model + 0x68)[0]
     statics, dynamics, programs = struct.unpack_from('<HHI', d, model + 0xa8)
@@ -163,14 +169,32 @@ def model_programs(d, model):
         default, word, shift, mask = d[at + 25], d[at + 30], d[at + 31], struct.unpack_from('<I', d, at + 32)[0]
         options.append((string_at(d, name), dictionary(d, choices), default, word, shift, mask))
     words = max((word for _, _, _, word, _, _ in options), default=-1) + 1
-    names = []
+    programs_at, bnsh = struct.unpack_from('<Q', d, model + 0x60)[0], struct.unpack_from('<Q', d, model + 0x80)[0]
+    count, table = struct.unpack_from('<IQ', d, bnsh + 0x7c)
+    names = [None] * count
     for i in range(programs):
         key = struct.unpack_from(f'<{words}I', d, keys + i * words * 4)
         chosen = [(name, choices, default, (key[word] & mask) >> shift) for name, choices, default, word, shift, mask in options]
-        names.append(','.join(sorted(f'{name}={choices[v]}' for name, choices, default, v in chosen if v != default)))
+        at = struct.unpack_from('<Q', d, programs_at + i * FSHA_PROGRAM + 0x10)[0] - bnsh - table
+        if at % BNSH_PROGRAM or not 0 <= at < count * BNSH_PROGRAM or names[at // BNSH_PROGRAM] is not None:
+            raise ValueError('a material shader file with a program outside its BNSH file, or two on one BNSH program')
+        names[at // BNSH_PROGRAM] = ','.join(sorted(f'{name}={choices[v]}' for name, choices, default, v in chosen if v != default))
+    if None in names:
+        raise ValueError('a material shader file with a BNSH program no options name')
     if len(set(names)) != programs:
         raise ValueError('a material shader file with two programs of the same options')
     return names
+
+
+def check_skinning(program, read):
+    """Stop when a material program's options and its vertex inputs are not of one program: one that skins (gsys_weight 1
+    and more) reads bone indices, one that does not (0) reads none. True of all 14,400 programs of both games' uking_mat,
+    and of none of the orders that pair options with another program's shaders (model_programs)."""
+    weight = dict(o.split('=', 1) for o in program.split(',') if o).get('gsys_weight', '-1')
+    if read is None or weight == '-1':
+        return
+    if (weight != '0') != any(name.startswith('aBlendIndex') for name in read):
+        raise ValueError(f'a material program of gsys_weight={weight} that reads {sorted(read)}: its options are another program\'s')
 
 
 def program_positions(b, label, stage_key, positions, inputs, names=None):
@@ -189,7 +213,9 @@ def program_positions(b, label, stage_key, positions, inputs, names=None):
             raise ValueError(f'{label}: BNSH program outside the file')
         program = i if names is None else names[i]
         if struct.unpack_from('<Q', b, prog + 8)[0]:
-            inputs[f'{label}|{program}|0'] = vertex_inputs(b, prog)
+            inputs[f'{label}|{program}|0'] = read = vertex_inputs(b, prog)
+            if names is not None:
+                check_skinning(program, read)
         for slot in range(6):
             stage = struct.unpack_from('<Q', b, prog + 8 + slot * 8)[0]
             if stage and stage + 32 <= len(b) and (key := stage_key(b, stage)):

@@ -147,10 +147,10 @@ class Archives(unittest.TestCase):
 BNSH_AT = 0x3000
 
 
-def material_file(options, programs, others=()):
+def material_file(options, programs, others=(), order=None):
     """A material shader file (FSHA 3.1): a shading model of these options [(name, choices, default index)], one key word
     each, and programs [[choice index of each option]], its BNSH file at BNSH_AT; then models without options, of one
-    program each, at these BNSH offsets."""
+    program each, at these BNSH offsets. order: the BNSH program of each program (default: as they come)."""
     d = bytearray(0x4000)
     d[:4] = b'FSHA'
     struct.pack_into('<I', d, 8, 0x30001)
@@ -159,6 +159,11 @@ def material_file(options, programs, others=()):
     for m, bnsh in enumerate((BNSH_AT, *others)):
         struct.pack_into('<Q', d, 0x78 + m * carry.FSHA_MODEL + 0x80, bnsh)
         struct.pack_into('<I', d, 0x78 + m * carry.FSHA_MODEL + 0xac, 1)
+        bound = (order or list(range(len(programs)))) if m == 0 else [0]   # the model's programs, each to its BNSH one
+        struct.pack_into('<Q', d, 0x78 + m * carry.FSHA_MODEL + 0x60, 0x800 + 0x200 * m)
+        struct.pack_into('<IQ', d, bnsh + 0x7c, len(bound), 0xc0)
+        for i, program in enumerate(bound):
+            struct.pack_into('<Q', d, 0x800 + 0x200 * m + i * carry.FSHA_PROGRAM + 0x10, bnsh + 0xc0 + 64 * program)
     table, keys, at = 0x400, 0x1000, 0x2000
 
     def text(value):
@@ -195,6 +200,25 @@ class MaterialPrograms(unittest.TestCase):
         self.assertEqual(s1, ['', 'weight=0', 'alpha=1,weight=0'])
         self.assertEqual([ns2.index(name) for name in s1], [0, 2, 4])
         self.assertEqual(ns2[3], 'alpha=1,soften=2,weight=0')   # a program the Switch 1 game has none of
+
+    def test_a_program_is_the_bnsh_program_its_record_points_at(self):
+        """uking_mat's first option key is its BNSH program 11,628: the two orders are not one (2026-12-17)."""
+        names = carry.shader_options(material_file([self.WEIGHT], [[0], [1], [2]], order=[2, 0, 1]))[BNSH_AT]
+        self.assertEqual(names, ['weight=0', 'weight=1', ''])
+
+    def test_options_of_another_program_stop_the_carry(self):
+        """Skinning is in a program's options and in its inputs: they must agree (2026-12-17, they did not in 750 of 1,750)."""
+        carry.check_skinning('alpha=1,gsys_weight=4', {'aPosition': 0, 'aBlendIndex0': 6})
+        carry.check_skinning('gsys_weight=0', {'aPosition': 0})
+        carry.check_skinning('', {'aPosition': 0, 'aBlendIndex0': 6})   # -1, the default: the game's own choice
+        for program, read in (('gsys_weight=4', {'aPosition': 0}), ('gsys_weight=0', {'aBlendIndex0': 6})):
+            with self.subTest(program), self.assertRaisesRegex(ValueError, "another program's"):
+                carry.check_skinning(program, read)
+
+    def test_a_program_outside_the_bnsh_file_is_refused(self):
+        for order in ([0, 2], [1, 1]):
+            with self.subTest(order), self.assertRaisesRegex(ValueError, 'outside its BNSH file'):
+                carry.shader_options(material_file([self.WEIGHT], [[0], [1]], order=order))
 
     def test_each_shading_model_names_its_own_bnsh_files_programs(self):
         names = carry.shader_options(material_file([self.WEIGHT], [[0], [2]], others=(0x3800, 0x3c00)))
