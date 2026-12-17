@@ -32,18 +32,19 @@ precondition(ShelfFilter.missing.games(keys, installed: installed, matching: "TE
 precondition(ShelfFilter.installed.games(keys, installed: [], matching: "").isEmpty)
 precondition(ShelfFilter.all.games(keys, installed: [], matching: "王泪 ns2") == ["tk2"])
 precondition(ShelfFilter.all.games(keys, installed: [], matching: "pokemon").contains("pkp"))
-precondition(GameRevision.same("84f18a5", "84f18a5e"))
-precondition(!GameRevision.same("", "84f18a5e"))
-precondition(!GameRevision.same("84f18a5e", "84f18a5f"))
-let data = Data(#"{"status":"ahead","total_commits":1,"commits":[],"files":[{"filename":"games/totk2/assets/shader_list.tsv"}]}"#.utf8)
-let result = try JSONDecoder().decode(GameRevision.Comparison.self, from: data)
-precondition(result.summary(for: "tk2").contains("shader_list.tsv"))
-precondition(!result.summary(for: "totk").contains("shader_list.tsv"))
 ''')
             binary = Path(tmp)/'test'
             subprocess.run(['swiftc', '-swift-version', '5', SRC/'GameStrings.swift', SRC/'LibraryModel.swift',
                             SRC/'SupportData.swift', main, '-o', binary], check=True)
             subprocess.run([binary], check=True)
+
+    def test_an_update_needs_no_network(self):
+        """PR #2589 put a GitHub comparison in front of the express update: no update where GitHub cannot be reached (most
+        players are in China), nor for an App of the same commit. The button starts the update itself."""
+        home = (SRC/'HomePage.swift').read_text()
+        self.assertIn('Button { model.update(app) } label: { Text(T.updateButton(app.kind))', home)
+        for source in SRC.glob('*.swift'):
+            self.assertNotIn('api.github.com', source.read_text(), source.name)
 
     @unittest.skipUnless(shutil.which('swiftc'), 'needs Swift')
     def test_tiled_geometry(self):

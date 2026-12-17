@@ -148,7 +148,7 @@ class MemorySaver(unittest.TestCase):
         self.assertIn('"storage", "set_diagnostics", app: app.app, args: ["on": on]', home)
         # under the start button, not inside a page (it shows whether or not a page is open)
         body = home[home.index('Button(action: start)'):]
-        self.assertLess(body.index('Toggle(T.memorySaver'), body.index('GameUpdateButton(app: app'))
+        self.assertLess(body.index('Toggle(T.memorySaver'), body.index('One button named after the update'))
 
 
 class QuickStart(unittest.TestCase):

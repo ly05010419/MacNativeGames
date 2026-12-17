@@ -240,18 +240,6 @@ struct HomePage: View {
             }
             .padding(24)
         }
-        // Keep the preview outside the transformed case and its mirrored copy.
-        .allowsHitTesting(model.updatePreview == nil)
-        .accessibilityHidden(model.updatePreview != nil)
-        .overlay {
-            if let preview = model.updatePreview {
-                ZStack {
-                    Color.clear.contentShape(Rectangle()).onTapGesture { model.updatePreview = nil }
-                    GameUpdatePanel(preview: preview).id(preview.app.app)
-                }
-            }
-        }
-        .onDisappear { model.updatePreview = nil }
         .onAppear(perform: chooseFirst)
         .onChange(of: selected) { gamePage = nil }   // another game in the middle: its own pages start closed
         .onChange(of: model.installed) { chooseFirst() }
@@ -532,7 +520,7 @@ struct GameActions: View {
         .frame(maxWidth: wide ? Self.column : .infinity)
         .buttonStyle(.borderedProminent).tint(.green).controlSize(.large)
         .disabled(starting || (model.jobRunning && model.updating == app.app))
-        .keyboardShortcut(live && model.updatePreview == nil ? KeyboardShortcut.defaultAction : nil)
+        .keyboardShortcut(live ? KeyboardShortcut.defaultAction : nil)
     }
 
     var body: some View {
@@ -573,9 +561,9 @@ struct GameActions: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(app.name) \(T.version(app.version))").font((wide ? Font.callout : .caption).weight(.semibold)).lineLimit(2)
-                        .help(app.app)   // where the app is
-                    Text(T.s("Build ", "构建版本 ") + (app.commit.map { String($0.prefix(8)) } ?? T.s("Unknown", "未知"))).monospacedDigit().font((wide ? Font.callout : .caption2).weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .help(app.commit.map { app.app + "\n" + T.s("Built from ", "构建自 ") + $0.prefix(8) } ?? app.app)   // where the app is, and its source
+                    Text(T.kind(app.kind)).font((wide ? Font.callout : .caption2).weight(.semibold))
+                        .foregroundStyle(app.kind == "express" || app.kind == "fast" ? .green : .secondary)
                     if app.kind != "express" { Text(app.reason).font(wide ? .caption : .caption2).foregroundStyle(.secondary).lineLimit(4) }
                 }
                 if !wide {   // the start, first on the narrow back (opened: the bottom-right corner, body)
@@ -595,10 +583,19 @@ struct GameActions: View {
                         .help(T.diagnosticsHelp)
                 }
                 if !saverNote.isEmpty { Text(saverNote).font(.caption2).foregroundStyle(.secondary) }
+                // One button named after the update this app can have (user 2026-11-12): express, fast, or a full build
+                // from its game files (the build page, this game chosen).
                 let busy = model.phase == .building || model.phase == .cancelling
                 switch app.kind {
                 case "express", "fast":
-                    GameUpdateButton(app: app, width: buttonWidth).id(app.commit).disabled(busy)
+                    // blue only when it brings something new (user 2026-12-08: "极速更新 这个按钮 总是蓝色，要求 只有需要更新的时候
+                    // 显示蓝色 比如 laungcher 更新了"): an App built from this Launcher's source has a plain button, still usable
+                    let update = Button { model.update(app) } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
+                    if app.current == true {
+                        update.buttonStyle(.bordered).disabled(busy)
+                    } else {
+                        update.buttonStyle(.borderedProminent).disabled(busy)
+                    }
                 case "full":
                     Button { if let g = app.game { model.buildGame(g) } } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
                         .buttonStyle(.borderedProminent).disabled(busy)

@@ -7,7 +7,6 @@ import Foundation
 final class Model: ObservableObject {
     enum Phase: Equatable { case idle, building, cancelling, done, failed, cancelled }
 
-    @Published var updatePreview: UpdatePreview?
     @Published var paths: [String] = []
     @Published var keysPath: String?
     @Published var report: ClassifyReport?
