@@ -37,3 +37,46 @@ enum ShelfFilter: Int, CaseIterable {
         }
     }
 }
+
+enum GameRevision {
+    static let checkBeforeUpdateKey = "checkBeforeGameUpdate"
+    static let repository = "ly05010419/MacNativeGames"
+    struct Revision: Decodable {
+        let sha: String
+        struct Detail: Decodable { let message: String }
+        let commit: Detail
+        var title: String { String(commit.message.prefix(while: { !$0.isNewline })) }
+    }
+    struct Comparison: Decodable {
+        let status: String
+        let total_commits: Int
+        let commits: [Revision]
+        struct FileChange: Decodable { let filename: String; let previous_filename: String? }
+        let files: [FileChange]?
+
+        func summary(for game: String) -> String {
+            guard let files else { return "" }
+            let folder = ["tk2":"totk2", "bw2":"botw2", "pkp":"pokopia"][game] ?? game
+            let paths = files.flatMap { [$0.filename, $0.previous_filename].compactMap { $0 } }
+            let direct = paths.filter { $0.hasPrefix("games/\(folder)/") }
+            var shared = ["shared/", "tools/", "build_app.py", "update_runtime.py"]
+            if ["tk2", "bw2", "botw", "mk8dx"].contains(game) { shared.append("games/totk/") }
+            let common = paths.contains { path in shared.contains { path.hasPrefix($0) } }
+            var labels: [String] = []
+            if !direct.isEmpty {
+                labels.append(T.s("Game files", "游戏目录") + " · " +
+                    direct.prefix(4).map { String($0.dropFirst("games/\(folder)/".count)) }.joined(separator: ", "))
+            }
+            if common { labels.append(T.s("Shared code or build tools changed", "共享代码或构建工具有变动")) }
+            if labels.isEmpty { labels.append(T.s("No direct game changes found in the returned files.", "返回的文件中未发现此游戏的直接改动。")) }
+            if files.count >= 300 { labels.append(T.s("Partial file list", "文件列表可能不完整")) }
+            return labels.joined(separator: " · ")
+        }
+    }
+    static func valid(_ s: String) -> Bool {
+        (7...40).contains(s.count) && s.allSatisfy { $0.isASCII && $0.isHexDigit }
+    }
+    static func same(_ a: String, _ b: String) -> Bool {
+        valid(a) && valid(b) && (a.hasPrefix(b) || b.hasPrefix(a))
+    }
+}

@@ -22,6 +22,16 @@ class LibraryTests(unittest.TestCase):
             main.write_text(r'''
 import Foundation
 enum T {}
+let head = "abcdef0123456789abcdef0123456789abcdef01"
+precondition(GameRevision.same("abcdef0", head))
+precondition(GameRevision.same(head, "abcdef01"))
+precondition(!GameRevision.same(head, "abcdeff"))
+precondition(!GameRevision.same("", head))
+precondition(!GameRevision.valid("abc1234/other"))
+let file = GameRevision.Comparison.FileChange(filename: "games/totk2/scene.c", previous_filename: nil)
+let comparison = GameRevision.Comparison(status: "ahead", total_commits: 1, commits: [], files: [file])
+precondition(comparison.summary(for: "tk2").contains("scene.c"))
+precondition(!comparison.summary(for: "bw2").contains("scene.c"))
 let keys = GameCatalog.all
 let ids = Set(SupportEntry.all.map(\.id))
 precondition(ids.count == SupportEntry.all.count && ids.isSuperset(of: keys))
@@ -38,13 +48,25 @@ precondition(ShelfFilter.all.games(keys, installed: [], matching: "pokemon").con
                             SRC/'SupportData.swift', main, '-o', binary], check=True)
             subprocess.run([binary], check=True)
 
-    def test_an_update_needs_no_network(self):
-        """PR #2589 put a GitHub comparison in front of the express update: no update where GitHub cannot be reached (most
-        players are in China), nor for an App of the same commit. The button starts the update itself."""
+    def test_express_update_is_offline_by_default(self):
         home = (SRC/'HomePage.swift').read_text()
-        self.assertIn('Button { model.update(app) } label: { Text(T.updateButton(app.kind))', home)
+        settings = (SRC/'UsageStats.swift').read_text()
+        default = '@AppStorage(GameRevision.checkBeforeUpdateKey) private var checkBeforeUpdate = false'
+        self.assertIn(default, settings)
+        self.assertIn(default, home[home.index('struct GameActions:'):])
+        self.assertIn('Text(T.s("Express update", "极速更新")).tag(false)', settings)
+        self.assertIn('Text(T.s("Check for updates", "检查更新")).tag(true)', settings)
+        opt_in = home.index('case "express" where checkBeforeUpdate, "fast" where checkBeforeUpdate:')
+        direct = home.index('case "express", "fast":', opt_in)
+        self.assertIn('GameUpdateButton(', home[opt_in:direct])
+        self.assertEqual(home.count('GameUpdateButton('), 1)
+        self.assertIn('Button { model.update(app) } label: { Text(T.updateButton(app.kind))', home[direct:])
+        checking = (SRC/'GameUpdate.swift').read_text()
+        self.assertIn('Button { checking = true }', checking)
+        self.assertLess(checking.index('guard checking else { return }'), checking.index('try await GameRevision.fetch'))
         for source in SRC.glob('*.swift'):
-            self.assertNotIn('api.github.com', source.read_text(), source.name)
+            if source.name != 'GameUpdate.swift':
+                self.assertNotIn('api.github.com', source.read_text(), source.name)
 
     @unittest.skipUnless(shutil.which('swiftc'), 'needs Swift')
     def test_tiled_geometry(self):

@@ -133,6 +133,7 @@ enum ErrorReports {
 /// MNG Launcher > Settings… (⌘,): the active players' switch, for the Launcher and every game of this Mac, and the
 /// build errors' and crashes' ones.
 struct UsageStatsSettings: View {
+    @AppStorage(GameRevision.checkBeforeUpdateKey) private var checkBeforeUpdate = false
     @State private var on = UsageStats.on
     @State private var errorsOn = BuildErrors.on
     @State private var crashesOn = CrashReports.on
@@ -146,6 +147,16 @@ struct UsageStatsSettings: View {
                 Text(T.caseOpeningTurn).tag(CaseOpening.turn.rawValue)
             }
             .pickerStyle(.radioGroup)
+            Divider()
+            Picker(T.s("Update method", "更新方式"), selection: $checkBeforeUpdate) {
+                Text(T.s("Express update", "极速更新")).tag(false)
+                Text(T.s("Check for updates", "检查更新")).tag(true)
+            }
+            .pickerStyle(.segmented)
+            Text(checkBeforeUpdate
+                ? T.s("Check GitHub for changes before deciding whether to update.", "点击检查更新时查询 GitHub，查看版本和变更后再决定是否更新。")
+                : T.s("Update directly from this launcher’s source, without checking GitHub.", "直接使用当前安装器的源码更新，不查询 GitHub。"))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             Toggle(T.usageStats, isOn: Binding(get: { on }, set: { on = $0; UsageStats.on = $0 }))
             Text(T.usageStatsHelp).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
