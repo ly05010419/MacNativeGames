@@ -32,20 +32,43 @@ struct HomePage: View {
     /// games came first, user 2026-11-17, which put the cases in a different order on each device).
     @State private var filter = ShelfFilter.all
     @State private var query = ""
+    @State private var searchPicked = false
+    @State private var searchCursor = 0
+    private var hasSelection: Bool { query.isEmpty || (searchPicked && order.contains(chosen)) }
+    private var searchText: Binding<String> {
+        Binding(get: { query }, set: { text in
+            query = text
+            searchPicked = false
+            searchCursor = 0
+            firstTile = 0
+            gamePage = nil
+            openRequest = nil
+        })
+    }
     @State private var showSupport = false
     @State private var destination: String?
-    @State private var openRequest = false
+    @State private var emptyTop: CGFloat = 0
+    @State private var firstTile = 0
+    @State private var openRequest: Int?
     @FocusState private var searching: Bool
 
     private func visitGame() {
         guard let game = destination else { return }
         destination = nil
-        if !order.contains(game) { filter = .all; query = "" }
+        searchPicked = true
+        let visible = order
+        if !visible.contains(game) {
+            // Rebuild the unfiltered shelf at the previously visible game, not at the destination.
+            if !visible.isEmpty { chosen = selected }
+            filter = .all
+            query = ""
+            openRequest = Self.games.firstIndex(of: game)
+        } else {
+            openRequest = visible.firstIndex(of: game)
+        }
         searching = false
         gamePage = nil
-        chosen = game
         defaulted = true
-        openRequest = true
     }
     private var order: [String] {
         filter.games(Self.games, installed: Set(model.installed.compactMap { $0.game }), matching: query)
@@ -57,15 +80,32 @@ struct HomePage: View {
     private var selected: String { order.contains(chosen) ? chosen : (order.first ?? "") }
     private var center: Binding<Int> {
         let snapshot = order
-        return Binding(get: { snapshot.firstIndex(of: chosen) ?? 0 }, set: {
-            if snapshot.indices.contains($0) { chosen = snapshot[$0] }
+        return Binding(get: {
+            if !query.isEmpty && !searchPicked { return min(searchCursor, max(0, snapshot.count - 1)) }
+            return snapshot.firstIndex(of: chosen) ?? 0
+        }, set: {
+            guard snapshot.indices.contains($0) else { return }
+            if !query.isEmpty && !searchPicked { searchCursor = $0 }
+            else { chosen = snapshot[$0] }
         })
     }
 
     /// The first built game is open when the page shows (user 2026-11-12: "启动 app 默认选中第一个游戏").
     private func chooseFirst() {
+        let previous = model.returnCase
+        model.returnCase = nil
         if let built = model.homeGame {   // a build just finished: its game in the middle
             filter = .all; query = ""; chosen = built; defaulted = true; model.homeGame = nil
+            return
+        }
+        if let previous {
+            filter = previous.filter
+            query = previous.query
+            firstTile = previous.firstTile
+            chosen = previous.game
+            searchPicked = true
+            defaulted = true
+            if !order.contains(chosen) { filter = .all; query = "" }
             return
         }
         guard !defaulted, model.installedLoaded else { return }
@@ -77,6 +117,7 @@ struct HomePage: View {
     /// Add this game (under the middle case, and on the back of a game not built yet): the Build page with it chosen.
     private func open(_ game: String) {
         guard model.installedLoaded, !model.installed.contains(where: { $0.game == game }) else { return }
+        model.returnCase = (game, filter, query, firstTile)
         model.buildGame(game)
     }
 
@@ -113,9 +154,9 @@ struct HomePage: View {
                     Spacer()
                     HStack {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField(T.s("Search games", "搜索游戏"), text: $query).textFieldStyle(.plain).focused($searching)
+                        TextField(T.s("Search games", "搜索游戏"), text: searchText).textFieldStyle(.plain).focused($searching)
                         if !query.isEmpty {
-                            Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
+                            Button { searchText.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
                         }
                     }.padding(6).frame(width: 185).background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
                 }.sheet(isPresented: $showSupport, onDismiss: visitGame) {
@@ -130,7 +171,12 @@ struct HomePage: View {
                         Label(T.s("No matching games", "没有符合条件的游戏"), systemImage: "magnifyingglass")
                     } actions: {
                         Button(T.s("Reset filters", "清除筛选")) { filter = .all; query = "" }
-                    }.frame(minHeight: 300)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .containerRelativeFrame(.vertical) { height, _ in max(160, height - emptyTop - 24) }
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.frame(in: .named("libraryContents")).minY
+                    } action: { emptyTop = $0 }
                 } else {
                     // no arrow buttons (user 2026-11-19: "mac 左右箭头去掉"): the arrow keys, a drag, a click on a side case,
                     // the trackpad's swipe and the mouse wheel move the cases
@@ -142,7 +188,8 @@ struct HomePage: View {
                               },
                               cartridge: { i in model.installed.contains { $0.game == cases[i] } },   // built: its cartridge
                               slow: Paths.isRelease ? 1 : Double(slowMotion),
-                              openRequest: $openRequest, focusOnAppear: !searching) { i in
+                              openRequest: $openRequest, firstTile: $firstTile, hasSelection: hasSelection,
+                              selectResult: { i in chosen = cases[i]; searchPicked = true }, focusOnAppear: !searching) { i in
                         let game = cases[i]
                         GameCard(game: game, app: model.installed.first { $0.game == game }, loading: !model.installedLoaded,
                                  selected: false, cover: true, tap: {})
@@ -168,6 +215,7 @@ struct HomePage: View {
                         }
                     }
                     .id(cases)
+                    .id(query)
                     .overlay(alignment: .bottomTrailing) {   // the maintainer's test controls (CoverAddOn.testControls)
                         // a Launcher built here with the private add-on only, never the release players get (user
                         // 2026-11-19: "龟速模式 按钮 只能我 开发版 看到 用户 不能看到"); the open-source one has none
@@ -194,6 +242,7 @@ struct HomePage: View {
                     // CaseHeader); no platforms (2026-11-19: "去掉 下面这个说明"), no add button ("这个按钮 去掉 不是盒子里的":
                     // the opened case has its own)
                     Text(T.gameName(selected)).font(.title2.weight(.semibold))
+                        .opacity(hasSelection ? 1 : 0).accessibilityHidden(!hasSelection)
                         .lineLimit(1).minimumScaleFactor(0.6)
                         .frame(maxWidth: .infinity)
                 }
@@ -201,7 +250,7 @@ struct HomePage: View {
                     Label(T.appsScanFailed(error), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                         .textSelection(.enabled)
                 }
-                let shown = model.installed.first(where: { $0.game == selected })
+                let shown = model.installed.first(where: { hasSelection && $0.game == selected })
                 // a page the back opened (按键, 存储…): too big for a case, so under it; pressed again or ✕, it closes
                 if let app = shown, let id = gamePage, model.pageApps.contains(where: { $0.app == app.app }) {
                     GroupBox {
@@ -239,6 +288,7 @@ struct HomePage: View {
                 }
             }
             .padding(24)
+            .coordinateSpace(name: "libraryContents")
         }
         .onAppear(perform: chooseFirst)
         .onChange(of: selected) { gamePage = nil }   // another game in the middle: its own pages start closed
