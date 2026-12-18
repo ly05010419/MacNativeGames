@@ -48,6 +48,15 @@ id<MTLTexture> mfx_ui_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h) { (v
 void mfx_note_scene(void) {}
 void mfx_note_depth(id<MTLTexture> depth) { (void)depth; }
 void mfx_note_camera(const float *cam, int n) { (void)cam; (void)n; }
+void mfx_cp77_dlss_targets(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFormat depth_fmt, MTLPixelFormat motion_fmt,
+                           id<MTLTexture> __strong *out_depth, id<MTLTexture> __strong *out_motion) {
+    (void)dev; (void)w; (void)h; (void)depth_fmt; (void)motion_fmt;
+    if (out_depth) *out_depth = nil;
+    if (out_motion) *out_motion = nil;
+}
+void mfx_cp77_note_dlss(float mvx, float mvy, float jx, float jy, int depth_rev, int reset) { (void)mvx; (void)mvy; (void)jx; (void)jy; (void)depth_rev; (void)reset; }
+void mfx_cp77_note_present(id<MTLDevice> dev, id<MTLTexture> swap) { (void)dev; (void)swap; }
+id<MTLTexture> mfx_cp77_seed_target(void) { return nil; }
 id<MTLResidencySet> mfx_residency(void) { return nil; }
 int mfx_frame_prepare(double frame_s) { (void)frame_s; return -1; }
 NSArray *mfx_frame_encode(id<MTL4CommandBuffer> cb, int slot, id<MTL4CounterHeap> heap, NSUInteger stamp) { (void)cb; (void)slot; (void)heap; (void)stamp; return nil; }
@@ -86,6 +95,11 @@ static struct {
     uint64_t frames, made, skip_input, skip_first, skip_cut, skip_busy, miss[4];   // miss: scene, camera, depth, UI
     double gpu_ms[300]; int ngpu;   // GPU time of the last interpolations (MetalFX part)
     double last_prepare_s, dt;      // time of the previous game frame's prepare; this pair's interval (MetalFX deltaTime)
+    // CP77 direct path: feeds real DLSS depth + motion vectors + swapchain color into MetalFX Frame Interpolator.
+    int cp77_mode, cp77_dlss_ok, cp77_depth_rev, cp77_reset, cp77_need_seed;
+    float cp77_mv_scale[2], cp77_jitter[2];
+    MTLPixelFormat cp77_depth_fmt, cp77_mv_fmt;
+    id<MTLTexture> cp77_depth, cp77_mv, cp77_swap;
 } g;
 /* Flag mfx_mv_dyn (default on): pixels that are not still world get no screen motion instead of the camera's. */
 static _Atomic int g_mv_dyn = 1;
@@ -105,12 +119,13 @@ static int fi_cache_on(void) {
     if (on < 0) { const char *e = getenv("TOTK_MFX_FI_CACHE"); on = !e || strcmp(e, "0"); }
     return on;
 }
-static id<MTL4FXFrameInterpolator> fi_cached(NSUInteger iw, NSUInteger ih) {
+static id<MTL4FXFrameInterpolator> fi_cached(NSUInteger iw, NSUInteger ih, MTLPixelFormat dfmt, MTLPixelFormat mfmt) {
     if (!fi_cache_on()) return nil;
     for (unsigned i = 0; i < g_fi_cache_count; i++) {
         id<MTL4FXFrameInterpolator> fi = g_fi_cache[i];
         if (fi.inputWidth == iw && fi.inputHeight == ih && fi.outputWidth == g.out_w &&
-            fi.outputHeight == g.out_h && fi.colorTextureFormat == g.scene_fmt && fi.outputTextureFormat == g.out_fmt) {
+            fi.outputHeight == g.out_h && fi.colorTextureFormat == g.scene_fmt && fi.outputTextureFormat == g.out_fmt &&
+            fi.depthTextureFormat == dfmt && fi.motionTextureFormat == mfmt) {
             MLOG("reuse cached interpolator %u: %lux%lu -> %lux%lu; reset history", i,
                  (unsigned long)iw, (unsigned long)ih, (unsigned long)g.out_w, (unsigned long)g.out_h);
             return fi;
@@ -157,6 +172,7 @@ int mfx_latch(void) {
     int r = atomic_load(&g_req), was = atomic_load(&g_on);
     if (r == was) return 0;
     g.prev_ok = g.hist_ok = 0; g.scene_ok = g.cam_ok = 0; g.depth = nil; g.last_prepare_s = 0;   // the next interpolated pair starts fresh
+    g.cp77_dlss_ok = 0; g.cp77_reset = 0; g.cp77_swap = nil; g.cp77_need_seed = 0;
     atomic_store(&g_on, r);
     MLOG("frame interpolation %s -> %s", mfx_mode_name(was), mfx_mode_name(r));
     return 1;
@@ -177,7 +193,8 @@ static void drop(id<MTLTexture> __strong *t) { if (*t) { [g.rs removeAllocation:
 // for an HDR scene (hdr 1), RGBA8 sRGB otherwise (hdr < 0: as it is). The interpolator also depends on the depth size.
 static void ensure_out(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFormat fmt, int hdr) {
     if (!g.dev) g.dev = dev;
-    MTLPixelFormat ofmt = hdr < 0 ? g.out_fmt : hdr ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm_sRGB;
+    MTLPixelFormat ofmt = hdr < 0 ? g.out_fmt : hdr ? MTLPixelFormatRGBA16Float :
+                          (g.cp77_mode && fmt == MTLPixelFormatRGBA8Unorm) ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatRGBA8Unorm_sRGB;
     if (g.out_w == w && g.out_h == h && g.scene[0] && (!fmt || fmt == g.scene_fmt) && (!ofmt || ofmt == g.out_fmt)) return;
     if (!fmt) fmt = g.scene_fmt ? g.scene_fmt : MTLPixelFormatRG11B10Float;
     if (!ofmt) ofmt = MTLPixelFormatRGBA8Unorm_sRGB;
@@ -187,10 +204,11 @@ static void ensure_out(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFo
     MTLTextureUsage rt = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     for (int i = 0; i < 2; i++) g.scene[i] = mk(fmt, w, h, MTLTextureUsageShaderRead);   // blit copies of the canvas
     g.scene_fmt = fmt;
-    g.ui = mk(MTLPixelFormatRGBA16Float, w, h, rt);
+    if (!g.cp77_mode) g.ui = mk(MTLPixelFormatRGBA16Float, w, h, rt);
     for (int i = 0; i < MFX_OUT; i++) {   // HDR: the float output is shown as it is; SDR: an RGBA8Unorm view, like the swapchain textures
-        g.out[i] = mk(ofmt, w, h, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | (ofmt == MTLPixelFormatRGBA16Float ? 0 : MTLTextureUsagePixelFormatView));
-        g.outv[i] = ofmt == MTLPixelFormatRGBA16Float ? g.out[i] : [g.out[i] newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+        BOOL need_view = ofmt == MTLPixelFormatRGBA8Unorm_sRGB;
+        g.out[i] = mk(ofmt, w, h, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | (need_view ? MTLTextureUsagePixelFormatView : 0));
+        g.outv[i] = need_view ? [g.out[i] newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm] : g.out[i];
     }
     g.out_fmt = ofmt; g.out_w = w; g.out_h = h; g.fi = nil; g.prev_ok = g.hist_ok = 0;
     MLOG("scene (format %lu) / UI / output (format %lu%s) textures %lux%lu", (unsigned long)fmt, (unsigned long)ofmt, ofmt == MTLPixelFormatRGBA16Float ? ", HDR" : "", (unsigned long)w, (unsigned long)h);
@@ -205,15 +223,58 @@ void mfx_note_camera(const float *c, int n) {
     for (int i = 0; i < 84; i++) g.cam[i] = c[i];
     g.cam_ok = c[56] > 0 && c[57] > c[56] && c[62] > 0 && c[70] > 0;   // near, far, aspect, vertical field of view (radians)
 }
+void mfx_cp77_dlss_targets(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFormat depth_fmt, MTLPixelFormat motion_fmt,
+                           id<MTLTexture> __strong *out_depth, id<MTLTexture> __strong *out_motion) {
+    if (!g.dev) g.dev = dev;
+    g.cp77_mode = 1;
+    if (!g.cp77_depth || g.cp77_depth.width != w || g.cp77_depth.height != h || g.cp77_depth_fmt != depth_fmt) {
+        drop(&g.cp77_depth);
+        g.cp77_depth = mk(depth_fmt, w, h, MTLTextureUsageShaderRead);
+        g.cp77_depth_fmt = depth_fmt;
+        g.fi = nil; g.prev_ok = g.hist_ok = 0;
+    }
+    if (!g.cp77_mv || g.cp77_mv.width != w || g.cp77_mv.height != h || g.cp77_mv_fmt != motion_fmt) {
+        drop(&g.cp77_mv);
+        g.cp77_mv = mk(motion_fmt, w, h, MTLTextureUsageShaderRead);
+        g.cp77_mv_fmt = motion_fmt;
+        g.fi = nil; g.prev_ok = g.hist_ok = 0;
+    }
+    if (out_depth) *out_depth = g.cp77_depth;
+    if (out_motion) *out_motion = g.cp77_mv;
+}
+void mfx_cp77_note_dlss(float mvx, float mvy, float jx, float jy, int depth_rev, int reset) {
+    g.cp77_mode = 1;
+    g.cp77_mv_scale[0] = mvx; g.cp77_mv_scale[1] = mvy;
+    g.cp77_jitter[0] = jx; g.cp77_jitter[1] = jy;
+    g.cp77_depth_rev = depth_rev != 0;
+    g.cp77_reset = reset != 0;
+    g.cp77_dlss_ok = 1;
+}
+void mfx_cp77_note_present(id<MTLDevice> dev, id<MTLTexture> swap) {
+    if (!swap || swap.textureType != MTLTextureType2D || swap.sampleCount != 1) return;
+    g.cp77_mode = 1;
+    ensure_out(dev, swap.width, swap.height, swap.pixelFormat, 0);
+    g.cp77_swap = swap;
+    g.scene_ok = 1;
+}
+id<MTLTexture> mfx_cp77_seed_target(void) {
+    if (!g.cp77_need_seed) return nil;
+    g.cp77_need_seed = 0;
+    return g.scene[g.cur ^ 1];
+}
 
 static void ensure_fi(NSUInteger iw, NSUInteger ih) {
-    if (g.fi && g.in_w == iw && g.in_h == ih && g.fi.colorTextureFormat == g.scene_fmt && g.fi.outputTextureFormat == g.out_fmt && g.fi.outputWidth == g.out_w && g.fi.outputHeight == g.out_h) return;
+    MTLPixelFormat dfmt = g.cp77_mode && g.cp77_depth_fmt ? g.cp77_depth_fmt : MTLPixelFormatDepth32Float;
+    MTLPixelFormat mfmt = g.cp77_mode && g.cp77_mv_fmt ? g.cp77_mv_fmt : MTLPixelFormatRG16Float;
+    if (g.fi && g.in_w == iw && g.in_h == ih && g.fi.colorTextureFormat == g.scene_fmt && g.fi.outputTextureFormat == g.out_fmt &&
+        g.fi.outputWidth == g.out_w && g.fi.outputHeight == g.out_h && g.fi.depthTextureFormat == dfmt && g.fi.motionTextureFormat == mfmt) return;
     NSError *e = nil;
-    g.fi = fi_cached(iw, ih);
+    g.fi = fi_cached(iw, ih, dfmt, mfmt);
     if (!g.fi) {
         MTLFXFrameInterpolatorDescriptor *d = [MTLFXFrameInterpolatorDescriptor new];
         d.colorTextureFormat = g.scene_fmt; d.outputTextureFormat = g.out_fmt;
-        d.depthTextureFormat = MTLPixelFormatDepth32Float; d.motionTextureFormat = MTLPixelFormatRG16Float; d.uiTextureFormat = MTLPixelFormatRGBA16Float;
+        d.depthTextureFormat = dfmt; d.motionTextureFormat = mfmt;
+        if (!g.cp77_mode) d.uiTextureFormat = MTLPixelFormatRGBA16Float;
         d.inputWidth = iw; d.inputHeight = ih; d.outputWidth = g.out_w; d.outputHeight = g.out_h;
         id<MTL4Compiler> comp = [g.dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&e];
         if (!comp) MDIE("MTL4 compiler: %s", e.localizedDescription.UTF8String);
@@ -221,6 +282,14 @@ static void ensure_fi(NSUInteger iw, NSUInteger ih) {
         g.fi = [d newFrameInterpolatorWithDevice:g.dev compiler:comp];
         if (!g.fi) MDIE("frame interpolator %lux%lu -> %lux%lu not created", (unsigned long)iw, (unsigned long)ih, (unsigned long)g.out_w, (unsigned long)g.out_h);
         if (fi_cache_on() && g_fi_cache_count < MFX_FI_CACHE) g_fi_cache[g_fi_cache_count++] = g.fi;
+    }
+    if (g.cp77_mode) {
+        if (!g.fence) g.fence = [g.dev newFence];
+        g.in_w = iw; g.in_h = ih; g.prev_ok = g.hist_ok = 0;
+        MLOG("frame interpolator (CP77 direct): depth(%lu)/motion(%lu) %lux%lu -> %lux%lu (scene format %lu, output format %lu, no separate UI)",
+             (unsigned long)dfmt, (unsigned long)mfmt, (unsigned long)iw, (unsigned long)ih, (unsigned long)g.out_w, (unsigned long)g.out_h,
+             (unsigned long)g.scene_fmt, (unsigned long)g.out_fmt);
+        return;
     }
     drop(&g.mv); g.mv = mk(MTLPixelFormatRG16Float, iw, ih, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead);
     drop(&g.pdepth); g.pdepth = mk(MTLPixelFormatDepth32Float, iw, ih, MTLTextureUsageShaderRead); g.pdepth_frame = 0;
@@ -303,12 +372,28 @@ static int camera_cut(void) {
 
 int mfx_frame_prepare(double frame_s) {
     g.frames++;
-    id<MTLTexture> depth = g.depth;
-    int ok = g.scene_ok && g.cam_ok && depth && g.ui;
     /* MetalFX deltaTime: the real interval between the two game frames (20 ms at 100 Hz when the game keeps up), else the
        pacing period. The pacing itself is held at two display refreshes by present_ticks (hle_nvn.c). */
     double now = CACurrentMediaTime(), dt = g.last_prepare_s > 0 ? now - g.last_prepare_s : frame_s;
     g.last_prepare_s = now; g.dt = dt > 1.0 / 250 && dt < 0.1 ? dt : frame_s > 0 ? frame_s : 1.0 / 30;
+    if (g.cp77_mode) {
+        int sc_ok = g.scene_ok, dlss_ok = g.cp77_dlss_ok, reset = g.cp77_reset;
+        g.scene_ok = 0; g.cp77_dlss_ok = 0; g.cp77_reset = 0; g.cp77_need_seed = 0;
+        int ok = sc_ok && dlss_ok && g.cp77_swap && g.cp77_depth && g.cp77_mv;
+        if (!ok) {
+            g.skip_input++; g.miss[0] += !sc_ok; g.miss[1] += !dlss_ok; g.miss[2] += !g.cp77_depth; g.miss[3] += !g.cp77_swap;
+            g.cp77_swap = nil; g.prev_ok = g.hist_ok = 0; return -1;
+        }
+        ensure_fi(g.cp77_depth.width, g.cp77_depth.height);
+        if (!g.prev_ok || reset) {
+            if (g.prev_ok) g.skip_cut++; else g.skip_first++;
+            g.cur ^= 1; g.prev_ok = 1; g.hist_ok = 0; g.cp77_need_seed = 1;
+            return -1;
+        }
+        return g.slot = (g.slot + 1) % MFX_OUT;
+    }
+    id<MTLTexture> depth = g.depth;
+    int ok = g.scene_ok && g.cam_ok && depth && g.ui;
     g.scene_ok_was = g.scene_ok; g.cam_ok_was = g.cam_ok; g.scene_ok = g.cam_ok = 0; g.depth = nil;
     if (!ok) {
         g.skip_input++; g.miss[0] += !g.scene_ok_was; g.miss[1] += !g.cam_ok_was; g.miss[2] += !depth; g.miss[3] += !g.ui;
@@ -332,8 +417,50 @@ int mfx_frame_prepare(double frame_s) {
     g.enc_depth = depth;
     return s;
 }
-void mfx_frame_abort(void) { g.enc_depth = nil; g.prev_ok = g.hist_ok = 0; g.skip_busy++; }
+void mfx_frame_abort(void) { g.enc_depth = nil; g.cp77_swap = nil; g.prev_ok = g.hist_ok = 0; g.skip_busy++; }
 NSArray *mfx_frame_encode(id<MTL4CommandBuffer> cb, int s, id<MTL4CounterHeap> heap, NSUInteger stamp) {
+    if (g.cp77_mode) {
+        id<MTLTexture> swap = g.cp77_swap; g.cp77_swap = nil;
+        id<MTL4ComputeCommandEncoder> e = [cb computeCommandEncoder];
+        [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+        [e copyFromTexture:swap toTexture:g.scene[g.cur]];
+        [e updateFence:g.fence afterEncoderStages:MTLStageBlit];
+        [e endEncoding];
+        if (heap) [cb writeTimestampIntoHeap:heap atIndex:stamp];
+        id<MTL4FXFrameInterpolator> fi = g.fi;
+        fi.colorTexture = g.scene[g.cur];
+        fi.prevColorTexture = g.scene[g.cur ^ 1];
+        fi.depthTexture = g.cp77_depth;
+        fi.motionTexture = g.cp77_mv;
+        fi.uiTexture = nil;
+        fi.uiTextureComposited = NO;
+        fi.outputTexture = g.out[s];
+        fi.fence = g.fence;
+        static int mv_flip = -1, use_jit = -1;
+        if (mv_flip < 0) { const char *ev = getenv("CP77_MFX_MV_FLIP"); mv_flip = ev && atoi(ev) != 0; }
+        if (use_jit < 0) { const char *ev = getenv("CP77_MFX_JITTER"); use_jit = ev && atoi(ev) != 0; }
+        float msign = mv_flip ? -1.0f : 1.0f;
+        fi.motionVectorScaleX = g.cp77_mv_scale[0] * msign;
+        fi.motionVectorScaleY = g.cp77_mv_scale[1] * msign;
+        fi.jitterOffsetX = use_jit ? g.cp77_jitter[0] : 0.0f;
+        fi.jitterOffsetY = use_jit ? g.cp77_jitter[1] : 0.0f;
+        fi.deltaTime = (float)g.dt;
+        fi.nearPlane = 0.05f;
+        fi.farPlane = 10000.0f;
+        fi.fieldOfView = 70.0f;
+        fi.aspectRatio = g.out_h ? (float)g.out_w / (float)g.out_h : (16.0f / 9.0f);
+        fi.depthReversed = g.cp77_depth_rev != 0;
+        fi.shouldResetHistory = !g.hist_ok;
+        [fi encodeToCommandBuffer:cb];
+        NSArray *resources = @[fi, fi.colorTexture, fi.prevColorTexture, g.cp77_depth,
+                               g.cp77_mv, g.out[s], swap];
+        fi.colorTexture = nil; fi.prevColorTexture = nil; fi.depthTexture = nil;
+        fi.motionTexture = nil; fi.uiTexture = nil; fi.outputTexture = nil;
+        if (heap) [cb writeTimestampIntoHeap:heap atIndex:stamp + 1];
+        g.last_depth = g.cp77_depth; g.last_slot = s;
+        g.cur ^= 1; g.hist_ok = 1; g.made++;
+        return resources;
+    }
     id<MTLTexture> depth = g.enc_depth; g.enc_depth = nil; g.last_depth = depth; g.last_slot = s;
     [g.mv_args[s] setTexture:depth.gpuResourceID atIndex:0]; [g.mv_args[s] setTexture:g.mv.gpuResourceID atIndex:1]; [g.mv_args[s] setAddress:g.mv_par[s].gpuAddress atIndex:0];
     [g.mv_args[s] setTexture:g.pdepth.gpuResourceID atIndex:2];

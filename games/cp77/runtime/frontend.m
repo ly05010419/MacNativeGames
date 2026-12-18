@@ -755,6 +755,9 @@ void runtime_front_run(void(*callback)(void)){
 #ifdef GAME_OOT
   {int c=settings_oot_canvas_saved();ww=settings_oot_canvases[c].w;wh=settings_oot_canvases[c].h;}   /* the saved resolution's canvas (default 720p): the window opens at the size settings_oot_window_sync keeps */
 #endif
+#if defined(GAME_CP77) && !TARGET_OS_IPHONE
+  settings_cp77_window_initial(&ww,&wh);
+#endif
   {const char *e=getenv("TOTK_WINDOW_SIZE");int w=0,h=0;if(e&&sscanf(e,"%dx%d",&w,&h)==2&&w>=320&&h>=180&&w<=8192&&h<=8192){ww=w;wh=h;}}
   CGFloat k=fmin(1,fmin(vis.size.width/ww,(vis.size.height-28)/wh));ww=floor(ww*k);wh=floor(wh*k);
   window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,ww,wh) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];

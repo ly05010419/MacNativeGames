@@ -24,6 +24,12 @@ id<MTLTexture> mfx_ui_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h);
 void mfx_note_scene(void);
 void mfx_note_depth(id<MTLTexture> depth);
 void mfx_note_camera(const float *cam, int n);
+// CP77 direct MetalFX frame interpolation (reuses the game's real DLSS depth & motion vectors + presented swapchain):
+void mfx_cp77_dlss_targets(id<MTLDevice> dev, NSUInteger w, NSUInteger h, MTLPixelFormat depth_fmt, MTLPixelFormat motion_fmt,
+                           id<MTLTexture> __strong *out_depth, id<MTLTexture> __strong *out_motion);
+void mfx_cp77_note_dlss(float mvx, float mvy, float jx, float jy, int depth_rev, int reset);
+void mfx_cp77_note_present(id<MTLDevice> dev, id<MTLTexture> swap);
+id<MTLTexture> mfx_cp77_seed_target(void);   // non-nil after mfx_frame_prepare returned -1 on first/cut frame: copy swap here
 id<MTLResidencySet> mfx_residency(void);   // our textures; the queue adds it once
 // At the game's present. prepare: checks this frame's inputs and returns the output slot of the interpolated frame
 // between the previous and this frame, or -1 (first frame, missing input, scene cut; state already advanced). frame_s:

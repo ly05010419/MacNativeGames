@@ -8583,6 +8583,7 @@ static void uw_ui_squeeze(const char *vs, const p_draw *dw, const p_draw_idx *di
    attachment) and copy the canvas into this frame's scene texture. With HDR on, the canvas's FP16 companion is the
    picture (hdr_capture shows it), so that is copied and MetalFX makes an HDR frame; a frame whose canvas has none (the
    compose did not run) is not interpolated, rather than one made from the SDR canvas next to HDR frames. */
+static void mfx_residency_attach(void) { static int added; if (!added && mfx_residency()) { [g_q4 addResidencySet:mfx_residency()]; added = 1; } }
 static void mfx_snapshot_scene(void) {
     if (g_enc) rp_end();
     id<MTLTexture> c = tex_mtl(R.rt.color[0]);
@@ -8597,7 +8598,7 @@ static void mfx_snapshot_scene(void) {
         c = h;
     }
     id<MTLTexture> sc = mfx_scene_target(g_dev, c.width, c.height, c.pixelFormat, hdr);
-    static int rs_added; if (!rs_added) { [g_q4 addResidencySet:mfx_residency()]; rs_added = 1; }
+    mfx_residency_attach();
     id<MTL4ComputeCommandEncoder> b = blit();
     enc_b_copy_texture(b, c, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(c.width, c.height, 1), sc, 0, 0, MTLOriginMake(0, 0, 0));
     enc_b_end(g_blit); g_blit = nil;
@@ -8852,8 +8853,11 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
     }
     if (taa_pass(pd) == 2) g_mfx.want_cam = 1;   // TOTK_TAA: the G-buffer pass found; its first draw gives the camera
     { id<MTLTexture> lit = taa_lit_pass(pd), sc = lit ? pd.colorAttachments[0].texture : nil; if (lit && sc) { id<MTL4ComputeCommandEncoder> b = blit(); enc_b_copy_texture(b, sc, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(sc.width, sc.height, 1), lit, 0, 0, MTLOriginMake(0, 0, 0)); blit_close(); } }   // TOTK_TAA: the scene before the passes that blend into it (transparents into the mask)
+#ifndef GAME_CP77
     if (mfx_enabled()) mfx_pass_setup(pd);   // TOTK: MetalFX scene / UI attachments, G-buffer depth
-    else if (!g_vr_cam_taken && vr_wants_camera() && g_vr_camtake) {   // VR head look: this frame's camera, from the G-buffer pass's first draw (as MetalFX finds it)
+    else
+#endif
+    if (!g_vr_cam_taken && vr_wants_camera() && g_vr_camtake) {   // VR head look: this frame's camera, from the G-buffer pass's first draw (as MetalFX finds it)
 #ifdef GAME_OOT
         /* Ocarina of Time has no G-buffer: the main camera's block in a pass with the scene's 32-bit depth, the test
            mfx_take_camera makes for MetalFX (zeldaVR for OOT, 2026-11-22) */
@@ -9532,7 +9536,7 @@ static int totk_strip_precise_on(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("TOTK_STRIP_PRECISE");
-#if defined(GAME_FEFW) && !TARGET_OS_IPHONE
+#if (defined(GAME_FEFW) || defined(GAME_CP77)) && !TARGET_OS_IPHONE
         on = !(e && !strcmp(e, "0"));
 #else
         on = e && atoi(e) != 0;
@@ -21596,6 +21600,10 @@ static float g_mfx_hdr_white[3] = {1, 1, 1}, g_mfx_hdr_peak[3] = {1, 1, 1};   //
 #define MFXUP_COMPOSE(fs) TAA_COMPOSE(fs)
 #endif
 static int mfxup_draw(NvProg *pr) {
+#ifdef GAME_CP77
+    (void)pr;
+    return 0;   // CP77 uses NVN2 DLSS -> MTL4FXTemporalScaler + present output_upscale (MFXUP_OUTPUT), never TOTK compose/dock shaders
+#endif
     if (g_mfxup_src || g_mfxup_out) { g_mfxup_src = nil; g_mfxup_out = nil; } g_mfxup_sh = nil;   // TOTK: nil stores were two objc_release calls on every draw
     if (!pr) return 0;
     __unsafe_unretained NvShader *fs = pr->sh[1];
@@ -22451,8 +22459,10 @@ frz_plain:;
     if (!g_enc) { g_fd_dw = dw; g_fd_di = di; }
     if (g_enc && g_lay.active && !lay_draw_ok(pr, dw, di)) {   // TOTK: this draw cannot write its layer: end the layered pass, draw in a plain one
         PD("L %llu 分层通道内的绘制不能写层号，在此切开", g_stat_pass); rp_end(); g_lay.refuse = 1; g_lay.refused++; }
+#ifndef GAME_CP77
     if (!g_mfx.scene_done && g_mfx.canvas && R.rt.n > 0 && R.rt.color[0] && R.rt.color[0]->serial == g_mfx.canvas && pr && pr->sh[0] && MFX_UI_DRAW(pr) && mfx_enabled())
         mfx_snapshot_scene();   // TOTK_MFX: first UI draw into the canvas: copy the finished scene first
+#endif
 #ifdef GAME_OOT
     if (!g_vr_ui_scene_done && oot_ui_draw()) vr_ui_snapshot_scene();
 #endif
@@ -24549,6 +24559,22 @@ static void dlss_eval(const p_dlss *c) {
         mfx_order(g_cb);
         encode_scaler(g_cb);
     }
+#ifdef GAME_CP77
+    if (mfx_enabled() && dep && mot && iw > 0 && ih > 0) {
+        id<MTLTexture> dst_dep = nil, dst_mot = nil;
+        mfx_cp77_dlss_targets(g_dev, iw, ih, dep.pixelFormat, mot.pixelFormat, &dst_dep, &dst_mot);
+        if (dst_dep && dst_mot) {
+            mfx_residency_attach();
+            id<MTL4ComputeCommandEncoder> b = blit();
+            enc_b_copy_texture(b, dep, 0, 0, MTLOriginMake((NSUInteger)a.base[DLSS_DEPTH][0], (NSUInteger)a.base[DLSS_DEPTH][1], 0),
+                               MTLSizeMake(iw, ih, 1), dst_dep, 0, 0, MTLOriginMake(0, 0, 0));
+            enc_b_copy_texture(b, mot, 0, 0, MTLOriginMake((NSUInteger)a.base[DLSS_MOTION][0], (NSUInteger)a.base[DLSS_MOTION][1], 0),
+                               MTLSizeMake(iw, ih, 1), dst_mot, 0, 0, MTLOriginMake(0, 0, 0));
+            blit_close();
+            mfx_cp77_note_dlss(a.mv[0], a.mv[1], a.jitter[0], a.jitter[1], (a.flags & DLSS_F_DEPTH_INVERTED) != 0, reset);
+        }
+    }
+#endif
     if (dlss_trace_due())
         dlss_trace_emit(c, "metalfx", e->staged, reset, 1, col, dep, mot, out, bias, expo,
                         iw, ih, sc.inputWidth, sc.inputHeight, sc.outputWidth, sc.outputHeight);
@@ -26841,6 +26867,13 @@ __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
     if (!g_dm_present_link || g_pq_read == g_pq_in) { pthread_mutex_unlock(&g_pq_mu); return; }
     uint64_t first = g_pq_read + 1, ticket = g_pq_in;
     pq_item *ip = &g_pq[(g_pq_in - 1) % PQ];
+    // TOTK_MFX: if the head frame already showed its interpolated picture and only 1 newer frame arrived while waiting
+    // half a period for its real picture, finish showing the head's real picture instead of merging it away into an
+    // interp-only 30 fps resonance.
+    if (g_pq_in - g_pq_read == 2) {
+        pq_item *head = &g_pq[(first - 1) % PQ];
+        if (head->interp >= 0 && head->interp_shown) { ticket = first; ip = head; }
+    }
     int interp = ip->interp >= 0 && !ip->interp_shown ? ip->interp : -1;   // TOTK_MFX: this tick shows the interpolated frame, a later one the game frame
     double tts = update.targetPresentationTimestamp;
     if (interp < 0 && ip->interp >= 0 && tts > 0 && ip->interp_ts > 0) {
@@ -26865,7 +26898,7 @@ __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
     if (interp >= 0) { ip->interp_shown = 1; ip->interp_ts = tts; }
     pq_item it = *ip; g_link_it_tin = it.t_in;
     if (interp < 0) g_pdiag[ticket % PRING] = (pdiag_ent){ticket, it.t_in, CACurrentMediaTime(), tts, 0, (int)(ticket - first)};   // the pacing record (@pq_* columns)
-    g_pq_read = interp >= 0 ? g_pq_in - 1 : g_pq_in;
+    g_pq_read = interp >= 0 ? ticket - 1 : ticket;
     int ring = interp < 0 ? it.ring : -1;
     if (ring >= 0) g_pring_busy[ring] = 1;   // in the section that moves the queue past its ticket: never free in between (a present of another size replaces the slot's texture)
     if (ticket > first) { g_link_dropped += ticket - first; for (uint64_t k = first; k < ticket; k++) g_pres[k % PRING] = (pres_ent){k, -1}; }   // 被合并丢弃的旧帧记「未上屏」，上屏统计如实算掉帧 | Old frames merged and dropped are recorded as "not presented", so the present statistics honestly count them as dropped frames
@@ -27055,7 +27088,26 @@ static id<MTL4CommandAllocator> g_mfx_alloc[3]; static id<MTL4CommandBuffer> g_m
 static id<MTLTexture> g_mfx_swap_prev;   // TOTK_MFX_DUMP: copy of the previous presented image
 static int mfx_present_frame_body(const tex_t *t, double period, int discard) {
     if (t) uw_note_present(t);
+#ifdef GAME_CP77
+    id<MTLTexture> cp77_swap = (t && !discard && !nogpu()) ? tex_mtl(t) : nil;
+    if (cp77_swap) {
+        mfx_cp77_note_present(g_dev, cp77_swap);
+        mfx_residency_attach();
+    }
+#endif
     int slot = mfx_frame_prepare(period);
+#ifdef GAME_CP77
+    if (slot < 0 && cp77_swap) {
+        id<MTLTexture> seed = mfx_cp77_seed_target();
+        if (seed) {
+            mtl_sub_begin();
+            id<MTL4ComputeCommandEncoder> b = blit();
+            enc_b_copy_texture(b, cp77_swap, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(cp77_swap.width, cp77_swap.height, 1), seed, 0, 0, MTLOriginMake(0, 0, 0));
+            enc_b_end(g_blit); g_blit = nil;
+            mtl_sub_commit();
+        }
+    }
+#endif
     if (slot >= 0) {
         int a = -1; for (int i = 0; i < 3 && a < 0; i++) if (!atomic_load(&g_mfx_busy[i])) a = i;
         if (a < 0 || discard || nogpu()) { mfx_frame_abort(); slot = -1; }
@@ -27077,7 +27129,7 @@ static int mfx_present_frame_body(const tex_t *t, double period, int discard) {
             [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
                 // Capturing the payload keeps this frame's inputs/output and
                 // interpolator alive even across a canvas/configuration change.
-                if (frame_resources.count != 9) MDIE("invalid interpolation resource lifetime payload");   // mfx_frame_encode: eight inputs and outputs, and the depth kept for the next frame
+                if (frame_resources.count < 7) MDIE("invalid interpolation resource lifetime payload");   // mfx_frame_encode: interpolator, inputs, outputs, and ordering/depth buffers
                 sysload_note_gpu(f.GPUStartTime, f.GPUEndTime);   // the load line's game GPU share includes the interpolation
                 if (f.error) MLOG("【红】[mfx] 插值命令缓冲错误：%s", f.error.description.UTF8String);
                 else if (h && fq > 0) { NSData *d = [h resolveCounterRange:NSMakeRange((NSUInteger)a * 2, 2)]; const MTL4TimestampHeapEntry *t = d.bytes;

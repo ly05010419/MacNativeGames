@@ -698,9 +698,31 @@ static void patch_oot_render_target_pool(Module *m) {
 }
 #endif
 #if defined(GAME_CP77) && !TARGET_OS_IPHONE
+extern int cp77_dlss_saved_pct(void);
+extern void cp77_dlss_set_saved_pct(int pct);
 static void patch_cp77_native_resolution(Module *m) {
     const char *native = getenv("CP77_NATIVE_1080P");
-    if (!native || strcmp(native, "1")) return;
+    const char *fixed_pct = getenv("CP77_DLSS_PCT");
+    int env_pct = fixed_pct && *fixed_pct ? atoi(fixed_pct) : 0;
+    int saved_pct = cp77_dlss_saved_pct();
+    if (!saved_pct) {
+        char word[32];
+        if (runtime_setting_word("graphics-cp77-dlss.txt", word, sizeof word)) {
+            word[strcspn(word, " \t\r\n")] = 0;
+            if (strcmp(word, "auto") && strcmp(word, "0")) {
+                char *end = NULL;
+                long v = strtol(word, &end, 10);
+                if (end != word && !*end && v >= 34 && v <= 100) {
+                    saved_pct = (int)v;
+                    cp77_dlss_set_saved_pct(saved_pct);
+                }
+            }
+        }
+    }
+    int want_1080p_out = (native && !strcmp(native, "1")) ||
+                         (env_pct >= 34 && env_pct <= 100) ||
+                         ((!native || strcmp(native, "0")) && !env_pct && saved_pct >= 34 && saved_pct <= 100);
+    if (!want_1080p_out) return;
 
     /* REDengine passes the display width and height in this descriptor.
        The branch selects the path that applies the quality preset's height

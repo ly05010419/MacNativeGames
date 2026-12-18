@@ -20,6 +20,15 @@
 
 int nvn_samp_pool_base(const void *pool);   // hle_nvn.c
 
+static _Atomic int g_cp77_dlss_saved_pct;   /* 0 = auto (game default), or 34..100 from settings panel */
+void cp77_dlss_set_saved_pct(int pct) {
+    if (pct < 34 || pct > 100) pct = 0;
+    atomic_store(&g_cp77_dlss_saved_pct, pct);
+}
+int cp77_dlss_saved_pct(void) {
+    return atomic_load(&g_cp77_dlss_saved_pct);
+}
+
 enum {
     E_NetBldSetDevice, E_NetBldSetDefaults, E_NetBldSetFlags, E_NetBldSetMaxEval,
     E_NetBldSetMethod, E_NetBldSetPreset, E_NetBldSetOutRes, E_NetBldSetTexIDs,
