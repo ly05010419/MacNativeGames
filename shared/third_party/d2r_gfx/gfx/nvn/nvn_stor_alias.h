@@ -65,9 +65,18 @@ static _Atomic uint64_t g_alias_uncompressed;   // region textures created witho
 /* On by default only in Ocarina of Time, where it is measured to pay: memory peak 6.7 -> 4.4 GB (f447609e). The region
    textures go without lossless compression, and that bandwidth is what a GPU-bound game pays: Breath of the Wild 1.9,
    same save (2026-11-13, botw160-play-1028): 70.9 fps / GPU 12.52 ms a frame with it, 76.0 / 10.99 without (main 77.9 /
-   11.30). The other games keep their storage as before; OOT_STOR_ALIAS=1 turns it on for a measurement. */
-#ifdef GAME_OOT
+   11.30). The other games keep their storage as before; OOT_STOR_ALIAS=1 turns it on for a measurement.
+   Tears of the Kingdom NS2 takes the exact-address heaps only (2, user 2026-12-18 "好"): it keeps several sizes of one
+   texture at one address (with shadows x4, depth maps of 8192², 5760², 4808², 4096² and 2880² at one address: 1,077 MiB
+   as separate textures, 346 MiB on hardware; issues_lessons.md 2026-12-14, report 77), and those share one heap per
+   address and format here, keeping lossless compression. Same save on an M4 (scratch/runs/2026-12/tk2-mem, default
+   settings, standing): GPU p50 6.04 ms with it, 6.16 without (1: 10.39); the storage textures at world entry with
+   report 77's settings 2,021 MB of heaps against 3,377 MB. Error reports 617-623 (32 GB Mac at 5K) stopped at 24-27 GB
+   on these textures. OOT_STOR_ALIAS=0 gives back one allocation per layout. */
+#if defined(GAME_OOT)
 #define STOR_ALIAS_DEFAULT 1
+#elif defined(GAME_TOTK2)
+#define STOR_ALIAS_DEFAULT 2
 #else
 #define STOR_ALIAS_DEFAULT 0
 #endif
