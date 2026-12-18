@@ -20721,13 +20721,19 @@ static void fefw_uw_wide_ui(const char *vs, const char *fs, NSUInteger tw, NSUIn
        edge flush with the screen while the dialogue controls stay centred. */
     if (fefw_dialogue_portrait(vs, fs)) {
         fefw_portrait_layout(ratio, th, uy, anchor_y);
+        if (atomic_load(&g_draw_log) > 0)
+            MLOG("[uw-fefw] F%llu portrait vs %.16s fs %.16s uy %.3f ay %.1f", (unsigned long long)atomic_load(&g_cur_frame), vs, fs, *uy, *anchor_y);
         return;
     }
-    if (!fefw_ui_vs(vs)) return;
+    if (!vs || (!fefw_ui_vs(vs) &&
+        strncmp(vs, "48cc074e0e8da0d1", 16) &&
+        strncmp(vs, "48b5b0562a1c487c", 16) &&
+        strncmp(vs, "518ecd3371e498d5", 16) &&
+        strncmp(vs, "0f298bf307071f2b", 16)))
+        return;
     float box[4] = {0}; int have_box = 0;
     if (!strncmp(vs, "fbac6156b763e218", 16)) have_box = fefw_font_box(box);
     else if (ui2d_quad_covers_screen() >= 0) { memcpy(box, g_ui2d_box, sizeof box); have_box = 1; }
-    totk_ui_squeeze(ratio, ux, uy);
     if (R.has_sc && (R.sc.x > 0 || R.sc.y > 0 || R.sc.w < (int)tw || R.sc.h < (int)th)) {
         float sx0 = 2.0f * R.sc.x / tw - 1.0f;
         float sx1 = 2.0f * (R.sc.x + R.sc.w) / tw - 1.0f;
@@ -20739,35 +20745,73 @@ static void fefw_uw_wide_ui(const char *vs, const char *fs, NSUInteger tw, NSUIn
             box[2] = fmaxf(box[2], sy0); box[3] = fminf(box[3], sy1);
         }
     }
-    if (!have_box) return;
-    /* Keep text/icons drawn inside a centered panel (e.g. dialogue box, speaker name plate, modal)
-       locked to that panel instead of pulling narrow left/right sub-draws toward screen edges. */
+    if (!have_box) {
+        if (atomic_load(&g_draw_log) > 0)
+            MLOG("[uw-fefw] F%llu no_box vs %.16s fs %.16s nattr %u stride %u vbsz %u ux %.3f uy %.3f",
+                 (unsigned long long)atomic_load(&g_cur_frame), vs, fs ? fs : "-",
+                 (unsigned)S.nattr, (unsigned)S.stream[0].stride, (unsigned)S.vbuf[0].size, *ux, *uy);
+        return;
+    }
+    totk_ui_squeeze(ratio, ux, uy);
+    /* Keep text/icons drawn inside a panel locked to that panel's horizontal
+       centre (when centered) and vertical anchor (top/centre/bottom). */
     static uint64_t panel_fr;
-    static float panels[16][4];
-    static int npanels;
+    static float panels[32][4];
+    static int8_t panel_edge[32], panel_vedge[32];
+    static int npanels, have_tr_hud;
     uint64_t fr = atomic_load(&g_cur_frame);
-    if (panel_fr != fr) { panel_fr = fr; npanels = 0; }
-    int in_centered_panel = 0;
+    if (panel_fr != fr) { panel_fr = fr; npanels = 0; have_tr_hud = 0; }
+    int in_centered_panel = 0, vedge = 0, have_panel_vedge = 0;
     float cx = 0.5f * (box[0] + box[1]), cy = 0.5f * (box[2] + box[3]);
     for (int i = 0; i < npanels; i++) {
         if (cx >= panels[i][0] - 0.04f && cx <= panels[i][1] + 0.04f &&
-            cy >= panels[i][2] && cy <= panels[i][3]) {
-            in_centered_panel = 1;
+            cy >= panels[i][2] - 0.02f && cy <= panels[i][3] + 0.02f) {
+            if (panel_edge[i] == 0 && panels[i][1] - panels[i][0] < 1.85f) in_centered_panel = 1;
+            vedge = panel_vedge[i];
+            have_panel_vedge = 1;
             break;
         }
     }
-    if (box[0] <= -0.95f && box[1] >= 0.95f) {
+    int full_w = (box[0] <= -0.95f && box[1] >= 0.95f);
+    int full_h = (box[2] <= -0.95f && box[3] >= 0.95f);
+    if (full_w) {
         *ux = 1;
         if (box[3] - box[2] > 1.5f) *uy = 1;
+    } else if (full_h && (box[0] <= -0.95f || box[1] >= 0.95f)) {
+        *uy = 1;
+        if (box[0] <= -0.95f && box[1] < 0.95f) *edge = -1;
+        else if (box[1] >= 0.95f && box[0] > -0.95f) *edge = 1;
     } else if (!in_centered_panel && box[1] < -0.15f) {
         *edge = -1;
     } else if (!in_centered_panel && box[0] > 0.15f) {
         *edge = 1;
-    } else if (!in_centered_panel && strncmp(vs, "fbac6156b763e218", 16) != 0 &&
-               box[1] - box[0] >= 0.25f && box[1] - box[0] < 1.85f && box[3] - box[2] < 1.5f &&
-               npanels < 16) {
-        memcpy(panels[npanels++], box, sizeof box);
     }
+    if (*uy != 1 && !have_panel_vedge && !in_centered_panel) {
+        if (full_w && box[3] >= 0.85f && box[2] > 0.0f) vedge = -1;
+        else if (full_w && box[2] <= -0.85f && box[3] < 0.0f) vedge = 1;
+        else if (box[3] >= 0.90f && box[2] > 0.40f) {
+            vedge = -1;
+            if (!full_w && box[0] > 0.55f) have_tr_hud = 1;
+        }
+        else if (have_tr_hud && box[0] > 0.55f && box[2] > 0.40f) vedge = -1;
+        else if (box[2] <= -0.95f && box[3] <= -0.50f) vedge = 1;
+        else if (*edge != 0 && box[2] <= -0.85f && box[3] <= -0.50f) vedge = 1;
+    }
+    if (*uy != 1) {
+        if (vedge == -1) *anchor_y = S.has_vp ? S.vp[0][1] : 0;
+        else if (vedge == 1) *anchor_y = S.has_vp ? S.vp[0][1] + S.vp[0][3] : (double)th;
+    }
+    if (!have_panel_vedge && !in_centered_panel && strncmp(vs, "fbac6156b763e218", 16) != 0 &&
+        box[1] - box[0] >= 0.25f && box[3] - box[2] < 1.5f &&
+        (full_w ? vedge != 0 : box[1] - box[0] < 1.85f) && npanels < 32) {
+        memcpy(panels[npanels], box, sizeof box);
+        panel_edge[npanels] = (int8_t)*edge;
+        panel_vedge[npanels] = (int8_t)vedge;
+        npanels++;
+    }
+    if (atomic_load(&g_draw_log) > 0)
+        MLOG("[uw-fefw] F%llu vs %.16s fs %.16s box [%.3f..%.3f, %.3f..%.3f] icp %d ux %.3f uy %.3f edge %d vedge %d ay %.1f",
+             (unsigned long long)fr, vs, fs ? fs : "-", box[0], box[1], box[2], box[3], in_centered_panel, *ux, *uy, *edge, vedge, *anchor_y);
 }
 #endif
 static void totk_uw_wide_ui(NvProg *pr, const p_draw *dw, const p_draw_idx *di, NSUInteger tw, NSUInteger th,

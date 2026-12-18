@@ -569,7 +569,8 @@ static void screenshot_picture(void (^cb)(CGImageRef img)) {
 #include "shot_upload.h"   /* 截图分享: with its switch on, each saved screenshot is shared (screenshot.h totk_screenshot_shared) */
 #endif
 void runtime_front_resize_output(unsigned w,unsigned h) {
- dispatch_async(dispatch_get_main_queue(),^{settings_window_size(w,h,h?(double)w/h:0);});
+ double ratio=runtime_aspect_ratio()>0?runtime_aspect_ratio():(h?(double)w/h:0);
+ dispatch_async(dispatch_get_main_queue(),^{settings_window_size(w,h,ratio);});
 }
 #ifndef TOTK_SCREENSHOT_WINDOW
 /* gamepad.m calls the hook; there is nothing to take a picture with here. */

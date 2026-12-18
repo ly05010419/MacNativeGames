@@ -333,6 +333,9 @@ static void settings_restore_begin(void) {
   char *end;float ratio=strtof(word,&end);while(*end==' '||*end=='\n'||*end=='\r'||*end=='\t')end++;
   if(end!=word&&!*end&&isfinite(ratio)&&ratio>=0.5f&&ratio<=8)settingsPendingAspect=ratio;
  }
+#ifdef GAME_FEFW
+ else if(getenv("TOTK_ASPECT")){float r=runtime_aspect_start();if(r>0)settingsPendingAspect=r;}
+#endif
 }
 #if !defined(GAME_DKB) && !defined(GAME_POKOPIA) && !defined(GAME_FEFW)
 static void settings_picture_rebuild(void);   /* part 2: the rows made again, the controller kept on its row */
@@ -371,7 +374,9 @@ static void settings_restore_start(void) {
 static void settings_ns2_save_size(void) {
  uint64_t s=runtime_output_size_current();unsigned w=(unsigned)s,h=(unsigned)(s>>32);char word[32];
  snprintf(word,sizeof word,"%ux%u",w,h);runtime_setting_save("graphics-output-size.txt",word,"native render resolution");
+#ifndef GAME_FEFW
  snprintf(word,sizeof word,"%.8g",h?(double)w/h:16.0/9);runtime_setting_save("graphics-aspect.txt",word,"aspect ratio");
+#endif
 }
 static TOTKSettingRow *settings_ns2_resolution_row(void) {
  NSString *title=settings_text("分辨率","Resolution");
@@ -902,7 +907,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   [rows addObject:settings_row(aspect,choices,values,^int{
     float now=runtime_aspect_ratio();for(NSUInteger i=0;i<ratios.count;i++)if(aspect_near(now,ratios[i].doubleValue))return (int)i;return -1;},
    ^(int v){float r=ratios[(NSUInteger)v].floatValue;settingsPendingAspect=0;if(runtime_aspect_set_ratio(r)){
-#if defined(GAME_DKB) || defined(GAME_POKOPIA) || defined(GAME_FEFW)
+#if defined(GAME_DKB) || defined(GAME_POKOPIA)
     settings_ns2_save_size();dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();});
 #else
     runtime_front_resize_aspect(r);char word[32];snprintf(word,sizeof word,"%.8g",r);runtime_setting_save("graphics-aspect.txt",word,"aspect ratio");
