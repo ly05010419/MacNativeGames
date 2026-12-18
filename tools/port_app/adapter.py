@@ -329,12 +329,26 @@ def developer_dir():
     return selected or str(XCODE)
 
 
+def metal_runs(env=None):
+    """Whether the Metal compiler runs: `xcrun -f metal` finds a path even when Xcode lacks its Metal toolchain, and
+    that metal then prints nothing on stdout and exits non-zero (report 737, 2026-12-18: the shader seed stopped on an
+    IndexError instead of this check's message). So the compiler counts only when `metal --version` prints its line."""
+    env = {**os.environ, **(env or {})}
+    try:
+        found = subprocess.run(['xcrun', '-f', 'metal'], capture_output=True, text=True, env=env)
+        if found.returncode or not found.stdout.strip():
+            return False
+        version = subprocess.run([found.stdout.strip(), '--version'], capture_output=True, text=True, env=env)
+    except OSError:
+        return False
+    return version.returncode == 0 and bool(version.stdout.strip())
+
+
 def metal_env():
     """The Metal compiler for the shader libraries: the selected developer folder's, else Xcode's."""
-    if subprocess.run(['xcrun', '-f', 'metal'], capture_output=True).returncode == 0:
+    if metal_runs():
         return {}
-    if (XCODE / 'usr/bin').is_dir() and subprocess.run(['xcrun', '-f', 'metal'], capture_output=True,
-                                                       env={**os.environ, 'DEVELOPER_DIR': str(XCODE)}).returncode == 0:
+    if (XCODE / 'usr/bin').is_dir() and metal_runs({'DEVELOPER_DIR': str(XCODE)}):
         return {'DEVELOPER_DIR': str(XCODE)}
     raise ValueError('the shaders are compiled with the Metal compiler, which is not installed: install Xcode, then '
                      'xcodebuild -downloadComponent MetalToolchain')

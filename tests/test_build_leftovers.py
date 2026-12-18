@@ -111,6 +111,41 @@ class StoppedImport(Temp):
         self.assertEqual(json.loads((self.work / 'romfs/index.json').read_text())['romfs_size'], 40)
         self.assertFalse((self.work / 'romfs/romfs.bin.partial').exists())
 
+    def import_once(self, nup):
+        with mock.patch.object(nup, 'NupReader', return_value=self.package()), \
+                mock.patch.object(nup, 'package_files', return_value=([('exefs/main', 1)], [('a.bin', 2)], [])), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            result = nup.import_package('game.nup', self.work)
+        return result, out.getvalue()
+
+    def test_ocarina_of_time_takes_another_nup_in_the_same_work_folder(self):
+        """Report 650 (2026-12-18): a player replaced a damaged .nup and the import refused the work folder for good
+        ("existing RomFS has different provenance"). The other .nup's code, image and index give way to this one."""
+        nup = module(ROOT / 'games/oot/scripts/import_nup.py', 'oot_import_nup_other')
+        (self.work / 'romfs').mkdir()
+        (self.work / 'exefs').mkdir()
+        (self.work / 'exefs/main').write_bytes(b'other code')
+        (self.work / 'romfs/romfs.bin').write_bytes(b'another image')
+        (self.work / 'romfs/index.json').write_text(json.dumps(dict(source_identity=dict(toc_sha256='22' * 32, version=131072),
+                                                                    romfs_size=13)))
+        result, said = self.import_once(nup)
+        self.assertIn('holds the import of another .nup', said)
+        self.assertEqual((self.work / 'exefs/main').read_bytes(), b'the code')
+        self.assertEqual((self.work / 'romfs/romfs.bin').read_bytes(), b'the data' * 5)
+        self.assertEqual(result['source_identity'], dict(toc_sha256='01' * 32, version=131072))
+        again, said = self.import_once(nup)   # the same .nup once more: reused, not written again
+        self.assertIn('reusing the verified NUP RomFS', said)
+        self.assertEqual(again['romfs_sha256'], result['romfs_sha256'])
+
+    def test_ocarina_of_time_writes_a_lost_image_of_the_same_nup_again(self):
+        nup = module(ROOT / 'games/oot/scripts/import_nup.py', 'oot_import_nup_lost')
+        self.import_once(nup)
+        (self.work / 'romfs/romfs.bin').unlink()
+        result, said = self.import_once(nup)
+        self.assertIn('missing or incomplete', said)
+        self.assertEqual((self.work / 'romfs/romfs.bin').read_bytes(), b'the data' * 5)
+        self.assertEqual(result['romfs_size'], 40)
+
     def test_the_code_of_a_stopped_import_goes_before_the_next(self):
         """games/*/scripts/import_dump.py refuses an exefs folder that exists."""
         for name, importer in (('build_app.py', "run([py, 'scripts/import_dump.py', dump, '--output', tree / f'extracted/{v}', '--update', g['update'],\n"),

@@ -2123,15 +2123,20 @@ def keep_game_data(new, old, *, verify=app_seal_valid, _moves=None):
         with _AppMoves() as moves:
             return keep_game_data(new, old, verify=verify, _moves=moves)
     image = 'Contents/Resources/romfs.bin'
-    swapped, start = [], len(_moves.done)
+    swapped, start, why = [], len(_moves.done), {}   # why: a bundle that stayed, and the reason (report 663 had none)
     helpers = new / 'Contents/Helpers'
     for bundle in sorted([*helpers.glob('GameData-*.bundle'), *helpers.glob('ShaderData-*.bundle'), *helpers.glob('Pipelines-*.bundle')]):
         # ShaderData (shader_bundle) the same way: 117,000 files moved instead of cloned, sealed and deleted (2026-11-03);
         # in update_runtime.py's new app it is only its signature (Info.plist, _CodeSignature), what the app's seal records.
         # Pipelines: Ocarina of Time's pipeline archive (games/oot/build.py pipeline_bundle, 6.8 GB), the same way (2026-11-16)
         before = old / 'Contents/Helpers' / bundle.name
-        if not all((before / rel).is_file() and (before / rel).read_bytes() == (bundle / rel).read_bytes()
-                   for rel in ('Contents/_CodeSignature/CodeResources', 'Contents/Info.plist')):
+        if not before.is_dir():
+            why[bundle.name] = 'the installed app has no such bundle'
+            continue
+        differs = [rel for rel in ('Contents/_CodeSignature/CodeResources', 'Contents/Info.plist')
+                   if not (before / rel).is_file() or (before / rel).read_bytes() != (bundle / rel).read_bytes()]
+        if differs:
+            why[bundle.name] = f'the installed app\'s copy is not the one this build signed ({", ".join(differs)} differs)'
             continue
         if bundle.name.startswith('GameData-'):
             if not (before / image).is_file() or (before / image).stat().st_size != (bundle / image).stat().st_size:
@@ -2143,17 +2148,19 @@ def keep_game_data(new, old, *, verify=app_seal_valid, _moves=None):
         _moves.move(bundle, fresh)
         try:
             _moves.move(before, bundle)
-        except OSError:
+        except OSError as e:
             _moves.restore(checkpoint)
+            why[bundle.name] = f'moving it failed: {e}'
             continue
         swapped.append((bundle, fresh))
     if swapped and not verify(new):   # one check of the seal for every bundle moved (16 s each)
         _moves.restore(start)
+        why.update((bundle.name, 'the new app\'s seal did not verify with it') for bundle, _ in swapped)
         swapped = []
     _moves.discard.extend(fresh for _, fresh in swapped)
     for bundle in [*helpers.glob('ShaderData-*.bundle'), *helpers.glob('Pipelines-*.bundle')]:   # a signature-only bundle must have been replaced
         if not (bundle / 'Contents/Resources').is_dir():
-            raise BuildError(f'{bundle.name}: the installed app\'s {"pipeline archive" if bundle.name.startswith("Pipelines-") else "shader data"} could not be moved into the new app; the installed app is unchanged')
+            raise BuildError(f'{bundle.name}: the installed app\'s {"pipeline archive" if bundle.name.startswith("Pipelines-") else "shader data"} could not be moved into the new app ({why.get(bundle.name, "no reason recorded")}); the installed app is unchanged')
     return any(bundle.name.startswith('GameData-') for bundle, _ in swapped)
 
 

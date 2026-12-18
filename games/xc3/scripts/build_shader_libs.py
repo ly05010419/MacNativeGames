@@ -73,7 +73,14 @@ def compiler(metal=None, required=True):
             raise LibsError('no Metal compiler: install the Metal toolchain (xcodebuild -downloadComponent '
                             'MetalToolchain) or set DEVELOPER_DIR to Xcode')
         metal = found.stdout.strip()
-    version = subprocess.run([metal, '--version'], capture_output=True, text=True).stdout.splitlines()[0]
+    ran = subprocess.run([metal, '--version'], capture_output=True, text=True)
+    if ran.returncode or not ran.stdout.strip():   # Xcode without its Metal toolchain: metal is found, prints nothing (report 737)
+        if not required:
+            return None, None
+        said = (ran.stderr.strip().splitlines() or [f'exit {ran.returncode}'])[0]
+        raise LibsError(f'the Metal compiler does not run ({said}): install the Metal toolchain (xcodebuild '
+                        '-downloadComponent MetalToolchain) or set DEVELOPER_DIR to Xcode')
+    version = ran.stdout.splitlines()[0]
     return metal, f'{version} {" ".join(FLAGS)}'
 
 
