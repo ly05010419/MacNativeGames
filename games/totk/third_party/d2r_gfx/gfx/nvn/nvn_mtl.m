@@ -1378,6 +1378,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
 static void stor_drop_range(uintptr_t lo, uintptr_t hi);
 static void wb_drop_range(uintptr_t lo, uintptr_t hi);
 static void stor_sweep(uint64_t fence);
+static void pool_gone_note(uintptr_t lo, uintptr_t hi);   // for a crash report: defined with mng_crash_pool_at
 void mtl_pool_del(const void *mem) {
     g_reg_gen++;
     uintptr_t lo = 0, hi = 0;
@@ -1387,6 +1388,7 @@ void mtl_pool_del(const void *mem) {
         pidx_query_invalidate(&g_pool_queries); atomic_store_explicit(&g_pool_drop_gen, atomic_fetch_add_explicit(&g_pool_gen, 1, memory_order_release) + 1, memory_order_release);
         __unsafe_unretained id<MTLBuffer> buf = (__bridge id<MTLBuffer>)ent.buf;
         lo = ent.lo; hi = ent.hi; g_pool_bytes -= hi - lo;
+        pool_gone_note(lo, hi);
         if (ent.res) { res_remove(buf); g_pool_res_n--; g_pool_res_bytes -= hi - lo; }
         [g_keep removeObjectIdenticalTo:buf];
     }
@@ -3899,6 +3901,62 @@ uint64_t mtl_sub_commit(void) {
 }
 
 uint64_t mtl_last_fence(void) { return g_fence; }
+
+/* For a crash report (shared/runtime/crash_log.h crash_put_graphics_memory, user 2026-12-18): the memory pools the game
+   finalised lately, and which pool an address lies in. A finalised pool's memory goes back to the game's heap; a crash on
+   bad data there, with the GPU's fences of that moment, tells whether the GPU could still have been writing to it
+   (Tears of the Kingdom's physics, reports 69-752). Written under g_mu; read at the crash without it, so the crash side
+   copies with mach_vm_read_overwrite and takes what it gets. */
+#if TARGET_OS_IPHONE
+static void pool_gone_note(uintptr_t lo, uintptr_t hi) { (void)lo; (void)hi; }   // no crash file on iPhone / iPad
+#else
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+enum { POOL_GONE_RING = 4096, POOL_LIVE_COPY = 16384 };   // finalised pools remembered; live pools a crash reads (about 3,200 in the world)
+static struct { uint64_t lo, hi, frame, fence, done; } g_pool_gone[POOL_GONE_RING];   // 160 KiB, untouched until pools are finalised
+static uint64_t g_pool_gone_n;   // finalised so far; the newest is g_pool_gone[(n - 1) % POOL_GONE_RING]
+static void pool_gone_note(uintptr_t lo, uintptr_t hi) {   // caller holds g_mu
+    uint64_t i = g_pool_gone_n % POOL_GONE_RING;
+    g_pool_gone[i].lo = lo; g_pool_gone[i].hi = hi; g_pool_gone[i].frame = atomic_load(&g_cur_frame);
+    g_pool_gone[i].fence = g_fence; g_pool_gone[i].done = g_done;
+    __atomic_store_n(&g_pool_gone_n, g_pool_gone_n + 1, __ATOMIC_RELEASE);
+}
+static int crash_copy_memory(const void *from, void *to, size_t size) {
+    mach_vm_size_t got = 0;
+    return mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)(uintptr_t)from, size, (mach_vm_address_t)(uintptr_t)to, &got) == KERN_SUCCESS && got == size;
+}
+int mng_crash_gpu_state(uint64_t v[3]) {
+    v[0] = atomic_load(&g_cur_frame); v[1] = g_fence; v[2] = g_done;
+    return 1;
+}
+int mng_crash_pool_at(uint64_t lo, uint64_t hi, uint64_t out[6]) {   // out: as crash_log.h CRASH_POOL_*
+    static pidx_ent live[POOL_LIVE_COPY]; static int nlive = -1;
+    if (nlive < 0) {   // once: the live table, as far as it can be read
+        pidx table; nlive = 0;
+        if (crash_copy_memory(&g_pools, &table, sizeof table) && table.e && table.n > 0) {
+            int n = table.n < POOL_LIVE_COPY ? table.n : POOL_LIVE_COPY;
+            for (int k = 0; k < n; k += 256) {
+                int m = n - k < 256 ? n - k : 256;
+                if (!crash_copy_memory(table.e + k, live + k, (size_t)m * sizeof *live)) break;
+                nlive = k + m;
+            }
+        }
+    }
+    for (int k = 0; k < nlive; k++)
+        if (live[k].lo < hi && lo < live[k].hi) { out[0] = live[k].lo; out[1] = live[k].hi; out[2] = out[3] = out[4] = out[5] = 0; return 1; }
+    uint64_t total = __atomic_load_n(&g_pool_gone_n, __ATOMIC_ACQUIRE);
+    uint64_t kept = total < POOL_GONE_RING ? total : POOL_GONE_RING;
+    for (uint64_t back = 1; back <= kept; back++) {   // newest first
+        uint64_t i = (total - back) % POOL_GONE_RING;
+        if (g_pool_gone[i].lo < hi && lo < g_pool_gone[i].hi) {
+            out[0] = g_pool_gone[i].lo; out[1] = g_pool_gone[i].hi; out[2] = g_pool_gone[i].frame;
+            out[3] = g_pool_gone[i].fence; out[4] = g_pool_gone[i].done; out[5] = back - 1;
+            return 2;
+        }
+    }
+    return 0;
+}
+#endif
 int mtl_last_commit_error(void) { return atomic_load(&g_last_commit_error); }
 
 int mtl_wait(uint64_t fence, uint64_t timeout_ns) {

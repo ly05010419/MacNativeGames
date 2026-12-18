@@ -294,6 +294,12 @@ static void crash_mem_hex(uint64_t v) {
     b[--n] = 'x'; b[--n] = '0';
     crash_mem_text(b + n);
 }
+static void crash_mem_dec(uint64_t v) {
+    char b[21]; int n = sizeof b - 1;
+    b[n] = 0;
+    do { b[--n] = (char)('0' + v % 10); v /= 10; } while (v);
+    crash_mem_text(b + n);
+}
 
 static int crash_mem_read(uint64_t at, void *to, size_t size) {
     mach_vm_size_t got = 0;
@@ -390,6 +396,58 @@ static void crash_mem_window(uint64_t at, uint64_t size) {
     }
 }
 
+/* Graphics memory at the crash (user 2026-12-18, "只做1"): Tears of the Kingdom's physics read a stale record seven times
+   (reports 69, 722, 730, 742, 747, 751, 752: a body index of 0xB0000, 0x90000 or 0x7F7F7F, far past its table), in the
+   game's heap, and the report could not tell whether that memory had been a memory pool the GPU writes through, given back
+   while the GPU might still use it. A game's graphics layer that keeps its pools (nvn_mtl.m) defines these two; in a program
+   without one the weak ones below answer 0 and the section is left out.
+   mng_crash_gpu_state: v[0] frame, v[1] the highest fence submitted, v[2] the highest completed.
+   mng_crash_pool_at: what [lo, hi) overlaps: 1 a live pool, 2 a pool finalised earlier (the newest such), 0 neither; out
+   is the pool's start and end, and for a finalised one the frame and the two fences at its end and how many pools were
+   finalised after it (CRASH_POOL_*). Both only read memory (no lock, no allocation); the first call copies the pool table
+   with mach_vm_read_overwrite, so a table being changed costs no fault. */
+enum { CRASH_POOL_LO, CRASH_POOL_HI, CRASH_POOL_FRAME, CRASH_POOL_FENCE, CRASH_POOL_DONE, CRASH_POOL_AGO, CRASH_POOL_N };
+/* The program's own when its graphics layer has them (a strong definition wins at the link); these say there is none */
+__attribute__((weak)) int mng_crash_gpu_state(uint64_t v[3]) { (void)v; return 0; }
+__attribute__((weak)) int mng_crash_pool_at(uint64_t lo, uint64_t hi, uint64_t out[CRASH_POOL_N]) { (void)lo; (void)hi; (void)out; return 0; }
+
+#define CRASH_GFX_LINES 64u
+/* want: 0 any, else only that kind (1 live, 2 finalised) */
+static void crash_gfx_one(const char *what, uint64_t lo, uint64_t hi, int want, unsigned *lines) {
+    uint64_t p[CRASH_POOL_N];
+    int kind = *lines < CRASH_GFX_LINES ? mng_crash_pool_at(lo, hi, p) : 0;
+    if (!kind || (want && kind != want)) return;
+    ++*lines;
+    crash_mem_text(what); crash_mem_text(" "); crash_mem_hex(lo);
+    if (hi > lo + 8) { crash_mem_text("-"); crash_mem_hex(hi); }
+    crash_mem_text(kind == 1 ? ": in a live memory pool " : ": in a memory pool finalised at frame ");
+    if (kind == 2) {
+        crash_mem_dec(p[CRASH_POOL_FRAME]); crash_mem_text(" (");
+        crash_mem_dec(p[CRASH_POOL_AGO]); crash_mem_text(" pools finalised after it; fences then: submitted ");
+        crash_mem_dec(p[CRASH_POOL_FENCE]); crash_mem_text(", completed "); crash_mem_dec(p[CRASH_POOL_DONE]); crash_mem_text(") ");
+    }
+    crash_mem_hex(p[CRASH_POOL_LO]); crash_mem_text("+"); crash_mem_hex(p[CRASH_POOL_HI] - p[CRASH_POOL_LO]); crash_mem_text("\n");
+}
+
+/* After the memory: for the fault address, each register and each range shown above, which memory pool it lies in. */
+static void crash_put_graphics_memory(uint64_t fault, const uint64_t *x) {
+    uint64_t v[3];
+    if (!mng_crash_gpu_state(v)) return;
+    crash_mem_text("--- graphics memory ---\nframe "); crash_mem_dec(v[0]);
+    crash_mem_text(", fences submitted "); crash_mem_dec(v[1]); crash_mem_text(", completed "); crash_mem_dec(v[2]);
+    crash_mem_text("; only what lies in a memory pool, live or finalised, is listed\n");
+    unsigned lines = 0;
+    static const char *const names[29] = {"x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12",
+        "x13", "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28"};
+    if (fault >= 0x100000000ull) crash_gfx_one("fault", fault, fault + 8, 0, &lines);
+    for (unsigned i = 0; i < 29; i++) if (x[i] >= 0x100000000ull && x[i] < 0x800000000000ull) crash_gfx_one(names[i], x[i], x[i] + 8, 0, &lines);
+    /* the memory shown: in a finalised pool first, as the world's 3,200 live pools could fill the lines */
+    for (int want = 2; want >= 1; want--)
+        for (unsigned k = 0; k < crash_mem.shown; k++) crash_gfx_one("shown", crash_mem.from[k], crash_mem.to[k], want, &lines);
+    if (lines >= CRASH_GFX_LINES) crash_mem_text("(the rest is left out)\n");
+    crash_mem_text("--- end of graphics memory ---\n");
+}
+
 static inline void crash_put_memory(const void *context) {
 #if defined(__arm64__)
     static int begun;
@@ -420,6 +478,7 @@ static inline void crash_put_memory(const void *context) {
     }
     if (crash_mem.left < CRASH_MEM_BLOCK) crash_mem_text("(the rest is left out)\n");
     crash_mem_text("--- end of memory ---\n");
+    crash_put_graphics_memory(u->uc_mcontext->__es.__far, x);
     crash_mem_flush();
 #else
     (void)context;
