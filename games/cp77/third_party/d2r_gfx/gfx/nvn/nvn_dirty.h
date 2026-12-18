@@ -17,6 +17,7 @@ uint64_t nvn_dirty_span_epoch(const void *addr, size_t len);
 void nvn_dirty_protect(const void *addr, size_t len);              // 覆盖页设只读 | Set the covered pages read-only
 void nvn_dirty_mark(const void *addr, size_t len);                 // GPU CopyBufferToBuffer 写目标区：标脏以便贴图缓存重传 | Mark range dirty after GPU buffer-to-buffer copy
 uint64_t nvn_dirty_now(void);                                      // 当前代号：上传前取，作为该份内容的戳 | Current generation: taken before upload, as the stamp of that content
+uint64_t nvn_dirty_sync_begin(int *can_advance);                   // 同步点快照：若无在途写解保护发布，*can_advance=1，可安全推进水位至返回值 | Sync-point snapshot: *can_advance=1 when no unprotect/mark is mid-publish so the caller may safely advance its watermark to the returned generation
 int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp);
 int nvn_dirty_runs_since(const void *addr, size_t len, uint64_t stamp, void (*fn)(void *ctx, uintptr_t lo, uintptr_t hi), void *ctx);   // OOT: runs of pages written after stamp (0: untracked)
 void *nvn_dirty_gpu_write_begin(void *addr, size_t len);   // write guest memory on behalf of the GPU: not counted as a CPU write

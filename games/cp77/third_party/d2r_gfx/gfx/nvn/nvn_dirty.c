@@ -87,6 +87,7 @@ static _Atomic uint64_t g_births;   // registrations of ranges so far (range_t.b
 static _Atomic int g_nr;
 static uintptr_t g_pg, g_shift;
 static _Atomic uint64_t g_now = 1;
+static _Atomic uint32_t g_dirty_inflight;   // count of unprotect_page / nvn_dirty_mark calls between claiming g_now and publishing gen/blk/latest
 static _Atomic uint64_t g_faults, g_preps;
 static _Atomic uint64_t g_adds_total;
 static _Atomic int g_live, g_live_peak;   // 在册的池数与峰值（内存读数行用） | number of registered pools and peak (for the memory readout line)
@@ -228,15 +229,17 @@ int nvn_dirty_recent_snapshot(nvn_dirty_rec *out, int max) {   // records being 
 }
 static void unprotect_page(range_t *r, uintptr_t p) {   // 调用方已把状态从 PROT 改成 BUSY | The caller has already changed the state from PROT to BUSY
     mp(r->base + (p << g_shift), g_pg, PROT_READ | PROT_WRITE);
-    uint64_t g = atomic_fetch_add(&g_now, 1) + 1, l = atomic_load(&r->latest);
-    atomic_store(&r->gen[p], g);
+    atomic_fetch_add_explicit(&g_dirty_inflight, 1, memory_order_seq_cst);
+    uint64_t g = atomic_fetch_add_explicit(&g_now, 1, memory_order_seq_cst) + 1, l = atomic_load(&r->latest);
+    atomic_store_explicit(&r->gen[p], g, memory_order_release);
     { _Atomic uint64_t *b = &r->blk[p >> BLK_SHIFT]; uint64_t bv = atomic_load(b);   // TOTK_DIRTY_FAST: the block's maximum before the range's (readers look at latest, then the block, then the page)
       while (bv < g && !atomic_compare_exchange_weak(b, &bv, g)) {} }
     while (l < g && !atomic_compare_exchange_weak(&r->latest, &l, g)) {}
     /* TOTK (#90): "now" moves on once more after the page's generation is stored. A checker that read "now" between the
        first step and the stores found the page clean and kept that "now" as its last look (tex_mtl's now == seen); the page
        is writable from here on, so without a newer "now" every later write went unseen until something else faulted. */
-    atomic_fetch_add(&g_now, 1);
+    atomic_fetch_add_explicit(&g_now, 1, memory_order_release);
+    atomic_fetch_sub_explicit(&g_dirty_inflight, 1, memory_order_release);
     atomic_store(&r->state[p], PG_NONE);
 }
 static int on_fault(void *addr, int is_write, void *uc) {
@@ -285,13 +288,14 @@ void nvn_dirty_mark(const void *addr, size_t len) {
         range_t *r = find(a);
         if (!r) { a = (a + g_pg) & ~(g_pg - 1); continue; }
         uintptr_t stop = e < r->end ? e : r->end;
-        uint64_t g = atomic_fetch_add(&g_now, 1) + 1;
+        atomic_fetch_add_explicit(&g_dirty_inflight, 1, memory_order_seq_cst);
+        uint64_t g = atomic_fetch_add_explicit(&g_now, 1, memory_order_seq_cst) + 1;
         for (uintptr_t p = (a - r->base) >> g_shift, q = (stop - 1 - r->base) >> g_shift; p <= q; p++) {
             for (;;) {
                 uint8_t st = PG_PROT;
                 if (atomic_compare_exchange_strong(&r->state[p], &st, PG_BUSY)) { unprotect_page(r, p); break; }
                 if (st != PG_BUSY || !busy_wait(r, p, BUSY_SITE_PREP)) {
-                    atomic_store(&r->gen[p], g);
+                    atomic_store_explicit(&r->gen[p], g, memory_order_release);
                     _Atomic uint64_t *b = &r->blk[p >> BLK_SHIFT]; uint64_t bv = atomic_load(b);
                     while (bv < g && !atomic_compare_exchange_weak(b, &bv, g)) {}
                     break;
@@ -300,9 +304,20 @@ void nvn_dirty_mark(const void *addr, size_t len) {
         }
         uint64_t l = atomic_load(&r->latest);
         while (l < g && !atomic_compare_exchange_weak(&r->latest, &l, g)) {}
-        atomic_fetch_add(&g_now, 1);
+        atomic_fetch_add_explicit(&g_now, 1, memory_order_release);
+        atomic_fetch_sub_explicit(&g_dirty_inflight, 1, memory_order_release);
         a = stop;
     }
+}
+uint64_t nvn_dirty_sync_begin(int *can_advance) {
+    uint64_t now = atomic_load_explicit(&g_now, memory_order_seq_cst);
+    int busy = atomic_load_explicit(&g_dirty_inflight, memory_order_seq_cst) != 0;
+    for (int spin = 0; busy && spin < 64; spin++) {
+        sched_yield();
+        busy = atomic_load_explicit(&g_dirty_inflight, memory_order_seq_cst) != 0;
+    }
+    if (can_advance) *can_advance = !busy;
+    return now;
 }
 
 /* Writes on behalf of the GPU (a rendering written back into CPU-visible memory): the bytes change without counting as
@@ -626,8 +641,8 @@ int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) {
     }
     return 0;
 }
-/* GPU writes (as above), over up to 4 ranges */
-typedef struct { int n; range_t *r[4]; uintptr_t p0[4], p1[4]; uint8_t *was[4]; } gpu_write_tok;
+/* GPU writes (as above), over up to 16 ranges; coalesce contiguous PG_PROT runs for mprotect */
+typedef struct { int n; range_t *r[16]; uintptr_t p0[16], p1[16]; uint8_t *was[16]; } gpu_write_tok;
 void nvn_dirty_gpu_write_end(void *tok);
 void *nvn_dirty_gpu_write_begin(void *addr, size_t len) {
     if (!len || !nvn_dirty_tracked(addr, len)) return NULL;
@@ -636,13 +651,21 @@ void *nvn_dirty_gpu_write_begin(void *addr, size_t len) {
     while (a < e) {
         range_t *r = find(a); uintptr_t stop = r ? (e < r->end ? e : r->end) : e;
         uintptr_t p0 = r ? (a - r->base) >> g_shift : 0, p1 = r ? (stop - 1 - r->base) >> g_shift : 0;
-        uint8_t *was = r && t->n < 4 ? calloc(p1 - p0 + 1, 1) : NULL;
-        if (!was) { nvn_dirty_gpu_write_end(t); return NULL; }   // a range went away meanwhile, or more than 4: writes fault as usual
+        uint8_t *was = r && t->n < 16 ? calloc(p1 - p0 + 1, 1) : NULL;
+        if (!was) { nvn_dirty_gpu_write_end(t); return NULL; }   // a range went away meanwhile, or more than 16: writes fault as usual
         int k = t->n++; t->r[k] = r; t->p0[k] = p0; t->p1[k] = p1; t->was[k] = was;
-        for (uintptr_t p = p0; p <= p1; p++) {
-            for (;;) { uint8_t st = PG_PROT;
-                if (atomic_compare_exchange_strong(&r->state[p], &st, PG_BUSY)) { mp(r->base + (p << g_shift), g_pg, PROT_READ | PROT_WRITE); was[p - p0] = 1; break; }
-                if (st != PG_BUSY || !busy_wait(r, p, BUSY_SITE_GPU)) break; }
+        uintptr_t run = 0; int open = 0;
+        for (uintptr_t p = p0; p <= p1 + 1; p++) {
+            int took = 0;
+            if (p <= p1) {
+                for (;;) {
+                    uint8_t st = PG_PROT;
+                    if (atomic_compare_exchange_strong(&r->state[p], &st, PG_BUSY)) { was[p - p0] = 1; took = 1; break; }
+                    if (st != PG_BUSY || !busy_wait(r, p, BUSY_SITE_GPU)) break;
+                }
+            }
+            if (took && !open) { run = p; open = 1; }
+            if (!took && open) { mp(r->base + (run << g_shift), (p - run) << g_shift, PROT_READ | PROT_WRITE); open = 0; }
         }
         a = stop;
     }
@@ -652,7 +675,16 @@ void nvn_dirty_gpu_write_end(void *tok) {
     gpu_write_tok *t = tok; if (!t) return;
     for (int k = 0; k < t->n; k++) {
         range_t *r = t->r[k]; int keep = !atomic_load(&g_rdying[r - g_r]);   // a range being removed gets its pages back writable
-        for (uintptr_t p = t->p0[k]; p <= t->p1[k]; p++) if (t->was[k][p - t->p0[k]]) { if (keep) mp(r->base + (p << g_shift), g_pg, PROT_READ); atomic_store(&r->state[p], keep ? PG_PROT : PG_NONE); }
+        uintptr_t p0 = t->p0[k], p1 = t->p1[k], run = 0; int open = 0;
+        for (uintptr_t p = p0; p <= p1 + 1; p++) {
+            int has = p <= p1 && t->was[k][p - p0];
+            if (has && !open) { run = p; open = 1; }
+            if (!has && open) {
+                if (keep) mp(r->base + (run << g_shift), (p - run) << g_shift, PROT_READ);
+                for (uintptr_t j = run; j < p; j++) atomic_store(&r->state[j], keep ? PG_PROT : PG_NONE);
+                open = 0;
+            }
+        }
         free(t->was[k]);
     }
     free(t);

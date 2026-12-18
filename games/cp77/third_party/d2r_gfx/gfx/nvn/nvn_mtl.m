@@ -1655,8 +1655,12 @@ void mtl_pool_add(const void *mem, uint64_t size) {
 #endif
     g_reg_gen++;
     pool_range_check(a, b, mem, size);
+    /* Temporarily unprotect any PG_PROT pages before wiring the zero-copy MTLBuffer so Metal never
+       creates read-only GPU PTEs for pages of a virtual pool whose dirty range was kept across remap. */
+    void *tok0 = nvn_dirty_tracked((void *)a, b - a) ? nvn_dirty_gpu_write_begin((void *)a, b - a) : NULL;
     id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
     tex_acc(10, buf ? (uint64_t)buf.length : 0);
+    nvn_dirty_gpu_write_end(tok0);
     /* TOTK (2026-10-24, crash at boot 12:36): Metal refused the zero-copy buffer while pipelining had pages of the range
        write-protected (a guest thread was faulting on one at the same moment). Retry with the tracked pages writable for
        the call (nvn_dirty_gpu_write_begin / _end restore them), then a few more times before giving up. */
@@ -5004,7 +5008,7 @@ static int pkg_final_cache_on(void) {
     if (v < 0) { const char *e = getenv("TOTK_PKG_FINAL_CACHE"); v = !(e && !atoi(e)); atomic_store(&g_pkg_final_cache, v); }
     return v;
 }
-@interface NvPkg : NSObject { @public id<MTLTexture> tex; NSMutableDictionary *views; __unsafe_unretained id<MTLTexture> view_base; uint64_t stamp, seen, hash, owned_gen; int tracked, owned, hashed, vol, lost, keep_full; reup_key key; uint64_t chash, csub, used; uintptr_t lo, hi; uint8_t *edge; uint32_t eh, et; int edge_want; uint8_t restores, hstreak; uint64_t last_use, hsub; int tprob; BOTW_PKG_FIELDS UI_PACK_PKG_FIELDS } @end   // lo / hi (TOTK): the texture's memory (pkg_orphan_report)   // tracked (TOTK): result of the last nvn_dirty_tracked   // hash：DM_NVN_DIRTYCHECK 时上传内容的全量哈希 | hash: full hash of the uploaded content under DM_NVN_DIRTYCHECK   // hsub：未跟踪池回退的上次哈希校验提交号（nvn_mtl.m 未跟踪回退）| hsub: submission of the last hash check in the untracked-pool fallback   // tprob：贴图观察期中（TOTK_TEX_PROBATION_SUBS，解线待取用接回）| tprob: on texture probation (unwired; re-wired at the next use)
+@interface NvPkg : NSObject { @public id<MTLTexture> tex; NSMutableDictionary *views; __unsafe_unretained id<MTLTexture> view_base; uint64_t stamp, seen, dirty_epoch, hash, owned_gen; int tracked, owned, hashed, vol, lost, keep_full; reup_key key; uint64_t chash, csub, used; uintptr_t lo, hi; uint8_t *edge; uint32_t eh, et; int edge_want; uint8_t restores, hstreak; uint64_t last_use, hsub; int tprob; BOTW_PKG_FIELDS UI_PACK_PKG_FIELDS } @end   // lo / hi (TOTK): the texture's memory (pkg_orphan_report)   // tracked (TOTK): result of the last nvn_dirty_tracked   // hash：DM_NVN_DIRTYCHECK 时上传内容的全量哈希 | hash: full hash of the uploaded content under DM_NVN_DIRTYCHECK   // hsub：未跟踪池回退的上次哈希校验提交号（nvn_mtl.m 未跟踪回退）| hsub: submission of the last hash check in the untracked-pool fallback   // tprob：贴图观察期中（TOTK_TEX_PROBATION_SUBS，解线待取用接回）| tprob: on texture probation (unwired; re-wired at the next use)
 static void pkg_views_drop(NvPkg *pkg) {
     if (pkg->views) defer_obj_unref(pkg->views);
     pkg->views = nil; pkg->view_base = nil;
@@ -7225,20 +7229,30 @@ static int tex_mirrored(const tex_t *t) {
     if (t->has_layout) return 1;
     static int on = -1; if (on < 0) { const char *e = getenv("TOTK_TEX_MIRROR"); on = !e || atoi(e); }
     if (!on) return 0;
-    const pool_t *p = t->pool;
-#ifdef GAME_CP77
-    if (!p) return 0;
-    int cpu_vis = !p->host && (p->flags & (NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_CPU_CACHED));
-    int virt_bc = (p->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && (fmt_compressed(t->d.format) || (t->d.target == 2 && t->d.format != 0x3f));
-    if (!cpu_vis && !virt_bc) return 0;
-#else
-    if (!p || p->host || !(p->flags & (NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_CPU_CACHED))) return 0;
-#endif
     if (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_ADAPTIVE_ZCULL |
                       NVN_TEXTURE_FLAGS_DEPTH16_PREFER_FAST_CLEAR | NVN_TEXTURE_FLAGS_ZCULL_SUPPORT_STENCIL)) return 0;
     if (t->d.samples > 1 || t->d.target == 10) return 0;
     if (t->d.format >= 0x31 && t->d.format <= 0x36) return 0;   // stencil / depth formats
+    const pool_t *p = t->pool;
+#ifdef GAME_CP77
+    if (!p) return 0;
+    int cpu_vis = !p->host && (p->flags & (NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_CPU_CACHED));
+    if (cpu_vis) return 1;
+    if (!(p->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) return 0;
+    if (fmt_compressed(t->d.format)) return 1;
+    uint32_t pf = 0;
+    int virt_cpu = 0;
+    if (totk_vpool_backing_flags((uintptr_t)t->mem, t->L.size ? t->L.size : 1, &pf)) {
+        virt_cpu = !(pf & (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE))
+                   && (pf & (NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_CPU_CACHED));
+    } else {
+        virt_cpu = (t->d.target == 2 && t->d.format != 0x3f);
+    }
+    return virt_cpu;
+#else
+    if (!p || p->host || !(p->flags & (NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_CPU_CACHED))) return 0;
     return 1;
+#endif
 }
 static int tex_check_once(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_TEX_CHECK_ONCE"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("TOTK_TEX_CHECK_ONCE=0：CPU 池贴图每次取用都查是否被改写（旧行为）"); } return v; }
 static void pkg_unpurge(NvPkg *pk);
@@ -7270,6 +7284,19 @@ static void *tex_mtl_p(const tex_t *ct) {
     if (!t || !t->serial) return NULL;
     int packaged = tex_mirrored(t);
     __unsafe_unretained id have = (__bridge id)serial_ptr(t->serial);
+    if (have) {
+        static Class nvpkg_cls;
+        if (!nvpkg_cls) nvpkg_cls = [NvPkg class];
+        int is_pkg = object_getClass(have) == nvpkg_cls;
+        if (packaged && !is_pkg) {
+            if (gpu_owned(t->serial)) return (__bridge void *)have;
+            serial_del(t->serial);
+            have = nil;
+        } else if (!packaged && is_pkg) {
+            serial_del(t->serial);
+            have = nil;
+        }
+    }
     if (packaged) {
         __unsafe_unretained NvPkg *pk = have;
         if (pk) pk->used = g_sub_serial;
@@ -7291,14 +7318,15 @@ static void *tex_mtl_p(const tex_t *ct) {
             if (pk->hashed) {   // TOTK: small texture, content hash once per submission; skip hashing when its tracked host page wasn't written
                 if (pk->csub == g_sub_serial) return (__bridge void *)pk->tex;
                 pk->csub = g_sub_serial;
-                int trk = (now == pk->seen && pk->tracked) ? 1 : nvn_dirty_tracked(t->mem, t->L.size);
-                if (trk && (now == pk->seen || !nvn_dirty_since(t->mem, t->L.size, pk->stamp))) {
+                uint64_t de = (now == pk->seen && pk->tracked) ? pk->dirty_epoch : nvn_dirty_span_epoch(t->mem, t->L.size);
+                int trk = de != 0;
+                if (trk && (now == pk->seen || (de == pk->dirty_epoch && !nvn_dirty_since(t->mem, t->L.size, pk->stamp)))) {
                     pk->seen = now; pk->tracked = 1; clean = 1;
                 } else {
                     uint64_t st = trk ? nvn_dirty_now() : 0;
                     if (trk) nvn_dirty_protect(t->mem, t->L.size);
                     clean = !pkg_hash_guarded(t, &h) || h == pk->chash;   // memory gone: keep the texture it has
-                    if (clean && trk && !nvn_dirty_since(t->mem, t->L.size, st)) { pk->stamp = st; pk->seen = st; pk->tracked = 1; }
+                    if (clean && trk && !nvn_dirty_since(t->mem, t->L.size, st)) { pk->stamp = st; pk->seen = st; pk->dirty_epoch = de; pk->tracked = 1; }
                     else pk->tracked = trk;
                 }
             } else {
@@ -7309,8 +7337,9 @@ static void *tex_mtl_p(const tex_t *ct) {
             pk->csub = g_sub_serial;
             /* TOTK: no guest write anywhere since the last check of a tracked texture means clean, without looking the
                range up again (the lookup was a linear scan over ~3,700 pools, about 14% of the replay). */
-            int tracked = now == pk->seen && pk->tracked ? 1 : nvn_dirty_tracked(t->mem, t->L.size);
-            clean = tracked && (now == pk->seen || !nvn_dirty_since(t->mem, t->L.size, pk->stamp));
+            uint64_t de = (now == pk->seen && pk->tracked) ? pk->dirty_epoch : nvn_dirty_span_epoch(t->mem, t->L.size);
+            int tracked = de != 0;
+            clean = tracked && (now == pk->seen || (de == pk->dirty_epoch && !nvn_dirty_since(t->mem, t->L.size, pk->stamp)));
             /* 未跟踪池回退（cp77 rc123，2026-12-13）：池区间与活跟踪区间部分重叠时 nvn_dirty 拒绝整池
                跟踪（nvn_dirty.c 重叠规则），这里 tracked 恒 0 ⇒ 每次取用都判脏 ⇒ rc123 启动期 141 张
                贴图每窗口盲目重传 10 MB（guest alias 基址逐轮随机 ⇒ 哪些池落到重叠格局是竞态）。
@@ -7349,7 +7378,7 @@ static void *tex_mtl_p(const tex_t *ct) {
                   if (k < 64 && (cnt[k]++ % 100) == 0) MLOG("[reup] f%llu ser=%llu %ux%u fmt=%#x lv%u mem=%p size=%#llx owned=%d hashed=%d (%u times)", (unsigned long long)atomic_load(&g_cur_frame),
                       (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, t->d.levels, (void *)t->mem, (unsigned long long)t->L.size, pk->owned, pk->hashed, cnt[k]); } }
             uint64_t st; BOTW_PKG_WB_TAKE() reup_key nk; g_mip_nodrop = pk->owned; g_mip_keep = pk->keep_full; id<MTLTexture> nt = pkg_upload(t, &st, &nk, pk); g_mip_nodrop = 0; g_mip_keep = 0;   // 池内容变了（流式素材写进同一存储）：换新贴图，在途绘制仍读旧的 | Pool content changed (streamed assets written into the same storage): switch to a new texture; in-flight draws still read the old one
-            if (nt) { id<MTLTexture> old = pk->tex; pkg_views_drop(pk); pk->tex = nt; reup_retire(old, &pk->key); pk->key = nk; if (pk->hashed) pk->chash = h; ser_bump(t->serial); pk->stamp = st; pk->seen = st; BOTW_PKG_WB_SET(pk) g_pkg_reuploads++; if (dirtycheck()) pk->hash = full_hash(t->mem, t->L.size); BOTW_REUP_TRACKED(pk, t) UI_PACK_UPLOADED(pk, t) }
+            if (nt) { id<MTLTexture> old = pk->tex; pkg_views_drop(pk); pk->tex = nt; reup_retire(old, &pk->key); pk->key = nk; if (pk->hashed) pk->chash = h; ser_bump(t->serial); pk->stamp = st; pk->seen = st; pk->dirty_epoch = nvn_dirty_span_epoch(t->mem, t->L.size); BOTW_PKG_WB_SET(pk) g_pkg_reuploads++; if (dirtycheck()) pk->hash = full_hash(t->mem, t->L.size); BOTW_REUP_TRACKED(pk, t) UI_PACK_UPLOADED(pk, t) }
             else { free(pk->edge); pk->edge = NULL; }   // TOTK (#90): the bytes kept belong to the upload that failed
             return (__bridge void *)pk->tex;
         }
@@ -7358,7 +7387,7 @@ static void *tex_mtl_p(const tex_t *ct) {
               TILELOG(t, "made again from the pending GPU render of ser=%llu (not the pool bytes)", (unsigned long long)from);
               NvPkg *npk = [NvPkg new]; pk = npk;
               pk->lo = (uintptr_t)t->mem; pk->hi = pk->lo + t->L.size; BOTW_PKG_WB_SEEN(pk)
-              pk->tex = rendered; pk->stamp = pk->seen = nvn_dirty_now(); pk->csub = g_sub_serial;
+              pk->tex = rendered; pk->stamp = pk->seen = nvn_dirty_now(); pk->dirty_epoch = nvn_dirty_span_epoch(t->mem, t->L.size); pk->csub = g_sub_serial;
               serial_put(t->serial, pk);
               pk->owned = 1;   // the GPU's content: never re-uploaded over, never recycled by NvPkg's dealloc (the write-back record still holds it)
               if (serial_is_dead(t->serial)) dead_put_note(t);
@@ -7371,7 +7400,7 @@ static void *tex_mtl_p(const tex_t *ct) {
         if (!pk->tex) return NULL;
         /* TOTK (#90): seen = the upload's stamp, not "now": a write that faulted during the copy moved "now" on, and the
            now == seen shortcut above then called the texture clean without looking at its pages. */
-        pk->seen = pk->stamp; g_pkg_uploads++; if (dirtycheck()) pk->hash = full_hash(t->mem, t->L.size); UI_PACK_UPLOADED(pk, t)
+        pk->seen = pk->stamp; pk->dirty_epoch = nvn_dirty_span_epoch(t->mem, t->L.size); g_pkg_uploads++; if (dirtycheck()) pk->hash = full_hash(t->mem, t->L.size); UI_PACK_UPLOADED(pk, t)
         serial_put(t->serial, pk);
         pk->owned = gpu_owned(t->serial);   // after it is in the table: a later mark finds it there (pkg_owned_locked)
         if ((pk->hashed = pkg_hashed(t))) { if (!pkg_hash_guarded(t, &pk->chash)) pk->chash = 0; pk->csub = g_sub_serial; pk->tracked = nvn_dirty_tracked(t->mem, t->L.size); }
@@ -7456,7 +7485,10 @@ static void *tex_mtl_p(const tex_t *ct) {
    read), and its serial steps, so views made of the smaller copy are made again. Returns whether it did. */
 static int tex_whole(const tex_t *t, const char *why) {
     if (!g_mip_dropped || !t || !t->serial || !tex_mirrored(t)) return 0;   // nothing ever left out (the Mac): no lookup at all
-    __unsafe_unretained NvPkg *pk = (__bridge id)serial_ptr(t->serial);
+    __unsafe_unretained id raw = (__bridge id)serial_ptr(t->serial);
+    static Class nvpkg_cls;
+    if (!nvpkg_cls) nvpkg_cls = [NvPkg class];
+    __unsafe_unretained NvPkg *pk = (raw && object_getClass(raw) == nvpkg_cls) ? raw : nil;
     if (!pk || pk->keep_full || !pk->tex || pk->tex.mipmapLevelCount >= (t->d.levels ? t->d.levels : 1u)) return 0;
     pk->keep_full = 1;
     tex_mtl_p(t);   // the reduced copy goes, a full-size one comes from the pool bytes
@@ -15605,7 +15637,7 @@ static void raw_write_capture(NvShader *sh,int stage,const uint64_t *slots,int r
 /* Full, typed NVN descriptor pools stay GPU-indexed when a handle comes from
    shader memory. Each immutable snapshot owns resource IDs for the bound pool,
    with one zero descriptor after its end. It never truncates IDs to 32 slots. */
-typedef struct { __strong id<MTLBuffer> buffer; uint64_t reg,ser,dirty,sub,revision,memory,frame; uint64_t *cpu_mask,*hash_mask,*dead_mask,*trans_mask; int base,n,kind,tt,pf,partial;
+typedef struct { __strong id<MTLBuffer> buffer; uint64_t reg,ser,dirty,cpu_dirty,sub,revision,memory,frame; uint64_t *cpu_mask,*hash_mask,*dead_mask,*trans_mask; int base,n,kind,tt,pf,partial;
     uint64_t *valid_mask;   /* entries checked under the generation tuple above: a draw whose proved demand set lies inside it needs no revalidation (2026-11-08) */
     uint64_t cover_epoch;   /* bumped whenever valid_mask starts over (new slot, tuple change); it only grows in between, so a bitmap once inside it stays inside (pool_memo_ent cover) */ } oot_pool_snapshot;
 #define OOT_DESC_POOL_SLOTS 64
@@ -15807,6 +15839,8 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
     /* With a proved demand set (need) the entries to check are exactly need (memcpy below): the change rings and masks
        only decide entries outside it, and the masks are not modified here. Skipping them for need (2026-11-08) leaves
        the table identical; they were 12 % of the replay thread, run for every draw. */
+    uint64_t cur_frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+    int did_cpu = full && !need;
     if(!full&&!need){
         for(uint64_t v=slot->revision+1;v<=revision;v++){
             int change=g_descriptor_changes[v%DESCRIPTOR_CHANGE_N];
@@ -15825,9 +15859,9 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
             for(;head;head=g_treg[head-1].view_next){int ix=head-1-base;if(ix>=0&&ix<n)changed[(unsigned)ix/64]|=UINT64_C(1)<<((unsigned)ix%64);}
         }
         pthread_mutex_unlock(&g_smu);
-        uint64_t cur_frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
-        int need_cpu = (slot->frame != cur_frame && slot->dirty != dirty) || (!descriptor_pool_once() && (slot->dirty != dirty || slot->sub != g_sub_serial));
+        int need_cpu = (slot->frame != cur_frame && slot->cpu_dirty != dirty) || (!descriptor_pool_once() && (slot->cpu_dirty != dirty || slot->sub != g_sub_serial));
         int need_hash = !need_cpu && (slot->sub != g_sub_serial);
+        if (full) did_cpu = 1; else if (need_cpu) did_cpu = 1;
         for(size_t w=0;!samp&&w<words;w++){
             if(g_upstream_negative!=3&&(slot->memory!=memory||slot->ser!=ser))changed[w]|=dead_mask[w];
             if(slot->sub!=g_sub_serial)changed[w]|=trans_mask[w];
@@ -15937,7 +15971,8 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
       uint8_t has_dead=0;for(size_t w=0;w<words;w++)if(dead_mask[w]){has_dead=1;break;}
       g_descriptor_pool_drop_gen[idx]=drop_gen;g_descriptor_pool_has_dead[idx]=has_dead; }
     if(h&&need){h->cover_slot=slot;h->cover_epoch=slot->cover_epoch;}   // the mask now holds this bitmap (changed ⊇ need)
-    slot->reg=reg;slot->ser=ser;slot->dirty=dirty;slot->sub=g_sub_serial;slot->frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+    slot->reg=reg;slot->ser=ser;slot->dirty=dirty;slot->sub=g_sub_serial;
+    if(did_cpu){slot->cpu_dirty=dirty;slot->frame=cur_frame;}else if(replace){slot->cpu_dirty=0;slot->frame=0;}
     slot->partial=need!=NULL;slot->revision=revision;slot->memory=memory;slot->cpu_mask=cpu_mask;slot->hash_mask=hash_mask;slot->dead_mask=dead_mask;slot->trans_mask=trans_mask;slot->base=base;slot->n=n;slot->kind=binding->kind;slot->tt=binding->dtt;slot->pf=binding->dpf;
     return slot->buffer.gpuAddress;
 }
@@ -23334,7 +23369,7 @@ static void dispatch(const p_dispatch *dp) {
             MLOG("内嵌计算核 %s 首次派发：调用点 %s+%#llx，线程组 %dx%dx%d，元素数（CPU 侧当前值）%u", cs->builtin, m ? m->name : "?",
                  m ? (unsigned long long)(dp->caller - (uint64_t)m->base) : (unsigned long long)dp->caller, dp->x, dp->y, dp->z, *(uint32_t *)u->addr);
         }
-        rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+        rp_flush(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
         id<MTLComputeCommandEncoder> ce = pg_compute();
         enc_c_pso(ce, ps);
         enc_c_args(ce, ((__bridge id<MTLBuffer>)ub).gpuAddress + uo, 0); enc_c_args(ce, ((__bridge id<MTLBuffer>)sb).gpuAddress + so, 1); enc_c_args(ce, ((__bridge id<MTLBuffer>)db).gpuAddress + dof, 2);   // 内嵌计算核：冷路径，直接取地址 | Built-in compute kernel: cold path, take the addresses directly
@@ -23345,7 +23380,7 @@ static void dispatch(const p_dispatch *dp) {
     }
     const uint16_t *tg = cs->rf.tg;
     if (!tg[0]) { RED_ONCE(29, "计算着色器缺线程组大小反射"); return; }
-    rp_end();
+    rp_flush();
     int reuse = disp_reuse_on() && !pg_on();
     /* TOTK_DISP_PREARGS (default on): when this dispatch opens the compute encoder after a streamed render pass, disp_enc
        first waits for the encode stage to finish that pass (rs_sync, ~5% of the replay in the world). The dispatch's
@@ -24588,7 +24623,7 @@ static void clear_tex(const p_clear_tex *c) {
         }
         if (pso) {
             gpu_owned_mark(c->tex->serial);
-            rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+            rp_flush(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
             id<MTLBuffer> cb = nil; size_t co = arena_alloc(16, &cb);
             memcpy((uint8_t *)cb.contents + co, c->c.f, 16);
             MTLScissorRect sc = {(NSUInteger)c->r.xoffset, (NSUInteger)c->r.yoffset, (NSUInteger)c->r.width, (NSUInteger)c->r.height};

@@ -28,6 +28,8 @@ void totk_vpool_note_taken(const pool_t *pool);
 int totk_vpool_map(pool_t *virtual_pool, int count, const totk_mapping_request *requests);
 // TOTK diagnostics: CPU address of the physical backing of a virtual-pool range (1 = mapped, *cpu set).
 int totk_vpool_backing(uintptr_t va, uint64_t len, uintptr_t *cpu);
+// Backing physical pool flags for a virtual-pool range (1 = at least the start of the range is mapped, *pflags_out set).
+int totk_vpool_backing_flags(uintptr_t va, uint64_t len, uint32_t *pflags_out);
 // Once virtual aliases have existed, address-only write tracking is insufficient.
 int totk_vpool_aliases_used(void);
 // 1 when [addr, addr + len) touches a virtual range that is (or was) mapped onto physical pages: there a CPU write

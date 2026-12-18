@@ -102,18 +102,94 @@ static uint64_t round_up(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1)
    nxnative's general two-tier version is vshadow_map (dm/gfx/nvn/hle_nvn.c, MIT). */
 typedef struct { pool_t *p; uint64_t stamp; } pmirror;
 static pmirror g_pm[16]; static int g_npm; static _Atomic int g_pm_used;
-typedef struct { uintptr_t va, cpu; uint64_t size; } vmap_ent;
+static struct { const pool_t *v; void *vmem; int n; totk_mapping_request r[16]; } g_vpool_keep[8];
+typedef struct { uintptr_t va, cpu; uint64_t size; uint32_t pflags; } vmap_ent;
 enum { VMAP_MAX = 65536 };
 static vmap_ent g_vmap[VMAP_MAX]; static int g_nvmap;
-static void vmap_note(uintptr_t va, uint64_t size, uintptr_t cpu) {
-    if (g_nvmap > 0 && cpu) {
-        vmap_ent *last = &g_vmap[g_nvmap - 1];
-        if (last->cpu && last->va + last->size == va && last->cpu + last->size == cpu) { last->size += size; return; }
+/* Keep g_vmap sorted by va, non-overlapping, with no unmapped (cpu==0) holes, and coalesced where
+   va, cpu, and pflags are contiguous. Caller holds g_map_mu. */
+static int vmap_lower_bound(uintptr_t va) {
+    int lo = 0, hi = g_nvmap;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (g_vmap[mid].va + g_vmap[mid].size <= va) lo = mid + 1;
+        else hi = mid;
     }
-    for (int i = 0; i < g_nvmap; i++) {
-        if (g_vmap[i].va == va && g_vmap[i].size == size) { g_vmap[i].cpu = cpu; return; }
+    return lo;
+}
+static void vmap_note(uintptr_t va, uint64_t size, uintptr_t cpu, uint32_t pflags) {
+    if (!size) return;
+    uintptr_t end = va + (uintptr_t)size;
+    int pos = vmap_lower_bound(va);
+    /* Remove or clip any existing entries overlapping [va, end). */
+    while (pos < g_nvmap && g_vmap[pos].va < end) {
+        vmap_ent cur = g_vmap[pos];
+        uintptr_t cur_end = cur.va + (uintptr_t)cur.size;
+        if (cur.va < va && cur_end > end) {
+            /* Split cur into left [cur.va, va) and right [end, cur_end). */
+            g_vmap[pos].size = (uint64_t)(va - cur.va);
+            if (g_nvmap < VMAP_MAX) {
+                memmove(&g_vmap[pos + 2], &g_vmap[pos + 1], (size_t)(g_nvmap - (pos + 1)) * sizeof(vmap_ent));
+                g_vmap[pos + 1] = (vmap_ent){
+                    .va = end,
+                    .cpu = cur.cpu + (end - cur.va),
+                    .size = (uint64_t)(cur_end - end),
+                    .pflags = cur.pflags
+                };
+                g_nvmap++;
+            }
+            pos++;
+            break;
+        } else if (cur.va < va) {
+            g_vmap[pos].size = (uint64_t)(va - cur.va);
+            pos++;
+        } else if (cur_end > end) {
+            uintptr_t cut = end - cur.va;
+            g_vmap[pos].va = end;
+            g_vmap[pos].cpu = cur.cpu + cut;
+            g_vmap[pos].size = (uint64_t)(cur_end - end);
+            break;
+        } else {
+            memmove(&g_vmap[pos], &g_vmap[pos + 1], (size_t)(g_nvmap - pos - 1) * sizeof(vmap_ent));
+            g_nvmap--;
+        }
     }
-    if (g_nvmap < VMAP_MAX) g_vmap[g_nvmap++] = (vmap_ent){va, cpu, size};
+    if (!cpu) return;
+    /* Try to coalesce with left neighbor g_vmap[pos - 1]. */
+    if (pos > 0) {
+        vmap_ent *prev = &g_vmap[pos - 1];
+        if (prev->pflags == pflags && prev->va + prev->size == va && prev->cpu + prev->size == cpu) {
+            prev->size += size;
+            /* Also merge with right neighbor g_vmap[pos] if now contiguous. */
+            if (pos < g_nvmap) {
+                vmap_ent *next = &g_vmap[pos];
+                if (next->pflags == pflags && prev->va + prev->size == next->va && prev->cpu + prev->size == next->cpu) {
+                    prev->size += next->size;
+                    memmove(&g_vmap[pos], &g_vmap[pos + 1], (size_t)(g_nvmap - pos - 1) * sizeof(vmap_ent));
+                    g_nvmap--;
+                }
+            }
+            return;
+        }
+    }
+    /* Try to coalesce with right neighbor g_vmap[pos]. */
+    if (pos < g_nvmap) {
+        vmap_ent *next = &g_vmap[pos];
+        if (next->pflags == pflags && end == next->va && cpu + size == next->cpu) {
+            next->va = va;
+            next->cpu = cpu;
+            next->size += size;
+            return;
+        }
+    }
+    if (g_nvmap < VMAP_MAX) {
+        memmove(&g_vmap[pos + 1], &g_vmap[pos], (size_t)(g_nvmap - pos) * sizeof(vmap_ent));
+        g_vmap[pos] = (vmap_ent){.va = va, .cpu = cpu, .size = size, .pflags = pflags};
+        g_nvmap++;
+    } else {
+        static int once;
+        if (!once++) LOG("【红】vpool: g_vmap full (%d entries); dirty propagation and backing queries incomplete", VMAP_MAX);
+    }
 }
 static void mirror_copy_run(void *ctx, uintptr_t lo, uintptr_t hi) {
     pool_t *p = ctx;
@@ -143,13 +219,19 @@ void totk_vpool_sync(void) {
     for (int i = 0; i < g_npm; i++) {
         pmirror *m = &g_pm[i];
         /* Capture stamp BEFORE scanning so any concurrent guest write faulting after nvn_dirty_protect
-           in mirror_copy_run gets gen > next_stamp (and subtracting 1 closes the 1-step window where
-           unprotect_page has incremented g_now once before storing gen[p]). Previously calling
-           nvn_dirty_now() AFTER nvn_dirty_runs_since() swallowed concurrent writes and left those
-           16 KiB pages permanently unprotected and stale in the mirror (frozen vertex/texture corruption). */
+           in mirror_copy_run gets gen > next_stamp. Using nvn_dirty_sync_begin on CP77 also ensures
+           no concurrent unprotect_page on another thread has claimed g <= next_stamp without yet
+           publishing r->gen[p] (closing the multi-thread g_now gap). */
+#ifdef GAME_CP77
+        int can_advance = 0;
+        uint64_t next_stamp = nvn_dirty_sync_begin(&can_advance);
+        nvn_dirty_runs_since(m->p->game_mem, m->p->size, m->stamp, mirror_copy_run, m->p);
+        if (can_advance && next_stamp > m->stamp) m->stamp = next_stamp;
+#else
         uint64_t next_stamp = nvn_dirty_now();
         nvn_dirty_runs_since(m->p->game_mem, m->p->size, m->stamp, mirror_copy_run, m->p);
         if (next_stamp > m->stamp) m->stamp = next_stamp - 1;
+#endif
     }
     pthread_mutex_unlock(&g_map_mu);
 }
@@ -181,8 +263,7 @@ int totk_vpool_init(pool_t *o) {
             nvn_dirty_add_range(o->mem, o->size);
             nvn_dirty_protect(o->mem, o->size);   /* arm BEFORE recording stamp so no concurrent write is missed */
             pthread_mutex_lock(&g_map_mu);
-            uint64_t init_stamp = nvn_dirty_now();
-            g_pm[g_npm++] = (pmirror){.p = o, .stamp = init_stamp > 0 ? init_stamp - 1 : 0};
+            g_pm[g_npm++] = (pmirror){.p = o, .stamp = 0};   /* fresh range starts at gen=0, so stamp=0 catches every first write */
             atomic_store_explicit(&g_pm_used, 1, memory_order_release);
             pthread_mutex_unlock(&g_map_mu);
             o->host = mirror; o->mem = mirror;    /* game_mem keeps the game's own view; MemoryPoolMap returns it (hle_nvn.c) */
@@ -207,6 +288,8 @@ int totk_vpool_fini(pool_t *o) {
     if (o->flags & F_VIRTUAL) vt_forget(o);
     int mirrored = 0;
     pthread_mutex_lock(&g_map_mu);
+    if ((o->flags & F_VIRTUAL) && o->mem && o->size) vmap_note((uintptr_t)o->mem, o->size, 0, 0);
+    for (int k = 0; k < 8; k++) if (g_vpool_keep[k].v == o) g_vpool_keep[k].v = NULL;
     for (int i = 0; i < g_npm; i++) if (g_pm[i].p == o) {   /* a mirrored physical pool: drop its dirty-run tracking */
         g_pm[i] = g_pm[--g_npm];
         if (!g_npm) atomic_store_explicit(&g_pm_used, 0, memory_order_release);
@@ -221,7 +304,7 @@ int totk_vpool_fini(pool_t *o) {
     return 1;
 }
 
-static void vmap_note(uintptr_t va, uint64_t size, uintptr_t cpu);
+static void vmap_note(uintptr_t va, uint64_t size, uintptr_t cpu, uint32_t pflags);
 static int check_request(const pool_t *v, const totk_mapping_request *r, int i) {
     uint64_t end = (uint64_t)r->virtual_offset + r->size;
     if (r->virtual_offset < 0 || r->physical_offset < 0 || !r->size) { LOG("【红】vpool: request %d negative/empty range", i); return 0; }
@@ -263,7 +346,7 @@ static int point_at(pool_t *v, int count, const totk_mapping_request *r) {
             if (v->host) { mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)v->host, v->span); v->host = NULL; v->span = 0; }
             v->mem = base;
             mtl_pool_add(v->mem, v->size); nvn_dirty_add_range(v->mem, v->size);
-            vmap_note((uintptr_t)v->mem, v->size, (uintptr_t)v->mem);
+            vmap_note((uintptr_t)v->mem, v->size, (uintptr_t)v->mem, p->flags);
             t->pointed = 1; t->phys = p; t->delta = r[0].physical_offset;
             LOG("vpool: virtual pool storage %p (%#llx bytes) is physical pool %p + %#llx: mapped whole at one base, nothing given out before (no remap)",
                 (void *)v->mem, (unsigned long long)v->size, (const void *)p->mem, (unsigned long long)r[0].physical_offset);
@@ -286,8 +369,27 @@ static int point_at(pool_t *v, int count, const totk_mapping_request *r) {
 // TOTK diagnostics: mapping table (virtual range -> CPU address of the physical backing) defined above.
 int totk_vpool_backing(uintptr_t va, uint64_t len, uintptr_t *cpu) {
     pthread_mutex_lock(&g_map_mu); int r = 0;
-    for (int i = 0; i < g_nvmap; i++) { const vmap_ent *e = &g_vmap[i]; if (e->cpu && va >= e->va && va + len <= e->va + e->size) { *cpu = e->cpu + (va - e->va); r = 1; break; } }
+    int pos = vmap_lower_bound(va);
+    if (pos < g_nvmap) {
+        const vmap_ent *e = &g_vmap[pos];
+        if (e->cpu && va >= e->va && va + len <= e->va + e->size) { *cpu = e->cpu + (va - e->va); r = 1; }
+    }
     pthread_mutex_unlock(&g_map_mu); return r;
+}
+int totk_vpool_backing_flags(uintptr_t va, uint64_t len, uint32_t *pflags_out) {
+    pthread_mutex_lock(&g_map_mu);
+    int r = 0;
+    uint32_t pf = 0;
+    uintptr_t end = va + (uintptr_t)(len ? len : 1);
+    int pos = vmap_lower_bound(va);
+    for (int i = pos; i < g_nvmap && g_vmap[i].va < end; i++) {
+        if (!g_vmap[i].cpu) continue;
+        pf |= g_vmap[i].pflags;
+        r = 1;
+    }
+    pthread_mutex_unlock(&g_map_mu);
+    if (r && pflags_out) *pflags_out = pf;
+    return r;
 }
 static int apply_request(pool_t *v, const totk_mapping_request *r) {
     mach_vm_address_t dst = (mach_vm_address_t)(uintptr_t)(v->mem + r->virtual_offset);
@@ -301,14 +403,14 @@ static int apply_request(pool_t *v, const totk_mapping_request *r) {
                            (mach_vm_address_t)(uintptr_t)(p->mem + r->physical_offset), FALSE, &cur, &max, VM_INHERIT_NONE);
         if (kr == KERN_SUCCESS && (cur & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) { LOG("【红】vpool: alias lost RW (prot=%d)", cur); return 0; }
         if (kr == KERN_SUCCESS) {
-            vmap_note((uintptr_t)(v->mem + r->virtual_offset), r->size, (uintptr_t)(p->mem + r->physical_offset));
+            vmap_note((uintptr_t)(v->mem + r->virtual_offset), r->size, (uintptr_t)(p->mem + r->physical_offset), p->flags);
             /* the virtual side only: that is where GPU bindings point and where write tracking (by host address)
                misses what the CPU writes through the physical pool (Ocarina of Time: physical 0x18c GPU-no-access,
                virtual 0x2a1 CPU-no-access, so no GPU binding names a physical address) */
             alias_note((uint64_t)(uintptr_t)(v->mem + r->virtual_offset), r->size);
         }
     }
-    if (!r->physical_pool && kr == KERN_SUCCESS) vmap_note((uintptr_t)(v->mem + r->virtual_offset), r->size, 0);
+    if (!r->physical_pool && kr == KERN_SUCCESS) vmap_note((uintptr_t)(v->mem + r->virtual_offset), r->size, 0, 0);
     if (kr != KERN_SUCCESS || dst != (mach_vm_address_t)(uintptr_t)(v->mem + r->virtual_offset)) {
         LOG("【红】vpool: remap at %#llx size %#llx failed kr=%d", (unsigned long long)dst, r->size, kr);
         return 0;
@@ -330,40 +432,55 @@ int totk_vpool_map(pool_t *v, int count, const totk_mapping_request *r) {
        若这一次重映射与上一次逐字段相同（后备池、池内偏移、虚拟偏移、长度全没变），
        虚拟地址上的物理页没换，纹理内容与布局都仍然有效：只做 VM 重映，不作废派生数据。
        CP77_VPOOL_KEEP=0 可关（默认开，用于 A/B）。 */
-    static struct { const pool_t *v; void *vmem; int n; totk_mapping_request r[16]; } keep[8];
     int same = 0;
     const char *e_keep = getenv("CP77_VPOOL_KEEP");
     if ((!e_keep || *e_keep != '0') && count > 0 && count <= 16) {
         for (int k = 0; k < 8; k++) {
-            if (keep[k].v != v || keep[k].vmem != (void *)v->mem || keep[k].n != count) continue;
+            if (g_vpool_keep[k].v != v || g_vpool_keep[k].vmem != (void *)v->mem || g_vpool_keep[k].n != count) continue;
             same = 1;
             for (int i = 0; i < count && same; i++)
-                same = keep[k].r[i].physical_pool == r[i].physical_pool &&
-                       keep[k].r[i].physical_offset == r[i].physical_offset &&
-                       keep[k].r[i].virtual_offset == r[i].virtual_offset &&
-                       keep[k].r[i].size == r[i].size;
+                same = g_vpool_keep[k].r[i].physical_pool == r[i].physical_pool &&
+                       g_vpool_keep[k].r[i].physical_offset == r[i].physical_offset &&
+                       g_vpool_keep[k].r[i].virtual_offset == r[i].virtual_offset &&
+                       g_vpool_keep[k].r[i].size == r[i].size;
             if (same) { static long said; if (said++ < 6) LOG("vpool: 重映射与上次逐字段相同（虚拟池 %p，%d 段）：跳过页表重映与 Metal 池重建", (void *)v->mem, count); break; }
         }
     }
     if (same) { pthread_mutex_unlock(&g_map_mu); return 1; }
     // GPU page tables of the old zero-copy buffer and dirty-page protections refer to the replaced pages.
     __atomic_store_n(&g_aliases_used, 1, __ATOMIC_RELEASE);
+#ifdef GAME_CP77
+    /* Keep untouched pages' dirty generations and protections intact across partial virtual remaps:
+       removing and re-adding the entire virtual pool zeroes r->gen[] for every other streaming texture
+       in the pool, permanently erasing pending dirty marks from totk_vpool_sync / earlier MapVirtual
+       calls and leaving those ASTC textures stuck on all-zero (solid magenta) uploads. */
+    for (int i = 0; i < count; i++)
+        if (r[i].size) nvn_dirty_mark(v->mem + r[i].virtual_offset, (size_t)r[i].size);
+    mtl_pool_del(v->mem);
+    int ok = 1;
+    for (int i = 0; ok && i < count; i++) ok = apply_request(v, &r[i]);
+    mtl_pool_add(v->mem, v->size);
+    if (!nvn_dirty_tracked(v->mem, v->size)) nvn_dirty_add_range(v->mem, v->size);
+    for (int i = 0; i < count; i++)
+        if (r[i].size) nvn_dirty_mark(v->mem + r[i].virtual_offset, (size_t)r[i].size);
+#else
     nvn_dirty_remove_range(v->mem);
     mtl_pool_del(v->mem);
     int ok = 1;
     for (int i = 0; ok && i < count; i++) ok = apply_request(v, &r[i]);
     mtl_pool_add(v->mem, v->size);
     nvn_dirty_add_range(v->mem, v->size);
-#ifdef GAME_CP77
-    for (int i = 0; i < count; i++)
-        if (r[i].physical_pool && r[i].size) nvn_dirty_mark(v->mem + r[i].virtual_offset, (size_t)r[i].size);
 #endif
-    if (!same && count > 0 && count <= 16) {   /* 记下这一次重映射，供下一次比较 */
+    {   /* 记下这一次重映射，供下一次比较；超过 16 段或 0 段时清空该池的旧缓存避免误判 */
         int slot = -1;
-        for (int k = 0; k < 8; k++) if (keep[k].v == v) { slot = k; break; }
-        if (slot < 0) for (int k = 0; k < 8; k++) if (!keep[k].v) { slot = k; break; }
-        if (slot >= 0) { keep[slot].v = v; keep[slot].vmem = (void *)v->mem; keep[slot].n = count;
-                         for (int i = 0; i < count; i++) keep[slot].r[i] = r[i]; }
+        for (int k = 0; k < 8; k++) if (g_vpool_keep[k].v == v) { slot = k; break; }
+        if (count > 0 && count <= 16) {
+            if (slot < 0) for (int k = 0; k < 8; k++) if (!g_vpool_keep[k].v) { slot = k; break; }
+            if (slot >= 0) { g_vpool_keep[slot].v = v; g_vpool_keep[slot].vmem = (void *)v->mem; g_vpool_keep[slot].n = count;
+                             for (int i = 0; i < count; i++) g_vpool_keep[slot].r[i] = r[i]; }
+        } else if (slot >= 0) {
+            g_vpool_keep[slot].v = NULL;
+        }
     }
     pthread_mutex_unlock(&g_map_mu);
     if (!ok) die("vpool: mapping failed after validation; virtual pool %p is inconsistent", (void *)v);
