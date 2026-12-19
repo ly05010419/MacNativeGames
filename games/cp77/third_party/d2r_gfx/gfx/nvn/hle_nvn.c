@@ -4186,6 +4186,9 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     PSTEP(PS_LONG);
     prev_in = t0; prev_pass = ps; prev_draw = dr;
     dump_frame();
+#ifdef GAME_CP77
+    cp77_dlss_poll_live_rebuild();
+#endif
     PSTEP(PS_DUMP);
     mtl_noread_mark_frame();   // OOT_NOREAD_PROBE (no-op unless set)
     if (sync_lag_frame_on()) { int tk; uint64_t fz = fence_now(&tk); if (!tk && fz) { g_pf_fence[g_pf_n++ & 15] = fz;   // the fence that ends this frame (TOTK_SYNC_LAG=2)

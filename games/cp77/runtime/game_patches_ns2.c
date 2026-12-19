@@ -700,29 +700,27 @@ static void patch_oot_render_target_pool(Module *m) {
 #if defined(GAME_CP77) && !TARGET_OS_IPHONE
 extern int cp77_dlss_saved_pct(void);
 extern void cp77_dlss_set_saved_pct(int pct);
+extern void cp77_dlss_set_saved_size(unsigned w, unsigned h);
 static void patch_cp77_native_resolution(Module *m) {
-    const char *native = getenv("CP77_NATIVE_1080P");
-    const char *fixed_pct = getenv("CP77_DLSS_PCT");
-    int env_pct = fixed_pct && *fixed_pct ? atoi(fixed_pct) : 0;
-    int saved_pct = cp77_dlss_saved_pct();
-    if (!saved_pct) {
-        char word[32];
-        if (runtime_setting_word("graphics-cp77-dlss.txt", word, sizeof word)) {
-            word[strcspn(word, " \t\r\n")] = 0;
-            if (strcmp(word, "auto") && strcmp(word, "0")) {
-                char *end = NULL;
-                long v = strtol(word, &end, 10);
-                if (end != word && !*end && v >= 34 && v <= 100) {
-                    saved_pct = (int)v;
-                    cp77_dlss_set_saved_pct(saved_pct);
-                }
-            }
+    /* Load saved render resolution early (before settings_restore_begin) so the first
+       GetOptimalSettings call sees it even on a fresh boot. */
+    char word[32];
+    if (runtime_setting_word("graphics-cp77-dlss.txt", word, sizeof word)) {
+        word[strcspn(word, " \t\r\n")] = 0;
+        unsigned cw = 0, ch = 0; char tail = 0;
+        if (sscanf(word, "%ux%u%c", &cw, &ch, &tail) == 2 && cw >= 640 && cw <= 1920 && ch >= 360 && ch <= 1080) {
+            cp77_dlss_set_saved_size(cw, ch);
+        } else if (strcmp(word, "auto") && strcmp(word, "0")) {
+            char *end = NULL;
+            long v = strtol(word, &end, 10);
+            if (end != word && !*end && v >= 34 && v <= 100) cp77_dlss_set_saved_pct((int)v);
         }
     }
-    int want_1080p_out = (native && !strcmp(native, "1")) ||
-                         (env_pct >= 34 && env_pct <= 100) ||
-                         ((!native || strcmp(native, "0")) && !env_pct && saved_pct >= 34 && saved_pct <= 100);
-    if (!want_1080p_out) return;
+    /* Keep the full 1920x1080 display dimensions for DLSS on Mac (unless CP77_NATIVE_1080P=0
+       explicitly opts out), so live render-resolution changes from the Display panel can hot-reload
+       between any preset or custom WxH up to 1920x1080 without restarting. */
+    const char *native = getenv("CP77_NATIVE_1080P");
+    if (native && !strcmp(native, "0")) return;
 
     /* REDengine passes the display width and height in this descriptor.
        The branch selects the path that applies the quality preset's height

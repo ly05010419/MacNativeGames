@@ -65,6 +65,10 @@ static inline double cp77_dlss_ratio(int method) {
 // o = {opt_w, opt_h, min_w, min_h, max_w, max_h}. Diagnostic CP77_DLSS_1TO1=1 forces 1:1.
 extern int cp77_dlss_saved_pct(void);
 extern void cp77_dlss_set_saved_pct(int pct);
+extern uint32_t cp77_dlss_saved_size(void);                  /* packed (w << 16 | h), 0 = use pct / auto */
+extern void cp77_dlss_set_saved_size(unsigned w, unsigned h); /* exact custom render size (0,0 clears) */
+extern void cp77_dlss_request_live_rebuild(void);            /* triggers REDengine DLSS rebuild on next frame */
+extern void cp77_dlss_poll_live_rebuild(void);               /* called on guest render thread at present */
 static inline int cp77_dlss_ceil_div(int v, int d) { return (v + d - 1) / d; }
 static inline void cp77_dlss_optimal_for(int out_w, int out_h, int method, int o[6]) {
     if (out_w <= 0 || out_h <= 0) { memset(o, 0, sizeof(int) * 6); return; }
@@ -73,27 +77,42 @@ static inline void cp77_dlss_optimal_for(int out_w, int out_h, int method, int o
     const char *fixed_pct = getenv("CP77_DLSS_PCT");
     const char *mp = getenv("CP77_DLSS_MAX_PCT");
     int pct_override = 0;
+    unsigned custom_w = 0, custom_h = 0;
     if (fixed_pct && *fixed_pct) {
         int pct = atoi(fixed_pct);
         if (pct >= 34 && pct <= 100) pct_override = pct;
     } else if ((e && *e && strcmp(e, "0") != 0) || (native && !strcmp(native, "1"))) {
         pct_override = 100;
     } else if (!mp || !*mp) {
-        int saved = cp77_dlss_saved_pct();
-        if (saved >= 34 && saved <= 100) pct_override = saved;
-    }
-    if (pct_override >= 34 && pct_override <= 100) {
-        int fw = pct_override >= 100 ? out_w : (int)((((out_w * (uint32_t)pct_override + 50u) / 100u) + 1u) & ~1u);
-        int fh = pct_override >= 100 ? out_h : (int)((((out_h * (uint32_t)pct_override + 50u) / 100u) + 1u) & ~1u);
-        if (fw > out_w) fw = out_w;
-        if (fh > out_h) fh = out_h;
-        for (int i = 0; i < 6; i++) o[i] = (i & 1) ? fh : fw;
-        return;
+        uint32_t packed = cp77_dlss_saved_size();
+        if (packed) {
+            custom_w = packed >> 16;
+            custom_h = packed & 0xffffu;
+        } else {
+            int saved = cp77_dlss_saved_pct();
+            if (saved >= 34 && saved <= 100) pct_override = saved;
+        }
     }
     int min_w = cp77_dlss_ceil_div(out_w, 3), min_h = cp77_dlss_ceil_div(out_h, 3);
     min_w = (min_w + 1) & ~1; min_h = (min_h + 1) & ~1;
     if (min_w > out_w) min_w = out_w;
     if (min_h > out_h) min_h = out_h;
+    if (custom_w && custom_h) {
+        int fw = ((int)custom_w + 1) & ~1;
+        int fh = ((int)custom_h + 1) & ~1;
+        if (fw < min_w) fw = min_w; else if (fw > out_w) fw = out_w;
+        if (fh < min_h) fh = min_h; else if (fh > out_h) fh = out_h;
+        for (int i = 0; i < 6; i++) o[i] = (i & 1) ? fh : fw;
+        return;
+    }
+    if (pct_override >= 34 && pct_override <= 100) {
+        int fw = pct_override >= 100 ? out_w : (int)((((out_w * (uint32_t)pct_override + 50u) / 100u) + 1u) & ~1u);
+        int fh = pct_override >= 100 ? out_h : (int)((((out_h * (uint32_t)pct_override + 50u) / 100u) + 1u) & ~1u);
+        if (fw < min_w) fw = min_w; else if (fw > out_w) fw = out_w;
+        if (fh < min_h) fh = min_h; else if (fh > out_h) fh = out_h;
+        for (int i = 0; i < 6; i++) o[i] = (i & 1) ? fh : fw;
+        return;
+    }
     double r = cp77_dlss_ratio(method);
     int opt_w = r >= 0.999 ? out_w : (((int)(out_w * r + 0.5) + 1) & ~1);
     int opt_h = r >= 0.999 ? out_h : (((int)(out_h * r + 0.5) + 1) & ~1);

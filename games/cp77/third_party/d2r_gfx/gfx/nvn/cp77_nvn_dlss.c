@@ -20,13 +20,53 @@
 
 int nvn_samp_pool_base(const void *pool);   // hle_nvn.c
 
-static _Atomic int g_cp77_dlss_saved_pct;   /* 0 = auto (game default), or 34..100 from settings panel */
+static _Atomic int g_cp77_dlss_saved_pct;      /* 0 = auto (game default), or 34..100 from settings panel */
+static _Atomic uint32_t g_cp77_dlss_saved_sz;  /* packed (w << 16 | h) for exact custom render size, 0 = use pct/auto */
+static _Atomic uintptr_t g_cp77_dlss_net;      /* active guest NVNdlssNetwork pointer (v262144: cached descriptor at +0x848) */
+static _Atomic int g_cp77_dlss_rebuild_req;    /* 1 = invalidate REDengine cached DLSS out_w on next present */
+
 void cp77_dlss_set_saved_pct(int pct) {
     if (pct < 34 || pct > 100) pct = 0;
+    atomic_store(&g_cp77_dlss_saved_sz, 0);
     atomic_store(&g_cp77_dlss_saved_pct, pct);
 }
 int cp77_dlss_saved_pct(void) {
     return atomic_load(&g_cp77_dlss_saved_pct);
+}
+void cp77_dlss_set_saved_size(unsigned w, unsigned h) {
+    if (w >= 640 && w <= 1920 && h >= 360 && h <= 1080) {
+        w = (w + 1u) & ~1u; if (w > 1920u) w = 1920u;
+        h = (h + 1u) & ~1u; if (h > 1080u) h = 1080u;
+        atomic_store(&g_cp77_dlss_saved_pct, 0);
+        atomic_store(&g_cp77_dlss_saved_sz, (uint32_t)((w << 16) | h));
+    } else {
+        atomic_store(&g_cp77_dlss_saved_sz, 0);
+    }
+}
+uint32_t cp77_dlss_saved_size(void) {
+    return atomic_load(&g_cp77_dlss_saved_sz);
+}
+void cp77_dlss_request_live_rebuild(void) {
+    atomic_store(&g_cp77_dlss_rebuild_req, 1);
+}
+/* Runs on the guest render thread at present (hle_nvn.c). In REDengine4 v262144, main+0x853e20 compares
+   the frame's DLSS descriptor against its cached copy at (n + 0x848): {enabled(+0x848), preset(+0x84c),
+   out_w(+0x850), out_h(+0x854), flag(+0x858)}. Clearing out_w when it matches DLN_OUT_W/H makes REDengine
+   safely drain both NVN queues, finalize & re-initialize DLSS with our updated optimal settings, and
+   publish the new render resolution to the renderer on the very next frame. */
+void cp77_dlss_poll_live_rebuild(void) {
+    if (!atomic_exchange(&g_cp77_dlss_rebuild_req, 0)) return;
+    void *n = (void *)atomic_load(&g_cp77_dlss_net);
+    if (!cp77_guest_ptr(n)) return;
+    uint32_t net_w = cp77_get32(n, DLN_OUT_W), net_h = cp77_get32(n, DLN_OUT_H);
+    if (!net_w || !net_h) return;
+    uint32_t cached_w = cp77_get32(n, 0x850), cached_h = cp77_get32(n, 0x854);
+    if (cached_w == net_w && cached_h == net_h) {
+        cp77_put32(n, 0x850, 0);
+        LOG("[cp77-ns2] live resolution hot-reload: invalidated cached DLSS output %ux%u (net=%p)", net_w, net_h, n);
+    } else {
+        LOG("[cp77-ns2] live resolution hot-reload skipped: cached=%ux%u != net=%ux%u", cached_w, cached_h, net_w, net_h);
+    }
 }
 
 enum {
@@ -162,7 +202,10 @@ NVN_NOPROTO(nvnDlssNetworkBuilderGetOptimalSettings, uint64_t, const void *b, in
     if (cluster) {
         for (int i = 0; i < 6; i++) { *out[i] = o[i]; wrote++; }
     }
-    if ((long)atomic_fetch_add(&g_cp77_cnt[E_NetBldGetOptimal], 1) < 4) {
+    static int last_o[6];
+    int changed = memcmp(last_o, o, sizeof o) != 0;
+    if (changed) memcpy(last_o, o, sizeof o);
+    if (changed || (long)atomic_fetch_add(&g_cp77_cnt[E_NetBldGetOptimal], 1) < 4) {
         LOG("[cp77-ns2] NetBldGetOptimalSettings 输出 %ux%u 方法 %u（档位比例 %.2f，MetalFX Temporal Scaler）→ 六个出参 %d/%d 写了%s："
             "最佳 %dx%d、最小 %dx%d、最大 %dx%d；指针 %p %p %p %p %p %p",
             cp77_get32(b, DLB_OUT_W), cp77_get32(b, DLB_OUT_H), cp77_get32(b, DLB_METHOD), cp77_dlss_ratio(method),
@@ -189,6 +232,7 @@ NVN_NOPROTO(nvnDlssNetworkInitialize, uint64_t, void *n, const void *b) {
     cp77_putp(n, DLN_SERIAL, (const void *)(uintptr_t)serial);
     cp77_put32(n, DLN_MAX_W, cp77_get32(b, DLB_OUT_W));   // Resize 的上限
     cp77_put32(n, DLN_MAX_H, cp77_get32(b, DLB_OUT_H));
+    atomic_store(&g_cp77_dlss_net, (uintptr_t)n);
     cp77_note(E_NetInit, "NetInitialize", n, 0, __builtin_return_address(0), (uint64_t)(uintptr_t)b, 0);
     LOG("[cp77-ns2] DLSS 网络 %p (serial=%llu)：输出 %ux%u 方法 %u 预设 %u 标志 %#x 条目 %u（MetalFX Temporal Scaler）", n,
         (unsigned long long)serial, cp77_get32(b, DLB_OUT_W), cp77_get32(b, DLB_OUT_H), cp77_get32(b, DLB_METHOD),
@@ -196,6 +240,7 @@ NVN_NOPROTO(nvnDlssNetworkInitialize, uint64_t, void *n, const void *b) {
     return 1;
 }
 NVN_NOPROTO(nvnDlssNetworkFinalize, void, void *n) {
+    if (n && atomic_load(&g_cp77_dlss_net) == (uintptr_t)n) atomic_store(&g_cp77_dlss_net, 0);
     uint64_t serial = n ? (uint64_t)cp77_getp(n, DLN_SERIAL) : 0;
     if (serial) mtl_dlss_forget(serial);
     if (n) memset(n, 0, DLN_SIZE);

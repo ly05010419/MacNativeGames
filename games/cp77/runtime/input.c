@@ -445,6 +445,10 @@ static int input_game_flag(const char *name, int v) {
     else if (!strcmp(name,"yield_fast")) { extern void runtime_yield_fast_set(int); runtime_yield_fast_set(v); }
     else if (!strcmp(name,"yield_start")) { extern void runtime_yield_backoff_set(int,int); runtime_yield_backoff_set(-1,v); }   /* µs of yields before the first sleep */
     else if (!strcmp(name,"fps_lock")) { extern void nvn_fps_lock_set(int); nvn_fps_lock_set(v); }   /* the frame lock (0 = off), as the settings panel's row: one run can try every lock */
+#ifdef GAME_CP77
+    else if (!strcmp(name,"cp77_dlss_pct")) { extern void cp77_dlss_set_saved_pct(int); extern void cp77_dlss_request_live_rebuild(void); cp77_dlss_set_saved_pct(v); cp77_dlss_request_live_rebuild(); }
+    else if (!strcmp(name,"cp77_dlss_size")) { extern void cp77_dlss_set_saved_size(unsigned,unsigned); extern void cp77_dlss_request_live_rebuild(void); cp77_dlss_set_saved_size((unsigned)((uint32_t)v >> 16), (unsigned)((uint32_t)v & 0xffffu)); cp77_dlss_request_live_rebuild(); }
+#endif
     else return 0;
     return 1;
 }

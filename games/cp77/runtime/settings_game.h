@@ -28,6 +28,9 @@
 #include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"
 extern int cp77_dlss_saved_pct(void);
 extern void cp77_dlss_set_saved_pct(int pct);
+extern uint32_t cp77_dlss_saved_size(void);
+extern void cp77_dlss_set_saved_size(unsigned w, unsigned h);
+extern void cp77_dlss_request_live_rebuild(void);
 #endif
 
 void dm_gfx_set_flag(const char *name, int value);
@@ -164,17 +167,29 @@ static int settings_cp77_mfx_locked(void) {
 static int settings_cp77_mfx_out_read(void) {
  int v=0;return settings_read_int("graphics-output.txt",&v)&&v==OUTPUT_MODE_METALFX;
 }
+static uint32_t settings_cp77_mfx_target_valid(uint32_t t) {
+ if(!t)return 0;
+ unsigned w=0,h=0;mfx_target_unpack(t,&w,&h);
+ if(w>=1936&&w<=5120&&h>=1089&&h<=2880){
+  w=(w+1u)&~1u;if(w>5120u)w=5120u;
+  h=(h+1u)&~1u;if(h>2880u)h=2880u;
+  return mfx_target_pack(w,h);
+ }
+ return 0;
+}
 static uint32_t settings_cp77_mfx_target_read(void) {
  char word[32];if(!runtime_setting_word("graphics-mfx-target.txt",word,sizeof word))return 0;
  word[strcspn(word," \t\r\n")]=0;if(!strcmp(word,"window"))return 0;
  unsigned w=0,h=0;char tail=0;
- if(sscanf(word,"%ux%u%c",&w,&h,&tail)==2)
-  for(int i=0;i<4;i++)if(mfx_target_sizes[i][0]==w&&mfx_target_sizes[i][1]==h)return mfx_target_valid(mfx_target_pack(w,h),1920,1080);
- fprintf(stderr,"[cp77] graphics-mfx-target.txt: \"%s\" is not window, 2560x1440, 3840x2160 or 5120x2880; using window\n",word);
+ if(sscanf(word,"%ux%u%c",&w,&h,&tail)==2){
+  uint32_t valid=settings_cp77_mfx_target_valid(mfx_target_pack(w,h));
+  if(valid)return valid;
+ }
+ fprintf(stderr,"[cp77] graphics-mfx-target.txt: \"%s\" is not window or WxH (1936x1089..5120x2880); using window\n",word);
  return 0;
 }
 static void settings_cp77_mfx_apply(int resize_window) {
- uint32_t eff=settingsCp77MfxOut?mfx_target_valid(settingsCp77MfxTarget,1920,1080):0;
+ uint32_t eff=settingsCp77MfxOut?settings_cp77_mfx_target_valid(settingsCp77MfxTarget):0;
  dm_gfx_set_flag("mfx_upscale",settingsCp77MfxOut?1:0);
  dm_gfx_set_flag("mfx_output",settingsCp77MfxOut?1:0);
  dm_gfx_set_flag("mfx_target",(int)eff);
@@ -189,7 +204,7 @@ static void settings_cp77_mfx_apply(int resize_window) {
 static void settings_cp77_mfx_save(void) {
  settings_save_int("graphics-output.txt",settingsCp77MfxOut?OUTPUT_MODE_METALFX:OUTPUT_MODE_OFF,"MetalFX output upscaling");
  char word[32]="window";unsigned w=0,h=0;
- uint32_t t=mfx_target_valid(settingsCp77MfxTarget,1920,1080);
+ uint32_t t=settings_cp77_mfx_target_valid(settingsCp77MfxTarget);
  if(t){mfx_target_unpack(t,&w,&h);snprintf(word,sizeof word,"%ux%u",w,h);}
  runtime_setting_save("graphics-mfx-target.txt",word,"MetalFX upscale target");
 }
@@ -199,20 +214,50 @@ static void settings_cp77_window_initial(CGFloat *ww, CGFloat *wh) {
  if(t){unsigned w=0,h=0;mfx_target_unpack(t,&w,&h);if(w&&h){*ww=w;*wh=h;}}
  else{*ww=2560;*wh=1440;}
 }
-static int settings_cp77_dlss_read(void) {
- char word[32];if(!runtime_setting_word("graphics-cp77-dlss.txt",word,sizeof word))return 0;
+static void settings_cp77_dlss_restore(void) {
+ char word[32];if(!runtime_setting_word("graphics-cp77-dlss.txt",word,sizeof word))return;
  word[strcspn(word," \t\r\n")]=0;
- if(!strcmp(word,"auto")||!strcmp(word,"0"))return 0;
+ if(!strcmp(word,"auto")||!strcmp(word,"0")){cp77_dlss_set_saved_pct(0);return;}
+ unsigned cw=0,ch=0;char tail=0;
+ if(sscanf(word,"%ux%u%c",&cw,&ch,&tail)==2&&cw>=640&&cw<=1920&&ch>=360&&ch<=1080){
+  cp77_dlss_set_saved_size(cw,ch);
+  fprintf(stderr,"[cp77] settings: saved render resolution %ux%u (graphics-cp77-dlss.txt)\n",cw,ch);
+  return;
+ }
  char *end=NULL;long v=strtol(word,&end,10);
- if(end!=word&&!*end&&v>=34&&v<=100)return (int)v;
- fprintf(stderr,"[cp77] graphics-cp77-dlss.txt: \"%s\" is not auto or 34..100; using auto\n",word);
- return 0;
+ if(end!=word&&!*end&&v>=34&&v<=100){
+  cp77_dlss_set_saved_pct((int)v);
+  fprintf(stderr,"[cp77] settings: saved render resolution %ld%% (graphics-cp77-dlss.txt)\n",v);
+  return;
+ }
+ fprintf(stderr,"[cp77] graphics-cp77-dlss.txt: \"%s\" is not auto, 34..100 or WxH; using auto\n",word);
+ cp77_dlss_set_saved_pct(0);
 }
-static void settings_cp77_dlss_save(int pct) {
+static void settings_cp77_dlss_save_pct(int pct) {
  char word[16];
  if(pct>=34&&pct<=100)snprintf(word,sizeof word,"%d",pct);
  else snprintf(word,sizeof word,"auto");
  runtime_setting_save("graphics-cp77-dlss.txt",word,"CP77 render resolution");
+}
+static void settings_cp77_dlss_save_size(unsigned w, unsigned h) {
+ char word[32];
+ snprintf(word,sizeof word,"%ux%u",w,h);
+ runtime_setting_save("graphics-cp77-dlss.txt",word,"CP77 render resolution");
+}
+static int settings_cp77_dlss_current_code(void) {
+ uint32_t sz=cp77_dlss_saved_size();
+ return sz?(int)sz:cp77_dlss_saved_pct();
+}
+static NSString *settings_cp77_dlss_current_edit_text(void) {
+ uint32_t sz=cp77_dlss_saved_size();
+ if(sz)return [NSString stringWithFormat:@"%ux%u",sz>>16,sz&0xffffu];
+ int p=cp77_dlss_saved_pct();
+ if(p>=34&&p<=100){
+  unsigned rw=p>=100?1920u:(((1920u*(unsigned)p+50u)/100u)+1u)&~1u;
+  unsigned rh=p>=100?1080u:(((1080u*(unsigned)p+50u)/100u)+1u)&~1u;
+  return [NSString stringWithFormat:@"%ux%u",rw,rh];
+ }
+ return @"1286x724";
 }
 static int settings_cp77_dlss_env_pct(void) {
  const char *fixed=getenv("CP77_DLSS_PCT");
@@ -235,8 +280,7 @@ static void settings_restore_begin(void) {
   else if(!strcmp(word,"off")||!strcmp(word,"off\n")){nvn_fps_lock_set(0);dm_gfx_set_flag("mfx_interp",MFX_OFF);}
  }
 #if defined(GAME_CP77) && !TARGET_OS_IPHONE
- {int pct=settings_cp77_dlss_read();cp77_dlss_set_saved_pct(pct);
-  if(pct)fprintf(stderr,"[cp77] settings: saved render resolution %d%% (graphics-cp77-dlss.txt)\n",pct);}
+ settings_cp77_dlss_restore();
  if(!settings_cp77_mfx_locked()){
   settingsCp77MfxOut=settings_cp77_mfx_out_read();
   settingsCp77MfxTarget=settings_cp77_mfx_target_read();
@@ -805,17 +849,62 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   ^int{return fps_overlay_hud_mode();},^(int v){fps_overlay_set_hud_mode(v);settings_save_int("graphics-overlay.txt",v,"overlay");[(TOTKHudBox *)hudBox refresh];})];
  [rows addObject:settings_row(settings_text("帧率图","FPS graph"),nil,nil,
   ^int{return fpsGraphEnabled;},^(int v){fpsGraphEnabled=v;runtime_shared_setting_save("fps-graph.txt",v?"on":"off","FPS graph");[(TOTKFpsGraph *)fpsGraphBox setEnabled:v];[(TOTKHudBox *)hudBox refresh];})];
- NSMutableArray<NSString *> *lockChoices=[NSMutableArray array];
  NSMutableArray<NSNumber *> *lockValues=[NSMutableArray array];
- for(unsigned i=0;i<TOTK_FPS_LIMIT_COUNT;i++){
-  int fps=totk_fps_limits[i];
+ for(unsigned i=0;i<TOTK_FPS_LIMIT_COUNT;i++)[lockValues addObject:@(totk_fps_limits[i])];
+#if defined(GAME_CP77) && !TARGET_OS_IPHONE
+ {int curLock=nvn_fps_lock();
+  if(curLock>0&&![lockValues containsObject:@(curLock)]){
+   [lockValues addObject:@(curLock)];[lockValues sortUsingSelector:@selector(compare:)];
+  }}
+#endif
+ NSMutableArray<NSString *> *lockChoices=[NSMutableArray array];
+ for(NSNumber *n in lockValues){
+  int fps=n.intValue;
   [lockChoices addObject:fps?[NSString stringWithFormat:@(TOTK_UI("%d 帧","%d fps")),fps]:settings_on_off(0)];
-  [lockValues addObject:@(fps)];
  }
+#if defined(GAME_CP77) && !TARGET_OS_IPHONE
+ [lockChoices addObject:settings_text("自定义…","Custom…")];
+ [lockValues addObject:@-1];
+#endif
  const char *mfxEnv=getenv("TOTK_MFX");
  if(mfxEnv&&*mfxEnv)[rows addObject:settings_fixed(settings_text("锁帧","Frame lock"),settings_text("由 TOTK_MFX 设置","Set by TOTK_MFX"))];
  else { [rows addObject:settings_row(settings_text("锁帧","Frame lock"),lockChoices,lockValues,
-  ^int{return nvn_fps_lock();},^(int v){nvn_fps_lock_set(v);if(v)dm_gfx_set_flag("mfx_interp",MFX_OFF);settings_save_frame();})]; }
+  ^int{return nvn_fps_lock();},^(int v){
+#if defined(GAME_CP77) && !TARGET_OS_IPHONE
+   if(v<0){
+    int cur=nvn_fps_lock();
+    NSAlert *alert=[NSAlert new];
+    alert.messageText=settings_text("自定义锁帧","Custom frame lock");
+    alert.informativeText=settings_text("输入目标帧率（10–240，输入 0 关闭锁帧）。保存后立即生效。","Enter target FPS (10–240, or 0 to turn off). Applies immediately.");
+    NSTextField *field=[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,200,24)];
+    field.stringValue=[NSString stringWithFormat:@"%d",cur>0?cur:60];
+    alert.accessoryView=field;
+    [alert addButtonWithTitle:settings_text("应用","Apply")];
+    [alert addButtonWithTitle:settings_text("取消","Cancel")];
+    if([alert runModal]!=NSAlertFirstButtonReturn){dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();});return;}
+    NSString *s=[field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    char *end=NULL;long parsed=strtol(s.UTF8String,&end,10);
+    if(!s.length||end==s.UTF8String||*end||parsed<0||parsed>TOTK_FPS_LIMIT_MAX||!totk_fps_limit_valid((int)parsed)){
+     NSAlert *err=[NSAlert new];
+     err.messageText=settings_text("帧率无效","Invalid frame rate");
+     err.informativeText=settings_text("请输入 10–240 之间的整数，或输入 0 关闭锁帧。原设置保留。","Enter an integer from 10 to 240, or 0 for off. Previous choice kept.");
+     [err runModal];
+     dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();});
+     return;
+    }
+    int fps=(int)parsed;
+    nvn_fps_lock_set(fps);
+    if(fps)dm_gfx_set_flag("mfx_interp",MFX_OFF);
+    settings_save_frame();
+    dispatch_async(dispatch_get_main_queue(),^{
+     settings_rebuild();
+     settings_footer_note(fps?[NSString stringWithFormat:settings_text("已锁帧 %d 帧（实时生效）","Locked to %d fps (live)"),fps]:settings_text("已关闭锁帧（实时生效）","Frame lock off (live)"),NO);
+    });
+    return;
+   }
+#endif
+   nvn_fps_lock_set(v);if(v)dm_gfx_set_flag("mfx_interp",MFX_OFF);settings_save_frame();
+  })]; }
  [rows addObject:settings_row(settings_text("补帧（MetalFX）","Frame interpolation (MetalFX)"),
   @[settings_on_off(0),@"30+30",@"40+40",@"50+50",@"60+60",settings_text("不限帧","Unlimited")],
   @[@(MFX_OFF),@(MFX_30),@(MFX_40),@(MFX_50),@(MFX_60),@(MFX_MAX)],
@@ -850,27 +939,95 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
     settings_text("由 CP77_DLSS_MAX_PCT 设置","Set by CP77_DLSS_MAX_PCT");
    [rows addObject:settings_fixed(resolution,label)];
   }else{
-   NSMutableArray<NSNumber *> *pctVals=[@[@0,@50,@58,@67,@75,@85,@100] mutableCopy];
-   int curPct=cp77_dlss_saved_pct();
-   if(curPct&&![pctVals containsObject:@(curPct)]){[pctVals addObject:@(curPct)];[pctVals sortUsingSelector:@selector(compare:)];}
-   NSMutableArray<NSString *> *pctNames=[NSMutableArray array];
-   for(NSNumber *n in pctVals){
-    int p=n.intValue;
-    if(p==0)[pctNames addObject:settings_text("自动（游戏默认）","Auto (game default)")];
-    else if(p==50)[pctNames addObject:settings_text("540p（50% · 性能）","540p (50% · Performance)")];
-    else if(p==58)[pctNames addObject:settings_text("626p（58% · 均衡）","626p (58% · Balanced)")];
-    else if(p==67)[pctNames addObject:settings_text("720p（67% · 质量 · 推荐）","720p (67% · Quality · Rec.)")];
-    else if(p==75)[pctNames addObject:settings_text("810p（75% · 超质量）","810p (75% · Ultra Quality)")];
-    else if(p==85)[pctNames addObject:settings_text("918p（85%）","918p (85%)")];
-    else if(p==100)[pctNames addObject:settings_text("1080p（原生 · 1920×1080）","1080p (Native · 1920×1080)")];
-    else{
-     unsigned rw=(((1920u*(unsigned)p+50u)/100u)+1u)&~1u,rh=(((1080u*(unsigned)p+50u)/100u)+1u)&~1u;
-     [pctNames addObject:[NSString stringWithFormat:@"%up（%d%% · %u×%u）",rh,p,rw,rh]];
+   NSMutableArray<NSNumber *> *resVals=[@[@0,@50,@58,@67,@75,@85,@100] mutableCopy];
+   int curCode=settings_cp77_dlss_current_code();
+   if(curCode&&![resVals containsObject:@(curCode)]){
+    if(curCode>100)[resVals addObject:@(curCode)];
+    else{[resVals addObject:@(curCode)];[resVals sortUsingSelector:@selector(compare:)];}
+   }
+   NSMutableArray<NSString *> *resNames=[NSMutableArray array];
+   for(NSNumber *n in resVals){
+    int code=n.intValue;
+    if(code==0)[resNames addObject:settings_text("自动（游戏默认）","Auto (game default)")];
+    else if(code==50)[resNames addObject:settings_text("540p（50% · 性能）","540p (50% · Performance)")];
+    else if(code==58)[resNames addObject:settings_text("626p（58% · 均衡）","626p (58% · Balanced)")];
+    else if(code==67)[resNames addObject:settings_text("720p（67% · 质量 · 推荐）","720p (67% · Quality · Rec.)")];
+    else if(code==75)[resNames addObject:settings_text("810p（75% · 超质量）","810p (75% · Ultra Quality)")];
+    else if(code==85)[resNames addObject:settings_text("918p（85%）","918p (85%)")];
+    else if(code==100)[resNames addObject:settings_text("1080p（原生 · 1920×1080）","1080p (Native · 1920×1080)")];
+    else if(code>100){
+     unsigned cw=(unsigned)((uint32_t)code>>16),ch=(unsigned)((uint32_t)code&0xffffu);
+     [resNames addObject:[NSString stringWithFormat:settings_text("自定义（%u×%u）","Custom (%u×%u)"),cw,ch]];
+    }else{
+     unsigned rw=(((1920u*(unsigned)code+50u)/100u)+1u)&~1u,rh=(((1080u*(unsigned)code+50u)/100u)+1u)&~1u;
+     [resNames addObject:[NSString stringWithFormat:@"%up（%d%% · %u×%u）",rh,code,rw,rh]];
     }
    }
-   [rows addObject:settings_row(resolution,pctNames,pctVals,^int{return cp77_dlss_saved_pct();},^(int v){
-    cp77_dlss_set_saved_pct(v);settings_cp77_dlss_save(v);
-    settings_footer_note(settings_text("分辨率已保存，下次启动游戏生效","Resolution saved; takes effect on next launch"),NO);
+   [resNames addObject:settings_text("自定义…","Custom…")];
+   [resVals addObject:@-1];
+   [rows addObject:settings_row(resolution,resNames,resVals,^int{return settings_cp77_dlss_current_code();},^(int v){
+    if(v<0){
+     NSAlert *alert=[NSAlert new];
+     alert.messageText=settings_text("自定义分辨率","Custom resolution");
+     alert.informativeText=settings_text(
+      "输入宽x高（640x360–1920x1080，如 1280x720、1600x900）或比例（34%–100%）。超过 1080p（最高 5120x2880）时自动启用 1080p 渲染 + MetalFX 超分。保存后立即生效。",
+      "Enter widthxheight (640x360–1920x1080, e.g. 1600x900) or scale (34%–100%). Above 1080p (up to 5120x2880) uses 1080p + MetalFX upscaling. Applies immediately.");
+     NSTextField *field=[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,240,24)];
+     field.stringValue=settings_cp77_dlss_current_edit_text();
+     alert.accessoryView=field;
+     [alert addButtonWithTitle:settings_text("应用","Apply")];
+     [alert addButtonWithTitle:settings_text("取消","Cancel")];
+     if([alert runModal]!=NSAlertFirstButtonReturn){dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();});return;}
+     NSString *raw=[field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+     NSString *low=[raw lowercaseString];
+     const char *cs=low.UTF8String;
+     unsigned cw=0,ch=0;char tail=0;
+     if(!raw.length){dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();});return;}
+     if([low isEqualToString:@"auto"]||[low isEqualToString:@"0"]){
+      cp77_dlss_set_saved_pct(0);settings_cp77_dlss_save_pct(0);cp77_dlss_request_live_rebuild();
+      dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();settings_footer_note(settings_text("分辨率已切回自动（实时生效）","Resolution set to Auto (live)"),NO);});
+      return;
+     }
+     if(sscanf(cs,"%ux%u%c",&cw,&ch,&tail)==2&&cw>=640&&cw<=5120&&ch>=360&&ch<=2880){
+      cw=(cw+1u)&~1u;ch=(ch+1u)&~1u;
+      if(cw<=1920&&ch<=1080){
+       cp77_dlss_set_saved_size(cw,ch);settings_cp77_dlss_save_size(cw,ch);cp77_dlss_request_live_rebuild();
+       dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();settings_footer_note([NSString stringWithFormat:settings_text("已实时切换渲染分辨率为 %u×%u","Render resolution applied live: %u×%u"),cw,ch],NO);});
+       return;
+      }
+      /* Above 1080p: render 1080p native + live MetalFX spatial upscale to WxH */
+      uint32_t target=settings_cp77_mfx_target_valid(mfx_target_pack(cw,ch));
+      if(target&&!settings_cp77_mfx_locked()){
+       cp77_dlss_set_saved_pct(100);settings_cp77_dlss_save_pct(100);cp77_dlss_request_live_rebuild();
+       settingsCp77MfxOut=1;settingsCp77MfxTarget=target;settings_cp77_mfx_apply(1);settings_cp77_mfx_save();
+       unsigned tw=0,th=0;mfx_target_unpack(target,&tw,&th);
+       dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();settings_footer_note([NSString stringWithFormat:settings_text("已实时切换为 1080p + MetalFX 超分 %u×%u","Applied live: 1080p + MetalFX upscale %u×%u"),tw,th],NO);});
+       return;
+      }
+     }
+     char pctStr[32];strncpy(pctStr,cs,sizeof pctStr-1);pctStr[sizeof pctStr-1]=0;
+     size_t plen=strlen(pctStr);if(plen&&pctStr[plen-1]=='%')pctStr[plen-1]=0;
+     char *end=NULL;long pct=strtol(pctStr,&end,10);
+     if(end!=pctStr&&!*end&&pct>=34&&pct<=100){
+      cp77_dlss_set_saved_pct((int)pct);settings_cp77_dlss_save_pct((int)pct);cp77_dlss_request_live_rebuild();
+      dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();settings_footer_note([NSString stringWithFormat:settings_text("已实时切换渲染比例为 %ld%%","Render scale applied live: %ld%%"),pct],NO);});
+      return;
+     }
+     NSAlert *err=[NSAlert new];
+     err.messageText=settings_text("分辨率格式无效","Invalid resolution");
+     err.informativeText=settings_text("请输入 640x360–5120x2880 的宽x高，或 34%–100% 的渲染比例。原设置保留。","Use widthxheight (640x360–5120x2880) or 34%–100%. Previous choice kept.");
+     [err runModal];
+     dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();});
+     return;
+    }
+    if(v>100){
+     unsigned cw=(unsigned)((uint32_t)v>>16),ch=(unsigned)((uint32_t)v&0xffffu);
+     cp77_dlss_set_saved_size(cw,ch);settings_cp77_dlss_save_size(cw,ch);
+    }else{
+     cp77_dlss_set_saved_pct(v);settings_cp77_dlss_save_pct(v);
+    }
+    cp77_dlss_request_live_rebuild();
+    settings_footer_note(settings_text("分辨率已实时生效","Resolution applied live"),NO);
    })];
   }
   NSString *mfxTitle=settings_text("MetalFX 超分","MetalFX upscaling");
@@ -882,14 +1039,17 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
    })];
   }
   uint32_t stops[5];unsigned n=mfx_target_stops(1920,1080,stops);
-  NSMutableArray<NSString *> *names=[NSMutableArray array];NSMutableArray<NSNumber *> *values=[NSMutableArray array];
-  for(unsigned i=0;i<n;i++){
-   unsigned w=0,h=0;mfx_target_unpack(stops[i],&w,&h);
-   [names addObject:stops[i]?[NSString stringWithFormat:@"%u×%u",w,h]:settings_text("窗口","Window")];
-   [values addObject:@((int)stops[i])];
+  NSMutableArray<NSNumber *> *values=[NSMutableArray array];
+  for(unsigned i=0;i<n;i++)[values addObject:@((int)stops[i])];
+  uint32_t curT=settings_cp77_mfx_target_valid(settingsCp77MfxTarget);
+  if(curT&&![values containsObject:@((int)curT)])[values addObject:@((int)curT)];
+  NSMutableArray<NSString *> *names=[NSMutableArray array];
+  for(NSNumber *num in values){
+   uint32_t t=(uint32_t)num.intValue;unsigned w=0,h=0;mfx_target_unpack(t,&w,&h);
+   [names addObject:t?[NSString stringWithFormat:@"%u×%u",w,h]:settings_text("窗口","Window")];
   }
   TOTKSettingRow *to=settings_stops(settings_text("放大到","Upscale to"),names,values,
-   ^int{return (int)mfx_target_valid(settingsCp77MfxTarget,1920,1080);},
+   ^int{return (int)settings_cp77_mfx_target_valid(settingsCp77MfxTarget);},
    ^(int t){settingsCp77MfxTarget=(uint32_t)t;settings_cp77_mfx_apply(1);settings_cp77_mfx_save();});
   to.enabled=^BOOL{return settingsCp77MfxOut!=0&&!settings_cp77_mfx_locked();};
   [rows addObject:to];
