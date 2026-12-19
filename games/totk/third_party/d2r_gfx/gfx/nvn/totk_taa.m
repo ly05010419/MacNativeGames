@@ -23,7 +23,9 @@
 //    history (our previous output, ping-pong) fetched at the reprojected position with a 5-tap Catmull-Rom filter and
 //    clipped toward the neighbourhood's mean within gamma standard deviations (variance clipping), then blended with
 //    alpha 0.1 (TOTK_TAA_FAST_ALPHA), raised by the reactive mask, by fast motion and to 1 off screen or on a reset. The
-//    jittered sample is not moved back: its Halton offsets average over the pixel, which is the anti-aliasing.
+//    Splatoon shares the identical FP32 neighbourhood in threadgroup memory (taa_resolve.h); the other games keep
+//    the original reads. The history filter and reactive mask are unchanged.
+//    The jittered sample is not moved back: its Halton offsets average over the pixel, which is the anti-aliasing.
 // Temporal upscaling (TOTK_MFX_TEMPORAL=1 or flag mfx_temporal; experimental, off by default): the same jitter, camera,
 // motion vectors and reactive mask, but the scaler goes from the scene size to the canvas, at the game's own upscale draw
 // (EASU ac58fc18, the draw MetalFX spatial upscaling replaces, nvn_mtl.m tup_dock) instead of the compose draw:
@@ -57,6 +59,10 @@
 int taa_enabled(void) { return 0; }
 int taa_fast_enabled(void) { return 0; }
 void taa_set_fast(int on) { (void)on; }
+#ifdef GAME_SPLR
+void taa_tile_set(int on) { (void)on; }
+void taa_mask_min_set(int on) { (void)on; }
+#endif
 int taa_active(void) { return 0; }
 int taa_ready(void) { return 0; }
 void taa_set(int on) { (void)on; }
@@ -109,7 +115,11 @@ static struct {
     uint64_t done, resets, missing;
     /* The fast resolve (see the header): its pipeline and argument tables, its two outputs (each frame reads the other as
        its history), the size they have, and the output of the frame encoded last (the compose shader may come twice). */
+#ifdef GAME_SPLR
+    int fast, fast_failed; id<MTLComputePipelineState> rs_ps, rs_tile_ps; id<MTL4ArgumentTable> rargs[TAA_SLOTS];
+#else
     int fast, fast_failed; id<MTLComputePipelineState> rs_ps; id<MTL4ArgumentTable> rargs[TAA_SLOTS];
+#endif
     id<MTLTexture> fo[2], last_out; int fo_i; NSUInteger fw, fh; uint64_t fast_done;
     /* Transparents (taa_lit_pass, taa_kernels.h taa_layer): the scene copied before the first pass blending into it, the
        frame of that copy, the scene passes counted this frame (lit_n), the open one (lit_cur, -1: not a scene pass), the
@@ -139,7 +149,11 @@ int taa_effective(void) { return g.done > 0; }
 int taa_enabled(void) {
     int on = atomic_load_explicit(&g_on, memory_order_relaxed);
     if (on < 0) {
+#ifdef GAME_SPLR
+        const char *e = getenv("TOTK_TAA"); on = e ? strcmp(e, "0") != 0 : TAA_DEFAULT_ENABLED;
+#else
         const char *e = getenv("TOTK_TAA"); on = e && strcmp(e, "0");
+#endif
         atomic_store(&g_on, on);
         TLOG("MetalFX temporal anti-aliasing (TOTK_TAA, key 5): %s", on ? "on" : "off");
     }
@@ -160,7 +174,11 @@ static _Atomic int g_fast_on = -1;
 int taa_fast_enabled(void) {
     int on = atomic_load_explicit(&g_fast_on, memory_order_relaxed);
     if (on < 0) {
+#ifdef GAME_SPLR
+        const char *e = getenv("TOTK_TAA_FAST"); on = e ? *e && strcmp(e, "0") != 0 : TAA_DEFAULT_FAST;
+#else
         const char *e = getenv("TOTK_TAA_FAST"); on = e && *e && strcmp(e, "0");
+#endif
         atomic_store(&g_fast_on, on);
         if (on) TLOG("edge smoothing resolve: fast (TOTK_TAA_FAST)");
     }
@@ -225,7 +243,15 @@ int taa_pass(MTL4RenderPassDescriptor *pd) {
     if (!g.depth && dt && c0 && dt.pixelFormat == MTLPixelFormatDepth32Float && dt.textureType == MTLTextureType2D &&
         dt.width == c0.width && dt.height == c0.height && dt.width >= 320) {
         int nc = 0; for (int i = 0; i < 8; i++) nc += pd.colorAttachments[i].texture != nil;
+#ifdef GAME_SPLR
+        /* Forward HDR renderer: the main prepass has one HDR attachment, unlike TotK's G-buffer.
+           Shadow maps are square/depth-only; probe views are below this extent. */
+        int scene = nc == 1 && (c0.pixelFormat == MTLPixelFormatRG11B10Float || c0.pixelFormat == MTLPixelFormatRGBA16Float) &&
+                    fabs((double)dt.width / dt.height - 16.0 / 9.0) < .01;
+        if (scene) {
+#else
         if (nc >= 3) {
+#endif
             if (g.up && !up_known(dt.width, dt.height)) g.jit_ok = 0;   // a new scene size: its scaler is built in the background, the frame goes without
             g.depth = dt; g.jit_pass = g.jit_ok; return 2;
         }
@@ -242,6 +268,14 @@ void taa_note_camera(const float *c, int n) {
 }
 id<MTLResidencySet> taa_residency(void) { return g.rs; }
 
+#ifdef GAME_SPLR
+static id<MTLComputePipelineState> g_min_first;
+static _Atomic int g_min_enabled = 1;
+void taa_mask_min_set(int on) {
+    atomic_store(&g_min_enabled, on != 0);
+    TLOG("min-first depth mask = %d", on != 0);
+}
+#endif
 static int setup(id<MTLDevice> dev) {
     if (g.dev) return 1;
     if (g.failed) return 0;
@@ -253,6 +287,14 @@ static int setup(id<MTLDevice> dev) {
     id<MTLLibrary> lib = mtl_counted_library(dev, @(taa_kernels_msl), o, &e);
     id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"taa_mv"] : nil;
     g.mv_ps = fn ? mtl_counted_compute(dev, fn, &e) : nil;
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
+    NSString *fast = [@"#define SPLR_MASK_MIN_FIRST 1\n" stringByAppendingString:@(taa_kernels_msl)];
+    NSError *fast_error = nil;
+    id<MTLLibrary> fast_lib = mtl_counted_library(dev, fast, o, &fast_error);
+    id<MTLFunction> fast_fn = [fast_lib newFunctionWithName:@"taa_mv"];
+    if (fast_fn) g_min_first = mtl_counted_compute(dev, fast_fn, &fast_error);
+    if (!g_min_first) TLOG("min-first depth mask unavailable (%s)", fast_error.localizedDescription.UTF8String);
+#endif
     id<MTLFunction> lf = lib ? [lib newFunctionWithName:@"taa_layer"] : nil;
     g.layer_ps = lf ? mtl_counted_compute(dev, lf, &e) : nil;   // nil: transparents stay out of the mask, the rest runs
     MTL4ArgumentTableDescriptor *ld = [MTL4ArgumentTableDescriptor new]; ld.maxBufferBindCount = 1; ld.maxTextureBindCount = 6;
@@ -323,6 +365,7 @@ static int ensure_scaler(id<MTLTexture> src) {
     return 1;
 }
 /* ---- The fast resolve (TOTK_TAA_FAST; see the header) ---- */
+#ifndef GAME_SPLR
 static const char *g_resolve_src =
     "#include <metal_stdlib>\nusing namespace metal;\n"
     "struct R { float2 size; float2 inv_size; float alpha; float reset; float gamma; float motion; };\n"
@@ -371,6 +414,24 @@ static const char *g_resolve_src =
     "  }\n"
     "  out.write(float4(fin(itm(saturate(rgb(o)))), 1.0), g);\n"
     "}\n";
+#else
+#include "taa_resolve.h"
+#if !TARGET_OS_IPHONE
+static _Atomic int g_splr_fuse = 1;
+static id<MTLComputePipelineState> g_splr_fused_ps;
+void taa_fuse_set(int on) {
+    atomic_store(&g_splr_fuse, on != 0);
+    TLOG("combined resolve requested = %d", on != 0);
+}
+#endif
+static _Atomic int g_tile_on=-1;
+static int taa_tile_on(void) {
+    int on=atomic_load(&g_tile_on);
+    if(on<0){const char *e=getenv("TOTK_TAA_TILED");on=!e||strcmp(e,"0");atomic_store(&g_tile_on,on);}
+    return on;
+}
+void taa_tile_set(int on) {atomic_store(&g_tile_on,on!=0);TLOG("FP32 tiled neighbourhood = %d",on!=0);}
+#endif
 static int ensure_fast(id<MTLTexture> src) {
     NSUInteger w = src.width, h = src.height;
     if (g.fast_failed) return 0;
@@ -380,7 +441,27 @@ static int ensure_fast(id<MTLTexture> src) {
         id<MTLLibrary> lib = mtl_counted_library(g.dev, @(g_resolve_src), o, &e);
         id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"taa_resolve"] : nil;
         g.rs_ps = fn ? mtl_counted_compute(g.dev, fn, &e) : nil;
+#ifdef GAME_SPLR
+        NSString *tiled=[@"#define TAA_TILED 1\n" stringByAppendingString:@(g_resolve_src)];
+        id<MTLLibrary> tl=mtl_counted_library(g.dev,tiled,o,&e);
+        id<MTLFunction> tf=tl?[tl newFunctionWithName:@"taa_resolve"]:nil;
+        g.rs_tile_ps=tf?mtl_counted_compute(g.dev,tf,&e):nil;
+        if(!g.rs_tile_ps)TLOG("tiled resolve unavailable; using original (%s)",e.localizedDescription.UTF8String);
+#endif
         MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new]; ad.maxBufferBindCount = 1; ad.maxTextureBindCount = 5;
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
+        // The dump needs materialized motion and mask textures. Keep both
+        // original pipelines available for it, layer masking and A/B runs.
+        if (g_min_first && g.rs_tile_ps && !getenv("TOTK_TAA_DUMP")) {
+            NSString *source = [NSString stringWithFormat:@"#define SPLR_FUSED 1\n#define SPLR_MASK_MIN_FIRST 1\n%@\n%@", @(taa_kernels_msl), tiled];
+            id<MTLLibrary> fl = mtl_counted_library(g.dev, source, o, &e);
+            id<MTLFunction> ff = [fl newFunctionWithName:@"taa_resolve"];
+            g_splr_fused_ps = ff ? mtl_counted_compute(g.dev, ff, &e) : nil;
+            if (g_splr_fused_ps.maxTotalThreadsPerThreadgroup < 256) g_splr_fused_ps = nil;
+            if (!g_splr_fused_ps) TLOG("combined resolve unavailable (%s)", e ? e.localizedDescription.UTF8String : "threadgroup size");
+            else { ad.maxBufferBindCount = 2; ad.maxTextureBindCount = 6; }
+        }
+#endif
         for (int i = 0; i < TAA_SLOTS && g.rs_ps; i++) g.rargs[i] = [g.dev newArgumentTableWithDescriptor:ad error:&e];
         if (!g.rs_ps || !g.rargs[TAA_SLOTS - 1]) {
             g.fast_failed = 1; g.rs_ps = nil;
@@ -446,7 +527,19 @@ id<MTLTexture> taa_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src) {
     id<MTLTexture> depth = g.depth;
     if (!depth || !g.cam_ok || depth.width != src.width || depth.height != src.height) { g.missing++; g.prev_ok = 0; return nil; }
     int fast = g.fast && !g.fast_failed;
+#ifdef GAME_SPLR
+    /* Dynamic resolution changes almost every other frame on M3. Keep the preceding fast
+       resolve and depth in normalized coordinates instead of discarding the accumulated
+       sub-pixel samples at each size change. MetalFX still rebuilds/resets at its own size. */
+    int resized_history = fast && g.prev_ok && g.encoded_frame == g.frame && g.last_out && g.mv &&
+                          (g.mv.width != src.width || g.mv.height != src.height);
+    id<MTLTexture> prior_color = resized_history ? g.last_out : nil;
+    id<MTLTexture> prior_depth = resized_history ? g.dh[g.dh_i ^ 1] : nil;
+#endif
     if (!setup(src.device) || !(fast ? ensure_fast(src) : ensure_scaler(src))) return nil;
+#ifdef GAME_SPLR
+    if (resized_history) g.prev_ok = 1;
+#endif
     int reset = !g.prev_ok || g.encoded_frame != g.frame || camera_cut();   // also after a frame without anti-aliasing (menus, loading)
     double vc[16], vp[16], ic[16], m[16];
     for (int i = 0; i < 16; i++) { vc[i] = g.cam[12 + i]; vp[i] = reset ? g.cam[12 + i] : g.prev[12 + i]; }
@@ -458,17 +551,44 @@ id<MTLTexture> taa_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src) {
     par[16] = (float)src.width; par[17] = (float)src.height; par[18] = 1.0f / src.width; par[19] = 1.0f / src.height;
     par[20] = !reset && reactive_on() ? 1.0f : 0.0f;   // last frame's depth (dh[dh_i ^ 1]) belongs to this history
     [g.args[s] setTexture:depth.gpuResourceID atIndex:0]; [g.args[s] setTexture:g.mv.gpuResourceID atIndex:1]; [g.args[s] setAddress:g.par[s].gpuAddress atIndex:0];
+#ifdef GAME_SPLR
+    id<MTLTexture> previous_depth = g.dh[g.dh_i ^ 1];
+    if (prior_depth) previous_depth = prior_depth;
+    [g.args[s] setTexture:previous_depth.gpuResourceID atIndex:2]; [g.args[s] setTexture:g.dh[g.dh_i].gpuResourceID atIndex:3];
+#else
     [g.args[s] setTexture:g.dh[g.dh_i ^ 1].gpuResourceID atIndex:2]; [g.args[s] setTexture:g.dh[g.dh_i].gpuResourceID atIndex:3];
+#endif
     [g.args[s] setTexture:g.react.gpuResourceID atIndex:4];
     g.dh_i ^= 1;
     id<MTL4ComputeCommandEncoder> e = [cb computeCommandEncoder];
     [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];   // the scene and depth are done
+#ifdef GAME_SPLR
+    id<MTLComputePipelineState> motion = g.mv_ps;
+#if !TARGET_OS_IPHONE
+    if (g_min_first && atomic_load(&g_min_enabled)) motion = g_min_first;
+#endif
+#else
     [e setComputePipelineState:g.mv_ps]; [e setArgumentTable:g.args[s]];
     [e dispatchThreads:MTLSizeMake(src.width, src.height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+#endif
     /* Transparents into the mask (taa_kernels.h taa_layer), before either resolve reads it: only with this frame's lit
        copy of this scene (a size or format change since, or a frame without the copy, goes without). */
     int layer = g.layer_ps && g.largs[s] && g.lit && g.lit_frame == g.frame + 1 && g.lit.width == src.width && g.lit.height == src.height &&
                 g.lit.pixelFormat == src.pixelFormat && ensure_layer(src);
+#ifdef GAME_SPLR
+    id<MTLComputePipelineState> combined = nil;
+    int tiled = fast && taa_tile_on() && g.rs_tile_ps;
+#if !TARGET_OS_IPHONE
+    // With no intermediate mask consumer, a thread can use its own
+    // motion and reactive weight directly and still write depth history.
+    if (tiled && !layer && motion == g_min_first && atomic_load(&g_splr_fuse))
+        combined = g_splr_fused_ps;
+#endif
+    if (!combined) {
+        [e setComputePipelineState:motion]; [e setArgumentTable:g.args[s]];
+        [e dispatchThreads:MTLSizeMake(src.width, src.height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+    }
+#endif
     if (layer) {
         id<MTLTexture> lin = g.layer[g.layer_i ^ 1], lout = g.layer[g.layer_i]; g.layer_i ^= 1;
         float *lp = (float *)((char *)g.par[s].contents + 192);   // after the fast resolve's parameters (128..159)
@@ -487,15 +607,38 @@ id<MTLTexture> taa_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src) {
     id<MTLTexture> out = g.out;
     if (fast) {   // the resolve reads the motion and mask just written, and last frame's output as its history
         id<MTLTexture> hist = g.fo[g.fo_i]; out = g.fo[g.fo_i ^ 1]; g.fo_i ^= 1;
+#ifdef GAME_SPLR
+        if (prior_color) hist = prior_color;
+#endif
         float *rp = (float *)((char *)g.par[s].contents + 128);   // after taa_mv's parameters (96 bytes)
         rp[0] = (float)src.width; rp[1] = (float)src.height; rp[2] = 1.0f / src.width; rp[3] = 1.0f / src.height;
         rp[4] = fast_alpha(); rp[5] = reset ? 1.0f : 0.0f;
         rp[6] = fast_gamma(); rp[7] = 1.0f / 64.0f;   // 64 px a frame: the current frame only
         id<MTL4ArgumentTable> ra = g.rargs[s];
+#ifdef GAME_SPLR
+        [ra setTexture:src.gpuResourceID atIndex:0]; [ra setTexture:hist.gpuResourceID atIndex:3];
+        [ra setTexture:out.gpuResourceID atIndex:4]; [ra setAddress:g.par[s].gpuAddress + 128 atIndex:0];
+        id<MTLComputePipelineState> resolve = g.rs_ps;
+        if (tiled) resolve = g.rs_tile_ps;
+        if (combined) {
+            resolve = combined;
+            [ra setTexture:depth.gpuResourceID atIndex:1];
+            [ra setTexture:previous_depth.gpuResourceID atIndex:2];
+            [ra setTexture:g.dh[g.dh_i ^ 1].gpuResourceID atIndex:5];
+            [ra setAddress:g.par[s].gpuAddress atIndex:1];
+        } else {
+            [ra setTexture:g.mv.gpuResourceID atIndex:1]; [ra setTexture:g.react.gpuResourceID atIndex:2];
+            [e barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+        }
+        [e setComputePipelineState:resolve]; [e setArgumentTable:ra];
+        if(tiled)[e dispatchThreadgroups:MTLSizeMake((src.width+15)/16,(src.height+15)/16,1) threadsPerThreadgroup:MTLSizeMake(16,16,1)];
+        else
+#else
         [ra setTexture:src.gpuResourceID atIndex:0]; [ra setTexture:g.mv.gpuResourceID atIndex:1]; [ra setTexture:g.react.gpuResourceID atIndex:2];
         [ra setTexture:hist.gpuResourceID atIndex:3]; [ra setTexture:out.gpuResourceID atIndex:4]; [ra setAddress:g.par[s].gpuAddress + 128 atIndex:0];
         [e barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
         [e setComputePipelineState:g.rs_ps]; [e setArgumentTable:ra];
+#endif
         [e dispatchThreads:MTLSizeMake(src.width, src.height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
     }
     [e updateFence:g.fence afterEncoderStages:MTLStageDispatch];

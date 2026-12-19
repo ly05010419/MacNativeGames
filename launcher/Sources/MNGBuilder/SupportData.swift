@@ -4,6 +4,7 @@ extension SupportEntry {
         .init("oot", "The Legend of Zelda: Ocarina of Time", "塞尔达传说 时之笛", "update 131072", "更新 131072", "Not played through", "未通关"),
         .init("dkb", "Donkey Kong Bananza", "大金刚 Bananza", "update 458752", "更新 458752", "Partly playable", "初步可玩"),
         .init("pkp", "Pokémon Pokopia", "宝可梦 Pokopia", "2.0.1", "2.0.1", "Early", "早期"),
+        .init("splr", "Splatoon Raiders", "喷射战士 涂击队", "update 65536", "更新 65536", "Early", "早期"),
         .init("fefw", "Fire Emblem: Fortune's Weave", "火焰纹章：万缕千丝", "1.1.1 (update 131072)", "1.1.1（更新 131072）", "Early", "早期"),
         .init("tk2", "The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition", "塞尔达传说 王国之泪 Nintendo Switch 2 Edition", "1.4.3", "1.4.3", "Early", "早期"),
         .init("bw2", "The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition", "塞尔达传说 旷野之息 Nintendo Switch 2 Edition", "1.9.0", "1.9.0", "Early", "早期"),

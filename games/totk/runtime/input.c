@@ -233,6 +233,9 @@ static uint32_t show_controller_support_v1(const void *arg){return show_controll
 #endif
 #if defined(GAME_BOTW) || defined(GAME_NS2)
 static void zero_drift_mode(const void *handle,const int *mode){(void)handle;(void)mode;}
+/* SDK 21's getter (Splatoon Raiders): the SDK reads it through the hid service, which this host does not serve. Standard
+   (1) is what the host's controllers report; the game compares it to what it set. */
+static int get_zero_drift_mode(const void *handle){(void)handle;return 1;}
 static void joy_dual(const uint32_t *id){(void)id;}
 #endif
 #ifdef GAME_NS2
@@ -244,6 +247,9 @@ static void touch_init(void) {}
 /* TouchScreenState<1>: sampling number, touch count, then one 0x28-byte TouchState. The SDK reads it from the hid shared
    memory the host does not map and aborts (Donkey Kong Bananza, sdk GetTouchScreenState<2> from main): no touches. */
 static void touch_state1(uint8_t *out) { static _Atomic int64_t sample; memset(out, 0, 0x10 + 0x28); int64_t n = ++sample; memcpy(out, &n, 8); }
+/* TouchScreenState<16>: 16 samples, no touches (Splatoon Raiders asks for them; the SDK's own reads hid shared memory the
+   host does not map). The count is 0: nothing to report. */
+static int touch_states16(uint8_t *out, int n) { (void)out; (void)n; return 0; }
 #endif
 void *runtime_input_override(const char *name){
  void *feedback=runtime_hid_feedback_override(name);if(feedback)return feedback;
@@ -265,6 +271,7 @@ void *runtime_input_override(const char *name){
 #endif
 #if defined(GAME_BOTW) || defined(GAME_NS2)
  ,{"_ZN2nn3hid25SetGyroscopeZeroDriftModeERKNS0_19SixAxisSensorHandleERKNS0_22GyroscopeZeroDriftModeE",zero_drift_mode},
+ {"_ZN2nn3hid25GetGyroscopeZeroDriftModeERKNS0_19SixAxisSensorHandleE",get_zero_drift_mode},
  {"_ZN2nn3hid28SetNpadJoyAssignmentModeDualERKj",joy_dual}
 #endif
 #ifdef GAME_NS2
@@ -273,7 +280,8 @@ void *runtime_input_override(const char *name){
  {"_ZN2nn3hid12GetNpadStateEPNS0_16NpadJoyDualStateERKj",disconnected_state},{"_ZN2nn3hid12GetNpadStateEPNS0_16NpadJoyLeftStateERKj",disconnected_state},
  {"_ZN2nn3hid12GetNpadStateEPNS0_17NpadJoyRightStateERKj",disconnected_state},{"_ZN2nn3hid18GetNpadJoyHoldTypeEv",get_hold_type},
  {"_ZN2nn3hid29SetNpadHandheldActivationModeENS0_26NpadHandheldActivationModeE",handheld_activation},
- {"_ZN2nn3hid21InitializeTouchScreenEv",touch_init},{"_ZN2nn3hid19GetTouchScreenStateILm1EEEvPNS0_16TouchScreenStateIXT_EEE",touch_state1}
+ {"_ZN2nn3hid21InitializeTouchScreenEv",touch_init},{"_ZN2nn3hid19GetTouchScreenStateILm1EEEvPNS0_16TouchScreenStateIXT_EEE",touch_state1},
+ {"_ZN2nn3hid20GetTouchScreenStatesILm16EEEiPNS0_16TouchScreenStateIXT_EEEi",touch_states16}
 #endif
  };
  for(unsigned i=0;i<sizeof(entries)/sizeof(*entries);i++)if(!strcmp(name,entries[i].name))return entries[i].fn;return NULL;
@@ -303,7 +311,20 @@ static int input_game_command(char *line) {
             if(!runtime_output_size_set(w,h))fprintf(stderr,"[totk] " GAME_NAME " live resolution rejected: %ux%u\n",w,h);
         } else fprintf(stderr,"[totk] resolution command needs widthxheight\n");
 #endif
-#ifdef GAME_BOTW
+#ifdef GAME_SPLR
+    } else if (sscanf(line, "pshotn %d %n", &page, &used) == 1 && used && page > 0 && page <= 60) {
+        /* Raw RGBA, one sample per real presentation. No user-provided format string. */
+        line[strcspn(line, "\r\n")] = 0;
+        extern void splr_present_burst(const char *, int);
+        if (line[used]) splr_present_burst(line + used, page);
+    } else if (sscanf(line, "ashotn %d %n", &page, &used) == 1 && used && page > 0 && page <= 60) {
+        /* Consecutive game frames, with PNG encoding off the present thread (foliage flicker diagnostics). */
+        line[strcspn(line, "\r\n")] = 0; const char *fmt = line + used;
+        if (!*fmt || !strstr(fmt, "%d") || strchr(fmt, '%') != strstr(fmt, "%d") || strchr(strstr(fmt, "%d") + 2, '%')) runtime_fail("diagnostic ashotn path needs one %d");
+        extern void dm_gfx_ashot_at(const char *path, long k);
+        for (int i = 0; i < page; i++) { char p[1200]; snprintf(p, sizeof p, fmt, i); dm_gfx_ashot_at(p, 1 + (long)i); }
+#endif
+#if defined(GAME_BOTW) || defined(GAME_SPLR)
     } else if (!strncmp(line, "ashot ", 6)) {   /* "ashot <path>": the next game frame, written in the background, its present time logged (botw.md) */
         line[strcspn(line, "\r\n")] = 0; if (!line[6]) runtime_fail("diagnostic ashot path");
         extern void dm_gfx_ashot(const char *path); dm_gfx_ashot(line + 6);

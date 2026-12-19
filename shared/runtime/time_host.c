@@ -555,6 +555,10 @@ static unsigned to_posix_rule(int *count, int64_t *out, int n, const CalendarTim
     time_t v = mktime(&tm); if (count) *count = n > 0; if (n > 0 && out) out[0] = (int64_t)v; return 0;
 }
 static int64_t network_clock_now(void) { return (int64_t)time(NULL); }   /* StandardNetworkSystemClock::now: the Mac's clock, as GetCurrentTime */
+/* SDK 21 asks whether the network clock was synchronized recently enough; offline it never was. The SDK's own reads a
+   time-service context the host does not create and aborts (Splatoon Raiders sdk+0x5ce2f0). */
+static unsigned network_clock_accurate(void) { return 0; }
+
 /* AsyncEnsureNetworkClockAvailabilityTask: the network clock is the Mac's, available at once; its finish event is signalled. */
 static uint8_t clock_task_event[0x80] __attribute__((aligned(16)));
 static void clock_task_noop(void *self) { (void)self; }
@@ -690,6 +694,7 @@ void *runtime_time_override(const char *name) {
         {"_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeERKNS0_12TimeZoneRuleE", to_calendar_rule},
         {"_ZN2nn4time11ToPosixTimeEPiPNS0_9PosixTimeEiRKNS0_12CalendarTimeERKNS0_12TimeZoneRuleE", to_posix_rule},
         {"_ZN2nn4time26StandardNetworkSystemClock3nowEv", network_clock_now},
+        {"_ZN2nn4time26StandardNetworkSystemClock20IsAccuracySufficientEv", network_clock_accurate},
         {"_ZN2nn4time39AsyncEnsureNetworkClockAvailabilityTaskC1Ev", clock_task_noop}, {"_ZN2nn4time39AsyncEnsureNetworkClockAvailabilityTaskD1Ev", clock_task_noop},
         {"_ZN2nn4time39AsyncEnsureNetworkClockAvailabilityTask10InitializeENS_2os14EventClearModeE", clock_task_ok},
         {"_ZN2nn4time39AsyncEnsureNetworkClockAvailabilityTask9StartTaskEv", clock_task_ok},

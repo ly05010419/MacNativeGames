@@ -100,6 +100,7 @@ $(eval $(call GAME_DATA,dkb,analysis/dkb-port/phase12-validation.json))
 $(eval $(call GAME_DATA,pkp,analysis/pkp-port/phase12-validation.json))
 $(eval $(call GAME_DATA,tk2,analysis/tk2-port/phase12-validation.json))
 $(eval $(call GAME_DATA,bw2,analysis/bw2-port/phase12-validation.json))
+$(eval $(call GAME_DATA,splr,analysis/splr-port/phase12-validation.json))
 
 .PHONY: runtime binary probe-loader boot
 
@@ -605,6 +606,21 @@ build/game-data/bw2/nro.txt: build/game-data/bw2/runtime-tables.bin
 game-data-bw2: build/game-data/bw2/aoc-config.txt
 build/game-data/bw2/aoc-config.txt: scripts/prepare_romfs_backend.py $(wildcard extracted/bw2/aoc/*/index.json)
 	"$(PY)" scripts/prepare_romfs_backend.py --version bw2 --aoc
+
+# ---- Switch 2: Splatoon Raiders v65536 (docs/ns2-port.md) ----
+# As Bananza's targets above, with GAME_SPLR (graphics objects in build/gfx-splr). Its modules are main, subsdk0 (movie) and sdk.
+GFX_OBJECTS_SPLR := $(addprefix build/gfx-splr/,$(addsuffix .o,$(GFX_SRC)))
+build/gfx-splr/%.o: % $(GFX_HEADERS) Makefile
+	@mkdir -p "$(dir $@)"
+	xcrun clang $(GAME_DEFINE) $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -DGAME_SPLR=1 -DGAME_NS2=1 -c "$<" -o "$@"
+.PHONY: runtime-splr binary-splr
+build/totk-native-splr: export MACOSX_DEPLOYMENT_TARGET := 26.0
+build/totk-native-splr: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS_SPLR) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
+	xcrun clang $(GAME_DEFINE) -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -DGAME_SPLR=1 -DGAME_NS2=1 -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include runtime/loader.c runtime/game_data.c runtime/game_patches_ns2.c runtime/ns2_host.c runtime/ns2_codec.c runtime/ns2_audio_out.c runtime/ns2_opus_ms.c runtime/offline_host.c runtime/world_survey.c runtime/game_slot.c runtime/services.c runtime/romfs.c runtime/threads.c runtime/gate.S runtime/hle_stack.S runtime/hle_stack.c runtime/thread_enter.S runtime/gfx_bridge.c runtime/frontend.m runtime/account.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c runtime/gamepad.m runtime/input_prompts.m runtime/gamepad_feedback.m runtime/gfx_probe.c runtime/vpool_probe.m runtime/gpu_path_probe.m runtime/memory_probe.c runtime/shared_font.c runtime/ipc.c runtime/audio_renderer.c runtime/audio_mixer.c runtime/audio_reverb.c runtime/audio_effects.c runtime/fs_host.c runtime/opus_codec.c runtime/movie_host.c runtime/time_host.c runtime/applet_host.c runtime/swkbd_host.c app/launcher.m runtime/cloud_save.m $(GFX_OBJECTS_SPLR) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework CoreAudio -framework IOKit -framework IOSurface -o "$@"
+runtime-splr binary-splr: SHADER_LIST ?= ../splr/assets/shader_list.tsv
+binary-splr: build/totk-native-splr build/pso_manifest.tsv build/pso_title.tsv
+runtime-splr: binary-splr game-data-splr
+
 # Production Opus-wrapper regression checks; no game assets or audio device needed.
 OPUS_TEST_WORK ?= /tmp/totk-native-opus-codec
 OPUS_SANITIZERS ?= address,undefined

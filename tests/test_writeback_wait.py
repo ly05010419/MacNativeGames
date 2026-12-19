@@ -17,7 +17,7 @@ class WritebackWait(unittest.TestCase):
         source = (NVN / "nvn_mtl.m").read_text()
         helper = re.search(r"static void wb_wait_gpu\(.*?\n}\n", source, re.S).group()
         fixture = (ROOT / "tests/writeback_wait_probe.c").read_text()
-        for defines in ([], ["-DGAME_BOTW=1"], ["-DGAME_BOTW=1", "-DGAME_BOTW190=1"]):
+        for defines in ([], ["-DGAME_SPLR=1"], ["-DGAME_BOTW=1"], ["-DGAME_BOTW=1", "-DGAME_BOTW190=1"]):
             with self.subTest(defines=defines), tempfile.TemporaryDirectory() as folder:
                 probe = Path(folder) / "probe.c"
                 probe.write_text(fixture.replace("/* PRODUCTION_WAIT */", helper))

@@ -84,7 +84,7 @@ class Plan(unittest.TestCase):
     def test_a_switch_2_app_takes_the_express_update_like_the_others(self):
         # Bananza and Pokopia were told "only the normal update" without a look (user 2026-11-12: "为什么要完整打包？"); they
         # are judged by the same checks as Tears of the Kingdom: their game data, modules and seed
-        for version in ('dkb', 'pkp'):
+        for version in ('dkb', 'pkp', 'splr'):
             with tempfile.TemporaryDirectory() as tmp, \
                     mock.patch.object(update_runtime, 'check_game_data'), mock.patch.object(update_runtime, 'check_rewriter'), \
                     mock.patch.object(update_runtime, 'check_seed_chain', return_value=False):
@@ -138,6 +138,8 @@ class SwitchTwoSeed(unittest.TestCase):
             update_runtime.make_seed(Path('/tree'), Path('/work'), 'dkb', 'dkb', Path('/logs'), {})
         self.assertEqual(calls, ['ns2', 'libs', 'warm'])
         self.assertTrue(update_runtime.seed_after_runtime('pkp'))
+        self.assertTrue(update_runtime.seed_after_runtime('splr'))
+        self.assertEqual(build_app.ns2_game('splr')['depth_mode'], 'minus-w')
         self.assertFalse(update_runtime.seed_after_runtime('totk') or update_runtime.seed_after_runtime('botw'))
 
 

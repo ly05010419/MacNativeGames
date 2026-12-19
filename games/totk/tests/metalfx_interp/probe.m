@@ -88,6 +88,8 @@ static float *readback(id<MTLTexture> t) {
     float *o = malloc(w * h * 3 * sizeof *o);
     for (NSUInteger i = 0; i < w * h; i++) for (int k = 0; k < 3; k++) {
         if (bpp == 8) { _Float16 v = ((const _Float16 *)b.contents)[i * 4 + k]; o[i * 3 + k] = (float)v; }
+        else if (t.pixelFormat == MTLPixelFormatRGB10A2Unorm)
+            o[i * 3 + k] = ((((const uint32_t *)b.contents)[i] >> (10 * k)) & 1023u) / 1023.f;
         else { float v = ((const uint8_t *)b.contents)[i * 4 + k] / 255.0f; o[i * 3 + k] = srgb ? srgb_dec(v) : v; }
     }
     return o;
@@ -172,7 +174,8 @@ static Score run_case(const Case *c, double *gpu_ms, int K) {
           [e endEncoding]; [cb commit]; [cb waitUntilCompleted]; }
         base.colorTexture = cur; base.prevColorTexture = prev; base.depthTexture = depth; base.motionTexture = mv; base.outputTexture = out;
         base.motionVectorScaleX = c->scale; base.motionVectorScaleY = c->scale;
-        base.deltaTime = 1.0f / 30; base.nearPlane = 0.1f; base.farPlane = 25000; base.fieldOfView = 50; base.aspectRatio = (float)W / H;
+        base.deltaTime = c->cf == MTLPixelFormatRGB10A2Unorm ? 1.0f / 60 : 1.0f / 30;
+        base.nearPlane = 0.1f; base.farPlane = 25000; base.fieldOfView = 50; base.aspectRatio = (float)W / H;
         base.depthReversed = NO; base.jitterOffsetX = 0; base.jitterOffsetY = 0; base.shouldResetHistory = k == 1;
         if (uit) { base.uiTexture = uit; base.uiTextureComposited = !c->ui_separate; }
         double ms = 0;
@@ -221,6 +224,16 @@ int main(void) {
         const MTLPixelFormat F16 = MTLPixelFormatRGBA16Float, U8 = MTLPixelFormatRGBA8Unorm;
         const int K = 8;
         Case base = {"full size, output px", F16, 1920, 1080, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0};
+        if (getenv("PROBE_SPLR")) {
+            Case splr = base;
+            splr.name = "SPLR 1080p 60+60";
+            splr.cf = MTLPixelFormatRGB10A2Unorm;
+            splr.mtl4 = splr.ui = splr.premul = splr.ui_separate = 1;
+            splr.uf = F16; splr.of = MTLPixelFormatRGBA8Unorm_sRGB;
+            Score score = run_case(&splr, NULL, K);
+            expect(score.all > 30 && score.uid > 35, "1080p RGB10A2 scene and separate FP16 HUD");
+            return failures ? 1 : 0;
+        }
         Score s0 = run_case(&base, NULL, K);
         Case c;
         c = base; c.name = "neg: motion sign flipped"; c.sign = -1; Score sn1 = run_case(&c, NULL, K);

@@ -232,7 +232,8 @@ def check_seed_chain(res, chain, *, remake=False, key_rule=None):
                          f'build_app.py; the app was not changed')
     rule = translator = None
     version = str(manifest.get('version'))
-    if build_app.ns2_game(version):
+    ns2 = build_app.ns2_game(version)
+    if ns2:
         rule = key_rule or runtime_key_rule()
         if manifest.get('shader_key_rule') != rule and not remake:
             raise BuildError(f'the app\'s startup shaders are named by shader key rule {manifest.get("shader_key_rule") or "(none recorded)"}, '
@@ -246,6 +247,13 @@ def check_seed_chain(res, chain, *, remake=False, key_rule=None):
                              f'({build_app.game_translator(build_app.GAME, version).relative_to(build_app.REPO)}): its fixes reach the '
                              f'seed only when it is made again. Pass --seed to make it again from the work folder of the app\'s '
                              f'build (no game file or keys), or do a full rebuild with build_app.py; the app was not changed')
+        # Early Splatoon builds used zero-based clip depth. The key rule and translator
+        # can both match while every vertex shader lacks the game's near-plane conversion.
+        if version == 'splr' and manifest.get('nvn_depth_mode') != ns2['depth_mode']:
+            if remake:
+                return True
+            raise BuildError("Splatoon Raiders needs a new shader seed for its NVN depth mode. "
+                             "Pass --seed or rebuild the app with build_app.py")
     return (found != chain or (rule is not None and manifest.get('shader_key_rule') != rule)
             or (translator is not None and manifest.get('translator_code_sha256') != translator))
 
@@ -948,7 +956,7 @@ def plan(app, work=None):
             check_work_files(folder / 'totk', data, version)
         except BuildError as e:
             return result('full', f'the startup shaders must be made again and the work folder cannot: {e}', **shown)
-        reason = 'the startup shaders are of another translation chain, shader key rule or translator: they are made again from the work folder'
+        reason = 'the startup shaders do not match the runtime’s translation settings and will be rebuilt from the work folder'
         if build_app.metal_compiler() is None:   # said before the update starts (the update itself only warns)
             reason += f'; without a Metal compiler their compiled libraries are left out ({build_app.NO_METAL_COMPILER})'
         return result('fast', reason, **shown)

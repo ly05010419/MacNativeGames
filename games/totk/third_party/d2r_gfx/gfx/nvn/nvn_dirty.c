@@ -21,7 +21,7 @@
 #define NVN_DIRTY_SPLIT 0
 #endif
 #else
-#if (defined(GAME_BOTW) || defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_OOT) || defined(GAME_POKOPIA)) && \
+#if (defined(GAME_BOTW) || defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_OOT) || defined(GAME_POKOPIA) || defined(GAME_SPLR)) && \
     !defined(GAME_HWDEX)   /* Hyrule Warriors DE (built on games/aocx) keeps the split off, as its port came */
 #define NVN_DIRTY_SPLIT 1
 #else
@@ -29,6 +29,9 @@
 #endif
 #endif
 #include "nvn_dirty.h"
+#if defined(GAME_SPLR) && defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include "../../host/dm.h"
 #include <stdatomic.h>
 #include <pthread.h>
@@ -74,6 +77,13 @@ typedef struct { uintptr_t base, end; _Atomic uint8_t *state; _Atomic uint64_t *
      table by page of the address answers first; an entry counts only if its range is live and holds the address, as for
      the recent list, and live ranges never share a page, so it is the range the scan would find. */
 enum { BLK_SHIFT = 6, BLK_PAGES = 1 << BLK_SHIFT, FIND_HASH = 1024 };
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
+// Several hundred texture pages can alternate in the forward pass. Hold
+// colliding ranges together instead of rescanning all live pools per draw.
+enum { FIND_WAYS = 4 };
+#elif defined(GAME_SPLR)
+enum { FIND_WAYS = 1 };
+#endif
 static int g_dirty_fast = 1;   // set once, before the first range exists (nvn_dirty_add_range)
 static _Atomic uint64_t g_blk_skips, g_find_hash_hits, g_find_scans;
 static inline size_t blk_count(size_t np) { return (np + BLK_PAGES - 1) >> BLK_SHIFT; }
@@ -175,7 +185,11 @@ static range_t *find(uintptr_t a) {
        first (a slot reused for another pool fails the bounds or live test and falls through to the scan), so the scan over
        the ~4,000 live pools of the world mostly runs for the first touch of a pool. */
     static __thread range_t *recent[8]; static __thread unsigned next;
+#ifdef GAME_SPLR
+    static __thread range_t *hashed[FIND_HASH][FIND_WAYS];   // TOTK_DIRTY_FAST: by page of the address
+#else
     static __thread range_t *hashed[FIND_HASH];   // TOTK_DIRTY_FAST: by page of the address
+#endif
     for (int k = 0; k < 8; k++) {
         range_t *l = recent[k];
         if (l && atomic_load_explicit(&l->live, memory_order_acquire) && a >= l->base && a < l->end) return l;
@@ -183,12 +197,34 @@ static range_t *find(uintptr_t a) {
     unsigned h = 0;
     if (g_dirty_fast) {
         uintptr_t pg = a >> g_shift; h = (unsigned)(pg ^ (pg >> 10) ^ (pg >> 20)) & (FIND_HASH - 1);
+#ifdef GAME_SPLR
+        for (int j = 0; j < FIND_WAYS; j++) {
+            range_t *l = hashed[h][j];
+            if (l && atomic_load_explicit(&l->live, memory_order_acquire) && a >= l->base && a < l->end) {
+                recent[next++ & 7] = l;
+                atomic_fetch_add_explicit(&g_find_hash_hits, 1, memory_order_relaxed);
+                return l;
+            }
+        }
+#else
         range_t *l = hashed[h];
         if (l && atomic_load_explicit(&l->live, memory_order_acquire) && a >= l->base && a < l->end) { recent[next++ & 7] = l; atomic_fetch_add_explicit(&g_find_hash_hits, 1, memory_order_relaxed); return l; }
+#endif
         atomic_fetch_add_explicit(&g_find_scans, 1, memory_order_relaxed);
     }
     int n = atomic_load(&g_nr);
+#ifdef GAME_SPLR
+    for (int i = 0; i < n; i++) if (atomic_load_explicit(&g_r[i].live, memory_order_acquire) && a >= g_r[i].base && a < g_r[i].end) {
+        recent[next++ & 7] = &g_r[i];
+        if (g_dirty_fast) {
+            for (int j = FIND_WAYS - 1; j > 0; j--) hashed[h][j] = hashed[h][j-1];
+            hashed[h][0] = &g_r[i];
+        }
+        return &g_r[i];
+    }
+#else
     for (int i = 0; i < n; i++) if (atomic_load_explicit(&g_r[i].live, memory_order_acquire) && a >= g_r[i].base && a < g_r[i].end) { recent[next++ & 7] = &g_r[i]; if (g_dirty_fast) hashed[h] = &g_r[i]; return &g_r[i]; }
+#endif
     return NULL;
 }
 static void dirty_fast_init(void) { const char *e = getenv("TOTK_DIRTY_FAST"); g_dirty_fast = !(e && !atoi(e)); if (!g_dirty_fast) LOG("TOTK_DIRTY_FAST=0: dirty checks walk every page, range lookups scan the list"); }
@@ -268,7 +304,18 @@ static void prep_write_ex(void *addr, size_t len, int rd) {   // rd: wait for pe
     uintptr_t a = (uintptr_t)addr, e = a + len;
     while (len && a < e) {
         range_t *r = find(a);
+#ifdef GAME_SPLR
+        if (!r) {
+            uintptr_t nxt = e;
+            int n = atomic_load(&g_nr);
+            for (int i = 0; i < n; i++) {
+                if (atomic_load_explicit(&g_r[i].live, memory_order_acquire) && g_r[i].base > a && g_r[i].base < nxt) nxt = g_r[i].base;
+            }
+            a = nxt; continue;
+        }
+#else
         if (!r) { a = (a + g_pg) & ~(g_pg - 1); continue; }
+#endif
         uintptr_t stop = e < r->end ? e : r->end;
         for (uintptr_t p = (a - r->base) >> g_shift, q = (stop - 1 - r->base) >> g_shift; p <= q; p++) {
             if (rd) rd_check(r, p, 1, dm_host_write_pc, 1, r->base + (p << g_shift));
