@@ -123,6 +123,24 @@ void runtime_gamepad_switch_right(void *source, int x, int y) {
     switch_left_feed(&rawRight, x, y, runtime_now_ns());
     refresh_gamepads();
 }
+/* The same stream also carries the buttons (bytes 3-5 of the 0x30 report, fed by gamepad_feedback.m;
+   ). GameController's button events can die while the game is up
+   (macOS 27.2, Bluetooth: the title screen takes them, in-game every one goes dead while the sticks above keep
+   working), so the raw bits are kept and OR-ed in once the two sources disagree - the stream shows a press while
+   GameController has been showing nothing for a while - and dropped again when GameController answers on its own
+   (main queue). While the two agree, as on a healthy controller, they change nothing. */
+static __weak GCController *rawButtonsController;
+static uint16_t rawButtons;
+static uint64_t rawButtonsAt, rawButtonsZeroSince;
+static int rawButtonsEngaged;
+void runtime_gamepad_switch_buttons(void *source, int buttons) {
+    GCController *controller = (__bridge GCController *)source;
+    if (rawButtonsController != controller) { rawButtonsEngaged = 0; rawButtonsZeroSince = 0; }
+    rawButtonsController = controller;
+    rawButtons = (uint16_t)buttons;
+    rawButtonsAt = runtime_now_ns();
+    refresh_gamepads();
+}
 /* A controller that goes away takes its HID stick fallback with it (games/odyssey). */
 static void gamepad_forget_raw(GCController *controller) {
     if (rawLeftController == controller) { rawLeftController = nil; rawLeft = (SwitchLeftFallback){0}; memset(rawLeftReach, 0, sizeof rawLeftReach); }
