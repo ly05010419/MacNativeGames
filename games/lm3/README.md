@@ -8,7 +8,7 @@ here never affect another game and nothing here reads `games/totk`.
 **It is playable**: title screen, menus, the intro movie and the game run with picture, sound, controller and saves,
 stable over long sessions (tested on an M3 Max with macOS 26.4). Known gaps are listed below.
 
-You must own the game: use your own game files and the `prod.keys` dumped from your own Switch. Nothing from the game
+You must own the game: use your own game files and your own keys file. Nothing from the game
 is in this repository; the generated folders (`extracted/`, `rewritten/`, `build/`, `work/`) are ignored by git.
 
 ## Inputs
@@ -25,7 +25,7 @@ Needs macOS 26 on Apple silicon, the Xcode command line tools and Python 3.14 ([
 **One command** (what MNG Launcher runs; every step in a copy of this folder in the work folder, nothing written here):
 
 ```sh
-python3.14 games/lm3/build.py "<base>.xci" -k prod.keys --update "<update 1.2.0>.nsp" [--work <folder>] [-o "<app>"]
+python3.14 games/lm3/build.py "<base>.xci" -k my-keys --update "<update 1.2.0>.nsp" [--work <folder>] [-o "<app>"]
 # from an NSP: add --firmware <unpacked firmware NCA folder> or --shared-fonts <fonts folder>
 ```
 
@@ -38,9 +38,9 @@ rebuild reuses every verified step of the same work folder.
 
 ```sh
 python3.14 -m venv .venv && .venv/bin/pip install -r requirements.txt   # requirements-dev.txt adds unicorn (verify-rewrites)
-make extract ROM="<base>.xci" UPDATE="<update 1.2.0>.nsp" KEYS=prod.keys   # code, RomFS, shared fonts (builds hactool)
+make extract ROM="<base>.xci" UPDATE="<update 1.2.0>.nsp" KEYS=my-keys   # code, RomFS, shared fonts (builds hactool)
 make rewrite                                                              # the four code modules for Apple silicon
-make app ROM="<base>.xci" KEYS=prod.keys                                  # Luigi's Mansion 3.app
+make app ROM="<base>.xci" KEYS=my-keys                                  # Luigi's Mansion 3.app
 open "Luigi's Mansion 3.app"
 ```
 

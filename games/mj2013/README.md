@@ -9,7 +9,7 @@ host of its own for what a libnx homebrew asks over IPC. No nxnative code is use
 The game is a libnx homebrew: an x86 emulator (Unicorn) running the original Windows game, drawing in software. There is
 no GPU work: the window shows the 1280x720 picture the game queues.
 
-**No game content is in this repository.** You need your own NSP of the game and your own `prod.keys`. The work folder
+**No game content is in this repository.** You need your own NSP of the game and your own keys file. The work folder
 holds game data: keep it outside the checkout and never share it.
 
 ## Status (22 November 2026, Mac, Apple M4)
@@ -32,7 +32,7 @@ holds game data: keep it outside the checkout and never share it.
 ```sh
 WORK=/absolute/path/outside/the/checkout/mj2013
 PY=/path/to/a/venv/bin/python            # capstone, lz4, cryptography
-make prepare WORK=$WORK PY=$PY GAME="/path/to/明星打雀三缺一.nsp" KEYS=/path/to/prod.keys   # extract, check, rewrite
+make prepare WORK=$WORK PY=$PY GAME="/path/to/明星打雀三缺一.nsp" KEYS=/path/to/my-keys   # extract, check, rewrite
 make runtime WORK=$WORK
 cd "$WORK" && TOTK_PROFILE_DIR=/tmp/mj2013-profile TOTK_INPUT_FILE=/tmp/mj2013-input.txt ./build/mj2013-native rewritten/v0 boot
 ```

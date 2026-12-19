@@ -10,7 +10,7 @@ through links.
 HUD, Chinese text), sound and music, keyboard and game controllers, saves. 60 fps as on the Switch. How it was done,
 what was found and what is still open: [CHANGELOG.md](CHANGELOG.md).
 
-You must own the game: use your own NSPs and the `prod.keys` dumped from your own Switch. Nothing from the game is in
+You must own the game: use your own NSPs and your own keys file. Nothing from the game is in
 this repository; the work folder (`EoW_build`) and `mods/` are ignored by git.
 
 ## One command, an app, or MNG Launcher
@@ -19,11 +19,11 @@ this repository; the work folder (`EoW_build`) and `mods/` are ignored by git.
 and packages **The Legend of Zelda Echoes of Wisdom.app**:
 
 ```sh
-python3.14 games/eow/build.py base.xci -k prod.keys --update update-1.1.0.nsp \
+python3.14 games/eow/build.py base.xci -k my-keys --update update-1.1.0.nsp \
   [--firmware <unpacked firmware> | --shared-fonts <fonts folder of an earlier build>] [--work <folder>] [-o <app>]
 ```
 
-The base may be the card image (XCI) or the NSP; the update needs key generation 17 in `prod.keys` (firmware 20 or
+The base may be the card image (XCI) or the NSP; the update needs key generation 17 in keys file (firmware 20 or
 newer). A card image whose system update partition lacks the fonts needs `--firmware` or `--shared-fonts`. The shaders
 are compiled with Xcode's Metal compiler (taken from `/Applications/Xcode.app` when `xcode-select` points at the command
 line tools). Every step logs to `<work>/logs/`; the app records its work folder. On an M4 MacBook Air a build that
@@ -51,8 +51,8 @@ From `games/eow`, with a Python environment made from `requirements.txt` plus `u
 python, `WORK=` the work folder (an APFS volume; about 25 GB):
 
 ```sh
-python scripts/extract_code.py "<update>.nsp" --keys prod.keys --output $WORK/extracted/v110/exefs
-python scripts/merge_romfs.py "<base>.nsp" "<update>.nsp" --keys prod.keys --output $WORK/extracted/v110/romfs
+python scripts/extract_code.py "<update>.nsp" --keys my-keys --output $WORK/extracted/v110/exefs
+python scripts/merge_romfs.py "<base>.nsp" "<update>.nsp" --keys my-keys --output $WORK/extracted/v110/romfs
 for m in sdk subsdk0 subsdk1 main; do
   DM_RULESET=native DM_PRIVATE_GATES=0 $PY third_party/d2r/patch_nso.py $WORK/extracted/v110/exefs/$m $WORK/rewritten/v110 $m
 done

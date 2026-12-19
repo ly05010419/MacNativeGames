@@ -23,7 +23,7 @@ Not yet: the Mac app, the iPhone / iPad app.
 
 ```
 WORK=/absolute/path/outside/the/checkout/w3
-python3 scripts/build_w3.py --work $WORK --base "<base>.nsp" --update "<4.04b update>.nsp" --keys prod.keys
+python3 scripts/build_w3.py --work $WORK --base "<base>.nsp" --update "<4.04b update>.nsp" --keys my-keys
 ```
 
 Your own NSPs and keys; the work folder holds game data and must not be shared. `make runtime WORK=$WORK` rebuilds the

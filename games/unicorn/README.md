@@ -33,7 +33,7 @@
 所有产物写进工作目录，本目录只读；App 先建成 `<名字>.app.partial`，完整后才替换旧的。
 
 ```sh
-python3 games/unicorn/build.py /absolute/path/base.nsp -k /absolute/path/prod.keys \
+python3 games/unicorn/build.py /absolute/path/base.nsp -k /absolute/path/my-keys \
   --update /absolute/path/update-1.05.nsp [--dlc dlc-1.nsp --dlc dlc-2.nsp] \
   [--firmware /path/to/unpacked-firmware | --shared-fonts <字体目录>] --work "$HOME/Games/Unicorn-build-1.05" -o "/Applications/Unicorn Overlord.app"
 ```
@@ -53,7 +53,7 @@ PY="$WORK/venv/bin/python"
 
 BASE="/absolute/path/base.nsp"
 UPDATE="/absolute/path/update-1.05.nsp"
-KEYS="/absolute/path/prod.keys"
+KEYS="/absolute/path/my-keys"
 export DM_ROOT="$WORK"
 
 "$PY" scripts/extract_exefs.py "$UPDATE" --update --keys "$KEYS" --output "$WORK/extracted/v262144/exefs"

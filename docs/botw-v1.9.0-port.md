@@ -18,7 +18,7 @@ NSP does not hold. Each DLC NSP (`01007EF00011F001`, `01007EF00011F002`) is opti
 pack that is left out is removed from the work folder, so the app holds the given packs only.
 
 ```sh
-python3.14 build_app.py ~/Games/botw-base.nsp -k ~/keys/prod.keys --update ~/Games/botw-1.9.0.nsp \
+python3.14 build_app.py ~/Games/botw-base.nsp -k ~/keys/my-keys --update ~/Games/botw-1.9.0.nsp \
     --dlc ~/Games/botw-dlc-1.nsp --dlc ~/Games/botw-dlc-2.nsp --firmware ~/Games/firmware
 ```
 

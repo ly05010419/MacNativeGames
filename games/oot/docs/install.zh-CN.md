@@ -16,7 +16,7 @@
 - 一个 `.nup` 文件；或者
 - 一个导出目录，里面有 `base/` 和 `updates/131072/`（各自带 `exefs/` 和 `romfs/`）。
 
-打包会按 `expected-v131072.json` 核对游戏代码和数据，别的版本会被拒绝。不需要 `prod.keys`：导出的文件已经解密。
+打包会按 `expected-v131072.json` 核对游戏代码和数据，别的版本会被拒绝。不需要 密钥文件：导出的文件已经解密。
 
 **系统字体**（可选）：导出的游戏里没有，也不需要你提供。不给 `--shared-fonts` 时，打包会在每台 Mac 上下载一次开源的 Noto 字体（SIL OFL 1.1，约 50 MB，按 SHA-256 核对）来用。如果以前用本仓库打包过《王国之泪》或《旷野之息》，也可以用它们留下的字体：`--shared-fonts "<…/TOTK_build/totk/extracted/firmware/shared-fonts>"`（或 `BotW_build/botw/...`）。第一次打包后工作目录会保留字体。
 

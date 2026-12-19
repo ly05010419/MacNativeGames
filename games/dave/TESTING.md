@@ -55,5 +55,5 @@ TOTK_CLOUD_SAVE_DIR=0 \
 4. 对应日志文件：`~/Library/Logs/MacNativeGames/Dave/`，或上面指定的测试日志目录。
 5. 若需要区分构建，App 的 `Contents/Resources/build-manifest.json` 记录了版本和源运行时 SHA-256。
 
-先人工检查日志是否含本机路径等信息，再选择要分享的部分。不要附上 `prod.keys`、
+先人工检查日志是否含本机路径等信息，再选择要分享的部分。不要附上 密钥文件、
 `title.keys`、NSP/XCI、字体、原始/重写模块、RomFS 或完整 App。

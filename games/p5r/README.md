@@ -22,7 +22,7 @@ battles, saving and loading over a longer session.
 
 ```
 WORK=/absolute/path/outside/the/checkout/p5r
-python3 scripts/build_p5r.py --work $WORK --base "<base 1.0.0>.nsp" --update "<1.0.2 update>.nsp" --keys prod.keys
+python3 scripts/build_p5r.py --work $WORK --base "<base 1.0.0>.nsp" --update "<1.0.2 update>.nsp" --keys my-keys
 ```
 
 Your own NSPs and keys; the work folder holds game data and must not be shared. `make runtime WORK=$WORK` rebuilds the
@@ -33,7 +33,7 @@ One command, as MNG Launcher runs it (the work folder's Python from `requirement
 `package_app.py`; the American release is told by the NSPs' tickets):
 
 ```
-python3 build.py "<base 1.0.0>.nsp" -k prod.keys --update "<1.0.2 update>.nsp" --work $WORK -o "<folder>/Persona 5 Royal.app"
+python3 build.py "<base 1.0.0>.nsp" -k my-keys --update "<1.0.2 update>.nsp" --work $WORK -o "<folder>/Persona 5 Royal.app"
 ```
 
 ## The Mac app

@@ -22,14 +22,14 @@ You are helping a player turn **their own** game dump into an app. Done right, t
 
 ## Rules
 
-- **Only the player's own files.** Never search the internet for, download, or ask anyone for game files, `prod.keys`, title keys or firmware. If something is missing, tell the player what to dump from their own Switch and stop.
-- **Never print, copy or paste key values.** Pass the path of `prod.keys` with `-k`; do not `cat` it.
+- **Only the player's own files.** Never search the internet for, download, or ask anyone for game files, keys file, title keys or firmware. If something is missing, tell the player what to dump from their own Switch and stop.
+- **Never print, copy or paste key values.** Pass the path of keys file with `-k`; do not `cat` it.
 - **Never weaken a check.** Do not edit `games/totk/assets/expected-*.json`, `build_app.py` or the Makefile to get past an error. A hash error means another version, an incomplete dump, or a fix that is already on a newer `main`. The error messages name the fix: read them.
 - The app the build makes contains the game. It is for this player only; do not upload it or offer to share it.
 - Speak the player's language. Find what you can yourself; ask only for what you cannot find (where the files are, which device).
 - Commands that need `sudo`, a password or a click in a macOS dialog: ask the player to run them (in Claude Code, typing `! <command>` runs it in this session).
 - **Folders (`docs/install.md` › Folders).** Keep the app and saves apart from the work folder: the work folder can be deleted and made again, the app and saves cannot. One work folder per game, outside the `MacNativeGames` checkout and outside the folder that holds the apps, on the app's APFS volume. Without `--work`, `build_app.py` and MNG Launcher both take the folder the app records, else `MacNativeGames-work/<game>` beside the apps folder (`build_app.default_work`): leave `--work` out unless the default disk lacks space.
-- **Use MNG Launcher when the player wants a window, and always for updates.** Reuse the installed official Launcher. A source-checkout player installs the official Launcher too (it is not made from the checkout). Open it with the files filled in: `open -a "MNG Launcher" "<base>" "<update>" "<prod.keys>"` (keys go to step 2, the rest to step 1); the player then presses **Build and Play**. Games already installed are listed at the top: **Update** needs no files and runs the fastest update that fits (`update_runtime.py --plan`: express, else fast; it asks for the files only when a full build is needed). Never start a full build for an installed game before that plan says so.
+- **Use MNG Launcher when the player wants a window, and always for updates.** Reuse the installed official Launcher. A source-checkout player installs the official Launcher too (it is not made from the checkout). Open it with the files filled in: `open -a "MNG Launcher" "<base>" "<update>" "<keys file>"` (keys go to step 2, the rest to step 1); the player then presses **Build and Play**. Games already installed are listed at the top: **Update** needs no files and runs the fastest update that fits (`update_runtime.py --plan`: express, else fast; it asks for the files only when a full build is needed). Never start a full build for an installed game before that plan says so.
 - **An existing install: check it first, and adapt it.** A player who built before 12 November 2026 (with `build_app.py` or the old `Build Game.command` window): walk them through `docs/install.md` › "Moving an older install to MNG Launcher". If the player already has the app, read `plutil -extract MNGWorkFolder raw "<the app>/Contents/Info.plist"` (and `MNGBuildPython`) before building or updating, and use that folder and that Python. If the key is missing (an app from before 31 October 2026), names a folder that is gone, or names one inside the apps folder (an update before 11 November 2026 without `--work` made one there), choose the work folder as above, `mv` the old one there when it holds the build, and run `update_runtime.py "<the app>" --work "<that folder>"` once: the app records it from then on. Tell the player what you moved.
 
 ## 1. Check the Mac (about 2 minutes)
@@ -58,10 +58,10 @@ iPhone / iPad builds also need: full **Xcode 26+** with the iOS platform (XcodeG
 
 ## 2. Find and identify the player's files
 
-Ask where they are, or look for names only (never open `prod.keys`):
+Ask where they are, or look for names only (never open keys file):
 
 ```sh
-find ~ /Volumes -maxdepth 5 \( -iname '*.xci' -o -iname '*.nsp' -o -iname '*.nsz' -o -iname 'prod.keys' \) 2>/dev/null
+find ~ /Volumes -maxdepth 5 \( -iname '*.xci' -o -iname '*.nsp' -o -iname '*.nsz' \) 2>/dev/null
 ```
 
 The title ID is usually in the file name in brackets. The build decides by the file's content, not its name, and says when a file is on the wrong option.
@@ -80,7 +80,7 @@ What is supported:
 - A compressed base game (NSZ / XCZ) is not accepted: decompress it with the player's own `nsz -D` first.
 
 Other things the build needs:
-- **`prod.keys`** from the same console as the game files. A keys file older than the update cannot open it.
+- **Your keys file**, the one that goes with the game files. A keys file older than the update cannot open it.
 - **System fonts** when the base is an **NSP**, and always for **Breath of the Wild**: `--firmware <folder of .nca files>` (the player's own firmware dump, unzipped), or `--shared-fonts <folder>` with the six `.bfttf` files an earlier Tears of the Kingdom build extracted (`<work folder>/totk/extracted/firmware/shared-fonts` (by default `~/MacNativeGames-work/totk/…`)). A Tears of the Kingdom XCI carries them itself.
 - **Disk:** the work folder is `MacNativeGames-work/<game>` beside the apps folder by default (or the one the app records). Free space needed: about 25 GB for a fresh Mac build, 40 GB with an update; for iPhone / iPad 45 GB, 60 GB with an update. Keep the work folder and the app on the **same APFS volume** (the 17 GB of game data is cloned, not copied). If the game files are on an exFAT / FAT disk or a full one, add `--work <folder on an APFS disk>` and put `-o` on that disk too.
 
@@ -93,10 +93,10 @@ Other things the build needs:
 ```sh
 python3 tools/mng.py migrate [--apply]                        # first: is this Mac migrated? --apply finishes it
 python3 tools/mng.py status                                   # the games on this Mac and the update each needs
-python3 tools/mng.py check "<base>" "<update>" --keys "<prod.keys>"   # what the files are, what the Mac still needs
-python3 tools/mng.py build "<base>" "<update>" --keys "<prod.keys>"   # build (or update) that game
+python3 tools/mng.py check "<base>" "<update>" --keys "<keys file>"   # what the files are, what the Mac still needs
+python3 tools/mng.py build "<base>" "<update>" --keys "<keys file>"   # build (or update) that game
 python3 tools/mng.py update totk                              # an installed game, no files: express, else fast
-python3 tools/mng.py open "<base>" "<prod.keys>"              # or let the player press the button in MNG Launcher
+python3 tools/mng.py open "<base>" "<keys file>"              # or let the player press the button in MNG Launcher
 ```
 
 Add `--firmware`-type inputs as more files (a firmware or shared-fonts folder is recognised like in the window). `--json` prints what the window reads. The `build_app.py` commands below are what `mng` runs; use them directly only for what `mng` does not do (iPhone / iPad, `--mod`, `--vr`, other options).
@@ -105,16 +105,16 @@ Run from the repository folder. Quote every path (file names often contain space
 
 ```sh
 # Tears of the Kingdom 1.4.3, Mac, from an XCI
-python3.14 build_app.py "<base 1.0.0.xci>" -k "<prod.keys>" --update "<1.4.3 update.nsp>" -o "/Applications/Tears of the Kingdom.app"
+python3.14 build_app.py "<base 1.0.0.xci>" -k "<keys file>" --update "<1.4.3 update.nsp>" -o "/Applications/Tears of the Kingdom.app"
 
 # from an NSP base: add the fonts
-python3.14 build_app.py "<base 1.0.0.nsp>" -k "<prod.keys>" --update "<1.4.3 update.nsp>" --firmware "<firmware folder>" -o "/Applications/Tears of the Kingdom.app"
+python3.14 build_app.py "<base 1.0.0.nsp>" -k "<keys file>" --update "<1.4.3 update.nsp>" --firmware "<firmware folder>" -o "/Applications/Tears of the Kingdom.app"
 
 # Breath of the Wild 1.6.0 card image
-python3.14 build_app.py "<botw 1.6.0.xci>" -k "<prod.keys>" --shared-fonts "<…/MacNativeGames-work/totk/totk/extracted/firmware/shared-fonts>" -o "/Applications/Breath of the Wild.app"
+python3.14 build_app.py "<botw 1.6.0.xci>" -k "<keys file>" --shared-fonts "<…/MacNativeGames-work/totk/totk/extracted/firmware/shared-fonts>" -o "/Applications/Breath of the Wild.app"
 
 # Breath of the Wild 1.9.0 from NSPs
-python3.14 build_app.py "<botw base.nsp>" -k "<prod.keys>" --update "<1.9.0 update.nsp>" --dlc "<dlc 1.nsp>" --dlc "<dlc 2.nsp>" --firmware "<firmware folder>" -o "/Applications/Breath of the Wild.app"
+python3.14 build_app.py "<botw base.nsp>" -k "<keys file>" --update "<1.9.0 update.nsp>" --dlc "<dlc 1.nsp>" --dlc "<dlc 2.nsp>" --firmware "<firmware folder>" -o "/Applications/Breath of the Wild.app"
 
 # iPhone / iPad: the same command plus these, and an .ipa output
   --platform ios --ios-game-data documents -o "<folder>/Tears of the Kingdom.ipa"

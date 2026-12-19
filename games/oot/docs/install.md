@@ -16,7 +16,7 @@ Contents: [What you need](#what-you-need) · [Build the app](#build-the-app) · 
 - a `.nup` file, or
 - a dump folder holding `base/` and `updates/131072/` (each with `exefs/` and `romfs/`).
 
-The build checks the code and the game data against `expected-v131072.json`; another version is refused. No `prod.keys` is needed: the dump holds the decrypted files.
+The build checks the code and the game data against `expected-v131072.json`; another version is refused. No keys file is needed: the dump holds the decrypted files.
 
 **System fonts** (optional): a dump holds none, and you do not need any. Without `--shared-fonts` the build downloads open-source Noto fonts (SIL OFL 1.1, about 50 MB, pinned by SHA-256) once per Mac and uses them. If a Tears of the Kingdom or Breath of the Wild build of this repository left its fonts, you can give that folder instead: `--shared-fonts "<…/TOTK_build/totk/extracted/firmware/shared-fonts>"` (or `BotW_build/botw/...`). The work folder keeps the fonts of the first build.
 

@@ -54,7 +54,7 @@ python3 -I -m venv .venv
 
 # 替换为你自己导出的文件路径，不把密钥内容写在命令中。
 GAME="/path/to/Dave the Diver.nsp"
-KEYS="/path/to/prod.keys"
+KEYS="/path/to/my-keys"
 FIRMWARE="/path/to/unpacked-firmware"
 PY="$PWD/.venv/bin/python"
 

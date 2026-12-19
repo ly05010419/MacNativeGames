@@ -12,7 +12,7 @@ presented (`nvnQueuePresentTexture` at 0.2 s), the title flow runs with input, a
 being driven into gameplay. The full log of what was found, done and broken on the way:
 [CHANGELOG.md](CHANGELOG.md).
 
-You must own the game: use your own card image and the `prod.keys` dumped from your own Switch. Nothing from
+You must own the game: use your own card image and your own keys file. Nothing from
 the game is in this repository; `AC_build/` (the work folder) is ignored by git.
 
 ## Inputs
@@ -28,7 +28,7 @@ One command (what MNG Launcher runs; every step below, in order, in the work fol
 output is already there):
 
 ```sh
-python3 games/alc/build.py "<card>.xci" -k prod.keys [--update "<1.0.1 update>.nsp"] \
+python3 games/alc/build.py "<card>.xci" -k my-keys [--update "<1.0.1 update>.nsp"] \
     [--firmware <NCA folder> | --shared-fonts <fonts folder>] --work <work folder> -o "<folder>/Astral Chain.app"
 ```
 
@@ -37,11 +37,11 @@ By hand, from `games/alc`, with a Python environment made from `requirements.txt
 (`T="--title 01007300020FA000 --update-title 01007300020FA800"`):
 
 ```sh
-python scripts/extract_exefs.py "<card>.xci" --keys prod.keys $T --update --output AC_build/extracted/v101/exefs
-python scripts/extract_exefs.py "<card>.xci" --keys prod.keys $T --output AC_build/extracted/v100/exefs
-python scripts/extract_romfs.py --keys prod.keys $T --manifest AC_build/extracted/v100/extraction-manifest.json --output AC_build/extracted/v100/romfs
-python scripts/merge_romfs.py "<card>.xci" [<update>.nsp] --keys prod.keys $T --base-romfs AC_build/extracted/v100/romfs/romfs.bin --output AC_build/extracted/v101/romfs
-python scripts/extract_shared_fonts.py --keys prod.keys --xci "<card>.xci" --output AC_build/extracted/firmware/shared-fonts
+python scripts/extract_exefs.py "<card>.xci" --keys my-keys $T --update --output AC_build/extracted/v101/exefs
+python scripts/extract_exefs.py "<card>.xci" --keys my-keys $T --output AC_build/extracted/v100/exefs
+python scripts/extract_romfs.py --keys my-keys $T --manifest AC_build/extracted/v100/extraction-manifest.json --output AC_build/extracted/v100/romfs
+python scripts/merge_romfs.py "<card>.xci" [<update>.nsp] --keys my-keys $T --base-romfs AC_build/extracted/v100/romfs/romfs.bin --output AC_build/extracted/v101/romfs
+python scripts/extract_shared_fonts.py --keys my-keys --xci "<card>.xci" --output AC_build/extracted/firmware/shared-fonts
 make rewrite            # sdk and main for Apple silicon (AC_build/rewritten/v101)
 make prepare            # tables, RomFS index, fonts config
 make patches            # the 60 fps and 1080p exefs patches (mods/1.0.1) as checked tables

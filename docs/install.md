@@ -15,7 +15,7 @@ Ground rules: use only files from your own Switch and your own game. Nothing is 
 **A Mac** with Apple silicon and **macOS 26** or later (the graphics use Metal 4). 16 GB of memory or more is recommended.
 On macOS 15, use the community fork by [1918662410-ship-it](https://github.com/1918662410-ship-it/MacNativeGames), which adds a Metal 3 backend (not tested here).
 
-**Your game files**, dumped from your own Switch. The title ID is usually in the file name in brackets; the build reads the file itself, never its name.
+**Your game files**, your own. The title ID is usually in the file name in brackets; the build reads the file itself, never its name.
 
 | Title ID | What | On the command line |
 |---|---|---|
@@ -29,7 +29,7 @@ On macOS 15, use the community fork by [1918662410-ship-it](https://github.com/1
 - The base game must be uncompressed. Decompress an NSZ or XCZ base first (`nsz -D`).
 - A card image that also holds its own update is fine; the version still comes from `--update`.
 
-**`prod.keys`** from the same Switch as the game files. A keys file older than the update cannot open it.
+**Your keys file**, the one that goes with the game files. A keys file older than the update cannot open it.
 
 **System fonts**, needed when the base game is an **NSP** and always for **Breath of the Wild**. Give one of:
 - `--firmware <folder>`: your firmware dump as a folder of `.nca` files (unzip it first), or an installed firmware `registered` folder.
@@ -62,7 +62,7 @@ MNG Launcher is only downloaded: its code is not in this repository (from 20 Nov
 repository of its own). A source checkout uses the downloaded Launcher for its window, and `tools/mng.py` (below) for
 the same jobs in a terminal.
 
-- **Games** (the first page, no bar on top): one card per game. A built game shows its own app's picture; click it for a big green **Start game** (top right), its update, one button named after the fastest one that fits: **Express update** or **Fast update** (no game files), or **Full build** (the build steps with its game files); and its pages, which open under the buttons. A game not built yet shows a plus: click it for the build steps, step 1 drop the game files, step 2 choose your `prod.keys`, step 3 **Build and Play**, with the progress the whole way. Opened as `open -a "MNG Launcher" "<game file>" "<update>" "<prod.keys>"`, the build steps open with steps 1 and 2 filled in.
+- **Games** (the first page, no bar on top): one card per game. A built game shows its own app's picture; click it for a big green **Start game** (top right), its update, one button named after the fastest one that fits: **Express update** or **Fast update** (no game files), or **Full build** (the build steps with its game files); and its pages, which open under the buttons. A game not built yet shows a plus: click it for the build steps, step 1 drop the game files, step 2 choose your keys file, step 3 **Build and Play**, with the progress the whole way. Opened as `open -a "MNG Launcher" "<game file>" "<update>" "<keys file>"`, the build steps open with steps 1 and 2 filled in.
 - A built game's pages, under its card: **Settings** (how Tears of the Kingdom 1.4.3 and Breath of the Wild 1.9.0 start, the same as the game's settings panel: each shows your setting, or the game's default by name; **Start game** starts with them), **Mods** (your own mods, checked against your app and applied with the repository's installer; none ship), **Controls** (the controller layout, button icons, a key test), **Storage** (the work folder: size and clean; the shader cache: where it is and its size; sizes are measured when you press **Measure space used**, and the last ones show until then), **Saves** (backups and restore). The old window (`Build Game.command`) is gone; these pages replaced it. Details: [builder-app.md](builder-app.md) and, for those changing the code, [builder.md](builder.md).
 
 ### With an AI or a terminal: `tools/mng.py`
@@ -76,11 +76,11 @@ Any `python3` starts it (it runs with MNG Launcher's own Python, else a Python 3
 |---|---|
 | `python3 tools/mng.py migrate` | is this Mac migrated? (`--apply` does what is left; see [Moving an older install](#moving-an-older-install-to-mng-launcher)) |
 | `python3 tools/mng.py status` | the games on this Mac and the update each needs |
-| `python3 tools/mng.py check "<base>" "<update>" --keys "<prod.keys>"` | what the files are, the build they make, what this Mac still needs |
-| `python3 tools/mng.py build "<base>" "<update>" --keys "<prod.keys>"` | build that game (or update it, when it is installed and the version is the same) |
+| `python3 tools/mng.py check "<base>" "<update>" --keys "<keys file>"` | what the files are, the build they make, what this Mac still needs |
+| `python3 tools/mng.py build "<base>" "<update>" --keys "<keys file>"` | build that game (or update it, when it is installed and the version is the same) |
 | `python3 tools/mng.py update totk` | update an installed game without files (`botw`, `oot`, a name or the app's path work too) |
 | `python3 tools/mng.py page <settings\|mods\|controls\|storage\|saves> <action> --game totk` | what the window's pages do |
-| `python3 tools/mng.py open "<files>" "<prod.keys>"` | open MNG Launcher with them filled in (only on a migrated Mac) |
+| `python3 tools/mng.py open "<files>" "<keys file>"` | open MNG Launcher with them filled in (only on a migrated Mac) |
 
 It prints each stage, step and log line, the progress once a minute and the end (`--json`: what the window reads). For what `mng` does not do (iPhone and iPad, `--mod`, `--vr`) use the `build_app.py` commands under [Build the app](#build-the-app).
 
@@ -116,10 +116,10 @@ Optional, if the full Xcode app is installed: `xcodebuild -downloadComponent Met
 
 ```sh
 # Tears of the Kingdom 1.4.3 from an XCI
-python3.14 build_app.py "<base 1.0.0.xci>" -k "<prod.keys>" --update "<1.4.3 update.nsp>" -o "/Applications/Tears of the Kingdom.app"
+python3.14 build_app.py "<base 1.0.0.xci>" -k "<keys file>" --update "<1.4.3 update.nsp>" -o "/Applications/Tears of the Kingdom.app"
 
 # Tears of the Kingdom 1.4.3 from an NSP: also give the fonts
-python3.14 build_app.py "<base 1.0.0.nsp>" -k "<prod.keys>" --update "<1.4.3 update.nsp>" --firmware "<firmware folder>" -o "/Applications/Tears of the Kingdom.app"
+python3.14 build_app.py "<base 1.0.0.nsp>" -k "<keys file>" --update "<1.4.3 update.nsp>" --firmware "<firmware folder>" -o "/Applications/Tears of the Kingdom.app"
 ```
 
 If `/Applications` is on another volume than the work folder, choose a folder on the work folder's volume instead.
@@ -158,10 +158,10 @@ The same script builds Breath of the Wild. It always needs fonts (see [What you 
 
 ```sh
 # 1.6.0 from the card image (base + update + DLC in one XCI)
-python3.14 build_app.py "<botw 1.6.0.xci>" -k "<prod.keys>" --shared-fonts "<…/MacNativeGames-work/totk/totk/extracted/firmware/shared-fonts>" -o "/Applications/Breath of the Wild.app"
+python3.14 build_app.py "<botw 1.6.0.xci>" -k "<keys file>" --shared-fonts "<…/MacNativeGames-work/totk/totk/extracted/firmware/shared-fonts>" -o "/Applications/Breath of the Wild.app"
 
 # 1.9.0 (or 1.6.0) from NSPs: base + update, each DLC pack optional
-python3.14 build_app.py "<botw base.nsp>" -k "<prod.keys>" --update "<1.9.0 update.nsp>" --dlc "<dlc 1.nsp>" --dlc "<dlc 2.nsp>" --firmware "<firmware folder>" -o "/Applications/Breath of the Wild.app"
+python3.14 build_app.py "<botw base.nsp>" -k "<keys file>" --update "<1.9.0 update.nsp>" --dlc "<dlc 1.nsp>" --dlc "<dlc 2.nsp>" --firmware "<firmware folder>" -o "/Applications/Breath of the Wild.app"
 ```
 
 With a separate update the app holds only the DLC packs you give with `--dlc`. A card image brings its own DLC: leave out `--dlc` then.
@@ -177,7 +177,7 @@ With a separate update the app holds only the DLC packs you give with `--dlc`. A
 **1. Build an IPA.** Use the Mac command above, add `--platform ios --ios-game-data documents`, and give `-o` an `.ipa` file:
 
 ```sh
-python3.14 build_app.py "<base 1.0.0.xci>" -k "<prod.keys>" --update "<1.4.3 update.nsp>" --platform ios --ios-game-data documents -o "<folder>/Tears of the Kingdom.ipa"
+python3.14 build_app.py "<base 1.0.0.xci>" -k "<keys file>" --update "<1.4.3 update.nsp>" --platform ios --ios-game-data documents -o "<folder>/Tears of the Kingdom.ipa"
 ```
 
 The first iOS build also downloads and compiles device libraries. `--ios-game-data documents` leaves the 17 GB game image out of the IPA, so later installs take minutes.
@@ -208,7 +208,7 @@ Two limits:
 Tears of the Kingdom only, windowed 16:9 play with a controller. Install the visionOS platform in Xcode › Settings › Components, pair the headset with Xcode and turn on Developer Mode, then:
 
 ```sh
-python3.14 build_app.py "<base 1.0.0.xci>" -k "<prod.keys>" --platform visionos --ios-game-data documents -o "<folder>/TOTK-Vision.app"
+python3.14 build_app.py "<base 1.0.0.xci>" -k "<keys file>" --platform visionos --ios-game-data documents -o "<folder>/TOTK-Vision.app"
 python3.14 games/totk/ios/tools/install_device.py "<folder>/TOTK-Vision.app" --device "<Vision Pro name>" --game-data "<work folder>/totk/extracted/v0/romfs/romfs.bin"
 ```
 
@@ -270,7 +270,7 @@ For players who built a game before 12 November 2026 with `build_app.py` or the 
 7. **What the old window kept is still there**, and the pages read it in place: mods (`<game data>/mod-library`, the **Mods** page; press **Apply mods** once if it says they no longer fit), controller choices (**Controls**), start options (**Settings**), save backups (`~/Documents/MacNativeGames-Backups`, **Saves**; each game's now in a folder of its own there, named as its app, and older ones move into it when the page opens). Only the old window's remembered file paths (`Builder/settings.json`) are no longer read: drop the files again when a full build needs them.
 8. **Optional clean-up.** Homebrew packages installed only for this project can go (`brew uninstall opus libvpx dav1d ffmpeg llvm xcodegen cmake ninja`, if nothing else of yours uses them). A Dock or desktop shortcut made while an app had no icon can stay blank: delete it and make it again.
 
-An AI helping you can do all of this: the install-zelda skill reads each app's `MNGWorkFolder`, runs `update_runtime.py "<app>" --plan` and opens the Launcher with `open -a "MNG Launcher" "<files>" "<prod.keys>"`.
+An AI helping you can do all of this: the install-zelda skill reads each app's `MNGWorkFolder`, runs `update_runtime.py "<app>" --plan` and opens the Launcher with `open -a "MNG Launcher" "<files>" "<keys file>"`.
 
 ## Folders
 

@@ -7,7 +7,7 @@ and NVN rebuilt on Metal 4 (`third_party/d2r_gfx`). No nxnative code is used (`g
 Where each part comes from: [third_party/COPIES.md](third_party/COPIES.md). What was found and done, and how each step
 was checked: [CHANGELOG.md](CHANGELOG.md).
 
-**No game content is in this repository.** You need your own dump of the game, its 4.0.1 update, your own `prod.keys`
+**No game content is in this repository.** You need your own dump of the game, its 4.0.1 update, your own keys file
 and your own Switch firmware (the system fonts and the Mii parts come from it). The work folder holds game data: never
 commit or share it.
 
@@ -17,7 +17,7 @@ commit or share it.
 and packages **Mario Kart 8 Deluxe.app**:
 
 ```sh
-python3.14 games/mk8dx/build.py "<base v0>.nsp" -k prod.keys --update "<4.0.1 update>.nsp" --firmware <firmware NCA folder> \
+python3.14 games/mk8dx/build.py "<base v0>.nsp" -k my-keys --update "<4.0.1 update>.nsp" --firmware <firmware NCA folder> \
   [--dlc "<Booster Course Pass>.nsp" ...] [--shared-fonts <fonts folder of an earlier build>] [--work <folder>] [-o <app>]
 ```
 
@@ -39,7 +39,7 @@ the precompiled Metal libraries, all checked before packaging. It is signed ad h
 `org.macnativegames.mk8dx` as the designated requirement. The player's data is in
 `~/Library/Application Support/MacNativeGames/MK8DX` (`profile/` saves, `shader-cache/`, `last-run.log`;
 `MK8DX_DATA_DIR=<folder>` uses another one). MNG Launcher builds it from the dropped files (the base, the update, the
-Booster Course Pass, the firmware folder and `prod.keys`) and updates it without them: `update_runtime.py "<app>"` is
+Booster Course Pass, the firmware folder and keys file) and updates it without them: `update_runtime.py "<app>"` is
 the express update (`build.py --update-app`: the runtime again, the app packed again; the game files, the seed and the
 libraries are reused while the work folder checks out). Its card has the Controls, Storage and Saves pages.
 
@@ -70,7 +70,7 @@ libraries are reused while the work folder checks out). Its card has the Control
 WORK=/absolute/path/outside/the/checkout/mk8dx
 PY=/path/to/a/venv/bin/python      # capstone, cryptography, lz4
 "$PY" scripts/build_mk8dx.py --work "$WORK" --extracted <folder with ExeFS/ and RomFS.img of base + 4.0.1> \
-    --keys prod.keys --firmware <your firmware NCA folder> [--aoc <the Booster Course Pass's RomFS image or files>]
+    --keys my-keys --firmware <your firmware NCA folder> [--aoc <the Booster Course Pass's RomFS image or files>]
 ```
 
 or step by step: `scripts/index_romfs_image.py`, `scripts/extract_mii_model.py`, `third_party/d2r/patch_nso.py` on

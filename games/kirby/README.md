@@ -2,22 +2,22 @@
 
 Kirby and the Forgotten Land (**1.0.0**) running natively on Apple silicon Macs, built from **your own copy** of the game. The game's ARM64 code runs directly on Apple Silicon CPU via ahead-of-time binary rewriting; graphics run via NVN rebuilt on Metal, with game GPU shaders translated and precompiled.
 
-**No game content is in this repository, and none will ever be.** You need a legal dump of your own cartridge or download, and keys from your own Switch.
+**No game content is in this repository, and none will ever be.** You need a legal dump of your own cartridge or download, and your own keys file.
 
 ## Build
 
-**MNG Launcher** builds it too (since 2026-12-01): drop the game file, `prod.keys` and, for an NSP, a firmware or
+**MNG Launcher** builds it too (since 2026-12-01): drop the game file, keys file and, for an NSP, a firmware or
 shared-fonts folder. It runs `games/kirby/build.py`, which runs `scripts/build_kirby.py` with the Launcher's work folder
 and app, and records the work folder in the app (`MNGWorkFolder`) so a rebuild reuses it. The app's bundle ID is
 `org.macnativegames.kirby` (until 2026-12-01 `local.projectidea.kirby`).
 
 You need an Apple silicon Mac with macOS 26 or later, the Xcode command line tools, [Python 3.14](https://www.python.org/downloads/macos/) (opus and libvpx come with the build, pinned; no Homebrew),
-your base game 1.0.0 (`01004D300C5AE000`, NSP or XCI) and `prod.keys` from your own Switch. An NSP carries no system
+your base game 1.0.0 (`01004D300C5AE000`, NSP or XCI) and your own keys file. An NSP carries no system
 fonts: add `--firmware <unpacked firmware NCA folder>` or `--shared-fonts <a font folder from an earlier build>` (an
 XCI's system update partition holds them). From the repository folder:
 
 ```bash
-python3.14 games/kirby/scripts/build_kirby.py --game ~/Games/kirby.nsp --keys ~/keys/prod.keys --firmware ~/Games/firmware
+python3.14 games/kirby/scripts/build_kirby.py --game ~/Games/kirby.nsp --keys ~/keys/my-keys --firmware ~/Games/firmware
 ```
 
 The app is `Kirby.app` next to the game file (`--out` to choose another path); everything in between is in `Kirby_build`

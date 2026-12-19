@@ -4,7 +4,7 @@ Octopath Traveler 0 running natively on Apple silicon Macs, the way `games/totk`
 
 This folder started as a copy of `games/by3` (Bayonetta 3), itself a copy of `games/totk`, and keeps its own copies of everything it builds and runs with (`runtime/`, `third_party/d2r`, `third_party/d2r_gfx`, `prebuilt/`, `scripts/`, and the shader translator's source in `tools/totk_xlate`, which carries two patches more than TotK's). Nothing here reads another game's folder; [third_party/COPIES.md](third_party/COPIES.md) says where each copy came from. How the port was done and what was found on the way: [CHANGELOG.md](CHANGELOG.md).
 
-You must own the game: use your own card image or NSPs and the `prod.keys` dumped from your own Switch. Nothing from the game is in this repository; `OT0_build/` (the work folder) and `mods/` are ignored by git.
+You must own the game: use your own card image or NSPs and your own keys file. Nothing from the game is in this repository; `OT0_build/` (the work folder) and `mods/` are ignored by git.
 
 ## Status (27 October 2026)
 
@@ -37,7 +37,7 @@ The app's "Frame rate" setting (up to 120, 60 or 30; 120 by default) sets the en
 
 ## Build
 
-**MNG Launcher** builds it too (since 2026-12-01): drop the base game, the 1.0.3, 1.0.4 or 1.0.5 update and `prod.keys`
+**MNG Launcher** builds it too (since 2026-12-01): drop the base game, the 1.0.3, 1.0.4 or 1.0.5 update and keys file
 (no fonts: the game reads none). It runs `games/ot0/build.py`, which runs `scripts/build_ot0.py` with the Launcher's work
 folder and puts the new app in place of the old one once it is complete; the app records the work folder
 (`MNGWorkFolder`), so a rebuild reuses it, and is signed with its bundle ID as its designated requirement.
@@ -46,7 +46,7 @@ You need Xcode's Command Line Tools and Python 3.14 ([python.org](https://www.py
 
 ```sh
 cd games/ot0
-python3.14 scripts/build_ot0.py --game "<card image>.xci" --update "<1.0.3, 1.0.4 or 1.0.5 update>.nsp" -k "<prod.keys>"
+python3.14 scripts/build_ot0.py --game "<card image>.xci" --update "<1.0.3, 1.0.4 or 1.0.5 update>.nsp" -k "<keys file>"
 ```
 
 It makes the Python environment, extracts the update's code and tells the version by its hashes, merges and verifies the RomFS, rewrites the three modules and checks them against the pinned hashes, builds the runtime and puts `Octopath Traveler 0.app` next to the game file (`--out` chooses another folder). A second run reuses every finished step, and the logs are in `OT0_build/logs`. The first build needs internet access (Python packages and SPIRV-Cross) and about 10 GB free; the work folder's path must not contain `:`, `$` or `"`, which `make` cannot handle (`--work` chooses another; a space is fine since 2026-12-01: `make` gets a link without one, `tools/port_app/make_path.py`), and the app must go on an APFS or Mac OS Extended volume, not an exFAT card. One app holds one version: building the other update into the same folder replaces it, so give that build another `--out` to keep both.
@@ -56,8 +56,8 @@ It makes the Python environment, extracts the update's code and tells the versio
 For working on the port, the same steps run one by one from `games/ot0`, with the Python environment the build made (`PY=OT0_build/venv/bin/python`). `extract_code.py` prints the version it found (`v103`, `v104` or `v105`); `V` below is that version.
 
 ```sh
-$PY scripts/extract_code.py "<update>.nsp" --keys prod.keys --work OT0_build
-$PY scripts/merge_romfs.py "<base>.xci" "<update>.nsp" --keys prod.keys --work OT0_build
+$PY scripts/extract_code.py "<update>.nsp" --keys my-keys --work OT0_build
+$PY scripts/merge_romfs.py "<base>.xci" "<update>.nsp" --keys my-keys --work OT0_build
 for m in sdk subsdk0 main; do
   DM_RULESET=native DM_PRIVATE_GATES=0 $PY third_party/d2r/patch_nso.py OT0_build/extracted/$V/exefs/$m OT0_build/rewritten/$V $m
 done

@@ -9,7 +9,7 @@ findings. Where each part comes from: [third_party/COPIES.md](third_party/COPIES
 each step was checked: [CHANGELOG.md](CHANGELOG.md).
 
 **No game content is in this repository.** You need your own base game NSP, its 1.4.1 update NSP, your add-on NSPs if
-you own them, and your own `prod.keys`. The work folder holds game data: never commit or share it.
+you own them, and your own keys file. The work folder holds game data: never commit or share it.
 
 ## Status (22 November 2026, Mac)
 
@@ -31,7 +31,7 @@ you own them, and your own `prod.keys`. The work folder holds game data: never c
 ```sh
 WORK=/absolute/path/outside/the/checkout/aocx
 PY=/path/to/a/venv/bin/python      # capstone, cryptography, lz4
-"$PY" scripts/build_aocx.py --work "$WORK" --base "<base 1.0.0>.nsp" --update "<1.4.1 update>.nsp" --keys prod.keys \
+"$PY" scripts/build_aocx.py --work "$WORK" --base "<base 1.0.0>.nsp" --update "<1.4.1 update>.nsp" --keys my-keys \
     --dlc "<folder of your add-on NSPs>"
 ```
 

@@ -23,7 +23,7 @@ named by hash and subject. Game data, keys and saves are never committed (see th
 
 ### 2026-10-25: stage 0, feasibility
 
-Input: the base game card image `010093801237C000` v0 (1.0.0, 4.4 GB XCI), `prod.keys` from the same Switch. The card
+Input: the base game card image `010093801237C000` v0 (1.0.0, 4.4 GB XCI), your keys file. The card
 holds four NCAs (Program, Control, Legal, Meta), all of the base title: no update, no sparse sections.
 
 Findings, each read from the dump:
@@ -401,7 +401,7 @@ not Apple's WWDR G3 intermediate (only the expired 2023 one), so `find-identity 
 (`build_ipa.py --simulator`) stops at MetalFX, which the Simulator SDK does not have; not pursued.
 
 **Verified.** Mac: `make probe` passes after the loader change; `python3.14 -m unittest discover -s tests` passes. The app's executable has `__TOTKX` r-x and
-`__TOTK{main,subsdk0,sdk}W` rw. `build.py <xci> -k prod.keys --platform ios` reuses the verified steps and writes a
+`__TOTK{main,subsdk0,sdk}W` rw. `build.py <xci> -k my-keys --platform ios` reuses the verified steps and writes a
 4.2 GB IPA in 25 s. On the iPhone (free personal team, signed for 7 days): `mapped embedded main at 0x300400000
 size=1922859008`, guest alias region 16 GiB, the RomFS hashed once (9,654 files), 1,141 shader files imported. The title
 movie runs at 60 fps (frame time p50 16.67 ms, p95 16.9 ms, no dropped frames over 1,800 frames; GPU 1.2 ms per frame),
