@@ -27,7 +27,7 @@ python3 build_app.py "/path/to/Splatoon Raiders [0400380020056000][v65536].nup" 
     -o "$HOME/Applications/Splatoon Raiders.app"
 ```
 
-A dump folder (`base/`, `updates/65536/`) is accepted too. No `prod.keys` and no firmware are needed: a `.nup` holds the
+A dump folder (`base/`, `updates/65536/`) is accepted too. No keys file and no firmware are needed: a `.nup` holds the
 decrypted ExeFS and RomFS. A full Xcode installation is optional.
 
 `build_app.py` reads the title from the package table (`tools/nup_title.py`), then:
