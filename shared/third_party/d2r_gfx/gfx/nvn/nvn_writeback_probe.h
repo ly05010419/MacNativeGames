@@ -163,6 +163,119 @@ int mtl_probe_writeback(void) {
     return checked;
 }
 #else
+#ifdef NVN_PROBE_TEXTURE_COPY
+/* A GPU copy into a mapped download texture must reach CPU memory after its
+   fence, including the render-based scaling/format-conversion paths. */
+static int probe_texture_copy_writeback(void) {
+    int checked = 0, saved_small = wb_fence_small_on();
+    dm_gfx_set_flag("wb_fence_small", 1);
+    for (int scenario = 0; scenario < 4; scenario++) {
+        unsigned side = scenario == 1 ? 32 : 64;
+        tex_t src = {.serial = 0xffffef00 + scenario * 2, .d = {.width = side, .height = side, .depth = 1,
+            .levels = 1, .target = 1, .format = scenario == 2 ? NVN_FORMAT_RGBA8 : NVN_FORMAT_RGBA16F,
+            .flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE, .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
+        tex_t dst = {.serial = src.serial + 1, .d = {.width = 64, .height = 64, .depth = 1,
+            .levels = 1, .target = 1, .format = NVN_FORMAT_RGBA16F, .flags = NVN_TEXTURE_FLAGS_LINEAR,
+            .stride = 64 * 8, .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
+        nvn_tex_layout(&src.d, &src.L); nvn_tex_layout(&dst.d, &dst.L);
+        size_t page = (size_t)getpagesize();
+        size_t sb = (src.L.size + page - 1) & ~(page - 1), db = ((dst.L.size + page - 1) & ~(page - 1)) + page;
+        uint8_t *sm = mmap(NULL, sb, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        uint8_t *dm = mmap(NULL, db, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (sm == MAP_FAILED || dm == MAP_FAILED) MDIE("texture copy writeback probe mmap");
+        memset(dm, 0xa5, db); memset(dm, 0x11, dst.L.size);
+        pool_t sp = {.magic = MAGIC('P','O','O','L'), .mem = sm, .size = sb, .flags = 0x24};
+        pool_t dp = {.magic = MAGIC('P','O','O','L'), .mem = dm, .size = db, .flags = 0x24};
+        src.mem = sm; src.pool = &sp; dst.mem = dm; dst.pool = &dp;
+        mtl_pool_add(sm, sb); mtl_pool_add(dm, db); nvn_dirty_add_range(sm, sb); nvn_dirty_add_range(dm, db);
+        mtl_sub_begin(); op_hdr end = {OP_END, 8}; mtl_exec((const uint8_t *)&end);
+        id<MTLTexture> source = tex_mtl(&src);
+        if (!source || !tex_mtl(&dst)) MDIE("texture copy writeback probe textures");
+        if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+        MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+        rp.colorAttachments[0].texture = source; rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 1, 0, 1);
+        rp.renderTargetWidth = rp.renderTargetHeight = side;
+        id<MTLRenderCommandEncoder> en = enc_r_begin(rp); enc_r_end(en); gpu_owned_mark(src.serial);
+        p_copy_t2t copy = {.src = &src, .dst = &dst,
+            .sr = {.width = (int)side, .height = (int)side, .depth = 1},
+            .dr = {.width = 64, .height = 64, .depth = 1}};
+        copy_t2t(&copy);
+        if (scenario == 3) { dm_guest_write_prepare(dm, db); ((uint16_t *)dm)[dst.L.size / 2 - 1] = 0x1234; }
+        mtl_sub_commit(); mtl_finish(); mtl_wb_fence_done();
+        const uint16_t want[4] = {0, 0x3c00, 0, 0x3c00};
+        for (size_t i = 0; i < dst.L.size / 2; i++) {
+            uint16_t expected = scenario == 3 ? (i == dst.L.size / 2 - 1 ? 0x1234 : 0x1111) : want[i % 4];
+            if (((uint16_t *)dm)[i] != expected) MDIE("texture copy writeback scenario %d word %zu: %#x != %#x", scenario, i, ((uint16_t *)dm)[i], expected);
+            checked++;
+        }
+        for (size_t i = dst.L.size; i < db; i++) { if (dm[i] != 0xa5) MDIE("texture copy writeback wrote pool padding"); checked++; }
+        serial_del(src.serial); serial_del(dst.serial); mtl_finish();
+        nvn_dirty_remove_range(sm); nvn_dirty_remove_range(dm); mtl_pool_del(sm); mtl_pool_del(dm);
+        munmap(sm, sb); munmap(dm, db);
+    }
+    dm_gfx_set_flag("wb_fence_small", saved_small);
+    return checked;
+}
+#endif
+#ifdef GAME_SPLR
+/* A subrange invalidate may start in the last mip. Replay the same three Metal
+   clears both through the submission's staged buffer and through normal readback.
+   A neighbouring CPU write on the same page must survive both paths. */
+static int splr_probe_mips(void) {
+    int checked = 0, saved_stage = splr_wb_stage_on(), saved_small = wb_fence_small_on();
+    dm_gfx_set_flag("wb_fence_small", 0);
+    for (int stage = 0; stage <= 1; ++stage) {
+        splr_wb_stage_set(stage);
+        tex_t t = {.serial = 0xffffee10u + stage, .d = {.target = 1, .format = NVN_FORMAT_RGBA8,
+            .width = 32, .height = 32, .depth = 1, .levels = 3,
+            .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
+        nvn_tex_layout(&t.d, &t.L);
+        size_t page = getpagesize(), bytes = (t.L.size / page + 1) * page;
+        uint8_t *mem = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (mem == MAP_FAILED) MDIE("mip probe allocation");
+        pool_t pool = {.magic = MAGIC('P','O','O','L'), .mem = mem, .size = bytes, .flags = 0x24};
+        t.mem = mem; t.pool = &pool;
+        mtl_pool_add(mem, bytes); nvn_dirty_add_range(mem, bytes);
+        mtl_sub_begin(); op_hdr end = {OP_END, 8}; mtl_exec((const uint8_t *)&end);
+        id<MTLTexture> mt = tex_mtl(&t);
+        if (!mt || mt.mipmapLevelCount != 3) MDIE("mip probe missing levels");
+        if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+        for (unsigned l = 0; l < 3; ++l) {
+            MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+            rp.colorAttachments[0].texture = mt; rp.colorAttachments[0].level = l;
+            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(l == 0, l == 1, l == 2, 1);
+            rp.renderTargetWidth = rp.renderTargetHeight = 32 >> l;
+            id<MTL4RenderCommandEncoder> en = enc_r_begin(rp); enc_r_end(en);
+        }
+        gpu_owned_mark(t.serial); wb_note(&t);
+        dm_guest_write_prepare(mem + t.L.size, 1); mem[t.L.size] = 0xa5;
+        uint64_t landed = splr_wb_landed;
+        mtl_sub_commit(); mtl_finish();
+        size_t off = nvn_tex_level_offset(&t.d, 2);
+        mtl_pool_invalidate(&pool, off, 0);
+        if (mem[0] || !nvn_hm_get(&g_wb, &t.serial)) MDIE("empty invalidation consumed the mip chain");
+        mtl_pool_invalidate(&pool, off, 4);
+        if (mem[t.L.size] != 0xa5 || splr_wb_landed != landed + stage) MDIE("mip guard or staging mismatch");
+        for (unsigned l = 0; l < 3; ++l) {
+            uint8_t linear[32 * 32 * 4]; size_t w = 32 >> l;
+            if (nvn_deswizzle(&t.d, l, 0, mem, linear, w * 4)) MDIE("mip probe deswizzle");
+            for (size_t i = 0; i < w*w*4; ++i) {
+                if (linear[i] != ((i % 4 == l || i % 4 == 3) ? 255 : 0)) MDIE("mip %u byte %zu mismatch (stage %d)", l, i, stage);
+                checked++;
+            }
+        }
+        serial_del(t.serial); mtl_finish();
+        nvn_dirty_remove_range(mem); mtl_pool_del(mem); munmap(mem, bytes);
+    }
+    splr_wb_stage_set(saved_stage); dm_gfx_set_flag("wb_fence_small", saved_small);
+    return checked;
+}
+#endif
+
 /* Production write-back regression: fake-shared pages must not discard a terrain normal map; the CPU's own changes
    must still win. BotW additionally exercises the tiny-target completion path on real GPU clears, without an invalidate,
    and the grass masks that land on completion once learned.
@@ -222,6 +335,12 @@ int mtl_probe_writeback(void) {
     if (g_wb.n) MDIE("writeback lifetime probe: re-enabling restored stale entries");
     checked++;
     mtl_finish(); munmap(backing, page * 3);
+#ifdef NVN_PROBE_TEXTURE_COPY
+    checked += probe_texture_copy_writeback();
+#endif
+#ifdef GAME_SPLR
+    checked += splr_probe_mips();
+#endif
 #ifdef GAME_BOTW
     mtl_init();
     tex_t t = {.serial = 0xffffffa9, .d = {.width = 1, .height = 1, .depth = 1, .levels = 1,

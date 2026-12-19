@@ -15,11 +15,12 @@ static id<MTLDevice> dev; static id<MTLComputePipelineState> mv_ps, layer_ps; st
 typedef struct { float reproj[16]; float size[2]; float inv_size[2]; float prev_valid; float pad[3]; } P;   // taa_kernels.h struct P
 
 static float lin_to_z(float d) { return 1.0f - 1.0f / d; }   // the kernel's lin(z) = 1 / (1 - z): view distance in units of near
-static id<MTLTexture> tex(MTLPixelFormat f, MTLTextureUsage u) {
-    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:W height:H mipmapped:NO];
+static id<MTLTexture> sized_tex(MTLPixelFormat f, MTLTextureUsage u, int w, int h) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:w height:h mipmapped:NO];
     d.usage = u; d.storageMode = f == MTLPixelFormatDepth32Float ? MTLStorageModePrivate : MTLStorageModeShared;
     return [dev newTextureWithDescriptor:d];
 }
+static id<MTLTexture> tex(MTLPixelFormat f, MTLTextureUsage u) { return sized_tex(f, u, W, H); }
 static id<MTLTexture> depth_from(const float *z) {   // a Depth32Float texture (the kernel reads depth2d) filled through a blit
     id<MTLTexture> t = tex(MTLPixelFormatDepth32Float, MTLTextureUsageShaderRead);
     id<MTLBuffer> b = [dev newBufferWithBytes:z length:W * H * 4 options:MTLResourceStorageModeShared];
@@ -30,11 +31,11 @@ static id<MTLTexture> depth_from(const float *z) {   // a Depth32Float texture (
 }
 /* Runs taa_mv with an identity reprojection (a still camera) on this frame's depth zc and last frame's zp (both as z,
    not distance); writes the mask into m. */
-static void run_mask(const float *zc, const float *zp, int prev_valid, float *m) {
+static void run_sized_mask(const float *zc, const float *zp, int pw, int ph, int prev_valid, float *m) {
     id<MTLTexture> d = depth_from(zc), mv = tex(MTLPixelFormatRG16Float, MTLTextureUsageShaderWrite),
-                   pd = tex(MTLPixelFormatR32Float, MTLTextureUsageShaderRead), cd = tex(MTLPixelFormatR32Float, MTLTextureUsageShaderWrite),
+                   pd = sized_tex(MTLPixelFormatR32Float, MTLTextureUsageShaderRead, pw, ph), cd = tex(MTLPixelFormatR32Float, MTLTextureUsageShaderWrite),
                    rm = tex(MTLPixelFormatR16Float, MTLTextureUsageShaderWrite);
-    [pd replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:zp bytesPerRow:W * 4];
+    [pd replaceRegion:MTLRegionMake2D(0, 0, pw, ph) mipmapLevel:0 withBytes:zp bytesPerRow:pw * 4];
     P p = {0}; for (int i = 0; i < 4; i++) p.reproj[i * 5] = 1;
     p.size[0] = W; p.size[1] = H; p.inv_size[0] = 1.0f / W; p.inv_size[1] = 1.0f / H; p.prev_valid = prev_valid ? 1 : 0;
     id<MTLCommandBuffer> cb = [q commandBuffer]; id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
@@ -46,6 +47,7 @@ static void run_mask(const float *zc, const float *zp, int prev_valid, float *m)
     __fp16 h[W * H]; [rm getBytes:h bytesPerRow:W * 2 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
     for (int i = 0; i < W * H; i++) m[i] = (float)h[i];
 }
+static void run_mask(const float *zc, const float *zp, int prev_valid, float *m) { run_sized_mask(zc, zp, W, H, prev_valid, m); }
 typedef struct { float size[2]; float inv_size[2]; float prev_valid; float threshold; } L;   // taa_kernels.h struct L
 static id<MTLTexture> tex_rgba(const float *rgb) {   // an RGBA16Float colour texture from W x H rgb triples (the HDR scene)
     id<MTLTexture> t = tex(MTLPixelFormatRGBA16Float, MTLTextureUsageShaderRead);
@@ -94,9 +96,37 @@ int main(void) {
         layer_ps = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"taa_layer"] error:&err];
         if (!layer_ps) { printf("layer pipeline FAIL %s\n", err ? err.localizedDescription.UTF8String : "no taa_layer"); return 1; }
         static float zc[W * H], zp[W * H], m[W * H];
+#ifdef GAME_SPLR
+        NSString *fast = [@"#define SPLR_MASK_MIN_FIRST 1\n" stringByAppendingString:@(taa_kernels_msl)];
+        id<MTLLibrary> packed = [dev newLibraryWithSource:fast options:o error:&err];
+        id<MTLComputePipelineState> reference = mv_ps;
+        id<MTLComputePipelineState> optimized = [dev newComputePipelineStateWithFunction:[packed newFunctionWithName:@"taa_mv"] error:&err];
+        if (!optimized) { fprintf(stderr, "min-first pipeline failed\n"); return 1; }
+        static float expected[W * H];
+        // Include both clipping thresholds, depth discontinuities and resized history.
+        for (int i = 0; i < W * H; i++) {
+            zc[i] = i % 37 ? lin_to_z(100.f + (i % 17)) : 1.f;
+            zp[i] = lin_to_z((100.f + (i % 17)) * (1.f + (i / 31 % 13) * .01f));
+        }
+        for (int scale = 1; scale <= 2; scale++) {
+            mv_ps = reference;
+            run_sized_mask(zc, zp, W / scale, H / scale, 1, expected);
+            mv_ps = optimized;
+            run_sized_mask(zc, zp, W / scale, H / scale, 1, m);
+            check("min_first_matches", !memcmp(m, expected, sizeof m), scale);
+        }
+        mv_ps = reference;
+#endif
 
         // a still scene keeps its history everywhere: any mask here would throw the anti-aliasing away
         fill(zc, 100); fill(zp, 100); run_mask(zc, zp, 1, m); check("static_scene_zero", max_of(m) == 0, max_of(m));
+#ifdef GAME_SPLR
+        // The same two surfaces at half the previous resolution: sample the previous depth in its own pixel grid.
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) zc[y * W + x] = lin_to_z(x < W / 2 ? 100 : 200);
+        for (int y = 0; y < H / 2; y++) for (int x = 0; x < W / 2; x++) zp[y * (W / 2) + x] = lin_to_z(x < W / 4 ? 100 : 200);
+        run_sized_mask(zc, zp, W / 2, H / 2, 1, m); check("resized_static_scene_zero", max_of(m) == 0, max_of(m));
+        fill(zc, 100); fill(zp, 100);
+#endif
         // last frame's surface 20 % farther everywhere: something moved in, the current frame only
         fill(zc, 100); fill(zp, 120); run_mask(zc, zp, 1, m); check("jump_20pct_full", m[32 * W + 32] > 0.99f, m[32 * W + 32]);
         // 7 % apart is inside the ramp (4 % on, 10 % full): (0.07 - 0.04) / 0.06 = 0.5

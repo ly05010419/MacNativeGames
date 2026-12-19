@@ -209,6 +209,19 @@ class ShaderList(unittest.TestCase):
             self.assertEqual(rows(out, 'L'), [f'L\t{KEY}\tLib/agl/agl_resource.sarc.zs/agl_common.sharcb\t1a00\t2b00\t1d0'])
             self.assertIn('1 located', self.run_tool('stats', out))
 
+    def test_splr_keeps_its_key_rule_when_merging_an_empty_list_in_isolated_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'games/splr/assets/shader_list.tsv'
+            target.parent.mkdir(parents=True)
+            incoming = Path(tmp) / 'empty.tsv'
+            incoming.touch()
+            result = subprocess.run([sys.executable, '-I', str(SCRIPT), 'merge', target, incoming],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with (ROOT / 'games/splr/assets/shader_list.tsv').open() as source:
+                rule = next(line for line in source if line.startswith('# Shader key rule: '))
+            self.assertIn(rule, target.read_text())
+
     def test_each_games_list_gets_its_own_header(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('shader_list', SCRIPT)

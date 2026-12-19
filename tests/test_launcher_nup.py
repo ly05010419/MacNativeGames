@@ -82,6 +82,16 @@ class NupGame(unittest.TestCase):
         self.assertIn('this Donkey Kong Bananza .nup is version v393216; the build needs v458752', plan.blocks[0])
         self.assertNotIn('dump folder', plan.blocks[0])
 
+    def test_splatoon_raiders_points_to_the_mac_build(self):
+        from tools import nup_title
+        title = int(nup_title.SPLR_TITLE, 16)
+        path = make_nup(self.dir / 'raiders.nup', (title + 0x800, fmt.KIND_UPDATE, nup_title.SPLR_VERSION))
+        plan = self.plan(path)
+        self.assertEqual(plan.game, 'splr')
+        self.assertIn('build_app.py', plan.blocks[0])
+        old = make_nup(self.dir / 'old.nup', (title + 0x800, fmt.KIND_UPDATE, 1))
+        self.assertIn('Splatoon Raiders', self.plan(old).blocks[0])
+
     def test_every_game_built_from_a_nup_is_named(self):
         from tools import nup_title
         from tools.builder_jobs import repo

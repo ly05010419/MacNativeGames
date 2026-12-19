@@ -178,6 +178,11 @@ void *runtime_ns2_override(const char *name) {
         {"_ZN2nn5audio26SetAudioDeviceOutputVolumeEPKNS0_15AudioDeviceNameEf", audio_set_volume},
         {"_ZN2nn5audio26GetAudioDeviceOutputVolumeEPKNS0_15AudioDeviceNameE", audio_volume},
         {"_ZN2nn5audio39AcquireAudioDeviceNotificationForOutputEPNS_2os11SystemEventE", audio_notification},
+        /* SDK 21's name of the same call (Splatoon Raiders main+0x353b4d8; seedds/nxnative hle_audren.c, MIT). The SDK
+           asks aud:u for it and aborts on the unserved session. The output never changes, so the event is bound and never
+           signaled. The release destroys the event in nxnative; the host's event layer has no destroy, so it is a no-op. */
+        {"_ZN2nn5audio36AcquireAudioOutputDeviceNotificationEPNS_2os11SystemEventE", audio_notification},
+        {"_ZN2nn5audio36ReleaseAudioOutputDeviceNotificationEPNS_2os11SystemEventE", no_op},
         {"_ZN2nn3hid14InitializeJcmsEPvm", jcms_init},
         {"_ZN2nn3hid12FinalizeJcmsEv", jcms_fini},
         {"_ZN2nn3hid13GetJcmsHandleERKjRKNS0_8JcmsTypeE", jcms_handle},

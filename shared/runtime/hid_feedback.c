@@ -2372,7 +2372,12 @@ int runtime_rumble_enabled(void) {
 }
 int runtime_gyro_enabled(void) {
     pthread_once(&filesRead, read_files);
-    return setting_on("TOTK_GYRO", "gyro.txt", gyroFile ? gyroText : NULL, &gyroLogged);
+    const char *setting = gyroFile ? gyroText : NULL;
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
+    /* Preserve explicit player and environment overrides. */
+    if (!setting) setting = "off";
+#endif
+    return setting_on("TOTK_GYRO", "gyro.txt", setting, &gyroLogged);
 }
 static _Atomic int rumble_muted, gyro_muted;
 static pthread_mutex_t lastLock = PTHREAD_MUTEX_INITIALIZER;

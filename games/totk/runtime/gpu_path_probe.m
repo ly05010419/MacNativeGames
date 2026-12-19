@@ -27,7 +27,7 @@ void runtime_gpu_path_probe(const char *which) {
         !strcmp(which, "probe-gpu-vr-ui-layout") ? "native UI camera fitting preserves square icon pixels and nested clipping in a portrait eye; legacy compression negative control" :
         !strcmp(which, "probe-gpu-visibility") ? "count-clear-resume in one Metal encoder preserves exact sample sums and independent reset/report segments" :
 #endif
-        !strcmp(which, "probe-gpu-writeback") ? "terrain exact snapshots and BotW tiny GPU render completion write-back, CPU overwrite protection and padding" :
+        !strcmp(which, "probe-gpu-writeback") ? "mirrored texture copies (direct, scaled and format conversion), CPU overwrite and padding protection, terrain exact snapshots and BotW tiny GPU render completion write-back" :
         !strcmp(which, "probe-gpu-sampler-border") ? "production VS/FS sampler border colour switching, mixed addressing and GPU readback" :
         !strcmp(which, "probe-gpu-texels-region") ? "production texel GPU region read/write, pitch guards, packed/block formats, mip/layer/volume, overlap fallback and CPU/Metal mirror visibility" :
         !strcmp(which, "probe-gpu-pool-retire") ? "removed pool wrappers release before outer autorelease drain; seven scope controls and 64 GPU readback/retirement cycles" :

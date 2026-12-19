@@ -217,10 +217,21 @@ static void ensure_fi(NSUInteger iw, NSUInteger ih) {
         d.depthTextureFormat = MTLPixelFormatDepth32Float; d.motionTextureFormat = MTLPixelFormatRG16Float; d.uiTextureFormat = MTLPixelFormatRGBA16Float;
         d.inputWidth = iw; d.inputHeight = ih; d.outputWidth = g.out_w; d.outputHeight = g.out_h;
         id<MTL4Compiler> comp = [g.dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&e];
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
+        if (comp && [MTLFXFrameInterpolatorDescriptor supportsMetal4FX:g.dev])
+            g.fi = [d newFrameInterpolatorWithDevice:g.dev compiler:comp];
+        if (!g.fi) {
+            MLOG("MetalFX frame interpolation unavailable for %lux%lu, continuing with rendered frames",
+                 (unsigned long)iw, (unsigned long)ih);
+            mfx_set(MFX_OFF);
+            return;
+        }
+#else
         if (!comp) MDIE("MTL4 compiler: %s", e.localizedDescription.UTF8String);
         if (![MTLFXFrameInterpolatorDescriptor supportsMetal4FX:g.dev]) MDIE("this GPU has no Metal 4 MetalFX frame interpolation");
         g.fi = [d newFrameInterpolatorWithDevice:g.dev compiler:comp];
         if (!g.fi) MDIE("frame interpolator %lux%lu -> %lux%lu not created", (unsigned long)iw, (unsigned long)ih, (unsigned long)g.out_w, (unsigned long)g.out_h);
+#endif
         if (fi_cache_on() && g_fi_cache_count < MFX_FI_CACHE) g_fi_cache[g_fi_cache_count++] = g.fi;
     }
     drop(&g.mv); g.mv = mk(MTLPixelFormatRG16Float, iw, ih, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead);
@@ -316,6 +327,9 @@ int mfx_frame_prepare(double frame_s) {
         g.prev_ok = g.hist_ok = 0; return -1;
     }
     ensure_fi(depth.width, depth.height);
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
+    if (!g.fi) { g.prev_ok = g.hist_ok = 0; return -1; }
+#endif
     if (!g.prev_ok || camera_cut()) {
         if (g.prev_ok) g.skip_cut++; else g.skip_first++;
         memcpy(g.prev_cam, g.cam, sizeof g.cam); g.cur ^= 1; g.prev_ok = 1; g.hist_ok = 0;

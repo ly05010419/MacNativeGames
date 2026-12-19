@@ -22,6 +22,129 @@
 #include "bananza_display.h"
 #include "pokopia_display.h"
 #include "pokopia_registry.h"
+#include "splr_display.h"
+
+#ifdef GAME_SPLR
+#if !TARGET_OS_IPHONE
+#include "splr_drs.h"
+static _Atomic float splr_scale = 1.0f;
+static int splr_dynamic;
+static SplrDrs splr_drs = {.height=1440};
+#endif
+static pthread_once_t splr_output_once=PTHREAD_ONCE_INIT;
+static unsigned splr_output_w,splr_output_h;
+static void splr_output_initialize(void) {
+    const char *e=getenv("TOTK_OUTPUT_RES");
+#if !TARGET_OS_IPHONE
+    char saved[32];
+    if((!e||!*e)&&runtime_setting_word("graphics-output-size.txt",saved,sizeof saved)){
+        saved[strcspn(saved,"\r\n")]=0;e=saved;
+    }
+    if(!e||!*e)e="2560x1440";
+    if (!strcmp(e,"dynamic-2k")) {
+        splr_dynamic = !getenv("TOTK_EXPORT_IOS");
+        e = "2560x1440";
+    }
+#endif
+    if(!e||!*e||!strcmp(e,"0"))return;
+    unsigned w,h;
+    if(!ns2_parse_resolution(e,&w,&h)||w*9!=h*16||
+       (h!=720&&h!=1080&&h!=1440&&h!=2160))
+        runtime_fail("Splatoon Raiders native resolution must be 1280x720, 1920x1080, 2560x1440 or 3840x2160");
+    splr_output_w=w;splr_output_h=h;
+}
+#if !TARGET_OS_IPHONE
+int runtime_splr_dynamic(void) {
+    pthread_once(&splr_output_once,splr_output_initialize);
+    return splr_dynamic;
+}
+#endif
+/* Splatoon Raiders v65536: the application creation argument at fd8d20
+   supplies the framebuffer capacity; fd8d40/fd8d54 supply initial/min/max
+   resolution scales. gsys's size argument constructor is separate. */
+static void patch_splr_display(Module *m) {
+    pthread_once(&splr_output_once,splr_output_initialize);
+    unsigned w=splr_output_w,h=splr_output_h;if(!w||!h)return;
+    struct { uint64_t off; uint32_t original,value; } sites[]={
+        {0xfd8d20,0xd281e00a,0xd280000a|(w<<5)},
+        {0xfd8d24,0xf2c10e0a,0xf2c0000a|(h<<5)},
+        {0xfd8d40,0xb20817ea,0xb2091bea}, /* two 1.0f scales */
+        {0xfd8d54,0xd2a7e00a,0xd2a7f00a}, /* minimum 1.0f */
+        {0x34eb8d0,0x5280f008,0x52800008|(w<<5)},
+        {0x34eb8d4,0x5280870a,0x5280000a|(h<<5)},
+        {0x34df554,0xd280f008,0xd2800008|(w<<5)},
+        {0x34df564,0xf2c08708,0xf2c00008|(h<<5)},
+        {0x3139270,0xd281e008,0xd2800008|(w<<5)},
+        {0x3139274,0xf2c10e08,0xf2c00008|(h<<5)},
+        {0x313927c,0xd280f008,0xd2800008|(w<<5)},
+        {0x3139280,0xf2c08708,0xf2c00008|(h<<5)},
+        {0x3df3abc,0xd280f008,0xd2800008|(w<<5)},
+        {0x3df3ac0,0xf2c08708,0xf2c00008|(h<<5)},
+        {0x34e09d4,0xbd452928,0x1e2e1008}, /* render scale X = 1 */
+        {0x34e09d8,0xbd452d29,0x1e2e1009}, /* render scale Y = 1 */
+        {0x34e0a80,0x1e211c0a,0x1e2e100a}, /* DRS scale = 1 */
+        {0x1098f18,0x394142a8,0x52800008}, /* resolved ResolutionSetting.EnableNdsr -> renderer argument */
+        /* The game publishes these scales to both ModelScene slots at
+           +0x51a8/+0x51ac every frame, after the generic gsys calculation. */
+        {0x1099558,0x1e210801,0x1e2e1001},
+        {0x1099560,0x1e220800,0x1e2e1000},
+        {0x109958c,0xbd47ae80,0x1e2e1000},
+        {0x1099594,0xbd47b281,0x1e2e1001},
+        /* GSYS also applies its active per-frame DRS slot after ModelScene
+           scales. Keep native modes at 1:1 when that controller starts later. */
+        {0x34196f4,0xbd402946,0x1e2e1006},
+    };
+#if !TARGET_OS_IPHONE
+    if (splr_dynamic) {
+        const uintptr_t pc = 0x1099558, slot = ((m->text_end+15)&~15ULL)+SPLR_SCALE_OFFSET;
+        uint32_t body[SPLR_SCALE_WORDS];
+        if (slot+sizeof body > m->ro_off) runtime_fail("Splatoon scale outside padding");
+        for (unsigned k=0; k<sizeof body; k++) if (m->base[slot+k]) runtime_fail("Splatoon scale padding in use");
+        splr_scale_code(body,slot,pc+4,(uintptr_t)&splr_scale);
+        memcpy(m->base+slot,body,sizeof body);
+        for (unsigned k=0; k<sizeof sites/sizeof *sites; k++) {
+            if (sites[k].off == pc) sites[k].value = bananza_display_branch(pc,slot);
+            if (sites[k].off == pc+8) sites[k].value = 0x1e204020; /* fmov s0,s1 */
+        }
+        fprintf(stderr,"[splr-scale] dynamic scene 1260p to 1440p, 2560x1440 output\n");
+    }
+#endif
+    for(unsigned k=0;k<sizeof sites/sizeof *sites;k++){
+        uint32_t got;memcpy(&got,m->base+sites[k].off,4);
+#if TARGET_OS_IPHONE
+        if(got!=sites[k].value)runtime_fail("Splatoon Raiders native display not exported");
+#else
+        if(got!=sites[k].original)runtime_fail("Splatoon Raiders display argument differs from verified v65536");
+        memcpy(m->base+sites[k].off,&sites[k].value,4);
+#endif
+    }
+    /* Native display controller, after mode selection and before publishing
+       its extent and resize notification. Resource settings cannot reset it. */
+    uint64_t stub=(m->text_end+15)&~15ULL,site=0x34eb488;
+    uint32_t code[SPLR_DISPLAY_WORDS];splr_display_code(code,stub,site+4,w,h);
+    uint32_t jump=bananza_display_branch(site,stub),got;
+    uint64_t pool_stub=stub+80,pool_site=0x34e223c;
+    if(pool_stub+SPLR_POOL_WORDS*4>m->ro_off)runtime_fail("Splatoon display veneer outside text padding");
+    memcpy(&got,m->base+site,4);
+#if TARGET_OS_IPHONE
+    if(got!=jump||memcmp(m->base+stub,code,sizeof code))runtime_fail("Splatoon display veneer not exported");
+#else
+    if(got!=0x6b0d015f)runtime_fail("Splatoon native display extent differs from v65536");
+    for(unsigned k=0;k<sizeof code;k++)if(m->base[stub+k])runtime_fail("Splatoon display padding in use");
+    memcpy(m->base+stub,code,sizeof code);memcpy(m->base+site,&jump,4);
+#endif
+    uint32_t pool_code[SPLR_POOL_WORDS];splr_pool_code(pool_code,pool_stub,pool_site+4,w,h);
+    jump=bananza_display_branch(pool_site,pool_stub);memcpy(&got,m->base+pool_site,4);
+#if TARGET_OS_IPHONE
+    if(got!=jump||memcmp(m->base+pool_stub,pool_code,sizeof pool_code))runtime_fail("Splatoon texture budget not exported");
+#else
+    if(got!=0xa9432668)runtime_fail("Splatoon dynamic texture budget differs from v65536");
+    for(unsigned k=0;k<sizeof pool_code;k++)if(m->base[pool_stub+k])runtime_fail("Splatoon pool padding in use");
+    memcpy(m->base+pool_stub,pool_code,sizeof pool_code);memcpy(m->base+pool_site,&jump,4);
+#endif
+    fprintf(stderr,"[totk] Splatoon Raiders native display requested: %ux%u, application scales 1:1, gsys extents\n",w,h);
+}
+#endif
 
 #ifdef GAME_TOTK2
 /* Tears of the Kingdom NS2: the real-time frame step and the high-frame-rate fixes it needs (tk2_patches.h). */
@@ -39,6 +162,126 @@ void runtime_frame_step_update(uint64_t now_ns) {
     bw2_canvas_present();
     botw_aspect_apply();
 #endif
+}
+#elif defined(GAME_SPLR) && !TARGET_OS_IPHONE
+static _Atomic uint32_t splr_tick_state[2] = {1,0};
+#include "splr_aim.h"
+#include "splr_clock.h"
+_Static_assert(128+4*SPLR_TICK_WORDS <= SPLR_SCALE_OFFSET, "overlapping display and clock code");
+_Static_assert(SPLR_SCALE_OFFSET + 4*SPLR_SCALE_WORDS <= SPLR_AIM_OFFSET, "overlapping scale and aim code");
+extern double mtl_splr_gpu_ms(void);
+static _Atomic unsigned splr_pin_us;
+static int splr_realtime;
+extern int mtl_splr_ink_ready(void);
+
+/* The guest consumes these ticks on the next calc. Report the command
+   separately from the rendered and displayed frame counters. */
+unsigned runtime_splr_next_ticks(void) {
+    return atomic_load_explicit(splr_tick_state,memory_order_relaxed);
+}
+
+static _Atomic uint32_t splr_aim_enabled;
+static _Atomic int splr_aim_ready;
+
+int runtime_splr_hybrid_aim(void) {
+    return atomic_load(&splr_aim_ready) ? (int)atomic_load(&splr_aim_enabled) : -1;
+}
+
+void runtime_splr_hybrid_aim_set(int enabled) {
+    if (!atomic_load(&splr_aim_ready) || getenv("SPLR_HYBRID_AIM")) return;
+    atomic_store(&splr_aim_enabled, !!enabled);
+    runtime_setting_save("hybrid-aim.txt", enabled ? "on" : "off", "hybrid aiming");
+    fprintf(stderr, "[splr-aim] hybrid aiming %s\n", enabled ? "on" : "off");
+}
+
+static void patch_splr_hybrid_aim(Module *m) {
+    if (getenv("TOTK_EXPORT_IOS")) return;
+    const char *e = getenv("SPLR_HYBRID_AIM");
+    char saved[16];
+    int enabled = e ? strcmp(e, "0") != 0 :
+        !(runtime_setting_word("hybrid-aim.txt", saved, sizeof saved) && !strncmp(saved, "off", 3));
+    if (!splr_hybrid_aim(m->base, m->text_end, m->ro_off, (uintptr_t)&splr_aim_enabled)) {
+        fprintf(stderr, "[splr-aim] unknown camera code, keeping original controls\n");
+        return;
+    }
+    atomic_store(&splr_aim_enabled, enabled);
+    atomic_store(&splr_aim_ready, 1);
+    fprintf(stderr, "[splr-aim] hybrid aiming %s%s\n", enabled ? "on" : "off", e ? " (override)" : "");
+}
+
+/* v65536: GameFramework's calc phase calls the task tree once at
+   main+0x11c0d24. Keep setup, draw, GPU submission and present once per
+   frame. The framework may request its own special multi-step mode. */
+static void patch_splr_clock(Module *m) {
+    const char *e = getenv("TOTK_REALTIME");
+    if (getenv("TOTK_EXPORT_IOS") || (e && !strcmp(e,"0"))) return;
+    const uintptr_t site = 0x11c0d24, calc = 0x31b9480;
+    uintptr_t stub = ((m->text_end+15)&~15ULL)+128;
+    const uintptr_t ui = 0x3ea5360;
+    uint32_t code[SPLR_TICK_WORDS];
+    if (ui+12 > m->text_end || site+8 > m->text_end || calc >= m->text_end || stub+sizeof code > m->ro_off)
+        runtime_fail("Splatoon frame step outside main text or padding");
+    uint32_t got[3];
+    memcpy(got,m->base+site-4,sizeof got);
+    if (got[0]!=0xaa1303e0 || got[1]!=0x947fe1d7 || got[2]!=0xb9434a68)
+        runtime_fail("Splatoon calc call differs from verified v65536");
+    memcpy(got,m->base+ui,sizeof got);
+    if (got[0]!=0xd503237f || got[1]!=0xa9bd7bfd || got[2]!=0xa90157f6)
+        runtime_fail("Splatoon UI task differs from verified v65536");
+    for (unsigned k=0;k<sizeof code;k++) if (m->base[stub+k])
+        runtime_fail("Splatoon frame step padding in use");
+    splr_tick_code(code,stub,calc,site+4,ui+4,(uintptr_t)splr_tick_state);
+    uint32_t jump = bananza_display_branch(site,stub);
+    memcpy(m->base+stub,code,sizeof code);
+    memcpy(m->base+site,&jump,sizeof jump);
+    jump = bananza_display_branch(ui,stub+SPLR_UI_WORD*4);
+    memcpy(m->base+ui,&jump,sizeof jump);
+    splr_realtime = 1;
+    fprintf(stderr,"[splr-step] 60 Hz simulation, up to 3 updates per render\n");
+}
+void runtime_frame_step_pin(double ms) {
+    atomic_store(&splr_pin_us,ms>0 && ms<=100 ? (unsigned)(ms*1000+0.5) : 0);
+}
+void runtime_frame_step_update(uint64_t now_ns) {
+    if (!splr_realtime && !splr_dynamic) return;
+    static SplrClock clock;
+    static uint64_t window_start;
+    static unsigned pinned;
+    uint64_t wall_ns = now_ns;
+    unsigned us = atomic_load(&splr_pin_us);
+    pinned += us != 0;
+    if (us) now_ns = clock.last + (uint64_t)us*1000;
+    int ink = mtl_splr_ink_ready();
+    if (splr_dynamic) {
+        static uint64_t last_sample;
+        unsigned old = splr_drs.height;
+        double gpu = mtl_splr_gpu_ms();
+        unsigned height = splr_drs_step(&splr_drs,ink && !us,gpu,(wall_ns-last_sample)/1e6);
+        last_sample = wall_ns;
+        if (height != old) {
+            atomic_store_explicit(&splr_scale,height/1440.0f,memory_order_relaxed);
+            fprintf(stderr,"[splr-scale] scene %up -> %up\n",old,height);
+        }
+    }
+    if (!splr_realtime) return;
+    unsigned n = splr_frame_ticks(&clock,now_ns,ink);
+    atomic_store_explicit(splr_tick_state,n,memory_order_release);
+    static unsigned renders,steps,ink_frames;
+    ink_frames+=ink;
+    steps+=n;
+    if (++renders==300) {
+        if (window_start && wall_ns > window_start && !pinned) {
+            double seconds = (wall_ns - window_start) * 1e-9;
+            fprintf(stderr,"[splr-step] %u simulation ticks / %u presents, %u paint frames, %.3f s, %.2f Hz simulation, %.2f FPS rendered\n",
+                    steps,renders,ink_frames,seconds,steps/seconds,renders/seconds);
+        } else {
+            fprintf(stderr,"[splr-step] %u simulation ticks / %u presents, %u paint frames%s\n",
+                    steps,renders,ink_frames,pinned ? " (pinned)" : "");
+        }
+        window_start=wall_ns;
+        pinned=0;
+        renders=steps=ink_frames=0;
+    }
 }
 #else
 /* No frame-step patch: these are what the frontend and the frame lock call. */
@@ -97,7 +340,11 @@ static void output_initialize(void) {
 #endif
 #if !defined(GAME_TOTK2) && !defined(GAME_BOTW2)   /* the Editions' resolution: ns2_edition_output.h */
 int runtime_output_res(unsigned *w, unsigned *h) {
-#if defined(GAME_DKB) || defined(GAME_POKOPIA)
+#ifdef GAME_SPLR
+    pthread_once(&splr_output_once,splr_output_initialize);
+    if(!splr_output_w||!splr_output_h)return 0;
+    *w=splr_output_w;*h=splr_output_h;return 1;
+#elif defined(GAME_DKB) || defined(GAME_POKOPIA)
     pthread_once(&output_once,output_initialize);
     if(!output_has_size)return 0;
     *w=output_w;*h=output_h;return 1;
@@ -133,7 +380,10 @@ uint64_t runtime_output_res_extra_bytes(void) {
     return 0;
 }
 uint64_t runtime_output_size_current(void) {
-#if defined(GAME_DKB) || defined(GAME_POKOPIA)
+#ifdef GAME_SPLR
+    unsigned w=1920,h=1080;runtime_output_res(&w,&h);
+    return (uint64_t)h<<32|w;
+#elif defined(GAME_DKB) || defined(GAME_POKOPIA)
     pthread_once(&output_once,output_initialize);
     uint64_t *p=atomic_load(&output_page);
     return p?atomic_load((_Atomic uint64_t *)(p+1)):((uint64_t)output_start_h<<32|output_start_w);
@@ -1182,6 +1432,12 @@ void runtime_game_patches(Module *m) {
     tk2_patches(m);
 #elif defined(GAME_BOTW2)
     bw2_patches(m);
+#elif defined(GAME_SPLR)
+    patch_splr_display(m);
+#if !TARGET_OS_IPHONE
+    patch_splr_hybrid_aim(m);
+    patch_splr_clock(m);
+#endif
 #endif
     const char *a = getenv("TOTK_EXCL_ACQUIRE");
     if (TARGET_OS_IPHONE || getenv("TOTK_EXPORT_IOS") || !a || strcmp(a, "0")) {

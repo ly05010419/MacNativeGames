@@ -191,6 +191,9 @@ static const int g_devinfo[] = {
     [0x00] = 53, [0x01] = 311,  // Breath of the Wild 1.6.0 main+0xe55304 requires major 53, minor >= 311 (botw.md).
 #elif defined(GAME_OOT)
     [0x00] = 231, [0x01] = 40,   // Ocarina of Time (SDK 22): NVN2 231.40; unsupported calls still stop explicitly.
+#elif defined(GAME_SPLR)
+    [0x00] = 231, [0x01] = 39,   // Splatoon Raiders (SDK 21.4.4): NVN2 231.39. The game requires minor >= 39 (nxnative
+                                 // dm/games/0400380020056000/README.md); 231.39 is the value its own sdk reports.
 #elif defined(GAME_NS2)
     // NVN2 (Switch 2): Donkey Kong Bananza requires major 231, minor >= 30 and creates no graphics system otherwise (a null
     // read in its frame loop); found by seedds/nxnative (8dd0c98a, MIT). The minor moves with the SDK; nxnative reads it
@@ -805,14 +808,26 @@ NVN_NOPROTO(nvnCommandBufferSetComputeOverlapMode, void, NVNcommandBuffer *c, in
     if (k < 48) LOG("[nvn] nvnCommandBufferSetComputeOverlapMode %d (call %d, cmdbuf %p): the host runs compute in submission order", mode, k, (void *)c); }
 #endif
 
+#ifdef GAME_SPLR
+// NVNshaderDataExt = {data, control, extension}, 0x18 bytes. NVN 55 (Splatoon Raiders, SDK 21.4.4) uses the third field:
+// the host identifies a stage by its control section and has no use for it, so it is ignored as seedds/nxnative does
+// (dm/gfx/nvn/hle_nvn.c, MIT). Before 2026-12-05 a non-zero extension stopped the program.
+typedef struct { NVNbufferAddress data; const void *control; uint64_t extension; } totk_shader_data_ext;
+#else
 // TOTK: NVNshaderDataExt = {data, control, reserved}, 0x18 bytes (runtime dump of main's call; reserved observed 0).
 typedef struct { NVNbufferAddress data; const void *control; uint64_t reserved; } totk_shader_data_ext;
+#endif
 _Static_assert(sizeof(totk_shader_data_ext) == 0x18, "NVNshaderDataExt stride");
 NVN_NOPROTO(nvnProgramSetShadersExt, NVNboolean, NVNprogram *p, int n, const totk_shader_data_ext *sd) {
     if (n < 0 || n > 6) { LOG("【红】ProgramSetShadersExt 阶段数 %d", n); return 0; }
     NVNshaderData plain[6];
     for (int i = 0; i < n; i++) {
+#ifdef GAME_SPLR
+        if (sd[i].extension) LOG("ProgramSetShadersExt extension field %#llx in stage %d: unused by the host",
+                                 (unsigned long long)sd[i].extension, i);
+#else
         if (sd[i].reserved) die("ProgramSetShadersExt: unknown non-zero field %#llx in stage %d", (unsigned long long)sd[i].reserved, i);
+#endif
         plain[i] = (NVNshaderData){sd[i].data, sd[i].control};
     }
     return h_nvnProgramSetShaders(p, n, plain);
@@ -2399,6 +2414,9 @@ NVN(nvnCommandBufferBindProgram, void, NVNcommandBuffer *c, const NVNprogram *p,
 }
 static void bind_state(NVNcommandBuffer *c, int kind, const void *st, size_t n) { p_bind_state *r = REC(c, OP_BIND_STATE, p_bind_state); r->kind = kind; memcpy(r->bytes, st, n); HW2(c, nvn2_state(kind)); }
 NVN(nvnCommandBufferBindBlendState, void, NVNcommandBuffer *c, const NVNblendState *st) { bind_state(c, 0, st, sizeof(blend_st)); }
+#ifdef GAME_SPLR
+NVN(nvnCommandBufferSetAlphaRef, void, NVNcommandBuffer *c, float ref) { bind_state(c, 6, &ref, sizeof ref); }
+#endif
 NVN(nvnCommandBufferBindColorState, void, NVNcommandBuffer *c, const NVNcolorState *st) { bind_state(c, 1, st, sizeof(color_st)); }
 NVN(nvnCommandBufferBindChannelMaskState, void, NVNcommandBuffer *c, const NVNchannelMaskState *st) { bind_state(c, 2, st, sizeof(chmask_st)); }
 NVN(nvnCommandBufferBindMultisampleState, void, NVNcommandBuffer *c, const NVNmultisampleState *st) { bind_state(c, 3, st, sizeof(ms_st)); }
@@ -3173,6 +3191,9 @@ static void set_time_constraint(uint64_t period_ns);
 static void rt_comp_tick(uint64_t period_ns);
 static int g_uncapped;   // TOTK_UNCAPPED configured, see present_cfg; suspended while frame interpolation paces the game (uncapped_now)
 static int g_paced_hz;   // the display-following rate, used instead of the uncapped clock while interpolation paces the game
+#ifdef GAME_SPLR
+static int g_hz = -1;
+#endif
 #include "totk_mfx_mode.h"   /* totk_mfx.m: frame interpolation mode of this game frame (TOTK_MFX, key 2) */
 /* TOTK: frame interpolation at 30 fps or at half the refresh rate paces the game itself, so it suspends the uncapped mode;
    the uncapped interpolation mode keeps it. Key 2 cycles the modes at run time (2026-10-16 night). */
@@ -3220,7 +3241,17 @@ static int game_hold_fps(void) {
     if (cut > 0) return cut;
     if (runtime_game_fps_limit() == 30 || phone_holds_30()) return 30;
     int m = mfx_hold_fps(mfx_enabled());
+#ifdef GAME_SPLR
+    int rate = m ? m : atomic_load(&g_fps_lock);
+#if !TARGET_OS_IPHONE
+    /* Keep the physical refresh rate for present_ticks. A 120 Hz screen
+       needs two refreshes per game frame even with TOTK_UNCAPPED=0. */
+    if (rate > 60 || (!rate && !g_uncapped && g_hz == 60 && g_paced_hz > 60)) rate = 60;
+#endif
+    return rate;
+#else
     return m ? m : atomic_load(&g_fps_lock);
+#endif
 }
 /* The leaderboard's pacing (runtime/board_upload.h): interp is the interpolation mode as the game's held rate (1: on
    without a held rate, 0: off); lock is the rate the game is held at without interpolation (0: not held). */
@@ -3615,7 +3646,11 @@ static void sleep_until_ns(uint64_t dl) {   // 单调时钟上的绝对时刻 | 
 // Present is fixed at 60 Hz: the adaptive mechanism stepped down at frame 60 in 24/24 real-device logs and never came back up, so for this phase 60 fps is the hard floor.
 // DM_PRESENT_HZ=0 (uncapped frame rate) serves only as an explicit performance profiling switch: some of the game's UI logic counts frames (with the same save, uncapped gives
 // 4181 SaveIndicatorPanel entries and capped at 60 fps gives 0, which matches the ground truth), so uncapped is a semantically wrong way to run and must not be used as a criterion / cross-check / default. Unit tests set it directly with nvn_present_config
+#ifdef GAME_SPLR
+static int g_display_mode;
+#else
 static int g_hz = -1, g_display_mode;
+#endif
 static int g_cfg_scr = -1;   // the display rate present_cfg chose for (-1: set by nvn_present_config, kept)
 /* TOTK_UNCAPPED (Mac and iPhone, default on; =0 off): like vsync off in other games. The game no longer waits for the display: it is
    paced by our own clock at UNCAPPED_HZ, and the display link shows the newest finished frame at every refresh (older ones
@@ -3637,6 +3672,10 @@ static int uncapped_cap(int scr) {
     if (!e) e = "display";   // at most the screen's rate (60 on an iPhone 14); TOTK_PHONE_FPS=30 holds 30 (phone_holds_30)
 #endif
     int v = !e ? UNCAPPED_DEFAULT_HZ : !strcmp(e, "display") ? (scr > 0 ? scr : 60) : atoi(e);
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
+    /* Fixed 60 Hz gameplay. Interpolated frames do not call the task tree. */
+    if (v > 60) v = 60;
+#endif
     return v < 30 ? 30 : v > UNCAPPED_HZ ? UNCAPPED_HZ : v;
 }
 void nvn_present_config(int hz, int display_mode) { g_hz = g_paced_hz = hz; g_display_mode = display_mode; g_cfg_scr = -1; }
@@ -3652,6 +3691,10 @@ static void present_cfg(const win_t *o) {
     g_hz = g_paced_hz = e ? atoi(e) : (realtime && scr > 0 ? scr : 60);
     { const char *u = getenv("TOTK_UNCAPPED"), *f60 = getenv("TOTK_FPS60");   // the original 30-frame mode needs fixed pacing; MetalFX interpolation suspends it while on (uncapped_now)
       g_uncapped = !e && realtime && !(u && !strcmp(u, "0")) && !(f60 && !strcmp(f60, "0")); }
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
+    if (!g_uncapped && g_hz > 60) g_hz = 60;
+    if (scr > 0 && g_hz == 60) g_paced_hz = scr;
+#endif
     if (g_uncapped) { g_hz = uncapped_cap(scr); LOG("[nvn] 不限帧率（TOTK_UNCAPPED，默认开；=0 关）：不等显示器刷新，自己的时钟上限 %d 帧（TOTK_UNCAPPED_HZ）；显示器 %d Hz 每次刷新显示最新一帧%s", g_hz, scr,
                                        mfx_enabled() ? "（补帧开着时暂停：每两次刷新一帧）" : "（补帧打开时暂停，2 键）"); }
     if (!g_hz) LOG("[nvn] 【警告】DM_PRESENT_HZ=0：不限帧率，帧节奏非真机，界面逻辑可能偏离（仅供性能剖析，不能用于判据 / 对拍）");
@@ -3760,8 +3803,13 @@ void dm_nvn_probe_present_interval(void) {
         if (present_period(&w) != 1000000000ull / 60 || present_ticks(&w) != ticks60[r] || uncapped_now() || mfx_own_clock() != (rates[r] % 60 != 0))
             die("present interval probe: the 60 fps lock must pace exactly 60 fps");
         nvn_fps_lock_set(120);
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
+        if (present_period(&w) != 1000000000ull / 60 || present_ticks(&w) != ticks60[r])
+            die("present interval probe: the simulation must stay at 60 Hz with a 120 fps request");
+#else
         if (present_period(&w) != 1000000000ull / 120 || mfx_own_clock() != (rates[r] % 120 != 0))
             die("present interval probe: switching 60 to 120 must immediately use 1/120 seconds");
+#endif
         nvn_fps_lock_set(30);
         if (present_period(&w) != 1000000000ull / 30 || present_ticks(&w) != ticks30[r] || uncapped_now() || mfx_own_clock() != (rates[r] % 30 != 0))
             die("present interval probe: the 30 fps lock must pace as the 30 fps hold");
@@ -3781,6 +3829,16 @@ void dm_nvn_probe_present_interval(void) {
             die("present interval probe: uncapped interpolation must keep the pacing of the mode without interpolation");
         checked++;
     }
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
+    for (int interp = 0; interp <= 1; ++interp) {
+        win_t w = {.interval = 1};
+        g_hz = 60; g_paced_hz = 120; g_uncapped = 0;
+        mfx_set(interp ? MFX_60 : MFX_OFF); mfx_latch();
+        if (present_ticks(&w) != 2 || present_period(&w) != 1000000000ull / 60 || mfx_own_clock())
+            die("present interval probe: 60 Hz simulation on a 120 Hz display");
+        checked++;
+    }
+#endif
     mfx_set(saved_mfx); mfx_latch();
     g_hz = saved_hz; g_paced_hz = saved_paced; g_display_mode = saved_display; g_uncapped = saved_uncapped;
     atomic_store(&g_uncapped_interval, saved_flag);
@@ -3874,6 +3932,12 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     uint64_t f = g_frame, ps, dr; mtl_stats(&ps, &dr);
     trow(f, "@present_guest_ticks", o->interval);
     trow(f, "@present_effective_ticks", present_ticks(o));
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
+    if (g_tsv) {
+        extern unsigned runtime_splr_next_ticks(void);
+        trow(f, "@splr_next_ticks", runtime_splr_next_ticks());
+    }
+#endif
     if (nvn_real[0] || nvn_real[1]) {   // DM_NVN_PROF：录制期 = 除提交外全部已实现函数耗时；提交期 = QueueSubmitCommands | DM_NVN_PROF: record phase = time of all implemented functions except submit; submit phase = QueueSubmitCommands
         static unsigned isub = ~0u; static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
         if (isub == ~0u) for (isub = 0; isub < NVN_NFUNC && strcmp(nvn_names[isub], "nvnQueueSubmitCommands"); isub++) {}

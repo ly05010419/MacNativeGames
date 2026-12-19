@@ -24,13 +24,19 @@ class Kernels(unittest.TestCase):
 @unittest.skipUnless(sys.platform == 'darwin', 'Metal runs on macOS')
 class MaskProbe(unittest.TestCase):
     def test_probe(self):
+        self.run_probe(False)
+
+    def test_splr_probe(self):
+        self.run_probe(True)
+
+    def run_probe(self, splr):
         compiler = shutil.which('clang')
         if not compiler:
             self.skipTest('clang is required')
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / 'taa-mask'
             build = subprocess.run(
-                [compiler, '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-I' + str(GFX), str(ROOT / 'tests/taa_mask_probe.m'),
+                [compiler, *(['-DGAME_SPLR'] if splr else []), '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-I' + str(GFX), str(ROOT / 'tests/taa_mask_probe.m'),
                  '-framework', 'Foundation', '-framework', 'Metal', '-o', str(executable)],
                 capture_output=True, text=True, timeout=120)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
@@ -38,6 +44,9 @@ class MaskProbe(unittest.TestCase):
             if run.returncode == 77:
                 self.skipTest('no Metal device')
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            if splr:
+                self.assertIn('resized_static_scene_zero ok', run.stdout)
+                self.assertIn('min_first_matches ok', run.stdout)
             for case in ('static_scene_zero', 'jump_20pct_full', 'jump_7pct_partial', 'prev_invalid_zero',
                          'thin_strand_1px_shift_not_masked_known_limit', 'static_layer_pan_zero',
                          'moving_particle_masks_both_spots', 'no_transparents_zero', 'reset_gives_no_layer_mask', 'jittered_fog_edge_zero'):
