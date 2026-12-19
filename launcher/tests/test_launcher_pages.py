@@ -99,7 +99,10 @@ class Pages(unittest.TestCase):
         # built games first); the chosen one is kept by game, not place
         self.assertIn('filter.games(Self.games, installed:', home)
         self.assertIn('let cases = order', home)
-        self.assertIn('if snapshot.indices.contains($0) { chosen = snapshot[$0] }', home)
+        self.assertIn('guard snapshot.indices.contains($0) else { return }', home)
+        self.assertIn('if !query.isEmpty && !searchPicked { searchCursor = $0 }', home)
+        self.assertIn('else { chosen = snapshot[$0] }', home)
+        self.assertIn('selectResult: { i in chosen = cases[i]; searchPicked = true }', home)
         flow =(MAC / 'Sources/MNGBuilder/CoverFlow.swift').read_text()
         for way in ('chevron.left', 'chevron.right', '.onKeyPress(.leftArrow)', '.onKeyPress(.rightArrow)', 'DragGesture('):
             self.assertIn(way, flow)
@@ -141,7 +144,7 @@ class Pages(unittest.TestCase):
             self.assertIn(part, flow)
         self.assertNotIn('if flipped { turn(false); return }', flow)
         for part in ('.onKeyPress(.escape)', 'if flipped { return .ignored }',
-                     'withAnimation(turnSpring, completionCriteria: .removed)',
+                     'withAnimation(closingTurn, completionCriteria: .logicallyComplete)',
                      'let a = -side * tilt * (1 - 0.15 * Double(pull)) + Double.pi * over * Self.turnWay',
                      'static let turnWay: Double = -1'):   # "这个方向好": the opening edge shows half way
             self.assertIn(part, flow)
@@ -158,12 +161,15 @@ class Pages(unittest.TestCase):
         for part in ('CaseDetail(stage: stage, open: open, lean: coverLean, lit: coverLit, press: detailPress, opening: opening,\n'
                      '                               inside: inside(index), cartridge: cartridge(index), close: { turn(false) })',
                      'withAnimation(openingTurn) { open = 1; coverLean = .zero; coverLit = 0 }',
-                     # "去掉 5% 反弹 改成 0%": opening and closing critically damped, no overshoot, either way it opens
+                     # "去掉 5% 反弹 改成 0%": opening critically damped, closing on a finite curve, no overshoot, either way it opens
                      'private var openingTurn: Animation { paced(.spring(response: 0.33, dampingFraction: 1)) }',
-                     'private var turnSpring: Animation { paced(.spring(response: 0.4, dampingFraction: 1)) }',
-                     'withAnimation(turnSpring, completionCriteria: .removed) { open = 0; coverLean = .zero; coverLit = 0 } completion: {',
+                     'private var closingTurn: Animation { paced(.timingCurve(0.25, 0.1, 0.25, 1, duration: 0.24)) }',
+                     'open = 0; coverLean = .zero; coverLit = 0',
+                     'guard generation == closeGeneration, !flipped else { return }',
+                     '.allowsHitTesting(flipped)', '.opacity(hideCenter ? 0 : 1)',
+                     'finishClosingForInput()', 'tileDown = !flipped && !dragging',
                      'flip: opening == .book ? 0 : Double(open), hideCenter: expanded',
-                     "including: flipped ? .subviews : .all", 'guard !expanded else { return }'):
+                     "including: flipped ? .subviews : .all", 'guard !flipped else { return }'):
             self.assertIn(part, flow)
         self.assertNotIn('openSpring', flow)
         # its reflection grows and shrinks with it ("返回的时候 底下阴影 没有跟上"), upside down about the stage's floor
@@ -215,7 +221,7 @@ class Pages(unittest.TestCase):
         # pointer is judged on the stage as shown, with the current pull
         self.assertIn('let layers = (0..<CoverFlowGeometry.slices).map { g.outline(', flow)
         self.assertNotIn('ForEach(0..<CoverFlowGeometry.slices', flow)
-        self.assertIn('position: position,\n                                          pulls: pulls)', flow)
+        self.assertIn('position: position, rowStart: rowStart,\n                                          pulls: pulls, hasSelection: hasSelection)', flow)
         # "动画结束的时候 会有一次 硬跳 调整" (the frame record: a clicked case kept its pull to the middle and dropped it
         # after): a new middle takes the pull back with the move's spring, and the pointer pulls nothing while it moves
         self.assertIn('.onChange(of: index) { turn(false); settleMove() }', flow)
