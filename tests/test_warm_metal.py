@@ -23,6 +23,9 @@ class StepWarmMetalTests(unittest.TestCase):
         self.app_build = self.out / 'Contents/Resources/totk/build'
         self.app_build.mkdir(parents=True)
         self.app_tool = self.app_build / 'warm-metal-cache'
+        self.source = self.app_build / 'shader-seed/example_b.metal'
+        self.source.parent.mkdir()
+        self.source.write_text('kernel void example() {}')
         self.said = []
 
     def tearDown(self):
@@ -52,6 +55,15 @@ class StepWarmMetalTests(unittest.TestCase):
              mock.patch.object(build_app, 'metal_cache_users', side_effect=lambda: next(cache_users)):
             build_app.step_warm_metal(self.tree, self.out, self.logs)
         return calls
+
+    def test_no_prepared_sources_skip_warming_and_verification(self):
+        self.source.unlink()
+        self.assertEqual(self.step(), [])
+        self.source.parent.rmdir()  # Also cover a missing seed directory.
+        self.app_tool.write_text('interrupted')
+        self.assertEqual(self.step(), [])
+        self.assertFalse(self.app_tool.exists())
+        self.assertEqual(self.said, [])
 
     def test_skipped_while_a_game_is_running(self):
         self.assertEqual(self.step(game_running=True), [])

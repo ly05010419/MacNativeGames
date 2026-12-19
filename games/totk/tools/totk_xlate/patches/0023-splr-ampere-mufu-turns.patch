@@ -1,0 +1,27 @@
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+@@ -217,8 +217,8 @@
+
+             res = x.Bits(74, 80) switch
+             {
+-                0 => context.FPCosine(context.FPMultiply(res, ConstF(2f * MathF.PI))),   // Volta and later: the argument is in turns (the compiler multiplies by 1 / 2pi first,
+-                1 => context.FPSine(context.FPMultiply(res, ConstF(2f * MathF.PI))),     // NAK lowers fsin / fcos the same way); Maxwell's came through RRO instead
++                0 => context.FPCosine(ATurnsToRadians(context, res)),   // Volta and later: the argument is in turns (the compiler multiplies by 1 / 2pi first,
++                1 => context.FPSine(ATurnsToRadians(context, res)),     // NAK lowers fsin / fcos the same way); Maxwell's came through RRO instead
+                 2 => context.FPExponentB2(res),
+                 3 => context.FPLogarithmB2(res),
+                 4 => context.FPReciprocal(res),
+@@ -232,6 +232,13 @@
+             ASet(context, x, half ? context.PackHalf2x16(res, ConstF(0f)) : res);
+         }
+
++        // MUFU.SIN / COS take turns and use only their fraction. t * 2pi rounds that fraction away for large t, and Metal's fast sin / cos return 0 there;
++        // t - rint(t) is exact and lies in [-0.5, 0.5], keeping the angle in [-pi, pi]. Donkey Kong Bananza's SSAO needed this; Splatoon Raiders' effects are checked here too.
++        private static Operand ATurnsToRadians(EmitterContext context, Operand turns)
++        {
++            return context.FPMultiply(context.FPSubtract(turns, context.FPRound(turns)), ConstF(2f * MathF.PI));
++        }
++
+         // F2I: destination signed (72) and size (75..77, log2 bytes), rounding (78..80), source size (84..86); a 16-bit source
+         // is one half of the operand, the high one when 60..62 is 1 or 3 (as F2F reads it), widened to 32 bits first (exact),
+         // its abs / neg applied by EmitF2I as for a 32-bit one (Pokemon Pokopia: 169 fragment shaders round F16 to U32)

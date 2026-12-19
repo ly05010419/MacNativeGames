@@ -121,6 +121,22 @@
 #define GAME_ADDR_0xe995c4 0xffffffffu
 #define GAME_ADDR_0x2aa4fa0 0xffffffffu
 #define GAME_ADDR_0x453f648 0xffffffffu
+#elif defined(GAME_SPLR)
+/* Splatoon Raiders (0400380020056000), update v65536 (SDK 21.4.4 for the Switch 2, NVN2 231.39; modules main, subsdk0, sdk):
+   uses the GAME_NS2 host like Donkey Kong Bananza. */
+#ifndef GAME_NS2
+#define GAME_NS2 1
+#endif
+#define GAME_TITLE_ID 0x0400380020056000ULL
+#define TOTK_GAME_VERSION "v65536"
+#define GAME_NAME "Splatoon Raiders"
+#define GAME_FOLDER "SplatoonRaiders"
+#define GAME_LOG "splatoon-raiders"
+#define GAME_INBOX_ID "splr"
+#define TOTK_GAME_DIR "splr"
+#define GAME_ADDR_0xe995c4 0xffffffffu
+#define GAME_ADDR_0x2aa4fa0 0xffffffffu
+#define GAME_ADDR_0x453f648 0xffffffffu
 #elif defined(TOTK_GAME_V143)
 #define TOTK_GAME_VERSION "1.4.3"
 #define TOTK_GAME_DIR "v143"

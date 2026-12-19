@@ -97,7 +97,9 @@ NS2 = {'0400A3A01EE4C000': dict(version='pkp', folder=POKOPIA, update='655360', 
        # reaches the Shrine of Resurrection, 2026-12-16).
        '04007EF00011E000': dict(version='bw2', folder=REPO / 'games/botw2', update='1114112', expected='expected-v1.9.0.json',
                                 aoc_title='01007EF00011E000',
-                                depth_mode='minus-w', defines=['-DGAME_BOTW2=1', '-DGAME_NS2=1'], own_translator=True)}
+                                depth_mode='minus-w', defines=['-DGAME_BOTW2=1', '-DGAME_NS2=1'], own_translator=True),
+       '0400380020056000': dict(version='splr', folder=REPO / 'games/splr', update='65536', expected='expected-v65536.json',
+                                depth_mode='minus-w', defines=['-DGAME_SPLR=1', '-DGAME_NS2=1'], own_translator=True)}
 for _g in NS2.values():
     VERSIONS[_g['version']] = json.loads((_g['folder'] / 'assets' / _g['expected']).read_text())
 # The heap overlays of a Switch 2 game's larger canvases (scripts/make_output_res_overlay.py --version <v> <size>):
@@ -107,6 +109,7 @@ APPS['pkp'] = ('Pokémon Pokopia', 'org.macnativegames.pokopia', 'Pokopia')
 APPS['dkb'] = ('Donkey Kong Bananza', 'org.macnativegames.bananza', 'Bananza')
 APPS['tk2'] = ('Tears of the Kingdom NS2', 'org.macnativegames.totk2', 'TOTK2')   # its own app and data: never the Switch 1 app's
 APPS['bw2'] = ('Breath of the Wild NS2', 'org.macnativegames.botw2', 'BotW2')   # as above
+APPS['splr'] = ('Splatoon Raiders', 'org.macnativegames.splatoonraiders', 'SplatoonRaiders')
 
 
 def ns2_game(version):
@@ -1726,7 +1729,8 @@ def build_warm_tool(tree, logs, env):
 # games/totk/Makefile's SHADER_LIST ?= of each version (the list its pso_manifest.tsv / pso_title.tsv come from)
 SHADER_LISTS = {'botw160': '../botw/assets/shader_list.tsv', 'botw190': '../botw/assets/shader_list.tsv',
                 'dkb': '../dkb/assets/shader_list.tsv', 'pkp': '../pokopia/assets/shader_list.tsv',
-                'tk2': '../totk2/assets/shader_list.tsv', 'bw2': '../botw2/assets/shader_list.tsv'}
+                'tk2': '../totk2/assets/shader_list.tsv', 'bw2': '../botw2/assets/shader_list.tsv',
+                'splr': '../splr/assets/shader_list.tsv'}
 
 
 def make_game_data(tree, version, logs, env):
@@ -3050,7 +3054,9 @@ def step_warm_metal(tree, out, logs):
     tool = build / 'warm-metal-cache'   # next to the game binary: Metal matches the length of the program's folder path
     tool.unlink(missing_ok=True)        # left by an interrupted build
     sources = sorted(seed.glob('*_b.metal'))
-    if sources and all((build / 'shader-libs' / f'{sha256(src)}.metallib').is_file() for src in sources):
+    if not sources:
+        return
+    if all((build / 'shader-libs' / f'{sha256(src)}.metallib').is_file() for src in sources):
         say('4/4 app: the startup shaders are compiled into the app (step_shader_libs), so Metal\'s cache needs no warming')
         return
     users = metal_cache_users()
@@ -3854,8 +3860,9 @@ def check_nup(source):
                          f'{nup_title.version_name(nup_title.OOT_VERSION)}, Donkey Kong Bananza 3.2.0 '
                          f'(v{nup_title.BANANZA_VERSION}), Fire Emblem: Fortune\'s Weave 1.1.1 '
                          f'(v{nup_title.FEFW_VERSION}), Tears of the Kingdom, Nintendo Switch 2 Edition 1.4.3 '
-                         f'(v{nup_title.TOTK2_VERSION}) and Breath of the Wild, Nintendo Switch 2 Edition 1.9.0 '
-                         f'(v{nup_title.BOTW2_VERSION}) are built from a .nup')
+                         f'(v{nup_title.TOTK2_VERSION}), Breath of the Wild, Nintendo Switch 2 Edition 1.9.0 '
+                         f'(v{nup_title.BOTW2_VERSION}) and Splatoon Raiders 1.1.0 '
+                         f'(v{nup_title.SPLR_VERSION}) are built from a .nup')
     return title
 
 

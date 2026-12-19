@@ -411,7 +411,11 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
         NSString *preferred = NSLocale.preferredLanguages.firstObject;
         if (preferred) setenv("TOTK_LOCALE", preferred.UTF8String, 1);
         setenv("TOTK_GPU_ALLOW_SUBMIT", "1", 1);
+#ifndef GAME_SPLR
+        /* Splatoon Raiders presents its own 4K canvas (a 1440p picture inside it) and hung the GPU watchdog with this
+           widening enabled (2026-12-05); its present path scales the crop without it. */
         setenv("TOTK_GPU_WIDEN", "1", 1);
+#endif
         setenv("TOTK_GPU_BLOCKRT", "1", 1);
         setenv("TOTK_GPU_MIDCLEAR", "1", 1);
         setenv("TOTK_SLOT_OWNER", "user", 0);

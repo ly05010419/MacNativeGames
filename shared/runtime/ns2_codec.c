@@ -83,6 +83,11 @@ static void yuv_rgba(const vpx_image_t *im, uint8_t *dst, int w, int h) {
 }
 
 typedef struct { uint16_t w, h; uint32_t fmt, mode, magic; uint32_t pad[2]; } cv_pref;   /* VideoDecoderImagePreference as the host fills it (returned in x8) */
+/* SDK 21's preference is 64 bytes, still returned indirectly in x8. All its
+   consumers below are host overrides, so keep the host prefix and clear the
+   whole new object. Returning the old 24-byte type would leave its tail stale. */
+typedef struct { cv_pref host; uint64_t reserved[5]; } cv_pref21;
+_Static_assert(sizeof(cv_pref21) == 64, "SDK 21 image preference ABI");
 typedef struct { uint32_t magic; uint16_t w, h; uint32_t fmt, count; vpx_image_t **img; } cv_pool;
 typedef struct { uint32_t magic, dec, idx, gen; } cv_sync;   /* nn::gs::NativeSyncHandle (16 bytes) */
 enum { CV_VP8, CV_VP9 };
@@ -152,6 +157,9 @@ static void drain(cv_dec *d) {
 
 static Result cv_init(void) { return 0; }
 static cv_pref cv_preference(uint16_t w, uint16_t h, uint32_t fmt, uint32_t mode) { return (cv_pref){w, h, fmt, mode, CV_MAGIC, {0, 0}}; }
+static cv_pref21 cv_preference21(uint16_t w, uint16_t h, uint32_t fmt, uint32_t tiling) {
+    return (cv_pref21){.host = cv_preference(w, h, fmt, tiling)};
+}
 static Result cv_pool_size(uint64_t *size, uint64_t *align, const cv_pref *p, uint32_t n) {
     *size = (((uint64_t)p->w * p->h * 4 * (n ? n : 1)) + 0xfff) & ~0xfffull; *align = 0x1000;   /* room for RGBA pictures; the host keeps its own copies */
     return 0;
@@ -164,6 +172,9 @@ static Result cv_pool_init(void *t, void *mem, uint64_t size, const cv_pref *p, 
     *(cv_pool **)t = o;
     static int once; if (!once++) LOG("image pool %ux%u format %u, %u picture(s): the host keeps the decoded pictures", p->w, p->h, p->fmt, o->count);
     return 0;
+}
+static Result cv_pool_init21(void *t, void *mem, uint64_t size, const cv_pref21 *p, uint32_t n) {
+    return cv_pool_init(t, mem, size, &p->host, n, 0);
 }
 static void cv_pool_fin(void *t) {
     cv_pool *p = pool_of(t); if (!p) return;
@@ -312,12 +323,15 @@ static Result cv_dec_encrypted(void) { static int once; if (!once++) LOG("[RED] 
     static Result tag##_work(uint64_t *size, uint64_t *align, uint64_t bs, uint16_t w, uint16_t h) { (void)bs; (void)w; (void)h; *size = 0x1000; *align = 0x1000; return 0; } \
     static Result tag##_init(void *t, void *work, uint64_t wsize, uint64_t bs, uint16_t w, uint16_t h, uint32_t refs, uint32_t in, uint32_t out) { (void)work; (void)wsize; (void)bs; (void)refs; return cv_dec_init(t, codec, w, h, in, out); } \
     static Result tag##_init2(void *t, uint64_t bs, uint16_t w, uint16_t h, uint32_t refs, uint32_t in, uint32_t out) { (void)bs; (void)refs; return cv_dec_init(t, codec, w, h, in, out); } \
+    static Result tag##_transfer21(void *t, void *work, uint64_t wsize, uint64_t bs, uint16_t w, uint16_t h, uint32_t refs, uint32_t in, uint32_t out, uint32_t mode) { (void)mode; return tag##_init(t, work, wsize, bs, w, h, refs, in, out); } \
+    static Result tag##_remote21(void *t, uint64_t bs, uint16_t w, uint16_t h, uint32_t refs, uint32_t in, uint32_t out, uint32_t mode) { (void)mode; return tag##_init2(t, bs, w, h, refs, in, out); } \
     static Result tag##_fin(void *t) { return cv_dec_fin(t); } \
     static Result tag##_reg(void *t, uint32_t i, void *pool, uint32_t pidx) { return cv_dec_reg(t, i, pool, pidx); } \
     static Result tag##_unreg(void *t, uint32_t i) { return cv_dec_unreg(t, i); } \
     static Result tag##_start(void *t) { (void)t; return 0; } \
     static Result tag##_reset(void *t) { return cv_dec_reset(t); } \
     static Result tag##_event(void **out, void *t) { return cv_dec_event(out, t); } \
+    static void *tag##_event21(void *t) { cv_dec *d = cv_of(t); return d ? d->event : NULL; } \
     static Result tag##_submit(uint64_t *out, void *t, const void *data, uint64_t size, int64_t ts, bool eos) { return cv_dec_submit(out, t, data, size, ts, eos); } \
     static Result tag##_acq(uint32_t *idx, cv_sync *sync, void *t) { return cv_dec_acq(idx, sync, t); } \
     static void tag##_rel(void *t, uint32_t i, cv_sync sync) { cv_dec_rel(t, i, sync); } \
@@ -366,6 +380,10 @@ static void spt_destroy(void *e) { spt_unarm(e); destroy_event(e); SPT(e)->magic
     {"_ZN2nn5codec29Calculate" codec "DecoderWorkBufferEPmS1_mtt", tag##_work}, \
     {"_ZN2nn5codec20Initialize" codec "DecoderEPNS0_14" codec "DecoderTypeEPvmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatE", tag##_init}, \
     {"_ZN2nn5codec20Initialize" codec "DecoderEPNS0_14" codec "DecoderTypeEmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatE", tag##_init2}, \
+    /* SDK 21 renames initialization and appends OutputMode. The CPU decoder \
+       uses the same arguments; the extra output-mode argument is not read. */ \
+    {"_ZN2nn5codec36Initialize" codec "DecoderByTransferMemoryEPNS0_14" codec "DecoderTypeEPvmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeE", tag##_transfer21}, \
+    {"_ZN2nn5codec34Initialize" codec "DecoderByRemoteMemoryEPNS0_14" codec "DecoderTypeEmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeE", tag##_remote21}, \
     {"_ZN2nn5codec18Finalize" codec "DecoderEPNS0_14" codec "DecoderTypeE", tag##_fin}, \
     {"_ZN2nn5codec24Register" codec "DecoderBufferEPNS0_14" codec "DecoderTypeEjPNS0_25VideoDecoderImagePoolTypeEj", tag##_reg}, \
     {"_ZN2nn5codec26Unregister" codec "DecoderBufferEPNS0_14" codec "DecoderTypeEj", tag##_unreg}, \
@@ -373,6 +391,7 @@ static void spt_destroy(void *e) { spt_unarm(e); destroy_event(e); SPT(e)->magic
     {"_ZN2nn5codec14Stop" codec "DecoderEPNS0_14" codec "DecoderTypeE", tag##_reset}, \
     {"_ZN2nn5codec15Flush" codec "DecoderEPNS0_14" codec "DecoderTypeE", tag##_reset}, \
     {"_ZN2nn5codec33Get" codec "DecoderSubmissionReadyEventEPPNS_2os15SystemEventTypeEPNS0_14" codec "DecoderTypeE", tag##_event}, \
+    {"_ZN2nn5codec33Get" codec "DecoderSubmissionReadyEventEPNS0_14" codec "DecoderTypeE", tag##_event21}, \
     {"_ZN2nn5codec27Submit" codec "DecoderInputBufferEPmPNS0_14" codec "DecoderTypeEPKvmNS_8TimeSpanEb", tag##_submit}, \
     {"_ZN2nn5codec36SubmitEncrypted" codec "DecoderInputBufferEPmPNS0_14" codec "DecoderTypeEPKNS0_18EncryptionPropertyEPKvmNS_8TimeSpanEb", cv_dec_encrypted}, \
     {"_ZN2nn5codec29Acquire" codec "DecoderOutputBufferEPjPNS_2gs16NativeSyncHandleEPNS0_14" codec "DecoderTypeE", tag##_acq}, \
@@ -383,8 +402,10 @@ void *runtime_ns2_codec_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
         {"_ZN2nn5codec5video10InitializeEv", cv_init}, {"_ZN2nn5codec5video8FinalizeEv", cv_init},
         {"_ZN2nn5codec25MakeDecodeImagePreferenceEttNS0_24VideoDecoderOutputFormatENS0_9CodecModeE", cv_preference},
+        {"_ZN2nn5codec25MakeDecodeImagePreferenceEttNS0_24VideoDecoderOutputFormatENS0_15ImageTilingModeE", cv_preference21},
         {"_ZN2nn5codec31CalculateDecoderImagePoolBufferEPmS1_RKNS0_27VideoDecoderImagePreferenceEj", cv_pool_size},
         {"_ZN2nn5codec26InitializeDecoderImagePoolEPNS0_25VideoDecoderImagePoolTypeEPvmRKNS0_27VideoDecoderImagePreferenceEjNS0_9CodecModeE", cv_pool_init},
+        {"_ZN2nn5codec26InitializeDecoderImagePoolEPNS0_25VideoDecoderImagePoolTypeEPvmRKNS0_27VideoDecoderImagePreferenceEj", cv_pool_init21},
         {"_ZN2nn5codec24FinalizeDecoderImagePoolEPNS0_25VideoDecoderImagePoolTypeE", cv_pool_fin},
         {"_ZN2nn5codec36GetDecoderImagePoolNativeImageHandleEPKNS0_25VideoDecoderImagePoolTypeEj", cv_native},
         {"_ZN2nn5codec26ReadDecoderOutputImageRgbaEPKNS0_25VideoDecoderImagePoolTypeEjttttPvmm", cv_read_rgba},

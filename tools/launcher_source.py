@@ -22,7 +22,10 @@ def kept_games():
     """The games/ folders the Launcher's games read."""
     sys.path.insert(0, str(REPO))
     from tools.builder_jobs.repo import GAME_FOLDERS, GAMES
-    return sorted({folder for game in GAMES for folder in GAME_FOLDERS[game]})
+    from build_app import NS2
+    # build_app imports every NS2 profile's expected values, even when the selected game is another port.
+    return sorted({folder for game in GAMES for folder in GAME_FOLDERS[game]}
+                  | {str(profile['folder'].relative_to(REPO / 'games')) for profile in NS2.values()})
 
 
 def game_folders(commit='HEAD'):

@@ -1391,6 +1391,44 @@ static int valid(int type){if(type<0||type>=SHARED_FONT_COUNT)runtime_fail("inva
 static int load_state(int type){valid(type);return 1;}   /* SharedFontLoadState_Loaded */
 static const void *address(int type){return region+offsets[valid(type)];}
 static size_t size(int type){return (size_t)rows[valid(type)].font_bytes;}
+#ifdef GAME_SPLR
+/* SDK 21's pl, used by Splatoon Raiders (sdk+0x59a2b0, +0x59a670, +0x59a3c0; seedds/nxnative c8521eeb, MIT). The SDK
+   opens pl:u for these and aborts when it is absent; answer them from the shared-font region instead. The built-in data
+   record is {u8 type, u8 flag, 6 pad, const void *address, u64 size}; the game hands the address to
+   ScalableFontEngine::LoadFont, and its main imports ScalableFontEngineHelper::Decode, so the BFTTF header stays (the
+   address is the file start, as nxnative's font_skip does when Decode is imported). */
+typedef struct { uint8_t type, flag, pad[6]; const void *address; uint64_t size; } pl_builtin_font_t;
+static unsigned builtin_font(pl_builtin_font_t *out, int type) {
+    if (type < 0 || type >= SHARED_FONT_COUNT) return 0;
+    valid(type);
+    *out = (pl_builtin_font_t){ .type = (uint8_t)type, .address = region + offsets[type] - 8,
+                                .size = rows[type].font_bytes + 8 };
+    return 1;
+}
+static unsigned builtin_font_nx(pl_builtin_font_t *out, int type, unsigned b) { (void)b; return builtin_font(out, type); }
+static unsigned builtin_font_set(int *count, pl_builtin_font_t *out, const uint8_t *types, int n, uint64_t lang, unsigned b) {
+    (void)lang; (void)b; int k = 0;
+    for (int i = 0; i < n; i++) k += (int)builtin_font(&out[k], types[i]);
+    *count = k;
+    return k > 0;
+}
+/* SDK 21 GetSharedFont returns the number of records written. The address
+   for each record points past the 8-byte header. */
+typedef struct { uint32_t type, pad; const void *address; size_t size; } pl_font_data_t;
+static unsigned all_fonts(int *count, pl_font_data_t *out, int max, uint64_t lang) {
+    (void)lang;
+    if (!count || !out || max <= 0) return 0;
+    int n = max < SHARED_FONT_COUNT ? max : SHARED_FONT_COUNT;
+    for (int t = 0; t < n; t++) {
+        valid(t);
+        out[t] = (pl_font_data_t){ (uint32_t)t, 0, region + offsets[t], (size_t)rows[t].font_bytes };
+    }
+    *count = n;
+    return 1;
+}
+static void request_nx_font(void *buf, size_t bytes) { (void)buf; (void)bytes; }
+static unsigned char running_on_ounce(void) { return 0; }
+#endif
 #if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md): it asks for each font to be loaded before reading it; the fonts are loaded at
    startup. Labo's display mode is supplied by the optional Mac VR integration. */
@@ -1409,6 +1447,15 @@ void *runtime_font_override(const char *name){
   {"_ZN2nn2pl22GetSharedFontLoadStateENS0_14SharedFontTypeE",load_state},
   {"_ZN2nn2pl20GetSharedFontAddressENS0_14SharedFontTypeE",address},
   {"_ZN2nn2pl17GetSharedFontSizeENS0_14SharedFontTypeE",size}
+#ifdef GAME_SPLR
+  ,{"_ZN2nn2pl18GetBuiltInFontDataEPNS0_17BuiltInFontDataNxENS0_17BuiltInFontTypeNxEb",builtin_font_nx},
+  {"_ZN2nn2pl18GetBuiltInFontDataEPNS0_20BuiltInFontDataOunceENS0_20BuiltInFontTypeOunceEb",builtin_font_nx},
+  {"_ZN2nn2pl21GetBuiltInFontDataSetEPiPNS0_20BuiltInFontDataOunceEPKNS0_20BuiltInFontTypeOunceEiNS_8settings12LanguageCodeEb",builtin_font_set},
+  {"_ZN2nn2pl21GetBuiltInFontDataSetEPiPNS0_17BuiltInFontDataNxEPKNS0_17BuiltInFontTypeNxEiNS_8settings12LanguageCodeEb",builtin_font_set},
+  {"_ZN2nn2pl13GetSharedFontEPiPNS0_14SharedFontDataEiNS_8settings12LanguageCodeE",all_fonts},
+  {"_ZN2nn2pl17RequestLoadNxFontEPvm",request_nx_font},
+  {"_ZN2nn2pl16IsRunningOnOunceEv",running_on_ounce},
+#endif
 #if defined(GAME_BOTW) || defined(GAME_BOTW2)
   ,{"_ZN2nn2pl21RequestSharedFontLoadENS0_14SharedFontTypeE",request_load},{"_ZN2nn2pl8IsVrModeEv",vr_mode},
   {"_ZN2nn2pl11BeginVrModeEv",vr_mode_change},{"_ZN2nn2pl9EndVrModeEv",vr_mode_change},

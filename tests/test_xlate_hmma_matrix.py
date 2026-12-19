@@ -22,7 +22,7 @@ from dev.game_slot import GameSlot
 SOURCE = ROOT / 'games/totk/tools/totk_xlate'
 TENSOR = (SOURCE / 'TensorMsl.cs').read_text()
 LOG_FIX = '0019-optional-unconsumed-raw-write-log.patch'
-OWN = ('games/totk2', 'games/dkb', 'games/botw2')
+OWN = ('games/totk2', 'games/dkb', 'games/botw2', 'games/splr')
 
 
 def constant(path, name):

@@ -1,0 +1,22 @@
+{
+  "_comment": "Splatoon Raiders (title screen ver. 1.1.0, update v65536) from the local .nup: the source ExeFS, the native rewrite of main/sdk/subsdk0 and the RomFS image import_dump.py packs from updates/65536/romfs. Regenerate the rewritten hashes if this repository's rewriter changes.",
+  "title_id": "0400380020056000",
+  "version": 65536,
+  "display_version": "v65536",
+  "exefs_sha256": {
+    "main": "35fe1cbe7ea983e1e6ce8716b98e884a2f6cfb02c9514d51ec2c00daa4addcde",
+    "main.npdm": "4ffe5f24a7b37bfe36ce3aea2d9b39d7830ebb54fa5ca968913dc80178ec5534",
+    "rtld": "87c39fd59d4d6a763b63ec39e1fab3662f084e49e0b12aad235ff85b8a866772",
+    "sdk": "f306d21b0507dce55bd5c8c9a9fa48ffbf11f3cdc246c9fe78079895241546c9",
+    "subsdk0": "976e2076159e90775ba6d759f33a4f0ddc38fe887349787c4235bed69e63ab1f"
+  },
+  "rewritten_sha256": {
+    "main.patched.bin": "d40406bfaadc9a619f08d59238005122b24e4f435e2be35213686a565986d8ee",
+    "sdk.patched.bin": "33fa01b5c17fe4fe4963e401fdadd37e38614a174c7059674916d8ed85db2b82",
+    "subsdk0.patched.bin": "5281dd0a852526548e5fbbb8e2da707f4d0f623dab375140f8b3449de92dde2d"
+  },
+  "romfs": {
+    "size": 13691219981,
+    "sha256": "19383fab8fbe67a84505c85e40d59c4882864b673147907d531996ead9558780"
+  }
+}

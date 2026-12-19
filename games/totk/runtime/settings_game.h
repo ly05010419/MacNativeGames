@@ -159,6 +159,7 @@
 #include "../zeldaVR/runtime/vr_camera.h"   /* runtime_camera_distance_*: 1.4.3's camera hook, a default elsewhere */
 #include "input_prompts.h"
 #include "feedback_settings.h"   /* feedback_word: ssao.txt */
+#include "../third_party/d2r_gfx/gfx/nvn/totk_taa.h"   /* the game's edge smoothing defaults */
 #include "users.h"           /* the local users (runtime/account.c): the User page */
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
 #include "ns2_resolution.h"
@@ -231,7 +232,7 @@ static void settings_window_for(int mode) {
    ways (no axis upscaled), at most this start's swapchain; MetalFX is off. Resolution and Aspect ratio are greyed. A resize
    applies once the window has stayed put for half a second (each new canvas makes the game lay out its targets again).
    Off: the Resolution row's pick and the saved aspect ratio again. graphics-window-res.txt keeps on / off. */
-#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA) && !defined(GAME_SPLR)
 static int settingsWindowRes;
 static int settingsPendingWindowRes;   /* on at start: applied once the output patches are in (settings_restore_ready) */
 static unsigned settingsWindowResGen;
@@ -381,7 +382,7 @@ static void settings_restore_begin(void) {
 #endif
     (!output||!*output||!strcmp(output,"auto"))&&!getenv("TOTK_MFX_OUTPUT")&&!getenv("TOTK_MFX_UPSCALE")&&
     settings_read_int("graphics-output.txt",&v)&&v<=OUTPUT_MODE_LAST)settingsPendingOutput=v;
-#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA) && !defined(GAME_SPLR)
  if(
 #if defined(GAME_BOTW160)
     !vr_enabled()&&
@@ -398,11 +399,11 @@ static void settings_restore_begin(void) {
   char *end;float ratio=strtof(word,&end);while(*end==' '||*end=='\n'||*end=='\r'||*end=='\t')end++;
   if(end!=word&&!*end&&isfinite(ratio)&&ratio>=0.5f&&ratio<=8)settingsPendingAspect=ratio;
  }
-#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA) && !defined(GAME_SPLR)
  if(settingsWindowRes)settingsPendingAspect=0;   /* 自适应窗口分辨率: the window's shape, not the saved ratio */
 #endif
 }
-#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA) && !defined(GAME_SPLR)
 #endif
 static void settings_restore_ready(void) {
  if(settingsPendingAspect>0&&runtime_aspect_ratio()>0){
@@ -419,7 +420,7 @@ static void settings_restore_ready(void) {
   int mode=settingsPendingOutput;settingsPendingOutput=-1;
   if((outputModes&(1<<mode))&&runtime_output_mode_set(mode))settings_window_for(mode);
  }
-#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA) && !defined(GAME_SPLR)
  if(settingsPendingWindowRes&&outputModes){settingsPendingWindowRes=0;settings_window_res_apply();}
  if(settingsPendingOutput<0&&settingsPendingAspect<=0&&!settingsPendingWindowRes){[settingsRestoreTimer invalidate];settingsRestoreTimer=nil;}
 #else
@@ -428,7 +429,7 @@ static void settings_restore_ready(void) {
 }
 static void settings_restore_start(void) {
  settings_restore_begin();
-#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA) && !defined(GAME_SPLR)
  if(settingsPendingOutput<0&&settingsPendingAspect<=0&&!settingsPendingWindowRes)return;
 #else
  if(settingsPendingOutput<0&&settingsPendingAspect<=0)return;
@@ -437,6 +438,39 @@ static void settings_restore_start(void) {
  [NSRunLoop.mainRunLoop addTimer:settingsRestoreTimer forMode:NSRunLoopCommonModes];
 }
 #define SETTINGS_HDR_ROWS 2   /* the effects page's HDR rows on 1.4.3 and BotW 1.9.0 when HDR is available (settings_hdr_rows; PR #1129) */
+#ifdef GAME_SPLR
+extern int runtime_splr_dynamic(void);
+extern int runtime_splr_hybrid_aim(void);
+extern void runtime_splr_hybrid_aim_set(int enabled);
+static TOTKSettingRow *settings_splr_hybrid_aim_row(void) {
+ NSString *title=settings_text("混合控制模式（体感 + 右摇杆）","Hybrid aiming (gyro + right stick)");
+ int enabled=runtime_splr_hybrid_aim();
+ if(enabled<0)return settings_fixed(title,settings_text("不可用","Unavailable"));
+ if(getenv("SPLR_HYBRID_AIM"))return settings_fixed(title,settings_on_off(enabled));
+ return settings_row(title,nil,nil,^int{return runtime_splr_hybrid_aim();},^(int v){runtime_splr_hybrid_aim_set(v);});
+}
+static int settingsSplrResolution=-1;
+static void settings_splr_resolution_note(void);
+static TOTKSettingRow *settings_splr_resolution_row(void) {
+ if(settingsSplrResolution<0){
+  unsigned w=1920,h=1080;
+  settingsSplrResolution=runtime_splr_dynamic()?5:runtime_output_res(&w,&h)?(h==2160?4:h==1440?3:h==1080?2:1):0;
+ }
+ return settings_row(settings_text("渲染分辨率（重启生效）","Render resolution (restart required)"),
+  @[settings_text("动态 1080p","Dynamic 1080p"),settings_text("原生 720p (1280×720)","Native 720p (1280×720)"),
+    settings_text("原生 1080p (1920×1080)","Native 1080p (1920×1080)"),
+    settings_text("原生 2K (2560×1440)","Native 2K (2560×1440)"),
+    settings_text("原生 4K (3840×2160)","Native 4K (3840×2160)"),
+    settings_text("动态 2K (1260p–1440p)","Dynamic 2K (1260p–1440p)")],@[@0,@1,@2,@3,@4,@5],
+  ^int{return settingsSplrResolution;},^(int value){
+   const char *sizes[]={"0","1280x720","1920x1080","2560x1440","3840x2160","dynamic-2k"};
+   if(value<0||value>5)return;
+   settingsSplrResolution=value;
+   runtime_setting_save("graphics-output-size.txt",sizes[value],"render resolution");
+   settings_splr_resolution_note();
+  });
+}
+#endif
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
 /* The game consumes this request in its native display calculation. */
 static void settings_ns2_save_size(void) {
@@ -754,7 +788,12 @@ static TOTKSettingRow *settings_aniso_row(void) {
 /* The effects page's "Reset to defaults" (user 2026-10-30): every row of the page back to the game's own, its file removed;
    a row the environment decides stays. */
 static void settings_effects_reset(void) {
+#ifdef GAME_SPLR
+ if(!getenv("TOTK_TAA")){taa_set(TAA_DEFAULT_ENABLED);runtime_setting_remove("graphics-taa.txt");}
+ if(!getenv("TOTK_TAA_FAST")){taa_set_fast(TAA_DEFAULT_FAST);runtime_setting_remove("graphics-taa-mode.txt");}
+#else
  if(!getenv("TOTK_TAA")){taa_set(0);runtime_setting_remove("graphics-taa.txt");}
+#endif
 #ifdef SETTINGS_SSAO
  if(!dm_gfx_ssao_locked()&&dm_gfx_ssao_live()){settingsSsao=0;dm_gfx_ssao_set(0);runtime_setting_remove("ssao.txt");}
 #endif
@@ -872,7 +911,10 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  vr_eye_sizing=vr_enabled();
 #endif
  if(!vr_eye_sizing){
-#if defined(GAME_DKB) || defined(GAME_POKOPIA)
+#if defined(GAME_SPLR)
+ (void)resolution;
+ [rows addObject:settings_splr_resolution_row()];
+#elif defined(GAME_DKB) || defined(GAME_POKOPIA)
  (void)resolution;
  [rows addObject:settings_ns2_resolution_row()];
 #else
@@ -906,7 +948,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
     runtime_front_resize_aspect(r);char word[32];snprintf(word,sizeof word,"%.8g",r);runtime_setting_save("graphics-aspect.txt",word,"aspect ratio");
 #endif
    }})];
-#if !defined(GAME_DKB) && !defined(GAME_POKOPIA)
+#if !defined(GAME_DKB) && !defined(GAME_POKOPIA) && !defined(GAME_SPLR)
   rows.lastObject.enabled=^BOOL{return !settingsWindowRes;};   /* 自适应窗口分辨率 on: the window's shape */
 #endif
   }
@@ -945,6 +987,9 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   else [rows addObject:settings_row(moves,nil,nil,^int{return runtime_moves_choice();},^(int v){runtime_moves_choose(v);})];
  }
  [rows addObject:settings_feedback_row(1)];
+#ifdef GAME_SPLR
+ [rows addObject:settings_splr_hybrid_aim_row()];
+#endif
  settings_dsu_rows(rows);
  NSUInteger input=rows.count;
  /* User (runtime/users.h, docs/users.md): the user this run opened with, and the one the next launch gets — the save
@@ -1028,6 +1073,12 @@ static const SettingsAction *settings_actions(int *count) {
  return list;
 }
 #elif SETTINGS_GAME_PART == 2
+#ifdef GAME_SPLR
+static void settings_splr_resolution_note(void) {
+ [settingsPanel note:settings_text("分辨率已保存，重启游戏后生效。更高分辨率会降低帧率。",
+                                  "Resolution saved for the next launch. Higher resolutions reduce frame rate.")];
+}
+#endif
 #if SETTINGS_HAS_AA_ROWS   /* 1.4.3; Breath of the Wild 1.9.0 */
 /* Changing method adds, removes or replaces the quality row. Preserve the selected row, held-controller state and
    scroll distance from the top; rebuilding must not jump the player back to FOV or repeat a held button. */

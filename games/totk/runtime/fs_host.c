@@ -453,8 +453,14 @@ void runtime_save_probe(void) {
     printf("{\"status\":\"pass\",\"probe\":\"probe-save\",\"checks\":%u,\"scope\":\"save-in-progress state (runtime_fs_save_busy) through open / write / close / create / rename / delete / commit on a save mount; reads and temporary storage do not count; stale uncommitted changes do not hold a close\"}\n", checks);
 }
 
+/* SDK 21's fsp-srv global read cache (Splatoon Raiders calls it at start): the host's RomFS is memory-mapped and has no
+   such cache. The SDK's own function opens fsp-srv, which this host does not serve. */
+static void global_cache_on(void *buf, size_t size) { (void)buf; (void)size; }
+static void global_cache_off(void) {}
 void *runtime_fs_host_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
+        {"_ZN2nn2fs25EnableGlobalFileDataCacheEPvm", global_cache_on},
+        {"_ZN2nn2fs26DisableGlobalFileDataCacheEv", global_cache_off},
         {"_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", open_file}, {"_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", file_size}, BOTW_AOC_TABLE
         {"_ZN2nn2fs9CloseFileENS0_10FileHandleE", close_file}, {"_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc", entry_type},
         {"_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", read_file}, {"_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvmRKNS0_10ReadOptionE", read_options},

@@ -2633,7 +2633,7 @@ static int slot_path_is_game(const char *path) {
     const char *b = strrchr(path, '/'); b = b ? b + 1 : path;
     if (b - path >= 16 && !strncmp(b - 16, "/Contents/MacOS/", 16) &&
         (!strcmp(b, "TOTK") || !strcmp(b, "TOTK2") || !strcmp(b, "BotW") || !strcmp(b, "BotW2") || !strcmp(b, "Bananza") || !strcmp(b, "Pokopia") ||
-         !strcmp(b, "FortunesWeave") || !strcmp(b, "OcarinaOfTime"))) return 1;   /* the Mac apps' games (build_app.py APPS; games/oot/build.py) */
+         !strcmp(b, "FortunesWeave") || !strcmp(b, "OcarinaOfTime") || !strcmp(b, "SplatoonRaiders"))) return 1;   /* the Mac apps' games (build_app.py APPS; games/oot/build.py) */
     return !strncmp(b, "totk-native", 11) || !strncmp(b, "oot-native", 10) || !strncmp(b, "fefw-native", 11);   /* also renamed copies such as totk-native.base */
 }
 static int pid_is_game(pid_t pid) {

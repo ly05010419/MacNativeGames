@@ -19,6 +19,28 @@ int mtl_probe_texels_region(void) {
         pool_t pool={0};pool.mem=mem;pool.size=size;pool.flags=0x24;t.pool=&pool;t.mem=mem;
         mtl_pool_add(mem,size);nvn_dirty_add_range(mem,size);
         int bw,bh,bpb=nvn_fmt_bpb(t.d.format,&bw,&bh),is3d=t.d.target==2;
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
+        if (c==0 || c==11) {
+            /* Cross a GOB boundary with a padded source. Verify all pool bytes
+               in both orders, including the second layer of a mipmapped array. */
+            uint8_t block[64];
+            for (unsigned i=0;i<sizeof block;i++) block[i]=(uint8_t)(127-i);
+            for (unsigned h=1;h<=4;h*=2) {
+                unsigned w=4/h, layer=c==11;
+                NVNcopyRegion tiny={.xoffset=15,.yoffset=7,.zoffset=layer,.width=w,.height=h,.depth=1};
+                uint32_t rb,rs,zs,bpb_; uint64_t base; unsigned th,td;
+                if (nvn_deswizzle_geom(&t.d,lv,layer,&rb,&rs,&zs,&base,&th,&td,&bpb_) || bpb_!=4) MDIE("tiny region geometry");
+                for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w*4;x++)
+                    expected[base+nvn_bl_offset_order(60+x,7+y,0,rb,rs,th,td,t.d.gob_switch2)]=block[16*y+x];
+                nvn_dirty_protect(mem,size);
+                uint64_t before=atomic_load(&g_texels_gpu_writes), stamp=nvn_dirty_now();
+                mtl_write_texels(&t,lv,0,&tiny,block,16,sizeof block);
+                if (memcmp(mem,expected,size)||before!=atomic_load(&g_texels_gpu_writes)||!nvn_dirty_since(mem,size,stamp))
+                    MDIE("tiny region c%d h%u: wrong bytes, GPU wait or missing dirty mark",c,h);
+                checked++;
+            }
+        }
+#endif
         NVNcopyRegion r={.xoffset=17*bw,.yoffset=19*bh,.zoffset=c==11?1:c==12?2:0,.width=11*bw,.height=7*bh,.depth=c>=10&&c<=12?2:1};
         size_t wb=11*bpb,hb=7,row=wb+13,img=row*hb+29,n=img*r.depth+17;
         uint8_t *got=malloc(n),*want=malloc(n),*src=malloc(n);
