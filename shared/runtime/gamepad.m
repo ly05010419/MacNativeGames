@@ -4417,6 +4417,19 @@ static void refresh_gamepads(void) {
         }
         next.rx = stronger_axis(next.rx, stick_axis(rx));
         next.ry = stronger_axis(next.ry, stick_axis(ry));
+        if (controller == rawButtonsController) {
+            uint64_t nowB = runtime_now_ns();
+            uint64_t hidBits = nowB - rawButtonsAt < 250000000ull ? (uint64_t)rawButtons : 0;
+            if (padPhysical) rawButtonsZeroSince = 0;
+            else if (!rawButtonsZeroSince) rawButtonsZeroSince = nowB;
+            if (!rawButtonsEngaged && hidBits && !padPhysical && nowB - rawButtonsZeroSince > 400000000ull) {
+                rawButtonsEngaged = 1;
+                fprintf(stderr, "[totk-input] Switch buttons: native button events stopped; using live HID input\n");
+            } else if (rawButtonsEngaged && padPhysical && !hidBits) {
+                rawButtonsEngaged = 0;   /* the native side answers again */
+            }
+            if (rawButtonsEngaged) physical |= hidBits;
+        }
 #endif
 #endif
     }
