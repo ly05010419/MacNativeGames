@@ -1,6 +1,0 @@
-/Volumes/bit2t/switch2/MacNativeGames/games/cp77/tools/totk_xlate/obj/Release/net10.0/totk_xlate.csproj.AssemblyReference.cache
-/Volumes/bit2t/switch2/MacNativeGames/games/cp77/tools/totk_xlate/obj/Release/net10.0/totk_xlate.GeneratedMSBuildEditorConfig.editorconfig
-/Volumes/bit2t/switch2/MacNativeGames/games/cp77/tools/totk_xlate/obj/Release/net10.0/totk_xlate.AssemblyInfoInputs.cache
-/Volumes/bit2t/switch2/MacNativeGames/games/cp77/tools/totk_xlate/obj/Release/net10.0/totk_xlate.AssemblyInfo.cs
-/Volumes/bit2t/switch2/MacNativeGames/games/cp77/tools/totk_xlate/obj/Release/net10.0/totk_xlate.csproj.CoreCompileInputs.cache
-/Volumes/bit2t/switch2/MacNativeGames/games/cp77/tools/totk_xlate/obj/Release/net10.0/totk_xlate.sourcelink.json
