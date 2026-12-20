@@ -364,6 +364,7 @@ static void overlay_init(void) {
  if(noverlay)qsort(overlays,noverlay,sizeof(*overlays),overlay_order);
  for(size_t k=1;k<noverlay;k++)if(overlays[k].index==overlays[k-1].index){
   fprintf(stderr,"[totk] RomFS overlay: %s and %s replace the same file %s\n",overlays[k-1].path,overlays[k].path,overlays[k].name);
+  if(strstr(overlays[k].name,".HeapDef.byml.zs"))runtime_fail("RomFS overlay: the mods replace the heap table the app's resolution overlay replaces; apply the mods again (MNG Launcher's Mods page), which keeps their heap sizes");
   runtime_fail("RomFS overlay: two overlays replace the same file (see the log; remove it from one of the manifests)");}
 }
 void runtime_fs_init(void) {

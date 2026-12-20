@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 #include <strings.h>
 
@@ -31,7 +32,10 @@ static void pchtxt_apply(Module *m, const char *tag, const PchtxtSite *reserved,
     const char *path = getenv("TOTK_PCHTXT");
     if (!path || !*path) return;
     FILE *f = fopen(path, "r");
-    if (!f) runtime_fail("TOTK_PCHTXT: cannot open the file");
+    if (!f) {
+        fprintf(stderr, "[%s] TOTK_PCHTXT: cannot open %s (%s); point it at a patch file that exists, or unset it\n", tag, path, strerror(errno));
+        runtime_fail("TOTK_PCHTXT: cannot open the file (the log has its path; point it at a patch file that exists, or unset it)");
+    }
     char nso[256], want[41] = {0}; uint8_t id[20];
     snprintf(nso, sizeof nso, "extracted/%s/exefs/main", TOTK_GAME_DIR);
     FILE *n = fopen(nso, "rb");
