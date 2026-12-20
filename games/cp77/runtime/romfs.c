@@ -1,6 +1,7 @@
 /* Read-only game RomFS, backed by the player's fully IVFC-verified image. */
 #include "runtime.h"
 #include "handle_close.h"   /* the closes of RomFS files (PR #2564) */
+#include "image_steady.h"   /* a file that changes while it is hashed */
 #include "totk_ui_lang.h"
 #include "game_data.h"
 #include "game_version.h"
@@ -154,9 +155,6 @@ static void verify_chunks(const char *dir) {
  const char *pdir=getenv("TOTK_ROMFS_PROOF_DIR");if(pdir&&*pdir)dir=pdir;   /* iOS: directories devicectl creates belong to root */
  char path[4096],tmp[4096];need(snprintf(path,sizeof(path),"%s/.romfs-verified-parts-v1",dir)<(int)sizeof(path),"RomFS proof path");
  int force=getenv("TOTK_ROMFS_VERIFY")&&!strcmp(getenv("TOTK_ROMFS_VERIFY"),"full");
-#ifdef GAME_CP77
- if(!force&&!runtime_app_mode()){fprintf(stderr,"[totk] dev mode: skipped RomFS SHA256 verification (%u parts, %llu bytes; TOTK_ROMFS_VERIFY=full forces it)\n",nchunks,(unsigned long long)ROMFS_IMAGE_SIZE);runtime_boot_progress(TOTK_UI("跳过游戏资源校验（开发模式）","Skipped game data verification (dev mode)"),ROMFS_IMAGE_SIZE,ROMFS_IMAGE_SIZE);return;}
-#endif
  int proof_fd=open(path,O_RDONLY|O_NOFOLLOW);
  if(proof_fd>=0){struct stat ps;int ok=fstat(proof_fd,&ps)==0&&S_ISREG(ps.st_mode)&&(size_t)ps.st_size==bytes&&read(proof_fd,saved,bytes)==(ssize_t)bytes;close(proof_fd);
   if(ok&&!force&&!memcmp(saved,want,bytes)){fprintf(stderr,"[totk] RomFS parts unchanged; reused full SHA256 verification record (%u parts)\n",nchunks);runtime_boot_progress(TOTK_UI("游戏资源校验记录有效","Game data verification record is valid"),ROMFS_IMAGE_SIZE,ROMFS_IMAGE_SIZE);return;}}
@@ -185,16 +183,15 @@ static void verify_image(int fd,const char *dir) {
  RomfsProof want=proof_for(&before),saved;
  char path[4096],tmp[4096];need(snprintf(path,sizeof(path),"%s/.romfs-verified-v1",dir)<(int)sizeof(path),"RomFS proof path");
  int force=getenv("TOTK_ROMFS_VERIFY")&&!strcmp(getenv("TOTK_ROMFS_VERIFY"),"full");
-#ifdef GAME_CP77
- if(!force&&!runtime_app_mode()){need(want.size==ROMFS_IMAGE_SIZE,"RomFS image size mismatch");fprintf(stderr,"[totk] dev mode: skipped RomFS SHA256 verification (%llu bytes; TOTK_ROMFS_VERIFY=full forces it)\n",(unsigned long long)want.size);runtime_boot_progress(TOTK_UI("跳过游戏资源校验（开发模式）","Skipped game data verification (dev mode)"),want.size,want.size);return;}
-#endif
  int proof_fd=open(path,O_RDONLY|O_NOFOLLOW);
  if(proof_fd>=0){struct stat ps;int ok=fstat(proof_fd,&ps)==0&&S_ISREG(ps.st_mode)&&ps.st_size==sizeof(saved)&&read(proof_fd,&saved,sizeof(saved))==sizeof(saved);close(proof_fd);
   if(ok&&!force&&proof_equal(&saved,&want)){fprintf(stderr,"[totk] RomFS unchanged; reused full SHA256 verification record (%llu bytes)\n",(unsigned long long)want.size);runtime_boot_progress(TOTK_UI("游戏资源校验记录有效","Game data verification record is valid"),want.size,want.size);return;}}
  fprintf(stderr,"[totk] verifying local RomFS SHA256 (%llu bytes)%s\n",(unsigned long long)want.size,force?" [forced]":"");
- runtime_boot_progress(TOTK_UI("校验游戏资源","Verifying game data"),0,want.size);sha_fd(fd,ROMFS_IMAGE_SHA256,want.size,TOTK_UI("校验游戏资源","Verifying game data"));
- need(fstat(fd,&after)==0,"RomFS image stat after hash");
- RomfsProof finished=proof_for(&after);need(proof_equal(&want,&finished),"RomFS changed during verification");
+ for(int pass=1,steady=0;!steady;pass++){
+  runtime_boot_progress(TOTK_UI("校验游戏资源","Verifying game data"),0,want.size);sha_fd(fd,ROMFS_IMAGE_SHA256,want.size,TOTK_UI("校验游戏资源","Verifying game data"));
+  need(fstat(fd,&after)==0,"RomFS image stat after hash");
+  steady=image_steady("RomFS",&before,&after,pass);need(steady>=0,"RomFS changed during verification");
+  before=after;want=proof_for(&after);}
  if(snprintf(tmp,sizeof(tmp),"%s/.romfs-verified-v1.%ld.tmp",dir,(long)getpid())>=(int)sizeof(tmp))return;
  int out=open(tmp,O_WRONLY|O_CREAT|O_EXCL,0600);
  if(out>=0){ssize_t n=write(out,&want,sizeof(want));int ok=n==sizeof(want)&&fsync(out)==0;close(out);

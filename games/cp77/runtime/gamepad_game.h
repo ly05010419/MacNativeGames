@@ -1,1 +1,1 @@
-../../oot/runtime/gamepad_game.h
+../../totk/runtime/gamepad_game.h
