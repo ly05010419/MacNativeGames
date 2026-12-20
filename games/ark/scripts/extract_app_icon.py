@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The app icon from the game's own control data: the control NCA in the XCI or NSP carries
 icon_<language>.dat (a 256x256 JPEG); it becomes build/AppIcon.icns (sips and iconutil, both part of macOS).
-usage: extract_app_icon.py <game.xci|game.nsp> --keys <prod.keys> [--title 0100f2c0115b6000] [--output build/AppIcon.icns]"""
+usage: extract_app_icon.py <game.xci|game.nsp> --keys <your keys file> [--title 0100f2c0115b6000] [--output build/AppIcon.icns]"""
 import argparse
 import json
 import subprocess

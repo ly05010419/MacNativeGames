@@ -2,7 +2,7 @@
 """MNG Launcher's build of ARK: Survival Evolved (games/ark): the launcher's arguments in,
 extraction + ARM64 rewrite + native runtime build + self-contained .app packaging in the work folder.
 
-    python3 games/ark/build.py <ark-2.0.15.xci|base.nsp> -k <prod.keys> [--update <2.0.15.nsp>]
+    python3 games/ark/build.py <ark-2.0.15.xci|base.nsp> -k <your keys file> [--update <2.0.15.nsp>]
                                [--dlc <dlc.nsp> ...] [--firmware <NCA folder> | --shared-fonts <fonts folder>]
                                [--work <folder>] [-o <app>]
 
@@ -241,7 +241,7 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('game', help='Base XCI/NSP (or combined 2.0.15 XCI)')
-    parser.add_argument('-k', '--keys', required=True, help='Path to prod.keys')
+    parser.add_argument('-k', '--keys', required=True, help='Path to your own keys file')
     parser.add_argument('--update', default=None, help='Optional 2.0.15 update NSP')
     parser.add_argument('--dlc', action='append', default=[], help='Optional DLC NSP/XCI files')
     parser.add_argument('--firmware', default=None, help='Optional Switch firmware folder')

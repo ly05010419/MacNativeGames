@@ -20,7 +20,8 @@ PY := .venv/bin/python
 GAME_SLOT_RUN = python3 scripts/dev/game_slot.py run --no-retry --purpose "make $@" --
 VER ?= v1114112
 ROM ?= path/to/ark-v2.0.15.xci
-KEYS ?= $(HOME)/Library/Application Support/Ryujinx/system/prod.keys
+# your own keys file: make KEYS=<path> ROM=<game file>
+KEYS ?=
 
 .PHONY: help dependencies extract modules probe probe-call rewrite-sdk rewrite-main verify test-call-window
 help:

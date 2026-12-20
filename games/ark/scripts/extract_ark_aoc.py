@@ -187,7 +187,7 @@ def _extract_one(job):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("containers", nargs="+", type=Path, help="Combined XCI and/or DLC NSP files")
-    parser.add_argument("--keys", type=Path, required=True, help="Path to prod.keys")
+    parser.add_argument("--keys", type=Path, required=True, help="Path to your own keys file")
     parser.add_argument("--output", type=Path, default=Path("extracted/v1114112/aoc"), help="Output aoc/ directory")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 4), help="Parallel worker processes")
     args = parser.parse_args()
