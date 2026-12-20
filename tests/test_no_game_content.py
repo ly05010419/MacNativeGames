@@ -48,6 +48,7 @@ BIG_FILES = {
                                                     '(unification 2026-12-10)',
     'games/oot/assets/romfs-v131072.tsv.gz': "Ocarina of Time's RomFS index: path, size and a 16-digit hash per file, "
                                              'no file content (romfs_pin)',
+    'games/cp77/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m': "source: Cyberpunk 2077's copy of the Metal back end",
 }
 
 # sha256 of the lowercase names of the maintainer's home folder and drives: never in a path in the repository

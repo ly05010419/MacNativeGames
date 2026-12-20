@@ -13,6 +13,7 @@
 #define GAME_NAME "Cyberpunk 2077"
 #define GAME_FOLDER "Cyberpunk2077"
 #define GAME_LOG "cp77"
+#define GAME_INBOX_ID "cp77"
 #define TOTK_GAME_DIR "cp77"
 #define GAME_ADDR_0xe995c4 0xffffffffu
 #define GAME_ADDR_0x2aa4fa0 0xffffffffu

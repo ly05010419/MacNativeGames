@@ -14,8 +14,12 @@
 #include <math.h>
 #include <TargetConditionals.h>
 #include "ns2_resolution.h"
+#ifdef GAME_DKB
 #include "bananza_display.h"
+#endif
+#ifdef GAME_POKOPIA
 #include "pokopia_display.h"
+#endif
 #include "mod_edits_guard.h"
 
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE

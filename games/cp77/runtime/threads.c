@@ -235,8 +235,20 @@ static int64_t block_inner(thr_t *t, int kind, int64_t ns);
 #define NCORE 3
 #endif
 #define ALL_CORES ((1ull << NCORE) - 1)   /* 7 on the Switch, 0x3f on the Switch 2 */
+static int create_core_ok(int core) { return core >= -3 && core < NCORE; }
 static thr_t *g_core_owner[NCORE];
 static thr_t *g_core_wait;
+static int g_yield_lock = -1;
+static int yield_takes_lock(void) {
+    int every = __atomic_load_n(&g_yield_lock, __ATOMIC_RELAXED);
+    if (every < 0) {
+        const char *e = getenv("TOTK_YIELD_LOCK");
+        every = e && !strcmp(e, "1");
+        if (every) fprintf(stderr, "[threads] TOTK_YIELD_LOCK=1: a yield takes the scheduler lock every time\n");
+        __atomic_store_n(&g_yield_lock, every, __ATOMIC_RELAXED);
+    }
+    return every || __atomic_load_n(&g_core_wait, __ATOMIC_RELAXED) != NULL;
+}
 #ifndef GAME_BOTW
 static int g_core_wait_n[NCORE];   // 3.3 L2: waiters whose mask allows each virtual core
 #endif
@@ -713,7 +725,6 @@ static _Atomic uint64_t g_spin_passes, g_spin_handoffs;
 static int spin_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_SPIN"); v = !(e && !strcmp(e, "0")); } return v; }
 static uint64_t spin_handoff_ns(void) { static int64_t v = -1; if (v < 0) { const char *e = getenv("TOTK_SPIN_HANDOFF_US"); v = (e ? atoll(e) : 50) * 1000; } return (uint64_t)v; }
 static int lock_fast_level(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_LOCK_FAST"); v = e ? atoi(e) : 2; } return v; }
-static int lock_fast_on(void) { return lock_fast_level() >= 1; }   // 3.3 L1; level 2 adds L2/L3
 static __thread uint64_t sw_head, sw_t0, sw_last, sw_nsvc;
 void runtime_spin_wait(unsigned module, uint64_t head) {
     atomic_fetch_add_explicit(&g_spin_passes, 1, memory_order_relaxed);
@@ -1173,7 +1184,7 @@ static int svc_thread_(int num, uint64_t *regs) {
 
     switch (num) {
     case 0x08: {  // CreateThread(→w1 句柄; x1 入口, x2 参数, x3 栈顶, w4 优先级, w5 核) | CreateThread(→w1 handle; x1 entry, x2 argument, x3 stack top, w4 priority, w5 core)
-        if(!regs[1]||!regs[3]||(regs[3]&15)||(int)regs[4]<28||(int)regs[4]>59||(int)regs[5]<-3||(int)regs[5]>2){regs[0]=R_BAD_STATE;return 1;}
+        if(!regs[1]||!regs[3]||(regs[3]&15)||(int)regs[4]<28||(int)regs[4]>59||!create_core_ok((int)regs[5])){LOG("CreateThread rejected: entry=%#llx arg=%#llx sp=%#llx prio=%d core=%d (allowed prio 28..59, core -3..%d)",(unsigned long long)regs[1],(unsigned long long)regs[2],(unsigned long long)regs[3],(int)regs[4],(int)regs[5],NCORE-1);regs[0]=R_BAD_STATE;return 1;}
         thr_t *t = calloc(1, sizeof *t);
         if(!t)die("thread allocation");
         t->cur_core = -1;
@@ -1219,11 +1230,13 @@ static int svc_thread_(int num, uint64_t *regs) {
             if (me) me->yrun_svc = me->nsvc;
             const int fast = atomic_load_explicit(&g_yield_fast, memory_order_relaxed);
             int give = 0; uint64_t sb0 = svc_stats_on() ? runtime_now_ns() : 0;   // TOTK_SVC_STATS: a yield's core hand-over, sleep and sched_yield count as blocked time
-            if (!((lock_fast_on() || (fast & 1)) && !__atomic_load_n(&g_core_wait, __ATOMIC_RELAXED))) {
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            if (!(fast & 1)) {   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+                if (yield_takes_lock()) {
+                    pthread_mutex_lock(&G);
+                    for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                    if (give) { core_put(me); core_take(me); }
+                    pthread_mutex_unlock(&G);
+                }
             }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does

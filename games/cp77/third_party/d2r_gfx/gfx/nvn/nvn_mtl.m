@@ -120,6 +120,7 @@ static _Atomic uint64_t g_taa_last;     // game frame of the last edge smoothing
 #include "totk_timeline.h"
 #include "nvn_pool_index.h"
 #include "../../host/dm.h"
+#include "../../host/exit_reason.h"
 #import <CommonCrypto/CommonDigest.h>
 #include <stdarg.h>
 #include <setjmp.h>
@@ -182,7 +183,7 @@ static int guarded_memcmp(const void *a, const void *b, size_t n, int *differ, c
     runtime_fault_guard = &jb; *differ = memcmp(a, b, n) != 0; runtime_fault_guard = prev;
     return 1;
 }
-#define MDIE(...) do { MLOG("FATAL " __VA_ARGS__); abort(); } while (0)
+#define MDIE(...) do { char mdie_[600]; snprintf(mdie_, sizeof mdie_, __VA_ARGS__); MLOG("FATAL %s", mdie_); mng_abort("exit-metal-fatal", "%s", mdie_); } while (0)
 #include "nvn_gpu_error.h"
 #define TOTK_SERIAL_SET_FAIL() MDIE("serial history: out of memory")
 #include "totk_serial_set.h"
@@ -497,7 +498,7 @@ static NSHashTable *g_res_objects;
    of memory wiring what this residency set made resident. Live resident bytes are attributed to the res_add source line
    so unbounded growth can be located, and gpu_budget_check refuses to go on past a budget instead of handing it to the driver. */
 /* unused: tests/test_residency_registration.py builds the lines around here alone, without their readers */
-__attribute__((unused)) static _Atomic uint64_t g_texels_gpu_reads,g_texels_gpu_writes,g_texels_gpu_bytes,g_texels_gpu_failures;   // texels_gpu_region, far below
+__attribute__((unused)) static _Atomic uint64_t g_texels_gpu_reads,g_texels_gpu_writes,g_texels_gpu_bytes,g_texels_gpu_failures,g_texels_gpu_cpu_writes;   // texels_gpu_region, far below
 /* unused: as the texel counters below, tests/test_residency_registration.py builds these lines without their readers */
 __attribute__((unused)) static _Atomic int g_cam_poke_count = 1; __attribute__((unused)) static _Atomic int g_cam_poke_off, g_cam_poke_pct = 100, g_cam_poke_match, g_cam_poke_off2 = -1, g_cam_poke_stage = -1, g_cam_poke_size; __attribute__((unused)) static _Atomic uint64_t g_cam_poke_n;   // encode_args, far below (diagnostic)
 #define RES_SITES 32768   /* nvn_mtl.m has more than 26,000 lines: at 8192 most registrations were counted under site 0 (2026-11-24) */
@@ -2226,7 +2227,7 @@ static void up_owner_check(const char *where) {
     char name[64] = ""; pthread_getname_np(pthread_self(), name, sizeof name);
     MLOG("【红】上传批只属于提交线程：%s 在线程「%s」上被调用", where, name);
     void *bt[32]; int n = backtrace(bt, 32); backtrace_symbols_fd(bt, n, 2);
-    abort();
+    mng_abort("exit-upload-thread", "an upload batch was used off the submit thread: %s, on thread \"%s\"", where, name);
 }
 // 回放 / 上传批之外另建命令缓冲一律经它。提交线程上：先冲刷本批上传，保证随后读写这些贴图的命令排在上传之后；
 // 别的线程（出图线程等）另建命令缓冲不碰批：它们不读写本批上传的贴图；需要这些贴图的命令都在本次回放提交之后（批在其前冲刷）
@@ -23909,6 +23910,25 @@ void mtl_texels_gpu_report(void) {
          (unsigned long long)atomic_load(&g_texels_gpu_bytes),(unsigned long long)atomic_load(&g_texels_gpu_failures));
     fflush(stderr);
 }
+static int texels_pool_buffer(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("TOTK_TEXELS_POOL_BUFFER"); on = e && *e == '1'; }
+    return on;
+}
+static id<MTLBuffer> texels_storage_buffer(const tex_t *t, int gpu_writes, uint64_t *off, int *failed) {
+    uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)t->mem, a = lo & ~(pg - 1), b = (lo + t->L.size + pg - 1) & ~(pg - 1);
+    void *tok = NULL;
+    *failed = 0;
+    if (gpu_writes && (!nvn_dirty_tracked((void *)a, b - a) || !(tok = nvn_dirty_gpu_write_begin((void *)a, b - a)))) {
+        atomic_fetch_add(&g_texels_gpu_cpu_writes, 1);
+        return nil;
+    }
+    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
+    nvn_dirty_gpu_write_end(tok);
+    *failed = !buf;
+    *off = lo - a;
+    return buf;
+}
 static int texels_gpu_region(const tex_t *t,unsigned level,unsigned layer0,const NVNcopyRegion *r,
                              void *cpu,size_t row,size_t img,int to_linear) { @autoreleasepool {
     if(!g_nvn_deswz_gpu||nogpu()||nvn_tex_is_linear(&t->d)||!cpu||level>=32||
@@ -23934,7 +23954,11 @@ static int texels_gpu_region(const tex_t *t,unsigned level,unsigned layer0,const
     uintptr_t cp=(uintptr_t)cpu,pool=(uintptr_t)t->mem;
     if(cpu_span>UINTPTR_MAX-cp||t->L.size>UINTPTR_MAX-pool)return 0;
     if(cp<pool+t->L.size&&pool<cp+cpu_span)return 0; /* Preserve CPU overlap/order behavior through the old path. */
-    void *mb;uint64_t mo;if(!mtl_addr((uint64_t)t->mem,t->L.size,&mb,&mo))return 0;
+    void *mb;uint64_t mo=0;id<MTLBuffer> storage;
+    if(texels_pool_buffer()){if(!mtl_addr((uint64_t)t->mem,t->L.size,&mb,&mo))return 0;storage=(__bridge id<MTLBuffer>)mb;}
+    else{int failed=0;   /* the storage in a pool, as before, but not that pool's buffer */
+        if(!mtl_addr_known((uint64_t)t->mem,t->L.size)||!(storage=texels_storage_buffer(t,!to_linear,&mo,&failed))){
+            if(failed)atomic_fetch_add(&g_texels_gpu_failures,1);return 0;}}
     id<MTLBuffer> linear=[g_dev newBufferWithLength:total options:MTLResourceStorageModeShared];
     if(!linear){atomic_fetch_add(&g_texels_gpu_failures,1);return 0;}
     if(!to_linear)for(int z=0;z<nz;z++)for(size_t j=0;j<hb;j++)
@@ -23942,7 +23966,7 @@ static int texels_gpu_region(const tex_t *t,unsigned level,unsigned layer0,const
     id<MTLCommandBuffer> cb=q_cb();id<MTLComputeCommandEncoder> ce=[cb computeCommandEncoder];
     int ok=ce!=nil;
     for(int z=0;ok&&z<(is3d?1:nz);z++)
-        ok=nvn_texels_gpu_encode(ce,(__bridge id<MTLBuffer>)mb,mo,&t->d,level,is3d?0:first+z,
+        ok=nvn_texels_gpu_encode(ce,storage,mo,&t->d,level,is3d?0:first+z,
              (uint32_t)x,(uint32_t)y,is3d?(uint32_t)r->zoffset:0,(uint32_t)wb,(uint32_t)hb,is3d?(uint32_t)nz:1,
              linear,(uint64_t)z*tight_img,(size_t)wb,tight_img,to_linear)==0;
     [ce endEncoding];

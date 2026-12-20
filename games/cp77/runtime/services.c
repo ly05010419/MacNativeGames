@@ -1,5 +1,6 @@
 /* Horizon services reached by the current TOTK startup. Unknown operations fail. */
 #include "runtime.h"
+#include "exit_reason.h"
 #include <TargetConditionals.h>
 #include "ipc.h"
 #include <mach/mach.h>
@@ -406,7 +407,7 @@ static void *gf_thread(void *arg){
    if(imp<0||sec-imp_at>=10){imp=gf_free_important();imp_at=sec;}
    if(room<gf_min_free/2.0||imp-need<(double)gf_min_free){
     fprintf(stderr,"[totk-mem] 【红】guest file: %.1f GB free on its disk (%.1f with what the system can purge), %.1f GB of it still to be taken by dirty pages: under %.1f GB left, stopping the game\n",avail/G,imp/G,need/G,gf_min_free/G);
-    _exit(87);}
+    mng__fail(87, "exit-disk-full", "guest file: under %.1f GB left on disk", gf_min_free/G);}
    if(!purge_told){purge_told=1;fprintf(stderr,"[totk-mem] guest file: %.1f GB free on its disk, less %.1f GB for dirty pages, is under %.1f GB, but %.1f GB with what the system can purge: going on (stopping under %.1f GB of it)\n",avail/G,need/G,gf_min_free/G,imp/G,gf_min_free/2.0/G);}
   }
   if(sec%10||lines>=360)continue;
@@ -1184,7 +1185,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
  if(runtime_ipc_svc(num,r))return r[0];
  memory_init();
  switch(num) {
- case 0x07:fprintf(stderr,"[totk] the game exited (svcExitProcess) at %s+%#llx\n",module,(unsigned long long)offset);fflush(stderr);_exit(0);
+ case 0x07:fprintf(stderr,"[totk] the game exited (svcExitProcess) at %s+%#llx\n",module,(unsigned long long)offset);fflush(stderr);mng__exit(0, "exit-guest-exit", "the game called svcExitProcess at %s+%#llx", module, (unsigned long long)offset);
  case 0x02:r[0]=runtime_module_permission(r[0],r[1],(unsigned)r[2]);return r[0];
  case 0x03:r[0]=runtime_module_lock_permission(r[0],r[1],(unsigned)r[2],(unsigned)r[3]);return r[0];
  case 0x29: {

@@ -8,7 +8,7 @@
 - build/shader-bundles/*.previous-* and build/shader-libs*.previous-*: what shader_bundle and build_shader_libs.py
   move aside before putting the new one in place, never read again: 14 bundles, about 59 GB, and a 1.4 GB library
   folder.
-- build/compute-pipelines/oot-native-*: the pipeline-archive folders named after a chain from before pipeline_cache
+- build/compute-pipelines/cp77-native-*: the pipeline-archive folders named after a chain from before pipeline_cache
   kept one folder across chains ('archive', 'archive-title'). Once that folder exists the chain-named ones of its
   kind are never read; without 'archive-title' the newest '-title' one stays (pipeline_cache takes it over).
 
@@ -57,7 +57,7 @@ def superseded(tree):
     found += sorted(p for p in build.glob('shader-libs*.previous-*') if p.is_dir() and not p.is_symlink())
     compute = build / 'compute-pipelines'
     for suffix in ('', '-title'):
-        chain = [p for p in compute.glob('oot-native-*') if p.is_dir() and not p.is_symlink() and p.name.endswith('-title') == bool(suffix)]
+        chain = [p for p in compute.glob('cp77-native-*') if p.is_dir() and not p.is_symlink() and p.name.endswith('-title') == bool(suffix)]
         if (compute / ('archive' + suffix)).is_dir():
             found += sorted(chain)
         elif len(chain) > 1:   # pipeline_cache takes over the newest one; the older ones are never read

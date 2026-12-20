@@ -224,6 +224,7 @@ def _folder(path):
 
 # Each game built from a .nup (tools/nup_title.py BUILT), named in both languages for the note on a .nup of another version
 NUP_NAMES = {'oot': ('Ocarina of Time', '时之笛'), 'fefw': ("Fire Emblem: Fortune's Weave", '火焰纹章：万缕千丝'),
+             'cp77': ('Cyberpunk 2077', '赛博朋克 2077'),
              'dkb': ('Donkey Kong Bananza', '大金刚 Bananza'),
              'tk2': ('Tears of the Kingdom, Nintendo Switch 2 Edition', '塞尔达传说 王国之泪 Nintendo Switch 2 Edition')}
 # The Switch 1 games whose Nintendo Switch 2 Edition is built here, from its own .nup: named on a .nup of the Switch 1 game

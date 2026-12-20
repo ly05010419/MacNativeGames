@@ -1,1 +1,0 @@
-../../scripts/seed_image.py

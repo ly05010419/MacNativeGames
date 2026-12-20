@@ -1080,8 +1080,7 @@ def code_steps(tree,mod,run,py):
     return merged
 
 def build(args, source):
-    if args.platform not in ('macos','ios'):raise ValueError('Cyberpunk 2077 has macOS and iOS build paths only')
-    device=args.platform=='ios'
+    if args.platform != 'macos':raise ValueError('Cyberpunk 2077 builds for macOS only (iPhone / iPad is not a target)')
     if args.update or args.dlc:raise ValueError('use the complete original update 262144 in the dump/NUP')
     mod=Path(args.mod).expanduser().resolve() if args.mod else None   # a mod's code patches, merged before the rewrite (merge_mod_code)
     if mod and not mod.is_dir():raise ValueError(f'--mod {mod}: not a folder')
@@ -1092,7 +1091,7 @@ def build(args, source):
     print(f'work folder {work} ({why})',flush=True)
     repo=GAME.parents[1]
     if work==repo or repo in work.parents:raise ValueError('game build data must remain outside the source checkout')
-    if out.suffix!='.app' and not (device and out.suffix=='.ipa'):raise ValueError('output must end in .app'+(' or .ipa' if device else ''))
+    if out.suffix!='.app':raise ValueError('output must end in .app')
     if out==repo or repo in out.parents:raise ValueError('App must remain outside the source checkout')
     if args.vr or args.native_4k or args.native_5k:raise ValueError('this title currently uses its original rendering options')
     # Nothing to install from Homebrew (2026-11-12): the rewrite check disassembles with Xcode's llvm-objdump
@@ -1158,18 +1157,11 @@ def build(args, source):
     if icon_spec.is_file():   # optional: an icon that cannot be drawn only costs the icon, never the build
      try:run([py,'scripts/extract_app_icon.py','--original',icon_spec,'--output','build/AppIcon.icns'],'app-icon')
      except subprocess.CalledProcessError:print('   no app icon, the app gets the default one (logs/app-icon.log says why)',flush=True)
-    mode='full' if device else shader_mode()
+    mode=shader_mode()
     if mode=='none':print('Shaders are not bundled (OOT_BUNDLE_SHADERS=0): translated at first use',flush=True)
     else:
-     shader_steps(work,tree,logs,run,device,mode=mode)
-    if device:
-     # The phone's own Metal libraries and pipeline archive: the seed above is compiled for the device in ios/tools/build_ipa.py.
-     run([py,tree/'ios/tools/build_ipa.py','--tree',tree,'--out',out,'--version','cp77','--logs',logs,'--app-name','Cyberpunk2077','--bundle-id','org.macnativegames.cp77',
-         *([] if os.environ.get('OOT_IOS_ALL_SHADERS')=='1' else ['--listed-shaders-only']),   # user 2026-11-09: only the shaders the render pipelines use, for now
-         *(['--image-outside'] if args.ios_game_data=='documents' else []),*[x for g in args.device_gpu or [] for x in ('--device-gpu',g)]],'build-ipa')
-     remove_device_reminder()
-    else:
-     package_app(work,tree,out,'library' if args.mac_game_data_folder else args.mac_game_data,args.mac_game_data_folder,mode=mode)
+     shader_steps(work,tree,logs,run,False,mode=mode)
+    package_app(work,tree,out,'library' if args.mac_game_data_folder else args.mac_game_data,args.mac_game_data_folder,mode=mode)
     print(f'Built {out}; native gameplay validation is recorded separately.',flush=True)
     chain=re.search(r'#define DMSH_CHAIN "([^"]+)"\s*/\* game: cp77\b',(GAME/'third_party/d2r_gfx/gfx/nvn/dmsh_chain.h').read_text())[1]   # the shared layer's line for this game
     return out,tree,expected,chain

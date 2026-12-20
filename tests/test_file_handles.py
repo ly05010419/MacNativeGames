@@ -57,7 +57,7 @@ def version_define(game):
 def runtimes():
     """(name, game folder, defines) for every game built from a runtime with fs_host.c and romfs.c."""
     out = [(name, GAMES / 'totk', ['-DGAME_TOTK_RT=1', *defines]) for name, defines in TOTK_GAMES.items()]
-    out += [(game, GAMES / game, [*game_define(game), '-DGAME_NS2=1']) for game in ('oot', 'fefw')]
+    out += [(game, GAMES / game, [*game_define(game), '-DGAME_NS2=1']) for game in ('oot', 'fefw', 'cp77')]
     for fs_host in sorted(GAMES.glob('*/runtime/fs_host.c')):
         game = fs_host.parent.parent.name
         if fs_host.is_symlink() and 'shared/runtime' in os.readlink(fs_host):

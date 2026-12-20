@@ -20,6 +20,7 @@ static const NSInteger MTL4TimestampGranularityNone = -1;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "exit_reason.h"
 
 enum {
     CP77_PROBE_WIDTH = 1920,
@@ -33,7 +34,7 @@ static void fail(NSString *message) __attribute__((noreturn));
 static void fail(NSString *message) {
     fprintf(stderr, "{\"status\":\"fail\",\"message\":\"%s\"}\n",
             message.UTF8String ? message.UTF8String : "unknown error");
-    exit(EXIT_FAILURE);
+    mng_fail(EXIT_FAILURE, "exit-probe", "%s", message.UTF8String ? message.UTF8String : "unknown error");
 }
 
 typedef struct {
@@ -439,23 +440,22 @@ static void run_jitter_probe(id<MTLDevice> device, id<MTL4CommandQueue> queue,
     print_ab("cp77-mfx-jitter", &result);
 }
 
-static NSString * const passgpu_source = @R"METAL(
-#include <metal_stdlib>
-using namespace metal;
-struct ProbeVertexOut {
-    float4 position [[position]];
-};
-vertex ProbeVertexOut probe_vertex(uint vertex_id [[vertex_id]]) {
-    const float2 positions[3] = {float2(-1.0, -1.0), float2(3.0, -1.0),
-                                 float2(-1.0, 3.0)};
-    ProbeVertexOut out;
-    out.position = float4(positions[vertex_id], 0.0, 1.0);
-    return out;
-}
-fragment half4 probe_fragment() {
-    return half4(half(0.25), half(0.5), half(0.75), half(1.0));
-}
-)METAL";
+static NSString * const passgpu_source =
+    @"#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "struct ProbeVertexOut {\n"
+    "    float4 position [[position]];\n"
+    "};\n"
+    "vertex ProbeVertexOut probe_vertex(uint vertex_id [[vertex_id]]) {\n"
+    "    const float2 positions[3] = {float2(-1.0, -1.0), float2(3.0, -1.0),\n"
+    "                                 float2(-1.0, 3.0)};\n"
+    "    ProbeVertexOut out;\n"
+    "    out.position = float4(positions[vertex_id], 0.0, 1.0);\n"
+    "    return out;\n"
+    "}\n"
+    "fragment half4 probe_fragment() {\n"
+    "    return half4(half(0.25), half(0.5), half(0.75), half(1.0));\n"
+    "}\n";
 
 static id<MTLRenderPipelineState> make_render_pipeline(id<MTL4Compiler> compiler,
                                                        NSError **error) {
