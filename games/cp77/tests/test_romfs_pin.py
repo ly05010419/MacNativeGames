@@ -124,10 +124,10 @@ class RomfsPinTests(unittest.TestCase):
         (self.romfs / 'romfs.bin').write_bytes(b'')   # the next check takes the recorded hashes, not the image
         self.assertEqual(pin.check(self.romfs, self.pin)['files'], 3)
 
-    def test_the_repository_pin_lists_update_131072(self):
-        rows = gzip.decompress((GAME / 'assets/romfs-v131072.tsv.gz').read_bytes()).decode().splitlines()
-        self.assertEqual(len(rows), 186583)
-        self.assertIn('Event/Movie/Dm_Kokiri_0000.webm', {r.split('\t')[0] for r in rows})
+    def test_the_repository_pin_lists_update_262144(self):
+        rows = gzip.decompress((GAME / 'assets/romfs-v262144.tsv.gz').read_bytes()).decode().splitlines()
+        self.assertEqual(len(rows), 150)
+        self.assertIn('.nrr/cpLauncher.nrr', {r.split('\t')[0] for r in rows})
 
 
 class BuildUsesTheImportedImageTests(unittest.TestCase):
@@ -136,7 +136,7 @@ class BuildUsesTheImportedImageTests(unittest.TestCase):
 
     def test_no_whole_image_pin_is_compared(self):
         self.assertNotIn("expected['romfs']", self.SOURCE)
-        self.assertNotIn('romfs', json.loads((GAME / 'assets/expected-v131072.json').read_text()))
+        self.assertNotIn('romfs', json.loads((GAME / 'assets/expected-v262144.json').read_text()))
 
     def test_the_gate_is_the_file_check(self):
         self.assertIn('romfs_pin.check(', self.SOURCE)

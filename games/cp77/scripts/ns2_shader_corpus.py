@@ -49,12 +49,27 @@ def stage_of(ctl, code):
     return SPH_STAGE.get(kind) if w0 & 0x1f else None
 
 
-KEY_RULE = 'nvn2-ctl48-zero-30'   # nvn_ctl.h NVN2_KEY_RULE, Ocarina of Time's line (tests/test_ns2_key_rule.py)
+# The control words the key hashes as zero (nvn_ctl.h ctl_key_update for GAME_CP77): +0x08..+0x0b, +0x20..+0x27 and +0x30.
+KEY_ZERO = ((0x08, 0x0c), (0x20, 0x28), (0x30, 0x34))
+KEY_RULE = 'nvn2-ctl48-zero-08-20-30'   # nvn_ctl.h NVN2_KEY_RULE (GAME_CP77)
+KEY_RULE_HEADER = '# Shader key rule: '
+
+
+def list_key_rule(path):
+    """The key rule a Switch 2 game's shader list says it names its shaders by, or None."""
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            if not line.startswith('#'):
+                return None
+            if line.startswith(KEY_RULE_HEADER):
+                return line[len(KEY_RULE_HEADER):].strip()
+    return None
 
 
 def shader_key(ctl, code):
     k = bytearray(ctl[:0x48])
-    k[0x30:0x34] = bytes(4)
+    for a, b in KEY_ZERO:
+        k[a:b] = bytes(b - a)
     return hashlib.sha256(bytes(k) + code).hexdigest()
 
 
@@ -185,12 +200,12 @@ class Source:
     def open(self, path):
         """The file's bytes as a buffer (mapped)."""
         if not self.packed:
-            f = open(self.root/path, 'rb')
-            return mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            with open(self.root/path, 'rb') as f:
+                return mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         offset, size = self.files[path]
         if not hasattr(self, 'image'):
-            f = open(self.root/'romfs.bin', 'rb')
-            self.image = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            with open(self.root/'romfs.bin', 'rb') as f:
+                self.image = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         if offset + size > len(self.image):
             raise ValueError(f'{path}: past the end of romfs.bin')
         return Window(self.image, offset, size)
@@ -343,6 +358,30 @@ def nintendo_shaders(data, label, depth=0, decode=None):
     return out
 
 
+def scan_redengine_cache(root, path):
+    """REDengine 4 (Cyberpunk 2077) shader caches (engine/*.cache): each NVN2 control section (0x98761234 / v0xc9)
+    is preceded immediately by its code area (+0x44 bytes long)."""
+    src = Source(root)
+    d = src.open(path)
+    out, n, o = [], len(d), 0
+    sig = CTL_MAGIC + b'\xc9\0\0\0'
+    while o + CTL_SIZE <= n:
+        c = d.find(sig, o)
+        if c < 0 or c + CTL_SIZE > n:
+            break
+        o = c + 4
+        ctl = bytes(d[c:c + CTL_SIZE])
+        csize, clen = struct.unpack_from('<I', ctl, 0x30)[0], struct.unpack_from('<I', ctl, 0x44)[0]
+        if not (0xd8 <= csize < 0x10000 and 0 < clen < 0x400000 and c >= clen):
+            continue
+        code = bytes(d[c - clen:c])
+        st = stage_of(ctl, code)
+        if st is None:
+            continue
+        out.append((shader_key(ctl, code), st, ctl, code, f'{path}@{c:#x}'))
+    return path, len(out), out
+
+
 def scan_nintendo(root, path):
     global _scan_source, _scan_decode
     if '_scan_source' not in globals():
@@ -380,12 +419,14 @@ def main():
     link = ('LI_C0_R.IDX', 'LD_C0_R.BIN') if {'LI_C0_R.IDX', 'LD_C0_R.BIN'} <= src.files.keys() else None
     nintendo = sorted(f for f in src.files if f.startswith(('Shader/', 'Lib/', 'Effect/', 'Layout/', 'Layout2Shader/', 'Movie/'))
                       and f.endswith(('.zs', '.bnsh', '_nvn2_shader.bin')))
-    if not rdbs and not link and not nintendo:
-        sys.exit(f'[RED] {a.romfs}: no RDB data files and no LINKDATA: not a Koei Tecmo RomFS this script reads')
+    red_caches = sorted(f for f in src.files if f.startswith('engine/') and f.endswith('.cache'))
+    if not rdbs and not link and not nintendo and not red_caches:
+        sys.exit(f'[RED] {a.romfs}: no RDB, LINKDATA, Nintendo shader files, or REDengine .cache files found')
     shaders, per_source, failed, startup = {}, {}, [], set()
     with concurrent.futures.ProcessPoolExecutor(a.jobs) as ex:
         jobs = [ex.submit(scan_module, m) for m in a.modules] + [ex.submit(scan_rdb, a.romfs, f) for f in rdbs]
         jobs += [ex.submit(scan_nintendo, a.romfs, f) for f in nintendo]
+        jobs += [ex.submit(scan_redengine_cache, a.romfs, f) for f in red_caches]
         if link:
             jobs.append(ex.submit(scan_linkdata, a.romfs, *link))
         for j in concurrent.futures.as_completed(jobs):

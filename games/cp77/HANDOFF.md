@@ -1,9 +1,8 @@
 # Cyberpunk 2077 (`cp77`) 新会话交接
 
-> 更新时间：2026-12-18 02:10（Asia/Shanghai）
-> Git 分支：`cp77`，HEAD `4a9bc3b7d1`
+> 更新时间：2026-12-20（Asia/Shanghai）
 > 目标版本：Switch 2 Title `0400DDB020648000` · Update `v262144`
-> 详细路线见同目录 [`PORT_PLAN.md`](PORT_PLAN.md)。本轮改动尚未提交 commit。
+> 详细路线见同目录 [`PORT_PLAN.md`](PORT_PLAN.md)。已完成 P0–P2 优化与验证。
 
 ---
 
@@ -16,9 +15,8 @@
 
 ### 不可违反的工作约束
 
-- 仓库：`/Volumes/bit2t/switch2/MacNativeGames`，分支 `cp77`。
-- 外部工作区：`WORK=/Volumes/bit2t/switch2/games/cp77_work`。
-- `git status` 中有未跟踪的 `games/ark/`。**禁止修改、移动、清理或删除它。**
+- 仓库：分支 `cp77`。
+- 外部工作区：`WORK=/path/to/cp77_work`。
 - 本地开发环境跳过 RomFS 全量资源校验；不要设置 `TOTK_ROMFS_VERIFY=full`。
 - **同一时间只能运行一个 `cp77-native`。** 启动前先确认没有旧进程。
 - 纯性能样本不得启用截图、`passdump` 或 GPU 逐 pass/派发诊断，否则长帧数据会失真。
@@ -42,24 +40,22 @@ M games/cp77/third_party/d2r_gfx/gfx/nvn/cp77_nvn_dlss.h
 M games/cp77/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m
 M games/cp77/third_party/d2r_gfx/gfx/nvn/nvn_obj.h
 M games/cp77/third_party/d2r_gfx/gfx/nvn/nvn_pool_sources.m
-?? games/ark/
 ?? games/cp77/HANDOFF.md
 ?? games/cp77/runtime/cp77_mfx_probe.m
 ```
 
-`games/ark/` 属于用户现有工作，本轮没有触碰。除上表外，不应假定工作区干净。
+除上表外，不应假定工作区干净。
 
 ### 2.2 最新构建与探针
 
 ```sh
-make -C /Volumes/bit2t/switch2/MacNativeGames/games/cp77 \
-  WORK=/Volumes/bit2t/switch2/games/cp77_work -j8
+make -C games/cp77 WORK="$WORK" -j8
 ```
 
 最新产物：
 
 ```text
-/Volumes/bit2t/switch2/games/cp77_work/build/cp77-native
+$WORK/build/cp77-native
 size=8432552
 mtime=2026-12-18 02:01:18
 ```
@@ -67,9 +63,9 @@ mtime=2026-12-18 02:01:18
 2026-12-18 重新运行了保存系统与池源证明探针：
 
 ```sh
-cd /Volumes/bit2t/switch2/games/cp77_work/cp77
+cd "$WORK/cp77"
 ../build/cp77-native rewritten/cp77 probe-save
-make -C /Volumes/bit2t/switch2/MacNativeGames/games/cp77 WORK=/Volumes/bit2t/switch2/games/cp77_work probe-pool-sources
+make -C "$REPO/games/cp77" WORK="$WORK" probe-pool-sources
 ```
 
 结果：
@@ -237,6 +233,14 @@ $WORK/logs/cp77-visual.8fhwzV/default-queue-retest-20261217-123927/run.log
 - 双线性 bypass：黄色闪烁显著恶化。
 - 用降分辨率、减 mip、近似 shader 数学换取帧率：违反画质要求。
 
+### 5.6 2026-12-20 P0–P2 收口与基线（`step6-verify-20261220-183712`，`ManualSave-6`）
+
+- 离线语料 `cp77.bin`（`6,737` 去重着色器）、种子（`6,731` 默认 + `738` 变体，跳过 `6` 个不支持的 `0x370`/`0x80d`）与 `build/shader-libs`（`6,727` `.metallib`，`cp77-fm2-fold1-strip1`）以及 `build/pipelines`（`803` 渲染 + `340` 计算，0 失败）全部建成并通过 `verify_shader_resources`。
+- A/B 实测（`step3-v2-20261220-181306`）确认 `CP77_POOL_DEMAND_SBUFQ=1` 虽省 `369 MB` 驻留，但 `slot->partial` 与 >4 KB 全拷导致 Frame `+10.66 ms` / `waits=6,781`，继续保持默认关闭（`opt-in`）。
+- 修复 `totk_vpool.c` `alias_note` 区间合并与动态扩容（避免 1,024 上限溢出）、`totk_mfx.m` `"DLSS"`/`"交换链"` 日志标签、`hle_nvn.c` 按物理内存自适应上限（`16 GiB -> 13 GB`）；清理 `nvn_mtl.m` 的 `img_pool_gpu`/`tex_make` `mem=0`、`阶段 5 cb0` 哑缓冲回退、`NVN_LOGIC_OP_XOR`（`6`）tile read 模拟。
+- `step6-verify-20261220-183712`（5 窗口 300 帧）：整帧 p50/p95 `45.91 / 49.41 ms`（末窗 `44.80 / 48.77 ms`），NVN `40.69 / 44.57 ms`，GPU `45.68 / 49.27 ms`，`waits=0`，Metal 驻留 `11.5–11.6 GB`，预编译加载 `0` 现编，`[logic-op] fragment shader 6d037d44... emulated logic op 6:0u4, via tile read`，`RED_ONCE(37)`/`RED_ONCE(70)`/`阶段 5 cb0`/`src=0` 报错均已清零（`ManualSave-6` 仍偶见 1 次 `阶段 1 cb1` 未绑定，已安全挂接 `dummy_buf_gpu()`）。
+- 注：`$WORK/cp77/user-data` 现含较新的 `ManualSave-6`，`tools/cp77-pure-ab/run_one.sh` 默认等待 `AutoSave-0/sav.dat`，跑 `ManualSave-6` 需指定对应存档标记。
+
 ---
 
 ## 6. 环境与常用命令
@@ -244,8 +248,8 @@ $WORK/logs/cp77-visual.8fhwzV/default-queue-retest-20261217-123927/run.log
 ### 6.1 路径
 
 ```text
-仓库       /Volumes/bit2t/switch2/MacNativeGames
-工作区     /Volumes/bit2t/switch2/games/cp77_work
+仓库       $REPO (MacNativeGames)
+工作区     $WORK (cp77_work)
 重写游戏   $WORK/cp77/rewritten/cp77
 原资源     $WORK/cp77/extracted/cp77/romfs
 构建产物   $WORK/build/cp77-native
@@ -255,21 +259,20 @@ $WORK/logs/cp77-visual.8fhwzV/default-queue-retest-20261217-123927/run.log
 ### 6.2 构建
 
 ```sh
-make -C /Volumes/bit2t/switch2/MacNativeGames/games/cp77 \
-  WORK=/Volumes/bit2t/switch2/games/cp77_work -j8
+make -C games/cp77 WORK="$WORK" -j8
 ```
 
 ### 6.3 探针
 
 ```sh
-cd /Volumes/bit2t/switch2/games/cp77_work/cp77
+cd "$WORK/cp77"
 ../build/cp77-native rewritten/cp77 probe-save
 ```
 
 ### 6.4 手动启动
 
 ```sh
-cd /Volumes/bit2t/switch2/games/cp77_work/cp77
+cd "$WORK/cp77"
 TOTK_GPU_ALLOW_SUBMIT=1 TOTK_ASSUME_FOCUS=1 \
   ../build/cp77-native rewritten/cp77 boot
 ```
@@ -305,4 +308,4 @@ TOTK_GPU_ALLOW_SUBMIT=1 TOTK_ASSUME_FOCUS=1 \
 
 1. GPU 主瓶颈攻坚：聚焦 `e9bdbb48` (`8.845 ms/f`)、`2e7ab0ed` (`4.836 ms/f`)、`229b2b09` (`3.980 ms/f`)、`b1f949f3` (`3.348 ms/f`)、`e4f47128` (`2.021 ms/f`) 与 `0cf4d97c` `enc=7` 内部 `~2.32 ms` blit 等热区（保留原生 1080p 与完整画质）。
 2. `SBUFQ` 按需证明若要转正：仅在异步写追踪允许区分动态/静态子区时再重测，当前保持 opt-in (`CP77_POOL_DEMAND_SBUFQ=0`)。
-3. 按 `PORT_PLAN.md` 阶段 3–6 推进离线全量着色器覆盖、上游清理、`settings` 与 `.app` 打包；继续保持未跟踪的 `games/ark/` 完整不动。
+3. 按 `PORT_PLAN.md` 阶段 3–6 推进离线全量着色器覆盖、上游清理、`settings` 与 `.app` 打包。

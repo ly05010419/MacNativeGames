@@ -13,6 +13,7 @@
 #include "mach_vm_compat.h"
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #define F_CPU_NO_ACCESS NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS
@@ -28,20 +29,36 @@ int totk_vpool_aliases_used(void) { return __atomic_load_n(&g_aliases_used, __AT
    undone may still be read through stale state, so the answer only grows. The bounds give the common answer (a
    buffer outside every aliased range) without the lock. */
 typedef struct { uint64_t lo, hi; } alias_range;
-static alias_range g_alias[1024]; static int g_nalias; static uint64_t g_alias_lo = UINT64_MAX, g_alias_hi;
+static alias_range *g_alias; static int g_nalias, g_capalias; static uint64_t g_alias_lo = UINT64_MAX, g_alias_hi;
 static pthread_mutex_t g_alias_mu = PTHREAD_MUTEX_INITIALIZER;
 static void alias_note(uint64_t lo, uint64_t len) {
     if (!len) return;
-    const uint64_t hi = lo + len;
+    const uint64_t hi = lo > UINT64_MAX - len ? UINT64_MAX : lo + len;
     pthread_mutex_lock(&g_alias_mu);
-    int known = 0;
-    for (int i = 0; i < g_nalias; i++) if (g_alias[i].lo <= lo && hi <= g_alias[i].hi) { known = 1; break; }
-    if (!known) {
-        if (g_nalias < (int)(sizeof g_alias / sizeof *g_alias)) g_alias[g_nalias++] = (alias_range){lo, hi};
-        else { g_alias[0].lo = lo < g_alias[0].lo ? lo : g_alias[0].lo; g_alias[0].hi = hi > g_alias[0].hi ? hi : g_alias[0].hi; }   /* full: widen one */
-        if (lo < __atomic_load_n(&g_alias_lo, __ATOMIC_RELAXED)) __atomic_store_n(&g_alias_lo, lo, __ATOMIC_RELEASE);
-        if (hi > __atomic_load_n(&g_alias_hi, __ATOMIC_RELAXED)) __atomic_store_n(&g_alias_hi, hi, __ATOMIC_RELEASE);
+    for (int i = 0; i < g_nalias; i++) {
+        if (hi < g_alias[i].lo || lo > g_alias[i].hi) continue;
+        if (lo < g_alias[i].lo) g_alias[i].lo = lo;
+        if (hi > g_alias[i].hi) g_alias[i].hi = hi;
+        for (int j = i + 1; j < g_nalias; ) {
+            if (g_alias[j].hi < g_alias[i].lo || g_alias[j].lo > g_alias[i].hi) { j++; continue; }
+            if (g_alias[j].lo < g_alias[i].lo) g_alias[i].lo = g_alias[j].lo;
+            if (g_alias[j].hi > g_alias[i].hi) g_alias[i].hi = g_alias[j].hi;
+            g_alias[j] = g_alias[--g_nalias];
+        }
+        if (g_alias[i].lo < __atomic_load_n(&g_alias_lo, __ATOMIC_RELAXED)) __atomic_store_n(&g_alias_lo, g_alias[i].lo, __ATOMIC_RELEASE);
+        if (g_alias[i].hi > __atomic_load_n(&g_alias_hi, __ATOMIC_RELAXED)) __atomic_store_n(&g_alias_hi, g_alias[i].hi, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&g_alias_mu);
+        return;
     }
+    if (g_nalias == g_capalias) {
+        int ncap = g_capalias ? g_capalias * 2 : 1024;
+        alias_range *na = realloc(g_alias, (size_t)ncap * sizeof *na);
+        if (na) { g_alias = na; g_capalias = ncap; }
+    }
+    if (g_nalias < g_capalias) g_alias[g_nalias++] = (alias_range){lo, hi};
+    else if (g_nalias > 0) { g_alias[0].lo = lo < g_alias[0].lo ? lo : g_alias[0].lo; g_alias[0].hi = hi > g_alias[0].hi ? hi : g_alias[0].hi; }   /* OOM fallback */
+    if (lo < __atomic_load_n(&g_alias_lo, __ATOMIC_RELAXED)) __atomic_store_n(&g_alias_lo, lo, __ATOMIC_RELEASE);
+    if (hi > __atomic_load_n(&g_alias_hi, __ATOMIC_RELAXED)) __atomic_store_n(&g_alias_hi, hi, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_alias_mu);
 }
 int totk_vpool_range_aliased(uint64_t addr, uint64_t len) {

@@ -48,8 +48,11 @@ static inline uint32_t ctl_sph_word0(const uint8_t *c, const uint8_t *code) { ui
 // names its shader list, its seeds and its players' contributions. The shared layer gave it the rule above for a while
 // (2026-11-13): its seed named 0 of the list's 8,411 shaders. Readers take a game's line by its tag (update_runtime.py).
 #if defined(GAME_OOT)
-#define NVN2_KEY_RULE "nvn2-ctl48-zero-30"   /* game: cp77 */
+#define NVN2_KEY_RULE "nvn2-ctl48-zero-30"   /* game: oot */
 #define NVN2_KEY_ZERO_08_20 0
+#elif defined(GAME_CP77)
+#define NVN2_KEY_RULE "nvn2-ctl48-zero-08-20-30"   /* game: cp77 */
+#define NVN2_KEY_ZERO_08_20 1
 #else
 #define NVN2_KEY_RULE "nvn2-ctl48-zero-08-20-30"   /* game: totk (Donkey Kong Bananza and Pokemon Pokopia, built with games/totk) */
 #define NVN2_KEY_ZERO_08_20 1

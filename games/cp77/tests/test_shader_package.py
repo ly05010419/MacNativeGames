@@ -20,9 +20,9 @@ class PackageTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.tree=Path(self.temp.name)
-        self.seed=self.tree/'build/shader-seed/oot';self.seed.mkdir(parents=True)
+        self.seed=self.tree/'build/shader-seed/cp77';self.seed.mkdir(parents=True)
         self.libs=self.tree/'build/shader-libs';self.libs.mkdir(parents=True)
-        (self.tree/'build/game-data/oot').mkdir(parents=True)
+        (self.tree/'build/game-data/cp77').mkdir(parents=True)
         self.source=self.seed/('a'*64+'-'+'b'*12+'_b.metal')
         self.source.write_text('kernel void main0() {}\n')
         source_hash=package.sha(self.source)
@@ -30,11 +30,11 @@ class PackageTests(unittest.TestCase):
         self.recorded_library=self.libs/('c'*64+'.metallib')
         self.recorded_library.write_bytes(b'synthetic recorded binding variant')
         chain=re.search(r'#define DMSH_CHAIN "([^"]+)"\s*/\* game: cp77\b',(GAME/'third_party/d2r_gfx/gfx/nvn/dmsh_chain.h').read_text())[1]
-        romfs=self.tree/'extracted/oot/romfs';romfs.mkdir(parents=True)   # the image this tree imported names the seed (#2009)
+        romfs=self.tree/'extracted/cp77/romfs';romfs.mkdir(parents=True)   # the image this tree imported names the seed (#2009)
         (romfs/'index.json').write_text(json.dumps(dict(romfs_sha256='d'*64,romfs_size=16,files=[])))
-        self.metadata=dict(schema=1,version='oot',source_romfs_sha256='d'*64,
+        self.metadata=dict(schema=1,version='cp77',source_romfs_sha256='d'*64,
                            translator_sha256=package.sha(GAME/'prebuilt/macos-arm64/totk_xlate'),
-                           chain=chain,all_default=True,nvn_depth_mode='minus-w',corpus_shaders=1,
+                           chain=chain,all_default=True,nvn_depth_mode='zero',corpus_shaders=1,
                            translated_default=1,shaders=1,files={self.source.name:source_hash})
         (self.seed/'seed-manifest.json').write_text(json.dumps(self.metadata))
         self.library_metadata=dict(schema=1,complete=True,compiler='synthetic fixture -fpreserve-invariance',
@@ -74,11 +74,23 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'translation context'):
             package.verify_shader_resources(self.tree)
 
+    def test_skipped_untranslatable_shaders_are_accepted(self):
+        self.metadata['corpus_shaders']=2
+        self.metadata['skipped']=['e'*64]
+        (self.seed/'seed-manifest.json').write_text(json.dumps(self.metadata))
+        package.verify_shader_resources(self.tree)
+
     def test_seed_from_another_translator_is_rejected(self):
         self.metadata['translator_sha256']='0'*64
         (self.seed/'seed-manifest.json').write_text(json.dumps(self.metadata))
         with self.assertRaisesRegex(ValueError,'translation context'):
             package.verify_shader_resources(self.tree)
+
+    def test_skipped_untranslatable_shaders_are_accepted(self):
+        self.metadata['corpus_shaders']=2
+        self.metadata['skipped']=['e'*64]
+        (self.seed/'seed-manifest.json').write_text(json.dumps(self.metadata))
+        package.verify_shader_resources(self.tree)
 
     @unittest.skipUnless(os.uname().sysname=='Darwin','macOS code signing')
     def test_nested_bundle_reuses_signature_and_relative_links(self):

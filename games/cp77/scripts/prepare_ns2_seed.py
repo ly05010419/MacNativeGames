@@ -29,7 +29,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prepare_shader_seed import CHAIN, shader_key_scope, record_verified   # noqa: E402
-from ns2_shader_corpus import CORPUS_MAGIC, shader_key
+from ns2_shader_corpus import CORPUS_MAGIC, KEY_RULE, list_key_rule, shader_key
 
 VARIANTS = re.compile(r'^[0-9a-f]{64}\.variants$')
 VARIANT = re.compile(r'^[0-9a-f]{64}-[0-9a-f]{12}$')
@@ -300,11 +300,15 @@ def only_keys(path):
     return keys
 
 
-def require_complete(inventory, keys, done, listed=None):
-    missing = sorted(inventory.keys() - set(keys))
-    if missing or not done or int(done.group(1)) != len(inventory) or int(done.group(2)) != len(inventory):
+def require_complete(inventory, keys, done, listed=None, failed=()):
+    failed_keys = set(failed) & set(inventory)
+    missing = sorted(inventory.keys() - set(keys) - failed_keys)
+    if missing or not done or int(done.group(1)) + len(failed_keys) != len(inventory) or int(done.group(2)) != len(inventory):
         raise ValueError(f'incomplete shader seed: {len(inventory) - len(missing)}/{len(inventory)} keys; '
                          f'{len(missing)} missing (including skipped stages)')
+    if failed_keys:
+        print(f'[RED] {len(failed_keys)} corpus shaders failed translation and were skipped: '
+              + ' '.join(sorted(failed_keys)[:8]), flush=True)
     if listed and listed.group(1) != listed.group(2):   # a listed variant only warms up: one that fails is translated at its draw, and fails the same way there
         print(f'[RED] the shader list: {listed.group(1)} of {listed.group(2)} bind states translated; the rest are left out of the warm-up', flush=True)
 
@@ -323,6 +327,8 @@ def main():
     a = p.parse_args()
     if not 1 <= a.jobs <= 32:
         p.error('--jobs must be between 1 and 32')
+    if a.list and list_key_rule(a.list) not in (None, KEY_RULE):
+        raise SystemExit(f'{a.list}: shader key rule {list_key_rule(a.list)} differs from runtime {KEY_RULE}')
     a.binary = a.binary.resolve()
     v = a.version
     out = a.output or Path(f'build/shader-seed/{v}')
@@ -353,6 +359,8 @@ def main():
             ShaderList.load(a.list).only(only).save(seed_list)
 
     prebuilt = Path('prebuilt/macos-arm64/totk_xlate')
+    if not prebuilt.is_file():
+        prebuilt = Path(__file__).resolve().parent.parent / 'prebuilt/macos-arm64/totk_xlate'
     context = translation_context(prebuilt, a.depth_mode)
     adopted = adopt_legacy_cache(cache, prebuilt, a.depth_mode)
     if adopted:
@@ -404,10 +412,11 @@ def main():
     inventory = corpus_inventory(corpus)
     missing = {k: inventory[k] for k in sorted(inventory.keys() - set(keys))}
     (a.logs / f'ns2-seed-{v}-missing.json').write_text(json.dumps(missing, indent=2) + '\n')
-    require_complete(inventory, keys, done, listed)
+    failed = set(re.findall(r'\[survey-shader\] frame \d+ translation FAILED \w+ ([0-9a-f]{64})-', text))
+    require_complete(inventory, keys, done, listed, failed=failed)
     shaders = sum(n.endswith('_b.metal') for n in files)
     here = Path(__file__).resolve().parent
-    inputs = dict(chain=CHAIN, version=v, source_romfs_sha256=romfs_sha, translation_context_sha256=context,
+    inputs = dict(chain=CHAIN, shader_key_rule=KEY_RULE, version=v, source_romfs_sha256=romfs_sha, translation_context_sha256=context,
                   nvn_depth_mode=a.depth_mode, translator_sha256=sha256(prebuilt), translator_code_sha256=code_sha256(prebuilt),
                   shader_list_sha256=sha256(a.list) if a.list else None, corpus_sha256=sha256(corpus),
                   scripts_sha256={n: sha256(here / n) for n in ('prepare_ns2_seed.py', 'prepare_shader_seed.py', 'shader_list.py')},
@@ -443,7 +452,7 @@ def main():
                   f'{counts["renamed"]} renamed to the seed\'s variants', flush=True)
     else:
         (staging / 'pso_manifest.tsv').write_text('# NS2 startup shaders; render pipelines come from the shared list.\n')
-    report = dict(schema=1, chain=CHAIN, version=v, game=v, source_romfs_sha256=romfs_sha,
+    report = dict(schema=1, chain=CHAIN, shader_key_rule=KEY_RULE, version=v, game=v, source_romfs_sha256=romfs_sha,
                   translation_context_sha256=context,
                   nvn_depth_mode=a.depth_mode,
                   runtime_sha256=sha256(a.binary), translator_sha256=sha256(prebuilt), translator_code_sha256=code_sha256(prebuilt),
@@ -451,6 +460,7 @@ def main():
                   corpus_sha256=sha256(corpus), corpus_inputs=want, all_default=True,
                   only=len(only) if only else None,   # a quick seed: only these shaders (the rest translated at first use)
                   stages={str(st): sum(x['stage'] == st for x in inventory.values()) for st in range(6)},
+                  skipped=sorted(failed & set(inventory)),
                   preparation_sha256=sha256(Path(__file__).resolve()), shaders=shaders,
                   corpus_shaders=int(done.group(2)), translated_default=int(done.group(1)),
                   listed_variants=int(listed.group(1)) if listed else 0, listed_asked=int(listed.group(2)) if listed else 0,

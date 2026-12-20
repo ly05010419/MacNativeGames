@@ -681,8 +681,10 @@ static TOTKSettingRow *settings_ssao_row(void) {
 }
 /* The effects page: the two distances (1.4.3), then a switch per effect (a greyed "not in this version" when the game's
    shaders are not the ones the switches know). */
+#ifndef GAME_CP77
 static TOTKSettingRow *settings_botw_shadow_row(void);   /* below: Breath of the Wild 1.9.0's, greyed elsewhere */
 static TOTKSettingRow *settings_botw_fov_row(void);      /* below: Breath of the Wild 1.9.0's, greyed elsewhere */
+#endif
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
 #import <AVFAudio/AVFAudio.h>
 /* The microphone (runtime/audio_input.h; user 2026-11-20, the Mac only, off by default): saved in microphone.txt, read by
@@ -801,10 +803,14 @@ static TOTKSettingRow *settings_oot_output_row(void) {
 }
 #endif
 static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {   /* other versions: the page says so */
+#ifdef GAME_CP77
+ return @[];
+#else
  NSString *none=settings_text("这个版本没有","Not in this version");
  NSArray<TOTKSettingRow *> *rows=@[settings_botw_shadow_row(),settings_fixed(settings_text("景深","Depth of field"),none),settings_botw_fov_row(),settings_fixed(settings_text("FXAA 抗锯齿","FXAA anti-aliasing"),none),settings_fixed(settings_text("锐化","Sharpening"),none),settings_fixed(settings_text("模型细节距离（LOD）","Model detail distance (LOD)"),none),settings_fixed(settings_text("渲染距离","Render distance"),none),
           settings_fixed(settings_text("效果开关","Effect switches"),none)];
  return rows;
+#endif
 }
 /* Anisotropic filtering: off (the game's 1x) to 16x for the material textures, in force at once (dm_gfx_aniso_set makes
    the game's samplers again with the new level). */
@@ -825,6 +831,7 @@ static void settings_effects_reset(void) {
  if(!dm_gfx_aniso_locked()){dm_gfx_aniso_set(0);runtime_setting_remove("graphics-aniso.txt");}
  fprintf(stderr,"[totk] settings: the effects page back to the defaults\n");
 }
+#ifndef GAME_CP77
 /* Sun shadows (Breath of the Wild 1.9.0, botw_shadow_res.h): the game's sizes or 2048 per cascade. The game sizes its map
    once, at the start, so the row shows and saves the next launch's choice, never this run's. Where the patch does not act
    (the iOS export's run) the row offers nothing to save. On the effects page of the other versions (TOTK 1.4.3 has its own). */
@@ -838,6 +845,7 @@ static TOTKSettingRow *settings_botw_fov_row(void) {
  NSString *t=settings_text("视野（FOV）","Field of view (FOV)");
  return settings_fixed(t,settings_text("这个版本没有","Not in this version"));
 }
+#endif
 
 static NSArray<TOTKSettingRow *> *settings_rows(void) {
  NSMutableArray<TOTKSettingRow *> *rows=[NSMutableArray array];
@@ -1085,7 +1093,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  pad.firstTitle=^NSString *{return settings_pad_auto_text();};[rows addObject:pad];
  [rows addObject:settings_row(settings_text("后台手柄输入","Controller input in background"),nil,nil,
   ^int{return runtime_gamepad_background_enabled();},^(int v){runtime_gamepad_background_set(v);})];
- NSString *bow=settings_text("DualSense 拉弓扳机（R2）","DualSense bow trigger (R2)");
+ NSString *bow=settings_text("DualSense 自适应扳机（R2）","DualSense adaptive trigger (R2)");
  if(!runtime_triggers_available())[rows addObject:settings_fixed(bow,settings_text("这个版本没有","Not in this version"))];
  else if(runtime_triggers_locked())[rows addObject:settings_fixed(bow,settings_on_off(runtime_triggers_choice()))];
  else [rows addObject:settings_row(bow,nil,nil,^int{return runtime_triggers_choice();},^(int v){runtime_triggers_choose(v);})];
@@ -1156,11 +1164,11 @@ static const SettingsAction *settings_actions(int *count) {
   {KEYMAP_A,"确认 / 互动","Confirm / Interact","A"},
   {KEYMAP_B,"取消 / 冲刺","Cancel / Sprint","B"},
   {KEYMAP_X,"跳跃","Jump","X"},
-  {KEYMAP_Y,"攻击","Attack","Y"},
-  {KEYMAP_ZR,"弓（按住拉弓）","Bow (hold to draw)","ZR"},
-  {KEYMAP_ZL,"锁定 / 举盾","Lock on / Shield","ZL"},
-  {KEYMAP_L,"能力","Ability","L"},
-  {KEYMAP_R,"投掷","Throw","R"},
+  {KEYMAP_Y,"装弹 / 近战","Reload / Melee","Y"},
+  {KEYMAP_ZR,"射击 / 攻击","Shoot / Attack","ZR"},
+  {KEYMAP_ZL,"瞄准 / 格挡","Aim / Block","ZL"},
+  {KEYMAP_L,"扫描","Scanner","L"},
+  {KEYMAP_R,"战斗义体 / 投掷","Cyberware / Gadget","R"},
   {KEYMAP_LSTICK,"蹲下","Crouch","L3"},
   {KEYMAP_RSTICK,"主视角","Look (first person)","R3"},
   {-1,"菜单","Menus",NULL},

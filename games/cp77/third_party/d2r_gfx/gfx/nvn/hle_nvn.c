@@ -45,9 +45,19 @@
 #include <stdarg.h>
 #include <pthread.h>
 #if TARGET_OS_OSX
+#include <sys/sysctl.h>
 #define DM_MEM_CAP_DEFAULT_GB 24
+static long dm_mem_cap_default_gb(void) {
+    uint64_t mem = 0; size_t sz = sizeof mem;
+    if (sysctlbyname("hw.memsize", &mem, &sz, NULL, 0) == 0 && mem > 0) {
+        if (mem <= (16ULL << 30)) return 13;
+        if (mem <= (24ULL << 30)) return 18;
+    }
+    return DM_MEM_CAP_DEFAULT_GB;
+}
 #else
 #define DM_MEM_CAP_DEFAULT_GB 0
+static long dm_mem_cap_default_gb(void) { return DM_MEM_CAP_DEFAULT_GB; }
 #endif
 #include <pthread/qos.h>
 #include <sys/resource.h>
@@ -3549,7 +3559,7 @@ static void dump_frame(void) {
     // drags the whole machine into a kernel panic, which happened twice with other programs on the same machine), or set for tests with DM_MEM_CAP_GB=<integer>; the player's iOS app has no cap (exiting before the system kills it is pointless and only adds another kind of crash)
     if (g_frame % 300 == 0) { task_vm_info_data_t vi; mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
         if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &cnt) == KERN_SUCCESS) { unsigned long long mb = (unsigned long long)(vi.phys_footprint >> 20); void mtl_mem_stat(unsigned long long, unsigned long long); mtl_mem_stat(g_frame, mb);
-            static long cap = -1; if (cap < 0) { const char *e = getenv("DM_MEM_CAP_GB"); cap = e ? atol(e) : DM_MEM_CAP_DEFAULT_GB; }
+            static long cap = -1; if (cap < 0) { const char *e = getenv("DM_MEM_CAP_GB"); cap = e ? atol(e) : dm_mem_cap_default_gb(); }
             if (cap > 0 && mb > (unsigned long long)cap * 1024) { LOG("【红】内存看门狗：常驻 %llu MB 超过上限 %ld GB（帧 %llu），自行退出", mb, cap, (unsigned long long)g_frame); _exit(86); } } }
     dm_guest_frame_tick();   // 确定性客体时钟（DM_DETCLOCK，宿主 hle_os.c）：每次出图推进固定步长；未开为空操作 | Deterministic guest clock (DM_DETCLOCK, host hle_os.c): each present advances a fixed step; a no-op when not enabled
 }

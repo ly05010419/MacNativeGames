@@ -24,6 +24,11 @@ typedef struct {
    recorded 2026-11-09) or from a VR session. pso_skey_parse refuses it, as building it would ask for the VR host function
    (2026-11-13, the shared layer's first OOT pipeline archive stopped with "Labo VR vertex function is unavailable"). */
 #define PSO_HOST_BITS (PSO_HOST_RECT | PSO_HOST_OUTPUT)
+// bits 8-12: encoded non-COPY logic op (0 = NVN_LOGIC_OP_COPY / none; otherwise ((op & 0xf) | 0x10) << 8).
+#define PSO_LOGIC_OP_SHIFT 8u
+#define PSO_LOGIC_OP_MASK  (0x1fu << PSO_LOGIC_OP_SHIFT)
+#define PSO_LOGIC_OP_ENC(op) (((op) == 3u) ? 0u : ((((op) & 0xfu) | 0x10u) << PSO_LOGIC_OP_SHIFT))
+#define PSO_LOGIC_OP_DEC(a2c) (((a2c) & PSO_LOGIC_OP_MASK) ? (((a2c) >> PSO_LOGIC_OP_SHIFT) & 0xfu) : 3u)
 
 typedef struct {
     uint8_t kind, fbmask;
@@ -40,10 +45,13 @@ typedef struct { char vs[80], fs[80]; uint8_t vs_stage, fs_stage, merged, fz; ps
    render pipelines (8,479 of 24,146) differed only so, each compiled again, and every start met "new" ones in the same
    scene (2026-10-22). pso_key_fill makes keys so, pso_skey_parse reads recorded ones so. */
 static inline void pso_key_norm(pso_key *k, int merged) {
+    int any_color = 0;
     for (int i = 0; i < 8; i++) {
         if (!merged && !k->cfmt[i]) { k->blend_en &= ~(1u << i); k->chmask &= ~(0xfu << (4 * i)); }
+        if (k->cfmt[i]) any_color = 1;
         if (!(k->blend_en >> i & 1)) memset(&k->blend[i], 0, sizeof k->blend[i]);
     }
+    if (!merged && !any_color) k->a2c &= ~PSO_LOGIC_OP_MASK;
 }
 
 static inline void pso_skey_from(const pso_key *k, NvShader *vs, NvShader *fs, int merged, const pso_fz_desc *fz, pso_skey *out) {

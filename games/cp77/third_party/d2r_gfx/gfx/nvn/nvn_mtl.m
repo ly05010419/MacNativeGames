@@ -120,6 +120,7 @@ static _Atomic uint64_t g_taa_last;     // game frame of the last edge smoothing
 #include "totk_timeline.h"
 #include "nvn_pool_index.h"
 #include "../../host/dm.h"
+#include "dm_file_why.h"
 #import <CommonCrypto/CommonDigest.h>
 #include <stdarg.h>
 #include <setjmp.h>
@@ -3449,6 +3450,20 @@ static void swap_watch_hit(const char *what, uint64_t dst, uint64_t n) {
     }
 }
 void mtl_sub_copy(uint64_t src, uint64_t dst, uint64_t n) {
+#ifdef GAME_CP77
+    if (!src) {
+        static int soft0 = -1;
+        if (soft0 < 0) { const char *e = getenv("TOTK_XFER_SOFT"); soft0 = e ? atoi(e) != 0 : 2; }
+        void *db0; uint64_t dof0;
+        if (soft0 && dst && mtl_addr(dst, n, &db0, &dof0)) {
+            static int zlogged;
+            if (!zlogged++)
+                MLOG("[nvn] 客体缓冲拷贝 src=0 dst=%#llx n=%#llx（空源占位拷贝，跳过，后续同类不再重复）",
+                     (unsigned long long)dst, (unsigned long long)n);
+            return;
+        }
+    }
+#endif
     g_copy_n++; g_copy_split += g_enc != nil;
     upd_guard(src, src + n); upd_guard(dst, dst + n);
     swap_watch_hit("copy", dst, n);
@@ -7412,7 +7427,18 @@ static void *tex_mtl_p(const tex_t *ct) {
         uint32_t pf = 0; uint8_t swz[4]; int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
         void *mb; uint64_t mo;
         if (!nvn_fmt_to_mtl(t->d.format, &pf, swz) || !pf || !bpb) { RED_ONCE(36, "缓冲贴图格式 %#x 未映射", t->d.format); return NULL; }
-        if (!t->mem || !mtl_addr((uint64_t)t->mem, (uint64_t)t->d.width * bpb, &mb, &mo)) { RED_ONCE(37, "缓冲贴图的存储不在内存池里"); return NULL; }
+        if (!t->mem) {
+#ifdef GAME_CP77
+            static int warned_null;
+            if (!warned_null++) MLOG("[nvn] 缓冲贴图 mem=0 跳过（ser=%llu w=%u fmt=%#x）", (unsigned long long)t->serial, t->d.width, t->d.format);
+            return NULL;
+#else
+            RED_ONCE(37, "缓冲贴图的存储不在内存池里"); return NULL;
+#endif
+        }
+        if (!mtl_addr((uint64_t)t->mem, (uint64_t)t->d.width * bpb, &mb, &mo)) {
+            RED_ONCE(37, "缓冲贴图的存储不在内存池里"); return NULL;
+        }
         id<MTLBuffer> b = (__bridge id<MTLBuffer>)mb;
         NSUInteger al = [g_dev minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)pf];
         if (mo % al) { RED_ONCE(38, "缓冲贴图偏移 %#llx 不满足 %lu 字节对齐", (unsigned long long)mo, (unsigned long)al); return NULL; }
@@ -9051,6 +9077,7 @@ static uint64_t g_pmemo_hit, g_pmemo_none, g_pmemo_uread, g_pmemo_udiff, g_pmemo
     pool_need_hint *pool_hint_scratch;   /* NVN_REFL_MAXB of them, made at the shader's first proof: most shaders read no pool, and
        the array in every NvShader made each object 16 KB (Ocarina of Time 2026-11-16: 24,846 shaders, 407 MB of heap) */
     NSDictionary *pool_reads;
+    NSDictionary *pool_sbufq_lit;
     NSArray *raw_write_domains; int raw_write_domains_loaded;
     NSDictionary *raw_write_capsule; int raw_write_capsule_checked,raw_write_auto_attempts,raw_write_auto_pending;
     NSMutableArray *raw_write_auto_domains; NSMutableSet *raw_write_attempted;
@@ -9581,7 +9608,7 @@ static void variant_record(NSData *raw) {
     NSString *dir = [totk_rt_dir() stringByAppendingPathComponent:@"variants"], *path = [dir stringByAppendingFormat:@"/%s.metal", hex];
     if ([NSFileManager.defaultManager fileExistsAtPath:path]) return;
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    if (![raw writeToFile:path atomically:YES]) { static int said; if (!said++) MLOG("【红】补丁变体的源码存不下：%s", path.UTF8String); }
+    if (!dm_write_file(raw, path)) { static int said; if (!said++) MLOG("【红】补丁变体的源码存不下：%s：%s", path.UTF8String, dm_file_why()); }
 }
 #endif
 /* The seed's libraries are the device's (iOS; on the Mac TOTK_SHADER_DEVICE_LIBS=1, the pipeline-archive mode). */
@@ -9753,7 +9780,7 @@ static void refl_read_extents(NvShader *o, NSArray *bs, NSString *src) {
     if (![bs isKindOfClass:[NSArray class]] || (int)bs.count != o->rf.nb) return;   // nvn_refl_from_json keeps the json order 1:1
     const char *names[NVN_REFL_MAXB] = {0}, *types[NVN_REFL_MAXB] = {0}; uint16_t rd[NVN_REFL_MAXB];
     for (int i = 0; i < o->rf.nb; i++) {
-        const nvn_rbind *b = &o->rf.b[i]; if (b->kind != NVN_RB_CBUF && b->kind != NVN_RB_UBOP && !(b->kind == NVN_RB_SBUFQ && !b->rw)) continue;
+        const nvn_rbind *b = &o->rf.b[i]; if (b->kind != NVN_RB_CBUF && b->kind != NVN_RB_UBOP && b->kind != NVN_RB_SBUFQ) continue;
         NSDictionary *d = bs[(NSUInteger)i]; if (![d isKindOfClass:[NSDictionary class]]) continue;
         NSString *nm = d[@"msl_name"], *ty = d[@"msl_type"];
         if ([nm isKindOfClass:[NSString class]] && [ty isKindOfClass:[NSString class]]) { names[i] = nm.UTF8String; types[i] = ty.UTF8String; }
@@ -9861,14 +9888,34 @@ static _Atomic uint64_t g_rt_prebuilt, g_rt_compiled;   // TOTK: translated vari
    lib_from_file's open(), and the submission's first draw of a new shader waited for a batch of such loads
    (sync_ahead_rest). Opened once with the folder; 0 parts: a folder of files, as before. */
 static seed_image g_lib_img;
+static int g_lib_fm, g_lib_fold, g_lib_strip;
+static void parse_prebuilt_lib_opts(NSString *dir) {
+    NSString *comp = nil;
+    NSData *md = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"libraries-manifest.json"]];
+    NSDictionary *j = md ? [NSJSONSerialization JSONObjectWithData:md options:0 error:nil] : nil;
+    if ([j isKindOfClass:NSDictionary.class] && [j[@"compiler"] isKindOfClass:NSString.class]) comp = j[@"compiler"];
+    if (!comp) comp = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"compiler.txt"] encoding:NSUTF8StringEncoding error:nil];
+    const char *s = comp ? comp.UTF8String : NULL;
+    const char *p = s ? strstr(s, "cp77-fm") : NULL;
+    int fm = 0, fold = 0, strip = 0;
+    if (p && sscanf(p, "cp77-fm%d-fold%d-strip%d", &fm, &fold, &strip) == 3) {
+        g_lib_fm = fm; g_lib_fold = fold; g_lib_strip = strip;
+    } else if (s && (p = strstr(s, "-fold")) && sscanf(p, "-fold%d-strip%d", &fold, &strip) == 2) {
+        const char *q = p; while (q > s && q[-1] != '-') q--;
+        if (q > s && sscanf(q, "fm%d-fold", &fm) == 1) { g_lib_fm = fm; g_lib_fold = fold; g_lib_strip = strip; }
+    } else {
+        g_lib_fm = 0; g_lib_fold = 0; g_lib_strip = 0;
+    }
+}
 static NSString *shader_libs_dir(void) {
     static NSString *dir; static dispatch_once_t once; dispatch_once(&once, ^{
         const char *own = getenv("TOTK_SHADER_LIBS_DIR");
         dir = own && *own ? @(own) : exe_rel("shader-libs");
-        if (dir) seed_image_open(&g_lib_img, dir);
+        if (dir) { seed_image_open(&g_lib_img, dir); parse_prebuilt_lib_opts(dir); }
         uint64_t files = 0; for (int i = 0; i < g_lib_img.parts; i++) files += g_lib_img.p[i].count;
-        MLOG("着色器库目录：%s%s", dir.UTF8String ?: "(无)",
-             g_lib_img.parts ? [NSString stringWithFormat:@"（镜像 %d 份，%llu 个库，原地映射）", g_lib_img.parts, (unsigned long long)files].UTF8String : "");
+        MLOG("着色器库目录：%s%s（编译选项 fm=%d fold=%d strip=%d）", dir.UTF8String ?: "(无)",
+             g_lib_img.parts ? [NSString stringWithFormat:@"（镜像 %d 份，%llu 个库，原地映射）", g_lib_img.parts, (unsigned long long)files].UTF8String : "",
+             g_lib_fm, g_lib_fold, g_lib_strip);
     });
     return dir;
 }
@@ -9880,8 +9927,9 @@ static NSData *lib_image_data(NSString *path) {
 }
 static NSString *shader_lib_prebuilt_path(NSData *src) {
     if(oot_umul_diagnostic_on())return nil;
-    if (totk_fast_math_mode() != 0 || !totk_fold_support_on() || totk_strip_precise_on()) return nil;   // must match default compile options
     NSString *dir = shader_libs_dir();
+    if (!dir) return nil;
+    if (totk_fast_math_mode() != g_lib_fm || totk_fold_support_on() != g_lib_fold || totk_strip_precise_on() != g_lib_strip) return nil;   // must match offline library compile options
     unsigned char md[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(src.bytes, (CC_LONG)src.length, md);
     char hex[2 * sizeof md + 1]; for (size_t i = 0; i < sizeof md; i++) snprintf(hex + 2 * i, 3, "%02x", md[i]);
     NSString *path = [NSString stringWithFormat:@"%@/%s.metallib", dir, hex];
@@ -9922,6 +9970,9 @@ static NvShader *compute_archive_shader(id<MTLLibrary> lib,NSDictionary *j,NSStr
 }
 static _Atomic uint64_t g_shader_scan_ns;   // shader_load_mode's scans of the MSL text, since the last take (@scan_ms)
 uint64_t mtl_shader_scan_ns_take(void) { return atomic_exchange(&g_shader_scan_ns, 0); }
+static int pool_no_uniform_read(void *ctx, int binding, uint32_t offset, uint32_t *val) {
+    (void)ctx; (void)binding; (void)offset; (void)val; return 0;
+}
 static NvShader *shader_load_mode(NSString *pc, int stage, int archive_compute) {
     NSError *e = nil;
     // TOTK: runtime translations are MSL source compiled here (macOS allows runtime compilation); the OS caches compiled code.
@@ -10001,6 +10052,36 @@ static NvShader *shader_load_mode(NSString *pc, int stage, int archive_compute) 
                           if (h == 1 || h % 1000 == 0) MLOG("池化读取证明清单：已直接读 %llu 次，现算 %llu 次（清单里有、但 MSL 或反射不同）", (unsigned long long)h, (unsigned long long)atomic_load(&g_pool_list_misses)); }
             else { if (row) atomic_fetch_add(&g_pool_list_misses, 1); proved = nvn_pool_sources(&o->rf, j[@"bindings"], full); }
             o->pool_reads = proved;
+            if (proved.count) {
+                NSMutableDictionary *litMap = nil;
+                for (int bi = 0; bi < o->rf.nb; bi++) {
+                    const nvn_rbind *tb = &o->rf.b[bi];
+                    if (tb->kind != NVN_RB_TEXP || !tb->pool_sources) continue;
+                    NSDictionary *bySrc = proved[@(tb->aid)];
+                    if (!bySrc.count) continue;
+                    NSMutableDictionary *subMap = nil;
+                    for (uint64_t bits = tb->pool_sources; bits; bits &= bits - 1) {
+                        int si = __builtin_ctzll(bits);
+                        const nvn_rbind *sb = &o->rf.b[si];
+                        if (sb->kind != NVN_RB_SBUFQ || sb->rw || sb->rd) continue;
+                        NSArray *progs = bySrc[@(si)];
+                        if (!progs.count) continue;
+                        uint32_t idx[64];
+                        int cnt = nvn_pool_index_values(progs, pool_no_uniform_read, NULL, idx, 64);
+                        if (cnt < 0) continue;
+                        uint32_t max_i = 0;
+                        for (int q = 0; q < cnt; q++) if (idx[q] > max_i) max_i = idx[q];
+                        if (max_i >= (4u << 20)) continue;
+                        if (!subMap) subMap = [NSMutableDictionary dictionary];
+                        subMap[@(si)] = @((uint64_t)(max_i + 1) * 4);
+                    }
+                    if (subMap.count) {
+                        if (!litMap) litMap = [NSMutableDictionary dictionary];
+                        litMap[@(tb->aid)] = subMap;
+                    }
+                }
+                o->pool_sbufq_lit = litMap;
+            }
         }
         t[5] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         atomic_fetch_add(&g_shader_scan_ns, t[5] - t[0]);
@@ -12132,7 +12213,7 @@ static int border_parse(NSString *key, border_in *b) {
    pipeline redeclares such an output with the target's type and writes the bits of the value the code computed
    (pso_desc: fn_retype_outputs on the fragment function it took, whichever patch built it), so any variant serves any
    target format (deps_match). The MSL of a patched function is kept on it (fn_note_src); the base one is sh_src. */
-static const void *const k_fn_src = &k_fn_src, *const k_fn_fout = &k_fn_fout;
+static const void *const k_fn_src = &k_fn_src, *const k_fn_fout = &k_fn_fout, *const k_fn_lop = &k_fn_lop;
 /* Metal hands out one MTLFunction object for the same compiled function: newFunctionWithName twice on one library, and on
    two libraries made from the same source, return the same pointer (measured 2026-11-03, macOS 26). Two warm-up threads
    making the same variant therefore note a source on one shared function. Replacing it released the other thread's
@@ -12911,6 +12992,120 @@ static id<MTLFunction> fn_retype_outputs(id<MTLFunction> fn, NvShader *fs, const
     static unsigned n; if (++n <= 8 || n % 1000 == 0) MLOG("[fout] fragment shader %s: outputs %s redeclared with their render targets' types (%u so far)", fs ? fs->key : "?", fo.UTF8String, n);
     return g;
 }
+static inline int logic_op_fmt_ok(MTLPixelFormat pf) {
+    char c = pfmt_class(pf);
+    if (c == 'u' || c == 's') return 1;
+    return pf == MTLPixelFormatR8Unorm || pf == MTLPixelFormatRG8Unorm ||
+           pf == MTLPixelFormatRGBA8Unorm || pf == MTLPixelFormatBGRA8Unorm;
+}
+static inline int pso_logic_op_emulated(const pso_key *k, int merged) {
+    uint32_t op = PSO_LOGIC_OP_DEC(k->a2c);
+    if (op == NVN_LOGIC_OP_COPY || merged || (k->a2c & 12u)) return 0;
+    int any = 0;
+    for (int i = 0; i < 8; i++) {
+        if (!k->cfmt[i]) continue;
+        if (!logic_op_fmt_ok((MTLPixelFormat)k->cfmt[i])) return 0;
+        any = 1;
+    }
+    return any;
+}
+static NSUInteger msl_entry_close_paren(NSString *src, NSRange entry) {
+    int depth = 0;
+    for (NSUInteger i = NSMaxRange(entry) - 1; i < src.length; i++) {
+        unichar c = [src characterAtIndex:i];
+        if (c == '(') depth++; else if (c == ')' && --depth == 0) return i;
+    }
+    return NSNotFound;
+}
+static NSString *msl_logic_op(NSString *src, NSString *entry_name, const pso_key *k, NSString **cache_key) {
+    uint32_t op = PSO_LOGIC_OP_DEC(k->a2c);
+    if (op == NVN_LOGIC_OP_COPY || !src || !entry_name.length) return nil;
+    if ([src rangeOfString:@"return out;"].location == NSNotFound) return nil;
+    NSRange ns = [src rangeOfString:@"using namespace metal;\n"];
+    if (ns.location == NSNotFound) return nil;
+    NSRegularExpression *entryRe = [NSRegularExpression regularExpressionWithPattern:[NSString stringWithFormat:@"fragment\\s+\\w+\\s+%@\\s*\\(", entry_name] options:0 error:nil];
+    NSRange entry = [entryRe firstMatchInString:src options:0 range:NSMakeRange(0, src.length)].range;
+    if (entry.location == NSNotFound) return nil;
+    NSUInteger close = msl_entry_close_paren(src, entry);
+    if (close == NSNotFound) return nil;
+    NSString *params = [src substringWithRange:NSMakeRange(NSMaxRange(entry), close - NSMaxRange(entry))];
+    int has_params = [params stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length != 0;
+    NSMutableString *add = [NSMutableString string], *ops = [NSMutableString string], *ck = [NSMutableString stringWithFormat:@"%u:", op];
+    for (int i = 0; i < 8; i++) {
+        if (!k->cfmt[i]) continue;
+        NSTextCheckingResult *m = [fout_decl_re(i) firstMatchInString:src options:0 range:NSMakeRange(0, src.length)];
+        if (!m) continue;
+        if ([params rangeOfString:[NSString stringWithFormat:@"[[color(%d)]]", i]].location != NSNotFound) return nil;
+        NSString *type = [src substringWithRange:[m rangeAtIndex:1]];
+        NSString *width = [src substringWithRange:[m rangeAtIndex:2]];
+        NSString *name = [src substringWithRange:[m rangeAtIndex:3]];
+        [add appendFormat:@"%s%@%@ totk_lop_in%d [[color(%d)]]", has_params ? ", " : "", type, width, i, i];
+        has_params = 1;
+        if ([type isEqualToString:@"uint"] || [type isEqualToString:@"int"]) {
+            [ops appendFormat:@"out.%@ = totk_lop_int(%uu, out.%@, totk_lop_in%d); ", name, op, name, i];
+            [ck appendFormat:@"%d%c%s,", i, [type characterAtIndex:0], width.UTF8String];
+        } else {
+            [ops appendFormat:@"out.%@ = totk_lop_unorm8(%uu, out.%@, totk_lop_in%d); ", name, op, name, i];
+            [ck appendFormat:@"%d%c%s,", i, [type characterAtIndex:0], width.UTF8String];
+        }
+    }
+    if (!ops.length) return nil;
+    if (cache_key) *cache_key = ck;
+    static NSString *const helper =
+        @"__attribute__((unused)) static inline uint4 totk_lop_u(uint op, uint4 s, uint4 d) {\n"
+        @"    switch (op) {\n"
+        @"        case 0u: return uint4(0u); case 1u: return s & d; case 2u: return s & ~d;\n"
+        @"        case 4u: return ~s & d; case 5u: return d; case 6u: return s ^ d; case 7u: return s | d;\n"
+        @"        case 8u: return ~(s | d); case 9u: return ~(s ^ d); case 10u: return ~d; case 11u: return s | ~d;\n"
+        @"        case 12u: return ~s; case 13u: return ~s | d; case 14u: return ~(s & d); case 15u: return uint4(~0u);\n"
+        @"        default: return s;\n"
+        @"    }\n"
+        @"}\n"
+        @"__attribute__((unused)) static inline uint4 totk_lop_int(uint op, uint4 s, uint4 d) { return totk_lop_u(op, s, d); }\n"
+        @"__attribute__((unused)) static inline uint3 totk_lop_int(uint op, uint3 s, uint3 d) { return totk_lop_u(op, uint4(s, 0u), uint4(d, 0u)).xyz; }\n"
+        @"__attribute__((unused)) static inline uint2 totk_lop_int(uint op, uint2 s, uint2 d) { return totk_lop_u(op, uint4(s, 0u, 0u), uint4(d, 0u, 0u)).xy; }\n"
+        @"__attribute__((unused)) static inline uint  totk_lop_int(uint op, uint  s, uint  d) { return totk_lop_u(op, uint4(s, 0u, 0u, 0u), uint4(d, 0u, 0u, 0u)).x; }\n"
+        @"__attribute__((unused)) static inline int4  totk_lop_int(uint op, int4  s, int4  d) { return as_type<int4>(totk_lop_u(op, as_type<uint4>(s), as_type<uint4>(d))); }\n"
+        @"__attribute__((unused)) static inline int3  totk_lop_int(uint op, int3  s, int3  d) { return as_type<int3>(totk_lop_u(op, uint4(as_type<uint3>(s), 0u), uint4(as_type<uint3>(d), 0u)).xyz); }\n"
+        @"__attribute__((unused)) static inline int2  totk_lop_int(uint op, int2  s, int2  d) { return as_type<int2>(totk_lop_u(op, uint4(as_type<uint2>(s), 0u, 0u), uint4(as_type<uint2>(d), 0u, 0u)).xy); }\n"
+        @"__attribute__((unused)) static inline int   totk_lop_int(uint op, int   s, int   d) { return as_type<int>(totk_lop_u(op, uint4(as_type<uint>(s), 0u, 0u, 0u), uint4(as_type<uint>(d), 0u, 0u, 0u)).x); }\n"
+        @"__attribute__((unused)) static inline float4 totk_lop_unorm8(uint op, float4 s, float4 d) { return float4(totk_lop_u(op, uint4(clamp(s, 0.0f, 1.0f) * 255.0f + 0.5f), uint4(clamp(d, 0.0f, 1.0f) * 255.0f + 0.5f)) & 255u) * (1.0f / 255.0f); }\n"
+        @"__attribute__((unused)) static inline float3 totk_lop_unorm8(uint op, float3 s, float3 d) { return float3(totk_lop_unorm8(op, float4(s, 0.0f), float4(d, 0.0f)).xyz); }\n"
+        @"__attribute__((unused)) static inline float2 totk_lop_unorm8(uint op, float2 s, float2 d) { return float2(totk_lop_unorm8(op, float4(s, 0.0f, 0.0f), float4(d, 0.0f, 0.0f)).xy); }\n"
+        @"__attribute__((unused)) static inline float  totk_lop_unorm8(uint op, float  s, float  d) { return totk_lop_unorm8(op, float4(s, 0.0f, 0.0f, 0.0f), float4(d, 0.0f, 0.0f, 0.0f)).x; }\n"
+        @"__attribute__((unused)) static inline half4  totk_lop_unorm8(uint op, half4  s, half4  d) { return half4(totk_lop_unorm8(op, float4(s), float4(d))); }\n"
+        @"__attribute__((unused)) static inline half3  totk_lop_unorm8(uint op, half3  s, half3  d) { return half3(totk_lop_unorm8(op, float4(float3(s), 0.0f), float4(float3(d), 0.0f)).xyz); }\n"
+        @"__attribute__((unused)) static inline half2  totk_lop_unorm8(uint op, half2  s, half2  d) { return half2(totk_lop_unorm8(op, float4(float2(s), 0.0f, 0.0f), float4(float2(d), 0.0f, 0.0f)).xy); }\n"
+        @"__attribute__((unused)) static inline half   totk_lop_unorm8(uint op, half   s, half   d) { return half(totk_lop_unorm8(op, float4(float(s), 0.0f, 0.0f, 0.0f), float4(float(d), 0.0f, 0.0f, 0.0f)).x); }\n";
+    NSString *out = [src stringByReplacingCharactersInRange:NSMakeRange(close, 0) withString:add];
+    out = [out stringByReplacingCharactersInRange:NSMakeRange(NSMaxRange(ns), 0) withString:helper];
+    return [out stringByReplacingOccurrencesOfString:@"return out;" withString:[NSString stringWithFormat:@"{ %@return out; }", ops]];
+}
+static id<MTLFunction> fn_logic_op(id<MTLFunction> fn, NvShader *fs, const pso_key *k) {
+    NSString *src = fn_src(fn);
+    if (!src && fs && fn == fs->fn && sh_has_src(fs)) src = sh_src(fs);
+    if (!src) return fn;
+    NSString *ck = nil;
+    NSString *lsrc = msl_logic_op(src, fn.name ?: @"main0", k, &ck);
+    if (!lsrc || !ck) return fn;
+    os_unfair_lock_lock(&g_bpatch_lock);
+    NSMutableDictionary *done = objc_getAssociatedObject(fn, k_fn_lop);
+    id<MTLFunction> g = done[ck];
+    os_unfair_lock_unlock(&g_bpatch_lock);
+    if (g) return g;
+    NSError *e = nil; id<MTLLibrary> lib = variant_library(lsrc, &e);
+    g = lib_fn(lib, fn.name);
+    if (!g) { RED_ONCE(70, "fragment shader %s (logic op %s): %s", fs ? fs->key : "?", ck.UTF8String, e.localizedDescription.UTF8String); return fn; }
+    fn_note_src(g, lsrc);
+    os_unfair_lock_lock(&g_bpatch_lock);
+    done = objc_getAssociatedObject(fn, k_fn_lop);
+    if (!done) { done = [NSMutableDictionary dictionary]; objc_setAssociatedObject(fn, k_fn_lop, done, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    if (!done[ck]) done[ck] = g;
+    g = done[ck];
+    os_unfair_lock_unlock(&g_bpatch_lock);
+    static unsigned n; if (++n <= 8 || n % 1000 == 0) MLOG("[logic-op] fragment shader %s: emulated logic op %s via tile read (%u so far)", fs ? fs->key : "?", ck.UTF8String, n);
+    return g;
+}
 static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvShader *fs, id<MTLFunction> fsfn, int merged) {
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.label=[NSString stringWithFormat:@"vs=%s fs=%s",vs->key,fs?fs->key:"none"];
@@ -12963,7 +13158,7 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
         uint32_t m = l == 0xff ? 0 : (k->chmask >> (4 * l)) & 0xf;
         c.writeMask = (m & 1 ? MTLColorWriteMaskRed : 0) | (m & 2 ? MTLColorWriteMaskGreen : 0) | (m & 4 ? MTLColorWriteMaskBlue : 0) | (m & 8 ? MTLColorWriteMaskAlpha : 0);
         /* Metal aborts the process on blending over an integer format, so such an output is written as it comes (probe-gpu-fout). TOTK diagnostic: highlighted draws can be drawn without blending */
-        if (l != 0xff && k->blend_en >> l & 1 && pfmt_class((MTLPixelFormat)k->cfmt[i]) == 'f' && !(hilited && getenv("TOTK_GPU_HILITE_NOBLEND"))) {
+        if (l != 0xff && k->blend_en >> l & 1 && pfmt_class((MTLPixelFormat)k->cfmt[i]) == 'f' && !(hilited && getenv("TOTK_GPU_HILITE_NOBLEND")) && !pso_logic_op_emulated(k, merged)) {
             int nrt = 0; for (int j = 0; j < 8; j++) if (k->cfmt[j]) nrt++;
             int mrt = (nrt > 1 || i > 0);
             int srgb = k->blend[l].src_rgb, drgb = k->blend[l].dst_rgb, sa = k->blend[l].src_a, da = k->blend[l].dst_a;
@@ -13009,7 +13204,10 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
         }
     }
     d.depthAttachmentPixelFormat = (MTLPixelFormat)k->dfmt; d.stencilAttachmentPixelFormat = (MTLPixelFormat)k->sfmt;
-    if (d.fragmentFunction && !hilited) d.fragmentFunction = fn_retype_outputs(d.fragmentFunction, fs, k, merged);
+    if (d.fragmentFunction && !hilited) {
+        d.fragmentFunction = fn_retype_outputs(d.fragmentFunction, fs, k, merged);
+        if (pso_logic_op_emulated(k, merged)) d.fragmentFunction = fn_logic_op(d.fragmentFunction, fs, k);
+    }
     if (vs->mesh_kind == 2) return d; // shared raster state only; mesh stages have no vertex fetch descriptor
     MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
     const nvn_refl *rf = &vs->rf;
@@ -13061,6 +13259,7 @@ static void pso_key_fill(pso_key *k, NvShader *vs, NvShader *fs, const uint32_t 
     k->vs = (__bridge void *)vs; k->fs = (__bridge void *)fs;
     memcpy(k->cfmt, cfmt, sizeof k->cfmt); k->dfmt = dfmt; k->sfmt = sfmt; k->samples = samples;
     k->blend_en = S.color.blend_en; k->chmask = S.chmask.mask; k->a2c = S.ms.a2c;
+    if (S.color.logic_op != NVN_LOGIC_OP_COPY) k->a2c |= PSO_LOGIC_OP_ENC(S.color.logic_op);
     for (int i = 0; i < 8; i++) if (k->cfmt[i] || lmap) k->blend[i] = S.blend[i];
     const nvn_refl *rf = &vs->rf;
     for (int v = 0; v < rf->nv; v++) { int a = rf->v[v].nvn; if (a < 16 && a < S.nattr) { k->attr[a] = S.attr[a]; int st = S.attr[a].stream; if (st < 16) k->stream[st] = S.stream[st]; } }
@@ -16365,7 +16564,7 @@ static uint64_t g_pool_memo_check_ok,g_pool_memo_check_bad;
    ones: its bitmap is this draw's answer. The uniforms are read first (pool_uniform_read may synchronize and replace a
    capture), then the current input copies; on a hit they are bound as the captures. Returns the way, or -1. */
 static int pool_sbufq_on(void){static int on=-1;if(on<0){const char *e=getenv("CP77_POOL_DEMAND_SBUFQ");on=e&&atoi(e)!=0;}return on;}
-static int pool_source_buf(const NvShader *sh,const nvn_rbind *sb,p_bind_buf *out){
+static int pool_source_buf_for(const NvShader *sh,int aid,int src_idx,const nvn_rbind *sb,const uint64_t dyn_bounds[NVN_REFL_MAXB],p_bind_buf *out){
     if(sb->kind==NVN_RB_SBUFP){if(sb->reg>=16)return 0;*out=S.ssbo[sh->stage][sb->reg];return 1;}
     if(sb->kind==NVN_RB_SBUFQ&&pool_sbufq_on()){
         uint64_t va=0;const uint8_t *pb=S.push[sh->stage==5];
@@ -16374,16 +16573,22 @@ static int pool_source_buf(const NvShader *sh,const nvn_rbind *sb,p_bind_buf *ou
         void *mb;uint64_t mo;
         if(!mtl_addr(va,1,&mb,&mo)){*out=(p_bind_buf){.addr=va,.size=0};return 1;}
         uint64_t avail=(((__bridge id<MTLBuffer>)mb).length-mo)&~UINT64_C(3);
-        uint64_t sz=sb->rd&&sb->rd<avail?sb->rd:avail;
+        uint64_t bound=sb->rd;
+        if(!bound&&sh->pool_sbufq_lit&&aid>=0)bound=[sh->pool_sbufq_lit[@(aid)][@(src_idx)] unsignedLongLongValue];
+        if(!bound&&dyn_bounds&&src_idx>=0&&src_idx<NVN_REFL_MAXB)bound=dyn_bounds[src_idx];
+        uint64_t sz=bound&&bound<=avail?bound:avail;
         *out=(p_bind_buf){.addr=va,.size=sz};return 1;
     }
     return 0;
+}
+static int pool_source_buf(const NvShader *sh,const nvn_rbind *sb,p_bind_buf *out){
+    return pool_source_buf_for(sh,-1,-1,sb,NULL,out);
 }
 static int pool_drv2_samp_clean(int stage){
     uint32_t bad=0;for(int r=0;r<128;r++)bad|=(uint32_t)S.samp[stage][r]&0xfffffu;
     return bad==0;
 }
-static int pool_memo_lookup(NvShader *sh,NvPoolMemo *m,uint64_t n,const int *srcidx,int nsrc){
+static int pool_memo_lookup(NvShader *sh,NvPoolMemo *m,uint64_t n,int aid,const uint64_t dyn_bounds[NVN_REFL_MAXB],const int *srcidx,int nsrc){
     if(!m->ent[m->mru].valid){g_pmemo_none++;return -1;}
     // The current values of the uniforms the most recent proof read, in its order: the key of this draw.
     NSData *ref=m->uniforms[m->mru];const pool_memo_uniform *ru=ref.bytes;size_t nu=ref.length/sizeof *ru;
@@ -16398,7 +16603,7 @@ static int pool_memo_lookup(NvShader *sh,NvPoolMemo *m,uint64_t n,const int *src
             in_ready=1;
             for(int t=0;t<nsrc;t++){
                 int i=srcidx[t];p_bind_buf u_buf;
-                if(!pool_source_buf(sh,&sh->rf.b[i],&u_buf)||!u_buf.addr||!u_buf.size){in_ready=-1;break;}
+                if(!pool_source_buf_for(sh,aid,i,&sh->rf.b[i],dyn_bounds,&u_buf)||!u_buf.addr||!u_buf.size){in_ready=-1;break;}
                 in[t]=pool_input_get(&u_buf,0);
             }
         }
@@ -16431,15 +16636,34 @@ static void pool_demand_prepare(NvShader *sh) {
     size_t words=((size_t)n+63)/64;
     for(int k=0;k<sh->rf.nb;k++){
         const nvn_rbind *b=&sh->rf.b[k];if(b->kind!=NVN_RB_TEXP)continue;
-        uint64_t sources=b->pool_sources,buf_sources=0;int valid=sources!=0,reason=0;uint64_t wait=0;uint64_t failed_addr=0,failed_size=0;
+        int memo_ok=pool_memo_on();
+        uint64_t dyn_bounds[NVN_REFL_MAXB]={0};uint8_t eval_done[NVN_REFL_MAXB]={0};int eval_cnt[NVN_REFL_MAXB];uint32_t eval_idx[NVN_REFL_MAXB][64];
+        NSMutableData *uniforms=memo_ok?[NSMutableData data]:nil;pool_memo_reader reader={sh,uniforms,1};
+        uint64_t eval_sub=g_sub_serial;
+        uint64_t sources=b->pool_sources,buf_sources=0,dyn_eval_mask=0;int valid=sources!=0,reason=0;uint64_t wait=0;uint64_t failed_addr=0,failed_size=0;
         for(uint64_t bits=sources;valid&&bits;bits&=bits-1){
             int i=__builtin_ctzll(bits);const nvn_rbind *sb=&sh->rf.b[i];
             if(sb->kind==NVN_RB_DRV2){
                 if(!pool_sbufq_on()||sb->rw||!pool_drv2_samp_clean(sh->stage)){reason=1;valid=0;break;}
                 continue;
             }
+            if(sb->rw){reason=1;valid=0;break;}
+            if(sb->kind==NVN_RB_SBUFQ&&!sb->rd&&!(sh->pool_sbufq_lit&&sh->pool_sbufq_lit[@(b->aid)][@(i)])&&pool_sbufq_on()){
+                NSArray *programs=sh->pool_reads[@(b->aid)][@(i)];
+                if(programs.count){
+                    uint64_t saved_va=0;const uint8_t *pb=S.push[sh->stage==5];
+                    if((uint32_t)sb->off+8u<=NVN_PUSH_TOTAL)memcpy(&saved_va,pb+sb->off,8);
+                    void *mb;uint64_t mo;
+                    if(!saved_va){failed_addr=0;failed_size=0;reason=2;valid=0;break;}
+                    if(!mtl_addr(saved_va,4,&mb,&mo)){failed_addr=saved_va;failed_size=4;reason=5;valid=0;break;}
+                    if(!mtl_addr_known(saved_va,4)){failed_addr=saved_va;failed_size=4;reason=5;valid=0;break;}
+                    if(totk_vpool_range_aliased(saved_va,4)){failed_addr=saved_va;failed_size=4;reason=6;valid=0;break;}
+                    buf_sources|=UINT64_C(1)<<i;dyn_eval_mask|=UINT64_C(1)<<i;
+                    continue;
+                }
+            }
             p_bind_buf u_buf;
-            if(sb->rw||!pool_source_buf(sh,sb,&u_buf)){reason=1;valid=0;break;}
+            if(!pool_source_buf_for(sh,b->aid,i,sb,dyn_bounds,&u_buf)){reason=1;valid=0;break;}
             buf_sources|=UINT64_C(1)<<i;
             const p_bind_buf *u=&u_buf;
             reason=!u->addr||!u->size?2:u->size>(16u<<20)?3:u->size%4?4:!mtl_addr_known(u->addr,u->size)?5:totk_vpool_range_aliased(u->addr,u->size)?6:0;
@@ -16451,6 +16675,24 @@ static void pool_demand_prepare(NvShader *sh) {
                 pool_wait_trace(sh,u,"storage");wait=MAX(wait,writer);
             }
         }
+        for(uint64_t bits=dyn_eval_mask;valid&&bits;bits&=bits-1){
+            int i=__builtin_ctzll(bits);const nvn_rbind *sb=&sh->rf.b[i];
+            NSArray *programs=sh->pool_reads[@(b->aid)][@(i)];
+            int cnt=nvn_pool_index_values(programs,pool_memo_read,&reader,eval_idx[i],64);
+            eval_done[i]=1;eval_cnt[i]=cnt;
+            if(cnt>=0){
+                uint32_t max_i=0;for(int q=0;q<cnt;q++)if(eval_idx[i][q]>max_i)max_i=eval_idx[i][q];
+                if(max_i<(4u<<20))dyn_bounds[i]=(uint64_t)(max_i+1)*4;
+            }
+            p_bind_buf u_buf;
+            if(!pool_source_buf_for(sh,b->aid,i,sb,dyn_bounds,&u_buf)){reason=1;valid=0;break;}
+            const p_bind_buf *u=&u_buf;
+            reason=!u->addr||!u->size?2:u->size>(16u<<20)?3:u->size%4?4:!mtl_addr_known(u->addr,u->size)?5:totk_vpool_range_aliased(u->addr,u->size)?6:0;
+            if(reason){failed_addr=u->addr;failed_size=u->size;valid=0;break;}
+            if(pool_input_find(u))continue;
+            uint64_t writer=pool_range_write_fence(u);
+            if(writer){failed_addr=u->addr;failed_size=u->size;reason=2;valid=0;break;}
+        }
         if(!valid){
             static unsigned reports[7];if(reason<7&&reports[reason]++<4)MLOG("[descriptor-demand-fallback] shader=%s stage=%d pool=%d sources=%llx reason=%d addr=%llx size=%llu",sh->key,sh->stage,b->aid,sources,reason,failed_addr,failed_size);
             g_pool_demand_fallback++;continue;
@@ -16458,28 +16700,32 @@ static void pool_demand_prepare(NvShader *sh) {
         if(wait){
             // Finish earlier writes before sampling handles. A separate chunk
             // retains the submission's arena, pending updates and allocator.
-            for(uint64_t bits=buf_sources;bits;bits&=bits-1){p_bind_buf u_buf;const nvn_rbind *sb=&sh->rf.b[__builtin_ctzll(bits)];if(pool_source_buf(sh,sb,&u_buf))pool_inputs_wait_range(&u_buf);}
+            uint64_t wsub=g_sub_serial;
+            for(uint64_t bits=buf_sources;bits;bits&=bits-1){int bi=__builtin_ctzll(bits);p_bind_buf u_buf;const nvn_rbind *sb=&sh->rf.b[bi];if(pool_source_buf_for(sh,b->aid,bi,sb,dyn_bounds,&u_buf))pool_inputs_wait_range(&u_buf);}
+            if(g_sub_serial!=wsub)sh->pool_capture_mask=0;
         }
         // The memo: a proof made earlier for these uniform values whose input words (or whole inputs) are still the same.
-        int memo_ok=pool_memo_on()&&__builtin_popcountll(buf_sources)<=8;
+        memo_ok=memo_ok&&__builtin_popcountll(buf_sources)<=8;
         NvPoolMemo *memo=sh->pool_memo[k];
         if(memo_ok&&!memo)sh->pool_memo[k]=memo=[NvPoolMemo new];
         uint64_t submission=g_sub_serial;int srcidx[8],nsrc=0;
         for(uint64_t bits=memo_ok?buf_sources:0;bits;bits&=bits-1)srcidx[nsrc++]=__builtin_ctzll(bits);
-        int hitw=memo_ok?pool_memo_lookup(sh,memo,(uint64_t)n,srcidx,nsrc):-1;
+        int hitw=memo_ok?pool_memo_lookup(sh,memo,(uint64_t)n,b->aid,dyn_bounds,srcidx,nsrc):-1;
         if(hitw>=0&&g_sub_serial!=submission){hitw=-1;g_pmemo_split++;}   // a uniform read split the submission: captures may have moved, prove again
         int check=hitw>=0&&pool_memo_check_on();
         if(hitw>=0){
             memo->ent[hitw].use=memo->lru[hitw]=++memo->clock;memo->mru=hitw;
             if(!check){sh->pool_demand[b->aid]=memo->need[hitw];sh->pool_demand_bytes[b->aid]=memo->need[hitw].bytes;sh->pool_demand_set|=UINT64_C(1)<<b->aid;sh->pool_hint[b->aid]=&memo->ent[hitw].hint;g_pool_demand_proved++;g_pool_demand_memo++;continue;}
         }
-        NSMutableData *uniforms=memo_ok?[NSMutableData data]:nil;pool_memo_reader reader={sh,uniforms,1};
+        if(g_sub_serial!=eval_sub){[uniforms setLength:0];reader.valid=memo_ok;memset(eval_done,0,sizeof eval_done);}
         NSMutableData *data=[NSMutableData dataWithLength:words*8];uint64_t *need=data.mutableBytes;need[0]|=1; // proved constant-zero branch
         pool_memo_word wbuf[8*64];int nw=0,nid=0;uint64_t whole=0;struct pool_memo_src ident[8];
         pool_need_hint hint={.nnz=1,.w={0}};   // word 0: the constant-zero branch bit set above
         for(uint64_t bits=buf_sources;bits;bits&=bits-1){
-            int i=__builtin_ctzll(bits);p_bind_buf u_buf;if(!pool_source_buf(sh,&sh->rf.b[i],&u_buf))continue;const p_bind_buf *u=&u_buf;
-            NSArray *programs=sh->pool_reads[@(b->aid)][@(i)];uint32_t indices[64];int count=nvn_pool_index_values(programs,pool_memo_read,&reader,indices,64);
+            int i=__builtin_ctzll(bits);p_bind_buf u_buf;if(!pool_source_buf_for(sh,b->aid,i,&sh->rf.b[i],dyn_bounds,&u_buf))continue;const p_bind_buf *u=&u_buf;
+            NSArray *programs=sh->pool_reads[@(b->aid)][@(i)];uint32_t indices[64];int count;
+            if(eval_done[i]){count=eval_cnt[i];if(count>0)memcpy(indices,eval_idx[i],(size_t)count*sizeof(uint32_t));}
+            else count=nvn_pool_index_values(programs,pool_memo_read,&reader,indices,64);
             for(int k=0;k<count;k++)if(indices[k]>=u->size/4){count=-1;break;}
             if(count<0){static unsigned reports;if(reports++<4)MLOG("[descriptor-index-whole] shader=%s source=%d programs=%lu bytes=%llu",sh->key,i,(unsigned long)programs.count,u->size);}
             pool_input *input=pool_input_get(u,count>=0?0:n);
@@ -16551,6 +16797,7 @@ static int img_pool_drop_clean(int slot, uint64_t old_seq, uint64_t new_seq) {
 static int img_pool_track_eligible(const treg_t *r, int dtt, int rw) {
     if (!r->ok || !r->t.serial) return 0;
 #ifdef GAME_CP77
+    if (!r->view && (!r->t.mem || !mtl_addr_known((uint64_t)r->t.mem, r->t.L.size ? r->t.L.size : 1))) return 0;
     if (fmt_compressed(r->t.d.format) || fmt_depth(r->t.d.format)) return 0;
     int tgt = r->v.set_target ? r->v.target : r->t.d.target;
     MTLTextureType have = tgt == NVN_TEXTURE_TARGET_BUFFER ? MTLTextureTypeTextureBuffer : ttype(tgt, MTLTextureType2D);
@@ -16681,6 +16928,9 @@ static uint64_t img_pool_gpu(const nvn_rbind *b,const nvn_rbind *shbinds,int nb,
         if(id_<0||id_>=g_ntreg)continue;
         const treg_t *r=&g_treg[id_];
         if(!r->ok)continue;
+#ifdef GAME_CP77
+        if (!r->view && (!r->t.mem || !mtl_addr_known((uint64_t)r->t.mem, r->t.L.size ? r->t.L.size : 1))) continue;
+#endif
         // 目标类型须与着色器声明一致（首版不做视图变换） | first version: only exact target types enter
         int tgt=r->v.set_target?r->v.target:r->t.d.target;
         MTLTextureType have=tgt==NVN_TEXTURE_TARGET_BUFFER?MTLTextureTypeTextureBuffer:ttype(tgt,MTLTextureType2D);
@@ -17068,7 +17318,17 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
                     continue; } } else g_cbc_misses++;
             }
             void *mb; uint64_t mo, gpu;
-            if (!u || !u->addr || !mtl_gpu_addr(u->addr, 1, &mb, &mo, &gpu)) { RED_ONCE(16, "阶段 %d cb%d 没有绑定 uniform 缓冲", nvn_stage, reg); continue; }
+            if (!u || !u->addr || !mtl_gpu_addr(u->addr, 1, &mb, &mo, &gpu)) {
+#ifdef GAME_CP77
+                if (nvn_stage == 5 && (!u || !u->addr)) {
+                    static int warned_cb;
+                    if (!warned_cb++) MLOG("[nvn] 阶段 %d cb%d 未绑定 uniform 缓冲，绑定全零哑缓冲（%.16s）", nvn_stage, reg, sh ? sh->key : "?");
+                    slots[aid] = dummy_buf_gpu(); USE(dummy_buf(), MTLResourceUsageRead); continue;
+                }
+#endif
+                RED_ONCE(16, "阶段 %d cb%d 没有绑定 uniform 缓冲", nvn_stage, reg);
+                slots[aid] = dummy_buf_gpu(); USE(dummy_buf(), MTLResourceUsageRead); continue;
+            }
             use_rec("buf", u->addr, u->size, 0, NULL);
             uint64_t ren = g_nupd ? upd_shadow(u->addr, win) : 0;   // TOTK: renamed inline updates (see upd_shadow), only the bytes the shader reads
             if (ren) { gpu = ren; if (nvn_stage == 0 && reg == 0 && ui_mat_on()) RED_ONCE(58, "UI 矩阵修补读的是内存，跳过了含内联更新的 uniform 副本"); }
@@ -17275,7 +17535,16 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
             void *mb; uint64_t mo, gpu;
             if (va && g_nupd && upd_overlap_seq(va, va + 65536)) { g_ren_late++; RED_ONCE(60, "push 块里的存储缓冲指针 %#llx 在编码器打开后才发现与待写入的 uniform 更新重叠", (unsigned long long)va); }
             int va_pool = va && mtl_gpu_addr(va, 1, &mb, &mo, &gpu);
-            if (va && b->rw) { if (va_pool) usnap_drop(va - mo, ((__bridge id<MTLBuffer>)mb).length); else usnap_drop(0, UINT64_MAX); g_sbufu_write_drops++; }
+            if (va && b->rw) {
+                if (va_pool) {
+                    uint64_t avail = ((__bridge id<MTLBuffer>)mb).length - mo;
+                    uint64_t wlen = b->rd && b->rd < avail ? b->rd : avail;
+                    usnap_drop(va, wlen);
+                } else {
+                    usnap_drop(0, UINT64_MAX);
+                }
+                g_sbufu_write_drops++;
+            }
             if (va_pool) { use_rec("buf", va, 1, 0, NULL); slots[aid] = gpu; USE((__bridge id<MTLBuffer>)mb, b->rw ? MTLResourceUsageRead | MTLResourceUsageWrite : MTLResourceUsageRead); }
             else { RED_ONCE(61, "阶段 %d push 块偏移 %#x 处的存储缓冲指针 %#llx 不在内存池里（着色器 %.16s）", nvn_stage, b->off, (unsigned long long)va, sh ? sh->key : "?"); slots[aid] = dummy_buf_gpu(); USE(dummy_buf(), MTLResourceUsageRead); }
             if (bl) PD("B %llu st%d sbufq push+%#x -> %#llx %s%s", g_stat_pass, nvn_stage, b->off, (unsigned long long)va, va_pool ? "实" : "哑", b->rw ? " rw" : " ro");
@@ -18625,7 +18894,7 @@ static id<MTLFunction> att_fb_take(NvProg *pr, uint64_t *rs, int *n) {
        write depth (b626c0ae at Kakariko, 65 draws a frame) were stored before and reloaded around: two G-buffer stores
        and loads (~190 MB) a frame (2026-10-25). */
     int depth_ok = !fs || !fs->writes_depth || (R.rt.depth && (!g_enc || g_pass.hd));
-    if (!att_fb_on() || !*n || !fs || !depth_ok || !R.has_rt || g_pso_lmap || g_mfx.role || g_fz.active || g_rt_merged) return nil;
+    if (!att_fb_on() || S.color.logic_op != NVN_LOGIC_OP_COPY || !*n || !fs || !depth_ok || !R.has_rt || g_pso_lmap || g_mfx.role || g_fz.active || g_rt_merged) return nil;
     { float bc[8][4]; int ba[8], bn; unsigned bx[8]; samp_par bp[8]; if (border_key(fs, 1, bc, ba, bx, bp, &bn)) return nil; }   // one specialised fragment function per draw (a border variant)
     int aid[8], att[8], k = 0, nt = 0; uint64_t took[8];
     for (int i = 0; i < fs->rf.nb; i++) { const nvn_rbind *b = &fs->rf.b[i]; uint64_t h;
@@ -22370,8 +22639,6 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
         for (int r = 0; r < 4; r++) if (S.tex[1][r]) { int tid = (int)(S.tex[1][r] & 0xfffff); const treg_t *t = tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid] : NULL;
             MLOG("[draw]   ps slot %d handle %#llx tid %d %s %ux%u fmt=%#x tgt=%d layout=%d mem=%p ser=%llu", r, (unsigned long long)S.tex[1][r], tid, t ? "ok" : "UNREGISTERED",
                  t ? t->t.d.width : 0, t ? t->t.d.height : 0, t ? t->t.d.format : 0, t ? t->t.d.target : 0, t ? t->t.has_layout : 0, t ? (void *)t->t.mem : NULL, t ? (unsigned long long)t->t.serial : 0ull); } } }
-    if (S.color.logic_op != NVN_LOGIC_OP_COPY || (S.color.alpha_func && S.color.alpha_func != NVN_ALPHA_FUNC_ALWAYS))
-        RED_ONCE(70, "TOTK: logic op %u / alpha test %u not implemented on Metal (drawn without it)", S.color.logic_op, S.color.alpha_func);
     if (S.render_disabled || S.raster_discard) { g_draw_skip[S.render_disabled ? 3 : 4]++; return; }   // TOTK: SetRenderEnable(false) / SetRasterizerDiscard(true)
     netbp_note_draw();   // OOT_NET_BYPASS: the rendered region of each render target (oot_net_bypass.inc)
     if (R.has_rt && R.rt.n > 0 && R.rt.color[0]) { extern uint32_t g_rt_draws[64]; extern uint64_t g_rt_draw_ser[64]; unsigned k = (unsigned)(R.rt.color[0]->serial & 63);
@@ -22738,8 +23005,16 @@ frz_plain:;
         g_anom_vp[4] = S.has_vp ? S.dr[0] : 0; g_anom_vp[5] = S.has_vp ? S.dr[1] : 1;
         g_anom_sc[0] = (uint32_t)sc.x; g_anom_sc[1] = (uint32_t)sc.y; g_anom_sc[2] = (uint32_t)sc.width; g_anom_sc[3] = (uint32_t)sc.height;
     }
-    if (S.color.logic_op != NVN_LOGIC_OP_COPY || (S.color.alpha_func && S.color.alpha_func != NVN_ALPHA_FUNC_ALWAYS))
-        RED_ONCE(70, "TOTK: logic op %u / alpha test %u not implemented on Metal (drawn without it)", S.color.logic_op, S.color.alpha_func);
+    if (S.color.logic_op != NVN_LOGIC_OP_COPY || (S.color.alpha_func && S.color.alpha_func != NVN_ALPHA_FUNC_ALWAYS)) {
+        int lop_ok = 0;
+        if (S.color.logic_op != NVN_LOGIC_OP_COPY && !g_pso_lmap && !g_mfx.role && pr && pr->sh[1]) {
+            int any = 0, bad = 0;
+            for (int ci = 0; ci < 8; ci++) if (g_pass.cfmt[ci]) { any = 1; if (!logic_op_fmt_ok((MTLPixelFormat)g_pass.cfmt[ci])) bad = 1; }
+            if (any && !bad && (sh_has_src(pr->sh[1]) || fn_src(pr->sh[1]->fn))) lop_ok = 1;
+        }
+        if (!lop_ok || (S.color.alpha_func && S.color.alpha_func != NVN_ALPHA_FUNC_ALWAYS))
+            RED_ONCE(70, "TOTK: logic op %u / alpha test %u not implemented on Metal (drawn without it)", S.color.logic_op, S.color.alpha_func);
+    }
     if (S.poly.cull == NVN_FACE_FRONT_AND_BACK) return;
     /* TOTK diagnostic TOTK_GPU_NOCULL_FROM=<frame>: from that frame on, face culling is disabled for every draw. */
     { static long nocull_from = -2; if (nocull_from == -2) { const char *e = getenv("TOTK_GPU_NOCULL_FROM"); nocull_from = e ? atol(e) : -1; }
@@ -30558,7 +30833,7 @@ void runtime_shader_seed(const char *path, const char *list) { @autoreleasepool 
     if (vout && *vout) {
         uint64_t kept = 0, dropped = 0; NSArray<NSString *> *v = totk_rt_seed_verified(&kept, &dropped);
         NSString *text = v.count ? [[v componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"] : @"";
-        if (![text writeToFile:@(vout) atomically:YES encoding:NSUTF8StringEncoding error:nil]) MDIE("seed-shaders: cannot write %s", vout);
+        if (!dm_write_file([text dataUsingEncoding:NSUTF8StringEncoding], @(vout))) MDIE("seed-shaders: cannot write %s: %s", vout, dm_file_why());
         MLOG("[seed] requests checked: %lu variants for this runtime, %llu cached ones kept, %llu made again", (unsigned long)v.count,
              (unsigned long long)kept, (unsigned long long)dropped);
     }

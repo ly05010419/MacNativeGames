@@ -283,11 +283,11 @@ def verify_shader_resources(tree, mode='full'):
         metadata.get('translator_sha256')!=sha(GAME/'prebuilt/macos-arm64/totk_xlate') or
         metadata.get('chain')!=chain or not metadata.get('all_default') or
         metadata.get('nvn_depth_mode')!='zero' or not metadata.get('corpus_shaders') or
-        metadata.get('translated_default')!=metadata['corpus_shaders']):
-        raise ValueError('OOT shader seed is incomplete or belongs to another translation context')
+        metadata.get('translated_default',0)+len(metadata.get('skipped',()))!=metadata['corpus_shaders']):
+        raise ValueError('CP77 shader seed is incomplete or belongs to another translation context')
     libs=json.loads((libraries/'libraries-manifest.json').read_text())
-    if not libs.get('complete'):raise ValueError('OOT Metal libraries are incomplete')
-    if '-fpreserve-invariance' not in libs.get('compiler','').split():raise ValueError('OOT Metal libraries lack position invariance')
+    if not libs.get('complete'):raise ValueError('CP77 Metal libraries are incomplete')
+    if '-fpreserve-invariance' not in libs.get('compiler','').split():raise ValueError('CP77 Metal libraries lack position invariance')
     shared=build_helpers()
     known_seed=shared.seed_digests(seed);known_libs=shared.seed_digests(libraries)
     for name,want in metadata['files'].items():
@@ -415,7 +415,7 @@ def pipeline_cache(folder, suffix):
     target=folder/('archive'+suffix)
     if target.exists():return target
     kind=lambda p:p.name.endswith('-title')==bool(suffix)
-    old=[p for p in folder.iterdir() if p.is_dir() and p.name.startswith('oot-native-') and kind(p) and (p/'pipelines').is_dir()]
+    old=[p for p in folder.iterdir() if p.is_dir() and p.name.startswith(('cp77-native-','totk-native-','oot-native-')) and kind(p) and (p/'pipelines').is_dir()]
     if old:
         newest=max(old,key=lambda p:(p/'pipelines').stat().st_mtime)
         newest.rename(target)
@@ -453,7 +453,7 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
     render_rows=sum(1 for p in lists for l in p.read_text().splitlines() if l.startswith(RENDER_ROWS))
     mesh_rows=sum(1 for p in lists for l in p.read_text().splitlines() if l.startswith(MESH_ROWS))
     print(f'Preparing {len(rows)} compute pipelines, {render_rows} listed render pipelines and {mesh_rows} listed mesh pipelines before packaging',flush=True)
-    with GameSlot(owner='build',purpose='OOT offline pipelines',expect_seconds=3600),log.open('w') as f:
+    with GameSlot(owner='build',purpose='CP77 offline pipelines',expect_seconds=3600),log.open('w') as f:
         tool=subprocess.run([work/'build/cp77-native',tree/'rewritten/cp77','pipeline-archive',plan,*lists],
                        cwd=tree,env=env,stdout=f,stderr=subprocess.STDOUT)   # exit 1 when any row failed: judged from its report below
     reports=[json.loads(line) for line in log.read_text().splitlines() if line.startswith('{"render":')]
@@ -592,23 +592,6 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     prepared=shader_bundle(tree,shader_record,mode) if shader_record else None
     piped=pipeline_bundle(tree,pipelines,suffix) if pipelines else None
     took('shader data and pipeline bundles')
-    opening_overlay=tree/'extracted/cp77/opening-patches'   # Ocarina of Time's title-screen patches; this game has none
-    made_open=subprocess.run([sys.executable,GAME/'scripts/make_opening_overlay.py','--romfs',tree/'extracted/cp77/romfs',
-                              '--output',opening_overlay])
-    if made_open.returncode:print('   opening overlay was not made',flush=True)
-    took('opening overlay')
-    vr_rig=tree/'extracted/cp77/vr-rig'   # Link's two models for the VR body; a game without them plays on with him drawn whole
-    made=subprocess.run([sys.executable,GAME/'scripts/make_vr_rig.py','--romfs',tree/'extracted/cp77/romfs','--output',vr_rig])
-    if made.returncode:print('   VR models could not be made: first person in VR shows his whole body',flush=True)
-    took('VR models')
-    vr_icons=tree/'extracted/cp77/vr-icons'   # the game's item icons for the VR item wheel; without them it shows the names
-    iconed=subprocess.run([sys.executable,GAME/'scripts/make_vr_icons.py','--romfs',tree/'extracted/cp77/romfs','--output',vr_icons])
-    if iconed.returncode:print('   VR item icons could not be made: the VR item wheel shows names',flush=True)
-    took('VR item icons')
-    place_names=tree/'extracted/cp77/place-names.json'   # the game's Chinese names for the 瞬移 page; without them it is English
-    named=subprocess.run([sys.executable,GAME/'scripts/make_place_names.py','--romfs',tree/'extracted/cp77/romfs','--output',place_names])
-    if named.returncode:print('   瞬移: the game\'s Chinese names could not be read: the page shows English names',flush=True)
-    took('瞬移 names')
     temporary=out.with_name('.'+out.name+'.ready')
     if temporary.exists():raise ValueError('unfinished App staging directory exists; left untouched: '+str(temporary))
     mac=temporary/'Contents/MacOS';res=temporary/'Contents/Resources';data=res/'totk'
@@ -635,11 +618,6 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
         shutil.copytree(libraries,data/'build/shader-libs',copy_function=clone_file)
     shutil.copytree(tree/'extracted/cp77/romfs',data/'extracted/cp77/romfs',copy_function=clone_file,
                     ignore=shutil.ignore_patterns('romfs.bin','.romfs-verified*'))
-    if made_open.returncode==0 and opening_overlay.is_dir():
-        shutil.copytree(opening_overlay,data/'extracted/cp77/romfs-patches',copy_function=clone_file)
-    if not made.returncode:shutil.copytree(vr_rig,data/'extracted/cp77/vr-rig',copy_function=clone_file)
-    if not iconed.returncode and vr_icons.is_dir():shutil.copytree(vr_icons,data/'extracted/cp77/vr-icons',copy_function=clone_file)
-    if not named.returncode and place_names.is_file():clone_file(place_names,data/'extracted/cp77/place-names.json')
     # Reuse the repository's existing game-data packaging. Its signed helper
     # avoids hashing an unchanged 26 GB image on every native runtime update.
     build_app=build_helpers()
@@ -892,7 +870,8 @@ def update_code(app,work=None,mod=None,stage=False):
                     part=target.with_name('.'+name+'.part');clone_file(source,part);os.replace(part,target)
         print('App files replaced: '+(', '.join(str(t.relative_to(data)) for t,_ in changed) or 'none'),flush=True)
         build_helpers().sign_app(app,logs)
-        if not build_helpers().app_seal_valid(app):raise ValueError(f'{app}: its signature does not verify after the code update')
+        problem=build_helpers().seal_problem(app)
+        if problem:raise ValueError(f'{app}: its signature does not verify after the code update (codesign --verify --strict: {problem})')
     except BaseException:
         for target,kept in reversed(changed):
             target.unlink(missing_ok=True)

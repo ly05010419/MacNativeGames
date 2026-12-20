@@ -2,7 +2,7 @@
 
 Cyberpunk 2077 for Nintendo Switch 2 (title `0400DDB020648000`, update `v262144`) as a native Mac app on Apple silicon. The game's own ARM64 code runs after this repository's offline rewrite. The runtime in this folder answers Horizon / SDK 20.5.3 services and rebuilds NVN2 on Metal. No CPU emulator is used. Nothing from the game is stored here: you build the app from your own `.nup`.
 
-This is bring-up. It is not playable yet, and it is not in the launcher catalog. iPhone / iPad is not a target: the game's guest address space goes past the iPhone alias layout.
+Early bring-up: builds from a `.nup` via `build_app.py` (not in the launcher catalog yet). iPhone / iPad is not a target: the game's guest address space goes past the iPhone alias layout.
 
 ## Building
 
@@ -16,7 +16,5 @@ The update package inside the `.nup` is the whole RomFS (the base is a subset, a
 
 ## Status
 
-- Identity, RomFS pin (150 files, hashes only) and the one known code patch (shader-cache publish after initialization) are in this tree. `main` and `sdk` rewrite twice to the same bytes; `structck` and `equiv` pass. `cp77-native` links.
-- Depth mode for the offline seed is `zero` (`nvnDeviceSetDepthMode` near = 0). The application pool default is 9 GiB. On this Mac the alias region is 64 GiB and crosses 2^39; the heap stays below it.
-- Headless boot reaches `nnMain`, loads the REDGalaxy64 NRO, scripts, Metal device, and input devices — and **runs the frame loop with GPU submission, in a window too**: a windowed run presented 564 frames over 40 s (~14 fps through streaming, GPU 0.6 ms/frame in the fast phase); headless runs reached frames 310–583. The game's reserved alias span is demand-wired (the Ounce kernel wires virtual-address-memory accesses on demand; our host now does the same, charged to `alias_bytes`). The remaining crashes are the game's own streaming race (readers vs record attach, timing-dependent — the windowed runner `run-windowed.sh` in the work tree relaunches through it) and per-frame GPU cost in the streaming phase (530–870 ms).
-- The game's sparse virtual pools map: the misaligned 2.75 GiB CPU-visible streaming pool is mirrored at Initialize (aligned remap target; the game keeps its own view; dirty-run tracking syncs it at each submission), and `MemoryPoolMapVirtual` serves hundreds of page requests per pool. `DeviceGetInteger` answers this title's own SDK table (175 items, decoded from `sdk+0x5c0000`). `GetStorageSize` answers 0 for MSAA-on-block-compressed descriptors (the streamed atlas's cached description; the game absorbs the zero through its own path). Many compute shaders still fail translation (`NotSupported`) and those draws are skipped. The nxnative corpus (which plays this title through Dogtown) is the reference for the remaining host work.
+- Identity, RomFS pin (150 files, hashes only) and the runtime code patches (including `CP77_SEM_SPIN` worker spin clamp and `CP77_NATIVE_1080P` DLSS display dimensions) are in this tree. Offline shader corpus extraction (`scripts/ns2_shader_corpus.py`, `nvn2-ctl48-zero-08-20-30`) covers `6,737` shaders across modules and `staticshaderemporium_final.cache`, translating `6,731` default variants plus `738` listed variants (`6` untranslatable shaders skipped) and prebuilding `6,727` `.metallib` files (`cp77-fm2-fold1-strip1`) alongside `1,143` archived pipelines (`803` render, `340` compute, `0` failed).
+- The Nomad prologue 3D garage runs natively at `1920x1080` through `MTLFXTemporalScaler`, sparse `totk_vpool` (`alias_note` coalescing 1,204+ `MapVirtual` ranges), hardware `NVN_LOGIC_OP_XOR` tile-read emulation, and adaptive host memory caps (`dm_mem_cap_default_gb`).

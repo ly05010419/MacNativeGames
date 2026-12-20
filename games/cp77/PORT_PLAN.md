@@ -79,3 +79,9 @@
 
 1. 干净工作目录跑通 `python3 build_app.py "<Cyberpunk 2077.nup>" -o Cyberpunk2077.app` 并验证双击启动。
 2. 更新 `games/cp77/README.md` 与 `CHANGELOG.md`，稳定达标后接入 MNG Launcher 并回写 `ns2mac-port` 技能。
+
+## P0–P2 已落地基线更新（2026-12-20）
+
+- **P0（仓库洁净化与键规则对齐）**：移除误跟踪的 `.NET` 构建产物与临时补丁并更新 `.gitignore`；统一 `dmsh_chain.h` / `nvn_ctl.h` / `ns2_shader_corpus.py` / `shader_list.py` / `prepare_ns2_seed.py` 的键规则与深度模式（`totk-native-v9-unverified`、`nvn2-ctl48-zero-08-20-30`、`zero`）。
+- **P1（离线全量着色器、预编库与运行时红字/性能）**：完成 REDengine `.cache` 语料提取（`6,737` 去重着色器，离线种子 `6,731` 默认 + `738` 列表变体 + 跳过 `6` 个不支持的 `0x370`/`0x80d`）与 `6,727` 个 `.metallib` 预编（`cp77-fm2-fold1-strip1`，预编译加载 0 现编）及 `1,143` 条管线归档（`803` 渲染 + `340` 计算，0 失败）；实测 `CP77_POOL_DEMAND_SBUFQ=1` 在当前 GPU 受限场景存在 `+10.66 ms` 退化，保持默认关闭（opt-in）；合并 `totk_vpool.c` `alias_note` 区间并扩容；适配 `dm_mem_cap_default_gb()`（16 GiB → 13 GB）与 `mfx_stats` CP77 标签；收口 `img_pool_gpu`/`tex_make` `mem=0`、compute `cb0` 未绑定哑缓冲、与 `NVN_LOGIC_OP_XOR`（`6`）Metal  programmable blending 模拟，消除了 `RED_ONCE(37)`、`RED_ONCE(70)`、`阶段 5 cb0` 与 `src=0` 拷贝报错（`step6-verify-20261220-183712`：整帧 p50 `45.91 ms` / NVN `40.69 ms` / GPU `45.68 ms`，0 waits）。
+- **P2（上游对齐、清理与测试完善）**：移植写文件/重命名错误详情（`dm_file_why` / `pool_sources_list.m`）、`TOTK_NO_RAISE=1`、`seal_problem`，清理 `build.py`/`frontend.m`/`settings_game.h` 内遗留 OoT 字符串与构建步骤，修正并扩展测试集（80 项 CP77 测试 + `test_vpool_alias_ranges` 3 项 + `test_ns2_key_rule` 14 项全通过）。
