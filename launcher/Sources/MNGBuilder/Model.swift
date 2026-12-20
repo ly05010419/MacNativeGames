@@ -139,6 +139,7 @@ final class Model: ObservableObject {
         "lm3": ["controls", "storage", "saves"],   // key bindings since PR #2353
         "p5r": ["storage", "saves"],
         "mk8dx": ["controls", "storage", "saves"],   // Odyssey's runtime: its settings panel's key bindings
+        "ark": ["controls", "storage", "saves"],
     ]
     static func pages(_ game: String?) -> [String] { game.flatMap { gamePages[$0] } ?? [] }
     /// The installed apps the pages besides building serve.

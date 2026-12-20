@@ -1,0 +1,1 @@
+../../../shared/scripts/map_version_sites.py

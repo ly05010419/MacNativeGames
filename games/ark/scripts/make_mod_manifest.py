@@ -1,0 +1,1 @@
+../../totk/scripts/make_mod_manifest.py

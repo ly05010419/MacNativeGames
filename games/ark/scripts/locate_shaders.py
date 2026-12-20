@@ -1,0 +1,1 @@
+../../totk/scripts/locate_shaders.py

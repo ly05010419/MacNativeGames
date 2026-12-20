@@ -298,6 +298,16 @@ PATHS = {
         'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    'ark': (['games/ark/build.py', 'games/ark/scripts/package_app.py', 'games/ark/Makefile', 'games/ark/app/launcher.m',
+             GFX.format('ark')], {
+        'game data in its own signed bundle': 'met in fact (package_app.py seals game data in Contents/Helpers/ARKData-2.0.15.bundle), not in the words this check reads (GameData-, game_data.place, game_data.carry)',
+        'startup shaders compiled into the app': 'clean checkouts only carry shader_list.tsv (no prebuilt shader-seed/shader-libs in git yet); package_app.py copies prepared build/shader-libs when present rather than compiling shaders during build.py',
+        'no program runs inside a new app': 'met in fact (package_app.py checks the bundle layout and codesign without running a binary), not written with bundle.staged',
+        'seed and library digests are reused': 'package_app.py fingerprints inputs (_tree_stamp) and reuses sealed Helper bundles (ARKData / ShaderData) rather than seed_digests',
+        'repackaging keeps the .app folder': 'package_app.py assembles <output>.partial, then removes the old app and replaces it with partial',
+        'a runtime change can update quickly': 'no express update: build.py blocker returns FULL_BUILD and re-runs build.py with the work folder (update() uses type annotations)',
+        "pipeline archive built from the App's lists": 'clean checkouts carry no build/shader-libs, and package_app.py copies prepared caches when present instead of running check_archive_lists',
     }),}
 
 BUILD_SCRIPTS = {'games/tmnt/build.py': 'tmnt', 'games/oot/build.py': 'oot', 'games/fefw/build.py': 'fefw',
@@ -308,7 +318,8 @@ BUILD_SCRIPTS = {'games/tmnt/build.py': 'tmnt', 'games/oot/build.py': 'oot', 'ga
                  'games/ot0/build.py': 'ot0', 'games/ori/build.py': 'ori', 'games/pokesv/build.py': 'pokesv',
                  'games/pla/build.py': 'pla', 'games/unicorn/build.py': 'unicorn', 'games/by3/build.py': 'by3',
                  'games/alc/build.py': 'alc', 'games/lm3/build.py': 'lm3', 'games/p5r/build.py': 'p5r',
-                 'games/mk8dx/build.py': 'mk8dx'}
+                 'games/mk8dx/build.py': 'mk8dx',
+                 'games/ark/build.py': 'ark'}
 
 
 class PackagingStandard(unittest.TestCase):

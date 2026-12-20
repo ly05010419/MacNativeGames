@@ -1,0 +1,1 @@
+../../totk/scripts/collect_shaders.py

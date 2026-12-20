@@ -1,0 +1,1 @@
+../../../shared/scripts/metal_perf_report.py

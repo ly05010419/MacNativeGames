@@ -1,0 +1,1 @@
+../../../shared/tools/install_desktop_entry.py

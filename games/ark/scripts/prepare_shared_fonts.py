@@ -1,0 +1,1 @@
+../../totk/scripts/prepare_shared_fonts.py

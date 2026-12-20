@@ -1,0 +1,1 @@
+../../totk/scripts/texture_pack_tables.py

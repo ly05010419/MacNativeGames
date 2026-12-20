@@ -1,0 +1,1 @@
+../../../shared/scripts/verify_fps60_patch.py

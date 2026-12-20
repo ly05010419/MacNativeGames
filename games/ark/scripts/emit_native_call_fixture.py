@@ -1,0 +1,1 @@
+../../../shared/scripts/emit_native_call_fixture.py

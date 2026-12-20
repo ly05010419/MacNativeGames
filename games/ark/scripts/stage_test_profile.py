@@ -1,0 +1,1 @@
+../../../shared/scripts/stage_test_profile.py

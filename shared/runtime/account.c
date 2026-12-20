@@ -496,6 +496,11 @@ static uint32_t pop_open_users(int *count,UserHandle *out,int max){if(!count||(m
    path. */
 static uint32_t last_opened(Uid *out){if(!out)return 0x7c67;initialize();lock_acquire();*out=local;lock_release();return 0;}
 static uint32_t no_nintendo_account(void){return 0x7c67;}
+#ifdef GAME_ARK
+/* The SDK body loads a service pointer out of the user handle and faults when that pointer is null
+   (ARK main menu, sdk+0x1a7a44, fault address 1). There is no network service account. */
+static uint32_t nsa_available(bool *out, const void *handle){(void)handle; if(out)*out=false; return 0;}
+#endif
 /* The users open since launch: the local user (SDK 20, Pokemon Pokopia). The network service account and its license: none,
    so the async calls fail at once (their event is signalled) and the game stays offline. */
 static uint32_t list_open_users(int *count,Uid *out,int n){if(!count)return 0x7c67;initialize();lock_acquire();*count=0;if(n>0&&out){out[0]=local;*count=1;}lock_release();return 0;}
@@ -663,6 +668,9 @@ void *runtime_account_override(const char *name){
  {"_ZN2nn7account37AsyncNetworkServiceLicenseInfoContextC1Ev",async_noop},
  {"_ZN2nn7account37AsyncNetworkServiceLicenseInfoContext28GetNetworkServiceLicenseKindEv",license_kind},
  {"_ZN2nn7account29LoadCachedNintendoAccountInfoEPNS0_25CachedNintendoAccountInfoERKNS0_10UserHandleEPvm",no_nintendo_account},
+#ifdef GAME_ARK
+ {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",nsa_available},
+#endif
 #ifdef GAME_SPLR
  {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",network_account_available},
 #endif

@@ -1,0 +1,1 @@
+../../totk/scripts/index_romfs.py
