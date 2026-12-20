@@ -1115,7 +1115,7 @@ def build(args, source):
         print(name,flush=True)
         with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
     py=work/'venv/bin/python'
-    if not py.exists():run([sys.executable,'-m','venv',work/'venv'],'python-environment',work)
+    if not py.exists():run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
     dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
     if dependencies.returncode:run([py,'-m','pip','install','-r',GAME/'requirements.txt'],'python-dependencies',work)
     extracted=tree/'extracted/cp77';index=extracted/'romfs/index.json'
@@ -1132,7 +1132,9 @@ def build(args, source):
             except (subprocess.CalledProcessError,ValueError) as e:
                 print(f'RomFS: the game library image {library} is not this dump\'s ({e}): packing the folder',flush=True)
                 shutil.rmtree(extracted,ignore_errors=True);library=None
-        if not library:run([py,'scripts/import_dump.py',source,'--output',extracted,'--update','262144'],'import-original-dump')
+        if not library:
+            shutil.rmtree(extracted/'exefs',ignore_errors=True)
+            run([py,'scripts/import_dump.py',source,'--output',extracted,'--update','262144'],'import-original-dump')
     code=extracted/'exefs'
     for name,digest in expected['exefs_sha256'].items():
         if sha(code/name)!=digest:raise ValueError('unsupported or damaged original ExeFS: '+name)
