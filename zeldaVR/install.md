@@ -56,7 +56,7 @@ VR is part of the game's runtime and off unless the VR launcher starts the game;
 
 - An Apple silicon Mac with macOS 26, 16 GB of memory or more, and everything the normal build needs
   ([docs/install.md](../docs/install.md#what-you-need)): your own Tears of the Kingdom base game, the **1.4.3 update**
-  and your `prod.keys`.
+  and your keys file.
 - Xcode, or its command line tools (`xcode-select --install`): the streamer is built with `swift`.
 - [Homebrew](https://brew.sh): the installer adds `adb` (android-platform-tools) with it.
 - A Meta Quest 3, a USB-C **data** cable (a charge-only cable shows no headset), and a room bright enough for tracking.
@@ -80,7 +80,7 @@ ALVR then appears in the Quest's Library under **Unknown sources**.
 From the repository folder, with the Quest on the cable:
 
 ```
-zeldaVR/install_vr.sh -- "<base game .xci or .nsp>" -k "<prod.keys>" --update "<1.4.3 update .nsp/.nsz>"
+zeldaVR/install_vr.sh -- "<base game .xci or .nsp>" -k "<keys file>" --update "<1.4.3 update .nsp/.nsz>"
 ```
 
 The game files go after `--`, exactly as for `build_app.py`. It does four steps:
@@ -142,7 +142,7 @@ VR 是游戏运行时的一部分，只有用 VR 启动器打开游戏时才开�
 
 ### 需要准备
 
-- 苹果芯片 Mac、macOS 26、16 GB 及以上内存，以及普通打包需要的一切（[docs/install.zh-CN.md](../docs/install.zh-CN.md#需要准备)）：你自己的《王国之泪》本体、**1.4.3 更新**和 `prod.keys`。
+- 苹果芯片 Mac、macOS 26、16 GB 及以上内存，以及普通打包需要的一切（[docs/install.zh-CN.md](../docs/install.zh-CN.md#需要准备)）：你自己的《王国之泪》本体、**1.4.3 更新**和 密钥文件。
 - Xcode 或它的命令行工具（`xcode-select --install`）：串流程序用 `swift` 编译。
 - [Homebrew](https://brew.sh)：安装脚本用它装 `adb`（android-platform-tools）。
 - Meta Quest 3、能传数据的 USB-C 线（只能充电的线连上也看不到头显），以及足够亮、能正常追踪的房间。
@@ -160,7 +160,7 @@ VR 是游戏运行时的一部分，只有用 VR 启动器打开游戏时才开�
 在仓库目录里，Quest 插着数据线：
 
 ```
-zeldaVR/install_vr.sh -- "<本体 .xci 或 .nsp>" -k "<prod.keys>" --update "<1.4.3 更新 .nsp/.nsz>"
+zeldaVR/install_vr.sh -- "<本体 .xci 或 .nsp>" -k "<keys file>" --update "<1.4.3 更新 .nsp/.nsz>"
 ```
 
 游戏文件写在 `--` 后面，和 `build_app.py` 的参数完全一样。它做四步：

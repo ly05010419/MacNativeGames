@@ -5,7 +5,7 @@ copy** of the game. The game's ARM64 code (Unity / IL2CPP) is rewritten ahead of
 CPU: no interpreter, no JIT, no CPU emulator. System services are answered by a small native host, and the Switch's NVN
 graphics are rebuilt on Metal, with the game's GPU shaders translated to Metal.
 
-**No game content is in this repository.** You need a dump of your own game and keys from your own Switch.
+**No game content is in this repository.** You need a dump of your own game and your own keys file.
 
 This folder carries its own copy of everything it builds and runs with (runtime, graphics layer, rewriter, shader
 translator, scripts), forked from `games/totk` through the Luigi's Mansion 3 port; nothing outside `games/ori` is read.
@@ -30,7 +30,7 @@ Tested on a MacBook Pro M3 Max (36 GB, macOS 26.4); a packaged app also ran on a
 ## Build
 
 **MNG Launcher** builds it too (since 2026-12-01): drop the card image holding 1.0.1 (or the base NSP with the 1.0.1
-update NSP), `prod.keys` and, for an NSP, a firmware or shared-fonts folder. It runs `games/ori/build.py`, which copies
+update NSP), keys file and, for an NSP, a firmware or shared-fonts folder. It runs `games/ori/build.py`, which copies
 this folder into the Launcher's work folder (`<work>/ori`, since `build_ori.py` writes into the folder it is in) and runs
 `scripts/build_ori.py` there; `--shared-fonts <folder>` takes a verified font folder in place of `--firmware`. The app
 records the work folder (`MNGWorkFolder`), so a rebuild reuses it, and is signed with its bundle ID as its designated
@@ -42,7 +42,7 @@ opus and libvpx come with the build (pinned sources, made once per Mac by `tools
 
 ```sh
 cd games/ori
-python3.14 scripts/build_ori.py --game "<your card image>.xci" -k "<your prod.keys>" --firmware "<unpacked firmware NCA folder>"
+python3.14 scripts/build_ori.py --game "<your card image>.xci" -k "<your my-keys>" --firmware "<unpacked firmware NCA folder>"
 ```
 
 - The game file is the card image (`010061D00DB74000`) that holds the 1.0.1 update; a base game without it takes

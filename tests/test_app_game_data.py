@@ -77,9 +77,21 @@ class KeepGameData(unittest.TestCase):
         shaders = data_bundle(self.old, name='ShaderData-v143.bundle', seal=b'shaders', data=b'seed')
         build_app.shader_signature_only(self.new, shaders)
         (shaders/'Contents/_CodeSignature/CodeResources').write_bytes(b'changed meanwhile')   # no longer the same bundle
-        with self.assertRaisesRegex(build_app.BuildError, 'shader data could not be moved'):
+        # the message says why (report 663, 2026-12-18, said only that it could not)
+        with self.assertRaisesRegex(build_app.BuildError, r'shader data could not be moved into the new app \(the installed '
+                                    r'app\'s copy is not the one this build signed \(Contents/_CodeSignature/CodeResources differs\)\)'):
             build_app.keep_game_data(self.new, self.old, verify=lambda app: True)
         self.assertTrue((shaders/IMAGE).is_file())
+
+    def test_a_signature_only_shader_bundle_says_each_other_reason(self):
+        shaders = data_bundle(self.old, name='ShaderData-v143.bundle', seal=b'shaders', data=b'seed')
+        build_app.shader_signature_only(self.new, shaders)
+        with self.assertRaisesRegex(build_app.BuildError, r"\(the new app's seal did not verify with it\)"):
+            build_app.keep_game_data(self.new, self.old, verify=lambda app: False)
+        self.assertTrue((shaders/IMAGE).is_file())
+        build_app.remove_tree(self.old)
+        with self.assertRaisesRegex(build_app.BuildError, r'\(the installed app has no such bundle\)'):
+            build_app.keep_game_data(self.new, self.old, verify=lambda app: True)
 
     def test_clone_except_links_the_skipped_folder(self):
         data_bundle(self.old)

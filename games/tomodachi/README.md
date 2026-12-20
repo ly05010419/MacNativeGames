@@ -12,7 +12,7 @@ interpreter, JIT, or emulator backend is used by the port.
 
 - Game: **Tomodachi Life: Living the Dream 1.0.0**, title ID `010051F0207B2000`.
   Only the identities in `assets/expected-v1.0.0.json` are accepted.
-- Your own original game dump (XCI/NSP), your own `prod.keys`, and your own
+- Your own original game dump (XCI/NSP), your own keys file, and your own
   firmware/shared fonts. No game files, keys, fonts, shaders, saves, or app icons
   are included in this folder. The icon is extracted locally when packaging.
 - Apple silicon Mac, Xcode command-line tools, **Python 3.14** ([python.org](https://www.python.org/downloads/macos/));
@@ -37,7 +37,7 @@ intermediate files, and the resulting app **outside the checkout**.
 python3.14 -m venv /path/to/Tomodachi_build/venv
 /path/to/Tomodachi_build/venv/bin/python -m pip install -r games/tomodachi/requirements.txt
 /path/to/Tomodachi_build/venv/bin/python games/tomodachi/prepare.py \
-  /path/to/your-game.xci --keys /path/to/prod.keys \
+  /path/to/your-game.xci --keys /path/to/my-keys \
   --work /path/to/Tomodachi_build/prepared --romfs
 ```
 
@@ -47,7 +47,7 @@ is obtained by these scripts.
 
 ```sh
 /path/to/Tomodachi_build/venv/bin/python games/tomodachi/tools/extract_shared_fonts.py \
-  --firmware /path/to/your-firmware --keys /path/to/prod.keys \
+  --firmware /path/to/your-firmware --keys /path/to/my-keys \
   --output /path/to/your-shared-fonts
 ```
 

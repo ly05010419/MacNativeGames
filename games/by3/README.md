@@ -8,7 +8,7 @@ sound, keyboard input and saves, from a small app with a settings window. Known 
 
 How the work was done, what was found and what went wrong on the way: [CHANGELOG.md](CHANGELOG.md).
 
-You must own the game: use your own NSPs and the `prod.keys` dumped from your own Switch. Nothing from the game is in
+You must own the game: use your own NSPs and your own keys file. Nothing from the game is in
 this repository; `BY3_build/` (the work folder) and `mods/` are ignored by git.
 
 ## Inputs
@@ -24,20 +24,20 @@ this repository; `BY3_build/` (the work folder) and `mods/` are ignored by git.
 From `games/by3`, with a Python environment made from `requirements.txt` in this folder (`PY=<that python>`):
 
 ```sh
-python scripts/extract_code.py "<update>.nsp" --keys prod.keys --output BY3_build/extracted/v120/exefs
-python scripts/merge_romfs.py "<base>.nsp" "<update>.nsp" --keys prod.keys --output BY3_build/extracted/v120/romfs
+python scripts/extract_code.py "<update>.nsp" --keys my-keys --output BY3_build/extracted/v120/exefs
+python scripts/merge_romfs.py "<base>.nsp" "<update>.nsp" --keys my-keys --output BY3_build/extracted/v120/romfs
 for m in sdk subsdk0 main; do
   DM_RULESET=native DM_PRIVATE_GATES=0 $PY third_party/d2r/patch_nso.py BY3_build/extracted/v120/exefs/$m BY3_build/rewritten/v120 $m
 done
 $PY scripts/prepare_modules.py BY3_build/extracted/v120/exefs --output BY3_build/extracted/v120/elf
-make prepare patches mods app PY=$PY GAME="<update>.nsp" KEYS=prod.keys
+make prepare patches mods app PY=$PY GAME="<update>.nsp" KEYS=my-keys
 open "Bayonetta 3.app"
 ```
 
 The same steps in one command (what MNG Launcher runs; every output in the work folder, this folder only read):
 
 ```sh
-python3 build.py "<base>.nsp" -k prod.keys --update "<update>.nsp" [--firmware <NCA folder> | --shared-fonts <folder>] \
+python3 build.py "<base>.nsp" -k my-keys --update "<update>.nsp" [--firmware <NCA folder> | --shared-fonts <folder>] \
   --work <work folder> -o "<apps>/Bayonetta 3.app"
 ```
 
@@ -52,8 +52,8 @@ The app keeps running the game from `BY3_build`; do not move or delete it.
 From `games/by3`, with the Python environment of `requirements.txt`:
 
 ```sh
-python scripts/extract_code.py "<update>.nsp" --keys prod.keys --output BY3_build/extracted/v120/exefs
-python scripts/merge_romfs.py "<base>.nsp" "<update>.nsp" --keys prod.keys --output BY3_build/extracted/v120/romfs
+python scripts/extract_code.py "<update>.nsp" --keys my-keys --output BY3_build/extracted/v120/exefs
+python scripts/merge_romfs.py "<base>.nsp" "<update>.nsp" --keys my-keys --output BY3_build/extracted/v120/romfs
 for m in sdk subsdk0 main; do
   DM_RULESET=native DM_PRIVATE_GATES=0 python third_party/d2r/patch_nso.py BY3_build/extracted/v120/exefs/$m BY3_build/rewritten/v120 $m
 done

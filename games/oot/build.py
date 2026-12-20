@@ -680,6 +680,7 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     # The microphone, off unless the settings panel's switch is on (runtime/audio_input.h, app/launcher.m microphone_setting):
     # macOS shows this when it asks; without it the request ends the process
     info['NSMicrophoneUsageDescription']=MICROPHONE_USAGE
+    info['NSBluetoothAlwaysUsageDescription']='Connect a Nintendo Switch 2 Pro Controller for buttons, sticks, motion and rumble.'
     if game_data_mode=='library':info['MNGGameDataFolder']=str(game_data_folder)
     info['MNGShaders']=mode   # shader_mode: 'title' is a quick build, filled in by MNG Launcher's 补全着色器 (update_shaders)
     info['MNGContributionFolder']=str(contrib_folder())   # app/launcher.m contrib_file: where players find it, as build_app.py sets it
@@ -759,7 +760,7 @@ def seed_context_matches(tree,metadata):
             return True
     return False
 
-def update_blocker(work, mode='full', remake=False, code=False):
+def update_blocker(work, mode='full', remake=False, code=False, app=None):
     """Why this work folder cannot take an update without the full build ('' when it can): its last full build's files
     are missing, its shaders are of another translation chain or translator than this repository's (the seed's
     translation_context), or its rewritten modules are not this repository's. update_runtime refuses then, and
@@ -770,12 +771,16 @@ def update_blocker(work, mode='full', remake=False, code=False):
     remake (the fast update, update_runtime.py --seed; user 2026-11-17: "oot 加上"): every shader is translated again
     from the work folder's game files, as the full build does, so a changed chain or translator does not stop it either.
     The seed's cache is a folder per translation context (prepare_ns2_seed.py), so nothing of the old chain is reused.
-    code: the update rewrites main itself (code_steps), so main need not be the rewrite the work folder has."""
+    code: the update rewrites main itself (code_steps), so main need not be the rewrite the work folder has.
+    app: the App to update; its own game data stands in for a work folder's that is gone (build_app.py image_blocker)."""
     work=Path(work);tree=work/'oot';seed,libraries,_=shader_dirs(tree,'title' if mode=='title' else 'full')
     manifest=seed/'seed-manifest.json'
     shaders=() if mode=='title' or remake else (manifest,libraries/'libraries-manifest.json')
     for needed in (*shaders,tree/'extracted/oot/romfs/index.json',tree/'rewritten/oot'):
         if not needed.exists():return f'{needed} is missing: run the full build once with this work folder'
+    if app:
+        why=build_helpers().image_blocker(tree,'oot',app)
+        if why:return why
     if mode!='title' and not remake:
         scripts=str(GAME/'scripts')
         if scripts not in sys.path:sys.path.insert(0,scripts)
@@ -807,7 +812,7 @@ def update_runtime(app,work=None,remake=False,shared=None,code=False,mod=None):
     tree=work/'oot'
     mode=shader_mode(app)
     if mode=='none':mode='full'   # an update always carries shaders, as before (an App of OOT_BUNDLE_SHADERS=0 gets them all)
-    blocker=update_blocker(work,mode,remake=remake,code=code)
+    blocker=update_blocker(work,mode,remake=remake,code=code,app=app)
     if blocker:raise ValueError(blocker)
     if remake and mode!='title':print('fast update: every shader is translated again from the work folder (a new translation chain or translator)',flush=True)
     told=False
@@ -815,6 +820,7 @@ def update_runtime(app,work=None,remake=False,shared=None,code=False,mod=None):
         if not told:print('waiting for the game to close',flush=True);told=True
         time.sleep(5)
     start=time.monotonic()
+    build_helpers().restore_image(tree,'oot',app)
     sync_tree(GAME,tree)
     logs=work/'logs';logs.mkdir(exist_ok=True)
     print('building the runtime',flush=True)
@@ -822,8 +828,7 @@ def update_runtime(app,work=None,remake=False,shared=None,code=False,mod=None):
     build_runtime(work,logs/'native-runtime.log',os.cpu_count() or 4,env)
     run=step_runner(work,env,tree)
     if code:
-        py=work/'venv/bin/python'
-        if not py.exists():raise ValueError(f'{py} is missing: run the full build once with this work folder')
+        py=tools_python(work,run)
         print('code mods: '+(f'merging {Path(mod).name} into main' if mod else 'main without code mods'),flush=True)
         code_steps(tree,Path(mod).expanduser().resolve() if mod else None,run,py)
     install_translator(tree)   # the seed below is this repository's translator's; so must the App's in-game one be
@@ -936,11 +941,21 @@ def update_shaders(app,listfile,work=None):
     package_app(work,tree,app,'library' if folder else 'app',folder,shared=listfile,mode='full')
     print(f'updated the shaders of {app} in {time.monotonic()-start:.0f} s',flush=True)
 
+def tools_python(work,run):
+    """<work>/venv's Python with requirements.txt, made when it is missing or broken (a Launcher moved away, the folder
+    tidied up): an update makes it as the full build does, not only tells of it (the website's reports 401-403)."""
+    py=work/'venv/bin/python'
+    if not py.exists():run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
+    dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
+    if dependencies.returncode:run([py,'-m','pip','install','-r',GAME/'requirements.txt'],'python-dependencies',work)
+    return py
+
+
 def shader_steps(work,tree,logs,run,device=False,shared=None,mode='full'):
     """The seed of the full build and of a runtime update: every translation the runtime asks for, a cached one kept when
     the runtime's request for it is the one it was made from (prepare_ns2_seed.py; user 2026-11-11: "如何让 快速更新 不要这么
     容易失效"), and on the Mac the Metal libraries, compiled only where the translation changed (build_shader_libs.py)."""
-    py=work/'venv/bin/python'
+    py=tools_python(work,run)
     shared=Path(shared) if shared else GAME/'assets/shader_list.tsv'   # recorded bind states and pipelines (scripts/shader_list.py merge): listed variants and the warm-up lists; shader_update.py gives the newest from GitHub
     only=title_shader_file(tree,shared) if mode=='title' else None   # a quick build: the title rows' shaders only
     seed,libraries,_=shader_dirs(tree,mode)
@@ -1137,10 +1152,7 @@ def build(args, source):
     sync_tree(GAME,tree)
     env=dict(os.environ,DM_RULESET='native',DM_PRIVATE_GATES='0')
     run=step_runner(work,env,tree)
-    py=work/'venv/bin/python'
-    if not py.exists():run([sys.executable,'-m','venv',work/'venv'],'python-environment',work)
-    dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
-    if dependencies.returncode:run([py,'-m','pip','install','-r',GAME/'requirements.txt'],'python-dependencies',work)
+    py=tools_python(work,run)
     extracted=tree/'extracted/oot';index=extracted/'romfs/index.json'
     expected=json.loads((GAME/'assets/expected-v131072.json').read_text())
     if source.is_file():run([py,'scripts/import_nup.py',source,'--output',extracted],'import-original-nup')
@@ -1155,7 +1167,9 @@ def build(args, source):
             except (subprocess.CalledProcessError,ValueError) as e:
                 print(f'RomFS: the game library image {library} is not this dump\'s ({e}): packing the folder',flush=True)
                 shutil.rmtree(extracted,ignore_errors=True);library=None
-        if not library:run([py,'scripts/import_dump.py',source,'--output',extracted,'--update','131072'],'import-original-dump')
+        if not library:
+            shutil.rmtree(extracted/'exefs',ignore_errors=True)   # of an import that was stopped after its code: import_dump.py would refuse
+            run([py,'scripts/import_dump.py',source,'--output',extracted,'--update','131072'],'import-original-dump')
     code=extracted/'exefs'
     for name,digest in expected['exefs_sha256'].items():
         if sha(code/name)!=digest:raise ValueError('unsupported or damaged original ExeFS: '+name)

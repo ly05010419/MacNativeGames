@@ -17,7 +17,7 @@ On an Apple silicon Mac with Xcode command-line tools, install the pinned Python
 requirements and run from the repository root:
 
 ```sh
-python games/tmnt/build.py '<base game.nsp or .xci>' --keys '<prod.keys>' \
+python games/tmnt/build.py '<base game.nsp or .xci>' --keys '<keys file>' \
   --work '<private work directory>' \
   --out '<private output>/TMNT.app'
 ```
@@ -89,8 +89,8 @@ The ExeFS reader checks the NCA filesystem header and all ExeFS data blocks. The
 From the repository root, with dependencies from `requirements.txt`, use new private directories on a disk with enough free space:
 
 ```sh
-python games/tmnt/scripts/extract_exefs.py '<base.nsp>' --keys '<prod.keys>' --output '<private-dir>/exefs'
-python games/tmnt/scripts/extract_romfs.py --keys '<prod.keys>' --manifest '<private-dir>/extraction-manifest.json' --output '<private-dir>/romfs'
+python games/tmnt/scripts/extract_exefs.py '<base.nsp>' --keys '<keys file>' --output '<private-dir>/exefs'
+python games/tmnt/scripts/extract_romfs.py --keys '<keys file>' --manifest '<private-dir>/extraction-manifest.json' --output '<private-dir>/romfs'
 python games/tmnt/scripts/rewrite_modules.py --exefs '<private-dir>/exefs' --out '<new-private-dir>/rewritten'
 ```
 

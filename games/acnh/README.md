@@ -19,7 +19,7 @@ Simplified Chinese, at 30 and 60 FPS (2026-11-17, MacBook Air M4, macOS 26.6); n
 files:
 
 ```sh
-python3.14 games/acnh/build.py base-1.0.0.nsp -k prod.keys --update update-3.0.3.nsp \
+python3.14 games/acnh/build.py base-1.0.0.nsp -k my-keys --update update-3.0.3.nsp \
   [--dlc dlc.nsp ...] [--firmware <unpacked firmware> | --shared-fonts <fonts folder of an earlier build>] \
   [--work <folder>] [-o "Animal Crossing New Horizons.app"]
 ```
@@ -70,7 +70,7 @@ shared-font folder must contain the extractor's six BFTTF files and manifest
 build/acnh-3.0.1/work/venv/bin/python games/acnh/prepare.py \
   game-assets/animal-crossing-new-horizons/base/v0/acnh-base-v0-01006f8002326000.nsp \
   --update game-assets/animal-crossing-new-horizons/updates/v3.0.1/acnh-update-v3.0.1-01006f8002326800.nsp \
-  --keys game-assets/shared/keys/prod.keys \
+  --keys game-assets/shared/keys/my-keys \
   --hactool build/acnh-3.0.1/work/tools/hactool/hactool \
   --work build/acnh-3.0.1/work/prepared
 ```
@@ -86,7 +86,7 @@ MACOSX_DEPLOYMENT_TARGET=27.0 build/acnh-3.0.1/work/venv/bin/python games/acnh/b
   --work build/acnh-3.0.1/work/native --shared-fonts game-assets/shared/fonts
 build/acnh-3.0.1/work/venv/bin/python games/acnh/tools/extract_app_icon.py \
   game-assets/animal-crossing-new-horizons/updates/v3.0.1/acnh-update-v3.0.1-01006f8002326800.nsp \
-  --keys game-assets/shared/keys/prod.keys --prepared build/acnh-3.0.1/work/prepared \
+  --keys game-assets/shared/keys/my-keys --prepared build/acnh-3.0.1/work/prepared \
   --output build/acnh-3.0.1/work/native/build/AppIcon.icns
 build/acnh-3.0.1/work/venv/bin/python games/acnh/tools/prepare_shader_seed.py \
   --prepared build/acnh-3.0.1/work/prepared \
@@ -126,7 +126,7 @@ build/acnh-3.0.1/work/venv/bin/python -B games/acnh/tools/prepare_dlc.py \
   --source game-assets/animal-crossing-new-horizons/dlc/v0/acnh-dlc-pocket-camp-special-order-ticket-v0-01006f800232712c.nsp \
   --source game-assets/animal-crossing-new-horizons/dlc/v0/acnh-dlc-nook-inc-silk-rug-v0-01006f800232712d.nsp \
   --source game-assets/animal-crossing-new-horizons/dlc/v0/acnh-dlc-happy-home-paradise-v0-01006f80023273e8.nsp \
-  --keys game-assets/shared/keys/prod.keys --output build/acnh-3.0.1/work/dlc
+  --keys game-assets/shared/keys/my-keys --output build/acnh-3.0.1/work/dlc
 ```
 
 Reuse this verified output on subsequent builds. Add `--dlc build/acnh-3.0.1/work/dlc`
@@ -217,7 +217,7 @@ coverage is still required before treating it as a verified release.
 ```sh
 python3 games/acnh/prepare.py /path/to/base.nsp \
   --update /path/to/update-v458752.nsp \
-  --keys /path/to/prod.keys \
+  --keys /path/to/my-keys \
   --work /path/to/ACNH_build \
   --hactool /path/to/hactool
 ```

@@ -101,7 +101,8 @@ static void settings_pointer_used(void);
 @property BOOL stops;                            /* with choices / values: a slider that rests on the labelled choices, applied on release (settings_stops) */
 @property(copy) BOOL (^enabled)(void);           /* nil: always; NO greys the control out (refresh) and the controller skips it */
 @property NSInteger page;                        /* SETTINGS_PAGE_DISPLAY, _INPUT, _EFFECTS or _VR */
-@property(strong) NSControl *control;
+@property(strong) NSControl *control;           /* may be supplied by the game for a custom row */
+@property NSUInteger extraRows;               /* extra vertical slots for a diagram, still one controller target */
 @property(strong) NSTextField *valueLabel;       /* a slider's value */
 @property(strong) NSTextField *textLabel;        /* the field showing text() */
 -(BOOL)slider;
@@ -677,7 +678,7 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
 -(instancetype)init{return [self initWithRows:settings_rows()];}
 -(instancetype)initWithRows:(NSArray<TOTKSettingRow *> *)rows{
  /* The tallest page decides the panel's height (the key bindings page has its own drawing). */
- NSUInteger perPage[SETTINGS_PAGES]={0};for(TOTKSettingRow *r in rows)perPage[r.page]++;
+ NSUInteger perPage[SETTINGS_PAGES]={0};for(TOTKSettingRow *r in rows)perPage[r.page]+=1+r.extraRows;
  NSUInteger most=MAX(perPage[SETTINGS_PAGE_VR],perPage[SETTINGS_PAGE_OCARINA]);for(NSUInteger i=0;i<SETTINGS_PAGE_BINDINGS;i++)most=MAX(most,perPage[i]);
  /* The rows close up (down to 24 pt, 2 pt apart: a 26 pt menu then meets the next one's edge) when the panel would not fit the window (21:9 or 32:9 on a laptop
     screen), so its title, close button, tabs and first rows stay in view. */
@@ -729,13 +730,15 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
     350 ("GPU keep-alive (holds the clock up; hotter, more power)" is 348); 260 in a narrower panel */
  CGFloat popW=fmax(SETTINGS_POP_W,fmin(SETTINGS_POP_MAX_W,W-28-24-SETTINGS_LABEL_W));
  NSView *(^rowPage)(NSInteger)=^NSView *(NSInteger p){   /* the pages of rows: display, input, effects and (zeldaVR) VR */
-  NSUInteger count=0;for(TOTKSettingRow *r in rows)if(r.page==p)count++;
+  NSUInteger count=0;for(TOTKSettingRow *r in rows)if(r.page==p)count+=1+r.extraRows;
   CGFloat docH=fmax(body,count*(rowH+gap)-gap);
   NSView *page=[[NSView alloc] initWithFrame:NSMakeRect(0,SETTINGS_BOTTOM,W,docH)];NSUInteger k=0;
   for(TOTKSettingRow *r in rows){
    if(r.page!=p)continue;
-   CGFloat y=docH-(k+1)*rowH-k*gap,rw=W-28;k++;
-   TOTKRowBand *band=[[TOTKRowBand alloc] initWithFrame:NSMakeRect(14,y,rw,rowH)];[page addSubview:band];
+   k+=1+r.extraRows;
+   CGFloat y=docH-k*(rowH+gap)+gap,rw=W-28,bandH=rowH+r.extraRows*(rowH+gap);
+   TOTKRowBand *band=[[TOTKRowBand alloc] initWithFrame:NSMakeRect(14,y,rw,bandH)];[page addSubview:band];
+   if(r.control){r.control.frame=band.bounds;[band addSubview:r.control];continue;}
    NSTextField *label=[NSTextField labelWithString:r.title];label.font=[NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
    label.textColor=[NSColor colorWithCalibratedWhite:0.92 alpha:1];label.frame=NSMakeRect(12,floor((rowH-18)/2),rw-popW-24,18);[band addSubview:label];
    if(r.slider){
@@ -1472,6 +1475,9 @@ static void settings_user_added(NSString *name) {
 static NSTimer *settingsControllerTimer;
 static BOOL settingsControllerReady;
 static void settings_controller_tick(RuntimeGamepadState pad,BOOL requested,BOOL active,double now){
+#if SETTINGS_HAS_OCARINA
+ if(settingsOpen&&g_settings_page==SETTINGS_PAGE_OCARINA)settings_ocarina_tick(settingsPanel.rows);
+#endif
  if(textEntryOpen||!active||!pad.connected){
   settingsControllerReady=NO;
   if(settingsOpen)[settingsPanel controllerPad:pad time:now active:NO];

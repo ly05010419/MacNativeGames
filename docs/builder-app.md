@@ -114,7 +114,7 @@ bottom; a step is dimmed until the one above it is done.
    each file is comes from the file itself: a package's ticket, a Switch 2 dump's `main.npdm`, a `.nup`, or a
    `[title ID]` in the name. Of several updates, the newest one `build_app.py` has verified values for is used; the
    others are listed as left out. Paths are remembered, nothing is copied.
-2. **Choose your keys**: the `prod.keys` dumped from the player's own Switch, chosen once for every game. A game card is
+2. **Choose your keys**: your own keys file, chosen once for every game. A game card is
    opened with them right away, which tells its game and proves the keys can read it and are new enough, before a
    30-minute build. A Switch 2 game needs none and says so.
 3. **Build and play**: what this Mac still needs (developer tools and disk space), each
@@ -127,7 +127,7 @@ bottom; a step is dimmed until the one above it is done.
 
 Texts are Chinese when the Mac's first language is Chinese (the jobs too: `MNG_LANG`), else English.
 
-**Opened with files** (`open -a "MNG Launcher" "<base>" "<update>" "<prod.keys>"`, or files dropped on its icon): a
+**Opened with files** (`open -a "MNG Launcher" "<base>" "<update>" "<keys file>"`, or files dropped on its icon): a
 `.keys` file goes to step 2, the rest to step 1. An AI helping a player starts it this way (install-zelda skill).
 
 **Folders, one rule with the command line** (user 2026-11-12: "目录规范要和 launcher 统一"): apps go to `~/Applications`

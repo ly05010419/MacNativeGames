@@ -101,11 +101,6 @@ NSString *psv_rt_dir(void) {
 static void service_start(void) {
     if (g_svc_in) return;
     NSString *r = root_dir();
-    int to[2], from[2];
-    if (pipe(to) || pipe(from)) die("shader service pipes");
-    posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_adddup2(&fa, to[0], 0); posix_spawn_file_actions_adddup2(&fa, from[1], 1);
-    posix_spawn_file_actions_addclose(&fa, to[1]); posix_spawn_file_actions_addclose(&fa, from[0]);
     NSString *sc = [r stringByAppendingString:@"/build/spirv-cross/spirv-cross"];
     // PSV_SHADER_XLATE=<totk_xlate.dll> runs a trial translator build (e.g. build/psv_xlate-opt) without replacing the
     // shared one (through shader_service.py); PSV_SHADER_DEBUGMODE=0|1 reaches either service through the environment.
@@ -118,23 +113,21 @@ static void service_start(void) {
     /* The translator's source is the earlier port's, byte for byte (tools/psv_xlate, so it matches the prebuilt binary):
        it reads TOTK_SHADER_DEBUGMODE, so this game's switch is handed on under that name. */
     if (dm) setenv("TOTK_SHADER_DEBUGMODE", dm, 1);
-    pid_t pid;
+    int to, from, failed; pid_t pid;   // mng_service_spawn (service_exit.h): signal mask, dispositions and descriptors
     if (use_native) {
         const char *argv[] = {native.UTF8String, "--service", "--spirv-cross", sc.UTF8String, "--out", psv_rt_dir().UTF8String,
                               "--chain", DMSH_CHAIN, NULL};
-        if (posix_spawn(&pid, argv[0], &fa, NULL, (char *const *)argv, environ)) die("start shader service %s", argv[0]);
+        if ((failed = mng_service_spawn(argv, &to, &from, &pid))) die("start shader service %s: %s", argv[0], strerror(failed));
         if (dm) LOG("[shader] native translator, DebugMode %s", dm);
     } else {
         NSString *script = [r stringByAppendingString:@"/scripts/shader_service.py"], *dotnet = [r stringByAppendingString:@"/tooling/dotnet/dotnet"];
         NSString *xlate = xe && *xe ? @(xe) : [r stringByAppendingString:@"/build/psv_xlate/totk_xlate.dll"];
         const char *argv[] = {"python3", "-I", script.UTF8String, "--dotnet", dotnet.UTF8String, "--xlate", xlate.UTF8String,
                               "--spirv-cross", sc.UTF8String, "--out", psv_rt_dir().UTF8String, "--chain", DMSH_CHAIN, NULL};
-        if (posix_spawnp(&pid, "python3", &fa, NULL, (char *const *)argv, environ)) die("start shader service");
+        if ((failed = mng_service_spawn(argv, &to, &from, &pid))) die("start shader service: %s", strerror(failed));
         if (xe || dm) LOG("[shader] translator %s, DebugMode %s", xlate.UTF8String, dm ? dm : "default");
     }
-    posix_spawn_file_actions_destroy(&fa);
-    close(to[0]); close(from[1]);
-    g_svc_in = fdopen(to[1], "w"); g_svc_out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
+    g_svc_in = fdopen(to, "w"); g_svc_out = fdopen(from, "r");
     if (!g_svc_in || !g_svc_out) die("shader service streams");
     LOG("[shader] runtime translation service started (pid %d, %s), cache %s", pid,
         use_native ? "native build/shader-service/psv_xlate" : "python3 scripts/shader_service.py + .NET", psv_rt_dir().UTF8String);

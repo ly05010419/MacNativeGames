@@ -482,6 +482,24 @@ needed beyond Tears of the Kingdom NS2:
   patch of its own: it already takes its substeps from the frame ratio. `tests/test_bw2_patches.py` runs the patched
   code. The arrows, platforms and emitters were tested that way only, not looked at in the game; 1.9.0's Havok sleep
   counters are not ported.
+- **Resolution** (`runtime/bw2_canvas.h`; the settings panel's part is `ns2_edition_output.h`, shared with Tears of the
+  Kingdom NS2). The game draws at 2560x1440 docked and lets its 3840x2160 swapchain show it. The docked branch of its
+  display-mode routine (main+0xf3da48) now takes the size from the settings panel, and a change in play asks the game to
+  apply its display mode again: 720p and 2560x1440 (its own, the default), each also with MetalFX, 4K, 4K with MetalFX to
+  5K, and native 5K in an app with the `native-5k` mark. The texture heaps grow for 4K at every start (+576 MiB of address space, committed on demand).
+  `tests/test_bw2_patches.py` runs the patched branch at every size. One scripted run in the world (M6 Mac, 16 GB, Hebra):
+  every choice but 5K, which this Mac does not include, pressed in the panel and drawn right; GPU time 5.4 ms a frame at
+  2560x1440, 9.7 ms at 4K, 9.6 ms at 4K with MetalFX to 5K, 3.0 ms at 720p (different views). Footprint standing at its
+  own size 6.0 GB, as before; after 4K and back about 0.4 GB more than the same kind of route without it.
+  `TOTK_OUTPUT_RES=0` leaves the code as shipped.
+- **Picture ratio** (`runtime/botw_aspect.h`, shared with the Switch 1 game; `bw2_patches.h` has this program's words).
+  The main camera takes the picked ratio at its update (main+0xdb6df0), the present stretches the 16:9 canvas over the
+  window and the graphics layer squeezes the UI back (`nvn_obj.h`, the Switch 1 game's rule). New here: the pouch's Link
+  is a scene of the whole canvas with a camera of his own (made at main+0x9e768c), not a picture the UI shows, so that
+  camera follows the ratio too, with its centre and angle (`bw2_patch_pouch`, after main+0x9ea920).
+  `tests/test_bw2_patches.py` runs both patched cameras at 16:10, 64:27, 21:9 and 32:9. One scripted run (Hebra): the
+  world, pouch and map right at 16:10, 21:9, 32:9 and back at 16:9, also changed with the pouch open. Not looked at:
+  cutscenes, shrines, the album and the other menus.
 
 Two runs of the packaged app (M6 Mac, 100 Hz display): the opening from a new game to Link in the Shrine of Resurrection
 (150 s), and a Switch 1 save of 1.6.0 (Hebra, 170 s): the save loads into the world, walking, climbing, the pouch and the
@@ -490,14 +508,15 @@ three modules; the equivalence check (`verify_rewrites.py`, needs unicorn) was n
 iPad build.
 - **Pipelines: carried from the Switch 1 1.9.0 list**, as Tears of the Kingdom's (`ns2_carry_list.py --game botw`), and the
   rows the first runs met merged in. Its material shader file holds more programs than the Switch 1 one (28,800 and 28,296
-  program stages) in another order, so a program there is found by its options, not its index. Fewer rows carry than in Tears
-  of the Kingdom: 75,869 name a vertex input the NS2 program does not have, and many NS2 material programs read more
-  inputs (a second texture coordinate, the vertex colour), whose layout no Switch 1 row says. Those rows are left out, not
-  guessed: of 1,112 played render pipelines 629 were carried exactly, and players' contributions bring the rest (a pipeline
-  is new when any part of it differs, its vertex layout too). Measured 2026-12-16 with an empty shader cache: on the route
-  of the first runs, pipelines new to the list 796 -> 66 and none built while the save loaded (before: over 400, 16 frames of
-  100 ms or more there); on a save no merged run had played (Vah Medoh), 76 new, and after loading 4 frames of 100 ms
-  or more, the longest 118 ms. The wait for the title is 19 s the first time.
+  program stages) in another order, so a program there is found by its options, not its index. The option keys are in the
+  order of the shading model's programs, and each of those points at its program in the BNSH file (+0x60, 0x30 bytes each,
+  +0x10), which is another order again: the first list (release 1.2.7) read the two as one, so most of its rows named
+  shaders no mesh draws so, and a walk through Kakariko Village built over 100 pipelines in play, 50 to 150 ms at a time
+  (2026-12-17). Read right, 12 texture slots and 18 missing translations leave rows out instead of 75,869 vertex inputs; of
+  1,563 render pipelines met in play 1,445 are carried exactly (753 before), of the 179 that walk built 168 (none before);
+  and of the 12,361 rows whose material the game's models use, 10,943 have the vertex layout of a mesh of that material. The
+  tool now stops when a program's skinning option and its bone inputs disagree (`check_skinning`). Same save, an empty
+  shader cache, 3 minutes in the village with the pouch and the map: 1 pipeline built in play.
 
 ## HDR and late image stores
 
@@ -669,3 +688,31 @@ space-containing path, so the OS could not launch them. With a separate space-fr
 dependencies, all 15 update tests passed in 2.7 s; no product or test-source workaround was applied. Full discovery
 was not repeated after that environment-only recheck. Logs and source/executable hashes are in the external
 commit-validation.json, commit-tests.log, commit-updates-recheck.log and commit-*-build.log files.
+
+## Splatoon Raiders (0400380020056000, update v65536, SDK 21.4.4)
+
+The third game on this host, built from a `.nup` or a dump folder with `GAME_SPLR` / `GAME_NS2`
+([`games/splr`](../games/splr/README.md)). Its SDK 21.4.4 and NVN2 231.39 needed, beyond the SDK 20 games:
+
+- NVN2 231.39 from `nvnDeviceGetInteger` (the game refuses the Bananza value 231.30), and
+  `nvnProgramSetShadersExt`'s extension field, which this game fills; the host ignores it instead of aborting.
+- SDK 21 `pl`: `GetBuiltInFontData` / `GetBuiltInFontDataSet` / `GetSharedFont` / `RequestLoadNxFont` are answered from the
+  shared-font region rather than the unserved `pl:u`; the BFTTF header stays for the game's
+  `ScalableFontEngineHelper::Decode`.
+- SDK 21 audio (`AcquireAudioOutputDeviceNotification`), account (`IsNetworkServiceAccountAvailable`), time
+  (`IsAccuracySufficient`) and fs (`EnableGlobalFileDataCache`); each would fault or abort in the SDK when the service is
+  absent.
+- SDK 21 HID (`GetTouchScreenStates<16>`, `GetGyroscopeZeroDriftMode`).
+- Metal descriptor mip clamps: the game declares 9 mip levels on 256x256 targets whose block-render auxiliary is 64x64;
+  Metal allows 7 there and aborts, so `tex_desc`, `blk_aux` and the storage-shared upgrade paths keep
+  `1 + log2(largest dimension)`.
+
+State 2026-12-05: the `.nup` imports, rewrites and packages; the app renders the difficulty screen, starts a new game and
+renders the opening scenes on an M3. An earlier translated-shader cache made the 3D picture almost solid magenta; with
+the cache cleared the runtime translates again and 2D UI, subtitles and the sky/clouds are right, but opaque 3D geometry
+(the pod, the ship and the water) is still magenta. The translator also picked up the texture-metadata merge fixes from the
+`Splatoon` branch (a Lod-derived shape no longer overrides a sample's type, and merged metadata is published for later
+bindings), and the newly published `prebuilt/macos-arm64/totk_xlate` is what the app carries. The first level, combat and a play-through are not validated. The app ships
+without a translated shader seed: the seed disagreed with the runtime (every draw skipped, the window stayed magenta),
+so the shaders translate on demand; `TOTK_GPU_WIDEN=1`, the launcher's default, hung the GPU watchdog at the first
+cutscene and is off for this game.

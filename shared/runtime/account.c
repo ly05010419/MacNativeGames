@@ -490,9 +490,11 @@ static uint32_t pop_open_users(int *count,UserHandle *out,int max){if(!count||(m
    path. */
 static uint32_t last_opened(Uid *out){if(!out)return 0x7c67;initialize();lock_acquire();*out=local;lock_release();return 0;}
 static uint32_t no_nintendo_account(void){return 0x7c67;}
+#ifdef GAME_ARK
 /* The SDK body loads a service pointer out of the user handle and faults when that pointer is null
    (ARK main menu, sdk+0x1a7a44, fault address 1). There is no network service account. */
 static uint32_t nsa_available(bool *out, const void *handle){(void)handle; if(out)*out=false; return 0;}
+#endif
 /* The users open since launch: the local user (SDK 20, Pokemon Pokopia). The network service account and its license: none,
    so the async calls fail at once (their event is signalled) and the game stays offline. */
 static uint32_t list_open_users(int *count,Uid *out,int n){if(!count)return 0x7c67;initialize();lock_acquire();*count=0;if(n>0&&out){out[0]=local;*count=1;}lock_release();return 0;}
@@ -536,6 +538,12 @@ static uint32_t open_preselected_result(UserHandle *out){return preselected(out)
 #endif
 #endif
 #endif
+#endif
+#ifdef GAME_SPLR
+/* SDK 21 (Splatoon Raiders): asks whether the user has a Nintendo network account before opening any session. The host is
+   offline: no. Unlike the token calls above this one writes its answer and returns a Result; the SDK's own reads account
+   state the host never made and faulted (sdk+0x1add68) before this override. */
+static uint32_t network_account_available(uint8_t *out,const UserHandle *h){(void)h;if(out)*out=0;return 0;}
 #endif
 void *runtime_account_override(const char *name){
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
@@ -628,7 +636,7 @@ void *runtime_account_override(const char *name){
  {"_ZN2nn7account17GetLastOpenedUserEPNS0_3UidE",last_opened},
  {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
  {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}};
- (void)list_open_users;(void)no_nintendo_account;(void)nsa_available;(void)async_noop;(void)async_event;(void)license_kind;
+ (void)list_open_users;(void)no_nintendo_account;(void)async_noop;(void)async_event;(void)license_kind;
 #else
  static const struct{const char *name;void *fn;} entries[]={
  {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
@@ -648,8 +656,13 @@ void *runtime_account_override(const char *name){
  {"_ZN2nn7account37AsyncNetworkServiceLicenseInfoContextC1Ev",async_noop},
  {"_ZN2nn7account37AsyncNetworkServiceLicenseInfoContext28GetNetworkServiceLicenseKindEv",license_kind},
  {"_ZN2nn7account29LoadCachedNintendoAccountInfoEPNS0_25CachedNintendoAccountInfoERKNS0_10UserHandleEPvm",no_nintendo_account},
- {"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE",no_nintendo_account},
- {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",nsa_available},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}
+#ifdef GAME_ARK
+ {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",nsa_available},
+#endif
+#ifdef GAME_SPLR
+ {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",network_account_available},
+#endif
+ {"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE",no_nintendo_account},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}
 #if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_MK8DX)
  ,{"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected},{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",list_users}
  ,{"_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi",pop_open_users}

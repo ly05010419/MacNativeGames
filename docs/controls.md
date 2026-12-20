@@ -178,7 +178,7 @@ and receiver checks: `python -m unittest discover -s tests -p test_dsu.py -v`.
 
 ## Screenshots
 
-The controller's capture button saves a picture of the game's own frame: the square button below the D-pad on a Nintendo controller (read from the controller's HID reports; the Home button stays macOS's own), and macOS's Share button on a DualSense, a DualShock 4 or an Xbox controller. One press, one picture. The keyboard's **P** does the same, and so does holding a DualSense or DualShock 4's **touchpad** for 3 seconds (one picture per hold; the touchpad keeps anything else you gave it). Both are the **Key bindings** page's last row, *Screenshot*: change the keys like any action, and pick another controller button for the 3-second hold, or none (kept in `controller-screenshot.txt` next to `controls.txt`: a button's `controls.txt` name or `none`; the touchpad without the file). The **Screenshots** page of the settings panel has a **Take screenshot** button too (A on a controller), which saves the game picture without the panel, which stays open. macOS keeps a Share button for its own screenshot gesture until a game asks otherwise; the game asks, so the button reaches it -- but a shortcut you bound to the button yourself (System Settings › Game Center) keeps it, and then the button takes no picture. The picture is the game's own frame, at the game's render resolution and without the letterbox bars: the boot screen's text, the FPS box and the settings panel are not in it.
+The controller's capture button saves a picture of the game's own frame: the square button below the D-pad on a Nintendo controller (read from the controller's HID reports; the Home button stays macOS's own), and macOS's Share button on a DualSense, a DualShock 4 or an Xbox controller. One press, one picture. The keyboard's **P** does the same, and so does holding a DualSense or DualShock 4's **touchpad** for 3 seconds (one picture per hold; the touchpad keeps anything else you gave it). Both are the **Key bindings** page's last row, *Screenshot*: change the keys like any action, and pick another controller button for the 3-second hold, or none (kept in `controller-screenshot.txt` next to `controls.txt`: a button's `controls.txt` name or `none`; the touchpad without the file). The **Screenshots** page of the settings panel has a **Take screenshot** button too (A on a controller), which saves the game picture without the panel, which stays open. macOS keeps a Share button for its own screenshot gesture until a game asks otherwise; the game asks, so the button reaches it -- but a shortcut you bound to the button yourself (System Settings › Game Center) keeps it, and then the button takes no picture. The picture is the game's own frame, at the game's render resolution and without the letterbox bars: the boot screen's text, the FPS box and the settings panel are not in it. With an aspect ratio other than 16:9 (Tears of the Kingdom and Breath of the Wild) the frame is saved in the shape the screen shows it in, its squeezed side grown back: a 2560×1440 frame at 16:10 is saved as 2560×1600, at 21:9 as 3360×1440.
 
 - **iPhone and iPad:** the picture is saved to the system photo library, in the album **Tears of the Kingdom** (or **Breath of the Wild**). Photos asks once for permission to add pictures; refusing it saves nothing, and the note says so.
 - **Desktop (macOS, Windows, Linux):** the picture is saved to a folder, the Desktop unless you choose another one. The **Input** page's last row, **Screenshot folder**, shows the chosen folder as fixed text, and its **Change Folder…** button opens the system folder chooser; the folder is checked as you pick it (read-only disks and other accounts' folders are refused there, with the reason), and the choice is kept in `screenshot-dir.txt` next to `controls.txt`. A launch's `TOTK_SCREENSHOT_DIR` still decides first; a folder picked in the panel replaces it for that launch too.
@@ -221,6 +221,21 @@ When the game asks for text (naming a horse), the window dims and shows an on-sc
 - The keyboard's labels are in Chinese, French or English, following the Mac's language (`TOTK_UI_LANG` overrides it).
 - AZERTY is the first choice on a French Mac, QWERTY otherwise. The choice is kept in `keyboard-layout.txt` next to `controls.txt`.
 - `python -m unittest tests.test_text_keyboard` checks it without game files; `games/totk/tests/text_keyboard/test.py --preview` opens it to look at.
+
+## Playing the ocarina on a DualSense touchpad
+
+In Ocarina of Time on Mac (update 131072), press **D-pad Left** to take out the ocarina. When the game is waiting for notes, touch the pad with one finger. Hold to sustain, slide to change notes and lift to stop. Lift and tap again to repeat a note. No click or microphone is needed.
+
+| Touchpad area | Left | Middle | Right |
+| --- | --- | --- | --- |
+| Upper half, near USB, three equal zones | □ B4 | △ D5 | ○ A4 |
+| Lower half, near sticks, two equal zones | L1 D4 | | R1 F4 |
+
+Open **1 → Ocarina** to view the songs. Without a DualSense, including when only an Xbox controller is connected, the page shows the original six-note scores such as **← ↑ → ← ↑ →**. Connecting a DualSense reveals the touchpad switch, diagram and color-coded fingerings. Disconnecting it restores the original scores.
+
+Practice silently on this page. The white dot tracks your fingertip on the touchpad diagram. The highlighted zone and the readout show the current note. The icons match the default DualSense buttons. Follow the colors in the song guide. For Zelda's Lullaby, tap the top row from left to right **□, △, ○** and repeat once.
+
+Close Settings to play. Touchpad play starts on. The switch on that page saves to `ocarina-touchpad.txt` beside `controls.txt`. Your existing touchpad click binding still works.
 
 ## Button icons
 

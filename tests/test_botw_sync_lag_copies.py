@@ -11,6 +11,8 @@ Why it is this way -- read before changing it (user 2026-11-22: "以后不要又
   p95 9.67 against 9.75 ms, same save, 100 s standing, M4).
 - The user chose the frame rate: honouring the wait instead (TOTK_SYNC_LAG=0) cost 18% (110.5 fps); a per-page read
   fence (OOT_GPU_READ_FENCE=1 / =2 / =2 with kinds v and w) 8-23%. So the sync lag stays and the copy stays.
+- Splatoon Raiders on Mac uses the same copy only for its 81,984-byte fragment light list.
+  A 720-frame A/B/A test found 0 / 4 / 0 white frames with the copy on / off / on.
 - Tears of the Kingdom and the other games keep the copy off (their wait is not relaxed); measured on Lookout Landing:
   12.63 against 12.56 ms, GPU 9.94 both.
 
@@ -33,8 +35,9 @@ def function(source, name):   # the definition, not a forward declaration
 
 
 class BotwSyncLagCopies(unittest.TestCase):
-    def test_storage_copies_are_on_by_default_in_breath_of_the_wild_only(self):
-        self.assertRegex(MTL, r'#ifdef GAME_BOTW\n#define SBUF_SNAP_DEFAULT 1\n#else\n#define SBUF_SNAP_DEFAULT 0\n#endif\n',
+    def test_storage_copies_are_on_in_botw_and_mac_splr(self):
+        self.assertRegex(MTL, r'#if defined\(GAME_BOTW\) \|\| \(defined\(GAME_SPLR\) && !TARGET_OS_IPHONE\)\n'
+                         r'#define SBUF_SNAP_DEFAULT 1\n#else\n#define SBUF_SNAP_DEFAULT 0\n#endif\n',
             'Breath of the Wild must copy small read-only storage buffers at the encode by default while its sync lag is on: '
             'without the copy the Game Over / name-card glyphs show another frame (PR #2201, 12,909 races). Turning it off '
             'needs the wait made honest first (TOTK_SYNC_LAG off by default or a fence that keeps the frame rate) and '

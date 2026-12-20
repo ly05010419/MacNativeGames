@@ -7,7 +7,7 @@ Xenoblade Chronicles 3 running natively on Apple silicon Macs, the way `games/to
 
 This folder started as a copy of `games/ot0` (Octopath Traveler 0), itself a copy of `games/by3` and `games/totk`. It keeps its own copies of everything it builds and runs with: `runtime/`, `third_party/d2r`, `third_party/d2r_gfx`, `prebuilt/`, `scripts/`, and the shader translator's source in `tools/totk_xlate`. Nothing here reads another game's folder; [third_party/COPIES.md](third_party/COPIES.md) says where each copy came from. How the port was done and what was found on the way: [CHANGELOG.md](CHANGELOG.md). Technical notes (transform feedback, geometry shaders, NVN coverage, services, game facts) are in [docs/reference](docs/reference/).
 
-You must own the game: use your own NSP and the `prod.keys` and system fonts dumped from your own Switch. Nothing from the game is in this repository. `XC3_build/` (the work folder) and `mods/` are ignored by git.
+You must own the game: use your own NSP and your keys file and system fonts. Nothing from the game is in this repository. `XC3_build/` (the work folder) and `mods/` are ignored by git.
 
 ## Status (8 November 2026)
 
@@ -59,14 +59,14 @@ None of these shows on screen:
 - Base game 1.0.0: `010074F013262000` (NSP; v0). It holds the code as well as the data; the scripts identify it by its ExeFS hashes and its Program NCA against `assets/expected-v1.0.0.json` (hashes only).
 - Code and SDK: `main`, `subsdk0` (the SDK multimedia library) and `sdk`, Nintendo SDK 12.3.9, NVN graphics, Wwise sound, WebM movies.
 - Update 2.2.1 (v720896): `010074F013262800` (NSP). Its code is what runs; the RomFS is the base plus this update (BKTR). The scripts tell the versions apart by their contents, never by the file name: `extract_code.py` by the ExeFS hashes and `merge_romfs.py` by the update's Program NCA, against `assets/expected-v2.2.1.json`. A save written by 2.2.1 may not load in 1.0.0.
-- Your own `prod.keys`, and the system shared fonts from your own console.
+- Your own keys file, and the system shared fonts from your own console.
 
 ## Build and run
 
 **In one command** (also what NX2Apple's MacNativeGames engine runs, through `game.json`), from the top of the repository:
 
 ```sh
-python3.14 games/xc3/build.py "<base>.nsp" -k prod.keys [--update "<2.2.1 update>.nsp"] [--dlc "<add-on>.nsp" ...] \
+python3.14 games/xc3/build.py "<base>.nsp" -k my-keys [--update "<2.2.1 update>.nsp"] [--dlc "<add-on>.nsp" ...] \
     [--shared-fonts <folder>] [-o "Xenoblade Chronicles 3.app"] [--work <folder>]
 ```
 
@@ -79,8 +79,8 @@ You need Xcode's Command Line Tools and Python 3.14 ([python.org](https://www.py
 From `games/xc3`, with a Python 3.14 environment made from `requirements.txt` (`PY=<that python>`):
 
 ```sh
-$PY scripts/extract_code.py "<base>.nsp" --keys prod.keys --work XC3_build    # code -> XC3_build/extracted/v100/exefs
-$PY scripts/merge_romfs.py "<base>.nsp" --keys prod.keys --work XC3_build     # data -> XC3_build/extracted/v100/romfs
+$PY scripts/extract_code.py "<base>.nsp" --keys my-keys --work XC3_build    # code -> XC3_build/extracted/v100/exefs
+$PY scripts/merge_romfs.py "<base>.nsp" --keys my-keys --work XC3_build     # data -> XC3_build/extracted/v100/romfs
 mkdir -p XC3_build/extracted/firmware/shared-fonts && cp <your shared fonts>/* XC3_build/extracted/firmware/shared-fonts/
 for m in sdk subsdk0 main; do
   DM_RULESET=native DM_PRIVATE_GATES=0 $PY third_party/d2r/patch_nso.py XC3_build/extracted/v100/exefs/$m XC3_build/rewritten/v100 $m
@@ -92,8 +92,8 @@ make boot VERSION=v100
 For 2.2.1, extract the update's code and merge its RomFS with the base, then do the same with `v221`:
 
 ```sh
-$PY scripts/extract_code.py "<update 2.2.1>.nsp" --keys prod.keys --work XC3_build                  # -> XC3_build/extracted/v221/exefs
-$PY scripts/merge_romfs.py "<base>.nsp" "<update 2.2.1>.nsp" --keys prod.keys --work XC3_build      # -> XC3_build/extracted/v221/romfs
+$PY scripts/extract_code.py "<update 2.2.1>.nsp" --keys my-keys --work XC3_build                  # -> XC3_build/extracted/v221/exefs
+$PY scripts/merge_romfs.py "<base>.nsp" "<update 2.2.1>.nsp" --keys my-keys --work XC3_build      # -> XC3_build/extracted/v221/romfs
 for m in sdk subsdk0 main; do
   DM_RULESET=native DM_PRIVATE_GATES=0 $PY third_party/d2r/patch_nso.py XC3_build/extracted/v221/exefs/$m XC3_build/rewritten/v221 $m
 done
@@ -104,7 +104,7 @@ make boot VERSION=v221
 Add-on content (2.2.1 only): your own Expansion Pass NSPs, each checked against `assets/expected-aoc.json` (hashes only):
 
 ```sh
-$PY scripts/extract_aoc.py "<wave 1>.nsp" "<wave 2>.nsp" "<wave 3>.nsp" "<wave 4>.nsp" --keys prod.keys --work XC3_build   # -> XC3_build/extracted/aoc/1..4
+$PY scripts/extract_aoc.py "<wave 1>.nsp" "<wave 2>.nsp" "<wave 3>.nsp" "<wave 4>.nsp" --keys my-keys --work XC3_build   # -> XC3_build/extracted/aoc/1..4
 ```
 
 Both versions live in one work folder (`extracted/<version>`, `rewritten/<version>`, `build/<version>` and `build/xc3-native-<version>`); the shader cache and the tools are shared. `VERSION` defaults to the newest version extracted. `make app VERSION=v221 …` builds the app for 2.2.1.
@@ -119,7 +119,7 @@ Run this way, saves, the profile and the pseudo device id are written to `XC3_bu
 
 ## The app
 
-`make shader-prepare shader-seed PY=$PY` first (optional) finds every shader in the game's files, the add-ons in `extracted/aoc` and `main` (about 34,800 in 2.2.1 with all four add-ons), translates each once into `build/shader-prepared` (about a minute on an M5; `scripts/translate_shaders.py`), and gathers them with the shaders already translated on this Mac (the work folder's cache and the app's) into `build/shader-seed` (about 780 MB); `make app` then bundles them, so a fresh app does not translate them while playing. The first start imports them once (about 20 s). `make app VERSION=v100 PY=$PY APP=<path>.app` builds the app: a launcher with a settings window and, in `Contents/Resources/game`, everything the game reads (the runtime, the shader tools, the rewritten modules, the RomFS and the system fonts), cloned from the work folder. On the work folder's APFS volume the clones take no extra space; on another volume they are copies (about 14 GB). Add `GAME=<base>.nsp KEYS=<prod.keys>` to give it the game's own icon, read from your NSP at build time. The app keeps working when the work folder is moved or deleted.
+`make shader-prepare shader-seed PY=$PY` first (optional) finds every shader in the game's files, the add-ons in `extracted/aoc` and `main` (about 34,800 in 2.2.1 with all four add-ons), translates each once into `build/shader-prepared` (about a minute on an M5; `scripts/translate_shaders.py`), and gathers them with the shaders already translated on this Mac (the work folder's cache and the app's) into `build/shader-seed` (about 780 MB); `make app` then bundles them, so a fresh app does not translate them while playing. The first start imports them once (about 20 s). `make app VERSION=v100 PY=$PY APP=<path>.app` builds the app: a launcher with a settings window and, in `Contents/Resources/game`, everything the game reads (the runtime, the shader tools, the rewritten modules, the RomFS and the system fonts), cloned from the work folder. On the work folder's APFS volume the clones take no extra space; on another volume they are copies (about 14 GB). Add `GAME=<base>.nsp KEYS=<keys file>` to give it the game's own icon, read from your NSP at build time. The app keeps working when the work folder is moved or deleted.
 
 The settings window chooses the monitor, window or full screen, the window size or full-screen resolution, MetalFX or plain upscaling, the frame rate overlay, and whether new shaders are built in the background. There is no frame rate choice: the game holds itself to 30 fps, as on the Switch.
 

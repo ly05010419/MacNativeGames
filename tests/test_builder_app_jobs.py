@@ -75,6 +75,13 @@ class Classify(unittest.TestCase):
         npdm[0x100:0x104] = b'ACI0'
         npdm[0x110:0x118] = int('040074A01BF12000', 16).to_bytes(8, 'little')
         (exefs / 'main.npdm').write_bytes(bytes(npdm))
+        self.assertEqual(self.roles(self.dir / 'dump')['dump'][0], 'ignored')   # an empty romfs: nothing to build from
+        self.assertIn('romfs', classify.classify([self.dir / 'dump'])[0].note)
+        romfs = exefs.parent / 'romfs/a/b'
+        romfs.mkdir(parents=True)
+        (romfs / '.DS_Store').write_bytes(b'x')
+        self.assertEqual(self.roles(self.dir / 'dump')['dump'][0], 'ignored')
+        (romfs / 'file.bin').write_bytes(b'x')
         self.assertEqual(self.roles(self.dir / 'dump')['dump'], ('ns2_dump', 'dkb', None))
 
     def test_plan_picks_the_newest_supported_update_and_needs_keys_and_fonts(self):
@@ -187,13 +194,23 @@ class Command(unittest.TestCase):
             with self.subTest(game), tempfile.TemporaryDirectory() as tmp:
                 tmp = Path(tmp)
                 self.assertEqual(repo.game_of_title(title), game)   # a plan's game is the table's version
-                app = tmp / f'Applications/{repo.GAMES[game]}.app'
-                (app / 'Contents').mkdir(parents=True)
-                (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'MNGWorkFolder': str(tmp / 'w')}))
                 nup, dump, other = tmp / 'game.nup', tmp / 'dump', tmp / 'other'
                 nup.write_bytes(b'')
                 (dump / 'updates' / update / 'exefs').mkdir(parents=True)
                 (other / 'updates' / str(int(update) + 65536) / 'exefs').mkdir(parents=True)
+                self.assertTrue(b.ns2_holds_update(dump, update) and b.ns2_holds_update(nup, update))
+                self.assertFalse(b.ns2_holds_update(other, update))
+
+                if game == 'splr':  # CLI only. Both inputs must stop at the plan before the Launcher looks up an app.
+                    for base, role in ((nup, 'nup'), (dump, 'ns2_dump')):
+                        plan = classify.plan([classify.Item(str(base), role, game=game, title=title)])
+                        with self.assertRaisesRegex(build_job.Refused, r'build_app\.py'):
+                            build_job.command(dict(plan=dataclasses.asdict(plan), output_dir=str(tmp)))
+                    continue
+
+                app = tmp / f'Applications/{repo.GAMES[game]}.app'
+                (app / 'Contents').mkdir(parents=True)
+                (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'MNGWorkFolder': str(tmp / 'w')}))
 
                 def run(base, kind='express'):
                     request = dict(plan=dict(game=game, base=str(base), keys=None, blocks=[]), output_dir=str(app.parent),
@@ -208,8 +225,6 @@ class Command(unittest.TestCase):
                 for base, plan_kind in ((other, 'express'), (nup, 'full')):
                     script, argv, work, out, kind, _ = run(base, plan_kind)
                     self.assertEqual((script, kind, work, argv[0]), (repo.BUILD_APP, 'full', tmp / 'w', str(base)))
-                self.assertTrue(b.ns2_holds_update(dump, update) and b.ns2_holds_update(nup, update))
-                self.assertFalse(b.ns2_holds_update(other, update))
 
     def test_another_version_or_an_unknown_one_takes_the_full_build_into_the_same_app(self):
         with tempfile.TemporaryDirectory() as tmp:

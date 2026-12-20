@@ -57,6 +57,16 @@ KEY_RULE = 'nvn2-ctl48-zero-08-20-30'   # nvn_ctl.h NVN2_KEY_RULE; a seed record
 # name leaves its old one here: collect_shaders.py marks an inbox row done unmerged only when its app named one of these;
 # a name that is neither KEY_RULE nor here (a fork's, or the next rule's before the lists move to it) decides nothing.
 OLDER_KEY_RULES = ('nvn2-ctl48-zero-30',)
+# Files with shaders of a game that this script reads since its seeds were first made, counted per game: a seed records the
+# number it was made with (prepare_ns2_seed.py corpus_rule) and an update makes an older one again (update_runtime.py
+# corpus_adds_shaders), or the game translates and compiles those shaders in play. Add one when a game's corpus grows.
+CORPUS_RULES = {'tk2': 2}   # 2, 2026-12-16: the movie library's upscaling networks (roulibr_nvn.dat): the first movie stood still 27-45 s (#2570)
+
+
+def corpus_rule(version):
+    return CORPUS_RULES.get(version, 1)
+
+
 # A Switch 2 game's shader list names its shaders by one rule, said in its header (ns2_rekey.py writes it): a list and a
 # seed of other rules name no shader in common, so collect_shaders.py and prepare_ns2_seed.py refuse to mix them.
 KEY_RULE_HEADER = '# Shader key rule: '
@@ -405,7 +415,7 @@ def scan_nintendo(root, path):
     return path, 1, nintendo_shaders(Source(root).open(path)[:], path, decode=zstd_decoder(root))
 
 
-UPGRADE_PACK = 'System/AoCUpgradeVersion.txt'   # a file only Breath of the Wild NS2's upgrade pack has
+UPGRADE_PACK = 'System/AoCUpgradeVersion.txt'   # in Breath of the Wild NS2's upgrade pack; Tears of the Kingdom NS2's RomFS has it too
 
 
 def nintendo_files(src):
@@ -414,7 +424,9 @@ def nintendo_files(src):
     Layout/. Breath of the Wild NS2 has all of its own in its upgrade pack (add-on content 3), in Yaz0 archives: its base
     RomFS and DLC packs hold the Switch 1 game's, which it never loads (the upgrade pack has a file for each).
     ns2_rekey.py reads the same files."""
-    if UPGRADE_PACK in src.files:
+    # The upgrade pack has no Shader/ folder; Tears of the Kingdom NS2, which has the same marker, keeps its packages there
+    # (2026-12-16 to 12-17 its full build found no shader file at all).
+    if UPGRADE_PACK in src.files and not any(f.startswith('Shader/') for f in src.files):
         return sorted(f for f in src.files if f.startswith(('Effect/', 'Event/', 'Pack/', 'Aoc/', 'Layout/', 'System/Rouleau/'))
                       and f.endswith(('.sesetlist', '.sbeventpack', '.pack', '.sblarc', '.ssarc')))
     return sorted(f for f in src.files if f.startswith(('Shader/', 'Lib/', 'Effect/', 'Layout/', 'UI/LayoutArchive/'))

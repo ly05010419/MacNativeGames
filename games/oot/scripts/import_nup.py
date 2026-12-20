@@ -63,11 +63,34 @@ def extraction_output(output):
     return output
 
 
+def forget_other_import(output, source_identity):
+    """The work folder holds what another .nup gave (its RomFS index names another TOC): this one is imported in its place.
+    Both are derived from a .nup whose every file this script checks against the .nup's TOC, and the build checks the
+    result against the game's expected files (romfs_pin), so nothing in them needs keeping. Until 2026-12-18 the import
+    refused ("existing RomFS has different provenance; use another work directory"), and a player who replaced a damaged
+    .nup could not build again from MNG Launcher, which keeps one work folder per game (report 650)."""
+    previous = output / 'romfs/index.json'
+    try:
+        old = json.loads(previous.read_text()).get('source_identity')
+    except (OSError, ValueError):
+        return
+    if old == source_identity:
+        return
+    print(f'this work folder holds the import of another .nup ({old}); importing this one ({source_identity}) in its place',
+          flush=True)
+    previous.unlink()
+    (output / 'romfs/romfs.bin').unlink(missing_ok=True)
+    shutil.rmtree(output / 'exefs', ignore_errors=True)
+    (output / 'extraction-manifest.json').unlink(missing_ok=True)
+
+
 def import_package(source, output, version=131072):
     output = extraction_output(output)
     with NupReader(str(source)) as reader:
         code, data, directories = package_files(reader, version)
         output.mkdir(parents=True, exist_ok=True)
+        source_identity = dict(toc_sha256=reader.super['toc_sha256'].hex(),version=version)
+        forget_other_import(output, source_identity)
         manifest = []
         exefs = output / 'exefs'; exefs.mkdir(exist_ok=True)
         for path, index in code:
@@ -84,7 +107,6 @@ def import_package(source, output, version=131072):
         (output / 'extraction-manifest.json').write_text(json.dumps(dict(source=str(source),container='NUP',
             toc_sha256=reader.super['toc_sha256'].hex(),files=manifest),indent=2)+'\n')
         romfs = output / 'romfs'; romfs.mkdir(exist_ok=True)
-        source_identity = dict(toc_sha256=reader.super['toc_sha256'].hex(),version=version)
         previous = romfs / 'index.json'
         if previous.exists():
             old = json.loads(previous.read_text())
@@ -94,13 +116,16 @@ def import_package(source, output, version=131072):
                 previous.write_text(json.dumps(old)+'\n')
                 print('reusing the verified NUP RomFS',flush=True)
                 return old
-            raise ValueError('existing RomFS has different provenance; use another work directory')
+            # this .nup's index, but its image is gone or of another size: written again from the .nup
+            print('the imported RomFS image of this .nup is missing or incomplete; importing it again',flush=True)
+            previous.unlink(); (romfs / 'romfs.bin').unlink(missing_ok=True)
+        image = romfs / 'romfs.bin'; partial = romfs / 'romfs.bin.partial'
+        partial.unlink(missing_ok=True)   # a build that was stopped: nothing reads it, and it is written from the start again
         needed = sum((reader.files[i][1]+15)//16*16 for _, i in data)
         if shutil.disk_usage(romfs).free < needed + (3 << 30):
             raise ValueError(f'not enough disk space: need {needed/2**30:.1f} GiB plus reserve')
-        image = romfs / 'romfs.bin'; partial = romfs / 'romfs.bin.partial'
-        if image.exists() or partial.exists():
-            raise ValueError('existing image/partial is left untouched; use another work directory')
+        if image.exists():
+            raise ValueError('existing image is left untouched; use another work directory')
         digest = hashlib.sha256(); offset = 0; rows = []; start = last = time.monotonic()
         with partial.open('xb') as f:
             for count, (path, index) in enumerate(data,1):

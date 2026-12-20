@@ -192,6 +192,12 @@ extern int (*runtime_vr_pad)(int plain, uint64_t *buttons, int32_t *lx, int32_t 
 void runtime_gamepad_text_capture(int on);
 void runtime_gamepad_text_read(RuntimeGamepadState *out);
 int runtime_gamepad_game_input(void);   /* any thread: 1 while the game gets the controllers (no capture, nor its release wait) */
+int runtime_oot_note_wait(void);   /* Mac: the game's active, playable ocarina wait */
+void runtime_oot_touchpad_set(int on);
+int runtime_oot_touchpad_enabled(void);
+int runtime_oot_touchpad_active(void);   /* connected and enabled, for the non-VR note hook */
+typedef struct { int zone; float x,y; } RuntimeOotTouchpadPreview;  /* -1 disconnected, 0 released, otherwise the touched zone */
+RuntimeOotTouchpadPreview runtime_oot_touchpad_preview(void);
 /* macOS opts in; the controller's settings button (L3 + R3 together, or the one picked in the key bindings) is latched
    independently of guest polling. */
 void runtime_gamepad_settings_enable(int enabled);

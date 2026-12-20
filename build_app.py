@@ -97,7 +97,9 @@ NS2 = {'0400A3A01EE4C000': dict(version='pkp', folder=POKOPIA, update='655360', 
        # reaches the Shrine of Resurrection, 2026-12-16).
        '04007EF00011E000': dict(version='bw2', folder=REPO / 'games/botw2', update='1114112', expected='expected-v1.9.0.json',
                                 aoc_title='01007EF00011E000',
-                                depth_mode='minus-w', defines=['-DGAME_BOTW2=1', '-DGAME_NS2=1'], own_translator=True)}
+                                depth_mode='minus-w', defines=['-DGAME_BOTW2=1', '-DGAME_NS2=1'], own_translator=True),
+       '0400380020056000': dict(version='splr', folder=REPO / 'games/splr', update='65536', expected='expected-v65536.json',
+                                depth_mode='minus-w', defines=['-DGAME_SPLR=1', '-DGAME_NS2=1'], own_translator=True)}
 for _g in NS2.values():
     VERSIONS[_g['version']] = json.loads((_g['folder'] / 'assets' / _g['expected']).read_text())
 # The heap overlays of a Switch 2 game's larger canvases (scripts/make_output_res_overlay.py --version <v> <size>):
@@ -107,6 +109,7 @@ APPS['pkp'] = ('Pokémon Pokopia', 'org.macnativegames.pokopia', 'Pokopia')
 APPS['dkb'] = ('Donkey Kong Bananza', 'org.macnativegames.bananza', 'Bananza')
 APPS['tk2'] = ('Tears of the Kingdom NS2', 'org.macnativegames.totk2', 'TOTK2')   # its own app and data: never the Switch 1 app's
 APPS['bw2'] = ('Breath of the Wild NS2', 'org.macnativegames.botw2', 'BotW2')   # as above
+APPS['splr'] = ('Splatoon Raiders', 'org.macnativegames.splatoonraiders', 'SplatoonRaiders')
 
 
 def ns2_game(version):
@@ -587,12 +590,21 @@ def prepare_work(work, py, logs):
     venv = work / 'venv'
     if not (venv / 'bin/python').exists():
         say('Python environment for the build tools')
-        run([py, '-m', 'venv', venv], logs / 'venv.log')
+        run([py, '-m', 'venv', '--clear', venv], logs / 'venv.log')   # --clear: its Python can be gone (a Launcher moved away), and venv stops at such a link
     run([venv / 'bin/python', '-m', 'pip', 'install', '-q', '-r', tree / 'requirements.txt'], logs / 'pip.log')
     link(tree / '.venv', venv)
     (tree / 'analysis').mkdir(exist_ok=True)
     (tree / 'build').mkdir(exist_ok=True)
     return tree
+
+
+def register_app(app, logs):
+    """Tell macOS about the app (its icon and version in the Finder). The app is built: a Mac where the registration
+    fails (one without its services running) keeps it all the same, and the Finder registers it when it is opened."""
+    with open(logs / 'register-app.log', 'w') as log:
+        done = subprocess.run([LSREGISTER, '-f', app], stdout=log, stderr=subprocess.STDOUT)
+    if done.returncode:
+        say(f'   macOS did not register the app now (exit {done.returncode}); it does when the app is first opened')
 
 
 # ---- steps ----
@@ -699,6 +711,58 @@ def adopt_game_data(tree, app, version, folder, logs, *, index=None, expected_ro
         shutil.rmtree(folder)
     staging.rename(folder)
     say(f'   the verified image, taken in {time.time() - t1:.0f} s')
+    return True
+
+
+def installed_image(app, version):
+    """The RomFS image of an installed app: in its game data bundle, or in the game library its Info.plist names (Ocarina
+    of Time and Fire Emblem built with --mac-game-data library). None when it has neither."""
+    if not app:
+        return None
+    places = [app_game_data(app, version) / 'Contents/Resources/romfs.bin']
+    try:
+        folder = plistlib.loads((Path(app) / 'Contents/Info.plist').read_bytes()).get('MNGGameDataFolder')
+        if folder:
+            places.append(Path(folder).expanduser() / version / 'romfs.bin')
+    except (OSError, ValueError):
+        pass
+    return next((p for p in places if p.is_file()), None)
+
+
+def image_blocker(tree, version, app):
+    """Why an update cannot have the RomFS image ('' when it can): the work folder's, else the one the app carries of the
+    size the work folder's index.json records (restore_image takes it). Reports 476 and 477 (2026-12-17): a player's work
+    folder had lost its 26 GB romfs.bin and every update ran three minutes before a traceback."""
+    folder = Path(tree) / f'extracted/{version}/romfs'
+    if (folder / 'romfs.bin').is_file():
+        return ''
+    image = installed_image(app, version)
+    try:
+        if image and image.stat().st_size == json.loads((folder / 'index.json').read_text())['romfs_size']:
+            return ''
+    except (OSError, ValueError, KeyError):
+        pass
+    return f'{folder / "romfs.bin"} is missing and the app carries no copy of it: run the full build once with this work folder'
+
+
+def restore_image(tree, version, app):
+    """Put the RomFS image back into a work folder that lost it, from the app being updated: a clone (no extra space on
+    the same volume), kept only when its SHA-256 is the one index.json records. Returns whether it was put back."""
+    folder = Path(tree) / f'extracted/{version}/romfs'
+    if (folder / 'romfs.bin').is_file():
+        return False
+    why = image_blocker(tree, version, app)
+    if why:
+        raise BuildError(why)
+    say('the work folder lost the game data image: taking it back from the app (its SHA-256 is checked)')
+    partial = folder / 'romfs.bin.partial'
+    clone(installed_image(app, version), partial)
+    with partial.open('rb') as f:
+        digest = hashlib.file_digest(f, 'sha256').hexdigest()
+    if digest != json.loads((folder / 'index.json').read_text())['romfs_sha256']:
+        partial.unlink()
+        raise BuildError(f'the game data image in {Path(app).name} is not the one this work folder was built from: run the full build')
+    partial.replace(folder / 'romfs.bin')
     return True
 
 
@@ -1293,7 +1357,7 @@ def native_5k_default(memory=None):
 
 def native_5k_enabled(platform, version, requested=None, native_4k=None):
     """The build's capability, not its selected resolution. Explicit choices take priority over memory."""
-    if platform != 'macos' or version not in ('v143', 'botw160', 'botw190', 'tk2'):   # tk2: the NS2 Edition (main_ns2)
+    if platform != 'macos' or version not in ('v143', 'botw160', 'botw190', 'tk2', 'bw2'):   # tk2, bw2: the NS2 Editions (main_ns2)
         return False
     if requested is not None:
         return requested
@@ -1665,7 +1729,8 @@ def build_warm_tool(tree, logs, env):
 # games/totk/Makefile's SHADER_LIST ?= of each version (the list its pso_manifest.tsv / pso_title.tsv come from)
 SHADER_LISTS = {'botw160': '../botw/assets/shader_list.tsv', 'botw190': '../botw/assets/shader_list.tsv',
                 'dkb': '../dkb/assets/shader_list.tsv', 'pkp': '../pokopia/assets/shader_list.tsv',
-                'tk2': '../totk2/assets/shader_list.tsv', 'bw2': '../botw2/assets/shader_list.tsv'}
+                'tk2': '../totk2/assets/shader_list.tsv', 'bw2': '../botw2/assets/shader_list.tsv',
+                'splr': '../splr/assets/shader_list.tsv'}
 
 
 def make_game_data(tree, version, logs, env):
@@ -2062,15 +2127,20 @@ def keep_game_data(new, old, *, verify=app_seal_valid, _moves=None):
         with _AppMoves() as moves:
             return keep_game_data(new, old, verify=verify, _moves=moves)
     image = 'Contents/Resources/romfs.bin'
-    swapped, start = [], len(_moves.done)
+    swapped, start, why = [], len(_moves.done), {}   # why: a bundle that stayed, and the reason (report 663 had none)
     helpers = new / 'Contents/Helpers'
     for bundle in sorted([*helpers.glob('GameData-*.bundle'), *helpers.glob('ShaderData-*.bundle'), *helpers.glob('Pipelines-*.bundle')]):
         # ShaderData (shader_bundle) the same way: 117,000 files moved instead of cloned, sealed and deleted (2026-11-03);
         # in update_runtime.py's new app it is only its signature (Info.plist, _CodeSignature), what the app's seal records.
         # Pipelines: Ocarina of Time's pipeline archive (games/oot/build.py pipeline_bundle, 6.8 GB), the same way (2026-11-16)
         before = old / 'Contents/Helpers' / bundle.name
-        if not all((before / rel).is_file() and (before / rel).read_bytes() == (bundle / rel).read_bytes()
-                   for rel in ('Contents/_CodeSignature/CodeResources', 'Contents/Info.plist')):
+        if not before.is_dir():
+            why[bundle.name] = 'the installed app has no such bundle'
+            continue
+        differs = [rel for rel in ('Contents/_CodeSignature/CodeResources', 'Contents/Info.plist')
+                   if not (before / rel).is_file() or (before / rel).read_bytes() != (bundle / rel).read_bytes()]
+        if differs:
+            why[bundle.name] = f'the installed app\'s copy is not the one this build signed ({", ".join(differs)} differs)'
             continue
         if bundle.name.startswith('GameData-'):
             if not (before / image).is_file() or (before / image).stat().st_size != (bundle / image).stat().st_size:
@@ -2082,17 +2152,19 @@ def keep_game_data(new, old, *, verify=app_seal_valid, _moves=None):
         _moves.move(bundle, fresh)
         try:
             _moves.move(before, bundle)
-        except OSError:
+        except OSError as e:
             _moves.restore(checkpoint)
+            why[bundle.name] = f'moving it failed: {e}'
             continue
         swapped.append((bundle, fresh))
     if swapped and not verify(new):   # one check of the seal for every bundle moved (16 s each)
         _moves.restore(start)
+        why.update((bundle.name, 'the new app\'s seal did not verify with it') for bundle, _ in swapped)
         swapped = []
     _moves.discard.extend(fresh for _, fresh in swapped)
     for bundle in [*helpers.glob('ShaderData-*.bundle'), *helpers.glob('Pipelines-*.bundle')]:   # a signature-only bundle must have been replaced
         if not (bundle / 'Contents/Resources').is_dir():
-            raise BuildError(f'{bundle.name}: the installed app\'s {"pipeline archive" if bundle.name.startswith("Pipelines-") else "shader data"} could not be moved into the new app; the installed app is unchanged')
+            raise BuildError(f'{bundle.name}: the installed app\'s {"pipeline archive" if bundle.name.startswith("Pipelines-") else "shader data"} could not be moved into the new app ({why.get(bundle.name, "no reason recorded")}); the installed app is unchanged')
     return any(bundle.name.startswith('GameData-') for bundle, _ in swapped)
 
 
@@ -2749,6 +2821,9 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
         (res / f'extracted/{version}/native-4k').write_text('3840x2160\n')   # game_patches_botw.c native_4k_app
     if botw_5k:
         (res / f'extracted/{version}/native-5k').write_text('5120x2880\n')
+    if version == 'bw2' and native_5k_enabled('macos', version, native_5k):   # bw2_canvas.h: 4K always, 5K with this mark
+        for name, size in (('native-4k', '3840x2160'), ('native-5k', '5120x2880')):   # both, as an update leaves them
+            (res / f'extracted/{version}' / name).write_text(size + '\n')
     place_seed(tree, tmp, res, version, logs, game=game, bundle_id=bundle_id)
     # after the checks above: signing it is slow
     place_game_data(tree, res, version)
@@ -2979,7 +3054,9 @@ def step_warm_metal(tree, out, logs):
     tool = build / 'warm-metal-cache'   # next to the game binary: Metal matches the length of the program's folder path
     tool.unlink(missing_ok=True)        # left by an interrupted build
     sources = sorted(seed.glob('*_b.metal'))
-    if sources and all((build / 'shader-libs' / f'{sha256(src)}.metallib').is_file() for src in sources):
+    if not sources:
+        return
+    if all((build / 'shader-libs' / f'{sha256(src)}.metallib').is_file() for src in sources):
         say('4/4 app: the startup shaders are compiled into the app (step_shader_libs), so Metal\'s cache needs no warming')
         return
     users = metal_cache_users()
@@ -3128,6 +3205,7 @@ def step_code_ns2(tree, dump, g, env, logs, app=None, mod=None):
                 *ns2_source_args(dump), '--adopted-image', source, '--sha256', digest, '--romfs-output', image.parent]):
         say(f'1/4 code: importing the dump (its code and the {expected["romfs"]["size"] / 2**30:.1f} GB of game data; a few minutes)'
             + ('' if romfs_mismatch(romfs, expected) is None else f': {romfs_mismatch(romfs, expected)}'))
+        shutil.rmtree(exefs, ignore_errors=True)   # of an import that was stopped after its code: import_dump.py would refuse
         run([py, 'scripts/import_dump.py', dump, '--output', tree / f'extracted/{v}', '--update', g['update'],
              *ns2_source_args(dump)], logs / f'import_dump-{v}.log', cwd=tree)
     for n, h in expected['exefs_sha256'].items():
@@ -3299,8 +3377,8 @@ def main_ns2(args, dump):
         raise BuildError(f'{dump}: not a supported Switch 2 dump (title {title or "unknown"}); supported: '
                          + ', '.join(f'{APPS[x["version"]][0]} ({t}, update {x["update"]})' for t, x in NS2.items()))
     if dump.is_dir() and not ns2_holds_update(dump, g['update']):
-        raise BuildError(f'{dump}: needs updates/{g["update"]} ({VERSIONS[g["version"]]["display_version"]}); this dump has '
-                         + ', '.join(p.name for p in sorted((dump / 'updates').glob('*'))) if (dump / 'updates').is_dir() else 'no updates/')
+        held = ', '.join(p.name for p in sorted((dump / 'updates').glob('*'))) or 'no updates/'
+        raise BuildError(f'{dump}: needs updates/{g["update"]} ({VERSIONS[g["version"]]["display_version"]}); this dump has {held}')
     v = g['version']; app_name, bundle_id, executable = APPS[v]
     out = args.out.expanduser().resolve() if args.out else dump.parent / f'{app_name}.app'
     work, why = (args.work.expanduser().resolve(), 'given with --work') if args.work else default_work(out, v)
@@ -3328,7 +3406,7 @@ def main_ns2(args, dump):
             sizes += ('5120x2880',)
         say('native 5K: ' + ('on (a 5120x2880 canvas)' if '5120x2880' in sizes else 'off')
             + (' (automatic with 32 GB or more; --native-5k / --no-native-5k decide)' if args.native_5k is None else ''))
-    elif args.native_5k:
+    elif args.native_5k and v != 'bw2':   # Breath of the Wild NS2's heaps are in its code: step_app leaves a mark
         raise BuildError(f'--native-5k is not available for {app_name}')
     for size in sizes:
         run([py, 'scripts/make_output_res_overlay.py', size, '--version', v],
@@ -3370,8 +3448,8 @@ def main_ns2(args, dump):
         say(f'done in {(time.time() - t0) / 60:.0f} min: {out}; unsigned, install with ios/tools/install_device.py')
         return
     step_shader_libs(tree, logs, version=v)
-    step_app(tree, out, logs, version=v, game=v, game_data=args.mac_game_data or 'app')
-    run([LSREGISTER, '-f', out], logs / 'register-app.log')
+    step_app(tree, out, logs, version=v, game=v, game_data=args.mac_game_data or 'app', native_5k=args.native_5k if v == 'bw2' else None)
+    register_app(out, logs)
     say('4/4 app: macOS checks the app once (seconds when this app folder was checked before, a few minutes for a new one)')
     t1 = time.time()
     r = subprocess.run([out / f'Contents/MacOS/{executable}', '--check'], capture_output=True, text=True, timeout=1800)
@@ -3734,7 +3812,7 @@ def parse_args(argv):
                          'reserves its swapchain and texture heaps for 4K (about 1.4 GiB more memory, whatever is shown). '
                          'On by default on a Mac with 16 GB of memory or more; --no-native-4k turns it off')
     ap.add_argument('--native-5k', action=argparse.BooleanOptionalAction, default=None,
-                    help='Mac, Tears of the Kingdom 1.4.3 (and its Nintendo Switch 2 Edition) and Breath of the Wild 1.6.0 / 1.9.0: include native 5120x2880 canvas, UI and scene, plus the 4K modes; '
+                    help='Mac, Tears of the Kingdom 1.4.3 (and its Nintendo Switch 2 Edition) and Breath of the Wild 1.6.0 / 1.9.0 (and its Nintendo Switch 2 Edition): include native 5120x2880 canvas, UI and scene, plus the 4K modes; '
                          'on by default with 32 GB of memory or more. --no-native-5k leaves it out. '
                          'Reserves the larger game heaps at every start, whatever resolution is selected')
     ap.add_argument('--vr', action='store_true',
@@ -3782,8 +3860,9 @@ def check_nup(source):
                          f'{nup_title.version_name(nup_title.OOT_VERSION)}, Donkey Kong Bananza 3.2.0 '
                          f'(v{nup_title.BANANZA_VERSION}), Fire Emblem: Fortune\'s Weave 1.1.1 '
                          f'(v{nup_title.FEFW_VERSION}), Tears of the Kingdom, Nintendo Switch 2 Edition 1.4.3 '
-                         f'(v{nup_title.TOTK2_VERSION}) and Breath of the Wild, Nintendo Switch 2 Edition 1.9.0 '
-                         f'(v{nup_title.BOTW2_VERSION}) are built from a .nup')
+                         f'(v{nup_title.TOTK2_VERSION}), Breath of the Wild, Nintendo Switch 2 Edition 1.9.0 '
+                         f'(v{nup_title.BOTW2_VERSION}) and Splatoon Raiders 1.1.0 '
+                         f'(v{nup_title.SPLR_VERSION}) are built from a .nup')
     return title
 
 
@@ -3942,7 +4021,7 @@ def main(argv):
             return
         step_app(tree, out, logs, version=version, game='botw', game_data=args.mac_game_data, game_data_folder=game_data_folder,
                  native_4k=native_4k, native_5k=native_5k if args.native_5k is not None else (False if args.native_4k is False else None))
-        run([LSREGISTER, '-f', out], logs / 'register-app.log')
+        register_app(out, logs)
         say('4/4 app: macOS checks the app once (seconds when this app folder was checked before, a few minutes for a new one)')
         t1 = time.time()
         r = subprocess.run([out / f'Contents/MacOS/{APPS["botw"][2]}', '--check'], capture_output=True, text=True, timeout=1800)
@@ -4036,7 +4115,7 @@ def main(argv):
                  native_5k=False if args.native_4k is False else args.native_5k)
     # Refresh an existing app's version, executable and signing identity before
     # the next Finder launch; the desktop alias keeps pointing to this bundle.
-    if args.platform=='macos': run([LSREGISTER, '-f', out], logs / 'register-app.log')
+    if args.platform=='macos': register_app(out, logs)
     # macOS scans a new app the first time it runs (minutes for 16 GB, with nothing on screen): run it once here, in its
     # check-only mode, so the player's first start is immediate.
     if args.platform=='macos':

@@ -368,6 +368,19 @@
      "evidence": "git log -- games/xcx/prebuilt/macos-arm64/totk_xlate"
     }
    ]
+  },
+  "games/splr/prebuilt/macos-arm64/totk_xlate": {
+   "code_sha256": "c32b51312be018e9cff8d81865fe632df4d16126e3426c3c7e9a7ab0038da28e",
+   "history": [
+    {
+     "code_sha256": "c32b51312be018e9cff8d81865fe632df4d16126e3426c3c7e9a7ab0038da28e",
+     "date": "2026-12-19",
+     "commit": "feat: port Splatoon Raiders to Apple silicon",
+     "why": "Preserve texture types across sample, LOD and size queries. Reduce MUFU.SIN and COS turns before conversion to radians.",
+     "necessary": "The shared service can bind a queried texture using the wrong shape and lose the fractional turn at large angles. A separate recipe keeps existing games and their caches unchanged.",
+     "evidence": "games/splr/prebuilt/macos-arm64/totk_xlate.patches, patches 0022 and 0023, tests/test_translator_recipes.py and games/splr/README.md. Rebuilt by us from the repository source with the same recipe (publish_native.sh, .NET SDK 10.0.401); 4,000 NS2 shader requests of Tears of the Kingdom (Switch 2) translated by the contributor build and ours gave 15,996 output files, all byte for byte equal (replay_ns2.py compare), and the Switch 1 translator as a control gave 3,262 differences."
+    }
+   ]
   }
  }
 }

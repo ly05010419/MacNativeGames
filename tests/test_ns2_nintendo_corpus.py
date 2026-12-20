@@ -187,7 +187,9 @@ class ShaderFiles(unittest.TestCase):
                  'Layout/Boot.Nin_Ounce_NVN2.blarc.zs', 'Shader/material.Product.140.product.Nin_Ounce_NVN2.bfsha.zs',
                  'UI/ScreenParam/Title.engine__UIScreenParam.bgyml', 'Font/Font.Nin_Ounce_NVN2.bfarc.zs',
                  'Env/GameScene.Nin_Ounce_NVN2.genvb.zs']
-        self.assertEqual(corpus.nintendo_files(self.FakeSource(names)),
+        # Its RomFS has the file that marks Breath of the Wild NS2's upgrade pack as well (PR #2585: the full build of Launcher
+        # 1.2.7 took it for that pack and stopped with no shader file found).
+        self.assertEqual(corpus.nintendo_files(self.FakeSource([*names, corpus.UPGRADE_PACK])),
                          ['Layout/Boot.Nin_Ounce_NVN2.blarc.zs', 'Shader/material.Product.140.product.Nin_Ounce_NVN2.bfsha.zs',
                           'UI/LayoutArchive/Common.Product.140.Nin_Ounce_NVN2.blarc.zs',
                           'UI/LayoutArchive/Title.Product.140.Nin_Ounce_NVN2.blarc.zs'])

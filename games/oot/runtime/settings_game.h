@@ -1,3 +1,6 @@
+#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#include "switch2_pro.h"
+#endif
 /* Ocarina of Time's part of the settings panel (shared/runtime/settings_panel.h reads it, SETTINGS_GAME_PART 1 and 2).
    Its rows are those of the Tears of the Kingdom runtime it was made from, as they were then (no GPU keep-alive switch,
    edge smoothing a plain switch), with the branches of the other games left out; and its own (the GAME_OOT blocks): the
@@ -15,7 +18,8 @@
 #define SETTINGS_HAS_SHOTS 1
 #define SETTINGS_HAS_VR 1
 #if !TARGET_OS_IPHONE
-#define SETTINGS_HAS_OCARINA 1   /* the 陶笛 page: the songs played into the game's microphone (user 2026-11-20) */
+#define SETTINGS_HAS_OCARINA 1   /* the 陶笛 page: microphone songs and DualSense touchpad */
+#include "oot_touchpad.h"
 #define SETTINGS_HAS_MODELS 1    /* the 模型选择 page: be a character of OoT Character Select, swapped at once (2026-12-04) */
 #define SETTINGS_HAS_TRAVEL 1    /* the 瞬移 page: warp to any of 214 spots, the game's own warp (2026-12-08, warp_page.h, oot_warp.h) */
 #endif
@@ -159,6 +163,7 @@ static void settings_restore_begin(void) {
  else if(!getenv("TOTK_MFX"))nvn_fps_lock_set(30);   /* no frame mode saved: locked at 30 (user 2026-11-10: "游戏 默认 锁30 启动"); the panel's "off" is saved as a choice and stays off */
 #endif
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
+ runtime_oot_touchpad_set(!settings_read_int("ocarina-touchpad.txt",&v)||v!=0);
  {extern void runtime_operation_mode_choose(int,int);if(!getenv("TOTK_OPERATION_MODE")&&!(settings_read_int("graphics-profile.txt",&v)&&v==0))runtime_operation_mode_choose(0,0);}   /* no choice saved: the handheld quality profile (user 2026-11-10, after comparing in the panel) */   /* the handheld quality profile, before the guest starts */
  {int c=settings_oot_canvas_saved();   /* no choice saved: 1, 720p native (user 2026-11-10: "默认 用 掌机， 跳过 收尾网络 720原生"; it was 2, 1080p from 720p, since 2026-11-09); 9: no longer listed */
  settingsOotCanvas=c;
@@ -557,34 +562,73 @@ static TOTKSettingRow *settings_botw_fov_row(void);      /* below: Breath of the
    stop at the question. The game's own "Ocarina Mic Input" option is the other half. */
 static int settings_oot_mic_on(void){int v;return settings_read_int("microphone.txt",&v)&&v==1;}
 #include "audio_input.h"
-/* The 陶笛 page (user 2026-11-20: "这几首歌放在 设置里 我点击 就播放 新开 tab 叫做 陶笛"): the songs of the first part of
-   the game, played into the game's microphone at the ocarina's own pitches (A D4, C-down F4, C-right A4, C-left B4, C-up
-   D5), 0.45 s a note, while the game listens (the ocarina out, its Ocarina Mic Input on, the microphone switch on at the
-   start); the first row says which of those is missing. */
-typedef struct { const char *zh, *en, *keys; double hz[6]; } OotSong;
-static const OotSong oot_songs[] = {
- {"塞尔达摇篮曲","Zelda's Lullaby","← ↑ → ← ↑ →",{493.88,587.33,440.0,493.88,587.33,440.0}},
- {"艾波娜之歌","Epona's Song","↑ ← → ↑ ← →",{587.33,493.88,440.0,587.33,493.88,440.0}},
- {"萨里亚之歌","Saria's Song","↓ → ← ↓ → ←",{349.23,440.0,493.88,349.23,440.0,493.88}},
- {"太阳之歌","Sun's Song","→ ↓ ↑ → ↓ ↑",{440.0,349.23,587.33,440.0,349.23,587.33}},
- {"时之歌","Song of Time","→ A ↓ → A ↓",{440.0,293.66,349.23,440.0,293.66,349.23}},
- {"暴风雨之歌","Song of Storms","A ↓ ↑ A ↓ ↑",{293.66,349.23,587.33,293.66,349.23,587.33}},
-};
+#include "oot_touchpad_guide.h"
 static TOTKSettingRow *settings_oot_mic_row(void);   /* below */
+
+@interface OotTouchpadRow : TOTKSettingRow
+@end
+@implementation OotTouchpadRow
+-(void)refresh{[(OotTouchpadMap *)self.control showTouch:runtime_oot_touchpad_preview()];}
+@end
+static void settings_ocarina_tick(NSArray<TOTKSettingRow *> *rows){
+ /* A released finger (zone 0) still has a pad. Rebuild only on a connection
+    change, so the page height and controller navigation follow the visible rows. */
+ RuntimeOotTouchpadPreview touch=runtime_oot_touchpad_preview();
+ OotTouchpadMap *map=nil;
+ for(TOTKSettingRow *r in rows)if([r isKindOfClass:OotTouchpadRow.class]){map=(OotTouchpadMap *)r.control;break;}
+ if((map!=nil)!=(touch.zone>=0)){settings_rebuild();return;}
+ [map showTouch:touch];
+}
+
+/* Use the space between the short song names and Play for the fingerings. */
+@interface OotSongRow : TOTKSettingRow
+@property(nonatomic) const OotSong *song;
+@end
+@implementation OotSongRow
+-(void)refresh{
+ if(!self.textLabel||self.textLabel.hidden)return;
+ self.textLabel.hidden=YES;
+ NSView *band=self.control.superview;
+ NSRect frame=NSMakeRect(142,0,NSMinX(self.control.frame)-150,NSHeight(band.bounds));
+ OotFingeringView *guide=[[OotFingeringView alloc] initWithFrame:frame];
+ guide.song=self.song;guide.toolTip=self.textLabel.stringValue;
+ [guide setAccessibilityElement:YES];guide.accessibilityRole=NSAccessibilityStaticTextRole;guide.accessibilityLabel=guide.toolTip;
+ [band addSubview:guide];
+}
+@end
+
 static void settings_oot_ocarina_rows(NSMutableArray<TOTKSettingRow *> *rows) {
  [rows addObject:settings_oot_mic_row()];   /* the microphone switch heads the page (user 2026-11-20: "放在 陶笛tab里") */
+ BOOL touchpad=runtime_oot_touchpad_preview().zone>=0;
+ if(touchpad){
+  [rows addObject:settings_row(settings_text("DualSense 触控板吹陶笛（无需麦克风）","DualSense touchpad ocarina (no mic needed)"),nil,nil,
+   ^int{return runtime_oot_touchpad_enabled();},
+   ^(int v){runtime_oot_touchpad_set(v);settings_save_int("ocarina-touchpad.txt",v,"touchpad ocarina");})];
+  OotTouchpadRow *map=[OotTouchpadRow new];map.extraRows=3;
+  map.control=[[OotTouchpadMap alloc] initWithFrame:NSZeroRect];
+  [rows addObject:map];
+ }
  TOTKSettingRow *state=[TOTKSettingRow new];state.title=@"";state.fullWidthText=YES;
  state.text=^NSString *{
-  if(!dm_audio_input_available())return settings_text("麦克风没开：打开上面的“麦克风吹陶笛”，再重开游戏","The microphone is off: turn on the switch above, then start the game again");
+  if(!dm_audio_input_available())return touchpad
+   ?settings_text("跟着颜色轻触，每组三个音吹两遍。自动播放需开启麦克风并重启游戏。","Play each group twice. For autoplay, enable the microphone and restart.")
+   :settings_text("麦克风没开：打开上面的“麦克风吹陶笛”，再重开游戏","The microphone is off: turn on the switch above, then start the game again");
   if(dm_audio_input_playing())return settings_text("正在播放…","Playing…");
   if(!dm_audio_input_listening())return settings_text("游戏没在听：拿出陶笛（游戏选项里也要开 Ocarina Mic Input）","The game is not listening: take out the ocarina (with the game's Ocarina Mic Input on)");
   return settings_text("游戏在听：点“播放”把曲子吹给它","The game is listening: press Play");};
  [rows addObject:state];
  for(NSUInteger i=0;i<sizeof oot_songs/sizeof *oot_songs;i++){
   const OotSong *song=&oot_songs[i];
-  TOTKSettingRow *r=[TOTKSettingRow new];r.title=@(TOTK_UI(song->zh,song->en));
-  r.text=^NSString *{return @(song->keys);};r.buttonTitle=settings_text("播放","Play");
-  r.buttonAction=^{dm_audio_input_play_notes(song->hz,6,0.45,0.1);settings_refresh_all();};
+  TOTKSettingRow *r;
+  if(touchpad){OotSongRow *row=[OotSongRow new];row.song=song;r=row;}
+  else r=[TOTKSettingRow new];
+  r.title=@(TOTK_UI(song->zh,song->en));
+  NSString *guide=touchpad?oot_fingering(song):oot_score(song);
+  r.text=^NSString *{return guide;};r.buttonTitle=settings_text("播放","Play");
+  r.buttonAction=^{
+   double hz[6];for(int j=0;j<6;j++)hz[j]=oot_notes[song->phrase[j%3]].hz;
+   dm_audio_input_play_notes(hz,6,0.45,0.1);settings_refresh_all();
+  };
   [rows addObject:r];
  }
 }
@@ -783,6 +827,16 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   @[settings_text("自动","Auto"),@"Xbox",@"PlayStation",@"Switch",settings_text("关闭（游戏原图标）","Off (the game's icons)")],
   @[@(PROMPT_AUTO),@(PROMPT_XBOX),@(PROMPT_PLAYSTATION),@(PROMPT_SWITCH),@(PROMPT_STYLE_OFF)],
   ^int{return runtime_prompt_style();},^(int v){runtime_prompt_style_set(v);})];
+#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+ NSString *sw2=settings_text("Switch 2 Pro \u624b\u67c4\uff08\u91cd\u542f\u751f\u6548\uff09","Switch 2 Pro Controller (next launch)");
+ if(getenv("DM_SW2"))[rows addObject:settings_fixed(sw2,settings_on_off(switch2_pro_enabled()))];
+ else [rows addObject:settings_row(sw2,nil,nil,^int{return switch2_pro_enabled();},
+    ^(int v){settings_save_int("switch2-pro.txt",!!v,"Switch 2 Pro Controller");})];
+ if(switch2_pro_connected()){
+  unsigned iv=switch2_pro_interval_ms();
+  [rows addObject:settings_fixed(@"Switch 2 Pro",iv?[NSString stringWithFormat:@"%u ms / %.1f Hz",iv,1000.0/iv]:settings_text("\u5df2\u8fde\u63a5","Connected"))];
+ }
+#endif
  [rows addObject:settings_row(settings_text("后台手柄输入","Controller input in background"),nil,nil,
   ^int{return runtime_gamepad_background_enabled();},^(int v){runtime_gamepad_background_set(v);})];
  NSString *bow=settings_text("DualSense 拉弓扳机（R2）","DualSense bow trigger (R2)");

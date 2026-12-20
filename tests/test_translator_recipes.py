@@ -111,7 +111,7 @@ class GameTranslator(unittest.TestCase):
             self.assertEqual(build_app.game_translator(build_app.GAME, g['version']), want, g['version'])
         for version in ('v143', 'botw160', None):
             self.assertEqual(build_app.game_translator(build_app.GAME, version), SHARED / 'totk_xlate')
-        self.assertEqual({g['version'] for g in build_app.NS2.values() if g.get('own_translator')}, {'tk2', 'dkb', 'bw2'})
+        self.assertEqual({g['version'] for g in build_app.NS2.values() if g.get('own_translator')}, {'tk2', 'dkb', 'bw2', 'splr'})
 
     def test_a_work_folder_copy(self):
         """In a work folder the game's folder is next to the games/totk copy (build_app.prepare_work)."""
@@ -170,9 +170,22 @@ class SeedOfAnotherTranslator(unittest.TestCase):
                     with self.assertRaisesRegex(build_app.BuildError, 'translated by translator.*Pass --seed'):
                         update_runtime.check_seed_chain(res, chain)
                     self.assertTrue(update_runtime.check_seed_chain(res, chain, remake=True))
-                res = self.seed(Path(tmp), chain=chain, version=v, shader_key_rule=rule, translator_code_sha256=code)
+                res = self.seed(Path(tmp), chain=chain, version=v, shader_key_rule=rule,
+                                translator_code_sha256=code, nvn_depth_mode=g['depth_mode'])
                 self.assertFalse(update_runtime.check_seed_chain(res, chain, remake=True))
                 update_runtime.check_seed_chain(res, chain)
+
+    def test_splr_rebuilds_a_seed_with_the_wrong_or_unknown_depth_mode(self):
+        chain = update_runtime.runtime_chain()
+        with tempfile.TemporaryDirectory() as tmp:
+            for depth in ('zero', None):
+                with self.subTest(depth=depth):
+                    res = self.seed(Path(tmp), chain=chain, version='splr', shader_key_rule=update_runtime.runtime_key_rule(),
+                                    translator_code_sha256=build_app.game_translator_code('splr'),
+                                    **({'nvn_depth_mode': depth} if depth else {}))
+                    self.assertTrue(update_runtime.check_seed_chain(res, chain, remake=True))
+                    with self.assertRaisesRegex(build_app.BuildError, 'NVN depth mode.*--seed'):
+                        update_runtime.check_seed_chain(res, chain)
 
     def test_the_new_translators_make_tk2_and_dkb_seeds_again_only(self):
         """The seeds made before the games had their own translator (games/totk's, recorded in the ledger) are made again

@@ -9,7 +9,7 @@ Looking for an earlier port? See [docs/install.md](../../docs/install.md).
 
 This folder started as a copy of `games/xc3` (Xenoblade Chronicles 3). It keeps its own copies of everything it builds and runs with. Nothing here reads another game's folder. [third_party/COPIES.md](third_party/COPIES.md) says where each copy came from, and [CHANGELOG.md](CHANGELOG.md) what was found on the way.
 
-You must own the game: use your own NSPs and the `prod.keys` and system firmware dumped from your own Switch. Nothing from the game is in this repository. `PSV_build/` (the work folder) and `mods/` are ignored by git.
+You must own the game: use your own NSPs and your keys file and system firmware. Nothing from the game is in this repository. `PSV_build/` (the work folder) and `mods/` are ignored by git.
 
 ## Start here
 
@@ -17,7 +17,7 @@ You must own the game: use your own NSPs and the `prod.keys` and system firmware
 |---|---|
 | Check what is missing | `make doctor` |
 | Build and run the game | [Build and run](#build-and-run) |
-| Build the app in one command (what MNG Launcher runs) | `python3 build.py <base.nsp> -k prod.keys --update <4.0.0.nsp> --firmware <NCA folder> --work <folder> -o <app>` |
+| Build the app in one command (what MNG Launcher runs) | `python3 build.py <base.nsp> -k my-keys --update <4.0.0.nsp> --firmware <NCA folder> --work <folder> -o <app>` |
 | See what works | [Status](#status-1-november-2026) |
 | Run it without pressing through the intro | [Test runs](#test-runs) |
 | A part is missing or crashes | [Known gaps](#known-gaps) |
@@ -49,7 +49,7 @@ Tested on one Mac: Apple M3 Pro, macOS 27, game version 4.0.0 (base NSP 1.0.0 pl
 ## Inputs
 
 - Base game 1.0.0: `01008F6008C5E000` (NSP, v0). Update 4.0.0: `01008F6008C5E800` (NSP, v786432). The scripts tell the version by content, never by the file name.
-- Your own `prod.keys` (key generation 0x11 or newer for the update).
+- Your own keys file (key generation 0x11 or newer for the update).
 - The system shared fonts from your own firmware. The game loads them. Without them it stops with a message.
 
 ## Build and run
@@ -63,7 +63,7 @@ From `games/pokesv`:
 
 1. `make doctor` lists what is missing and the target that makes it. Run it again after each step when in doubt.
 2. `make venv` makes `PSV_build/venv` (Python 3.14 with `requirements-dev.txt`). Every target uses it once it exists.
-3. `make extract BASE=<base>.nsp UPDATE=<update 4.0.0>.nsp KEYS=prod.keys FIRMWARE=<firmware NCA folder>`
+3. `make extract BASE=<base>.nsp UPDATE=<update 4.0.0>.nsp KEYS=my-keys FIRMWARE=<firmware NCA folder>`
 4. `make rewrite verify prepare`. The rewrite takes about 1.5 minutes, the check another 1.5. **`make verify` must end with 0 failures and 0 divergent sites on all three modules.**
 5. `make -j runtime shader-tools`, then `make boot`.
 

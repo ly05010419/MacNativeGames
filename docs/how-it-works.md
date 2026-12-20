@@ -149,7 +149,7 @@ is also `read()` is refused. The original game's 1.2.1 report found the squares 
 
 1. Detect XCI (HFS0 secure partition) or NSP (PFS0) by its header. Read the base Program NCA in place, extract ExeFS,
    then rewrite and check the three modules against the verified 1.0.0 hashes. NSP common tickets supply encrypted
-   title keys in memory; `prod.keys` supplies the matching titlekek. Rights-free NCAs use their key area, as before.
+   title keys in memory; keys file supplies the matching titlekek. Rights-free NCAs use their key area, as before.
    The importer follows nxnative's container/common-ticket approach without its iOS packaging or .NET dependency.
 2. The RomFS (17 GB) decrypted and verified through all six IVFC levels. The shared fonts come from the XCI's
    system update partition, `--firmware` (an unpacked firmware NCA directory), or `--shared-fonts` (six extracted

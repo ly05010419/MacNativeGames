@@ -6,7 +6,7 @@ of time and runs directly on the Mac's CPU: no interpreter, no JIT, no CPU emula
 small native host, and the Switch's NVN graphics are rebuilt on Metal 4, with the game's GPU shaders translated to Metal.
 
 **No game content is in this repository, and none will ever be.** You need a legal dump of your own cartridge and its
-update, and keys from your own Switch. We do not help anyone obtain keys or game files.
+update, and your own keys file. We do not help anyone obtain keys or game files.
 
 This folder carries its own copy of everything it builds and runs with (runtime, graphics layer, rewriter, shader
 translator, scripts); nothing outside `games/ssbu` is read. How the port was done and what was found on the way:
@@ -49,7 +49,7 @@ fighters, stages and modes are the 13.0.2 ones (the same 98 NRO modules), and so
 ## Build
 
 **MNG Launcher** builds it too (since 2026-12-01): drop the base game, the 13.0.2 or 13.0.5 update, any add-ons you own,
-`prod.keys` and, for an NSP, a firmware or shared-fonts folder. It runs `games/ssbu/build.py`, which runs
+keys file and, for an NSP, a firmware or shared-fonts folder. It runs `games/ssbu/build.py`, which runs
 `scripts/build_ssbu.py` with the Launcher's work folder and app (the add-on files linked into `<work>/dlc-input`, the one
 folder `--dlc` takes); the app records the work folder (`MNGWorkFolder`), so a rebuild reuses it, and is signed with its
 bundle ID as its designated requirement.
@@ -60,7 +60,7 @@ opus, libvpx, libvorbis and libogg come with the build (pinned sources, made onc
 
 ```sh
 cd games/ssbu
-python3.14 scripts/build_ssbu.py --game "<your card image>.xci" --update "<your 13.0.2 or 13.0.5 update>.nsp" --keys "<your prod.keys>"
+python3.14 scripts/build_ssbu.py --game "<your card image>.xci" --update "<your 13.0.2 or 13.0.5 update>.nsp" --keys "<your my-keys>"
 ```
 
 - The game file is the 1.0.0 card image (`01006A800016E000`, XCI); a base NSP works with `--firmware <unpacked firmware

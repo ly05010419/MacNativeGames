@@ -4,7 +4,7 @@ Fire Emblem: Fortune's Weave for Nintendo Switch 2 (title `04007EF01F8AE000`, ve
 
 ## Building
 
-Via **MNG Launcher**: drop your `1.1.1` (`v131072`) `.nup` package (or Switch 2 dump folder with `updates/131072/`) onto the Fire Emblem: Fortune's Weave card. No `prod.keys` are needed; open-source Noto fonts are prepared automatically when no `shared-fonts` folder is supplied. Full Xcode with the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`) is required to compile the game's Metal shader libraries.
+Via **MNG Launcher**: drop your `1.1.1` (`v131072`) `.nup` package (or Switch 2 dump folder with `updates/131072/`) onto the Fire Emblem: Fortune's Weave card. No keys file are needed; open-source Noto fonts are prepared automatically when no `shared-fonts` folder is supplied. Full Xcode with the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`) is required to compile the game's Metal shader libraries.
 
 From the command line:
 

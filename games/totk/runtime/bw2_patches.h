@@ -11,11 +11,14 @@
      Edition's own 60; above 60 they run faster still. Open.
    The Edition asks for the present interval in 87 places where 1.9.0 asks in 16: Nintendo's own adjustments for 60
    (interval 1). Of these only the arrows' gravity is added every frame and patched here; the rest stay as at 60.
+   And as 1.9.0's patch_output_res, the settings panel's resolution (bw2_canvas.h).
    The veneers sit in the rewriter's patch-area tail, as Tears of the Kingdom NS2's (tk2_patches.h). No iOS build. */
 #pragma once
 #include "game_patches.h"
 #include "runtime.h"
 #include <TargetConditionals.h>
+#include <pthread.h>
+#include <unistd.h>
 
 #if TARGET_OS_IPHONE
 #error "Breath of the Wild NS2 has no iOS build: its patches write code when the game starts"
@@ -29,11 +32,12 @@ enum {   /* the veneer block, in bytes from its start */
     BW2_ARROW = 64, BW2_ARROW_WORDS = 5,     /* patch_arrow_gravity */
     BW2_ANGLE = 96, BW2_ANGLE_WORDS = 14,    /* patch_platform_angle */
     BW2_EMIT = 160, BW2_EMIT_WORDS = 10,     /* patch_emit_wait */
-    BW2_VENEERS = 208,
+    BW2_POUCH = 208, BW2_POUCH_WORDS = 18,   /* bw2_patch_pouch */
+    BW2_VENEERS = 288,
 };
 _Static_assert(BW2_BLEND + BW2_BLEND_WORDS * 4 <= BW2_SOUND && BW2_SOUND + BW2_SOUND_WORDS * 4 <= BW2_ARROW &&
                BW2_ARROW + BW2_ARROW_WORDS * 4 <= BW2_ANGLE && BW2_ANGLE + BW2_ANGLE_WORDS * 4 <= BW2_EMIT &&
-               BW2_EMIT + BW2_EMIT_WORDS * 4 <= BW2_VENEERS, "bw2 veneers overlap");
+               BW2_EMIT + BW2_EMIT_WORDS * 4 <= BW2_POUCH && BW2_POUCH + BW2_POUCH_WORDS * 4 <= BW2_VENEERS, "bw2 veneers overlap");
 #define BW2_COUNT(a) ((unsigned)(sizeof(a) / sizeof *(a)))
 #define BW2_NOP 0xd503201fu
 
@@ -249,14 +253,96 @@ static void bw2_patch_emitters(Module *m, uint64_t page, uint64_t stub) {
     fprintf(stderr, "[totk] " EDITION_NAME ": particle emitters wait by real time (TOTK_EMIT_WAIT=0: as shipped)\n");
 }
 
+#include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* mfx_target_pack: 4K + MetalFX's fixed 5K output */
+#include "bw2_canvas.h"   /* the settings panel's resolution (bw2_patch_canvas) */
+
+/* The settings panel's picture ratio (botw_aspect.h), as 1.9.0's: the main camera singleton (made at main+0xdb6934, 1.9.0's
+   main+0x10ed664: the same 0x208-byte object with views at +0x28 and +0x118 and their projections at +0x10) and its
+   update main+0xdb6d6c, 1.9.0's main+0x10eda5c, whose 13 words from main+0xdb6df0 are 1.9.0's word for word. The UI's
+   draws: nvn_obj.h. */
+#define UW_CAMERA_SINGLETON 0x1f26c30
+#define UW_PERSPECTIVE_VTABLE 0x1dc3978
+#include "botw_aspect.h"
+enum { BW2_UW_WRITER = 0xdb6df0, BW2_PAGE_ASPECT = 40 };
+_Static_assert(BW2_PAGE_ASPECT >= BW2_PAGE_REQUEST + 8, "bw2 data page: the picture ratio overlaps the canvas's");
+static void botw_aspect_writer(Module *m) {
+    const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL, b = (uintptr_t)m->base;
+    const EditionWord words[] = {
+        {BW2_UW_WRITER +  0, 0xbd406e80, 0x39006276 /* strb w22, [x19, #0x18]   dirty */},
+        {BW2_UW_WRITER +  4, 0x39006276, 0x294da688 /* ldp w8, w9, [x20, #0x6c] near, far */},
+        {BW2_UW_WRITER +  8, 0xbd00aa60, 0x29152668 /* stp w8, w9, [x19, #0xa8] */},
+        {BW2_UW_WRITER + 12, 0xbd407280, 0x2d4806a0 /* ldp s0, s1, [x21, #0x40] the layer rectangle */},
+        {BW2_UW_WRITER + 16, 0x39006276, 0x2d470ea2 /* ldp s2, s3, [x21, #0x38] */},
+        {BW2_UW_WRITER + 20, 0xbd00ae60, 0x1e233821 /* fsub s1, s1, s3 */},
+        {BW2_UW_WRITER + 24, 0x2d4806a0, 0x1e223800 /* fsub s0, s0, s2 */},
+        {BW2_UW_WRITER + 28, 0x2d470ea2, 0x1e211800 /* fdiv s0, s0, s1          the game's ratio */},
+        {BW2_UW_WRITER + 32, 0x39006276, edition_adrp(8, b + BW2_UW_WRITER + 32, b + page)},
+        {BW2_UW_WRITER + 36, 0x1e233821, 0xbd400101 | (BW2_PAGE_ASPECT / 4) << 10 /* ldr s1, [x8, #40] ours, 0.0 = none */},
+        {BW2_UW_WRITER + 40, 0x1e223800, 0x1e202028 /* fcmp s1, #0.0 */},
+        {BW2_UW_WRITER + 44, 0x1e211800, 0x1e201c20 /* fcsel s0, s1, s0, ne */},
+        {BW2_UW_WRITER + 48, 0xbd00c260, 0xbd00c260 /* str s0, [x19, #0xc0]     the ratio */},
+    };
+    edition_check(m, words, BW2_COUNT(words), EDITION_NAME ": camera ratio code differs from verified 1.9.0");
+    edition_write(m, words, BW2_COUNT(words));
+    g_uw_word = (_Atomic uint32_t *)(void *)(m->base + page + BW2_PAGE_ASPECT);
+}
+
+/* The pouch's Link. 1.9.0 draws him into a picture the UI shows; the NS2 edition draws him over the menu's background as
+   a scene of the whole canvas, with a camera of his own (made at main+0x9e768c: 30 degrees, 16:9, its centre 0.295 of the
+   picture's width to the side), so the present stretched him. Every frame main+0x9ea920 writes that camera's centre and
+   ends in the angle's setter (s0 the angle, x0 the projection: ratio +0xb0, centre +0xb4 / +0xb8 in picture sizes). It
+   now also takes the picture's ratio, and the centre and the angle that put him where the menu's 16:9 is
+   (totk_ui_squeeze.h): wider than 16:9 the centre's x shrinks, below it the angle grows and the centre's y shrinks. The
+   angle is scaled where its tangent should be: 0.6% too large at 16:10. With no ratio picked all are the game's own. */
+static void bw2_patch_pouch(Module *m, uint64_t page, uint64_t stub) {
+    const uintptr_t b = (uintptr_t)m->base;
+    const uint32_t code[BW2_POUCH_WORDS] = {
+        edition_adrp(8, b + stub, b + page),
+        0xbd400101 | (BW2_PAGE_ASPECT / 4) << 10,   /* ldr s1, [x8, #40]: the ratio, 0.0 = none */
+        0x5291c729, 0x72a7fc69,   /* w9 = 16 / 9 */
+        0x1e270122,   /* fmov s2, w9 */
+        0x1e202028,   /* fcmp s1, #0.0 */
+        0x1e22cc21,   /* fcsel s1, s1, s2, gt */
+        0xbd00b001,   /* str s1, [x0, #0xb0] */
+        0x2d569003,   /* ldp s3, s4, [x0, #0xb4] */
+        0x1e2e1005,   /* fmov s5, #1.0 */
+        0x1e211842,   /* fdiv s2, s2, s1: 16:9 over the ratio */
+        0x1e257841,   /* fminnm s1, s2, s5 */
+        0x1e256842,   /* fmaxnm s2, s2, s5 */
+        0x1e210863,   /* fmul s3, s3, s1 */
+        0x1e221884,   /* fdiv s4, s4, s2 */
+        0x2d169003,   /* stp s3, s4, [x0, #0xb4] */
+        0x1e220800,   /* fmul s0, s0, s2 */
+        edition_branch(stub + 68, 0xb6d230),
+    };
+    const EditionWord words[] = {
+        {0x9e768c, 0x9406172e /* bl main+0xb6d344: near, far, angle, ratio */, 0x9406172e},
+        {0x9eac98, 0xa94a2269 /* ldp x9, x8, [x19, #0xa0] */, 0xa94a2269},
+        {0x9eac9c, 0xbd407920 /* ldr s0, [x9, #0x78] */, 0xbd407920},
+        {0x9eaca0, 0xbd00b500 /* str s0, [x8, #0xb4] */, 0xbd00b500},
+        {0x9eaca4, 0xbd407d20 /* ldr s0, [x9, #0x7c] */, 0xbd407d20},
+        {0x9eacac, 0x39002109 /* strb w9, [x8, #8]   dirty */, 0x39002109},
+        {0x9eacb0, 0xbd00b900 /* str s0, [x8, #0xb8] */, 0xbd00b900},
+        {0x9eacb4, 0xa94a0268 /* ldp x8, x0, [x19, #0xa0] */, 0xa94a0268},
+        {0x9eacbc, 0xbd407500 /* ldr s0, [x8, #0x74] */, 0xbd407500},
+        {0x9eacc8, 0x1406095a /* b main+0xb6d230     the angle */, edition_branch(0x9eacc8, stub)},
+    };
+    edition_check(m, words, BW2_COUNT(words), EDITION_NAME ": pouch camera code differs from verified 1.9.0");
+    edition_place(m, stub, code, sizeof code, EDITION_NAME ": pouch camera veneer space in use");
+    edition_write(m, words, BW2_COUNT(words));
+}
+
 static void bw2_patches(Module *m) {
+    const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
+    if (page + 0x4000 != m->size) runtime_fail(EDITION_NAME ": data page layout");
+    bw2_patch_canvas(m, page);
+    botw_aspect_install(m);
+    const uint64_t block = edition_veneer_block(m, BW2_VENEERS);
+    bw2_patch_pouch(m, page, block + BW2_POUCH);
     if (bw2_off("TOTK_REALTIME")) {   /* the others read the page the step fills */
         fprintf(stderr, "[totk] " EDITION_NAME " frame step as shipped (TOTK_REALTIME=0): one fixed step per frame\n");
         return;
     }
-    const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
-    if (page + 0x4000 != m->size) runtime_fail(EDITION_NAME ": frame-step data page layout");
-    const uint64_t block = edition_veneer_block(m, BW2_VENEERS);
     bw2_patch_realtime(m, page);
     bw2_patch_pad_repeat(m, page);
     bw2_patch_blend(m, block + BW2_BLEND);

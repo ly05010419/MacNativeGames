@@ -49,10 +49,10 @@ From this directory, with your own update NSP and existing Python environment:
 # 1d64a83450e025622f3468c28fc4164dad2c5ef6
 $PY scripts/build_hactool.py --source /absolute/local/hactool
 $PY scripts/extract_exefs.py /path/to/update-2.0.0.nsp --update \
-  --keys /path/to/prod.keys --title-id 0100453019AA8000 \
+  --keys /path/to/my-keys --title-id 0100453019AA8000 \
   --output "$WORK/extracted/v200/exefs"
 $PY scripts/extract_update_romfs.py /path/to/base-1.0.0.nsp \
-  /path/to/update-2.0.0.nsp --keys /path/to/prod.keys \
+  /path/to/update-2.0.0.nsp --keys /path/to/my-keys \
   --hactool /absolute/local/hactool/hactool --output "$WORK/extracted/v200/romfs"
 for m in sdk subsdk0 main; do
   DM_RULESET=native DM_PRIVATE_GATES=0 "$PY" third_party/d2r/patch_nso.py \
@@ -160,9 +160,9 @@ work directory on local APFS (`WORK` below), then:
 ```sh
 PY=/path/to/python
 WORK=/absolute/local/work
-$PY scripts/extract_exefs.py /path/to/base.nsp --keys /path/to/prod.keys \
+$PY scripts/extract_exefs.py /path/to/base.nsp --keys /path/to/my-keys \
   --title-id 0100453019AA8000 --output "$WORK/extracted/v100/exefs"
-$PY scripts/extract_romfs.py --keys /path/to/prod.keys \
+$PY scripts/extract_romfs.py --keys /path/to/my-keys \
   --manifest "$WORK/extracted/v100/extraction-manifest.json" \
   --output "$WORK/extracted/v100/romfs"
 for m in sdk subsdk0 main; do

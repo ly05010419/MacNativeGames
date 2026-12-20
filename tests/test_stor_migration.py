@@ -31,6 +31,31 @@ class MigrationDefault(unittest.TestCase):
         self.assertNotIn('if (!entry || !entry->tex || !entry->nser) continue;', text)
 
 
+
+class AliasDefaultPerGame(unittest.TestCase):
+    """The default of OOT_STOR_ALIAS by game, from the header's own #if block compiled with each game's macro:
+    Ocarina of Time 1 (f447609e), Tears of the Kingdom NS2 2 (2026-12-18: same-address layouts share a heap and keep
+    compression, reports 617-623), every other game 0."""
+    def default(self, *defines):
+        text = (NVN / 'nvn_stor_alias.h').read_text()
+        start = text.index('#if defined(GAME_OOT)')
+        block = text[start:text.index('#endif', start) + len('#endif')]
+        out = subprocess.run(['xcrun', 'clang', '-E', '-P', '-x', 'c', *defines, '-'], input=block + '\nSTOR_ALIAS_DEFAULT\n',
+                             capture_output=True, text=True, check=True).stdout
+        return out.split()[-1]
+
+    def test_by_game(self):
+        self.assertEqual(self.default('-DGAME_OOT=1'), '1')
+        self.assertEqual(self.default('-DGAME_TOTK2=1', '-DGAME_NS2=1'), '2')
+        for other in ((), ('-DGAME_BOTW2=1', '-DGAME_NS2=1'), ('-DGAME_POKOPIA=1', '-DGAME_NS2=1')):
+            with self.subTest(other=other):
+                self.assertEqual(self.default(*other), '0')
+
+    def test_tk2_graphics_are_built_with_its_macro(self):
+        make = (Path(__file__).resolve().parents[1] / 'games/totk/Makefile').read_text()
+        self.assertIn('$(GFX_FLAGS) -DGAME_TOTK2=1 -DGAME_NS2=1 -c "$<"', make)
+
+
 @unittest.skipUnless(all(os.environ.get(k) for k in
                          ('MNG_OOT_PROBE', 'MNG_OOT_GAME_DATA', 'MNG_OOT_REWRITTEN')),
                      'requires the built OOT Metal runtime and verified local data')

@@ -25,7 +25,7 @@ keys and saves are never committed (see `.gitignore`).
 Inputs: one 9.8 GB XCI (`异界锁链-v1.0.1-….xci`, card image) holding **base and update Program NCAs** —
 base `6db3410b….nca` 10.34 GB (title `01007300020FA000`, code 1.0.0, cnmt version 0) and update `31735cd4….nca`
 195.8 MB (base title ID retained, Meta `01007300020FA800`, cnmt version 65536 = **1.0.1**, the game's final version).
-`prod.keys` from the same Switch. A community cheat file for 1.0.1 sits next to the dump; its folder name is the
+your keys file. A community cheat file for 1.0.1 sits next to the dump; its folder name is the
 build ID prefix it was made for, which is how the build ID below is cross-checked.
 
 Findings, each read from the dump:
@@ -613,7 +613,7 @@ relocations. `make prepare`, `make patches` (60fps 14 rows + res-1920x1080 9 row
 `make runtime` all ran clean; the rebuilt binary booted the title at 1920x1080 with both patches applied and MetalFX
 output upscaling 1920x1080 -> 3010x1686 at 0.74 ms/frame.
 
-**The app** (`make app GAME=<card> KEYS=<prod.keys>` then `make install`) puts Astral Chain.app in /Applications with
+**The app** (`make app GAME=<card> KEYS=<keys file>` then `make install`) puts Astral Chain.app in /Applications with
 the game's own icon, running the game from `AC_build` (no data is copied). Three launcher fixes were needed to make it
 usable for a player:
 

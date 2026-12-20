@@ -23,7 +23,7 @@ named by hash and subject. Game data, keys and saves are never committed (see th
 ### 2026-10-19: stage 0, feasibility
 
 Inputs: base `01004A4010FEA000` v65536 (13.3 GB NSP), update 1.2.0 `01004A4010FEA800` v131072 (2.2 GB NSP),
-`prod.keys` from the same Switch. Community 1.2.0 patches (`.pchtxt`: 60 fps, 900p, LOD, film grain) in `mods/`.
+your keys file. Community 1.2.0 patches (`.pchtxt`: 60 fps, 900p, LOD, film grain) in `mods/`.
 
 Findings, each read from the dump:
 

@@ -1145,7 +1145,14 @@ static void patch_render_1080(Module *m) {
    above 4 GiB, guarded 64-bit heap veneers replace the original 32-bit moves. The host heap cap follows the application pool (services.c HEAP_CAP). This Mac's 3456x2234 panel gives 3456x1944; 2560x1664 gives 2560x1440; 3024x1964 gives 2944x1656. The heaps
    go through the two tested sizes (2560x1440: display 80, GPU 192 MiB, memory and root heaps +512 MiB; 3456x1944: 112,
    352, +768, soaked 10 min at Kakariko; 3840x2160: 112, 448, +960, Kakariko 2026-11-01, peak footprint 5298 MiB) and
-   stay at the 2K values below 2K. */
+   stay at the 2K values below 2K.
+   The GPU heap is larger than that since 2026-12-17: the render targets of one frame come from it, and opening the scope
+   at 2560x1440 asks for one more the size of the scene (gfx::IDAnalyzer, 14 MiB in one piece). Measured there, one save:
+   160 MiB read the null pointer at main+0xed7128 and 192 did not; with the 2048 shadow map 176 did and 192 did not. So
+   192 left next to nothing for a busier frame (five reports of one player: 451, 452, 526, 527, 542). It now keeps the
+   game's own ratio of heap to scene, 115 MiB for 1600x900: 304 MiB at 2560x1440 (1.6.0 gives its render targets 320
+   there, the Nintendo Switch 2 Edition 460), 544 at 3456x1944, 672 at 4K, 1184 at 5K; the heaps around it grow by the
+   same. Address space until the game draws into it. */
 enum { NATIVE_K_MAX = 320 };   /* 5120x2880: native 5K; startup/root heaps use 64-bit veneers above 4 GiB */
 static int native_k_from_screen(unsigned w, unsigned h) {   /* 0 = 1920x1080 or less: the shipped canvas */
     unsigned k = w / 16 < h / 9 ? w / 16 : h / 9;
@@ -1177,13 +1184,17 @@ static void native_screen_pixels(unsigned *w, unsigned *h) {   /* the main displ
     if (!*w) { CGDisplayModeRef cur = CGDisplayCopyDisplayMode(d); if (cur) { *w = (unsigned)CGDisplayModeGetPixelWidth(cur); *h = (unsigned)CGDisplayModeGetPixelHeight(cur); CGDisplayModeRelease(cur); } }
 }
 #endif
+static int shadow_res_on(void);   /* the 2048 sun shadow map, below */
 static unsigned native_round_up(double mib, unsigned step) { return (unsigned)ceil(mib / step) * step; }
 static void native_heaps(int k, unsigned *display_mib, unsigned *gpu_mib, unsigned *extra_mib) {
     double px = 144.0 * k * k, f = (px - 2560.0 * 1440) / (3456.0 * 1944 - 2560.0 * 1440);
     if (f < 0) f = 0;
     *display_mib = native_round_up(48 + 2 * px * 4 / (1 << 20), 16);   /* the swapchain pool: two 4-byte canvases */
-    *gpu_mib = native_round_up(192 + 160 * f, 16);
-    *extra_mib = native_round_up(512 + 256 * f, 64);
+    unsigned least = native_round_up(192 + 160 * f, 16);   /* what the size was until 2026-12-17; extra_mib was measured with it */
+    *gpu_mib = native_round_up(115.0 * px / (1600 * 900), 16);   /* the game's own ratio: 115 MiB for its 1600x900 scene */
+    if (*gpu_mib < least) *gpu_mib = least;
+    if (shadow_res_on()) *gpu_mib += SHADOW_RES_HEAP_MIB;
+    *extra_mib = native_round_up(512 + 256 * f, 64) + (*gpu_mib - least);
 }
 enum { NK_CANVAS_W, NK_CANVAS_H, NK_FLOAT_W, NK_DISPLAY_HEAP, NK_GPU_HEAP, NK_MEMORY_HEAP, NK_ROOT_HEAP };
 static uint32_t native_word(uint32_t original, int kind, int k) {   /* the same movz / movk with a new 16-bit immediate */
@@ -1248,11 +1259,25 @@ static void patch_phone_render(Module *m) {
    off by default. A value that is neither leaves the game's sizes and says so; a site that is not as shipped stops the
    game. */
 static struct shadow_res_state g_shadow;
+/* Read once, by whoever asks first: the heaps (native_heaps) are sized before the table is patched. They belong to the
+   canvas patch, so with that off (TOTK_OUTPUT_RES=0) the larger map has no room and stays off. */
+static int shadow_res_on(void) {
+    static int read; if (read) return g_shadow.applied != 0;
+    read = 1;
+    if (ios_code()) return 0;
+    char word[32];
+    int have = runtime_setting_word("shadows.txt", word, sizeof word);
+    g_shadow = shadow_res_start(getenv("TOTK_SHADOW_RES"), have ? word : NULL);
+    if (g_shadow.applied && !runtime_output_res(NULL, NULL)) {
+        g_shadow.applied = 0;
+        fprintf(stderr, "[botw] sun shadow map as shipped: the 2048 one needs the larger heaps that TOTK_OUTPUT_RES=0 turns off\n");
+    }
+    return g_shadow.applied != 0;
+}
 static void patch_shadow_res(Module *m) {
     if (ios_code()) return;
-    char word[32]; const char *env = getenv("TOTK_SHADOW_RES");
-    int have = runtime_setting_word("shadows.txt", word, sizeof word);
-    g_shadow = shadow_res_start(env, have ? word : NULL);
+    const char *env = getenv("TOTK_SHADOW_RES");
+    shadow_res_on();
     if (g_shadow.bad && g_shadow.from == SHADOW_FROM_ENV) fprintf(stderr, "[botw] TOTK_SHADOW_RES=%s: not 0 or 2048; shadows as shipped\n", env);
     if (g_shadow.bad && g_shadow.from == SHADOW_FROM_FILE) fprintf(stderr, "[botw] shadows.txt: not off or 2048; shadows as shipped\n");
     if (!g_shadow.applied) { fprintf(stderr, "[botw] sun shadow map as shipped (480/720/720/896 per level; TOTK_SHADOW_RES=2048 or the settings panel for 2048)\n"); return; }
@@ -2665,17 +2690,7 @@ int runtime_output_canvas_set(unsigned w, unsigned h) {
 #define UW_CAMERA_SINGLETON 0x2cc4da0
 #define UW_PERSPECTIVE_VTABLE 0x2bb4d48
 #endif
-static uint8_t *g_uw_main;
-static float g_uw_wide;
-static float g_uw_start;   /* TOTK_ASPECT's ratio, 0 without it */
-static _Atomic(uint32_t) g_uw_on;
-static int g_uw_written;   /* the field holds the wide ratio this code wrote (present thread only) */
-static _Atomic int g_uw_effective;   /* the wide ratio stayed in the field from one present to the next: the picture is wide */
-static float aspect_requested(void) {   /* TOTK's parser (aspect_math.h); "display" is not taken here */
-    double a = aspect_parse(getenv("TOTK_ASPECT"));
-    if (a < 0) runtime_fail("TOTK_ASPECT must be <w>:<h>, <w>x<h> or a ratio between 0.5 and 8");
-    return (float)a;
-}
+#include "botw_aspect.h"
 #ifdef GAME_BOTW160
 /* 1.6.0 writes the main projection's aspect every frame (2026-10-23: a write of ours was undone 600 times in 10 s, the
    picture flickered between wide and 16:9): the camera's update main+0x15c2030 pushes the active camera into the
@@ -2736,7 +2751,6 @@ static void uw_writer_words(uint32_t *out, uint32_t adrp) {
 }
 #endif
 #define UW_WRITER_N (sizeof uw_writer_original / sizeof *uw_writer_original)
-static _Atomic uint32_t *g_uw_word;
 static void botw_aspect_writer(Module *m) {
     for (unsigned i = 0; !CODE_PATCHED_AT_BUILD && i < UW_WRITER_N; i++) {
         uint32_t w; memcpy(&w, m->base + UW_WRITER_AT + 4 * i, 4);
@@ -2749,81 +2763,4 @@ static void botw_aspect_writer(Module *m) {
     uw_writer_words(patched, adrp_reg(8, (uintptr_t)m->base + UW_WRITER_AT + 32, page));
     put_words(m, UW_WRITER_AT, patched, UW_WRITER_N, "ultrawide aspect writer");
     g_uw_word = (_Atomic uint32_t *)(void *)(page + 0x20);
-}
-static void botw_aspect_word(int on) { float v = on ? g_uw_wide : 0.0f; uint32_t b; memcpy(&b, &v, 4); if (g_uw_word) atomic_store(g_uw_word, b); }
-static float g_uw_view;                  /* runtime_aspect_view, below */
-static void botw_aspect_phone(float a);
-static void botw_aspect_install(Module *m) {
-    float start = aspect_requested();
-    g_uw_wide = start ? start : (float)ASPECT_WIDE; g_uw_start = start;
-    g_uw_main = m->base; atomic_store(&g_uw_on, start != 0);
-    botw_aspect_writer(m); botw_aspect_word(start != 0);
-    fprintf(stderr, "[botw] ultrawide: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts %s (%.4f)\n", start ? "wide" : "at 16:9", g_uw_wide);
-    if (g_uw_view > 0) botw_aspect_phone(g_uw_view);   /* the phone's screen was reported first */
-}
-static void botw_aspect_apply(void) {
-    if (!g_uw_main) return;
-    uint64_t s; memcpy(&s, g_uw_main + UW_CAMERA_SINGLETON, 8);
-    if (!s) { static int told; if (atomic_load(&g_uw_on) && !told++) fprintf(stderr, "[botw] ultrawide: the main camera is not made yet\n"); return; }   /* the camera singleton is not made yet */
-    uint8_t *proj = (uint8_t *)(uintptr_t)(s + 0x38);
-    uint64_t vt; memcpy(&vt, proj, 8);
-    if (vt != (uintptr_t)g_uw_main + UW_PERSPECTIVE_VTABLE) runtime_fail("ultrawide: the main camera is not a sead::PerspectiveProjection in this game version");
-    float now; memcpy(&now, proj + 0xb0, 4);
-    const float game = 16.0f / 9.0f;
-    if (atomic_load(&g_uw_on)) {
-        if (now == g_uw_wide) { atomic_store(&g_uw_effective, 1); return; }
-        if (fabsf(now - game) > 1e-4f) {   /* not set up yet (the constructor's 4:3) or another ratio: left as it is */
-            static float told; if (now != told) { told = now; fprintf(stderr, "[botw] ultrawide: main camera aspect %g, not 16:9: left as it is\n", now); }
-            return;
-        }
-        atomic_store(&g_uw_effective, 0);
-        memcpy(proj + 0xb0, &g_uw_wide, 4);
-        static unsigned rewrites;   /* the game set 16:9 again after a write of ours: it sets the aspect each frame here */
-        if (!g_uw_written && !rewrites) fprintf(stderr, "[botw] ultrawide: main camera %p, aspect %g -> %g\n", (void *)proj, now, g_uw_wide);
-        else if (g_uw_written && (++rewrites == 1 || rewrites % 600 == 0)) fprintf(stderr, "[botw] ultrawide: the game set 16:9 again (%u times)\n", rewrites);
-        g_uw_written = 1;
-    } else {
-        if (!g_uw_written || now != g_uw_wide) return;   /* only the ratio this code wrote is put back */
-        memcpy(proj + 0xb0, &game, 4); g_uw_written = 0; atomic_store(&g_uw_effective, 0);
-    }
-    proj[8] = 1;   /* dirty: the matrix is rebuilt from the fields */
-}
-/* The present stretches the canvas only while the camera really draws wide (g_uw_effective): a ratio the game puts back,
-   or a camera not made yet, leaves the picture 16:9 instead of stretching it (2026-10-23, 1.6.0 stretched). */
-float runtime_aspect_now(void) { return g_uw_main && atomic_load(&g_uw_on) && atomic_load(&g_uw_effective) ? g_uw_wide : 0; }
-/* The settings panel (frontend.m, which also gives the window that shape): a ratio, 0.5..8; within 1% of 16:9 the
-   game's own. The camera writer takes the new ratio from the data page at the next frame, also from one wide ratio to
-   another. */
-int runtime_aspect_set_ratio(float r) {
-    if (!g_uw_main || !(r >= 0.5f && r <= 8)) return 0;
-    int on = !aspect_near(r, ASPECT_GAME);
-    if (on) g_uw_wide = r;
-    atomic_store(&g_uw_on, on); botw_aspect_word(on);
-    fprintf(stderr, "[botw] aspect: %s (%.4f)\n", on ? "wide" : "16:9 (the game's own)", on ? g_uw_wide : ASPECT_GAME);
-    return 1;
-}
-float runtime_aspect_ratio(void) { return g_uw_main ? (atomic_load(&g_uw_on) ? g_uw_wide : (float)ASPECT_GAME) : 0; }
-float runtime_aspect_start(void) { return g_uw_start; }
-/* iPhone (frontend_ios.m reports the drawable once the view is made): the phone fills its screen as Tears of the Kingdom
-   does there (aspect_patch.h, user 2026-10-23 "iphone 全屏"): the wide ratio becomes the screen's shape (2.16 on an
-   iPhone 14) and is on from the start, so the camera draws that view into the 1280x720 canvas, the present widens it over
-   the screen and the UI is squeezed back to 16:9 (uw_ui_squeeze). No extra memory. A screen not wider than 16:9 (an iPad)
-   keeps the game's 16:9 with bars; TOTK_ASPECT=0 (or 16:9) keeps it everywhere. Mac: the settings panel picks the ratio. */
-/* g_uw_view: the drawable's shape, which may come before the main module is patched (botw_aspect_install takes it then). */
-static void botw_aspect_phone(float a) {
-#if TARGET_OS_IPHONE
-    const char *e = getenv("TOTK_ASPECT");
-    if ((e && (!strcmp(e, "0") || !strcmp(e, "16:9"))) || !(a > 16.0f / 9.0f * 1.01f) || a > 8.0f) {
-        fprintf(stderr, "[botw] screen shape %.4f: the game's 16:9%s\n", a, e && *e ? " (TOTK_ASPECT)" : ""); return;
-    }
-    g_uw_wide = a; atomic_store(&g_uw_on, 1); botw_aspect_word(1);
-    fprintf(stderr, "[botw] full screen: the camera takes the screen's shape %.4f (TOTK_ASPECT=0: 16:9)\n", a);
-#else
-    (void)a;
-#endif
-}
-void runtime_aspect_view(double w, double h) {
-    if (!(w > 0 && h > 0)) return;
-    g_uw_view = (float)(w / h);
-    if (g_uw_main) botw_aspect_phone(g_uw_view);
 }

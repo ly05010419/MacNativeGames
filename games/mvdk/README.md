@@ -5,11 +5,11 @@ from **your own copy** of the game. The game runs on the same Nintendo engine as
 RSDB, zstd-packed resources), so this folder is a fork of `games/wonder` and keeps its own copies of everything
 (`runtime/`, `third_party/d2r`, `third_party/d2r_gfx`, `prebuilt/`, `scripts/`): changes here never affect another game.
 
-**No game content is in this repository.** You need a legal dump of your own game and keys from your own Switch.
+**No game content is in this repository.** You need a legal dump of your own game and your own keys file.
 
 ## Build
 
-**MNG Launcher** builds it too (since 2026-12-01): drop the base game, its 1.0.1 update, `prod.keys` and, for an
+**MNG Launcher** builds it too (since 2026-12-01): drop the base game, its 1.0.1 update, keys file and, for an
 NSP, a firmware or shared-fonts folder. It runs `games/mvdk/build.py`, which runs `scripts/build_mvdk.py` with the
 Launcher's work folder and app; the app records the work folder (`MNGWorkFolder`), so a rebuild reuses it, and is
 signed with its bundle ID as its designated requirement.
@@ -19,7 +19,7 @@ opus and libvpx come with the build (pinned sources, made once per Mac by `tools
 
 ```sh
 cd games/mvdk
-python3.14 scripts/build_mvdk.py --game "<your base game>.nsp" --update "<your 1.0.1 update>.nsp" --keys "<your prod.keys>" \
+python3.14 scripts/build_mvdk.py --game "<your base game>.nsp" --update "<your 1.0.1 update>.nsp" --keys "<your my-keys>" \
     --firmware "<unpacked firmware NCA folder>"
 ```
 

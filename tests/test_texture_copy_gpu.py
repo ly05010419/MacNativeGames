@@ -13,7 +13,9 @@ class TextureCopies(unittest.TestCase):
     def test_production_copies(self):
         nvn=ROOT/'games/totk/third_party/d2r_gfx/gfx/nvn'
         src=(nvn/'nvn_mtl.m').read_text()
-        functions=src[src.index('static int t2t_fmt_int_or_ds('):src.index('static void copy_t2t(const p_copy_t2t *c) {')]
+        # Only the format predicates and draw belong in this probe, not the caller's pool write-back helpers.
+        end=src.index('\n}',src.index('static int copy_t2t_draw('))+2
+        functions=src[src.index('static int t2t_fmt_int_or_ds('):end]
         with tempfile.TemporaryDirectory() as tmp:
             work=Path(tmp); probe=work/'probe.m'; binary=work/'probe'
             probe.write_text((ROOT/'tests/texture_copy_gpu_probe.m').read_text().replace('// PRODUCTION_COPY',functions))

@@ -208,7 +208,7 @@ def list_name(path):
 
 # The games run by this runtime (games/totk): their lists carry A rows and packed pipeline keys. Every other game's own
 # tools read only V and warm rows, as hex.
-OUR_RUNTIME = (None, 'totk', 'botw', 'dkb', 'pokopia', 'totk2', 'botw2')
+OUR_RUNTIME = (None, 'totk', 'botw', 'dkb', 'pokopia', 'totk2', 'botw2', 'splr')
 
 
 def list_game(path):
@@ -219,6 +219,10 @@ def list_game(path):
 
 def header_for(path):
     """The list's header comment: by the game folder it is kept in (games/<game>/assets/...), Tears of the Kingdom's otherwise."""
+    if list_game(path) == 'splr':
+        sys.path.insert(0, str(Path(__file__).resolve().parent))   # also for an empty list under python -I
+        from ns2_shader_corpus import KEY_RULE, KEY_RULE_HEADER
+        return HEADER + KEY_RULE_HEADER + KEY_RULE + '\n'
     return HEADERS.get(list_game(path), HEADER)
 
 
@@ -489,7 +493,7 @@ def main(argv):
     elif argv[:1] == ['export'] and len(argv) == 3:
         Path(argv[2]).write_text(ShaderList.load(argv[1]).export('t', 'm', source=list_name(argv[1])))
     elif argv[:1] == ['prune'] and len(argv) == 3:
-        if list_game(argv[1]) in ('dkb', 'pokopia', 'totk2', 'botw2'):   # a Switch 2 game's V rows are what its seed translates (prepare_ns2_seed.py)
+        if list_game(argv[1]) in ('dkb', 'pokopia', 'totk2', 'botw2', 'splr'):   # a Switch 2 game's V rows are what its seed translates (prepare_ns2_seed.py)
             sys.exit(f'{argv[1]}: a Switch 2 game\'s list is not pruned: its V rows name the shaders its seed takes from the game files')
         sys.path.insert(0, str(Path(__file__).resolve().parent))   # also when run with python -I
         from prepare_shader_seed import builtin_serves   # it imports this module

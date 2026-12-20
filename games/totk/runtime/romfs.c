@@ -334,10 +334,10 @@ static void overlay_init(void) {
   fprintf(stderr,"[totk] texture pack enabled: %s (8 GB memory layout)\n",texture_pack_dir);}
  const char *dir=getenv("TOTK_ROMFS_PATCHES");if(!dir||strcmp(dir,"0"))overlay_load(dir?dir:"extracted/" TOTK_GAME_DIR "/romfs-patches",0,0);
  /* A scene bigger than 1600x900 (TOTK_RENDER_RES, 1.4.3) grows the same heaps: its overlay is <w>x<h>-scene-<sw>x<sh>. */
- /* Breath of the Wild has no HeapDef: its heaps are patched in the code (game_patches_botw.c patch_output_res).
-    Pokopia neither: its GPU buffer heap is sized in its graphics manager's creation argument (game_patches_ns2.c
-    runtime_pokopia_memcpy, ns2_resolution.h pokopia_buffer_heap_bytes). */
-#if defined(GAME_BOTW) || defined(GAME_POKOPIA)
+ /* Breath of the Wild has no HeapDef: its heaps are patched in the code (game_patches_botw.c patch_output_res;
+    its Switch 2 Edition: bw2_canvas.h). Pokopia neither: its GPU buffer heap is sized in its graphics manager's creation
+    argument (game_patches_ns2.c runtime_pokopia_memcpy, ns2_resolution.h pokopia_buffer_heap_bytes). */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_POKOPIA)
  unsigned w=1920,h=1080,sw,sh;if(0){
 #else
  unsigned w=1920,h=1080,sw,sh;if(runtime_output_res_extra_bytes()){

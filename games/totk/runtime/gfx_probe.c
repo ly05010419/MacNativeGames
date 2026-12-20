@@ -67,10 +67,18 @@ static void probe_minimal_layout(void) {
  for(size_t i=0;i<bytes;i++)src[i]=(unsigned char)(i*29+i/13+17);
  memset(pool,0xcd,capacity);
  nvn_texdesc d={.width=320,.height=320,.depth=1,.levels=1,.target=1,.format=0x3c,.flags=0x200};
+#ifdef GAME_NS2
+ /* This fixture bypasses TextureInitialize. Model an NVN2 device without the X1 compatibility flag. */
+ d.gob_switch2=nvn_gob_switch2_of_device(0);
+#endif
  if(nvn_swizzle(&d,0,0,src,640,pool))runtime_fail("minimal texture upload");
  for(size_t i=bytes;i<capacity;i++)if(pool[i]!=0xcd)runtime_fail("minimal texture overwrote adjacent geometry");
  for(unsigned y=0;y<320;y++)for(unsigned x=0;x<640;x++) {
   size_t address=(y/8)*10*512+(x/64)*512+(x%64/32)*256+(y%8/2)*64+(x%32/16)*32+(y%2)*16+x%16;
+#ifdef GAME_NS2
+  /* NVN2 exchanges the x4 and y1 address bits within each 512-byte GOB. */
+  address=(address&~(size_t)96)|((address&32)<<1)|((address&64)>>1);
+#endif
   if(pool[address]!=src[y*640+x])runtime_fail("minimal one-GOB address differs from reference");
  }
  if(nvn_deswizzle(&d,0,0,pool,readback,640)||memcmp(src,readback,bytes))runtime_fail("minimal texture readback");
@@ -100,7 +108,12 @@ void runtime_gfx_probe(int negative){
  if(CALL(nvnTextureGetStorageClass,&texture.value)!=CALL(nvnTextureBuilderGetStorageClass,&builder))runtime_fail("texture storage class identity");
  CALL(nvnTextureFinalize,&texture.value);
  for(unsigned i=0;i<64;i++)if(texture.guard[i]!=0xa5)runtime_fail("NVN texture finalize overflow");
- int major=0,minor=0;CALL(nvnDeviceGetInteger,NULL,0,&major);CALL(nvnDeviceGetInteger,NULL,1,&minor);if(major!=55||minor<15)runtime_fail("TOTK NVN ABI target");
+ int major=0,minor=0;CALL(nvnDeviceGetInteger,NULL,0,&major);CALL(nvnDeviceGetInteger,NULL,1,&minor);
+#ifdef GAME_SPLR
+ if(major!=231||minor<39)runtime_fail("Splatoon Raiders NVN2 ABI target");
+#else
+ if(major!=55||minor<15)runtime_fail("TOTK NVN ABI target");
+#endif
  if(lookup("TOTK_not_an_nvn_entry"))runtime_fail("unknown NVN lookup should be null");
  probe_linear_layout();
  probe_minimal_layout();

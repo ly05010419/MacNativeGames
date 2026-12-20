@@ -49,7 +49,11 @@ void mtl_pool_invalidate(const pool_t *p, uint64_t off, uint64_t n);
 uint64_t mtl_pool_read_check(const uint8_t *p, uint64_t n, uint64_t *ticket);   // nvn_mtl.m: a one-off read of a pending GPU write (TOTK_SYNC_LAG)
 void mtl_pool_read_wait(uint64_t fence, uint64_t ticket);
 NVN(nvnMemoryPoolInvalidateMappedRange, void, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {
+#ifdef GAME_SPLR
+    if (off < 0 || !n) return;
+#else
     if (off < 0) return;
+#endif
     const pool_t *o = (const pool_t *)p;
     uint64_t ticket = 0, f = o->mem ? mtl_pool_read_check(o->mem + off, n, &ticket) : 0;
     if (f) { NVN_BLOCKING(); mtl_pool_read_wait(f, ticket); }
@@ -279,7 +283,9 @@ NVN(nvnCommandBufferSetConservativeRasterDilate, void, NVNcommandBuffer *c, floa
 NVN(nvnCommandBufferSetSampleMask, void, NVNcommandBuffer *c, int m) {
     (void)c; if ((m & 0xffff) != 0xffff) { static int once; if (!once++) LOG("【红】SetSampleMask %#x: fixed-function sample mask not applied", m); }
 }
+#ifndef GAME_SPLR
 NVN(nvnCommandBufferSetAlphaRef, void, NVNcommandBuffer *c, float r) { (void)c; (void)r; }   /* only used with the alpha test, reported in the replay */
+#endif
 /* Metal always restarts strips at the all-ones index; other restart indices are reported. */
 NVN(nvnCommandBufferSetPrimitiveRestart, void, NVNcommandBuffer *c, uint32_t e, int index) {
     (void)c; if ((e & 0xff) && index != -1 && index != 0xffff) { static int once; if (!once++) LOG("【红】SetPrimitiveRestart index %#x: Metal restarts only at the all-ones index", index); }

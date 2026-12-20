@@ -299,18 +299,6 @@ static void service_start(rt_svc *svc) {
     if (svc->in) return;
     pthread_mutex_lock(&g_svc_start_lock);
     NSString *r = root_dir();
-    int to[2], from[2];
-    if (pipe(to) || pipe(from)) die("shader service pipes");
-    posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_adddup2(&fa, to[0], 0); posix_spawn_file_actions_adddup2(&fa, from[1], 1);
-    posix_spawn_file_actions_adddup2(&fa, 2, 2);   // the same descriptor: only clears close-on-exec
-    /* Empty mask and default dispositions. A GCD worker blocks SIGCHLD, so the translator never saw spirv-cross exit
-       (2026-10-21). macOS also keeps SA_SIGINFO across exec after clearing the handler, and NativeAOT calls that null
-       SIGUSR1 pointer on the first GC (dotnet/runtime 132581). */
-    posix_spawnattr_t sa; posix_spawnattr_init(&sa);
-    sigset_t none, all; sigemptyset(&none); sigfillset(&all);
-    posix_spawnattr_setsigmask(&sa, &none); posix_spawnattr_setsigdefault(&sa, &all);
-    posix_spawnattr_setflags(&sa, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
     NSString *sc = [r stringByAppendingString:@"/build/spirv-cross/spirv-cross"];
     // The translator is the native program build/shader-service/fefw_xlate (the app carries it: build_app.py). TOTK_SHADER_XLATE=
     // <program> runs another build of that program instead (a trial translator, same arguments) without replacing the shared
@@ -320,14 +308,13 @@ static void service_start(rt_svc *svc) {
     if (want && *want && strcmp(want, "native")) die("TOTK_SHADER_SERVICE=%s: only the native translator exists (the Python service was removed); unset it", want);
     NSString *native = xe && *xe ? @(xe) : [r stringByAppendingString:@"/build/shader-service/fefw_xlate"];
     if (access(native.fileSystemRepresentation, X_OK)) die("shader translator %s is missing (make shader-service, or build the app again)", native.UTF8String);
-    pid_t pid;
     const char *argv[] = {native.UTF8String, "--service", "--spirv-cross", sc.UTF8String, "--out", totk_rt_dir().UTF8String,
                           "--chain", DMSH_CHAIN, NULL};
-    if (posix_spawn(&pid, argv[0], &fa, &sa, (char *const *)argv, environ)) die("start shader service %s", argv[0]);
+    int to, from; pid_t pid;
+    int failed = mng_service_spawn(argv, &to, &from, &pid);   // signal mask, dispositions and descriptors: service_exit.h
+    if (failed) die("start shader service %s: %s", argv[0], strerror(failed));
     if ((xe && *xe) || dm) LOG("[shader] translator %s, DebugMode %s", native.UTF8String, dm ? dm : "default");
-    posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&sa);
-    close(to[0]); close(from[1]);
-    svc->in = fdopen(to[1], "w"); svc->out = fdopen(from[0], "r"); mng_service_track(from[0], pid);
+    svc->in = fdopen(to, "w"); svc->out = fdopen(from, "r");
     if (!svc->in || !svc->out) die("shader service streams");
     LOG("[shader] runtime translation service started (pid %d, %s), cache %s", pid, native.UTF8String, totk_rt_dir().UTF8String);
     pthread_mutex_unlock(&g_svc_start_lock);

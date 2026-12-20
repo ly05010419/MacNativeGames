@@ -61,7 +61,8 @@ def walk(folder):
 def pack(folder, output):
     files = walk(folder)
     if not files:
-        raise SystemExit(f'{folder}: no files')
+        raise SystemExit(f'{folder}: no files. This holds no game data (an empty romfs): the game was not copied out '
+                         'completely. Copy it again from the start')
     output.mkdir(parents=True, exist_ok=True)
     image = output / 'romfs.bin'
     partial = image.with_suffix('.partial')

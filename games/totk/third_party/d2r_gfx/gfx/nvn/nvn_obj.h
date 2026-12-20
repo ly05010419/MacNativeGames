@@ -305,11 +305,23 @@ extern _Thread_local int botw_bra_attach;   /* tex_mtl for a render target: its 
    frame's upscaler network (oot_net_bypass.inc oot_ui_draw: those are the HUD's), and the camera is the game's 13,568-byte
    view block, TOTK's camera layout in its first 84 floats (nvn_mtl.m mfx_take_camera). */
 #define MFX_UI_DRAW(pr) ((void)(pr), oot_ui_draw())
+#elif defined(GAME_SPLR) && !TARGET_OS_IPHONE
+/* v65536 HUD fragment in the pass after the 497030cc tone map. */
+#define MFX_UI_DRAW(pr) ((pr)->sh[1] && !strncmp((pr)->sh[1]->key, "69c10c9a0354435dd851e988575fc7c5e1fef9cdeaff70025559b0ff67551ec4-", 65))
 #else
 #define MFX_UI_DRAW(pr) mfx_ui_vs(pr->sh[0]->key)
 #endif
+#ifdef GAME_BOTW2
+/* Breath of the Wild's Nintendo Switch 2 Edition: the rule of the versions above. Its canvas (2560x1440, R11G11B10) holds
+   the finished scene and the menus' blurred picture as full-screen triangles and nothing else but the UI's 6-index quads
+   (2026-12-16, every draw of a frame in the world, the pouch and the map). */
+#define UW_UI_BEGINS(pr) 1
+int botw_uw_scene_picture(void);   /* end of nvn_mtl.m */
+#define UW_NOT_UI_DRAW(vs, dw, di) ((dw ? dw->count : di ? di->count : 0) != 6 || botw_uw_scene_picture())
+#else
 #define UW_UI_BEGINS(pr) mfx_ui_vs(pr->sh[0]->key)
 #define UW_NOT_UI_DRAW(vs, dw, di) !uw_ui_vs(vs) || (dw ? dw->count : di ? di->count : 0) != 6
+#endif
 #define BOTW_MFX_FRAME_RESET()
 #define BOTW_MFX_NO_UI_SCENE()
 #define MFX_CAM_SLOT 1
@@ -359,12 +371,36 @@ int botw_wb_staged_skip_on(void);   /* TOTK_WB_STAGED_NOWAIT=0 waits for the upl
     else mtl_finish_gpu(); }
 int botw_wb_from_stage(void *e);   /* 1 written back from the stage, 0 failed, WB_POOL_GONE, -1 not staged */
 #define BOTW_WB_FROM_STAGE(e, ok, layers) { int s_ = botw_wb_from_stage(e); if (s_ != -1) { (ok) = s_; (layers) = 0; } }
+#ifdef GAME_SPLR
+/* CPU feedback copies ride the submission that produced them. Keep the
+   ordinary read-back as fallback for unsupported layouts or allocation failure. */
+void splr_wb_sub_note(uint64_t serial);
+void splr_wb_stage_encode(void);
+int splr_wb_from_stage(void *entry);
+#undef BOTW_WB_ENT_FIELDS
+#define BOTW_WB_ENT_FIELDS uint64_t fence; void *stage; uint64_t stage_fence;
+#undef BOTW_WB_NOTED
+#define BOTW_WB_NOTED(e, k) (e)->fence = g_fence + 1; splr_wb_sub_note(k);
+#undef BOTW_WB_STAGE_FREE
+#define BOTW_WB_STAGE_FREE(e) if ((e)->stage) { defer_obj_release((__bridge id)(e)->stage); CFRelease((e)->stage); }
+#undef BOTW_WB_STAGE
+#define BOTW_WB_STAGE() splr_wb_stage_encode();
+#undef BOTW_WB_IS_STAGED
+#define BOTW_WB_IS_STAGED(e) ((e)->stage && (e)->stage_fence >= (e)->fence)
+#undef WB_WAIT_GPU
+#define WB_WAIT_GPU(list, nl) { uint64_t need_ = 0; int blit_ = 0; for (int i_ = 0; i_ < (nl); i_++) { \
+    if ((list)[i_]->fence > need_) need_ = (list)[i_]->fence; \
+    if ((list)[i_]->stage_fence > need_) need_ = (list)[i_]->stage_fence; blit_ |= !BOTW_WB_IS_STAGED((list)[i_]); } \
+    if (totk_wb_fence_on()) { if (need_) mtl_wait(need_, UINT64_MAX); if (blit_) while (atomic_load(&g_up_pending)) usleep(1000); } else mtl_finish_gpu(); }
+#undef BOTW_WB_FROM_STAGE
+#define BOTW_WB_FROM_STAGE(e, ok, layers) { int s_ = splr_wb_from_stage(e); if (s_ != -1) { (ok) = s_; (layers) = 0; } }
+#endif
 #define BOTW_TINY_NOTE(t, o)
 #define BOTW_TINY_COMMIT()
 #define BOTW_LATE_FILTER(list, nl)
 #define BOTW_LATE_DROP(lo, hi)
 #define UNCAPPED_INTERVAL_FROM_ENV(e) e && atoi(e)
-#ifdef GAME_OOT
+#if defined(GAME_OOT) || defined(GAME_SPLR)
 void botw_ashot_poll(const void *t, long cur);   /* OOT (2026-11-09): "ashot" / "ashotn" background screenshots at the real frame rate (flicker measurements) */
 #define BOTW_ASHOT_POLL(t, cur) botw_ashot_poll((t), (cur));
 #else
@@ -429,6 +465,9 @@ void ui_pack_harvest(const char *fs_key, const tex_t *t);
 #else
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "d14b1c38f70d2ed8355a18183099d088e798b831f919c8be4d1f797a3cdc2689-", 65)
 #endif
+#elif defined(GAME_SPLR)
+/* Linear HDR scene at slot 0; bloom at 1 and color-grading LUT at 2, before the HUD. */
+#define TAA_COMPOSE(fs) !strncmp(fs->key, "497030cc168cca360ac7728b0fb1ca59ae18a4970dce2046b4065fbbac141c01-", 65)
 #else
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "0ac9a54938974396", 16)
 #endif
@@ -439,7 +478,7 @@ typedef struct { int32_t value; } p_flag;   // TOTK: single boolean render state
 typedef struct { int32_t mode; int32_t pad; uint64_t addr; } p_render_cond;   // TOTK: SetRenderEnableConditional: mode 0 = render if the two NVNcounterData.counter values at addr / addr+16 are equal, 1 = if not equal
 typedef struct { float n, f; } p_depth_range;
 typedef struct { const prog_t *prog; int32_t stages; } p_bind_program;
-typedef struct { int32_t kind; uint8_t bytes[0x18]; } p_bind_state;      // kind：0 blend 1 color 2 chmask 3 ms 4 poly 5 ds
+typedef struct { int32_t kind; uint8_t bytes[0x18]; } p_bind_state;      // kind：0 blend 1 color 2 chmask 3 ms 4 poly 5 ds 6 alpha ref (SPLR)
 typedef struct { int32_t first, n; uint32_t st[16]; } p_bind_vattr;
 typedef struct { int32_t first, n; vs_st st[16]; } p_bind_vstream;
 typedef struct { int32_t first, n; NVNbufferRange r[16]; } p_bind_vbuf;

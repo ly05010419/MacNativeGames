@@ -23,7 +23,7 @@ keys and saves are never committed (`games/eow/EoW_build`, a link to the work fo
 
 ### 2026-10-24: stage 0, feasibility
 
-Inputs: base `01008CF01BAAC000` v0 (NSP) and update 1.1.0 `01008CF01BAAC800` v196608 (NSP), `prod.keys` from the same
+Inputs: base `01008CF01BAAC000` v0 (NSP) and update 1.1.0 `01008CF01BAAC800` v196608 (NSP), keys file from the same
 Switch (33 malformed `*kek_source*` lines with 34 hex digits; a filtered copy was used and deleted afterwards).
 
 - **Modules**: `main`, `sdk`, `subsdk0`, `subsdk1`, `rtld`, `main.npdm`, all from the update (`scripts/extract_code.py

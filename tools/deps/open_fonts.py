@@ -10,7 +10,8 @@ variable ones are pinned at Regular (weight 400) by fontTools (its pinned wheel,
 saved as static TrueType. Each file is a BFTTF with key 0, so its payload is the plain font both kinds of runtime hand the
 game: games/oot/runtime/shared_font.c gives the file 8 bytes past its start, games/kirby/runtime/shared_font.c decodes by
 the header's key first. build_app.py font_report binds their bytes like fonts of another firmware version.
-Slot 5 (Nintendo's button icons) has no open equivalent: Noto Sans Symbols 2 stands in, the icons themselves are missing.
+Slot 5 (the button icons, U+E000-U+E1FF) has no open equivalent: Noto Sans Symbols 2 stands in, with icons button_icons.py
+draws. A set made before it did (FORMAT 1, until 2026-12-16) is replaced in a work folder by renew().
 
 Run as a script by the fontTools environment's Python (-I): open_fonts.py <plan.json> <output folder>.
 """
@@ -24,7 +25,12 @@ DECODED_MAGIC = 0x7F9A0218          # a BFTTF header word XORed with the key; th
 SFNT_TRUETYPE = 0x00010000
 MAX_FILE_BYTES = 64 << 20           # games/*/runtime/shared_font.c refuses larger files
 REGULAR_WEIGHT = 400
-FORMAT = 1                          # changes the cache folder when what is made here changes
+FORMAT = 3                          # changes the cache folder with what is made here; 2: the button icons, 3: compact()
+WINDOWS = 3                         # the platform of the character maps a game's font engine uses
+ORIGIN = 'open-source Noto fonts (SIL OFL 1.1), not extracted from a firmware'    # manifest.json: told from firmware fonts
+ICON_SLOT, LETTER_SLOT = 5, 0       # the icons go into the sixth font, their letters come from the first
+# where the builds keep the shared fonts in a work folder (build_app.py's tree, games/<game>/'s, games/acnh's)
+WORK_FONTS = ('fonts', 'extracted/firmware/shared-fonts', '*/extracted/firmware/shared-fonts')
 
 
 def bfttf(payload):
@@ -51,7 +57,7 @@ def write_slots(slots, output, license_file=None):
                          sha256=hashlib.sha256(data).hexdigest()))
     if [r['type'] for r in rows] != list(range(6)):
         raise ValueError('the six shared-font slots 0-5, in order')
-    manifest = dict(status='pass', origin='open-source Noto fonts (SIL OFL 1.1), not extracted from a firmware',
+    manifest = dict(status='pass', origin=ORIGIN, format=FORMAT,
                     integrity='each file is a BFTTF (key 0) whose payload is a static TrueType font', fonts=rows)
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     if license_file:
@@ -74,6 +80,47 @@ def static_truetype(source):
     return out.getvalue()
 
 
+def with_icons(payload, letters):
+    """A font's bytes with the button icons added (button_icons.py), their letters from the font in `letters`."""
+    from io import BytesIO
+    from fontTools.ttLib import TTFont
+    here = str(Path(__file__).resolve().parent)     # run with -I: this folder is not on the path
+    if here not in sys.path:
+        sys.path.append(here)
+    import button_icons
+    font = TTFont(BytesIO(payload), recalcTimestamp=False)
+    button_icons.add(font, TTFont(BytesIO(letters)))
+    out = BytesIO()
+    font.save(out)
+    return out.getvalue()
+
+
+def compact(payload):
+    """A font's bytes as a game's font engine (nn::fontll) can hold them in the work memory the game gives it. Mario
+    Kart 8 Deluxe gives 160 KB for all six; the fonts as they came needed 208 KB, none loaded (error 0xC9) and the first
+    character looked up ended the game (its crash reports, 2026-12-16). Measured with the engine itself: 64 KB now, the
+    firmware's fonts 48 KB.
+    - Only the Windows character maps stay, which are what the engine selects. One of variation sequences with an odd
+      length put the table after it at an odd offset, and the engine then copies the whole cmap table.
+    - No hinting programs: the firmware's text fonts have none, and those of the symbol font took 20 KB."""
+    from io import BytesIO
+    from fontTools.ttLib import TTFont
+    font = TTFont(BytesIO(payload), recalcTimestamp=False)
+    font['cmap'].tables = [table for table in font['cmap'].tables if table.platformID == WINDOWS]
+    for table in ('fpgm', 'prep', 'cvt '):
+        if table in font:
+            del font[table]
+    for name in font.getGlyphOrder():
+        font['glyf'][name].removeHinting()
+    limits = font['maxp']
+    limits.maxZones = 1
+    for limit in ('TwilightPoints', 'Storage', 'FunctionDefs', 'InstructionDefs', 'StackElements', 'SizeOfInstructions'):
+        setattr(limits, 'max' + limit, 0)
+    out = BytesIO()
+    font.save(out)
+    return out.getvalue()
+
+
 def convert(plan, output):
     """plan.json: {"slots": [[type, name, source path], …], "license": path}. Each source is converted once."""
     plan = json.loads(Path(plan).read_text())
@@ -84,6 +131,14 @@ def convert(plan, output):
             print(f'converting {Path(source).name}', flush=True)
             made[source] = static_truetype(source)
         slots.append((kind, name, Path(source).name, made[source]))
+    letters = next(payload for kind, _, _, payload in slots if kind == LETTER_SLOT)
+    slots = [(kind, name, source, with_icons(payload, letters) if kind == ICON_SLOT else payload)
+             for kind, name, source, payload in slots]
+    small = {}                                      # two slots can hold the same font
+    for _, _, _, payload in slots:
+        if payload not in small:
+            small[payload] = compact(payload)
+    slots = [(kind, name, source, small[payload]) for kind, name, source, payload in slots]
     write_slots(slots, output, plan.get('license'))
 
 
@@ -139,6 +194,43 @@ def open_fonts():
                                         license=str(license_file))))
         install(folder, lambda stage: run([python, '-I', '-B', Path(__file__).resolve(), plan, stage], 'open-fonts.log'))
     return folder
+
+
+def outdated(folder):
+    """A shared-fonts folder made here by an older FORMAT (without the button icons, or not compact()).
+    Firmware fonts never are."""
+    try:
+        manifest = json.loads((Path(folder) / 'manifest.json').read_text())
+        return manifest.get('origin') == ORIGIN and manifest.get('format', 1) < FORMAT
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _bound_rows(folder):
+    """The shared-fonts.txt a runtime checks these fonts against (games/totk/scripts/prepare_shared_fonts.py)."""
+    rows = json.loads((folder / 'manifest.json').read_text())['fonts']
+    return ''.join(f"FONT{f['type']}_FILE {f['type']}-{f['name']}.bfttf\nFONT{f['type']}_FILE_BYTES {f['bfttf_bytes']}\n"
+                   f"FONT{f['type']}_FONT_BYTES {f['font_bytes']}\nFONT{f['type']}_SHA256 {f['sha256']}\n" for f in rows)
+
+
+def renew(root, make=open_fonts):
+    """Replace the outdated open-source fonts below root, a work folder or an app's game folder: the builds keep them as
+    valid ones, and an update takes them as they are. The shared-fonts.txt made from them (build/game-data/<version>) is
+    written again with them. Returns the folders replaced."""
+    import shutil
+    old = [folder for pattern in WORK_FONTS for folder in sorted(Path(root).glob(pattern)) if outdated(folder)]
+    for folder in old:
+        fresh = folder.with_name(folder.name + '.new')
+        shutil.rmtree(fresh, ignore_errors=True)
+        shutil.copytree(make(), fresh)
+        shutil.rmtree(folder)
+        fresh.rename(folder)
+        if folder.name == 'shared-fonts':        # <tree>/extracted/firmware/shared-fonts
+            for bound in folder.parents[2].glob('build/game-data/*/shared-fonts.txt'):
+                written = bound.with_name(bound.name + '.new')
+                written.write_text(_bound_rows(folder))
+                written.replace(bound)
+    return old
 
 
 if __name__ == '__main__':

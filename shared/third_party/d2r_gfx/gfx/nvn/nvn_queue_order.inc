@@ -121,7 +121,8 @@ static int qo_defer_to_flush(void) { static int on = -1; if (on < 0) { const cha
    back in 31.3 % of 2,809 frames (frame f equal to f + 2 in 13.7 %; the picture shook; 3.4 % at a 30 fps lock). Queued,
    the rest replays after the signal and its uniforms are taken then (qo_run): 0 of 2,655 frames, 0 of 345 at the 30 fps
    lock (TOTK_MFX_CAMLOG, the same walk and save; only frames whose steps both exceed 5 mm count). */
-#if defined(GAME_OOT) || defined(GAME_TOTK2)
+/* Splatoon Raiders uses five queues. Its forward pass depends on clustered lighting from async compute. */
+#if defined(GAME_OOT) || defined(GAME_TOTK2) || defined(GAME_SPLR)
 #define QO_DEFAULT 1
 #else
 #define QO_DEFAULT 0

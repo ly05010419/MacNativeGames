@@ -51,6 +51,8 @@ final class Model: ObservableObject {
     /// The game a build from the Build page just made: the home page opens with its case in the middle (user 2026-11-18:
     /// "安装 完了 不返回首页").
     @Published var homeGame: String?
+    // Consumed once when leaving the add-game wizard. A completed build takes precedence.
+    var returnCase: (game: String, filter: ShelfFilter, query: String, firstTile: Int)?
     private var jobGameId: String?       // the running job's game (its 'plan' event)
     @Published var buildFor: String?     // the game a card's plus chose for the Build page (its files go to step 1)
     @Published var quickStart = false    // 快速启动: build with only the title's shaders (Model.quickGames)

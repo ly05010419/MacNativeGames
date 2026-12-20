@@ -129,7 +129,7 @@ that rewrite, so the app still matches the hash it is bound to; RomFS (data) mod
 loaded at start.
 
 ```bash
-python3.14 build_app.py "/path/to/Tears of the Kingdom.xci" -k "/path/to/prod.keys" --mod "/path/to/Mod"
+python3.14 build_app.py "/path/to/Tears of the Kingdom.xci" -k "/path/to/my-keys" --mod "/path/to/Mod"
 ```
 
 Several mods with code patches are combined in a mod manager first: TKMM's merged output is one folder with one
@@ -200,7 +200,7 @@ Breath of the Wild's is `BotW/mods/botw160` or `botw190`, see [below](#breath-of
 build replaces it with the mod's `romfs/` and writes its `manifest.tsv`:
 
 ```bash
-python3.14 build_app.py "/path/to/Tears of the Kingdom.xci" -k "/path/to/prod.keys" \
+python3.14 build_app.py "/path/to/Tears of the Kingdom.xci" -k "/path/to/my-keys" \
   --mod "/path/to/Mod" --install-mod-romfs
 ```
 
@@ -721,7 +721,7 @@ Mac 版王国之泪和旷野之息在一次完整核对之后为 mod 目录留�
 `--mod <模组文件夹>` 在构建 App 时把模组主模块的代码补丁（IPS、IPS32，或文本格式 `.pchtxt`）合并进去。
 
 ```bash
-python3.14 build_app.py "/path/to/Tears of the Kingdom.xci" -k "/path/to/prod.keys" --mod "/path/to/Mod"
+python3.14 build_app.py "/path/to/Tears of the Kingdom.xci" -k "/path/to/my-keys" --mod "/path/to/Mod"
 ```
 
 App 没有模块加载器：启动时它映射的是构建时的那三个代码模块（main、sdk、subsdk0），已经改写为 Apple 芯片版本
@@ -772,7 +772,7 @@ open --env TOTK_PCHTXT="/path/to/mods.pchtxt" "/path/to/Tears of the Kingdom.app
 `manifest.tsv`：
 
 ```bash
-python3.14 build_app.py "/path/to/Tears of the Kingdom.xci" -k "/path/to/prod.keys" \
+python3.14 build_app.py "/path/to/Tears of the Kingdom.xci" -k "/path/to/my-keys" \
   --mod "/path/to/Mod" --install-mod-romfs
 ```
 

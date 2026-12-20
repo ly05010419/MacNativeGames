@@ -1,4 +1,4 @@
-"""Execute production capture dequeue/early-return code and source-region checks."""
+"""Execute production capture dequeue/early-return code, source-region checks and the saved picture's shape."""
 from pathlib import Path
 import os
 import subprocess
@@ -68,18 +68,71 @@ int main(int argc, char **argv) { @autoreleasepool {
     for (unsigned i=0;i<sizeof bad/sizeof bad[0];i++) assert(!nvn_capture_source_region(2560,1440,bad[i],&r));
     assert(!nvn_capture_source_region(SIZE_MAX,4,NULL,&r));
     assert(!nvn_capture_source_region(0,4,NULL,&r));
-    puts("PASS capture callbacks and original source regions");
+    /* the saved picture's shape: the one the present shows the frame in (16:10 in the settings panel saved 2560x1440) */
+    size_t sw, sh;
+    assert(!nvn_capture_shown_size(2560, 1440, 0, &sw, &sh) && sw == 2560 && sh == 1440);            /* the game's own 16:9 */
+    assert(!nvn_capture_shown_size(2560, 1440, 16.0 / 9, &sw, &sh) && sw == 2560 && sh == 1440);
+    assert(nvn_capture_shown_size(2560, 1440, 1.6, &sw, &sh) && sw == 2560 && sh == 1600);           /* 16:10: taller */
+    assert(nvn_capture_shown_size(1920, 1080, 1.6, &sw, &sh) && sw == 1920 && sh == 1200);
+    assert(nvn_capture_shown_size(2560, 1440, 21.0 / 9, &sw, &sh) && sw == 3360 && sh == 1440);      /* 21:9: wider */
+    assert(nvn_capture_shown_size(1920, 1080, 32.0 / 9, &sw, &sh) && sw == 3840 && sh == 1080);
+    assert(!nvn_capture_shown_size(3440, 1440, 3440.0 / 1440, &sw, &sh) && sw == 3440 && sh == 1440);   /* a canvas of the screen's own shape */
+    assert(!nvn_capture_shown_size(1952, 900, 2868.0 / 1320, &sw, &sh) && sw == 1952 && sh == 900);     /* within 1%: the present fills too */
+    assert(!nvn_capture_shown_size(2560, 1440, 0.0 / 0.0, &sw, &sh) && sw == 2560 && sh == 1440);       /* no ratio */
+    assert(!nvn_capture_shown_size(2560, 1440, -1.6, &sw, &sh) && !nvn_capture_shown_size(2560, 1440, 1e9, &sw, &sh));
+    assert(!nvn_capture_shown_size(0, 1440, 1.6, &sw, &sh) && !nvn_capture_shown_size(2560, 0, 1.6, &sw, &sh));
+    assert(!nvn_capture_shown_size(15360, 8640, 32.0 / 9, &sw, &sh) && sw == 15360 && sh == 8640);      /* no texture is that large */
+    /* the hand-over itself: a 320x180 frame, left half white, given as it is or redrawn */
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(NULL, 320, 180, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+    CGContextSetRGBFillColor(c, 1, 1, 1, 1); CGContextFillRect(c, CGRectMake(0, 0, 160, 180));
+    CGImageRef frame = CGBitmapContextCreateImage(c);
+    const double ratio[] = {0, 1.6, 21.0 / 9};
+    const size_t want[][2] = {{320, 180}, {320, 200}, {420, 180}};
+    for (int i = 0; i < 3; i++) {
+        dispatch_semaphore_t given = dispatch_semaphore_create(0);
+        __block size_t gw = 0, gh = 0; __block int left = -1, right = -1;
+        nvn_capture_give(frame, ratio[i], ^(CGImageRef img) {
+            gw = CGImageGetWidth(img); gh = CGImageGetHeight(img);
+            NSData *d = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(img)));
+            const uint8_t *row = (const uint8_t *)d.bytes + CGImageGetBytesPerRow(img) * (gh / 2);
+            left = row[4 * (gw / 4)]; right = row[4 * (gw * 3 / 4)];
+            dispatch_semaphore_signal(given); });
+        assert(!dispatch_semaphore_wait(given, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+        assert(gw == want[i][0] && gh == want[i][1] && left == 255 && right == 0);   /* the whole picture, not a crop */
+    }
+    __block int failed = 0;
+    nvn_capture_give(NULL, 1.6, ^(CGImageRef img) { failed = img == NULL; });   /* a failed capture is told at once */
+    assert(failed);
+    CGImageRelease(frame); CGContextRelease(c); CGColorSpaceRelease(cs);
+    puts("PASS capture callbacks, original source regions and the shown shape");
 }}
 '''.replace('    BODY', body)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp); (path/'probe.m').write_text(probe)
             subprocess.run(['xcrun','clang','-fobjc-arc','-fsanitize=address,undefined','-g',
-                '-I'+str(NVN),'-framework','Foundation','-framework','QuartzCore',str(path/'probe.m'),'-o',str(path/'probe')],check=True)
+                '-I'+str(NVN),'-framework','Foundation','-framework','CoreGraphics','-framework','QuartzCore',str(path/'probe.m'),'-o',str(path/'probe')],check=True)
             for mode in (1,2,3,4):
                 env = dict(os.environ); env.pop('TOTK_PRESENT_SKIP',None)
                 if mode == 2: env['TOTK_PRESENT_SKIP']='1'
                 out = subprocess.run([str(path/'probe'),str(mode)],env=env,capture_output=True,text=True,timeout=15)
                 self.assertEqual(out.returncode,0,out.stdout+out.stderr)
                 self.assertIn('PASS capture',out.stdout)
+
+class EverySavedFrameTakesTheShownShape(unittest.TestCase):
+    def test_each_back_end_hands_its_game_frame_over_in_the_shown_shape(self):
+        """2026-12-17 (after PR #2587): the shared back end and Fire Emblem's saved a 16:10 or 21:9 game squeezed still."""
+        head = '    if (game_buf) { void (^g)(CGImageRef) = grab_game;'
+        sites = 0
+        for path in sorted({p.resolve() for p in ROOT.glob('**/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m')}):
+            source = path.read_text()
+            for part in source.split(head)[1:]:
+                part = part[:part.index('    if (grab_buf) {')]
+                sites += 1
+                self.assertIn('double shown_as = runtime_aspect_now ? runtime_aspect_now() : 0;', part, path)
+                self.assertIn('nvn_capture_give(img, shown_as, g);', part, path)
+                self.assertNotIn(' g(img);', part, path)
+        self.assertGreaterEqual(sites, 6)
+
 
 if __name__ == '__main__': unittest.main()

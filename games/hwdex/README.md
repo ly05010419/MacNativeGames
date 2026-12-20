@@ -14,7 +14,7 @@ the rewrite the owner asked for.
 What was found and how each step was measured: [CHANGELOG.md](CHANGELOG.md), sections 1–14.
 
 **No game content is in this repository.** You need your own base game NSP, its 1.0.1 update, and your own
-`prod.keys`. The work folder holds game data: never commit or share it.
+keys file. The work folder holds game data: never commit or share it.
 
 ## Status (9 December 2026, Mac)
 

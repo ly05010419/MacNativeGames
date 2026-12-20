@@ -314,7 +314,7 @@ def prepare_venv(work, logs):
     venv = work / 'venv'
     if not (venv / 'bin/python').exists():
         say(f'creating the Python environment in {venv}')
-        run([sys.executable, '-m', 'venv', venv], logs / 'venv.log')
+        run([sys.executable, '-m', 'venv', '--clear', venv], logs / 'venv.log')
     run([venv / 'bin/python', '-m', 'pip', 'install', '-q', '-r', HERE / 'requirements.txt'], logs / 'pip.log')
     return venv / 'bin/python'
 

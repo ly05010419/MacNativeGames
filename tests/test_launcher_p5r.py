@@ -1,6 +1,5 @@
 """Persona 5 Royal in MNG Launcher (the third batch, 2026-12-01): built by games/p5r/build.py as 1.0.2 from the base game and
-its 1.0.2 update (required), of the Asian / European release or the American one; compressed packages and add-ons are
-refused; it asks for no system font, so none is asked for or passed; its pages are Storage and Saves (P5R/). Its build
+its 1.0.2 update (required), of the Asian / European release or the American one; add-ons are refused; it asks for no system font, so none is asked for or passed; its pages are Storage and Saves (P5R/). Its build
 runs Arceus's and Echoes of Wisdom's scripts, so the Launcher carries those folders. Its iPhone / iPad build is not made
 yet, so it is not on the iPhone Launcher. The shared checks: tests/launcher_port_cases.py."""
 import sys
@@ -27,9 +26,9 @@ class P5r(PortCase, unittest.TestCase):
         self.assertEqual(repo.game_of_title('01005CA01580E000'), 'p5r')
         self.assertEqual(repo.game_of_title('01005CA01580E800'), 'p5r')
 
-    def test_compressed_packages_are_refused(self):
+    def test_compressed_packages_are_built(self):   # decompressed before the build (tests/test_open_packages.py)
         plan = self.plan(self.item('base.nsz', 'base', self.BASE), self.item('update.nsp', 'update', self.UPDATE, 65536))
-        self.assertTrue(any('.nsz' in b for b in self.own(plan)), plan.blocks)
+        self.assertEqual(self.own(plan), [])
 
     def test_the_launcher_carries_the_folders_its_build_reads(self):
         self.assertEqual(repo.GAME_FOLDERS['p5r'], ('p5r', 'pla', 'eow'))

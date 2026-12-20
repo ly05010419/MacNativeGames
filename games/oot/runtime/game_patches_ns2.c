@@ -754,6 +754,7 @@ void runtime_game_patches(Module *m) {
     oot_vr_install(m);
     oot_model_swap_install(m);
     oot_prompt_install(m);
+    oot_note_wait_install(m);
     patch_oot_window_textures(m);
     patch_oot_render_target_pool(m);
     if (getenv("TOTK_EXPORT_IOS")) export_oot_fixed_res_ios(m);   /* only when exporting for the phone */

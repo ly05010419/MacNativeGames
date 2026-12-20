@@ -596,6 +596,43 @@ static void oot_vr_hooks_install(Module *m, uint64_t pad, uint64_t page) {
 }
 
 int runtime_oot_vr_hooks_on(void) { return oot_vr_hook_stubs != 0; }
+
+/* Without the VR hooks, use their vacant body and first stub for just the
+   note wait. Keep oot_vr_hook_stubs zero: none of the VR features are on.
+   A different build or a mod at this site leaves normal controls intact. */
+static oot_guest_call *oot_note_dispatch(oot_hook_regs *r, uint64_t stub_return) {
+    (void)stub_return;
+    return runtime_oot_touchpad_active() ? oot_ocarina_update(r, 0) : NULL;
+}
+static void oot_note_wait_install(Module *m) {
+    if (oot_pad_in_text() || runtime_oot_vr_hooks_on()) return;
+    const oot_hook_site *h = NULL;
+    for (unsigned i = 0; i < OOT_VR_HOOK_COUNT; ++i)
+        if (OOT_VR_HOOKS[i].fn == oot_ocarina_tick) h = &OOT_VR_HOOKS[i];
+    const uint64_t pad = oot_pad_begin(m), page = (m->file_size + 0x3fff) & ~0x3fffULL;
+    const uint64_t body = pad + OOT_VR_HOOK_BODY, stub = pad + OOT_VR_HOOK_STUBS, cell = page + OOT_VR_HOOK_FN_CELL;
+    uint32_t words[OOT_HOOK_BODY_WORDS], code[OOT_HOOK_STUB_WORDS];
+    const uint32_t active = 0x39406008;   /* ldrb w8, [x0, #0x18], update 131072 */
+    if (!h || h->site + 28 > m->text_end || stub + sizeof code > oot_pad_end(m) || stub + sizeof code > m->size ||
+        cell + 8 > m->size ||
+        memcmp(m->base + h->site, &h->word, 4) || memcmp(m->base + h->site + 24, &active, 4)) goto off;
+    for (uint64_t i = body; i < stub + sizeof code; ++i) if (m->base[i]) goto off;
+    for (uint64_t i = cell; i < cell + 8; ++i) if (m->base[i]) goto off;
+    const uint32_t branch = oot_vr_b(h->site, stub);
+    const uintptr_t b = (uintptr_t)m->base;
+    if (!branch || oot_hook_body(b + body, b + page, OOT_VR_HOOK_FN_CELL, words) ||
+        oot_hook_stub(h->word, h->after, b + stub, b + h->site, b + body, code)) goto off;
+    void *host = runtime_hle_wrap_named((void *)oot_note_dispatch, "OoT ocarina note wait");
+    if (!host) goto off;
+    memcpy(m->base + cell, &host, 8);
+    memcpy(m->base + body, words, sizeof words);
+    memcpy(m->base + stub, code, sizeof code);
+    memcpy(m->base + h->site, &branch, 4);
+    return;
+off:
+    fprintf(stderr, "[oot] note wait unavailable, DualSense touchpad notes disabled\n");
+}
+
 static int oot_vr_wanted(void) {
     const char *e = getenv("TOTK_VR_CONTROL");
     return e && *e && !getenv("TOTK_EXPORT_IOS");

@@ -9,7 +9,7 @@ reaches Artaria. For iPhone / iPad the build scripts are updated for 2.1.0, but 
 validated on macOS only (1.0.0 was played on a device).
 What was done and found: [CHANGELOG.md](CHANGELOG.md).
 
-You must own the game: use your own dump and the `prod.keys` dumped from your own Switch. Nothing from the game is in
+You must own the game: use your own dump and your own keys file. Nothing from the game is in
 this repository; `Dread_build/` (the work folder) and `mods/` are ignored by git.
 
 ## Build and play
@@ -17,7 +17,7 @@ this repository; `Dread_build/` (the work folder) and `mods/` are ignored by git
 Use MNG Launcher or its command-line engine:
 
 ```sh
-python3 tools/mng.py build "<base>.xci" "<2.1.0 update>.nsp" --keys "<prod.keys>"
+python3 tools/mng.py build "<base>.xci" "<2.1.0 update>.nsp" --keys "<keys file>"
 python3 tools/mng.py update dread
 ```
 
@@ -40,7 +40,7 @@ registered online inbox schema. It does not upload through another game's identi
 ### iPhone / iPad
 
 ```sh
-python3.14 games/dread/build.py "<base>.xci|nsp" --update "<2.1.0 update>.nsp" -k prod.keys --platform ios [-o OUT.ipa|OUT.app]
+python3.14 games/dread/build.py "<base>.xci|nsp" --update "<2.1.0 update>.nsp" -k my-keys --platform ios [-o OUT.ipa|OUT.app]
 python3.14 games/dread/ios/tools/install_device.py "Metroid Dread.ipa" [--device NAME]
 ```
 
@@ -95,9 +95,9 @@ to the card image in `games/`:
 
 ```sh
 cd scripts
-python3.14 extract_code.py "<update>.nsp" --keys prod.keys --title 010093801237C000 \
+python3.14 extract_code.py "<update>.nsp" --keys my-keys --title 010093801237C000 \
   --output ../../Dread_build/extracted/v210/exefs
-python3.14 merge_romfs.py "<base>.xci|nsp" "<update>.nsp" --keys prod.keys --title 010093801237C000 \
+python3.14 merge_romfs.py "<base>.xci|nsp" "<update>.nsp" --keys my-keys --title 010093801237C000 \
   --output ../../Dread_build/extracted/v210/romfs
 cd ..
 for m in sdk subsdk0 main; do

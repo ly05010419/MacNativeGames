@@ -6,11 +6,11 @@ its own copies of all of it in this folder (`runtime/`, `third_party/d2r`, `thir
 `scripts/`), so changes here never affect another game and nothing here reads `games/totk`. One game-code patch: the
 real-time frame step, so the game keeps its speed at any frame rate (`TOTK_REALTIME=0`: as shipped, held at 60 fps).
 
-**No game content is in this repository.** You need a legal dump of your own game and keys from your own Switch.
+**No game content is in this repository.** You need a legal dump of your own game and your own keys file.
 
 ## Build
 
-**MNG Launcher** builds it too (since 2026-12-01): drop the base game, the 1.2.1 update for 1.2.1, `prod.keys` and, for an
+**MNG Launcher** builds it too (since 2026-12-01): drop the base game, the 1.2.1 update for 1.2.1, keys file and, for an
 NSP, a firmware or shared-fonts folder. It runs `games/wonder/build.py`, which runs `scripts/build_wonder.py` with the
 Launcher's work folder and app; the app records the work folder (`MNGWorkFolder`), so a rebuild reuses it, and is
 signed with its bundle ID as its designated requirement.
@@ -20,7 +20,7 @@ opus and libvpx come with the build (pinned sources, made once per Mac by `tools
 
 ```sh
 cd games/wonder
-python3.14 scripts/build_wonder.py --game "<your 1.0.0 game>.nsp" --keys "<your prod.keys>" --firmware "<unpacked firmware NCA folder>" \
+python3.14 scripts/build_wonder.py --game "<your 1.0.0 game>.nsp" --keys "<your my-keys>" --firmware "<unpacked firmware NCA folder>" \
     [--update "<your 1.2.1 update>.nsp"]
 ```
 
