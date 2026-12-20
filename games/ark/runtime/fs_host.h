@@ -26,6 +26,7 @@ unsigned runtime_romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buf
 unsigned runtime_romfs_size(int64_t *out, uint64_t h);
 void runtime_romfs_close(uint64_t h);
 unsigned runtime_romfs_entry_type(int *out, const char *path);
+unsigned runtime_ark_entry_type(int *out, const char *path);
 /* Immediate children of a RomFS directory ("" is the mount root). emit returns non-zero to stop. */
 unsigned runtime_romfs_list(const char *path, int (*emit)(void *ctx, const char *name, int is_dir, int64_t size), void *ctx);
 

@@ -36,6 +36,7 @@ typedef struct {
     uint16_t tg[3];          // 计算线程组大小（无 = 0） | Compute thread group size (none = 0)
     uint8_t route_b, has_c1; // B 路线；有 c1 常数段 | Route B; has a c1 constant segment
     uint8_t drv_read[3];     // B：运行时读驱动段 c0 / c2（下标 0、2；出包时由 MSL 静态统计，tools/dmsh_build.py drv_reads） | B: reads driver segments c0 / c2 at runtime (indices 0, 2; gathered statically from the MSL at packaging time, tools/dmsh_build.py drv_reads)
+    uint8_t drv_binst;       // B: reads c0+0x644, the draw's base instance (drv_reads word_offsets, or a computed c0 index; nvn_mtl.m drv_scan sets it from the MSL too)
     uint16_t c1_len;         // c1 常数段长度（B；全库 0 / 256 / 512 / 768） | Length of the c1 constant segment (B; 0 / 256 / 512 / 768 across the whole library)
     // 全覆盖首绘证明用（dmsh_build.py raster_facts；缺字段 = 不可证）：顶点——位置 xyz 原样取自属性 pos_attr（-1 = 否），w 为常数 1（pos_w1）或取同属性 .w；
     // 片元——可能丢弃、写 sample_mask、写出的颜色号位图
@@ -52,6 +53,28 @@ typedef struct {
     int8_t uv_aff_attr[32]; uint16_t uv_aff[32][4];   // [sx, ox, sy, oy]
     uint8_t *c1;             // c1 常数段原样（B）：c1_len 字节，nvn_refl_from_json malloc（没有时 NULL），持有者释放（NvShader dealloc）| c1 constant segment as-is (B): c1_len bytes, malloc'd by nvn_refl_from_json (NULL without one), freed by its holder (NvShader's dealloc). It was a 4 KB array in every shader: Ocarina of Time 2026-11-16, 24,846 shaders, about 100 MB (mk8d's layer did the same first)
 } nvn_refl;
+
+#define NVN_C0_BASE_INSTANCE 0x644u
+static inline int nvn_drv_word_filled(int stage, int bank, unsigned off) {
+#ifdef GAME_ARK
+    if (bank == 2) return (off >= 0x20 && off < 0x160) || off == 0x160 || (off >= 0x168 && off < 0x968);
+#else
+    if (bank == 2) return (off >= 0x20 && off < 0x120) || (off >= 0x168 && off < 0x968);
+#endif
+    if (bank != 0) return 0;
+    switch (stage) {
+    case 0: return (off >= 0x110 && off < 0x210) || off == 0x610 || off == NVN_C0_BASE_INSTANCE;
+    case 1: return off >= 0x510 && off < 0x610;
+    case 3: return off >= 0x670 && off < 0x770;
+    case 4: return off >= 0x770 && off < 0x870;
+#ifdef GAME_NS2
+    case 5: return (off >= 0x4 && off < 0x10) || (off >= 0x200 && off < 0x410);
+#else
+    case 5: return off >= 0x200 && off < 0x410;
+#endif
+    default: return 0;
+    }
+}
 
 #ifdef __OBJC__
 #import <Foundation/Foundation.h>

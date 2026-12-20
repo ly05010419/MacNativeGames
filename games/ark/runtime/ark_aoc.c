@@ -3,6 +3,7 @@
    can enumerate .uplugin files and .pak files in every mounted DLC volume. */
 #ifdef GAME_ARK
 #include "runtime.h"
+#include "image_steady.h"
 #include "game_version.h"
 #include "fs_host.h"
 #include "game_data.h"
@@ -181,6 +182,8 @@ static AocProof aoc_proof_for(const struct stat *s, const char *sha) {
     return p;
 }
 
+static void need(int ok, const char *why) { if (!ok) runtime_fail(why); }
+
 static void aoc_verify_one(AocVol *v, uint64_t base, uint64_t total) {
     struct stat st, after;
     if (fstat(v->fd, &st) != 0 || !S_ISREG(st.st_mode) || (uint64_t)st.st_size != v->file_size) runtime_fail("add-on content image stat");
@@ -208,26 +211,30 @@ static void aoc_verify_one(AocVol *v, uint64_t base, uint64_t total) {
         return;
     }
     fprintf(stderr, "[ark] verifying add-on content %d SHA-256 (%llu bytes)%s\n", v->index, (unsigned long long)v->file_size, force ? " [forced]" : "");
-    CC_SHA256_CTX c; CC_SHA256_Init(&c);
-    uint8_t *buf = malloc(8 << 20); if (!buf) runtime_fail("add-on content hash buffer");
-    uint64_t done = 0;
-    for (;;) {
-        ssize_t n = pread(v->fd, buf, 8 << 20, (off_t)done);
-        if (n < 0) runtime_fail("add-on content read");
-        if (!n) break;
-        CC_SHA256_Update(&c, buf, (CC_LONG)n); done += (uint64_t)n;
-        if ((done % (256u << 20)) < (8u << 20)) runtime_boot_progress(TOTK_UI("校验游戏资源", "Verifying game data"), base + done, total);
+    for (int pass = 1, steady = 0; !steady; pass++) {
+        CC_SHA256_CTX c; CC_SHA256_Init(&c);
+        uint8_t *buf = malloc(8 << 20); if (!buf) runtime_fail("add-on content hash buffer");
+        uint64_t done = 0;
+        for (;;) {
+            ssize_t n = pread(v->fd, buf, 8 << 20, (off_t)done);
+            if (n < 0) runtime_fail("add-on content read");
+            if (!n) break;
+            CC_SHA256_Update(&c, buf, (CC_LONG)n); done += (uint64_t)n;
+            if ((done % (256u << 20)) < (8u << 20)) runtime_boot_progress(TOTK_UI("校验游戏资源", "Verifying game data"), base + done, total);
+        }
+        free(buf);
+        uint8_t d[32]; char hex[65]; CC_SHA256_Final(d, &c);
+        for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+        if (strcmp(hex, v->image_sha)) {
+            fprintf(stderr, "[ark] add-on content %d SHA-256 %s, expected %s\n", v->index, hex, v->image_sha);
+            runtime_fail("add-on content image does not match the extraction record");
+        }
+        if (fstat(v->fd, &after) != 0) runtime_fail("add-on content image stat after hash");
+        steady = image_steady("add-on content", &st, &after, pass);
+        need(steady >= 0, "add-on content changed during verification");
+        st = after;
+        want = aoc_proof_for(&after, v->image_sha);
     }
-    free(buf);
-    uint8_t d[32]; char hex[65]; CC_SHA256_Final(d, &c);
-    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", d[i]);
-    if (strcmp(hex, v->image_sha)) {
-        fprintf(stderr, "[ark] add-on content %d SHA-256 %s, expected %s\n", v->index, hex, v->image_sha);
-        runtime_fail("add-on content image does not match the extraction record");
-    }
-    if (fstat(v->fd, &after) != 0) runtime_fail("add-on content image stat after hash");
-    AocProof finished = aoc_proof_for(&after, v->image_sha);
-    if (memcmp(&want, &finished, sizeof want)) runtime_fail("add-on content changed during verification");
     if (snprintf(tmp, sizeof tmp, "%s.%ld.tmp", path, (long)getpid()) < (int)sizeof tmp) {
         int out = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
         if (out >= 0) {
@@ -237,7 +244,7 @@ static void aoc_verify_one(AocVol *v, uint64_t base, uint64_t total) {
             if (ok) { if (rename(tmp, path) != 0) unlink(tmp); } else unlink(tmp);
         }
     }
-    runtime_boot_progress(TOTK_UI("校验游戏资源", "Verifying game data"), base + done, total);
+    runtime_boot_progress(TOTK_UI("校验游戏资源", "Verifying game data"), base + v->file_size, total);
 }
 
 uint64_t runtime_aoc_total_bytes(void) {

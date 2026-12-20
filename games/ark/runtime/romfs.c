@@ -1,5 +1,7 @@
 /* Read-only game RomFS, backed by the player's fully IVFC-verified image. */
 #include "runtime.h"
+#include "handle_close.h"   /* the closes of RomFS files (PR #2564) */
+#include "image_steady.h"   /* a file that changes while it is hashed */
 #include "totk_ui_lang.h"
 #include "game_data.h"
 #include "game_version.h"
@@ -52,8 +54,8 @@ static uint64_t romfs_image_size;static const char *romfs_image_sha256,*romfs_in
 #define ROMFS_IMAGE_SHA256 romfs_image_sha256
 #define ROMFS_INDEX_SHA256 romfs_index_sha256
 #ifdef GAME_ARK
-uint64_t runtime_aoc_total_bytes(void);
-void runtime_aoc_verify_progress(uint64_t base, uint64_t total);
+__attribute__((weak)) uint64_t runtime_aoc_total_bytes(void) { return 0; }
+__attribute__((weak)) void runtime_aoc_verify_progress(uint64_t base, uint64_t total) { (void)base; (void)total; }
 #endif
 static uint8_t *index_bytes;
 static size_t index_size;
@@ -77,6 +79,7 @@ static char mount_name[32];
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t read_calls,read_bytes,read_ns,read_prepare_ns,read_report_ns;
 static uint64_t handles[NH]; /* file index + 1; 0 is free */
+static uint64_t handle_last[NH],handle_closer[NH]; /* a free slot: the file index + 1 it last held and the thread that closed it (handle_close.h) */
 /* Overlays: files listed in a directory's manifest.tsv are served in place of the originals. Each line names a RomFS
    path, the overlay's size and SHA-256 and the original's SHA-256; a missing path, a size or hash mismatch or a changed
    original stops the start. The directories, in this order: the build's patches (scripts/make_romfs_patches.py;
@@ -138,6 +141,7 @@ static int proof_equal(const RomfsProof *a,const RomfsProof *b) {
 #endif
 }
 #ifdef GAME_ARK
+__attribute__((weak)) void runtime_game_data_path(const char *name,char *out,size_t n) { (void)name;if(n)out[0]=0; }
 /* The packager writes this record for the cloned file after comparing the Helper's sealed digest with romfs-config.txt.
    Renaming the enclosing .app preserves this identity. A different copy or an edited image requires its own hash. */
 static int packaged_proof_matches(const RomfsProof *want) {
@@ -148,6 +152,7 @@ static int packaged_proof_matches(const RomfsProof *want) {
  } proof;
  _Static_assert(sizeof(proof)==120,"packaged RomFS proof format");
  char path[4096];runtime_game_data_path("romfs-packaged-v2",path,sizeof path);
+ if(!path[0])return 0;
  int fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
  if(fd<0)return 0;
  struct stat st;
@@ -216,9 +221,11 @@ static void verify_image(int fd,const char *dir) {
 #endif
    return;}
  fprintf(stderr,"[totk] verifying local RomFS SHA256 (%llu bytes)%s\n",(unsigned long long)want.size,force?" [forced]":"");
- runtime_boot_progress(TOTK_UI("校验游戏资源","Verifying game data"),0,verify_total);sha_fd(fd,ROMFS_IMAGE_SHA256,verify_total,TOTK_UI("校验游戏资源","Verifying game data"));
- need(fstat(fd,&after)==0,"RomFS image stat after hash");
- RomfsProof finished=proof_for(&after);need(proof_equal(&want,&finished),"RomFS changed during verification");
+ for(int pass=1,steady=0;!steady;pass++){
+  runtime_boot_progress(TOTK_UI("校验游戏资源","Verifying game data"),0,verify_total);sha_fd(fd,ROMFS_IMAGE_SHA256,verify_total,TOTK_UI("校验游戏资源","Verifying game data"));
+  need(fstat(fd,&after)==0,"RomFS image stat after hash");
+  steady=image_steady("RomFS",&before,&after,pass);need(steady>=0,"RomFS changed during verification");
+  before=after;want=proof_for(&after);}
  if(snprintf(tmp,sizeof(tmp),"%s/.romfs-verified-v1.%ld.tmp",dir,(long)getpid())>=(int)sizeof(tmp))return;
  int out=open(tmp,O_WRONLY|O_CREAT|O_EXCL,0600);
  if(out>=0){ssize_t n=write(out,&want,sizeof(want));int ok=n==sizeof(want)&&fsync(out)==0;close(out);
@@ -523,14 +530,32 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {if(handle_synth(h)){if(!out)return INVALID;*out=(int64_t)(sizeof synth_uproject-1);return 0;}if(handle_pak(h)){if(!out)return INVALID;*out=(int64_t)pak_size[h-0x100000000ULL];return 0;}Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
-void runtime_romfs_close(uint64_t h) {if(handle_pak(h)){uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);PakStream *st=pak_stream[j];uint8_t *whole=pak_whole[j];pak_stream[j]=NULL;pak_whole[j]=NULL;pak_size[j]=0;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(st)runtime_pak_stream_close(st);free(whole);return;}Entry e;if(!handle_entry(h,&e))runtime_fail("close invalid file handle");uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
+void runtime_romfs_close(uint64_t h) {
+ if(h<=0x100000000ULL||h>=0x100000000ULL+NH)handle_close_fail("close invalid file handle",h,NULL,0);
+ uint64_t j=h-0x100000000ULL;pthread_mutex_lock(&lock);uint64_t i=handles[j];
+ if(!i){uint64_t last=handle_last[j],closer=handle_closer[j];pthread_mutex_unlock(&lock);
+  handle_close_fail("close invalid file handle",h,!last?"":last==SYNTH_HANDLE?"ShooterGame/ShooterGame.uproject":last==PAK_MARK?"a pak file":last-1<file_count?entry_name(entry(last-1)):"a file a mod added",closer);}
+ PakStream *st=(i==PAK_MARK)?pak_stream[j]:NULL;
+ uint8_t *whole=(i==PAK_MARK)?pak_whole[j]:NULL;
+ int fd=(i!=PAK_MARK&&i!=SYNTH_HANDLE&&handle_ovl[j])?handle_fd[j]:-1;
+ if(i==PAK_MARK){pak_stream[j]=NULL;pak_whole[j]=NULL;pak_size[j]=0;}
+ handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
+ pthread_mutex_unlock(&lock);
+ if(st)runtime_pak_stream_close(st);
+ free(whole);
+ if(fd>=0)close(fd);
+}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
+ if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
+ char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
+}
+unsigned runtime_ark_entry_type(int *out,const char *path) {
  fs_log("type",path?path:"(null)");
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(synth_path(p)||file_index(p)!=UINT64_MAX){*out=1;return 0;}
 #ifdef GAME_ARK
  {int k=runtime_pak_kind(p);if(k>=0){*out=k?1:0;return 0;}}
 #endif
- char dir[4096];if(snprintf(dir,sizeof(dir),"%s/",p)>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
+ return runtime_romfs_entry_type(out,path);
 }
 /* Relative directory, or "" for the mount root. NULL when path is not a directory on this volume. */
 static const char *rom_directory(const char *path) {

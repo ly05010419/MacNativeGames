@@ -2,7 +2,7 @@
 
 Nintendo Switch title `0100D4A00B284000`, version 2.0.15 (update `v1114112`). Unreal Engine 4.26.2, SDK 18.3.7, NVN. A native Apple silicon Mac port: the game's own ARM64 code, rewritten where the operating system requires it, running on the Horizon HLE + NVN-to-Metal runtime in this folder.
 
-Bring your own XCI and `prod.keys`. This folder contains no game data.
+Bring your own XCI and keys file. This folder contains no game data.
 
 ## What works
 
@@ -20,14 +20,14 @@ Package from **MNG Launcher** (`build.py`) or from this folder after `make depen
 
 ```sh
 # One-command self-contained .app build (recommended)
-.venv/bin/python build.py /path/to/ark-v2.0.15.xci -k /path/to/prod.keys
+.venv/bin/python build.py /path/to/ark-v2.0.15.xci -k /path/to/your.keys
 ```
 
 Or step-by-step via `make` (note: clean checkouts contain no precompiled `build/shader-libs` or `build/ark-seed-meta`, so shaders translate on demand unless prepared caches exist in `build/`):
 
 ```sh
-make extract ROM=/path/to/ark-v2.0.15.xci KEYS=/path/to/prod.keys
-make extract-aoc ROM=/path/to/ark-v2.0.15.xci KEYS=/path/to/prod.keys
+make extract ROM=/path/to/ark-v2.0.15.xci KEYS=/path/to/your.keys
+make extract-aoc ROM=/path/to/ark-v2.0.15.xci KEYS=/path/to/your.keys
 make rewrite-sdk
 make rewrite-main
 make game-data  # writes runtime-tables.bin, romfs-config.txt, and aoc-config.txt
