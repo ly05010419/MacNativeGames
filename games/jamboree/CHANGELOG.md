@@ -55,6 +55,12 @@ variants and 998 pipelines warmed successfully. The route to the Minigame Bay
 welcome dialog added no translated shaders to the cache. Metal's system cache
 can differ between runs, so compare the translation counts across these runs.
 
+A second pass adds 31 variants and 76 render pipelines from the opening,
+character selection and plaza. A keyboard-only test cycled through all 20 unlocked
+character previews twice, starting each run with an empty translation cache.
+The previous list needed eight live translations. The expanded list needed none.
+Two character slots were locked in this save.
+
 ### Limitations and next tests
 
 - Only the stated game version and a standalone Mac app have been tested.
@@ -72,4 +78,5 @@ can differ between runs, so compare the translation counts across these runs.
 旧版随七个使用另一套运行时的移植一同移除。本版接入项目共享运行时、Metal 图形层和翻译器。
 修正了角色变形时的多边形拉伸、进港时管线预测越界和小游戏混响参数导致的退出。
 中文开场、选角、广场、热气球、小游戏港、练习与结算已实测，设置面板可以保存和恢复画面选项。
+在同一份存档中轮流预览 20 个已解锁角色，清空翻译缓存后，现场翻译从 8 个减至 0 个。
 尚未覆盖完整棋盘、全部小游戏、多人和实体手柄，也未验证 iOS。部分 Metal 功能仍有差异。
