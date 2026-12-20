@@ -1,0 +1,1 @@
+../../oot/scripts/patch_sites.py

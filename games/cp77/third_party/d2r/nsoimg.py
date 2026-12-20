@@ -1,0 +1,1 @@
+../../../oot/third_party/d2r/nsoimg.py

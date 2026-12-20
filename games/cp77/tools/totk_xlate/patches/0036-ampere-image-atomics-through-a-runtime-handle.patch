@@ -1,0 +1,30 @@
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
+@@ -35,7 +35,26 @@
+                 bool converted = TryConvertBindless(block, resourceManager, gpuAccessor, texOp);
+                 if (!converted && texOp.Inst == Instruction.ImageAtomic && texOp.Flags.HasFlag(TextureFlags.AtomicMetal))
+                 {
+-                    throw new NotSupportedException("Metal image atomics require a statically resolved image handle.");
++                    // Dynamic 32-bit atomics use the same descriptor IDs as the other image operations (nxnative BindlessElimination,
++                    // Cyberpunk 2077: 14 engine compute shaders load image handles from a table at an address pushed into block 7).
++                    // Preserve the instruction's signed type when known; a descriptor-sized operation keeps its format. A sign-independent
++                    // operation reads an unsigned view.
++                    if (texOp.Format == TextureFormat.Unknown)
++                    {
++                        if ((texOp.Flags & TextureFlags.AtomicMask) is TextureFlags.Minimum or TextureFlags.Maximum)
++                        {
++                            throw new NotSupportedException("Metal image min/max requires known descriptor signedness.");
++                        }
++
++                        texOp.Format = TextureFormat.R32Uint;
++                    }
++
++                    if (!GenerateBindlessAccess(block, resourceManager, gpuAccessor, texOp, node))
++                    {
++                        throw new NotSupportedException("Metal image atomics require a statically resolved image handle.");
++                    }
++
++                    continue;
+                 }
+ 
+                 if (!converted &&

@@ -1,0 +1,1 @@
+../../oot/scripts/extract_app_icon.py

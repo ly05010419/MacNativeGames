@@ -964,7 +964,7 @@ class ContributionOwnerTests(unittest.TestCase):
 
     # Each copy compiles with its game's own macros, as its Makefile does (图形层统一; tests/game_build.py game_define):
     # files several games share keep each game's lines behind #if defined(GAME_<X>).
-    GAME_DEFINES = {'oot': ['-DGAME_OOT=1', '-DGAME_NS2=1']}
+    GAME_DEFINES = {'oot': ['-DGAME_OOT=1', '-DGAME_NS2=1'], 'cp77': ['-DGAME_CP77=1', '-DGAME_NS2=1']}
 
     @classmethod
     def setUpClass(cls):
@@ -1037,7 +1037,7 @@ class ContributionOwnerTests(unittest.TestCase):
     # The copies built as a Switch 2 game (GAME_NS2 in GAME_DEFINES): its shader keys follow a named rule (nvn_ctl.h
     # NVN2_KEY_RULE), and its file says which (user 2026-11-25: "123 做"). A row is written under the app's rule and may be
     # sent by a later app of another: only the file knows the rule of its rows.
-    RULES = {'oot': 'nvn2-ctl48-zero-30'}
+    RULES = {'oot': 'nvn2-ctl48-zero-30', 'cp77': 'nvn2-ctl48-zero-08-20-30'}
     RULE_LINE = '# Shader key rule: '
 
     def test_a_new_file_names_the_rule_of_its_keys_when_the_rule_has_a_name(self):

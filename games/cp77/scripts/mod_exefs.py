@@ -1,0 +1,1 @@
+../../oot/scripts/mod_exefs.py

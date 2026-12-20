@@ -70,7 +70,7 @@ STANDARDS = {
                                           or 'ODYSSEY_WARM_BEFORE_PLAY' in t) and '标题不等预热读完' not in t,
     # tools/port_app/bundle.staged assembles the app without running anything in it, unless the port asks the new app's
     # launcher for --check (bundle.check_launcher)
-    'no program runs inside a new app': lambda t: re.search(r"run_outside_bundle|work/'build/(?:oot|fefw)-native'|mac_pipelines\(build/'tools/dmhost'", t) is not None
+    'no program runs inside a new app': lambda t: re.search(r"run_outside_bundle|work/'build/(?:oot|fefw|cp77)-native'|mac_pipelines\(build/'tools/dmhost'", t) is not None
                                                   or ('bundle.staged(' in t and 'check_launcher' not in t),
     'seed and library digests are reused': lambda t: ('seed_digests' in t or 'record_verified' in t or 'class Digests:' in t
                                                       or 'shader_data.check_seed(' in t),   # tools/port_app/shader_data.py
@@ -78,7 +78,7 @@ STANDARDS = {
     # unchanged): the ports packed through it meet this standard by trying it
     'repackaging keeps the .app folder': lambda t: ('install_app(' in t and re.search(r'(partial|temporary)\.rename\(out\)', t) is None)
                                                    or ('bundle.staged(' in t and staged_keeps_the_folder()),
-    'a runtime change can update quickly': lambda t: 'place_runtime' in t or 'update_ocarina' in t or 'update_fefw' in t or 'def update(app, work):' in t,
+    'a runtime change can update quickly': lambda t: 'place_runtime' in t or 'update_ocarina' in t or 'update_fefw' in t or 'update_cp77' in t or 'def update(app, work):' in t,
     'a runtime change keeps the translations': seed_identity_ignores_runtime,
     # the runtime's warm-up, its contribution filter and the launcher's prune read pso_title.tsv / pso_manifest.tsv beside the
     # shader map (build/): Ocarina of Time's were only in the seed, so every pipeline it drew was contributed (2026-11-10)
@@ -99,6 +99,7 @@ PATHS = {
         ['build_app.py', 'update_runtime.py', 'games/totk/scripts/prepare_ns2_seed.py', GFX.format('totk')], {}),
     'oot': (['games/oot/build.py', 'update_runtime.py', 'games/oot/scripts/prepare_ns2_seed.py', GFX.format('oot')], {}),
     'fefw': (['games/fefw/build.py', 'update_runtime.py', 'games/fefw/scripts/prepare_ns2_seed.py', GFX.format('fefw')], {}),
+    'cp77': (['games/cp77/build.py', 'update_runtime.py', 'games/cp77/scripts/prepare_ns2_seed.py', GFX.format('cp77')], {}),
     # TMNT (PR #2125) also builds its pipeline archive anew on every update, where Tears of the Kingdom's keeps the files whose
     # descriptions did not change (TOTK_PAR_RECHECK, "极速更新"); no check here tells that apart by the sources' words (its own
     # copy of nvn_mtl.m has them), so it is noted, not tested (after PR #2125)
@@ -311,6 +312,7 @@ PATHS = {
     }),}
 
 BUILD_SCRIPTS = {'games/tmnt/build.py': 'tmnt', 'games/oot/build.py': 'oot', 'games/fefw/build.py': 'fefw',
+                 'games/cp77/build.py': 'cp77',
                  'games/dread/build.py': 'dread',
                  'games/acnh/build.py': 'acnh', 'games/eow/build.py': 'eow',
                  'games/odyssey/build.py': 'odyssey', 'games/xc3/build.py': 'xc3', 'games/kirby/build.py': 'kirby',

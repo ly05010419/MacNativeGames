@@ -1,0 +1,1 @@
+../../oot/scripts/seed_image.py

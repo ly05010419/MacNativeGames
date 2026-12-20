@@ -20,6 +20,8 @@
 
 #if defined(GAME_PLA)
 typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res, failed; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res); failed: zero-copy buffer refused, do not retry
+#elif defined(GAME_CP77)
+typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res; uint64_t last_use; int prob; int refcnt; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res); last_use: nsec uptime of the last pool_res (bind lookup / wire), for TOTK_POOL_PROBATION_SEC; prob: on probation — unwired and the raw-table rebuild must not auto-rewire (only a bind lookup does); refcnt: extra duplicate registrations on the same range (CP77)
 #else
 typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res)
 #endif

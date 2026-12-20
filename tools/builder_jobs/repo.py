@@ -59,6 +59,7 @@ GAMES = {
 }
 OOT_TITLE = '0400486024DEC000'   # build_app.main_ns2
 FEFW_TITLE = '04007EF01F8AE000'
+CP77_TITLE = '0400DDB020648000'   # games/cp77; not in GAMES until the launcher catalog lists it
 # The base title IDs of the ports added 2026-12-01 (their updates and add-ons are told by build_app.title_kind)
 PORT_TITLES = {'010074F013262000': 'xc3',      # games/xc3/game.json title_id
                '01004D300C5AE000': 'kirby',    # games/kirby/scripts/build_kirby.py TITLE_ID
@@ -105,6 +106,8 @@ def game_of_title(title):
         return 'oot'
     if title == FEFW_TITLE:
         return 'fefw'
+    if title == CP77_TITLE:
+        return 'cp77'
     if title in b.NS2:
         return b.NS2[title]['version']
     application, _ = b.title_kind(title)

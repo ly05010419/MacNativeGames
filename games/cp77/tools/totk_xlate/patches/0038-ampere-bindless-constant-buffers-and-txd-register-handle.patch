@@ -1,0 +1,188 @@
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+@@ -74,6 +74,7 @@
+             x(0x9c3, InstName.S2r, AS2r, N, uniform: true);
+             x(0x3c2, InstName.Mov, AR2ur, N);
+             x(0xab9, InstName.Ldc, AUldc, N, uniform: true);
++            x(0x582, InstName.Ldc, ALdcBindless, N);
+             x(0xabb, InstName.Ldc, AUldc, N, uniform: true);
+             x(AmpereOpcodes.Ldc, InstName.Ldc, ALdc, N);
+             x(0x822, InstName.Fswzadd, AFswzadd, N);
+@@ -594,7 +595,30 @@
+ 
+             if (x.Opcode == 0xab9 && x.Bit(91))
+             {
+-                throw AFail(context, "ULDC with its bank in a uniform register");
++                // ULDC URd, cx[URa][offset]: URa (at 24, where the indexed form has its index) holds a bindless constant buffer's handle (ABindlessConstant)
++                int size = x.Bits(73, 76);
++
++                if (size > 5)
++                {
++                    throw AFail(context, $"constant load size {size}");
++                }
++
++                int offset = (int)x.SignedField(38, 54);
++                int rd = ARd(x, uniform: true);
++
++                for (int k = 0; k < (size == 5 ? 2 : 1) && rd + k < RegisterConsts.UniformZeroIndex; k++)
++                {
++                    Operand value = ABindlessConstant(context, x.Bits(24, 30), Const(0), (offset & ~3) + 4 * k);
++
++                    if (size < 4)
++                    {
++                        value = ExtractSmallInt(context, (LsSize)size, Const((offset & 3) * 8), value);
++                    }
++
++                    context.Copy(ADestReg(rd + k, uniform: true), value);
++                }
++
++                return;
+             }
+ 
+             if (x.Opcode == 0xabb)
+@@ -605,17 +629,69 @@
+             {
+                 (int bank, int offset) = AMapC0(context, x.Bits(54, 59), (int)x.SignedField(38, 54));
+                 ALoadConstant(context, x, bank, Const(0), offset, uniform: true);
++            }
++        }
++
++        // LDC Rd, cx[URa][Rb + offset] (0x582): URa (at 24, where LDC has Ra) holds a bindless constant buffer's handle, Rb (at 64) the index; a byte, short, word or word
++        // pair (size 73..76) read through ABindlessConstant. The game's pixel and compute shaders read material parameters so, from a handle they load with LDG.64
++        public static void ALdcBindless(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++            int size = x.Bits(73, 76);
++
++            if (!x.Bit(91) || size > 5)
++            {
++                throw AFail(context, $"0x582 form (bindless bit {(x.Bit(91) ? 1 : 0)}, size {size})");
++            }
++
++            int rb = x.Bits(64, 72);
++            Operand index = rb == RegisterConsts.RegisterZeroIndex ? Const(0) : Register(rb, RegisterType.Gpr);
++            Operand addr = context.IAdd(index, Const((int)x.SignedField(38, 54)));
++            Operand word = context.BitwiseAnd(addr, Const(~3));
++
++            for (int k = 0; k < (size == 5 ? 2 : 1) && x.Rd + k < RegisterConsts.RegisterZeroIndex; k++)
++            {
++                Operand value = ABindlessConstant(context, x.Bits(24, 30), context.IAdd(word, Const(4 * k)), 0);
++
++                if (size < 4)
++                {
++                    value = ExtractSmallInt(context, (LsSize)size, GetBitOffset(context, addr), value);
++                }
++
++                context.Copy(Register(x.Rd + k, RegisterType.Gpr), value);
+             }
+         }
+ 
++        // cx[URb][offset]: the 49-bit address (handle & (2^45 - 1)) << 4 in the uniform register pair URb (low, high), the read through global memory (the game's own
++        // constant buffers reached without a bank; the host's replay answers the load from the mapped memory)
++        private static Operand ABindlessConstant(EmitterContext context, int ur, Operand index, int offset)
++        {
++            if (ur == RegisterConsts.UniformZeroIndex)
++            {
++                return Const(0);
++            }
++
++            Operand lo = Register(ur, RegisterType.Uniform);
++            Operand hi = Register(ur + 1, RegisterType.Uniform);
++
++            Operand baseLo = context.ShiftLeft(lo, Const(4));
++            Operand baseHi = context.BitwiseAnd(context.BitwiseOr(context.ShiftLeft(hi, Const(4)), context.ShiftRightU32(lo, Const(28))), Const(0x1ffff));
++
++            Operand add = context.IAdd(index, Const(offset));
++            Operand sum = context.IAdd(baseLo, add);
++            Operand carry = context.ConditionalSelect(context.ICompareLessUnsigned(sum, baseLo), Const(1), Const(0));
++
++            return context.Load(StorageKind.GlobalMemory, sum, context.IAdd(baseHi, carry));
++        }
++
+         // LDC Rd, c[bank][Ra + offset]
+         public static void ALdc(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+ 
+-            if (x.Bit(91) || x.Bits(78, 80) != 0)
++            if (x.Bit(91) || x.Bits(78, 80) == 1)
+             {
+-                throw AFail(context, "LDC with a bindless bank or an address mode");
++                throw AFail(context, "LDC with a bindless bank or the .IL address mode");
+             }
+ 
+             if (x.Ra == RegisterConsts.RegisterZeroIndex)
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
+@@ -47,6 +47,8 @@
+             x(0xb60, InstName.Tex, ATex, InstProps.Tex);
+             x(0xb66, InstName.Tld, ATex, InstProps.Tex);
+             x(0xb63, InstName.Tld4, ATex, InstProps.Tex);
++            x(0x36a, InstName.Tmml, ATex, InstProps.Tex);
++            x(0x36d, InstName.Txd, ATex, InstProps.Tex);
+             x(0xb69, InstName.Tmml, ATex, InstProps.Tex);
+             x(0xb6c, InstName.Txd, ATex, InstProps.Tex);
+             x(0xb6f, InstName.Txq, ATxq, InstProps.Tex);
+@@ -765,8 +767,11 @@
+             // 40..46. 0x361, 0x364 and 0x367 (TEX, TLD4 and TLD, bit 59 set): a register, the first of the second source block,
+             // before the LOD (a census of Fire Emblem Fortune's Weave's 3,327: of the sources that an LDC just wrote, always that place, with and without .SCR). Rc stays the second destination in both
+             Operand boundHandle = null;
+-            bool handleInB = opcode is 0x361 or 0x364 or 0x367;
+-            bool bindless = handleInB || opcode is 0xf60 or 0xf63 or 0xf66 or 0xf6c;
++            bool handleInB = opcode is 0x361 or 0x364 or 0x367 or 0x36a;
++            // 0x36d is TXD the same way (0xb6c's other fields), but its handle leads the first block, the coordinates after it: the second holds only the derivatives
++            // (the game's pixel shaders: Ra the texture word, R1, R2 the coordinates; Rb the four screen-gradient products)
++            bool handleInA = opcode == 0x36d;
++            bool bindless = handleInB || handleInA || opcode is 0xf60 or 0xf63 or 0xf66 or 0xf6c;
+ 
+             if (opcode is 0xf60 or 0xf63 or 0xf66 or 0xf6c)
+             {
+@@ -777,7 +782,7 @@
+ 
+             if (bindless)
+             {
+-                opcode = opcode is 0xf63 or 0xf66 or 0xf6c ? opcode - 0x400 : opcode is 0x364 or 0x367 ? opcode + 0x7ff : 0xb60;
++                opcode = opcode is 0xf63 or 0xf66 or 0xf6c ? opcode - 0x400 : opcode is 0x364 or 0x367 or 0x36a or 0x36d ? opcode + 0x7ff : 0xb60;
+             }
+ 
+             TexDim dim = ATexDim(context, x.Bits(61, 64));
+@@ -849,8 +854,14 @@
+             if (opcode == 0xb6c)
+             {
+                 int n0 = coords + (isArray || offset ? 1 : 0);
+-                (List<Operand> a, List<Operand> b) = ATexBlocks(context, x, n0, 2 * coords);
++                (List<Operand> a, List<Operand> b) = ATexBlocks(context, x, n0 + (handleInA ? 1 : 0), 2 * coords);
+ 
++                if (handleInA)
++                {
++                    boundHandle = a[0];
++                    a = a.GetRange(1, a.Count - 1);
++                }
++
+                 if (bindless) sources.Add(boundHandle);
+                 sources.AddRange(a.GetRange(0, coords));
+ 
+@@ -887,7 +898,13 @@
+             else
+             {
+                 int n0 = coords + (isArray ? 1 : 0);
+-                (List<Operand> a, List<Operand> b) = ATexBlocks(context, x, n0, n1 + (handleInB ? 1 : 0));
++                (List<Operand> a, List<Operand> b) = ATexBlocks(context, x, n0 + (handleInA ? 1 : 0), n1 + (handleInB ? 1 : 0));
++
++                if (handleInA)
++                {
++                    boundHandle = a[0];
++                    a = a.GetRange(1, a.Count - 1);
++                }
+                 int ia = 0, ib = 0;
+                 if (handleInB) boundHandle = b[ib++];
+                 if (bindless) sources.Add(boundHandle);
+@@ -996,7 +1013,7 @@
+             }
+             else
+             {
+-                SetBindingPair setAndBinding = context.ResourceManager.GetTextureOrImageBinding(
++                SetBindingPair setAndBinding = bindless ? default : context.ResourceManager.GetTextureOrImageBinding(
+                     Instruction.TextureSample,
+                     type,
+                     TextureFormat.Unknown,

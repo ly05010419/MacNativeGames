@@ -40,6 +40,7 @@ that runtime in [`games/oot`](games/oot/README.md).
 | Fire Emblem: Fortune's Weave | 1.1.1 (update 131072) | Mac | Community port, early; builds from a `.nup` or dump folder via MNG Launcher or `build_app.py`; live 720p/1080p/2K/4K native & MetalFX modes; [`games/fefw`](games/fefw/README.md) |
 | The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition | 1.4.3 | Mac | Early: Switch 1 saves load into the world (ten saves compared with 1.4.3, scripted) and it was played briefly by hand, not played through; resolution (up to 4K, with MetalFX) and picture ratio as in 1.4.3. Builds from its `.nup` via MNG Launcher or `build_app.py`; [docs/ns2-port.md](docs/ns2-port.md) |
 | The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition | 1.9.0 | Mac | Early: the opening of a new game and Switch 1 saves run in the world at the game's right speed at the display's rate (scripted runs of a few minutes), not played through; resolution up to 4K, with MetalFX, and the picture ratios (16:10, 21:9, 32:9); the cheats, mods and VR of the Switch 1 game are not in yet. Builds from its `.nup` (with its add-on contents) via MNG Launcher or `build_app.py`; [docs/ns2-port.md](docs/ns2-port.md) |
+| Cyberpunk 2077 | update 262144 | Mac | Early: builds from a `.nup` via `build_app.py` (not in the launcher catalog); Nomad prologue 3D garage playable at native 1080p / MetalFX on Apple silicon with offline shader corpus; [`games/cp77`](games/cp77/README.md) |
 
 Ocarina of Time, Donkey Kong Bananza, Pokopia and Splatoon Raiders package as a Mac app with `build_app.py`. Not yet: iPhone / iPad (a build path for Ocarina of Time is being tested), add-on content other than Bananza's.
 
@@ -292,6 +293,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 火焰纹章：万缕千丝 | 1.1.1（更新 131072） | Mac | 社区移植，早期；可通过 MNG Launcher 或 `build_app.py` 从 `.nup` / 导出目录打包，支持 720p/1080p/2K/4K 原生与 MetalFX 热切换；[`games/fefw`](games/fefw/README.md) |
 | 塞尔达传说 王国之泪 Nintendo Switch 2 Edition | 1.4.3 | Mac | 早期：Switch 1 的存档能读进世界（十个存档和 1.4.3 做过脚本对比），手动玩过一小段，没有通关；分辨率（最高 4K，带 MetalFX）和画面比例和 1.4.3 一样。可通过 MNG Launcher 或 `build_app.py` 用它的 `.nup` 打包；[docs/ns2-port.md](docs/ns2-port.md) |
 | 塞尔达传说 旷野之息 Nintendo Switch 2 Edition | 1.9.0 | Mac | 早期：新游戏的开场和 Switch 1 的存档都能在世界里跑，游戏速度正确、帧率跟随显示器（几分钟的脚本测试），没有通关；分辨率最高 4K，带 MetalFX，画面比例可选 16:10、21:9、32:9；Switch 1 版的金手指、模组和 VR 还没有。可通过 MNG Launcher 或 `build_app.py` 用它的 `.nup`（含追加内容）打包；[docs/ns2-port.md](docs/ns2-port.md) |
+| 赛博朋克 2077 | 更新 262144 | Mac | 早期：可通过 `build_app.py` 从 `.nup` 打包（暂未加入 Launcher 目录）；流浪者序章 3D 车库场景可在 Apple silicon 原生 1080p / MetalFX 下游玩并附带离线着色器语料；[`games/cp77`](games/cp77/README.md) |
 
 时之笛、大金刚 Bananza、Pokopia 和喷射战士 涂击队可以用 `build_app.py` 打包成 Mac App。还没有：iPhone / iPad（时之笛的打包路径在测试中）、大金刚以外的追加内容。
 

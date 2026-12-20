@@ -1,0 +1,1 @@
+../../totk/scripts/extract_exefs.py

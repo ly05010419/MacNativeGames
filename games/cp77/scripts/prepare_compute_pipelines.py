@@ -1,0 +1,1 @@
+../../../shared/scripts/prepare_compute_pipelines.py
