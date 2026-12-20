@@ -44,6 +44,17 @@ removed seven ports with a different runtime. This implementation follows the
   uploaded 218 new textures. These single frames illustrate work moved into
   startup. They are not a benchmark or a guarantee of uninterrupted transitions.
 
+### Additional warm-up coverage
+
+A clean app run still needed nine shader translations between the plaza and
+Minigame Bay. The two slowest frames there spent 357.5 and 597.7 ms compiling
+libraries and pipelines. The follow-up list includes those nine variants and
+other states from the map, bay and minigames, adding 35 variants and 47 render
+pipelines in total. In a separate run with an empty translation cache, all 1,078
+variants and 998 pipelines warmed successfully. The route to the Minigame Bay
+welcome dialog added no translated shaders to the cache. Metal's system cache
+can differ between runs, so compare the translation counts across these runs.
+
 ### Limitations and next tests
 
 - Only the stated game version and a standalone Mac app have been tested.

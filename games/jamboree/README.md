@@ -80,7 +80,7 @@ Do not replace the expected hashes to get past a failure.
   For a separate folder, run the executable directly with an absolute path, e.g.
   `JAMBOREE_DATA_DIR="$LOCAL/data" "$APP/Contents/MacOS/Jamboree"`.
   Saves are in `profile/save/`, backups in `backups/`, runtime logs in `last-run.log`.
-- The list contains 1,027 shader keys, 1,043 variants and 951 pipeline descriptors.
+- The list contains 1,062 shader keys, 1,078 variants and 998 pipeline descriptors.
   Only keys and bind states are tracked. The first launch can pause while Metal
   compiles. New scenes may still introduce variants, pipeline states and texture
   uploads. Replaying the entire game is unnecessary for the listed scenes.
