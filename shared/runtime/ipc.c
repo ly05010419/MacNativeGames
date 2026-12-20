@@ -159,8 +159,14 @@ uint64_t runtime_ipc_address(uint64_t a);   /* services.c: a 39-bit address in t
 static uint64_t static_addr(const uint32_t *d) { return runtime_ipc_address(d[1] | ((uint64_t)((d[0] >> 12) & 0xf) << 32) | ((uint64_t)((d[0] >> 6) & 0x3f) << 36)); }
 static uint64_t buffer_addr(const uint32_t *d) { return runtime_ipc_address(d[1] | ((uint64_t)((d[2] >> 28) & 0xf) << 32) | ((uint64_t)((d[2] >> 2) & 0x3fffff) << 36)); }
 #else
+#if defined(GAME_JAMBOREE)
+uint64_t runtime_ipc_address(uint64_t a);   /* services.c: a 39-bit address in the alias mirror window gets bit 39 back */
+static uint64_t static_addr(const uint32_t *d) { return runtime_ipc_address(d[1] | ((uint64_t)((d[0] >> 12) & 0xf) << 32) | ((uint64_t)((d[0] >> 6) & 0x3f) << 36)); }
+static uint64_t buffer_addr(const uint32_t *d) { return runtime_ipc_address(d[1] | ((uint64_t)((d[2] >> 28) & 0xf) << 32) | ((uint64_t)((d[2] >> 2) & 0x3fffff) << 36)); }
+#else
 static uint64_t static_addr(const uint32_t *d) { return d[1] | ((uint64_t)((d[0] >> 12) & 0xf) << 32) | ((uint64_t)((d[0] >> 6) & 0x3f) << 36); }
 static uint64_t buffer_addr(const uint32_t *d) { return d[1] | ((uint64_t)((d[2] >> 28) & 0xf) << 32) | ((uint64_t)((d[2] >> 2) & 0x3fffff) << 36); }
+#endif
 #endif
 #endif
 static uint64_t buffer_size(const uint32_t *d) { return d[0] | ((uint64_t)((d[2] >> 24) & 0xf) << 32); }

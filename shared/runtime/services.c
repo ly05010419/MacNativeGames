@@ -10,6 +10,9 @@
 #endif
 #endif
 #include "runtime.h"
+#if defined(GAME_JAMBOREE)
+#include "jamboree_ro.h"
+#endif
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_UNICORN) || defined(GAME_WONDER)
 #elif defined(GAME_ORI)
 #include "game_version.h"
@@ -5338,10 +5341,15 @@ static uint8_t user_exception_context[0x1000] __attribute__((aligned(0x1000)));
    the VammManager uninitialised and that call read through a null pointer (sdk VammManager+0x338, 2026-11-23). */
 #define SYSTEM_RESOURCE_BUDGET (4ULL<<20)
 #else
+#if defined(GAME_JAMBOREE)
+/* Jamboree's NPDM (META + 0x14). nn::os uses this budget to initialise virtual address memory. */
+#define SYSTEM_RESOURCE_BUDGET (16ULL<<20)
+#else
 /* Age of Calamity's NPDM declares no system resource (META +0x14 = 0, assets/expected-1.4.1.json), so on Horizon
    GetInfo(16) is 0 and nn::os::IsVirtualAddressMemoryEnabled is false: the game sizes its heap with SetHeapSize (as Red
    Dead Redemption, games/rdr; games/aoc's notes: "sys_resource 0"). Most other ports answer 32 MB. */
 #define SYSTEM_RESOURCE_BUDGET 0ULL
+#endif
 #endif
 #endif
 #endif
@@ -5370,7 +5378,11 @@ static uint64_t app_pool(void){static uint64_t v;if(!v){const char *e=getenv("TO
 #if defined(GAME_XCX)
 #define ASLR_SIZE ((runtime_extended_va()?ALIAS_START+ALIAS_SIZE:GUEST_ADDRESS_LIMIT)-ASLR_START)
 #else
+#if defined(GAME_JAMBOREE)
+#define ASLR_SIZE (ALIAS_START+ALIAS_SIZE-ASLR_START)
+#else
 #define ASLR_SIZE (GUEST_ADDRESS_LIMIT-ASLR_START)
+#endif
 #endif
 #endif
 static uint8_t *reserve_fixed(uint64_t at,uint64_t size){
@@ -5394,6 +5406,15 @@ static uint8_t *reserve_in_gap(uint64_t size,int log){
  }
 }
 #endif
+#if defined(GAME_JAMBOREE)
+/* As in SSBU, the SDK's 39-bit HIPC descriptors can lose bit 39. Keep their
+   mirror free of guest stack and heap allocations. */
+#define JAMBOREE_MIRROR (1ULL<<36)
+uint64_t runtime_ipc_address(uint64_t a) {
+ if(alias_space&&a>=JAMBOREE_MIRROR&&a-JAMBOREE_MIRROR<ALIAS_SIZE)return a+GUEST_ADDRESS_LIMIT;
+ return a;
+}
+#endif
 static void memory_init(void) {
  if(alias_space)return;
 #if TARGET_OS_IPHONE
@@ -5404,6 +5425,15 @@ static void memory_init(void) {
  for(uint64_t a=want;a>=least&&!low_space;a-=1ULL<<30)if((low_space=reserve_in_gap(LOW_SIZE+a,0)))alias_len=a;
  if(!low_space){reserve_in_gap(UINT64_MAX,1);runtime_fail("reserve guest stack, heap and alias regions");}
  alias_space=low_space+LOW_SIZE;
+#else
+#if defined(GAME_JAMBOREE)
+ /* The default layout may shrink the alias region on macOS 27. Jamboree
+    requests a 56 GiB region during nninitStartup, before mapping any of it. */
+ alias_space=reserve_fixed(GUEST_ADDRESS_LIMIT+JAMBOREE_MIRROR,ALIAS_SIZE);
+ if(!alias_space)runtime_fail("reserve Jamboree alias region above 2^39");
+ for(uint64_t at=LOW_SEARCH_FROM;at+LOW_SIZE<=GUEST_ADDRESS_LIMIT&&!low_space;at+=1ULL<<30)
+  if(at+LOW_SIZE<=JAMBOREE_MIRROR||at>=JAMBOREE_MIRROR+ALIAS_SIZE)low_space=reserve_fixed(at,LOW_SIZE);
+ if(!low_space)runtime_fail("reserve stack and heap outside the alias mirror");
 #else
 #if defined(GAME_XCX)
  if(runtime_extended_va()){
@@ -5449,6 +5479,7 @@ static void memory_init(void) {
  }
 #if defined(GAME_XCX)
  }
+#endif
 #endif
 #endif
  heap=low_space+HEAP_OFF;
@@ -8647,25 +8678,33 @@ uint64_t runtime_desired_language(void) {
   const char *portuguese="pt";
 #endif
   const char *selected=!strcmp(language,"ja")?"ja":!strcmp(language,"de")?"de":!strcmp(language,"fr")?"fr":!strcmp(language,"es")?"es":!strcmp(language,"it")?"it":!strcmp(language,"nl")?"nl":!strcmp(language,"ru")?"ru":!strcmp(language,"ko")?"ko":!strcmp(language,"zh")?"zh-Hans":!strcmp(language,"pt")?portuguese:"en-US";
+#if defined(GAME_JAMBOREE)
+  if(!strcmp(language,"zh"))selected=(tag&&strstr(tag,"Hant"))||!strcmp(region,"TW")||!strcmp(region,"HK")||!strcmp(region,"MO")?"zh-Hant":"zh-Hans";
+#else
   /* Chinese as this game knows it (user 2026-11-21: "Mario 不是中文 是日语"): Odyssey's code predates zh-Hans / zh-Hant
      (system 4.0) and only takes the older zh-CN / zh-TW (its CNzh / TWzh text); the newer codes reached its fallback,
      Japanese. As a Switch hands an older game the code it supports: Traditional for a Hant script or Taiwan, Hong
      Kong and Macao, Simplified otherwise. */
   if(!strcmp(language,"zh"))selected=(tag&&strstr(tag,"Hant"))||!strcmp(region,"TW")||!strcmp(region,"HK")||!strcmp(region,"MO")?"zh-TW":"zh-CN";
+#endif
   memcpy(code,selected,strlen(selected));
  }
+#if !defined(GAME_JAMBOREE)
  if(!strcmp(code,"zh-Hans"))memcpy(code,"zh-CN\0\0",8);   /* the settings' choice, as above */
  else if(!strcmp(code,"zh-Hant"))memcpy(code,"zh-TW\0\0",8);
+#endif
  uint64_t result;memcpy(&result,code,8);return result;
 }
 static uint32_t observed_region(uint64_t *out,uint64_t size){
  uint8_t *fn=runtime_symbol("_ZN2nn2os21AllocateAddressRegionEPmm");uint32_t r=((uint32_t(*)(uint64_t *,uint64_t))fn)(out,size);
  fprintf(stderr,"[totk] AllocateAddressRegion size=%llx result=%x address=%llx\n",(unsigned long long)size,r,(unsigned long long)(r?0:*out));
+#if !defined(GAME_JAMBOREE)
  if(r&&getenv("TOTK_TRACE_VAMM")){
   uint8_t *sdk=fn-0x12ca60;uint64_t root;memcpy(&root,sdk+0xd16bb8,8);uint64_t *v=(void *)(uintptr_t)(root+0x418);
   for(unsigned i=0;i<10;i++)fprintf(stderr,"[totk] VAMM +%x=%llx\n",i*8,(unsigned long long)v[i]);
   if(v[8]){uint64_t *a=(void *)(uintptr_t)v[8];for(unsigned i=0;i<12;i++)fprintf(stderr,"[totk] allocator +%x=%llx\n",i*8,(unsigned long long)a[i]);if(a[2]){uint64_t *node=(void *)(uintptr_t)a[2];for(unsigned i=0;i<12;i++)fprintf(stderr,"[totk] node +%x=%llx\n",i*8,(unsigned long long)node[i]);}}
  }
+#endif
  return r;
 }
 static uint32_t observed_pages(uint64_t addr,uint64_t size){uint32_t r=((uint32_t(*)(uint64_t,uint64_t))runtime_symbol("_ZN2nn2os19AllocateMemoryPagesEmm"))(addr,size);fprintf(stderr,"[totk] AllocateMemoryPages address=%llx size=%llx result=%x\n",(unsigned long long)addr,(unsigned long long)size,r);return r;}
@@ -8676,6 +8715,9 @@ void *runtime_observer(const char *name) {
 }
 void *runtime_offline_override(const char *name);   /* shared/runtime/offline_host.c */
 void *runtime_override(const char *name) {
+#if defined(GAME_JAMBOREE)
+ void *ro=runtime_ro_override(name);if(ro)return ro;
+#endif
  static const struct {const char *name;void *fn;} entries[]={
   {"_ZN2nn2oe18GetDesiredLanguageEv",runtime_desired_language},
   {"_ZN2nn2oe27SetPerformanceConfigurationENS0_15PerformanceModeEi",performance_config},
@@ -8745,11 +8787,26 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
   uintptr_t top=(uintptr_t)pthread_get_stackaddr_np(pthread_self());size_t stack=pthread_get_stacksize_np(pthread_self());
   if(addr>=top-stack&&addr<top){base=top-stack;size=stack;state=0xb;perm=3;}
   else if(addr>=(uintptr_t)heap&&addr<(uintptr_t)heap+heap_size){base=(uintptr_t)heap;size=heap_size;state=5;perm=3;}
+#if defined(GAME_JAMBOREE)
+  else if(runtime_ro_query(addr,&base,&size,&state,&perm,&attr)){}
+#endif
   else if(addr>=(uintptr_t)low_space&&addr<(uintptr_t)low_space+LOW_SIZE){base=(uintptr_t)low_space;size=LOW_SIZE;if(addr<(uintptr_t)heap){size=(uintptr_t)heap-base;}else{base=(uintptr_t)heap+heap_size;size=(uintptr_t)low_space+LOW_SIZE-base;}}
+#if defined(GAME_JAMBOREE)
+  else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
+#endif
   else if(guest_between(addr,(uintptr_t)low_space,LOW_SIZE,ALIAS_START,ALIAS_SIZE,&base,&size)){state=0x10;perm=0;}   /* host-owned, between the two: Inaccessible */
   else if(!addr){base=0;size=ASLR_START;state=0;perm=0;}
+#if !defined(GAME_JAMBOREE)
   else if(runtime_module_query(addr,&base,&size,&state,&perm,&attr)){}
+#endif
+#if defined(GAME_JAMBOREE)
+  /* All guest code is covered by the NSO / NRO queries above. Mark unrelated
+     host pages inaccessible so GetExceptionInfo stops at the module boundary
+     when unwinding a C++ exception across a gap (as in SSBU). */
+  else {state=0x10;perm=0;}
+#else
   else {state=3;perm=5;}
+#endif
   pthread_mutex_lock(&memory_lock);
   if(addr>=ALIAS_START&&addr<ALIAS_START+ALIAS_SIZE){
    unsigned p=(unsigned)((addr-ALIAS_START)/4096),low=p,high=p+1;unsigned allocated=alias_pages[p];

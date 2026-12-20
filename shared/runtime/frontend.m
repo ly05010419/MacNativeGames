@@ -5728,7 +5728,16 @@ void runtime_front_run(void(*callback)(void)){
 #if defined(GAME_HWDEX)
   mng_active_start(@"hwdex", mng_active_version());
 #else
+#if defined(GAME_JAMBOREE)
+  mng_active_start(@"jamboree", mng_active_version());
+  char mode[16];
+  if (runtime_setting_word("display.txt", mode, sizeof mode) && !strcmp(mode, "fullscreen"))
+   dispatch_async(dispatch_get_main_queue(), ^{
+    if (!(window.styleMask & NSWindowStyleMaskFullScreen)) [window toggleFullScreen:nil];
+   });
+#else
   mng_active_start(@"aocx", mng_active_version());
+#endif
 #endif
 #endif
 #endif

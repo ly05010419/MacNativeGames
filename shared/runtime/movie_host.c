@@ -1,4 +1,4 @@
-#if defined(GAME_MVDK)
+#if defined(GAME_JAMBOREE) || defined(GAME_MVDK)
 /* movie::Decoder for VP9 video on the host with libvpx.
    TOTK's pre-rendered cutscenes (the .webm files in Event/Movie, 28 of them: VP9 profile 0, 1920x1080, 30 fps, video only) play through
    the SDK movie library in subsdk0, which is Android's MediaCodec over NVIDIA's NvMM. Its video decoder opens Tegra's
@@ -79,6 +79,9 @@ typedef struct { int index, offset, size; int64_t time; unsigned flags; } Pendin
 typedef struct {
     void *guest;                         /* the movie::Decoder object */
     int format, configured, started, w, h, eos_in, format_sent, last_error;
+#if defined(GAME_JAMBOREE)
+    int host_texture;
+#endif
     void **events;                       /* DecoderEvents: EventType* per EV_* */
     vpx_codec_ctx_t vpx; int vpx_live;
     int n_in, n_out, in_cap, out_cap;        /* this decoder's buffers (video: IN_BUFS x IN_CAP, OUT_BUFS frames; Vorbis: AUD_*) */
@@ -675,6 +678,9 @@ static void h_ctor(void *obj, int type, int format, int mode, int priority) {
     }
     Movie *m = calloc(1, sizeof *m); if (!m) runtime_fail("movie decoder allocation");
     m->guest = obj; m->format = format; m->avc = type == TYPE_AVC; m->vorbis = type == TYPE_VORBIS; m->aac = type == TYPE_AAC; m->anchor = -1; pthread_mutex_init(&m->mu, NULL);
+#if defined(GAME_JAMBOREE)
+    m->host_texture = host_texture;
+#endif
     pthread_mutex_lock(&g_lock); int i = 0;
     while (i < MAX_MOVIES && g_movies[i] && g_movies[i]->guest != obj) i++;
     if (i == MAX_MOVIES) runtime_fail("movie decoder table full");
@@ -841,6 +847,15 @@ static int h_acquire_input(void *obj, int *index, int *remaining) {
     if (!index || !remaining) return ST_NULL;
     pthread_mutex_lock(&m->mu);
     *index = -1; *remaining = 0; int st = ST_NO_INPUT;
+#if defined(GAME_JAMBOREE)
+    /* The texture client continues to ask for input until Stop. Once EOS
+       has been queued there can be no more input until a reset or flush.
+       Recycling indices here turns the decoder thread into a busy loop. */
+    if (m->host_texture && m->eos_in) {
+        pthread_mutex_unlock(&m->mu);
+        return ST_NO_INPUT;
+    }
+#endif
     if (m->started && m->nin_free > 0) {
         *index = m->in_free[0]; memmove(m->in_free, m->in_free + 1, (size_t)--m->nin_free * sizeof m->in_free[0]);
         *remaining = m->nin_free; st = ST_OK;
@@ -889,6 +904,9 @@ static int h_get_output(void *obj, int index, void *buf) {
     if (!m) { int r = ((ib_fn)G.orig[MOVIE_GET_OUTPUT])(obj, index, buf); static unsigned n; if (traced(obj) && (++n <= 40 || n % 500 == 0)) { LOG("[trace] %p get output %d #%u -> %#x", obj, index, n, r); trace_buf("output buffer", buf); } return r; }
     if (!buf) return ST_NULL;
     G.buf_set_range(buf, 0, 0);
+#if defined(GAME_JAMBOREE)
+    Signals s = {0};
+#endif
     pthread_mutex_lock(&m->mu);
     int st = ST_ERROR;
     if (index >= 0 && index < m->n_out && m->out_held[index]) {
@@ -897,8 +915,21 @@ static int h_get_output(void *obj, int index, void *buf) {
         else if (dst && G.buf_capacity(buf) >= (size_t)bytes) { memcpy(dst, m->out[index], (size_t)bytes); G.buf_set_range(buf, 0, bytes); st = ST_OK; }
         else if (dst && m->format == FORMAT_RGBA && dm_nvn_texture_write_rgba(dst, m->w, m->h, m->out[index])) st = ST_OK;   /* texture mode */
         else { static int said; if (said++ < 4) LOG("【红】output buffer of %zu bytes for a %d-byte frame (not a texture this host can fill)", G.buf_capacity(buf), bytes); }
+#if defined(GAME_JAMBOREE)
+        /* The native-texture path copies and releases in one operation.
+           Only discarded output gets an explicit ReleaseOutputBufferIndex.
+           Otherwise all slots fill and the opening movie freezes. */
+        if (st == ST_OK && m->host_texture) {
+            m->out_held[index] = 0;
+            drain_pending(m, &s);
+        }
+#endif
     }
+#if defined(GAME_JAMBOREE)
+    pthread_mutex_unlock(&m->mu); fire(&s); return st;
+#else
     pthread_mutex_unlock(&m->mu); return st;
+#endif
 }
 static int h_get_output_size(void *obj, int *size, int *count) {
     Movie *m = find(obj);

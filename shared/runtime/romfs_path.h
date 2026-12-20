@@ -26,6 +26,11 @@ static inline const char *romfs_path_relative(const char *mount, const char *pat
        producing content://Sound/.... Normalize root separators only; keep
        rejecting traversal, backslashes and empty interior components. */
     while (*path == '/') ++path;
+#if defined(GAME_JAMBOREE)
+    /* Bezel joins its archive names to the mount root with a leading "./".
+       Only consume that prefix. The rest still passes the component checks. */
+    while (path[0] == '.' && path[1] == '/') path += 2;
+#endif
     return romfs_path_valid_relative(path) ? path : NULL;
 }
 #if defined(GAME_OOT)

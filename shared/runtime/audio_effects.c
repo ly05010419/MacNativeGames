@@ -64,7 +64,15 @@ static void validate_delay(const AudrenDelayParam *p) {
     if(!channel_ok(p->channels) || p->channel_max<p->channels || rate<1 || rate>192 || p->delay_max>20000 || p->delay>p->delay_max)
         runtime_fail("audio delay parameters");
 }
+#if defined(GAME_JAMBOREE)
+static void validate_reverb(AudrenReverbParam *p) {
+    /* Mode 4 (NoDelay) has the same four FDN and decay times as Hall in
+       the reference DSP. Normalize the local copy before either table lookup.
+       The game requests it when entering a minigame. See Jamboree's COPIES.md. */
+    if (p->late_mode == 4) p->late_mode = 1;
+#else
 static void validate_reverb(const AudrenReverbParam *p) {
+#endif
     if(!channel_ok(p->channels) || p->channel_max<p->channels || p->sample_rate<16384 || p->sample_rate>192*16384 ||
         p->early_mode<0 || p->early_mode>4 || p->late_mode<0 || p->late_mode>3 || p->decay<=0 || p->hf_decay<=0 || p->pre_delay<0)
         runtime_fail("audio standard reverb parameters");

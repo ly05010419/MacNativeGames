@@ -128,8 +128,16 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
         if (bs.count > NVN_REFL_MAXB) FAIL("绑定 %lu 个，超上限 %d", (unsigned long)bs.count, NVN_REFL_MAXB);
         o->route_b = 1; o->abi = 0;   // spirv-cross 第 0 组 → [[buffer(0)]] | spirv-cross set 0 → [[buffer(0)]]
         for (NSDictionary *b in bs) {
+#if defined(GAME_JAMBOREE)
+            if (![b isKindOfClass:[NSDictionary class]] || ![b[@"kind"] isKindOfClass:[NSString class]] ||
+                ![b[@"arg_id"] isKindOfClass:[NSNumber class]] || ![b[@"msl_name"] isKindOfClass:[NSString class]] ||
+                ![b[@"msl_type"] isKindOfClass:[NSString class]]) FAIL("invalid shader binding");
+#endif
             NSString *k = b[@"kind"]; nvn_rbind *r = &o->b[o->nb];
             id rg = b[@"reg"]; int reg = [rg isKindOfClass:[NSNumber class]] ? [rg intValue] : -1, aid = [b[@"arg_id"] intValue];
+#if defined(GAME_JAMBOREE)
+#include "jamboree_array.inc"
+#endif
 #if defined(GAME_LM3) || defined(GAME_ORI)
             /* An indexed texture array (Luigi's Mansion 3's shadow cascades): Ryujinx's BindlessToArray turns a handle loaded
                from c[2] at a dynamic offset into array element offset / 8 (fp_t..._cb2_0, base 0). Element e is the combined
@@ -414,7 +422,16 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
         if ([uf isKindOfClass:[NSArray class]] && uf.count) fprintf(stderr, "[totk] warning: unfillable driver cb words (read as 0): %s\n", [[uf componentsJoinedByString:@" "] UTF8String]);
 #else
+#if defined(GAME_JAMBOREE)
+        /* The shared translator predates the draw base instance in this
+           replay path. Accept exactly the vertex word we supply below. */
+        if ([uf isKindOfClass:[NSArray class]]) for (id u in uf) {
+            if ([j[@"stage"] isEqual:@"vs"] && [u isEqual:@"c0+0x644"]) continue;
+            FAIL("unavailable driver constant: %s", [[u description] UTF8String]);
+        }
+#else
         if ([uf isKindOfClass:[NSArray class]] && uf.count) FAIL("运行时读驱动段的回放层填不了的位置：%s", [[uf componentsJoinedByString:@" "] UTF8String]);
+#endif
 #endif
 #endif
 #endif
