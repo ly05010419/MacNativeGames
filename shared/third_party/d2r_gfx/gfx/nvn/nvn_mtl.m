@@ -251547,7 +251547,11 @@ static int drv_fillable(int stage, int bank, unsigned off) {
 #if defined(GAME_W3)
     case 0: return (off >= 0x110 && off < 0x210) || (off >= 0x610 && off < 0x620);   // the point-size limit vec4 (Service.cs DrvFillC0)
 #else
+#if defined(GAME_JAMBOREE)
+    case 0: return (off >= 0x110 && off < 0x210) || off == 0x610 || off == 0x644;
+#else
     case 0: return (off >= 0x110 && off < 0x210) || off == 0x610;
+#endif
 #endif
 #endif
 #endif
@@ -251588,6 +251592,22 @@ static int msl_stores_through(NSString *src, NSString *name) {
     return 0;
 }
 static void refl_mark_stores(NvShader *o, NSArray *bs, NSString *src) {
+#if defined(GAME_JAMBOREE)
+    /* Texture arrays expand to several consecutive ids. Match storage
+       buffers by argument id when JSON indices no longer match rf.b. */
+    if ([bs isKindOfClass:[NSArray class]] && (int)bs.count < o->rf.nb) {
+        int i = 0;
+        for (NSDictionary *d in bs) {
+            int aid = [d[@"arg_id"] intValue];
+            while (i < o->rf.nb && o->rf.b[i].aid < aid) ++i;
+            if (i == o->rf.nb) return;
+            nvn_rbind *b = &o->rf.b[i];
+            if (b->aid == aid && !b->rw && (b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU) &&
+                msl_stores_through(src, d[@"msl_name"])) b->rw = 1;
+        }
+        return;
+    }
+#endif
     if (![bs isKindOfClass:[NSArray class]] || (int)bs.count != o->rf.nb) return;   // nvn_refl_from_json keeps the json order 1:1
     for (int i = 0; i < o->rf.nb; i++) {
         nvn_rbind *b = &o->rf.b[i]; if (b->rw || (b->kind != NVN_RB_SBUFP && b->kind != NVN_RB_SBUFU)) continue;
@@ -251625,6 +251645,10 @@ static int drv_scan(NvShader *o, NSString *src) {   // src: the full MSL (iOS do
         }
         if (!unfilled) continue;
 #else
+#if defined(GAME_JAMBOREE)
+        /* The scanner sees a vec4 index. Reflection checked the scalar lane. */
+        if (!dyn && o->stage == 0 && bank == 0 && idx == 0x644 / 16 && end[0] == ']' && end[1] == '.' && end[2] == 'y') continue;
+#endif
         if (!(dyn || !drv_fillable(o->stage, bank, (unsigned)idx * 16))) continue;
 #endif
 #endif
@@ -252758,6 +252782,9 @@ static uint64_t stage_sig(int st) {
    samples it reads back). A draw the replay drops anyway (rendering disabled, rasterizer discard) never waits. */
 static int draw_state_may_skip(void) {
     if (!async_shaders() || g_vis_counting || !R.has_rt) return 0;
+#if defined(GAME_JAMBOREE)
+    if (S.raster_discard && !S.render_disabled) return 0;   /* Storage writes must wait for translation. */
+#endif
     if (S.render_disabled || S.raster_discard) return 1;
     for (int i = 0; i < R.rt.n && i < 8; i++) {
         const tex_t *t = R.rt.color[i]; uint32_t g = t ? t->d.target : 0;
@@ -253217,6 +253244,9 @@ static void nan_trace_bind(id<MTL4RenderCommandEncoder> en) {
     enc_r_args(en, MTLRenderStageFragment, buf.gpuAddress + (uint64_t)(fr % NT_SLOTS) * NT_SLOT_WORDS * 4, 29);
 }
 #include "totk_pipeline_archive_port.h"   /* Tears of the Kingdom's pipeline archive (shared): pso_new, cs_new, the archive keys */
+#if defined(GAME_JAMBOREE)
+#include "jamboree_vertex.h"
+#endif
 static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvShader *fs, id<MTLFunction> fsfn, int merged) {
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = vs_fn_for(vs, fs, (k->a2c & PSO_LAYERED) != 0, (k->a2c & PSO_VBORDER) != 0); d.fragmentFunction = fsfn ? fsfn : fs ? (k->dfmt ? fs->fn : fs_fn_without_depth(fs)) : nil;
@@ -253299,6 +253329,9 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
         // a >= S.nattr 时 k.attr[a] 保持 memset 的 0，vfmt(0) 为 Invalid，走同一回退分支且 fmt 非 0 的 RED_ONCE 条件不成立。
         // When a >= S.nattr, k.attr[a] keeps the 0 from memset, vfmt(0) is Invalid, the same fallback branch is taken and the RED_ONCE condition of fmt being non-0 does not hold.
         if (a < 16 && k->attr[a].fmt && vf == MTLVertexFormatInvalid) RED_ONCE(15, "顶点属性格式 %#x 未映射", k->attr[a].fmt);
+#if defined(GAME_JAMBOREE)
+        if (a < 16 && k->attr[a].stream >= 16) vf = MTLVertexFormatInvalid;
+#endif
         if (vf == MTLVertexFormatInvalid) {
             // No stream feeds the input: it reads bind_vertex_streams' constant (absent_inputs_gpu), a float one (0, 0, 0, 1) at
             // offset 0, an integer one zeros at offset 16 (a layout of 32 bytes only in pipelines with such an input).
@@ -253309,10 +253342,21 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
             continue;
         }
         int st = k->attr[a].stream;
+#if defined(GAME_JAMBOREE)
+        unsigned slot = jamboree_stream_slot(st);
+        vd.attributes[loc].format = vf;
+        vd.attributes[loc].offset = k->attr[a].offset;
+        vd.attributes[loc].bufferIndex = slot;
+        vd.layouts[slot].stride = k->stream[st].stride ?: 4;
+        vd.layouts[slot].stepFunction = !k->stream[st].stride ? MTLVertexStepFunctionConstant :
+            k->stream[st].divisor ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionPerVertex;
+        vd.layouts[slot].stepRate = k->stream[st].stride ? (k->stream[st].divisor ?: 1) : 0;
+#else
         vd.attributes[loc].format = vf; vd.attributes[loc].offset = k->attr[a].offset; vd.attributes[loc].bufferIndex = 16 + st;
         vd.layouts[16 + st].stride = k->stream[st].stride ? k->stream[st].stride : 4;
         vd.layouts[16 + st].stepFunction = k->stream[st].stride == 0 ? MTLVertexStepFunctionConstant : k->stream[st].divisor ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionPerVertex;
         vd.layouts[16 + st].stepRate = k->stream[st].stride == 0 ? 0 : k->stream[st].divisor ? k->stream[st].divisor : 1;
+#endif
     }
     d.vertexDescriptor = vd;
     return d;
@@ -269586,6 +269630,9 @@ typedef struct {
     p_bind_buf storage[16], uniform[16];
     uint64_t textures[128], samplers[128];
     uint32_t grid[3];
+#if defined(GAME_JAMBOREE)
+    uint32_t base_instance;
+#endif
 } driver_bank_cache;
 static driver_bank_cache g_driver_bank[6][2];
 static uint64_t g_driver_hit, g_driver_miss, g_driver_check;
@@ -269598,6 +269645,11 @@ static int driver_cache_on(void) {
     if (v < 0) { const char *e = getenv("TOTK_DRV_CACHE"); v = e && !strcmp(e, "1"); atomic_store(&g_driver_cache_on, v); }
     return v;
 }
+#if defined(GAME_JAMBOREE)
+/* Vertex c0+0x644 holds the draw base instance, as in games/totk.
+   It must participate in both the bank cache and the argument table. */
+static uint32_t jamboree_base_instance;
+#endif
 static void driver_bank_fill(uint8_t *d, int bank, int stage) {
     memset(d, 0, 0xA00);
     if (bank == 0) {
@@ -269617,6 +269669,9 @@ static void driver_bank_fill(uint8_t *d, int bank, int stage) {
             for (int r = 0; r < 16; r++) { uint64_t a = S.ubo[5][r].addr; uint32_t n = (uint32_t)S.ubo[5][r].size; memcpy(d + 0x210 + 16 * r, &a, 8); memcpy(d + 0x210 + 16 * r + 8, &n, 4); }
         } else if (stage == 0) {   // TOTK: point-size limit the vertex shaders clamp gl_PointSize to (the driver's hardware limit 0x44fffe00 = 2047.9375)
             const float ps_max = 2047.9375f; memcpy(d + 0x610, &ps_max, sizeof ps_max);
+#if defined(GAME_JAMBOREE)
+            memcpy(d + 0x644, &jamboree_base_instance, sizeof jamboree_base_instance);
+#endif
         }
     } else {
         for (int r = 0; r < 128; r++) { uint32_t th = (uint32_t)S.tex[stage][r], sh_ = (uint32_t)S.samp[stage][r]; memcpy(d + 0x168 + 8 * r, &th, 4); memcpy(d + 0x568 + 8 * r, &sh_, 4); }
@@ -269633,6 +269688,9 @@ static uint64_t driver_bank_gpu(int bank, int stage, id<MTLBuffer> *out) {
     }
     driver_bank_cache *c = &g_driver_bank[stage][bank == 2];
     int same = c->epoch == g_arena_epoch && c->gpu;
+#if defined(GAME_JAMBOREE)
+    if (bank == 0 && stage == 0 && c->base_instance != jamboree_base_instance) same = 0;
+#endif
     if (same && !g_driver_probe_stale) {
         if (bank == 0) same = !memcmp(c->storage, S.ssbo[stage], sizeof c->storage) &&
             (stage != 5 || (!memcmp(c->uniform, S.ubo[5], sizeof c->uniform) && !memcmp(c->grid, g_dispatch_grid, sizeof c->grid)));
@@ -269651,6 +269709,9 @@ static uint64_t driver_bank_gpu(int bank, int stage, id<MTLBuffer> *out) {
     driver_bank_fill((uint8_t *)buffer.contents + offset, bank, stage);
     c->epoch = g_arena_epoch; c->gpu = g_cur_arena->gpu + offset; c->buffer = buffer; c->offset = offset;
     if (bank == 0) { memcpy(c->storage, S.ssbo[stage], sizeof c->storage);
+#if defined(GAME_JAMBOREE)
+        c->base_instance = jamboree_base_instance;
+#endif
         if (stage == 5) { memcpy(c->uniform, S.ubo[5], sizeof c->uniform); memcpy(c->grid, g_dispatch_grid, sizeof c->grid); }
     } else { memcpy(c->textures, S.tex[stage], sizeof c->textures); memcpy(c->samplers, S.samp[stage], sizeof c->samplers); }
     g_driver_miss++; *out = buffer; return c->gpu;
@@ -269753,6 +269814,9 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
 #endif
 #endif
         !passdump() && !g_res_check_on && g_use != USE_REC && !tex_slots_diagnostics() && !nan_trace_match(sh);
+#if defined(GAME_JAMBOREE)
+    if (sh->arg_len > 64 * sizeof(uint64_t)) slot_mode = 0;   /* 64-bit slot mask */
+#endif
     int slot_check = slot_mode && atomic_load_explicit(&g_tex_slots_check, memory_order_relaxed);
     tex_slot_key slot_key = {0}; uint64_t slot_mask = 0, slot_hits = 0, slot_misses = 0;
     uint64_t handles[NVN_REFL_MAXB];
@@ -269857,6 +269921,14 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
             /* Age of Calamity: a texture buffer in a slot the shader declares as another texture type (a translation made
                without the slot's type) is undefined on Metal: its light-list counts read garbage and the first battle's
                compute work never finished (the GPU hung, the Mac panicked). Such a slot gets the dummy (zeros) instead. */
+#if defined(GAME_JAMBOREE)
+            /* A mixed table is reflected once per dimension. Only expose a
+               handle to the matching declaration. Let the existing 2D / array
+               single-slice conversion below handle those two compatible types. */
+            if (b->kind == NVN_RB_TEXU && t && t.textureType != b->dtt &&
+                !(b->dtt == MTLTextureType2DArray && t.textureType == MTLTextureType2D) &&
+                !(b->dtt == MTLTextureType2D && t.textureType == MTLTextureType2DArray)) t = nil;
+#endif
             if (t && t.textureType == MTLTextureTypeTextureBuffer && b->dtt != MTLTextureTypeTextureBuffer) {
                 RED_ONCE(83, "缓冲贴图绑在着色器声明为别种贴图的槽（着色器 %.16s 槽 %d），改绑空贴图 | a texture buffer in a slot declared as another type: the dummy instead", sh->key, reg);
                 t = nil; }
@@ -272392,7 +272464,11 @@ static void bind_vertex_streams(id<MTL4RenderCommandEncoder> en, NvShader *vs) {
         if(!(mask&(1u<<stream))){omitted++;continue;}
         void *mb;uint64_t mo,gpu;
         if(mtl_gpu_addr(S.vbuf[stream].address,1,&mb,&mo,&gpu)) {
+#if defined(GAME_JAMBOREE)
+            enc_r_vbuf(en,jamboree_stream_slot(stream),gpu);use_rec("buf",S.vbuf[stream].address,S.vbuf[stream].size,0,NULL);bound++;
+#else
             enc_r_vbuf(en,16+stream,gpu);use_rec("buf",S.vbuf[stream].address,S.vbuf[stream].size,0,NULL);bound++;
+#endif
         }
     }
     g_vertex_streams_bound+=bound;g_vertex_streams_omitted+=omitted;
@@ -272536,6 +272612,9 @@ static int mfxup_draw(NvProg *pr) {
 #include "nvn_tess_rt.inc"   // tessellation stages as compute (The Witcher 3)
 #endif
 #endif
+#if defined(GAME_JAMBOREE)
+#include "jamboree_discard.inc"
+#endif
 static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
 #if defined(GAME_ODYSSEY)
     if (!S.prog) { RED_ONCE(18, "绘制前没有绑定程序"); g_draw_skip[0]++; return; }
@@ -272563,8 +272642,21 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
 #endif
 #endif
     if (pr && pr->missing) { async_skip_targets(); g_draw_skip[15]++; return; }   // TOTK (iOS): not translated yet; Mac (async shaders): still in the background
+#if defined(GAME_JAMBOREE)
+    uint32_t base_instance = (uint32_t)(dw ? dw->base_instance : di ? di->base_instance : 0);
+    if (base_instance != jamboree_base_instance) {
+        jamboree_base_instance = base_instance;
+        args_dirty_stage(0);
+    }
+#endif
     if (g_nupd) upd_guard_draw(pr, di);   // TOTK: before any encoder or texture preparation of this draw
     { int fit = pr ? prog_fit(pr) : 0; if (fit < 0) { async_skip_targets(); g_draw_skip[15]++; return; } if (fit) g_pso_dirty = 1; }
+#if defined(GAME_JAMBOREE)
+    if (S.raster_discard && !S.render_disabled) {
+        jamboree_discard(pr, dw, di);
+        return;
+    }
+#endif
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 #else
 #if defined(GAME_W3)
@@ -273376,6 +273468,11 @@ void mtl_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNc
 // TOTK: CPU texture write (WriteTexels), mirroring mtl_read_texels: packaged textures update pool memory in
 // block-linear layout (dirty tracking re-uploads it); other textures are written into the MTLTexture by blit.
 void mtl_write_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src, size_t row, size_t img) {
+#if defined(GAME_JAMBOREE)
+    /* Video frames arrive on a long-lived decoder thread outside a Metal
+       submission. Drain autoreleased blit encoders and staging buffers here. */
+    @autoreleasepool {
+#endif
     int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
     if (!bpb) die("WriteTexels: unknown format %d", t->d.format);
     size_t wb = (size_t)((r->width + bw - 1) / bw) * bpb, hb = (r->height + bh - 1) / bh, x0 = (size_t)(r->xoffset / bw) * bpb, y0 = r->yoffset / bh;
@@ -273430,6 +273527,9 @@ void mtl_write_texels(const tex_t *t, unsigned level, unsigned layer0, const NVN
                 toTexture:mt destinationSlice:is3d ? 0 : layer0 + r->zoffset + z destinationLevel:level destinationOrigin:MTLOriginMake(r->xoffset, r->yoffset, is3d ? r->zoffset + z : 0)];
     enc_b_end(b); cb_commit(cb); cb_wait(cb);
     if (!nogpu() && cb.status != MTLCommandBufferStatusCompleted) die("WriteTexels: GPU upload failed");
+#if defined(GAME_JAMBOREE)
+    }
+#endif
 }
 static void copy_b2t(const p_copy_b2t *c) {
     if (c->tex) zskip_del(c->tex->serial);
@@ -273519,6 +273619,9 @@ static int copy_t2t_astc(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, unsign
     defer_obj_unref(sv); defer_obj_unref(dv); defer_obj_release(pb);   // 本次提交跑完再放（视图不单独驻留，参数块撤驻留） | Release after this submit has finished running (views are not made resident separately; the parameter block is removed from residency)
     return 1;
 }
+#if defined(GAME_JAMBOREE)
+#include "jamboree_copy.inc"
+#endif
 // GPU：贴图 → 贴图（原先误列为空操作，选角页每帧 3 次）。等尺寸、不镜像、同格式 → 逐层 blit；其余语义（缩放带过滤、镜像、换格式）blit 表达不了，报红待实现
 // GPU: texture -> texture (previously mislisted as a no-op, 3 times per frame on the character select page). Same size, not mirrored, same format -> blit layer by layer; the other semantics (scaling with filtering, mirroring, format change) cannot be expressed by blit: report a failure, to be implemented
 static void copy_t2t(const p_copy_t2t *c) {
@@ -273539,6 +273642,12 @@ static void copy_t2t(const p_copy_t2t *c) {
     PD("t src=%llu lv%u sl%u xyz=%d,%d,%d dst=%llu lv%u sl%u xyz=%d,%d,%d size=%d,%d,%d", c->src->serial, sl, sz0, c->sr.xoffset, c->sr.yoffset, c->sr.zoffset,
        c->dst->serial, dl, dz0, c->dr.xoffset, c->dr.yoffset, c->dr.zoffset, c->sr.width, c->sr.height, c->sr.depth);
     int s3 = c->src->d.target == 2, d3 = c->dst->d.target == 2, nz = c->sr.depth ? c->sr.depth : 1;
+#if defined(GAME_JAMBOREE)
+    if (!s3 && !d3 && !sz0 && !dz0 && nz == 1 && jamboree_downsample(c, s, d, sl, dl)) {
+        gpu_owned_mark(c->dst->serial);
+        return;
+    }
+#endif
     if (no_bc() && (s.pixelFormat == MTLPixelFormatASTC_4x4_LDR || s.pixelFormat == MTLPixelFormatASTC_4x4_sRGB) && (d.pixelFormat == MTLPixelFormatRGBA8Unorm || d.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB)
         && !s3 && !d3 && c->sr.width == c->dr.width && c->sr.height == c->dr.height && (d.usage & MTLTextureUsageShaderWrite)) {   // 无 BC：ASTC 源 → 解压格式目标（见 copy_t2t_astc） | No BC: ASTC source -> decompressed-format destination (see copy_t2t_astc)
         int ok = 1;

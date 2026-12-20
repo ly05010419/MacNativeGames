@@ -6,6 +6,9 @@ void *runtime_fs_host_override(const char *name);
 
 /* romfs.c */
 int runtime_romfs_owns(const char *path);
+#if defined(GAME_JAMBOREE)
+int runtime_romfs_unmount(const char *name);
+#endif
 #if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
 int runtime_romfs_mounted(const char *name);
 int runtime_romfs_unmount(const char *name);

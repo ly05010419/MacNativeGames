@@ -841,6 +841,10 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  }
  [rows addObject:settings_row(settings_text("输出分辨率（缩放）","Output resolution (scaled)"),outputs,outputValues,
   ^int{return front_output_resolution();},^(int v){front_output_resolution_set(v);})];
+#if defined(GAME_JAMBOREE)
+ /* Scaling the output is live. The game manages its own scene render targets. */
+ [rows addObject:settings_fixed(settings_text("渲染分辨率","Render resolution"),settings_text("游戏控制","Game controlled"))];
+#else
  unsigned maxW,maxH;runtime_scene_resolution_max(&maxW,&maxH);
  static const unsigned sceneSizes[][2]={{1600,900},{1920,1080},{2240,1260},{2560,1440}};
  NSMutableArray<NSString *> *scenes=[NSMutableArray array];NSMutableArray<NSNumber *> *sceneValues=[NSMutableArray array];
@@ -856,6 +860,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  [rows addObject:settings_row(sceneTitle,scenes,sceneValues,^int{
   unsigned w,h;runtime_scene_resolution(&w,&h);for(int i=0;i<4;i++)if(sceneSizes[i][0]==w&&sceneSizes[i][1]==h)return i;return 0;
  },^(int v){dm_gfx_opt_set(GX_RES,v);})];
+#endif
  NSString *aspect=settings_text("画面比例","Aspect ratio");
  if(!(runtime_aspect_ratio()>0))[rows addObject:settings_fixed(aspect,@"16:9")];
  else{NSMutableArray<NSNumber *> *ratios=[@[@(16.0/9),@(16.0/10),@(21.0/9),@(32.0/9)] mutableCopy];
@@ -873,6 +878,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   ^int{return window&&(window.styleMask&NSWindowStyleMaskFullScreen)?0:1;},
   ^(int v){runtime_setting_save("display.txt",v?"window":"fullscreen","display");
    if(window&&(!!(window.styleMask&NSWindowStyleMaskFullScreen))!=(v==0))[window toggleFullScreen:nil];})];
+#if !defined(GAME_JAMBOREE)
  /* The session limit (session-minutes.txt, 0 = none; the launcher reads it again while the game runs): the copied
     renderer has caused GPU driver panics in long sessions, so 20 minutes stays the default. */
  [rows addObject:settings_row(settings_text("单次游玩时长","Session limit"),
@@ -880,6 +886,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
     settings_text("120 分钟","120 minutes"),settings_text("不限","No limit")],@[@20,@60,@90,@120,@0],
   ^int{char w[16];return runtime_setting_word("session-minutes.txt",w,sizeof w)?atoi(w):20;},
   ^(int v){char w[16];snprintf(w,sizeof w,"%d",v);runtime_setting_save("session-minutes.txt",w,"session limit");})];
+#endif
  NSUInteger display=rows.count;
  /* Input */
  TOTKSettingRow *pad=settings_row(settings_text("手柄类型","Controller type"),@[settings_pad_auto_text(),@"Xbox",@"PlayStation",@"Switch"],

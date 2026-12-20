@@ -1,5 +1,5 @@
 /* Host video decoder behind the SDK movie library's movie::Decoder (runtime/movie_host.c). */
-#if defined(GAME_MVDK)
+#if defined(GAME_JAMBOREE) || defined(GAME_MVDK)
 #ifndef TOTK_MOVIE_HOST_H
 #define TOTK_MOVIE_HOST_H
 #include <stdbool.h>

@@ -693,7 +693,11 @@ static void unmount(const char *name) {
     char rom[40]; snprintf(rom, sizeof rom, "%s:", name ? name : "");
     if (!name || !runtime_romfs_owns(rom)) runtime_fail("unmount of unknown fs mount");
 #else
+#if defined(GAME_JAMBOREE)
+    if (!runtime_romfs_unmount(name)) runtime_fail("unmount of unknown fs mount");
+#else
     if (!runtime_romfs_owns(name)) runtime_fail("unmount of unknown fs mount");
+#endif
 #endif
 #endif
 #endif

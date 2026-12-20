@@ -1,0 +1,31 @@
+{
+  "version": "2.3.0",
+  "package": "v458752",
+  "title_id": "0100965017338000",
+  "exefs_sha256": {
+    "main": "c84556140322105b8c705feef3dbf5bde2ccb8556fb96687e2c6fe4837db82fb",
+    "main.npdm": "11e1e57f103402ef090d62295ccf98392a4855eed51f283fdcaaefe27c073907",
+    "rtld": "f1a1b54a3940b2c31d970596c9d7bbb0508ead360f65fee95d81594bbb0018f0",
+    "sdk": "0695afffb7b9dc748b7fdf649b82e333a3913d68a66161956f28e6d3479b74a2",
+    "subsdk0": "883f024319e9be93bac9d2b63e4efcca955519759d2886415fb32547b87b8dca"
+  },
+  "rewritten_sha256": {
+    "main.fixups.tsv": "55130638aa0d7ea867181d47280d8be700694bd47f9791af33fac397b058c087",
+    "main.gates.tsv": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "main.patched.bin": "e4a61f4795f29079f8f5e84781033f18b7d864734c5fdc21929688ca8665d02d",
+    "sdk.fixups.tsv": "523142e9a30ab2d60ab47efc5fff81551f518e3e03adb507bf14cd1579e3d409",
+    "sdk.gates.tsv": "fd622478256eb322fcf3512fd6091403faff33cbda4708add44c75eb1ed2af02",
+    "sdk.patched.bin": "a7f2dc314d3bed97cbb0c2ea8b9379a1391fd0382cce4c738f55ac83c6ddc24d",
+    "subsdk0.fixups.tsv": "d1e309a5c086a31f9b429c74be69492a6eaae4f43347605f3900eef29b7ab512",
+    "subsdk0.gates.tsv": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "subsdk0.patched.bin": "055dd168a0f7809b8ab340f4dfe61e5d32dd2835d6eb227917f5522c9c858edd"
+  },
+  "romfs_size": 5692803262,
+  "romfs_sha256": "87c49b0a06a4120de5479f1c46da6c81ee6e825a8fb7c8e42659c2368a8bfe44",
+  "romfs_files": 1539,
+  "nrr_sha256": "20c416928f076bf54fa6c59cc5228d74d9e1c053eeb42b1b5203c0efe10a7408",
+  "nro_count": 139,
+  "runtime_index_sha256": "6b20c3f36fa5ef6209ec1326607211cbb5de32570de7181a70a4e4e7c9cdd9d5",
+  "nro_table_sha256": "ab821e58228ea3eefff2c741ec742be25d96b3205e1164c301765762ec11f543",
+  "translator_sha256": "8cde545499fbee1bdc295b1a8764b34810559d8fdb44de444f90423c5ab08c1f"
+}

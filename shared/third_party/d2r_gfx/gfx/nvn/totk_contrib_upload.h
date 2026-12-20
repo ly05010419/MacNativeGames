@@ -1077,7 +1077,11 @@ static inline void totk_inbox_start(NSString *path, NSString *platform) {
 #if defined(GAME_HWDEX)
 #define GAME_INBOX_ID "hwdex"       /* the game's id in the inbox (its lib/validate.js GAMES) */
 #else
+#if defined(GAME_JAMBOREE)
+#define GAME_INBOX_ID "jamboree"
+#else
 #define GAME_INBOX_ID "aocx"       /* the game's id in the inbox (its lib/validate.js GAMES) */
+#endif
 #endif
 #endif
 #endif

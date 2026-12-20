@@ -389,6 +389,7 @@ MNG Launcher 和每个游戏**每天最多上报一次**到 [mac-native-games.co
 
 ## 更新说明
 
+- **2026-12-20 [超级马力欧派对 空前盛会 2.3.0](games/jamboree/README.md)** 使用共享运行时，支持在 Mac 上离线构建独立应用、着色器预热和游戏内设置，已实测小游戏至结算。
 - **2026-12-12：王国之泪 Nintendo Switch 2 Edition 有了 Switch 1 版的功能（Mac）。** 效果页（细节距离、视距、视野、阴影、
   景深、各项效果开关、FXAA / SMAA、锐化、环境光遮蔽）、键盘 / Xbox / PlayStation / Switch 按键图标、DualSense 拉弓扳机、
   画面清晰度页、App 自带的金手指、蓝图页、原生 5K（build_app.py --native-5k）和 4K + MetalFX 放大到 5K，以及 MNG Launcher 的设置、按键、

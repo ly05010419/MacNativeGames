@@ -1,5 +1,9 @@
 /* Native ARM64 module loader. Guest images and generated metadata stay local. */
 #include "runtime.h"
+#if defined(GAME_JAMBOREE)
+#include "jamboree_ro.h"
+const char *runtime_rewritten_dir;
+#endif
 #include "symbol_bind.h"   /* rtld's rule for which definition a symbol reference binds to (relocate) */
 #include "crash_log.h"   /* a crash's whole story for the site's crash log */
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
@@ -323,7 +327,11 @@ uint64_t runtime_module_permission(uint64_t address,uint64_t size,unsigned permi
 #endif
   return 0;
  }
+#if defined(GAME_JAMBOREE)
+ return runtime_ro_permission(address,size,permission);
+#else
  return 0xd401;
+#endif
 }
 uint64_t runtime_module_lock_permission(uint64_t address,uint64_t size,unsigned mask,unsigned attribute){
  if(address&4095)return 0xcc01;
@@ -339,7 +347,11 @@ uint64_t runtime_module_lock_permission(uint64_t address,uint64_t size,unsigned 
   for(uint64_t p=0;p<size/4096;p++)module_permissions[i][first+p]|=16;
   pthread_mutex_unlock(&module_permission_lock);return 0;
  }
+#if defined(GAME_JAMBOREE)
+ return runtime_ro_lock_permission(address,size,mask,attribute);
+#else
  return 0xd401;
+#endif
 }
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
 #else
@@ -7738,10 +7750,18 @@ static void probe(void) {
  puts("],\"scope\":\"cross-module calls; constructors and game entry not run\"}");
 }
 /* A pc in a guest module's text (threads.c, Tears of the Kingdom's scheduler: asynchronous preemption only there). */
+#if defined(GAME_JAMBOREE)
+int runtime_guest_code_pc(uint64_t pc){for(unsigned i=0;i<NM;i++){uint64_t b=(uintptr_t)modules[i].base;if(b&&pc>=b&&pc-b<modules[i].text_end)return 1;}return runtime_ro_code_pc(pc);}
+#else
 int runtime_guest_code_pc(uint64_t pc){for(unsigned i=0;i<NM;i++){uint64_t b=(uintptr_t)modules[i].base;if(b&&pc>=b&&pc-b<modules[i].text_end)return 1;}return 0;}
+#endif
 int runtime_module_offset(uint64_t pc,const char **name,uint64_t *off) {
  for(unsigned i=0;i<NM;i++)if(pc>=(uintptr_t)modules[i].base&&pc<(uintptr_t)modules[i].base+modules[i].size){*name=modules[i].name;*off=pc-(uintptr_t)modules[i].base;return 1;}
+#if defined(GAME_JAMBOREE)
+ return runtime_ro_module_offset(pc,name,off);
+#else
  return 0;
+#endif
 }
 uintptr_t runtime_frame_controller_return_pc(void) {
  return 0; /* The graphics diagnostic reads TotK's frame controller; Bayonetta 3 has none. */
@@ -7759,13 +7779,24 @@ void runtime_startup_checkpoint(uintptr_t caller) {
  for(unsigned i=0;i<NM;i++){uint32_t state;memcpy(&state,modules[i].base+modules[i].ctor_flag,4);need(state==2,"constructor checkpoint state");}
  printf("{\"status\":\"pass\",\"phase\":4,\"caller_main_offset\":\"0x%llx\",\"scope\":\"all DT_INIT constructor loops completed; original nnMain prefix executed; stops at focus setup\"}\n",(unsigned long long)(caller-(uintptr_t)modules[0].base));mng__exit(0, "exit-verify", "TOTK_VERIFY_STARTUP: the start check passed");
 }
+#if defined(GAME_JAMBOREE)
+/* SDK 17 passes a fifth callback. DT_FINI offsets come from the original dynamic tables. */
+static void module_finis(void) {
+ for(unsigned i=NM;i-->0;)if(module_fini[i])((void(*)(void))(modules[i].base+module_fini[i]))();
+}
+#endif
 static void boot(void) {
  fprintf(stderr,"[totk] game version %s\n", TOTK_GAME_VERSION);
  runtime_boot_status(TOTK_UI("启动游戏运行环境","Starting the game runtime"),TOTK_UI("连接游戏代码与 macOS 系统服务","Connecting the game code to macOS system services"));
  runtime_thread_init();uint32_t main_handle=svc_thread_main_init();
+#if defined(GAME_JAMBOREE)
+ fprintf(stderr,"[" GAME_LOG "] ENTER original nn::init::Start (SDK 17)\n");
+ ((void(*)(uint64_t,uint64_t,void(*)(void),void(*)(void),void(*)(void)))required("_ZN2nn4init5StartEmmPFvvES2_S2_"))(main_handle,0,loader_ready,module_inits,module_finis);
+#else
  /* SDK 9.6.0's four-argument form (as games/mk8dx and games/odyssey; SDK 15's adds the module finalizers). */
  fprintf(stderr,"[" GAME_LOG "] ENTER original nn::init::Start (SDK 9.6.0)\n");
  ((void(*)(uint64_t,uint64_t,void(*)(void),void(*)(void)))required("_ZN2nn4init5StartEmmPFvvES2_"))(main_handle,0,loader_ready,module_inits);
+#endif
  runtime_fail("SDK Start unexpectedly returned");
 }
 /* Host aborts (e.g. Metal validation assertions) print the host call stack before the process ends. */
@@ -7776,6 +7807,9 @@ static void abort_report(int num) {
 }
 int main(int argc,char **argv) {
  need(argc==3||(argc>3&&!strcmp(argv[2],"pipeline-archive")),"usage: totk-native rewritten-dir probe|boot (pipeline-archive <list>...)");
+#if defined(GAME_JAMBOREE)
+ runtime_rewritten_dir=argv[1];
+#endif
  /* One game or GPU probe at a time (memory, GPU time): wait for the slot before anything is loaded. */
  if(!strcmp(argv[2],"boot")||!strncmp(argv[2],"probe-gpu",9))runtime_game_slot_acquire(argv[2]);
  if(strcmp(argv[2],"boot"))setenv("TOTK_PROBE_GPU","1",1);   /* standalone probes submit GPU work; the game does not unless TOTK_GPU_ALLOW_SUBMIT=1 */

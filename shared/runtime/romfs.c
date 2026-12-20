@@ -3765,6 +3765,14 @@ int runtime_romfs_unmount(const char *name) {
  if(ours)fs_log("unmount",name);return ours;
 }
 #endif
+#if defined(GAME_JAMBOREE)
+/* The first mount is transient. Unmount takes the mount name, while
+   runtime_romfs_owns expects a qualified path. Release the name for MountRom. */
+int runtime_romfs_unmount(const char *name) {
+ pthread_mutex_lock(&lock);int ours=name&&*mount_name&&!strcmp(name,mount_name);if(ours)*mount_name=0;pthread_mutex_unlock(&lock);
+ if(ours)fs_log("unmount",name);return ours;
+}
+#endif
 int runtime_romfs_owns(const char *path) {size_t n=strlen(mount_name);return n&&path&&!strncmp(path,mount_name,n)&&path[n]==':';}
 int runtime_romfs_handle(uint64_t h) {return h>0x100000000ULL&&h<0x100000000ULL+NH;}
 unsigned runtime_romfs_read_options(uint64_t *out,uint64_t h,int64_t off,void *buf,uint64_t size) {return runtime_romfs_read(out,h,off,buf,size);}
