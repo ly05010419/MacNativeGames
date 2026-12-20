@@ -98,7 +98,7 @@ def protected(ctx):
 
 def work_folder(ctx):
     """(the work folder the app's next update uses, kind): kind is recorded, recreated (recorded, deleted, made again
-    there by the next update), unrecorded (an app built before 31 October 2026: the old folder next to it) or
+    there by the next update), moved (recorded where this user cannot write: the next update works in a new one), unrecorded (an app built before 31 October 2026: the old folder next to it) or
     unreachable (recorded on a disk or in a folder that is gone)."""
     b = repo.build_app()
     fallback = FALLBACK.get(ctx.spec.id, f'{ctx.spec.data_folder}_build')
@@ -109,6 +109,9 @@ def work_folder(ctx):
         return Path(info.get('MNGWorkFolder', '')), 'unreachable'
     if path == ctx.app.parent / fallback:
         return path, 'unrecorded'
+    info = plistlib.loads((ctx.app / 'Contents/Info.plist').read_bytes())
+    if path not in (Path(info['MNGWorkFolder']), Path(info['MNGWorkFolder']).resolve()):
+        return path, 'moved'
     return path, 'recorded' if path.is_dir() else 'recreated'
 
 
@@ -139,6 +142,9 @@ def folder_view(ctx, folder):
                           f'{ctx.app.name} 记录的工作文件夹（MNGWorkFolder）：更新在这里进行。'),
             'recreated': t(f'Recorded by {ctx.app.name}, but deleted: the next update makes it again there.',
                            f'{ctx.app.name} 记录了它，但已被删除：下次更新会在原处重新建。'),
+            'moved': t(f'{ctx.app.name} records a folder you cannot write in (the app was made on another Mac or by another '
+                       'user): its next update works here and records this folder.',
+                       f'{ctx.app.name} 记录的文件夹你没有写入权限（App 是在别的 Mac 上或由别的用户打包的）：下次更新改用这里，并记录下来。'),
             'unrecorded': t(f'{ctx.app.name} records no work folder (built before 31 October 2026): its updates use this '
                             'folder next to it.',
                             f'{ctx.app.name} 没有记录工作文件夹（2026-10-31 以前打的包）：更新用它旁边的这个文件夹。'),

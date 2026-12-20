@@ -31,6 +31,8 @@ import tools.translator_code as translator_code  # noqa: E402
 SHARED = ROOT / 'games/totk/prebuilt/macos-arm64'
 DEPTH_FIX = '0017-depth-register-after-a-partly-written-target.patch'
 DOUBLE_FIX = '0018-ampere-64-bit-float-arithmetic.patch'
+GUARD_FIX = '0020-ampere-guard-band-cull.patch'
+WIDE_FIX = '0021-ampere-movie-upscaler-networks.patch'
 
 
 def recipe(folder, name='totk_xlate.patches'):
@@ -92,6 +94,9 @@ class Recipes(unittest.TestCase):
         them there would only make those players translate every shader again. Lift this when a change of that
         translator is answered in tools/translator_changes.json."""
         names = recipe(SHARED)
+        for fix in (GUARD_FIX, WIDE_FIX):   # what Breath of the Wild NS2's shaders need (2026-12-16)
+            self.assertEqual([g['version'] for g in build_app.NS2.values()
+                              if fix in recipe(build_app.game_translator(build_app.GAME, g['version']).parent)], ['bw2'])
         for fix in (DEPTH_FIX, DOUBLE_FIX):
             self.assertNotIn(fix, names)
             for g in build_app.NS2.values():
@@ -106,7 +111,7 @@ class GameTranslator(unittest.TestCase):
             self.assertEqual(build_app.game_translator(build_app.GAME, g['version']), want, g['version'])
         for version in ('v143', 'botw160', None):
             self.assertEqual(build_app.game_translator(build_app.GAME, version), SHARED / 'totk_xlate')
-        self.assertEqual({g['version'] for g in build_app.NS2.values() if g.get('own_translator')}, {'tk2', 'dkb'})
+        self.assertEqual({g['version'] for g in build_app.NS2.values() if g.get('own_translator')}, {'tk2', 'dkb', 'bw2'})
 
     def test_a_work_folder_copy(self):
         """In a work folder the game's folder is next to the games/totk copy (build_app.prepare_work)."""
@@ -263,6 +268,33 @@ def double_fixture():
     return pixel_shader(0x1, 0, body)
 
 
+WIDE_RESULT = [2, 2048, 5, 9]
+
+
+def wide_fixture():
+    """What 0021 adds, one value per colour channel of target 0: the high and low word of 2 x 2^32 + 2078 after I2F.F32.U64
+    and F2I.U64.TRUNC (a float has 2 x 2^32 + 2048), 4 plus the carry of IMAD.WIDE's 64-bit addition (IMAD.X), and IMAD.HI
+    of 3 x 2^31 + {7, 2^31}, whose addend is a register pair."""
+    no_carry = 7 << 23 | 1 << 26
+    body = mov(4, 2078) + mov(5, 2)
+    body += inst(0x312, 6, b=4, c=3 << 20 | 2 << 11)                         # I2F.F32.U64 R6 = R5:R4
+    body += inst(0x311, 8, b=6, c=2 << 20 | 3 << 14 | 3 << 11)               # F2I.U64.F32.TRUNC R9:R8 = R6
+    body += inst(0x245, 0, b=9) + inst(0x245, 1, b=8)                        # I2FP.F32.U32
+    body += mov(10, 0xffffffff) + mov(12, 0xffffffff) + mov(13, 0xffffffff) + mov(15, 4)
+    body += inst(0x225, 16, 10, b=10, c=12 | 0 << 17 | no_carry)             # IMAD.WIDE.U32 R17:R16, P0 = R10 * R10 + R13:R12
+    body += inst(0x224, 14, 255, b=255, c=15 | 1 << 10 | 7 << 17 | 0 << 23)  # IMAD.X R14 = RZ * RZ + R15 + P0
+    body += mov(18, 3) + mov(19, 0x80000000) + mov(20, 0x80000000) + mov(21, 7)
+    body += inst(0x227, 22, 18, b=19, c=20 | 1 << 17 | no_carry)             # IMAD.HI.U32 R22, P1 = R18 * R19 + R21:R20
+    body += inst(0x245, 2, b=14) + inst(0x245, 3, b=22)
+    return pixel_shader(0xf, 0, body)
+
+
+def guard_fixture():
+    """0x80d with a predicate result guarding a write, as the game's vertex shaders guard an EXIT: never taken."""
+    body = mov(0, f32(1.0)) + inst(0x80d, 0, c=7 << 17 | 7 << 20) + inst(0x80d, 0, b=0x80000000, c=2 << 17 | 7 << 20)
+    return pixel_shader(0x1, 0, body + inst(0x802, 0, b=f32(100.0), c=0xf00, pred=2))
+
+
 def translate(translator, out, shaders):
     """Each (name, code) through the translator's service, as the runtime asks it; {name: reply}."""
     service = subprocess.Popen([str(translator), '--service', '--spirv-cross', '/usr/bin/true', '--out', str(out),
@@ -295,7 +327,8 @@ class Translated(unittest.TestCase):
         for folder in built_here():
             out = Path(cls.tmp.name) / folder.relative_to(ROOT).parts[1]
             out.mkdir()
-            cls.results[folder] = out, translate(folder / 'totk_xlate', out, (('depth', depth_fixture()), ('double', double_fixture())))
+            cls.results[folder] = out, translate(folder / 'totk_xlate', out, (
+                ('depth', depth_fixture()), ('double', double_fixture()), ('wide', wide_fixture()), ('guard', guard_fixture())))
 
     @classmethod
     def tearDownClass(cls):
@@ -320,25 +353,33 @@ class Translated(unittest.TestCase):
                     self.assertFalse(reply['ok'])
                     self.assertIn('is not implemented', reply['error'])
 
-    def test_0018_result_on_the_gpu(self):
-        """The fixture's result computed by the GPU from the MSL (tests/msl_fragment_probe.m: the runtime's compile options)."""
+    def test_0020_and_0021_are_one_games(self):
+        """Breath of the Wild NS2's translator makes both; every other one stops at them, as before."""
+        for name, fix in (('guard', GUARD_FIX), ('wide', WIDE_FIX)):
+            for folder, (_, replies) in self.results.items():
+                with self.subTest(translator=str(folder.relative_to(ROOT)), shader=name):
+                    self.assertEqual(replies[name]['ok'], fix in recipe(folder), replies[name])
+
+    def test_results_on_the_gpu(self):
+        """The fixtures' results computed by the GPU from the MSL (tests/msl_fragment_probe.m: the runtime's compile options)."""
         probe = Path(self.tmp.name) / 'msl_fragment_probe'
         built = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', str(ROOT / 'tests/msl_fragment_probe.m'),
                                 '-framework', 'Foundation', '-framework', 'Metal', '-o', str(probe)],
                                capture_output=True, text=True, timeout=120)
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-        ran = 0
-        for folder, (out, replies) in self.results.items():
-            if DOUBLE_FIX not in recipe(folder):
-                continue
-            with self.subTest(translator=str(folder.relative_to(ROOT))):
-                result = subprocess.run([str(probe), str(out / 'double_b.metal')], capture_output=True, text=True, timeout=120)
-                if result.returncode == 3:
-                    self.skipTest('no Metal device')
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual([float(v) for v in result.stdout.split()], [DOUBLE_RESULT, 0, 0, 0])
-                ran += 1
-        self.assertGreater(ran, 0)
+        for name, fix, want in (('double', DOUBLE_FIX, [DOUBLE_RESULT, 0, 0, 0]), ('wide', WIDE_FIX, WIDE_RESULT), ('guard', GUARD_FIX, [1, 0, 0, 0])):
+            ran = 0
+            for folder, (out, _) in self.results.items():
+                if fix not in recipe(folder):
+                    continue
+                with self.subTest(translator=str(folder.relative_to(ROOT)), shader=name):
+                    result = subprocess.run([str(probe), str(out / f'{name}_b.metal')], capture_output=True, text=True, timeout=120)
+                    if result.returncode == 3:
+                        self.skipTest('no Metal device')
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual([float(v) for v in result.stdout.split()], want)
+                    ran += 1
+            self.assertGreater(ran, 0, name)
 
 
 if __name__ == '__main__':

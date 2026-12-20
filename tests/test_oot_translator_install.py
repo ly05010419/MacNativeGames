@@ -120,7 +120,7 @@ class TranslatorInstall(unittest.TestCase):
     def test_package_app_checks_before_it_stages_anything(self):
         source = (GAME / 'build.py').read_text()
         body = source[source.index('def package_app('):]
-        self.assertLess(body.index('check_translator(tree,mode)'), body.index("temporary=out.with_name("))
+        self.assertLess(body.index('check_translator(tree,mode)'), body.index("new_app_staging(out)"))
 
     def app(self):
         app = self.base / 'Ocarina of Time.app'
@@ -137,6 +137,8 @@ class TranslatorInstall(unittest.TestCase):
 
     def test_express_update_installs_the_translator_before_the_seed(self):
         self.stale()
+        (self.tree / 'extracted/oot/romfs').mkdir(parents=True)
+        (self.tree / 'extracted/oot/romfs/romfs.bin').touch()
         calls = []
         steps, package = self.ordered(calls)
         with mock.patch.object(self.build, 'update_blocker', return_value=''), \

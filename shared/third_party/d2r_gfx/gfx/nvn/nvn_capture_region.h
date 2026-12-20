@@ -17,4 +17,55 @@ static inline int nvn_capture_source_region(size_t width, size_t height, const i
     *out = r;
     return 1;
 }
+
+/* The game frame's size in the shape the present shows it in. With an aspect ratio in force (runtime_aspect_now: the
+   settings panel's 16:10 or 21:9, TOTK_ASPECT, a phone's screen) the canvas holds the view squeezed across and the present
+   draws it at that ratio (present_viewport), so the canvas copied pixel for pixel has the wrong proportions. The squeezed
+   side grows, so no pixel of the frame is lost: 2560x1440 shown at 16:10 is 2560x1600, at 21:9 3360x1440. 0, and the
+   frame's own size, with no ratio in force, within 1% of the frame's own shape (where the present fills as well) or for a
+   size no texture has. */
+static inline int nvn_capture_shown_size(size_t width, size_t height, double aspect, size_t *out_w, size_t *out_h) {
+    *out_w = width; *out_h = height;
+    if (!width || !height || !(aspect > 0.1 && aspect < 10)) return 0;   /* not a number is no ratio either */
+    double w = (double)width, h = (double)height, off = w / h / aspect - 1;
+    if (off > -0.01 && off < 0.01) return 0;
+    if (off < 0) w = h * aspect; else h = w / aspect;
+    if (w > 16384 || h > 16384) return 0;
+    *out_w = (size_t)(w + 0.5); *out_h = (size_t)(h + 0.5);
+    return 1;
+}
+
+#ifdef __OBJC__
+#import <CoreGraphics/CoreGraphics.h>
+#import <Foundation/Foundation.h>
+/* The frame redrawn in that shape: with another ratio in force the canvas holds the view squeezed across and the present
+   restores the proportions. A new picture the caller releases, or NULL when it cannot be made. */
+static inline CGImageRef nvn_capture_shown_image(CGImageRef frame, size_t w, size_t h) {
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = cs ? CGBitmapContextCreate(NULL, w, h, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaNoneSkipLast) : NULL;
+    CGImageRef shown = NULL;
+    if (ctx) {
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), frame);
+        shown = CGBitmapContextCreateImage(ctx);
+    }
+    if (ctx) CGContextRelease(ctx);
+    if (cs) CGColorSpaceRelease(cs);
+    return shown;
+}
+/* Hands the game frame (NULL: the capture failed) to `give` in the shape it is shown in; `aspect` is the ratio in force when
+   it was presented, 0 for the canvas's own. Redrawn off the caller's thread, a command buffer's feedback handler (2560x1440
+   to 2560x1600: 15 to 20 ms); the frame itself when that fails. The caller keeps and releases its own reference. */
+static inline void nvn_capture_give(CGImageRef frame, double aspect, void (^give)(CGImageRef)) {
+    size_t w, h;
+    if (!frame || !nvn_capture_shown_size(CGImageGetWidth(frame), CGImageGetHeight(frame), aspect, &w, &h)) { give(frame); return; }
+    CGImageRetain(frame);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        CGImageRef shown = nvn_capture_shown_image(frame, w, h);
+        give(shown ? shown : frame);
+        if (shown) CGImageRelease(shown);
+        CGImageRelease(frame);
+    });
+}
+#endif
 #endif

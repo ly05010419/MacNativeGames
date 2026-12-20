@@ -104,6 +104,143 @@ class Layouts(unittest.TestCase):
         self.assertIsNone(carry.vertex_inputs(bytes(0x600), 0x100))
 
 
+def archive(files):
+    """A little-endian SARC of these files, in the order given."""
+    names, table, data = b'', b'', b''
+    for name, body in files.items():
+        at = len(data) + -len(data) % 0x100
+        data = data.ljust(at, b'\0') + body
+        table += struct.pack('<4I', 0, 0x1000000 | len(names) // 4, at, at + len(body))
+        names += (name.encode() + b'\0').ljust(len(name) // 4 * 4 + 4, b'\0')
+    head = b'SFAT' + struct.pack('<HHI', 12, len(files), 0x65) + table + b'SFNT' + struct.pack('<HH', 8, 0) + names
+    start = 0x14 + len(head) + -(0x14 + len(head)) % 0x100
+    return (b'SARC' + struct.pack('<HHIII', 0x14, 0xfeff, start + len(data), start, 0x100) + head).ljust(start, b'\0') + data
+
+
+def yaz0(data):
+    """data as a Yaz0 file of literal bytes."""
+    items = b''.join(b'\xff' + data[i:i + 8] for i in range(0, len(data), 8))
+    return b'Yaz0' + struct.pack('>I', len(data)) + bytes(8) + items
+
+
+class Archives(unittest.TestCase):
+    def test_archives_inside_compressed_archives_are_opened(self):
+        # Breath of the Wild: Pack/TitleBG.pack holds Yaz0 archives, which hold the shader files
+        inner = yaz0(archive({'Shader/a.bnsh': b'one', 'Shader/b.bnsh': b'two'}))
+        pack = archive({'Model/x.sbfres': inner, 'plain.bin': b'three'})
+        self.assertEqual(dict(carry.bodies('Pack/T.pack', pack, None)),
+                         {'Pack/T.pack/Model/x.sbfres/Shader/a.bnsh': b'one', 'Pack/T.pack/Model/x.sbfres/Shader/b.bnsh': b'two',
+                          'Pack/T.pack/plain.bin': b'three'})
+
+    def test_a_plain_file_is_itself(self):
+        self.assertEqual(list(carry.bodies('Effect/x.bin', b'BNSH....', None)), [('Effect/x.bin', b'BNSH....')])
+
+    def test_each_games_lists_are_in_the_repository(self):
+        repo = SCRIPTS.parents[2]
+        for name, game in carry.GAMES.items():
+            with self.subTest(name):
+                self.assertEqual(name, game.key)
+                self.assertTrue((repo / game.switch1_list).is_file())
+                self.assertEqual(carry.corpus.list_key_rule(repo / game.ns2_list), carry.corpus.KEY_RULE)
+
+
+BNSH_AT = 0x3000
+
+
+def material_file(options, programs, others=(), order=None):
+    """A material shader file (FSHA 3.1): a shading model of these options [(name, choices, default index)], one key word
+    each, and programs [[choice index of each option]], its BNSH file at BNSH_AT; then models without options, of one
+    program each, at these BNSH offsets. order: the BNSH program of each program (default: as they come)."""
+    d = bytearray(0x4000)
+    d[:4] = b'FSHA'
+    struct.pack_into('<I', d, 8, 0x30001)
+    struct.pack_into('<Q', d, 0x48, 0x78)
+    struct.pack_into('<H', d, 0x70, 1 + len(others))
+    for m, bnsh in enumerate((BNSH_AT, *others)):
+        struct.pack_into('<Q', d, 0x78 + m * carry.FSHA_MODEL + 0x80, bnsh)
+        struct.pack_into('<I', d, 0x78 + m * carry.FSHA_MODEL + 0xac, 1)
+        bound = (order or list(range(len(programs)))) if m == 0 else [0]   # the model's programs, each to its BNSH one
+        struct.pack_into('<Q', d, 0x78 + m * carry.FSHA_MODEL + 0x60, 0x800 + 0x200 * m)
+        struct.pack_into('<IQ', d, bnsh + 0x7c, len(bound), 0xc0)
+        for i, program in enumerate(bound):
+            struct.pack_into('<Q', d, 0x800 + 0x200 * m + i * carry.FSHA_PROGRAM + 0x10, bnsh + 0xc0 + 64 * program)
+    table, keys, at = 0x400, 0x1000, 0x2000
+
+    def text(value):
+        nonlocal at
+        start, at = at, at + 2 + len(value) + 1 + (len(value) + 1) % 2
+        struct.pack_into('<H', d, start, len(value))
+        d[start + 2:start + 2 + len(value)] = value.encode()
+        return start
+    for i, (name, choices, default) in enumerate(options):
+        names = [text(c) for c in choices]
+        choices_at, at = at, at + 8 + 16 * (len(choices) + 1)
+        d[choices_at:choices_at + 4] = b'_DIC'
+        struct.pack_into('<i', d, choices_at + 4, len(choices))
+        for c, name_at in enumerate(names):
+            struct.pack_into('<Q', d, choices_at + 8 + 16 * (c + 1) + 8, name_at)
+        struct.pack_into('<3Q4BBBBBI', d, table + i * carry.FSHA_OPTION, text(name), choices_at, 0, len(choices), default,
+                         0, 0, 2, 0, i, 4, 0xf0)
+    struct.pack_into('<3Q', d, 0x80, table, 0, table + len(options) * carry.FSHA_OPTION)
+    struct.pack_into('<Q', d, 0xe0, keys)
+    struct.pack_into('<HHI', d, 0x120, len(options), 0, len(programs))
+    for i, program in enumerate(programs):
+        struct.pack_into(f'<{len(options)}I', d, keys + i * 4 * len(options), *(v << 4 for v in program))
+    return bytes(d)
+
+
+class MaterialPrograms(unittest.TestCase):
+    """Breath of the Wild's uking_mat: the NS2 Edition's has one option more, so its programs sit at other indices."""
+    WEIGHT, ALPHA, SOFTEN = ('weight', ['-1', '0', '1'], 0), ('alpha', ['0', '1'], 0), ('soften', ['0', '1', '2'], 0)
+
+    def test_a_program_is_found_by_its_options_not_its_index(self):
+        s1 = carry.shader_options(material_file([self.WEIGHT, self.ALPHA], [[0, 0], [1, 0], [1, 1]]))[BNSH_AT]
+        ns2 = carry.shader_options(material_file([self.SOFTEN, self.WEIGHT, self.ALPHA],
+                                                 [[0, 0, 0], [1, 0, 0], [0, 1, 0], [2, 1, 1], [0, 1, 1]]))[BNSH_AT]
+        self.assertEqual(s1, ['', 'weight=0', 'alpha=1,weight=0'])
+        self.assertEqual([ns2.index(name) for name in s1], [0, 2, 4])
+        self.assertEqual(ns2[3], 'alpha=1,soften=2,weight=0')   # a program the Switch 1 game has none of
+
+    def test_a_program_is_the_bnsh_program_its_record_points_at(self):
+        """uking_mat's first option key is its BNSH program 11,628: the two orders are not one (2026-12-17)."""
+        names = carry.shader_options(material_file([self.WEIGHT], [[0], [1], [2]], order=[2, 0, 1]))[BNSH_AT]
+        self.assertEqual(names, ['weight=0', 'weight=1', ''])
+
+    def test_options_of_another_program_stop_the_carry(self):
+        """Skinning is in a program's options and in its inputs: they must agree (2026-12-17, they did not in 750 of 1,750)."""
+        carry.check_skinning('alpha=1,gsys_weight=4', {'aPosition': 0, 'aBlendIndex0': 6})
+        carry.check_skinning('gsys_weight=0', {'aPosition': 0})
+        carry.check_skinning('', {'aPosition': 0, 'aBlendIndex0': 6})   # -1, the default: the game's own choice
+        for program, read in (('gsys_weight=4', {'aPosition': 0}), ('gsys_weight=0', {'aBlendIndex0': 6})):
+            with self.subTest(program), self.assertRaisesRegex(ValueError, "another program's"):
+                carry.check_skinning(program, read)
+
+    def test_a_program_outside_the_bnsh_file_is_refused(self):
+        for order in ([0, 2], [1, 1]):
+            with self.subTest(order), self.assertRaisesRegex(ValueError, 'outside its BNSH file'):
+                carry.shader_options(material_file([self.WEIGHT], [[0], [1]], order=order))
+
+    def test_each_shading_model_names_its_own_bnsh_files_programs(self):
+        names = carry.shader_options(material_file([self.WEIGHT], [[0], [2]], others=(0x3800, 0x3c00)))
+        self.assertEqual(names, {BNSH_AT: ['', 'weight=1'], 0x3800: [''], 0x3c00: ['']})
+
+    def test_other_files_keep_their_index(self):
+        self.assertIsNone(carry.shader_options(b'BNSH' + bytes(0x100)))
+        other = bytearray(material_file([self.WEIGHT], [[0]]))
+        struct.pack_into('<I', other, 8, 0x80000)   # another version of the format (Tears of the Kingdom's)
+        self.assertIsNone(carry.shader_options(bytes(other)))
+
+    def test_two_programs_of_the_same_options_are_refused(self):
+        with self.assertRaisesRegex(ValueError, 'two programs of the same options'):
+            carry.shader_options(material_file([self.WEIGHT], [[1], [1]]))
+
+    def test_a_key_table_of_another_length_is_refused(self):
+        b = bytearray(0x200)
+        struct.pack_into('<IQ', b, 0x7c, 2, 0x100)
+        with self.assertRaisesRegex(ValueError, '2 programs, option keys for 1'):
+            carry.program_positions(bytes(b), 'f', None, {}, {}, ['only'])
+
+
 class BindStates(unittest.TestCase):
     S1 = carry.Translation([0, 2, 6], ['texture2d', 'texturecube', 'texture2d_array'], {}, {})
     NS2 = carry.Translation([0, 1, 5], ['texture2d', 'texturecube', 'texture2d_array'],

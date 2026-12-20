@@ -1,0 +1,35 @@
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+@@ -87,6 +87,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             x(0x203, InstName.P2r, AP2r, N);
+             x(0x81c, InstName.Psetp, APlop3, N, writesRd: false);
+             x(0x89c, InstName.Psetp, APlop3, N, uniform: true, writesRd: false);
++            x(0x80d, InstName.Psetp, AGuardBandCull, N, writesRd: false);
+             x(0x806, InstName.Vote, AVote, N);
+             x(0x886, InstName.Vote, AVote, N);
+             x(0x389, InstName.Shfl, AShfl, N);
+@@ -1249,6 +1250,24 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             ASetPred(context, x.Bits(84, 87), APredLut(context, a, b, c, lut1), u);
+         }
+ 
++        // 0x80d, in 2,447 of the 8,939 vertex shaders of Breath of the Wild's Nintendo Switch 2 Edition and no other stage (2026-12-16): the compiler's early
++        // exit for vertices outside a guard band. Six FSETP set predicates where x, y or z is beyond +w or -w times system registers 30 and 31, one 0x80d
++        // with no result follows (81..84 PT), then one with immediate 0x80000000 whose predicate guards an EXIT ahead of the outputs; nothing else reads it.
++        // What it computes from them is not documented, so no vertex leaves early: its predicate is false, the shader writes every output and clipping
++        // removes what lies outside, as in the shaders compiled without it. Any other form with a result stops the shader.
++        public static void AGuardBandCull(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++            int result = x.Bits(81, 84);
++
++            if (x.Bits(84, 87) != RegisterConsts.PredicateTrueIndex || (result != RegisterConsts.PredicateTrueIndex && x.Imm32 != 0x80000000))
++            {
++                throw AFail(context, "0x80d in a form other than the guard band cull's");
++            }
++
++            ASetPred(context, result, Const(IrConsts.False));
++        }
++
+         // A three-input boolean function by its truth table (bit (a << 2 | b << 1 | c) ... as LOP3: a = 0xf0, b = 0xcc, c = 0xaa)
+         private static Operand APredLut(EmitterContext context, Operand a, Operand b, Operand c, int lut)
+         {

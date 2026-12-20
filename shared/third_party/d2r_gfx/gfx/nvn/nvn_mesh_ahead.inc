@@ -21,12 +21,18 @@
  *  3. a key the archive's index already holds is passed over without building it (325 of 796 were built only to be
  *     dropped).
  *
+ * On an M1 or M2 (no MTLGPUFamilyApple9) it is off unless OOT_MESH_AHEAD=1: on an M2 Pro with macOS 27.2.1 the same build
+ * froze in Ocarina of Time's forest with it and played on without it, Metal's compiler service busy at 86-140 % of a core
+ * and ended by SIGBUS four times inside Apple's compiler (#2582). There a new pipeline is compiled at its first draw.
+ *
  * OOT_MESH_AHEAD=0 turns it off; OOT_MESH_AHEAD_STATES=<n> (default 2) is how many of the most used states are built for
  * a fragment shader the lists do not name. The Mac only: the phone compiles no mesh pipeline (mtk_device_compiles). */
+static int mtk_ahead_choice(const char *asked, int apple9) { return asked && *asked ? strcmp(asked, "0") != 0 : apple9; }
 static int mtk_ahead_on(void) {
     static _Atomic int on = -1; int v = atomic_load_explicit(&on, memory_order_relaxed);
-    if (v < 0) { const char *e = getenv("OOT_MESH_AHEAD"); v = !(e && !strcmp(e, "0")) && mtk_device_compiles();
-        if (atomic_exchange(&on, v) < 0 && !v) MLOG("[mesh-ahead] off (OOT_MESH_AHEAD=0 or no mesh compiles here)"); }
+    if (v < 0) { int apple9 = [g_dev supportsFamily:MTLGPUFamilyApple9];
+        v = mtk_ahead_choice(getenv("OOT_MESH_AHEAD"), apple9) && mtk_device_compiles();
+        if (atomic_exchange(&on, v) < 0 && !v) MLOG("[mesh-ahead] off (%s)", apple9 ? "OOT_MESH_AHEAD=0 or no mesh compiles here" : "an M1 or M2, or no mesh compiles here; OOT_MESH_AHEAD=1 turns it on"); }
     return v;
 }
 static unsigned mtk_ahead_state_count(void) {

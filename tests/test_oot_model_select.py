@@ -20,7 +20,7 @@ PROBE = r'''
 #include <unistd.h>
 typedef struct Module Module;
 uint8_t *runtime_module_base(const char *name);
-static unsigned presses[16]; static int npress;
+static unsigned presses[16]; static volatile int npress;
 void runtime_input_key_synthetic(unsigned code, int down) { if (npress < 16) presses[npress++] = code * 2 + (unsigned)down; }
 int oot_model_swap_request(int child) { (void)child; return -1; }   /* no frame-step hooks here: the menu path */
 #define RUNTIME_H_STUB
@@ -46,7 +46,8 @@ int main(int argc, char **argv) {
     uint32_t hb = oot_murmur3("CharacterMenu_FieldSwapPending"); bool_map[hb % 8] = (uint64_t)hb | (1ull << 32);
     printf("%d\n", oot_model_current());
     printf("%d %d %d\n", oot_model_pick(12), *(int32_t *)(void *)(int_recs + 2 * 0x28 + 0x1c), bool_recs[0x18 + 0x16]);
-    usleep(2000 * 1000);                                          /* the menu thread: two presses of − */
+    for (int i = 0; i < 2000 && npress < 4; i++) usleep(10 * 1000);   /* the menu thread: two presses of −, up to 20 s on a busy Mac */
+    usleep(200 * 1000);                                           /* and no more than two */
     for (int i = 0; i < npress; i++) printf("%u%s", presses[i], i + 1 < npress ? " " : "\n");
     printf("%d\n", oot_model_pick(-1));
     return 0;

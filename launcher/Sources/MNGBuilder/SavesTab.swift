@@ -79,15 +79,19 @@ struct SavesPage: View {
             if let s = state {
                 Text(ST.title).font(.headline)
                 Text(s.note).font(.caption).foregroundStyle(.secondary)
-                HStack {
-                    Text(s.root_line).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    Button(ST.openFolder) { reveal(nil) }.controlSize(.small)
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
+                    GridRow {
+                        Text(s.root_line).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        Button(ST.openFolder) { reveal(nil) }.controlSize(.small).fixedSize()
+                    }
+                    if !s.running_line.isEmpty {
+                        Label(s.running_line, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                            .gridCellColumns(2).gridCellUnsizedAxes(.horizontal)
+                    }
+                    TextField(ST.label, text: $label).frame(maxWidth: 280).disabled(busy)
+                        .gridCellColumns(2).gridCellUnsizedAxes(.horizontal)
+                    ForEach(s.sources) { source in sourceRow(source, s) }
                 }
-                if !s.running_line.isEmpty {
-                    Label(s.running_line, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                }
-                TextField(ST.label, text: $label).frame(maxWidth: 280).disabled(busy)
-                ForEach(s.sources) { source in sourceRow(source, s) }
                 Text(ST.backups).font(.headline).padding(.top, 6)
                 Text(s.backups_line).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 ForEach(s.backups) { b in backupRow(b, s) }
@@ -113,21 +117,31 @@ struct SavesPage: View {
         }
     }
 
-    private func sourceRow(_ source: SavesState.Source, _ s: SavesState) -> some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(source.name)
-                Text(source.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                Text(source.line).font(.caption).foregroundStyle(.secondary)
-                HStack {
-                    Button(ST.backup) { backup(source, root: nil) }
-                    Button(ST.backupTo) { if let r = Self.chooseFolder(ST.chooseRoot, s.root) { backup(source, root: r) } }
+    @ViewBuilder private func sourceRow(_ source: SavesState.Source, _ s: SavesState) -> some View {
+        Divider().gridCellUnsizedAxes(.horizontal)
+        Text(source.name).fontWeight(.medium).gridCellColumns(2)
+        GridRow {
+            Text(source.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            Button(T.s("Open saves folder", "打开存档文件夹")) {
+                let url = URL(fileURLWithPath: source.path, isDirectory: true)
+                guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                      NSWorkspace.shared.open(url) else {
+                    statusIsError = true
+                    status = T.s("Cannot open saves folder", "无法打开存档目录") + " · " + source.path
+                    return
                 }
-                .controlSize(.small)
-                .disabled(busy || !source.can_backup)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+                status = ""
+            }.controlSize(.small).fixedSize()
         }
+        VStack(alignment: .leading, spacing: 4) {
+            Text(source.line).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button(ST.backup) { backup(source, root: nil) }
+                Button(ST.backupTo) { if let r = Self.chooseFolder(ST.chooseRoot, s.root) { backup(source, root: r) } }
+            }
+            .controlSize(.small)
+            .disabled(busy || !source.can_backup)
+        }.gridCellColumns(2).gridCellUnsizedAxes(.horizontal)
     }
 
     private func backupRow(_ b: SavesState.Backup, _ s: SavesState) -> some View {

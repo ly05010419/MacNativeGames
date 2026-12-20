@@ -307,6 +307,24 @@ def with_open_fonts(argv, emit, make=None):
     return argv[:at] + ['--shared-fonts', str(folder)] + argv[at:]
 
 
+def with_open_packages(script, argv, game, work):
+    """The build through tools/open_packages.py when a file dropped is compressed (.nsz, .xcz) or a combined card its build
+    does not read: opened in the same job, so the window shows the step, Stop ends it and a failure has its log."""
+    from tools import open_packages
+    if '-k' not in argv or not open_packages.needed(game, argv):
+        return script, argv
+    return Path(open_packages.__file__), ['--game', game, '--work', str(work), '--', str(script), *argv]
+
+
+def renew_open_fonts(work):
+    """The open-source fonts an older Launcher made in this work folder, made again (tools/deps/open_fonts.py renew)."""
+    from tools.deps.open_fonts import renew
+    try:
+        renew(work)
+    except Exception as e:   # tools/deps DepsError (a download or fontTools step), or an OSError
+        raise Refused(t(f'the open-source fonts could not be made: {e}', f'开源字体没做成：{e}')) from None
+
+
 def run(request, emit, history_dir, python=sys.executable, script=None, record=None):
     chosen, argv, work, out, kind, game = command(request, python)
     if script is None and kind in FOLDER_KINDS:   # a real build (tests pass a script of their own)
@@ -343,6 +361,10 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
     # steps_last: how many steps the same kind of build took on this Mac last time (the window says "N steps last time")
     if kind == 'full' and (request.get('plan') or {}).get('open_fonts'):
         argv = with_open_fonts(argv, emit)
+    if kind == 'full' and real_build:   # a full build keeps the valid fonts of its work folder; an update renews them itself
+        renew_open_fonts(work)
+    if kind == 'full' and real_build:
+        script, argv = with_open_packages(script, argv, game, work)
     emit('plan', game=game, app=str(out), work=str(work), log=str(keep), measured=estimator.last is not None,
          command=[str(script), *argv], kind=kind, steps_last=len(estimator.last) if estimator.last else None)
     proc = subprocess.Popen([python, '-u', str(script), *argv], cwd=repo.REPO, stdout=subprocess.PIPE,

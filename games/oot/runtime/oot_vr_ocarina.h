@@ -8,16 +8,34 @@
      - whether Link has an ocarina: the pouch's count of Item_Ocarina_Time and Item_Ocarina_Fairy (main+0x5963e0, as the item wheel
        asks it, oot_vr_wheel_host.h; the names are HookshotVR's equipment table's), every 2 s while the option is on. */
 #pragma once
+#include "../zeldaVR/runtime/oot_vr_ocarina.h"   /* oot_oc_buttons: only the waits played by the player */
 static _Atomic uint64_t oot_ocarina_wait_at;
 static _Atomic int oot_ocarina_wait_kind, oot_ocarina_owned;
-static oot_guest_call *oot_ocarina_tick(oot_hook_regs *r) {
+static _Atomic uintptr_t oot_ocarina_action;
+static int oot_ocarina_running_kind(uintptr_t action) {
+    uint32_t fields[3];   /* flags at +0x18 and kind at +0x20 in one checked read */
+    if (!action || !oot_vr_safe_read(action + 0x18, fields, sizeof fields) || !(fields[0] & 2) || fields[2] > 63) return -1;
+    return (int)fields[2];
+}
+static oot_guest_call *oot_ocarina_update(oot_hook_regs *r, int vr) {
     const uintptr_t action = (uintptr_t)r->x[0];
-    uint8_t flags = 0; uint32_t kind = 0;
-    if (!action || !oot_vr_safe_read(action + 0x18, &flags, 1) || !oot_vr_safe_read(action + 0x20, &kind, 4) || !(flags & 2) || kind > 63) return NULL;   /* kinds above 13 go the general way at main+0x2889328 */
+    const int kind = oot_ocarina_running_kind(action);
+    if (kind < 0) return NULL;
+    atomic_store(&oot_ocarina_action, action);
+    const int had = atomic_exchange(&oot_ocarina_wait_kind, kind);
     const uint64_t now = oot_vr_now(), was = atomic_exchange(&oot_ocarina_wait_at, now);
-    const int had = atomic_exchange(&oot_ocarina_wait_kind, (int)kind);
-    if (!was || now - was > 500000000ull || had != (int)kind) { static int lines; if (lines < 100) { lines++; fprintf(stderr, "[vr-ocarina] %.2f s: the game waits for notes (kind %u)\n", (double)now / 1e9, kind); } }
+    if (vr && (!was || now - was > 500000000ull || had != kind)) { static int lines; if (lines < 100) { lines++; fprintf(stderr, "[vr-ocarina] %.2f s: the game waits for notes (kind %d)\n", (double)now / 1e9, kind); } }
     return NULL;
+}
+static oot_guest_call *oot_ocarina_tick(oot_hook_regs *r) { return oot_ocarina_update(r, 1); }
+/* Unlike the VR gesture, a note is also a gameplay button outside the wait.
+   An action can turn into a dialogue before its next tick. Recheck both
+   the running bit and the kind at input time, and expire a paused wait. */
+int runtime_oot_note_wait(void) {
+    const uint64_t at = atomic_load(&oot_ocarina_wait_at);
+    if (!at || oot_vr_now() - at >= 120000000ull) return 0;
+    const int kind = atomic_load(&oot_ocarina_wait_kind);
+    return oot_oc_buttons(kind) && oot_ocarina_running_kind(atomic_load(&oot_ocarina_action)) == kind;
 }
 int runtime_oot_vr_ocarina(int *owned, int *waiting, int *kind) {
     const uint64_t at = atomic_load(&oot_ocarina_wait_at);

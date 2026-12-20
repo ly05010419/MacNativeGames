@@ -275,6 +275,19 @@
     }
    ]
   },
+  "games/botw2/prebuilt/macos-arm64/totk_xlate": {
+   "code_sha256": "366d77186f14cfd1ac6cbefc2d539c961e156fe2ea618f560431eeeac9cfacea",
+   "history": [
+    {
+     "code_sha256": "366d77186f14cfd1ac6cbefc2d539c961e156fe2ea618f560431eeeac9cfacea",
+     "date": "2026-12-16",
+     "commit": "(this commit)",
+     "why": "旷野之息 NS2 版（bw2，build_app.py NS2 own_translator）是新游戏，有自己的一份翻译器：games/totk2 那份的全部补丁，加两个：0020 编译器的保护带剔除指令 0x80d（没有文档，按“不提前退出”处理，其余形式报错）；0021 影片放大网络用到的 64 位整数换算、乘加的进位（取自 games/fefw 的 0017）和更多的延迟写寄存器；TensorMsl.cs 在线程组内存超过 Metal 的 32,768 字节时把矩阵乘的草稿区减半、分两步放。",
+     "necessary": "必要：新游戏要有翻译器才能出画面，这是它的第一份，没有玩家的着色器因此重翻。0020：8,939 个顶点着色器里 2,447 个有 0x80d，没有它就翻译不了，缺掉整个模型；0021：影片放大网络的 5 个计算着色器翻译不了。别的游戏没有这些指令，单独一份使它们不受影响（用户 2026-12-11：“翻译器 能不能 每个游戏独立”）。",
+     "evidence": "21,203 个着色器全部译出、0 个失败（加之前缺 2,452 个）；加 0021 前后逐字节比较：21,191 个相同，7 个因进位改变，5 个新译出；tests/test_translator_recipes.py 在 GPU 上核对两个补丁的结果；150 秒实测进到复苏神庙；影片放大网络 074a9ff96bf17253 的线程组内存 33,536 → 28,928 字节（原来建不成管线），新旧布局在 GPU 上 4,194,304 个半精度值全部相同（tests/test_xlate_hmma_matrix.py）。"
+    }
+   ]
+  },
   "games/totk2/prebuilt/macos-arm64/totk_xlate": {
    "code_sha256": "4a5fcdd351f44fc8aa2ad9891bb53be587dae9595525dec870d7784a4a407a2f",
    "history": [

@@ -39,6 +39,14 @@ Key **1** opens the settings panel. The first page:
 
 `defaults write org.macnativegames.oot TOTK_OPERATION_MODE handheld` starts the game in handheld mode with the handheld controller, whatever the quality profile row saved; `defaults delete org.macnativegames.oot TOTK_OPERATION_MODE` removes it. The environment variable of the same name wins.
 
+## Switch 2 Pro Controller on Mac
+
+In the game press **1**, open the input page and enable **Switch 2 Pro Controller (next launch)**. Restart the game and allow Bluetooth access. Press a button on a controller paired with this Mac or hold Sync until the lights sweep to pair one. Pairing points the controller at this Mac: a button press then wakes it for the Mac and no longer for the console it was paired with, so pair it with the console again to go back. Reopen the input page to see the estimated report interval. The rate shown is derived from the controller clock, so it can vary with rounding and gaps.
+
+One Nintendo Switch 2 Pro Controller joins player 1 over Bluetooth LE. The regular button map, capture button, both sticks, gyro aiming and rumble settings apply. Home requests the settings panel. An active DSU source or another controller already supplying motion takes precedence. Joy-Con 2 and rear button bindings are outside this port.
+
+The setting lives in `switch2-pro.txt` alongside the controller layout. `DM_SW2=0` or `1` overrides it. For diagnostics use `TOTK_DEBUG_LOG=1` and `DM_SW2_VERBOSE=1` for one report sample per second and the estimated loss counter. The protocol and transport are adapted from [nxnative](https://github.com/seedds/nxnative/tree/e80b2518f/dm/host) under MIT. Run `tests/test_switch2_pro.m` as documented in its header with no device needed.
+
 ## Shaders
 
 A full build translates every shader of the game, compiles all of them into Metal libraries and builds a pipeline archive from the [shader list](assets/shader_list.tsv) (bind states and pipelines players recorded), so the game starts warm. A pipeline no one has recorded yet is built the first time it is drawn, a short stutter; the game writes it to `shader-list-contribution.txt` and, once you answer "Contribute shaders" (asked once before the game starts; a switch in Settings), sends it to the shader inbox on its own. What the inbox collects is merged into the list.

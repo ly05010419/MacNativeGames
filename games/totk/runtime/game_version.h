@@ -93,6 +93,34 @@
 #define GAME_ADDR_0xe995c4 0xffffffffu
 #define GAME_ADDR_0x2aa4fa0 0xffffffffu
 #define GAME_ADDR_0x453f648 0xffffffffu
+#elif defined(GAME_BOTW2)
+/* Breath of the Wild, Nintendo Switch 2 Edition 1.9.0: the Switch 2 program 04007EF00011E001 (its main.npdm's program ID;
+   modules main, subsdk0 and sdk, the last two the ones of GAME_TOTK2; NVN2). The fourth Switch 2 game (GAME_NS2) on this
+   host, docs/ns2-port.md. None of GAME_BOTW's patch sites exist in this program: GAME_BOTW is not set, and
+   game_patches_ns2.c replaces game_patches_botw.c. */
+#ifndef GAME_NS2
+#define GAME_NS2 1
+#endif
+#define GAME_TITLE_ID 0x04007ef00011e001ULL
+/* Its save data is the Switch 1 game's: the only save data owner in main.npdm's file system access, with read and write
+   (access 3). Its app keeps its own copy under GAME_FOLDER (fs_host.c). */
+#define GAME_SAVE_OWNER_ID 0x01007ef00011e000ULL
+/* Its own program's RomFS is the folder .nrr alone: it mounts that as content:, the Switch 1 program's RomFS (program index
+   0) as conorig: and the upgrade pack (add-on content 3) as aocup:. The one RomFS of its .nup is the Switch 1
+   program's, and the build adds the .nrr to it (scripts/prepare_nro.py), so content: shows that folder only
+   (romfs_mounts.h): the game mounts conorig: at main+0x74d0 only when content:/System/Version.txt is not found. */
+#define GAME_ROMFS_OWN_FOLDER ".nrr"
+/* As GAME_TOTK2, main loads libPorterDll.Nin_Ounce_NVN2 through nn::ro at boot (here Yaz0-compressed in the upgrade pack). */
+#define GAME_LOADS_NRO 1
+#define TOTK_GAME_VERSION "1.9.0"
+#define GAME_NAME "Breath of the Wild (Switch 2 Edition)"
+#define GAME_FOLDER "BotW2"   /* ~/Library/Application Support/MacNativeGames/<GAME_FOLDER>: never the Switch 1 app's BotW */
+#define GAME_LOG "botw2"
+#define GAME_INBOX_ID "botw2"   /* the shader inbox's id for this game (totk_contrib_upload.h) */
+#define TOTK_GAME_DIR "bw2"
+#define GAME_ADDR_0xe995c4 0xffffffffu
+#define GAME_ADDR_0x2aa4fa0 0xffffffffu
+#define GAME_ADDR_0x453f648 0xffffffffu
 #elif defined(TOTK_GAME_V143)
 #define TOTK_GAME_VERSION "1.4.3"
 #define TOTK_GAME_DIR "v143"

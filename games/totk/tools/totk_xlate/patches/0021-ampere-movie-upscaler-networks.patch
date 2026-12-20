@@ -1,0 +1,219 @@
+--- a/src/Ryujinx.Graphics.Shader/Decoders/RegisterConsts.cs
++++ b/src/Ryujinx.Graphics.Shader/Decoders/RegisterConsts.cs
+@@ -7,7 +7,7 @@ namespace Ryujinx.Graphics.Shader.Decoders
+         public const int FlagsCount = 4;
+         public const int UniformsCount = 63;
+         public const int UniformPredsCount = 7;
+-        public const int ShadowsCount = 256;
++        public const int ShadowsCount = 1024;
+         public const int TotalCount = GprsCount + PredsCount + FlagsCount + UniformsCount + UniformPredsCount + ShadowsCount;
+ 
+         public const int RegisterZeroIndex = GprsCount;
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+@@ -33,6 +33,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             alu(0x105, InstName.F2i, AF2i);
+             alu(0x043, InstName.F2i, AF2ipByte);
+             alu(0x106, InstName.I2f, AI2f);
++            alu(0x111, InstName.F2i, AF2i64);
++            alu(0x112, InstName.I2f, AI2f64);
+             alu(0x045, InstName.I2f, AI2fp);
+             alu(0x107, InstName.F2f, AFrnd);
+             alu(0x104, InstName.F2f, AF2f);
+@@ -379,6 +381,48 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             EmitI2F(context, src, (DstFmt)dstSize, AGet(context, AOne(context, x, neg: false, abs: false)), (ByteSel)(select * (srcSize == 1 ? 2 : 1)), x.Rd, false, false);
+         }
+ 
++        // I2F.F32.U64 and F2I.U64.F32.TRUNC (opcodes 0x112 and 0x111, the conversions with a 64-bit integer side; fields as I2F's and F2I's). They are how the
++        // compiler divides a 64-bit integer by a constant: dbc61b8955f8 of Breath of the Wild NS2's movie upscaler takes a thread index modulo 30 with
++        // I2F.RP of c[1][0], MUFU.RCP, an integer addition to the exponent and F2I (2026-12-16). Any other form stops the shader.
++        public static void AI2f64(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++            ASrc s = AOne(context, x, neg: false, abs: false);
++
++            if (x.Bits(84, 86) != 3 || x.Bits(75, 77) != 2 || x.Bit(74) || s.Kind == AKind.Imm)
++            {
++                throw AFail(context, "I2F with a 64-bit side other than F32.U64 of a register or constant");
++            }
++
++            // high * 2^32 + low: exact up to 2^24, as every divisor seen is; above it the result is the nearest float, not .RP's next one up
++            Operand high = context.IConvertU32ToFP32(AGetHigh(context, s));
++            Operand low = context.IConvertU32ToFP32(AGet(context, s));
++
++            ASet(context, x, context.FPFusedMultiplyAdd(high, ConstF(4294967296f), low));
++        }
++
++        public static void AF2i64(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++
++            if (x.Bits(84, 86) != 2 || x.Bits(75, 77) != 3 || x.Bit(72) || x.Bits(78, 80) != 3)
++            {
++                throw AFail(context, "F2I with a 64-bit side other than U64.F32.TRUNC");
++            }
++
++            // The high word is the whole part of value / 2^32 (a power of two: exact), the low word the whole part of what is left (exact: the same exponent
++            // range with fewer bits). A negative value and NaN give 0, as the conversion to an unsigned integer does.
++            Operand value = context.FPMaximum(AFloat(context, AOne(context, x)), ConstF(0f));
++            Operand high = context.FP32ConvertToU32(context.FPMultiply(value, ConstF(1f / 4294967296f)));
++            Operand low = context.FP32ConvertToU32(context.FPFusedMultiplyAdd(context.IConvertU32ToFP32(high), ConstF(-4294967296f), value));
++
++            if (x.Rd != RegisterConsts.RegisterZeroIndex)
++            {
++                context.Copy(Register(x.Rd, RegisterType.Gpr), low);
++                context.Copy(Register(x.Rd + 1, RegisterType.Gpr), high);
++            }
++        }
++
+         // I2FP.F32.S32 / .U32: signed at 74
+         public static void AI2fp(EmitterContext context)
+         {
+@@ -833,6 +877,18 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             }
+         }
+ 
++        // IMAD's carry in (.X, bit 74, from the predicate at 87..90), 1 or 0; null without one. As IADD3.X: with it a negated addend is its bitwise not, as the compiler subtracts across words
++        // (Fire Emblem Fortune's Weave's 64-bit division: R6 = RZ * RZ + ~R7 + P0. Dropped, the division gave 2 for 340 / 1; games/fefw's patch 0017, and 56 shaders of Breath of the Wild NS2 use it)
++        private static Operand AImadCarryIn(EmitterContext context, AmpereOp x, bool u = false)
++        {
++            if (!x.Bit(74) || (x.Bits(87, 90) == RegisterConsts.PredicateTrueIndex && x.Bit(90)))
++            {
++                return null;
++            }
++
++            return context.ConditionalSelect(APred(context, x, 87, 90, u), Const(1), Const(0));
++        }
++
+         // IMAD Rd, a, b, c: the low word of a * b + c (B and C may be negated)
+         public static void AImad(EmitterContext context)
+         {
+@@ -847,11 +903,22 @@ namespace Ryujinx.Graphics.Shader.Instructions
+ 
+             Operand res = context.IMultiply(AGet(context, a), AInt(context, b));
+ 
+-            if (!c.IsZeroReg)
++            if (x.Bit(74) && c.Neg)
++            {
++                res = context.IAdd(res, context.BitwiseNot(AGet(context, c)));
++            }
++            else if (!c.IsZeroReg)
+             {
+                 res = context.IAdd(res, AInt(context, c));
+             }
+ 
++            Operand carryIn = AImadCarryIn(context, x, u);
++
++            if (carryIn != null)
++            {
++                res = context.IAdd(res, carryIn);
++            }
++
+             ASet(context, x, res, u);
+         }
+ 
+@@ -862,9 +929,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             bool u = AUniform(context);
+             (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, u, abs: false);
+ 
+-            if (x.Bits(81, 84) != RegisterConsts.PredicateTrueIndex || b.Neg || c.Neg)
++            if (b.Neg || c.Neg)
+             {
+-                throw AFail(context, "IMAD.WIDE predicate output or negation");
++                throw AFail(context, "IMAD.WIDE negation");
+             }
+ 
+             Operand srcA = AGet(context, a);
+@@ -873,17 +940,36 @@ namespace Ryujinx.Graphics.Shader.Instructions
+ 
+             Operand lo = context.IMultiply(srcA, srcB);
+             Operand hi = signed ? context.MultiplyHighS32(srcA, srcB) : context.MultiplyHighU32(srcA, srcB);
++            Operand carryOut = Const(0);
++            Operand carryIn = AImadCarryIn(context, x, u);
+ 
+-            if (!c.IsZeroReg)
++            if (!c.IsZeroReg || carryIn != null)
+             {
+                 Operand cLo = AGet(context, c);
+                 Operand sum = context.IAdd(lo, cLo);
+                 Operand carry = context.ConditionalSelect(context.ICompareLessUnsigned(sum, lo), Const(1), Const(0));
+ 
+-                hi = context.IAdd(context.IAdd(hi, AGetHigh(context, c)), carry);
++                if (carryIn != null)
++                {
++                    Operand next = context.IAdd(sum, carryIn);
++
++                    carry = context.BitwiseOr(carry, context.ConditionalSelect(context.ICompareLessUnsigned(next, sum), Const(1), Const(0)));
++                    sum = next;
++                }
++
++                Operand hi1 = context.IAdd(hi, AGetHigh(context, c));
++                Operand hi2 = context.IAdd(hi1, carry);
++
++                carryOut = context.BitwiseOr(
++                    context.ConditionalSelect(context.ICompareLessUnsigned(hi1, hi), Const(1), Const(0)),
++                    context.ConditionalSelect(context.ICompareLessUnsigned(hi2, hi1), Const(1), Const(0)));
++                hi = hi2;
+                 lo = sum;
+             }
+ 
++            // The carry out of the 64-bit addition, to the predicate at 81..84: the 64-bit division in Fire Emblem Fortune's Weave's Lighting compute shaders chains it into its next addition
++            ASetPred(context, x.Bits(81, 84), context.ICompareNotEqual(carryOut, Const(0)), u);
++
+             int rd = ARd(x, u);
+             int zero = u ? RegisterConsts.UniformZeroIndex : RegisterConsts.RegisterZeroIndex;
+ 
+@@ -898,26 +984,48 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             }
+         }
+ 
+-        // IMAD.HI Rd, a, b, c: the high word of a * b (signed 73), plus c
++        // IMAD.HI Rd, a, b, c: the high word of the 64-bit a * b (signed 73) + the pair {c + 1:c}, as IMAD.WIDE without its low word. Not the high word of a * b plus c alone: the compiler's 64-bit multiply
++        // feeds it IMAD.WIDE's whole result, r9:r8 = r6 * r13 + {r9:r8} then r8 = high(r7 * r11 + {r9:r8}), so the upper word and the low word's carry count
+         public static void AImadHi(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+             (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, abs: false);
+ 
+-            if (x.Bits(81, 84) != RegisterConsts.PredicateTrueIndex)
++            if (c.Neg)
+             {
+-                throw AFail(context, "IMAD.HI predicate output");
++                throw AFail(context, "IMAD.HI negation");
+             }
+ 
+             Operand srcA = AGet(context, a);
+             Operand srcB = AInt(context, b);
+             Operand res = x.Bit(73) ? context.MultiplyHighS32(srcA, srcB) : context.MultiplyHighU32(srcA, srcB);
++            Operand carryOut = Const(0);
++            Operand carryIn = AImadCarryIn(context, x);
+ 
+-            if (!c.IsZeroReg)
++            if (!c.IsZeroReg || carryIn != null)
+             {
+-                res = context.IAdd(res, AInt(context, c));
++                Operand lo = context.IMultiply(srcA, srcB);
++                Operand sum = context.IAdd(lo, AGet(context, c));
++                Operand carry = context.ConditionalSelect(context.ICompareLessUnsigned(sum, lo), Const(1), Const(0));
++
++                if (carryIn != null)
++                {
++                    Operand next = context.IAdd(sum, carryIn);
++
++                    carry = context.BitwiseOr(carry, context.ConditionalSelect(context.ICompareLessUnsigned(next, sum), Const(1), Const(0)));
++                    sum = next;
++                }
++
++                Operand hi1 = context.IAdd(res, AGetHigh(context, c));
++                Operand hi2 = context.IAdd(hi1, carry);
++
++                carryOut = context.BitwiseOr(
++                    context.ConditionalSelect(context.ICompareLessUnsigned(hi1, res), Const(1), Const(0)),
++                    context.ConditionalSelect(context.ICompareLessUnsigned(hi2, hi1), Const(1), Const(0)));
++                res = hi2;
+             }
+ 
++            ASetPred(context, x.Bits(81, 84), context.ICompareNotEqual(carryOut, Const(0)));   // the carry out of the 64-bit addition, as IMAD.WIDE's
+             ASet(context, x, res);
+         }
+ 

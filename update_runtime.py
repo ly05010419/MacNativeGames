@@ -485,6 +485,42 @@ def list_adds_shaders(app, version, tree, listfile, logs):
     return True
 
 
+def seed_corpus_behind(res, version):
+    """Whether a Switch 2 app's startup seed was made before this repository read all the game's shader files
+    (games/totk/scripts/ns2_shader_corpus.py CORPUS_RULES; the seed's inputs name the rule it was made with, none is 1)."""
+    if build_app.ns2_game(version) is None:
+        return False
+    scripts = str(build_app.GAME / 'scripts')
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from ns2_shader_corpus import corpus_rule
+    try:
+        made = json.loads((res / 'build/shader-seed/seed-manifest.json').read_text()).get('inputs', {}).get('corpus_rule', 1)
+    except (OSError, ValueError, AttributeError):
+        return False   # check_seed_chain says what is wrong with such a seed
+    return made < corpus_rule(version)
+
+
+def corpus_adds_shaders(app, version, tree, logs):
+    """Whether an express update makes the app's startup seed again because this repository finds more of the game's
+    shaders than it was made with (#2570: the nine of the movie upscaler in Tears of the Kingdom NS2, compiled at the
+    first movie after every update, 27 s on an M6, 45 s on an M4 Max), and the work folder can (files it lacks are taken from
+    the app first, work_files_from_app). Nothing is refused for it: without the files the app keeps the seed it has."""
+    if not seed_corpus_behind(app / 'Contents/Resources/totk', version):
+        return False
+    work_files_from_app(tree, app, version, logs)
+    try:
+        check_work_files(tree, app / f'Contents/Resources/totk/build/game-data/{version}', version)
+        if not (tree / f'extracted/{version}/elf/main.elf').is_file():   # the shaders in the game's own modules are read there
+            raise BuildError(f'{tree}: no extracted/{version}/elf/main.elf')
+    except (BuildError, OSError) as e:
+        say(f'   shaders of the game that this code finds and the app\'s startup seed lacks are left out: {e}; '
+            'a full rebuild with build_app.py brings them')
+        return False
+    say('   this code finds shaders of the game that the app\'s startup seed lacks: the seed is made again with them')
+    return True
+
+
 def replace_seed(tree, tmp, version, game, logs, bundle_id):
     """The new seed and its libraries in the app being assembled (tmp), as its shader data bundle, in place of the old
     ones (moved out of it and deleted in the background: 128,000 files)."""
@@ -696,6 +732,19 @@ def restore_replaced(app, replaced):
     return failed
 
 
+def renew_open_fonts(folder):
+    """The open-source fonts of a work folder, or of the app being put together, made again when an older build made them
+    without the button icons and too large for a game's font engine (tools/deps/open_fonts.py compact): an update takes the
+    fonts it finds, so Mario Kart 8 Deluxe would go on ending at its start (the website's reports 434-439)."""
+    from tools.deps import DepsError
+    from tools.deps.open_fonts import renew
+    try:
+        if renew(folder):
+            say('   the open-source system fonts were made again, with button icons')
+    except (DepsError, OSError) as e:
+        raise BuildError(f'the open-source system fonts could not be made again: {e}') from None
+
+
 def game_data(tree, res, version, logs, env):
     """The app's game data folder, or else one made once from the work folder (an app made before the folder existed)."""
     installed = res / f'build/game-data/{version}'
@@ -733,7 +782,7 @@ def prepare_vr_render_overlay(tree, res, data, version, logs, env):
 def prepare_native_5k(tree, res, data, version, logs, preference):
     """Prepare a canvas upgrade from the matching cached game files, before touching the installed app.
     Existing 5K apps keep their capability on smaller Macs. A recorded or requested False takes priority."""
-    if version in ('botw160', 'botw190'):
+    if version in ('botw160', 'botw190', 'bw2'):   # bw2, the NS2 Edition: 4K always, 5K with the mark (bw2_canvas.h)
         folder = res / f'extracted/{version}'
         present = (folder / 'native-5k').is_file()
         enabled = preference if preference is not None else present or build_app.native_5k_default()
@@ -779,7 +828,7 @@ def prepare_native_5k(tree, res, data, version, logs, preference):
 
 def replace_native_5k(res, action, made, version='v143'):
     """Only the staged app changes; explicit disabling drops 5K while retaining its 4K resources."""
-    if version in ('botw160', 'botw190'):
+    if version in ('botw160', 'botw190', 'bw2'):   # bw2, the NS2 Edition: 4K always, 5K with the mark (bw2_canvas.h)
         folder = res / f'extracted/{version}'
         if action == 'remove':
             (folder / 'native-5k').unlink(missing_ok=True)
@@ -802,13 +851,13 @@ def replace_native_5k(res, action, made, version='v143'):
 def oot_update_blocker(folder, app=None, remake=False):
     """Why Ocarina of Time's update cannot run with this work folder ('' when it can)."""
     module = _standalone_ns2_module('oot')
-    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake)
+    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake, app=app)
 
 
 def fefw_update_blocker(folder, app=None, remake=False):
     """Why Fire Emblem: Fortune's Weave's update cannot run with this work folder ('' when it can)."""
     module = _standalone_ns2_module('fefw')
-    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake)
+    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake, app=app)
 
 
 def cp77_update_blocker(folder, app=None, remake=False):
@@ -920,6 +969,8 @@ def plan(app, work=None):
             reason += f'; without a Metal compiler their compiled libraries are left out ({build_app.NO_METAL_COMPILER})'
         return result('fast', reason, **shown)
     reason = 'the code modules, game data and startup shaders fit this repository: only the runtime is rebuilt'
+    if seed_corpus_behind(res, version):
+        reason += '; shaders of the game its startup seed lacks are added when the work folder has the game files'
     compiler = build_app.metal_compiler()
     gaps = missing_shader_libs(app, build_app.refused_shader_libs(folder / 'totk', compiler[1]) if compiler else frozenset())
     if gaps:   # main(): an express update completes them with a compiler at hand (after PR #2297)
@@ -931,13 +982,13 @@ def plan(app, work=None):
 def check_installed(app, game, logs, replaced):
     """An app just put in place (build_app.install_app, the replaced folders in replaced): registered with macOS and
     started with --check; when that fails the previous app is put back (shader_update.py uses it too)."""
-    t = time.time(); run([build_app.LSREGISTER, '-f', app], logs / 'register-app.log'); say(f'   registered with macOS ({time.time() - t:.0f} s)')
+    t = time.time(); build_app.register_app(app, logs); say(f'   registered with macOS ({time.time() - t:.0f} s)')
     t = time.time(); r = subprocess.run([app / f'Contents/MacOS/{APPS[game][2]}', '--check'], capture_output=True, text=True, timeout=1800)
     say(f'   the app\'s own check ({time.time() - t:.0f} s)')
     mine = app.with_name(f'{app.name}.replaced-{os.getpid()}')
     if r.returncode and mine in replaced and mine.is_dir():
         build_app.remove_in_background(restore_replaced(app, mine))
-        run([build_app.LSREGISTER, '-f', app], logs / 'register-app.log')
+        build_app.register_app(app, logs)
         for path in replaced:
             if path != mine:
                 build_app.remove_in_background(path)
@@ -1003,6 +1054,7 @@ def main(argv):
         work, why = (args.work.expanduser().resolve(), 'given with --work') if args.work else build_app.default_work(app, game)
         say(f'work folder {work} ({why})')
         module = standalone_module(game)
+        renew_open_fonts(work)
         try:
             return module.update(app, work)
         except Exception as error:
@@ -1023,6 +1075,7 @@ def main(argv):
         say(f'work folder {work} ({why})')
         if port_game == 'oot' and args.code_only:   # no shaders and no network: only main and the App's code files
             return update_ocarina(app, work, mod=args.code_mod, code_only=True, stage=args.stage)
+        renew_open_fonts(work)
         if port_game == 'cp77':   # no shared list yet (shader_update.LISTS); the build records an empty one
             return update_cp77(app, work, remake=args.seed, shared=args.list)
         listfile, where = newest_shader_list(port_game, work, args.list)
@@ -1033,7 +1086,7 @@ def main(argv):
                                   code_only=args.code_only)
         return update_fefw(app, work, remake=args.seed, shared=listfile)
     game, version = app_identity(app)
-    if args.native_5k and version not in ('v143', 'botw160', 'botw190'):
+    if args.native_5k and version not in ('v143', 'botw160', 'botw190', 'bw2'):
         raise BuildError('--native-5k needs Tears of the Kingdom 1.4.3 or Breath of the Wild 1.6.0 / 1.9.0 on Mac')
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     preference = args.native_5k if args.native_5k is not None else info.get('MNGNative5K')
@@ -1086,6 +1139,7 @@ def main(argv):
     # bundle, as a new seed makes). A list with new shaders makes a new seed instead, which takes the app's libraries and
     # compiles every shader still without one (make_seed), gaps included.
     translate = args.seed or args.shader_libs or bool(listfile and list_adds_shaders(app, version, tree, listfile, logs))
+    translate = translate or corpus_adds_shaders(app, version, tree, logs)   # more of a Switch 2 game's files read than its seed was made with
     # startup shaders of the app's seed without a compiled library (a seed made without a compiler), less those this
     # compiler refused before: an express update with a compiler completes them as --shader-libs does, so no player
     # needs to know that option (after PR #2297)
@@ -1125,6 +1179,7 @@ def main(argv):
         if data != res / f'build/game-data/{version}':
             for name in build_app.game_data_files(version) + tuple(n for n in build_app.game_data_optional(version) if (data / n).is_file()):
                 clone(data / name, new_data / name)
+        renew_open_fonts(new_res)
         if translate:
             replace_seed(tree, tmp, version, game, logs, bundle_id)
         elif not shaders:

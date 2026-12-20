@@ -1,6 +1,7 @@
 /* Read-only game RomFS, backed by the player's fully IVFC-verified image. */
 #include "runtime.h"
 #include "handle_close.h"   /* the closes of RomFS files (PR #2564) */
+#include "image_steady.h"   /* a file that changes while it is hashed */
 #include "totk_ui_lang.h"
 #include "game_data.h"
 #include "game_version.h"
@@ -185,9 +186,11 @@ static void verify_image(int fd,const char *dir) {
  if(proof_fd>=0){struct stat ps;int ok=fstat(proof_fd,&ps)==0&&S_ISREG(ps.st_mode)&&ps.st_size==sizeof(saved)&&read(proof_fd,&saved,sizeof(saved))==sizeof(saved);close(proof_fd);
   if(ok&&!force&&proof_equal(&saved,&want)){fprintf(stderr,"[totk] RomFS unchanged; reused full SHA256 verification record (%llu bytes)\n",(unsigned long long)want.size);runtime_boot_progress(TOTK_UI("游戏资源校验记录有效","Game data verification record is valid"),want.size,want.size);return;}}
  fprintf(stderr,"[totk] verifying local RomFS SHA256 (%llu bytes)%s\n",(unsigned long long)want.size,force?" [forced]":"");
- runtime_boot_progress(TOTK_UI("校验游戏资源","Verifying game data"),0,want.size);sha_fd(fd,ROMFS_IMAGE_SHA256,want.size,TOTK_UI("校验游戏资源","Verifying game data"));
- need(fstat(fd,&after)==0,"RomFS image stat after hash");
- RomfsProof finished=proof_for(&after);need(proof_equal(&want,&finished),"RomFS changed during verification");
+ for(int pass=1,steady=0;!steady;pass++){
+  runtime_boot_progress(TOTK_UI("校验游戏资源","Verifying game data"),0,want.size);sha_fd(fd,ROMFS_IMAGE_SHA256,want.size,TOTK_UI("校验游戏资源","Verifying game data"));
+  need(fstat(fd,&after)==0,"RomFS image stat after hash");
+  steady=image_steady("RomFS",&before,&after,pass);need(steady>=0,"RomFS changed during verification");
+  before=after;want=proof_for(&after);}
  if(snprintf(tmp,sizeof(tmp),"%s/.romfs-verified-v1.%ld.tmp",dir,(long)getpid())>=(int)sizeof(tmp))return;
  int out=open(tmp,O_WRONLY|O_CREAT|O_EXCL,0600);
  if(out>=0){ssize_t n=write(out,&want,sizeof(want));int ok=n==sizeof(want)&&fsync(out)==0;close(out);
@@ -331,10 +334,10 @@ static void overlay_init(void) {
   fprintf(stderr,"[totk] texture pack enabled: %s (8 GB memory layout)\n",texture_pack_dir);}
  const char *dir=getenv("TOTK_ROMFS_PATCHES");if(!dir||strcmp(dir,"0"))overlay_load(dir?dir:"extracted/" TOTK_GAME_DIR "/romfs-patches",0,0);
  /* A scene bigger than 1600x900 (TOTK_RENDER_RES, 1.4.3) grows the same heaps: its overlay is <w>x<h>-scene-<sw>x<sh>. */
- /* Breath of the Wild has no HeapDef: its heaps are patched in the code (game_patches_botw.c patch_output_res).
-    Pokopia neither: its GPU buffer heap is sized in its graphics manager's creation argument (game_patches_ns2.c
-    runtime_pokopia_memcpy, ns2_resolution.h pokopia_buffer_heap_bytes). */
-#if defined(GAME_BOTW) || defined(GAME_POKOPIA)
+ /* Breath of the Wild has no HeapDef: its heaps are patched in the code (game_patches_botw.c patch_output_res;
+    its Switch 2 Edition: bw2_canvas.h). Pokopia neither: its GPU buffer heap is sized in its graphics manager's creation
+    argument (game_patches_ns2.c runtime_pokopia_memcpy, ns2_resolution.h pokopia_buffer_heap_bytes). */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_POKOPIA)
  unsigned w=1920,h=1080,sw,sh;if(0){
 #else
  unsigned w=1920,h=1080,sw,sh;if(runtime_output_res_extra_bytes()){
@@ -397,17 +400,26 @@ static const char *rom_path(const char *path) {
  return p;
 }
 static uint64_t lower(const char *name) {uint64_t lo=0,hi=file_count;while(lo<hi){uint64_t m=lo+(hi-lo)/2;if(strcmp(entry_name(entry(m)),name)<0)lo=m+1;else hi=m;}return lo;}
-static unsigned mount_rom(const char *name,void *cache,uint64_t size) {
- (void)cache;(void)size;runtime_fs_init();if(!name||!path_ok(name)||strlen(name)>=ROMFS_MOUNT_NAME_SIZE||strchr(name,'/')||strchr(name,':'))return INVALID;
- pthread_rwlock_wrlock(&rom_mounts_lock);int added=romfs_mounts_add(&rom_mounts,name),names=romfs_mounts_count(&rom_mounts);pthread_rwlock_unlock(&rom_mounts_lock);
+/* folder: the only folder of the RomFS this name shows, NULL for all of it (romfs_mounts.h). */
+static unsigned mount_folder(const char *name,const char *folder) {
+ runtime_fs_init();if(!name||!path_ok(name)||strlen(name)>=ROMFS_MOUNT_NAME_SIZE||strchr(name,'/')||strchr(name,':'))return INVALID;
+ pthread_rwlock_wrlock(&rom_mounts_lock);int added=romfs_mounts_add_folder(&rom_mounts,name,folder),names=romfs_mounts_count(&rom_mounts);pthread_rwlock_unlock(&rom_mounts_lock);
  if(added<0){fprintf(stderr,"[totk] fs mount %s: the RomFS is already mounted under %d names\n",name,names);runtime_fail("too many RomFS mount names");}
- if(added)fprintf(stderr,"[totk] fs mount %s: -> the application's RomFS (%d name%s)\n",name,names,names>1?"s":"");
+ if(added)fprintf(stderr,"[totk] fs mount %s: -> the application's RomFS%s%s (%d name%s)\n",name,folder?", its folder ":"",folder?folder:"",names,names>1?"s":"");
  return 0;
+}
+static unsigned mount_rom(const char *name,void *cache,uint64_t size) {
+ (void)cache;(void)size;
+#ifdef GAME_ROMFS_OWN_FOLDER   /* Breath of the Wild NS2: its own program's RomFS is that folder; the rest is program index 0's (mount_rom_index) */
+ return mount_folder(name,GAME_ROMFS_OWN_FOLDER);
+#else
+ return mount_folder(name,NULL);
+#endif
 }
 static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 0;}
 /* SDK 20's forms (Pokemon Pokopia): MountRom without a cache, and with a program index (0: the application's own RomFS). */
 static unsigned mount_rom_nocache(const char *name) {return mount_rom(name,NULL,0);}
-static unsigned mount_rom_index(const char *name,int index,void *cache,uint64_t size) {if(index)runtime_fail("MountRom of another program index not implemented");return mount_rom(name,cache,size);}
+static unsigned mount_rom_index(const char *name,int index,void *cache,uint64_t size) {if(index)runtime_fail("MountRom of another program index not implemented");(void)cache;(void)size;return mount_folder(name,NULL);}
 static unsigned cache_size_index(uint64_t *out,int index) {(void)index;return cache_size(out);}
 /* TOTK_FS_LOG=1: log every RomFS open with the time since start (shows how far the game gets without a picture). */
 static void fs_log(const char *what,const char *path){static int on=-1;static uint64_t t0;if(on<0){on=getenv("TOTK_FS_LOG")!=NULL;t0=runtime_now_ns();}if(on)fprintf(stderr,"[totk-fs] %8.3f %s %s\n",(runtime_now_ns()-t0)/1e9,what,path);}
@@ -471,7 +483,7 @@ void *runtime_fs_override(const char *name) {
  for(size_t i=0;i<sizeof(map)/sizeof(map[0]);i++)if(!strcmp(name,map[i].name))return map[i].fn;return runtime_fs_host_override(name);
 }
 void runtime_fs_probe(void) {
- runtime_fs_init();need(mount_rom("rom",NULL,0)==0,"mount RomFS");unsigned count=0;uint8_t buffer[257];uint64_t sum=0;
+ runtime_fs_init();need(mount_folder("rom",NULL)==0,"mount RomFS");unsigned count=0;uint8_t buffer[257];uint64_t sum=0;
  /* Audio stream paths include an extra slash after the mount root. Verify
     actual resource lookup and bytes, while still rejecting path traversal. */
  {

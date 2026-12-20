@@ -102,9 +102,8 @@ class Files(Temp):
         manifest.write_text(json.dumps({'status': 'fail'}))
         self.assertTrue(self.own(self.plan(self.base(), self.update(), fonts, work=str(work))))
 
-    def test_compressed_packages_are_refused(self):
-        blocks = self.own(self.plan(self.base('base.nsz'), self.update(), self.firmware()))
-        self.assertTrue(any('.nsz' in b for b in blocks), blocks)
+    def test_compressed_packages_are_built(self):   # decompressed before the build (tests/test_open_packages.py)
+        self.assertEqual(self.own(self.plan(self.base('base.nsz'), self.update(), self.firmware())), [])
 
 
 class Build(Temp):

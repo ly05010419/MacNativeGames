@@ -39,7 +39,7 @@ class RomfsPaths(unittest.TestCase):
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             result = subprocess.run([str(executable)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn('30 RomFS mount cases', result.stdout)
+            self.assertIn('40 RomFS mount cases', result.stdout)
 
     def test_the_mods_own_heap_tables(self):
         """#2551: a mods folder that changes the heap table carries .heap (scripts/make_mod_manifest.py heap_tables); the

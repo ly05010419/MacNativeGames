@@ -35,7 +35,7 @@ class HeapPatch(unittest.TestCase):
 
 class Capabilities(unittest.TestCase):
     def test_both_versions_update_keep_disable_and_promote(self):
-        for version in ('botw160', 'botw190'):
+        for version in ('botw160', 'botw190', 'bw2'):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 res, logs = root/'res', root/'logs'

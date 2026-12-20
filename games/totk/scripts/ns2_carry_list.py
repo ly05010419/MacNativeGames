@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Tears of the Kingdom's shader list carried over to its Nintendo Switch 2 Edition (games/totk2). The NS2 Edition is the
-same game on the same runtime, with Nintendo's Switch 2 builds of the same shaders, each where its Switch 1 build sits:
-the same file (its platform tag left out), the same BNSH file in it, program and stage; the same entry of an agl
-package's table; a BNSH file a module embeds, by its name. So each warm row of the Switch 1 list
-(games/totk/assets/shader_list.tsv), and each compute variant the Switch 1 seed makes for a depth texture, names the NS2
-shaders at those places, renamed and laid out as the NS2 runtime names and lays them out:
+"""A Switch 1 game's shader list carried over to its Nintendo Switch 2 Edition: Tears of the Kingdom's (games/totk2),
+Breath of the Wild's (games/botw2, --game botw). The NS2 Edition is the same game on the same runtime, with Nintendo's
+Switch 2 builds of the same shaders, each where its Switch 1 build sits: the same file (its platform tag left out), the
+same BNSH file in it, program and stage (a material shader file's programs by their options, shader_options); the same
+entry of an agl package's table; a BNSH file a module embeds, by its name. So each warm row of the Switch 1 list
+(games/totk/assets/shader_list.tsv, games/botw/assets/shader_list.tsv), and each compute variant the Switch 1 seed
+makes for a depth texture, names the NS2 shaders at those places, renamed and laid out as the NS2 runtime names and lays
+them out:
 
 - a variant other than the default is named by its deps, the NS2 default translation's with the depth textures marked
   (totk_shader_rt.m totk_rt_portable_variant); a Switch 1 depth texture is carried by its rank among the texture slots,
@@ -24,9 +26,11 @@ Run in games/totk with the build environment's python; --check compares the carr
 contribution file, --apply writes them:
   scripts/ns2_carry_list.py --switch1 <work folder of the 1.4.3 build> --ns2 <work folder of the NS2 Edition build> \
       [--check <shader-list-contribution.txt>] [--apply]
+  scripts/ns2_carry_list.py --game botw --switch1 <work folder of the 1.9.0 build> --ns2 <...> [--check ...] [--apply]
 """
 import argparse
 import collections
+import functools
 import json
 import re
 import struct
@@ -46,6 +50,17 @@ ZSTD = b'\x28\xb5\x2f\xfd'
 NS2_CONTROL = corpus.CTL_MAGIC + b'\xc9\0\0\0'
 PLATFORMS = ('Nin_Ounce_NVN2', 'Nin_NX_NVN')
 REPO = HERE.parents[2]
+# One game: its Switch 1 and NS2 version folders (extracted/, build/shader-seed/), the RomFS folder that holds the NS2
+# Edition's shaders (Breath of the Wild's are in its upgrade pack, add-on content 3), the two lists, the folders its
+# Switch 1 shaders are in (None: those ns2_shader_corpus.py nintendo_files names), and whether the modules' own shaders
+# are carried (Breath of the Wild's Switch 1 seed reads none of its modules', so its list names none).
+Game = collections.namedtuple('Game', 'key switch1 ns2 ns2_romfs switch1_list ns2_list switch1_folders modules')
+GAMES = {
+    'totk': Game('totk', 'v143', 'tk2', 'romfs', 'games/totk/assets/shader_list.tsv', 'games/totk2/assets/shader_list.tsv', None,
+                 True),
+    'botw': Game('botw', 'botw190', 'bw2', 'aoc/3', 'games/botw/assets/shader_list.tsv', 'games/botw2/assets/shader_list.tsv',
+                 ('Pack/', 'Effect/', 'Event/', 'System/', 'Layout/'), False),
+}
 
 
 class Uncarried(Exception):
@@ -104,33 +119,116 @@ def vertex_inputs(b, prog):
     return out
 
 
-def program_positions(b, label, stage_key, positions, inputs):
+def string_at(b, at):
+    size = struct.unpack_from('<H', b, at)[0]
+    return b[at + 2:at + 2 + size].decode('latin1')
+
+
+def dictionary(b, at):
+    """The names of a resource dictionary (_DIC), in order; its entry 0 is its root."""
+    count = struct.unpack_from('<i', b, at + 4)[0]
+    return [string_at(b, struct.unpack_from('<Q', b, at + 8 + (i + 1) * 16 + 8)[0]) for i in range(count)]
+
+
+FSHA_MODEL = 0xc0    # the size of a shading model's record
+FSHA_PROGRAM = 0x30  # one program of a shading model: +0x10 <u64 its record in the BNSH file's program table>
+BNSH_PROGRAM = 64     # one record of a BNSH file's program table
+FSHA_OPTION = 0x28   # <u64 name, u64 choices (_DIC), u64, u8 choices, u8 default, ... u8 key word (+30), u8 shift, u32 mask>
+
+
+def shader_options(d):
+    """The programs of a material shader file (FSHA 3.1, Breath of the Wild's) named by their options: {a shading model's
+    BNSH file's offset: [name of each BNSH program]}, or None for any other file. A model's programs are in the order of
+    their option keys: one option more in the NS2 Edition's uking_mat (uking_ao_force_soften, 14,400 programs for 14,148) moves
+    three programs in four to another index, where another program sits. A name lists the options that are not at their
+    default, so a program is found again whatever options the other file adds. The header: +0x48 <u64 models>, +0x70
+    <u16 count>."""
+    if d[:4] != b'FSHA' or struct.unpack_from('<I', d, 8)[0] != 0x30001:
+        return None
+    models, count = struct.unpack_from('<Q', d, 0x48)[0], struct.unpack_from('<H', d, 0x70)[0]
+    out = {}
+    for m in range(count):
+        at = models + m * FSHA_MODEL
+        out[struct.unpack_from('<Q', d, at + 0x80)[0]] = model_programs(d, at)
+    return out
+
+
+def model_programs(d, model):
+    """The names of one shading model's programs, by their index in its BNSH file. Its record: <u64 name, static options,
+    their _DIC, dynamic options, ...>, +0x60 <u64 programs>, +0x68 <u64 key table>, +0x80 <u64 BNSH file>, +0xa8 <u16
+    static options, u16 dynamic options, u32 programs>. The key table is in the order of the model's programs, which is
+    not the BNSH file's: each program says where its BNSH program is. Read as one order (until 2026-12-17) the options
+    named other programs: 750 of the 1,750 NS2 ones called gsys_weight=4 read no bone, and the carried list's pipelines
+    were mostly of shaders no mesh draws so."""
+    static, _, dynamic = struct.unpack_from('<3Q', d, model + 8)
+    keys = struct.unpack_from('<Q', d, model + 0x68)[0]
+    statics, dynamics, programs = struct.unpack_from('<HHI', d, model + 0xa8)
+    options = []
+    for at in [static + i * FSHA_OPTION for i in range(statics)] + [dynamic + i * FSHA_OPTION for i in range(dynamics)]:
+        name, choices = struct.unpack_from('<2Q', d, at)
+        default, word, shift, mask = d[at + 25], d[at + 30], d[at + 31], struct.unpack_from('<I', d, at + 32)[0]
+        options.append((string_at(d, name), dictionary(d, choices), default, word, shift, mask))
+    words = max((word for _, _, _, word, _, _ in options), default=-1) + 1
+    programs_at, bnsh = struct.unpack_from('<Q', d, model + 0x60)[0], struct.unpack_from('<Q', d, model + 0x80)[0]
+    count, table = struct.unpack_from('<IQ', d, bnsh + 0x7c)
+    names = [None] * count
+    for i in range(programs):
+        key = struct.unpack_from(f'<{words}I', d, keys + i * words * 4)
+        chosen = [(name, choices, default, (key[word] & mask) >> shift) for name, choices, default, word, shift, mask in options]
+        at = struct.unpack_from('<Q', d, programs_at + i * FSHA_PROGRAM + 0x10)[0] - bnsh - table
+        if at % BNSH_PROGRAM or not 0 <= at < count * BNSH_PROGRAM or names[at // BNSH_PROGRAM] is not None:
+            raise ValueError('a material shader file with a program outside its BNSH file, or two on one BNSH program')
+        names[at // BNSH_PROGRAM] = ','.join(sorted(f'{name}={choices[v]}' for name, choices, default, v in chosen if v != default))
+    if None in names:
+        raise ValueError('a material shader file with a BNSH program no options name')
+    if len(set(names)) != programs:
+        raise ValueError('a material shader file with two programs of the same options')
+    return names
+
+
+def check_skinning(program, read):
+    """Stop when a material program's options and its vertex inputs are not of one program: one that skins (gsys_weight 1
+    and more) reads bone indices, one that does not (0) reads none. True of all 14,400 programs of both games' uking_mat,
+    and of none of the orders that pair options with another program's shaders (model_programs)."""
+    weight = dict(o.split('=', 1) for o in program.split(',') if o).get('gsys_weight', '-1')
+    if read is None or weight == '-1':
+        return
+    if (weight != '0') != any(name.startswith('aBlendIndex') for name in read):
+        raise ValueError(f'a material program of gsys_weight={weight} that reads {sorted(read)}: its options are another program\'s')
+
+
+def program_positions(b, label, stage_key, positions, inputs, names=None):
     """One BNSH file's program stages: '<label>|<program>|<stage slot>' -> key, and a vertex stage's position -> its
-    program's inputs."""
+    program's inputs. A program is named by its index, or by names (shader_options)."""
     count, table = struct.unpack_from('<IQ', b, 0x7c)
     if table + count * 64 > len(b):
         raise ValueError(f'{label}: BNSH program table outside the file')
+    if names is not None and len(names) != count:
+        raise ValueError(f'{label}: {count} programs, option keys for {len(names)}')
     for i in range(count):
         prog = struct.unpack_from('<Q', b, table + i * 64 + 16)[0]
         if not prog:
             continue
         if prog + 56 > len(b):
             raise ValueError(f'{label}: BNSH program outside the file')
+        program = i if names is None else names[i]
         if struct.unpack_from('<Q', b, prog + 8)[0]:
-            inputs[f'{label}|{i}|0'] = vertex_inputs(b, prog)
+            inputs[f'{label}|{program}|0'] = read = vertex_inputs(b, prog)
+            if names is not None:
+                check_skinning(program, read)
         for slot in range(6):
             stage = struct.unpack_from('<Q', b, prog + 8 + slot * 8)[0]
             if stage and stage + 32 <= len(b) and (key := stage_key(b, stage)):
-                positions[f'{label}|{i}|{slot}'] = key
+                positions[f'{label}|{program}|{slot}'] = key
 
 
-def switch1_stage_key(b, stage):
+def switch1_stage_key(b, stage, game='totk'):
     """A Switch 1 BNSH stage's key (prepare_shader_seed.py bnsh_shaders), None for the SDK's shorter control layout."""
     control_off, code_off, code_size, control_size = struct.unpack_from('<QQII', b, stage + 8)
     control = b[control_off:control_off + control_size]
     if len(control) < 0x7cc or len(control) < pss.control_key_len(control):
         return None
-    control = pss.bound_control(control[:pss.control_key_len(control)], 'totk')
+    control = pss.bound_control(control[:pss.control_key_len(control)], game)
     length = struct.unpack_from('<I', control, 0x704)[0]
     return pss.digest(control + b[code_off:code_off + min(code_size, length)])
 
@@ -151,13 +249,13 @@ def bahs_entries(d):
     return corpus.bahs_entries(d)
 
 
-def switch1_agl_key(d, record):
+def switch1_agl_key(d, record, game='totk'):
     """A Switch 1 agl record's key (prepare_shader_seed.py sharcb_shaders): <u64 code offset in the pool, u32 control
     size, i32 control offset from the record>."""
     _, _, pool = struct.unpack_from('<3I', d, 20)
     code_off, _, rel = struct.unpack_from('<QIi', d, record)
     control = d[record + rel:record + rel + 0x880]
-    control = pss.bound_control(control[:pss.control_key_len(control)], 'totk', embedded=False)
+    control = pss.bound_control(control[:pss.control_key_len(control)], game, embedded=False)
     length = struct.unpack_from('<I', control, 0x704)[0]
     return pss.digest(control + d[pool + code_off:pool + code_off + length])
 
@@ -174,24 +272,36 @@ def ns2_agl_key(d, record):
     return corpus.shader_key(control, code) if corpus.stage_of(control, code) is not None else None
 
 
-def scan(romfs, modules, stage_key, agl_key):
+def bodies(name, data, decode, depth=0):
+    """(name, bytes) of a file, or of each file in its archives, decompressed: Breath of the Wild keeps Yaz0 archives
+    inside archives."""
+    data = decode(data) if data[:4] == ZSTD else pss.yaz0(data) if data[:4] == pss.YAZ0 else data
+    if data[:4] != b'SARC':
+        yield name, data
+        return
+    if depth == 8:
+        raise ValueError(f'{name}: archives nested too deep')
+    for member, body in pss.sarc(data).items():
+        yield from bodies(f'{name}/{member}', body, decode, depth + 1)
+
+
+def scan(romfs, modules, stage_key, agl_key, folders=None):
     """Every shader of a game's files and modules by position ({position: key}) and its vertex programs' inputs
-    ({position: inputs}); the files are those ns2_shader_corpus.py nintendo_files names."""
+    ({position: inputs}); the files are those in folders, or those ns2_shader_corpus.py nintendo_files names."""
     src, decode = corpus.Source(romfs), corpus.zstd_decoder(romfs)
     positions, inputs = {}, {}
-    for name in corpus.nintendo_files(src):
-        data = bytes(src.open(name)[:])
-        data = decode(data) if data[:4] == ZSTD else data
-        for member, body in (pss.sarc(data).items() if data[:4] == b'SARC' else [(None, data)]):
-            body = decode(body) if body[:4] == ZSTD else body
-            label = neutral(name if member is None else f'{name}/{member}')
+    for name in sorted(f for f in src.files if f.startswith(folders)) if folders else corpus.nintendo_files(src):
+        for label, body in bodies(name, bytes(src.open(name)[:]), decode):
+            label = neutral(label)
             if body[:4] == b'BAHS':
                 for i, record in enumerate(bahs_entries(body)):
                     if key := agl_key(body, record):
                         positions[f'{label}|bahs|{i}|0'] = key
                 continue
+            names = shader_options(body)
             for ordinal, (at, size) in enumerate(bnsh_files(body)):
-                program_positions(body[at:at + size], f'{label}|{ordinal}', stage_key, positions, inputs)
+                program_positions(body[at:at + size], f'{label}|{ordinal}', stage_key, positions, inputs,
+                                  names[at] if names is not None else None)
     for module in modules:   # a module's BNSH files by their own names (the NS2 Edition's say _Nvn2_ for _Nvn_)
         data = Path(module).read_bytes()
         for at, size in bnsh_files(data):
@@ -476,12 +586,12 @@ def depth_compute_rows(seed_folder):
     return out
 
 
-def side(work, version, stage_key, agl_key):
+def side(work, version, stage_key, agl_key, romfs='romfs', folders=None, modules=True):
     tree = Path(work) / 'totk'
-    romfs, elf = tree / f'extracted/{version}/romfs', tree / f'extracted/{version}/elf'
-    if not romfs.is_dir() or not elf.is_dir():
-        raise SystemExit(f'{work}: no extracted/{version} (romfs, elf) in its totk folder')
-    positions, inputs = scan(romfs, sorted(elf.glob('*.elf')), stage_key, agl_key)
+    romfs, elf = tree / f'extracted/{version}' / romfs, tree / f'extracted/{version}/elf'
+    if not romfs.is_dir() or modules and not elf.is_dir():
+        raise SystemExit(f'{work}: no extracted/{version} ({romfs.name}{", elf" if modules else ""}) in its totk folder')
+    positions, inputs = scan(romfs, sorted(elf.glob('*.elf')) if modules else [], stage_key, agl_key, folders)
     print(f'{version}: {len(positions)} program stages, {len(set(positions.values()))} shaders', flush=True)
     return Side(positions, inputs), Seed(tree / f'build/shader-seed/{version}')
 
@@ -496,18 +606,20 @@ def check(carried, played_path):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--switch1', type=Path, required=True, help="the 1.4.3 build's work folder (its totk/extracted/v143)")
-    p.add_argument('--ns2', type=Path, required=True, help="the NS2 Edition build's work folder (its totk/extracted/tk2)")
-    p.add_argument('--switch1-version', default='v143')
-    p.add_argument('--ns2-version', default='tk2')
-    p.add_argument('--switch1-list', type=Path, default=REPO / 'games/totk/assets/shader_list.tsv')
-    p.add_argument('--list', type=Path, default=REPO / 'games/totk2/assets/shader_list.tsv')
+    p.add_argument('--game', choices=sorted(GAMES), default='totk')
+    p.add_argument('--switch1', type=Path, required=True, help="the Switch 1 build's work folder (its totk/extracted/<version>)")
+    p.add_argument('--ns2', type=Path, required=True, help="the NS2 Edition build's work folder (its totk/extracted/<version>)")
+    p.add_argument('--switch1-list', type=Path, help="default: the Switch 1 game's")
+    p.add_argument('--list', type=Path, help="default: the NS2 Edition's")
     p.add_argument('--check', type=Path, help="a played run's contribution file: how many of its rows are carried")
     p.add_argument('--apply', action='store_true', help='write the carried rows into --list')
     a = p.parse_args(argv)
-    s1, s1_seed = side(a.switch1, a.switch1_version, switch1_stage_key, switch1_agl_key)
-    ns2, ns2_seed = side(a.ns2, a.ns2_version, ns2_stage_key, ns2_agl_key)
-    old = sl.ShaderList.load(a.switch1_list)
+    game = GAMES[a.game]
+    target = a.list or REPO / game.ns2_list
+    s1, s1_seed = side(a.switch1, game.switch1, functools.partial(switch1_stage_key, game=game.key),
+                       functools.partial(switch1_agl_key, game=game.key), folders=game.switch1_folders, modules=game.modules)
+    ns2, ns2_seed = side(a.ns2, game.ns2, ns2_stage_key, ns2_agl_key, game.ns2_romfs, modules=game.modules)
+    old = sl.ShaderList.load(a.switch1_list or REPO / game.switch1_list)
     carrier = Carrier(s1, ns2, s1_seed, ns2_seed, old.answers)
     warm = dict(old.warm)
     for row, flags in depth_compute_rows(s1_seed.folder).items():
@@ -518,8 +630,8 @@ def main(argv=None):
     if a.check:
         check(rows, a.check)
     if a.apply:
-        write_list(a.list, rows, carrier.v_rows)
-        print(f'wrote {a.list}')
+        write_list(target, rows, carrier.v_rows)
+        print(f'wrote {target}')
 
 
 if __name__ == '__main__':

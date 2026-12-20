@@ -4,14 +4,14 @@ it against: build/game-data/<version>/romfs-config.txt (aoc-config.txt with --ao
 import argparse,hashlib,json,struct
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
-parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--version', choices=('v0','v121','v143','botw160','botw190','dkb','pkp','tk2'), default='v0')
-parser.add_argument('--aoc', action='store_true', help='Breath of the Wild, Bananza: the add-on content volumes extracted/<version>/aoc/<index> -> aoc-config.txt')
+parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--version', choices=('v0','v121','v143','botw160','botw190','dkb','pkp','tk2','bw2'), default='v0')
+parser.add_argument('--aoc', action='store_true', help='Breath of the Wild (both editions), Bananza: the add-on content volumes extracted/<version>/aoc/<index> -> aoc-config.txt')
 args=parser.parse_args();version=args.version
 out=root/f'build/game-data/{version}';out.mkdir(parents=True,exist_ok=True)
 if args.aoc:
     # One volume per add-on content index (games/botw/scripts/extract_aoc_romfs.py); a missing index has size 0 and is not listed.
     lines=[];present=[]
-    for index in (1,2):
+    for index in (1,2,3):
         folder=root/f'extracted/{version}/aoc/{index}';size=0;sha='';isha=''
         if (folder/'index.json').exists():
             manifest=json.loads((folder/'index.json').read_text())

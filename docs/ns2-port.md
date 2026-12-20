@@ -456,6 +456,68 @@ frame (5.4). Open:
   13.6 s), its warm-up building 36,044 pipelines from a 2,058 MB archive of 4,689 files (4,910 files opened; Switch 1:
   33,029 pipelines, 4,999 files opened).
 
+### Breath of the Wild, Nintendo Switch 2 Edition (bw2), 2026-12-16
+
+The fourth Switch 2 game on this runtime (`GAME_BOTW2`, `games/botw2`, app `Breath of the Wild NS2.app`, data folder
+`BotW2`): built from the player's `.nup` (program 04007EF00011E001, version 1.9.0, with its add-on contents). It is a
+Switch 2 program over the Switch 1 game's data: the base RomFS and the two DLC packs hold the Switch 1 files, and add-on
+content 3, the upgrade pack, holds the Switch 2 ones (its shaders, its layouts), which the game mounts over them
+(`romfs_mounts.h`, `aoc_romfs.c`). Its save data owner is the Switch 1 game's, so a Switch 1 save loads as it is. What it
+needed beyond Tears of the Kingdom NS2:
+- **NVN2 command memory sizes** (`nvn2_driver_sizes.h`). The game asks the driver how much command memory its calls take
+  and carves its buffers by the answers; the Switch 1 driver's numbers made it write past one (main+0x140aadc).
+- **Translator** (its own copy, `games/botw2/prebuilt`; no other game's changed): the Ampere instruction 0x80d (patch 0020,
+  guard-band culling), the 64-bit integer conversions and the carries of its films' upscaling networks (patch 0021), and
+  a smaller threadgroup scratch for the one matrix shader that asked for more than Metal's 32,768 bytes
+  (`TensorMsl.cs`; every other shader of it is byte-identical). All 21,203 shaders translate, none fails.
+- Its device gives the flags 0x10000, so its textures keep the Tegra X1's order, as Tears of the Kingdom NS2's do.
+- **Game speed** (`runtime/bw2_patches.h`, with the helpers it shares with Tears of the Kingdom NS2 in
+  `ns2_edition_patches.h`). It steps a fixed 1/60 s per presented frame and the presenter is uncapped, so it ran faster
+  than real time above 60 frames a second. It now has 1.9.0's real-time frame step, and what follows it: held buttons,
+  the first step of a camera blend, the sound's frame, the arrows' fall, the moving platforms' small turns and the
+  particle emitters' waits; each has its own switch. Same save, standing still in Kakariko Village, the HUD clock (whole
+  5 minutes) read from a picture every 4 s: 815 to 905 minutes in 93.4 s at about 83 frames a second, which only a rate
+  of 0.987 to 1.000 game minutes a second explains. As shipped (`TOTK_REALTIME=0`, which also holds the presenter at
+  60 Hz: about 47 frames a second on this display) 0.80 to 0.85, as a fixed 1/60 s per frame gives. The physics needs no
+  patch of its own: it already takes its substeps from the frame ratio. `tests/test_bw2_patches.py` runs the patched
+  code. The arrows, platforms and emitters were tested that way only, not looked at in the game; 1.9.0's Havok sleep
+  counters are not ported.
+- **Resolution** (`runtime/bw2_canvas.h`; the settings panel's part is `ns2_edition_output.h`, shared with Tears of the
+  Kingdom NS2). The game draws at 2560x1440 docked and lets its 3840x2160 swapchain show it. The docked branch of its
+  display-mode routine (main+0xf3da48) now takes the size from the settings panel, and a change in play asks the game to
+  apply its display mode again: 720p and 2560x1440 (its own, the default), each also with MetalFX, 4K, 4K with MetalFX to
+  5K, and native 5K in an app with the `native-5k` mark. The texture heaps grow for 4K at every start (+576 MiB of address space, committed on demand).
+  `tests/test_bw2_patches.py` runs the patched branch at every size. One scripted run in the world (M6 Mac, 16 GB, Hebra):
+  every choice but 5K, which this Mac does not include, pressed in the panel and drawn right; GPU time 5.4 ms a frame at
+  2560x1440, 9.7 ms at 4K, 9.6 ms at 4K with MetalFX to 5K, 3.0 ms at 720p (different views). Footprint standing at its
+  own size 6.0 GB, as before; after 4K and back about 0.4 GB more than the same kind of route without it.
+  `TOTK_OUTPUT_RES=0` leaves the code as shipped.
+- **Picture ratio** (`runtime/botw_aspect.h`, shared with the Switch 1 game; `bw2_patches.h` has this program's words).
+  The main camera takes the picked ratio at its update (main+0xdb6df0), the present stretches the 16:9 canvas over the
+  window and the graphics layer squeezes the UI back (`nvn_obj.h`, the Switch 1 game's rule). New here: the pouch's Link
+  is a scene of the whole canvas with a camera of his own (made at main+0x9e768c), not a picture the UI shows, so that
+  camera follows the ratio too, with its centre and angle (`bw2_patch_pouch`, after main+0x9ea920).
+  `tests/test_bw2_patches.py` runs both patched cameras at 16:10, 64:27, 21:9 and 32:9. One scripted run (Hebra): the
+  world, pouch and map right at 16:10, 21:9, 32:9 and back at 16:9, also changed with the pouch open. Not looked at:
+  cutscenes, shrines, the album and the other menus.
+
+Two runs of the packaged app (M6 Mac, 100 Hz display): the opening from a new game to Link in the Shrine of Resurrection
+(150 s), and a Switch 1 save of 1.6.0 (Hebra, 170 s): the save loads into the world, walking, climbing, the pouch and the
+map drawn right, both closed cleanly; footprint 5.2 GB. The build's structural check of the rewritten code passes for its
+three modules; the equivalence check (`verify_rewrites.py`, needs unicorn) was not run. Not played through. No iPhone or
+iPad build.
+- **Pipelines: carried from the Switch 1 1.9.0 list**, as Tears of the Kingdom's (`ns2_carry_list.py --game botw`), and the
+  rows the first runs met merged in. Its material shader file holds more programs than the Switch 1 one (28,800 and 28,296
+  program stages) in another order, so a program there is found by its options, not its index. The option keys are in the
+  order of the shading model's programs, and each of those points at its program in the BNSH file (+0x60, 0x30 bytes each,
+  +0x10), which is another order again: the first list (release 1.2.7) read the two as one, so most of its rows named
+  shaders no mesh draws so, and a walk through Kakariko Village built over 100 pipelines in play, 50 to 150 ms at a time
+  (2026-12-17). Read right, 12 texture slots and 18 missing translations leave rows out instead of 75,869 vertex inputs; of
+  1,563 render pipelines met in play 1,445 are carried exactly (753 before), of the 179 that walk built 168 (none before);
+  and of the 12,361 rows whose material the game's models use, 10,943 have the vertex layout of a mesh of that material. The
+  tool now stops when a program's skinning option and its bone inputs disagree (`check_skinning`). Same save, an empty
+  shader cache, 3 minutes in the village with the pouch and the map: 1 pipeline built in play.
+
 ## HDR and late image stores
 
 Bananza's final compute upscale can write a scene texture already promoted to an
@@ -500,7 +562,7 @@ validation run. This does not constitute a full-game or iOS playthrough.
 ## Offline shader depth mode
 
 Offline preparation does not execute the game's `nvnDeviceSetDepthMode` call. Its depth mode must therefore be an
-explicit build input: Bananza and Tears of the Kingdom Nintendo Switch 2 Edition use `minus-w`, Pokopia uses `zero`, as observed in their device setup. `build_app.py`
+explicit build input: Bananza and the Nintendo Switch 2 Editions of Tears of the Kingdom and Breath of the Wild use `minus-w`, Pokopia uses `zero`, as observed in their device setup. `build_app.py`
 passes this to `prepare_ns2_seed.py --depth-mode`; direct `seed-shaders` invocations must set `TOTK_SEED_DEPTH_MODE`.
 For `minus-w`, vertex translation converts clip z to `(z+w)/2` for Metal. Applying the wrong convention can clip the
 entire fullscreen copy and leave the swapchain's previous contents on screen even with no missing shaders.

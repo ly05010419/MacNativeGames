@@ -1,0 +1,74 @@
+"""An app in a folder iCloud Drive syncs (the Desktop) is marked by Finder, and codesign refuses a marked app: the builds
+take the mark off before signing and installing, and sign again when it came back (a player's update, 2026-12-15)."""
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+import build_app  # noqa: E402
+from tools import finder_marks  # noqa: E402
+from tools.port_app import bundle as port_bundle  # noqa: E402
+
+MARK = '00' * 8 + '20' + '00' * 23
+
+
+def mark(folder):
+    subprocess.run(['/usr/bin/xattr', '-wx', 'com.apple.FinderInfo', MARK, folder], check=True)
+
+
+class FinderMarks(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.app = self.root / 'Game.app.partial'
+        helper = self.app / 'Contents/Helpers/GameData-v0.bundle'
+        (helper / 'Contents/Resources').mkdir(parents=True)
+        (helper / 'Contents/Resources/romfs.bin').write_bytes(b'x' * 1000)
+        (helper / 'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='org.test.data', CFBundlePackageType='BNDL')))
+        subprocess.run(['codesign', '--force', '--sign', '-', helper], check=True, capture_output=True)   # nested: not the app
+        (self.app / 'Contents/MacOS').mkdir(parents=True)
+        shutil.copy('/usr/bin/true', self.app / 'Contents/MacOS/Game')
+        (self.app / 'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='Game', CFBundleIdentifier='org.test.game',
+                                                                          CFBundlePackageType='APPL')))
+        self.helper = helper
+
+    def test_codesign_refuses_a_marked_app(self):
+        mark(self.app)
+        said = subprocess.run(['codesign', '--force', '--sign', '-', self.app], capture_output=True, text=True).stderr   # nested: not the app
+        self.assertTrue(finder_marks.refused(said), said)
+
+    def test_the_builds_sign_and_install_it(self):
+        for name, sign, install in (
+                ('build_app', lambda app: build_app.sign_app(app, self.root), build_app.install_app),
+                ('port_app', lambda app: port_bundle.sign(app, 'org.test.game', deep=False),
+                 lambda new, out: port_bundle.install_app(new, out, check=True))):
+            with self.subTest(packager=name):
+                new, out = self.root / f'{name}.app.partial', self.root / f'{name}.app'
+                shutil.copytree(self.app, new)
+                mark(new); mark(new / 'Contents/Helpers/GameData-v0.bundle')
+                sign(new)
+                mark(new); mark(new / 'Contents/Helpers/GameData-v0.bundle')   # again before it is installed
+                install(new, out)
+                self.assertIsNone(build_app.seal_problem(out))
+
+    def test_a_mark_that_came_back_is_taken_off_again(self):
+        said = iter([('first', 'x: resource fork, Finder information, or similar detritus not allowed'), ('second', '')])
+        with mock.patch.object(finder_marks, 'clear') as clear:
+            self.assertEqual(finder_marks.without(self.app, lambda: next(said)), 'second')
+        self.assertEqual(clear.call_count, 2)
+
+    def test_another_failure_is_not_tried_again(self):
+        attempt = mock.Mock(return_value=('failed', 'no identity found'))
+        self.assertEqual(finder_marks.without(self.app, attempt), 'failed')
+        attempt.assert_called_once()
+
+
+if __name__ == '__main__':
+    unittest.main()

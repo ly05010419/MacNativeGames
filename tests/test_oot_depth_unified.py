@@ -64,7 +64,7 @@ class Sources(unittest.TestCase):
         # #else: read the source as Ocarina of Time's build compiles it.
         nvn = GAME / 'third_party/d2r_gfx/gfx/nvn'
         run = subprocess.run(['xcrun', 'clang', '-E', '-P', '-fobjc-arc', '-DGAME_OOT=1', '-DGAME_NS2=1', f'-I{nvn / "include"}',
-                              str(nvn / 'nvn_mtl.m')], capture_output=True, text=True)
+                              f'-I{GAME / "runtime"}', str(nvn / 'nvn_mtl.m')], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr[-2000:])
         answers = re.search(r'static NSDictionary \*rt_answers\(int st\) \{.*?\n\}', run.stdout, re.S).group(0)
         self.assertNotIn('_depth', answers)

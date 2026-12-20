@@ -11,8 +11,8 @@ import SwiftUI
 /// one faces the player in the middle;
 /// the others stand turned towards it on both sides, packed close, so their spine shows; each has its reflection on a
 /// dark floor. The faces are flat views placed in 3D by one camera (projectionEffect with the same matrices), so the
-/// spine's width is what the turn shows, not drawn by guess. A side box, an arrow, the arrow keys or a drag brings a box
-/// to the middle.
+/// spine's width is what the turn shows, not drawn by guess. A side box, an arrow, the arrow keys, a drag or the mouse
+/// wheel (WheelSteps) brings a box to the middle.
 ///
 /// The middle box turns over (user 2026-11-17, scheme A of the sketch: "先做 a"): a click on it or Return turns it round
 /// in place (the left edge going back first, so its opening edge shows; "这个方向好"), a little towards the player, the
@@ -57,6 +57,11 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
     /// 效果（关闭的时候） 放在iphone上 用 陀螺仪 模拟"): -1...1 across and down the middle case; nil (the Mac), the pointer.
     /// Handed over by a call, not as a value of the view, so a turn redraws the middle case only, not what holds it.
     var turns: TurnFeed? = nil
+    var openRequest: Binding<Int?> = .constant(nil)
+    var firstTile: Binding<Int> = .constant(0)
+    var hasSelection = true
+    var selectResult: (Int) -> Void = { _ in }
+    var focusOnAppear = true
     /// An animation of the stage at the slow-motion rate.
     private func paced(_ animation: Animation) -> Animation { animation.speed(1 / max(1, slow)) }
     @ViewBuilder let front: (Int) -> Front
@@ -66,13 +71,30 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
 
     @State private var drag: CGFloat = 0
     @State private var dragging = false
+    @State private var rowWidth: CGFloat = 0
+    private var rowLayout: CoverFlowGeometry {
+        CoverFlowGeometry(count: count, size: size, width: rowWidth, height: height, position: 0)
+    }
+    private var rowPitch: CGFloat { rowLayout.pitch }
+    private var capacity: Int { rowLayout.capacity }
+    private var tiledRow: Bool { rowWidth > 0 && rowLayout.tiled }
+    private var firstVisible: Int { min(max(firstTile.wrappedValue, 0), max(0, count - capacity)) }
+    private var rowStart: Double {
+        guard tiledRow else { return 0 }
+        return min(max(0, Double(firstVisible) - Double(drag / rowPitch)), Double(max(0, count - capacity)))
+    }
+    @State private var navigating = false
     @State private var flipped = false     // the middle box shows its back
+    @State private var closeGeneration = 0
     @State private var expanded = false    // the middle case is (being) opened over the stage: CaseDetail draws it
     @State private var open: CGFloat = 0   // how far, turning and growing at once: 0 its front at rest, 1 the stage
     @State private var coverLean = CGPoint.zero   // the pointer over the opened case's cover, -1...1 (leanCover)
     @State private var coverLit: CGFloat = 0
     @State private var detailPress: CGFloat = 0   // the press the opening case turns from (turn(true)), springing out
     @State private var press = 0.0             // the middle case pressed down by a click (pressDown / release)
+    @State private var openedAt: CGPoint?
+    @State private var tileDown: Int?
+    @State private var lastTileClick: (i: Int, point: CGPoint, time: Date)?
     @State private var pressing = false        // the mouse button is down (the press gesture has begun)
     @State private var pressedMiddle = false   // ...and it went down on the middle case
     /// The middle case's lean and light (the pointer or the phone's turn): held apart, so changing them redraws only the
@@ -88,20 +110,22 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
     @State private var hovering = false    // the pointer is over the stage: a sideways swipe moves the cases
     @State private var swipeMonitor: Any?
     @State private var swipes = 0          // swipe events so far: the last one's wait settles the cases
+    #if os(macOS)
+    @State private var wheel = WheelSteps()   // the mouse wheel's turn so far
+    #endif
     @FocusState private var focused: Bool
 
     /// Where the cases are: the index less the drag, held back past either end (half a case at most, as a rubber band).
     private var position: Double {
+        if tiledRow { return Double(index) }
         let p = Double(index) - Double(drag / (size * 0.35)), n = Double(count - 1)
         func pull(_ x: Double) -> Double { 0.55 * (1 - 1 / (1 + x * 1.8)) }
         return p < 0 ? -pull(-p) : p > n ? n + pull(p - n) : p
     }
     private var height: CGFloat { CoverFlowGeometry.top(size) + size * 1.38 }   // the room above, the box, its reflection
     private var spring: Animation { paced(.spring(response: 0.45, dampingFraction: 0.86)) }
-    /// Opening and closing, either way the case opens: 95% of the way 0.25 s after the click (user 2026-11-18: "改成
-    /// 0.25秒"), with no overshoot (user 2026-11-19: "去掉 5% 反弹 改成 0%", after "中间交锋处 一直不稳定 左边的 盒子
-    /// 一直来回晃动": 5% past and back took the cover some 9° past flat, in perspective); critically damped.
-    private var turnSpring: Animation { paced(.spring(response: 0.4, dampingFraction: 1)) }
+    // End on the cover without waiting for the invisible tail of a damped spring.
+    private var closingTurn: Animation { paced(.timingCurve(0.25, 0.1, 0.25, 1, duration: 0.24)) }
     private var openingTurn: Animation { paced(.spring(response: 0.33, dampingFraction: 1)) }
 
     var body: some View {
@@ -109,19 +133,19 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
             // the stage as it is shown (with the pulled-out case where it goes): clicks, the pointer and the name follow
             // what the player sees (2026-11-17: judged at rest, the case under the pointer and the one pulled out
             // differed once the others moved aside, and the row jumped)
-            let stage = CoverFlowGeometry(count: count, size: size, width: geo.size.width, height: height, position: position,
-                                          pulls: pulls)
+            let stage = CoverFlowGeometry(count: count, size: size, width: geo.size.width, height: height, position: position, rowStart: rowStart,
+                                          pulls: pulls, hasSelection: hasSelection)
             ZStack(alignment: .topLeading) {
-                CoverFlowStage(count: count, size: size, width: geo.size.width, height: height, position: position,
+                CoverFlowStage(count: count, size: size, width: geo.size.width, height: height, position: position, rowStart: rowStart,
                                // the book opens over the stage's own fading-out: the cases need not step back frame by
                                // frame under it (each frame redrew every case's outline, MNG_COVERFLOW_TRACE 2026-11-19)
                                flip: opening == .book ? 0 : Double(open), hideCenter: expanded, leaning: leaning,
-                               pulls: pulls, press: press, pulledLight: pulledLight,
+                               pulls: pulls, press: press, hasSelection: hasSelection, pulledLight: pulledLight,
                                front: front, spine: spine, back: back)
                     .opacity(Double(1 - open))   // the opened case covers the stage
                     .contentShape(Rectangle())
                     .gesture(SpatialTapGesture().onEnded { tap in
-                        guard !dragging else { return }
+                        guard !stage.tiled, !dragging else { return }
                         // turned over by this same click (the press below opens it as the button comes up, and this
                         // tap ends after it): not a click to close it (2026-11-18, "翻页超快 然后黑屏": it closed at once
                         // and the turn's own animation then left the stage hidden)
@@ -132,6 +156,7 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
                         }
                         guard let i = stage.cover(at: tap.location) else { return }
                         CoverFlowTrace.note("tap case \(i) (middle \(index)), pulled \(pulled)")
+                        if !hasSelection { selectResult(i) }
                         if i != index { go(to: i) }   // the middle case turns on the button coming up (below)
                     })
                     // the mouse button down on the middle case presses it in (user 2026-11-18: "点击的时候 再来一下 感觉
@@ -140,14 +165,25 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
                     .simultaneousGesture(DragGesture(minimumDistance: 0)
                         .onChanged { v in
                             guard !pressing else { return }
+                            finishClosingForInput()
                             pressing = true
-                            pressedMiddle = !flipped && !dragging && stage.cover(at: v.startLocation) == index
+                            if stage.tiled {
+                                tileDown = !flipped && !dragging ? stage.cover(at: v.startLocation) : nil
+                                return
+                            }
+                            pressedMiddle = hasSelection && !stage.tiled && !flipped && !dragging && stage.cover(at: v.startLocation) == index
                             guard pressedMiddle else { return }
                             withAnimation(pressDown) { press = 1 }
                         }
                         .onEnded { v in
                             pressing = false
                             let moved = hypot(v.translation.width, v.translation.height)
+                            if stage.tiled {
+                                defer { tileDown = nil }
+                                guard !dragging, !flipped, moved < 6 else { return }
+                                clickTile(tileDown, at: v.location, stage: stage)
+                                return
+                            }
                             guard pressedMiddle, !flipped, moved < 6,
                                   stage.cover(at: v.location) == index else { release(); return }
                             CoverFlowTrace.note("click middle case \(index)")
@@ -191,16 +227,50 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
                         case .ended: leanCover(at: nil, stage)
                         }
                     }
+                    .allowsHitTesting(flipped)
+                    #if os(macOS)
+                    // If the first click already opened this tile, swallow a second click at
+                    // that exact spot, without delaying the opening or blocking other controls.
+                    if let point = openedAt {
+                        Color.clear.frame(width: 12, height: 12)
+                            .contentShape(Rectangle()).onTapGesture { openedAt = nil }
+                            .position(point).accessibilityHidden(true)
+                            .task(id: point) {
+                                try? await Task.sleep(for: .seconds(tileClickInterval))
+                                if !Task.isCancelled { openedAt = nil }
+                            }
+                    }
+                    #endif
                 }
             }
             .frame(width: geo.size.width, height: height, alignment: .topLeading)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            let oldCapacity = capacity
+            let wasTiled = tiledRow
+            rowWidth = width
+            if wasTiled != tiledRow { lean(at: nil, nil) }
+            if tiledRow && (!wasTiled || oldCapacity != capacity) {
+                firstTile.wrappedValue = startShowing(index)
+            }
+        }
         .frame(height: height)
+        #if os(macOS)
+        // On large displays keep the scrolling strip compact, with just a hint of the next cover.
+        .frame(maxWidth: (6...9).contains(count) ? size * 3.38 : .infinity)
+        .clipped()
+        .frame(maxWidth: .infinity)
+        #endif
         .background(LinearGradient(colors: [Color(white: 0.17), Color(white: 0.03)], startPoint: .top, endPoint: .bottom))
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .simultaneousGesture(DragGesture(minimumDistance: 6)
-            .onChanged { v in turn(false); lean(at: nil, nil); release(); dragging = true; drag = v.translation.width }
+            .onChanged { v in tileDown = nil; lastTileClick = nil; turn(false); lean(at: nil, nil); release(); dragging = true; drag = v.translation.width }
             .onEnded { v in
+                if tiledRow {
+                    finishRowDrag(v.predictedEndTranslation.width)
+                    dragging = false
+                    return
+                }
                 // it carries on with the drag's speed (where the drag would have ended), then settles on a case
                 let thrown = Double(index) - Double(v.predictedEndTranslation.width / (size * 0.35))
                 let to = min(max(Int(thrown.rounded()), 0), count - 1)
@@ -215,6 +285,9 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
         // turned over, Return is the back's own (its start button is the default action)
         .onKeyPress(.return) {   // pressed and let go as a click is
             if flipped { return .ignored }
+            guard hasSelection else { return .ignored }
+            finishClosingForInput()
+            if tiledRow { openRequest.wrappedValue = index; return .handled }
             withAnimation(pressDown) { press = 1 }
             let at = index
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {   // pressed in: it turns from there
@@ -224,9 +297,18 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
         }
         .onKeyPress(.escape) { guard flipped else { return .ignored }; turn(false); return .handled }
         .onChange(of: index) { turn(false); settleMove() }
+        .onChange(of: openRequest.wrappedValue, initial: true) {
+            guard openRequest.wrappedValue != nil else { return }
+            focused = true
+            if expanded { turn(false) } else { visitRequestedCase() }
+        }
+        .onChange(of: expanded) {
+            if !expanded { visitRequestedCase() }
+        }
         .onChange(of: launches) { turn(false) }   // a game was started: back to the games, the way the case was opened
         .onAppear {
-            focused = true; watchSwipes()
+            if focusOnAppear { focused = true }
+            watchSwipes()
             turns?.onTurn = { turn in follow(turn) }   // the phone's turn (MotionTilt)
         }
         .onDisappear {
@@ -259,10 +341,10 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
     private func lean(at p: CGPoint?, _ stage: CoverFlowGeometry?) {
         var to = CGPoint.zero, on = 0.0, side = -1
         if let p, let stage, !flipped, !dragging, !moving, abs(position - Double(index)) < 0.01, let i = stage.cover(at: p) {
-            if i == index {
-                to = CGPoint(x: (p.x - stage.backCenter.x) / (stage.w / 2), y: (p.y - stage.backCenter.y) / (stage.h / 2))
+            if i == index && hasSelection {
+                to = CGPoint(x: (p.x - stage.backCenter.x) / (stage.w * stage.rowScale / 2), y: (p.y - stage.backCenter.y) / (stage.h * stage.rowScale / 2))
                 on = 1
-            } else {
+            } else if stage.tiled || i != index {
                 side = i
                 let q = stage.frontQuad(i), xs = q.map(\.x), ys = q.map(\.y)
                 let left = xs.min() ?? 0, right = xs.max() ?? 1, top = ys.min() ?? 0, bottom = ys.max() ?? 1
@@ -274,7 +356,8 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
         }
         if side != pulled { CoverFlowTrace.note("pull case \(side) (was \(pulled)), middle \(index), position \(position)") }
         if side != pulled {
-            withAnimation(paced(.spring(response: 0.32, dampingFraction: 0.8))) { pulled = side; pulls = CaseAmounts.one(side, of: count) }
+            let animation: Animation = tiledRow ? .easeOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.8)
+            withAnimation(paced(animation)) { pulled = side; pulls = CaseAmounts.one(side, of: count) }
         }
     }
 
@@ -295,6 +378,13 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
     /// same spring as the move and none is pulled out until the move has settled (2026-11-17, the frame record: a clicked
     /// case kept its pull all the way to the middle, and the pointer's next move took it back, a jump after the move).
     private func settleMove() {
+        if tiledRow {
+            leaning.set(.zero, 0)
+            // The old selection starts at full height. Only its scale springs back.
+            pulled = -1
+            withAnimation(paced(.spring(response: 0.34, dampingFraction: 0.56))) { pulls = .zero }
+            return
+        }
         withAnimation(spring) {
             pulled = -1
             pulls = CaseAmounts.one(-1, of: count)
@@ -302,31 +392,147 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
         }
     }
 
-    /// Moves the cases to put case `to` in the middle (every way of moving comes here): `moving` until the move's own
-    /// animation is over, so the pointer pulls no case out of a row that is still sliding.
+    #if os(macOS)
+    private var tileClickInterval: TimeInterval {
+        let interval = NSEvent.doubleClickInterval
+        return interval > 0 ? interval : 0.5
+    }
+    #endif
+
+    // Act on mouse-up. A first click on a partially visible tile can move it away
+    // from the pointer, so a rapid second click there still belongs to that game.
+    private func clickTile(_ tile: Int?, at point: CGPoint, stage: CoverFlowGeometry) {
+        #if os(macOS)
+        if let last = lastTileClick, stage.isSelectedTile(last.i),
+           Date().timeIntervalSince(last.time) <= tileClickInterval,
+           hypot(point.x - last.point.x, point.y - last.point.y) < 6 {
+            lastTileClick = nil
+            openMiddle()
+            return
+        }
+        #endif
+        guard let i = tile, stage.cover(at: point) == i else { return }
+        if stage.isSelectedTile(i) {
+            openedAt = point
+            lastTileClick = nil
+            openMiddle()
+        } else {
+            if !hasSelection { selectResult(i) }
+            go(to: i)
+            lastTileClick = (i, point, Date())
+        }
+    }
+
+    private func startShowing(_ target: Int) -> Int {
+        min(max(firstVisible, target - capacity + 1), target)
+    }
+
+    // Scrolling changes the viewport only, even when the selection goes offscreen.
+    private func scrollTiles(by delta: Int) {
+        lastTileClick = nil
+        let start = min(max(0, firstVisible + delta), max(0, count - capacity))
+        withAnimation(spring) { firstTile.wrappedValue = start; drag = 0 }
+    }
+
+    private func finishRowDrag(_ translation: CGFloat) {
+        let delta = Int((-translation / rowPitch).rounded())
+        scrollTiles(by: delta)
+    }
+
     private func go(to: Int) {
+        if tiledRow {
+            let next = startShowing(to)
+            var selection = Transaction(animation: nil)
+            selection.disablesAnimations = true
+            withTransaction(selection) {
+                if index != to && hasSelection {
+                    pulled = index
+                    pulls = CaseAmounts.one(index, of: count)
+                }
+                firstTile.wrappedValue = next
+                index = to
+                drag = 0
+            }
+            return
+        }
         moving = true
         withAnimation(spring, completionCriteria: .removed) { index = to; drag = 0 } completion: { moving = false }
+    }
+
+    // The old detail must finish closing before its index changes. For a fresh shelf,
+    // wait for the first layout before animating, then open only after the movement settles.
+    private func visitRequestedCase() {
+        guard let target = openRequest.wrappedValue, !navigating else { return }
+        guard (0..<count).contains(target) else { openRequest.wrappedValue = nil; return }
+        navigating = true
+        DispatchQueue.main.async {
+            guard openRequest.wrappedValue == target else { navigating = false; visitRequestedCase(); return }
+            moving = true
+            withAnimation(spring, completionCriteria: .removed) {
+                if tiledRow { firstTile.wrappedValue = startShowing(target) }
+                index = target
+                drag = 0
+            } completion: {
+                moving = false
+                navigating = false
+                guard openRequest.wrappedValue == target else { visitRequestedCase(); return }
+                openRequest.wrappedValue = nil
+                guard index == target, !dragging else { return }
+                turn(true)
+            }
+        }
     }
 
     /// A two-finger sideways swipe on the trackpad moves the cases while the pointer is over the stage, with the
     /// trackpad's own momentum after the fingers lift, and settles on a case when it stops; an up-and-down swipe still
     /// scrolls the page. (SwiftUI has no scroll-wheel event of its own here: an app-local NSEvent monitor.)
+    /// A mouse wheel moves them too, a notch a case (`turnWheel`); it has no gesture phase, which a trackpad's and a
+    /// Magic Mouse's swipes have. The monitor sees every window's events: a sheet over the stage (the supported games)
+    /// keeps its own, though the pointer is still over the stage under it.
     /// On an iPhone or iPad the finger's drag (above) is the swipe: nothing to watch.
     private func watchSwipes() {
         #if os(macOS)
         guard swipeMonitor == nil else { return }
         swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
             let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY, fine = event.hasPreciseScrollingDeltas
-            let used = MainActor.assumeIsolated { swipe(dx: dx, dy: dy, fine: fine) }
+            let isWheel = event.phase.isEmpty && event.momentumPhase.isEmpty, time = event.timestamp
+            let used = MainActor.assumeIsolated {
+                if CoverFlowTrace.on {
+                    CoverFlowTrace.note("scroll \(dx),\(dy) fine \(fine) wheel \(isWheel) over the stage \(hovering) window "
+                                        + "\(event.window?.windowNumber ?? -1) sheet \(event.window?.attachedSheet != nil)")
+                }
+                if let window = event.window, window.sheetParent != nil || window.attachedSheet != nil { return false }
+                return isWheel ? turnWheel(dx: dx, dy: dy, fine: fine, at: time) : swipe(dx: dx, dy: dy, fine: fine)
+            }
             return used ? nil : event
         }
         #endif
     }
 
+    #if os(macOS)
+    /// The mouse wheel over the closed cases: down or right, the next case; up or left, the one before. The page does not
+    /// scroll under it, at either end neither (it would jump away once the last case is reached).
+    private func turnWheel(dx: CGFloat, dy: CGFloat, fine: Bool, at time: Double) -> Bool {
+        guard hovering, !flipped else { return false }
+        let step = wheel.step(across: Double(dx), down: Double(dy), fine: fine, at: time)
+        if tiledRow {
+            if step != 0 { finishClosingForInput(); lean(at: nil, nil); scrollTiles(by: step) }
+            return true
+        }
+        if step != 0, (0..<count).contains(index + step) {
+            CoverFlowTrace.note("wheel: case \(index + step) (was \(index))")
+            move(step)
+        }
+        return true
+    }
+    #endif
+
     private func swipe(dx: CGFloat, dy: CGFloat, fine: Bool) -> Bool {
         guard hovering, fine, !flipped, abs(dx) > abs(dy) * 1.2 || (dragging && abs(dx) >= abs(dy)) else { return false }
+        release()
         turn(false); lean(at: nil, nil)
+        finishClosingForInput()
+        tileDown = nil; lastTileClick = nil
         dragging = true
         drag += dx
         swipes += 1
@@ -334,6 +540,7 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
         Task { @MainActor in   // settles once the swipe and its momentum have stopped for a moment
             try? await Task.sleep(for: .milliseconds(120))
             guard mine == swipes else { return }
+            if tiledRow { finishRowDrag(drag); dragging = false; return }
             let to = min(max(Int(position.rounded()), 0), count - 1)
             go(to: to)
             dragging = false
@@ -362,6 +569,13 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
         }
     }
 
+    // The detail is visual only while closing. A new press can take over before its last frame.
+    private func finishClosingForInput() {
+        guard expanded && !flipped else { return }
+        closeGeneration += 1
+        expanded = false
+    }
+
     private func turn(_ over: Bool) {
         if over {
             guard !flipped else { return }
@@ -370,6 +584,7 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
             // 2026-11-18: "翻页 不是在按下 再一次压下后 开始的 … 不连贯")
             coverLean = tilt; coverLit = CGFloat(lit); detailPress = CGFloat(press)
             press = 0   // the stage's own copy is hidden from now on
+            if tiledRow { pulled = -1; pulls = .zero }
             open = 0; expanded = true; flipped = true
             DispatchQueue.main.async {   // inserted at 0 first, then it moves
                 guard flipped else { return }   // closed again before it began: nothing to open
@@ -378,9 +593,15 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
             }
         } else {
             guard flipped else { return }
+            openedAt = nil
             flipped = false
-            withAnimation(turnSpring, completionCriteria: .removed) { open = 0; coverLean = .zero; coverLit = 0 } completion: {
-                if !flipped { expanded = false }
+            closeGeneration += 1
+            let generation = closeGeneration
+            withAnimation(closingTurn, completionCriteria: .logicallyComplete) {
+                open = 0; coverLean = .zero; coverLit = 0
+            } completion: {
+                guard generation == closeGeneration, !flipped else { return }
+                expanded = false
             }
         }
     }
@@ -396,7 +617,8 @@ struct CoverFlow<Front: View, Spine: View, Back: View, Detail: View>: View {
     }
 
     private func move(_ step: Int) {
-        guard !expanded else { return }   // the opened case keeps the arrow keys for itself
+        guard !flipped else { return }   // the opened case keeps the arrow keys for itself
+        finishClosingForInput()
         turn(false)
         let to = min(max(index + step, 0), count - 1)
         go(to: to)
@@ -411,9 +633,11 @@ struct CoverFlowGeometry {
     let width: CGFloat
     let height: CGFloat
     let position: Double
+    var rowStart: Double? = nil
     var flip: Double = 0   // the middle box turned over: 0 its front, 1 its back (CoverFlow.turn)
     var pointer = CGPoint.zero   // the pointer over the middle front, -1...1 from its centre (CoverFlow.lean)
     var pulls = CaseAmounts()    // how far each folded case is pulled out under the pointer (CoverFlow.lean)
+    var hasSelection = true
     var press: Double = 0        // the middle case pressed by a click: further in, leaning more (CoverFlow.pressDown)
     /// Which way the middle case turns over: +1 its right edge going back first (half way its spine shows), -1 the other
     /// way (its opening edge shows; user 2026-11-17: "试一试 相反的 翻转方向"). Its back ends the same either way.
@@ -425,16 +649,52 @@ struct CoverFlowGeometry {
     var depth: CGFloat { size * 0.075 }
     /// The room above the middle box (user 2026-11-17: "和 上面 保持一点距离").
     static func top(_ size: CGFloat) -> CGFloat { size * 0.09 }
-    var floorY: CGFloat { Self.top(size) + h }   // the boxes stand on it; their reflections hang below it
+    var floorY: CGFloat { Self.top(size) + h * (1 + rowScale) / 2 }   // the boxes stand on it; their reflections hang below it
     /// Between a box and its reflection (user 2026-11-17: "阴影 和上面的盒子 保持一点距离").
-    var gap: CGFloat { size * 0.025 }
+    var gap: CGFloat { size * 0.025 * rowScale }
     private let tilt = 64.0 * Double.pi / 180
     private var eye: CGFloat { size * 3.2 } // the camera's distance: the perspective
+
+    // The default 1280-point window leaves 1232 points for the shelf.
+    var capacity: Int { width >= w * 4.94 ? 5 : 4 }
+    var tiled: Bool {
+        #if os(macOS)
+        return count <= capacity + 4
+        #else
+        return false
+        #endif
+    }
+    func isSelectedTile(_ i: Int) -> Bool { tiled && hasSelection && i == center }
+
+    var pitch: CGFloat {
+        if count > capacity {
+            let slots = CGFloat(capacity)
+            // Keep a sliver visible even just below the five-cover breakpoint.
+            let edgeLimit = (width + w * 0.80) / (slots + 1)
+            return max(1, min(width / (slots + 0.20), edgeLimit))
+        }
+        return basePitch + leftAllowance / CGFloat(max(1, count - 1))
+    }
+    private var basePitch: CGFloat {
+        min(w * 1.03, max(1, width - 10) / CGFloat(max(1, count)))
+    }
+    // Spread a short row toward the first divider of the filter control, keeping its right edge stable.
+    private var leftAllowance: CGFloat {
+        guard count > 1, count <= capacity else { return 0 }
+        let margin = (width - CGFloat(count - 1) * basePitch - w * 1.012) / 2
+        return min(48 * CGFloat(count - 1), max(0, margin - 76))
+    }
+    var rowScale: CGFloat { tiled ? min(1, pitch / (w * 1.019)) : 1 }
+    private func rowX(_ i: Int) -> CGFloat {
+        let start = rowStart ?? max(0, position - Double(capacity - 1))
+        let middle = CGFloat(min(capacity, count) - 1) / 2 + CGFloat(start)
+        return (width - leftAllowance) / 2 + (CGFloat(i) - middle) * pitch
+    }
 
     /// Place from the middle, in boxes, and how far turned (0 in the middle, ±1 once turned).
     func place(_ i: Int) -> (d: Double, side: Double) {
         let d = Double(i) - position
-        return (d, max(-1, min(1, d)))
+        return (d, tiled ? 0 : max(-1, min(1, d)))
     }
 
     /// The box in the middle (the one that turns over).
@@ -444,13 +704,13 @@ struct CoverFlowGeometry {
     /// The back of the turned-over box faces the camera at depth/2 + lift: its scale and centre on the stage, where the
     /// live back is laid (camera.m34 = -1/eye, then the move to the stage's centre line).
     var backScale: CGFloat { 1 / (1 - (depth / 2 + lift) / eye) }
-    var backCenter: CGPoint { CGPoint(x: width / 2, y: floorY - h / 2) }
+    var backCenter: CGPoint { CGPoint(x: tiled ? rowX(center) : width / 2, y: floorY - h * rowScale / 2) }
     /// The opened case's cover (CaseDetail): as large as its left 44% and the stage's height let it be, and its centre.
     var coverScale: CGFloat { min(height * 0.84 / h, width * 0.44 * 0.82 / w) }
     var coverCenter: CGPoint { CGPoint(x: width * 0.22, y: height / 2) }
     /// The middle case's front at rest is at depth/2 towards the camera: its scale on the stage (centred at backCenter),
     /// where CaseDetail starts.
-    var frontScale: CGFloat { 1 / (1 - (depth / 2) / eye) }
+    var frontScale: CGFloat { rowScale / (1 - (depth / 2) / eye) }
     /// The middle front pressed `press` in (boxTransform: w·0.1·press further from the camera): its scale against the
     /// front at rest, for CaseDetail to start the turn where the press left it.
     func pressedScale(_ press: CGFloat) -> CGFloat { (eye - depth / 2) / (eye - depth / 2 + w * 0.1 * press) }
@@ -487,8 +747,8 @@ struct CoverFlowGeometry {
     func boxTransform(_ i: Int, mirrored: Bool) -> CATransform3D {
         let (d, side) = place(i)
         let (over, away) = turned(i)
-        let pull = CGFloat(pulls[i]), aside: CGFloat = d > 0 ? 1 : d < 0 ? -1 : 0
-        let x = (CGFloat(side) * w * 1.02 + CGFloat(d - side) * w * 0.3) * (1 + 0.35 * CGFloat(away))
+        let pull = tiled ? 0 : CGFloat(pulls[i]), aside: CGFloat = d > 0 ? 1 : d < 0 ? -1 : 0
+        let x = tiled ? 0 : (CGFloat(side) * w * 1.02 + CGFloat(d - side) * w * 0.3) * (1 + 0.35 * CGFloat(away))
             + aside * (CGFloat(pushed(i)) * w * 0.2 + pull * w * 0.02)
         let y = -pull * h * 0.015
         let pressed = i == center ? CGFloat(press) * w * 0.1 : 0   // the middle case pushed in by a click, then back
@@ -507,6 +767,13 @@ struct CoverFlowGeometry {
         var camera = CATransform3DIdentity
         camera.m34 = -1 / eye
         m = CATransform3DConcat(m, camera)
+        if tiled {
+            // Keep the base on the shelf and the neighbours still as the pointer magnifies a cover.
+            let highlight: CGFloat = isSelectedTile(i) ? 1 : CGFloat(pulls[i])
+            let scale = rowScale * (0.90 + 0.10 * highlight)
+            let local = CATransform3DConcat(m, CATransform3DMakeScale(scale, scale, 1))
+            return CATransform3DConcat(local, CATransform3DMakeTranslation(rowX(i), floorY - h * scale / 2, 0))
+        }
         return CATransform3DConcat(m, CATransform3DMakeTranslation(width / 2, floorY - h / 2, 0))
     }
 
@@ -600,33 +867,35 @@ private struct CoverFlowStage<Front: View, Spine: View, Back: View>: View, Anima
     let width: CGFloat
     let height: CGFloat
     var position: Double
+    var rowStart: Double
     var flip: Double
     let hideCenter: Bool     // the middle case is drawn by CaseDetail (turning and growing over the stage)
     /// The middle case's lean and light: watched by the middle case alone (MiddleLean), so they redraw nothing else.
     let leaning: CaseLean
     var pulls: CaseAmounts   // the folded cases pulled out under the pointer
     var press: Double        // the middle case pressed by a click (CoverFlow.pressDown)
+    let hasSelection: Bool
     let pulledLight: UnitPoint   // where the pointer is on the pulled-out case's front
     let front: (Int) -> Front
     let spine: (Int) -> Spine
     let back: (Int, Bool) -> Back
 
-    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<CaseAmounts, Double>> {
-        get { AnimatablePair(AnimatablePair(position, flip), AnimatablePair(pulls, press)) }
+    var animatableData: AnimatablePair<AnimatablePair<Double, AnimatablePair<Double, Double>>, AnimatablePair<CaseAmounts, Double>> {
+        get { AnimatablePair(AnimatablePair(position, AnimatablePair(flip, rowStart)), AnimatablePair(pulls, press)) }
         set {
-            position = newValue.first.first; flip = newValue.first.second
+            position = newValue.first.first; flip = newValue.first.second.first; rowStart = newValue.first.second.second
             pulls = newValue.second.first; press = newValue.second.second
         }
     }
 
     var body: some View {
-        let g = CoverFlowGeometry(count: count, size: size, width: width, height: height, position: position, flip: flip,
-                                  pulls: pulls, press: press)
+        let g = CoverFlowGeometry(count: count, size: size, width: width, height: height, position: position, rowStart: rowStart, flip: flip,
+                                  pulls: pulls, hasSelection: hasSelection, press: press)
         let _ = CoverFlowTrace.frame(position: position, flip: flip, lit: 0, tilt: (0, 0), pulls: pulls, order: g.drawOrder)
         ZStack(alignment: .topLeading) {
             // the reflections: the boxes upside down under the floor, fading into it
             ZStack(alignment: .topLeading) {
-                ForEach(g.drawOrder.filter { !hideCenter || $0 != g.center }, id: \.self) { i in placed(i, g, mirrored: true) }
+                ForEach(g.drawOrder, id: \.self) { i in placed(i, g, mirrored: true) }
             }
             .frame(width: width, height: height, alignment: .topLeading)   // the mask covers the whole stage, not one face
             // one picture first, then faint: an opacity on a plain ZStack is given to every face on its own, and the
@@ -636,7 +905,7 @@ private struct CoverFlowStage<Front: View, Spine: View, Back: View>: View, Anima
             .mask(LinearGradient(stops: [.init(color: .black, location: (g.floorY + g.gap) / height),
                                          .init(color: .clear, location: min(1, (g.floorY + g.gap + size * 0.42) / height))],
                                  startPoint: .top, endPoint: .bottom))
-            ForEach(g.drawOrder.filter { !hideCenter || $0 != g.center }, id: \.self) { i in placed(i, g, mirrored: false) }
+            ForEach(g.drawOrder, id: \.self) { i in placed(i, g, mirrored: false) }
         }
         .frame(width: width, height: height, alignment: .topLeading)
         .allowsHitTesting(false)
@@ -646,11 +915,13 @@ private struct CoverFlowStage<Front: View, Spine: View, Back: View>: View, Anima
     @ViewBuilder
     private func placed(_ i: Int, _ g: CoverFlowGeometry, mirrored: Bool) -> some View {
         if i == g.center {
+            // Preserve the cover and its reflection while CaseDetail draws their moving copies.
             MiddleLean(leaning: leaning) { tilt, lit in
                 var leant = g
                 leant.pointer = tilt
                 return AnyView(box(i, leant, mirrored: mirrored, lit: lit))
             }
+            .opacity(hideCenter ? 0 : 1)
         } else {
             box(i, g, mirrored: mirrored, lit: 0)
         }
@@ -665,7 +936,7 @@ private struct CoverFlowStage<Front: View, Spine: View, Back: View>: View, Anima
         let leaning = i == g.center ? Double(g.pointer.x) : 0   // leaning right shows its spine a little, left its edge
         let m = g.boxTransform(i, mirrored: mirrored)
         // the turned ones darker, as away from the light, a pulled-out one lit again; dimmer behind a turned-over one
-        let shade = abs(side) * 0.18 * (1 - 0.85 * pulls[i]) + away * 0.45
+        let shade = (g.tiled ? (hasSelection && i == g.center ? 0 : 0.16 * (1 - pulls[i])) : abs(side) * 0.18 * (1 - 0.85 * pulls[i])) + away * 0.45
         ZStack(alignment: .topLeading) {
             // only the side that faces the camera: a box turned towards the middle shows its outer side, so one on the
             // left shows its spine (the hinge side), one on the right its opening edge (each side's normal against the

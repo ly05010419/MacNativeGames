@@ -196,6 +196,24 @@ class AddOnStep(unittest.TestCase):
         self.assertFalse((self.tree / 'extracted/dkb/aoc/1').exists())
         self.assertIn('not the verified', said)
 
+    def test_a_pack_the_game_needs_stops_the_build_when_it_is_missing(self):
+        """Breath of the Wild NS2's upgrade pack: without it the game has none of its Switch 2 files."""
+        needed = dict(self.pin, required=True)
+        with self.assertRaisesRegex(build_app.BuildError, self.pin['title_id']):
+            self.step(bananza_nup(self.dir / 'none.nup', addon=None), needed)
+        with self.assertRaisesRegex(build_app.BuildError, 'verified'):
+            self.step(bananza_nup(self.dir / 'other.nup', addon={'other.bin': b'other'}), needed)
+        self.step(bananza_nup(self.dir / 'g.nup'), needed)
+        self.assertTrue((self.tree / 'extracted/dkb/aoc/1/romfs.bin').is_file())
+
+    def test_the_packs_may_carry_another_application_title(self):
+        """Breath of the Wild NS2's packs are the Switch 1 game's add-on content: 01007EF00011F00x, not 04007EF…."""
+        g = next(g for g in build_app.NS2.values() if g['version'] == 'bw2')
+        pins = build_app.VERSIONS['bw2']['aoc']
+        self.assertEqual({p['title_id'][:13] for p in pins.values()}, {'01007EF00011F'})
+        self.assertEqual(g['aoc_title'], '01007EF00011E000')
+        self.assertEqual([i for i, p in pins.items() if p.get('required')], ['3'])
+
     def test_a_source_without_it_removes_the_old_pack(self):
         self.step(bananza_nup(self.dir / 'g.nup'), self.pin)
         config = self.tree / 'build/game-data/dkb/aoc-config.txt'
@@ -230,9 +248,10 @@ class Runtime(unittest.TestCase):
     def test_the_stub_is_not_bananzas(self):
         text = (ROOT / 'games/totk/runtime/ns2_host.c').read_text()
         stub = text.index('static Result aoc_query')
-        self.assertIn('#ifndef GAME_DKB', text[max(0, stub - 200):stub])
+        guard = '#if !defined(GAME_DKB) && !defined(GAME_BOTW2)'   # the games whose packs aoc_romfs.c mounts
+        self.assertIn(guard, text[max(0, stub - 260):stub])
         table = text.index('_ZN2nn2fs17MountAddOnContentEPKciPvm')
-        self.assertIn('#ifndef GAME_DKB', text[max(0, table - 200):table])
+        self.assertIn(guard, text[max(0, table - 200):table])
 
     def test_an_app_packed_before_add_ons_starts(self):
         text = (ROOT / 'games/totk/runtime/aoc_romfs.c').read_text()

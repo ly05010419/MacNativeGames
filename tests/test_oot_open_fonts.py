@@ -177,6 +177,8 @@ class LauncherPlan(unittest.TestCase):
             npdm[0x100:0x104] = b'ACI0'
             npdm[0x110:0x118] = int('040074A01BF12000', 16).to_bytes(8, 'little')
             (exefs / 'main.npdm').write_bytes(bytes(npdm))
+            (exefs.parent / 'romfs').mkdir()
+            (exefs.parent / 'romfs/data.bin').write_bytes(b'x')   # a dump without game data is refused (test_builder_app_jobs.py)
             p = classify.plan(classify.classify([Path(tmp) / 'dump']))
             self.assertEqual((p.game, p.blocks), ('dkb', []))
             self.assertTrue(any('Noto' in n for n in p.notes), p.notes)

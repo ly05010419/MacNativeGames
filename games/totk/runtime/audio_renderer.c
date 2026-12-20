@@ -56,18 +56,18 @@ static void voice_reset(ServerVoice *v) {
     v->index = 0; v->offset = 0; v->fraction = 0; v->played = 0; v->consumed = 0; v->loops_done = 0;
     memset(&v->adpcm, 0, sizeof v->adpcm); v->adpcm.buffer = -1;
     memset(v->biquad_state, 0, sizeof v->biquad_state);
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     v->ramp_ready = 0; v->was_started = 0; memset(v->last, 0, sizeof v->last);   /* a new voice starts at its volume, with no depop */
 #endif
 }
 static void update_voice(AudioRenderer *r, const AudrenVoiceIn *in) {
     need(in->id < (uint32_t)r->param.voice_count, "voice id out of range");
     ServerVoice *v = &r->voices[in->id];
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     int tail = (in->is_new || !in->in_use) && audio_mixer_voice_release(r, v);   /* v->in still holds the old mix: a voice stopped in this request fades out instead of being cut */
 #endif
     if (in->is_new || !in->in_use) voice_reset(v);
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     if (tail) v->fade_in = 1;   /* until the next frame, a new voice in this slot ramps up over the old tail, so the two do not add to a step (kept through later resets) */
 #endif
     for (int i = 0; i < 2; i++) if (!in->biquads[i].enable)
@@ -356,7 +356,7 @@ static void renderer_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
     case 13: { float v = r->voice_drop_set ? r->voice_drop : 1.0f; IPC_OUT(rs, v); return; }
 #endif
 #else
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     /* Set/GetVoiceDropParameter (15.0.0+, Breath of the Wild 1.9.0): the scale of the voice-drop estimate when rendering
        runs over its time limit. This mixer never drops voices, so the value is only kept and given back (default 1). */
     case 12: r->voice_drop = IPC_ARG(rq, float, 0); r->voice_drop_set = 1; return;
@@ -425,7 +425,7 @@ static int probe_positional_voice_tables(unsigned revision) {
     AudrenParameter p={.sample_rate=48000,.sample_count=240,.mix_buffer_count=2,.voice_count=3,.sink_count=1,.revision=REV(revision)};
 #if defined(GAME_OOT)
 #else
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     /* The tables, not the smoothing: Breath of the Wild ramps volume steps and fades a stopped voice (probe_ramp and
        probe_ramp_edge check that), so this renderer's mixer is opened without ramps and the expected samples stay exact. */
     char *ramp_was=getenv("TOTK_AUDIO_RAMP");ramp_was=ramp_was?strdup(ramp_was):NULL;setenv("TOTK_AUDIO_RAMP","0",1);
@@ -434,7 +434,7 @@ static int probe_positional_voice_tables(unsigned revision) {
     AudioRenderer *r=renderer_new(&p);audio_mixer_open(r);
 #if defined(GAME_OOT)
 #else
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     if(ramp_was){setenv("TOTK_AUDIO_RAMP",ramp_was,1);free(ramp_was);}else unsetenv("TOTK_AUDIO_RAMP");
 #endif
 #endif
@@ -517,7 +517,7 @@ static int probe_rev15(void){
     free(input);audio_mixer_close(r);free(r->voices);free(r->pools);free(r->mixes);free(r->sinks);free(r->effects);free(r->channels);free(r);
     return checked;
 }
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* Volume ramps and depop (audio_mixer.c voice_ramp_mix): a loud constant voice whose volume drops from 1 to 0.25 between
    two frames, then stops. Neither may step the output: each sample stays within the ramp's per-sample change of the one
    before, and after the stop the output decays from the last sample instead of jumping to 0. TOTK_AUDIO_RAMP=0 must fail. */
@@ -604,7 +604,7 @@ void runtime_audio_probe(void) {
 #else
     int checked = probe_rev15() + probe_positional_voice_tables(15) + probe_positional_voice_tables(16);
 #endif
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     checked += probe_ramp();
     for (int kind = EDGE_RELEASE; kind <= EDGE_REUSE_TWICE; kind++) checked += probe_ramp_edge(kind);
 #endif

@@ -189,6 +189,52 @@ class ModulesFromRomfs(unittest.TestCase):
             nro_tool.modules(self.romfs(), self.spec(size=len(self.nro) + 16))
 
 
+def stored_yaz0(data):
+    """data as Yaz0 with literal bytes only."""
+    out = bytearray(b'Yaz0' + struct.pack('>I', len(data)) + bytes(8))
+    for at in range(0, len(data), 8):
+        out += b'\xff' + data[at:at + 8]
+    return bytes(out)
+
+
+class ModulesFromAnAddOn(unittest.TestCase):
+    """Breath of the Wild NS2: its module is Yaz0-compressed in the upgrade pack (add-on content 3), and its .nup holds no
+    NRR, so the build writes one that lists the verified module."""
+    NRO = fake_nro(fill=b'porter::global::Environment ')[:0x3000]
+    DIGEST = hashlib.sha256(NRO).hexdigest()
+
+    def spec(self, **change):
+        module = dict(aoc=3, path='.nro/libPorter.snro', size=len(self.NRO), rewritten_sha256={})
+        return dict(dict(program=f'{PROGRAM:016X}', nrr='.nrr/All.nrr', nrr_absent=True, modules={self.DIGEST: module}), **change)
+
+    def folders(self, t, romfs=None):
+        base, packs = Path(t) / 'romfs', Path(t) / 'aoc'
+        (packs / '3').mkdir(parents=True)
+        base.mkdir()
+        romfs_folder(packs / '3', {'.nro/libPorter.snro': stored_yaz0(self.NRO)})
+        return romfs_folder(base, romfs or {'System/Version.txt': b'1.9.0'}), packs
+
+    def test_the_module_comes_from_the_pack(self):
+        with tempfile.TemporaryDirectory() as t:
+            romfs, packs = self.folders(t)
+            self.assertEqual(nro_tool.modules(romfs, self.spec(), aoc=packs), {self.DIGEST: self.NRO})
+
+    def test_a_missing_nrr_is_accepted_only_where_the_verified_values_say_so(self):
+        with tempfile.TemporaryDirectory() as t:
+            romfs, packs = self.folders(t)
+            with self.assertRaisesRegex(ValueError, 'not in the RomFS'):
+                nro_tool.modules(romfs, self.spec(nrr_absent=False), aoc=packs)
+
+    def test_the_written_nrr_lists_the_module_as_an_added_file(self):
+        with tempfile.TemporaryDirectory() as t:
+            nro_tool.add_nrr(t, self.spec())
+            nrr = (Path(t) / '.nrr/All.nrr').read_bytes()
+            self.assertEqual(nro_tool.nrr_digests(nrr, PROGRAM), {bytes.fromhex(self.DIGEST)})
+            self.assertEqual(len(nrr) % 0x1000, 0)
+            line = (Path(t) / 'manifest.tsv').read_text().splitlines()[1]
+            self.assertEqual(line.split('\t'), ['.nrr/All.nrr', str(len(nrr)), hashlib.sha256(nrr).hexdigest(), '-'])
+
+
 class RewriteOutputs(unittest.TestCase):
     def test_outputs_are_checked_against_the_verified_rewrite(self):
         with tempfile.TemporaryDirectory() as t:
@@ -265,16 +311,17 @@ class Tk2Wiring(unittest.TestCase):
             self.assertNotIn('nro.txt', build_app.game_data_files(other))
             self.assertFalse([m for m in build_app.app_modules(other) if '/nro/' in m])
 
-    def test_only_tk2_compiles_the_nro_loader(self):
+    def test_only_the_ns2_editions_compile_the_nro_loader(self):
         version = (REPO / 'games/totk/runtime/game_version.h').read_text()
         blocks = version.split('#elif defined(')
         owners = [b.split(')')[0] for b in blocks if 'define GAME_LOADS_NRO' in b]
-        self.assertEqual(owners, ['GAME_TOTK2'])
+        self.assertEqual(owners, ['GAME_TOTK2', 'GAME_BOTW2'])
         lines = [line for line in (REPO / 'games/totk/Makefile').read_text().splitlines()
                  if 'runtime/ro_host.c' in line and not line.lstrip().startswith('#')]
-        self.assertEqual(len(lines), 1)
-        self.assertIn('-DGAME_TOTK2=1', lines[0])
-        self.assertIn('runtime/lazy_bind.S', lines[0])
+        self.assertEqual(len(lines), len(owners))
+        for line, owner in zip(lines, owners):
+            self.assertIn(f'-D{owner}=1', line)
+            self.assertIn('runtime/lazy_bind.S', line)
 
 
 if __name__ == '__main__':

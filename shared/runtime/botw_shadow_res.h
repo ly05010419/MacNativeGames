@@ -5,10 +5,13 @@
    The first four come from one 64-bit constant built in x8 by four moves, main+0x124eef8..0x124ef04; the fifth (2048,
    the ShadowMap's declared maximum, "Min=32,Max=2048") is stored apart. Docked play uses level 3: a 896x896 map in
    three Depth16Unorm layers (4.59 MiB) and a half-size R16Unorm copy (1.31 MiB). With the four moves all set to 2048
-   the map is 2048x2048 (24 MiB) and its copy 1024x1024 (6 MiB): about 24 MiB more from the render-target heap.
+   the map is 2048x2048 (24 MiB) and its copy 1024x1024 (6 MiB): about 24 MiB more from the render-target heap,
+   the graphics system's GPU heap, which grows by SHADOW_RES_HEAP_MIB with them (game_patches_botw.c native_heaps, with
+   what happens when that heap is too small): twice the 24 MiB, so that the blocks need not fit the gaps the smaller
+   maps left.
    Seen on a Mac (2026-10-27, Great Plateau, with a 2560x1440 scene): sharper shadow edges and the light through leaves
-   in small, defined spots instead of large blurred ones; no acne or banding seen. Not measured: how much of that heap
-   is free (a failed reservation is not logged), and the shader's filter constant that goes with the size.
+   in small, defined spots instead of large blurred ones; no acne or banding seen. Not measured: the
+   shader's filter constant that goes with the size.
    The table is written once, at the start, so the choice holds for the whole run: the panel's row saves the next one. */
 #pragma once
 #include <ctype.h>
@@ -17,6 +20,7 @@
 
 #define SHADOW_RES_SIZE 2048u
 #define SHADOW_RES_SITES 4
+#define SHADOW_RES_HEAP_MIB 48u   /* what the GPU heap, the root and memory heaps and the application pool grow by */
 enum { SHADOW_FROM_NONE, SHADOW_FROM_ENV, SHADOW_FROM_FILE };
 
 /* The four moves as shipped: movz x8, #480 / movk x8, #720, lsl #16 / movk x8, #720, lsl #32 / movk x8, #896, lsl #48. */

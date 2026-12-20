@@ -31,7 +31,7 @@ import sys
 
 ALIGN = 16
 CHUNK = 8 * 1024 * 1024
-MAX_ADDONS = 2   # runtime/aoc_romfs.c AOC_MAX
+MAX_ADDONS = 3   # runtime/aoc_romfs.c AOC_MAX (3: the upgrade pack of Breath of the Wild NS2; 2 for the other games)
 
 
 def not_game_file(name):
@@ -136,7 +136,8 @@ def pack_tree(tree, output, **record):
     """The image of a RomFS tree and its index.json; record: more fields for the index (an add-on pack's index and title)."""
     files = tree.files()
     if not files:
-        raise SystemExit(f'{tree.label}: no files')
+        raise SystemExit(f'{tree.label}: no files. This holds no game data (an empty romfs): the game was not copied out '
+                         'completely. Copy it again from the start')
     rows, total = layout(files)
     output.mkdir(parents=True, exist_ok=True)
     image = output / 'romfs.bin'

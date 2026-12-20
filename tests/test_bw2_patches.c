@@ -1,0 +1,297 @@
+/* Breath of the Wild NS2's game-code patches (games/totk/runtime/bw2_patches.h, through game_patches_ns2.c with
+   GAME_BOTW2): patch a module image laid out as the verified NS2 main that holds the verified words at every site, then
+   run the patched code: each site is entered with the registers the game has there and left at a "br x28" put on the
+   first word after it. argv[1]: patch (default), as-shipped (the caller sets TOTK_REALTIME=0), or one of the switches'
+   names (the caller sets it to 0), mismatch (one word differs), tail-in-use. */
+#include "runtime.h"
+#include "game_patches.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <libkern/OSCacheControl.h>
+
+_Noreturn void runtime_fail(const char *message) { printf("runtime_fail: %s\n", message); exit(3); }
+void *runtime_symbol(const char *name) { (void)name; return NULL; }
+static int mfx_output_flag, mfx_target_flag;
+int mfxup_output_enabled(void) { return mfx_output_flag; }
+void dm_gfx_set_flag(const char *name, int v) { if (!strcmp(name, "mfx_output")) mfx_output_flag = v; if (!strcmp(name, "mfx_target")) mfx_target_flag = v; }
+
+static unsigned failures;
+#define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+/* The NS2 main's layout (runtime-tables.bin of the 1.9.0 NS2 app, 2026-12-16). */
+enum { FILE_SIZE = 0x23178a8, TEXT_END = 0x16627f0, RO_OFF = 0x1663000, DATA_OFF = 0x1c70000, KEY_OFF = 0x1fa0000,
+       PATCH_OFF = 0x1fb0000, DATA_PAGE = 0x2318000, SIZE = DATA_PAGE + 0x4000, BLOCK = 0x23178b0 };
+static const struct { uint32_t off, word; } SITES[] = {
+    {0x13cc980, 0xbd403261}, {0x13cc984, 0x2a1f03e8}, {0x13cc988, 0x1e202020}, {0x13cc98c, 0x3900a268},   /* VFR::calc */
+    {0x13cc990, 0x54000040}, {0x13cc994, 0xbd003e61}, {0x13cc9a8, 0xf9405a69},
+    {0xf36900, 0x1e230000}, {0xf36904, 0x1e2c1001}, {0xf36908, 0xb0004388}, {0xf3690c, 0x1e210800}, {0xf36910, 0xbd47d101},   /* fade */
+    {0xf59070, 0x1e230000}, {0xf59074, 0xf0007e53}, {0xf59078, 0x910ea273}, {0xf5907c, 0x1e2c1001},   /* UI animation */
+    {0xf59080, 0x2a1f03e0}, {0xf59084, 0xf9400268}, {0xf59088, 0x1e210800}, {0xf5908c, 0xbd0b2100},
+    {0xb69760, 0xd0009948}, {0xb69764, 0xaa1f03f5}, {0xb69768, 0xf9432d08}, {0xb6976c, 0x52800036}, {0xb69770, 0xbd400108},   /* held buttons */
+    {0x8c9ebc, 0xaa0003f3}, {0x8c9ed0, 0xbd401660}, {0x8c9ee0, 0x1e202821}, {0x8c9f58, 0x1e201829}, {0x8c9f68, 0x1e200921},   /* camera blend */
+    {0x8c9f6c, 0x17ffffd9},
+    {0x1400fa4, 0x97b7f35e}, {0x1400fa8, 0x1e2c1001}, {0x1400fac, 0x1e212000}, {0x1400fb0, 0x1e204c28}, {0x1400fd8, 0xf0005908},   /* sound */
+    {0x252538, 0xbd410680}, {0x25253c, 0x7100041f}, {0x252544, 0xbd410a81}, {0x252548, 0x1e2bd002}, {0x25254c, 0x1e220800},   /* arrow */
+    {0x252550, 0xbd410e83}, {0x252554, 0x1e220821}, {0x252558, 0x1e220862}, {0x252590, 0xf9404288},
+    {0x1125f64, 0x3d800260}, {0x1125f68, 0x97f98185}, {0x1125f6c, 0x3dc007e1}, {0x1125f70, 0x1e200820},   /* moving platforms */
+    {0xf8657c, 0xfd400400}, {0xf865a0, 0x941b683c},
+    {0x16606d0, 0x900041d0}, {0x16606d4, 0xf9402a11}, {0x16606d8, 0x91014210}, {0x16606dc, 0xd61f0220},   /* atan2f's import */
+    {0x51d68, 0x1e204008}, {0x51e74, 0xbd400020}, {0x51e7c, 0xaa0103f8}, {0x51e80, 0xbd400061}, {0x51e84, 0x1e212000},   /* emitters */
+    {0x51e88, 0x5400008a}, {0x51e8c, 0x1e282800}, {0x51f24, 0x1e38005a}, {0x51f2c, 0x34000a5a}, {0x51f38, 0x1e213809},
+    {0x51f78, 0x1e282920}, {0x52074, 0xb900031f}, {0x52078, 0x17fffff7},
+    /* the docked branch of the display-mode routine, and the task's setter it calls (bw2_canvas.h) */
+    {0xf3da48, 0xd2a8a408}, {0xf3da4c, 0x910003e2}, {0xf3da50, 0x2a1f03e1}, {0xf3da54, 0xf2e8a408}, {0xf3da58, 0xf9090a68},
+    {0xf3da5c, 0xd2814008}, {0xf3da60, 0xf2c0b408}, {0xf3da64, 0xf90003e8}, {0xf3da68, 0x90007f48}, {0xf3da6c, 0x913d0108},
+    {0xf3da70, 0xf9400100}, {0xf3da74, 0x97f7bcd0}, {0xf3da78, 0xf0007a88}, {0xf3da7c, 0x2a1f03e1}, {0xf3da80, 0xf9450908},
+    {0xf3da84, 0x2a1f03e2}, {0xf3da88, 0x52814003}, {0xf3da8c, 0xf9400100}, {0xf3da90, 0x5280b404}, {0xf3da94, 0x97f05868},
+    {0xd2cdb4, 0x7100043f}, {0xd2cdb8, 0x540000e0}, {0xd2cdbc, 0x35000141}, {0xd2cdc0, 0xb9400048}, {0xd2cdc4, 0xb904c008},
+    {0xd2cdc8, 0xb9400448}, {0xd2cdcc, 0xb904c408}, {0xd2cdd0, 0xd65f03c0},
+    /* the main camera's update (the picture ratio) */
+    {0xdb6df0, 0xbd406e80}, {0xdb6df4, 0x39006276}, {0xdb6df8, 0xbd00aa60}, {0xdb6dfc, 0xbd407280}, {0xdb6e00, 0x39006276},
+    {0xdb6e04, 0xbd00ae60}, {0xdb6e08, 0x2d4806a0}, {0xdb6e0c, 0x2d470ea2}, {0xdb6e10, 0x39006276}, {0xdb6e14, 0x1e233821},
+    {0xdb6e18, 0x1e223800}, {0xdb6e1c, 0x1e211800}, {0xdb6e20, 0xbd00c260},
+    /* the pouch's Link's camera (the picture ratio) */
+    {0x9e768c, 0x9406172e}, {0x9eac98, 0xa94a2269}, {0x9eac9c, 0xbd407920}, {0x9eaca0, 0xbd00b500}, {0x9eaca4, 0xbd407d20},
+    {0x9eacac, 0x39002109}, {0x9eacb0, 0xbd00b900}, {0x9eacb4, 0xa94a0268}, {0x9eacbc, 0xbd407500}, {0x9eacc8, 0x1406095a},
+    /* the size statics' initialisers and the heaps */
+    {0x8f9974, 0xd2814009}, {0x8f9980, 0xf2c0b409}, {0x8f99a8, 0xd2814009}, {0x8f99b4, 0xf2c0b409}, {0xf39104, 0xd2814009}, {0xf39110, 0xf2c0b409},
+    {0x8f990c, 0xd281e009}, {0x8f9918, 0xf2c10e09}, {0x8f9940, 0xd281e009}, {0x8f994c, 0xf2c10e09},
+    {0xf38f4c, 0x52a3980a}, {0x8f9530, 0x52a18000}, {0x8f9194, 0xd2a53008}, {0x8f919c, 0xf2c00048}, {0x1220, 0xd2a5b000}, {0x1224, 0xf2c00040},
+};
+static Module m;
+static uint32_t word_at(uint64_t off) { uint32_t w; memcpy(&w, m.base + off, 4); return w; }
+static void put(uint64_t off, uint32_t w) { memcpy(m.base + off, &w, 4); }
+
+/* Enter main+off with x[0..28] and d8 / d9 / s0 / s1 as given; leave at a br x28. */
+typedef struct { uint64_t x[29]; float s0, s1, s2, s8, s9; } Regs;
+extern void enter(Regs *r, void *at);
+__asm__(".text\n.p2align 2\n.globl _enter\n_enter:\n"
+        "  stp x29, x30, [sp, #-176]!\n  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n  stp x23, x24, [sp, #48]\n"
+        "  stp x25, x26, [sp, #64]\n  stp x27, x28, [sp, #80]\n  stp d8, d9, [sp, #96]\n  str x0, [sp, #112]\n  mov x16, x1\n"
+        "  mov x17, x0\n  ldp s0, s1, [x17, #232]\n  ldp s2, s8, [x17, #240]\n  ldr s9, [x17, #248]\n"
+        "  ldr x8, [x17, #64]\n  ldp x19, x20, [x17, #152]\n  ldp x21, x22, [x17, #168]\n  ldr x24, [x17, #192]\n  ldr x0, [x17]\n"
+        "  adr x28, 1f\n  sub sp, sp, #32\n  blr x16\n1:\n  add sp, sp, #32\n"
+        "  ldr x17, [sp, #112]\n  stp s0, s1, [x17, #232]\n  stp s2, s8, [x17, #240]\n  str s9, [x17, #248]\n"
+        "  ldp x19, x20, [sp, #16]\n  ldp x21, x22, [sp, #32]\n  ldp x23, x24, [sp, #48]\n"
+        "  ldp x25, x26, [sp, #64]\n  ldp x27, x28, [sp, #80]\n  ldp d8, d9, [sp, #96]\n  ldp x29, x30, [sp], #176\n  ret\n");
+enum { BR_X28 = 0xd61f0380 };
+static void run(uint64_t from, uint64_t to, Regs *r) {
+    const uint32_t was = word_at(to);
+    mprotect(m.base, DATA_PAGE, PROT_READ | PROT_WRITE);
+    put(to, BR_X28);
+    if (mprotect(m.base, (TEXT_END + 0x3fff) & ~0x3fff, PROT_READ | PROT_EXEC) || mprotect(m.base + PATCH_OFF, DATA_PAGE - PATCH_OFF, PROT_READ | PROT_EXEC)) { perror("mprotect"); exit(4); }
+    sys_icache_invalidate(m.base, (TEXT_END + 0x3fff) & ~0x3fff); sys_icache_invalidate(m.base + PATCH_OFF, DATA_PAGE - PATCH_OFF);
+    enter(r, m.base + from);
+    mprotect(m.base, DATA_PAGE, PROT_READ | PROT_WRITE);
+    put(to, was);
+}
+static int near_to(float a, float b) { return fabsf(a - b) <= 2e-6f * fmaxf(1, fabsf(b)); }
+
+/* Every patched place at the frame length on the page (ratio = seconds * 30). */
+static void run_all(float ratio) {
+    static float object[0x400], counter;
+    uint64_t pointer = (uintptr_t)object;
+    Regs r;
+    memset(object, 0, sizeof object); memset(&r, 0, sizeof r);
+    object[0x30 / 4] = 0.5f; r.s0 = 0.5f; r.x[19] = pointer;   /* interval / 2 = the ratio before: the shipped path keeps it */
+    run(0x13cc980, 0x13cc998, &r);
+    CHECK(near_to(object[0x3c / 4], ratio), "VFR ratio %g at %g", object[0x3c / 4], ratio);
+
+    memset(&r, 0, sizeof r); r.x[0] = 1;
+    run(0xf36900, 0xf36914, &r);
+    CHECK(near_to(r.s0, ratio), "fade step %g at %g", r.s0, ratio);
+
+    memset(&r, 0, sizeof r); r.x[0] = 1; memcpy(m.base + 0x1f243a8, &pointer, 8);
+    run(0xf59070, 0xf59090, &r);
+    CHECK(near_to(object[0xb20 / 4], ratio), "UI animation step %g at %g", object[0xb20 / 4], ratio);
+
+    memset(&r, 0, sizeof r);
+    run(0xb69760, 0xb69774, &r);
+    CHECK(near_to(r.s8, ratio), "held buttons count %g at %g", r.s8, ratio);
+
+    for (int started = 0; started < 2; started++) {
+        memset(&r, 0, sizeof r); object[0x14 / 4] = started ? 0.25f : 0; r.x[19] = pointer; r.s9 = 0.1f; r.s0 = ratio;
+        run(0x8c9f68, 0x8c9ed0, &r);
+        CHECK(near_to(r.s1, 0.1f * (started ? ratio : fmaxf(ratio, 0.5f))), "camera blend step %g at %g, started %d", r.s1, ratio, started);
+    }
+    const float deltas[] = {ratio, ratio * 0.2f, 0};
+    for (int i = 0; i < 3; i++) {
+        memset(&r, 0, sizeof r); r.s0 = deltas[i];
+        run(0x1400fa8, 0x1400fb4, &r);
+        CHECK(near_to(r.s8, fmaxf(deltas[i], fminf(0.5f, ratio))), "sound frame %g for %g at %g", r.s8, deltas[i], ratio);
+    }
+    memset(&r, 0, sizeof r); r.x[20] = pointer; object[0x104 / 4] = 0.5f; object[0x108 / 4] = -2; object[0x10c / 4] = 8;
+    run(0x252544, 0x25255c, &(Regs){.x[20] = pointer});
+    r.s0 = 0.5f; r.s1 = 0; run(0x252544, 0x25255c, &r);
+    CHECK(near_to(r.s0, 0.5f * 0.9375f * ratio) && near_to(r.s1, -2 * 0.9375f * ratio) && near_to(r.s2, 8 * 0.9375f * ratio),
+          "arrow gravity %g %g %g at %g", r.s0, r.s1, r.s2, ratio);
+
+    void *import = (void *)atan2f; memcpy(m.base + 0x1e98050, &import, 8);
+    for (int i = 0; i < 4; i++) {
+        const float angle = (float[]){1e-4f, 1.7e-3f, 0.3f, 2.5f}[i];
+        float *q = object + 0x200; q[0] = sinf(angle / 2) * 0.6f; q[1] = 0; q[2] = sinf(angle / 2) * -0.8f; q[3] = (i & 1 ? -1 : 1) * cosf(angle / 2);
+        memset(&r, 0, sizeof r); r.x[0] = (uintptr_t)q;
+        run(0x1125f68, 0x1125f6c, &r);
+        CHECK(fabsf(r.s0 - angle) < 1e-5f * fmaxf(angle, 0.01f) + 5e-7f, "platform turn %.9g for %.9g", r.s0, angle);
+    }
+    const float step = 0.8f * ratio * 2, over[] = {0, 0.1f, 100};
+    for (int i = 0; i < 3; i++) {
+        memset(&r, 0, sizeof r); r.s1 = 1; r.s0 = 1 + over[i]; r.s8 = step; r.x[24] = (uintptr_t)&counter; counter = -1;
+        run(0x52074, 0x52054, &r);
+        const float want = fminf(over[i], 2 * step) + step - 0.8f;
+        CHECK(fabsf(counter - want) < 3e-5f, "emitter counter %g, not %g, at %g", counter, want, ratio);
+    }
+}
+static uint64_t u64_at(uint64_t off) { uint64_t v; memcpy(&v, m.base + off, 8); return v; }
+static void put64(uint64_t off, uint64_t v) { memcpy(m.base + off, &v, 8); }
+static uint64_t pack(unsigned w, unsigned h) { return (uint64_t)h << 32 | w; }
+static unsigned movz_mib(uint64_t off) { return (word_at(off) >> 5 & 0xffff) >> 4; }                     /* movz #n, lsl #16 */
+static unsigned long long size_mib(uint64_t low, uint64_t high) { return ((uint64_t)(word_at(high) >> 5 & 0xffff) << 32 | (uint64_t)(word_at(low) >> 5 & 0xffff) << 16) >> 20; }
+
+/* The game: its graphics object, system task and window, and the display-mode routine's docked branch run as patched. */
+static uint8_t gfx[0x1300], task[0x600];
+static uint32_t window_size[2];
+static void game_applies_mode(void) {
+    Regs r; memset(&r, 0, sizeof r); r.x[19] = (uintptr_t)gfx;
+    run(0xf3da48, 0xf3da98, &r);
+    gfx[0x11bd] = 0xff;
+}
+static void expect_drawn(unsigned w, unsigned h, const char *what) {
+    float f[2]; memcpy(f, gfx + 0x1210, 8); uint32_t tv[2]; memcpy(tv, task + 0x4c0, 8);
+    CHECK(f[0] == w && f[1] == w, "%s: screen %g, render width %g, not %u", what, f[0], f[1], w);
+    CHECK(tv[0] == w && tv[1] == h, "%s: the task's size %ux%u, not %ux%u", what, tv[0], tv[1], w, h);
+    CHECK(window_size[0] == w && window_size[1] == h, "%s: viewport %ux%u, not %ux%u", what, window_size[0], window_size[1], w, h);
+}
+static void present(void) { static uint64_t now = 5000000000; runtime_frame_step_update(now += 8000000); }
+static void pick(int mode, unsigned w, unsigned h, const char *what) {
+    CHECK(runtime_output_mode_set(mode), "%s refused", what);
+    CHECK(runtime_output_mode() == mode, "%s: mode %d", what, runtime_output_mode());
+    const uint64_t was = *(uint64_t *)(task + 0x4c0);
+    present();
+    CHECK((gfx[0x11bd] == 0) == (was != pack(w, h)), "%s: the mode request is %#x", what, gfx[0x11bd]);
+    if (gfx[0x11bd] == 0) game_applies_mode();
+    expect_drawn(w, h, what);
+    CHECK(u64_at(0x1f314f0) == pack(w, h) && runtime_output_size_current() == pack(w, h), "%s: the static %#llx", what, (unsigned long long)u64_at(0x1f314f0));
+    present(); CHECK(gfx[0x11bd] == 0xff, "%s: asked again although it is drawn", what);
+}
+/* The main camera's update, as patched, on a camera of the game's shape: the view at +0x28 of the singleton, its projection
+   at +0x10 of that (near / far at +0x98, the ratio at +0xb0), and a 2560x1440 layer. */
+static uint8_t singleton[0x208], source[0x80], layer[0x48];
+static float camera_update(const char *what) {
+    uint8_t *view = singleton + 0x28;
+    float f[2] = {0.1f, 30000.0f}; memcpy(source + 0x6c, f, 8);
+    f[0] = -1280; f[1] = -720; memcpy(layer + 0x38, f, 8); f[0] = 1280; f[1] = 720; memcpy(layer + 0x40, f, 8);
+    view[0x18] = 0; memset(view + 0xa8, 0, 8);
+    Regs r; memset(&r, 0, sizeof r); r.x[19] = (uintptr_t)view; r.x[20] = (uintptr_t)source; r.x[21] = (uintptr_t)layer; r.x[22] = 1;
+    run(0xdb6df0, 0xdb6e24, &r);
+    CHECK(view[0x18] == 1 && !memcmp(view + 0xa8, source + 0x6c, 8), "%s: near, far or the dirty mark", what);
+    float ratio; memcpy(&ratio, view + 0xc0, 4); return ratio;
+}
+/* The pouch's Link through his camera, stretched by the present: where a point of the menu's layout ends up must be where
+   the squeezed UI puts it, (x, y) of the 16:9 picture in the middle (x / f wider than 16:9, y / f below it). */
+static void check_pouch(float ratio) {
+    const float own = 16.0f / 9.0f, angle = 0.5235988f, shift[2] = {-0.295f, 0.125f}, f = ratio / own;
+    float lens[0xc0 / 4] = {0};
+    lens[0xb0 / 4] = own; lens[0xb4 / 4] = shift[0]; lens[0xb8 / 4] = shift[1];
+    Regs r; memset(&r, 0, sizeof r); r.x[0] = (uintptr_t)lens; r.s0 = angle;
+    run(0x9eacc8, 0xb6d230, &r);
+    const float sx = f > 1 ? f : 1, sy = f < 1 ? 1 / f : 1, half = tanf(r.s0 / 2), was = tanf(angle / 2);
+    CHECK(lens[0xb0 / 4] == ratio, "pouch ratio %g, not %g", lens[0xb0 / 4], ratio);
+    if (ratio == own) CHECK(r.s0 == angle && lens[0xb4 / 4] == shift[0] && lens[0xb8 / 4] == shift[1], "16:9 is the game's own pouch");
+    for (int i = 0; i < 4; i++) {
+        const float px = i & 1 ? 0.4f : -0.3f, py = i & 2 ? 0.25f : -0.25f;   /* at depth 1 (main+0xb6d3e8's matrix) */
+        const float x = px / (half * lens[0xb0 / 4]) - 2 * lens[0xb4 / 4], y = py / half - 2 * lens[0xb8 / 4];
+        const float wx = (px / (was * own) - 2 * shift[0]) / sx, wy = (py / was - 2 * shift[1]) / sy;
+        CHECK(fabsf(x - wx) < 0.01f && fabsf(y - wy) < 0.01f, "pouch at %g: (%g, %g), not (%g, %g)", ratio, x, y, wx, wy);
+    }
+}
+static void check_aspect(void) {
+    const float own = 16.0f / 9.0f;
+    CHECK(camera_update("as shipped") == own, "the game's own ratio"); check_pouch(own);
+    CHECK(runtime_aspect_ratio() > 1.77f && runtime_aspect_ratio() < 1.78f && runtime_aspect_now() == 0, "the panel starts at 16:9");
+    present();   /* no camera yet */
+    put64(0x1f26c30, (uintptr_t)singleton); *(uint64_t *)(singleton + 0x38) = (uintptr_t)m.base + 0x1dc3978;
+    for (int i = 0; i < 4; i++) {
+        const float want = (const float[]){21.0f / 9, 32.0f / 9, 1.6f, 64.0f / 27}[i];
+        camera_update("before"); CHECK(runtime_aspect_set_ratio(want), "ratio %g refused", want);
+        CHECK(camera_update("picked") == want, "the camera's ratio is not %g", want); check_pouch(want);
+        present(); CHECK(runtime_aspect_now() == want && runtime_aspect_ratio() == want, "the picture's ratio is not %g", want);
+    }
+    CHECK(runtime_aspect_set_ratio(own) && runtime_aspect_now() == 0 && camera_update("16:9 again") == own, "back to 16:9"); check_pouch(own);
+    CHECK(!runtime_aspect_set_ratio(0.1f) && !runtime_aspect_set_ratio(9), "a ratio outside 0.5..8");
+}
+static void check_canvas(int five_k) {
+    const unsigned cw = five_k ? 5120 : 3840, ch = five_k ? 2880 : 2160, gpu = five_k ? 1852 : 1036, swap = five_k ? 352 : 192, more = five_k ? 1600 : 576;
+    unsigned w = 0, h = 0;
+    CHECK(movz_mib(0xf38f4c) == gpu && movz_mib(0x8f9530) == swap, "GPU heap %u MiB, swapchain heap %u MiB", movz_mib(0xf38f4c), movz_mib(0x8f9530));
+    CHECK(size_mib(0x8f9194, 0x8f919c) == 8856 + more && size_mib(0x1220, 0x1224) == 8920 + more, "root %llu MiB, memory %llu MiB",
+          size_mib(0x8f9194, 0x8f919c), size_mib(0x1220, 0x1224));
+    CHECK(runtime_output_res_extra_bytes() == (uint64_t)more << 20, "the pool grows by %llu", (unsigned long long)runtime_output_res_extra_bytes());
+    CHECK((word_at(0x8f990c) >> 5 & 0xffff) == cw && (word_at(0x8f9918) >> 5 & 0xffff) == ch && word_at(0x8f9940) == word_at(0x8f990c) && word_at(0x8f994c) == word_at(0x8f9918), "swapchain");
+    CHECK(runtime_output_res(&w, &h) && w == cw && h == ch, "capacity %ux%u", w, h);
+    const int want = 1 << OUTPUT_MODE_OFF | 1 << OUTPUT_MODE_METALFX | 1 << OUTPUT_MODE_720P | 1 << OUTPUT_MODE_720P_METALFX | 1 << OUTPUT_MODE_NATIVE_4K |
+                     1 << OUTPUT_MODE_4K_TO_5K_METALFX | (five_k ? 1 << OUTPUT_MODE_NATIVE_5K : 0);
+    CHECK(runtime_output_modes() == want, "modes %#x, not %#x", runtime_output_modes(), want);   /* no second row for the game's own 2560x1440 */
+    CHECK(runtime_output_native(OUTPUT_MODE_OFF, &w, &h) && w == 2560 && h == 1440 && runtime_output_mode() == OUTPUT_MODE_OFF, "the game's own size");
+
+    /* the docked branch calls the window's viewport setter through these pointers */
+    put64(0x1e90a10, (uintptr_t)m.base + 0x1f21630); put64(0x1f21630, (uintptr_t)window_size);
+    put(0xb53c34, 0x29001003 /* stp w3, w4, [x0] */); put(0xb53c38, 0xd65f03c0 /* ret */);
+    present();   /* no graphics yet, the static not initialised */
+    CHECK(u64_at(0x1f314f0) == 0, "the static was written before the game initialised it");
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_720P), "a saved pick before the graphics exist");
+    present();
+    memset(gfx, 0, sizeof gfx); gfx[0x11be] = 1; gfx[0x11bd] = 0xff;
+    put64(0x1f31520, (uintptr_t)gfx); put64(0x1f25f40, (uintptr_t)task); put64(0x1f314f0, pack(2560, 1440)); m.base[0x1f314f8] = 1;
+    present(); CHECK(gfx[0x11bd] == 0xff, "handheld mode was asked to change");
+    gfx[0x11be] = 0; gfx[0x11bd] = 2; present(); CHECK(gfx[0x11bd] == 2, "the game's own request was replaced");
+    gfx[0x11bd] = 0xff; present(); CHECK(gfx[0x11bd] == 0, "the early pick was not applied once docked");
+    game_applies_mode(); expect_drawn(1280, 720, "the early pick");
+    pick(OUTPUT_MODE_OFF, 2560, 1440, "the game's own");
+    pick(OUTPUT_MODE_METALFX, 2560, 1440, "the game's own + MetalFX"); CHECK(mfx_output_flag, "MetalFX off");
+    pick(OUTPUT_MODE_NATIVE_4K, 3840, 2160, "4K"); CHECK(!mfx_output_flag && !mfx_target_flag, "MetalFX on at 4K");
+    pick(OUTPUT_MODE_4K_TO_5K_METALFX, 3840, 2160, "4K to 5K"); CHECK(mfx_target_flag, "no 5K target");
+    if (five_k) pick(OUTPUT_MODE_NATIVE_5K, 5120, 2880, "5K"); else CHECK(!runtime_output_mode_set(OUTPUT_MODE_NATIVE_5K), "5K without its heaps");
+    CHECK(runtime_output_canvas_set(1600, 900) && runtime_output_mode() == -1 && !mfx_target_flag, "the window's 1600x900");
+    present(); game_applies_mode(); expect_drawn(1600, 900, "the window's size");
+    CHECK(!runtime_output_canvas_set(cw + 16, ch) && !runtime_output_canvas_set(320, 180), "a canvas outside 640x360..%ux%u", cw, ch);
+    pick(OUTPUT_MODE_OFF, 2560, 1440, "the game's own again");
+}
+static float page_float(unsigned off) { float v; memcpy(&v, m.base + DATA_PAGE + off, 4); return v; }
+
+int main(int argc, char **argv) {
+    const char *mode = argc > 1 ? argv[1] : "patch";
+    uint8_t *image = mmap(NULL, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (image == MAP_FAILED) { perror("mmap"); return 4; }
+    m = (Module){.name = "main", .base = image, .size = SIZE, .file_size = FILE_SIZE, .text_end = TEXT_END, .ro_off = RO_OFF,
+                 .data_off = DATA_OFF, .patch_off = PATCH_OFF, .key_off = KEY_OFF};
+    for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) put(SITES[i].off, SITES[i].word);
+    if (!strcmp(mode, "mismatch")) put(strtoul(argv[2], NULL, 16), 0x12345678);
+    if (!strcmp(mode, "tail-in-use")) m.base[BLOCK + strtoul(argv[2], NULL, 10)] = 1;
+    runtime_game_patches(&m);
+    unsigned changed = 0;
+    for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) if (word_at(SITES[i].off) != SITES[i].word) { changed++; printf("changed main+%#x\n", SITES[i].off); }
+    if (!strcmp(mode, "patch")) {
+        CHECK(changed == 14 + 9 + 13, "%u words changed", changed);
+        CHECK(near_to(page_float(0), 0.5f), "the first frames' ratio is %g", page_float(0));
+        const float ratios[] = {0.5f, 0.23f, 0.3f, 0.6f, 1.0f, 1.7f};
+        for (unsigned i = 0; i < sizeof ratios / sizeof *ratios; i++) { runtime_frame_step_pin(ratios[i] / 30 * 1000); run_all(roundf(ratios[i] / 30 * 1e6f) / 1e6f * 30); }
+        runtime_frame_step_pin(0);
+        /* the mean of the last five presents; a 40 ms hitch counts, 200 ms is cut to 1/15 s, a 0.3 s gap starts again */
+        uint64_t now = 1000000000; runtime_frame_step_update(now);
+        for (int i = 0; i < 12; i++) runtime_frame_step_update(now += i & 1 ? 6000000 : 10000000);
+        CHECK(fabsf(page_float(4) - 0.0076f) < 1e-6f || fabsf(page_float(4) - 0.0084f) < 1e-6f, "mean step %g", page_float(4));
+        for (int i = 0; i < 5; i++) runtime_frame_step_update(now += 200000000);
+        CHECK(fabsf(page_float(4) - 1.0f / 15) < 1e-6f, "hitch %g", page_float(4));
+        runtime_frame_step_update(now += 300000000); runtime_frame_step_update(now += 8000000);
+        CHECK(fabsf(page_float(4) - 0.008f) < 1e-6f, "after a gap %g", page_float(4));
+        check_canvas(0);   /* last: it presents frames */
+        check_aspect();
+    } else if (!strcmp(mode, "5k")) check_canvas(1);
+    else printf("%u words changed\n", changed);
+    printf("%u failures; %s\n", failures, mode);
+    return failures != 0;
+}

@@ -51,7 +51,7 @@ def venv():
     py = ORI / '.venv/bin/python'
     if not py.exists():
         say('1/4 code: installing the Python packages the scripts need (once)')
-        subprocess.run([sys.executable, '-m', 'venv', ORI / '.venv'], check=True)
+        subprocess.run([sys.executable, '-m', 'venv', '--clear', ORI / '.venv'], check=True)
         subprocess.run([py, '-m', 'pip', 'install', '-q', '-r', ORI / 'requirements.txt'], check=True)
     return py
 

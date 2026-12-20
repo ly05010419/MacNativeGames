@@ -61,7 +61,11 @@ def main():
     files = []
     with tempfile.TemporaryDirectory() as tmp:
         image = Path(tmp) / 'mii-model.romfs'
-        nca_romfs(nca, keys, image)
+        try:
+            nca_romfs(nca, keys, image)
+        except ValueError as error:   # keys older than the firmware: "Missing key_area_key_application_14" (report 541)
+            raise SystemExit(f'the console\'s Mii parts cannot be read from this firmware: {error}. The prod.keys are older '
+                             'than the firmware: use the two from the same console version')
         entries = index_romfs(image)
         names = {e['path'] for e in entries}
         missing = [n for n in EXPECTED if n not in names]

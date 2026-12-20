@@ -639,9 +639,7 @@ def package_app(work, tree, out, game_data_mode='app', game_data_folder=None, sh
     prepared = shader_bundle(tree, shader_record, mode) if shader_record else None
     piped = pipeline_bundle(tree, pipelines, suffix) if pipelines else None
     took('shader data and pipeline bundles')
-    temporary = out.with_name('.' + out.name + '.ready')
-    if temporary.exists():
-        raise ValueError('unfinished App staging directory exists; left untouched: ' + str(temporary))
+    temporary = build_helpers().new_app_staging(out)
     mac = temporary / 'Contents/MacOS'
     res = temporary / 'Contents/Resources'
     data = res / 'totk'
@@ -759,7 +757,7 @@ def seed_context_matches(tree, metadata):
     return False
 
 
-def update_blocker(work, mode='full', remake=False):
+def update_blocker(work, mode='full', remake=False, app=None):
     work = Path(work)
     tree = work / 'fefw'
     seed, libraries, _ = shader_dirs(tree, 'title' if mode == 'title' else 'full')
@@ -768,6 +766,10 @@ def update_blocker(work, mode='full', remake=False):
     for needed in (*shaders, tree / 'extracted/fefw/romfs/index.json', tree / 'rewritten/fefw'):
         if not needed.exists():
             return f'{needed} is missing: run the full build once with this work folder'
+    if app:   # the app's own game data stands in for a work folder's that is gone
+        why = build_helpers().image_blocker(tree, 'fefw', app)
+        if why:
+            return why
     if mode != 'title' and not remake:
         try:
             metadata = json.loads(manifest.read_text())
@@ -792,7 +794,7 @@ def update_runtime(app, work=None, remake=False, shared=None):
     mode = shader_mode(app)
     if mode == 'none':
         mode = 'full'
-    blocker = update_blocker(work, mode, remake=remake)
+    blocker = update_blocker(work, mode, remake=remake, app=app)
     if blocker:
         raise ValueError(blocker)
     if remake and mode != 'title':
@@ -804,6 +806,7 @@ def update_runtime(app, work=None, remake=False, shared=None):
             told = True
         time.sleep(5)
     start = time.monotonic()
+    build_helpers().restore_image(tree, 'fefw', app)
     sync_tree(GAME, tree)
     logs = work / 'logs'
     logs.mkdir(exist_ok=True)
@@ -953,7 +956,7 @@ def build(args, source):
 
     py = work / 'venv/bin/python'
     if not py.exists():
-        run([sys.executable, '-m', 'venv', work / 'venv'], 'python-environment', work)
+        run([sys.executable, '-m', 'venv', '--clear', work / 'venv'], 'python-environment', work)
     dependencies = subprocess.run([py, '-c', 'import cryptography,lz4.block,capstone,zbic'], capture_output=True)
     if dependencies.returncode:
         run([py, '-m', 'pip', 'install', '-r', GAME / 'requirements.txt'], 'python-dependencies', work)

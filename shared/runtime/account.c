@@ -481,7 +481,7 @@ static uint32_t show_user_selector_default(Uid *out){return show_user_selector(o
 static uint32_t cp77_user_count(int *out){if(!out)return 0x7c67;initialize();lock_acquire();*out=usersCount?usersCount:1;lock_release();return 0;}
 static uint32_t cp77_list_all_users(int *count,Uid *out,int capacity){if(!count||capacity<0||(capacity>0&&!out))return 0x7c67;initialize();lock_acquire();*count=0;if(capacity>0){out[0]=local;*count=1;}lock_release();return 0;}
 #endif
-#if defined(GAME_BOTW) || defined(GAME_MK8DX)
+#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_MK8DX)
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md) opens the preselected user with the aborting variant and lists the users.
    A launched game plays as the one preselected user, so the list answers with that one, however many users the Mac has.
    SDK 4.4 (Mario Kart 8 Deluxe, games/mk8dx) does the same, and opens a listed user by its id (OpenUser): only the user
@@ -652,7 +652,7 @@ void *runtime_account_override(const char *name){
  {"_ZN2nn7account37AsyncNetworkServiceLicenseInfoContext28GetNetworkServiceLicenseKindEv",license_kind},
  {"_ZN2nn7account29LoadCachedNintendoAccountInfoEPNS0_25CachedNintendoAccountInfoERKNS0_10UserHandleEPvm",no_nintendo_account},
  {"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE",no_nintendo_account},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}
-#if defined(GAME_BOTW) || defined(GAME_MK8DX)
+#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_MK8DX)
  ,{"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected},{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",list_users}
  ,{"_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi",pop_open_users}
 #endif

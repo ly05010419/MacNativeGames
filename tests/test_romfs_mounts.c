@@ -49,6 +49,20 @@ int main(void) {
     expect(romfs_mounts_add(&m, "onemore") == -1, "no room past the table");
     expect(romfs_mounts_add(&m, "porter") == 0, "a mounted name is still there when the table is full");
 
+    /* A name that shows one folder only: Breath of the Wild NS2's own program holds nothing but .nrr, and its data is the
+       Switch 1 program's, mounted under another name (game_version.h GAME_ROMFS_OWN_FOLDER). */
+    memset(&m, 0, sizeof m);
+    expect(romfs_mounts_add_folder(&m, "content", ".nrr") == 1, "a name that shows one folder is added");
+    expect(romfs_mounts_add(&m, "conorig") == 1, "a name that shows the whole RomFS beside it");
+    expect(same(romfs_mounts_relative(&m, "content:/.nrr/All.nrr"), ".nrr/All.nrr"), "a path in the folder");
+    expect(same(romfs_mounts_relative(&m, "content:/.nrr"), ".nrr"), "the folder itself");
+    expect(romfs_mounts_relative(&m, "content:/System/Version.txt") == NULL, "a path outside the folder is not there");
+    expect(romfs_mounts_relative(&m, "content:/.nrrx/a") == NULL, "a folder whose name only starts the same is not there");
+    expect(romfs_mounts_owns(&m, "content:/System/Version.txt"), "a path outside the folder is still that mount's");
+    expect(same(romfs_mounts_relative(&m, "conorig:/System/Version.txt"), "System/Version.txt"), "the other name shows everything");
+    expect(romfs_mounts_remove(&m, "content") == 1 && romfs_mounts_add(&m, "content") == 1, "mounted again as the whole RomFS");
+    expect(same(romfs_mounts_relative(&m, "content:/System/Version.txt"), "System/Version.txt"), "the folder went with the old mount");
+
     printf("%d RomFS mount cases\n", cases);
     return failures != 0;
 }

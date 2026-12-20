@@ -90,6 +90,8 @@ class FefwLauncherAndPackagingTests(unittest.TestCase):
             npdm[aci0_off:aci0_off + 4] = b'ACI0'
             npdm[aci0_off + 0x10:aci0_off + 0x18] = FEFW_TITLE_INT.to_bytes(8, 'little')
             (exefs / 'main.npdm').write_bytes(bytes(npdm))
+            (exefs.parent / 'romfs').mkdir()
+            (exefs.parent / 'romfs/file.bin').write_bytes(b'x')
             dump_items = classify.classify([dump])
             self.assertEqual([(i.role, i.game, i.title) for i in dump_items], [('ns2_dump', 'fefw', repo.FEFW_TITLE)])
 

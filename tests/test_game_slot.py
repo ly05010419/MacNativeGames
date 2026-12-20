@@ -94,6 +94,7 @@ class GameProcesses(unittest.TestCase):
                   '/w/build/totk-native.base', '/A/Tears of the Kingdom.app/Contents/MacOS/TOTK',
                   '/A/Tears of the Kingdom NS2.app/Contents/MacOS/TOTK2',
                   '/A/Breath of the Wild.app/Contents/MacOS/BotW',
+                  '/A/Breath of the Wild NS2.app/Contents/MacOS/BotW2',
                   '/A/Pokémon Pokopia.app/Contents/MacOS/Pokopia', '/A/Donkey Kong Bananza.app/Contents/MacOS/Bananza')
     OTHER_PATHS = ('/tmp/OcarinaOfTime', '/A/X.app/Contents/MacOS/OcarinaOfTimeHelper', '/usr/bin/python3', '')
 
@@ -289,6 +290,18 @@ class AgentGameWatch(unittest.TestCase):
             self.assertIn('#include "input_file.h"', source, game)
             reader = (ROOT / f'games/{game}/runtime/input_file.h').read_text(encoding='utf-8')
             self.assertIn('runtime_slot_activity(0);', reader, game)
+
+    def test_a_packaging_step_has_no_session_limit(self):
+        """Reports 447-450 (2026-12-17): Ocarina of Time's translation (owner build, 1200 s expected) was closed by the
+        runtime after 21 minutes, 17,760 of 42,848 shaders done. A test game keeps both limits."""
+        for game in ('totk', 'oot', 'fefw'):
+            slot = load_slot(game)
+            with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, environment(home), clear=True):
+                step = slot.GameSlot(owner='build', purpose='translation', expect_seconds=1200).env({})
+                self.assertEqual((step['TOTK_AGENT_LIMIT_S'], step['TOTK_AGENT_IDLE_S']), ('0', '0'), game)
+                test = slot.GameSlot(owner='claude', purpose='a test', expect_seconds=1200).env({})
+                self.assertNotIn('TOTK_AGENT_LIMIT_S', test, game)
+                self.assertNotIn('TOTK_AGENT_IDLE_S', test, game)
 
     def test_agent_games_close_themselves(self):
         compiler = shutil.which('clang')

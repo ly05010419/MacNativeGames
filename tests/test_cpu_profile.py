@@ -118,8 +118,8 @@ class CpuProfile(unittest.TestCase):
             if exact > 0.25 and self.quiet():
                 self.assertGreater(sampled / exact, 0.75, f'{name}\n{self.out}')
                 self.assertLess(sampled / exact, 1.3, f'{name}\n{self.out}')
+                self.assertGreaterEqual(functions[0][0], 80, self.out)   # else its waits for a core count as the sleep's
             self.assertEqual(functions[0][1], 'cpu-profile-probe`half_here', self.out)
-            self.assertGreaterEqual(functions[0][0], 80, self.out)
 
     def test_a_blocked_thread_is_never_sampled(self):
         self.assertEqual(self.samples.get('probe-blocked'), 0, self.stacks_text[:2000])

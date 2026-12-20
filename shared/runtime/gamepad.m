@@ -4378,6 +4378,9 @@ static void refresh_gamepads(void) {
     int32_t nativeLx = 0, nativeLy = 0, nativeRx = 0, nativeRy = 0;
     uint64_t rawAt = 0, rawRightAt = 0;
     int capture = captureDown;
+#ifdef GAMEPAD_GAME_TOUCHPAD
+    GamepadTouchpad touchpad = {0};
+#endif
     for (GCController *controller in GCController.controllers) {
         GCExtendedGamepad *pad = controller.extendedGamepad;
         if (!pad) continue;
@@ -4386,6 +4389,9 @@ static void refresh_gamepads(void) {
         float rx = pad.rightThumbstick.xAxis.value, ry = pad.rightThumbstick.yAxis.value;
         const float axes[] = {lx, ly, rx, ry};
         gamepad_game_pad_input(controller, padPhysical, axes, atomic_load(&controllerType));
+#ifdef GAMEPAD_GAME_TOUCHPAD
+        gamepad_game_touchpad_sample(&touchpad, pad);
+#endif
         next.connected = 1;
         physical |= padPhysical;
         if (!capture && pad.buttons[GCInputButtonShare].isPressed) capture = 1;   /* the capture button (see runtime_capture_set_hook) */
@@ -4426,6 +4432,28 @@ static RuntimeGamepadState pad_state(const PadSample *s) {
     if (s->leftAt && now - s->leftAt <= 250000000ULL) {
         out.lx = stronger_axis(out.lx, s->lx); out.ly = stronger_axis(out.ly, s->ly);
 #else
+#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+    // Merge before tap/toggle mapping. Keep the calibrated radial dead zone from the BLE report.
+    Switch2ProInput pro;
+    static int homeDown;
+    if (switch2_pro_read(&pro)) {
+        next.connected = 1;
+        physical |= pro.buttons;
+        capture |= pro.capture;
+        next.lx = stronger_axis(next.lx, pro.axes[0]);
+        next.ly = stronger_axis(next.ly, pro.axes[1]);
+        next.rx = stronger_axis(next.rx, pro.axes[2]);
+        next.ry = stronger_axis(next.ry, pro.axes[3]);
+        const float axes[] = {pro.axes[0]/32767.f, pro.axes[1]/32767.f, pro.axes[2]/32767.f, pro.axes[3]/32767.f};
+        gamepad_game_hid_input(pro.buttons, axes);
+        if (pro.home && !homeDown) {
+            pthread_mutex_lock(&gamepadLock);
+            if (settingsShortcutEnabled) settingsShortcutPending = 1;
+            pthread_mutex_unlock(&gamepadLock);
+        }
+        homeDown = pro.home;
+    } else homeDown = 0;
+#endif
     if (hidPad.present) {
         const float axes[] = {hidPad.lx / 32767.f, hidPad.ly / 32767.f, hidPad.rx / 32767.f, hidPad.ry / 32767.f};
         gamepad_game_hid_input(hidPad.buttons, axes);
@@ -4866,6 +4894,9 @@ static void refresh_gamepads(void) {
 #else
     textEdges |= (physical & CONTROLLER_OWN_BUTTONS) & ~textPad.buttons;
     textPad = next; textPad.buttons = physical & CONTROLLER_OWN_BUTTONS;
+#ifdef GAMEPAD_GAME_TOUCHPAD
+    gamepad_game_touchpad_update(touchpad);
+#endif
     pressedEdges |= next.buttons & ~gamepadState.buttons;
     int changed = next.buttons != gamepadState.buttons || next.lx != gamepadState.lx || next.ly != gamepadState.ly ||
                   next.rx != gamepadState.rx || next.ry != gamepadState.ry;
@@ -6080,6 +6111,9 @@ void runtime_gamepad_clear_player(int player) {     /* -1: focus loss or shared 
     settingsShortcutDown = settingsShortcutPending = 0;
     captureDown = captureSeen = 0;   /* a button held at focus loss must not shoot on the way back */
     screenshotHold = (ControllerHold){0};   /* nor finish a screenshot hold */
+#ifdef GAMEPAD_GAME_TOUCHPAD
+    gamepad_game_touchpad_clear();   /* focus or UI capture changed, the device is still attached */
+#endif
     mouse_reset_locked();
 #endif
     pthread_mutex_unlock(&gamepadLock);

@@ -184,7 +184,7 @@ def step_environment(work, python, logs):
     venv = work / 'venv'
     if not (venv / 'bin/python').exists():
         say('1. Python environment for the build tools')
-        run([python, '-m', 'venv', venv], logs / 'venv.log')
+        run([python, '-m', 'venv', '--clear', venv], logs / 'venv.log')
     run([venv / 'bin/python', '-m', 'pip', 'install', '-q', '-r', GAME_DIR / 'requirements.txt'], logs / 'pip.log')
     probe = subprocess.run([venv / 'bin/python', '-c', 'import compression.zstd'], capture_output=True)
     if probe.returncode:
@@ -636,7 +636,7 @@ def main(argv):
     step_dlc(work, py, a.dlc and a.dlc.expanduser().resolve(), keys, logs)
     say(f'7. app: assembling {out}')
     step_app(work, out, logs)
-    run([LSREGISTER, '-f', out], logs / 'register-app.log')
+    subprocess.run([LSREGISTER, '-f', out], check=False)   # the app is built either way (build_app.register_app)
     say('7. app: macOS checks the app once (seconds when this app folder was checked before, a few minutes for a new one)')
     r = subprocess.run([out / f'Contents/MacOS/{EXECUTABLE}', '--check'], capture_output=True, text=True, timeout=1800)
     if r.returncode:
