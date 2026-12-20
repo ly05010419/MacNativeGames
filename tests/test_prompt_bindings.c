@@ -27,6 +27,14 @@ int main(void) {
     assert(!prompt_resolve(&b, 0xe048, &icon));
     b.device = PROMPT_XBOX;
     assert(prompt_resolve(&b, 0xe040, &icon) && icon.input[0] == 1); /* Physical east: Xbox B. */
+    /* The same directional actions drive keyboard labels and stick arrows. */
+    const unsigned stick[] = {PROMPT_DOWN, PROMPT_UP, PROMPT_LEFT | PROMPT_RIGHT, 0,
+                              PROMPT_RIGHT, PROMPT_LEFT, PROMPT_UP | PROMPT_DOWN, PROMPT_ALL};
+    for (unsigned cp = 0xe050; cp <= 0xe05f; cp++) {
+        assert(prompt_resolve(&b, cp, &icon) && icon.count == 1);
+        assert(icon.input[0] == 4 + (int)(cp & 1) && icon.stick_directions == stick[(cp - 0xe050) / 2]);
+    }
+    assert(prompt_resolve(&b, 0xe068, &icon) && icon.input[0] == 5 && icon.stick_directions == PROMPT_ALL);
     b.device = PROMPT_PLAYSTATION;
     assert(prompt_resolve(&b, 0xe040, &icon) && icon.input[0] == 1); /* Physical east: Circle. */
     b.controller[0] = 1u << KEYMAP_A;

@@ -341,12 +341,12 @@ void hitch_overlay_publish(uint64_t now_ns) {
     for (unsigned i = 0; i < g_hitch_kept; i++) { hitch_text(t, sizeof t, &g_hitch[i]); hud_publish(HUD_HITCH0 + (int)i, t, fresh && i == 0); }
     pthread_mutex_unlock(&g_hitch_mu);
 }
-void miss_overlay_text(char *out, size_t n, uint64_t draw_none, uint64_t draw_refused, uint64_t app_list, uint64_t device_list) {
-    char a[16], b[16], c[16], d[16];
-    snprintf(out, n, TOTK_UI("存档没命中 绘制时 没存过 %s · 不认 %s · 预热 App 清单 %s · 本机清单 %s",
-                             "Archive misses: draw not archived %s · refused %s · App lists %s · device list %s"),
+void miss_overlay_text(char *out, size_t n, uint64_t draw_none, uint64_t draw_refused, uint64_t app_list, uint64_t device_list, uint64_t ahead) {
+    char a[16], b[16], c[16], d[16], e[16];
+    snprintf(out, n, TOTK_UI("存档没命中 绘制时 没存过 %s · 不认 %s · 预热 App 清单 %s · 本机清单 %s · 后台预编 %s",
+                             "Archive misses: draw not archived %s · refused %s · App lists %s · device list %s · built ahead %s"),
              count_word(a, sizeof a, (int64_t)draw_none), count_word(b, sizeof b, (int64_t)draw_refused),
-             count_word(c, sizeof c, (int64_t)app_list), count_word(d, sizeof d, (int64_t)device_list));
+             count_word(c, sizeof c, (int64_t)app_list), count_word(d, sizeof d, (int64_t)device_list), count_word(e, sizeof e, (int64_t)ahead));
 }
 void misc_overlay_text(char *out, size_t n, uint64_t unlisted, int64_t fill_failed) {
     char a[16], b[16];

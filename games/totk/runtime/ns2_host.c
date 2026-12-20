@@ -107,6 +107,20 @@ static Result ec_request(void *self, void *resp, const void *uid, int method, co
 static Result ec_size(void *self, size_t *n) { (void)self; if (n) *n = 0; return RES_FAIL; }
 static Result ec_get(void *self, void *buf, size_t n) { (void)self; (void)buf; (void)n; return RES_FAIL; }
 static Result ec_show_product(uint64_t ns_uid, const void *user) { (void)ns_uid; (void)user; fprintf(stderr, "[ns2] eShop product page: not available offline\n"); return RES_FAIL; }
+/* ---------- gs: the graphics frame length ----------
+   nn::oe::SetGraphicsTargetFrameRate(fps) hands the system a frame length mode (sdk 20.5: 3 above 119 fps, 2 above 59,
+   else 1; SetGraphicsTargetFrameRateAuto 0) through nn::gs::sdk::SetGraphicsFrameLengthMode, which sends it to the gs
+   service on the session nn::gsv::GetUserSession returns. The host has no gs service and that session is null: Tears of
+   the Kingdom NS2 stopped in SdkMutexType::Lock(nullptr) when it asked for 60 fps at start (2026-12-10). Replacing the gs
+   call covers every nn::oe wrapper. The host's presenter keeps its own clock and the game's NVN swap interval; the mode
+   is recorded and logged. A mode the SDK has no value for stops the game, as the SDK aborts. */
+static atomic_uint gs_frame_mode;   /* mode + 1; 0 = not set */
+static void gs_frame_length(unsigned mode) {
+    static const char *const rate[4] = {"set by the system", "under 60 fps", "60 to 119 fps", "120 fps or more"};
+    if (mode >= 4) { fprintf(stderr, "[ns2] gs::SetGraphicsFrameLengthMode(%u): not a mode\n", mode); runtime_fail("graphics frame length mode out of range"); }
+    if (atomic_exchange(&gs_frame_mode, mode + 1) != mode + 1)
+        fprintf(stderr, "[ns2] gs::SetGraphicsFrameLengthMode(%u): the game targets %s; the host's presenter keeps the NVN swap interval\n", mode, rate[mode]);
+}
 static void aoc_lost(const int *idx, int n) { (void)idx; fprintf(stderr, "[ns2] aoc::ShowAddOnContentLostError (%d entries): the error applet is not shown\n", n); }
 #ifndef GAME_DKB   /* Bananza's add-on content is mounted by aoc_romfs.c */
 /* Add-on content is not packed for this Switch 2 game (docs/ns2-port.md, open): no volume to mount. */
@@ -139,6 +153,8 @@ static Result zero_out32(uint32_t *out) { if (out) *out = 0; return RES_OK; }
 static Result jcms_state(uint8_t *out, const void *h) { (void)h; if (out) memset(out, 0, 32); return RES_OK; }
 static Result album_fail(void) { return 0x1u; }
 static void app_error(const void *arg) { (void)arg; fprintf(stderr, "[ns2] err::ShowApplicationError: the error applet is not shown\n"); }
+/* The SDK shows this one through nn::applet::CreateLibraryApplet, which the host does not serve. */
+static void aoc_upgrade_error(void) { fprintf(stderr, "[ns2] err::ShowUnacceptableAddOnContentForUpgradeVersionError: the game reported add-on content it cannot use; the error applet is not shown\n"); }
 static Result stpl_nickname(char *out) { if (out) *out = 0; return RES_OK; }
 static Result stpl_open_session(uint8_t *info, const void *cfg) { (void)cfg; if (info) memset(info, 0, 0x40); return RES_OK; }
 
@@ -200,6 +216,8 @@ void *runtime_ns2_override(const char *name) {
         {"_ZN2nn2vi8FinalizeEv", no_op}, {"_ZN2nn2vi12CloseDisplayEPNS0_7DisplayE", no_op}, {"_ZN2nn2vi12DestroyLayerEPNS0_5LayerE", no_op},
         {"_ZN2nn5album10InitializeEv", ok_result}, {"_ZN2nn5album8FinalizeEv", no_op}, {"_ZN2nn5album14SaveScreenshotEPKvmNS0_9ImageSizeENS0_17AlbumReportOptionE", album_fail},
         {"_ZN2nn3err20ShowApplicationErrorERKNS0_19ApplicationErrorArgE", app_error},
+        {"_ZN2nn3err50ShowUnacceptableAddOnContentForUpgradeVersionErrorEv", aoc_upgrade_error},
+        {"_ZN2nn2gs3sdk26SetGraphicsFrameLengthModeENS1_23GraphicsFrameLengthModeE", gs_frame_length},
         {"_ZN2nn10streamplay12CloseSessionEv", ok_result}, {"_ZN2nn10streamplay14StartStreamingEv", ok_result},
         {"_ZN2nn10streamplay24CreateIndividualDisplaysEi", ok_result}, {"_ZN2nn10streamplay21GetNativeWindowHandleENS0_7GuestIdE", zero_word},
         {"_ZN2nn10streamplay21WriteGuestAudioStreamENS0_7GuestIdEPKvi", ok_result},

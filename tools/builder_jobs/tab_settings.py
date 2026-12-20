@@ -28,16 +28,25 @@ PICTURE = {'0': '1080p', '1': t('1080p + MetalFX upscaling', '1080p + MetalFX �
            '3': t('2K + MetalFX upscaling (4K screens)', '2K + MetalFX 放大（4K 屏）'), '4': '720p',
            '5': t('Native 4K (3840×2160)', '原生 4K（3840×2160）'), '6': t('Native 5K (5120×2880)', '原生 5K（5120×2880）'),
            '7': '4K + MetalFX 8K', '8': t('Native 6K', '原生 6K'), '9': t('720p + MetalFX upscaling', '720p + MetalFX 放大')}
+# The Nintendo Switch 2 Edition's picture (runtime/tk2_canvas.h tk2_mode_size): 0 and 1 keep the size the game sets itself
+# (not 1080p), 2 is 2560x1440; its own texts where 1.4.3's name sizes it does not have.
+PICTURE_BY_GAME = {'tk2': {'0': t("The game's own size", '游戏自己的大小'),
+                           '1': t("The game's own size + MetalFX upscaling", '游戏自己的大小 + MetalFX 放大'),
+                           '2': t('Native 2K (2560×1440)', '原生 2K（2560×1440）')}}
+OPTIONS_BY_GAME = {'tk2': {'picture': (OPTIONS['picture'][0],
+                                       t("The game starts at its own size without MetalFX; MetalFX upscales it; Native 2K renders 2560×1440.",
+                                         '游戏默认用自己的大小，不用 MetalFX；MetalFX：放大；原生 2K：直接渲染 2560×1440。'))}}
+CHOICES_BY_GAME = {'tk2': {'metalfx': 'MetalFX'}}
 INTERP = {'1': '30+30', '2': '40+40', '3': '50+50', '4': t('Uncapped', '不限帧'), '5': '60+60'}
 ASPECTS = (('16:9', 16 / 9), ('16:10', 16 / 10), ('21:9', 21 / 9), ('32:9', 32 / 9))
 
 
-def word_label(option, word):
+def word_label(option, word, game=''):
     """A panel word by name; the word itself when it is none the panel offers."""
     if word is None:
         return t("the game's own", '游戏原样')
     if option == 'picture':
-        return PICTURE.get(word, word)
+        return PICTURE_BY_GAME.get(game, {}).get(word) or PICTURE.get(word, word)
     if option == 'interpolation':
         if word == 'off':
             return OFF
@@ -56,16 +65,16 @@ def word_label(option, word):
     return word
 
 
-def choice_label(option, choice):
+def choice_label(option, choice, game=''):
     if choice == 'auto':
-        return t('Game default: ', '游戏默认：') + word_label(option, start_options.DEFAULTS.get(option))
+        return t('Game default: ', '游戏默认：') + word_label(option, start_options.DEFAULTS.get(option), game)
     if choice.startswith(start_options.PANEL_CHOICE):
-        return word_label(option, choice[len(start_options.PANEL_CHOICE):])
-    return CHOICES.get(choice, choice)
+        return word_label(option, choice[len(start_options.PANEL_CHOICE):], game)
+    return CHOICES_BY_GAME.get(game, {}).get(choice) or CHOICES.get(choice, choice)
 REASONS = {'no_game_file': t('No app chosen.', '没有选 App。'),
            'no_app': t('No built app here: build it first.', '这里没有打好的 App：先打包。'),
-           'unknown_version': t('These settings are for Tears of the Kingdom 1.4.3 and Breath of the Wild 1.9.0.',
-                                '这些设置只对王国之泪 1.4.3 和旷野之息 1.9.0 有效。'),
+           'unknown_version': t('These settings are for Tears of the Kingdom 1.4.3 (and its Nintendo Switch 2 Edition) and Breath of the Wild 1.9.0.',
+                                '这些设置只对王国之泪 1.4.3（和它的 Nintendo Switch 2 Edition）和旷野之息 1.9.0 有效。'),
            'running': t('The game is running: close it first (or use its settings panel, key 1).',
                         '游戏开着：先关掉游戏（或在游戏里按 1 打开设置面板改）。'),
            'open_failed': t('The game could not be started.', '游戏没能启动。')}
@@ -90,10 +99,16 @@ def choices(option, state):
     return option.choices + ((chosen,) if chosen not in option.choices else ())
 
 
+def option_text(option, game):
+    """(label, description) of an option, the game's own when it has them."""
+    return OPTIONS_BY_GAME.get(game, {}).get(option) or OPTIONS[option]
+
+
 def view(state):
     return {'name': state.name, 'version': state.version_label, 'reason': REASONS.get(state.reason, state.reason),
-            'options': [{'id': o.id, 'label': OPTIONS[o.id][0], 'description': OPTIONS[o.id][1], 'where': WHERE[o.how],
-                         'choices': [{'id': c, 'label': choice_label(o.id, c)} for c in choices(o, state)],
+            'options': [{'id': o.id, 'label': option_text(o.id, state.game)[0], 'description': option_text(o.id, state.game)[1],
+                         'where': WHERE[o.how],
+                         'choices': [{'id': c, 'label': choice_label(o.id, c, state.game)} for c in choices(o, state)],
                          'chosen': state.choices.get(o.id, 'auto')} for o in state.options],
             'notes': [note(n) for n in state.notes]}
 

@@ -36,14 +36,21 @@ __attribute__((unused)) static NSArray<NSString *> *totk_rt_siblings(NSString *d
     return out;
 }
 
-/* For `dir` (a folder named rt-...): each of pipelines/ and pso_collected.tsv it lacks is moved (renamed, the same volume)
-   from the sibling rt-* folder whose copy changed last. Returns the paths moved from; nothing for another folder name. */
+/* The archive folders a cache folder holds: the pipeline archive, and Ocarina of Time's Metal 4 one (nvn_pso4.h). Each is
+   good across chains: its identity is the OS, the GPU and the key format (par_same_identity, par4_open_identity), and
+   Metal takes a pipeline from it only with the very functions it was made from. */
+static NSArray<NSString *> *totk_rt_archive_folders(void) { return @[@"pipelines", @"pipelines-mtl4"]; }
+
+/* For `dir` (a folder named rt-...): each archive folder (totk_rt_archive_folders) and pso_collected.tsv it lacks is moved
+   (renamed, the same volume) from the sibling rt-* folder whose copy changed last. Returns the paths moved from; nothing
+   for another folder name. Until 2026-12-13 pipelines-mtl4 stayed behind: Ocarina of Time's folder of 11-25 began an
+   empty one beside the old folders' 3.4 GB and 3.7 GB. */
 static NSArray<NSString *> *totk_rt_carry_over(NSString *dir) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<NSString *> *moved = [NSMutableArray array];
     NSString *own = dir.lastPathComponent, *parent = dir.stringByDeletingLastPathComponent;
     if (![own hasPrefix:@"rt-"]) return moved;
-    for (NSString *item in @[@"pipelines", @"pso_collected.tsv"]) {
+    for (NSString *item in [totk_rt_archive_folders() arrayByAddingObject:@"pso_collected.tsv"]) {
         NSString *target = [dir stringByAppendingPathComponent:item];
         if ([fm fileExistsAtPath:target]) continue;
         NSString *best = nil; NSDate *latest = nil;
@@ -56,4 +63,34 @@ static NSArray<NSString *> *totk_rt_carry_over(NSString *dir) {
         if (best && rename(best.fileSystemRepresentation, target.fileSystemRepresentation) == 0) [moved addObject:best];
     }
     return moved;
+}
+
+/* For `dir` (a folder named rt-...), after totk_rt_carry_over: the archive folders of the sibling rt-* folders older than
+   dir's own are removed. Nothing reads another folder's archive (totk_rt_siblings is for variant indexes) and none is
+   carried while dir has its own, so they only grew: on 2026-12-13 two old Ocarina of Time folders kept 7.1 GB of Metal 4
+   archives (25,114 and 25,110 keys) beside a current one of 8 MB. One changed after dir's own stays: another copy of the
+   game wrote it last and reads it at its next start. Returns the folders removed; adds their files' bytes to *bytes. */
+__attribute__((unused)) static NSArray<NSString *> *totk_rt_drop_stale_archives(NSString *dir, uint64_t *bytes) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<NSString *> *dropped = [NSMutableArray array];
+    NSString *own = dir.lastPathComponent, *parent = dir.stringByDeletingLastPathComponent;
+    if (![own hasPrefix:@"rt-"]) return dropped;
+    NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:parent.length ? parent : @"." error:nil] ?: @[];
+    for (NSString *item in totk_rt_archive_folders()) {
+        NSDate *ours = [fm attributesOfItemAtPath:[dir stringByAppendingPathComponent:item] error:nil].fileModificationDate;
+        if (!ours) continue;
+        for (NSString *name in names) {
+            if (![name hasPrefix:@"rt-"] || [name isEqualToString:own]) continue;
+            NSString *theirs = [[parent stringByAppendingPathComponent:name] stringByAppendingPathComponent:item];
+            NSDate *when = [fm attributesOfItemAtPath:theirs error:nil].fileModificationDate;
+            if (!when || [when compare:ours] != NSOrderedAscending) continue;
+            uint64_t size = 0;
+            for (NSString *f in [fm contentsOfDirectoryAtPath:theirs error:nil] ?: @[])
+                size += [[fm attributesOfItemAtPath:[theirs stringByAppendingPathComponent:f] error:nil] fileSize];
+            if (![fm removeItemAtPath:theirs error:nil]) continue;
+            [dropped addObject:theirs];
+            if (bytes) *bytes += size;
+        }
+    }
+    return dropped;
 }

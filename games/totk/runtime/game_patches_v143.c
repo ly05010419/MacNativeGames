@@ -334,267 +334,26 @@ static void patch_bench_cam(Module *m){
             (unsigned long long)stub);
 #endif
 }
-/* Model LOD distance (Mac, the settings panel's effects page or TOTK_LOD_SCALE=<K>, 2026-10-30). The renderer picks a model's level of detail
-   from the view-space depth z of its bounding sphere (negative in front; the caller stores it at the entry's +0x10 next to
-   the projected radius): v = z + bias, the first level while v >= renderer+0xc50, beyond that one level per 1/k of depth
-   (bias and k from the model's LOD table). main+0x1ee8424 is that function; callers that see its vtable slot inline it,
-   so the sum appears at 12 sites. Each `fadd v, z, bias` branches to a stub computing z * c + bias, c = 1/K read from the
-   data page at every call, so the level at depth d is the one the game picks at d / K (K = 1: the same bits as fadd).
-   "lodscale <K>" changes K live. The community "LOD Improvement" pchtxt patches only the function, which the inlined
-   copies never call. Always installed on the Mac: at K = 1 the level is the game's own, bit for bit. */
-#define LOD_DATA_SLOT 0x180u
-#if !TARGET_OS_IPHONE
-/* The LOD, render distance, field of view, shadow resolution and depth of field patches read their factors from the
-   data page, which only the Mac's settings panel and input commands write. The iOS export (TOTK_EXPORT_IOS) runs these
-   patches on the Mac to make the phone's code, and on the phone that page would read 0 (no LOD distance, no far plane,
-   no field of view, the smallest shadow map), so the export leaves them out: the phone runs the game's own code there. */
-static int live_tuned(void){return !getenv("TOTK_EXPORT_IOS");}
-static _Atomic uint32_t *lod_factor;
-static double lod_k=1,far_k=1;   /* the factors asked for (the settings panel may ask before the patches are installed) */
-static void factor_store(_Atomic uint32_t *slot,double k){float f=(float)k;uint32_t bits;memcpy(&bits,&f,4);atomic_store(slot,bits);}
-static double env_factor(const char *name,double lo){
-    const char *e=getenv(name);if(!e||!*e)return 0;
-    double k=strtod(e,NULL);if(!(k>=lo&&k<=100)){fprintf(stderr,"[totk] %s takes %g to 100\n",name,lo);runtime_fail("factor out of range");}
-    return k;
-}
-#endif
-static void patch_lod_distance(Module *m){
-#if TARGET_OS_IPHONE
-    (void)m;
-#else
-    if(!live_tuned())return;
-    double k=env_factor("TOTK_LOD_SCALE",0.1);if(k)lod_k=k;else k=lod_k;
-    static const uint64_t sites[]={0x7ad1c,0x7c00c,0x7c4b0,0x7d4a8,0x80f30,0x1ee8474,
-                                   0x2870578,0x287200c,0x2872a30,0x2874924,0x2874cfc,0x287f53c};
-    enum{N=sizeof sites/sizeof *sites,W=5};
-    uint64_t data=(m->file_size+0x3fff)&~0x3fffULL,stub=((m->file_size+15)&~15ULL)+128;   /* after the benchmark camera */
-    if(stub+N*W*4>PAD_V143_BASE(m)||data+LOD_DATA_SLOT+4>m->size)runtime_fail("1.4.3 LOD distance layout");
-    for(unsigned i=0;i<N*W*4;i++)if(m->base[stub+i])runtime_fail("1.4.3 LOD distance padding not empty");
-    for(unsigned i=0;i<N;i++){
-        uint32_t add,next;memcpy(&add,m->base+sites[i],4);memcpy(&next,m->base+sites[i]+4,4);
-        if((add&0xffe0fc00)!=0x1e202800||(next&0xfffffc00)!=0xbd4c5000)runtime_fail("1.4.3 LOD distance: the LOD code does not match");
-        unsigned d=add&31,n=(add>>5)&31,s=(add>>16)&31;   /* fadd sd, sn (depth), ss (bias) */
-        uint64_t at=stub+i*W*4,lit=data+LOD_DATA_SLOT-(at+4);
-        uint32_t words[W]={
-            0xfc1f0fff,                                   /* str d31, [sp, #-16]! */
-            0x1c000000|(((uint32_t)(lit>>2)&0x7ffff)<<5)|31,   /* ldr s31, <data page factor> */
-            0x1f000000|(31u<<16)|(s<<10)|(n<<5)|d,        /* fmadd sd, sn, s31, ss */
-            0xfc4107ff,                                   /* ldr d31, [sp], #16 */
-            branch(at+16,sites[i]+4)};
-        if(d==31||n==31||s==31||lit>=(1u<<20))runtime_fail("1.4.3 LOD distance stub");
-        memcpy(m->base+at,words,sizeof words);
-    }
-    lod_factor=(_Atomic uint32_t *)(void *)(m->base+data+LOD_DATA_SLOT);float c=(float)(1.0/k);factor_store(lod_factor,1.0/k);
-    for(unsigned i=0;i<N;i++){uint32_t j=branch(sites[i],stub+i*W*4);memcpy(m->base+sites[i],&j,4);}
-    fprintf(stderr,"[totk] 1.4.3 LOD distance x%g at %u sites (depth scaled by %g for the level choice), stub +%#llx\n",
-            k,(unsigned)N,c,(unsigned long long)stub);
-#endif
-}
-/* Render distance (Mac, the settings panel's effects page or TOTK_FAR_SCALE=<K>, 2026-10-30): the camera update copies the controller's near / far
-   (+0x134 / +0x138) and FOV (+0x13c) into the projection (+0x98 / +0x9c / +0xa0, sead's PerspectiveProjection order) at
-   main+0x628c20..0x628c44. The far load branches to a stub that keeps the game's value on the data page (+0x188, for
-   "farscale" to print) and multiplies it by the factor at +0x184. x8 is reloaded at 0x628c6c and s2 is caller-saved across
-   the sin / cos / tan calls that follow, so the stub may use both. The game's far is 25000 (measured 2026-10-30 in the
-   field and in Lookout Landing), more than the whole map: a smaller factor cuts the distance (fewer distant draws); the
-   panel offers 1x to 10x (user 2026-10-30), past what the map needs. Always installed on the Mac: at 1 the far plane is the game's own. */
-#define FAR_DATA_SLOT 0x184u
-#if !TARGET_OS_IPHONE
-static _Atomic uint32_t *far_factor;
-static const float *far_game;
-#endif
-static void patch_far_distance(Module *m){
-#if TARGET_OS_IPHONE
-    (void)m;
-#else
-    if(!live_tuned())return;
-    double k=env_factor("TOTK_FAR_SCALE",0.001);if(k)far_k=k;else k=far_k;
-    uint64_t data=(m->file_size+0x3fff)&~0x3fffULL,stub=((m->file_size+15)&~15ULL)+128+12*5*4;   /* after the LOD stubs */
-    if(stub+24>PAD_V143_BASE(m)||data+FAR_DATA_SLOT+8>m->size)runtime_fail("1.4.3 render distance layout");
-    for(unsigned i=0;i<24;i++)if(m->base[stub+i])runtime_fail("1.4.3 render distance padding not empty");
-    static const Patch guards[]={{0x628c30,0xbd413a60,0},{0x628c38,0xbd009e80,0},{0x628c6c,0x91051268,0}};
-    for(unsigned i=0;i<3;i++){uint32_t w;memcpy(&w,m->base+guards[i].off,4);if(w!=guards[i].original)runtime_fail("1.4.3 render distance: the camera code does not match");}
-    uint32_t words[6]={
-        0xbd413a60,                                              /* ldr s0, [x19, #0x138]: the game's far */
-        adrp(8,(uintptr_t)m->base+stub+4,(uintptr_t)m->base+data),
-        0xbd000100|(((FAR_DATA_SLOT+4)/4)<<10),                  /* str s0, [x8, #+0x188] */
-        0xbd400102|((FAR_DATA_SLOT/4)<<10),                      /* ldr s2, [x8, #+0x184] */
-        0x1e220800,                                              /* fmul s0, s0, s2 */
-        branch(stub+20,0x628c34)};
-    memcpy(m->base+stub,words,sizeof words);
-    far_factor=(_Atomic uint32_t *)(void *)(m->base+data+FAR_DATA_SLOT);far_game=(const float *)(const void *)(m->base+data+FAR_DATA_SLOT+4);
-    factor_store(far_factor,k);
-    uint32_t j=branch(0x628c30,stub);memcpy(m->base+0x628c30,&j,4);
-    fprintf(stderr,"[totk] 1.4.3 render distance x%g (camera far plane), stub +%#llx\n",k,(unsigned long long)stub);
-#endif
-}
-/* Field of view (Mac, the settings panel's effects page or TOTK_FOV_SCALE=<K>, 2026-10-30): the same camera update loads the
-   controller's vertical FOV (+0x13c, radians) at main+0x628c3c, stores it at the projection's +0xa0 and derives the sine,
-   cosine and tangent of half of it (sead's setFovy, inlined). The load branches to a stub that keeps the game's value
-   (+0x194, for the log) and multiplies it by the factor at +0x190, so every value sead derives agrees (aspect_math.h:
-   widening only the tangent left the lighting wrong). The game's own zooms (bow, scope) scale with it. x8 and s2 are free
-   there as at the far load; s1 holds the 0.5 the next instruction uses. Vert+ (TOTK_ASPECT_VERT=1) takes that load
-   first; the FOV then stays the game's. The event camera setup (main+0xb43420..) keeps its own. */
-#define FOV_DATA_SLOT 0x190u
-#if !TARGET_OS_IPHONE
-static _Atomic uint32_t *fov_factor;
-static double fov_k=1;
-static int fov_taken;   /* Vert+ holds the FOV load: the FOV stays the game's */
-#endif
-static void patch_fov(Module *m){
-#if TARGET_OS_IPHONE
-    (void)m;
-#else
-    if(!live_tuned())return;
-    double k=env_factor("TOTK_FOV_SCALE",0.5);if(k)fov_k=k;else k=fov_k;
-    if(k>2)runtime_fail("TOTK_FOV_SCALE takes 0.5 to 2");
-    uint64_t data=(m->file_size+0x3fff)&~0x3fffULL,stub=((m->file_size+15)&~15ULL)+128+12*5*4+24;   /* after the far stub */
-    if(stub+24>PAD_V143_BASE(m)||data+FOV_DATA_SLOT+8>m->size)runtime_fail("1.4.3 field of view layout");
-    for(unsigned i=0;i<24;i++)if(m->base[stub+i])runtime_fail("1.4.3 field of view padding not empty");
-    uint32_t w;memcpy(&w,m->base+0x628c3c,4);
-    if(w!=0xbd413e60){fov_taken=1;fprintf(stderr,"[totk] 1.4.3 field of view: the FOV load is taken (Vert+, TOTK_ASPECT_VERT=1); the game's FOV\n");return;}
-    static const Patch guards[]={{0x628c40,0x1e210808,0},{0x628c44,0xbd00a280,0},{0x628c6c,0x91051268,0}};
-    for(unsigned i=0;i<3;i++){memcpy(&w,m->base+guards[i].off,4);if(w!=guards[i].original)runtime_fail("1.4.3 field of view: the camera code does not match");}
-    uint32_t words[6]={
-        0xbd413e60,                                              /* ldr s0, [x19, #0x13c]: the game's vertical FOV */
-        adrp(8,(uintptr_t)m->base+stub+4,(uintptr_t)m->base+data),
-        0xbd000100|(((FOV_DATA_SLOT+4)/4)<<10),                  /* str s0, [x8, #+0x194] */
-        0xbd400102|((FOV_DATA_SLOT/4)<<10),                      /* ldr s2, [x8, #+0x190] */
-        0x1e220800,                                              /* fmul s0, s0, s2 */
-        branch(stub+20,0x628c40)};
-    memcpy(m->base+stub,words,sizeof words);
-    fov_factor=(_Atomic uint32_t *)(void *)(m->base+data+FOV_DATA_SLOT);factor_store(fov_factor,k);
-    uint32_t j=branch(0x628c3c,stub);memcpy(m->base+0x628c3c,&j,4);
-    fprintf(stderr,"[totk] 1.4.3 field of view x%g (the game camera's vertical FOV), stub +%#llx\n",k,(unsigned long long)stub);
-#endif
-}
-/* Shadow resolution (Mac, the settings panel's effects page or TOTK_SHADOW_SCALE=<K>, 2026-10-30): the shadow setup works
-   out each cascade's size as align8(max(32, s0 x base)) from the settings' base size (+0x190 / +0x194, 800 x 800) and a
-   scale the game clamps (main+0xf5998 width, +0xf59b8 height), stores it (+0x3d8 / +0x3f8) and makes or updates the
-   cascade's textures from it at once (main+0xf5a1c -> 0xfca60; found with TOTK_SIZE_CHAIN=800x800). Each multiply
-   branches to a stub that multiplies by K from the data page (+0x198), so the textures, viewports and everything sized
-   from those fields follow; K = 1 is the game's own (an exact multiply by 1). s3 was last read at 0xf5960.
-   That path does not size the sun's map in the world (800 x 800, array of 4, 2026-10-31): main+0xf5814 makes it from the
-   fields of the sun's entry, and the sun's cascade setup sets them (main+0x68318c, called only from main+0x67e320 with the
-   one object): the size it picks from its table, aligned to 8, stored as width and height. The align's add (main+0x683604,
-   where both ways to the size meet) branches to a stub that multiplies the size by K first, so whatever size the game
-   picks for the sun follows, and no other target is touched. The table goes up to 3072, so the product is capped at
-   8192: the map has four layers, and at 16384 their 2 GiB would overflow the int nvnTextureGetStorageSize returns.
-   s18, s19, w14 and the flags are free there: on every path each is written again before it is read. */
-#define SHADOW_DATA_SLOT 0x198u
-#if !TARGET_OS_IPHONE
-static _Atomic uint32_t *shadow_factor;
-static double shadow_k=1;
-#endif
-static void patch_shadow_res(Module *m){
-#if TARGET_OS_IPHONE
-    (void)m;
-#else
-    if(!live_tuned())return;
-    double k=env_factor("TOTK_SHADOW_SCALE",0.25);if(k)shadow_k=k;else k=shadow_k;
-    if(k>8)runtime_fail("TOTK_SHADOW_SCALE takes 0.25 to 8");
-    static const Patch sites[]={{0xf5998,0x1e220801,0x1e230821},{0xf59b8,0x1e210800,0x1e230800}};   /* fmul s1,s0,s2 / s0,s0,s1; then x K in s3 */
-    static const Patch next[]={{0xf599c,0x1e380029,0},{0xf59bc,0x1e38000a,0}};   /* fcvtzs w9,s1 / w10,s0 */
-    uint64_t data=(m->file_size+0x3fff)&~0x3fffULL,stub=((m->file_size+15)&~15ULL)+128+12*5*4+24+24;   /* after the FOV stub */
-    if(stub+32>PAD_V143_BASE(m)||data+SHADOW_DATA_SLOT+4>m->size)runtime_fail("1.4.3 shadow resolution layout");
-    for(unsigned i=0;i<32;i++)if(m->base[stub+i])runtime_fail("1.4.3 shadow resolution padding not empty");
-    for(unsigned i=0;i<2;i++){uint32_t w,n;memcpy(&w,m->base+sites[i].off,4);memcpy(&n,m->base+next[i].off,4);
-        if(w!=sites[i].original||n!=next[i].original)runtime_fail("1.4.3 shadow resolution: the shadow setup does not match");}
-    for(unsigned i=0;i<2;i++){
-        uint64_t at=stub+i*16,lit=data+SHADOW_DATA_SLOT-(at+4);
-        uint32_t words[4]={sites[i].original,0x1c000000|(((uint32_t)(lit>>2)&0x7ffff)<<5)|3,sites[i].replacement,branch(at+12,sites[i].off+4)};
-        memcpy(m->base+at,words,sizeof words);
-    }
-    shadow_factor=(_Atomic uint32_t *)(void *)(m->base+data+SHADOW_DATA_SLOT);factor_store(shadow_factor,k);
-    for(unsigned i=0;i<2;i++){uint32_t j=branch(sites[i].off,stub+i*16);memcpy(m->base+sites[i].off,&j,4);}
-    static const Patch sun={0x683604,0x11001d6b,0};   /* add w11,w11,#7: the sun's size, before the and that aligns it */
-    uint64_t sun_stub=stub+32+48;   /* after the depth of field stubs */
-    if(sun_stub+36>PAD_V143_BASE(m))runtime_fail("1.4.3 shadow resolution layout");
-    for(unsigned i=0;i<36;i++)if(m->base[sun_stub+i])runtime_fail("1.4.3 shadow resolution padding not empty");
-    uint32_t sun_word,sun_next;memcpy(&sun_word,m->base+sun.off,4);memcpy(&sun_next,m->base+sun.off+4,4);
-    if(sun_word!=sun.original||sun_next!=0x121d7173)runtime_fail("1.4.3 shadow resolution: the sun's shadow size does not match");   /* and w19,w11,#~7 */
-    uint32_t sun_words[9]={
-        0x1c000000|(((uint32_t)((data+SHADOW_DATA_SLOT-sun_stub)>>2)&0x7ffff)<<5)|18,   /* ldr s18, K */
-        0x1e220173,0x1e320a73,0x1e38026b,    /* scvtf s19,w11; fmul s19,s19,s18; fcvtzs w11,s19 */
-        0x5284000e,0x6b0e017f,0x1a8eb16b,    /* mov w14,#8192; cmp w11,w14; csel w11,w11,w14,lt */
-        sun.original,branch(sun_stub+32,sun.off+4)};
-    memcpy(m->base+sun_stub,sun_words,sizeof sun_words);
-    uint32_t sun_jump=branch(sun.off,sun_stub);memcpy(m->base+sun.off,&sun_jump,4);
-    fprintf(stderr,"[totk] 1.4.3 shadow resolution x%g (cascades %gx%g), stub +%#llx\n",k,800*k,800*k,(unsigned long long)stub);
-#endif
-}
-/* Depth of field off (Mac, the settings panel's effects page, 2026-10-31; UltraCam turns it off through the game's DOF
-   state rather than a shader, and so does this). The game runs its DOF passes (dof_near_mask .. dof_coc_composite) only
-   while a DOF request is stored: the camera's DOF requester takes them at main+0x1ec606c (focus distance, f-number, blur
-   level per requester type; callers: the event commands ExecuteCameraSetDof / ExecuteCameraSetCoCDof at main+0x224c560
-   and main+0x6a0cd8) and the final blur at main+0x1ec6180 (the event command only). With DOF off both entries return
-   without storing, so no DOF is requested; an event command still marks itself done (main+0x224c5b0), so cutscenes go on.
-   The flag sits on the data page (+0x19c); x9 is free at both entries. */
-#define DOF_DATA_SLOT 0x19cu
-#if !TARGET_OS_IPHONE
-static _Atomic uint32_t *dof_flag;
-static int dof_off;
-#endif
-static void patch_dof(Module *m){
-#if TARGET_OS_IPHONE
-    (void)m;
-#else
-    if(!live_tuned())return;
-    static const Patch sites[]={{0x1ec606c,0xb9400808,0},{0x1ec6180,0xa9ba7bfd,0}};   /* ldr w8,[x0,#8] / stp x29,x30,[sp,#-0x60]! */
-    static const Patch next[]={{0x1ec6070,0x7100007f,0},{0x1ec6184,0xf9000bfb,0}};
-    uint64_t data=(m->file_size+0x3fff)&~0x3fffULL,stub=((m->file_size+15)&~15ULL)+128+12*5*4+24+24+32;   /* after the shadow stubs */
-    if(stub+48>PAD_V143_BASE(m)||data+DOF_DATA_SLOT+4>m->size)runtime_fail("1.4.3 depth of field layout");
-    for(unsigned i=0;i<48;i++)if(m->base[stub+i])runtime_fail("1.4.3 depth of field padding not empty");
-    for(unsigned i=0;i<2;i++){uint32_t w,n;memcpy(&w,m->base+sites[i].off,4);memcpy(&n,m->base+next[i].off,4);
-        if(w!=sites[i].original||n!=next[i].original)runtime_fail("1.4.3 depth of field: the DOF requester does not match");}
-    for(unsigned i=0;i<2;i++){
-        uint64_t at=stub+i*24;
-        uint32_t words[6]={
-            adrp(9,(uintptr_t)m->base+at,(uintptr_t)m->base+data),
-            0xb9400129|((DOF_DATA_SLOT/4)<<10),     /* ldr w9, [x9, #+0x19c]: DOF off? */
-            0x35000069,                             /* cbnz w9, ret (3 words on) */
-            sites[i].original,                      /* the first instruction */
-            branch(at+16,sites[i].off+4),
-            0xd65f03c0};                            /* ret: no request stored */
-        memcpy(m->base+at,words,sizeof words);
-    }
-    dof_flag=(_Atomic uint32_t *)(void *)(m->base+data+DOF_DATA_SLOT);atomic_store(dof_flag,(uint32_t)dof_off);
-    for(unsigned i=0;i<2;i++){uint32_t j=branch(sites[i].off,stub+i*24);memcpy(m->base+sites[i].off,&j,4);}
-    fprintf(stderr,"[totk] 1.4.3 depth of field %s (DOF requests at main+0x1ec606c / 0x1ec6180), stub +%#llx\n",dof_off?"off":"on",(unsigned long long)stub);
-#endif
-}
-#if !TARGET_OS_IPHONE
-void runtime_dof_set(int on){dof_off=!on;if(dof_flag)atomic_store(dof_flag,(uint32_t)dof_off);fprintf(stderr,"[totk] depth of field %s\n",on?"on":"off");}
-int runtime_dof_on(void){return !dof_off;}
-void runtime_shadow_scale_set(double k){
-    shadow_k=k;if(shadow_factor)factor_store(shadow_factor,k);
-    fprintf(stderr,"[totk] shadowscale: shadow resolution x%g\n",k);
-}
-double runtime_shadow_scale(void){return shadow_k;}
-int runtime_shadow_scale_locked(void){const char *e=getenv("TOTK_SHADOW_SCALE");return e&&*e;}
-void runtime_fov_scale_set(double k){
-    fov_k=k;if(fov_factor)factor_store(fov_factor,k);
-    float g=fov_factor?((const volatile float *)fov_factor)[1]:0;
-    fprintf(stderr,"[totk] fovscale: field of view x%g (the game's vertical FOV now %.1f degrees)\n",k,g*57.29578f);
-}
-double runtime_fov_scale(void){return fov_k;}
-int runtime_fov_scale_locked(void){const char *e=getenv("TOTK_FOV_SCALE");return e&&*e;}
-int runtime_fov_available(void){return !fov_taken;}
-#endif
-#if !TARGET_OS_IPHONE
-/* The settings panel and the input file's "farscale" / "lodscale": in force at once, or from the patch's installation. */
-void runtime_far_scale_set(double k){
-    far_k=k;if(far_factor)factor_store(far_factor,k);
-    fprintf(stderr,"[totk] farscale: render distance x%g (the game's far plane %.1f)\n",k,far_game?*(const volatile float *)far_game:0.0f);
-}
-void runtime_lod_scale_set(double k){
-    lod_k=k;if(lod_factor)factor_store(lod_factor,1.0/k);
-    fprintf(stderr,"[totk] lodscale: LOD distance x%g\n",k);
-}
-double runtime_far_scale(void){return far_k;}
-double runtime_lod_scale(void){return lod_k;}
-int runtime_far_scale_locked(void){const char *e=getenv("TOTK_FAR_SCALE");return e&&*e;}
-int runtime_lod_scale_locked(void){const char *e=getenv("TOTK_LOD_SCALE");return e&&*e;}
-#endif
+/* The settings panel's effects page, its game-code half (effects_patch.h, shared with the NS2 Edition): 1.4.3's sites.
+   LOD: the function main+0x1ee8424 and its 11 inlined copies (fadd, then ldr s, [x8, #0xc50]). Render distance and field
+   of view: the camera update main+0x628c20..0x628c44 (x8 reloaded at 0x628c6c). Shadow resolution: the cascade setup's
+   multiplies main+0xf5998 / 0xf59b8 (found with TOTK_SIZE_CHAIN=800x800: they size the textures made at main+0xf5a1c ->
+   0xfca60) and the sun's add main+0x683604 (its cascade setup main+0x68318c, called only from main+0x67e320; w14 free).
+   Depth of field: the requester main+0x1ec606c (callers: the event commands ExecuteCameraSetDof / ExecuteCameraSetCoCDof
+   at main+0x224c560 and main+0x6a0cd8) and the final blur main+0x1ec6180 (the event command only; it still marks itself
+   done at main+0x224c5b0). The stubs follow the benchmark camera's in the patch area's tail. */
+#include "effects_patch.h"
+static const EffectsSites V143_EFFECTS = {
+    .name = "1.4.3",
+    .lod = {0x7ad1c, 0x7c00c, 0x7c4b0, 0x7d4a8, 0x80f30, 0x1ee8474, 0x2870578, 0x287200c, 0x2872a30, 0x2874924, 0x2874cfc, 0x287f53c},
+    .lod_next = 0xbd4c5000,   /* ldr s<n>, [x0..x31, #0xc50] */
+    .far = {0x628c30, 0xbd413a60}, .fov = {0x628c3c, 0xbd413e60},   /* ldr s0, [x19, #0x138] / [x19, #0x13c] */
+    .camera_guards = {{0x628c38, 0xbd009e80}, {0x628c40, 0x1e210808}, {0x628c44, 0xbd00a280}, {0x628c6c, 0x91051268}},
+    .shadow = {{0xf5998, 0x1e220801}, {0xf59b8, 0x1e210800}}, .shadow_next = {{0xf599c, 0x1e380029}, {0xf59bc, 0x1e38000a}},
+    .shadow_by_k = {0x1e230821, 0x1e230800},   /* fmul s1, s1, s3 / fmul s0, s0, s3 */
+    .sun = {0x683604, 0x11001d6b}, .sun_next = {0x683608, 0x121d7173}, .sun_scratch = 14,   /* add w11, w11, #7; and w19, w11, #~7 */
+    .dof = {{0x1ec606c, 0xb9400808}, {0x1ec6180, 0xa9ba7bfd}}, .dof_next = {{0x1ec6070, 0x7100007f}, {0x1ec6184, 0xf9000bfb}},
+};
 #if !TARGET_OS_IPHONE
 /* High-frame-rate diagnostics (Mac, TOTK_INPUT_FILE commands). Such bugs sit in game code that compares the game's time
    values with constants tuned for 30 Hz (#61: X+0x28 > 100 above). The time values: the FrameRateMgr singleton
@@ -1276,212 +1035,15 @@ void runtime_diag_xpoke(unsigned off,float value){
     fprintf(stderr,"[totk] xpoke X+%#x: %g -> %g\n",off,old,value);
 }
 #endif
-/* VR camera control (vr_camera.h), Mac only. TOTK_VR_HEADLOOK=0 disables it.
-   Two veneers live in the checked tail of the rewriter's patch area:
-   - main+0x6289a4 (ldr x8,[x19,#0x20], right after the inlined LookAtCamera matrix update stored x20+8..+0x38) goes
-     to a veneer that jumps (x16, dead there, as are x17 and the flags: checked to the function's end) to vr_cam_hook;
-   - main+0xb33e8 sets every native view of its actual camera/projection owner;
-     view 0 also publishes its camera identity and matrix to v0ring. */
-/* Defined by the VR compositor (totk_vr.m); weak here so tests that build this file alone still link. */
-__attribute__((weak)) vr_cam_state *g_vr_headlook;
+#include "totk_vr_headlook.h"
 #if !TARGET_OS_IPHONE
-vr_cam_state g_vr_cam __attribute__((aligned(16)));
-#include "totk_vr_camera_owner.h"
-_Static_assert(offsetof(vr_cam_state,cam)==8&&offsetof(vr_cam_state,h)==16&&offsetof(vr_cam_state,used)==64&&offsetof(vr_cam_state,fp_lag)==68&&offsetof(vr_cam_state,ret)==72&&offsetof(vr_cam_state,ring)==80&&sizeof g_vr_cam.ring[0]==64&&offsetof(vr_cam_state,fp_pos)==1104&&offsetof(vr_cam_state,fp_blend)==1112&&offsetof(vr_cam_state,eye_half)==1116&&offsetof(vr_cam_state,fp_up)==1120&&offsetof(vr_cam_state,fp_fwd)==1136&&offsetof(vr_cam_state,cam_back)==1140&&offsetof(vr_cam_state,level)==1144&&offsetof(vr_cam_state,calls)==1148&&offsetof(vr_cam_state,off)==1152&&offsetof(vr_cam_state,game_right)==1168&&offsetof(vr_cam_state,callee)==1184&&offsetof(vr_cam_state,main_vs)==1192&&offsetof(vr_cam_state,v0n)==1200&&offsetof(vr_cam_state,v0ring)==1216&&sizeof g_vr_cam.v0ring[0]==64,"vr_cam_hook offsets");
-__asm__(".text\n.p2align 4\n.globl _vr_cam_hook\n_vr_cam_hook:\n"
-        "  adrp x16, _g_vr_cam@PAGE\n  add x16, x16, _g_vr_cam@PAGEOFF\n"
-        "  sub sp, sp, #224\n  mrs x17, nzcv\n  str x17, [sp, #112]\n"
-        /* Diagnostic only: several native controllers can update in one run.
-           Ownership comes from controller -> holder -> camera, not this last pointer. */
-        "  add x17, x16, #3320\n  stlr x20, [x17]\n"
-        "  ldr x17, [x16, #8]\n  cmp x17, x20\n  b.ne 1f\n"   /* not the main camera */
-        "  ldr w17, [x16]\n  cbz w17, 1f\n"                     /* no head rotation yet */
-        "  stp q0, q1, [sp]\n  stp q2, q3, [sp, #32]\n  stp q4, q5, [sp, #64]\n  str q6, [sp, #96]\n"
-        "  stp q7, q8, [sp, #128]\n  stp q9, q10, [sp, #160]\n  stp q11, q12, [sp, #192]\n"
-        "  ldr w17, [x16, #1148]\n  add w17, w17, #1\n  str w17, [x16, #1148]\n"   /* calls: the world camera runs */
-        /* level: the game's pitch out (the camera has no roll, so its right axis r0 is level): r0' = r0 flattened and
-           normalised, r1' = up, r2' = (-r0'.z, 0, r0'.x); the position kept: eye = -(t0 r0 + t1 r1 + t2 r2), t' = -R' eye */
-        "  ldr w17, [x16, #1144]\n  cbz w17, 3f\n"
-        "  ldur q0, [x20, #8]\n  ldur q1, [x20, #24]\n  ldur q2, [x20, #40]\n"
-        "  fmul v3.4s, v0.4s, v0.s[3]\n  fmla v3.4s, v1.4s, v1.s[3]\n  fmla v3.4s, v2.4s, v2.s[3]\n"   /* -eye in lanes 0..2 */
-        "  mov v4.16b, v0.16b\n  mov v4.s[1], wzr\n  mov v4.s[3], wzr\n"
-        "  fmul v5.4s, v4.4s, v4.4s\n  faddp v5.4s, v5.4s, v5.4s\n  faddp s5, v5.2s\n  fsqrt s5, s5\n"
-        "  fmov s6, #0.125\n  fcmp s5, s6\n  b.lt 3f\n"                                   /* not a usable right axis */
-        "  dup v5.4s, v5.s[0]\n  fdiv v4.4s, v4.4s, v5.4s\n"
-        "  movi v6.16b, #0\n  fmov s7, #1.0\n  mov v6.s[1], v7.s[0]\n"
-        "  movi v7.16b, #0\n  mov v7.s[2], v4.s[0]\n  mov v8.s[0], v4.s[2]\n  fneg s8, s8\n  mov v7.s[0], v8.s[0]\n"
-        "  fmul v8.4s, v4.4s, v3.4s\n  faddp v8.4s, v8.4s, v8.4s\n  faddp s8, v8.2s\n  mov v4.s[3], v8.s[0]\n"
-        "  fmul v8.4s, v6.4s, v3.4s\n  faddp v8.4s, v8.4s, v8.4s\n  faddp s8, v8.2s\n  mov v6.s[3], v8.s[0]\n"
-        "  fmul v8.4s, v7.4s, v3.4s\n  faddp v8.4s, v8.4s, v8.4s\n  faddp s8, v8.2s\n  mov v7.s[3], v8.s[0]\n"
-        "  stur q4, [x20, #8]\n  stur q6, [x20, #24]\n  stur q7, [x20, #40]\n"
-        "3:\n"
-        /* the settings' offset (off, world axes; the VR thread makes it from game_right): the eye moves by d, t_i -= r_i . d */
-        "  ldur q0, [x20, #8]\n  ldur q1, [x20, #24]\n  ldur q2, [x20, #40]\n  str q0, [x16, #1168]\n"
-        "  ldr q9, [x16, #1152]\n  mov v9.s[3], wzr\n"
-        "  fmul v8.4s, v0.4s, v9.4s\n  faddp v8.4s, v8.4s, v8.4s\n  faddp s8, v8.2s\n  mov s10, v0.s[3]\n  fsub s10, s10, s8\n  mov v0.s[3], v10.s[0]\n"
-        "  fmul v8.4s, v1.4s, v9.4s\n  faddp v8.4s, v8.4s, v8.4s\n  faddp s8, v8.2s\n  mov s10, v1.s[3]\n  fsub s10, s10, s8\n  mov v1.s[3], v10.s[0]\n"
-        "  fmul v8.4s, v2.4s, v9.4s\n  faddp v8.4s, v8.4s, v8.4s\n  faddp s8, v8.2s\n  mov s10, v2.s[3]\n  fsub s10, s10, s8\n  mov v2.s[3], v10.s[0]\n"
-        "  stur q0, [x20, #8]\n  stur q1, [x20, #24]\n  stur q2, [x20, #40]\n"
-        /* Publish the actual orbit/cutscene base before multiplying by H. */
-        "  ldr w17, [x16, #3312]\n  add w17, w17, #1\n  str w17, [x16, #3312]\n  dmb ish\n"
-        "  str q0, [x16, #3264]\n  str q1, [x16, #3280]\n  str q2, [x16, #3296]\n"
-        "  dmb ish\n  add w17, w17, #1\n  str w17, [x16, #3312]\n"
-        "  ldr w17, [x16, #4]\n"                                  /* seq before h: a newer h than its seq at worst */
-        "  ldp q4, q5, [x16, #16]\n  ldr q6, [x16, #48]\n"
-        "  ldr q0, [x20, #8]\n  ldr q1, [x20, #24]\n  ldr q2, [x20, #40]\n"
-        /* third-person distance: back along the view = everything cam_back further down -z: row 2's translation - cam_back */
-        "  ldr s11, [x16, #1140]\n  mov s12, v2.s[3]\n  fsub s12, s12, s11\n  mov v2.s[3], v12.s[0]\n"
-        "  fmul v3.4s, v0.4s, v4.s[0]\n  fmla v3.4s, v1.4s, v4.s[1]\n  fmla v3.4s, v2.4s, v4.s[2]\n  str q3, [x20, #8]\n"
-        "  fmul v3.4s, v0.4s, v5.s[0]\n  fmla v3.4s, v1.4s, v5.s[1]\n  fmla v3.4s, v2.4s, v5.s[2]\n  str q3, [x20, #24]\n"
-        "  fmul v3.4s, v0.4s, v6.s[0]\n  fmla v3.4s, v1.4s, v6.s[1]\n  fmla v3.4s, v2.4s, v6.s[2]\n  str q3, [x20, #40]\n"
-        "  str w17, [x16, #64]\n"                                 /* this frame took head rotation seq */
-        "  fmov s0, w17\n"                                        /* kept in s0 for the ring */
-        /* first person: eye = player position + fp_up - fp_fwd * row 2 (the view looks down -z); t_i = -row_i . eye */
-        "  movi v11.2d, #0\n"                                     /* the position read, for the ring (0: third person) */
-        "  ldr x17, [x16, #1104]\n  cbz x17, 2f\n"
-        "  ldur q7, [x17]\n  mov v11.16b, v7.16b\n"
-        /* fp_lag: the position fp_lag updates ago (ring entry (calls - fp_lag) & 15, written by an earlier call of this
-           thread), the one the drawn body is at; an entry without one (0: third person then) keeps the position read */
-        "  ldr w17, [x16, #68]\n  cbz w17, 4f\n"
-        "  ldr s8, [x16, #1148]\n  fmov s12, w17\n  sub v8.2s, v8.2s, v12.2s\n  fmov w17, s8\n"
-        "  and x17, x17, #15\n  add x17, x16, x17, lsl #6\n  ldur q8, [x17, #132]\n"
-        "  fmov w17, s8\n  cbz w17, 4f\n  mov v7.16b, v8.16b\n"
-        "4:\n  ldr q9, [x16, #1120]\n  ldr s10, [x16, #1136]\n"
-        "  ldur q1, [x20, #8]\n  ldur q2, [x20, #24]\n  ldur q3, [x20, #40]\n"
-        "  fadd v7.4s, v7.4s, v9.4s\n  fmls v7.4s, v3.4s, v10.s[0]\n  mov v7.s[3], wzr\n"
-        /* fp_blend (s12): t = t_third + (t_eyes - t_third) * blend, per row (s10 the third person's t) */
-        "  ldr s12, [x16, #1112]\n"
-        "  fmul v8.4s, v1.4s, v7.4s\n  faddp v8.4s, v8.4s, v8.4s\n  faddp s8, v8.2s\n  fneg s8, s8\n"
-        "  mov s10, v1.s[3]\n  fsub s8, s8, s10\n  fmadd s8, s8, s12, s10\n  mov v1.s[3], v8.s[0]\n  stur q1, [x20, #8]\n"
-        "  fmul v8.4s, v2.4s, v7.4s\n  faddp v8.4s, v8.4s, v8.4s\n  faddp s8, v8.2s\n  fneg s8, s8\n"
-        "  mov s10, v2.s[3]\n  fsub s8, s8, s10\n  fmadd s8, s8, s12, s10\n  mov v2.s[3], v8.s[0]\n  stur q2, [x20, #24]\n"
-        "  fmul v8.4s, v3.4s, v7.4s\n  faddp v8.4s, v8.4s, v8.4s\n  faddp s8, v8.2s\n  fneg s8, s8\n"
-        "  mov s10, v3.s[3]\n  fsub s8, s8, s10\n  fmadd s8, s8, s12, s10\n  mov v3.s[3], v8.s[0]\n  stur q3, [x20, #40]\n"
-        /* B1 stereo (eye_half, 1116): the eye along the final right axis, left on odd calls, right on even: t0 -= +-e */
-        "2:\n  ldr s9, [x16, #1116]\n  fcmp s9, #0.0\n  b.eq 5f\n"
-        "  ldr w17, [x16, #1148]\n  tst w17, #1\n  b.eq 6f\n  fneg s9, s9\n6:\n"
-        "  ldur q1, [x20, #8]\n  mov s10, v1.s[3]\n  fsub s10, s10, s9\n  mov v1.s[3], v10.s[0]\n  stur q1, [x20, #8]\n"
-        "5:\n  ldr w17, [x16, #1148]\n  and x17, x17, #15\n  add x17, x16, x17, lsl #6\n"   /* its ring entry (by calls: one per camera update; by seq a still head kept rewriting one entry): the final rows, seq */
-        "  ldur q1, [x20, #8]\n  str q1, [x17, #80]\n  ldur q1, [x20, #24]\n  str q1, [x17, #96]\n"
-        "  ldur q1, [x20, #40]\n  str q1, [x17, #112]\n  str s0, [x17, #128]\n"
-        "  stur d11, [x17, #132]\n  mov v12.s[0], v11.s[2]\n  stur s12, [x17, #140]\n"   /* and the position this frame's camera was put at */
-        "  ldp q0, q1, [sp]\n  ldp q2, q3, [sp, #32]\n  ldp q4, q5, [sp, #64]\n  ldr q6, [sp, #96]\n"
-        "  ldp q7, q8, [sp, #128]\n  ldp q9, q10, [sp, #160]\n  ldp q11, q12, [sp, #192]\n"
-        "1:\n  ldr x17, [sp, #112]\n  msr nzcv, x17\n  add sp, sp, #224\n"
-        "  ldr x8, [x19, #0x20]\n"                               /* the instruction the branch replaced */
-        "  ldr x16, [x16, #72]\n  br x16\n");
-extern void vr_cam_hook(void);
-_Static_assert(offsetof(vr_cam_state,base_view)==3264&&offsetof(vr_cam_state,base_sequence)==3312&&offsetof(vr_cam_state,native_writer)==3320,"VR base publication offsets");
-/* The main scene camera's constant block (2368 bytes: view matrix rows R|t at float 0, projection at float 28), by the
-   game's own data: the scene manager [main+0x3acda18] (+0x18 scenes), the first scene's render step ([scene+0x138]), its
-   camera table ([step+0x18], entries of 0x480), entry 0's block pointer (+0x3e8). 0 when any link is missing. Read on
-   the thread that replays a submission inside the game's submit call (the stereo replay, nvn_mtl.m). */
-uint64_t runtime_vr_camera_block(void){
-    if(!diag_main)return 0;
-    uint64_t mgr=0,scenes=0,scene=0,step=0,entries=0,block=0;int32_t count=0,steps=0,cameras=0;
-    if(!jd_read((uintptr_t)diag_main->base+0x3acda18,&mgr,8)||!jd_read(mgr+0x10,&count,4)||count<1||!jd_read(mgr+0x18,&scenes,8)||
-       !jd_read(scenes,&scene,8)||!jd_read(scene+0x130,&steps,4)||steps<1||!jd_read(scene+0x138,&step,8)||
-       !jd_read(step+0x10,&cameras,4)||cameras<1||!jd_read(step+0x18,&entries,8)||!jd_read(entries+0x3e8,&block,8))return 0;
-    return block;
-}
-int runtime_vr_base_view(float out[12]) {
-    if(!g_vr_headlook)return 0;
-    for(unsigned attempt=0;attempt<8;attempt++){
-        uint32_t sequence=__atomic_load_n(&g_vr_cam.base_sequence,__ATOMIC_ACQUIRE);
-        if(!sequence||(sequence&1))continue;
-        for(unsigned i=0;i<12;i++){uint32_t bits=__atomic_load_n((uint32_t *)(void *)&g_vr_cam.base_view[i],__ATOMIC_RELAXED);memcpy(out+i,&bits,4);}
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if(sequence==__atomic_load_n(&g_vr_cam.base_sequence,__ATOMIC_ACQUIRE))return 1;
-    }
-    return 0;
-}
-/* The native view-set setter receives x0=view set, w1=index, x2=camera+8,
-   x3=projection and x4=extra. All views of the owned gameplay camera need the
-   same eye projection: patching only the view-0 caller left auxiliary views
-   symmetric (observed in the actual GPU bindings). Only view 0 enters v0ring;
-   other callers are rejected by the real camera/projection owner relationship. */
-__asm__(".text\n.p2align 4\n.globl _vr_view0_hook\n_vr_view0_hook:\n"
-        "  sub x9, x2, #8\n  cbnz w1, 9f\n"
-        "  adrp x16, _g_vr_cam@PAGE\n  add x16, x16, _g_vr_cam@PAGEOFF\n"
-        "  sub sp, sp, #16\n  str q0, [sp]\n"
-        "  ldr w17, [x16, #1200]\n  add w17, w17, #1\n  str w17, [x16, #1200]\n"
-        "  and x17, x17, #31\n  add x17, x16, x17, lsl #6\n  add x17, x17, #1216\n"
-        "  str x0, [x17]\n  str x9, [x17, #8]\n  ldr q0, [x2]\n  str q0, [x17, #16]\n  ldr q0, [x2, #16]\n  str q0, [x17, #32]\n"
-        "  ldr q0, [x2, #32]\n  str q0, [x17, #48]\n"
-        "  ldr q0, [sp]\n  add sp, sp, #16\n"
-        "9:\n  mov x5, x9\n  adrp x16, _totk_vr_view_set@PAGE\n  add x16, x16, _totk_vr_view_set@PAGEOFF\n  br x16\n");
-extern void vr_view0_hook(void);
-/* Third-person camera distance (settings panel, also without VR): metres further back (negative: closer), kept in
-   TOTK_CAMERA_SETTINGS (the launcher: <data>/camera.txt). Without VR nothing else turns the hook on, so it is switched
-   on here with the identity rotation; with VR the VR thread writes the head's rotation every frame. Not checked
-   against walls: the game's own camera collision does not see the extra distance. */
-static int vr_active(void){const char *c=getenv("TOTK_VR_CONTROL");return c&&*c;}
-static void camera_distance_apply(float m){
-    g_vr_cam.cam_back=m;
-    if(!vr_active()){static const float id[12]={1,0,0,0,0,1,0,0,0,0,1,0};memcpy(g_vr_cam.h,id,sizeof id);__atomic_store_n(&g_vr_cam.on,1,__ATOMIC_RELEASE);}
-}
-int runtime_camera_distance_cm(void){return g_vr_headlook?(int)lroundf(g_vr_cam.cam_back*100):0;}
-int runtime_camera_distance_available(void){return g_vr_headlook!=NULL;}
-/* The right stick's up / down is the game's pitch: with the pitch locked to the headset it does nothing in the world (user
-   2026-10-29: "手柄 只能左右改变摄像头 不能上下"); in menus and the map (the world camera stops: no hook call for 0.2 s)
-   it works as before. runtime/input.c (its weak default returns 0). */
-int runtime_vr_stick_pitch_locked(void){
-    if(!g_vr_headlook||!__atomic_load_n(&g_vr_cam.level,__ATOMIC_RELAXED))return 0;
-    static uint32_t last;static uint64_t at;uint32_t c=__atomic_load_n(&g_vr_cam.calls,__ATOMIC_RELAXED);
-    struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);uint64_t now=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
-    if(c!=last){last=c;at=now;}
-    return now-at<200000000ull;
-}
-void runtime_camera_distance_set(int cm){
-    if(!g_vr_headlook||cm<-500||cm>1000)return;
-    camera_distance_apply(cm/100.0f);
-    const char *p=getenv("TOTK_CAMERA_SETTINGS");FILE *f=p?fopen(p,"w"):NULL;if(f){fprintf(f,"%d\n",cm);fclose(f);}
-    fprintf(stderr,"[totk] camera distance (third person): %+d cm\n",cm);
-}
-static void camera_distance_load(void){
-    const char *p=getenv("TOTK_CAMERA_SETTINGS");FILE *f=p?fopen(p,"r"):NULL;int cm=0;
-    if(f){if(fscanf(f,"%d",&cm)!=1||cm<-500||cm>1000)cm=0;fclose(f);}
-    if(cm){camera_distance_apply(cm/100.0f);fprintf(stderr,"[totk] camera distance (third person): %+d cm (kept in %s)\n",cm,p);}
-}
-#include "totk_vr_projection.h"
-static void vr_headlook_install(Module *m){
-    /* zeldaVR: also without VR, for the third-person camera distance (runtime_camera_distance_set) */
-    const char *hl=getenv("TOTK_VR_HEADLOOK");
-    if(hl&&!strcmp(hl,"0"))return;
-    /* The two branches sit in the rewriter's patch area tail (main+file_size up to the data page, executable, never written
-       by the rewriter), at its top end: main's own stubs fill it from the bottom up (benchmark camera, LOD, render distance:
-       +0..+392 on 2026-10-30, about 6.4 KB free on 1.4.3), so the two only meet when the tail is full, and both check.
-       Before: a fixed +256, which main's LOD stubs (+128..+368, the effects page) took over. Main's text padding (+944 / +968
-       before 2026-10-29) is taken since main's high-FPS fade fix (+928..+1008, #466). */
-    const uint64_t site=0x6289a4,call=0xbea74,callee=0xb33e8,data=(m->file_size+0x3fff)&~0x3fffULL,v1=(data-64)&~15ULL,v2=v1+32;
-    uint32_t got_site,got_call,got_entry;memcpy(&got_site,m->base+site,4);memcpy(&got_call,m->base+call,4);memcpy(&got_entry,m->base+callee,4);
-    uint32_t want_call=0x94000000u|((uint32_t)((int64_t)(callee-call)>>2)&0x3ffffff);
-    if(got_site!=0xf9401268u||got_call!=want_call||got_entry!=0xa9bd7bfdu){fprintf(stderr,"[vr] head look: the camera code is not 1.4.3's (%08x %08x %08x); off\n",got_site,got_call,got_entry);return;}
-    if(vr_active()){
-        uint32_t arg,calc;uint64_t type,method;
-        memcpy(&arg,m->base+0xb3438,4);memcpy(&calc,m->base+0x27d5438,4);
-        memcpy(&type,m->base+0x39023e0,8);memcpy(&method,m->base+0x3902438,8);
-        if(arg!=0xaa0303e2||calc!=0xbd409800||type!=(uintptr_t)m->base+0xc9350||method!=(uintptr_t)m->base+0x27d5438)
-            runtime_fail("TotK native source projection owner/ABI does not match 1.4.3");
-        const struct{uint64_t off;uint32_t word;} owners[]={{0x6286d4,0xf9400e68},{0x6286e4,0xf9400514},{0x628c14,0xf9400e68},{0x628c24,0xf9400914}};
-        for(unsigned i=0;i<sizeof owners/sizeof *owners;i++){uint32_t word;memcpy(&word,m->base+owners[i].off,4);if(word!=owners[i].word)runtime_fail("TotK native camera holder relationship does not match 1.4.3");}
-    }
-    if(v1<m->patch_off||v2+24>data){fprintf(stderr,"[vr] head look: no room in main's patch area tail; off\n");return;}
-    for(unsigned i=0;i<56;i++)if(m->base[v1+i]){fprintf(stderr,"[vr] head look: patch area tail at +%#llx in use; off\n",(unsigned long long)v1);return;}
-    uint32_t c1[4]={0x58000050u /* ldr x16, #8 */,0xd61f0200u /* br x16 */,0,0};uint64_t hook=(uint64_t)(uintptr_t)vr_cam_owner_hook;memcpy(&c1[2],&hook,8);
-    uint32_t c2[6]={0x58000050u /* ldr x16, #8 */,0xd61f0200u /* br x16 */,0,0,got_entry,aspect_b(v2+20,callee+4)};
-    uint64_t v0h=(uint64_t)(uintptr_t)vr_view0_hook;memcpy(&c2[2],&v0h,8);
-    uint32_t b1=aspect_b(site,v1),b2=aspect_b(callee,v2);
-    if(!b1||!b2||!c2[5]){fprintf(stderr,"[vr] head look: branch out of range; off\n");return;}
-    memset(&g_vr_cam,0,sizeof g_vr_cam);g_vr_cam.ret=(uint64_t)(uintptr_t)(m->base+site+4);
-    g_vr_cam.callee=(uint64_t)(uintptr_t)(m->base+v2+16); /* original prologue, then original setter+4 */
-    memcpy(m->base+v1,c1,sizeof c1);memcpy(m->base+v2,c2,sizeof c2);
-    memcpy(m->base+site,&b1,4);memcpy(m->base+callee,&b2,4);
-    g_vr_headlook=&g_vr_cam;
-    runtime_player_init(m);   /* first person: the player's position (world_survey.c) */
-    camera_distance_load();
-    fprintf(stderr,"[vr] head look: camera hook at main+%#llx, all native views at main+%#llx, branches +%#llx (TOTK_VR_HEADLOOK=0 turns it off)\n",(unsigned long long)site,(unsigned long long)callee,(unsigned long long)v1);
-}
+static const TotkVrSites V143_VR = {
+    .name = "1.4.3", .site = 0x6289a4, .site_word = 0xf9401268 /* ldr x8, [x19, #0x20] */,
+    .call = 0xbea74, .callee = 0xb33e8, .callee_entry = 0xa9bd7bfd /* stp x29, x30, [sp, #-0x30]! */,
+    .arg = 0xb3438, .calc = 0x27d5438, .vtable = 0x39023e0, .vtable_type = 0xc9350,
+    .owners = {{0x6286d4, 0xf9400e68}, {0x6286e4, 0xf9400514}, {0x628c14, 0xf9400e68}, {0x628c24, 0xf9400914}},
+    .scene_mgr = 0x3acda18, .first_person = 1,
+};
 #endif
 static void patch_output_res(Module *m);
 static void patch_render_res(Module *m);
@@ -1498,6 +1060,7 @@ void runtime_game_patches(Module *m) {
     patch_fade_increment(m);
 #if !TARGET_OS_IPHONE
     diag_main=m;   /* frmwatch / xpoke */
+    totk_vr_bind(m,&V143_VR);   /* the VR camera's helpers and probes (totk_vr_headlook.h) */
     { extern void (*g_vr_find_camera)(const float *); g_vr_find_camera=runtime_vr_find_camera; }   /* VR camera search */
 #endif
 #if !TARGET_OS_IPHONE
@@ -1513,14 +1076,12 @@ void runtime_game_patches(Module *m) {
        hook branches into this Mac runtime, which the iPhone / iPad app does not have, so the exported game jumped to a
        Mac address and the iPad stopped at the first camera update ("Invalid Page", 2026-11-03, every 1.4.3 iOS build
        since zeldaVR came in, d1509b4b). */
-    if (!getenv("TOTK_EXPORT_IOS")) vr_headlook_install(m);
+    if (!getenv("TOTK_EXPORT_IOS")) vr_headlook_install(m, &V143_VR);
 #endif
     patch_bench_cam(m);
-    patch_lod_distance(m);
-    patch_far_distance(m);
-    patch_fov(m);   /* after aspect_install: Vert+ may hold the same load */
-    patch_shadow_res(m);
-    patch_dof(m);
+    /* the effects page's LOD, render distance, field of view (after aspect_install: Vert+ may hold the same load), shadow
+       resolution and depth of field, after the benchmark camera's stub (128 bytes) */
+    effects_install(m, &V143_EFFECTS, ((m->file_size + 15) & ~15ULL) + 128, PAD_V143_BASE(m), (m->file_size + 0x3fff) & ~0x3fffULL);
     const char *enabled = getenv("TOTK_FPS60");
     if (enabled && !strcmp(enabled, "0")) {
         fprintf(stderr, "[totk] 1.4.3 shipping frame controller (TOTK_FPS60=0)\n");

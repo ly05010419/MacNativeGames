@@ -187,6 +187,9 @@ int runtime_mouse_set(int on){return on;}
 int runtime_mouse_sensitivity(void){return 50;}
 int runtime_mouse_sensitivity_locked(void){return 0;}
 void runtime_mouse_sensitivity_set(int sensitivity){(void)sensitivity;}
+int runtime_l2_deadzone(void){return 10;}
+int runtime_l2_deadzone_locked(void){return 0;}
+void runtime_l2_deadzone_set(int percent){(void)percent;}
 #endif
 static int fixtureFrameLimit;
 void nvn_fps_lock_set(int fps){fixtureFrameLimit=fps;}
@@ -206,6 +209,14 @@ void runtime_feedback_choose(int gyro,int on){(void)gyro;(void)on;}
 int runtime_rumble_gain_locked(void){return 0;}
 float runtime_rumble_gain(void){return 1;}
 void runtime_rumble_gain_set(float gain){(void)gain;}
+int runtime_haptics_available(void){return 0;}
+int runtime_haptics_locked(void){return 0;}
+int runtime_haptics_choice(void){return 0;}
+void runtime_haptics_choose(int on){(void)on;}
+int runtime_moves_available(void){return 0;}
+int runtime_moves_locked(void){return 0;}
+int runtime_moves_choice(void){return 0;}
+void runtime_moves_choose(int on){(void)on;}
 int runtime_triggers_available(void){return 0;}
 int runtime_triggers_locked(void){return 0;}
 int runtime_triggers_choice(void){return 0;}

@@ -6,7 +6,11 @@ static uint64_t probe_pool_alive(void) {
 }
 int mtl_probe_pool_retire(void) {
     @autoreleasepool { mtl_init(); res_commit(); }
+#if defined(GAME_PSV)
+    const char *ne = getenv("PSV_PROBE_NEGATIVE");
+#else
     const char *ne = getenv("TOTK_PROBE_NEGATIVE");
+#endif
     g_res_remove_no_pool = ne && atoi(ne) == 22;
     const size_t size = 1 << 20; void *mem = NULL;
     if (posix_memalign(&mem, 16384, size) || !mem) MDIE("pool retirement probe memory");

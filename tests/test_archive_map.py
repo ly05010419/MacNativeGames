@@ -10,6 +10,9 @@ import tempfile
 import unittest
 
 from local_paths import artifact
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 NVN = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
@@ -43,7 +46,7 @@ class ArchiveMap(unittest.TestCase):
         self.assertEqual(lines[-1], 'done 0')
 
     def test_every_archive_open_is_in_a_window(self):
-        text = re.sub(r'//[^\n]*|/\*.*?\*/', '', (NVN / 'totk_pipeline_archive.h').read_text(), flags=re.S)
+        text = re.sub(r'//[^\n]*|/\*.*?\*/', '', game_text((NVN / 'totk_pipeline_archive.h')), flags=re.S)
         # A named descriptor opens a file. The inline fresh descriptor creates an empty archive.
         call = r'\[\s*\w+\s+newBinaryArchiveWithDescriptor:\s*\w+\s+error:\s*&\w+\s*\]'
         opens = re.findall(call, text)

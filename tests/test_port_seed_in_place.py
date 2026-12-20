@@ -18,6 +18,9 @@ import tempfile
 import unittest
 
 from test_shader_variant_order import PROGRAM, function
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 PORTS_HEADER = ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/totk_shader_seed_ports.h'
@@ -51,7 +54,7 @@ def family():
 
 
 def overlay(nvn):
-    return '#define TOTK_SEED_OVERLAY 1' in (nvn / 'totk_shader_rt.m').read_text()
+    return '#define TOTK_SEED_OVERLAY 1' in game_text((nvn / 'totk_shader_rt.m'))
 
 
 class SharedHeaderReadsInPlace(unittest.TestCase):
@@ -62,7 +65,7 @@ class SharedHeaderReadsInPlace(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         root = Path(cls.tmp.name)
         nvn = family()['mk8dx']
-        cls.chain = re.search(r'#define DMSH_CHAIN "([^"]+)"', (nvn / 'dmsh_chain.h').read_text()).group(1)
+        cls.chain = re.search(r'#define DMSH_CHAIN "([^"]+)"', game_text((nvn / 'dmsh_chain.h'))).group(1)
         (root / 'probe.m').write_text(PROBE)
         cls.binaries = {}
         for name, defines in (('overlay', ['-DTOTK_SEED_OVERLAY=1']), ('import', [])):
@@ -169,7 +172,7 @@ class PortsSeedInPlace(unittest.TestCase):
             if not overlay(nvn):
                 continue
             with self.subTest(game=game):
-                rt = (nvn / 'totk_shader_rt.m').read_text()
+                rt = game_text((nvn / 'totk_shader_rt.m'))
                 self.assertLess(rt.index('#define TOTK_SEED_OVERLAY 1'), rt.index('#include "totk_shader_seed.h"'))
                 self.assertIn('NSString *totk_rt_file(NSString *name) {', rt)
                 self.assertIn('g_seed_dir = source; g_seed_names = [NSSet setWithArray:seed[@"overlay"]];', rt)
@@ -181,7 +184,7 @@ class PortsSeedInPlace(unittest.TestCase):
                 # a variant the seed also names, translated again, is read from the cache from then on
                 self.assertIn('BOOL existed = totk_rt_exists(totk_rt_file(msl_name));', rt)
                 self.assertIn('if ([g_seed_names containsObject:msl_name]) { seed_mark_broken(msl_name);', rt)
-                mtl = (nvn / 'nvn_mtl.m').read_text()
+                mtl = game_text((nvn / 'nvn_mtl.m'))
                 direct = [line.strip() for line in mtl.splitlines() if 'totk_rt_dir()' in line and 'pso_collected.tsv' not in line]
                 self.assertEqual(direct, [], 'a file of the cache is read through totk_rt_file (the seed may hold it)')
                 self.assertNotIn('cache_names(', mtl)
@@ -192,7 +195,7 @@ class PortsSeedInPlace(unittest.TestCase):
             if not overlay(nvn):
                 continue
             with self.subTest(game=game):
-                source = (nvn / 'totk_shader_rt.m').read_text()
+                source = game_text((nvn / 'totk_shader_rt.m'))
                 program = PROGRAM % function(source, 'static NSArray *totk_variants_join(NSArray *seed, NSArray *cache)')
                 with tempfile.TemporaryDirectory() as folder:
                     src, exe = Path(folder) / 'join.m', Path(folder) / 'join'

@@ -11,6 +11,7 @@ typedef struct {
  const Symbol *symbols; unsigned nsym; const Reloc *relocs; unsigned nreloc;
  const Gate *gates; unsigned ngate; unsigned *hash, hash_mask;
  uint8_t *base; unsigned relative, symbolic, cross, weak;
+ unsigned interposed; const char *first_interposed;   /* references bound to an earlier module's definition (symbol_bind.h) */
 } Module;
 extern pthread_key_t runtime_keys[8];
 _Noreturn void runtime_fail(const char *message);
@@ -80,6 +81,19 @@ void *runtime_fs_override(const char *name);
 void runtime_fs_probe(void);
 
 void *runtime_observer(const char *name);
+/* ro_host.c (GAME_LOADS_NRO): the NRO modules the game loads through nn::ro, and loader.c's binding of imports they define */
+void *runtime_ro_override(const char *name);
+void *runtime_ro_symbol(const char *name);
+int runtime_ro_code_pc(uint64_t pc);
+int runtime_ro_module_offset(uint64_t pc,const char **name,uint64_t *off);
+uint64_t runtime_ro_permission(uint64_t address,uint64_t size,unsigned permission);
+uint64_t runtime_ro_lock_permission(uint64_t address,uint64_t size,unsigned mask,unsigned attribute);
+int runtime_ro_query(uint64_t address,uint64_t *base,uint64_t *size,unsigned *state,unsigned *permission,unsigned *attribute);
+extern const char *runtime_rewritten_dir;   /* loader.c: the rewritten-module folder (argv[1]) */
+void *runtime_lazy_defer(uint64_t slot,const char *name);
+void runtime_lazy_track(uint64_t slot,const char *name);
+void runtime_lazy_forget(uint64_t lo,uint64_t hi);
+unsigned runtime_lazy_unbind(uint64_t lo,uint64_t hi);
 
 void runtime_startup_checkpoint(uintptr_t caller);
 
@@ -96,6 +110,7 @@ extern __thread sigjmp_buf *runtime_fault_guard;
 void dm_guest_write_prepare(void *addr,size_t n);
 
 void runtime_trace_guest(uint64_t fp,uint64_t lr);
+void runtime_scan_guest_stack(uint64_t fp);   /* loader.c: return addresses on the guest stack, after a Break */
 
 void runtime_front_run(void(*callback)(void));
 void runtime_boot_progress(const char *stage,uint64_t done,uint64_t total);
@@ -221,6 +236,10 @@ void runtime_controller_map_reset(void);
 int runtime_mouse_sensitivity(void);          /* runtime/gamepad.m: mouse mode's sensitivity, 1-100 (50) */
 int runtime_mouse_sensitivity_locked(void);   /* TOTK_MOUSE_SENSITIVITY decides (the panel's slider greyed out) */
 void runtime_mouse_sensitivity_set(int value);   /* the settings panel's slider: at once, saved in mouse-sensitivity.txt */
+#define RUNTIME_L2_DEADZONE 10               /* L2 (ZL, the lock-on) ignores this much of its travel, in percent, until the player picks */
+int runtime_l2_deadzone(void);               /* runtime/gamepad_core.h: the dead zone in force, 0-50; 0 is off */
+int runtime_l2_deadzone_locked(void);        /* TOTK_L2_DEADZONE decides (the panel's row greyed out) */
+void runtime_l2_deadzone_set(int percent);   /* the settings panel's row: at once, saved in l2-deadzone.txt */
 int runtime_mouse_set(int on);              /* runtime/gamepad.m: the settings panel's mouse mode, saved; returns it */
 int runtime_mouse_enabled(void);
 void runtime_mouse_set_hook(void (*hook)(void));   /* the window (frontend.m): mouse mode changed, on the main queue */
@@ -256,6 +275,19 @@ int runtime_rumble_gain_locked(void);
 float runtime_rumble_gain(void);
 void runtime_rumble_gain_set(float gain);
 void runtime_hid_feedback_stats(uint64_t *values, uint64_t *motion_reads);
+/* The settings panel's DualSense haptics switch (runtime/dualsense_haptics.h, main queue): the game's HD rumble on the grips of a
+   DualSense on a cable instead of through Core Haptics. Locked when TOTK_DUALSENSE_HAPTICS is set; choosing saves
+   dualsense-haptics.txt and acts at once. */
+int runtime_haptics_available(void);
+int runtime_haptics_locked(void);
+int runtime_haptics_choice(void);
+void runtime_haptics_choose(int on);
+/* The settings panel's switch for the rumble of Link's moves (runtime/feedback_game.h, main queue): Tears of the Kingdom 1.4.3
+   only. Locked when TOTK_LINK_RUMBLE is set; choosing saves link-rumble.txt and acts at once. */
+int runtime_moves_available(void);
+int runtime_moves_locked(void);
+int runtime_moves_choice(void);
+void runtime_moves_choose(int on);
 void runtime_rumble_set(unsigned side, float amp_low, float freq_low, float amp_high, float freq_high);   /* side 0 left, 1 right */
 /* The settings panel's DualSense bow trigger switch (runtime/gamepad_feedback.m, main queue): available for Breath of the Wild
    1.9.0 and Tears of the Kingdom 1.4.3; locked when TOTK_DUALSENSE_TRIGGERS or an agent's test session decides; the choice

@@ -12,20 +12,21 @@ SHA-256, file count) must match assets/expected-dlc.json; anything else stops. T
 read once. --measure prints those values and keeps nothing. Keys stay in memory. No executable launch, no network.
 games/pla's NCA readers and IVFC check are used as they are; the RomFS section reader is scripts/nca_romfs_section.py.
 """
+import os
 import argparse
 import json
 import shutil
 import sys
 from pathlib import Path
 
-GAMES = Path(__file__).resolve().parents[2]
+GAMES = Path(os.path.abspath(__file__)).parents[2]
 sys.path.insert(0, str(GAMES / 'pla/scripts'))
 from extract_exefs import require, load_keys, container_entries, common_tickets, nca_ctr_key, nca_inventory  # noqa: E402
 from extract_romfs import index_romfs  # noqa: E402
 from merge_romfs import CHUNK, Ctr, verify_ivfc  # noqa: E402
 from nca_romfs_section import romfs_section  # noqa: E402
 
-HERE = Path(__file__).resolve().parents[1]
+HERE = Path(os.path.abspath(__file__)).parents[1]
 MANIFEST = HERE / 'assets/expected-dlc.json'
 AOC_BASE = 0x01002B00111A2000 + 0x1000
 DATA, PUBLIC_DATA = 4, 5

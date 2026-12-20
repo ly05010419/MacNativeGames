@@ -43,7 +43,9 @@ static void seed_progress(int pass, NSUInteger done, NSUInteger total) {
 // The synthetic cache has no collected pipeline list to migrate.
 static NSUInteger rt_list_put_on_seed(void) { return 0; }
 #define TOTK_UI(zh, en) en
-#define LOG(...) fprintf(stderr, __VA_ARGS__)
+// LOG, die and the file helpers totk_rt_dir uses (dm_make_folder, dm_file_why: 2026-12-14) come from the graphics
+// layer's own header, as in the game
+#include "dm.h"
 BODY
 static size_t live_bytes(void) {
     malloc_statistics_t stats = {0}; malloc_zone_statistics(NULL, &stats); return stats.size_in_use;
@@ -94,7 +96,8 @@ int main(int argc, const char **argv) { @autoreleasepool {
                 # An existing pipeline directory forces the ordinary per-file merge path.
                 (cache/'pipelines').mkdir()
                 build = subprocess.run(['xcrun', 'clang', '-O2', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
-                    '-Wno-unused-function', '-Wno-deprecated-declarations', '-I'+str(NVN), *flags, str(path),
+                    '-Wno-unused-function', '-Wno-deprecated-declarations', '-I'+str(NVN), '-I'+str(NVN / '../../host'),
+                    '-I'+str(ROOT / 'shared/runtime'), *flags, str(path),
                     '-framework', 'Foundation', '-o', str(exe)], capture_output=True, text=True, timeout=60)
                 self.assertEqual(build.returncode, 0, build.stdout+build.stderr)
                 for phase in ('first import', 'installed cache', 'overlay'):

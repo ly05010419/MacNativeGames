@@ -35,7 +35,8 @@ PACKAGES = 'tkmm'                    # <library>/<mod>/tkmm/<package>.tkcl
 SOURCE = 'source'                    # <library>/<mod>/source/romfs: a plain mod as it came, before TkSharp read it
 CACHE, APPLY = '.tkmm-cache', '.tkmm-apply'
 PROGRAM = 'tools/tkmm/prebuilt/macos-arm64/tkmm_merge'
-TOTK = re.compile(r'^v\d{3}$')       # Tears of the Kingdom's versions (v143); TKMM is for no other game
+TOTK = re.compile(r'^(v\d{3}|tk2)$')   # Tears of the Kingdom's versions (v143) and its Nintendo Switch 2 Edition's 1.4.3 data (tk2);
+                                     # TKMM is for no other game
 MAX_DEPTH = 4
 MERGE_S = 1800.0
 RETRY = ('tkmm_not_imported', 'tkmm_no_tables')   # import_plain's notes of a read that may pass now

@@ -7,6 +7,9 @@ import subprocess
 import tempfile
 import unittest
 from games.acnh.prepare import profile
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME_DIR = Path(__file__).resolve().parents[1]
 ROOT = Path(__file__).resolve().parents[3]
@@ -106,7 +109,7 @@ class PackagingTests(unittest.TestCase):
             launcher_bin = macos / "Animal Crossing"
             launcher_src = GAME_DIR / "scripts/acnh_app_launcher.c"
             subprocess.run(
-                ["xcrun", "clang", "-O2", "-Wall", "-Wextra", '-DACNH_DATA_FOLDER="ACNH-3.0.3"', str(launcher_src),
+                ["xcrun", "clang", *game_define("acnh"), "-O2", "-Wall", "-Wextra", '-DACNH_DATA_FOLDER="ACNH-3.0.3"', str(launcher_src),
                  "-o", str(launcher_bin)],
                 check=True,
             )

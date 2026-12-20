@@ -3,6 +3,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
@@ -46,7 +49,7 @@ class NgcHostTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source, binary = Path(tmp) / 'probe.c', Path(tmp) / 'probe'
             source.write_text(HARNESS)
-            subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
+            subprocess.run(['xcrun', 'clang', *game_define('xcx'), '-std=c11', '-Wall', '-Wextra', '-Werror',
                             '-I', str(ROOT / 'runtime'), str(source),
                             str(ROOT / 'runtime/ngc_host.c'), '-o', str(binary)], check=True)
             for args, expected in [([], 0), (['unknown'], 4)]:
@@ -57,7 +60,7 @@ class NgcHostTest(unittest.TestCase):
             self.assertEqual(production.count('rs->result = NGC_DATA_ACCESS_ERROR;'), 1)
             mutation.write_text(production.replace('rs->result = NGC_DATA_ACCESS_ERROR;',
                                                   'rs->result = 0;'))
-            subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
+            subprocess.run(['xcrun', 'clang', *game_define('xcx'), '-std=c11', '-Wall', '-Wextra', '-Werror',
                             '-I', str(ROOT / 'runtime'), str(source), str(mutation),
                             '-o', str(binary)], check=True)
             self.assertEqual(subprocess.run([str(binary)]).returncode, 9)

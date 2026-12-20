@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'third_party/d2r'))
 from relr import decode_relr
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--version', choices=('v0','v121','v143','botw160','botw190','dkb','pkp'), default='v0')
+parser.add_argument('--version', choices=('v0','v121','v143','botw160','botw190','dkb','pkp','tk2'), default='v0')
 version = parser.parse_args().version
 OUT = ROOT / f'build/game-data/{version}'
 OUT.mkdir(parents=True, exist_ok=True)
@@ -170,6 +170,13 @@ npdm = (ROOT / f'extracted/{version}/exefs/main.npdm').read_bytes()
 assert npdm[:4] == b'META', 'main.npdm'
 (OUT / 'process.txt').write_text(f'# From main.npdm\nSYSTEM_RESOURCE_SIZE {struct.unpack_from("<I", npdm, 0x14)[0]}\n')
 (OUT / 'rewriter.txt').write_text(f'# SHA-256 of the patch_nso.py that rewrote rewritten/{version}\nREWRITER_SHA256 {rewriter}\n')
+# The NRO modules the game loads through nn::ro (scripts/prepare_nro.py, runtime/ro_host.c): their verified rewrites.
+from prepare_nro import pins_text   # noqa: E402
+nro = pins_text(report, version, ROOT)
+if nro:
+    (OUT / 'nro.txt').write_text(nro)
+else:
+    (OUT / 'nro.txt').unlink(missing_ok=True)
 # Details are evidence, not additional source code.
 (ROOT / ('analysis/runtime-layout.json' if version == 'v0' else f'analysis/{version}-port/runtime-layout.json')).write_text(json.dumps(modules, indent=2) + '\n')
 print(json.dumps(dict(modules=len(modules), relocations=sum(len(m['relocs']) for m in modules), original_main_plt=hex(plt[0]), original_main_slot=hex(slot))))

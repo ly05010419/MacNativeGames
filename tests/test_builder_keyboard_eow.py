@@ -14,6 +14,8 @@ sys.path.insert(0, str(ROOT))
 from tools.builder import keyboard_layout as kb  # noqa: E402
 from tools.builder.games import EOW, PAGES  # noqa: E402
 from tools.builder_jobs import tab_controls  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 HEADER = ROOT / 'games/eow/runtime/keyboard_map.h'
 ACTION = {'KEYMAP_A': 'a', 'KEYMAP_B': 'b', 'KEYMAP_X': 'x', 'KEYMAP_Y': 'y', 'KEYMAP_LSTICK': 'lstick',
@@ -27,7 +29,7 @@ ACTION = {'KEYMAP_A': 'a', 'KEYMAP_B': 'b', 'KEYMAP_X': 'x', 'KEYMAP_Y': 'y', 'K
 
 def header_default():
     """keymap_default of games/eow/runtime/keyboard_map.h, in keyboard.txt's names."""
-    text = HEADER.read_text()
+    text = game_text(HEADER)
     names = {int(code): name for code, name in re.findall(r'\{(\d+), "([a-z0-9_]+)", "', text)}
     body = text[text.index('static inline void keymap_default'):text.index('#undef KEYMAP_SET')]
     table = {}

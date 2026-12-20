@@ -73,6 +73,24 @@ def fit_heapdef(original, pack):
     return bytes(out), raised
 
 
+def resolution_heap(original, fitted, canvas):
+    """Carry exactly the installed app's two canvas-heap increments (Graphics, DynamicTextureAllocatorMem: an output overlay's
+    `canvas` table against the `original`) onto another table: a texture pack's fitted one (install_texture_pack.py), or a
+    player's mods' own (make_mod_manifest.heap_tables)."""
+    base, out_fields, canvas_fields = (heap_size_fields(b) for b in (original, fitted, canvas))
+    out = bytearray(fitted)
+    for name, at in base.items():
+        old = struct.unpack_from('<i', original, at)[0]
+        new = struct.unpack_from('<i', canvas, canvas_fields[name])[0]
+        if new != old:
+            if name not in ('Graphics', 'DynamicTextureAllocatorMem') or new < old:
+                raise ValueError(f'app canvas changes unrelated heap {name}; rebuild stock canvas overlays first')
+            target = out_fields[name]
+            value = struct.unpack_from('<i', fitted, target)[0] + new - old
+            struct.pack_into('<i', out, target, value)
+    return bytes(out)
+
+
 def restbl_entries(table):
     """RESTBL -> ({CRC32: offset of its size}, {path: offset of its size})."""
     assert table[:6] == b'RESTBL', 'not a RESTBL'

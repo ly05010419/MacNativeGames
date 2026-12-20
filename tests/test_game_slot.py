@@ -5,7 +5,12 @@ App's launcher use one folder by default, and the slot knows every App's game.
 while the Apps' games take the slot in ~/Library/Application Support/MacNativeGames/TOTK/game-slot (app/launcher.m);
 and neither counted OcarinaOfTime as a game. So Ocarina of Time's packaging step (games/oot/build.py, pipeline-archive)
 and Tears of the Kingdom's Makefile probes (GAME_SLOT_RUN) never waited for a running game, and a user's game could not
-stop an agent's Ocarina of Time test game holding the slot (preempt_holder only signals a pid it counts as a game)."""
+stop an agent's Ocarina of Time test game holding the slot (preempt_holder only signals a pid it counts as a game).
+
+2026-12-13 (user: "launcher里允许 同时启动多个游戏，除非测试性能 否则 可以同时启动游戏"): the player's games run side by side.
+Each App takes its own slot, Ocarina of Time's too (it took TOTK/game-slot, so with Tears of the Kingdom open it only
+brought that one to the front), and the user's game no longer waits for games in other slots. A test game (owner not
+user) still waits until no other game runs, and the test scripts keep the shared folder."""
 import importlib.util
 import ctypes
 import errno
@@ -13,6 +18,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import sys
 import unittest
 from pathlib import Path
@@ -52,12 +58,13 @@ class DefaultFolder(unittest.TestCase):
                 with mock.patch.dict(os.environ, environment(home, TOTK_GAME_SLOT_DIR=own), clear=True):
                     self.assertEqual(slot.slot_dir(), Path(own).resolve(), game)
 
-    def test_the_launchers_pass_the_same_folder(self):
-        self.assertIn(f'@"{SHARED}"', (ROOT / 'games/oot/app/launcher.m').read_text(encoding='utf-8'))
-        totk = (ROOT / 'games/totk/app/launcher.m').read_text(encoding='utf-8')
-        self.assertIn('@"Library/Application Support/MacNativeGames/" GAME_FOLDER', totk)
-        self.assertIn('[data stringByAppendingPathComponent:@"game-slot"]', totk)
-        self.assertIn('#define GAME_FOLDER "TOTK"', (ROOT / 'games/totk/runtime/game_version.h').read_text(encoding='utf-8'))
+    def test_each_app_takes_its_own_slot(self):
+        for game, folder in (('totk', 'TOTK'), ('oot', 'OcarinaOfTime')):
+            launcher = (ROOT / f'games/{game}/app/launcher.m').read_text(encoding='utf-8')
+            self.assertIn('@"Library/Application Support/MacNativeGames/" GAME_FOLDER', launcher, game)
+            self.assertIn('env_or("TOTK_GAME_SLOT_DIR", [data stringByAppendingPathComponent:@"game-slot"])', launcher, game)
+            self.assertNotIn(f'@"{SHARED}"', launcher, f'{game}: an App never takes another game\'s slot')
+            self.assertIn(f'#define GAME_FOLDER "{folder}"', (ROOT / f'games/{game}/runtime/game_version.h').read_text(encoding='utf-8'))
 
     def test_games_outside_the_slot_are_never_ignored_in_the_shared_folder(self):
         for game in GAMES:
@@ -85,6 +92,7 @@ class DefaultFolder(unittest.TestCase):
 class GameProcesses(unittest.TestCase):
     GAME_PATHS = ('/Applications/Ocarina of Time.app/Contents/MacOS/OcarinaOfTime', '/w/scratch/build/oot/build/oot-native',
                   '/w/build/totk-native.base', '/A/Tears of the Kingdom.app/Contents/MacOS/TOTK',
+                  '/A/Tears of the Kingdom NS2.app/Contents/MacOS/TOTK2',
                   '/A/Breath of the Wild.app/Contents/MacOS/BotW',
                   '/A/Pokémon Pokopia.app/Contents/MacOS/Pokopia', '/A/Donkey Kong Bananza.app/Contents/MacOS/Bananza')
     OTHER_PATHS = ('/tmp/OcarinaOfTime', '/A/X.app/Contents/MacOS/OcarinaOfTimeHelper', '/usr/bin/python3', '')
@@ -190,6 +198,65 @@ class ExitingProcesses(unittest.TestCase):
         finally:
             child.communicate(timeout=10)
         self.assertTrue(self.slot.pid_stuck_exiting(child.pid))
+
+
+class SeveralGames(unittest.TestCase):
+    """Every copy of runtime/game_slot.c lets the user's game start beside others. The real one (tests/game_slot_probe.c):
+    with another game running in another slot, the user's game starts at once and a test game waits for it to end."""
+    def test_every_game_slot_copy_lets_the_users_game_start_beside_others(self):
+        copies = {p.resolve() for p in ROOT.glob('games/*/runtime/game_slot.c')} | {ROOT / 'shared/runtime/game_slot.c'}
+        for path in sorted(copies):
+            source = path.read_text(encoding='utf-8')
+            with self.subTest(copy=str(path.relative_to(ROOT))):
+                self.assertNotIn('ignore_legacy = test_ignores_legacy();', source)
+                self.assertGreater(source.count('ignore_legacy = user || test_ignores_legacy();'), 0)
+
+    def test_the_users_game_starts_beside_another_and_a_test_game_waits(self):
+        compiler = shutil.which('clang')
+        if not compiler:
+            self.skipTest('clang is required')
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work) / 'game-slot-probe'
+            build = subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                                    '-DGAME_SLOT_C="../games/totk/runtime/game_slot.c"', str(ROOT / 'tests/game_slot_probe.c'),
+                                    '-o', str(exe)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            other = Path(work) / 'totk-native-other'   # a game by its name (slot_path_is_game)
+            shutil.copy2(exe, other)
+            base = {k: v for k, v in os.environ.items() if not k.startswith('TOTK_')}
+            base.update(HOME=work, TOTK_AGENT_IDLE_S='0', TOTK_SLOT_EXPECT_S='60', TOTK_AGENT_GRACE_S='0')
+            running = subprocess.Popen([str(other), 'watch', '-1', '20'], text=True, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, env=dict(base, TOTK_GAME_SLOT_DIR=str(Path(work) / 'a'),
+                                                                        TOTK_SLOT_OWNER='user', TOTK_GAME_SLOT_TEST_IGNORE_LEGACY='1'))
+            try:
+                deadline = time.monotonic() + 10
+                while not (Path(work) / 'a/holder').exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue((Path(work) / 'a/holder').exists(), 'the first game took its slot')
+                user = subprocess.run([str(exe), 'watch', '-1', '0.5'], text=True, capture_output=True, timeout=30,
+                                      env=dict(base, TOTK_GAME_SLOT_DIR=str(Path(work) / 'b'), TOTK_SLOT_OWNER='user'))
+                self.assertEqual(user.returncode, 0, user.stderr)
+                self.assertIn('no close by', user.stdout, 'the user\'s game ran beside the other one')
+                test = subprocess.Popen([str(exe), 'watch', '-1', '0.5'], text=True, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, env=dict(base, TOTK_GAME_SLOT_DIR=str(Path(work) / 'c'),
+                                                                         TOTK_SLOT_OWNER='claude', TOTK_SLOT_PURPOSE='fps'))
+                try:
+                    out, err = test.communicate(timeout=3)
+                    self.fail(f'a test game started while another game ran:\n{out}{err}')
+                except subprocess.TimeoutExpired:
+                    pass
+                running.terminate(); running.communicate(timeout=10)
+                slot = load_slot('totk')
+                real = [p for p in slot.all_pids() if p not in (test.pid, os.getpid()) and slot.is_game(p)]
+                if real:   # a real game on this Mac (another session's test, the user's): the test game waits for it too
+                    return
+                out, err = test.communicate(timeout=20)   # the other game ended: the test game goes ahead
+                self.assertIn('没有接入游戏锁', err)
+                self.assertIn('no close by', out, err)
+            finally:
+                for proc in (running, locals().get('test')):
+                    if proc and proc.poll() is None:
+                        proc.kill(); proc.communicate()
 
 
 class AgentGameWatch(unittest.TestCase):

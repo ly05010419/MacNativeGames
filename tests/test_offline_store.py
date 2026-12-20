@@ -24,7 +24,7 @@ sys.path.insert(0, str(REPO))
 from tools.deps import core, offline, offline_pack  # noqa: E402
 
 # The games the Launcher builds (tools/builder_jobs/repo.py GAMES) and the folder holding each one's build code
-GAME_FOLDERS = {'totk': 'totk', 'botw': 'totk', 'dkb': 'dkb', 'pkp': 'pokopia', 'oot': 'oot', 'fefw': 'fefw',
+GAME_FOLDERS = {'totk': 'totk', 'tk2': 'totk', 'botw': 'totk', 'dkb': 'dkb', 'pkp': 'pokopia', 'oot': 'oot', 'fefw': 'fefw',
                 'dread': 'dread', 'tmnt': 'tmnt', 'acnh': 'acnh', 'eow': 'eow', 'odyssey': 'odyssey',
                 'xc3': 'xc3', 'kirby': 'kirby', 'mvdk': 'mvdk', 'wonder': 'wonder',   # the four since 2026-12-01
                 'ssbu': 'ssbu', 'ot0': 'ot0', 'ori': 'ori',   # and three more the same day (user: "第一档 加入")

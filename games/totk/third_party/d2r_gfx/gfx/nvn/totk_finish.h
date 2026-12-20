@@ -92,7 +92,11 @@ static int fin_draw(__unsafe_unretained NvShader *fs) {
     if (g_fin.pending && g_fin.frame != frame) { g_fin.pending = 0; g_fin.src = nil; g_fin.dst = nil; }   // no reader came: nothing owed
     if (!off && !pct && !smaa && !quality && !g_fin.pending) return 0;
 #ifndef GAME_BOTW
+#ifdef GAME_TOTK2
+    if (!strncmp(fs->key, "8dd53daeb6d472b3", 16)) {   // the NS2 Edition's FXAA: one texture, nine reads, the early return, the last 3D pass (2026-12-12)
+#else
     if (!strncmp(fs->key, "22a61cb1ec732aef", 16)) {
+#endif
         g_fin.pending = 0; g_fin.src = nil; g_fin.dst = nil;
         const view_t *cv = &R.rt.cview[0]; int hv = R.rt.has_cview[0];
         uint64_t h = fin_frag_tex(fs); int tid = (int)(h & 0xfffff);

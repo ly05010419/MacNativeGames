@@ -9,6 +9,9 @@
 #define BLUEPRINT_THUMB_BYTES 60000   /* shader-inbox blueprint-validate.js thumbBytes */
 #define BLUEPRINT_TIMEOUT 60.0
 #define BLUEPRINT_CAI_BYTES 6688      /* the game's blueprint (totk_blueprint.py SIZE) */
+/* The site's game for blueprints: Tears of the Kingdom's for the NS2 Edition too (its blueprints are the same file, so
+   both share one list; the site knows only "totk", shader-inbox/lib/blueprint-validate.js BLUEPRINT_GAMES). */
+#define BLUEPRINT_GAME "totk"
 
 static NSURL *blueprint_url(void) { return [[totk_shot_url() URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"blueprints"]; }
 static NSURL *blueprint_item_url(NSString *shareId, NSString *name, NSString *value) {
@@ -29,7 +32,7 @@ static void blueprint_fetch_mine(void (^done)(NSDictionary<NSString *,NSString *
  NSString *me=totk_board_id(NO);
  if(!me){dispatch_async(dispatch_get_main_queue(),^{done(@{},[NSSet set],nil);});return;}
  NSURLComponents *url=[NSURLComponents componentsWithURL:blueprint_url() resolvingAgainstBaseURL:NO];
- url.queryItems=@[[NSURLQueryItem queryItemWithName:@"game" value:@GAME_INBOX_ID],[NSURLQueryItem queryItemWithName:@"me" value:me],
+ url.queryItems=@[[NSURLQueryItem queryItemWithName:@"game" value:@BLUEPRINT_GAME],[NSURLQueryItem queryItemWithName:@"me" value:me],
                   [NSURLQueryItem queryItemWithName:@"mine" value:@"1"]];
  NSURLRequest *request=[NSURLRequest requestWithURL:url.URL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:BLUEPRINT_TIMEOUT];
  [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error){
@@ -58,7 +61,7 @@ static NSString *blueprint_thumb(NSString *pictureFile) {
 }
 /* POST /v1/blueprints: the site's id of the share (also when it was shared before), or nil and why; on the main queue. */
 static void blueprint_post(NSString *cai, NSString *thumb, void (^done)(NSString *shareId, NSString *error)) {
- NSMutableDictionary *body=[@{@"schema":@1,@"game":@GAME_INBOX_ID,@"board_id":totk_board_id(YES)?:@"",@"cai":cai} mutableCopy];
+ NSMutableDictionary *body=[@{@"schema":@1,@"game":@BLUEPRINT_GAME,@"board_id":totk_board_id(YES)?:@"",@"cai":cai} mutableCopy];
  if(thumb)body[@"thumb"]=thumb;
  NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:blueprint_url() cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:BLUEPRINT_TIMEOUT];
  request.HTTPMethod=@"POST";request.HTTPBody=[NSJSONSerialization dataWithJSONObject:body options:0 error:NULL];
@@ -90,7 +93,7 @@ static void blueprint_unshare(NSString *shareId, void (^done)(BOOL ok)) {
    main queue (nil and why when not read). */
 static void blueprint_fetch_list(NSString *before, void (^done)(NSArray<NSDictionary *> *list, NSString *next, NSString *error)) {
  NSURLComponents *url=[NSURLComponents componentsWithURL:blueprint_url() resolvingAgainstBaseURL:NO];
- NSMutableArray *query=[NSMutableArray arrayWithObject:[NSURLQueryItem queryItemWithName:@"game" value:@GAME_INBOX_ID]];
+ NSMutableArray *query=[NSMutableArray arrayWithObject:[NSURLQueryItem queryItemWithName:@"game" value:@BLUEPRINT_GAME]];
  NSString *me=totk_board_id(NO);if(me)[query addObject:[NSURLQueryItem queryItemWithName:@"me" value:me]];   /* the player's own marked */
  if(before)[query addObject:[NSURLQueryItem queryItemWithName:@"before" value:before]];
  url.queryItems=query;

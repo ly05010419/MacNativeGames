@@ -1,4 +1,4 @@
-/* The 画面清晰度 page (Tears of the Kingdom 1.4.3 on the Mac; user 2026-12-05: "https://github.com/TromptZ/Zelda-Tears-of-
+/* The 画面清晰度 page (Tears of the Kingdom 1.4.3 and its Nintendo Switch 2 Edition on the Mac; user 2026-12-05: "https://github.com/TromptZ/Zelda-Tears-of-
    the-Kingdom-Clarity-Patcher 添加这个支持 用新tab 在设置里"). Included by settings_game.h (part 1) before its rows; the
    rows go on SETTINGS_PAGE_CLARITY.
    A preset (原版, 轻度 30 %, 均衡 60 %, 极清 85 %) and whether the caves and the Depths change too; 应用并重启 closes the
@@ -6,9 +6,10 @@
    `tab mods clarity`, tools/builder/clarity_mod.py), then opens the game again in the newest save, as the 角色替换 page's
    重启游戏 does (character_tab.h). Why a restart: the game reads Pack/EnvPalette.pack.zs and CavePalette.pack.zs once
    at boot and plays from its own parsed copy (clarity_mod.py's note: rewriting the palettes in memory changed nothing).
-   What is in force is read from the mod library (<data>/mod-library/v143/library.json: the mod 'builder-clarity'
+   What is in force is read from the mod library (<data>/mod-library/<v143 | tk2>/library.json, CLARITY_LIBRARY: the mod 'builder-clarity'
    enabled, its record 'clarity'); how the last 应用并重启 went, from <data>/clarity-apply.log (read once). */
 #pragma once
+#include "exit_reason.h"   /* mng_close_because */
 static void settings_show(int open);          /* settings_panel.h */
 void runtime_front_request_close(void);       /* frontend.m */
 
@@ -20,6 +21,11 @@ void runtime_front_request_close(void);       /* frontend.m */
  "\"$2\" -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get(\"result\",{}).get(\"ok\") else 1)' \"$4\" 2>/dev/null && : >\"$5\"; " \
  "\"$6\" --env TOTK_PROFILE_DIR=\"$7\" \"$3\""
 
+#if defined(GAME_TOTK2)
+#define CLARITY_LIBRARY @"mod-library/tk2/library.json"   /* controller_mods.LATEST['tk2'] */
+#else
+#define CLARITY_LIBRARY @"mod-library/v143/library.json"
+#endif
 enum { CLARITY_OFF, CLARITY_SUBTLE, CLARITY_BALANCED, CLARITY_CRYSTAL };
 static NSString *const clarity_presets[]={nil,@"subtle",@"balanced",@"crystal"};
 static int clarity_pick=-1, clarity_caves_pick=-1;   /* the page's choice; -1: what is in force */
@@ -35,7 +41,7 @@ static NSString *clarity_info(NSString *key) {
 /* In force: the preset (CLARITY_*) and the caves switch, from library.json (read again when it changes). */
 static void clarity_now(int *preset, int *caves) {
  static NSDate *seen;static int keptPreset=CLARITY_OFF,keptCaves=1;
- NSString *path=[clarity_data_dir() stringByAppendingPathComponent:@"mod-library/v143/library.json"];
+ NSString *path=[clarity_data_dir() stringByAppendingPathComponent:CLARITY_LIBRARY];
  NSDate *changed=path?[NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL].fileModificationDate:nil;
  if(changed&&![changed isEqualToDate:seen]){
   seen=changed;keptPreset=CLARITY_OFF;keptCaves=1;
@@ -88,7 +94,7 @@ static void clarity_restart(void) {
  if(![task launchAndReturnError:&error]){clarity_said=[NSString stringWithFormat:settings_text("没能重启（%@）","Could not restart (%@)"),error.localizedDescription];settings_refresh_all();return;}
  fprintf(stderr,"[clarity] restart to apply %s\n",json.UTF8String);
  clarity_said=settings_text("正在关闭游戏，做好清晰度模组后自动重新打开并读取最新存档…","Closing the game; it opens again with the change, in your newest save…");
- settings_show(0);runtime_front_request_close();
+ settings_show(0);mng_close_because("the settings page's restart (the clarity mod)");runtime_front_request_close();
 }
 static NSString *clarity_name(int preset) {
  switch(preset){

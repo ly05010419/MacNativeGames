@@ -30,6 +30,7 @@
 #include "feedback_settings.h"
 
 #import <CoreHaptics/CoreHaptics.h>
+#include "haptics_call.h"   /* every Core Haptics call (report 81) */
 
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -116,7 +117,7 @@ static BOOL ensure_engine(int side) {   /* rumbleQueue */
     if (!e) { rumble_failed(side, "creating the haptic engine", nil); return NO; }
     e.resetHandler = ^{ dispatch_async(rumbleQueue, ^{ forget_side(side); }); };
     e.stoppedHandler = ^(CHHapticEngineStoppedReason reason) { (void)reason; dispatch_async(rumbleQueue, ^{ forget_side(side); }); };
-    if (![e startAndReturnError:&err]) { rumble_failed(side, "starting the haptic engine", err); return NO; }
+    if (!haptics_engine_start(e, &err)) { rumble_failed(side, "starting the haptic engine", err); return NO; }
     engines[side] = e;
     return YES;
 }
@@ -124,18 +125,18 @@ static BOOL send_params(id<CHHapticPatternPlayer> p, int side, float intensity, 
     NSError *err = nil;
     CHHapticDynamicParameter *i = [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl value:intensity relativeTime:0];
     CHHapticDynamicParameter *s = [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticSharpnessControl value:sharpness - 0.5f relativeTime:0];
-    if (![p sendParameters:@[i, s] atTime:CHHapticTimeImmediate error:&err]) { rumble_failed(side, "updating the player", err); return NO; }
+    if (!haptics_send(p, @[i, s], &err)) { rumble_failed(side, "updating the player", err); return NO; }
     sentIntensity[side] = intensity; sentSharpness[side] = sharpness;
     return YES;
 }
 /* A new player already at the value (set before it starts, so it never starts at full strength); replaces the old one. */
 static BOOL start_player(int side, float intensity, float sharpness, uint64_t now) {   /* rumbleQueue */
     NSError *err = nil;
-    id<CHHapticPatternPlayer> p = [engines[side] createPlayerWithPattern:pattern error:&err];
+    id<CHHapticPatternPlayer> p = haptics_player(engines[side], pattern, &err);
     if (!p) { rumble_failed(side, "creating the player", err); return NO; }
     if (!send_params(p, side, intensity, sharpness)) return NO;
-    if (![p startAtTime:CHHapticTimeImmediate error:&err]) { rumble_failed(side, "starting the player", err); return NO; }
-    if (players[side]) [players[side] stopAtTime:CHHapticTimeImmediate error:nil];
+    if (!haptics_start(p, &err)) { rumble_failed(side, "starting the player", err); return NO; }
+    if (players[side]) haptics_stop(players[side]);
     players[side] = p; playerSince[side] = now;
     if (!playing[side]) { playing[side] = YES; playingSince[side] = now; }
     return YES;
@@ -370,7 +371,7 @@ static void rumble_tick(void) {   /* rumbleQueue, every 10 ms */
             if (sentIntensity[side] != 0 && !send_params(players[side], side, 0, sharpness)) continue;
             if (!quietSince[side]) quietSince[side] = now;
             else if (now - quietSince[side] > RUMBLE_HOLD_MS * 1000000ull) {
-                [players[side] stopAtTime:CHHapticTimeImmediate error:nil]; players[side] = nil;
+                haptics_stop(players[side]); players[side] = nil;
                 playing[side] = NO; playedNs[side] += now - playingSince[side];
             }
             continue;
@@ -879,13 +880,13 @@ static void rumble_take(GCController *c, const char *name) {   /* main queue */
     BOOL switchPad = [c.productCategory isEqualToString:@"Switch Pro Controller"] || [c.productCategory containsString:@"Joy-Con"];
     tookHid = switchPad && rumble_hid_wanted() && hid_rumble_start(c);
     if (tookHid)
-        dispatch_async(rumbleQueue, ^{ for (int s = 0; s < 2; s++) { if (players[s]) [players[s] stopAtTime:CHHapticTimeImmediate error:nil]; forget_side(s); } rumblePad = nil; });
+        dispatch_async(rumbleQueue, ^{ for (int s = 0; s < 2; s++) { if (players[s]) haptics_stop(players[s]); forget_side(s); } rumblePad = nil; });
 #endif
     if (tookHid) {
         rumbleOwner = c;   /* nothing further: hid_rumble_start writes the game's rumble to the pad itself */
     } else if (c.haptics) {
         rumbleOwner = c;
-        dispatch_async(rumbleQueue, ^{ for (int s = 0; s < 2; s++) { if (players[s]) [players[s] stopAtTime:CHHapticTimeImmediate error:nil]; forget_side(s); retryAt[s] = 0; } rumblePad = c; });
+        dispatch_async(rumbleQueue, ^{ for (int s = 0; s < 2; s++) { if (players[s]) haptics_stop(players[s]); forget_side(s); retryAt[s] = 0; } rumblePad = c; });
         NSMutableArray *where = [NSMutableArray array]; for (NSString *l in c.haptics.supportedLocalities) [where addObject:l];
         fprintf(stderr, "[rumble] %s: haptics (%s)\n", name, [where componentsJoinedByString:@", "].UTF8String);
     } else {
@@ -947,7 +948,7 @@ void runtime_feedback_detach(GCController *c) {   /* main queue */
     if (runtime_rumble_enabled() && rumbleQueue)
         dispatch_async(rumbleQueue, ^{
             if (rumblePad != c) return;
-            for (int s = 0; s < 2; s++) { [players[s] stopAtTime:CHHapticTimeImmediate error:nil]; forget_side(s); }
+            for (int s = 0; s < 2; s++) { haptics_stop(players[s]); forget_side(s); }
             rumblePad = nil;
         });
 #if TARGET_OS_OSX

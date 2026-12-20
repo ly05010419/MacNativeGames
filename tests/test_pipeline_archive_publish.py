@@ -15,6 +15,8 @@ CASES = {
     'stale': 'a start alone removes what writes cut short',
     'threads': "one thread finishing leaves the other's batch guarded",
     'wipe': 'the folder is wiped only once no one publishes, the lock file stays',
+    'prune': 'a start removes the batches whose every key a later batch lists and the keys a later batch lists from the others\' lists, not while anyone publishes',
+    'drop': "keys taken out of a batch's list keep its place in the order; a batch left with none goes",
 }
 
 

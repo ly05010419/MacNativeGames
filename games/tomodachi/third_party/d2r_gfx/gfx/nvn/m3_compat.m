@@ -1,6 +1,7 @@
 // Metal 4 → Metal 3 兼容层实现（DM_NVN_M3=1）
 // Implementation of the Metal 4 -> Metal 3 compatibility layer.
 #import "m3_compat.h"
+#include "../../host/exit_reason.h"   /* every way out says why */
 #if DM_NVN_M3
 
 #import <os/lock.h>
@@ -26,10 +27,10 @@ void m3_buf_add(id<MTLBuffer> b) {
     }
     // Map/UI streaming can exceed 1024 live buffers. Never silently drop a registration.
     if (g_m3_nbufs == g_m3_capacity) {
-        if (g_m3_capacity > SIZE_MAX / (2 * sizeof(M3BufferEntry))) abort();
+        if (g_m3_capacity > SIZE_MAX / (2 * sizeof(M3BufferEntry))) mng_abort("exit-out-of-memory", "the GPU buffer registry's capacity overflowed");
         NSUInteger capacity = g_m3_capacity ? g_m3_capacity * 2 : 1024;
         M3BufferEntry *entries = realloc(g_m3_bufs, capacity * sizeof(*entries));
-        if (!entries) { fprintf(stderr, "[dm] [m3] GPU buffer registry allocation failed\n"); abort(); }
+        if (!entries) { fprintf(stderr, "[dm] [m3] GPU buffer registry allocation failed\n"); mng_abort("exit-out-of-memory", "the GPU buffer registry could not grow"); }
         g_m3_bufs = entries;
         if (g_m3_capacity) fprintf(stderr, "[dm] [m3] GPU buffer registry grew: %lu -> %lu\n",
                                   (unsigned long)g_m3_capacity, (unsigned long)capacity);

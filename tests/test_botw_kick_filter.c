@@ -56,9 +56,12 @@ int main(int argc, char **argv) {
     sent = g_preempt_kicks; assert(core_kick(&waiter) == 1); assert(g_preempt_kicks == sent + 1);
     pthread_mutex_unlock(&G);
 
-    // The owner handles its signal (and refuses: outside game code); the next kick signals it again.
+    // The owner handles its signal (and refuses: outside game code); the next kick signals it again. The handler clears
+    // ap_sig_ns as it starts (so core_kick may signal it again at once) and counts the refusal after its checks: wait for
+    // both (only waiting for the clear read the count too early now and then: preempt 1, core 0, refused 0, 1 soon after).
     atomic_store(&phase, 2);
-    for (int i = 0; __atomic_load_n(&owner.ap_sig_ns, __ATOMIC_ACQUIRE) && i < 20000; i++) usleep(100);
+    for (int i = 0; (__atomic_load_n(&owner.ap_sig_ns, __ATOMIC_ACQUIRE) || atomic_load(&g_preempt_refused) < 1) && i < 20000; i++)
+        usleep(100);
     assert(!__atomic_load_n(&owner.ap_sig_ns, __ATOMIC_ACQUIRE));
     assert(atomic_load(&g_preempt_refused) >= 1);
     pthread_mutex_lock(&G);

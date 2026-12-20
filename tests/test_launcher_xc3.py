@@ -21,6 +21,8 @@ sys.path.insert(0, str(ROOT))
 from tools.builder import games, keyboard_layout as kb, saves, storage  # noqa: E402
 from tools.builder.gui_controls_table import NAMES, ORDER  # noqa: E402
 from tools.builder_jobs import build_job, classify, installed, repo, tab_controls  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 GAME = json.loads((ROOT / 'games/xc3/game.json').read_text())
 BASE, UPDATE, VERSION = '010074F013262000', '010074F013262800', 720896
@@ -35,12 +37,12 @@ ACTION = {'KEYMAP_A': 'a', 'KEYMAP_B': 'b', 'KEYMAP_X': 'x', 'KEYMAP_Y': 'y', 'K
 
 
 def header_default():
-    """The GAME_XC3 branch of keymap_default in games/xc3/runtime/keyboard_map.h, in keyboard.txt's names (an action it
-    sets no key for has none)."""
-    text = HEADER.read_text()
+    """keymap_default in games/xc3/runtime/keyboard_map.h as Xenoblade 3 compiles it (its GAME_XC3 branch), in
+    keyboard.txt's names (an action it sets no key for has none)."""
+    text = game_text(HEADER)
     names = {int(code): name for code, name in re.findall(r'\{(\d+), "([a-z0-9_]+)", "', text)}
     body = text[text.index('static inline void keymap_default'):]
-    body = body[body.index('#ifdef GAME_XC3'):body.index('#else')]
+    body = body[:body.index('\n}\n')]
     table = dict.fromkeys(ACTION.values(), ())
     for action, first, second in re.findall(r'KEYMAP_SET\((KEYMAP_\w+), (\w+), (\w+)\);', body):
         table[ACTION[action]] = tuple(names[int(v)] for v in (first, second) if v != 'KEYMAP_NONE')

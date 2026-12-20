@@ -47,9 +47,11 @@ def nested(files):
     return tree
 
 
-def make_game_nup(path, *packages):
-    """packages: (title, kind, version, exefs files or None, romfs files or None)."""
-    table, records = Table(), []
+def make_game_nup(path, *packages, metas=None):
+    """packages: (title, kind, version, exefs files or None, romfs files or None). metas: {title: the package's meta block
+    bytes}, kept first in the blob region (none by default: a package needs no block)."""
+    metas = metas or {}
+    table, roots = Table(), []
     for title, kind, version, exefs, romfs in packages:
         root = {}
         if exefs is not None:
@@ -59,10 +61,8 @@ def make_game_nup(path, *packages):
         index = table.add_dir('', root)
         by_name = {table.pool[d['name'][0]:d['name'][0] + d['name'][1]].decode(): i
                    for kind_, i in table.dirs[index]['children'] if kind_ == 'dir' for d in [table.dirs[i]]}
-        records.append(fmt.Package(title_id=title, kind=kind, version=version, root_dir=index,
-                                   exefs_dir=by_name.get('exefs', fmt.NO_DIR), romfs_dir=by_name.get('romfs', fmt.NO_DIR),
-                                   flags=fmt.PKG_FLAG_STANDALONE_UPDATE if kind == fmt.KIND_UPDATE else 0))
-    head_size = fmt._toc_head_s.size + len(records) * fmt.PKG_SIZE + len(table.dirs) * fmt.DIR_SIZE + len(table.files) * fmt.FILE_SIZE
+        roots.append((title, kind, version, index, by_name))
+    head_size = fmt._toc_head_s.size + len(roots) * fmt.PKG_SIZE + len(table.dirs) * fmt.DIR_SIZE + len(table.files) * fmt.FILE_SIZE
     slots = []
     first = []
     for d in table.dirs:
@@ -71,8 +71,21 @@ def make_game_nup(path, *packages):
     pool_offset = head_size + len(slots) * 4
     toc_size = pool_offset + len(table.pool)
     blob = (fmt.HEADER_SIZE + toc_size + 15) & ~15
-    body, offset = bytearray(), blob
-    rows = bytearray()
+    # the meta blocks, then the files; every package names its block by absolute offset and size
+    offset, meta_at = blob, {}
+    for title, *_ in roots:
+        block = metas.get(title, b'')
+        meta_at[title] = (offset, len(block))
+        offset += len(block) + (-len(block) % 16)
+    records = [fmt.Package(title_id=title, kind=kind, version=version, root_dir=index,
+                           exefs_dir=by_name.get('exefs', fmt.NO_DIR), romfs_dir=by_name.get('romfs', fmt.NO_DIR),
+                           flags=fmt.PKG_FLAG_STANDALONE_UPDATE if kind == fmt.KIND_UPDATE else 0,
+                           meta_offset=meta_at[title][0], meta_size=meta_at[title][1])
+               for title, kind, version, index, by_name in roots]
+    body, rows = bytearray(), bytearray()
+    for title, *_ in roots:
+        block = metas.get(title, b'')
+        body += block + bytes(-len(block) % 16)
     for f in table.files:
         data = f['data']
         extent = offset if data else 0

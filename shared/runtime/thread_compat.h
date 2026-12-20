@@ -3,7 +3,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(GAME_PSV)
+#define LOG(...) do {fprintf(stderr,"[psv-thread] " __VA_ARGS__);fputc('\n',stderr);}while(0)
+#else
 #define LOG(...) do {fprintf(stderr,"[totk-thread] " __VA_ARGS__);fputc('\n',stderr);}while(0)
+#endif
 #define die(...) do {LOG(__VA_ARGS__);runtime_fail("thread runtime failure");}while(0)
 #define now_ns runtime_now_ns
 #define guest_ns runtime_now_ns

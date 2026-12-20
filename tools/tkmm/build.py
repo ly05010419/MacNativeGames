@@ -6,6 +6,8 @@ player's Mac (and a Launcher, offline) needs no .NET. Run it only after changing
 TkSharp's embedded tables (made from the game's files) are left out (no_game_data.targets); the build checks that the
 program holds none of their names. A copy of TkSharp gets MngTables.cs, and its five reads of those tables go through it
 (TABLE_READ, checked by count), so tkmm_merge --tables reads the ones the builder downloaded on the player's Mac.
+The program built is run once with --check-enums: every [Flags] enum the model libraries check strictly must list its
+values (MngEnumArrays.cs, #2551), or the program is not copied.
 
     python3 tools/tkmm/build.py
 """
@@ -59,13 +61,19 @@ def main():
         tksharp = tksharp_copy(tksharp, Path(work) / 'tksharp')
         project = Path(work) / 'tkmm'
         project.mkdir()
-        for name in ('Program.cs', 'MngRom.cs', 'MngMals.cs', 'TkmmMerge.csproj'):
+        for name in ('Program.cs', 'MngRom.cs', 'MngMals.cs', 'MngEnumArrays.cs', 'TkmmMerge.csproj'):
             shutil.copy2(HERE / name, project / name)
         env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_NOLOGO='1')
         subprocess.run([str(dotnet), 'publish', str(project / 'TkmmMerge.csproj'), '-c', 'Release', '-o', str(Path(work) / 'out'),
-                        f'-p:TkSharp={tksharp}', f'-p:CustomAfterMicrosoftCommonTargets={HERE / "no_game_data.targets"}'],
+                        f'-p:TkSharp={tksharp}', f'-p:CustomAfterMicrosoftCommonTargets={HERE / "no_game_data.targets"}',
+                        '-p:TrimmerSingleWarn=false'],   # each AOT warning of the libraries, not one line per library
                        check=True, env=env)
         built = Path(work) / 'out' / 'tkmm_merge'
+        enums = subprocess.run([str(built), '--check-enums'], capture_output=True, text=True)
+        if enums.returncode:
+            sys.exit(f'tkmm_merge cannot list the values of every [Flags] enum (MngEnumArrays.cs Kept): {enums.stdout.strip()}'
+                     f'{enums.stderr.strip()}')
+        print(f'enum check: {enums.stdout.strip()}')
         data = built.read_bytes()
         found = [name.decode() for name in GAME_TABLES if name in data]
         if found:

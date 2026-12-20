@@ -8,6 +8,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 NVN = ROOT / 'shared/third_party/d2r_gfx/gfx/nvn'
@@ -15,13 +18,13 @@ ORDER = ['HUD_MODE_OFF', 'HUD_MODE_BARE', 'HUD_MODE_MINIMAL', 'HUD_MODE_ALL', 'H
 
 
 def enum():
-    body = re.search(r'enum \{ (HUD_MODE_OFF[^}]*)\}', (NVN / 'fps_overlay.h').read_text()).group(1)
+    body = re.search(r'enum \{ (HUD_MODE_OFF[^}]*)\}', game_text((NVN / 'fps_overlay.h'))).group(1)
     return {k: int(v) for k, v in re.findall(r'(HUD_MODE_\w+) = (\d+)', body)}
 
 
 class Choices(unittest.TestCase):
     def test_mac_panel_order(self):
-        mac = (ROOT / 'games/totk/runtime/settings_game.h').read_text()
+        mac = game_text((ROOT / 'games/totk/runtime/settings_game.h'))
         self.assertIn('@[' + ','.join(f'@({m})' for m in ORDER) + ']', mac)
 
     def test_settings_pane_row(self):
@@ -33,7 +36,7 @@ class Choices(unittest.TestCase):
         self.assertNotIn('TOTKApp', row, 'every game\'s pane')
 
     def test_advanced_row(self):
-        view = (ROOT / 'games/totk/ios/Sources/advanced_view.m').read_text()
+        view = game_text((ROOT / 'games/totk/ios/Sources/advanced_view.m'))
         self.assertIn('static const int HUD_MODES[] = {' + ', '.join(ORDER) + '};', view)
         self.assertIn('fps_overlay_set_hud_mode(mode);', view)
         self.assertIn('forKey:@"TOTK_HUD_MODE"', view)

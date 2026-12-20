@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]          # games/totk
 RUNTIME = ROOT / 'runtime'
 REWRITER = ROOT / 'third_party/d2r/patch_nso.py'
 
-VERSIONS = ('v0', 'v121', 'v143', 'botw190', 'botw160')
+VERSIONS = ('v0', 'v121', 'v143', 'botw190', 'botw160', 'tk2')
 # The #if guard that selects a version's block in game_version.h / game_patches.c; 1.0.0 is the #else block.
 GUARDS = {'v121': 'TOTK_GAME_V121', 'v143': 'TOTK_GAME_V143', 'botw190': 'GAME_BOTW190',
           'botw160': 'GAME_BOTW160'}
@@ -307,25 +307,26 @@ def _section(body, build_id):
 
 
 SIGNED_ENTRY = re.compile(r'(0x[0-9a-fA-F]+)[ \t]*:[ \t]*\([ \t]*(0x[0-9a-fA-F]+)[ \t]*,[ \t]*(0x[0-9a-fA-F]+)'
-                           r'[ \t]*,[ \t]*\(([-0-9,\s]*)\)')      # an offset may be negative
+                           r'[ \t]*,[ \t]*\(([-0-9,\s]*)\)\s*,\s*\'([0-9a-fA-F]+)\'')      # an offset may be negative
 
 
 def signed_table_sites(build_id):
-    """The signed 32-bit jump tables patch_nso.py knows for a build ID (SIGNED_TABLES): the dispatch instruction whose
+    """The signed 32-bit jump tables patch_nso.py knows for a build ID (SIGNED_TABLES): the dispatch instructions whose
     bytes it checks, and the table of offsets it reads. A mod patch on either moves a jump the rewriter relies on, so both
     are reserved - the same reason CUTS and PARAMS are.
 
-    The dispatch is reserved with the 16 bytes before it: patch_nso.py asserts IMG[dispatch-0x10:dispatch+4] against the
-    table's own copy of those bytes, so an edit anywhere in that window fires its assert mid-rewrite."""
+    The dispatch is reserved with the bytes before it that patch_nso.py checks (signed_table): IMG[dispatch+4-n:dispatch+4]
+    against the table's own copy of those n bytes (20 in 1.4.3, from the adr in the Switch 2 Edition: up to 32), so an
+    edit anywhere in that window fires its assert mid-rewrite."""
     if not build_id:
         return []
     body = _section(_table_body(REWRITER.read_text(), 'SIGNED_TABLES'), build_id)
     if body is None:
         return []
     found = []
-    for match in SIGNED_ENTRY.finditer(body):      # 0xdispatch: (0xadrbase, 0xtable, (offsets...), 'dispatch word')
-        dispatch, _, table, offsets = match.groups()
-        found.append(Site('patch_nso.py SIGNED_TABLES', int(dispatch, 16) - 16, 0x14))
+    for match in SIGNED_ENTRY.finditer(body):      # 0xdispatch: (0xadrbase, 0xtable, (offsets...), 'dispatch bytes')
+        dispatch, _, table, offsets, code = match.groups()
+        found.append(Site('patch_nso.py SIGNED_TABLES', int(dispatch, 16) + 4 - len(code) // 2, len(code) // 2))
         count = len([offset for offset in offsets.split(',') if offset.strip()])
         if count:
             found.append(Site('patch_nso.py SIGNED_TABLES', int(table, 16), 4*count))
@@ -356,6 +357,15 @@ def rewriter_sites(build_id):
     return found
 
 
+def tk2_runtime_sites():
+    """The Nintendo Switch 2 Edition's (GAME_TOTK2, tk2_patches.h and what it includes): every word of main's text its
+    patches check or write, as tests/test_tk2_patches.py's harness finds them with every patch on (it keeps the table
+    equal to the runtime). It has no GAME_ADDR table or Patch rows to read."""
+    path = ROOT / 'scripts/tk2_runtime_sites.txt'
+    return [Site(f'{path.name}:{number}', int(line, 16), 4)
+            for number, line in enumerate(path.read_text().splitlines(), 1) if line.startswith('0x')]
+
+
 def sites(version, build_id=None):
     """Every reserved site for this version, sorted by address and without duplicates.
 
@@ -369,7 +379,8 @@ def sites(version, build_id=None):
         raise ValueError(f'unknown version {version}')
     if build_id:
         build_id = build_id.lower()[:32]
-    every = game_addr_sites(version) + patcher_sites(version) + rewriter_sites(build_id) + signed_table_sites(build_id)
+    own = tk2_runtime_sites() if version == 'tk2' else game_addr_sites(version) + patcher_sites(version)
+    every = own + rewriter_sites(build_id) + signed_table_sites(build_id)
     unique = {}
     for site in every:
         if not 0 < site.offset < MAX_IMAGE or not 0 < site.size < 0x1000:

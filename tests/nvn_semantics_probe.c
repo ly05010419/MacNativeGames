@@ -43,10 +43,17 @@ static NVNcommandHandle two_ubo(NVNcommandBuffer *c, size_t *bytes) {
 
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
-#ifdef GAME_OOT
+#if defined(GAME_OOT)
     expect("guest queue ordering on by default for Ocarina of Time", QO_DEFAULT, 1);
+    expect("queued replay on the guest thread by default for Ocarina of Time", QO_ASYNC_DEFAULT, 0);
+#elif defined(GAME_TOTK2)
+    /* Tears of the Kingdom NS2 fills its camera block after the submit and then signals the event its frame waits on:
+       without queue ordering the camera went back in 30.5 % of the frames while walking (2026-12-11). */
+    expect("guest queue ordering on by default for Tears of the Kingdom NS2", QO_DEFAULT, 1);
+    expect("queued replay on the queue-order thread by default for Tears of the Kingdom NS2", QO_ASYNC_DEFAULT, 1);
 #else
-    expect("guest queue ordering off by default outside Ocarina of Time", QO_DEFAULT, 0);
+    expect("guest queue ordering off by default outside Ocarina of Time and Tears of the Kingdom NS2", QO_DEFAULT, 0);
+    expect("queued replay on the guest thread by default", QO_ASYNC_DEFAULT, 0);
 #endif
     setenv("OOT_QUEUE_ORDER", "1", 1);   /* the recording-lifetime check below needs it in every configuration */
     fresh(&g_cb);

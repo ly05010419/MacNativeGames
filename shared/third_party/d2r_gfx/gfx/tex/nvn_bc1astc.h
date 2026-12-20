@@ -1,6 +1,14 @@
+#if defined(GAME_PSV)
+// BC1 -> ASTC 4x4 block transcoding for GPUs without BC (A15/A16). Most of the earlier port's colour textures are BC1;
+#else
 // TOTK: BC1 -> ASTC 4x4 block transcoding for GPUs without BC (A15/A16). Most of TOTK's colour textures are BC1;
+#endif
 // decompressed to RGBA8 they take 8x their size, as ASTC 4x4 2x (a quarter of RGBA8).
+#if defined(GAME_PSV)
+//  - four-colour blocks (c0 > c1, 89% in the earlier port): RGB direct endpoints, 2-bit weights. The BC1 palette (0, 1/3, 2/3, 1)
+#else
 //  - four-colour blocks (c0 > c1, 89% in TOTK): RGB direct endpoints, 2-bit weights. The BC1 palette (0, 1/3, 2/3, 1)
+#endif
 //    is exactly the 2-bit ASTC weight set, so these blocks are reproduced to within interpolation rounding.
 //  - three-colour blocks without transparent texels: endpoints stretched by 1.5x so that (0, 1/2, 1) land on 2-bit
 //    weights (exact up to endpoint rounding); if that would leave 0..255, 3-bit weights approximate the midpoint.

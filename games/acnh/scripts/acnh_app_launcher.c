@@ -55,6 +55,11 @@ int main(int argc, char **argv) {
     setenv("TOTK_CONTROLS", d.controls, 1);
     setenv("TOTK_MOVIE_PACE", "0", 1);
     setenv("TOTK_SHADER_ASYNC", "0", 0);
+    /* Shader variants and pipelines the game met that the app's shader list lacks, sent to the shader inbox when the
+       settings panel's switch is on (totk_contrib_upload.h, GAME_INBOX_ID "acnh"; the data folder is this game's own):
+       identifiers only. As Mario Kart 8 Deluxe's launcher (games/mk8dx/app/launcher.c). */
+    char contrib[PATH_MAX]; launcher_join(contrib, d.data, "shader-list-contribution.txt");
+    setenv("TOTK_SHADER_CONTRIB", contrib, 0);
     /* MetalFX upscaling stays off unless the settings panel's Picture row (graphics-output.txt) turns it on;
        TOTK_MFX_UPSCALE / TOTK_MFX_OUTPUT given to the app still decide first. */
     /* The game's language: runtime/services.c reads the Mac's first preferred language itself when no TOTK_LOCALE is

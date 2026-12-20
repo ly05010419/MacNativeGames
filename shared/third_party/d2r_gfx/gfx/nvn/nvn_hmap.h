@@ -5,6 +5,7 @@
 // The replay hot path uses it instead of NSDictionary: keys are not boxed, no allocation, a lookup does only one hash + memcmp.
 // No locking: callers protect it with their own locks. Ownership of values belongs to the caller (put / del return the replaced / deleted old value). Unit test tests/t_hmap.c.
 #pragma once
+#include "../../host/exit_reason.h"   /* every way out says why */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,14 @@ static inline uint64_t nvn_hm_hash(const void *k, uint32_t len) {
 static inline void nvn_hm_init(nvn_hmap *m, uint32_t klen) { memset(m, 0, sizeof *m); m->klen = klen; }
 static inline void *nvn_hm_get(const nvn_hmap *m, const void *k) {
     if (!m->n) return NULL;
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+#else
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
+#else
+#if defined(GAME_KIRBY)
+#else
     if (m->klen == 8) {   // TOTK: 8-byte keys (serials, pointers) compared as one word, not through memcmp (same probe sequence, same answer)
         uint64_t kk; memcpy(&kk, k, 8);
         for (uint32_t i = (uint32_t)nvn_hm_hash(k, 8) & (m->cap - 1);; i = (i + 1) & (m->cap - 1)) {
@@ -29,6 +38,10 @@ static inline void *nvn_hm_get(const nvn_hmap *m, const void *k) {
             if (ki == kk) return m->vals[i];
         }
     }
+#endif
+#endif
+#endif
+#endif
     for (uint32_t i = (uint32_t)nvn_hm_hash(k, m->klen) & (m->cap - 1);; i = (i + 1) & (m->cap - 1)) {
         if (!m->vals[i]) return NULL;
         if (!memcmp(m->keys + (size_t)i * m->klen, k, m->klen)) return m->vals[i];
@@ -39,7 +52,7 @@ static inline void nvn_hm_grow(nvn_hmap *m) {
     nvn_hmap o = *m;
     m->cap = o.cap ? o.cap * 2 : 64; m->n = 0;
     m->keys = malloc((size_t)m->cap * m->klen); m->vals = calloc(m->cap, sizeof *m->vals);
-    if (!m->keys || !m->vals) abort();
+    if (!m->keys || !m->vals) mng_abort("exit-out-of-memory", "a hash map could not grow");
     for (uint32_t i = 0; i < o.cap; i++) if (o.vals[i]) nvn_hm_put(m, o.keys + (size_t)i * o.klen, o.vals[i]);
     free(o.keys); free(o.vals);
 }

@@ -75,7 +75,7 @@ def pid_path(pid):
     return buf.value.decode(errors="replace") if _libproc.proc_pidpath(pid, buf, 4096) > 0 else ""
 
 
-APP_GAMES = ("TOTK", "BotW", "Bananza", "Pokopia", "OcarinaOfTime")   # <App>/Contents/MacOS/<name>: the Mac apps' games
+APP_GAMES = ("TOTK", "TOTK2", "BotW", "Bananza", "Pokopia", "FortunesWeave", "OcarinaOfTime")   # <App>/Contents/MacOS/<name>: the Mac apps' games
                                                                       # (build_app.py APPS; games/oot/build.py)
 
 
@@ -85,7 +85,7 @@ def is_game_path(path):
     p = Path(path)
     if p.name in APP_GAMES and p.parent.name == "MacOS" and p.parent.parent.name == "Contents":
         return True
-    return p.name.startswith(("totk-native", "oot-native"))
+    return p.name.startswith(("totk-native", "oot-native", "fefw-native"))
 
 
 def is_game(pid):

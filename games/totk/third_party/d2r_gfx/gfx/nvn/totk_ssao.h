@@ -251,6 +251,64 @@ static const char k_ssao_helper_botw[] =
     "    }\n"
     "    return -occ + 1.0;\n"
     "}\n";
+/* The NS2 Edition's shadow pre-pass (f44b332c5b9fd797 / bb440a94a646f921, 1.4.3's 9a5e3335 / abbbf48f built for its GPU:
+   the same three or four colour targets, the same five shadow-map comparisons into .x, 2026-12-12): its compiler folded
+   the tap distances into literals (+/-0.005 .. +/-0.035, no c1[34..36]) and takes the view position's first term from
+   the tap's y, so its own tap; the rest is 1.4.3's helper. */
+static const char k_ssao_helper_tk2[] =
+    "// ---- TOTK_SSAO (the NS2 Edition's AO in the shadow pre-pass): live parameters in this shader's c1[48] ----\n"
+    "static inline float tk2_ssao_tap(float2 uv, float2 dir, float d, float2 fr, float3 pc, float3 nrm,\n"
+    "                                 float zs, float zb, texture2d<float> tex, sampler smp)\n"
+    "{\n"
+    "    // One stock tap: view position from linear depth, v = tap - centre (its first term from the tap's y).\n"
+    "    float2 t = float2(fma(dir.x, d, uv.x), fma(dir.y, d, uv.y));\n"
+    "    float z = fma(tex.sample(smp, select(t, float2(0.0), isnan(t))).x, zs, zb);\n"
+    "    float vx = fma(-z, fr.y * (t.y + (-0.5)), -pc.x);\n"
+    "    float vy = fma(-z, fr.x * (t.x + (-0.5)), -pc.y);\n"
+    "    float vz = pc.z + (-z);\n"
+    "    float nv = fma(nrm.z, vz, fma(nrm.y, vy, nrm.x * vx));\n"
+    "    float vv = fma(vz, vz, fma(vy, vy, vx * vx));\n"
+    "    return fast::clamp((nv + (-0.02999999932944774627685546875)) * (1.0 / spvFAdd(vv, 9.9999997473787516355514526367188e-05)), 0.0, 1.0);\n"
+    "}\n"
+    "\n"
+    "static inline float tk2_ssao_ao(float stock_ao, float stock_sum, float4 p, float2 uv, float2 dir, float2 fr, float3 pc,\n"
+    "                                float3 nrm, float zs, float zb, texture2d<float> tex, sampler smp)\n"
+    "{\n"
+    "    p = select(p, float4(0.0), isnan(p));                 // a NaN parameter counts as 0\n"
+    "    if (fmod(p.w, 2.0) >= 0.5)\n"
+    "        return 1.0;                                        // the effect switch: nothing occluded\n"
+    "    if (all(p.xyz == float3(0.0)))\n"
+    "        return stock_ao;                                   // all zero: the stock value, bit for bit\n"
+    "    const float s = p.x > 0.0 ? min(p.x, 8.0) : 1.0;\n"
+    "    const float r = p.y > 0.0 ? clamp(p.y, 0.25, 4.0) : 1.0;\n"
+    "    const int n = p.z >= 0.5 ? int(min(p.z, 8.0) + 0.5) : 0;\n"
+    "    float sum = stock_sum;                                 // the stock 8-tap sum (before \"* 0.25\")\n"
+    "    if (r != 1.0)\n"
+    "    {\n"
+    "        sum = 0.0;                                         // the stock axis at scaled distances\n"
+    "        for (int k = 0; k < 4; k++)\n"
+    "        {\n"
+    "            const float d = (0.004999999888241291046142578125 + 0.00999999977648258209228515625 * float(k)) * r;\n"
+    "            sum += tk2_ssao_tap(uv, dir, d, fr, pc, nrm, zs, zb, tex, smp) + tk2_ssao_tap(uv, dir, -d, fr, pc, nrm, zs, zb, tex, smp);\n"
+    "        }\n"
+    "    }\n"
+    "    if (n > 0)\n"
+    "    {\n"
+    "        // Extra pairs on the perpendicular axis over the full radius R = 0.04 at R (k - 0.5) / n, as 1.4.3's helper.\n"
+    "        const float2 perp = float2(-dir.y, dir.x);\n"
+    "        const float R = 0.039999999105930328369140625 * r;\n"
+    "        float e = 0.0;\n"
+    "        for (int k = 1; k <= n; k++)\n"
+    "        {\n"
+    "            const float d = R * ((float(k) - 0.5) / float(n));\n"
+    "            e += tk2_ssao_tap(uv, perp, d, fr, pc, nrm, zs, zb, tex, smp) + tk2_ssao_tap(uv, perp, -d, fr, pc, nrm, zs, zb, tex, smp);\n"
+    "        }\n"
+    "        sum += e;\n"
+    "    }\n"
+    "    const float occ = fast::clamp(sum * (2.0 / float(8 + 2 * n)) * s * r, 0.0, 1.0);\n"
+    "    return (-occ) + 1.0;\n"
+    "}\n"
+    "// ---- end TOTK_SSAO ----\n";
 /* shadow_store / shadow_call (TOTK): the sun's shadow term, the colour target's .x (traced to the five shadow-map
    sample_compare taps of fp_t_tcb_14, 2026-10-30; its own default is 1.0, lit): 1.0 while the shadows switch is off. */
 static const struct { const char *prefix; int slot; const char *helper, *store, *call, *shadow_store, *shadow_call; } k_ssao_keys[] = {
@@ -274,6 +332,15 @@ static const struct { const char *prefix; int slot; const char *helper, *store, 
     {"67acb7c322ece44d", 48, k_ssao_helper_totk,
      "_461 = as_type<int>(_2370);",
      "_461 = as_type<int>(totk_ssao_ao(_2370, _2362, (*spvDescriptorSet0.fp_c1)._m0[48], float2(_1874, _92), float2(_1878, _1876), float2(_1904, _1908), float3(_252, _244, _228), float3(_433, _437, _441), (*spvDescriptorSet0.fp_c4)._m0[16].x, (*spvDescriptorSet0.fp_c4)._m0[14].x, (*spvDescriptorSet0.fp_c1)._m0, spvDescriptorSet0.fp_t_tcb_A, spvDescriptorSet0.fp_t_tcb_ASmplr));"},
+    /* The NS2 Edition (helper above): its two shadow pre-passes, the anchors checked in both seed variants of each. */
+    {"f44b332c5b9fd797", 48, k_ssao_helper_tk2,
+     "_559 = as_type<int>(_2424);",
+     "_559 = as_type<int>(tk2_ssao_ao(_2424, _2416, (*spvDescriptorSet0.fp_c1)._m0[48], float2(_126, _124), float2(_812, _814), float2(_1992, _1994), float3(_350, _346, _336), float3(_537, _535, _539), (*spvDescriptorSet0.fp_c4)._m0[16].x, (*spvDescriptorSet0.fp_c4)._m0[14].x, spvDescriptorSet0.fp_t_tcb_A, spvDescriptorSet0.fp_t_tcb_ASmplr));",
+     "out.m_73.x = as_type<float>(_2666);", "out.m_73.x = (*spvDescriptorSet0.fp_c1)._m0[48].w >= 1.5 ? 1.0 : as_type<float>(_2666);"},
+    {"bb440a94a646f921", 48, k_ssao_helper_tk2,
+     "_593 = as_type<int>(_2468);",
+     "_593 = as_type<int>(tk2_ssao_ao(_2468, _2456, (*spvDescriptorSet0.fp_c1)._m0[48], float2(_128, _130), float2(_1086, _1088), float2(_2006, _2008), float3(_356, _352, _342), float3(_549, _553, _555), (*spvDescriptorSet0.fp_c4)._m0[16].x, (*spvDescriptorSet0.fp_c4)._m0[14].x, spvDescriptorSet0.fp_t_tcb_A, spvDescriptorSet0.fp_t_tcb_ASmplr));",
+     "out.m_75.x = as_type<float>(_2824);", "out.m_75.x = (*spvDescriptorSet0.fp_c1)._m0[48].w >= 1.5 ? 1.0 : as_type<float>(_2824);"},
     {"0eeb23f2b287a638", 3, k_ssao_helper_botw,
      "_302 = as_type<int>(_1051);",
      "_302 = as_type<int>(totk_ssao_botw(_1051, (*spvDescriptorSet0.fp_c1)._m0[3], (*spvDescriptorSet0.fp_c1)._m0[0], (*spvDescriptorSet0.fp_c1)._m0[1], (*spvDescriptorSet0.fp_c1)._m0[2], (*spvDescriptorSet0.fp_c3)._m0[16].x, spvDescriptorSet0.fp_t_tcb_20, spvDescriptorSet0.fp_t_tcb_20Smplr, _853, _851, _847, _849, _839, _78, _891, _893, _905, _909));", NULL, NULL},

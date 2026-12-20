@@ -18,10 +18,12 @@ TOOLS = ROOT / 'games/totk/ios/tools'
 sys.path.insert(0, str(TOOLS))
 import msl_loop_cap  # noqa: E402
 from local_only import in_repository  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 # The ports whose Mac host caps the MSL it compiles (nvn_mtl.m totk_msl_library_ with the shared header), and those that
 # still have to take it (each needs its own build check; their device seeds are capped by the shared build already).
-CAPPED = {'aocx', 'p5r', 'w3'}
+CAPPED = {'aocx', 'p5r', 'w3', 'hwdex'}
 PENDING = {'acnh', 'kirby', 'mk8dx', 'odyssey'}
 
 SAMPLE = '''kernel void main0(device uint* b [[buffer(0)]], uint3 id [[thread_position_in_grid]])
@@ -80,14 +82,14 @@ class Rewrite(unittest.TestCase):
 
     def test_the_cap_is_large_enough_for_real_loops(self):
         self.assertGreaterEqual(msl_loop_cap.LOOP_CAP, 1 << 16)
-        self.assertIn(f'#define MSL_LOOP_CAP {msl_loop_cap.LOOP_CAP}u', HEADER.read_text())
+        self.assertIn(f'#define MSL_LOOP_CAP {msl_loop_cap.LOOP_CAP}u', game_text(HEADER))
 
     def test_folder(self):
         with tempfile.TemporaryDirectory() as d:
             a, b = Path(d, 'a_b.metal'), Path(d, 'b_b.metal')
             a.write_text(SAMPLE); b.write_text('fragment float4 f() { return float4(1); }\n')
             self.assertEqual(msl_loop_cap.cap_folder(d), 1)
-            self.assertEqual(a.read_text(), msl_loop_cap.cap(SAMPLE))
+            self.assertEqual(game_text(a), msl_loop_cap.cap(SAMPLE))
             self.assertEqual(msl_loop_cap.cap_folder(d), 0)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Foundation')
@@ -113,7 +115,7 @@ int main(int argc, char **argv) { @autoreleasepool {
 
 class Wiring(unittest.TestCase):
     def test_every_device_seed_is_capped(self):
-        build = (TOOLS / 'build_port_ipa.py').read_text()
+        build = game_text((TOOLS / 'build_port_ipa.py'))
         self.assertIn('    if run:   # every port: no loop of a translated shader runs unbounded on the device', build)
         self.assertIn('        msl_loop_cap.cap_folder(out)', build)
         self.assertIn("if run: inputs.update(f'loopcap\\0{LOOP_CAP_ID}'.encode())", build, 'a new cap rebuilds the libraries')
@@ -124,7 +126,7 @@ class Wiring(unittest.TestCase):
                 nvn = ROOT / 'games' / game / 'third_party/d2r_gfx/gfx/nvn'
                 link = nvn / 'msl_loop_cap.h'
                 self.assertTrue(link.is_symlink() and link.resolve() == HEADER.resolve(), 'the shared header, linked')
-                src = (nvn / 'nvn_mtl.m').read_text()
+                src = game_text((nvn / 'nvn_mtl.m'))
                 body = src[src.index('static id<MTLLibrary> totk_msl_library_(NSString *msl, NSError **err) {'):]
                 body = body[:body.index('\n}\n')]
                 self.assertIn('NSString *src = msl_loop_cap(msl);', body)
@@ -132,7 +134,7 @@ class Wiring(unittest.TestCase):
 
     def test_every_port_has_decided(self):
         ports = {p.parts[-6] for p in ROOT.glob('games/*/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m')
-                 if in_repository(p) and 'static id<MTLLibrary> totk_msl_library_(' in p.read_text()}
+                 if in_repository(p) and 'static id<MTLLibrary> totk_msl_library_(' in game_text(p)}
         self.assertEqual(ports - CAPPED - PENDING, set(), 'a new port: cap its host (CAPPED) or list it as PENDING')
         self.assertFalse(CAPPED & PENDING)
 

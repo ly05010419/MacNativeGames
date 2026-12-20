@@ -13,6 +13,9 @@ import re
 import subprocess
 import tempfile
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 HEADER = Path(__file__).resolve().parents[1] / 'games/totk/third_party/d2r_gfx/gfx/nvn/totk_pipeline_archive.h'
 
@@ -64,7 +67,7 @@ int main(void) { @autoreleasepool {
 
 class ChainKeepsTheArchive(unittest.TestCase):
     def test_only_format_gpu_and_os_throw_the_folder_away(self):
-        source = HEADER.read_text()
+        source = game_text(HEADER)
         program = PROGRAM % (function(source, 'par_identity'), function(source, 'par_same_identity'))
         with tempfile.TemporaryDirectory() as folder:
             src, exe = Path(folder) / 'identity.m', Path(folder) / 'identity'
@@ -76,7 +79,7 @@ class ChainKeepsTheArchive(unittest.TestCase):
         self.assertEqual(ran.stdout.strip(), 'OK', ran.stdout + ran.stderr)
 
     def test_the_folder_is_opened_with_that_comparison(self):
-        body = function(HEADER.read_text(), 'par_open_identity')
+        body = function(game_text(HEADER), 'par_open_identity')
         self.assertIn('par_same_identity(stamp, par_identity(dev))', body)
         self.assertNotIn('[stamp isEqual:par_identity(dev)]', body)
 

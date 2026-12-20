@@ -14,10 +14,19 @@
    Ocarina of Time (2026-11-24): the two colour-grading tables in the field (256x32x16 RGBA16F, a 0x101000 pool each that
    starts on a neighbour's last 16 KB page) were untracked: 2 MB uploaded, two new textures, a residency commit and a
    serial step every frame, with not one byte different in 3,400 uploads. */
-#if defined(GAME_BOTW) || defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_OOT) || defined(GAME_POKOPIA)
+#if defined(GAME_FEFW)
+#if defined(GAME_BOTW) || defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_OOT) || defined(GAME_POKOPIA) || defined(GAME_FEFW)
 #define NVN_DIRTY_SPLIT 1
 #else
 #define NVN_DIRTY_SPLIT 0
+#endif
+#else
+#if (defined(GAME_BOTW) || defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_OOT) || defined(GAME_POKOPIA)) && \
+    !defined(GAME_HWDEX)   /* Hyrule Warriors DE (built on games/aocx) keeps the split off, as its port came */
+#define NVN_DIRTY_SPLIT 1
+#else
+#define NVN_DIRTY_SPLIT 0
+#endif
 #endif
 #include "nvn_dirty.h"
 #include "../../host/dm.h"

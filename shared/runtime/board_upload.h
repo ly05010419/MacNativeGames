@@ -21,8 +21,13 @@
 #include <IOKit/IOKitLib.h>
 #include <sys/sysctl.h>
 #include "../third_party/d2r_gfx/gfx/nvn/fps_board.h"
+#if defined(GAME_FEFW)
+#include "../third_party/d2r_gfx/gfx/nvn/fefw_contrib_upload.h"   /* totk_inbox_build / _os / _device, GAME_INBOX_ID */
+#include "../third_party/d2r_gfx/gfx/nvn/include/fefw_ui_lang.h"   /* totk_ui_zh: a refused nickname's text */
+#else
 #include "../third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h"   /* totk_inbox_build / _os / _device, GAME_INBOX_ID */
 #include "../third_party/d2r_gfx/gfx/nvn/include/totk_ui_lang.h"   /* totk_ui_zh: a refused nickname's text */
+#endif
 
 #ifndef TOTK_BOARD_URL
 #define TOTK_BOARD_URL "https://mac-native-games.com/v1/board"
@@ -89,7 +94,11 @@ static inline NSString *totk_board_read_id(NSString *file) {
 static inline NSString *totk_board_id(BOOL create) {
     NSString *dir = totk_board_dir();
     if (!dir) return nil;
+#if defined(GAME_FEFW)
+    NSString *file = totk_leaderboard_id_file();   /* fefw_contrib_upload.h: the uploads read the same file */
+#else
     NSString *file = totk_leaderboard_id_file();   /* totk_contrib_upload.h: the uploads read the same file */
+#endif
     NSString *v = totk_board_read_id(file), *old = [dir stringByAppendingPathComponent:@"leaderboard-id.txt"];
     if (v) return v;
     if ((v = totk_board_read_id(old)) && [v writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:nil]) {

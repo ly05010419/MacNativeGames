@@ -26,7 +26,11 @@
 #include <unistd.h>
 #include "game_version.h"   /* GAME_NAME: the game whose frame it is (game_version.h is per binary) */
 
+#if defined(GAME_FEFW)
+/* The panel's texts follow the Mac's language (fefw_ui_lang.h), which this header is included after. */
+#else
 /* The panel's texts follow the Mac's language (totk_ui_lang.h), which this header is included after. */
+#endif
 #ifndef TOTK_UI
 #define TOTK_UI(zh, en) (en)
 #endif

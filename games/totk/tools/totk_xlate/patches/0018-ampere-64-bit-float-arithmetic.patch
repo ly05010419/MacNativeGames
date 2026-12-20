@@ -1,0 +1,132 @@
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs
+@@ -319,6 +319,24 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             };
+         }
+ 
++        // A 64-bit float operand's bits, modifiers not applied: the register pair (a uniform pair, two constant buffer words), low word first. Tears of
++        // the Kingdom NS2 Edition's 64-bit float instructions read registers and constant buffer 1 only (2026-12-11); an immediate is refused until a
++        // game shows one (AGetHigh sign-extends an immediate, which is not how a 32-bit immediate stands for a double).
++        private static Operand ADoubleBits(EmitterContext context, ASrc s)
++        {
++            if (s.Kind == AKind.Imm)
++            {
++                throw AFail(context, "64-bit float immediate operand");
++            }
++
++            return context.PackDouble2x32(AGet(context, s), AGetHigh(context, s));
++        }
++
++        private static Operand ADouble(EmitterContext context, ASrc s)
++        {
++            return context.FPAbsNeg(ADoubleBits(context, s), s.Abs, s.Neg, Instruction.FP64);
++        }
++
+         private static Operand AFloat(EmitterContext context, ASrc s, Instruction fpType = Instruction.FP32)
+         {
+             return context.FPAbsNeg(AGet(context, s), s.Abs, s.Neg, fpType);
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+@@ -22,6 +22,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             alu(0x021, InstName.Fadd, AFadd);
+             alu(0x020, InstName.Fmul, AFmul);
+             alu(0x023, InstName.Ffma, AFfma);
++            alu(0x029, InstName.Dadd, ADadd);
++            alu(0x028, InstName.Dmul, ADmul);
++            alu(0x02b, InstName.Dfma, ADfma);
+             alu(0x009, InstName.Fmnmx, AFmnmx);
+             alu(0x00a, InstName.Fset, AFset);
+             alu(0x00b, InstName.Fsetp, AFsetp, writesRd: false);
+@@ -33,6 +36,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             alu(0x045, InstName.I2f, AI2fp);
+             alu(0x107, InstName.F2f, AFrnd);
+             alu(0x104, InstName.F2f, AF2f);
++            alu(0x110, InstName.F2f, AF2f);   // a conversion with a 64-bit float side
+             alu(0x03e, InstName.F2f, AF2fp);
+             alu(0x030, InstName.Hadd2, AHadd2);
+             alu(0x032, InstName.Hmul2, AHmul2);
+@@ -140,6 +144,49 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             ASet(context, x, context.FPSaturate(res, x.Bit(77)));
+         }
+ 
++        // ---- double ----
++        // DADD, DMUL and DFMA (0x029, 0x028, 0x02b; Mesa NAK sm70_encode.rs OpDAdd, OpDMul, OpDFma) on 64-bit floats in register pairs, low word
++        // first. The IR is FP64, as the Maxwell emitters make it; Metal has no doubles, so the service translates such a shader again with Ryujinx's
++        // DoubleToFloat lowering (Service.cs softfloat64): the arithmetic runs in single precision on values kept as double bit patterns. Tears of the
++        // Kingdom NS2 Edition's 81 shaders with them failed to translate on their first F2F.F64 (2026-12-11). None of its 1,188 of these
++        // instructions sets a modifier, a rounding mode (78..79) or bits 76..77 / 80..81; rounding modes are not kept, as in FADD.
++
++        // DADD a, c: the second addend is in the C slot (Rc in form 1, the constant buffer word in form 3, the uniform register in form 7), never in
++        // the B slot, whose field the game leaves 0 (all 297 DADDs of form 1; e.g. DADD R18, R16, R18 at 0x17a0 of 052624923413 adds the DFMA result
++        // in R18:R19, where B names R0, a 32-bit value). Forms 4..6, with an operand in the B slot, are refused.
++        public static void ADadd(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++            (ASrc a, _, ASrc c) = AAluSrcs(context, x);
++
++            if (x.Form is 4 or 5 or 6)
++            {
++                throw AFail(context, $"DADD with an operand in the B slot (form {x.Form})");
++            }
++
++            SetDest(context, context.FPAdd(ADouble(context, a), ADouble(context, c), Instruction.FP64), x.Rd, isFP64: true);
++        }
++
++        // DMUL a, b: the second factor is in the B slot, as FMUL's (Rb in form 1, the constant buffer word in form 5; the C field is 0 in all 135 DMULs).
++        public static void ADmul(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++            (ASrc a, ASrc b) = ASecond(context, x);
++
++            SetDest(context, context.FPMultiply(ADouble(context, a), ADouble(context, b), Instruction.FP64), x.Rd, isFP64: true);
++        }
++
++        // DFMA a * b + c, the slots as FFMA's.
++        public static void ADfma(EmitterContext context)
++        {
++            AmpereOp x = new(context.CurrOp);
++            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x);
++
++            Operand res = context.FPFusedMultiplyAdd(ADouble(context, a), ADouble(context, b), ADouble(context, c), Instruction.FP64);
++
++            SetDest(context, res, x.Rd, isFP64: true);
++        }
++
+         // .FMZ (bit 76 of FMUL and FFMA, NAK's dnz): a product with a zero factor is zero, whatever the other factor (Direct3D 9's rule; Inf or NaN times 0 is 0, not NaN)
+         private static Operand AFmz(EmitterContext context, AmpereOp x, Operand a, Operand b, Operand res, Operand zeroProduct)
+         {
+@@ -363,7 +410,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             ASet(context, x, res);
+         }
+ 
+-        // F2F: between half, single and double precision (sizes as F2I); a half lands in the low 16 bits
++        // F2F: between half, single and double precision (sizes as F2I); a half lands in the low 16 bits. A conversion with a 64-bit float side is
++        // opcode 0x110 (Tears of the Kingdom NS2 Edition: F2F.F64.F32 567 times and F2F.F32.F64 513 times, all from a register). A half becomes a
++        // single first (exact); a double to a half is refused (EmitF2F converts only between single and double precision).
+         public static void AF2f(EmitterContext context)
+         {
+             AmpereOp x = new(context.CurrOp);
+@@ -376,17 +425,18 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 throw AFail(context, "F2F size");
+             }
+ 
+-            Operand src = AGet(context, s);
++            if (srcSize == 3 && dstSize == 1)
++            {
++                throw AFail(context, "F2F from a double to a half");
++            }
++
++            Operand src = srcSize == 3 ? ADoubleBits(context, s) : AGet(context, s);
+ 
+             if (srcSize == 1)
+             {
+                 src = x.Bits(60, 62) is 1 or 3 ? context.UnpackHalf2x16High(src) : context.UnpackHalf2x16Low(src);
+                 srcSize = 2;
+             }
+-            else if (srcSize == 3)
+-            {
+-                src = context.PackDouble2x32(src, AGetHigh(context, s));
+-            }
+ 
+             EmitF2F(context, (DstFmt)srcSize, (DstFmt)dstSize, IntegerRound.Pass, src, x.Rd, s.Abs, s.Neg, false);
+         }

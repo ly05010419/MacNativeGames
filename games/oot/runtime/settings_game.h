@@ -784,11 +784,16 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  if(!runtime_triggers_available())[rows addObject:settings_fixed(bow,settings_text("这个版本没有","Not in this version"))];
  else if(runtime_triggers_locked())[rows addObject:settings_fixed(bow,settings_on_off(runtime_triggers_choice()))];
  else [rows addObject:settings_row(bow,nil,nil,^int{return runtime_triggers_choice();},^(int v){runtime_triggers_choose(v);})];
+ [rows addObject:settings_l2_row()];
  [rows addObject:settings_row(settings_text("鼠标操作（视角、按键）","Mouse (camera, buttons)"),nil,nil,
   ^int{return runtime_mouse_enabled();},^(int v){runtime_mouse_set(v);})];
  [rows addObject:settings_sensitivity_row()];
  [rows addObject:settings_feedback_row(0)];
  [rows addObject:settings_gain_row()];
+ NSString *grips=settings_text("DualSense 触觉反馈（USB 线）","DualSense haptics (cable)");
+ if(!runtime_haptics_available())[rows addObject:settings_fixed(grips,settings_text("这个版本没有","Not in this version"))];
+ else if(runtime_haptics_locked())[rows addObject:settings_fixed(grips,settings_on_off(runtime_haptics_choice()))];
+ else [rows addObject:settings_row(grips,nil,nil,^int{return runtime_haptics_choice();},^(int v){runtime_haptics_choose(v);})];
  [rows addObject:settings_feedback_row(1)];
  NSUInteger input=rows.count;
  /* User (runtime/users.h, docs/users.md): the user this run opened with, and the one the next launch gets — the save

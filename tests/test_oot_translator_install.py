@@ -12,6 +12,7 @@ import json
 import os
 import plistlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -141,7 +142,7 @@ class TranslatorInstall(unittest.TestCase):
         with mock.patch.object(self.build, 'update_blocker', return_value=''), \
              mock.patch.object(self.build, 'app_running', return_value=False), \
              mock.patch.object(self.build, 'sync_tree'), \
-             mock.patch.object(self.build.subprocess, 'run'), \
+             mock.patch.object(self.build.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)), \
              mock.patch.object(self.build, 'shader_steps', side_effect=steps), \
              mock.patch.object(self.build, 'package_app', side_effect=package):
             self.build.update_runtime(self.app(), self.work)

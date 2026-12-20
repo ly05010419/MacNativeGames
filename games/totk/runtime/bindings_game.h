@@ -1,7 +1,14 @@
+#if defined(GAME_OOT)
+/* Ocarina of Time (as games/totk's): what the settings panel's key bindings drawings (bindings_diagram.h, shared/) write and how they colour it:
+   the kind of each action (moving and camera, combat, actions, menus: DIAGRAM_* there), the few words on a key, the
+   legend's words, the mouse's title and what moving it does, and the right stick's callout. Included by bindings_diagram.h
+   after the kinds and their colours. */
+#else
 /* Tears of the Kingdom, Breath of the Wild (GAME_BOTW), Donkey Kong Bananza and Pokemon Pokopia: what the settings panel's key bindings drawings (bindings_diagram.h, shared/) write and how they colour it:
    the kind of each action (moving and camera, combat, actions, menus: DIAGRAM_* there), the few words on a key, the
    legend's words, the mouse's title and what moving it does, and the right stick's callout. Included by bindings_diagram.h
    after the kinds and their colours. */
+#endif
 #pragma once
 
 static int diagram_kind(int action) {

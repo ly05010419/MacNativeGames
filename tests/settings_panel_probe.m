@@ -93,6 +93,10 @@ int dm_gfx_keepalive(void) { return fakeKeepalive; }
 void dm_gfx_keepalive_set(int on) { fakeKeepalive = on != 0; }
 void dm_gfx_sharpen_set(int pct) { fakeSharpen = pct; }
 int dm_gfx_sharpen(void) { return fakeSharpen; }
+static int fakeLut, fakeLutFile = 1;   /* Breath of the Wild 1.9.0's colour filter (gfx/nvn/botw_finish.h): its strength; 1 = color-filter.cube read, -1 = none */
+void dm_gfx_lut_set(int pct) { fakeLut = pct; }
+int dm_gfx_lut(void) { return fakeLut; }
+int dm_gfx_lut_file(void) { return fakeLutFile; }
 static int fakeFxaaReplaced;   /* Breath of the Wild 1.9.0: MetalFX replaces the FXAA / upscale draw (gfx/nvn/botw_finish.h) */
 int dm_gfx_botw_fxaa_replaced(void) { return fakeFxaaReplaced; }
 int dm_gfx_fx_count(void) { return 2; }
@@ -257,6 +261,22 @@ int runtime_triggers_locked(void) { return fakeTriggersLocked; }
 int runtime_triggers_choice(void) { return fakeTriggers; }
 void runtime_triggers_choose(int on) { fakeTriggers = !!on; }
 void runtime_triggers_release(void) {}
+/* runtime/gamepad_core.h's L2 dead zone without a controller. */
+static int fakeL2 = 10, fakeL2Locked;
+int runtime_l2_deadzone(void) { return fakeL2; }
+int runtime_l2_deadzone_locked(void) { return fakeL2Locked; }
+void runtime_l2_deadzone_set(int percent) { fakeL2 = percent; }
+/* runtime/dualsense_haptics.h's switch without a controller. */
+static int fakeHaptics = 1, fakeHapticsLocked, fakeHapticsAvailable = 1;
+int runtime_haptics_available(void) { return fakeHapticsAvailable; }
+int runtime_haptics_locked(void) { return fakeHapticsLocked; }
+int runtime_haptics_choice(void) { return fakeHaptics; }
+void runtime_haptics_choose(int on) { fakeHaptics = !!on; }
+static int fakeMoves = 1, fakeMovesLocked;
+int runtime_moves_available(void) { return TOTK_V143; }
+int runtime_moves_locked(void) { return fakeMovesLocked; }
+int runtime_moves_choice(void) { return fakeMoves; }
+void runtime_moves_choose(int on) { fakeMoves = !!on; }
 /* A window key is the user's input (runtime/input.c user_input): it stops a survey and an auto-load, neither here. */
 void runtime_survey_cancel_user(void) {}
 void runtime_autoload_user_input(void) {}
@@ -391,6 +411,9 @@ static void persistence_probe(const char *action) {
         pick(@"Anti-aliasing method",@"FXAA");pick(@"Anti-aliasing quality",@"Quality");
         pick(@"Anti-aliasing method",@"SMAA");tick();pick(@"Anti-aliasing quality",@"Ultra");
 #endif
+#ifdef GAME_BOTW190
+        pick(@"Colour filter (color-filter.cube)", @"75%"); assert(fakeLut == 75);
+#endif
         assert(fakeLock == 0 && mfx_requested() == MFX_40); return;
     }
     settings_restore_begin();
@@ -399,6 +422,9 @@ static void persistence_probe(const char *action) {
         assert(fakeSmaa&&fakeSmaaQuality==3&&fakeFxaaQuality==1);
         dm_gfx_aa_method_set(1);assert(atomic_load(&g_fin_fxaa_quality));
         dm_gfx_aa_method_set(2);assert(fakeSmaaQuality==3&&!atomic_load(&g_fin_fxaa_quality));
+#ifdef GAME_BOTW190
+        assert(fakeLut == 75);   /* the colour filter's strength comes back at the next launch */
+#endif
     }
 #endif
     if (!strcmp(action, "corrupt")) {
@@ -1765,7 +1791,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     runtime_input_key_synthetic(18, 1); runtime_input_key_synthetic(18, 1); tick(); runtime_input_key_synthetic(18, 0); tick();
     assert(settingsOpen && fakeSettingsCapture && settingsPanel && !settingsPanel.hidden && settingsPanel.superview == window.contentView);
     assert(NSContainsRect(window.contentView.bounds, settingsPanel.frame));
-    assert(settingsPanel.allRows.count == 33 + 3*TOTK_V143 + 2*BOTW_V190 + 4*SETTINGS_HAS_CLARITY + ((TOTK_V143 || BOTW_V190) && totk_hdr_available() ? SETTINGS_HDR_ROWS : 0));   /* + the HDR rows (PR #1129; BotW 1.9.0), + the 画面清晰度 page's four (1.4.3) */   /* 17 (anisotropy last on the display page, controller
+    assert(settingsPanel.allRows.count == 35 + 4*TOTK_V143 + 3*BOTW_V190 + 4*SETTINGS_HAS_CLARITY + ((TOTK_V143 || BOTW_V190) && totk_hdr_available() ? SETTINGS_HDR_ROWS : 0));   /* + the HDR rows (PR #1129; BotW 1.9.0), + the 画面清晰度 page's four (1.4.3) */   /* 17 (anisotropy last on the display page, controller
                                                                  background input on the input page), the user page's
                                                                  two, then the effects page: FOV, two distances, shadows,
                                                                  depth of field, FXAA, sharpening and effect switches
@@ -2019,6 +2045,13 @@ int main(int argc, const char **argv) { @autoreleasepool {
     pick(@"Anti-aliasing method", @"FXAA"); tick(); pick(@"Anti-aliasing quality", @"Quality"); assert(fakeFxaaQuality == 1 && atomic_load(&g_fin_fxaa_quality));
     pick(@"Anti-aliasing method", @"SMAA"); tick(); assert(!atomic_load(&g_fin_fxaa_quality));   /* never alongside SMAA */
     pick(@"Sharpening", @"75%"); assert(fakeSharpen == 75 && !strcmp(savedName, "graphics-sharpen.txt") && !strcmp(savedWord, "75"));
+    /* The colour filter (user 2026-12-11: "放在第一行"): the page's first row; greyed without a filter file. */
+    assert([[(TOTKSettingRow *)settings_effect_rows()[0] title] isEqualToString:@"Colour filter (color-filter.cube)"]);
+    shows(@"Colour filter (color-filter.cube)", @"Off (as the game has it)");
+    pick(@"Colour filter (color-filter.cube)", @"50%"); assert(fakeLut == 50 && !strcmp(savedName, "graphics-lut.txt") && !strcmp(savedWord, "50"));
+    press(18); fakeLutFile = -1; press(18); assert(settingsOpen && !menu(@"Colour filter (color-filter.cube)").enabled);
+    shows(@"Colour filter (color-filter.cube)", @"No filter file");
+    press(18); fakeLutFile = 1; press(18); assert(settingsOpen && menu(@"Colour filter (color-filter.cube)").enabled);
     press(18); fakeFxaaReplaced = 1; press(18);
     assert(settingsOpen && !menu(@"Anti-aliasing method").enabled && !menu(@"Anti-aliasing quality").enabled);
     shows(@"Anti-aliasing method", @"MetalFX replaces it"); shows(@"Anti-aliasing quality", @"MetalFX replaces it"); assert(menu(@"Sharpening").enabled);
@@ -2028,9 +2061,9 @@ int main(int argc, const char **argv) { @autoreleasepool {
     pick(@"Shadow resolution", @"2048 per cascade"); [settingsPanel selectPage:SETTINGS_PAGE_EFFECTS]; tick();
     removedAll[0] = 0; [settingsPanel.effectsButtons[0] performClick:nil]; tick();
     assert(!runtime_shadow_res_saved() && fakeFxOn[0] && strstr(removedAll, "shadows.txt ") && strstr(removedAll, "graphics-effects.txt "));
-    assert(fakeFxaa && !fakeSmaa && !fakeFxaaQuality && fakeSmaaQuality == 2 && !atomic_load(&g_fin_fxaa_quality) && !fakeSharpen);
+    assert(fakeFxaa && !fakeSmaa && !fakeFxaaQuality && fakeSmaaQuality == 2 && !atomic_load(&g_fin_fxaa_quality) && !fakeSharpen && !fakeLut);
     for (const char *const *f = (const char *const[]){"graphics-fxaa.txt ", "graphics-aa-method.txt ", "graphics-fxaa-quality.txt ",
-                                                     "graphics-smaa-quality.txt ", "graphics-sharpen.txt ", NULL}; *f; f++) assert(strstr(removedAll, *f));
+                                                     "graphics-smaa-quality.txt ", "graphics-sharpen.txt ", "graphics-lut.txt ", NULL}; *f; f++) assert(strstr(removedAll, *f));
     [settingsPanel selectPage:SETTINGS_PAGE_DISPLAY]; tick();
     /* The field of view (Breath of the Wild 1.9.0, the production calls of game_patches_botw.c; the stub itself:
        tests/test_botw_fov.c): 1x, as the game has it; each choice acts at once and is saved in graphics-fov.txt (x100). */
@@ -2084,6 +2117,28 @@ int main(int argc, const char **argv) { @autoreleasepool {
     press(18); fakeTriggersLocked = 0; fakeTriggersAvailable = 0; press(18);
     assert(!menu(@"DualSense bow trigger").enabled && [menu(@"DualSense bow trigger").titleOfSelectedItem isEqualToString:@"Not in this version"]);
     press(18); fakeTriggersAvailable = 1; fakeTriggers = 1; press(18); assert(settingsOpen && switched(@"DualSense bow trigger"));
+#endif
+
+    /* L2's dead zone: a menu, at once; a hand-written one joins it; greyed out while TOTK_L2_DEADZONE decides. */
+    shows(@"L2 (ZL) deadzone", @"10%"); pick(@"L2 (ZL) deadzone", @"20%"); assert(fakeL2 == 20);
+    pick(@"L2 (ZL) deadzone", @"Off"); assert(fakeL2 == 0);
+    press(18); fakeL2 = 12; press(18); shows(@"L2 (ZL) deadzone", @"12%");
+    press(18); fakeL2Locked = 1; press(18); assert(!menu(@"L2 (ZL) deadzone").enabled);
+    press(18); fakeL2Locked = 0; fakeL2 = 10; press(18); shows(@"L2 (ZL) deadzone", @"10%");
+
+    /* The DualSense haptics switch, likewise; without the feature (iPhone, iPad) the row says so. */
+    assert(switched(@"DualSense haptics")); flip(@"DualSense haptics", NO); assert(!fakeHaptics && !switched(@"DualSense haptics"));
+    flip(@"DualSense haptics", YES); assert(fakeHaptics);
+    press(18); fakeHapticsLocked = 1; fakeHaptics = 0; press(18);
+    assert(!menu(@"DualSense haptics").enabled && [menu(@"DualSense haptics").titleOfSelectedItem isEqualToString:@"Off"]);
+    press(18); fakeHapticsLocked = 0; fakeHapticsAvailable = 0; press(18); shows(@"DualSense haptics", @"Not in this version");
+    press(18); fakeHapticsAvailable = 1; fakeHaptics = 1; press(18); assert(settingsOpen && switched(@"DualSense haptics"));
+
+#if TOTK_V143
+    /* The rumble of Link's moves. */
+    assert(switched(@"Rumble for Link")); flip(@"Rumble for Link", NO); assert(!fakeMoves); flip(@"Rumble for Link", YES); assert(fakeMoves);
+    press(18); fakeMovesLocked = 1; fakeMoves = 0; press(18); assert(!menu(@"Rumble for Link").enabled);
+    press(18); fakeMovesLocked = 0; fakeMoves = 1; press(18); assert(settingsOpen && switched(@"Rumble for Link"));
 #endif
 
     /* Controller type: auto names the controller it sees. */
@@ -2238,7 +2293,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     settingsPanel.versionLabel.stringValue = versionText; settingsPanel.versionLabel.frame = NSMakeRect(18, 9, 230, 16);
     [settingsPanel selectPage:SETTINGS_PAGE_INPUT];
     assert(!starButton.hidden && settingsPanel.controllerTargets.lastObject == starButton);   /* every page */
-    assert(settingsPanel.rows.count == 12 + TOTK_V143 && !settingsPanel.pages[SETTINGS_PAGE_INPUT].hidden && settingsPanel.pages[SETTINGS_PAGE_DISPLAY].hidden);   /* the screenshot folder is on the 截图分享 page */
+    assert(settingsPanel.rows.count == 14 + 2*TOTK_V143 && !settingsPanel.pages[SETTINGS_PAGE_INPUT].hidden && settingsPanel.pages[SETTINGS_PAGE_DISPLAY].hidden);   /* the screenshot folder is on the 截图分享 page */
     assert(settingsPanel.tabs.selectedSegment == SETTINGS_PAGE_INPUT);
     press(18); press(18); assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_INPUT);
 

@@ -95,3 +95,38 @@ class ButtonGuideTextures(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipUnless(READY, 'needs Python 3.14 and fontTools')
+class OwnFiles(unittest.TestCase):
+    """The files the generator reads and writes are the ones the game of that version reads: the Nintendo Switch 2
+    Edition's RomFS holds the Switch 1 game's NX twins of its NVN2 fonts, layout and size table, which it never reads
+    (its main names Font/Font%s.Nin_Ounce_NVN2.bfarc; 2026-12-13)."""
+    INDEX = ['Font/Font.Nin_NX_NVN.bfarc.zs', 'Font/Font.Nin_Ounce_NVN2.bfarc.zs', 'Font/Font_CNzh.Nin_NX_NVN.bfarc.zs',
+             'Font/Font_CNzh.Nin_Ounce_NVN2.bfarc.zs', 'UI/LayoutArchive/Common.Product.140.Nin_NX_NVN.blarc.zs',
+             'UI/LayoutArchive/Common.Product.140.Nin_Ounce_NVN2.blarc.zs',
+             'System/Resource/ResourceSizeTable.Product.143.Nin_NX_NVN.rsizetable.zs',
+             'System/Resource/ResourceSizeTable.Product.143.Nin_Ounce_NVN2.rsizetable.zs', 'Pack/ZsDic.pack.zs']
+
+    def test_the_edition_takes_its_own_platforms_files(self):
+        import make_button_icons as icons
+        self.assertEqual(icons.own_files(self.INDEX, 'tk2'),
+                         (['Font/Font.Nin_Ounce_NVN2.bfarc.zs', 'Font/Font_CNzh.Nin_Ounce_NVN2.bfarc.zs'],
+                          'UI/LayoutArchive/Common.Product.140.Nin_Ounce_NVN2.blarc.zs',
+                          'System/Resource/ResourceSizeTable.Product.143.Nin_Ounce_NVN2.rsizetable.zs'))
+
+    def test_the_switch_1_game_takes_the_nx_files(self):
+        import make_button_icons as icons
+        nx = [p for p in self.INDEX if 'NVN2' not in p]
+        for version in ('v121', 'v143'):
+            self.assertEqual(icons.own_files(nx, version),
+                             (['Font/Font.Nin_NX_NVN.bfarc.zs', 'Font/Font_CNzh.Nin_NX_NVN.bfarc.zs'],
+                              'UI/LayoutArchive/Common.Product.140.Nin_NX_NVN.blarc.zs',
+                              'System/Resource/ResourceSizeTable.Product.143.Nin_NX_NVN.rsizetable.zs'))
+
+    def test_its_platform_is_the_mod_tools_one(self):
+        import make_button_icons as icons
+        sys.path.insert(0, str(ROOT))
+        from tools.builder import mod_tools
+        self.assertEqual(icons.platform_of('tk2'), mod_tools.PLATFORMS['tk2'][1])
+        self.assertEqual(icons.NX, mod_tools.PLATFORMS['tk2'][0])

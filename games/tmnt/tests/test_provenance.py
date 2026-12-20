@@ -7,6 +7,7 @@ from pathlib import Path
 
 GAME = Path(__file__).resolve().parents[1]
 MANIFEST = 'third_party/tmnt-import.json'
+SHARED = GAME.parents[1].resolve() / 'shared'
 
 
 class ProvenanceTests(unittest.TestCase):
@@ -23,5 +24,9 @@ class ProvenanceTests(unittest.TestCase):
                 self.assertRegex(source['commit'], r'^[a-f0-9]{40}$')
                 self.assertRegex(source['source_blob'], r'^[a-f0-9]{40}$')
                 self.assertTrue(source['origin'])
-                self.assertEqual(hashlib.sha256((GAME / name).read_bytes()).hexdigest(),
-                                 source['sha256'])
+                path = GAME / name
+                if path.is_symlink() and SHARED in path.resolve().parents:
+                    # unification (2026-12-10): no longer a copy but the one shared file, which holds each game's lines
+                    # behind GAME_<X>; what TMNT compiles from it is checked by tests/test_no_copied_code.py's merges
+                    continue
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), source['sha256'])

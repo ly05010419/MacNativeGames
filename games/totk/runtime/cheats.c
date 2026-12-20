@@ -2,8 +2,9 @@
    panel's 金手指 page (cheat_tab.h; user 2026-12-04: "设置页面 添加一个新tab 叫 金手指"). Mac only: the Makefile builds
    this file into the Mac binaries of Tears of the Kingdom, and the loader reaches it through weak references.
 
-   The file: <data>/cheats/<build id>.txt, the first 16 hex digits of main's build id in capitals, as Atmosphère names
-   it (extracted/<version>/exefs/main.build-id has the whole id). The chosen cheats: <build id>.enabled beside it, one
+   The app's own cheats for 1.4.3 (cheats_mng.h, written by scripts/make_mng_cheats.py; user 2026-12-11: "金手指 做完")
+   come first, then the player's file: <data>/cheats/<build id>.txt, the first 16 hex digits of main's build id in
+   capitals, as Atmosphère names it (extracted/<version>/exefs/main.build-id has the whole id). The chosen cheats: <build id>.enabled beside it, one
    name a line. The first time one is switched on the profile is copied to profile-before-cheats.
 
    Where a cheat may write in main's image below its data (the code, the padding after it, the read-only data): only a
@@ -24,6 +25,7 @@
 #include "runtime.h"
 #include "cheat_vm.h"
 #include "cheat_names_zh.h"
+#include "cheats_mng.h"
 #include "game_version.h"
 #include <copyfile.h>
 #include <errno.h>
@@ -58,6 +60,7 @@ static unsigned long writes[CHEAT_MAX];   /* the writes each cheat made while on
 
 static uint8_t *main_base, *main_alias, *snapshot;
 static uint64_t main_size, ro_size;   /* ro_size: main's code, padding and read-only data, below its data */
+static uint64_t main_rx;              /* main's code and the padding after it, up to its next 4 KiB segment (the Switch's) */
 static const char *main_digest;
 static uint8_t *owned;                /* one bit per word of ro_size: not the retail word (the rewrite or the runtime) */
 static int rewrite_known;             /* main.rewritten-words read and bound to this image */
@@ -92,6 +95,9 @@ const char *runtime_cheats_build_id(void) { return build_id; }
 /* The cheat's Chinese name (cheat_names_zh.h), or NULL: the page then shows the file's own name. */
 const char *runtime_cheats_name_zh(int i) {
     if (i < 0 || i >= ncheat || !build_id[0]) return NULL;
+    if (!strcmp(build_id, MNG_CHEATS_BID))
+        for (size_t k = 0; k < sizeof mng_cheat_names_zh / sizeof *mng_cheat_names_zh; k++)
+            if (!strcmp(mng_cheat_names_zh[k].name, cheats[i].name)) return mng_cheat_names_zh[k].zh;
     return cheat_name_zh(build_id, cheats[i].name);
 }
 /* <data>/cheats/<build id><suffix>; "" when the run has no data folder (a test run without the launcher). */
@@ -135,6 +141,7 @@ void runtime_cheats_snapshot(Module *m) {
     if (!find_data_dir()) { fprintf(stderr, "[cheats] off: no TOTK_PROFILE_DIR (the app's launcher sets it)\n"); return; }
     main_base = m->base; main_size = m->key_off; main_digest = m->digest;   /* the game's own image: not the key page, the patch area or the runtime's veneers */
     ro_size = m->data_off & ~3ull;
+    main_rx = (m->text_end + 0xFFF) & ~0xFFFull;
     snapshot = malloc(ro_size);
     owned = calloc(ro_size / 32 + 1, 1);
     if (!snapshot || !owned) { free(snapshot); free(owned); snapshot = owned = NULL; ro_size = 0; return; }
@@ -256,9 +263,21 @@ typedef struct { uint32_t off; uint8_t n, v[8]; } Target;
 static Target targets[CHEAT_MAX][TARGETS];
 static unsigned ntargets[CHEAT_MAX];
 
+static int branch_target(uint32_t insn, uint64_t at, uint64_t *to) {   /* B / BL imm26, as shared/runtime/cheats.c */
+    if ((insn & 0x7C000000) != 0x14000000) return 0;
+    *to = at + (uint64_t)((int64_t)((uint64_t)(insn & 0x03FFFFFF) << 38) >> 36);   /* sign-extended words, times 4 */
+    return 1;
+}
 /* Static stores into main's read-only part (type 0, memory 0, its offset register never loaded before): checked against
    the words that are the app's own before the cheat can be switched on, and kept to find two cheats writing one place.
-   Stores through registers are checked when they happen (ro_write). Returns 0, or -1 with problem[k] set. */
+   Stores through registers are checked when they happen (ro_write). Returns 0, or -1 with problem[k] set.
+   A cheat file names main+offset as the Switch lays the modules out: past main's image (its code, data and bss) comes
+   the next module there, and here something else (the rewrite's patch area and a key page follow main, the next module
+   is further on). So a static store past main's image, or a branch written into main's code that leaves the code, is
+   refused before the cheat runs: refused then, none of it is written. Run, its stores inside main went in and the
+   others failed, and a branch to a code cave that was never written stayed in the game's code (2026-12-14, crash
+   reports 10 and 11: BotW 1.9.0's "武器耐久度不减" wrote "b main+0x21a1bd0" at main+0xb95424, its cave there failed,
+   and three threads ran subsdk0's code at main+0x21a1bd0 and crashed; the shared engine refuses such a branch too). */
 static int classify(int k) {
     const Cheat *c = &cheats[k];
     unsigned loaded = 0;   /* registers given a value so far */
@@ -273,13 +292,24 @@ static int classify(int k) {
         else if (op == 0xC && t != 0) loaded = 0xFFFF;   /* restored from the saved values: unknown */
         else if (op == 0 && (x >> 20 & 0xF) == 0 && !(loaded >> r & 1)) {
             uint64_t off = (uint64_t)(x & 0xFF) << 32 | c->w[i + 1];
+            uint64_t v = t == 8 ? (uint64_t)c->w[i + 2] << 32 | c->w[i + 3] : c->w[i + 2];   /* stored low word first */
+            if (off + t > main_size) {
+                snprintf(problem[k], PROBLEM, "要写的 main+%#llx 在游戏主程序之外（文件按 Switch 的模块位置写，这里那里是别的代码），不能用", (unsigned long long)off);
+                return -1;
+            }
+            for (unsigned j = 0; t >= 4 && !(off & 3) && j < t / 4; j++) {
+                uint64_t at = off + 4 * j, to;
+                if (at < main_rx && branch_target((uint32_t)(v >> 32 * j), at, &to) && to >= main_rx) {
+                    snprintf(problem[k], PROBLEM, "写进 main+%#llx 的跳转跳到游戏代码之外（main+%#llx），不能用", (unsigned long long)at, (unsigned long long)to);
+                    return -1;
+                }
+            }
             if (off < ro_size) {
                 atomic_fetch_or(&state[k], CHEAT_CODE);
                 if (!rewrite_known || !main_alias) { snprintf(problem[k], PROBLEM, "要改游戏代码：这个 App 还没有改写记录，更新一次 App（极速更新即可）后才能用"); return -1; }
                 for (uint64_t w = off & ~3ull; w < off + t; w += 4)
                     if (is_owned(w)) { snprintf(problem[k], PROBLEM, "要改的 main+%#llx 是 App 自己改过的代码，不能用", (unsigned long long)w); return -1; }
                 if (off + t > ro_size || (t != 1 && t != 2 && t != 4 && t != 8)) { snprintf(problem[k], PROBLEM, "写入位置不对（main+%#llx）", (unsigned long long)off); return -1; }
-                uint64_t v = t == 8 ? (uint64_t)c->w[i + 2] << 32 | c->w[i + 3] : c->w[i + 2];
                 if (ntargets[k] < TARGETS) { Target *g = &targets[k][ntargets[k]++]; g->off = (uint32_t)off; g->n = (uint8_t)t; memcpy(g->v, &v, t); }
             }
         }
@@ -355,20 +385,29 @@ static int heading(const Cheat *c) {
     for (unsigned i = 0; i < c->n; i++) if (c->w[i] >> 28 != 2) return 0;
     return 1;
 }
+/* The app's own cheats for this build (cheats_mng.h, 1.4.3 only) first, then the player's file. 1: the file read, 0: no
+   file (the app's own are still there), -1: the file is not a cheat file (the app's own are still there). */
 static int load_file(void) {
-    char path[1100];
-    if (!runtime_cheats_path(path, sizeof path, ".txt")) return 0;
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    static char text[1 << 20];
-    size_t got = fread(text, 1, sizeof text - 1, f);
-    fclose(f);
-    text[got] = 0;
     if (!cheats && !(cheats = calloc(CHEAT_MAX, sizeof *cheats))) return -1;
     char err[128];
-    int n = cheat_parse(text, cheats, CHEAT_MAX, err, sizeof err);
-    if (n < 0) { fprintf(stderr, "[cheats] %s is not a cheat file: %s\n", path, err); return -1; }
-    ncheat = n;
+    int own = 0;
+    if (!strcmp(build_id, MNG_CHEATS_BID)) {
+        own = cheat_parse(mng_cheats_text, cheats, CHEAT_MAX, err, sizeof err);
+        if (own < 0) { fprintf(stderr, "[cheats] the app's own cheats do not parse: %s\n", err); own = 0; }
+    }
+    ncheat = own;
+    int r = 0;
+    char path[1100];
+    FILE *f = runtime_cheats_path(path, sizeof path, ".txt") ? fopen(path, "rb") : NULL;
+    if (f) {
+        static char text[1 << 20];
+        size_t got = fread(text, 1, sizeof text - 1, f);
+        fclose(f);
+        text[got] = 0;
+        int n = cheat_parse(text, cheats + own, CHEAT_MAX - own, err, sizeof err);
+        if (n < 0) { fprintf(stderr, "[cheats] %s is not a cheat file: %s\n", path, err); r = -1; }
+        else { ncheat = own + n; r = 1; }
+    }
     int code = 0, refused = 0;
     for (int k = 0; k < ncheat; k++) {
         if (heading(&cheats[k])) { atomic_fetch_or(&state[k], CHEAT_TITLE); continue; }
@@ -377,8 +416,9 @@ static int load_file(void) {
         if (!(atomic_load(&state[k]) & CHEAT_REFUSED)) fprintf(stderr, "[cheats] %d \"%s\"%s\n", k, cheats[k].name, atomic_load(&state[k]) & CHEAT_CODE ? " (changes code)" : "");
     }
     load_choices();
-    fprintf(stderr, "[cheats] %s: %d sections, %d change main's code, %d refused\n", path, ncheat, code, refused);
-    return 1;
+    fprintf(stderr, "[cheats] %d of the app's own, %s: %d sections, %d change main's code, %d refused\n", own,
+            r > 0 ? path : r < 0 ? "the file not read" : "no file", ncheat - own, code, refused);
+    return r;
 }
 
 /* --- running ----------------------------------------------------------------------------------------------------- */

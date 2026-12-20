@@ -4,6 +4,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 TITLE = Path(__file__).resolve().parents[1]
 
@@ -42,7 +44,7 @@ int main(void) {
 }
 ''')
             generator = folder / "lower"
-            subprocess.run(["xcrun", "clang", "-arch", "arm64", "-Wall", "-Wextra", "-Werror",
+            subprocess.run(["xcrun", "clang", *game_define("pla"), "-arch", "arm64", "-Wall", "-Wextra", "-Werror",
                             "-I" + str(TITLE / "runtime"), str(source), "-o", str(generator)], check=True)
             words = subprocess.check_output([str(generator)], text=True)
             assembly = folder / "exchange.S"
@@ -80,7 +82,7 @@ int main(void) {
 }
 ''')
             executable = folder / "check"
-            subprocess.run(["xcrun", "clang", "-arch", "arm64", "-march=armv8.1-a",
+            subprocess.run(["xcrun", "clang", *game_define("pla"), "-arch", "arm64", "-march=armv8.1-a",
                             str(runner), str(assembly), "-o", str(executable)], check=True)
             subprocess.run([str(executable)], check=True, timeout=10)
 

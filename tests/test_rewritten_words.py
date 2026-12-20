@@ -119,7 +119,8 @@ class CarriedRecords(unittest.TestCase):
     SHA-256, no game code). An app whose work folder lost the retail main gets it (user 2026-12-06: "如果用户删除了 原版main
     也没事"): the Launcher's Breath of the Wild, its work folder made again from the app, had no record after an update."""
 
-    VERSIONS = ('v0', 'v121', 'v143', 'botw160', 'botw190')   # the games with the 金手指 page: Tears of the Kingdom, Breath of the Wild
+    VERSIONS = ('v0', 'v121', 'v143', 'botw160', 'botw190', 'tk2')   # the games with the 金手指 page: Tears of the Kingdom (the NS2
+    # Edition too, games/totk2/assets), Breath of the Wild
 
     def setUp(self):
         import build_app

@@ -14,6 +14,7 @@
    was. A controller moves over the buttons; A presses. */
 #pragma once
 #include "character_gamebanana.h"        /* GameBanana's records: what is shown, a download's check, versions, pictures */
+#include "exit_reason.h"   /* mng_close_because */
 #include "character_parts.h"             /* a download of several mods: the parts the player chooses */
 #include "character_library.h"           /* what the page downloaded, in the library and in the game (one in use per category) */
 
@@ -743,7 +744,7 @@ static NSString *character_tab_last_apply(NSString *data) {
  NSError *error=nil;
  if(![task launchAndReturnError:&error]){[self say:[NSString stringWithFormat:settings_text("没能重启（%@）","Could not restart (%@)"),error.localizedDescription]];return;}
  self.busy=YES;[self say:settings_text("正在关闭游戏，应用模组后自动重新打开并读取最新存档…","Closing the game; it opens again with the mods, in your newest save…")];
- settings_show(0);runtime_front_request_close();
+ settings_show(0);mng_close_because("the settings page's restart (character mods)");runtime_front_request_close();
 }
 -(NSArray<NSView *> *)targets{
  if(self.choice)return [self.choiceButtons copy];   /* a mod's files, then 取消 */

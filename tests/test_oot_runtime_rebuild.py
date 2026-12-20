@@ -8,6 +8,7 @@ pipelines failed. These tests run games/oot/build.py's own functions.
 """
 import importlib.util
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +50,7 @@ class RuntimeRebuild(unittest.TestCase):
     def make(self):
         def run(cmd, **_):
             self.calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0)   # what make returned: build_runtime reads it (adapter.run_to_log)
         with mock.patch.object(self.build, 'GAME', self.game), mock.patch.object(self.build.subprocess, 'run', run), \
                 mock.patch.object(self.build, 'make_path', lambda work, name: str(work)):
             self.build.build_runtime(self.work, self.work / 'native-runtime.log', 4, {})

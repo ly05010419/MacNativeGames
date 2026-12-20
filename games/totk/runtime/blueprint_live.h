@@ -17,7 +17,14 @@
 #pragma once
 #include <mach/mach_vm.h>
 
-enum { BL_ENTRIES = 30, BL_BLOB = 6688, BL_MGR_AT = 0x3ad66b0 };
+enum { BL_ENTRIES = 30, BL_BLOB = 6688 };
+#if defined(GAME_TOTK2)
+/* the NS2 Edition: its manager behind main+0x3c21540 (matched from 1.4.3's code, its tables read in its running game,
+   run k1-chain 2026-12-12; make_mng_cheats.py BUILDS['tk2']), the same tables and entries */
+enum { BL_MGR_AT = 0x3c21540 };
+#else
+enum { BL_MGR_AT = 0x3ad66b0 };
+#endif
 enum { BL_BLOBS, BL_ORDER, BL_PICTURE, BL_FAVORITE, BL_FLAG_B, BL_IN_USE, BL_POS, BL_AT, BL_COUNTER, BL_N };
 typedef enum { BL_BINARY, BL_INTS, BL_BOOLS, BL_VEC3, BL_INT } BLKind;
 typedef struct { uint32_t table, stride, hash; BLKind kind; const char *name; } BLItem;

@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 NVN = GAME / "third_party/d2r_gfx/gfx/nvn"
@@ -14,7 +16,7 @@ NVN = GAME / "third_party/d2r_gfx/gfx/nvn"
 @unittest.skipUnless(sys.platform == "darwin", "production Mac runtime")
 class RuntimeProbe(unittest.TestCase):
     def compile_probe(self, target, sources, flags=()):
-        result = subprocess.run(["xcrun", "clang", "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+        result = subprocess.run(["xcrun", "clang", *game_define("odyssey"), "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                                  "-fsanitize=undefined", "-fno-sanitize-recover=all", "-Wl,-dead_strip",
                                  "-I" + str(GAME / "runtime"), "-I" + str(NVN), "-I" + str(NVN / "include"),
                                  *map(str, sources), *flags, "-o", str(target)], capture_output=True, text=True, timeout=120)

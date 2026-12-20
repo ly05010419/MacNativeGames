@@ -6,6 +6,8 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 PANEL = ROOT/'shared/runtime/settings_panel.h'
@@ -18,7 +20,7 @@ class EveryPageIsRegistered(unittest.TestCase):
     them moves every later tab onto the wrong page."""
 
     def setUp(self):
-        self.panel = PANEL.read_text()
+        self.panel = game_text(PANEL)
         enum = re.search(r'enum \{ (SETTINGS_PAGE_DISPLAY[^}]*) \};', self.panel).group(1)
         self.pages = [p.strip() for p in enum.split(',') if p.strip() != 'SETTINGS_PAGES']
 
@@ -37,7 +39,7 @@ class EveryPageIsRegistered(unittest.TestCase):
         games; SETTINGS_SHOW_CHARACTERS 1 shows it again."""
         self.assertIn('case SETTINGS_PAGE_CHARACTERS:return SETTINGS_HAS_CHARACTERS&&SETTINGS_SHOW_CHARACTERS;', self.panel)
         self.assertRegex(self.panel, r'#ifndef SETTINGS_SHOW_CHARACTERS\n/\*[^*]*?\*/\n#define SETTINGS_SHOW_CHARACTERS 0\n#endif')
-        self.assertNotIn('SETTINGS_SHOW_CHARACTERS', (ROOT/'games/totk/runtime/settings_game.h').read_text())
+        self.assertNotIn('SETTINGS_SHOW_CHARACTERS', game_text((ROOT/'games/totk/runtime/settings_game.h')))
 
     def test_pages_keep_their_place(self):
         """Each page from 着色器贡献 on adds a view or a placeholder, in enum order."""
@@ -63,7 +65,7 @@ class TheTwoZeldaGames(unittest.TestCase):
     GAME = ROOT/'games/totk/runtime/settings_game.h'
 
     def block(self, opening):
-        game = self.GAME.read_text()
+        game = game_text(self.GAME)
         block = game[game.index(opening):]
         return block[:block.index('#endif\n#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)')]
 
@@ -76,37 +78,40 @@ class TheTwoZeldaGames(unittest.TestCase):
         self.assertIn('SETTINGS_GAMEBANANA_GAME 6386', botw)              # the Switch game (5866 is Wii U)
         for other in ROOT.glob('games/*/runtime/settings_game.h'):
             if other.parent.parent.name != 'totk':
-                self.assertNotIn('SETTINGS_HAS_CHEATS', other.read_text(), other)
+                self.assertNotIn('SETTINGS_HAS_CHEATS', game_text(other), other)
 
     def test_the_download_names_the_build(self):
         """One source per binary: the build id once, every other % doubled; Breath of the Wild's name the binary's version."""
-        sources = re.findall(r'#define SETTINGS_CHEATS_SOURCE "([^"]+)"', self.GAME.read_text())
-        self.assertEqual(len(sources), 3)                              # Tears of the Kingdom, BotW 1.9.0, BotW 1.6.0
+        sources = re.findall(r'#define SETTINGS_CHEATS_SOURCE "([^"]+)"', game_text(self.GAME))
+        self.assertEqual(len(sources), 4)                              # Tears of the Kingdom, BotW 1.9.0, BotW 1.6.0, the NS2 Edition
         for source in sources:
             self.assertEqual(source.count('%s'), 1)
             self.assertEqual(len(re.findall(r'%(?!%|s)', source.replace('%%', ''))), 0)
         self.assertIn('v1.9.0_', sources[1])
         self.assertIn('v1.6.0_', sources[2])
+        self.assertEqual(sources[3], sources[0])   # the NS2 Edition asks the same collection for its own build
 
     def test_built_into_the_zelda_binaries_only(self):
-        lines = [l for l in MAKEFILE.read_text().splitlines() if l.startswith('\txcrun clang') and 'runtime/loader.c' in l]
+        lines = [l for l in game_text(MAKEFILE).splitlines() if l.startswith('\txcrun clang') and 'runtime/loader.c' in l]
         with_cheats = [l for l in lines if 'runtime/cheats.c runtime/cheat_vm.c' in l]
-        self.assertEqual(len(with_cheats), 5)                          # 1.0.0 / 1.2.1 / 1.4.3, BotW 1.6.0 / 1.9.0
+        self.assertEqual(len(with_cheats), 6)                          # 1.0.0 / 1.2.1 / 1.4.3, BotW 1.6.0 / 1.9.0, the NS2 Edition
         self.assertEqual(sum('GAME_BOTW=1' in l for l in with_cheats), 2)
-        self.assertTrue(all('GAME_NS2' not in l for l in with_cheats))
+        ns2 = [l for l in with_cheats if 'GAME_NS2' in l]
+        self.assertEqual(len(ns2), 1)                                  # of the Switch 2 games only the Edition (no Bananza, Pokopia)
+        self.assertIn('-DGAME_TOTK2=1', ns2[0])
 
     def test_the_rewrite_record_for_both(self):
-        build = (ROOT/'build_app.py').read_text()
-        self.assertIn("if game not in ('totk', 'botw'):", build[build.index('def write_rewritten_words('):])
+        build = game_text((ROOT/'build_app.py'))
+        self.assertIn("if game not in ('totk', 'botw', 'tk2'):", build[build.index('def write_rewritten_words('):])
 
     def test_no_pop_up_menu_on_the_pages(self):
         """A pop-up menu runs its own loop on the main thread: the window's close waited for a mouse pick (2026-12-05,
         Breath of the Wild, a mod with two files), and a controller cannot pick. A mod's files are buttons on the page."""
         for name in ('cheat_tab.h', 'character_tab.h'):
-            src = (ROOT/'shared/runtime'/name).read_text()
+            src = game_text((ROOT/'shared/runtime'/name))
             self.assertNotIn('popUpMenu', src, name)
             self.assertNotIn('runModal', src, name)
-        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        page = game_text((ROOT/'shared/runtime/character_tab.h'))
         self.assertIn('if(self.choice)return [self.choiceButtons copy];', page)   # the files are what a controller reaches
 
     def test_shared_pages_are_links(self):
@@ -118,16 +123,16 @@ class TheTwoZeldaGames(unittest.TestCase):
 
 class TheEngine(unittest.TestCase):
     def setUp(self):
-        self.src = CHEATS.read_text()
+        self.src = game_text(CHEATS)
 
     def test_mac_only(self):
         """An iPhone's code is a signed file's shared pages: no cheat may write it (loader.c)."""
         self.assertIn('#if !TARGET_OS_IPHONE', self.src.split('\n#include "runtime.h"')[0])
-        loader = (ROOT/'games/totk/runtime/loader.c').read_text()
-        self.assertEqual(loader.count('#if (defined(GAME_TOTK) || defined(GAME_BOTW)) && !TARGET_OS_IPHONE'), 2)
+        loader = game_text((ROOT/'games/totk/runtime/loader.c'))
+        self.assertEqual(loader.count('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'), 2)
 
     def test_the_runtime_patches_are_seen_around_them(self):
-        loader = (ROOT/'games/totk/runtime/loader.c').read_text()
+        loader = game_text((ROOT/'games/totk/runtime/loader.c'))
         self.assertIn('runtime_cheats_snapshot(&modules[i]);runtime_game_patches(&modules[i]);if(!strcmp(argv[2],"boot"))runtime_cheats_patched(&modules[i]);', loader)
 
     def test_main_code_written_only_through_the_checked_writer(self):
@@ -157,34 +162,61 @@ class TheEngine(unittest.TestCase):
         self.assertLess(run.index('if (!refused_now) {'), run.index('switch_off(k); atomic_fetch_or(&state[k], CHEAT_REFUSED)'))
 
     def test_scripts_switch_cheats_through_the_input_file(self):
-        shared = (ROOT/'shared/runtime/input_file.h').read_text()
+        shared = game_text((ROOT/'shared/runtime/input_file.h'))
         self.assertIn('sscanf(line, "cheat %u %u %n"', shared)
         call = shared[shared.index('sscanf(line, "cheat %u %u %n"'):]
-        self.assertLess(call.index('#if (defined(GAME_TOTK) || defined(GAME_BOTW)) && !TARGET_OS_IPHONE'), call.index('runtime_cheats_set('))   # every other game: none
+        self.assertLess(call.index('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'),
+                        call.index('runtime_cheats_set('))   # every other game: none
         self.assertNotIn('__attribute__((weak)) int runtime_cheats_set', shared)   # a definition here clashes with the probes' stubs
 
     def test_an_express_update_writes_the_build_id_too(self):
         """An app packed before main.build-id existed (c48f10a8) has none: the cheats would be off without a word. The
         express update writes it with the rewrite record, and the engine says why it is off."""
-        update = (ROOT/'update_runtime.py').read_text()
+        update = game_text((ROOT/'update_runtime.py'))
         self.assertLess(update.index('build_app.write_main_build_id(retail_main'), update.index('build_app.write_rewritten_words(retail_main'))
         self.assertIn('[cheats] off: no extracted/%s/exefs/main.build-id', self.src)
 
     def test_the_runtimes_veneers_leave_mains_padding_to_the_cheats(self):
         """1.4.3's runtime veneers sit in the patch area's tail, not in main's text padding (main+0x2bb9c00..0x2bba000),
         the code cave the cheat files use: there, "Inf. Health" and three more were refused (run r2, 2026-12-04)."""
-        pad = (ROOT/'games/totk/runtime/text_padding_v143.h').read_text()
+        pad = game_text((ROOT/'games/totk/runtime/text_padding_v143.h'))
         self.assertIn('#define PAD_V143_BASE(m) (((((m)->file_size + 0x3fff) & ~0x3fffULL) - PAD_V143_VR_TOP - PAD_V143_SIZE))', pad)
         for name in ('game_patches_v143.c', 'prompt_cache_v143.h'):
-            text = (ROOT/'games/totk/runtime'/name).read_text()
+            text = game_text((ROOT/'games/totk/runtime'/name))
             self.assertNotRegex(text, r'text_end\s*\+\s*15\)\s*&\s*~15ULL\)\s*\+\s*PAD_V143_', name)
             self.assertIn('PAD_V143_BASE(m)', text, name)
-        self.assertNotIn('m->ro_off) runtime_fail("prompt cache', (ROOT/'games/totk/runtime/prompt_cache_v143.h').read_text())
+        self.assertNotIn('m->ro_off) runtime_fail("prompt cache', game_text((ROOT/'games/totk/runtime/prompt_cache_v143.h')))
         self.assertIn('main_size = m->key_off;', self.src)   # cheats reach the game's image, never the runtime's veneers
 
     def test_profile_copied_before_the_first_cheat(self):
         self.assertIn('-before-cheats', self.src)
         self.assertIn('runtime_fs_save_busy()', self.src)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'the probe is built with Xcode')
+    def test_a_cheat_for_the_switchs_module_layout_is_refused_whole(self):
+        """A cheat file names main+offset as the Switch lays the modules out: a store past main's image, or a branch
+        written into main's code that leaves the code, aims at the next module there and at something else here. Such a
+        cheat is refused before it runs, none of it written. Before, its stores inside main went in and the rest were
+        "tried again": BotW 1.9.0's "武器耐久度不减" left a branch to main+0x21a1bd0 at main+0xb95424 with its code cave
+        unwritten, and three threads crashed in another module's code there (crash reports 10 and 11, 2026-12-14). The
+        probe chooses every cheat of a made-up file and checks every word of memory after one run; with the engine as
+        it was, 10 of its checks fail (main+0x100 holds the branch, as the players' main+0xb95424 did)."""
+        out = subprocess.run(['make', '-s', '-C', str(ROOT/'games/totk'), 'probe-cheat-engine'], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn('"probe":"cheat-engine","status":"pass"', out.stdout)
+        self.assertIn('"failures":0}', out.stdout)
+        classify = self.src[self.src.index('static int classify('):self.src.index('static int conflict(')]
+        self.assertIn('if (off + t > main_size) {', classify)   # checked when the file is read, not when the cheat runs
+        self.assertIn('to >= main_rx', classify)
+
+    def test_the_interpreters_reasons_print_no_null(self):
+        """set_err hands each format two numbers: a "%s" in one printed "(null)" in the players' logs ("write refused
+        at word 6(null)", crash report 11)."""
+        for path in (ROOT/'games/totk/runtime/cheat_vm.c', ROOT/'shared/runtime/cheat_vm.c'):
+            formats = re.findall(r'set_err\(err, errn, ("(?:[^"\\]|\\.)*")', path.read_text())
+            self.assertGreater(len(formats), 10, path)
+            for fmt in formats:
+                self.assertNotIn('%s', fmt, path)
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'built with Xcode')
@@ -215,12 +247,12 @@ int main(void) {
             self.assertEqual(run.stdout.strip(), 'pass')
 
     def test_rows_unique(self):
-        rows = re.findall(r'\{V143, "((?:[^"\\]|\\.)*)", "', (ROOT/'games/totk/runtime/cheat_names_zh.h').read_text())
+        rows = re.findall(r'\{V143, "((?:[^"\\]|\\.)*)", "', game_text((ROOT/'games/totk/runtime/cheat_names_zh.h')))
         self.assertGreater(len(rows), 70)
         self.assertEqual(len(rows), len(set(rows)))
 
     def test_the_page_uses_them(self):
-        page = (ROOT/'shared/runtime/cheat_tab.h').read_text()
+        page = game_text((ROOT/'shared/runtime/cheat_tab.h'))
         self.assertIn('runtime_cheats_name_zh(i)', page)
         self.assertIn('cheat_tab_chinese()&&zhName', page)
 
@@ -229,9 +261,9 @@ class CharactersPage(unittest.TestCase):
     def test_lists_only_what_gamebanana_shows_by_default(self):
         """No adult content (user 2026-12-04: "去掉 成人 内容"): only what GameBanana shows by default ("show"), with no
         content rating, no NSFW word in its name, not obsolete. The Models list's top 60 had 7 rated ones (2026-12-04)."""
-        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        page = game_text((ROOT/'shared/runtime/character_tab.h'))
         self.assertIn('&&character_tab_shown(r))[p.records addObject:r];', page)
-        records = (ROOT/'shared/runtime/character_gamebanana.h').read_text()   # moved there 2026-12-05 (the page's 800 lines)
+        records = game_text((ROOT/'shared/runtime/character_gamebanana.h'))   # moved there 2026-12-05 (the page's 800 lines)
         shown = records[records.index('static BOOL character_tab_shown(NSDictionary *r) {'):]
         shown = shown[:shown.index('\n}\n')]
         for need in ('r[@"_sInitialVisibility"]', 'r[@"_bHasContentRatings"]', 'r[@"_bIsObsolete"]', '![seen isEqualToString:@"show"]',
@@ -244,8 +276,8 @@ class CharactersPage(unittest.TestCase):
         """A cut-off or damaged download is not handed to the mod tool: character_tab_unlike (taken from the page as it is)
         against GameBanana's size and MD5. 2026-12-04: a 160.5 MB file stopped at 148.8 MB still looked like a zip."""
         import tempfile
-        page = (ROOT/'shared/runtime/character_tab.h').read_text()
-        records = (ROOT/'shared/runtime/character_gamebanana.h').read_text()
+        page = game_text((ROOT/'shared/runtime/character_tab.h'))
+        records = game_text((ROOT/'shared/runtime/character_gamebanana.h'))
         fn = records[records.index('static NSString *character_tab_unlike(NSString *path,NSDictionary *file) {'):]
         fn = fn[:fn.index('\n}\n') + 3]
         src = '#import <Foundation/Foundation.h>\n#include <CommonCrypto/CommonDigest.h>\n' + fn + r'''
@@ -278,7 +310,7 @@ int main(int argc, char **argv) {
         counts every half second, the size GameBanana gave when the server sends none; then 正在检查并安装 while the mod
         tool works."""
         import tempfile
-        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        page = game_text((ROOT/'shared/runtime/character_tab.h'))
         fn = page[page.index('static NSString *character_tab_amount(int64_t got, int64_t total) {'):]
         fn = fn[:fn.index('\n}\n', fn.index('static NSString *character_tab_progress(')) + 3]
         src = ('#import <Foundation/Foundation.h>\n'
@@ -396,7 +428,7 @@ int main(int argc, char **argv) {
     def test_use_switches_the_new_one_on_before_the_others_off(self):
         """2026-12-06: 使用 on Nayru Water Dress (refused: made for 1.1) had already switched Rico's off. The new one goes
         on first; a refusal switches back what it had switched on and leaves the one in use."""
-        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        page = game_text((ROOT/'shared/runtime/character_tab.h'))
         use = page[page.index('static NSString *character_tab_use('):page.index('-(void)switchUse:')]
         self.assertLess(use.index('for(NSString *mod in change[@"on"])'), use.index('for(NSString *mod in change[@"off"])'))
         self.assertIn('for(NSString *back in done)character_tab_tool(@"enable",@{@"mod":back,@"on":@NO},&error);', use)
@@ -406,7 +438,7 @@ int main(int argc, char **argv) {
         续传"): the session's resume data kept in <gb>/.resume with the file and how much had come; 取消 keeps it; 继续下载
         (and 下载 on such a row) asks for the rest; resume data the session cannot use starts the file again, once.
         GameBanana's servers answer ranges: scratch/runs/2026-12/resume (206, the rest only, the MD5 GameBanana's)."""
-        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        page = game_text((ROOT/'shared/runtime/character_tab.h'))
         fetch = page[page.index('-(void)fetchFile:(NSDictionary *)file mod:(NSNumber *)mod resume:(NSData *)resume{'):]
         fetch = fetch[:fetch.index('\n}\n')]
         for need in ('NSData *again=error.userInfo[NSURLSessionDownloadTaskResumeData];',
@@ -444,7 +476,7 @@ int main(void) {
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(Path(d)/'t')], capture_output=True, text=True)
         self.assertEqual(run.stdout.split(), ['36350', '36350', '22388', 'nil', '0', '1'])
-        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        page = game_text((ROOT/'shared/runtime/character_tab.h'))
         self.assertIn('if(!character_library_known(downloads[gb],character_tab_tops()))character_tab_keep_record(', page)   # a wrong one is read again
         self.assertIn('meta[@"category"]=category?:character_tab_top_category(record)?:@0;', page)
         self.assertNotIn('record[@"_aCategory"][@"_idRow"]:nil;\n meta[@"category"]', page)
@@ -453,7 +485,7 @@ int main(void) {
         """A download with several mods (2026-12-05: a GameBanana wolf Link of 47 folders, refused as several) is asked
         what is in it first (tab mods contents); more than one is offered to choose from (offerParts), the chosen go to
         add as pick. The mod tool speaks the page's language (MNG_LANG)."""
-        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        page = game_text((ROOT/'shared/runtime/character_tab.h'))
         fetch = page[page.index('-(void)installDownloaded:(NSString *)target mod:(NSNumber *)mod{'):]
         fetch = fetch[:fetch.index('\n}\n')]
         order = [fetch.index(x) for x in ('character_tab_tool(@"contents",@{@"path":target},&why)', 'if(parts.count>1){',
@@ -565,13 +597,13 @@ int main(int argc, char **argv) {
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(Path(d)/'t'), str(Path(d)/'autoload-once')], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != 'TOTK_INPUT_SCRIPT'})
             self.assertEqual(run.stdout.split(), ['0', '1', '0', '1', '1', '0'], run.stderr)
-        launcher = (ROOT/'games/totk/app/launcher.m').read_text()
+        launcher = game_text((ROOT/'games/totk/app/launcher.m'))
         self.assertIn('runtime_autoload_marker([profile.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"autoload-once"].fileSystemRepresentation);', launcher)
         self.assertLess(launcher.index('unsetenv("TOTK_AUTOLOAD");'), launcher.index('runtime_autoload_marker('))
 
     def test_the_script_marks_only_a_good_apply(self):
         import os, stat, tempfile
-        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        page = game_text((ROOT/'shared/runtime/character_tab.h'))
         macro = page[page.index('#define CHARACTER_TAB_RESTART'):]
         script = c_literals(macro[:macro.index('\n\n')])
         self.assertIn('task.arguments=@[@"-c",@CHARACTER_TAB_RESTART,@"mng-apply-mods",', page)
@@ -590,13 +622,13 @@ int main(int argc, char **argv) {
                 run = subprocess.run(['/bin/sh', '-c', script, 'mng-apply-mods', str(dead.pid), str(py), '/Apps/Game.app',
                                       str(d/'apply.log'), str(d/'autoload-once'), str(opener), '/Data/profile'], capture_output=True, text=True, timeout=30)
                 self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertEqual((d/'opened').read_text().strip(), '--env TOTK_PROFILE_DIR=/Data/profile /Apps/Game.app')
+                self.assertEqual(game_text((d/'opened')).strip(), '--env TOTK_PROFILE_DIR=/Data/profile /Apps/Game.app')
                 self.assertEqual((d/'autoload-once').exists(), ok)
-                self.assertIn('"message": "m"', (d/'apply.log').read_text())
+                self.assertIn('"message": "m"', game_text((d/'apply.log')))
 
     def test_the_page_says_how_the_apply_went(self):
         import json, tempfile
-        page = (ROOT/'shared/runtime/character_tab.h').read_text()
+        page = game_text((ROOT/'shared/runtime/character_tab.h'))
         fn = page[page.index('static NSString *character_tab_last_apply(NSString *data) {'):]
         fn = fn[:fn.index('\n}\n') + 3]
         src = ('#import <Foundation/Foundation.h>\n'
@@ -632,6 +664,107 @@ class Interpreter(unittest.TestCase):
         out = subprocess.run(['make', '-s', '-C', str(ROOT/'games/totk'), 'probe-cheat-vm'], capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn('"status":"pass"', out.stdout)
+
+
+class TheAppsOwnCheats(unittest.TestCase):
+    """MacNativeGames' own 1.4.3 cheats (user 2026-12-11: "金手指 做完"): written by scripts/make_mng_cheats.py into
+    runtime/cheats_mng.h, listed before the player's file, each one's writes checked by its probe."""
+    SCRIPT = ROOT/'games/totk/scripts/make_mng_cheats.py'
+
+    def test_the_header_is_what_the_script_writes(self):
+        out = subprocess.run([sys.executable, '-B', str(self.SCRIPT), '--check'], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def test_listed_first_and_named_in_chinese(self):
+        text = CHEATS.read_text()
+        self.assertIn('#include "cheats_mng.h"', text)
+        load = text[text.index('static int load_file(void)'):]
+        self.assertLess(load.index('mng_cheats_text'), load.index('cheats + own'))   # the app's own, then the file
+        self.assertIn('mng_cheat_names_zh', text)
+
+    def test_only_for_1_4_3(self):
+        self.assertIn("BID = '277178B7DBA1B6D4'", self.SCRIPT.read_text())
+        self.assertIn('!strcmp(build_id, MNG_CHEATS_BID)', CHEATS.read_text())
+
+    def test_code_written_only_over_the_retail_word(self):
+        out = subprocess.run([sys.executable, '-B', str(self.SCRIPT), '--text'], capture_output=True, text=True)
+        words = out.stdout.split()
+        for i, w in enumerate(words):   # every code write (04000000 <offset> <word>) follows its check (1405 0000 <offset> <retail word>)
+            if w == '04000000':
+                self.assertEqual(words[i - 3:i - 1], ['14050000', words[i + 1]], f'code write at word {i} without its check')
+
+    def test_each_cheat_fits_the_interpreter(self):
+        limit = int(re.search(r'CHEAT_MAX_WORDS = (0x[0-9a-f]+)', (ROOT/'games/totk/runtime/cheat_vm.h').read_text())[1], 16)
+        self.assertEqual(limit, 0x400)   # Atmosphère's own limit: the app's cheats are split to fit, never the limit raised
+        out = subprocess.run([sys.executable, '-B', str(self.SCRIPT), '--text'], capture_output=True, text=True)
+        for section in out.stdout.split('[')[1:]:
+            name, body = section.split(']', 1)
+            self.assertLessEqual(len(body.split()), limit, name)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'the probe is built with Xcode')
+    def test_probe(self):
+        out = subprocess.run(['make', '-s', '-C', str(ROOT/'games/totk'), 'probe-mng-cheats'], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        for build in ('277178B7DBA1B6D4', '6FC84352F8FF2990'):   # 1.4.3, then the NS2 Edition (GAME_TOTK2)
+            self.assertIn(f'"build":"{build}","cheats":26,', out.stdout)
+        self.assertEqual(out.stdout.count('"failures":0'), 2)
+
+
+class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
+    """The 金手指 page on the NS2 Edition (user 2026-12-12: "ns2的 王国 要和ns1一样都有"): its own build's cheats (BUILDS['tk2'],
+    addresses matched from 1.4.3's code and read in its running game), under GAME_TOTK2 in the same header; its runtime
+    links the engine; its app gets the rewrite record (build_app.write_rewritten_words, carried in games/totk2)."""
+    SCRIPT = ROOT/'games/totk/scripts/make_mng_cheats.py'
+
+    def text(self, build):
+        out = subprocess.run([sys.executable, '-B', str(self.SCRIPT), '--text', '--build', build], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout
+
+    def test_its_own_addresses_and_words(self):
+        tk2, v143 = self.text('tk2'), self.text('v143')
+        self.assertNotEqual(tk2, v143)
+        self.assertEqual(re.findall(r'^\[(.*)\]$', tk2, re.M), re.findall(r'^\[(.*)\]$', v143, re.M))
+        words = tk2.split()
+        self.assertIn('03C21540', words)   # GameData manager
+        self.assertIn('03C253C0', words)   # PlayerComponent list head
+        self.assertNotIn('03AD66B0', words)
+        self.assertNotIn('03ADA4E0', words)
+        for site, retail in (('006A6684', 'B9404808'), ('01DBEB94', '940DE2F6'), ('01D7C610', '979270B4'), ('02226D64', '977FC6DF'),
+                             ('007C6068', '97E94A1E')):   # each code write behind its own retail word
+            i = words.index(site, words.index('14050000'))
+            self.assertEqual(words[i + 1], retail, site)
+        for i, w in enumerate(words):
+            if w == '04000000':
+                self.assertEqual(words[i - 3:i - 1], ['14050000', words[i + 1]], f'code write at word {i} without its check')
+
+    def test_the_header_picks_the_build(self):
+        header = (ROOT/'games/totk/runtime/cheats_mng.h').read_text()
+        tk2 = header.index('#if defined(GAME_TOTK2)')
+        self.assertLess(tk2, header.index('#define MNG_CHEATS_BID "6FC84352F8FF2990"'))
+        self.assertLess(header.index('#define MNG_CHEATS_BID "6FC84352F8FF2990"'), header.index('#else'))
+        self.assertLess(header.index('#else'), header.index('#define MNG_CHEATS_BID "277178B7DBA1B6D4"'))
+
+    def test_the_runtime_page_and_record(self):
+        make = (ROOT/'games/totk/Makefile').read_text()
+        link = next(l for l in make.splitlines() if '-DGAME_TOTK2=1 -DGAME_NS2=1 -Ibuild' in l and 'runtime/loader.c' in l)
+        self.assertIn('runtime/cheats.c runtime/cheat_vm.c', link)
+        settings = (ROOT/'games/totk/runtime/settings_game.h').read_text()
+        block = settings[settings.index('#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE'):]
+        block = block[:block.index('#endif')]
+        self.assertIn('#define SETTINGS_HAS_CHEATS 1', block)
+        self.assertIn('#define SETTINGS_CHEATS_SOURCE', block)
+        import build_app
+        self.assertEqual(build_app.carried_rewritten_words('tk2'), ROOT/'games/totk2/assets/rewritten-words/tk2.bin')
+        src = (ROOT/'build_app.py').read_text()
+        self.assertIn("if game not in ('totk', 'botw', 'tk2'):", src)
+        # the loader starts the engine (and the input file's "cheat" command reaches it) on the Edition too: a GAME_NS2 build
+        # leaves GAME_TOTK unset (run k2-cheats, 2026-12-12: linked but never started, no "[cheats]" line)
+        guard = '#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'
+        loader = (ROOT/'games/totk/runtime/loader.c').read_text()
+        self.assertIn(guard + '\n /* cheats.c:', loader)
+        self.assertIn(guard + '\n if(!strcmp(argv[2],"boot"))runtime_cheats_start();', loader)
+        self.assertIn(guard + '\n            runtime_cheats_set(', (ROOT/'games/totk/runtime/input_file.h').read_text())
 
 
 if __name__ == '__main__':

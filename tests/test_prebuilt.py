@@ -129,7 +129,7 @@ class BuildUsesThem(unittest.TestCase):
         its aoc-config.txt rule, and no Breath of the Wild build got past placing the game data."""
         found = self.makefile_game_data()
         self.assertIn(('prepare_romfs_backend.py', '--aoc'), found['botw190'][1])
-        self.assertEqual(set(found), {'v0', 'v121', 'v143', 'botw160', 'botw190', 'dkb', 'pkp'})
+        self.assertEqual(set(found), {'v0', 'v121', 'v143', 'botw160', 'botw190', 'dkb', 'pkp', 'tk2'})
         for version, (files, steps) in found.items():
             with self.subTest(version), mock.patch.object(build_app, 'run') as run:
                 build_app.make_game_data(Path('/w'), version, Path('/logs'), {})
@@ -183,7 +183,7 @@ class LauncherChecks(unittest.TestCase):
         from tools.builder_jobs import checks
         with mock.patch.object(checks, 'compile_free', return_value=True), \
                 mock.patch.object(checks, '_ok', side_effect=AssertionError('ran xcrun')), \
-                mock.patch.object(checks, '_out', side_effect=AssertionError('ran xcrun')), \
+                mock.patch.object(checks.macos_sdk, '_xcrun', side_effect=AssertionError('ran xcrun')), \
                 mock.patch.object(checks.shutil, 'which', side_effect=AssertionError('looked for git')):
             out = checks.checks('/tmp')
         ids = {c['id']: c['ok'] for c in out}
@@ -193,7 +193,7 @@ class LauncherChecks(unittest.TestCase):
     def test_a_checkout_checks_them_as_before(self):
         from tools.builder_jobs import checks
         with mock.patch.object(checks, 'compile_free', return_value=False), \
-                mock.patch.object(checks, '_ok', return_value=False), mock.patch.object(checks, '_out', return_value=''):
+                mock.patch.object(checks, '_ok', return_value=False), mock.patch.object(checks.macos_sdk, '_xcrun', return_value=''):
             ids = [c['id'] for c in checks.checks('/tmp')]
         self.assertEqual(ids[:5], ['mac', 'clt', 'sdk', 'cxx', 'git'])
 

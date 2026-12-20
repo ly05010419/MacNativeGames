@@ -4,6 +4,9 @@ loader binds the host function (runtime/loader.c relocate: runtime_override by n
 import re
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
@@ -40,14 +43,14 @@ REQUIRED = {
 class HostImportTests(unittest.TestCase):
     def test_geometry_stages_are_skipped_not_fatal(self):
         # The name entry keyboard's candidate list (Swkbd/shader/*Ocean*) draws with a geometry shader (reported in play, PR #1305).
-        mtl = (RUNTIME.parent / "third_party/d2r_gfx/gfx/nvn/nvn_mtl.m").read_text()
+        mtl = game_text((RUNTIME.parent / "third_party/d2r_gfx/gfx/nvn/nvn_mtl.m"))
         self.assertNotIn('MDIE("TOTK shader %s: unsupported NVN stage %u"', mtl)
         self.assertIn("o->unsupported|=1<<st", mtl)
         self.assertIn("(o->unsupported & 1 << st)) continue;", mtl)
 
     def test_overrides_name_the_imports(self):
         for file, names in REQUIRED.items():
-            table = (RUNTIME / file).read_text()
+            table = game_text((RUNTIME / file))
             for name in names:
                 with self.subTest(name=name):
                     self.assertRegex(table, r'\{"' + re.escape(name) + r'",\s*[a-z_]+\}')
@@ -57,14 +60,14 @@ class HostImportTests(unittest.TestCase):
         # handler 1.2.1 was verified with.
         names = {}
         for path in sorted(RUNTIME.glob("*.[cm]")):
-            for name in re.findall(r'\{"(_ZN[^"]+)",\s*[a-z_]+\}', path.read_text()):
+            for name in re.findall(r'\{"(_ZN[^"]+)",\s*[a-z_]+\}', game_text(path)):
                 names.setdefault(name, set()).add(path.name)
-        for name in re.findall(r'\{"(_ZN[^"]+)"', (RUNTIME / "system_applets.c").read_text()):
+        for name in re.findall(r'\{"(_ZN[^"]+)"', game_text((RUNTIME / "system_applets.c"))):
             with self.subTest(name=name):
                 self.assertEqual(names[name], {"system_applets.c"})
 
     def test_the_applets_table_is_consulted(self):
-        services = (RUNTIME / "services.c").read_text()
+        services = game_text((RUNTIME / "services.c"))
         self.assertIn("runtime_applets_override(name)", services)
 
 

@@ -36,8 +36,14 @@ typedef struct AudioRenderer {
     AudrenParameter param;
     pthread_mutex_t lock; pthread_t thread; int running;
     uint32_t state, revision, time_limit, event; int logged;
+#if defined(GAME_OOT)
+#if defined(GAME_BOTW) || defined(GAME_NS2)
+    float voice_drop; int voice_drop_set;   /* SetVoiceDropParameter (15.0.0+, Breath of the Wild 1.9.0): kept, never used */
+#endif
+#else
 #ifdef GAME_BOTW
     float voice_drop; int voice_drop_set;   /* SetVoiceDropParameter (15.0.0+, Breath of the Wild 1.9.0): kept, never used */
+#endif
 #endif
     uint64_t behavior_flags, elapsed_frames;
     uint64_t stop_released, empty_played, flushed, logged_released;   /* wave buffers given back by Stop / without samples / by FlushWaveBuffers */

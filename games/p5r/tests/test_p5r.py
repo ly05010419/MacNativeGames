@@ -14,6 +14,9 @@ import unittest
 
 HERE = Path(__file__).resolve().parents[1]
 ROOT = HERE.parents[1]
+import sys
+sys.path.insert(0, str(ROOT / 'tests'))
+from game_build import game_define, game_view   # the game's view of shared files (unification)
 NVN = HERE / 'third_party/d2r_gfx/gfx/nvn'
 
 
@@ -26,7 +29,7 @@ def load(path, name):
 
 class Identity(unittest.TestCase):
     def test_game_version_and_pins(self):
-        version = (HERE / 'runtime/game_version.h').read_text()
+        version = game_view('p5r', HERE / 'runtime/game_version.h')
         for line in ('#define GAME_P5R 1', '#define GAME_FOLDER "P5R"', '#define GAME_NAME "Persona 5 Royal"',
                      '#define TOTK_GAME_VERSION "1.0.2"', '#define GAME_TITLE_ID 0x01004B10157F2000ULL', '#define GAME_INBOX_ID "p5r"'):
             self.assertIn(line, version)
@@ -46,13 +49,13 @@ class MacApp(unittest.TestCase):
         self.assertEqual(self.pkg.BUNDLE_ID, 'org.macnativegames.p5r')
         self.assertIn('org.macnativegames.p5r', (HERE / 'runtime/game_info.plist').read_text())
         self.assertEqual(self.pkg.EXECUTABLE, 'P5R', 'the data folder name (GAME_FOLDER)')
-        launcher = (HERE / 'app/launcher.c').read_text()
+        launcher = game_view('p5r', HERE / 'app/launcher.c')
         self.assertIn('launcher_data_folder(folder, &b, NAME, "P5R_DATA_DIR", NULL, "P5R")', launcher)
         self.assertTrue((HERE / 'app/app_launcher.h').is_symlink())
         self.assertEqual((HERE / 'app/app_launcher.h').resolve(), (ROOT / 'shared/app/app_launcher.h').resolve())
 
     def test_the_layout_is_where_the_launcher_looks(self):
-        launcher = (HERE / 'app/launcher.c').read_text()
+        launcher = game_view('p5r', HERE / 'app/launcher.c')
         assemble = (HERE / 'scripts/package_app.py').read_text()
         for path in ('build/p5r-native', 'rewritten/local', 'romfs', 'fonts'):
             self.assertIn(f'"{path}"', launcher)
@@ -77,7 +80,7 @@ class MacApp(unittest.TestCase):
 
 class FrontEnd(unittest.TestCase):
     def test_it_names_this_game(self):
-        front = (HERE / 'runtime/frontend.m').read_text()
+        front = game_view('p5r', HERE / 'runtime/frontend.m')
         self.assertNotIn('Super Mario Odyssey', front)
         self.assertIn('GAME_NAME " Mac — Ver. %s"', front)
         self.assertIn('mng_active_start(@"p5r", mng_active_version());', front)
@@ -86,10 +89,10 @@ class FrontEnd(unittest.TestCase):
 
 class Safeguards(unittest.TestCase):
     def test_the_gpu_hang_guard_loop_cap_and_shared_memory(self):
-        mtl = (NVN / 'nvn_mtl.m').read_text()
+        mtl = game_view('p5r', NVN / 'nvn_mtl.m')
         self.assertIn('static int gpu_hang_s(void)', mtl)
         self.assertIn('#include "msl_loop_cap.h"', mtl)
-        self.assertIn('#include "compute_shared.h"', (NVN / 'totk_shader_rt.m').read_text())
+        self.assertIn('#include "compute_shared.h"', game_view('p5r', NVN / 'totk_shader_rt.m'))
         for name in ('msl_loop_cap.h', 'compute_shared.h'):
             self.assertEqual((NVN / name).resolve(), (ROOT / 'shared/third_party/d2r_gfx/gfx/nvn' / name).resolve())
 

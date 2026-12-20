@@ -30,9 +30,9 @@ class BuildDefaults(unittest.TestCase):
     def test_automatic_selection_is_only_supported_mac_games_and_respects_the_4k_opt_out(self):
         with mock.patch.object(build_app, 'native_5k_default', return_value=True):
             for platform in ('macos', 'ios', 'visionos'):
-                for version in ('v0', 'v112', 'v121', 'v143', 'botw160', 'botw190'):
-                    self.assertEqual(build_app.native_5k_enabled(platform, version),
-                                     platform == 'macos' and version in ('v143', 'botw160', 'botw190'))
+                for version in ('v0', 'v112', 'v121', 'v143', 'botw160', 'botw190', 'tk2', 'dkb', 'pokopia'):
+                    self.assertEqual(build_app.native_5k_enabled(platform, version),   # tk2: the NS2 Edition (tk2_canvas.h)
+                                     platform == 'macos' and version in ('v143', 'botw160', 'botw190', 'tk2'))
             self.assertFalse(build_app.native_5k_enabled('macos', 'v143', native_4k=False))
             self.assertFalse(build_app.native_5k_enabled('macos', 'v143', requested=False))
         with mock.patch.object(build_app, 'native_5k_default', return_value=False):

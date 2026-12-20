@@ -10,6 +10,7 @@
 #   make boot      # run it from the work folder (cwd: extracted/ and rewritten/ are read relative to it)
 # VERSION picks the game version (v400); by default the newest one extracted in the work folder.
 
+GAME_DEFINE := -DGAME_PSV=1   # the game's identity macro on every compile (tests/test_game_define.py)
 WORK ?= PSV_build
 OUT := $(WORK)/build
 VERSIONS := v400
@@ -44,7 +45,7 @@ RUNTIME_FLAGS := -std=c11 -Werror -Wno-deprecated-declarations -fobjc-arc $(VERS
   -Ithird_party/d2r_gfx/gfx/nvn/include -I$(VOUT) -I$(OPUS)/include/opus -I$(LIBVPX)/include
 GENERATED := $(VOUT)/runtime_tables.h $(VOUT)/romfs_config.h $(VOUT)/shared_fonts_config.h $(VOUT)/control_config.h
 # -MMD -MP: each object lists the headers it includes (the .d files below), so an edit rebuilds only what uses it.
-CC_COMMON = xcrun clang $(NATIVE_OPT) -g -Wall -Wextra -mmacosx-version-min=$(MACOS_MIN) -MMD -MP
+CC_COMMON = xcrun clang $(GAME_DEFINE) $(NATIVE_OPT) -g -Wall -Wextra -mmacosx-version-min=$(MACOS_MIN) -MMD -MP
 
 .PHONY: prepare gfx runtime boot clean
 prepare:
@@ -64,7 +65,7 @@ $(VOUT)/obj/%.o: % Makefile | $(GENERATED)
 -include $(GFX_OBJECTS:.o=.d) $(RUNTIME_OBJECTS:.o=.d)
 
 $(OUT)/psv-native-$(VERSION): $(RUNTIME_OBJECTS) $(GFX_OBJECTS) Makefile
-	xcrun clang -g -mmacosx-version-min=$(MACOS_MIN) $(RUNTIME_OBJECTS) $(GFX_OBJECTS) $(OPUS)/lib/libopus.a $(LIBVPX)/lib/libvpx.a \
+	xcrun clang $(GAME_DEFINE) -g -mmacosx-version-min=$(MACOS_MIN) $(RUNTIME_OBJECTS) $(GFX_OBJECTS) $(OPUS)/lib/libopus.a $(LIBVPX)/lib/libvpx.a \
 	  -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics \
 	  -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation \
 	  -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -o "$@"
@@ -128,7 +129,7 @@ SIGN ?= 1
 GAME ?=
 KEYS ?=
 $(OUT)/launcher: app/launcher.m Makefile
-	xcrun clang -std=gnu11 -O2 -Wall -Wextra -Werror -mmacosx-version-min=$(MACOS_MIN) -fobjc-arc app/launcher.m -framework Cocoa -o "$@"
+	xcrun clang $(GAME_DEFINE) -std=gnu11 -O2 -Wall -Wextra -Werror -mmacosx-version-min=$(MACOS_MIN) -fobjc-arc app/launcher.m -framework Cocoa -o "$@"
 $(OUT)/AppIcon.icns:
 	@if [ -n "$(GAME)" ] && [ -n "$(KEYS)" ]; then cd scripts && "$(PY)" extract_app_icon.py "$(GAME)" --keys "$(KEYS)" --title 01008F6008C5E000 --output "$(abspath $@)"; \
 	 else echo "no GAME= / KEYS=: the app gets no icon"; fi

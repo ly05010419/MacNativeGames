@@ -1,6 +1,6 @@
 """MNG Launcher's game pages per game (user 2026-11-13: Ocarina of Time gets Controls, Storage and Saves): the backend's
 table (tools/builder/games.py PAGES) and the window's (Model.swift gamePages) are the same, a page a game does not have is
-refused, OOT's pages read its own folder but its launcher's game slot (TOTK/game-slot), and its keyboard page names the
+refused, OOT's pages read its own folder and its own game slot (since 2026-12-13), and its keyboard page names the
 buttons only (their uses in OOT are not confirmed)."""
 import fcntl
 import json
@@ -71,15 +71,15 @@ class Pages(unittest.TestCase):
 
     def test_ocarina_s_game_slot_is_the_one_its_launcher_takes(self):
         support = self.home / 'Library/Application Support/MacNativeGames'
-        self.assertEqual(game_state.slot_dir(support / 'OcarinaOfTime'), support / 'TOTK/game-slot')
+        self.assertEqual(game_state.slot_dir(support / 'OcarinaOfTime'), support / 'OcarinaOfTime/game-slot')
         self.assertEqual(game_state.slot_dir(support / 'TOTK'), support / 'TOTK/game-slot')
         self.assertEqual(game_state.slot_dir(support / 'BotW'), support / 'BotW/game-slot')
-        slot = support / 'TOTK/game-slot'; slot.mkdir(parents=True)
+        slot = support / 'OcarinaOfTime/game-slot'; slot.mkdir(parents=True)
         (slot / 'lock').write_text('')
-        fd = open(slot / 'lock'); fcntl.flock(fd, fcntl.LOCK_EX)   # a game holds TOTK/game-slot
+        fd = open(slot / 'lock'); fcntl.flock(fd, fcntl.LOCK_EX)   # a game holds OcarinaOfTime/game-slot
         try:
             saves = tabs.call('saves', 'state', self.app, home=self.home)
-            self.assertTrue(saves['result']['running'], 'OOT runs while its slot (TOTK/game-slot) is held')
+            self.assertTrue(saves['result']['running'], 'OOT runs while its slot (OcarinaOfTime/game-slot) is held')
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN); fd.close()
 
@@ -275,11 +275,40 @@ class Pages(unittest.TestCase):
         # (an add-on's own picture first, when the Launcher is built with one: test_launcher_cover_add_on_picture.py)
         self.assertIn('        coverAddOn?.picturePath(game: game) ?? GameCovers.shared.path(game) ?? picturePath(of: app)'
                       '\n    }', home)
-        # the band across a case's top names the game, no platforms (user 2026-12-02: "封面上面 显示游戏名称 平台去掉")
+        # the band across a case's top says the console, Switch 1 or Switch 2, and the game's name is under the stage
+        # (user 2026-12-11: "游戏名称 放下面 原来的地方 显示switch1 或者 2"; from 2026-12-02 the band named the game:
+        # "封面上面 显示游戏名称 平台去掉"); no platforms
         band = (MAC / 'Sources/MNGBuilder/CoverFlow.swift').read_text()
         band = band[band.index('struct CaseHeader: View {'):band.index('private struct CaseEdge')]
-        self.assertIn('Text(T.gameName(game))', band)
-        self.assertNotIn('gamePlatforms', band)
+        self.assertIn('Text(T.gameConsole(game))', band)
+        for other in ('gameName', 'gamePlatforms'):
+            self.assertNotIn(other, band)
+        strings = (MAC / 'Sources/MNGBuilder/GameStrings.swift').read_text()
+        self.assertIn('static func gameConsole(_ g: String) -> String { GameCatalog.switch2.contains(g) ? "Switch 2" : '
+                      '"Switch 1" }', strings)
+        # the middle case's name, where it was until 2026-11-19: right under the stage (the Cover Flow), before the pages
+        stage = home[home.index('CoverFlow(count: cases.count'):home.index('let shown = model.installed.first')]
+        self.assertIn('Text(T.gameName(selected)).font(.title2.weight(.semibold))', stage)
+        self.assertNotIn('gamePlatforms', stage)
+
+    def test_the_switch_2_games_are_those_whose_title_ids_begin_0400(self):
+        # the band's console (GameCatalog.switch2, user 2026-12-11) follows the games' own title ids, as the engine maps
+        # them (tools/builder_jobs/repo.py game_of_title): 0400 a Switch 2 game, 0100 a Switch 1 game
+        from tools.builder_jobs import repo
+        b = repo.build_app()
+        titles = {repo.OOT_TITLE, repo.FEFW_TITLE, *b.NS2, *repo.PORT_TITLES, *b.TITLES}
+        titles |= set(re.findall(r"application == '([0-9A-F]{16})'", (REPO / 'tools/builder_jobs/repo.py').read_text()))
+        consoles = {}
+        for title in titles:
+            if game := repo.game_of_title(title):
+                consoles.setdefault(game, set()).add(title[:4])
+        strings = (MAC / 'Sources/MNGBuilder/GameStrings.swift').read_text()
+        cases = re.findall(r'"(\w+)"', re.search(r'static let all = \[([^\]]*)\]', strings).group(1))
+        switch2 = set(re.findall(r'"(\w+)"', re.search(r'static let switch2: Set<String> = \[([^\]]*)\]', strings).group(1)))
+        for game in cases:
+            self.assertIn(consoles.get(game), ({'0100'}, {'0400'}), game)   # every case has its title ids, of one console
+        self.assertEqual(switch2, {g for g in cases if consoles[g] == {'0400'}})
+        self.assertEqual(switch2, {'oot', 'tk2', 'dkb', 'pkp', 'fefw'})
 
 
 class HomeShowsABuild(unittest.TestCase):

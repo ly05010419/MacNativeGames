@@ -19,13 +19,16 @@ class IosCloseTests(unittest.TestCase):
         probe = r'''
 #import <Foundation/Foundation.h>
 #include <stdatomic.h>
+#include <string.h>
 #include <unistd.h>
 static _Atomic int busy=1, exits=0, flushed=0;
 static dispatch_semaphore_t ended;
 static int runtime_fs_save_busy(void) { return atomic_load(&busy); }
 static void runtime_cloud_save_quit(void) { atomic_fetch_add(&flushed,1); }
-static void test_exit(int code) { if(code) abort(); atomic_fetch_add(&exits,1); dispatch_semaphore_signal(ended); }
-#define _exit test_exit
+static const char *mng_close_reason(void) { return "a test"; }
+static void test_exit(int code, const char *why, const char *fmt, ...) {   /* exit_reason.h's mng__exit: the end says why */
+ if(code || strcmp(why, "exit-close") || !*fmt) abort(); atomic_fetch_add(&exits,1); dispatch_semaphore_signal(ended); }
+#define mng__exit test_exit
 ''' + function + r'''
 int main(void) {
  ended=dispatch_semaphore_create(0);

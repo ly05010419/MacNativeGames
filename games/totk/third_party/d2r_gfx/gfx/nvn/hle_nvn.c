@@ -172,6 +172,10 @@ NVN(nvnDeviceInitialize, NVNboolean, NVNdevice *d, const NVNdeviceBuilder *b) {
     dev_t_ *o = (dev_t_ *)d; memset(o, 0, sizeof *o);
     o->magic = MAGIC('D', 'E', 'V', 0); o->flags = ((const dev_builder_t *)b)->flags;
     OLOG("DeviceInitialize %p flags=%#x", (void *)d, o->flags);
+#ifdef GAME_NS2
+    LOG("[nvn] device flags %#x: its textures use the %s order inside a GOB (nvn_tex.h NVN2_DEVICE_FLAG_X1_GOB)", o->flags,
+        nvn_gob_switch2_of_device(o->flags) ? "Switch 2's" : "Tegra X1's");
+#endif
     return 1;
 }
 NVN(nvnDeviceFinalize, void, NVNdevice *d) { ((dev_t_ *)d)->magic = 0; }
@@ -559,6 +563,18 @@ NVN(nvnTextureBuilderGetStorageAlignment, size_t, const NVNtextureBuilder *b) {
 #define TX(t) ((tex_t *)(t))
 #define CTX(t) ((const tex_t *)(t))
 static void live_put(const tex_t *o);
+/* The order inside a GOB of a texture's 16-byte pieces (nvn_tex.h): its device's. Tears of the Kingdom NS2 asks for the
+   Tegra X1's (flag 0x10000; its textures are the Switch 1 game's files); a texture without a device takes NVN2's own.
+   A Switch game's textures always have the Tegra X1's. Every reader and writer of the storage follows o->d.gob_switch2. */
+static unsigned tex_gob_switch2(const tex_builder_t *s) {
+#ifdef GAME_NS2
+    const dev_t_ *dev = (const dev_t_ *)s->dev;
+    return dev && dev->magic == MAGIC('D', 'E', 'V', 0) ? nvn_gob_switch2_of_device(dev->flags) : 1;
+#else
+    (void)s;
+    return 0;
+#endif
+}
 NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b) {
     const tex_builder_t *s = (const tex_builder_t *)b; tex_t *o = TX(t);
     if (o->magic == MAGIC('T', 'E', 'X', 0) && o->serial) {   // re-initialised without Finalize: release the previous serial's host texture, else it leaks
@@ -568,6 +584,7 @@ NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b)
     }
     memset(o, 0, sizeof *o);
     o->magic = MAGIC('T', 'E', 'X', 0); o->d = s->d; o->pool = s->pool; o->off = s->off;
+    o->d.gob_switch2 = tex_gob_switch2(s);   /* its device's order inside a GOB */
     o->has_layout = s->has_layout; memcpy(o->layout, s->layout, 8);
     nvn_tex_layout(&o->d, &o->L);
     o->mem = s->pool && s->pool->mem ? s->pool->mem + s->off : NULL;
@@ -2014,10 +2031,80 @@ NVN(nvnCommandBufferClearDepthStencil, void, NVNcommandBuffer *c, float depth, u
     if (cmdlog_on()) LOG("[cmd] F%llu ClearDepthStencil depth=%g dmask=%u stencil=%d smask=%#x", (unsigned long long)g_frame_pub, depth, dmask, stencil, smask);
     p_clear_ds *r = REC(c, OP_CLEAR_DS, p_clear_ds); *r = (p_clear_ds){depth, (int)B(dmask), stencil, smask};
 }
-NVN(nvnCommandBufferSetViewports, void, NVNcommandBuffer *c, int first, int n, const float *v) {
+/* TOTK_VIEWPORT_SITES=1 (diagnostic, off by default; 2026-12-12: Pokopia at 21:9 drew its scene into a 1920-wide viewport
+   of 2520-wide targets): each distinct (game code, first viewport, render target) is logged once, with the guest return
+   chain, the address the game passed the rectangles from and the first rectangle. Which game object gives a pass its
+   viewport. Pokopia 2.0.1 calls this from its render state flush (main+0x17b69e0, the call at 0x17b6cb4) with its backend
+   context in x19 and the context's current render target set in x24 (hle_stack.S leaves x19-x28 alone); when the set
+   checks out (it is [ctx+0x18] + [ctx+0x24] * 0x268 and the viewport ints its +0x60 points at are this rectangle), the
+   line also names the set, its render target ([set+0x50], size at +0x58/+0x5c) and the address of those ints, which a
+   memory watch (mscan watch) can then follow. */
+static void viewport_set_text(char *out, size_t cap, const float *v, uint64_t ctx, uint64_t set, uint64_t *rt_out) {
+    uint64_t sets = 0, idx_word = 0, ints = 0, rt = 0, xy = 0, wh = 0, size = 0;
+    *rt_out = 0;
+    if (!vm_read8(ctx + 0x18, &sets) || !vm_read8(ctx + 0x20, &idx_word)) { snprintf(out, cap, "set=? (x19 %#llx is not a context)", (unsigned long long)ctx); return; }
+    int32_t idx = (int32_t)(idx_word >> 32);
+    if (idx < 0 || set != sets + (uint64_t)idx * 0x268) { snprintf(out, cap, "set=? (x24 %#llx is not [x19+0x18] + %d * 0x268)", (unsigned long long)set, idx); return; }
+    if (!vm_read8(set + 0x60, &ints) || !vm_read8(set + 0x50, &rt) || !vm_read8(ints, &xy) || !vm_read8(ints + 8, &wh)) { snprintf(out, cap, "set=%#llx unreadable", (unsigned long long)set); return; }
+    int32_t q[4] = {(int32_t)xy, (int32_t)(xy >> 32), (int32_t)wh, (int32_t)(wh >> 32)};
+    if (q[0] != (int32_t)v[0] || q[1] != (int32_t)v[1] || q[2] != (int32_t)v[2] || q[3] != (int32_t)v[3]) {
+        snprintf(out, cap, "set=%#llx ints=%#llx hold %d,%d,%d,%d (not this rectangle)", (unsigned long long)set, (unsigned long long)ints, q[0], q[1], q[2], q[3]); return;
+    }
+    if (rt) vm_read8(rt + 0x58, &size);
+    *rt_out = rt;
+    snprintf(out, cap, "set=%#llx rt=%#llx rt_size=%ux%u vp_ints=%#llx (%s)", (unsigned long long)set, (unsigned long long)rt,
+             (unsigned)size, (unsigned)(size >> 32), (unsigned long long)ints,
+             rt && ints == rt + 0x70 ? "rt+0x70" : ints == set + 0x168 ? "set+0x168" : "elsewhere");
+}
+static void viewport_site_log(const void *cb, int first, int n, const float *v, uint64_t g19, uint64_t g24) {
+    static int on = -1;
+    if (on < 0) on = getenv("TOTK_VIEWPORT_SITES") != NULL;
+    if (!on || n <= 0) return;
+    extern int runtime_module_offset(uint64_t pc, const char **name, uint64_t *off);
+    char chain[600], set_text[200]; int o = 0, k = 0; uint64_t key = 0, rt = 0;
+    chain[0] = 0;
+    viewport_set_text(set_text, sizeof set_text, v, g19, g24, &rt);
+    key = rt;
+    uint64_t *fp = (uint64_t *)__builtin_frame_address(0);
+    for (int i = 0; i < 32 && fp && !((uintptr_t)fp & 7) && k < 8; i++) {
+        const char *nm; uint64_t off;
+        if (runtime_module_offset(fp[1], &nm, &off)) {
+            if (k < 3) key = key * 1000003u + off;
+            k++;
+            if (o < (int)sizeof chain - 40) o += snprintf(chain + o, sizeof chain - o, " %s+%#llx", nm, (unsigned long long)off);
+        }
+        uint64_t *next = (uint64_t *)fp[0];
+        if (!next || next == fp) break;
+        fp = next;
+    }
+    key = key * 1000003u + (uint64_t)first;
+    for (int i = 0; i < 4; i++) key = key * 1000003u + (uint64_t)(int64_t)v[i];
+    enum { SEEN = 8192 };   /* open addressing; full = nothing more is logged */
+    static uint64_t seen[SEEN]; static int nseen; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    int log = 0;
+    if (!key) key = 1;
+    pthread_mutex_lock(&mu);
+    for (unsigned i = (unsigned)(key ^ (key >> 29)) % SEEN, j = 0; j < SEEN; j++, i = (i + 1) % SEEN) {
+        if (seen[i] == key) break;
+        if (!seen[i]) { if (nseen < SEEN * 3 / 4) { seen[i] = key; nseen++; log = 1; } break; }
+    }
+    pthread_mutex_unlock(&mu);
+    if (log) LOG("[vp-site] F%llu cb=%p first=%d n=%d from=%p vp=%g,%g,%g,%g %s chain:%s", (unsigned long long)g_frame_pub, cb,
+                 first, n, (const void *)v, v[0], v[1], v[2], v[3], set_text, chain);
+}
+static void viewports_record(NVNcommandBuffer *c, int first, int n, const float *v, uint64_t g19, uint64_t g24) {
     if (n < 0 || first + n > 16) { LOG("【红】SetViewports first=%d n=%d", first, n); return; }
+    viewport_site_log(c, first, n, v, g19, g24);
     p_viewports *r = REC(c, OP_VIEWPORTS, p_viewports); r->first = first; r->n = n;
     for (int i = 0; i < n; i++) memcpy(r->v[i], v + 4 * i, 16);
+}
+/* optnone: x19 and x24 are read before anything is kept in them (the diagnostic above checks what it read). Only this
+   entry is unoptimized; the recording is viewports_record's. */
+static void h_nvnCommandBufferSetViewports(NVNcommandBuffer *c, int first, int n, const float *v) __attribute__((optnone));
+NVN(nvnCommandBufferSetViewports, void, NVNcommandBuffer *c, int first, int n, const float *v) {
+    uint64_t g19, g24;
+    __asm__ volatile("mov %0, x19\n\tmov %1, x24" : "=r"(g19), "=r"(g24));
+    viewports_record(c, first, n, v, g19, g24);
 }
 NVN(nvnCommandBufferSetScissor, void, NVNcommandBuffer *c, int x, int y, int w, int h) { *REC(c, OP_SCISSOR, p_scissor) = (p_scissor){x, y, w, h}; }
 
@@ -2539,7 +2626,7 @@ NVN(nvnCommandBufferDispatchComputeIndirect, void, NVNcommandBuffer *c, NVNbuffe
 }
 NVN(nvnCommandBufferBarrier, void, NVNcommandBuffer *c, int bits) { *(int32_t *)rec(c, OP_BARRIER, 8) = bits; }
 NVN(nvnCommandBufferClearBuffer, void, NVNcommandBuffer *c, NVNbufferAddress address, size_t size, uint32_t value) {
-    if ((address | size) & 3) { LOG("[RED] ClearBuffer range must be word aligned"); abort(); }
+    if ((address | size) & 3) { LOG("[RED] ClearBuffer range must be word aligned"); mng_abort("exit-clear-align", "ClearBuffer's range is not word aligned"); }
     uint64_t *r = rec(c, OP_CLEAR_BUF, 24); r[0] = address; r[1] = size; r[2] = value;
 }
 NVN(nvnCommandBufferSetTexturePool, void, NVNcommandBuffer *c, const NVNtexturePool *p) {
@@ -3285,7 +3372,7 @@ static void dump_frame(void) {
     if (g_frame % 300 == 0) { task_vm_info_data_t vi; mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
         if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &cnt) == KERN_SUCCESS) { unsigned long long mb = (unsigned long long)(vi.phys_footprint >> 20); void mtl_mem_stat(unsigned long long, unsigned long long); mtl_mem_stat(g_frame, mb);
             static long cap = -1; if (cap < 0) { const char *e = getenv("DM_MEM_CAP_GB"); cap = e ? atol(e) : DM_MEM_CAP_DEFAULT_GB; }
-            if (cap > 0 && mb > (unsigned long long)cap * 1024) { LOG("【红】内存看门狗：常驻 %llu MB 超过上限 %ld GB（帧 %llu），自行退出", mb, cap, (unsigned long long)g_frame); _exit(86); } } }
+            if (cap > 0 && mb > (unsigned long long)cap * 1024) { LOG("【红】内存看门狗：常驻 %llu MB 超过上限 %ld GB（帧 %llu），自行退出", mb, cap, (unsigned long long)g_frame); mng__fail(86, "exit-mem-watchdog", "the memory watchdog: footprint %llu MB over the %ld GB cap (frame %llu; DM_MEM_CAP_GB)", mb, cap, (unsigned long long)g_frame); } } }
     dm_guest_frame_tick();   // 确定性客体时钟（DM_DETCLOCK，宿主 hle_os.c）：每次出图推进固定步长；未开为空操作 | Deterministic guest clock (DM_DETCLOCK, host hle_os.c): each present advances a fixed step; a no-op when not enabled
 }
 // ---------- 计时埋点（逐帧行写进 DM_NVN_TSV：frame / @指标 / 值；每 300 帧汇总 p50 / p95 / 最大） ----------

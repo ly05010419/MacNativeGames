@@ -7,6 +7,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define, game_text  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 RUNTIME = GAME / "runtime"
@@ -24,14 +27,14 @@ WRITTEN = {"W A S D": ["W", "A", "S", "D"], "arrow keys": ["↑", "←", "↓", 
 
 def compile_probe(test, tmp):
     probe = Path(tmp) / "input_probe"
-    build = subprocess.run(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-I{RUNTIME}",
+    build = subprocess.run(["xcrun", "clang", *game_define("eow"), "-std=c11", "-Wall", "-Wextra", "-Werror", f"-I{RUNTIME}",
                             str(GAME / "tests/input_probe.c"), "-o", str(probe)], capture_output=True, text=True)
     test.assertEqual(build.returncode, 0, build.stderr[-2000:])
     return probe
 
 
 def readme_table():
-    lines = (GAME / "README.md").read_text().splitlines()
+    lines = game_text((GAME / "README.md")).splitlines()
     start = lines.index("| Switch | Keys | Controller |")
     rows = []
     for line in lines[start + 2:]:
@@ -43,7 +46,7 @@ def readme_table():
 
 def fixed_layout():
     """runtime/input.c's fixed layout: key code -> FullKey bits (button()), and the stick keys pad_states reads."""
-    source = (RUNTIME / "input.c").read_text()
+    source = game_text((RUNTIME / "input.c"))
     body = re.search(r"static uint64_t button\(unsigned code\)\{switch\(code\)\{(.*?)default:return 0;\}\}", source).group(1)
     buttons = {}
     for cases, value in re.findall(r"((?:case \d+:)+)return (\d+);", body):
@@ -102,7 +105,7 @@ class InputLayoutTests(unittest.TestCase):
 
 class InputSourceTests(unittest.TestCase):
     def test_scripted_input_keeps_the_fixed_layout(self):
-        source = (RUNTIME / "input.c").read_text()
+        source = game_text((RUNTIME / "input.c"))
         synthetic = source[source.index("void runtime_input_key_synthetic"):source.index("void runtime_input_key(unsigned")]
         self.assertIn("button(code)", synthetic)
         self.assertNotIn("keymap_apply", synthetic)
@@ -114,7 +117,7 @@ class InputSourceTests(unittest.TestCase):
         # games/eow is self-contained: its build reads shared/ through its own links, never another game's folder.
         for path in [RUNTIME / "settings_game.h", RUNTIME / "bindings_diagram.h", RUNTIME / "keyboard_map.h", RUNTIME / "frontend.m",
                      RUNTIME / "input.c", RUNTIME / "gamepad.m"]:
-            for line in path.read_text().splitlines():
+            for line in game_text(path).splitlines():
                 if line.startswith("#include") or line.startswith("#import"):
                     target = re.match(r'#(?:include|import)\s*["<]([^">]+)', line).group(1)   # the path, not the comment
                     self.assertNotIn("games/", target, f"{path.name}: {line}")

@@ -1,5 +1,6 @@
 // Diagnostic DM_NVN_LIFELOG: see psv_lifelog.h.
 #include "psv_lifelog.h"
+#include "../../host/exit_reason.h"   /* every way out says why */
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -22,7 +23,7 @@ int psv_life_on(void) {
         const char *e = getenv("DM_NVN_LIFELOG"); unsigned f = 0; unsigned w = 0, h = 0;
         int n = e ? sscanf(e, "%ux%u:%x", &w, &h, &f) : 0;
         g_w = w; g_h = h; g_fmt = n == 3 ? (int)f : -1;
-        if (n >= 2 && !(g_reg = calloc(LIFE_IDS, sizeof *g_reg))) { fprintf(stderr, "[life] cannot allocate the registration shadow\n"); abort(); }
+        if (n >= 2 && !(g_reg = calloc(LIFE_IDS, sizeof *g_reg))) { fprintf(stderr, "[life] cannot allocate the registration shadow\n"); mng_abort("exit-out-of-memory", "the life log cannot allocate its registration shadow"); }
         if (n >= 2) fprintf(stderr, "[life] lifecycle log on: %ux%u format %s%x\n", w, h, g_fmt < 0 ? "any " : "0x", g_fmt < 0 ? 0 : (unsigned)g_fmt);
         g_on = n >= 2;
     }

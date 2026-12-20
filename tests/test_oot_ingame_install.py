@@ -158,7 +158,7 @@ class CodeOnlyUpdate(Base):
 
     def update(self, seal=True):
         helpers = mock.Mock()
-        helpers.app_seal_valid.return_value = seal
+        helpers.seal_problem.return_value = None if seal else 'a sealed resource is missing or invalid'   # codesign's words
         with mock.patch.object(self.build, 'code_steps', side_effect=self.code_steps), \
              mock.patch.object(self.build, 'build_helpers', return_value=helpers), \
              mock.patch.object(self.build, 'app_running', return_value=False):
@@ -177,8 +177,9 @@ class CodeOnlyUpdate(Base):
         self.assertFalse(self.app.with_name('.' + self.app.name + '.code-backup').exists())
 
     def test_a_seal_that_does_not_verify_puts_the_old_files_back(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValueError) as raised:
             self.update(seal=False)
+        self.assertIn('a sealed resource is missing or invalid', str(raised.exception))   # report 115: the reason goes along
         self.assertEqual((self.data / 'rewritten/oot/main.patched.bin').read_text(), 'retail main')
         self.assertFalse((self.data / 'rewritten/oot' / self.build.MOD_EDITS).exists())
         self.assertEqual((self.data / 'build/game-data/oot/runtime-tables.bin').read_text(), 'retail tables')

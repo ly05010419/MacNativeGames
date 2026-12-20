@@ -48,6 +48,7 @@ int main(int argc, char **argv) {
     expect(slot_path_is_game("/w/scratch/build/oot/build/oot-native"), "the built Ocarina of Time runtime");
     expect(slot_path_is_game("/w/build/totk-native.base"), "a renamed totk-native copy");
     expect(slot_path_is_game("/A/Tears of the Kingdom.app/Contents/MacOS/TOTK"), "Tears of the Kingdom's App");
+    expect(slot_path_is_game("/A/Tears of the Kingdom NS2.app/Contents/MacOS/TOTK2"), "Tears of the Kingdom NS2's App");
     expect(slot_path_is_game("/A/Breath of the Wild.app/Contents/MacOS/BotW"), "Breath of the Wild's App");
     expect(slot_path_is_game("/A/Pokémon Pokopia.app/Contents/MacOS/Pokopia"), "Pokopia's App");
     expect(slot_path_is_game("/A/Donkey Kong Bananza.app/Contents/MacOS/Bananza"), "Bananza's App");

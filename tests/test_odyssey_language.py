@@ -7,6 +7,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = ROOT / 'games/odyssey/runtime/services.c'
@@ -27,7 +30,7 @@ int main(void) { uint64_t v = runtime_desired_language(); char s[9] = {0}; memcp
 class OdysseyLanguage(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        text = SERVICES.read_text()
+        text = game_text(SERVICES)
         start = text.index('uint64_t runtime_desired_language(void) {')
         end = text.index('\n}\n', start) + 3
         cls.tmp = tempfile.TemporaryDirectory()

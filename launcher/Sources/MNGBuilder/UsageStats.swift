@@ -82,9 +82,60 @@ enum UsageStats {
     }
 }
 
-/// MNG Launcher > Settings… (⌘,): the one switch, for the Launcher and every game of this Mac.
+/// A failed build's error log to the site (user 2026-12-13: "编译错误log … 自动上传到网站"), on by default: the switch is
+/// the file build-errors-off next to usage-stats-off, which tools/builder_jobs/build_errors.py reads before sending.
+enum BuildErrors {
+    static var offFile: URL { UsageStats.dir.appendingPathComponent("build-errors-off") }
+    static var on: Bool {
+        get { !FileManager.default.fileExists(atPath: offFile.path) }
+        set {
+            try? FileManager.default.createDirectory(at: UsageStats.dir, withIntermediateDirectories: true)
+            if newValue { try? FileManager.default.removeItem(at: offFile) }
+            else { try? Data("off\n".utf8).write(to: offFile) }
+        }
+    }
+}
+
+/// A crashed game's crash log to the site (user 2026-12-13: "奔溃错误 也发送到网站来， log要全"), on by default: the
+/// switch is the file crash-reports-off, which tools/builder_jobs/error_reports.py reads before sending.
+enum CrashReports {
+    static var offFile: URL { UsageStats.dir.appendingPathComponent("crash-reports-off") }
+    static var on: Bool {
+        get { !FileManager.default.fileExists(atPath: offFile.path) }
+        set {
+            try? FileManager.default.createDirectory(at: UsageStats.dir, withIntermediateDirectories: true)
+            if newValue { try? FileManager.default.removeItem(at: offFile) }
+            else { try? Data("off\n".utf8).write(to: offFile) }
+        }
+    }
+}
+
+/// What waits in ~/Library/Logs/MacNativeGames (build-errors/, crashes/, macOS's reports of our games) goes to the site
+/// at the start, fifteen seconds in, and every ten minutes after (user 2026-12-13: "每次启动launcher 或者每10分钟 有新错误
+/// 就可以自动上传了"): `python -m tools.builder_jobs reports` (error_reports.py) does it; what could not go waits for the
+/// next time. Nothing runs while both switches are off.
+enum ErrorReports {
+    static let every: TimeInterval = 600
+    private static var timer: Timer?
+
+    static func start() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { send() }
+        timer = Timer.scheduledTimer(withTimeInterval: every, repeats: true) { _ in send() }
+    }
+
+    private static var running: Job?
+    static func send() {
+        guard running == nil, BuildErrors.on || CrashReports.on else { return }
+        running = try? Job(["reports"], onLine: { _ in }, ended: { _ in running = nil })
+    }
+}
+
+/// MNG Launcher > Settings… (⌘,): the active players' switch, for the Launcher and every game of this Mac, and the
+/// build errors' and crashes' ones.
 struct UsageStatsSettings: View {
     @State private var on = UsageStats.on
+    @State private var errorsOn = BuildErrors.on
+    @State private var crashesOn = CrashReports.on
     /// How a game case opens on the home page (CaseOpening; user 2026-11-19: "旧方案 保留 可以切换").
     @AppStorage(CaseOpening.key) private var caseOpening = CaseOpening.book.rawValue
 
@@ -98,6 +149,10 @@ struct UsageStatsSettings: View {
             Divider()
             Toggle(T.usageStats, isOn: Binding(get: { on }, set: { on = $0; UsageStats.on = $0 }))
             Text(T.usageStatsHelp).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle(T.buildErrors, isOn: Binding(get: { errorsOn }, set: { errorsOn = $0; BuildErrors.on = $0 }))
+            Text(T.buildErrorsHelp).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle(T.crashReports, isOn: Binding(get: { crashesOn }, set: { crashesOn = $0; CrashReports.on = $0 }))
+            Text(T.crashReportsHelp).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
         .frame(width: 460)

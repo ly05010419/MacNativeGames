@@ -9,7 +9,9 @@
 //   --verify: every row decoded again (nvn_pool_sources_decode) must give the same bindings and the same row.
 #import <Foundation/Foundation.h>
 #import <CommonCrypto/CommonDigest.h>
+#include <errno.h>
 #include <stdatomic.h>
+#include <string.h>
 #include <time.h>
 #include "nvn_pool_sources.h"
 
@@ -67,8 +69,16 @@ int main(int argc, char **argv) { @autoreleasepool {
     free(rows);
     if (bad) { fprintf(stderr, "pool-sources-list: %d rows do not decode to themselves: no list written\n", (int)bad); return 1; }
     NSString *tmp = [@(argv[2]) stringByAppendingString:@".tmp"];
-    if (![out writeToFile:tmp atomically:NO encoding:NSUTF8StringEncoding error:nil] || rename(tmp.fileSystemRepresentation, argv[2])) {
-        fprintf(stderr, "pool-sources-list: cannot write %s\n", argv[2]); return 1;
+    NSError *e = nil;   // each failure says why, in the system's words (a bare "cannot write" left the site's reports 83 and 85 unexplained)
+    if (![out writeToFile:tmp atomically:NO encoding:NSUTF8StringEncoding error:&e]) {
+        NSError *why = [e.userInfo[NSUnderlyingErrorKey] isKindOfClass:NSError.class] ? e.userInfo[NSUnderlyingErrorKey] : e;
+        fprintf(stderr, "pool-sources-list: cannot write %s: %s (%s %ld)\n", tmp.UTF8String, why.localizedDescription.UTF8String,
+                why.domain.UTF8String, (long)why.code);
+        return 1;
+    }
+    if (rename(tmp.fileSystemRepresentation, argv[2])) {
+        fprintf(stderr, "pool-sources-list: cannot rename %s to %s: %s (errno %d)\n", tmp.UTF8String, argv[2], strerror(errno), errno);
+        return 1;
     }
     printf("pool sources: %lu of %lu shaders have a pooled read, proven in %.1f s of proof (%.1f s wall)%s\n", (unsigned long)listed,
            (unsigned long)n, atomic_load(&proved_ns) / 1e9, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e9, verify ? ", every row decoded again" : "");

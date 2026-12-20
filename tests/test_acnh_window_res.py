@@ -14,6 +14,9 @@ size from a writable copy of its resolution table (run live1: canvas 1920x1080 /
 framebuffers, internal followed each, the picture whole)."""
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 ACNH = ROOT / 'games/acnh/runtime'
@@ -26,8 +29,8 @@ def body(text, start):
 
 class AcnhWindowRes(unittest.TestCase):
     def setUp(self):
-        self.panel = (ACNH / 'settings_game.h').read_text()
-        self.aspect = (ACNH / 'aspect_patch.h').read_text()
+        self.panel = game_text((ACNH / 'settings_game.h'))
+        self.aspect = game_text((ACNH / 'aspect_patch.h'))
 
     def test_row_on_the_display_page(self):
         rows = body(self.panel, 'static NSArray<TOTKSettingRow *> *settings_rows(void) {')
@@ -46,7 +49,7 @@ class AcnhWindowRes(unittest.TestCase):
         self.assertIn('runtime_aspect_fit(1)', start)
 
     def test_the_window_drives_the_shape(self):
-        front = (ACNH / 'frontend.m').read_text()
+        front = game_text((ACNH / 'frontend.m'))
         sync = body(front, 'static void front_sync_drawable(void){')
         self.assertIn('runtime_aspect_view(px.width,px.height);', sync)
         # before the early return: a start reports the first drawable even when its size did not change
@@ -62,15 +65,15 @@ class AcnhWindowRes(unittest.TestCase):
         self.assertIn('atomic_load(&g_aspect_fit_wanted) ? ASPECT_STEP_FIT : req > 0 ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME', mac)
 
     def test_declared(self):
-        self.assertIn('int runtime_aspect_fit(int on);', (ACNH / 'runtime.h').read_text())
+        self.assertIn('int runtime_aspect_fit(int on);', game_text((ACNH / 'runtime.h')))
 
 
 class AcnhResolutionRows(unittest.TestCase):
     """The other display rows (user 2026-12-09: "其他 分辨率 设置 也加上"): 分辨率, one entry of the game's own resolution
     table set at the start (the next launch), and 画面比例, at once, the window taking the shape."""
     def setUp(self):
-        self.panel = (ACNH / 'settings_game.h').read_text()
-        self.patches = (ACNH / 'game_patches.c').read_text()
+        self.panel = game_text((ACNH / 'settings_game.h'))
+        self.patches = game_text((ACNH / 'game_patches.c'))
 
     def test_rows_on_the_display_page(self):
         rows = body(self.panel, 'static NSArray<TOTKSettingRow *> *settings_rows(void) {')
@@ -96,7 +99,7 @@ class AcnhResolutionRows(unittest.TestCase):
 
     def test_floating_test_window(self):
         # A covered window presents nothing (macOS stops its display link): test scripts float it, as Zelda's front end does.
-        front = (ROOT / 'games/acnh/runtime/frontend.m').read_text()
+        front = game_text((ROOT / 'games/acnh/runtime/frontend.m'))
         self.assertIn('NSApplicationActivationPolicyAccessory:NSApplicationActivationPolicyRegular', front)
         self.assertIn('window.level=NSFloatingWindowLevel', front)
         self.assertIn('if(window.level!=NSFloatingWindowLevel)window.collectionBehavior|=NSWindowCollectionBehaviorFullScreenPrimary', front)
@@ -125,14 +128,14 @@ class AcnhResolutionRows(unittest.TestCase):
         self.assertIn('row.enabled=^BOOL{return !settings_window_res_on();}', row)   # greyed while the window decides
         start = body(self.panel, 'static void settings_restore_start(void) {')
         self.assertIn('else settings_aspect_restore();', start)
-        self.assertIn('void runtime_front_resize_aspect(double ratio){', (ACNH / 'frontend.m').read_text())
+        self.assertIn('void runtime_front_resize_aspect(double ratio){', game_text((ACNH / 'frontend.m')))
 
 
 class AcnhLiveCanvas(unittest.TestCase):
     def setUp(self):
-        self.panel = (ACNH / 'settings_game.h').read_text()
-        self.patches = (ACNH / 'game_patches.c').read_text()
-        self.zelda = (ROOT / 'games/totk/runtime/settings_game.h').read_text()
+        self.panel = game_text((ACNH / 'settings_game.h'))
+        self.patches = game_text((ACNH / 'game_patches.c'))
+        self.zelda = game_text((ROOT / 'games/totk/runtime/settings_game.h'))
 
     def test_table_copy_and_readers(self):
         install = body(self.patches, 'static int acnh_res_table_install(Module *m, int k) {')
@@ -168,7 +171,7 @@ class AcnhLiveCanvas(unittest.TestCase):
         view = body(self.panel, 'static void settings_window_res_view(void){')
         self.assertIn('500*NSEC_PER_MSEC', view)
         self.assertIn('g==settingsWindowResGen', view)
-        sync = body((ACNH / 'frontend.m').read_text(), 'static void front_sync_drawable(void){')
+        sync = body(game_text((ACNH / 'frontend.m')), 'static void front_sync_drawable(void){')
         self.assertIn('settings_window_res_view();', sync)
 
     def test_metalfx_off_and_rows_greyed(self):
@@ -187,7 +190,7 @@ class AcnhLiveCanvas(unittest.TestCase):
             self.assertIn(line, off)
 
     def test_declared(self):
-        h = (ACNH / 'runtime.h').read_text()
+        h = game_text((ACNH / 'runtime.h'))
         for decl in ('int runtime_acnh_canvas_set(unsigned w, unsigned h, int message);', 'int runtime_acnh_canvas_max(unsigned *w, unsigned *h);',
                      'int runtime_acnh_canvas_reset(void);', 'int runtime_display_max_px(unsigned *w, unsigned *h);'):
             self.assertIn(decl, h)
@@ -198,9 +201,9 @@ class AcnhLiveCameras(unittest.TestCase):
     when a scene makes its views (ACNH_ASPECT_TRACE), so a new ratio is handed to the cameras already made, from the
     game's own layer list, on every change and again when the window rests."""
     def setUp(self):
-        self.patches = (ACNH / 'game_patches.c').read_text()
-        self.panel = (ACNH / 'settings_game.h').read_text()
-        self.shared = (ROOT / 'shared/runtime/aspect_patch.h').read_text()
+        self.patches = game_text((ACNH / 'game_patches.c'))
+        self.panel = game_text((ACNH / 'settings_game.h'))
+        self.shared = game_text((ROOT / 'shared/runtime/aspect_patch.h'))
 
     def test_layers_get_the_ratio_and_dirty(self):
         told = body(self.patches, 'void runtime_aspect_changed(float a) {')

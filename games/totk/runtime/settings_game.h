@@ -28,6 +28,8 @@
                                                              dualsense-triggers.txt; Breath of the Wild 1.9.0 and Tears of
                                                              the Kingdom 1.4.3 only; TOTK_DUALSENSE_TRIGGERS or an agent's
                                                              test session decide first (greyed out)
+     L2 (ZL) deadzone     off / 5 / 10 / 15 / 20 / 30 %, 10  runtime_l2_deadzone_set (gamepad_core.h), l2-deadzone.txt;
+                                                             TOTK_L2_DEADZONE decides first
      mouse                switch                             runtime_mouse_set (gamepad.m), saved
      mouse sensitivity    slider 1-100 (50)                  runtime_mouse_sensitivity_set (gamepad.m), saved in
                                                              mouse-sensitivity.txt; TOTK_MOUSE_SENSITIVITY decides first
@@ -136,7 +138,20 @@
 #define SETTINGS_GAMEBANANA_CHARACTERS 10051
 #define SETTINGS_GAMEBANANA_MODELS 10047
 #endif
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+/* the 画面清晰度 page on the NS2 Edition (outside GAME_TOTK, which a GAME_NS2 build leaves unset): its three palette packs
+   are 1.4.3's byte for byte, the job makes the mod into its own library (settings_clarity.h CLARITY_LIBRARY) */
+#define SETTINGS_HAS_CLARITY 1
+/* the 金手指 page on the NS2 Edition: the app's own cheats for its build (6FC84352F8FF2990, cheats_mng.h under
+   GAME_TOTK2, scripts/make_mng_cheats.py BUILDS['tk2']); 下载 asks the same collection as 1.4.3 for this build's file,
+   which it has none of yet (2026-12-12: the page says so) */
+#define SETTINGS_HAS_CHEATS 1
+#define SETTINGS_CHEATS_SOURCE "https://raw.githubusercontent.com/Arch9SK7/MyNXCheats/main/The%%20Legend%%20Of%%20Zelda%%20Tears%%20Of%%20The%%20Kingdom/0100F2C0115B6000/cheats/%s.txt"
+/* the 蓝图 page on the NS2 Edition: its saves are 1.4.3's format (0x49e946), its history in the same GameData tables
+   (blueprint_live.h BL_MGR_AT); shared into Tears of the Kingdom's list (blueprint_site.h BLUEPRINT_GAME) */
+#define SETTINGS_HAS_BLUEPRINTS 1
+#endif
+#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_TOTK2)
 #define SETTINGS_HAS_AA_ROWS 1   /* the effects page's quality row follows the method (settings_aa_rebuild, part 2) */
 #endif
 #include "totk_fps_limit.h"   /* totk_fps_limits: the frame lock choices */
@@ -162,7 +177,12 @@ int dm_gfx_aa_method(void); void dm_gfx_aa_method_set(int method);
 int dm_gfx_fxaa_quality(void); void dm_gfx_fxaa_quality_set(int q);
 #endif
 void nvn_fps_lock_set(int fps);   /* gfx/nvn/hle_nvn.c: the shared totk_fps_limits choices */
-#ifdef TOTK_GAME_V143   /* the effects page: its shader keys and patch sites are 1.4.3's */
+/* The effects page (effects_patch.h's game-code rows and the shader rows): 1.4.3 and its NS2 Edition, whose shader rows
+   (effect switches, AA, sharpening, AO) use its own shaders' keys (totk_fx.h, totk_finish.h, totk_ssao.h; 2026-12-12). */
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
+#define SETTINGS_EFFECTS_PATCHED 1
+#endif
+#ifdef SETTINGS_EFFECTS_PATCHED
 int dm_gfx_fx_count(void); const char *dm_gfx_fx_id(int i); const char *dm_gfx_fx_name(int i, int english);   /* totk_fx.h */
 int dm_gfx_fx_available(int i); int dm_gfx_fx_on(int i); void dm_gfx_fx_set(int i, int on);
 double runtime_lod_scale(void); void runtime_lod_scale_set(double k); int runtime_lod_scale_locked(void);   /* game_patches_v143.c */
@@ -199,6 +219,7 @@ static void settings_window_for(int mode) {
  else if(mode==OUTPUT_MODE_NATIVE_5K||mode==OUTPUT_MODE_4K_TO_5K_METALFX){w=5120;h=2880;}
  else if(mode==OUTPUT_MODE_720P){w=1280;h=720;}
  else if(mode==OUTPUT_MODE_NATIVE&&!runtime_output_native(mode,&w,&h)){w=1920;h=1080;}
+ else if(mode==OUTPUT_MODE_OFF&&!runtime_output_native(mode,&w,&h)){w=1920;h=1080;}   /* the game's own canvas where it has one (tk2_canvas.h) */
  double ratio=runtime_aspect_ratio()>0?runtime_aspect_ratio():(double)w/h;
  settings_window_size(w,h,ratio);
 }
@@ -274,7 +295,7 @@ static void settings_save_frame(void) {
 }
 /* Ambient occlusion (PR #1316): ssao.txt holds off or the strength and radius in percent, read before the guest starts
    because the shaders are patched as they load. The levels the row offers; a hand-written percent is kept too. */
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(TOTK_GAME_V121)
+#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(TOTK_GAME_V121) || defined(GAME_TOTK2)
 #define SETTINGS_SSAO 1
 #endif
 static int settingsSsao;   /* the saved choice: 0 off, else percent */
@@ -289,7 +310,7 @@ static void settings_ssao_restore(void) {
 }
 /* The effects page: graphics-effects.txt holds the ids of the effects that are off, one word each ("none" when all are
    on); graphics-lod.txt the model detail distance x100, graphics-far.txt the render distance in percent (0.1 to 100). */
-#ifdef TOTK_GAME_V143
+#ifdef SETTINGS_EFFECTS_PATCHED
 /* "Always the finest": a factor no distance in the map reaches, so a model keeps the level it has up close. */
 #define SETTINGS_LOD_MAX 1e6
 static void settings_effects_save(void) {
@@ -297,21 +318,24 @@ static void settings_effects_save(void) {
  for(int i=0;i<dm_gfx_fx_count();i++)if(!dm_gfx_fx_on(i))n+=(size_t)snprintf(line+n,sizeof line-n,"%s%s",n?" ":"",dm_gfx_fx_id(i));
  runtime_setting_save("graphics-effects.txt",n?line:"none","effects");
 }
+#ifdef SETTINGS_EFFECTS_PATCHED   /* inside it: 1.4.3 and the NS2 Edition */
 static void settings_aa_save(void) {
  settings_save_int("graphics-fxaa-quality.txt",dm_gfx_fxaa_quality(),"FXAA quality");
  settings_save_int("graphics-smaa-quality.txt",dm_gfx_smaa_quality(),"SMAA quality");
  settings_save_int("graphics-aa-method.txt",dm_gfx_aa_method(),"anti-aliasing method");
 }
+#endif
 static void settings_effects_restore(void) {
  char line[512];
  if(runtime_setting_word("graphics-effects.txt",line,sizeof line))
   for(char *w=strtok(line," \t\r\n");w;w=strtok(NULL," \t\r\n"))
-   for(int i=0;i<dm_gfx_fx_count();i++)if(!strcmp(w,dm_gfx_fx_id(i)))dm_gfx_fx_set(i,0);
+   for(int i=0;i<dm_gfx_fx_count();i++)if(!strcmp(w,dm_gfx_fx_id(i)))dm_gfx_fx_set(i,0);   /* dm_gfx_fx_set ignores an unavailable one */
  double d;char word[16];
  if(!runtime_lod_scale_locked()&&runtime_setting_word("graphics-lod.txt",word,sizeof word)&&!strncmp(word,"max",3))runtime_lod_scale_set(SETTINGS_LOD_MAX);
  else if(!runtime_lod_scale_locked()&&settings_read_number("graphics-lod.txt",100,10000,&d))runtime_lod_scale_set(d/100);
  if(!runtime_fov_scale_locked()&&settings_read_number("graphics-fov.txt",50,200,&d))runtime_fov_scale_set(d/100);
  if(!runtime_shadow_scale_locked()&&settings_read_number("graphics-shadow.txt",25,800,&d))runtime_shadow_scale_set(d/100);
+#ifdef SETTINGS_EFFECTS_PATCHED   /* the AA and sharpening rows: 1.4.3's shaders and the NS2 Edition's (totk_finish.h) */
  if(runtime_setting_word("graphics-fxaa.txt",word,sizeof word)&&!strncmp(word,"off",3))dm_gfx_fxaa_set(0);
  int method,sq;
  if(settings_read_int("graphics-aa-method.txt",&method)&&method>=0&&method<=2){
@@ -320,6 +344,7 @@ static void settings_effects_restore(void) {
   dm_gfx_aa_method_set(method);
  }
  if(settings_read_number("graphics-sharpen.txt",0,100,&d))dm_gfx_sharpen_set((int)d);
+#endif
  if(runtime_setting_word("graphics-dof.txt",word,sizeof word)&&!strncmp(word,"off",3))runtime_dof_set(0);
  if(!runtime_far_scale_locked()&&settings_read_number("graphics-far.txt",0.1,1000,&d))runtime_far_scale_set(d/100);
 }
@@ -524,7 +549,7 @@ static void settings_vr_rows(NSMutableArray<TOTKSettingRow *> *rows) {
  if(!vr_enabled())return;
 #ifdef GAME_BOTW190
  [rows addObject:settings_fixed(settings_text("VR 设置 · 视角","VR · view"),settings_text("第三人称","Third person"))];
-#elif defined(GAME_BOTW) || defined(TOTK_GAME_V143)
+#elif defined(GAME_BOTW) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
  [rows addObject:settings_row(settings_text("VR 设置 · 视角","VR · view"),@[settings_text("第三人称","Third person"),settings_text("第一人称","First person")],@[@0,@1],
   ^int{return vr_first_person();},^(int v){vr_set_first_person(v);})];
 #else
@@ -542,7 +567,7 @@ static void settings_vr_rows(NSMutableArray<TOTKSettingRow *> *rows) {
   settings_text("摄像头 左右（厘米）","Camera right / left (cm)")];
  for(int a=0;a<3;a++){TOTKSettingRow *r=settings_row(axes[(NSUInteger)a],nil,nil,^int{return vr_offset_cm(a);},^(int v){vr_set_offset_cm(a,v);});
   r.sliderMin=-100;r.sliderMax=100;[rows addObject:r];}
-#if !defined(GAME_BOTW) && !defined(TOTK_GAME_V143)
+#if !defined(GAME_BOTW) && !defined(TOTK_GAME_V143) && !defined(GAME_TOTK2)
  /* What the Mac window shows (user 2026-10-29: "屏幕 显示 类似vr 那种 两个屏幕"): both eyes as the headset gets them, or the game's picture. */
  /* "显示 Quest 画面" (user 2026-10-30: "桌面显示 和 quest里面 一样的画面 设置里加一个 按钮 叫 显示quest画面"): the Mac window shows
     both eyes; on, each inside its lens opening as in the headset; off, uncovered ("就是 不遮挡状态"). */
@@ -559,7 +584,7 @@ static void settings_vr_rows(NSMutableArray<TOTKSettingRow *> *rows) {
  [rows addObject:settings_row(settings_text("体感操作（挥剑、举盾、拉弓、手势）","Motion controls (swing, shield, bow, gestures)"),nil,nil,^int{return vr_motion();},^(int v){vr_set_motion(v);})];
  [rows addObject:settings_row(settings_text("转身方式","Turning"),@[settings_text("平滑","Smooth"),settings_text("分段（小）","Snap (small)"),settings_text("分段（中）","Snap (medium)"),settings_text("分段（大）","Snap (large)")],
   @[@0,@120,@200,@300],^int{return vr_snap_ms();},^(int v){vr_set_snap_ms(v);})];
-#if defined(GAME_BOTW160) || defined(TOTK_GAME_V143)
+#if defined(GAME_BOTW160) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
  static const int sizes[][2]={{1280,1380},{1536,1656},{1792,1932},{2048,2208},{2560,2760},{3072,3312},{3584,3864},{4096,4416}};
  NSArray<NSString *> *names=@[@"0.625×　1280×1380",@"0.75×　1536×1656",@"0.875×　1792×1932",@"1.0×　2048×2208",@"1.25×　2560×2760",@"1.5×　3072×3312",@"1.75×　3584×3864",@"2.0×　4096×4416"];
 #else
@@ -570,7 +595,7 @@ static void settings_vr_rows(NSMutableArray<TOTKSettingRow *> *rows) {
   @"2048×2208"];
 #endif
  NSString *title=settings_text("VR 设置 · 分辨率（每眼）","VR · resolution (per eye)");
-#if defined(GAME_BOTW160) || defined(TOTK_GAME_V143)
+#if defined(GAME_BOTW160) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
  title=settings_text("渲染分辨率（每眼，立即生效）","Render resolution (per eye, immediate)");
  int stream_w=0,stream_h=0;vr_stream_resolution(&stream_w,&stream_h);
  [rows addObject:settings_fixed(settings_text("串流分辨率（每眼）","Stream resolution (per eye)"),
@@ -626,7 +651,7 @@ static void settings_hdr_rows(NSMutableArray<TOTKSettingRow *> *rows){
   return [NSString stringWithFormat:@"%g×",v/1000.0];})];
 }
 #endif
-#ifdef TOTK_GAME_V143
+#ifdef SETTINGS_EFFECTS_PATCHED
 static TOTKSettingRow *settings_distance_row(int lod) {
  NSString *t=lod?settings_text("模型细节距离（LOD）","Model detail distance (LOD)"):settings_text("渲染距离","Render distance");
  /* the row's values: the factor x100 for the detail distance, x1000 for the render distance (0.1% = 1) */
@@ -699,7 +724,9 @@ static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {
   if(!dm_gfx_fx_available(i)){[rows addObject:settings_fixed(t,settings_text("这个版本没有","Not in this version"))];continue;}
   [rows addObject:settings_row(t,nil,nil,^int{return dm_gfx_fx_on(i);},^(int v){dm_gfx_fx_set(i,v);settings_effects_save();})];
  }
+#ifdef TOTK_GAME_V143   /* HDR: not on the NS2 Edition (user 2026-12-11: "hdr 先不做了") */
  if(totk_hdr_available())settings_hdr_rows(rows);
+#endif
  return rows;
 }
 #else
@@ -732,7 +759,7 @@ static void settings_effects_reset(void) {
  if(!dm_gfx_ssao_locked()&&dm_gfx_ssao_live()){settingsSsao=0;dm_gfx_ssao_set(0);runtime_setting_remove("ssao.txt");}
 #endif
  if(!dm_gfx_aniso_locked()){dm_gfx_aniso_set(0);runtime_setting_remove("graphics-aniso.txt");}
-#ifdef TOTK_GAME_V143
+#ifdef SETTINGS_EFFECTS_PATCHED
  if(!runtime_fov_scale_locked())runtime_fov_scale_set(1);
  if(!runtime_lod_scale_locked())runtime_lod_scale_set(1);
  if(!runtime_far_scale_locked())runtime_far_scale_set(1);
@@ -753,7 +780,7 @@ static void settings_effects_reset(void) {
    map once, at the start, so for the sizes the row shows and saves the next launch's choice, never this run's; off acts at
    once (P9, 2026-11-05: on the Great Plateau the shadows of Link, rocks and cliffs go, with no other evident fault in that scene; AO and other conditions not checked). Where the patch does not act
    (the iOS export's run) the row offers nothing to save. On the effects page of the other versions (TOTK 1.4.3 has its own). */
-#ifndef TOTK_GAME_V143
+#ifndef SETTINGS_EFFECTS_PATCHED
 static TOTKSettingRow *settings_botw_shadow_row(void) {
  NSString *t=settings_text("阴影分辨率","Shadow resolution");
 #ifndef GAME_BOTW190
@@ -824,7 +851,12 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   OUTPUT_MODE_NATIVE_4K_METALFX,OUTPUT_MODE_NATIVE_6K};   /* the last two: VR only (game_patches_v143.c vr_big_mode) */
  for(unsigned i=0;i<sizeof order/sizeof *order;i++){
   int m=order[i];if(!(modes&1<<m))continue;unsigned nw=0,nh=0;runtime_output_native(m,&nw,&nh);
-  [res addObject:m==OUTPUT_MODE_720P?@"720p":m==OUTPUT_MODE_720P_METALFX?settings_text("720p + MetalFX 放大","720p + MetalFX upscaling"):m==OUTPUT_MODE_OFF?@"1080p":m==OUTPUT_MODE_METALFX?settings_text("1080p + MetalFX 放大","1080p + MetalFX upscaling"):
+  /* OFF / METALFX: 1080p, or the game's own canvas where runtime_output_native gives one (Tears of the Kingdom NS2's
+     2048x1152, tk2_canvas.h) */
+  [res addObject:m==OUTPUT_MODE_720P?@"720p":m==OUTPUT_MODE_720P_METALFX?settings_text("720p + MetalFX 放大","720p + MetalFX upscaling"):
+   m==OUTPUT_MODE_OFF&&nw&&nh?[NSString stringWithFormat:@(TOTK_UI("游戏原尺寸（%u×%u）","The game's own (%u×%u)")),nw,nh]:
+   m==OUTPUT_MODE_METALFX&&nw&&nh?[NSString stringWithFormat:@(TOTK_UI("%u×%u + MetalFX 放大","%u×%u + MetalFX upscaling")),nw,nh]:
+   m==OUTPUT_MODE_OFF?@"1080p":m==OUTPUT_MODE_METALFX?settings_text("1080p + MetalFX 放大","1080p + MetalFX upscaling"):
    m==OUTPUT_MODE_NATIVE_METALFX?settings_text("2K + MetalFX 放大（4K 屏）","2K + MetalFX upscaling (4K screens)"):
    m==OUTPUT_MODE_4K_TO_5K_METALFX?settings_text("4K + MetalFX 放大到 5K","4K + MetalFX to 5K"):
    m==OUTPUT_MODE_NATIVE_5K?settings_text("原生 5K（5120×2880）","Native 5K (5120×2880)"):
@@ -885,7 +917,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   @[@(GAMEPAD_TYPE_AUTO),@(GAMEPAD_TYPE_XBOX),@(GAMEPAD_TYPE_PLAYSTATION),@(GAMEPAD_TYPE_SWITCH)],
   ^int{return runtime_gamepad_type(NULL);},^(int v){runtime_gamepad_type_set(v);});
  pad.firstTitle=^NSString *{return settings_pad_auto_text();};[rows addObject:pad];
-#if defined(TOTK_GAME_V143)
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)   /* the font cache hook: prompt_cache.h */
  [rows addObject:settings_row(settings_text("按键提示图标","Button prompts"),
   @[settings_text("自动","Auto"),settings_text("键盘和鼠标","Keyboard / mouse"),@"Xbox",@"PlayStation",@"Switch",settings_text("关闭（游戏原图标）","Off (the game's icons)")],
   @[@(PROMPT_AUTO),@(PROMPT_KEYBOARD),@(PROMPT_XBOX),@(PROMPT_PLAYSTATION),@(PROMPT_SWITCH),@(PROMPT_STYLE_OFF)],
@@ -897,11 +929,21 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  if(!runtime_triggers_available())[rows addObject:settings_fixed(bow,settings_text("这个版本没有","Not in this version"))];
  else if(runtime_triggers_locked())[rows addObject:settings_fixed(bow,settings_on_off(runtime_triggers_choice()))];
  else [rows addObject:settings_row(bow,nil,nil,^int{return runtime_triggers_choice();},^(int v){runtime_triggers_choose(v);})];
+ [rows addObject:settings_l2_row()];
  [rows addObject:settings_row(settings_text("鼠标操作（视角、按键）","Mouse (camera, buttons)"),nil,nil,
   ^int{return runtime_mouse_enabled();},^(int v){runtime_mouse_set(v);})];
  [rows addObject:settings_sensitivity_row()];
  [rows addObject:settings_feedback_row(0)];
  [rows addObject:settings_gain_row()];
+ NSString *grips=settings_text("DualSense 触觉反馈（USB 线）","DualSense haptics (cable)");
+ if(!runtime_haptics_available())[rows addObject:settings_fixed(grips,settings_text("这个版本没有","Not in this version"))];
+ else if(runtime_haptics_locked())[rows addObject:settings_fixed(grips,settings_on_off(runtime_haptics_choice()))];
+ else [rows addObject:settings_row(grips,nil,nil,^int{return runtime_haptics_choice();},^(int v){runtime_haptics_choose(v);})];
+ if(runtime_moves_available()){
+  NSString *moves=settings_text("林克动作的震动","Rumble for Link\u2019s moves");
+  if(runtime_moves_locked())[rows addObject:settings_fixed(moves,settings_on_off(runtime_moves_choice()))];
+  else [rows addObject:settings_row(moves,nil,nil,^int{return runtime_moves_choice();},^(int v){runtime_moves_choose(v);})];
+ }
  [rows addObject:settings_feedback_row(1)];
  settings_dsu_rows(rows);
  NSUInteger input=rows.count;

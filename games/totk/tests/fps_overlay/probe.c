@@ -161,9 +161,9 @@ int main(void) {
       CHECK(strlen(l) < HUD_TEXT_MAX, "a wide hitch line fits a panel line (%zu of %d bytes)", strlen(l), HUD_TEXT_MAX);
       hitch_count_text(l, sizeof l, 521, 23, 2, 50);
       CHECK(!strcmp(l, "长帧 521 次 · ≥50 ms 的卡顿 23 次（读取画面里 2 次）"), "hitch count line \"%s\"", l);
-      miss_overlay_text(l, sizeof l, 4, 0, 0, 1);
-      CHECK(!strcmp(l, "存档没命中 绘制时 没存过 4 · 不认 0 · 预热 App 清单 0 · 本机清单 1"), "archive miss line \"%s\"", l);
-      miss_overlay_text(l, sizeof l, 9999999, 9999999, 9999999, 9999999);
+      miss_overlay_text(l, sizeof l, 4, 0, 0, 1, 7);
+      CHECK(!strcmp(l, "存档没命中 绘制时 没存过 4 · 不认 0 · 预热 App 清单 0 · 本机清单 1 · 后台预编 7"), "archive miss line \"%s\"", l);
+      miss_overlay_text(l, sizeof l, 9999999, 9999999, 9999999, 9999999, 9999999);
       CHECK(strlen(l) < HUD_TEXT_MAX, "the widest archive miss line fits a panel line (%zu)", strlen(l));
       kinds_overlay_text(l, sizeof l, 9999999, 9999999, 9999999, 9999999);
       CHECK(strlen(l) < HUD_TEXT_MAX, "the widest kinds line fits a panel line (%zu)", strlen(l));

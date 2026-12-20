@@ -49,7 +49,7 @@ class AoSwitch(unittest.TestCase):
         botw190 = branch(table, '#if defined(GAME_BOTW190)', '#else')
         self.assertIn('{"grass", "草", "Grass", {"d0cead9357ae8c7b/9a3f53268b7c3433"}, {0}},', botw190)   # P8: the pair seen
         self.assertIn('{"grass", "草", "Grass", {"33099f8c133950f5"}, {0}},', branch(table, '#else', '#endif'))   # TOTK's unchanged
-        self.assertEqual(table.count('{"grass", '), 2)
+        self.assertEqual(table.count('{"grass", '), 3)   # 1.9.0's, the NS2 Edition's (test_tk2_shader_rows), 1.4.3's
         self.assertIn('FX_GRASS = 2', FX)
         ids = re.findall(r'\{"(\w+)", "', table)
         self.assertEqual(ids[:3], ['ao', 'shadow', 'grass'])   # FX_GRASS = 2 names it, on both sides of the #if
@@ -71,6 +71,8 @@ class Page(unittest.TestCase):
 
     def test_rows_in_the_order_of_143(self):
         rows = branch(PAGE, 'settings_effect_rows(void) {', '\n}\n')
+        lut = branch(rows, ' NSString *lut=', '#endif')                     # ours, not 1.4.3's: the test below
+        rows = rows.replace(lut, '')
         titles = re.findall(r'settings_text\("[^"]*","([^"]+)"\)|(settings_botw_shadow_row|settings_botw_fov_row)\(\)', rows)
         self.assertEqual([a or b for a, b in titles][1:12],                # [0] is "Not in this version"
                          ['settings_botw_fov_row', 'Model detail distance (LOD)', 'Render distance',
@@ -78,6 +80,16 @@ class Page(unittest.TestCase):
                           'Off', 'Original', 'Depth of field', 'Sharpening'])   # 1.4.3's anti-aliasing rows in 1.4.3's place
         self.assertIn('if(!strcmp(dm_gfx_fx_id(i),"shadow"))continue;', rows)
         self.assertIn('if(!dm_gfx_fx_available(i)){[rows addObject:settings_fixed(t,none)];continue;}', rows)
+
+    def test_the_colour_filter_is_the_first_row(self):
+        # User 2026-12-11: "放在第一行". Both rows (a filter file, none) go before the rows added so far.
+        rows = branch(PAGE, 'settings_effect_rows(void) {', '\n}\n')
+        lut = branch(rows, ' NSString *lut=', '#endif')
+        self.assertIn('Colour filter (color-filter.cube)', lut)
+        self.assertEqual(lut.count('[rows insertObject:'), 2)
+        self.assertEqual(lut.count(' atIndex:0];'), 2)
+        self.assertEqual(rows.count('atIndex:0]'), 2)                       # nothing later is put above it
+        self.assertIn('dm_gfx_lut_set(0);', branch(PAGE, 'static void settings_botw_effects_reset(void) {', '\n}\n'))
 
     def test_the_file_is_143s(self):
         self.assertEqual(PAGE.count('runtime_setting_save("graphics-effects.txt",n?line:"none","effects");'), 1)

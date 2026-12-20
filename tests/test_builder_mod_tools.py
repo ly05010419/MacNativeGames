@@ -124,7 +124,7 @@ class Versions(Base):                                                           
         v = self.check({'Pack/Actor/Player.pack.zs': b'old player', 'GameData/GameDataList.Product.110.byml.zs': b'g',
                         'System/Resource/ResourceSizeTable.Product.121.Nin_NX_NVN.rsizetable.zs': b'r',
                         'System/Resource/ResourceSizeTable.Product.110.rsizetable.zs': b'r'}, 'ambient')
-        self.assertEqual((v.valid, v.reason, v.versions, v.rules), (False, 'other_version', ('1.1.0', '1.2.1'), 2))
+        self.assertEqual((v.valid, v.reason, v.versions, v.rules), (False, 'other_version', ('1.1.0', '1.2.1'), 3))
 
     def test_a_universal_mod_stays_valid_with_a_note(self):
         v = self.check({'GameData/GameDataList.Product.140.byml.zs': b'new',

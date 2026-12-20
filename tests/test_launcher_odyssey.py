@@ -5,9 +5,13 @@ Swift app shows."""
 import plistlib
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -67,6 +71,73 @@ class Wiring(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('')
             self.assertEqual(build.blocker(app, work), '')
+
+
+
+class UpdateTakesTheReleasesSpirvCross(unittest.TestCase):
+    """A player's express update stopped at step 6 with "No rule to make target .../spirv-cross/obj/main.cpp.o"
+    (2026-12-14). The full build (scripts/build_odyssey.py step 6) puts the release's spirv-cross in place and fetches no
+    SPIRV-Cross sources; the update ran make alone, without PREBUILT_SPIRV_CROSS=1, so make looked for those sources. The
+    update now takes the full build's step: the release's program, else the pinned sources."""
+
+    def update_calls(self, placed):
+        build = load_build()
+        calls = []
+        script = types.SimpleNamespace(spirv_cross=lambda work: calls.append(('spirv_cross', work)) or placed,
+                                       shader_seed=lambda *a, **k: calls.append(('seed',)))
+
+        def run(cmd, **kw):
+            calls.append([str(c) for c in cmd])
+            return subprocess.CompletedProcess(cmd, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            app, work = Path(tmp) / 'S.app', Path(tmp) / 'work'
+            with mock.patch.object(build.adapter, 'update_in_venv', return_value=(app, work, sys.executable)), \
+                    mock.patch.object(build, 'build_script', return_value=script), \
+                    mock.patch.object(build.adapter, 'xcode_env', return_value={}), \
+                    mock.patch.object(build.adapter, 'stage'), mock.patch.object(build, 'say'), \
+                    mock.patch.object(build.subprocess, 'run', side_effect=run):
+                build.update(app, work)
+        return calls
+
+    def make_of(self, calls):
+        return next(c for c in calls if isinstance(c, list) and c[0] == 'make')
+
+    def test_the_releases_program_goes_in_before_make(self):
+        calls = self.update_calls(placed=True)
+        make = self.make_of(calls)
+        self.assertIn('PREBUILT_SPIRV_CROSS=1', make)
+        placed = next(i for i, c in enumerate(calls) if isinstance(c, tuple) and c[0] == 'spirv_cross')
+        self.assertLess(placed, calls.index(make))
+
+    def test_a_source_without_it_builds_the_pinned_sources(self):
+        self.assertNotIn('PREBUILT_SPIRV_CROSS=1', self.make_of(self.update_calls(placed=False)))
+
+    def test_the_full_builds_step_places_it_and_fetches_nothing(self):
+        with mock.patch.object(sys, 'path', list(sys.path)):   # the script puts the repository first: not for later tests
+            module = load_build().build_script()
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch('tools.prebuilt.keep_placed', return_value=True) as keep, \
+                    mock.patch.object(module, 'run') as run:
+                self.assertTrue(module.spirv_cross(Path(tmp)))
+        self.assertEqual(keep.call_args.args[1:], ('spirv-cross', Path(tmp) / 'build/spirv-cross/spirv-cross'))
+        run.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('make'), 'runs make')
+    def test_make_needs_the_flag_when_the_sources_are_not_there(self):
+        """The player's work folder: the release's spirv-cross, no SPIRV-Cross sources (make -n, nothing is built)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp) / 'build/spirv-cross/spirv-cross'
+            program.parent.mkdir(parents=True)
+            program.write_text('')
+            program.chmod(0o755)
+            make = ['make', '-n', '-C', str(ROOT / 'games/odyssey'), str(program), f'WORK={tmp}',
+                    'OPUS_PREFIX=/none', 'VPX_PREFIX=/none']
+            alone = subprocess.run(make, capture_output=True, text=True)
+            self.assertNotEqual(alone.returncode, 0)
+            self.assertIn('No rule to make target', alone.stderr)
+            self.assertIn('spirv-cross/obj/main.cpp.o', alone.stderr)
+            flagged = subprocess.run([*make, 'PREBUILT_SPIRV_CROSS=1'], capture_output=True, text=True)
+            self.assertEqual(flagged.returncode, 0, flagged.stderr)
 
 
 if __name__ == '__main__':

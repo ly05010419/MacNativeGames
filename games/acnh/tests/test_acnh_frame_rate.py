@@ -8,6 +8,9 @@ import tempfile
 import unittest
 
 from games.acnh.tools.prepare_fps import apply_ips, check_replacement, parse_pchtxt
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 
@@ -75,7 +78,7 @@ class RuntimeTests(unittest.TestCase):
             f.write(header)
 
     def compile(self, version=2097152):
-        result = subprocess.run(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+        result = subprocess.run(["xcrun", "clang", *game_define("acnh"), "-std=c11", "-Wall", "-Wextra", "-Werror",
                                  "-Wno-deprecated-declarations", f"-DACNH_VERSION_RAW={version}",
                                  "-I", str(self.root), "-I", str(GAME / "runtime"),
                                  str(GAME / "tests/fps_probe.c"), str(GAME / "runtime/frame_rate.c"),

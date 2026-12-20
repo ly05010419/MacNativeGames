@@ -44,8 +44,25 @@ def program_header(f, entries, keys, title):
         require(struct.unpack_from('<Q', hdr, 0x208)[0] == length, 'NCA size does not match container entry')
         if hdr[0x205] == 0 and f'{struct.unpack_from("<Q", hdr, 0x210)[0]:016X}' == title:
             found.append((dict(name=name, nca_offset=offset, size=length), hdr))
-    require(len(found) == 1, f'Expected one Program NCA for {title}')
+    require(len(found) == 1, program_count_problem(f, title, [hdr for _, hdr in found]))
     return found[0]
+
+
+def is_patch(hdr):
+    """An update's Program NCA: one of its sections is a patch (BKTR) section (games/xc3/scripts/merge_romfs.py)."""
+    return any(struct.unpack_from('<II', hdr, 0x240 + 16 * i)[0] and hdr[0x400 + 512 * i + 4] == 4 for i in range(4))
+
+
+def program_count_problem(f, title, headers):
+    """What the file holds instead of one Program NCA of `title`, named for the player. A player's build stopped at
+    "Expected one Program NCA for 01008CF01BAAC000" (2026-12-14), which said neither how many the file held nor which."""
+    name = Path(getattr(f, 'name', '')).name or 'the file'
+    if not headers:
+        return (f'Expected one Program NCA for {title} in {name}, found none: it is not Echoes of Wisdom\'s base game or '
+                'update (another game, or an add-on)')
+    kinds = ', '.join('update' if is_patch(hdr) else 'base game' for hdr in headers)
+    return (f'Expected one Program NCA for {title} in {name}, found {len(headers)} ({kinds}): a file that holds the base game '
+            'and its update together; give them as two files, the base game and the 1.1.0 update NSP')
 
 
 def romfs_section(hdr):

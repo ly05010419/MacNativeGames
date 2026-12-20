@@ -191,13 +191,15 @@ int main(int argc, const char **argv) { @autoreleasepool {
     /* Opaque (PR #1305): the game's bright screens do not show through. */
     assert(CGColorGetAlpha(settingsPanel.tint.layer.backgroundColor) == 1.0);   /* the colour over the glass: solid */
 
-    /* The tabs (2026-11-25: the User page too, after Input; without the shader contribution or VR). */
-    assert(settings_pages() == 7 && settingsPanel.tabs.segmentCount == 7);
-    { NSArray *labels = @[@"Display", @"Input", @"User", @"Effects", @"Key bindings", @"Performance", @"Screenshots"];
-      for (NSInteger t = 0; t < 7; t++) assert([[settingsPanel.tabs labelForSegment:t] isEqualToString:labels[(NSUInteger)t]]); }
-    assert(settings_page_present(SETTINGS_PAGE_USERS) && !settings_page_present(SETTINGS_PAGE_CONTRIB) && !settings_page_present(SETTINGS_PAGE_VR));
+    /* The tabs (2026-11-25: the User page too, after Input; 2026-12-10: 着色器贡献 after Key bindings, as Mario Kart 8
+       Deluxe's; no VR). */
+    assert(settings_pages() == 8 && settingsPanel.tabs.segmentCount == 8);
+    { NSArray *labels = @[@"Display", @"Input", @"User", @"Effects", @"Key bindings", @"Shaders", @"Performance", @"Screenshots"];
+      for (NSInteger t = 0; t < 8; t++) assert([[settingsPanel.tabs labelForSegment:t] isEqualToString:labels[(NSUInteger)t]]); }
+    assert(settings_page_present(SETTINGS_PAGE_USERS) && settings_page_present(SETTINGS_PAGE_CONTRIB) && !settings_page_present(SETTINGS_PAGE_VR));
     assert(settings_tab_page(3) == SETTINGS_PAGE_EFFECTS && settings_tab_page(4) == SETTINGS_PAGE_BINDINGS &&
-           settings_tab_page(5) == SETTINGS_PAGE_BOARD && settings_tab_page(6) == SETTINGS_PAGE_SHOTS);
+           settings_tab_page(5) == SETTINGS_PAGE_CONTRIB && settings_tab_page(6) == SETTINGS_PAGE_BOARD &&
+           settings_tab_page(7) == SETTINGS_PAGE_SHOTS);
 
     /* Animal Crossing's rows: Display 9 (2026-12-09: resolution, window-shaped resolution and aspect ratio, as the Zelda
        games), Input 6 (controller type, rumble, the 4 DSU rows), User 2, Effects 1. */
@@ -321,11 +323,12 @@ int main(int argc, const char **argv) { @autoreleasepool {
     settings_home_open = probe_home_open; [settingsPanel.homeButton performClick:nil]; settings_home_open = settings_home_open_default;
     assert(homeOpens == 1 && [homeOpened.host isEqualToString:@"127.0.0.1"] && [homeOpened.query containsString:@"game=acnh"]);
 
-    /* L1 / R1 go round the seven tabs. */
+    /* L1 / R1 go round the eight tabs. */
     [settingsPanel selectPage:SETTINGS_PAGE_DISPLAY];
     [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:100 active:YES];
-    { const NSInteger order[] = {SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_DISPLAY};
-      for (int k = 0; k < 7; k++) {
+    { const NSInteger order[] = {SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_CONTRIB,
+                                 SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_DISPLAY};
+      for (int k = 0; k < 8; k++) {
         [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:100.2 + k active:YES];
         [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 7} time:100.3 + k active:YES];
         if (settingsPanel.page != order[k]) { tick(); }   /* the bindings page may be made again on the next turn */
@@ -344,8 +347,10 @@ int main(int argc, const char **argv) { @autoreleasepool {
 
     /* Chinese labels. */
     setenv("TOTK_UI_LANG", "zh", 1); press(18); assert(settingsOpen);
-    shows(@"手柄类型", @"自动（PlayStation）"); assert([[settingsPanel.tabs labelForSegment:5] isEqualToString:@"性能排行榜"]);
+    shows(@"手柄类型", @"自动（PlayStation）");
+    assert([[settingsPanel.tabs labelForSegment:5] isEqualToString:@"着色器贡献"] &&
+           [[settingsPanel.tabs labelForSegment:6] isEqualToString:@"性能排行榜"]);
     [settingsPanel.timer invalidate];
-    puts("pass: settings panel (key 1 / Esc, opaque, seven tabs, user page, overlay and box, 30/60/120 on 60 and 120 Hz screens, rumble, DSU, effects and reset, screenshot key and hold, board, screenshots, homepage, L1 / R1, panelshot, Chinese)");
+    puts("pass: settings panel (key 1 / Esc, opaque, eight tabs, user page, overlay and box, 30/60/120 on 60 and 120 Hz screens, rumble, DSU, effects and reset, screenshot key and hold, board, screenshots, homepage, L1 / R1, panelshot, Chinese)");
     return 0;
 }}

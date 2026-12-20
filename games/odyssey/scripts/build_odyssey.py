@@ -33,6 +33,7 @@ GAMES = GAME_DIR.parent
 if str(GAME_DIR.parents[1]) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(GAME_DIR.parents[1]))
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
+from tools.port_app.adapter import developer_dir  # noqa: E402  Xcode's, else the command line tools' (reports 68-75)
 SPIRV_CROSS = ("https://github.com/KhronosGroup/SPIRV-Cross.git", "aa217aeb6c9f0ace7a0ab233b28807edf45eb165")
 MODULES = ("main", "sdk", "subsdk0")
 LIST = GAME_DIR / "assets/shader_list.tsv"   # the shader list the seed tool translates (prepare_odyssey_shader_seed.py)
@@ -131,6 +132,25 @@ def run(cmd, env=None, cwd=GAME_DIR):
     subprocess.run([str(c) for c in cmd], check=True, cwd=cwd, env={**os.environ, **(env or {})})
 
 
+def spirv_cross(work):
+    """Step 6's spirv-cross: the release's (tools/prebuilt.py: build_app.build_spirv_cross, the same commit, sources and
+    flags as the Makefile's rules; user 2026-11-22: a player compiles nothing), True, and make gets
+    PREBUILT_SPIRV_CROSS=1; else SPIRV-Cross's pinned sources in work/src, False. The Launcher's update (build.py) takes
+    it too: it ran make alone, and a work folder whose full build placed the release's program has no sources (2026-12-14,
+    a player's update: "No rule to make target .../spirv-cross/obj/main.cpp.o")."""
+    if sys.path[:1] != [str(GAME_DIR.parents[1])]:   # the repository's tools package before any other "tools", once
+        sys.path.insert(0, str(GAME_DIR.parents[1]))
+    import tools.prebuilt as prebuilt
+    if prebuilt.keep_placed(GAME_DIR.parents[1], "spirv-cross", work / "build/spirv-cross/spirv-cross"):
+        return True
+    prebuilt.compiler_needed("SPIRV-Cross")
+    src = work / "src/SPIRV-Cross"
+    if not (src / ".git").is_dir():
+        run(["git", "clone", "--quiet", SPIRV_CROSS[0], src])
+    run(["git", "-C", src, "checkout", "--quiet", SPIRV_CROSS[1]])
+    return False
+
+
 def link(path: Path, target: str):
     if path.is_symlink() or path.exists():
         return
@@ -157,7 +177,8 @@ def preflight(args, py):
         # tools have both. Without Xcode's metal compiler precompile_cached_shaders.py fails
         # and the game compiles those libraries on first use (step 7 already allows that).
         if not Path(args.developer_dir, "usr/bin/clang").exists():   # the developer dir's own clang, as make uses it
-            problems.append(f"Xcode or the command line tools not found at {args.developer_dir} (--developer-dir)")
+            problems.append(f"Xcode or the command line tools not found at {args.developer_dir} (--developer-dir): "
+                            "install the command line tools (xcode-select --install) or Xcode")
     for path in (args.game, args.keys):
         if not path.is_file():
             problems.append(f"{path} not found")
@@ -182,7 +203,9 @@ def main():
     p.add_argument("--keys", type=Path, required=True, help="prod.keys dumped from your own Switch")
     p.add_argument("--work", type=Path, default=GAME_DIR / "Odyssey_build", help="build folder (default Odyssey_build)")
     p.add_argument("--firmware", type=Path, help="unpacked firmware NCA directory, for the system fonts of an NSP build")
-    p.add_argument("--developer-dir", default=os.environ.get("DEVELOPER_DIR") or "/Applications/Xcode.app/Contents/Developer")
+    p.add_argument("--developer-dir", default=developer_dir(),
+                   help="the developer folder make and the compilers use (default: DEVELOPER_DIR, else Xcode's when it is "
+                        "installed, else what xcode-select names, as the command line tools)")
     p.add_argument("--skip-seed", action="store_true", help="leave out the whole-game shader seed (more first-play stutter)")
     p.add_argument("--render-res", default="2560x1440",
                    help="the largest docked 3D scene key 3 goes up to (default 2560x1440; the game starts at the shipped "
@@ -266,17 +289,7 @@ def main():
     done(t)
 
     t = step(6, "Shader tools and the runtime")
-    # the release's spirv-cross (tools/prebuilt.py: build_app.build_spirv_cross, the same commit, sources and flags as
-    # the Makefile's rules; user 2026-11-22: a player compiles nothing): no sources fetched, PREBUILT_SPIRV_CROSS=1
-    sys.path.insert(0, str(GAME_DIR.parents[1]))
-    import tools.prebuilt as prebuilt
-    placed = prebuilt.keep_placed(GAME_DIR.parents[1], "spirv-cross", work / "build/spirv-cross/spirv-cross")
-    if not placed:
-        prebuilt.compiler_needed("SPIRV-Cross")
-        src = work / "src/SPIRV-Cross"
-        if not (src / ".git").is_dir():
-            run(["git", "clone", "--quiet", SPIRV_CROSS[0], src])
-        run(["git", "-C", src, "checkout", "--quiet", SPIRV_CROSS[1]])
+    placed = spirv_cross(work)
     # make cannot handle spaces in target paths: the work folder goes in relative to games/odyssey (the checkout itself
     # may sit in a folder with a space), and a work folder with a space through make_path's link without one.
     make_work = os.path.relpath(make_path(work, "odyssey"), GAME_DIR)

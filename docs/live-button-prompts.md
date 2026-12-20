@@ -14,6 +14,14 @@ Controller icons name the physical button assigned to the action, including
 remaps. On a default Xbox layout, the Switch A action is the physical B button;
 on a DualSense it is Circle. Changing controller icon style does not remap input.
 
+Xbox prompts use the shape of the assigned button. A, B, X and Y are round,
+LB and RB are wide bumpers, and LT and RT are tapered triggers. The left
+and right sticks show L and R. A ring indicates free movement, outward arrows
+show which way to tilt, and a downward arrow over the cap means press.
+Directions share one D-pad with an arrow for each active direction. If a
+remap puts one of those actions on another button, the prompt shows each
+binding separately.
+
 This covers the icon-font prompts in menus and the eight shared HUD button
 textures, including normal gameplay interactions such as Examine. Baked drawings
 (tutorial animations and the faint controller diagram behind interaction prompts)

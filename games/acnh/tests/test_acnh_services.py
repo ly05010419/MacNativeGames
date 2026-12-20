@@ -3,6 +3,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 
@@ -53,7 +56,7 @@ int main(int argc, char **argv) {
             root = Path(temporary)
             probe, binary = root / "olsc.c", root / "olsc"
             probe.write_text(source)
-            subprocess.run(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+            subprocess.run(["xcrun", "clang", *game_define("acnh"), "-std=c11", "-Wall", "-Wextra", "-Werror",
                             "-I", str(GAME / "runtime"), str(probe), str(GAME / "runtime/olsc_host.c"),
                             "-o", str(binary)], check=True, capture_output=True)
             subprocess.run([str(binary)], check=True, capture_output=True)
@@ -89,7 +92,7 @@ int main(int argc, char **argv) {
             root = Path(temporary)
             probe, binary = root / "account.c", root / "account"
             probe.write_text(source)
-            subprocess.run(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+            subprocess.run(["xcrun", "clang", *game_define("acnh"), "-std=c11", "-Wall", "-Wextra", "-Werror",
                             "-I", str(GAME / "runtime"), str(probe), str(GAME / "runtime/account.c"),
                             "-o", str(binary)], check=True, capture_output=True)
             subprocess.run([str(binary), str(root / "profile")], check=True, capture_output=True)
@@ -123,7 +126,7 @@ int main(void) {
             root = Path(temporary)
             probe, binary = root / "applet.c", root / "applet"
             probe.write_text(source)
-            subprocess.run(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+            subprocess.run(["xcrun", "clang", *game_define("acnh"), "-std=c11", "-Wall", "-Wextra", "-Werror",
                             "-I", str(GAME / "runtime"), str(probe), str(GAME / "runtime/applet_host.c"),
                             "-o", str(binary)], check=True, capture_output=True)
             subprocess.run([str(binary)], check=True, capture_output=True)

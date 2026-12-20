@@ -68,7 +68,9 @@ HEADER = ('# TOTK shader list v1 (games/totk/scripts/shader_list.py; docs/shader
 HEADERS = {'botw': ('# Breath of the Wild shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
                     '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v9-unverified.\n'),
            'mk8dx': ('# Mario Kart 8 Deluxe shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
-                     '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v4-unverified (games/mk8dx).\n')}
+                     '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v4-unverified (games/mk8dx).\n'),
+           'acnh': ('# Animal Crossing: New Horizons shader list v1 (games/totk/scripts/shader_list.py; docs/shader-list.md). The one list for every platform.\n'
+                    '# Identifiers and pipeline descriptors only, no game data. Translation chain totk-native-v4-unverified (games/acnh).\n')}
 EXPORT = '# Generated from {} by scripts/shader_list.py; edit that list, not this file.\n'
 KEY = re.compile(r'^[0-9a-f]{64}$')
 VARIANT = re.compile(r'^[0-9a-f]{64}-[0-9a-f]{12}_b$')
@@ -206,7 +208,7 @@ def list_name(path):
 
 # The games run by this runtime (games/totk): their lists carry A rows and packed pipeline keys. Every other game's own
 # tools read only V and warm rows, as hex.
-OUR_RUNTIME = (None, 'totk', 'botw', 'dkb', 'pokopia')
+OUR_RUNTIME = (None, 'totk', 'botw', 'dkb', 'pokopia', 'totk2')
 
 
 def list_game(path):
@@ -395,7 +397,7 @@ class ShaderList:
                     names[name] = name
                 elif same := next((r['variant'] for r in mine if r['variant'].endswith('-' + suffix)), None):
                     names[name] = same + '_b'   # the same bind state of the shader translated for this one (prepare_shader_seed.py translation_input)
-                elif suffix == DEFAULT_SUFFIX:
+                elif suffix == DEFAULT_SUFFIX or suffix not in self.answers:   # a port list keeps no A rows (save): a bind state its V rows do not name
                     names[name] = None
                 else:
                     answers = json.loads(self.answers[suffix])
@@ -487,7 +489,7 @@ def main(argv):
     elif argv[:1] == ['export'] and len(argv) == 3:
         Path(argv[2]).write_text(ShaderList.load(argv[1]).export('t', 'm', source=list_name(argv[1])))
     elif argv[:1] == ['prune'] and len(argv) == 3:
-        if list_game(argv[1]) in ('dkb', 'pokopia'):   # a Switch 2 game's V rows are what its seed translates (prepare_ns2_seed.py)
+        if list_game(argv[1]) in ('dkb', 'pokopia', 'totk2'):   # a Switch 2 game's V rows are what its seed translates (prepare_ns2_seed.py)
             sys.exit(f'{argv[1]}: a Switch 2 game\'s list is not pruned: its V rows name the shaders its seed takes from the game files')
         sys.path.insert(0, str(Path(__file__).resolve().parent))   # also when run with python -I
         from prepare_shader_seed import builtin_serves   # it imports this module

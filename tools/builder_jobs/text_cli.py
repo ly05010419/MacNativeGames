@@ -11,6 +11,7 @@ pages (tabs). Nothing here decides anything the window does not.
   update GAME|APP [--work W]   update an installed game without files (express, else fast)
   page TAB ACTION --game GAME|--app APP [--args JSON]   one page action (settings, mods, controls, storage, saves)
   open [FILES…]                open MNG Launcher, with these files filled in (only once migrate says done)
+  forget APP…                  take these apps off MNG Launcher's list: the files stay, a build into one puts it back
 Add --json for the raw JSON the window reads."""
 import argparse
 import json
@@ -219,6 +220,19 @@ def cmd_open(a):
     return subprocess.run(['/usr/bin/open', '-a', str(app), *[str(Path(f).expanduser()) for f in a.files]]).returncode
 
 
+def cmd_forget(a):
+    from tools.builder_jobs.installed import forget
+    try:
+        apps = forget([str(Path(p).expanduser()) for p in a.apps])
+    except (OSError, ValueError) as e:
+        raise SystemExit(t(f'nothing was taken off the list: {e}', f'没有改列表：{e}'))
+    for app in apps:
+        print(t(f'off the list: {app}', f'已从列表去掉：{app}'))
+    print(t('The app files stay; a build into one of them puts it back on the list.',
+            'App 文件都还在；往其中一个打包，它就回到列表里。'))
+    return 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog='mng', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--json', action='store_true', help='print the JSON the window reads')
@@ -237,11 +251,12 @@ def main(argv):
     p = sub.add_parser('page'); p.add_argument('tab'); p.add_argument('action')
     p.add_argument('--game'); p.add_argument('--app'); p.add_argument('--args')
     o = sub.add_parser('open'); o.add_argument('files', nargs='*')
+    f = sub.add_parser('forget'); f.add_argument('apps', nargs='+', help='app paths')
     a = ap.parse_args(argv)
     if a.cmd == 'page' and not (a.game or a.app):
         ap.error('page needs --game or --app')
     return {'migrate': cmd_migrate, 'status': cmd_status, 'check': cmd_check, 'build': cmd_build, 'update': cmd_update, 'page': cmd_page,
-            'open': cmd_open}[a.cmd](a)
+            'open': cmd_open, 'forget': cmd_forget}[a.cmd](a)
 
 
 if __name__ == '__main__':

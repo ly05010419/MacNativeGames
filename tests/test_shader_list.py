@@ -215,7 +215,22 @@ class ShaderList(unittest.TestCase):
         shader_list = importlib.util.module_from_spec(spec); spec.loader.exec_module(shader_list)
         self.assertIn('TOTK shader list', shader_list.header_for(ROOT/'games/totk/assets/shader_list.tsv'))
         self.assertIn('Breath of the Wild shader list', shader_list.header_for(ROOT/'games/botw/assets/shader_list.tsv'))
+        self.assertIn('Mario Kart 8 Deluxe shader list', shader_list.header_for(ROOT/'games/mk8dx/assets/shader_list.tsv'))
+        self.assertIn('Animal Crossing: New Horizons shader list', shader_list.header_for(ROOT/'games/acnh/assets/shader_list.tsv'))
         self.assertIn('TOTK shader list', shader_list.header_for('/tmp/anywhere/list.tsv'))
+
+    def test_a_ports_header_names_its_own_translation_chain(self):
+        # A port's list header says whose translator its rows were recorded with (games/<port>/.../dmsh_chain.h), not
+        # Tears of the Kingdom's: header_for falls back to that one for a game it has no entry for.
+        import re
+        for game, header in self.load_module().HEADERS.items():
+            named = re.search(r'Translation chain (\S+) \(games/(\w+)\)', header)
+            if named is None:
+                continue
+            with self.subTest(game):
+                self.assertEqual(named.group(2), game)
+                chain = (ROOT/f'games/{game}/third_party/d2r_gfx/gfx/nvn/dmsh_chain.h').read_text()
+                self.assertIn(f'#define DMSH_CHAIN "{named.group(1)}"', chain)
 
     def test_the_repository_lists_are_valid(self):
         # Every list resolve reads (shader_list.py OUR_RUNTIME): a warm row naming a bind state without an A row made
@@ -254,6 +269,35 @@ class ShaderList(unittest.TestCase):
             got, counts = lst.resolve(seed, 'm')
             self.assertEqual((len(got), counts['missing']), (1, 1))
 
+    def test_resolve_leaves_out_a_port_row_whose_bind_state_has_no_answer_row(self):
+        # A port list outside OUR_RUNTIME (odyssey, kirby, pla, wonder) keeps no A rows (ShaderList.save), and its warm
+        # rows can name a bind-state suffix its V rows do not carry: tools/port_app/pipelines.py warm_lists runs resolve
+        # on a whole-game seed (no shader-keys.json), which must count the row as missing instead of raising KeyError.
+        sys.path.insert(0, str(SCRIPT.parent))
+        import shader_list
+        from prepare_shader_seed import SUFFIX
+        def key(vs, fs):
+            return (vs.encode().ljust(80, b'\0') + fs.encode().ljust(80, b'\0') + bytes(384)).hex()
+        good = f'{KEY}-{SUFFIX}_b'
+        unanswered = f'{KEY}-92a72fe50aa0_b'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            seed = cache(root/'seed', {KEY: [{'variant': f'{KEY}-{SUFFIX}', 'deps': {}}]})
+            port_list = root/'games/odyssey/assets/shader_list.tsv'
+            port_list.parent.mkdir(parents=True)
+            port_list.write_text(f'R\t{key(good, good)}\tm\nR\t{key(good, unanswered)}\tm\n')
+            lst = shader_list.ShaderList.load(port_list)
+            got, counts = lst.resolve(seed, 'm')
+            self.assertEqual((got, counts['missing']), ([('R', key(good, good))], 1))
+        for game in ('odyssey', 'kirby', 'mk8dx', 'acnh', 'tmnt'):
+            with self.subTest(game), tempfile.TemporaryDirectory() as folder:
+                lst = shader_list.ShaderList.load(ROOT/f'games/{game}/assets/shader_list.tsv')
+                keys = ({k for k, _ in lst.variants}
+                        | {n.partition('-')[0] for row in lst.warm for n in shader_list.row_variants(row) if '-' in n})
+                seed = cache(Path(folder)/'seed', {k: [{'variant': f'{k}-{SUFFIX}', 'deps': {}}] for k in keys})
+                lst.resolve(seed, 't')
+                lst.resolve(seed, 'm')
+
     def test_pipelines_that_differ_only_in_state_they_do_not_use_are_one_row(self):
         import struct
         def key(blend_en, chmask, blend0, blend1):   # nvn_pso_skey.h pso_skey: target 0 is RGBA8 (70), target 1 missing
@@ -273,7 +317,9 @@ class ShaderList(unittest.TestCase):
 
     def test_the_repository_lists_hold_normalised_pipeline_keys(self):
         shader_list = self.load_module()
-        for game in ('totk', 'botw'):
+        # every list this tool writes (OUR_RUNTIME's and the ports' with a header of their own): the ports' runtimes make
+        # their keys so as well since 2026-12-10 (tests/test_pipeline_key_norm.py), so a row is a key they ask for
+        for game in ('totk', 'botw', *[g for g in shader_list.HEADERS if g != 'botw']):
             for line in rows(ROOT/f'games/{game}/assets/shader_list.tsv'):
                 f = line.split('\t')
                 if f[0] in ('R', 'B', 'T'):

@@ -16,6 +16,8 @@ import tempfile
 import unittest
 
 from tools.builder import controls_file as cf, gui_controls_table as table
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 RUNTIME = Path(__file__).resolve().parents[1] / 'games/totk/runtime'
 HARNESS = r'''
@@ -146,7 +148,7 @@ class Limits(unittest.TestCase):
 
 def header_names(array):
     """A name table of runtime/controller_map.h (controller_switch_names, controller_physical_names)."""
-    body = re.search(array + r'\[[A-Z_]+\] = \{(.*?)\};', (RUNTIME / 'controller_map.h').read_text(), re.S)[1]
+    body = re.search(array + r'\[[A-Z_]+\] = \{(.*?)\};', game_text((RUNTIME / 'controller_map.h')), re.S)[1]
     return re.findall(r'"([a-z0-9_]+)"', body)
 
 
@@ -162,7 +164,7 @@ class Table(unittest.TestCase):
     def test_the_models_default_is_controller_map_default(self):
         targets, modes = cf.default()
         self.assertIn('map[0] = 1u << 1; map[1] = 1u << 0; map[2] = 1u << 3; map[3] = 1u << 2;',
-                      (RUNTIME / 'controller_map.h').read_text())
+                      game_text((RUNTIME / 'controller_map.h')))
         self.assertEqual(targets[:16], [1, 0, 3, 2] + list(range(4, 16)))
         # the mouse's buttons drive nothing in the controller layout since PR #1210 (the keyboard and mouse layout has them)
         self.assertEqual((targets[16:], set(modes)), ([cf.NONE] * 6, {cf.HOLD}))

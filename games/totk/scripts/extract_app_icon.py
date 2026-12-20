@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """The app icon from the game's own control data: the control NCA in the XCI or NSP carries
-icon_<language>.dat (a 256x256 JPEG); it becomes build/AppIcon.icns (sips and iconutil, both part of macOS).
-usage: extract_app_icon.py <game.xci|game.nsp> --keys <prod.keys> [--title 0100f2c0115b6000] [--output build/AppIcon.icns]"""
+icon_<language>.dat (a 256x256 JPEG), and a Nintendo Switch 2 game's .nup carries the same picture in its package table's
+meta block (TLV ICON); either becomes build/AppIcon.icns (sips and iconutil, both part of macOS).
+usage: extract_app_icon.py <game.xci|game.nsp> --keys <prod.keys> [--title 0100f2c0115b6000] [--output build/AppIcon.icns]
+       extract_app_icon.py <game.nup> --nup-lib <the reader's folder> [--output build/AppIcon.icns]"""
 import argparse
 import json
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from extract_exefs import read_at, require, container_entries, common_tickets, nca_inventory
@@ -44,6 +47,24 @@ def write_icon(image, output):
                                check=True, capture_output=True)
         output.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(['iconutil', '-c', 'icns', iconset, '-o', output], check=True)
+
+
+def nup_icon(game, nup_lib):
+    """The icon a .nup carries in its package table's meta block: TLV ICON, a JPEG, the picture a card image's control NCA
+    holds for a Switch 1 game (TLV NACP, the 16 KiB block before it, is not one). The blocks Nintendo's tools write number
+    their TLVs as the format does (NPDM 1, NACP 2, ICON 3), one above the reader's enum, so both numbers are read and the
+    payload's own JPEG or PNG header decides; an add-on package's block carries none. None when no package has one."""
+    sys.path.insert(0, str(nup_lib))
+    from nup.read import NupReader
+    from nup import access, format as F
+    with NupReader(str(game)) as reader:
+        for pkg in reader.packages:   # the base package first: an add-on's block carries no icon
+            meta = access.app_meta(reader, pkg)
+            for tlv in (F.TLV_ICON, F.TLV_ICON + 1):
+                icon = meta.get(tlv)
+                if icon and (icon[:3] == b'\xff\xd8\xff' or icon[:4] == b'\x89PNG'):
+                    return icon
+    return None
 
 
 # An original icon for a dump without Control data (a Switch 2 game: Ocarina of Time, Donkey Kong Bananza, Pokopia):
@@ -111,6 +132,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('game', type=Path, nargs='?')
     ap.add_argument('--keys', type=Path)
+    ap.add_argument('--nup-lib', type=Path, help='the folder of the .nup reader (games/oot/third_party/nup); a .nup needs it')
     ap.add_argument('--original', type=Path, help='an original icon (title, two colours) for a dump without Control data')
     ap.add_argument('--title', default='0100f2c0115b6000')
     ap.add_argument('--output', type=Path, default=Path('build/AppIcon.icns'))
@@ -118,8 +140,21 @@ def main():
     if a.original:
         original_icon(a.original, a.output)
         return
-    if a.game is None or a.keys is None:
-        ap.error('game and --keys are required unless --original is given')
+    if a.game is None:
+        ap.error('a game (or --original) is required')
+    if a.game.suffix.lower() == '.nup':
+        if a.nup_lib is None:
+            ap.error(f'{a.game}: a .nup needs --nup-lib (the folder of the .nup reader, games/oot/third_party/nup)')
+        icon = nup_icon(a.game, a.nup_lib)
+        require(icon is not None, f'{a.game.name}: its package table carries no icon')
+        with tempfile.TemporaryDirectory() as t:
+            image = Path(t) / 'icon.jpg'
+            image.write_bytes(icon)
+            write_icon(image, a.output)
+        print(f'{a.output}')
+        return
+    if a.keys is None:
+        ap.error('--keys is required for a card image')
     keys = load_keys(a.keys)
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)

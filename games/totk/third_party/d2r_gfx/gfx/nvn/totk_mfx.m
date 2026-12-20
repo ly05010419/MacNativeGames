@@ -26,6 +26,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include "../../host/exit_reason.h"   /* MDIE: every way out says why */
 #include <stdlib.h>
 #include <string.h>
 #include "totk_mfx.h"
@@ -33,7 +34,7 @@
 #include <TargetConditionals.h>
 
 #define MLOG(...) do { fprintf(stderr, "[dm] [nvn-mtl] [mfx] " __VA_ARGS__); fputc('\n', stderr); } while (0)
-#define MDIE(...) do { MLOG("FATAL " __VA_ARGS__); abort(); } while (0)
+#define MDIE(...) do { char mdie_[600]; snprintf(mdie_, sizeof mdie_, __VA_ARGS__); MLOG("FATAL %s", mdie_); mng_abort("exit-metal-fatal", "%s", mdie_); } while (0)
 
 #if TARGET_OS_VISION
 /* visionOS has no MetalFX frame interpolator. Keep every entry point off, including environment initialization. */

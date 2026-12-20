@@ -12,7 +12,8 @@ work folder made from the same inputs:
   4/7 add-ons      prepare_dlc.py for the pinned DLC given with --dlc (3.0.1 and 3.0.3)
   5/7 frame rates  the pinned tmouh/acnh-60fps checkout (60 FPS; 120 FPS too on 3.0.3), fetched once into the work
                    folder unless --fps-mod names one or --no-fps-mod leaves it out
-  6/7 host         build_host.py, the app icon and the shader seed (<work>/native)
+  6/7 host         build_host.py, the app icon, the shader seed and its shaders compiled into Metal libraries
+                   (build_app.step_shader_libs) (<work>/native)
   7/7 app          package_native_app.py; the app records this work folder (MNGWorkFolder)
 
 The same file is MNG Launcher's update for an installed app (update_runtime.py): blocker(app, work) says why only a full
@@ -220,10 +221,22 @@ def finish_app(work, python, prepared, native, fonts, update_package, keys, out)
     run([python, GAME / 'tools/prepare_shader_seed.py', '--prepared', prepared,
          '--translator', native / 'build/shader-service/totk_xlate', '--output', native / 'build/shader-seed'],
         work, 'shader-seed')
+    compile_shader_libs(native, work)
     stage(7, 'Packaging the app')
     run([python, GAME / 'scripts/package_native_app.py', '--prepared', prepared, '--work', native,
          '--shared-fonts', fonts, '--output', out, '--record-work', work], work, 'package', build_env())
     say(f'Built: {out}')
+
+
+def compile_shader_libs(native, work):
+    """The seed's shaders compiled into the app ahead of play, by Tears of the Kingdom's own step (build_app.step_shader_libs,
+    the same code, not a copy): without them the game compiled 801 shaders from source at the start (2026-12-12). Each is
+    named by the SHA-256 of its source, as the runtime looks it up (nvn_mtl.m shader_lib_prebuilt), so a rebuild compiles
+    only the new ones; package_native_app.py puts them in the ShaderData bundle. Without a Metal compiler it says so and
+    the game compiles them at the start, as before."""
+    import build_app   # imported here, not at the top: it puts games/totk/scripts on sys.path
+    build_app.step_shader_libs(native, work / 'logs', version='acnh', seed=native / 'build/shader-seed',
+                               patched_variants=False, stage='6/7 shaders')
 
 
 def checked_work(work, out):

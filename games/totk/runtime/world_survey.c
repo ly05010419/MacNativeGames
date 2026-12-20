@@ -181,6 +181,30 @@ void runtime_survey_init(Module *m) {
 }
 int runtime_survey_command(const char *line) { (void)line; return 0; }
 #endif
+#if defined(GAME_OOT)
+void runtime_player_init(Module *m) { (void)m; }   /* VR first person: TOTK only */
+uintptr_t runtime_player_pos_address(void) { return 0; }
+#elif defined(GAME_TOTK2)
+/* VR first person on the NS2 Edition: the Player actor as the bow trigger finds it (bow_state.h, the Edition's scene slot
+   main+0x3c28300 and scene +0x2b0, checked in game), his position at 1.4.3's +0x2b4 (game_version.h GAME_ACTOR_POS; the
+   Player's name +0x218 and flags +0x5ac are 1.4.3's too). Read on the VR thread once a second (totk_vr.m). */
+#include "bow_state.h"
+enum { TK2_ACTOR_POS = 0x2b4 };
+static uintptr_t tk2_player_main;
+static int tk2_player_read(uint64_t address, void *out, size_t size) {   /* fails instead of faulting on a bad address */
+    mach_vm_size_t got = 0;
+    return mach_vm_read_overwrite(mach_task_self(), address, size, (mach_vm_address_t)(uintptr_t)out, &got) == KERN_SUCCESS && got == size;
+}
+void runtime_player_init(Module *m) { if (!strcmp(m->name, "main")) tk2_player_main = (uintptr_t)m->base; }
+uintptr_t runtime_player_pos_address(void) {
+    static BowTotkCache cache;
+    const uint64_t actor = tk2_player_main ? bow_totk_player(tk2_player_main, TOTK2_SCENE_SLOT, TOTK2_SCENE, TOTK2_ACTOR_NAME, tk2_player_read, &cache) : 0;
+    float xyz[3];
+    if (!actor || !tk2_player_read(actor + TK2_ACTOR_POS, xyz, sizeof xyz)) return 0;
+    for (int i = 0; i < 3; i++) if (!isfinite(xyz[i]) || fabsf(xyz[i]) > 1e5f) return 0;
+    return (uintptr_t)(actor + TK2_ACTOR_POS);
+}
+#else
 void runtime_player_init(Module *m) {
 #ifdef GAME_BOTW160
     survey_main=(uintptr_t)m->base; /* Same authoritative Havok/player owner as the existing survey. */
@@ -195,6 +219,7 @@ uintptr_t runtime_player_pos_address(void) {
     return 0;
 #endif
 }
+#endif
 #else
 enum { SCENE_SLOT = GAME_ADDR(0x4663f08), FORCE_MATRIX = GAME_ADDR(0x69a18c), ACTOR_POS = GAME_ACTOR_POS, ACTOR_ROT = GAME_ACTOR_ROT };
 static uintptr_t survey_main;

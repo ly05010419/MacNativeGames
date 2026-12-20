@@ -142,8 +142,8 @@ class FullHD(unittest.TestCase):
         """The iOS export runs the 1.4.3 patches on the Mac; the VR head-look hook branches into the Mac runtime, so it
         must not be installed there (2026-11-03: the iPad jumped to a Mac address, "Invalid Page")."""
         src = (TOOLS.parents[1]/'runtime/game_patches_v143.c').read_text()
-        self.assertIn('if (!getenv("TOTK_EXPORT_IOS")) vr_headlook_install(m);', src)
-        self.assertEqual(src.count('vr_headlook_install(m);'), 1)
+        self.assertIn('if (!getenv("TOTK_EXPORT_IOS")) vr_headlook_install(m, &V143_VR);', src)
+        self.assertEqual(src.count('vr_headlook_install(m, &V143_VR);'), 1)
 
     def test_mac_pipelines_are_made_again_for_another_runtime(self):
         """The cached Mac pipelines (build/ios-pipelines) are this runtime's descriptions: their stamp holds the runtime

@@ -69,7 +69,7 @@ class NoGameArt(unittest.TestCase):
     def test_no_game_pins_a_store_icon(self):
         self.assertEqual(sorted(REPO.glob('games/*/assets/app-icon.json')), [])
         originals = sorted(p.parent.parent.name for p in REPO.glob('games/*/assets/app-icon-original.json'))
-        self.assertEqual(originals, ['dkb', 'fefw', 'oot', 'pokopia'])
+        self.assertEqual(originals, ['dkb', 'fefw', 'oot', 'pokopia', 'totk2'])
 
     def test_the_icon_scripts_download_nothing(self):
         for script in ('games/totk/scripts/extract_app_icon.py', 'games/oot/scripts/extract_app_icon.py',

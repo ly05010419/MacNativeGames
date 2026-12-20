@@ -376,7 +376,9 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
         NSString *(^env_or)(const char *, NSString *) = ^NSString *(const char *name, NSString *fallback) {
             const char *v = getenv(name); return v && *v ? @(v) : fallback; };
         NSString *profile = env_or("TOTK_PROFILE_DIR", [data stringByAppendingPathComponent:@"profile"]);
-        NSString *slot = env_or("TOTK_GAME_SLOT_DIR", [home stringByAppendingPathComponent:@"Library/Application Support/MacNativeGames/TOTK/game-slot"]);
+        /* its own slot (was TOTK/game-slot until 2026-12-13: Tears of the Kingdom open, this one only brought it to the front;
+           user: "允许 同时启动多个游戏"). Test scripts keep theirs (scripts/dev/game_slot.py, TOTK_GAME_SLOT_DIR). */
+        NSString *slot = env_or("TOTK_GAME_SLOT_DIR", [data stringByAppendingPathComponent:@"game-slot"]);
         /* One cache per prepared seed, as totk_shader_rt.m totk_rt_dir names it: its translations are another translator's
            otherwise. (Until 61e7c86d the cache's variants also came before the seed's.) The pipeline archive and the
            collected list are not lost with the folder: a new one takes them over (totk_rt_carry.h, 2026-11-16). */

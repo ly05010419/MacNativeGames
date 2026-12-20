@@ -39,8 +39,9 @@ REFERENCE_ENV = 'MNG_PREBUILT_REFERENCE'   # a folder holding the recorded spirv
 # SPIR-V into the MSL players' shaders are made of, so it is never compiled again for a release (a compile with another
 # Xcode is other code: 1.1.5's was d4e17ece…). A change answers why and whether it is necessary first, as a translator's.
 SPIRV_CROSS_CODE = '589d573ea94ac76e0721af38f33c9a6ead43b83c82dd35f8f84d2f1f05d7133c'
-# Tears of the Kingdom 1.0.0 / 1.2.1 / 1.4.3, Breath of the Wild 1.6.0 / 1.9.0, Bananza, Pokopia (games/totk/Makefile)
-TOTK_VERSIONS = ('v0', 'v121', 'v143', 'botw160', 'botw190', 'dkb', 'pkp')
+# Tears of the Kingdom 1.0.0 / 1.2.1 / 1.4.3, Breath of the Wild 1.6.0 / 1.9.0, Bananza, Pokopia and Tears of the
+# Kingdom's Nintendo Switch 2 Edition (games/totk/Makefile; tk2 since it is a Launcher game, 2026-12-11)
+TOTK_VERSIONS = ('v0', 'v121', 'v143', 'botw160', 'botw190', 'dkb', 'pkp', 'tk2')
 
 
 def runtime_name(version):

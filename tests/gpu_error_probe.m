@@ -30,6 +30,24 @@ int main(int argc, char **argv) { @autoreleasepool {
         userInfo:@{NSUnderlyingErrorKey:err(MTLCommandBufferErrorDomain, MTLCommandBufferErrorTimeout)}];
     CHECK(gpu_error_is_hang(nested));
     CHECK(gpu_error_is_hang([NSError errorWithDomain:@"IOGPU" code:0 userInfo:@{NSLocalizedDescriptionKey:@"InnocentVictim"}]));
+    // Report 77 (2026-12-14): a timeout whose errors underneath, several, are OutOfMemory with IOGPU's under each
+    NSError *iogpu = [NSError errorWithDomain:@"IOGPUCommandQueueErrorDomain" code:8 userInfo:nil];
+    NSError *oom = [NSError errorWithDomain:MTL4CommandQueueErrorDomain code:MTL4CommandQueueErrorOutOfMemory
+        userInfo:@{NSLocalizedDescriptionKey:@"Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)",
+                   NSUnderlyingErrorKey:iogpu}];
+    NSError *timedOut = [NSError errorWithDomain:MTL4CommandQueueErrorDomain code:MTL4CommandQueueErrorTimeout
+        userInfo:@{NSMultipleUnderlyingErrorsKey:@[oom, oom], NSUnderlyingErrorKey:oom}];
+    CHECK(gpu_error_is_hang(timedOut));            // the game still stops at the second
+    CHECK(gpu_error_is_out_of_memory(timedOut));   // and says why
+    CHECK(gpu_error_is_out_of_memory([NSError errorWithDomain:MTL4CommandQueueErrorDomain code:MTL4CommandQueueErrorTimeout
+        userInfo:@{NSMultipleUnderlyingErrorsKey:@[err(@"other", 1), oom]}]));   // not only the first of several
+    CHECK(gpu_error_is_out_of_memory(err(MTLCommandBufferErrorDomain, MTLCommandBufferErrorOutOfMemory)));
+    CHECK(gpu_error_is_out_of_memory([NSError errorWithDomain:@"IOGPU" code:0 userInfo:@{NSLocalizedDescriptionKey:
+        @"(00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)"}]));
+    CHECK(!gpu_error_is_out_of_memory(err(MTL4CommandQueueErrorDomain, MTL4CommandQueueErrorTimeout)));
+    CHECK(!gpu_error_is_out_of_memory(nested));
+    CHECK(!gpu_error_is_out_of_memory(nil));
+    CHECK([gpu_memory_words() containsString:@" MB"] && [gpu_memory_words() containsString:@" GB"]);
     gpu_trace_pipeline(@"pipeline=m0123 task=taskA mesh=meshA fs=fsA");
     NVNGPUErrorTrace *first = gpu_trace_take(42, 9, 0, @"main-mid");
     for (unsigned i = 0; i < GPU_TRACE_PIPELINES + 7; i++) gpu_trace_pipeline([NSString stringWithFormat:@"pipeline=r%u", i]);

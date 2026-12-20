@@ -40,8 +40,8 @@ int runtime_vr_camera_owned(uint64_t camera,uint64_t projection){
     for(size_t i=0;i<totk_vr_owner_count;i++)if(totk_vr_owners[i].camera==camera){record=totk_vr_owners[i];break;}
     pthread_mutex_unlock(&totk_vr_owner_mu);
     uint64_t holder=0,children[2]={0};
-    if(!record.controller||!jd_read(record.controller+0x18,&holder,8)||holder!=record.holder||
-       !jd_read(holder+8,children,sizeof children)||children[0]!=camera)return 0;
+    if(!record.controller||!totk_vr_read(record.controller+0x18,&holder,8)||holder!=record.holder||
+       !totk_vr_read(holder+8,children,sizeof children)||children[0]!=camera)return 0;
     return !projection||children[1]==projection;
 }
 extern void vr_cam_owner_hook(void);

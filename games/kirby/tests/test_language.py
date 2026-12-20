@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
@@ -25,7 +28,7 @@ int main(void) {
 }
 ''')
         cls.probe = root / "probe"
-        subprocess.run(["xcrun", "clang", "-std=gnu11", "-I", str(RUNTIME), str(source),
+        subprocess.run(["xcrun", "clang", *game_define("kirby"), "-std=gnu11", "-I", str(RUNTIME), str(source),
                         "-framework", "CoreFoundation", "-o", str(cls.probe)], check=True, capture_output=True)
 
     @classmethod

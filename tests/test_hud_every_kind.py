@@ -5,6 +5,9 @@ player's 386 ms frame: 12 pipelines + 6 libraries) and the HDR / host pipelines 
 from pathlib import Path
 import re
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 NVN = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
@@ -15,10 +18,10 @@ HUD_BOX = ROOT / 'shared/runtime/hud_box.h'   # the corner box every frontend in
 class HudEveryKind(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.header = (NVN / 'fps_overlay.h').read_text()
-        cls.mtl = (NVN / 'nvn_mtl.m').read_text()
-        cls.mesh = (NVN / 'nvn_mesh_tasks.inc').read_text()
-        cls.panel = (NVN / 'hud_panel.inc').read_text()   # the corner panel every game shares (61b95acc, "fps pannel 也要统一")
+        cls.header = game_text((NVN / 'fps_overlay.h'))
+        cls.mtl = game_text((NVN / 'nvn_mtl.m'))
+        cls.mesh = game_text((NVN / 'nvn_mesh_tasks.inc'))
+        cls.panel = game_text((NVN / 'hud_panel.inc'))   # the corner panel every game shares (61b95acc, "fps pannel 也要统一")
 
     def corner_panel(self):
         """What the window's corner panel publishes: the shared branch in hud_panel.inc plus the lines Tears of the
@@ -41,12 +44,12 @@ class HudEveryKind(unittest.TestCase):
         self.assertEqual(sorted(x.strip() for x in order.split(',')), sorted(self.lines()))
 
     def test_the_frontends_draw_every_line(self):
-        box = HUD_BOX.read_text()
+        box = game_text(HUD_BOX)
         self.assertIn('static const int order[]=HUD_ORDER;', box)
         self.assertIn('if(!hud_line_shown(i)||!hud_snapshot(i,t,sizeof t,&hl))continue;', box)   # the overlay choice decides
         for f in FRONTENDS:
             with self.subTest(frontend=f.parent.parent.name):
-                text = f.read_text()
+                text = game_text(f)
                 self.assertIn('#include "hud_box.h"', text)
                 self.assertNotIn('@implementation TOTKHudBox', text)   # no copy of its own
                 self.assertEqual((f.parent / 'hud_box.h').resolve(), HUD_BOX.resolve())
@@ -55,7 +58,7 @@ class HudEveryKind(unittest.TestCase):
         self.assertIn('HUD_MODE_FULL = 3', self.header)
         for game in ('oot', 'totk', 'odyssey'):
             with self.subTest(game=game):
-                panel = (ROOT / f'games/{game}/runtime/settings_game.h').read_text()   # its rows and restore (the shared panel reads it)
+                panel = game_text((ROOT / f'games/{game}/runtime/settings_game.h'))   # its rows and restore (the shared panel reads it)
                 # user 2026-11-18: "不要显示 括号里的 内容， 然后 全部 倒序", then "FPS 全信息" "改名 FPS和帧调试信息， 放最后"
                 self.assertIn('@[settings_on_off(0),settings_text("极简 FPS","Bare FPS"),settings_text("FPS 与游玩时间","FPS + playtime"),settings_text("全部","All"),\n'
                               '    settings_text("FPS 和帧调试信息","FPS and frame debug info")]', panel)
@@ -70,14 +73,14 @@ class HudEveryKind(unittest.TestCase):
         self.assertIn('enum { HUD_BARE_SCALE = 3 };', self.header)
         for game in ('oot', 'totk', 'odyssey', 'acnh', 'eow'):   # every game that links the shared corner box
             with self.subTest(game=game):
-                panel = (ROOT / f'games/{game}/runtime/settings_game.h').read_text()
+                panel = game_text((ROOT / f'games/{game}/runtime/settings_game.h'))
                 self.assertIn('settings_text("极简 FPS","Bare FPS")', panel)
                 self.assertIn('@[@(HUD_MODE_OFF),@(HUD_MODE_BARE),@(HUD_MODE_MINIMAL),@(HUD_MODE_ALL),@(HUD_MODE_FULL)]', panel)
-        overlay = (HUD_BOX.parents[1] / 'third_party/d2r_gfx/gfx/nvn/fps_overlay.c').read_text()
+        overlay = game_text((HUD_BOX.parents[1] / 'third_party/d2r_gfx/gfx/nvn/fps_overlay.c'))
         self.assertIn('case HUD_MODE_MINIMAL: case HUD_MODE_BARE: return line == HUD_FPS;', overlay)   # its one line
         self.assertIn('snprintf(text, n, "FPS %s%s  %s", fps, gen, ss);', overlay)                     # the rate and the output size only
         self.assertIn('if (fps_overlay_hud_mode() == HUD_MODE_BARE) s *= HUD_BARE_SCALE;', overlay)     # in the picture's corner
-        box = HUD_BOX.read_text()
+        box = game_text(HUD_BOX)
         self.assertIn('monospacedSystemFontOfSize:bare?10.5*HUD_BARE_SCALE:10.5', box)                  # this mode alone is larger
         for line in ('if(playtime&&!bare)', 'int bpct=bare?-1:', 'NSString *build=bare?nil:', 'if(!bare)[a appendAttributedString:[[NSAttributedString alloc] initWithString:[hud_settings_hint()'):
             self.assertIn(line, box)   # nothing under the FPS line
@@ -107,12 +110,12 @@ class HudEveryKind(unittest.TestCase):
                 self.assertIn(kind, shown)
 
     def test_every_long_frame_reaches_the_panel(self):   # user 2026-11-16: "我要对 每个卡顿 都有 可视化的 了解 不要隐藏"
-        hle = (NVN / 'hle_nvn.c').read_text()
+        hle = game_text((NVN / 'hle_nvn.c'))
         judge = hle[hle.index('int lf = r->fr > 20.0 && r->fr > 1.4 * ef'):]
         note, log = judge.index('hitch_overlay_note(&h,'), judge.index('if (on && r->f == f - 8 && f - 8 > 0 && (lf || lg))')
         self.assertLess(note, log)   # noted for the panel whether or not DM_LONGFRAME logs it
         self.assertIn('(lf || lg) && hitch_overlay_note', judge[:note])
-        publish = (NVN / 'fps_overlay.c').read_text()
+        publish = game_text((NVN / 'fps_overlay.c'))
         publish = publish[publish.index('void hitch_overlay_publish('):]
         self.assertIn('HUD_HITCHES', publish)
         self.assertIn('HUD_HITCH0 + (int)i', publish)

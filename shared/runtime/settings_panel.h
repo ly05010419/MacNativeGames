@@ -28,7 +28,8 @@
      SETTINGS_HAS_AA_ROWS   effects rows that follow the anti-aliasing method: the panel is made again in place (the game's
                             settings_aa_rebuild, Tears of the Kingdom 1.4.3)
      SETTINGS_HAS_CONTRIB   the 着色器贡献 page (contrib_tab.h); unset is 1, every game had it before this switch. A game
-                            whose shaders have no list to contribute to sets 0 (Animal Crossing): no tab, no contrib_tab.h
+                            whose shaders have no list to contribute to sets 0 (Echoes of Wisdom, Luigi's Mansion 3; Animal
+                            Crossing until 2026-12-10): no tab, no contrib_tab.h
      SETTINGS_GAME_VERSION  the version the bottom-left corner shows (TOTK_GAME_VERSION unless the game sets it)
      SETTINGS_PANEL_ALPHA   1: the panel's colour solid; else (0.9 unless the game sets it) glass, the game behind blurred
    A page the game does not have has no tab, and L1 / R1 skip it; every page keeps its SETTINGS_PAGE_* number all the same
@@ -193,6 +194,19 @@ __attribute__((unused)) static TOTKSettingRow *settings_gain_row(void) {
  NSMutableArray<NSString *> *choices=[NSMutableArray array];for(NSNumber *v in values)[choices addObject:text(v.intValue)];
  return settings_row(t,choices,values,^int{return settings_gain_now();},^(int v){runtime_rumble_gain_set(v/1000.0f);});
 }
+#ifdef RUNTIME_L2_DEADZONE
+/* L2's dead zone in percent of its travel, and the one in force when l2-deadzone.txt holds another. */
+static TOTKSettingRow *settings_l2_row(void) {
+ NSString *t=settings_text("L2（ZL）死区","L2 (ZL) deadzone");
+ int now=runtime_l2_deadzone();
+ NSString *(^text)(int)=^NSString *(int v){return v?[NSString stringWithFormat:@"%d%%",v]:settings_text("关","Off");};
+ if(runtime_l2_deadzone_locked())return settings_fixed(t,text(now));
+ NSMutableArray<NSNumber *> *values=[@[@0,@5,@10,@15,@20,@30] mutableCopy];
+ if(![values containsObject:@(now)]){[values addObject:@(now)];[values sortUsingSelector:@selector(compare:)];}
+ NSMutableArray<NSString *> *choices=[NSMutableArray array];for(NSNumber *v in values)[choices addObject:text(v.intValue)];
+ return settings_row(t,choices,values,^int{return runtime_l2_deadzone();},^(int v){runtime_l2_deadzone_set(v);});
+}
+#endif
 /* Mouse mode's sensitivity: a slider from 1 to 100 (50: 20 points of movement turn the camera at full speed). */
 __attribute__((unused)) static TOTKSettingRow *settings_sensitivity_row(void) {
  NSString *t=settings_text("鼠标灵敏度","Mouse sensitivity");

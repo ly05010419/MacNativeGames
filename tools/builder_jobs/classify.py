@@ -117,6 +117,15 @@ METAL_GAMES = ('xc3', 'kirby', 'ssbu')
 # and Bayonetta 3 (they draw with their own fonts; games/<game>/build.py font_source: none is fine) take the fonts given
 # but need none; Persona 5 Royal asks for no system font (app/launcher.c; its build.py does not use the fonts given)
 NO_SYSTEM_FONTS = ('dread', 'tmnt', 'ot0', 'pla', 'unicorn', 'by3', 'p5r')
+# The games built from their base game only (_supported: {0}): an update dropped beside it is refused before the build,
+# with the reason. The plan above hands a build an update of a version it does not take (when no dropped one is), so that
+# the build says which it needs; these builds take none: games/kirby/scripts/build_kirby.py refuses one, and
+# games/tmnt/build.py has no --update at all (the site's report 113 of 2026-12-14: a 1.0.9 update stopped the build on
+# "unrecognized arguments: --update")
+BASE_ONLY = {'kirby': ('Kirby and the Forgotten Land builds 1.0.0 only: its updates are not supported yet, leave the update out',
+                       '星之卡比 探索发现只能打包 1.0.0：还不支持更新，请不要放入更新'),
+             'tmnt': ("TMNT: Shredder's Revenge builds its 1.0.0 base game only: its updates are not supported, leave the "
+                      'update out', '忍者神龟：施莱德的复仇只能打包 1.0.0 本体：不支持更新，请不要放入更新')}
 
 
 def _version(name, game=None):
@@ -213,8 +222,18 @@ def _folder(path):
     return None
 
 
+# Each game built from a .nup (tools/nup_title.py BUILT), named in both languages for the note on a .nup of another version
+NUP_NAMES = {'oot': ('Ocarina of Time', '时之笛'), 'fefw': ("Fire Emblem: Fortune's Weave", '火焰纹章：万缕千丝'),
+             'dkb': ('Donkey Kong Bananza', '大金刚 Bananza'),
+             'tk2': ('Tears of the Kingdom, Nintendo Switch 2 Edition', '塞尔达传说 王国之泪 Nintendo Switch 2 Edition')}
+# The Switch 1 games whose Nintendo Switch 2 Edition is built here, from its own .nup: named on a .nup of the Switch 1 game
+SWITCH_2_EDITIONS = {'totk': 'tk2'}
+
+
 def _nup(path, inside):
-    """A .nup by its package table (#2333), never by its extension: Ocarina of Time 2.0.0 and Bananza 3.2.0 are built from one."""
+    """A .nup by its package table (#2333), never by its extension: the games of nup_title.BUILT, each at one version
+    (Ocarina of Time 2.0.0, Bananza 3.2.0, Fortune's Weave 1.1.1, the Nintendo Switch 2 Edition of Tears of the Kingdom
+    1.4.3), are built from one."""
     from tools import nup_title
     try:
         title, versions = nup_title.read(path)
@@ -222,18 +241,24 @@ def _nup(path, inside):
         return Item(str(path), 'ignored', note=t(f'this .nup cannot be read: {e}', f'这个 .nup 读不了：{e}'), inside=inside)
     if nup_title.builds(title, versions):
         return Item(str(path), 'nup', game=repo.game_of_title(title), title=title, inside=inside)
-    if title == repo.OOT_TITLE:
-        have, need = ', '.join(map(nup_title.version_name, versions)), nup_title.version_name(nup_title.OOT_VERSION)
-        note = t(f'this Ocarina of Time .nup is version {have}; the build needs {need}',
-                 f'这个时之笛 .nup 的版本是 {have}，打包需要 {need}')
-    elif title == repo.FEFW_TITLE:
-        have, need = ', '.join(map(nup_title.version_name, versions)), nup_title.version_name(nup_title.FEFW_VERSION, title)
-        note = t(f"this Fire Emblem: Fortune's Weave .nup is version {have}; the build needs {need}",
-                 f'这个火焰纹章：万缕千丝 .nup 的版本是 {have}，打包需要 {need}')
+    if title in nup_title.BUILT:   # a game built from a .nup, of another version: said as such, never "drop its dump
+        # folder", which Bananza's said until 2026-12-11
+        (en, zh), need = NUP_NAMES[repo.game_of_title(title)], nup_title.version_name(nup_title.BUILT[title], title)
+        have = ', '.join(nup_title.version_name(v, title) for v in versions)
+        note = t(f'this {en} .nup is version {have}; the build needs {need}', f'这个{zh} .nup 的版本是 {have}，打包需要 {need}')
     elif game := repo.game_of_title(title):
         name = repo.GAMES.get(game, game)
-        note = t(f'{name} is not built from a .nup: drop its dump folder (base/, updates/)',
-                 f'{name} 不能用 .nup 打包：请放入它的游戏文件夹（base/、updates/）')
+        if title in repo.build_app().NS2:   # Pokopia: from its Switch 2 dump folder only
+            note = t(f'{name} is not built from a .nup: drop its dump folder (base/, updates/)',
+                     f'{name} 不能用 .nup 打包：请放入它的游戏文件夹（base/、updates/）')
+        else:   # a Switch 1 game, from its XCI or NSP: never a dump folder, which this said until 2026-12-11 (of Tears
+            # of the Kingdom 1.4.3 as one base package too, which a player may take for the Switch 2 Edition)
+            have = ', '.join(nup_title.version_name(v, title) for v in versions)
+            note = t(f'this .nup holds {name} {have} for Switch 1, which is built from its XCI or NSP, not from a .nup',
+                     f'这个 .nup 里是 Switch 1 版 {name} {have}，它要用 XCI 或 NSP 打包，不能用 .nup')
+            if edition := SWITCH_2_EDITIONS.get(game):
+                en, zh = NUP_NAMES[edition]
+                note += t(f'; {en} is built from its own .nup', f'；{zh} 要用它自己的 .nup 打包')
     else:
         note = t(f'this .nup is of a game this repository does not build (title ID {title})',
                  f'这个 .nup 的游戏本项目不能打包（游戏编号 {title}）')
@@ -308,30 +333,20 @@ def _supported(game):
             if str(v.get('version', '')).isdigit() and repo.game_of_title(str(v.get('title_id', '0' * 16))) == game}
 
 
-def needs_metal(game):
-    """A game of METAL_GAMES on a Mac without Xcode's Metal compiler: said before its build starts, as for Ocarina of Time."""
-    name = repo.GAMES.get(game, game)
+def needs_metal(game='oot'):
+    """Ocarina of Time, Fortune's Weave or a game of METAL_GAMES on a Mac without Xcode's Metal compiler: said before its
+    build starts."""
+    name = "Fire Emblem: Fortune's Weave" if game == 'fefw' else repo.GAMES.get(game, game)
+    zh_name = {'oot': '时之笛', 'fefw': '火焰纹章：万缕千丝'}.get(game) or _ZH_NAMES.get(game, name)
     return t(f'{name} compiles its shaders with Xcode\'s Metal compiler: install the full Xcode and its Metal toolchain '
              '(Xcode › Settings › Components › Metal Toolchain, or xcodebuild -downloadComponent MetalToolchain)',
-             f'{_ZH_NAMES.get(game, name)}要用 Xcode 的 Metal 编译器编着色器：请安装完整的 Xcode 和它的 Metal 工具链'
+             f'{zh_name}要用 Xcode 的 Metal 编译器编着色器：请安装完整的 Xcode 和它的 Metal 工具链'
              '（Xcode › 设置 › 组件 › Metal Toolchain，或 xcodebuild -downloadComponent MetalToolchain）')
 
 
 def no_metal_compiler():
     """True when no Xcode on this Mac has its Metal toolchain (build_app.metal_compiler, which the builds use)."""
     return repo.build_app().metal_compiler() is None
-
-
-def needs_metal(game='oot'):
-    if game == 'fefw':
-        return t("Fire Emblem: Fortune's Weave compiles its shaders with Xcode's Metal compiler: install the full Xcode and its Metal toolchain "
-                 '(Xcode › Settings › Components › Metal Toolchain, or xcodebuild -downloadComponent MetalToolchain)',
-                 '火焰纹章：万缕千丝要用 Xcode 的 Metal 编译器编着色器：请安装完整的 Xcode 和它的 Metal 工具链'
-                 '（Xcode › 设置 › 组件 › Metal Toolchain，或 xcodebuild -downloadComponent MetalToolchain）')
-    return t('Ocarina of Time compiles its shaders with Xcode\'s Metal compiler: install the full Xcode and its Metal toolchain '
-             '(Xcode › Settings › Components › Metal Toolchain, or xcodebuild -downloadComponent MetalToolchain)',
-             '时之笛要用 Xcode 的 Metal 编译器编着色器：请安装完整的 Xcode 和它的 Metal 工具链'
-             '（Xcode › 设置 › 组件 › Metal Toolchain，或 xcodebuild -downloadComponent MetalToolchain）')
 
 
 def oot_needs_metal():
@@ -413,7 +428,7 @@ def card_update_ncas(path):
 # The games whose Mac build tools/prebuilt.py covers (build_app.py's runtimes of games/totk/Makefile), so a release's
 # Launcher builds them with no developer tools; Ocarina of Time needs Xcode (oot_needs_metal), which brings them. The
 # others (dread, tmnt, acnh: their own games/<game>/build.py) compile on this Mac.
-PREBUILT_GAMES = {'totk', 'botw', 'dkb', 'pkp', 'oot', 'fefw'}
+PREBUILT_GAMES = {'totk', 'tk2', 'botw', 'dkb', 'pkp', 'oot', 'fefw'}
 
 
 def no_developer_tools():
@@ -561,6 +576,8 @@ def _plan(items, work=None, open_fonts=False):
     # is no font_block. open_fonts (the button's) is kept for callers that pass it and changes nothing now.
     if font_block:
         p.open_fonts = True
+    if p.game in BASE_ONLY and p.update:
+        p.blocks.append(t(*BASE_ONLY[p.game]))
     if p.game in ('dread', 'tmnt') and p.dlc:
         p.blocks.append(t('This game does not accept add-on packages', '此游戏不接收附加内容包'))
     if p.game == 'eow' and p.update_version != 196608:
@@ -614,9 +631,6 @@ def _port_blocks(p):
         if p.dlc and not p.update:
             p.blocks.append(t('Xenoblade Chronicles 3\'s add-ons need the 2.2.1 update next to the base game',
                               '异度神剑3 的追加内容需要和本体一起放入 2.2.1 更新'))
-    if p.game == 'kirby' and p.update:
-        p.blocks.append(t('Kirby and the Forgotten Land builds 1.0.0 only: its updates are not supported yet, leave the update out',
-                          '星之卡比 探索发现只能打包 1.0.0：还不支持更新，请不要放入更新'))
     if p.game == 'mvdk':
         if not p.update:
             p.blocks.append(t('Mario vs. Donkey Kong is built as 1.0.1: drop its 1.0.1 update (NSP) next to the base game',

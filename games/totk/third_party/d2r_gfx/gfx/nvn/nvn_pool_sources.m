@@ -1,4 +1,5 @@
 #include "nvn_pool_sources.h"
+#include "../../host/exit_reason.h"   /* every way out says why */
 #include <os/lock.h>
 typedef struct { uint64_t sources; int ok, masked, floating; } proof;
 /* Each pattern compiled once (2026-11-18): the proof below asks the same few patterns thousands of times per shader (every
@@ -64,7 +65,7 @@ static int pe_code(NSString *op) {
 }
 static PoolExpr *node(NSString *op,int type,uint32_t value,NSArray *args) {
     PoolExpr *p=[PoolExpr new];p->op=op;p->type=type;p->value=value;p->args=args;p->code=pe_code(op);
-    p->argc=(int)args.count;if(p->argc){p->argv=(__unsafe_unretained PoolExpr **)calloc((size_t)p->argc,sizeof *p->argv);if(!p->argv)abort();for(int i=0;i<p->argc;i++)p->argv[i]=args[i];}   // args keeps them alive
+    p->argc=(int)args.count;if(p->argc){p->argv=(__unsafe_unretained PoolExpr **)calloc((size_t)p->argc,sizeof *p->argv);if(!p->argv)mng_abort("exit-out-of-memory","pool sources: no memory for an expression's arguments");for(int i=0;i<p->argc;i++)p->argv[i]=args[i];}   // args keeps them alive
     return p;
 }
 static NSDictionary *pool_uniforms(const nvn_refl *rf,NSArray *bindings,NSString *src) {
@@ -189,7 +190,11 @@ BOOL nvn_pool_sources_pooled(const nvn_refl *rf,NSArray *bindings,NSString *src)
     for(int i=0;i<rf->nb;i++){
         if(rf->b[i].kind!=NVN_RB_TEXP)continue;
         NSString *name=[bindings[i] isKindOfClass:NSDictionary.class]?bindings[i][@"msl_name"]:nil;if(![name isKindOfClass:NSString.class]||!name.length)continue;
+#if defined(GAME_FEFW)
+        NSString *pat=[NSString stringWithFormat:@"&spvDescriptorSet0.%@->t[0])[min(",name];
+#else
         NSString *pat=[NSString stringWithFormat:@"(&spvDescriptorSet0.%@->e[0])[min(",name];
+#endif
         if(text&&strstr(text,pat.UTF8String))return YES;
     }
     return NO;
@@ -215,7 +220,11 @@ NSDictionary *nvn_pool_sources(nvn_refl *rf,NSArray *bindings,NSString *src) {
     reject_escaped_locals(src,defs);
     for(int i=0;i<rf->nb;i++){
         const nvn_rbind *b=&rf->b[i];NSDictionary *d=bindings[i];
+#if defined(GAME_FEFW)
+        if(b->kind!=NVN_RB_SBUFP||b->rw||i>=64)continue;
+#else
         if(b->kind!=NVN_RB_SBUFP||b->rw)continue;
+#endif
         NSString *name=d[@"msl_name"],*type=d[@"msl_type"];
         NSArray *m=matches(type?:@"",@"^const device (\\w+)\\*$");if(m.count!=1)continue;
         NSString *pat=[NSString stringWithFormat:@"struct %@\\s*\\{\\s*uint _m0\\[1\\];\\s*\\};",part(type,m[0],1)];
@@ -224,7 +233,11 @@ NSDictionary *nvn_pool_sources(nvn_refl *rf,NSArray *bindings,NSString *src) {
     NSMutableDictionary *result=[NSMutableDictionary dictionary];
     NSDictionary *uniforms=pool_uniforms(rf,bindings,src);
     for(int i=0;i<rf->nb;i++){
+#if defined(GAME_FEFW)
+        nvn_rbind *b=&rf->b[i];if(b->kind!=NVN_RB_TEXP||b->aid>=64)continue;
+#else
         nvn_rbind *b=&rf->b[i];if(b->kind!=NVN_RB_TEXP)continue;
+#endif
         NSString *name=bindings[i][@"msl_name"];if(!name.length)continue;
         NSString *e=[NSRegularExpression escapedPatternForString:name];
         NSString *pat=[NSString stringWithFormat:@"\\(&spvDescriptorSet0\\.%@->e\\[0\\]\\)\\[min\\((.+?), spvDescriptorSet0\\.%@->n\\)\\]",e,e];

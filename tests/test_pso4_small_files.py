@@ -10,11 +10,14 @@ update after the first logs "标题前常驻的 … 行放进小文件（新编 
 """
 from pathlib import Path
 import re
+import sys
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from game_build import without  # noqa: E402  a file as a game compiles it (unification)
 
 NVN = Path(__file__).resolve().parents[1]/'games/totk/third_party/d2r_gfx/gfx/nvn'
-PSO4 = (NVN/'nvn_pso4.h').read_text(encoding='utf-8')
-BUILD = (NVN/'nvn_pso4_build.h').read_text(encoding='utf-8')
+PSO4 = without(NVN/'nvn_pso4.h', 'fefw')   # as games/totk and games/oot compile it
+BUILD = without(NVN/'nvn_pso4_build.h', 'fefw')
 
 
 def body(source, signature):
@@ -45,7 +48,7 @@ class BeforeTitleFilesAreSmall(unittest.TestCase):
     def test_the_flag_is_set_only_around_the_before_title_pass(self):
         self.assertEqual(len(re.findall(r'^static int g_par4_compact;', PSO4, re.M)), 1)
         self.assertNotIn('static int g_par4_compact;', BUILD)
-        mtl = (NVN/'nvn_mtl.m').read_text(encoding='utf-8')
+        mtl = without(NVN/'nvn_mtl.m', 'fefw')
         on, off = mtl.index('g_par4_compact = 1;'), mtl.index('g_par4_compact = 0;')
         self.assertLess(on, mtl.index('par4_flush(1, 0);', on))   # its last period is written while the cap still holds
         self.assertLess(mtl.index('par4_flush(1, 0);', on), off)

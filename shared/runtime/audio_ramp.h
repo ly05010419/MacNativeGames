@@ -1,5 +1,15 @@
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+/* The volume ramp and depop arithmetic of audio_mixer.c (Breath of the Wild, GAME_BOTW), free of the renderer so that
+   tests/test_audio_ramp.c can run it without game data. As Ryujinx.Audio does it (CommandGenerator.GenerateVoice). */
+#else
+#if defined(GAME_ALC)
+/* The volume ramp and depop arithmetic of audio_mixer.c (Breath of the Wild, GAME_BOTW), free of the renderer so that
+   tests/test_audio_ramp.c can run it without game data. As Ryujinx.Audio does it (CommandGenerator.GenerateVoice). */
+#else
 /* The volume ramp and depop arithmetic of audio_mixer.c (BotW under GAME_BOTW; Odyssey always, from BotW e38682d), free of
    the renderer so tests/test_audio_ramp.c can run it without game data. As Ryujinx.Audio does it (CommandGenerator.GenerateVoice). */
+#endif
+#endif
 #ifndef AUDIO_RAMP_H
 #define AUDIO_RAMP_H
 #include <math.h>

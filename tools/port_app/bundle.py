@@ -95,8 +95,8 @@ def write_info(app, info):
 def sign(app, bundle_id, *, deep):
     """Ad hoc, with the bundle ID as the designated requirement (build_app.sign_app): macOS keeps the player's answer to
     "files on a removable volume" by that requirement; the ad hoc default (this build's code hash) asked again after
-    every build. deep: nested code signed too (Animal Crossing's app; not an app with a GameData bundle, which is signed
-    once by itself, tools/port_app/game_data.py)."""
+    every build. deep: nested code signed too (games/mj2013's app, its image still loose, as Animal Crossing's was until
+    2026-12-10; not an app with GameData or ShaderData bundles, each signed once by itself, tools/port_app/game_data.py)."""
     done = subprocess.run(['codesign', '--force', *(['--deep'] if deep else []), '--sign', '-', f'-r=designated => identifier "{bundle_id}"', str(app)],
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     if done.returncode:

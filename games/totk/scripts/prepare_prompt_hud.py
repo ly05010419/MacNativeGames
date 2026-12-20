@@ -48,7 +48,7 @@ if __name__ == '__main__':
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--app', type=Path)
     source.add_argument('--romfs', type=Path, help='build folder containing romfs.bin and runtime-index.bin')
-    parser.add_argument('--version', default='v143', choices=('v143',))
+    parser.add_argument('--version', default='v143', choices=('v143', 'tk2'))   # tk2: the NS2 Edition, the same masks
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     print(f'{prepare(args.app, args.version, args.output, args.romfs)} live HUD prompt fingerprints prepared')

@@ -53,6 +53,10 @@ enum Paths {
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["MNG_LANG"] = T.zh ? "zh" : "en"
         env["MNG_JOB_SOURCE"] = Job.source
+        // a failed build's error log and a crash report name the Launcher that ran it (tools/builder_jobs/build_errors.py,
+        // error_reports.py): a release by its version, a development build by its commit (its version is a placeholder,
+        // "1.0": 2026-12-13 two crash reports from the test Launcher said only that)
+        env["MNG_LAUNCHER_VERSION"] = LauncherVersion.reported(Bundle.main.infoDictionary ?? [:], release: Self.isRelease)
         process.environment = env
     }
 }

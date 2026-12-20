@@ -248,18 +248,70 @@ def scan_module(path):
     return str(path), 1, nintendo_shaders(Path(path).read_bytes(), Path(path).stem)
 
 
-def nintendo_shaders(data, label, depth=0):
+_DECODERS = {}
+
+
+def zstd_decoder(root):
+    """decode(raw) for a RomFS's Zstandard files, once a process. Tears of the Kingdom NS2 compresses them with the
+    dictionaries in its Pack/ZsDic.pack.zs, a frame naming its dictionary by ID: decoded as the Switch 1 seed does
+    (prepare_shader_seed.decoder). A RomFS without that pack has plain frames (Bananza, Pokopia): None."""
+    root = str(root)
+    if root not in _DECODERS:
+        src = Source(root)
+        if 'Pack/ZsDic.pack.zs' in src.files:
+            from prepare_shader_seed import decoder
+            _DECODERS[root] = decoder(Path(root), lambda name: bytes(src.open(name)[:]))
+        else:
+            _DECODERS[root] = None
+    return _DECODERS[root]
+
+
+# Where an agl package's binary table starts, after the header's start: in all 35 packages of Tears of the Kingdom 1.4.3,
+# its NS2 Edition (BAHS version 9) and Donkey Kong Bananza (version 0xb), with a start of 0x1000 or 0x2000 (2026-12-14)
+BAHS_TABLE_AT = 0x150
+
+
+def bahs_entries(data):
+    """The record addresses of an agl package's (BAHS) binary table. The table is at the header's start + BAHS_TABLE_AT
+    and walks to its size: <u32 size, u32 count>, then count entries <u32 entry size, ...> with each record at +0x10;
+    ns2_carry_list.py uses this same walk. Records are taken only where the table names them: a valid-looking CTL inside
+    an entry's payload is not a shader the game loads. The 0x150 bytes before the table are zeros in most packages, but
+    Bananza's agl_common.sharcb keeps names there: taking the first non-zero word for the table (PR #2563) read a name
+    as its size and count and stopped Bananza's whole corpus."""
+    if len(data) < 32 or data[:4] != b'BAHS':
+        raise ValueError('not a BAHS package')
+    start, _, pool = struct.unpack_from('<3I', data, 20)
+    if not (0 <= start <= pool <= len(data)):
+        raise ValueError('BAHS table start or code pool outside the file')
+    t = start + BAHS_TABLE_AT
+    if t + 8 > pool:
+        raise ValueError('agl package without its binary table')
+    size, count = struct.unpack_from('<II', data, t)
+    at, out = t + 8, []
+    for _ in range(count):
+        step = struct.unpack_from('<I', data, at)[0] if at + 4 <= len(data) else 0
+        if not step:
+            raise ValueError('agl package table entry outside the file')
+        out.append(at + 0x10)
+        at += step
+    if at - t != size:
+        raise ValueError('agl package table does not walk to its size')
+    return out
+
+
+def nintendo_shaders(data, label, depth=0, decode=None):
     """Nintendo's NVN2 resources. Layouts: seedds/nxnative shader_split.py (MIT), BNSH, BAHS, NDSR and sead primitives.
-    Bounds are checked before a record is accepted; keys are the host's full SHA-256, not nxnative's short names."""
+    Bounds are checked before a record is accepted; keys are the host's full SHA-256, not nxnative's short names.
+    decode: the RomFS's Zstandard decoder (zstd_decoder), for frames made with the game's dictionaries."""
     from prepare_shader_seed import sarc
     import compression.zstd as zstd
     if depth > 12:
         raise ValueError(f'{label}: archives nested too deeply')
     if data[:4] == b'\x28\xb5\x2f\xfd':
-        data = zstd.decompress(data)
+        data = decode(bytes(data)) if decode else zstd.decompress(data)
     if data[:4] == b'SARC':
         return [s for name, member in sarc(data).items()
-                for s in nintendo_shaders(member, f'{label}/{name}', depth + 1)]
+                for s in nintendo_shaders(member, f'{label}/{name}', depth + 1, decode)]
     out = containers(data, label)
     def add(c, nc, k, nk, where):
         if not (0 <= c <= len(data) - max(nc, 0x58) and 0 <= k <= len(data) - nk and 0 < nk < 0x400000):
@@ -302,14 +354,14 @@ def nintendo_shaders(data, label, depth=0):
         rsz, region = struct.unpack_from('<II', data, 0x18)
         if region + rsz > len(data):
             raise ValueError(f'{label}: invalid BAHS code region')
-        for a in range(0, region - 16, 4):
-            off, zero, nc, rel = struct.unpack_from('<IIIi', data, a)
-            c = a + rel
+        for record in bahs_entries(data):
+            off, zero, nc, rel = struct.unpack_from('<IIIi', data, record)
+            c = record + rel
             if zero or off % 256 or not (0x58 <= nc < 0x10000 and 0 <= c <= region - nc):
                 continue
             if data[c:c + 8] == CTL_MAGIC + b'\xc9\0\0\0':
                 nk = struct.unpack_from('<I', data, c + 0x44)[0]
-                add(c, nc, region + off, nk, f'{label}#BAHS@{a:#x}')
+                add(c, nc, region + off, nk, f'{label}#BAHS@{record:#x}')
     if data[:4] == b'NDSR':
         def score(o):
             return sum(data[c:c + 8] == CTL_MAGIC + b'\xc9\0\0\0'
@@ -330,13 +382,32 @@ def nintendo_shaders(data, label, depth=0):
 
 
 def scan_nintendo(root, path):
-    return path, 1, nintendo_shaders(Source(root).open(path)[:], path)
+    return path, 1, nintendo_shaders(Source(root).open(path)[:], path, decode=zstd_decoder(root))
 
 
 def nintendo_files(src):
-    """The files of a RomFS that hold Nintendo's shader resources."""
-    return sorted(f for f in src.files if f.startswith(('Shader/', 'Lib/', 'Effect/', 'Layout/'))
+    """The files of a RomFS that hold Nintendo's shader resources. UI/LayoutArchive: Tears of the Kingdom NS2's UI layouts
+    (bgsh/__ArchiveShader.bnsh in Common and Title, 141 + 73 shaders; in no seed before 2026-12-10), where Bananza has
+    Layout/. ns2_rekey.py reads the same files."""
+    return sorted(f for f in src.files if f.startswith(('Shader/', 'Lib/', 'Effect/', 'Layout/', 'UI/LayoutArchive/'))
                   and f.endswith(('.zs', '.bnsh', '_nvn2_shader.bin')))
+
+
+def corpus_stages(path):
+    """key -> NVN stage (stage_of) of every shader of a corpus write_corpus wrote."""
+    stages = {}
+    with open(path, 'rb') as f:
+        head = f.read(12)
+        if len(head) != 12 or head[:8] != CORPUS_MAGIC:
+            raise ValueError(f'{path}: not a shader corpus')
+        for _ in range(struct.unpack_from('<I', head, 8)[0]):
+            st, nc, nk, nl = struct.unpack('<IIIH', f.read(14))
+            f.seek(nl, 1)
+            ctl, code = f.read(nc), f.read(nk)
+            if len(ctl) != nc or len(code) != nk:
+                raise ValueError(f'{path}: truncated shader corpus')
+            stages[shader_key(ctl, code)] = st
+    return stages
 
 
 def write_corpus(path, shaders):

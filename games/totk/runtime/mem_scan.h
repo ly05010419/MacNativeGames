@@ -13,8 +13,23 @@
                                   chain), integer and float registers (offsets from main). After a hit a breakpoint on the
                                   next instruction arms the watch again, so every access of a frame is seen. Guest stack
                                   addresses are refused (a slot reused by other code took the game down).
-     mscan bp <hex main offset> <seconds>
-                                  a hardware breakpoint on one instruction: how often it runs, with registers and callers
+     mscan bp <hex main offset> <seconds>   (runs on its own thread, as watch does)
+                                  a hardware breakpoint on one instruction: how often it runs, one line per return
+                                  address (each caller of a function on its first instruction, or of a leaf function
+                                  anywhere in it), with the registers and callers of the first run from there
+     mscan bpif <hex main offset> <seconds> <register 0-30> <hex offset | -> <value>
+                                  the same, counting only the runs where the 32-bit word at register + offset (with -:
+                                  the register itself) equals the value; 2026-12-12: which of the 64 callers of
+                                  Pokopia's viewport recorder records 1920
+     mscan bpwatch <hex main offset> <seconds> <register 0-30> <hex offset | -> <value> <register 0-30> <hex offset>
+                                  bpif, and its first run meeting the condition arms the watch (writes) on the second
+                                  register + offset: a local of the frame that run is in, stack or not (2026-12-13:
+                                  who sets the failed mark of a Pokopia render graph node built at 3840x2160)
+                                  A fatal signal while a watch or breakpoint is armed writes the hits so far first
+                                  (the game can crash before the time is up).
+     mscan keep first | last      which run's registers and callers a watch or breakpoint slot keeps (default first)
+     mscan bpdump <reg> <hex offset> <words> | off
+                                  each kept run also reads up to 32 words at that register + offset (31: sp)
      mscan code <hex main offset> <words>
                                   words read from main + offset (any address: offset = address - main), for disassembly
      mscan poke <hex address> <value>
@@ -167,9 +182,23 @@ static void scan_show(size_t limit) {
 
 /* The watchpoint: the same mechanism as 1.4.3's frmwatch (game_patches_v143.c), for any address, write or read/write. */
 static _Atomic uint64_t scan_watch_addr; static int scan_watch_rw; static _Atomic int scan_stepping; static _Atomic uint64_t scan_bp_addr;
+/* 1 from a watch or breakpoint command until its thread has written the hits: one at a time (they share the slots) */
+static _Atomic int scan_busy;
 enum { SCAN_SLOTS = 256 };
 enum { SCAN_CHAIN = 10 };
-static struct { _Atomic uint64_t pc; _Atomic uint64_t lr; _Atomic uint32_t n; _Atomic int filled; uint64_t x[31], sp, chain[SCAN_CHAIN]; float v[16]; } scan_hits[SCAN_SLOTS];
+enum { SCAN_DUMP = 32 };   /* mscan bpdump: words read at each kept run */
+static struct { _Atomic uint64_t key, pc; _Atomic uint64_t lr; _Atomic uint32_t n; _Atomic int filled; uint64_t x[31], sp, chain[SCAN_CHAIN]; float v[16];
+         uint64_t mem_at; unsigned mem_n; uint64_t mem[SCAN_DUMP]; } scan_hits[SCAN_SLOTS];
+static void scan_clear(void) {
+    for (unsigned i = 0; i < SCAN_SLOTS; i++) {
+        atomic_store(&scan_hits[i].key, 0); atomic_store(&scan_hits[i].pc, 0); atomic_store(&scan_hits[i].n, 0); atomic_store(&scan_hits[i].filled, 0);
+    }
+}
+/* mscan bpif: the condition (0: none) and its register, offset (-1: the register itself) and value */
+static _Atomic int scan_bp_cond; static int scan_bp_reg; static long long scan_bp_off; static uint32_t scan_bp_val;
+/* mscan bpwatch: the register (-1: none) and offset of the word the first run meeting the condition watches, and the
+   address it armed (for the report) */
+static int scan_bpw_reg = -1; static long long scan_bpw_off; static _Atomic uint64_t scan_bpw_armed;
 static void scan_watch_set(thread_act_t t, uint64_t addr) {
     arm_debug_state64_t d; mach_msg_type_number_t c = ARM_DEBUG_STATE64_COUNT;
     if (thread_get_state(t, ARM_DEBUG_STATE64, (thread_state_t)&d, &c) != KERN_SUCCESS) return;
@@ -206,13 +235,22 @@ static void scan_watch_all(uint64_t addr) {   /* only the game's threads: a host
         if (ports[i] != self && thread_suspend(ports[i]) == KERN_SUCCESS) { scan_watch_set(ports[i], addr); thread_resume(ports[i]); }
     mach_port_deallocate(mach_task_self(), self);
 }
-static void scan_record(ucontext_t *u, uint64_t pc) {
-    for (unsigned i = (unsigned)(pc >> 2) % SCAN_SLOTS, k = 0; k < SCAN_SLOTS; k++, i = (i + 1) % SCAN_SLOTS) {
+/* mscan keep last: a slot keeps the registers of its latest run instead of its first (2026-12-13: the failing call is
+   the last one before Pokopia's 3840x2160 boot shuts down, and its objects' addresses differ from boot to boot) */
+static _Atomic int scan_keep_last;
+/* mscan bpdump: the register (-1: none), offset and number of words each kept run also reads (2026-12-13: the totals of the
+   Pokopia GPU heap whose allocation fails at the 3840x2160 boot, read the moment it fails) */
+static _Atomic int scan_dump_reg = -1; static long long scan_dump_off; static unsigned scan_dump_n;
+/* A slot per key: the instruction (watch) or the instruction and its return address (bp, bpif). */
+static void scan_record_key(ucontext_t *u, uint64_t pc, uint64_t key) {
+    for (unsigned i = (unsigned)(key >> 2) % SCAN_SLOTS, k = 0; k < SCAN_SLOTS; k++, i = (i + 1) % SCAN_SLOTS) {
         uint64_t z = 0;
-        if (atomic_compare_exchange_strong(&scan_hits[i].pc, &z, pc) || z == pc) {
+        if (atomic_compare_exchange_strong(&scan_hits[i].key, &z, key) || z == key) {
+            atomic_store(&scan_hits[i].pc, pc);
             atomic_store(&scan_hits[i].lr, u->uc_mcontext->__ss.__lr); atomic_fetch_add(&scan_hits[i].n, 1);
             int f = 0;
-            if (atomic_compare_exchange_strong(&scan_hits[i].filled, &f, 1)) {
+            if (atomic_compare_exchange_strong(&scan_hits[i].filled, &f, 1) ||
+                (f == 2 && atomic_load(&scan_keep_last) && atomic_compare_exchange_strong(&scan_hits[i].filled, &f, 1))) {
                 memcpy(scan_hits[i].x, u->uc_mcontext->__ss.__x, 29 * 8); scan_hits[i].x[29] = u->uc_mcontext->__ss.__fp;
                 scan_hits[i].x[30] = u->uc_mcontext->__ss.__lr; scan_hits[i].sp = u->uc_mcontext->__ss.__sp;
                 for (int r = 0; r < 16; r++) { __uint128_t q = u->uc_mcontext->__ns.__v[r]; uint32_t w32 = (uint32_t)q; memcpy(&scan_hits[i].v[r], &w32, 4); }
@@ -225,11 +263,39 @@ static void scan_record(ucontext_t *u, uint64_t pc) {
                     uint64_t next = ((const uint64_t *)(uintptr_t)fp)[0], ret = ((const uint64_t *)(uintptr_t)fp)[1];
                     scan_hits[i].chain[c] = ret; if (next <= fp) fp = 0; else fp = next;
                 }
+                scan_hits[i].mem_n = 0;
+                const int dr = atomic_load(&scan_dump_reg);
+                if (dr >= 0) {   /* read through the kernel: an unmapped address fails instead of faulting in the handler */
+                    const uint64_t r = dr == 29 ? u->uc_mcontext->__ss.__fp : dr == 30 ? u->uc_mcontext->__ss.__lr :
+                                       dr == 31 ? u->uc_mcontext->__ss.__sp : u->uc_mcontext->__ss.__x[dr];
+                    mach_vm_size_t got = 0; scan_hits[i].mem_at = r + (uint64_t)scan_dump_off;
+                    if (mach_vm_read_overwrite(mach_task_self(), scan_hits[i].mem_at, scan_dump_n * 8,
+                                               (mach_vm_address_t)(uintptr_t)scan_hits[i].mem, &got) == KERN_SUCCESS)
+                        scan_hits[i].mem_n = (unsigned)(got / 8);
+                }
                 atomic_store(&scan_hits[i].filled, 2);
             }
             break;
         }
     }
+}
+static void scan_record(ucontext_t *u, uint64_t pc) { scan_record_key(u, pc, pc); }
+/* mscan bpif: does this run meet the condition (a register, or the word it points at plus the offset, equals the value) */
+static int scan_bp_match(ucontext_t *u) {
+    if (!atomic_load(&scan_bp_cond)) return 1;
+    uint64_t r = scan_bp_reg == 29 ? u->uc_mcontext->__ss.__fp : scan_bp_reg == 30 ? u->uc_mcontext->__ss.__lr
+                                                                : u->uc_mcontext->__ss.__x[scan_bp_reg];
+    if (scan_bp_off < 0) return (uint32_t)r == scan_bp_val;
+    uint32_t w;
+    return scan_read(r + (uint64_t)scan_bp_off, &w, 4) && w == scan_bp_val;
+}
+/* mscan bpwatch: the word to watch, from this run (which met the condition); once (0: none, or armed already) */
+static uint64_t scan_bpw_target(ucontext_t *u) {
+    const int reg = scan_bpw_reg; if (reg < 0) return 0;
+    const uint64_t r = reg == 29 ? u->uc_mcontext->__ss.__fp : reg == 30 ? u->uc_mcontext->__ss.__lr : u->uc_mcontext->__ss.__x[reg];
+    uint64_t want = (r + (uint64_t)scan_bpw_off) & ~3ULL, z = 0;
+    if (!want || !atomic_compare_exchange_strong(&scan_watch_addr, &z, want)) return 0;
+    atomic_store(&scan_bpw_armed, want); return want;
 }
 int runtime_mem_scan_trap(void *context) {   /* loader.c crash(): 1 when this SIGTRAP was the scan watchpoint */
     ucontext_t *u = context; uint64_t w = atomic_load(&scan_watch_addr);
@@ -239,11 +305,14 @@ int runtime_mem_scan_trap(void *context) {   /* loader.c crash(): 1 when this SI
     (void)far;
     if (ec == 0x30 || ec == 0x31) {
         uint64_t bp = atomic_load(&scan_bp_addr), pc0 = u->uc_mcontext->__ss.__pc;
-        if (bp && pc0 == bp) {   /* the code breakpoint: record it like a watch hit, step over it with slot 1 */
-            scan_record(u, pc0);
+        if (bp && pc0 == bp) {   /* the code breakpoint: a slot per return address (bpif: the runs meeting the condition) */
+            uint64_t lr = u->uc_mcontext->__ss.__lr, arm = 0;
+            if (scan_bp_match(u)) { scan_record_key(u, pc0, (pc0 ^ (lr * 0x9e3779b97f4a7c15ULL)) | 1); arm = scan_bpw_target(u); }
             thread_act_t self = mach_thread_self(); arm_debug_state64_t d; mach_msg_type_number_t c = ARM_DEBUG_STATE64_COUNT;
             if (thread_get_state(self, ARM_DEBUG_STATE64, (thread_state_t)&d, &c) == KERN_SUCCESS) {
                 d.__bcr[2] = 0; d.__bvr[1] = (pc0 + 4) & ~3ULL; d.__bcr[1] = (0xfu << 5) | (2u << 1) | 1u;
+                /* bpwatch: this thread watches from its next instruction on, the others from the next re-arm (10 ms) */
+                if (arm) { d.__wvr[1] = arm & ~7ULL; d.__wcr[1] = (0xfULL << ((arm & 7) + 5)) | (2u << 3) | (2u << 1) | 1u; }
                 thread_set_state(self, ARM_DEBUG_STATE64, (thread_state_t)&d, ARM_DEBUG_STATE64_COUNT);
             }
             mach_port_deallocate(mach_task_self(), self); return 1;
@@ -267,6 +336,8 @@ static void scan_where(char *s, size_t n, uint64_t a) {   /* the closest module 
 }
 static void scan_report(void) {
     unsigned total = 0, sites = 0;
+    const uint64_t armed = atomic_load(&scan_bpw_armed);
+    if (armed) scan_out("bpwatch: its breakpoint armed the watch on %#llx (writes)", (unsigned long long)armed);
     for (unsigned i = 0; i < SCAN_SLOTS; i++) {
         uint64_t pc = atomic_load(&scan_hits[i].pc); if (!pc) continue;
         char p[64], l[64]; scan_where(p, sizeof p, pc); scan_where(l, sizeof l, atomic_load(&scan_hits[i].lr));
@@ -283,6 +354,12 @@ static void scan_report(void) {
             o = 0;
             for (int r = 0; r < 16; r++) o += snprintf(line + o, sizeof line - o, "%ss%d=%g", r ? " " : "", r, scan_hits[i].v[r]);
             scan_out("    %s", line);
+            for (unsigned w = 0; w < scan_hits[i].mem_n; w += 8) {
+                o = 0;
+                for (unsigned k = w; k < w + 8 && k < scan_hits[i].mem_n; k++)
+                    o += snprintf(line + o, sizeof line - o, " %llx", (unsigned long long)scan_hits[i].mem[k]);
+                scan_out("    mem %#llx +%#x:%s", (unsigned long long)scan_hits[i].mem_at, w * 8, line);
+            }
         }
     }
     scan_out("done: %u hits at %u instructions", total, sites);
@@ -292,8 +369,45 @@ static void *scan_watch_run(void *arg) {   /* re-arms the watch on every guest t
     const double secs = *(const double *)arg; const uint64_t addr = atomic_load(&scan_watch_addr);
     for (double t = 0; t < secs; t += 0.01) { scan_watch_all(addr); usleep(10000); }
     scan_watch_all(0); atomic_store(&scan_watch_addr, 0); usleep(20000);
-    scan_report();
+    scan_report(); atomic_store(&scan_busy, 0);
     return NULL;
+}
+/* mscan bp / bpif run on their own thread too (2026-12-12): the moment to catch, Pokopia entering a save, is reached by
+   keys sent through this same command channel. */
+/* A breakpoint command read before the loader has mapped main waits for it, up to 10 s: a probe writes it into the
+   command file before the game starts, to catch boot code (2026-12-13: Pokopia with a bigger GPU buffer heap returns
+   from its run function 1.2 s in, before a command sent once the base is known arrives). */
+static uint8_t *scan_main_base(void) {
+    uint8_t *m = runtime_module_base("main");
+    for (int i = 0; !m && i < 1000; i++) { usleep(10000); m = runtime_module_base("main"); }
+    return m;
+}
+static void *scan_bp_run(void *arg) {
+    const double secs = *(const double *)arg;
+    for (double t = 0; t < secs; t += 0.01) {   /* addr 1: no watch (wcr off below); bpwatch: the word its breakpoint armed */
+        const uint64_t w = atomic_load(&scan_watch_addr); scan_watch_all(w ? w : 1); usleep(10000);
+    }
+    atomic_store(&scan_bp_addr, 0); atomic_store(&scan_watch_addr, 0); scan_watch_all(0); usleep(20000);
+    scan_report(); atomic_store(&scan_bp_cond, 0); scan_bpw_reg = -1; atomic_store(&scan_busy, 0);
+    return NULL;
+}
+/* loader.c crash(): a fatal signal while a watch or breakpoint is armed writes the hits so far, since the game can go down
+   before the time is up (2026-12-12: Pokopia's render-target stack ran empty right after the size grew). */
+void runtime_mem_scan_crash(void) {
+    if (!atomic_load(&scan_busy)) return;
+    scan_out("fatal signal while armed: the hits so far");
+    scan_report();
+}
+/* An exit() while armed writes them too: a game that shuts itself down ends through exit() with no signal (2026-12-13:
+   Pokopia booted at 3840x2160 returns from its run function 2 s in and the breakpoint's hits were never written). */
+static void scan_exit_report(void) {
+    if (!atomic_load(&scan_busy)) return;
+    scan_out("exit() while armed: the hits so far");
+    scan_report();
+}
+static void scan_hook_exit(void) {
+    static atomic_flag hooked = ATOMIC_FLAG_INIT;
+    if (!atomic_flag_test_and_set(&hooked)) atexit(scan_exit_report);
 }
 static void scan_watch(uint64_t addr, double secs, int rw) {
     if (addr & 3) { scan_out("watch: the address must be a multiple of 4"); return; }
@@ -303,14 +417,15 @@ static void scan_watch(uint64_t addr, double secs, int rw) {
            (2026-10-27: the game closed); watch the heap copy instead */
         scan_out("watch: %#llx is on a guest thread's stack; not watched", (unsigned long long)addr); return;
     }
-    for (unsigned i = 0; i < SCAN_SLOTS; i++) { atomic_store(&scan_hits[i].pc, 0); atomic_store(&scan_hits[i].n, 0); atomic_store(&scan_hits[i].filled, 0); }
+    scan_clear(); atomic_store(&scan_bp_cond, 0);
     scan_watch_rw = rw; atomic_store(&scan_stepping, 1); atomic_store(&scan_watch_addr, addr);
     scan_out("watch: %#llx for %.0f s (%s); the command channel stays open, the hits follow at the end", (unsigned long long)addr, secs, rw ? "reads and writes" : "writes");
     /* The watch runs on its own thread (2026-11-03, #1266): it lasts seconds to minutes, and the keys a script sends to
        drive the game to the watched moment come through this same command channel. */
     static double watch_secs; watch_secs = secs;
+    scan_hook_exit(); atomic_store(&scan_busy, 1);
     pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&t, &at, scan_watch_run, &watch_secs)) { scan_out("watch: no thread"); atomic_store(&scan_watch_addr, 0); }
+    if (pthread_create(&t, &at, scan_watch_run, &watch_secs)) { scan_out("watch: no thread"); atomic_store(&scan_watch_addr, 0); atomic_store(&scan_busy, 0); }
     pthread_attr_destroy(&at);
 }
 /* mscan find: every place a byte string sits in the game's touched memory (2026-12-05: are the environment palettes
@@ -397,18 +512,61 @@ int runtime_mem_scan_command(const char *line) {   /* runtime/input.c: the text 
     } else if (!strcmp(cmd, "watch")) {
         char mode[8] = {0};
         if (sscanf(arg, "%llx %lf %7s", &a, &secs, mode) < 2 || secs <= 0 || secs > 120) scan_out("error: mscan watch <hex address> <seconds 1-120> [rw]");
+        else if (atomic_load(&scan_busy)) scan_out("watch: a watch or breakpoint is still running; not armed");
         else scan_watch(a, secs, !strcmp(mode, "rw"));
-    } else if (!strcmp(cmd, "bp")) {   /* "bp <hex main offset> <seconds>": count executions of one instruction, with registers */
-        uint8_t *m = runtime_module_base("main");
-        if (!m || sscanf(arg, "%llx %lf", &a, &secs) != 2 || secs <= 0 || secs > 120) scan_out("error: mscan bp <hex main offset> <seconds>");
+    } else if (!strcmp(cmd, "bp") || !strcmp(cmd, "bpif") || !strcmp(cmd, "bpwatch")) {
+        /* "bp <hex main offset> <seconds>": count executions of one instruction, with registers;
+           "bpif <hex main offset> <seconds> <register> <hex offset | -> <value>": only the runs meeting the condition;
+           "bpwatch ... <value> <register> <hex offset>": as bpif, and the first run meeting the condition arms the watch
+           (writes) on that register + offset on its own thread at once and on every guest thread until the time is up:
+           a local of that frame, even on a guest stack (2026-12-13: who sets the failed mark of a Pokopia render graph
+           node built at 3840x2160, 0x9fc100's [x29+0x1c]) */
+        uint8_t *m = scan_main_base(); int reg = -1, wreg = -1; char off[24] = {0}, val[24] = {0}, woff[24] = {0};
+        const int cond = cmd[2] != 0, then_watch = cmd[2] == 'w';
+        int ok = m && sscanf(arg, "%llx %lf %d %23s %23s %d %23s", &a, &secs, &reg, off, val, &wreg, woff) >= 2 && secs > 0 && secs <= 120;
+        if (ok && cond) ok = reg >= 0 && reg <= 30 && off[0] && val[0];
+        if (ok && then_watch) ok = wreg >= 0 && wreg <= 30 && woff[0];
+        if (!ok) scan_out(then_watch ? "error: mscan bpwatch <hex main offset> <seconds 1-120> <register 0-30> <hex offset | -> <value> <register 0-30> <hex offset>"
+                          : cond ? "error: mscan bpif <hex main offset> <seconds 1-120> <register 0-30> <hex offset | -> <value>"
+                                 : "error: mscan bp <hex main offset> <seconds>");
+        else if (atomic_load(&scan_busy)) scan_out("%s: a watch or breakpoint is still running; not armed", cmd);
         else {
-            for (unsigned i = 0; i < SCAN_SLOTS; i++) { atomic_store(&scan_hits[i].pc, 0); atomic_store(&scan_hits[i].n, 0); atomic_store(&scan_hits[i].filled, 0); }
+            scan_clear();
+            if (cond) {
+                scan_bp_reg = reg; scan_bp_off = strcmp(off, "-") ? (long long)strtoull(off, NULL, 16) : -1;
+                scan_bp_val = (uint32_t)strtoul(val, NULL, 0);
+            }
+            scan_watch_rw = 0; atomic_store(&scan_watch_addr, 0); atomic_store(&scan_bpw_armed, 0);
+            scan_bpw_off = then_watch ? (long long)strtoull(woff, NULL, 16) : 0; scan_bpw_reg = then_watch ? wreg : -1;
+            atomic_store(&scan_bp_cond, cond);
             atomic_store(&scan_stepping, 1); atomic_store(&scan_bp_addr, (uintptr_t)m + a);
-            scan_out("bp: main+%#llx for %.1f s", a, secs);
-            uint64_t none = 0;
-            for (double t = 0; t < secs; t += 0.01) { scan_watch_all(1); usleep(10000); }   /* addr 1: no watch (wcr off below) */
-            atomic_store(&scan_bp_addr, 0); scan_watch_all(0); (void)none; usleep(20000);
-            scan_report();
+            if (!cond) scan_out("bp: main+%#llx for %.1f s; the command channel stays open, the hits follow at the end", a, secs);
+            else if (then_watch) scan_out("bpwatch: main+%#llx for %.1f s where x%d%s = %u, then the word at x%d + %#llx", a, secs, reg,
+                                          scan_bp_off < 0 ? "" : " (+offset)", scan_bp_val, wreg, (unsigned long long)scan_bpw_off);
+            else if (scan_bp_off < 0) scan_out("bpif: main+%#llx for %.1f s where x%d = %u", a, secs, reg, scan_bp_val);
+            else scan_out("bpif: main+%#llx for %.1f s where [x%d + %#llx] = %u", a, secs, reg, (unsigned long long)scan_bp_off, scan_bp_val);
+            static double bp_secs; bp_secs = secs;
+            scan_hook_exit(); atomic_store(&scan_busy, 1);
+            pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+            if (pthread_create(&t, &at, scan_bp_run, &bp_secs)) {
+                scan_out("bp: no thread"); atomic_store(&scan_bp_addr, 0); atomic_store(&scan_bp_cond, 0); atomic_store(&scan_busy, 0);
+            }
+            pthread_attr_destroy(&at);
+        }
+    } else if (!strcmp(cmd, "bpdump")) {
+        int reg = -1; unsigned long long off = 0; unsigned words = 0;
+        if (!strcmp(arg, "off")) { atomic_store(&scan_dump_reg, -1); scan_out("bpdump: off"); }
+        else if (sscanf(arg, "%d %llx %u", &reg, &off, &words) != 3 || reg < 0 || reg > 31 || !words || words > SCAN_DUMP)
+            scan_out("error: mscan bpdump <reg 0-31> <hex offset> <words 1-%d> | off", SCAN_DUMP);
+        else {
+            atomic_store(&scan_dump_reg, -1); scan_dump_off = (long long)off; scan_dump_n = words; atomic_store(&scan_dump_reg, reg);
+            scan_out("bpdump: each kept run reads %u words at x%d + %#llx", words, reg, off);
+        }
+    } else if (!strcmp(cmd, "keep")) {
+        if (strcmp(arg, "first") && strcmp(arg, "last")) scan_out("error: mscan keep first | last");
+        else {
+            atomic_store(&scan_keep_last, !strcmp(arg, "last"));
+            scan_out("keep: each slot keeps its %s run's registers", atomic_load(&scan_keep_last) ? "latest" : "first");
         }
     } else if (!strcmp(cmd, "code")) {
         uint8_t *m = runtime_module_base("main");
@@ -429,7 +587,7 @@ int runtime_mem_scan_command(const char *line) {   /* runtime/input.c: the text 
     } else if (!strcmp(cmd, "find")) scan_find(arg);
     else if (!strcmp(cmd, "dump")) scan_dump(arg);
     else if (!strcmp(cmd, "base")) scan_base();
-    else scan_out("error: unknown mscan command '%s' (new, changed, unchanged, inc, dec, show, watch, code, poke, find, dump, base)", cmd);
+    else scan_out("error: unknown mscan command '%s' (new, changed, unchanged, inc, dec, show, watch, bp, bpif, bpwatch, keep, bpdump, code, poke, find, dump, base)", cmd);
     pthread_mutex_unlock(&scan_lock);
     return 1;
 }

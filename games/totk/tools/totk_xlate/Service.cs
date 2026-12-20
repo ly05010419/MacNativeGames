@@ -516,6 +516,7 @@ static partial class ShaderService
         }
         HashSet<long> depthSlots = DepthSlots(tex);
         var compareSlots = CompareSlots(src);   // before the depth rewrite: it drops spvDepthCast, not the compare
+        if (stage == "cs") src = TensorMsl.Rewrite(src);   // HMMA.16816 on the matrix unit (TensorMsl.cs)
         src = PostProcess(src, depthSlots);
         if (depthSlots.Count > 0 || src != File.ReadAllText(msl))
             File.WriteAllText(msl, src);

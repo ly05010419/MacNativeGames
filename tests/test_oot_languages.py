@@ -19,6 +19,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from game_build import game_define  # noqa: E402  a file as a game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
 GAME = ROOT / 'games/oot'
@@ -60,7 +63,7 @@ def run_game_language(locales):
         calls = ''.join('{const char *c=game_language("%s","%s","%s",1);printf("%%s %%d\\n",c,game_language_region_code(c));}'
                         % split(locale) for locale in locales)
         src.write_text(f'#include <stdio.h>\n#include "{GAME / "runtime/game_language.h"}"\nint main(void){{{calls}return 0;}}\n')
-        subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(Path(d, 'lang'))], check=True)
+        subprocess.run(['cc', *game_define('oot'), '-std=c11', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(Path(d, 'lang'))], check=True)
         out = subprocess.run([str(Path(d, 'lang'))], capture_output=True, text=True, check=True).stdout.splitlines()
     finally:
         shutil.rmtree(d, True)
