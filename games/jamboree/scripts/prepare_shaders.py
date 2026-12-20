@@ -3,14 +3,18 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shlex
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 from inputs import GAME, check
 from shader_inventory import STAGES, inventory
+import vertex_compaction
 
 LIST = GAME / 'assets/shader_list.tsv'
 CHAIN = re.search(r'#define DMSH_CHAIN "([^"]+)"',
@@ -98,12 +102,13 @@ def request(name, shader, answers, path):
     return job
 
 
-def translate(batch, programs, root, tools):
+def translate(batch, programs, root, tools, *, compaction=False):
     """One process per worker. All variants of a key stay on the same worker."""
     translator, cross = tools
     command = [translator, '--service', '--spirv-cross', cross, '--out', root, '--chain', CHAIN]
     rows = []
-    with subprocess.Popen(command, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+    env = dict(os.environ, TOTK_XLATE_SPIRV_CROSS='process') if compaction else None
+    with subprocess.Popen(command, text=True, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         for key, group in batch:
             shader = programs[key]
             stage = shader[0]
@@ -113,13 +118,20 @@ def translate(batch, programs, root, tools):
                 job = request(name, shader, answers, code)
                 proc.stdin.write(compact(job) + '\n')
                 proc.stdin.flush()
-                response = proc.stdout.readline()
-                check(response and json.loads(response).get('ok'), f'translation failed for {name}')
+                response = json.loads(proc.stdout.readline() or '{}')
+                if not response.get('ok'):
+                    reason = response.get('error', 'service stopped')
+                    raise ValueError(f'translation failed for {name}: {reason}')
                 code.unlink()
                 stem = name + '_b'
                 data = json.loads((root / (stem + '.json')).read_text())
                 check(data['chain'] == CHAIN and data['route'] == 'B' and data['stage'] == stage
                       and data['key'] == stem, 'shader identity mismatch')
+                if compaction:
+                    # No attributes, textures or images. This entry must serve every live binding.
+                    check(stage == 'vs' and data['deps'] == answers_for({}) and not data['drv_unfillable']
+                          and not data['vertex_inputs'] and data['msl_entry_kind'] == 'vertex',
+                          'unexpected vertex compaction bindings')
                 check((root / (stem + '.metal')).stat().st_size > 64, 'empty Metal source')
                 entries.append(dict(variant=name, deps=data['deps'], depth_minus_w=False))
                 rows.append(('S', stem, str(STAGES[stage])))
@@ -127,6 +139,25 @@ def translate(batch, programs, root, tools):
         proc.stdin.close()
         check(proc.wait() == 0, 'shader service exited with an error')
     return rows
+
+
+def prepare_compaction(jobs, programs, root, tools):
+    """Run the three allocation passes through the translator's external SPIRV-Cross interface."""
+    batch = []
+    empty = answers_for({})
+    for key in vertex_compaction.PASSES:
+        check(key in jobs and programs[key][0] == 'vs', 'missing vertex compaction pass')
+        group = jobs[key]
+        check(group == {variant(key, empty): empty}, 'expected one unbound compaction variant')
+        batch.append((key, group))
+    translator, cross = tools
+    # The native service supports an external SPIRV-Cross program. Keep this helper out of the app.
+    with TemporaryDirectory(dir=root.parent) as tmp:
+        helper = Path(tmp) / 'cross'
+        args = [sys.executable, vertex_compaction.__file__, str(cross)]
+        helper.write_text('#!/bin/sh\nexec ' + shlex.join(args) + ' "$@"\n')
+        helper.chmod(0o700)
+        return translate(batch, programs, root, (translator, helper), compaction=True)
 
 
 def prepare(work, workers):
@@ -140,10 +171,13 @@ def prepare(work, workers):
     check(not output.exists(), 'use a fresh build folder for a new seed')
     with TemporaryDirectory(dir=build) as tmp:
         root = Path(tmp)
-        batches = [list(jobs.items())[i::workers] for i in range(workers)]
+        rows = prepare_compaction(jobs, programs, root, tools)
+        ordinary = [(k, v) for k, v in jobs.items() if k not in vertex_compaction.PASSES]
+        batches = [ordinary[i::workers] for i in range(workers)]
         with ThreadPoolExecutor(workers) as pool:
-            tasks = [pool.submit(translate, batch, programs, root, tools) for batch in batches]
-            rows = sorted(row for task in tasks for row in task.result())
+            tasks = [pool.submit(translate, batch, programs, root, tools) for batch in batches if batch]
+            rows.extend(row for task in tasks for row in task.result())
+        rows.sort()
         for file in root.iterdir():
             if file.suffix in ('.spv', '.code') or file.name.endswith('.res.json'):
                 file.unlink()

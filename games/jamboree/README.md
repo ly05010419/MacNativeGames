@@ -9,7 +9,9 @@ app. There is no entry in the MNG Launcher catalogue. 中文说明见下方。
 
 On an Apple silicon Mac running macOS 27.3, the opening movie, character selection,
 plaza, balloon map, Minigame Bay, free play, practice, gameplay and results have
-been exercised with keyboard input. The in-game settings panel opens with **1**.
+been exercised with keyboard input. On Mega Wiggler's Tree Party, a solo player
+and three CPUs completed turn one, including the shop, a minigame and its results,
+and started turn two. The in-game settings panel opens with **1**.
 The shared host handles profiles, saves and backups. See [test notes](CHANGELOG.md)
 for the exact scope and remaining graphics warnings.
 
@@ -80,7 +82,7 @@ Do not replace the expected hashes to get past a failure.
   For a separate folder, run the executable directly with an absolute path, e.g.
   `JAMBOREE_DATA_DIR="$LOCAL/data" "$APP/Contents/MacOS/Jamboree"`.
   Saves are in `profile/save/`, backups in `backups/`, runtime logs in `last-run.log`.
-- The list contains 1,091 shader keys, 1,109 variants and 1,074 pipeline descriptors.
+- The list contains 1,514 shader keys, 1,536 variants and 1,464 pipeline descriptors.
   Only keys and bind states are tracked. The first launch can pause while Metal
   compiles. New scenes may still introduce variants, pipeline states and texture
   uploads. Replaying the entire game is unnecessary for the listed scenes.
@@ -94,6 +96,28 @@ Do not replace the expected hashes to get past a failure.
 
 The native tests require the macOS SDK. Two GPU probes need a Metal device.
 See [provenance and licenses](third_party/COPIES.md).
+
+## Optional board check after a private build
+
+Three vertex passes compact visible objects into per-bucket buffers. Metal vertex
+functions cannot use the subgroup operations emitted for these passes. The build
+validates the shader keys and SPIR-V digests and uses one reservation per surviving
+vertex. The shared translator still generates the bindings. The test below reads
+the three local translations and draws synthetic records. It checks bucket counts,
+record contents, duplicates, omissions and writes outside each allocated range.
+
+```sh
+SEED="$LOCAL/work/build/shader-seed"
+xcrun clang -std=gnu11 -O2 -fobjc-arc -Igames/jamboree/third_party/d2r_gfx/gfx/nvn \
+    games/jamboree/tests/compaction.m -framework Foundation -framework Metal \
+    -o "$LOCAL/compaction-test"
+"$LOCAL/compaction-test" "$SEED"/2b5485a2a7*_b.metal \
+    "$SEED"/32815c0491*_b.metal "$SEED"/f442a85d50*_b.metal
+```
+
+For a gameplay check, select Mario Party, CPU opponents and the first board.
+Disable motion minigames for keyboard play. Check arrival, roll the dice and
+follow one round through the minigame, rewards and return to the board.
 
 ## 中文说明
 
@@ -111,4 +135,5 @@ See [provenance and licenses](third_party/COPIES.md).
    MetalFX 边缘平滑。内部渲染分辨率由游戏决定。
 4. 无需先通关一次。构建时会按清单准备已知着色器，启动时预热管线。首次进入其他场景仍可能
    短暂停顿。可在数据目录的 last-run.log 里查看长帧、新建管线和贴图上传耗时。
-   实测范围与未验证功能见 [CHANGELOG.md](CHANGELOG.md)。
+5. 已完成首张棋盘的第一回合并进入第二回合。键盘游玩可选 CPU 对手，在玩法设置中关闭体感小游戏。
+   构建后可按上方 **Optional board check** 检查顶点写入。详见 [实测记录](CHANGELOG.md)。

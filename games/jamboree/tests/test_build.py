@@ -16,6 +16,7 @@ import inputs
 import prepare_shaders as seed
 import rewrite_nros
 import shader_inventory as shaders
+import vertex_compaction as compaction
 
 
 class Workspace(unittest.TestCase):
@@ -190,6 +191,66 @@ class Shaders(unittest.TestCase):
         self.assertTrue(jobs and all(jobs.values()))
         self.assertEqual(set(k for k, _ in pipelines), {'R', 'C'})
         self.assertEqual(len(pipelines), len(set(pipelines)))
+
+    def test_vertex_allocations_are_present_and_binding_independent(self):
+        jobs, _ = seed.read_list()
+        self.assertEqual(len(compaction.PASSES), 3)
+        answers = seed.answers_for({})
+        for key, digest in compaction.PASSES.items():
+            self.assertRegex(digest, '^[0-9a-f]{64}$')
+            self.assertEqual(jobs[key], {seed.variant(key, answers): answers})
+        key = next(iter(compaction.PASSES))
+        with self.assertRaisesRegex(ValueError, 'missing vertex'):
+            seed.prepare_compaction({}, {}, None, None)
+        with self.assertRaisesRegex(ValueError, 'unbound'):
+            seed.prepare_compaction({key: {}}, {key: ('vs',)}, None, None)
+
+    def test_vertex_compaction_checks_both_fingerprints(self):
+        key = next(iter(compaction.PASSES))
+        with self.assertRaisesRegex(ValueError, 'unexpected vertex'):
+            compaction.lower(key, b'changed')
+        with self.assertRaisesRegex(ValueError, 'unexpected vertex'):
+            compaction.lower('a' * 64, b'unknown')
+        with self.assertRaisesRegex(ValueError, 'invalid SPIR-V'):
+            list(compaction.instructions([0] * 6))
+        with self.assertRaisesRegex(ValueError, 'invalid SPIR-V'):
+            list(compaction.instructions([0] * 5 + [5 << 16]))
+
+    def test_single_lane_allocator_keeps_the_atomic_and_its_result(self):
+        # A synthetic instruction stream exercises the transformation without a game image.
+        words = [0x07230203, 0x10300, 0, 50, 0]
+
+        def emit(op, *args):
+            words.append((len(args) + 1) << 16 | op)
+            words.extend(args)
+
+        emit(15, 0, 17, 0)
+        emit(71, 10, 11, 41)
+        emit(71, 11, 11, 4420)
+        emit(21, 1, 32, 0)
+        emit(41, 2, 3)
+        emit(54, 16, 17, 0, 18)
+        emit(61, 1, 20, 10)
+        emit(65, 4, 21, 11, 5)
+        emit(61, 1, 22, 21)
+        emit(61, 1, 23, 10)
+        emit(339, 6, 24, 7, 3)
+        emit(334, 2, 25, 7, 26)
+        emit(234, 1, 27, 28, 7, 8, 29)
+        emit(345, 1, 30, 7, 27, 20)
+        emit(62, 31, 30)
+        data = struct.pack(f'<{len(words)}I', *words)
+        with patch.dict(compaction.PASSES, {'test': sha256(data).hexdigest()}, clear=True):
+            result = compaction.lower('test', data)
+        raw = struct.unpack(f'<{len(result) // 4}I', result)
+        self.assertEqual(raw[3], 53)
+        ops = list(compaction.instructions(raw))
+        self.assertIn((44, (6, 52, 51, 50, 50, 50)), ops)
+        self.assertEqual([a for op, a in ops if op == 83],
+                         [(1, 20, 50), (1, 22, 50), (1, 23, 50), (6, 24, 52), (2, 25, 26), (1, 30, 27)])
+        self.assertFalse(any(op in (334, 339, 345) for op, _ in ops))
+        self.assertIn((234, (1, 27, 28, 7, 8, 29)), ops)
+        self.assertEqual(ops[-1], (62, (31, 30)))
 
     def test_pipeline_key_has_no_pointers_or_unknown_variants(self):
         key = 'a' * 64

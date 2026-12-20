@@ -61,6 +61,32 @@ character previews twice, starting each run with an empty translation cache.
 The previous list needed eight live translations. The expanded list needed none.
 Two character slots were locked in this save.
 
+### First board and vertex allocation
+
+- Entering Mega Wiggler's Tree Party used to exit when SPIRV-Cross encountered
+  subgroup operations in a vertex function. Testing one default binding per key
+  locally found the same failure in three of 8,140 vertex shaders. All 17,501
+  fragment and 35 compute shaders translated with those test bindings. This
+  survey checks translation only. It does not cover every binding or Metal draw.
+- Each affected pass reserves a block with an atomic and assigns a slot to every
+  surviving vertex. With a subgroup size of one, the same atomic returns the
+  destination slot directly. This can issue more atomics and change reservation
+  order within a bucket. All three inputs are checked against both the game key
+  and the pinned translator's SPIR-V digest. The service runs SPIRV-Cross in a
+  separate process just for these inputs during the build. The resulting variants
+  have no binding dependencies. No extra tool runs in the app.
+- The Metal probe checked 63 draws across the three programs, including mixed
+  buckets, rejected vertices, nonzero counter bases and sizes around 32 vertices.
+  A local negative control doubling the increment failed the counter check.
+- Using a keyboard-only test build with three CPU opponents and motion minigames
+  off, the first turn reached a shop, a four-player minigame, rewards and turn two.
+  The first successful visit still had a 5,471.5 ms frame with 4,590.1 ms spent
+  creating 83 pipelines and 106 libraries. With the board entries added, a separate
+  visit had a 110.9 ms frame with no pipeline or library creation. Both uploaded
+  148 new textures. Opponents and system caches can differ. The list also includes
+  the subsequent minigame and return trip. Together the board update adds 427
+  variants, 387 render pipelines and three compute pipelines. Warm-up takes longer.
+
 ### Limitations and next tests
 
 - Only the stated game version and a standalone Mac app have been tested.
@@ -79,4 +105,5 @@ Two character slots were locked in this save.
 修正了角色变形时的多边形拉伸、进港时管线预测越界和小游戏混响参数导致的退出。
 中文开场、选角、广场、热气球、小游戏港、练习与结算已实测，设置面板可以保存和恢复画面选项。
 在同一份存档中轮流预览 20 个已解锁角色，清空翻译缓存后，现场翻译从 8 个减至 0 个。
-尚未覆盖完整棋盘、全部小游戏、多人和实体手柄，也未验证 iOS。部分 Metal 功能仍有差异。
+修复进入首张棋盘时顶点着色器翻译失败导致的退出，已验证掷骰、购物、小游戏结算和返回第二回合。
+尚未完成整局棋盘或全部小游戏。多人、实体手柄操作与 iOS 未充分验证。部分 Metal 功能仍有差异。
