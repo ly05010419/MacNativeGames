@@ -11,7 +11,7 @@ import subprocess
 from build_proof_tools import build as build_proof_tools, TOOLS as PROOF_TOOLS, HEADERS as PROOF_HEADERS
 from shader_pins import SPIRV_CROSS, SPIRV_CROSS_SOURCES, SPIRV_CROSS_FLAGS
 
-GAME = Path(__file__).resolve().parents[1]
+GAME = Path(os.environ['MNG_TRANSLATOR_GAME']).resolve() if os.environ.get('MNG_TRANSLATOR_GAME') else Path(__file__).resolve().parents[1]   # games/cp77 builds its own translator with this script
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)

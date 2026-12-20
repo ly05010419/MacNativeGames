@@ -7,7 +7,7 @@ This title owns its complete shader toolchain: `tools/totk_xlate`, patches `0001
 Rebuild using an external workspace and an installed .NET 10 SDK:
 
 ```sh
-games/oot/tools/totk_xlate/publish_native.sh /external/oot-shader-build /path/to/dotnet
+games/cp77/tools/totk_xlate/publish_native.sh /external/oot-shader-build /path/to/dotnet
 ```
 
 The builder records source fingerprints, the pinned SPIRV-Cross commit and the output SHA-256. `totk_xlate.sha256` is checked before App packaging. NativeAOT output hashes can differ between build locations; compare translated MSL, SPIR-V and reflection for identical requests before replacing a build intended to be equivalent.
