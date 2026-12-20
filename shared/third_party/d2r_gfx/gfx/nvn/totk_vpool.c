@@ -157,8 +157,10 @@ static uint64_t round_up(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1)
    (totk_vpool_sync, called at queue submit/flush). The mirrored pools are GPU_NO_ACCESS on this game, so the GPU never
    writes the game's view and no write-back is needed; the game reads GPU results through the virtual pool itself.
    nxnative's general two-tier version is vshadow_map (dm/gfx/nvn/hle_nvn.c, MIT). */
+#ifdef GAME_CP77
 typedef struct { pool_t *p; uint64_t stamp; } pmirror;
 static pmirror g_pm[16]; static int g_npm; static _Atomic int g_pm_used;
+#endif
 static struct { const pool_t *v; void *vmem; int n; totk_mapping_request r[16]; } g_vpool_keep[8];
 typedef struct { uintptr_t va, cpu; uint64_t size; uint32_t pflags; } vmap_ent;
 enum { VMAP_MAX = 65536 };
@@ -248,17 +250,16 @@ static void vmap_note(uintptr_t va, uint64_t size, uintptr_t cpu, uint32_t pflag
         if (!once++) LOG("【红】vpool: g_vmap full (%d entries); dirty propagation and backing queries incomplete", VMAP_MAX);
     }
 }
+#ifdef GAME_CP77
 static void mirror_copy_run(void *ctx, uintptr_t lo, uintptr_t hi) {
     pool_t *p = ctx;
     uintptr_t base = (uintptr_t)p->game_mem, end = base + (uintptr_t)p->size;
     if (lo < base) lo = base;
     if (hi > end) hi = end;
     if (hi <= lo) return;
-    uintptr_t mlo = (uintptr_t)p->host + (lo - base), len = hi - lo;
+    uintptr_t mlo = (uintptr_t)p->host + (lo - base), len = hi - lo, mhi = mlo + len;
     nvn_dirty_protect((const void *)lo, len);   /* arm BEFORE copy: our read still succeeds on PROT_READ, and any concurrent game write faults and is re-copied next submit */
     memcpy((void *)mlo, (const void *)lo, len);
-#ifdef GAME_CP77
-    uintptr_t mhi = mlo + len;
     for (int j = 0; j < g_nvmap; j++) {
         const vmap_ent *e = &g_vmap[j];
         if (!e->cpu) continue;
@@ -266,7 +267,6 @@ static void mirror_copy_run(void *ctx, uintptr_t lo, uintptr_t hi) {
         uintptr_t olo = mlo > elo ? mlo : elo, ohi = mhi < ehi ? mhi : ehi;
         if (olo < ohi) nvn_dirty_mark((const void *)(e->va + (olo - elo)), (size_t)(ohi - olo));
     }
-#endif
     { static _Atomic uint64_t bytes; uint64_t b = atomic_fetch_add(&bytes, len);
       if (!(b >> 27)) return; if (b & (0x4000000ull - 1)) return;   /* every 64 MiB, once */
       LOG("[vpool] mirror sync: %llu MiB copied so far (pool %p)", (unsigned long long)(b >> 20), (const void *)p->game_mem); }
@@ -277,22 +277,19 @@ void totk_vpool_sync(void) {
     for (int i = 0; i < g_npm; i++) {
         pmirror *m = &g_pm[i];
         /* Capture stamp BEFORE scanning so any concurrent guest write faulting after nvn_dirty_protect
-           in mirror_copy_run gets gen > next_stamp. Using nvn_dirty_sync_begin on CP77 also ensures
+           in mirror_copy_run gets gen > next_stamp. Using nvn_dirty_sync_begin also ensures
            no concurrent unprotect_page on another thread has claimed g <= next_stamp without yet
            publishing r->gen[p] (closing the multi-thread g_now gap). */
-#ifdef GAME_CP77
         int can_advance = 0;
         uint64_t next_stamp = nvn_dirty_sync_begin(&can_advance);
         nvn_dirty_runs_since(m->p->game_mem, m->p->size, m->stamp, mirror_copy_run, m->p);
         if (can_advance && next_stamp > m->stamp) m->stamp = next_stamp;
-#else
-        uint64_t next_stamp = nvn_dirty_now();
-        nvn_dirty_runs_since(m->p->game_mem, m->p->size, m->stamp, mirror_copy_run, m->p);
-        if (next_stamp > m->stamp) m->stamp = next_stamp - 1;
-#endif
     }
     pthread_mutex_unlock(&g_map_mu);
 }
+#else
+void totk_vpool_sync(void) {}
+#endif
 
 static uint8_t *vm_fresh(uint64_t span) {
     mach_vm_address_t a = 0;
@@ -392,18 +389,24 @@ int totk_vpool_fini(pool_t *o) {
 #if defined(GAME_KIRBY)
 #else
     if (o->flags & F_VIRTUAL) vt_forget(o);
+#ifdef GAME_CP77
     int mirrored = 0;
+#endif
     pthread_mutex_lock(&g_map_mu);
     if ((o->flags & F_VIRTUAL) && o->mem && o->size) vmap_note((uintptr_t)o->mem, o->size, 0, 0);
     for (int k = 0; k < 8; k++) if (g_vpool_keep[k].v == o) g_vpool_keep[k].v = NULL;
+#ifdef GAME_CP77
     for (int i = 0; i < g_npm; i++) if (g_pm[i].p == o) {   /* a mirrored physical pool: drop its dirty-run tracking */
         g_pm[i] = g_pm[--g_npm];
         if (!g_npm) atomic_store_explicit(&g_pm_used, 0, memory_order_release);
         mirrored = 1;
         break;
     }
+#endif
     pthread_mutex_unlock(&g_map_mu);
+#ifdef GAME_CP77
     if (mirrored) nvn_dirty_remove_range(o->game_mem);
+#endif
 #endif
 #endif
 #endif
