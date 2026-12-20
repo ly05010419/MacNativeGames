@@ -7,6 +7,7 @@ extension SupportEntry {
         .init("fefw", "Fire Emblem: Fortune's Weave", "火焰纹章：万缕千丝", "1.1.1 (update 131072)", "1.1.1（更新 131072）", "Early", "早期"),
         .init("tk2", "The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition", "塞尔达传说 王国之泪 Nintendo Switch 2 Edition", "1.4.3", "1.4.3", "Early", "早期"),
         .init("bw2", "The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition", "塞尔达传说 旷野之息 Nintendo Switch 2 Edition", "1.9.0", "1.9.0", "Early", "早期"),
+        .init("cp77", "Cyberpunk 2077", "赛博朋克 2077", "update 262144", "更新 262144", "Early", "早期"),
         .init("totk", "The Legend of Zelda: Tears of the Kingdom", "塞尔达传说 王国之泪", "1.0.0, 1.2.1, 1.4.3", "1.0.0、1.2.1、1.4.3", "Supported", "正式支持"),
         .init("botw", "The Legend of Zelda: Breath of the Wild", "塞尔达传说 旷野之息", "1.6.0, 1.9.0", "1.6.0、1.9.0", "Supported", "正式支持"),
         .init("ssbu", "Super Smash Bros. Ultimate", "任天堂明星大乱斗 特别版", "13.0.2, 13.0.5", "13.0.2、13.0.5", "Community port", "社区移植"),
