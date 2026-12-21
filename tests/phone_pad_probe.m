@@ -23,6 +23,9 @@ void runtime_motion_mouse(int on) { (void)on; }
 void runtime_motion_feed_mouse(const double a[3], const double g[3], uint64_t n) { (void)a; (void)g; (void)n; }
 uint64_t runtime_keyboard_buttons(void) { return 0; }
 static NSArray *no_pads(id obj, SEL sel) { (void)obj; (void)sel; return @[]; }
+/* The server goes by the same clock. It moves only by the commands below, so a Mac that stalls ends no seat, and what
+   ends one is what the test did. */
+static double uptime(id obj, SEL sel) { (void)obj; (void)sel; return clockNow / 1e9; }
 
 static void check_input(void) {
     controller_map_default(controllerMap, controllerModes);
@@ -52,6 +55,7 @@ static void check_input(void) {
 int main(int argc, char **argv) { @autoreleasepool {
     (void)phone_install_menu;
     check_input();
+    class_replaceMethod(object_getClass(NSProcessInfo.processInfo), @selector(systemUptime), (IMP)uptime, "d@:");
     MNGPhoneServer *server = [MNGPhoneServer new];
     assert(!server.listener && ![server start:@"0.0.0.0" identity:nil]);
     __weak MNGPhoneServer *weakServer = server;
@@ -70,6 +74,7 @@ int main(int argc, char **argv) { @autoreleasepool {
             assert(c != 't' || identity);
             assert([server start:@"127.0.0.1" identity:identity]);
         } else if (c == 'v' || c == 'w' || c == 'z' || c == 'e') {
+            if (c == 'v' || c == 'w') clockNow += 65000000;   // the next burst follows the last by 64 ms
             if (c == 'v') runtime_rumble_set(0, .5f, 160, 0, 320);
             if (c == 'w') runtime_rumble_set(1, 0, 160, 1, 320);
             if (c == 'z') runtime_feedback_quiet();

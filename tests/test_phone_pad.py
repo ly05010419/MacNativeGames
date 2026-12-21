@@ -52,7 +52,7 @@ class PhonePad(unittest.TestCase):
     def stop(self):
         self.proc.stdin.close()
         try:
-            self.proc.wait(timeout=3)
+            self.proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
@@ -62,13 +62,25 @@ class PhonePad(unittest.TestCase):
     def command(self, c=b's'):
         self.proc.stdin.write(c)
         self.proc.stdin.flush()
-        self.assertTrue(select.select([self.proc.stdout], [], [], 5)[0])
+        self.assertTrue(select.select([self.proc.stdout], [], [], 60)[0])   # a certificate takes seconds on a slow Mac
         line = self.proc.stdout.readline().decode().strip()
         self.assertTrue(line)
         return line
 
+    def pass_time(self, times=1):
+        """251 ms on the server's clock, which stands still otherwise."""
+        for _ in range(times):
+            self.command(b'e')
+
+    def wait(self, command, start):
+        """The probe's answer, once it starts so. Its timer looks at the clock 20 times a second."""
+        deadline = time.monotonic() + 30
+        while not (answer := self.command(command)).startswith(start):
+            self.assertLess(time.monotonic(), deadline, f'{answer}, not {start}')
+            time.sleep(.03)
+
     def upgrade(self, token=None, origin=None, status=101, connection='keep-alive, Upgrade'):
-        sock = socket.create_connection((self.url.hostname, self.url.port), timeout=3)
+        sock = socket.create_connection((self.url.hostname, self.url.port), timeout=30)
         self.addCleanup(sock.close)
         if self.url.scheme == 'https':
             sock = self.context.wrap_socket(sock, server_hostname=self.url.hostname)
@@ -109,7 +121,7 @@ class PhonePad(unittest.TestCase):
 
     def test_page_and_pairing(self):
         self.assertEqual(self.command(b'i'), self.url.geturl())
-        conn = http.client.HTTPConnection(self.url.netloc, timeout=3)
+        conn = http.client.HTTPConnection(self.url.netloc, timeout=30)
         self.addCleanup(conn.close)
         conn.request('GET', '/')
         response = conn.getresponse()
@@ -137,10 +149,13 @@ class PhonePad(unittest.TestCase):
                 sock.sendall(b'\x82\x06' + bytes(6))  # missing client mask
             elif action == 'plaintext_motion':
                 sock.sendall(b'\x82\x8c' + bytes(16))  # motion requires WSS
-            deadline = time.monotonic() + 1.6
-            while self.command() != '0 0 0 0 0 0':
-                self.assertLess(time.monotonic(), deadline, action)
-                time.sleep(.03)
+            elif action == 'timeout':
+                self.pass_time(2)
+                time.sleep(.1)
+                self.assertEqual(self.command(), '1 513 0 32767 -32767 0')   # 0.5 s without a report is not the end
+                self.pass_time()
+            with self.subTest(action):
+                self.wait(b's', '0 0 0 0 0 0')
 
     def check_rumble(self, sock):
         # Run the game's real feedback code without attaching a controller.
@@ -167,7 +182,7 @@ class PhonePad(unittest.TestCase):
         root = cert.read_bytes()
         self.assertEqual((folder / 'server.p12').stat().st_mode & 0o777, 0o600)
         self.assertEqual(set(folder.iterdir()), {folder / 'server.p12', folder / 'Share'})
-        plain = socket.create_connection((self.url.hostname, self.url.port), timeout=3)
+        plain = socket.create_connection((self.url.hostname, self.url.port), timeout=30)
         with plain:
             plain.sendall(f'GET / HTTP/1.1\r\nHost: {self.url.netloc}\r\n\r\n'.encode())
             try:
@@ -175,12 +190,12 @@ class PhonePad(unittest.TestCase):
             except ConnectionResetError:
                 pass
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        conn = http.client.HTTPSConnection(self.url.netloc, timeout=3, context=self.context)
+        conn = http.client.HTTPSConnection(self.url.netloc, timeout=30, context=self.context)
         with self.assertRaises(ssl.SSLCertVerificationError):
             conn.connect()
         conn.close()
         self.context.load_verify_locations(cadata=root)
-        conn = http.client.HTTPSConnection(self.url.netloc, timeout=3, context=self.context)
+        conn = http.client.HTTPSConnection(self.url.netloc, timeout=30, context=self.context)
         self.addCleanup(conn.close)
         conn.request('GET', '/')
         response = conn.getresponse()
@@ -205,8 +220,8 @@ class PhonePad(unittest.TestCase):
         self.assertEqual(motion(sample), '1 1 0 0.5 -1 0.5 -1 0.25')
         self.assertTrue(motion(bytes(12)).startswith('0 1 '))
         self.assertTrue(motion(sample).startswith('1 2 '))
-        time.sleep(.28)
-        self.assertTrue(self.command(b'm').startswith('0 2 '))
+        self.pass_time()   # motion ends 0.2 s after its last report, the buttons later
+        self.wait(b'm', '0 2 ')
         self.assertTrue(self.command().startswith('1 513 '))
         self.assertTrue(motion(sample).startswith('1 3 '))
         self.url = urlsplit(self.command(b't'))
