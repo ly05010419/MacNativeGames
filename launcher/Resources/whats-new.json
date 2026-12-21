@@ -16,6 +16,14 @@
     {
       "zh": "模组与分辨率补丁冲突时，会提示重新应用模组",
       "en": "A clash between mods and the resolution overlay now tells you to apply the mods again"
+    },
+    {
+      "zh": "DualSense 手柄用蓝牙连接时也支持 HD 震动（塞尔达三款，需全屏）；王国之泪 1.4.3 可在设置里打开战斗震动",
+      "en": "HD rumble on a DualSense over Bluetooth too (the three Zelda games, in full screen); Tears of the Kingdom 1.4.3 can turn on rumble for fighting in its settings"
+    },
+    {
+      "zh": "修复窗口换到另一台显示器后帧率变低的问题（塞尔达三款、火焰纹章、方舟）",
+      "en": "Fixed the lower frame rate after moving the window to another display (the three Zelda games, Fire Emblem and ARK)"
     }
   ]
 }
