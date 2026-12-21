@@ -558,3 +558,4 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
 #undef runtime_svc
 #endif
 #include "mem_scan.h"   /* Mac diagnostics: mscan commands (memory scan, write watch) */
+#include "layouts_live.h"   /* the UI layouts of the other picture shape, in the running game */

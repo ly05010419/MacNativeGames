@@ -3,8 +3,12 @@
    the stubs run for real against a fake projection. */
 #include "../games/totk/runtime/aspect_math.h"
 #include "../games/totk/third_party/d2r_gfx/gfx/nvn/totk_ui_squeeze.h"
+#include "../games/totk/runtime/ui_layouts.h"
 #include <math.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
 #if defined(__aarch64__) && defined(__APPLE__)
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
@@ -50,6 +54,26 @@ static void factors(void) {
     CHECK(ux == 1 && uy == 1, "off");
     totk_ui_squeeze(16.0 / 9, &ux, &uy);
     CHECK(ux == 1 && uy == 1, "16:9");
+    /* the layouts a start loads, and the squeeze as each set sees the picture (ui_layouts.h) */
+    CHECK(ui_layout_for(1.6) == 1.6 && ui_layout_for(2560.0 / 1600) == 1.6 && near(ui_layout_for(0), 16.0 / 9) &&
+          near(ui_layout_for(21.0 / 9), 16.0 / 9) && near(ui_layout_for(1.547), 16.0 / 9), "layouts for a ratio");
+    CHECK(near(ui_layout_loaded(NULL), 16.0 / 9) && near(ui_layout_loaded("x"), 16.0 / 9) && near(ui_layout_loaded("1.6"), 1.6), "layouts loaded");
+    totk_ui_squeeze(ui_layout_relative(1.6, 1.6), &ux, &uy);
+    CHECK(ux == 1 && uy == 1, "16:10 layouts at 16:10: %f %f", ux, uy);
+    totk_ui_squeeze(ui_layout_relative(0, 1.6), &ux, &uy);
+    CHECK(near(ux, 10.0 / 9) && uy == 1, "16:10 layouts at 16:9 keep their shape: %f %f", ux, uy);
+    totk_ui_squeeze(ui_layout_relative(1.6, 16.0 / 9), &ux, &uy);
+    CHECK(ux == 1 && near(uy, 10.0 / 9), "the game's own at 16:10, as before: %f %f", ux, uy);
+    totk_ui_squeeze(ui_layout_relative(0, 16.0 / 9), &ux, &uy);
+    CHECK(ux == 1 && uy == 1, "the game's own at 16:9: %f %f", ux, uy);
+    char dir[] = "/tmp/mng-layouts-XXXXXX", file[64]; CHECK(mkdtemp(dir) != NULL, "a folder");
+    CHECK(!ui_layout_modded(NULL) && !ui_layout_modded("0") && !ui_layout_modded(dir), "no mods");
+    snprintf(file, sizeof file, "%s/manifest.tsv", dir); FILE *f = fopen(file, "w");
+    fputs("# path\nPack/Bootup.pack.zs\t1\ta\tb\n", f); fclose(f);
+    CHECK(!ui_layout_modded(dir), "a mod without layouts");
+    f = fopen(file, "a"); fputs(UI_LAYOUT_ARCHIVE "140.Nin_NX_NVN.blarc.zs\t1\ta\tb\n", f); fclose(f);
+    CHECK(ui_layout_modded(dir), "a mod with its own layout archive");
+    remove(file); remove(dir);
     /* the HUD band at 16:10: a full-canvas viewport flattened about the centre covers 2560x1440 of a 2560x1600 window */
     totk_ui_squeeze(1.6, &ux, &uy);
     double vy = 540 + (0 - 540) / uy, vh = 1080 / uy;
