@@ -38,7 +38,7 @@ static void phone_code_is(NSString *link) {
     assert([phone_read(phone_picture(phone_card())) isEqualToString:link]);
     NSView *card = phone_card();
     assert(NSContainsRect(settingsPanel.bounds, [card convertRect:card.bounds toView:settingsPanel]));
-    assert(!card.enclosingScrollView || NSContainsRect(card.visibleRect, card.bounds));
+    phone_in_view(card);
     phone_wait(^{ return [phone_read(phone_picture(settingsPanel)) isEqualToString:link]; });
     phone_wait(^{
         fakeHeadset = 1; settings_vr_capture(); fakeHeadset = 0;

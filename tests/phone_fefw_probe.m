@@ -66,7 +66,7 @@ int main(void) { @autoreleasepool {
         flip(YES);
         phone_wait(^{ return (BOOL)(phone.url && [card().shown isEqualToString:phone.url]); });
         assert([rows_fit() isEqualToArray:others] && settingsPanel.rows.count == count + 3);
-        assert(!card().enclosingScrollView || NSContainsRect(card().visibleRect, card().bounds));
+        phone_in_view(card());
         phone_wait(^{ return [phone_read(phone_picture(settingsPanel)) isEqualToString:phone.url]; });
 
         flip(NO);

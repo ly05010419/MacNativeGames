@@ -512,6 +512,13 @@ enum { SETTINGS_TABS_MAX = 16 };
  if(i!=self.selectedSegment){self.selectedSegment=i;[self sendAction:self.action to:self.target];}
 }
 @end
+/* A page of rows that scrolls. Its bar lies over the rows' margin: AppKit gives every scroll view the system's style again
+   when a mouse comes or goes (NSScroller.h, preferredScrollerStyle), and that one can take 17 pt off the page. */
+@interface TOTKPageScroll:NSScrollView
+@end
+@implementation TOTKPageScroll
+-(void)setScrollerStyle:(NSScrollerStyle)style{(void)style;[super setScrollerStyle:NSScrollerStyleOverlay];}
+@end
 /* One row's band on a page of rows; picked (the controller's place), the white block. */
 @interface TOTKRowBand:NSView
 @property(nonatomic) BOOL picked;
@@ -770,7 +777,7 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
    r.control.refusesFirstResponder=YES;r.control.target=r;r.control.action=@selector(changed:);[band addSubview:r.control];
   }
   if(docH>body){
-   NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,SETTINGS_BOTTOM,W,body)];
+   NSScrollView *scroll=[[TOTKPageScroll alloc] initWithFrame:NSMakeRect(0,SETTINGS_BOTTOM,W,body)];
    scroll.hasVerticalScroller=YES;scroll.autohidesScrollers=YES;scroll.scrollerStyle=NSScrollerStyleOverlay;
    scroll.drawsBackground=NO;scroll.borderType=NSNoBorder;
    page.frame=NSMakeRect(0,0,W,docH);scroll.documentView=page;

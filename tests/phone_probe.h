@@ -57,3 +57,17 @@ static NSString *phone_read(CIImage *picture) {
     CIDetector *reader = [NSClassFromString(@"CIDetector") detectorOfType:@"CIDetectorTypeQRCode" context:nil options:nil];
     return ((CIQRCodeFeature *)[reader featuresInImage:picture].firstObject).messageString;
 }
+
+/* All of the card shows on its page, and still does when AppKit gives the page the system's scroll bar again, as it does
+   with every scroll view when a mouse comes or goes. */
+static inline void phone_in_view(NSView *card) {
+    NSScrollView *page = card.enclosingScrollView;
+    for (int again = 0; page && again < 2; again++, page.scrollerStyle = NSScrollerStyleLegacy) {
+        if (NSContainsRect(card.visibleRect, card.bounds)) continue;
+        fprintf(stderr, "%s of the card's %s shows: its page shows %s of %s, scroll bar style %ld (the system's: %ld), %s\n",
+                NSStringFromRect(card.visibleRect).UTF8String, NSStringFromRect(card.bounds).UTF8String,
+                NSStringFromRect(page.contentView.bounds).UTF8String, NSStringFromRect(((NSView *)page.documentView).frame).UTF8String,
+                (long)page.scrollerStyle, (long)NSScroller.preferredScrollerStyle, again ? "after a change of style" : "at first");
+        abort();
+    }
+}
