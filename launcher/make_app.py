@@ -195,9 +195,35 @@ def own_scratch(scratch, package_path=HERE):
     marker.write_text(f'{package_path}\n')
 
 
+SCRATCH_METAL = 'mng-metal-path'   # in the Swift build folder: the Metal compiler its build plan names
+
+
+def metal_compiler():
+    """Where Xcode's Metal compiler is now; '' without one (Command Line Tools alone)."""
+    found = subprocess.run(['xcrun', '-f', 'metal'], capture_output=True, text=True)
+    return found.stdout.strip() if found.returncode == 0 else ''
+
+
+def same_metal(scratch, metal):
+    """macOS mounts the Metal toolchain at a new path at every start, and the build plan keeps the old one: the first
+    build after a restart then stops with "unable to spawn process ... metal" (2026-12-21). The plan goes when the
+    compiler moved (or its path was never recorded); what is compiled stays."""
+    if not metal:
+        return
+    marker = scratch / SCRATCH_METAL
+    used = marker.read_text().strip() if marker.is_file() else None
+    plan = scratch / 'out/Intermediates.noindex/XCBuildData'
+    if used != metal and plan.is_dir():
+        say('the Metal compiler is at another path than at the last build (a restart): the build plan is redone')
+        shutil.rmtree(plan)
+    scratch.mkdir(parents=True, exist_ok=True)
+    marker.write_text(f'{metal}\n')
+
+
 def binary(scratch, add_on=None):
     here = package(scratch, add_on)
     own_scratch(scratch, here)
+    same_metal(scratch, metal_compiler())
     env = dict(os.environ)
     # --disable-sandbox: SwiftPM compiles a dependency's manifest (SwiftTerm, pinned in Package.swift) in a sandbox of
     # its own, which cannot be made inside another one (this Mac's storage_guard runs every build in sandbox-exec)

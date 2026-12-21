@@ -50,9 +50,27 @@ class SwiftScratch(unittest.TestCase):
             self.assertTrue((scratch / 'release.yaml').exists())
             self.assertTrue((scratch / 'arm64-apple-macosx/release/MNGBuilder').exists())
 
+    def test_a_restart_that_moved_metal_is_replanned(self):
+        # 2026-12-21: macOS mounts Xcode's Metal toolchain at a new path at every start; the plan of the build before the
+        # restart named the old one: "unable to spawn process .../MetalToolchain-v27.3.47.0.B6Ox9o/.../metal"
+        with tempfile.TemporaryDirectory() as root:
+            scratch = Path(root) / 'swift'
+            plan = scratch / 'out/Intermediates.noindex/XCBuildData'
+            product = scratch / 'out/Products/Release/MNGBuilder'
+            for folder in (plan, product.parent):
+                folder.mkdir(parents=True)
+            product.write_text('program')
+            for metal, kept in (('/mnt/a/metal', False),   # a folder from before this was recorded
+                                ('/mnt/a/metal', True), ('/mnt/b/metal', False), ('/mnt/b/metal', True), ('', True)):
+                plan.mkdir(exist_ok=True)
+                make_app.same_metal(scratch, metal)
+                self.assertEqual(plan.is_dir(), kept, metal)
+            self.assertTrue(product.is_file())   # what is built stays: only the plan is redone
+
     def test_binary_checks_the_folder_first(self):
         text = (Path(make_app.__file__)).read_text()
         body = text.split('def binary(scratch, add_on=None):', 1)[1]
+        self.assertLess(body.index('same_metal(scratch, metal_compiler())'), body.index("'swift', 'build'"))
         # the package it builds (this folder, or a copy with an add-on) is the one the folder then records
         self.assertLess(body.index('here = package(scratch, add_on)'), body.index('own_scratch(scratch, here)'))
         self.assertLess(body.index('own_scratch(scratch, here)'), body.index("'swift', 'build'"))
