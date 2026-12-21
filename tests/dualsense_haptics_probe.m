@@ -46,6 +46,7 @@ OSStatus AudioDeviceStop(AudioObjectID d, AudioDeviceIOProcID p) { assert(d == P
 
 /* a pretend controller: the reports that make its grips listen to sound again */
 static _Atomic int woken, hidOpens, hidCloses, wireless, slowLink, linkLost, firsts, nexts, controls, loud[2]; static const void *hidPad;
+static _Atomic uint64_t soundAt, soundLost;   /* the last sound report; the time in gaps too long to make up for (bt_run goes on from there) */
 CFSetRef IOHIDManagerCopyDevices(IOHIDManagerRef m) { (void)m; hidPad = CFSTR("pad"); return CFSetCreate(NULL, &hidPad, 1, &kCFTypeSetCallBacks); }
 CFTypeRef IOHIDDeviceGetProperty(IOHIDDeviceRef d, CFStringRef key) {
     assert((const void *)d == hidPad);
@@ -64,6 +65,9 @@ IOReturn IOHIDDeviceSetReport(IOHIDDeviceRef d, IOHIDReportType t, CFIndex id, c
         assert((r[0] == 0x33 && n == 206) || (r[0] == 0x32 && n == 142));
         const int8_t *pcm = (const int8_t *)r + (r[0] == 0x33 ? 13 : 9); if (r[0] == 0x33) firsts++; else nexts++;
         for (int i = 0; i < 128; i++) if (abs(pcm[i]) > loud[i % 2]) loud[i % 2] = abs(pcm[i]);
+        uint64_t now = runtime_now_ns(), gap = now - soundAt;
+        if (r[0] == 0x32 && gap > 2 * BT_BLOCK_NS) soundLost += gap - BT_BLOCK_NS;
+        soundAt = now;
         if (slowLink) usleep(30000);
         return kIOReturnSuccess;
     }
@@ -89,7 +93,19 @@ void runtime_hid_feedback_stats(uint64_t *values, uint64_t *reads) { *values = *
 uint8_t *runtime_module_base(const char *name) { (void)name; return NULL; }
 int runtime_oot_scene(uint64_t *scene, uint64_t *holder) { (void)scene; (void)holder; return 0; }
 
-static void rumble_for(int ms, float l, float r) { for (int i = 0; i < ms / 5; i++) { runtime_rumble_set(0, l, 160, 0, 320); runtime_rumble_set(1, 0, 160, r, 320); usleep(5000); } }
+/* The game's values for that long, or until done says so (then ms is the limit). By the clock, not by the count of sleeps:
+   a busy Mac stretches each. Returns the longest pause between two values, in ms: one longer than the rumble's tail makes
+   the next value a new rumble. */
+static double rumble_until(int ms, float l, float r, BOOL (^done)(void)) {
+    double longest = 0; uint64_t start = runtime_now_ns(), last = start;
+    for (;;) {
+        uint64_t now = runtime_now_ns(); longest = fmax(longest, (now - last) / 1e6); last = now;
+        if (now - start >= ms * NSEC_PER_MSEC || (done && done())) return longest;
+        runtime_rumble_set(0, l, 160, 0, 320); runtime_rumble_set(1, 0, 160, r, 320); usleep(5000);
+    }
+}
+static double rumble_for(int ms, float l, float r) { return rumble_until(ms, l, r, nil); }
+enum { LIMIT_MS = 5000 };   /* for what must come: below BT_RETRY_S */
 static void settle(void) { dispatch_sync(rumbleQueue, ^{}); }
 static void cable(int in) { plugged = in; dispatch_sync(listenerQueue, ^{ AudioObjectPropertyAddress a = {0}; listener(1, &a); }); }
 /* 200 ms of the audio thread's work, in real time, while the game sends both sides; the swing on each channel */
@@ -144,18 +160,20 @@ int main(void) { @autoreleasepool {
     ds_haptics_pad(NO); settle(); wireless = 1; plugged = 0; const int opens = hidOpens;
     ds_haptics_pad(YES); settle(); assert(dsPlaying && btPad && hidOpens == opens + 1);
     rumble_for(300, 0, 0); assert(!firsts && !nexts && !controls);      /* nothing rumbles: nothing is sent */
-    uint64_t t0 = runtime_now_ns(); rumble_for(1000, 0.5f, 0.25f); int in = firsts + nexts; double s = (runtime_now_ns() - t0) / 1e9;
-    fprintf(stderr, "bluetooth: %d reports in %.2f s, %d controls, loudest %d %d\n", in, s, controls, loud[0], loud[1]);
-    assert(firsts == 1 && fabs(in / s - 46.9) < 4 && controls >= 2 && controls <= 4);
+    uint64_t t0 = runtime_now_ns(); double pause = rumble_for(1200, 0.5f, 0.25f); __block int in = firsts + nexts; double s = (runtime_now_ns() - t0) / 1e9, lost = soundLost / 1e9;
+    fprintf(stderr, "bluetooth: %d reports (%d first) in %.2f s, %.2f s of it stalled, longest pause %.0f ms, %d controls, loudest %d %d\n", in, firsts, s, lost, pause, controls, loud[0], loud[1]);
+    assert(firsts == 1 || pause > BT_TAIL_MS - 20);
+    assert(in <= s * 46.9 + 4 && in >= (s - lost) * 46.9 - 4);         /* one every 21.3 ms: never more, fewer only for a stall */
+    assert(controls >= 2 && controls <= 2 * s + 1 + firsts);           /* twice a second, and at a rumble's start */
     assert(abs(loud[0] - (int)(127 * 0.8f * sqrtf(0.5f))) < 5 && abs(loud[1] - (int)(127 * 0.8f * 0.5f)) < 5);   /* left, right */
-    int before = controls; ds_grips_triggers(); rumble_for(300, 0.5f, 0); assert(controls >= before + 2);   /* a trigger effect: sound mode again */
+    int before = controls; uint64_t t1 = runtime_now_ns(); ds_grips_triggers(); rumble_until(LIMIT_MS, 0.5f, 0, ^BOOL { return controls >= before + 2; }); assert(controls >= before + 2 && runtime_now_ns() - t1 < 500 * NSEC_PER_MSEC);   /* a trigger effect: sound mode again */
     rumble_for(400, 0, 0); in = firsts + nexts; rumble_for(300, 0, 0); assert(firsts + nexts == in);          /* over: silent again */
-    loud[0] = loud[1] = 0; rumble_for(200, 0, 0.5f); assert(firsts == 2 && loud[0] == 0 && loud[1] > 60);      /* the next one, right only */
-    slowLink = 1; rumble_for(700, 0.5f, 0.5f); settle(); assert(!dsPlaying && btPad);                          /* too slow: Core Haptics */
+    int rumbles = firsts; loud[0] = loud[1] = 0; pause = rumble_until(LIMIT_MS, 0, 0.5f, ^BOOL { return loud[1] > 60; }); assert((firsts == rumbles + 1 || pause > BT_TAIL_MS - 20) && loud[0] == 0 && loud[1] > 60);      /* the next one, right only */
+    slowLink = 1; rumble_until(LIMIT_MS, 0.5f, 0.5f, ^BOOL { return !dsPlaying; }); settle(); assert(!dsPlaying && btPad);                          /* too slow: Core Haptics */
     in = firsts + nexts; rumble_for(200, 0.5f, 0.5f); assert(firsts + nexts == in);
-    slowLink = 0; ds_haptics_pad(YES); settle(); rumble_for(200, 0.5f, 0.5f); assert(dsPlaying && firsts + nexts > in);
+    slowLink = 0; ds_haptics_pad(YES); settle(); rumble_until(LIMIT_MS, 0.5f, 0.5f, ^BOOL { return firsts + nexts > in; }); assert(dsPlaying && firsts + nexts > in);
     runtime_haptics_choose(0); settle(); assert(!dsPlaying && !btPad); runtime_haptics_choose(1); settle(); assert(dsPlaying && btPad);
-    linkLost = 1; rumble_for(300, 0.5f, 0.5f); settle(); assert(!dsPlaying && !btPad); linkLost = 0;            /* the controller went away */
+    linkLost = 1; rumble_until(LIMIT_MS, 0.5f, 0.5f, ^BOOL { return !dsPlaying; }); settle(); assert(!dsPlaying && !btPad); linkLost = 0;            /* the controller went away */
     ds_haptics_pad(YES); settle(); assert(dsPlaying && btPad);
     dispatch_sync(rumbleQueue, ^{ wireless = 0; }); cable(1); assert(dsPlaying && !btPad && dsDevice);          /* the cable wins */
     assert(hidCloses == hidOpens - 1);
