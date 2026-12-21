@@ -558,3 +558,4 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
 #undef runtime_svc
 #endif
 #include "mem_scan.h"   /* Mac diagnostics: mscan commands (memory scan, write watch) */
+#include "foes.h"   /* a hit on an enemy's shield, for the rumble */

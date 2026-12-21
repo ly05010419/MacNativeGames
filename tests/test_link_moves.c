@@ -46,10 +46,36 @@ int main(void) {
         expect(hits == swings[s].hits, "hit: once for a swing that connects, never for a miss");
         expect(!link_move_hit(&h, 1, "Wait", 0.1f, 1000) && !link_move_hit(&h, 0, "", 0, 1001), "hit: only an attack");
     }
+    world("CutS1", 0); int32_t kind = 2; memcpy(mem + PLAYER + 0xf0, &kind, 4); expect(link_weapon_read(MAIN, ACTOR, fake_read) == WEAPON_HEAVY, "weapon: heavy");
+    kind = 99; memcpy(mem + PLAYER + 0xf0, &kind, 4); expect(link_weapon_read(MAIN, ACTOR, fake_read) == WEAPON_NONE, "weapon: no such kind is none");
+    expect(link_shield_kind("Weapon_Shield_002") == SHIELD_WOOD && link_shield_kind("Weapon_Shield_022") == SHIELD_METAL && link_shield_kind("Weapon_Shield_103") == SHIELD_WOOD &&
+           !link_shield_kind("Weapon_Sword_022") && !link_shield_kind("Weapon_Shield_022_Main"), "shield: wood or metal by its name");
+    {   /* the fight of Dec 17: his metal shield is held out nearer to Link (a zonaite shield on his back) than to himself */
+        const float link[3] = {0, 0, 0}, foe[3] = {2.3f, 0, 0};
+        LinkShield s[3] = {{1, SHIELD_WOOD, {-0.4f, 0.9f, 0}}, {2, SHIELD_METAL, {0.7f, 1, 0}}, {3, SHIELD_WOOD, {90, 0, 0}}};
+        expect(link_shield_taken(s, 3, foe, link, 1) == SHIELD_METAL, "his shield, nearer to Link, with Link's known");
+        s[1].at[0] = 0.2f; s[1].at[1] = 0.6f;
+        expect(link_shield_taken(s, 3, foe, link, 1) == SHIELD_METAL, "even nearer to Link than Link's own");
+        s[1].at[0] = 1.2f;
+        expect(link_shield_taken(s, 3, foe, link, 0) == SHIELD_METAL && link_shield_taken(s, 3, foe, link, 77) == SHIELD_METAL, "Link's not known, or changed since");
+        expect(link_shield_taken(s + 1, 2, foe, link, 0) == SHIELD_METAL, "Link carries none");
+        s[0].kind = SHIELD_METAL; s[1].kind = SHIELD_WOOD;
+        expect(link_shield_taken(s, 3, foe, link, 1) == SHIELD_WOOD, "his wooden one, not Link's metal one");
+    }
+    {   /* a flurry rush: one hit for each swing, at the weapon's contact */
+        LinkRush r = {0}; int n = 0, at[4] = {0};
+        for (int swing = 0; swing < 4; swing++) for (int f = 0; f < 24; f++) if (link_rush_hit(&r, 1, "CutJustRush", f * 0.5f, 1)) { n++; at[swing] = f; }
+        expect(n == 4 && at[0] == 4 && at[1] == 6 && at[2] == 20 && at[3] == 12, "sword: 2, 3, 10 and 6 frames in");
+        expect(!link_rush_hit(&r, 1, "CutJustFinish", 8.5f, 1) && link_rush_hit(&r, 1, "CutJustFinish", 9, 1) && !link_rush_hit(&r, 1, "CutJustFinish", 9.5f, 1), "the finish, once");
+        expect(link_rush_hit(&r, 1, "CutJustRush", 0, 3) && !link_rush_hit(&r, 1, "CutJustRush", 0.5f, 3) && link_rush_hit(&r, 1, "CutJustRush", 3, 3) == 0 && link_rush_hit(&r, 1, "CutJustRush", 0, 3), "spear: at once, each time");
+        expect(!link_rush_hit(&r, 1, "CutS1", 5, 1) && !link_rush_hit(&r, 0, "CutJustRush", 5, 1), "other swings have the slow stretch");
+    }
     LinkMoves m;
-    expect(link_moves_parse(LINK_MOVES_DEFAULT, &m) == 0 && m.count == 57, "list: the built-in one reads");
+    expect(link_moves_parse(LINK_MOVES_DEFAULT, &m) == 0 && m.count == 69, "list: the built-in one reads");
     expect(sizeof LINK_MOVES_DEFAULT < 8192, "list: the built-in one fits the buffer that reads it");
     for (int i = 0; i < m.count; i++) for (int k = 0; k < i; k++) expect(strcmp(m.at[i].name, m.at[k].name), m.at[i].name);   /* once each */
+    expect(link_move_pulse_with(&m, "CutS1", WEAPON_HEAVY) == link_move_pulse(&m, "CutS1_Heavy") && link_move_pulse(&m, "CutS1_Heavy") &&
+           link_move_pulse_with(&m, "CutS1", WEAPON_SWORD) == link_move_pulse(&m, "CutS1") && link_move_pulse_with(&m, "Jump", WEAPON_HEAVY) == link_move_pulse(&m, "Jump"), "list: a heavy weapon's own swing");
     const RumblePulse *jump = link_move_pulse(&m, "ClimbJump");
     expect(jump && rumble_pulse_length(jump) == 610 && !link_move_pulse(&m, "Move") && !link_move_pulse(&m, "Climb"), "list: found by the whole name");
     expect(link_moves_parse("# only words\n\nSwimDash 0:0.2@60 150:0 # a dash\r\nBad\nSwimDash 0:9@60 150:0\nJump 0:0.1@80\nJump\t5:0.1 9:0", &m) == 3 && m.count == 2, "list: comments, and lines that do not read");
