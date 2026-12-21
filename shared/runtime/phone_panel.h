@@ -1,4 +1,6 @@
-/* Shared macOS front end. Installing the menu item opens no sockets. */
+/* Shared macOS front end. Installing the menu item opens no sockets.
+   The code to scan shows on the settings panel's input page in a game whose runtime folder links
+   phone_settings_rows.h, and in a window of its own (below) in a game without the shared panel. */
 #pragma once
 #import <Cocoa/Cocoa.h>
 #import <CoreImage/CoreImage.h>
@@ -6,11 +8,7 @@
 #include <net/if.h>
 #include "phone_server.h"
 
-static NSString *phone_text(NSString *zh, NSString *en) {
-    const char *language = getenv("TOTK_UI_LANG");
-    if (language && *language) return !strncmp(language, "zh", 2) ? zh : en;
-    return [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"] ? zh : en;
-}
+static NSString *phone_text(NSString *zh, NSString *en);   // in the language of what shows it
 
 static NSArray<NSString *> *phone_addresses(void) {
     struct ifaddrs *interfaces;
@@ -31,137 +29,180 @@ static NSArray<NSString *> *phone_addresses(void) {
     return addresses;
 }
 
-static NSImage *phone_qr(NSString *url) {
+/* The code on white, `side` points square, its modules in whole pixels. nil without a link. */
+static NSImage *phone_qr(NSString *url, CGFloat side) {
     // AppKit loads Core Image. Keep the existing Cocoa-only link rules.
     CIFilter *filter = [NSClassFromString(@"CIFilter") filterWithName:@"CIQRCodeGenerator"];
     [filter setValue:[url dataUsingEncoding:NSUTF8StringEncoding] forKey:@"inputMessage"];
-    CIImage *code = filter.outputImage;
+    CIImage *code = url ? filter.outputImage : nil;
     if (!code) return nil;
-    CGFloat side = code.extent.size.width, scale = floor(240 / (side + 8));
-    return [NSImage imageWithSize:NSMakeSize(240, 240) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+    CGFloat modules = code.extent.size.width;
+    return [NSImage imageWithSize:NSMakeSize(side, side) flipped:NO drawingHandler:^BOOL(NSRect rect) {
         [NSColor.whiteColor setFill];
         NSRectFill(rect);
-        NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationNone;
-        CGFloat origin = floor((240 - side * scale) / 2);
-        return [[NSCIImageRep imageRepWithCIImage:code] drawInRect:NSMakeRect(origin, origin, side * scale, side * scale)];
+        NSGraphicsContext *context = NSGraphicsContext.currentContext;
+        context.imageInterpolation = NSImageInterpolationNone;
+        CGFloat pixels = fmax(1, fabs(CGContextConvertSizeToDeviceSpace(context.CGContext, CGSizeMake(1, 1)).width));
+        CGFloat size = modules * floor(side * pixels / (modules + 8)) / pixels, origin = floor((side - size) / 2);
+        return [[NSCIImageRep imageRepWithCIImage:code] drawInRect:NSMakeRect(origin, origin, size, size)];
     }];
 }
 
-@interface MNGPhonePanel : NSObject
-@property NSPanel *panel;
-@property NSImageView *qr;
-@property NSTextField *status;
-@property NSPopUpButton *network;
-@property NSSegmentedControl *player;
+static void phone_show(void);      // the code on screen
+static void phone_changed(void);   // what shows it is out of date
+
+/* The phone controller: what the player asked for and how it went. One for the run, whatever shows it: the settings
+   panel is made again at every opening, and the phone keeps working with the panel or the window closed. */
+@interface MNGPhone : NSObject
+@property BOOL on, secure;
+@property int seat;                   // whose code is shown
+@property (copy) NSString *address;   // the network it listens on
+@property (copy) NSString *error;     // why it does not. It stays on, so another network can be picked
+@property NSURL *certificate;         // for the phone, with HTTPS
 @property MNGPhoneServer *server;
 @property NSMenuItem *stopItem;
-@property NSButton *secure, *certificate, *linkButton;
-@property NSTextField *hint;
-@property NSURL *certificateURL;
 @property NSUInteger generation;
+@property (readonly) NSString *url;   // nil until it listens
+@property (readonly) BOOL live;       // a phone is on that seat
+@property (readonly) NSString *status;
+- (NSArray<NSString *> *)networks;
+- (void)start;
+- (void)stop;
+- (void)copyLink;
+- (void)showCertificate;
 @end
 
-@implementation MNGPhonePanel
-- (int)seat { return _player ? (int)_player.selectedSegment : 0; }
-
-- (void)updateStatus {
-    BOOL live = [_server connected:self.seat];
-    _status.stringValue = live ? phone_text(@"已连接 · 可以开始游戏", @"Connected · Ready to play")
-                               : phone_text(@"等待手机扫码", @"Waiting for phone");
-    _status.textColor = live ? NSColor.systemGreenColor : NSColor.labelColor;
+@implementation MNGPhone
+- (instancetype)init {
+    if (!(self = [super init])) return nil;
+    _server = [MNGPhoneServer new];
+    __weak MNGPhone *weakSelf = self;
+    _server.changed = ^{ phone_changed(); };
+    _server.ready = ^(BOOL ok) {
+        if (ok) phone_changed();
+        else [weakSelf fail:nil];
+    };
+    return self;
 }
 
-- (void)showCode:(id)sender {
-    (void)sender;
-    if (!_server.host) return;
-    _qr.image = phone_qr([_server url:self.seat]);
-    [self updateStatus];
-    if (!_qr.image) _status.stringValue = phone_text(@"二维码生成失败，请复制链接", @"QR unavailable. Copy the link.");
+- (NSArray<NSString *> *)networks { return phone_addresses(); }
+
+- (NSURL *)folder {
+    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    return [support URLByAppendingPathComponent:@"MacNativeGames/PhonePad"];
 }
 
-- (void)stop:(id)sender {
-    (void)sender;
-    ++_generation;
-    [_server stop];
-    _stopItem.hidden = YES;
-    _qr.image = nil;
-    [_panel orderOut:nil];
+- (NSPasteboard *)pasteboard { return NSPasteboard.generalPasteboard; }
+- (NSString *)url { return [_server url:_seat]; }
+- (BOOL)live { return [_server connected:_seat]; }
+
+- (NSString *)status {
+    if (_error) return _error;
+    if (!self.url) return phone_text(@"正在启动…", @"Starting…");
+    return self.live ? phone_text(@"已连接 · 可以开始游戏", @"Connected · Ready to play")
+                     : phone_text(@"等待手机扫码", @"Waiting for phone");
 }
 
-- (void)copyLink:(id)sender {
-    (void)sender;
-    if (!_server.host) return;
-    [NSPasteboard.generalPasteboard clearContents];
-    [NSPasteboard.generalPasteboard setString:[_server url:self.seat] forType:NSPasteboardTypeString];
+- (void)fail:(NSString *)reason {
+    self.error = reason ?: phone_text(@"启动失败，请检查网络并重试", @"Could not start. Check your network.");
+    phone_changed();
 }
 
-- (void)showCertificate:(id)sender {
-    (void)sender;
-    if (_certificateURL) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[_certificateURL]];
-}
-
-- (void)started:(BOOL)ok {
-    _linkButton.enabled = ok;
-    _certificate.enabled = ok && _server.secure;
-    if (ok) [self showCode:nil];
-    else {
-        _stopItem.hidden = YES;
-        _qr.image = nil;
-        _status.stringValue = phone_text(@"启动失败，请检查网络并重试", @"Could not start. Check your network.");
-        _status.textColor = NSColor.systemRedColor;
-    }
-}
-
-- (void)start:(id)sender {
-    (void)sender;
-    if (!_network.numberOfItems) {
-        [self stop:nil];
-        NSAlert *alert = [NSAlert new];
-        alert.messageText = phone_text(@"无法开启手机手柄", @"Could not start phone controller");
-        alert.informativeText = phone_text(@"请连接有内网 IPv4 地址的 Wi-Fi 或以太网，然后重试。",
-                                            @"Connect to Wi-Fi or Ethernet with a private IPv4 address and try again.");
-        [alert runModal];
-        return;
-    }
+- (void)start {
     NSUInteger generation = ++_generation;
     [_server stop];
+    _on = YES;
     _stopItem.hidden = NO;
-    _qr.image = nil;
-    _certificateURL = nil;
-    _certificate.enabled = _linkButton.enabled = NO;
-    _status.stringValue = phone_text(@"正在启动…", @"Starting…");
-    _status.textColor = NSColor.labelColor;
-    NSString *ip = _network.titleOfSelectedItem;
-    if (_secure.state != NSControlStateValueOn) {
-        _hint.stringValue = phone_text(@"仅限可信网络，请勿分享链接", @"Use a trusted LAN. Keep the link private.");
-        if (![_server start:ip identity:nil]) [self started:NO];
+    _certificate = nil;
+    self.error = nil;
+    phone_changed();
+    NSArray<NSString *> *networks = [self networks];
+    if (![networks containsObject:_address ?: @""]) self.address = networks.firstObject;
+    NSString *ip = _address;
+    if (!ip) {
+        [self fail:phone_text(@"没有内网地址，请连接 Wi-Fi 或以太网", @"No local network. Connect to Wi-Fi.")];
         return;
     }
-    _hint.stringValue = phone_text(@"首次请将 .cer 文件传到手机，安装并信任后扫码",
-                                   @"Install and trust the .cer on your phone first.");
-    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL *folder = [[support URLByAppendingPathComponent:@"MacNativeGames/PhonePad"] URLByAppendingPathComponent:ip];
+    if (!_secure) {
+        if (![_server start:ip identity:nil]) [self fail:nil];
+        return;
+    }
+    NSURL *folder = [[self folder] URLByAppendingPathComponent:ip];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         sec_identity_t identity = phone_identity(folder, ip);
         dispatch_async(dispatch_get_main_queue(), ^{
             // Ignore stale work after changing networks or turning off the pad.
             if (self.generation != generation) return;
             if (!identity) {
-                [self started:NO];
-                self.status.stringValue = phone_text(@"无法载入 HTTPS 证书", @"Could not load HTTPS certificate");
+                [self fail:phone_text(@"无法载入 HTTPS 证书", @"Could not load HTTPS certificate")];
                 return;
             }
-            self.certificateURL = phone_certificate(folder);
-            if (![self.server start:ip identity:identity]) [self started:NO];
+            self.certificate = phone_certificate(folder);
+            if (![self.server start:ip identity:identity]) [self fail:nil];
         });
     });
 }
 
-- (void)makePanel {
-    _server = [MNGPhoneServer new];
-    __weak MNGPhonePanel *weakSelf = self;
-    _server.changed = ^{ [weakSelf updateStatus]; };
-    _server.ready = ^(BOOL ok) { [weakSelf started:ok]; };
+- (void)stop {
+    ++_generation;
+    [_server stop];
+    _on = NO;
+    _stopItem.hidden = YES;
+    self.error = nil;
+    phone_changed();
+}
+
+- (void)copyLink {
+    NSString *url = self.url;
+    if (!url) return;
+    NSPasteboard *board = [self pasteboard];
+    [board clearContents];
+    [board setString:url forType:NSPasteboardTypeString];
+}
+
+- (void)showCertificate {
+    if (_certificate) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[_certificate]];
+}
+
+- (void)open:(id)sender {
+    (void)sender;
+    if (!_on || _error) [self start];
+    phone_show();
+}
+
+- (void)stop:(id)sender {
+    (void)sender;
+    [self stop];
+}
+@end
+
+static MNGPhone *g_phone;
+static MNGPhone *phone_controller(void) {   // main thread
+    if (!g_phone) g_phone = [MNGPhone new];
+    return g_phone;
+}
+
+#if !__has_include("phone_settings_rows.h")
+static NSString *phone_text(NSString *zh, NSString *en) {
+    const char *language = getenv("TOTK_UI_LANG");
+    if (language && *language) return !strncmp(language, "zh", 2) ? zh : en;
+    return [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"] ? zh : en;
+}
+
+/* A game without the shared settings panel. Closing the window keeps the phone on. */
+@interface MNGPhoneWindow : NSObject
+@property NSPanel *panel;
+@property NSImageView *qr;
+@property NSTextField *status, *hint;
+@property NSPopUpButton *network;
+@property NSSegmentedControl *player;
+@property NSButton *secure, *certificate, *linkButton;
+@property (copy) NSString *shown;   // the link its picture is of
+@end
+
+@implementation MNGPhoneWindow
+- (instancetype)init {
+    if (!(self = [super init])) return nil;
     _panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 364, 510)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
         backing:NSBackingStoreBuffered defer:NO];
@@ -180,17 +221,16 @@ static NSImage *phone_qr(NSString *url) {
     [view addSubview:help];
     _network = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(60, 420, 244, 28) pullsDown:NO];
     _network.target = self;
-    _network.action = @selector(start:);
+    _network.action = @selector(restart:);
     [view addSubview:_network];
 #if MNG_PHONE_SEATS == 2
     _network.frame = NSMakeRect(28, 420, 186, 28);
     _player = [NSSegmentedControl segmentedControlWithLabels:@[@"1P", @"2P"] trackingMode:NSSegmentSwitchTrackingSelectOne
-                                                     target:self action:@selector(showCode:)];
+                                                     target:self action:@selector(pickSeat:)];
     _player.frame = NSMakeRect(224, 422, 110, 26);
-    _player.selectedSegment = 0;
     [view addSubview:_player];
 #endif
-    _secure = [NSButton checkboxWithTitle:phone_text(@"HTTPS（体感）", @"HTTPS (motion)") target:self action:@selector(start:)];
+    _secure = [NSButton checkboxWithTitle:phone_text(@"HTTPS（体感）", @"HTTPS (motion)") target:self action:@selector(restart:)];
     _secure.frame = NSMakeRect(42, 380, 152, 28);
     [view addSubview:_secure];
     _certificate = [NSButton buttonWithTitle:phone_text(@"显示证书", @"Show Certificate") target:self action:@selector(showCertificate:)];
@@ -209,7 +249,7 @@ static NSImage *phone_qr(NSString *url) {
     _hint.frame = NSMakeRect(8, 70, 348, 20);
     [view addSubview:_hint];
     _linkButton = [NSButton buttonWithTitle:phone_text(@"复制链接", @"Copy Link") target:self action:@selector(copyLink:)];
-    NSButton *stop = [NSButton buttonWithTitle:phone_text(@"停用", @"Turn Off") target:self action:@selector(stop:)];
+    NSButton *stop = [NSButton buttonWithTitle:phone_text(@"停用", @"Turn Off") target:phone_controller() action:@selector(stop:)];
     NSButton *done = [NSButton buttonWithTitle:phone_text(@"返回游戏", @"Play") target:_panel action:@selector(orderOut:)];
     done.keyEquivalent = @"\r";
     int x = 18;
@@ -218,30 +258,71 @@ static NSImage *phone_qr(NSString *url) {
         [view addSubview:b];
         x += 110;
     }
+    return self;
 }
 
-- (void)open:(id)sender {
-    (void)sender;
-    if (!_panel) [self makePanel];
-    if (_stopItem.hidden) {
-        [_network removeAllItems];
-        [_network addItemsWithTitles:phone_addresses()];
-        _player.selectedSegment = 0;
-        [self start:nil];
+- (void)refresh {
+    MNGPhone *phone = phone_controller();
+    if (!phone.on) {
+        [_panel orderOut:nil];
+        return;
     }
-    if (!_stopItem.hidden) [_panel orderFront:nil];
+    NSArray<NSString *> *networks = [phone networks];
+    if (![_network.itemTitles isEqualToArray:networks]) {
+        [_network removeAllItems];
+        [_network addItemsWithTitles:networks];
+    }
+    if (phone.address) [_network selectItemWithTitle:phone.address];
+    _player.selectedSegment = phone.seat;
+    _secure.state = phone.secure ? NSControlStateValueOn : NSControlStateValueOff;
+    NSString *url = phone.url;
+    if (![url ?: @"" isEqualToString:_shown ?: @""]) {
+        self.shown = url;
+        _qr.image = phone_qr(url, 240);
+    }
+    _linkButton.enabled = url != nil;
+    _certificate.enabled = url && phone.certificate;
+    _status.stringValue = url && !_qr.image ? phone_text(@"二维码生成失败，请复制链接", @"QR unavailable. Copy the link.") : phone.status;
+    _status.textColor = phone.error ? NSColor.systemRedColor : phone.live ? NSColor.systemGreenColor : NSColor.labelColor;
+    _hint.stringValue = phone.secure ? phone_text(@"首次请将 .cer 文件传到手机，安装并信任后扫码", @"Install and trust the .cer on your phone first.")
+                                     : phone_text(@"仅限可信网络，请勿分享链接", @"Use a trusted LAN. Keep the link private.");
 }
+
+- (void)restart:(id)sender {
+    (void)sender;
+    MNGPhone *phone = phone_controller();
+    phone.secure = _secure.state == NSControlStateValueOn;
+    phone.address = _network.titleOfSelectedItem;
+    [phone start];
+}
+
+- (void)pickSeat:(id)sender {
+    (void)sender;
+    phone_controller().seat = (int)_player.selectedSegment;
+    [self refresh];
+}
+
+- (void)copyLink:(id)sender { (void)sender; [phone_controller() copyLink]; }
+- (void)showCertificate:(id)sender { (void)sender; [phone_controller() showCertificate]; }
 @end
 
+static MNGPhoneWindow *phoneWindow;
+static void phone_changed(void) { [phoneWindow refresh]; }
+static void phone_show(void) {
+    if (!phoneWindow) phoneWindow = [MNGPhoneWindow new];
+    [phoneWindow refresh];
+    [phoneWindow.panel orderFront:nil];
+}
+#endif
+
 static void phone_install_menu(void) {
-    static MNGPhonePanel *controller;
     if (!NSApp.mainMenu) NSApp.mainMenu = [NSMenu new];
     NSMenu *app = NSApp.mainMenu.itemArray.firstObject.submenu;
     if (!app) {
         app = [NSMenu new];
         [NSApp.mainMenu insertItemWithTitle:@"" action:nil keyEquivalent:@"" atIndex:0].submenu = app;
     }
-    controller = [MNGPhonePanel new];
+    MNGPhone *controller = phone_controller();
     // Preserve existing settings items and leave Quit last.
     NSInteger index = MAX(0, app.numberOfItems - 1);
     NSMenuItem *open = [app insertItemWithTitle:phone_text(@"手机手柄…", @"Phone Controller…")

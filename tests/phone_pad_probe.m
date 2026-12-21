@@ -9,7 +9,8 @@ void runtime_motion_feed(const double a[3], const double g[3], uint64_t t) {
 void runtime_motion_live(int on) { (void)on; }
 void runtime_motion_deadzone_default(double deg) { (void)deg; }
 int runtime_motion_axes(const char *axes) { (void)axes; return 0; }
-#include "../shared/runtime/phone_panel.h"
+#include "../games/mj2013/runtime/phone_panel.h"   // a game without the shared settings panel: the window
+#include "phone_probe.h"
 #include <objc/runtime.h>
 #include <assert.h>
 
@@ -52,8 +53,63 @@ static void check_input(void) {
     controller_map_default(controllerMap, controllerModes);
 }
 
+static void window_says(NSString *status, NSColor *color) {
+    phone_wait(^{ return [phoneWindow.status.stringValue isEqualToString:status]; });
+    assert([phoneWindow.status.textColor isEqual:color]);
+}
+
+static void window_code_is(NSString *link) {
+    assert(link && [phone_read(phone_picture(phoneWindow.qr)) isEqualToString:link]);
+}
+
+/* The window of a game without the shared settings panel, from its menu item to turning it off. Real, never seen. */
+static void check_window(void) {
+    [NSApplication sharedApplication];
+    setenv("TOTK_UI_LANG", "en", 1);
+    ProbePhone *phone = [ProbePhone new];
+    g_phone = phone;
+    phone_install_menu();
+    phoneWindow = [MNGPhoneWindow new];
+    phoneWindow.panel.alphaValue = 0;
+    phoneWindow.panel.ignoresMouseEvents = YES;
+    assert(!phone.server.listener && phone.stopItem.hidden && !phoneWindow.panel.visible);
+    phone_changed();   // nothing opens it by itself
+    assert(!phoneWindow.panel.visible);
+
+    [phone open:nil];
+    phone_wait(^{ return (BOOL)(phone.url != nil); });
+    assert(phoneWindow.panel.visible && !phone.stopItem.hidden && phoneWindow.linkButton.enabled && !phoneWindow.certificate.enabled);
+    assert([phoneWindow.network.titleOfSelectedItem isEqualToString:@"127.0.0.1"]);
+    window_says(@"Waiting for phone", NSColor.labelColor);
+    NSString *link = phone.url;
+    window_code_is(link);
+    [phoneWindow.linkButton performClick:nil];
+    assert([[phone.board stringForType:NSPasteboardTypeString] isEqualToString:link]);
+    [phone connect:1]; window_says(@"Connected · Ready to play", NSColor.systemGreenColor);
+    [phoneWindow.panel orderOut:nil];   // closed: the phone stays on, and opening it again shows the same code
+    [phone connect:0]; assert(phone.server.listener && !phoneWindow.panel.visible);
+    [phone open:nil]; assert(phoneWindow.panel.visible); window_code_is(link);
+
+    [phoneWindow.secure performClick:nil];
+    phone_wait(^{ return [phone.url hasPrefix:@"https://"]; });
+    window_code_is(phone.url); assert(phoneWindow.certificate.enabled);
+    [phoneWindow.secure performClick:nil];
+    phone_wait(^{ return [phone.url hasPrefix:@"http://"]; });
+
+    phone.found = @[@"127.0.0.1", @"127.0.0.2"]; [phoneWindow refresh];
+    [phoneWindow.network selectItemWithTitle:@"127.0.0.2"]; [phoneWindow restart:phoneWindow.network];
+    window_says(@"Could not start. Check your network.", NSColor.systemRedColor);
+    assert(phoneWindow.panel.visible && !phoneWindow.qr.image && !phoneWindow.linkButton.enabled);
+    [phoneWindow.network selectItemWithTitle:@"127.0.0.1"]; [phoneWindow restart:phoneWindow.network];
+    phone_wait(^{ return (BOOL)(phone.url != nil); });
+    window_code_is(phone.url);
+    [phone.stopItem.target stop:phone.stopItem];
+    assert(!phoneWindow.panel.visible && phone.stopItem.hidden && !phone.server.listener);
+    puts("pass: the phone controller's window");
+}
+
 int main(int argc, char **argv) { @autoreleasepool {
-    (void)phone_install_menu;
+    if (argc == 2 && !strcmp(argv[1], "window")) { check_window(); return 0; }
     check_input();
     class_replaceMethod(object_getClass(NSProcessInfo.processInfo), @selector(systemUptime), (IMP)uptime, "d@:");
     MNGPhoneServer *server = [MNGPhoneServer new];
@@ -84,14 +140,11 @@ int main(int argc, char **argv) { @autoreleasepool {
             printf("%d %d %g %g %g %g %g %g\n", runtime_dsu_motion_active(), count, lastAcc[0], lastAcc[1], lastAcc[2],
                    lastGyro[0], lastGyro[1], lastGyro[2]);
         } else if (c == 'i') {
-            NSImage *qr = phone_qr([server url:0]);
+            NSImage *qr = phone_qr([server url:0], 240);
             assert(qr);
             NSData *tiff = qr.TIFFRepresentation;
             assert(tiff.length);
-            CIImage *image = [NSClassFromString(@"CIImage") imageWithData:tiff];
-            CIDetector *reader = [NSClassFromString(@"CIDetector") detectorOfType:@"CIDetectorTypeQRCode" context:nil options:nil];
-            CIQRCodeFeature *qrCode = (CIQRCodeFeature *)[reader featuresInImage:image].firstObject;
-            puts(qrCode.messageString.UTF8String ?: "unreadable");
+            puts(phone_read([NSClassFromString(@"CIImage") imageWithData:tiff]).UTF8String ?: "unreadable");
         } else {
             if (c == 'x') [server stop];
             RuntimeGamepadState s;

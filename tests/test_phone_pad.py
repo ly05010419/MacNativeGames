@@ -2,6 +2,7 @@
 import http.client
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import socket
@@ -13,6 +14,8 @@ import tempfile
 import time
 import unittest
 from urllib.parse import urlsplit
+
+from game_build import game_define, game_text
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,6 +31,55 @@ class PhoneFiles(unittest.TestCase):
                 self.assertIn('#include "phone_input.h"', source.read_text(), source)
             else:
                 self.assertIn('runtime_phone_pad_set(', frontend.with_name('input.c').read_text())
+
+    def test_in_the_settings_panel(self):
+        """The code to scan is a row of the game's own settings (user 2026-11-13: settings stay in the game's picture),
+        in every game whose panel can hold it. Its link is what turns the window of its own off (phone_panel.h)."""
+        for frontend in sorted((ROOT / 'games').glob('*/runtime/frontend.m')):
+            with self.subTest(game=frontend.parts[-3]):
+                panel, rows = frontend.with_name('settings_panel.h'), frontend.with_name('phone_settings_rows.h')
+                self.assertEqual(rows.exists(), panel.exists() and 'extraRows' in panel.read_text())
+                if rows.exists():
+                    self.assertEqual(rows.resolve(), ROOT / 'shared/runtime/phone_settings_rows.h')
+                    settings = game_text(frontend.with_name('settings_game.h'))
+                    self.assertEqual(settings.count('#include "phone_settings_rows.h"'), 1)
+                    self.assertIn('NSUInteger display=rows.count;\n settings_phone_rows(rows);', settings)
+
+
+@unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun'), 'needs macOS frameworks')
+class PhoneSettings(unittest.TestCase):
+    def test_input_page(self):
+        from test_settings_panel import build_probe
+        with tempfile.TemporaryDirectory() as tmp:
+            build = build_probe(shutil.which('clang'), Path(tmp) / 'probe')
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            env = {k: v for k, v in os.environ.items() if not k.startswith(('TOTK_', 'BOTW_'))}
+            run = subprocess.run([Path(tmp) / 'probe', 'phone'], env={**env, 'PHONE_TEST_DIR': tmp + '/cert'},
+                                 capture_output=True, text=True, timeout=300)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('pass: phone controller on the input page', run.stdout)
+
+    def test_fire_emblem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            probe, rest = Path(tmp) / 'probe', Path(tmp) / 'rest.s'
+            compiled = subprocess.run(['xcrun', 'clang', *game_define('fefw'), '-DGAME_NS2=1', '-std=c11', '-fobjc-arc', '-Wall',
+                                       '-Wextra', '-Werror', '-Wno-deprecated-declarations', '-Wno-unused-function',
+                                       f"-I{ROOT / 'games/fefw/third_party/d2r_gfx/gfx/nvn/include'}", '-c',
+                                       ROOT / 'tests/phone_fefw_probe.m', '-o', f'{probe}.o'], capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            link = ['xcrun', 'clang', '-fobjc-arc', f'{probe}.o', '-o', probe]
+            for framework in ('Cocoa', 'CoreVideo', 'GameController', 'IOKit', 'Metal', 'QuartzCore', 'UniformTypeIdentifiers'):
+                link += ['-framework', framework]
+            missing = re.findall(r'^ *"(_\w+)", referenced', subprocess.run(link, capture_output=True, text=True).stderr, re.M)
+            labels = ''.join(f'.globl {name}\n{name}:\n' for name in sorted(set(missing)))
+            rest.write_text(f'.text\n.p2align 2\n{labels}mov x0, #0\nmovi d0, #0\nret\n')   # 0, as an integer or as a float
+            linked = subprocess.run([*link, rest], capture_output=True, text=True)
+            self.assertEqual(linked.returncode, 0, linked.stderr)
+            env = {k: v for k, v in os.environ.items() if not k.startswith(('TOTK_', 'FEFW_'))}
+            run = subprocess.run([probe], env={**env, 'TOTK_UI_LANG': 'en', 'PHONE_TEST_DIR': tmp}, capture_output=True,
+                                 text=True, timeout=300)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("pass: phone controller on Fire Emblem's panel", run.stdout)
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun'), 'needs macOS frameworks')
@@ -118,6 +170,13 @@ class PhonePad(unittest.TestCase):
         self.expect(sock, expected)
         self.assertEqual(self.command(), '1 513 0 32767 -32767 0')
         return sock
+
+    def test_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = subprocess.run([self.probe, 'window'], env={**os.environ, 'PHONE_TEST_DIR': tmp + '/cert'},
+                                 capture_output=True, text=True, timeout=300)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("pass: the phone controller's window", run.stdout)
 
     def test_page_and_pairing(self):
         self.assertEqual(self.command(b'i'), self.url.geturl())

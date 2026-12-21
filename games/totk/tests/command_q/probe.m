@@ -334,9 +334,8 @@ int main(int argc,char **argv){
    NSMenuItem *phone=[app itemWithTitle:phone_text(@"手机手柄…", @"Phone Controller…")];
    if(![phone.keyEquivalent isEqual:@"g"] || phone.keyEquivalentModifierMask!=(NSEventModifierFlagCommand|NSEventModifierFlagShift))
        runtime_fail("phone controller menu missing");
-   MNGPhonePanel *panel=phone.target;
-   [panel makePanel];
-   if(panel.server.listener || !panel.stopItem.hidden)runtime_fail("phone controller must start disabled");
+   MNGPhone *controller=phone.target;
+   if(controller!=phone_controller() || controller.server.listener || !controller.stopItem.hidden)runtime_fail("phone controller must start disabled");
    NSMenuItem *settings=app.itemArray[0];
    if(![settings.keyEquivalent isEqualToString:@","]||settings.action!=@selector(openSettings:))runtime_fail("native settings menu missing");
    [NSApp sendAction:settings.action to:settings.target from:settings];

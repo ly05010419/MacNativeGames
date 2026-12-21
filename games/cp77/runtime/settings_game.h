@@ -24,6 +24,7 @@
 #include "../zeldaVR/runtime/vr_camera.h"   /* runtime_camera_distance_*: 1.4.3's camera hook, a default elsewhere */
 #include "feedback_settings.h"   /* feedback_word: ssao.txt */
 #include "users.h"           /* the local users (runtime/account.c): the User page */
+#include "phone_settings_rows.h"   /* the phone controller on the input page */
 #if defined(GAME_CP77) && !TARGET_OS_IPHONE
 #include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"
 extern int cp77_dlss_saved_pct(void);
@@ -1086,6 +1087,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
 #endif
   }
  NSUInteger display=rows.count;
+ settings_phone_rows(rows);   /* first on the input page: phone_settings_rows.h */
  /* Input */
  TOTKSettingRow *pad=settings_row(settings_text("手柄类型","Controller type"),@[settings_pad_auto_text(),@"Xbox",@"PlayStation",@"Switch"],
   @[@(GAMEPAD_TYPE_AUTO),@(GAMEPAD_TYPE_XBOX),@(GAMEPAD_TYPE_PLAYSTATION),@(GAMEPAD_TYPE_SWITCH)],

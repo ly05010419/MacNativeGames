@@ -471,6 +471,7 @@ static TOTKSettingRow *settings_fefw_mode_row(void) {
 #endif
 /* The DSU rows of the input page (runtime/dsu_client.h): a server to read a controller's motion from. */
 #include "dsu_settings_rows.h"
+#include "phone_settings_rows.h"
 /* VR settings (zeldaVR; user 2026-10-26: "放在一个新设置 叫 vr设置里 可以选这几种分辨率"), shown while VR is on
    (TOTK_VR_CONTROL): the per-eye size the streamer sends to the headset. Picking one restarts the streamer the game
    runs (TOTK_VR_STREAMER) and the headset reconnects in a few seconds. Measured on a Quest 3: 1344x1408 and 1680x1760
@@ -915,6 +916,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
    }})];}
  }
  NSUInteger display=rows.count;
+ settings_phone_rows(rows);   /* first on the input page: phone_settings_rows.h */
  /* Input */
  TOTKSettingRow *pad=settings_row(settings_text("手柄类型","Controller type"),@[settings_pad_auto_text(),@"Xbox",@"PlayStation",@"Switch"],
   @[@(GAMEPAD_TYPE_AUTO),@(GAMEPAD_TYPE_XBOX),@(GAMEPAD_TYPE_PLAYSTATION),@(GAMEPAD_TYPE_SWITCH)],

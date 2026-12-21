@@ -161,13 +161,13 @@ int main(int argc, const char **argv) { @autoreleasepool {
     assert(settings_tab_page(2) == SETTINGS_PAGE_EFFECTS && settings_tab_page(3) == SETTINGS_PAGE_BINDINGS &&
            settings_tab_page(4) == SETTINGS_PAGE_BOARD && settings_tab_page(5) == SETTINGS_PAGE_SHOTS);
 
-    /* Echoes of Wisdom's rows: Display 4, Input 6 (controller type, rumble, the 4 DSU rows), Effects 1 (the picture). */
+    /* Echoes of Wisdom's rows: Display 4, Input 7 (the phone controller, controller type, rumble, the 4 DSU rows), Effects 1 (the picture). */
     { NSArray *display = @[@"Overlay", @"FPS graph", @"Frame rate", @"Frame interpolation (MetalFX)"];
       assert(same_titles(SETTINGS_PAGE_DISPLAY, display));
-      NSArray *input = @[@"Controller type", @"Rumble", @"DSU input", @"DSU server", @"DSU controller slot", @"DSU status"];
+      NSArray *input = @[@"Phone as a controller (scan a code)", @"Controller type", @"Rumble", @"DSU input", @"DSU server", @"DSU controller slot", @"DSU status"];
       assert(same_titles(SETTINGS_PAGE_INPUT, input));
       assert(same_titles(SETTINGS_PAGE_EFFECTS, @[@"Picture"]));
-      assert(settingsPanel.allRows.count == 11); }
+      assert(settingsPanel.allRows.count == 12); }
 
     /* The overlay: the Zelda games' four choices; FPS + playtime and the corner box. */
     assert([choices(@"Overlay") isEqualToArray:(@[@"Off", @"Bare FPS", @"FPS + playtime", @"All", @"FPS and frame debug info"])]);   /* user 2026-11-18 */

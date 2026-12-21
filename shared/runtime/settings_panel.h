@@ -84,6 +84,8 @@ static inline int settings_read_number(const char *name, double lo, double hi, d
 enum { SETTINGS_PAGE_DISPLAY, SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_CHEATS, SETTINGS_PAGE_CHARACTERS, SETTINGS_PAGE_MODELS, SETTINGS_PAGE_OCARINA, SETTINGS_PAGE_CLARITY, SETTINGS_PAGE_BLUEPRINTS, SETTINGS_PAGE_TRAVEL, SETTINGS_PAGE_MMD, SETTINGS_PAGE_VR, SETTINGS_PAGES };
 static void settings_refresh_all(void);
 static void settings_rebuild(void);
+static void settings_rebuild_in_place(void);       /* the controller stays on its row */
+static void settings_open_page(NSInteger page);    /* opened on that page, or turned to it */
 static void settings_pointer_used(void);
 @interface TOTKSettingRow:NSObject
 @property(copy) NSString *title;
@@ -103,6 +105,7 @@ static void settings_pointer_used(void);
 @property NSInteger page;                        /* SETTINGS_PAGE_DISPLAY, _INPUT, _EFFECTS or _VR */
 @property(strong) NSControl *control;           /* may be supplied by the game for a custom row */
 @property NSUInteger extraRows;               /* extra vertical slots for a diagram, still one controller target */
+@property BOOL scrolls;                       /* shown for a while: its page scrolls for it, the other rows keep their size */
 @property(strong) NSTextField *valueLabel;       /* a slider's value */
 @property(strong) NSTextField *textLabel;        /* the field showing text() */
 -(BOOL)slider;
@@ -677,9 +680,12 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
        SETTINGS_CELL_W = 118, SETTINGS_CELL_MAX_W = 140, SETTINGS_CELL_GAP = 6, SETTINGS_BIND_ROW_H = 28, SETTINGS_SECTION_H = 24 };
 -(instancetype)init{return [self initWithRows:settings_rows()];}
 -(instancetype)initWithRows:(NSArray<TOTKSettingRow *> *)rows{
- /* The tallest page decides the panel's height (the key bindings page has its own drawing). */
- NSUInteger perPage[SETTINGS_PAGES]={0};for(TOTKSettingRow *r in rows)perPage[r.page]+=1+r.extraRows;
- NSUInteger most=MAX(perPage[SETTINGS_PAGE_VR],perPage[SETTINGS_PAGE_OCARINA]);for(NSUInteger i=0;i<SETTINGS_PAGE_BINDINGS;i++)most=MAX(most,perPage[i]);
+ /* The tallest page decides the panel's height (the key bindings page has its own drawing). Rows shown for a while
+    (r.scrolls) make the panel taller where the window has room, and their page scroll where it has not. */
+ NSUInteger perPage[SETTINGS_PAGES]={0},scrolling[SETTINGS_PAGES]={0},most=0,longest=0;
+ for(TOTKSettingRow *r in rows)(r.scrolls?scrolling:perPage)[r.page]+=1+r.extraRows;
+ for(NSInteger p=0;p<SETTINGS_PAGES;p++)if(p<SETTINGS_PAGE_BINDINGS||p==SETTINGS_PAGE_VR||p==SETTINGS_PAGE_OCARINA){
+  most=MAX(most,perPage[p]);longest=MAX(longest,perPage[p]+scrolling[p]);}
  /* The rows close up (down to 24 pt, 2 pt apart: a 26 pt menu then meets the next one's edge) when the panel would not fit the window (21:9 or 32:9 on a laptop
     screen), so its title, close button, tabs and first rows stay in view. */
  CGFloat n=most,rowH=SETTINGS_ROW_H,gap=SETTINGS_GAP,room=window?window.contentView.bounds.size.height-8:CGFLOAT_MAX;
@@ -687,7 +693,7 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
  /* The key bindings drawings need a wider, taller panel (PR #1210); it is made at that size while they are shown. */
  BOOL drawings=settings_drawings_for(g_settings_page);
  CGFloat roomW=window?window.contentView.bounds.size.width-8:CGFLOAT_MAX;   /* a narrower window: a narrower panel, kept inside */
- CGFloat body=n*(rowH+gap)-gap,h=SETTINGS_TOP+body+SETTINGS_BOTTOM,W=fmax(SETTINGS_NARROW_W,fmin(SETTINGS_W,roomW));
+ CGFloat body=longest*(rowH+gap)-gap,h=SETTINGS_TOP+body+SETTINGS_BOTTOM,W=fmax(SETTINGS_NARROW_W,fmin(SETTINGS_W,roomW));
  if(!drawings&&h>room){h=room;body=fmax(0,h-SETTINGS_TOP-SETTINGS_BOTTOM);}   /* more controls: scroll rather than grow past the window */
  if(drawings){W=SETTINGS_WIDE_W;h=fmax(h,SETTINGS_WIDE_H);body=h-SETTINGS_TOP-SETTINGS_BOTTOM;}
  if(!(self=[super initWithFrame:NSMakeRect(0,0,W,h)]))return nil;
@@ -1407,6 +1413,18 @@ static void settings_rebuild(void) {
  if(!window||!settingsOpen)return;
  settings_panel_replace();[settingsPanel center];[settingsPanel refresh];
 }
+/* Made again with the controller on the row it was on (by its title) and its held buttons known, for a row that adds or
+   removes others: it must not jump to another row, or press it. */
+static void settings_rebuild_in_place(void) {
+ if(!window||!settingsOpen)return;
+ TOTKSettingsPanel *old=settingsPanel;NSInteger index=old.controllerIndex;
+ NSString *selected=index>=0&&index<(NSInteger)old.rows.count?old.rows[(NSUInteger)index].title:nil;
+ settings_rebuild();
+ settingsPanel.previousButtons=old.previousButtons;settingsPanel.previousDirection=old.previousDirection;
+ settingsPanel.controllerArmed=old.controllerArmed;settingsPanel.repeatAt=old.repeatAt;
+ for(NSUInteger i=0;selected&&i<settingsPanel.rows.count;i++)if([settingsPanel.rows[i].title isEqualToString:selected]){settingsPanel.controllerIndex=(NSInteger)i;break;}
+ [settingsPanel controllerHighlight];
+}
 /* The game's code that needs the panel (settings_aa_rebuild). */
 #define SETTINGS_GAME_PART 2
 #include "settings_game.h"
@@ -1498,6 +1516,8 @@ static void settings_controller_start(void){
  }];
  [NSRunLoop.mainRunLoop addTimer:settingsControllerTimer forMode:NSRunLoopCommonModes];
 }
+/* From a menu item (phone_settings_rows.h). */
+static void settings_open_page(NSInteger page){settings_show(1);if(settingsOpen)[settingsPanel selectPage:page];}
 void runtime_settings_toggle(void){dispatch_async(dispatch_get_main_queue(), ^{settings_show(!settingsOpen);});}
 /* Tests (input file "settings <page>", runtime/input.c): the panel opened on that page (SETTINGS_PAGE_*), or closed (-1). */
 void runtime_settings_page(int page){dispatch_async(dispatch_get_main_queue(), ^{

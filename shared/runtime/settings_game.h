@@ -46,6 +46,7 @@ static void (*const totk_sr_settings)(int open) = NULL;
 
 /* The DSU rows of the input page (runtime/dsu_client.h in gamepad.m): a server to read a controller's motion and buttons from. */
 #include "dsu_settings_rows.h"
+#include "phone_settings_rows.h"
 /* A picture setting: set, saved and applied at once (controls_apply: render size, pacing, frame generation, the window). */
 static void settings_display_changed(void) { display_save(); controls_apply(); }
 /* The effects page: MetalFX upscaling. */
@@ -87,6 +88,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   ^int{return controlCap;},^(int v){controlCap=v;settings_display_changed();})];
  [rows addObject:settings_row(settings_text("补帧（MetalFX）","Frame generation (MetalFX)"),nil,nil,^int{return controlFI;},^(int v){controlFI=v;settings_display_changed();})];
  NSUInteger display=rows.count;
+ settings_phone_rows(rows);   /* first on the input page: phone_settings_rows.h */
  /* Input */
  TOTKSettingRow *pad=settings_row(settings_text("手柄类型","Controller type"),@[settings_pad_auto_text(),@"Xbox",@"PlayStation",@"Switch"],
   @[@(GAMEPAD_TYPE_AUTO),@(GAMEPAD_TYPE_XBOX),@(GAMEPAD_TYPE_PLAYSTATION),@(GAMEPAD_TYPE_SWITCH)],
@@ -231,6 +233,7 @@ static void (*const totk_sr_settings)(int open) = NULL;
 
 /* The DSU rows of the input page (runtime/dsu_client.h in gamepad.m): a server to read a controller's motion and buttons from. */
 #include "dsu_settings_rows.h"
+#include "phone_settings_rows.h"
 /* The effects page: this game's picture row. */
 static void settings_effect_rows(NSMutableArray<TOTKSettingRow *> *rows) {
  NSString *picture=settings_text("画面","Picture");
@@ -259,6 +262,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  [rows addObject:settings_fixed(settings_text("帧率上限","Frame rate"),settings_text("60 帧（游戏自己的节奏）","60 fps (the game's own pace)"))];
  [rows addObject:settings_fixed(settings_text("补帧（MetalFX）","Frame interpolation (MetalFX)"),settings_text("这个游戏暂不支持","Not available in this game yet"))];
  NSUInteger display=rows.count;
+ settings_phone_rows(rows);   /* first on the input page: phone_settings_rows.h */
  /* Input */
  TOTKSettingRow *pad=settings_row(settings_text("手柄类型","Controller type"),@[settings_pad_auto_text(),@"Xbox",@"PlayStation",@"Switch"],
   @[@(GAMEPAD_TYPE_AUTO),@(GAMEPAD_TYPE_XBOX),@(GAMEPAD_TYPE_PLAYSTATION),@(GAMEPAD_TYPE_SWITCH)],
@@ -567,6 +571,7 @@ static TOTKSettingRow *settings_language_row(void) {
 
 /* The DSU rows of the input page (runtime/dsu_client.h in gamepad.m): a server to read a controller's motion and buttons from. */
 #include "dsu_settings_rows.h"
+#include "phone_settings_rows.h"
 /* The effects page (2026-11-17: as the Zelda games): this game's picture row, moved from Display. */
 static void settings_effect_rows(NSMutableArray<TOTKSettingRow *> *rows) {
  NSString *picture=settings_text("画面","Picture");
@@ -626,6 +631,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  [rows addObject:settings_fixed(settings_text("补帧（MetalFX）","Frame interpolation (MetalFX)"),settings_text("这个游戏暂不支持","Not available in this game yet"))];
  [rows addObject:settings_language_row()];
  NSUInteger display=rows.count;
+ settings_phone_rows(rows);   /* first on the input page: phone_settings_rows.h */
  /* Input */
  TOTKSettingRow *pad=settings_row(settings_text("手柄类型","Controller type"),@[settings_pad_auto_text(),@"Xbox",@"PlayStation",@"Switch"],
   @[@(GAMEPAD_TYPE_AUTO),@(GAMEPAD_TYPE_XBOX),@(GAMEPAD_TYPE_PLAYSTATION),@(GAMEPAD_TYPE_SWITCH)],
@@ -789,6 +795,7 @@ static void (*const totk_sr_settings)(int open) = NULL;
 
 /* The DSU rows of the input page (runtime/dsu_client.h in gamepad.m): a server to read a controller's motion from. */
 #include "dsu_settings_rows.h"
+#include "phone_settings_rows.h"
 /* The effects page (user 2026-11-17: as the Zelda games): the picture filters of odyssey_gfx.h (graphics.txt) and edge
    smoothing (graphics-taa.txt). */
 static void settings_effect_rows(NSMutableArray<TOTKSettingRow *> *rows) {
@@ -888,6 +895,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   ^(int v){char w[16];snprintf(w,sizeof w,"%d",v);runtime_setting_save("session-minutes.txt",w,"session limit");})];
 #endif
  NSUInteger display=rows.count;
+ settings_phone_rows(rows);   /* first on the input page: phone_settings_rows.h */
  /* Input */
  TOTKSettingRow *pad=settings_row(settings_text("手柄类型","Controller type"),@[settings_pad_auto_text(),@"Xbox",@"PlayStation",@"Switch"],
   @[@(GAMEPAD_TYPE_AUTO),@(GAMEPAD_TYPE_XBOX),@(GAMEPAD_TYPE_PLAYSTATION),@(GAMEPAD_TYPE_SWITCH)],
