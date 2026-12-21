@@ -2,7 +2,11 @@
 (link_sync, nvn_mtl.m): moved from 60 to 120 Hz it kept 60 calls a second, and a 60 fps lock ran at 30 (2026-12-20)."""
 import subprocess, sys, tempfile, unittest
 from pathlib import Path
-SOURCE = Path(__file__).resolve().parents[1] / 'games/totk/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m'
+ROOT = Path(__file__).resolve().parents[1]
+# The graphics layers whose hle_nvn.c sets its pacing again for a new rate (present_cfg, g_cfg_scr). The others read the
+# rate once, for the link and the pacing alike.
+GAMES = ('totk', 'fefw', 'ark', 'cp77')
+def layer(game, name): return (ROOT / 'games' / game / 'third_party/d2r_gfx/gfx/nvn' / name).read_text()
 
 PROBE = r'''
 #include <pthread.h>
@@ -41,7 +45,16 @@ int main(void) {
 @unittest.skipUnless(sys.platform == 'darwin', 'clang')
 class DisplayLinkRate(unittest.TestCase):
     def test_the_link_follows_the_display(self):
-        source = SOURCE.read_text(); start = source.index('static void link_sync(void) {'); body = source[start:source.index('\n}\n', start) + 3]
+        for game in GAMES:
+            with self.subTest(game): self.check(layer(game, 'nvn_mtl.m'))
+
+    def test_every_layer_whose_pacing_follows_is_listed(self):
+        follow = {p.with_name('nvn_mtl.m').resolve() for p in ROOT.glob('games/*/third_party/d2r_gfx/gfx/nvn/hle_nvn.c')
+                  if 'mtl_display_hz() == g_cfg_scr' in p.read_text()}
+        self.assertEqual(follow, {(ROOT / 'games' / game / 'third_party/d2r_gfx/gfx/nvn/nvn_mtl.m').resolve() for game in GAMES})
+
+    def check(self, source):
+        start = source.index('static void link_sync(void) {'); body = source[start:source.index('\n}\n', start) + 3]
         lines = [line for line in body.split('\n') if 'CFRunLoopPerformBlock' not in line]   # switching the link off: not looked at here
         body = '\n'.join(lines).replace('link.preferredFrameRateRange', 'link->preferredFrameRateRange')
         with tempfile.TemporaryDirectory() as tmp:
