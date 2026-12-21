@@ -100,7 +100,10 @@ static int slot_file(const char *path, const char *name) {
 }
 #define SLOT_DATA "progress.sav"
 #endif
+static _Atomic int g_save_opened;
+int runtime_save_opened(void) { return atomic_load(&g_save_opened); }
 void runtime_autoload_save_file_opened(const char *path) {
+    if (slot_file(path, SLOT_DATA)) atomic_store(&g_save_opened, 1);
     int s = atomic_load(&g_state);
     if (s == AL_OFF || s == AL_DONE) return;
     if (slot_file(path, SLOT_DATA)) {

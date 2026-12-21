@@ -12,6 +12,7 @@
 #import <AppKit/AppKit.h>   /* NSApp.active: R2 resists only while the app is in front */
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include "autoload.h"   /* runtime_save_opened */
 #include "bow_state.h"
 #include "trigger_ready.h"
 #include "link_moves.h"
@@ -79,6 +80,7 @@ static int bow_state_now(void) {   /* the bow thread only */
     return main_base ? bow_state_botw190(main_base, bow_read) : BOW_UNKNOWN;
 #elif defined(TOTK_GAME_V143)
     uint64_t main_base = (uintptr_t)runtime_module_base("main");
+    if (!runtime_save_opened()) return BOW_UNKNOWN;   /* the title's start / continue menu has a Player too (player, 2026-12-14) */
     return main_base ? bow_state_totk143(main_base, GAME_ADDR(0x4663f08), GAME_ACTOR_NAME, bow_read, &bowPlayer) : BOW_UNKNOWN;
 #elif defined(GAME_TOTK2)
     static BowTotkCache player;
