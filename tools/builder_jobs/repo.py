@@ -100,8 +100,9 @@ GAME_FOLDERS = {'totk': ('totk',), 'tk2': ('totk', 'totk2'), 'bw2': ('totk', 'bo
                 'mk8dx': ('mk8dx', 'pla', 'odyssey'),
                 'ark': ('ark',),
                 'splr': ('totk', 'splr'),
-                # Super Mario Party Jamboree's build.py reads the game file with Super Mario Bros. Wonder's scripts
-                'jamboree': ('jamboree', 'wonder')}
+                # Super Mario Party Jamboree's build.py reads the game file with Super Mario Bros. Wonder's scripts; its
+                # totk_shader_rt.h is a link into games/aocx (its port notes, third_party/COPIES.md)
+                'jamboree': ('jamboree', 'wonder', 'aocx')}
 
 
 def game_of_title(title):

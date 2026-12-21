@@ -30,7 +30,7 @@ class Jamboree(PortCase, unittest.TestCase):
         self.assertIn('jamboree', open_packages.ONE_TITLE)   # its merge takes one title per file
 
     def test_its_build_carries_the_scripts_it_borrows(self):
-        self.assertEqual(repo.GAME_FOLDERS['jamboree'], ('jamboree', 'wonder'))
+        self.assertEqual(repo.GAME_FOLDERS['jamboree'], ('jamboree', 'wonder', 'aocx'))
 
     def test_a_mac_case_with_its_boxed_cover(self):
         source = (ROOT / 'launcher/Sources/MNGBuilder/GameStrings.swift').read_text()
