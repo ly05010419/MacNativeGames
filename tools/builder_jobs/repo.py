@@ -55,6 +55,7 @@ GAMES = {
     'lm3': "Luigi's Mansion 3",   # games/lm3/build.py APP_NAME (Makefile CFBundleName)
     'p5r': 'Persona 5 Royal',   # games/p5r/build.py APP_NAME (scripts/package_app.py NAME)
     'mk8dx': 'Mario Kart 8 Deluxe',   # games/mk8dx/build.py APP_NAME (scripts/package_app.py NAME), 2026-12-09
+    'splr': 'Splatoon Raiders',   # build_app.py APPS['splr'], from its .nup or dump folder (PR #2598, 2026-12-21)
     'ark': 'ARK Survival Evolved',   # games/ark/runtime/game_version.h GAME_NAME (games/ark/build.py APP_NAME)
 }
 OOT_TITLE = '0400486024DEC000'   # build_app.main_ns2
@@ -95,7 +96,8 @@ GAME_FOLDERS = {'totk': ('totk',), 'tk2': ('totk', 'totk2'), 'bw2': ('totk', 'bo
                 # and extract_app_icon.py (its RomFS merge imports Arceus's merge_romfs.py) and Odyssey's shader seed tool
                 # and library precompiler
                 'mk8dx': ('mk8dx', 'pla', 'odyssey'),
-                'ark': ('ark',)}
+                'ark': ('ark',),
+                'splr': ('totk', 'splr')}
 
 
 def game_of_title(title):

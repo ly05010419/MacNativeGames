@@ -66,7 +66,7 @@ class Games(unittest.TestCase):
         # Breath of the Wild's Switch 2 Edition the same way since 2026-12-16 (tests/test_launcher_bw2.py)
         self.assertEqual(listed, ['oot', 'dkb', 'tk2', 'totk', 'bw2', 'botw', 'acnh', 'mk8dx', 'odyssey', 'eow', 'pkp', 'p5r',
                                   'fefw', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'lm3', 'pokesv', 'pla', 'ot0',
-                                  'ori', 'unicorn', 'by3', 'alc', 'dread', 'tmnt', 'ark'])
+                                  'ori', 'unicorn', 'by3', 'alc', 'dread', 'tmnt', 'ark', 'splr'])
         self.assertEqual(set(listed), set(repo.GAMES))
         iphone = re.search(r'static let onIPhone = \[([^\]]*)\]', source).group(1)
         names = source[source.index('static func gameName'):source.index('static func gamePlatforms')]
@@ -113,6 +113,8 @@ class Games(unittest.TestCase):
         self.assertIn('"lm3": ["controls", "storage", "saves"]', model)
         self.assertEqual(games.PAGES['ark'], ('controls', 'storage', 'saves'))
         self.assertIn('"ark": ["controls", "storage", "saves"]', model)
+        self.assertEqual(games.PAGES['splr'], ('controls', 'storage', 'saves'))
+        self.assertIn('"splr": ["controls", "storage", "saves"]', model)
         for game in ('pla', 'by3'):   # a shader cache inside the app, an app that runs the game from its work folder
             self.assertEqual(games.PAGES[game], ('saves',))
             self.assertIn(f'"{game}": ["saves"]', model)

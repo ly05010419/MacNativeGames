@@ -40,8 +40,8 @@ REFERENCE_ENV = 'MNG_PREBUILT_REFERENCE'   # a folder holding the recorded spirv
 # Xcode is other code: 1.1.5's was d4e17ece…). A change answers why and whether it is necessary first, as a translator's.
 SPIRV_CROSS_CODE = '589d573ea94ac76e0721af38f33c9a6ead43b83c82dd35f8f84d2f1f05d7133c'
 # Tears of the Kingdom 1.0.0 / 1.2.1 / 1.4.3, Breath of the Wild 1.6.0 / 1.9.0, Bananza, Pokopia and the two
-# Nintendo Switch 2 Editions (games/totk/Makefile; tk2 since it is a Launcher game, 2026-12-11, bw2 since 2026-12-16)
-TOTK_VERSIONS = ('v0', 'v121', 'v143', 'botw160', 'botw190', 'dkb', 'pkp', 'tk2', 'bw2')
+# Nintendo Switch 2 Editions (games/totk/Makefile; tk2 since it is a Launcher game, 2026-12-11, bw2 since 2026-12-16), Splatoon Raiders (2026-12-21)
+TOTK_VERSIONS = ('v0', 'v121', 'v143', 'botw160', 'botw190', 'dkb', 'pkp', 'tk2', 'bw2', 'splr')
 
 
 def runtime_name(version):

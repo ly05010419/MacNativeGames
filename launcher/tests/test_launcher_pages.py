@@ -314,7 +314,7 @@ class Pages(unittest.TestCase):
         for game in cases:
             self.assertIn(consoles.get(game), ({'0100'}, {'0400'}), game)   # every case has its title ids, of one console
         self.assertEqual(switch2, {g for g in cases if consoles[g] == {'0400'}})
-        self.assertEqual(switch2, {'oot', 'tk2', 'bw2', 'dkb', 'pkp', 'fefw'})
+        self.assertEqual(switch2, {'oot', 'tk2', 'bw2', 'dkb', 'pkp', 'fefw', 'splr'})
 
 
 class HomeShowsABuild(unittest.TestCase):

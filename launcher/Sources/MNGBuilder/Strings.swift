@@ -147,6 +147,7 @@ enum T {
         case "p5r": return s("Drop the base game 1.0.0 (XCI or NSP, not compressed) and the 1.0.2 update (NSP); no fonts are needed.", "拖入游戏本体 1.0.0（XCI 或 NSP，不能是压缩包）和 1.0.2 更新（NSP）；不需要字体。")
         case "mk8dx": return s("Drop the base game (NSP or XCI, not compressed), the 4.0.1 update (NSP), the Booster Course Pass if you have it, and your unpacked firmware folder (the game needs its Mii parts).", "拖入游戏本体（NSP 或 XCI，不能是压缩包）、4.0.1 更新（NSP）、你有的话加上新增赛道通行证，以及解开的固件文件夹（游戏要用里面的 Mii 零件）。")
         case "ark": return s("Drop the 2.0.15 card image (XCI, with DLCs) or base game + 2.0.15 update (NSP) and any DLC NSPs; no fonts are needed.", "拖入 2.0.15 卡带镜像（XCI，可含 DLC），或本体加 2.0.15 更新（NSP）及任意 DLC（NSP）；不需要字体。")
+        case "splr": return s("Drop the .nup package (1.1.0), or the Switch 2 dump folder with its updates/ folder.", "拖入 .nup 包（1.1.0），或带 updates/ 文件夹的 Switch 2 游戏文件夹。")
         default: return s("Drop the Switch 2 dump folder with its updates/ folder.", "拖入带 updates/ 文件夹的 Switch 2 游戏文件夹。")
         }
     }

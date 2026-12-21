@@ -249,7 +249,7 @@ SWITCH_2_EDITIONS = {'totk': 'tk2', 'botw': 'bw2'}
 def _nup(path, inside):
     """A .nup by its package table (#2333), never by its extension: the games of nup_title.BUILT, each at one version
     (Ocarina of Time 2.0.0, Bananza 3.2.0, Fortune's Weave 1.1.1, the Nintendo Switch 2 Editions of Tears of the
-    Kingdom 1.4.3 and Breath of the Wild 1.9.0), are built from one."""
+    Kingdom 1.4.3 and Breath of the Wild 1.9.0, Splatoon Raiders 1.1.0), are built from one."""
     from tools import nup_title
     try:
         title, versions = nup_title.read(path)
@@ -444,7 +444,7 @@ def card_update_ncas(path):
 # The games whose Mac build tools/prebuilt.py covers (build_app.py's runtimes of games/totk/Makefile), so a release's
 # Launcher builds them with no developer tools; Ocarina of Time needs Xcode (oot_needs_metal), which brings them. The
 # others (dread, tmnt, acnh: their own games/<game>/build.py) compile on this Mac.
-PREBUILT_GAMES = {'totk', 'tk2', 'bw2', 'botw', 'dkb', 'pkp', 'oot', 'fefw'}
+PREBUILT_GAMES = {'totk', 'tk2', 'bw2', 'botw', 'dkb', 'pkp', 'splr', 'oot', 'fefw'}
 
 
 def no_developer_tools():
@@ -516,10 +516,6 @@ def _plan(items, work=None, open_fonts=False):
         return p
     p.base, p.game = base.path, base.game
     p.app_name = repo.GAMES.get(base.game) if base.game else None
-    if base.game == 'splr' and not p.app_name:
-        p.blocks.append(t('Build Splatoon Raiders with build_app.py. See games/splr/README.md.',
-                          '请使用 build_app.py 打包喷射战士 涂击队，详见 games/splr/README.md。'))
-        return p
     if base.role in ('ns2_dump', 'nup'):
         p.needs_keys = False
         p.fonts = (by_role('fonts') or [Item('', '')])[-1].path or None

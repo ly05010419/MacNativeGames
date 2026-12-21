@@ -201,13 +201,6 @@ class Command(unittest.TestCase):
                 self.assertTrue(b.ns2_holds_update(dump, update) and b.ns2_holds_update(nup, update))
                 self.assertFalse(b.ns2_holds_update(other, update))
 
-                if game == 'splr':  # CLI only. Both inputs must stop at the plan before the Launcher looks up an app.
-                    for base, role in ((nup, 'nup'), (dump, 'ns2_dump')):
-                        plan = classify.plan([classify.Item(str(base), role, game=game, title=title)])
-                        with self.assertRaisesRegex(build_job.Refused, r'build_app\.py'):
-                            build_job.command(dict(plan=dataclasses.asdict(plan), output_dir=str(tmp)))
-                    continue
-
                 app = tmp / f'Applications/{repo.GAMES[game]}.app'
                 (app / 'Contents').mkdir(parents=True)
                 (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'MNGWorkFolder': str(tmp / 'w')}))

@@ -46,7 +46,7 @@ class Case(unittest.TestCase):
         colours = source[source.index('static func gameColors'):]
         self.assertIn('case "tk2": return s("Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition", '
                       '"塞尔达传说 王国之泪 Nintendo Switch 2 Edition")', names)
-        self.assertIn('case "tk2", "bw2", "fefw": return s("Switch 2 · Mac · early", "Switch 2 · Mac · 早期")', lines)
+        self.assertIn('case "tk2", "bw2", "fefw", "splr": return s("Switch 2 · Mac · early", "Switch 2 · Mac · 早期")', lines)
         self.assertIn('case "tk2": return [Color(', colours)
         hints = (SWIFT / 'Strings.swift').read_text()
         hints = hints[hints.index('static func filesFor'):]
