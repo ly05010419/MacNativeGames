@@ -20,7 +20,7 @@ class DualSenseHapticsTests(unittest.TestCase):
             build = subprocess.run(['xcrun', 'clang', '-std=gnu11', '-fobjc-arc', '-DGAME_OOT=1', '-DGAME_NS2=1', '-Wall', '-Wextra',
                                     '-Werror', '-Wno-deprecated-declarations', '-I' + str(ROOT / 'games/oot/runtime'),
                                     str(ROOT / 'tests/dualsense_haptics_probe.m'), str(ROOT / 'games/oot/runtime/motion_fusion.c'),
-                                    *frameworks, '-o', str(exe)], capture_output=True, text=True, timeout=120)
+                                    *frameworks, '-lz', '-o', str(exe)], capture_output=True, text=True, timeout=120)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             env = {key: value for key, value in os.environ.items() if not key.startswith('TOTK_')}
             run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=30)

@@ -1,13 +1,14 @@
-/* The game's HD rumble on a DualSense's own haptics, on a cable (Mac). Core Haptics takes one strength and one sharpness a
+/* The game's HD rumble on a DualSense's own haptics, on a cable or over Bluetooth (Mac). Core Haptics takes one strength and one sharpness a
    side, so the game's two bands become one there. On a cable the controller is also a sound device with four channels:
    1 and 2 its headphones and speaker, 3 and 4 the left and right grips. The two bands play there at the game's own
    frequencies (runtime/haptics_synth.h); channels 1 and 2 stay silent.
-   Over Bluetooth there is no such device, and the rumble stays on Core Haptics, as it does when the device cannot be
-   opened or the switch is off. Plugging in or out changes over while the game runs.
+   Over Bluetooth there is no such device, and the same waveform goes out in HID reports (runtime/dualsense_bluetooth.h).
+   The rumble stays on Core Haptics when neither can be opened, the link is too slow or the switch is off. Plugging in or
+   out changes over while the game runs.
    On by default: dualsense-haptics.txt next to controls.txt saying "off" turns it off, TOTK_DUALSENSE_HAPTICS=on|off decides
    first. The rumble switch and strength apply here too. TOTK_HAPTICS_CURVE (0.2..2, default 0.5) is the power the game's
    amplitudes are raised to: below 1 lifts the weak ones.
-   A game that wants it has this file and haptics_synth.h in its runtime folder. Included once, by gamepad_feedback.m,
+   A game that wants it has this file, dualsense_bluetooth.h and haptics_synth.h in its runtime folder. Included once, by gamepad_feedback.m,
    after its Core Haptics code.
    The grips have two modes, sound and the older controllers' motors, and macOS puts them in the second with every trigger
    effect it sets: the sound then plays to nobody (2026-12-13: no rumble at all while R2 was a bowstring, back in a menu).
@@ -131,15 +132,18 @@ static void ds_grips_send(void) {   /* rumbleQueue */
         if (r != kIOReturnSuccess && !failed) { failed = YES; fprintf(stderr, "[haptics] the DualSense did not take a report (0x%x; not logged again)\n", r); }
     }
 }
-/* A rumble plays: any thread, with every value; sends at most ten times a second. */
+#include "dualsense_bluetooth.h"
+/* A rumble plays: any thread, under wantLock, with every value; sends at most ten times a second. */
 static void ds_grips_wake(void) {
     uint64_t now = runtime_now_ns(), last = atomic_load_explicit(&dsWokenAt, memory_order_relaxed);
+    if (atomic_load(&btOpen)) { ds_bt_sound(now); return; }
     if (!dsPlaying || (last && now - last < DS_WAKE_MS * NSEC_PER_MSEC) || !atomic_compare_exchange_strong(&dsWokenAt, &last, now)) return;
     dispatch_async(rumbleQueue, ^{ ds_grips_send(); });
 }
 /* The triggers were set: macOS sends that a little later, so after it and once more for a slow one. */
 __attribute__((unused)) static void ds_grips_triggers(void) {
     if (!dsPlaying) return;
+    if (atomic_load(&btOpen)) { atomic_store(&btTriggersAt, runtime_now_ns()); return; }
     for (int ms = 20; ms <= 120; ms += 100) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), rumbleQueue, ^{ ds_grips_send(); });
 }
 static void ds_close(const char *why) {   /* rumbleQueue */
@@ -180,9 +184,9 @@ static void ds_watch(void) {   /* rumbleQueue, once: a cable in or out */
         (void)n; (void)p; @autoreleasepool { dsTries = 0; ds_update(); }
     });
 }
-/* The device open exactly while the rumble's controller is a DualSense, its sound device is there and the switch is on. */
+/* Its sound device, or else its Bluetooth link, open exactly while the rumble's controller is a DualSense and the switch is on. */
 static void ds_update(void) {   /* rumbleQueue */
-    if (!dsPad || !ds_haptics_wanted()) { ds_close(dsPad ? "off (settings)" : "another controller"); return; }
+    if (!dsPad || !ds_haptics_wanted()) { const char *why = dsPad ? "off (settings)" : "another controller"; ds_close(why); ds_bt_close(why); return; }
     ds_watch();
     AudioObjectID found = 0;
     for (NSNumber *n in ds_devices()) {
@@ -191,11 +195,12 @@ static void ds_update(void) {   /* rumbleQueue */
         if (!found && ds_is_dualsense(d)) found = d;
     }
     ds_close("the cable is out");
-    if (!found || ds_open(found) || ++dsTries >= 4) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), rumbleQueue, ^{ @autoreleasepool { ds_update(); } });   /* just plugged in: not ready yet */
+    if (found) ds_bt_close("the cable is in");
+    if ((found ? ds_open(found) : ds_bt_open()) || ++dsTries >= 4) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), rumbleQueue, ^{ @autoreleasepool { ds_update(); } });   /* just plugged in or connected: not ready yet */
 }
 static void ds_haptics_pad(BOOL is) {   /* main queue, once the rumble runs: what its controller is now */
-    dispatch_async(rumbleQueue, ^{ @autoreleasepool { dsPad = is; dsTries = 0; ds_update(); } });
+    dispatch_async(rumbleQueue, ^{ @autoreleasepool { dsPad = is; dsTries = 0; ds_bt_close("a controller connected"); ds_update(); } });   /* its link may be a new one */
 }
 
 /* The settings panel's switch (key 1, runtime/settings_game.h; main queue): TOTK_DUALSENSE_HAPTICS decides first and the row
