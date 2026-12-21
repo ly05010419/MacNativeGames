@@ -25,6 +25,7 @@
 #include <stdatomic.h>
 #include <math.h>
 #include "runtime.h"
+#include "phone_panel.h"
 #include "game_version.h"
 #if defined(GAME_DAVE)   /* Dave the Diver (#2545): Ori plus these lines */
 #else
@@ -5761,6 +5762,7 @@ void runtime_front_run(void(*callback)(void)){
   front_sync_drawable();   /* the link exists now: point it at the window's screen (the call above came before it) */
 #endif
   pthread_t guest;pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setstacksize(&attr,8*1024*1024);int err=pthread_create(&guest,&attr,guest_main,(void *)callback);pthread_attr_destroy(&attr);if(err)runtime_fail("native game thread creation");
+  phone_install_menu();
   mng_game_window_runs();[NSApp run];runtime_fail("native event loop returned unexpectedly");
  }
 }

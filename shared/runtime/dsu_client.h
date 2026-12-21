@@ -13,7 +13,7 @@ static DSUInput dsuInput;
 static DSUClock dsuClock;
 static uint64_t dsuAt, dsuMotionAt, dsuSensorAt, dsuRegisterAt;
 static int dsuSocket = -1;
-static _Atomic int dsuMotionLive;
+static _Atomic int dsuMotionLive, phoneMotionLive;
 static uint32_t dsuClientID;
 static dispatch_source_t dsuReader, dsuTimer;
 static RuntimeDSUSettings dsuSettings;
@@ -66,7 +66,33 @@ void runtime_dsu_status(RuntimeDSUStatus *out) {
     } else { out->buttons = 0; memset(out->axes, 128, sizeof out->axes); memset(out->acc, 0, sizeof out->acc); memset(out->gyro, 0, sizeof out->gyro); }
 }
 
-int runtime_dsu_motion_active(void) { return dsuMotionLive; }
+/* Both remote motion sources use the same handoff to the native sensor.
+   Prefer a fresh DSU stream when explicitly configured. */
+int runtime_dsu_motion_active(void) { return dsuMotionLive || phoneMotionLive; }
+
+#ifdef MNG_PHONE_GAMEPAD
+static int phoneMotionBlocked;  /* main queue, set by gamepad_core.h on focus changes */
+static void phone_motion_feed(const uint8_t *report) {
+    if (!report || phoneMotionBlocked || dsuMotionLive || !runtime_gyro_enabled()) {
+        if (phoneMotionLive) { phoneMotionLive = 0; runtime_feedback_motion_source_changed(); }
+        return;
+    }
+    if (!phoneMotionLive) {
+        phoneMotionLive = 1;
+        runtime_feedback_motion_source_changed();
+        runtime_motion_deadzone_default(0);
+        runtime_motion_live(1);
+    }
+    // Six signed LE int16s in landscape axes. Acceleration in g, gyro in rad/s.
+    double acc[3], gyro[3];
+    for (int i = 0; i < 3; ++i) {
+        acc[i] = (int16_t)(report[2*i] | report[2*i+1] << 8) / 4096.;
+        gyro[i] = (int16_t)(report[2*i+6] | report[2*i+7] << 8) / 1024.;
+    }
+    runtime_motion_feed(acc, gyro, runtime_now_ns());
+}
+static MNGPhoneMotion phoneMotionHandler = phone_motion_feed;
+#endif
 static void dsu_mute_motion(void) {
     int owned = dsuMotionLive;
     dsuMotionLive = 0; dsuMotionAt = 0;
@@ -96,6 +122,7 @@ static void dsu_accept(const DSUInput *input, uint64_t now) {
         if (sample) {
             if (!dsuMotionLive) {
                 dsuMotionLive = 1;
+                phoneMotionLive = 0;
                 runtime_feedback_motion_source_changed();
             } else if (sample == 2) runtime_motion_live(0);
             if (sample == 2 || !dsuMotionAt) {

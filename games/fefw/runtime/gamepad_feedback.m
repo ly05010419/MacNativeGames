@@ -970,3 +970,8 @@ void runtime_feedback_active(void) {   /* main queue */
         fprintf(stderr, "[gyro] motion sensors reactivated after the app returned\n");
     }
 }
+
+#if TARGET_OS_OSX
+#define MNG_PHONE_FEEDBACK
+#include "phone_input.h"
+#endif

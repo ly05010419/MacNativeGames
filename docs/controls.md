@@ -126,6 +126,27 @@ Native 2K changes the game's composition canvas and UI to 2560×1440. The 3D sce
 
 Language: the game and the launcher's own text (startup screen, shader warm-up progress, overlays, keyboard prompt) follow the Mac's language. The launcher text is Chinese on a Chinese Mac and English otherwise. Regional variants follow the console: English outside the Americas (en-GB, en-AU, ...) selects British English, which shows temperatures in Celsius (American English shows Fahrenheit), French in Canada selects Canadian French, Spanish in the Americas Latin American Spanish, and in a 1.4.3 build Brazilian Portuguese selects the game's official pt-BR text. Simplified and Traditional Chinese are told apart by the script (zh-Hans / zh-Hant) or, without one, by the region (Taiwan, Hong Kong and Macau are Traditional). To give only this game another language, choose it in System Settings › General › Language & Region › Applications, or set its preferred language, for example `defaults write org.macnativegames.totk AppleLanguages -array pt-BR` (`defaults delete org.macnativegames.totk AppleLanguages` removes it). To override, launch with `TOTK_LANG` for the game (for example `open --env TOTK_LANG=en-US "Tears of the Kingdom.app"`) or `TOTK_UI_LANG=zh` / `en` for the launcher text.
 
+### Use a phone as a controller on Mac
+
+1. Join the same trusted LAN on both devices. In the running game, press **⌘⇧G** or choose **Phone Controller…** from the game's application menu. If macOS asks, allow incoming connections for the game.
+2. Scan the QR code with your phone's camera and open the link in a browser. When it says **1P · Connected**, click **Play** on the Mac. Hold the phone sideways. With portrait lock on, point the top of the phone to the left. Changing displays or resizing the viewport releases active touches.
+3. In games offering a **2P** code, scan it on a second phone and select two-player mode in the game. Each seat accepts one phone at a time. The game determines which modes support two players.
+4. Closing the QR window keeps the session active. Choose **Turn Off Phone Controller** to disconnect and close the port. Quitting, restarting the service or changing the Mac address invalidates the old links.
+
+Touch an open area on the left or right and drag. The stick starts under your thumb and its base follows longer drags. Both sticks work alongside the D-pad, ABXY, L/R, ZL/ZR, L3/R3 and +/−. The page requests fullscreen when you release the first game control. Use the fullscreen icon to retry if available. Disconnecting or missing reports for about 0.7 seconds releases the phone's inputs.
+
+**Vibration** — Browsers with the Vibration API show a vibration toggle. Buttons give short taps. The 1P phone also receives game rumble after the first touch, over either HTTP or HTTPS. Enable rumble in the game and port settings. Pulse duration approximates the stronger grip. Physical controllers keep their original feedback. WebKit browsers on iPhone lack this API, so the toggle stays hidden even with HTTPS.
+
+The server starts disabled and binds only to the selected private IPv4 address on a system-assigned port. The default HTTP and WebSocket connection is unencrypted. Use a trusted LAN and keep the QR code and link private. If connection fails, check the selected network and avoid guest Wi-Fi with client isolation. Existing installs need an updated runtime.
+
+#### HTTPS and phone motion
+
+1. Select **HTTPS (motion)** in the Mac controller panel. Switching modes disconnects existing phones and generates a new QR code. HTTPS and WSS encrypt the page and input. Click **Show Certificate** and transfer only the selected `.cer` to your own phone using AirDrop or another trusted method. Keep the private `server.p12` on the Mac.
+2. Install the certificate on the phone. On iPhone, after installing the profile, enable full trust for the matching **MNG Pad** in **Settings → General → About → Certificate Trust Settings** ([Apple instructions](https://support.apple.com/en-us/102390)). Only trust a certificate from your own Mac. If the browser still warns, check the IP and certificate.
+3. Scan the new **1P** code. Tap **Gyro** and allow motion access. This requires motion support in the game, runtime and browser, with motion enabled in both game and port settings. Tap again to turn it off. After about 0.2 seconds without a sample, the phone releases motion independently of the buttons. Fresh DSU motion takes priority when configured.
+
+Games on the Mac share a certificate for each IP address for 90 days. Install the new certificate after an IP change or renewal. Remove old profiles from the phone when finished. The game leaves system trust settings unchanged.
+
 ### DSU / Cemuhook input on Mac (optional)
 
 Tears of the Kingdom and Breath of the Wild can receive one controller's buttons,

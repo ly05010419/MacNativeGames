@@ -178,11 +178,20 @@ int runtime_gamepad_background_enabled(void) {
 #endif
 }
 #if TARGET_OS_OSX
+static void gamepad_focus_changed(void) {
+    int blocked = !atomic_load(&gamepadFocused) && !runtime_gamepad_background_enabled();
+#ifdef MNG_PHONE_GAMEPAD
+    // Unlike buttons, sensor samples do not pass through refresh_gamepads.
+    phoneMotionBlocked = blocked;
+    if (blocked) phone_motion_feed(NULL);
+#endif
+    if (blocked) runtime_gamepad_clear();
+    else refresh_gamepads();
+}
 static void gamepad_background_apply(int on) {
     atomic_store(&gamepadBackground, !!on);
     GCController.shouldMonitorBackgroundEvents = !!on;
-    if (!on && !atomic_load(&gamepadFocused)) runtime_gamepad_clear();
-    else refresh_gamepads();
+    gamepad_focus_changed();
 }
 static void load_gamepad_background(void) {
     char path[4096], word[64] = {0}, value[16], extra;
@@ -209,8 +218,7 @@ void runtime_gamepad_focus(int on) {
     uint64_t trace = gamepad_game_trace_row();
     if (trace) fprintf(stderr, GAMEPAD_TRACE_TAG " %llu t=%llu focus=%d background=%d system_background=%d\n",
         (unsigned long long)trace, (unsigned long long)runtime_now_ns(), !!on, runtime_gamepad_background_enabled(), GCController.shouldMonitorBackgroundEvents);
-    if (!on && !runtime_gamepad_background_enabled()) runtime_gamepad_clear();
-    else refresh_gamepads();
+    gamepad_focus_changed();
 #else
     (void)on;
 #endif

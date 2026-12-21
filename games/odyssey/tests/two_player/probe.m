@@ -115,6 +115,22 @@ static void guest_disconnect_test(GCExtendedGamepad *one, GCExtendedGamepad *two
 int main(int argc, char **argv) { @autoreleasepool {
     unsetenv("TOTK_CONTROLS");   /* exercise remapping without reading or writing the player's layout */
     controller_map_default(controllerMap, controllerModes);
+    if (argc == 2 && !strcmp(argv[1], "--phones")) {
+        uint32_t ids[] = {0, 1};
+        initialize(); supported_ids(ids, 2);
+        uint8_t a[6] = {2, 0, 127}, b[6] = {1, 0, 0, 129};
+        runtime_phone_pad_set(0, a);
+        runtime_phone_pad_set(1, b);
+        ControllerSupportResult result;
+        ControllerSupportArgs arg = {.min = 2, .max = 2};
+        assert(!show_controller_support(&result, &arg) && result.players == 2);
+        assert(read_pad(0).lx == 32767 && (read_pad(0).buttons & 3) == 1);
+        assert(read_pad(1).ly == -32767 && (read_pad(1).buttons & 3) == 2);
+        runtime_phone_pad_set(1, NULL);
+        assert(!runtime_gamepad_second_connected() && read_pad(0).lx == 32767);
+        puts("pass: independent phone seats");
+        return 0;
+    }
     GCController *one = [GCController controllerWithExtendedGamepad];
     GCController *two = [GCController controllerWithExtendedGamepad];
     attach_gamepad(one);

@@ -5,6 +5,7 @@
    "drag <x0> <y0> <x1> <y1> <ms>". */
 #include "runtime.h"
 #include "keyboard_layout.h"
+#include "phone_input.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -13,6 +14,23 @@
 #include <unistd.h>
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+/* This port publishes FullKey directly rather than going through gamepad.m. */
+static HbInput phone;
+uint8_t runtime_phone_rumble(void) { return 0; }
+MNGPhoneMotion runtime_phone_motion(void) { return 0; }
+void runtime_phone_pad_set(int seat, const uint8_t *sample) {
+    if (seat) return;
+    HbInput next = {0};
+    if (sample) {
+        uint64_t bits = sample[0] | (sample[1] << 8);
+        next.buttons = (bits & ~15ULL) | ((bits & 5) << 1) | ((bits & 10) >> 1);
+        next.lx = (int8_t)sample[2] * STICK_MAX / 127;
+        next.ly = (int8_t)sample[3] * STICK_MAX / 127;
+        next.rx = (int8_t)sample[4] * STICK_MAX / 127;
+        next.ry = (int8_t)sample[5] * STICK_MAX / 127;
+    }
+    pthread_mutex_lock(&lock); phone = next; pthread_mutex_unlock(&lock);
+}
 static uint8_t keys[128];                       /* Mac key codes held */
 static int touch_active; static float touch_x, touch_y;
 static int mouse_buttons; static float mouse_x, mouse_y; static int mouse_seen;
@@ -21,11 +39,12 @@ void runtime_input_key(unsigned code, int down) { if (code < 128) { pthread_mute
 void runtime_input_key_synthetic(unsigned code, int down) { runtime_input_key(code, down); }
 void runtime_input_touch(int active, float x, float y) { pthread_mutex_lock(&lock); touch_active = active; touch_x = x; touch_y = y; pthread_mutex_unlock(&lock); }
 void runtime_input_mouse(float x, float y, int buttons) { pthread_mutex_lock(&lock); mouse_x = x; mouse_y = y; mouse_buttons = buttons; mouse_seen = 1; pthread_mutex_unlock(&lock); }
-void runtime_input_clear(void) { pthread_mutex_lock(&lock); memset(keys, 0, sizeof keys); touch_active = 0; mouse_buttons = 0; pthread_mutex_unlock(&lock); }
+void runtime_input_clear(void) { pthread_mutex_lock(&lock); memset(keys, 0, sizeof keys); phone = (HbInput){0}; touch_active = 0; mouse_buttons = 0; pthread_mutex_unlock(&lock); }
 
 void hb_input_snapshot(HbInput *o) {
     memset(o, 0, sizeof *o);
     pthread_mutex_lock(&lock);
+    *o = phone;
     for (unsigned code = 0; code < 128; code++) if (keys[code]) keyboard_layout_apply(code, o);
     o->touch = touch_active; o->touch_x = touch_x; o->touch_y = touch_y;
     o->mouse_x = mouse_x; o->mouse_y = mouse_y; o->mouse_buttons = mouse_buttons; o->mouse_connected = mouse_seen;
