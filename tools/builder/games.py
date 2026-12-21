@@ -331,6 +331,18 @@ ARK = GameSpec(
     assets_dir='games/ark/assets',
     versions=(VersionSpec('v1114112', '2.0.15', 'expected-v2.0.15.json'),),
 )
+# Super Mario Party Jamboree (PR #2604; in the Launcher since 2026-12-21), built by games/jamboree/build.py as 2.3.0: its
+# launcher (games/jamboree/app/launcher.c, shared/app/app_launcher.h) keeps its data in Jamboree/, controls.txt there
+JAMBOREE = GameSpec(
+    id='jamboree',
+    display_name='Super Mario Party Jamboree',
+    title_id='0100965017338000',
+    app_name='Super Mario Party Jamboree',
+    bundle_id='org.macnativegames.jamboree',
+    data_folder='Jamboree',   # runtime/game_version.h GAME_FOLDER
+    assets_dir='games/jamboree/assets',
+    versions=(VersionSpec('local', '2.3.0', 'expected-2.3.0.json'),),   # runtime/game_version.h TOTK_GAME_DIR
+)
 
 # Mario Kart 8 Deluxe (2026-12-09), built by games/mk8dx/build.py as 4.0.1: its launcher (games/mk8dx/app/launcher.c
 # through shared/app/app_launcher.h launcher_common_env) keeps its data in MK8DX/ (runtime/game_version.h GAME_FOLDER),
@@ -353,7 +365,7 @@ MK8DX = GameSpec(
 # since 2026-12-04 (d70cf8f2); its Settings are not written for it yet.
 PAGE_GAMES = {**GAMES, OOT.id: OOT, TK2.id: TK2, BW2.id: BW2, SPLR.id: SPLR, FEFW.id: FEFW, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY, XC3.id: XC3, MVDK.id: MVDK,
               WONDER.id: WONDER, SSBU.id: SSBU, OT0.id: OT0, ORI.id: ORI,
-              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R, MK8DX.id: MK8DX, ARK.id: ARK}
+              POKESV.id: POKESV, PLA.id: PLA, BY3.id: BY3, ALC.id: ALC, LM3.id: LM3, P5R.id: P5R, MK8DX.id: MK8DX, ARK.id: ARK, JAMBOREE.id: JAMBOREE}
 # 诊断模式 (2026-11-13) was removed 2026-11-15 (user: "去掉诊断模式 快速启动 默认带诊断"): a quick App starts with its
 # diagnostics itself (games/oot/app/launcher.m).
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
@@ -379,4 +391,5 @@ PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'p5r': ('storage', 'saves'),
          'mk8dx': ('controls', 'storage', 'saves'),
          'ark': ('controls', 'storage', 'saves'),
-         'splr': ('controls', 'storage', 'saves')}
+         'splr': ('controls', 'storage', 'saves'),
+         'jamboree': ('controls', 'storage', 'saves')}

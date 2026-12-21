@@ -27,7 +27,7 @@ COMPRESSED = {'.nsz': '.nsp', '.xcz': '.xci'}
 # What a build decompresses itself, kept as it is (its work folders know those files by their own records): 'update', or 'all'
 OWN = {'totk': ('update',), 'botw': ('update',), 'unicorn': ('base', 'update', 'dlc')}
 # The builds that take one title per file: a card image holding more is split for them. 'dlc': they take add-ons too.
-ONE_TITLE = {'mk8dx': True, 'unicorn': True, 'lm3': False, 'by3': False, 'pokesv': False, 'p5r': False}
+ONE_TITLE = {'mk8dx': True, 'unicorn': True, 'lm3': False, 'by3': False, 'pokesv': False, 'p5r': False, 'jamboree': False}
 REQUIREMENTS = REPO / 'games/totk/requirements.txt'     # nsz and cryptography, the versions every build uses
 
 

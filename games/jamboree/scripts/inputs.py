@@ -10,6 +10,8 @@ GAME = Path(__file__).resolve().parents[1]
 EXPECTED = json.loads((GAME / 'assets/expected-2.3.0.json').read_text())
 MODULES = ('main', 'subsdk0', 'sdk')
 NRO_PARTS = ('fixups.tsv', 'gates.tsv', 'patched.bin')
+CHUNK = 4 << 20
+MERGED = 'merged-romfs'   # in --input instead of RomFS: a merged image with its index (merged)
 
 
 def check(test, why):
@@ -64,20 +66,44 @@ def files(root):
     return sorted(entries, key=str.encode)
 
 
-def pack(root, output):
+def loose(root):
+    """(path, its bytes in chunks) of every file of an extracted RomFS folder, in the packed order."""
+    def chunks(path):
+        with path.open('rb') as src:
+            while chunk := src.read(CHUNK):
+                yield chunk
+    return [(name, chunks(root / name)) for name in files(root)]
+
+
+def merged(folder):
+    """The same from a merged RomFS image: romfs.bin and the index.json games/wonder/scripts/merge_romfs.py writes with
+    it (games/jamboree/build.py), so its files are never written out one by one."""
+    image = folder / 'romfs.bin'
+    index = {r['path']: (r['offset'], r['size']) for r in json.loads((folder / 'index.json').read_text())['files']}
+
+    def chunks(offset, size):
+        with image.open('rb') as src:
+            src.seek(offset)
+            while size:
+                chunk = src.read(min(CHUNK, size))
+                check(chunk, 'the merged RomFS image ends early')
+                size -= len(chunk)
+                yield chunk
+    return [(name, chunks(*index[name])) for name in sorted(index, key=str.encode)]
+
+
+def pack(entries, output):
     """Contiguous ranges sorted by the UTF-8 bytes used for the host's binary search."""
-    names = files(root)
-    check(len(names) == EXPECTED['romfs_files'], 'wrong file count, use a merged 2.3.0 dump')
+    check(len(entries) == EXPECTED['romfs_files'], 'wrong file count, use the base game with its 2.3.0 update')
     output.mkdir(parents=True)
     rows, whole = [], hashlib.sha256()
     with (output / 'romfs.bin').open('xb') as out:
-        for name in names:
+        for name, chunks in entries:
             offset, h = out.tell(), hashlib.sha256()
-            with (root / name).open('rb') as src:
-                while chunk := src.read(4 << 20):
-                    whole.update(chunk)
-                    h.update(chunk)
-                    out.write(chunk)
+            for chunk in chunks:
+                whole.update(chunk)
+                h.update(chunk)
+                out.write(chunk)
             rows.append(dict(path=name, offset=offset, size=out.tell() - offset, sha256=h.hexdigest()))
         size = out.tell()
     check(size == EXPECTED['romfs_size'] and whole.hexdigest() == EXPECTED['romfs_sha256'],
@@ -124,9 +150,12 @@ def extract(source, fonts, work):
     target = work / 'extracted/local'
     (target / 'exefs').mkdir(parents=True)
     for name, digest in EXPECTED['exefs_sha256'].items():
+        if name == 'main.npdm' and sha(source / 'ExeFS' / name) != digest:
+            continue   # a dump tool may have signed it again; nothing here or in the app reads it
         verified_copy(source / 'ExeFS' / name, target / 'exefs' / name, digest)
     copy_fonts(fonts, work / 'extracted/firmware/shared-fonts')
-    rows = pack(source / 'RomFS', target / 'romfs')
+    image = source / MERGED
+    rows = pack(merged(image) if image.is_dir() else loose(source / 'RomFS'), target / 'romfs')
     extract_nros(target / 'romfs', rows, target / 'nro')
 
 

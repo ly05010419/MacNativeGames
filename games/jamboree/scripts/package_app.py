@@ -15,7 +15,7 @@ VERSION = EXPECTED['version']
 PROGRAMS = ('jamboree-native', 'shader-service/totk_xlate', 'spirv-cross/spirv-cross')
 
 
-def package(work, output, icon=None):
+def package(work, output, icon=None, *, replace=False, record_work=None):
     os.environ["MACOSX_DEPLOYMENT_TARGET"] = "26.0"
     build = work / 'build'
     report = json.loads((build / 'build-report.json').read_text())
@@ -29,7 +29,7 @@ def package(work, output, icon=None):
     check(sha(romfs / 'runtime-index.bin') == EXPECTED['runtime_index_sha256'], 'index mismatch')
     seed = build / 'shader-seed'
     shader_data.check_seed(seed, CHAIN)
-    check(not output.exists() and not output.is_symlink(), 'choose an unused output path')
+    check(not output.is_symlink() and (replace or not output.exists()), 'choose an unused output path')
     output.parent.mkdir(parents=True, exist_ok=True)
     with bundle.staged(output) as stage:
         contents = stage / 'Contents'
@@ -62,6 +62,8 @@ def package(work, output, icon=None):
         commit = bundle.source_commit()
         if commit:
             info['MNGSourceCommit'] = commit
+        if record_work:   # MNG Launcher finds the build's folder again (tools/builder_jobs)
+            info.update(bundle.update_record(record_work))
         bundle.write_info(stage, info)
         bundle.sign(stage, BUNDLE_ID, deep=False)
         bundle.verify_signature(stage)

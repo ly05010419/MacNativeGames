@@ -309,6 +309,17 @@ PATHS = {
         'repackaging keeps the .app folder': 'package_app.py assembles <output>.partial, then removes the old app and replaces it with partial',
         'a runtime change can update quickly': 'no express update: build.py blocker returns FULL_BUILD and re-runs build.py with the work folder (update() uses type annotations)',
         "pipeline archive built from the App's lists": 'clean checkouts carry no build/shader-libs, and package_app.py copies prepared caches when present instead of running check_archive_lists',
+    }),
+    # Super Mario Party Jamboree (PR #2604; in the Launcher since 2026-12-21): its gaps were checked in the sources that day.
+    # Nobody here has the game, so a library or pipeline step could not be run once; they are to be made when it can
+    'jamboree': (['games/jamboree/build.py', 'games/jamboree/scripts/build_jamboree.py', 'games/jamboree/scripts/package_app.py',
+                  'games/jamboree/scripts/prepare_shaders.py', 'games/jamboree/app/launcher.c', GFX.format('jamboree')], {
+        'startup shaders compiled into the app': 'the seed goes into the ShaderData bundle as Metal source, without libraries (package_app.py shader_bundle(seed, []))',
+        'pipeline archive built while packaging': 'no archive: the pipelines of its list are made at the first start, before the title',
+        'no program runs inside a new app': "package_app.py runs the new app's launcher with --check (bundle.check_launcher)",
+        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files',
+        'warm-up lists beside the shader map': "the runtime reads the seed's own list (prepare_shaders.py)",
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),}
 
 BUILD_SCRIPTS = {'games/tmnt/build.py': 'tmnt', 'games/oot/build.py': 'oot', 'games/fefw/build.py': 'fefw',
@@ -321,7 +332,7 @@ BUILD_SCRIPTS = {'games/tmnt/build.py': 'tmnt', 'games/oot/build.py': 'oot', 'ga
                  'games/pla/build.py': 'pla', 'games/unicorn/build.py': 'unicorn', 'games/by3/build.py': 'by3',
                  'games/alc/build.py': 'alc', 'games/lm3/build.py': 'lm3', 'games/p5r/build.py': 'p5r',
                  'games/mk8dx/build.py': 'mk8dx',
-                 'games/ark/build.py': 'ark'}
+                 'games/ark/build.py': 'ark', 'games/jamboree/build.py': 'jamboree'}
 
 
 class PackagingStandard(unittest.TestCase):

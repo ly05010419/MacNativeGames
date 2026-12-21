@@ -56,6 +56,7 @@ GAMES = {
     'p5r': 'Persona 5 Royal',   # games/p5r/build.py APP_NAME (scripts/package_app.py NAME)
     'mk8dx': 'Mario Kart 8 Deluxe',   # games/mk8dx/build.py APP_NAME (scripts/package_app.py NAME), 2026-12-09
     'splr': 'Splatoon Raiders',   # build_app.py APPS['splr'], from its .nup or dump folder (PR #2598, 2026-12-21)
+    'jamboree': 'Super Mario Party Jamboree',   # games/jamboree/build.py APP_NAME
     'ark': 'ARK Survival Evolved',   # games/ark/runtime/game_version.h GAME_NAME (games/ark/build.py APP_NAME)
 }
 OOT_TITLE = '0400486024DEC000'   # build_app.main_ns2
@@ -77,6 +78,7 @@ PORT_TITLES = {'010074F013262000': 'xc3',      # games/xc3/game.json title_id
                '0100DCA0064A6000': 'lm3',      # games/lm3/build.py TITLE (scripts/extract_exefs.py BASE_TITLE)
                '01004B10157F2000': 'p5r',      # games/p5r/build.py RELEASES: Asia / Europe (the pins' release)
                '01005CA01580E000': 'p5r',      # and America (the same main, games/p5r/README.md)
+               '0100965017338000': 'jamboree',  # games/jamboree/assets/expected-2.3.0.json title_id
                '0100D4A00B284000': 'ark'}      # games/ark/runtime/game_version.h GAME_TITLE_ID
 
 # The games/ folders each game's Mac build reads (Breath of the Wild: Tears of the Kingdom's code and its own shader list;
@@ -97,7 +99,9 @@ GAME_FOLDERS = {'totk': ('totk',), 'tk2': ('totk', 'totk2'), 'bw2': ('totk', 'bo
                 # and library precompiler
                 'mk8dx': ('mk8dx', 'pla', 'odyssey'),
                 'ark': ('ark',),
-                'splr': ('totk', 'splr')}
+                'splr': ('totk', 'splr'),
+                # Super Mario Party Jamboree's build.py reads the game file with Super Mario Bros. Wonder's scripts
+                'jamboree': ('jamboree', 'wonder')}
 
 
 def game_of_title(title):

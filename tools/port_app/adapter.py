@@ -9,6 +9,7 @@ and update_runtime.py imports the same file to call blocker(app, work) and updat
 steps and blocker's file list, and uses these for the rest. Every function takes what differs as an argument: nothing
 here knows a game."""
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 REPO = Path(__file__).resolve().parents[2]
@@ -39,6 +41,21 @@ def say(message):
 
 def stage(number, total, words):
     say(f'{number}/{total} {words}')   # tools/builder/progress.py reads the 'i/N' lines as the build's stages
+
+
+@contextlib.contextmanager
+def heartbeat(every=60):
+    """'   ... still running (N min)' once a minute while long steps run (tools/builder/progress.py _HEARTBEAT)."""
+    done, start = threading.Event(), time.time()
+
+    def beat():
+        while not done.wait(every):
+            say(f'   ... still running ({(time.time() - start) / 60:.0f} min)')
+    threading.Thread(target=beat, daemon=True).start()
+    try:
+        yield
+    finally:
+        done.set()
 
 
 def run_logged(cmd, work, name, env=None, cwd=REPO):
@@ -67,10 +84,10 @@ _SCRIPT_STEP = re.compile(r'(\[[0-9]{2}:[0-9]{2}:[0-9]{2}\] )?([0-9]{1,2})\. (?:
 _SCRIPT_FAILED = re.compile(r'(?:\[[0-9]{2}:[0-9]{2}:[0-9]{2}\] )?(?:ERROR: |build stopped: )(.*)', re.DOTALL)
 
 
-def relay(cmd, *, total, names, cwd=REPO, env=None):
+def relay(cmd, *, total, names, cwd=REPO, env=None, first=0):
     """Run a game's own one-command build script with its output relayed line by line: its numbered steps as the stage
     lines MNG Launcher follows ('3/6 data: …', tools/builder/progress.py; a step without a name of its own takes names[n]),
-    every other line as it is. Its error and the lines after it are kept for the ERROR line build.py ends with (a
+    every other line as it is. `first` steps of the build came before the script's own: its step 1 is stage first + 1. Its error and the lines after it are kept for the ERROR line build.py ends with (a
     ValueError), not printed twice."""
     cmd = [str(c) for c in cmd]
     tool = Path(cmd[1] if len(cmd) > 1 else cmd[0]).name
@@ -84,9 +101,9 @@ def relay(cmd, *, total, names, cwd=REPO, env=None):
             failure.append(failed.group(1) if failed else line)
             continue
         step = _SCRIPT_STEP.fullmatch(line)
-        if step and 1 <= int(step.group(2)) <= total:
+        if step and 1 <= int(step.group(2)) <= total - first:
             number = int(step.group(2))
-            say(f'{step.group(1) or ""}{number}/{total} {step.group(3) or names.get(number, "build")}: {step.group(4)}')
+            say(f'{step.group(1) or ""}{first + number}/{total} {step.group(3) or names.get(number, "build")}: {step.group(4)}')
         else:
             say(line)
     if proc.wait():

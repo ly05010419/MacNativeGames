@@ -38,6 +38,7 @@ extension SupportEntry {
         .init("witcher3", "The Witcher 3: Wild Hunt", "巫师 3：狂猎", "4.04b", "4.04b", "In development", "开发中"),
         .init("mahjong", "明星三缺一 2013", "明星三缺一 2013", "v0", "v0", "Early", "早期"),
         .init("ark", "ARK: Survival Evolved", "方舟：生存进化", "2.0.15 (update 1114112)", "2.0.15（更新 1114112）", "Playable", "可玩"),
+        .init("jamboree", "Super Mario Party Jamboree", "超级马力欧派对 空前盛会", "2.3.0", "2.3.0", "Early", "早期"),
         .init("ra2", "Command & Conquer: Red Alert 2 and Yuri's Revenge", "命令与征服：红色警戒 2 及尤里的复仇", "1.006 and 1.001 (Steam release)", "1.006 和 1.001（Steam 版）", "Community port", "社区移植"),
     ]
 }

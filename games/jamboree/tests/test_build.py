@@ -46,12 +46,12 @@ class Workspace(unittest.TestCase):
             (src / name).write_bytes(value)
         with patch.dict(inputs.EXPECTED, romfs_files=2, romfs_size=2, romfs_sha256=sha256(b'12').hexdigest()):
             output = self.root / 'image'
-            rows = inputs.pack(src, output)
+            rows = inputs.pack(inputs.loose(src), output)
             self.assertEqual([(r['path'], r['offset']) for r in rows], [('a', 0), ('z', 1)])
             self.assertEqual((output / 'romfs.bin').read_bytes(), b'12')
             (src / 'a').write_bytes(b'3')
             with self.assertRaisesRegex(ValueError, 'digest mismatch'):
-                inputs.pack(src, self.root / 'bad')
+                inputs.pack(inputs.loose(src), self.root / 'bad')
             (src / 'new').symlink_to(src / 'z')
             with self.assertRaisesRegex(ValueError, 'links'):
                 inputs.files(src)

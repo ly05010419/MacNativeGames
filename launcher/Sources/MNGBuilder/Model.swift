@@ -141,6 +141,7 @@ final class Model: ObservableObject {
         "mk8dx": ["controls", "storage", "saves"],   // Odyssey's runtime: its settings panel's key bindings
         "ark": ["controls", "storage", "saves"],
         "splr": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
+        "jamboree": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
     ]
     static func pages(_ game: String?) -> [String] { game.flatMap { gamePages[$0] } ?? [] }
     /// The installed apps the pages besides building serve.

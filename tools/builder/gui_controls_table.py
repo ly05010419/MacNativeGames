@@ -32,6 +32,8 @@ NAMES = {
     'mk8dx': dict.fromkeys(ORDER),
     # Splatoon Raiders (2026-12-21): no use confirmed in play here yet, every row "to confirm"
     'splr': dict.fromkeys(ORDER),
+    # Super Mario Party Jamboree (2026-12-21): the uses games/jamboree/README.md names
+    'jamboree': {**dict.fromkeys(ORDER), 'a': 'Confirm', 'b': 'Back', 'y': 'Open Map'},
     # Super Mario Odyssey (games/odyssey/README.md, Keys): the uses that table names
     'odyssey': dict(zip(ORDER, ('Jump / Confirm', 'Jump / Cancel', 'Throw Cap', 'Throw Cap', 'Crouch / Ground Pound',
                                 'Crouch / Ground Pound', None, None, 'Map', 'Game Menu', None, None, None, None, None, None))),

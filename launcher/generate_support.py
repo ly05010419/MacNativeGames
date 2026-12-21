@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 IDS = """oot dkb pkp splr fefw tk2 bw2 cp77 totk botw ssbu odyssey by3 wonder pla ori dave mvdk
-dread unicorn eow acnh ot0 aoc mk8dx kirby lm3 alc xc3 pokesv xcx tomodachi tmnt p5r witcher3 mahjong ark ra2""".split()
+dread unicorn eow acnh ot0 aoc mk8dx kirby lm3 alc xc3 pokesv xcx tomodachi tmnt p5r witcher3 mahjong ark jamboree ra2""".split()
 LABELS = {
     '正式支持':'Supported', '初步可玩':'Partly playable', '早期':'Early', '开发中':'In development',
     '实验':'Experimental', '可玩':'Playable', '社区移植':'Community port',

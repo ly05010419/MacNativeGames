@@ -90,7 +90,7 @@ _DISPLAY_VERSIONS = {'acnh': {'1.2.1': 458752, '3.0.1': 2097152, '3.0.3': 222822
                      'pokesv': {'4.0.0': 786432}, 'by3': {'1.2.0': 131072}, 'alc': {'1.0.1': 65536}, 'p5r': {'1.0.2': 65536},
                      # Mario Kart 8 Deluxe (2026-12-09): its 4.0.1 update (assets/expected-4.0.1.json version_raw)
                      'mk8dx': {'4.0.1': 1507328},
-                     'ark': {'2.0.15': 1114112}}
+                     'ark': {'2.0.15': 1114112}, 'jamboree': {'2.3.0': 458752}}
 # Those four: the title versions each build takes (the base's 0 and its one update; Kirby builds 1.0.0 only)
 PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v221 (expected-v2.2.1.json)
                  'kirby': {0},            # games/kirby/scripts/build_kirby.py: "Updates are not supported yet"
@@ -109,6 +109,7 @@ PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v
                  'lm3': None,             # games/lm3/build.py: 1.2.0 only, by main's SHA-256 (scripts/prepare_runtime.py MAIN_120)
                  'p5r': {0, 65536},       # games/p5r/build.py: 1.0.2 only (assets/expected-1.0.2.json version_raw)
                  'mk8dx': {0, 1507328},   # games/mk8dx/build.py: 4.0.1 only (assets/expected-4.0.1.json version_raw), its update required
+                 'jamboree': {0, 458752},  # games/jamboree/build.py: 2.3.0 only (assets/expected-2.3.0.json package), its update required
                  'ark': {0, 1114112}}     # games/ark/build.py: 2.0.15 only (assets/expected-v2.0.15.json)
 # The games that compile their shaders with Xcode's Metal compiler while building (as Ocarina of Time): Xenoblade Chronicles
 # 3 (make shader-libs, scripts/build_shader_libs.py), Kirby (scripts/precompile_cached_shaders.py) and Smash (make
@@ -692,7 +693,7 @@ def _port_blocks(p, holds_update=None):
             p.blocks.append(t(f'{name} builds {shown} only: this update is another version',
                               f'{zh}只能打包 {shown}：这个更新是别的版本'))
     # Unicorn Overlord takes its two add-ons (games/unicorn/build.py --dlc, each pinned by its package hash)
-    if p.game in ('kirby', 'mvdk', 'wonder', 'ot0', 'ori', 'pokesv', 'pla', 'by3', 'alc', 'lm3', 'p5r') and p.dlc:
+    if p.game in ('kirby', 'mvdk', 'wonder', 'ot0', 'ori', 'pokesv', 'pla', 'by3', 'alc', 'lm3', 'p5r', 'jamboree') and p.dlc:
         p.blocks.append(t(f'{_EN_NAMES.get(p.game, repo.GAMES[p.game])} does not accept add-on packages',
                           f'{_ZH_NAMES[p.game]}不接收附加内容包'))
 
@@ -708,6 +709,7 @@ _ONE_VERSION = {'pokesv': ('Pokémon Violet', '宝可梦 紫', '4.0.0', False),
                 'lm3': ("Luigi's Mansion 3", '路易吉洋馆3', '1.2.0', False),
                 'p5r': ('Persona 5 Royal', '女神异闻录5 皇家版', '1.0.2', False),
                 'mk8dx': ('Mario Kart 8 Deluxe', '马力欧卡丁车8 豪华版', '4.0.1', False),   # games/mk8dx/build.py NEEDS_UPDATE
+                'jamboree': ('Super Mario Party Jamboree', '超级马力欧派对 空前盛会', '2.3.0', False),   # games/jamboree/build.py NEEDS_UPDATE
                 'ark': ('ARK: Survival Evolved', '方舟：生存进化', '2.0.15', True)}
 _EN_NAMES = {game: one[0] for game, one in _ONE_VERSION.items()}
 

@@ -77,10 +77,11 @@ Ocarina of Time, Donkey Kong Bananza, Pokopia and Splatoon Raiders package as a 
 | The Witcher 3: Wild Hunt | 4.04b | Mac | Bring-up: the first in-engine scene, and gameplay at Kaer Morhen from a save, at 30 fps; no Mac app yet | [`games/w3`](games/w3/README.md) |
 | 明星三缺一 2013 | v0 | Mac | Early: title, menus and a game of mahjong against the AI at 30 fps, as a Mac app | [`games/mj2013`](games/mj2013/README.md) |
 | ARK: Survival Evolved | 2.0.15 (update 1114112) | Mac | Playable: TheIsland, Scorched Earth, Aberration, Extinction, Ragnarok, and Genesis Part 1/2 in 3D, all 8 DLCs mounted, live 30–120 fps / quality presets and MetalFX upscaling, PC mouse/keyboard controls, as a Mac app; built from MNG Launcher | [`games/ark`](games/ark/README.md) |
+| Super Mario Party Jamboree | 2.3.0 | Mac | Early: opening, plaza, Minigame Bay and results by keyboard, one board into its second turn with three CPU players; not played through; built from MNG Launcher | [`games/jamboree`](games/jamboree/README.md) |
 
 Community ports keep their own runtime, graphics layer and scripts in their folder.
 
-**MNG Launcher** builds Tears of the Kingdom, Tears of the Kingdom – Nintendo Switch 2 Edition, Breath of the Wild, Breath of the Wild – Nintendo Switch 2 Edition, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal, Fire Emblem: Fortune's Weave, Mario Kart 8 Deluxe and ARK: Survival Evolved. Every other game here is built with the steps in its folder.
+**MNG Launcher** builds Tears of the Kingdom, Tears of the Kingdom – Nintendo Switch 2 Edition, Breath of the Wild, Breath of the Wild – Nintendo Switch 2 Edition, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal, Fire Emblem: Fortune's Weave, Mario Kart 8 Deluxe, ARK: Survival Evolved, Splatoon Raiders and Super Mario Party Jamboree. Every other game here is built with the steps in its folder.
 
 ### VR: Tears of the Kingdom and Breath of the Wild on a Meta Quest 3 (6DoF)
 
@@ -330,10 +331,11 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 巫师 3：狂猎 | 4.04b | Mac | 开发中：第一个引擎内场景，以及读档后在凯尔莫罕游玩，30 帧；还没有 Mac App | [`games/w3`](games/w3/README.md) |
 | 明星三缺一 2013 | v0 | Mac | 早期：标题、菜单和一局对电脑的麻将，30 帧，有 Mac App | [`games/mj2013`](games/mj2013/README.md) |
 | 方舟：生存进化 | 2.0.15（更新 1114112） | Mac | 可玩：孤岛、焦土、畸变、灭绝、仙境及创世纪 1/2 3D 场景可进入游玩，已挂载全部 8 个 DLC，支持实时 30–120 帧/画质预设与 MetalFX 超分、PC 键鼠操作，有 Mac App；可在 MNG Launcher 里打包 | [`games/ark`](games/ark/README.md) |
+| 超级马力欧派对 空前盛会 | 2.3.0 | Mac | 早期：键盘玩过开场、广场、小游戏海湾和结算，一张棋盘和三个电脑玩到第二回合；没有通关；可在 MNG Launcher 里打包 | [`games/jamboree`](games/jamboree/README.md) |
 
 社区移植的游戏各自在自己的目录里带一份运行时、图形层和脚本。
 
-**MNG Launcher** 能打包：王国之泪、王国之泪 Nintendo Switch 2 Edition、旷野之息、旷野之息 Nintendo Switch 2 Edition、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版、火焰纹章：万缕千丝、马力欧卡丁车8 豪华版、方舟：生存进化。其余游戏按各自目录里的步骤构建。
+**MNG Launcher** 能打包：王国之泪、王国之泪 Nintendo Switch 2 Edition、旷野之息、旷野之息 Nintendo Switch 2 Edition、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版、火焰纹章：万缕千丝、马力欧卡丁车8 豪华版、方舟：生存进化、喷射战士 涂击队、超级马力欧派对 空前盛会。其余游戏按各自目录里的步骤构建。
 
 ### VR：在 Meta Quest 3 里玩王国之泪和旷野之息（6DoF）
 

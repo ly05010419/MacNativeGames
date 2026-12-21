@@ -2,8 +2,11 @@
 
 Experimental standalone Mac build for the original Switch release, title ID
 `0100965017338000`, update v458752. Uses the project's shared ARM64 runtime,
-NVN on Metal and TotK shader translator. This is a command-line build of a private
-app. There is no entry in the MNG Launcher catalogue. 中文说明见下方。
+NVN on Metal and TotK shader translator. 中文说明见下方。
+
+**MNG Launcher** builds it: drop your own base game (XCI or NSP) and its 2.3.0 update (NSP) on its window
+([`build.py`](build.py) reads and merges them, then runs the steps below). The rest of this page is the build by hand
+from an extraction already merged.
 
 ## What works
 
@@ -122,7 +125,8 @@ follow one round through the minigame, rewards and return to the board.
 ## 中文说明
 
 这是《超级马力欧派对 空前盛会》Switch 原版 2.3.0 的独立 Mac 构建，
-尚未加入 MNG Launcher 游戏目录。需要 Apple 芯片、macOS 26 或更高版本、
+可以在 MNG Launcher 里打包：把自己的游戏本体（XCI 或 NSP）和 2.3.0 更新（NSP）拖进窗口就行。
+下面是手动构建的步骤，需要 Apple 芯片、macOS 26 或更高版本、
 命令行开发工具、Git、Python 3.14，以及自己已合并更新的原始游戏文件。
 
 1. 在仓库根目录按上方 **Prepare once** 准备依赖。把 LOCAL 换成仓库和游戏文件夹以外的独立目录。

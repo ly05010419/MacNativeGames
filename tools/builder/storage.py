@@ -30,7 +30,7 @@ SHADER_ENV = {'totk': ('TOTK_SHADER_CACHE',), 'botw': ('TOTK_SHADER_CACHE',), 'o
               'ori': ('TOTK_SHADER_CACHE',), 'pokesv': ('PSV_SHADER_CACHE',), 'alc': ('TOTK_SHADER_CACHE',),
               'lm3': ('TOTK_SHADER_CACHE',), 'p5r': ('TOTK_SHADER_CACHE',),
               'mk8dx': ('TOTK_SHADER_CACHE',), 'tk2': ('TOTK_SHADER_CACHE',), 'bw2': ('TOTK_SHADER_CACHE',), 'ark': ('TOTK_SHADER_CACHE',),
-              'splr': ('TOTK_SHADER_CACHE',)}   # games/acnh/scripts/acnh_app_launcher.c, games/eow/app/launcher.c   # OOT: games/oot/app/launcher.m
+              'splr': ('TOTK_SHADER_CACHE',), 'jamboree': ('TOTK_SHADER_CACHE',)}   # games/acnh/scripts/acnh_app_launcher.c, games/eow/app/launcher.c   # OOT: games/oot/app/launcher.m
 
 # Top-level folders a cache never lives under, so a bad path can never clean the system.
 SYSTEM = frozenset({'System', 'Library', 'Applications', 'usr', 'bin', 'sbin', 'etc', 'private', 'var', 'dev'})
