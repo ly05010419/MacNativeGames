@@ -63,10 +63,11 @@ class Games(unittest.TestCase):
         # the order the user set on 2026-12-04 and 2026-12-10 (GameStrings.swift says how), the Nintendo Switch 2 Edition
         # of Tears of the Kingdom since 2026-12-11 (tests/test_launcher_tk2.py), and the Zelda cases right after Donkey
         # Kong Bananza since 2026-12-12 ("ns1王国 和 旷野 放在大金刚 后面", "ns2的王国也放大金刚后面", "ns2王国 放ns1前面"),
-        # Breath of the Wild's Switch 2 Edition the same way since 2026-12-16 (tests/test_launcher_bw2.py)
-        self.assertEqual(listed, ['oot', 'dkb', 'tk2', 'totk', 'bw2', 'botw', 'acnh', 'mk8dx', 'odyssey', 'eow', 'pkp', 'p5r',
-                                  'fefw', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'lm3', 'pokesv', 'pla', 'ot0',
-                                  'ori', 'unicorn', 'by3', 'alc', 'dread', 'tmnt', 'ark', 'splr', 'jamboree'])
+        # Breath of the Wild's Switch 2 Edition the same way since 2026-12-16 (tests/test_launcher_bw2.py),
+        # Splatoon Raiders and Jamboree after Pokopia since 2026-12-21
+        self.assertEqual(listed, ['oot', 'dkb', 'tk2', 'totk', 'bw2', 'botw', 'acnh', 'mk8dx', 'odyssey', 'eow', 'pkp', 'splr',
+                                  'jamboree', 'p5r', 'fefw', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'lm3', 'pokesv', 'pla', 'ot0',
+                                  'ori', 'unicorn', 'by3', 'alc', 'dread', 'tmnt', 'ark'])
         self.assertEqual(set(listed), set(repo.GAMES))
         iphone = re.search(r'static let onIPhone = \[([^\]]*)\]', source).group(1)
         names = source[source.index('static func gameName'):source.index('static func gamePlatforms')]

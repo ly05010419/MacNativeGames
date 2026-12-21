@@ -15,12 +15,11 @@ enum GameCatalog {
     // and on 2026-12-12 the Zelda cases right after Donkey Kong Bananza, the Switch 2 Edition of Tears of the Kingdom
     // before its Switch 1 case, then Breath of the Wild ("ns1王国 和 旷野 放在大金刚 后面", "ns2的王国也放大金刚后面",
     // "ns2王国 放ns1前面"); Breath of the Wild's Nintendo Switch 2 Edition (bw2) before its Switch 1 case the same way
-    // (2026-12-16, "支持 ns2的旷野"); Splatoon Raiders (splr, PR #2598)
-    // and Super Mario Party Jamboree (PR #2604) last on 2026-12-21; the website's GAMES and the iPhone's cases follow it
-    static let all = ["oot", "dkb", "tk2", "totk", "bw2", "botw", "acnh", "mk8dx", "odyssey", "eow", "pkp", "p5r",
-                      "fefw", "xc3", "kirby", "mvdk", "wonder", "ssbu", "lm3", "pokesv", "pla", "ot0",
-                      "ori", "unicorn", "by3", "alc", "dread", "tmnt", "ark", "splr",
-                      "jamboree"]
+    // (2026-12-16, "支持 ns2的旷野"); on 2026-12-21 ARK last, Splatoon Raiders (splr) and Super Mario Party Jamboree
+    // after Pokopia ("喷射战士 涂击队、超级马力欧派对 空前盛会 放在 pokopia 后面"); the website's GAMES and the iPhone's cases follow it
+    static let all = ["oot", "dkb", "tk2", "totk", "bw2", "botw", "acnh", "mk8dx", "odyssey", "eow", "pkp", "splr", "jamboree",
+                      "p5r", "fefw", "xc3", "kirby", "mvdk", "wonder", "ssbu", "lm3", "pokesv", "pla", "ot0",
+                      "ori", "unicorn", "by3", "alc", "dread", "tmnt", "ark"]
     /// The ones with an iPhone / iPad build in this repository (games/totk/ios: totk, botw, dkb, pkp; games/oot/ios;
     /// games/dread/ios; games/tmnt/ios; the ports of games/totk/ios/tools/build_port_ipa.py: odyssey, acnh, pla): the
     /// iPhone Launcher looks for their apps (their URL schemes). Not Persona 5 Royal: its games/p5r/ios build stops
