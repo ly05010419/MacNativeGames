@@ -10,6 +10,7 @@
 #include <math.h>
 #include <pthread.h>
 #include "runtime.h"
+#include "phone_panel.h"
 #include "game_version.h"
 #include "totk_ui_lang.h"
 #include "gamepad_layout.h"
@@ -835,6 +836,7 @@ void runtime_front_run(void(*callback)(void)){
   if(!vsync_link_start(&displayLink,vsync_callback,vsync_tick))runtime_fail("native display link initialization");   /* a 60 Hz timer while macOS gives no link */
   note_window_screen();
   pthread_t guest;pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setstacksize(&attr,8*1024*1024);int err=pthread_create(&guest,&attr,guest_main,(void *)callback);pthread_attr_destroy(&attr);if(err)runtime_fail("native game thread creation");
+  phone_install_menu();
   mng_game_window_runs();[NSApp run];runtime_fail("native event loop returned unexpectedly");
  }
 }

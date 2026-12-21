@@ -15,6 +15,12 @@
 #include <strings.h>
 #include <unistd.h>
 #include "runtime.h"
+#if TARGET_OS_OSX
+#define MNG_PHONE_GAMEPAD
+#include "phone_input.h"
+#else
+#define phone_merge(seat, next, physical) ((void)0)
+#endif
 #include "gamepad_layout.h"   // face buttons by position (PlayStation, Xbox) or label (Nintendo)
 #include "controller_map.h"   // the player's button layout (controls.txt)
 
@@ -57,6 +63,10 @@ static void refresh_gamepads(void) {
 #endif
     RuntimeGamepadState next = {0};
     uint64_t physical = mouse_physical();
+    phone_merge(0, &next, &physical);
+#if TARGET_OS_OSX
+    if (phonePads[0].connected) gamepad_game_dsu_input(phonePads[0].buttons || next.lx || next.ly || next.rx || next.ry);
+#endif
     int32_t nativeLx = 0, nativeLy = 0, nativeRx = 0, nativeRy = 0;
     uint64_t rawAt = 0, rawRightAt = 0;
     int capture = captureDown;

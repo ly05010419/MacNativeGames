@@ -6629,3 +6629,8 @@ void runtime_feedback_active(void) {   /* main queue */
 #endif
 #endif
 #endif
+
+#if TARGET_OS_OSX
+#define MNG_PHONE_FEEDBACK
+#include "phone_input.h"
+#endif

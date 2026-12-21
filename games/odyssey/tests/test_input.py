@@ -47,6 +47,9 @@ class OdysseyInput(unittest.TestCase):
     def test_two_player(self):
         self.run_npad_probe()
 
+    def test_phone_players(self):
+        self.run_npad_probe("--phones")
+
     def test_guest_disconnect_clears_only_the_target(self):
         self.run_npad_probe("--disconnect")
 
