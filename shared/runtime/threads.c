@@ -3755,9 +3755,7 @@ static void dump_threads(unsigned secs) {
     }
     if (locked) pthread_mutex_unlock(&G);
     for (int i = 0; i < nrun; i++) { thr_t *t = run[i];
-#ifdef GAME_BOTW
             if (t->mport == pthread_mach_thread_np(pthread_self())) continue;   /* dumping from a crashing guest thread: never suspend ourselves */
-#endif
             fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
             for (int k = 0; k < 3; k++) {
                 arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
@@ -4159,7 +4157,9 @@ static void dump_threads(unsigned secs) {
         if (!t->wkind && !t->exited && t->mport && nrun < 64) run[nrun++] = t;
     }
     if (locked) pthread_mutex_unlock(&G);
-    for (int i = 0; i < nrun; i++) { thr_t *t = run[i]; fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
+    for (int i = 0; i < nrun; i++) { thr_t *t = run[i];
+            if (t->mport == pthread_mach_thread_np(pthread_self())) continue;   /* dumping from a crashing guest thread: never suspend ourselves */
+            fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
             for (int k = 0; k < 3; k++) {
                 arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
                 thread_suspend(t->mport);
@@ -4595,7 +4595,9 @@ static void dump_threads(unsigned secs) {
         if (!t->wkind && !t->exited && t->mport && nrun < 64) run[nrun++] = t;
     }
     if (locked) pthread_mutex_unlock(&G);
-    for (int i = 0; i < nrun; i++) { thr_t *t = run[i]; fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
+    for (int i = 0; i < nrun; i++) { thr_t *t = run[i];
+            if (t->mport == pthread_mach_thread_np(pthread_self())) continue;   /* dumping from a crashing guest thread: never suspend ourselves */
+            fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
             for (int k = 0; k < 3; k++) {
                 arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
                 thread_suspend(t->mport);
@@ -4972,7 +4974,9 @@ static void dump_threads(unsigned secs) {
         if (!t->wkind && !t->exited && t->mport && nrun < 64) run[nrun++] = t;
     }
     if (locked) pthread_mutex_unlock(&G);
-    for (int i = 0; i < nrun; i++) { thr_t *t = run[i]; fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
+    for (int i = 0; i < nrun; i++) { thr_t *t = run[i];
+            if (t->mport == pthread_mach_thread_np(pthread_self())) continue;   /* dumping from a crashing guest thread: never suspend ourselves */
+            fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
             for (int k = 0; k < 3; k++) {
                 arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
                 thread_suspend(t->mport);
@@ -5379,7 +5383,9 @@ static void dump_threads(unsigned secs) {
         if (!t->wkind && !t->exited && t->mport && nrun < 64) run[nrun++] = t;
     }
     if (locked) pthread_mutex_unlock(&G);
-    for (int i = 0; i < nrun; i++) { thr_t *t = run[i]; fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
+    for (int i = 0; i < nrun; i++) { thr_t *t = run[i];
+            if (t->mport == pthread_mach_thread_np(pthread_self())) continue;   /* dumping from a crashing guest thread: never suspend ourselves */
+            fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
             for (int k = 0; k < 3; k++) {
                 arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
                 thread_suspend(t->mport);
@@ -5836,9 +5842,7 @@ static void dump_threads(unsigned secs) {
     }
     if (locked) pthread_mutex_unlock(&G);
     for (int i = 0; i < nrun; i++) { thr_t *t = run[i];
-#ifdef GAME_BOTW
             if (t->mport == pthread_mach_thread_np(pthread_self())) continue;   /* dumping from a crashing guest thread: never suspend ourselves */
-#endif
             fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
             for (int k = 0; k < 3; k++) {
                 arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
@@ -6256,7 +6260,9 @@ static void dump_threads(unsigned secs) {
         if (!t->wkind && !t->exited && t->mport && nrun < 64) run[nrun++] = t;
     }
     if (locked) pthread_mutex_unlock(&G);
-    for (int i = 0; i < nrun; i++) { thr_t *t = run[i]; fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
+    for (int i = 0; i < nrun; i++) { thr_t *t = run[i];
+            if (t->mport == pthread_mach_thread_np(pthread_self())) continue;   /* dumping from a crashing guest thread: never suspend ourselves */
+            fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
             for (int k = 0; k < 3; k++) {
                 arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
                 thread_suspend(t->mport);
@@ -6665,7 +6671,9 @@ static void dump_threads(unsigned secs) {
         if (!t->wkind && !t->exited && t->mport && nrun < 64) run[nrun++] = t;
     }
     if (locked) pthread_mutex_unlock(&G);
-    for (int i = 0; i < nrun; i++) { thr_t *t = run[i]; fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
+    for (int i = 0; i < nrun; i++) { thr_t *t = run[i];
+            if (t->mport == pthread_mach_thread_np(pthread_self())) continue;   /* dumping from a crashing guest thread: never suspend ourselves */
+            fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
             for (int k = 0; k < 3; k++) {
                 arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
                 thread_suspend(t->mport);
@@ -7162,7 +7170,9 @@ static void dump_threads(unsigned secs) {
         }
       } }
     if (locked) pthread_mutex_unlock(&G);
-    for (int i = 0; i < nrun; i++) { thr_t *t = run[i]; fprintf(stderr, "[psv-dump] live h=%#x\n", t->handle);
+    for (int i = 0; i < nrun; i++) { thr_t *t = run[i];
+            if (t->mport == pthread_mach_thread_np(pthread_self())) continue;   /* dumping from a crashing guest thread: never suspend ourselves */
+            fprintf(stderr, "[psv-dump] live h=%#x\n", t->handle);
             for (int k = 0; k < 3; k++) {
                 arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
                 thread_suspend(t->mport);
@@ -7616,7 +7626,9 @@ static void dump_threads(unsigned secs) {
         if (!t->wkind && !t->exited && t->mport && nrun < 64) run[nrun++] = t;
     }
     if (locked) pthread_mutex_unlock(&G);
-    for (int i = 0; i < nrun; i++) { thr_t *t = run[i]; fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
+    for (int i = 0; i < nrun; i++) { thr_t *t = run[i];
+            if (t->mport == pthread_mach_thread_np(pthread_self())) continue;   /* dumping from a crashing guest thread: never suspend ourselves */
+            fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
             for (int k = 0; k < 3; k++) {
                 arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
                 thread_suspend(t->mport);
@@ -8815,19 +8827,9 @@ static void dump_threads(unsigned secs) {
         if (!t->wkind && !t->exited && t->mport && nrun < 64) run[nrun++] = t;
     }
     if (locked) pthread_mutex_unlock(&G);
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
-    for (int i = 0; i < nrun; i++) { thr_t *t = run[i]; fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
-#else
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
-    for (int i = 0; i < nrun; i++) { thr_t *t = run[i]; fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
-#else
     for (int i = 0; i < nrun; i++) { thr_t *t = run[i];
-#ifdef GAME_BOTW
             if (t->mport == pthread_mach_thread_np(pthread_self())) continue;   /* dumping from a crashing guest thread: never suspend ourselves */
-#endif
             fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
-#endif
-#endif
             for (int k = 0; k < 3; k++) {
                 arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
                 thread_suspend(t->mport);
