@@ -1,7 +1,8 @@
 """The Python in the signed app writes nothing into it, however it is started. The environment of a work folder the
 Launcher made runs that Python; the Launcher's own jobs tell it not to write bytecode, a build typed by hand does not.
 On 2026-12-22 one update_runtime.py left three .pyc files in MNG Launcher.app 1.3.0 and `codesign --verify --strict`
-refused the app. make_app.keep_sealed makes the Python say it itself, and stops a Launcher build whose Python writes."""
+refused the app. make_app.keep_sealed makes the Python say it itself, puts the whole library's bytecode in the app (some
+starts read modules before Python gets to say it), and stops a Launcher build whose Python writes."""
 import os
 from pathlib import Path
 import shutil
@@ -22,24 +23,25 @@ def dated(folder):
 
 
 class CarriedPython(unittest.TestCase):
-    """With the pinned Python itself, on a Mac that has built a Launcher (make_app.build_python unpacks it once)."""
+    """With a copy of the pinned Python itself (make_app.build_python downloads it once for a Mac)."""
     def setUp(self):
-        unpacked = make_app.CACHE / f'build-python-{make_app.PYTHON_SHA256[:16]}/python'
-        if not (unpacked / 'bin/python3.14').is_file():
-            self.skipTest('no Launcher was built on this Mac: its pinned Python is not in the cache')
-        self.tmp = Path(tempfile.mkdtemp(prefix='launcher-python-sealed-'))
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.python = self.tmp / 'python'
-        subprocess.run(['/bin/cp', '-c', '-R', unpacked, self.python], check=True)
         patcher = mock.patch.object(make_app, 'say')
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.tmp = Path(tempfile.mkdtemp(prefix='launcher-python-sealed-'))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.python = self.tmp / 'python'
+        subprocess.run(['/bin/cp', '-c', '-R', Path(make_app.build_python()).parents[1], self.python], check=True)
 
     def written_by_starts(self):
         """The files that starts without -B, each importing a module no earlier one did, add to the Python or change."""
         env = {k: v for k, v in os.environ.items() if not k.startswith('PYTHON')}
         own, venv = self.python / 'bin/python3', self.tmp / 'venv'
         before = dated(self.python)
+        # these read a module before sitecustomize: warnings, re and what it needs, a codec (`-m venv` below uses -W too)
+        for options, more in ((['-W', 'ignore'], {}), (['-W', 'ignore:a message:DeprecationWarning'], {}), (['-X', 'dev'], {}),
+                              ([], {'LC_ALL': 'zh_CN.GB18030'}), ([], {'PYTHONIOENCODING': 'latin-1'})):
+            subprocess.run([own, *options, '-c', 'pass'], check=True, env={**env, **more})
         for command in ([own, '-c', 'import tomllib'], [own, '-I', '-c', 'import imaplib'], [own, '-m', 'pip', '--version'],
                         [own, '-m', 'venv', '--clear', venv], [venv / 'bin/python', '-c', 'import multiprocessing.pool'],
                         [venv / 'bin/python', '-I', '-c', 'import ftplib'], [venv / 'bin/python', '-m', 'pip', '--version']):
@@ -56,19 +58,22 @@ class CarriedPython(unittest.TestCase):
     def test_as_it_is_unpacked_it_does_write(self):
         self.assertTrue([name for name in self.written_by_starts() if name.endswith('.pyc')])
 
-    def test_a_launcher_whose_python_writes_is_not_made(self):
-        with mock.patch.object(make_app, 'NO_BYTECODE', 'import sys\n'), self.assertRaises(SystemExit) as stopped, \
-             mock.patch.dict(os.environ, PYTHONDONTWRITEBYTECODE='1'):   # set by whoever builds it: the check still sees it
-            make_app.keep_sealed(self.python)
-        self.assertIn('.pyc', str(stopped.exception))
+    def test_every_module_has_its_bytecode(self):
+        make_app.keep_sealed(self.python)
+        lib = self.python / 'lib/python3.14'
+        self.assertEqual([str(p.relative_to(lib)) for p in lib.rglob('*.py')
+                          if not (p.parent / f'__pycache__/{p.stem}.cpython-314.pyc').is_file()], [])
 
-    def test_its_own_bytecode_is_there_before_the_app_is_signed(self):
-        """Python writes a module's bytecode before it runs the module: without this the first start would add the file."""
+    def test_a_launcher_whose_python_writes_is_not_made(self):
+        """Whoever builds it may have PYTHONDONTWRITEBYTECODE set (GitHub's tests do): the check still sees what a player's
+        start would do. On 2026-12-22 it did not, and passed a Python that wrote two files."""
         run = make_app.run
-        with mock.patch.object(make_app, 'run', side_effect=lambda cmd, **kw: None if 'compileall' in cmd else run(cmd, **kw)), \
-             self.assertRaises(SystemExit) as stopped:
-            make_app.keep_sealed(self.python)
-        self.assertIn('sitecustomize', str(stopped.exception))
+        without_bytecode = mock.patch.object(make_app, 'run', side_effect=lambda cmd, **kw: None if 'compileall' in cmd else run(cmd, **kw))
+        without_the_line = mock.patch.object(make_app, 'NO_BYTECODE', 'import sys\n')
+        for fault, said in ((without_bytecode, r'\.pyc'), (without_the_line, r'its sitecustomize\.py did not forbid it')):
+            with self.subTest(said=said), fault, mock.patch.dict(os.environ, PYTHONDONTWRITEBYTECODE='1'), \
+                 self.assertRaisesRegex((SystemExit, subprocess.CalledProcessError), said):
+                make_app.keep_sealed(self.python)
 
 
 class EveryLauncher(unittest.TestCase):

@@ -122,28 +122,31 @@ def trim_python(python):
 # Python writes the bytecode of a module it imports for the first time beside it, a new file that breaks the signed app's
 # seal. The Launcher's jobs tell it not to (PYTHONDONTWRITEBYTECODE, bundled_job.py); a build typed by hand in a work
 # folder the Launcher made does not (three files on 2026-12-22), and -I ignores the variable. So this Python tells
-# itself: sitecustomize is read at every start, in a work folder's environment and with -I too.
+# itself: sitecustomize is read at every start, in a work folder's environment and with -I too. What a start reads before
+# that depends on how it is started (warnings with -W, which pip's own set-up uses, or -X dev; a codec for a Terminal in
+# GB18030), so the bytecode of the whole library is in the app (19 MB, 9 more than 1.3.0 has) and there is none to write.
+# -O keeps bytecode of its own: nothing here starts Python that way.
 NO_BYTECODE = 'import sys\nsys.dont_write_bytecode = True\n'
 
 
 def keep_sealed(python):
-    """Gives the Python NO_BYTECODE, then checks that starts which do not ask for it leave every file as it was."""
-    own, py = python / 'lib/python3.14/sitecustomize.py', python / 'bin/python3.14'
-    own.write_text(NO_BYTECODE)
-    # Its own bytecode, which the first start would write, and what the Python has already: unchecked is never out of date,
-    # else a copy of the app with other dates gets the modules written again that a start reads before sitecustomize.
-    have = [p.parent.parent / (p.name.split('.')[0] + '.py') for p in python.rglob('__pycache__/*.pyc')]
-    run([py, '-I', '-B', '-m', 'compileall', '-q', '-f', '--invalidation-mode', 'unchecked-hash', '-i', '-'],
-        input='\n'.join(map(str, [own, *have])), text=True)
+    """Gives the Python NO_BYTECODE and its library's bytecode, then checks that starts which do not ask for it leave
+    every file as it was."""
+    lib, py = python / 'lib/python3.14', python / 'bin/python3.14'
+    (lib / 'sitecustomize.py').write_text(NO_BYTECODE)
+    # unchecked: never out of date, else a copy of the app with other dates would have some of it written again
+    run([py, '-I', '-B', '-m', 'compileall', '-q', '-f', '--invalidation-mode', 'unchecked-hash', lib])
 
     def dated():
         return {p: p.stat().st_mtime_ns for p in python.rglob('*') if p.is_file()}
 
     before = dated()
+    env = {k: v for k, v in os.environ.items() if not k.startswith('PYTHON')}   # the builder's may forbid bytecode
     with tempfile.TemporaryDirectory() as t:
-        run([py, '-m', 'venv', Path(t) / 'venv'])
-        for start in (py, Path(t) / 'venv/bin/python'):   # -I: whatever the builder's environment says about bytecode
-            run([start, '-I', '-c', 'import wave'])       # a module no step before this imports
+        run([py, '-m', 'venv', Path(t) / 'venv'], env=env)
+        for start in (py, Path(t) / 'venv/bin/python'):
+            run([start, '-W', 'ignore', '-c', 'import sys; sys.dont_write_bytecode or sys.exit("it may write bytecode '
+                 'into the app: its sitecustomize.py did not forbid it")'], env=env)
     written = [str(p) for p, date in dated().items() if before.get(p) != date]
     if written:
         raise SystemExit(f'the Python the Launcher carries writes into the app, which breaks its signature: {written[:3]}')
