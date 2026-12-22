@@ -6,7 +6,9 @@
    joins stdout and stderr to a pipe that one thread copies into a ring in memory (CRASH_RING bytes; nothing touches the
    disk, the pages are used only as the output fills them). The pipe's write end does not block: were the thread ever
    behind, a line would be lost rather than a game thread held up. With the log on (stderr a file) it only notes the
-   log's path.
+   log's path. A crash takes the pipe over from that thread and waits for the bytes it had taken out and not yet put in the
+   ring (crash_ring_take_over): they are the last lines before the crash, and were in neither place (2026-12-22: a test's
+   report ended 1,451 lines early on a busy Mac).
 
    crash_log_begin(why) is the first thing a real crash does (the signal handler where its report starts, abort_report):
    it creates ~/Library/Logs/MacNativeGames/crashes/<program>-<seconds>.txt, writes a header, the ring (the game's output
@@ -57,7 +59,9 @@ static inline void crash_put_memory(const void *context) { (void)context; }
 #include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +79,8 @@ static inline void crash_put_memory(const void *context) { (void)context; }
 static char *crash_ring;
 static uint64_t crash_ring_head;          /* bytes ever written; the ring holds the last CRASH_RING of them */
 static int crash_pipe = -1;               /* the pipe's read end, ring mode only */
+static int crash_ring_busy;               /* the reader may hold bytes that are neither in the pipe nor in the ring */
+static int crash_ring_stop;               /* a crash has taken the pipe over: the reader leaves it alone */
 static char crash_dir[PATH_MAX];
 static char crash_log_file[PATH_MAX];     /* stderr's file with the log on */
 static int crash_log_read = -1;           /* that file, opened for reading at the start (log mode) */
@@ -101,21 +107,44 @@ static const char *const crash_setting_files[] = {
     "graphics-taa-mode.txt", "graphics-fxaa.txt", "graphics-fxaa-quality.txt", "graphics-smaa-quality.txt",
     "graphics-dof.txt", "graphics-lut.txt", "graphics-fefw-render.txt", NULL};
 
+static void crash_ring_add(const char *b, size_t n) {
+    uint64_t h = __atomic_load_n(&crash_ring_head, __ATOMIC_RELAXED);
+    for (size_t i = 0; i < n;) {
+        size_t at = (size_t)((h + i) % CRASH_RING), room = CRASH_RING - at, part = n - i < room ? n - i : room;
+        memcpy(crash_ring + at, b + i, part);
+        i += part;
+    }
+    __atomic_store_n(&crash_ring_head, h + n, __ATOMIC_RELEASE);
+}
+
 static void *crash_ring_reader(void *arg) {
     (void)arg;
     char buf[65536];
     for (;;) {
-        ssize_t n = read(crash_pipe, buf, sizeof buf);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return NULL;
-        uint64_t h = __atomic_load_n(&crash_ring_head, __ATOMIC_RELAXED);
-        for (ssize_t i = 0; i < n;) {
-            size_t at = (size_t)((h + (uint64_t)i) % CRASH_RING), room = CRASH_RING - at, part = (size_t)(n - i) < room ? (size_t)(n - i) : room;
-            memcpy(crash_ring + at, buf + i, part);
-            i += (ssize_t)part;
-        }
-        __atomic_store_n(&crash_ring_head, h + (uint64_t)n, __ATOMIC_RELEASE);
+        struct pollfd p = {.fd = crash_pipe, .events = POLLIN};
+        if (poll(&p, 1, -1) <= 0) { if (errno == EINTR) continue; return NULL; }
+        /* in this order, and the other way round in crash_ring_take_over: one of the two sees the other */
+        __atomic_store_n(&crash_ring_busy, 1, __ATOMIC_SEQ_CST);
+        ssize_t n = __atomic_load_n(&crash_ring_stop, __ATOMIC_SEQ_CST) ? 0 : read(crash_pipe, buf, sizeof buf);
+        const int done = n == 0 || (n < 0 && errno != EINTR);
+        if (n > 0) crash_ring_add(buf, (size_t)n);
+        __atomic_store_n(&crash_ring_busy, 0, __ATOMIC_SEQ_CST);
+        if (done) return NULL;
     }
+}
+
+/* From here on the pipe is the caller's, and the ring holds everything the reader took out of it */
+static void crash_ring_take_over(void) {
+    const uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const struct timespec nap = {0, 100 * 1000};
+    __atomic_store_n(&crash_ring_stop, 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&crash_ring_busy, __ATOMIC_SEQ_CST) && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from < CRASH_TURN_MS * 1000000ull) nanosleep(&nap, NULL);
+}
+
+/* What is in the pipe, to fd */
+static void crash_pipe_drain(int fd) {
+    char buf[4096]; ssize_t r;
+    while ((r = read(crash_pipe, buf, sizeof buf)) > 0) write(fd, buf, (size_t)r);
 }
 
 static void crash_log_begin(const char *why);
@@ -180,8 +209,12 @@ static void crash_log_start(void) {
     fcntl(p[0], F_SETFD, FD_CLOEXEC);
     fcntl(p[1], F_SETFL, fcntl(p[1], F_GETFL) | O_NONBLOCK);   /* a full pipe drops a line, never holds a game thread up */
     crash_pipe = p[0];
-    pthread_t t;
-    if (pthread_create(&t, NULL, crash_ring_reader, NULL) != 0) { close(p[0]); close(p[1]); crash_pipe = -1; return; }
+    pthread_t t; sigset_t all, mask;   /* no signal's handler runs on the reader: it would wait there for the reader itself */
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &mask);
+    const int failed = pthread_create(&t, NULL, crash_ring_reader, NULL);
+    pthread_sigmask(SIG_SETMASK, &mask, NULL);
+    if (failed) { close(p[0]); close(p[1]); crash_pipe = -1; return; }
     pthread_detach(t);
     fflush(stdout); fflush(stderr);
     dup2(p[1], 1);
@@ -352,6 +385,7 @@ static void crash_log_begin(const char *why) {
         crash_writing = 1;
         return;
     }
+    if (crash_pipe >= 0) crash_ring_take_over();
     uint64_t head = __atomic_load_n(&crash_ring_head, __ATOMIC_ACQUIRE);
     crash_put(fd, "\noutput: "); crash_put_u64(fd, head); crash_put(fd, head > CRASH_RING ? " bytes, the last 8 MiB below\n" : " bytes, all below\n");
     crash_put(fd, "--- output ---\n");
@@ -362,16 +396,13 @@ static void crash_log_begin(const char *why) {
         write(fd, crash_ring + at, first);
         if (len > first) write(fd, crash_ring, len - first);
     }
-    if (crash_pipe >= 0) {   /* what the reader has not taken yet */
-        int fl = fcntl(crash_pipe, F_GETFL);
-        if (fl != -1 && fcntl(crash_pipe, F_SETFL, fl | O_NONBLOCK) != -1) {
-            char buf[4096]; ssize_t r;
-            while ((r = read(crash_pipe, buf, sizeof buf)) > 0) write(fd, buf, (size_t)r);
-        }
-    }
-    crash_put(fd, "--- crash ---\n");
-    dup2(fd, 2);   /* the handler's report follows into the file */
+    int fl = crash_pipe >= 0 ? fcntl(crash_pipe, F_GETFL) : -1;
+    const int drain = fl != -1 && fcntl(crash_pipe, F_SETFL, fl | O_NONBLOCK) != -1;
+    if (drain) crash_pipe_drain(fd);   /* what the reader has not taken */
+    dup2(fd, 2);   /* the handler's report follows into the file, and what the other threads print from here on */
     dup2(fd, 1);
+    if (drain) crash_pipe_drain(fd);   /* what they printed until then */
+    crash_put(fd, "--- crash ---\n");
     close(fd);
     crash_writing = 1;
 }
