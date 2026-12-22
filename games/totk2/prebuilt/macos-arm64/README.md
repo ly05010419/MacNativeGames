@@ -10,5 +10,6 @@ makes no other game's players translate theirs again (2026-12-11).
 - Every change of its code is answered in `tools/translator_changes.json` (why, whether necessary, evidence).
 - Patches beyond `games/totk`'s: `0017` (a pixel shader's depth register after a partly written colour target: R(4 x
   targets + 1)), `0018` (Ampere 64-bit float arithmetic: F2F with a double side, DADD, DMUL, DFMA, lowered to single
-  precision for Metal), `0019` (the raw write log is written only when the host asks) and `0024` (barriers around the
-  matrix loads of shared memory: the cutscene upscaler on an M1 or M2).
+  precision for Metal), `0019` (the raw write log is written only when the host asks), `0024` (barriers around the
+  matrix loads of shared memory: the cutscene upscaler on an M1 or M2) and `0025` (the parts of its matrices stay in
+  registers: that upscaler in a third of the GPU time).
