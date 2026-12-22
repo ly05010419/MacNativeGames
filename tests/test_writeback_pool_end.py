@@ -66,9 +66,9 @@ def stand_ins(missing, objects):
                       *(f'.comm {v},64,3' for v in variables), ''])
 
 
-def build_and_run(game, out, renderer=None, on_the_gpu=False):
-    """(exit code, output) of the harness with that game's renderer. renderer: another nvn_mtl.m in its place; on_the_gpu:
-    the renderer's own probe, with the NVN calls it goes through."""
+def build(game, out, main=HARNESS, renderer=None, on_the_gpu=False):
+    """(0, program) or (exit code, clang's output): main, which includes the game's whole renderer. renderer: another nvn_mtl.m
+    in its place; on_the_gpu: for the renderer's own probe, with the NVN calls it goes through."""
     name, gfx, switches = game
     renderer = renderer or gfx / 'nvn/nvn_mtl.m'
     out = Path(out) / re.sub(r'\W', '_', name)
@@ -82,14 +82,14 @@ def build_and_run(game, out, renderer=None, on_the_gpu=False):
     if on_the_gpu and not re.search(r'\bint mtl_probe_writeback\(void\) \{', text.stdout):
         return None, 'no probe'
     objects = []
-    sources = [HARNESS, gfx / 'nvn/nvn_dirty.c', gfx / 'nvn/nvn_tex.c', gfx / 'tex/nvn_deswizzle.c']
+    sources = [main, gfx / 'nvn/nvn_dirty.c', gfx / 'nvn/nvn_tex.c', gfx / 'tex/nvn_deswizzle.c']
     harness = ['-fobjc-arc', f'-DNVN_MTL_M="{renderer}"', *features(text.stdout)]
     if on_the_gpu:
         sources += [gfx / 'nvn/hle_nvn.c', gfx / 'nvn/nvn_thunks.S', gfx / 'tex/nvn_fmt_mtl.c']
         harness.append('-DON_THE_GPU')
     for source in sources:
         objects.append(out / f'{source.stem}.o')
-        built = clang(*switches, *(harness if source is HARNESS else []), '-c', source, '-o', objects[-1])
+        built = clang(*switches, *(harness if source is main else []), '-c', source, '-o', objects[-1])
         if built.returncode:
             return built.returncode, built.stderr
     link = [*objects, *FRAMEWORKS, '-Wl,-dead_strip', '-o', out / 'harness']
@@ -99,7 +99,15 @@ def build_and_run(game, out, renderer=None, on_the_gpu=False):
         linked = clang(*link, out / 'stand_ins.s')
         if linked.returncode:
             return linked.returncode, linked.stderr
-    r = subprocess.run([str(out / 'harness')], capture_output=True, text=True, errors='replace', timeout=120)
+    return 0, out / 'harness'
+
+
+def build_and_run(game, out, renderer=None, on_the_gpu=False):
+    """(exit code, output) of this test's harness with that game's renderer."""
+    code, program = build(game, out, renderer=renderer, on_the_gpu=on_the_gpu)
+    if code != 0:
+        return code, program
+    r = subprocess.run([str(program)], capture_output=True, text=True, errors='replace', timeout=120)
     return r.returncode, r.stdout + r.stderr[-1500:]
 
 
