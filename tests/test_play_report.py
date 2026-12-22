@@ -90,35 +90,47 @@ def tables(runtime):
     return [runtime / name for name in TABLES if (runtime / name).exists()] + more
 
 
-def ask(game):
-    """(name, {function: whether the runtime answers it}, what the answers did) from that game's own lookup."""
-    name, folder, defines = game
-    names = ','.join(f'"{n}"' for n in [*BUILT_BY_THE_LIBRARY, *ASKS_THE_SERVICE])
+def with_lookup(game, program, also=(), arguments=()):
+    """(exit code, output) of a program (its source, or a file of it) built with that game's own runtime_override() and run
+    with these arguments; also: more files of the game's runtime. Exit code None: it does not build, the output says why."""
+    _, folder, defines = game
     with tempfile.TemporaryDirectory() as out:
         out = Path(out)
         for header, text in GENERATED.items():
             (out / header).write_text(text)
-        (out / 'ask.c').write_text(ASK.replace('{NAMES}', '{' + names + '}').replace('SAVE_FOR)', f'"{SAVE_FOR}")')
-                                   .replace('(SAVE)', f'("{SAVE}")').replace('(SEND)', f'("{SEND}")'))
+        if not isinstance(program, Path):
+            (out / 'program.c').write_text(program)
+            program = out / 'program.c'
         switches = ['-std=gnu11', '-O0', '-w', *map(str, defines), *includes(folder), f'-I{out}']
         objects = []
-        for source in [out / 'ask.c', *tables(folder / 'runtime')]:
-            objects.append(out / f'{source.stem}.o')
+        for source in [program, *tables(folder / 'runtime'), *also]:
+            objects.append(out / f'{len(objects)}.o')
             made = clang(*switches, '-c', source, '-o', objects[-1])
             if made.returncode:
-                return name, None, f'{source.name}: {made.stderr[-1500:]}'
-        libraries, exe = ['-framework', 'CoreFoundation'], out / 'ask'
+                return None, f'{source.name}: {made.stderr[-1500:]}'
+        libraries, exe = ['-framework', 'CoreFoundation'], out / 'program'
         missing = set(MISSING.findall(clang(*objects, *libraries, '-o', exe).stderr))
         (out / 'rest.s').write_text(stand_ins(missing, objects))   # the other parts of the runtime: they answer nothing
         clang('-c', out / 'rest.s', '-o', out / 'rest.o')
         linked = clang(*objects, out / 'rest.o', *libraries, '-o', exe)
         if linked.returncode:
-            return name, None, linked.stderr[-1500:]
-        ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
-    lines = ran.stdout.splitlines()
+            return None, linked.stderr[-1500:]
+        ran = subprocess.run([str(exe), *arguments], capture_output=True, text=True, timeout=60)
+    return ran.returncode, ran.stdout + (ran.stderr[-1500:] if ran.returncode else '')
+
+
+def ask(game):
+    """(name, {function: whether the runtime answers it}, what the answers did) from that game's own lookup."""
+    names = ','.join(f'"{n}"' for n in [*BUILT_BY_THE_LIBRARY, *ASKS_THE_SERVICE])
+    program = (ASK.replace('{NAMES}', '{' + names + '}').replace('SAVE_FOR)', f'"{SAVE_FOR}")')
+               .replace('(SAVE)', f'("{SAVE}")').replace('(SEND)', f'("{SEND}")'))
+    code, output = with_lookup(game, program)
+    if code is None:
+        return game[0], None, output
+    lines = output.splitlines()
     answers = {line[2:]: line[0] == '1' for line in lines if line[:2] in ('0 ', '1 ')}
     did = [line for line in lines if line[:2] not in ('0 ', '1 ')]
-    return name, answers, did if ran.returncode == 0 else [*did, f'exit {ran.returncode}', ran.stderr[-500:]]
+    return game[0], answers, did if code == 0 else [*did, f'exit {code}']
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and platform.machine() == 'arm64', 'the runtimes are for Apple silicon')

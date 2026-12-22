@@ -153,8 +153,6 @@ static Result zero_out32(uint32_t *out) { if (out) *out = 0; return RES_OK; }
 static Result jcms_state(uint8_t *out, const void *h) { (void)h; if (out) memset(out, 0, 32); return RES_OK; }
 static Result album_fail(void) { return 0x1u; }
 static void app_error(const void *arg) { (void)arg; fprintf(stderr, "[ns2] err::ShowApplicationError: the error applet is not shown\n"); }
-/* The SDK shows this one through nn::applet::CreateLibraryApplet, which the host does not serve. */
-static void aoc_upgrade_error(void) { fprintf(stderr, "[ns2] err::ShowUnacceptableAddOnContentForUpgradeVersionError: the game reported add-on content it cannot use; the error applet is not shown\n"); }
 static Result stpl_nickname(char *out) { if (out) *out = 0; return RES_OK; }
 static Result stpl_open_session(uint8_t *info, const void *cfg) { (void)cfg; if (info) memset(info, 0, 0x40); return RES_OK; }
 
@@ -221,7 +219,6 @@ void *runtime_ns2_override(const char *name) {
         {"_ZN2nn2vi8FinalizeEv", no_op}, {"_ZN2nn2vi12CloseDisplayEPNS0_7DisplayE", no_op}, {"_ZN2nn2vi12DestroyLayerEPNS0_5LayerE", no_op},
         {"_ZN2nn5album10InitializeEv", ok_result}, {"_ZN2nn5album8FinalizeEv", no_op}, {"_ZN2nn5album14SaveScreenshotEPKvmNS0_9ImageSizeENS0_17AlbumReportOptionE", album_fail},
         {"_ZN2nn3err20ShowApplicationErrorERKNS0_19ApplicationErrorArgE", app_error},
-        {"_ZN2nn3err50ShowUnacceptableAddOnContentForUpgradeVersionErrorEv", aoc_upgrade_error},
         {"_ZN2nn2gs3sdk26SetGraphicsFrameLengthModeENS1_23GraphicsFrameLengthModeE", gs_frame_length},
         {"_ZN2nn10streamplay12CloseSessionEv", ok_result}, {"_ZN2nn10streamplay14StartStreamingEv", ok_result},
         {"_ZN2nn10streamplay24CreateIndividualDisplaysEi", ok_result}, {"_ZN2nn10streamplay21GetNativeWindowHandleENS0_7GuestIdE", zero_word},

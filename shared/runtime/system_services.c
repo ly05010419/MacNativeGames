@@ -652,8 +652,7 @@ static uint32_t mii_convert(void *db, void *out, const void *ver3) {
     mii_char_from_store(out, &s); mii_util_done(&u); return 0;
 }
 /* Applet functions without a Mac counterpart (the SDK's own versions read an applet object the host never creates): the
-   screenshot orientation (the Capture button, after the opening scene), the HOME button blocking around scenes, and the
-   extended inactivity time (never extended). */
+   screenshot orientation (the Capture button, after the opening scene) and the HOME button blocking around scenes. */
 static void screenshot_orientation(int orientation) { (void)orientation; }
 static void home_button_blocking(void) {}
 /* BCAT (news and event data the console downloads in the background): a console that never connected has an empty
@@ -730,7 +729,6 @@ void *runtime_by3_override(const char *name) {
         {"_ZN2nn2oe13MuteRecordingEv", nop}, {"_ZN2nn2oe15UnmuteRecordingEv", nop}, {"_ZN2nn2oe16DisableRecordingEv", nop},
         {"_ZN2nn2oe29SetScreenShotImageOrientationENS_5album16ImageOrientationE", screenshot_orientation},
         {"_ZN2nn2oe23BeginBlockingHomeButtonEv", home_button_blocking}, {"_ZN2nn2oe21EndBlockingHomeButtonEv", home_button_blocking},
-        {"_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv", no},
         {"_ZN2nn4nifm10InitializeEv", ok}, {"_ZN2nn4nifm18IsNetworkAvailableEv", no},
         {"_ZN2nn3ldn10InitializeEv", ldn_initialize}, {"_ZN2nn3ldn8FinalizeEv", ok}, {"_ZN2nn3ldn8GetStateEv", ok},
         {"_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", ldn_attach_state_event},

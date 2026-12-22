@@ -25,12 +25,6 @@ static void set_balance(float l, float r) {
     pthread_mutex_lock(&lock); balance[0] = l; balance[1] = r; pthread_mutex_unlock(&lock);
 }
 static int64_t total_active_time(void) { return (int64_t)(runtime_now_ns() - start_ns); }   /* TimeSpan in ns */
-/* The host never sleeps the console; the extended inactivity window has no further effect. */
-static void inactivity_extended(unsigned char on) { (void)on; }
-#if defined(GAME_FEFW)
-/* The getter (SDK 20 games like FEFW call it next to the setter): never extended on this host. */
-static unsigned char inactivity_is_extended(void) { return 0; }
-#endif
 /* No system startup logo is drawn on the host, so there is nothing to dismiss. */
 static void finish_startup_logo(void) { fprintf(stderr, "[totk] game finished startup logo\n"); }
 /* The single native executable was launched directly; it has no predecessor
@@ -93,11 +87,7 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn2am23GetAppletResourceUserIdEv", applet_resource_user_id},
         {"_ZN2nn2oe21TryPopLaunchParameterEPmPvm", try_pop_launch_parameter},
         {"_ZN2nn2oe24GetExpectedVolumeBalanceEPfS1_", get_balance}, {"_ZN2nn2oe24SetExpectedVolumeBalanceEff", set_balance},
-        {"_ZN2nn2oe25GetProgramTotalActiveTimeEv", total_active_time}, {"_ZN2nn2oe38SetUserInactivityDetectionTimeExtendedEb", inactivity_extended},
-        {"_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb", inactivity_extended},
-#if defined(GAME_FEFW)
-        {"_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv", inactivity_is_extended},
-#endif
+        {"_ZN2nn2oe25GetProgramTotalActiveTimeEv", total_active_time},
         {"_ZN2nn2oe17FinishStartupLogoEv", finish_startup_logo}, {"_ZN2nn2oe25TryPopNotificationMessageEPj", try_pop},
         {"_ZN2nn2oe22PopNotificationMessageEv", pop},
         PLAY_REPORT_ROWS,
