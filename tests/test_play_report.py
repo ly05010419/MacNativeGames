@@ -108,14 +108,15 @@ def with_lookup(game, program, also=(), arguments=()):
             made = clang(*switches, '-c', source, '-o', objects[-1])
             if made.returncode:
                 return None, f'{source.name}: {made.stderr[-1500:]}'
-        libraries, exe = ['-framework', 'CoreFoundation'], out / 'program'
+        libraries, exe = [part for name in ('CoreFoundation', 'CoreGraphics', 'ImageIO') for part in ('-framework', name)], out / 'program'
         missing = set(MISSING.findall(clang(*objects, *libraries, '-o', exe).stderr))
         (out / 'rest.s').write_text(stand_ins(missing, objects))   # the other parts of the runtime: they answer nothing
         clang('-c', out / 'rest.s', '-o', out / 'rest.o')
         linked = clang(*objects, out / 'rest.o', *libraries, '-o', exe)
         if linked.returncode:
             return None, linked.stderr[-1500:]
-        ran = subprocess.run([str(exe), *arguments], capture_output=True, text=True, timeout=60)
+        own = {name: str(out) for name in ('TOTK_PROFILE_DIR', 'PSV_PROFILE_DIR')}   # a game keeps its users there
+        ran = subprocess.run([str(exe), *arguments], capture_output=True, text=True, timeout=60, cwd=out, env={**os.environ, **own})
     return ran.returncode, ran.stdout + (ran.stderr[-1500:] if ran.returncode else '')
 
 

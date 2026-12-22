@@ -76,7 +76,7 @@ class RuntimeSources(unittest.TestCase):
 
     def test_what_every_game_has_is_in_every_program(self):
         common = {f for f in sources(ROOT / 'shared/runtime') if sum(f in self.folder[g] for g in self.games) >= len(self.games) - 1} - {IPHONE}
-        self.assertLessEqual({'album_service.c', 'console_pages.c', 'ipc.c'}, common)
+        self.assertLessEqual({'account_defaults.c', 'album_service.c', 'console_pages.c', 'ipc.c'}, common)
         for (game, target), files in self.programs:
             with self.subTest(game=game.name, program=target): self.assertEqual((common & self.folder[game]) - set(files), set())
 

@@ -18,14 +18,17 @@
 #include <string.h>
 
 void hle_signal_system_event(void *event);   /* threads.c */
+void *runtime_account_defaults(const char *name);   /* account_defaults.c: asked after this file's own answers */
 
 enum {
     CLOSED_BY_THE_PLAYER = 1,   /* LibraryAppletExitReason. After 0 the library reads what was chosen; 2 and 10 stop the game */
     OUT_OF_RANGE = 0x3c83,      /* nn::applet's own results for a storage */
     NOT_MAPPABLE = 0x3e83,
     ERROR_PAGE = 0x0e,          /* AppletId, read from the libraries' calls: the others are in page_name() */
+    USER_PAGE = 0x10,
+    NO_USER_CHOSEN = 0x27c,     /* nn::account's own result when the player closes that page */
     GAMESHARE_PAGE = 0x24,
-    NOT_SHARED = 0x3d1f,        /* nn::streamplay's own result when the player closes that page */
+    NOT_SHARED = 0x3d1f,        /* and nn::streamplay's for that one */
 };
 
 /* ---------- storages: the blocks of bytes a page is sent ---------- */
@@ -75,7 +78,7 @@ static const char *page_name(uint32_t id) {
     switch (id) {
         case 0x0a: return "parental control"; case 0x0b: return "amiibo settings"; case 0x0c: return "controller";
         case 0x0d: return "save data"; case ERROR_PAGE: return "error message"; case 0x0f: return "internet connection";
-        case 0x10: return "user selection"; case 0x11: return "keyboard"; case 0x12: return "Mii"; case 0x13: return "web";
+        case USER_PAGE: return "user selection"; case 0x11: return "keyboard"; case 0x12: return "Mii"; case 0x13: return "web";
         case 0x14: return "eShop"; case 0x15: return "album"; case 0x17: return "offline web"; case 0x18: return "online lobby";
         case 0x1a: return "friends"; case GAMESHARE_PAGE: case 0x64: return "GameShare"; case 0x65: return "GameChat"; default: return "system";
     }
@@ -133,6 +136,20 @@ static void send(page_t *to, storage_t *s) {   /* what is sent is given up */
     release_storage(s);
 }
 static int receive(storage_t **out, const page_t *from) { (void)out; (void)from; return 0; }
+
+/* ---------- nn::account's own pages: adding a user, linking a Nintendo Account ---------- */
+/* The library asks the account service before it opens one of them, and no game here has that service (account_defaults.c).
+   Until 2026-12-22 that read address 0: Super Mario Bros. Wonder at "add a user" (players' reports 129 to 132, 754, 911). */
+static uint32_t user_page(const char *what_for) {
+    page_t *p = new_page(USER_PAGE, 0);
+    snprintf(p->about, sizeof p->about, ", %s", what_for);
+    start_page_and_let_go(p);
+    return NO_USER_CHOSEN;
+}
+static uint32_t add_a_user(void) { return user_page("to add a user"); }
+static uint32_t link_an_account(void) { return user_page("to link a Nintendo Account"); }
+static uint32_t join_online(void) { return user_page("for Nintendo Switch Online"); }
+static uint32_t let_a_user_play(void) { return user_page("to let this user play"); }
 
 /* A named channel between a game and a page (one library's keyboard with speech): the other end is never there. */
 static page_t *open_channel(const char *name) { (void)name; return new_page(0, 0); }
@@ -312,9 +329,17 @@ static const struct { const char *name; void *answer; } answers[] = {
     {"_ZN2nn3err21ReportMultimediaErrorENS_6ResultERKN5movie25MultimediaTelemetryReportE", nothing},
     {"_ZN2nn3err50ShowUnacceptableAddOnContentForUpgradeVersionErrorEv", unusable_upgrade_pack},
     {"_ZN2nn2pl11BeginVrModeEv", no_goggles}, {"_ZN2nn2pl9EndVrModeEv", nothing}, {"_ZN2nn2pl8IsVrModeEv", nothing},
+
+    {"_ZN2nn7account15ShowUserCreatorEv", add_a_user},
+    {"_ZN2nn7account29ShowUserQualificationPromoterERKNS0_3UidE", let_a_user_play},
+    {"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE", link_an_account},
+    {"_ZN2nn7account40ShowLicenseRequirementsForNetworkServiceERKNS0_3UidE", join_online},
+    {"_ZN2nn7account40ShowLicenseRequirementsForNetworkServiceERKNS0_3UidERKNS_3err9ErrorCodeE", join_online},
+    {"_ZN2nn7account40ShowLicenseRequirementsForNetworkServiceERKNS0_10UserHandleE", join_online},
+    {"_ZN2nn7account40ShowLicenseRequirementsForNetworkServiceERKNS0_10UserHandleERKNS_3err9ErrorCodeE", join_online},
 };
 
 void *runtime_page_override(const char *name) {
     for (size_t i = 0; i < sizeof answers / sizeof *answers; i++) if (!strcmp(name, answers[i].name)) return answers[i].answer;
-    return NULL;
+    return runtime_account_defaults(name);
 }
