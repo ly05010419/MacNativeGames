@@ -276,6 +276,109 @@ static int splr_probe_mips(void) {
 }
 #endif
 
+/* A pool that ends while a rendering into it is on its way back (nvn_wb_target.inc). Its memory is the game's heap's
+   again: a new pool at the same address is somebody else's, and without one the bytes may not even be readable. Each
+   way a rendering comes back is run with the pool left alone (it has to land), with a new pool in its place, and with
+   the memory gone. The write-back at an invalidate has taken its record out of g_wb by then, so mtl_pool_del cannot
+   drop it; the ones that land on completion have no record there at all.
+   TOTK_PROBE_WB_CASE=<way * 3 + fate> runs a single one. */
+typedef struct { tex_t t; pool_t pool; uint8_t *mem; size_t span; id<MTLTexture> target; } probe_wb_case;
+enum { PROBE_POOL_STAYS, PROBE_POOL_REPLACED, PROBE_POOL_GONE, PROBE_POOL_FATES };
+static const char *const probe_wb_fate[] = {"kept", "replaced", "gone"};
+static int probe_wb_runs(int way, int fate) {
+    const char *only = getenv("TOTK_PROBE_WB_CASE");
+    return !only || atoi(only) == way * PROBE_POOL_FATES + fate;
+}
+static void probe_wb_open(probe_wb_case *c, uint64_t serial, unsigned side, uint32_t format, MTLPixelFormat pixels) {
+    size_t page = (size_t)getpagesize();
+    c->t = (tex_t){.serial = serial, .d = {.width = side, .height = side, .depth = 1, .levels = 1, .target = 1, .format = format,
+        .flags = 0x40, .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
+    nvn_tex_layout(&c->t.d, &c->t.L);
+    c->span = (c->t.L.size + page - 1) & ~(page - 1);
+    c->mem = mmap(NULL, c->span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (c->mem == MAP_FAILED) MDIE("ended pool probe mmap");
+    c->pool = (pool_t){.magic = MAGIC('P','O','O','L'), .mem = c->mem, .size = c->span, .flags = 0x24};
+    c->t.mem = c->mem; c->t.pool = &c->pool;
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pixels width:side height:side mipmapped:NO];
+    d.storageMode = MTLStorageModePrivate; d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    c->target = [g_dev newTextureWithDescriptor:d]; if (!c->target) MDIE("ended pool probe texture");
+    res_add(c->target); serial_put(serial, c->target);
+}
+static void probe_wb_pool(probe_wb_case *c, int live) {   // as nvnMemoryPoolInitialize and nvnMemoryPoolFinalize
+    if (live) { mtl_pool_add(c->mem, c->span); nvn_dirty_add_range(c->mem, c->span); }
+    else { nvn_dirty_remove_range(c->mem); mtl_pool_del(c->mem); }
+}
+static void probe_wb_clear(probe_wb_case *c) {   // a new submission renders 1.0 into every channel
+    dm_guest_write_prepare(c->mem, c->span); memset(c->mem, 0, c->span);
+    mtl_sub_begin(); op_hdr end = {OP_END, 8}; mtl_exec((const uint8_t *)&end);
+    MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+    rp.colorAttachments[0].texture = c->target; rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore; rp.colorAttachments[0].clearColor = MTLClearColorMake(1, 1, 1, 1);
+    rp.renderTargetWidth = rp.renderTargetHeight = c->t.d.width;
+    id<MTL4RenderCommandEncoder> en = enc_r_begin(rp); enc_r_end(en);
+}
+static void probe_wb_end_pool(probe_wb_case *c, int fate) {
+    if (fate == PROBE_POOL_STAYS) return;
+    probe_wb_pool(c, 0);
+    if (fate == PROBE_POOL_REPLACED) probe_wb_pool(c, 1);
+    else if (mprotect(c->mem, c->span, PROT_NONE)) MDIE("ended pool probe mprotect");
+}
+static int probe_wb_landed(probe_wb_case *c, int fate, const char *what) {
+    if (fate == PROBE_POOL_GONE && mprotect(c->mem, c->span, PROT_READ | PROT_WRITE)) MDIE("ended pool probe mprotect");
+    size_t written = 0;
+    for (size_t i = 0; i < c->t.L.size; i++) written += c->mem[i] != 0;
+    size_t pixel = c->t.d.format == NVN_FORMAT_RGBA32F ? 8 : 4;   // the bytes of (1, 1, 1, 1) that are not 0: 1.0f has two
+    size_t want = fate == PROBE_POOL_STAYS ? (size_t)c->t.d.width * c->t.d.height * pixel : 0;
+    if (written != want) MDIE("%s, pool %s: %zu bytes of the rendering in its memory, not %zu", what, probe_wb_fate[fate], written, want);
+    if (fate != PROBE_POOL_GONE) probe_wb_pool(c, 0);
+    return 1;
+}
+static void probe_wb_close(probe_wb_case *c) {
+    mtl_finish(); serial_del(c->t.serial); defer_obj_release(c->target); c->target = nil; munmap(c->mem, c->span);
+}
+static int probe_writeback_ended_pool(void) {
+    static const struct { const char *what; unsigned side; } sizes[] = {
+        {"written back from the submission's own copy", 16}, {"read back at the invalidate", 512}};
+    int checked = 0;
+    for (unsigned s = 0; s < sizeof sizes / sizeof *sizes; s++) {
+        probe_wb_case c; probe_wb_open(&c, 0xffffed00u + s, sizes[s].side, NVN_FORMAT_RGBA8, MTLPixelFormatRGBA8Unorm);
+        for (int fate = 0; fate < PROBE_POOL_FATES; fate++) {
+            if (!probe_wb_runs((int)s, fate)) continue;
+            probe_wb_pool(&c, 1); probe_wb_clear(&c); wb_note(&c.t); mtl_sub_commit();
+            pthread_mutex_lock(&g_smu);   // mtl_pool_invalidate up to its write
+            wb_ent *e = nvn_hm_get(&g_wb, &c.t.serial); if (e) nvn_hm_del(&g_wb, &c.t.serial);
+            pthread_mutex_unlock(&g_smu);
+            if (!e) MDIE("%s: the rendering was not noted", sizes[s].what);
+            probe_wb_end_pool(&c, fate);
+            wb_write_list(&e, 1, 0);
+            checked += probe_wb_landed(&c, fate, sizes[s].what);
+        }
+        probe_wb_close(&c);
+    }
+#ifdef GAME_BOTW
+    static const struct { const char *what; unsigned side; int learned; } landings[] = {
+        {"a tiny target landing on completion", 1, 0}, {"a learned mask landing on completion", 512, 1},
+        {"a learned mask under a page landing on completion", 16, 1}};
+    for (unsigned s = 0; s < sizeof landings / sizeof *landings; s++) {
+        const char *what = landings[s].what; int learned = landings[s].learned;
+        probe_wb_case c; probe_wb_open(&c, 0xffffed10u + s, landings[s].side, learned ? NVN_FORMAT_RGBA8 : NVN_FORMAT_RGBA32F,
+                                       learned ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatRGBA32Float);
+        for (int k = 0; learned && k < LATE_LEARN; k++) late_count(c.t.serial);
+        if (learned && late_ring(c.t.serial) < 0) MDIE("%s: not learned", what);
+        for (int fate = 0; fate < PROBE_POOL_FATES; fate++) {
+            if (!probe_wb_runs(2 + (int)s, fate)) continue;
+            probe_wb_pool(&c, 1); probe_wb_clear(&c);
+            if (learned) wb_note(&c.t); else botw_tiny_note(&c.t, (__bridge const void *)c.target);
+            probe_wb_end_pool(&c, fate);
+            mtl_sub_commit(); mtl_finish();   // the commit blocks have run
+            checked += probe_wb_landed(&c, fate, what);
+        }
+        probe_wb_close(&c);
+    }
+#endif
+    return checked;
+}
+
 /* Production write-back regression: fake-shared pages must not discard a terrain normal map; the CPU's own changes
    must still win. BotW additionally exercises the tiny-target completion path on real GPU clears, without an invalidate,
    and the grass masks that land on completion once learned.
@@ -335,6 +438,7 @@ int mtl_probe_writeback(void) {
     if (g_wb.n) MDIE("writeback lifetime probe: re-enabling restored stale entries");
     checked++;
     mtl_finish(); munmap(backing, page * 3);
+    checked += probe_writeback_ended_pool();
 #ifdef NVN_PROBE_TEXTURE_COPY
     checked += probe_texture_copy_writeback();
 #endif

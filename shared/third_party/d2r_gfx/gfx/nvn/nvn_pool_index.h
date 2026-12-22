@@ -14,18 +14,22 @@
    bounded by a running maximum of the range ends, so a pool nested inside or overlapping another is still found.
    Not thread-safe: the caller holds the pool mutex for every call. */
 #endif
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #if defined(GAME_PLA)
-typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res, failed; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res); failed: zero-copy buffer refused, do not retry
+typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res, failed; uint64_t born; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res); failed: zero-copy buffer refused, do not retry
 #elif defined(GAME_CP77)
-typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res; uint64_t last_use; int prob; int refcnt; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res); last_use: nsec uptime of the last pool_res (bind lookup / wire), for TOTK_POOL_PROBATION_SEC; prob: on probation — unwired and the raw-table rebuild must not auto-rewire (only a bind lookup does); refcnt: extra duplicate registrations on the same range (CP77)
+typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res; uint64_t last_use; int prob; int refcnt; uint64_t born; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res); last_use: nsec uptime of the last pool_res (bind lookup / wire), for TOTK_POOL_PROBATION_SEC; prob: on probation — unwired and the raw-table rebuild must not auto-rewire (only a bind lookup does); refcnt: extra duplicate registrations on the same range (CP77)
 #else
-typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res)
+typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu; const void *key; int res; uint64_t born; } pidx_ent;   // res: buffer is in the residency set (nvn_mtl.m pool_res)
 #endif
-typedef struct { pidx_ent *e; uintptr_t *maxhi; int n, cap; } pidx;   // maxhi[i] = largest hi among e[0..i]
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#define PIDX_PIECE (1ull << 29)
+#endif
+typedef struct { pidx_ent *e; uintptr_t *maxhi; int n, cap; _Atomic uint64_t births; } pidx;   // maxhi[i] = largest hi among e[0..i]; births: ranges registered so far, an entry's born is the count with it
 
 static inline void pidx_fix_maxhi(pidx *x, int from) {
     for (int i = from > 0 ? from : 0; i < x->n; i++) {
@@ -50,6 +54,7 @@ static inline int pidx_insert(pidx *x, const pidx_ent *v) {
     int at = pidx_upper(x, v->lo);
     memmove(x->e + at + 1, x->e + at, (size_t)(x->n - at) * sizeof *x->e);
     x->e[at] = *v; x->n++;
+    x->e[at].born = atomic_fetch_add_explicit(&x->births, 1, memory_order_release) + 1;
     pidx_fix_maxhi(x, at);
     return 1;
 }
@@ -72,7 +77,23 @@ static inline const pidx_ent *pidx_find(const pidx *x, uintptr_t addr, uint64_t 
         if (x->e[i].hi >= end) return &x->e[i];
     return NULL;
 }
-// The same lookup for callers that update the entry they find (they hold the pool mutex as well).
+// The registrations so far. Needs no mutex: a pool the caller is using was registered before it asks.
+static inline uint64_t pidx_births(pidx *x) { return atomic_load_explicit(&x->births, memory_order_acquire); }
+/* 1 when one pool holds [addr, addr + len] that is registered now and was already when `births` was read (pidx_births).
+   A pool registered since, at the same address or around it, is somebody else's memory. */
+static inline int pidx_held_since(const pidx *x, uintptr_t addr, uint64_t len, uint64_t births) {
+    uintptr_t end = addr + (uintptr_t)len;
+    if (end < addr) return 0;
+    for (int i = pidx_upper(x, addr) - 1; i >= 0 && x->maxhi[i] >= end; i--)
+        if (x->e[i].hi >= end && x->e[i].born <= births) return 1;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)   /* nvnMemoryPoolInitialize (hle_nvn.c) registers a pool in pieces of this size: it goes on in the next one */
+    for (int i = pidx_upper(x, addr) - 1; i >= 0 && x->maxhi[i] > addr; i--)
+        if (x->e[i].hi > addr && x->e[i].hi - x->e[i].lo == PIDX_PIECE && x->e[i].born <= births)
+            return pidx_held_since(x, x->e[i].hi, end - x->e[i].hi, births);
+#endif
+    return 0;
+}
+// The same lookup as pidx_find for callers that update the entry they find (they hold the pool mutex as well).
 static inline pidx_ent *pidx_find_mut(pidx *x, uintptr_t addr, uint64_t len) { return (pidx_ent *)pidx_find(x, addr, len); }
 // 1 when [lo, hi) overlaps a registered range (diagnostic: real NVN pools do not normally overlap).
 static inline int pidx_overlaps(const pidx *x, uintptr_t lo, uintptr_t hi) {

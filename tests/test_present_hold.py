@@ -94,7 +94,7 @@ class HoldWiring(unittest.TestCase):
         for name in ('present_hold', 'present_late_n', 'present_late_us', 'present_late_copy_us'):
             self.assertIn(f'!strcmp(name,"{name}")', flags)
         self.assertIn('if (present_hold_flag(name, v)) return;', function_body(self.mtl, 'void dm_gfx_set_flag(const char *name, int v) {'))
-        self.assertRegex(self.mtl, re.escape('static _Atomic int g_late_n = -1, g_late_handover_us, g_late_copy_us;'), 'the late-frame diagnostic is off by default')
+        self.assertRegex(self.mtl, re.escape('static _Atomic int g_present_late_n = -1, g_late_handover_us, g_late_copy_us;'), 'the late-frame diagnostic is off by default')
 
 
 if __name__ == '__main__':
