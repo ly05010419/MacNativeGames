@@ -522,8 +522,9 @@ class AppKitQuit(ProgramRun, unittest.TestCase):
         fields, output, _ = self.crash()
         self.assertEqual(fields['why'], 'exit-close')
         line = output.strip().splitlines()[-1]
-        self.assertRegex(line, r'^\[exit\] exit-close \(code 0\): the window closed: nobody named a reason; AppKit was handling '
-                         r'an event of type \d+; the callers: \S.* __main_block_invoke _dispatch_')
+        # on a busy Mac AppKit may not have taken its first event yet (6 of 400 runs, 64 at a time)
+        self.assertRegex(line, r'^\[exit\] exit-close \(code 0\): the window closed: nobody named a reason(; AppKit was handling '
+                         r'an event of type \d+|, and AppKit was handling no event); the callers: \S.* __main_block_invoke _dispatch_')
         self.assertNotIn('NSNotificationCenter', line, 'the window closing itself is no caller')
 
 
