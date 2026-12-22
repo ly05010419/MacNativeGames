@@ -9,23 +9,21 @@
       the signal went to the closed handle number, which the decoy now held (Tears of the Kingdom's handle numbering), or
       stopped the process (Breath of the Wild's, a stale handle).
    2. A signal wakes only the waiters of the signalled object (after nxnative df7badd; Breath of the Wild since 58ac238).
-      18 guest threads wait on events of their own while event A, which nobody waits on, is signalled 5,000 times. Expected:
-      fewer than 1,000 context switches in the process during the signals (measured about 100; before, when each signal
-      woke all 18 waiters, 29,570 and 79 ms instead of 1.3 ms). Then each waiter is released by its own event, one
+      18 guest threads wait on events of their own while event A, which nobody waits on, is signalled 5,000 times, 20 us
+      apart, so that a waiter woken for nothing is asleep again before the next signal. Expected: fewer than 20,000 context
+      switches in the process during the signals (4,500 to 7,700 in the 41 builds on an M6; the ports that woke all 18
+      waiters on each signal had 103,000 to 133,000). Then each waiter is released by its own event, one
       waiting on 2 handles by its second, one on 6 (more than the 4 a waiter keeps, so it is woken by every signal) by its
       sixth, and each must return 0 with the right index.
    3. SignalToAddress with SignalAndModifyByWaitingCountIfEqual writes the value mesosphère does (after nxnative d47f899;
       KAddressArbiter, Ryujinx and yuzu agree): waking all (count <= 0) with waiters value - 2, with none value + 1; waking
       count with waiters: value - 1 when all of them fit, value unchanged when some stay. Guest threads wait on the address
       (WaitIfEqual); every one woken must return 0. Before the fix waking all with waiters wrote value - 1.
-   Build and run from games/totk: make probe-system-event (GAME_BOTW=1 for Breath of the Wild's handle encoding and virtual
-   cores; remove build/system-event-probe when switching). Run with no argument for both parts,
-   `decoy` for one destroy / decoy / re-create round, `wake` for part 2 alone, `arbiter` for part 3 alone. Negative control: threads.c from before
-   this change (copied outside the project, built with -Iruntime) stops at the first signal after a destroy (a closed
-   write handle), `decoy` reports the decoy signalled (Tears of the Kingdom; Breath of the Wild stops at the stale
-   handle), and `wake` reports about 30,000 context switches for Tears of the Kingdom (Breath of the Wild already
-   filtered). */
-#include "../../runtime/runtime.h"
+   tests/test_kernel_rules.py builds it with the scheduler of every game and runs it. With no argument all parts run,
+   `bind` is part 1 alone, `decoy` one destroy / decoy / re-create round, `wake` part 2 and `arbiter` part 3 alone. On a
+   threads.c from before the change `bind` stops at the first signal after a destroy (a closed write handle), `decoy` says
+   the decoy was signalled, `wake` counts more than 100,000 context switches, and `arbiter` finds value - 1. */
+#include "runtime.h"   /* the game's: -I<its runtime folder> */
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -37,6 +35,9 @@
 #include <unistd.h>
 
 _Noreturn void runtime_fail(const char *message) { fprintf(stderr, "FAIL %s\n", message); exit(1); }
+/* Metroid Dread's scheduler starts the main thread as the game's own manifest says */
+int runtime_npdm_main_priority(void) { return 44; }
+int runtime_npdm_default_core(void) { return 0; }
 void runtime_thread_init(void) {}
 uint64_t runtime_now_ns(void) { mach_timebase_info_data_t t; mach_timebase_info(&t); return (uint64_t)((__uint128_t)mach_absolute_time() * t.numer / t.denom); }
 #ifdef GAME_BOTW
@@ -98,7 +99,7 @@ static uint64_t task_csw(void) {
 static void new_event(uint32_t *w, uint32_t *r) { uint64_t x[31] = {0}; kernel(0x45, x); need(!x[0], "CreateEvent"); *w = (uint32_t)x[1]; *r = (uint32_t)x[2]; }
 
 /* `probe decoy`: only the first destroy / decoy / re-create round, without the host thread (the negative control's
-   part 1 failure: the decoy signalled); `probe wake`: only part 2; no argument: everything. */
+   part 1 failure: the decoy signalled); `probe bind`: only part 1; `probe wake`: only part 2; no argument: everything. */
 static int decoy_once(void) {
     hle_bind_system_event(&g_ev, 0); fake_destroy(&g_ev);
     uint32_t dw, dr; new_event(&dw, &dr);
@@ -152,6 +153,7 @@ int main(int argc, char **argv) {
     need(atomic_load(&g_host_signals) > 0, "host thread signalled");
     printf("{\"part\":\"bind\",\"rounds\":%u,\"creates\":%u,\"decoy_reused_slots\":%u,\"host_signals\":%lu}\n",
            ROUNDS, rounds_creates, reused, (unsigned long)atomic_load(&g_host_signals));
+    if (argc > 1 && !strcmp(argv[1], "bind")) return 0;
     wake_part();
     return arbiter_part();
 }
@@ -167,10 +169,7 @@ static int wake_part(void) {
     uint32_t th[NWAIT];
     for (int k = 0; k < NWAIT; k++) {
         uint8_t *stack = mmap(NULL, 1 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); need(stack != MAP_FAILED, "guest stack");
-        uint64_t r[31] = {0}; r[1] = (uintptr_t)waiter_main; r[2] = (uintptr_t)&w[k]; r[3] = (uintptr_t)stack + (1 << 20); r[4] = 44; r[5] = -1;
-#ifdef GAME_BOTW
-        r[5] = (uint64_t)(1 + k % 2);   /* the main thread keeps core 0 (it waits here with usleep, not an SVC) */
-#endif
+        uint64_t r[31] = {0}; r[1] = (uintptr_t)waiter_main; r[2] = (uintptr_t)&w[k]; r[3] = (uintptr_t)stack + (1 << 20); r[4] = 44; r[5] = (uint64_t)(1 + k % 2);   /* the main thread keeps core 0 (it waits here with usleep, not an SVC) */
         kernel(8, r); need(!r[0], "CreateThread"); th[k] = (uint32_t)r[1];
         r[0] = th[k]; kernel(9, r); need(!r[0], "StartThread");
     }
@@ -178,17 +177,22 @@ static int wake_part(void) {
     usleep(100000);   /* all in WaitSynchronization */
     enum { SIGNALS = 5000 };
     uint64_t c0 = task_csw(), t0 = runtime_now_ns();
-    for (int i = 0; i < SIGNALS; i++) { uint64_t r[31] = {aw}; kernel(0x11, r); need(!r[0], "SignalEvent"); r[0] = aw; kernel(0x12, r); }
+    for (int i = 0; i < SIGNALS; i++) {
+        uint64_t r[31] = {aw}; kernel(0x11, r); need(!r[0], "SignalEvent"); r[0] = aw; kernel(0x12, r);
+        for (uint64_t until = runtime_now_ns() + 20000; runtime_now_ns() < until; ) {}   /* a waiter woken for nothing is asleep again */
+    }
     uint64_t c1 = task_csw(), t1 = runtime_now_ns();
-    for (int k = 0; k < NWAIT; k++) { uint64_t r[31] = {ew[k][w[k].n - 1]}; kernel(0x11, r); need(!r[0], "release waiter"); }
-    for (int k = 0; k < NWAIT; k++) {
-        uint64_t r[31] = {0}; r[1] = (uintptr_t)&th[k]; r[2] = 1; r[3] = 2000000000; kernel(0x18, r); need(!r[0], "waiter exited");
+    /* one at a time, the thread that waits on six things first: a thread that exits makes every waiter look again, which
+       would hide that a waiter's own signal did not wake it */
+    for (int k = NWAIT - 1; k >= 0; k--) {
+        uint64_t r[31] = {ew[k][w[k].n - 1]}; kernel(0x11, r); need(!r[0], "release waiter");
+        r[0] = 0; r[1] = (uintptr_t)&th[k]; r[2] = 1; r[3] = 2000000000; kernel(0x18, r); need(!r[0], "waiter exited");
         need(w[k].res == 0 && w[k].idx == (uint64_t)(w[k].n - 1), "waiter woke on its own event with the right index");
     }
-    uint64_t csw = c1 - c0;
+    uint64_t csw = c1 - c0; int few = csw < 4 * SIGNALS;
     printf("{\"status\":\"%s\",\"part\":\"wake\",\"signals\":%d,\"waiters\":%d,\"context_switches\":%llu,\"signal_ms\":%.1f}\n",
-           csw < 1000 ? "pass" : "fail", SIGNALS, NWAIT, (unsigned long long)csw, (t1 - t0) / 1e6);
-    if (csw >= 1000) runtime_fail("signals to an object nobody waits on woke waiters");
+           few ? "pass" : "fail", SIGNALS, NWAIT, (unsigned long long)csw, (t1 - t0) / 1e6);
+    if (!few) runtime_fail("signals to an object nobody waits on woke waiters");
     return 0;
 }
 
@@ -209,10 +213,7 @@ static void arbiter_case(int nwait, int count, int32_t want) {
     for (int k = 0; k < nwait; k++) {
         w[k].addr = addr; w[k].value = 100;
         uint8_t *stack = mmap(NULL, 1 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); need(stack != MAP_FAILED, "guest stack");
-        uint64_t r[31] = {0}; r[1] = (uintptr_t)addr_waiter_main; r[2] = (uintptr_t)&w[k]; r[3] = (uintptr_t)stack + (1 << 20); r[4] = 44; r[5] = -1;
-#ifdef GAME_BOTW
-        r[5] = (uint64_t)(1 + k % 2);   /* as in part 2: the main thread keeps core 0 */
-#endif
+        uint64_t r[31] = {0}; r[1] = (uintptr_t)addr_waiter_main; r[2] = (uintptr_t)&w[k]; r[3] = (uintptr_t)stack + (1 << 20); r[4] = 44; r[5] = (uint64_t)(1 + k % 2);   /* as in part 2: the main thread keeps core 0 */
         kernel(8, r); need(!r[0], "CreateThread"); th[k] = (uint32_t)r[1];
         r[0] = th[k]; kernel(9, r); need(!r[0], "StartThread");
     }

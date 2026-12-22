@@ -1,11 +1,15 @@
-/* Host-thread and kernel synchronization tests, using the production dispatcher. */
-#include "../runtime/runtime.h"
+/* Host-thread and kernel synchronization tests, using the production dispatcher. Built with the scheduler of every game by
+   tests/test_kernel_rules.py. */
+#include "runtime.h"   /* the game's: -I<its runtime folder> */
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <mach/mach_time.h>
 static atomic_uint calls,environments;
+/* Metroid Dread's scheduler starts the main thread as the game's own manifest says */
+int runtime_npdm_main_priority(void) { return 44; }
+int runtime_npdm_default_core(void) { return 0; }
 _Noreturn void runtime_fail(const char *message){fprintf(stderr,"FAIL %s\n",message);exit(1);}
 void *runtime_symbol(const char *name){(void)name;runtime_fail("unexpected guest symbol");}
 void runtime_thread_init(void){atomic_fetch_add(&environments,1);}
