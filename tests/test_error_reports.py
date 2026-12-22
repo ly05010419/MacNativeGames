@@ -328,7 +328,7 @@ class CrashLogHeader(Base):
     """A program built with crash_log.h, its output thrown away as a player's game's is, crashes: the crash file has
     the output (oldest first, the last 8 MiB of a longer one) and the report, and the sender reads it."""
 
-    def build(self, lines, owner=None, controls=None):
+    def build(self, lines, owner=None, controls=None, named='TOTK_SLOT_OWNER'):
         src = self.tmp / 'crash.c'
         src.write_text(f'''#include "crash_log.h"
 #include <signal.h>
@@ -352,8 +352,8 @@ int main(void) {{
                         str(src), '-o', str(exe)], check=True, capture_output=True)
         home = self.tmp / 'home'
         home.mkdir()
-        env = {k: v for k, v in os.environ.items() if k not in ('TOTK_SLOT_OWNER', 'TOTK_CONTROLS')}
-        r = subprocess.run([str(exe)], env={**env, 'HOME': str(home), **(owner and {'TOTK_SLOT_OWNER': owner} or {}),
+        env = {k: v for k, v in os.environ.items() if k not in ('TOTK_SLOT_OWNER', 'PSV_SLOT_OWNER', 'TOTK_CONTROLS')}
+        r = subprocess.run([str(exe)], env={**env, 'HOME': str(home), **(owner and {named: owner} or {}),
                                             **(controls and {'TOTK_CONTROLS': str(controls)} or {})},
                            capture_output=True)
         self.assertLess(r.returncode, 0)   # died of its signal
@@ -398,6 +398,11 @@ int main(void) {{
     def test_a_test_run_is_marked(self):
         fields, _, _ = er.parse_crash(self.build(10, owner='claude').read_text())
         self.assertEqual(fields['owner'], 'claude')
+
+    def test_a_test_run_of_pokemon_scarlet_is_marked(self):
+        """Its runtime writes PSV_ where the others write TOTK_."""
+        fields, _, _ = er.parse_crash(self.build(10, owner='claude', named='PSV_SLOT_OWNER').read_text())
+        self.assertEqual(fields.get('owner'), 'claude')
 
     def logged(self, how):
         """The program with the log on (stdout and stderr a file, as the app's launcher makes it with TOTK_DEBUG_LOG):

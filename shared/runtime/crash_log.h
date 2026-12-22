@@ -88,7 +88,7 @@ static int crash_file = -1;               /* the crash file, kept open for crash
 static uint64_t crash_log_copied;         /* the log's bytes the crash file has (log mode) */
 static int crash_writing;                 /* a crash file takes what goes to stderr from here on */
 static char crash_program[64];
-static char crash_owner[32];            /* TOTK_SLOT_OWNER: a test run's crash is not sent (error_reports.py) */
+static char crash_owner[32];            /* mng_slot_owner: a test run's crash is not sent (error_reports.py) */
 static char crash_settings[PATH_MAX];   /* the settings folder (TOTK_CONTROLS's), with a trailing slash */
 static uint64_t crash_started_ns;
 static uint64_t crash_code[2];          /* the app's own code (its __TEXT): from, to */
@@ -177,7 +177,7 @@ static void crash_log_start(void) {
     const char *home = getenv("HOME"), *prog = getprogname();
     if (!home || !*home) return;
     snprintf(crash_program, sizeof crash_program, "%s", prog && *prog ? prog : "game");
-    const char *owner = getenv("TOTK_SLOT_OWNER");
+    const char *owner = mng_slot_owner();
     snprintf(crash_owner, sizeof crash_owner, "%s", owner ? owner : "");
     crash_started_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     crash_find_code();

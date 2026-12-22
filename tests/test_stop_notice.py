@@ -22,6 +22,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.builder_jobs import memory_saver  # noqa: E402
+from tools.builder_jobs.repo import GAME_FOLDERS  # noqa: E402
 
 RENDERERS = sorted({p.resolve() for p in ROOT.glob('*/**/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m')})
 POOL_END = 'MDIE("内存池 %p+%#llx 建零拷贝缓冲失败'
@@ -51,12 +52,12 @@ class Words(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def end(self, case, lang='en', owner='user', program='other'):
+    def end(self, case, lang='en', owner='user', program='other', named='TOTK_SLOT_OWNER'):
         """(what the player reads or None, the ended process) of one case, in a home folder of its own."""
         with tempfile.TemporaryDirectory(dir=self.folder) as home:
             notice = Path(home) / 'notice.txt'
-            env = {k: v for k, v in os.environ.items() if k != 'TOTK_SLOT_OWNER'}
-            env.update(HOME=home, TOTK_UI_LANG=lang, **({'TOTK_SLOT_OWNER': owner} if owner else {}))
+            env = {k: v for k, v in os.environ.items() if not k.endswith('_SLOT_OWNER')}
+            env.update(HOME=home, TOTK_UI_LANG=lang, **({named: owner} if owner else {}))
             start = time.monotonic()
             ran = subprocess.run([str(self.programs[program]), case, str(notice)], env=env, capture_output=True, text=True, timeout=30)
             ran.seconds = time.monotonic() - start
@@ -120,6 +121,32 @@ class Words(unittest.TestCase):
             self.assertIsNone(text)
             self.assertIn('exit-metal-fatal', ran.ledger)
             self.assertEqual(ran.returncode, ABORTED)
+
+    def test_pokemon_scarlet_and_violet(self):
+        """Their launcher and runtime write PSV_ where the others write TOTK_, so their players were told nothing."""
+        text, ran = self.end('gpu-no-memory', named='PSV_SLOT_OWNER')
+        self.assertIn('ran out of memory', text or '')
+        self.assertEqual(ran.returncode, TOLD, ran.stderr)
+        self.assertIsNone(self.end('gpu-no-memory', owner='claude', named='PSV_SLOT_OWNER')[0])
+
+    def test_every_launcher_says_that_the_player_opened_the_game(self):
+        """... under a name the notice and the crash log ask for (exit_reason.h mng_slot_owner)."""
+        asked = re.search(r'mng_slot_owner\(void\) \{(.*?)\n\}', (ROOT / 'shared/runtime/exit_reason.h').read_text(), re.S)
+        names = re.findall(r'getenv\("(\w+)"\)', asked.group(1)) if asked else []
+        self.assertEqual(names, ['TOTK_SLOT_OWNER', 'PSV_SLOT_OWNER'])
+        says = re.compile(rf'(?:{"|".join(names)})(?:=user\b|"\s*,\s*"user")')
+        catalog = (ROOT / 'launcher/Sources/MNGBuilder/GameStrings.swift').read_text()
+        games = re.findall(r'"(\w+)"', re.search(r'static let all = \[(.*?)\]', catalog, re.S).group(1))
+        self.assertGreater(len(games), 30)
+        for game in games:
+            with self.subTest(game=game):
+                folder = ROOT / 'games' / GAME_FOLDERS.get(game, (game,))[0]
+                starts = [*folder.glob('app/*.[mch]'), *folder.glob('scripts/*launcher.c'), *folder.glob('scripts/build_*.py'),
+                          *folder.glob('scripts/package_*.py'), *folder.glob('Makefile')]
+                text = '\n'.join(p.read_text(errors='replace') for p in starts)
+                if 'app_launcher.h' in text:
+                    text += (ROOT / 'shared/app/app_launcher.h').read_text()
+                self.assertRegex(text, says)
 
     def test_an_end_without_a_notice_of_its_own_says_nothing(self):
         for case, reason in (('none', '内部原因'), ('another-thread', "the other thread's reason")):

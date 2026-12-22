@@ -95,6 +95,13 @@ __attribute__((weak)) int mng_close_unasked;
 
 #define MNG_EXIT_LEDGER_MAX (1 << 20)
 
+/* Who opened this game: "user" from its launcher, another name for a test run, NULL for a tool or a probe. Pokemon Scarlet
+   and Violet's launcher and runtime write PSV_ where the others write TOTK_. */
+static inline const char *mng_slot_owner(void) {
+    const char *owner = getenv("TOTK_SLOT_OWNER");
+    return owner && *owner ? owner : getenv("PSV_SLOT_OWNER");
+}
+
 /* async-signal-safe string building */
 static inline void mng_exit_cat(char *dst, size_t cap, size_t *n, const char *s) {
     for (; s && *s && *n + 1 < cap; s++) dst[(*n)++] = *s;

@@ -63,7 +63,7 @@ static inline int start_notice_chinese(void) {
 
 /* mng_exit_notice_hook: the reason is on the disk, the process is about to end (nothing here is released) */
 static inline void start_notice_show(const char *reason) {
-    const char *owner = getenv("TOTK_SLOT_OWNER");
+    const char *owner = mng_slot_owner();
     if (!owner || strcmp(owner, "user") || !start_notice_now.zh) return;
 #if !TARGET_OS_IPHONE
     int zh = start_notice_chinese(), kind = start_notice_now.kind;
