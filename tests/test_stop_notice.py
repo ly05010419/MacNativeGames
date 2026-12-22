@@ -26,7 +26,8 @@ from tools.builder_jobs import memory_saver  # noqa: E402
 RENDERERS = sorted({p.resolve() for p in ROOT.glob('*/**/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m')})
 POOL_END = 'MDIE("内存池 %p+%#llx 建零拷贝缓冲失败'
 POOL_SAYS = 'stop_notice_pool(b - a, g_dev.maxBufferLength);'
-ABORTED = 134   # test_stop_notice.c: the process ended through abort(), and macOS keeps no crash report of it
+TOLD = 134      # mng_abort's own code: the player has read the reason, the process ends without abort()
+ABORTED = 99    # test_stop_notice.c: the process ended through abort(): macOS puts up its "quit unexpectedly" window
 GPU_ENDS = ('MDIE("GPU 看门狗', 'MDIE("GPU 内存不足', 'MDIE("GPU 连续超时')
 
 
@@ -76,7 +77,7 @@ class Words(unittest.TestCase):
         self.assertNotIn('0x1234', shown)
         self.assertIn('exit-metal-fatal', disk)
         self.assertIn('内部原因 pool 0x1234', disk)
-        self.assertEqual(ran.returncode, ABORTED, ran.stderr)
+        self.assertEqual(ran.returncode, TOLD, ran.stderr)
         return shown
 
     def test_a_pool_no_buffer_on_this_mac_can_hold(self):
@@ -125,6 +126,18 @@ class Words(unittest.TestCase):
             text, ran = self.end(case)
             self.assertIsNone(text, case)
             self.assertIn(reason, ran.ledger)
+            self.assertEqual(ran.returncode, ABORTED, case)
+
+    def test_macos_puts_no_window_of_its_own_over_the_notice(self):
+        """2026-12-22, Tears of the Kingdom NS2 with Metal answering as on a Mac with 8 GB: 2.6 s after the notice macOS put
+        "quit unexpectedly" with its Reopen button over it, the same size at the same place. It does so for a process
+        that abort() ends. Where macOS did not show the notice, its own window is still better than nothing."""
+        text, ran = self.end('gpu-no-memory')
+        self.assertIn('ran out of memory', text)
+        self.assertEqual(ran.returncode, TOLD, ran.stderr)
+        text, ran = self.end('macos-refuses')
+        self.assertIn('macOS did not show the notice', ran.stderr)
+        self.assertEqual(ran.returncode, ABORTED, ran.stderr)
 
     def test_the_game_ends_even_if_macos_never_answers(self):
         """The renderer ends a game whose GPU hangs so that the whole Mac does not hang with it."""

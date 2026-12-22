@@ -21,10 +21,10 @@ static int memory_of_8_gb(const char *name, void *value, size_t *size, void *set
 #undef sysctlbyname
 
 #define MIB (1024ull * 1024)
-#define ABORTED 134   /* 128 + SIGABRT: tests/test_stop_notice.py ABORTED */
+#define ABORTED 99   /* the process came to abort(): tests/test_stop_notice.py ABORTED */
 static const char *notice_file;
 static unsigned free_mb = 300;
-static int never_answers;
+static int never_answers, refuses;
 static char held[64 * MIB];   /* the least "the game used" can say */
 
 _Noreturn void runtime_fail(const char *message) { mng_fail(1, "exit-fail", "%s", message); }
@@ -42,7 +42,7 @@ static SInt32 shown_notice(CFTimeInterval timeout, CFOptionFlags flags, CFURLRef
     fprintf(f, "TITLE %s\nTEXT %s\nON THE DISK %s\n", title, text, line);
     fclose(f);
     while (never_answers) sleep(1);
-    return 0;
+    return refuses;
 }
 static kern_return_t pages_left(host_t host, host_flavor_t flavor, host_info64_t info, mach_msg_type_number_t *count) {
     kern_return_t result = host_statistics64(host, flavor, info, count);
@@ -56,7 +56,8 @@ static int memory_of_8_gb(const char *name, void *value, size_t *size, void *set
     *(uint64_t *)value = 8ull << 30;
     return 0;
 }
-/* abort() ends in this: macOS writes a crash report of its own for every process SIGABRT kills, a dozen a run */
+/* abort() ends in this: for every process SIGABRT kills, macOS writes a crash report of its own and, for an app, puts up
+ * its "quit unexpectedly" window */
 static void aborted(int sig) { (void)sig; _exit(ABORTED); }
 /* the end is another thread's than the one that has a notice */
 static void *ends(void *unused) {
@@ -79,6 +80,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "gpu-hang-full")) { free_mb = 1104; stop_notice_gpu(0); }     /* report 1179 */
     else if (!strcmp(what, "gpu-hang-free")) { free_mb = 2057; stop_notice_gpu(0); }     /* report 400 */
     else if (!strcmp(what, "no-answer")) { never_answers = 1; stop_notice_gpu(1); }
+    else if (!strcmp(what, "macos-refuses")) { refuses = 1; stop_notice_gpu(1); }
     else if (!strcmp(what, "another-thread")) {
         stop_notice_gpu(1);
         pthread_t t;

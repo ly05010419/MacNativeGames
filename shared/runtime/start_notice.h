@@ -84,6 +84,7 @@ static inline void start_notice_show(const char *reason) {
     SInt32 failed = title && text ? CFUserNotificationDisplayNotice(0, kCFUserNotificationStopAlertLevel, NULL, NULL, NULL, title, text, NULL) : -1;
     alarm(0);
     if (failed) fprintf(stderr, "[start-notice] macOS did not show the notice (%d)\n", (int)failed);
+    else __atomic_store_n(&mng_exit_told, 1, __ATOMIC_RELEASE);   /* no abort() after it: macOS's own window would cover it */
 #else
     (void)reason;
 #endif

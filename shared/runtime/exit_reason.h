@@ -14,7 +14,8 @@
                                       still running and maybe holding a lock an atexit handler takes).
      mng_fail(code, why, fmt, ...)    an end nobody asked for (runtime_fail, die(), a watchdog), through exit().
      mng__fail(code, why, fmt, ...)   the same through _exit().
-     mng_abort(why, fmt, ...)         an end nobody asked for, through abort() (macOS's crash report and the host stack).
+     mng_abort(why, fmt, ...)         an end nobody asked for, through abort() (macOS's crash report and the host stack);
+                                      through _exit() when the player has just read the reason on the screen (4.).
      mng_exit_signal(code, why, text) in a signal handler: async-signal-safe (write() and friends only), through _exit().
      mng_quit(why, fmt, ...)          an AppKit app's end through [NSApp terminate:] (Objective-C, macOS).
 
@@ -31,6 +32,9 @@
      4. for an end nobody asked for whose thread has something the player can act on: tells the player, on the screen
         (mng_exit_notice_hook, start_notice.h). That is while the game reads the player's own files (mods, a patch file),
         and when the renderer stops for want of memory or because the GPU no longer answers. Never in a signal handler.
+        mng_abort then leaves out abort(): macOS answers that with a window of its own, "quit unexpectedly", its Reopen
+        button on top, 2.6 s later and right over the notice (Tears of the Kingdom NS2 on 2026-12-22, Metal answering
+        as on a Mac with 8 GB). The crash file is complete by then; only the host stack and macOS's report are missing.
 
    why: "exit-" and a short name, only [A-Za-z0-9._-], at most 20 characters (the site groups the reports by it).
 
@@ -75,6 +79,8 @@ __attribute__((weak)) void (*mng_exit_turn_hook)(int failed);
    this Mac's memory or from a GPU that stopped answering, once the reason is on the disk; NULL otherwise. Not in a signal
    handler (mng_exit_signal). */
 __attribute__((weak)) void (*mng_exit_notice_hook)(const char *reason);
+/* start_notice.h: macOS shows that notice (mng_abort) */
+__attribute__((weak)) int mng_exit_told;
 /* Who asked the window to close (mng_close_because); NULL: nobody did, so its close button. */
 __attribute__((weak)) const char *mng_close_why;
 /* mng_quit has written the line of the app's end: applicationWillTerminate: (mng_quit_noted) writes no second one */
@@ -236,6 +242,7 @@ __attribute__((noreturn, format(printf, 3, 4))) static inline void mng__fail(int
 __attribute__((noreturn, format(printf, 2, 3))) static inline void mng_abort(const char *why, const char *fmt, ...) {
     int code = 128 + SIGABRT;
     MNG_EXIT_BODY(1);
+    if (__atomic_load_n(&mng_exit_told, __ATOMIC_ACQUIRE)) _exit(code);
     abort();
 }
 /* The game's window closed (windowWillClose:, after mng_window_close_reason): code 0 through _exit(), why exit-close; an
