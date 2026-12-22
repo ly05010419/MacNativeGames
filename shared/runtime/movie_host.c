@@ -9433,6 +9433,15 @@ void *runtime_movie_override(const char *name) {
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef GAME_TOTK2
+#include <TargetConditionals.h>
+#endif
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+#include <stdatomic.h>
+static _Atomic int tk2_movies;
+int tk2_movie_active(void) { return atomic_load(&tk2_movies) > 0; }
+#endif
+
 #if !__has_include(<vpx/vpx_decoder.h>)
 /* No libvpx for this target (the iPhone build has none yet): no override, so the movie library runs its own decoder,
    which still aborts at the first cutscene there. Build libvpx for iOS (or use VideoToolbox's VP9) to enable this file. */
@@ -9586,7 +9595,12 @@ static void release_due(Movie *m, Signals *s, uint64_t now) {
     if (!m->ndecoded) return;
     Ready d = m->decoded[0];
     if (!(d.flags & FLAG_EOS)) {
-        if (!m->t0) { m->t0 = now; m->pts0 = d.time; }
+        if (!m->t0) {
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+            atomic_fetch_add(&tk2_movies, 1);
+#endif
+            m->t0 = now; m->pts0 = d.time;
+        }
         if (now < due_at(m, &d)) return;
         m->last_pts = d.time;
     }
@@ -9647,11 +9661,19 @@ static void release_codec(Movie *m) {
     if (m->vpx_live) { vpx_codec_destroy(&m->vpx); m->vpx_live = 0; }
     for (int i = 0; i < IN_BUFS; i++) { free(m->in[i]); m->in[i] = NULL; }
     for (int i = 0; i < OUT_BUFS; i++) { free(m->out[i]); m->out[i] = NULL; }
-    m->configured = m->started = 0; m->nin_free = m->npending = m->nready = m->ndecoded = 0; m->t0 = 0;
+    m->configured = m->started = 0; m->nin_free = m->npending = m->nready = m->ndecoded = 0;
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+    if (m->t0) atomic_fetch_sub(&tk2_movies, 1);
+#endif
+    m->t0 = 0;
 }
 static void reset_queues(Movie *m) {
     m->nin_free = 0; for (int i = 0; i < IN_BUFS; i++) m->in_free[m->nin_free++] = i;
-    memset(m->out_held, 0, sizeof m->out_held); m->npending = m->nready = m->ndecoded = 0; m->eos_in = 0; m->t0 = 0;
+    memset(m->out_held, 0, sizeof m->out_held); m->npending = m->nready = m->ndecoded = 0; m->eos_in = 0;
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+    if (m->t0) atomic_fetch_sub(&tk2_movies, 1);
+#endif
+    m->t0 = 0;
 }
 
 /* ---- entries ---- */
@@ -9786,12 +9808,26 @@ static int h_send_input(void *obj, int index, int offset, int size, int64_t time
     Movie *m = find(obj); if (!m) return ((send_fn)G.orig[MOVIE_SEND_INPUT])(obj, index, offset, size, time, flags);
     if (index < 0 || index >= IN_BUFS || offset < 0 || size < 0 || (int64_t)offset + size > IN_CAP) return ST_ERROR;
     Signals s = {0};
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+    /* Reacquire the guest slot outside the decoder lock, before signalling guest events. */
+    int away = runtime_core_away();
+#endif
     pthread_mutex_lock(&m->mu);
-    if (!m->started) { pthread_mutex_unlock(&m->mu); return ST_ERROR; }
+    if (!m->started) {
+        pthread_mutex_unlock(&m->mu);
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+        runtime_core_back(&away);
+#endif
+        return ST_ERROR;
+    }
     Pending p = {index, offset, size, time, flags};
     if (m->eos_in) { m->in_free[m->nin_free++] = index; note(m, &s, EV_INPUT); }   /* after end of stream: hand the buffer back */
     else if (m->npending || !decode_one(m, &s, &p)) m->pending[m->npending++] = p;
-    pthread_mutex_unlock(&m->mu); fire(&s);
+    pthread_mutex_unlock(&m->mu);
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+    runtime_core_back(&away);
+#endif
+    fire(&s);
     return ST_OK;
 }
 typedef int (*acq_fn)(void *, int *, int64_t *, unsigned *, int *);
@@ -9831,6 +9867,10 @@ typedef int (*i_fn)(void *, int);
 static int h_release_output(void *obj, int index) {
     Movie *m = find(obj); if (!m) return ((i_fn)G.orig[MOVIE_RELEASE_OUTPUT])(obj, index);
     Signals s = {0};
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+    /* Reacquire the guest slot outside the decoder lock, before signalling guest events. */
+    int away = runtime_core_away();
+#endif
     pthread_mutex_lock(&m->mu);
     int st = ST_ERROR;
     if (index >= 0 && index < OUT_BUFS && m->out_held[index]) {
@@ -9838,7 +9878,11 @@ static int h_release_output(void *obj, int index) {
         for (int i = 0; i < m->ndecoded; i++) queued |= m->decoded[i].index == index;
         if (!queued) { m->out_held[index] = 0; drain_pending(m, &s); st = ST_OK; }
     }
-    pthread_mutex_unlock(&m->mu); fire(&s);
+    pthread_mutex_unlock(&m->mu);
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+    runtime_core_back(&away);
+#endif
+    fire(&s);
     return st;
 }
 static int h_get_last_error(void *obj) {

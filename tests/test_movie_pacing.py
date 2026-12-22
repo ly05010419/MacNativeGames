@@ -35,7 +35,7 @@ def libvpx():
     return prefix if prefix and (prefix / 'lib/libvpx.a').is_file() else None
 
 
-def build_and_run(game, prefix, folder):
+def build_and_run(game, prefix, folder, tk2=False):
     """Build the probe against one port's movie_host.c and run it: (ok, message)."""
     runtime = ROOT / 'games' / game / 'runtime'
     exe = Path(folder) / f'movie_pace_{game}'
@@ -43,6 +43,8 @@ def build_and_run(game, prefix, folder):
     nvn_include = ROOT / 'games' / game / 'third_party/d2r_gfx/gfx/nvn/include'   # mach_vm_compat.h (Dread)
     if nvn_include.is_dir():
         cmd.append(f'-I{nvn_include}')
+    if tk2:
+        cmd.append('-DGAME_TOTK2=1')
     cmd += [str(PROBE), str(runtime / 'movie_host.c'), str(prefix / 'lib/libvpx.a')]
     for framework in FRAMEWORKS:
         cmd += ['-framework', framework]
@@ -93,6 +95,14 @@ class MoviePacingEveryPort(unittest.TestCase):
         for game in linked:
             target = os.readlink(ROOT / 'games' / game / 'runtime/movie_host.c')
             self.assertEqual(target, '../../../shared/runtime/movie_host.c', game)
+
+    def test_tk2_movie_handoff(self):
+        prefix = libvpx()
+        if not prefix:
+            self.skipTest('libvpx from tools/deps is not built on this Mac')
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, message = build_and_run('totk', prefix, tmp, tk2=True)
+            self.assertTrue(ok, message)
 
     def test_seek_and_loop_without_flush_in_every_port(self):
         prefix = libvpx()

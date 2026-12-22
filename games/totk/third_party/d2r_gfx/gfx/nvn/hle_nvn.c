@@ -3250,7 +3250,12 @@ static int game_hold_fps(void) {
 #endif
     return rate;
 #else
-    return m ? m : atomic_load(&g_fps_lock);
+    int limit = m ? m : atomic_load(&g_fps_lock);
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+    extern int tk2_movie_active(void);
+    if (!limit && tk2_movie_active() && mfx_enabled() == MFX_OFF) return 120;
+#endif
+    return limit;
 #endif
 }
 /* The leaderboard's pacing (runtime/board_upload.h): interp is the interpolation mode as the game's held rate (1: on

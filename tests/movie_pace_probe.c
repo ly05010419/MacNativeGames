@@ -97,6 +97,13 @@ static void encode(uint8_t *out[FRAMES], size_t sizes[FRAMES]) {
     need(n == FRAMES, "%d VP9 frames encoded", n);
 }
 
+#ifdef GAME_TOTK2
+extern int tk2_movie_active(void);
+static int away, yields;
+int runtime_core_away(void) { yields++; return ++away; }
+void runtime_core_back(int *slot) { need(*slot == 1 && away == 1, "paired core handoff"); away--; }
+#endif
+
 /* Configure, Start and send the frames with the given pts (no Flush anywhere, as the game), then tick the clock one
    game frame at a time, taking at most one output per tick as the game does. got[i] = pts of the i-th frame out,
    at[i] = the tick it came out on. Returns how many came out. */
@@ -119,7 +126,15 @@ static int play(void *dec, uint8_t *frames[], size_t sizes[], const int64_t pts[
         got[n] = t; at[n++] = tick;
         need(E(i_t, MOVIE_RELEASE_OUTPUT)(dec, idx) == 0, "release output %d", idx);
     }
+#ifdef GAME_TOTK2
+    need(tk2_movie_active(), "active during playback");
+    need(away == 0 && yields == FRAMES + n, "balanced input/output handoffs");
+    yields = 0;
+#endif
     need(E(int_t, MOVIE_STOP)(dec) == 0, "Stop");
+#ifdef GAME_TOTK2
+    need(!tk2_movie_active(), "stop clears playback state");
+#endif
     return n;
 }
 
