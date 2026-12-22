@@ -43,7 +43,7 @@ static int texture_pack_on;
 static char texture_pack_dir[4096];
 static void texture_pack_init(void) {
  texture_pack_on=runtime_texture_pack_choice();
- if(texture_pack_on&&!runtime_texture_pack_path(texture_pack_dir,sizeof texture_pack_dir))runtime_fail("texture pack enabled but no installed pack path (texture-pack-path.txt)");
+ if(texture_pack_on&&!runtime_texture_pack_path(texture_pack_dir,sizeof texture_pack_dir)){start_notice_pack("texture-pack-path.txt");runtime_fail("texture pack enabled but no installed pack path (texture-pack-path.txt)");}
 }
 int runtime_texture_pack_active(void) {pthread_once(&texture_pack_once,texture_pack_init);return texture_pack_on;}
 #define NOT_FOUND 0x202u
@@ -87,7 +87,8 @@ static uint64_t handle_last[NH],handle_closer[NH]; /* a free slot: the file inde
    TOTK_ROMFS_PATCHES, default extracted/<version>/romfs-patches, 0 = none), the true-2K HeapDef overlay
    (scripts/make_output_res_overlay.py) and the player's mods (TOTK_ROMFS_MODS, which the launcher sets to
    <data>/mods/<version>; no manifest there = none). Each file can be replaced once, except that a mod file merged with the
-   build's edit takes the place of the build's overlay (overlay_load). An overlay file is opened when the
+   build's edit takes the place of the build's overlay, and a mod's file that of the texture pack's (overlay_load; the
+   resource size table: overlay_pack_table). An overlay file is opened when the
    game opens it, so a mod can replace thousands of files (a dub's voice streams) without holding a descriptor each; the
    file's identity (device, inode, size, modification time) is kept from the start check, and an open that finds another
    file there stops the game instead of serving bytes nobody checked. scripts/make_mod_manifest.py writes a mod's manifest.
@@ -97,6 +98,7 @@ static uint64_t handle_last[NH],handle_closer[NH]; /* a free slot: the file inde
 typedef struct { uint64_t index,size; char *path; dev_t dev; ino_t ino; struct timespec mtime; char *name; char sha[65]; } Overlay;
 static Overlay *overlays; /* sorted by RomFS index after overlay_init */
 static size_t noverlay,overlay_cap;
+static size_t pack_files;  /* the texture pack's overlays, loaded first: overlays[0 .. pack_files) until they are sorted */
 #define ADDED UINT64_MAX   /* an added file's index until overlay_init numbers it */
 static char **added;       /* RomFS paths of the added files, sorted; added[k] is index file_count + k */
 static size_t nadded;
@@ -208,7 +210,9 @@ static int path_ok(const char *p);
 /* With mods set (the player's mods), a line whose original SHA-256 is that of an overlay loaded before it for the same path
    (the build's romfs-patches) replaces that overlay: scripts/make_mod_manifest.py wrote it by applying the build's edit to the
    mod's own file (issue #73: translations replace the UI archive the build patches for the quick-menu capture). Its
-   original is then the build's checked file, so the RomFS original is not read again. Any other collision stops the start. */
+   original is then the build's checked file, so the RomFS original is not read again. A mod's file also replaces the
+   texture pack's: the pack is the picture's ground, the mod the player's choice for that one. Any other collision stops the
+   start. */
 #if !TARGET_OS_IPHONE && !defined(GAME_NS2)
 /* Tears of the Kingdom and Breath of the Wild on the Mac (PR #2341; Tears of the Kingdom too since 2026-11-22, user's call):
    a verification record for the player's mods (TOTK_ROMFS_MODS), as the RomFS image has one. Breath of the Wild's HD
@@ -259,7 +263,7 @@ static void overlay_load(const char *dir,int required,int mods) {
  char path[4096];need(snprintf(path,sizeof(path),"%s/manifest.tsv",dir)<(int)sizeof(path),"RomFS overlay path");FILE *m=fopen(path,"r");
  if(!m&&required){fprintf(stderr,"[totk] RomFS overlay: %s missing; build it with scripts/make_output_res_overlay.py <w>x<h>\n",path);runtime_fail("true-2K HeapDef overlay missing (make romfs-patches-out OUTPUT_RES=<w>x<h>)");}
  if(!m){fprintf(stderr,"[totk] RomFS overlay: none (%s)\n",path);return;}
- char line[8192];size_t first=noverlay,replaced=0;uint64_t hashed=0,t0=runtime_now_ns();
+ char line[8192];size_t first=noverlay,replaced=0,packs=0;uint64_t hashed=0,t0=runtime_now_ns();
 #if !TARGET_OS_IPHONE && !defined(GAME_NS2)
  /* only the player's mods folder: the button icons (TOTK_ROMFS_BUTTON_ICONS) are also loaded as a mod, and a second record
     for them would overwrite this one at every start; they are small and hash in milliseconds */
@@ -274,19 +278,23 @@ static void overlay_load(const char *dir,int required,int mods) {
   need(path_ok(name),"RomFS overlay path");uint64_t i=lower(name);int known=i<file_count&&!strcmp(entry_name(entry(i)),name),add=!strcmp(orig,"-");
   if(!known&&!add){fprintf(stderr,"[totk] RomFS overlay: %s/manifest.tsv names %s, which the RomFS lacks; a new file has \"-\" as its original's SHA-256\n",dir,name);runtime_fail("RomFS overlay names a file the RomFS lacks");}
   if(known&&add){fprintf(stderr,"[totk] RomFS overlay: %s/manifest.tsv adds %s, which the RomFS already has; give its original's SHA-256\n",dir,name);runtime_fail("RomFS overlay adds a file the RomFS already has");}
-  size_t over=SIZE_MAX;if(mods&&known)for(size_t k=0;k<first;k++)if(overlays[k].index==i&&!strcmp(overlays[k].sha,orig)){over=k;break;}
-  Entry e={0};if(known){e=entry(i);if(over==SIZE_MAX&&!trusted)sha_range(image_fd,e.offset,e.size,orig,"original");}else i=ADDED;
+  size_t over=SIZE_MAX;if(mods&&known)for(size_t k=0;k<first;k++)if(overlays[k].index==i&&(k<pack_files||!strcmp(overlays[k].sha,orig))){over=k;break;}
+  int build=over!=SIZE_MAX&&over>=pack_files;   /* its original is the build's file */
+  Entry e={0};if(known){e=entry(i);if(!build&&!trusted)sha_range(image_fd,e.offset,e.size,orig,"original");}else i=ADDED;
   char file[8200];need(snprintf(file,sizeof(file),"%s/%s",dir,name)<(int)sizeof(file),"RomFS overlay file path");struct stat st;int fd=overlay_file_check(file,size,&st);
   if(!trusted)sha_range(fd,0,size,sha,name);close(fd);
-  if(!trusted)hashed+=(over==SIZE_MAX?e.size:0)+size;
+  if(!trusted)hashed+=(build?0:e.size)+size;
   if(noverlay==overlay_cap){overlay_cap=overlay_cap?overlay_cap*2:16;overlays=realloc(overlays,overlay_cap*sizeof(*overlays));need(overlays!=NULL,"RomFS overlay table");}
   char *copy=strdup(file),*rel=strdup(name);need(copy&&rel,"RomFS overlay path copy");Overlay o={i,size,copy,st.st_dev,st.st_ino,st.st_mtimespec,rel,{0}};memcpy(o.sha,sha,65);
-  if(over!=SIZE_MAX){fprintf(stderr,"[totk] RomFS overlay: %s (%llu bytes) replaces the build's overlay %s (the mod holds its edit)\n",name,size,overlays[over].path);
+  if(over!=SIZE_MAX){
+   if(build)fprintf(stderr,"[totk] RomFS overlay: %s (%llu bytes) replaces the build's overlay %s (the mod holds its edit)\n",name,size,overlays[over].path);
+   else packs++;
    free(overlays[over].path);free(overlays[over].name);overlays[over]=o;replaced++;continue;}
   overlays[noverlay++]=o;
   if(noverlay-first<=16)fprintf(stderr,"[totk] RomFS overlay: %s (%llu bytes) %s\n",name,size,add?"is added":"replaces the original");
  }
  fclose(m);
+ if(packs)fprintf(stderr,"[totk] RomFS overlay: %zu files from %s replace the texture pack's\n",packs,dir);
  if(noverlay-first>16)fprintf(stderr,"[totk] RomFS overlay: %zu files from %s (%zu more not listed)\n",noverlay-first+replaced,dir,noverlay-first-16);
 #if !TARGET_OS_IPHONE && !defined(GAME_NS2)
  if(trusted&&(noverlay>first||replaced)){fprintf(stderr,"[totk] RomFS overlay: %s checked, %zu files, unchanged since their full SHA-256 check: record reused in %.2f s (TOTK_ROMFS_VERIFY=full hashes again)\n",dir,noverlay-first+replaced,(runtime_now_ns()-t0)/1e9);return;}
@@ -320,19 +328,37 @@ static int folder_exists(const char *folder) {
 }
 /* The overlay slot + 1 that replaces RomFS file i, or 0. */
 static uint32_t overlay_slot(uint64_t i) {size_t lo=0,hi=noverlay;while(lo<hi){size_t m=lo+(hi-lo)/2;if(overlays[m].index<i)lo=m+1;else hi=m;}return lo<noverlay&&overlays[lo].index==i?(uint32_t)(lo+1):0;}
+/* The pack's resource size table among its overlays (its textures' sizes), or SIZE_MAX. */
+static size_t pack_table(void) {
+ for(size_t k=0;k<pack_files;k++)if(!strncmp(overlays[k].name,"System/Resource/ResourceSizeTable.",34))return k;
+ return SIZE_MAX;
+}
+/* The mods' table has just taken the place of the pack's (pack_sha) at overlays[table]: the one the two were merged into
+   (<mods>/.texture-pack, scripts/make_mod_manifest.py; romfs_heap.h) takes the place of both. */
+static void overlay_pack_table(const char *mods,size_t table,const char *pack_sha) {
+ char d[4200];need(snprintf(d,sizeof d,"%s/.texture-pack",mods)<(int)sizeof d,"RomFS overlay path");
+ int why=romfs_pack_merged(d,overlays[table].name,pack_sha,overlays[table].sha);
+ if(why){fprintf(stderr,"[totk] RomFS overlay: the texture pack %s and the mods in %s both change the resource size table, and %s; apply the mods again (MNG Launcher's Mods page, or scripts/make_mod_manifest.py <the mods folder> --app <this app>, with the pack's folder in texture-pack-path.txt)\n",texture_pack_dir,mods,why==ROMFS_HEAP_MISSING?"the two are not merged yet":"they changed since the two were merged");
+  runtime_fail(why==ROMFS_HEAP_MISSING?"the texture pack's resource size table and the mods' are not merged yet (apply the mods again; see the line above)":"the texture pack's resource size table or the mods' changed since the two were merged (apply the mods again; see the line above)");}
+ overlay_load(d,1,1);
+ fprintf(stderr,"[totk] RomFS overlay: one resource size table for the texture pack and the mods (%s)\n",d);
+}
 /* TOTK_ROMFS_PATCHES (default extracted/<version>/romfs-patches; 0 = none); with a true-2K output bigger than 1920x1080
    also <TOTK_ROMFS_PATCHES_OUT, default extracted/<version>/romfs-patches-out>/<w>x<h> (the HeapDef sizes,
    scripts/make_output_res_overlay.py); then the player's mods in TOTK_ROMFS_MODS (0 = none). When the mods change the heap
    table, their own tables (<mods>/.heap, romfs_heap.h) take the place of the app's: of its output overlay of the player's
-   size, or of the game's table when no output overlay applies (#2551). */
+   size, or of the game's table when no output overlay applies (#2551). A texture pack comes first and brings its own heap
+   tables; the notice on the screen is the pack's while the pack is read, the mods' while the mods are. */
 static void overlay_init(void) {
  int texture=runtime_texture_pack_active();
  const char *mods=getenv("TOTK_ROMFS_MODS");char heap[4096];int heapmods=romfs_heap_mods(mods,heap,sizeof heap);
+ if(texture)start_notice_pack(texture_pack_dir);
  if(texture&&heapmods){fprintf(stderr,"[totk] RomFS overlay: the texture pack %s and the mods in %s both change the heap table; switch one of them off\n",texture_pack_dir,mods);
   runtime_fail("the texture pack and the mods both change the heap table (see the line above)");}
  if(texture){char m[4200];snprintf(m,sizeof m,"%s/manifest.tsv",texture_pack_dir);need(!access(m,R_OK),"installed texture pack manifest missing (reconnect its disk or disable the pack)");
-  overlay_load(texture_pack_dir,1,0);
+  overlay_load(texture_pack_dir,1,0);pack_files=noverlay;start_notice_off();
   fprintf(stderr,"[totk] texture pack enabled: %s (8 GB memory layout)\n",texture_pack_dir);}
+ size_t table=pack_table();char pack_sha[65]="";if(table!=SIZE_MAX)memcpy(pack_sha,overlays[table].sha,65);
  const char *dir=getenv("TOTK_ROMFS_PATCHES");if(!dir||strcmp(dir,"0"))overlay_load(dir?dir:"extracted/" TOTK_GAME_DIR "/romfs-patches",0,0);
  /* A scene bigger than 1600x900 (TOTK_RENDER_RES, 1.4.3) grows the same heaps: its overlay is <w>x<h>-scene-<sw>x<sh>. */
  /* Breath of the Wild has no HeapDef: its heaps are patched in the code (game_patches_botw.c patch_output_res;
@@ -344,7 +370,7 @@ static void overlay_init(void) {
  unsigned w=1920,h=1080,sw,sh;if(runtime_output_res_extra_bytes()){
 #endif
   runtime_output_res(&w,&h);const char *out=getenv("TOTK_ROMFS_PATCHES_OUT");char d[4096],scene[64]="",pack_out[4200];
-  if(texture){snprintf(pack_out,sizeof pack_out,"%s/romfs-patches-out",texture_pack_dir);out=pack_out;}
+  if(texture){start_notice_pack(texture_pack_dir);snprintf(pack_out,sizeof pack_out,"%s/romfs-patches-out",texture_pack_dir);out=pack_out;}
   if(runtime_render_res(&sw,&sh)&&(double)sw*sh>1600.0*900.0)snprintf(scene,sizeof(scene),"-scene-%ux%u",sw,sh);
   need(snprintf(d,sizeof(d),"%s/%ux%u%s",out?out:"extracted/" TOTK_GAME_DIR "/romfs-patches-out",w,h,scene)<(int)sizeof(d),"RomFS output overlay path");
   /* build_app.py makes the 2560x1440 canvas and, for 1.4.3, the 1920x1080 / 2560x1440 scenes on either canvas; other sizes are one command. */
@@ -358,9 +384,10 @@ static void overlay_init(void) {
    fprintf(stderr,"[totk] RomFS overlay: the mods' heap table for %ux%u%s takes the place of the app's (%s)\n",w,h,scene,mine);
    overlay_load(mine,1,0);}
   else overlay_load(d,1,0);}
- else if(texture){char d[4200];snprintf(d,sizeof d,"%s/heap-default",texture_pack_dir);overlay_load(d,1,0);}
+ else if(texture){start_notice_pack(texture_pack_dir);char d[4200];snprintf(d,sizeof d,"%s/heap-default",texture_pack_dir);overlay_load(d,1,0);}
  else if(heapmods){start_notice_mods(mods);char d[4200];snprintf(d,sizeof d,"%s/heap-default",heap);fprintf(stderr,"[totk] RomFS overlay: the mods' heap table takes the place of the game's (%s)\n",d);overlay_load(d,1,0);}
  if(mods&&*mods&&strcmp(mods,"0")){start_notice_mods(mods);overlay_load(mods,0,1);}
+ if(table!=SIZE_MAX&&strcmp(overlays[table].sha,pack_sha))overlay_pack_table(mods,table,pack_sha);
  added_init();
  if(noverlay)qsort(overlays,noverlay,sizeof(*overlays),overlay_order);
  for(size_t k=1;k<noverlay;k++)if(overlays[k].index==overlays[k-1].index){

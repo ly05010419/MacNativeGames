@@ -66,6 +66,9 @@ TEXT = {
               '或它的压缩包（.zip、.7z、.rar）。'),
     'changed': ('The app changed since the mods were applied: Apply mods again before playing.',
                 '应用模组之后 App 变了：玩之前再“应用模组”一次。'),
+    # Tears of the Kingdom has a texture pack beside the mods (docs/mods.md, "Large texture packs"), merged with their size table
+    'changed.totk': ('The app or the texture pack changed since the mods were applied: Apply mods again before playing.',
+                     '应用模组之后，App 或材质包变了：玩之前再“应用模组”一次。'),
     'not_applied': ('Not applied: the game holds the mods of the last Apply, not these. Apply mods again.',
                     '还没应用：游戏里是上次应用的模组，不是现在这些。再“应用模组”一次。'),
     'code_pending': ('This app was built with other code mods than the ones switched on: build it again to apply them.',
@@ -347,7 +350,7 @@ def view(state):
         'game': state.game, 'name': state.name, 'version': state.version_label,
         'app': str(state.app) if state.app else '', 'reason': reason or '', 'checked': state.checked,
         'note': say('note'), 'empty': say('empty'),
-        'changed': say('changed') if state.changed else '',
+        'changed': say(_for('changed', state.game)) if state.changed else '',
         'code_pending': say('code_pending') if state.code_pending else '',
         'not_applied': say('not_applied') if state.not_applied else '',
         'switched_off': say('switched_off', mods=switched) if switched else '',

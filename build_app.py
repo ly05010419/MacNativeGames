@@ -1152,7 +1152,9 @@ def say_mod_copy_steps(mod, tree, version, out):
     say(f'4/4 app: {mod.name}/romfs was not installed: {folder} is your folder, and a build only replaces it when you '
         f'pass --install-mod-romfs (which keeps what it held as a backup next to it). To do it by hand:')
     say(f'   rsync -a --exclude=\'.DS_Store\' --exclude=\'manifest.tsv\' "{mod}/romfs/" "{folder}/"')
-    say(f'   "{tree / ".venv/bin/python"}" "{tree}/scripts/make_mod_manifest.py" "{folder}" --app "{out}" --version {version}')
+    # the checkout's script, not the work folder's copy: it merges a texture pack's size table with tools/builder
+    say(f'   "{tree / ".venv/bin/python"}" "{REPO}/games/totk/scripts/make_mod_manifest.py" "{folder}" --app "{out}" '
+        f'--version {version}')
 
 
 def copy_shared_fonts(shared_fonts, fonts):

@@ -332,8 +332,15 @@ open --env TOTK_TEXTURE_PACK=1 "/path/to/Tears of the Kingdom.app"
 The enabled pack loads its checked texture overlay and selects the 8 GB memory layout. An ordinary launch keeps stock
 textures, size tables and memory layout. The installer fits the size tables to the app's game version and preserves
 all installed canvas-heap increments. Reinstall to a new output folder after changing the pack, game version or canvas
-modes, then update the saved path. `TOTK_TEXTURE_PACK_DIR` overrides the path. A conflicting `TOTK_DRAM_8GB=0`, missing
-files or another mod replacing the same size table stops startup with a log message. This feature is for Mac TOTK.
+modes, then update the saved path. `TOTK_TEXTURE_PACK_DIR` overrides the path. A conflicting `TOTK_DRAM_8GB=0` or missing
+files stop the start, and a notice on the screen says why. This feature is for Mac TOTK.
+
+The pack works together with the mods in `mods/v143`. The game reads one resource size table, so when the mods bring one
+too, applying them (the Mods page's Apply mods, or `make_mod_manifest.py`) merges it with the pack's, each record at its
+larger size, into the folder's `.texture-pack`; the game reads that one while the pack is on, and the mods' own table while
+it is off. **Apply the mods again after installing another pack**: tables that were not merged with each other stop the
+start with a notice that says so. A texture that both replace is the mod's. A mod that changes the heap table
+(`System/HeapSize/...HeapDef...`) cannot be combined with the pack, which brings its own.
 
 For the older workflow that merges texture files into the player's other mods:
 
@@ -881,8 +888,13 @@ open --env TOTK_TEXTURE_PACK=1 "/游戏路径/Tears of the Kingdom.app"
 
 启用时一起加载经过校验的材质、容量表和 8 GB 内存布局；普通启动保留原版资源与内存布局。
 安装工具按 App 的实际游戏版本生成容量表，并保留各档分辨率的堆增量。更新材质包、游戏版本或画布档位后，
-安装到新目录并修改路径文件。`TOTK_TEXTURE_PACK_DIR` 可覆盖路径；显式关闭 8 GB 布局、文件缺失或其他模组
-替换同一容量表时会停止启动并记录原因。此功能只用于 Mac 的王国之泪。
+安装到新目录并修改路径文件。`TOTK_TEXTURE_PACK_DIR` 可覆盖路径；显式关闭 8 GB 布局或文件缺失时会停止启动，
+并在屏幕上说明原因。此功能只用于 Mac 的王国之泪。
+
+材质包可以和 `mods/v143` 里的模组一起用。游戏只读一张资源容量表，所以模组也带这张表时，应用模组（模组页的“应用模组”，
+或 `make_mod_manifest.py`）会把它和材质包的合并，每一项取大的那个，写进模组文件夹的 `.texture-pack`；开着材质包时游戏读这张
+合并的表，不开时读模组自己的。**换了材质包之后要再应用一次模组**：两张表没有互相合并过时，游戏会停止启动，并在屏幕上说明。
+两边都改的贴图以模组的为准。改堆表（`System/HeapSize/…HeapDef…`）的模组不能和材质包一起用，材质包带着自己的堆表。
 
 下面是把材质与其他模组合并的旧用法：
 

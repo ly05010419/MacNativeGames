@@ -13,8 +13,8 @@
    overlay_file_check(): one file of an overlay folder against its line in manifest.tsv, for every copy of romfs.c.
 
    start_notice_on(zh, en) ... start_notice_off(): around the code that reads files the player put there (the mods
-   folder, TOTK_PCHTXT). An end of the process inside it (runtime_fail, mng_fail) first leaves its reason in the log as
-   every end does (exit_reason.h), then shows macOS's own notice: what the player can do, then the reason. macOS draws it
+   folder, a texture pack, TOTK_PCHTXT). An end of the process inside it (runtime_fail, mng_fail) first leaves its reason in
+   the log as every end does (exit_reason.h), then shows macOS's own notice: what the player can do, then the reason. macOS draws it
    from another process, so it stays on the screen after the game has ended. Only for the thread that switched it on, and
    only in a game the player opened (the app's launcher sets TOTK_SLOT_OWNER=user): a test run, a tool or a probe shows
    nothing. iOS has no such notice: there the reason is in the log only.
@@ -113,6 +113,22 @@ static inline void start_notice_mods(const char *folder) {
              "• Mods from MNG Launcher: open this game's Mods page and click Apply mods again.\n"
              "• Files you put there yourself: make the list (manifest.tsv) again.\n"
              "• To play without mods: move this folder away.\n\n%s", folder);
+    start_notice_on(zh, en);
+}
+
+/* The player's texture pack (TOTK_TEXTURE_PACK=1, docs/mods.md "Large texture packs"): its folder, or the setting that names it. */
+static inline void start_notice_pack(const char *folder) {
+    static char zh[1600], en[1600];
+    snprintf(zh, sizeof zh,
+             "游戏读取材质包时停下了。\n\n"
+             "· 材质包放在移动硬盘上：接好硬盘，再开游戏。\n"
+             "· 换过材质包，或者重新打包过游戏：用 install_texture_pack.py 重新安装材质包。\n"
+             "· 先不用材质包：打开游戏时去掉 TOTK_TEXTURE_PACK=1。\n\n%s", folder);
+    snprintf(en, sizeof en,
+             "The game stopped while it read your texture pack.\n\n"
+             "• The texture pack is on another disk: connect it, then open the game.\n"
+             "• You changed the pack, or built the game again: install the pack again with install_texture_pack.py.\n"
+             "• To play without the pack: open the game without TOTK_TEXTURE_PACK=1.\n\n%s", folder);
     start_notice_on(zh, en);
 }
 
