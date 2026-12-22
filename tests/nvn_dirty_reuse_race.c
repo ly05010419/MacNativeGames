@@ -12,6 +12,11 @@
 // a dead one read-only, every read-only page is known as such; the other pool's pages are as their own thread left them;
 // nobody still holds a range. A crash names the function, the event and N. Then the same events at random moments, with
 // three asking threads, for a second. Before all that, the pages Metal makes a buffer over (metals_view).
+//
+// The fault handler answers for a write that faulted earlier, so it is also asked after the pool ended, while its memory
+// is being registered again and after that (late), and with the pool, or the page alone, changing hands several times
+// during one call (stride). "Not ours" ends the game, and none of these writes may (what may: others_faults). At random
+// moments a fourth thread writes as the game does, and its faults come through the signal handler.
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <pthread.h>
@@ -22,10 +27,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/ucontext.h>
 #include <time.h>
 #include <unistd.h>
 
 static void step(void);
+static void going_live(const volatile void *field);
 static int t_lock(pthread_mutex_t *m);
 static void t_yield(void);
 static void *t_calloc(size_t n, size_t size);
@@ -43,7 +50,7 @@ static void *t_calloc(size_t n, size_t size);
 #define atomic_load(o) (step(), __c11_atomic_load(o, __ATOMIC_SEQ_CST))
 #define atomic_load_explicit(o, m) (step(), __c11_atomic_load(o, m))
 #define atomic_store(o, v) (step(), __c11_atomic_store(o, v, __ATOMIC_SEQ_CST))
-#define atomic_store_explicit(o, v, m) (step(), __c11_atomic_store(o, v, m))
+#define atomic_store_explicit(o, v, m) (step(), going_live(o), __c11_atomic_store(o, v, m))
 #define atomic_exchange(o, v) (step(), __c11_atomic_exchange(o, v, __ATOMIC_SEQ_CST))
 #define atomic_fetch_add(o, v) (step(), __c11_atomic_fetch_add(o, v, __ATOMIC_SEQ_CST))
 #define atomic_fetch_add_explicit(o, v, m) (step(), __c11_atomic_fetch_add(o, v, m))
@@ -55,12 +62,15 @@ static void *t_calloc(size_t n, size_t size);
 #define pthread_mutex_lock(m) t_lock(m)
 #define sched_yield() t_yield()
 #define calloc(n, size) t_calloc(n, size)
+#define vm_region_64(...) (step(), vm_region_64(__VA_ARGS__))   // the kernel's word on a page is as good as its moment
 #include DIRTY_C
 #undef pthread_mutex_lock
 #undef sched_yield
 #undef calloc
+#undef vm_region_64
 
-void dm_fault_hook_register(int (*fn)(void *, int, void *)) { (void)fn; }   // the test never faults: it calls on_fault itself
+static int (*fault_hook)(void *, int, void *);
+void dm_fault_hook_register(int (*fn)(void *, int, void *)) { fault_hook = fn; }
 void dm_guest_write_prep_register(void (*fn)(void *, size_t)) { (void)fn; }
 
 #if (defined(NVN_DIRTY_SPLIT) && NVN_DIRTY_SPLIT) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
@@ -72,6 +82,7 @@ void dm_guest_write_prep_register(void (*fn)(void *, size_t)) { (void)fn; }
 enum { A_PAGES = 70, C_PAGES = 20, SMALL = 3, LARGE = 100 };   // A: more than one block of page generations (BLK_PAGES)
 enum { PAST = 50, PAST_PAGES = 90, GAP = 64 };   // a span past A's end, by more than a block; nobody's pages between A and B
 enum { OPEN = 62, OPEN_PAGES = 2, WRITTEN = 66, AGAIN_WRITTEN = 2 };   // pages: writable from before the stamp on; written after it; written after the second registration
+enum { FAULTED = 3 };   // the page of the span the fault handler is asked about
 enum { FINALIZE, REUSE_SMALL, REUSE_LARGE, AGAIN, EVENTS };
 static const char *const event_name[EVENTS] = { "finalized", "finalized, a smaller pool in its slot", "finalized, a larger pool in its slot",
                                                 "finalized, registered again and written" };
@@ -79,9 +90,17 @@ static uint8_t *A, *B, *C, *D;   // the pool asked about, the next pool elsewher
 static size_t pg;
 static uint8_t *ask; static size_t ask_len;   // the span asked about
 static uint64_t stamp, birth_before; static int written;   // written: a page of the span was written after stamp
+enum { IN_TIME, ENDED, BEING_REGISTERED, REGISTERED_AGAIN, LATE };
+static int late;   // what became of A between the fault and the handler's first look
+static const char *const late_name[LATE] = { "", " (the pool had ended)", " (the pool had ended, its memory was being registered again)",
+                                             " (the pool had ended and was registered again)" };
+enum { TURNS = 6 };
+static int stride;   // not 0: something changes hands every so many operations from event_at on, TURNS times at most
+static int page_turns;   // the page asked about, written by another thread or set read-only; else A, ended or registered again
 static uint8_t *ends; static size_t ends_len;   // the pool the event ends
 static int event, event_at, steps;
-static int started, done, held_off;   // of the event's thread
+static int started, done, held_off;   // of the event's thread; started: how often
+static int paused, go_on;   // it registers A, and stops before the range goes live
 static pthread_t event_thread;
 static _Thread_local int asking, is_event;
 static const char *op_name = "?";
@@ -89,12 +108,16 @@ static const char *op_name = "?";
 static int get(int *flag) { return __atomic_load_n(flag, __ATOMIC_SEQ_CST); }
 static void set(int *flag, int v) { __atomic_store_n(flag, v, __ATOMIC_SEQ_CST); }
 static void bad(const char *what) {
-    printf("%s, %s, pool %s at operation %d of %d: %s\n", op_name, written ? "a page written" : "nothing written", event_name[event], event_at, steps, what);
+    printf("%s%s, %s, pool %s at operation %d of %d%s: %s\n", op_name, late_name[late], written ? "a page written" : "nothing written",
+           page_turns ? "page written or set read-only" : stride ? "ended or registered again" : event_name[event], event_at, steps, stride ? " and from there on" : "", what);
     fflush(stdout); _exit(1);
 }
-static void crashed(int sig) {
-    char line[300]; int n = snprintf(line, sizeof line, "%s, %s, pool %s at operation %d: crashed (signal %d)\n", op_name,
-                                     written ? "a page written" : "nothing written", event_name[event], event_at, sig);
+static _Thread_local int is_game;   // the thread that writes as the game does
+static void on_signal(int sig, siginfo_t *info, void *context) {
+    ucontext_t *u = context; char line[300];
+    if (is_game && fault_hook(info->si_addr, (u->uc_mcontext->__es.__esr >> 6) & 1, context)) return;   // as in loader.c
+    int n = snprintf(line, sizeof line, "%s, %s, pool %s at operation %d: %s (signal %d)\n", op_name, written ? "a page written" : "nothing written",
+                     event_name[event], event_at, is_game ? "\"not ours\" ended the game for a write to its own pool" : "crashed", sig);
     (void)!write(1, line, (size_t)n); _exit(1);
 }
 
@@ -117,7 +140,16 @@ static void *t_calloc(size_t n, size_t size) {
 }
 static void add_range(void *mem, size_t size) { registering = 1; nvn_dirty_add_range(mem, size); registering = 0; }
 
+static range_t *live_range(uintptr_t a);
 static void carry_out(void) {   // the event, on its own thread
+    if (page_turns) {
+        uint8_t *page = ask + FAULTED * pg; range_t *r = live_range((uintptr_t)page);
+        if (__c11_atomic_load(&r->state[((uintptr_t)page - r->base) >> g_shift], __ATOMIC_SEQ_CST) == PG_PROT) prep_write(page, 1); else nvn_dirty_protect(page, pg);
+        return;
+    }
+    if (stride && !live_range((uintptr_t)A)) { add_range(A, A_PAGES * pg); nvn_dirty_protect(A, A_PAGES * pg); return; }
+    if (stride) { nvn_dirty_remove_range(A); return; }
+    if (late == BEING_REGISTERED) { add_range(A, A_PAGES * pg); nvn_dirty_protect(A, A_PAGES * pg); prep_write(A + AGAIN_WRITTEN * pg, 1); return; }
     nvn_dirty_remove_range(ends);
     if (event == REUSE_SMALL || event == REUSE_LARGE) {
         size_t n = (event == REUSE_SMALL ? SMALL : LARGE) * pg;
@@ -128,11 +160,23 @@ static void carry_out(void) {   // the event, on its own thread
     }
 }
 static void *event_main(void *unused) { (void)unused; is_event = 1; carry_out(); set(&done, 1); return NULL; }
+static void start_event(void) { set(&done, 0); set(&held_off, 0); if (pthread_create(&event_thread, NULL, event_main, NULL)) _exit(2); }
+static void wait_for(int *one, int *other) {
+    for (time_t t0 = time(NULL); !get(one) && !get(other); sched_yield()) if (time(NULL) - t0 >= 10) bad("the other thread neither finished nor was held off for 10 s");
+}
+static void going_live(const volatile void *field) {
+    if (!is_event || late != BEING_REGISTERED || get(&paused)) return;
+    for (int i = 0; i < MAX_RANGE; i++) if (field == &g_r[i].live) { set(&paused, 1); while (!get(&go_on)) sched_yield(); return; }
+}
 static void step(void) {
-    if (!asking || ++steps != event_at) return;
-    started = 1;
-    if (pthread_create(&event_thread, NULL, event_main, NULL)) _exit(2);
-    for (time_t t0 = time(NULL); !get(&done) && !get(&held_off); sched_yield()) if (time(NULL) - t0 >= 10) bad("the other thread neither finished nor was held off for 10 s");
+    if (!asking || ++steps < event_at || (stride ? (steps - event_at) % stride || started == TURNS : steps != event_at)) return;
+    if (stride && started) {   // the next of several, unless the last is held off by the function that stopped here
+        if (!get(&done)) return;
+        pthread_join(event_thread, NULL);
+    }
+    started++;
+    if (late == BEING_REGISTERED && started == 1) set(&go_on, 1); else start_event();
+    wait_for(&done, &held_off);
 }
 
 // ---- the state left behind ----
@@ -225,11 +269,12 @@ static void op_mark(void) { nvn_dirty_mark(ask, ask_len); }
 #endif
 static void op_protect(void) { nvn_dirty_protect(ask, ask_len); }
 static void op_prepare(void) { prep_write(ask, ask_len); }
-static void op_fault(void) { answer = on_fault(ask + 3 * pg + 5, 1, NULL); }
-static void check_fault(void) {   // 0 ends the game: only for a page in no live range (retired before the lookup)
-    if (!answer && live_range((uintptr_t)ask + 3 * pg)) bad("a page of a live pool: not ours");
-    if (!answer && !started) bad("wrong with nobody else around");
+static void op_fault(void) { answer = on_fault(ask + FAULTED * pg + 5, 1, NULL); }
+static void check_fault(void) {   // whatever happens to the pools here: A's memory stays the game's, to write to
+    if (!answer) bad("\"not ours\": the game ends for a write that would go through now");
 }
+static void op_stray(void) { answer = on_fault(B - pg + 8, 1, NULL); }
+static void check_stray(void) { if (answer) bad("a write to nobody's memory: run again for ever"); }
 static void op_gpu_write(void) { nvn_dirty_gpu_write_end(nvn_dirty_gpu_write_begin(ask, ask_len)); }
 static int all_writable(const uint8_t *mem, size_t len) {
     for (mach_vm_address_t at = (uintptr_t)mem, end = at + len, same; at < end; at = same) if (!is_writable(at, &same)) return 0;
@@ -258,7 +303,8 @@ static const struct { const char *name; void (*run)(void), (*check)(void); int k
     { "nvn_dirty_mark", op_mark, NULL, WORK, 64, 5 },
 #endif
     { "nvn_dirty_protect", op_protect, NULL, PROTECT, 60, 9 }, { "the preparation of a host write", op_prepare, NULL, WORK, 64, 5 },
-    { "the fault handler", op_fault, check_fault, WORK, 64, 5 }, { "a write on the GPU's behalf", op_gpu_write, NULL, WORK, 64, 5 },
+    { "the fault handler", op_fault, check_fault, WORK, 64, 5 }, { "the fault handler (nobody's memory)", op_stray, check_stray, WORK, 64, 5 },
+    { "a write on the GPU's behalf", op_gpu_write, NULL, WORK, 64, 5 },
     { "a buffer made by Metal", op_map, check_map, PROTECT, 60, 9 },
 };
 
@@ -273,6 +319,9 @@ static void set_up(void) {   // A (and its neighbour C) registered and read-only
 #ifdef HAS_RUNS
     birth_before = nvn_dirty_span_epoch(ask, ask_len);
 #endif
+    if (late != IN_TIME) nvn_dirty_remove_range(A);
+    if (late == REGISTERED_AGAIN) add_range(A, A_PAGES * pg);   // no page read-only yet
+    if (late == BEING_REGISTERED) { set(&paused, 0); set(&go_on, 0); start_event(); wait_for(&paused, &done); }
 }
 static void tear_down(void) {
     for (int i = 0; i < 2; i++) nvn_dirty_remove_range(A);
@@ -287,23 +336,71 @@ static void *ask_main(void *op) {   // a fresh thread: nothing in its table of r
     asking = 1; ops[*(int *)op].run(); asking = 0;
     return NULL;
 }
+static int at_that_moment(int op) {   // 0: the function has no operation event_at
+    set_up(); steps = started = 0;
+    pthread_t t; if (pthread_create(&t, NULL, ask_main, &op)) _exit(2);
+    pthread_join(t, NULL);
+    int had = started;
+    if (late == BEING_REGISTERED) { set(&go_on, 1); started = 1; }
+    if (started) pthread_join(event_thread, NULL);
+    if (ops[op].check) ops[op].check();
+    check_state(0); tear_down();
+    return had;
+}
 static long every_moment(void) {
     long runs = 0;
     for (int op = 0; op < (int)(sizeof ops / sizeof *ops); op++) for (event = 0; event < EVENTS; event++) for (written = 0; written < 2; written++)
-        for (warm = 0; warm < 2; warm++) for (int where = 0; where <= 2 * NEIGHBOUR; where++) {   // in A; in A and C, A ends; C ends
+        for (warm = 0; warm < 2; warm++) for (int where = 0; where <= 2 * NEIGHBOUR; where++)   // in A; in A and C, A ends; C ends
+        for (late = 0; late < (ops[op].run == op_fault ? LATE : 1); late++) {
             op_name = ops[op].name; ask = A + ops[op].first * pg; ask_len = (ops[op].pages + (where ? 6 : 0)) * pg;
             ends = where == 2 ? C : A; ends_len = where == 2 ? C_PAGES * pg - pg / 2 : A_PAGES * pg;
-            for (event_at = 1; ; event_at++) {
-                set_up(); steps = started = 0; set(&done, 0); set(&held_off, 0);
-                pthread_t t; if (pthread_create(&t, NULL, ask_main, &op)) _exit(2);
-                pthread_join(t, NULL);
-                if (started) pthread_join(event_thread, NULL);
-                if (ops[op].check) ops[op].check();
-                check_state(0); tear_down(); runs++;
-                if (!started) break;   // the function has no more operations
-            }
+            if (late == BEING_REGISTERED && event != AGAIN) continue;
+            for (event_at = 1; at_that_moment(op); event_at++) runs++;
+            runs++;
+            if (ops[op].run != op_fault || written || where || event != (late == BEING_REGISTERED ? AGAIN : FINALIZE)) continue;
+            page_turns = !late;
+            for (stride = 1; stride <= 16; stride++) for (event_at = 1; at_that_moment(op); event_at++) runs++;
+            page_turns = stride = 0;
         }
+    late = IN_TIME;
     return runs;
+}
+
+// ---- what is not the tracker's ----
+static int asked_with(const uint8_t *at, int is_write, uint32_t esr) {
+    struct __darwin_mcontext64 registers; ucontext_t context; memset(&registers, 0, sizeof registers); memset(&context, 0, sizeof context);
+    registers.__es.__esr = esr | (is_write ? 1u << 6 : 0); context.uc_mcontext = &registers;
+    return on_fault((void *)at, is_write, &context);
+}
+static void others_faults(void) {
+    enum { DATA = 0x92000000, INSTRUCTION = 0x82000000, NO_PAGE = 0x07, ACCESS_FLAG = 0x0b, REFUSED = 0x0f, TAG = 0x11, ALIGNMENT = 0x21 };
+    op_name = "the fault handler"; event = event_at = steps = written = 0; mach_vm_address_t same;
+    ask = A + 64 * pg; ask_len = 5 * pg; set_up();
+    uint8_t *hole = B - pg, *foreign = B + 5 * pg, *in_pool = A + OPEN * pg, *tracked = A + 20 * pg;   // in_pool: writable, as far as the tracker knows
+    munmap(hole, pg);   // the memory after it is writable
+    if (asked_with(hole + 8, 1, DATA | NO_PAGE)) bad("a write to nobody's memory: run again for ever");
+    mprotect(foreign, pg, PROT_READ);
+    if (asked_with(foreign, 1, DATA | REFUSED)) bad("a write to a read-only page of no pool: run again for ever");
+    mprotect(foreign, pg, PROT_READ | PROT_WRITE);
+    if (!asked_with(foreign, 1, DATA | REFUSED) || !asked_with(foreign, 1, DATA | NO_PAGE) || !asked_with(foreign, 1, DATA | ACCESS_FLAG)) bad("a write the page allows by now ends the game");
+    for (int i = 0; i < 2; i++) {   // the page has no say in these: a writable page, one the tracker made read-only
+        const uint8_t *at = i ? tracked : foreign;
+        if (asked_with(at, 1, DATA | ALIGNMENT) || asked_with(at, 1, DATA | TAG) || asked_with(at, 1, INSTRUCTION | REFUSED)) bad("not a write the page refused: run again for ever");
+        if (asked_with(at, 0, DATA | REFUSED)) bad("a read: the tracker refuses none");
+    }
+    if (is_writable((uintptr_t)tracked, &same)) bad("a page the tracker made read-only was given up for a fault that is not its own");
+    nvn_dirty_remove_range(A); add_range(A, A_PAGES * pg); mprotect(in_pool, pg, PROT_READ);   // read-only, and not by the tracker
+    if (asked_with(in_pool, 1, DATA | REFUSED)) bad("a page of a pool that somebody else made read-only: run again for ever");
+    mprotect(in_pool, pg, PROT_READ | PROT_WRITE);
+    for (int i = 0; i < 1000; i++) {   // one address, and each time the pool ended and came back before anybody looked
+        if (!asked_with(in_pool, 1, DATA | REFUSED)) bad("again and again, the pool registered anew each time: a write the page allows by now ends the game");
+        nvn_dirty_remove_range(A); add_range(A, A_PAGES * pg);
+    }
+    int times = 0; while (times < 100000 && asked_with(foreign, 1, DATA | NO_PAGE)) times++;   // its contents cannot be read back, say
+    if (times == 100000) bad("a write that never goes through: run again for ever");
+    if (times < 20) bad("a write the page allows by now ends the game");
+    for (int i = 1; i < 1000; i++) if (!asked_with(foreign + 8 * (i & 1), 1, DATA | REFUSED)) bad("elsewhere: a write the page allows by now ends the game");   // that one address was given up, no other
+    check_state(1); tear_down();
 }
 
 // ---- what Metal finds, and what the game and the renderer do meanwhile ----
@@ -352,10 +449,16 @@ static void *ask_on(void *kind) {   // one thread for each kind: nvn_dirty_prote
     }
     return (void *)n;
 }
-static long random_moments(double seconds, long *finalized) {
-    pthread_t t[3]; long n = 0; op_name = "three threads"; written = 0; event_at = 0; steps = 0; warm = 1;
+static void *write_on(void *unused) {   // the game: to pages of the pool's, read-only or not, while it ends and comes back
+    (void)unused; unsigned s = 104729; long n = 0; is_game = 1;
+    for (; !get(&stop); n++) ((volatile uint8_t *)A)[((s = s * 1103515245u + 12345u) >> 16) % A_PAGES * pg + 9]++;
+    return (void *)n;
+}
+static long random_moments(double seconds, long *finalized, long *writes) {
+    pthread_t t[3], game; long n = 0; op_name = "four threads"; written = 0; event_at = 0; steps = 0; warm = 1;
     ask = A + 60 * pg; ask_len = 8 * pg; ends = A; ends_len = A_PAGES * pg; set_up();
     for (int i = 0; i < 3; i++) if (pthread_create(&t[i], NULL, ask_on, (void *)(uintptr_t)i)) _exit(2);
+    if (pthread_create(&game, NULL, write_on, NULL)) _exit(2);
     struct timespec t0, now; clock_gettime(CLOCK_MONOTONIC, &t0);
     for (long k = 0; ; k++) {
         *finalized = k + 1; event = (int)(k % 3); carry_out();
@@ -366,12 +469,14 @@ static long random_moments(double seconds, long *finalized) {
     }
     set(&stop, 1);
     for (int i = 0; i < 3; i++) { void *k; pthread_join(t[i], &k); n += (long)k; }
+    void *k; pthread_join(game, &k); *writes = (long)k;
     check_state(1); tear_down();
     return n;
 }
 
 int main(void) {
-    signal(SIGSEGV, crashed); signal(SIGBUS, crashed);
+    struct sigaction action; memset(&action, 0, sizeof action); action.sa_sigaction = on_signal; action.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &action, NULL); sigaction(SIGBUS, &action, NULL);
     pg = (size_t)getpagesize();
     uint8_t *mem = mmap(NULL, (A_PAGES + C_PAGES + GAP + LARGE + 1 + 1) * pg, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (mem == MAP_FAILED) return 2;
@@ -382,7 +487,8 @@ int main(void) {
     for (int i = 0; i < ARRAYS; i++) mprotect(arrays + (size_t)(2 * i) * pg, pg, PROT_READ | PROT_WRITE);
     add_range(D, pg); nvn_dirty_protect(D, pg); arrays_kept = arrays_used;
     metals_view();
-    long runs = every_moment(), finalized, asked = random_moments(RANDOM_SECONDS, &finalized);
-    printf("ok: %ld runs; %ld calls while the pool was finalized %ld times\n", runs, asked, finalized);
+    others_faults();
+    long runs = every_moment(), finalized, writes, asked = random_moments(RANDOM_SECONDS, &finalized, &writes);
+    printf("ok: %ld runs; %ld calls and %ld writes while the pool was finalized %ld times\n", runs, asked, writes, finalized);
     return 0;
 }

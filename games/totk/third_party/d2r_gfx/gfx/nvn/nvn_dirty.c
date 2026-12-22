@@ -228,6 +228,7 @@ static range_t *find(uintptr_t a) {
     return NULL;
 }
 #define RANGE_BUSY_WAIT(r, p) busy_wait(r, p, BUSY_SITE_MAP)
+#define RANGE_READ_FAULTS g_nr_active
 #include "nvn_dirty_reg.inc"
 static void dirty_fast_init(void) { const char *e = getenv("TOTK_DIRTY_FAST"); g_dirty_fast = !(e && !atoi(e)); if (!g_dirty_fast) LOG("TOTK_DIRTY_FAST=0: dirty checks walk every page, range lookups scan the list"); }
 /* Pages [p, q] of g: one written after stamp? (TOTK_DIRTY_FAST: blocks whose maximum is not above the stamp are skipped.) */
@@ -280,7 +281,7 @@ static void unprotect_page(range_t *r, uintptr_t p) {   // 调用方已把状态
     atomic_fetch_add(&g_now, 1);
     atomic_store(&r->state[p], PG_NONE);
 }
-static int fault_in(range_t *r, void *addr, int is_write, void *uc) {   // r: held
+static int fault_in(range_t *r, void *addr, int is_write, void *uc) {   // r: held (nvn_dirty_reg.inc)
     uintptr_t p = ((uintptr_t)addr - r->base) >> g_shift;
     uint64_t pc = uc ? ((ucontext_t *)uc)->uc_mcontext->__ss.__pc : 0;
     if (r->nr && g_nr_active) {   // OOT_NOREAD_PROBE: a page the GPU wrote last frame is inaccessible until its first CPU access
@@ -298,15 +299,7 @@ static int fault_in(range_t *r, void *addr, int is_write, void *uc) {   // r: he
         if (g_drec_on && uc) { _STRUCT_MCONTEXT64 *mc = ((ucontext_t *)uc)->uc_mcontext; drec_add(r->base + (p << g_shift), mc->__ss.__pc, mc->__ss.__lr, 0); }
         return 1; }
     if (st == PG_BUSY) return busy_wait(r, p, BUSY_SITE_FAULT);   // 别的线程正在改这页的保护：等它改完重执行（改成了只读就再缺页一次、走上面那一支） | Another thread is changing this page's protection: wait for it to finish and re-execute (if it became read-only, it faults once more and takes the branch above)
-    return atomic_load(&r->gen[p]) != 0;   // 刚被别的线程解掉（本次缺页发生在解之前）：重执行；从未保护过的页不是我们的 | Just unprotected by another thread (this fault happened before the unprotect): re-execute; pages that were never protected are not ours
-}
-static int on_fault(void *addr, int is_write, void *uc) {
-    range_t *r = (is_write || g_nr_active) ? find((uintptr_t)addr) : NULL;
-    if (!r) return 0;
-    if (!range_hold(r, (uintptr_t)addr)) return 1;   // retired since the lookup: its pages are writable, run the access again
-    int ours = fault_in(r, addr, is_write, uc);
-    range_let_go(r);
-    return ours;
+    return atomic_load(&r->gen[p]) != 0;   // 刚被别的线程解掉（本次缺页发生在解之前）：重执行；这次登记里从未保护过的页，由 on_fault 问内核 | Just unprotected by another thread (this fault happened before the unprotect): re-execute; on a page that was never protected under this registration on_fault asks the kernel
 }
 static void prep_write_ex(void *addr, size_t len, int rd) {   // rd: wait for pending GPU readers (not from pool destruction, which holds g_slot_mu)
     uintptr_t a = (uintptr_t)addr, e = a + len;

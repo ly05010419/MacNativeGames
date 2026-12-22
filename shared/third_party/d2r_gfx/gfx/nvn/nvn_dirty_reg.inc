@@ -21,7 +21,11 @@
    lock, from the lookup to the last page (nxnative af616f54); where it can have several, the retirement raises g_rdying
    first and protect_seg asks for it.
 
-   At the end: pages kept writable while Metal makes a buffer over them (nvn_dirty_map_begin). */
+   After that: what the signal handler is told about a write that faulted (on_fault), and pages kept writable while Metal
+   makes a buffer over them (nvn_dirty_map_begin). */
+
+#include <mach/mach.h>
+#include <sys/ucontext.h>
 
 #ifndef RANGE_FIELD   // a plain field that another thread may be writing for the slot's next pool (the race test stops at each)
 #define RANGE_FIELD(field) __atomic_load_n(&(field), __ATOMIC_ACQUIRE)
@@ -100,6 +104,67 @@ static int slot_free(range_t *r) { return !atomic_load(&r->live) && !atomic_load
 /* Under g_slot_mu, before the first write for the new pool, and the last before live = 1. */
 static void slot_reuse(void) { atomic_thread_fence(memory_order_release); }
 static void range_born(range_t *r) { atomic_store(&r->birth, atomic_fetch_add(&g_births, 1) + 1); }   // its page generations start over
+
+/* ---- A write that faulted (the signal handler asks: yours?) ----
+
+   "Not ours" ends the game, and the fault is history by the time anybody looks: in between another thread can have ended
+   the pool, which makes its pages writable, and can have registered the memory again, no page of it read-only yet. No
+   range answers for the page then, and the write would go through. So a page the tracker has no word on is not disowned
+   before the kernel has said what the page allows now; if that is the access, it is run again.
+
+   Nothing is changed for it. Echoes of Wisdom kept a list of ended pools and made such a page writable itself: by then it
+   could be the next pool's, read-only, and the game's writes there went unseen from then on.
+
+   A page is disowned when the kernel refuses twice with no registration born in between. Once is not enough: a pool can
+   go live, and its page read-only, between the lookup and the kernel's answer. One pool at most is born and not yet live
+   (g_slot_mu), so the second lookup finds it. */
+
+#ifndef RANGE_READ_FAULTS   // can the tracker refuse a read? (the no-read probe of some copies does)
+#define RANGE_READ_FAULTS 0
+#endif
+/* r: held. 1: run the access again; 0: no word on it (the page was never read-only under this registration, or stays
+   another thread's). */
+static int fault_in(range_t *r, void *addr, int is_write, void *uc);
+
+/* Was it the page that refused: a translation, access flag or permission fault of a data access? Anything else, such as an
+   address that is not aligned, fails again however often it is run. */
+static int page_refused(const void *uc) {
+    if (!uc) return 1;   // a test's own call
+    uint32_t esr = ((const ucontext_t *)uc)->uc_mcontext->__es.__esr, kind = esr & 0x3f;
+    return esr >> 26 == 0x24 && kind >= 0x04 && kind <= 0x0f;
+}
+static int page_allows(uintptr_t a, int is_write) {   // now, by the kernel's word
+    vm_address_t at = a; vm_size_t size; vm_region_basic_info_data_64_t info; mach_port_t object;
+    mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
+    if (vm_region_64(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n, &object) != KERN_SUCCESS) return 0;
+    return at <= a && (info.protection & (is_write ? VM_PROT_WRITE : VM_PROT_READ));   // at > a: the next memory after a hole
+}
+
+/* AGAIN_MOST times at one address with no pool registered in between: something else refuses it (contents that cannot be
+   read back from the disk, say), and the thread would fault for ever. Then a crash report is better. */
+enum { AGAIN_MOST = 100 };
+static _Thread_local struct { uintptr_t a; uint64_t births; int times; } g_again;
+static int run_again(uintptr_t a, uint64_t births) {
+    if (g_again.a != a || g_again.births != births) { g_again.a = a; g_again.births = births; g_again.times = 0; }
+    return ++g_again.times <= AGAIN_MOST;
+}
+
+/* 1: run the access again. 0: not ours. */
+static int on_fault(void *addr, int is_write, void *uc) {
+    uintptr_t a = (uintptr_t)addr;
+    if (!(is_write || RANGE_READ_FAULTS) || !page_refused(uc)) return 0;
+    uint64_t births = atomic_load(&g_births);
+    for (int refused = 0; refused < 2; ) {
+        range_t *r = find(a); int ours = 0;
+        if (r && range_hold(r, a)) { ours = fault_in(r, addr, is_write, uc); range_let_go(r); }
+        if (ours) return 1;
+        if (page_allows(a, is_write)) return run_again(a, births);
+        uint64_t now = atomic_load(&g_births);
+        refused = now == births ? refused + 1 : 0;
+        births = now;
+    }
+    return 0;
+}
 
 /* ---- A zero-copy GPU buffer over tracked memory (nvn_pool_buffer.inc) ----
 

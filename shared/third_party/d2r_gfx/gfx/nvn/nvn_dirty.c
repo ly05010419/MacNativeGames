@@ -318,58 +318,15 @@ static void unprotect_page(range_t *r, uintptr_t p) {   // 调用方已把状态
 #endif
     atomic_store(&r->state[p], PG_NONE);
 }
-#if defined(GAME_MVDK)
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
-#else
-#if defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
-#else
-#if defined(GAME_EOW)
-/* EoW: ranges of destroyed pools (a ring, written under g_slot_mu). A protect that raced the destruction (it found the range
-   live, the destruction unprotected the pages, then the protect landed) leaves read-only pages nobody tracks; the game's
-   next write there (in EoW: the host's nvnBufferFinalize on an object in reused pool memory, entering the first cave) was
-   reported as a crash. A write fault in such a range just makes the page writable again. */
-#define NDEAD 1024
-static struct { _Atomic uintptr_t base, end; } g_dead[NDEAD]; static _Atomic unsigned g_dead_n; static _Atomic uint64_t g_dead_fix;
-static int dead_fix(uintptr_t a) {
-    for (unsigned i = 0; i < NDEAD; i++) if (a >= atomic_load(&g_dead[i].base) && a < atomic_load(&g_dead[i].end)) {
-        mp(a & ~(g_pg - 1), g_pg, PROT_READ | PROT_WRITE); atomic_fetch_add(&g_dead_fix, 1); return 1; }
-    return 0;
-}
-uint64_t nvn_dirty_dead_fixes(void) { return atomic_load(&g_dead_fix); }
-#endif
-#endif
-#endif
-static int fault_in(range_t *r, void *addr, void *uc) {   // r: held
-    (void)uc;
+static int fault_in(range_t *r, void *addr, int is_write, void *uc) {   // r: held (nvn_dirty_reg.inc)
+    (void)is_write;
     uintptr_t p = ((uintptr_t)addr - r->base) >> g_shift;
     uint8_t st = PG_PROT;
     if (atomic_compare_exchange_strong(&r->state[p], &st, PG_BUSY)) { unprotect_page(r, p); atomic_fetch_add(&g_faults, 1);
         if (g_drec_on && uc) { _STRUCT_MCONTEXT64 *mc = ((ucontext_t *)uc)->uc_mcontext; drec_add(r->base + (p << g_shift), mc->__ss.__pc, mc->__ss.__lr, 0); }
         return 1; }
     if (st == PG_BUSY) return busy_wait(r, p);   // 别的线程正在改这页的保护：等它改完重执行（改成了只读就再缺页一次、走上面那一支） | Another thread is changing this page's protection: wait for it to finish and re-execute (if it became read-only, it faults once more and takes the branch above)
-#if defined(GAME_MVDK)
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
-#else
-#if defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
-#else
-#if defined(GAME_EOW)
-    if (!atomic_load(&r->gen[p]) && dead_fix((uintptr_t)addr)) return 1;   // EoW: a new pool over stale protected pages of a destroyed one
-#endif
-#endif
-#endif
-    return atomic_load(&r->gen[p]) != 0;   // 刚被别的线程解掉（本次缺页发生在解之前）：重执行；从未保护过的页不是我们的 | Just unprotected by another thread (this fault happened before the unprotect): re-execute; pages that were never protected are not ours
-}
-static int on_fault(void *addr, int is_write, void *uc) {
-    range_t *r = is_write ? find((uintptr_t)addr) : NULL;
-#if defined(GAME_EOW)
-    if (!r) return is_write && dead_fix((uintptr_t)addr);
-#else
-    if (!r) return 0;
-#endif
-    if (!range_hold(r, (uintptr_t)addr)) return 1;   // retired since the lookup: its pages are writable, run the write again
-    int ours = fault_in(r, addr, uc);
-    range_let_go(r);
-    return ours;
+    return atomic_load(&r->gen[p]) != 0;   // 刚被别的线程解掉（本次缺页发生在解之前）：重执行；这次登记里从未保护过的页，由 on_fault 问内核 | Just unprotected by another thread (this fault happened before the unprotect): re-execute; on a page that was never protected under this registration on_fault asks the kernel
 }
 static void prep_write(void *addr, size_t len) {
     uintptr_t a = (uintptr_t)addr, e = a + len;
@@ -1051,16 +1008,6 @@ void nvn_dirty_remove_range(const void *mem) {
     if (!found) { uint64_t k = atomic_fetch_add(&g_rm_none, 1) + 1;
         if (k <= 3 || !(k & (k - 1))) LOG("脏页跟踪：销毁的池 %p 没有自己的跟踪区间，别的池的区间不动（累计 %llu 次）", mem, (unsigned long long)k); }
 #else
-#if defined(GAME_EOW)
-    range_t *r = find((uintptr_t)mem);
-    /* EoW: a pool inside another pool's range is tracked by that range (nvn_dirty_add_range); destroying the inner pool
-       must not end tracking of the outer one. */
-    if (r && r->base != ((uintptr_t)mem & ~(g_pg - 1))) r = NULL;
-    if (r) { prep_write((void *)r->base, r->end - r->base);
-        unsigned d = atomic_fetch_add(&g_dead_n, 1) % NDEAD; atomic_store(&g_dead[d].end, 0); atomic_store(&g_dead[d].base, r->base); atomic_store(&g_dead[d].end, r->end);
-        atomic_store_explicit(&r->live, 0, memory_order_seq_cst); atomic_fetch_sub(&g_live, 1);
-        mp(r->base, r->end - r->base, PROT_READ | PROT_WRITE); }   // EoW: pages a racing protect set read-only after prep_write
-#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     /* Kirby: by the pool it was added for, not by address: a trimmed pool starts on a page its neighbour tracks. */
     range_t *r = NULL;
@@ -1068,8 +1015,12 @@ void nvn_dirty_remove_range(const void *mem) {
 #else
     range_t *r = find((uintptr_t)mem);
 #endif
-    if (r) { prep_write((void *)r->base, r->end - r->base); atomic_store(&r->live, 0); atomic_fetch_sub(&g_live, 1); }
+#if defined(GAME_EOW)
+    /* EoW: a pool inside another pool's range is tracked by that range (nvn_dirty_add_range); destroying the inner pool
+       must not end tracking of the outer one. */
+    if (r && r->base != ((uintptr_t)mem & ~(g_pg - 1))) r = NULL;
 #endif
+    if (r) { prep_write((void *)r->base, r->end - r->base); atomic_store(&r->live, 0); atomic_fetch_sub(&g_live, 1); }
 #endif
     pthread_mutex_unlock(&g_slot_mu);
 }

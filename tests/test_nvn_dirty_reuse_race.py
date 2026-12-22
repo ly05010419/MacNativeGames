@@ -3,9 +3,10 @@
 A player's Tears of the Kingdom crashed in nvn_dirty_since (December 2026): the game finalized the pool on another thread
 between the function's two lookups. tests/nvn_dirty_reuse_race.c stops every function of the tracker at each of its atomic
 operations in turn, finalizes the pool there (and gives its slot to another pool, or registers the memory again), and
-checks the answer, the pages' protection and that nothing stays held; then the same at random moments. Built against every
-different text the tracker has in some game: each game's copy with the switches of its Makefile. Runs on macOS with clang;
-skipped elsewhere."""
+checks the answer, the pages' protection and that nothing stays held; then the same at random moments. A write that
+faulted just before the pool ended, or before its memory was registered again, must not end the game (found by this test,
+failing once in many runs). Built against every different text the tracker has in some game: each game's copy with the
+switches of its Makefile. Runs on macOS with clang; skipped elsewhere."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
@@ -70,7 +71,7 @@ class ReuseRace(unittest.TestCase):
         for (_, _, _, games), (code, out) in zip(tested, results):
             with self.subTest(games=', '.join(games)):
                 self.assertEqual(code, 0, out[-2000:])
-                self.assertRegex(out, r'(?m)^ok: \d{4,} runs; \d+ calls while the pool was finalized \d+ times$')
+                self.assertRegex(out, r'(?m)^ok: \d{4,} runs; \d+ calls and \d+ writes while the pool was finalized \d+ times$')
 
 
 if __name__ == '__main__':
