@@ -6250,7 +6250,7 @@ void *runtime_observer(const char *name) {
  {"_ZN2nn2os21AllocateAddressRegionEPmm",observed_region},{"_ZN2nn2os19AllocateMemoryPagesEmm",observed_pages},{"nnosInitialize",observed_os_init},{"nninitInitializeSdkModule",observed_sdk_init},{"nninitStartup",observed_startup},{"nnMain",observed_main}};
  for(size_t i=0;i<sizeof(entries)/sizeof(entries[0]);i++)if(!strcmp(name,entries[i].name))return entries[i].fn;return NULL;
 }
-static void *profanity_ctor(void *self) { if (self) memset(self, 0, 0x100); return self; }
+static void *profanity_ctor(void *self) { if (self) memset(self, 0, 0x30); return self; }   /* the size the library's own constructor sets */
 static void profanity_dtor(void *self) { (void)self; }
 static unsigned profanity_init(void *self, void *work, size_t size, unsigned char check) {
     (void)self; (void)work; (void)size; (void)check;

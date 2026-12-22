@@ -24,6 +24,8 @@ enum {
     OUT_OF_RANGE = 0x3c83,      /* nn::applet's own results for a storage */
     NOT_MAPPABLE = 0x3e83,
     ERROR_PAGE = 0x0e,          /* AppletId, read from the libraries' calls: the others are in page_name() */
+    GAMESHARE_PAGE = 0x24,
+    NOT_SHARED = 0x3d1f,        /* nn::streamplay's own result when the player closes that page */
 };
 
 /* ---------- storages: the blocks of bytes a page is sent ---------- */
@@ -75,7 +77,7 @@ static const char *page_name(uint32_t id) {
         case 0x0d: return "save data"; case ERROR_PAGE: return "error message"; case 0x0f: return "internet connection";
         case 0x10: return "user selection"; case 0x11: return "keyboard"; case 0x12: return "Mii"; case 0x13: return "web";
         case 0x14: return "eShop"; case 0x15: return "album"; case 0x17: return "offline web"; case 0x18: return "online lobby";
-        case 0x1a: return "friends"; case 0x64: return "GameShare"; case 0x65: return "GameChat"; default: return "system";
+        case 0x1a: return "friends"; case GAMESHARE_PAGE: case 0x64: return "GameShare"; case 0x65: return "GameChat"; default: return "system";
     }
 }
 
@@ -134,6 +136,39 @@ static int receive(storage_t **out, const page_t *from) { (void)out; (void)from;
 
 /* A named channel between a game and a page (one library's keyboard with speech): the other end is never there. */
 static page_t *open_channel(const char *name) { (void)name; return new_page(0, 0); }
+
+/* ---------- GameShare: a Switch 2 game's picture on other consoles (nn::streamplay, the service stpl:u) ---------- */
+/* Here nobody is there to share with: the library is ready (Donkey Kong Bananza starts it at boot), no session is open and no
+   guest is connected, so whatever a game asks about its guests is answered with none.
+
+   A session is opened by the console's own page, which the player closes like the others: the library then answers NOT_SHARED
+   and leaves the game's SessionInfo as it was. That is 4 bytes. Until 2026-12-22 the answer was a session, with 0x40 bytes of
+   zeros written to it: over the registers and the return address the game had saved behind it, so Donkey Kong Bananza ended
+   at its GameShare button (players' reports 888 and 890). The other answers come from seedds/nxnative (commit 8dd0c98a) and
+   xFractals/pokopia-native, both MIT. */
+static uint32_t share(void *session, const void *config) {
+    (void)session; (void)config;
+    start_page_and_let_go(new_page(GAMESHARE_PAGE, 0));
+    return NOT_SHARED;
+}
+static uint32_t share_memory(int type, int mode, int guests) { (void)type; (void)mode; (void)guests; return 0x1000; }   /* one page, as the games were played with; 0 works too */
+typedef struct { uint32_t state, result; } connection_t;   /* nn::streamplay::ConnectionState: games read both */
+static void share_connection(connection_t *c) { *c = (connection_t){0, 0}; }   /* not connected, and nothing went wrong */
+static _Alignas(16) uint8_t share_event[0x100];   /* an nn::os::SystemEventType, never set: the connection does not change */
+static void *share_connection_changed(void) {
+    static atomic_int bound;
+    if (!atomic_exchange(&bound, 1)) hle_bind_system_event(share_event, 0);
+    return share_event;
+}
+/* How a guest may hold a controller: kept for the game to read back. */
+static _Atomic uint32_t share_styles, share_hold;
+static void set_share_styles(uint32_t styles) { share_styles = styles; }
+static uint32_t get_share_styles(void) { return share_styles; }
+static void set_share_hold(uint32_t hold) { share_hold = hold; }
+static uint32_t get_share_hold(void) { return share_hold; }
+static uint32_t guest_account(uint64_t *id) { if (id) *id = 0; return 0; }
+static uint32_t guest_name(char *name) { if (name) *name = 0; return 0; }
+static void guest_rumble(uint64_t *info) { *info = 0; }
 
 /* The console is asked for another program, or for this one again. The Mac app is one program, so the game ends with that
    reason instead of going on as if it had been replaced. None of the twelve games looked at does this. */
@@ -212,6 +247,34 @@ static const struct { const char *name; void *answer; } answers[] = {
     {"_ZN2nn6applet13PushToChannelENS0_13ChannelHandleENS0_13StorageHandleE", send},
     {"_ZN2nn6applet17TryPopFromChannelEPNS0_13StorageHandleENS0_13ChannelHandleE", receive},
     {"_ZN2nn6applet12CloseChannelENS0_13ChannelHandleE", close_page},
+
+    {"_ZN2nn10streamplay21GetRequiredMemorySizeENS0_14StreamPlayTypeENS0_13StreamingModeEi", share_memory},
+    {"_ZN2nn10streamplay10InitializeENS0_14StreamPlayTypeENS0_13StreamingModeEPvm", nothing}, {"_ZN2nn10streamplay8FinalizeEv", nothing},
+    {"_ZN2nn10streamplay31OpenSessionWithMatchmakeSupportEPNS0_11SessionInfoERKNS0_15MatchmakeConfigE", share},
+    {"_ZN2nn10streamplay12CloseSessionEv", nothing}, {"_ZN2nn10streamplay14StartStreamingEv", nothing},
+    {"_ZN2nn10streamplay18GetConnectionStateEPNS0_15ConnectionStateE", share_connection},
+    {"_ZN2nn10streamplay30GetConnectionStateChangedEventEv", share_connection_changed},
+    {"_ZN2nn10streamplay24CreateIndividualDisplaysEi", nothing}, {"_ZN2nn10streamplay21GetNativeWindowHandleENS0_7GuestIdE", nothing},
+    {"_ZN2nn10streamplay21WriteGuestAudioStreamENS0_7GuestIdEPKvi", nothing},
+    {"_ZN2nn10streamplay13GetGuestNsaIdEPNS_7account23NetworkServiceAccountIdENS0_7GuestIdE", guest_account},
+    {"_ZN2nn10streamplay16GetGuestNicknameEPNS_7account8NicknameENS0_7GuestIdE", guest_name},
+    {"_ZN2nn10streamplay29SetSupportedGuestNpadStyleSetENS_4util10BitFlagSetILi32ENS_3hid12NpadStyleTagEEE", set_share_styles},
+    {"_ZN2nn10streamplay29GetSupportedGuestNpadStyleSetEv", get_share_styles},
+    {"_ZN2nn10streamplay23SetGuestNpadJoyHoldTypeENS_3hid15NpadJoyHoldTypeE", set_share_hold},
+    {"_ZN2nn10streamplay23GetGuestNpadJoyHoldTypeEv", get_share_hold},
+    {"_ZN2nn10streamplay25SetSupportedHidFeatureSetENS_4util10BitFlagSetILi32ENS0_13HidFeatureTagEEE", nothing},
+    {"_ZN2nn10streamplay19GetGuestPadStyleSetERKNS0_10GuestPadIdE", nothing},
+    {"_ZN2nn10streamplay17GetGuestPadStatesEPNS0_13GuestPadStateINS_3hid16NpadFullKeyStateEEEiRKNS0_10GuestPadIdE", nothing},
+    {"_ZN2nn10streamplay17GetGuestPadStatesEPNS0_13GuestPadStateINS_3hid17NpadHandheldStateEEEiRKNS0_10GuestPadIdE", nothing},
+    {"_ZN2nn10streamplay17GetGuestPadStatesEPNS0_13GuestPadStateINS_3hid16NpadJoyDualStateEEEiRKNS0_10GuestPadIdE", nothing},
+    {"_ZN2nn10streamplay17GetGuestPadStatesEPNS0_13GuestPadStateINS_3hid17NpadJoyRightStateEEEiRKNS0_10GuestPadIdE", nothing},
+    {"_ZN2nn10streamplay17GetGuestPadStatesEPNS0_13GuestPadStateINS_3hid16NpadJoyLeftStateEEEiRKNS0_10GuestPadIdE", nothing},
+    {"_ZN2nn10streamplay28GetGuestSixAxisSensorHandlesEPNS0_24GuestSixAxisSensorHandleEiRKNS0_10GuestPadIdENS_4util10BitFlagSetILi32ENS_3hid12NpadStyleTagEEE", nothing},
+    {"_ZN2nn10streamplay27GetGuestSixAxisSensorStatesEPNS0_23GuestSixAxisSensorStateEiRKNS0_24GuestSixAxisSensorHandleE", nothing},
+    {"_ZN2nn10streamplay30GetGuestVibrationDeviceHandlesEPNS0_26GuestVibrationDeviceHandleEiRKNS0_10GuestPadIdENS_4util10BitFlagSetILi32ENS_3hid12NpadStyleTagEEE", nothing},
+    {"_ZN2nn10streamplay27GetGuestVibrationDeviceInfoEPNS_3hid19VibrationDeviceInfoERKNS0_26GuestVibrationDeviceHandleE", guest_rumble},
+    {"_ZN2nn10streamplay18GetGuestJcmsHandleERKNS0_10GuestPadIdERKNS_3hid8JcmsTypeE", nothing},
+    {"_ZN2nn10streamplay18GetGuestJcmsStatesEPNS0_14GuestJcmsStateEiRKNS0_15GuestJcmsHandleE", nothing},
 
     {"_ZN2nn6applet14RestartProgramENS0_13StorageHandleE", another_program}, {"_ZN2nn6applet14ExecuteProgramEhNS0_13StorageHandleE", another_program},
     {"_ZN2nn6applet28RequestToRelaunchApplicationENS0_13StorageHandleE", another_program},

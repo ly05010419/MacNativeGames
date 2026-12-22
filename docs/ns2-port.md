@@ -689,6 +689,14 @@ dependencies, all 15 update tests passed in 2.7 s; no product or test-source wor
 was not repeated after that environment-only recheck. Logs and source/executable hashes are in the external
 commit-validation.json, commit-tests.log, commit-updates-recheck.log and commit-*-build.log files.
 
+**GameShare button (2026-12-22).** Bananza ended when a player chose GameShare (reports 888, 890). The host answered
+`nn::streamplay::OpenSessionWithMatchmakeSupport` with an open session and wrote 0x40 zero bytes to its `SessionInfo`, which
+is 4 bytes: over the saved registers and the return address of the caller. That page of the console is now closed by the
+player like the others (`shared/runtime/console_pages.c`: the library's own result 0x3d1f, nothing written), which Bananza and
+Pokopia take as "not shared"; `GetConnectionState` fills both words of its struct. Checked with Bananza's own code for the
+button in `probe-memory`: the old runtime stopped at the reports' main+0x186f6b4, the new one goes on. Not yet pressed in a
+running game.
+
 ## Splatoon Raiders (0400380020056000, update v65536, SDK 21.4.4)
 
 The third game on this host, built from a `.nup` or a dump folder with `GAME_SPLR` / `GAME_NS2`

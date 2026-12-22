@@ -244,15 +244,62 @@ static void inactivity(void) {
     check("goggles may not be used", ((unsigned (*)(void))runtime_page_override("_ZN2nn2pl11BeginVrModeEv"))() == 0xd08e);
 }
 
+/* GameShare, as Donkey Kong Bananza and Pokemon Pokopia use it: the library's answers go to small structs on the game's stack,
+   with the game's saved registers right behind them. What is written is held to the size the library writes. */
+#define S(rest) answer("_ZN2nn10streamplay" rest)
+#define GUEST "RKNS0_10GuestPadIdE"
+static uint8_t around[0x200];
+static uint8_t *room(void) { memset(around, 0xa5, sizeof around); return around + 0x100; }
+/* Exactly the first `size` bytes were set to 0, and nothing around them was touched. */
+static int only(unsigned size) {
+    for (unsigned i = 0; i < sizeof around; i++) if (around[i] != (i - 0x100 < size ? 0 : 0xa5)) return 0;
+    return 1;
+}
+static void gameshare(void) {
+    unsigned (*open_session)(void *, const void *) = S("31OpenSessionWithMatchmakeSupportEPNS0_11SessionInfoERKNS0_15MatchmakeConfigE");
+    unsigned (*start)(int, int, void *, uint64_t) = S("10InitializeENS0_14StreamPlayTypeENS0_13StreamingModeEPvm"); void (*end)(void) = S("8FinalizeEv");
+    uint64_t (*memory)(int, int, int) = S("21GetRequiredMemorySizeENS0_14StreamPlayTypeENS0_13StreamingModeEi");
+    void (*connection)(void *) = S("18GetConnectionStateEPNS0_15ConnectionStateE"); void *(*changed)(void) = S("30GetConnectionStateChangedEventEv");
+    static uint8_t work[0x1000]; static const uint8_t config[0x20] = {1, 1, 1, 1, [12] = 3};
+    for (int type = 0; type < 2; type++) {   /* GameShare next to each other, and over the internet */
+        check("GameShare is ready", memory(type, 0, 1) <= sizeof work && start(type, 0, work, sizeof work) == 0);
+        check("its page is closed by the player", open_session(room(), config) == 0x3d1f);
+        check("and the game's session is left alone", only(0));
+        connection(room()); check("not connected, and no error", only(8));
+        struct event *e = made(changed()); check("which does not change", e && !e->set && changed() == changed());
+        end();
+    }
+    unsigned (*close)(void) = S("12CloseSessionEv"), (*stream)(void) = S("14StartStreamingEv"); check("no session to close or to start", close() == 0 && stream() == 0);
+    static const char *const guests[] = {"17GetGuestPadStatesEPNS0_13GuestPadStateINS_3hid16NpadFullKeyStateEEEi" GUEST, "17GetGuestPadStatesEPNS0_13GuestPadStateINS_3hid17NpadHandheldStateEEEi" GUEST,
+        "17GetGuestPadStatesEPNS0_13GuestPadStateINS_3hid16NpadJoyDualStateEEEi" GUEST, "17GetGuestPadStatesEPNS0_13GuestPadStateINS_3hid17NpadJoyRightStateEEEi" GUEST,
+        "17GetGuestPadStatesEPNS0_13GuestPadStateINS_3hid16NpadJoyLeftStateEEEi" GUEST, "27GetGuestSixAxisSensorStatesEPNS0_23GuestSixAxisSensorStateEiRKNS0_24GuestSixAxisSensorHandleE",
+        "28GetGuestSixAxisSensorHandlesEPNS0_24GuestSixAxisSensorHandleEiRKNS0_10GuestPadIdENS_4util10BitFlagSetILi32ENS_3hid12NpadStyleTagEEE",
+        "30GetGuestVibrationDeviceHandlesEPNS0_26GuestVibrationDeviceHandleEiRKNS0_10GuestPadIdENS_4util10BitFlagSetILi32ENS_3hid12NpadStyleTagEEE",
+        "18GetGuestJcmsStatesEPNS0_14GuestJcmsStateEiRKNS0_15GuestJcmsHandleE"};
+    static const uint32_t guest[4] = {1};
+    for (unsigned i = 0; i < sizeof guests / sizeof *guests; i++) {
+        char name[250]; snprintf(name, sizeof name, "_ZN2nn10streamplay%s", guests[i]);
+        check(name, ((int (*)(void *, int, const void *, unsigned))answer(name))(room(), 4, guest, 1) == 0 && only(0));
+    }
+    unsigned (*styles)(const void *) = S("19GetGuestPadStyleSetE" GUEST), (*account)(void *, unsigned) = S("13GetGuestNsaIdEPNS_7account23NetworkServiceAccountIdENS0_7GuestIdE");
+    unsigned (*name)(void *, unsigned) = S("16GetGuestNicknameEPNS_7account8NicknameENS0_7GuestIdE"); void (*rumble)(void *, const void *) = S("27GetGuestVibrationDeviceInfoEPNS_3hid19VibrationDeviceInfoERKNS0_26GuestVibrationDeviceHandleE");
+    check("a guest holds nothing", styles(guest) == 0);
+    check("has no account", account(room(), 1) == 0 && only(8)); check("no name", name(room(), 1) == 0 && only(1)); rumble(room(), guest); check("and does not rumble", only(8));
+    void (*set)(unsigned) = S("29SetSupportedGuestNpadStyleSetENS_4util10BitFlagSetILi32ENS_3hid12NpadStyleTagEEE"), (*hold)(unsigned) = S("23SetGuestNpadJoyHoldTypeENS_3hid15NpadJoyHoldTypeE");
+    unsigned (*supported)(void) = S("29GetSupportedGuestNpadStyleSetEv"), (*held)(void) = S("23GetGuestNpadJoyHoldTypeEv");
+    set(0x1f); hold(1); check("how guests may play is kept", supported() == 0x1f && held() == 1);
+}
+
 int main(int count, char **names) {
     char *log = NULL; size_t size = 0; FILE *was = stderr; stderr = open_memstream(&log, &size);
     for (int i = 1; i < count; i++) if (!runtime_override(names[i])) { wrong++; printf("unanswered: %s\n", names[i]); }
     if (wrong) return 3;
-    look_up(); storages(); open_a_page(ERROR_PAGE, 0, 0, 1); open_a_page(WEB_PAGE, 0, 1, 1); errors(); two_pages(); requests(); channels(); inactivity(); endings();
+    look_up(); storages(); open_a_page(ERROR_PAGE, 0, 0, 1); open_a_page(WEB_PAGE, 0, 1, 1); errors(); two_pages(); requests(); channels(); inactivity(); gameshare(); endings();
     a_thousand_pages();
     fflush(stderr); int lines = 0; for (const char *p = log; (p = strstr(p, "[pages] ")); p++) lines++;
     check("the log says which page", strstr(log, "web page") != NULL && strstr(log, "closed by the player") != NULL);
     check("and which error", strstr(log, "(0xe, error 2168-0002)") && strstr(log, "(0xe, error 2002-0001)") && strstr(log, "(0xe, error 2169-0003)"));
+    check("GameShare is one of them", strstr(log, "the console's GameShare page (0x24)") != NULL);
     check("in the game's own words", strstr(log, "(0xe, the game's error 7: \"The data cannot be read.\")") != NULL);
     const char *cut = strstr(log, "the game's error 8: \""), *end = cut ? strstr(cut, "\")") : NULL;
     check("a page after it is told without it", strstr(log, "web page (0x13)") && !strstr(log, "web page (0x13,"));

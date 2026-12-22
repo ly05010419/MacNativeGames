@@ -5,6 +5,9 @@ game here opens (nn::oe is answered function by function), so a page the runtime
 Mario Kart 8 Deluxe at its shop page (players' reports 460 and 1178), and ten of the twelve games whose files were looked at
 had such a page or console setting left. shared/runtime/console_pages.c now answers nn::applet itself, after everything else.
 
+GameShare is one more of these pages, opened by nn::streamplay in the Switch 2 games. The answer used to write 0x40 bytes to a
+struct of 4 on the game's stack, over its return address: Donkey Kong Bananza ended at the button (reports 888 and 890).
+
 Each game's real runtime_override() is built with that game's switches and tests/console_pages.c opens pages through its
 answers, in the order the library does. macOS on Apple silicon with clang; skipped elsewhere."""
 from concurrent.futures import ThreadPoolExecutor
