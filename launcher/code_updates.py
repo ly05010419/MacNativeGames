@@ -238,9 +238,8 @@ def check(support, conf, carried, now=None):
     """Ask for the newest code and keep what is said of it for the window. Returns [(address, statement)], the newest first."""
     answers = ask(conf)
     said = answers[0][1]
-    fits = conf['carried'] in said['carried']
-    keep(support, conf, checked_at=time.time() if now is None else now, carried=number(carried), needs_launcher=not fits,
-         code=_news(said) if fits else None)
+    keep(support, conf, checked_at=time.time() if now is None else now, carried=number(carried),
+         code=_news(said) if conf['carried'] in said['carried'] else None)
     return answers
 
 
@@ -490,6 +489,6 @@ def take(support, conf, carried, unpack, package, say):
                 raise CodeError(_text(f'{package.name} is damaged: download it again.', f'{package.name} 坏了：请重新下载。'))
             done = make(support, conf, said, own, package, own['offset'], Path(carried), unpack, say)
     if said['number'] >= (state(support, conf).get('code') or {}).get('number', 0):   # else newer code is known already
-        keep(support, conf, carried=number(carried), needs_launcher=False, code=_news(said))
+        keep(support, conf, carried=number(carried), code=_news(said))
     say('ready', commit=said['commit'], number=said['number'])
     return done, True

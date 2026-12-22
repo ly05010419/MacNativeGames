@@ -345,7 +345,7 @@ class WithoutTheNewest(LauncherCase):
     def test_code_for_newer_launchers_only(self):
         self.publish(2, self.two, carried={'1.4.0': (self.carried, 'b' * 64)})
         self.kept('needs a newer MNG Launcher')
-        self.assertEqual((self.state()['needs_launcher'], self.state()['code']), (True, None))
+        self.assertIsNone(self.state()['code'])
         self.assertEqual(self.newest()['number'], 1)
 
     def test_a_format_of_the_future(self):
@@ -519,7 +519,7 @@ class News(LauncherCase):
         self.assertEqual(json.loads(out), {'code': 2, 'here': 1})   # one line, nothing else
         self.assertEqual(json.loads((self.sources / 'update-check.json').read_text())['launcher']['version'], '1.4.0')
         state = self.state()
-        self.assertEqual((state['for'], state['carried'], state['needs_launcher']), (self.digest, 1, False))
+        self.assertEqual((state['for'], state['carried']), (self.digest, 1))
         self.assertEqual(state['code'], {key: said[key] for key in ('commit', 'number', 'time', 'games', 'notes')})
         # GitHub answers its release list only so often; the statement is a file and is asked for every time
         self.assertEqual(self.server.hits, {'/releases': 1, '/code/code.zip': 2})
