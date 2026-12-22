@@ -264,41 +264,8 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- if(!inHeap&&!inAlias)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -529,13 +496,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -675,41 +636,8 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- if(!inHeap&&!inAlias)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -915,13 +843,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -1054,42 +976,8 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- int runtime_module_data(uint64_t a,uint64_t n);   /* a static stack in a module's data or bss (Paper Mario: The Thousand-Year Door) */
- if(!inHeap&&!inAlias&&!runtime_module_data(src,size))return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -1282,9 +1170,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
  case 0x2c:case 0x2d:{uint64_t a=r[0],n=r[1];r[0]=alias_map(num==0x2d,a,n);
   if(getenv("TOTK_MEM_LOG"))fprintf(stderr,"[totk-mem] %sMapPhysicalMemory %#llx+%#llx -> %#llx alias=%#llx remaining=%#llx\n",num==0x2d?"Un":"",(unsigned long long)a,(unsigned long long)n,(unsigned long long)r[0],(unsigned long long)alias_bytes,(unsigned long long)(APP_POOL-runtime_image_bytes()-heap_size-alias_bytes));
   if(r[0])fprintf(stderr,"[totk] %sMapPhysicalMemory %#llx+%#llx failed %#llx (alias %#llx used, heap %#llx)\n",num==0x2d?"Un":"",(unsigned long long)a,(unsigned long long)n,(unsigned long long)r[0],(unsigned long long)alias_bytes,(unsigned long long)heap_size);return r[0];}
- case 0x04:case 0x05:{uint64_t dst=r[0],src=r[1],size=r[2];r[0]=stack_move(num==5,dst,src,size);
-  if(r[0]){static unsigned said;if(said++<8)fprintf(stderr,"[totk] %sMapMemory %#llx <- %#llx+%#llx refused (%#llx)\n",num==5?"Un":"",(unsigned long long)dst,(unsigned long long)src,(unsigned long long)size,(unsigned long long)r[0]);}
-  return r[0];}
+ case 0x04:case 0x05:r[0]=stack_move(num==5,r[0],r[1],r[2]);return r[0];
  case 0x06: {
   uint64_t addr=r[2],base=addr&~0xfffULL,size=0x1000;unsigned state=0,perm=0,attr=0;
   uintptr_t top=(uintptr_t)pthread_get_stackaddr_np(pthread_self());size_t stack=pthread_get_stacksize_np(pthread_self());
@@ -1302,13 +1188,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -1439,41 +1319,8 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- if(!inHeap&&!inAlias)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -1658,13 +1505,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -1797,45 +1638,8 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;unsigned source_state;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- /* 游戏的静态线程栈位于模块 BSS；Horizon 的 CodeData 同样允许栈别名映射。 */
- uint64_t module_base=0,module_size=0;unsigned module_state=0,module_perm=0,module_attr=0;
- int inModule=runtime_module_query(src,&module_base,&module_size,&module_state,&module_perm,&module_attr)&&
-  module_state==4&&module_perm==3&&!module_attr&&size<=module_size&&src-module_base<=module_size-size;
- if(!inHeap&&!inAlias&&!inModule)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size,inModule?4u:5u};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -2059,13 +1863,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=m->source_state;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5||state==4){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -2216,41 +2014,8 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- if(!inHeap&&!inAlias)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -2481,13 +2246,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -2645,46 +2404,8 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- uint64_t mbase=0,msize=0;unsigned mstate=0,mperm=0,mattr=0;
- int inModule=!inHeap&&!inAlias&&runtime_module_query(src,&mbase,&msize,&mstate,&mperm,&mattr)&&mperm==3&&src+size<=mbase+msize;
- if(!inHeap&&!inAlias&&!inModule){
-  void runtime_describe_address(uint64_t a,char *out,size_t n);char where[96];runtime_describe_address(src,where,sizeof where);
-  fprintf(stderr,"[totk] stack %s refused: dst=%#llx src=%#llx (%s) size=%#llx (source outside heap, alias region and writable module data)\n",unmap?"unmap":"map",(unsigned long long)dst,(unsigned long long)src,where,(unsigned long long)size);
-  return 0xdc01;}
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -2888,13 +2609,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -3043,46 +2758,8 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- uint64_t mbase=0,msize=0;unsigned mstate=0,mperm=0,mattr=0;
- int inModule=!inHeap&&!inAlias&&runtime_module_query(src,&mbase,&msize,&mstate,&mperm,&mattr)&&mperm==3&&src+size<=mbase+msize;
- if(!inHeap&&!inAlias&&!inModule){
-  void runtime_describe_address(uint64_t a,char *out,size_t n);char where[96];runtime_describe_address(src,where,sizeof where);
-  fprintf(stderr,"[totk] stack %s refused: dst=%#llx src=%#llx (%s) size=%#llx (source outside heap, alias region and writable module data)\n",unmap?"unmap":"map",(unsigned long long)dst,(unsigned long long)src,where,(unsigned long long)size);
-  return 0xdc01;}
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -3306,13 +2983,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -3471,46 +3142,8 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;
  fprintf(stderr,"[psv] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- uint64_t mbase=0,msize=0;unsigned mstate=0,mperm=0,mattr=0;
- int inModule=!inHeap&&!inAlias&&runtime_module_query(src,&mbase,&msize,&mstate,&mperm,&mattr)&&mperm==3&&src+size<=mbase+msize;
- if(!inHeap&&!inAlias&&!inModule){
-  void runtime_describe_address(uint64_t a,char *out,size_t n);char where[96];runtime_describe_address(src,where,sizeof where);
-  fprintf(stderr,"[psv] stack %s refused: dst=%#llx src=%#llx (%s) size=%#llx (source outside heap, alias region and writable module data)\n",unmap?"unmap":"map",(unsigned long long)dst,(unsigned long long)src,where,(unsigned long long)size);
-  return 0xdc01;}
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -3733,13 +3366,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -3921,51 +3548,19 @@ static void memory_init(void) {
  if(!vamm_space)runtime_fail(TARGET_OS_IPHONE?"reserve the 34 GiB VAMM region (needs the extended virtual addressing entitlement)":"reserve the 64 GiB VAMM region at 0x10000000000");
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx) vamm %#llx+%#llx\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP,(unsigned long long)VAMM_SPACE_AT,VAMM_SIZE);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- /* PLA: thread stacks live in the VAMM region (the 32 GiB carveout the game commits with AllocateMemoryPages),
-    and nn::os's CreateAliasStackUnsafe maps them into the alias region with MapMemory — a source the TotK-era
-    check never saw. Same semantics as an alias source: pages must be committed; mapping moves them to dst
-    (source goes PROT_NONE, the bitmap marks them uncommitted) and unmapping restores them. */
- uint64_t vammStart=VAMM_SPACE_AT;
- int inVamm=src>=vammStart&&size<=VAMM_SIZE&&src-vammStart<=VAMM_SIZE-size;
- if(!inHeap&&!inAlias&&!inVamm)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
- if(inVamm){unsigned first=(unsigned)((src-vammStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!vamm_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  if(inVamm){unsigned first=(unsigned)((src-vammStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!vamm_pages[first+i]){vamm_pages[first+i]=1;vamm_bytes+=4096;}}
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  /* keep the VAMM source committed (RW): the game reuses moved-from stack pages through its own allocator
-     without a fresh MapPhysicalMemory, and a PROT_NONE source page faults that reuse. */
-  if(shi>slo&&!inVamm&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
+/* PLA: thread stacks live in the VAMM region (the 32 GiB carveout the game commits with AllocateMemoryPages). Its pages must
+   be committed, and stay accessible while the stack is mapped elsewhere: the game reuses moved-from stack pages through its
+   own allocator without a fresh MapPhysicalMemory. With memory_lock held. */
+static int vamm_holds(uint64_t src,uint64_t size){
+ uint64_t start=VAMM_SPACE_AT;
+ if(src<start||size>VAMM_SIZE||src-start>VAMM_SIZE-size)return 0;
+ for(uint64_t p=(src-start)/4096,end=p+size/4096;p<end;p++)if(!vamm_pages[p])return 0;
+ return 1;
 }
+#define STACK_SOURCE_GAME(address,size) vamm_holds(address,size)
+#define STACK_SOURCE_GAME_STAYS 1
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -4240,13 +3835,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -4471,46 +4060,9 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- /* Super Smash Bros. Ultimate gives some threads a static stack in main's .bss (the audio thread: main+0x6dd6000,
-    0x20000 bytes), which Horizon maps like any other. Only whole 16 KiB pages inside the stack are protected while it
-    is moved (slo..shi below), so the module's neighbouring data stays accessible. */
- uint64_t mbase=0,msize=0;unsigned mstate=0,mperm=0,mattr=0;
- int inModule=!inHeap&&!inAlias&&runtime_module_query(src,&mbase,&msize,&mstate,&mperm,&mattr)&&mperm==3&&src+size<=mbase+msize;
- if(!inHeap&&!inAlias&&!inModule)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
+#define STACK_SOURCE_LOADED(address,base,size,state,perm,attr) runtime_ro_query(address,base,size,state,perm)   /* ro_host.c */
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -4776,13 +4328,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   { static int ql=-1;if(ql<0)ql=getenv("TOTK_QUERY_LOG")!=NULL;   /* diagnostics: every QueryMemory answer, with the module offset of the address */
     void runtime_describe_address(uint64_t a,char *out,size_t n);   /* loader.c */
@@ -4982,46 +4528,9 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- /* Super Smash Bros. Ultimate gives some threads a static stack in main's .bss (the audio thread: main+0x6dd6000,
-    0x20000 bytes), which Horizon maps like any other. Only whole 16 KiB pages inside the stack are protected while it
-    is moved (slo..shi below), so the module's neighbouring data stays accessible. */
- uint64_t mbase=0,msize=0;unsigned mstate=0,mperm=0,mattr=0;
- int inModule=!inHeap&&!inAlias&&runtime_module_query(src,&mbase,&msize,&mstate,&mperm,&mattr)&&mperm==3&&src+size<=mbase+msize;
- if(!inHeap&&!inAlias&&!inModule)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
+#define STACK_SOURCE_LOADED(address,base,size,state,perm,attr) runtime_ro_query(address,base,size,state,perm)   /* ro_host.c */
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -5247,13 +4756,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   { static int ql=-1;if(ql<0)ql=getenv("TOTK_QUERY_LOG")!=NULL;   /* diagnostics: every QueryMemory answer, with the module offset of the address */
     void runtime_describe_address(uint64_t a,char *out,size_t n);   /* loader.c */
@@ -5485,56 +4988,12 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_EOW) || defined(GAME_XCX)
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-#elif defined(GAME_DREAD)
-typedef struct{uint64_t dst,src,size;unsigned src_state;} StackMap;   /* src_state: 5 Normal (heap, alias) or 4 CodeData (module data) */static StackMap stack_maps[4096];static unsigned nstack_maps;
-#else
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-#else
-#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-#else
-typedef struct{uint64_t dst,src,size;unsigned src_state;} StackMap;   /* src_state: 5 Normal (heap, alias) or 4 CodeData (module data) */static StackMap stack_maps[4096];static unsigned nstack_maps;
+#if defined(GAME_JAMBOREE)
+#define STACK_SOURCE_LOADED runtime_ro_query   /* ro_host.c */
 #endif
-#endif
-#endif
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 #if defined(GAME_BY3)
- if(!inHeap&&!inAlias)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -5736,13 +5195,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -5761,28 +5214,6 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
  }
 }
 #elif defined(GAME_ALC)
- if(!inHeap&&!inAlias)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -5984,13 +5415,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -6009,30 +5434,6 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
  }
 }
 #elif defined(GAME_DREAD)
- /* A module's data or .bss is a valid source too (CodeData; Metroid Dread keeps thread stacks in main's .bss). */
- int inModule=!inHeap&&!inAlias&&runtime_module_data_rw(src,size);
- if(!inHeap&&!inAlias&&!inModule)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size,inModule?4u:5u};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -6218,8 +5619,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
  case 0x2c:case 0x2d:{uint64_t a=r[0],n=r[1];r[0]=alias_map(num==0x2d,a,n);
   if(getenv("TOTK_MEM_LOG"))fprintf(stderr,"[totk-mem] %sMapPhysicalMemory %#llx+%#llx -> %#llx alias=%#llx remaining=%#llx\n",num==0x2d?"Un":"",(unsigned long long)a,(unsigned long long)n,(unsigned long long)r[0],(unsigned long long)alias_bytes,(unsigned long long)(APP_POOL-runtime_image_bytes()-heap_size-alias_bytes));
   if(r[0])fprintf(stderr,"[totk] %sMapPhysicalMemory %#llx+%#llx failed %#llx (alias %#llx used, heap %#llx)\n",num==0x2d?"Un":"",(unsigned long long)a,(unsigned long long)n,(unsigned long long)r[0],(unsigned long long)alias_bytes,(unsigned long long)heap_size);return r[0];}
- case 0x04:case 0x05:{uint64_t dst=r[0],src=r[1],n=r[2];r[0]=stack_move(num==5,dst,src,n);
-  if(getenv("TOTK_MEM_LOG"))fprintf(stderr,"[totk-mem] %sMapMemory %#llx <- %#llx +%#llx -> %#llx\n",num==5?"Un":"",(unsigned long long)dst,(unsigned long long)src,(unsigned long long)n,(unsigned long long)r[0]);return r[0];}
+ case 0x04:case 0x05:r[0]=stack_move(num==5,r[0],r[1],r[2]);return r[0];
  case 0x06: {
   uint64_t addr=r[2],base=addr&~0xfffULL,size=0x1000;unsigned state=0,perm=0,attr=0;
   uintptr_t top=(uintptr_t)pthread_get_stackaddr_np(pthread_self());size_t stack=pthread_get_stacksize_np(pthread_self());
@@ -6236,13 +5636,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=m->src_state;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==m->src_state){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -6261,28 +5655,6 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
  }
 }
 #elif defined(GAME_EOW)
- if(!inHeap&&!inAlias)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -6484,13 +5856,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -6509,33 +5875,6 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
  }
 }
 #elif defined(GAME_XCX)
- uint64_t mb=0,ms=0;unsigned state=0,perm=0,attr=0;
- /* Static SDK/game stacks may live in CodeMutable data. Accept only a whole
-    unlocked RW range owned by one of our verified modules, never host data,
-    executable text or RELRO. The normal move/protect/copyback path follows. */
- int inModule=runtime_module_query(src,&mb,&ms,&state,&perm,&attr)&&state==4&&perm==3&&!attr&&src>=mb&&src-mb<=ms&&size<=ms-(src-mb);
- if(!inHeap&&!inAlias&&!inModule)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -6733,13 +6072,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -6759,28 +6092,6 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
 }
 #else
 #if defined(GAME_ACNH)
- if(!inHeap&&!inAlias)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -7051,13 +6362,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -7077,28 +6382,6 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
 }
 #include "mem_scan.h"   /* Mac diagnostics: mscan commands (memory scan, write watch), as in TotK and OoT */
 #elif defined(GAME_KIRBY)
- if(!inHeap&&!inAlias)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -7324,13 +6607,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -7350,28 +6627,6 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
 }
 #else
 #if defined(GAME_ODYSSEY)
- if(!inHeap&&!inAlias)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -7605,13 +6860,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -7630,28 +6879,6 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
  }
 }
 #elif defined(GAME_MK8DX)
- if(!inHeap&&!inAlias)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -7900,13 +7127,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -7926,31 +7147,6 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
 }
 #else
 #if defined(GAME_P5R)
- /* A module's data or .bss is a valid source too (CodeData): Red Dead Redemption keeps thread stacks in main's .bss, as
-    Metroid Dread does (games/dread's rule). */
- int inModule=!inHeap&&!inAlias&&runtime_module_data_rw(src,size);
- if(!inHeap&&!inAlias&&!inModule)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size,inModule?4u:5u};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -8195,13 +7391,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=m->src_state;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==m->src_state){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -8220,31 +7410,6 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
  }
 }
 #elif defined(GAME_W3)
- /* A module's data or .bss is a valid source too (CodeData): Red Dead Redemption keeps thread stacks in main's .bss, as
-    Metroid Dread does (games/dread's rule). */
- int inModule=!inHeap&&!inAlias&&runtime_module_data_rw(src,size);
- if(!inHeap&&!inAlias&&!inModule)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size,inModule?4u:5u};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -8493,13 +7658,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=m->src_state;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==m->src_state){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }
@@ -8518,31 +7677,6 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
  }
 }
 #else
- /* A module's data or .bss is a valid source too (CodeData): Red Dead Redemption keeps thread stacks in main's .bss, as
-    Metroid Dread does (games/dread's rule; games/rdr's copy). */
- int inModule=!inHeap&&!inAlias&&runtime_module_data_rw(src,size);
- if(!inHeap&&!inAlias&&!inModule)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size,inModule?4u:5u};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -8813,13 +7947,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=m->src_state;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==m->src_state){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }

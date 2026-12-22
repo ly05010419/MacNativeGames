@@ -266,33 +266,6 @@ static unsigned module_page_permission(unsigned i,uint64_t off){
 #endif
 #endif
  return module_permissions[i]?module_permissions[i][(off-m->data_off)/4096]:3;
-#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
-#else
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
-#else
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
-#else
-#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
-}
-/* A range wholly inside one module's data or .bss whose 4 KiB pages are all read-write and not locked (memory state
-   CodeData, which svcMapMemory accepts as a stack source; games/dread's). */
-int runtime_module_data_rw(uint64_t address,uint64_t size){
- for(unsigned i=0;i<NM;i++){
-  Module *m=&modules[i];uint64_t start=(uintptr_t)m->base;
-  if(address<start||address-start<m->data_off||size>m->key_off||address-start>m->key_off-size)continue;
-  uint64_t off=address-start;int ok=1;
-  pthread_mutex_lock(&module_permission_lock);
-  for(uint64_t p=off&~4095ULL;p<off+size;p+=4096)if(module_page_permission(i,p)!=3)ok=0;
-  pthread_mutex_unlock(&module_permission_lock);return ok;
- }
- return 0;
-#endif
-#endif
-#endif
-#endif
-#endif
 }
 uint64_t runtime_module_permission(uint64_t address,uint64_t size,unsigned permission){
  if(address&4095)return 0xcc01;
@@ -353,25 +326,6 @@ uint64_t runtime_module_lock_permission(uint64_t address,uint64_t size,unsigned 
  return 0xd401;
 #endif
 }
-#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
-#else
-#if defined(GAME_DREAD)
-int runtime_module_data_rw(uint64_t address,uint64_t size){
- for(unsigned i=0;i<NM;i++){
-  Module *m=&modules[i];uint64_t start=(uintptr_t)m->base;
-  if(address<start||address-start<m->data_off||size>m->key_off||address-start>m->key_off-size)continue;
-  uint64_t off=address-start;int ok=1;
-  pthread_mutex_lock(&module_permission_lock);
-  for(uint64_t p=off&~4095ULL;p<off+size;p+=4096)if(module_page_permission(i,p)!=3)ok=0;
-  pthread_mutex_unlock(&module_permission_lock);return ok;
- }
- return 0;
-}
-#endif
-#endif
-#endif
 int runtime_module_query(uint64_t address,uint64_t *base,uint64_t *size,unsigned *state,unsigned *permission,unsigned *attribute){
  for(unsigned i=0;i<NM;i++){
   Module *m=&modules[i];uint64_t start=(uintptr_t)m->base;
@@ -1686,8 +1640,6 @@ uintptr_t runtime_frame_controller_return_pc(void) {
  return (uintptr_t)modules[0].base + GAME_ADDR(0x8f6cbc);
 #endif
 }
-/* A range inside one module's writable data (data and bss, up to the key page): games keep some thread stacks there. */
-int runtime_module_data(uint64_t a,uint64_t n){for(unsigned i=0;i<NM;i++){uint64_t lo=(uintptr_t)modules[i].base+modules[i].data_off,hi=(uintptr_t)modules[i].base+modules[i].key_off;if(a>=lo&&n<=hi-lo&&a-lo<=hi-lo-n)return 1;}return 0;}
 uint64_t runtime_image_bytes(void) { uint64_t total=0;for(unsigned i=0;i<NM;i++)total+=modules[i].key_off;return page_up(total); }
 static void loader_ready(void) { fprintf(stderr,"[totk] rtld callback: modules linked\n"); }
 static void module_inits(void) {

@@ -4,6 +4,7 @@
 #include <string.h>
 #include <mach/mach.h>
 #include "mach_vm_compat.h"
+#include "exit_reason.h"
 static void call(unsigned n,uint64_t *r){runtime_svc(n,r,"memory-probe",0);}
 static void check(int ok,const char *s){if(!ok)runtime_fail(s);}
 static unsigned host_permission(uint64_t address){
@@ -13,14 +14,34 @@ static unsigned host_permission(uint64_t address){
  if(object)mach_port_deallocate(mach_task_self(),object);
  return (unsigned)info.protection;
 }
+/* A thread as the game makes one, through its own nn::os, on a stack in the program's writable data: where a stack declared
+   as a static array lies (Echoes of Wisdom's amiibo reader). nn::init::Start calls this as soon as nn::os is ready. */
+enum{THREAD_STACK=0x4000};
+static uint8_t *thread_stack;static uint64_t thread_region[2];static uintptr_t thread_at;
+static void on_thread(void *argument){
+ uint8_t own[0x1800];memset(own,(int)(uintptr_t)argument,256);   /* deep enough that what ends the thread does not reach it */
+ __asm__ volatile(""::"r"(own):"memory");thread_at=(uintptr_t)own;
+}
+static void thread_probe(void){
+ static _Alignas(16) uint8_t thread[0x1000];
+ uint32_t (*create)(void *,void (*)(void *),void *,void *,uint64_t,int)=runtime_symbol("_ZN2nn2os12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi");
+ void (*start)(void *)=runtime_symbol("_ZN2nn2os11StartThreadEPNS0_10ThreadTypeE"),(*wait)(void *)=runtime_symbol("_ZN2nn2os10WaitThreadEPNS0_10ThreadTypeE");
+ void (*destroy)(void *)=runtime_symbol("_ZN2nn2os13DestroyThreadEPNS0_10ThreadTypeE");
+ check(create&&start&&wait&&destroy,"thread SDK exports");
+ memset(thread_stack,0,THREAD_STACK);
+ check(!create(thread,on_thread,(void *)0xa7,thread_stack,THREAD_STACK,16),"nn::os::CreateThread with a stack in the program's data");
+ start(thread);wait(thread);destroy(thread);
+ uint8_t mark[256];memset(mark,0xa7,sizeof mark);const uint8_t *left=memmem(thread_stack,THREAD_STACK,mark,sizeof mark);
+ check(thread_at>=thread_region[0]&&thread_at-thread_region[0]<thread_region[1],"the thread runs in the stack region");
+ check(left&&((uintptr_t)left&4095)==(thread_at&4095),"the thread's stack goes back to the program's data");
+ puts("{\"status\":\"pass\",\"scope\":\"RELRO host and logical permissions, permanent permission locks and invalid requests; 8/32 KiB writable-module and 64 KiB heap stack move/copyback, text/RELRO rejection, alias neighbor preservation and zero-fill remap, logical states, duplicate map/unmap rejection; host protection remains 16 KiB granular; nn::os makes a thread on a stack in the program's data\"}");
+ fflush(stdout);mng__exit(0,"exit-probe","probe-memory passed");
+}
 void runtime_memory_probe(void){
- runtime_thread_init();svc_thread_main_init();
+ runtime_thread_init();const uint32_t main_thread=svc_thread_main_init();
  uint64_t module=(uintptr_t)runtime_module_base("main"),mb=0,ms=0;unsigned state=0,perm=0,attr=0;
  for(unsigned i=0;i<8;i++){check(runtime_module_query(module,&mb,&ms,&state,&perm,&attr),"probe module query");if(state==4)break;module=mb+ms;}
  check(state==4&&ms>=0x14000,"probe module writable data");
-#if defined(GAME_UNICORN)
- uint64_t module_stack=(mb+ms-0x20000)&~0x3fffULL;
-#endif
  uint64_t relro=(mb+0x3fff)&~0x3fffULL;relro+=0x4000;
  check(!runtime_module_permission(relro+4096,0x9000,1),"probe RELRO permission");
  check(host_permission(relro)&VM_PROT_WRITE,"RELRO leading edge preserves neighbor");
@@ -37,12 +58,7 @@ void runtime_memory_probe(void){
  check(runtime_module_permission(relro+4096,4096,3)==0xd401,"RELRO locked reprotection rejected");
  check(runtime_module_query(relro+4096,&mb,&ms,&state,&perm,&attr)&&perm==1&&attr==16&&ms==4096,"RELRO locked query");
  uint64_t r[31]={0};r[1]=14;call(0x29,r);uint64_t dst=r[1]+0x13000;
-#if defined(GAME_UNICORN)
-#else
-#if defined(GAME_PSV)
-#else
-#if defined(GAME_XCX)
- /* XCX supplies an 8 KiB static thread stack in writable module data.
+ /* A game may keep a thread's stack in its own writable data (Xenoblade X: 8 KiB; Unicorn Overlord: a worker's in main's bss).
     Read-only/locked data and executable pages must remain ineligible. */
  uint64_t data=relro+0xc000;
  check(runtime_module_query(data,&mb,&ms,&state,&perm,&attr)&&state==4&&perm==3&&!attr&&data-mb<=ms&&0x8000<=ms-(data-mb),"probe module stack source");
@@ -51,6 +67,8 @@ void runtime_memory_probe(void){
   uint64_t n=pass?0x8000:0x2000;memset((void *)(uintptr_t)data,0x62,n);
   r[0]=dst;r[1]=data;r[2]=n;call(4,r);check(!r[0],"map writable module stack");
   for(uint64_t i=0;i<n;i++)check(((uint8_t *)(uintptr_t)dst)[i]==0x62,"module stack copy");
+  struct{uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} lent;r[0]=(uintptr_t)&lent;r[2]=data;call(6,r);
+  check(lent.base==data&&lent.size==n&&lent.state==4&&lent.perm==0&&lent.attr==4,"module stack source accounting");
   memset((void *)(uintptr_t)dst,0x47,n);
   r[0]=dst;r[1]=data;r[2]=n;call(5,r);check(!r[0],"unmap writable module stack");
   for(uint64_t i=0;i<n;i++)check(((uint8_t *)(uintptr_t)data)[i]==0x47,"module stack copyback");
@@ -58,22 +76,7 @@ void runtime_memory_probe(void){
  memcpy((void *)(uintptr_t)data,saved,sizeof saved);
  r[0]=dst;r[1]=relro+4096;r[2]=4096;call(4,r);check(r[0]!=0,"reject locked read-only module stack");
  r[0]=dst;r[1]=(uintptr_t)runtime_module_base("main");r[2]=4096;call(4,r);check(r[0]!=0,"reject executable module stack");
-#endif
-#endif
-#endif
  r[1]=0x200000;call(1,r);check(!r[0],"probe heap");uint8_t *src=(void *)(uintptr_t)(r[1]+0x13000);
-#if defined(GAME_UNICORN)
- /* 圣兽之王把工作线程栈放在 main 的 BSS，SDK 对它调用 MapMemory。 */
- memset((void *)(uintptr_t)module_stack,0x37,0x10000);
- r[0]=dst;r[1]=module_stack;r[2]=0x10000;call(4,r);check(!r[0],"map module-backed stack");
- for(unsigned i=0;i<0x10000;i++)check(((unsigned char *)(uintptr_t)dst)[i]==0x37,"module stack mapped bytes");
- struct{uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} module_info;
- r[0]=(uintptr_t)&module_info;r[2]=module_stack;call(6,r);
- check(module_info.state==4&&module_info.perm==0&&module_info.attr==4,"module stack source state");
- memset((void *)(uintptr_t)dst,0x5a,0x10000);
- r[0]=dst;r[1]=module_stack;r[2]=0x10000;call(5,r);check(!r[0],"unmap module-backed stack");
- for(unsigned i=0;i<0x10000;i++)check(((unsigned char *)(uintptr_t)module_stack)[i]==0x5a,"module stack copy back");
-#endif
  {
   unsigned char object[0x100]={0};
   uint32_t (*create)(void *,void *,uint64_t,unsigned)=runtime_symbol("_ZN2nn2os20CreateTransferMemoryEPNS0_18TransferMemoryTypeEPvmNS0_16MemoryPermissionE");
@@ -115,6 +118,9 @@ void runtime_memory_probe(void){
     then show a smaller allocation can still succeed at the rejected address. */
  r[1]=6;call(0x29,r);uint64_t pool=r[1];r[1]=7;call(0x29,r);uint64_t used=r[1];
  check(pool>used,"memory probe requires free application pool");
+ /* The pool of a Switch 2 game is larger than its alias region: the heap takes what one mapping there could not ask for. */
+ r[1]=3;call(0x29,r);uint64_t room=r[1]-0x2000000;
+ if(pool-used>=room){r[1]=(pool-used-room/2)&~0x1fffffULL;call(1,r);check(!r[0],"probe larger heap");r[1]=7;call(0x29,r);used=r[1];}
  uint64_t rejected=alias+0x1000000,too_large=((pool-used)&~4095ULL)+4096;
  r[0]=rejected;r[1]=too_large;call(0x2c,r);check(r[0]==0x10801,"physical memory exhaustion must return LimitReached");
  r[1]=7;call(0x29,r);check(r[1]==used,"failed physical map changed accounting");
@@ -125,19 +131,12 @@ void runtime_memory_probe(void){
  r[1]=7;call(0x29,r);check(r[1]==used,"recovered physical map accounting");
  r[0]=alias+4096;r[1]=4096;call(0x2d,r);check(!r[0],"alias free tail");
  r[0]=alias;r[1]=8192;call(0x2d,r);check(!r[0],"alias complete unmap covering free hole");
-#if defined(GAME_UNICORN)
- puts("{\"status\":\"pass\",\"scope\":\"RELRO host and logical permissions, permanent permission locks and invalid requests; 64 KiB stack move/copyback, alias neighbor preservation and zero-fill remap, logical states, duplicate map/unmap rejection; host protection remains 16 KiB granular\"}");
-#else
-#if defined(GAME_PSV)
- puts("{\"status\":\"pass\",\"scope\":\"RELRO host and logical permissions, permanent permission locks and invalid requests; 64 KiB stack move/copyback, alias neighbor preservation and zero-fill remap, logical states, duplicate map/unmap rejection; host protection remains 16 KiB granular\"}");
-#else
-#if defined(GAME_XCX)
- puts("{\"status\":\"pass\",\"scope\":\"RELRO host and logical permissions, permanent permission locks and invalid requests; 8/32 KiB writable-module and 64 KiB heap stack move/copyback, text/RELRO rejection, alias neighbor preservation and zero-fill remap, logical states, duplicate map/unmap rejection; host protection remains 16 KiB granular\"}");
-#else
- puts("{\"status\":\"pass\",\"scope\":\"RELRO host and logical permissions, permanent permission locks and invalid requests; 64 KiB stack move/copyback, alias neighbor preservation and zero-fill remap, logical states, duplicate map/unmap rejection; host protection remains 16 KiB granular\"}");
-#endif
-#endif
-#endif
+ r[1]=14;call(0x29,r);thread_region[0]=r[1];r[1]=15;call(0x29,r);thread_region[1]=r[1];thread_stack=(uint8_t *)(uintptr_t)data+4096;
+ void (*start5)(uint64_t,uint64_t,void (*)(void),void (*)(void),void (*)(void))=runtime_symbol("_ZN2nn4init5StartEmmPFvvES2_S2_");
+ void (*start4)(uint64_t,uint64_t,void (*)(void),void (*)(void))=runtime_symbol("_ZN2nn4init5StartEmmPFvvES2_");
+ check(start5||start4,"SDK start export");
+ if(start5)start5(main_thread,0,thread_probe,thread_probe,thread_probe);else start4(main_thread,0,thread_probe,thread_probe);
+ runtime_fail("SDK Start came back");
 }
 #if defined(GAME_UNICORN)
 #else
