@@ -441,10 +441,39 @@ static void handle_source(uint64_t h,const Entry *e,int *fd,uint64_t *base,uint6
  pthread_mutex_lock(&lock);uint32_t ov=handle_ovl[h-0x100000000ULL];int ofd=handle_fd[h-0x100000000ULL];pthread_mutex_unlock(&lock);
  if(ov){*fd=ofd;*base=0;*size=overlays[ov-1].size;}else{*fd=image_fd;*base=e->offset;*size=e->size;}
 }
+#ifdef GAME_TOTK2
+#include <TargetConditionals.h>
+#endif
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+extern int tk2_movie_active(void);
+/* Space out competing asset jobs during playback. Never delay the video or audio streams. */
+static void movie_read_slot(Entry e) {
+    if (!tk2_movie_active()) return;
+    const char *name = entry_name(e);
+    if (!name || strstr(name, "Movie/") || strstr(name, ".webm") ||
+        strstr(name, "Sound/") || strstr(name, "Voice/")) return;
+    static _Atomic unsigned long long gate;
+    const unsigned long long interval = 8000000; /* 8 ms */
+    unsigned long long now = runtime_now_ns(), prev = atomic_load(&gate), due;
+    do {
+        due = (now > prev ? now : prev) + interval;
+    } while (!atomic_compare_exchange_weak(&gate, &prev, due));
+    int away = runtime_core_away();
+    while ((now = runtime_now_ns()) < due && tk2_movie_active()) {
+        unsigned long long left = due - now;
+        usleep((unsigned)((left > interval ? interval : left) / 1000) + 1);
+    }
+    runtime_core_back(&away);
+}
+#endif
+
 unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer,uint64_t size) {
  Entry e;if(!out||offset<0||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,fsize;handle_source(h,&e,&fd,&base,&fsize);if((uint64_t)offset>fsize||(!buffer&&size))return INVALID;
  uint64_t n=size;if(n>fsize-(uint64_t)offset)n=fsize-(uint64_t)offset;uint64_t done=0;
  static _Atomic int profile_mode=-1;int profile=atomic_load(&profile_mode);if(profile<0){profile=getenv("TOTK_FS_TIMING")!=NULL;atomic_store(&profile_mode,profile);}uint64_t prep_start=profile?runtime_now_ns():0;
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+ if(n) movie_read_slot(e);
+#endif
  dm_guest_write_prepare(buffer,(size_t)n);
  uint64_t t0=profile?runtime_now_ns():0;
  if(fd==image_fd&&image_map){memcpy(buffer,image_map+base+(uint64_t)offset,(size_t)n);done=n;}
