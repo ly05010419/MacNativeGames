@@ -6,7 +6,8 @@
    3840x2160 tk2 heap overlay in TOTK_ROMFS_PATCHES_OUT), no-canvas (TOTK_OUTPUT_RES=0), aspect-start (the caller sets
    TOTK_ASPECT=21:9), or a refusal: mismatch-step, mismatch-bounce, mismatch-fade, mismatch-canvas, mismatch-setter,
    mismatch-aspect, mismatch-effects, mismatch-lod, tail-in-use, canvas-tail-in-use, aspect-tail-in-use,
-   effects-tail-in-use, mismatch-prompt, prompt-tail-in-use, mismatch-swapchain (and TOTK_ASPECT=wide in any mode);
+   effects-tail-in-use, mismatch-prompt, prompt-tail-in-use, mismatch-physics, physics-tail-in-use, mismatch-swapchain (and
+   TOTK_ASPECT=wide in any mode);
    overlay5k (a 5120x2880 overlay as well), or sites: every text offset whose word a patch checks (it is non-zero in the
    image laid out here) or writes, one per line, for scripts/tk2_runtime_sites.txt (what a code mod may not change). */
 #include "runtime.h"
@@ -51,13 +52,18 @@ static const struct { uint64_t off; uint32_t original; } SITES[] = {
     {0x6e0750, 0xbd00b280}, {0xc3d574, 0xbd00b2e0}, {0x208533c, 0xbd00b100}, {0x25fd2b0, 0xbd00b100},
     /* the swapchain's size (tk2_canvas.h patch_canvas): mov x8, #3840; movk x8, #2160, lsl #32; the store it feeds */
     {0xc0b22c, 0xd281e008}, {0xc0b230, 0xf2c10e08}, {0xc0b234, 0xf8014288},
+    /* the physics world's step count, at both places (patch_physics_steps): the sum, the conversion it calls the veneer
+       in place of, and the three words up to the call (what the code does is run in tests/test_physics_steps.c) */
+    {0x3a32a4, 0x1f000820}, {0x3a32a8, 0x1e380001}, {0x3a32ac, 0xb902d001}, {0x3a32b0, 0xf9403d08}, {0x3a32b4, 0xd63f0100},
+    {0x2a7e79c, 0x1f000820}, {0x2a7e7a0, 0x1e380001}, {0x2a7e7a4, 0xb902d001}, {0x2a7e7a8, 0xf9403d08}, {0x2a7e7ac, 0xd63f0100},
 };
 enum { STEP_SITES = 12, BOUNCE_SITES = 3, FADE_SITES = 8, CANVAS_SITES = 11, CANVAS_BRANCHES = 3, ASPECT_SITES = 8,
        ASPECT_BRANCHES = 4, FADE_VENEER = BLOCK + 32, CANVAS_OWN = BLOCK + 112, CANVAS_CHECK = BLOCK + 144,
        CANVAS_PUBLISH = BLOCK + 208, CANVAS_END = BLOCK + 256, ASPECT_STUBS = BLOCK + 256, ASPECT_STUB_BYTES = 32,
        ASPECT_RATIO = 56 /* the ratio's float on the data page */ };
 enum { CANVAS_FROM = STEP_SITES + BOUNCE_SITES + FADE_SITES, ASPECT_FROM = CANVAS_FROM + CANVAS_SITES,
-       SWAP_FROM = ASPECT_FROM + ASPECT_SITES, SWAP_SITES = 3 };
+       SWAP_FROM = ASPECT_FROM + ASPECT_SITES, SWAP_SITES = 3, PHYSICS_FROM = SWAP_FROM + SWAP_SITES, PHYSICS_SITES = 10,
+       PHYSICS_VENEER = BLOCK + 1424, VENEERS_END = BLOCK + 1440 };
 
 /* The graphics layer's MetalFX flags (nvn_mtl.m), which the resolution modes set. */
 static int mfx_output_flag, mfx_upscale_flag, mfx_target_flag;
@@ -188,6 +194,26 @@ static void check_fade(void) {
 static int empty(uint64_t from, uint64_t to) {
     for (uint64_t i = from; i < to; i++) if (m.base[i]) return 0;
     return 1;
+}
+/* At least one physics step a frame (shared/runtime/physics_steps.h): both conversions are a BL to the veneer (a B's word
+   with bit 31), the words around them stay, the veneer is the four words test_physics_steps.py checks. */
+static void check_physics_steps(void) {
+    static const uint64_t sites[2] = {0x3a32a8, 0x2a7e7a0};
+    static const uint32_t body[4] = {0x1e380001, 0x7100043f, 0x1a9fc421, 0xd65f03c0};
+    for (unsigned i = 0; i < 2; i++) {
+        const uint32_t w = word_at(sites[i]);
+        int64_t imm = w & 0x3ffffff;
+        if (imm & (1 << 25)) imm -= 1 << 26;
+        CHECK((w & 0xfc000000u) == 0x94000000u && (int64_t)sites[i] + imm * 4 == PHYSICS_VENEER, "physics step site main+%#llx: %#x",
+              (unsigned long long)sites[i], w);
+    }
+    for (unsigned i = PHYSICS_FROM; i < PHYSICS_FROM + PHYSICS_SITES; i++)
+        if (SITES[i].off != sites[0] && SITES[i].off != sites[1]) check_unchanged(i, i + 1, "physics steps");
+    for (unsigned i = 0; i < 4; i++) CHECK(word_at(PHYSICS_VENEER + 4 * i) == body[i], "physics step veneer word %u: %#x", i, word_at(PHYSICS_VENEER + 4 * i));
+}
+static void check_no_physics_steps(const char *what) {
+    check_unchanged(PHYSICS_FROM, PHYSICS_FROM + PHYSICS_SITES, what);
+    CHECK(empty(PHYSICS_VENEER, VENEERS_END), "%s: the physics-step veneer was written", what);
 }
 /* The canvas veneers (tk2_canvas.h patch_canvas): the setter's entry main+0x6104c0, the game's "publish?" test
    main+0x60f0a0 and its publication main+0x60f344 go through them, each veneer's adrp names the data page, and every
@@ -527,7 +553,7 @@ static void check_aspect(float want) {
     check_unchanged(ASPECT_FROM + ASPECT_BRANCHES, ASPECT_FROM + ASPECT_SITES, "aspect stores");
     /* then the Vert+ stubs' room (unused here) and the effects page's 404 bytes of stubs (test_tk2_effects.h) at +992 */
     CHECK(empty(ASPECT_STUBS + ASPECT_STUB_BYTES * ASPECT_BRANCHES, BLOCK + 992) && empty(BLOCK + 992 + 404, BLOCK + 1408) &&
-          empty(BLOCK + 1424, HEADLOOK_V1), "a byte past the aspect stubs");   /* +1408: the button prompts' veneer */
+          empty(VENEERS_END, HEADLOOK_V1), "a byte past the aspect stubs");   /* +1408: the button prompts' veneer, +1424: the physics steps' */
     CHECK(page_ratio() == want, "aspect ratio on the data page %g, want %g", page_ratio(), want);
 }
 /* The settings panel's ratios (runtime_aspect_set_ratio, settings_game.h), as on 1.4.3: 16:10, 21:9, 32:9 and a window's
@@ -583,6 +609,8 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "effects-tail-in-use")) m.base[EFFECT_STUBS + 300] = 1;
     if (!strcmp(mode, "mismatch-prompt")) memcpy(m.base + PROMPT_CALLS[1], &odd, 4);
     if (!strcmp(mode, "prompt-tail-in-use")) m.base[PROMPT_VENEER + 12] = 1;
+    if (!strcmp(mode, "mismatch-physics")) memcpy(m.base + 0x2a7e7ac, &odd, 4);
+    if (!strcmp(mode, "physics-tail-in-use")) m.base[PHYSICS_VENEER + 9] = 1;
     if (!strcmp(mode, "mismatch-headlook")) memcpy(m.base + CAM_SITE, &odd, 4);
     if (!strcmp(mode, "headlook-tail-in-use")) m.base[HEADLOOK_V2 + 4] = 1;
     /* sites: every word of main's text the patches check (the verified words this harness places, which every patch
@@ -605,6 +633,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "as-shipped")) {
         /* the aspect stubs stay in, as on 1.4.3: with no ratio picked they keep the game's own value */
         check_unchanged(0, ASPECT_FROM, "as shipped");
+        check_no_physics_steps("as shipped");
         CHECK(empty(FILE_SIZE, ASPECT_STUBS), "the patch-area tail was written");
         check_aspect(0);
         runtime_frame_step_update(1000000000ULL); runtime_frame_step_update(1010000000ULL);
@@ -614,6 +643,7 @@ int main(int argc, char **argv) {
         check_frame_step();
         check_unchanged(STEP_SITES, CANVAS_FROM, "TOTK_HIGHFPS_FIX=0");
         CHECK(empty(BLOCK, CANVAS_OWN), "TOTK_HIGHFPS_FIX=0 wrote the high-FPS veneers");
+        check_no_physics_steps("TOTK_HIGHFPS_FIX=0");
         check_canvas();
         check_aspect(0);
     } else if (!strcmp(mode, "no-fade")) {
@@ -621,6 +651,7 @@ int main(int argc, char **argv) {
         check_bounce();
         check_unchanged(STEP_SITES + BOUNCE_SITES, CANVAS_FROM, "TOTK_FADE_FIX=0");
         CHECK(empty(FADE_VENEER, CANVAS_OWN), "TOTK_FADE_FIX=0 wrote the fade veneer");
+        check_physics_steps();
         check_canvas();
         check_aspect(0);
     } else if (!strcmp(mode, "no-canvas")) {
@@ -641,6 +672,7 @@ int main(int argc, char **argv) {
         check_frame_step();
         check_bounce();
         check_fade();
+        check_physics_steps();
         check_canvas();
         check_resolution(!strcmp(mode, "overlay5k") ? 2 : !strcmp(mode, "overlay"));
         check_aspect(0);

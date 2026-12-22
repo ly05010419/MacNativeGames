@@ -38,7 +38,7 @@ enum {
     OOT_VR_FILL_FN_CELL = 96,     /* data page: the view fill's host function */
     OOT_VR_PLACE_FN_CELL = 104,   /* data page: an actor's new place, the host function */
     OOT_VR_LOD_CELL = 112,        /* data page: the factor on the views' projected-size scale (float; 1 = the game's) */
-    OOT_VR_CALL_STUB = 512,       /* text padding after the time-step and resolution veneers (they end at +372) */
+    OOT_VR_CALL_STUB = 512,       /* text padding after the time-step, resolution, water and physics-step veneers (they end at +432) */
     OOT_VR_FOV_STUB = 512 + 256,
     OOT_VR_PLAYER_STUB = 512 + 256 + 32,
     OOT_VR_FILL_STUB = 512 + 256 + 32 + 256,

@@ -14,6 +14,7 @@
      real-time step that clock follows real time already; 1.4.3's veneers would scale it by the ratio a second time.
    - the trampoline check (patch_slowmo_bounce): needed, unchanged (patch_bounce below).
    - the fade counters (patch_fade_increment): needed, unchanged (patch_fade below).
+   - at least one physics step a frame (patch_physics_steps): needed, unchanged (patch_physics_steps below).
    And as 1.4.3's patch_output_res, the settings panel's resolution (tk2_canvas.h patch_canvas), and as 1.4.3's
    aspect_install, its aspect ratio (patch_aspect).
    The veneers sit in the rewriter's patch-area tail, from main's file end (16-byte aligned) up to the data page: read
@@ -36,6 +37,7 @@
 #endif
 #define EDITION_NAME "Tears of the Kingdom NS2"
 #include "ns2_edition_patches.h"   /* checked words, veneers, the measured frame step */
+#include "physics_steps.h"
 
 enum {
     TK2_BOUNCE = 0, TK2_BOUNCE_WORDS = 6,   /* trampoline check (patch_bounce) */
@@ -47,10 +49,12 @@ enum {
     TK2_ASPECT_VERT = 384,                  /* its Vert+ stubs for the two camera sites (TOTK_ASPECT_VERT=1 only) */
     TK2_EFFECTS = 992,                      /* the effects page's stubs (effects_patch.h, EFFECTS_STUB_BYTES) */
     TK2_PROMPT = 1408,                      /* the button prompts' veneer (prompt_cache.h, 16 bytes) */
-    TK2_VENEERS = 1424,                     /* the block */
+    TK2_STEPS = 1424,                       /* at least one physics step a frame (patch_physics_steps, 16 bytes) */
+    TK2_VENEERS = 1440,                     /* the block */
 };
 _Static_assert(TK2_BOUNCE + TK2_BOUNCE_WORDS * 4 <= TK2_FADE, "tk2 veneers: the bounce veneer overlaps the fade veneer");
 _Static_assert(TK2_FADE + TK2_FADE_WORDS * 4 <= TK2_CANVAS_OWN, "tk2 veneers: the fade veneer overlaps the canvas veneers");
+_Static_assert(TK2_PROMPT + 16 <= TK2_STEPS && TK2_STEPS + sizeof physics_steps_code <= TK2_VENEERS, "tk2 veneers: the physics-step veneer");
 _Static_assert(TK2_FADE % 16 == 0 && TK2_CANVAS_OWN % 16 == 0 && TK2_CANVAS_CHECK % 16 == 0 && TK2_CANVAS_PUBLISH % 16 == 0 &&
                TK2_ASPECT % 16 == 0 && TK2_ASPECT_VERT % 16 == 0 && TK2_VENEERS % 16 == 0, "tk2 veneers: 16-byte aligned");
 
@@ -239,7 +243,7 @@ static const EffectsSites TK2_EFFECTS_SITES = {
     .dof = {{0x1f4ef40, 0xb9400808}, {0x1f4f030, 0xd503237f}}, .dof_next = {{0x1f4ef44, 0x7100007f}, {0x1f4f034, 0xa9ba7bfd}},
 };
 _Static_assert(TK2_EFFECTS + EFFECTS_STUB_BYTES <= TK2_PROMPT, "tk2 veneers: the effects page's stubs overlap the prompts' veneer");
-_Static_assert(TK2_PROMPT % 16 == 0 && TK2_PROMPT + 16 <= TK2_VENEERS, "tk2 veneers: the prompts' veneer runs past the block");
+_Static_assert(TK2_PROMPT % 16 == 0 && TK2_PROMPT + 16 <= TK2_STEPS, "tk2 veneers: the prompts' veneer runs into the physics step's");
 
 /* The button prompts (1.4.3's prompt_cache_v143.h): the font cache's flush main+0xcd9e80 is 1.4.3's main+0xcd8810 with a
    pacibsp in front, its prologue and constants the same and every cache and glyph offset it reads read as often (+0x28,
@@ -287,16 +291,42 @@ static const TotkVrSites TK2_VR = {
     .scene_mgr = 0x3c18958, .first_person = 1,
 };
 
+/* At least one physics step a frame (physics_steps.h): the count is made at main+0x3a32a8, in the first job of the
+   physics update, and by the same code at main+0x2a7e7a0. TOTK_HIGHFPS_FIX=0: as shipped. */
+static void patch_physics_steps(Module *m, uint64_t block) {
+    const char *e = getenv("TOTK_HIGHFPS_FIX");
+    if (e && !strcmp(e, "0")) return;
+    const uint64_t stub = block + TK2_STEPS;
+    const EditionWord words[] = {
+        {0x3a32a4, 0x1f000820 /* fmadd s0, s1, s0, s2: count * ratio + 0.001 */, 0x1f000820},
+        {0x3a32a8, 0x1e380001 /* fcvtzs w1, s0 */, edition_branch(0x3a32a8, stub) | PHYSICS_STEPS_BL},
+        {0x3a32ac, 0xb902d001 /* str w1, [x0, #0x2d0] */, 0xb902d001},
+        {0x3a32b0, 0xf9403d08 /* ldr x8, [x8, #0x78] */, 0xf9403d08},
+        {0x3a32b4, 0xd63f0100 /* blr x8: the world takes the count */, 0xd63f0100},
+        {0x2a7e79c, 0x1f000820, 0x1f000820},
+        {0x2a7e7a0, 0x1e380001, edition_branch(0x2a7e7a0, stub) | PHYSICS_STEPS_BL},
+        {0x2a7e7a4, 0xb902d001, 0xb902d001},
+        {0x2a7e7a8, 0xf9403d08, 0xf9403d08},
+        {0x2a7e7ac, 0xd63f0100, 0xd63f0100},
+    };
+    edition_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: physics-step code differs from verified 1.4.3");
+    edition_place(m, stub, physics_steps_code, sizeof physics_steps_code, "Tears of the Kingdom NS2: physics-step veneer space in use");
+    edition_write(m, words, sizeof words / sizeof *words);
+    fprintf(stderr, "[totk] Tears of the Kingdom NS2 high-FPS fix: at least one physics step a frame at 2 sites, veneer main+%#llx\n",
+            (unsigned long long)stub);
+}
+
 static void tk2_patches(Module *m) {
     patch_realtime(m);
     const uint64_t block = edition_veneer_block(m, TK2_VENEERS);
     patch_bounce(m, block);
     patch_fade(m, block);
+    patch_physics_steps(m, block);
     patch_canvas(m, block);
     patch_aspect(m, block);
     /* after patch_aspect: Vert+ may hold the FOV load */
     effects_install(m, &TK2_EFFECTS_SITES, block + TK2_EFFECTS, block + TK2_PROMPT, (m->file_size + 0x3fff) & ~0x3fffULL);
-    prompt_cache_hook(m, &TK2_PROMPT_SITES, block + TK2_PROMPT, block + TK2_VENEERS);
+    prompt_cache_hook(m, &TK2_PROMPT_SITES, block + TK2_PROMPT, block + TK2_STEPS);
     /* last: its two veneers take the tail's top 64 bytes and check they are free */
     totk_vr_bind(m, &TK2_VR);
     vr_headlook_install(m, &TK2_VR);
