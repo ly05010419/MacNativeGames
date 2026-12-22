@@ -246,7 +246,7 @@ def make_app(app, icon, version, record=(None, None, None)):
         # the RomFS proof too (runtime/romfs.c; Tears of the Kingdom's launcher sets it, shared/app/app_launcher.h): it was
         # written beside the image, inside the signed app
         f'export TOTK_GAME_SLOT_DIR={data}/game-slot TOTK_ROMFS_PROOF_DIR={data} TOTK_SHARED_FONTS="$PWD/extracted/firmware/shared-fonts"',
-        'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1 TOTK_GPU_BUDGET_MB=8000',
+        'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1',
         # Unity renders 1920x1080 docked whatever the window; MetalFX scales it to the window (0 = bilinear)
         'export TOTK_MFX_UPSCALE="${TOTK_MFX_UPSCALE:-1}" TOTK_MFX_OUTPUT="${TOTK_MFX_OUTPUT:-1}"',
         f'exec build/ori-native rewritten/{V} boot > {log} 2>&1', ''])

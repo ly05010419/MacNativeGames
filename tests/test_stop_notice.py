@@ -26,11 +26,13 @@ from tools.builder_jobs.repo import GAME_FOLDERS  # noqa: E402
 
 RENDERERS = sorted({p.resolve() for p in ROOT.glob('*/**/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m')})
 POOLS = ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/nvn_pool_buffer.inc'   # where every one of them gets a pool's buffer (tests/test_pool_buffer.py)
+GUARD = POOLS.with_name('nvn_gpu_stop.h')   # ... and the end over a GPU that fails (tests/test_gpu_error.py)
 POOL_END = 'MDIE("内存池 %p+%#llx 建零拷贝缓冲失败'
 POOL_SAYS = 'if (!*why) stop_notice_pool(b - a, g_dev.maxBufferLength);'   # why: not Metal, but something wrong with the pool's pages
 TOLD = 134      # mng_abort's own code: the player has read the reason, the process ends without abort()
 ABORTED = 99    # test_stop_notice.c: the process ended through abort(): macOS puts up its "quit unexpectedly" window
-GPU_ENDS = ('MDIE("GPU 看门狗', 'MDIE("GPU 内存不足', 'MDIE("GPU 连续超时')
+GPU_ENDS = ('MDIE("GPU 内存不足', 'MDIE("GPU 连续超时')
+WATCHDOG = 'MDIE("GPU 看门狗'
 
 
 @unittest.skipUnless(sys.platform == 'darwin', "needs a Mac's compiler and CoreFoundation")
@@ -207,18 +209,18 @@ class Renderers(unittest.TestCase):
         self.assertEqual(ends, {POOLS: 1, ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m': 1})
 
     def test_a_gpu_that_stopped(self):
-        """In the copies with a GPU watchdog; the others have no end of their own over the GPU."""
+        """The one guard for every game, and the watchdog that four copies have."""
+        text = GUARD.read_text()
+        self.assertEqual(text.count('stop_notice_gpu('), 1)
+        self.assertRegex(text, r'\n +if \(n >= 2\) stop_notice_gpu\(oom\);\n +if \(n >= 2 && oom\) MDIE\("GPU 内存不足[^\n]*\n +if \(n >= 2\) MDIE\("GPU 连续超时')
         watched = 0
         for path in RENDERERS:
             text = path.read_text(errors='replace')
-            found = [end for end in GPU_ENDS if end in text]
-            self.assertEqual(text.count('stop_notice_gpu('), 2 if found else 0, path)
-            if not found:
-                continue
-            watched += 1
-            self.assertEqual(found, list(GPU_ENDS), path)
-            self.assertRegex(text, r'\n +if \(stalled > limit\) stop_notice_gpu\(0\);\n +if \(stalled > limit\)\n +MDIE\("GPU 看门狗')
-            self.assertRegex(text, r'\n +if \(n >= 2\) stop_notice_gpu\(oom\);\n +if \(n >= 2 && oom\) MDIE\("GPU 内存不足[^\n]*\n +if \(n >= 2\) MDIE\("GPU 连续超时')
+            self.assertEqual([end for end in GPU_ENDS if end in text], [], path)
+            self.assertEqual(text.count('stop_notice_gpu('), text.count(WATCHDOG), path)
+            watched += text.count(WATCHDOG)
+            if WATCHDOG in text:
+                self.assertRegex(text, r'\n +if \(stalled > limit\) stop_notice_gpu\(0\);\n +if \(stalled > limit\)\n +MDIE\("GPU 看门狗')
         self.assertEqual(watched, 4)
 
 

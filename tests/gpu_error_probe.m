@@ -5,8 +5,22 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <setjmp.h>
 #define MLOG(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
+/* The end of the game, the notice before it and what a renderer adds about its last work: written down, in this order */
+static jmp_buf g_ends; static char g_end[1200], g_order[64]; static int g_notice;
+static void note(const char *what) { strlcat(g_order, what, sizeof g_order); }
+#define MDIE(...) do { snprintf(g_end, sizeof g_end, __VA_ARGS__); note("end"); longjmp(g_ends, 1); } while (0)
+static void stop_notice_gpu(int out_of_memory) { g_notice = out_of_memory; note("notice "); }
+static void details(int n) { char s[24]; snprintf(s, sizeof s, "details%d ", n); note(s); }
+#define GPU_HANG_DETAILS(n) details(n)
 #include "nvn_gpu_error.h"
+static int guard_ends(NSError *error) {
+    g_notice = -1; *g_end = *g_order = 0;
+    if (setjmp(g_ends)) return 1;
+    gpu_hang_guard(error);
+    return 0;
+}
 
 #define CHECK(c) do { checks++; if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); return 1; } } while (0)
 static NSError *err(NSString *domain, NSInteger code) {
@@ -18,6 +32,19 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (!strcmp(argv[1], "--trace-on")) {   // the bind trace's default and TOTK_GPU_TRACE, then "flag gpu_trace" the other way
         int on = gpu_trace_on(); gpu_trace_set(!on);
         printf("trace=%d switched=%d\n", on, gpu_trace_on()); return 0;
+    }
+    if (!strcmp(argv[1], "--guard")) {   // in a process of its own: it counts by the Mac's clock
+        NSError *timeout = err(MTL4CommandQueueErrorDomain, MTL4CommandQueueErrorTimeout);
+        NSError *full = [NSError errorWithDomain:MTL4CommandQueueErrorDomain code:MTL4CommandQueueErrorTimeout
+            userInfo:@{NSUnderlyingErrorKey:err(MTL4CommandQueueErrorDomain, MTL4CommandQueueErrorOutOfMemory)}];
+        CHECK(!guard_ends(nil) && !*g_order);
+        CHECK(!guard_ends(err(MTL4CommandQueueErrorDomain, MTL4CommandQueueErrorNotPermitted)) && !*g_order);   // no hang
+        CHECK(!guard_ends(full) && !strcmp(g_order, "details1 "));   // the first one: the game goes on
+        CHECK(guard_ends(full) && g_notice == 1 && !strcmp(g_order, "details2 notice end"));
+        CHECK(strstr(g_end, "GPU 内存不足") && strstr(g_end, " MB，这台 Mac 共 "));
+        CHECK(guard_ends(timeout) && g_notice == 0 && !strcmp(g_order, "details3 notice end"));
+        CHECK(strstr(g_end, "GPU 连续超时") && !strstr(g_end, "内存不足"));
+        printf("guard: %u checks passed\n", checks); return 0;
     }
     setenv("OOT_GPU_ERROR_LOG", argv[1], 1);
     CHECK(gpu_error_is_hang(err(MTL4CommandQueueErrorDomain, MTL4CommandQueueErrorTimeout)));
@@ -48,7 +75,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     CHECK(!gpu_error_is_out_of_memory(nested));
     CHECK(!gpu_error_is_out_of_memory(nil));
     CHECK([gpu_memory_words() containsString:@" MB"] && [gpu_memory_words() containsString:@" GB"]);
-    // The guard stops the game at the second hang in a row (gpu_hang_guard): two errors far apart are not in a row
+    // The guard ends the game at the second hang in a row (--guard above): two errors far apart are not in a row
     #define AT(s) gpu_hangs_in_a_row((uint64_t)((s) * 1e9))
     CHECK(AT(1000) == 1);                         // the first
     CHECK(AT(1004) == 2 && AT(1004.5) == 3);      // report 400: 4 s apart

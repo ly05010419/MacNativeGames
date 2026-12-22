@@ -185,6 +185,9 @@ static int guarded_memcmp(const void *a, const void *b, size_t n, int *differ, c
 }
 #include "start_notice.h"   // stop_notice_pool, stop_notice_gpu: what the player reads when the renderer has to end the game
 #define MDIE(...) do { char mdie_[600]; snprintf(mdie_, sizeof mdie_, __VA_ARGS__); MLOG("FATAL %s", mdie_); mng_abort("exit-metal-fatal", "%s", mdie_); } while (0)
+static void mtk_ring_dump(void);   // nvn_mesh_tasks.inc: OOT_MESH_RING's record of the last mesh draws
+static void mtk_scratch_hang_report(void);   // nvn_mesh_tasks.inc: the mesh stage memory's slots at the hang
+#define GPU_HANG_DETAILS(n) do { mtk_ring_dump(); if ((n) == 1) mtk_scratch_hang_report(); } while (0)   // the first of them: the mesh stage memory as the GPU left it
 #include "nvn_gpu_error.h"
 #define TOTK_SERIAL_SET_FAIL() MDIE("serial history: out of memory")
 #include "totk_serial_set.h"
@@ -4092,29 +4095,6 @@ int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) {
     if (atomic_load(&g_gpu[k].frame) != f || atomic_load(&g_gpu[k].pending)) return 0;
     *t0 = atomic_load(&g_gpu[k].t0); *t1 = atomic_load(&g_gpu[k].t1);
     return *t1 >= *t0 && *t1;
-}
-/* A GPU that stops answering (a shader that never ends, a hang) ends the game: the second command buffer in a row that fails
-   with a timeout / hang error (gpu_hangs_in_a_row: within a minute) aborts the process, which lets the kernel tear the GPU
-   context down. Left running, the game resubmits the same work every frame, WindowServer starves and the Mac kernel-panics
-   through its watchdog (2026-11-07: a translated float-atomic loop that never terminated took the whole Mac down). An
-   "InnocentVictim" error (our buffer was discarded because another one hung) counts too: with one game on the GPU, the
-   hang is ours. */
-static void mtk_ring_dump(void);   // nvn_mesh_tasks.inc: OOT_MESH_RING's record of the last mesh draws
-static void mtk_scratch_hang_report(void);   // nvn_mesh_tasks.inc: the mesh stage memory's slots at the hang
-static void gpu_hang_guard(NSError *error) {
-    NSString *d = error.description ?: @"";
-    int hang = gpu_error_is_hang(error);
-    if (!hang) return;
-    /* A submission the GPU had no memory for fails as a timeout with OutOfMemory under it: stop saying so with memory info. */
-    int oom = gpu_error_is_out_of_memory(error);
-    int n = gpu_hangs_in_a_row(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-    if (oom) MLOG("【红】GPU 内存不足（连续第 %d 次，%s）：%s", n, gpu_memory_words().UTF8String, d.UTF8String);
-    else MLOG("【红】GPU 超时 / 挂起（连续第 %d 次）：%s", n, d.UTF8String);
-    mtk_ring_dump();
-    if (n == 1) mtk_scratch_hang_report();   // the first of them: the mesh stage memory as the GPU left it
-    if (n >= 2) stop_notice_gpu(oom);
-    if (n >= 2 && oom) MDIE("GPU 内存不足（Metal：Insufficient Memory），停止游戏；%s：%s", gpu_memory_words().UTF8String, d.UTF8String);
-    if (n >= 2) MDIE("GPU 连续超时 / 挂起，停止游戏以保护系统（WindowServer 看门狗会让整机重启）：%s", d.UTF8String);
 }
 static void rp_flush_(int from);
 #define rp_flush() rp_flush_(__LINE__)   // passdump: the pass_end record names the rp_flush call site

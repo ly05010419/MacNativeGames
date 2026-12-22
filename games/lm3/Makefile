@@ -100,7 +100,7 @@ test-app: runtime
 	  '<key>NSHighResolutionCapable</key><true/></dict></plist>' > "$(TEST_APP)/Contents/Info.plist"
 	@printf '%s\n' '#!/bin/zsh' 'cd "$(abspath .)" || exit 1' \
 	  'export LM3_CORE_LOG=1 TOTK_SLOT_OWNER=user TOTK_PROFILE_DIR="$(WORK)/profile" TOTK_SHADER_CACHE="$(WORK)/shader-cache" TOTK_ROMFS_PATCHES=0' \
-	  'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1 TOTK_GPU_BUDGET_MB=8000' \
+	  'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1' \
 	  'exec build/lm3-native rewritten/$(VER) boot > "$(WORK)/logs/test-app-$$(date +%Y%m%d-%H%M%S).log" 2>&1' > "$(TEST_APP)/Contents/MacOS/lm3"
 	@chmod +x "$(TEST_APP)/Contents/MacOS/lm3"
 	@echo "test app: $(TEST_APP)"
@@ -160,7 +160,7 @@ app: runtime build/AppIcon.icns
 	  'export TOTK_ROMFS="$$PWD/extracted/$(VER)/romfs" TOTK_SHARED_FONTS="$$PWD/extracted/firmware/shared-fonts"' \
 	  'export TOTK_CONTROLS="$$D/controls.txt"   # the settings panel: key bindings and its settings files beside it' \
 	  'export TOTK_ROMFS_PROOF_DIR="$$D" TOTK_GAME_SLOT_DIR="$$D/game-slot"' \
-	  'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1 TOTK_GPU_BUDGET_MB=8000' \
+	  'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1' \
 	  'exec build/lm3-native rewritten/$(VER) boot > "$$L/lm3.log" 2>&1' > "$(APP)/Contents/MacOS/LM3"
 	chmod +x "$(APP)/Contents/MacOS/LM3"
 	@if [ "$(SIGN)" = "1" ]; then codesign --force --sign - -r='designated => identifier "org.macnativegames.lm3"' "$(APP)"; fi   # the bundle ID as requirement (build_app.sign_app)

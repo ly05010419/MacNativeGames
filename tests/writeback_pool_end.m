@@ -146,7 +146,7 @@ static int g_refuse, g_made, g_made_read_only;   // zero-copy buffers: how many 
     FakeBuffer *b = [FakeBuffer new]; b->bytes = p; b->size = n; return b;
 }
 - (NSUInteger)maxBufferLength { return 1ull << 40; }
-- (NSUInteger)currentAllocatedSize { return 0; }
+- (NSUInteger)currentAllocatedSize { return 1ull << 40; }   // more than any Mac has: no renderer stops a game over a limit of its own (report 1313)
 - (BOOL)supportsBCTextureCompression { return YES; }
 @end
 

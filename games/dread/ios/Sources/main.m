@@ -135,7 +135,6 @@ static unsigned long import_shaders(NSString *from, NSString *to) {
     // A variant the app lacks (skipped draws, [shader-miss]) as a shader-list row: merge it into assets/shader_list.tsv
     setenv("TOTK_SHADER_CONTRIB", [docs stringByAppendingPathComponent:@"shader-list-contribution.txt"].fileSystemRepresentation, 1);
     for (NSString *name in @[@"TOTK_GPU_ALLOW_SUBMIT", @"TOTK_GPU_WIDEN", @"TOTK_GPU_BLOCKRT", @"TOTK_GPU_MIDCLEAR"]) setenv(name.UTF8String, "1", 1);
-    setenv("TOTK_GPU_BUDGET_MB", "3000", 0);   // the Mac's 5000 MB is more than an iPhone's footprint limit
     setenv("DREAD_HUD_RENDER", "1", 0);
     setenv("TOTK_SLOT_OWNER", "user", 0); setenv("TOTK_SLOT_PURPOSE", "player", 0);
     unsetenv("TOTK_HEADLESS");

@@ -10,6 +10,7 @@ from tools.builder_jobs import build_errors
 
 ROOT = Path(__file__).resolve().parents[1]
 NVN = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
+STOP = ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/nvn_gpu_stop.h'   # what an error was, and the guard
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'Apple Metal/Foundation SDK')
@@ -51,9 +52,9 @@ class GpuError(unittest.TestCase):
 
     def test_there_is_no_other_copy_of_the_report(self):
         copies = sorted(str(p.relative_to(ROOT)) for top in ('games', 'shared') for p in (ROOT / top).glob(
-            '**/gfx/nvn/nvn_gpu_error.h') if not p.is_symlink() and p.resolve() == p)
+            '**/gfx/nvn/nvn_gpu_*.h') if not p.is_symlink() and p.resolve() == p)
         self.assertEqual(copies, ['games/cp77/third_party/d2r_gfx/gfx/nvn/nvn_gpu_error.h',
-                                  'shared/third_party/d2r_gfx/gfx/nvn/nvn_gpu_error.h'])
+                                  'shared/third_party/d2r_gfx/gfx/nvn/nvn_gpu_error.h', str(STOP.relative_to(ROOT))])
 
     def test_bind_trace_is_on_for_ocarina_only_unless_asked(self):
         # Each recorded bind reads a label and retains it on the replay thread; the other games skip it by default.
@@ -76,20 +77,44 @@ class GpuError(unittest.TestCase):
         self.assertIn('if (gpu_trace_on()) gpu_trace_pipeline(p.label);', source)
         self.assertIn('if (!strcmp(name, "gpu_trace")) { gpu_trace_set(v);', source)
 
-    def test_the_guard_counts_hangs_in_a_row_in_every_copy(self):
+    def test_the_second_hang_in_a_row_ends_the_game(self):
         """Reports 903, 1179, 1314 and 1316 (December 2026): two errors 10 to 35 minutes apart, with normal play between
         them, ended the game as "GPU 连续超时". And report 77: Metal's timeout had OutOfMemory under it, and the stop said
         "GPU 连续超时 / 挂起"."""
-        copies = [p for p in ROOT.glob('games/*/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m')
-                  if p.resolve() == p and 'static void gpu_hang_guard(NSError *error) {' in p.read_text()]
-        self.assertEqual({p.parts[-6] for p in copies}, {'totk', 'fefw', 'ark', 'cp77'})
-        for copy in copies:
-            source, game = copy.read_text(), copy.parts[-6]
-            start = source.index('static void gpu_hang_guard(NSError *error) {')
-            body = source[start:source.index('\n}', start)]
-            self.assertIn('int n = gpu_hangs_in_a_row(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));', body, game)
-            self.assertIn('int oom = gpu_error_is_out_of_memory(error);', body, game)
-            self.assertLess(body.index('if (n >= 2 && oom) MDIE("GPU 内存不足'), body.index('if (n >= 2) MDIE("GPU 连续超时'), game)
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / 'probe'
+            build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', f'-I{NVN}',
+                                    str(ROOT / 'tests/gpu_error_probe.m'), '-framework', 'Metal', '-framework', 'Foundation',
+                                    '-o', str(exe)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([str(exe), '--guard'], capture_output=True, text=True, timeout=30)
+            self.assertEqual((run.returncode, run.stdout), (0, 'guard: 7 checks passed\n'), run.stderr[-900:])
+
+    def test_every_renderer_asks_the_one_guard(self):
+        """Until December 2026 the renderers of 25 ports wrote a line for each submission the GPU failed and went on."""
+        folders = [p.parent for p in sorted(ROOT.glob('games/*/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m'))]
+        self.assertGreater(len(folders), 30)
+        for folder in folders:
+            self.assertEqual((folder / STOP.name).resolve(), STOP, folder)
+        commit, asks = 'uint64_t mtl_sub_commit(void) {\n', 'gpu_hang_guard(cb.error);'
+        for path in sorted({(folder / 'nvn_mtl.m').resolve() for folder in folders}):
+            text = path.read_text()
+            self.assertNotIn('void gpu_hang_guard(', text, path)
+            renderers = [part[:part.index('\n}\n')] for part in text.split(commit)[1:]]
+            self.assertGreater(len(renderers), 0, path)
+            for body in renderers:
+                self.assertEqual(body.count(asks), 1, path)
+                self.assertLess(body.index('atomic_store(&g_last_commit_error, 1);'), body.index(asks), path)
+
+    def test_no_game_is_started_with_a_limit_on_the_gpus_memory(self):
+        """Report 1313 (December 2026): Super Mario Odyssey ended 53 MB over a limit of our own, half the memory of a Mac
+        with 8 GB, while it ran well. Metal says when there is none left (the guard above). TOTK_GPU_BUDGET_MB is there to
+        look for a leak: set by hand, and by two scripts for developers. That no renderer has a limit unasked:
+        test_writeback_pool_end.py, whose Metal has 1 TB in use."""
+        found = subprocess.run(['git', 'grep', '-l', '_GPU_BUDGET_MB'], cwd=ROOT, capture_output=True, text=True).stdout.split()
+        self.assertIn('games/totk/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m', found)
+        self.assertEqual([p for p in found if not p.endswith(('.md', '/nvn_mtl.m')) and not p.startswith('tests/')],
+                         ['games/dave/scripts/smoke_boot.py', 'games/lm3/scripts/dev/boot.sh'])
 
     def test_failure_is_saved_before_waiters_or_guard_can_abort(self):
         source = (NVN / 'nvn_mtl.m').read_text()
@@ -105,10 +130,9 @@ class GpuError(unittest.TestCase):
     def test_the_first_hang_reports_the_mesh_stage_memory_before_the_game_stops(self):
         # M1 / M2 hangs (#2036 #2040 #2103 #2108 #2112 #2239) are in passes drawing mesh 3439aaa0, whose stage memory is
         # claimed in a spin loop: the slots at the hang tell whether that claim is the cause (2026-11-18)
-        source = (NVN / 'nvn_mtl.m').read_text()
-        guard = source[source.index('static void gpu_hang_guard('):]
-        guard = guard[:guard.index('\n}\n')]
-        self.assertLess(guard.index('if (n == 1) mtk_scratch_hang_report();'), guard.index('if (n >= 2) MDIE('))
+        source = (NVN / 'nvn_mtl.m').read_text()   # that the guard asks for the details before it ends the game: gpu_error_probe.m
+        self.assertLess(source.index('#define GPU_HANG_DETAILS(n) do { mtk_ring_dump(); if ((n) == 1) mtk_scratch_hang_report(); } while (0)'),
+                        source.index('#include "nvn_gpu_error.h"'))
         tasks = (NVN / 'nvn_mesh_tasks.inc').read_text()
         report = tasks[tasks.index('static void mtk_scratch_hang_report(void) {'):]
         report = report[:report.index('\n}\n')]
