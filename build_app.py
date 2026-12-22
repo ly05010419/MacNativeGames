@@ -445,6 +445,7 @@ import tools.prebuilt as prebuilt  # noqa: E402   the release's programs of this
 import tools.translator_code as translator_code  # noqa: E402   a translator is its code: another signature is the same one
 import tools.finder_marks as finder_marks  # noqa: E402   what Finder puts on an app's folder and codesign refuses
 import tools.folder_check as folder_check  # noqa: E402   the disks of the work folder and of the app can hold the build
+import tools.mac_memory as mac_memory  # noqa: E402   a game whose largest block of memory this Mac's GPU can never hold
 
 
 def codec_libraries(target='macos'):
@@ -2600,6 +2601,14 @@ def check_folders(work, out):
         raise BuildError('\n'.join(en for en, _ in found))
 
 
+def check_memory(game):
+    """This Mac's GPU can hold the game's largest block of memory (tools/mac_memory.py): on a Mac with 8 GB of memory
+    Tears of the Kingdom NS2 and Pokopia never start, which 31 reports of December 2026 said after the build."""
+    found = mac_memory.problem(game)
+    if found:
+        raise BuildError(f'{found[0]} To build it here for such a Mac: {mac_memory.ANOTHER_MAC}=1')
+
+
 def can_make(folder):
     """Whether this user can write in a folder, or make it when it does not exist: the nearest folder above it that does
     exist takes new entries."""
@@ -3386,6 +3395,8 @@ def main_ns2(args, dump):
         raise BuildError('the output must end in .app' + (' or .ipa' if device_app else '') + f': {out}')
     shared_fonts = args.shared_fonts.expanduser().resolve() if args.shared_fonts else None
     check_folders(work, None if device_app else out)
+    if not device_app:
+        check_memory(v)
     py = prerequisites(args)
     logs = work / 'logs'
     env = dict(os.environ, PATH=os.pathsep.join(TOOL_PATHS + [os.environ.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')]))

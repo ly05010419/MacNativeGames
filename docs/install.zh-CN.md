@@ -15,7 +15,7 @@
 
 ## 需要准备
 
-**Mac**：Apple 芯片，**macOS 26** 或更高（图形用 Metal 4），建议 16 GB 或更多内存。
+**Mac**：Apple 芯片，**macOS 26** 或更高（图形用 Metal 4），建议 16 GB 或更多内存。王国之泪的 Nintendo Switch 2 Edition 和 Pokopia 在 8 GB 的 Mac 上开不了：它们要的一整块内存比那里的显卡能用的还大，打包开始前就会说明。
 还在用 macOS 15 的，用 [1918662410-ship-it 的社区 fork](https://github.com/1918662410-ship-it/MacNativeGames)，它加了 Metal 3 后端（本仓库不测）。
 
 **游戏文件**：从你自己的 Switch 导出。标题 ID 一般写在文件名的方括号里；打包认的是文件内容，不看文件名。

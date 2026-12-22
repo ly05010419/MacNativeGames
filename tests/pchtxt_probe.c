@@ -14,7 +14,7 @@
 
 /* TOLD: the player reads the reason and this advice on the screen (runtime/start_notice.h) */
 _Noreturn void runtime_fail(const char *message) {
-    if (mng_exit_notice_hook) printf("TOLD %s\n", start_notice_advice[1]);
+    if (mng_exit_notice_hook) printf("TOLD %s\n", start_notice_now.en);
     printf("FAIL %s\n", message);
     exit(3);
 }

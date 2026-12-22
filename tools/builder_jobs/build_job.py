@@ -287,6 +287,16 @@ def check_folders(work, out):
         raise Refused('\n'.join(t(*p) for p in found))
 
 
+def check_memory(game):
+    """Refused before an app is built or updated for a Mac whose GPU can never hold the game's largest block of memory
+    (tools/mac_memory.py). A plan of dropped files has it among its blocks already (classify.plan); this is for the
+    update of an app that is there."""
+    from tools import mac_memory
+    found = mac_memory.problem(game)
+    if found:
+        raise Refused(t(*found))
+
+
 def with_open_fonts(argv, emit, make=None):
     """用开源字体 (user 2026-11-18): the build's arguments with --shared-fonts <the open-source Noto fonts of
     tools/deps/open_fonts.py>, made once per Mac, as Ocarina of Time takes them (games/oot/build.py prepare_fonts). Every
@@ -329,6 +339,7 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
     chosen, argv, work, out, kind, game = command(request, python)
     if script is None and kind in FOLDER_KINDS:   # a real build (tests pass a script of their own)
         check_folders(work, out)
+        check_memory(game)
     env = job_env(request, game)
     if script is None and compiles_here(request, kind, game):   # a real build (tests pass a script of their own)
         env = with_build_sdk(env, game, emit)

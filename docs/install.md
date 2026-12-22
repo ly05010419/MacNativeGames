@@ -12,7 +12,7 @@ Ground rules: use only files from your own Switch and your own game. Nothing is 
 
 ## What you need
 
-**A Mac** with Apple silicon and **macOS 26** or later (the graphics use Metal 4). 16 GB of memory or more is recommended.
+**A Mac** with Apple silicon and **macOS 26** or later (the graphics use Metal 4). 16 GB of memory or more is recommended. Tears of the Kingdom's Nintendo Switch 2 Edition and Pokopia do not start on a Mac with 8 GB: each asks for one block of memory longer than the GPU there can use, and the build says so before it starts.
 On macOS 15, use the community fork by [1918662410-ship-it](https://github.com/1918662410-ship-it/MacNativeGames), which adds a Metal 3 backend (not tested here).
 
 **Your game files**, your own. The title ID is usually in the file name in brackets; the build reads the file itself, never its name.

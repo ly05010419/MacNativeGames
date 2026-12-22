@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from tools import open_packages
+from tools import mac_memory, open_packages
 from tools.builder_jobs import repo
 from tools.builder_jobs.text import t
 
@@ -473,6 +473,9 @@ def plan(items, work=None, open_fonts=False):
     """The build these items make. work: the work folder the build will use (fonts extracted there count). open_fonts:
     the player chose 用开源字体, so a game file without system fonts builds with the open-source Noto fonts."""
     p = _plan(items, work, open_fonts)
+    too_small = mac_memory.problem(p.game)   # said as soon as the files are dropped, not after the whole build
+    if too_small:
+        p.blocks.append(t(*too_small))
     if p.game and p.game not in PREBUILT_GAMES and no_developer_tools():
         p.blocks.append(needs_developer_tools(p.game))
         p.tool_blocks.append(p.blocks[-1])
