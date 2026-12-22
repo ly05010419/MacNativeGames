@@ -40,10 +40,12 @@ Each entry says what was found, what was done and how it was checked. Addresses 
    `GetDisplayVersion`, `GetPseudoDeviceId` …): games/totk's `offline_host.c` moved to `shared/runtime/offline_host.c`
    (totk links it) and built for `GAME_MK8DX` too, instead of writing them again.
 6. **The Mii database** (`mii_host.c`, the game's `mii:e` connection aborted): an empty console database with the six
-   default Miis (`Get(…, SourceFlag 2)`), `BuildRandom` for the title's demo race, `UpdateLatest` / `GetIndex` not
-   found, `AppendMii` cancelled. Every CharInfo within nn::mii's ranges, version 4 create ids, fixed for the defaults.
-   Checked: the game's own `CharInfoAccessor::IsValid` accepts them (the Mii pick shows six Miis);
-   `tests/mii_probe.c` checks ranges, ids and Get.
+   default Miis (`Get(…, SourceFlag 2)`), `UpdateLatest` / `GetIndex` not found, `AppendMii` cancelled. The defaults keep
+   the values nn::mii allows and fixed version 4 create ids. Checked: the game's own `CharInfoAccessor::IsValid` accepts
+   them (the Mii pick shows six Miis); `tests/mii_probe.c` checks values, ids and Get. `BuildRandom` for the title's demo
+   race: since 22 December the Mii library in the game's files makes these Miis (`shared/runtime/mii_library.h`, as Smash
+   has them made). Until then the host made them from its own table, where one number was wrong: the library refused one
+   in 25 (3,974 of 100,000; now none), and the game went on without a head and ended (crash 851).
 7. **The Mii parts** (system data MiiModel 0100000000000802): mounted from the **player's own firmware**, extracted by
    `scripts/extract_mii_model.py` (games/totk's NCA reader imported, FS header and six IVFC levels verified; the archive
    is public-data content type 5). The game reads one texture and one shape file whole and sizes its pool from their
