@@ -484,8 +484,9 @@ needed beyond Tears of the Kingdom NS2:
   counters are not ported.
 - **Resolution** (`runtime/bw2_canvas.h`; the settings panel's part is `ns2_edition_output.h`, shared with Tears of the
   Kingdom NS2). The game draws at 2560x1440 docked and lets its 3840x2160 swapchain show it. The docked branch of its
-  display-mode routine (main+0xf3da48) now takes the size from the settings panel, and a change in play asks the game to
-  apply its display mode again: 720p and 2560x1440 (its own, the default), each also with MetalFX, 4K, 4K with MetalFX to
+  display-mode routine (main+0xf3da48) now takes the size from the settings panel, and a change in play asks the game,
+  once for each pick, to apply its display mode again (a pre-rendered movie has the canvas to itself: the game sets its
+  1920x1080 in every frame and applies its mode when it ends): 720p and 2560x1440 (its own, the default), each also with MetalFX, 4K, 4K with MetalFX to
   5K, and native 5K in an app with the `native-5k` mark. The texture heaps grow for 4K at every start (+576 MiB of address space, committed on demand).
   `tests/test_bw2_patches.py` runs the patched branch at every size. One scripted run in the world (M6 Mac, 16 GB, Hebra):
   every choice but 5K, which this Mac does not include, pressed in the panel and drawn right; GPU time 5.4 ms a frame at
