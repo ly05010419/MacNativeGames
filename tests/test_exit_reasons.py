@@ -142,6 +142,18 @@ class NoSilentExit(unittest.TestCase):
         self.assertEqual(missing, [])
         self.assertGreater(calls, 20)
 
+    def test_every_menus_quit_is_the_one_that_names_itself(self):
+        """mng_menu_quit_watch knows a menu's Quit by its action, performClose:."""
+        items, wrong = 0, []
+        for f in game_files():
+            for number, line in enumerate(read(f).splitlines(), 1):
+                if re.search(r'"(?:退出|Quit) ?["\w]', line) and '@selector(' in line and '@"q"' in line:
+                    items += 1
+                    if '@selector(performClose:)' not in line:
+                        wrong.append(f'{f}:{number}')
+        self.assertEqual(wrong, [])
+        self.assertGreater(items, 20)
+
     def test_every_window_close_and_run_loop_says_why_the_app_ended(self):
         closes, loops, seen = [], [], 0
         for f in game_files():
@@ -320,9 +332,8 @@ class RealProgram(ProgramRun, unittest.TestCase):
     def test_an_exit_with_no_reason_in_the_game_is_caught(self):
         self.assertEqual(self.run_to_end('unnamed'), 5)
         self.assertEqual(len(self.ledger()), 1)
-        self.assertIn('[exit] exit-unnamed: main returned or exit() was called with no reason line; the callers:',
-                      self.ledger()[0])
-        self.assertIn(' main', self.ledger()[0])
+        self.assertRegex(self.ledger()[0], r'\[exit\] exit-unnamed: main returned or exit\(\) was called with no reason line; '
+                                           r'the callers: .*\bexit main start$')
         fields, _, _ = self.crash()
         self.assertEqual(fields['why'], 'exit-unnamed')
 
@@ -421,11 +432,26 @@ int main(int argc, char **argv) {
         w.releasedWhenClosed = NO;
         w.alphaValue = 0;
         [w orderFrontRegardless];
+        /* the frontends' menu: Quit sends the window performClose: */
+        NSMenu *bar = [NSMenu new], *app = [[NSMenu alloc] initWithTitle:@"Game"];
+        NSMenuItem *top = [[NSMenuItem alloc] initWithTitle:@"Game" action:nil keyEquivalent:@""];
+        top.submenu = app;
+        [bar addItem:top];
+        [app addItem:[[NSMenuItem alloc] initWithTitle:@"Settings" action:@selector(description) keyEquivalent:@","]];
+        [app addItem:[[NSMenuItem alloc] initWithTitle:@"Quit Game" action:@selector(performClose:) keyEquivalent:@"q"]];
+        for (NSMenuItem *item in app.itemArray) item.target = w;
+        NSApp.mainMenu = bar;
         mng_game_window_runs();
         const char *what = argv[1];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             if (!strcmp(what, "macos-quit")) [NSApp terminate:nil];
             else if (!strcmp(what, "own-quit")) mng_quit("exit-test-quit", "the test's own quit");
+            else if (!strcmp(what, "menu")) [app performActionForItemAtIndex:1];
+            else if (!strcmp(what, "command-q"))
+                [bar performKeyEquivalent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                    modifierFlags:NSEventModifierFlagCommand timestamp:0 windowNumber:w.windowNumber context:nil characters:@"q"
+                    charactersIgnoringModifiers:@"q" isARepeat:NO keyCode:12]];
+            else if (!strcmp(what, "nobody")) { [app performActionForItemAtIndex:0]; [w performClose:nil]; }
             else mng_exit(3, "exit-test-unknown", "%s", what);
         });
         [NSApp run];
@@ -468,6 +494,25 @@ class AppKitQuit(ProgramRun, unittest.TestCase):
         self.assertEqual(self.quit('own-quit'), [
             "[exit] exit-test-quit (code 0): the test's own quit",
             "[exit] exit-close (code 0): the window closed: the app quit (exit-test-quit): the test's own quit"])
+
+    def test_the_menus_quit_names_the_close(self):
+        """106 of the site's 590 crash reports were players who quit (2026-12-22): the menu's Quit closes the window, the
+        reason was read off AppKit's current event, and that is an old one while a menu's action runs."""
+        for how in ('menu', 'command-q'):
+            with self.subTest(how=how):
+                self.setUp()
+                self.assertEqual(self.quit(how), ["[exit] exit-close (code 0): the window closed: the menu's Quit"])
+
+    def test_a_close_nobody_asked_for_names_its_callers(self):
+        """The menu was used before, for something else: that does not name the close."""
+        if self.run_to_end('nobody') == 77:
+            self.skipTest('no window server')
+        fields, output, _ = self.crash()
+        self.assertEqual(fields['why'], 'exit-close')
+        line = output.strip().splitlines()[-1]
+        self.assertRegex(line, r'^\[exit\] exit-close \(code 0\): the window closed: nobody named a reason; AppKit was handling '
+                         r'an event of type \d+; the callers: \S.* __main_block_invoke _dispatch_')
+        self.assertNotIn('NSNotificationCenter', line, 'the window closing itself is no caller')
 
 
 if __name__ == '__main__':

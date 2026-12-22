@@ -278,6 +278,24 @@ static inline const char *mng_close_reason(void) {
     return who ? who : "nobody named a reason";
 }
 
+/* Append the functions this was called from, innermost first, leaving out those up to the last one of `past`. */
+static inline void mng_exit_callers(char *text, size_t cap, size_t *n, const char *past) {
+    void *frames[40];
+    const char *names[40];
+    int k = backtrace(frames, 40), from = 1;
+    for (int i = 1; i < k; i++) {
+        Dl_info d;
+        names[i] = NULL;
+        if (!dladdr(frames[i], &d)) continue;
+        names[i] = d.dli_sname ? d.dli_sname : d.dli_fname ? strrchr(d.dli_fname, '/') : NULL;
+        if (names[i] && strstr(names[i], past)) from = i + 1;
+    }
+    for (int i = from; i < k; i++) {
+        if (!names[i]) continue;
+        mng_exit_cat(text, cap, n, " ");
+        mng_exit_cat(text, cap, n, names[i][0] == '/' ? names[i] + 1 : names[i]);
+    }
+}
 /* The catch-all: an exit() that came through none of the above (a return from main, a library's exit(), AppKit's
    terminate: when mng_quit_watch was not set) still writes a line, naming the functions that called exit(). The code
    exit() was given is not known here. crash_log_start sets it for a game; a launcher's main calls it first. */
@@ -287,16 +305,7 @@ static inline void mng_exit_unnamed(void) {
     char text[700];
     size_t n = 0;
     mng_exit_cat(text, sizeof text, &n, "main returned or exit() was called with no reason line; the callers:");
-    void *frames[10];
-    int k = backtrace(frames, 10);
-    for (int i = 1; i < k; i++) {
-        Dl_info d;
-        if (!dladdr(frames[i], &d)) continue;
-        const char *name = d.dli_sname ? d.dli_sname : d.dli_fname ? strrchr(d.dli_fname, '/') : NULL;
-        if (!name || !strcmp(name, "mng_exit_unnamed")) continue;
-        mng_exit_cat(text, sizeof text, &n, " ");
-        mng_exit_cat(text, sizeof text, &n, name[0] == '/' ? name + 1 : name);
-    }
+    mng_exit_callers(text, sizeof text, &n, "mng_exit_unnamed");
     /* in the game (its window runs) nobody asked for this end: the crash log takes it; a tool's or probe's end is a line */
     mng_exit_record(INT_MIN, "exit-unnamed", text, __atomic_load_n(&mng_exit_in_game, __ATOMIC_ACQUIRE));
 }
@@ -434,6 +443,8 @@ static inline void mng_exit_signals(void) {}
 #import <AppKit/NSApplication.h>
 #import <AppKit/NSButton.h>
 #import <AppKit/NSEvent.h>
+#import <AppKit/NSMenu.h>
+#import <AppKit/NSMenuItem.h>
 #import <AppKit/NSWindow.h>
 /* An AppKit app's end through terminate: (its delegate's applicationWillTerminate: and the rest run); for a file that
    imports AppKit before this header. */
@@ -461,19 +472,34 @@ static inline void mng_quit_watch(void) {
     [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil
                                                   usingBlock:^(NSNotification *note) { (void)note; mng_quit_noted(); }];
 }
-/* The game's frontend, before its [NSApp run]: AppKit's terminate: writes its line, and an exit() that names no reason
-   from here on is an end nobody asked for (mng_exit_unnamed starts the crash log). */
+/* The menu's Quit, by the mouse or by Command-Q: every frontend's item sends its window performClose:, and AppKit says so
+   just before (tests/test_exit_reasons.py checks the items). Until 2026-12-22 the reason was read off AppKit's current
+   event, which is an old one while a menu's action runs (the menu is gone by then): 106 of the site's 590 crash reports
+   were players who quit. */
+static inline void mng_menu_quit_watch(void) {
+    static int watching;
+    if (watching++) return;
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSMenuWillSendActionNotification object:nil queue:nil
+                                                  usingBlock:^(NSNotification *note) {
+        NSMenuItem *item = note.userInfo[@"MenuItem"];
+        if (item.action == @selector(performClose:)) mng_close_because("the menu's Quit");
+    }];
+}
+/* The game's frontend, before its [NSApp run]: AppKit's terminate: writes its line, the menu's Quit names itself, and an
+   exit() that names no reason from here on is an end nobody asked for (mng_exit_unnamed starts the crash log). */
 static inline void mng_game_window_runs(void) {
     mng_quit_watch();
+    mng_menu_quit_watch();
     __atomic_store_n(&mng_exit_in_game, 1, __ATOMIC_RELEASE);
 }
-/* The window's close (windowWillClose:): who asked (mng_close_because), or else what AppKit was handling when it closed:
-   a key (the Quit menu's Command-Q, Command-W) or a click (on the window's close button or not). The close request runs
-   inside that event's handling, so the event is the one that closed it; from elsewhere (no event) it says so. */
+/* The window's close (windowWillClose:): who asked (mng_close_because), or else what AppKit was handling when it closed: a
+   key or a click (on the window's close button or not). The button's and a key's close run inside that event's handling,
+   so the event is the one that closed it. Any other event is only the last one AppKit took and closed nothing: the
+   functions the close came through say who did. */
 static inline const char *mng_window_close_reason(NSWindow *closing) {
     const char *who = __atomic_load_n(&mng_close_why, __ATOMIC_ACQUIRE);
     if (who) return who;
-    static char text[240];
+    static char text[900];
     NSEvent *e = NSApp.currentEvent;
     if (!e) snprintf(text, sizeof text, "nobody named a reason, and AppKit was handling no event");
     else if (e.type == NSEventTypeKeyDown || e.type == NSEventTypeKeyUp) {
@@ -490,7 +516,12 @@ static inline const char *mng_window_close_reason(NSWindow *closing) {
         snprintf(text, sizeof text, "nobody named a reason; AppKit was handling an event of type %ld", (long)e.type);
     BOOL user = e && (e.type == NSEventTypeKeyDown || e.type == NSEventTypeKeyUp || e.type == NSEventTypeLeftMouseDown ||
                       e.type == NSEventTypeLeftMouseUp);
-    if (!user) __atomic_store_n(&mng_close_unasked, 1, __ATOMIC_RELEASE);
+    if (!user) {
+        __atomic_store_n(&mng_close_unasked, 1, __ATOMIC_RELEASE);
+        size_t n = strlen(text);
+        mng_exit_cat(text, sizeof text, &n, "; the callers:");
+        mng_exit_callers(text, sizeof text, &n, "[NSWindow ");
+    }
     return text;
 }
 #endif
