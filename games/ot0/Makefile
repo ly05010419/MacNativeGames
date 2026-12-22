@@ -148,6 +148,7 @@ app: runtime shader-tools $(OUT)/launcher $(OUT)/AppIcon.icns
 	if [ -n "$(MNG_WORK)" ]; then plutil -insert MNGSourceRepo -string "$(MNG_REPO)" "$(APP)/Contents/Info.plist" && \
 	  plutil -insert MNGWorkFolder -string "$(MNG_WORK)" "$(APP)/Contents/Info.plist" && \
 	  plutil -insert MNGBuildPython -string "$(MNG_PYTHON)" "$(APP)/Contents/Info.plist"; fi
+	if [ -n "$(MNG_COMMIT)" ]; then plutil -insert MNGSourceCommit -string "$(MNG_COMMIT)" "$(APP)/Contents/Info.plist"; fi
 	@if [ "$(SIGN)" = "1" ]; then codesign --force --sign - -r='designated => identifier "org.macnativegames.ot0"' "$(APP)"; fi   # the bundle ID as requirement (build_app.sign_app)
 	@echo "built $(APP) for $(DISPLAY_VERSION)"
 

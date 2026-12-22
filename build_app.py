@@ -2586,6 +2586,9 @@ def record_update_source(info, work):
     info['MNGSourceRepo'] = str(REPO)
     info['MNGWorkFolder'] = str(Path(work).resolve())
     info['MNGBuildPython'] = sys.executable
+    commit = source_commit()
+    if commit:   # a crash report, the HUD box and MNG Launcher's update button read it
+        info['MNGSourceCommit'] = commit
 
 
 OLD_WORK_GAMES = {'OcarinaOfTime_build': 'oot', 'FortunesWeave_build': 'fefw'}   # recorded_work_folder's names of the games not in APPS

@@ -182,8 +182,9 @@ def update_record(record):
     repo, work, python = record
     if not work:
         return {}
-    return {'MNGSourceRepo': str(repo or ORI.parents[1]), 'MNGWorkFolder': str(Path(work).resolve()),
-            'MNGBuildPython': str(python or sys.executable)}
+    port_app(repo)
+    from tools.port_app import bundle
+    return bundle.update_record(Path(work).resolve(), repo or ORI.parents[1], str(python or sys.executable))
 
 
 def port_app(repo):

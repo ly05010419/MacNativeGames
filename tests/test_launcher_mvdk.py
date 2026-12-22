@@ -78,7 +78,7 @@ class Wiring(unittest.TestCase):
         script = (ROOT / 'games/mvdk/scripts/build_mvdk.py').read_text()
         self.assertIn(f"APP_NAME, BUNDLE_ID, EXECUTABLE = '{build.APP_NAME}', '{build.BUNDLE_ID}'", script)
         self.assertIn("f'-r=designated => identifier \"{BUNDLE_ID}\"'", script)
-        self.assertIn('MNGWorkFolder=str(tree.parent.resolve())', script)
+        self.assertIn('**port_bundle.update_record(tree.parent.resolve(), GAME_DIR.parents[1])', script)
         self.assertIn('#define GAME_FOLDER "MvDK"', (ROOT / 'games/mvdk/runtime/game_version.h').read_text())
         self.assertEqual(games.MVDK.data_folder, 'MvDK')
         self.assertEqual(games.PAGES['mvdk'], ('storage', 'saves'))

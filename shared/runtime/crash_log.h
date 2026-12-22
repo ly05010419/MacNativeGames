@@ -13,16 +13,17 @@
    crash_log_begin(why) is the first thing a real crash does (the signal handler where its report starts, abort_report):
    it creates ~/Library/Logs/MacNativeGames/crashes/<program>-<seconds>.txt, writes a header, the ring (the game's output
    so far, oldest first) and what is still in the pipe, then puts the file on stderr, so the handler's report that
-   follows (fault, registers, the guest module and offset, the frames) goes into it too. With the log on, the report
-   goes on into the log as before, and the file is still whole by itself: it takes the log's end (the last CRASH_RING
-   bytes) at the crash, and at the process's end (mng_exit_end_hook, crash_log_end) all the log got since, the report
-   and the reason line. It used to hold only the log's path, read when the Launcher sent it, minutes later: by then the
+   follows (fault, registers, the guest module and offset, the frames) goes into it too. Of an output longer than the
+   ring the first CRASH_HEAD bytes are kept as well: the commit, the settings and the start's lines are there, and 35
+   reports of long games were without them (2026-12-22). With the log on, the report goes on into the log as before, and
+   the file is still whole by itself: it takes the same two parts of the log at the crash, and at the process's end
+   (mng_exit_end_hook, crash_log_end) all the log got since, the report and the reason line. It used to hold only the log's path, read when the Launcher sent it, minutes later: by then the
    player had started the game again, the launcher had made a new log, and five reports went to the site with another
    run's output and no crash in it (2026-12-14). Only open / write / read / pread / fstat / fcntl / dup2 run at the
    crash (async-signal-safe); the path is made at the start, and the log is opened for reading there.
 
-   The header also says what the game was doing (2026-12-13, the site's first crash reports needed a second run to tell):
-   how long it had run, the crashing thread (name, id, main or not), where the app's own code lies in memory (a crash in
+   The header names the commit the app was built from (crash_find_commit) and says what the game was doing (2026-12-13,
+   the site's first crash reports needed a second run to tell): how long it had run, the crashing thread (name, id, main or not), where the app's own code lies in memory (a crash in
    it, and not in the game's modules, is a place in the app's binary only with that), the process's memory (footprint, its
    peak, the Mac's free memory) and every graphics-*.txt setting the player picked (the folder of TOTK_CONTROLS, where all games
    keep them). Only Mach calls, open / read and the thread's own name: nothing that allocates or locks.
@@ -73,10 +74,11 @@ static inline void crash_put_memory(const void *context) { (void)context; }
 #include <unistd.h>
 
 #define CRASH_RING (8u << 20)
+#define CRASH_HEAD (256u << 10)
 #ifndef CRASH_TURN_MS
 #define CRASH_TURN_MS 10000   /* the longest wait for another thread's report; one takes some tens of milliseconds */
 #endif
-static char *crash_ring;
+static char *crash_ring;                  /* and after it the output's first CRASH_HEAD bytes */
 static uint64_t crash_ring_head;          /* bytes ever written; the ring holds the last CRASH_RING of them */
 static int crash_pipe = -1;               /* the pipe's read end, ring mode only */
 static int crash_ring_busy;               /* the reader may hold bytes that are neither in the pipe nor in the ring */
@@ -88,6 +90,7 @@ static int crash_file = -1;               /* the crash file, kept open for crash
 static uint64_t crash_log_copied;         /* the log's bytes the crash file has (log mode) */
 static int crash_writing;                 /* a crash file takes what goes to stderr from here on */
 static char crash_program[64];
+static char crash_commit[8];            /* seven digits: 32 and more are taken out of a report before it is sent (build_errors.py) */
 static char crash_owner[32];            /* mng_slot_owner: a test run's crash is not sent (error_reports.py) */
 static char crash_settings[PATH_MAX];   /* the settings folder (TOTK_CONTROLS's), with a trailing slash */
 static uint64_t crash_started_ns;
@@ -114,6 +117,7 @@ static void crash_ring_add(const char *b, size_t n) {
         memcpy(crash_ring + at, b + i, part);
         i += part;
     }
+    if (h < CRASH_HEAD) memcpy(crash_ring + CRASH_RING + h, b, n < CRASH_HEAD - h ? n : (size_t)(CRASH_HEAD - h));
     __atomic_store_n(&crash_ring_head, h + n, __ATOMIC_RELEASE);
 }
 
@@ -164,6 +168,29 @@ static void crash_find_code(void) {
     }
 }
 
+/* The commit the app was built from: what its launcher hands over, else MNGSourceCommit in the Info.plist of the app this
+   program lies in (every packager writes it, tests/test_packaging_standard.py). The game's own line and the HUD box read
+   TOTK_SOURCE_COMMIT, so they have it from here on too. */
+static void crash_find_commit(void) {
+    const char *said = getenv("TOTK_SOURCE_COMMIT");
+    char path[PATH_MAX], info[32768]; uint32_t room = sizeof path;
+    if (!said || !*said) {
+        if (_NSGetExecutablePath(path, &room) != 0) return;
+        char *in = strstr(path, ".app/Contents/");
+        if (!in || strlcpy(in, ".app/Contents/Info.plist", sizeof path - (size_t)(in - path)) >= sizeof path - (size_t)(in - path)) return;
+        const int f = open(path, O_RDONLY | O_CLOEXEC);
+        const ssize_t n = f >= 0 ? read(f, info, sizeof info - 1) : -1;
+        if (f >= 0) close(f);
+        info[n > 0 ? n : 0] = 0;
+        said = strstr(info, "<key>MNGSourceCommit</key>");
+        said = said ? strstr(said, "<string>") : NULL;
+        if (!said) return;
+        said += strlen("<string>");
+    }
+    snprintf(crash_commit, sizeof crash_commit, "%.*s", (int)strspn(said, "0123456789abcdef"), said);
+    if (crash_commit[0]) setenv("TOTK_SOURCE_COMMIT", crash_commit, 1);
+}
+
 static void crash_log_start(void) {
     static int started;
     if (started++) return;
@@ -181,6 +208,7 @@ static void crash_log_start(void) {
     snprintf(crash_owner, sizeof crash_owner, "%s", owner ? owner : "");
     crash_started_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     crash_find_code();
+    crash_find_commit();
     const char *controls = getenv("TOTK_CONTROLS"), *slash = controls ? strrchr(controls, '/') : NULL;
     if (slash && (size_t)(slash - controls) + 2 < sizeof crash_settings) {
         memcpy(crash_settings, controls, (size_t)(slash - controls) + 1);
@@ -204,7 +232,7 @@ static void crash_log_start(void) {
     if (stat("/dev/null", &null) != 0 || !S_ISCHR(err.st_mode) || err.st_rdev != null.st_rdev) return;   /* a terminal, a pipe: left alone */
     int p[2];
     if (pipe(p) != 0) return;
-    crash_ring = (char *)malloc(CRASH_RING);
+    crash_ring = (char *)malloc(CRASH_RING + CRASH_HEAD);
     if (!crash_ring) { close(p[0]); close(p[1]); return; }
     fcntl(p[0], F_SETFD, FD_CLOEXEC);
     fcntl(p[1], F_SETFL, fcntl(p[1], F_GETFL) | O_NONBLOCK);   /* a full pipe drops a line, never holds a game thread up */
@@ -351,6 +379,17 @@ static void crash_put_state(int fd) {
     }
 }
 
+/* The output's line in the header, and of a longer output its beginning. from: where the last CRASH_RING bytes begin */
+static void crash_put_beginning(int fd, uint64_t size, uint64_t from) {
+    const uint64_t first = from < CRASH_HEAD ? from : CRASH_HEAD;
+    crash_put(fd, "\noutput: "); crash_put_u64(fd, size);
+    crash_put(fd, from > first ? " bytes, the first 256 KiB and the last 8 MiB below\n" : " bytes, all below\n");
+    crash_put(fd, "--- output ---\n");
+    if (crash_log_file[0]) crash_copy(crash_log_read, 0, first, fd);
+    else if (first) write(fd, crash_ring + CRASH_RING, (size_t)first);
+    if (from > first) { crash_put(fd, "\n--- "); crash_put_u64(fd, from - first); crash_put(fd, " bytes left out ---\n"); }
+}
+
 static void crash_log_begin(const char *why) {
     if (!crash_dir[0] || !crash_take_turn() || crash_begun) return;
     crash_begun = 1;
@@ -367,6 +406,7 @@ static void crash_log_begin(const char *why) {
     crash_put(fd, "MNG crash report 1\nprogram: "); crash_put(fd, crash_program);
     crash_put(fd, "\nwhy: "); crash_put(fd, why);
     crash_put(fd, "\ntime: "); crash_put_u64(fd, now);
+    if (crash_commit[0]) { crash_put(fd, "\ncommit: "); crash_put(fd, crash_commit); }
     if (crash_owner[0]) { crash_put(fd, "\nowner: "); crash_put(fd, crash_owner); }
     crash_put_state(fd);
     if (crash_log_file[0]) {   /* the log is on: the report goes on into it, and from there into this file (crash_log_end) */
@@ -374,8 +414,7 @@ static void crash_log_begin(const char *why) {
         struct stat st;
         if (crash_log_read < 0 || fstat(crash_log_read, &st) != 0) { crash_put(fd, "\n"); close(fd); return; }
         uint64_t size = (uint64_t)st.st_size, from = size > CRASH_RING ? size - CRASH_RING : 0;
-        crash_put(fd, "\noutput: "); crash_put_u64(fd, size); crash_put(fd, from ? " bytes, the last 8 MiB below\n" : " bytes, all below\n");
-        crash_put(fd, "--- output ---\n");
+        crash_put_beginning(fd, size, from);
         crash_copy(crash_log_read, from, size, fd);
         char last = '\n';
         if (size && pread(crash_log_read, &last, 1, (off_t)size - 1) == 1 && last != '\n') crash_put(fd, "\n");
@@ -387,10 +426,9 @@ static void crash_log_begin(const char *why) {
     }
     if (crash_pipe >= 0) crash_ring_take_over();
     uint64_t head = __atomic_load_n(&crash_ring_head, __ATOMIC_ACQUIRE);
-    crash_put(fd, "\noutput: "); crash_put_u64(fd, head); crash_put(fd, head > CRASH_RING ? " bytes, the last 8 MiB below\n" : " bytes, all below\n");
-    crash_put(fd, "--- output ---\n");
+    const uint64_t from = head > CRASH_RING ? head - CRASH_RING : 0;
+    crash_put_beginning(fd, head, from);
     if (crash_ring && head) {
-        uint64_t from = head > CRASH_RING ? head - CRASH_RING : 0;
         size_t at = (size_t)(from % CRASH_RING), len = (size_t)(head - from);
         size_t first = len < CRASH_RING - at ? len : CRASH_RING - at;
         write(fd, crash_ring + at, first);

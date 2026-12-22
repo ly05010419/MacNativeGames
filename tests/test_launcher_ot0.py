@@ -92,7 +92,8 @@ class Wiring(unittest.TestCase):
         make = (ROOT / 'games/ot0/Makefile').read_text()
         self.assertIn(f"<key>CFBundleIdentifier</key><string>{build.BUNDLE_ID}</string>", make)
         self.assertIn(f"""codesign --force --sign - -r='designated => identifier "{build.BUNDLE_ID}"' "$(APP)\"""", make)
-        for key, var in (('MNGSourceRepo', 'MNG_REPO'), ('MNGWorkFolder', 'MNG_WORK'), ('MNGBuildPython', 'MNG_PYTHON')):
+        for key, var in (('MNGSourceRepo', 'MNG_REPO'), ('MNGWorkFolder', 'MNG_WORK'), ('MNGBuildPython', 'MNG_PYTHON'),
+                         ('MNGSourceCommit', 'MNG_COMMIT')):
             self.assertIn(f'plutil -insert {key} -string "$({var})"', make)
         self.assertEqual(games.OT0.data_folder, 'OT0')
         self.assertEqual(games.PAGES['ot0'], ('storage', 'saves'))

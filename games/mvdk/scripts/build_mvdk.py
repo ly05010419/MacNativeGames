@@ -473,6 +473,8 @@ def step_app(tree, out, logs):
     link_path.parent.mkdir(parents=True, exist_ok=True)
     link_path.symlink_to(os.path.relpath(tmp / 'Contents/Helpers' / bundle.name / 'Contents/Resources/romfs.bin', link_path.parent))
     clone(tree / 'build/app-launcher', tmp / f'Contents/MacOS/{EXECUTABLE}')
+    sys.path.insert(0, str(GAME_DIR.parents[1]))
+    from tools.port_app import bundle as port_bundle
     info = dict(CFBundleDevelopmentRegion='en', CFBundleExecutable=EXECUTABLE, CFBundleIdentifier=BUNDLE_ID, CFBundleName=APP_NAME,
                 CFBundleDisplayName=APP_NAME, CFBundlePackageType='APPL', CFBundleShortVersionString=EXPECTED['display_version'],
                 CFBundleVersion=str(EXPECTED['version'] + 1), LSMinimumSystemVersion='26.0', NSHighResolutionCapable=True,
@@ -480,7 +482,7 @@ def step_app(tree, out, logs):
                 GCSupportsControllerUserInteraction=True,
                 # what made the app, as build_app.record_update_source writes it: a rebuild without --work (MNG Launcher,
                 # build_app.default_work) reuses this work folder
-                MNGSourceRepo=str(GAME_DIR.parents[1]), MNGWorkFolder=str(tree.parent.resolve()), MNGBuildPython=sys.executable)
+                **port_bundle.update_record(tree.parent.resolve(), GAME_DIR.parents[1]))
     icon = tree / 'build/AppIcon.icns'
     if icon.exists():
         clone(icon, tmp / 'Contents/Resources/AppIcon.icns')

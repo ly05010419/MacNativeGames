@@ -82,7 +82,7 @@ class Wiring(unittest.TestCase):
         script = (ROOT / 'games/ssbu/scripts/build_ssbu.py').read_text()
         self.assertIn(f"APP_NAME, BUNDLE_ID, EXECUTABLE = '{build.APP_NAME}', '{build.BUNDLE_ID}'", script)
         self.assertIn("f'-r=designated => identifier \"{BUNDLE_ID}\"'", script)
-        self.assertIn('MNGWorkFolder=str(work.resolve())', script)
+        self.assertIn('**port_bundle.update_record(work.resolve(), GAME_DIR.parents[1])', script)
         self.assertIn('#define GAME_FOLDER "SSBU"', (ROOT / 'games/ssbu/runtime/game_version.h').read_text())
         self.assertEqual(games.SSBU.data_folder, 'SSBU')
         self.assertEqual(games.PAGES['ssbu'], ('storage', 'saves'))
