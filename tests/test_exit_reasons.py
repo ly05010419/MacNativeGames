@@ -496,8 +496,8 @@ class AppKitQuit(ProgramRun, unittest.TestCase):
             "[exit] exit-close (code 0): the window closed: the app quit (exit-test-quit): the test's own quit"])
 
     def test_the_menus_quit_names_the_close(self):
-        """106 of the site's 590 crash reports were players who quit (2026-12-22): the menu's Quit closes the window, the
-        reason was read off AppKit's current event, and that is an old one while a menu's action runs."""
+        """92 of the site's crash reports are a window closed by neither a key nor a click (2026-12-22): the menu's Quit
+        closes it, the reason was read off AppKit's current event, and that is an old one while a menu's action runs."""
         for how in ('menu', 'command-q'):
             with self.subTest(how=how):
                 self.setUp()

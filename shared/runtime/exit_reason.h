@@ -474,8 +474,8 @@ static inline void mng_quit_watch(void) {
 }
 /* The menu's Quit, by the mouse or by Command-Q: every frontend's item sends its window performClose:, and AppKit says so
    just before (tests/test_exit_reasons.py checks the items). Until 2026-12-22 the reason was read off AppKit's current
-   event, which is an old one while a menu's action runs (the menu is gone by then): 106 of the site's 590 crash reports
-   were players who quit. */
+   event, which is an old one while a menu's action runs (the menu is gone by then), so a quit was sent to the site as a
+   crash: 92 of its reports are a window closed by neither a key nor a click, 29 of them since 1.2.6. */
 static inline void mng_menu_quit_watch(void) {
     static int watching;
     if (watching++) return;
