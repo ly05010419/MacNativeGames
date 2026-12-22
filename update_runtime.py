@@ -45,7 +45,10 @@ the installed game data is kept, so the first start does not verify the 16 GB ag
 the app folder. If the installed app then fails its --check, the replaced one is put back. A running game is waited for,
 not closed.
 """
-import argparse, json, os, plistlib, re, struct, subprocess, sys, time
+import os, sys
+# no bytecode from this command or a Python it starts: build_app.py says why
+sys.dont_write_bytecode, os.environ['PYTHONDONTWRITEBYTECODE'] = True, '1'
+import argparse, json, plistlib, re, struct, subprocess, time
 from pathlib import Path
 
 import build_app

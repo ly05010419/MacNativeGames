@@ -23,6 +23,9 @@ and the report says how many shaders wait for a build that has one.
 Tears of the Kingdom and Breath of the Wild (build_app.py apps) and Ocarina of Time (games/oot/build.py update_shaders,
 its own list tools in games/oot/scripts).
 """
+import os, sys
+# no bytecode from this command or a Python it starts: build_app.py says why
+sys.dont_write_bytecode, os.environ['PYTHONDONTWRITEBYTECODE'] = True, '1'
 import argparse
 import hashlib
 import json
@@ -30,7 +33,6 @@ from pathlib import Path
 import plistlib
 import struct
 import subprocess
-import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parent
