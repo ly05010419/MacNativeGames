@@ -74,6 +74,13 @@ BOTW_PHONE = re.compile(r'\bPHONE_RENDER[ \t]*=[ \t]*(0x[0-9a-fA-F]+)')   # enum
 BOTW_SIZE_INIT = re.compile(r'\bsize_init\[\][ \t]*=[ \t]*\{([^}]*)\}')   # 1.6.0's output size: movz at each, movk 12 bytes on
 BOTW_MOVK = re.compile(r'\bRENDER_MOVK[ \t]*=[ \t]*(0x[0-9a-fA-F]+)')
 BOTW_WORDS = re.compile(r'\b(\w+)[ \t]*=[ \t]*(0x[0-9a-fA-F]+)[ \t]*,[ \t]*\1_WORDS[ \t]*=[ \t]*(\d+)')   # enum { PAD_LOOP = 0x.., PAD_LOOP_WORDS = 38 }
+# The tables of a patch that two programs share (effects_patch.h EffectsSites, totk_vr_headlook.h TotkVrSites): designated
+# fields, which the literal scan does not read.
+EFFECTS_TABLE = re.compile(r'static const EffectsSites \w+ = \{(.*?)\n\};', re.S)
+EFFECTS_LOD = re.compile(r'\.lod = \{([^}]*)\}')
+VR_TABLE = re.compile(r'static const TotkVrSites \w+ = \{(.*?)\n\};', re.S)
+VR_WORD = re.compile(r'\.(?:site|call|callee|arg|calc) = (0x[0-9a-fA-F]+)|\{(0x[0-9a-fA-F]+), 0x[0-9a-fA-F]+\}')   # the second form: a row of .owners
+VR_VTABLE = re.compile(r'\.vtable = (0x[0-9a-fA-F]+)')
 PCHTXT_TABLE = re.compile(r'g_pchtxt_reserved\[\][ \t]*=[ \t]*\{.*?\n\};', re.S)   # TOTK_PCHTXT's copy of this list, not sites
 JQ_TABLE = re.compile(r'g_jq_site\[JQ_SITES\][ \t]*=[ \t]*\{.*?\n\};', re.S)
 CONDITION = re.compile(r'\s*#\s*(ifdef|ifndef|if|elif|else|endif)\b(.*)')
@@ -184,6 +191,23 @@ def _sites_in_literals(text, source):
     return [Site(f'{source}:{line}', offset, 4) for offset, line in found]
 
 
+def _shared_table_sites(text, source):
+    """The sites this program gives a patch that two programs share, as the patch checks or writes them. effects_patch.h: every
+    address in the table (its other numbers are instruction words, above MAX_IMAGE) and the word after each LOD site.
+    totk_vr_headlook.h: the words of the camera, the view setter and the projection, and two pointers of the projection's
+    vtable (its first entry and the method at +0x58)."""
+    found = []
+    for match in EFFECTS_TABLE.finditer(text):
+        body = re.sub(r'/\*.*?\*/', ' ', match.group(1), flags=re.S)
+        after_lod = [int(n, 16) + 4 for n in re.findall(r'0x[0-9a-fA-F]+', EFFECTS_LOD.search(body).group(1))]
+        found += [(n, 4, match.start()) for n in [int(n, 16) for n in re.findall(r'0x[0-9a-fA-F]+', body)] + after_lod if n < MAX_IMAGE]
+    for match in VR_TABLE.finditer(text):
+        found += [(int(field or owner, 16), 4, match.start()) for field, owner in VR_WORD.findall(match.group(1))]
+        vtable = int(VR_VTABLE.search(match.group(1)).group(1), 16)
+        found += [(vtable + entry, 8, match.start()) for entry in (0, 0x58)]
+    return [Site(f'{source}:{_line_of(text, start)}', offset, size) for offset, size, start in found]
+
+
 def _line_of(text, index):
     return text.count('\n', 0, index) + 1
 
@@ -221,7 +245,7 @@ def patcher_sites(version):
         return botw_sites(text, source, BOTW_DEFINED[version])
     foreign = [(start, end) for block, start, end in branch_spans(text) if block not in (version, None)]
     scoped = _blank(text, foreign)
-    found = _sites_in_literals(_blank(scoped, [m.span() for m in CLOTH.finditer(text)]), source)
+    found = _sites_in_literals(_blank(scoped, [m.span() for m in CLOTH.finditer(text)]), source) + _shared_table_sites(scoped, source)
     for block, body in blocks(text):
         if block != version:
             continue

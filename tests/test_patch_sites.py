@@ -109,6 +109,25 @@ class Extraction(unittest.TestCase):
         self.assertIn(0x628c74, found)                  # ultrawide
         self.assertNotIn(0x8f6c60, found)               # game_patches.c is not compiled for 1.4.3
 
+    def test_v143_sites_include_the_tables_it_shares_with_the_switch_2_edition(self):
+        """effects_patch.h and totk_vr_headlook.h take 1.4.3's sites from tables of named fields (EffectsSites, TotkVrSites).
+        A changed word of the effects page ends the app at the start (effects_install), so --mod has to refuse the mod."""
+        found = offsets('v143', BUILD_ID_V0)
+        lod = (0x7ad1c, 0x7c00c, 0x7c4b0, 0x7d4a8, 0x80f30, 0x1ee8474, 0x2870578, 0x287200c, 0x2872a30, 0x2874924, 0x2874cfc, 0x287f53c)
+        for site in (*lod, *(site + 4 for site in lod),     # LOD distance, and the load after each site
+                     0x628c30, 0x628c3c,                # render distance, field of view
+                     0xf5998, 0xf59b8, 0x683604,        # shadow resolution, the sun's shadow size
+                     0x1ec606c, 0x1ec6180,              # depth of field
+                     0x628c38, 0x628c6c, 0xf599c, 0x683608, 0x1ec6070,          # words it only checks
+                     0x6289a4, 0xbea74, 0xb33e8,        # the VR camera: its hook, the view setter's call and first word
+                     0x6286d4, 0x6286e4, 0x628c14, 0x628c24, 0xb3438, 0x27d5438):   # the loads up to the camera, the projection
+            self.assertIn(site, found, hex(site))
+        vtable = {site.offset: site.size for site in patch_sites.sites('v143') if site.offset in (0x39023e0, 0x39023e0 + 0x58)}
+        self.assertEqual(vtable, {0x39023e0: 8, 0x39023e0 + 0x58: 8})     # pointers of the projection's vtable
+        self.assertNotIn(0xc9350, found)                # what the first of them points at: never read
+        for site in (0x28e16c, 0x6e0704, 0x929208):     # the Switch 2 Edition's table (tk2_patches.h): not 1.4.3's
+            self.assertNotIn(site, found, hex(site))
+
     def test_botw190_sites_follow_game_patches_botw_c(self):
         # Breath of the Wild 1.9.0: the rows {offset, word, ...} of the branch GAME_BOTW190 compiles, and nothing of 1.6.0's.
         found = offsets('botw190')
