@@ -242,26 +242,7 @@ static uint32_t pop(void) {
 }
 
 /* ---------- nn::prepo: play reports are not transmitted (no Nintendo servers) ---------- */
-static uint64_t reports;
-#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
-static unsigned report_save(const void *report) { (void)report; if (!(reports++ % 100)) fprintf(stderr, "[totk] play report kept local (not transmitted), count %llu\n", (unsigned long long)reports); return 0; }
-#else
-#if defined(GAME_PSV)
-static unsigned report_save(const void *report) { (void)report; if (!(reports++ % 100)) fprintf(stderr, "[psv] play report kept local (not transmitted), count %llu\n", (unsigned long long)reports); return 0; }
-#else
-static unsigned report_save(const void *report) { (void)report; if (!(reports++ % 100)) fprintf(stderr, "[totk] play report kept local (not transmitted), count %llu\n", (unsigned long long)reports); return 0; }
-#endif
-#endif
-static unsigned report_save_uid(const void *report, const void *uid) { (void)uid; return report_save(report); }
-static unsigned immediate_transmission(void) { return 0; }
-static unsigned connection_status(void *report, const char *a, const char *b, const char *c) { (void)report; (void)a; (void)b; (void)c; return 0; }
-#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
-#else
-#if defined(GAME_PSV) || defined(GAME_XC3)
-/* AddSessionId (Xenoblade Chronicles 3): the play-report session id, which only matters to a report that is sent; none is. */
-static unsigned add_session_id(void *report, const char *key) { (void)report; (void)key; return 0; }
-#endif
-#endif
+#include "play_report.h"
 
 /* ---------- nn::nfp: the host has no NFC reader ---------- */
 #define NFP_DEVICE_NOT_FOUND 0x8073u   /* nfp module 115, description 64 */
@@ -598,15 +579,7 @@ void *runtime_applet_override(const char *name) {
 #endif
 #endif
 #endif
-        {"_ZN2nn5prepo10PlayReport4SaveEv", report_save}, {"_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", report_save_uid},
-        {"_ZN2nn5prepo28RequestImmediateTransmissionEv", immediate_transmission},
-#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
-#else
-#if defined(GAME_PSV) || defined(GAME_XC3)
-        {"_ZN2nn5prepo12AddSessionIdEPNS0_10PlayReportEPKc", add_session_id},
-#endif
-#endif
-        {"_ZN2nn5prepo27AddInternetConnectionStatusEPNS0_10PlayReportEPKcS4_S4_", connection_status},
+        PLAY_REPORT_ROWS,
         {"_ZN2nn3nfp10InitializeEv", nfp_initialize}, {"_ZN2nn3nfp8FinalizeEv", nfp_finalize}, {"_ZN2nn3nfp8GetStateEv", nfp_get_state},
         {"_ZN2nn3nfp11ListDevicesEPNS0_12DeviceHandleEPii", nfp_list},
         {"_ZN2nn3nfp29AttachAvailabilityChangeEventEPNS_2os15SystemEventTypeE", nfp_attach_availability},

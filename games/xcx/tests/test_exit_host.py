@@ -17,6 +17,7 @@ int runtime_core_away(void){return 0;}
 void runtime_core_back(int *away){(void)away;}
 void hle_bind_system_event(void *event,int autoclear){(void)event;(void)autoclear;}
 void runtime_pseudo_device_id(uint8_t *out){(void)out;}
+void *runtime_symbol(const char *name){(void)name;return NULL;}
 static unsigned drain_exit(void){
  unsigned char (*pop)(uint32_t *)=runtime_applet_override("_ZN2nn2oe25TryPopNotificationMessageEPj");
  uint32_t message;unsigned exits=0;

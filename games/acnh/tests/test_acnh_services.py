@@ -106,6 +106,7 @@ uint64_t runtime_desired_language(void) { return 0; }
 int runtime_core_away(void) { return 0; }
 void runtime_core_back(int *away) { (void)away; }
 void hle_bind_system_event(void *event, int clear) { (void)event; (void)clear; }
+void *runtime_symbol(const char *name) { (void)name; return NULL; }
 _Noreturn void runtime_fail(const char *message) { (void)message; abort(); }
 int main(void) {
     typedef unsigned char (*Get)(void);

@@ -3513,6 +3513,7 @@
     "runtime/phone_panel.h",
     "runtime/phone_server.h",
     "runtime/phone_tls.h",
+    "runtime/play_report.h",
     "runtime/romfs_read_exact.h",
     "runtime/start_notice.h",
     "runtime/symbol_bind.h",

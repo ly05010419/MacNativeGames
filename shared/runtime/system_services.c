@@ -938,7 +938,6 @@ void *runtime_by3_override(const char *name) {
         {"_ZN2nn4time26StandardNetworkSystemClock3nowEv", network_clock_now},
         {"_ZN2nn3err21ReportMultimediaErrorENS_6ResultERKN5movie25MultimediaTelemetryReportE", nop},
         {"_ZN2nn3nsd24GetEnvironmentIdentifierEPNS0_21EnvironmentIdentifierE", environment_identifier},
-        {"_ZN2nn5prepo10InitializeEv", nop},
 #if defined(GAME_UNICORN)
         {"_ZN2nn3hid18StartSixAxisSensorERKNS0_19SixAxisSensorHandleE", nop},
         {"_ZN2nn7account13PushOpenUsersEv", push_open_users},
@@ -1027,14 +1026,6 @@ void *runtime_by3_override(const char *name) {
         {"_ZN2nn4bcat27UnmountDeliveryCacheStorageEv", nop},
         {"_ZN2nn4bcat31EnumerateDeliveryCacheDirectoryEPiPNS0_13DirectoryNameEi", bcat_enumerate},
 #else
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
-#else
-#if defined(GAME_ACNH)
-        {"_ZN2nn5prepo28RequestImmediateTransmissionEv", ok},
-        {"_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", ok},
-        {"_ZN2nn5prepo10PlayReport4SaveEv", ok},
-#endif
-#endif
         {"_ZN2nn3hid18StartSixAxisSensorERKNS0_19SixAxisSensorHandleE", nop},
 #if defined(GAME_ALC)
         {"_ZN2nn2vi10InitializeEv", ok},

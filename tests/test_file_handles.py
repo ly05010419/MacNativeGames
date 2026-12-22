@@ -37,6 +37,7 @@ GENERATED = {
     'control_config.h': '#define GAME_SUPPORTED_LANGUAGES 0x1u\n#define GAME_SAVE_SIZE 0x100000LL\n'
                         '#define GAME_SAVE_JOURNAL_SIZE 0x100000LL\n',
     'xcx_version_config.h': '#define TOTK_GAME_VERSION "1.0.0"\n#define TOTK_GAME_DIR "v100"\n',
+    'addons_config.h': '#define UNICORN_AOC_COUNT 0\n#define UNICORN_AOC_ROWS {0}\n',
 }
 
 
