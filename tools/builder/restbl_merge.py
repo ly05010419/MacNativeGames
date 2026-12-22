@@ -90,9 +90,9 @@ def carry(game_from, game_to, mods_from, base=None):
     game_from is the game's own table of that platform, mods_from the composed one. base: the table a mod brought for this
     platform, which takes the game's place. Compressed as merge() writes."""
     zstd = _zstd()
-    _, _, from_hash, from_name = parse(zstd.decompress(game_from), "the game's table it was made for")
-    version, width, to_hash, to_name = parse(zstd.decompress(base or game_to), "the game's own table")
-    _, _, mods_hash, mods_name = parse(zstd.decompress(mods_from), "the mods' table")
+    _, _, from_hash, from_name = _read(game_from, "the game's table it was made for")
+    version, width, to_hash, to_name = _read(base or game_to, "the game's own table")
+    _, _, mods_hash, mods_name = _read(mods_from, "the mods' table")
     raw = write(version, width, _carried(from_hash, to_hash, mods_hash), _carried(from_name, to_name, mods_name))
     packed = zstd.compress(raw, level=9)
     if not _declares_size(packed) or zstd.decompress(packed) != raw:
@@ -154,6 +154,16 @@ def parse(data, name='table'):
     return version, width, by_hash, by_name
 
 
+def _read(packed, name):
+    """parse() of a compressed table."""
+    zstd = _zstd()
+    try:
+        raw = zstd.decompress(packed)
+    except zstd.ZstdError as e:
+        raise TableError(f'{name}: {e}') from None
+    return parse(raw, name)
+
+
 def write(version, width, by_hash, by_name):
     """The raw table: hash records sorted by crc, name records by name, names padded with zeros to width."""
     if any(len(key) >= width for key in by_name):
@@ -182,8 +192,8 @@ def _largest(base, tables):
 def merge(game_table, mod_tables):
     """The game's compressed table and the mods' compressed tables -> one compressed table (see the module's words)."""
     zstd = _zstd()
-    version, width, by_hash, by_name = parse(zstd.decompress(game_table), 'the game\'s table')
-    mods = [parse(zstd.decompress(raw), f'mod table {i + 1}') for i, raw in enumerate(mod_tables)]
+    version, width, by_hash, by_name = _read(game_table, "the game's table")
+    mods = [_read(raw, f'mod table {i + 1}') for i, raw in enumerate(mod_tables)]
     raw = write(version, width, _largest(by_hash, [m[2] for m in mods]), _largest(by_name, [m[3] for m in mods]))
     packed = zstd.compress(raw, level=9)
     if not _declares_size(packed) or zstd.decompress(packed) != raw:
