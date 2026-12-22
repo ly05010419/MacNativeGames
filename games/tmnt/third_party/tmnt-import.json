@@ -3514,6 +3514,7 @@
     "runtime/phone_server.h",
     "runtime/phone_tls.h",
     "runtime/romfs_read_exact.h",
+    "runtime/start_notice.h",
     "runtime/symbol_bind.h",
     "runtime/symbols.c",
     "runtime/symbols.h",

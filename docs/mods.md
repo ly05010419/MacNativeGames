@@ -68,8 +68,10 @@ A folder without `manifest.tsv` means "no mod". Files copied into the folder but
 used. In detail:
 
 - A **new path** that is not listed is treated as absent: the game cannot see the file.
-- A **replacement whose size or hash changed** without regenerating the manifest stops the start with
-  `RomFS overlay file missing or wrong size` or `RomFS overlay integrity mismatch`.
+- A **replacement whose size or hash changed** (or that is gone) without regenerating the manifest stops the start with
+  `RomFS overlay file missing or wrong size: <file> ...` or `RomFS overlay integrity mismatch: <file> ...`. macOS shows a
+  notice with that reason and what to do: click **Apply mods** again on the game's Mods page in MNG Launcher, make the
+  manifest again, or move the folder away to play without mods.
 - A path that exists in the game but is not listed is read from the game, so the copied file has no
   effect.
 
@@ -560,8 +562,9 @@ your Mac and never go into the repository or a pull request.
 
 ### When the start stops
 
-The game closes the window and writes one line to `~/Library/Logs/MacNativeGames/totk.log` instead of starting with data
-it cannot trust. The line above it names the file. The log is off by default: turn it on with
+The game closes the window instead of starting with data it cannot trust. macOS shows a notice with the reason and what to
+do about it, and `~/Library/Logs/MacNativeGames/exits.log` gets the same reason as one line. The whole log,
+`~/Library/Logs/MacNativeGames/totk.log`, is off by default: turn it on with
 `defaults write org.macnativegames.totk TOTK_DEBUG_LOG -bool YES` (`org.macnativegames.botw` for Breath of the Wild) and start
 the game again. The `grep` checks on this page need it too.
 
@@ -667,8 +670,9 @@ Mac 版王国之泪和旷野之息在一次完整核对之后为 mod 目录留�
 没有 `manifest.tsv` 就等于没有 mod。只把文件复制进目录但不写进清单，游戏不会使用：
 
 - 清单里没有的**新路径**会被当成不存在，游戏完全看不到这个文件。
-- 覆盖已有文件但大小或哈希变了、又没有重新生成清单，启动会直接报
-  `RomFS overlay file missing or wrong size` 或 `RomFS overlay integrity mismatch`。
+- 覆盖已有文件但大小或哈希变了（或者文件不见了）、又没有重新生成清单，启动会停下，报
+  `RomFS overlay file missing or wrong size: <文件> …` 或 `RomFS overlay integrity mismatch: <文件> …`。macOS 会弹出提示，
+  写明原因和做法：在 MNG Launcher 这个游戏的模组页再点一次**应用模组**，或者重新生成清单；不用模组就把文件夹移走。
 - 原版有这个路径、但清单里没列，游戏会读取原版文件，复制进去的文件看起来“没有效果”。
 
 ### 安装步骤
@@ -1065,7 +1069,7 @@ ContourPy（BSD-3-Clause）追踪拟合场的轮廓，像素边界由本项目�
 
 ### 启动停止时
 
-游戏会关掉窗口，并在 `~/Library/Logs/MacNativeGames/totk.log` 写下最后一行原因，它上面一行就是出问题的文件。日志默认关闭：先用 `defaults write org.macnativegames.totk TOTK_DEBUG_LOG -bool YES`（旷野之息是 `org.macnativegames.botw`）打开，再启动一次。本页的 `grep` 检查也需要先打开日志。
+游戏会关掉窗口。macOS 会弹出提示，写明原因和做法，`~/Library/Logs/MacNativeGames/exits.log` 里也有同样的一行原因。完整日志 `~/Library/Logs/MacNativeGames/totk.log` 默认关闭：先用 `defaults write org.macnativegames.totk TOTK_DEBUG_LOG -bool YES`（旷野之息是 `org.macnativegames.botw`）打开，再启动一次。本页的 `grep` 检查也需要先打开日志。
 
 - `two overlays replace the same file`：清单里列了 App 自己也会替换的路径——通常是手工写的清单或别的工具写的清单（UI 归档
   的情况会改成合并而不是排除），

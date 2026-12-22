@@ -27,6 +27,8 @@
         (mng_exit_hook, which crash_log_start sets to crash_log_begin): crashes/<program>-<seconds>.txt with the game's
         whole output, this reason its last line (2b's error_reports.py sends it to the site with that line as its
         message). Without the crash log (tools, probes, an app's launcher) 1 and 2 only.
+     4. for mng_fail and mng__fail while the game reads the player's own files (mods, a patch file): tells the player, on
+        the screen (mng_exit_notice_hook, start_notice.h). Never in a signal handler.
 
    why: "exit-" and a short name, only [A-Za-z0-9._-], at most 20 characters (the site groups the reports by it).
 
@@ -65,6 +67,9 @@ __attribute__((weak)) void (*mng_exit_hook)(const char *why);
 /* crash_log.h crash_log_end: at the end of an end nobody asked for, after its reason line (the log on: the crash file
    takes what the log got since the crash) */
 __attribute__((weak)) void (*mng_exit_end_hook)(void);
+/* start_notice.h, while the start reads the player's own files: the reason of an end nobody asked for, for the player's
+   screen too, once it is on the disk; NULL otherwise. Not in a signal handler (mng_exit_signal). */
+__attribute__((weak)) void (*mng_exit_notice_hook)(const char *reason);
 /* Who asked the window to close (mng_close_because); NULL: nobody did, so its close button. */
 __attribute__((weak)) const char *mng_close_why;
 /* mng_quit has written the line of the app's end: applicationWillTerminate: (mng_quit_noted) writes no second one */
@@ -198,7 +203,9 @@ __attribute__((format(printf, 3, 0))) static inline void mng_exit_vtext(char *ds
     va_end(ap_);                                                                                                        \
     fflush(stdout);                                                                                                     \
     fflush(stderr);                                                                                                     \
-    mng_exit_record(code, why, text_, failed)
+    mng_exit_record(code, why, text_, failed);                                                                          \
+    void (*tell_)(const char *) = __atomic_load_n(&mng_exit_notice_hook, __ATOMIC_ACQUIRE);                             \
+    if ((failed) && tell_) tell_(text_)
 
 __attribute__((noreturn, format(printf, 3, 4))) static inline void mng_exit(int code, const char *why, const char *fmt, ...) {
     MNG_EXIT_BODY(0);

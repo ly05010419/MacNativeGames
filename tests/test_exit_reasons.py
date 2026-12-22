@@ -193,9 +193,20 @@ static void library_handler(int sig, siginfo_t *info, void *context) {
     if (library_replaced.sa_flags & SA_SIGINFO) library_replaced.sa_sigaction(sig, info, context);
     else if (library_replaced.sa_handler != SIG_IGN && library_replaced.sa_handler != SIG_DFL) library_replaced.sa_handler(sig);
 }
+/* start_notice.h's place: what reaches the player's screen, and whether the ledger had the reason by then */
+static void told(const char *reason) {
+    char ledger[1024], path[1024];
+    snprintf(ledger, sizeof ledger, "%s/Library/Logs/MacNativeGames/exits.log", getenv("HOME"));
+    snprintf(path, sizeof path, "%s/told.txt", getenv("HOME"));
+    struct stat st;
+    int written = !stat(ledger, &st) && st.st_size > 0;
+    FILE *f = fopen(path, "a");
+    if (f) { fprintf(f, "%s: %s\n", written ? "after the ledger" : "before the ledger", reason); fclose(f); }
+}
 int main(int argc, char **argv) {
     (void)argc;
     const char *what = argv[1];
+    if (!strncmp(what, "told-", 5)) { mng_exit_notice_hook = told; what += 5; }
     /* The signals at their default, as a game the Launcher starts gets them: a test runner started in the background of
        a shell passes SIGINT and SIGQUIT on ignored, crash_log_start keeps an ignore it inherits (mng_exit_signals), and
        the test's SIGINT then ended nothing (2026-12-14: a 30 s timeout in a background run, none in the foreground) */
@@ -287,6 +298,19 @@ class RealProgram(ProgramRun, unittest.TestCase):
         lines = [x for x in output.splitlines() if x.strip()]
         self.assertEqual(lines[-1], line, "the reason is the output's last line: the site's message")
         self.assertIn("[test] the game's output before its end", output)
+
+    def test_the_players_notice_comes_after_the_reason_is_on_the_disk(self):
+        """mng_exit_notice_hook (start_notice.h): an end nobody asked for only, never in a signal handler."""
+        notice = self.home / 'told.txt'
+        self.assertEqual(self.run_to_end('told-fail'), 7)
+        self.assertEqual(notice.read_text(), 'after the ledger: the reason 42\n')
+        notice.unlink()
+        self.assertEqual(self.run_to_end('told-asked'), 0)
+        self.assertFalse(notice.exists(), 'an end somebody asked for tells nobody')
+        (self.logs / 'exits.log').unlink()
+        status, _ = self.signalled('told-game-signal', signal.SIGTERM)
+        self.assertEqual(status, -signal.SIGTERM)
+        self.assertFalse(notice.exists(), 'a signal handler may not talk to the window server')
 
     def test_an_asked_end_leaves_its_line_only(self):
         self.assertEqual(self.run_to_end('asked'), 0)

@@ -2,6 +2,7 @@
 #include "runtime.h"
 #include "handle_close.h"   /* the closes of RomFS files (PR #2564) */
 #include "image_steady.h"   /* a file that changes while it is hashed */
+#include "start_notice.h"   /* overlay_file_check; a mods folder that does not match its manifest, told to the player */
 #include "totk_ui_lang.h"
 #include "game_data.h"
 #include "game_version.h"
@@ -200,7 +201,7 @@ static void sha_range(int fd,uint64_t offset,uint64_t size,const char *expected,
  size_t cap=size<(8u<<20)?(size_t)size:(8u<<20);CC_SHA256_CTX c;CC_SHA256_Init(&c);uint8_t *buffer=malloc(cap?cap:1);need(buffer!=NULL,"hash buffer");
  for(uint64_t done=0;done<size;){size_t chunk=size-done>cap?cap:(size_t)(size-done);ssize_t n=src_pread(fd,buffer,chunk,(off_t)(offset+done));need(n>0,"read hash input");CC_SHA256_Update(&c,buffer,(CC_LONG)n);done+=(uint64_t)n;}
  uint8_t d[32];char hex[65];CC_SHA256_Final(d,&c);free(buffer);for(unsigned i=0;i<32;i++)snprintf(hex+i*2,3,"%02x",d[i]);
- if(strcmp(hex,expected)){fprintf(stderr,"[totk] RomFS overlay: %s SHA-256 %s, manifest says %s\n",what,hex,expected);runtime_fail("RomFS overlay integrity mismatch");}
+ if(strcmp(hex,expected)){fprintf(stderr,"[totk] RomFS overlay: %s SHA-256 %s, manifest says %s\n",what,hex,expected);overlay_content_fail(what);}
 }
 static uint64_t lower(const char *name);
 static int path_ok(const char *p);
@@ -275,8 +276,8 @@ static void overlay_load(const char *dir,int required,int mods) {
   if(known&&add){fprintf(stderr,"[totk] RomFS overlay: %s/manifest.tsv adds %s, which the RomFS already has; give its original's SHA-256\n",dir,name);runtime_fail("RomFS overlay adds a file the RomFS already has");}
   size_t over=SIZE_MAX;if(mods&&known)for(size_t k=0;k<first;k++)if(overlays[k].index==i&&!strcmp(overlays[k].sha,orig)){over=k;break;}
   Entry e={0};if(known){e=entry(i);if(over==SIZE_MAX&&!trusted)sha_range(image_fd,e.offset,e.size,orig,"original");}else i=ADDED;
-  char file[8200];need(snprintf(file,sizeof(file),"%s/%s",dir,name)<(int)sizeof(file),"RomFS overlay file path");int fd=open(file,O_RDONLY|O_CLOEXEC);struct stat st;
-  need(fd>=0&&fstat(fd,&st)==0&&(uint64_t)st.st_size==size,"RomFS overlay file missing or wrong size");if(!trusted)sha_range(fd,0,size,sha,name);close(fd);
+  char file[8200];need(snprintf(file,sizeof(file),"%s/%s",dir,name)<(int)sizeof(file),"RomFS overlay file path");struct stat st;int fd=overlay_file_check(file,size,&st);
+  if(!trusted)sha_range(fd,0,size,sha,name);close(fd);
   if(!trusted)hashed+=(over==SIZE_MAX?e.size:0)+size;
   if(noverlay==overlay_cap){overlay_cap=overlay_cap?overlay_cap*2:16;overlays=realloc(overlays,overlay_cap*sizeof(*overlays));need(overlays!=NULL,"RomFS overlay table");}
   char *copy=strdup(file),*rel=strdup(name);need(copy&&rel,"RomFS overlay path copy");Overlay o={i,size,copy,st.st_dev,st.st_ino,st.st_mtimespec,rel,{0}};memcpy(o.sha,sha,65);
@@ -350,7 +351,7 @@ static void overlay_init(void) {
   char m[4200];snprintf(m,sizeof(m),"%s/manifest.tsv",d);
   if(access(m,R_OK)){fprintf(stderr,"[totk] RomFS overlay %s missing: make it with\n  .venv/bin/python scripts/make_output_res_overlay.py %ux%u%s%s --version " TOTK_GAME_DIR "%s%s\n",d,w,h,*scene?" --scene ":"",*scene?scene+7:"",out?" --output-root ":"",out?out:"");
    runtime_fail("HeapDef overlay for this output / scene size missing (see the line above)");}
-  if(heapmods){char mine[4200];need(snprintf(mine,sizeof mine,"%s/romfs-patches-out/%ux%u%s",heap,w,h,scene)<(int)sizeof mine,"RomFS output overlay path");
+  if(heapmods){start_notice_mods(mods);char mine[4200];need(snprintf(mine,sizeof mine,"%s/romfs-patches-out/%ux%u%s",heap,w,h,scene)<(int)sizeof mine,"RomFS output overlay path");
    int why=romfs_heap_mode(mine,d);   /* made from the app's overlay of this size, as it is now */
    if(why){fprintf(stderr,"[totk] RomFS overlay: the mods in %s change the heap table, and their table for %ux%u%s %s; apply the mods again (MNG Launcher's Mods page, or scripts/make_mod_manifest.py <the mods folder> --app <this app>)\n",mods,w,h,scene,why==ROMFS_HEAP_MISSING?"is missing":"was made for another build of this app");
     runtime_fail(why==ROMFS_HEAP_MISSING?"the mods' heap table for this output / scene size is missing (apply the mods again; see the line above)":"the mods' heap table was made for another build of this app (apply the mods again; see the line above)");}
@@ -358,14 +359,15 @@ static void overlay_init(void) {
    overlay_load(mine,1,0);}
   else overlay_load(d,1,0);}
  else if(texture){char d[4200];snprintf(d,sizeof d,"%s/heap-default",texture_pack_dir);overlay_load(d,1,0);}
- else if(heapmods){char d[4200];snprintf(d,sizeof d,"%s/heap-default",heap);fprintf(stderr,"[totk] RomFS overlay: the mods' heap table takes the place of the game's (%s)\n",d);overlay_load(d,1,0);}
- if(mods&&*mods&&strcmp(mods,"0"))overlay_load(mods,0,1);
+ else if(heapmods){start_notice_mods(mods);char d[4200];snprintf(d,sizeof d,"%s/heap-default",heap);fprintf(stderr,"[totk] RomFS overlay: the mods' heap table takes the place of the game's (%s)\n",d);overlay_load(d,1,0);}
+ if(mods&&*mods&&strcmp(mods,"0")){start_notice_mods(mods);overlay_load(mods,0,1);}
  added_init();
  if(noverlay)qsort(overlays,noverlay,sizeof(*overlays),overlay_order);
  for(size_t k=1;k<noverlay;k++)if(overlays[k].index==overlays[k-1].index){
-  fprintf(stderr,"[totk] RomFS overlay: %s and %s replace the same file %s\n",overlays[k-1].path,overlays[k].path,overlays[k].name);
-  if(strstr(overlays[k].name,".HeapDef.byml.zs"))runtime_fail("RomFS overlay: the mods replace the heap table the app's resolution overlay replaces; apply the mods again (MNG Launcher's Mods page), which keeps their heap sizes");
-  runtime_fail("RomFS overlay: two overlays replace the same file (see the log; remove it from one of the manifests)");}
+  if(strstr(overlays[k].name,".HeapDef.byml.zs")){fprintf(stderr,"[totk] RomFS overlay: %s and %s replace the same file %s\n",overlays[k-1].path,overlays[k].path,overlays[k].name);
+   runtime_fail("RomFS overlay: the mods replace the heap table the app's resolution overlay replaces; apply the mods again (MNG Launcher's Mods page), which keeps their heap sizes");}
+  overlay_same_file_fail(overlays[k].name,overlays[k-1].path,overlays[k].path);}
+ start_notice_off();
 }
 void runtime_fs_init(void) {
  if(image_fd>=0)return;

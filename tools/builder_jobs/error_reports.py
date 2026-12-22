@@ -323,10 +323,13 @@ def crash_body(path, ips_path=None, head=None, folder=None):
     state = crash_state(fields) if path else ''
     if path and why.startswith('exit') and report == LOG_GONE:   # its reason line went with the replaced log
         message = f'{why}: its log was replaced by a later start before this report was sent'
-    elif path and why.startswith('exit'):   # a fatal exit that is no signal (exit-die, exit-fail, …): its reason is the
-        lines = [line for line in output.rstrip().splitlines() if line.strip()]   # output's last line, printed before
+    elif path and why.startswith('exit'):   # a fatal exit that is no signal (exit-die, exit-fail, …): its reason is its
+        # last "[exit]" line (exit_reason.h), which another thread's line may follow; a game from before 2026-12-13
+        # writes none: the output's last line
+        lines = [line for line in output.rstrip().splitlines() if line.strip()]
         report = '\n'.join(lines[-80:]) + '\n' if lines else ''
-        message = f"{why}: {lines[-1].strip() if lines else 'no reason printed'}"
+        reason = next((line for line in reversed(lines) if line.startswith('[exit] ')), lines[-1] if lines else 'no reason printed')
+        message = f'{why}: {reason.strip()}'
     else:
         reason = ips_reason(ips) if not path else ''
         message = crash_message(why, report) if path else (f'{program} ended by macOS: {reason} (no crash log)' if reason

@@ -266,6 +266,18 @@ class Crashes(Base):
         self.assertEqual((body['kind'], body['message']), ('exit-die', 'exit-die: [totk-gfx] pool 7 overflow at 0x1234'))
         self.assertEqual(body['detail'], 'boot\n[totk-gfx] pool 7 overflow at 0x1234\n')
 
+    def test_a_line_another_thread_prints_after_the_reason_is_not_the_reason(self):
+        """2026-12-21, reports 1137 and 1138: the controller's thread printed its line after the reason, and the site
+        listed both under that line instead of the mods folder that stopped the start."""
+        path, _ = self.crash_file(output='boot\n[totk] FAIL: the mods folder\n[exit] exit-fail (code 1): the mods folder\n'
+                                         '[totk-input] a controller connected\n', report='')
+        path.write_text(path.read_text().replace('why: signal', 'why: exit-fail', 1))
+        sender = Sender()
+        self.run_sender(sender)
+        body = sender.bodies[0]
+        self.assertEqual(body['message'], 'exit-fail: [exit] exit-fail (code 1): the mods folder')
+        self.assertIn('a controller connected', body['detail'])
+
     def test_a_test_runs_crash_is_not_sent(self):
         path, _ = self.crash_file()
         path.write_text(path.read_text().replace('time: ', 'owner: claude\ntime: ', 1))
