@@ -29,7 +29,7 @@
       "origin": "games/ssbu/runtime/album_service.c",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "05fa0eaea9c8f3b4812ade0e480072dfe492536f",
-      "sha256": "36f29f3884f7c08516355841dea1bab41879fe60c000fc038807eb57776459ac"
+      "sha256": "2d2bff0ecc4b2a4d98b48f69b11bfa4e844fafc6568ec2305a3a901a17f3a55f"
     },
     "runtime/aoc_scan.h": {
       "origin": "games/ssbu/runtime/aoc_scan.h",
