@@ -20,9 +20,18 @@
    crash (async-signal-safe); the path is made at the start, and the log is opened for reading there.
 
    The header also says what the game was doing (2026-12-13, the site's first crash reports needed a second run to tell):
-   how long it had run, the crashing thread (name, id, main or not), the process's memory (footprint, its peak, the
-   Mac's free memory) and every graphics-*.txt setting the player picked (the folder of TOTK_CONTROLS, where all games
+   how long it had run, the crashing thread (name, id, main or not), where the app's own code lies in memory (a crash in
+   it, and not in the game's modules, is a place in the app's binary only with that), the process's memory (footprint, its
+   peak, the Mac's free memory) and every graphics-*.txt setting the player picked (the folder of TOTK_CONTROLS, where all games
    keep them). Only Mach calls, open / read and the thread's own name: nothing that allocates or locks.
+
+   One report at a time (2026-12-22). Threads that read the same bad data crash within a millisecond of each other, and the
+   first to finish ended the process: the second found the file begun, printed its own report across the first one's and
+   called _exit (reports 190 and 789 on the site; a window closed at that moment did the same). Now a thread that ends the
+   game waits while another's report is being written (crash_take_turn) and puts its own below it, under
+   "--- another thread's crash ---"; the last one ends the process. An end that was asked for (the window's close, exit())
+   waits too (mng_exit_turn_hook) and writes nothing into the report. No wait is longer than CRASH_TURN_MS: a handler that
+   is stuck, on a lock its own crash left held, must not keep the game on the screen.
 
    crash_put_memory(context), each signal handler's last call before it ends the game, adds the memory the crashing code was
    working on (user 2026-12-15: four crashes of one player showed a bad pointer in a register and nothing of the data it
@@ -44,6 +53,8 @@ static inline void crash_put_memory(const void *context) { (void)context; }
 #else
 #include <errno.h>
 #include <fcntl.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <pthread.h>
@@ -58,6 +69,9 @@ static inline void crash_put_memory(const void *context) { (void)context; }
 #include <unistd.h>
 
 #define CRASH_RING (8u << 20)
+#ifndef CRASH_TURN_MS
+#define CRASH_TURN_MS 10000   /* the longest wait for another thread's report; one takes some tens of milliseconds */
+#endif
 static char *crash_ring;
 static uint64_t crash_ring_head;          /* bytes ever written; the ring holds the last CRASH_RING of them */
 static int crash_pipe = -1;               /* the pipe's read end, ring mode only */
@@ -71,6 +85,13 @@ static char crash_program[64];
 static char crash_owner[32];            /* TOTK_SLOT_OWNER: a test run's crash is not sent (error_reports.py) */
 static char crash_settings[PATH_MAX];   /* the settings folder (TOTK_CONTROLS's), with a trailing slash */
 static uint64_t crash_started_ns;
+static uint64_t crash_code[2];          /* the app's own code (its __TEXT): from, to */
+static uint64_t crash_turn;             /* the thread whose report is being written (its id); 0: nobody's */
+static uint64_t crash_last;             /* the thread whose turn it was last */
+static unsigned crash_waiting;          /* threads that wait to write theirs */
+static int crash_begun;                 /* the crash file was begun: a report after it goes below */
+static int crash_memory_put;            /* crash_put_memory has run for the thread whose turn it is */
+static int crash_stuck;                 /* a wait lasted CRASH_TURN_MS: nobody waits any more */
 /* every graphics setting file the games write (settings panels, 2026-12-13 grep of games/ and shared/) */
 static const char *const crash_setting_files[] = {
     "graphics-output.txt", "graphics-canvas.txt", "graphics-resolution.txt", "graphics-output-size.txt",
@@ -99,6 +120,20 @@ static void *crash_ring_reader(void *arg) {
 
 static void crash_log_begin(const char *why);
 static void crash_log_end(void);
+static void crash_exit_turn(int failed);
+
+static void crash_find_code(void) {
+    const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(0);   /* the program itself */
+    if (!h || h->magic != MH_MAGIC_64) return;
+    const struct load_command *c = (const struct load_command *)(h + 1);
+    for (uint32_t i = 0; i < h->ncmds; i++, c = (const struct load_command *)((const char *)c + c->cmdsize)) {
+        const struct segment_command_64 *s = (const struct segment_command_64 *)c;
+        if (c->cmd != LC_SEGMENT_64 || strcmp(s->segname, "__TEXT")) continue;
+        crash_code[0] = (uint64_t)(uintptr_t)h;
+        crash_code[1] = crash_code[0] + s->vmsize;
+        return;
+    }
+}
 
 static void crash_log_start(void) {
     static int started;
@@ -107,6 +142,7 @@ static void crash_log_start(void) {
        end the game with no word get a handler; an exit() that names no reason still writes a line */
     __atomic_store_n(&mng_exit_hook, crash_log_begin, __ATOMIC_RELEASE);
     __atomic_store_n(&mng_exit_end_hook, crash_log_end, __ATOMIC_RELEASE);
+    __atomic_store_n(&mng_exit_turn_hook, crash_exit_turn, __ATOMIC_RELEASE);
     mng_exit_signals();
     mng_exit_watch();
     const char *home = getenv("HOME"), *prog = getprogname();
@@ -115,6 +151,7 @@ static void crash_log_start(void) {
     const char *owner = getenv("TOTK_SLOT_OWNER");
     snprintf(crash_owner, sizeof crash_owner, "%s", owner ? owner : "");
     crash_started_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    crash_find_code();
     const char *controls = getenv("TOTK_CONTROLS"), *slash = controls ? strrchr(controls, '/') : NULL;
     if (slash && (size_t)(slash - controls) + 2 < sizeof crash_settings) {
         memcpy(crash_settings, controls, (size_t)(slash - controls) + 1);
@@ -161,6 +198,77 @@ static void crash_put_u64(int fd, uint64_t v) {
     write(fd, b + n, sizeof b - (size_t)n);
 }
 
+static void crash_put_hex(int fd, uint64_t v) {
+    char b[18]; int n = sizeof b;
+    do { b[--n] = "0123456789abcdef"[v & 15]; v >>= 4; } while (v);
+    b[--n] = 'x'; b[--n] = '0';
+    write(fd, b + n, sizeof b - (size_t)n);
+}
+
+static uint64_t crash_me(void) { uint64_t id = 0; pthread_threadid_np(NULL, &id); return id ? id : 1; }
+
+/* "GameWorker (id 1234, main)" */
+static void crash_put_thread(int fd) {
+    char name[64] = {0};
+    pthread_getname_np(pthread_self(), name, sizeof name);
+    crash_put(fd, name[0] ? name : "(no name)");
+    crash_put(fd, " (id "); crash_put_u64(fd, crash_me()); crash_put(fd, pthread_main_np() ? ", main)" : ")");
+}
+
+/* One step of a wait that began at `from`; 0 when it has lasted CRASH_TURN_MS, or another one has: an end waits in up to
+   three places, and the thread that is stuck is the same in each */
+static int crash_wait_more(uint64_t from) {
+    if (__atomic_load_n(&crash_stuck, __ATOMIC_ACQUIRE)) return 0;
+    if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from >= CRASH_TURN_MS * 1000000ull) { __atomic_store_n(&crash_stuck, 1, __ATOMIC_RELEASE); return 0; }
+    const struct timespec nap = {0, 5 * 1000 * 1000};
+    nanosleep(&nap, NULL);
+    return 1;
+}
+
+/* This thread's turn to write its report: at once when it has it already (a later step of the same end) or nobody has it,
+   else once the threads before it are done. 0: one of them is stuck; the caller goes on without a turn. */
+static int crash_take_turn(void) {
+    const uint64_t me = crash_me(), from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (__atomic_load_n(&crash_turn, __ATOMIC_ACQUIRE) == me) return 1;
+    __atomic_add_fetch(&crash_waiting, 1, __ATOMIC_SEQ_CST);
+    int got; uint64_t nobody = 0;
+    while (!(got = __atomic_compare_exchange_n(&crash_turn, &nobody, me, 0, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE)) && crash_wait_more(from)) nobody = 0;
+    __atomic_sub_fetch(&crash_waiting, 1, __ATOMIC_SEQ_CST);
+    if (!got) return 0;
+    if (crash_last != me) {   /* the same thread again: abort_report after mng_abort's own line */
+        crash_memory_put = 0;
+        if (crash_begun) { crash_put(2, "--- another thread's crash ---\nthread: "); crash_put_thread(2); crash_put(2, "\n"); }
+        crash_last = me;
+    }
+    return 1;
+}
+
+/* Another thread writes its report, or waits to. In this order: a thread that waits takes the turn first and only then
+   stops waiting, so nobody waiting means that its turn, if it still has it, is seen here. */
+static int crash_others(uint64_t me) {
+    if (__atomic_load_n(&crash_waiting, __ATOMIC_SEQ_CST)) return 1;
+    const uint64_t turn = __atomic_load_n(&crash_turn, __ATOMIC_SEQ_CST);
+    return turn && turn != me;
+}
+
+/* This thread's report is done: the threads that wait write theirs before the process ends */
+static void crash_pass_turn(void) {
+    const uint64_t me = crash_me(), from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (__atomic_load_n(&crash_turn, __ATOMIC_ACQUIRE) != me) return;
+    __atomic_store_n(&crash_turn, 0, __ATOMIC_SEQ_CST);
+    while (crash_others(me) && crash_wait_more(from)) {}
+}
+
+/* mng_exit_turn_hook, before an end writes its reason: an end nobody asked for takes its turn, any other waits until no
+   report is being written (the crash then ends the process, with its own reason) */
+static void crash_exit_turn(int failed) {
+    if (!crash_dir[0]) return;
+    if (failed) { crash_take_turn(); return; }
+    const uint64_t me = crash_me(), from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (__atomic_load_n(&crash_turn, __ATOMIC_ACQUIRE) == me) return;   /* a SIGTERM in this thread's own handler */
+    while (crash_others(me) && crash_wait_more(from)) {}
+}
+
 /* The bytes [from, to) of a file (pread: the log, appended to meanwhile by the game's threads) to fd */
 static void crash_copy(int src, uint64_t from, uint64_t to, int fd) {
     char buf[8192];
@@ -183,11 +291,8 @@ static void crash_put_tenths(int fd, uint64_t tenths) {
 static void crash_put_state(int fd) {
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (crash_started_ns && now > crash_started_ns) { crash_put(fd, "\nuptime: "); crash_put_tenths(fd, (now - crash_started_ns) / 100000000ull); crash_put(fd, " s"); }
-    char name[64] = {0}; uint64_t tid = 0;
-    pthread_getname_np(pthread_self(), name, sizeof name);
-    pthread_threadid_np(NULL, &tid);
-    crash_put(fd, "\nthread: "); crash_put(fd, name[0] ? name : "(no name)");
-    crash_put(fd, " (id "); crash_put_u64(fd, tid); crash_put(fd, pthread_main_np() ? ", main)" : ")");
+    crash_put(fd, "\nthread: "); crash_put_thread(fd);
+    if (crash_code[0]) { crash_put(fd, "\nprogram at: "); crash_put_hex(fd, crash_code[0]); crash_put(fd, "-"); crash_put_hex(fd, crash_code[1]); }
     task_vm_info_data_t vm; mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS) {
         crash_put(fd, "\nmemory: footprint "); crash_put_u64(fd, vm.phys_footprint >> 20); crash_put(fd, " MB");
@@ -214,8 +319,8 @@ static void crash_put_state(int fd) {
 }
 
 static void crash_log_begin(const char *why) {
-    static int begun;
-    if (__atomic_fetch_add(&begun, 1, __ATOMIC_SEQ_CST) || !crash_dir[0]) return;
+    if (!crash_dir[0] || !crash_take_turn() || crash_begun) return;
+    crash_begun = 1;
     char path[PATH_MAX]; size_t n = 0;
     uint64_t now = (uint64_t)time(NULL);
     char num[24]; int k = sizeof num; uint64_t v = now;
@@ -450,11 +555,12 @@ static void crash_put_graphics_memory(uint64_t fault, const uint64_t *x) {
 
 static inline void crash_put_memory(const void *context) {
 #if defined(__arm64__)
-    static int begun;
-    if (!context || !crash_writing || __atomic_fetch_add(&begun, 1, __ATOMIC_SEQ_CST)) return;
+    if (!context || !crash_writing || __atomic_load_n(&crash_turn, __ATOMIC_ACQUIRE) != crash_me() || crash_memory_put) return;
+    crash_memory_put = 1;
     const ucontext_t *u = (const ucontext_t *)context;
     const uint64_t sp = u->uc_mcontext->__ss.__sp, *x = u->uc_mcontext->__ss.__x;
     uint64_t fp = u->uc_mcontext->__ss.__fp;
+    crash_mem.shown = crash_mem.n = 0;   /* each thread's report is read by itself */
     crash_mem.left = CRASH_MEM_BUDGET;
     crash_mem_text("--- memory ---\naddress: four words from there; text is masked, a line of zeros is left out\nstack:\n");
     if (crash_mem_is_data(sp)) {   /* this function's own frame, 16 KiB of it at most */
@@ -488,12 +594,14 @@ static inline void crash_put_memory(const void *context) {
 /* The process's end: with the log on, what the log got since crash_log_begin (the handler's report, the reason line)
    into the crash file. mng_exit_record calls it after the reason line of an end nobody asked for (a signal handler's
    mng_exit_signal, mng_fail, mng_abort), and every abort_report before it raises SIGABRT again (its call stack, after
-   an mng_abort's line). Nothing in ring mode: stderr is the file. */
+   an mng_abort's line). Nothing in ring mode: stderr is the file. Then the threads that crashed meanwhile write theirs. */
 static void crash_log_end(void) {
     struct stat st;
-    if (crash_file < 0 || crash_log_read < 0 || fstat(crash_log_read, &st) != 0 || (uint64_t)st.st_size <= crash_log_copied) return;
-    crash_copy(crash_log_read, crash_log_copied, (uint64_t)st.st_size, crash_file);
-    crash_log_copied = (uint64_t)st.st_size;
+    if (crash_file >= 0 && crash_log_read >= 0 && fstat(crash_log_read, &st) == 0 && (uint64_t)st.st_size > crash_log_copied) {
+        crash_copy(crash_log_read, crash_log_copied, (uint64_t)st.st_size, crash_file);
+        crash_log_copied = (uint64_t)st.st_size;
+    }
+    crash_pass_turn();
 }
 #endif
 #endif

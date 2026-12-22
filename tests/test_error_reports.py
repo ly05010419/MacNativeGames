@@ -257,6 +257,27 @@ class Crashes(Base):
                   '2   libsystem_c.dylib  0x000000018b000000 abort + 128\n3   TOTK   0x0000000100002000 runtime_die + 44\n')
         self.assertEqual(er.crash_message('abort', report), 'abort at TOTK runtime_die')
 
+    def test_a_crash_outside_the_games_modules_is_not_put_in_its_caller(self):
+        """2026-12-22: reports 510, 901 and 950 crashed in the app's own code or at a wild address, and were listed as
+        crashes in the game, at the place of the first game function below them."""
+        crash = ('[totk] signal=0x000000000000000b\npc=0x0000000102d5c330\nlr=0x0000000102d5c32c\nx=0x0000000000000000\n'
+                 'frame lr=0x0000000102d8193c\nframe lr=0x00000001218df970\nmain offset=0x00000000002db970\n')
+        caller = ', called from main offset=0x00000000002db970'
+        fields = {'program': 'TOTK', 'program at': '0x102c34000-0x1031e0000'}
+        self.assertEqual(er.crash_message('signal', crash), 'signal 11 outside the game code' + caller)   # an older report
+        self.assertEqual(er.crash_message('signal', crash, fields), 'signal 11 at TOTK+0x128330' + caller)
+        self.assertEqual(er.crash_message('signal', crash, {**fields, 'program at': '0x200000000-0x200004000'}),
+                         'signal 11 outside the game code' + caller)
+        self.assertEqual(er.crash_message('signal', crash, fields, 'TOTK prog_stage_set'), 'signal 11 at TOTK prog_stage_set' + caller)
+        inside = crash.replace('x=0x', 'main offset=0x0000000001141d30\nx=0x', 1)
+        self.assertEqual(er.crash_message('signal', inside, fields), 'signal 11 at main offset=0x0000000001141d30')
+
+    def test_a_second_threads_report_does_not_name_the_first(self):
+        """crash_log.h crash_take_turn: a file may hold the reports of several threads. The message is the first one's."""
+        first = '[totk] signal=0x000000000000000a\npc=0x0000000000000008\nx=0x0000000000000000\n'
+        second = er.ANOTHER_THREAD + 'thread: W2 (id 7)\n[totk] signal=0x000000000000000b\nmain offset=0x00000000012d6394\n'
+        self.assertEqual(er.crash_message('signal', first + second), 'signal 10')
+
     def test_a_fatal_exit_is_reported_by_its_reason(self):
         path, _ = self.crash_file(output='boot\n[totk-gfx] pool 7 overflow at 0x1234\n\n', report='')
         path.write_text(path.read_text().replace('why: signal', 'why: exit-die', 1))

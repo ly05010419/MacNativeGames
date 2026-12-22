@@ -18,7 +18,8 @@
      mng_exit_signal(code, why, text) in a signal handler: async-signal-safe (write() and friends only), through _exit().
      mng_quit(why, fmt, ...)          an AppKit app's end through [NSApp terminate:] (Objective-C, macOS).
 
-   Each, before the process ends:
+   Each, before the process ends, first waits while another thread's crash report is being written (mng_exit_turn_hook,
+   crash_log.h: an end in the middle of one left the site half a report), then:
      1. writes the reason line "[exit] <why> (code N): <reason>" on stderr: the game's log with the log on, the crash
         log's memory ring with it off;
      2. appends the same line, with the time, the program and its pid, to ~/Library/Logs/MacNativeGames/exits.log (at
@@ -67,6 +68,8 @@ __attribute__((weak)) void (*mng_exit_hook)(const char *why);
 /* crash_log.h crash_log_end: at the end of an end nobody asked for, after its reason line (the log on: the crash file
    takes what the log got since the crash) */
 __attribute__((weak)) void (*mng_exit_end_hook)(void);
+/* crash_log.h crash_exit_turn, before an end writes anything: another thread's crash report is finished first */
+__attribute__((weak)) void (*mng_exit_turn_hook)(int failed);
 /* start_notice.h, while the start reads the player's own files: the reason of an end nobody asked for, for the player's
    screen too, once it is on the disk; NULL otherwise. Not in a signal handler (mng_exit_signal). */
 __attribute__((weak)) void (*mng_exit_notice_hook)(const char *reason);
@@ -161,7 +164,12 @@ static inline void mng_exit_ledger(const char *line, size_t len) {
 }
 
 /* The line on stderr, then the ledger, then (an end nobody asked for) the crash log. */
+static inline void mng_exit_turn(int failed) {
+    void (*turn)(int) = __atomic_load_n(&mng_exit_turn_hook, __ATOMIC_ACQUIRE);
+    if (turn) turn(failed);
+}
 static inline void mng_exit_record(int code, const char *why, const char *reason, int failed) {
+    mng_exit_turn(failed);
     __atomic_store_n(&mng_exit_named, 1, __ATOMIC_RELEASE);
     /* a stderr nobody reads any more (a closed pipe) returns EPIPE here instead of ending the process before the ledger
        has the line; the process ends right after, so SIGPIPE stays blocked (mng_exit_on_signal unblocks its own) */
@@ -258,6 +266,7 @@ static inline const char *mng_close_reason(void) {
    terminate: when mng_quit_watch was not set) still writes a line, naming the functions that called exit(). The code
    exit() was given is not known here. crash_log_start sets it for a game; a launcher's main calls it first. */
 static inline void mng_exit_unnamed(void) {
+    mng_exit_turn(0);   /* the last of the atexit handlers: the process ends right after it */
     if (__atomic_load_n(&mng_exit_named, __ATOMIC_ACQUIRE)) return;
     char text[700];
     size_t n = 0;
