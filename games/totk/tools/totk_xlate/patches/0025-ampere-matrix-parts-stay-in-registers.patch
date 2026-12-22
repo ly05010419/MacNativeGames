@@ -1,0 +1,764 @@
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Declarations.cs
+@@ -65,6 +65,11 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+ 
+                 context.AddGlobalVariable(variable);
+ 
++                if (memory.Name == WarpMatrixRegisters.HeldWordsName)
++                {
++                    context.Name(variable, memory.Name);
++                }
++
+                 dict.Add(id, variable);
+             }
+         }
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereTensor.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereTensor.cs
+@@ -141,7 +141,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             if (size == 1 && !f32 && defs.Stage == ShaderStage.Compute)
+             {
+                 int threads = defs.ComputeLocalSizeX * defs.ComputeLocalSizeY * defs.ComputeLocalSizeZ;
+-                int memoryId = context.ResourceManager.GetHmmaScratchMemoryId(System.Math.Max(1, (threads + 31) / 32));
++                int warps = System.Math.Max(1, (threads + 31) / 32);
+ 
+                 Operand tidX = context.Load(StorageKind.Input, IoVariable.ThreadId, null, Const(0));
+                 Operand tidY = context.Load(StorageKind.Input, IoVariable.ThreadId, null, Const(1));
+@@ -150,7 +150,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                                                               context.IMultiply(tidZ, Const(defs.ComputeLocalSizeX * defs.ComputeLocalSizeY))));
+                 Operand block = context.ShiftLeft(context.ShiftRightU32(flat, Const(5)), Const(8));   // the subgroup's 256 words (Metal SIMD-groups are 32 wide, as the warp)
+ 
+-                (Operand d0, Operand d1) = context.Add(Instruction.MatrixMultiplyAdd, (Local(), Local()), Const(memoryId), ALaneId(context), block,
++                (Operand d0, Operand d1) = context.Add(Instruction.MatrixMultiplyAdd, (Local(), Local()), Const(warps), ALaneId(context), block,
+                     AGpr(x.Ra), AGpr(x.Ra + 1), AGpr(x.Ra + 2), AGpr(x.Ra + 3), AGpr(x.Rb), AGpr(x.Rb + 1), AGpr(x.Rc), AGpr(x.Rc + 1));
+ 
+                 if (x.Rd < RegisterConsts.RegisterZeroIndex)
+@@ -264,29 +264,35 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             // the other lanes stored these rows (STS), and a later STS may write them again: WarpMatrixLoadOrder places the barriers this needs on Metal
+             context.Add(new Operation(Instruction.SubgroupBarrier, WarpMatrixLoadOrder.BeforeReads, (Operand)null));
+ 
+-            for (int m = 0; m < count; m++)
++            Operand OfRow(int m)
+             {
+-                if (mode == 0)
++                Operand rowAddr = context.Shuffle(addr, context.IAdd(g, Const(8 * m)));
++                Operand byteOffset = context.IAdd(rowAddr, context.ShiftLeft(t, Const(2)));
++
++                return context.Load(StorageKind.SharedMemory, id, context.ShiftRightU32(byteOffset, Const(2)));
++            }
++
++            Operand OfColumn(int m)
++            {
++                Operand[] h = new Operand[2];
++
++                for (int j = 0; j < 2; j++)
+                 {
+-                    Operand rowAddr = context.Shuffle(addr, context.IAdd(g, Const(8 * m)));
+-                    Operand byteOffset = context.IAdd(rowAddr, context.ShiftLeft(t, Const(2)));
+-                    results[m] = context.Load(StorageKind.SharedMemory, id, context.ShiftRightU32(byteOffset, Const(2)));
++                    Operand row = context.IAdd(context.ShiftLeft(t, Const(1)), Const(j));
++                    Operand rowAddr = context.Shuffle(addr, context.IAdd(row, Const(8 * m)));
++                    Operand byteOffset = context.IAdd(rowAddr, context.ShiftLeft(g, Const(1)));
++                    Operand word = context.Load(StorageKind.SharedMemory, id, context.ShiftRightU32(byteOffset, Const(2)));
++                    h[j] = context.BitfieldExtractU32(word, context.ShiftLeft(context.BitwiseAnd(byteOffset, Const(2)), Const(3)), Const(16));
+                 }
+-                else
+-                {
+-                    Operand[] h = new Operand[2];
+ 
+-                    for (int j = 0; j < 2; j++)
+-                    {
+-                        Operand row = context.IAdd(context.ShiftLeft(t, Const(1)), Const(j));
+-                        Operand rowAddr = context.Shuffle(addr, context.IAdd(row, Const(8 * m)));
+-                        Operand byteOffset = context.IAdd(rowAddr, context.ShiftLeft(g, Const(1)));
+-                        Operand word = context.Load(StorageKind.SharedMemory, id, context.ShiftRightU32(byteOffset, Const(2)));
+-                        h[j] = context.BitfieldExtractU32(word, context.ShiftLeft(context.BitwiseAnd(byteOffset, Const(2)), Const(3)), Const(16));
+-                    }
++                return context.BitwiseOr(h[0], context.ShiftLeft(h[1], Const(16)));
++            }
+ 
+-                    results[m] = context.BitwiseOr(h[0], context.ShiftLeft(h[1], Const(16)));
+-                }
++            for (int m = 0; m < count; m++)
++            {
++                results[m] = mode == 0
++                    ? context.Add(Instruction.MatrixTranspose, Local(), OfRow(m), OfColumn(m))
++                    : context.Add(Instruction.MatrixTranspose, Local(), OfColumn(m), OfRow(m));
+             }
+ 
+             context.Add(new Operation(Instruction.SubgroupBarrier, WarpMatrixLoadOrder.AfterReads, (Operand)null));
+@@ -308,9 +314,20 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             }
+ 
+             Operand lane = ALaneId(context);
++            Operand src = AGpr(x.Ra);
++            Operand res = context.Add(Instruction.MatrixTranspose, Local(), ATransposed(context, src, lane), src);
++
++            if (x.Rd < RegisterConsts.RegisterZeroIndex)
++            {
++                context.Copy(Register(x.Rd, RegisterType.Gpr), res);
++            }
++        }
++
++        // This lane's word of the transposed 8 x 8 matrix, from the words of the warp's lanes
++        public static Operand ATransposed(EmitterContext context, Operand src, Operand lane)
++        {
+             Operand r = context.ShiftRightU32(lane, Const(2));
+             Operand t = context.BitwiseAnd(lane, Const(3));
+-            Operand src = AGpr(x.Ra);
+             Operand[] h = new Operand[2];
+ 
+             for (int j = 0; j < 2; j++)
+@@ -321,10 +338,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 h[j] = context.BitfieldExtractU32(v, context.ShiftLeft(context.BitwiseAnd(r, Const(1)), Const(4)), Const(16));
+             }
+ 
+-            if (x.Rd < RegisterConsts.RegisterZeroIndex)
+-            {
+-                context.Copy(Register(x.Rd, RegisterType.Gpr), context.BitwiseOr(h[0], context.ShiftLeft(h[1], Const(16))));
+-            }
++            return context.BitwiseOr(h[0], context.ShiftLeft(h[1], Const(16)));
+         }
+ 
+         // HSETP2 Pd0, Pd1, a, b, P: each half's comparison (76..80) combined with P (87..90) by the operation at 69..71; with .H_AND (71) the two halves' results ANDed
+--- a/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs
++++ b/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs
+@@ -125,8 +125,10 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
+         VoteAll,
+         VoteAllEqual,
+         VoteAny,
+-        // nxnative: Ampere HMMA.16816 with an f16 accumulator, lowered to a call by TensorPass, and a barrier for the lanes of one subgroup
++        // nxnative: Ampere HMMA.16816 with an f16 accumulator, lowered to a call by TensorPass, a word of a warp's 8x8 matrix with its word of the transposed matrix, one of
++        // which stays (WarpMatrixRegisters), and a barrier for the lanes of one subgroup
+         MatrixMultiplyAdd,
++        MatrixTranspose,
+         SubgroupBarrier,
+ 
+         Count,
+--- a/src/Ryujinx.Graphics.Shader/Translation/HelperFunctionManager.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/HelperFunctionManager.cs
+@@ -76,6 +76,7 @@ namespace Ryujinx.Graphics.Shader.Translation
+             {
+                 HelperFunctionName.ConvertDoubleToFloat => GenerateConvertDoubleToFloatFunction(),
+                 HelperFunctionName.ConvertFloatToDouble => GenerateConvertFloatToDoubleFunction(),
++                HelperFunctionName.Hmma16816F16Fragments => GenerateHmma16816F16Fragments(),
+                 HelperFunctionName.TexelFetchScale => GenerateTexelFetchScaleFunction(),
+                 HelperFunctionName.TextureSizeUnscale => GenerateTextureSizeUnscaleFunction(),
+                 _ => throw new ArgumentException($"Invalid function name {functionName}"),
+@@ -269,6 +270,40 @@ namespace Ryujinx.Graphics.Shader.Translation
+             return new Function(ControlFlowGraph.Create(context.GetOperations()).Blocks, "dmsh_hmma16816_f16", true, 10, 1);
+         }
+ 
++        // The same for a shader that keeps its matrix parts in registers (WarpMatrixRegisters). In: the lane, A (4 words), B (2), C (2). A, C and D as above; B word r by rows:
++        // k = g + 8 r, columns 2t, 2t + 1. The Metal stage (TensorMsl.cs) replaces this body, lane by lane too, with simdgroup_matrix code on the words as they are
++        private static Function GenerateHmma16816F16Fragments()
++        {
++            EmitterContext context = new();
++
++            Operand t = context.BitwiseAnd(Argument(0), Const(3));
++            Operand rowLanes = context.BitwiseAnd(Argument(0), Const(~3));   // 4g: the four lanes that hold this lane's rows of A
++            Operand[] d = new Operand[2];
++
++            for (int q = 0; q < 2; q++)
++            {
++                Operand[] acc = [context.UnpackHalf2x16Low(Argument(7 + q)), context.UnpackHalf2x16High(Argument(7 + q))];
++
++                for (int k = 0; k < 16; k++)
++                {
++                    Operand aw = context.Shuffle(Argument(1 + q + 2 * (k >> 3)), context.IAdd(rowLanes, Const((k & 7) >> 1)));
++                    Operand bw = context.Shuffle(Argument(5 + (k >> 3)), context.IAdd(t, Const(4 * (k & 7))));
++                    Operand a = (k & 1) == 0 ? context.UnpackHalf2x16Low(aw) : context.UnpackHalf2x16High(aw);
++
++                    acc[0] = context.FPFusedMultiplyAdd(a, context.UnpackHalf2x16Low(bw), acc[0]);
++                    acc[1] = context.FPFusedMultiplyAdd(a, context.UnpackHalf2x16High(bw), acc[1]);
++                }
++
++                d[q] = context.PackHalf2x16(acc[0], acc[1]);
++            }
++
++            context.Copy(Argument(9), d[1]);
++
++            context.Return(d[0]);
++
++            return new Function(ControlFlowGraph.Create(context.GetOperations()).Blocks, "dmsh_hmma16816_f16_fragments", true, 9, 1);
++        }
++
+         private static Function GenerateSharedStore8(int id)
+         {
+             return GenerateSharedStore(id, 8);
+--- a/src/Ryujinx.Graphics.Shader/Translation/HelperFunctionName.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/HelperFunctionName.cs
+@@ -7,6 +7,7 @@ namespace Ryujinx.Graphics.Shader.Translation
+         ConvertDoubleToFloat,
+         ConvertFloatToDouble,
+         Hmma16816F16,
++        Hmma16816F16Fragments,
+         SharedAtomicMaxS32,
+         SharedAtomicMinS32,
+         SharedStore8,
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+@@ -850,6 +850,31 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+                 return context.Load(StorageKind.StorageBuffer, mapBinding, Const(0), context.IAdd(entry, Const(word)));
+             }
+ 
++            Operand AtOrAbove(Operand startLow, Operand startHigh)
++            {
++                return context.BitwiseOr(
++                    context.ICompareLessUnsigned(startHigh, addrHigh),
++                    context.BitwiseAnd(context.ICompareEqual(startHigh, addrHigh), context.ICompareLessOrEqualUnsigned(startLow, addrLow)));
++            }
++
++            Operand Below(Operand endLow, Operand endHigh)
++            {
++                return context.BitwiseOr(
++                    context.ICompareLessUnsigned(addrHigh, endHigh),
++                    context.BitwiseAnd(context.ICompareEqual(addrHigh, endHigh), context.ICompareLessUnsigned(addrLow, endLow)));
++            }
++
++            // A shader with its matrix parts in registers (WarpMatrixRegisters) keeps the entry of its last access and searches only for an address outside it: a search for
++            // every access took 12 ms of a movie frame of Tears of the Kingdom (Switch 2 Edition) on an M1 Pro. The pools do not overlap, and the table does not change in a dispatch
++            int last = resourceManager.MatrixPartsInRegisters ? resourceManager.GetLastPoolMemoryId() : -1;
++            Operand LastWord(int word) => context.Load(StorageKind.LocalMemory, last, Const(word));
++            Operand lblFound = Label();
++
++            if (last >= 0)
++            {
++                context.BranchIfTrue(lblFound, context.BitwiseAnd(AtOrAbove(LastWord(0), LastWord(1)), Below(LastWord(2), LastWord(3))));
++            }
++
+             // The last entry whose start is at or below the address (entry 0 starts at 0, so there always is one)
+             Operand index = Const(0);
+ 
+@@ -857,23 +882,25 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             {
+                 Operand candidate = context.IAdd(index, Const(step));
+                 Operand entry = context.IMultiply(candidate, Const(GmemMapEntryWords));
+-                Operand startLow = MapWord(entry, 0);
+-                Operand startHigh = MapWord(entry, 1);
+-
+-                Operand atOrBelow = context.BitwiseOr(
+-                    context.ICompareLessUnsigned(startHigh, addrHigh),
+-                    context.BitwiseAnd(context.ICompareEqual(startHigh, addrHigh), context.ICompareLessOrEqualUnsigned(startLow, addrLow)));
+ 
+-                index = context.ConditionalSelect(atOrBelow, candidate, index);
++                index = context.ConditionalSelect(AtOrAbove(MapWord(entry, 0), MapWord(entry, 1)), candidate, index);
+             }
+ 
+             Operand found = context.IMultiply(index, Const(GmemMapEntryWords));
+-            Operand endLow = MapWord(found, 2);
+-            Operand endHigh = MapWord(found, 3);
+ 
+-            Operand inPool = context.BitwiseOr(
+-                context.ICompareLessUnsigned(addrHigh, endHigh),
+-                context.BitwiseAnd(context.ICompareEqual(addrHigh, endHigh), context.ICompareLessUnsigned(addrLow, endLow)));
++            if (last >= 0)
++            {
++                for (int word = 0; word < 6; word++)
++                {
++                    context.Store(StorageKind.LocalMemory, last, Const(word), MapWord(found, word));
++                }
++
++                context.MarkLabel(lblFound);
++            }
++
++            Operand FoundWord(int word) => last >= 0 ? LastWord(word) : MapWord(found, word);
++
++            Operand inPool = Below(FoundWord(2), FoundWord(3));
+ 
+             Operand lblSkip = Label();
+             context.BranchIfFalse(lblSkip, inPool);
+@@ -907,9 +934,9 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+ 
+             // A small integer is read or written in its 32-bit word
+             Operand wordLow = isSmall ? context.BitwiseAnd(addrLow, Const(~3)) : addrLow;
+-            Operand hostLow = context.IAdd(wordLow, MapWord(found, 4));
++            Operand hostLow = context.IAdd(wordLow, FoundWord(4));
+             Operand carry = context.ConditionalSelect(context.ICompareLessUnsigned(hostLow, wordLow), Const(1), Const(0));
+-            Operand hostHigh = context.IAdd(context.IAdd(addrHigh, MapWord(found, 5)), carry);
++            Operand hostHigh = context.IAdd(context.IAdd(addrHigh, FoundWord(5)), carry);
+ 
+             Operand resultValue = null;
+ 
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/Optimizer.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/Optimizer.cs
+@@ -16,6 +16,12 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+ 
+             RunOptimizationPasses(context.Blocks, context.ResourceManager);
+ 
++            if (context.ResourceManager.MatrixPartsInRegisters)
++            {
++                WarpMatrixRegisters.RunPass(context);
++                RunOptimizationPasses(context.Blocks, context.ResourceManager);
++            }
++
+             // TODO: Some of those are not optimizations and shouldn't be here.
+ 
+             GlobalToStorage.RunPass(context.Hfm, context.Blocks, context.ResourceManager, context.GpuAccessor, context.TargetLanguage);
+--- a/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+@@ -139,6 +139,24 @@ namespace Ryujinx.Graphics.Shader.Translation
+             return HmmaScratchMemoryId;
+         }
+ 
++        // Whether the shader keeps its warp matrices in registers (WarpMatrixRegisters.Applies)
++        public bool MatrixPartsInRegisters { get; set; }
++
++        // The entry of the memory pool table that this thread's last raw global access was in: start, end and delta, two words each (GlobalToStorage.TryGenerateRawStorageOp)
++        public int LastPoolMemoryId { get; private set; } = -1;
++
++        public int GetLastPoolMemoryId()
++        {
++            if (LastPoolMemoryId < 0)
++            {
++                LastPoolMemoryId = AddMemoryDefinition("last_pool", AggregateType.Array | AggregateType.U32, 6);
++            }
++
++            return LastPoolMemoryId;
++        }
++
++        public int AddHeldWords(int count) => AddMemoryDefinition(WarpMatrixRegisters.HeldWordsName, AggregateType.Array | AggregateType.U32, count);
++
+         public void SetVertexAsComputeLocalMemories(ShaderStage stage, InputTopology inputTopology)
+         {
+             LocalVertexDataMemoryId = AddMemoryDefinition("local_vertex_data", AggregateType.Array | AggregateType.FP32, Reservations.OutputSizePerInvocation);
+--- a/src/Ryujinx.Graphics.Shader/Translation/Transforms/TensorPass.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Transforms/TensorPass.cs
+@@ -8,7 +8,7 @@ using static Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper;
+ namespace Ryujinx.Graphics.Shader.Translation.Transforms
+ {
+     // nxnative: MatrixMultiplyAdd (Ampere HMMA.16816 with an f16 accumulator, InstEmitAmpereTensor.AHmma) becomes a call of the helper dmsh_hmma16816_f16, whose body the
+-    // shader build replaces with simdgroup_matrix code in the Metal source. Sources: the scratch shared memory id (constant), the lane, the subgroup's block offset, A (4), B (2),
++    // shader build replaces with simdgroup_matrix code in the Metal source. Sources: the warps of the group (constant), the lane, the subgroup's block offset, A (4), B (2),
+     // C (2); destinations: D (2), the first as the call's result, the second through its out argument (as ShufflePass does with its valid flag)
+     class TensorPass : ITransformPass
+     {
+@@ -26,28 +26,33 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
+                 return node;
+             }
+ 
+-            Operand memoryId = operation.GetSource(0);
++            Operand warps = operation.GetSource(0);
+ 
+-            Debug.Assert(memoryId.Type == OperandType.Constant);
++            Debug.Assert(warps.Type == OperandType.Constant);
+ 
+-            int functionId = context.Hfm.GetOrCreateFunctionId(HelperFunctionName.Hmma16816F16, memoryId.Value);
++            bool fragments = context.ResourceManager.MatrixPartsInRegisters;   // no scratch memory, so no block offset in it
++            int functionId = fragments
++                ? context.Hfm.GetOrCreateFunctionId(HelperFunctionName.Hmma16816F16Fragments)
++                : context.Hfm.GetOrCreateFunctionId(HelperFunctionName.Hmma16816F16, context.ResourceManager.GetHmmaScratchMemoryId(warps.Value));
+ 
+             Operand d0 = operation.GetDest(0);
+             Operand d1 = operation.GetDest(1);
+ 
+             operation.Dest = null;
+ 
+-            Operand[] callArgs = new Operand[12];
+-            callArgs[0] = Const(functionId);
++            List<Operand> callArgs = [Const(functionId)];
+ 
+-            for (int i = 0; i < 10; i++)
++            for (int i = 1; i < 11; i++)
+             {
+-                callArgs[1 + i] = operation.GetSource(1 + i);
++                if (i != 2 || !fragments)
++                {
++                    callArgs.Add(operation.GetSource(i));
++                }
+             }
+ 
+-            callArgs[11] = d1;
++            callArgs.Add(d1);
+ 
+-            LinkedListNode<INode> newNode = node.List.AddBefore(node, new Operation(Instruction.Call, 0, d0, callArgs));
++            LinkedListNode<INode> newNode = node.List.AddBefore(node, new Operation(Instruction.Call, 0, d0, callArgs.ToArray()));
+ 
+             Utils.DeleteNode(node, operation);
+ 
+--- a/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
+@@ -264,6 +264,16 @@ namespace Ryujinx.Graphics.Shader.Translation
+             for (int i = 0; i < functions.Length; i++)
+             {
+                 cfgs[i] = ControlFlowGraph.Create(functions[i].Code);
++            }
++
++            resourceManager.MatrixPartsInRegisters = WarpMatrixRegisters.Applies(cfgs, Definitions);
++
++            for (int i = 0; i < functions.Length; i++)
++            {
++                if (!resourceManager.MatrixPartsInRegisters)
++                {
++                    WarpMatrixRegisters.DropMarks(cfgs[i].Blocks);
++                }
+ 
+                 WarpMatrixLoadOrder.RunPass(cfgs[i], Definitions, mainFunction: i == 0);
+ 
+@@ -273,6 +283,11 @@ namespace Ryujinx.Graphics.Shader.Translation
+                 }
+             }
+ 
++            if (resourceManager.MatrixPartsInRegisters)
++            {
++                WarpMatrixLoadOrder.OrderPlainAccesses(cfgs[0]);
++            }
++
+             List<Function> funcs = new(functions.Length);
+ 
+             for (int i = 0; i < functions.Length; i++)
+@@ -324,6 +339,16 @@ namespace Ryujinx.Graphics.Shader.Translation
+                 funcs[i] = new Function(cfg.Blocks, $"fun{i}", false, inArgumentsCount, outArgumentsCount);
+             }
+ 
++            if (resourceManager.LastPoolMemoryId >= 0)
++            {
++                // Each thread starts with an empty entry: no address is below an end of 0
++                for (int word = 0; word < 4; word++)
++                {
++                    funcs[0].Blocks[0].Operations.AddFirst(new Operation(Instruction.Store, StorageKind.LocalMemory, null,
++                        OperandHelper.Const(resourceManager.LastPoolMemoryId), OperandHelper.Const(word), OperandHelper.Const(0)));
++                }
++            }
++
+             return Generate(
+                 funcs,
+                 AttributeUsage,
+--- a/src/Ryujinx.Graphics.Shader/Translation/WarpMatrixLoadOrder.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/WarpMatrixLoadOrder.cs
+@@ -1,5 +1,6 @@
+ using Ryujinx.Graphics.Shader.IntermediateRepresentation;
+ using System.Collections.Generic;
++using System.Linq;
+ 
+ namespace Ryujinx.Graphics.Shader.Translation
+ {
+@@ -104,6 +105,97 @@ namespace Ryujinx.Graphics.Shader.Translation
+             }
+         }
+ 
++        // The other shared memory accesses of a shader that keeps its matrix parts in registers (WarpMatrixRegisters): a plain load after a store of another lane, or a store after a
++        // load of another lane, with no thread group barrier between them. The lanes of a guest warp run in step, those of a Metal SIMD-group do not, and the scaler of the same
++        // movies changed from run to run. The barrier stands before the later access, in a block that every thread runs once or that has a thread group barrier; other accesses stay as they are.
++        public static void OrderPlainAccesses(ControlFlowGraph cfg)
++        {
++            HashSet<BasicBlock> everyThread = EveryThreadOnce(cfg.Blocks);
++            everyThread.UnionWith(cfg.Blocks.Where(HasBarrier));
++
++            (bool Stored, bool Loaded)[] atExit = new (bool, bool)[cfg.Blocks.Length];   // shared memory accesses with no barrier after them
++
++            for (bool changed = true; changed;)
++            {
++                changed = false;
++
++                foreach (BasicBlock block in cfg.Blocks)
++                {
++                    (bool, bool) state = Walk(block, insert: false);
++
++                    changed |= state != atExit[block.Index];
++                    atExit[block.Index] = state;
++                }
++            }
++
++            foreach (BasicBlock block in cfg.Blocks)
++            {
++                Walk(block, insert: true);
++            }
++
++            (bool, bool) Walk(BasicBlock block, bool insert)
++            {
++                bool stored = block.Predecessors.Exists(predecessor => atExit[predecessor.Index].Stored);
++                bool loaded = block.Predecessors.Exists(predecessor => atExit[predecessor.Index].Loaded);
++
++                for (LinkedListNode<INode> node = block.Operations.First; node != null; node = node.Next)
++                {
++                    if (node.Value is not Operation operation)
++                    {
++                        continue;
++                    }
++
++                    bool store = IsStore(operation);
++                    bool load = !store && operation.StorageKind is StorageKind.SharedMemory or StorageKind.SharedMemory8 or StorageKind.SharedMemory16;
++                    bool barrier = operation.Inst == Instruction.Barrier;
++
++                    if ((store ? loaded : load && stored) && everyThread.Contains(block))
++                    {
++                        barrier = true;
++
++                        if (insert)
++                        {
++                            block.Operations.AddBefore(node, new Operation(Instruction.Barrier, (Operand)null));
++                        }
++                    }
++
++                    stored = store || (stored && !barrier);
++                    loaded = load || (loaded && !barrier);
++                }
++
++                return (stored, loaded);
++            }
++        }
++
++        // The blocks that every thread runs once: on every path from the entry to an end, and in no loop
++        public static HashSet<BasicBlock> EveryThreadOnce(BasicBlock[] blocks)
++        {
++            return blocks.Where(block => !From(block).Contains(block) &&
++                (block == blocks[0] || !From(blocks[0], without: block).Any(end => end.Next == null && end.Branch == null))).ToHashSet();
++        }
++
++        // The blocks that can run after a block, on the paths that do not enter another one
++        public static HashSet<BasicBlock> From(BasicBlock block, BasicBlock without = null)
++        {
++            HashSet<BasicBlock> reached = [];
++            Stack<BasicBlock> open = new([block]);
++
++            while (open.TryPop(out BasicBlock current))
++            {
++                if (current.Next != null && current.Next != without && reached.Add(current.Next))
++                {
++                    open.Push(current.Next);
++                }
++
++                if (current.Branch != null && current.Branch != without && reached.Add(current.Branch))
++                {
++                    open.Push(current.Branch);
++                }
++            }
++
++            return reached;
++        }
++
+         // Whether a store is pending after the operations from first on (forward: to the end of the block, else to its start), from the state before them
+         private static bool Through(LinkedListNode<INode> first, bool store, bool forward)
+         {
+--- /dev/null
++++ b/src/Ryujinx.Graphics.Shader/Translation/WarpMatrixRegisters.cs
+@@ -0,0 +1,229 @@
++using Ryujinx.Graphics.Shader.Instructions;
++using Ryujinx.Graphics.Shader.IntermediateRepresentation;
++using System.Collections.Generic;
++using System.Linq;
++
++using static Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper;
++
++namespace Ryujinx.Graphics.Shader.Translation
++{
++    // Ampere HMMA.16816 on Metal's SIMD-group matrices without a trip through shared memory. The movie upscaler of Tears of the Kingdom (Switch 2 Edition) runs up to 544 HMMAs
++    // a thread; with a store and a load of the parts around each it took 71 ms of GPU time a frame on an M1 Pro, and its movies have 33 ms (#2573).
++    // A lane of a Metal SIMD-group holds two neighbours of an 8x8 matrix part, as a guest lane does, only in another lane order. The Metal stage (TensorMsl.cs) gives the
++    // kernel its lane numbers in that order and turns the lane of each shuffle back. The guest's code keeps its own numbers, and every word of A, C and D is a matrix part as
++    // it stands: the helper dmsh_hmma16816_f16_fragments needs no memory, no barrier and no shuffle. Two things are left, and done here:
++    // - B. The guest holds it by columns, Metal by rows. LDSM and MOVM give their word of the transposed matrix too (MatrixTranspose's second source), and an HMMA that reads
++    //   their result takes that one: the whole warp runs LDSM, MOVM and HMMA together, so its lanes hold parts of one matrix. Any other word is transposed.
++    // - Registers. The guest has 255, a Metal thread 128. B words that are made before a loop and read in it (144 weights of the network) do not fit, and each word that the
++    //   Metal compiler spills costs a wait: 7 of 28 ms a frame. They are held in the thread's memory and loaded a few HMMAs ahead of their use.
++    static class WarpMatrixRegisters
++    {
++        public const string HeldWordsName = "dmsh_hold";   // TensorMsl.cs finds the array by it
++
++        private const int MostWords = 64;    // up to 64 words over the loop, holding them costs more than it saves
++        private const int LoadAhead = 8;     // HMMAs between the load of a held word and its use
++
++        // Whether the shader takes this form: a compute shader of one function with an HMMA.16816 whose warps are rows of 32 threads, and in which only the thread number and
++        // the lane number tell a lane from the others
++        public static bool Applies(ControlFlowGraph[] cfgs, ShaderDefinitions definitions)
++        {
++            List<Operation> operations = OperationsOf(cfgs[0].Blocks);
++
++            return definitions.Stage == ShaderStage.Compute && definitions.ComputeLocalSizeX % 32 == 0 && cfgs.Length == 1 &&
++                operations.Exists(operation => operation.Inst == Instruction.MatrixMultiplyAdd) && !operations.Exists(DependsOnLaneOrder);
++        }
++
++        private static bool DependsOnLaneOrder(Operation operation)
++        {
++            return operation.Inst switch
++            {
++                Instruction.Ballot or Instruction.ShuffleDown or Instruction.ShuffleUp or Instruction.ShuffleXor or Instruction.SwizzleAdd => true,
++                Instruction.Load when operation.StorageKind == StorageKind.Input =>
++                    (IoVariable)operation.GetSource(0).Value is not (IoVariable.ThreadId or IoVariable.SubgroupLaneId or IoVariable.CtaId),
++                _ => false,
++            };
++        }
++
++        // A MatrixTranspose becomes its first source and no more: at once in a shader that does not take this form
++        public static void DropMarks(BasicBlock[] blocks)
++        {
++            foreach (Operation operation in OperationsOf(blocks))
++            {
++                if (operation.Inst == Instruction.MatrixTranspose)
++                {
++                    operation.TurnIntoCopy(operation.GetSource(0));
++                }
++            }
++        }
++
++        public static void RunPass(TransformContext context)
++        {
++            BasicBlock[] blocks = context.Blocks;
++            HashSet<BasicBlock> once = WarpMatrixLoadOrder.EveryThreadOnce(blocks);
++            Dictionary<INode, BasicBlock> blockOf = [];
++
++            foreach (BasicBlock block in blocks)
++            {
++                foreach (INode node in block.Operations)
++                {
++                    blockOf.Add(node, block);
++                }
++            }
++
++            List<Operation> multiplies = OperationsOf(blocks).FindAll(operation => operation.Inst == Instruction.MatrixMultiplyAdd);
++            Dictionary<Operand, Operand> rows = [];   // B words of the guest, and their words of the transposed matrix that are made with them
++
++            foreach (Operation multiply in multiplies)
++            {
++                multiply.SetSource(2, Const(0));   // the place in the other form's scratch memory
++
++                for (int index = 7; index < 9; index++)
++                {
++                    SetSource(multiply, index, RowWord(multiply.GetSource(index), multiply));
++                }
++            }
++
++            DropMarks(blocks);
++            HoldWords(context, blockOf, multiplies);
++
++            Operand RowWord(Operand word, Operation multiply)
++            {
++                if (word.AsgOp is Operation { Inst: Instruction.MatrixTranspose } transpose)
++                {
++                    return transpose.GetSource(1);
++                }
++
++                if (rows.TryGetValue(word, out Operand row))
++                {
++                    return row;
++                }
++
++                // Where every thread makes the word, once, it is transposed there. Elsewhere the lanes can have it from different places, and only the HMMA has them all
++                bool atWord = word.AsgOp != null && once.Contains(blockOf[word.AsgOp]);
++                BasicBlock block = blockOf[atWord ? word.AsgOp : multiply];
++                EmitterContext emitter = new();
++
++                row = InstEmit.ATransposed(emitter, word, emitter.Load(StorageKind.Input, IoVariable.SubgroupLaneId));
++
++                foreach (Operation operation in emitter.GetOperations())
++                {
++                    blockOf.Add(operation, block);
++                }
++
++                if (atWord)
++                {
++                    InsertAfter(block, word.AsgOp, emitter.GetOperations());
++                    rows.Add(word, row);
++                }
++                else
++                {
++                    InsertBefore(block, multiply, emitter.GetOperations());
++                }
++
++                return row;
++            }
++        }
++
++        // The B words that are made before a loop and read in it, when they are too many for the registers. A word is made before the loop when its block cannot run again after
++        // the HMMA: no round of a loop around the HMMA makes it anew, and its store, right after it, runs before every load
++        private static void HoldWords(TransformContext context, Dictionary<INode, BasicBlock> blockOf, List<Operation> multiplies)
++        {
++            Dictionary<Operand, int> held = [];
++            List<(Operation Multiply, int Index)> reads = [];
++
++            foreach (IGrouping<BasicBlock, Operation> group in multiplies.GroupBy(multiply => blockOf[multiply]))
++            {
++                HashSet<BasicBlock> after = WarpMatrixLoadOrder.From(group.Key);
++
++                if (!after.Contains(group.Key))
++                {
++                    continue;
++                }
++
++                foreach (Operation multiply in group)
++                {
++                    for (int index = 7; index < 9; index++)
++                    {
++                        Operand word = multiply.GetSource(index);
++
++                        if (word.AsgOp != null && !after.Contains(blockOf[word.AsgOp]))
++                        {
++                            held.TryAdd(word, held.Count);
++                            reads.Add((multiply, index));
++                        }
++                    }
++                }
++            }
++
++            if (held.Count <= MostWords)
++            {
++                return;
++            }
++
++            int memoryId = context.ResourceManager.AddHeldWords(held.Count);
++
++            foreach ((Operand word, int slot) in held)
++            {
++                InsertAfter(blockOf[word.AsgOp], word.AsgOp, new Operation(Instruction.Store, StorageKind.LocalMemory, null, Const(memoryId), Const(slot), word));
++            }
++
++            Dictionary<BasicBlock, List<Operation>> inBlock = multiplies.GroupBy(multiply => blockOf[multiply]).ToDictionary(group => group.Key, group => group.ToList());
++
++            foreach ((Operation multiply, int index) in reads)
++            {
++                BasicBlock block = blockOf[multiply];
++                List<Operation> group = inBlock[block];
++                Operation ahead = group[System.Math.Max(0, group.IndexOf(multiply) - LoadAhead)];
++                Operand loaded = Local();
++
++                InsertBefore(block, ahead, new Operation(Instruction.Load, StorageKind.LocalMemory, loaded, Const(memoryId), Const(held[multiply.GetSource(index)])));
++                SetSource(multiply, index, loaded);
++            }
++        }
++
++        private static List<Operation> OperationsOf(BasicBlock[] blocks)
++        {
++            return blocks.SelectMany(block => block.Operations).OfType<Operation>().ToList();
++        }
++
++        private static void InsertBefore(BasicBlock block, INode node, params Operation[] operations)
++        {
++            LinkedListNode<INode> next = block.Operations.Find(node);
++
++            foreach (Operation operation in operations)
++            {
++                block.Operations.AddBefore(next, operation);
++            }
++        }
++
++        // After a value, or after all phi nodes of its block when it is one of them
++        private static void InsertAfter(BasicBlock block, INode value, params Operation[] operations)
++        {
++            LinkedListNode<INode> last = block.Operations.Find(value);
++
++            while (value is PhiNode && last.Next?.Value is PhiNode)
++            {
++                last = last.Next;
++            }
++
++            foreach (Operation operation in operations)
++            {
++                last = block.Operations.AddAfter(last, operation);
++            }
++        }
++
++        // An operand can be read through several sources of one operation, and Operation.SetSource then forgets the others' use
++        private static void SetSource(Operation operation, int index, Operand source)
++        {
++            operation.SetSource(index, source);
++
++            for (int i = 0; i < operation.SourcesCount; i++)
++            {
++                if (operation.GetSource(i).Type == OperandType.LocalVariable)
++                {
++                    operation.GetSource(i).UseOps.Add(operation);
++                }
++            }
++        }
++    }
++}
