@@ -275,7 +275,8 @@ class ProgramRun:
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def run_to_end(self, what):
-        return self.start(what).wait(timeout=30)
+        self.status = self.start(what).wait(timeout=30)
+        return self.status
 
     def ledger(self):
         return (self.logs / 'exits.log').read_text().splitlines()
@@ -286,7 +287,9 @@ class ProgramRun:
     def crash(self):
         from tools.builder_jobs import error_reports
         files = self.crash_files()
-        self.assertEqual(len(files), 1, files)
+        ledger = self.logs / 'exits.log'
+        self.assertEqual(len(files), 1, f'{files}; the program ended with {getattr(self, "status", None)}, its ledger: '
+                                        f'{ledger.read_text() if ledger.is_file() else "none"}')
         return error_reports.parse_crash(files[0].read_text())
 
 
