@@ -98,15 +98,6 @@ static _Atomic uint64_t g_adds_total;
 static _Atomic int g_live, g_live_peak;   // 在册的池数与峰值（内存读数行用） | number of registered pools and peak (for the memory readout line)
 void nvn_dirty_stat(int *live, int *peak, int *cap) { *live = atomic_load(&g_live); *peak = atomic_load(&g_live_peak); *cap = MAX_RANGE; }
 static _Atomic int g_overflow_logged;
-#if defined(GAME_MVDK)
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
-#else
-#if defined(GAME_TMNT)
-/* Metal records page access when a no-copy buffer is created. Serialize new read-only
-   protections with that creation; fault handling and writes must not take this lock. */
-static pthread_mutex_t g_create_mu = PTHREAD_MUTEX_INITIALIZER;
-#endif
-#endif
 static pthread_mutex_t g_slot_mu = PTHREAD_MUTEX_INITIALIZER;   // 建池 / 销池（客体线程，可能并发）互斥选槽；缺页处理路径不碰它 | Pool creation / destruction (guest threads, possibly concurrent) pick slots under a mutex; the page-fault handling path does not touch it
 static _Atomic uint64_t g_mp_calls, g_mp_pages, g_mp_ticks;   // 本模块的 mprotect：调用次数、覆盖页数、耗时（mach 时基，缺页路径里也安全） | This module's mprotect: call count, pages covered, time spent (mach timebase, safe in the page-fault path too)
 static void mp(uintptr_t a, size_t len, int prot) {
@@ -1092,29 +1083,10 @@ void nvn_dirty_explain(const void *addr, size_t len, char *out, size_t n) {
     snprintf(out, n, "no range (nearest end below %#lx, next base %#lx)", (unsigned long)below, (unsigned long)above);
 }
 /* Tracked = covered by tracked ranges back to back (one range, or neighbours that met at a shared edge page). */
-int nvn_dirty_tracked(const void *addr, size_t len) { return nvn_dirty_tracked_span(addr, len); }
-/* Covered by tracked ranges back to back (Pokémon Violet: a small pool made at the end of one tracked pool runs into the
-   next): its write-protected pages are all the tracker's own. Only for that question; nvn_dirty_protect and the others
-   work inside one range and keep using nvn_dirty_tracked. */
-int nvn_dirty_tracked_span(const void *addr, size_t len) {
+int nvn_dirty_tracked(const void *addr, size_t len) {
     uintptr_t a = (uintptr_t)addr, end = a + len;
     while (a < end) { reg_t g; if (!reg_at(a, &g)) return 0; a = g.end; }
     return 1;
-}
-/* Pokémon Violet: a pool can also lie only partly in tracked ranges (2026-10-30, a 0xb0000 pool at the end of one; the
-   driver refused its zero-copy buffer at boot). Calls fn on each tracked part, returns how many there were. */
-int nvn_dirty_each_tracked(const void *addr, size_t len, void (*fn)(void *, size_t)) {
-    uintptr_t a = (uintptr_t)addr, end = a + len; int n = 0;
-    while (a < end) {
-        reg_t g;
-        if (reg_at(a, &g)) { uintptr_t e = g.end < end ? g.end : end; fn((void *)a, e - a); n++; a = e; continue; }
-        /* Untracked here: jump to the next tracked range that starts inside, not page by page (every pool comes here) */
-        uintptr_t next = end; int nr = atomic_load(&g_nr);
-        for (int i = 0; i < nr; i++)
-            if (atomic_load_explicit(&g_r[i].live, memory_order_acquire) && g_r[i].base > a && g_r[i].base < next) next = g_r[i].base;
-        a = next;
-    }
-    return n;
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
 int nvn_dirty_tracked(const void *addr, size_t len) {
     uintptr_t a = (uintptr_t)addr, e = a + len;
@@ -1148,20 +1120,12 @@ static void protect_in(range_t *r, uintptr_t a, size_t len) {
     // looked at again. An unprotect in progress leaves the page writable with a generation the caller's stamp may already
     // cover: skipped, later writes to it never faulted and the texture stayed stale (letters missing in the glyph cache).
     uintptr_t run = 0; int open = 0;
-#elif defined(GAME_SSBU)
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
 /* Set read-only the pages of [a, e) in range r (as nvn_dirty_protect above). A run is set read-only only if the range is not
    being removed: the remover sets g_rdying before it unprotects, so either this sees the flag or the remover meets the
    run's pages BUSY, waits, and unprotects them. */
 static void protect_seg(range_t *r, uintptr_t a, uintptr_t e) {   // r: held
     uintptr_t p = (a - r->base) >> g_shift, q = (e - 1 - r->base) >> g_shift, run = 0; int open = 0;
-    _Atomic uint8_t *dying = &g_rdying[r - g_r];
-#elif defined(GAME_TMNT)
-/* Set read-only the pages of [a, e) in range r (as nvn_dirty_protect above). A run is set read-only only if the range is not
-   being removed: the remover sets g_rdying before it unprotects, so either this sees the flag or the remover meets the
-   run's pages BUSY, waits, and unprotects them. */
-static void protect_seg(range_t *r, uintptr_t a, uintptr_t e) {   // r: held
-    uintptr_t p = (a - r->base) >> g_shift, q = (e - 1 - r->base) >> g_shift, run = 0; int open = 0;
-    pthread_mutex_lock(&g_create_mu);
     _Atomic uint8_t *dying = &g_rdying[r - g_r];
 #else
 // 设只读：先把页标成 BUSY，mprotect 落地后才标 PROT（次序与不变式见文件头的状态说明）
@@ -1187,109 +1151,13 @@ void nvn_dirty_protect(const void *addr, size_t len) {
 #if defined(GAME_PSV)
         if (!took && open) { mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ); for (uintptr_t k = run; k < i; k++) atomic_store(&r->state[k], PG_PROT); open = 0; }
         if (!took && st == PG_BUSY && busy_wait(r, i)) i--;   // this page again
-#elif defined(GAME_SSBU)
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
         if (!took && open) {
             int keep = !atomic_load(dying);
             if (keep) mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ);
             for (uintptr_t k = run; k < i; k++) atomic_store(&r->state[k], keep ? PG_PROT : PG_NONE);
             open = 0; }
         if (!took && st == PG_BUSY && busy_wait(r, i)) i--;   // this page again
-#elif defined(GAME_TMNT)
-        if (!took && open) {
-            int keep = !atomic_load(dying);
-            if (keep) mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ);
-            for (uintptr_t k = run; k < i; k++) atomic_store(&r->state[k], keep ? PG_PROT : PG_NONE);
-            open = 0; }
-        if (!took && st == PG_BUSY) {
-            pthread_mutex_unlock(&g_create_mu);
-            int ready = busy_wait(r, i);
-            pthread_mutex_lock(&g_create_mu);
-            if (ready) i--;
-        }
-    }
-    pthread_mutex_unlock(&g_create_mu);
-}
-void nvn_dirty_protect(const void *addr, size_t len) {
-    if (!len || !nvn_dirty_tracked(addr, len)) return;
-    uintptr_t a = (uintptr_t)addr, e = a + len;
-    while (a < e) {
-        range_t *r = find(a); if (!r || !range_hold(r, a)) return;
-        uintptr_t stop = e < r->end ? e : r->end; protect_seg(r, a, stop);
-        range_let_go(r); a = stop;
-    }
-}
-int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) {
-    if (!len) return 0;
-    uintptr_t a = (uintptr_t)addr, e = a + len;
-    while (a < e) {
-        reg_t g; if (!reg_read(a, &g)) return 1;   // untracked: dirty
-        uintptr_t stop = e < g.end ? e : g.end;
-        if (reg_since(&g, a, stop, stamp)) return 1;
-        a = stop;
-    }
-    return 0;
-}
-/* GPU writes (as above), over up to 4 ranges */
-typedef struct { int n; range_t *r[4]; uintptr_t p0[4], p1[4]; uint8_t *was[4]; } gpu_write_tok;
-void nvn_dirty_gpu_write_end(void *tok);
-void *nvn_dirty_gpu_write_begin(void *addr, size_t len) {
-    if (!len || !nvn_dirty_tracked(addr, len)) return NULL;
-    gpu_write_tok *t = calloc(1, sizeof *t); if (!t) return NULL;
-    uintptr_t a = (uintptr_t)addr, e = a + len;
-    while (a < e) {
-        range_t *r = find(a); if (r && !range_hold(r, a)) r = NULL;   // held until nvn_dirty_gpu_write_end
-        uintptr_t stop = r ? (e < r->end ? e : r->end) : e;
-        uintptr_t p0 = r ? (a - r->base) >> g_shift : 0, p1 = r ? (stop - 1 - r->base) >> g_shift : 0;
-        uint8_t *was = r && t->n < 4 ? calloc(p1 - p0 + 1, 1) : NULL;
-        if (!was) { if (r) range_let_go(r); nvn_dirty_gpu_write_end(t); return NULL; }   // a range went away meanwhile, or more than 4: writes fault as usual
-        int k = t->n++; t->r[k] = r; t->p0[k] = p0; t->p1[k] = p1; t->was[k] = was;
-        for (uintptr_t p = p0; p <= p1; p++) {
-            for (;;) { uint8_t st = PG_PROT;
-                if (atomic_compare_exchange_strong(&r->state[p], &st, PG_BUSY)) { mp(r->base + (p << g_shift), g_pg, PROT_READ | PROT_WRITE); was[p - p0] = 1; break; }
-                if (st != PG_BUSY || !busy_wait(r, p)) break; }
-        }
-        a = stop;
-    }
-    return t;
-}
-void nvn_dirty_gpu_write_end(void *tok) {
-    gpu_write_tok *t = tok; if (!t) return;
-    pthread_mutex_lock(&g_create_mu);
-    for (int k = 0; k < t->n; k++) {
-        range_t *r = t->r[k]; int keep = !atomic_load(&g_rdying[r - g_r]);   // a range being removed gets its pages back writable
-        for (uintptr_t p = t->p0[k]; p <= t->p1[k]; p++) if (t->was[k][p - t->p0[k]]) { if (keep) mp(r->base + (p << g_shift), g_pg, PROT_READ); atomic_store(&r->state[p], keep ? PG_PROT : PG_NONE); }
-        range_let_go(r); free(t->was[k]);
-    }
-    pthread_mutex_unlock(&g_create_mu);
-    free(t);
-}
-/* Hold both locks until Metal has created the buffer. Preparation happens before locking:
-   an outstanding GPU write may need g_create_mu to finish and release a busy page. */
-void nvn_dirty_pool_create_begin(void *addr, size_t len) {
-    uint64_t start = mach_absolute_time();
-    for (;;) {
-        if (g_pg) prep_write(addr, len);
-        pthread_mutex_lock(&g_slot_mu);
-        pthread_mutex_lock(&g_create_mu);
-        int ready = 1;
-        if (g_pg) {
-            uintptr_t a=(uintptr_t)addr, end=a+len;
-            while (a<end) {
-                range_t *r=find(a);
-                if (!r) { a=(a+g_pg)&~(g_pg-1); continue; }
-                uintptr_t stop=end<r->end?end:r->end;
-                for (uintptr_t p=(a-r->base)>>g_shift,q=(stop-1-r->base)>>g_shift;p<=q;p++)
-                    if (atomic_load(&r->state[p])!=PG_NONE) {ready=0;break;}
-                if(!ready)break;
-                a=stop;
-            }
-        }
-        if (ready) return;
-        pthread_mutex_unlock(&g_create_mu);
-        pthread_mutex_unlock(&g_slot_mu);
-        if (g_tb.denom && (mach_absolute_time() - start) * g_tb.numer / g_tb.denom > 5000000000ull)
-            die("dirty tracker could not prepare writable pages for Metal pool creation");
-        sched_yield();
 #else
         if (!took && open) { mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ); for (uintptr_t k = run; k < i; k++) atomic_store(&r->state[k], PG_PROT); open = 0; }
         if (!took && st == PG_BUSY && busy_wait(r, i)) i--;   // this page again
@@ -1310,7 +1178,7 @@ int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) {
         a = stop;
     }
     return 0;
-#elif defined(GAME_SSBU)
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
 void nvn_dirty_protect(const void *addr, size_t len) {
     if (!len || !nvn_dirty_tracked(addr, len)) return;
     uintptr_t a = (uintptr_t)addr, e = a + len;
@@ -1362,10 +1230,6 @@ void nvn_dirty_gpu_write_end(void *tok) {
         range_let_go(r); free(t->was[k]);
     }
     free(t);
-#elif defined(GAME_TMNT)
-void nvn_dirty_pool_create_end(void) {
-    pthread_mutex_unlock(&g_create_mu);
-    pthread_mutex_unlock(&g_slot_mu);
 #else
 uint64_t nvn_dirty_now(void) { return atomic_load(&g_now); }
 int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) {

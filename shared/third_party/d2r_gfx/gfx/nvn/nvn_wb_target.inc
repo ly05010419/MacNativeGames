@@ -118,6 +118,11 @@ static int wb_tex_back(const tex_t *t, uint64_t pools, id<MTLTexture> mt) {   //
             off += n;
         }
         enc_b_end(b); cb_commit(cb); cb_wait(cb);
+        if (cb.error) {   // the copy may not have run: the buffer holds no picture, and the memory keeps what it has
+            static _Atomic unsigned said;
+            if (atomic_fetch_add(&said, 1) < 8) MLOG("【红】[writeback] the copy out of ser=%llu %ux%u failed: %s", (unsigned long long)t->serial, t->d.width, t->d.height, cb.error.description.UTF8String);
+            return 0;
+        }
         WB_READ_BACK_DONE(t)
         return wb_rows_land(t, pools, (const uint8_t *)buf.contents, levels);
     }

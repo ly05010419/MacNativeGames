@@ -25,8 +25,9 @@ from tools.builder_jobs import memory_saver  # noqa: E402
 from tools.builder_jobs.repo import GAME_FOLDERS  # noqa: E402
 
 RENDERERS = sorted({p.resolve() for p in ROOT.glob('*/**/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m')})
+POOLS = ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/nvn_pool_buffer.inc'   # where every one of them gets a pool's buffer (tests/test_pool_buffer.py)
 POOL_END = 'MDIE("内存池 %p+%#llx 建零拷贝缓冲失败'
-POOL_SAYS = 'stop_notice_pool(b - a, g_dev.maxBufferLength);'
+POOL_SAYS = 'if (!*why) stop_notice_pool(b - a, g_dev.maxBufferLength);'   # why: not Metal, but something wrong with the pool's pages
 TOLD = 134      # mng_abort's own code: the player has read the reason, the process ends without abort()
 ABORTED = 99    # test_stop_notice.c: the process ended through abort(): macOS puts up its "quit unexpectedly" window
 GPU_ENDS = ('MDIE("GPU 看门狗', 'MDIE("GPU 内存不足', 'MDIE("GPU 连续超时')
@@ -194,15 +195,16 @@ class Renderers(unittest.TestCase):
             self.assertEqual(path.read_text(errors='replace').count(f'\n#include "{name}"'), 1, path)
 
     def test_a_pool_without_a_buffer(self):
-        for path in RENDERERS:
-            code, ends = self.code(path), 0
+        """The one place for every game, and Pokemon Scarlet / Violet's own, longer wait for a buffer."""
+        ends = {}
+        for path in [POOLS, *RENDERERS]:
+            code = self.code(path)
             for i, line in enumerate(code):
                 if POOL_END in line:
-                    ends += 1
-                    guarded = line.strip().startswith('if (!buf) MDIE(')
-                    self.assertEqual(code[i - 1].strip(), f'if (!buf) {POOL_SAYS}' if guarded else POOL_SAYS, f'{path}: {line.strip()[:80]}')
-            self.assertGreater(ends, 0, path)
-            self.assertEqual(sum(line.count('stop_notice_pool(') for line in code), ends, path)
+                    ends[path] = ends.get(path, 0) + 1
+                    self.assertEqual(code[i - 1].strip(), POOL_SAYS, f'{path}: {line.strip()[:80]}')
+            self.assertEqual(sum(line.count('stop_notice_pool(') for line in code), ends.get(path, 0), path)
+        self.assertEqual(ends, {POOLS: 1, ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m': 1})
 
     def test_a_gpu_that_stopped(self):
         """In the copies with a GPU watchdog; the others have no end of their own over the GPU."""

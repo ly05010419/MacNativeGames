@@ -47,9 +47,9 @@ enum { PG_NONE = 0, PG_PROT = 1, PG_BUSY = 2 };
 #ifndef BUSY_WAIT_MS
 #define BUSY_WAIT_MS 2000
 #endif
-enum { BUSY_SITE_FAULT = 0, BUSY_SITE_PREP, BUSY_SITE_GPU, BUSY_SITE_PROTECT, BUSY_SITE_PROTECT_SEG, BUSY_SITE_NOREAD, BUSY_SITE_N };
+enum { BUSY_SITE_FAULT = 0, BUSY_SITE_PREP, BUSY_SITE_GPU, BUSY_SITE_PROTECT, BUSY_SITE_PROTECT_SEG, BUSY_SITE_NOREAD, BUSY_SITE_MAP, BUSY_SITE_N };
 static const char *const g_busy_site_name[BUSY_SITE_N] = {
-    "on_fault", "prep_write", "gpu_write_begin", "nvn_dirty_protect", "protect_seg", "noread_probe",
+    "on_fault", "prep_write", "gpu_write_begin", "nvn_dirty_protect", "protect_seg", "noread_probe", "map_begin",
 };
 // 跟踪区间 = 各内存池（MemoryPoolInitialize 登记）。池销毁后复用 live=0 的槽，信号处理里无锁扫描。
 // Tracked ranges = the memory pools (registered by MemoryPoolInitialize). After a pool is destroyed its live=0 slot is reused; the signal handler scans without locks.
@@ -189,6 +189,7 @@ static range_t *find(uintptr_t a) {
     for (int i = 0; i < n; i++) if (atomic_load_explicit(&g_r[i].live, memory_order_acquire) && a >= g_r[i].base && a < g_r[i].end) { recent[next++ & 7] = &g_r[i]; if (g_dirty_fast) hashed[h] = &g_r[i]; return &g_r[i]; }
     return NULL;
 }
+#define RANGE_BUSY_WAIT(r, p) busy_wait(r, p, BUSY_SITE_MAP)
 #include "nvn_dirty_reg.inc"
 static void dirty_fast_init(void) { const char *e = getenv("TOTK_DIRTY_FAST"); g_dirty_fast = !(e && !atoi(e)); if (!g_dirty_fast) LOG("TOTK_DIRTY_FAST=0: dirty checks walk every page, range lookups scan the list"); }
 /* Pages [p, q] of g: one written after stamp? (TOTK_DIRTY_FAST: blocks whose maximum is not above the stamp are skipped.) */

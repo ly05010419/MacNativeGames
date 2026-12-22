@@ -11,7 +11,7 @@
 // Checked after each run: the answer was right at some moment of the call; no page of a live pool is left busy, none of
 // a dead one read-only, every read-only page is known as such; the other pool's pages are as their own thread left them;
 // nobody still holds a range. A crash names the function, the event and N. Then the same events at random moments, with
-// three asking threads, for a second.
+// three asking threads, for a second. Before all that, the pages Metal makes a buffer over (metals_view).
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <pthread.h>
@@ -141,12 +141,16 @@ static range_t *live_range(uintptr_t a) {
         if (__c11_atomic_load(&g_r[i].live, __ATOMIC_SEQ_CST) && a >= g_r[i].base && a < g_r[i].end) return &g_r[i];
     return NULL;
 }
+static int is_writable(mach_vm_address_t at, mach_vm_address_t *end) {   // *end: as far as that goes
+    mach_vm_address_t start = at; mach_vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t object;
+    if (mach_vm_region(mach_task_self(), &start, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n, &object) || start > at) bad("the pool's memory is gone");
+    *end = start + size;
+    return (info.protection & VM_PROT_WRITE) != 0;
+}
 static void check_pages(const char *pool, uint8_t *mem, size_t pages, int all_read_only) {
-    for (mach_vm_address_t at = (uintptr_t)mem, end = at + pages * pg; at < end; ) {
-        mach_vm_address_t start = at; mach_vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t object;
-        if (mach_vm_region(mach_task_self(), &start, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n, &object) || start > at) bad("the pool's memory is gone");
-        int writable = (info.protection & VM_PROT_WRITE) != 0;
-        for (; at < start + size && at < end; at += pg) {
+    for (mach_vm_address_t at = (uintptr_t)mem, end = at + pages * pg, same; at < end; ) {
+        int writable = is_writable(at, &same);
+        for (; at < same && at < end; at += pg) {
             range_t *r = live_range(at); int st = r ? __c11_atomic_load(&r->state[(at - r->base) >> g_shift], __ATOMIC_SEQ_CST) : PG_NONE;
             char what[160]; const char *wrong = st == PG_BUSY ? "left busy" : !r && !writable ? "read-only in no live range: the next write is a crash" :
                 r && st == PG_PROT && writable ? "known as read-only and writable: writes go unseen" : r && st == PG_NONE && !writable ? "read-only and not known as such" :
@@ -227,6 +231,19 @@ static void check_fault(void) {   // 0 ends the game: only for a page in no live
     if (!answer && !started) bad("wrong with nobody else around");
 }
 static void op_gpu_write(void) { nvn_dirty_gpu_write_end(nvn_dirty_gpu_write_begin(ask, ask_len)); }
+static int all_writable(const uint8_t *mem, size_t len) {
+    for (mach_vm_address_t at = (uintptr_t)mem, end = at + len, same; at < end; at = same) if (!is_writable(at, &same)) return 0;
+    return 1;
+}
+static void op_map(void) {
+    size_t read_only; void *window = nvn_dirty_map_begin(ask, ask_len, &read_only);
+    if (!all_writable(ask, ask_len)) bad("a page is read-only while Metal makes its buffer");
+    nvn_dirty_map_end(window);
+}
+static void check_map(void) {   // it writes nothing: the textures there are as good as before
+    int after = started ? untracked(1) || first_page(1) || second_page(1) : untracked(0) || first_page(0);
+    if (nvn_dirty_since(ask, ask_len, stamp) != after) bad(after ? "a page written before counts as not written" : "a page nobody wrote counts as written");
+}
 enum { QUESTION, PROTECT, WORK };
 static const struct { const char *name; void (*run)(void), (*check)(void); int kind, first, pages; } ops[] = {   // on which pages of A
 #define QUESTIONS(first, pages, where) \
@@ -242,6 +259,7 @@ static const struct { const char *name; void (*run)(void), (*check)(void); int k
 #endif
     { "nvn_dirty_protect", op_protect, NULL, PROTECT, 60, 9 }, { "the preparation of a host write", op_prepare, NULL, WORK, 64, 5 },
     { "the fault handler", op_fault, check_fault, WORK, 64, 5 }, { "a write on the GPU's behalf", op_gpu_write, NULL, WORK, 64, 5 },
+    { "a buffer made by Metal", op_map, check_map, PROTECT, 60, 9 },
 };
 
 static void set_up(void) {   // A (and its neighbour C) registered and read-only, the stamp taken, one page written after it
@@ -288,6 +306,39 @@ static long every_moment(void) {
     return runs;
 }
 
+// ---- what Metal finds, and what the game and the renderer do meanwhile ----
+static int protected_meanwhile, prepared_meanwhile;
+static void *protect_open(void *unused) { (void)unused; nvn_dirty_protect(A + OPEN * pg, OPEN_PAGES * pg); set(&protected_meanwhile, 1); return NULL; }
+static void *prepare_58(void *unused) { (void)unused; prep_write(A + 58 * pg, 1); set(&prepared_meanwhile, 1); return NULL; }
+static void metals_view(void) {
+    op_name = "a buffer made by Metal"; event = event_at = steps = written = 0;
+    for (int pool = 0; pool < 3; pool++) {   // inside A; from A into its neighbour C; past the end of both, or of A: pages of nobody
+        ask = A + 57 * pg; ask_len = (pool == 0 ? 10 : pool == 1 ? (NEIGHBOUR ? 20 : 13) : A_PAGES + C_PAGES - 57) * pg;
+        set_up(); set(&protected_meanwhile, 0); set(&prepared_meanwhile, 0);
+        size_t want = 0, read_only; mach_vm_address_t same;
+        for (size_t i = 0; i < ask_len; i += pg) want += !is_writable((uintptr_t)ask + i, &same);
+        void *window = nvn_dirty_map_begin(ask, ask_len, &read_only); pthread_t t[2];
+        if (!want || read_only != want) bad("miscounted the pages that were read-only");
+        if (!all_writable(ask, ask_len)) bad("a page is read-only while Metal makes its buffer");
+        A[60 * pg + 5] ^= 1; A[OPEN * pg + 5] ^= 1;   // the game writes: to a page that was read-only, to one that was not
+        if (pthread_create(&t[0], NULL, protect_open, NULL) || pthread_create(&t[1], NULL, prepare_58, NULL)) _exit(2);
+        usleep(20000);
+        if (get(&protected_meanwhile) || !all_writable(ask, ask_len)) bad("a page was set read-only while Metal made its buffer");
+        if (get(&prepared_meanwhile)) bad("a page was given to a host write that goes unseen");
+        nvn_dirty_map_end(window);
+        for (int i = 0; i < 2; i++) pthread_join(t[i], NULL);
+        for (int i = 57; i < 57 + (int)(ask_len / pg) && i < A_PAGES; i++) {
+            int wrote = i == 58 || i == 60;   // the host write, the game's write
+            if (nvn_dirty_since(A + i * pg, pg, stamp) != wrote) bad(wrote ? "a write went unseen" : "a page nobody wrote counts as written");
+            if (is_writable((uintptr_t)A + i * pg, &same) != wrote) bad(wrote ? "a page that counts as written is read-only" : "a page is no longer read-only: the next write goes unseen");
+        }
+        check_state(0); tear_down();
+    }
+    size_t read_only = 1; nvn_dirty_map_end(nvn_dirty_map_begin(B, LARGE * pg, &read_only));   // in no range
+    if (read_only) bad("miscounted the pages that were read-only");
+    check_state(0);
+}
+
 // ---- random moments ----
 static int stop;
 static void *ask_on(void *kind) {   // one thread for each kind: nvn_dirty_protect waits for the lock most of the time
@@ -330,6 +381,7 @@ int main(void) {
     arrays = mmap(NULL, 2 * ARRAYS * pg, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
     for (int i = 0; i < ARRAYS; i++) mprotect(arrays + (size_t)(2 * i) * pg, pg, PROT_READ | PROT_WRITE);
     add_range(D, pg); nvn_dirty_protect(D, pg); arrays_kept = arrays_used;
+    metals_view();
     long runs = every_moment(), finalized, asked = random_moments(RANDOM_SECONDS, &finalized);
     printf("ok: %ld runs; %ld calls while the pool was finalized %ld times\n", runs, asked, finalized);
     return 0;

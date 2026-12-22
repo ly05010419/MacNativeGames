@@ -1442,25 +1442,7 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
    and their cause was GPU memory leaks that wired ~15 GB (fixed 2026-10-13; Tears of the Kingdom
    native-port/docs/gpu-kernel-panic.md). A 3.8 GiB pool (a 4K texture pack, TOTK_DRAM_8GB) has run as one buffer since,
    and a 3840x2160 scene's heaps need a 1,490 MiB one at the start. */
-#include "mach_vm_compat.h"
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* TOTK: pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -1656,30 +1638,8 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     pthread_mutex_unlock(&g_mu);
 #endif
     g_reg_gen++;
-    pool_range_check(a, b, mem, size);
-    /* Temporarily unprotect any PG_PROT pages before wiring the zero-copy MTLBuffer so Metal never
-       creates read-only GPU PTEs for pages of a virtual pool whose dirty range was kept across remap. */
-    void *tok0 = nvn_dirty_tracked((void *)a, b - a) ? nvn_dirty_gpu_write_begin((void *)a, b - a) : NULL;
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    tex_acc(10, buf ? (uint64_t)buf.length : 0);
-    nvn_dirty_gpu_write_end(tok0);
-    /* TOTK (2026-10-24, crash at boot 12:36): Metal refused the zero-copy buffer while pipelining had pages of the range
-       write-protected (a guest thread was faulting on one at the same moment). Retry with the tracked pages writable for
-       the call (nvn_dirty_gpu_write_begin / _end restore them), then a few more times before giving up. */
-    for (int k = 0; !buf && k < 8; k++) {
-        if (k == 0 && b - a > g_dev.maxBufferLength) break;   /* pool longer than Metal's maxBufferLength will never succeed; do not retry */
-        void *tok = nvn_dirty_tracked((void *)a, b - a) ? nvn_dirty_gpu_write_begin((void *)a, b - a) : NULL;
-        buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-        tex_acc(10, buf ? (uint64_t)buf.length : 0);
-        nvn_dirty_gpu_write_end(tok);
-        MLOG("【红】内存池 %p+%#llx 零拷贝缓冲第 %d 次重试%s（保护页 %s）", mem, (unsigned long long)size, k + 1, buf ? "成功" : "失败", tok ? "临时解开" : "无");
-        if (!buf) usleep(2000 << k);
-    }
-    if (!buf) stop_notice_pool(b - a, g_dev.maxBufferLength);
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败：%s（这台 Mac：Metal 单个缓冲最多 %llu MiB，推荐工作集 %llu MiB，已分配 %llu MiB，内存 %llu MiB）",
-                   mem, (unsigned long long)size, (b - a > g_dev.maxBufferLength) ? "比 Metal 单个缓冲的上限还长" : "重试 8 次仍被拒绝",
-                   (unsigned long long)(g_dev.maxBufferLength >> 20), (unsigned long long)(g_dev.recommendedMaxWorkingSetSize >> 20),
-                   (unsigned long long)(g_dev.currentAllocatedSize >> 20), (unsigned long long)(NSProcessInfo.processInfo.physicalMemory >> 20));
+    id<MTLBuffer> buf = pool_buffer_make(a, b, mem, size);
+    tex_acc(10, (uint64_t)buf.length);
     pthread_mutex_lock(&g_mu);
     int over = pidx_overlaps(&g_pools, lo, hi);
     if (over) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
@@ -4133,25 +4093,25 @@ int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) {
     *t0 = atomic_load(&g_gpu[k].t0); *t1 = atomic_load(&g_gpu[k].t1);
     return *t1 >= *t0 && *t1;
 }
-/* A GPU that stops answering (a shader that never ends, a hang) ends the game: the second command buffer that fails with a
-   timeout / hang error aborts the process, which lets the kernel tear the GPU context down. Left running, the game resubmits
-   the same work every frame, WindowServer starves and the Mac kernel-panics through its watchdog (2026-11-07: a translated
-   float-atomic loop that never terminated took the whole Mac down). An "InnocentVictim" error (our buffer was discarded
-   because another one hung) counts too: with one game on the GPU, the hang is ours. */
+/* A GPU that stops answering (a shader that never ends, a hang) ends the game: the second command buffer in a row that fails
+   with a timeout / hang error (gpu_hangs_in_a_row: within a minute) aborts the process, which lets the kernel tear the GPU
+   context down. Left running, the game resubmits the same work every frame, WindowServer starves and the Mac kernel-panics
+   through its watchdog (2026-11-07: a translated float-atomic loop that never terminated took the whole Mac down). An
+   "InnocentVictim" error (our buffer was discarded because another one hung) counts too: with one game on the GPU, the
+   hang is ours. */
 static void mtk_ring_dump(void);   // nvn_mesh_tasks.inc: OOT_MESH_RING's record of the last mesh draws
 static void mtk_scratch_hang_report(void);   // nvn_mesh_tasks.inc: the mesh stage memory's slots at the hang
 static void gpu_hang_guard(NSError *error) {
-    static _Atomic int hangs;
     NSString *d = error.description ?: @"";
     int hang = gpu_error_is_hang(error);
     if (!hang) return;
     /* A submission the GPU had no memory for fails as a timeout with OutOfMemory under it: stop saying so with memory info. */
     int oom = gpu_error_is_out_of_memory(error);
-    int n = atomic_fetch_add(&hangs, 1) + 1;
-    if (oom) MLOG("【红】GPU 内存不足（第 %d 次，%s）：%s", n, gpu_memory_words().UTF8String, d.UTF8String);
-    else MLOG("【红】GPU 超时 / 挂起（第 %d 次）：%s", n, d.UTF8String);
+    int n = gpu_hangs_in_a_row(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    if (oom) MLOG("【红】GPU 内存不足（连续第 %d 次，%s）：%s", n, gpu_memory_words().UTF8String, d.UTF8String);
+    else MLOG("【红】GPU 超时 / 挂起（连续第 %d 次）：%s", n, d.UTF8String);
     mtk_ring_dump();
-    if (n == 1) mtk_scratch_hang_report();   // the first hang: the mesh stage memory as the GPU left it
+    if (n == 1) mtk_scratch_hang_report();   // the first of them: the mesh stage memory as the GPU left it
     if (n >= 2) stop_notice_gpu(oom);
     if (n >= 2 && oom) MDIE("GPU 内存不足（Metal：Insufficient Memory），停止游戏；%s：%s", gpu_memory_words().UTF8String, d.UTF8String);
     if (n >= 2) MDIE("GPU 连续超时 / 挂起，停止游戏以保护系统（WindowServer 看门狗会让整机重启）：%s", d.UTF8String);
@@ -6967,10 +6927,9 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, reup_key *key
                       &stg,&stg_off,&ast,&ast_off);
         // The GPU needs only this upload's source pages. The same batch owns
         // their no-copy wrapper and both scratch buffers through GPU completion.
-        void *token=nvn_dirty_tracked((void *)a,end-a)?nvn_dirty_gpu_write_begin((void *)a,end-a):NULL;
+        // It only reads them: pages the write tracking has read-only can stay so (nvn_pool_buffer.inc).
         id<MTLBuffer> source=[g_dev newBufferWithBytesNoCopy:(void *)a length:end-a options:MTLResourceStorageModeShared deallocator:nil];
         tex_acc(11, source ? (uint64_t)source.length : 0);
-        nvn_dirty_gpu_write_end(token);
         if (!source) {
             static int warned = 0;
             if (warned++ < 8) MLOG("【黄】texture upload source wrapper failed (%p+%llu, falling back to copy)", t->mem, (unsigned long long)t->L.size);
@@ -23840,14 +23799,13 @@ static int texels_pool_buffer(void) {
 }
 static id<MTLBuffer> texels_storage_buffer(const tex_t *t, int gpu_writes, uint64_t *off, int *failed) {
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)t->mem, a = lo & ~(pg - 1), b = (lo + t->L.size + pg - 1) & ~(pg - 1);
-    void *tok = NULL;
+    char why[POOL_WHY];
     *failed = 0;
-    if (gpu_writes && (!nvn_dirty_tracked((void *)a, b - a) || !(tok = nvn_dirty_gpu_write_begin((void *)a, b - a)))) {
+    if (gpu_writes && !nvn_dirty_tracked((void *)a, b - a)) {
         atomic_fetch_add(&g_texels_gpu_cpu_writes, 1);
         return nil;
     }
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    nvn_dirty_gpu_write_end(tok);
+    id<MTLBuffer> buf = gpu_writes ? pool_buffer_new(a, b, why) : [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
     *failed = !buf;
     *off = lo - a;
     return buf;

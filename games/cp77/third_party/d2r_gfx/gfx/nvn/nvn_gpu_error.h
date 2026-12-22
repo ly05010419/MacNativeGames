@@ -70,6 +70,21 @@ static int gpu_error_is_hang(NSError *error) {
     }
     return 0;
 }
+/* How many submissions in a row have failed as a hang, the one at `now` (ns) among them: a minute without one, and the count
+   starts again. It never did, and four players' games were stopped as hung twice (December 2026: 903, 1179, 1314, 1316)
+   over two errors 10 minutes to half an hour apart, with normal play between them. What really hangs, or has no memory
+   left, fails again within 4 seconds in all of that month's reports. */
+enum { GPU_HANG_ROW_S = 60 };
+static int gpu_hangs_in_a_row(uint64_t now) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;   // more than one queue can report
+    static uint64_t last; static int row;
+    pthread_mutex_lock(&lock);
+    row = row && (now <= last || now - last <= GPU_HANG_ROW_S * 1000000000ull) ? row + 1 : 1;
+    if (now > last) last = now;
+    int n = row;
+    pthread_mutex_unlock(&lock);
+    return n;
+}
 /* Whether a failed submission ran out of GPU memory: Metal 4's MTL4CommandQueueErrorOutOfMemory, the old queue's
    MTLCommandBufferErrorOutOfMemory or IOGPU's kIOGPUCommandBufferCallbackErrorOutOfMemory, in the error itself or any error
    under it (NSUnderlyingErrorKey, NSMultipleUnderlyingErrorsKey). */

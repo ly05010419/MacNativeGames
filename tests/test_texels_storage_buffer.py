@@ -83,11 +83,9 @@ class TexelsStorageBuffer(unittest.TestCase):
                 self.assertTrue(found)
             for n, make in enumerate(found):
                 with self.subTest(path=str(path), definition=n):
-                    self.assertIn('if (gpu_writes && (!nvn_dirty_tracked((void *)a, b - a) || !(tok = nvn_dirty_gpu_write_begin((void *)a, b - a)))) {', make)
-                    self.assertIn('atomic_fetch_add(&g_texels_gpu_cpu_writes, 1);', make)
-                    made = make.index('newBufferWithBytesNoCopy:(void *)a length:b - a')
-                    self.assertLess(make.index('nvn_dirty_gpu_write_begin'), made)
-                    self.assertGreater(make.index('nvn_dirty_gpu_write_end(tok);'), made, 'the pages go back after the buffer is made')
+                    self.assertIn('if (gpu_writes && !nvn_dirty_tracked((void *)a, b - a)) {\n        atomic_fetch_add(&g_texels_gpu_cpu_writes, 1);\n        return nil;', make)
+                    # for a write as a pool's own buffer is made, the pages writable meanwhile (tests/test_pool_buffer.py)
+                    self.assertIn('id<MTLBuffer> buf = gpu_writes ? pool_buffer_new(a, b, why) : [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a ', make)
 
     def test_each_probe_checks_the_residency_and_the_protected_write(self):
         for path, text in copies():

@@ -19,7 +19,9 @@
    Setting a span read-only must not land after the retirement made its pages writable: read-only pages in no live range
    fault with nobody to answer, a crash. Where a pool has one range, nvn_dirty_protect keeps g_slot_mu, the retirement's
    lock, from the lookup to the last page (nxnative af616f54); where it can have several, the retirement raises g_rdying
-   first and protect_seg asks for it. */
+   first and protect_seg asks for it.
+
+   At the end: pages kept writable while Metal makes a buffer over them (nvn_dirty_map_begin). */
 
 #ifndef RANGE_FIELD   // a plain field that another thread may be writing for the slot's next pool (the race test stops at each)
 #define RANGE_FIELD(field) __atomic_load_n(&(field), __ATOMIC_ACQUIRE)
@@ -98,3 +100,85 @@ static int slot_free(range_t *r) { return !atomic_load(&r->live) && !atomic_load
 /* Under g_slot_mu, before the first write for the new pool, and the last before live = 1. */
 static void slot_reuse(void) { atomic_thread_fence(memory_order_release); }
 static void range_born(range_t *r) { atomic_store(&r->birth, atomic_fetch_add(&g_births, 1) + 1); }   // its page generations start over
+
+/* ---- A zero-copy GPU buffer over tracked memory (nvn_pool_buffer.inc) ----
+
+   Metal takes the protection each page has while the buffer is made, and keeps it: over one page that is read-only then,
+   the GPU can read the buffer and write nowhere in it. From nvn_dirty_map_begin to nvn_dirty_map_end every page of the
+   span is writable, in whichever pools' ranges it lies, and nobody changes that: the pages are BUSY, and g_slot_mu, held
+   all the time, lets no range come or go.
+
+   The game's writes to a page that was read-only go unseen meanwhile, so what the page holds is summed up before and
+   after. Changed, it counts as written; else it is read-only again with its generation kept. (To count each as written
+   would send textures of the neighbours to the GPU again for every pool the game makes.)
+
+   Ranges are taken by address, as in nvn_dirty_gpu_write_begin: of two threads that hold pages BUSY and wait for the
+   next one, neither waits for the other. */
+
+#ifndef RANGE_BUSY_WAIT   // some copies of busy_wait want to know who waits
+#define RANGE_BUSY_WAIT(r, p) busy_wait(r, p)
+#endif
+static void unprotect_page(range_t *r, uintptr_t p);
+
+typedef struct { range_t *r; uintptr_t p0, p1; } map_seg;   // pages p0..p1 of r
+typedef struct { size_t n; map_seg *seg; uint64_t *sum; uint8_t *was; } map_tok;   // sum, was: a page each, one segment after the other
+enum { MAP_NOT_OURS, MAP_WRITABLE, MAP_READ_ONLY };   // was: BUSY_WAIT_MS over and still another thread's; NONE; PROT
+
+static uint64_t page_sum(const range_t *r, uintptr_t p) {   // one word changed: always another sum
+    const uint64_t k = 0x9e3779b97f4a7c15ull, *w = (const uint64_t *)(r->base + (p << g_shift));
+    uint64_t h[4] = { 0 };
+    for (size_t i = 0; i < g_pg / sizeof *w; i += 4) for (int j = 0; j < 4; j++) h[j] = (h[j] ^ w[i + j]) * k;
+    return ((h[0] * k + h[1]) * k + h[2]) * k + h[3];
+}
+static void map_protect(const map_tok *t, int prot) {   // the pages that were read-only, run by run
+    const uint8_t *was = t->was;
+    for (size_t s = 0; s < t->n; s++) {
+        const map_seg *g = &t->seg[s]; uintptr_t pages = g->p1 - g->p0 + 1;
+        for (uintptr_t i = 0, run; i < pages; i++) {
+            for (run = i; i < pages && was[i] == MAP_READ_ONLY; i++) {}
+            if (i > run) mp(g->r->base + ((g->p0 + run) << g_shift), (i - run) << g_shift, prot);
+        }
+        was += pages;
+    }
+}
+/* *read_only: how many pages were not writable. NULL: no memory for the token, the pages are as they were. */
+void *nvn_dirty_map_begin(const void *addr, size_t len, size_t *read_only) {
+    uintptr_t a = (uintptr_t)addr, e = a + len, pg = (uintptr_t)getpagesize();
+    size_t pages = (e + pg - 1) / pg - a / pg + 1, k = 0;   // of the span, and so of ranges in it: no two share a page
+    map_tok *t = calloc(1, sizeof *t + pages * (sizeof *t->seg + sizeof *t->sum + sizeof *t->was));
+    *read_only = 0;
+    if (!t) return NULL;
+    t->seg = (map_seg *)(t + 1); t->sum = (uint64_t *)(t->seg + pages); t->was = (uint8_t *)(t->sum + pages);
+    pthread_mutex_lock(&g_slot_mu);
+    for (int i = 0, slots = atomic_load(&g_nr); i < slots; i++) {
+        range_t *r = &g_r[i];
+        if (!atomic_load(&r->live) || e <= r->base || a >= r->end) continue;
+        size_t at = t->n++;
+        for (; at && t->seg[at - 1].r->base > r->base; at--) t->seg[at] = t->seg[at - 1];
+        t->seg[at] = (map_seg){ r, a > r->base ? (a - r->base) >> g_shift : 0, ((e < r->end ? e : r->end) - 1 - r->base) >> g_shift };
+    }
+    for (size_t s = 0; s < t->n; s++) for (uintptr_t p = t->seg[s].p0; p <= t->seg[s].p1; p++, k++) {
+        range_t *r = t->seg[s].r;
+        for (;;) {
+            uint8_t st = PG_NONE;
+            if (atomic_compare_exchange_strong(&r->state[p], &st, PG_BUSY)) { t->was[k] = MAP_WRITABLE; break; }
+            if (st == PG_PROT && atomic_compare_exchange_strong(&r->state[p], &st, PG_BUSY)) {
+                t->was[k] = MAP_READ_ONLY; t->sum[k] = page_sum(r, p); ++*read_only; break; }
+            if (st == PG_BUSY && !RANGE_BUSY_WAIT(r, p)) break;
+        }
+    }
+    map_protect(t, PROT_READ | PROT_WRITE);
+    return t;
+}
+void nvn_dirty_map_end(void *tok) {
+    map_tok *t = tok; size_t k = 0;
+    if (!t) return;
+    map_protect(t, PROT_READ);   // first: a write from here on faults and waits for the state set below
+    for (size_t s = 0; s < t->n; s++) for (uintptr_t p = t->seg[s].p0; p <= t->seg[s].p1; p++, k++) {
+        range_t *r = t->seg[s].r;
+        if (t->was[k] == MAP_READ_ONLY && page_sum(r, p) != t->sum[k]) unprotect_page(r, p);
+        else if (t->was[k]) atomic_store(&r->state[p], t->was[k] == MAP_READ_ONLY ? PG_PROT : PG_NONE);
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+    free(t);
+}

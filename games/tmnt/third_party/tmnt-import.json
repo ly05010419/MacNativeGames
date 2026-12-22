@@ -3590,6 +3590,7 @@
     "third_party/d2r_gfx/gfx/nvn/compute_shared.h",
     "third_party/d2r_gfx/gfx/nvn/nvn_async_skip_policy.h",
     "third_party/d2r_gfx/gfx/nvn/nvn_dirty_reg.inc",
+    "third_party/d2r_gfx/gfx/nvn/nvn_pool_buffer.inc",
     "third_party/d2r_gfx/gfx/nvn/nvn_wb_target.inc",
     "third_party/d2r_gfx/gfx/nvn/nvn_startup_present_policy.h",
     "third_party/d2r_gfx/gfx/nvn/nvn_window_serial_set.h",

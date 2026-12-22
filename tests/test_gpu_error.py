@@ -26,7 +26,7 @@ class GpuError(unittest.TestCase):
             run = subprocess.run([str(exe), str(Path(folder) / 'gpu-error.log')], stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout)
-            self.assertIn('gpu-error: 35 checks passed', run.stdout)
+            self.assertIn('gpu-error: 41 checks passed', run.stdout)
 
     def test_a_sent_report_still_names_the_shaders(self):
         """2026-12-22: in reports 1039-1042 (an M1 Max whose graphics card hung in a few compute shaders of Ocarina of
@@ -76,12 +76,18 @@ class GpuError(unittest.TestCase):
         self.assertIn('if (gpu_trace_on()) gpu_trace_pipeline(p.label);', source)
         self.assertIn('if (!strcmp(name, "gpu_trace")) { gpu_trace_set(v);', source)
 
-    def test_out_of_memory_is_said_as_such_in_every_copy(self):
-        # report 77 (2026-12-14): Metal's timeout had OutOfMemory under it, and the stop said "GPU 连续超时 / 挂起"
-        for game in ('totk', 'fefw'):
-            source = (ROOT / f'games/{game}/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m').read_text()
+    def test_the_guard_counts_hangs_in_a_row_in_every_copy(self):
+        """Reports 903, 1179, 1314 and 1316 (December 2026): two errors 10 to 35 minutes apart, with normal play between
+        them, ended the game as "GPU 连续超时". And report 77: Metal's timeout had OutOfMemory under it, and the stop said
+        "GPU 连续超时 / 挂起"."""
+        copies = [p for p in ROOT.glob('games/*/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m')
+                  if p.resolve() == p and 'static void gpu_hang_guard(NSError *error) {' in p.read_text()]
+        self.assertEqual({p.parts[-6] for p in copies}, {'totk', 'fefw', 'ark', 'cp77'})
+        for copy in copies:
+            source, game = copy.read_text(), copy.parts[-6]
             start = source.index('static void gpu_hang_guard(NSError *error) {')
             body = source[start:source.index('\n}', start)]
+            self.assertIn('int n = gpu_hangs_in_a_row(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));', body, game)
             self.assertIn('int oom = gpu_error_is_out_of_memory(error);', body, game)
             self.assertLess(body.index('if (n >= 2 && oom) MDIE("GPU 内存不足'), body.index('if (n >= 2) MDIE("GPU 连续超时'), game)
 

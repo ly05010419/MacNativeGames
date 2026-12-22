@@ -1050,28 +1050,8 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* TOTK safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 #define POOL_BUFFER_MAX (1ull << 30)
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* TOTK: pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -1095,10 +1075,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    pool_range_check(a, b, mem, size);
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    if (!buf) stop_notice_pool(b - a, g_dev.maxBufferLength);
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败", mem, (unsigned long long)size);
+    id<MTLBuffer> buf = pool_buffer_make(a, b, mem, size);
     pthread_mutex_lock(&g_mu);
     if (pidx_overlaps(&g_pools, lo, hi)) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
     pidx_ent ent = {lo, hi, a, (__bridge void *)buf, buf.gpuAddress, mem, 0, 0};
@@ -12444,9 +12421,8 @@ void mtl_texels_gpu_report(void) {
    (22-55 % busy, frames of 121-128 ms with 6-8 ms of GPU work). A buffer bound to one command buffer is resident for it
    alone, over these pages; it costs 0.1-0.6 ms more a call for 1-32 MiB (probe). Made over pages that are read-only at
    the time (the write tracking's), a buffer takes none of the GPU's writes, with no error (probe; reads go through): for
-   a write it is made with the tracked pages writable (nvn_dirty_gpu_write_begin, as mtl_pool_add's retry), and a span the
-   tracking does not hold whole (a pool over part of another's range) is written by the CPU. TOTK_TEXELS_POOL_BUFFER=1:
-   the pool's buffer, as before, for a comparison. */
+   a write it is made as a pool's own buffer is (pool_buffer_new), and a span the tracking does not hold whole (a pool over
+   part of another's range) is written by the CPU. TOTK_TEXELS_POOL_BUFFER=1: the pool's buffer, as before, for a comparison. */
 static int texels_pool_buffer(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("TOTK_TEXELS_POOL_BUFFER"); on = e && *e == '1'; }
@@ -12454,14 +12430,13 @@ static int texels_pool_buffer(void) {
 }
 static id<MTLBuffer> texels_storage_buffer(const tex_t *t, int gpu_writes, uint64_t *off, int *failed) {
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)t->mem, a = lo & ~(pg - 1), b = (lo + t->L.size + pg - 1) & ~(pg - 1);
-    void *tok = NULL;
+    char why[POOL_WHY];
     *failed = 0;
-    if (gpu_writes && (!nvn_dirty_tracked((void *)a, b - a) || !(tok = nvn_dirty_gpu_write_begin((void *)a, b - a)))) {
+    if (gpu_writes && !nvn_dirty_tracked((void *)a, b - a)) {
         atomic_fetch_add(&g_texels_gpu_cpu_writes, 1);
         return nil;
     }
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    nvn_dirty_gpu_write_end(tok);
+    id<MTLBuffer> buf = gpu_writes ? pool_buffer_new(a, b, why) : [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
     *failed = !buf;
     *off = lo - a;
     return buf;
@@ -17004,32 +16979,12 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* TOTK safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 #ifdef GAME_LM3
 #define POOL_BUFFER_MAX (2ull << 30)   /* Luigi's Mansion 3 makes one 1031 MiB pool at start; the residency concern above stays */
 #else
 #define POOL_BUFFER_MAX (1ull << 30)
 #endif
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* TOTK: pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -17053,10 +17008,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    pool_range_check(a, b, mem, size);
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    if (!buf) stop_notice_pool(b - a, g_dev.maxBufferLength);
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败", mem, (unsigned long long)size);
+    id<MTLBuffer> buf = pool_buffer_make(a, b, mem, size);
     pthread_mutex_lock(&g_mu);
     if (pidx_overlaps(&g_pools, lo, hi)) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
     pidx_ent ent = {lo, hi, a, (__bridge void *)buf, buf.gpuAddress, mem, 0, 0};
@@ -31000,32 +30952,12 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* TOTK safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 #ifdef GAME_ORI
 #define POOL_BUFFER_MAX (2ull << 30)   /* Luigi's Mansion 3 makes one 1031 MiB pool at start; the residency concern above stays */
 #else
 #define POOL_BUFFER_MAX (1ull << 30)
 #endif
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* TOTK: pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -31049,10 +30981,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    pool_range_check(a, b, mem, size);
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    if (!buf) stop_notice_pool(b - a, g_dev.maxBufferLength);
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败", mem, (unsigned long long)size);
+    id<MTLBuffer> buf = pool_buffer_make(a, b, mem, size);
     pthread_mutex_lock(&g_mu);
     if (pidx_overlaps(&g_pools, lo, hi)) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
     pidx_ent ent = {lo, hi, a, (__bridge void *)buf, buf.gpuAddress, mem, 0, 0};
@@ -45226,28 +45155,8 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* TOTK safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 #define POOL_BUFFER_MAX (1ull << 30)
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* TOTK: pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -45271,10 +45180,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    pool_range_check(a, b, mem, size);
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    if (!buf) stop_notice_pool(b - a, g_dev.maxBufferLength);
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败", mem, (unsigned long long)size);
+    id<MTLBuffer> buf = pool_buffer_make(a, b, mem, size);
     pthread_mutex_lock(&g_mu);
     if (pidx_overlaps(&g_pools, lo, hi)) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
     pidx_ent ent = {lo, hi, a, (__bridge void *)buf, buf.gpuAddress, mem, 0, 0};
@@ -59153,7 +59059,6 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* TOTK safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 /* DM_POOL_BUFFER_MAX_MIB (1024..4096, default 1024) raises the limit for a game that makes one larger pool: Bayonetta 3
    makes a 1348 MiB one at start, and its runtime sets 2048. TOTK keeps the default. */
 static uint64_t pool_buffer_max(void) {
@@ -59166,26 +59071,7 @@ static uint64_t pool_buffer_max(void) {
     return v;
 }
 #define POOL_BUFFER_MAX pool_buffer_max()
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* TOTK: pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -59209,10 +59095,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    pool_range_check(a, b, mem, size);
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    if (!buf) stop_notice_pool(b - a, g_dev.maxBufferLength);
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败", mem, (unsigned long long)size);
+    id<MTLBuffer> buf = pool_buffer_make(a, b, mem, size);
     pthread_mutex_lock(&g_mu);
     if (pidx_overlaps(&g_pools, lo, hi)) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
     pidx_ent ent = {lo, hi, a, (__bridge void *)buf, buf.gpuAddress, mem, 0, 0};
@@ -73322,7 +73205,6 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* TOTK safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 /* TOTK_DRAM_8GB (the 8 GB pool for big texture packs, whose TextureHeap pool is ~3.8 GiB): 4 GiB. Read once. */
 static uint64_t pool_buffer_max(void) {
     static uint64_t v;
@@ -73330,26 +73212,7 @@ static uint64_t pool_buffer_max(void) {
     return v;
 }
 #define POOL_BUFFER_MAX pool_buffer_max()
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* TOTK: pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -73373,27 +73236,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    pool_range_check(a, b, mem, size);
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    /* TOTK (2026-10-24, crash at boot 12:36): Metal refused the zero-copy buffer while pipelining had pages of the range
-       write-protected (a guest thread was faulting on one at the same moment). Retry with the tracked pages writable for
-       the call (nvn_dirty_gpu_write_begin / _end restore them), then a few more times before giving up.
-       A pool longer than the device's maxBufferLength never gets one (an M6 with 16 GiB: 8.88 GiB; exactly that length
-       made a buffer, 64 KiB more none), so it is not retried, and the failure says this Mac's limits: four reports of
-       Tears of the Kingdom NS2 on an 8 GB M1 (2026-12-14) ended at a 4.4 GiB pool and said only its size. */
-    int too_long = !buf && b - a > g_dev.maxBufferLength;
-    for (int k = 0; !buf && !too_long && k < 8; k++) {
-        void *tok = nvn_dirty_tracked((void *)a, b - a) ? nvn_dirty_gpu_write_begin((void *)a, b - a) : NULL;
-        buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-        nvn_dirty_gpu_write_end(tok);
-        MLOG("【红】内存池 %p+%#llx 零拷贝缓冲第 %d 次重试%s（保护页 %s）", mem, (unsigned long long)size, k + 1, buf ? "成功" : "失败", tok ? "临时解开" : "无");
-        if (!buf) usleep(2000 << k);
-    }
-    if (!buf) stop_notice_pool(b - a, g_dev.maxBufferLength);
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败：%s（这台 Mac：Metal 单个缓冲最多 %llu MiB，推荐工作集 %llu MiB，已分配 %llu MiB，内存 %llu MiB）",
-                   mem, (unsigned long long)size, too_long ? "比 Metal 单个缓冲的上限还长" : "重试 8 次仍被拒绝",
-                   (unsigned long long)(g_dev.maxBufferLength >> 20), (unsigned long long)(g_dev.recommendedMaxWorkingSetSize >> 20),
-                   (unsigned long long)(g_dev.currentAllocatedSize >> 20), (unsigned long long)(NSProcessInfo.processInfo.physicalMemory >> 20));
+    id<MTLBuffer> buf = pool_buffer_make(a, b, mem, size);
     pthread_mutex_lock(&g_mu);
     if (pidx_overlaps(&g_pools, lo, hi)) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
     pidx_ent ent = {lo, hi, a, (__bridge void *)buf, buf.gpuAddress, mem, 0, 0};
@@ -85628,9 +85471,8 @@ void mtl_texels_gpu_report(void) {
    (22-55 % busy, frames of 121-128 ms with 6-8 ms of GPU work). A buffer bound to one command buffer is resident for it
    alone, over these pages; it costs 0.1-0.6 ms more a call for 1-32 MiB (probe). Made over pages that are read-only at
    the time (the write tracking's), a buffer takes none of the GPU's writes, with no error (probe; reads go through): for
-   a write it is made with the tracked pages writable (nvn_dirty_gpu_write_begin, as mtl_pool_add's retry), and a span the
-   tracking does not hold whole (a pool over part of another's range) is written by the CPU. TOTK_TEXELS_POOL_BUFFER=1:
-   the pool's buffer, as before, for a comparison. */
+   a write it is made as a pool's own buffer is (pool_buffer_new), and a span the tracking does not hold whole (a pool over
+   part of another's range) is written by the CPU. TOTK_TEXELS_POOL_BUFFER=1: the pool's buffer, as before, for a comparison. */
 static int texels_pool_buffer(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("TOTK_TEXELS_POOL_BUFFER"); on = e && *e == '1'; }
@@ -85638,14 +85480,13 @@ static int texels_pool_buffer(void) {
 }
 static id<MTLBuffer> texels_storage_buffer(const tex_t *t, int gpu_writes, uint64_t *off, int *failed) {
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)t->mem, a = lo & ~(pg - 1), b = (lo + t->L.size + pg - 1) & ~(pg - 1);
-    void *tok = NULL;
+    char why[POOL_WHY];
     *failed = 0;
-    if (gpu_writes && (!nvn_dirty_tracked((void *)a, b - a) || !(tok = nvn_dirty_gpu_write_begin((void *)a, b - a)))) {
+    if (gpu_writes && !nvn_dirty_tracked((void *)a, b - a)) {
         atomic_fetch_add(&g_texels_gpu_cpu_writes, 1);
         return nil;
     }
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    nvn_dirty_gpu_write_end(tok);
+    id<MTLBuffer> buf = gpu_writes ? pool_buffer_new(a, b, why) : [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
     *failed = !buf;
     *off = lo - a;
     return buf;
@@ -90795,7 +90636,6 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* TOTK safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 /* DM_POOL_BUFFER_MAX_MIB (1024..4096, default 1024) raises the limit for a game that makes one larger pool: Bayonetta 3
    makes a 1348 MiB one at start, and its runtime sets 2048. TOTK keeps the default. */
 static uint64_t pool_buffer_max(void) {
@@ -90808,26 +90648,7 @@ static uint64_t pool_buffer_max(void) {
     return v;
 }
 #define POOL_BUFFER_MAX pool_buffer_max()
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* TOTK: pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -90851,10 +90672,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    pool_range_check(a, b, mem, size);
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    if (!buf) stop_notice_pool(b - a, g_dev.maxBufferLength);
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败", mem, (unsigned long long)size);
+    id<MTLBuffer> buf = pool_buffer_make(a, b, mem, size);
     pthread_mutex_lock(&g_mu);
     if (pidx_overlaps(&g_pools, lo, hi)) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
     pidx_ent ent = {lo, hi, a, (__bridge void *)buf, buf.gpuAddress, mem, 0, 0};
@@ -105321,7 +105139,6 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* TOTK safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 /* DM_POOL_BUFFER_MAX_MIB (1024..4096, default 1024) raises the limit for a game that makes one larger pool: Bayonetta 3
    makes a 1348 MiB one at start, and its runtime sets 2048. TOTK keeps the default. */
 static uint64_t pool_buffer_max(void) {
@@ -105334,26 +105151,7 @@ static uint64_t pool_buffer_max(void) {
     return v;
 }
 #define POOL_BUFFER_MAX pool_buffer_max()
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* TOTK: pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -105377,10 +105175,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    pool_range_check(a, b, mem, size);
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    if (!buf) stop_notice_pool(b - a, g_dev.maxBufferLength);
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败", mem, (unsigned long long)size);
+    id<MTLBuffer> buf = pool_buffer_make(a, b, mem, size);
     pthread_mutex_lock(&g_mu);
     if (pidx_overlaps(&g_pools, lo, hi)) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
     pidx_ent ent = {lo, hi, a, (__bridge void *)buf, buf.gpuAddress, mem, 0, 0};
@@ -120615,7 +120410,6 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* the earlier port safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 /* DM_POOL_BUFFER_MAX_MIB (1024..4096, default 1024) raises the limit for a game that makes one larger pool: Bayonetta 3
    makes a 1348 MiB one at start, and its runtime sets 2048. the earlier port keeps the default. */
 static uint64_t pool_buffer_max(void) {
@@ -120628,26 +120422,7 @@ static uint64_t pool_buffer_max(void) {
     return v;
 }
 #define POOL_BUFFER_MAX pool_buffer_max()
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked_span((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* the earlier port, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -120672,22 +120447,12 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    pool_range_check(a, b, mem, size);
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    /* Pokémon Violet: a small pool that spans two dirty-tracked pools, or lies partly in one, was refused by the driver
-       while their pages were write-protected. Unprotecting the tracked parts the way a host write does (the pages then
-       count as written) lets it through; a pool the driver takes as it is  keeps its protection. The boot still
-       stops now and then on a refused 0xb0000 pool, also with every tracked page unprotected first (2026-10-30): the cause
-       is not the protection. */
-    if (!buf && nvn_dirty_each_tracked((const void *)a, b - a, dm_guest_write_prepare)) {
-        buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-        static int said; if (buf && said++ < 4) MLOG("memory pool %p+%#llx: zero-copy buffer made after unprotecting its tracked pages", mem, (unsigned long long)size);
-    }
+    char why[POOL_WHY]; id<MTLBuffer> buf = pool_buffer_new(a, b, why);
     /* Pokémon Violet (2026-10-31): the driver now and then refuses a pool at boot (0xb0000 pools, about 1 boot in 5) although
        its span is one readable, writable VM region. The refusal is temporary: wait for the GPU and try again. */
     for (int i = 1; !buf && i <= 20; i++) {
         mtl_finish_gpu(); usleep(2000 * i);
-        buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
+        buf = pool_buffer_new(a, b, why);
         if (buf) MLOG("memory pool %p+%#llx: zero-copy buffer made on try %d", mem, (unsigned long long)size, i + 1);
     }
     if (!buf) {   /* before stopping, the VM regions of the span */
@@ -120700,8 +120465,8 @@ void mtl_pool_add(const void *mem, uint64_t size) {
                  bi.protection, bi.max_protection, ei.share_mode, ei.user_tag, ei.ref_count, ei.shadow_depth, ei.pages_resident);
             at = ra + rs;
         }
-        stop_notice_pool(b - a, g_dev.maxBufferLength);
-        MDIE("内存池 %p+%#llx 建零拷贝缓冲失败", mem, (unsigned long long)size);
+        if (!*why) stop_notice_pool(b - a, g_dev.maxBufferLength);
+        MDIE("内存池 %p+%#llx 建零拷贝缓冲失败：%s", mem, (unsigned long long)size, *why ? why : "重试 20 次仍被拒绝");
     }
     { static int on = -1; if (on < 0) on = getenv("DM_POOL_LOG") != NULL;   /* diagnostic: every pool and the span its buffer covers */
       if (on) MLOG("[pool-add] %#llx..%#llx buffer %#llx..%#llx", (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)a, (unsigned long long)b); }
@@ -135838,7 +135603,6 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* TOTK safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 /* DM_POOL_BUFFER_MAX_MIB (1024..4096, default 1024) raises the limit for a game that makes one larger pool: Bayonetta 3
    makes a 1348 MiB one at start, and its runtime sets 2048. TOTK keeps the default. */
 static uint64_t pool_buffer_max(void) {
@@ -135851,26 +135615,7 @@ static uint64_t pool_buffer_max(void) {
     return v;
 }
 #define POOL_BUFFER_MAX pool_buffer_max()
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* TOTK: pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -135891,14 +135636,8 @@ void mtl_pool_res_stats(uint64_t v[4]);   /* defined below, used by the diagnost
 static id<MTLBuffer> pool_buf_get(pidx_ent *p) {   // caller holds g_mu
     if (p->buf) return (__bridge id<MTLBuffer>)p->buf;
     if (p->failed) return nil;
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)p->base length:p->hi - p->lo options:MTLResourceStorageModeShared deallocator:nil];
-    if (!buf) {
-        /* one drain-and-retry: a failure in the middle of a busy frame is often transient GPU memory pressure */
-        pthread_mutex_unlock(&g_mu); mtl_finish(); pthread_mutex_lock(&g_mu);
-        buf = [g_dev newBufferWithBytesNoCopy:(void *)p->base length:p->hi - p->lo options:MTLResourceStorageModeShared deallocator:nil];
-        static int said;
-        if (buf && said++ < 8) MLOG("内存池 %p+%#llx：第一次建零拷贝缓冲失败，排空 GPU 后重试成功", p->key, (unsigned long long)(p->hi - p->lo));
-    }
+    uintptr_t pg = (uintptr_t)getpagesize(); char why[POOL_WHY];
+    id<MTLBuffer> buf = pool_buffer_try(p->base, (p->hi + pg - 1) & ~(pg - 1), p->key, p->hi - p->lo, 5, why);   // 14 ms at most: g_mu is held
     if (!buf) {
         static int said;
         p->failed = 1;
@@ -135912,7 +135651,7 @@ static id<MTLBuffer> pool_buf_get(pidx_ent *p) {   // caller holds g_mu
         return nil;
     }
     p->buf = (__bridge void *)buf; p->gpu = buf.gpuAddress; g_pool_bufs++;
-    pthread_mutex_unlock(&g_mu); [g_keep addObject:buf]; pthread_mutex_lock(&g_mu);
+    [g_keep addObject:buf];
     return buf;
 }
 static void pool_res(pidx_ent *p) {   // caller holds g_mu
@@ -135931,7 +135670,6 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    pool_range_check(a, b, mem, size);
     /* PLA: a range that is already registered means the guest handed us the same storage twice (a pool whose Finalize
        never reached us, or a re-initialised builder). Metal refuses a second no-copy buffer over the same pages, and that
        refusal used to end the session with "建零拷贝缓冲失败" after ~950 pools. The storage is the same memory either way,
@@ -150824,28 +150562,8 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* TOTK safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 #define POOL_BUFFER_MAX (1ull << 30)
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* TOTK: pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -150869,10 +150587,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    pool_range_check(a, b, mem, size);
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    if (!buf) stop_notice_pool(b - a, g_dev.maxBufferLength);
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败", mem, (unsigned long long)size);
+    id<MTLBuffer> buf = pool_buffer_make(a, b, mem, size);
     pthread_mutex_lock(&g_mu);
     if (pidx_overlaps(&g_pools, lo, hi)) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
     pidx_ent ent = {lo, hi, a, (__bridge void *)buf, buf.gpuAddress, mem, 0, 0};
@@ -162072,9 +161787,8 @@ void mtl_texels_gpu_report(void) {
    (22-55 % busy, frames of 121-128 ms with 6-8 ms of GPU work). A buffer bound to one command buffer is resident for it
    alone, over these pages; it costs 0.1-0.6 ms more a call for 1-32 MiB (probe). Made over pages that are read-only at
    the time (the write tracking's), a buffer takes none of the GPU's writes, with no error (probe; reads go through): for
-   a write it is made with the tracked pages writable (nvn_dirty_gpu_write_begin, as mtl_pool_add's retry), and a span the
-   tracking does not hold whole (a pool over part of another's range) is written by the CPU. TOTK_TEXELS_POOL_BUFFER=1:
-   the pool's buffer, as before, for a comparison. */
+   a write it is made as a pool's own buffer is (pool_buffer_new), and a span the tracking does not hold whole (a pool over
+   part of another's range) is written by the CPU. TOTK_TEXELS_POOL_BUFFER=1: the pool's buffer, as before, for a comparison. */
 static int texels_pool_buffer(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("TOTK_TEXELS_POOL_BUFFER"); on = e && *e == '1'; }
@@ -162082,14 +161796,13 @@ static int texels_pool_buffer(void) {
 }
 static id<MTLBuffer> texels_storage_buffer(const tex_t *t, int gpu_writes, uint64_t *off, int *failed) {
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)t->mem, a = lo & ~(pg - 1), b = (lo + t->L.size + pg - 1) & ~(pg - 1);
-    void *tok = NULL;
+    char why[POOL_WHY];
     *failed = 0;
-    if (gpu_writes && (!nvn_dirty_tracked((void *)a, b - a) || !(tok = nvn_dirty_gpu_write_begin((void *)a, b - a)))) {
+    if (gpu_writes && !nvn_dirty_tracked((void *)a, b - a)) {
         atomic_fetch_add(&g_texels_gpu_cpu_writes, 1);
         return nil;
     }
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    nvn_dirty_gpu_write_end(tok);
+    id<MTLBuffer> buf = gpu_writes ? pool_buffer_new(a, b, why) : [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
     *failed = !buf;
     *off = lo - a;
     return buf;
@@ -166769,21 +166482,8 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* TOTK safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 #define POOL_BUFFER_MAX (1ull << 30)
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE))
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -166807,12 +166507,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    nvn_dirty_pool_create_begin((void *)a, b - a);
-    pool_range_check(a, b, mem, size);
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    nvn_dirty_pool_create_end();
-    if (!buf) stop_notice_pool(b - a, g_dev.maxBufferLength);
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败", mem, (unsigned long long)size);
+    id<MTLBuffer> buf = pool_buffer_make(a, b, mem, size);
     pthread_mutex_lock(&g_mu);
     if (pidx_overlaps(&g_pools, lo, hi)) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
     pidx_ent ent = {lo, hi, a, (__bridge void *)buf, buf.gpuAddress, mem, 0, 0};
@@ -178074,9 +177769,8 @@ void mtl_texels_gpu_report(void) {
    (22-55 % busy, frames of 121-128 ms with 6-8 ms of GPU work). A buffer bound to one command buffer is resident for it
    alone, over these pages; it costs 0.1-0.6 ms more a call for 1-32 MiB (probe). Made over pages that are read-only at
    the time (the write tracking's), a buffer takes none of the GPU's writes, with no error (probe; reads go through): for
-   a write it is made with the tracked pages writable (nvn_dirty_gpu_write_begin, as mtl_pool_add's retry), and a span the
-   tracking does not hold whole (a pool over part of another's range) is written by the CPU. TOTK_TEXELS_POOL_BUFFER=1:
-   the pool's buffer, as before, for a comparison. */
+   a write it is made as a pool's own buffer is (pool_buffer_new), and a span the tracking does not hold whole (a pool over
+   part of another's range) is written by the CPU. TOTK_TEXELS_POOL_BUFFER=1: the pool's buffer, as before, for a comparison. */
 static int texels_pool_buffer(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("TOTK_TEXELS_POOL_BUFFER"); on = e && *e == '1'; }
@@ -178084,14 +177778,13 @@ static int texels_pool_buffer(void) {
 }
 static id<MTLBuffer> texels_storage_buffer(const tex_t *t, int gpu_writes, uint64_t *off, int *failed) {
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)t->mem, a = lo & ~(pg - 1), b = (lo + t->L.size + pg - 1) & ~(pg - 1);
-    void *tok = NULL;
+    char why[POOL_WHY];
     *failed = 0;
-    if (gpu_writes && (!nvn_dirty_tracked((void *)a, b - a) || !(tok = nvn_dirty_gpu_write_begin((void *)a, b - a)))) {
+    if (gpu_writes && !nvn_dirty_tracked((void *)a, b - a)) {
         atomic_fetch_add(&g_texels_gpu_cpu_writes, 1);
         return nil;
     }
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    nvn_dirty_gpu_write_end(tok);
+    id<MTLBuffer> buf = gpu_writes ? pool_buffer_new(a, b, why) : [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
     *failed = !buf;
     *off = lo - a;
     return buf;
@@ -183010,7 +182703,6 @@ static _Atomic uint64_t g_reg_gen = 1;   // 内存池 / 贴图 / 采样器登记
 /* TOTK safety guard: twice a full-game run kernel-panicked macOS inside IOGPUFamily right after the driver returned
    kIOReturnNoMemory. A zero-copy buffer makes the whole range resident, so ranges with inaccessible pages (sparse
    virtual pools) or very large ranges are refused here, with details, instead of being handed to the driver. */
-#include "mach_vm_compat.h"
 /* DM_POOL_BUFFER_MAX_MIB (1024..4096, default 1024) raises the limit for a game that makes one larger pool: Bayonetta 3
    makes a 1348 MiB one at start, and its runtime sets 2048. TOTK keeps the default. */
 static uint64_t pool_buffer_max(void) {
@@ -183023,26 +182715,7 @@ static uint64_t pool_buffer_max(void) {
     return v;
 }
 #define POOL_BUFFER_MAX pool_buffer_max()
-static void pool_range_check(uintptr_t a, uintptr_t b, const void *mem, uint64_t size) {
-    if (b - a > POOL_BUFFER_MAX) MDIE("memory pool %p+%#llx: %llu MiB zero-copy GPU buffer refused (limit %llu MiB)", mem, (unsigned long long)size,
-                                      (unsigned long long)((b - a) >> 20), POOL_BUFFER_MAX >> 20);
-    for (mach_vm_address_t at = a; at < b;) {
-        mach_vm_address_t ra = at; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t ri; mach_msg_type_number_t rc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t ro = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&ri, &rc, &ro) != KERN_SUCCESS || ra > at)
-            MDIE("memory pool %p+%#llx: unmapped hole at %#llx refused for a zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)at);
-        if ((ri.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) {
-            /* TOTK: pages our own dirty tracker write-protected (CPU-visible pool memory that is really read-write) are fine: they are
-               mapped and resident, only the CPU page tables carry the temporary read-only bit. Anything else stays refused. */
-            uintptr_t lo = ra < a ? a : (uintptr_t)ra, hi = ra + rs > b ? b : (uintptr_t)(ra + rs);
-            if ((ri.protection & VM_PROT_READ) && hi > lo && nvn_dirty_tracked((const void *)lo, hi - lo)) {
-                static int said; if (said++ < 4) MLOG("memory pool %p+%#llx: pages at %#llx+%#llx are write-protected by the dirty tracker; accepted for the zero-copy GPU buffer", mem, (unsigned long long)size, (unsigned long long)lo, (unsigned long long)(hi - lo));
-            } else
-            MDIE("memory pool %p+%#llx: pages at %#llx+%#llx have protection %d, refused for a zero-copy GPU buffer", mem, (unsigned long long)size,
-                 (unsigned long long)ra, (unsigned long long)rs, ri.protection);
-        }
-        at = ra + rs;
-    }
-}
+#include "nvn_pool_buffer.inc"
 /* TOTK, from D2R Mobile e2a0c9a: a memory pool's zero-copy buffer enters the residency set only when the GPU first gets one
    of its addresses (mtl_addr / mtl_gpu_addr are the only ways it does), and the residency set is committed on the spot, so it
    is committed before any command buffer that can use the buffer. Residency pins every page of the buffer (on iOS they become
@@ -183066,10 +182739,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init(); g_reg_gen++;
     uintptr_t pg = (uintptr_t)getpagesize(), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1);
-    pool_range_check(a, b, mem, size);
-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
-    if (!buf) stop_notice_pool(b - a, g_dev.maxBufferLength);
-    if (!buf) MDIE("内存池 %p+%#llx 建零拷贝缓冲失败", mem, (unsigned long long)size);
+    id<MTLBuffer> buf = pool_buffer_make(a, b, mem, size);
     pthread_mutex_lock(&g_mu);
     if (pidx_overlaps(&g_pools, lo, hi)) { static int said; if (said++ < 8) MLOG("memory pool %p+%#llx overlaps a registered pool (%d live)", mem, (unsigned long long)size, g_pools.n); }
     pidx_ent ent = {lo, hi, a, (__bridge void *)buf, buf.gpuAddress, mem, 0, 0};

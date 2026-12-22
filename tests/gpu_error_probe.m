@@ -48,6 +48,14 @@ int main(int argc, char **argv) { @autoreleasepool {
     CHECK(!gpu_error_is_out_of_memory(nested));
     CHECK(!gpu_error_is_out_of_memory(nil));
     CHECK([gpu_memory_words() containsString:@" MB"] && [gpu_memory_words() containsString:@" GB"]);
+    // The guard stops the game at the second hang in a row (gpu_hang_guard): two errors far apart are not in a row
+    #define AT(s) gpu_hangs_in_a_row((uint64_t)((s) * 1e9))
+    CHECK(AT(1000) == 1);                         // the first
+    CHECK(AT(1004) == 2 && AT(1004.5) == 3);      // report 400: 4 s apart
+    CHECK(AT(1003.75) == 4);                      // two queues' reports out of order
+    CHECK(AT(1064.5) == 5 && AT(1124.75) == 1);   // a minute after the last one, and longer
+    CHECK(AT(1762.75) == 1);                      // report 903: normal play for 638 s
+    CHECK(AT(1763) == 2);
     gpu_trace_pipeline(@"pipeline=m0123 task=taskA mesh=meshA fs=fsA");
     NVNGPUErrorTrace *first = gpu_trace_take(42, 9, 0, @"main-mid");
     for (unsigned i = 0; i < GPU_TRACE_PIPELINES + 7; i++) gpu_trace_pipeline([NSString stringWithFormat:@"pipeline=r%u", i]);
