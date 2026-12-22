@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+from tools.builder_jobs import build_errors
+
 ROOT = Path(__file__).resolve().parents[1]
 NVN = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
 
@@ -24,7 +26,34 @@ class GpuError(unittest.TestCase):
             run = subprocess.run([str(exe), str(Path(folder) / 'gpu-error.log')], stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout)
-            self.assertIn('gpu-error: 32 checks passed', run.stdout)
+            self.assertIn('gpu-error: 35 checks passed', run.stdout)
+
+    def test_a_sent_report_still_names_the_shaders(self):
+        """2026-12-22: in reports 1039-1042 (an M1 Max whose graphics card hung in a few compute shaders of Ocarina of
+        Time) every candidate read "pipeline=<hex> cs=<hex>-b7530f698e76_b": what is sent loses each run of 32 or more hex
+        digits, a key's length, and that rule stays. The report names a shader by its first 16 digits, as the diagnostic
+        flags do. In every copy of the header."""
+        for game in ('totk', 'cp77'):
+            with self.subTest(game=game), tempfile.TemporaryDirectory() as folder:
+                exe, report = Path(folder) / 'probe', Path(folder) / 'gpu-error.log'
+                build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                                        f'-I{ROOT / "games" / game / "third_party/d2r_gfx/gfx/nvn"}',
+                                        str(ROOT / 'tests/gpu_error_probe.m'),
+                                        '-framework', 'Metal', '-framework', 'Foundation', '-o', str(exe)],
+                                       capture_output=True, text=True, timeout=120)
+                self.assertEqual(build.returncode, 0, build.stderr)
+                run = subprocess.run([str(exe), str(report)], capture_output=True, text=True, timeout=30)
+                sent = build_errors.clean(report.read_text())
+                self.assertNotIn('<hex>', sent)
+                self.assertIn('bind[0] pipeline=c2df59daf004c904-tg512 cs=786d8a765ae71125-b7530f698e76_b', sent)
+                self.assertIn('mesh=786d8a765ae71125-b7530f698e76_b', sent)
+                self.assertEqual(run.returncode, 0, run.stderr[-600:])
+
+    def test_there_is_no_other_copy_of_the_report(self):
+        copies = sorted(str(p.relative_to(ROOT)) for top in ('games', 'shared') for p in (ROOT / top).glob(
+            '**/gfx/nvn/nvn_gpu_error.h') if not p.is_symlink() and p.resolve() == p)
+        self.assertEqual(copies, ['games/cp77/third_party/d2r_gfx/gfx/nvn/nvn_gpu_error.h',
+                                  'shared/third_party/d2r_gfx/gfx/nvn/nvn_gpu_error.h'])
 
     def test_bind_trace_is_on_for_ocarina_only_unless_asked(self):
         # Each recorded bind reads a label and retains it on the replay thread; the other games skip it by default.

@@ -114,6 +114,13 @@ static void gpu_error_write(NSString *text) {
     fflush(stderr);
     pthread_mutex_unlock(&lock);
 }
+/* A label as the reports print it: 16 hex digits of each name, enough to find the shader and what the diagnostic flags
+   take (skipfs_<16 digits>). A report that is sent loses every run of 32 or more, a key's length (build_errors.py clean),
+   so whole names came out as "cs=<hex>": 1039-1042, an M1 Max hung in one of a few compute shaders, name none of them. */
+static NSString *gpu_error_names(NSString *label) {
+    return [label stringByReplacingOccurrencesOfString:@"([0-9a-f]{16})[0-9a-f]{16,}" withString:@"$1"
+                                               options:NSRegularExpressionSearch range:NSMakeRange(0, label.length)];
+}
 static void gpu_error_report(NSError *error, NVNGPUErrorTrace *t, double start, double end, NSString *context) {
     static unsigned reports; // Metal feedback queue is serial.
     if (!error || reports++ >= 8) return;
@@ -129,12 +136,12 @@ static void gpu_error_report(NSError *error, NVNGPUErrorTrace *t, double start, 
     NSString *ui = error.userInfo.description;
     if (ui.length) [s appendFormat:@"\nuserInfo: %@", ui.length > 2400 ? [ui substringToIndex:2400] : ui];
     NSUInteger i = 0;
-    for (NSString *label in t->pipelines) [s appendFormat:@"\n  bind[%llu] %@", (unsigned long long)(t->binds - t->pipelines.count + i++), label];
+    for (NSString *label in t->pipelines) [s appendFormat:@"\n  bind[%llu] %@", (unsigned long long)(t->binds - t->pipelines.count + i++), gpu_error_names(label)];
     gpu_error_write(s);
 }
 static void gpu_compile_error(NSError *error, NSString *label) {
     static _Atomic unsigned reports;
     if (error && atomic_fetch_add(&reports, 1) < 8)
         gpu_error_write([NSString stringWithFormat:@"[gpu-compile-error] pipeline=%@ domain=%@ code=%ld\n%@",
-            label, error.domain, (long)error.code, error.description]);
+            gpu_error_names(label), error.domain, (long)error.code, error.description]);
 }

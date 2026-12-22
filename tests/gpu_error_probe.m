@@ -59,10 +59,17 @@ int main(int argc, char **argv) { @autoreleasepool {
     CHECK([second->pipelines[0] isEqualToString:@"pipeline=r7"]);
     CHECK([second->pipelines.lastObject isEqualToString:@"pipeline=r102"]);
     CHECK(gpu_trace_take(43, 10, 0, @"main-final")->pipelines.count == 0);
+    // A label with the names a game's pipelines have (nvn_mtl.m cs_new_, the mesh pipelines' label)
+    #define CODE "786d8a765ae71125a4b8a662321367f426704b5f493036058c8af4ee770595d9"
+    gpu_trace_pipeline(@"pipeline=c2df59daf004c90430811bd688236cc16e5eed62b-tg512 cs=" CODE "-b7530f698e76_b");
+    NVNGPUErrorTrace *named = gpu_trace_take(44, 11, 0, @"main-final");
     // Simulate late, out-of-order feedback after the next frame has begun.
     gpu_error_report(nested, second, 1, 2, @"second context");
     gpu_error_report(err(MTL4CommandQueueErrorDomain, 3), first, 0, 0, @"first context");
+    gpu_error_report(err(MTL4CommandQueueErrorDomain, 3), named, 0, 0, nil);
     gpu_compile_error(err(@"compiler", 1), @"pipeline=mcompile task=taskB mesh=meshB fs=fsB");
+    gpu_compile_error(err(@"compiler", 1), @"pipeline=m2df59daf004c90430811bd688236cc16e5eed62b task=none mesh=" CODE "-b7530f698e76_b");
+    gpu_compile_error(err(@"compiler", 1), nil);   // a pipeline without a label is still reported
     NSString *text = [NSString stringWithContentsOfFile:@(argv[1]) encoding:NSUTF8StringEncoding error:nil];
     CHECK([text containsString:@"frame=42 fence=9 chunk=0 role=main-mid"]);
     CHECK([text containsString:@"frame=42 fence=9 chunk=1 role=main-final"]);
@@ -70,6 +77,10 @@ int main(int argc, char **argv) { @autoreleasepool {
     CHECK([text containsString:@"pipeline=m0123 task=taskA mesh=meshA fs=fsA"]);
     CHECK([text containsString:@"[gpu-compile-error] pipeline=pipeline=mcompile"]);
     CHECK([text containsString:MTL4CommandQueueErrorDomain]);
+    // 16 digits of each name: enough to find the shader, and what is left of the report when it is sent (test_gpu_error.py)
+    CHECK([text containsString:@"  bind[0] pipeline=c2df59daf004c904-tg512 cs=786d8a765ae71125-b7530f698e76_b\n"]);
+    CHECK([text containsString:@"pipeline=pipeline=m2df59daf004c9043 task=none mesh=786d8a765ae71125-b7530f698e76_b domain=compiler"]);
+    CHECK([text containsString:@"[gpu-compile-error] pipeline=(null) domain=compiler"]);
     // Error storms remain bounded; the first failure is never overwritten.
     for (unsigned i = 0; i < 100; i++) gpu_error_report(nested, second, 1, 2, @"storm");
     text = [NSString stringWithContentsOfFile:@(argv[1]) encoding:NSUTF8StringEncoding error:nil];
