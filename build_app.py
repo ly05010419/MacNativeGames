@@ -3420,7 +3420,7 @@ def main_ns2(args, dump):
     if dump.is_file() and dump.suffix.lower() == '.nup':
         # the work tree's Python: extract_app_icon imports extract_exefs, which needs cryptography (only in the venv)
         try:   # optional, as the drawn icon: an icon that cannot be read only costs the icon
-            run([py, 'scripts/extract_app_icon.py', str(dump), '--nup-lib', REPO / 'games/oot/third_party/nup',
+            run([tree / '.venv/bin/python', 'scripts/extract_app_icon.py', str(dump), '--nup-lib', REPO / 'games/oot/third_party/nup',
                  '--output', 'build/AppIcon.icns'], logs / 'app_icon.log', cwd=tree, env=env)
             receipt.unlink(missing_ok=True)   # no longer the drawn one: its receipt would describe another icon
             from_nup = True
@@ -3430,7 +3430,7 @@ def main_ns2(args, dump):
         icon_spec = g['folder'] / 'assets/app-icon-original.json'
         if icon_spec.is_file():
             try:   # optional, as above: an icon that cannot be drawn only costs the icon
-                run([py, 'scripts/extract_app_icon.py', '--original', icon_spec, '--output', 'build/AppIcon.icns'],
+                run([tree / '.venv/bin/python', 'scripts/extract_app_icon.py', '--original', icon_spec, '--output', 'build/AppIcon.icns'],
                     logs / 'app_icon.log', cwd=tree, env=env)
             except BuildError as e:
                 say(f'   no app icon, the app gets the default one ({str(e).splitlines()[0]})')

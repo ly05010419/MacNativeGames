@@ -125,6 +125,8 @@ class NupIcon(unittest.TestCase):
         self.assertEqual(len(drawn), 1, 'the drawn icon stays for a dump folder')
         self.assertIn('--original', drawn[0][1], 'a dump folder keeps the drawn icon')
         self.assertTrue(drawn[0][2], 'the drawn icon must not stop the build (#2401)')
+        for line, names, _ in calls:   # the script imports extract_exefs, which needs cryptography
+            self.assertIn('.venv/bin/python', names, f'build_app.py:{line} runs the icon script without the build packages')
         text = APP.read_text()
         self.assertIn("if not from_nup and (not icon.is_file() or not receipt.is_file()):", text,
                       'the drawn icon replaces no .nup one, and a dump after a .nup build draws again')
