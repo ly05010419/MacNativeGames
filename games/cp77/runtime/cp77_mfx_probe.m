@@ -282,8 +282,12 @@ static id<MTL4FXTemporalScaler> make_scaler(id<MTLDevice> device,
         desc.reactiveMaskTextureEnabled = YES;
         desc.reactiveMaskTextureFormat = MTLPixelFormatR8Unorm;
     }
+#if defined(__MAC_27_0)   /* the SDK of macOS 26 has neither this nor the offsets below */
     if (@available(macOS 27.0, *))
         desc.jitteredMotionVectorsEnabled = jittered_motion;
+#else
+    (void)jittered_motion;
+#endif
     NSError *error = nil;
     id<MTL4FXTemporalScaler> scaler = [desc newTemporalScalerWithDevice:device
                                                                compiler:compiler];
@@ -317,8 +321,12 @@ static void encode_arm(mfx_arm *arm, id<MTLTexture> color, id<MTLTexture> depth,
     scaler.outputTexture = arm->output;
     scaler.inputContentWidth = CP77_PROBE_WIDTH;
     scaler.inputContentHeight = CP77_PROBE_HEIGHT;
-    scaler.outputOffsetX = 0;
-    scaler.outputOffsetY = 0;
+#if defined(__MAC_27_0)
+    if (@available(macOS 27.0, *)) {
+        scaler.outputOffsetX = 0;
+        scaler.outputOffsetY = 0;
+    }
+#endif
     scaler.motionVectorScaleX = (float)CP77_PROBE_WIDTH;
     scaler.motionVectorScaleY = (float)CP77_PROBE_HEIGHT;
     scaler.jitterOffsetX = ((frame & 1) ? -0.00708008f : -0.109863f);
