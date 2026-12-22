@@ -9,7 +9,7 @@
 
 - 原样一致的 C / Objective-C / 汇编 / 头文件改为共享链接；`bsd_host.c`、`settings_host.c`、
   `totk_shader_rt.h` 从相同字节的 Ori / LM3 文件移至 `shared/`，四处旧路径也改为链接。
-- `runtime/mng_active.h`、`movie_pace.h`，图形层的 `fps_overlay.c/.h`、`totk_sysload.c/.h`、
+- `runtime/mng_active.h`、`movie_pace.h`、`movie_vpx.h`，图形层的 `fps_overlay.c/.h`、`totk_sysload.c/.h`、
   `hud_panel.inc`、`nvn_pso_skey.h` 复用该基线的公共实现。
 - `runtime/threads.c` 的让出调度锁修正、视频 seek/loop 计时、管线键归一化、RomFS 末尾斜杠查询，
   以及仅启动原生着色器服务的代码，沿用该基线的实现。

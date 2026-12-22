@@ -33,7 +33,7 @@ The game talks to Horizon (the Switch OS) through system calls and IPC. The host
 and synchronization, memory, the file system (the RomFS straight from the extracted image; saves in your profile
 folder), time, settings, the account, input (keyboard and game controllers, with rumble and motion), audio (the
 audio renderer with its effects, mixed and played through Core Audio), the software keyboard (the Mac keyboard), and
-the movie decoder (VP9 through libvpx). A small number of fixed patches change the game itself, each checked against
+the movie decoder (VP8 and VP9 through libvpx). A small number of fixed patches change the game itself, each checked against
 the original instructions first: frame timing by real time, the 60 FPS present interval, the output resolution.
 
 Guest memory must lie below 2^39 (the SDK encodes IPC buffer addresses in 39 bits). On macOS 26 the host reserves the
