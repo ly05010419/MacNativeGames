@@ -465,10 +465,22 @@ __attribute__((noreturn, format(printf, 2, 3))) static inline void mng_quit(cons
     [NSApp terminate:nil];
     exit(0);   /* terminate: does not return; were it to, end here as it would have */
 }
-/* Before [NSApp run] (tests/test_exit_reasons.py checks every one): AppKit's terminate: writes its line. */
+/* macOS saves an app's windows and opens them again at its next start; when the app crashed in its first seconds, it asks
+   at every later start until somebody answers: "The last time you opened ..., it unexpectedly quit while reopening windows.
+   Do you want to try to reopen its windows again?". It asks inside [NSApp run]: the game plays on behind the question, but
+   its close button, its menu, Command-Q and a test's close command do nothing (2026-12-22; five starts of a player's game
+   crashed with it up). A game has nothing to open again (macOS never put back a window the player had moved), so AppKit
+   leaves what it saved alone and asks nothing. NSWindow.restorable = NO does not help: the question is about what is
+   already saved. tests/test_windows_not_reopened.py */
+static inline void mng_windows_not_reopened(void) {
+    [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"ApplePersistenceIgnoreState": @YES}];
+}
+/* Before [NSApp run] (tests/test_exit_reasons.py checks every one): AppKit's terminate: writes its line, and macOS does not
+   ask about the windows of an earlier start. */
 static inline void mng_quit_watch(void) {
     static int watching;
     if (watching++) return;
+    mng_windows_not_reopened();
     [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil
                                                   usingBlock:^(NSNotification *note) { (void)note; mng_quit_noted(); }];
 }

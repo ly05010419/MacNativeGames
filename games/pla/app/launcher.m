@@ -227,7 +227,7 @@ static NSString *screen_name(NSScreen *s) { return s.localizedName ?: @"?"; }
 @end
 
 static void fail(NSString *s) {
-    NSAlert *a = [NSAlert new]; a.messageText = T("Bayonetta 3 no pudo arrancar", "Bayonetta 3 could not start"); a.informativeText = s; [a runModal];
+    NSAlert *a = [NSAlert new]; a.messageText = T("Pokémon Legends: Arceus no pudo arrancar", "Pokémon Legends: Arceus could not start"); a.informativeText = s; [a runModal];
 }
 static void pla_trace(const char *fmt, ...) {
     if (!getenv("PLA_TRACE")) return;   /* PLA_TRACE=1 writes the launcher's start-up steps to /tmp/pla_launcher_trace.log */
@@ -244,7 +244,8 @@ int main(int argc, char **argv) {
         Launcher *l = [Launcher new]; NSApp.delegate = l;
         /* PLA_AUTOSTART=1 (tests, packaging check): skip the window and go straight to the game, the way a player's
            Start click would. */
-        if (getenv("PLA_AUTOSTART")) { l.launch = YES; NSApp.delegate = l; } else mng_quit_watch(); [NSApp run];
+        if (getenv("PLA_AUTOSTART")) l.launch = YES;
+        mng_quit_watch(); [NSApp run];
         if (!l.launch) return 0;
         NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
         pla_trace("launch=1");

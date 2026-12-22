@@ -174,6 +174,18 @@ class NoSilentExit(unittest.TestCase):
         self.assertEqual(loops, [], '[NSApp run] follows mng_game_window_runs() (a game) or mng_quit_watch() (a launcher)')
         self.assertGreater(seen, 25)
 
+    def test_each_launcher_names_its_own_game(self):
+        """The player reads which game could not start: Pokemon Legends: Arceus said "Bayonetta 3 could not start", copied
+        with that game's launcher."""
+        seen = {}
+        for path in sorted(ROOT.glob('games/*/app/launcher.m')):
+            text = path.read_text(encoding='utf-8', errors='replace')
+            title = re.search(r'\.window\.title = @"([^"]+)"', text)
+            if title:
+                seen[path.parts[-3]] = (title[1], set(re.findall(r'"([^"]+?) (?:could not start|no pudo arrancar)"', text)))
+        self.assertEqual({game: said for game, (title, said) in seen.items() if said != {title}}, {})
+        self.assertGreater(len(seen), 5)
+
     def test_every_game_finds_the_header(self):
         """As crash_log.h: a link in each game's runtime/ and graphics host/ (their includes look there)."""
         target = (ROOT / HEADER).resolve()
