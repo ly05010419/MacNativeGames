@@ -3,6 +3,8 @@
 # 0017 (the depth register after a partly written colour target) and 0018 (64-bit float arithmetic) fix its shaders, and
 # only its players translate them again. 0019 (2026-12-15, #2560): the raw write log nobody reads is written only when the host
 # asks (as Ocarina of Time's 0022), the Switch 2 movies' cost; with TensorMsl.cs (HMMA on the matrix unit, in the service) their movies run 15.5 -> about 51 fps.
+# 0024 (2026-12-22, #2573): the matrix loads of that network read shared memory other threads store, in order only behind a
+# barrier on an M1 or M2, where the pre-rendered cutscenes were rows of broken pixels.
 0001-keep-call-arguments-in-variables.patch
 0002-keep-live-call-sources-when-removing-dead-node.patch
 0003-keep-side-effect-assignments-in-the-ast-optimizer.patch
@@ -22,3 +24,4 @@
 0017-depth-register-after-a-partly-written-target.patch
 0018-ampere-64-bit-float-arithmetic.patch
 0019-optional-unconsumed-raw-write-log.patch
+0024-ampere-shared-matrix-load-waits-for-the-warps-stores.patch
