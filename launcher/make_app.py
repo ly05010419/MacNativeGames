@@ -102,7 +102,7 @@ PYTHON_UNUSED = ('lib/libpython3.14.dylib', 'lib/libtcl9.0.dylib', 'lib/libtcl9t
 
 def trim_python(python):
     """Removes PYTHON_UNUSED (each must be there: a new Python release that moved one is noticed), then checks that the
-    interpreter imports what the builds use and makes a virtual environment with pip."""
+    interpreter imports what the builds use and makes a virtual environment with pip, and that it stays as it is signed."""
     for name in PYTHON_UNUSED:
         path = python / name
         if path.is_dir() and not path.is_symlink():
@@ -116,6 +116,37 @@ def trim_python(python):
     with tempfile.TemporaryDirectory() as t:
         run([py, '-m', 'venv', Path(t) / 'venv'])
         run([Path(t) / 'venv/bin/python', '-m', 'pip', '--version'])
+    keep_sealed(python)
+
+
+# Python writes the bytecode of a module it imports for the first time beside it, a new file that breaks the signed app's
+# seal. The Launcher's jobs tell it not to (PYTHONDONTWRITEBYTECODE, bundled_job.py); a build typed by hand in a work
+# folder the Launcher made does not (three files on 2026-12-22), and -I ignores the variable. So this Python tells
+# itself: sitecustomize is read at every start, in a work folder's environment and with -I too.
+NO_BYTECODE = 'import sys\nsys.dont_write_bytecode = True\n'
+
+
+def keep_sealed(python):
+    """Gives the Python NO_BYTECODE, then checks that starts which do not ask for it leave every file as it was."""
+    own, py = python / 'lib/python3.14/sitecustomize.py', python / 'bin/python3.14'
+    own.write_text(NO_BYTECODE)
+    # Its own bytecode, which the first start would write, and what the Python has already: unchecked is never out of date,
+    # else a copy of the app with other dates gets the modules written again that a start reads before sitecustomize.
+    have = [p.parent.parent / (p.name.split('.')[0] + '.py') for p in python.rglob('__pycache__/*.pyc')]
+    run([py, '-I', '-B', '-m', 'compileall', '-q', '-f', '--invalidation-mode', 'unchecked-hash', '-i', '-'],
+        input='\n'.join(map(str, [own, *have])), text=True)
+
+    def dated():
+        return {p: p.stat().st_mtime_ns for p in python.rglob('*') if p.is_file()}
+
+    before = dated()
+    with tempfile.TemporaryDirectory() as t:
+        run([py, '-m', 'venv', Path(t) / 'venv'])
+        for start in (py, Path(t) / 'venv/bin/python'):   # -I: whatever the builder's environment says about bytecode
+            run([start, '-I', '-c', 'import wave'])       # a module no step before this imports
+    written = [str(p) for p, date in dated().items() if before.get(p) != date]
+    if written:
+        raise SystemExit(f'the Python the Launcher carries writes into the app, which breaks its signature: {written[:3]}')
 
 
 ADD_ON_SOURCES = 'Sources'   # an add-on's Swift files, built with the window's; its CoverAddOns.swift replaces ours
