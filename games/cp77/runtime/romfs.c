@@ -335,10 +335,14 @@ void runtime_fs_init(void) {
 }
 static int path_ok(const char *p) {return romfs_path_valid_relative(p);}
 static const char *rom_path(const char *path) {
- static _Thread_local char norm[4096];   /* voice lines ask for Voice/Resource//Stream/...: separators collapse here */
  unsigned count=atomic_load_explicit(&rom_mount_count,memory_order_acquire);
- for(unsigned i=0;i<count;i++){const char *p=romfs_path_relative_collapsed(rom_mount_names[i],path,norm,sizeof norm);if(p)return p;}
+ for(unsigned i=0;i<count;i++){const char *p=romfs_path_relative(rom_mount_names[i],path);if(p)return p;}
  return NULL;
+}
+static int rom_is_root(const char *path) {   /* "rom:/": the mount itself, which rom_path has no name for */
+ unsigned count=atomic_load_explicit(&rom_mount_count,memory_order_acquire);
+ for(unsigned i=0;i<count;i++)if(romfs_path_is_root(rom_mount_names[i],path))return 1;
+ return 0;
 }
 static uint64_t lower(const char *name) {uint64_t lo=0,hi=file_count;while(lo<hi){uint64_t m=lo+(hi-lo)/2;if(strcmp(entry_name(entry(m)),name)<0)lo=m+1;else hi=m;}return lo;}
 static unsigned mount_rom(const char *name,void *cache,uint64_t size) {
@@ -421,7 +425,7 @@ void runtime_romfs_close(uint64_t h) {   /* the check and the release under one 
  int fd=handle_ovl[j]?handle_fd[j]:-1;handles[j]=0;handle_ovl[j]=0;handle_fd[j]=-1;handle_last[j]=i;handle_closer[j]=handle_thread();
  pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
- if(!out||!path)return INVALID;runtime_fs_init();const char *colon=strchr(path,':');if(runtime_romfs_owns(path)&&colon&&colon[1]=='/'&&strspn(colon+1,"/")==strlen(colon+1)){*out=0;return 0;}const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
+ if(!out||!path)return INVALID;runtime_fs_init();if(rom_is_root(path)){*out=0;return 0;}const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s%s",p,p[0]&&p[strlen(p)-1]=='/'?"":"/")>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
 }
 int runtime_romfs_owns(const char *path) {if(!path)return 0;unsigned count=atomic_load_explicit(&rom_mount_count,memory_order_acquire);for(unsigned i=0;i<count;i++){size_t n=strlen(rom_mount_names[i]);if(!strncmp(path,rom_mount_names[i],n)&&(path[n]==':'||path[n]==0))return 1;}return 0;}
@@ -460,7 +464,11 @@ void runtime_fs_probe(void) {
   snprintf(path,sizeof path,"rom:/Voice/Resource//Stream/%s",leaf);
   need(!runtime_romfs_open(&h,path,1),"open interior double-slash audio stream");
   need(!runtime_romfs_read(&n,h,0,actual,sizeof actual)&&n==sizeof actual&&!memcmp(actual,expected,sizeof actual),"interior double-slash audio bytes");runtime_romfs_close(h);
+  /* ".." climbs a folder, as in the console's library (fs_path.h), and never out of the mount. */
   snprintf(path,sizeof path,"rom:/Voice//../%s",name);
+  need(!runtime_romfs_open(&h,path,1),"open a path that climbs inside the mount");
+  need(!runtime_romfs_read(&n,h,0,actual,sizeof actual)&&n==sizeof actual&&!memcmp(actual,expected,sizeof actual),"climbing path bytes");runtime_romfs_close(h);
+  snprintf(path,sizeof path,"rom:/Voice//../../%s",name);
   need(runtime_romfs_open(&h,path,1)!=0,"reject traversal after an interior double slash");
   fprintf(stderr,"[oot-fs] probe: voice stream %s opens as Voice/Resource//Stream/... with the same bytes\n",leaf);
  }

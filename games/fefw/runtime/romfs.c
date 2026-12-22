@@ -379,24 +379,7 @@ void runtime_fs_init(void) {
 }
 static int path_ok(const char *p) {return romfs_path_valid_relative(p);}
 static const char *rom_path(const char *path) {
- const char *p=romfs_path_relative(mount_name,path);
- if(p)return p;
-#ifdef GAME_FEFW
- /* Fortune's Weave's Sound/Data/Dispos/ loader joins "Data/Dispos/" and the filename with "%s/%s",
-  * producing interior "//" (Contents:/Sound/Data/Dispos//data_sndDispos.elf.zst). Horizon's nn::fs
-  * normalizes repeated slashes; collapse them thread-locally while preserving traversal checks. */
- if(!*mount_name||!path)return NULL;
- size_t ml=strlen(mount_name);
- if(strncmp(path,mount_name,ml)||path[ml]!=':'||path[ml+1]!='/')return NULL;
- const char *s=path+ml+2;while(*s=='/')s++;
- static _Thread_local char norm[4096];
- size_t n=0;
- for(;*s;s++){if(*s=='/'&&n&&norm[n-1]=='/')continue;if(n+1>=sizeof norm)return NULL;norm[n++]=*s;}
- norm[n]=0;
- return romfs_path_valid_relative(norm)?norm:NULL;
-#else
- return NULL;
-#endif
+ return romfs_path_relative(mount_name,path);
 }
 static uint64_t lower(const char *name) {uint64_t lo=0,hi=file_count;while(lo<hi){uint64_t m=lo+(hi-lo)/2;if(strcmp(entry_name(entry(m)),name)<0)lo=m+1;else hi=m;}return lo;}
 static unsigned mount_rom(const char *name,void *cache,uint64_t size) {
@@ -512,8 +495,7 @@ static void romfs_collect(RomfsChildList *l,const char *prefix,size_t pfxlen,uin
   * backwards except under Msg/, Sound/, Map/, and Character/: the message loader only keeps
   * type 1, so a file tagged 0 is skipped and no .msbt is opened; Fortune's Weave's nn::atk
   * enumerates Sound/Data/Voice and Sound/Data/Dispos for its sound tables and additional voice
-  * archives (V_JP.bin / V_EN.bin — Dispos previously crashed at main+0x14a6bc only because its
-  * "%s/%s" join produced interior "//" rejected by romfs_path_relative, fixed in rom_path above).
+  * archives (V_JP.bin / V_EN.bin).
   * The hub battle's streaming loader enumerates Map/ and Character/ too. Other directories keep
   * the old encoding until each is proven. */
  int real_type=(pfxlen>=4&&!strncmp(prefix,"Msg/",4))||(pfxlen>=6&&!strncmp(prefix,"Sound/",6))

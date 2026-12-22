@@ -1004,16 +1004,9 @@ unsigned runtime_romfs_entry_type(int *out,const char *path) {
    one block of paths starting with "folder/", and a child folder's own entries are one block inside it. mode: 1 folders,
    2 files (OpenDirectory's). Files an overlay adds are not listed. */
 unsigned runtime_romfs_list(const char *path,int mode,void (*add)(void *,const char *,size_t,int,int64_t),void *ctx) {
- size_t m=strlen(mount_name);if(!runtime_romfs_owns(path)||path[m+1]!='/')return NOT_FOUND;
- const char *rest=path+m+2;while(*rest=='/')rest++;
- char pre[4096];size_t n=0;
- if(*rest){
-  if(snprintf(pre,sizeof(pre),"%s",rest)>=(int)sizeof(pre)-1)return INVALID;
-  n=strlen(pre);while(n&&pre[n-1]=='/')pre[--n]=0;
-  if(!path_ok(pre))return NOT_FOUND;
-  pre[n++]='/';pre[n]=0;
-  if(!folder_exists(pre))return NOT_FOUND;
- } else pre[0]=0;
+ const char *p=rom_path(path);if(!p&&!romfs_path_is_root(mount_name,path))return NOT_FOUND;
+ char pre[FS_PATH_SIZE+1];size_t n=(size_t)snprintf(pre,sizeof pre,"%s%s",p?p:"",p?"/":"");
+ if(n&&!folder_exists(pre))return NOT_FOUND;
  char last[1024]="";size_t lastlen=0;
  for(uint64_t i=n?lower(pre):0;i<file_count;i++){
   Entry e=entry(i);const char *name=entry_name(e);if(strncmp(name,pre,n))break;
@@ -1933,12 +1926,8 @@ static uint64_t list_index_size(uint64_t i){return entry(i).size;}
 static const char *added_name(uint64_t k){return added[k];}
 static uint64_t added_size(uint64_t k){char full[4200];snprintf(full,sizeof full,"%s:/%s",mount_name,added[k]);uint64_t h;int64_t size=0;if(runtime_romfs_open(&h,full,1))return 0;runtime_romfs_size(&size,h);runtime_romfs_close(h);return (uint64_t)size;}
 unsigned runtime_romfs_list(const char *path,int mode,void (*add)(void *ctx,const char *name,int is_dir,int64_t size),void *ctx) {
- /* A folder may be named with trailing slashes, and the mount root ("Contents:/") is the empty path; files keep the strict check. */
- char trimmed[4096];if(!path||snprintf(trimmed,sizeof trimmed,"%s",path)>=(int)sizeof trimmed)return INVALID;
- size_t tl=strlen(trimmed),ml=strlen(mount_name);while(tl>ml+2&&trimmed[tl-1]=='/')trimmed[--tl]=0;
- int root=!strncmp(trimmed,mount_name,ml)&&trimmed[ml]==':'&&(!trimmed[ml+1]||(trimmed[ml+1]=='/'&&!trimmed[ml+2]));
- const char *p=root?"":rom_path(trimmed);if(!p)return NOT_FOUND;char prefix[4096];
- if(snprintf(prefix,sizeof prefix,"%s%s",p,*p&&p[strlen(p)-1]!='/'?"/":"")>=(int)sizeof prefix)return INVALID;
+ const char *p=rom_path(path);if(!p&&!romfs_path_is_root(mount_name,path))return NOT_FOUND;   /* the mount itself lists everything */
+ char prefix[FS_PATH_SIZE+1];snprintf(prefix,sizeof prefix,"%s%s",p?p:"",p?"/":"");
  size_t n=strlen(prefix);if(n&&!folder_exists(prefix))return NOT_FOUND;
  char last[768]="";list_source(prefix,n,mode,list_index_name,list_index_size,n?lower(prefix):0,file_count,add,ctx,last);
  size_t lo=0,hi=nadded;while(lo<hi){size_t m=lo+(hi-lo)/2;if(strcmp(added[m],prefix)<0)lo=m+1;else hi=m;}
@@ -2250,11 +2239,9 @@ void runtime_romfs_close(uint64_t h) {   /* the check and the release under one 
  pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;
- /* A folder may be named with one trailing '/': Pokémon Violet's Wwise checks its base path "data:/audio/wwise/bin/Switch/"
-    is a directory and stops the sound engine when it is not. A file named that way is not found. */
- char trimmed[4096];size_t len=path?strlen(path):0;int folder_only=0;
- if(len>1&&len<sizeof trimmed&&path[len-1]=='/'&&path[len-2]!='/'&&path[len-2]!=':'){memcpy(trimmed,path,len-1);trimmed[len-1]=0;path=trimmed;folder_only=1;}
- const char *p=rom_path(path);if(!p)return NOT_FOUND;if(!folder_only&&file_index(p)!=UINT64_MAX){*out=1;return 0;}
+ /* Pokémon Violet's Wwise checks its base path "data:/audio/wwise/bin/Switch/" is a directory and stops the sound engine
+    when it is not: rom_path takes the slash off. */
+ const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s/",p)>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
 }
 /* Directory listing (Bayonetta 3 lists Contents:/): the immediate children of a folder, from the sorted index and the
@@ -2272,12 +2259,8 @@ static uint64_t list_index_size(uint64_t i){return entry(i).size;}
 static const char *added_name(uint64_t k){return added[k];}
 static uint64_t added_size(uint64_t k){char full[4200];snprintf(full,sizeof full,"%s:/%s",mount_name,added[k]);uint64_t h;int64_t size=0;if(runtime_romfs_open(&h,full,1))return 0;runtime_romfs_size(&size,h);runtime_romfs_close(h);return (uint64_t)size;}
 unsigned runtime_romfs_list(const char *path,int mode,void (*add)(void *ctx,const char *name,int is_dir,int64_t size),void *ctx) {
- /* A folder may be named with trailing slashes, and the mount root ("Contents:/") is the empty path; files keep the strict check. */
- char trimmed[4096];if(!path||snprintf(trimmed,sizeof trimmed,"%s",path)>=(int)sizeof trimmed)return INVALID;
- size_t tl=strlen(trimmed),ml=strlen(mount_name);while(tl>ml+2&&trimmed[tl-1]=='/')trimmed[--tl]=0;
- int root=!strncmp(trimmed,mount_name,ml)&&trimmed[ml]==':'&&(!trimmed[ml+1]||(trimmed[ml+1]=='/'&&!trimmed[ml+2]));
- const char *p=root?"":rom_path(trimmed);if(!p)return NOT_FOUND;char prefix[4096];
- if(snprintf(prefix,sizeof prefix,"%s%s",p,*p&&p[strlen(p)-1]!='/'?"/":"")>=(int)sizeof prefix)return INVALID;
+ const char *p=rom_path(path);if(!p&&!romfs_path_is_root(mount_name,path))return NOT_FOUND;   /* the mount itself lists everything */
+ char prefix[FS_PATH_SIZE+1];snprintf(prefix,sizeof prefix,"%s%s",p?p:"",p?"/":"");
  size_t n=strlen(prefix);if(n&&!folder_exists(prefix))return NOT_FOUND;
  char last[768]="";list_source(prefix,n,mode,list_index_name,list_index_size,n?lower(prefix):0,file_count,add,ctx,last);
  size_t lo=0,hi=nadded;while(lo<hi){size_t m=lo+(hi-lo)/2;if(strcmp(added[m],prefix)<0)lo=m+1;else hi=m;}
@@ -2607,13 +2590,11 @@ void runtime_romfs_close(uint64_t h) {   /* the check and the release under one 
  pthread_mutex_unlock(&lock);if(fd>=0)close(fd);}
 unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;
- /* A folder may be named with one trailing '/': Pokemon Legends: Arceus' Wwise (like Violet's, see games/pokesv) checks
-    its base path is a directory and stops the sound engine when it is not. A file named that way is not found. */
- char trimmed[4096];size_t len=path?strlen(path):0;int folder_only=0;
- if(len>1&&len<sizeof trimmed&&path[len-1]=='/'&&path[len-2]!='/'&&path[len-2]!=':'){memcpy(trimmed,path,len-1);trimmed[len-1]=0;path=trimmed;folder_only=1;}
- const char *p=rom_path(path);if(!p)return NOT_FOUND;if(!folder_only&&file_index(p)!=UINT64_MAX){*out=1;return 0;}
+ /* Pokemon Legends: Arceus' Wwise (like Violet's, see games/pokesv) checks its base path, with a slash at its end, is a
+    directory and stops the sound engine when it is not: rom_path takes the slash off. */
+ const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s/",p)>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}
- if(getenv("PLA_FS_ET_TRACE"))fprintf(stderr,"[fs-et]   NOT_FOUND folder_only=%d rompath=\"%s\"\n",folder_only,p);
+ if(getenv("PLA_FS_ET_TRACE"))fprintf(stderr,"[fs-et]   NOT_FOUND rompath=\"%s\"\n",p);
  return NOT_FOUND;
 }
 /* Directory listing (Bayonetta 3 lists Contents:/): the immediate children of a folder, from the sorted index and the
@@ -2631,12 +2612,8 @@ static uint64_t list_index_size(uint64_t i){return entry(i).size;}
 static const char *added_name(uint64_t k){return added[k];}
 static uint64_t added_size(uint64_t k){char full[4200];snprintf(full,sizeof full,"%s:/%s",mount_name,added[k]);uint64_t h;int64_t size=0;if(runtime_romfs_open(&h,full,1))return 0;runtime_romfs_size(&size,h);runtime_romfs_close(h);return (uint64_t)size;}
 unsigned runtime_romfs_list(const char *path,int mode,void (*add)(void *ctx,const char *name,int is_dir,int64_t size),void *ctx) {
- /* A folder may be named with trailing slashes, and the mount root ("Contents:/") is the empty path; files keep the strict check. */
- char trimmed[4096];if(!path||snprintf(trimmed,sizeof trimmed,"%s",path)>=(int)sizeof trimmed)return INVALID;
- size_t tl=strlen(trimmed),ml=strlen(mount_name);while(tl>ml+2&&trimmed[tl-1]=='/')trimmed[--tl]=0;
- int root=!strncmp(trimmed,mount_name,ml)&&trimmed[ml]==':'&&(!trimmed[ml+1]||(trimmed[ml+1]=='/'&&!trimmed[ml+2]));
- const char *p=root?"":rom_path(trimmed);if(!p)return NOT_FOUND;char prefix[4096];
- if(snprintf(prefix,sizeof prefix,"%s%s",p,*p&&p[strlen(p)-1]!='/'?"/":"")>=(int)sizeof prefix)return INVALID;
+ const char *p=rom_path(path);if(!p&&!romfs_path_is_root(mount_name,path))return NOT_FOUND;   /* the mount itself lists everything */
+ char prefix[FS_PATH_SIZE+1];snprintf(prefix,sizeof prefix,"%s%s",p?p:"",p?"/":"");
  size_t n=strlen(prefix);if(n&&!folder_exists(prefix))return NOT_FOUND;
  char last[768]="";list_source(prefix,n,mode,list_index_name,list_index_size,n?lower(prefix):0,file_count,add,ctx,last);
  size_t lo=0,hi=nadded;while(lo<hi){size_t m=lo+(hi-lo)/2;if(strcmp(added[m],prefix)<0)lo=m+1;else hi=m;}
@@ -2975,12 +2952,8 @@ static uint64_t list_index_size(uint64_t i){return entry(i).size;}
 static const char *added_name(uint64_t k){return added[k];}
 static uint64_t added_size(uint64_t k){char full[4200];snprintf(full,sizeof full,"%s:/%s",mount_name,added[k]);uint64_t h;int64_t size=0;if(runtime_romfs_open(&h,full,1))return 0;runtime_romfs_size(&size,h);runtime_romfs_close(h);return (uint64_t)size;}
 unsigned runtime_romfs_list(const char *path,int mode,void (*add)(void *ctx,const char *name,int is_dir,int64_t size),void *ctx) {
- /* A folder may be named with trailing slashes, and the mount root ("Contents:/") is the empty path; files keep the strict check. */
- char trimmed[4096];if(!path||snprintf(trimmed,sizeof trimmed,"%s",path)>=(int)sizeof trimmed)return INVALID;
- size_t tl=strlen(trimmed),ml=strlen(mount_name);while(tl>ml+2&&trimmed[tl-1]=='/')trimmed[--tl]=0;
- int root=!strncmp(trimmed,mount_name,ml)&&trimmed[ml]==':'&&(!trimmed[ml+1]||(trimmed[ml+1]=='/'&&!trimmed[ml+2]));
- const char *p=root?"":rom_path(trimmed);if(!p)return NOT_FOUND;char prefix[4096];
- if(snprintf(prefix,sizeof prefix,"%s%s",p,*p&&p[strlen(p)-1]!='/'?"/":"")>=(int)sizeof prefix)return INVALID;
+ const char *p=rom_path(path);if(!p&&!romfs_path_is_root(mount_name,path))return NOT_FOUND;   /* the mount itself lists everything */
+ char prefix[FS_PATH_SIZE+1];snprintf(prefix,sizeof prefix,"%s%s",p?p:"",p?"/":"");
  size_t n=strlen(prefix);if(n&&!folder_exists(prefix))return NOT_FOUND;
  char last[768]="";list_source(prefix,n,mode,list_index_name,list_index_size,n?lower(prefix):0,file_count,add,ctx,last);
  size_t lo=0,hi=nadded;while(lo<hi){size_t m=lo+(hi-lo)/2;if(strcmp(added[m],prefix)<0)lo=m+1;else hi=m;}
@@ -3326,12 +3299,8 @@ static uint64_t list_index_size(uint64_t i){return entry(i).size;}
 static const char *added_name(uint64_t k){return added[k];}
 static uint64_t added_size(uint64_t k){char full[4200];snprintf(full,sizeof full,"%s:/%s",mount_name,added[k]);uint64_t h;int64_t size=0;if(runtime_romfs_open(&h,full,1))return 0;runtime_romfs_size(&size,h);runtime_romfs_close(h);return (uint64_t)size;}
 unsigned runtime_romfs_list(const char *path,int mode,void (*add)(void *ctx,const char *name,int is_dir,int64_t size),void *ctx) {
- /* A folder may be named with trailing slashes, and the mount root ("Contents:/") is the empty path; files keep the strict check. */
- char trimmed[4096];if(!path||snprintf(trimmed,sizeof trimmed,"%s",path)>=(int)sizeof trimmed)return INVALID;
- size_t tl=strlen(trimmed),ml=strlen(mount_name);while(tl>ml+2&&trimmed[tl-1]=='/')trimmed[--tl]=0;
- int root=!strncmp(trimmed,mount_name,ml)&&trimmed[ml]==':'&&(!trimmed[ml+1]||(trimmed[ml+1]=='/'&&!trimmed[ml+2]));
- const char *p=root?"":rom_path(trimmed);if(!p)return NOT_FOUND;char prefix[4096];
- if(snprintf(prefix,sizeof prefix,"%s%s",p,*p&&p[strlen(p)-1]!='/'?"/":"")>=(int)sizeof prefix)return INVALID;
+ const char *p=rom_path(path);if(!p&&!romfs_path_is_root(mount_name,path))return NOT_FOUND;   /* the mount itself lists everything */
+ char prefix[FS_PATH_SIZE+1];snprintf(prefix,sizeof prefix,"%s%s",p?p:"",p?"/":"");
  size_t n=strlen(prefix);if(n&&!folder_exists(prefix))return NOT_FOUND;
  char last[768]="";list_source(prefix,n,mode,list_index_name,list_index_size,n?lower(prefix):0,file_count,add,ctx,last);
  size_t lo=0,hi=nadded;while(lo<hi){size_t m=lo+(hi-lo)/2;if(strcmp(added[m],prefix)<0)lo=m+1;else hi=m;}
@@ -3609,14 +3578,8 @@ void runtime_fs_init(void) {
  fprintf(stderr,"[totk] native read-only RomFS ready: %llu files\n",(unsigned long long)file_count);
 }
 static int path_ok(const char *p) {return romfs_path_valid_relative(p);}
-#if defined(GAME_DREAD)
-static const char *rom_path(const char *path) {   /* normalized as Horizon does; callers use or copy it at once */
- static _Thread_local char normalized[4096];
- return romfs_path_normalize(mount_name,path,normalized,sizeof normalized);
-#else
 static const char *rom_path(const char *path) {
  return romfs_path_relative(mount_name,path);
-#endif
 }
 static uint64_t lower(const char *name) {uint64_t lo=0,hi=file_count;while(lo<hi){uint64_t m=lo+(hi-lo)/2;if(strcmp(entry_name(entry(m)),name)<0)lo=m+1;else hi=m;}return lo;}
 #if defined(GAME_DREAD)
@@ -3746,12 +3709,8 @@ static uint64_t list_index_size(uint64_t i){return entry(i).size;}
 static const char *added_name(uint64_t k){return added[k];}
 static uint64_t added_size(uint64_t k){char full[4200];snprintf(full,sizeof full,"%s:/%s",mount_name,added[k]);uint64_t h;int64_t size=0;if(runtime_romfs_open(&h,full,1))return 0;runtime_romfs_size(&size,h);runtime_romfs_close(h);return (uint64_t)size;}
 unsigned runtime_romfs_list(const char *path,int mode,void (*add)(void *ctx,const char *name,int is_dir,int64_t size),void *ctx) {
- /* A folder may be named with trailing slashes, and the mount root ("Contents:/") is the empty path; files keep the strict check. */
- char trimmed[4096];if(!path||snprintf(trimmed,sizeof trimmed,"%s",path)>=(int)sizeof trimmed)return INVALID;
- size_t tl=strlen(trimmed),ml=strlen(mount_name);while(tl>ml+2&&trimmed[tl-1]=='/')trimmed[--tl]=0;
- int root=!strncmp(trimmed,mount_name,ml)&&trimmed[ml]==':'&&(!trimmed[ml+1]||(trimmed[ml+1]=='/'&&!trimmed[ml+2]));
- const char *p=root?"":rom_path(trimmed);if(!p)return NOT_FOUND;char prefix[4096];
- if(snprintf(prefix,sizeof prefix,"%s%s",p,*p&&p[strlen(p)-1]!='/'?"/":"")>=(int)sizeof prefix)return INVALID;
+ const char *p=rom_path(path);if(!p&&!romfs_path_is_root(mount_name,path))return NOT_FOUND;   /* the mount itself lists everything */
+ char prefix[FS_PATH_SIZE+1];snprintf(prefix,sizeof prefix,"%s%s",p?p:"",p?"/":"");
  size_t n=strlen(prefix);if(n&&!folder_exists(prefix))return NOT_FOUND;
  char last[768]="";list_source(prefix,n,mode,list_index_name,list_index_size,n?lower(prefix):0,file_count,add,ctx,last);
  size_t lo=0,hi=nadded;while(lo<hi){size_t m=lo+(hi-lo)/2;if(strcmp(added[m],prefix)<0)lo=m+1;else hi=m;}

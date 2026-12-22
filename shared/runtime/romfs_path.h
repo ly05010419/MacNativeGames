@@ -1,8 +1,8 @@
 /* RomFS path validation shared by the runtime and game-data-free regressions. */
 #pragma once
-#include <stddef.h>
-#include <string.h>
+#include "fs_path.h"
 
+/* A name as the RomFS index has it: "a/b", nothing in it left to clean up. A mount's name is checked with it too. */
 static inline int romfs_path_valid_relative(const char *path) {
     if (!path || !*path || *path == '/' || strchr(path, '\\')) return 0;
     for (const char *part = path; *part;) {
@@ -16,71 +16,22 @@ static inline int romfs_path_valid_relative(const char *path) {
     return 1;
 }
 
+/* What a game's "mount:/a/b" means inside this mount (fs_path.h): "/a/b", "/" for the mount itself, or NULL when the path
+   is another mount's or none the library takes. The text is this thread's and lasts until its next call. */
+static inline const char *romfs_path_inside(const char *mount, const char *path) {
+    static _Thread_local char plain[FS_PATH_SIZE];
+    size_t length = 0;
+    if (!mount || !*mount || fs_path_mount(path, &length) || strlen(mount) != length || strncmp(path, mount, length)) return NULL;
+    return fs_path_normalize(path + length + 1, plain) ? NULL : plain;
+}
+
+/* The index's name for a game's path, "a/b"; NULL for the mount itself too, which has none (romfs_path_is_root). */
 static inline const char *romfs_path_relative(const char *mount, const char *path) {
-    if (!mount || !*mount || !path) return NULL;
-    size_t size = strlen(mount);
-    if (strncmp(path, mount, size) || path[size] != ':' || path[size + 1] != '/')
-        return NULL;
-    path += size + 2;
-    /* Audio stream requests join a mount root and a leading-slash resource,
-       producing content://Sound/.... Normalize root separators only; keep
-       rejecting traversal, backslashes and empty interior components. */
-    while (*path == '/') ++path;
-#if defined(GAME_JAMBOREE)
-    /* Bezel joins its archive names to the mount root with a leading "./".
-       Only consume that prefix. The rest still passes the component checks. */
-    while (path[0] == '.' && path[1] == '/') path += 2;
-#endif
-    return romfs_path_valid_relative(path) ? path : NULL;
+    const char *inside = romfs_path_inside(mount, path);
+    return inside && inside[1] ? inside + 1 : NULL;
 }
-#if defined(GAME_OOT)
 
-/* romfs_path_relative for game requests: repeated separators anywhere collapse first, because the RomFS index holds
-   single-separator names and the game asks for its voice lines as content://Voice/Resource//Stream/.... The result is
-   in out; every component is still validated, so "." and ".." stay rejected. */
-static inline const char *romfs_path_relative_collapsed(const char *mount, const char *path, char *out, size_t cap) {
-    if (!mount || !*mount || !path || !out || !cap) return NULL;
-    size_t size = strlen(mount), n = 0;
-    if (strncmp(path, mount, size) || path[size] != ':' || path[size + 1] != '/') return NULL;
-    path += size + 2;
-    while (*path == '/') ++path;
-    for (; *path; ++path) {
-        if (*path == '/' && n && out[n - 1] == '/') continue;
-        if (n + 1 >= cap) return NULL;
-        out[n++] = *path;
-    }
-    out[n] = 0;
-    return romfs_path_valid_relative(out) ? out : NULL;
+static inline int romfs_path_is_root(const char *mount, const char *path) {
+    const char *inside = romfs_path_inside(mount, path);
+    return inside && !inside[1];
 }
-#else
-#if defined(GAME_DREAD)
-
-/* A RomFS path as Horizon's fs normalizes it: separators collapsed, "." dropped, ".." resolved, never above the root
-   (Metroid Dread's sound library opens rom:/system/snd/../../sounds/streams/...). Backslashes stay invalid. The result is
-   only looked up in the verified RomFS index, never used as a host file path. Writes into out; NULL when invalid, empty,
-   above the root or longer than cap. */
-static inline const char *romfs_path_normalize(const char *mount, const char *path, char *out, size_t cap) {
-    if (!mount || !*mount || !path || !out || !cap) return NULL;
-    size_t size = strlen(mount);
-    if (strncmp(path, mount, size) || path[size] != ':' || path[size + 1] != '/' || strchr(path, '\\')) return NULL;
-    size_t n = 0;
-    for (const char *part = path + size + 2; *part;) {
-        const char *end = strchr(part, '/');
-        size_t len = end ? (size_t)(end - part) : strlen(part);
-        if (len == 2 && part[0] == '.' && part[1] == '.') {
-            if (!n) return NULL;
-            while (n && out[n - 1] != '/') --n;
-            if (n) --n;
-        } else if (len && !(len == 1 && part[0] == '.')) {
-            if (n + (n ? 1 : 0) + len >= cap) return NULL;
-            if (n) out[n++] = '/';
-            memcpy(out + n, part, len); n += len;
-        }
-        if (!end) break;
-        part = end + 1;
-    }
-    out[n] = 0;
-    return n ? out : NULL;
-}
-#endif
-#endif

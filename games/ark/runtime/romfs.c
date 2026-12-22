@@ -562,7 +562,7 @@ unsigned runtime_ark_entry_type(int *out,const char *path) {
 static const char *rom_directory(const char *path) {
  if(!runtime_romfs_owns(path))return NULL;
  const char *p=rom_path(path);
- if(!p){size_t n=strlen(mount_name);const char *rest=path+n+1;if(strncmp(path,mount_name,n)||path[n]!=':')return NULL;while(*rest=='/')rest++;return *rest?NULL:"";}
+ if(!p)return romfs_path_is_root(mount_name,path)?"":NULL;
  if(file_index(p)!=UINT64_MAX)return NULL;
  char dir[4096];if(snprintf(dir,sizeof dir,"%s/",p)<(int)sizeof dir&&folder_exists(dir))return p;
 #ifdef GAME_ARK
@@ -577,7 +577,8 @@ static int pak_filter(void *ctx,const char *name,int is_dir,int64_t size) {
 }
 #endif
 unsigned runtime_romfs_list(const char *path,int (*emit)(void *,const char *,int,int64_t),void *ctx) {
- if(!emit)return INVALID;const char *rel=rom_directory(path);if(!rel)return NOT_FOUND;
+ if(!emit)return INVALID;const char *d=rom_directory(path);if(!d)return NOT_FOUND;
+ char rel[FS_PATH_SIZE];strcpy(rel,d);   /* the listing outlives rom_path's text */
  size_t prefix=strlen(rel);uint64_t n=file_count;if(n>4096)n=4096;
  char (*seen)[768]=calloc(n?n:1,768);unsigned nseen=0;if(!seen)return INVALID;
  for(uint64_t i=0;i<file_count;i++){

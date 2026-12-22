@@ -19,11 +19,11 @@ relative-path validator then rejected the remaining leading slash, returning
 file-not-found even though the resource was present. Prefetched audio could
 play while the remaining stream buffers contained zeros.
 
-The fix in `games/totk/runtime/romfs_path.h` skips repeated separators immediately
-after the mount prefix before validating the relative resource path. Mount
-names still have to match. Empty resources, `.` and `..` components,
-backslashes, and empty interior components remain rejected. Resource bytes,
-shader code and save formats are unchanged.
+Paths are now read as the console's own file library reads them, in every game and
+for save data as well (`shared/runtime/fs_path.h`): repeated separators count once,
+`\` is `/`, `.` is dropped and `..` climbs a folder, never above the mount. Mount
+names still have to match. Resource bytes, shader code and save formats are
+unchanged.
 
 ## Rebuild and verify
 
