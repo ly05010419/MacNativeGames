@@ -126,7 +126,7 @@ enum ErrorReports {
     private static var running: Job?
     static func send() {
         guard running == nil, BuildErrors.on || CrashReports.on else { return }
-        running = try? Job(["reports"], onLine: { _ in }, ended: { _ in running = nil })
+        running = try? Job(Ask.reports().arguments, onLine: { _ in }, ended: { _ in running = nil })
     }
 }
 

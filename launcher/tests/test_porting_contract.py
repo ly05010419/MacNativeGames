@@ -131,11 +131,11 @@ class StoragePage(unittest.TestCase):
     def test_the_page_s_button_is_the_safe_clean(self):
         page = (SWIFT / 'StorageTab.swift').read_text()
         self.assertIn('static let safeClean = T.s("Free space safely", "安全清理空间")', page)
-        self.assertIn('"storage", "safe_clean"', page)
+        self.assertIn('Ask.safeClean(app)', page)
         self.assertIn('if f.prunable == true', page)
         clean = page[page.index('private func safeClean()'):]
-        self.assertLess(clean.index('await load()'), clean.index('await measure("work")'))   # the size now, after it
-        self.assertNotIn('"storage", "clean"', page)                          # emptying it is the command line's only
+        self.assertLess(clean.index('await load()'), clean.index('await measure(StorageState.workFolder)'))   # the size now, after it
+        self.assertNotIn('"storage", "clean"', (SWIFT / 'Questions.swift').read_text())   # emptying it: the command line's
         self.assertNotIn('confirmationDialog', page)
 
 
@@ -147,15 +147,21 @@ class MemorySaver(unittest.TestCase):
         strings = (SWIFT / 'Strings.swift').read_text()
         self.assertIn('static let memorySaver = s("Memory saver mode", "开启省内存模式")', strings)
         self.assertIn('Toggle(T.memorySaver, isOn: Binding(get: { saver.on }, set: { setSaver($0) }))', home)
-        self.assertIn('"storage", "set_memory_saver", app: app.app, args: ["on": on]', home)
-        self.assertIn('"storage", "memory_saver", app: app)', home)   # read ahead by app (GameCardState.preload)
+        self.assertIn('Ask.setMemorySaver(app.app, on)', home)
+        self.assertIn('Ask.memorySaver(app)', home)   # read ahead by app (GameCardState.preload)
         self.assertIn('.task(id: app.app) { await loadSaver() }', home)
         self.assertIn('static let diagnostics = s("Diagnostic mode", "诊断模式")', strings)
         self.assertIn('Toggle(T.diagnostics, isOn: Binding(get: { diagnostics.on }, set: { setDiagnostics($0) }))', home)
-        self.assertIn('"storage", "set_diagnostics", app: app.app, args: ["on": on]', home)
+        self.assertIn('Ask.setDiagnostics(app.app, on)', home)
         # under the start button, not inside a page (it shows whether or not a page is open)
         body = home[home.index('Button(action: start)'):]
         self.assertLess(body.index('Toggle(T.memorySaver'), body.index('One button named after the update'))
+
+
+class NewerCode(unittest.TestCase):
+    def test_the_window_says_which_games_it_has(self):
+        """The code may be newer: a game without a case here asks for a newer Launcher (classify.needs_newer_launcher)."""
+        self.assertIn('env["MNG_LAUNCHER_GAMES"] = GameCatalog.all.joined(separator: ",")', (SWIFT / 'Jobs.swift').read_text())
 
 
 class QuickStart(unittest.TestCase):

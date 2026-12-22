@@ -172,8 +172,9 @@ final class Model: ObservableObject {
     func loadInstalled() async {
         do {
             // the installed games are found by bundle ID (tools/builder_jobs/installed.py); the chosen app folder is looked in too
-            let data = try await Job.collect(["apps"] + (outputDir.isEmpty ? [] : ["--apps-dir", outputDir]))
-            installed = try JSONDecoder().decode(InstalledReport.self, from: data).apps
+            let question = Ask.apps(in: outputDir)
+            let data = try await Job.collect(question.arguments)
+            installed = try question.read(data).apps
             installedError = nil
             try? FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true)
             try? data.write(to: Self.rememberedInstalled, options: .atomic)
@@ -306,8 +307,7 @@ final class Model: ObservableObject {
     func classify() async {
         guard !paths.isEmpty else { report = nil; return }
         do {
-            let data = try await Job.collect(["classify"] + paths + (keysPath.map { [$0] } ?? []) + (openFonts ? ["--open-fonts"] : []))
-            report = try JSONDecoder().decode(ClassifyReport.self, from: data)
+            report = try await Ask.files(paths, keys: keysPath, openFonts: openFonts).answer()
             classifyError = nil
         } catch {
             classifyError = error.localizedDescription
@@ -316,8 +316,7 @@ final class Model: ObservableObject {
 
     func runChecks() async {
         do {
-            let data = try await Job.collect(["checks", "--work", workRoot])
-            checks = try JSONDecoder().decode(ChecksReport.self, from: data).checks
+            checks = try await Ask.checks(work: workRoot).answer().checks
         } catch {
             checks = [ChecksReport.Check(id: "job", ok: false, text: error.localizedDescription, fix: nil, action: nil)]
         }
@@ -416,7 +415,7 @@ final class Model: ObservableObject {
         kind = request.shaders == true ? "shaders" : request.install != nil ? "mod-install"
             : request.update.map { path in installed.first { $0.app == path }?.kind ?? "express" } ?? "full"
         do {
-            job = try Job(["build", file.path], onLine: { [weak self] in self?.handle($0) },
+            job = try Job(Ask.build(file.path).arguments, onLine: { [weak self] in self?.handle($0) },
                           ended: { [weak self] code in self?.ended(code) })
         } catch {
             lines = [error.localizedDescription]; phase = .failed
@@ -434,12 +433,11 @@ final class Model: ObservableObject {
         guard job == nil, externalSource == nil, phase != .building, phase != .cancelling else { return }
         let jobs = Paths.support.appendingPathComponent("jobs")
         guard let data = try? Data(contentsOf: jobs.appendingPathComponent("current.json")),
-              let r = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let pid = r["pid"] as? Int, kill(pid_t(pid), 0) == 0,
-              (r["source"] as? String) != Job.source else { return }
-        externalPid = pid_t(pid); externalSource = r["source"] as? String ?? "?"; startedHere = false
-        eventsPath = r["events"] as? String; offset = 0; pending = Data()
-        updating = r["app"] as? String ?? externalSource
+              let r = try? JSONDecoder().decode(RunningJob.self, from: data), kill(pid_t(r.pid), 0) == 0,
+              r.source != Job.source else { return }
+        externalPid = pid_t(r.pid); externalSource = r.source ?? "?"; startedHere = false
+        eventsPath = r.events; offset = 0; pending = Data()
+        updating = r.app ?? externalSource
         phase = .building; stage = ""; stageText = ""; step = ""; fraction = 0; left = nil; elapsed = 0; lines = []
         stageNumber = nil; stepIndex = 0; stepsLast = nil; stepCount = nil; stepLeft = nil
         failure = nil; note = ""; codeStep = nil; codeSeconds = 0

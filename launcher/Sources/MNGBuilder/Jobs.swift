@@ -57,6 +57,7 @@ enum Paths {
         // error_reports.py): a release by its version, a development build by its commit (its version is a placeholder,
         // "1.0": 2026-12-13 two crash reports from the test Launcher said only that)
         env["MNG_LAUNCHER_VERSION"] = LauncherVersion.reported(Bundle.main.infoDictionary ?? [:], release: Self.isRelease)
+        env["MNG_LAUNCHER_GAMES"] = GameCatalog.all.joined(separator: ",")   // the code may be newer, and know more
         process.environment = env
     }
 }
@@ -127,6 +128,11 @@ final class Job {
             }
         }
     }
+}
+
+extension Question {
+    /// Asks the code and reads what it says (one job; a refusal of a page throws its words).
+    func answer() async throws -> Answer { try read(try await Job.collect(arguments)) }
 }
 
 enum JobError: LocalizedError {

@@ -124,6 +124,19 @@ class Classify(unittest.TestCase):
         p = classify.plan(classify.classify([u, self.keys()]))
         self.assertIn('an update alone', p.blocks[0])
 
+    def test_a_game_the_window_has_no_case_for_asks_for_a_newer_launcher(self):
+        """Newer code may build a game that came after the Launcher running it (user 2026-12-22), where its App would have
+        no case to start it from. Not the command line, which has no cases, nor a game no Launcher lists (Cyberpunk 2077)."""
+        items = {'botw': classify.classify([sp.nsp(self.dir / 'b.nsp', [('01007EF00011E000', 'base', 0)]), self.keys()]),
+                 'cp77': [classify.Item('/c.nup', 'nup', game='cp77', title=classify.repo.CP77_TITLE)]}
+        def asks(game, cases):
+            with mock.patch.dict(os.environ, {'MNG_LANG': 'en', **({'MNG_LAUNCHER_GAMES': cases} if cases else {})}):
+                p = classify.plan(items[game])
+            self.assertEqual(p.game, game)
+            return 'needs a newer MNG Launcher' in ' '.join(p.blocks[:1])
+        self.assertTrue(asks('botw', 'oot,totk'))
+        self.assertEqual([asks('botw', 'oot,totk,botw'), asks('botw', None), asks('cp77', 'oot,totk')], [False] * 3)
+
     def test_a_game_built_from_its_base_only_refuses_an_update_before_the_build(self):
         """TMNT builds its 1.0.0 base game only and its build takes no --update: an update dropped beside it is refused
         with the reason, never handed to the build (the site's report 113 of 2026-12-14: a 1.0.9 update, v589824, stopped
