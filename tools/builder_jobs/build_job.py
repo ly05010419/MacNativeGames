@@ -16,7 +16,7 @@ import threading
 import time
 
 from tools.builder import progress as parse
-from tools.builder_jobs import history, repo, shared
+from tools.builder_jobs import history, old_sources, repo, shared
 from tools.builder_jobs.events import Emitter
 from tools.builder_jobs.text import t
 
@@ -368,6 +368,7 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
     LOGS.mkdir(parents=True, exist_ok=True)
     keep = LOGS / f'builder-app-{game}-{time.strftime("%Y%m%d-%H%M%S")}.log'
     real_build = script is None   # tests pass a script of their own: nothing of theirs goes into the Launcher's list
+    contributions = old_sources.contributions(out)   # where the app that is replaced keeps them
     script = script or chosen
     # steps_last: how many steps the same kind of build took on this Mac last time (the window says "N steps last time")
     if kind == 'full' and (request.get('plan') or {}).get('open_fonts'):
@@ -467,6 +468,8 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
         if real_build:   # the app goes into the Launcher's own list (installed.py known-apps.json)
             from tools.builder_jobs.installed import remember
             remember([str(out)])
+            old_sources.bring(contributions, old_sources.contributions(out))
+            old_sources.start()
         emit('progress', fraction=1.0, left=0, elapsed=round(end - start), measured=True)
         emit('done', ok=True, app=str(out), elapsed=round(end - start), note=mods_note(game, out, True, ''))
         return 0

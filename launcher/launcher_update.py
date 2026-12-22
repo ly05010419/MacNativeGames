@@ -248,12 +248,9 @@ def work_folder(support, app):
 
 # --- the steps ---------------------------------------------------------------------------------------------------------------
 def download(url, target, size):
-    """The archive through the system curl (launcher_releases.CURL: python.org's Python has no CA certificates), with the
-    bytes so far every quarter of a second."""
-    local = is_local(url)
-    cmd = [su.CURL, '-fsSL', '--proto', '=https,http' if local else '=https', '--proto-redir', '=https,http' if local else '=https',
-           '-A', su.USER_AGENT, '--max-filesize', str(MAX_ZIP), '--speed-limit', '1024', '--speed-time', '60',
-           '--max-time', '3600', '-o', str(target), url]
+    """The archive through the system curl (launcher_releases.command), with the bytes so far every quarter of a second."""
+    cmd = [*su.command(url), '--max-filesize', str(MAX_ZIP), '--speed-limit', '1024', '--speed-time', '60', '--max-time', '3600',
+           '-o', str(target), url]
     with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as p:
         while p.poll() is None:
             time.sleep(0.25)

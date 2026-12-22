@@ -458,7 +458,8 @@ class Window(unittest.TestCase):
         row = self.home[self.home.index('Text(T.windowName).font(.largeTitle'):self.home.index('LauncherUpdateFailure()')]
         self.assertNotIn('updateLauncher', row)
         app = (SWIFT / 'App.swift').read_text()
-        self.assertIn('HStack(spacing: 0) { LauncherUpdateProgress(); WhatsNewButton() }', app)   # left of 新功能
+        # left of 新功能; code got outside a build further left (CodeUpdate.swift)
+        self.assertIn('HStack(spacing: 0) { CodeUpdateProgress(); LauncherUpdateProgress(); WhatsNewButton() }', app)
         progress = self.update[self.update.index('struct LauncherUpdateProgress'):]
         self.assertIn('if model.launcherUpdateRunning {', progress)                  # nothing when no update runs
         self.assertIn('ProgressView(value: part)', progress)
@@ -480,7 +481,7 @@ class Window(unittest.TestCase):
         self.assertIn('version.compare(own, options: .numeric) == .orderedDescending', model)
 
     def test_a_build_keeps_the_launcher_where_it_is(self):
-        self.assertIn('var launcherUpdateBlocked: Bool { jobRunning }', self.update)
+        self.assertIn('var launcherUpdateBlocked: Bool { jobRunning || codeJob != nil }', self.update)
         self.assertIn('guard !launcherUpdateRunning, !launcherUpdateBlocked else { return }', self.update)
         self.assertIn('.disabled(model.launcherUpdateBlocked || model.launcherUpdateRunning)', self.whats)
 
@@ -503,10 +504,10 @@ class Window(unittest.TestCase):
 
     def test_a_release_carries_the_script_in_the_signed_app(self):
         make = (MAC / 'make_app.py').read_text()
-        # the code that unpacks the carried source in a release; the updater and the release list in every Launcher (2026-11-20:
-        # the porting checkout a development Launcher runs no longer holds it)
-        self.assertIn("shutil.copy2(HERE / 'bundled_job.py', stage / 'Contents/Resources/bundled_job.py')", make)
-        self.assertIn("for name in ('launcher_update.py', 'launcher_releases.py'):", make)
+        # the code that unpacks the carried source and takes newer code in a release; the updater and the release list in every
+        # Launcher (2026-11-20: the porting checkout a development Launcher runs no longer holds it)
+        for programs in ('JOB_PROGRAMS', 'UPDATE_PROGRAMS'):
+            self.assertRegex(make, rf"for name in {programs}:\n +shutil\.copy2\(HERE / name, stage / 'Contents/Resources' / name\)")
         # the porting source asks none of the Launcher's files; the Launcher's own commit asks them (check_launcher)
         required = make[make.index('required = {'):make.index('missing = required - names')]
         self.assertNotIn('launcher_update.py', required)
@@ -526,7 +527,9 @@ class Window(unittest.TestCase):
                                 'games/totk/third_party/d2r_gfx/gfx/nvn/totk_seed_image.h',
                                 'games/oot/ios/tools/seed_image.py', 'games/totk/ios/tools/seed_image.py'))
             make_app.check_release_source(porting)                     # MacNativeGames without any Launcher file
-            committed(launcher, ('launcher/bundled_job.py', 'launcher/launcher_releases.py'))
+            programs = {*make_app.JOB_PROGRAMS, *make_app.UPDATE_PROGRAMS}
+            self.assertLessEqual({'bundled_job.py', 'launcher_update.py', 'launcher_releases.py'}, programs)
+            committed(launcher, [f'launcher/{name}' for name in programs - {'launcher_update.py'}])
             with self.assertRaisesRegex(ValueError, 'launcher_update.py'):
                 make_app.check_launcher(launcher)                      # a Launcher without its updater committed
 

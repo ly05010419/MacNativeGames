@@ -82,7 +82,8 @@ class Distribution(unittest.TestCase):
         program = b'import json, os, sys; print(json.dumps(dict(cwd=os.getcwd(), repo=os.environ["MNG_REPO"], args=sys.argv[1:])))'
         self.archive({'build_app.py': b'# source', 'tools/builder_jobs/__main__.py': program})
         script = self.resources / 'bundled_job.py'
-        shutil.copy2(MAC / 'bundled_job.py', script)
+        for name in (*builder.JOB_PROGRAMS, *builder.UPDATE_PROGRAMS):
+            shutil.copy2(MAC / name, self.resources / name)
         env = dict(os.environ, HOME=str(self.root / 'new user'), PYTHONDONTWRITEBYTECODE='1')
         env.pop('PYTHONPATH', None)
         processes = [subprocess.Popen([sys.executable, str(script), 'checks'], cwd=self.root,

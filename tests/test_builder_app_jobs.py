@@ -20,7 +20,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from tools.builder_jobs import build_job, checks, classify, history, installed, repo  # noqa: E402
+from tools.builder_jobs import build_job, checks, classify, history, installed, old_sources, repo  # noqa: E402
 from tools.builder_jobs.events import Emitter  # noqa: E402
 sys.path.insert(0, str(ROOT / 'tests'))
 import switch_packages as sp  # noqa: E402
@@ -501,11 +501,13 @@ class Run(unittest.TestCase):
         self.logs.stop()
         self.tmp.cleanup()
 
+    script_of_its_own = True   # else the job is a real one, its command patched by the test
+
     def events(self, mode='ok'):
         (self.dir / 'work/dkb').mkdir(parents=True, exist_ok=True)
         (self.dir / 'work/dkb/mode').write_text(mode)
         out = io.StringIO()
-        code = build_job.run(self.request, Emitter(out), self.dir / 'history', script=self.script)
+        code = build_job.run(self.request, Emitter(out), self.dir / 'history', script=self.script if self.script_of_its_own else None)
         return code, [json.loads(line) for line in out.getvalue().splitlines()]
 
     def test_a_build_reports_stages_steps_progress_and_records_its_times(self):
@@ -524,6 +526,25 @@ class Run(unittest.TestCase):
         _, again = self.events()   # the second build's bar comes from the first one's times
         self.assertTrue(again[0]['measured'])
         self.assertTrue(any(e['event'] == 'progress' and e['left'] is not None for e in again))
+
+    def test_a_build_that_worked_takes_the_contributions_along_and_tidies_the_codes(self):
+        """What only a real build does (run without a script of the test's own): the app goes into the list, its
+        contribution file comes out of the replaced app's code, and the codes nothing needs go (old_sources.py)."""
+        old, new, out = self.dir / 'code/shader-list-contribution', self.dir / 'stays', self.dir / 'Zelda.app'
+        old.mkdir(parents=True)
+        (old / '.shader-list-contribution.txt.upload').write_text('off\n')
+        for mode, asked in (('fail', 0), ('ok', 1)):
+            with self.subTest(mode), mock.patch.object(installed, 'remember') as remember, mock.patch.object(old_sources, 'start') as start, \
+                    mock.patch.object(old_sources, 'contributions', side_effect=[old, new]), \
+                    mock.patch('tools.builder_jobs.build_errors.report', return_value=None), \
+                    mock.patch.multiple(build_job, check_folders=mock.DEFAULT, check_memory=mock.DEFAULT, command=lambda request, python: (
+                        self.script, ['--work', str(self.dir / 'work/dkb'), '-o', str(out)], self.dir / 'work/dkb', out, 'shaders', 'totk')):
+                self.script_of_its_own = False
+                code, events = self.events(mode)
+                self.assertEqual((code == 0, events[-1]['ok']), (mode == 'ok', mode == 'ok'))
+                self.assertEqual((remember.call_count, start.call_count), (asked, asked))
+                self.assertEqual((new / '.shader-list-contribution.txt.upload').is_file(), mode == 'ok')
+        remember.assert_called_with([str(out)])
 
     def test_a_failure_names_the_error_and_the_step_log(self):
         code, events = self.events('fail')

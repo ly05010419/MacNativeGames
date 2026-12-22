@@ -20,10 +20,11 @@ struct BuilderApp: App {
             ContentView()
                 .frame(minWidth: 640, minHeight: 620)
                 // where the version label was: the 新功能 / 这次更新 button (WhatsNew.swift), the Launcher's own update in
-                // progress left of it (LauncherUpdate.swift)
+                // progress left of it (LauncherUpdate.swift), and new code got outside a build (CodeUpdate.swift)
                 .overlay(alignment: .bottomTrailing) {
-                    HStack(spacing: 0) { LauncherUpdateProgress(); WhatsNewButton() }
+                    HStack(spacing: 0) { CodeUpdateProgress(); LauncherUpdateProgress(); WhatsNewButton() }
                 }
+                .onDrop(of: [.fileURL], delegate: CodeFileDrop { model.getCode($0) })   // a code update (CodeUpdate.swift)
                 .environmentObject(model)
         }
         // the size it opens at the first time (user 2026-12-04, a screenshot of the window as they had it: "launcher 默认大小

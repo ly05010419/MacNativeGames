@@ -68,6 +68,32 @@ enum T {
     static let updateNotReplaced = s("The last update could not put the new MNG Launcher in place; this is still the old one. Try again, or download it.",
                                      "上次更新没能把新版 MNG Launcher 放到位，现在还是原来的版本。可以再试一次，或者手动下载。")
     static let updateManual = s("Download it", "手动下载")
+    // New code without a new MNG Launcher (CodeUpdate.swift; user 2026-12-22: "用户极速更新就能下载代码用")
+    static func codeStep(_ step: CodeNews.Step?) -> String {
+        func mb(_ bytes: Int) -> String { String(format: "%.1f", Double(bytes) / 1_000_000) }
+        switch step?.state {
+        case "downloading":
+            let (done, total) = (mb(step?.done ?? 0), mb(step?.total ?? 0))
+            return zh ? "正在下载最新代码：\(done) / \(total) MB" : "Downloading the newest code: \(done) of \(total) MB"
+        case "waiting": return s("Waiting for the newest code, which another job is getting…", "另一个任务正在取最新代码，等它取完…")
+        case "installing": return s("Putting the newest code in place…", "正在装最新代码…")
+        default: return s("Looking for the newest code…", "正在查找最新代码…")
+        }
+    }
+    static let codeTaken = s("The newest code is here: updates and builds use it from now on.", "最新代码装好了：以后更新和打包都用它。")
+    static let codeNotNewer = s("This Mac already has this code or newer.", "这台 Mac 上的代码已经是它或更新的，不用再装。")
+    static let codeFailed = s("The newest code could not be put in place.", "没能装上最新代码。")
+    static let codeOfCheckout = s("This Launcher was built from a checkout and runs its code: update the checkout instead.",
+                                  "这个 Launcher 是从源码目录编出的，用的是那里的代码：请更新源码目录。")
+    static let codeWhileUpdating = s("MNG Launcher is updating itself: drop the file again once it has.", "MNG Launcher 正在更新自己：更新完再把文件拖进来。")
+    static func codeUpdateOf(_ day: Date?) -> String {
+        guard let day else { return s("Update", "更新") }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: zh ? "zh_CN" : "en_US")
+        format.setLocalizedDateFormatFromTemplate("MMMd")
+        return zh ? "\(format.string(from: day))的更新" : "Update of \(format.string(from: day))"
+    }
+    static let codeHow = s("Updating or building a game downloads and uses them.", "更新或打包游戏时，会自动下载并用上这些更新。")
     static let thisMac = s("This Mac", "这台 Mac")
     static let fix = s("Fix", "修复")
     static let recheck = s("Check Again", "重新检查")

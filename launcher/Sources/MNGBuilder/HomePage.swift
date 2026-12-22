@@ -635,11 +635,12 @@ struct GameActions: View {
                 if !saverNote.isEmpty { Text(saverNote).font(.caption2).foregroundStyle(.secondary) }
                 // One button named after the update this app can have (user 2026-11-12): express, fast, or a full build
                 // from its game files (the build page, this game chosen).
-                let busy = model.phase == .building || model.phase == .cancelling
+                let busy = model.busy
                 switch app.kind {
                 case "express", "fast":
                     // blue only when it brings something new (user 2026-12-08: "极速更新 这个按钮 总是蓝色，要求 只有需要更新的时候
-                    // 显示蓝色 比如 laungcher 更新了"): an App built from this Launcher's source has a plain button, still usable
+                    // 显示蓝色 比如 laungcher 更新了"): an App the newest code would make the same has a plain button, still
+                    // usable; the update gets that code first (CodeUpdate.swift)
                     let update = Button { model.update(app) } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
                     if app.current == true {
                         update.buttonStyle(.bordered).disabled(busy)
@@ -669,7 +670,7 @@ struct GameActions: View {
                         if Model.quickGames.contains(app.game ?? "") {   // 快速启动, after the game's pages (user 2026-11-15)
                             Button { model.quickStart(app) } label: { Text(T.quickStart).frame(maxWidth: .infinity) }
                                 .buttonStyle(.bordered).help(T.quickStartHelp)
-                                .disabled(model.phase == .building || model.phase == .cancelling)
+                                .disabled(model.busy)
                         }
                     }
                 }
