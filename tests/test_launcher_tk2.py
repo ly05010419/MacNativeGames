@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 import build_app  # noqa: E402
 import update_runtime  # noqa: E402
 from nup_packages import TOTK, TOTK2, fmt, make_nup  # noqa: E402
-from tools import launcher_source, nup_title, prebuilt  # noqa: E402
+from tools import launcher_source, mac_memory, nup_title, prebuilt  # noqa: E402
 from tools.builder import game_state, games, gui_controls_table, keyboard_layout, saves, start_options, storage  # noqa: E402
 from tools.builder_jobs import build_job, classify, installed, repo, tab_controls, tab_settings, tabs  # noqa: E402
 
@@ -107,8 +107,9 @@ class Nup(unittest.TestCase):
         path = make_nup(self.dir / 'any name.nup', (TOTK2 + 1, fmt.KIND_BASE, nup_title.TOTK2_VERSION))
         items = classify.classify([path])
         self.assertEqual((items[0].role, items[0].game), ('nup', 'tk2'))
-        with mock.patch.object(classify, 'no_developer_tools', return_value=True):
-            plan = classify.plan(items)
+        with mock.patch.object(classify, 'no_developer_tools', return_value=True), \
+             mock.patch.object(mac_memory, 'buffer_limit', return_value=mac_memory.LARGEST_POOL['tk2']):
+            plan = classify.plan(items)   # on a Mac that can hold the game: GitHub's test Macs have 7 GB, and are told so
         self.assertEqual((plan.game, plan.base, plan.app_name), ('tk2', str(path), 'Tears of the Kingdom NS2'))
         self.assertFalse(plan.needs_keys)
         self.assertEqual((plan.blocks, plan.tool_needs), ([], []))
