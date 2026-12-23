@@ -61,18 +61,18 @@ class RomfsPaths(unittest.TestCase):
             self.assertIn('18 RomFS heap cases, 0 failed', result.stdout)
 
     def test_romfs_c_loads_the_mods_heap_tables_in_place_of_the_apps(self):
+        """Every choice, in the game's own romfs.c: tests/test_texture_pack_with_mods.py TheGame."""
         source = (ROOT / 'games/totk/runtime/romfs.c').read_text()
         self.assertIn('#include "romfs_heap.h"', source)
-        init = source[source.index('static void overlay_init(void) {'):]
-        init = init[:init.index('\n}\n')]
-        # the mods' table of this size, checked against the app's overlay it replaces, is loaded instead of it
-        self.assertIn('int why=romfs_heap_mode(mine,d);', init)
-        self.assertLess(init.index('int why=romfs_heap_mode(mine,d);'), init.index('overlay_load(mine,1,0);'))
-        self.assertIn('else overlay_load(d,1,0);', init)
-        self.assertIn('snprintf(d,sizeof d,"%s/heap-default",heap)', init)          # no output overlay: the mods' table
-        self.assertIn('runtime_fail("the texture pack and the mods both change the heap table', init)
+        own, init = (source[source.index(f'static void {name}('):].split('\n}\n', 1)[0]
+                     for name in ('overlay_mods_heap', 'overlay_init'))
+        # the mods' table of this size, checked against the one it replaces, is loaded instead of it
+        self.assertLess(own.index('romfs_heap_mode(mine,app)'), own.index('overlay_load(mine,1,0);'))
+        self.assertIn(' if(heapmods)overlay_mods_heap(mods,heap,mode,*d?d:NULL);\n else if(*d)overlay_load(d,1,0);\n', init)
+        # with a texture pack, the tables the two were merged into
+        self.assertIn('if(texture&&heapmods)need(snprintf(heap,sizeof heap,"%s/.texture-pack/heap",mods)', init)
         # the mods themselves still load last
-        self.assertLess(init.index('heap-default",heap)'), init.index('overlay_load(mods,0,1);'))
+        self.assertLess(init.index('overlay_mods_heap('), init.index('overlay_load(mods,0,1);'))
 
     def test_romfs_c_keeps_its_names_in_the_table(self):
         source = (ROOT / 'games/totk/runtime/romfs.c').read_text()

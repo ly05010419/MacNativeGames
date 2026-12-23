@@ -7,7 +7,12 @@ on the screen asks for, wrote the same table. scripts/make_mod_manifest.py now m
 size, as the Mods page merges the tables of several mods, #2510) into <mods>/.texture-pack, and runtime/romfs.c reads that
 one while both are on. A texture both replace is the mod's.
 
+The heap table (System/HeapSize) is another one the game reads one of, and the pack always brings its own: mods that need
+heap sizes too (test_mod_heap_tables.py: a table of their own, or more fonts) ended the start until 2026-12-23. The two's
+are merged into <mods>/.texture-pack/heap.
+
 Synthetic tables, textures and RomFS; the game's side is the game's own romfs.c, built here."""
+import hashlib
 import os
 from pathlib import Path
 import plistlib
@@ -27,8 +32,9 @@ import mod_folder                                  # noqa: E402
 import test_file_handles as handles                # noqa: E402
 import test_start_notice                           # noqa: E402
 from install_texture_pack import prepare           # noqa: E402
-from make_mod_manifest import HEAPDEF              # noqa: E402
-from test_mod_manifest import fake_romfs, run      # noqa: E402
+from make_mod_manifest import HEAPDEF, heap_sizes  # noqa: E402
+from test_mod_heap_tables import DICTIONARY, fonts   # noqa: E402
+from test_mod_manifest import fake_romfs, run, sarc   # noqa: E402
 from test_texture_pack_install import heap         # noqa: E402
 from tools.builder import mod_tools, restbl_merge  # noqa: E402
 from tools.builder_jobs import tab_mods, tabs      # noqa: E402
@@ -38,6 +44,13 @@ A, B, C = 'TexToGo/A.txtg', 'TexToGo/B.txtg', 'Pack/C.pack.zs'
 NEW = 'Pack/New.pack'                              # a file a mod adds, by the name its record has
 MANY = [f'TexToGo/Many_{i:02}.txtg' for i in range(40)]
 STOCK = {A: 1000, B: 2000, 'Pack/C.pack': 3000, **{name: 1000 for name in MANY}}
+FONT = 'Font/Font.Nin_NX_NVN.bfarc.zs'
+HEAPS = dict(TextureHeap=100, Graphics=200, DynamicTextureAllocatorMem=110, RSDB=300, UI=45688)
+OUTPUT, GROWTH = '2560x1440', 50                   # an output size that needs bigger heaps, and by how much
+
+
+def on_canvas(sizes):
+    return {name: size + GROWTH * (name in ('Graphics', 'DynamicTextureAllocatorMem')) for name, size in sizes.items()}
 
 
 def table(sizes):
@@ -64,7 +77,8 @@ class Case(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.app = self.root / 'Tears of the Kingdom.app'
         self.romfs = fake_romfs(self.app / 'Contents/Resources/totk/extracted/v143/romfs',
-                                {HEAPDEF: zstd.compress(heap(dict(TextureHeap=100, Graphics=200, DynamicTextureAllocatorMem=110))),
+                                {HEAPDEF: zstd.compress(heap(HEAPS)), FONT: fonts(4),
+                                 'Pack/ZsDic.pack.zs': zstd.compress(sarc({'zs.zsdic': DICTIONARY.dict_content})),
                                  TABLE: table(STOCK), A: b'a' * 10, B: b'b' * 10, C: b'original c',
                                  **{name: b'm' * 10 for name in MANY}})
         (self.app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.macnativegames.totk'}))
@@ -75,11 +89,21 @@ class Case(unittest.TestCase):
         self.mods = mod_folder.mods_folder('v143')
         self.data = self.mods.parents[1]
         self.mods.mkdir(parents=True)
+        self.overlays = self.romfs.parent / 'romfs-patches-out'
+        self.build_overlay()
 
-    def install_pack(self, name='installed', longer=500, textures=(A, B)):
-        """The texture pack, installed as the guide says: `textures`, each `longer` bytes longer than the game's."""
+    def build_overlay(self, sizes=HEAPS):
+        """The app's own heap table for OUTPUT, as a build makes it."""
+        raw, original = zstd.compress(heap(on_canvas(sizes))), zstd.compress(heap(HEAPS))
+        put(self.overlays / OUTPUT, HEAPDEF, raw)
+        (self.overlays / OUTPUT / 'manifest.tsv').write_text(
+            '\t'.join((HEAPDEF, str(len(raw)), *(hashlib.sha256(b).hexdigest() for b in (raw, original)))) + '\n')
+
+    def install_pack(self, name='installed', longer=500, textures=(A, B), room=1000):
+        """The texture pack, installed as the guide says: `textures`, each `longer` bytes longer than the game's, and a heap of
+        `room` KiB for them."""
         source = self.root / f'{name}-source'
-        put(source, HEAPDEF, zstd.compress(heap(dict(TextureHeap=1000, Graphics=200, DynamicTextureAllocatorMem=110))))
+        put(source, HEAPDEF, zstd.compress(heap(dict(TextureHeap=room, Graphics=200, DynamicTextureAllocatorMem=110))))
         for texture in textures:
             put(source, texture, b'P' * (10 + longer))
         prepare(source, self.app, 'v143', self.root / name)
@@ -93,6 +117,14 @@ class Case(unittest.TestCase):
         put(folder, B, b'the mod\'s b')
         put(folder, NEW + '.zs', b'new')
         put(folder, TABLE, table({**STOCK, 'Pack/C.pack': 9000, NEW: 77}))
+
+    def add_heap_mod(self):
+        """A mod that needs heap sizes of its own: a bigger heap, and fonts that need a bigger "UI" heap."""
+        put(self.mods, HEAPDEF, zstd.compress(heap({**HEAPS, 'RSDB': 900})))
+        put(self.mods, FONT, fonts(12))
+
+    def heaps(self, folder):
+        return heap_sizes(zstd.decompress((folder / HEAPDEF).read_bytes()))
 
     def apply(self, *extra):
         result = run(self.mods, '--app', self.app, '--version', 'v143', *extra)
@@ -118,6 +150,36 @@ class Together(Case):
         self.apply()
         self.assertEqual(((self.mods / 'manifest.tsv').read_text(), len(self.merged())), (manifest, 3),
                          'the merged table is never taken for one of the mods\' files')
+
+    def test_one_heap_table_with_the_sizes_of_both(self):
+        pack = self.install_pack()
+        self.add_heap_mod()
+        self.assertIn(f'{HEAPDEF}: this one and the texture pack\'s', self.apply())
+        both = {**HEAPS, 'TextureHeap': 1000, 'RSDB': 900, 'UI': 45688 + 1024}
+        held = self.mods / '.texture-pack/heap'
+        for folder, sizes in (('heap-default', both), (f'romfs-patches-out/{OUTPUT}', on_canvas(both))):
+            self.assertEqual(self.heaps(held / folder), sizes)
+            self.assertEqual((held / folder / 'app-manifest.tsv').read_bytes(), (pack / folder / 'manifest.tsv').read_bytes())
+            self.assertEqual(self.heaps(self.mods / '.heap' / folder)['TextureHeap'], 100, 'the game without the pack reads .heap')
+        self.assertEqual(len(self.merged()), 6, 'no size table: these mods bring none')
+        self.add_mod()
+        self.apply()
+        self.assertEqual(len(self.merged()), 9)
+
+    def test_a_pack_whose_heap_table_is_not_the_mods_games(self):
+        self.add_heap_mod()
+        pack = self.install_pack()
+        put(pack / 'heap-default', HEAPDEF, zstd.compress(heap(HEAPS)))
+        result = run(self.mods, '--app', self.app, '--version', 'v143')
+        self.assertIn('install the texture pack again', result.stderr)
+        self.assertFalse((self.mods / 'manifest.tsv').exists())
+        pack = self.install_pack('second')
+        for manifest in pack.rglob('manifest.tsv'):          # made for another version of the game
+            manifest.write_text(''.join(line.rsplit('\t', 1)[0] + '\t' + '0' * 64 + '\n' for line in
+                                        manifest.read_text().splitlines()))
+        self.apply()
+        self.assertEqual(self.merged(), [])
+        self.assertFalse(mod_tools.recheck(ROOT, self.app, 'v143', self.mods))
 
     def test_check_writes_nothing(self):
         self.install_pack()
@@ -196,6 +258,23 @@ class Together(Case):
         (self.data / 'texture-pack-path.txt').unlink()
         self.assertTrue(stale(), 'the pack is gone')
 
+    def test_the_mods_page_says_when_the_heap_tables_need_it(self):
+        def stale():
+            return mod_tools.recheck(ROOT, self.app, 'v143', self.mods)
+        self.add_heap_mod()
+        self.apply()
+        self.assertFalse(stale())
+        for name, room in (('installed', 1000), ('second', 3000)):
+            self.install_pack(name, room=room)
+            self.assertTrue(stale(), name)
+            self.apply()
+            self.assertFalse(stale(), name)
+        shutil.move(self.root / 'second', self.root / 'away')
+        self.assertFalse(stale(), 'nothing changed: only the disk is away')
+        shutil.move(self.root / 'away', self.root / 'second')
+        shutil.rmtree(self.mods / '.texture-pack')
+        self.assertTrue(stale(), 'mods applied before the two could be merged')
+
 
 @unittest.skipUnless(sys.platform == 'darwin' and handles.compiler(), "needs a Mac's compiler and CoreFoundation")
 class TheGame(Case):
@@ -214,10 +293,11 @@ class TheGame(Case):
         if not cls.program:
             raise AssertionError(problem)
 
-    def game(self, pack=True, mods=True, language='en', **env):
+    def game(self, pack=True, mods=True, language='en', output=None):
         """What the game serves each file from, or why its start ended and what the player reads."""
         env = dict(TEST_SETTINGS=str(self.data), TOTK_ROMFS_PATCHES='0', TOTK_ROMFS_MODS=str(self.mods) if mods else '0',
-                   TOTK_SLOT_OWNER='user', TOTK_UI_LANG=language, **({'TOTK_TEXTURE_PACK': '1'} if pack else {}), **env)
+                   TOTK_ROMFS_PATCHES_OUT=str(self.overlays), TOTK_SLOT_OWNER='user', TOTK_UI_LANG=language,
+                   **({'TOTK_TEXTURE_PACK': '1'} if pack else {}), **({'TEST_OUTPUT': output} if output else {}))
         ran = subprocess.run([self.program, self.romfs, TABLE, A, B, C, NEW + '.zs', HEAPDEF], env=env, capture_output=True,
                              text=True, timeout=60)
         self.assertEqual(ran.returncode, 0, ran.stderr[-2000:])
@@ -244,6 +324,45 @@ class TheGame(Case):
         self.apply()
         both = self.game()
         self.assertEqual([both[n] for n in (TABLE, A, B, C)], [f'{pack}/{TABLE}', f'{pack}/{A}', f'{self.mods}/{B}', f'{self.mods}/{C}'])
+
+    def test_the_heap_table_of_every_choice(self):
+        pack = self.install_pack()
+        self.add_heap_mod()
+        self.apply()
+        for output, folder in ((None, 'heap-default'), (OUTPUT, f'romfs-patches-out/{OUTPUT}')):
+            with self.subTest(output=output):
+                read = {(p, m): self.game(pack=p, mods=m, output=output)[HEAPDEF] for p in (False, True) for m in (False, True)}
+                self.assertEqual(read, {
+                    (False, False): f'{self.overlays}/{OUTPUT}/{HEAPDEF}' if output else 'original',
+                    (False, True): f'{self.mods}/.heap/{folder}/{HEAPDEF}',
+                    (True, False): f'{pack}/{folder}/{HEAPDEF}',
+                    (True, True): f'{self.mods}/.texture-pack/heap/{folder}/{HEAPDEF}'})
+        (self.overlays / OUTPUT).rename(self.overlays / f'{OUTPUT}-scene-3840x2160')
+        self.assertEqual(self.game(pack=False, mods=False, output=f'{OUTPUT}-scene-3840x2160')[HEAPDEF],
+                         f'{self.overlays}/{OUTPUT}-scene-3840x2160/{HEAPDEF}')
+        self.assertIn('the mods\' heap table for this output / scene size is missing',
+                      self.game(pack=False, output=f'{OUTPUT}-scene-3840x2160')['ended'])
+
+    def test_heap_tables_of_mods_applied_before(self):
+        """Before another build of the app, before the pack was there, or before another one: the start says what helps."""
+        def ended(output=OUTPUT, **choice):
+            said = self.game(output=output, **choice)
+            self.assertIn('apply the mods again', said.get('ended', 'the game started'))
+            self.assertIn('click Apply mods again', said['notice'])
+            return said['ended']
+        self.add_heap_mod()
+        self.apply()
+        self.build_overlay({**HEAPS, 'Graphics': 250})
+        self.assertIn('another build of this app', ended(pack=False))
+        self.assertNotIn('ended', self.game(pack=False), 'the game\'s own size has no overlay')
+        self.apply()
+        self.assertNotIn('ended', self.game(pack=False, output=OUTPUT))
+        for name, room, why in (('installed', 1000, 'is missing'), ('second', 3000, 'another texture pack')):
+            self.install_pack(name, room=room)
+            for output in (OUTPUT, None):
+                self.assertIn(why, ended(output))
+            self.apply()
+            self.assertNotIn('ended', self.game(output=OUTPUT))
 
     def test_tables_not_merged_yet(self):
         """The mods were applied before the pack was there, or before another one: the start ends, and says what helps."""

@@ -112,12 +112,15 @@ class MainsTools(unittest.TestCase):
     def test_make_mod_manifest(self):
         manifest_tool, _ = mod_tools.tools(REPO)
         for name in ('manifest', 'manifest_text', 'app_overlays', 'build_patches', 'changes_original', 'read_index',
-                     'KEPT', 'APP_VERSIONS', 'MANIFEST_HEADER', 'app_heap_table', 'heap_tables', 'heap_tables_held'):
+                     'KEPT', 'APP_VERSIONS', 'MANIFEST_HEADER', 'app_heap_table', 'heap_tables', 'heap_tables_held',
+                     'installed_pack'):
             self.assertTrue(hasattr(manifest_tool, name), name)
         self.assertEqual(list(inspect.signature(manifest_tool.manifest).parameters),
                          ['mod', 'romfs', 'excludes', 'app_replaced', 'merged', 'heap'])    # heap: #2551
-        self.assertEqual(list(inspect.signature(manifest_tool.heap_tables).parameters),
-                         ['mod', 'app', 'version', 'romfs', 'heap'])
+        for name, parameters in (('font_growth', ['mod', 'romfs', 'found', 'heap', 'version']),      # mod_tools.recheck
+                                 ('heap_tables', ['mod', 'app', 'version', 'romfs', 'found', 'heap', 'fonts']),
+                                 ('pack_tables_stale', ['mod', 'found', 'pack', 'tables', 'heap'])):
+            self.assertEqual(list(inspect.signature(getattr(manifest_tool, name)).parameters), parameters, name)
         source = inspect.getsource(manifest_tool.main)
         self.assertLess(source.index('merged = {}'), source.index('found = manifest('))   # merged before the call
 

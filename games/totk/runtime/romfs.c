@@ -343,19 +343,28 @@ static void overlay_pack_table(const char *mods,size_t table,const char *pack_sh
  overlay_load(d,1,1);
  fprintf(stderr,"[totk] RomFS overlay: one resource size table for the texture pack and the mods (%s)\n",d);
 }
+/* The mods' heap table of one mode (a folder of romfs-patches-out/, or heap-default without an output overlay) takes the
+   place of the one in `app`: the app's own folder or the texture pack's, NULL for the game's table. */
+static void overlay_mods_heap(const char *mods,const char *heap,const char *mode,const char *app) {
+ start_notice_mods(mods);char mine[4300];need(snprintf(mine,sizeof mine,"%s/%s",heap,mode)<(int)sizeof mine,"RomFS overlay path");
+ int why=app?romfs_heap_mode(mine,app):ROMFS_HEAP_OK;   /* made from that one, as it is now */
+ if(why){fprintf(stderr,"[totk] RomFS overlay: the mods in %s need heap sizes of their own, and their table for %s %s; apply the mods again (MNG Launcher's Mods page, or scripts/make_mod_manifest.py <the mods folder> --app <this app>)\n",mods,mode,why==ROMFS_HEAP_MISSING?"is missing":"was made for another build of this app or another texture pack");
+  runtime_fail(why==ROMFS_HEAP_MISSING?"the mods' heap table for this output / scene size is missing (apply the mods again; see the line above)":"the mods' heap table was made for another build of this app or another texture pack (apply the mods again; see the line above)");}
+ fprintf(stderr,"[totk] RomFS overlay: the mods' heap table for %s takes the place of %s's (%s)\n",mode,app?app:"the game",mine);
+ overlay_load(mine,1,0);
+}
 /* TOTK_ROMFS_PATCHES (default extracted/<version>/romfs-patches; 0 = none); with a true-2K output bigger than 1920x1080
    also <TOTK_ROMFS_PATCHES_OUT, default extracted/<version>/romfs-patches-out>/<w>x<h> (the HeapDef sizes,
-   scripts/make_output_res_overlay.py); then the player's mods in TOTK_ROMFS_MODS (0 = none). When the mods change the heap
-   table, their own tables (<mods>/.heap, romfs_heap.h) take the place of the app's: of its output overlay of the player's
-   size, or of the game's table when no output overlay applies (#2551). A texture pack comes first and brings its own heap
-   tables; the notice on the screen is the pack's while the pack is read, the mods' while the mods are. */
+   scripts/make_output_res_overlay.py); then the player's mods in TOTK_ROMFS_MODS (0 = none). When the mods need heap sizes
+   of their own, their tables (<mods>/.heap, romfs_heap.h) take the place of the app's: of its output overlay of the
+   player's size, or of the game's table when no output overlay applies (#2551). A texture pack comes first and brings its
+   own heap tables; with both, the ones the two were merged into (<mods>/.texture-pack/heap) take the place of the pack's.
+   The notice on the screen is the pack's while the pack is read, the mods' while the mods are. */
 static void overlay_init(void) {
  int texture=runtime_texture_pack_active();
  const char *mods=getenv("TOTK_ROMFS_MODS");char heap[4096];int heapmods=romfs_heap_mods(mods,heap,sizeof heap);
- if(texture)start_notice_pack(texture_pack_dir);
- if(texture&&heapmods){fprintf(stderr,"[totk] RomFS overlay: the texture pack %s and the mods in %s both change the heap table; switch one of them off\n",texture_pack_dir,mods);
-  runtime_fail("the texture pack and the mods both change the heap table (see the line above)");}
- if(texture){char m[4200];snprintf(m,sizeof m,"%s/manifest.tsv",texture_pack_dir);need(!access(m,R_OK),"installed texture pack manifest missing (reconnect its disk or disable the pack)");
+ if(texture&&heapmods)need(snprintf(heap,sizeof heap,"%s/.texture-pack/heap",mods)<(int)sizeof heap,"RomFS overlay path");
+ if(texture){start_notice_pack(texture_pack_dir);char m[4200];snprintf(m,sizeof m,"%s/manifest.tsv",texture_pack_dir);need(!access(m,R_OK),"installed texture pack manifest missing (reconnect its disk or disable the pack)");
   overlay_load(texture_pack_dir,1,0);pack_files=noverlay;start_notice_off();
   fprintf(stderr,"[totk] texture pack enabled: %s (8 GB memory layout)\n",texture_pack_dir);}
  size_t table=pack_table();char pack_sha[65]="";if(table!=SIZE_MAX)memcpy(pack_sha,overlays[table].sha,65);
@@ -364,28 +373,25 @@ static void overlay_init(void) {
  /* Breath of the Wild has no HeapDef: its heaps are patched in the code (game_patches_botw.c patch_output_res;
     its Switch 2 Edition: bw2_canvas.h). Pokopia neither: its GPU buffer heap is sized in its graphics manager's creation
     argument (game_patches_ns2.c runtime_pokopia_memcpy, ns2_resolution.h pokopia_buffer_heap_bytes). */
+ char d[4300]="",mode[128]="heap-default";   /* the folder with the heap table of the app or the pack, if one applies */
 #if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_POKOPIA)
  unsigned w=1920,h=1080,sw,sh;if(0){
 #else
  unsigned w=1920,h=1080,sw,sh;if(runtime_output_res_extra_bytes()){
 #endif
-  runtime_output_res(&w,&h);const char *out=getenv("TOTK_ROMFS_PATCHES_OUT");char d[4096],scene[64]="",pack_out[4200];
+  runtime_output_res(&w,&h);const char *out=getenv("TOTK_ROMFS_PATCHES_OUT");char scene[64]="",pack_out[4200];
   if(texture){start_notice_pack(texture_pack_dir);snprintf(pack_out,sizeof pack_out,"%s/romfs-patches-out",texture_pack_dir);out=pack_out;}
   if(runtime_render_res(&sw,&sh)&&(double)sw*sh>1600.0*900.0)snprintf(scene,sizeof(scene),"-scene-%ux%u",sw,sh);
+  snprintf(mode,sizeof mode,"romfs-patches-out/%ux%u%s",w,h,scene);
   need(snprintf(d,sizeof(d),"%s/%ux%u%s",out?out:"extracted/" TOTK_GAME_DIR "/romfs-patches-out",w,h,scene)<(int)sizeof(d),"RomFS output overlay path");
   /* build_app.py makes the 2560x1440 canvas and, for 1.4.3, the 1920x1080 / 2560x1440 scenes on either canvas; other sizes are one command. */
-  char m[4200];snprintf(m,sizeof(m),"%s/manifest.tsv",d);
+  char m[4400];snprintf(m,sizeof(m),"%s/manifest.tsv",d);
   if(access(m,R_OK)){fprintf(stderr,"[totk] RomFS overlay %s missing: make it with\n  .venv/bin/python scripts/make_output_res_overlay.py %ux%u%s%s --version " TOTK_GAME_DIR "%s%s\n",d,w,h,*scene?" --scene ":"",*scene?scene+7:"",out?" --output-root ":"",out?out:"");
    runtime_fail("HeapDef overlay for this output / scene size missing (see the line above)");}
-  if(heapmods){start_notice_mods(mods);char mine[4200];need(snprintf(mine,sizeof mine,"%s/romfs-patches-out/%ux%u%s",heap,w,h,scene)<(int)sizeof mine,"RomFS output overlay path");
-   int why=romfs_heap_mode(mine,d);   /* made from the app's overlay of this size, as it is now */
-   if(why){fprintf(stderr,"[totk] RomFS overlay: the mods in %s change the heap table, and their table for %ux%u%s %s; apply the mods again (MNG Launcher's Mods page, or scripts/make_mod_manifest.py <the mods folder> --app <this app>)\n",mods,w,h,scene,why==ROMFS_HEAP_MISSING?"is missing":"was made for another build of this app");
-    runtime_fail(why==ROMFS_HEAP_MISSING?"the mods' heap table for this output / scene size is missing (apply the mods again; see the line above)":"the mods' heap table was made for another build of this app (apply the mods again; see the line above)");}
-   fprintf(stderr,"[totk] RomFS overlay: the mods' heap table for %ux%u%s takes the place of the app's (%s)\n",w,h,scene,mine);
-   overlay_load(mine,1,0);}
-  else overlay_load(d,1,0);}
- else if(texture){start_notice_pack(texture_pack_dir);char d[4200];snprintf(d,sizeof d,"%s/heap-default",texture_pack_dir);overlay_load(d,1,0);}
- else if(heapmods){start_notice_mods(mods);char d[4200];snprintf(d,sizeof d,"%s/heap-default",heap);fprintf(stderr,"[totk] RomFS overlay: the mods' heap table takes the place of the game's (%s)\n",d);overlay_load(d,1,0);}
+ }
+ else if(texture){start_notice_pack(texture_pack_dir);snprintf(d,sizeof d,"%s/heap-default",texture_pack_dir);}
+ if(heapmods)overlay_mods_heap(mods,heap,mode,*d?d:NULL);
+ else if(*d)overlay_load(d,1,0);
  if(mods&&*mods&&strcmp(mods,"0")){start_notice_mods(mods);overlay_load(mods,0,1);}
  if(table!=SIZE_MAX&&strcmp(overlays[table].sha,pack_sha))overlay_pack_table(mods,table,pack_sha);
  added_init();
