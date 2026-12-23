@@ -1,4 +1,4 @@
-#include <mach/mach.h>   /* task_info: gpu_memory_words */
+#include "nvn_gpu_stop.h"   /* what a failed submission was, and the guard that ends the game */
 /* CPU-side evidence for #2112. Only the replay thread records pipeline binds;
  * feedback owns an immutable copy, never the next submission's live state.
  * Labels identify candidates in a failed submission, not the guilty shader.
@@ -56,49 +56,6 @@ static NVNGPUErrorTrace *gpu_trace_take(uint64_t frame, uint64_t fence, unsigned
     t->pipelines = [labels copy]; g_gpu_trace_binds = 0;
     return t;
 }
-static int gpu_error_is_hang(NSError *error) {
-    /* Metal 4 uses a different domain AND numbering. Code 2 means NotPermitted,
-       not the old MTLCommandBufferErrorTimeout. Inspect nested errors too. */
-    NSError *current = error;
-    for (unsigned depth = 0; current && depth < 8; depth++) {
-        if (([current.domain isEqualToString:MTL4CommandQueueErrorDomain] && current.code == MTL4CommandQueueErrorTimeout) ||
-            ([current.domain isEqualToString:MTLCommandBufferErrorDomain] && current.code == MTLCommandBufferErrorTimeout)) return 1;
-        NSString *d = current.description.lowercaseString;
-        if ([d containsString:@"timeout"] || [d containsString:@"hang"] || [d containsString:@"innocentvictim"]) return 1;
-        id underlying = current.userInfo[NSUnderlyingErrorKey];
-        current = [underlying isKindOfClass:NSError.class] ? underlying : nil;
-    }
-    return 0;
-}
-/* Whether a failed submission ran out of GPU memory: Metal 4's MTL4CommandQueueErrorOutOfMemory, the old queue's
-   MTLCommandBufferErrorOutOfMemory or IOGPU's kIOGPUCommandBufferCallbackErrorOutOfMemory, in the error itself or any error
-   under it (NSUnderlyingErrorKey, NSMultipleUnderlyingErrorsKey). Report 77 of 2026-12-14 (Tears of the Kingdom's Switch 2
-   Edition on a 24 GB Mac, the game at 24,532 MB): the outer error was MTL4CommandQueueErrorTimeout (code 1), every error
-   under it OutOfMemory (code 3), so gpu_error_is_hang held and the stop said "GPU 连续超时 / 挂起". */
-static int gpu_error_is_out_of_memory(NSError *error) {
-    NSMutableArray<NSError *> *left = error ? [NSMutableArray arrayWithObject:error] : [NSMutableArray array];
-    for (unsigned seen = 0; left.count && seen < 64; seen++) {
-        NSError *current = left.firstObject;
-        [left removeObjectAtIndex:0];
-        if (([current.domain isEqualToString:MTL4CommandQueueErrorDomain] && current.code == MTL4CommandQueueErrorOutOfMemory) ||
-            ([current.domain isEqualToString:MTLCommandBufferErrorDomain] && current.code == MTLCommandBufferErrorOutOfMemory) ||
-            [current.localizedDescription containsString:@"kIOGPUCommandBufferCallbackErrorOutOfMemory"]) return 1;
-        id under = current.userInfo[NSUnderlyingErrorKey];
-        if ([under isKindOfClass:NSError.class]) [left addObject:under];
-        id several = current.userInfo[NSMultipleUnderlyingErrorsKey];
-        if ([several isKindOfClass:NSArray.class])
-            for (id each in (NSArray *)several) if ([each isKindOfClass:NSError.class]) [left addObject:each];
-    }
-    return 0;
-}
-/* The memory the game holds and the Mac has, for the line that stops a game the GPU ran out of memory for */
-static NSString *gpu_memory_words(void) {
-    task_vm_info_data_t vm; mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    unsigned long long footprint = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS
-        ? vm.phys_footprint >> 20 : 0;
-    return [NSString stringWithFormat:@"游戏占用 %llu MB，这台 Mac 共 %llu GB", footprint,
-            (unsigned long long)(NSProcessInfo.processInfo.physicalMemory >> 30)];
-}
 static void gpu_error_write(NSString *text) {
     /* Separate, failure-only file: normal launcher stderr can be /dev/null.
        Preserve the previous run's report until a new failure occurs. Bound the
@@ -116,6 +73,13 @@ static void gpu_error_write(NSString *text) {
     fflush(stderr);
     pthread_mutex_unlock(&lock);
 }
+/* A label as the reports print it: 16 hex digits of each name, enough to find the shader and what the diagnostic flags
+   take (skipfs_<16 digits>). A report that is sent loses every run of 32 or more, a key's length (build_errors.py clean),
+   so whole names came out as "cs=<hex>": 1039-1042, an M1 Max hung in one of a few compute shaders, name none of them. */
+static NSString *gpu_error_names(NSString *label) {
+    return [label stringByReplacingOccurrencesOfString:@"([0-9a-f]{16})[0-9a-f]{16,}" withString:@"$1"
+                                               options:NSRegularExpressionSearch range:NSMakeRange(0, label.length)];
+}
 static void gpu_error_report(NSError *error, NVNGPUErrorTrace *t, double start, double end, NSString *context) {
     static unsigned reports; // Metal feedback queue is serial.
     if (!error || reports++ >= 8) return;
@@ -127,12 +91,12 @@ static void gpu_error_report(NSError *error, NVNGPUErrorTrace *t, double start, 
         (unsigned long long)t->binds, (unsigned long)t->pipelines.count, (unsigned long long)(t->binds - t->pipelines.count),
         !t->binds && !gpu_trace_on() ? " [pipeline trace off in this game: TOTK_GPU_TRACE=1 records it]" : ""];
     NSUInteger i = 0;
-    for (NSString *label in t->pipelines) [s appendFormat:@"\n  bind[%llu] %@", (unsigned long long)(t->binds - t->pipelines.count + i++), label];
+    for (NSString *label in t->pipelines) [s appendFormat:@"\n  bind[%llu] %@", (unsigned long long)(t->binds - t->pipelines.count + i++), gpu_error_names(label)];
     gpu_error_write(s);
 }
 static void gpu_compile_error(NSError *error, NSString *label) {
     static _Atomic unsigned reports;
     if (error && atomic_fetch_add(&reports, 1) < 8)
         gpu_error_write([NSString stringWithFormat:@"[gpu-compile-error] pipeline=%@ domain=%@ code=%ld\n%@",
-            label, error.domain, (long)error.code, error.description]);
+            gpu_error_names(label), error.domain, (long)error.code, error.description]);
 }

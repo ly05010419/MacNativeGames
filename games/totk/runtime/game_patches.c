@@ -3,6 +3,7 @@
 #include "game_version.h"
 #include "pchtxt.h"
 #include "world_survey.h"
+#include "physics_steps.h"
 #include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* mfx_target_pack: 4K + MetalFX's fixed 5K output */
 #include <TargetConditionals.h>
 #include <stdio.h>
@@ -616,6 +617,29 @@ static void patch_slowmo_bounce(Module *m) {
             TOTK_GAME_VERSION, (unsigned long long)stub);
 }
 
+/* At least one physics step a frame (physics_steps.h): the count is made at main+0x12a1634 (1.0.0), in the first job of
+   the physics update, and by the same code at main+0x22b063c. The veneer sits in main's text padding at +384, after the
+   cloth veneers. TOTK_HIGHFPS_FIX=0 keeps the original (Mac). */
+static void patch_physics_steps(Module *m) {
+    const char *e = getenv("TOTK_HIGHFPS_FIX");
+    if (!CODE_PATCHED_AT_BUILD && e && !strcmp(e, "0")) return;
+    const uint64_t sites[2] = {GAME_ADDR(0x12a1634), GAME_ADDR(0x22b063c)}, stub = ((m->text_end + 15) & ~15ULL) + 384;
+    if (stub + sizeof physics_steps_code > ((m->text_end + 0xfff) & ~0xfffULL)) runtime_fail("physics-step veneer layout");
+    if (!CODE_PATCHED_AT_BUILD) {
+        for (unsigned i = 0; i < 2; i++) {
+            uint32_t w[3]; memcpy(w, m->base + sites[i] - 4, sizeof w);
+            if (w[0] != 0x1e212800 /* fadd s0, s0, s1: count * ratio + 0.001 */ || w[1] != 0x1e380001 /* fcvtzs w1, s0 */ ||
+                (w[2] & 0xfc000000u) != 0x94000000u /* bl: the world takes the count */)
+                runtime_fail("physics steps: original instruction mismatch");
+        }
+        for (unsigned i = 0; i < sizeof physics_steps_code; i++) if (m->base[stub + i]) runtime_fail("physics-step veneer padding not empty");
+    }
+    for (unsigned i = 0; i < 4; i++) put_word(m, stub + 4 * i, physics_steps_code[i], "physics-step veneer");
+    for (unsigned i = 0; i < 2; i++) put_word(m, sites[i], branch_to(sites[i], stub) | PHYSICS_STEPS_BL, "physics steps");
+    fprintf(stderr, "[totk] %s high-FPS fix: at least one physics step a frame at 2 sites, veneer +%#llx\n",
+            TOTK_GAME_VERSION, (unsigned long long)stub);
+}
+
 #if defined(TOTK_GAME_V121)
 /* 1.2.1 cursors and aim that moved a fixed step per frame (#285). Both updates already read the game's 30 Hz frame ratio
    (1 at 30 fps, 0.5 at 60, 0.25 at 120) for their smoothing but leave it out of the step itself, so the map cursor and
@@ -790,6 +814,7 @@ void runtime_game_patches(Module *m) {
         patch_realtime(m);
         patch_render_res(m);
         patch_slowmo_bounce(m);
+        patch_physics_steps(m);
         for (size_t i = 0; i < n; i++) {
             uint32_t word;
             memcpy(&word, m->base + fps60_sites[i].offset, sizeof word);
@@ -808,6 +833,7 @@ void runtime_game_patches(Module *m) {
     patch_render_res(m);
     patch_output_res(m);
     patch_slowmo_bounce(m);
+    patch_physics_steps(m);
 #if defined(TOTK_GAME_V121)
     patch_cursor_speed(m);
 #endif

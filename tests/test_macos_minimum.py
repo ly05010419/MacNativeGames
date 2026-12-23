@@ -11,6 +11,7 @@ newer than 26.0) the moment a minimum goes missing:
 - tools/prebuilt.py builds every program for 26.0, links the store's libraries and takes the recorded spirv-cross;
 - tools/deps makes the libraries a game links for 26.0, and libvpx for its arm64 target (NEON), never generic-gnu;
 - the offline store carries exactly tools/deps/carried_built.json's files (Launcher 1.1.4's);
+- a game compiles with the developer tools of macOS 26 as well: names that came with macOS 27 are left out there;
 - tools/macho_minos.py, which the release runs over the whole app, finds what needs a newer macOS."""
 import importlib
 import json
@@ -84,6 +85,49 @@ class MachoMinos(unittest.TestCase):
             subprocess.run(['xcrun', 'lipo', '-create', str(a), '-output', str(t / 'fat')], check=True)
             self.assertEqual([m for _, m in macho_minos.scan(t / 'fat')], [MINIMUM])
             self.assertEqual(macho_minos.too_new([b]), [(str(b), NEWER)])
+
+
+# ---- the developer tools of macOS 26 ----
+ASKS_THE_MAC = re.compile(r'\bavailable\((macOS|iOS) (2[7-9]|[3-9][0-9])\b')
+ASKS_THE_SDK = re.compile(r'\b__(MAC|IPHONE)_(2[7-9]|[3-9][0-9])_|_VERSION_MAX_ALLOWED\b')
+
+
+def newer_names_compiled_everywhere(text):
+    """The lines with a run-time check for a macOS or iOS after 26 that are in no #if about the SDK."""
+    found, about_the_sdk = [], []
+    for number, line in enumerate(text.splitlines(), 1):
+        directive = re.match(r'\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)', line)
+        if directive is None:
+            if ASKS_THE_MAC.search(line) and not any(about_the_sdk):
+                found.append(number)
+            continue
+        word, asks = directive[1], bool(ASKS_THE_SDK.search(directive[2]))
+        if word in ('if', 'ifdef', 'ifndef'):
+            about_the_sdk.append(asks and word != 'ifndef')
+        elif word == 'endif':
+            about_the_sdk.pop()
+        else:
+            about_the_sdk[-1] = asks and word == 'elif'
+    return found
+
+
+class ToolsOfMacOS26(unittest.TestCase):
+    """@available asks the Mac the game runs on. The compiler of a Mac with macOS 26 does not know the newer name at all:
+    Cyberpunk 2077 could not be built there (11 names of MetalFX, 2026-12-22), which only GitHub's Macs noticed."""
+    def test_the_check(self):
+        use = 'if (@available(macOS 27.0, iOS 27.0, *)) s.x = 1;\n'
+        for text, lines in ((use, [1]), (use.replace('27.0', '26.0'), []), (f'#if defined(__MAC_27_0)\n{use}#endif\n', []),
+                            (f'#if defined(__MAC_27_0)\n#ifdef A\n{use}#endif\n#endif\n{use}', [6]), (f'#ifdef A\n{use}#endif\n', [2]),
+                            (f'#if defined(__MAC_27_0)\n#else\n{use}#endif\n', [3]), (f'#ifndef __MAC_27_0\n{use}#endif\n', [2]),
+                            (f'#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000\n{use}#endif\n', [])):
+            self.assertEqual(newer_names_compiled_everywhere(text), lines, text)
+
+    def test_every_source(self):
+        files = subprocess.run(['git', 'grep', '-lE', r'available\((macOS|iOS) (2[7-9]|[3-9][0-9])', '--',
+                                *(f'*.{e}' for e in ('m', 'mm', 'c', 'h', 'inc'))], cwd=ROOT, capture_output=True, text=True, check=True)
+        found = {name: lines for name in files.stdout.splitlines()
+                 if (lines := newer_names_compiled_everywhere((ROOT / name).read_text(encoding='utf-8', errors='replace')))}
+        self.assertEqual(found, {}, 'put #if defined(__MAC_27_0) round them, as shared/third_party/d2r_gfx/gfx/nvn/totk_taa.m does')
 
 
 # ---- games/*/Makefile ----

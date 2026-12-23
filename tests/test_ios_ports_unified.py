@@ -604,7 +604,7 @@ class PlaOfflineConsole(unittest.TestCase):
         self.assertTrue(link.is_symlink() and link.resolve() == (ROOT / 'shared/runtime/offline_host.c').resolve())
         self.assertIn('defined(GAME_PLA)', (ROOT / 'shared/runtime/offline_host.c').read_text())
         src = game_text(ROOT / 'games/pla/runtime/services.c')
-        self.assertIn('return runtime_offline_override(name);', src)
+        self.assertIn('void *offline=runtime_offline_override(name);return offline?offline:runtime_page_override(name);', src)
 
 
 class PhoneFrontAnswersTheMacsDisplayCalls(unittest.TestCase):

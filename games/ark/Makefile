@@ -1,4 +1,11 @@
 GAME_DEFINE := -DGAME_ARK=1   # the game's identity macro on every compile (tests/test_game_define.py)
+OUT := build
+include sources.mk   # $(SOURCE_CONTENT)
+# What is in runtime/ is in the program, a file added there too (tests/test_runtime_sources.py), but the files here: other
+# games' (linked or copied with the folder), which this one does not need.
+NOT_IN_IT := settings_service.c
+RUNTIME_SRC := $(filter-out runtime/frontend_ios.m $(addprefix runtime/,$(NOT_IN_IT)),$(wildcard runtime/*.c runtime/*.m runtime/*.S))
+
 GFX_SRC := $(wildcard third_party/d2r_gfx/gfx/nvn/*.c third_party/d2r_gfx/gfx/nvn/*.m third_party/d2r_gfx/gfx/nvn/*.S third_party/d2r_gfx/gfx/tex/*.c third_party/d2r_gfx/gfx/tex/*.m) \
            $(wildcard zeldaVR/gfx/*.c zeldaVR/gfx/*.m)   # zeldaVR: the VR modules (off unless TOTK_VR_CONTROL is set)
 GFX_OBJECTS := $(addprefix build/gfx/,$(addsuffix .o,$(GFX_SRC)))
@@ -116,15 +123,16 @@ probe-cheat-vm:
 # SDK's version (Launcher 1.1.5, made on macOS 27, carried runtimes of minos 27.2 that macOS 26 refused, #2395). Set only on
 # these targets (make passes it to what they are made of): the translator and spirv-cross targets keep their own flags.
 build/ark-native: export MACOSX_DEPLOYMENT_TARGET := 26.0
-build/ark-native: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
-	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include $(GAME_DEFINE) -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include runtime/loader.c runtime/cheats.c runtime/cheat_vm.c runtime/game_data.c runtime/game_patches.c runtime/world_survey.c runtime/game_slot.c runtime/services.c runtime/ue_malloc.c runtime/nifm_host.c runtime/bsd_host.c runtime/romfs.c runtime/pak_fs.c runtime/ark_aoc.c runtime/ark_graphics.c runtime/offline_host.c runtime/threads.c runtime/gate.S runtime/hle_stack.S runtime/hle_stack.c runtime/thread_enter.S runtime/gfx_bridge.c runtime/frontend.m runtime/account.c runtime/input.c runtime/hid_feedback.c runtime/motion_fusion.c runtime/autoload.c runtime/gamepad.m runtime/input_prompts.m runtime/gamepad_feedback.m runtime/gfx_probe.c runtime/vpool_probe.m runtime/gpu_path_probe.m runtime/memory_probe.c runtime/shared_font.c runtime/ipc.c runtime/audio_renderer.c runtime/audio_mixer.c runtime/audio_reverb.c runtime/audio_effects.c runtime/fs_host.c runtime/opus_codec.c runtime/movie_host.c runtime/time_host.c runtime/applet_host.c runtime/swkbd_host.c app/launcher.m runtime/cloud_save.m $(GFX_OBJECTS) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework IOSurface -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -lz -o "$@"
+build/ark-native: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m $(SOURCE_CONTENT)
+	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include $(GAME_DEFINE) -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include $(RUNTIME_SRC) app/launcher.m $(GFX_OBJECTS) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework IOSurface -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -lz -o "$@"
 
 # Both warm-up lists come from the one shared shader list (docs/shader-list.md): pso_title.tsv is what the title screen,
 # its menu and the save list use, the only list the first frame waits for (nvn_mtl.m warm_start); pso_manifest.tsv the rest.
 # Each game has its own list: SHADER_LIST names it (Breath of the Wild's is games/botw/assets/shader_list.tsv; the
 # botw160 targets default to it, build_app.py passes it).
 SHADER_LIST ?= assets/shader_list.tsv
-build/pso_manifest.tsv: $(SHADER_LIST) scripts/shader_list.py
+SOURCE_CONTENT_TOO := $(SHADER_LIST) scripts/shader_list.py
+build/pso_manifest.tsv: $(SHADER_LIST) scripts/shader_list.py $(SOURCE_CONTENT)
 	@mkdir -p build
 	"$(PY)" scripts/shader_list.py export $(SHADER_LIST) build/pso_manifest.tsv build/pso_title.tsv
 build/pso_title.tsv: build/pso_manifest.tsv
@@ -170,28 +178,13 @@ verify-boot: runtime
 
 GFX_HEADERS := $(wildcard runtime/input_prompts.h runtime/prompt_bindings.h runtime/keyboard_map.h runtime/controller_map.h third_party/d2r_gfx/gfx/nvn/*.h third_party/d2r_gfx/gfx/nvn/*.inc third_party/d2r_gfx/gfx/nvn/include/*.h third_party/d2r_gfx/host/*.h third_party/smaa/*.h zeldaVR/gfx/*.h zeldaVR/runtime/*.h)
 
-build/gfx/%.o: % $(GFX_HEADERS) Makefile
+build/gfx/%.o: % $(GFX_HEADERS) Makefile $(SOURCE_CONTENT)
 	@mkdir -p "$(dir $@)"
 	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) $(GAME_DEFINE) -c "$<" -o "$@"
 
-.PHONY: verify-shaders probe-thread probe-system-event
+.PHONY: verify-shaders
 verify-shaders:
 	"$(PY)" scripts/verify_shader_compilation.py
-
-build/thread-probe: scripts/thread_probe.c runtime/threads.c runtime/thread_compat.h runtime/thread_enter.S
-	xcrun clang $(GAME_DEFINE) -std=c11 -O1 -g -Wall -Wextra -Werror -Ithird_party/d2r_gfx/gfx/nvn/include scripts/thread_probe.c runtime/threads.c runtime/thread_enter.S -o "$@"
-
-probe-thread: build/thread-probe
-	build/thread-probe > analysis/thread-probe.json
-	@cat analysis/thread-probe.json
-
-# CPU only, against the real threads.c: SystemEvent bindings end with their write handle, a signal wakes only the waiters of
-# the signalled object, SignalToAddress writes mesosphère's value (tests/system_event_bind/probe.c; GAME_BOTW=1 for BotW's build)
-build/system-event-probe: tests/system_event_bind/probe.c runtime/threads.c runtime/thread_enter.S
-	xcrun clang -std=c11 -O1 -g -Wall -Wextra -Werror $(if $(GAME_BOTW),-DGAME_BOTW=1) -Ithird_party/d2r_gfx/gfx/nvn/include tests/system_event_bind/probe.c runtime/threads.c runtime/thread_enter.S -o "$@"
-
-probe-system-event: build/system-event-probe
-	build/system-event-probe | tee analysis/system-event-probe.log
 
 .PHONY: probe-account probe-gfx
 probe-account:

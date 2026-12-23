@@ -50,6 +50,15 @@ class Merge(unittest.TestCase):
         with self.assertRaises(R.TableError):
             R.parse(b'NOTTBL' + raw[6:])
 
+    def test_a_damaged_table_is_refused_in_words(self):
+        """One that is no zstd file, or half of one, ended Apply in a Python error where the page says which table it is."""
+        good = table(*GAME)
+        for damaged in (b'no table', good[:-4]):
+            with self.assertRaisesRegex(R.TableError, 'mod table 2: '):
+                R.merge(good, [good, damaged])
+            with self.assertRaisesRegex(R.TableError, "the mods' table: "):
+                R.carry(good, good, damaged)
+
     def test_only_size_table_paths_are_tables(self):
         self.assertTrue(R.is_table(TABLE))
         self.assertTrue(R.is_table('System/Resource/ResourceSizeTable.Product.121.rsizetable.zs'))

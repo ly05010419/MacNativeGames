@@ -233,6 +233,20 @@ class Bundle(Temp):
         info = {}
         build_app.record_update_source(info, self.root / 'work')
         self.assertEqual(bundle.update_record((self.root / 'work').resolve(), build_app.REPO), info)
+        self.assertRegex(info.get('MNGSourceCommit', ''), r'^[0-9a-f]{7}$')
+
+    def test_the_commit_is_build_app_s(self):
+        """MNG Launcher builds from its own copy of the source: no .git, the commit in .mng-source-commit. Only git was
+        asked, so no port it built named its commit: not in a crash report, and its card's update button stayed blue."""
+        import build_app
+        self.assertEqual(bundle.source_commit(build_app.REPO), build_app.source_commit())
+        self.assertFalse(bundle.source_commit(self.root))
+        self.assertNotIn('MNGSourceCommit', bundle.update_record(self.root, self.root))
+        (self.root / '.mng-source-commit').write_text('0123abc' + 'd' * 33 + '\n')
+        self.assertEqual(bundle.source_commit(self.root), '0123abc')
+        self.assertEqual(bundle.update_record(self.root, self.root)['MNGSourceCommit'], '0123abc')
+        with mock.patch.object(build_app, 'REPO', self.root):
+            self.assertEqual(build_app.source_commit(), '0123abc')
 
     def test_signing_requirement_is_build_app_s(self):
         source = (ROOT / 'build_app.py').read_text()

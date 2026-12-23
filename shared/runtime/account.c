@@ -59,10 +59,6 @@ void hle_signal_system_event(void *event);
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
-#if defined(GAME_MVDK) || defined(GAME_WONDER) || defined(GAME_JAMBOREE)
-#include <CoreGraphics/CoreGraphics.h>
-#include <ImageIO/ImageIO.h>
-#endif
 typedef struct{uint64_t lo,hi;} Uid;
 typedef struct{Uid uid;uint64_t token;} UserHandle;
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
@@ -354,20 +350,6 @@ static uint32_t nsa_available(unsigned char *out,const UserHandle *handle){if(!o
 #if !defined(GAME_JAMBOREE)
 static uint32_t nsa_unavailable(void){return NSA_UNAVAILABLE;}
 #endif
-/* The console's profile image is a 256x256 JPEG; the local user's is a plain one, made once (under the account lock). */
-static CFMutableDataRef jpeg;
-static CFMutableDataRef make_profile_jpeg(void){
- CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();CGContextRef c=CGBitmapContextCreate(NULL,256,256,8,0,cs,kCGImageAlphaNoneSkipLast);
- CGContextSetRGBFillColor(c,0.85,0.15,0.15,1);CGContextFillRect(c,CGRectMake(0,0,256,256));CGImageRef img=CGBitmapContextCreateImage(c);
- CFMutableDataRef d=CFDataCreateMutable(NULL,0);CGImageDestinationRef dst=CGImageDestinationCreateWithData(d,CFSTR("public.jpeg"),1,NULL);
- bool ok=img&&dst;if(ok){CGImageDestinationAddImage(dst,img,NULL);ok=CGImageDestinationFinalize(dst);}
- if(dst)CFRelease(dst);if(img)CGImageRelease(img);CGContextRelease(c);CGColorSpaceRelease(cs);if(!ok){CFRelease(d);d=NULL;}
- return d;
-}
-static uint32_t profile_image(uint64_t *size,void *out,uint64_t capacity,const Uid *uid){
- initialize();if(!size||!same(uid))return 0x7c67;lock_acquire();if(!jpeg)jpeg=make_profile_jpeg();lock_release();if(!jpeg)runtime_fail("local profile image");
- uint64_t n=(uint64_t)CFDataGetLength(jpeg);*size=n;if(out)memcpy(out,CFDataGetBytePtr(jpeg),n<capacity?n:capacity);return 0;
-}
 #endif
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
 #elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
@@ -407,7 +389,9 @@ static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!uid)re
 #endif
 #endif
 #endif
+/* For account_defaults.c, which answers what this game's list below leaves out: the user this run opened with, and a handle of it (0: 64 are open). */
 void runtime_account_uid(uint64_t out[2]){initialize();out[0]=local.lo;out[1]=local.hi;}
+int runtime_account_open(void *handle){return (int)preselected(handle);}
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
 #if defined(GAME_BOTW) || defined(WONDER_V121)
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md) opens the preselected user with the aborting variant and lists the users. */
@@ -566,7 +550,6 @@ void *runtime_account_override(const char *name){
  {"_ZN2nn7account18ListQualifiedUsersEPiPNS0_3UidEi",qualified_users},{"_ZN2nn7account12GetUserCountEPi",user_count},
  {"_ZN2nn7account8OpenUserEPNS0_10UserHandleERKNS0_3UidE",open_user},{"_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE",select_user},
  {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",nsa_available},
- {"_ZN2nn7account16LoadProfileImageEPmPvmRKNS0_3UidE",profile_image},
  {"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE",nsa_unavailable},
  {"_ZN2nn7account26GetNetworkServiceAccountIdEPNS0_23NetworkServiceAccountIdERKNS0_10UserHandleE",nsa_unavailable},
  {"_ZN2nn7account44EnsureNetworkServiceAccountIdTokenCacheAsyncEPNS0_12AsyncContextERKNS0_10UserHandleE",nsa_unavailable},
@@ -655,7 +638,6 @@ void *runtime_account_override(const char *name){
  {"_ZN2nn7account18ListQualifiedUsersEPiPNS0_3UidEi",list_users},
  {"_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE",select_user},
  {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",nsa_available},
- {"_ZN2nn7account16LoadProfileImageEPmPvmRKNS0_3UidE",profile_image},
 #endif
  {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
  {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},

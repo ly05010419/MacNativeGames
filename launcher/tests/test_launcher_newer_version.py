@@ -75,7 +75,11 @@ class NewerLauncherOffer(unittest.TestCase):
         model = (SWIFT / 'Model.swift').read_text()
         self.assertIn('guard Paths.isRelease', model)                          # a build from a checkout says nothing
         self.assertIn('options: .numeric) == .orderedDescending', model)        # 1.0.10 is newer than 1.0.9
-        self.assertIn('newerLauncher = Self.newerLauncher(', model[model.index('func loadInstalled'):])   # after each read
+        # after each look at the games, and after each look at what is out (CodeUpdate.swift, every ten minutes)
+        self.assertIn('        readNews()\n    }\n', model[model.index('func loadInstalled'):])
+        news = (SWIFT / 'CodeUpdate.swift').read_text()
+        self.assertIn('newerLauncher = Self.newerLauncher(', news[news.index('func readNews'):news.index('func getNewestCode')])
+        self.assertIn('readNews()', news[news.index('func lookForNews'):news.index('func readNews')])
         # the update button at the top right offers it (the blue version label went with the label itself, 2026-11-21:
         # the version is in the window's title, What's New where the label was)
         self.assertIn('if let newer = newerLauncher { return newer.version }', (SWIFT / 'LauncherUpdate.swift').read_text())

@@ -369,26 +369,16 @@ static void rs_sync(void) {
     if (!g_rs_created) return;
     if (g_rs_active) MDIE("render stream: sync inside a streamed pass");
     rs_publish();
-    uint64_t t0 = rs_now(), produced = g_rs_fifo.produced;
-    while (atomic_load_explicit(&g_rs_fifo.consumed, memory_order_acquire) != produced) {
+    uint64_t t0 = rs_now(), produced = g_rs_fifo.produced, done;
+    nvn_encode_wait wait = {.looked = t0}; int said = 0;
+    while ((done = atomic_load_explicit(&g_rs_fifo.consumed, memory_order_acquire)) != produced) {
         __builtin_arm_wfe();
-#if defined(GAME_TOMODACHI)
-#if DM_NVN_M3
-        uint64_t waited = rs_now() - t0;
-        if (waited > 2000000000ull) {
-            /* 调试器 / 系统暂停会把整进程停住，恢复后 A 看到的墙钟间隔会 >2 s；那不是编码线程卡死，不能直接 abort。
-               A debugger or system pause stops the whole process; on resume A sees a >2 s wall-clock gap. That is not
-               a stuck encode thread, so do not abort immediately: log once and keep waiting for a real 30 s stall. */
-            static int said;
-            if (!said++) MLOG("【红】render stream：编码线程 2 s 没排空（调试器 / 系统暂停后会出现），继续等；真卡死 30 s 才中止");
-            if (waited > 30000000000ull) MDIE("render stream: the encode stage did not drain in 30 s");
-        }
-#else
-        if ((rs_now() - t0) > 2000000000ull) MDIE("render stream: the encode stage did not drain in 2 s");
-#endif
-#else
-        if ((rs_now() - t0) > 2000000000ull) MDIE("render stream: the encode stage did not drain in 2 s");
-#endif
+        uint64_t still = nvn_encode_wait_look(&wait, done, rs_now());
+        if (still < NVN_ENCODE_SLOW_NS) continue;
+        uint64_t op = nvn_encode_fifo_at(&g_rs_fifo, done);
+        const char *at = op == RS_BEGIN ? "opening a pass" : op == RS_END ? "closing a pass" : "inside a pass";
+        if (!said++) MLOG("[nvn] 编码线程 2 s 没有处理完一个包，继续等 | the encode stage has been %s (packet %llu) for 2 s; waiting", at, (unsigned long long)op);
+        if (still > NVN_ENCODE_STUCK_NS) MDIE("render stream: the encode stage has been %s (packet %llu) for 30 s", at, (unsigned long long)op);
     }
     uint64_t dt = rs_now() - t0; g_rs_syncs++; g_rs_sync_ns += dt; if (dt > g_rs_sync_max_ns) g_rs_sync_max_ns = dt;
 #if defined(GAME_TOMODACHI)

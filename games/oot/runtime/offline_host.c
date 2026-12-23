@@ -94,7 +94,7 @@ static const char *socket_ntop(int family, const void *in, char *out, uint32_t s
 /* ---------- nn::crypto ---------- */
 static void random_bytes(void *out, uint64_t n) { arc4random_buf(out, (size_t)n); }
 
-/* ---------- play reports: nothing is reported from an offline host ---------- */
+/* ---------- answers several services share (play reports are play_report.h's, in applet_host.c) ---------- */
 static uint32_t ok_result(void) { return 0; }
 static void nothing(void) { }
 static int socket_ready(void) { return 1; }
@@ -130,7 +130,7 @@ void *runtime_offline_override(const char *name) {
         /* SDK 20's socket forms (Pokemon Pokopia): initialization succeeds, every socket call finds the network down. */
         {"_ZN2nn6socket10InitializeERKNS0_6ConfigE", socket_initialize}, {"_ZN2nn6socket8FinalizeEv", socket_initialize},
         {"_ZN2nn6socket12GetLastErrnoEv", socket_last_error},
-        /* More of SDK 20's offline surface (Pokemon Pokopia): sockets stay down; crash reports, play reports and the profanity
+        /* More of SDK 20's offline surface (Pokemon Pokopia): sockets stay down; crash reports and the profanity
            filter's setup are accepted; SSL, friends, local wireless, data delivery and the network request report the
            network unavailable, so the game keeps to its offline paths. */
         {"_ZN2nn6socket13IsInitializedEv", socket_ready}, {"_ZN2nn6socket4ReadEiPvm", local_read}, {"_ZN2nn6socket5WriteEiPKvm", local_write},
@@ -159,9 +159,6 @@ void *runtime_offline_override(const char *name) {
         {"_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE", ldn_unavailable},
         {"_ZN2nn3ngc15ProfanityFilterC1Ev", nothing}, {"_ZN2nn3ngc15ProfanityFilterD1Ev", nothing}, {"_ZN2nn3ngc15ProfanityFilter8FinalizeEv", ok_result},
         {"_ZN2nn3ngc15ProfanityFilter10InitializeEPvm", ok_result}, {"_ZN2nn3ngc15ProfanityFilter22SetNormalizationOptionEi", nothing},
-        {"_ZN2nn5prepo10PlayReportC1EPKc", nothing}, {"_ZN2nn5prepo10PlayReportD1Ev", nothing},
-        {"_ZN2nn5prepo10PlayReport3AddEPKcRKNS0_5ArrayE", ok_result}, {"_ZN2nn5prepo10PlayReport3AddEPKcb", ok_result}, {"_ZN2nn5prepo10PlayReport3AddEPKcf", ok_result},
-        {"_ZN2nn5prepo5ArrayC1Ev", nothing}, {"_ZN2nn5prepo5Array9SetBufferEPvm", nothing}, {"_ZN2nn5prepo5Array3AddEf", ok_result}, {"_ZN2nn5prepo5Array3AddEl", ok_result},
         {"_ZN2nn4bcat17DeliveryCacheFileC1Ev", nothing}, {"_ZN2nn4bcat17DeliveryCacheFileD1Ev", nothing},
         {"_ZN2nn4bcat17DeliveryCacheFile4OpenEPKc", nifm_unavailable}, {"_ZN2nn4bcat17DeliveryCacheFile4OpenERKNS0_13DirectoryNameERKNS0_8FileNameE", nifm_unavailable},
         {"_ZN2nn4bcat22DeliveryCacheDirectoryC1Ev", nothing}, {"_ZN2nn4bcat22DeliveryCacheDirectoryD1Ev", nothing},
@@ -186,9 +183,7 @@ void *runtime_offline_override(const char *name) {
         {"_ZN2nn6socket7EventFdEmNS0_12EventFdFlagsE", local_create}, {"_ZN2nn6socket11EventFdReadEiPm", local_read_counter},
         {"_ZN2nn6socket12EventFdWriteEim", local_write_counter},
         {"_ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm", random_bytes},
-        {"_ZN2nn5prepo10PlayReportC1Ev", nothing}, {"_ZN2nn5prepo10PlayReport10SetEventIdEPKc", ok_result},
-        {"_ZN2nn5prepo10PlayReport9SetBufferEPvm", ok_result}, {"_ZN2nn5prepo10PlayReport3AddEPKcl", ok_result},
-        {"_ZN2nn5prepo10PlayReport3AddEPKcS3_", ok_result}, {"_ZN2nn6socket6SocketEiii", socket_down},
+        {"_ZN2nn6socket6SocketEiii", socket_down},
         {"_ZN2nn6socket4BindEiPK8sockaddrj", socket_down},
         {"_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_", socket_addr_info},
         {"_ZN2nn6socket12FreeAddrInfoEP8addrinfo", socket_free_addr_info}, {"_ZN2nn6socket8InetNtopEiPKvPcj", socket_ntop},

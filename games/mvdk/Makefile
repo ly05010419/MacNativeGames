@@ -9,6 +9,8 @@
 # opus and libvpx come from the repository's tools/deps: made once per Mac from pinned sources (no Homebrew).
 # make runs here (games/<game>); set a *_PREFIX to use another build.
 GAME_DEFINE := -DGAME_MVDK=1 -DGAME_WONDER=1   # the game's identity macro on every compile (tests/test_game_define.py)
+OUT := build
+include sources.mk   # $(SOURCE_CONTENT)
 OPUS_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix opus),$(error tools/deps could not make opus))
 VPX_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix libvpx),$(error tools/deps could not make libvpx))
 
@@ -26,7 +28,7 @@ BINARY := build/mvdk-native
 RUNTIME_SRC := $(filter-out runtime/frontend_ios.m,$(wildcard runtime/*.c runtime/*.m runtime/*.S))
 RUNTIME_HEADERS := $(wildcard runtime/*.h)
 
-build/gfx/%.o: % $(GFX_HEADERS) Makefile
+build/gfx/%.o: % $(GFX_HEADERS) Makefile $(SOURCE_CONTENT)
 	@mkdir -p "$(dir $@)"
 	xcrun clang $(GAME_DEFINE) $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -c "$<" -o "$@"
 
@@ -42,7 +44,7 @@ build/shared_fonts_config.h: scripts/prepare_shared_fonts.py extracted/firmware/
 # 1.1.5, made on macOS 27, carried runtimes of minos 27.2 that macOS 26 refused, #2395). Set only on this target (make passes it
 # to what it is made of): the translator and spirv-cross targets keep their own flags.
 $(BINARY): export MACOSX_DEPLOYMENT_TARGET := 26.0
-$(BINARY): $(RUNTIME_SRC) $(RUNTIME_HEADERS) build/$(VERSION)/runtime_tables.h build/$(VERSION)/romfs_config.h build/shared_fonts_config.h $(GFX_OBJECTS) Makefile
+$(BINARY): $(RUNTIME_SRC) $(RUNTIME_HEADERS) build/$(VERSION)/runtime_tables.h build/$(VERSION)/romfs_config.h build/shared_fonts_config.h $(GFX_OBJECTS) Makefile $(SOURCE_CONTENT)
 	xcrun clang -std=c11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include $(GAME_DEFINE) $(VERSION_FLAGS) -Iruntime -Ibuild/$(VERSION) -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include $(RUNTIME_SRC) $(GFX_OBJECTS) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework VideoToolbox -framework CoreMedia -framework GameController -framework CoreHaptics -framework IOKit -o "$@"
 runtime: $(BINARY)
 

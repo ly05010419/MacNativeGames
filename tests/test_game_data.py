@@ -406,6 +406,8 @@ class ModCopySteps(unittest.TestCase):
                 build_app.say_mod_copy_steps(root / 'mod', root / 'tree', 'v143', root / 'Out.app')
             command = next(line for line in lines if 'make_mod_manifest.py' in line)
             self.assertTrue(command.strip().startswith(f'"{root / "tree/.venv/bin/python"}" '), command)
+            # the checkout's own script: the copy in the work folder has no tools/builder to merge a texture pack's table with
+            self.assertIn(f' "{build_app.REPO}/games/totk/scripts/make_mod_manifest.py" ', command)
 
 
 class VrRenderOverlay(unittest.TestCase):

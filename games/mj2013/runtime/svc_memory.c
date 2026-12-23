@@ -72,11 +72,21 @@ static void map_remove(uint64_t base) { for (unsigned i = 0; i < nmaps; i++) if 
 /* ---------- MapMemory / UnmapMemory: a thread stack's mirror in the stack region (a scoped copy, as in Zelda) ---------- */
 typedef struct { uint64_t dst, src, size; } StackMap;
 static StackMap stack_maps[1024]; static unsigned nstack_maps;
+/* The program's own writable data: a stack declared as a static array (as shared/runtime/stack_moves.h takes it). */
+static int in_program_data(uint64_t a, uint64_t n) {
+ uint64_t base, size; unsigned state, perm, attr;
+ return runtime_module_query(a, &base, &size, &state, &perm, &attr) && state == 4 && perm == 3 && !attr && n <= size && a - base <= size - n;
+}
 static uint64_t stack_move(int unmap, uint64_t dst, uint64_t src, uint64_t size) {
  uint64_t stack_start = (uintptr_t)space + STACK_OFF;
  if (!size || ((dst | src | size) & 4095)) return 0xcc01;
  if (dst < stack_start || size > STACK_SIZE || dst - stack_start > STACK_SIZE - size) return 0xdc01;
- if (!(src >= (uintptr_t)heap && size <= heap_size && src - (uintptr_t)heap <= heap_size - size)) return 0xdc01;
+ if (!(src >= (uintptr_t)heap && size <= heap_size && src - (uintptr_t)heap <= heap_size - size) && !in_program_data(src, size)) {
+  static uint64_t last; char where[256];   /* once for all the places a program tries */
+  if (last != src) { last = src; runtime_describe_address(src, where, sizeof where);
+   fprintf(stderr, "[totk] a thread's stack cannot be mapped from %s (%#llx, %#llx bytes): not the heap, nor the program's writable data\n", where, (unsigned long long)src, (unsigned long long)size); }
+  return 0xdc01;
+ }
  unsigned found = nstack_maps; for (unsigned i = 0; i < nstack_maps; i++) if (stack_maps[i].dst == dst && stack_maps[i].src == src && stack_maps[i].size == size) found = i;
  uint64_t lo = dst & ~(HOST_PAGE - 1), hi = page_up16(dst + size), slo = page_up16(src), shi = (src + size) & ~(HOST_PAGE - 1);
  if (unmap) {

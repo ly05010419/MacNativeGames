@@ -1,15 +1,5 @@
 import SwiftUI
 
-struct SettingsState: Decodable {
-    struct Choice: Decodable, Hashable { let id: String; let label: String }
-    struct Option: Decodable, Identifiable { let id, label, description, `where`: String; let choices: [Choice]; let chosen: String }
-    let name: String
-    let version: String
-    let reason: String
-    let options: [Option]
-    let notes: [String]
-}
-
 /// The game's start options (tab_settings.py over tools/builder/start_options.py) and the GPU check; the card's Start game starts it.
 struct SettingsPage: View {
     let app: String
@@ -48,20 +38,18 @@ struct SettingsPage: View {
     }
 
     private func load() async {
-        do { state = try await TabClient.decode(SettingsState.self, "settings", "state", app: app); error = nil }
+        do { state = try await Ask.settings(app).answer(); error = nil }
         catch { self.error = error.localizedDescription }
     }
 
     private func probe() async {
-        struct Probe: Decodable { let gpu: String }
-        gpu = (try? await TabClient.decode(Probe.self, "settings", "probe", app: app).gpu) ?? "unknown"
+        gpu = (try? await Ask.gpu(app).answer().gpu) ?? "unknown"
     }
 
     private func choose(_ option: String, _ choice: String) {
         busy = true
         Task {
-            do { state = try await TabClient.decode(SettingsState.self, "settings", "choose", app: app,
-                                                    args: ["option": option, "choice": choice]); error = nil }
+            do { state = try await Ask.choose(app, option: option, choice: choice).answer(); error = nil }
             catch { self.error = error.localizedDescription }
             busy = false
         }

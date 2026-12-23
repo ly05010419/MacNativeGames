@@ -40,10 +40,12 @@ Each entry says what was found, what was done and how it was checked. Addresses 
    `GetDisplayVersion`, `GetPseudoDeviceId` …): games/totk's `offline_host.c` moved to `shared/runtime/offline_host.c`
    (totk links it) and built for `GAME_MK8DX` too, instead of writing them again.
 6. **The Mii database** (`mii_host.c`, the game's `mii:e` connection aborted): an empty console database with the six
-   default Miis (`Get(…, SourceFlag 2)`), `BuildRandom` for the title's demo race, `UpdateLatest` / `GetIndex` not
-   found, `AppendMii` cancelled. Every CharInfo within nn::mii's ranges, version 4 create ids, fixed for the defaults.
-   Checked: the game's own `CharInfoAccessor::IsValid` accepts them (the Mii pick shows six Miis);
-   `tests/mii_probe.c` checks ranges, ids and Get.
+   default Miis (`Get(…, SourceFlag 2)`), `UpdateLatest` / `GetIndex` not found, `AppendMii` cancelled. The defaults keep
+   the values nn::mii allows and fixed version 4 create ids. Checked: the game's own `CharInfoAccessor::IsValid` accepts
+   them (the Mii pick shows six Miis); `tests/mii_probe.c` checks values, ids and Get. `BuildRandom` for the title's demo
+   race: since 22 December the Mii library in the game's files makes these Miis (`shared/runtime/mii_library.h`, as Smash
+   has them made). Until then the host made them from its own table, where one number was wrong: the library refused one
+   in 25 (3,974 of 100,000; now none), and the game went on without a head and ended (crash 851).
 7. **The Mii parts** (system data MiiModel 0100000000000802): mounted from the **player's own firmware**, extracted by
    `scripts/extract_mii_model.py` (games/totk's NCA reader imported, FS header and six IVFC levels verified; the archive
    is public-data content type 5). The game reads one texture and one shape file whole and sizes its pool from their
@@ -293,3 +295,18 @@ Each entry says what was found, what was done and how it was checked. Addresses 
   and Luigi's Mansion 3) now check it whenever a file is kept. `tests/test_port_app.py` `InstalledApp` signs small apps
   and installs them over each other; `tests/test_packaging_standard.py` tries `bundle.staged` for "repackaging keeps the
   .app folder" (the gap is gone for the eleven of these it lists; it fails against the code before this change).
+
+## 2026-12-22 — the VP8 movies
+
+A player's game ended after 846 s ("original SDK Break", crash 461) right after the line `decoder type 2 mode 1 format 4:
+left to the library`: a VP8 movie. The console's library decodes video on the console's video chip, which a Mac does not
+have. The host took VP9 and H.264 only.
+- The game's five movies: `MovieMenu.mp4` (H.264), `StaffCredits.mp4` and `TrueCredits.mp4` (H.264 with AAC sound),
+  `ChgCredits.webm` and `DialogMovie.webm` (VP8, no sound).
+- The host takes VP8 too, with the libvpx it already has (`shared/runtime/movie_vpx.h`, in every port).
+- Checked with the game's own movies through this port's `movie_host.c`, not in a running game: all 842 pictures of
+  `DialogMovie` and the first 1,500 of `ChgCredits` (1280x720, 1.0 to 1.7 ms each) equal libvpx's own byte for byte, at the
+  right times, none dropped.
+- The AAC sound of the two credits stays with the library in the game's files, which decodes it in software. Checked
+  in the game's own program without a window: both tracks whole (249.5 s of sound in 2.2 s, every sample within 1 of what
+  macOS decodes), and 1,000 decoders made, fed, flushed and destroyed as the player does it, none stuck.

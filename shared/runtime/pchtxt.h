@@ -14,6 +14,7 @@
 #define PCHTXT_H
 #include "game_patches.h"
 #include "game_version.h"
+#include "start_notice.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,10 +32,14 @@ static int pchtxt_hex_digit(char c) {
 static void pchtxt_apply(Module *m, const char *tag, const PchtxtSite *reserved, size_t reserved_count) {
     const char *path = getenv("TOTK_PCHTXT");
     if (!path || !*path) return;
+    /* the player's own file: eight starts of one Mac ended at a path that was not there, with nothing on the screen */
+    start_notice_on("环境变量 TOTK_PCHTXT 指定的补丁文件用不了。让它指向一个存在的、为这个游戏版本做的 .pchtxt 文件，或者去掉这个变量，再开游戏。",
+                    "The patch file the environment variable TOTK_PCHTXT names cannot be used. Point it at a .pchtxt file that exists and was made for this version of the game, or unset it, then start the game again.");
     FILE *f = fopen(path, "r");
     if (!f) {
-        fprintf(stderr, "[%s] TOTK_PCHTXT: cannot open %s (%s); point it at a patch file that exists, or unset it\n", tag, path, strerror(errno));
-        runtime_fail("TOTK_PCHTXT: cannot open the file (the log has its path; point it at a patch file that exists, or unset it)");
+        char reason[900];
+        snprintf(reason, sizeof reason, "TOTK_PCHTXT: cannot open %s (%s); point it at a patch file that exists, or unset it", path, strerror(errno));
+        runtime_fail(reason);
     }
     char nso[256], want[41] = {0}; uint8_t id[20];
     snprintf(nso, sizeof nso, "extracted/%s/exefs/main", TOTK_GAME_DIR);
@@ -84,6 +89,7 @@ static void pchtxt_apply(Module *m, const char *tag, const PchtxtSite *reserved,
     }
     fclose(f);
     if (!matched) runtime_fail("TOTK_PCHTXT has no @nsobid line");
+    start_notice_off();
     fprintf(stderr, "[%s] TOTK_PCHTXT %s: %u patches, %u bytes in main (build id %s)\n", tag, path, count, bytes, want);
 }
 #endif

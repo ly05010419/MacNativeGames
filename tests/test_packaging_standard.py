@@ -90,6 +90,13 @@ STANDARDS = {
         or 'pipelines.mac_archive(' in t),   # its lists are those in the app's build folder it is given (tools/port_app)
 }
 
+STANDARDS |= {
+    # MNGSourceCommit in Info.plist: a crash report and the HUD name the code the app was built from, and MNG Launcher
+    # shows the update button blue only while the app is of an older one (user 2026-12-08). Ten ports wrote none, the others
+    # none when the Launcher built them (2026-12-22); tests/test_port_app.py checks what the two functions write
+    'the app names its commit': lambda t: re.search(r'\brecord_update_source\(|bundle\.update_record\(|\bMNG_COMMIT=', t) is not None,
+}
+
 GFX = 'games/{}/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m'
 
 # name -> (the sources of that packaging path, {standard not met: why})

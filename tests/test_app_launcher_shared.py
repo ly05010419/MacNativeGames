@@ -343,7 +343,8 @@ class EchoesOfWisdomLauncher(Common, Check, LauncherCase):
         env = self.env()
         self.assertEqual(env['TOTK_SHADER_CACHE'], str(self.data / 'shader-cache'))
         self.assertEqual(env['TOTK_SLOT_PURPOSE'], 'Echoes of Wisdom.app')
-        self.assertEqual((env['TOTK_GPU_BUDGET_MB'], env['DM_PRESENT_LINK_FALLBACK']), ('5000', '1'))
+        self.assertEqual(env['DM_PRESENT_LINK_FALLBACK'], '1')
+        self.assertNotIn('TOTK_GPU_BUDGET_MB', env)   # no limit of ours on the GPU's memory (test_gpu_error.py)
         self.assertTrue((self.data / 'args.txt').read_text().startswith(
             str(self.app / 'Contents/Resources/game/rewritten/v110') + ' '))
 

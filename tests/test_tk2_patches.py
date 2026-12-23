@@ -8,6 +8,8 @@ compiled without game files against a module image laid out as the NS2 main that
   page the game reads, the mean of the last five present intervals with its hitch cut and restart, and "framestep".
 - The trampoline check and the fade counters: 1.4.3's high-frame-rate fixes at the NS2 Edition's own sites, in veneers
   in the patch-area tail. Checked: every site and veneer word, and the branch back.
+- At least one physics step a frame (shared/runtime/physics_steps.h): the calls at both places that count the steps, and
+  their veneer; tests/test_physics_steps.py runs that code.
 - Cloth and hair get no patch: the NS2 Edition's clock already includes the frame ratio (the header's comment).
 - The settings panel's resolution (tk2_canvas.h; user 2026-12-11: "[分辨率 1080p, 画面比例 16:9] 为什么 不能调整？"): the
   game's display-0 setter, its "publish?" test and its publication go through three veneers, so the game's own size is
@@ -96,6 +98,7 @@ class Tk2Patches(unittest.TestCase):
         self.assertIn('real-time frame step: producer and second path at 9 guarded words', result.stderr)
         self.assertIn('trampoline check at the game\'s own 60 Hz scale', result.stderr)
         self.assertIn('fade counters at least 1 at 4 sites', result.stderr)
+        self.assertIn('at least one physics step a frame at 2 sites', result.stderr)
         self.assertIn('resolution: up to 2560x1440 (the game\'s own heaps; no 3840x2160 heap overlay in this app)', result.stderr)
         self.assertIn('canvas: the settings panel picks it up to 2560x1440', result.stderr)
         self.assertIn(ASPECT_LINE % '16:9', result.stderr)
@@ -233,7 +236,9 @@ class Tk2Patches(unittest.TestCase):
                               ('mismatch-lod', 'effects page patch: the LOD code does not match'),
                               ('effects-tail-in-use', 'effects page patch: stub space in use'),
                               ('mismatch-prompt', 'prompt cache: unexpected flush call'),
-                              ('prompt-tail-in-use', 'prompt cache: veneer space occupied')):
+                              ('prompt-tail-in-use', 'prompt cache: veneer space occupied'),
+                              ('mismatch-physics', 'physics-step code differs from verified 1.4.3'),
+                              ('physics-tail-in-use', 'physics-step veneer space in use')):
             with self.subTest(mode):
                 result = self.run_mode(mode)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)

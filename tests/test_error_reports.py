@@ -8,6 +8,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
@@ -257,6 +258,27 @@ class Crashes(Base):
                   '2   libsystem_c.dylib  0x000000018b000000 abort + 128\n3   TOTK   0x0000000100002000 runtime_die + 44\n')
         self.assertEqual(er.crash_message('abort', report), 'abort at TOTK runtime_die')
 
+    def test_a_crash_outside_the_games_modules_is_not_put_in_its_caller(self):
+        """2026-12-22: reports 510, 901 and 950 crashed in the app's own code or at a wild address, and were listed as
+        crashes in the game, at the place of the first game function below them."""
+        crash = ('[totk] signal=0x000000000000000b\npc=0x0000000102d5c330\nlr=0x0000000102d5c32c\nx=0x0000000000000000\n'
+                 'frame lr=0x0000000102d8193c\nframe lr=0x00000001218df970\nmain offset=0x00000000002db970\n')
+        caller = ', called from main offset=0x00000000002db970'
+        fields = {'program': 'TOTK', 'program at': '0x102c34000-0x1031e0000'}
+        self.assertEqual(er.crash_message('signal', crash), 'signal 11 outside the game code' + caller)   # an older report
+        self.assertEqual(er.crash_message('signal', crash, fields), 'signal 11 at TOTK+0x128330' + caller)
+        self.assertEqual(er.crash_message('signal', crash, {**fields, 'program at': '0x200000000-0x200004000'}),
+                         'signal 11 outside the game code' + caller)
+        self.assertEqual(er.crash_message('signal', crash, fields, 'TOTK prog_stage_set'), 'signal 11 at TOTK prog_stage_set' + caller)
+        inside = crash.replace('x=0x', 'main offset=0x0000000001141d30\nx=0x', 1)
+        self.assertEqual(er.crash_message('signal', inside, fields), 'signal 11 at main offset=0x0000000001141d30')
+
+    def test_a_second_threads_report_does_not_name_the_first(self):
+        """crash_log.h crash_take_turn: a file may hold the reports of several threads. The message is the first one's."""
+        first = '[totk] signal=0x000000000000000a\npc=0x0000000000000008\nx=0x0000000000000000\n'
+        second = er.ANOTHER_THREAD + 'thread: W2 (id 7)\n[totk] signal=0x000000000000000b\nmain offset=0x00000000012d6394\n'
+        self.assertEqual(er.crash_message('signal', first + second), 'signal 10')
+
     def test_a_fatal_exit_is_reported_by_its_reason(self):
         path, _ = self.crash_file(output='boot\n[totk-gfx] pool 7 overflow at 0x1234\n\n', report='')
         path.write_text(path.read_text().replace('why: signal', 'why: exit-die', 1))
@@ -265,6 +287,18 @@ class Crashes(Base):
         body = sender.bodies[0]
         self.assertEqual((body['kind'], body['message']), ('exit-die', 'exit-die: [totk-gfx] pool 7 overflow at 0x1234'))
         self.assertEqual(body['detail'], 'boot\n[totk-gfx] pool 7 overflow at 0x1234\n')
+
+    def test_a_line_another_thread_prints_after_the_reason_is_not_the_reason(self):
+        """2026-12-21, reports 1137 and 1138: the controller's thread printed its line after the reason, and the site
+        listed both under that line instead of the mods folder that stopped the start."""
+        path, _ = self.crash_file(output='boot\n[totk] FAIL: the mods folder\n[exit] exit-fail (code 1): the mods folder\n'
+                                         '[totk-input] a controller connected\n', report='')
+        path.write_text(path.read_text().replace('why: signal', 'why: exit-fail', 1))
+        sender = Sender()
+        self.run_sender(sender)
+        body = sender.bodies[0]
+        self.assertEqual(body['message'], 'exit-fail: [exit] exit-fail (code 1): the mods folder')
+        self.assertIn('a controller connected', body['detail'])
 
     def test_a_test_runs_crash_is_not_sent(self):
         path, _ = self.crash_file()
@@ -293,14 +327,18 @@ class Crashes(Base):
 @unittest.skipUnless(shutil.which('xcrun'), 'needs Xcode command line tools')
 class CrashLogHeader(Base):
     """A program built with crash_log.h, its output thrown away as a player's game's is, crashes: the crash file has
-    the output (oldest first, the last 8 MiB of a longer one) and the report, and the sender reads it."""
+    the output (oldest first, the first 256 KiB and the last 8 MiB of a longer one) and the report, and the sender reads
+    it."""
 
-    def build(self, lines, owner=None, controls=None):
+    def build(self, lines, owner=None, controls=None, named='TOTK_SLOT_OWNER', app=None, commit=None):
+        """The crash file of a run. app: the .app the program lies in, started as the ports' scripts start their game (a
+        path from the folder they changed to); commit: what its launcher hands over."""
         src = self.tmp / 'crash.c'
         src.write_text(f'''#include "crash_log.h"
 #include <signal.h>
 static void handler(int num) {{ crash_log_begin("signal"); const char m[] = "[totk] signal=000000000000000b\\nmain offset=00000000001a2b3c\\n";
-  write(2, m, sizeof m - 1); signal(num, SIG_DFL); raise(num); }}
+  write(2, m, sizeof m - 1); const char *c = getenv("TOTK_SOURCE_COMMIT"); dprintf(2, "the game says: %s\\n", c ? c : "(not recorded)");
+  signal(num, SIG_DFL); raise(num); }}
 int main(void) {{
   int f = open("/dev/null", O_WRONLY); dup2(f, 1); dup2(f, 2); close(f);
   crash_log_start();
@@ -314,15 +352,17 @@ int main(void) {{
   pthread_setname_np("GameWorker");
   signal(SIGSEGV, handler); raise(SIGSEGV); return 0; }}
 ''')
-        exe = self.tmp / 'Crasher'
+        game = app / 'Contents/Resources/game' if app else self.tmp
+        exe = game / 'build/Crasher'
+        exe.parent.mkdir(parents=True)
         subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', f'-I{ROOT / "shared/runtime"}',
                         str(src), '-o', str(exe)], check=True, capture_output=True)
         home = self.tmp / 'home'
         home.mkdir()
-        env = {k: v for k, v in os.environ.items() if k not in ('TOTK_SLOT_OWNER', 'TOTK_CONTROLS')}
-        r = subprocess.run([str(exe)], env={**env, 'HOME': str(home), **(owner and {'TOTK_SLOT_OWNER': owner} or {}),
-                                            **(controls and {'TOTK_CONTROLS': str(controls)} or {})},
-                           capture_output=True)
+        given = {named: owner, 'TOTK_CONTROLS': controls and str(controls), 'TOTK_SOURCE_COMMIT': commit}
+        env = {k: v for k, v in os.environ.items() if k not in ('TOTK_SLOT_OWNER', 'PSV_SLOT_OWNER', *given)}
+        r = subprocess.run(['build/Crasher'], env={**env, 'HOME': str(home), **{k: v for k, v in given.items() if v}},
+                           cwd=game, capture_output=True)
         self.assertLess(r.returncode, 0)   # died of its signal
         (found,) = (home / 'Library/Logs/MacNativeGames/crashes').iterdir()
         return found
@@ -335,6 +375,51 @@ int main(void) {{
         self.assertTrue(output.endswith('line 1999 of the game\'s output\nlast words\n'))
         self.assertTrue(report.startswith('[totk] signal='))
         self.assertEqual(er.crash_message('signal', report), 'signal 11 at main offset=00000000001a2b3c')
+
+    def app_of_commit(self, commit):
+        app = self.tmp / 'A Game.app'
+        (app / 'Contents').mkdir(parents=True)
+        info = {'CFBundleName': 'A Game', 'MNGSourceRepo': '/r', **({'MNGSourceCommit': commit} if commit else {}), 'MNGWorkFolder': '/w'}
+        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+        return app
+
+    def test_the_commit_of_the_app(self):
+        """2026-12-22: 151 of 578 reports did not say which code they were of, most of them the ports', whose launchers
+        hand no commit to the game: it reads its app's Info.plist, and its own line and the HUD box have it then too."""
+        fields, _, report = er.parse_crash(self.build(10, app=self.app_of_commit('0123abc')).read_text())
+        self.assertEqual(fields.get('commit'), '0123abc')
+        self.assertIn('the game says: 0123abc\n', report)
+        self.assertIn('commit: 0123abc\n', er.crash_state(fields))   # at the top of what the site shows
+
+    def test_a_whole_hash_is_named_by_its_first_seven_digits(self):
+        """A report's 32 hex digits and more are taken out before it is sent (build_errors.py): seven stay."""
+        path = self.build(10, app=self.app_of_commit('0123abc' + 'd' * 33))
+        fields, _, report = er.parse_crash(path.read_text())
+        self.assertEqual(fields.get('commit'), '0123abc')
+        self.assertIn('the game says: 0123abc\n', report)
+        self.assertIn('\ncommit: 0123abc\n', be.clean(path.read_text()))
+
+    def test_the_commit_a_launcher_hands_over(self):
+        """The launchers whose game runs from a work folder: no Info.plist lies above the program."""
+        fields, _, _ = er.parse_crash(self.build(10, commit='89abcde').read_text())
+        self.assertEqual(fields.get('commit'), '89abcde')
+
+    def test_no_commit_is_made_up(self):
+        for app in (None, self.app_of_commit(None)):
+            with self.subTest(app=app):
+                self.assertNotIn('commit', er.parse_crash(self.build(10, app=app).read_text())[0])
+                shutil.rmtree(self.tmp / 'home')
+                shutil.rmtree(self.tmp / 'build', ignore_errors=True)
+
+    def test_a_launcher_whose_game_runs_outside_the_app_hands_the_commit_over(self):
+        found = []
+        for launcher in sorted((ROOT / 'games').glob('*/app/launcher.m')):
+            text = launcher.read_text()
+            if re.search(r'objectForInfoDictionaryKey:@"\w+WorkFolder"', text):
+                found.append(launcher.parts[-3])
+                with self.subTest(game=found[-1]):
+                    self.assertRegex(text, r'objectForInfoDictionaryKey:@"MNGSourceCommit"\];(?s:.{0,120})setenv\("TOTK_SOURCE_COMMIT"')
+        self.assertLessEqual({'alc', 'by3', 'dread', 'pla', 'unicorn'}, set(found))
 
     def test_the_state_the_game_was_in(self):
         """2026-12-13: the first reports on the site needed another run to tell how long the game had run, which thread
@@ -366,7 +451,12 @@ int main(void) {{
         fields, _, _ = er.parse_crash(self.build(10, owner='claude').read_text())
         self.assertEqual(fields['owner'], 'claude')
 
-    def logged(self, how):
+    def test_a_test_run_of_pokemon_scarlet_is_marked(self):
+        """Its runtime writes PSV_ where the others write TOTK_."""
+        fields, _, _ = er.parse_crash(self.build(10, owner='claude', named='PSV_SLOT_OWNER').read_text())
+        self.assertEqual(fields.get('owner'), 'claude')
+
+    def logged(self, how, lines=2000):
         """The program with the log on (stdout and stderr a file, as the app's launcher makes it with TOTK_DEBUG_LOG):
         a crash whose handler ends as the loaders' do (mng_exit_signal), or an mng_abort whose abort_report ends the
         crash log before it raises SIGABRT again. The crash file, the log, and the exit status."""
@@ -405,7 +495,7 @@ int main(int argc, char **argv) {
   raise(SIGSEGV);
   return 0;
 }
-''')
+'''.replace('i < 2000', f'i < {lines}'))
         exe = self.tmp / 'Logged'
         subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', f'-I{ROOT / "shared/runtime"}',
                         str(src), '-o', str(exe)], check=True, capture_output=True)
@@ -452,13 +542,35 @@ int main(int argc, char **argv) {
         self.assertEqual(body['message'], 'exit-test-abort: [exit] exit-test-abort (code 134): a fatal error 3')
         self.assertIn('host abort, call stack', unpack(body['log_gz']))
 
-    def test_a_long_output_keeps_its_last_8_mib_in_order(self):
-        path = self.build(400_000)
-        _, output, _ = er.parse_crash(path.read_text())
-        lines = [line for line in output.splitlines() if line.startswith('line ')]
-        self.assertEqual(len(output.encode()), 8 << 20)
-        numbers = [int(line.split()[1]) for line in lines[1:]]
-        self.assertEqual(numbers, list(range(numbers[0], 400_000)))
+    def said(self, lines):
+        return ''.join(f"line {i} of the game's output\n" for i in range(lines)) + 'last words\n'
+
+    def check_long(self, path, said):
+        """Its beginning has the commit, the settings and the start's lines (2026-12-22: 35 reports of long games had
+        only their last 8 MiB), its end what led to the crash; between them a line says how much is not there."""
+        fields, output, _ = er.parse_crash(path.read_text())
+        self.assertEqual(fields['output'], f'{len(said)} bytes, the first 256 KiB and the last 8 MiB below')
+        first, left, last = re.split(r'\n--- (\d+) bytes left out ---\n', output)
+        self.assertEqual((len(first), len(last)), (256 << 10, 8 << 20))
+        self.assertEqual(len(first) + int(left) + len(last), len(said))
+        self.assertTrue(said.startswith(first), 'the beginning is not the output\'s')
+        self.assertTrue(said.endswith(last), 'the end is not the output\'s, in order')
+
+    def test_a_long_output_keeps_its_beginning_and_its_last_8_mib_in_order(self):
+        self.check_long(self.build(400_000), self.said(400_000))
+
+    def test_a_long_log_does_too(self):
+        self.check_long(self.logged('signal', 400_000)[0], self.said(400_000))
+
+    def test_nothing_is_left_out_where_the_two_parts_meet(self):
+        """An output longer than the last 8 MiB by less than the beginning kept is whole."""
+        said = self.said(260_000)
+        self.assertTrue(8 << 20 < len(said) < (8 << 20) + (256 << 10))
+        for run in (self.build, lambda lines: self.logged('signal', lines)[0]):
+            fields, output, _ = er.parse_crash(run(260_000).read_text())
+            self.assertEqual(fields['output'], f'{len(said)} bytes, all below')
+            self.assertTrue(output == said)
+            shutil.rmtree(self.tmp / 'home')
 
     def test_a_full_pipe_never_holds_a_game_up(self):
         """The output's pipe: stdout and stderr both, its write end not blocking, so a reader that falls behind loses a

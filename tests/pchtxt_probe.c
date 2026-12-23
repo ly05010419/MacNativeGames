@@ -12,7 +12,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-_Noreturn void runtime_fail(const char *message) { printf("FAIL %s\n", message); exit(3); }
+/* TOLD: the player reads the reason and this advice on the screen (runtime/start_notice.h) */
+_Noreturn void runtime_fail(const char *message) {
+    if (mng_exit_notice_hook) printf("TOLD %s\n", start_notice_now.en);
+    printf("FAIL %s\n", message);
+    exit(3);
+}
 
 int main(void) {
     enum { SIZE = 0x3000000 };
@@ -21,6 +26,7 @@ int main(void) {
     Module m = {0};
     m.name = "main"; m.base = image; m.file_size = m.size = SIZE;
     patch_pchtxt(&m);
+    if (mng_exit_notice_hook) { printf("FAIL the notice stays on after the file was read\n"); return 4; }
     for (int i = 0; i < 16; i++) printf("%02x", image[0x40 + i]);
     printf("\n");
     return 0;

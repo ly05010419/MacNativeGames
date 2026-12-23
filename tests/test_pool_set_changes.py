@@ -13,25 +13,49 @@ player's verified data). No game data lives in tests.
 import json
 import os
 from pathlib import Path
+import platform
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 
 NVN = Path(__file__).resolve().parents[1] / 'games/totk/third_party/d2r_gfx/gfx/nvn'
 PROBE = 'probe-gpu-memory-demand'
+EPOCHS = r'''
+#include "nvn_dirty.c"
+void dm_fault_hook_register(int (*fn)(void *, int, void *)) { (void)fn; }
+void dm_guest_write_prep_register(void (*fn)(void *, size_t)) { (void)fn; }
+int main(void) {
+    size_t page = (size_t)getpagesize();
+    char *pool = mmap(NULL, 8 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0), *other = pool + 4 * page;
+    nvn_dirty_add_range(pool, 4 * page);
+    uint64_t first = nvn_dirty_span_epoch(pool + page, page);
+    if (!first) return 1;
+    nvn_dirty_add_range(other, 4 * page);
+    if (nvn_dirty_span_epoch(pool + page, page) != first) return 2;   // another pool's registration
+    nvn_dirty_remove_range(pool);
+    if (nvn_dirty_span_epoch(pool + page, page)) return 3;            // no pool there
+    nvn_dirty_add_range(pool, 4 * page);
+    if (nvn_dirty_span_epoch(pool + page, page) <= first) return 4;   // the same memory, another registration
+    return 0;
+}
+'''
 
 
 class WhatEachDependsOn(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.mtl = (NVN / 'nvn_mtl.m').read_text()
-        cls.dirty = (NVN / 'nvn_dirty.c').read_text()
 
+    @unittest.skipUnless(platform.system() == 'Darwin' and shutil.which('xcrun'), 'macOS with clang')
     def test_a_range_registered_again_is_another_epoch(self):
-        self.assertIn('uint64_t nvn_dirty_span_epoch(const void *addr, size_t len);', (NVN / 'nvn_dirty.h').read_text())
-        # both builds of the tracker (the BotW one keeps several ranges a pool) number a range when it is registered
-        self.assertEqual(self.dirty.count('atomic_store(&r->birth, atomic_fetch_add(&g_births, 1) + 1);'), 2)
-        self.assertEqual(self.dirty.count('uint64_t nvn_dirty_span_epoch(const void *addr, size_t len) {'), 2)
+        for build in ([], ['-DGAME_BOTW=1']):   # the Breath of the Wild tracker keeps several ranges a pool
+            with self.subTest(build=build), tempfile.TemporaryDirectory() as folder:
+                program = Path(folder) / 'epochs'
+                subprocess.run(['xcrun', 'clang', '-std=gnu11', '-x', 'c', '-', '-I', str(NVN), *build, '-o', str(program)],
+                               input=EPOCHS, check=True, capture_output=True, text=True)
+                self.assertEqual(subprocess.run([str(program)], timeout=30).returncode, 0)
 
     def test_captures_follow_their_own_table(self):
         self.assertIn('return nvn_dirty_span_epoch((const void *)(uintptr_t)u->addr,(size_t)u->size);', self.mtl)

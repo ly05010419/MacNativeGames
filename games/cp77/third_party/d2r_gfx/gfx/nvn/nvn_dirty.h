@@ -22,6 +22,8 @@ int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp);
 int nvn_dirty_runs_since(const void *addr, size_t len, uint64_t stamp, void (*fn)(void *ctx, uintptr_t lo, uintptr_t hi), void *ctx);   // OOT: runs of pages written after stamp (0: untracked)
 void *nvn_dirty_gpu_write_begin(void *addr, size_t len);   // write guest memory on behalf of the GPU: not counted as a CPU write
 void nvn_dirty_gpu_write_end(void *tok);
+void *nvn_dirty_map_begin(const void *addr, size_t len, size_t *read_only);   // until _end every page is writable, for Metal to make a buffer over them (nvn_dirty_reg.inc); *read_only: how many were not
+void nvn_dirty_map_end(void *tok);
 typedef struct { uintptr_t page; uint64_t pc, lr; uint32_t src; uint64_t t; } nvn_dirty_rec;   // src 0: guest write (fault), 1: host write; t: CLOCK_UPTIME_RAW ns of the unprotection
 int nvn_dirty_recent_snapshot(nvn_dirty_rec *out, int max);   // OOT_RACE_CHECK: the latest records (at most max), oldest first
 void nvn_dirty_recent_enable(void);   // turn the record ring on without DM_NVN_TILELOG

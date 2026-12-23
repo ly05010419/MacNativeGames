@@ -37,8 +37,7 @@ static void rom_child_add(RuntimeDirectoryEntry **list,size_t *count,const char 
 int runtime_romfs_directory_handle(uint64_t h){return h>=ROM_DIR_BASE&&h<ROM_DIR_BASE+ROM_DIR_MAX;}
 unsigned runtime_romfs_directory_open(uint64_t *out,const char *path,int mode){
  unsigned flags=(unsigned)mode;if(!out||!path||!(flags&3)||(flags&~0x80000003u))return INVALID;
- runtime_fs_init();const char *relative=rom_path(path);char prefix[4096];
- const char *colon=strchr(path,':');const char *root=colon?colon+1:"";int is_root=runtime_romfs_owns(path)&&*root=='/'&&strspn(root,"/")==strlen(root);
+ runtime_fs_init();const char *relative=rom_path(path);char prefix[4096];int is_root=!relative&&rom_is_root(path);
  if(!relative&&!is_root)return NOT_FOUND;
  if(is_root)prefix[0]=0;else{size_t n=strlen(relative);while(n&&relative[n-1]=='/')n--;if(n+2>sizeof prefix)return INVALID;memcpy(prefix,relative,n);prefix[n]='/';prefix[n+1]=0;}
  if(*prefix&&!folder_exists(prefix))return NOT_FOUND;

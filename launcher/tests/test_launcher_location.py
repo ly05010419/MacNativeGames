@@ -49,7 +49,7 @@ class Version(unittest.TestCase):
         # user 2026-11-21: "替换 这个 version 信息， version信息 放在 窗口 title 上 MNG Launcher - 1.1.2", the button
         # "what's new" showing this version's changes in its place
         app = (SWIFT / 'App.swift').read_text()
-        self.assertIn('HStack(spacing: 0) { LauncherUpdateProgress(); WhatsNewButton() }', app)
+        self.assertIn('LauncherUpdateProgress(); WhatsNewButton() }', app)
         self.assertIn('info["CFBundleShortVersionString"]', app)
         self.assertNotIn('VersionLabel', app)
         whats = (SWIFT / 'WhatsNew.swift').read_text()

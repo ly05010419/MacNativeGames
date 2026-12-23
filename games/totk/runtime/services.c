@@ -222,41 +222,11 @@ static void memory_init(void) {
  heap=low_space+HEAP_OFF;heap_file_backing();
  fprintf(stderr,"[totk] guest layout: alias %#llx+%#llx stack %#llx+%#llx heap %#llx (cap %#llx)\n",(unsigned long long)ALIAS_START,ALIAS_SIZE,(unsigned long long)STACK_START,STACK_SIZE,(unsigned long long)(uintptr_t)heap,HEAP_CAP);
 }
-/* Scoped stack moves: independent host backing, copy back on unmap.
- * Logical accounting is 4 KiB; Darwin protections are rounded to 16 KiB.
- * The leading/trailing partial source pages cannot be isolated on this host.
- */
 static pthread_mutex_t memory_lock=PTHREAD_MUTEX_INITIALIZER;
-typedef struct{uint64_t dst,src,size;} StackMap;static StackMap stack_maps[4096];static unsigned nstack_maps;
-static int overlaps(uint64_t a,uint64_t n,uint64_t b,uint64_t m){return a<b+m&&b<a+n;}
-static uint64_t stack_move(int unmap,uint64_t dst,uint64_t src,uint64_t size){
- if(!size||((dst|src|size)&4095))return 0xcc01;
- if(dst<STACK_START||size>STACK_SIZE||dst-STACK_START>STACK_SIZE-size)return 0xdc01;
- int inHeap=src>=(uintptr_t)heap&&size<=heap_size&&src-(uintptr_t)heap<=heap_size-size;
- uint64_t aliasStart=ALIAS_START;
- int inAlias=src>=aliasStart&&size<=ALIAS_SIZE&&src-aliasStart<=ALIAS_SIZE-size;
- if(!inHeap&&!inAlias)return 0xdc01;
- pthread_mutex_lock(&memory_lock);
- if(inAlias){unsigned first=(unsigned)((src-aliasStart)/4096);for(uint64_t i=0;i<size/4096;i++)if(!alias_pages[first+i]){pthread_mutex_unlock(&memory_lock);return 0xdc01;}}
-
- unsigned found=nstack_maps;for(unsigned i=0;i<nstack_maps;i++)if(stack_maps[i].dst==dst&&stack_maps[i].src==src&&stack_maps[i].size==size)found=i;
- uint64_t lo=dst&~0x3fffULL,hi=(dst+size+0x3fff)&~0x3fffULL;
- uint64_t slo=(src+0x3fff)&~0x3fffULL,shi=(src+size)&~0x3fffULL;
- if(unmap){
-  if(found==nstack_maps){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_READ|PROT_WRITE))runtime_fail("restore moved stack source");
-  memcpy((void *)src,(const void *)dst,size);stack_maps[found]=stack_maps[--nstack_maps];
-  for(uint64_t page=lo;page<hi;page+=0x4000){int used=0;for(unsigned i=0;i<nstack_maps;i++)if(overlaps(page,0x4000,stack_maps[i].dst,stack_maps[i].size))used=1;
-   if(!used&&mprotect((void *)page,0x4000,PROT_NONE))runtime_fail("decommit moved stack");}
- }else{
-  if(nstack_maps==4096){pthread_mutex_unlock(&memory_lock);return 0xd401;}
-  for(unsigned i=0;i<nstack_maps;i++)if(overlaps(dst,size,stack_maps[i].dst,stack_maps[i].size)||overlaps(src,size,stack_maps[i].src,stack_maps[i].size)){pthread_mutex_unlock(&memory_lock);return 0xdc01;}
-  if(mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE))runtime_fail("commit moved stack");memcpy((void *)dst,(const void *)src,size);
-  if(shi>slo&&mprotect((void *)slo,shi-slo,PROT_NONE))runtime_fail("protect moved stack source");
-  stack_maps[nstack_maps++]=(StackMap){dst,src,size};
- }
- pthread_mutex_unlock(&memory_lock);return 0;
-}
+#ifdef GAME_LOADS_NRO
+#define STACK_SOURCE_LOADED runtime_ro_query   /* ro_host.c */
+#endif
+#include "stack_moves.h"   /* svcMapMemory, svcUnmapMemory: the stacks of the game's threads */
 static uint64_t alias_map(int unmap,uint64_t addr,uint64_t size){
  uint64_t start=ALIAS_START;
  if(!size||((addr|size)&4095))return 0xcc01;
@@ -449,7 +419,7 @@ void *runtime_override(const char *name) {
  void *opusms=runtime_ns2_opus_ms_override(name);if(opusms)return opusms;
  void *offline=runtime_offline_override(name);if(offline)return offline;
  #endif
- void *input=runtime_input_override(name);if(input)return input;void *font=runtime_font_override(name);if(font)return font;void *codec=runtime_codec_override(name);if(codec)return codec;void *movie=runtime_movie_override(name);if(movie)return movie;void *clock=runtime_time_override(name);if(clock)return clock;void *applet=runtime_applet_override(name);if(applet)return applet;void *swkbd=runtime_swkbd_override(name);if(swkbd)return swkbd;void *account=runtime_account_override(name);if(account)return account;void *fs=runtime_fs_override(name);if(fs)return fs;void *front=runtime_front_override(name);return front?front:runtime_gfx_override(name);
+ void *input=runtime_input_override(name);if(input)return input;void *font=runtime_font_override(name);if(font)return font;void *codec=runtime_codec_override(name);if(codec)return codec;void *movie=runtime_movie_override(name);if(movie)return movie;void *clock=runtime_time_override(name);if(clock)return clock;void *applet=runtime_applet_override(name);if(applet)return applet;void *swkbd=runtime_swkbd_override(name);if(swkbd)return swkbd;void *account=runtime_account_override(name);if(account)return account;void *fs=runtime_fs_override(name);if(fs)return fs;void *front=runtime_front_override(name);if(front)return front;void *gfx=runtime_gfx_override(name);return gfx?gfx:runtime_page_override(name);
 }
 void runtime_core_checkpoint(void);
 #ifdef GAME_BOTW
@@ -526,13 +496,7 @@ uint64_t runtime_svc(unsigned num,uint64_t *r,const char *module,uint64_t offset
    while(low>0&&alias_pages[low-1]==allocated)low--;while(high<sizeof(alias_pages)&&alias_pages[high]==allocated)high++;
    base=ALIAS_START+(uint64_t)low*4096;size=(uint64_t)(high-low)*4096;state=allocated?5:0;perm=allocated?3:0;
   }
-  for(unsigned i=0;i<nstack_maps;i++){
-   StackMap *m=&stack_maps[i];uint64_t end=m->dst+m->size,send=m->src+m->size;
-   if(addr>=m->dst&&addr<end){base=m->dst;size=m->size;state=0xb;perm=3;break;}
-   if(addr>=m->src&&addr<send){base=m->src;size=m->size;state=5;perm=0;attr=4;break;}
-   if(state==0){uint64_t oldEnd=base+size;if(end<=addr&&end>base)base=end;if(m->dst>addr&&m->dst<oldEnd)oldEnd=m->dst;size=oldEnd-base;}
-   else if(state==5){uint64_t oldEnd=base+size;if(send<=addr&&send>base)base=send;if(m->src>addr&&m->src<oldEnd)oldEnd=m->src;size=oldEnd-base;}
-  }pthread_mutex_unlock(&memory_lock);
+  stack_query(addr,&base,&size,&state,&perm,&attr);pthread_mutex_unlock(&memory_lock);
   struct {uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info={base,size,state,attr,perm,0,0,0};
   if(r[0])memcpy((void *)(uintptr_t)r[0],&info,sizeof(info));r[0]=0;r[1]=0;return 0;
  }

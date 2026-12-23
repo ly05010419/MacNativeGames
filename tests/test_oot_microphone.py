@@ -56,7 +56,10 @@ class Microphone(unittest.TestCase):
         self.assertNotIn('requestRecordPermission', CORE + MAC)   # the game itself never prompts
 
     def test_built_and_linked(self):
-        self.assertIn('runtime/audio_input.c runtime/audio_input_mac.m', MAKEFILE)
+        for name in ('audio_input.c', 'audio_input_mac.m'):   # what is in runtime/ is in the program unless the Makefile names it
+            self.assertTrue((OOT/'runtime'/name).is_file())
+            self.assertNotIn(name, MAKEFILE)
+        self.assertIn('$(RUNTIME_SRC)', MAKEFILE)
         self.assertIn('-framework CoreAudio -framework AVFAudio', MAKEFILE)
 
     def test_every_input_stream_call_the_game_imports_is_answered(self):

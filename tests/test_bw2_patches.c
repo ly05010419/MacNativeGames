@@ -78,15 +78,17 @@ __asm__(".text\n.p2align 2\n.globl _enter\n_enter:\n"
         "  ldp x19, x20, [sp, #16]\n  ldp x21, x22, [sp, #32]\n  ldp x23, x24, [sp, #48]\n"
         "  ldp x25, x26, [sp, #64]\n  ldp x27, x28, [sp, #80]\n  ldp d8, d9, [sp, #96]\n  ldp x29, x30, [sp], #176\n  ret\n");
 enum { BR_X28 = 0xd61f0380 };
-static void run(uint64_t from, uint64_t to, Regs *r) {
-    const uint32_t was = word_at(to);
+static void code_runs(int on) {   /* the image's code: executable for a call, writable between */
     mprotect(m.base, DATA_PAGE, PROT_READ | PROT_WRITE);
-    put(to, BR_X28);
+    if (!on) return;
     if (mprotect(m.base, (TEXT_END + 0x3fff) & ~0x3fff, PROT_READ | PROT_EXEC) || mprotect(m.base + PATCH_OFF, DATA_PAGE - PATCH_OFF, PROT_READ | PROT_EXEC)) { perror("mprotect"); exit(4); }
     sys_icache_invalidate(m.base, (TEXT_END + 0x3fff) & ~0x3fff); sys_icache_invalidate(m.base + PATCH_OFF, DATA_PAGE - PATCH_OFF);
-    enter(r, m.base + from);
-    mprotect(m.base, DATA_PAGE, PROT_READ | PROT_WRITE);
-    put(to, was);
+}
+static void run(uint64_t from, uint64_t to, Regs *r) {
+    const uint32_t was = word_at(to);
+    code_runs(0); put(to, BR_X28);
+    code_runs(1); enter(r, m.base + from);
+    code_runs(0); put(to, was);
 }
 static int near_to(float a, float b) { return fabsf(a - b) <= 2e-6f * fmaxf(1, fabsf(b)); }
 
@@ -177,6 +179,40 @@ static void pick(int mode, unsigned w, unsigned h, const char *what) {
     CHECK(u64_at(0x1f314f0) == pack(w, h) && runtime_output_size_current() == pack(w, h), "%s: the static %#llx", what, (unsigned long long)u64_at(0x1f314f0));
     present(); CHECK(gfx[0x11bd] == 0xff, "%s: asked again although it is drawn", what);
 }
+/* One game frame while a pre-rendered movie plays: the game gives the task and the window the movie's size, in every
+   frame (main+0xde3f34..0xde3f70), and then presents. Returns 1 if we asked for its display mode, which the game applies. */
+static int movie_frame(void) {
+    const uint32_t size[2] = {1920, 1080};
+    code_runs(1);
+    ((void (*)(void *, int, const void *))(uintptr_t)(m.base + 0xd2cdb4))(task, 0, size);
+    ((void (*)(void *, int, int, unsigned, unsigned))(uintptr_t)(m.base + 0xb53c34))(window_size, 0, 0, size[0], size[1]);
+    code_runs(0);
+    present();
+    if (gfx[0x11bd] == 0xff) return 0;
+    game_applies_mode();
+    return 1;
+}
+static int movie(int frames) { int asked = 0; for (int i = 0; i < frames; i++) asked += movie_frame(); return asked; }
+/* 1030: at every present of a movie the game was asked for its mode again, so its targets were made twice a frame until
+   the memory was gone. The picture is the movie's while it plays; a pick is asked for once, whatever is drawn. */
+static void check_movie(void) {
+    pick(OUTPUT_MODE_NATIVE_4K, 3840, 2160, "4K before the movie");
+    int asked = movie(300); CHECK(!asked, "a movie of 300 frames: the game was asked for its mode %d times", asked);
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_720P), "a pick while the movie plays");
+    asked = movie(300); CHECK(asked == 1, "a pick while the movie plays: asked %d times, not once", asked);
+    gfx[0x11bd] = gfx[0x11be]; present();   /* the movie ends: the game asks for its own mode (main+0xde3940) */
+    CHECK(gfx[0x11bd] == gfx[0x11be], "the game's own request at the movie's end was replaced");
+    game_applies_mode(); expect_drawn(1280, 720, "after the movie");
+    present(); CHECK(gfx[0x11bd] == 0xff, "asked again after the movie");
+    CHECK(runtime_output_mode_set(OUTPUT_MODE_OFF), "2560x1440 after the movie"); gfx[0x11bd] = 1; present();
+    CHECK(gfx[0x11bd] == 1, "the game's own request was replaced by a pick");
+    gfx[0x11bd] = 0xff; present(); CHECK(gfx[0x11bd] == 0, "the pick was lost behind the game's own request");
+    game_applies_mode(); expect_drawn(2560, 1440, "the pick after the game's own request");
+    CHECK(runtime_output_canvas_set(2560, 1080), "the same width, another height"); present();
+    CHECK(gfx[0x11bd] == 0, "another height of the same width was not asked for");
+    game_applies_mode(); expect_drawn(2560, 1080, "another height of the same width");
+    pick(OUTPUT_MODE_OFF, 2560, 1440, "the game's own after the movie");
+}
 /* The main camera's update, as patched, on a camera of the game's shape: the view at +0x28 of the singleton, its projection
    at +0x10 of that (near / far at +0x98, the ratio at +0xb0), and a 2560x1440 layer. */
 static uint8_t singleton[0x208], source[0x80], layer[0x48];
@@ -259,6 +295,7 @@ static void check_canvas(int five_k) {
     present(); game_applies_mode(); expect_drawn(1600, 900, "the window's size");
     CHECK(!runtime_output_canvas_set(cw + 16, ch) && !runtime_output_canvas_set(320, 180), "a canvas outside 640x360..%ux%u", cw, ch);
     pick(OUTPUT_MODE_OFF, 2560, 1440, "the game's own again");
+    check_movie();
 }
 static float page_float(unsigned off) { float v; memcpy(&v, m.base + DATA_PAGE + off, 4); return v; }
 

@@ -79,15 +79,22 @@ def deployment_target():
 
 
 def source_commit(repo=REPO):
-    """The checkout's commit (MNGSourceCommit: MNG Launcher's cards show it), None outside a Git checkout."""
-    done = subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+    """The source's commit in seven digits, as build_app.source_commit: of MNG Launcher's own copy of the source, which has
+    no .git, the one its .mng-source-commit names. None where neither says."""
+    marker = Path(repo) / '.mng-source-commit'
+    if marker.is_file():
+        return marker.read_text().strip()[:7]
+    done = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--short=7', 'HEAD'], capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 else None
 
 
 def update_record(work, repo=REPO, python=None):
     """What made the app, for MNG Launcher's update (update_runtime.py reads them; build_app.record_update_source writes
-    the same keys): this checkout, the work folder and the build's Python."""
-    return {'MNGSourceRepo': str(repo), 'MNGWorkFolder': str(work), 'MNGBuildPython': python or sys.executable}
+    the same keys): this checkout, the work folder and the build's Python; and its commit, which a crash report and the HUD
+    name, and by which MNG Launcher tells whether an update brings anything new (tools/builder_jobs/installed.py current)."""
+    commit = source_commit(repo)
+    return {'MNGSourceRepo': str(repo), 'MNGWorkFolder': str(work), 'MNGBuildPython': python or sys.executable,
+            **({'MNGSourceCommit': commit} if commit else {})}
 
 
 def write_info(app, info):

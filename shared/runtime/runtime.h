@@ -276,17 +276,6 @@ uint8_t *runtime_module_base(const char *name);   /* runtime/loader.c: "main", "
 uint64_t runtime_module_permission(uint64_t address,uint64_t size,unsigned permission);
 uint64_t runtime_module_lock_permission(uint64_t address,uint64_t size,unsigned mask,unsigned attribute);
 int runtime_module_query(uint64_t address,uint64_t *base,uint64_t *size,unsigned *state,unsigned *permission,unsigned *attribute);
-#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
-#else
-#if defined(GAME_DREAD)
-/* A range wholly inside one module's data or .bss whose 4 KiB pages are all read-write and not locked (memory state
-   CodeData, which svcMapMemory accepts as a stack source). */
-int runtime_module_data_rw(uint64_t address,uint64_t size);
-#endif
-#endif
-#endif
 void runtime_oe_push_message(uint32_t message);
 void hle_bind_system_event(void *event, int autoclear);
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
@@ -340,6 +329,7 @@ uint32_t svc_thread_main_init(void);
 int svc_thread(int num,uint64_t *regs);
 
 void *runtime_gfx_override(const char *name);
+void *runtime_page_override(const char *name);   /* console_pages.c: asked last */
 int runtime_gfx_fault(void *addr,int is_write,void *context);
 /* A thread that reads guest memory it does not own (uniform snapshot copies) sets this around the read: a SIGBUS / SIGSEGV
    on that thread then returns 1 from sigsetjmp instead of taking the process down (loader.c signal handler). */
@@ -1969,14 +1959,6 @@ void runtime_feedback_attach(GCController *controller);
 void runtime_feedback_active(void);   /* the app became active: manual-activation controllers need their sensors on again */
 #endif
 void runtime_feedback_detach(GCController *controller);
-#endif
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
-#else
-#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
-/* A range wholly inside one module's data or .bss whose 4 KiB pages are all read-write and not locked (memory state
-   CodeData, which svcMapMemory accepts as a stack source). */
-int runtime_module_data_rw(uint64_t address,uint64_t size);
-#endif
 #endif
 #endif
 #endif

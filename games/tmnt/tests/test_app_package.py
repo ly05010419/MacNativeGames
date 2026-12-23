@@ -20,7 +20,7 @@ class AppEntryTests(unittest.TestCase):
             (game / 'rewritten').mkdir()
             stub = game / 'build/tmnt-native'
             stub.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$TOTK_PROFILE_DIR" '
-                            '"$TOTK_GAME_SLOT_DIR" "$TMNT_STRICT_FRAME_DEPENDENCIES" "$TOTK_ROMFS_PATCHES" "$1" "$2"\n'
+                            '"$TOTK_GAME_SLOT_DIR" "$TMNT_STRICT_FRAME_DEPENDENCIES" "$TOTK_ROMFS_PATCHES" "$TOTK_SLOT_OWNER" "$1" "$2"\n'
                             'printf proof > "$TOTK_ROMFS_PROOF_DIR/.romfs-verified-v1"\n')
             stub.chmod(0o755)
             write_app_entry(app, 'a' * 64)
@@ -35,7 +35,7 @@ class AppEntryTests(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines(), [
                 str(game), str(root / 'Library/Application Support/MacNativeGames/TMNT'),
                 str(root / 'Library/Application Support/MacNativeGames/game-slot'),
-                '1', str(game / 'romfs-patches'), str(game / 'rewritten'), 'boot'])
+                '1', str(game / 'romfs-patches'), 'user', str(game / 'rewritten'), 'boot'])
             self.assertEqual((root/'Library/Application Support/MacNativeGames/TMNT/.romfs-verified-v1').read_text(),'proof')
             self.assertFalse(list(app.rglob('.romfs-verified-v1')))
 

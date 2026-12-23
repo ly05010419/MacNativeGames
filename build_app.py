@@ -48,7 +48,11 @@ For iPhone/iPad: Xcode 26+ with iOS/Metal toolchains (XcodeGen, CMake and Ninja 
 Optional: Xcode's Metal toolchain (xcodebuild -downloadComponent MetalToolchain) compiles the startup shaders into the
 app, so moving or rebuilding it does not repeat that work at launch.
 """
-import argparse, concurrent.futures, contextlib, ctypes, errno, glob, hashlib, itertools, json, os, platform, plistlib, shutil, struct, subprocess, sys, threading, time
+import os, sys
+# No bytecode from this command or from any Python it starts: a work folder's environment can run the Python inside the
+# signed MNG Launcher.app, and a .pyc file written there breaks the app's seal (tests/test_python_no_bytecode.py).
+sys.dont_write_bytecode, os.environ['PYTHONDONTWRITEBYTECODE'] = True, '1'
+import argparse, concurrent.futures, contextlib, ctypes, errno, glob, hashlib, itertools, json, platform, plistlib, shutil, struct, subprocess, threading, time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
@@ -445,6 +449,7 @@ import tools.prebuilt as prebuilt  # noqa: E402   the release's programs of this
 import tools.translator_code as translator_code  # noqa: E402   a translator is its code: another signature is the same one
 import tools.finder_marks as finder_marks  # noqa: E402   what Finder puts on an app's folder and codesign refuses
 import tools.folder_check as folder_check  # noqa: E402   the disks of the work folder and of the app can hold the build
+import tools.mac_memory as mac_memory  # noqa: E402   a game whose largest block of memory this Mac's GPU can never hold
 
 
 def codec_libraries(target='macos'):
@@ -1151,7 +1156,9 @@ def say_mod_copy_steps(mod, tree, version, out):
     say(f'4/4 app: {mod.name}/romfs was not installed: {folder} is your folder, and a build only replaces it when you '
         f'pass --install-mod-romfs (which keeps what it held as a backup next to it). To do it by hand:')
     say(f'   rsync -a --exclude=\'.DS_Store\' --exclude=\'manifest.tsv\' "{mod}/romfs/" "{folder}/"')
-    say(f'   "{tree / ".venv/bin/python"}" "{tree}/scripts/make_mod_manifest.py" "{folder}" --app "{out}" --version {version}')
+    # the checkout's script, not the work folder's copy: it merges a texture pack's size table with tools/builder
+    say(f'   "{tree / ".venv/bin/python"}" "{REPO}/games/totk/scripts/make_mod_manifest.py" "{folder}" --app "{out}" '
+        f'--version {version}')
 
 
 def copy_shared_fonts(shared_fonts, fonts):
@@ -2585,6 +2592,9 @@ def record_update_source(info, work):
     info['MNGSourceRepo'] = str(REPO)
     info['MNGWorkFolder'] = str(Path(work).resolve())
     info['MNGBuildPython'] = sys.executable
+    commit = source_commit()
+    if commit:   # a crash report, the HUD box and MNG Launcher's update button read it
+        info['MNGSourceCommit'] = commit
 
 
 OLD_WORK_GAMES = {'OcarinaOfTime_build': 'oot', 'FortunesWeave_build': 'fefw'}   # recorded_work_folder's names of the games not in APPS
@@ -2598,6 +2608,14 @@ def check_folders(work, out):
     found = folder_check.problems(work, out)
     if found:
         raise BuildError('\n'.join(en for en, _ in found))
+
+
+def check_memory(game):
+    """This Mac's GPU can hold the game's largest block of memory (tools/mac_memory.py): on a Mac with 8 GB of memory
+    Tears of the Kingdom NS2 and Pokopia never start, which 31 reports of December 2026 said after the build."""
+    found = mac_memory.problem(game)
+    if found:
+        raise BuildError(f'{found[0]} To build it here for such a Mac: {mac_memory.ANOTHER_MAC}=1')
 
 
 def can_make(folder):
@@ -3386,6 +3404,8 @@ def main_ns2(args, dump):
         raise BuildError('the output must end in .app' + (' or .ipa' if device_app else '') + f': {out}')
     shared_fonts = args.shared_fonts.expanduser().resolve() if args.shared_fonts else None
     check_folders(work, None if device_app else out)
+    if not device_app:
+        check_memory(v)
     py = prerequisites(args)
     logs = work / 'logs'
     env = dict(os.environ, PATH=os.pathsep.join(TOOL_PATHS + [os.environ.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')]))

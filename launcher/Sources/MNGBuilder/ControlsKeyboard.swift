@@ -7,20 +7,7 @@ import SwiftUI
 struct ControlsKeyboard: View {
     let app: String
 
-    struct Layout: Decodable {
-        struct Action: Decodable, Identifiable { let id, title: String; let keys: [String] }
-        struct Key: Decodable { let name, label: String; let actions: [String] }
-        let source, note, `where`: String
-        let texts, formats: [String: String]
-        let actions: [Action]
-        let keys: [String: Key]
-        func text(_ k: String) -> String { texts[k] ?? k }
-        func format(_ k: String, _ values: [String: String]) -> String {
-            values.reduce(formats[k] ?? k) { $0.replacingOccurrences(of: "{\($1.key)}", with: $1.value) }
-        }
-    }
-
-    @State private var layout: Layout?
+    @State private var layout: KeyboardLayout?
     @State private var error: String?
     @State private var testing = false
     @State private var monitor: Any?
@@ -39,14 +26,14 @@ struct ControlsKeyboard: View {
         VStack(alignment: .leading, spacing: 8) {
             if let error { Label(error, systemImage: "xmark.octagon").foregroundStyle(.red) }
             if let l = layout {
-                Text(l.text("title")).font(.headline)
-                Text(l.text("note")).font(.caption).foregroundStyle(.secondary)
+                Text(l.word(.title)).font(.headline)
+                Text(l.word(.note)).font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Button(testing ? l.text("stop") : l.text("start")) { testing ? stop() : start() }
-                    Text(testing ? l.text("running") : l.text("stopped")).font(.caption).foregroundStyle(.secondary)
+                    Button(testing ? l.word(.stop) : l.word(.start)) { testing ? stop() : start() }
+                    Text(testing ? l.word(.running) : l.word(.stopped)).font(.caption).foregroundStyle(.secondary)
                 }
                 if testing || !pressed.isEmpty {
-                    Text(pressed.isEmpty ? l.text("none") : pressed)
+                    Text(pressed.isEmpty ? l.word(.none) : pressed)
                     if !actions.isEmpty { Text(actions).font(.callout).foregroundStyle(bound ? .primary : .secondary) }
                     if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary) }
                 }
@@ -70,7 +57,7 @@ struct ControlsKeyboard: View {
     }
 
     private func load() async {
-        do { layout = try await TabClient.decode(Layout.self, "controls", "keyboard", app: app); error = nil }
+        do { layout = try await Ask.keyboard(app).answer(); error = nil }
         catch { self.error = error.localizedDescription }
     }
 
@@ -103,18 +90,18 @@ struct ControlsKeyboard: View {
         let own = Self.modifierKeys[code]
         let mods = [(NSEvent.ModifierFlags.shift, "Shift"), (.control, "Control"), (.option, "Option"), (.command, "Command")]
             .filter { event.modifierFlags.contains($0.0) && $0.0 != own }.map(\.1)
-        pressed = mods.isEmpty ? l.format("key", ["key": label])
-                               : l.format("modifiers", ["modifiers": mods.joined(separator: "+"), "key": label])
+        pressed = mods.isEmpty ? l.format(.key, ["key": label])
+                               : l.format(.modifiers, ["modifiers": mods.joined(separator: "+"), "key": label])
         bound = !(key?.actions.isEmpty ?? true)
-        actions = bound ? l.format("actions", ["key": label, "actions": key!.actions.joined(separator: ", ")])
-                        : l.format("unbound", ["key": label])
+        actions = bound ? l.format(.actions, ["key": label, "actions": key!.actions.joined(separator: ", ")])
+                        : l.format(.unbound, ["key": label])
         var parts: [String] = []
         if event.type == .keyDown, let c = event.characters, c.count == 1,
            let s = c.unicodeScalars.first, !CharacterSet.whitespacesAndNewlines.contains(s),
            !CharacterSet.controlCharacters.contains(s), s.properties.generalCategory != .privateUse {
-            parts.append(l.format("char", ["char": c]))
+            parts.append(l.format(.char, ["char": c]))
         }
-        parts.append(l.format("code", ["code": String(code)]))
+        parts.append(l.format(.code, ["code": String(code)]))
         detail = parts.joined(separator: " · ")
     }
 }

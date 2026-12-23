@@ -207,8 +207,8 @@ with the expected colours. Commit `4f4bbb1`.
 **Sound streams.** NintendoWare Atk opens `rom:/system/snd/../../sounds/streams/mainmenu_title_ini.dspadpcm.bfstm`.
 The host refused `.` and `..` components; Atk aborted on a result it has no message for (`main+0x11dfcec`; its
 table names only `fs::ResultPathNotFound`, `DataCorrupted`, `TargetLocked`). RomFS paths are now normalized as
-Horizon's fs does (separators collapsed, `.` dropped, `..` resolved, never above the root); 21 synthetic cases in
-`tests/test_dread_romfs_paths.c`. After this, audio plays: output level rms 0.10-0.14, no underruns. Commit `e4d6f00`.
+Horizon's fs does (separators collapsed, `.` dropped, `..` resolved, never above the root); synthetic cases in
+`tests/test_romfs_paths.c` (every game's since 2026-12-22, `shared/runtime/fs_path.h`). After this, audio plays: output level rms 0.10-0.14, no underruns. Commit `e4d6f00`.
 
 **Shader tools.** `make shader-tools` must run once per work folder (prebuilt `totk_xlate`, SPIRV-Cross at the pinned
 commit); without it the runtime fell back to a Python service that the work folder does not have.

@@ -57,7 +57,7 @@ def write_app_entry(app, runtime_sha256, icon=None):
         (Path(__file__).with_name('profile_launcher.sh').read_text()) + '\n' +
         'cd "$ROOT"\n'
         'export TOTK_ROMFS="$ROOT/romfs"\n'
-        'export TOTK_PROFILE_DIR="$PROFILE"\n'
+        'export TOTK_SLOT_OWNER=user TOTK_PROFILE_DIR="$PROFILE"\n'
         'export TOTK_ROMFS_PROOF_DIR="$PROFILE"\n'
         'export TOTK_GAME_SLOT_DIR="$HOME/Library/Application Support/MacNativeGames/game-slot"\n'
         'export TOTK_SHARED_FONTS="$ROOT/shared-fonts"\n'
@@ -156,7 +156,7 @@ def assemble(args):
         launch.write_text('#!/bin/sh\nset -eu\n'
         'cd "$(dirname "$0")"\n'
         'export TOTK_ROMFS="$PWD/romfs"\n'
-        'export TOTK_PROFILE_DIR="$PWD/user-data"\n'
+        'export TOTK_SLOT_OWNER=user TOTK_PROFILE_DIR="$PWD/user-data"\n'
         'export TOTK_SHARED_FONTS="$PWD/shared-fonts"\n'
         'export TOTK_SHADER_CACHE="$PWD/user-data/shader-cache"\n'
         'export TOTK_SHADER_SEED=off\n'

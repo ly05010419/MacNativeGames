@@ -65,7 +65,9 @@ struct ActionSection: View {
                 Spacer()
                 Text(times).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
-            if model.phase == .building || model.phase == .cancelling {
+            if model.jobRunning, let step = model.codeStep {   // the newest code first (CodeUpdate.swift)
+                CodeStepLine(step: step)
+            } else if model.jobRunning {
                 if let (i, n) = model.stageNumber { Text(T.stageOf(i, n, model.stage)).font(.callout) }
                 if model.stepIndex > 0 {
                     Text(T.stepLine(model.stepIndex, model.stepsLast, T.stepName(model.step))).font(.title3)

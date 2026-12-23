@@ -1,12 +1,10 @@
 """MNG Launcher's own releases (tag launcher-v*) on GitHub: the newest one, for the window's version label and the
-Launcher's self-update (launcher_update.py).
+Launcher's self-update (launcher_update.py), and the system curl every download of the Launcher goes through.
 
-New code reaches players only in a new Launcher (user 2026-11-20: "这个功能去掉 用户只能通过 更新 launcher 更新代码"):
-until then a downloaded Launcher also fetched signed source releases (tag source-*) and ran them, and an update pressed
-in it rebuilt with whatever code was published last. Now every job runs the code the Launcher carries; the home page
-only reads the release list, at most once in ten minutes, and keeps the newest Launcher release it names in
-sources/update-check.json for the version label (Model.newerLauncher), which turns blue and offers the update. GitHub is
-asked with a generic User-Agent and nothing about the player.
+A new Launcher is for what is the Launcher's own: a new game's case, the window, the tools it carries. New code reaches
+players without one (code_updates.py; user 2026-12-22). The window reads the release list at most once in ten minutes and
+keeps the newest Launcher release it names in sources/update-check.json (Model.newerLauncher), which offers the update.
+GitHub is asked with a generic User-Agent and nothing about the player.
 """
 import json
 import os
@@ -17,6 +15,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import urllib.request
 
 LAUNCHER_TAG = 'launcher-v'      # MNG Launcher's own releases (launcher-v1.0.6)
 RELEASES_REPO = 'ly05010419/MacNativeGames'   # where they are published (the website's Download button too)
@@ -62,12 +61,35 @@ def settings(resources):
             'launcher': info.get('CFBundleShortVersionString', '0.0.0')}
 
 
-def curl(url, output=None, max_time=20, max_size=None, api=False):
-    """Bytes of url (or the file written), through the system curl; raises ReleaseError on any failure. HTTPS only, also
-    after redirects; plain HTTP only to this Mac (the tests' local server)."""
+def system_proxy(url):
+    """The proxy System Settings gives for url (Network > Details > Proxies), as curl takes it, or None. curl reads only the
+    environment, which an app opened from the Finder does not have: behind such a proxy, the usual way to GitHub from
+    China, the browser reached it and the Launcher did not."""
+    if any(os.environ.get(name) for name in ('https_proxy', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY')):
+        return None   # curl takes that one itself
+    try:
+        if urllib.request.proxy_bypass_macosx_sysconf(urllib.parse.urlsplit(url).hostname or ''):
+            return None
+        found = urllib.request.getproxies_macosx_sysconf()
+    except (AttributeError, OSError, ValueError):   # not a Mac's Python
+        return None
+    if found.get('https'):
+        return found['https']
+    return 'socks5h://' + found['socks'].split('://', 1)[-1] if found.get('socks') else None
+
+
+def command(url, connect=None):
+    """The system curl, ready for url: HTTPS only, also after redirects; plain HTTP only to this Mac (the tests' local
+    server, never through a proxy). connect: the seconds the address has to answer."""
     local = url.startswith(('http://127.0.0.1:', 'http://localhost:'))
-    cmd = [CURL, '-fsSL', '--proto', '=https,http' if local else '=https', '--proto-redir', '=https,http' if local else '=https',
-           '-A', USER_AGENT, '--max-time', str(max_time)]
+    protocols, proxy = '=https,http' if local else '=https', None if local else system_proxy(url)
+    return [CURL, '-fsSL', '--proto', protocols, '--proto-redir', protocols, '-A', USER_AGENT,
+            *(['--proxy', proxy] if proxy else []), *(['--connect-timeout', str(connect)] if connect else [])]
+
+
+def curl(url, output=None, max_time=20, max_size=None, api=False, connect=None):
+    """Bytes of url (or the file written), through command(); raises ReleaseError on any failure."""
+    cmd = command(url, connect) + ['--max-time', str(max_time)]
     if api:
         cmd += ['-H', 'Accept: application/vnd.github+json']
     if max_size:

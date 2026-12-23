@@ -166,7 +166,7 @@ int mtl_probe_memory_demand(void) {
             ((uint32_t *)handles)[37]=2;cached=pool_input_get(&S.ssbo[5][0],4);
             if(cached->gpu==before||!(((const uint64_t *)cached->ids.bytes)[0]&4))MDIE("CPU write kept a stale descriptor snapshot");checked++;
             before=cached->gpu;tex_t host_write={0};host_write.mem=handles;host_write.L.size=handle_size;
-            if(!wb_target_lock(&host_write))MDIE("descriptor writeback fixture lost its pool");
+            if(!wb_target_lock(&host_write,UINT64_MAX))MDIE("descriptor writeback fixture lost its pool");
             void *token=nvn_dirty_gpu_write_begin(handles,handle_size);((uint32_t *)handles)[37]=3;nvn_dirty_gpu_write_end(token);pthread_mutex_unlock(&g_mu);
             cached=pool_input_get(&S.ssbo[5][0],4);
             if(cached->gpu==before||cached->cpu[37]!=3)MDIE("host GPU writeback kept a stale descriptor snapshot");checked++;

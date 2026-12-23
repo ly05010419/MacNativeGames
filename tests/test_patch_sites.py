@@ -39,6 +39,8 @@ class Extraction(unittest.TestCase):
         self.assertIn(0xc630c4, found)                  # render resolution
         self.assertIn(0x7b5988, found)                  # cloth/hair clock, the 1.0.0 table
         self.assertIn(0x7b6358, found)                  # ... and its shared update
+        self.assertIn(0x12a1634, found)                 # the physics world's step count, both places
+        self.assertIn(0x22b063c, found)
         self.assertNotIn(0x82192c, found)               # a 1.2.1 cloth address: not a site of 1.0.0
         self.assertNotIn(0x9d1e64, found)               # a 1.1.2 cloth address
         self.assertNotIn(0xce3fec + 1, found)           # only the instruction itself is a site
@@ -87,7 +89,7 @@ class Extraction(unittest.TestCase):
         found = patch_sites.sites('tk2', NS2_BUILD_ID)
         offsets = {site.offset for site in found}
         self.assertTrue(set(table) <= offsets)
-        for offset in (0xc0b22c, 0xc0b230, 0x6104c0):   # the swapchain's size and the canvas setter's entry
+        for offset in (0xc0b22c, 0xc0b230, 0x6104c0, 0x3a32a8, 0x2a7e7a0):   # the swapchain's size, the canvas setter's entry, the physics steps
             self.assertIn(offset, offsets)
         self.assertEqual(len(found), len(set(table)) + len(patch_sites.signed_table_sites(NS2_BUILD_ID))
                          + len(patch_sites.rewriter_sites(NS2_BUILD_ID)))
@@ -100,6 +102,8 @@ class Extraction(unittest.TestCase):
         self.assertIn(0x82192c, found)                  # the 1.2.1 cloth table
         self.assertIn(0x89822c, found)                  # its shared update
         self.assertIn(0xbda798, found)                  # the slow-motion bounce
+        self.assertIn(0x12bd34c, found)                 # the physics world's step count, both places
+        self.assertIn(0x232d1a4, found)
 
     def test_v143_uses_its_own_patch_source(self):
         found = offsets('v143', BUILD_ID_V0)
@@ -107,6 +111,8 @@ class Extraction(unittest.TestCase):
         self.assertIn(0x246eac, found)                  # 1.4.3's cloth veneer site
         self.assertIn(0x585e48, found)                  # render resolution
         self.assertIn(0x628c74, found)                  # ultrawide
+        self.assertIn(0x14ca98, found)                  # the physics world's step count, both places
+        self.assertIn(0x299f2c0, found)
         self.assertNotIn(0x8f6c60, found)               # game_patches.c is not compiled for 1.4.3
 
     def test_botw190_sites_follow_game_patches_botw_c(self):

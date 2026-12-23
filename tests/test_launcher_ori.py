@@ -104,6 +104,7 @@ class Wiring(unittest.TestCase):
         self.assertEqual(script.update_record((None, None, None)), {})
         self.assertEqual(script.update_record((Path('/r'), Path('/w/ori'), Path('/py'))),
                          {'MNGSourceRepo': '/r', 'MNGWorkFolder': str(Path('/w/ori').resolve()), 'MNGBuildPython': '/py'})
+        self.assertRegex(script.update_record((ROOT, Path('/w/ori'), None)).get('MNGSourceCommit', ''), r'^[0-9a-f]{7}$')
         self.assertEqual(games.ORI.data_folder, 'Ori')
         self.assertIn("DATA = Path.home() / 'Library/Application Support/MacNativeGames/Ori'", source)
         for name in ('TOTK_PROFILE_DIR={data}/profile', 'TOTK_SHADER_CACHE={data}/shader-cache'):

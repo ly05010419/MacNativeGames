@@ -121,55 +121,18 @@ static void set_balance(float l, float r) {
     pthread_mutex_lock(&lock); balance[0] = l; balance[1] = r; pthread_mutex_unlock(&lock);
 }
 static int64_t total_active_time(void) { return (int64_t)(runtime_now_ns() - start_ns); }   /* TimeSpan in ns */
-#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
-/* The host never sleeps the console; the extended inactivity window has no further effect. */
-static void inactivity_extended(unsigned char on) { (void)on; }
-#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
-/* The host never sleeps the console; the extended inactivity window has no further effect. */
-static _Atomic unsigned char inactivity_on;
-static void inactivity_extended(unsigned char on) { inactivity_on = on != 0; }
-/* Xenoblade Chronicles 3: reads the setting back, and asks for album notifications (the Mac has no album, so none come). */
-static unsigned char inactivity_is_extended(void) { return inactivity_on; }
-static int inactivity_extension_mode(void) { return inactivity_on; }
+/* Xenoblade Chronicles 3 asks for album notifications (the Mac has no album, so none come). */
 static void album_notification(void) {}
-#elif defined(GAME_SSBU) || defined(GAME_TMNT)
-/* The host never sleeps the console; the extended inactivity window has no further effect. */
-static void inactivity_extended(unsigned char on) { (void)on; }
-#else
-#if defined(GAME_DREAD) || defined(GAME_XCX)
-/* The host never sleeps the console; the extended inactivity window has no further effect. */
-static void inactivity_extended(unsigned char on) { (void)on; }
 #elif defined(GAME_EOW)
-/* The host never sleeps the console; the extended inactivity window has no further effect, but reads back as set. */
-static unsigned char inactivity_extended_on;
-static void inactivity_extended(unsigned char on) { inactivity_extended_on = on; }
-static unsigned char is_inactivity_extended(void) { return inactivity_extended_on; }
-static int inactivity_extension_mode(void) { return 0; }   /* UserInactivityDetectionTimeExtensionMode: none */
 /* The exit-request section (Echoes of Wisdom): on the Switch it defers the system's exit request while the game saves.
    The host has no system exit request; closing the window goes through the game's own save path (frontend.m). */
 static void exit_request_section(void) {}
-#else
-#if defined(GAME_ACNH)
-/* Preserve the SDK's read-after-write state. macOS display sleep is managed by
- * the native window, rather than a Horizon applet service. */
-static unsigned char inactivity_is_extended;
-static void inactivity_extended(unsigned char on) {
-    pthread_mutex_lock(&lock); inactivity_is_extended = !!on; pthread_mutex_unlock(&lock);
-}
-static unsigned char inactivity_extended_get(void) {
-    pthread_mutex_lock(&lock); unsigned char on = inactivity_is_extended; pthread_mutex_unlock(&lock); return on;
-}
+#elif defined(GAME_ACNH)
 /* The native application's local account has no configured Horizon parental
  * restriction. This is permission, not network reachability (nifm stays offline).
  * 3.0.1 queries it after the introductory movie, through sdk+0x40a8a0. */
 static unsigned char free_communication_available(void) { return 1; }
-#else
-/* The host never sleeps the console; the extended inactivity window has no further effect. */
-static void inactivity_extended(unsigned char on) { (void)on; }
-#endif
-#endif
-#endif
 #endif
 /* No system startup logo is drawn on the host, so there is nothing to dismiss. */
 #if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
@@ -242,26 +205,7 @@ static uint32_t pop(void) {
 }
 
 /* ---------- nn::prepo: play reports are not transmitted (no Nintendo servers) ---------- */
-static uint64_t reports;
-#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
-static unsigned report_save(const void *report) { (void)report; if (!(reports++ % 100)) fprintf(stderr, "[totk] play report kept local (not transmitted), count %llu\n", (unsigned long long)reports); return 0; }
-#else
-#if defined(GAME_PSV)
-static unsigned report_save(const void *report) { (void)report; if (!(reports++ % 100)) fprintf(stderr, "[psv] play report kept local (not transmitted), count %llu\n", (unsigned long long)reports); return 0; }
-#else
-static unsigned report_save(const void *report) { (void)report; if (!(reports++ % 100)) fprintf(stderr, "[totk] play report kept local (not transmitted), count %llu\n", (unsigned long long)reports); return 0; }
-#endif
-#endif
-static unsigned report_save_uid(const void *report, const void *uid) { (void)uid; return report_save(report); }
-static unsigned immediate_transmission(void) { return 0; }
-static unsigned connection_status(void *report, const char *a, const char *b, const char *c) { (void)report; (void)a; (void)b; (void)c; return 0; }
-#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
-#else
-#if defined(GAME_PSV) || defined(GAME_XC3)
-/* AddSessionId (Xenoblade Chronicles 3): the play-report session id, which only matters to a report that is sent; none is. */
-static unsigned add_session_id(void *report, const char *key) { (void)report; (void)key; return 0; }
-#endif
-#endif
+#include "play_report.h"
 
 /* ---------- nn::nfp: the host has no NFC reader ---------- */
 #define NFP_DEVICE_NOT_FOUND 0x8073u   /* nfp module 115, description 64 */
@@ -530,24 +474,11 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn2am23GetAppletResourceUserIdEv", applet_resource_user_id},
         {"_ZN2nn2oe21TryPopLaunchParameterEPmPvm", try_pop_launch_parameter},
         {"_ZN2nn2oe24GetExpectedVolumeBalanceEPfS1_", get_balance}, {"_ZN2nn2oe24SetExpectedVolumeBalanceEff", set_balance},
-        {"_ZN2nn2oe25GetProgramTotalActiveTimeEv", total_active_time}, {"_ZN2nn2oe38SetUserInactivityDetectionTimeExtendedEb", inactivity_extended},
-        {"_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb", inactivity_extended},
-#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
-#else
+        {"_ZN2nn2oe25GetProgramTotalActiveTimeEv", total_active_time},
 #if defined(GAME_PSV) || defined(GAME_XC3)
-        {"_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv", inactivity_is_extended},
-        {"_ZN2nn2oe43GetUserInactivityDetectionTimeExtensionModeEv", inactivity_extension_mode},
         {"_ZN2nn2oe33EnableAlbumImageTakenNotificationEv", album_notification}, {"_ZN2nn2oe34DisableAlbumImageTakenNotificationEv", album_notification},
-#elif defined(GAME_SSBU) || defined(GAME_TMNT)
-#else
-#if defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
-#else
-#if defined(GAME_ACNH)
-        {"_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv", inactivity_extended_get},
+#elif defined(GAME_ACNH)
         {"_ZN2nn4pctl28IsFreeCommunicationAvailableEv", free_communication_available},
-#endif
-#endif
-#endif
 #endif
         {"_ZN2nn2oe17FinishStartupLogoEv", finish_startup_logo}, {"_ZN2nn2oe25TryPopNotificationMessageEPj", try_pop},
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
@@ -572,8 +503,6 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn2oe27GetNotificationMessageEventEv", get_notification_event},
         {"_ZN2nn2oe31EnterExitRequestHandlingSectionEv", exit_request_section},
         {"_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", exit_request_section},
-        {"_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv", is_inactivity_extended},
-        {"_ZN2nn2oe43GetUserInactivityDetectionTimeExtensionModeEv", inactivity_extension_mode},
 #elif defined(GAME_XCX)
 #else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
@@ -598,15 +527,7 @@ void *runtime_applet_override(const char *name) {
 #endif
 #endif
 #endif
-        {"_ZN2nn5prepo10PlayReport4SaveEv", report_save}, {"_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", report_save_uid},
-        {"_ZN2nn5prepo28RequestImmediateTransmissionEv", immediate_transmission},
-#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
-#else
-#if defined(GAME_PSV) || defined(GAME_XC3)
-        {"_ZN2nn5prepo12AddSessionIdEPNS0_10PlayReportEPKc", add_session_id},
-#endif
-#endif
-        {"_ZN2nn5prepo27AddInternetConnectionStatusEPNS0_10PlayReportEPKcS4_S4_", connection_status},
+        PLAY_REPORT_ROWS,
         {"_ZN2nn3nfp10InitializeEv", nfp_initialize}, {"_ZN2nn3nfp8FinalizeEv", nfp_finalize}, {"_ZN2nn3nfp8GetStateEv", nfp_get_state},
         {"_ZN2nn3nfp11ListDevicesEPNS0_12DeviceHandleEPii", nfp_list},
         {"_ZN2nn3nfp29AttachAvailabilityChangeEventEPNS_2os15SystemEventTypeE", nfp_attach_availability},

@@ -95,7 +95,7 @@ static NSString *character_tab_data_dir(void) {
  NSTextField *state=character_tab_label(@"",11,0.7);state.frame=NSMakeRect(18,NSMinY(kind.frame)-20,W-36,16);[self addSubview:state];self.state=state;
  NSButton *more=character_tab_button(settings_text("更多","More"),self,@selector(loadMore:));
  more.frame=NSMakeRect(floor((W-more.frame.size.width)/2),6,more.frame.size.width,more.frame.size.height);[self addSubview:more];self.more=more;
- NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,NSMaxY(more.frame)+4,W,NSMinY(state.frame)-6-NSMaxY(more.frame)-4)];
+ NSScrollView *scroll=[[TOTKPageScroll alloc] initWithFrame:NSMakeRect(0,NSMaxY(more.frame)+4,W,NSMinY(state.frame)-6-NSMaxY(more.frame)-4)];
  scroll.hasVerticalScroller=YES;scroll.autohidesScrollers=YES;scroll.scrollerStyle=NSScrollerStyleOverlay;scroll.drawsBackground=NO;scroll.borderType=NSNoBorder;
  [self addSubview:scroll];self.scroll=scroll;
  self.applied=character_tab_last_apply(character_tab_data_dir());
@@ -430,7 +430,7 @@ static NSString *character_tab_add(NSString *file, NSArray<NSString *> *pick, BO
  [self dismissChoice];
  self.choiceFiles=files;self.choiceMod=mod;self.choiceButtons=[NSMutableArray array];
  NSRect frame=self.scroll.frame;CGFloat W=frame.size.width,rowH=30;
- NSScrollView *choice=[[NSScrollView alloc] initWithFrame:frame];
+ NSScrollView *choice=[[TOTKPageScroll alloc] initWithFrame:frame];
  choice.hasVerticalScroller=YES;choice.autohidesScrollers=YES;choice.scrollerStyle=NSScrollerStyleOverlay;choice.drawsBackground=NO;choice.borderType=NSNoBorder;
  NSInteger n=(NSInteger)files.count+1;
  NSView *doc=[[NSView alloc] initWithFrame:NSMakeRect(0,0,W,fmax(n*rowH+34,frame.size.height))];
@@ -563,7 +563,7 @@ static NSString *character_tab_progress(NSString *name, int64_t got, int64_t tot
  NSRect frame=self.scroll.frame;CGFloat W=frame.size.width,rowH=24;
  NSMutableArray<NSString *> *folders=[NSMutableArray array];
  for(NSString *part in parts)if(![folders containsObject:character_parts_folder(part)])[folders addObject:character_parts_folder(part)];
- NSScrollView *choice=[[NSScrollView alloc] initWithFrame:frame];
+ NSScrollView *choice=[[TOTKPageScroll alloc] initWithFrame:frame];
  choice.hasVerticalScroller=YES;choice.autohidesScrollers=YES;choice.scrollerStyle=NSScrollerStyleOverlay;choice.drawsBackground=NO;choice.borderType=NSNoBorder;
  NSView *doc=[[NSView alloc] initWithFrame:NSMakeRect(0,0,W,fmax((CGFloat)(parts.count+folders.count)*rowH+92,frame.size.height))];
  CGFloat y=doc.frame.size.height-28;

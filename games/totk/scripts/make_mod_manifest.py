@@ -11,6 +11,8 @@ growth of the two 2K heaps; runtime/romfs.c loads them in place of the app's. Be
 unless the app was built with --mod, and Weapons of Legend Redux, which needs a bigger RSDB heap, crashed 3 s in (#2551).
 An app built with --mod pointing at the mod already carries its sizes, so then no .heap is written. --exclude leaves out
 further paths; Windows and macOS droppings (desktop.ini, Thumbs.db, .DS_Store) are skipped.
+With --app, when the player has a texture pack installed (scripts/install_texture_pack.py) and the mod brings a resource
+size table too, the two are merged into the folder's .texture-pack (pack_tables), which the game reads while the pack is on.
 Each line of the manifest names a path, the replacement's size and SHA-256 and the original's SHA-256; the game checks
 all of them at start, so a mod made for another game version stops the start instead of loading. A file the RomFS lacks
 is added (its original's SHA-256 is "-"), unless a RomFS path differs from it only in case: that is a misspelt
@@ -35,6 +37,7 @@ import argparse
 from collections import namedtuple
 import fnmatch
 import hashlib
+import os
 from pathlib import Path
 import struct
 import sys
@@ -267,6 +270,87 @@ def heap_tables(mod, app, version, romfs, heap):
     return files
 
 
+PACK_FOLDER = '.texture-pack'            # in the mod folder, beside HEAP_FOLDER: pack_tables
+PACK_PATH = 'texture-pack-path.txt'      # in the game's data folder: the folder of the player's installed texture pack
+MADE_FROM = 'made-from.tsv'              # in PACK_FOLDER: which two tables its one was made from
+
+
+def installed_pack(version):
+    """The folder of the texture pack the player installed (scripts/install_texture_pack.py), from PACK_PATH as
+    runtime/romfs.c reads it (runtime_texture_pack_path); None when there is none, and for a game without that option
+    (runtime_texture_pack_choice: Tears of the Kingdom has it). Its disk may be disconnected: pack_is_there."""
+    if version not in VERSIONS:
+        return None
+    try:
+        pack = Path((Path.home()/'Library/Application Support/MacNativeGames/TOTK'/PACK_PATH).read_text().strip())
+    except (OSError, UnicodeDecodeError):
+        return None
+    return pack if pack.is_absolute() else None
+
+
+def pack_is_there(pack):
+    return pack is not None and (pack/'manifest.tsv').is_file()
+
+
+def pack_sources(found, pack):
+    """The resource size table that the mods (found, their Manifest) and the texture pack (its folder, or None) both replace:
+    (path, the pack's SHA-256, the mods', the original's), or None. A pack made for another version of the game names another
+    original, and is none: the game says so itself when the pack is on."""
+    if not pack_is_there(pack):
+        return None
+    rows = {row[0]: row for row in overlay_rows(pack) if row[0].startswith('System/Resource/ResourceSizeTable.')}
+    for name, _, sha, original in (line.split('\t') for line in found.lines):
+        if name in rows and rows[name][3] == original:
+            return name, rows[name][2], sha, original
+    return None
+
+
+def pack_made_from(sources):
+    """MADE_FROM's text for pack_sources; runtime/romfs_heap.h romfs_pack_merged compares it whole."""
+    return '\t'.join(sources[:3]) + '\n' if sources else None
+
+
+def pack_tables(mod, romfs, sources, pack):
+    """What mod/PACK_FOLDER holds: {path below it: bytes}, {} without `sources` (pack_sources). The one table of the texture
+    pack and the mods, each record at its larger size, as the Mods page merges the tables of several mods (#2510): the game
+    reads a single table, the pack's knows the sizes of its textures and the mods' those of their files. The game reads it
+    in place of both while the pack is on, and only while MADE_FROM names the two it has (crash report 1333: a player with
+    both had a game that ended at the start, "two overlays replace the same file"). Raises ValueError when the pack's table
+    is not the one its manifest names, or a table cannot be read."""
+    if not sources:
+        return {}
+    name, pack_sha, _, original_sha = sources
+    raw = (pack/name).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != pack_sha:
+        raise ValueError(f'{pack/name} is not the file its manifest.tsv names; install the texture pack again')
+    # the checkout: a build runs this from the copy of the scripts in its work folder and names it (tools/deps)
+    sys.path.append(os.environ.get('MNG_REPO') or str(Path(__file__).resolve().parents[3]))
+    try:
+        from tools.builder import restbl_merge
+    except ImportError:
+        raise ValueError('this copy of the script cannot merge the texture pack\'s size table with the mods\'; run '
+                         'games/totk/scripts/make_mod_manifest.py of the source folder the app was built from') from None
+    offset, size = read_index(romfs/'runtime-index.bin')[name]
+    with image_file(romfs).open('rb') as image:
+        image.seek(offset)
+        original = image.read(size)
+    try:
+        merged = restbl_merge.merge(original, [raw, (mod/name).read_bytes()])
+    except restbl_merge.TableError as error:
+        raise ValueError(f'{name}: the texture pack\'s and the mods\' cannot be merged: {error}') from None
+    row = f'{name}\t{len(merged)}\t{hashlib.sha256(merged).hexdigest()}\t{original_sha}\n'
+    return {name: merged, 'manifest.tsv': (MANIFEST_HEADER + row).encode(), MADE_FROM: pack_made_from(sources).encode()}
+
+
+def pack_tables_stale(mod, found, pack):
+    """Whether mod/PACK_FOLDER is no longer what pack_tables would write: the pack or the mods changed since. A pack whose
+    disk is not connected has not changed (and the game cannot read it either)."""
+    if pack and not pack_is_there(pack):
+        return False
+    held = mod/PACK_FOLDER/MADE_FROM
+    return (held.read_text() if held.is_file() else None) != pack_made_from(pack_sources(found, pack))
+
+
 def heap_tables_held(mod):
     """What mod/HEAP_FOLDER holds now: {path below it: bytes}, {} when there is none."""
     folder = mod/HEAP_FOLDER
@@ -275,11 +359,12 @@ def heap_tables_held(mod):
     return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob('*')) if p.is_file()}
 
 
-def write_heap_tables(mod, files):
-    """Make mod/HEAP_FOLDER hold exactly `files` (heap_tables), written whole in HEAP_FOLDER.partial and then renamed into
-    place; {} removes it (the mods no longer change the heap table, or the app carries their sizes)."""
+def write_tables(mod, folder, files):
+    """Make mod/<folder> hold exactly `files` (HEAP_FOLDER: heap_tables, PACK_FOLDER: pack_tables), written whole in
+    <folder>.partial and then renamed into place; {} removes it (the mods no longer change that table, the app carries
+    their sizes, or there is no texture pack)."""
     import shutil
-    target, partial = mod/HEAP_FOLDER, mod/(HEAP_FOLDER + '.partial')
+    target, partial = mod/folder, mod/(folder + '.partial')
     shutil.rmtree(partial, ignore_errors=True)
     for name, data in files.items():
         (partial/name).parent.mkdir(parents=True, exist_ok=True)
@@ -546,6 +631,18 @@ def main():
                   f'for each of the app\'s {sizes} output size{"" if sizes == 1 else "s"}')
         else:
             print(f'left out (the app replaces it, and its output overlays already carry these heap sizes): {found.heap}')
+    pack = installed_pack(version) if args.app else None
+    sources = pack_sources(found, pack)
+    try:
+        both = pack_tables(args.mod, romfs, sources, pack)
+    except (OSError, ValueError) as error:
+        sys.exit(f'nothing written: {error}')
+    if both:
+        print(f'{sources[0]}: this one and the texture pack\'s ({pack}) {"would be" if args.check else "are"} merged into '
+              f'{PACK_FOLDER}/, each record at its larger size: the game reads that one while the texture pack is on')
+    elif pack and not pack_is_there(pack):
+        print(f'the texture pack {pack} is not there now (is its disk connected?), so nothing is merged with it: '
+              f'write the manifest again before playing with the pack')
     if found.added:
         print(f'{len(found.added)} files the RomFS lacks are added, for example {found.added[0]}')
     if not found.lines and not tables:
@@ -558,7 +655,8 @@ def main():
               f'({len(found.lines) - len(found.added)} replaced, {len(found.added)} added)'
               + (f', and {HEAP_FOLDER}/ the mod\'s heap table' if tables else ''))
         return
-    write_heap_tables(args.mod, tables)
+    write_tables(args.mod, HEAP_FOLDER, tables)
+    write_tables(args.mod, PACK_FOLDER, both)
     (args.mod/'manifest.tsv').write_text(manifest_text(found))
     print(f'{args.mod/"manifest.tsv"}: {len(found.lines)} files ({len(found.lines) - len(found.added)} replaced, {len(found.added)} added)')
 

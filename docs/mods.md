@@ -68,8 +68,10 @@ A folder without `manifest.tsv` means "no mod". Files copied into the folder but
 used. In detail:
 
 - A **new path** that is not listed is treated as absent: the game cannot see the file.
-- A **replacement whose size or hash changed** without regenerating the manifest stops the start with
-  `RomFS overlay file missing or wrong size` or `RomFS overlay integrity mismatch`.
+- A **replacement whose size or hash changed** (or that is gone) without regenerating the manifest stops the start with
+  `RomFS overlay file missing or wrong size: <file> ...` or `RomFS overlay integrity mismatch: <file> ...`. macOS shows a
+  notice with that reason and what to do: click **Apply mods** again on the game's Mods page in MNG Launcher, make the
+  manifest again, or move the folder away to play without mods.
 - A path that exists in the game but is not listed is read from the game, so the copied file has no
   effect.
 
@@ -330,8 +332,15 @@ open --env TOTK_TEXTURE_PACK=1 "/path/to/Tears of the Kingdom.app"
 The enabled pack loads its checked texture overlay and selects the 8 GB memory layout. An ordinary launch keeps stock
 textures, size tables and memory layout. The installer fits the size tables to the app's game version and preserves
 all installed canvas-heap increments. Reinstall to a new output folder after changing the pack, game version or canvas
-modes, then update the saved path. `TOTK_TEXTURE_PACK_DIR` overrides the path. A conflicting `TOTK_DRAM_8GB=0`, missing
-files or another mod replacing the same size table stops startup with a log message. This feature is for Mac TOTK.
+modes, then update the saved path. `TOTK_TEXTURE_PACK_DIR` overrides the path. A conflicting `TOTK_DRAM_8GB=0` or missing
+files stop the start, and a notice on the screen says why. This feature is for Mac TOTK.
+
+The pack works together with the mods in `mods/v143`. The game reads one resource size table, so when the mods bring one
+too, applying them (the Mods page's Apply mods, or `make_mod_manifest.py`) merges it with the pack's, each record at its
+larger size, into the folder's `.texture-pack`; the game reads that one while the pack is on, and the mods' own table while
+it is off. **Apply the mods again after installing another pack**: tables that were not merged with each other stop the
+start with a notice that says so. A texture that both replace is the mod's. A mod that changes the heap table
+(`System/HeapSize/...HeapDef...`) cannot be combined with the pack, which brings its own.
 
 For the older workflow that merges texture files into the player's other mods:
 
@@ -560,8 +569,9 @@ your Mac and never go into the repository or a pull request.
 
 ### When the start stops
 
-The game closes the window and writes one line to `~/Library/Logs/MacNativeGames/totk.log` instead of starting with data
-it cannot trust. The line above it names the file. The log is off by default: turn it on with
+The game closes the window instead of starting with data it cannot trust. macOS shows a notice with the reason and what to
+do about it, and `~/Library/Logs/MacNativeGames/exits.log` gets the same reason as one line. The whole log,
+`~/Library/Logs/MacNativeGames/totk.log`, is off by default: turn it on with
 `defaults write org.macnativegames.totk TOTK_DEBUG_LOG -bool YES` (`org.macnativegames.botw` for Breath of the Wild) and start
 the game again. The `grep` checks on this page need it too.
 
@@ -667,8 +677,9 @@ Mac 版王国之泪和旷野之息在一次完整核对之后为 mod 目录留�
 没有 `manifest.tsv` 就等于没有 mod。只把文件复制进目录但不写进清单，游戏不会使用：
 
 - 清单里没有的**新路径**会被当成不存在，游戏完全看不到这个文件。
-- 覆盖已有文件但大小或哈希变了、又没有重新生成清单，启动会直接报
-  `RomFS overlay file missing or wrong size` 或 `RomFS overlay integrity mismatch`。
+- 覆盖已有文件但大小或哈希变了（或者文件不见了）、又没有重新生成清单，启动会停下，报
+  `RomFS overlay file missing or wrong size: <文件> …` 或 `RomFS overlay integrity mismatch: <文件> …`。macOS 会弹出提示，
+  写明原因和做法：在 MNG Launcher 这个游戏的模组页再点一次**应用模组**，或者重新生成清单；不用模组就把文件夹移走。
 - 原版有这个路径、但清单里没列，游戏会读取原版文件，复制进去的文件看起来“没有效果”。
 
 ### 安装步骤
@@ -877,8 +888,13 @@ open --env TOTK_TEXTURE_PACK=1 "/游戏路径/Tears of the Kingdom.app"
 
 启用时一起加载经过校验的材质、容量表和 8 GB 内存布局；普通启动保留原版资源与内存布局。
 安装工具按 App 的实际游戏版本生成容量表，并保留各档分辨率的堆增量。更新材质包、游戏版本或画布档位后，
-安装到新目录并修改路径文件。`TOTK_TEXTURE_PACK_DIR` 可覆盖路径；显式关闭 8 GB 布局、文件缺失或其他模组
-替换同一容量表时会停止启动并记录原因。此功能只用于 Mac 的王国之泪。
+安装到新目录并修改路径文件。`TOTK_TEXTURE_PACK_DIR` 可覆盖路径；显式关闭 8 GB 布局或文件缺失时会停止启动，
+并在屏幕上说明原因。此功能只用于 Mac 的王国之泪。
+
+材质包可以和 `mods/v143` 里的模组一起用。游戏只读一张资源容量表，所以模组也带这张表时，应用模组（模组页的“应用模组”，
+或 `make_mod_manifest.py`）会把它和材质包的合并，每一项取大的那个，写进模组文件夹的 `.texture-pack`；开着材质包时游戏读这张
+合并的表，不开时读模组自己的。**换了材质包之后要再应用一次模组**：两张表没有互相合并过时，游戏会停止启动，并在屏幕上说明。
+两边都改的贴图以模组的为准。改堆表（`System/HeapSize/…HeapDef…`）的模组不能和材质包一起用，材质包带着自己的堆表。
 
 下面是把材质与其他模组合并的旧用法：
 
@@ -1065,7 +1081,7 @@ ContourPy（BSD-3-Clause）追踪拟合场的轮廓，像素边界由本项目�
 
 ### 启动停止时
 
-游戏会关掉窗口，并在 `~/Library/Logs/MacNativeGames/totk.log` 写下最后一行原因，它上面一行就是出问题的文件。日志默认关闭：先用 `defaults write org.macnativegames.totk TOTK_DEBUG_LOG -bool YES`（旷野之息是 `org.macnativegames.botw`）打开，再启动一次。本页的 `grep` 检查也需要先打开日志。
+游戏会关掉窗口。macOS 会弹出提示，写明原因和做法，`~/Library/Logs/MacNativeGames/exits.log` 里也有同样的一行原因。完整日志 `~/Library/Logs/MacNativeGames/totk.log` 默认关闭：先用 `defaults write org.macnativegames.totk TOTK_DEBUG_LOG -bool YES`（旷野之息是 `org.macnativegames.botw`）打开，再启动一次。本页的 `grep` 检查也需要先打开日志。
 
 - `two overlays replace the same file`：清单里列了 App 自己也会替换的路径——通常是手工写的清单或别的工具写的清单（UI 归档
   的情况会改成合并而不是排除），

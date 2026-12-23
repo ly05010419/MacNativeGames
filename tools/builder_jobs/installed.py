@@ -6,8 +6,8 @@ game is updated in place, with the work folder it records, by the fastest update
 
 Contract: apps(apps_dir) returns a list of dicts {app, name, game, version, kind, reason, work, commit, current, shaders};
 it never raises. shaders is the App's MNGShaders: 'title' for a quick App (only the title's shaders), else 'full'.
-kind is express, fast, full or error (update_runtime.plan). current: the App was built from the source this Launcher
-carries (its MNGSourceCommit is source_commit()), so an express or fast update would bring nothing new."""
+kind is express, fast, full or error (update_runtime.plan). current: an update would bring nothing new, because the App
+is of the newest code or of one that makes the same App of its game (current(); tools/game_code.py)."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -17,6 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tools import game_code
 from tools.builder_jobs import repo
 
 LSREGISTER = ('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister')
@@ -100,11 +101,35 @@ def source_commit():
         return ''
 
 
-def current(commit, source):
-    """True when the App was built from this source (user 2026-12-08: "极速更新 这个按钮 总是蓝色，要求 只有需要更新的时候
-    显示蓝色 比如 laungcher 更新了"). Both are short hashes (7 hex digits, build_app.source_commit); an App without a
-    recorded commit, or a source without one, is not current."""
-    return bool(commit) and bool(source) and commit[:7] == source[:7]
+def newest_code():
+    """The code an update of a game would bring: {commit, number, games}. A released Launcher says it (MNG_NEWEST_CODE,
+    launcher/bundled_job.py: what is published, or what is here); else the source this job runs from."""
+    try:
+        said = json.loads(os.environ['MNG_NEWEST_CODE'])
+        if said['commit']:
+            return said
+    except (KeyError, ValueError, TypeError):
+        pass
+    return {'commit': source_commit()}
+
+
+def current(info, game, newest):
+    """True when an update would bring this App (its Info.plist, its game) nothing (user 2026-12-08: "极速更新 这个按钮 总是蓝色，
+    要求 只有需要更新的时候 显示蓝色"): the newest code made it, or its own code makes the same App of this game, or is a newer
+    one than this Launcher knows. A commit is told by its first 7 digits (build_app.source_commit). An App that names
+    none, or whose code is no longer here to be compared, is not current."""
+    made = str(info.get('MNGSourceCommit') or '')[:7]
+    if len(made) < 7:
+        return False
+    if made == str(newest.get('commit') or '')[:7]:
+        return True
+    code = game_code.read(info.get('MNGSourceRepo') or '')
+    if code is None or code['commit'][:7] != made:
+        return False
+    if (code.get('number') or 0) > (newest.get('number') or float('inf')):
+        return True
+    ours = (newest.get('games') or {}).get(game)
+    return bool(ours) and ours == code['games'].get(game)
 
 
 def plan(app, python=sys.executable, work=None, env=None):
@@ -264,14 +289,16 @@ def apps(apps_dir=None, python=sys.executable, known_file=KNOWN):
     # each app's plan is its own process and reads only its own app: asked at the same time
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(found)))) as pool:
         plans = dict(zip(found, pool.map(lambda real: plan(real, python), found)))
-    source = source_commit()
+    newest = newest_code()
     out = [{'app': real, 'name': info.get('CFBundleDisplayName') or info.get('CFBundleName') or Path(real).stem,
             'game': plans[real].get('game'),
             'version': plans[real].get('display_version') or info.get('CFBundleShortVersionString'),
             'kind': plans[real].get('kind', 'error'), 'reason': plans[real].get('reason', ''), 'work': plans[real].get('work'),
             'commit': info.get('MNGSourceCommit'),
-            'current': current(info.get('MNGSourceCommit'), source),
+            'current': current(info, plans[real].get('game'), newest),
             # 'title': a quick App (games/oot/build.py shader_mode), offered 补全着色器 on its card
             'shaders': info.get('MNGShaders') or 'full'} for real, info in found.items()]
     remember(list(found), known_file)
+    from tools.builder_jobs import old_sources
+    old_sources.note(found)
     return sorted(out, key=lambda a: (a['name'], a['app']))

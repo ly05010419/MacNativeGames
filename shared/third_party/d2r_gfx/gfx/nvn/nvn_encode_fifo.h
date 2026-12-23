@@ -41,4 +41,22 @@ static inline const nvn_encode_packet *nvn_encode_fifo_peek(nvn_encode_fifo *q) 
 static inline void nvn_encode_fifo_consume(nvn_encode_fifo *q) {
     atomic_store_explicit(&q->consumed, ++q->read, memory_order_release);
 }
+/* The producer's wait for an empty queue. A slow consumer is not a stuck one: with the Mac busy, the encode stage has taken
+   1.2 s for one packet and come back (player report 1121), and ending the game after 2 s of waiting cost four players their
+   session (770, 861, 862, 1121). What counts is the time without a single packet done, as far as the producer was running
+   itself: two looks further apart than NVN_ENCODE_LOOK_NS say that it was not (a stopped process, a busy Mac), and then
+   the consumer may not have been either. */
+#define NVN_ENCODE_LOOK_NS 100000000ull
+#define NVN_ENCODE_SLOW_NS 2000000000ull     /* worth a line in the log */
+#define NVN_ENCODE_STUCK_NS 30000000000ull   /* a hang: the game ends and says so */
+typedef struct { uint64_t consumed, looked, still; } nvn_encode_wait;
+/* ns for which nothing has been consumed, after one more look. */
+static inline uint64_t nvn_encode_wait_look(nvn_encode_wait *w, uint64_t consumed, uint64_t now) {
+    uint64_t since = now - w->looked;
+    w->still = consumed != w->consumed ? 0 : w->still + (since < NVN_ENCODE_LOOK_NS ? since : NVN_ENCODE_LOOK_NS);
+    w->consumed = consumed; w->looked = now;
+    return w->still;
+}
+/* What the consumer is at: the producer wrote that packet and leaves its slot alone until it is consumed. */
+static inline uint64_t nvn_encode_fifo_at(const nvn_encode_fifo *q, uint64_t consumed) { return q->packets[consumed & (NVN_ENCODE_FIFO_CAP - 1)].op; }
 #endif

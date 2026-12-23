@@ -49,7 +49,8 @@ int main(int argc,char **argv) {
         result = subprocess.run(['xcrun', 'clang', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
                                  '-Wno-deprecated-declarations', '-DTOTK_GAME_V143=1',
                                  '-I' + str(ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn/include'),
-                                 '-Wl,-dead_strip', '-Wl,-undefined,dynamic_lookup', str(source), '-o', str(cls.exe)],
+                                 '-Wl,-dead_strip', '-Wl,-undefined,dynamic_lookup', '-framework', 'CoreFoundation',
+                                 str(source), '-o', str(cls.exe)],
                                 capture_output=True, text=True, timeout=90)
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)

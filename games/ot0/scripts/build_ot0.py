@@ -269,9 +269,10 @@ def main(argv):
     app = out / f'{APP_NAME}.app'
     say(f'5/5 app: assembling {app}')
     try:
-        # what made the app, as build_app.record_update_source writes it (MNGSourceRepo, MNGWorkFolder, MNGBuildPython):
+        # what made the app, as build_app.record_update_source writes it (MNGSourceRepo, MNGWorkFolder, MNGBuildPython, MNGSourceCommit):
         # a rebuild without --work (MNG Launcher, build_app.default_work) reuses this work folder
-        record = [f'MNG_REPO={OT0.parents[1]}', f'MNG_WORK={work.resolve()}', f'MNG_PYTHON={sys.executable}']
+        record = [f'MNG_REPO={OT0.parents[1]}', f'MNG_WORK={work.resolve()}', f'MNG_PYTHON={sys.executable}',
+                  f'MNG_COMMIT={bundle.source_commit(OT0.parents[1]) or ""}']
         run([*make, 'app', f'APP={app}', f'GAME={update}', f'KEYS={keys}', 'SIGN=0', *record], logs / 'app.log')
         # The RomFS image as Tears of the Kingdom's app carries it (build_app.data_bundle; user 2026-12-09: "统一 以后 不要问我
         # 必须和 塞尔达 统一！！！"): a bundle of its own, Contents/Helpers/GameData-<version>.bundle, signed once in the work

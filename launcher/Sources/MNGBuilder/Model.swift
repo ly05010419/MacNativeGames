@@ -41,11 +41,21 @@ final class Model: ObservableObject {
     @Published var launcherUpdate: LauncherUpdate.Phase = .idle
     @Published var launcherUpdateManual: URL?   // where a person downloads it instead, offered when the update failed
     var launcherUpdateJob: Job?
+    // New code without a new Launcher (CodeUpdate.swift)
+    @Published var codeStep: CodeNews.Step?                   // the running job is still getting it; nil: at work
+    @Published var codeUpdate = CodeUpdate.Phase.idle         // got outside a build: a dropped file, the Build page
+    @Published var codeUpdates: [CodeNews.Update] = []        // each one's notes, for the 这次更新 sheet
+    @Published var codeNumbers = CodeNews.Numbers()           // the newest known and the one here
+    var codeJob: Job?
+    var codeNext: URL?                                        // a file dropped while codeJob runs
+    private var codeSeconds = 0.0                             // what getting it took, before the build's own clock starts
     @Published var updating: String?     // the installed app being updated (its progress shows in its list)
     /// A job is running now. `updating` names the app the last job was for and stays after it ends (its card keeps the
     /// result and the log), so it never means "busy": a reporter (2026-11-17) found Start grey after a `mng.py build`
     /// until the Launcher was reopened, and the Storage page's buttons stayed off the same way.
     var jobRunning: Bool { phase == .building || phase == .cancelling }
+    /// No job starts now: one is running, or the Launcher is being replaced, whose Python it would run with.
+    var busy: Bool { jobRunning || launcherUpdateRunning }
     @Published var kind = "full"         // express, fast or full: what the running job does
     @Published var page = "home"         // the page shown: home (the games) or build
     /// The game a build from the Build page just made: the home page opens with its case in the middle (user 2026-11-18:
@@ -97,12 +107,13 @@ final class Model: ObservableObject {
         }
         loadRememberedInstalled()   // the games of the last look at once; the look below brings them up to date
         readLauncherUpdateOutcome()   // an update that could not put the new Launcher in place says so
-        Task { await runChecks(); await loadInstalled(); open(pending); if !paths.isEmpty { await classify() } }
+        Task { await runChecks(); await loadInstalled(); open(pending); if !paths.isEmpty { await classify() }; startLookingForNews() }
     }
 
     /// Files given to the app (open -a "MNG Launcher" <files>, or dropped on its icon): keys go to step 2, the rest to
-    /// step 1, so a player's AI can start the Launcher with everything filled in.
-    func open(_ urls: [URL]) {
+    /// step 1, so a player's AI can start the Launcher with everything filled in. A code update is taken as one.
+    func open(_ files: [URL]) {
+        let urls = withoutCode(files)
         guard !urls.isEmpty else { return }
         let keys = urls.filter { $0.pathExtension.lowercased() == "keys" }
         if let k = keys.last { keysPath = k.path }
@@ -161,8 +172,9 @@ final class Model: ObservableObject {
     func loadInstalled() async {
         do {
             // the installed games are found by bundle ID (tools/builder_jobs/installed.py); the chosen app folder is looked in too
-            let data = try await Job.collect(["apps"] + (outputDir.isEmpty ? [] : ["--apps-dir", outputDir]))
-            installed = try JSONDecoder().decode(InstalledReport.self, from: data).apps
+            let question = Ask.apps(in: outputDir)
+            let data = try await Job.collect(question.arguments)
+            installed = try question.read(data).apps
             installedError = nil
             try? FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true)
             try? data.write(to: Self.rememberedInstalled, options: .atomic)
@@ -170,10 +182,10 @@ final class Model: ObservableObject {
             installedError = error.localizedDescription   // the games of the last look stay; the page says why this failed
         }
         installedLoaded = true
-        newerLauncher = Self.newerLauncher(than: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+        readNews()
     }
 
-    /// The newest MNG Launcher release the home page's read of the release list found (launcher_releases.check keeps it in
+    /// The newest MNG Launcher release the last look found (lookForNews; launcher_releases.check keeps it in
     /// update-check.json), when it is newer than this one, with its update notes when it published them (empty
     /// otherwise). Only a release has updates: a build from a checkout says nothing.
     static func newerLauncher(than own: String) -> (version: String, url: URL, notes: [WhatsNew.Item])? {
@@ -206,7 +218,7 @@ final class Model: ObservableObject {
         (plan?.blocks ?? []) + checks.filter { !$0.ok && $0.id != "disk" }.map { $0.text }
             + (plan?.game != nil && needsLocation ? [T.locationNeeded] : [])
     }
-    var canBuild: Bool { phase != .building && phase != .cancelling && plan?.game != nil && blocks.isEmpty }
+    var canBuild: Bool { !busy && plan?.game != nil && blocks.isEmpty }
 
     /// The app a build of the current plan writes, when it is already there.
     var existingApp: String? {
@@ -218,7 +230,7 @@ final class Model: ObservableObject {
     }
 
     func add(_ urls: [URL]) {
-        let new = urls.map { $0.path }.filter { !paths.contains($0) }
+        let new = withoutCode(urls).map { $0.path }.filter { !paths.contains($0) }
         guard !new.isEmpty else { return }
         paths += new
         save()
@@ -226,7 +238,8 @@ final class Model: ObservableObject {
     }
 
     /// Choose Again: these files in place of the ones chosen before (the keys stay).
-    func replace(_ urls: [URL]) {
+    func replace(_ files: [URL]) {
+        let urls = withoutCode(files)
         guard !urls.isEmpty else { return }
         paths = urls.map { $0.path }; report = nil; classifyError = nil; openFonts = false
         save()
@@ -248,6 +261,7 @@ final class Model: ObservableObject {
     }
 
     func setKeys(_ url: URL?) {
+        if let url, withoutCode([url]).isEmpty { return }
         keysPath = url?.path
         save()
         Task { await classify() }
@@ -287,13 +301,13 @@ final class Model: ObservableObject {
     func openBuild() {
         buildStep = jobRunning ? 3 : (macReady ? 2 : 1)
         page = "build"
+        getNewestCode()
     }
 
     func classify() async {
         guard !paths.isEmpty else { report = nil; return }
         do {
-            let data = try await Job.collect(["classify"] + paths + (keysPath.map { [$0] } ?? []) + (openFonts ? ["--open-fonts"] : []))
-            report = try JSONDecoder().decode(ClassifyReport.self, from: data)
+            report = try await Ask.files(paths, keys: keysPath, openFonts: openFonts).answer()
             classifyError = nil
         } catch {
             classifyError = error.localizedDescription
@@ -302,8 +316,7 @@ final class Model: ObservableObject {
 
     func runChecks() async {
         do {
-            let data = try await Job.collect(["checks", "--work", workRoot])
-            checks = try JSONDecoder().decode(ChecksReport.self, from: data).checks
+            checks = try await Ask.checks(work: workRoot).answer().checks
         } catch {
             checks = [ChecksReport.Check(id: "job", ok: false, text: error.localizedDescription, fix: nil, action: nil)]
         }
@@ -353,7 +366,7 @@ final class Model: ObservableObject {
     /// the same quick request, so the app is made again with only the title's shaders, also when a new translator would
     /// otherwise need the full build. 补全着色器 on its card makes it full later.
     func quickStart(_ app: InstalledReport.App) {
-        guard phase != .building && phase != .cancelling, Model.quickGames.contains(app.game ?? "") else { return }
+        guard !busy, Model.quickGames.contains(app.game ?? "") else { return }
         updating = app.app
         start(BuildRequest(update: app.app, quick: true))
     }
@@ -363,7 +376,7 @@ final class Model: ObservableObject {
 
     /// Only the shaders and pipelines the game's newest shared list adds (shader_update.py; user 2026-11-13).
     func updateShaders(_ app: InstalledReport.App) {
-        guard phase != .building && phase != .cancelling else { return }
+        guard !busy else { return }
         updating = app.app
         start(BuildRequest(update: app.app, shaders: true))
     }
@@ -371,14 +384,14 @@ final class Model: ObservableObject {
     /// OoT Character Select with one click (the Mods page's offer; tools/builder_jobs/character_select.py): download,
     /// models from the player's game, the Mods page, main made again; the game is opened at the end, as after an update.
     func install(_ what: String, app: String) {
-        guard phase != .building && phase != .cancelling else { return }
+        guard !busy else { return }
         updating = app
         start(BuildRequest(app: app, install: what))
     }
 
     /// work: a folder the Storage page moved the work folder to; the update records it in the app.
     func update(path: String, work: String? = nil) {
-        guard phase != .building && phase != .cancelling else { return }
+        guard !busy else { return }
         updating = path
         start(BuildRequest(update: path, work: work))
     }
@@ -397,8 +410,12 @@ final class Model: ObservableObject {
         }
         phase = .building; stage = ""; stageText = ""; step = ""; fraction = 0; left = nil; elapsed = 0; lines = []; failure = nil
         stageNumber = nil; stepIndex = 0; stepsLast = nil; stepCount = nil; stepLeft = nil
+        codeStep = nil; codeSeconds = 0
+        // what the job says itself in its plan, which comes once it has the newest code
+        kind = request.shaders == true ? "shaders" : request.install != nil ? "mod-install"
+            : request.update.map { path in installed.first { $0.app == path }?.kind ?? "express" } ?? "full"
         do {
-            job = try Job(["build", file.path], onLine: { [weak self] in self?.handle($0) },
+            job = try Job(Ask.build(file.path).arguments, onLine: { [weak self] in self?.handle($0) },
                           ended: { [weak self] code in self?.ended(code) })
         } catch {
             lines = [error.localizedDescription]; phase = .failed
@@ -416,15 +433,14 @@ final class Model: ObservableObject {
         guard job == nil, externalSource == nil, phase != .building, phase != .cancelling else { return }
         let jobs = Paths.support.appendingPathComponent("jobs")
         guard let data = try? Data(contentsOf: jobs.appendingPathComponent("current.json")),
-              let r = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let pid = r["pid"] as? Int, kill(pid_t(pid), 0) == 0,
-              (r["source"] as? String) != Job.source else { return }
-        externalPid = pid_t(pid); externalSource = r["source"] as? String ?? "?"; startedHere = false
-        eventsPath = r["events"] as? String; offset = 0; pending = Data()
-        updating = r["app"] as? String ?? externalSource
+              let r = try? JSONDecoder().decode(RunningJob.self, from: data), kill(pid_t(r.pid), 0) == 0,
+              r.source != Job.source else { return }
+        externalPid = pid_t(r.pid); externalSource = r.source ?? "?"; startedHere = false
+        eventsPath = r.events; offset = 0; pending = Data()
+        updating = r.app ?? externalSource
         phase = .building; stage = ""; stageText = ""; step = ""; fraction = 0; left = nil; elapsed = 0; lines = []
         stageNumber = nil; stepIndex = 0; stepsLast = nil; stepCount = nil; stepLeft = nil
-        failure = nil; note = ""
+        failure = nil; note = ""; codeStep = nil; codeSeconds = 0
         follower = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.readExternal() }
         }
@@ -467,13 +483,18 @@ final class Model: ObservableObject {
             if let i = e.index, let n = e.total { stageNumber = (i, n) }
         case "step": step = e.name ?? ""; stepIndex = e.index ?? stepIndex + 1; stepCount = nil; stepLeft = nil
         case "progress":
-            fraction = e.fraction ?? fraction; left = e.left; elapsed = e.elapsed ?? elapsed; measured = e.measured ?? measured
+            fraction = e.fraction ?? fraction; left = e.left; measured = e.measured ?? measured
+            if let seconds = e.elapsed { elapsed = codeSeconds + seconds }
             if let d = e.step_done, let t = e.step_total { stepCount = (d, t) } else { stepCount = nil }
             stepLeft = e.step_left
         case "log": append(e.text ?? "")
+        case "code":
+            codeStep = CodeNews.Step(state: e.state, done: e.done, total: e.total)
+            codeSeconds = e.elapsed ?? codeSeconds; elapsed = codeSeconds
+            if let number = e.number { codeNumbers.here = number }   // in use from now on
         case "cancelling": phase = .cancelling
         case "done":
-            note = e.note ?? ""
+            note = e.note ?? ""; codeStep = nil
             if e.ok == true {
                 phase = .done; fraction = 1; appPath = e.app ?? appPath
                 if startedHere { play() }   // a job started elsewhere ends without starting the game

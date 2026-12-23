@@ -16,7 +16,7 @@ import threading
 import time
 
 from tools.builder import progress as parse
-from tools.builder_jobs import history, repo, shared
+from tools.builder_jobs import history, old_sources, repo, shared
 from tools.builder_jobs.events import Emitter
 from tools.builder_jobs.text import t
 
@@ -287,6 +287,16 @@ def check_folders(work, out):
         raise Refused('\n'.join(t(*p) for p in found))
 
 
+def check_memory(game):
+    """Refused before an app is built or updated for a Mac whose GPU can never hold the game's largest block of memory
+    (tools/mac_memory.py). A plan of dropped files has it among its blocks already (classify.plan); this is for the
+    update of an app that is there."""
+    from tools import mac_memory
+    found = mac_memory.problem(game)
+    if found:
+        raise Refused(t(*found))
+
+
 def with_open_fonts(argv, emit, make=None):
     """用开源字体 (user 2026-11-18): the build's arguments with --shared-fonts <the open-source Noto fonts of
     tools/deps/open_fonts.py>, made once per Mac, as Ocarina of Time takes them (games/oot/build.py prepare_fonts). Every
@@ -329,6 +339,7 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
     chosen, argv, work, out, kind, game = command(request, python)
     if script is None and kind in FOLDER_KINDS:   # a real build (tests pass a script of their own)
         check_folders(work, out)
+        check_memory(game)
     env = job_env(request, game)
     if script is None and compiles_here(request, kind, game):   # a real build (tests pass a script of their own)
         env = with_build_sdk(env, game, emit)
@@ -357,6 +368,7 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
     LOGS.mkdir(parents=True, exist_ok=True)
     keep = LOGS / f'builder-app-{game}-{time.strftime("%Y%m%d-%H%M%S")}.log'
     real_build = script is None   # tests pass a script of their own: nothing of theirs goes into the Launcher's list
+    contributions = old_sources.contributions(out)   # where the app that is replaced keeps them
     script = script or chosen
     # steps_last: how many steps the same kind of build took on this Mac last time (the window says "N steps last time")
     if kind == 'full' and (request.get('plan') or {}).get('open_fonts'):
@@ -456,6 +468,8 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
         if real_build:   # the app goes into the Launcher's own list (installed.py known-apps.json)
             from tools.builder_jobs.installed import remember
             remember([str(out)])
+            old_sources.bring(contributions, old_sources.contributions(out))
+            old_sources.start()
         emit('progress', fraction=1.0, left=0, elapsed=round(end - start), measured=True)
         emit('done', ok=True, app=str(out), elapsed=round(end - start), note=mods_note(game, out, True, ''))
         return 0

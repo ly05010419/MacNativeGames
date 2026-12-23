@@ -162,6 +162,9 @@ _LOCATION = re.compile(r'^(?:[\w.-]+ offset=(?:0x)?[0-9a-f]+|[pl]c host \S+)', r
 _SIGNAL = re.compile(r'\] signal=(?:0x)?([0-9a-f]+)')   # the games' own loaders print 0x…, the shared one not
 _FRAME = re.compile(r'^\d+\s+(\S+)\s+0x[0-9a-f]+ (\S+)', re.M)
 _CRASH_FILE = re.compile(r'^(.+)-(\d+)(?:~\d+)?\.txt$')
+_PC = re.compile(r'^pc=(?:0x)?([0-9a-f]+)', re.M)
+#: crash_log.h crash_take_turn: the report of a thread that crashed while the first one's was being written
+ANOTHER_THREAD = "--- another thread's crash ---\n"
 
 
 _MEMORY = re.compile(r'^--- memory ---\n.*?(?:^--- end of memory ---\n|\Z)', re.M | re.S)
@@ -173,13 +176,30 @@ def without_memory(report):
     return _MEMORY.sub('', report)
 
 
-def crash_message(why, report):
-    """'signal 11 at main offset=…' / 'abort at …': what the site groups and lists."""
+def app_location(report, fields):
+    """A crash in the app's own code: 'TOTK+0x128330', its place in the app's binary (the header's "program at", crash_log.h
+    crash_find_code), or ''."""
+    pc, at = _PC.search(report), re.fullmatch(r'0x([0-9a-f]+)-0x([0-9a-f]+)', fields.get('program at', ''))
+    if not pc or not at or not int(at.group(1), 16) <= int(pc.group(1), 16) < int(at.group(2), 16):
+        return ''
+    return f"{fields.get('program') or 'the app'}+0x{int(pc.group(1), 16) - int(at.group(1), 16):x}"
+
+
+def crash_message(why, report, fields=None, host=''):
+    """'signal 11 at main offset=…' / 'abort at …': what the site groups and lists. host: where macOS saw it (ips_location)."""
+    report = report.partition(ANOTHER_THREAD)[0]
     signal = _SIGNAL.search(report)
     what = f'signal {int(signal.group(1), 16)}' if signal else (why or 'crash')
-    where = _LOCATION.search(report)
+    # The handlers print the crash's own place above the frames. A crash that is in none of the game's modules has none
+    # there: the first place below is its caller's, and was listed as the crash's (reports 510, 901 and 950, 2026-12-22).
+    here, _, callers = report.partition('frame lr=')
+    where = _LOCATION.search(here)
     if where:
         return f'{what} at {where.group(0).strip()}'
+    caller = _LOCATION.search(callers)
+    if caller:
+        place = host or app_location(here, fields or {})
+        return f"{what} {f'at {place}' if place else 'outside the game code'}, called from {caller.group(0).strip()}"
     # an abort's host call stack (backtrace_symbols_fd: "3  TOTK  0x… symbol + 44"): its first frame past the handler
     for frame in _FRAME.finditer(report):
         if not frame.group(1).startswith('libsystem') and frame.group(2) not in ('abort_report', '_sigtramp', 'abort', 'raise'):
@@ -318,20 +338,23 @@ def crash_body(path, ips_path=None, head=None, folder=None):
     bundle = BUNDLE.match(str(head.get('bundleID', '')))
     game = bundle.group(1) if bundle else re.sub(r'[^a-z0-9-]', '', program.lower())[:24] or 'game'
     ips = _read(ips_path) if ips_path else ''
+    where = ips_location(ips) if ips else ''
     if not path:   # a crash only macOS saw: its report is the macOS one's exception and thread
         report = ips[:DETAIL_MAX]
     state = crash_state(fields) if path else ''
     if path and why.startswith('exit') and report == LOG_GONE:   # its reason line went with the replaced log
         message = f'{why}: its log was replaced by a later start before this report was sent'
-    elif path and why.startswith('exit'):   # a fatal exit that is no signal (exit-die, exit-fail, …): its reason is the
-        lines = [line for line in output.rstrip().splitlines() if line.strip()]   # output's last line, printed before
+    elif path and why.startswith('exit'):   # a fatal exit that is no signal (exit-die, exit-fail, …): its reason is its
+        # last "[exit]" line (exit_reason.h), which another thread's line may follow; a game from before 2026-12-13
+        # writes none: the output's last line
+        lines = [line for line in output.rstrip().splitlines() if line.strip()]
         report = '\n'.join(lines[-80:]) + '\n' if lines else ''
-        message = f"{why}: {lines[-1].strip() if lines else 'no reason printed'}"
+        reason = next((line for line in reversed(lines) if line.startswith('[exit] ')), lines[-1] if lines else 'no reason printed')
+        message = f'{why}: {reason.strip()}'
     else:
         reason = ips_reason(ips) if not path else ''
-        message = crash_message(why, report) if path else (f'{program} ended by macOS: {reason} (no crash log)' if reason
-                                                           else f'{program} ended by macOS (no crash log)')
-    where = ips_location(ips) if ips else ''
+        message = crash_message(why, report, fields, where) if path else (
+            f'{program} ended by macOS: {reason} (no crash log)' if reason else f'{program} ended by macOS (no crash log)')
     if where and ' at ' not in message:
         message += f' at {where}'
     clean = build_errors.clean

@@ -39,10 +39,10 @@ class Hook(unittest.TestCase):
         self.assertLess(GENERIC.index('!= expected'), GENERIC.index('memcpy(m->base + s->calls[i], &branch'))
 
     def test_the_editions_veneer(self):
-        self.assertIn('prompt_cache_hook(m, &TK2_PROMPT_SITES, block + TK2_PROMPT, block + TK2_VENEERS);', TK2)
+        self.assertIn('prompt_cache_hook(m, &TK2_PROMPT_SITES, block + TK2_PROMPT, block + TK2_STEPS);', TK2)
         self.assertIn('effects_install(m, &TK2_EFFECTS_SITES, block + TK2_EFFECTS, block + TK2_PROMPT,', TK2)
         self.assertIn('TK2_EFFECTS + EFFECTS_STUB_BYTES <= TK2_PROMPT', TK2)
-        self.assertIn('TK2_PROMPT + 16 <= TK2_VENEERS', TK2)
+        self.assertIn('TK2_PROMPT + 16 <= TK2_STEPS', TK2)
 
 
 class PageAndPackaging(unittest.TestCase):

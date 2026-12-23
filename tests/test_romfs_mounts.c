@@ -58,6 +58,8 @@ int main(void) {
     expect(same(romfs_mounts_relative(&m, "content:/.nrr"), ".nrr"), "the folder itself");
     expect(romfs_mounts_relative(&m, "content:/System/Version.txt") == NULL, "a path outside the folder is not there");
     expect(romfs_mounts_relative(&m, "content:/.nrrx/a") == NULL, "a folder whose name only starts the same is not there");
+    expect(same(romfs_mounts_relative(&m, "content://.nrr//./All.nrr"), ".nrr/All.nrr"), "a path in the folder, read as the console reads it");
+    expect(romfs_mounts_relative(&m, "content:/.nrr/../System/Version.txt") == NULL, "a path that climbs out of the folder is not there");
     expect(romfs_mounts_owns(&m, "content:/System/Version.txt"), "a path outside the folder is still that mount's");
     expect(same(romfs_mounts_relative(&m, "conorig:/System/Version.txt"), "System/Version.txt"), "the other name shows everything");
     expect(romfs_mounts_remove(&m, "content") == 1 && romfs_mounts_add(&m, "content") == 1, "mounted again as the whole RomFS");

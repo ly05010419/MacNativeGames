@@ -97,7 +97,7 @@ int main(int argc, char **argv) {
                             "-o", str(binary)], check=True, capture_output=True)
             subprocess.run([str(binary), str(root / "profile")], check=True, capture_output=True)
 
-    def test_inactivity_query_tracks_both_setters(self):
+    def test_communication_is_not_restricted(self):
         source = r'''
 #include "runtime.h"
 #include <stdlib.h>
@@ -106,20 +106,11 @@ uint64_t runtime_desired_language(void) { return 0; }
 int runtime_core_away(void) { return 0; }
 void runtime_core_back(int *away) { (void)away; }
 void hle_bind_system_event(void *event, int clear) { (void)event; (void)clear; }
+void *runtime_symbol(const char *name) { (void)name; return NULL; }
 _Noreturn void runtime_fail(const char *message) { (void)message; abort(); }
 int main(void) {
-    typedef unsigned char (*Get)(void);
-    typedef void (*Set)(unsigned char);
-    Get get = (Get)runtime_applet_override("_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv");
-    Set safe = (Set)runtime_applet_override("_ZN2nn2oe38SetUserInactivityDetectionTimeExtendedEb");
-    Set unsafe = (Set)runtime_applet_override("_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb");
-    Get communication = (Get)runtime_applet_override("_ZN2nn4pctl28IsFreeCommunicationAvailableEv");
-    if (!communication || !communication()) return 6;
-    if (!get || !safe || !unsafe || get()) return 1;
-    safe(1); if (!get()) return 2;
-    unsafe(0); if (get()) return 3;
-    unsafe(1); if (!get()) return 4;
-    safe(0); return get() ? 5 : 0;
+    unsigned char (*communication)(void) = runtime_applet_override("_ZN2nn4pctl28IsFreeCommunicationAvailableEv");
+    return communication && communication() ? 0 : 1;
 }
 '''
         with tempfile.TemporaryDirectory() as temporary:

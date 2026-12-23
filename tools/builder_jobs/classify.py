@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from tools import open_packages
+from tools import mac_memory, open_packages
 from tools.builder_jobs import repo
 from tools.builder_jobs.text import t
 
@@ -469,10 +469,23 @@ def needs_developer_tools(game):
              f'{name}要在这台 Mac 上编译：请安装 Apple 的命令行工具（xcode-select --install）')
 
 
+def needs_newer_launcher(game):
+    """Whether the window that asks (MNG_LAUNCHER_GAMES: the games it has a case for) came before this game, which newer
+    code brought to it: the build's App could not be started there."""
+    cases = os.environ.get('MNG_LAUNCHER_GAMES')
+    return bool(cases) and game in repo.GAMES and game not in cases.split(',')
+
+
 def plan(items, work=None, open_fonts=False):
     """The build these items make. work: the work folder the build will use (fonts extracted there count). open_fonts:
     the player chose 用开源字体, so a game file without system fonts builds with the open-source Noto fonts."""
     p = _plan(items, work, open_fonts)
+    if needs_newer_launcher(p.game):
+        p.blocks.insert(0, t('this game needs a newer MNG Launcher: update the Launcher first, then build the game',
+                             '这个游戏需要新版 MNG Launcher：请先更新 Launcher，再打包这个游戏'))
+    too_small = mac_memory.problem(p.game)   # said as soon as the files are dropped, not after the whole build
+    if too_small:
+        p.blocks.append(t(*too_small))
     if p.game and p.game not in PREBUILT_GAMES and no_developer_tools():
         p.blocks.append(needs_developer_tools(p.game))
         p.tool_blocks.append(p.blocks[-1])

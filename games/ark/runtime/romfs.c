@@ -2,6 +2,7 @@
 #include "runtime.h"
 #include "handle_close.h"   /* the closes of RomFS files (PR #2564) */
 #include "image_steady.h"   /* a file that changes while it is hashed */
+#include "start_notice.h"   /* overlay_file_check; a mods folder that does not match its manifest, told to the player */
 #include "totk_ui_lang.h"
 #include "game_data.h"
 #include "game_version.h"
@@ -238,7 +239,7 @@ static void sha_range(int fd,uint64_t offset,uint64_t size,const char *expected,
  size_t cap=size<(8u<<20)?(size_t)size:(8u<<20);CC_SHA256_CTX c;CC_SHA256_Init(&c);uint8_t *buffer=malloc(cap?cap:1);need(buffer!=NULL,"hash buffer");
  for(uint64_t done=0;done<size;){size_t chunk=size-done>cap?cap:(size_t)(size-done);ssize_t n=src_pread(fd,buffer,chunk,(off_t)(offset+done));need(n>0,"read hash input");CC_SHA256_Update(&c,buffer,(CC_LONG)n);done+=(uint64_t)n;}
  uint8_t d[32];char hex[65];CC_SHA256_Final(d,&c);free(buffer);for(unsigned i=0;i<32;i++)snprintf(hex+i*2,3,"%02x",d[i]);
- if(strcmp(hex,expected)){fprintf(stderr,"[totk] RomFS overlay: %s SHA-256 %s, manifest says %s\n",what,hex,expected);runtime_fail("RomFS overlay integrity mismatch");}
+ if(strcmp(hex,expected)){fprintf(stderr,"[totk] RomFS overlay: %s SHA-256 %s, manifest says %s\n",what,hex,expected);overlay_content_fail(what);}
 }
 static uint64_t lower(const char *name);
 static int path_ok(const char *p);
@@ -313,8 +314,8 @@ static void overlay_load(const char *dir,int required,int mods) {
   if(known&&add){fprintf(stderr,"[totk] RomFS overlay: %s/manifest.tsv adds %s, which the RomFS already has; give its original's SHA-256\n",dir,name);runtime_fail("RomFS overlay adds a file the RomFS already has");}
   size_t over=SIZE_MAX;if(mods&&known)for(size_t k=0;k<first;k++)if(overlays[k].index==i&&!strcmp(overlays[k].sha,orig)){over=k;break;}
   Entry e={0};if(known){e=entry(i);if(over==SIZE_MAX&&!trusted)sha_range(image_fd,e.offset,e.size,orig,"original");}else i=ADDED;
-  char file[8200];need(snprintf(file,sizeof(file),"%s/%s",dir,name)<(int)sizeof(file),"RomFS overlay file path");int fd=open(file,O_RDONLY|O_CLOEXEC);struct stat st;
-  need(fd>=0&&fstat(fd,&st)==0&&(uint64_t)st.st_size==size,"RomFS overlay file missing or wrong size");if(!trusted)sha_range(fd,0,size,sha,name);close(fd);
+  char file[8200];need(snprintf(file,sizeof(file),"%s/%s",dir,name)<(int)sizeof(file),"RomFS overlay file path");struct stat st;int fd=overlay_file_check(file,size,&st);
+  if(!trusted)sha_range(fd,0,size,sha,name);close(fd);
   if(!trusted)hashed+=(over==SIZE_MAX?e.size:0)+size;
   if(noverlay==overlay_cap){overlay_cap=overlay_cap?overlay_cap*2:16;overlays=realloc(overlays,overlay_cap*sizeof(*overlays));need(overlays!=NULL,"RomFS overlay table");}
   char *copy=strdup(file),*rel=strdup(name);need(copy&&rel,"RomFS overlay path copy");Overlay o={i,size,copy,st.st_dev,st.st_ino,st.st_mtimespec,rel,{0}};memcpy(o.sha,sha,65);
@@ -438,12 +439,12 @@ static void overlay_init(void) {
    runtime_fail("HeapDef overlay for this output / scene size missing (see the line above)");}
   overlay_load(d,1,0);}
  else if(texture){char d[4200];snprintf(d,sizeof d,"%s/heap-default",texture_pack_dir);overlay_load(d,1,0);}
- const char *mods=getenv("TOTK_ROMFS_MODS");if(mods&&*mods&&strcmp(mods,"0"))overlay_load(mods,0,1);
+ const char *mods=getenv("TOTK_ROMFS_MODS");if(mods&&*mods&&strcmp(mods,"0")){start_notice_mods(mods);overlay_load(mods,0,1);}
  added_init();
  if(noverlay)qsort(overlays,noverlay,sizeof(*overlays),overlay_order);
  for(size_t k=1;k<noverlay;k++)if(overlays[k].index==overlays[k-1].index){
-  fprintf(stderr,"[totk] RomFS overlay: %s and %s replace the same file %s\n",overlays[k-1].path,overlays[k].path,overlays[k].name);
-  runtime_fail("RomFS overlay: two overlays replace the same file (see the log; remove it from one of the manifests)");}
+  overlay_same_file_fail(overlays[k].name,overlays[k-1].path,overlays[k].path);}
+ start_notice_off();
 }
 void runtime_fs_init(void) {
  if(image_fd>=0)return;
@@ -561,7 +562,7 @@ unsigned runtime_ark_entry_type(int *out,const char *path) {
 static const char *rom_directory(const char *path) {
  if(!runtime_romfs_owns(path))return NULL;
  const char *p=rom_path(path);
- if(!p){size_t n=strlen(mount_name);const char *rest=path+n+1;if(strncmp(path,mount_name,n)||path[n]!=':')return NULL;while(*rest=='/')rest++;return *rest?NULL:"";}
+ if(!p)return romfs_path_is_root(mount_name,path)?"":NULL;
  if(file_index(p)!=UINT64_MAX)return NULL;
  char dir[4096];if(snprintf(dir,sizeof dir,"%s/",p)<(int)sizeof dir&&folder_exists(dir))return p;
 #ifdef GAME_ARK
@@ -576,7 +577,8 @@ static int pak_filter(void *ctx,const char *name,int is_dir,int64_t size) {
 }
 #endif
 unsigned runtime_romfs_list(const char *path,int (*emit)(void *,const char *,int,int64_t),void *ctx) {
- if(!emit)return INVALID;const char *rel=rom_directory(path);if(!rel)return NOT_FOUND;
+ if(!emit)return INVALID;const char *d=rom_directory(path);if(!d)return NOT_FOUND;
+ char rel[FS_PATH_SIZE];strcpy(rel,d);   /* the listing outlives rom_path's text */
  size_t prefix=strlen(rel);uint64_t n=file_count;if(n>4096)n=4096;
  char (*seen)[768]=calloc(n?n:1,768);unsigned nseen=0;if(!seen)return INVALID;
  for(uint64_t i=0;i<file_count;i++){

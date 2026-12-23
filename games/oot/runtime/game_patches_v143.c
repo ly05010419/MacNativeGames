@@ -2021,7 +2021,7 @@ int runtime_output_res(unsigned *w,unsigned *h){
                16 GB or more, user 2026-10-30), else 2K. The start stays 1080p; only the swapchain and the heaps are
                sized for the largest. A 4K scene's heaps make the game create one 1,490 MiB memory pool at the start
                (+1,380 MiB for the application pool), which the graphics layer takes since it has no size limit on a
-               pool's zero-copy buffer (nvn_mtl.m pool_range_check, 2026-10-30). */
+               pool's zero-copy buffer (nvn_pool_buffer.inc pool_span_bad, 2026-10-30). */
             const char *dir=getenv("TOTK_ROMFS_PATCHES_OUT");char path[4096];
             static const unsigned sizes[][4]={{5120,2880,5120,2880},{3840,2160,3840,2160},{2560,1440,2560,1440}};   /* canvas, scene */
             for(unsigned i=0;i<sizeof sizes/sizeof *sizes&&!on;i++){

@@ -92,6 +92,7 @@ uint32_t svc_thread_main_init(void);
 int svc_thread(int num,uint64_t *regs);
 
 void *runtime_gfx_override(const char *name);
+void *runtime_page_override(const char *name);   /* console_pages.c: asked last */
 int runtime_gfx_fault(void *addr,int is_write,void *context);
 /* A thread that reads guest memory it does not own (uniform snapshot copies) sets this around the read: a SIGBUS / SIGSEGV
    on that thread then returns 1 from sigsetjmp instead of taking the process down (loader.c signal handler). */

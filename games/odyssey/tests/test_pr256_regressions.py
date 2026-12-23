@@ -38,9 +38,9 @@ class OdysseyRegressions(unittest.TestCase):
                         GAME / "runtime/audio_reverb.c"],
                        ["-Werror", "-fsanitize=undefined", "-fno-sanitize-recover=all", "-framework", "AudioToolbox"])
 
-    def test_no_svc_preemption_and_host_guard(self):
+    def test_a_thread_spinning_without_an_svc_gives_its_core_to_a_better_one(self):
         self.run_probe([GAME / "tests/core_preempt/probe.c", GAME / "tests/core_preempt/spin.S"],
-                       ["-Werror"], [("priority",), ("starve",), ("host",)])
+                       ["-Werror", "-Wno-deprecated-declarations"], [("spin",), ("host",), ("equal",), ("off",)])
 
     def test_shader_cache_and_uniform_reflection(self):
         with tempfile.TemporaryDirectory(prefix="odyssey-shaders-") as folder:

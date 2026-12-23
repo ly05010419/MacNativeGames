@@ -9,8 +9,11 @@
               rate or last time; null when neither tells)
   log         text                                any other line build_app.py printed
   cancelling                                      a cancel was received and sent to the build
+  code        state, elapsed                      a released Launcher gets the newest code before a build, or takes a package
+              dropped on it (launcher/bundled_job.py prints these, before this code runs): looking, waiting (another job
+              gets it), downloading (done, total: bytes), installing, ready (commit, number)
   done        ok, and app/elapsed, or cancelled/message/detail/step_log/log
-The window (launcher/, BuildEvent.swift) decodes exactly these; a new field is optional there."""
+The window (launcher/, Reports.swift BuildEvent) decodes exactly these; a new field is optional there."""
 import json
 import threading
 import time

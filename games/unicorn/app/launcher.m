@@ -25,6 +25,9 @@ int main(void) {
         fclose(log);
         /* 图形层默认只编码命令；实际游戏启动必须明确启用 GPU 提交。 */
         setenv("TOTK_GPU_ALLOW_SUBMIT", "1", 1);
+        /* The game runs from the work folder, where no Info.plist lies above it (shared/runtime/crash_log.h crash_find_commit) */
+        NSString *commit = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MNGSourceCommit"];
+        if ([commit isKindOfClass:NSString.class] && commit.length) setenv("TOTK_SOURCE_COMMIT", commit.UTF8String, 1);
         setenv("TOTK_SLOT_OWNER", "user", 1);
         NSString *language = NSLocale.preferredLanguages.firstObject;
         if (language) setenv("TOTK_LOCALE", language.UTF8String, 1);

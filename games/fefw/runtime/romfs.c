@@ -2,6 +2,7 @@
 #include "runtime.h"
 #include "handle_close.h"   /* the closes of RomFS files (PR #2564) */
 #include "image_steady.h"   /* a file that changes while it is hashed */
+#include "start_notice.h"   /* overlay_file_check; a mods folder that does not match its manifest, told to the player */
 #include "fefw_ui_lang.h"
 #include "game_data.h"
 #include "game_version.h"
@@ -196,7 +197,7 @@ static void sha_range(int fd,uint64_t offset,uint64_t size,const char *expected,
  size_t cap=size<(8u<<20)?(size_t)size:(8u<<20);CC_SHA256_CTX c;CC_SHA256_Init(&c);uint8_t *buffer=malloc(cap?cap:1);need(buffer!=NULL,"hash buffer");
  for(uint64_t done=0;done<size;){size_t chunk=size-done>cap?cap:(size_t)(size-done);ssize_t n=src_pread(fd,buffer,chunk,(off_t)(offset+done));need(n>0,"read hash input");CC_SHA256_Update(&c,buffer,(CC_LONG)n);done+=(uint64_t)n;}
  uint8_t d[32];char hex[65];CC_SHA256_Final(d,&c);free(buffer);for(unsigned i=0;i<32;i++)snprintf(hex+i*2,3,"%02x",d[i]);
- if(strcmp(hex,expected)){fprintf(stderr,"[totk] RomFS overlay: %s SHA-256 %s, manifest says %s\n",what,hex,expected);runtime_fail("RomFS overlay integrity mismatch");}
+ if(strcmp(hex,expected)){fprintf(stderr,"[totk] RomFS overlay: %s SHA-256 %s, manifest says %s\n",what,hex,expected);overlay_content_fail(what);}
 }
 static uint64_t lower(const char *name);
 static int path_ok(const char *p);
@@ -271,8 +272,8 @@ static void overlay_load(const char *dir,int required,int mods) {
   if(known&&add){fprintf(stderr,"[totk] RomFS overlay: %s/manifest.tsv adds %s, which the RomFS already has; give its original's SHA-256\n",dir,name);runtime_fail("RomFS overlay adds a file the RomFS already has");}
   size_t over=SIZE_MAX;if(mods&&known)for(size_t k=0;k<first;k++)if(overlays[k].index==i&&!strcmp(overlays[k].sha,orig)){over=k;break;}
   Entry e={0};if(known){e=entry(i);if(over==SIZE_MAX&&!trusted)sha_range(image_fd,e.offset,e.size,orig,"original");}else i=ADDED;
-  char file[8200];need(snprintf(file,sizeof(file),"%s/%s",dir,name)<(int)sizeof(file),"RomFS overlay file path");int fd=open(file,O_RDONLY|O_CLOEXEC);struct stat st;
-  need(fd>=0&&fstat(fd,&st)==0&&(uint64_t)st.st_size==size,"RomFS overlay file missing or wrong size");if(!trusted)sha_range(fd,0,size,sha,name);close(fd);
+  char file[8200];need(snprintf(file,sizeof(file),"%s/%s",dir,name)<(int)sizeof(file),"RomFS overlay file path");struct stat st;int fd=overlay_file_check(file,size,&st);
+  if(!trusted)sha_range(fd,0,size,sha,name);close(fd);
   if(!trusted)hashed+=(over==SIZE_MAX?e.size:0)+size;
   if(noverlay==overlay_cap){overlay_cap=overlay_cap?overlay_cap*2:16;overlays=realloc(overlays,overlay_cap*sizeof(*overlays));need(overlays!=NULL,"RomFS overlay table");}
   char *copy=strdup(file),*rel=strdup(name);need(copy&&rel,"RomFS overlay path copy");Overlay o={i,size,copy,st.st_dev,st.st_ino,st.st_mtimespec,rel,{0}};memcpy(o.sha,sha,65);
@@ -341,12 +342,12 @@ static void overlay_init(void) {
    runtime_fail("HeapDef overlay for this output / scene size missing (see the line above)");}
   overlay_load(d,1,0);}
  else if(texture){char d[4200];snprintf(d,sizeof d,"%s/heap-default",texture_pack_dir);overlay_load(d,1,0);}
- const char *mods=getenv("TOTK_ROMFS_MODS");if(mods&&*mods&&strcmp(mods,"0"))overlay_load(mods,0,1);
+ const char *mods=getenv("TOTK_ROMFS_MODS");if(mods&&*mods&&strcmp(mods,"0")){start_notice_mods(mods);overlay_load(mods,0,1);}
  added_init();
  if(noverlay)qsort(overlays,noverlay,sizeof(*overlays),overlay_order);
  for(size_t k=1;k<noverlay;k++)if(overlays[k].index==overlays[k-1].index){
-  fprintf(stderr,"[totk] RomFS overlay: %s and %s replace the same file %s\n",overlays[k-1].path,overlays[k].path,overlays[k].name);
-  runtime_fail("RomFS overlay: two overlays replace the same file (see the log; remove it from one of the manifests)");}
+  overlay_same_file_fail(overlays[k].name,overlays[k-1].path,overlays[k].path);}
+ start_notice_off();
 }
 void runtime_fs_init(void) {
  if(image_fd>=0)return;
@@ -378,24 +379,7 @@ void runtime_fs_init(void) {
 }
 static int path_ok(const char *p) {return romfs_path_valid_relative(p);}
 static const char *rom_path(const char *path) {
- const char *p=romfs_path_relative(mount_name,path);
- if(p)return p;
-#ifdef GAME_FEFW
- /* Fortune's Weave's Sound/Data/Dispos/ loader joins "Data/Dispos/" and the filename with "%s/%s",
-  * producing interior "//" (Contents:/Sound/Data/Dispos//data_sndDispos.elf.zst). Horizon's nn::fs
-  * normalizes repeated slashes; collapse them thread-locally while preserving traversal checks. */
- if(!*mount_name||!path)return NULL;
- size_t ml=strlen(mount_name);
- if(strncmp(path,mount_name,ml)||path[ml]!=':'||path[ml+1]!='/')return NULL;
- const char *s=path+ml+2;while(*s=='/')s++;
- static _Thread_local char norm[4096];
- size_t n=0;
- for(;*s;s++){if(*s=='/'&&n&&norm[n-1]=='/')continue;if(n+1>=sizeof norm)return NULL;norm[n++]=*s;}
- norm[n]=0;
- return romfs_path_valid_relative(norm)?norm:NULL;
-#else
- return NULL;
-#endif
+ return romfs_path_relative(mount_name,path);
 }
 static uint64_t lower(const char *name) {uint64_t lo=0,hi=file_count;while(lo<hi){uint64_t m=lo+(hi-lo)/2;if(strcmp(entry_name(entry(m)),name)<0)lo=m+1;else hi=m;}return lo;}
 static unsigned mount_rom(const char *name,void *cache,uint64_t size) {
@@ -511,8 +495,7 @@ static void romfs_collect(RomfsChildList *l,const char *prefix,size_t pfxlen,uin
   * backwards except under Msg/, Sound/, Map/, and Character/: the message loader only keeps
   * type 1, so a file tagged 0 is skipped and no .msbt is opened; Fortune's Weave's nn::atk
   * enumerates Sound/Data/Voice and Sound/Data/Dispos for its sound tables and additional voice
-  * archives (V_JP.bin / V_EN.bin — Dispos previously crashed at main+0x14a6bc only because its
-  * "%s/%s" join produced interior "//" rejected by romfs_path_relative, fixed in rom_path above).
+  * archives (V_JP.bin / V_EN.bin).
   * The hub battle's streaming loader enumerates Map/ and Character/ too. Other directories keep
   * the old encoding until each is proven. */
  int real_type=(pfxlen>=4&&!strncmp(prefix,"Msg/",4))||(pfxlen>=6&&!strncmp(prefix,"Sound/",6))

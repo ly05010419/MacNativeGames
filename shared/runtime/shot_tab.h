@@ -222,7 +222,7 @@ static NSString *shot_tab_next(id next) { return [next isKindOfClass:NSString.cl
  [self showFolder];
  /* the pictures */
  CGFloat noteH=30,gridTop=folderY-6,gridBottom=8+noteH+4;
- NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(14,gridBottom,W-28,fmax(0,gridTop-gridBottom))];
+ NSScrollView *scroll=[[TOTKPageScroll alloc] initWithFrame:NSMakeRect(14,gridBottom,W-28,fmax(0,gridTop-gridBottom))];
  scroll.hasVerticalScroller=YES;scroll.autohidesScrollers=YES;scroll.scrollerStyle=NSScrollerStyleOverlay;scroll.drawsBackground=NO;scroll.borderType=NSNoBorder;
  TOTKShotsGrid *grid=[[TOTKShotsGrid alloc] initWithFrame:NSMakeRect(0,0,scroll.contentSize.width,scroll.contentSize.height)];
  scroll.documentView=grid;[self addSubview:scroll];self.scroll=scroll;self.grid=grid;

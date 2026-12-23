@@ -370,7 +370,7 @@ class TheApp(unittest.TestCase):
         self.assertIn('-r=designated => identifier "org.macnativegames.p5r"', calls[0])
         record = bundle.update_record(self.work, ROOT, '/work/venv/bin/python')
         self.assertEqual(record, {'MNGSourceRepo': str(ROOT), 'MNGWorkFolder': str(self.work),
-                                  'MNGBuildPython': '/work/venv/bin/python'})
+                                  'MNGBuildPython': '/work/venv/bin/python', 'MNGSourceCommit': bundle.source_commit(ROOT)})
 
 
 if __name__ == '__main__':

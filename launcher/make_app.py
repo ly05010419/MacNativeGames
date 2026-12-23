@@ -102,7 +102,7 @@ PYTHON_UNUSED = ('lib/libpython3.14.dylib', 'lib/libtcl9.0.dylib', 'lib/libtcl9t
 
 def trim_python(python):
     """Removes PYTHON_UNUSED (each must be there: a new Python release that moved one is noticed), then checks that the
-    interpreter imports what the builds use and makes a virtual environment with pip."""
+    interpreter imports what the builds use and makes a virtual environment with pip, and that it stays as it is signed."""
     for name in PYTHON_UNUSED:
         path = python / name
         if path.is_dir() and not path.is_symlink():
@@ -116,6 +116,40 @@ def trim_python(python):
     with tempfile.TemporaryDirectory() as t:
         run([py, '-m', 'venv', Path(t) / 'venv'])
         run([Path(t) / 'venv/bin/python', '-m', 'pip', '--version'])
+    keep_sealed(python)
+
+
+# Python writes the bytecode of a module it imports for the first time beside it, a new file that breaks the signed app's
+# seal. The Launcher's jobs tell it not to (PYTHONDONTWRITEBYTECODE, bundled_job.py); a build typed by hand in a work
+# folder the Launcher made does not (three files on 2026-12-22), and -I ignores the variable. So this Python tells
+# itself: sitecustomize is read at every start, in a work folder's environment and with -I too. What a start reads before
+# that depends on how it is started (warnings with -W, which pip's own set-up uses, or -X dev; a codec for a Terminal in
+# GB18030), so the bytecode of the whole library is in the app (19 MB, 9 more than 1.3.0 has) and there is none to write.
+# -O keeps bytecode of its own: nothing here starts Python that way.
+NO_BYTECODE = 'import sys\nsys.dont_write_bytecode = True\n'
+
+
+def keep_sealed(python):
+    """Gives the Python NO_BYTECODE and its library's bytecode, then checks that starts which do not ask for it leave
+    every file as it was."""
+    lib, py = python / 'lib/python3.14', python / 'bin/python3.14'
+    (lib / 'sitecustomize.py').write_text(NO_BYTECODE)
+    # unchecked: never out of date, else a copy of the app with other dates would have some of it written again
+    run([py, '-I', '-B', '-m', 'compileall', '-q', '-f', '--invalidation-mode', 'unchecked-hash', lib])
+
+    def dated():
+        return {p: p.stat().st_mtime_ns for p in python.rglob('*') if p.is_file()}
+
+    before = dated()
+    env = {k: v for k, v in os.environ.items() if not k.startswith('PYTHON')}   # the builder's may forbid bytecode
+    with tempfile.TemporaryDirectory() as t:
+        run([py, '-m', 'venv', Path(t) / 'venv'], env=env)
+        for start in (py, Path(t) / 'venv/bin/python'):
+            run([start, '-W', 'ignore', '-c', 'import sys; sys.dont_write_bytecode or sys.exit("it may write bytecode '
+                 'into the app: its sitecustomize.py did not forbid it")'], env=env)
+    written = [str(p) for p, date in dated().items() if before.get(p) != date]
+    if written:
+        raise SystemExit(f'the Python the Launcher carries writes into the app, which breaks its signature: {written[:3]}')
 
 
 ADD_ON_SOURCES = 'Sources'   # an add-on's Swift files, built with the window's; its CoverAddOns.swift replaces ours
@@ -295,8 +329,8 @@ def check_release_source(repo, commit='HEAD'):
     if commit == 'HEAD' and subprocess.run(['git', '-C', repo, 'diff', '--quiet', 'HEAD', '--']).returncode:
         raise ValueError('Portable builds require committed source changes; the window and bundled source must match.')
     names = set(subprocess.check_output(['git', '-C', repo, 'ls-tree', '-r', '--name-only', commit], text=True).splitlines())
-    # the porting code a job runs (bundled_job.py prepare); the Launcher's own files (bundled_job.py,
-    # launcher_releases.py, launcher_update.py) are in the signed app, from launcher/ (check_launcher)
+    # the porting code a job runs (bundled_job.py prepare); the Launcher's own files (JOB_PROGRAMS, UPDATE_PROGRAMS) are
+    # in the signed app, from launcher/ (check_launcher)
     required = {
         'build_app.py', 'tools/builder_jobs/__main__.py',
         'games/totk/third_party/d2r_gfx/gfx/nvn/totk_seed_image.h',
@@ -310,13 +344,19 @@ def check_release_source(repo, commit='HEAD'):
         raise ValueError('Local-only files in release source: ' + ', '.join(sorted(forbidden)))
 
 
+# The Launcher's own programs, in the signed app: the ones that decide what code runs are never taken from a source archive or
+# a code update. A Launcher built from a checkout runs the checkout and needs only the ones that replace it.
+JOB_PROGRAMS = ('bundled_job.py', 'code_updates.py', 'code_package.py')
+UPDATE_PROGRAMS = ('launcher_update.py', 'launcher_releases.py')
+
+
 def check_launcher(launcher=LAUNCHER_REPO):
     """A release's window and the files it carries from here are committed: what a version is made of can be found."""
     if subprocess.run(['git', '-C', launcher, 'diff', '--quiet', 'HEAD', '--']).returncode:
         raise ValueError("Portable builds require the Launcher's changes committed (launcher/).")
     names = set(subprocess.check_output(['git', '-C', launcher, 'ls-tree', '-r', '--name-only', 'HEAD'], text=True).splitlines())
     folder = HERE.relative_to(LAUNCHER_REPO).as_posix()   # launcher/ in any checkout
-    missing = {f'{folder}/{name}' for name in ('bundled_job.py', 'launcher_releases.py', 'launcher_update.py')} - names
+    missing = {f'{folder}/{name}' for name in (*JOB_PROGRAMS, *UPDATE_PROGRAMS)} - names
     if missing:
         raise ValueError("The Launcher's own files are not committed: " + ', '.join(sorted(missing)))
 
@@ -471,15 +511,28 @@ def source_paths(repo, commit):
     return ['--', *[line for line in out if line]]
 
 
+CODE_RECORD = '.mng-code.json'   # in the source archive (tools/game_code.py FILE)
+
+
+def code_record(repo, commit):
+    """Which code the commit is, for its source archive: its number, and for every game which code its app is made of (the
+    porting repository's tools/game_code.py). The update buttons and code updates go by it. None for a commit from before
+    that file."""
+    if subprocess.run(['git', '-C', str(repo), 'cat-file', '-e', f'{commit}:tools/game_code.py'], capture_output=True).returncode:
+        return None
+    return subprocess.run([build_python(), '-B', str(Path(repo) / 'tools/game_code.py'), commit], stdout=subprocess.PIPE, check=True).stdout
+
+
 def source_archive(repo, destination, commit='HEAD', prebuilt=None):
-    """git archive of the commit (tar.gz), with prebuilt (a .prebuilt folder of this commit, prebuilt_programs) added
-    as .prebuilt when given."""
+    """git archive of the commit (tar.gz), with the record of which code it is (code_record) and prebuilt (a .prebuilt
+    folder of this commit, prebuilt_programs) added as .prebuilt when given."""
     check_release_source(repo, commit)
-    paths = source_paths(repo, commit)
-    if prebuilt is None:
+    paths, record = source_paths(repo, commit), code_record(repo, commit)
+    if prebuilt is None and record is None:
         run(['git', '-C', repo, 'archive', '--format=tar.gz', '-o', destination, commit, *paths])
         return sha256(destination)
     import gzip
+    import io
     tar = Path(str(destination) + '.tar')
     run(['git', '-C', repo, 'archive', '--format=tar', '-o', tar, commit, *paths])
 
@@ -488,7 +541,12 @@ def source_archive(repo, destination, commit='HEAD', prebuilt=None):
         info.uname = info.gname = ''
         return info
     with tarfile.open(tar, 'a') as t:
-        t.add(prebuilt, arcname='.prebuilt', filter=plain)
+        if record is not None:
+            entry = tarfile.TarInfo(CODE_RECORD)
+            entry.size, entry.mode = len(record), 0o644
+            t.addfile(entry, io.BytesIO(record))
+        if prebuilt is not None:
+            t.add(prebuilt, arcname='.prebuilt', filter=plain)
     with open(tar, 'rb') as src, gzip.open(destination, 'wb') as dst:
         shutil.copyfileobj(src, dst)
     tar.unlink()
@@ -496,10 +554,14 @@ def source_archive(repo, destination, commit='HEAD', prebuilt=None):
 
 
 def release_settings():
-    """What a Release Launcher reads its newer releases from (mac/launcher_releases.py: the version label and the
-    update button). It runs only the code it carries: no source releases, no key (user 2026-11-20: "这个功能去掉 用户只能
-    通过 更新 launcher 更新代码")."""
-    return {'MNGLauncherReleases': RELEASES_REPO}
+    """Where a Release Launcher finds a newer Launcher (launcher_releases.py: the version label and the update button) and
+    newer code for the games (code_updates.py; user 2026-12-22: "以后更新 我们只更新代码 用户极速更新就能下载代码用"). The website
+    is asked only when GitHub does not answer: GitHub cannot be reached from much of China."""
+    return {'MNGLauncherReleases': RELEASES_REPO,
+            'MNGCodeUpdates': [f'https://github.com/{RELEASES_REPO}/releases/download/code/', 'https://mac-native-games.com/code/']}
+
+
+CODE_TYPE = 'org.macnativegames.code-update'   # a code update as a file (code_package.py), from the website or a net disk
 
 
 def icon(resources):
@@ -528,6 +590,12 @@ def info(repo):
         # the window's two languages (T.s(en, cn)): macOS offers a per-app language in System Settings only for an app
         # that lists them (issue #2447); the window follows it through Locale.preferredLanguages (GameStrings.swift T.zh)
         'CFBundleDevelopmentRegion': 'en', 'CFBundleLocalizations': ['en', 'zh-Hans'],
+        # a code update opens with the Launcher: a double click, a drop on its icon
+        'UTExportedTypeDeclarations': [{
+            'UTTypeIdentifier': CODE_TYPE, 'UTTypeDescription': 'MNG code update', 'UTTypeConformsTo': ['public.data'],
+            'UTTypeTagSpecification': {'public.filename-extension': ['mngcode']}}],
+        'CFBundleDocumentTypes': [{'CFBundleTypeName': 'MNG code update', 'CFBundleTypeRole': 'Viewer', 'LSHandlerRank': 'Owner',
+                                   'LSItemContentTypes': [CODE_TYPE]}],
         'MNGRepo': str(repo), 'MNGSourceCommit': commit, 'CFBundleIconFile': 'AppIcon',
         'MNGLauncherCommit': subprocess.run(['git', '-C', str(HERE), 'rev-parse', '--short', 'HEAD'],
                                             capture_output=True, text=True).stdout.strip(),
@@ -615,12 +683,13 @@ def main(argv):
                                      a.prebuilt_reference.expanduser().resolve() if a.prebuilt_reference else None)
         plist['MNGSourceArchiveSHA256'] = source_archive(REPO, stage / 'Contents/Resources/source.tar.gz', prebuilt=programs)
         plist.update(release_settings())
-        # the code that unpacks the carried source lives in the signed app
-        shutil.copy2(HERE / 'bundled_job.py', stage / 'Contents/Resources/bundled_job.py')
+        # the code that unpacks the carried source, and the code that takes newer code, live in the signed app
+        for name in JOB_PROGRAMS:
+            shutil.copy2(HERE / name, stage / 'Contents/Resources' / name)
     # the code that replaces the Launcher with a newer release (launcher_update.py, the update button) and reads the
     # release list (launcher_releases.py, which it imports), in every Launcher: the porting checkout a checkout's
     # Launcher runs reads them from launcher/ as well
-    for name in ('launcher_update.py', 'launcher_releases.py'):
+    for name in UPDATE_PROGRAMS:
         shutil.copy2(HERE / name, stage / 'Contents/Resources' / name)
     if not a.no_python:
         with tarfile.open(python_archive(CACHE)) as t:

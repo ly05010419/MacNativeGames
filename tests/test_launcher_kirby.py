@@ -107,7 +107,7 @@ class Wiring(unittest.TestCase):
         self.assertEqual(package.update_record(None, None), {})
         record = package.update_record(Path('/w/kirby'), Path('/py'))
         self.assertEqual(record, {'MNGSourceRepo': str(ROOT), 'MNGWorkFolder': str(Path('/w/kirby').resolve()),
-                                  'MNGBuildPython': '/py'})
+                                  'MNGBuildPython': '/py', 'MNGSourceCommit': package.bundle.source_commit(ROOT)})
 
 
 class Adapter(unittest.TestCase):

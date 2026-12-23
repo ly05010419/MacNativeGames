@@ -6,6 +6,7 @@
 #include "image_steady.h"
 #include "game_version.h"
 #include "fs_host.h"
+#include "fs_path.h"
 #include "game_data.h"
 #include "totk_ui_lang.h"
 #include <CommonCrypto/CommonDigest.h>
@@ -291,16 +292,14 @@ static AocVol *find_by_mount_locked(const char *name, size_t nlen) {
     return NULL;
 }
 
-static int parse_mount(const char *path, AocVol **out_vol, const char **out_rel) {
-    if (!path) return 0;
-    const char *colon = strchr(path, ':');
-    if (!colon || colon == path) return 0;
-    AocVol *v = find_by_mount_locked(path, (size_t)(colon - path));
-    if (!v) return 0;
-    const char *rel = colon + 1;
-    while (*rel == '/') rel++;
+/* rel: the path inside that mount, "" for the mount itself (fs_path.h). */
+static int parse_mount(const char *path, AocVol **out_vol, char rel[FS_PATH_SIZE]) {
+    size_t name = 0; char plain[FS_PATH_SIZE];
+    if (fs_path_mount(path, &name)) return 0;
+    AocVol *v = find_by_mount_locked(path, name);
+    if (!v || fs_path_normalize(path + name + 1, plain)) return 0;
     if (out_vol) *out_vol = v;
-    if (out_rel) *out_rel = rel;
+    if (rel) strcpy(rel, plain + 1);
     return 1;
 }
 
@@ -419,8 +418,8 @@ static int aoc_pak_rel(const AocVol *v, const char *rel, char *out, size_t cap) 
 unsigned runtime_aoc_entry_type(int *out, const char *path) {
     if (!out) return R_INVALID_ARG;
     pthread_mutex_lock(&lock);
-    AocVol *v = NULL; const char *rel = NULL; uint64_t idx = 0;
-    if (!parse_mount(path, &v, &rel)) {
+    AocVol *v = NULL; char rel[FS_PATH_SIZE] = ""; uint64_t idx = 0;
+    if (!parse_mount(path, &v, rel)) {
         pthread_mutex_unlock(&lock);
         return R_NOT_FOUND;
     }
@@ -443,8 +442,8 @@ unsigned runtime_aoc_open(uint64_t *out, const char *path, int mode) {
     if (!out || !(mode & 1)) return R_INVALID_ARG;
     if (mode & 2) return R_UNSUPPORTED;
     pthread_mutex_lock(&lock);
-    AocVol *v = NULL; const char *rel = NULL; uint64_t idx = 0;
-    if (!parse_mount(path, &v, &rel)) {
+    AocVol *v = NULL; char rel[FS_PATH_SIZE] = ""; uint64_t idx = 0;
+    if (!parse_mount(path, &v, rel)) {
         pthread_mutex_unlock(&lock);
         return R_NOT_FOUND;
     }
@@ -550,8 +549,8 @@ void runtime_aoc_close(uint64_t h) {
 
 unsigned runtime_aoc_directory(const char *path, int (*cb)(void *ctx, const char *name, int is_dir, int64_t size), void *user) {
     pthread_mutex_lock(&lock);
-    AocVol *v = NULL; const char *rel = NULL; uint64_t idx = 0;
-    if (!parse_mount(path, &v, &rel) || !lookup_node(v, rel, &idx) || v->nodes[idx].is_file) {
+    AocVol *v = NULL; char rel[FS_PATH_SIZE] = ""; uint64_t idx = 0;
+    if (!parse_mount(path, &v, rel) || !lookup_node(v, rel, &idx) || v->nodes[idx].is_file) {
         pthread_mutex_unlock(&lock);
         return R_NOT_FOUND;
     }

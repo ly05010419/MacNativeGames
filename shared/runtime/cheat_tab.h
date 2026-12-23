@@ -69,7 +69,7 @@ static NSButton *cheat_tab_button(NSString *title, id target, SEL action) {
  NSTextField *note=cheat_tab_label(settings_text("金手指直接改游戏内存：第一次打开前会把存档备份到 profile-before-cheats；改游戏代码的关掉就恢复原样，改数值的（血量、材料）关掉后数值留着。",
   "Cheats change the game's memory: the profile is copied to profile-before-cheats before the first one; one that changes code is put back when switched off, one that sets a value (hearts, materials) leaves the value."),10.5,0.62);
  note.lineBreakMode=NSLineBreakByWordWrapping;note.maximumNumberOfLines=2;note.frame=NSMakeRect(18,top-24-30,W-36,30);[self addSubview:note];self.note=note;
- NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,W,NSMinY(note.frame)-6)];
+ NSScrollView *scroll=[[TOTKPageScroll alloc] initWithFrame:NSMakeRect(0,0,W,NSMinY(note.frame)-6)];
  scroll.hasVerticalScroller=YES;scroll.autohidesScrollers=YES;scroll.scrollerStyle=NSScrollerStyleOverlay;scroll.drawsBackground=NO;scroll.borderType=NSNoBorder;
  [self addSubview:scroll];self.scroll=scroll;
  [self refresh];
