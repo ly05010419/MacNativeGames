@@ -170,7 +170,7 @@ class ArchiveLists(unittest.TestCase):
         package = body[body.index('def package_app'):body.index('\ndef ', body.index('def package_app') + 1)]
         check = package.index("check_archive_lists(data/'build')")
         self.assertLess(package.index("clone_file(manifest,data/'build/pso_manifest.tsv')"), check)
-        self.assertLess(check, package.index('install_app(temporary,out)'))
+        self.assertLess(check, package.index('install_app(temporary,out,'))
 
 
 

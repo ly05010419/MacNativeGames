@@ -8,10 +8,25 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import importlib.metadata
 import contextlib
 import fcntl
+
+
+def entry(main):
+    """A script of this build, run: what stopped it goes out as the ERROR line MNG Launcher shows, as build_app.port_errors
+    makes it for the other games. It was a Python traceback, and the player read "build.py stopped (exit 1)" (reports 113 and
+    1181, 2026-12). The script that started this one adds its own line after it. A bug keeps its traceback."""
+    try:
+        sys.exit(main())
+    except ValueError as error:
+        sys.exit(f'ERROR: {error}')
+    except subprocess.CalledProcessError as error:
+        command = [str(c) for c in error.cmd]
+        script = Path(command[1] if len(command) > 1 and command[1].endswith('.py') else command[0]).name
+        sys.exit(f'ERROR: {script} failed (exit {error.returncode}); its output is above')
 
 
 def digest(path):

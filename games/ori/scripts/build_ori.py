@@ -261,6 +261,8 @@ def make_app(app, icon, version, record=(None, None, None)):
     script = '\n'.join([
         '#!/bin/zsh',
         'cd "${0:A:h}/../Resources/game" || exit 1',
+        # packaging starts it once (bundle.install_app): macOS reads a new app when a program in it starts, which zsh is not
+        'if [ "$1" = --check ]; then [ -x build/ori-native ] && exec build/spirv-cross/spirv-cross --help > /dev/null 2>&1; exit 1; fi',
         f'mkdir -p "$HOME/Library/Logs/MacNativeGames" {data}/profile {data}/shader-cache',
         f'[ -f {log} ] && mv -f {log} {log.replace(".log", ".previous.log")}',
         f'export TOTK_SLOT_OWNER=user TOTK_PROFILE_DIR={data}/profile TOTK_SHADER_CACHE={data}/shader-cache TOTK_ROMFS_PATCHES=0',

@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GAME = ROOT / 'games/p5r'
 sys.path.insert(0, str(ROOT))
 
+from answering_app import answering  # noqa: E402
 from tools.builder import progress  # noqa: E402
 
 ASIA, ASIA_UPDATE = '01004B10157F2000', '01004B10157F2800'
@@ -347,7 +348,7 @@ class TheApp(unittest.TestCase):
 
         def assemble(stage, files, icon, record, work):
             seen.append((stage.name, (self.out / 'Contents/old').is_file()))
-            (stage / 'Contents').mkdir(parents=True)
+            answering(stage)
             (stage / 'Contents/new').write_text('new')
         self.package_with(assemble)
         self.assertEqual(seen, [('Persona 5 Royal.app.partial', True)])   # the old app there while the new one is made

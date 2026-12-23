@@ -90,7 +90,7 @@ def package(work, output, icon=None, record=None):
 
 
 def assemble(stage, files, icon, record, work):
-    """The bundle at stage, signed, verified and asked --check."""
+    """The bundle at stage, signed and verified."""
     contents, macos = stage / 'Contents', stage / 'Contents/MacOS'
     game = contents / 'Resources/game'
     macos.mkdir(parents=True)
@@ -113,7 +113,6 @@ def assemble(stage, files, icon, record, work):
     bundle.write_info(stage, {**info, **({'MNGSourceCommit': commit} if commit else {}), **(record or {})})
     bundle.sign(stage, BUNDLE_ID, deep=False)   # the GameData bundle keeps its own signature (build_app.sign_app)
     bundle.verify_signature(stage)
-    bundle.check_launcher(macos / EXECUTABLE)
 
 
 def main():

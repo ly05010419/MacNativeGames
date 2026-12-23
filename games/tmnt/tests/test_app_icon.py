@@ -328,7 +328,9 @@ class AppIconInTheApp(unittest.TestCase):
                 mock.patch('tmnt_shaders.prepare'), mock.patch('tmnt_pipelines.mac_pipelines'),
                 mock.patch('tmnt_pipelines.check_archive_lists'),
                 mock.patch.object(package_private, 'signed_bundle', return_value=root / 'ShaderData.bundle'),
-                mock.patch.object(package_private, 'link_data'), mock.patch.object(package_private, 'install_app'),
+                mock.patch.object(package_private, 'link_data'),
+                mock.patch.object(package_private, 'install_app', side_effect=lambda new, out, remove: remove('the app before it')),
+                mock.patch.object(package_private, 'check_installed'),
                 mock.patch('build_app.wait_until_closed'), mock.patch('tools.deps.source', return_value=licence),
                 mock.patch('tools.deps.spirv_cross_source', return_value=licence),
                 mock.patch.object(package_private.subprocess, 'run', side_effect=run)]
@@ -336,6 +338,9 @@ class AppIconInTheApp(unittest.TestCase):
                 patch.start()
             try:
                 package_private.pack(args)
+                # asked in its place, with what goes back when it does not start (build_app.check_installed)
+                package_private.check_installed.assert_called_once_with(
+                    args.out.resolve(), args.work.resolve() / 'logs', ['the app before it'])
             finally:
                 for patch in patches:
                     patch.stop()

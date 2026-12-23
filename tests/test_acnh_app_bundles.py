@@ -29,7 +29,7 @@ from game_build import game_text  # noqa: E402  a game's file as the game compil
 DATA = b'romfs image bytes ' * 64
 VERSION = '3.0.3'
 FAKE_BUNDLE = ('clone_file', 'clone_tree', 'compile_launcher', 'icon', 'bundle_info', 'deployment_target', 'source_commit',
-               'write_info', 'sign', 'verify_signature', 'check_launcher')
+               'write_info', 'sign', 'verify_signature')
 
 
 def load(name, path):
@@ -140,7 +140,8 @@ class GameData(Temp):
                                      self.package.BUNDLE_ID, work / 'logs')
         placed.assert_called_once_with(data, stage, stage / 'Contents/Resources/game/romfs/romfs.bin')
         fake['sign'].assert_called_once_with(stage, self.package.BUNDLE_ID, deep=False)
-        fake['check_launcher'].assert_not_called()   # it ran the new app's launcher (--check) inside the new app
+        # the new app's launcher is asked in the app's place (bundle.install_app), not while the app is put together
+        self.assertNotRegex((ROOT / 'games/acnh/scripts/package_native_app.py').read_text(), r'''["']--check["']''')
 
     def test_a_runtime_the_launcher_cannot_start_stops_the_packaging(self):
         prepared, work, fonts, expected = self.fixture()

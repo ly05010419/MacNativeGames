@@ -111,7 +111,6 @@ class Jamboree(ScriptCases, unittest.TestCase):
         self.patch(bundle, 'register', lambda app: self.registered.append(str(app)))
         self.patch(bundle, 'remove_in_background', shutil.rmtree)
         self.patch(bundle, 'compile_launcher', self.launcher)
-        self.patch(bundle, 'check_launcher', lambda program: None)
         self.icon = b'icns' + b'the game\'s icon'
 
     # --- the steps' stand-ins --------------------------------------------------------------------------------------------

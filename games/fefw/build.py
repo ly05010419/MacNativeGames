@@ -726,8 +726,11 @@ def package_app(work, tree, out, game_data_mode='app', game_data_folder=None, sh
     took('signed')
     while app_running(out):
         time.sleep(5)
-    build_app.install_app(temporary, out)
+    replaced = []   # deleted only once the new App passes its check, as Tears of the Kingdom's (build_app.check_installed)
+    build_app.install_app(temporary, out, remove=replaced.append)
     took('installed, its seal checked')
+    build_app.check_installed(out, work / 'logs', replaced)
+    took('started once to check it, so macOS has read it')
     if str(GAME) not in sys.path:
         sys.path.insert(0, str(GAME))
     from work_prune import prune

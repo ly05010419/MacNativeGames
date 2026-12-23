@@ -15,6 +15,7 @@
    window says so. */
 #import <Cocoa/Cocoa.h>
 #include "../runtime/exit_reason.h"   /* every way out says why */
+#include "launcher_check.h"   /* --check: packaging starts the launcher once, so macOS has read the app */
 #include "../runtime/game_version.h"   /* GAME_FOLDER / GAME_NAME: the per-game names every port shares */
 #include <errno.h>
 #include <string.h>
@@ -239,8 +240,8 @@ static void fail(NSString *s) {
 static BOOL make_dir(NSString *p) { return [NSFileManager.defaultManager createDirectoryAtPath:p withIntermediateDirectories:YES attributes:nil error:nil]; }
 
 int main(int argc, char **argv) {
-    (void)argc; (void)argv;
     @autoreleasepool {
+        if (launcher_only_checks(argc, argv)) return launcher_check([work_folder() stringByAppendingPathComponent:@"build/alc-native"].fileSystemRepresentation);
         [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
         /* Like the TotK app: straight into the game. The window is shown only when it has something to say — the first
            run (no saved settings yet) or when Option is held at launch, which is also how the saved settings are

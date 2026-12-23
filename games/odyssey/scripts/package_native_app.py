@@ -97,7 +97,7 @@ def romfs_sha256(folder: Path) -> str:
     try:
         return game_data.index_sha256(folder, json.loads(EXPECTED.read_text())["romfs"])
     except ValueError as problem:
-        raise SystemExit(f"{problem} ({EXPECTED.name}); build_odyssey.py merges it again") from None
+        raise ValueError(f"{problem} ({EXPECTED.name}); build_odyssey.py merges it again") from None
 
 
 def place_game_data(app: Path, game: Path):
@@ -125,7 +125,7 @@ def place_shader_data(app: Path, game: Path) -> bool:
         try:
             shader_data.check_seed(seed, runtime_chain())
         except shader_data.SeedProblem as problem:
-            raise SystemExit(f"the shader seed does not check out: {problem} (build_odyssey.py makes it again)") from None
+            raise ValueError(f"the shader seed does not check out: {problem} (build_odyssey.py makes it again)") from None
     if seed is None and not libs:
         return False
     logs = BUILD / "logs"
@@ -216,12 +216,12 @@ def assemble(app: Path, native: Path):
     bundle.verify_signature(app)
 
 
-def main():
+def package():
     native = BUILD / "build/odyssey-native"
     for need in (native, ICON, BUILD / "build/shader-service/totk_xlate", BUILD / "build/spirv-cross/spirv-cross",
                  BUILD / "extracted/local/romfs/romfs.bin", BUILD / "extracted/firmware/shared-fonts"):
         if not need.exists():
-            raise SystemExit(f"missing {need}; build the Odyssey Native target and prepare the local data first")
+            raise ValueError(f"missing {need}; build the Odyssey Native target and prepare the local data first")
     APP.parent.mkdir(parents=True, exist_ok=True)
     with bundle.staged(APP) as app:   # assembled beside APP, which it replaces only when complete
         assemble(app, native)
@@ -230,5 +230,14 @@ def main():
     print(APP)
 
 
+def main():
+    try:
+        package()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:   # the line MNG Launcher shows the player
+        print(f"ERROR: packaging failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

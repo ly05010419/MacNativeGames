@@ -698,31 +698,6 @@ def record_commit(tmp, work, *, native_5k=None):
     path.write_bytes(plistlib.dumps(info))
 
 
-def restore_replaced(app, replaced):
-    """Put the replaced app back after the updated one failed its check: the replaced Contents return to the same folder,
-    with the game data bundle the update kept (keep_game_data moved it into the new Contents). Returns the failed app's
-    folder, outside the app."""
-    failed = app.with_name(f'{app.name}.failed-{os.getpid()}')
-    if failed.exists():
-        build_app.remove_tree(failed)
-    failed.mkdir()
-    for entry in list(app.iterdir()):
-        entry.rename(failed / entry.name)
-    for entry in list(replaced.iterdir()):
-        entry.rename(app / entry.name)
-    replaced.rmdir()
-    helpers = app / 'Contents/Helpers'
-    seal = app / 'Contents/_CodeSignature/CodeResources'
-    sealed = seal.read_bytes() if seal.is_file() else b''
-    for bundle in sorted([*(failed / 'Contents/Helpers').glob('GameData-*.bundle'), *(failed / 'Contents/Helpers').glob('ShaderData-*.bundle'),
-                          *(failed / 'Contents/Helpers').glob('Pipelines-*.bundle')]):
-        # the bundles the restored app's seal names (an app made before the shader data bundle names none of those)
-        if not (helpers / bundle.name).exists() and f'Helpers/{bundle.name}'.encode() in sealed:
-            helpers.mkdir(parents=True, exist_ok=True)
-            bundle.rename(helpers / bundle.name)
-    return failed
-
-
 def renew_open_fonts(folder):
     """The open-source fonts of a work folder, or of the app being put together, made again when an older build made them
     without the button icons and too large for a game's font engine (tools/deps/open_fonts.py compact): an update takes the
@@ -963,26 +938,6 @@ def plan(app, work=None):
     return result('express', reason, **shown, shader_lib_gaps=gaps or 0)
 
 
-def check_installed(app, game, logs, replaced):
-    """An app just put in place (build_app.install_app, the replaced folders in replaced): registered with macOS and
-    started with --check; when that fails the previous app is put back (shader_update.py uses it too)."""
-    t = time.time(); build_app.register_app(app, logs); say(f'   registered with macOS ({time.time() - t:.0f} s)')
-    t = time.time(); r = subprocess.run([app / f'Contents/MacOS/{APPS[game][2]}', '--check'], capture_output=True, text=True, timeout=1800)
-    say(f'   the app\'s own check ({time.time() - t:.0f} s)')
-    mine = app.with_name(f'{app.name}.replaced-{os.getpid()}')
-    if r.returncode and mine in replaced and mine.is_dir():
-        build_app.remove_in_background(restore_replaced(app, mine))
-        build_app.register_app(app, logs)
-        for path in replaced:
-            if path != mine:
-                build_app.remove_in_background(path)
-        raise BuildError(f'the updated app does not start ({(r.stdout + r.stderr).strip()}); the previous app was put back')
-    for path in replaced:
-        build_app.remove_in_background(path)
-    if r.returncode:
-        raise BuildError(f'the app does not start: {(r.stdout + r.stderr).strip()}')
-
-
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('app', type=Path, help='the app build_app.py made (Tears of the Kingdom.app, Breath of the Wild.app)')
@@ -1036,11 +991,10 @@ def main(argv):
         module = standalone_module(game)
         renew_open_fonts(work)
         try:
-            return module.update(app, work)
-        except Exception as error:
-            if isinstance(error, ValueError) or (game == 'dread' and isinstance(error, module.BuildError)):
-                raise BuildError(str(error)) from error
-            raise
+            with build_app.port_errors():   # its ERROR line, a failed command's too (TMNT's report 1181 named no reason)
+                return module.update(app, work)
+        except getattr(module, 'BuildError', BuildError) as error:   # Dread's own, which is not a ValueError
+            raise BuildError(str(error)) from error
     port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else ('cp77' if cp77_app(app) else None))
     if port_game:
         port_title, fallback_work = {
@@ -1195,7 +1149,7 @@ def main(argv):
         if tmp.exists():
             build_app.remove_tree(tmp)
     say(f'   installed, its seal checked ({time.time() - t:.0f} s)')
-    check_installed(app, game, logs, replaced)
+    build_app.check_installed(app, logs, replaced)
     if translate:
         build_app.step_warm_metal(tree, app, logs)
     say(f'done in {time.time() - t0:.0f} s: {app} has the runtime of this repository; '

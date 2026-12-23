@@ -11,7 +11,7 @@ import sys
 REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
-from build_app import clone, install_app, record_update_source
+from build_app import check_installed, clone, install_app, record_update_source
 
 
 class Digests:
@@ -125,7 +125,7 @@ def link_data(resources, name, bundle, key=None):
     link.symlink_to(os.path.relpath(bundle/'Contents/Resources'/(key or name), link.parent))
 
 
-def publish(partial, output):
+def publish(partial, output, logs):
     check_output(output)
     # The launcher holds this across exec; a normal game must finish saving before
     # its resources move. The test profile override uses the launcher's same rule.
@@ -137,4 +137,6 @@ def publish(partial, output):
         except BlockingIOError:
             print('publication: waiting for Dread to close', flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
-        install_app(partial, output)
+        replaced = []   # deleted only once the new App passes its check, as Tears of the Kingdom's (build_app.check_installed)
+        install_app(partial, output, remove=replaced.append)
+        check_installed(output, logs, replaced)

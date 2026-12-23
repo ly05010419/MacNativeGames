@@ -214,7 +214,7 @@ class Odyssey(Temp):
                         (romfs / 'index.json').unlink(missing_ok=True)
                     else:
                         (romfs / 'index.json').write_text(json.dumps(index))
-                    with self.assertRaises(SystemExit):
+                    with self.assertRaises(ValueError):
                         package.romfs_sha256(romfs)
             (romfs / 'index.json').write_text(json.dumps(good))
             self.assertEqual(package.romfs_sha256(romfs), self.sha)
@@ -291,7 +291,7 @@ class TheIndex(Temp):
 
 
 FAKE_BUNDLE = ('clone_file', 'clone_tree', 'compile_launcher', 'icon', 'bundle_info', 'deployment_target', 'source_commit',
-               'write_info', 'sign', 'verify_signature', 'check_launcher')
+               'write_info', 'sign', 'verify_signature')
 
 
 class EchoesOfWisdom(Temp):

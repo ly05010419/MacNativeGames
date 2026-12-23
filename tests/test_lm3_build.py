@@ -156,7 +156,8 @@ for t in targets:
         app = Path(values["APP"]); assert not app.exists() or app.name.endswith(".partial")
         (app / "Contents/MacOS").mkdir(parents=True); (app / "Contents/Resources/game/build").mkdir(parents=True)
         (app / "Contents/MacOS/LM3").write_text("#!/bin/zsh\\n"); (app / "Contents/Resources/game/build/lm3-native").write_text("x")
-        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.macnativegames.lm3",
+        (app / "Contents/MacOS/LM3").chmod(0o755)
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.macnativegames.lm3", "CFBundleExecutable": "LM3",
                                                                    "CFBundleShortVersionString": values["LM3_VERSION"]}))
     else:
         raise SystemExit(f"fake make: unknown target {t}")

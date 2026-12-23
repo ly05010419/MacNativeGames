@@ -283,7 +283,7 @@ def update(app, listfile, work=None):
     finally:
         if tmp.exists():
             ba.remove_tree(tmp)
-    ur.check_installed(app, game, logs, replaced)
+    ba.check_installed(app, logs, replaced)
     if translate:
         ba.step_warm_metal(tree, app, logs)
     after = check(app, listfile)

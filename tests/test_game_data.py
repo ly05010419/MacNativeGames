@@ -347,7 +347,7 @@ class UpdateRuntime(unittest.TestCase):
             (app / 'Contents/Helpers' / name / 'data').write_text(name)
         (replaced / 'Contents/_CodeSignature').mkdir()   # the old app's seal names both bundles
         (replaced / 'Contents/_CodeSignature/CodeResources').write_text('Helpers/GameData-v143.bundle Helpers/ShaderData-v143.bundle')
-        failed = update_runtime.restore_replaced(app, replaced)
+        failed = build_app.restore_replaced(app, replaced)
         self.assertEqual((app / 'Contents/MacOS/TOTK').read_text(), 'old')
         for name in ('GameData-v143.bundle', 'ShaderData-v143.bundle'):
             self.assertEqual((app / 'Contents/Helpers' / name / 'data').read_text(), name)
@@ -363,7 +363,7 @@ class UpdateRuntime(unittest.TestCase):
         (app / 'Contents/Helpers/ShaderData-v143.bundle').mkdir(parents=True)   # made by the update (migrate_shader_data)
         (replaced / 'Contents/_CodeSignature').mkdir()
         (replaced / 'Contents/_CodeSignature/CodeResources').write_text('Helpers/GameData-v143.bundle')
-        failed = update_runtime.restore_replaced(app, replaced)
+        failed = build_app.restore_replaced(app, replaced)
         self.assertFalse((app / 'Contents/Helpers/ShaderData-v143.bundle').exists())   # it would break the old seal
         self.assertTrue((failed / 'Contents/Helpers/ShaderData-v143.bundle').is_dir())
 

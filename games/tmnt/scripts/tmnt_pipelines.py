@@ -62,8 +62,11 @@ def mac_pipelines(native, rewritten, build):
             with run_outside_bundle(native, folder / 'archive-tool', folder / 'outside') as program:
                 result = subprocess.run([str(program),str(rewritten),'pipeline-archive'], env=env, cwd=build,
                                         capture_output=True,text=True,timeout=180)
-            (folder/f'run-{check}.log').write_text(result.stdout+result.stderr)
-            result.check_returncode()
+            log = folder/f'run-{check}.log'
+            log.write_text(result.stdout+result.stderr)
+            if result.returncode:   # the log named so goes with the player's error report (tools/builder_jobs/build_job.py)
+                tail = '\n'.join(log.read_text(errors='replace').strip().splitlines()[-12:])
+                raise ValueError(f'the pipeline archive tool failed (exit {result.returncode}); full output: {log}\n{tail}')
             reports=[json.loads(l) for l in result.stdout.splitlines() if l.startswith('{"render":')]
             if not reports or reports[-1]['render']+reports[-1]['compute'] != len(selected) or reports[-1]['write_failed']:
                 raise ValueError(f'pipeline partition incomplete; see {folder}')

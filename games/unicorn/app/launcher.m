@@ -5,6 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "../runtime/game_version.h"
+#include "launcher_check.h"   /* --check: packaging starts the launcher once, so macOS has read the app */
 
 static int failed(NSString *detail) {
     [NSApplication sharedApplication];
@@ -15,9 +16,11 @@ static int failed(NSString *detail) {
     return 1;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     @autoreleasepool {
         NSString *work = [NSBundle.mainBundle objectForInfoDictionaryKey:@"UnicornWorkFolder"];
+        if (launcher_only_checks(argc, argv))
+            return launcher_check([work stringByAppendingPathComponent:@"build/unicorn-native"].fileSystemRepresentation);
         if (!work || chdir(work.fileSystemRepresentation)) return failed(@"找不到游戏工作目录，请保留 game 文件夹中的游戏构建数据。");
         FILE *log = fopen("boot.log", "w");
         if (!log) return failed(@"无法写入工作目录中的 boot.log。");

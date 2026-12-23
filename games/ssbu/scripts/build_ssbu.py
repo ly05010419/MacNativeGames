@@ -29,7 +29,6 @@ app keeps saves, the shader cache and its log in ~/Library/Application Support/M
 """
 import argparse
 import ctypes
-import glob
 import hashlib
 import json
 import os
@@ -45,7 +44,7 @@ from pathlib import Path
 GAME_DIR = Path(__file__).resolve().parents[1]
 if str(GAME_DIR.parents[1]) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(GAME_DIR.parents[1]))
-from tools.port_app import adapter  # noqa: E402  what every port's build shares
+from tools.port_app import adapter, bundle as port_bundle  # noqa: E402  what every port's build shares
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
 VERSIONS = {v: json.loads((GAME_DIR / f'assets/expected-{name}.json').read_text())
             for v, name in (('v1302', 'v13.0.2'), ('v1305', 'v13.0.5'))}
@@ -57,7 +56,6 @@ TITLE_ID = '01006a800016e000'
 MODULES = ('sdk', 'subsdk0', 'main')
 NRO_FILES = ('patched.bin', 'fixups.tsv', 'gates.tsv')   # what the host's nn::ro reads per module (runtime/ro_host.c)
 LIST = 'assets/shader_list.tsv'
-LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
 DEPS = ('opus', 'libvpx', 'vorbis', 'ogg')   # linked statically by the Makefile (tools/deps)
 
 
@@ -150,20 +148,6 @@ def copy_tree(src, dst):
             clone(p, dst / p.relative_to(src))
 
 
-def remove_tree(path):
-    """Finder can put .DS_Store back while a bundle is deleted, which makes the last rmdir fail."""
-    for _ in range(5):
-        try:
-            shutil.rmtree(path)
-            return
-        except OSError as error:
-            if error.errno != 66 or not path.exists():
-                raise
-            time.sleep(0.2)
-    shutil.rmtree(path)
-
-
-# ---- 1. inputs and the Python environment ----
 def input_kind(game):
     with game.open('rb') as f:
         if f.read(4) == b'PFS0':
@@ -442,79 +426,6 @@ def data_bundle(work, logs):
     return bundle
 
 
-def seal_problem(app):
-    """None when the app's own seal verifies, else what codesign said, its first lines on one line (build_app.seal_problem;
-    the site's report 115 said only that a seal did not verify)."""
-    done = subprocess.run(['codesign', '--verify', '--strict', '-v', app], capture_output=True, text=True, errors='replace')
-    if done.returncode == 0:
-        return None
-    said = [line.strip() for line in (done.stderr + done.stdout).splitlines() if line.strip()]
-    return '; '.join(said[:6]) or f'codesign exit {done.returncode}, nothing printed'
-
-
-def app_seal_valid(app):
-    return seal_problem(app) is None
-
-
-def keep_game_data(new, old):
-    """When the installed app carries the same signed game data (same signature, Info.plist and image size), move its
-    data bundle into the new app in place of the fresh clone: the image keeps its inode and times, so the runtime's
-    RomFS check (keyed by them) still matches and the first start does not hash 17.6 GB again."""
-    image = 'Contents/Resources/romfs.bin'
-    kept = False
-    for bundle in sorted((new / 'Contents/Helpers').glob('GameData-*.bundle')):
-        before = old / 'Contents/Helpers' / bundle.name
-        if not all((before / rel).is_file() and (before / rel).read_bytes() == (bundle / rel).read_bytes()
-                   for rel in ('Contents/_CodeSignature/CodeResources', 'Contents/Info.plist')):
-            continue
-        if not (before / image).is_file() or (before / image).stat().st_size != (bundle / image).stat().st_size:
-            continue
-        fresh = new.with_name(f'{new.name}.{bundle.name}.fresh')
-        if fresh.exists():
-            remove_tree(fresh)
-        bundle.rename(fresh)
-        try:
-            before.rename(bundle)
-        except OSError:
-            fresh.rename(bundle)
-            continue
-        if not app_seal_valid(new):
-            bundle.rename(before)
-            fresh.rename(bundle)
-            continue
-        remove_tree(fresh)
-        kept = True
-    return kept
-
-
-def install_app(new, out):
-    """Put the signed app `new` at `out`, its seal checked before the installed app is touched. The .app folder itself
-    stays (macOS keeps its first-run check of an app with the folder) and takes the new contents; the replaced contents
-    are deleted in the background."""
-    kept = out.exists() and keep_game_data(new, out)
-    if not kept and not app_seal_valid(new):
-        raise BuildError(f'{new}: the new app\'s signature does not verify (codesign --verify --strict: '
-                         f'{seal_problem(new) or "it verified when asked again"}); the installed app is unchanged')
-    leftovers = sorted(out.parent.glob(f'{glob.escape(out.name)}.replaced-*'))
-    if out.exists():
-        old = out.with_name(f'{out.name}.replaced-{os.getpid()}')
-        if old.exists():
-            remove_tree(old)
-        old.mkdir()
-        for entry in list(out.iterdir()):
-            entry.rename(old / entry.name)
-        for entry in list(new.iterdir()):
-            entry.rename(out / entry.name)
-        new.rmdir()
-        leftovers.append(old)
-    else:
-        new.rename(out)
-    for path in leftovers:
-        subprocess.Popen(['rm', '-rf', str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-    return kept
-
-
 def step_dlc(work, py, dlc, keys, logs):
     """Q96: the DLC the player owns into <work>/build/dlc (owned.txt, read by runtime/services.c), skipped when the same
     NSPs were read before. Without --dlc an earlier list stays, so a plain rebuild keeps the fighters."""
@@ -537,9 +448,35 @@ def step_dlc(work, py, dlc, keys, logs):
 
 
 def step_app(work, out, logs):
-    tmp = out.with_name(out.name + '.partial')
-    if tmp.exists():
-        remove_tree(tmp)
+    """The app assembled as <out>.partial and put in its place as every port's is (tools/port_app/bundle.staged): its seal
+    checked; the installed folder kept, with all of it that the new app has unchanged (the signed game data: its image is
+    not read again at the first start); the app started once, only to check it, and the one before put back when it does
+    not start."""
+    try:
+        with port_bundle.staged(out) as app:
+            assemble_app(work, app, logs)
+            port_bundle.verify_signature(app)
+            wait_until_closed(out)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+        raise BuildError(str(error)) from error
+    port_bundle.register(out)
+
+
+def wait_until_closed(out):
+    """Replacing the resources of a running game is not safe."""
+    old_binary = out / 'Contents/Resources/totk/build/totk-native'
+    notified = 0
+    while old_binary.is_file():
+        processes = subprocess.run(['ps', '-axo', 'comm='], capture_output=True, text=True, check=True).stdout.splitlines()
+        if str(old_binary.resolve()) not in (p.strip() for p in processes):
+            break
+        if time.monotonic() - notified >= 60:
+            say('7. app: the new app is ready; waiting for the running game to close before replacing it')
+            notified = time.monotonic()
+        time.sleep(2)
+
+
+def assemble_app(work, tmp, logs):
     res = tmp / 'Contents/Resources/totk'   # the launcher's game folder (app/launcher.m)
     clone(work / 'build/ssbu-native', res / 'build/totk-native')
     files = ['build/spirv-cross/spirv-cross', 'build/shader-service/totk_xlate', f'extracted/{VERSION}/romfs/runtime-index.bin',
@@ -566,7 +503,6 @@ def step_app(work, out, logs):
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(os.path.relpath(tmp / 'Contents/Helpers' / bundle.name / 'Contents/Resources/romfs.bin', link.parent))
     clone(work / 'build/app-launcher', tmp / f'Contents/MacOS/{EXECUTABLE}')
-    from tools.port_app import bundle as port_bundle
     info = dict(CFBundleDevelopmentRegion='en', CFBundleExecutable=EXECUTABLE, CFBundleIdentifier=BUNDLE_ID, CFBundleName=APP_NAME,
                 CFBundleDisplayName=APP_NAME, CFBundlePackageType='APPL', CFBundleShortVersionString=EXPECTED['display_version'],
                 CFBundleVersion=EXPECTED['display_version'], LSMinimumSystemVersion='26.0', NSHighResolutionCapable=True,
@@ -585,18 +521,6 @@ def step_app(work, out, logs):
     # across builds, which an ad hoc signature's code hash does not (tests/test_app_signature_requirement.py)
     run(['codesign', '--force', '--sign', '-', f'-r=designated => identifier "{BUNDLE_ID}"', tmp],
         logs / 'sign-app.log')   # a failed seal leaves the installed app alone
-    old_binary = out / 'Contents/Resources/totk/build/totk-native'
-    notified = 0
-    while old_binary.is_file():   # replacing the resources of a running game is not safe: wait for it to close
-        processes = subprocess.run(['ps', '-axo', 'comm='], capture_output=True, text=True, check=True).stdout.splitlines()
-        if str(old_binary.resolve()) not in (p.strip() for p in processes):
-            break
-        if time.monotonic() - notified >= 60:
-            say('7. app: the new app is ready; waiting for the running game to close before replacing it')
-            notified = time.monotonic()
-        time.sleep(2)
-    if install_app(tmp, out):
-        say('7. app: the game data is unchanged; kept the installed copy, so the first start need not check it again')
 
 
 def main(argv):
@@ -652,11 +576,6 @@ def main(argv):
     step_dlc(work, py, a.dlc and a.dlc.expanduser().resolve(), keys, logs)
     say(f'7. app: assembling {out}')
     step_app(work, out, logs)
-    subprocess.run([LSREGISTER, '-f', out], check=False)   # the app is built either way (build_app.register_app)
-    say('7. app: macOS checks the app once (seconds when this app folder was checked before, a few minutes for a new one)')
-    r = subprocess.run([out / f'Contents/MacOS/{EXECUTABLE}', '--check'], capture_output=True, text=True, timeout=1800)
-    if r.returncode:
-        raise BuildError(f'the app does not start: {(r.stdout + r.stderr).strip()}')
     say(f'done in {(time.time() - t0) / 60:.0f} min: {out}')
     say(f'Open it from Finder. Saves, the shader cache and the log go to ~/Library/Application Support/MacNativeGames/'
         f'{DATA_FOLDER} and ~/Library/Logs/MacNativeGames/ssbu.log.')

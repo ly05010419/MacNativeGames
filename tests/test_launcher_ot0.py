@@ -166,7 +166,8 @@ class Adapter(unittest.TestCase):
             '    sys.exit(1)\n'
             'print("[12:00:01] 5/5 app: assembling", app, flush=True)\n'
             '(app / "Contents/Resources").mkdir(parents=True); (app / "Contents/Resources/new").write_text("new")\n'
-            'import plistlib; (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.test", "CFBundlePackageType": "APPL"}))\n'
+            'import plistlib; (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.test", "CFBundlePackageType": "APPL", "CFBundleExecutable": "G"}))\n'
+            '(app / "Contents/MacOS").mkdir(); g = app / "Contents/MacOS/G"; g.write_text("#!/bin/sh\\n"); g.chmod(0o755)\n'
             'import subprocess; subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)\n')
         work = self.tmp / 'work'
         folder = os.stat(out).st_ino

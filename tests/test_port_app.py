@@ -21,6 +21,8 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from answering_app import answering  # noqa: E402
+from tools import first_start  # noqa: E402
 from tools.port_app import adapter, bundle  # noqa: E402
 
 GAMES = ('odyssey', 'acnh', 'eow', 'mk8dx')
@@ -460,9 +462,9 @@ class Bundle(Temp):
         self.assertFalse(out.with_name('G.app.partial').exists())
         with mock.patch.object(bundle, 'remove_in_background', shutil.rmtree), bundle.staged(out) as stage:
             self.assertEqual(stage.name, 'G.app.partial')
-            (stage / 'Contents').mkdir(parents=True)
+            answering(stage)
             (stage / 'Contents/new').write_text('new')
-        self.assertEqual(sorted(p.name for p in (out / 'Contents').iterdir()), ['new'])
+        self.assertEqual(sorted(p.name for p in (out / 'Contents').iterdir()), ['Info.plist', 'MacOS', 'new'])
         self.assertFalse(stage.exists())
         # the .app folder itself stays: macOS keeps its first look at an app with the folder (build_app.install_app)
         self.assertEqual(out.stat().st_ino, folder)
@@ -476,7 +478,7 @@ class Bundle(Temp):
             (self.root / leftover).write_text('left')
         with mock.patch.object(bundle, 'remove_in_background', shutil.rmtree), bundle.staged(out) as stage:
             self.assertFalse((stage / 'Contents/x').exists())
-            (stage / 'Contents').mkdir(parents=True)
+            answering(stage)
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
 
     def test_a_link_in_place_of_the_app_is_refused(self):
@@ -505,7 +507,7 @@ class InstalledApp(Temp):
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-int main(int argc, char **argv) {
+int main(int argc, char **argv) {   // "refuse": the answer of an app that is not complete
     const char *log = getenv("MNG_TEST_STARTED");
     char path[4096], *end;
     if (argc != 2 || strcmp(argv[1], "--check")) return 2;
@@ -513,7 +515,9 @@ int main(int argc, char **argv) {
     if (file) { fprintf(file, "%s\\n", argv[0]); fclose(file); }
     snprintf(path, sizeof path, "%s", argv[0]);
     if ((end = strstr(path, "/MacOS/"))) strcpy(end, "/Resources/game/refuse");
-    return access(path, F_OK) == 0;
+    if (access(path, F_OK)) return 0;
+    fputs("no game data\\n", stderr);
+    return 1;
 }
 ''')
         cls.program = Path(cls.programs.name) / 'S'
@@ -636,9 +640,31 @@ int main(int argc, char **argv) {
         with mock.patch.object(bundle, 'seal_valid', side_effect=lambda app: checked.append(Path(app)) or real(app)):
             self.install({**self.GAME, 'game/notes.txt': b'two'}, check=True)
         self.assertEqual(checked, [self.out])
-        with mock.patch.object(bundle, 'seal_valid', return_value=False), self.assertRaises(subprocess.CalledProcessError):
+        with mock.patch.object(bundle, 'seal_valid', return_value=False), self.assertRaises(ValueError) as stopped:
             self.install({**self.GAME, 'game/notes.txt': b'three'}, check=True)
+        self.assertIn('it verified when asked again', str(stopped.exception))
         self.assertEqual((self.out / 'Contents/Resources/game/notes.txt').read_bytes(), b'two')
+
+    def test_a_seal_that_does_not_verify_is_refused_in_codesign_s_words(self):
+        """The site's report 115 (2026-12-14) said only that a new app's seal did not verify (build_app.seal_problem)."""
+        def spoiled(notes):
+            with bundle.staged(self.out) as stage:
+                answering(stage, bundle_id='org.example.s')
+                note = stage / 'Contents/Resources/notes.txt'
+                note.parent.mkdir()
+                note.write_bytes(b'signed')
+                bundle.sign(stage, 'org.example.s', deep=False)
+                bundle.verify_signature(stage)   # what a packager asks for
+                note.write_bytes(notes)
+        words = r"the new app's signature does not verify \(codesign --verify --strict: .*sealed resource.*\); .*unchanged"
+        with self.assertRaisesRegex(ValueError, words):
+            spoiled(b'changed since')
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.install(self.GAME)
+        before = self.files()
+        with self.assertRaisesRegex(ValueError, words):
+            spoiled(b'changed since')
+        self.assertEqual(self.files(), before)
 
     def files(self):
         return {str(p.relative_to(self.out)): (os.lstat(p).st_ino, p.read_bytes() if p.is_file() else None)
@@ -652,9 +678,9 @@ int main(int argc, char **argv) {
         self.assertEqual(self.files(), before)
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
 
-    def install_checked(self, files):
-        """An app whose packager asks its launcher for --check (bundle.check_launcher). Returns the paths it was started by,
-        the ones while the app was still being assembled, and those after."""
+    def install_asked(self, files, put=None):
+        """An app put in place by staged() (or by put(new app)), its packager asking for nothing. Returns the paths its
+        launcher was started by: the ones while the app was still being assembled, and all of them."""
         log = self.root.parent / f'{self.root.name}-started'
         log.unlink(missing_ok=True)
         self.addCleanup(log.unlink, missing_ok=True)
@@ -662,11 +688,17 @@ int main(int argc, char **argv) {
         early = []
         with mock.patch.dict(os.environ, MNG_TEST_STARTED=str(log)):
             try:
-                with bundle.staged(self.out) as stage:
-                    self.assemble(stage, files)
-                    bundle.verify_signature(stage)
-                    bundle.check_launcher(stage / 'Contents/MacOS/S')
+                if put is None:
+                    with bundle.staged(self.out) as stage:
+                        self.assemble(stage, files)
+                        bundle.verify_signature(stage)
+                        early = started()
+                else:
+                    new = self.root / 'work/New.app'
+                    shutil.rmtree(new.parent, ignore_errors=True)
+                    self.assemble(new, files)
                     early = started()
+                    put(new)
             finally:
                 self.started = early, started()
         return self.started
@@ -674,26 +706,49 @@ int main(int argc, char **argv) {
     def test_the_launcher_is_asked_in_the_app_folder_macos_knows(self):
         """The first program started in a new app folder makes macOS read the whole app: 103 of the 105 seconds of packing
         Persona 5 Royal (13.7 GB) went there at every update, for a .partial folder that is thrown away (2026-12-23). In
-        the installed app's folder, as Tears of the Kingdom's --check is (build_app.py), it takes no time."""
+        the installed app's folder, as Tears of the Kingdom's --check is (build_app.py), it takes no time. A new app is
+        read there while it is packed: a player opened Mario Kart 8 Deluxe (13 GB) after 121 s of nothing on the screen,
+        for only the packagers that asked (eow, p5r, jamboree, mj2013) had it done."""
         here = str(self.out / 'Contents/MacOS/S')
-        self.assertEqual(self.install_checked(self.GAME), ([], [here]))   # a new app: once, where it stays
-        self.assertEqual(self.install_checked({**self.GAME, 'game/notes.txt': b'two'}), ([], [here]))
+        self.assertEqual(self.install_asked(self.GAME), ([], [here]))   # a new app: once, where it stays
+        self.assertEqual(self.install_asked({**self.GAME, 'game/notes.txt': b'two'}), ([], [here]))
         self.assertEqual((self.out / 'Contents/Resources/game/notes.txt').read_bytes(), b'two')
         self.assertTrue(self.sealed())
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
 
     def test_an_app_whose_launcher_refuses_it_is_not_installed(self):
         refused = {**self.GAME, 'game/refuse': b''}
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.install_checked(refused)
+        with self.assertRaises(ValueError) as stopped:   # the ERROR line of every port (adapter.main)
+            self.install_asked(refused)
+        self.assertEqual(str(stopped.exception), 'the app does not start: no game data')
         self.assertEqual(self.started[1], [str(self.out / 'Contents/MacOS/S')])
         self.assertEqual(list(self.root.iterdir()), [], 'no app was there, and none is now')
         self.install(self.GAME)
         before = self.files()
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.install_checked({**refused, 'game/notes.txt': b'two'})
+        with self.assertRaises(ValueError) as stopped:
+            self.install_asked({**refused, 'game/notes.txt': b'two'})
+        self.assertEqual(str(stopped.exception), 'the new app does not start (no game data); the previous app was put back')
         self.assertEqual(self.files(), before)
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
+
+    def test_an_app_made_elsewhere_is_asked_in_its_place_too(self):
+        """games/ori/build.py and games/ot0/build.py: the whole app made in the work folder, then install_app."""
+        put, here = lambda new: bundle.install_app(new, self.out, check=True), str(self.out / 'Contents/MacOS/S')
+        self.assertEqual(self.install_asked(self.GAME, put), ([], [here]))
+        self.assertEqual(self.install_asked({**self.GAME, 'game/notes.txt': b'two'}, put), ([], [here]))
+        before = self.files()
+        with self.assertRaisesRegex(ValueError, 'the new app does not start'):
+            self.install_asked({**self.GAME, 'game/refuse': b''}, put)
+        self.assertEqual(self.files(), before)
+
+    def test_an_app_that_names_no_launcher_is_not_installed(self):
+        for info in ({'CFBundleIdentifier': 'org.example.s'}, None):
+            with self.subTest(info=info), self.assertRaisesRegex(ValueError, 'the app does not start: .*Info.plist'):
+                with bundle.staged(self.out) as stage:
+                    (stage / 'Contents').mkdir(parents=True)
+                    if info:
+                        bundle.write_info(stage, info)
+            self.assertEqual(list(self.root.iterdir()), [])
 
     @unittest.skipUnless(shutil.which('codesign') and shutil.which('xcrun'), 'needs codesign and the command line tools')
     def test_a_signed_app_names_its_bundle_id_and_verifies(self):
@@ -711,7 +766,7 @@ int main(int argc, char **argv) {
                                                      version='1', build='1', minimum_system='26.0', icon_file='Icon'))
             bundle.sign(app, 'org.example.s', deep=deep)
             bundle.verify_signature(app)
-            bundle.check_launcher(app / 'Contents/MacOS/S')
+            self.assertIsNone(first_start.ask_launcher(app))
             shown = subprocess.run(['codesign', '-dr', '-', str(app)], capture_output=True, text=True)
             self.assertIn('designated => identifier "org.example.s"', shown.stdout + shown.stderr)
 

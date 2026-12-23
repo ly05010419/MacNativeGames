@@ -26,6 +26,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import update_runtime  # noqa: E402
+from tools import first_start  # noqa: E402
+from tools.port_app import bundle  # noqa: E402
 
 
 class UpdateCases:
@@ -177,6 +179,22 @@ class UpdateCases:
         self.assertTrue(self.before.is_file())
         self.assertFalse(self.partial().exists())
 
+    def test_an_app_that_does_not_start_is_not_left_there(self):
+        """The packaging starts what it made once, in its place, only to check it (tools/first_start.py): macOS reads all of a
+        new app then, not when the player opens it, and one that does not start goes out again, with its words."""
+        with mock.patch.object(first_start, 'ask_launcher', return_value='no game data') as asked:
+            code, text = self.full_build()
+        self.assertEqual((code, asked.call_args_list), (1, [mock.call(self.out.resolve())]), text)
+        self.assertRegex(text, r'(?m)^ERROR: .*the app does not start: no game data')
+        self.assertFalse(self.out.exists())
+        self.installed()
+        with mock.patch.object(first_start, 'ask_launcher', return_value='no game data') as asked:
+            code, text = self.make_again()
+        self.assertEqual((code, asked.call_args_list), (1, [mock.call(self.out.resolve())]), text)
+        self.assertRegex(text, r'(?m)^ERROR: .*the new app does not start \(no game data\); the previous app was put back')
+        self.assertTrue(self.before.is_file(), 'the installed app is as it was')
+        self.assertFalse(self.partial().exists())
+
     def test_another_app_and_one_without_an_info_plist_are_refused(self):
         self.installed()
         plist = self.out / 'Contents/Info.plist'
@@ -222,6 +240,8 @@ class ScriptCases(UpdateCases):
         self.patch(self.script, 'subprocess', types.SimpleNamespace(**{**vars(subprocess), 'run': self.run_program}))
         space = types.SimpleNamespace(free=1 << 40)   # whatever this Mac has
         self.patch(self.script, 'shutil', types.SimpleNamespace(**{**vars(shutil), 'disk_usage': lambda path: space}))
+        self.patch(bundle, 'register', lambda app: self.registered.append(str(app)))
+        self.patch(bundle, 'remove_in_background', shutil.rmtree)
         self.stand_ins()
 
     def load(self, path, name):
@@ -272,13 +292,10 @@ class ScriptCases(UpdateCases):
             self.tool(name, words)
 
     def run_program(self, cmd, *args, **options):
-        """The script's subprocess.run: LaunchServices is told nothing and the app is not started; codesign, ps and cp
-        run, a new Python environment is a folder with a program."""
+        """The script's subprocess.run: codesign, ps and cp run, a new Python environment is a folder with a program."""
         words = [str(c) for c in cmd]
         self.started.append(words)
-        if Path(words[0]).name == 'lsregister':
-            self.registered.append(words[-1])
-        elif Path(words[0]).name in ('codesign', 'ps', 'cp'):
+        if Path(words[0]).name in ('codesign', 'ps', 'cp'):
             return subprocess.run(cmd, *args, **options)
         elif words[1:3] == ['-m', 'venv']:
             self.program(Path(words[-1]) / 'bin/python')

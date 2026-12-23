@@ -105,6 +105,33 @@ class PackageTests(unittest.TestCase):
         self.assertIn('exec "$GAME/build/dave-native"', script)
         self.assertNotIn('sleep ', script)
 
+    def test_the_new_app_is_started_once_and_only_to_check(self):
+        """整个启动器脚本的 --check 由 tests/test_first_start.py 实际运行；这里是打包器怎么问、怎么停。"""
+        entry = self.put('Dave.app/Contents/MacOS/Dave', f'#!/bin/sh\necho "$@" >> "{self.root}/asked"\n'.encode())
+        entry.chmod(0o755)
+        with patch('builtins.print') as said:
+            app.first_check(self.root / 'Dave.app')
+        self.assertEqual((self.root / 'asked').read_text().splitlines(), ['--check'])
+        self.assertIn('macOS', said.call_args.args[0])
+        entry.write_text('#!/bin/sh\necho 缺少游戏程序\nexit 1\n')
+        with patch('builtins.print'), self.assertRaisesRegex(app.PackageError, 'App 打不开：缺少游戏程序'):
+            app.first_check(self.root / 'Dave.app')
+
+    def test_a_new_app_that_does_not_open_is_not_left_there(self):
+        """留在那里的话，下一次打包会因为“已存在”停下，玩家要自己去删。"""
+        stage, output = self.root / '.dave-package-1.app', self.root / 'Dave.app'
+        entry = self.put('.dave-package-1.app/Contents/MacOS/Dave', b'#!/bin/sh\nexit 1\n')
+        entry.chmod(0o755)
+        with patch('builtins.print'), self.assertRaisesRegex(app.PackageError, 'App 打不开'):
+            app.publish(stage, output)
+        self.assertFalse(output.exists())
+        self.assertTrue(stage.is_dir())   # package() 的收尾会删掉它
+        entry.write_text('#!/bin/sh\nexit 0\n')
+        with patch('builtins.print'):
+            app.publish(stage, output)
+        self.assertTrue((output / 'Contents/MacOS/Dave').is_file())
+        self.assertFalse(stage.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

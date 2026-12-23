@@ -447,7 +447,9 @@ import tools.deps as deps  # noqa: E402
 import tools.macos_sdk as macos_sdk  # noqa: E402   the SDK a compiling build uses, as the Launcher sees it
 import tools.prebuilt as prebuilt  # noqa: E402   the release's programs of this source: no compiler needed for them
 import tools.translator_code as translator_code  # noqa: E402   a translator is its code: another signature is the same one
+from tools.app_seal import seal_problem  # noqa: E402   an app's own signature, and codesign's words about it
 import tools.finder_marks as finder_marks  # noqa: E402   what Finder puts on an app's folder and codesign refuses
+import tools.first_start as first_start  # noqa: E402   macOS reading a new app, done before the player opens it
 import tools.folder_check as folder_check  # noqa: E402   the disks of the work folder and of the app can hold the build
 import tools.mac_memory as mac_memory  # noqa: E402   a game whose largest block of memory this Mac's GPU can never hold
 
@@ -606,6 +608,7 @@ def prepare_work(work, py, logs):
 def register_app(app, logs):
     """Tell macOS about the app (its icon and version in the Finder). The app is built: a Mac where the registration
     fails (one without its services running) keeps it all the same, and the Finder registers it when it is opened."""
+    logs.mkdir(parents=True, exist_ok=True)
     with open(logs / 'register-app.log', 'w') as log:
         done = subprocess.run([LSREGISTER, '-f', app], stdout=log, stderr=subprocess.STDOUT)
     if done.returncode:
@@ -2068,17 +2071,6 @@ def place_library_image(tree, game, version, base=None, *, expected_romfs=None):
     return True
 
 
-def seal_problem(app):
-    """None when the app's own seal verifies (it records each helper bundle's signature; not --deep: that hashes the 16 GB
-    image), else what codesign said, its first lines on one line. The site's report 115 (2026-12-14) said only that a new
-    app's seal did not verify: codesign's own words were dropped."""
-    done = subprocess.run(['codesign', '--verify', '--strict', '-v', app], capture_output=True, text=True, errors='replace')
-    if done.returncode == 0:
-        return None
-    said = [line.strip() for line in (done.stderr + done.stdout).splitlines() if line.strip()]
-    return '; '.join(said[:6]) or f'codesign exit {done.returncode}, nothing printed'
-
-
 def app_seal_valid(app):
     """The app's own seal, which records each helper bundle's signature (not --deep: that hashes the 16 GB image)."""
     return seal_problem(app) is None
@@ -2242,6 +2234,55 @@ def install_app(new, out, *, verify=None, remove=None):
     for path in leftovers:
         remove(path)
     return kept
+
+
+def restore_replaced(app, replaced):
+    """Put the replaced app back after the updated one failed its check: the replaced Contents return to the same folder,
+    with the game data bundle the update kept (keep_game_data moved it into the new Contents). Returns the failed app's
+    folder, outside the app."""
+    failed = app.with_name(f'{app.name}.failed-{os.getpid()}')
+    if failed.exists():
+        remove_tree(failed)
+    failed.mkdir()
+    for entry in list(app.iterdir()):
+        entry.rename(failed / entry.name)
+    for entry in list(replaced.iterdir()):
+        entry.rename(app / entry.name)
+    replaced.rmdir()
+    helpers = app / 'Contents/Helpers'
+    seal = app / 'Contents/_CodeSignature/CodeResources'
+    sealed = seal.read_bytes() if seal.is_file() else b''
+    for bundle in sorted([*(failed / 'Contents/Helpers').glob('GameData-*.bundle'), *(failed / 'Contents/Helpers').glob('ShaderData-*.bundle'),
+                          *(failed / 'Contents/Helpers').glob('Pipelines-*.bundle')]):
+        # the bundles the restored app's seal names (an app made before the shader data bundle names none of those)
+        if not (helpers / bundle.name).exists() and f'Helpers/{bundle.name}'.encode() in sealed:
+            helpers.mkdir(parents=True, exist_ok=True)
+            bundle.rename(helpers / bundle.name)
+    return failed
+
+
+def check_installed(app, logs, replaced, label='   '):
+    """The end of every packaging and update that puts an app in place with install_app, which got remove=replaced.append:
+    macOS is told about the app, and its launcher is asked once (tools/first_start.py). What the app replaced is deleted only when
+    it is ready; when it is not, the app that was there before goes back. label: how the line that explains the wait begins."""
+    t = time.time()
+    register_app(app, logs)
+    say(f'   registered with macOS ({time.time() - t:.0f} s)')
+    say(f'{label}macOS checks the app once (seconds when this app folder was checked before, a few minutes for a new one)')
+    t = time.time()
+    problem = first_start.ask_launcher(app)
+    say(f'   checked in {time.time() - t:.0f} s')
+    mine = app.with_name(f'{app.name}.replaced-{os.getpid()}')
+    back = problem and mine in replaced and mine.is_dir()
+    if back:
+        remove_in_background(restore_replaced(app, mine))
+        register_app(app, logs)
+    for path in replaced:
+        if not back or path != mine:
+            remove_in_background(path)
+    if problem:
+        raise BuildError(f'the new app does not start ({problem}); the previous app was put back' if back else
+                         f'the app does not start: {problem}')
 
 
 def check_seed(tree, version, *, game='totk'):
@@ -2878,8 +2919,10 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
     (tmp / 'Contents/PkgInfo').write_bytes(b'APPL????')
     sign_app(tmp, logs)  # A failed seal must not remove the previous working app.
     wait_until_closed(out, '4/4 app: ')
-    if install_app(tmp, out):
+    replaced = []   # deleted only once the new app passes its check (check_installed)
+    if install_app(tmp, out, remove=replaced.append):
         say('4/4 app: the game data is unchanged; kept the installed copy, so the first start need not verify it again')
+    return replaced
 
 
 PAR_SCHEMA = 6   # games/totk/third_party/d2r_gfx/gfx/nvn/totk_pipeline_archive.h PAR_SCHEMA
@@ -3468,14 +3511,8 @@ def main_ns2(args, dump):
         say(f'done in {(time.time() - t0) / 60:.0f} min: {out}; unsigned, install with ios/tools/install_device.py')
         return
     step_shader_libs(tree, logs, version=v)
-    step_app(tree, out, logs, version=v, game=v, game_data=args.mac_game_data or 'app', native_5k=args.native_5k if v == 'bw2' else None)
-    register_app(out, logs)
-    say('4/4 app: macOS checks the app once (seconds when this app folder was checked before, a few minutes for a new one)')
-    t1 = time.time()
-    r = subprocess.run([out / f'Contents/MacOS/{executable}', '--check'], capture_output=True, text=True, timeout=1800)
-    if r.returncode:
-        raise BuildError(f'the app does not start: {(r.stdout + r.stderr).strip()}')
-    say(f'   checked in {time.time() - t1:.0f} s')
+    replaced = step_app(tree, out, logs, version=v, game=v, game_data=args.mac_game_data or 'app', native_5k=args.native_5k if v == 'bw2' else None)
+    check_installed(out, logs, replaced, '4/4 app: ')
     step_warm_metal(tree, out, logs)
     say(f'done in {(time.time() - t0) / 60:.0f} min: {out}')
     say(f'Open it from Finder. Saves, the shader cache and the log go to ~/Library/Application Support/MacNativeGames/{executable} '
@@ -4047,14 +4084,9 @@ def main(argv):
             say('Install it with games/totk/ios/tools/install_device.py' + (f' --game-data {tree}/extracted/{version}/romfs/romfs.bin'
                 if args.ios_game_data == 'documents' else '') + '; saves and the shader cache stay in the app\'s Documents.')
             return
-        step_app(tree, out, logs, version=version, game='botw', game_data=args.mac_game_data, game_data_folder=game_data_folder,
-                 native_4k=native_4k, native_5k=native_5k if args.native_5k is not None else (False if args.native_4k is False else None))
-        register_app(out, logs)
-        say('4/4 app: macOS checks the app once (seconds when this app folder was checked before, a few minutes for a new one)')
-        t1 = time.time()
-        r = subprocess.run([out / f'Contents/MacOS/{APPS["botw"][2]}', '--check'], capture_output=True, text=True, timeout=1800)
-        if r.returncode: raise BuildError(f'the app does not start: {(r.stdout + r.stderr).strip()}')
-        say(f'   checked in {time.time() - t1:.0f} s')
+        replaced = step_app(tree, out, logs, version=version, game='botw', game_data=args.mac_game_data, game_data_folder=game_data_folder,
+                            native_4k=native_4k, native_5k=native_5k if args.native_5k is not None else (False if args.native_4k is False else None))
+        check_installed(out, logs, replaced, '4/4 app: ')
         step_warm_metal(tree, out, logs)
         if mod and (mod / 'romfs').is_dir():
             say(f'4/4 app: {mod.name}/romfs was not installed (a build leaves the player\'s mod folder alone): copy it into '
@@ -4139,19 +4171,12 @@ def main(argv):
              *[x for g in args.device_gpu or [] for x in ('--device-gpu', g)]], logs/'build-ipa.log', cwd=tree, env=env)
         say_device_pipelines(logs)
     else:
-        step_app(tree, out, logs, version=version, game_data=args.mac_game_data, game_data_folder=game_data_folder,
-                 native_5k=False if args.native_4k is False else args.native_5k)
-    # Refresh an existing app's version, executable and signing identity before
-    # the next Finder launch; the desktop alias keeps pointing to this bundle.
-    if args.platform=='macos': register_app(out, logs)
-    # macOS scans a new app the first time it runs (minutes for 16 GB, with nothing on screen): run it once here, in its
-    # check-only mode, so the player's first start is immediate.
+        replaced = step_app(tree, out, logs, version=version, game_data=args.mac_game_data, game_data_folder=game_data_folder,
+                            native_5k=False if args.native_4k is False else args.native_5k)
     if args.platform=='macos':
-        say('4/4 app: macOS checks the app once (seconds when this app folder was checked before, a few minutes for a new one)')
-        t1 = time.time()
-        r = subprocess.run([out / 'Contents/MacOS/TOTK', '--check'], capture_output=True, text=True, timeout=1800)
-        if r.returncode: raise BuildError(f'the app does not start: {(r.stdout + r.stderr).strip()}')
-        say(f'   checked in {time.time() - t1:.0f} s')
+        # Refresh an existing app's version, executable and signing identity before
+        # the next Finder launch; the desktop alias keeps pointing to this bundle.
+        check_installed(out, logs, replaced, '4/4 app: ')
         step_warm_metal(tree, out, logs)
         if mod and args.install_mod_romfs:
             install_mod_romfs(mod, tree, version, out, py, logs)   # --install-mod-romfs: <data>/mods/<version> + its manifest

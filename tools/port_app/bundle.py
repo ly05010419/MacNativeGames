@@ -18,7 +18,8 @@ import subprocess
 import sys
 import time
 
-from tools import finder_marks
+from tools import finder_marks, first_start
+from tools.app_seal import seal_problem
 
 REPO = Path(__file__).resolve().parents[2]
 LSREGISTER = Path('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister')
@@ -119,8 +120,8 @@ def sign(app, bundle_id, *, deep):
 # Contents/Helpers by its cdhash (codesign checks that, not the files in it), and a GameData bundle's 12 GB image would
 # be read again by --deep at every packaging (game_data.py; each bundle is checked once where it is signed).
 VERIFY = ('codesign', '--verify', '--strict')
-# An app staged() is assembling (its absolute path) -> what its packager asked for, done by install_app where the app stays:
-# its seal to be checked (verify_signature), its launcher to be started once (check_launcher: the program's path in the app)
+# An app staged() is assembling (its absolute path) -> what its packager asked install_app for, done where the app stays: its
+# seal to be checked (verify_signature)
 _STAGES = {}
 
 
@@ -135,21 +136,14 @@ def verify_signature(app):
 
 
 def seal_valid(app):
-    """Whether the app's signature and the seal of its files verify (codesign --verify --strict, VERIFY)."""
-    return subprocess.run([*VERIFY, str(app)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    """Whether the app's signature and the seal of its files verify (codesign --verify --strict)."""
+    return seal_problem(app) is None
 
 
-def check_launcher(executable):
-    """The launcher's own check of the app it is in (--check: the game is not started). The launcher of an app that a
-    staged() block is assembling is asked by install_app, in the folder where the app stays, as Tears of the Kingdom's is
-    (build_app.py): the first program started in an app makes macOS read all of it, once per folder. Asked in the .partial
-    folder it took 103 of the 105 seconds of packing Persona 5 Royal (13.7 GB) at every update (2026-12-23)."""
-    executable = os.path.abspath(executable)
-    for stage in _STAGES:
-        if executable.startswith(stage + os.sep):
-            _STAGES[stage] = {**_STAGES[stage], 'launcher': os.path.relpath(executable, stage)}
-            return
-    subprocess.run([executable, '--check'], check=True)
+def _unsealed(app):
+    """The error for a new app whose seal does not verify, in codesign's words (build_app.install_app says the same)."""
+    return ValueError(f"{app}: the new app's signature does not verify (codesign --verify --strict: "
+                      f"{seal_problem(app) or 'it verified when asked again'}); the installed app is unchanged")
 
 
 @contextmanager
@@ -174,7 +168,7 @@ def staged(output):
         _STAGES.pop(key, None)
 
 
-def install_app(stage, output, *, check=False, launcher=None, verify=None, remove=None):
+def install_app(stage, output, *, check=False, verify=None, remove=None):
     """Put the signed app `stage` at `output`. The installed .app folder stays, as build_app.install_app keeps the Zelda
     games' (macOS keeps its first look at an app with the folder: a new folder with the same contents was read again,
     185-200 s for the 17 GB one, new contents in the same folder were not, 2026-10-22); so does every file of it that the
@@ -186,17 +180,17 @@ def install_app(stage, output, *, check=False, launcher=None, verify=None, remov
 
     When a file was kept, or the packager asked (check: verify_signature in the staged block), the app's seal is checked,
     once. A kept file changed since its app was signed does not verify: everything goes back, and the new app's own files
-    go in. Then the app's launcher is asked for --check when the packager wants it (launcher: its path in the app, from
-    check_launcher). Any error puts the installed app back as it was. Returns the number of files kept."""
+    go in. Then the app is started once, only to check it (_ask). Any error puts the installed app back as it was. Returns
+    the number of files kept."""
     stage, output = Path(stage), Path(output)
     verify, remove = verify or seal_valid, remove or remove_in_background
     finder_marks.clear(stage)   # Finder may have marked it since it was signed (a folder iCloud Drive syncs)
     if not (output.exists() or output.is_symlink()):
         if check and not verify(stage):
-            raise subprocess.CalledProcessError(1, [*VERIFY, str(stage)])
+            raise _unsealed(stage)
         stage.rename(output)
         try:
-            _ask(output, launcher)
+            _ask(output, 'the app does not start: {}')
         except BaseException:
             output.rename(stage)   # nothing was there before; staged() removes it
             raise
@@ -214,14 +208,14 @@ def install_app(stage, output, *, check=False, launcher=None, verify=None, remov
         kept = _merge(stage, output, replaced, (), seals, moves)
         if (kept[0] or check) and not verify(output):
             if not kept[0]:
-                raise subprocess.CalledProcessError(1, [*VERIFY, str(output)])
+                raise _unsealed(output)
             print('App: a file kept from the installed app no longer matches its seal; the new app\'s own files go in')
             moves.restore()
             kept = _merge(stage, output, replaced, (), (seals[0], {}), moves)
             if check and not verify(output):
-                raise subprocess.CalledProcessError(1, [*VERIFY, str(output)])
+                raise _unsealed(output)
         sealed = time.monotonic() - started
-        _ask(output, launcher)
+        _ask(output, 'the new app does not start ({}); the previous app was put back')
     except BaseException as error:
         try:
             moves.restore()
@@ -239,14 +233,17 @@ def install_app(stage, output, *, check=False, launcher=None, verify=None, remov
     return kept[0]
 
 
-def _ask(app, launcher):
-    """The launcher of the app in its place asked for --check, when its packager wants that (check_launcher)."""
-    if launcher is None:
-        return
+def _ask(app, words):
+    """The app in its place asked by its launcher's --check, which starts no game (tools/first_start.py), as Tears of the
+    Kingdom's is (build_app.check_installed). macOS reads all of a new app then, not at the player's first start, and an app
+    that does not start is not left there. Never in the .partial folder: its look at that one is thrown away with it, 103 of
+    the 105 seconds of packing Persona 5 Royal (13.7 GB) at every update (2026-12-23)."""
     print('App: macOS checks it once (seconds in a folder it has checked before, a few minutes for a new app)', flush=True)
     started = time.monotonic()
-    subprocess.run([str(app / launcher), '--check'], check=True)
+    problem = first_start.ask_launcher(app)
     print(f'App: checked in {time.monotonic() - started:.0f} s', flush=True)
+    if problem:
+        raise ValueError(words.format(problem))
 
 
 def sealed_files(app):

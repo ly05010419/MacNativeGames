@@ -155,6 +155,8 @@ app: runtime build/AppIcon.icns
 	  '<key>NSHighResolutionCapable</key><true/>' \
 	  '</dict></plist>' > "$(APP)/Contents/Info.plist"
 	printf '%s\n' '#!/bin/zsh' 'cd "$${0:A:h}/../Resources/game" || exit 1' \
+	  '# --check: packaging starts it once (bundle.install_app): macOS reads a new app when a program in it starts, which zsh is not' \
+	  'if [ "$$1" = --check ]; then [ -x build/lm3-native ] && exec build/spirv-cross/spirv-cross --help > /dev/null 2>&1; exit 1; fi' \
 	  'D="$$HOME/Library/Application Support/MacNativeGames/LM3"; L="$$HOME/Library/Logs/MacNativeGames"' \
 	  'mkdir -p "$$D/profile" "$$D/shader-cache" "$$D/game-slot" "$$L"; [ -f "$$L/lm3.log" ] && mv -f "$$L/lm3.log" "$$L/lm3.previous.log"' \
 	  'if [ -f "$$D/cheats.txt" ]; then export TOTK_CHEATS_FILE="$$D/cheats.txt"; elif [ -f build/cheats.txt ]; then export TOTK_CHEATS_FILE="$$PWD/build/cheats.txt"; fi' \

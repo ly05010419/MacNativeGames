@@ -67,6 +67,5 @@ def package(work, output, icon=None, *, replace=False, record_work=None):
         bundle.write_info(stage, info)
         bundle.sign(stage, BUNDLE_ID, deep=False)
         bundle.verify_signature(stage)
-        bundle.check_launcher(launcher)
     bundle.register(output)
     print(f'Private app: {output}', flush=True)

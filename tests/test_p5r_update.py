@@ -42,7 +42,6 @@ class Persona(ScriptCases, unittest.TestCase):
                 (self.build, 'toolchain', lambda: None), (self.build, 'free_gb', lambda path: 100.0),
                 (self.build, 'tickets', lambda path: []),
                 (bundle, 'compile_launcher', lambda source, output, **_: self.program(output)),
-                (bundle, 'check_launcher', lambda executable: None),
                 (bundle, 'register', lambda app: self.registered.append(str(app))),
                 (bundle, 'remove_in_background', shutil.rmtree)):
             self.patch(thing, name, value)

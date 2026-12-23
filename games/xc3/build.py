@@ -699,15 +699,23 @@ def main(argv):
         event('done', out=str(out), game=GAME['id'], version=version, platform='macos')
 
 
-if __name__ == '__main__':
+def command(argv):
+    """The build from the command line. What stops it is the ERROR line MNG Launcher shows, whoever refused: this file
+    (BuildError), or the steps every port shares (a ValueError, or a tool's failure)."""
     try:
-        main(sys.argv[1:])
-    except BuildError as e:
+        main(argv)
+    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+        code, log = getattr(e, 'code', 'build'), getattr(e, 'log', None)
         if EVENTS:
-            event('error', code=e.code, message=str(e), log=str(e.log) if e.log else None)
+            event('error', code=code, message=str(e), log=str(log) if log else None)
         print(f'\nERROR: {e}', file=sys.stderr)
-        sys.exit(1)
+        return 1
     except KeyboardInterrupt:
         if EVENTS:
             event('cancelled')
-        sys.exit(130)
+        return 130
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(command(sys.argv[1:]))

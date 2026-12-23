@@ -9,6 +9,7 @@
    The game runs at its own frame rate on a 60 Hz present base, as on the console; it has no game-code patches. */
 #import <Cocoa/Cocoa.h>
 #include "../runtime/exit_reason.h"   /* every way out says why */
+#include "launcher_check.h"   /* --check: packaging starts the launcher once, so macOS has read the app */
 #include <sys/file.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -181,8 +182,8 @@ static void fail(NSString *s) {
 static BOOL make_dir(NSString *p) { return [NSFileManager.defaultManager createDirectoryAtPath:p withIntermediateDirectories:YES attributes:nil error:nil]; }
 
 int main(int argc, char **argv) {
-    (void)argc; (void)argv;
     @autoreleasepool {
+        if (launcher_only_checks(argc, argv)) return launcher_check([work_folder() stringByAppendingPathComponent:@"build/dread-native"].fileSystemRepresentation);
         [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
         Launcher *l = [Launcher new]; NSApp.delegate = l;
         mng_quit_watch(); [NSApp run];

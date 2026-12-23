@@ -75,4 +75,5 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    from tmnt_work import entry
+    entry(main)

@@ -280,7 +280,7 @@ class OdysseyPackaging(Temp):
 
     def test_a_seed_of_another_chain_stops_the_packaging(self):
         package, work, app, game, _ = self.make_work(chain='another-chain')
-        with self.assertRaises(SystemExit) as stopped:
+        with self.assertRaises(ValueError) as stopped:
             package.place_shader_data(app, game)
         self.assertIn('another-chain', str(stopped.exception))
         self.assertFalse((app / 'Contents/Helpers').exists())

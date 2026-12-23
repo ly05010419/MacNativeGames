@@ -108,7 +108,7 @@ class Wiring(unittest.TestCase):
             self.assertIn(f'{prefix}shader_signature_only(tmp, pipes)', text)   # the tool made none: the installed one stays
 
     def test_a_failed_update_puts_the_pipeline_bundle_back_too(self):
-        self.assertIn("glob('Pipelines-*.bundle')", self.body(self.update, 'def restore_replaced('))
+        self.assertIn("glob('Pipelines-*.bundle')", self.body(self.build, 'def restore_replaced('))
 
 
 if __name__ == '__main__':
