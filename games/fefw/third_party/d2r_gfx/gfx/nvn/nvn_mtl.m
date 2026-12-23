@@ -207,6 +207,7 @@ static id<MTL4CommandAllocator> g_alloc4[ALLOC_MAX]; static int g_alloc_n, g_all
 #define UP_ALLOC_MAX 32
 #endif
 static id<MTL4CommandAllocator> g_up_alloc4[UP_ALLOC_MAX]; static int g_up_alloc_n;   /* created so far (submit thread) */
+#include "nvn_alloc_parts.h"   // the allocators of a submission's later parts: one that is released has had one command buffer at a time
 static id<MTL4CommandAllocator> g_present_alloc4[3];
 static id<MTL4CommandBuffer> g_present_cb[3];
 static id<MTL4ArgumentTable> g_vt, g_ft, g_ct, g_up_ct, g_ot;
@@ -617,7 +618,7 @@ static void res_site_report(int top) {
         MLOG("  texel regions converted on the GPU so far (ReadTexels / WriteTexels of a level of 1 MiB or more): %llu reads, %llu writes, %llu bytes, %llu failures; %llu writes left to the CPU (span not tracked whole)",
              (unsigned long long)atomic_load(&g_texels_gpu_reads), (unsigned long long)atomic_load(&g_texels_gpu_writes), (unsigned long long)atomic_load(&g_texels_gpu_bytes), (unsigned long long)atomic_load(&g_texels_gpu_failures),
              (unsigned long long)atomic_load(&g_texels_gpu_cpu_writes));
-        MLOG("  命令分配器：主提交 %d 个 %llu MB，上传 %d 个 %llu MB，出图 3 个 %llu MB（不在驻留集里）", nm, (unsigned long long)(am >> 20), nu, (unsigned long long)(au >> 20), (unsigned long long)(ap >> 20));
+        MLOG("  命令分配器：主提交 %d 个 %llu MB，后几段 %d 个 %llu MB，上传 %d 个 %llu MB，出图 3 个 %llu MB（不在驻留集里）", nm, (unsigned long long)(am >> 20), g_parts_n, (unsigned long long)(alloc_parts_bytes() >> 20), nu, (unsigned long long)(au >> 20), (unsigned long long)(ap >> 20));
     }
     for (int i = 0; i < n && i < top; i++) {
         int k = order[i];
@@ -3623,7 +3624,7 @@ static const char *cctx_snap(void);   // 这次提交里有什么（出错时打
 /* TOTK: mid-submission commits. The game puts a whole frame into one nvnQueueSubmitCommands and waits for that frame's
    fence before it submits the next one, so replaying the frame and executing it on the GPU were strictly serial. Between
    encoders the work encoded so far is committed as its own command buffer and the submission continues in a fresh one
-   from the same allocator, so the GPU starts on the first passes while the replay encodes the rest. Every encoder starts
+   (nvn_alloc_parts.h: its allocator), so the GPU starts on the first passes while the replay encodes the rest. Every encoder starts
    with a queue barrier (enc_r_begin / enc_c_begin), which orders it after all earlier work on the queue, across command
    buffers too; this submission's uploads are flushed first so they stay ahead of the draws that use them. The fence,
    counter / query write-backs, arena and deferred releases stay on the final command buffer (mtl_sub_commit).
@@ -3721,7 +3722,7 @@ static void mtl_sub_split_done(dispatch_semaphore_t completed) {
     q4_commit(g_cb, o);
     rdseq_end(rds);
     g_cb = next;
-    [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];
+    [g_cb beginCommandBufferWithAllocator:alloc_parts_next(g_done)];   // not the submission's own: nvn_alloc_parts.h
     g_sub_chunks++; g_chunk_commits++; g_chunk_mark = g_stat_draw;
     if (fc_first) { uint64_t fc4 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), wait = fc1 - fc0;   // [2] the wait, [3] up_flush, [4] res_commit, [5] the rest
         g_fc_t[1] += fc0 - g_fc_snap_end; g_fc_t[2] += wait; g_fc_t[3] += fc2 - (early ? fc0 : fc1); g_fc_t[4] += fc3 - fc2; g_fc_t[5] += fc4 - fc3 - (early ? wait : 0); g_fc_n++; }
@@ -3893,7 +3894,7 @@ uint64_t mtl_sub_commit(void) {
     mip_views_sweep();
     pkg_evict_sweep();   // TOTK (iPhone): drop long-unused copies of CPU-pool textures under memory pressure
     pkg_orphan_report();
-    g_alloc_fence[g_alloc_cur] = fence;
+    g_alloc_fence[g_alloc_cur] = fence; alloc_parts_end(fence);
     g_cb = nil;
     if (rdf_on()) nvn_dirty_read_wait_exempt(0);
     g_commit_blocks = nil;
