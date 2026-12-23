@@ -274,7 +274,7 @@ class WithoutTheNewest(LauncherCase):
 
     def test_no_network(self):
         self.launcher(MNGCodeUpdates=['http://127.0.0.1:9/code/'])
-        self.kept('The newest code could not be fetched (127.0.0.1: curl 7')
+        self.kept('The newest code could not be fetched (127.0.0.1: curl 7 Failed to connect')
         self.assertIn('没能取到最新代码（127.0.0.1: curl 7', self.build(MNG_LANG='zh')[2])
 
     def test_nothing_published(self):

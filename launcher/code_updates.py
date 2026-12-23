@@ -230,8 +230,8 @@ def ask(conf):
 
 
 def _short(problem):
-    """A curl error without the address it begins with: 'curl 28 Connection timed out after 6000 ms'."""
-    return re.sub(r'^\S+?://\S+: ', '', str(problem)).strip()
+    """A curl error without the address it begins with, its number once: 'curl 28 Connection timed out after 6000 ms'."""
+    return re.sub(r'^(?:\S+?://\S+: )?(?:(curl \d+) curl: \(\d+\) )?', lambda m: f'{m[1]} ' if m[1] else '', str(problem)).strip()
 
 
 def check(support, conf, carried, now=None):
