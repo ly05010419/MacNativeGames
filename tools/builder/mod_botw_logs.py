@@ -20,7 +20,7 @@ import math
 from pathlib import Path
 import zlib
 
-from tools.builder import botw_byml as B, botw_formats as F, botw_msbt as M
+from tools.builder import botw_byml as B, botw_formats as F, botw_lists, botw_msbt as M
 
 HANDLED = {'actorinfo.yml', 'gamedata.yml', 'savedata.yml', 'eventinfo.yml', 'mainstatic.yml', 'map.yml',
            'shop.aamp', 'texts.json'}
@@ -30,8 +30,6 @@ GAMEDATA = (BOOTUP, 'GameData/gamedata.ssarc')
 SAVEDATA = (BOOTUP, 'GameData/savedataformat.ssarc')
 EVENTINFO = (BOOTUP, 'Event/EventInfo.product.sbyml')
 MAINSTATIC = (BOOTUP, 'Map/MainField/Static.smubin')
-GAMEDATA_CHUNK, SAVEDATA_CHUNK = 4096, 8192
-SAVE_FILE = 'game_data.sav'
 NEW_ALIGN = 8
 SHOP_KEYS = ('ItemName', 'ItemNum', 'ItemAdjustPrice', 'ItemLookGetFlg', 'ItemAmount')
 INT, STRING64 = 2, 8
@@ -210,26 +208,11 @@ class Logs:
         if data is None:
             return len(self.gamedata)
         archive = F.sarc_read(F.yaz0_decompress(data))
-        files, align = dict(archive.files), dict(archive.align)
-        kinds = {}
-        for name in sorted(files, key=_numbered):
-            (kind, entries), = B.byml_read(files[name]).items()
-            kinds.setdefault(kind, []).append((name, entries))
+        kinds, changed = botw_lists.read_flags(archive), {}
         for kind, change in self.gamedata.items():
-            if kind not in kinds or not (change['add'] or change['del']):
-                continue
-            entries = {e['DataName']: e for _, chunk in kinds[kind] for e in chunk}
-            entries.update(change['add'])
-            for name in change['del']:
-                entries.pop(name, None)
-            for name, _ in kinds[kind]:
-                files.pop(name)
-            values = list(entries.values())
-            for i in range(max(1, math.ceil(len(values) / GAMEDATA_CHUNK))):
-                name = f'/{kind}_{i}.bgdata'
-                files[name] = B.byml_write({kind: values[i * GAMEDATA_CHUNK:(i + 1) * GAMEDATA_CHUNK]})
-                align.setdefault(name, NEW_ALIGN)
-        out = F.sarc_write(F.Sarc(files, {n: align[n] for n in files}, archive.big_endian))
+            if kind in kinds and (change['add'] or change['del']):
+                changed[kind] = {name: e for name, e in {**kinds[kind], **change['add']}.items() if name not in change['del']}
+        out = F.sarc_write(botw_lists.with_flags(archive, changed))
         put_nested(merge, GAMEDATA, _packed(out, data))
 
     def apply_savedata(self, merge):
@@ -237,27 +220,13 @@ class Logs:
         if data is None:
             return 1
         archive = F.sarc_read(F.yaz0_decompress(data))
-        saves, others = [], []
-        for name in sorted(archive.files, key=_numbered):
-            tree = B.byml_read(archive.files[name])
-            (saves if tree['file_list'][0].get('file_name') == SAVE_FILE else others).append(tree)
-        if not saves:
+        saves = botw_lists.read_saves(archive)
+        if botw_lists.SAVE_FILE not in saves:
             return 1
-        entries = {int(e['HashValue']): e for tree in saves for e in tree['file_list'][1]}
-        for h, entry in self.save_add.items():
-            entries.setdefault(h, entry)
-        for h in self.save_del:
-            entries.pop(h, None)
-        values = [entries[h] for h in sorted(entries)]
-        head, info = saves[0]['file_list'][0], saves[0].get('save_info')
-        files, align = {}, {}
-        chunks = [values[i:i + SAVEDATA_CHUNK] for i in range(0, len(values), SAVEDATA_CHUNK)] or [[]]
-        trees = [{'file_list': [head, chunk], **({'save_info': info} if info is not None else {})} for chunk in chunks]
-        for i, tree in enumerate(trees + others):
-            name = f'/saveformat_{i}.bgsvdata'
-            files[name] = B.byml_write(tree)
-            align[name] = archive.align.get(name, NEW_ALIGN)
-        put_nested(merge, SAVEDATA, _packed(F.sarc_write(F.Sarc(files, align, archive.big_endian)), data))
+        tree, held = saves[botw_lists.SAVE_FILE]
+        entries = {h: e for h, e in {**self.save_add, **held}.items() if h not in self.save_del}
+        out = F.sarc_write(botw_lists.with_saves(archive, {**saves, botw_lists.SAVE_FILE: (tree, entries)}))
+        put_nested(merge, SAVEDATA, _packed(out, data))
 
     def apply_events(self, merge):
         data = read_nested(merge, EVENTINFO)
@@ -342,12 +311,6 @@ def nearest_language(lang, have):
         if options:
             return sorted(options)[0]
     return None
-
-
-def _numbered(name):
-    stem = name.rsplit('.', 1)[0]
-    base, _, number = stem.rpartition('_')
-    return (base, int(number)) if number.isdigit() else (stem, -1)
 
 
 def _static_id(item):

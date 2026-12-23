@@ -5,16 +5,16 @@ which is the library's only writer; controller_mods calls it. The model: no Tk.
   - a successful result (nothing and set_aside included) keeps the applied key and clears applied_failed;
   - any other result, or an exception, sets applied_failed. The original exception is re-raised, with a failed save
     attached as its cause.
-- The applied key is stat only: the enabled ids and each one's romfs files (path, size, mtime_ns), whether a TKMM mod's
-  romfs/ was made by another tkmm_merge than the repository's (mod_tkmm.stale: Apply merges it again), and whatever else
-  the caller passes as extra (more of the library's state the game's folder follows). A copy keeps its source's
-  mtime, so a replaced file with the same path, size and mtime is not noticed; that is accepted.
+- The applied key is stat only: the enabled ids and each one's romfs files (path, size, mtime_ns), whether a mod's romfs/
+  was merged by another program or other rules than the repository's (mod_library.stale: Apply merges it again), and
+  whatever else the caller passes as extra (more of the library's state the game's folder follows). A copy keeps its
+  source's mtime, so a replaced file with the same path, size and mtime is not noticed; that is accepted.
 - not_applied (both games) is True when the key differs or the last Apply failed. A library with nothing enabled, no
   load folder and no Apply yet is not flagged."""
 import hashlib
 import json
 
-from tools.builder import mod_library, mod_tkmm
+from tools.builder import mod_library
 
 
 def applied_key(library, extra=()):
@@ -23,8 +23,8 @@ def applied_key(library, extra=()):
         root = library.path(mod_id) / 'romfs'
         files = sorted(p for p in root.rglob('*') if p.is_file()) if root.is_dir() else []
         item = [mod_id, [[p.relative_to(root).as_posix(), p.stat().st_size, p.stat().st_mtime_ns] for p in files]]
-        if mod_tkmm.stale(library.path(mod_id), library.root.name):   # the library's folder is its version
-            item.append('tkmm_stale')                   # a key no Apply records: Apply merges it again first
+        if mod_library.stale(library, mod_id):
+            item.append('merged_again')                 # a key no Apply records: Apply merges it again first
         items.append(item)
     return hashlib.sha256(json.dumps([items, *extra], sort_keys=True).encode()).hexdigest()
 

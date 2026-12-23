@@ -8,7 +8,9 @@ options/<folder>/ the same way for each optional part (info.json names them; the
 "multi" option marked default, the first choice of a required "single" group). So it is merged here:
 
 - every file of the mod over the game's (or an earlier mod's): an archive (SARC) present on both sides is merged file by
-  file, all the way down, the game's files the mod left out kept; anything else replaced;
+  file, all the way down, the game's files the mod left out kept (one that left nothing out stays byte for byte as it
+  came); the flags and the save list, each one list cut into numbered files, entry by entry (botw_lists); anything else
+  replaced;
 - each parameter change written into the file it names (the game's when the mod left the file out);
 - the resource size table: the game's own, with every changed resource's size the largest of the game's, the package's
   log, a plain mod's own table and the game's size scaled by how much the file grew; a size the log gives as 0 removes
@@ -19,7 +21,9 @@ The other logs BCML writes (texts.json, actorinfo.yml, gamedata.yml, savedata.ym
 map.yml, shop.aamp) are merged by mod_botw_logs, after every mod's files; a log neither knows is refused: NotYet names
 it. The DLC's part (01007EF00011F001) is left out: the app has no DLC. A plain mod (romfs/) is read the same way when added
 (import_plain), so one made for 1.6.0 keeps 1.9.0's own files in the packs it replaces. Adding keeps the mod as it came in
-source/; Apply merges the sources of every enabled mod together when there are several (romfs_sources)."""
+source/; Apply merges the sources of every enabled mod together when there are several (romfs_sources), and merges a mod
+again whose romfs/ was made by other rules than this code's (stale, as mod_tkmm's)."""
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -27,11 +31,13 @@ import re
 import shutil
 import sys
 
-from tools.builder import botw_formats as F, mod_botw_logs
+from tools.builder import botw_formats as F, botw_lists, mod_botw_logs
 
 BOTW = re.compile(r'^botw\d{3}$')
 GAME_TITLE, DLC_TITLE = '01007EF00011E000', '01007EF00011F001'
 SOURCE, CHOSEN, APPLY = 'source', 'options.json', '.botw-apply'
+MERGED_BY = '.botw-merged-by'       # <library>/<mod>/.botw-merged-by: rules_sha256 of the code that made its romfs/
+RULES = ('mod_botw.py', 'mod_botw_logs.py', 'botw_lists.py', 'botw_formats.py', 'botw_byml.py', 'botw_msbt.py')
 RSTB_PATH = 'System/Resource/ResourceSizeTable.product.srsizetable'
 MERGED_LOGS = {'packs.json', 'rstb.json', 'deepmerge.aamp', 'aslist.aamp'} | mod_botw_logs.HANDLED
 KEEP_SIZE = ('.bas', '.baslist')
@@ -159,16 +165,25 @@ def _packed(raw, like):
     return F.yaz0_compress(raw, F.yaz0_alignment(like)) if F.is_yaz0(like) else raw
 
 
-def merge_file(old, new):
-    """new over old: two archives merged file by file (old's files new leaves out kept), anything else new."""
-    if old is None or not _sarc_pair(old, new):
-        return new
-    a, b = F.sarc_read(F.yaz0_decompress(old)), F.sarc_read(F.yaz0_decompress(new))
+def _file_by_file(a, b):
     files, align = dict(a.files), dict(a.align)
     for name, data in b.files.items():
         files[name] = merge_file(files.get(name), data)
         align[name] = max(align.get(name, 4), b.align[name])
-    return _packed(F.sarc_write(F.Sarc(files, align, a.big_endian)), old if F.is_yaz0(old) else new)
+    return F.Sarc(files, align, a.big_endian)
+
+
+def merge_file(old, new):
+    """new over old: two archives merged file by file (old's files new leaves out kept), the two lists that are cut into
+    numbered files entry by entry (botw_lists), anything else new. An archive that leaves nothing of old's out is new's
+    own bytes, compressed as it came (ours is stored: a pack of 32 MB came out as 78)."""
+    if old is None or not _sarc_pair(old, new):
+        return new
+    a, b = F.sarc_read(F.yaz0_decompress(old)), F.sarc_read(F.yaz0_decompress(new))
+    both = botw_lists.merged(a, b) or _file_by_file(a, b)
+    if both.files == b.files and (F.is_yaz0(old), a.big_endian) == (F.is_yaz0(new), b.big_endian):
+        return new
+    return _packed(F.sarc_write(both), old if F.is_yaz0(old) else new)
 
 
 def merge_params(base, diff):
@@ -348,6 +363,49 @@ def merge(repo, app, version, sources, out):
 
 # --- the library ------------------------------------------------------------------------------------------------------
 
+def rules_sha256():
+    """The SHA-256 of the code a merge rests on (RULES)."""
+    here = Path(__file__).resolve().parent
+    return hashlib.sha256(b''.join((here / name).read_bytes() for name in RULES)).hexdigest()
+
+
+def stamp(mod_folder):
+    """Records that this code made the mod's romfs/."""
+    (Path(mod_folder) / MERGED_BY).write_text(rules_sha256() + '\n')
+
+
+def stale(mod_folder, version):
+    """Whether a merged mod's romfs/ was made by other rules than this code's (or before that was recorded): Apply merges
+    it again (refresh), and until then the page says the mods are not applied (mod_applied). 2026-12-23: a mod added
+    under the old rules stopped the game at every start, and nothing but adding it again would have mended it."""
+    recorded = Path(mod_folder) / MERGED_BY
+    return supported(version) and (Path(mod_folder) / SOURCE).is_dir() and (
+        not recorded.is_file() or recorded.read_text().strip() != rules_sha256())
+
+
+def refresh(repo, app, version, library, enabled):
+    """Each enabled mod that is stale, merged again from its source/, its romfs/ replaced; one that fails now keeps the
+    romfs/ it has (said on stderr). The ids made again."""
+    made = []
+    for mod_id in enabled:
+        folder, scratch = library.path(mod_id), library.root / f'{APPLY}-{mod_id}'
+        if not stale(folder, version):
+            continue
+        try:
+            merge(repo, app, version, [folder / SOURCE], scratch)
+        except MergeFailed as e:
+            print(f'botw: {mod_id} kept as it was merged before: {e}', file=sys.stderr)
+            continue
+        old = folder / 'romfs.old'
+        shutil.rmtree(old, ignore_errors=True)
+        if (folder / 'romfs').is_dir():
+            (folder / 'romfs').rename(old)
+        _take(scratch, folder)
+        shutil.rmtree(old, ignore_errors=True)
+        made.append(mod_id)
+    return made
+
+
 def import_package(repo, app, version, mod_folder, root, scratch):
     """A BCML package added: kept as it came in source/ (with the options chosen), romfs/ its merge with the game's
     files. Its notes."""
@@ -391,11 +449,14 @@ def _take(scratch, mod_folder):
     else:
         (Path(mod_folder) / 'romfs').mkdir()                # nothing differed from the game's files
     shutil.rmtree(scratch, ignore_errors=True)
+    stamp(mod_folder)
 
 
 def romfs_sources(repo, app, version, library, enabled):
     """The romfs/ folders Apply composes, in order: each enabled mod's own, except that two or more mods with a source/
-    are merged together once, into <library>/.botw-apply, which stands where the last of them is."""
+    are merged together once, into <library>/.botw-apply, which stands where the last of them is. A mod other rules
+    merged is merged again first (refresh)."""
+    refresh(repo, app, version, library, enabled)
     merged = [m for m in enabled if (library.path(m) / SOURCE).is_dir()]
     if len(merged) < 2:
         return [library.path(m) / 'romfs' for m in enabled]

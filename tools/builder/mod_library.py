@@ -276,10 +276,17 @@ def stages(folder_tool):
     return all(hasattr(folder_tool, name) for name in ('stage', 'staged', 'install_staged', 'app_key'))
 
 
+def stale(library, mod_id):
+    """Whether Apply merges this mod again before it uses it: another tkmm_merge made its romfs/ (mod_tkmm), or other
+    rules did (mod_botw). The library's folder is named after its version."""
+    folder, version = library.path(mod_id), library.root.name
+    return mod_tkmm.stale(folder, version) or mod_botw.stale(folder, version)
+
+
 def compose_key(library, enabled, app, version, folder_tool):
     """What a staged Apply rests on: the version, the enabled mods in order with every file of each (path, size, mtime),
-    whether TKMM merges one again (mod_tkmm.stale), and what the folder tool's manifest reads of the App (app_key)."""
-    items = [[m, _listing(library.path(m)), mod_tkmm.stale(library.path(m), library.root.name)] for m in enabled]
+    whether one is merged again (stale), and what the folder tool's manifest reads of the App (app_key)."""
+    items = [[m, _listing(library.path(m)), stale(library, m)] for m in enabled]
     return hashlib.sha256(json.dumps([version, items, folder_tool.app_key(Path(app), version)]).encode()).hexdigest()
 
 
