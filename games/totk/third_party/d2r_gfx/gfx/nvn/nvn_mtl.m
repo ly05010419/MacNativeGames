@@ -8314,7 +8314,7 @@ static uint64_t g_pmemo_hit, g_pmemo_none, g_pmemo_uread, g_pmemo_udiff, g_pmemo
     /* geometry as compute (nvn_geometry_rt.inc): a vertex variant's capture entry (geo_fn, main0_gs); a geometry kernel's output
        layout from its reflection's "geometry" (vertices, invocations, output 1 points / 6 line strip / 7 triangle strip, index
        words per invocation, words per output vertex, input vertices per primitive) and its compute pipeline */
-    id<MTLFunction> geo_fn; int geo_vertices, geo_invocations, geo_output, geo_index_stride, geo_stride, geo_input_vertices; id<MTLComputePipelineState> geo_pso; NSString *geo_lean; int geo_words; int16_t *geo_slot;   /* geo_lean: a full kernel's lean variant (nvn_geometry_rt.inc); geo_words / geo_slot: a lean kernel's capture record (words, each capture word's slot or -1) */ id<MTLArgumentEncoder> ae; NSUInteger arg_len; int stage, range_ro, writes_depth, lay_ok, hdr_compose; uint8_t drv_scanned[3];   /* drv_scanned (TOTK): driver segment c0 / c2 reads found by drv_scan in the MSL but missing from the reflection json */ /* lay_ok (TOTK): vertex MSL can write the layer (1) or not (-1), 0 = not checked yet; writes_depth (TOTK): the fragment function has a [[depth(...)]] output, so its pipeline needs a depth attachment */ const char *builtin; uint64_t logged; char key[80]; id<MTLBuffer> c1buf; uint64_t c1_gpu; size_t c1off; int ssao_slot, fx;   /* ssao_slot: TOTK_SSAO parameter float4 in c1 (0 = not patched; totk_ssao.h); fx: the effect switch it belongs to (totk_fx.h) */
+    id<MTLFunction> geo_fn; int geo_vertices, geo_invocations, geo_output, geo_index_stride, geo_stride, geo_input_vertices; id<MTLComputePipelineState> geo_pso; NSString *geo_lean; int geo_words; int16_t *geo_slot;   /* geo_lean: a full kernel's lean variant (nvn_geometry_rt.inc); geo_words / geo_slot: a lean kernel's capture record (words, each capture word's slot or -1) */ id<MTLArgumentEncoder> ae; NSUInteger arg_len; int stage, range_ro, writes_depth, lay_ok, hdr_compose; uint8_t drv_scanned[3];   /* drv_scanned (TOTK): driver segment c0 / c2 reads found by drv_scan in the MSL but missing from the reflection json */ /* lay_ok (TOTK): vertex MSL can write the layer (1) or not (-1), 0 = not checked yet; writes_depth (TOTK): the fragment function has a [[depth(...)]] output, so its pipeline needs a depth attachment */ const char *builtin; uint64_t logged; char key[80]; id<MTLBuffer> c1buf; uint64_t c1_gpu; size_t c1off; int ssao_slot, fx; BOOL cloud_derivatives;   /* ssao_slot: TOTK_SSAO parameter float4 in c1 (0 = not patched; totk_ssao.h); fx: the effect switch it belongs to (totk_fx.h) */
     /* read only (pool_demand_for): a memo's NSData or a fresh bitmap, per binding aid; its bytes beside it, and the aids set
        (a dictionary keyed by boxed aids until 2026-11-24: cleared, set and looked up for every draw of a pool shader). */
     NSData *pool_demand[NVN_REFL_MAXB]; const uint64_t *pool_demand_bytes[NVN_REFL_MAXB]; uint64_t pool_demand_set;
@@ -9132,6 +9132,31 @@ static NvShader *shader_load_mode(NSString *pc, int stage, int archive_compute) 
         if ([ce isKindOfClass:NSString.class] && !(o->geo_fn = lib_fn(lib, ce))) { MLOG("【红】顶点着色器 %s 没有抓取入口 %s", pc.UTF8String, ce.UTF8String); return nil; } }
     NSString *full = rt ? totk_rt_text(rt_src) : nil;
     if (stage == 1 && o->rf.has_c1 && ssao_on()) full = ssao_patch(o, full, j[@"entry"]);   // TOTK_SSAO (totk_ssao.h): the scans below then see the patched source
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+    // Quarter-resolution clouds: as on Switch 1, discard foreground pixels but keep
+    // their lanes available for the six subsequent texture LOD queries. Returning
+    // here breaks derivatives in 2x2 quads that straddle a silhouette.
+    if (stage == 1 && full && [pc hasPrefix:@"f8016551f2b4c4e7aa2edfb5e7d3cc5a1b2497debed643681c36fbe0c918e0c5-"]) {
+        NSString *discard = @"    if (!_285)\n    {\n        discard_fragment();\n    }\n";
+        NSString *early = @"    if (!_285)\n    {\n        out.m_52.x = 0.0;\n        out.m_52.y = 0.0;\n"
+                           "        out.m_52.z = 0.0;\n        out.m_52.w = 0.0;\n        return out;\n    }";
+        NSRange match = [full rangeOfString:[discard stringByAppendingString:early]];
+        if (match.location != NSNotFound) {
+            NSString *patched = [full stringByReplacingCharactersInRange:match withString:discard];
+            NSError *err = nil;
+            id<MTLLibrary> cloud = totk_msl_library(patched, &err);
+            id<MTLFunction> fn = [cloud newFunctionWithName:j[@"entry"]];
+            if (fn) {
+                fn.label = pc;
+                o->fn = fn;
+                o->cloud_derivatives = YES;
+                full = patched;
+            } else {
+                MLOG("TK2 cloud shader fallback: %s", err ? err.localizedDescription.UTF8String : "missing entry");
+            }
+        }
+    }
+#endif
     o->writes_depth = full && [full rangeOfString:@"[[depth("].location != NSNotFound;
     if (full) {   // TOTK: scan before iOS drops the source (NPC-culling fix needs it there too); rw from the MSL's stores; uniform read extents
         /* each scan timed (2026-11-18, OOT second save: a shader load took 80 ms on the replay thread): the per-frame
@@ -9160,7 +9185,7 @@ static NvShader *shader_load_mode(NSString *pc, int stage, int archive_compute) 
        every source cost 255 MB of strings (7,691 of them) in a long session (analysis/long18 heap). TOTK_KEEP_MSL=1 keeps
        them in memory (the Mac's behaviour before). */
     static int keep_src = -1; if (keep_src < 0) { const char *e = getenv("TOTK_KEEP_MSL"); keep_src = e && !strcmp(e, "1"); }
-    if (keep_src || o->ssao_slot) o->src = full;   // TOTK_SSAO: the variants made from sh_src (border colours, no depth, MetalFX) start from the patch
+    if (keep_src || o->ssao_slot || o->cloud_derivatives) o->src = full;   // TOTK_SSAO: the variants made from sh_src (border colours, no depth, MetalFX) start from the patch
     /* A library without the entry (an empty MSL: a translation cut short, 2026-10-30) or an argument block unlike the
        reflection: not loaded, and a runtime translation is made again at its next use (totk_rt_variant_broken). The game
        ended here before (user: "坏了 就重新翻译 不能奔溃"). */
@@ -11763,6 +11788,7 @@ static NSString *pso_archive_key(const pso_key *k, NvShader *vs, NvShader *fs, i
        pipelines get keys of their own (2026-10-30: archived, the packaging tool patches them too); TOTK_SSAO=0's
        shipped ones keep the old keys. The parameters sit in c1, not in the pipeline: one key for every level. */
     NSString *tail = fs && fs->ssao_slot ? (variant ? [variant stringByAppendingString:@"|ssao"] : @"ssao") : variant;
+    if (fs && fs->cloud_derivatives) tail = [(tail ?: @"") stringByAppendingString:@"|cloud-quad-v1"];
     if (tail) { NSMutableData *b = [NSMutableData dataWithBytes:&sk length:sizeof sk]; [b appendData:[tail dataUsingEncoding:NSUTF8StringEncoding]]; key = par_hash(b.bytes, b.length); }
     else key = par_hash(&sk, sizeof sk);
     static int on = -1; if (on < 0) { const char *p = getenv("TOTK_PAR_MISS_LOG"); on = p && *p; }
