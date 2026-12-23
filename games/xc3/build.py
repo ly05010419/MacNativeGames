@@ -435,7 +435,7 @@ def keep_addons(work, version):
         if not addon_done(folder, None):
             adapter.need_game(None, f'add-on {folder.name}', BuildError)
     for folder in set(folders) - set(kept):
-        shutil.rmtree(folder)
+        shutil.rmtree(folder, ignore_errors=True)   # or a file of Finder's, which stays
     say(f'3/{STEPS} add-ons: ' + (f'{len(kept)} kept' if kept else 'none'))
 
 
@@ -531,6 +531,9 @@ def step_app(py, work, version, icon_source, keys, out, logs, inputs):
                         partial / f'Contents/Resources/game/extracted/{version}/romfs/romfs.bin',
                         expected(version)['display_version'], GAME['bundle_id'], work, expected(version)['romfs'],
                         logs=logs)
+        # and each add-on (the four are 4.4 GB, loose until 2026-12-23: read by the signature of every packaging and update)
+        game_data.carry_packs(partial, work / 'extracted/aoc', partial / 'Contents/Resources/game/extracted/aoc',
+                              expected(version)['display_version'], GAME['bundle_id'], work, logs=logs)
         (partial / BUILD_INFO).parent.mkdir(parents=True, exist_ok=True)
         (partial / BUILD_INFO).write_text(json.dumps(build_info(version, inputs, work), indent=2) + '\n')
         record_work_folder(partial, work)

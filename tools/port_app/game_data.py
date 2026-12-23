@@ -20,7 +20,13 @@ or, for an image extracted with its index (romfs.bin, index.json) in the work fo
     game_data.carry(app, work / 'extracted/<version>/romfs', <the image's place in the app>, version, bundle_id, work, pin)
 
 The game opens the image through the link at its usual place and checks its SHA-256 itself, as before. build_app.py is
-not imported (bundle.py says why); tests/test_port_game_data.py checks the two agree."""
+not imported (bundle.py says why); tests/test_port_game_data.py checks the two agree.
+
+Add-on content a port extracted into files, a folder for each pack, goes the same way: each in a bundle of its own,
+GameData-<version>-aoc<pack>.bundle (build_app.py's name for a pack's), and its place in the app a link to the folder in there:
+
+    game_data.carry_packs(app, work / 'extracted/aoc', <the packs' place in the app>, version, bundle_id, work)"""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,12 +38,14 @@ from .pipelines import run_logged, say
 
 FORMAT = 2   # of the stamp beside a bundle in the work folder (build_app.data_bundle's: size, mtime_ns, sha256)
 IMAGE = 'Contents/Resources/romfs.bin'   # the image in the bundle (build_app.adopt_game_data reads it there)
+FOLDER = 'Contents/Resources/addon'      # a pack's files in its bundle (folder_bundle)
 
 
-def info(bundle_id, version):
+def info(bundle_id, version, pack=None):
     """The bundle's Info.plist (build_app.data_bundle_info): a stamp is believed only for a bundle that has this one."""
     return plistlib.dumps(dict(
-        CFBundleIdentifier=f'{bundle_id}.data.{version}', CFBundleName='Game data', CFBundlePackageType='BNDL',
+        CFBundleIdentifier=f'{bundle_id}.data.{version}{f".aoc{pack}" if pack else ""}',
+        CFBundleName=f'Add-on content {pack}' if pack else 'Game data', CFBundlePackageType='BNDL',
         CFBundleShortVersionString=version, CFBundleVersion='1'))
 
 
@@ -71,6 +79,14 @@ def stamp_of(image, sha256):
     return {'format': FORMAT, 'size': s.st_size, 'mtime_ns': s.st_mtime_ns, 'sha256': sha256}
 
 
+def files_stamp(folder):
+    """What a pack's bundle was made from: the name, size and modification time of every file of the folder (stamp_of)."""
+    folder = Path(folder)
+    files = [(p.relative_to(folder).as_posix(), p.stat().st_size, p.stat().st_mtime_ns)
+             for p in sorted(folder.rglob('*')) if p.is_file()]
+    return {'format': FORMAT, 'files': hashlib.sha256(json.dumps(files).encode()).hexdigest()}
+
+
 def why_again(helper, have, want):
     """The reason a GameData bundle is made again, as the packaging says it."""
     if not helper.exists():
@@ -79,9 +95,9 @@ def why_again(helper, have, want):
         return 'the bundle there is of another app or version, or its record cannot be read'
     if have.get('format') != want['format']:
         return 'its record is of another format'
-    if have.get('sha256') != want['sha256']:
+    if have.get('sha256') != want.get('sha256'):
         return 'the game data is another version (its SHA-256 differs)'
-    return 'the image was written again since it was signed (another size or modification time)'
+    return f'the {"image was" if "sha256" in want else "files were"} written again since it was signed (another size or modification time)'
 
 
 def data_bundle(image, sha256, folder, version, bundle_id, logs):
@@ -90,9 +106,20 @@ def data_bundle(image, sha256, folder, version, bundle_id, logs):
     again (the image hashed once, a minute or two for 12 GB), the reason said."""
     if not isinstance(sha256, str) or len(sha256) != 64:
         raise ValueError(f'game data: no verified SHA-256 for {image}')
-    helper = Path(folder) / f'GameData-{version}.bundle'
+    return kept_or_signed(Path(folder) / f'GameData-{version}.bundle', image, stamp_of(image, sha256), info(bundle_id, version),
+                          logs, 'the image')
+
+
+def folder_bundle(source, pack, folder, version, bundle_id, logs):
+    """The same for the files of an add-on pack the packaging has verified and extracted into the folder `source`: signed, at
+    <folder>/GameData-<version>-aoc<pack>.bundle, kept while every file is the same."""
+    return kept_or_signed(Path(folder) / f'GameData-{version}-aoc{pack}.bundle', source, files_stamp(source),
+                          info(bundle_id, version, pack), logs, f'add-on {pack}')
+
+
+def kept_or_signed(helper, source, want, plist, logs, what):
+    """The bundle at helper: kept when its Info.plist is plist and the stamp beside it is want, else made of source, signed."""
     stamp = helper.with_name(helper.name + '.json')
-    want, plist = stamp_of(image, sha256), info(bundle_id, version)
     try:
         signed = (helper / 'Contents/_CodeSignature/CodeResources').is_file() and \
             (helper / 'Contents/Info.plist').read_bytes() == plist
@@ -100,27 +127,30 @@ def data_bundle(image, sha256, folder, version, bundle_id, logs):
     except (OSError, ValueError):
         have = None
     if have == want:
-        say('   game data: the signed bundle of the last packaging is kept (the same image)')
+        say(f'   game data: the signed bundle of the last packaging is kept ({"the same image" if "sha256" in want else what})')
         return helper
-    say(f'   game data: signed once in a bundle of its own (a minute or two; later packagings keep it): '
+    say(f'   game data: {what} signed once in a bundle of its own (a minute or two; later packagings keep it): '
         f'{why_again(helper, have, want)}')
     stamp.unlink(missing_ok=True)
-    seal(helper, image, plist, logs)
+    seal(helper, source, plist, logs)
     tmp = stamp.with_name(f'{stamp.name}.{os.getpid()}.tmp')
     tmp.write_text(json.dumps(want) + '\n')
     tmp.replace(stamp)
     return helper
 
 
-def seal(helper, image, plist, logs):
-    """A GameData bundle at helper holding a clone of the image, signed and checked once here, where the image is hashed
-    anyway (build_app.data_bundle); an app carrying it checks only its own seal."""
+def seal(helper, source, plist, logs):
+    """A GameData bundle at helper holding a clone of the image, or of a pack's folder, signed and checked once here, where it
+    is hashed anyway (build_app.data_bundle); an app carrying it checks only its own seal."""
     helper, logs = Path(helper), Path(logs)
     helper.parent.mkdir(parents=True, exist_ok=True)
     for old in helper.parent.glob(helper.name + '.partial-*'):   # a stopped packaging's
         shutil.rmtree(old)
     tmp = helper.with_name(f'{helper.name}.partial-{os.getpid()}')
-    bundle.clone_file(image, tmp / IMAGE)
+    if Path(source).is_dir():
+        bundle.clone_tree(source, tmp / FOLDER)
+    else:
+        bundle.clone_file(source, tmp / IMAGE)
     (tmp / 'Contents/Info.plist').write_bytes(plist)
     run_logged(['codesign', '--force', '--sign', '-', tmp], logs / 'sign-data.log')   # nested: not the app
     run_logged(['codesign', '--verify', '--strict', tmp], logs / 'verify-data.log')
@@ -132,8 +162,8 @@ def seal(helper, image, plist, logs):
 
 def place(helper, app, link):
     """The GameData bundle in the app being assembled (Contents/Helpers, a clone) and the link the game opens the image by,
-    at its usual place in the app (relative: the app moves; build_app's extracted/<version>/romfs/romfs.bin). The app is
-    then signed without --deep, so the bundle keeps its own signature."""
+    at its usual place in the app (relative: the app moves; build_app's extracted/<version>/romfs/romfs.bin), or the pack's
+    folder. The app is then signed without --deep, so the bundle keeps its own signature."""
     target = Path(app) / 'Contents/Helpers' / Path(helper).name
     if target.exists():
         shutil.rmtree(target)
@@ -142,7 +172,9 @@ def place(helper, app, link):
     link.parent.mkdir(parents=True, exist_ok=True)
     if link.is_symlink() or link.is_file():
         link.unlink()
-    link.symlink_to(os.path.relpath(target / IMAGE, link.parent))
+    elif link.is_dir():
+        shutil.rmtree(link)
+    link.symlink_to(os.path.relpath(target / (FOLDER if (target / FOLDER).is_dir() else IMAGE), link.parent))
     return target
 
 
@@ -157,3 +189,20 @@ def carry(app, romfs, link, version, bundle_id, work, pin=None, logs=None):
                          Path(logs) if logs else work / 'logs')
     place(helper, app, link)
     return helper
+
+
+def carry_packs(app, source, carried, version, bundle_id, work, logs=None):
+    """The add-on packs of the app being assembled, which has a folder for each at carried (a clone of source, the work
+    folder's), carried as carry does the image: each one's bundle made or kept in <work>/build/data-bundles (folder_bundle)
+    and put into the app, and its folder there a link into it. The bundle of a pack the app has no folder for goes, as its
+    files went: it would hold as much on."""
+    work, kept = Path(work), set()
+    bundles = work / 'build/data-bundles'
+    for folder in sorted(Path(carried).glob('[0-9]*')):   # not what Finder left beside them
+        helper = folder_bundle(Path(source) / folder.name, folder.name, bundles, version, bundle_id, Path(logs) if logs else work / 'logs')
+        place(helper, app, folder)
+        kept.add(helper.name)
+    for stale in bundles.glob('GameData-*-aoc*.bundle'):
+        if stale.name not in kept:
+            shutil.rmtree(stale)
+            stale.with_name(stale.name + '.json').unlink(missing_ok=True)
