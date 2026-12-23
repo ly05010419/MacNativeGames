@@ -105,7 +105,9 @@ static ssize_t slow_read(int fd, void *to, size_t n) { ssize_t r = read(fd, to, 
 #: how the other thread (or main) ends the game in the middle of the first one's report
 MODES = ('crash', 'many', 'abort', 'named-abort', 'fail', 'close', 'exit', 'return', 'term', 'nested', 'stuck')
 SLOW_MODES = ('crash', 'return', 'term', 'only')
-TURN_MS = 1500   # the limit of every wait, 10 s in the games
+#: the longest wait in the run whose first report never ends. Every other run has the games' own 10 s: with 1.5 s in all of
+#: them a first report slower than that, on a busy Mac, failed this file (2026-12-23)
+TURN_MS = 1500
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'the crash log is for macOS')
@@ -115,17 +117,18 @@ class CrashTurns(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.tmp = Path(tmp.name)
-        def build(name, text, lines):
+        def build(name, text, lines, *defines):
             source = cls.tmp / f'{name}.c'
             source.write_text(text)
-            subprocess.run(['xcrun', 'clang', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', f'-DCRASH_TURN_MS={TURN_MS}', f'-DLINES={lines}',
+            subprocess.run(['xcrun', 'clang', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', f'-DLINES={lines}', *defines,
                             f'-I{ROOT / "shared/runtime"}', str(source), '-o', str(cls.tmp / name)], check=True)
         build('Crasher', PROGRAM, 2000)
+        build('Stuck', PROGRAM, 2000, f'-DCRASH_TURN_MS={TURN_MS}')
         build('Slow', SLOW + PROGRAM, 200)   # the program does not wait for the reader before it crashes
         jobs = [(mode, log) for mode in MODES for log in (False, True)]
         with ThreadPoolExecutor(6) as pool:
             slow = [pool.submit(cls.run_one, mode, False, 'Slow') for mode in SLOW_MODES]
-            cls.runs = dict(zip(jobs, pool.map(lambda job: cls.run_one(*job), jobs)))
+            cls.runs = dict(zip(jobs, pool.map(lambda job: cls.run_one(*job, 'Stuck' if job[0] == 'stuck' else 'Crasher'), jobs)))
             cls.slow = dict(zip(SLOW_MODES, (run.result() for run in slow)))
 
     @classmethod
