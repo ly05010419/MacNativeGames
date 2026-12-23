@@ -98,7 +98,7 @@ static _Atomic uint64_t g_taa_last;     // game frame of the last edge smoothing
 #include "nvn_dirty.h"
 #include "nvn_depth_clear.h"
 #include "nvn_fbread.h"
-#if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK: the colour snapshot (csnap) */
 #include "nvn_fbdep.h"   // csnap_draw: a draw that samples its colour target off its own pixel
 #endif
 #include "nvn_refl.h"
@@ -7504,7 +7504,7 @@ static void watch_tex_flush(void) {
     }
     g_wt_nreq = 0;
 }
-#if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK, every version (this file is shared by its versions, so no version macro) */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK, every version and the NS2 Edition (this file is shared by its versions, so no version macro) */
 /* Colour sampled off the fragment's own pixel by a draw that writes it (2026-11-19). Rauru's ghost in Ukouh Shrine fades
    in and out with 20 blended draws that sample the HDR scene target they draw into, at the screen position plus an offset
    from a normal map (refraction). On Apple's GPUs the attachment sampled in the pass that writes it reads blocks of
@@ -7529,7 +7529,7 @@ static void rp_end_from(const char *rp_file, int rp_line) { if (g_enc) {
 #endif
     if (totk_tl_on()) totk_tl(TL_PASS_END, g_stat_pass, g_stat_draw - g_pass_draw0);
     sd_finish(); enc_r_end(g_enc); g_mtk_pass_mesh = g_mtk_pass_plain = 0; g_oot_bar_pass = g_oot_bar_writes = g_oot_bar_order = 0; zskip_commit_clears(); g_enc = nil; g_rt_merged = 0; g_lay.active = 0;
-#if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK: the colour snapshot (csnap) */
     csnap_clear();   // nothing between two passes reads the copy
 #endif
     dsnap_clear();   // nothing between two passes reads the depth copy
@@ -8348,7 +8348,7 @@ static uint64_t g_pmemo_hit, g_pmemo_none, g_pmemo_uread, g_pmemo_udiff, g_pmemo
     NvBorderKeyCache *border_cache;   // registry lock
     NvFunctionCache *fragment_cache, *vertex_cache;   // g_bpatch_lock / g_vpatch_lock
     uint8_t vertex_components[32];   // atomic: 0 unknown, otherwise 1 + highest lane read by the original MSL
-#if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK: the colour snapshot (csnap) */
     uint64_t csnap_known[2], csnap_dep[2]; uint8_t csnap_logged;   // per fragment texture register: nvn_fbdep_dependent was asked / said yes (csnap_dep_reg); the first-use line is out
 #endif
 } @end   // TOTK: MSL source, user varyings (locn -> type), patched vertex functions   // bflib：可读 tile 版本 <键>_bf（合并 B 第 2 步） | bflib: readable-tile version <key>_bf (merge B step 2)
@@ -10157,7 +10157,7 @@ static inline __attribute__((always_inline)) int dsnap_hit(int tid) {   // calle
 }
 static inline __attribute__((always_inline)) void *tex_fast(int tid) {
     if (dsnap_hit(tid)) return g_dsnap_tex;
-#if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK: the colour snapshot (csnap) */
     if (g_csnap_tid && tid == g_csnap_tid) return g_csnap_tex;
 #endif
     void *p=tex_view_valid(tid)?g_treg[tid].view:tex_by_id_p(tid);
@@ -10166,7 +10166,7 @@ static inline __attribute__((always_inline)) void *tex_fast(int tid) {
 }
 static inline __attribute__((always_inline)) uint64_t tex_fast_rid(int tid, void **out) {
     if (dsnap_hit(tid)) { if (out) *out = g_dsnap_tex; return g_dsnap_rid; }
-#if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK: the colour snapshot (csnap) */
     if (g_csnap_tid && tid == g_csnap_tid) { if (out) *out = g_csnap_tex; return g_csnap_rid; }
 #endif
     if(!hdr_shadow_enabled()) {
@@ -17170,7 +17170,7 @@ static int dsnap_prepare(const tex_t *d) {
     PD("M %llu 绘制一边写深度一边采样本通道的深度附件：改读拷贝（ser=%llu）", g_stat_pass, (unsigned long long)d->serial);
     return 1;
 }
-#if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK: the colour snapshot (csnap) */
 static int csnap_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("TOTK_COLOR_SNAP"); on = !(e && !strcmp(e, "0")); if (!on) MLOG("TOTK_COLOR_SNAP=0: a draw that samples its own colour target off its pixel reads the target itself"); } return on; }
 /* Does fs read the texture of binding b only at positions that depend on another texture read (nvn_fbdep.h)? Asked once per shader and register. */
 static int csnap_dep_reg(NvShader *fs, const nvn_rbind *b) {
@@ -17801,7 +17801,7 @@ static void defer_fallback(void) {
     if (g_defer_replaying || !defer_has_active()) return;
     g_defer_fallbacks++; MLOG("【红】推迟合并通道：提交结束仍有未回放组，按各组 P 原目标兜底");
     if (g_enc) { enc_r_end(g_enc); g_enc = nil; }
-#if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK: the colour snapshot (csnap) */
     csnap_clear();
 #endif
     dsnap_clear();
@@ -18649,7 +18649,7 @@ static int mtk_split_on(void);
 static void mtk_pass_plain_draw(void) { if (mtk_split_on() == 2) { if (g_enc && g_mtk_pass_mesh) rp_end(); g_mtk_pass_plain = 1; } }
 static void clear_quad(const p_clear_color *c) {
     mtk_pass_plain_draw();
-#if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK: the colour snapshot (csnap) */
     csnap_clear();   // the clear changes the target: a later reader copies again
 #endif
     gpu_path_on("TOTK_GPU_MIDCLEAR", "mid-pass / partial-mask / scissored color clear"); NVN_RT_DUP_CLEAR_TO_FIRST(c)
@@ -21185,7 +21185,7 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
             MLOG("[dsnap] avoided %llu full-depth copies for stencil-test-only draws", g_dsnap_ro_skips);
         dsnap_clear();
     }
-#if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK: the colour snapshot (csnap) */
     csnap_draw(pr, att_rs, &att_n);   // a read of its own colour target off the fragment's pixel reads a copy
     int cs_tid = g_csnap_tid; uint64_t cs_ser = g_csnap_ser;   // the copy this draw reads (0: none)
 #endif
@@ -21197,7 +21197,7 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
     if (!(g_fz.active && g_fz.phase == 2) && att_unstored_read(att_rs, att_n)) {
         static int once; if (!once++) MLOG("[totk] a draw samples an attachment its pass drew: the pass is stored first (first: pass %llu)", g_stat_pass);
         PD("M %llu 绘制采样本通道画过的附件，先写回再画", g_stat_pass); rp_flush(); }
-#if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK: the colour snapshot (csnap) */
     if (cs_tid && !g_csnap_tid) csnap_again(cs_tid, cs_ser);   // that store dropped the copy this draw reads
 #endif
     static id<MTLFunction> fz_fn;   // 合并通道后一个通道本次绘制的特化片元函数（nil = 用原版本） | Specialized fragment function for this draw of the later pass in a merged render pass (nil = use the original version)
@@ -21489,7 +21489,7 @@ frz_plain:;
     if (taa_jittered() && nv > 6 && vo == 0 && vs == 1 && ux == 1 && uy == 1 && !vis_proxy && !fb_fn && !att_n && !(!att_store_on() && draw_att_reads(pr, att_rs)))
 #endif
         taa_jitter(&jx, &jy);
-#if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK: the colour snapshot (csnap) */
     if (g_csnap_tid) jx = jy = 0;   // this draw reads the colour snapshot: it samples its target, so it is not jittered (as before the snapshot)
 #endif
     MTLScissorRect sc = {0, 0, tw, th};
