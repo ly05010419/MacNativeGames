@@ -153,24 +153,7 @@ struct CodeUpdateProgress: View {
             .padding(.horizontal, 12).padding(.vertical, 7)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15))
             .frame(maxWidth: 460, alignment: .trailing)
+            .accessibilityElement(children: .contain)   // or its name would take the place of the close button's
             .accessibilityIdentifier("code-update")
-    }
-}
-
-/// A code update dropped anywhere on the window. Any other file is not for this: the Build page's areas take the game's.
-struct CodeFileDrop: DropDelegate {
-    let take: (URL) -> Void
-
-    private var file: URL? {
-        (NSPasteboard(name: .drag).readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?
-            .last(where: CodeNews.isPackage)
-    }
-
-    func validateDrop(info: DropInfo) -> Bool { file != nil }
-
-    func performDrop(info: DropInfo) -> Bool {
-        guard let file else { return false }
-        take(file)
-        return true
     }
 }

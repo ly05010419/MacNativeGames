@@ -152,51 +152,6 @@ struct FilesStep: View {
     }
 }
 
-/// A dashed area that takes dropped files, with a button that opens a panel for the same.
-struct DropZone: View {
-    let hint: String
-    let button: String
-    let directories: Bool
-    let busy: Bool
-    let take: ([URL]) -> Void
-    @State private var over = false
-
-    var body: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "square.and.arrow.down.on.square").font(.system(size: 26)).foregroundStyle(.secondary)
-            Text(hint).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button(button, action: choose).disabled(busy)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(16)
-        .background(RoundedRectangle(cornerRadius: 10).fill(over ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(over ? Color.accentColor : Color.secondary.opacity(0.4),
-                                                                  style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])))
-        .onDrop(of: [.fileURL], isTargeted: $over) { providers in
-            guard !busy else { return false }
-            for p in providers {
-                _ = p.loadObject(ofClass: URL.self) { url, _ in
-                    if let url { DispatchQueue.main.async { take([url]) } }
-                }
-            }
-            return true
-        }
-    }
-
-    private func choose() {
-        if let urls = Self.pick(directories: directories) { take(urls) }
-    }
-
-    /// The open panel of the drop area and of the Choose Again button: nil when cancelled.
-    static func pick(directories: Bool) -> [URL]? {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = directories
-        panel.canChooseDirectories = directories
-        panel.canChooseFiles = true
-        return panel.runModal() == .OK ? panel.urls : nil
-    }
-}
-
 struct GameStep: View {
     @EnvironmentObject var model: Model
     private var busy: Bool { model.phase == .building || model.phase == .cancelling }
