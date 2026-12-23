@@ -246,6 +246,12 @@ static void dispatch(IpcSession *s, uint32_t *m) {
 }
 
 /* ---------- sm: service manager ---------- */
+/* Names a console refuses every game. The socket library of the newer SDKs (nn::socket::detail::Initialize) asks for the
+   system's bsd:s, then bsd:a, and takes bsd:u when it is told no; no game's access list (main.npdm) has the first two (12
+   games read on 2026-12-23: each has bsd:u alone). The game ended at the first name instead: website crash report 1363,
+   Animal Crossing 3.0.3 as it turned its network on. A port that registers one of the two answers it itself. */
+#define SM_NOT_ALLOWED (21u | 8u << 9)
+static int sm_refuses(const char *name) { return !strcmp(name, "bsd:s") || !strcmp(name, "bsd:a"); }
 static void sm(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
     switch (rq->cmd) {
     case 0: return;                                          /* RegisterClient / Initialize */
@@ -255,6 +261,7 @@ static void sm(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
         const Service *found = NULL;
         for (unsigned i = 0; i < nservices; i++) if (!strcmp(services[i].name, name)) found = &services[i];
         pthread_mutex_unlock(&registry);
+        if (!found && sm_refuses(name)) { fprintf(stderr, "[ipc] sm: \"%s\" is not for games, refused\n", name); rs->result = SM_NOT_ALLOWED; return; }
         if (!found) { fprintf(stderr, "[totk-ipc] sm: service \"%s\" not implemented\n", name); runtime_trace_guest(trace_fp, trace_lr); runtime_fail("IPC service not implemented"); }
         rs->move[rs->nmove++] = runtime_ipc_new_session(found->name, found->handler, found->open ? found->open() : NULL, found->close);
         fprintf(stderr, "[totk-ipc] opened service %s\n", found->name);
