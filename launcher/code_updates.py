@@ -284,7 +284,8 @@ def fetch(support, conf, carried, unpack, answers, say):
     why = refused(support, conf, said['commit'])
     if why:
         raise CodeError(why)
-    addresses = [address for address, other in answers if other['commit'] == said['commit']]
+    have = [address for address, other in answers if other['commit'] == said['commit']]
+    addresses = [*have, *(a for a in conf['addresses'] if a not in have)]   # one that was not asked has the package as well
     with _alone(support, say) as root:
         done = _adopt(root, said['carried'][conf['carried']]['tree'], conf)
         if done:
@@ -303,18 +304,19 @@ def fetch(support, conf, carried, unpack, answers, say):
 
 
 def _downloaded(root, addresses, package, part, say):
-    """The part as a file of its own, from the first address that gives it whole."""
+    """The part as a file of its own, from the first address that gives it whole. When none does, the first one's reason counts."""
     file = root / f'.code-{part["sha256"][:12]}.part'
     for old in root.glob('.code-*.part'):   # another package's: nobody will finish it
         if old != file:
             old.unlink(missing_ok=True)
-    for i, address in enumerate(addresses):
+    problems = []
+    for address in addresses:
         try:
             download(address + package, part, file, say)
             return file
-        except CodeError:
-            if i == len(addresses) - 1:
-                raise
+        except CodeError as error:
+            problems.append(error)
+    raise problems[0]
 
 
 def download(url, part, target, say):

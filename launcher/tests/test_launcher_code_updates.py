@@ -611,6 +611,22 @@ class Addresses(LauncherCase):
         self.assertEqual(folder.name, said['carried'][self.digest]['tree'])
         self.assertEqual(self.server.hits, {PACKAGE: 1, '/other/MNG-Code-2.mngcode': 1})
 
+    def test_a_download_that_fails_goes_on_at_one_that_was_not_asked(self):
+        """GitHub's few KB come, its many MB do not: the second address, which nobody had to ask, has the package too."""
+        self.conf(self.server.url + '/code/', self.server.url + '/other/')
+        self.publish(2, self.two)
+        self.server.files['/other/MNG-Code-2.mngcode'] = self.server.files.pop(PACKAGE)
+        self.assertEqual(self.build()[0]['ran'], COMMITS[2])
+        self.assertEqual(self.server.hits, {'/code/code.zip': 1, PACKAGE: 1, '/other/MNG-Code-2.mngcode': 1})
+
+    def test_when_every_address_fails_the_first_ones_reason_is_told(self):
+        self.conf(self.server.url + '/code/', 'http://127.0.0.1:9/other/')
+        self.publish(2, self.two)
+        del self.server.files[PACKAGE]
+        ran, _, out = self.build()
+        self.assertEqual(ran['ran'], COMMITS[1])
+        self.assertIn('The download of the newest code stopped (curl: (22) The requested URL returned error: 404)', out)
+
 
 class Trust(LauncherCase):
     def requirement(self, team, said=ANYONE):
