@@ -25,9 +25,9 @@ On macOS 15, use the community fork by [1918662410-ship-it](https://github.com/1
 | `01007EF00011E800` | Breath of the Wild update **1.6.0 or 1.9.0**, NSP or NSZ | `--update` |
 | `01007EF00011F001`, `01007EF00011F002` | Breath of the Wild DLC packs, NSP (each optional) | `--dlc`, once per pack |
 
-- For Tears of the Kingdom, **1.4.3** is recommended: it is the most tested and the only version tested on iPhone and iPad. No intermediate update is needed. Without `--update` you get 1.0.0.
+- For Tears of the Kingdom, **1.4.3** is recommended: it is the most tested and the only version tested on iPhone and iPad. No intermediate update is needed. Without an update you get 1.0.0.
 - The base game must be uncompressed. Decompress an NSZ or XCZ base first (`nsz -D`).
-- A card image that also holds its own update is fine; the version still comes from `--update`.
+- A game file that also holds its 1.2.1 or 1.4.3 update (a card image of both, "1G+1U") is built as that version without `--update`. Holding any other update it is built as 1.0.0, and the build says so. An update given with `--update` goes first.
 
 **Your keys file**, the one that goes with the game files. A keys file older than the update cannot open it.
 

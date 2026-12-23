@@ -262,7 +262,7 @@ class ScriptCases(UpdateCases):
         raise NotImplementedError
 
     def tool(self, name, words):
-        """What the tool with this log leaves in the work folder."""
+        """What the tool with this log leaves in the work folder; returns what it prints, when the script reads that."""
         raise NotImplementedError
 
     def ran_from(self):
@@ -289,7 +289,7 @@ class ScriptCases(UpdateCases):
         if Path(words[0]).name == 'codesign':
             subprocess.run(words, check=True, capture_output=True)
         else:
-            self.tool(name, words)
+            self.write(Path(log), (self.tool(name, words) or '').encode())
 
     def run_program(self, cmd, *args, **options):
         """The script's subprocess.run: codesign, ps and cp run, a new Python environment is a folder with a program."""

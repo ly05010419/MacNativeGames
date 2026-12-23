@@ -808,14 +808,14 @@ def prepare_update_container(tree, game, keys, logs):
     return output
 
 
-def identify_update(tree, game, keys, logs):
-    """Choose the runtime by verified module bytes, never by the package filename."""
-    source = prepare_update_container(tree, game, keys, logs)
+def update_version(tree, source, keys, logs):
+    """The version of the update in source (its package, or a file that holds the base game too), by verified module bytes,
+    never by the file name; None for one this does not build. Its ExeFS is kept: step_code reuses it."""
     for version in UPDATES:
         exefs = tree / f'extracted/{version}/exefs'
         if source_matches(exefs.parent / 'extraction-manifest.json', source) and exefs_matches(
                 exefs, VERSIONS[version]['exefs_sha256'], VERSIONS[version]['title_id']):
-            return version, source
+            return version
     staging = tree / 'extracted/update-detection'
     if staging.exists(): shutil.rmtree(staging)
     run([tree / '.venv/bin/python', 'scripts/extract_exefs.py', source, '--keys', keys,
@@ -823,7 +823,8 @@ def identify_update(tree, game, keys, logs):
     version = next((version for version in UPDATES
                     if exefs_matches(staging / 'exefs', VERSIONS[version]['exefs_sha256'], VERSIONS[version]['title_id'])), None)
     if version is None:
-        raise BuildError('unsupported update module hashes; expected 1.2.1 or 1.4.3 (the file name is not used to choose a version)')
+        shutil.rmtree(staging)
+        return None
     target = tree / f'extracted/{version}'
     target.mkdir(parents=True, exist_ok=True)
     if (target / 'exefs').exists(): shutil.rmtree(target / 'exefs')
@@ -831,7 +832,33 @@ def identify_update(tree, game, keys, logs):
     (staging / 'extraction-manifest.json').replace(target / 'extraction-manifest.json')
     staging.rmdir()
     say(f'update identified by verified ExeFS hashes: {VERSIONS[version]["display_version"]}')
+    return version
+
+
+def identify_update(tree, game, keys, logs):
+    """Choose the runtime by the update given with --update (or the game file that holds it: update_in_game)."""
+    source = prepare_update_container(tree, game, keys, logs)
+    version = update_version(tree, source, keys, logs)
+    if version is None:
+        raise BuildError('unsupported update module hashes; expected 1.2.1 or 1.4.3 (the file name is not used to choose a version)')
     return version, source
+
+
+def update_in_game(tree, game, keys, logs):
+    """The game file itself when it holds an update this builds beside the base game (a card image of both, "1G+1U"): the
+    build goes on as with that file given as --update too, each reader taking its own Program from it. None when it holds
+    no update, or one of another version, which is said: the base game in it is whole and is built (#2629: until 2026-12-23
+    either was built as 1.0.0 without a word). identify_game has read the file: its report tells whether there is one."""
+    report = last_json(logs / 'identify-game.log') or {}
+    if not any(nca['content_type'] == 0 and nca['bktr'] for nca in report.get('ncas', [])):
+        return None
+    version = update_version(tree, game, keys, logs)
+    if version is None:
+        say('the game file also holds an update, but not one this builds (1.2.1 or 1.4.3): building 1.0.0. For 1.4.3, give '
+            'its update package too (--update)')
+        return None
+    say(f'the game file also holds the {VERSIONS[version]["display_version"]} update: building {VERSIONS[version]["display_version"]}')
+    return game
 
 
 def identify_botw_update(tree, update, keys, logs):
@@ -4168,6 +4195,8 @@ def main(argv):
         say('Open it from Finder. The first start verifies the game data and any installed add-on content and keeps a record; '
             'saves, the shader cache and the log go to ~/Library/Application Support/MacNativeGames/BotW and ~/Library/Logs/MacNativeGames/botw.log.')
         return
+    if not update:   # before the disk space is checked: an update needs more
+        update = update_in_game(tree, game, keys, logs)
     work_volume=existing_volume_path(work.parent if work.parent.exists() else game.parent)
     output_volume=existing_volume_path(out.parent if out.parent.exists() else game.parent)
     free=shutil.disk_usage(work_volume).free/2**30

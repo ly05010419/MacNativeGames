@@ -43,7 +43,9 @@ class Plan:
     app_name: str | None = None
     base: str | None = None
     update: str | None = None
-    update_version: int | None = None   # the chosen update's title version, to tell an installed app of the same version
+    # the title version of the update the app is built with (update, or the one the base game's file holds too), to tell an
+    # installed app of the same version
+    update_version: int | None = None
     dlc: list = field(default_factory=list)
     keys: str | None = None
     firmware: str | None = None
@@ -350,6 +352,38 @@ def _supported(game):
             if str(v.get('version', '')).isdigit() and repo.game_of_title(str(v.get('title_id', '0' * 16))) == game}
 
 
+def _shown(game, version):
+    """The display version (1.4.3) of a title version (720896) the builds of game know, else None."""
+    for shown, number in _DISPLAY_VERSIONS.get(game, {}).items():
+        if number == version:
+            return shown
+    for v in repo.build_app().VERSIONS.values():
+        if str(v.get('version')) == str(version) and repo.game_of_title(str(v.get('title_id', '0' * 16))) == game:
+            return v['display_version']
+    return None
+
+
+def _update_in_base(p, base):
+    """The base game's file also holds an update (a card image of both, "1G+1U") and none is dropped beside it: which
+    version that makes, said before the build (#2629: it was 1.0.0, without a word). build_app.py update_in_game and
+    games/wonder/scripts/build_wonder.py take it from the file (Tears of the Kingdom, Wonder), as build_app.py
+    identify_botw_card does for a Breath of the Wild card; one of another version is left out, and the base game is built."""
+    card = GAME_SUFFIXES.get(Path(p.base).suffix.lower()) == 'xci'
+    if p.update or not base.holds_update or p.game not in ('totk', 'botw', 'wonder', 'kirby') or (p.game == 'botw' and not card):
+        return
+    known = _supported(p.game) - {0}
+    if base.holds_update in known:
+        p.update_version, shown = base.holds_update, _shown(p.game, base.holds_update)
+        p.notes.append(t(f'this file also holds the {shown} update: the app will be {shown}',
+                         f'这个文件里也有 {shown} 更新：会打包成 {shown}'))
+    elif p.game != 'botw':   # its build stops at another version, which it says
+        newest = _shown(p.game, max(known)) if known else None
+        p.notes.append(t('the update in this file is not a version this repository builds: the app will be 1.0.0'
+                         + (f' (for {newest}, drop its update NSP too)' if newest else ''),
+                         '这个文件里的更新是本项目不支持的版本：会打包成 1.0.0'
+                         + (f'（想要 {newest}，请再放入它的更新 NSP）' if newest else '')))
+
+
 def needs_metal(game='oot'):
     """Ocarina of Time, Fortune's Weave or a game of METAL_GAMES on a Mac without Xcode's Metal compiler: said before its
     build starts."""
@@ -571,6 +605,7 @@ def _plan(items, work=None, open_fonts=False):
             p.notes.append(t('not a version this repository builds, left out: ', '本项目不支持的版本，不用：') + ', '.join(skipped))
         if len(usable) > 1:
             p.notes.append(t(f'{len(usable)} updates: the newest one is used', f'{len(usable)} 个更新：用最新的一个'))
+    _update_in_base(p, base)
     p.dlc = [i.path for i in by_role('dlc', p.game)]
     # Animal Crossing on a combined card (its update and add-ons on the card too): games/acnh/build.py splits it
     # (tools/split_card.py), its update given as the card itself unless one is dropped separately

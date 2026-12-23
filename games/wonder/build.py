@@ -6,8 +6,9 @@ scripts/build_wonder.py run, the app where the launcher asked for it.
                                  [--firmware <NCA folder> | --shared-fonts <fonts folder>] [--work <folder>] [-o <app>]
 
 <game> is the 1.0.0 base game (010015100B514000, NSP or XCI); with --update, its 1.2.1 update NSP
-(010015100B514800), the app runs 1.2.1 (scripts/build_wonder.py: the code from the update, the RomFS of both merged).
-Another update stops the build at its hash check.
+(010015100B514800), or a <game> that holds that update too (a card image of both), the app runs 1.2.1
+(scripts/build_wonder.py: the code from the update, the RomFS of both merged). Another update given with --update stops the
+build at its hash check; one inside <game> is said and left out, and the app runs 1.0.0.
 
 build_wonder.py does the work in its own five steps, each skipped when its verified output is there: it copies this
 folder into the work folder (<work>/wonder) and writes only there, signs the app with its bundle ID as the designated
@@ -54,7 +55,8 @@ def command(game, keys, work, app, update=None, firmware=None, shared_fonts=None
 def build(argv=None):
     p = adapter.parser(__doc__)
     adapter.add_inputs(p, game_help='the 1.0.0 base game (NSP or XCI)', update_required=False,
-                       update_help='optional: the 1.2.1 update NSP (010015100B514800); the app then runs 1.2.1')
+                       update_help='optional: the 1.2.1 update NSP (010015100B514800), unless <game> holds it too; the app '
+                                   'then runs 1.2.1')
     p.add_argument('--dlc', type=Path, action='append', default=[], help='not accepted: the game takes no add-ons here')
     adapter.add_fonts(p)
     adapter.add_output(p, APP_NAME, 'wonder')

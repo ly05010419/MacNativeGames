@@ -93,7 +93,8 @@ def same_version(plan, update_plan):
     if plan['game'] == 'acnh':   # update_runtime.plan: 'v<update version>' of the app
         return plan.get('update') is not None and update_plan.get('version') == f'v{plan.get("update_version")}'
     app_version = repo.build_app().VERSIONS.get(update_plan.get('version') or '', {}).get('version')
-    dropped = plan.get('update_version') if plan.get('update') else 0
+    # the update dropped, or the one the base game's file holds too (classify._update_in_base): 0 for neither
+    dropped = plan.get('update_version') if plan.get('update') else plan.get('update_version') or 0
     return dropped is not None and app_version is not None and str(app_version) == str(dropped)
 
 

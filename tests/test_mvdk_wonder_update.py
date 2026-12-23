@@ -2,6 +2,7 @@
 again from its work folder, without the game files. The two one-command scripts (scripts/build_mvdk.py, build_wonder.py)
 are the same but for names, versions and modules, so one class stands in for the tools of both; no game file is used."""
 import hashlib
+import json
 from pathlib import Path
 import plistlib
 import sys
@@ -20,6 +21,7 @@ class SeadScript(ScriptCases):
     TREE = ''      # <work>/<TREE>: the copy of the game folder the script works in
     FOLDER = ''    # the version folder of the app the tests update
     CODE = ()      # its ExeFS files
+    held = None    # the version of the update the game file holds too (a card image of both)
 
     def exefs(self, folder, name):
         return f'{name} of {folder}'.encode()
@@ -57,6 +59,14 @@ class SeadScript(ScriptCases):
             for file in self.script.EXPECTED['exefs_sha256']:
                 self.write(out / file, self.exefs(folder, file))
             self.write(out.parent / 'extraction-manifest.json', b'{"source": "%s"}' % words[2].encode())
+        elif name == 'identify-game':
+            return json.dumps({'ncas': [{'content_type': 1, 'bktr': False}, {'content_type': 0, 'bktr': False}]
+                               + [{'content_type': 0, 'bktr': True}] * bool(self.held)}) + '\n'
+        elif name == 'identify-update':
+            self.assertIn('--update', words)
+            for file in self.script.EXPECTED['exefs_sha256']:
+                self.write(self.after(words, '--output') / file, self.exefs(self.held, file))
+            self.write(self.after(words, '--output').parent / 'extraction-manifest.json', b'{"source": "%s"}' % words[2].encode())
         elif name == 'prepare-modules':
             self.write(self.after(words, '--output') / 'main-inventory.json', b'{}')
         elif name.startswith('rewrite-'):
@@ -144,6 +154,48 @@ class Wonder(SeadScript, unittest.TestCase):
             info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
             self.assertEqual(info['CFBundleShortVersionString'], shown)
             self.assertTrue((app / f'Contents/Helpers/GameData-{folder}.bundle').is_dir())
+
+    def build_alone(self, *more):
+        """The app built of one game file: (the version it says, the tools that ran, what was said)."""
+        self.calls.clear()
+        code, text = self.run_build('--shared-fonts', self.fonts, '--work', self.work, '-o', self.out, *more)
+        self.assertEqual(code, 0, text)
+        info = plistlib.loads((self.out / 'Contents/Info.plist').read_bytes())
+        return info['CFBundleShortVersionString'], dict(self.calls), text
+
+    def test_the_update_on_a_card_is_the_version_built(self):
+        """Issue #2629: a card image of the base game and its 1.2.1 update was built as 1.0.0 without a word."""
+        self.held = 'wonder121'
+        shown, calls, text = self.build_alone()
+        self.assertEqual(shown, '1.2.1', text)
+        self.assertIn('also holds the 1.2.1 update: building 1.2.1', text)
+        self.assertEqual(calls['merge-romfs'][2:4], [str(self.game)] * 2)   # both titles are read from the one file
+        self.assertNotIn('extract-romfs', calls)
+        self.assertNotIn('extract-exefs', calls)   # the code it was told by is kept
+        self.assertFalse((self.tree / 'extracted/update-detection').exists())
+        self.assertNotIn('merge-romfs', self.build_alone()[1])   # the same card again: nothing is read twice
+        self.assertEqual(self.run_update(self.out)[0], 0)        # and its express update needs no game file
+        self.assertEqual(self.shown_version(), '1.2.1')
+
+    def shown_version(self):
+        return plistlib.loads((self.out / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+
+    def test_another_update_on_a_card_is_said_and_left_out(self):
+        self.held = 'another version'
+        shown, calls, text = self.build_alone()
+        self.assertEqual(shown, '1.0.0', text)
+        self.assertRegex(text, r'also holds an update, but not 1\.2\.1: building 1\.0\.0')
+        self.assertFalse((self.tree / 'extracted/update-detection').exists())
+
+    def test_the_base_game_alone_is_1_0_0_and_an_update_given_wins(self):
+        shown, calls, text = self.build_alone()
+        self.assertEqual(shown, '1.0.0', text)
+        self.assertNotIn('also holds', text)
+        self.held = 'another version'   # the card's own is not looked at when one is given
+        shown, calls, text = self.build_alone('--update', self.update)
+        self.assertEqual(shown, '1.2.1', text)
+        self.assertNotIn('identify-game', calls)
+        self.assertEqual(calls['merge-romfs'][2:4], [str(self.game), str(self.update)])
 
 
 if __name__ == '__main__':
