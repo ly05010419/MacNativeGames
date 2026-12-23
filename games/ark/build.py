@@ -16,7 +16,6 @@ packs are those of these very files.
 update_runtime.py updates the installed app without the game files (blocker, update): the same steps from the work folder
 the app records. A step whose verified result is not there stops before it clears anything (adapter.need_game).
 """
-import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json

@@ -370,6 +370,22 @@ class CheckInstalled(unittest.TestCase):
         self.assertEqual(self.registered, [out, out])   # the Finder learns of the one that is there now
         self.assertEqual(self.beside(), ['My Game.app', 'asked.txt'])   # nothing of the refused one is left
 
+    def test_stopped_while_macos_reads_it_the_app_is_what_it_was(self):
+        """The Launcher's Stop (SIGINT) in those minutes left the replaced app beside the new one until the next packaging."""
+        out, replaced = self.replace('exit 0')
+        with mock.patch.object(first_start, 'ask_launcher', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            build_app.check_installed(out, self.root, replaced)
+        self.assertEqual((out / 'Contents/version').read_text(), 'the installed one')
+        self.assertEqual(self.registered, [out, out])
+        self.assertEqual(self.beside(), ['My Game.app'])
+
+    def test_stopped_while_macos_reads_a_first_app_it_stays(self):
+        """There was none before it, and it is whole: nothing to put back, and minutes to an hour of packaging to lose."""
+        app = answering(self.root / 'My Game.app', 'exit 0')
+        with mock.patch.object(first_start, 'ask_launcher', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            build_app.check_installed(app, self.root, [])
+        self.assertEqual(self.beside(), ['My Game.app'])
+
     def test_what_an_earlier_packaging_left_goes_in_both_cases(self):
         for answer in ('exit 0', 'exit 1'):
             with self.subTest(answer=answer):

@@ -2261,6 +2261,20 @@ def restore_replaced(app, replaced):
     return failed
 
 
+def settle_replaced(app, logs, replaced, *, ready):
+    """The folders install_app left (remove=replaced.append): deleted when the new app is ready, and when it is not, the app
+    that was there before goes back first. Returns whether one went back."""
+    mine = app.with_name(f'{app.name}.replaced-{os.getpid()}')
+    back = not ready and mine in replaced and mine.is_dir()
+    if back:
+        remove_in_background(restore_replaced(app, mine))
+        register_app(app, logs)
+    for path in replaced:
+        if not back or path != mine:
+            remove_in_background(path)
+    return back
+
+
 def check_installed(app, logs, replaced, label='   '):
     """The end of every packaging and update that puts an app in place with install_app, which got remove=replaced.append:
     macOS is told about the app, and its launcher is asked once (tools/first_start.py). What the app replaced is deleted only when
@@ -2270,16 +2284,13 @@ def check_installed(app, logs, replaced, label='   '):
     say(f'   registered with macOS ({time.time() - t:.0f} s)')
     say(f'{label}macOS checks the app once (seconds when this app folder was checked before, a few minutes for a new one)')
     t = time.time()
-    problem = first_start.ask_launcher(app)
+    try:
+        problem = first_start.ask_launcher(app)
+    except BaseException:   # the player stopped it: the app is what it was before
+        settle_replaced(app, logs, replaced, ready=False)
+        raise
     say(f'   checked in {time.time() - t:.0f} s')
-    mine = app.with_name(f'{app.name}.replaced-{os.getpid()}')
-    back = problem and mine in replaced and mine.is_dir()
-    if back:
-        remove_in_background(restore_replaced(app, mine))
-        register_app(app, logs)
-    for path in replaced:
-        if not back or path != mine:
-            remove_in_background(path)
+    back = settle_replaced(app, logs, replaced, ready=not problem)
     if problem:
         raise BuildError(f'the new app does not start ({problem}); the previous app was put back' if back else
                          f'the app does not start: {problem}')

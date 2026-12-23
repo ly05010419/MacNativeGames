@@ -6,7 +6,6 @@ org.macnativegames.xc3 and updated from its work folder, a build installs only w
 carries (Unicorn, for equiv.py only, is in requirements-dev.txt), and its Controls page starts from its runtime's own
 GAME_XC3 key table."""
 import json
-import plistlib
 from pathlib import Path
 import re
 import shutil
