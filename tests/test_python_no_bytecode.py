@@ -61,13 +61,15 @@ class PythonNeverWritesIntoTheApp(unittest.TestCase):
         self.assertEqual(found, {})
 
 
-# argv: a script, run as a command with --help; then the Python it could have started, as a build starts dozens
+# argv: a script, run as a command with --help; then the Python it could have started, as a build starts dozens. Both with -S:
+# the Python MNG Launcher carries forbids itself bytecode in its sitecustomize (launcher/make_app.py), and under it nothing
+# would be seen here, whatever a command does
 AS_A_COMMAND = """
 import runpy, subprocess, sys
 sys.argv = [sys.argv[1], '--help']
 try: runpy.run_path(sys.argv[0], run_name='__main__')
 except SystemExit as end: assert not end.code, end.code
-subprocess.run([sys.executable, '-c', 'import wave'], check=True)
+subprocess.run([sys.executable, '-S', '-c', 'import wave'], check=True)
 """
 
 
@@ -76,7 +78,7 @@ class CommandsAPlayerTypes(unittest.TestCase):
         """The bytecode a run leaves behind; PYTHONPYCACHEPREFIX sends it to a new, empty folder instead of beside the code."""
         with tempfile.TemporaryDirectory() as folder:
             env = {k: v for k, v in os.environ.items() if k != 'PYTHONDONTWRITEBYTECODE'}
-            done = subprocess.run([sys.executable, '-c', AS_A_COMMAND, str(script)], cwd=REPO, capture_output=True, text=True,
+            done = subprocess.run([sys.executable, '-S', '-c', AS_A_COMMAND, str(script)], cwd=REPO, capture_output=True, text=True,
                                   env={**env, 'PYTHONPYCACHEPREFIX': folder})
             self.assertEqual(done.returncode, 0, done.stderr)
             return {path.name.split('.')[0] for path in Path(folder).rglob('*.pyc')}
