@@ -1,29 +1,17 @@
 {
-  "version": "1.3.0",
+  "version": "1.3.1",
   "items": [
     {
-      "zh": "新增游戏：方舟：生存进化、喷射战士 涂击队、超级马力欧派对 空前盛会",
-      "en": "New games: ARK: Survival Evolved, Splatoon Raiders and Super Mario Party Jamboree"
+      "zh": "以后修好的问题不用再等新版 Launcher：点游戏的“极速更新”，会先下载最新代码，再更新这个游戏",
+      "en": "Fixes no longer wait for a new Launcher: Express update on a game downloads the newest code first, then updates the game"
     },
     {
-      "zh": "加入玩家收集的着色器，减少游玩中的卡顿",
-      "en": "Shaders collected by players added: less stuttering while playing"
+      "zh": "手机扫码就能当手柄用（在游戏里按 ⌘⇧G）",
+      "en": "Scan a code with your phone to use it as a controller (press ⌘⇧G in the game)"
     },
     {
-      "zh": "游戏库列表滚动、选中和添加游戏后的位置更顺手",
-      "en": "The game library scrolls, selects and keeps its place after adding a game more smoothly"
-    },
-    {
-      "zh": "模组与分辨率补丁冲突时，会提示重新应用模组",
-      "en": "A clash between mods and the resolution overlay now tells you to apply the mods again"
-    },
-    {
-      "zh": "DualSense 手柄用蓝牙连接时也支持 HD 震动（塞尔达三款，需全屏）；王国之泪 1.4.3 可在设置里打开战斗震动",
-      "en": "HD rumble on a DualSense over Bluetooth too (the three Zelda games, in full screen); Tears of the Kingdom 1.4.3 can turn on rumble for fighting in its settings"
-    },
-    {
-      "zh": "修复窗口换到另一台显示器后帧率变低的问题（塞尔达三款、火焰纹章、方舟）",
-      "en": "Fixed the lower frame rate after moving the window to another display (the three Zelda games, Fire Emblem and ARK)"
+      "zh": "修复各种崩溃问题；游戏打不开时会说明原因，比如模组不匹配、内存不够",
+      "en": "Fixed various crashes; a game that cannot start now says why, such as mods that do not match or too little memory"
     }
   ]
 }
