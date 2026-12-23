@@ -133,7 +133,9 @@ class WorkPrune(unittest.TestCase):
     def test_package_app_prunes_after_installing(self):
         src = (ROOT / 'games/oot/build.py').read_text()
         body = src[src.index('def package_app('):src.index('def missing_compute(')]
-        self.assertLess(body.index('build_app.install_app(temporary,out)'), body.index('prune(tree,'))
+        installed, checked = body.index('build_app.install_app(temporary,out,'), body.index('build_app.check_installed(out,')
+        self.assertLess(installed, checked)
+        self.assertLess(checked, body.index('prune(tree,'))
 
 
 if __name__ == '__main__':

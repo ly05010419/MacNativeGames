@@ -55,12 +55,18 @@ static int wait_with_session_limit(pid_t child, const char *stamp, void *context
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    int check = launcher_check_asked(argc, argv, "Odyssey");
+    if (check < 0) return 2;
     struct launcher_bundle b;
     if (launcher_find_bundle(&b)) return 1;
     char runtime[PATH_MAX], modules[PATH_MAX], romfs[PATH_MAX], fonts[PATH_MAX];
     launcher_join(runtime, b.macos, "odyssey-native"); launcher_join(modules, b.game, "rewritten/local");
     launcher_join(romfs, b.game, "romfs"); launcher_join(fonts, b.game, "fonts");
+
+    if (access(runtime, X_OK)) { perror("Odyssey: missing runtime"); return 1; }
+    if (check) { puts("Odyssey launcher: runtime exists; game was not launched"); return 0; }
+
     char source_path[PATH_MAX], source[64] = ""; launcher_join(source_path, b.resources, "source-commit.txt");
     FILE *source_file = fopen(source_path, "r");
     if (source_file) { if (fscanf(source_file, "%63s", source) == 1) setenv("TOTK_SOURCE_COMMIT", source, 1); fclose(source_file); }

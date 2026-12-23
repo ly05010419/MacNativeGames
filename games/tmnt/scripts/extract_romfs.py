@@ -88,4 +88,6 @@ def index_romfs(path):
                 require(filename not in paths and h[9]+data+size<=length,'Duplicate/out-of-bounds file');paths.add(filename)
                 files.append(dict(path=filename,offset=h[9]+data,size=size));file=next_file
         return sorted(files,key=lambda item:item['path'])
-if __name__=='__main__':main()
+if __name__=='__main__':
+    from tmnt_work import entry
+    entry(main)

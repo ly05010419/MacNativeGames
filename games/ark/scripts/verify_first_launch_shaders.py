@@ -1,0 +1,1 @@
+../../../shared/scripts/verify_first_launch_shaders.py

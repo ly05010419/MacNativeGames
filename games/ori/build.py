@@ -21,8 +21,9 @@ only when complete. It signs the app with its bundle ID as the designated requir
 checkout and this Python in it (MNGWorkFolder, MNGSourceRepo, MNGBuildPython: --record-*). Its step lines are already the
 launcher's stage lines ('1/4 code: …'), which tools/port_app/adapter.relay passes on.
 
-There is no update without the game files: update_runtime.py answers 'full' for this app (FULL_BUILD_ONLY), and a
-rebuild with the game files reuses the work folder the app records."""
+Its express update (update_runtime.py) is the same four steps without the game files: build_ori.py --from-work in the copy
+in the work folder the app records."""
+import json
 from pathlib import Path
 import os
 import shutil
@@ -32,6 +33,7 @@ GAME = Path(__file__).resolve().parent
 REPO = GAME.parents[1]
 APP_NAME = 'Ori and the Blind Forest'     # tools/builder_jobs/repo.py GAMES['ori'] (scripts/build_ori.py APP_NAME)
 BUNDLE_ID = 'org.macnativegames.ori'      # scripts/build_ori.py BUNDLE_ID
+VERSION, EXPECTED = 'v101', json.loads((GAME / 'assets/expected-v101.json').read_text())   # build_ori.py V, EXPECTED
 SCRIPT = 'scripts/build_ori.py'           # run in the copy (<work>/ori)
 STEPS = 4                                    # build_ori.py's steps ('i/4 <name>:', already the launcher's stage lines)
 STEP_NAMES = {1: 'code', 2: 'data', 3: 'runtime', 4: 'app'}
@@ -48,11 +50,11 @@ from tools.port_app.adapter import say  # noqa: E402
 
 def copy_tree(work, source=GAME):
     """<work>/ori: this folder, files compared by content (a changed one gets the time of this copy, so make rebuilds
-    what changed), build_ori.py's outputs left as they are."""
+    what changed; one removed here is removed there), build_ori.py's outputs left as they are."""
     tree = Path(work) / TREE
     tree.mkdir(parents=True, exist_ok=True)
     excludes = [f'--exclude=/{name}' for name in GENERATED]
-    adapter.run_logged(['rsync', '-rlpD', '--checksum', '--exclude=__pycache__', '--exclude=*.app/', *excludes,
+    adapter.run_logged(['rsync', '-rlpD', '--checksum', '--delete', '--exclude=__pycache__', '--exclude=*.app/', *excludes,
                         f'{source}/', f'{tree}/'], work, 'sources')
     adapter.resolve_outside_links(source, tree, skip=GENERATED)   # runtime/movie_pace.h -> shared/: dangling in the copy
     return tree
@@ -81,10 +83,14 @@ def put_in_place(new, out):
     bundle.install_app(new, out, check=True)
 
 
+def recorded(work, python):
+    """What the app says made it (build_ori.py update_record): the checkout, the work folder and the Python of the build."""
+    return ['--record-repo', REPO, '--record-work', work, '--record-python', python]
+
+
 def command(tree, game, keys, work, folder, update=None, firmware=None, shared_fonts=None, python=sys.executable):
     """build_ori.py's arguments for these inputs: the app is <folder>/Ori and the Blind Forest.app."""
-    cmd = [python, tree / SCRIPT, '--game', game, '-k', keys, '--out', folder,
-           '--record-repo', REPO, '--record-work', work, '--record-python', python]
+    cmd = [python, tree / SCRIPT, '--game', game, '-k', keys, '--out', folder, *recorded(work, python)]
     if update:
         cmd += ['--update', update]
     if firmware:
@@ -92,6 +98,29 @@ def command(tree, game, keys, work, folder, update=None, firmware=None, shared_f
     elif shared_fonts:
         cmd += ['--shared-fonts', shared_fonts]
     return cmd
+
+
+def make_app(out, work, command_for):
+    """The app at out, made by build_ori.py in the copy of this folder in the work folder. command_for(tree, folder): its
+    command, given that copy and the folder it writes the app into."""
+    env = {**os.environ, **deps_env(), 'PYTHONDONTWRITEBYTECODE': '1'}
+    say(f'1/{STEPS} code: copying the sources into {work / TREE}')
+    tree = copy_tree(work)
+    folder = staging(out)
+    if folder.exists():   # a build stopped before
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    try:
+        adapter.relay(command_for(tree, folder), total=STEPS, names=STEP_NAMES, cwd=tree, env=env)
+        new = folder / f'{APP_NAME}.app'
+        if not new.is_dir():
+            raise ValueError(f'build_ori.py made no {new.name} in {folder}')
+        put_in_place(new, out)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    bundle.register(out)
+    say(f'Built: {out}')
+    return out
 
 
 def build(argv=None):
@@ -110,35 +139,26 @@ def build(argv=None):
         raise ValueError('an NSP holds no system fonts: give --firmware <unpacked firmware NCA folder> or --shared-fonts '
                          '<a verified font folder>')
     out, work = adapter.output_and_work(args, game, APP_NAME, 'ori')
-    env = {**os.environ, **deps_env(), 'PYTHONDONTWRITEBYTECODE': '1'}
-    say(f'1/{STEPS} code: copying the sources into {work / TREE}')
-    tree = copy_tree(work)
-    folder = staging(out)
-    if folder.exists():   # a build stopped before
-        shutil.rmtree(folder)
-    folder.mkdir(parents=True)
-    try:
-        adapter.relay(command(tree, game, keys, work, folder, update, firmware, shared_fonts), total=STEPS,
-                      names=STEP_NAMES, cwd=tree, env=env)
-        new = folder / f'{APP_NAME}.app'
-        if not new.is_dir():
-            raise ValueError(f'build_ori.py made no {new.name} in {folder}')
-        put_in_place(new, out)
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
-    bundle.register(out)
-    say(f'Built: {out}')
-    return out
+    return make_app(out, work, lambda tree, folder: command(tree, game, keys, work, folder, update, firmware, shared_fonts))
 
 
-def no_update(app, work):
-    """update_runtime.py never asks (FULL_BUILD_ONLY); `build.py --update-app` says why."""
-    raise ValueError(f'{APP_NAME} has no update without its game files: build it again with them '
-                     '(the work folder the app records is reused)')
+# --- the express update (update_runtime.py) -----------------------------------------------------------------------
+
+def blocker(app, work):
+    """'' when the app can be made again from its work folder without the game files, else why it cannot."""
+    return adapter.app_blocker(app, APP_NAME, BUNDLE_ID, adapter.extracted_files(
+        Path(work) / TREE, VERSION, EXPECTED['version'], EXPECTED['exefs']))
+
+
+def update(app, work):
+    """The installed app made again from its work folder, without the game files."""
+    app, work = adapter.ready_to_update(app, work, blocker=blocker)
+    return make_app(app, work, lambda tree, folder: [
+        sys.executable, tree / SCRIPT, '--from-work', EXPECTED['version'], '--out', folder, *recorded(work, sys.executable)])
 
 
 def main(argv=None):
-    return adapter.main(build, no_update, argv)
+    return adapter.main(build, update, argv)
 
 
 if __name__ == '__main__':

@@ -5,6 +5,8 @@
 # make runs here (games/<game>); set a *_PREFIX to use another build. build.py (MNG Launcher's one-command build) runs it
 # in a copy of this folder in its work folder and gives OPUS_PREFIX, VPX_PREFIX and PY, so nothing is written here.
 GAME_DEFINE := -DGAME_LM3=1   # the game's identity macro on every compile (tests/test_game_define.py)
+OUT := build
+include sources.mk   # $(SOURCE_CONTENT)
 OPUS_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix opus),$(error tools/deps could not make opus))
 VPX_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix libvpx),$(error tools/deps could not make libvpx))
 
@@ -59,13 +61,13 @@ RUNTIME_SRC := $(filter-out runtime/frontend_ios.m,$(wildcard runtime/*.c runtim
 # SDK's version (Launcher 1.1.5, made on macOS 27, carried runtimes of minos 27.2 that macOS 26 refused, #2395). Set only on
 # these targets (make passes it to what they are made of): the translator and spirv-cross targets keep their own flags.
 build/lm3-native: export MACOSX_DEPLOYMENT_TARGET := 26.0
-build/lm3-native: Makefile $(RUNTIME_SRC) $(wildcard runtime/*.h) build/runtime_tables.h build/romfs_config.h build/shared_fonts_config.h $(GFX_OBJECTS)
+build/lm3-native: Makefile $(RUNTIME_SRC) $(wildcard runtime/*.h) build/runtime_tables.h build/romfs_config.h build/shared_fonts_config.h $(GFX_OBJECTS) $(SOURCE_CONTENT)
 	xcrun clang -std=c11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations $(GAME_DEFINE) -DLM3_GAME_VERSION='"$(LM3_VERSION)"' -DLM3_GAME_DIR='"$(VER)"' -Ithird_party/d2r_gfx/gfx/nvn/include -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include $(RUNTIME_SRC) $(GFX_OBJECTS) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -o "$@"
 
 runtime: build/lm3-native build/shader-service/totk_xlate build/spirv-cross/spirv-cross
 
 # The shader translator service: this folder's prebuilt copy (source and patches in tools/totk_xlate), checked by SHA-256.
-build/shader-service/totk_xlate: prebuilt/macos-arm64/totk_xlate
+build/shader-service/totk_xlate: prebuilt/macos-arm64/totk_xlate $(SOURCE_CONTENT)
 	@mkdir -p "$(dir $@)"
 	test "$$(shasum -a 256 "$<" | cut -d" " -f1)" = "$$(cat prebuilt/macos-arm64/totk_xlate.sha256)"
 	cp -c "$<" "$@"
@@ -84,7 +86,7 @@ build/spirv-cross/spirv-cross:
 boot: runtime
 	build/lm3-native rewritten/$(VER) boot
 
-build/gfx/%.o: % $(GFX_HEADERS) Makefile
+build/gfx/%.o: % $(GFX_HEADERS) Makefile $(SOURCE_CONTENT)
 	@mkdir -p "$(dir $@)"
 	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -c "$<" -o "$@"
 
@@ -100,7 +102,7 @@ test-app: runtime
 	  '<key>NSHighResolutionCapable</key><true/></dict></plist>' > "$(TEST_APP)/Contents/Info.plist"
 	@printf '%s\n' '#!/bin/zsh' 'cd "$(abspath .)" || exit 1' \
 	  'export LM3_CORE_LOG=1 TOTK_SLOT_OWNER=user TOTK_PROFILE_DIR="$(WORK)/profile" TOTK_SHADER_CACHE="$(WORK)/shader-cache" TOTK_ROMFS_PATCHES=0' \
-	  'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1 TOTK_GPU_BUDGET_MB=8000' \
+	  'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1' \
 	  'exec build/lm3-native rewritten/$(VER) boot > "$(WORK)/logs/test-app-$$(date +%Y%m%d-%H%M%S).log" 2>&1' > "$(TEST_APP)/Contents/MacOS/lm3"
 	@chmod +x "$(TEST_APP)/Contents/MacOS/lm3"
 	@echo "test app: $(TEST_APP)"
@@ -153,6 +155,8 @@ app: runtime build/AppIcon.icns
 	  '<key>NSHighResolutionCapable</key><true/>' \
 	  '</dict></plist>' > "$(APP)/Contents/Info.plist"
 	printf '%s\n' '#!/bin/zsh' 'cd "$${0:A:h}/../Resources/game" || exit 1' \
+	  '# --check: packaging starts it once (bundle.install_app): macOS reads a new app when a program in it starts, which zsh is not' \
+	  'if [ "$$1" = --check ]; then [ -x build/lm3-native ] && exec build/spirv-cross/spirv-cross --help > /dev/null 2>&1; exit 1; fi' \
 	  'D="$$HOME/Library/Application Support/MacNativeGames/LM3"; L="$$HOME/Library/Logs/MacNativeGames"' \
 	  'mkdir -p "$$D/profile" "$$D/shader-cache" "$$D/game-slot" "$$L"; [ -f "$$L/lm3.log" ] && mv -f "$$L/lm3.log" "$$L/lm3.previous.log"' \
 	  'if [ -f "$$D/cheats.txt" ]; then export TOTK_CHEATS_FILE="$$D/cheats.txt"; elif [ -f build/cheats.txt ]; then export TOTK_CHEATS_FILE="$$PWD/build/cheats.txt"; fi' \
@@ -160,7 +164,7 @@ app: runtime build/AppIcon.icns
 	  'export TOTK_ROMFS="$$PWD/extracted/$(VER)/romfs" TOTK_SHARED_FONTS="$$PWD/extracted/firmware/shared-fonts"' \
 	  'export TOTK_CONTROLS="$$D/controls.txt"   # the settings panel: key bindings and its settings files beside it' \
 	  'export TOTK_ROMFS_PROOF_DIR="$$D" TOTK_GAME_SLOT_DIR="$$D/game-slot"' \
-	  'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1 TOTK_GPU_BUDGET_MB=8000' \
+	  'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1' \
 	  'exec build/lm3-native rewritten/$(VER) boot > "$$L/lm3.log" 2>&1' > "$(APP)/Contents/MacOS/LM3"
 	chmod +x "$(APP)/Contents/MacOS/LM3"
 	@if [ "$(SIGN)" = "1" ]; then codesign --force --sign - -r='designated => identifier "org.macnativegames.lm3"' "$(APP)"; fi   # the bundle ID as requirement (build_app.sign_app)

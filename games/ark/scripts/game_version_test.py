@@ -1,0 +1,1 @@
+../../../shared/scripts/game_version_test.py

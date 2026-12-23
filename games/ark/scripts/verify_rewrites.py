@@ -1,0 +1,1 @@
+../../totk/scripts/verify_rewrites.py

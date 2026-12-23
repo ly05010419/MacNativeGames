@@ -80,8 +80,31 @@ int main(int argc, char **argv) { @autoreleasepool {
     gyroOn = 0; dsu_tick(); assert(!motionLive);
     input.sequence++; input.timestamp += 10000; clockNow += 10000000; dsu_accept(&input, clockNow);
     RuntimeDSUStatus raw; runtime_dsu_status(&raw); assert(raw.connected && raw.sensor && !motionLive && raw.gyro[0] > 9);
+    const uint8_t phoneSample[12] = {0, 0, 0, 0, 0, 240};
+    MNGPhoneMotion phone = runtime_phone_motion();
+    assert(phone);
+    phone(phoneSample);
+    assert(!motionLive && !runtime_dsu_motion_active()); // gyro off also applies to the phone
     gyroOn = 1;
+    phone(phoneSample);
+    assert(motionLive && phoneMotionLive && !dsuMotionLive);
+    runtime_gamepad_focus(0);
+    assert(!motionLive && !runtime_dsu_motion_active());
+    int beforeBackground = feeds;
+    phone(phoneSample);
+    assert(!motionLive && feeds == beforeBackground);
+    gamepad_background_apply(1);
+    phone(phoneSample);
+    assert(motionLive && feeds == beforeBackground + 1);
+    gamepad_background_apply(0);
+    assert(!motionLive);
+    runtime_gamepad_focus(1);
+    phone(phoneSample);
+    assert(motionLive && phoneMotionLive);
     input.sequence++; input.timestamp += 10000; clockNow += 10000000; dsu_accept(&input, clockNow); assert(motionLive);
+    int afterSwitch = feeds;
+    phone(phoneSample); phone(NULL);
+    assert(feeds == afterSwitch && !phoneMotionLive && dsuMotionLive && motionLive);
     clockNow += 210000000; dsu_tick(); assert(!motionLive && !runtime_dsu_motion_active() && dsuInput.connected); // hand motion back independently of buttons
     int before = feeds; input.sequence++; dsu_accept(&input, clockNow); assert(!motionLive && feeds == before); // duplicate timestamps cannot resurrect motion
     assert(!runtime_dsu_motion_active());

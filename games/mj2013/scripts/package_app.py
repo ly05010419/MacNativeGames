@@ -67,7 +67,7 @@ def package(work, output, icon=None, record=None):
 
 
 def assemble(stage, files, icon, record):
-    """The bundle at stage, signed, verified and asked --check."""
+    """The bundle at stage, signed and verified."""
     runtime, main, image = files
     contents, macos = stage / 'Contents', stage / 'Contents/MacOS'
     game = contents / 'Resources/game'
@@ -83,7 +83,6 @@ def assemble(stage, files, icon, record):
     bundle.write_info(stage, {**info, **({'MNGSourceCommit': commit} if commit else {}), **(record or {})})
     bundle.sign(stage, BUNDLE_ID, deep=True)
     bundle.verify_signature(stage)
-    bundle.check_launcher(macos / EXECUTABLE)
 
 
 def main():

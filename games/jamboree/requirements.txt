@@ -1,0 +1,4 @@
+# Python 3.14, the same pins as the shared native NSO rewriter, and build.py's reader of the game files.
+cryptography==50.0.2
+lz4==4.4.5
+capstone==5.0.9

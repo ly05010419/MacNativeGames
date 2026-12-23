@@ -93,6 +93,10 @@ int main(int argc,char **argv){
     }else if(!strcmp(sc,"off")){
         runtime_autoload_save_file_opened("save:/slot_00/caption.sav");
         need(presses(1500)==0,"no presses when auto-load is off");checks++;
+        runtime_autoload_save_file_opened("save:/option.sav");
+        need(!runtime_save_opened(),"the title reads caption.sav and option.sav: no save opened yet");checks++;
+        runtime_autoload_save_file_opened("save:/slot_01/progress.sav");
+        need(runtime_save_opened(),"progress.sav opened: a save is loading, auto-load on or not");checks++;
     }else runtime_fail("unknown scenario");
     printf("{\"probe\":\"autoload\",\"scenario\":\"%s\",\"checks\":%d,\"ok\":true}\n",sc,checks);
     return 0;

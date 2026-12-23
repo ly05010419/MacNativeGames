@@ -68,10 +68,15 @@ def run_main(case, folder, base, update=None, dlcs=(), game='botw', stop='step_c
     def prepare_work(work, py, logs):
         work.mkdir(parents=True, exist_ok=True)
         return work / 'totk'
+
+    def identify_game(tree, source, keys, logs):   # its report too, which update_in_game reads: a base game alone
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / 'identify-game.log').write_text(json.dumps({'ncas': [{'content_type': 0, 'bktr': False}]}) + '\n')
+        return game
     mocks = dict(
         prerequisites=mock.patch.object(build_app, 'prerequisites', return_value=Path('/usr/bin/python3')),
         prepare_work=mock.patch.object(build_app, 'prepare_work', side_effect=prepare_work),
-        identify_game=mock.patch.object(build_app, 'identify_game', return_value=game),
+        identify_game=mock.patch.object(build_app, 'identify_game', side_effect=identify_game),
         container=mock.patch.object(build_app, 'prepare_update_container', side_effect=lambda tree, source, keys, logs: source),
         identify_update=mock.patch.object(build_app, 'identify_botw_update', return_value=version),   # by the update's ExeFS hashes
         identify_card=mock.patch.object(build_app, 'identify_botw_card', return_value=card),   # by the card's ExeFS hashes

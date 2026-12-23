@@ -75,6 +75,6 @@ def app_icon(run, game, keys, icon):
     return icon if valid_icon(icon) else None
 
 
-
 if __name__ == '__main__':
-    main()
+    from tmnt_work import entry
+    entry(main)

@@ -5571,13 +5571,14 @@ static _Atomic float gain = 1.0f;   /* the rumble queue reads it; the settings p
 /* Idle rumble ticks once a second instead of 100 times: a connected controller should not keep the CPU waking while
    the game sends nothing. A new value switches back to 100 Hz. */
 static _Atomic int rumbleSlow;
-/* A DualSense's own haptics on a cable (runtime/dualsense_haptics.h), in the games that have that file. While they play,
+/* A DualSense's own haptics, on a cable or over Bluetooth (runtime/dualsense_haptics.h), in the games that have that file. While they play,
    Core Haptics leaves the grips alone. */
 #if TARGET_OS_OSX && __has_include("dualsense_haptics.h")
 #define FEEDBACK_DS_HAPTICS 1
 #include "haptics_synth.h"
 static HapticsSide dsSide[2];       /* queued under wantLock */
 static void ds_grips_wake(void);    /* the grips listen to sound again (runtime/dualsense_haptics.h) */
+static void ds_bt_queue(HapticsSide *s);   /* runtime/dualsense_bluetooth.h */
 static _Atomic int dsPlaying;       /* changed under wantLock */
 #else
 #define FEEDBACK_DS_HAPTICS 0
@@ -5600,7 +5601,7 @@ static float rumble_put(unsigned side, const float game[4], uint64_t now) {   /*
     if (pulseAt && pulseHold != PULSE_WAITS) rumble_pulse_mix(&pulse, side, (now - pulseAt) / 1e6f, want[side]);
 #endif
 #if FEEDBACK_DS_HAPTICS
-    if (dsPlaying) haptics_push(&dsSide[side], want[side], now);
+    if (dsPlaying) { ds_bt_queue(&dsSide[side]); haptics_push(&dsSide[side], want[side], now); }
     if (dsPlaying && (want[side][0] > 0 || want[side][2] > 0)) ds_grips_wake();
 #endif
     return want[side][0] > want[side][2] ? want[side][0] : want[side][2];
@@ -6628,4 +6629,9 @@ void runtime_feedback_active(void) {   /* main queue */
 #endif
 #endif
 #endif
+#endif
+
+#if TARGET_OS_OSX
+#define MNG_PHONE_FEEDBACK
+#include "phone_input.h"
 #endif

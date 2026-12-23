@@ -103,6 +103,16 @@ int main(int argc,char **argv) {
     if (runtime_dlc_entry_type(&type,"one:/") || type || runtime_dlc_entry_type(&type,"one:/dir/") || type) return 12;
     if (runtime_dlc_entry_type(&type,"one:/dir/value") || type!=1 || !runtime_dlc_entry_type(&type,"one:/absent")) return 13;
     if (runtime_dlc_directory("one:/dir",3,child,NULL) || children!=1) return 14;
+    {   /* the paths games join by hand, read as the console reads them (shared/runtime/fs_path.h) */
+        static const char *const same[]={"one://dir//value","one:/dir/../dir/./value","one:\\dir\\value","one:/dir/value/"};
+        for (int i=0;i<4;i++) {
+            if (runtime_dlc_open(&fd,&base,&size,same[i],1) || base!=1 || size!=3) return 40+i; close(fd);
+            if (runtime_dlc_entry_type(&type,same[i]) || type!=1) return 50+i;
+        }
+        children=0; if (runtime_dlc_directory("one://dir//",3,child,NULL) || children!=1) return 16;
+        if (runtime_dlc_entry_type(&type,"one:/dir/..") || type || !runtime_dlc_open(&fd,&base,&size,"one:/dir/../../two",1)) return 17;
+        if (!runtime_dlc_open(&fd,&base,&size,"one:dir/value",1) || !runtime_dlc_open(&fd,&base,&size,"one:/",1)) return 18;
+    }
     if (!runtime_dlc_unmount("one") || runtime_dlc_owns("one:/") || runtime_dlc_unmount("one")) return 15;
     return 0;
 }

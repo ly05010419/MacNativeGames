@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / 'games/tmnt/scripts'
 sys.path[:0] = [str(SCRIPTS), str(ROOT)]
 import package_private  # noqa: E402
+import build_app  # noqa: E402  (after it: build_app puts totk's scripts, an extract_exefs of their own, on the path)
 
 # the smallest well-formed icns: header ('icns', total length) and one empty element
 ICNS = b'icns' + struct.pack('>I', 16) + b'ic07' + struct.pack('>I', 8)
@@ -310,21 +311,26 @@ class AppIconInTheApp(unittest.TestCase):
                          'shared_fonts_config.h', 'tmnt_nro_digest.h'):
                 (generated / name).write_text(name)
             licence = root / 'dependency'; licence.mkdir(); (licence / 'LICENSE').write_text('licence')
-            signed_apps = []
+            signed_apps, real_run = [], subprocess.run
 
             def run(argv, **kwargs):
                 argv = [str(a) for a in argv]
+                if argv[0] == 'git':
+                    return real_run(argv, **kwargs)
                 if argv[:2] == ['codesign', '--force'] and argv[-1].endswith('.app'):
                     app = Path(argv[-1])
                     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
                     signed_apps.append((info.get('CFBundleIconFile'), (app / 'Contents/Resources/AppIcon.icns').is_file(),
-                                        any(a.startswith('-r=designated => identifier') for a in argv)))
+                                        any(a.startswith('-r=designated => identifier') for a in argv),
+                                        info.get('MNGSourceCommit')))
                 return subprocess.CompletedProcess(argv, 0)
             patches = game_checks() + [
                 mock.patch('tmnt_shaders.prepare'), mock.patch('tmnt_pipelines.mac_pipelines'),
                 mock.patch('tmnt_pipelines.check_archive_lists'),
                 mock.patch.object(package_private, 'signed_bundle', return_value=root / 'ShaderData.bundle'),
-                mock.patch.object(package_private, 'link_data'), mock.patch.object(package_private, 'install_app'),
+                mock.patch.object(package_private, 'link_data'),
+                mock.patch.object(package_private, 'install_app', side_effect=lambda new, out, remove: remove('the app before it')),
+                mock.patch.object(package_private, 'check_installed'),
                 mock.patch('build_app.wait_until_closed'), mock.patch('tools.deps.source', return_value=licence),
                 mock.patch('tools.deps.spirv_cross_source', return_value=licence),
                 mock.patch.object(package_private.subprocess, 'run', side_effect=run)]
@@ -332,10 +338,13 @@ class AppIconInTheApp(unittest.TestCase):
                 patch.start()
             try:
                 package_private.pack(args)
+                # asked in its place, with what goes back when it does not start (build_app.check_installed)
+                package_private.check_installed.assert_called_once_with(
+                    args.out.resolve(), args.work.resolve() / 'logs', ['the app before it'])
             finally:
                 for patch in patches:
                     patch.stop()
-            self.assertEqual(signed_apps, [('AppIcon', True, True)])
+            self.assertEqual(signed_apps, [('AppIcon', True, True, build_app.source_commit())])
 
 
 if __name__ == '__main__':

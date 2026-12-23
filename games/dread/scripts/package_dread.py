@@ -75,7 +75,7 @@ def package(builder, py, work, out, logs, inputs):
         shutil.copy2(out/'Contents/Resources/AppIcon.icns', partial/'Contents/Resources/AppIcon.icns')
     builder.run(['codesign', '--force', '--sign', '-', partial], logs/'codesign.log')
     builder.run(['codesign', '--verify', '--strict', partial], logs/'codesign-verify.log')
-    publish(partial, out); digests.save()
+    publish(partial, out, logs); digests.save()
 
 
 def blocker(app, work):

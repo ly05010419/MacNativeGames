@@ -12,7 +12,7 @@ Ground rules: use only files from your own Switch and your own game. Nothing is 
 
 ## What you need
 
-**A Mac** with Apple silicon and **macOS 26** or later (the graphics use Metal 4). 16 GB of memory or more is recommended.
+**A Mac** with Apple silicon and **macOS 26** or later (the graphics use Metal 4). 16 GB of memory or more is recommended. Tears of the Kingdom's Nintendo Switch 2 Edition and Pokopia do not start on a Mac with 8 GB: each asks for one block of memory longer than the GPU there can use, and the build says so before it starts.
 On macOS 15, use the community fork by [1918662410-ship-it](https://github.com/1918662410-ship-it/MacNativeGames), which adds a Metal 3 backend (not tested here).
 
 **Your game files**, your own. The title ID is usually in the file name in brackets; the build reads the file itself, never its name.
@@ -25,9 +25,9 @@ On macOS 15, use the community fork by [1918662410-ship-it](https://github.com/1
 | `01007EF00011E800` | Breath of the Wild update **1.6.0 or 1.9.0**, NSP or NSZ | `--update` |
 | `01007EF00011F001`, `01007EF00011F002` | Breath of the Wild DLC packs, NSP (each optional) | `--dlc`, once per pack |
 
-- For Tears of the Kingdom, **1.4.3** is recommended: it is the most tested and the only version tested on iPhone and iPad. No intermediate update is needed. Without `--update` you get 1.0.0.
+- For Tears of the Kingdom, **1.4.3** is recommended: it is the most tested and the only version tested on iPhone and iPad. No intermediate update is needed. Without an update you get 1.0.0.
 - The base game must be uncompressed. Decompress an NSZ or XCZ base first (`nsz -D`).
-- A card image that also holds its own update is fine; the version still comes from `--update`.
+- A game file that also holds its 1.2.1 or 1.4.3 update (a card image of both, "1G+1U") is built as that version without `--update`. Holding any other update it is built as 1.0.0, and the build says so. An update given with `--update` goes first.
 
 **Your keys file**, the one that goes with the game files. A keys file older than the update cannot open it.
 
@@ -58,11 +58,11 @@ Apple notarized: players do not compile or re-sign the Launcher, configure certi
 It carries Python and matching build scripts; no source checkout is needed.
 Game builds still need the developer tools and your own game files. See [download builds](builder-app.md#download-builds).
 
-MNG Launcher is only downloaded: its code is not in this repository (from 20 November 2026 it is kept apart, in a
-repository of its own). A source checkout uses the downloaded Launcher for its window, and `tools/mng.py` (below) for
-the same jobs in a terminal.
+You update the Launcher itself only when a game is added or the window changes: updating a game in it downloads the
+newest code first ([how](builder-app.md#new-code-without-a-new-launcher)). A source checkout uses the downloaded Launcher
+for its window, and `tools/mng.py` (below) for the same jobs in a terminal.
 
-- **Games** (the first page, no bar on top): one card per game. A built game shows its own app's picture; click it for a big green **Start game** (top right), its update, one button named after the fastest one that fits: **Express update** or **Fast update** (no game files), or **Full build** (the build steps with its game files); and its pages, which open under the buttons. A game not built yet shows a plus: click it for the build steps, step 1 drop the game files, step 2 choose your keys file, step 3 **Build and Play**, with the progress the whole way. Opened as `open -a "MNG Launcher" "<game file>" "<update>" "<keys file>"`, the build steps open with steps 1 and 2 filled in.
+- **Games** (the first page, no bar on top): one card per game. A built game shows its own app's picture; click it for a big green **Start game** (top right), its update, one button named after the fastest one that fits: **Express update** or **Fast update** (no game files), or **Full build** (the build steps with its game files); and its pages, which open under the buttons. A game not built yet shows a plus: click it for the build steps, step 1 drop the game files, step 2 choose your keys file, step 3 **Build and Play**, with the progress the whole way. Opened as `open -a "MNG Launcher" "<game file>" "<update>" "<keys file>"`, the build steps open with steps 1 and 2 filled in. A card image that holds the game and its update ("1G+1U") is enough on its own: the window says which version it gives. Xenoblade Chronicles 3 takes separate NSP files only.
 - A built game's pages, under its card: **Settings** (how Tears of the Kingdom 1.4.3 and Breath of the Wild 1.9.0 start, the same as the game's settings panel: each shows your setting, or the game's default by name; **Start game** starts with them), **Mods** (your own mods, checked against your app and applied with the repository's installer; none ship), **Controls** (the controller layout, button icons, a key test), **Storage** (the work folder: size and clean; the shader cache: where it is and its size; sizes are measured when you press **Measure space used**, and the last ones show until then), **Saves** (backups and restore). The old window (`Build Game.command`) is gone; these pages replaced it. Details: [builder-app.md](builder-app.md) and, for those changing the code, [builder.md](builder.md).
 
 ### With an AI or a terminal: `tools/mng.py`
@@ -220,14 +220,16 @@ Which update, always in this order (quit the game first). Start with the express
 
 | Update | When | Command | Needs |
 |---|---|---|---|
-| **Express update (极速更新)** | every new version of this repository (`git pull`); MNG Launcher runs it for an installed app | `python3.14 update_runtime.py "<the app>"` | the work folder the app records; no game files or keys |
+| **Express update (极速更新)** | every new version of this repository (`git pull`); MNG Launcher runs it for an installed app and downloads the newest code first | `python3.14 update_runtime.py "<the app>"` | the work folder the app records; no game files or keys |
 | **Fast update (快速更新)** | the express update says the startup shaders no longer fit (Tears of the Kingdom, Breath of the Wild, Bananza, Pokopia: another translation chain; Bananza, Pokopia also another shader key rule). Ocarina of Time: when its translation chain or translator changed, every shader is translated again from the work folder (about the shader part of a full build: an hour or more) | `python3.14 update_runtime.py "<the app>" --seed` | the work folder's game files (and Xcode's Metal toolchain, above, for the new shaders' compiled libraries); no game container or keys |
 | **Normal update (普通更新)**, the full build | either of them says a full build is needed: another game version, DLC or game files, other code rewrite rules or picture-size overlays, another translator or translation chain for Ocarina of Time, an Ocarina of Time app whose shaders were prepared before 11 November 2026, a missing or deleted work folder | `build_app.py` as for the first build, with the same `-o "<the app>"` and the app's `--work` | the game file and keys |
 
 Bananza and Pokopia have the same three updates since 12 November 2026 (until then only the normal update); every update keeps the unchanged translations and pipelines.
 
+The community ports have the express and the normal update (the last of them since 23 December 2026). Their express update runs the steps of their build again on what the work folder holds, checks that first, and makes only what the new code changed; when something the game files gave is missing or damaged it stops before it touches anything and asks for a full build.
+
 - **New version of this repository** (after `git pull`): `python3.14 update_runtime.py "<the app>"`, the express update (below), without the game files or keys. If it says the startup shaders no longer fit, add `--seed` (the fast update). When the app's startup shaders lack compiled libraries (made without the Metal toolchain), the express update compiles the missing ones into the app by itself on a Mac with the toolchain, from the app's own startup shaders, with no game files (`--shader-libs` does only that); `update_runtime.py "<the app>" --plan` says so first. It works in the work folder the app records (see [Folders](#folders)) and prints which one; pass `--work` only to move it.
-- **MNG Launcher** updates an installed app with the fastest of the three that fits (`update_runtime.py --plan` decides). The settings panel in the game has no Update page since 13 November 2026: every update goes through MNG Launcher or the commands here.
+- **MNG Launcher** gets the newest published code, then updates an installed app with the fastest of the three that fits (`update_runtime.py --plan` decides). Its button is blue when the newest code changes that game. The settings panel in the game has no Update page since 13 November 2026: every update goes through MNG Launcher or the commands here.
 - **Express update (极速更新)**: `update_runtime.py` on a Tears of the Kingdom, Breath of the Wild or Ocarina of Time app rebuilds the runtime and keeps everything whose inputs did not change. It checks rather than assumes:
   - **Translated shaders** (Ocarina of Time): each translation keeps the request it was made from. The update asks the new runtime for every request again and keeps each translation whose request is the same; only the others are translated again. The startup shaders of Tears of the Kingdom and Breath of the Wild never depend on the runtime.
   - **The newest shader list**: the update downloads the game's newest shared list from GitHub (offline, the copy in this repository, and the log says why). The shaders it names that the app has no variant for are translated with the work folder's translator (Tears of the Kingdom and Breath of the Wild: only those, the others are reused; Ocarina of Time: as above), and its pipelines are made below, so after an express update `python3.14 shader_update.py "<the app>" --check` finds nothing new. `--list <file>` gives another list.
@@ -237,7 +239,6 @@ Bananza and Pokopia have the same three updates since 12 November 2026 (until th
   - Measured on an M4 Mac (Ocarina of Time, 11 November 2026, a runtime change): about 9 minutes, all 42,891 translations, every library and all 21,330 pipelines kept; the same update took 17 minutes before these checks and a full build about 40.
   - A full `build_app.py` is needed only when the update says so: another translation chain, translator, spirv-cross or depth mode, other game files, other code rewrite rules, and once for an Ocarina of Time app whose shaders were prepared before 11 November 2026.
   - The log says what it kept: `translations: N kept for this runtime's requests, M made again`, `seed files: …, K read again`, `… sources and … libraries read`, and the pipeline archive's `按这个运行时核对，X 条和存档里的不一样`.
-  - Bananza and Pokopia are rebuilt with `build_app.py`; their builds keep translations and pipelines the same way.
 - **Back to the version you had** (when a new version plays worse): quit the game, find the commit your checkout was on before `git pull` with `git reflog` (the line just below the `pull` line), `git checkout <that commit>` (git calls this a "detached HEAD"; that is expected) and run `python3.14 update_runtime.py "<the app>"` again, with `--seed` if it asks for it. Then `git checkout main`: the app keeps the older runtime until you update it again. This works for commits from 685f940 (26 October 2026) on; your saves and settings are not changed.
 - **Another game version:** run `build_app.py` again with the new `--update` and the same `-o`. It replaces the app. Before the first start on the new version, the app backs up your saves next to them as `profile-before-<version>`; keep that backup if you may go back.
 - **Mods:** `--mod "<mod folder>" --install-mod-romfs` builds the app with a mod's code patches and installs its data. See [mods.md](mods.md), [merged-mod-pack.md](merged-mod-pack.md) and [translation-mods.md](translation-mods.md).
@@ -266,7 +267,7 @@ For players who built a game before 12 November 2026 with `build_app.py` or the 
    | on a disk that is not connected | connect it and open the page again, or rebuild (below) |
 
    A second, older copy of a work folder (one the app does not record) can be deleted afterwards; **Storage** shows which one the app uses.
-6. **When Update says "needs a full build"** (another game version, a missing work folder, Bananza and Pokopia always): drop the game files in step 1 and the keys in step 2 and press **Build Again**. It builds into the same app, keeps the saves and the work folder it records, and reuses the verified game data of that app.
+6. **When Update says "needs a full build"** (another game version, new add-ons, a missing work folder): drop the game files in step 1 and the keys in step 2 and press **Build Again**. It builds into the same app, keeps the saves and the work folder it records, and reuses the verified game data of that app.
 7. **What the old window kept is still there**, and the pages read it in place: mods (`<game data>/mod-library`, the **Mods** page; press **Apply mods** once if it says they no longer fit), controller choices (**Controls**), start options (**Settings**), save backups (`~/Documents/MacNativeGames-Backups`, **Saves**; each game's now in a folder of its own there, named as its app, and older ones move into it when the page opens). Only the old window's remembered file paths (`Builder/settings.json`) are no longer read: drop the files again when a full build needs them.
 8. **Optional clean-up.** Homebrew packages installed only for this project can go (`brew uninstall opus libvpx dav1d ffmpeg llvm xcodegen cmake ninja`, if nothing else of yours uses them). A Dock or desktop shortcut made while an app had no icon can stay blank: delete it and make it again.
 

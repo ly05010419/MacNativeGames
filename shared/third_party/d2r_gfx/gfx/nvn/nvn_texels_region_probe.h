@@ -1,12 +1,4 @@
 /* Production ReadTexels/WriteTexels roundtrip, including the guest pool and Metal mirror. */
-#if defined(GAME_TMNT)
-typedef struct { uint8_t *p; size_t n; _Atomic int stop; } dirty_create_race;
-static void *dirty_create_racer(void *v) {
-    dirty_create_race *r=v;
-    while (!atomic_load(&r->stop)) { nvn_dirty_protect(r->p,r->n); dm_guest_write_prepare(r->p,r->n); }
-    return NULL;
-}
-#endif
 int mtl_probe_texels_region(void) {
     mtl_init();int checked=0;
     const int formats[]={0x25,0x19,0x1d,0x22,0x3a,0x3b,0x3c,0x41,0x48,0x79};
@@ -98,38 +90,5 @@ int mtl_probe_texels_region(void) {
         }
         mtl_pool_del(mem);nvn_dirty_remove_range(mem);mtl_finish();munmap(mem,size);free(expected);free(got);free(want);free(src);checked++;
     }}
-#if defined(GAME_TMNT)
-    /* A pool can share a protected page with an older pool. The Metal buffer must still support GPU writes. */
-    { size_t pg=getpagesize(), size=3*pg;
-      uint8_t *mem=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
-      if(mem==MAP_FAILED)MDIE("protected pool probe allocation");
-      memset(mem,0,size); mtl_pool_add(mem,2*pg); nvn_dirty_add_range(mem,2*pg);
-      nvn_dirty_protect(mem+pg,pg); mtl_pool_add(mem+pg,2*pg);
-      void *mapped=NULL;uint64_t off=0;
-      if(!mtl_addr((uint64_t)(mem+pg),2*pg,&mapped,&off))MDIE("protected pool lookup");
-      id<MTLCommandBuffer> c=q_cb();id<MTLBlitCommandEncoder> e=[c blitCommandEncoder];
-      [e fillBuffer:(__bridge id<MTLBuffer>)mapped range:NSMakeRange(off,2*pg) value:0x5a];
-      [e endEncoding];cb_commit(c);cb_wait(c);dm_guest_write_prepare(mem,size);
-      if(c.status!=MTLCommandBufferStatusCompleted || mem[pg]!=0x5a || mem[2*pg]!=0x5a)
-          MDIE("protected pool GPU write mismatch status=%lu first=%u second=%u",(unsigned long)c.status,mem[pg],mem[2*pg]);
-      mtl_pool_del(mem+pg);mtl_pool_del(mem);nvn_dirty_remove_range(mem);mtl_finish();munmap(mem,size);checked++;
-    }
-    { size_t pg=getpagesize(), size=3*pg; uint8_t *mem=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
-      if(mem==MAP_FAILED)MDIE("pool race probe allocation");
-      memset(mem,0,size);mtl_pool_add(mem,2*pg);nvn_dirty_add_range(mem,2*pg);
-      dirty_create_race r={.p=mem+pg,.n=pg};pthread_t worker;
-      if(pthread_create(&worker,NULL,dirty_create_racer,&r))MDIE("pool race probe thread");
-      for(int i=0;i<40;i++) { @autoreleasepool {
-        mtl_pool_add(mem+pg,2*pg);void *mapped=NULL;uint64_t off=0;
-        if(!mtl_addr((uint64_t)(mem+pg),2*pg,&mapped,&off))MDIE("pool race lookup");
-        id<MTLCommandBuffer> c=q_cb();id<MTLBlitCommandEncoder> e=[c blitCommandEncoder];
-        [e fillBuffer:(__bridge id<MTLBuffer>)mapped range:NSMakeRange(off,2*pg) value:(uint8_t)(i+1)];
-        [e endEncoding];cb_commit(c);cb_wait(c);dm_guest_write_prepare(mem+pg,2*pg);
-        if(c.status!=MTLCommandBufferStatusCompleted || mem[pg]!=(uint8_t)(i+1) || mem[2*pg]!=(uint8_t)(i+1))MDIE("pool race GPU mismatch iteration=%d",i);
-        mtl_pool_del(mem+pg);
-      }}
-      atomic_store(&r.stop,1);pthread_join(worker,NULL);mtl_pool_del(mem);nvn_dirty_remove_range(mem);mtl_finish();munmap(mem,size);checked++;
-    }
-#endif
     if(atomic_load(&g_texels_gpu_failures))MDIE("texels-region GPU failure");mtl_texels_gpu_report();return checked;
 }

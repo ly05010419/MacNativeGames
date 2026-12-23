@@ -1,4 +1,6 @@
-/* nn::capsrv album services for nn::album, as a console whose album holds nothing the game made. Super Smash Bros. Ultimate
+/* nn::capsrv album services for nn::album, in every game, as a console whose album holds nothing the game made. Any game
+   that saves a photo comes here: until 2026-12-22 only Smash and TMNT had the services, and Pokemon Violet stopped at
+   'sm: service "caps:su" not implemented' (report 840). Super Smash Bros. Ultimate
    13.0.2 starts its adventure mode (World of Light) with nn::album::Initialize and GetExtraMovieFileList(count, entries, 1)
    (main+0x36e8738); the SDK's LibraryState::EnsureAlbumAvailable aborts unless both capsrv shims initialize: caps:su
    (IScreenShotApplicationService, capsrv::InitializeForApplication) and caps:u (IAlbumApplicationService,
@@ -9,6 +11,7 @@
    and movie streams still stop the runtime with their id: the album never hands out an entry. */
 #include "ipc.h"
 #include "runtime.h"
+#include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
 #include <dispatch/dispatch.h>
@@ -23,7 +26,7 @@
 /* SetShimLibraryVersion(u64 version, aruid; pid), command 32 on both services. */
 static void shim_version(const IpcSession *s, const IpcRequest *rq) {
     uint64_t version = IPC_ARG(rq, uint64_t, 0);
-    fprintf(stderr, "[ssbu] album: %s shim library version %llu, an empty album\n", s->name, (unsigned long long)version);
+    fprintf(stderr, "[album] %s shim library version %llu, an empty album\n", s->name, (unsigned long long)version);
 }
 
 /* ---------- caps:su: nn::capsrv::sf::IScreenShotApplicationService ----------
@@ -35,7 +38,7 @@ static void shim_version(const IpcSession *s, const IpcRequest *rq) {
    the SDK, which aborts on results it does not expect.
    Then (the player: "nice wäre wenn die fotos gespeichert werden in einem custom ordner oder default ordner"): the picture,
    the last A buffer, 1280x720 RGBA (3,686,400 bytes, measured), is written as a PNG to SSBU_PHOTO_DIR (the app's Photos
-   menu; the launcher reads <data>/photo-folder.txt) or to ~/Pictures/Super Smash Bros. Ultimate. It is copied and written
+   menu; the launcher reads <data>/photo-folder.txt) or to ~/Pictures/<the app's name>. It is copied and written
    on a background queue, so the game's thread does not wait for the file; the game is told "saved" either way. */
 #define PHOTO_W 1280
 #define PHOTO_H 720
@@ -47,12 +50,31 @@ void runtime_album_set_photo_dir(const char *dir) {
     snprintf(photo_dir_chosen, sizeof photo_dir_chosen, "%s", dir ? dir : ""); photo_dir_set = 1;
     pthread_mutex_unlock(&photo_dir_lock);
 }
-/* The folder for the next photo: the menu's choice, else SSBU_PHOTO_DIR from the launcher, else ~/Pictures/<game>. */
+/* The name the photos go under: the app's own (CFBundleName), or the program's when it runs outside an app. */
+static const char *game_name(void) {
+    static char name[128]; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CFBundleRef app = CFBundleGetMainBundle();
+        CFTypeRef own = app ? CFBundleGetValueForInfoDictionaryKey(app, kCFBundleNameKey) : NULL;
+        if (!own || CFGetTypeID(own) != CFStringGetTypeID() || !CFStringGetCString(own, name, sizeof name, kCFStringEncodingUTF8) || !*name)
+            snprintf(name, sizeof name, "%s", getprogname());
+        char *to = name;
+        for (const char *c = name; *c; c++) if (*c != '/' && *c != ':') *to++ = *c;   /* Finder shows a ':' as '/' */
+        *to = 0;
+    });
+    return name;
+}
+/* The folder for the next photo: the menu's choice, else SSBU_PHOTO_DIR from the launcher, else ~/Pictures/<game>
+   (on an iPhone Photos in the app's Documents, which the Files app shows). */
 static void photo_dir(char *out, size_t n) {
     pthread_mutex_lock(&photo_dir_lock);
     const char *chosen = photo_dir_set ? photo_dir_chosen : getenv("SSBU_PHOTO_DIR"), *home = getenv("HOME");
     if (chosen && *chosen) snprintf(out, n, "%s", chosen);
-    else snprintf(out, n, "%s/Pictures/Super Smash Bros. Ultimate", home ? home : "/tmp");
+#if TARGET_OS_IPHONE
+    else snprintf(out, n, "%s/Documents/Photos", home ? home : "/tmp");
+#else
+    else snprintf(out, n, "%s/Pictures/%s", home ? home : "/tmp", game_name());
+#endif
     pthread_mutex_unlock(&photo_dir_lock);
 }
 static int make_dirs(const char *path) {
@@ -60,13 +82,13 @@ static int make_dirs(const char *path) {
     for (char *c = p + 1; *c; c++) if (*c == '/') { *c = 0; mkdir(p, 0755); *c = '/'; }
     return mkdir(p, 0755) == 0 || errno == EEXIST ? 0 : -1;
 }
-static void photo_write(uint8_t *rgba, char *dir) {
-    char path[1200];
+static void photo_write(uint8_t *rgba) {
+    char dir[1024], path[1200]; photo_dir(dir, sizeof dir);
     time_t now = time(NULL); struct tm t; localtime_r(&now, &t);
     char stamp[32]; strftime(stamp, sizeof stamp, "%Y-%m-%d %H.%M.%S", &t);
     for (int n = 1; n < 100; n++) {   /* two photos in one second get " 2", " 3", ... */
-        if (n == 1) snprintf(path, sizeof path, "%s/Super Smash Bros. Ultimate %s.png", dir, stamp);
-        else snprintf(path, sizeof path, "%s/Super Smash Bros. Ultimate %s %d.png", dir, stamp, n);
+        if (n == 1) snprintf(path, sizeof path, "%s/%s %s.png", dir, game_name(), stamp);
+        else snprintf(path, sizeof path, "%s/%s %s %d.png", dir, game_name(), stamp, n);
         if (access(path, F_OK) != 0) break;
     }
     int ok = 0;
@@ -81,25 +103,24 @@ static void photo_write(uint8_t *rgba, char *dir) {
         if (url) CFRelease(url);
         CGImageRelease(img); CGDataProviderRelease(data); CGColorSpaceRelease(cs);
     }
-    if (ok) fprintf(stderr, "[ssbu] album: photo saved to %s\n", path);
-    else fprintf(stderr, "【红】[ssbu] album: the photo could not be written to %s (folder %s)\n", path, dir);
-    free(rgba); free(dir);
+    if (ok) fprintf(stderr, "[album] photo saved to %s\n", path);
+    else fprintf(stderr, "【红】[album] the photo could not be written to %s (folder %s)\n", path, dir);
+    free(rgba);
 }
 static void screenshot_save(const IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
     static _Atomic unsigned said;
     const IpcBuffer *pic = rq->na ? &rq->a[rq->na - 1] : NULL;
     uint64_t picture = pic ? pic->size : 0;
     if (picture == (uint64_t)PHOTO_W * PHOTO_H * 4 && pic->addr) {
-        char dir[1024]; photo_dir(dir, sizeof dir);
-        uint8_t *copy = malloc(picture); char *where = strdup(dir);
-        if (copy && where) {
+        uint8_t *copy = malloc(picture);
+        if (copy) {
             memcpy(copy, ipc_guest(pic->addr, picture), picture);
             static dispatch_queue_t q; static dispatch_once_t once;
-            dispatch_once(&once, ^{ q = dispatch_queue_create("ssbu.photos", DISPATCH_QUEUE_SERIAL); });
-            dispatch_async(q, ^{ photo_write(copy, where); });
-        } else { free(copy); free(where); }
+            dispatch_once(&once, ^{ q = dispatch_queue_create("album.photos", DISPATCH_QUEUE_SERIAL); });
+            dispatch_async(q, ^{ photo_write(copy); });
+        }
     } else if (said++ < 8)
-        fprintf(stderr, "[ssbu] album: the game saves a photo (%s command %u, %llu-byte picture, not %dx%d RGBA): not kept, answered as saved\n",
+        fprintf(stderr, "[album] the game saves a photo (%s command %u, %llu-byte picture, not %dx%d RGBA): not kept, answered as saved\n",
                 s->name, rq->cmd, (unsigned long long)picture, PHOTO_W, PHOTO_H);
     uint8_t entry[0x20] = {0};   /* ApplicationAlbumEntry */
     ipc_out(rs, entry, sizeof entry);
@@ -114,22 +135,33 @@ static void screenshot_handler(IpcSession *s, const IpcRequest *rq, IpcResponse 
 
 /* ---------- caps:u: nn::capsrv::sf::IAlbumApplicationService ----------
    The file lists answer {u64 count} with an out-array B buffer (ApplicationAlbumFileEntry 0x30 bytes for 102/140/141,
-   ApplicationAlbumEntry 0x20 bytes for 142/143), from {u8 contents (0 screenshot, 1 movie, 2 extra screenshot, 3 extra
-   movie), range, [Uid], aruid; pid}: 102 takes the range as two s64 at 8/16, 140-143 as two AlbumFileDateTime at 2/10,
-   141/143 the Uid at 24. Nothing is saved on this host, so every list is empty and the array is left as it is. */
-static void album_list(const IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
-    uint8_t contents = IPC_ARG(rq, uint8_t, 0);
-    if (contents > 3) { fprintf(stderr, "[ssbu] album: %s command %u, contents %u\n", s->name, rq->cmd, contents); runtime_fail("album list: unknown contents type"); }
+   ApplicationAlbumEntry 0x20 bytes for 142 and later), from {u8 contents (0 screenshot, 1 movie, 2 extra screenshot, 3 extra
+   movie), range, [Uid], aruid; pid}: 102 takes the range as two s64 at 8/16, 140-144 as two AlbumFileDateTime at 2/10,
+   141/143 the Uid at 24. 145-148, all that the newer libraries ask for (Echoes of Wisdom's, Tears of the Kingdom
+   1.4.3's), take {range, u64 one bit for each contents, [Uid], aruid; pid}. Nothing is saved on this host, so every list is empty and the array is left as it is. */
+static void album_list(const IpcRequest *rq, IpcResponse *rs) {
     static const char *const kinds[] = {"screenshots", "movies", "extra screenshots", "extra movies"};
+    uint64_t wanted = rq->cmd >= 145 ? IPC_ARG(rq, uint64_t, 0x10) : 1ULL << (IPC_ARG(rq, uint8_t, 0) & 63);
     static _Atomic unsigned said;
-    if (said++ < 8) fprintf(stderr, "[ssbu] album: list of %s (command %u): none\n", kinds[contents], rq->cmd);
+    if (said++ < 16) for (unsigned i = 0; i < 4; i++) if (wanted >> i & 1) fprintf(stderr, "[album] list of %s (command %u): none\n", kinds[i], rq->cmd);
     uint64_t count = 0; IPC_OUT(rs, count);
+}
+/* PrecheckToCreateContents {u8 contents, u64 size, aruid; pid}: is there room? For a photo there always is. A movie cannot be
+   made on this host (the recorder, grc:c, is not here), and a full album is the refusal a game has to be ready for: capsrv
+   result 22, AlbumIsFull, which nn::album::PrecheckToStartMovieMaker hands on as its own ResultAlbumIsFull. */
+enum { ALBUM_IS_FULL = 206 | 22 << 9 };
+static void album_room(const IpcRequest *rq, IpcResponse *rs) {
+    if (!(IPC_ARG(rq, uint8_t, 0) & 1)) return;
+    static _Atomic unsigned said;
+    if (said++ < 8) fprintf(stderr, "[album] the game asks for %llu bytes for a movie: answered that the album is full\n", (unsigned long long)IPC_ARG(rq, uint64_t, 8));
+    rs->result = ALBUM_IS_FULL;
 }
 static void album_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
     switch (rq->cmd) {
     case 32: shim_version(s, rq); return;                                   /* SetShimLibraryVersion */
-    case 102: case 140: case 141: case 142: case 143: album_list(s, rq, rs); return;
-    default: ipc_unimplemented(s, rq);   /* 103-105 delete/size, 110/120 load, 130 precheck, 60002 movie accessor */
+    case 102: case 140: case 141: case 142: case 143: case 144: case 145: case 146: case 147: case 148: album_list(rq, rs); return;
+    case 130: album_room(rq, rs); return;
+    default: ipc_unimplemented(s, rq);   /* 103-105 delete/size, 110/120 load, 60002 movie accessor: each needs an entry */
     }
 }
 

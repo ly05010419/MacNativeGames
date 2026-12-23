@@ -12,6 +12,8 @@ Steps (a second run reuses every finished one):
      NSP)
   3. runtime: make runtime (the native host, the NVN-on-Metal layer, the shader translator and SPIRV-Cross)
   4. app: "Ori and the Blind Forest.app" next to the game file (or in --out), which carries everything it runs with
+MNG Launcher's express update runs it with --from-work <the app's version> --out in place of the game files: the same
+steps, on what an earlier build took from the game files into this folder.
 Game data stays in this folder (extracted/, rewritten/, build/: git ignores them) and in the app; never share either.
 Saves, the shader cache and the log live in ~/Library/Application Support/MacNativeGames/Ori and
 ~/Library/Logs/MacNativeGames/ori.log; a build reads the shader cache (see make_seed) and never changes it.
@@ -32,6 +34,13 @@ class BuildError(Exception):
     pass
 
 
+def need_game(path, what):
+    """Before a step clears a result it cannot use: without the game files (--from-work) nobody can make it again. The words
+    of tools/port_app/adapter.py need_game, which the copy of this folder in the work folder cannot import."""
+    if path is None:
+        raise BuildError(f'the work folder has no verified {what} of {EXPECTED["version"]}: a full build is required')
+
+
 def say(msg):
     print(f'[{time.strftime("%H:%M:%S")}] {msg}', flush=True)
 
@@ -47,12 +56,13 @@ def run(cmd, log, env=None):
 
 
 def venv():
-    """This folder's Python environment (requirements.txt), made once."""
-    py = ORI / '.venv/bin/python'
-    if not py.exists():
+    """This folder's Python environment, made again when requirements.txt names other packages."""
+    py, made, packages = ORI / '.venv/bin/python', ORI / '.venv/requirements.txt', (ORI / 'requirements.txt').read_text()
+    if not py.exists() or not made.is_file() or made.read_text() != packages:
         say('1/4 code: installing the Python packages the scripts need (once)')
         subprocess.run([sys.executable, '-m', 'venv', '--clear', ORI / '.venv'], check=True)
         subprocess.run([py, '-m', 'pip', 'install', '-q', '-r', ORI / 'requirements.txt'], check=True)
+        made.write_text(packages)
     return py
 
 
@@ -154,19 +164,31 @@ def make_shader_libs(seed, cache, out):
     return len(libs)
 
 
+def fonts_ready(folder):
+    """A folder with the six fonts its manifest names, as scripts/prepare_shared_fonts.py checks them."""
+    try:
+        manifest = json.loads((folder / 'manifest.json').read_text())
+        rows = manifest['fonts']
+        return manifest.get('status') == 'pass' and [f['type'] for f in rows] == list(range(6)) and all(
+            (folder / f"{f['type']}-{f['name']}.bfttf").stat().st_size == f['bfttf_bytes'] == f['font_bytes'] + 8
+            for f in rows)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def romfs_ready(repo):
+    """The merged image, of the size the index names that its extraction wrote when it had verified it."""
+    try:
+        return bool(port_app(repo).index_sha256(ORI / ROMFS))
+    except ValueError:
+        return False
+
+
 def take_fonts(folder):
     """--shared-fonts: a verified font folder (an earlier build's, or MNG Launcher's open-source fonts) as this build's
     extracted/firmware/shared-fonts, the six rows scripts/prepare_shared_fonts.py checks; kept when it is the same."""
     fonts = ORI / 'extracted/firmware/shared-fonts'
-    try:
-        manifest = json.loads((folder / 'manifest.json').read_text())
-        rows = manifest['fonts']
-        ok = manifest.get('status') == 'pass' and [f['type'] for f in rows] == list(range(6)) and all(
-            (folder / f"{f['type']}-{f['name']}.bfttf").stat().st_size == f['bfttf_bytes'] == f['font_bytes'] + 8
-            for f in rows)
-    except (OSError, ValueError, KeyError, TypeError):
-        ok = False
-    if not ok:
+    if not fonts_ready(folder):
         raise BuildError(f'{folder} is not a verified shared-fonts folder (manifest.json and its six .bfttf files)')
     if (fonts / 'manifest.json').is_file() and (fonts / 'manifest.json').read_bytes() == (folder / 'manifest.json').read_bytes():
         return
@@ -182,8 +204,9 @@ def update_record(record):
     repo, work, python = record
     if not work:
         return {}
-    return {'MNGSourceRepo': str(repo or ORI.parents[1]), 'MNGWorkFolder': str(Path(work).resolve()),
-            'MNGBuildPython': str(python or sys.executable)}
+    port_app(repo)
+    from tools.port_app import bundle
+    return bundle.update_record(Path(work).resolve(), repo or ORI.parents[1], str(python or sys.executable))
 
 
 def port_app(repo):
@@ -238,6 +261,8 @@ def make_app(app, icon, version, record=(None, None, None)):
     script = '\n'.join([
         '#!/bin/zsh',
         'cd "${0:A:h}/../Resources/game" || exit 1',
+        # packaging starts it once (bundle.install_app): macOS reads a new app when a program in it starts, which zsh is not
+        'if [ "$1" = --check ]; then [ -x build/ori-native ] && exec build/spirv-cross/spirv-cross --help > /dev/null 2>&1; exit 1; fi',
         f'mkdir -p "$HOME/Library/Logs/MacNativeGames" {data}/profile {data}/shader-cache',
         f'[ -f {log} ] && mv -f {log} {log.replace(".log", ".previous.log")}',
         f'export TOTK_SLOT_OWNER=user TOTK_PROFILE_DIR={data}/profile TOTK_SHADER_CACHE={data}/shader-cache TOTK_ROMFS_PATCHES=0',
@@ -245,7 +270,7 @@ def make_app(app, icon, version, record=(None, None, None)):
         # the RomFS proof too (runtime/romfs.c; Tears of the Kingdom's launcher sets it, shared/app/app_launcher.h): it was
         # written beside the image, inside the signed app
         f'export TOTK_GAME_SLOT_DIR={data}/game-slot TOTK_ROMFS_PROOF_DIR={data} TOTK_SHARED_FONTS="$PWD/extracted/firmware/shared-fonts"',
-        'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1 TOTK_GPU_BUDGET_MB=8000',
+        'export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1',
         # Unity renders 1920x1080 docked whatever the window; MetalFX scales it to the window (0 = bilinear)
         'export TOTK_MFX_UPSCALE="${TOTK_MFX_UPSCALE:-1}" TOTK_MFX_OUTPUT="${TOTK_MFX_OUTPUT:-1}"',
         f'exec build/ori-native rewritten/{V} boot > {log} 2>&1', ''])
@@ -261,38 +286,45 @@ def make_app(app, icon, version, record=(None, None, None)):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--game', type=Path, required=True, help='the card image (XCI, holding 1.0.1) or the base game')
-    ap.add_argument('-k', '--keys', type=Path, required=True, help='prod.keys from your own Switch')
+    ap.add_argument('--game', type=Path, help='the card image (XCI, holding 1.0.1) or the base game')
+    ap.add_argument('-k', '--keys', type=Path, help='prod.keys from your own Switch')
     ap.add_argument('--update', type=Path, help='the 1.0.1 update (NSP), when the game file does not hold it')
     fonts = ap.add_mutually_exclusive_group()
     fonts.add_argument('--firmware', type=Path, help='unpacked firmware NCA folder for the system fonts (an NSP, or a card without a system update)')
     fonts.add_argument('--shared-fonts', type=Path, help='a verified shared-fonts folder (manifest.json and six .bfttf), in place of --firmware')
     ap.add_argument('--out', type=Path, help='folder for the app (default: next to the game file)')
+    ap.add_argument('--from-work', metavar='VERSION', help='make the app of this version again from this folder alone, without '
+                    "the game files (MNG Launcher's express update); with --out")
     ap.add_argument('--record-repo', type=Path, help=argparse.SUPPRESS)     # games/ori/build.py: the checkout,
     ap.add_argument('--record-work', type=Path, help=argparse.SUPPRESS)     # the work folder and the build's Python
     ap.add_argument('--record-python', type=Path, help=argparse.SUPPRESS)   # recorded in Info.plist (update_record)
     a = ap.parse_args(argv)
-    game, keys = a.game.expanduser().resolve(), a.keys.expanduser().resolve()
-    update = a.update.expanduser().resolve() if a.update else None
+    if a.from_work and (a.from_work != EXPECTED['version'] or not a.out or a.game or a.keys or a.update):
+        ap.error(f'--from-work {EXPECTED["version"]} goes with --out and no game files')
+    if not a.from_work and not (a.game and a.keys):
+        ap.error('the following arguments are required: --game, -k/--keys')
+    game, keys, update = (p and p.expanduser().resolve() for p in (a.game, a.keys, a.update))
     for path in (game, keys, update):
         if path and not path.is_file():
             raise BuildError(f'no such file: {path}')
-    if not a.firmware and not a.shared_fonts and game.suffix.lower() != '.xci':
+    if game and not a.firmware and not a.shared_fonts and game.suffix.lower() != '.xci':
         raise BuildError('an NSP has no system fonts: give --firmware <unpacked firmware NCA folder> or --shared-fonts <a verified font folder>')
     py = venv()
     if Path(sys.prefix).resolve() != (ORI / '.venv').resolve():
         os.execv(py, [str(py), __file__, *argv])   # this script, with the packages
     t0 = time.time()
-    source = card_update(game, update, keys)
+    source = card_update(game, update, keys) if game else None   # None with --from-work: what is in this folder
     logs = ORI / 'build/logs'
 
     exefs = ORI / f'extracted/{V}/exefs'
     if not (exefs / 'main').exists():
+        need_game(source, 'code')
         say('1/4 code: extracting the 1.0.1 ExeFS')
         shutil.rmtree(exefs, ignore_errors=True)
         run([py, 'scripts/extract_exefs.py', source, '--update', '--keys', keys, '--output', exefs], logs / 'extract_exefs.log')
     for name, sha in EXPECTED['exefs'].items():
         if hashlib.sha256((exefs / name).read_bytes()).hexdigest() != sha:
+            need_game(source, 'code')
             raise BuildError(f'{name} is not Ori 1.0.1 ({EXPECTED["version"]} is the version this port runs); '
                              f'delete extracted/{V} and give the 1.0.1 update')
     if stale_rewrite():
@@ -306,7 +338,8 @@ def main(argv):
                 dict(os.environ, DM_RULESET='native', DM_PRIVATE_GATES='0'))
 
     romfs = ORI / f'extracted/{V}/romfs'
-    if not (romfs / 'index.json').exists():
+    if not romfs_ready(a.record_repo):
+        need_game(game, 'RomFS')
         say('2/4 data: merging the RomFS with the update and verifying it')
         shutil.rmtree(romfs, ignore_errors=True)
         run(['make', 'hactool'], logs / 'hactool.log')
@@ -315,7 +348,8 @@ def main(argv):
     fonts = ORI / 'extracted/firmware/shared-fonts'
     if a.shared_fonts:
         take_fonts(a.shared_fonts.expanduser().resolve())
-    if not (fonts / 'manifest.json').exists():
+    if not fonts_ready(fonts):
+        need_game(game, 'system fonts')
         say('2/4 data: extracting the system shared fonts')
         shutil.rmtree(fonts, ignore_errors=True)
         try: run([py, 'scripts/extract_shared_fonts.py', '--keys', keys,
@@ -326,7 +360,7 @@ def main(argv):
             if a.firmware or 'missing from the card' not in str(e): raise
             raise BuildError('this card image carries no system update with the fonts: give --firmware <unpacked firmware NCA folder>')
     icon = ORI / 'build/AppIcon.icns'
-    if not icon.exists():
+    if source and not icon.exists():
         try:
             run([py, 'scripts/extract_app_icon.py', source, '--keys', keys, '--output', icon], logs / 'icon.log')
         except BuildError:

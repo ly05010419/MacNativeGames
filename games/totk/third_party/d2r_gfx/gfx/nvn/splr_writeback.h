@@ -1,6 +1,6 @@
 /* Small uncompressed CPU feedback targets: copy on the producing GPU submission, then
    swizzle after its fence. Freshness and pool lifetime are still decided by
-   wb_write_list_body / wb_target_begin, including later CPU overwrites. */
+   wb_write_list_body / wb_rows_land, including later CPU overwrites. */
 static uint64_t splr_wb_pending[128], splr_wb_staged, splr_wb_landed;
 static unsigned splr_wb_npending;
 static _Atomic int splr_wb_on=-1;
@@ -70,13 +70,8 @@ int splr_wb_from_stage(void *entry) {
     if(!BOTW_WB_IS_STAGED(e))return -1;
     const tex_t *t=&e->t;const uint8_t *src;
     @autoreleasepool {src=((__bridge id<MTLBuffer>)e->stage).contents;}
-    void *tok;if(!wb_target_begin(t,&tok))return WB_POOL_GONE;
-    size_t off=0,pitch;int ok=1;unsigned layers=t->L.layers?t->L.layers:1;
-    for(unsigned l=0;l<t->d.levels&&ok;l++)for(unsigned y=0;y<layers&&ok;y++){
-        size_t n=splr_wb_level(t,l,&pitch);
-        ok=!nvn_swizzle(&t->d,l,y,src+off,pitch,t->mem);off+=n;
-    }
-    wb_target_end(tok);if(ok)g_wb_bytes+=off;
+    int ok=wb_rows_land(t,e->pools,src,t->d.levels);
+    if(ok==WB_POOL_GONE)return ok;
     if(++splr_wb_landed==1||splr_wb_landed%5000==0)
         MLOG("[splr-writeback] %llu staged feedback copies consumed (%llu encoded)",
             (unsigned long long)splr_wb_landed,(unsigned long long)splr_wb_staged);

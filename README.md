@@ -40,6 +40,7 @@ that runtime in [`games/oot`](games/oot/README.md).
 | Fire Emblem: Fortune's Weave | 1.1.1 (update 131072) | Mac | Community port, early; builds from a `.nup` or dump folder via MNG Launcher or `build_app.py`; live 720p/1080p/2K/4K native & MetalFX modes; [`games/fefw`](games/fefw/README.md) |
 | The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition | 1.4.3 | Mac | Early: Switch 1 saves load into the world (ten saves compared with 1.4.3, scripted) and it was played briefly by hand, not played through; resolution (up to 4K, with MetalFX) and picture ratio as in 1.4.3. Builds from its `.nup` via MNG Launcher or `build_app.py`; [docs/ns2-port.md](docs/ns2-port.md) |
 | The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition | 1.9.0 | Mac | Early: the opening of a new game and Switch 1 saves run in the world at the game's right speed at the display's rate (scripted runs of a few minutes), not played through; resolution up to 4K, with MetalFX, and the picture ratios (16:10, 21:9, 32:9); the cheats, mods and VR of the Switch 1 game are not in yet. Builds from its `.nup` (with its add-on contents) via MNG Launcher or `build_app.py`; [docs/ns2-port.md](docs/ns2-port.md) |
+| Cyberpunk 2077 | update 262144 | Mac | Early: builds from a `.nup` via `build_app.py` (not in the launcher catalog); Nomad prologue 3D garage playable at native 1080p / MetalFX on Apple silicon with offline shader corpus; [`games/cp77`](games/cp77/README.md) |
 
 Ocarina of Time, Donkey Kong Bananza, Pokopia and Splatoon Raiders package as a Mac app with `build_app.py`. Not yet: iPhone / iPad (a build path for Ocarina of Time is being tested), add-on content other than Bananza's.
 
@@ -75,10 +76,12 @@ Ocarina of Time, Donkey Kong Bananza, Pokopia and Splatoon Raiders package as a 
 | Persona 5 Royal | 1.0.2 | Mac | Early: title, menus and the opening casino at the game's 30 fps, as a Mac app; battles and longer saves not tested; built from MNG Launcher | [`games/p5r`](games/p5r/README.md) |
 | The Witcher 3: Wild Hunt | 4.04b | Mac | Bring-up: the first in-engine scene, and gameplay at Kaer Morhen from a save, at 30 fps; no Mac app yet | [`games/w3`](games/w3/README.md) |
 | 明星三缺一 2013 | v0 | Mac | Early: title, menus and a game of mahjong against the AI at 30 fps, as a Mac app | [`games/mj2013`](games/mj2013/README.md) |
+| ARK: Survival Evolved | 2.0.15 (update 1114112) | Mac | Playable: TheIsland, Scorched Earth, Aberration, Extinction, Ragnarok, and Genesis Part 1/2 in 3D, all 8 DLCs mounted, live 30–120 fps / quality presets and MetalFX upscaling, PC mouse/keyboard controls, as a Mac app; built from MNG Launcher | [`games/ark`](games/ark/README.md) |
+| Super Mario Party Jamboree | 2.3.0 | Mac | Early: opening, plaza, Minigame Bay and results by keyboard, one board into its second turn with three CPU players; not played through; built from MNG Launcher | [`games/jamboree`](games/jamboree/README.md) |
 
 Community ports keep their own runtime, graphics layer and scripts in their folder.
 
-**MNG Launcher** builds Tears of the Kingdom, Tears of the Kingdom – Nintendo Switch 2 Edition, Breath of the Wild, Breath of the Wild – Nintendo Switch 2 Edition, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal, Fire Emblem: Fortune's Weave and Mario Kart 8 Deluxe. Every other game here is built with the steps in its folder.
+**MNG Launcher** builds Tears of the Kingdom, Tears of the Kingdom – Nintendo Switch 2 Edition, Breath of the Wild, Breath of the Wild – Nintendo Switch 2 Edition, Ocarina of Time, Donkey Kong Bananza, Pokémon Pokopia, Metroid Dread, TMNT: Shredder's Revenge, Animal Crossing: New Horizons, Echoes of Wisdom, Super Mario Odyssey, Xenoblade Chronicles 3, Kirby and the Forgotten Land, Mario vs. Donkey Kong, Super Mario Bros. Wonder, Super Smash Bros. Ultimate, Octopath Traveler 0, Ori and the Blind Forest: Definitive Edition, Pokémon Violet, Pokémon Legends: Arceus, Unicorn Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal, Fire Emblem: Fortune's Weave, Mario Kart 8 Deluxe, ARK: Survival Evolved, Splatoon Raiders and Super Mario Party Jamboree. Every other game here is built with the steps in its folder.
 
 ### VR: Tears of the Kingdom and Breath of the Wild on a Meta Quest 3 (6DoF)
 
@@ -129,7 +132,7 @@ repository.
 > [!TIP]
 > **Every shader in the shared list is ready before you play.** On a Mac the game does not stop to compile it, and on an iPhone or iPad nothing is missing from the picture. The more places players cover, the smoother the game gets for everyone.
 
-The [shared shader list](docs/shader-list.md) now holds **18,927 shader variants** (15,033 shaders) from the Mac, iPhone and iPad: only states a build does not make by itself, since every build makes each shader's default variant. Every build makes them from the player's own game files, so the list holds identifiers only, never game data. Helping takes no setup:
+The [shared shader list](docs/shader-list.md) now holds **18,937 shader variants** (15,036 shaders) from the Mac, iPhone and iPad: only states a build does not make by itself, since every build makes each shader's default variant. Every build makes them from the player's own game files, so the list holds identifiers only, never game data. Helping takes no setup:
 
 1. **Play.** Every build carries each shader of the game for its default bind state. When your game meets a shader in a state that variant does not serve, or builds a render pipeline the app's list lacks, it notes it in `shader-list-contribution.txt`; default variants are never noted.
 2. **Once the file holds 100 new rows (shaders and pipelines together), the game asks you one question before it starts**, the same on a Mac, iPhone and iPad. With "Contribute shaders" the game sends the rows over HTTPS to the shader inbox ([mac-native-games.com](https://mac-native-games.com)) on its own, shortly after it starts and then every half hour, and never interrupts your play. "Don't contribute" sends nothing. The switch in Settings changes your answer at any time.
@@ -291,6 +294,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 火焰纹章：万缕千丝 | 1.1.1（更新 131072） | Mac | 社区移植，早期；可通过 MNG Launcher 或 `build_app.py` 从 `.nup` / 导出目录打包，支持 720p/1080p/2K/4K 原生与 MetalFX 热切换；[`games/fefw`](games/fefw/README.md) |
 | 塞尔达传说 王国之泪 Nintendo Switch 2 Edition | 1.4.3 | Mac | 早期：Switch 1 的存档能读进世界（十个存档和 1.4.3 做过脚本对比），手动玩过一小段，没有通关；分辨率（最高 4K，带 MetalFX）和画面比例和 1.4.3 一样。可通过 MNG Launcher 或 `build_app.py` 用它的 `.nup` 打包；[docs/ns2-port.md](docs/ns2-port.md) |
 | 塞尔达传说 旷野之息 Nintendo Switch 2 Edition | 1.9.0 | Mac | 早期：新游戏的开场和 Switch 1 的存档都能在世界里跑，游戏速度正确、帧率跟随显示器（几分钟的脚本测试），没有通关；分辨率最高 4K，带 MetalFX，画面比例可选 16:10、21:9、32:9；Switch 1 版的金手指、模组和 VR 还没有。可通过 MNG Launcher 或 `build_app.py` 用它的 `.nup`（含追加内容）打包；[docs/ns2-port.md](docs/ns2-port.md) |
+| 赛博朋克 2077 | 更新 262144 | Mac | 早期：可通过 `build_app.py` 从 `.nup` 打包（暂未加入 Launcher 目录）；流浪者序章 3D 车库场景可在 Apple silicon 原生 1080p / MetalFX 下游玩并附带离线着色器语料；[`games/cp77`](games/cp77/README.md) |
 
 时之笛、大金刚 Bananza、Pokopia 和喷射战士 涂击队可以用 `build_app.py` 打包成 Mac App。还没有：iPhone / iPad（时之笛的打包路径在测试中）、大金刚以外的追加内容。
 
@@ -326,10 +330,12 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 | 女神异闻录 5 皇家版 | 1.0.2 | Mac | 早期：标题、菜单和开场赌场，游戏原本的 30 帧，有 Mac App；战斗和长时间存读档没测；可在 MNG Launcher 里打包 | [`games/p5r`](games/p5r/README.md) |
 | 巫师 3：狂猎 | 4.04b | Mac | 开发中：第一个引擎内场景，以及读档后在凯尔莫罕游玩，30 帧；还没有 Mac App | [`games/w3`](games/w3/README.md) |
 | 明星三缺一 2013 | v0 | Mac | 早期：标题、菜单和一局对电脑的麻将，30 帧，有 Mac App | [`games/mj2013`](games/mj2013/README.md) |
+| 方舟：生存进化 | 2.0.15（更新 1114112） | Mac | 可玩：孤岛、焦土、畸变、灭绝、仙境及创世纪 1/2 3D 场景可进入游玩，已挂载全部 8 个 DLC，支持实时 30–120 帧/画质预设与 MetalFX 超分、PC 键鼠操作，有 Mac App；可在 MNG Launcher 里打包 | [`games/ark`](games/ark/README.md) |
+| 超级马力欧派对 空前盛会 | 2.3.0 | Mac | 早期：键盘玩过开场、广场、小游戏海湾和结算，一张棋盘和三个电脑玩到第二回合；没有通关；可在 MNG Launcher 里打包 | [`games/jamboree`](games/jamboree/README.md) |
 
 社区移植的游戏各自在自己的目录里带一份运行时、图形层和脚本。
 
-**MNG Launcher** 能打包：王国之泪、王国之泪 Nintendo Switch 2 Edition、旷野之息、旷野之息 Nintendo Switch 2 Edition、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版、火焰纹章：万缕千丝、马力欧卡丁车8 豪华版。其余游戏按各自目录里的步骤构建。
+**MNG Launcher** 能打包：王国之泪、王国之泪 Nintendo Switch 2 Edition、旷野之息、旷野之息 Nintendo Switch 2 Edition、时之笛、大金刚 Bananza、宝可梦 Pokopia、密特罗德 生存恐惧、忍者神龟、集合啦！动物森友会、智慧的再现、超级马力欧 奥德赛、异度神剑3、星之卡比 探索发现、马力欧 vs. 大金刚、超级马力欧兄弟 惊奇、任天堂明星大乱斗 特别版、歧路旅人0、奥日与黑暗森林 终极版、宝可梦 紫、宝可梦传说 阿尔宙斯、圣兽之王、猎天使魔女 3、异界锁链、路易吉洋馆3、女神异闻录 5 皇家版、火焰纹章：万缕千丝、马力欧卡丁车8 豪华版、方舟：生存进化、喷射战士 涂击队、超级马力欧派对 空前盛会。其余游戏按各自目录里的步骤构建。
 
 ### VR：在 Meta Quest 3 里玩王国之泪和旷野之息（6DoF）
 
@@ -373,7 +379,7 @@ Switch 2 游戏在《王国之泪》同一套运行时上运行：它们的 Ampe
 > [!TIP]
 > **公共清单里的每个着色器，开玩之前就已经准备好。** Mac 上不用停下来现场编译，iPhone 和 iPad 上画面也不会缺东西。大家玩过的地方越多，所有人玩得越流畅。
 
-[公共着色器清单](docs/shader-list.md)现在有 **18,927 个着色器变体**（15,033 个着色器），来自 Mac、iPhone 和 iPad：只收打包自己做不出的状态，因为每次打包都会给每个着色器做好默认变体。每次打包都用玩家自己的游戏文件生成，所以清单里只有标识，不含任何游戏数据。参与不需要任何设置：
+[公共着色器清单](docs/shader-list.md)现在有 **18,937 个着色器变体**（15,036 个着色器），来自 Mac、iPhone 和 iPad：只收打包自己做不出的状态，因为每次打包都会给每个着色器做好默认变体。每次打包都用玩家自己的游戏文件生成，所以清单里只有标识，不含任何游戏数据。参与不需要任何设置：
 
 1. **照常玩。** 每次打包都会把游戏里每个着色器按默认绑定状态各备一份。游戏遇到默认那份用不了的状态，或者建了 App 清单里没有的渲染管线，才会记进 `shader-list-contribution.txt`；默认变体不记。
 2. **着色器和管线合计攒够 100 条后，游戏在启动前问你一个问题**，Mac、iPhone、iPad 都一样。选“贡献着色器”，游戏会自己通过 HTTPS 把这些条目发到着色器收件箱（[mac-native-games.com](https://mac-native-games.com)）：启动后不久发一次，之后每半小时一次，不打扰游玩。选“不贡献”就什么都不发。随时可以在“设置”里的开关改。
@@ -391,6 +397,7 @@ MNG Launcher 和每个游戏**每天最多上报一次**到 [mac-native-games.co
 
 ## 更新说明
 
+- **2026-12-20 [超级马力欧派对 空前盛会 2.3.0](games/jamboree/README.md)** 使用共享运行时，支持在 Mac 上离线构建独立应用、着色器预热和游戏内设置，已实测小游戏至结算。
 - **2026-12-12：王国之泪 Nintendo Switch 2 Edition 有了 Switch 1 版的功能（Mac）。** 效果页（细节距离、视距、视野、阴影、
   景深、各项效果开关、FXAA / SMAA、锐化、环境光遮蔽）、键盘 / Xbox / PlayStation / Switch 按键图标、DualSense 拉弓扳机、
   画面清晰度页、App 自带的金手指、蓝图页、原生 5K（build_app.py --native-5k）和 4K + MetalFX 放大到 5K，以及 MNG Launcher 的设置、按键、

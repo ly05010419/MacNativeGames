@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from tools import open_packages
+from tools import mac_memory, open_packages
 from tools.builder_jobs import repo
 from tools.builder_jobs.text import t
 
@@ -43,7 +43,9 @@ class Plan:
     app_name: str | None = None
     base: str | None = None
     update: str | None = None
-    update_version: int | None = None   # the chosen update's title version, to tell an installed app of the same version
+    # the title version of the update the app is built with (update, or the one the base game's file holds too), to tell an
+    # installed app of the same version
+    update_version: int | None = None
     dlc: list = field(default_factory=list)
     keys: str | None = None
     firmware: str | None = None
@@ -81,6 +83,8 @@ def _keys(path):
 _DISPLAY_VERSIONS = {'acnh': {'1.2.1': 458752, '3.0.1': 2097152, '3.0.3': 2228224},
                      # the ports added 2026-12-01: the update each builds (their assets/expected-v*.json 'version')
                      'xc3': {'2.2.1': 720896}, 'mvdk': {'1.0.1': 65536}, 'wonder': {'1.2.1': 327680},
+                     # and of the ones before them (_supported): Metroid Dread's and Echoes of Wisdom's
+                     'dread': {'2.1.0': 327680}, 'eow': {'1.1.0': 196608},
                      # the second batch: Octopath Traveler 0's three updates (games/ot0/assets/expected-v1.0.*.json
                      # 'version'); Smash and Ori pin no title version (their builds check the update by its code hashes)
                      'ot0': {'1.0.3': 196608, '1.0.4': 262144, '1.0.5': 327680},
@@ -89,7 +93,8 @@ _DISPLAY_VERSIONS = {'acnh': {'1.2.1': 458752, '3.0.1': 2097152, '3.0.3': 222822
                      # build tells the update by its code hashes), and Luigi's Mansion 3 pins none (main's SHA-256)
                      'pokesv': {'4.0.0': 786432}, 'by3': {'1.2.0': 131072}, 'alc': {'1.0.1': 65536}, 'p5r': {'1.0.2': 65536},
                      # Mario Kart 8 Deluxe (2026-12-09): its 4.0.1 update (assets/expected-4.0.1.json version_raw)
-                     'mk8dx': {'4.0.1': 1507328}}
+                     'mk8dx': {'4.0.1': 1507328},
+                     'ark': {'2.0.15': 1114112}, 'jamboree': {'2.3.0': 458752}}
 # Those four: the title versions each build takes (the base's 0 and its one update; Kirby builds 1.0.0 only)
 PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v221 (expected-v2.2.1.json)
                  'kirby': {0},            # games/kirby/scripts/build_kirby.py: "Updates are not supported yet"
@@ -107,7 +112,9 @@ PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v
                  'alc': {0, 65536},       # games/alc/build.py: 1.0.1 only (assets/expected-v1.0.1.json)
                  'lm3': None,             # games/lm3/build.py: 1.2.0 only, by main's SHA-256 (scripts/prepare_runtime.py MAIN_120)
                  'p5r': {0, 65536},       # games/p5r/build.py: 1.0.2 only (assets/expected-1.0.2.json version_raw)
-                 'mk8dx': {0, 1507328}}   # games/mk8dx/build.py: 4.0.1 only (assets/expected-4.0.1.json version_raw), its update required
+                 'mk8dx': {0, 1507328},   # games/mk8dx/build.py: 4.0.1 only (assets/expected-4.0.1.json version_raw), its update required
+                 'jamboree': {0, 458752},  # games/jamboree/build.py: 2.3.0 only (assets/expected-2.3.0.json package), its update required
+                 'ark': {0, 1114112}}     # games/ark/build.py: 2.0.15 only (assets/expected-v2.0.15.json)
 # The games that compile their shaders with Xcode's Metal compiler while building (as Ocarina of Time): Xenoblade Chronicles
 # 3 (make shader-libs, scripts/build_shader_libs.py), Kirby (scripts/precompile_cached_shaders.py) and Smash (make
 # shader-libs: its scripts/build_shader_libs.py exits without a Metal toolchain) stop there without it. Ori compiles its
@@ -118,7 +125,7 @@ METAL_GAMES = ('xc3', 'kirby', 'ssbu')
 # The third batch: Arceus (on the Mac its runtime serves macOS's Arial Unicode, runtime/shared_font.c), Unicorn Overlord
 # and Bayonetta 3 (they draw with their own fonts; games/<game>/build.py font_source: none is fine) take the fonts given
 # but need none; Persona 5 Royal asks for no system font (app/launcher.c; its build.py does not use the fonts given)
-NO_SYSTEM_FONTS = ('dread', 'tmnt', 'ot0', 'pla', 'unicorn', 'by3', 'p5r')
+NO_SYSTEM_FONTS = ('dread', 'tmnt', 'ot0', 'pla', 'unicorn', 'by3', 'p5r', 'ark')
 # The games built from their base game only (_supported: {0}): an update dropped beside it is refused before the build,
 # with the reason. The plan above hands a build an update of a version it does not take (when no dropped one is), so that
 # the build says which it needs; these builds take none: games/kirby/scripts/build_kirby.py refuses one, and
@@ -235,6 +242,7 @@ def _folder(path):
 
 # Each game built from a .nup (tools/nup_title.py BUILT), named in both languages for the note on a .nup of another version
 NUP_NAMES = {'oot': ('Ocarina of Time', '时之笛'), 'fefw': ("Fire Emblem: Fortune's Weave", '火焰纹章：万缕千丝'),
+             'cp77': ('Cyberpunk 2077', '赛博朋克 2077'),
              'dkb': ('Donkey Kong Bananza', '大金刚 Bananza'),
              'splr': ('Splatoon Raiders', '喷射战士 涂击队'),
              'tk2': ('Tears of the Kingdom, Nintendo Switch 2 Edition', '塞尔达传说 王国之泪 Nintendo Switch 2 Edition'),
@@ -246,7 +254,7 @@ SWITCH_2_EDITIONS = {'totk': 'tk2', 'botw': 'bw2'}
 def _nup(path, inside):
     """A .nup by its package table (#2333), never by its extension: the games of nup_title.BUILT, each at one version
     (Ocarina of Time 2.0.0, Bananza 3.2.0, Fortune's Weave 1.1.1, the Nintendo Switch 2 Editions of Tears of the
-    Kingdom 1.4.3 and Breath of the Wild 1.9.0), are built from one."""
+    Kingdom 1.4.3 and Breath of the Wild 1.9.0, Splatoon Raiders 1.1.0), are built from one."""
     from tools import nup_title
     try:
         title, versions = nup_title.read(path)
@@ -346,6 +354,52 @@ def _supported(game):
             if str(v.get('version', '')).isdigit() and repo.game_of_title(str(v.get('title_id', '0' * 16))) == game}
 
 
+def _shown(game, version):
+    """The display version (1.4.3) of a title version (720896) the builds of game know, else None."""
+    for shown, number in _DISPLAY_VERSIONS.get(game, {}).items():
+        if number == version:
+            return shown
+    for v in repo.build_app().VERSIONS.values():
+        if str(v.get('version')) == str(version) and repo.game_of_title(str(v.get('title_id', '0' * 16))) == game:
+            return v['display_version']
+    return None
+
+
+# The games that are built as 1.0.0 from their base game alone: an update they do not take is no reason to refuse the file
+WITHOUT_UPDATE = ('totk', 'wonder', 'kirby', 'dread', 'tmnt')
+
+
+def _is_split(p):
+    """Whether the base game's file is a card image and its build takes one title per file: a card of several titles is split
+    for it (tools/open_packages.py), and the update on it reaches the build as one dropped beside it does."""
+    return GAME_SUFFIXES.get(Path(p.base).suffix.lower()) == 'xci' and p.game in open_packages.ONE_TITLE
+
+
+def _update_in_base(p, base):
+    """The base game's file also holds an update (a card image of both, "1G+1U") and none is dropped beside it: which
+    version that makes, said before the build (#2629: it was 1.0.0, without a word). The builds of Tears of the Kingdom
+    (build_app.py update_in_game), Breath of the Wild (identify_botw_card, from a card) and Wonder (build_wonder.py) take it
+    from the file, the card is split for others (_is_split). One of another version is left out where the base game can be
+    built alone; where the update is needed, _port_blocks refuses it."""
+    card = GAME_SUFFIXES.get(Path(p.base).suffix.lower()) == 'xci'
+    if p.update or not base.holds_update or not (p.game in ('totk', 'wonder', 'kirby') or (p.game == 'botw' and card) or _is_split(p)):
+        return
+    known, held = _supported(p.game), base.holds_update
+    if known is None or held in known:
+        p.update_version, shown = held, _shown(p.game, held)
+        p.notes.append(t(f'this file also holds the {shown} update: the app will be {shown}',
+                         f'这个文件里也有 {shown} 更新：会打包成 {shown}') if shown else
+                       t('this file also holds the update: the app is built with it', '这个文件里也有更新：会用它一起打包'))
+    elif p.game in WITHOUT_UPDATE:
+        newest = _shown(p.game, max(known)) if max(known) else None
+        p.notes.append(t('the update in this file is not a version this repository builds: the app will be 1.0.0'
+                         + (f' (for {newest}, drop its update NSP too)' if newest else ''),
+                         '这个文件里的更新是本项目不支持的版本：会打包成 1.0.0'
+                         + (f'（想要 {newest}，请再放入它的更新 NSP）' if newest else '')))
+    elif p.game != 'botw':   # its build stops at another version, which it says
+        p.update_version = held
+
+
 def needs_metal(game='oot'):
     """Ocarina of Time, Fortune's Weave or a game of METAL_GAMES on a Mac without Xcode's Metal compiler: said before its
     build starts."""
@@ -441,7 +495,7 @@ def card_update_ncas(path):
 # The games whose Mac build tools/prebuilt.py covers (build_app.py's runtimes of games/totk/Makefile), so a release's
 # Launcher builds them with no developer tools; Ocarina of Time needs Xcode (oot_needs_metal), which brings them. The
 # others (dread, tmnt, acnh: their own games/<game>/build.py) compile on this Mac.
-PREBUILT_GAMES = {'totk', 'tk2', 'bw2', 'botw', 'dkb', 'pkp', 'oot', 'fefw'}
+PREBUILT_GAMES = {'totk', 'tk2', 'bw2', 'botw', 'dkb', 'pkp', 'splr', 'oot', 'fefw'}
 
 
 def no_developer_tools():
@@ -465,10 +519,23 @@ def needs_developer_tools(game):
              f'{name}要在这台 Mac 上编译：请安装 Apple 的命令行工具（xcode-select --install）')
 
 
+def needs_newer_launcher(game):
+    """Whether the window that asks (MNG_LAUNCHER_GAMES: the games it has a case for) came before this game, which newer
+    code brought to it: the build's App could not be started there."""
+    cases = os.environ.get('MNG_LAUNCHER_GAMES')
+    return bool(cases) and game in repo.GAMES and game not in cases.split(',')
+
+
 def plan(items, work=None, open_fonts=False):
     """The build these items make. work: the work folder the build will use (fonts extracted there count). open_fonts:
     the player chose 用开源字体, so a game file without system fonts builds with the open-source Noto fonts."""
     p = _plan(items, work, open_fonts)
+    if needs_newer_launcher(p.game):
+        p.blocks.insert(0, t('this game needs a newer MNG Launcher: update the Launcher first, then build the game',
+                             '这个游戏需要新版 MNG Launcher：请先更新 Launcher，再打包这个游戏'))
+    too_small = mac_memory.problem(p.game)   # said as soon as the files are dropped, not after the whole build
+    if too_small:
+        p.blocks.append(t(*too_small))
     if p.game and p.game not in PREBUILT_GAMES and no_developer_tools():
         p.blocks.append(needs_developer_tools(p.game))
         p.tool_blocks.append(p.blocks[-1])
@@ -513,10 +580,6 @@ def _plan(items, work=None, open_fonts=False):
         return p
     p.base, p.game = base.path, base.game
     p.app_name = repo.GAMES.get(base.game) if base.game else None
-    if base.game == 'splr' and not p.app_name:
-        p.blocks.append(t('Build Splatoon Raiders with build_app.py. See games/splr/README.md.',
-                          '请使用 build_app.py 打包喷射战士 涂击队，详见 games/splr/README.md。'))
-        return p
     if base.role in ('ns2_dump', 'nup'):
         p.needs_keys = False
         p.fonts = (by_role('fonts') or [Item('', '')])[-1].path or None
@@ -558,6 +621,7 @@ def _plan(items, work=None, open_fonts=False):
             p.notes.append(t('not a version this repository builds, left out: ', '本项目不支持的版本，不用：') + ', '.join(skipped))
         if len(usable) > 1:
             p.notes.append(t(f'{len(usable)} updates: the newest one is used', f'{len(usable)} 个更新：用最新的一个'))
+    _update_in_base(p, base)
     p.dlc = [i.path for i in by_role('dlc', p.game)]
     # Animal Crossing on a combined card (its update and add-ons on the card too): games/acnh/build.py splits it
     # (tools/split_card.py), its update given as the card itself unless one is dropped separately
@@ -597,7 +661,9 @@ def _plan(items, work=None, open_fonts=False):
         p.blocks.append(t(*BASE_ONLY[p.game]))
     if p.game in ('dread', 'tmnt') and p.dlc:
         p.blocks.append(t('This game does not accept add-on packages', '此游戏不接收附加内容包'))
-    if p.game == 'eow' and p.update_version != 196608:
+    # what is on a card of several titles that the keys could not read is not known yet: the keys' block comes first
+    unread = _is_split(p) and (base.version is None or bool(base.problem)) and (card_titles(p.base) or 0) > 1
+    if p.game == 'eow' and p.update_version != 196608 and not unread:
         p.blocks.append(t('Echoes of Wisdom needs its 1.1.0 update next to the base game', '智慧的再现需要和本体一起放入 1.1.0 更新'))
     # games/odyssey/scripts/extract_code.py: the app is the 1.3.0 or 1.4.1 update's code; a base NSP alone stopped there
     # after its preparations (the website's reports 219, 364, 365, 387, 415). One that holds the update passes
@@ -614,7 +680,7 @@ def _plan(items, work=None, open_fonts=False):
                           '动物森友会需要和本体一起放入 3.0.3 更新（或 3.0.1 / 1.2.1）'))
     if p.game == 'acnh' and p.dlc and p.update_version not in (2097152, 2228224):
         p.blocks.append(t('Animal Crossing\'s add-ons need the 3.0.1 or 3.0.3 update', '动物森友会的追加内容需要 3.0.1 或 3.0.3 更新'))
-    _port_blocks(p, base.holds_update)
+    _port_blocks(p, held=p.update_version is not None or unread)
     # games/mk8dx/build.py: the game stops at its start without the console's Mii parts (runtime/mii_model.c), which come
     # from the player's firmware; a work folder that already holds them needs none
     if p.game == 'mk8dx' and not p.firmware and not _mii_parts_in(work):
@@ -639,11 +705,12 @@ def _mii_parts_in(work):
         return False
 
 
-def _port_blocks(p, holds_update=None):
+def _port_blocks(p, held=False):
     """What the builds of the ports added 2026-12-01 refuse, said before they start (each games/<game>/build.py refuses
-    the same with the same reason). An update whose version is not known yet (no keys) is left to the keys' block."""
-    wrong_update = (p.update and p.update_version is not None
-                    and p.update_version not in (PORT_VERSIONS.get(p.game) or {p.update_version}))
+    the same with the same reason). An update whose version is not known yet (no keys) is left to the keys' block. held:
+    the card image dropped holds an update that its build gets (_update_in_base), or may (its titles are not read yet)."""
+    has_update = p.update or held
+    wrong_update = p.update_version is not None and p.update_version not in (PORT_VERSIONS.get(p.game) or {p.update_version})
     if p.game == 'xc3':
         if GAME_SUFFIXES.get(Path(p.base).suffix.lower()) != 'nsp':   # build.py check_package: a PFS0 package only
             p.blocks.append(t('Xenoblade Chronicles 3 is built from NSP files: drop the base game NSP (not a card image)',
@@ -655,7 +722,7 @@ def _port_blocks(p, holds_update=None):
             p.blocks.append(t('Xenoblade Chronicles 3\'s add-ons need the 2.2.1 update next to the base game',
                               '异度神剑3 的追加内容需要和本体一起放入 2.2.1 更新'))
     if p.game == 'mvdk':
-        if not p.update:
+        if not has_update:
             p.blocks.append(t('Mario vs. Donkey Kong is built as 1.0.1: drop its 1.0.1 update (NSP) next to the base game',
                               '马力欧 vs. 大金刚要打包成 1.0.1：请和本体一起放入 1.0.1 更新（NSP）'))
         elif wrong_update:
@@ -664,11 +731,11 @@ def _port_blocks(p, holds_update=None):
     if p.game == 'wonder' and wrong_update:
         p.blocks.append(t('Super Mario Bros. Wonder builds 1.0.0, or 1.2.1 with its 1.2.1 update: this update is another version',
                           '超级马力欧兄弟 惊奇只能打包 1.0.0，或加 1.2.1 更新打包 1.2.1：这个更新是别的版本'))
-    if p.game == 'ssbu' and not p.update:   # build_ssbu.py --update is required: the app runs the update's code
+    if p.game == 'ssbu' and not has_update:   # build_ssbu.py --update is required: the app runs the update's code
         p.blocks.append(t('Super Smash Bros. Ultimate runs its 13.0.2 or 13.0.5 update: drop that update (NSP) next to the base game',
                           '任天堂明星大乱斗 特别版要用 13.0.2 或 13.0.5 更新：请和本体一起放入这个更新（NSP）'))
     if p.game == 'ot0':   # build_ot0.py --update is required: 1.0.3, 1.0.4 or 1.0.5
-        if not p.update:
+        if not has_update:
             p.blocks.append(t('Octopath Traveler 0 runs its 1.0.3, 1.0.4 or 1.0.5 update: drop that update (NSP) next to the base game',
                               '歧路旅人0 要用 1.0.3、1.0.4 或 1.0.5 更新：请和本体一起放入这个更新（NSP）'))
         elif wrong_update:
@@ -681,10 +748,8 @@ def _port_blocks(p, holds_update=None):
     one = _ONE_VERSION.get(p.game)
     if one:
         name, zh, shown, card_holds_it = one
-        # a combined card is split for the builds that take one title per file (tools/open_packages.py ONE_TITLE)
         card = GAME_SUFFIXES.get(Path(p.base).suffix.lower()) == 'xci'
-        split = card and p.game in open_packages.ONE_TITLE and (holds_update is not None or (card_titles(p.base) or 0) > 1)
-        if not p.update and not split and not (card_holds_it and card):
+        if not has_update and not (card_holds_it and card):
             where = ' (or a card image holding it)' if card_holds_it else ''
             zh_where = '（或用带这个更新的卡带镜像）' if card_holds_it else ''
             p.blocks.append(t(f'{name} is built as {shown}: drop its {shown} update (NSP) next to the base game{where}',
@@ -693,7 +758,7 @@ def _port_blocks(p, holds_update=None):
             p.blocks.append(t(f'{name} builds {shown} only: this update is another version',
                               f'{zh}只能打包 {shown}：这个更新是别的版本'))
     # Unicorn Overlord takes its two add-ons (games/unicorn/build.py --dlc, each pinned by its package hash)
-    if p.game in ('kirby', 'mvdk', 'wonder', 'ot0', 'ori', 'pokesv', 'pla', 'by3', 'alc', 'lm3', 'p5r') and p.dlc:
+    if p.game in ('kirby', 'mvdk', 'wonder', 'ot0', 'ori', 'pokesv', 'pla', 'by3', 'alc', 'lm3', 'p5r', 'jamboree') and p.dlc:
         p.blocks.append(t(f'{_EN_NAMES.get(p.game, repo.GAMES[p.game])} does not accept add-on packages',
                           f'{_ZH_NAMES[p.game]}不接收附加内容包'))
 
@@ -708,7 +773,9 @@ _ONE_VERSION = {'pokesv': ('Pokémon Violet', '宝可梦 紫', '4.0.0', False),
                 'alc': ('Astral Chain', '异界锁链', '1.0.1', True),
                 'lm3': ("Luigi's Mansion 3", '路易吉洋馆3', '1.2.0', False),
                 'p5r': ('Persona 5 Royal', '女神异闻录5 皇家版', '1.0.2', False),
-                'mk8dx': ('Mario Kart 8 Deluxe', '马力欧卡丁车8 豪华版', '4.0.1', False)}   # games/mk8dx/build.py NEEDS_UPDATE
+                'mk8dx': ('Mario Kart 8 Deluxe', '马力欧卡丁车8 豪华版', '4.0.1', False),   # games/mk8dx/build.py NEEDS_UPDATE
+                'jamboree': ('Super Mario Party Jamboree', '超级马力欧派对 空前盛会', '2.3.0', False),   # games/jamboree/build.py NEEDS_UPDATE
+                'ark': ('ARK: Survival Evolved', '方舟：生存进化', '2.0.15', True)}
 _EN_NAMES = {game: one[0] for game, one in _ONE_VERSION.items()}
 
 

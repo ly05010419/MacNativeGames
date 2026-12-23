@@ -224,7 +224,7 @@ static NSString *blueprint_row_text(NSDictionary *row) {
  self.fileButton.frame=NSMakeRect(W-14-self.fileButton.frame.size.width,y-bh,self.fileButton.frame.size.width,bh);[self addSubview:self.fileButton];
  y-=bh+6;
  CGFloat noteH=30,bottom=8+noteH+4;
- NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(14,bottom,W-28,fmax(0,y-bottom))];
+ NSScrollView *scroll=[[TOTKPageScroll alloc] initWithFrame:NSMakeRect(14,bottom,W-28,fmax(0,y-bottom))];
  scroll.hasVerticalScroller=YES;scroll.autohidesScrollers=YES;scroll.scrollerStyle=NSScrollerStyleOverlay;scroll.drawsBackground=NO;scroll.borderType=NSNoBorder;
  TOTKBlueprintsGrid *grid=[[TOTKBlueprintsGrid alloc] initWithFrame:NSMakeRect(0,0,scroll.contentSize.width,scroll.contentSize.height)];
  scroll.documentView=grid;[self addSubview:scroll];self.scroll=scroll;self.grid=grid;

@@ -3,7 +3,7 @@ its 13.0.2 / 13.0.5 update is refused before the build with the reason (the upda
 in the build, so no title version is pinned here), the add-ons the player drops reach scripts/build_ssbu.py as the one
 folder its --dlc takes, the build runs games/ssbu/build.py, which runs scripts/build_ssbu.py with the launcher's arguments
 and its numbered steps as stage lines, the app (signed with its bundle ID as the designated requirement, recording its
-work folder) is found by org.macnativegames.ssbu, update_runtime.py answers a full build for it, and its pages are Storage
+work folder) is found by org.macnativegames.ssbu and updated from that folder, and its pages are Storage
 and Saves (its data is in SSBU/)."""
 import contextlib
 import importlib.util
@@ -18,9 +18,10 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 
 from tools.builder import games, saves, storage  # noqa: E402
+from launcher_port_cases import NoWorkFolder  # noqa: E402
 from tools.builder_jobs import build_job, classify, installed, repo, tabs  # noqa: E402
 
 BASE, UPDATE, DLC = '01006A800016E000', '01006A800016E800', '01006A800016F001'
@@ -82,7 +83,7 @@ class Wiring(unittest.TestCase):
         script = (ROOT / 'games/ssbu/scripts/build_ssbu.py').read_text()
         self.assertIn(f"APP_NAME, BUNDLE_ID, EXECUTABLE = '{build.APP_NAME}', '{build.BUNDLE_ID}'", script)
         self.assertIn("f'-r=designated => identifier \"{BUNDLE_ID}\"'", script)
-        self.assertIn('MNGWorkFolder=str(work.resolve())', script)
+        self.assertIn('**port_bundle.update_record(work.resolve(), GAME_DIR.parents[1])', script)
         self.assertIn('#define GAME_FOLDER "SSBU"', (ROOT / 'games/ssbu/runtime/game_version.h').read_text())
         self.assertEqual(games.SSBU.data_folder, 'SSBU')
         self.assertEqual(games.PAGES['ssbu'], ('storage', 'saves'))
@@ -182,21 +183,8 @@ class Adapter(unittest.TestCase):
         self.assertIn('ERROR: fake_build_ssbu.py stopped: ExeFS main: SHA-256 abc... is neither 13.0.2 nor 13.0.5', text)
 
 
-class Update(unittest.TestCase):
-    def test_update_runtime_answers_a_full_build(self):
-        import update_runtime
-        with tempfile.TemporaryDirectory() as tmp:
-            app = Path(tmp) / 'Super Smash Bros. Ultimate.app'
-            (app / 'Contents').mkdir(parents=True)
-            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
-                'CFBundleIdentifier': 'org.macnativegames.ssbu', 'CFBundleShortVersionString': '13.0.5',
-                'MNGWorkFolder': str(Path(tmp) / 'work')}))
-            answer = update_runtime.plan(app)
-            self.assertEqual((answer['kind'], answer['game'], answer['version']), ('full', 'ssbu', 'v1305'))
-            self.assertEqual(answer['work'], str(Path(tmp) / 'work'))
-            with self.assertRaises(update_runtime.BuildError) as refused:
-                update_runtime.main([str(app)])
-            self.assertIn('no update without its game files', str(refused.exception))
+class Update(NoWorkFolder, unittest.TestCase):   # with one: tests/test_ssbu_update.py
+    GAME, DISPLAY, VERSION = 'ssbu', '13.0.5', 'v1305'
 
 
 if __name__ == '__main__':

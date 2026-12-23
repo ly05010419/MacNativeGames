@@ -23,8 +23,10 @@ BOTW2_TITLE = '04007EF00011E000'   # Breath of the Wild, Nintendo Switch 2 Editi
 BOTW2_VERSION = 1114112   # its one program package (1.9.0); the upgrade pack is add-on content: build_app.py NS2, games/botw2
 SPLR_TITLE = '0400380020056000'
 SPLR_VERSION = 65536    # Splatoon Raiders 1.1.0 update: build_app.py NS2, games/splr/assets/expected-v65536.json
+CP77_TITLE = '0400DDB020648000'
+CP77_VERSION = 262144   # Cyberpunk 2077 update: games/cp77/scripts/import_nup.py, games/cp77/assets/expected-v262144.json
 BUILT = {OOT_TITLE: OOT_VERSION, BANANZA_TITLE: BANANZA_VERSION, FEFW_TITLE: FEFW_VERSION, TOTK2_TITLE: TOTK2_VERSION,
-         BOTW2_TITLE: BOTW2_VERSION, SPLR_TITLE: SPLR_VERSION}
+         BOTW2_TITLE: BOTW2_VERSION, SPLR_TITLE: SPLR_VERSION, CP77_TITLE: CP77_VERSION}
 READ_ERRORS = (NupError, OSError, ValueError, struct.error, IndexError)
 
 

@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #include "../runtime/exit_reason.h"   /* every way out says why */
+#include "launcher_check.h"   /* --check: packaging starts the launcher once, so macOS has read the app */
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
@@ -188,8 +189,8 @@ static void fail(NSString *s) {
 static BOOL make_dir(NSString *p) { return [NSFileManager.defaultManager createDirectoryAtPath:p withIntermediateDirectories:YES attributes:nil error:nil]; }
 
 int main(int argc, char **argv) {
-    (void)argc; (void)argv;
     @autoreleasepool {
+        if (launcher_only_checks(argc, argv)) return launcher_check(game_binary().fileSystemRepresentation);
         [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
         Launcher *l = [Launcher new]; NSApp.delegate = l;
         mng_quit_watch(); [NSApp run];

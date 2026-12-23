@@ -6,7 +6,7 @@ import SwiftUI
 /// a sheet with update notes. The notes are a file each version must commit (mac/Resources/whats-new.json, checked by
 /// make_app.py, published beside the release's disk image; "新版本 必须提交一个 更新说明文件"). When a newer Launcher is
 /// out the sheet shows its notes and 更新 beside 取消 ("当我们有新版本 就显示 更新按钮 … 这个弹出 就变成 新版本里的 更新说明
-/// 文件 内容"); otherwise this version's own, with 取消 only.
+/// 文件 内容"); otherwise this version's own, with 取消 only, under those of the code published since (CodeUpdate.swift).
 enum WhatsNew {
     struct Item: Equatable { let en: String; let zh: String }
 
@@ -106,6 +106,7 @@ struct WhatsNewSheet: View {
 
     private var newer: (version: String, url: URL, notes: [WhatsNew.Item])? { WhatsNew.newer(model) }
     private var items: [WhatsNew.Item] { newer.map(\.notes) ?? WhatsNew.carried }
+    private var code: [CodeNews.Update] { newer == nil ? model.codeUpdates : [] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -115,14 +116,10 @@ struct WhatsNewSheet: View {
                 Text(newer != nil ? T.whatsNew : T.thisUpdate).font(.title2.weight(.bold))
                 Spacer()   // no name or version beside it (user 2026-11-21: "去掉 游戏安装器 和 版本号": the title has them)
             }
-            if items.isEmpty {   // a newer release that published no notes
-                Text(T.whatsNewNoNotes).font(.body).foregroundStyle(.secondary)
-            }
-            ForEach(Array(items.enumerated()), id: \.offset) { i, item in
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text("\(i + 1).").font(.body.monospacedDigit().weight(.semibold)).foregroundStyle(.secondary)
-                    Text(T.s(item.en, item.zh)).font(.body).fixedSize(horizontal: false, vertical: true)
-                }
+            if code.reduce(items.count, { $0 + $1.items.count + 1 }) > 14 {   // more than a sheet's height
+                ScrollView { notes.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 440)
+            } else {
+                notes
             }
             // with a newer Launcher: 取消 on the left, 更新 on the right ("更新放右边， 取消 放左边"); without: 取消 alone, on
             // the right ("只有一个取消 按钮， 放右边 就行"); both wider than their words ("按键 长一点")
@@ -146,6 +143,32 @@ struct WhatsNewSheet: View {
         .padding(24)
         .frame(width: 460)
         .onAppear { if let version = WhatsNew.releaseVersion { seen = version } }   // shown: not again at the next start
+    }
+
+    private var notes: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(code, id: \.number) { update in
+                Text(T.codeUpdateOf(update.day)).font(.headline)
+                list(update.items.map { WhatsNew.Item(en: $0.en, zh: $0.zh) })
+            }
+            if !code.isEmpty {
+                if model.codeNumbers.newer { Text(T.codeHow).font(.callout).foregroundStyle(.secondary) }
+                Text("\(T.windowName) \(WhatsNew.releaseVersion ?? "")").font(.headline)
+            }
+            if items.isEmpty {   // a newer release that published no notes
+                Text(T.whatsNewNoNotes).font(.body).foregroundStyle(.secondary)
+            }
+            list(items)
+        }
+    }
+
+    private func list(_ items: [WhatsNew.Item]) -> some View {
+        ForEach(Array(items.enumerated()), id: \.offset) { i, item in
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("\(i + 1).").font(.body.monospacedDigit().weight(.semibold)).foregroundStyle(.secondary)
+                Text(T.s(item.en, item.zh)).font(.body).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var cancel: some View {

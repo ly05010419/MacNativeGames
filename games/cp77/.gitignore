@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+build/
+extracted/
+rewritten/
+analysis/
+*.app/
+tools/totk_xlate/obj/
+tools/totk_xlate/bin/
+tools/totk_xlate/proof/obj/
+tools/totk_xlate/proof/bin/
+*.tmp

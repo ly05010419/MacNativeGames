@@ -33,7 +33,7 @@ The game talks to Horizon (the Switch OS) through system calls and IPC. The host
 and synchronization, memory, the file system (the RomFS straight from the extracted image; saves in your profile
 folder), time, settings, the account, input (keyboard and game controllers, with rumble and motion), audio (the
 audio renderer with its effects, mixed and played through Core Audio), the software keyboard (the Mac keyboard), and
-the movie decoder (VP9 through libvpx). A small number of fixed patches change the game itself, each checked against
+the movie decoder (VP8 and VP9 through libvpx). A small number of fixed patches change the game itself, each checked against
 the original instructions first: frame timing by real time, the 60 FPS present interval, the output resolution.
 
 Guest memory must lie below 2^39 (the SDK encodes IPC buffer addresses in 39 bits). On macOS 26 the host reserves the
@@ -180,7 +180,7 @@ outside the app, so playing does not change the signed resources. A full verific
 image's file identity and modification metadata match; `TOTK_ROMFS_VERIFY=full` forces a fresh SHA-256 check.
 
 The output is macOS-only: Apple silicon, macOS 26 or later, and an AppKit launcher. There is no iPhone/iOS build option.
-The separate cumulative 1.2.1 and 1.4.3 updates are accepted with `--update` (NSP or NSZ). NSZ updates are decompressed and their NCA hashes verified locally. Other versions, DLC, combined packages, personalized tickets and compressed base games (NSZ/XCZ) remain unsupported.
+The separate cumulative 1.2.1 and 1.4.3 updates are accepted with `--update` (NSP or NSZ), or inside the game file (a card image of the base game and its update): each reader takes its own Program NCA, the update's being the one with a BKTR section. NSZ updates are decompressed and their NCA hashes verified locally. Other versions, DLC, personalized tickets and compressed base games (NSZ/XCZ) remain unsupported.
 Changing an input path, size, or modification time invalidates the extraction manifest, including its NCA offsets;
 verified version-specific output can still be reused after the new input's code passes the hash checks.
 

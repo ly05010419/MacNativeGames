@@ -36,7 +36,6 @@ int main(int argc, char **argv) {
     setenv("TOTK_GPU_BLOCKRT", "1", 1);
     setenv("TOTK_GPU_MIDCLEAR", "1", 1);
     setenv("TOTK_GPU_WIDEN", "1", 1);
-    setenv("TOTK_GPU_BUDGET_MB", "5000", 0);
     setenv("DM_PRESENT_LINK_FALLBACK", "1", 1);
     /* No recording of runtime-compiled shader sources: nvn_mtl.m keeps them next to the executable for
        scripts/build_shader_libs.py, which inside the app is the signed bundle (2026-11-18: two .metal files appeared in

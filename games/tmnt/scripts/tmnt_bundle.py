@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 _import_path = sys.path[:]
-from build_app import clone, install_app, record_update_source
+from build_app import check_installed, clone, install_app, record_update_source
 sys.path[:] = _import_path  # shared builder prepends TOTK scripts; keep TMNT imports isolated
 
 

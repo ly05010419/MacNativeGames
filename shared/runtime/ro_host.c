@@ -7,6 +7,11 @@
    module's real tables and runs its constructors. Measured 23.10.: of the 98 NROs, 88 need no rewrite at all and 10 one x18
    site; none carries an svc or thread-register access, so an NRO with host gates is refused by name. */
 #include "runtime.h"
+#if defined(GAME_JAMBOREE)
+#include "jamboree_ro.h"
+#include "game_version.h"
+#include "nro_digests.h"
+#endif
 #if defined(GAME_TMNT)
 #include "tmnt_nro_digest.h"
 #include <TargetConditionals.h>
@@ -41,7 +46,11 @@ typedef struct { uint32_t unused, mod0; uint64_t pad; char magic[4]; uint32_t ve
 typedef struct { uint32_t name; uint8_t info, other; uint16_t shndx; uint64_t value, size; } Sym;
 typedef struct { uint64_t offset, info; int64_t addend; } Rela;
 
+#if defined(GAME_JAMBOREE)
+enum { MAX_MODS = 139 };   /* NRR 2.3.0 */
+#else
 enum { MAX_MODS = 128 };
+#endif
 typedef struct {
     _Atomic uintptr_t base;            /* 0 = free slot; with text_end read by the preemption signal handler */
     _Atomic uint64_t text_end;
@@ -49,6 +58,9 @@ typedef struct {
     char digest[65];
     const Sym *sym; const char *str; uint32_t nsym;
     uint32_t *hash; uint32_t hash_mask;
+#if defined(GAME_JAMBOREE)
+    uint8_t *perm;   /* 4 KiB permissions and RELRO locks */
+#endif
     uint64_t fini;
     void *guest;                       /* the game's nn::ro::Module */
     _Alignas(16) uint8_t ro_object[0x100];   /* the SDK's RoModule, filled with this module's tables */
@@ -78,9 +90,25 @@ static char *read_text(const char *path, size_t *n) {
 #if defined(GAME_TMNT)
     if (size < 0 || size > (512l << 20)) runtime_fail("NRO artifact size");
 #endif
+#if defined(GAME_JAMBOREE)
+    if (size < 0 || size > (512l << 20)) runtime_fail("NRO artifact size");
+#endif
     char *b = malloc((size_t)size + 1); if (!b || fread(b, 1, (size_t)size, f) != (size_t)size) runtime_fail("read rewritten NRO table");
     fclose(f); b[size] = 0; if (n) *n = (size_t)size; return b;
 }
+#if defined(GAME_JAMBOREE)
+static void jamboree_verify(const char *id, const char *suffix, const void *data, size_t n) {
+    char hex[65], key[100];
+    snprintf(key, sizeof key, "nro/%s.%s", id, suffix);
+    nro_digest(data, (uint32_t)n, hex);
+    for (size_t i = 0; i < sizeof jamboree_nros / sizeof *jamboree_nros; ++i) {
+        if (strcmp(key, jamboree_nros[i].name)) continue;
+        if (strcmp(hex, jamboree_nros[i].sha)) runtime_fail("Jamboree NRO rewrite digest mismatch");
+        return;
+    }
+    runtime_fail("Jamboree NRO not in the verified module set");
+}
+#endif
 
 /* The module's exports, for runtime_symbol (loader.c) and the lazy binder. */
 static void make_hash(RoMod *m) {
@@ -116,6 +144,9 @@ int runtime_ro_code_pc(uint64_t pc) {
         if (b && pc >= b && pc - b < atomic_load_explicit(&g_mods[i].text_end, memory_order_relaxed)) return 1; }
     return 0;
 }
+#if defined(GAME_JAMBOREE)
+#include "jamboree_relro.inc"
+#else
 /* QueryMemory for the NROs (services.c): what Horizon reports for a module ro loaded, ModuleCode (8) for text r-x and
    rodata r--, ModuleCodeData (9) for data and bss rw-, then the key page and the patch area. The SDK's
    nn::ro::detail::GetExceptionInfo finds the module of a throwing pc this way (ModuleCode back to its start, then
@@ -137,6 +168,7 @@ int runtime_ro_query(uint64_t a, uint64_t *base, uint64_t *size, unsigned *state
     pthread_rwlock_unlock(&g_lock);
     return found;
 }
+#endif
 int runtime_ro_module_offset(uint64_t pc, const char **name, uint64_t *off) {
     for (int i = 0; i < MAX_MODS; i++) { uintptr_t b = atomic_load(&g_mods[i].base);
         if (b && pc >= b && pc - b < g_mods[i].map_size) { *name = g_mods[i].digest; *off = pc - b; return 1; } }
@@ -151,6 +183,9 @@ static void relocate(RoMod *m, uint8_t *base, const uint64_t *tags) {
     for (int l = 0; l < 2; l++) for (uint64_t at = lists[l].table; lists[l].table && at < lists[l].table + lists[l].size; at += sizeof(Rela)) {
         const Rela *r = (const Rela *)(base + at); unsigned kind = (unsigned)r->info; uint32_t si = (uint32_t)(r->info >> 32);
         if (r->offset < m->data_off || r->offset + 8 > m->key_off || si >= m->nsym) runtime_fail("NRO relocation outside its data");
+#if defined(GAME_JAMBOREE)
+    if (kind >= 1028 && kind <= 1031) continue;   /* __nnmusl_init_dso resolves TLS */
+#endif
         uint64_t *where = (uint64_t *)(base + r->offset);
         if (kind == 1027) { if (r->addend < 0 || (uint64_t)r->addend >= m->key_off) runtime_fail("NRO relative addend"); *where = (uintptr_t)base + (uint64_t)r->addend; relative++; continue; }
         if (kind != 257 && kind != 1025 && kind != 1026) { fprintf(stderr, "[ssbu] NRO %s relocation kind %u\n", m->digest, kind); runtime_fail("NRO relocation kind"); }
@@ -162,18 +197,28 @@ static void relocate(RoMod *m, uint8_t *base, const uint64_t *tags) {
                 p = (s->info >> 4) != 0 && (s->other & 3) == 0 && *name ? runtime_symbol(name) : self;
                 if (!p) p = self; }
 #else
+#if defined(GAME_JAMBOREE)
+            if (s->shndx) { void *self = s->shndx == 0xfff1 ? (void *)(uintptr_t)s->value : base + s->value;
+                p = (s->info >> 4) != 0 && (s->other & 3) == 0 && *name ? runtime_symbol(name) : self;
+                if (!p) p = self; }
+#else
             if (s->shndx) p = s->shndx == 0xfff1 ? (void *)(uintptr_t)s->value : base + s->value;
+#endif
 #endif
             else { p = runtime_override(name); if (p) p = runtime_hle_wrap_named(p, name); else p = runtime_symbol(name); }
             resolved[si] = p;
         }
         void *p = resolved[si];
         if (!p && (s->info >> 4) == 2) { weak++; *where = 0; continue; }
+#if !defined(GAME_JAMBOREE)
         if (!p && kind == 1026) { *where = (uintptr_t)runtime_lazy_defer((uintptr_t)where, name); lazy++; continue; }
+#endif
         if (!p) { fprintf(stderr, "[ssbu] NRO %s: %s is not defined by any loaded module\n", m->digest, name); runtime_fail("NRO import unresolved"); }
         *where = (uintptr_t)p + (kind == 1026 ? 0 : (uint64_t)r->addend); symbolic++;
+#if !defined(GAME_JAMBOREE)
         const char *owner; uint64_t off;   // bound to another NRO: reset when that one is unloaded (runtime_lazy_unbind)
         if (kind == 1026 && !s->shndx && runtime_ro_module_offset((uintptr_t)p, &owner, &off)) { runtime_lazy_track((uintptr_t)where, name); tracked++; }
+#endif
     }
     /* DT_RELR (36/35): runs of relative relocations as address + bitmap entries. */
     for (uint64_t at = tags[36], next = 0; tags[36] && at < tags[36] + tags[35]; at += 8) {
@@ -191,6 +236,9 @@ static uint32_t ro_initialize(void) { fprintf(stderr, "[ssbu] nn::ro::Initialize
 static uint32_t ro_register(void *info, const void *nrr) {
     uint32_t count = 0; uint64_t program = 0;
     if (nrr && !memcmp(nrr, "NRR0", 4)) { memcpy(&program, (const uint8_t *)nrr + 0x330, 8); memcpy(&count, (const uint8_t *)nrr + 0x344, 4); }
+#if defined(GAME_JAMBOREE)
+    if (program != GAME_TITLE_ID || count != MAX_MODS) runtime_fail("Jamboree NRR identity or count mismatch");
+#endif
     fprintf(stderr, "[ssbu] nn::ro::RegisterModuleInfo(%p): NRR of %016llx with %u module digests\n", info, (unsigned long long)program, count);
     return 0;
 }
@@ -249,18 +297,34 @@ static uint32_t ro_load(void *module, const void *image, void *buffer, uint64_t 
 #if defined(GAME_TMNT)
     tmnt_nro_check(layout, n, TMNT_NRO_LAYOUT);
 #endif
+#if defined(GAME_JAMBOREE)
+    jamboree_verify(hex, "fixups.tsv", layout, n);
+#endif
     snprintf(path, sizeof path, "%s/nro/%s.gates.tsv", runtime_rewritten_dir, hex);
     size_t ngate_bytes = 0; char *gates = read_text(path, &ngate_bytes);
     if (!gates || ngate_bytes) { fprintf(stderr, "[ssbu] NRO %s carries host gates\n", hex); runtime_fail("an NRO with svc / timer gates is not wired yet"); }
 #if defined(GAME_TMNT)
     tmnt_nro_check(gates, ngate_bytes, TMNT_NRO_GATES);
 #endif
+#if defined(GAME_JAMBOREE)
+    jamboree_verify(hex, "gates.tsv", gates, ngate_bytes);
+#endif
     free(gates);
     pthread_rwlock_wrlock(&g_lock);
+#if defined(GAME_JAMBOREE)
+    RoMod *m = NULL;
+    for (int i = 0; i < MAX_MODS; i++) if (!g_mods[i].guest) { m = &g_mods[i]; m->guest = module; break; }
+#else
     RoMod *m = NULL; for (int i = 0; i < MAX_MODS && !m; i++) if (!atomic_load(&g_mods[i].base)) m = &g_mods[i];
+#endif
     pthread_rwlock_unlock(&g_lock);
+#if defined(GAME_JAMBOREE)
+    if (!m) runtime_fail("no free Jamboree NRO slots");
+    memset(m->ro_object, 0, sizeof m->ro_object); snprintf(m->digest, sizeof m->digest, "%s", hex);
+#else
     if (!m) runtime_fail("more than 128 NRO modules loaded");
     memset(m->ro_object, 0, sizeof m->ro_object); m->guest = module; snprintf(m->digest, sizeof m->digest, "%s", hex);
+#endif
     uint64_t patch_off = layout_value(layout, "PATCH_OFF"), key_off = layout_value(layout, "KEY_PAGE_OFF");
     uint64_t text_end = layout_value(layout, "TEXT_END"), data_off = layout_value(layout, "DATA_OFF");
     free(layout);
@@ -282,6 +346,10 @@ static uint32_t ro_load(void *module, const void *image, void *buffer, uint64_t 
     m->file_size = (uint64_t)st.st_size; m->map_size = page_up(m->file_size); m->data_off = data_off; m->key_off = key_off; m->patch_off = patch_off;
 #endif
     if (key_off % 0x4000 || key_off + 0x4000 > patch_off || patch_off > m->file_size || text_end > data_off || h.size > key_off) runtime_fail("rewritten NRO layout");
+#if defined(GAME_JAMBOREE)
+    if (m->file_size > (512u << 20) || text_end > h.size || data_off % 4096 ||
+        page_up(text_end) > data_off || data_off >= key_off) runtime_fail("Jamboree NRO segment boundaries");
+#endif
 #if defined(GAME_TMNT)
 #if TARGET_OS_IPHONE
     if (text_end != TMNT_IOS_NRO_TEXT_END || data_off != TMNT_IOS_NRO_DATA_OFF ||
@@ -333,6 +401,9 @@ static uint32_t ro_load(void *module, const void *image, void *buffer, uint64_t 
     if (base == MAP_FAILED || fread(base, 1, m->file_size, f) != m->file_size) runtime_fail("map rewritten NRO");
     fclose(f);
 #endif
+#if defined(GAME_JAMBOREE)
+    jamboree_verify(hex, "patched.bin", base, (size_t)m->file_size);
+#endif
     /* The rewrite changes only text words and appends after the image: everything else equals what the game read. */
     if (memcmp(base + text_end, (const uint8_t *)image + text_end, h.size - text_end)) runtime_fail("rewritten NRO data differs from the game's NRO");
     uint64_t *key = (uint64_t *)(base + key_off); for (int i = 0; i < 8; i++) key[i] = runtime_keys[i] * 8;
@@ -347,6 +418,11 @@ static uint32_t ro_load(void *module, const void *image, void *buffer, uint64_t 
     if (tags[4]) memcpy(&m->nsym, base + tags[4] + 4, 4);   /* DT_HASH: nchain = symbol count */
     else { uint32_t dynsym_size; memcpy(&dynsym_size, base + 0x7c, 4); m->nsym = dynsym_size / sizeof(Sym); }   /* the NRO header's dynsym size */
     if (!m->nsym || (uint64_t)m->nsym * sizeof(Sym) > key_off) runtime_fail("NRO symbol count");
+#if defined(GAME_JAMBOREE)
+    size_t pages = (key_off - data_off) / 4096;
+    m->perm = malloc(pages); if (!m->perm) runtime_fail("NRO permission table");
+    memset(m->perm, 3, pages);
+#endif
     relocate(m, base, tags);
     /* Seal as loader.c seals main: text r-x, rodata r--, data and bss rw-, key page r--, patch area r-x. */
     size_t rx = page_up(text_end), ro_end = data_off & ~(size_t)0x3fff;
@@ -394,8 +470,15 @@ static uint32_t ro_unload(void *module) {
     uint8_t *base = (uint8_t *)atomic_load(&m->base);
     if (m->fini) ((void (*)(void))(base + m->fini))();
     pthread_rwlock_wrlock(&g_lock); atomic_store(&m->base, 0); atomic_store(&m->text_end, 0); free(m->hash); m->hash = NULL; pthread_rwlock_unlock(&g_lock);
+#if defined(GAME_JAMBOREE)
+    /* Each of the 139 modules resolves its imports from the three permanent
+       images. No cross-module PLT entries survive an unload. */
+    free(m->perm); m->perm = NULL;
+    unsigned unbound = 0;
+#else
     runtime_lazy_forget((uintptr_t)base, (uintptr_t)base + m->map_size);
     unsigned unbound = runtime_lazy_unbind((uintptr_t)base, (uintptr_t)base + m->map_size);   // calls into it bind again
+#endif
 #if defined(GAME_TMNT)
 #if TARGET_OS_IPHONE
     if (mach_vm_deallocate(mach_task_self(), (uintptr_t)base, m->map_size) != KERN_SUCCESS)
@@ -407,6 +490,9 @@ static uint32_t ro_unload(void *module) {
     munmap(base, m->map_size);
 #endif
     fprintf(stderr, "[ssbu] nn::ro::UnloadModule: NRO %.16s, %u import slots of other modules bind again at their next call\n", m->digest, unbound);
+#if defined(GAME_JAMBOREE)
+    pthread_rwlock_wrlock(&g_lock); m->guest = NULL; pthread_rwlock_unlock(&g_lock);
+#endif
     memset(module, 0, 0x20);
     return 0;
 }
@@ -419,10 +505,20 @@ static uint32_t tmnt_ro_load6(void *module, const void *image, void *buffer,
 }
 
 #endif
+#if defined(GAME_JAMBOREE)
+static uint32_t jamboree_ro_load6(void *module, const void *image, void *buffer,
+                              uint64_t size, int flag, _Bool extra) {
+    if (extra) runtime_fail("Jamboree NRO load: unsupported extra mode");
+    return ro_load(module, image, buffer, size, flag);
+}
+#endif
 void *runtime_ro_override(const char *name) {
     static const struct { const char *name; void *fn; } entries[] = {
 #if defined(GAME_TMNT)
         {"_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmib", tmnt_ro_load6},
+#endif
+#if defined(GAME_JAMBOREE)
+        {"_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmib", jamboree_ro_load6},
 #endif
         {"_ZN2nn2ro10InitializeEv", ro_initialize},
         {"_ZN2nn2ro18RegisterModuleInfoEPNS0_16RegistrationInfoEPKv", ro_register},

@@ -13,6 +13,7 @@
 GAME_DEFINE := -DGAME_PSV=1   # the game's identity macro on every compile (tests/test_game_define.py)
 WORK ?= PSV_build
 OUT := $(WORK)/build
+include sources.mk   # $(SOURCE_CONTENT)
 VERSIONS := v400
 VERSION ?= $(or $(lastword $(sort $(filter $(VERSIONS),$(notdir $(wildcard $(WORK)/extracted/v*))))),$(lastword $(VERSIONS)))
 ifeq ($(filter $(VERSION),$(VERSIONS)),)
@@ -54,17 +55,17 @@ prepare:
 $(GENERATED):
 	@echo "missing $@: run make prepare" && false
 
-$(OUT)/obj/%.o: % Makefile
+$(OUT)/obj/%.o: % Makefile $(SOURCE_CONTENT)
 	@mkdir -p "$(dir $@)"
 	$(CC_COMMON) $(GFX_FLAGS) -c "$<" -o "$@"
 
-$(VOUT)/obj/%.o: % Makefile | $(GENERATED)
+$(VOUT)/obj/%.o: % Makefile $(SOURCE_CONTENT) | $(GENERATED)
 	@mkdir -p "$(dir $@)"
 	$(CC_COMMON) $(RUNTIME_FLAGS) -c "$<" -o "$@"
 
 -include $(GFX_OBJECTS:.o=.d) $(RUNTIME_OBJECTS:.o=.d)
 
-$(OUT)/psv-native-$(VERSION): $(RUNTIME_OBJECTS) $(GFX_OBJECTS) Makefile
+$(OUT)/psv-native-$(VERSION): $(RUNTIME_OBJECTS) $(GFX_OBJECTS) Makefile $(SOURCE_CONTENT)
 	xcrun clang $(GAME_DEFINE) -g -mmacosx-version-min=$(MACOS_MIN) $(RUNTIME_OBJECTS) $(GFX_OBJECTS) $(OPUS)/lib/libopus.a $(LIBVPX)/lib/libvpx.a \
 	  -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics \
 	  -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation \
@@ -83,7 +84,7 @@ SPIRV_CROSS_SOURCES := main.cpp spirv_cfg.cpp spirv_cpp.cpp spirv_cross.cpp spir
   spirv_glsl.cpp spirv_hlsl.cpp spirv_msl.cpp spirv_parser.cpp spirv_reflect.cpp
 .PHONY: shader-tools
 shader-tools: $(OUT)/shader-service/psv_xlate $(OUT)/spirv-cross/spirv-cross
-$(OUT)/shader-service/psv_xlate: prebuilt/macos-arm64/psv_xlate prebuilt/macos-arm64/psv_xlate.sha256
+$(OUT)/shader-service/psv_xlate: prebuilt/macos-arm64/psv_xlate prebuilt/macos-arm64/psv_xlate.sha256 $(SOURCE_CONTENT)
 	@mkdir -p "$(dir $@)"
 	test "$$(shasum -a 256 "$<" | cut -d' ' -f1)" = "$$(cut -d' ' -f1 "prebuilt/macos-arm64/psv_xlate.sha256")"
 	cp "$<" "$@" && chmod +x "$@"
@@ -128,7 +129,7 @@ IN_APP = $(APP)/Contents/Resources/game
 SIGN ?= 1
 GAME ?=
 KEYS ?=
-$(OUT)/launcher: app/launcher.m Makefile
+$(OUT)/launcher: app/launcher.m Makefile $(SOURCE_CONTENT)
 	xcrun clang $(GAME_DEFINE) -std=gnu11 -O2 -Wall -Wextra -Werror -mmacosx-version-min=$(MACOS_MIN) -fobjc-arc app/launcher.m -framework Cocoa -o "$@"
 $(OUT)/AppIcon.icns:
 	@if [ -n "$(GAME)" ] && [ -n "$(KEYS)" ]; then cd scripts && "$(PY)" extract_app_icon.py "$(GAME)" --keys "$(KEYS)" --title 01008F6008C5E000 --output "$(abspath $@)"; \

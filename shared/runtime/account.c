@@ -59,10 +59,6 @@ void hle_signal_system_event(void *event);
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
-#if defined(GAME_MVDK) || defined(GAME_WONDER)
-#include <CoreGraphics/CoreGraphics.h>
-#include <ImageIO/ImageIO.h>
-#endif
 typedef struct{uint64_t lo,hi;} Uid;
 typedef struct{Uid uid;uint64_t token;} UserHandle;
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
@@ -347,23 +343,15 @@ static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!same(u
 static uint32_t qualified_users(int *count,Uid *out,int max){if(!count)return 0x7c67;initialize();*count=max>0&&out?1:0;if(*count)out[0]=local;return 0;}
 static uint32_t user_count(int *out){if(!out)return 0x7c67;initialize();*out=1;return 0;}
 static uint32_t open_user(UserHandle *out,const Uid *uid){if(!out)runtime_fail("account null user handle");initialize();if(!same(uid))return 0x7c67;lock_acquire();for(unsigned i=0;i<64;i++)if(!tokens[i]){tokens[i]=nextToken++;*out=(UserHandle){local,tokens[i]};lock_release();return 0;}lock_release();return 0x7c67;}
+#endif
+#if defined(GAME_MVDK) || defined(GAME_WONDER) || defined(GAME_JAMBOREE)
 static uint32_t select_user(Uid *out,const void *settings){(void)settings;if(!out)return 0x7c67;initialize();*out=local;return 0;}
 static uint32_t nsa_available(unsigned char *out,const UserHandle *handle){if(!out)return 0x7c67;lock_acquire();bool ok=valid(handle);lock_release();*out=0;return ok?0:0x7c67;}
+#if !defined(GAME_JAMBOREE)
 static uint32_t nsa_unavailable(void){return NSA_UNAVAILABLE;}
-/* The console's profile image is a 256x256 JPEG; the local user's is a plain one, made once (under the account lock). */
-static CFMutableDataRef jpeg;
-static CFMutableDataRef make_profile_jpeg(void){
- CGColorSpaceRef cs=CGColorSpaceCreateDeviceRGB();CGContextRef c=CGBitmapContextCreate(NULL,256,256,8,0,cs,kCGImageAlphaNoneSkipLast);
- CGContextSetRGBFillColor(c,0.85,0.15,0.15,1);CGContextFillRect(c,CGRectMake(0,0,256,256));CGImageRef img=CGBitmapContextCreateImage(c);
- CFMutableDataRef d=CFDataCreateMutable(NULL,0);CGImageDestinationRef dst=CGImageDestinationCreateWithData(d,CFSTR("public.jpeg"),1,NULL);
- bool ok=img&&dst;if(ok){CGImageDestinationAddImage(dst,img,NULL);ok=CGImageDestinationFinalize(dst);}
- if(dst)CFRelease(dst);if(img)CGImageRelease(img);CGContextRelease(c);CGColorSpaceRelease(cs);if(!ok){CFRelease(d);d=NULL;}
- return d;
-}
-static uint32_t profile_image(uint64_t *size,void *out,uint64_t capacity,const Uid *uid){
- initialize();if(!size||!same(uid))return 0x7c67;lock_acquire();if(!jpeg)jpeg=make_profile_jpeg();lock_release();if(!jpeg)runtime_fail("local profile image");
- uint64_t n=(uint64_t)CFDataGetLength(jpeg);*size=n;if(out)memcpy(out,CFDataGetBytePtr(jpeg),n<capacity?n:capacity);return 0;
-}
+#endif
+#endif
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
 #elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
 static uint32_t existence(unsigned char *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();*out=same(uid);return 0;}
 static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!same(uid))return 0x7c67;memset(out,0,33);memcpy(out,"Local",5);return 0;}
@@ -401,7 +389,9 @@ static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!uid)re
 #endif
 #endif
 #endif
+/* For account_defaults.c, which answers what this game's list below leaves out: the user this run opened with, and a handle of it (0: 64 are open). */
 void runtime_account_uid(uint64_t out[2]){initialize();out[0]=local.lo;out[1]=local.hi;}
+int runtime_account_open(void *handle){return (int)preselected(handle);}
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
 #if defined(GAME_BOTW) || defined(WONDER_V121)
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md) opens the preselected user with the aborting variant and lists the users. */
@@ -470,12 +460,18 @@ int runtime_users_choose(int index){
  return 0;
 }
 
-#if defined(GAME_MK8DX) || defined(GAME_W3) || defined(GAME_ACNH)
+#if defined(GAME_MK8DX) || defined(GAME_W3) || defined(GAME_ACNH) || defined(GAME_JAMBOREE) || defined(GAME_CP77)
 /* Mario Kart 8 Deluxe (SDK 4.4), The Witcher 3 and Animal Crossing open a user by its id (OpenUser): only the user the
    game plays as can be opened. */
 static uint32_t open_user(UserHandle *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();lock_acquire();int mine=uid->lo==local.lo&&uid->hi==local.hi;lock_release();return mine&&preselected(out)?0:0x7c67;}
 #endif
-#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_MK8DX)
+#if defined(GAME_CP77)
+static uint32_t show_user_selector(Uid *out,const void *settings){(void)settings;if(!out)return 0x7c67;initialize();lock_acquire();*out=local;lock_release();fprintf(stderr,"[totk] account: ShowUserSelector -> local user %016llx%016llx\n",(unsigned long long)out->hi,(unsigned long long)out->lo);return 0;}
+static uint32_t show_user_selector_default(Uid *out){return show_user_selector(out,NULL);}
+static uint32_t cp77_user_count(int *out){if(!out)return 0x7c67;initialize();lock_acquire();*out=usersCount?usersCount:1;lock_release();return 0;}
+static uint32_t cp77_list_all_users(int *count,Uid *out,int capacity){if(!count||capacity<0||(capacity>0&&!out))return 0x7c67;initialize();lock_acquire();*count=0;if(capacity>0){out[0]=local;*count=1;}lock_release();return 0;}
+#endif
+#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_MK8DX) || defined(GAME_JAMBOREE)
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md) opens the preselected user with the aborting variant and lists the users.
    A launched game plays as the one preselected user, so the list answers with that one, however many users the Mac has.
    SDK 4.4 (Mario Kart 8 Deluxe, games/mk8dx) does the same, and opens a listed user by its id (OpenUser): only the user
@@ -490,6 +486,11 @@ static uint32_t pop_open_users(int *count,UserHandle *out,int max){if(!count||(m
    path. */
 static uint32_t last_opened(Uid *out){if(!out)return 0x7c67;initialize();lock_acquire();*out=local;lock_release();return 0;}
 static uint32_t no_nintendo_account(void){return 0x7c67;}
+#ifdef GAME_ARK
+/* The SDK body loads a service pointer out of the user handle and faults when that pointer is null
+   (ARK main menu, sdk+0x1a7a44, fault address 1). There is no network service account. */
+static uint32_t nsa_available(bool *out, const void *handle){(void)handle; if(out)*out=false; return 0;}
+#endif
 /* The users open since launch: the local user (SDK 20, Pokemon Pokopia). The network service account and its license: none,
    so the async calls fail at once (their event is signalled) and the game stays offline. */
 static uint32_t list_open_users(int *count,Uid *out,int n){if(!count)return 0x7c67;initialize();lock_acquire();*count=0;if(n>0&&out){out[0]=local;*count=1;}lock_release();return 0;}
@@ -549,7 +550,6 @@ void *runtime_account_override(const char *name){
  {"_ZN2nn7account18ListQualifiedUsersEPiPNS0_3UidEi",qualified_users},{"_ZN2nn7account12GetUserCountEPi",user_count},
  {"_ZN2nn7account8OpenUserEPNS0_10UserHandleERKNS0_3UidE",open_user},{"_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE",select_user},
  {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",nsa_available},
- {"_ZN2nn7account16LoadProfileImageEPmPvmRKNS0_3UidE",profile_image},
  {"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE",nsa_unavailable},
  {"_ZN2nn7account26GetNetworkServiceAccountIdEPNS0_23NetworkServiceAccountIdERKNS0_10UserHandleE",nsa_unavailable},
  {"_ZN2nn7account44EnsureNetworkServiceAccountIdTokenCacheAsyncEPNS0_12AsyncContextERKNS0_10UserHandleE",nsa_unavailable},
@@ -634,6 +634,11 @@ void *runtime_account_override(const char *name){
  (void)list_open_users;(void)no_nintendo_account;(void)async_noop;(void)async_event;(void)license_kind;
 #else
  static const struct{const char *name;void *fn;} entries[]={
+#if defined(GAME_JAMBOREE)
+ {"_ZN2nn7account18ListQualifiedUsersEPiPNS0_3UidEi",list_users},
+ {"_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE",select_user},
+ {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",nsa_available},
+#endif
  {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
  {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
  {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account17GetLastOpenedUserEPNS0_3UidE",last_opened},{"_ZN2nn7account13ListOpenUsersEPiPNS0_3UidEi",list_open_users},
@@ -651,16 +656,26 @@ void *runtime_account_override(const char *name){
  {"_ZN2nn7account37AsyncNetworkServiceLicenseInfoContextC1Ev",async_noop},
  {"_ZN2nn7account37AsyncNetworkServiceLicenseInfoContext28GetNetworkServiceLicenseKindEv",license_kind},
  {"_ZN2nn7account29LoadCachedNintendoAccountInfoEPNS0_25CachedNintendoAccountInfoERKNS0_10UserHandleEPvm",no_nintendo_account},
+#ifdef GAME_ARK
+ {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",nsa_available},
+#endif
 #ifdef GAME_SPLR
  {"_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",network_account_available},
 #endif
  {"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE",no_nintendo_account},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname}
-#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_MK8DX)
+#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_MK8DX) || defined(GAME_JAMBOREE)
  ,{"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected},{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",list_users}
  ,{"_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi",pop_open_users}
 #endif
-#if defined(GAME_MK8DX) || defined(GAME_W3) || defined(GAME_ACNH)   /* The Witcher 3 opens the user it was given (main+0x1619ac) */
+#if defined(GAME_MK8DX) || defined(GAME_W3) || defined(GAME_ACNH) || defined(GAME_JAMBOREE) || defined(GAME_CP77)   /* The Witcher 3 opens the user it was given (main+0x1619ac) */
  ,{"_ZN2nn7account8OpenUserEPNS0_10UserHandleERKNS0_3UidE",open_user}
+#endif
+#if defined(GAME_CP77)
+ ,{"_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE",show_user_selector}
+ ,{"_ZN2nn7account16ShowUserSelectorEPNS0_3UidE",show_user_selector_default}
+ ,{"_ZN2nn7account12GetUserCountEPi",cp77_user_count}
+ ,{"_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",cp77_list_all_users}
+ ,{"_ZN2nn7account18ListQualifiedUsersEPiPNS0_3UidEi",cp77_list_all_users}
 #endif
 #if defined(GAME_HWDEX)   /* SDK 3.5.1 (games/hwdex): the Result-returning variant, for the reason above */
  ,{"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected_result}

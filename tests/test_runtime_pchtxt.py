@@ -33,7 +33,7 @@ class PchtxtCases:
         gfx = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
         build = subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                                 '-Wno-deprecated-declarations', *cls.DEFINES, '-I' + str(gfx / 'include'),
-                                '-Wl,-undefined,dynamic_lookup', '-Wl,-dead_strip',
+                                '-Wl,-undefined,dynamic_lookup', '-Wl,-dead_strip', '-framework', 'CoreFoundation',
                                 str(ROOT / 'tests/pchtxt_probe.c'), '-o', str(cls.probe)],
                                capture_output=True, text=True, timeout=90)
         if build.returncode:
@@ -79,10 +79,23 @@ class PchtxtCases:
         self.assertEqual(code, 3, out)
         self.assertIn('only @flag offset_shift 0x100 and print_values', out)
 
+    def test_a_file_that_is_not_there_is_named_and_the_player_is_told(self):
+        """2026-12-20 and 12-21: eight starts of one Mac ended here after 0.1 s; the reason had no path, and only the log
+        had the reason."""
+        missing = self.dir / 'not there.pchtxt'
+        run = subprocess.run([str(self.probe)], cwd=self.dir, env=dict(os.environ, TOTK_PCHTXT=str(missing)),
+                             capture_output=True, text=True, timeout=30)
+        told, reason = run.stdout.strip().splitlines()
+        self.assertEqual(run.returncode, 3, run.stdout)
+        self.assertEqual(reason, f'FAIL TOTK_PCHTXT: cannot open {missing} (No such file or directory); '
+                                 'point it at a patch file that exists, or unset it')
+        self.assertTrue(told.startswith('TOLD The patch file the environment variable TOTK_PCHTXT names cannot be used.'), told)
+
     def test_another_build_stops(self):
         code, out = self.run_patch('@nsobid-' + '00' * 20 + '\n@flag offset_shift 0x100\n@enabled\n40 aa\n@stop\n')
         self.assertEqual(code, 3, out)
         self.assertIn('another build of main', out)
+        self.assertIn('TOLD ', out)
 
     def test_bounds(self):
         for line, ok in ((f'{IMAGE - 1:X} aa', True), (f'{IMAGE:X} aa', False), (f'{IMAGE - 1:X} aabb', False),

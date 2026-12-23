@@ -37,7 +37,9 @@ shader cache, game slot, controls.txt, the RomFS check's record) and ~/Library/L
 rebuild does not touch. The app is signed with its bundle ID as the designated requirement and records the checkout,
 the work folder and this Python (MNGSourceRepo, MNGWorkFolder, MNGBuildPython).
 
-There is no update without the game files: a rebuild with them reuses the work folder the app records."""
+update_runtime.py updates the installed app without the game files (blocker, update): the same steps from the work folder
+the app records, for the version the app is (a work folder may hold both). A step whose verified result is not there stops
+before it clears anything (adapter.need_game)."""
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import hashlib
@@ -72,8 +74,6 @@ NEEDS_UPDATE = (f"{APP_NAME} is built as 1.2.0 or 1.4.0: give that update's NSP 
 NO_ADDONS = f'{APP_NAME} takes no add-on packages: leave out --dlc'
 NO_FONTS = (f'{APP_NAME} loads the system shared fonts, which an NSP does not hold: give --firmware <unpacked firmware NCA '
             'folder> or --shared-fonts <a verified font folder>, or build from the card image (XCI)')
-NO_UPDATE = (f'{APP_NAME} has no update without its game files: build it again with them (the work folder the app '
-             'records is reused)')
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 from tools.port_app import adapter, bundle, game_data  # noqa: E402  MNG Launcher's side every port's build.py shares
@@ -114,7 +114,7 @@ class Job:
     work: Path
     tree: Path      # <work>/lm3, where the scripts write
     cwd: Path       # the same folder as make can name it (no space)
-    shown: str = ''   # the version main's SHA-256 named (step_code), '' until then
+    shown: str = ''   # the version main's SHA-256 named (step_code), '' until then; an update's is the installed app's
 
 
 # --- running a step -------------------------------------------------------------------------------------------------
@@ -210,10 +210,9 @@ def code_done(job, shown):
     """The update's ExeFS extracted from this very file into extracted/<v>, its main that version's, the analysis ELF
     written."""
     folder = extracted(job, shown)
-    manifest = read_json(folder / 'extraction-manifest.json')
     exefs = folder / 'exefs'
     try:
-        same = manifest.get('source') == str(job.update) and manifest.get('source_size') == job.update.stat().st_size
+        same = adapter.same_source(read_json(folder / 'extraction-manifest.json'), job.update)
     except OSError:
         return False
     return (same and all((exefs / n).is_file() for n in EXEFS) and sha256(exefs / 'main') == MAINS[shown]
@@ -251,13 +250,16 @@ def romfs_sources(job):
 
 
 def romfs_done(job):
-    """The RomFS merged from these two files (by their path, size and time), its six IVFC levels verified."""
+    """The RomFS merged from these two files (by their path, size and time; in an update from whichever the record
+    names), its six IVFC levels verified."""
     index = read_json(romfs_folder(job) / 'index.json')
     try:
         size = (romfs_folder(job) / 'romfs.bin').stat().st_size
     except OSError:
         return False
-    return index.get('status') == 'pass' and size == index.get('romfs_size') and read_json(romfs_record(job)) == romfs_sources(job)
+    made_from = read_json(romfs_record(job))
+    return (index.get('status') == 'pass' and size == index.get('romfs_size')
+            and (bool(made_from) if job.game is None else made_from == romfs_sources(job)))
 
 
 def fonts_folder(tree):
@@ -309,6 +311,7 @@ def font_source(job):
         return 'shared'
     if fonts_ok(fonts_folder(job.tree)):
         return 'kept'
+    adapter.need_game(job.game, 'system fonts')
     if job.game.suffix.lower() == '.xci':
         return 'card'
     raise ValueError(NO_FONTS)
@@ -395,11 +398,12 @@ def step_tools(job):
 
 def step_code(job, python, found):
     """The update's code, extracted and verified; its main's SHA-256 names the version, which the job carries on."""
-    known = next((shown for shown in MAINS if code_done(job, shown)), None)
+    known = next((shown for shown in ([job.shown] if job.shown else MAINS) if code_done(job, shown)), None)
     if known:
         job = replace(job, shown=known)
         say(f'2/{STEPS} code: the {known} code is already extracted and verified')
     else:
+        adapter.need_game(job.update, f'{job.shown} code')
         say(f'2/{STEPS} code: extracting the code from {job.update.name} and telling its version by main')
         probe = job.tree / 'extracted/update-probe'
         shutil.rmtree(probe, ignore_errors=True)
@@ -447,6 +451,7 @@ def step_data(job, python, tool, fonts):
     if romfs_done(job):
         say(f'3/{STEPS} data: the RomFS is already merged and verified')
     else:
+        adapter.need_game(job.game, f'{job.shown} RomFS')
         say(f'3/{STEPS} data: merging the base and {job.shown} RomFS with hactool and verifying all six IVFC levels '
             '(several minutes)')
         shutil.rmtree(romfs, ignore_errors=True)
@@ -522,7 +527,8 @@ def step_app(job, python, found):
     check_space_for_app(job)
     say(f'6/{STEPS} app: packing the app (the RomFS is cloned on the same volume) and signing it')
     with bundle.staged(job.out) as partial:
-        make(job, python, found, 'app', 'app', extra=[f'APP={partial}', f'ROM={job.game}', f'KEYS={job.keys}', 'SIGN=0'])
+        make(job, python, found, 'app', 'app', extra=[f'APP={partial}', f'ROM={job.game or ""}', f'KEYS={job.keys or ""}',
+                                                        'SIGN=0'])   # the icon is read from the game file once
         for needed in ('Contents/Info.plist', 'Contents/MacOS/LM3', 'Contents/Resources/game/build/lm3-native'):
             if not (partial / needed).is_file():
                 raise ValueError(f'make app made no {needed} in {partial}')
@@ -559,33 +565,53 @@ def build(argv=None):
     check_package(update, UPDATE_TITLE)
     firmware, shared_fonts = adapter.given(args.firmware), adapter.given(args.shared_fonts)
     out, work = adapter.output_and_work(args, game, APP_NAME, TREE)
+    return make_app(Job(game, update, keys, firmware, shared_fonts, out, work, *trees(work)))
+
+
+def trees(work):
+    """The copy every step runs in, and the same folder as make can name it."""
     from tools.port_app.make_path import make_path
-    tree = work / TREE
-    job = Job(game, update, keys, firmware, shared_fonts, out, work, tree, make_path(work, TREE) / TREE)
+    return work / TREE, make_path(work, TREE) / TREE
+
+
+def make_app(job):
+    """The six steps, each skipped when the work folder holds its verified result."""
     fonts = font_source(job)
     check_space(job)
-    say(f'{APP_NAME}; work folder {work}')
+    say(f'{APP_NAME}; work folder {job.work}')
     started = time.time()
-    say(f'1/{STEPS} tools: copying the sources into {tree}')
-    copy_tree(work)
+    say(f'1/{STEPS} tools: copying the sources into {job.tree}')
+    copy_tree(job.work)
     python, found, tool = step_tools(job)
     job = step_code(job, python, found)
     step_data(job, python, tool, fonts)
     step_shaders(job, python, found)
     step_runtime(job, python, found)
     step_app(job, python, found)
-    say(f'Built: {out} in {(time.time() - started) / 60:.0f} min. It carries the game: the work folder {work} is needed '
-        'again only to rebuild.')
-    return out
+    say(f'Built: {job.out} in {(time.time() - started) / 60:.0f} min. It carries the game: the work folder {job.work} is '
+        'needed again only to update or rebuild it.')
+    return job.out
 
 
-def no_update(app, work):
-    """update_runtime.py never asks (a full build only); `build.py --update-app` says why."""
-    raise ValueError(NO_UPDATE)
+# --- the express update (update_runtime.py) -----------------------------------------------------------------------
+
+def blocker(app, work):
+    """'' when the app can be made again from its work folder without the game files, else why it cannot."""
+    tree = Path(work) / TREE
+    return adapter.version_blocker(app, APP_NAME, BUNDLE_ID, {shown: version_folder(shown) for shown in MAINS}, lambda folder, shown: [
+        *adapter.extracted_files(tree, folder, shown, EXEFS),
+        (tree / f'extracted/{folder}/elf/modules.json', f'{shown} code'),
+        (tree / f'extracted/{folder}/romfs-source.json', f'{shown} RomFS')])
+
+
+def update(app, work):
+    """The installed app made again without the game files: the build's own steps from its work folder."""
+    app, work = adapter.ready_to_update(app, work, blocker=blocker)
+    make_app(Job(None, None, None, None, None, app, work, *trees(work), shown=adapter.app_version(app)))
 
 
 def main(argv=None):
-    return adapter.main(build, no_update, argv)
+    return adapter.main(build, update, argv)
 
 
 if __name__ == '__main__':

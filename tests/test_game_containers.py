@@ -75,8 +75,11 @@ def ivfc(image):
     return fs, section
 
 
-def nca(managed=False, title=TITLE, content=0):
-    pfs = partition([('main', b'synthetic main'), ('main.npdm', b'synthetic metadata')])
+EXEFS = (('main', b'synthetic main'), ('main.npdm', b'synthetic metadata'))
+
+
+def nca(managed=False, title=TITLE, content=0, exefs=EXEFS):
+    pfs = partition(exefs)
     fs = bytearray(512)
     fs[2:5] = bytes([1, 2, 3])
     hashes = hashlib.sha256(pfs).digest()

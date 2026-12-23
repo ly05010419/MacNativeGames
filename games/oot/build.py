@@ -700,8 +700,11 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     # signature-only bundle, which is only complete once install_app moved the installed one in.
     # The installed .app folder stays and takes the new contents: macOS keeps its first-run check of an app with the folder.
     while app_running(out):time.sleep(5)   # the build may have taken a while: the App is replaced only once it is closed
-    build_app.install_app(temporary,out)
+    replaced=[]   # deleted only once the new App passes its check, as Tears of the Kingdom's (build_app.check_installed)
+    build_app.install_app(temporary,out,remove=replaced.append)
     took('installed, its seal checked')
+    build_app.check_installed(out,work/'logs',replaced)
+    took('started once to check it, so macOS has read it')
     # What this build replaced and no later one reads (old translation contexts, moved-aside bundles and libraries,
     # chain-named pipeline folders): the work folder had grown to 256 GB by 2026-11-17 (work_prune.py; user: "每次 更新完
     # 要清理 … 不影响极速更新"). Only after the App is in place, so a failed build keeps everything.

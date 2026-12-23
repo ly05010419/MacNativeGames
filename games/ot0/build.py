@@ -17,8 +17,9 @@ the app is made in <name>.partial beside the one asked for (MNG Launcher never l
 is complete: a failed build leaves the installed app as it was. Its step lines are already the launcher's stage lines
 ('1/5 code: …'); tools/port_app/adapter.relay passes them on and keeps its ERROR line for the one build.py ends with.
 
-There is no update without the game files: update_runtime.py answers 'full' for this app (FULL_BUILD_ONLY), and a
-rebuild with the game files reuses the work folder the app records."""
+Its express update (update_runtime.py) is the same five steps without the game files: build_ot0.py --from-work on the
+work folder the app records, for the version the app is."""
+import json
 from pathlib import Path
 import os
 import shutil
@@ -31,6 +32,7 @@ BUNDLE_ID = 'org.macnativegames.ot0'      # Makefile app: CFBundleIdentifier
 SCRIPT = GAME / 'scripts/build_ot0.py'
 STEPS = 5                                    # build_ot0.py's steps ('i/5 <name>:', already the launcher's stage lines)
 STEP_NAMES = {1: 'code', 2: 'data', 3: 'rewrite', 4: 'runtime', 5: 'app'}
+FOLDERS = {'1.0.3': 'v103', '1.0.4': 'v104', '1.0.5': 'v105'}   # the versions it runs -> their folders in the work folder (scripts/versions.py)
 NEEDS_UPDATE = (f'{APP_NAME} runs the code of its 1.0.3, 1.0.4 or 1.0.5 update (scripts/build_ot0.py): give that update '
                 'NSP with --update')
 NO_ADDONS = f'{APP_NAME} takes no add-on packages: leave out --dlc'
@@ -61,6 +63,25 @@ def command(game, keys, work, folder, update, python=sys.executable):
     return [python, SCRIPT, '--game', game, '--update', update, '-k', keys, '--work', work, '--out', folder]
 
 
+def make_app(cmd, out):
+    """The app at out, made by build_ot0.py (cmd: its command, the folder it writes the app into being staging(out))."""
+    folder = staging(out)
+    if folder.exists():   # a build stopped before
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    try:
+        adapter.relay(cmd, total=STEPS, names=STEP_NAMES, cwd=REPO, env=dict(os.environ))
+        new = folder / f'{APP_NAME}.app'
+        if not new.is_dir():
+            raise ValueError(f'build_ot0.py made no {new.name} in {folder}')
+        put_in_place(new, out)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    bundle.register(out)
+    say(f'Built: {out}')
+    return out
+
+
 def build(argv=None):
     p = adapter.parser(__doc__)
     adapter.add_inputs(p, game_help='the base game (card image or NSP)', update_required=False,
@@ -77,32 +98,25 @@ def build(argv=None):
         say(NO_FONTS)
     game, keys, update = adapter.inputs(args)
     out, work = adapter.output_and_work(args, game, APP_NAME, 'ot0')
-    folder = staging(out)
-    if folder.exists():   # a build stopped before
-        shutil.rmtree(folder)
-    folder.mkdir(parents=True)
-    try:
-        adapter.relay(command(game, keys, work, folder, update), total=STEPS, names=STEP_NAMES, cwd=REPO,
-                      env=dict(os.environ))
-        new = folder / f'{APP_NAME}.app'
-        if not new.is_dir():
-            raise ValueError(f'build_ot0.py made no {new.name} in {folder}')
-        put_in_place(new, out)
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
-    bundle.register(out)
-    say(f'Built: {out}')
-    return out
+    return make_app(command(game, keys, work, staging(out), update), out)
 
 
-def no_update(app, work):
-    """update_runtime.py never asks (FULL_BUILD_ONLY); `build.py --update-app` says why."""
-    raise ValueError(f'{APP_NAME} has no update without its game files: build it again with them '
-                     '(the work folder the app records is reused)')
+# --- the express update (update_runtime.py) -----------------------------------------------------------------------
+
+def blocker(app, work):
+    """'' when the app can be made again from its work folder without the game files, else why it cannot."""
+    return adapter.version_blocker(app, APP_NAME, BUNDLE_ID, FOLDERS, lambda folder, shown: adapter.extracted_files(
+        work, folder, shown, json.loads((GAME / f'assets/expected-v{shown}.json').read_text())['exefs_sha256'], fonts=False))
+
+
+def update(app, work):
+    """The installed app made again from its work folder, without the game files."""
+    app, work = adapter.ready_to_update(app, work, blocker=blocker)
+    return make_app(adapter.from_work_command(SCRIPT, adapter.app_version(app), work, staging(app)), app)
 
 
 def main(argv=None):
-    return adapter.main(build, no_update, argv)
+    return adapter.main(build, update, argv)
 
 
 if __name__ == '__main__':

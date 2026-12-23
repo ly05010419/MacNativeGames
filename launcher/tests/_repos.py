@@ -7,6 +7,7 @@ build_app.py): the one this folder is in, or MNG_PORTING_REPO. Importing it puts
 Run from MacNativeGames: python3 -m unittest discover -s launcher/tests -v"""
 import importlib
 import importlib.machinery
+import importlib.util
 import os
 from pathlib import Path
 import sys

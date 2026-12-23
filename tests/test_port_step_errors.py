@@ -3,7 +3,10 @@ with the error report. Reports 32-34 of 2026-12-14 (Ocarina of Time): import_nup
 traceback ("returned non-zero exit status") and the report carried no log of the step, so why it failed never reached
 us. games/oot/build.py and games/fefw/build.py ran each step with subprocess.run(check=True); they now run it through
 tools/port_app/adapter.py (run_logged, run_to_log), and build_app.port_errors turns what is left into the ERROR line."""
+import contextlib
 import importlib.util
+import io
+import os
 import re
 import subprocess
 import sys
@@ -113,6 +116,77 @@ class PortErrors(unittest.TestCase):
     def test_other_errors_keep_their_traceback(self):
         with self.assertRaises(KeyError), build_app.port_errors():
             raise KeyError('a bug, not a stop')
+
+    def test_an_update_of_a_port_does_too(self):
+        """update_runtime.py's update of a game with an update of its own (TMNT's report 1181: a failed command left "stopped
+        (exit 1)"); Dread's own BuildError as well."""
+        import types
+        import update_runtime
+
+        class Own(Exception):
+            """games/dread/build.py BuildError"""
+        failed = subprocess.CalledProcessError(1, ['/w/build/archive-tool', '/w/rewritten'])
+        for error, words in ((ValueError('the work folder has another version'), 'the work folder has another version'),
+                             (failed, 'archive-tool failed (exit 1); its output is above'), (Own('needs Xcode'), 'needs Xcode')):
+            module = types.SimpleNamespace(update=mock.Mock(side_effect=error), **({'BuildError': Own} if isinstance(error, Own) else {}))
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(update_runtime, 'standalone_game', return_value='tmnt'), \
+                    mock.patch.object(update_runtime, 'ocarina_app', return_value=False), \
+                    mock.patch.object(update_runtime, 'standalone_module', return_value=module), \
+                    mock.patch.object(update_runtime, 'renew_open_fonts'), mock.patch.object(update_runtime, 'say'), \
+                    self.assertRaises(build_app.BuildError) as caught:
+                update_runtime.main([str(Path(folder) / 'Game.app'), '--work', folder])
+            self.assertEqual(str(caught.exception), words)
+            module.update.assert_called_once()
+
+    def test_what_stops_odyssey_s_packager_is_the_error_line(self):
+        """Its script runs by itself (scripts/build_odyssey.py and build.py's update): a traceback, or the words of a
+        SystemExit, left the player with "Package the app failed"."""
+        with tempfile.TemporaryDirectory() as folder:
+            work, out = Path(folder).resolve() / 'work', Path(folder).resolve() / 'Odyssey.app'
+            environment = {'ODYSSEY_WORK': str(work), 'ODYSSEY_APP': str(out)}
+            script = ROOT / 'games/odyssey/scripts/package_native_app.py'
+            done = subprocess.run([sys.executable, '-B', str(script)], capture_output=True, text=True,
+                                  env={**os.environ, **environment})
+            self.assertEqual(done.returncode, 1)
+            self.assertRegex(done.stderr, r'(?m)^ERROR: packaging failed: missing .*odyssey-native')
+            with mock.patch.dict(os.environ, environment):
+                spec = importlib.util.spec_from_file_location('odyssey_package_errors', script)
+                package = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(package)
+            for need in (work / 'build/odyssey-native', package.ICON, work / 'build/shader-service/totk_xlate',
+                         work / 'build/spirv-cross/spirv-cross', work / 'extracted/local/romfs/romfs.bin'):
+                need.parent.mkdir(parents=True, exist_ok=True)
+                need.write_bytes(b'')
+            (work / 'extracted/firmware/shared-fonts').mkdir(parents=True)
+            for error, words in ((ValueError('the app does not start: no game data'), 'the app does not start: no game data'),
+                                 (OSError(28, 'No space left on device'), 'No space left on device')):
+                said = io.StringIO()
+                with mock.patch.object(package, 'assemble', side_effect=error), mock.patch.object(package, 'seed_data') as seeded, \
+                        contextlib.redirect_stderr(said):
+                    self.assertEqual(package.main(), 1)
+                self.assertRegex(said.getvalue(), f'(?m)^ERROR: packaging failed: .*{words}')
+                seeded.assert_not_called()
+                self.assertFalse(out.exists())
+
+    def test_what_stops_xenoblade_3_is_the_error_line(self):
+        """Its build is its own (no adapter.main): only its BuildError was, the shared steps' ValueErrors were a traceback."""
+        module = port('xc3')
+        failed = subprocess.CalledProcessError(1, ['codesign', '--force'])
+        for error, words in ((module.BuildError('no such file: x', code='input'), 'no such file: x'),
+                             (ValueError('the app does not start: no game data'), 'the app does not start: no game data'),
+                             (OSError(28, 'No space left on device'), 'No space left on device'), (failed, 'codesign')):
+            said = io.StringIO()
+            with mock.patch.object(module, 'main', side_effect=error), contextlib.redirect_stderr(said):
+                self.assertEqual(module.command(['x']), 1)
+            self.assertRegex(said.getvalue(), f'(?m)^ERROR: .*{words}')
+        with mock.patch.object(module, 'main', side_effect=error), mock.patch.object(module, 'EVENTS', True), \
+                mock.patch.object(module, 'event') as event, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(module.command(['x']), 1)
+        event.assert_called_once_with('error', code='build', message=str(failed), log=None)
+        with mock.patch.object(module, 'main') as main:
+            self.assertEqual(module.command(['x']), 0)
+        main.assert_called_once_with(['x'])
 
     def test_the_build_and_both_updates_go_through_it(self):
         build = (ROOT / 'build_app.py').read_text()

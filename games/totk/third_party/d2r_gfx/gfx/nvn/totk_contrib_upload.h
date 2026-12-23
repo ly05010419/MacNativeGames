@@ -34,12 +34,19 @@
 #if !defined(GAME_INBOX_ID) && defined(GAME_OOT)
 #define GAME_INBOX_ID "oot"     /* Ocarina of Time builds this shared layer with GAME_OOT */
 #endif
+#if !defined(GAME_INBOX_ID) && defined(GAME_CP77)
+#define GAME_INBOX_ID "cp77"    /* Cyberpunk 2077 builds this shared layer with GAME_CP77 */
+#endif
 #ifndef GAME_INBOX_ID
 #define GAME_INBOX_ID "totk"    /* the game's id in the inbox (its lib/validate.js GAMES); game_version.h sets the others' */
 #endif
 #define TOTK_INBOX_CHUNK 2000           /* rows per request (the inbox takes 5,000; a row is about 1.2 KB at most) */
 #define TOTK_INBOX_FIRST 20             /* seconds after start: the game's own start-up goes first */
+#ifdef GAME_CP77
+#define TOTK_INBOX_EVERY (60 * 60)      /* non-Zelda games upload every hour */
+#else
 #define TOTK_INBOX_EVERY (30 * 60)      /* then every half hour, for the rows play adds (user 2026-11-11: "开机和半小时间隔") */
+#endif
 #define TOTK_INBOX_TIMEOUT 60.0
 
 static inline BOOL totk_inbox_configured(void) { return TOTK_CONTRIB_INBOX[0] != 0; }

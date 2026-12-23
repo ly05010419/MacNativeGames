@@ -8,6 +8,7 @@ extension SupportEntry {
         .init("fefw", "Fire Emblem: Fortune's Weave", "火焰纹章：万缕千丝", "1.1.1 (update 131072)", "1.1.1（更新 131072）", "Early", "早期"),
         .init("tk2", "The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition", "塞尔达传说 王国之泪 Nintendo Switch 2 Edition", "1.4.3", "1.4.3", "Early", "早期"),
         .init("bw2", "The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition", "塞尔达传说 旷野之息 Nintendo Switch 2 Edition", "1.9.0", "1.9.0", "Early", "早期"),
+        .init("cp77", "Cyberpunk 2077", "赛博朋克 2077", "update 262144", "更新 262144", "Early", "早期"),
         .init("totk", "The Legend of Zelda: Tears of the Kingdom", "塞尔达传说 王国之泪", "1.0.0, 1.2.1, 1.4.3", "1.0.0、1.2.1、1.4.3", "Supported", "正式支持"),
         .init("botw", "The Legend of Zelda: Breath of the Wild", "塞尔达传说 旷野之息", "1.6.0, 1.9.0", "1.6.0、1.9.0", "Supported", "正式支持"),
         .init("ssbu", "Super Smash Bros. Ultimate", "任天堂明星大乱斗 特别版", "13.0.2, 13.0.5", "13.0.2、13.0.5", "Community port", "社区移植"),
@@ -36,6 +37,8 @@ extension SupportEntry {
         .init("p5r", "Persona 5 Royal", "女神异闻录 5 皇家版", "1.0.2", "1.0.2", "Early", "早期"),
         .init("witcher3", "The Witcher 3: Wild Hunt", "巫师 3：狂猎", "4.04b", "4.04b", "In development", "开发中"),
         .init("mahjong", "明星三缺一 2013", "明星三缺一 2013", "v0", "v0", "Early", "早期"),
+        .init("ark", "ARK: Survival Evolved", "方舟：生存进化", "2.0.15 (update 1114112)", "2.0.15（更新 1114112）", "Playable", "可玩"),
+        .init("jamboree", "Super Mario Party Jamboree", "超级马力欧派对 空前盛会", "2.3.0", "2.3.0", "Early", "早期"),
         .init("ra2", "Command & Conquer: Red Alert 2 and Yuri's Revenge", "命令与征服：红色警戒 2 及尤里的复仇", "1.006 and 1.001 (Steam release)", "1.006 和 1.001（Steam 版）", "Community port", "社区移植"),
     ]
 }

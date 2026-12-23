@@ -20,6 +20,8 @@ The Mac app (scripts/package_app.py) needs nothing more: it carries no shader se
 it meets them (a missing build/shader-seed is "no bundled shader seed", totk_shader_rt.m). The iPhone / iPad seed
 (scripts/prepare_p5r_shader_seed.py, build/shader-seed, for ios/tools/build_ipa.py) is still to be written (README.md,
 "Not yet"), so it is not a step here; build_ipa.py stops on its absence.
+MNG Launcher's express update runs it with --from-work <the app's version> --work in place of the game files: the same
+steps, on what an earlier build took from the game files into the work folder.
 Run the game from the work folder: `make boot WORK=<work>` (README.md lists the environment a test run uses)."""
 import argparse
 import hashlib
@@ -35,13 +37,14 @@ HERE = Path(__file__).resolve().parents[1]
 ROOT = HERE.parents[1]
 if str(ROOT) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(ROOT))
+from tools.port_app import adapter  # noqa: E402  --from-work, which every port's script takes
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
 EXPECTED = json.loads((HERE / 'assets/expected-1.0.2.json').read_text())
 MODULES = ('main', 'subsdk0', 'sdk')
 PLA_SCRIPTS = ROOT / 'games/pla/scripts'
 EOW_SCRIPTS = ROOT / 'games/eow/scripts'
 # The Makefile's SPIRV_CROSS_COMMIT; the same address and commit as build_app.SPIRV_CROSS, which MNG Launcher's offline
-# store carries (tools/deps/offline_pack.git_pins: git's url.<store>.insteadOf serves the clone)
+# store carries (tools/deps/offline_pack.git_pins: git's url.<store>.insteadOf serves the fetch)
 SPIRV_CROSS = ('https://github.com/KhronosGroup/SPIRV-Cross.git', 'aa217aeb6c9f0ace7a0ab233b28807edf45eb165')
 NO_SEED = ('the shader seed for the iPhone / iPad is not made: scripts/prepare_p5r_shader_seed.py is still to be written '
            '(README.md); the Mac app carries none')
@@ -49,6 +52,11 @@ NO_SEED = ('the shader seed for the iPhone / iPad is not made: scripts/prepare_p
 
 class Stop(Exception):
     """A step that cannot go on: its message is the ERROR line."""
+
+
+def need_game(path, what):
+    """Before a step clears a result it cannot use: without the game files (--from-work) nobody can make it again."""
+    adapter.need_game(path, f'{what} of {EXPECTED["version"]}', Stop)
 
 
 def say(message):
@@ -82,12 +90,13 @@ def exefs_problem(exefs):
 
 
 def romfs_made_from(romfs, base, update):
-    """The merged RomFS is there, passed, and was made from files of these sizes (a moved file keeps its size)."""
+    """The merged RomFS is there, passed, and was made from files of these sizes (a moved file keeps its size); without
+    the game files (--from-work) any merge that passed counts."""
     try:
         index = json.loads((romfs / 'index.json').read_text())
         return (index.get('status') == 'pass' and (romfs / 'romfs.bin').stat().st_size == index['romfs_size']
-                and index['base']['source_size'] == base.stat().st_size
-                and index['update']['source_size'] == update.stat().st_size)
+                and all(path is None or index[name]['source_size'] == path.stat().st_size
+                        for name, path in (('base', base), ('update', update))))
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -102,6 +111,7 @@ def step_code(args, py, local):
     if exefs.is_dir() and not exefs_problem(exefs):
         say('1. code: the 1.0.2 ExeFS is already extracted and verified')
         return exefs
+    need_game(args.update, 'code')
     say(f'1. code: extracting the 1.0.2 ExeFS from {args.update.name}')
     shutil.rmtree(exefs, ignore_errors=True)   # a stopped extraction, or another version's
     run([py, '-B', PLA_SCRIPTS / 'extract_exefs.py', args.update, '--keys', args.keys, '--title', args.title,
@@ -118,6 +128,7 @@ def step_data(args, py, local):
     if romfs_made_from(romfs, args.base, args.update):
         say('2. data: the merged RomFS is already there and verified')
         return
+    need_game(args.update, 'RomFS')
     say('2. data: merging the base and 1.0.2 RomFS and verifying all six IVFC levels (13.7 GB; several minutes)')
     shutil.rmtree(romfs, ignore_errors=True)   # merge_romfs.py writes only into a new folder
     run([py, '-B', EOW_SCRIPTS / 'merge_romfs.py', args.base, args.update, '--keys', args.keys, '--title', args.title,
@@ -142,15 +153,11 @@ def step_rewrite(args, py, exefs, rewritten):
 
 
 def spirv_cross(work):
-    url, commit = SPIRV_CROSS
-    src = work / 'src/SPIRV-Cross'
-    head = subprocess.run(['git', '-C', src, 'rev-parse', 'HEAD'], capture_output=True, text=True)
-    if (src / '.git').is_dir() and head.stdout.strip() == commit:
-        return
-    if not (src / '.git').is_dir():
-        shutil.rmtree(src, ignore_errors=True)
-        run(['git', 'clone', '--quiet', url, src], 'fetching SPIRV-Cross')
-    run(['git', '-C', src, 'checkout', '--quiet', commit], 'checking out SPIRV-Cross')
+    from tools.deps.core import DepsError, git_fetch
+    try:
+        git_fetch(*SPIRV_CROSS, work / 'src/SPIRV-Cross')
+    except DepsError as error:
+        raise Stop(str(error)) from None
 
 
 def step_runtime(args, py, work):
@@ -165,6 +172,8 @@ def step_icon(args, py, work):
     icon = work / 'build/AppIcon.icns'
     if icon.is_file():
         say('5. icon: already there')
+    elif not args.base:
+        say('5. icon: the work folder has none, and its game files are not here: the app gets the default one')
     else:
         say('5. icon: the icon of the game\'s control data')
         run([py, '-B', PLA_SCRIPTS / 'extract_app_icon.py', args.base, '--keys', args.keys, '--title', args.title,
@@ -175,17 +184,19 @@ def step_icon(args, py, work):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--work', type=Path, required=True)
-    ap.add_argument('--base', type=Path, required=True, help='the base game (1.0.0): NSP or card image')
-    ap.add_argument('--update', type=Path, required=True, help='the 1.0.2 update NSP (v65536)')
-    ap.add_argument('--keys', type=Path, required=True)
+    ap.add_argument('--base', type=Path, help='the base game (1.0.0): NSP or card image')
+    ap.add_argument('--update', type=Path, help='the 1.0.2 update NSP (v65536)')
+    ap.add_argument('--keys', type=Path)
     ap.add_argument('--title', default=EXPECTED['title_id'], help='base title ID (the American release: 01005CA01580E000)')
     ap.add_argument('--update-title', help='update title ID (default: the base title ID with 800 at the end)')
     ap.add_argument('--developer-dir', type=Path, help='DEVELOPER_DIR for make (default: what xcode-select names)')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 8)
-    args = ap.parse_args(argv)
+    args = adapter.script_args(ap, argv, ('base', 'update', 'keys'), ('work',))
     args.update_title = args.update_title or args.title[:-3] + '800'
     try:
-        for path in (args.base, args.update, args.keys):
+        if args.from_work and args.from_work != EXPECTED['version']:
+            raise Stop(f'{args.from_work} is not the version this port runs ({EXPECTED["version"]})')
+        for path in filter(None, (args.base, args.update, args.keys)):
             if not path.is_file():
                 raise Stop(f'not found: {path}')
         work, py = args.work.resolve(), sys.executable

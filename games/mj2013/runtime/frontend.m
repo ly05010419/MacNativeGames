@@ -7,6 +7,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include "runtime.h"
+#include "phone_panel.h"
 #include "keyboard_layout.h"
 #import "mng_active.h"   /* the day's report of active players (on unless turned off in the Launcher's settings) */
 #include <stdatomic.h>
@@ -122,6 +123,7 @@ void runtime_front_run(void (*boot)(void)) {
     @autoreleasepool {
         [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
         AppDelegate *d = [AppDelegate new]; d.boot = boot; NSApp.delegate = d;
+        phone_install_menu();
         mng_game_window_runs(); [NSApp run];
     }
 }

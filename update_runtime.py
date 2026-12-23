@@ -45,7 +45,10 @@ the installed game data is kept, so the first start does not verify the 16 GB ag
 the app folder. If the installed app then fails its --check, the replaced one is put back. A running game is waited for,
 not closed.
 """
-import argparse, json, os, plistlib, re, struct, subprocess, sys, time
+import os, sys
+# no bytecode from this command or a Python it starts: build_app.py says why
+sys.dont_write_bytecode, os.environ['PYTHONDONTWRITEBYTECODE'] = True, '1'
+import argparse, json, plistlib, re, struct, subprocess, time
 from pathlib import Path
 
 import build_app
@@ -53,58 +56,35 @@ from build_app import APPS, VERSIONS, BuildError, clone, run, say, sha256
 
 
 # The ports whose games/<game>/build.py updates an installed app without its game files: blocker(app, work) says why it
-# cannot, update(app, work) does it (Kirby joined 2026-12-10, user 2026-12-09: "统一 以后 不要问我 必须和 塞尔达 统一！！！").
-BUILD_PY_PORTS = ('acnh', 'eow', 'odyssey', 'mk8dx', 'kirby')
+# cannot, update(app, work) does it (Kirby joined 2026-12-10, user 2026-12-09: "统一 以后 不要问我 必须和 塞尔达 统一！！！"; the ones
+# after it on 2026-12-23: a fix reaches players as new code and an express update, no longer with a new MNG Launcher).
+BUILD_PY_PORTS = ('acnh', 'eow', 'odyssey', 'mk8dx', 'kirby', 'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3',
+                  'mvdk', 'wonder', 'ssbu', 'ot0', 'ori', 'p5r', 'xc3', 'ark', 'jamboree')
+STANDALONE = {'org.macnativegames.dread': 'dread', 'org.macnativegames.tmnt.private': 'tmnt',
+              **{f'org.macnativegames.{game}': game for game in BUILD_PY_PORTS}}
 
 
 def standalone_game(app):
     try:
-        bundle = plistlib.loads((Path(app)/'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier')
-        return {'org.macnativegames.dread': 'dread', 'org.macnativegames.tmnt.private': 'tmnt',
-                'org.macnativegames.acnh': 'acnh', 'org.macnativegames.eow': 'eow',
-                'org.macnativegames.odyssey': 'odyssey', 'org.macnativegames.mk8dx': 'mk8dx',
-                'org.macnativegames.kirby': 'kirby'}.get(bundle)
+        return STANDALONE.get(plistlib.loads((Path(app)/'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier'))
     except (OSError, ValueError):
         return None
 
 
-# The ports MNG Launcher builds since 2026-12-01 (user: "加入 建议第一批") that have no update without their game files:
-# their builds (games/<game>/build.py) reuse the work folder but need the game files and keys again, so plan() answers
-# 'full' for them and main() refuses them, instead of taking them for apps build_app.py made. Per bundle ID: the game and
-# its name; FULL_BUILD_VERSIONS turns the app's CFBundleShortVersionString (the display version) into the title version.
-FULL_BUILD_ONLY = {'org.macnativegames.xc3': ('xc3', 'Xenoblade Chronicles 3'),
-                   'org.macnativegames.mvdk': ('mvdk', 'Mario vs. Donkey Kong'),
-                   'org.macnativegames.wonder': ('wonder', 'Super Mario Bros. Wonder'),
-                   # the second batch (user 2026-12-01: "第一档 加入")
-                   'org.macnativegames.ssbu': ('ssbu', 'Super Smash Bros. Ultimate'),
-                   'org.macnativegames.ot0': ('ot0', 'Octopath Traveler 0'),
-                   'org.macnativegames.ori': ('ori', 'Ori and the Blind Forest'),
-                   # the third batch (2026-12-01)
-                   'org.macnativegames.pokesv': ('pokesv', 'Pokémon Violet'),
-                   'org.macnativegames.pla': ('pla', 'Pokémon Legends: Arceus'),
-                   'org.macnativegames.unicorn': ('unicorn', 'Unicorn Overlord'),
-                   'org.macnativegames.by3': ('by3', 'Bayonetta 3'),
-                   'org.macnativegames.alc': ('alc', 'Astral Chain'),
-                   'org.macnativegames.lm3': ('lm3', "Luigi's Mansion 3"),
-                   'org.macnativegames.p5r': ('p5r', 'Persona 5 Royal')}
-# Per game, as two games can share a display version (Mario vs. Donkey Kong's and Ori's 1.0.1 are different updates). The
-# first three: 'v<title version>'; Smash and Ori pin no title version, so their own version folders (runtime/game_version.h
+# What a port's app says of its version (CFBundleShortVersionString, the display version) as plan() names it: the title
+# version, 'v<title version>'. Per game, as two games can share a display version (Mario vs. Donkey Kong's and Ori's 1.0.1
+# are different updates). Smash and Ori pin no title version, so their own version folders (runtime/game_version.h
 # TOTK_GAME_DIR); Octopath Traveler 0 its title versions (assets/expected-v1.0.*.json 'version'). The third batch: each
 # its one version folder (games/<game>/build.py VERSION, runtime/game_version.h TOTK_GAME_DIR); Persona 5 Royal's folder is
 # 'local', so its title version (assets/expected-1.0.2.json version_raw).
-FULL_BUILD_VERSIONS = {'xc3': {'2.2.1': 'v720896', '1.0.0': 'v0'}, 'mvdk': {'1.0.1': 'v65536'},
-                       'wonder': {'1.2.1': 'v327680', '1.0.0': 'v0'}, 'ssbu': {'13.0.2': 'v1302', '13.0.5': 'v1305'},
-                       'ot0': {'1.0.3': 'v196608', '1.0.4': 'v262144', '1.0.5': 'v327680'}, 'ori': {'1.0.1': 'v101'},
-                       'pokesv': {'4.0.0': 'v400'}, 'pla': {'1.1.1': 'v1101'}, 'unicorn': {'1.05': 'v262144'},
-                       'by3': {'1.2.0': 'v120'}, 'alc': {'1.0.1': 'v101'}, 'lm3': {'1.2.0': 'v120', '1.4.0': 'v140'}, 'p5r': {'1.0.2': 'v65536'}}
-
-
-def full_build_only(app):
-    """(game, name) of an app of FULL_BUILD_ONLY, else None."""
-    try:
-        return FULL_BUILD_ONLY.get(plistlib.loads((Path(app)/'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier'))
-    except (OSError, ValueError):
-        return None
+PORT_VERSIONS = {'acnh': {'1.2.1': 'v458752', '3.0.1': 'v2097152', '3.0.3': 'v2228224'}, 'eow': {'1.1.0': 'v196608'},
+                 'odyssey': {'1.3.0': 'v262144'}, 'mk8dx': {'4.0.1': 'v1507328'},
+                 'xc3': {'2.2.1': 'v720896', '1.0.0': 'v0'}, 'mvdk': {'1.0.1': 'v65536'},
+                 'wonder': {'1.2.1': 'v327680', '1.0.0': 'v0'}, 'ssbu': {'13.0.2': 'v1302', '13.0.5': 'v1305'},
+                 'ot0': {'1.0.3': 'v196608', '1.0.4': 'v262144', '1.0.5': 'v327680'}, 'ori': {'1.0.1': 'v101'},
+                 'pokesv': {'4.0.0': 'v400'}, 'pla': {'1.1.1': 'v1101'}, 'unicorn': {'1.05': 'v262144'},
+                 'by3': {'1.2.0': 'v120'}, 'alc': {'1.0.1': 'v101'}, 'lm3': {'1.2.0': 'v120', '1.4.0': 'v140'}, 'p5r': {'1.0.2': 'v65536'},
+                 'ark': {'2.0.15': 'v1114112'}, 'jamboree': {'2.3.0': 'v458752'}}
 
 
 def standalone_module(game):
@@ -134,6 +114,10 @@ def ocarina_app(app):
 
 def fefw_app(app):
     return _app_executable(app) == 'FortunesWeave'
+
+
+def cp77_app(app):
+    return _app_executable(app) == 'Cyberpunk2077'
 
 
 def _standalone_ns2_module(game):
@@ -175,6 +159,11 @@ def update_ocarina(app, work, remake=False, shared=None, code=False, mod=None, c
 def update_fefw(app, work, remake=False, shared=None):
     """Fire Emblem: Fortune's Weave carries its own build, like build_app.build_fefw."""
     _update_standalone_ns2('fefw', app, work, remake=remake, shared=shared)
+
+
+def update_cp77(app, work, remake=False, shared=None):
+    """Cyberpunk 2077 carries its own build, like build_app.build_cp77. No shared shader list yet."""
+    _update_standalone_ns2('cp77', app, work, remake=remake, shared=shared)
 
 
 def app_identity(app):
@@ -609,9 +598,9 @@ def check_game_data(data, res, version):
                              f'build_app.py is required')
     if version.startswith('botw') or (data / 'aoc-config.txt').is_file():   # Bananza's: only an app with add-ons has it
         aoc = config(data / 'aoc-config.txt')
-        for index in (1, 2):
-            if int(aoc['AOC_PRESENT_MASK']) >> (index - 1) & 1 and \
-                    sha256(res / f'extracted/{version}/aoc/{index}/runtime-index.bin') != aoc[f'AOC{index}_INDEX_SHA256']:
+        mask = int(aoc['AOC_PRESENT_MASK'])
+        for index in (i + 1 for i in range(mask.bit_length()) if mask >> i & 1):
+            if sha256(res / f'extracted/{version}/aoc/{index}/runtime-index.bin') != aoc[f'AOC{index}_INDEX_SHA256']:
                 raise BuildError(f'{data}: made for other add-on content than the app\'s (volume {index}); a full rebuild '
                                  f'with build_app.py is required')
 
@@ -721,36 +710,14 @@ def record_commit(tmp, work, *, native_5k=None):
         info.pop('MNGSourceCommit', None)
     build_app.record_launcher_version(info)   # the Launcher of this update, beside the commit in the HUD's build line
     build_app.record_update_source(info, work)
+    folder = os.environ.get('MNG_CONTRIB_FOLDER')   # build_app.contrib_folder: MNG Launcher keeps it outside its codes, which
+    if folder and 'MNGContributionFolder' in info:   # come and go (launcher/bundled_job.py); the files go along with the update
+        info['MNGContributionFolder'] = folder       # (tools/builder_jobs/old_sources.py bring)
     if native_5k is None:
         info.pop('MNGNative5K', None)
     else:
         info['MNGNative5K'] = native_5k
     path.write_bytes(plistlib.dumps(info))
-
-
-def restore_replaced(app, replaced):
-    """Put the replaced app back after the updated one failed its check: the replaced Contents return to the same folder,
-    with the game data bundle the update kept (keep_game_data moved it into the new Contents). Returns the failed app's
-    folder, outside the app."""
-    failed = app.with_name(f'{app.name}.failed-{os.getpid()}')
-    if failed.exists():
-        build_app.remove_tree(failed)
-    failed.mkdir()
-    for entry in list(app.iterdir()):
-        entry.rename(failed / entry.name)
-    for entry in list(replaced.iterdir()):
-        entry.rename(app / entry.name)
-    replaced.rmdir()
-    helpers = app / 'Contents/Helpers'
-    seal = app / 'Contents/_CodeSignature/CodeResources'
-    sealed = seal.read_bytes() if seal.is_file() else b''
-    for bundle in sorted([*(failed / 'Contents/Helpers').glob('GameData-*.bundle'), *(failed / 'Contents/Helpers').glob('ShaderData-*.bundle'),
-                          *(failed / 'Contents/Helpers').glob('Pipelines-*.bundle')]):
-        # the bundles the restored app's seal names (an app made before the shader data bundle names none of those)
-        if not (helpers / bundle.name).exists() and f'Helpers/{bundle.name}'.encode() in sealed:
-            helpers.mkdir(parents=True, exist_ok=True)
-            bundle.rename(helpers / bundle.name)
-    return failed
 
 
 def renew_open_fonts(folder):
@@ -881,6 +848,12 @@ def fefw_update_blocker(folder, app=None, remake=False):
     return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake, app=app)
 
 
+def cp77_update_blocker(folder, app=None, remake=False):
+    """Why Cyberpunk 2077's update cannot run with this work folder ('' when it can)."""
+    module = _standalone_ns2_module('cp77')
+    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake)
+
+
 def plan(app, work=None):
     """Which of the three updates the app needs, found by the checks main() makes before it touches anything, and nothing
     is changed (--plan; MNG Launcher runs the fastest that fits, user 2026-11-12: "不要用最慢的形式打包"):
@@ -914,24 +887,18 @@ def plan(app, work=None):
                     info['CFBundleShortVersionString'] = (app/'Contents/Resources/game-version.txt').read_text().strip()
                 except OSError:
                     pass
-            version = {'1.2.1': 'v458752', '3.0.1': 'v2097152', '3.0.3': 'v2228224', '1.1.0': 'v196608',
-                       '1.3.0': 'v262144', '4.0.1': 'v1507328'}.get(info.get('CFBundleShortVersionString'), 'v0')
+            version = PORT_VERSIONS.get(game, {}).get(info.get('CFBundleShortVersionString'), 'v0')
         else:
             problem = module.blocker(app)
             version = 'v0'
         return result('full' if problem else 'express', problem or 'verified game and shader inputs match',
                       game=game, version=version, display_version=info.get('CFBundleShortVersionString'), work=str(folder), work_why=why)
-    if info.get('CFBundleIdentifier') in FULL_BUILD_ONLY:
-        game, name = FULL_BUILD_ONLY[info['CFBundleIdentifier']]
-        folder, why = (Path(work).expanduser().resolve(), 'given') if work else build_app.default_work(app, game)
-        shown = info.get('CFBundleShortVersionString')
-        return result('full', f'{name} is updated by building it again from its game files (the work folder is reused)',
-                      game=game, version=FULL_BUILD_VERSIONS.get(game, {}).get(shown, 'v0'), display_version=shown, work=str(folder), work_why=why)
-    port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else None)
+    port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else ('cp77' if cp77_app(app) else None))
     if port_game:
         port_info = {
             'oot': ('Ocarina of Time', 'OcarinaOfTime_build', oot_update_blocker),
             'fefw': ("Fire Emblem: Fortune's Weave", 'FortunesWeave_build', fefw_update_blocker),
+            'cp77': ('Cyberpunk 2077', 'Cyberpunk2077_build', cp77_update_blocker),
         }[port_game]
         port_title, fallback_work, blocker_fn = port_info
         try:
@@ -993,26 +960,6 @@ def plan(app, work=None):
     return result('express', reason, **shown, shader_lib_gaps=gaps or 0)
 
 
-def check_installed(app, game, logs, replaced):
-    """An app just put in place (build_app.install_app, the replaced folders in replaced): registered with macOS and
-    started with --check; when that fails the previous app is put back (shader_update.py uses it too)."""
-    t = time.time(); build_app.register_app(app, logs); say(f'   registered with macOS ({time.time() - t:.0f} s)')
-    t = time.time(); r = subprocess.run([app / f'Contents/MacOS/{APPS[game][2]}', '--check'], capture_output=True, text=True, timeout=1800)
-    say(f'   the app\'s own check ({time.time() - t:.0f} s)')
-    mine = app.with_name(f'{app.name}.replaced-{os.getpid()}')
-    if r.returncode and mine in replaced and mine.is_dir():
-        build_app.remove_in_background(restore_replaced(app, mine))
-        build_app.register_app(app, logs)
-        for path in replaced:
-            if path != mine:
-                build_app.remove_in_background(path)
-        raise BuildError(f'the updated app does not start ({(r.stdout + r.stderr).strip()}); the previous app was put back')
-    for path in replaced:
-        build_app.remove_in_background(path)
-    if r.returncode:
-        raise BuildError(f'the app does not start: {(r.stdout + r.stderr).strip()}')
-
-
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('app', type=Path, help='the app build_app.py made (Tears of the Kingdom.app, Breath of the Wild.app)')
@@ -1057,10 +1004,6 @@ def main(argv):
         raise BuildError('--stage goes with --code-only')
     if (args.code_mod or args.no_code_mod) and not ocarina_app(app):
         raise BuildError('--code-mod and --no-code-mod are for Ocarina of Time (its build is the one that merges code mods)')
-    if full_build_only(app):
-        game, name = full_build_only(app)
-        raise BuildError(f'{name} has no update without its game files: build it again with games/{game}/build.py '
-                         '(the game files and keys; it reuses the work folder the app records)')
     game = standalone_game(app)
     if game:
         if args.seed or args.shader_libs or args.vr or args.native_5k is not None:
@@ -1070,16 +1013,16 @@ def main(argv):
         module = standalone_module(game)
         renew_open_fonts(work)
         try:
-            return module.update(app, work)
-        except Exception as error:
-            if isinstance(error, ValueError) or (game == 'dread' and isinstance(error, module.BuildError)):
-                raise BuildError(str(error)) from error
-            raise
-    port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else None)
+            with build_app.port_errors():   # its ERROR line, a failed command's too (TMNT's report 1181 named no reason)
+                return module.update(app, work)
+        except getattr(module, 'BuildError', BuildError) as error:   # Dread's own, which is not a ValueError
+            raise BuildError(str(error)) from error
+    port_game = 'oot' if ocarina_app(app) else ('fefw' if fefw_app(app) else ('cp77' if cp77_app(app) else None))
     if port_game:
         port_title, fallback_work = {
             'oot': ('Ocarina of Time', 'OcarinaOfTime_build'),
             'fefw': ("Fire Emblem: Fortune's Weave", 'FortunesWeave_build'),
+            'cp77': ('Cyberpunk 2077', 'Cyberpunk2077_build'),
         }[port_game]
         if args.native_5k or args.shader_libs:
             raise BuildError(f'{port_title}: --native-5k and --shader-libs are not supported (its update compiles its shader '
@@ -1089,6 +1032,8 @@ def main(argv):
         if port_game == 'oot' and args.code_only:   # no shaders and no network: only main and the App's code files
             return update_ocarina(app, work, mod=args.code_mod, code_only=True, stage=args.stage)
         renew_open_fonts(work)
+        if port_game == 'cp77':   # no shared list yet (shader_update.LISTS); the build records an empty one
+            return update_cp77(app, work, remake=args.seed, shared=args.list)
         listfile, where = newest_shader_list(port_game, work, args.list)
         say(f'shader list: {listfile} ({where})')
         if port_game == 'oot':
@@ -1221,6 +1166,7 @@ def main(argv):
             build_app.shader_signature_only(tmp, shaders)
         if pipes and (tmp / 'Contents/Helpers' / pipes.name).is_symlink():   # the tool made none this time: the installed one stays
             build_app.shader_signature_only(tmp, pipes)
+        build_app.bundle_loose_packs(tmp, version, logs, bundle_id=bundle_id)
         t = time.time(); build_app.sign_app(tmp, logs); say(f'   signed ({time.time() - t:.0f} s)')
         build_app.wait_until_closed(app)
         t = time.time()
@@ -1231,7 +1177,7 @@ def main(argv):
         if tmp.exists():
             build_app.remove_tree(tmp)
     say(f'   installed, its seal checked ({time.time() - t:.0f} s)')
-    check_installed(app, game, logs, replaced)
+    build_app.check_installed(app, logs, replaced)
     if translate:
         build_app.step_warm_metal(tree, app, logs)
     say(f'done in {time.time() - t0:.0f} s: {app} has the runtime of this repository; '

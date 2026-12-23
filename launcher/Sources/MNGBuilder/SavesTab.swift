@@ -1,35 +1,6 @@
 import AppKit
 import SwiftUI
 
-struct SavesState: Decodable {
-    struct Source: Decodable, Identifiable {
-        let kind, title_id, game, path, name, line: String
-        let files, bytes: Int
-        let can_backup: Bool
-        var id: String { "\(kind)/\(title_id)" }
-    }
-    struct Backup: Decodable, Identifiable {
-        let path, name, game, game_name, title_id, source, created, size, line: String
-        let files, bytes, hashed: Int
-        var id: String { path }
-    }
-    let game_name, note, hash_note, root, root_line, backups_line, running_line: String
-    let sources: [Source]
-    let backups: [Backup]
-    let running: Bool
-}
-
-struct RestorePlan: Decodable, Identifiable {
-    struct Counts: Decodable { let write, kept, same: Int }
-    let backup: SavesState.Backup
-    let target: String
-    let write, kept, same: [String]
-    let counts: Counts
-    let plan_id, message, kept_line: String
-    let running: Bool
-    var id: String { plan_id }
-}
-
 /// Texts only this page shows (the rest come from tab_saves.py in the language asked).
 private enum ST {
     static let title = T.s("Saves", "存档")
@@ -161,20 +132,17 @@ struct SavesPage: View {
     }
 
     private func load() async {
-        do { state = try await TabClient.decode(SavesState.self, "saves", "state", app: app); error = nil }
+        do { state = try await Ask.saves(app).answer(); error = nil }
         catch { self.error = error.localizedDescription }
     }
 
     private func say(_ text: String, error: Bool = false) { status = text; statusIsError = error }
 
     private func backup(_ source: SavesState.Source, root: String?) {
-        struct Made: Decodable { let message: String }
-        var args: [String: Any] = ["kind": source.kind, "title_id": source.title_id, "label": label]
-        if let root { args["root"] = root }
         busy = true; say(ST.backingUp)
         Task {
             do {
-                let made = try await TabClient.decode(Made.self, "saves", "backup", app: app, args: args)
+                let made = try await Ask.backUp(app, source, label: label, root: root).answer()
                 await load(); say(made.message)
             } catch { say(error.localizedDescription, error: true) }
             busy = false
@@ -184,19 +152,17 @@ struct SavesPage: View {
     private func showPlan(_ folder: String) {
         busy = true; say("")
         Task {
-            do { plan = try await TabClient.decode(RestorePlan.self, "saves", "plan", app: app, args: ["backup": folder]) }
+            do { plan = try await Ask.restorePlan(app, backup: folder).answer() }
             catch { say(error.localizedDescription, error: true) }
             busy = false
         }
     }
 
     private func restore(_ p: RestorePlan) {
-        struct Done: Decodable { let message: String }
         busy = true; say(ST.restoring)
         Task {
             do {
-                let done = try await TabClient.decode(Done.self, "saves", "restore", app: app,
-                                                      args: ["backup": p.backup.path, "plan_id": p.plan_id])
+                let done = try await Ask.restore(app, p).answer()
                 await load(); say(done.message)
             } catch { await load(); say(error.localizedDescription, error: true) }
             busy = false
@@ -204,9 +170,8 @@ struct SavesPage: View {
     }
 
     private func reveal(_ path: String?) {
-        struct Opened: Decodable { let opened: String }
         Task {
-            do { _ = try await TabClient.decode(Opened.self, "saves", "reveal", app: app, args: path.map { ["path": $0] } ?? [:]) }
+            do { _ = try await Ask.reveal(app, path: path).answer() }
             catch { say(error.localizedDescription, error: true) }
         }
     }

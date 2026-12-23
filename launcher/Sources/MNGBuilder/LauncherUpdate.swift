@@ -39,8 +39,9 @@ extension Model {
         return nil
     }
 
-    /// A build or a game's update runs the Python inside this app: the Launcher is not replaced under it.
-    var launcherUpdateBlocked: Bool { jobRunning }
+    /// A build, a game's update or new code being put in place runs the Python inside this app: the Launcher is not
+    /// replaced under it (nor does one start while the Launcher is replaced: Model.busy).
+    var launcherUpdateBlocked: Bool { jobRunning || codeJob != nil }
 
     var launcherUpdateRunning: Bool {
         switch launcherUpdate {

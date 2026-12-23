@@ -34,7 +34,8 @@ PROFILE_ENV = {'totk': 'TOTK_PROFILE_DIR', 'botw': 'TOTK_PROFILE_DIR', 'oot': 'T
                'ori': 'TOTK_PROFILE_DIR', 'pokesv': 'PSV_PROFILE_DIR', 'pla': 'TOTK_PROFILE_DIR',
                'by3': 'TOTK_PROFILE_DIR', 'alc': 'TOTK_PROFILE_DIR', 'lm3': 'TOTK_PROFILE_DIR',
                'p5r': 'TOTK_PROFILE_DIR', 'mk8dx': 'TOTK_PROFILE_DIR', 'tk2': 'TOTK_PROFILE_DIR',
-               'bw2': 'TOTK_PROFILE_DIR'}   # games/totk/app/launcher.m (both games), games/oot/app/launcher.m
+               'bw2': 'TOTK_PROFILE_DIR', 'ark': 'TOTK_PROFILE_DIR', 'splr': 'TOTK_PROFILE_DIR',
+               'jamboree': 'TOTK_PROFILE_DIR'}   # games/totk/app/launcher.m (both games), games/oot/app/launcher.m
 NXNATIVE = 'nxnative'
 
 

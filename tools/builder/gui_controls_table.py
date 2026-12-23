@@ -23,10 +23,17 @@ NAMES = {
     'eow': dict.fromkeys(ORDER),
     # Luigi's Mansion 3 (PR #2353: the settings panel's key bindings, Echoes of Wisdom's table): every row "to confirm"
     'lm3': dict.fromkeys(ORDER),
+    'ark': dict(zip(ORDER, ('Jump / Confirm', 'Inventory / Cancel', 'Use / Harvest', 'Reload', 'LB', 'RB',
+                            'Aim', 'Attack', 'Map / Minus', 'Pause / Plus', 'Sprint', 'Crouch / Prone',
+                            None, None, None, None))),
     # Xenoblade Chronicles 3 (2026-12-01, games/xc3/README.md names the keys, not their uses): every row "to confirm"
     'xc3': dict.fromkeys(ORDER),
     # Mario Kart 8 Deluxe (2026-12-09): no use confirmed in play yet, every row "to confirm"
     'mk8dx': dict.fromkeys(ORDER),
+    # Splatoon Raiders (2026-12-21): no use confirmed in play here yet, every row "to confirm"
+    'splr': dict.fromkeys(ORDER),
+    # Super Mario Party Jamboree (2026-12-21): the uses games/jamboree/README.md names
+    'jamboree': {**dict.fromkeys(ORDER), 'a': 'Confirm', 'b': 'Back', 'y': 'Open Map'},
     # Super Mario Odyssey (games/odyssey/README.md, Keys): the uses that table names
     'odyssey': dict(zip(ORDER, ('Jump / Confirm', 'Jump / Cancel', 'Throw Cap', 'Throw Cap', 'Crouch / Ground Pound',
                                 'Crouch / Ground Pound', None, None, 'Map', 'Game Menu', None, None, None, None, None, None))),

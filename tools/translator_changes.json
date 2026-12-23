@@ -14,6 +14,27 @@
     }
    ]
   },
+  "games/cp77/prebuilt/macos-arm64/totk_xlate": {
+   "code_sha256": "77b9a86e03b2556f2d504b0130e29c9d680a72d24b70aa405b86833b50d8e8c6",
+   "history": [
+    {
+     "code_sha256": "223e77eca2f24cb983adcad9fc082fec63d5dde34ca399fcbde7faade9418a9c",
+     "date": "2026-12-17",
+     "commit": "0a165d59f8",
+     "why": "赛博朋克 2077（Switch 2，games/cp77）使用独立的 totk_xlate 翻译器，在 games/oot 基线（0001–0033）上增加 Ampere 与 REDengine 4 所需的补丁（0034–0041：寄存器中的表面/纹理句柄、push block 与绑定表、按运行时与索引池句柄做的图像原子操作、bindless 常量缓冲区与 txd 寄存器句柄、bindless 池化任意句柄来源、pixld、无 c1 基址，以及 Service.cs / TensorMsl.cs 的相应调整）。",
+     "necessary": "必要：0034–0041 及相关服务调整专门处理赛博朋克 2077 的 Ampere 着色器模式，独立放置以避免影响王国之泪、时之笛、火焰纹章等其他游戏已缓存的翻译器二进制与种子；仅本游戏构建使用此二进制。",
+     "evidence": "git log -- games/cp77/prebuilt/macos-arm64/totk_xlate games/cp77/tools/totk_xlate；commits 71e3684c8b、0a165d59f8。"
+    },
+        {
+          "code_sha256": "77b9a86e03b2556f2d504b0130e29c9d680a72d24b70aa405b86833b50d8e8c6",
+          "date": "2026-12-20",
+          "commit": "Merge pull request #2606 (after PR #2606)",
+          "why": "The binary the PR carried is replaced by one we built from this repository's sources: the same code (patches 0001-0041 over the sources in games/cp77/tools/totk_xlate), another NativeAOT file.",
+          "necessary": "Not a change of the translator: a build we made ourselves from the checked-in source replaces a binary built elsewhere, as for every contributor-built translator. Replaying 4,000 Switch 2 requests (Tears of the Kingdom NS2's seed corpus) through both produced 15,944 output files each, byte for byte identical, and the same 14 requests failed in both.",
+          "evidence": "scratch/runs/2026-12/pr-2606-xlate (build.log, run-author.log, run-ours.log, compare.log); keep/tools/xlate-rebuild/replay_ns2.py. The author's file had SHA-256 b981a5fe...; ours baa14397...; the proof library games/cp77/prebuilt/macos-arm64/oot_write_proof.dylib is now games/oot's (same source in tools/totk_xlate/proof)."
+        }
+      ]
+  },
   "games/dkb/prebuilt/macos-arm64/totk_xlate": {
    "code_sha256": "e751421d31c4f6f7d88e85253ddafaec02577441d9469d0a392fb74daa23ea77",
    "history": [

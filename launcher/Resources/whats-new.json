@@ -1,21 +1,17 @@
 {
-  "version": "1.2.9",
+  "version": "1.3.1",
   "items": [
     {
-      "zh": "王国之泪 Nintendo Switch 2 Edition：高分辨率下占用的内存更少",
-      "en": "The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition: less memory at high resolutions"
+      "zh": "以后修好的问题不用再等新版 Launcher：点游戏的“极速更新”，会先下载最新代码，再更新这个游戏",
+      "en": "Fixes no longer wait for a new Launcher: Express update on a game downloads the newest code first, then updates the game"
     },
     {
-      "zh": "加入玩家收集的着色器，减少游玩中的卡顿",
-      "en": "Shaders collected by players added: less stuttering while playing"
+      "zh": "手机扫码就能当手柄用（在游戏里按 ⌘⇧G）",
+      "en": "Scan a code with your phone to use it as a controller (press ⌘⇧G in the game)"
     },
     {
-      "zh": "打包失败时说明原因（缺更新文件、没装 Metal 工具链等），换了游戏文件也能重新打包",
-      "en": "A failed build says why (a missing update, no Metal toolchain and more), and a build with other game files starts over"
-    },
-    {
-      "zh": "修复各种崩溃问题，崩溃报告带更多信息",
-      "en": "Various crashes fixed; crash reports carry more information"
+      "zh": "修复各种崩溃问题；游戏打不开时会说明原因，比如模组不匹配、内存不够",
+      "en": "Fixed various crashes; a game that cannot start now says why, such as mods that do not match or too little memory"
     }
   ]
 }

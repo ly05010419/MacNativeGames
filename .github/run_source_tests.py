@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 # The games whose own tests CI runs (the group "games"). Ocarina of Time's since 2026-12-07: three of them had failed on
 # main for three weeks unseen (32fd23c9), because nothing ran games/oot/tests.
-GAME_TESTS = ('oot', 'dave')
+GAME_TESTS = ('oot', 'dave', 'jamboree', 'cp77')
 # The core tests are shared out over jobs that run side by side: all 493 files in one job took 20 to 25 minutes, by how fast
 # GitHub's Mac was, and one run was cut off at its limit after the last test had passed (2026-12-15).
 CORE_GROUPS = ('core-1', 'core-2')

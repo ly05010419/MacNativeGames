@@ -10,6 +10,10 @@ merged with the update's; the add-ons (--dlc, the four Expansion Pass volumes) n
 the game reads (make app), so it plays without the work folder: the work folder can live on another drive and is needed
 again only to build, update or rebuild. --json-progress prints one JSON event per line for a front end, and --inspect only
 identifies the game files. Nothing here reads another game's folder.
+
+update_runtime.py updates the installed app without the game files (blocker, update): the same steps from the work folder
+the app records, for the version the app is and with the add-ons it carries. A step whose verified result is not there
+stops before it clears anything (adapter.need_game).
 """
 import argparse
 import hashlib
@@ -30,6 +34,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+from tools.port_app import adapter, bundle  # noqa: E402  MNG Launcher's side every port's build.py shares
+
 GAME = json.loads((HERE / 'game.json').read_text())
 APP_NAME = GAME['name']
 TITLE_ID = GAME['title_id']
@@ -49,8 +57,9 @@ STEPS = 5
 stage = {'stage': 'prepare', 'step': 0, 'of': STEPS}
 
 
-class BuildError(Exception):
-    """As build_app.BuildError: a message for the player, a code for the Builder (ui/README.md), the failed tool's log."""
+class BuildError(ValueError):
+    """As build_app.BuildError: a message for the player, a code for the Builder (ui/README.md), the failed tool's log. A
+    ValueError, as every port's failures are: update_runtime.py makes the ERROR line of it."""
     def __init__(self, message, code='build', log=None):
         super().__init__(message)
         self.code, self.log = code, log
@@ -243,7 +252,6 @@ def choose_sdk():
 def pinned_deps(*names):
     """OPUS_PREFIX and VPX_PREFIX in this process's environment, which the Makefile reads: the repository's tools/deps
     makes them once per Mac from pinned sources, so no Homebrew is needed."""
-    sys.path.insert(0, str(REPO))
     from tools.deps import DepsError, env
     try:
         os.environ.update(env(*names))
@@ -277,10 +285,8 @@ def metal_compiler():
     hour of extraction and translation (tools/port_app/adapter.metal_env, as Echoes of Wisdom's build). The environment
     that step needs: Xcode's developer folder when the selected one (the command line tools) has no Metal compiler; the
     other steps keep the selected one."""
-    sys.path.insert(0, str(REPO))
-    from tools.port_app.adapter import metal_env
     try:
-        return metal_env()
+        return adapter.metal_env()
     except ValueError as e:
         raise BuildError(str(e), code='toolchain') from None
 
@@ -320,11 +326,10 @@ def prepare_venv(work, logs):
 
 
 def code_done(work, version, source):
-    pinned = expected(version)
-    exefs = work / f'extracted/{version}/exefs'
-    manifest = read_json(work / f'extracted/{version}/extraction-manifest.json') or {}
-    return (manifest.get('source') == str(source)
-            and all(matches(exefs / n, h) for n, h in pinned['exefs_sha256'].items()))
+    """The version's code, extracted from this very file (an update has none: from any) and equal to the pinned one."""
+    folder = work / f'extracted/{version}'
+    return (adapter.same_source(read_json(folder / 'extraction-manifest.json'), source)
+            and all(matches(folder / 'exefs' / n, h) for n, h in expected(version)['exefs_sha256'].items()))
 
 
 def step_code(py, work, version, source, keys, logs):
@@ -335,6 +340,7 @@ def step_code(py, work, version, source, keys, logs):
     if code_done(work, version, source):
         say(f'1/{STEPS} code: the {shown} code is already extracted and verified')
     else:
+        adapter.need_game(source, f'{shown} code', BuildError)
         say(f'1/{STEPS} code: extracting and verifying the {shown} code')
         shutil.rmtree(work / f'extracted/{version}/exefs', ignore_errors=True)
         shutil.rmtree(work / 'extracted/.incoming', ignore_errors=True)
@@ -381,6 +387,7 @@ def step_data(py, work, version, game, update, keys, fonts, logs):
     if romfs_done(romfs, version):
         say(f'2/{STEPS} data: the RomFS is already verified')
     else:
+        adapter.need_game(game, f'{expected(version)["display_version"]} RomFS', BuildError)
         what = 'merging the base and update RomFS' if update else 'extracting the RomFS'
         say(f'2/{STEPS} data: {what} and verifying all six IVFC levels ({size:.0f} GB; several minutes)')
         shutil.rmtree(romfs, ignore_errors=True)
@@ -413,13 +420,31 @@ def step_data(py, work, version, game, update, keys, fonts, logs):
 
 
 def addon_done(folder, source):
+    """An add-on extracted and verified from this very file (an update has none: from any)."""
     report = read_json(folder / 'index.json') or {}
-    return report.get('status') == 'pass' and report.get('source') == str(source)
+    return report.get('status') == 'pass' and (source is None or report.get('source') == str(source))
+
+
+def keep_addons(work, version):
+    """An update's add-ons: the ones the last build extracted (make app carries them with 2.2.1), nothing removed but
+    what a stopped extraction left."""
+    aoc = work / 'extracted/aoc'
+    folders = sorted(aoc.iterdir()) if version == 'v221' and aoc.is_dir() else []
+    kept = [folder for folder in folders if not folder.name.startswith('.')]
+    for folder in kept:
+        if not addon_done(folder, None):
+            adapter.need_game(None, f'add-on {folder.name}', BuildError)
+    for folder in set(folders) - set(kept):
+        shutil.rmtree(folder, ignore_errors=True)   # or a file of Finder's, which stays
+    say(f'3/{STEPS} add-ons: ' + (f'{len(kept)} kept' if kept else 'none'))
 
 
 def step_addons(py, work, version, dlcs, keys, logs):
     """extracted/aoc holds exactly the add-ons given: each extracted and verified once (extract_aoc.py), kept while its
-    NSP is the same file, and removed when it is no longer given, so the app carries what the player chose."""
+    NSP is the same file, and removed when it is no longer given, so the app carries what the player chose. dlcs is None
+    in an update (keep_addons)."""
+    if dlcs is None:
+        return keep_addons(work, version)
     aoc = work / 'extracted/aoc'
     if version != 'v221':
         if aoc.exists():
@@ -446,7 +471,6 @@ def step_addons(py, work, version, dlcs, keys, logs):
 
 def make_args(py, work, version):
     """WORK, PY and VERSION for make, with the work folder (and the venv in it) under a path without spaces."""
-    sys.path.insert(0, str(REPO))
     from tools.port_app.make_path import make_path
     try:
         seen = make_path(work, 'xc3')
@@ -477,7 +501,6 @@ def step_shaders(py, work, version, logs):
 def record_work_folder(app, work):
     """MNGWorkFolder (and the checkout and Python) in the app's Info.plist, as build_app.record_update_source writes them:
     the next build without --work (build_app.default_work) and MNG Launcher reuse this work folder."""
-    sys.path.insert(0, str(REPO))
     import build_app as shared_build
     plist = app / 'Contents/Info.plist'
     info = plistlib.loads(plist.read_bytes())
@@ -486,19 +509,20 @@ def record_work_folder(app, work):
 
 
 def step_app(py, work, version, icon_source, keys, out, logs, inputs):
+    """icon_source, keys: what make app takes the icon from while the work folder has none (an update gives neither)."""
     say(f'5/{STEPS} app: generating the runtime tables, compiling the runtime and the launcher, packing the app')
     common = make_args(py, work, version)
     run(['make', 'prepare', *common], logs / 'prepare.log')
     if (DATA / f'mods/{version}').is_dir():
         run(['make', 'mods', *common], logs / 'mods.log')
-    sys.path.insert(0, str(REPO))
-    from tools.port_app import bundle, game_data
+    from tools.port_app import game_data
     # Assembled in <app>.partial and put in place as Tears of the Kingdom's app is (bundle.staged, build_app.install_app;
     # user 2026-12-09: "统一 以后 不要问我 必须和 塞尔达 统一！！！"): the installed .app folder stays with every file the new
     # app has unchanged (its GameData bundle among them, so the image keeps its inode and the runtime's record of its
     # full hash), the seal is checked once, and a failed packaging leaves the installed app as it was
     with bundle.staged(out) as partial:
-        run(['make', 'app', *common, f'APP={partial}', f'GAME={icon_source}', f'KEYS={keys}', 'SIGN=0'], logs / 'app.log')
+        run(['make', 'app', *common, f'APP={partial}', f'GAME={icon_source or ""}', f'KEYS={keys or ""}', 'SIGN=0'],
+            logs / 'app.log')
         # The RomFS image as Tears of the Kingdom's app carries it (build_app.data_bundle): a bundle of its own,
         # Contents/Helpers/GameData-<version>.bundle, signed once in the work folder and kept while the image is the same;
         # make app's clone gives way to a link to it, and the app's seal records only the bundle's signature, so a
@@ -507,6 +531,9 @@ def step_app(py, work, version, icon_source, keys, out, logs, inputs):
                         partial / f'Contents/Resources/game/extracted/{version}/romfs/romfs.bin',
                         expected(version)['display_version'], GAME['bundle_id'], work, expected(version)['romfs'],
                         logs=logs)
+        # and each add-on (the four are 4.4 GB, loose until 2026-12-23: read by the signature of every packaging and update)
+        game_data.carry_packs(partial, work / 'extracted/aoc', partial / 'Contents/Resources/game/extracted/aoc',
+                              expected(version)['display_version'], GAME['bundle_id'], work, logs=logs)
         (partial / BUILD_INFO).parent.mkdir(parents=True, exist_ok=True)
         (partial / BUILD_INFO).write_text(json.dumps(build_info(version, inputs, work), indent=2) + '\n')
         record_work_folder(partial, work)
@@ -592,7 +619,6 @@ def resolve_inputs(args):
     out = args.out.expanduser().resolve() if args.out else game.parent / f'{APP_NAME}.app'
     if out.suffix.lower() != '.app':
         raise BuildError(f'the output must end in .app: {out}', code='input')
-    sys.path.insert(0, str(REPO))
     import build_app as shared_build
     # one rule for every port (build_app.default_work): the work folder the app at out records, else
     # MacNativeGames-work/xc3 beside the folder of the app
@@ -602,6 +628,49 @@ def resolve_inputs(args):
         raise BuildError('the work folder and the app must stay outside the checkout and outside each other', code='input')
     version = 'v221' if update else 'v100'
     return game, update, indexed, keys, firmware, shared, out, work, version
+
+
+def make_app(out, work, version, *, inputs, game=None, update=None, dlcs=None, keys=None, fonts=(None, None)):
+    """The five steps, each skipped when the work folder holds its verified result. Without the game files (an update) a
+    step whose result is not there stops. inputs: what the app records it was built from."""
+    prerequisites()
+    t0 = time.time()
+    logs = work / 'logs'
+    work.mkdir(parents=True, exist_ok=True)
+    check_space(work, out, version)
+    say(f'{APP_NAME} {expected(version)["display_version"]}; work folder {work}')
+    py = prepare_venv(work, logs)
+    step_code(py, work, version, update or game, keys, logs)
+    step_data(py, work, version, game, update, keys, fonts, logs)
+    step_addons(py, work, version, dlcs, keys, logs)
+    step_shaders(py, work, version, logs)
+    step_app(py, work, version, update or game, keys, out, logs, inputs)
+    bundle.register(out)
+    say(f'Built: {out} in {(time.time() - t0) / 60:.0f} min. It carries the game: the work folder {work} is needed again '
+        'only to build, update or rebuild.')
+
+
+# ---- the express update (update_runtime.py) ----
+def version_folders():
+    """What the app says its version is -> that version's folder in the work folder."""
+    return {expected(folder)['display_version']: folder for folder in VERSIONS}
+
+
+def blocker(app, work):
+    """'' when the app can be made again from its work folder without the game files, else why it cannot. The add-ons in the
+    app must still be there too (a build of 1.0.0 in the same work folder removes them): an update takes none away."""
+    carried = Path(app) / 'Contents/Resources/game/extracted/aoc'
+    addons = [(Path(work) / f'extracted/aoc/{folder.name}/index.json', f'add-on {folder.name}')
+              for folder in (sorted(carried.iterdir()) if carried.is_dir() else []) if not folder.name.startswith('.')]
+    return adapter.version_blocker(app, APP_NAME, GAME['bundle_id'], version_folders(), lambda folder, shown: [
+        *adapter.extracted_files(work, folder, shown, expected(folder)['exefs_sha256'], fonts=False), *addons])
+
+
+def update(app, work):
+    """The installed app made again without the game files: the build's own steps from its work folder."""
+    app, work = adapter.ready_to_update(app, work, blocker=blocker)
+    make_app(app, work, version_folders()[adapter.app_version(app)],
+             inputs=(read_json(app / BUILD_INFO) or {}).get('inputs') or {})
 
 
 def cancelled(signum, frame):
@@ -627,34 +696,29 @@ def main(argv):
         else:
             say(f'{APP_NAME} {shown}, {len(dlcs)} add-on(s); work folder {work}; output {out}')
         return
-    prerequisites()
-    t0 = time.time()
-    logs = work / 'logs'
-    work.mkdir(parents=True, exist_ok=True)
-    check_space(work, out, version)
-    say(f'{APP_NAME} {shown}; work folder {work}')
-    py = prepare_venv(work, logs)
-    step_code(py, work, version, update or game, keys, logs)
-    step_data(py, work, version, game, update, keys, (firmware, shared), logs)
-    step_addons(py, work, version, dlcs, keys, logs)
-    step_shaders(py, work, version, logs)
-    step_app(py, work, version, update or game, keys, out, logs,
-             dict(game=game, update=update, dlc=list(dlcs), firmware=firmware, shared_fonts=shared))
-    say(f'done in {(time.time() - t0) / 60:.0f} min: {out}. It carries the game: the work folder {work} is needed again '
-        'only to build, update or rebuild.')
+    make_app(out, work, version, game=game, update=update, dlcs=dlcs, keys=keys, fonts=(firmware, shared),
+             inputs=dict(game=game, update=update, dlc=list(dlcs), firmware=firmware, shared_fonts=shared))
     if EVENTS:
         event('done', out=str(out), game=GAME['id'], version=version, platform='macos')
 
 
-if __name__ == '__main__':
+def command(argv):
+    """The build from the command line. What stops it is the ERROR line MNG Launcher shows, whoever refused: this file
+    (BuildError), or the steps every port shares (a ValueError, or a tool's failure)."""
     try:
-        main(sys.argv[1:])
-    except BuildError as e:
+        main(argv)
+    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+        code, log = getattr(e, 'code', 'build'), getattr(e, 'log', None)
         if EVENTS:
-            event('error', code=e.code, message=str(e), log=str(e.log) if e.log else None)
+            event('error', code=code, message=str(e), log=str(log) if log else None)
         print(f'\nERROR: {e}', file=sys.stderr)
-        sys.exit(1)
+        return 1
     except KeyboardInterrupt:
         if EVENTS:
             event('cancelled')
-        sys.exit(130)
+        return 130
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(command(sys.argv[1:]))

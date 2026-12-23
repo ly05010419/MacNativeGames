@@ -26,7 +26,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GAME_DIR = ROOT / 'games/alc'
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+from port_update_cases import UpdateCases  # noqa: E402
 
 BASE, UPDATE = '01007300020FA000', '01007300020FA800'
 FONT_NAMES = ('standard', 'chinese-simplified', 'chinese-simplified-extension', 'chinese-traditional', 'korean',
@@ -159,13 +160,6 @@ class Refusals(Case):
         self.assertEqual(code, 1)
         self.assertIn('ERROR: the output must end in .app', text)
 
-    def test_there_is_no_update_without_the_game_files(self):
-        text = io.StringIO()
-        with contextlib.redirect_stderr(text):
-            code = self.build.main(['--update-app', str(self.out), str(self.work)])
-        self.assertEqual(code, 1)
-        self.assertIn('ERROR: Astral Chain has no update without its game files', text.getvalue())
-
     def test_help_names_the_launchers_arguments(self):
         text = io.StringIO()
         with contextlib.redirect_stdout(text), self.assertRaises(SystemExit):
@@ -174,7 +168,7 @@ class Refusals(Case):
             self.assertIn(flag, text.getvalue())
 
 
-class Steps(Case):
+class StandIns(Case):
     """A stand-in for every step's tool (build.run): it records each command and writes what the real one would; the
     pinned hashes are those of the stand-ins' outputs. Signing is real (codesign on a small bundle)."""
 
@@ -239,7 +233,7 @@ class Steps(Case):
             (app / 'Contents/MacOS/Astral Chain').chmod(0o755)
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
                 'CFBundleExecutable': 'Astral Chain', 'CFBundleIdentifier': 'org.macnativegames.alc',
-                'CFBundleName': 'Astral Chain', 'CFBundlePackageType': 'APPL',
+                'CFBundleName': 'Astral Chain', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.0.1',
                 'ALCWorkFolder': next(c for c in cmd if c.startswith('WORK='))[5:]}))
 
     def names(self):
@@ -248,6 +242,26 @@ class Steps(Case):
     def command(self, name):
         return next(cmd for n, cmd in self.calls if n == name)
 
+
+class Update(UpdateCases, StandIns):
+    GAME, VERSION = 'alc', 'v101'
+    STEPS = ('shader-tools', 'prepare', 'patches', 'runtime', 'app')
+    IMAGE = 'extracted/v101/romfs/romfs.bin'
+    PINNED = ('extracted/v101/exefs/main', IMAGE, 'extracted/v101/romfs/index.json',
+              'extracted/firmware/shared-fonts/manifest.json')
+    NEEDED = ('extracted/v101/exefs/sdk', *PINNED)
+    REWRITTEN = 'rewritten/v101/main.patched.bin'
+
+    def test_an_app_without_an_icon_stays_without_one(self):
+        """The icon is read from the game file once; an update has none to read and asks nothing for it."""
+        self.installed()
+        (self.work / 'build/AppIcon.icns').unlink()
+        code, text = self.make_again()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.step_names(), list(self.STEPS))
+
+
+class Steps(StandIns):
     def common(self):
         work = self.work.resolve()
         return [f'WORK={work}', f'PY={work / "venv/bin/python"}', 'OPUS_PREFIX=/deps/opus', 'VPX_PREFIX=/deps/libvpx']

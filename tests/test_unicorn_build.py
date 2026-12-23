@@ -25,7 +25,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GAME_DIR = ROOT / 'games/unicorn'
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+from port_update_cases import UpdateCases  # noqa: E402
 
 BASE, UPDATE, DLC1, DLC2 = '010054B01AD92000', '010054B01AD92800', '010054B01AD93001', '010054B01AD93002'
 FONT_NAMES = ('standard', 'chinese-simplified', 'chinese-simplified-extension', 'chinese-traditional', 'korean',
@@ -155,15 +156,8 @@ class Refusals(Case):
         code, text = self.with_update('--firmware', self.tmp / 'nowhere')
         self.assertIn('ERROR: no such folder', text)
 
-    def test_there_is_no_update_without_the_game_files(self):
-        text = io.StringIO()
-        with contextlib.redirect_stderr(text):
-            code = self.build.main(['--update-app', str(self.out), str(self.work)])
-        self.assertEqual(code, 1)
-        self.assertIn('ERROR: Unicorn Overlord has no update without its game files', text.getvalue())
 
-
-class Steps(Case):
+class StandIns(Case):
     """A stand-in for every step's tool (build.run): it records each command and writes what the real one would; the
     pinned hashes are those of the stand-ins' outputs. Signing is real (codesign on a small bundle)."""
 
@@ -245,6 +239,7 @@ class Steps(Case):
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
                 'CFBundleExecutable': 'Unicorn Overlord', 'CFBundleIdentifier': 'org.macnativegames.unicorn',
                 'CFBundleName': '圣兽之王', 'CFBundlePackageType': 'APPL', 'CFBundleVersion': '262144',
+                'CFBundleShortVersionString': '1.05',
                 'UnicornWorkFolder': seen}))
 
     def names(self):
@@ -253,6 +248,44 @@ class Steps(Case):
     def command(self, name):
         return next(cmd for n, cmd in self.calls if n == name)
 
+
+class Update(UpdateCases, StandIns):
+    GAME, VERSION = 'unicorn', 'v262144'
+    IMAGE = 'extracted/v262144/romfs/romfs.bin'
+    PINNED = ('extracted/v262144/exefs/main', 'extracted/v262144/extraction-manifest.json', IMAGE,
+              'extracted/v262144/romfs/index.json', 'extracted/v262144/aoc/2/romfs.bin')
+    NEEDED = ('extracted/v262144/exefs/sdk', *PINNED[:-1])
+    REWRITTEN, REWRITE = 'rewritten/v262144/main.patched.bin', 'rewrite-main'
+
+    def full_build(self):
+        return self.with_update('--dlc', self.dlc1, '--dlc', self.dlc2, '--shared-fonts', self.fonts)
+
+    def game_files(self):
+        return self.game, self.update, self.keys, self.dlc1, self.dlc2
+
+    def fail_at(self, step):
+        self.failing = step
+
+    def test_the_add_ons_of_the_last_build_stay(self):
+        self.installed()
+        self.assertEqual(self.make_again()[0], 0)
+        aoc = self.work / 'extracted/v262144/aoc'
+        self.assertEqual({p.name: (p / 'romfs.bin').read_bytes() for p in aoc.iterdir()}, self.images)
+
+    def test_an_app_without_add_ons_fonts_or_an_icon_is_updated_too(self):
+        code, text = self.with_update()
+        self.assertEqual(code, 0, text)
+        for path in self.game_files():
+            path.unlink()
+        (self.work / 'build/AppIcon.icns').unlink()
+        self.forget()
+        code, text = self.make_again()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.step_names(), list(self.STEPS))
+        self.assertFalse((self.work / 'extracted/v262144/aoc').exists())
+
+
+class Steps(StandIns):
     def test_the_steps_run_in_order_with_the_launchers_arguments(self):
         game_dir_before = tree_state(GAME_DIR)
         code, text = self.with_update('--dlc', self.dlc2, '--dlc', self.dlc1, '--shared-fonts', self.fonts)

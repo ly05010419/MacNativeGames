@@ -43,8 +43,11 @@ static int heldInput[128];
 void runtime_input_key(unsigned code,int down){lastInputCode=code;if(code<128)heldInput[code]=down;if(down)inputDown++;else inputUp++;}
 void runtime_input_clear(void){}
 void runtime_input_clear_window(void){inputClears++;memset(heldInput,0,sizeof heldInput);}
+uint8_t runtime_phone_rumble(void) { return 0; }
 #ifndef FRONTEND_REAL_GAMEPAD
 void runtime_gamepad_start(void){}
+MNGPhoneMotion runtime_phone_motion(void) { return 0; }
+void runtime_phone_pad_set(int seat, const uint8_t *sample){(void)seat;(void)sample;}
 void runtime_dsu_settings(RuntimeDSUSettings *out){*out=(RuntimeDSUSettings){.endpoint="127.0.0.1:26760"};}
 void runtime_dsu_status(RuntimeDSUStatus *out){*out=(RuntimeDSUStatus){0};}
 int runtime_dsu_apply(const RuntimeDSUSettings *settings){(void)settings;return 0;}
@@ -317,6 +320,7 @@ int main(int argc,char **argv){
   window.contentView=[[TOTKInputView alloc] initWithFrame:window.contentView.bounds];
   [window makeFirstResponder:window.contentView];
   front_install_menu();
+  phone_install_menu();
   [NSApp finishLaunching];
   if(mode==4){probe_command_input();return 0;}
   if(mode==5){probe_screenshot_generations();return 0;}
@@ -327,6 +331,11 @@ int main(int argc,char **argv){
   }
   if(mode==3){
    NSMenu *app=NSApp.mainMenu.itemArray[0].submenu;
+   NSMenuItem *phone=[app itemWithTitle:phone_text(@"手机手柄…", @"Phone Controller…")];
+   if(![phone.keyEquivalent isEqual:@"g"] || phone.keyEquivalentModifierMask!=(NSEventModifierFlagCommand|NSEventModifierFlagShift))
+       runtime_fail("phone controller menu missing");
+   MNGPhone *controller=phone.target;
+   if(controller!=phone_controller() || controller.server.listener || !controller.stopItem.hidden)runtime_fail("phone controller must start disabled");
    NSMenuItem *settings=app.itemArray[0];
    if(![settings.keyEquivalent isEqualToString:@","]||settings.action!=@selector(openSettings:))runtime_fail("native settings menu missing");
    [NSApp sendAction:settings.action to:settings.target from:settings];

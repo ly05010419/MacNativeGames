@@ -186,6 +186,98 @@ class InTheApp(Temp):
 
 
 
+class AddOnContent(Temp):
+    """A pack of add-on content a port extracted into files (Xenoblade Chronicles 3's, 4.4 GB) goes into the app as
+    build_app.py's packs do (tests/test_addon_bundles.py): in a signed bundle of its own, its usual place a link to it."""
+    FILES = {'index.json': b'{}', 'romfs/dlc.arh': b'header', 'romfs/a/dlc.ard': b'archive' * 99}
+
+    def setUp(self):
+        super().setUp()
+        self.pack = self.root / 'work/aoc/4'
+        for name, data in self.FILES.items():
+            (self.pack / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.pack / name).write_bytes(data)
+
+    def sign_pack(self):
+        return game_data.folder_bundle(self.pack, '4', self.root / 'work/build/data-bundles', '4.0.1', BUNDLE_ID, self.root / 'logs')
+
+    def carry(self, app):
+        packs = app / 'Contents/Resources/game/extracted/aoc'
+        shutil.copytree(self.pack.parent, packs)   # as make app puts them there
+        game_data.carry_packs(app, self.pack.parent, packs, '4.0.1', BUNDLE_ID, self.root / 'work', logs=self.root / 'logs')
+        return packs / '4'
+
+    def test_the_packs_the_app_has_and_no_other(self):
+        """The bundle of a pack no longer given goes, as its files went; the folder may hold more than packs (Finder's)."""
+        shutil.copytree(self.pack, self.pack.with_name('1'))
+        (self.pack.parent / '.DS_Store').write_bytes(b'Finder')
+        self.make()
+        app = self.app()
+        packs = self.carry(app).parent
+        bundles = self.root / 'work/build/data-bundles'
+        self.assertEqual(sorted(p.name for p in packs.iterdir() if p.is_symlink()), ['1', '4'])
+        self.assertEqual({p.name for p in bundles.glob('*.bundle')},
+                         {'GameData-4.0.1.bundle', 'GameData-4.0.1-aoc1.bundle', 'GameData-4.0.1-aoc4.bundle'})
+        shutil.rmtree(self.pack)
+        self.carry(self.app('Another.app'))
+        self.assertEqual({p.name for p in bundles.iterdir()}, {f'GameData-4.0.1{name}.bundle{record}' for name in ('', '-aoc1')
+                                                               for record in ('', '.json')})
+        game_data.carry_packs(self.app('Older.app'), self.root / 'none', self.root / 'none', '4.0.0', BUNDLE_ID, self.root / 'work')
+        self.assertEqual({p.name for p in bundles.glob('*.bundle')}, {'GameData-4.0.1.bundle'}, 'a version without add-ons')
+
+    def test_signed_once_and_kept_while_every_file_is_the_same(self):
+        helper = self.sign_pack()
+        self.assertEqual(verify(helper).returncode, 0)
+        with mock.patch.object(game_data, 'seal', side_effect=AssertionError('nothing changed')):
+            self.assertEqual(self.sign_pack(), helper)
+        for change in (lambda: touch_later(self.pack / 'romfs/a/dlc.ard'), lambda: (self.pack / 'romfs/new').write_bytes(b''),
+                       lambda: (self.pack / 'romfs/new').rename(self.pack / 'romfs/a/new')):
+            change()
+            with mock.patch.object(game_data, 'seal', wraps=game_data.seal) as seal:
+                self.sign_pack()
+            seal.assert_called_once()
+        self.assertEqual(verify(helper).returncode, 0)
+
+    def test_the_same_bundle_as_build_app(self):
+        import build_app
+        helper = self.sign_pack()
+        self.assertEqual(helper.name, build_app.data_bundle_name('4.0.1', '4'))
+        self.assertEqual((helper / 'Contents/Info.plist').read_bytes(), build_app.data_bundle_info(BUNDLE_ID, '4.0.1', '4.0.1', '4'))
+
+    def test_the_app_s_signature_does_not_read_it(self):
+        app = self.app()
+        link = self.carry(app)
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(os.path.isabs(os.readlink(link)), 'relative: the app moves')
+        self.assertEqual({p.relative_to(link.resolve()).as_posix(): p.read_bytes() for p in link.resolve().rglob('*') if p.is_file()},
+                         self.FILES)
+        bundle.sign(app, BUNDLE_ID, deep=False)
+        self.assertEqual(verify(app).returncode, 0, verify(app).stderr)
+        seal = bundle.sealed_files(app)
+        self.assertEqual(set(seal['Helpers/GameData-4.0.1-aoc4.bundle']), {'cdhash', 'requirement'})
+        self.assertEqual([name for name in seal if 'extracted/aoc' in name], ['Resources/game/extracted/aoc/4'])
+        with open(link / 'romfs/a/dlc.ard', 'r+b') as f:
+            f.write(b'X')
+        self.assertEqual(verify(app).returncode, 0, 'the app check takes the bundle by its cdhash')
+        self.assertNotEqual(verify(link.resolve().parents[2]).returncode, 0, 'the bundle still has a seal of its own')
+
+    def test_the_installed_app_keeps_its_files(self):
+        out = self.root / 'apps/Port Test.app'
+        out.parent.mkdir()
+        with mock.patch.object(bundle, 'remove_in_background', side_effect=shutil.rmtree):
+            for run in range(2):
+                with mock.patch('builtins.print'), bundle.staged(out) as stage:
+                    self.app(f'built-{run}.app').rename(stage)
+                    self.carry(stage)
+                    bundle.sign(stage, BUNDLE_ID, deep=False)
+                    bundle.verify_signature(stage)
+                file = out / 'Contents/Resources/game/extracted/aoc/4/romfs/a/dlc.ard'
+                if run == 0:
+                    first = os.stat(file).st_ino
+        self.assertEqual(os.stat(file).st_ino, first)
+        self.assertEqual(verify(out).returncode, 0)
+
+
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, ROOT / path)
     module = importlib.util.module_from_spec(spec)
@@ -214,7 +306,7 @@ class Odyssey(Temp):
                         (romfs / 'index.json').unlink(missing_ok=True)
                     else:
                         (romfs / 'index.json').write_text(json.dumps(index))
-                    with self.assertRaises(SystemExit):
+                    with self.assertRaises(ValueError):
                         package.romfs_sha256(romfs)
             (romfs / 'index.json').write_text(json.dumps(good))
             self.assertEqual(package.romfs_sha256(romfs), self.sha)
@@ -291,7 +383,7 @@ class TheIndex(Temp):
 
 
 FAKE_BUNDLE = ('clone_file', 'clone_tree', 'compile_launcher', 'icon', 'bundle_info', 'deployment_target', 'source_commit',
-               'write_info', 'sign', 'verify_signature', 'check_launcher')
+               'write_info', 'sign', 'verify_signature')
 
 
 class EchoesOfWisdom(Temp):

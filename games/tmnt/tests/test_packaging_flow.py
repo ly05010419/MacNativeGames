@@ -3,7 +3,9 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
+import re
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -134,6 +136,82 @@ class PackagingFlow(unittest.TestCase):
             self.assertEqual(script,ROOT/'games/tmnt/build.py')
             self.assertEqual(game,'tmnt');self.assertIn('-k',args);self.assertEqual(kind,'full')
             self.assertEqual(work,Path(temp)/'work/tmnt')
+
+class WhatStopsABuild(unittest.TestCase):
+    """A build that stops says why in words, on the ERROR line MNG Launcher shows (tools/builder/progress.py), as Tears of the
+    Kingdom's does. TMNT's scripts ended in a Python traceback: the Launcher said "build.py stopped (exit 1)" and no more, in
+    both reports players sent of it (113 and 1181, 2026-12)."""
+    def error(self, output):
+        """What the Launcher shows of the output: the first ERROR line."""
+        from tools.builder import progress
+        events = [progress.parse_line(line) for line in output.splitlines()]
+        return next((e.text for e in events if isinstance(e, progress.Failure)), None)
+
+    def test_a_file_that_is_not_the_game_is_named_in_words(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / 'game.nsp').write_bytes(b'not a game at all' * 64)
+            (root / 'the.keys').write_text('')
+            done = subprocess.run([sys.executable, '-B', str(ROOT / 'games/tmnt/build.py'), str(root / 'game.nsp'), '-k', str(root / 'the.keys'),
+                                   '--work', str(root / 'work'), '-o', str(root / 'T.app')], capture_output=True, text=True)
+        output = done.stdout + done.stderr
+        self.assertEqual(done.returncode, 1, output)
+        self.assertNotIn('Traceback', output)
+        errors = [line for line in output.splitlines() if line.startswith('ERROR: ')]
+        self.assertEqual(errors[1:], ['ERROR: extract_exefs.py failed (exit 1); its output is above'], output)
+        self.assertNotIn('extract_exefs.py', self.error(output))   # its own words first: what is wrong, not where
+
+    def test_every_script_of_the_build_ends_so(self):
+        texts = {name: (SCRIPTS / name).read_text() for name in ('build_private_bundle.py',)}
+        texts['build.py'] = (ROOT / 'games/tmnt/build.py').read_text()
+        named = {n for text in texts.values() for n in re.findall(r"\b(?:run|script)\('(\w+\.py)'", text)}
+        self.assertGreaterEqual(len(named), 10)
+        named -= {'extract_app_icon.py'}   # an icon is optional: the build says so and goes on, so this is not its ERROR
+        for name in sorted(named | {'build_private_bundle.py'}):
+            with self.subTest(script=name):
+                self.assertRegex((SCRIPTS / name).read_text(), r'\bentry\(main\)\n?$')
+        self.assertRegex(texts['build.py'], r'\bentry\(main\)\n?$')
+
+    def test_what_entry_says(self):
+        from tmnt_work import entry
+        def raising(error):
+            def main():
+                raise error
+            return main
+        with self.assertRaises(SystemExit) as stopped:
+            entry(raising(ValueError('main differs from the supported version')))
+        self.assertEqual(stopped.exception.code, 'ERROR: main differs from the supported version')
+        with self.assertRaises(SystemExit) as stopped:
+            entry(raising(subprocess.CalledProcessError(1, [sys.executable, SCRIPTS / 'prepare_nro.py', '--out', 'x'])))
+        self.assertEqual(stopped.exception.code, 'ERROR: prepare_nro.py failed (exit 1); its output is above')
+        with self.assertRaises(KeyError):   # a bug keeps its traceback, for the report
+            entry(raising(KeyError('a bug')))
+        for code in (0, None, 3):
+            with self.assertRaises(SystemExit) as stopped:
+                entry(lambda: code)
+            self.assertEqual(stopped.exception.code, code)
+
+    def test_a_failed_archive_tool_names_its_log_and_its_last_words(self):
+        """Report 1181: only the command that failed was named, its own output nowhere in the report."""
+        import tmnt_pipelines
+        with tempfile.TemporaryDirectory() as temp:
+            build = Path(temp).resolve()
+            (build / 'pso_title.tsv').write_text('')
+            (build / 'pso_manifest.tsv').write_text('R\tone\n')
+            native = build / 'tmnt-native'
+            native.write_text('#!/bin/sh\necho starting\necho "no Metal device" >&2\nexit 3\n')
+            native.chmod(0o755)
+            real = subprocess.run
+            def run(command, **options):   # shader_list.py resolve, tested in tests/test_shader_list.py
+                return subprocess.CompletedProcess(command, 0) if 'resolve' in command else real(command, **options)
+            with mock.patch.object(tmnt_pipelines.subprocess, 'run', side_effect=run), self.assertRaises(ValueError) as stopped:
+                tmnt_pipelines.mac_pipelines(native, build / 'rewritten', build)
+            words = str(stopped.exception)
+            log = build / 'mac-pipelines/0/run-0.log'
+            self.assertTrue(words.startswith(f'the pipeline archive tool failed (exit 3); full output: {log}\n'), words)
+            self.assertIn('no Metal device', words)
+            self.assertIn('starting', log.read_text())
+
 
 class RuntimeUpdatePlanning(unittest.TestCase):
     def test_installed_inputs_drive_plan_and_tampering_blocks_it(self):

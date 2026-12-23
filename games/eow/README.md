@@ -89,7 +89,7 @@ From the work folder:
 
 ```sh
 $PY <repo>/games/eow/scripts/build_shader_libs.py --work .     # shaders met in earlier sessions, compiled ahead (seconds)
-TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BUDGET_MB=5000 \
+TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1 TOTK_GPU_WIDEN=1 \
   DM_PRESENT_LINK_FALLBACK=1 ./build/eow-native rewritten/v110 boot 2> logs/play.err
 ```
 

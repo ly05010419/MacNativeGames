@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from tmnt_bundle import check_output, install_app, record_update_source
+from tmnt_bundle import check_installed, check_output, install_app, record_update_source
 from rewrite_modules import GAME, REPO, TOOL_SOURCES, sha256
 if str(REPO) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(REPO))
@@ -93,5 +93,7 @@ def update(app, work):
             manifest.write_text(json.dumps(data, indent=2) + '\n')
             subprocess.run(['codesign', '--force', '--sign', '-', f'-r=designated => identifier "{info["CFBundleIdentifier"]}"', str(partial)], check=True)
             wait_until_closed(app)
-            install_app(partial, app)
+            replaced = []
+            install_app(partial, app, remove=replaced.append)
+            check_installed(app, work / 'logs', replaced)
     print(f'TMNT runtime updated: {app}')

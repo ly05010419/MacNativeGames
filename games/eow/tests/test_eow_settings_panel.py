@@ -59,7 +59,7 @@ class EchoesPanelSources(unittest.TestCase):
 
     def test_links_to_the_shared_files(self):
         runtime = ("settings_panel.h", "hud_box.h", "screenshot.h", "board_upload.h", "board_tab.h", "nick_row.h",
-                   "shot_upload.h", "shot_tab.h", "dsu_client.h", "dsu_protocol.h", "dsu_settings_rows.h")
+                   "shot_upload.h", "shot_tab.h", "dsu_client.h", "dsu_protocol.h", "dsu_settings_rows.h", "phone_settings_rows.h")
         gfx = ("fps_overlay.c", "fps_overlay.h", "fps_board.c", "fps_board.h", "nvn_capture_region.h", "include/totk_ui_lang.h")
         for path, shared in [(f"runtime/{n}", f"shared/runtime/{n}") for n in runtime] + \
                             [(f"third_party/d2r_gfx/gfx/nvn/{n}", f"shared/third_party/d2r_gfx/gfx/nvn/{n}") for n in gfx]:

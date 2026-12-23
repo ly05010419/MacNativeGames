@@ -95,7 +95,7 @@ def package(work, output, icon=None, record=None):
 
 
 def assemble(stage, work, romfs, fonts, icon, record, sha):
-    """The bundle at stage, signed, verified and asked --check; sha: the RomFS image's verified SHA-256."""
+    """The bundle at stage, signed and verified; sha: the RomFS image's verified SHA-256."""
     contents, macos = stage / 'Contents', stage / 'Contents/MacOS'
     game = contents / 'Resources/game'
     macos.mkdir(parents=True)
@@ -125,7 +125,6 @@ def assemble(stage, work, romfs, fonts, icon, record, sha):
     bundle.write_info(stage, {**info, **({'MNGSourceCommit': commit} if commit else {}), **(record or {})})
     bundle.sign(stage, BUNDLE_ID, deep=False)   # the GameData bundle keeps its own signature (build_app.sign_app)
     bundle.verify_signature(stage)
-    bundle.check_launcher(macos / EXECUTABLE)
 
 
 def main():

@@ -51,8 +51,7 @@ void *runtime_movie_override(const char *name) {
 }
 void movie_host_tick(void) {}
 #else
-#include <vpx/vp8dx.h>
-#include <vpx/vpx_decoder.h>
+#include "movie_vpx.h"   /* libvpx, for VP8 and VP9 */
 #if __has_include(<vorbis/codec.h>)
 #include <vorbis/codec.h>
 #define HAVE_VORBIS 1
@@ -66,7 +65,7 @@ enum { IN_BUFS = 4, IN_CAP = 2 << 20, OUT_BUFS = 8, MAX_MOVIES = 16, IN_MAX = 16
 /* Vorbis (Super Smash Bros. Ultimate's movie sound): the buffers the library's audio decoder has, recorded 23.10. with
    TOTK_MOVIE_TRACE: 14 inputs of 32 KiB, 4 outputs; the game copies each output into its own 8 KiB buffer. */
 enum { AUD_IN_BUFS = 14, AUD_IN_CAP = 32 << 10, AUD_OUT_BUFS = 4, AUD_OUT_CAP = 8 << 10 };
-enum { TYPE_AVC = 1, TYPE_VP8 = 2, TYPE_VP9 = 3, TYPE_AAC = 4, TYPE_VORBIS = 5, MODE_BUFFER = 1, MODE_TEXTURE = 2, FORMAT_PCM16 = 1, FORMAT_RGBA = 3, FORMAT_NV12 = 4, FLAG_EOS = 4 };
+enum { TYPE_AVC = 1, TYPE_AAC = 4, TYPE_VORBIS = 5, MODE_BUFFER = 1, MODE_TEXTURE = 2, FORMAT_PCM16 = 1, FORMAT_RGBA = 3, FORMAT_NV12 = 4, FLAG_EOS = 4 };
 enum { AVC_REORDER = 4, AVC_HOLD = 16, AVC_PARAM = 256 };
 enum { ST_OK = 0, ST_ERROR = 0x1000, ST_NULL = 0x100b, ST_NOT_READY = 0x100c, ST_NO_OUTPUT = 0x100e, ST_NO_INPUT = 0x1011,
        ST_UNSUPPORTED = 0x2001, ST_NOT_CONFIGURED = 0x2002 };
@@ -78,7 +77,7 @@ typedef struct {
     void *guest;                         /* the movie::Decoder object */
     int format, configured, started, w, h, eos_in, format_sent, last_error;
     void **events;                       /* DecoderEvents: EventType* per EV_* */
-    vpx_codec_ctx_t vpx; int vpx_live, vp8;
+    vpx_codec_ctx_t vpx; int vpx_live, vpx_type;
     int n_in, n_out, in_cap, out_cap;        /* this decoder's buffers (video: IN_BUFS x IN_CAP, OUT_BUFS frames; Vorbis: AUD_*) */
     uint8_t *in[IN_MAX]; int in_free[IN_MAX], nin_free;
     Pending pending[IN_MAX]; int npending;
@@ -96,7 +95,7 @@ typedef struct {
     int64_t last_pts;
     uint64_t frames, decode_ns, errors, dropped, jumps;
     pthread_mutex_t mu;
-    int avc;                                 /* H.264 through VideoToolbox (decoder type 1) instead of VP9 */
+    int avc;                                 /* H.264 through VideoToolbox (decoder type 1) instead of VP8 / VP9 */
     VTDecompressionSessionRef vt; CMVideoFormatDescriptionRef vt_fmt;
     uint8_t sps[AVC_PARAM], pps[AVC_PARAM]; int nsps, npps;
     struct { uint8_t *nv12; int64_t time; } held[AVC_HOLD]; int nheld;   /* decoded, waiting for presentation order */
@@ -578,12 +577,12 @@ static int decode_one(Movie *m, Signals *s, const Pending *p) {
         vpx_codec_err_t e = vpx_codec_decode(&m->vpx, m->in[p->index] + p->offset, (unsigned)p->size, NULL, 0);
         if (e != VPX_CODEC_OK) {
             m->errors++; m->last_error = ST_ERROR; note(m, s, EV_ERROR);
-            if (m->errors <= 4) LOG("【红】%s decode error on a %d-byte frame at %lld us: %s", m->vp8 ? "VP8" : "VP9", p->size, (long long)p->time, vpx_codec_error_detail(&m->vpx) ? vpx_codec_error_detail(&m->vpx) : vpx_codec_err_to_string(e));
+            if (m->errors <= 4) LOG("【红】%s decode error on a %d-byte frame at %lld us: %s", movie_vpx_name(m->vpx_type), p->size, (long long)p->time, vpx_codec_error_detail(&m->vpx) ? vpx_codec_error_detail(&m->vpx) : vpx_codec_err_to_string(e));
         } else {
             vpx_codec_iter_t it = NULL; const vpx_image_t *img;
             while ((img = vpx_codec_get_frame(&m->vpx, &it)) != NULL) {
                 if (img->fmt != VPX_IMG_FMT_I420 || (int)img->d_w != m->w || (int)img->d_h != m->h) {
-                    LOG("【红】%s frame %ux%u format %d differs from the configured %dx%d I420", m->vp8 ? "VP8" : "VP9", img->d_w, img->d_h, img->fmt, m->w, m->h);
+                    LOG("【红】%s frame %ux%u format %d differs from the configured %dx%d I420", movie_vpx_name(m->vpx_type), img->d_w, img->d_h, img->fmt, m->w, m->h);
                     runtime_fail("movie decoder: unexpected VPX frame layout");
                 }
                 int slot = free_out(m); if (slot < 0) runtime_fail("movie decoder: output slots counted wrong");
@@ -668,7 +667,7 @@ static void h_ctor(void *obj, int type, int format, int mode, int priority) {
     int host_vorbis = HAVE_VORBIS && !vorbis_off && type == TYPE_VORBIS && format == FORMAT_PCM16;
     int host_aac = type == TYPE_AAC && format == FORMAT_PCM16;
     int host_texture = type == TYPE_AVC && mode == MODE_TEXTURE && format == FORMAT_RGBA;
-    if ((type != TYPE_VP8 && type != TYPE_VP9 && type != TYPE_AVC && !host_vorbis && !host_aac) || (mode != MODE_BUFFER && !host_texture)) {
+    if ((!movie_is_vpx(type) && type != TYPE_AVC && !host_vorbis && !host_aac) || (mode != MODE_BUFFER && !host_texture)) {
         LOG("decoder type %d mode %d format %d: left to the library (VP8, VP9, H.264, and AAC / Vorbis to 16-bit PCM in buffer mode run on the host)", type, mode, format);
         ((ctor_fn)G.orig[MOVIE_CTOR])(obj, type, format, mode, priority);
         if (trace_on()) { pthread_mutex_lock(&g_lock); for (int i = 0; i < MAX_MOVIES; i++) if (!g_traced[i] || g_traced[i] == obj) { g_traced[i] = obj; g_traced_type[i] = type; break; } pthread_mutex_unlock(&g_lock);
@@ -676,7 +675,7 @@ static void h_ctor(void *obj, int type, int format, int mode, int priority) {
         return;
     }
     Movie *m = calloc(1, sizeof *m); if (!m) runtime_fail("movie decoder allocation");
-    m->guest = obj; m->format = format; m->vp8 = type == TYPE_VP8; m->avc = type == TYPE_AVC; m->vorbis = type == TYPE_VORBIS; m->aac = type == TYPE_AAC; m->anchor = -1; pthread_mutex_init(&m->mu, NULL);
+    m->guest = obj; m->format = format; m->vpx_type = type; m->avc = type == TYPE_AVC; m->vorbis = type == TYPE_VORBIS; m->aac = type == TYPE_AAC; m->anchor = -1; pthread_mutex_init(&m->mu, NULL);
     pthread_mutex_lock(&g_lock); int i = 0;
     while (i < MAX_MOVIES && g_movies[i] && g_movies[i]->guest != obj) i++;
     if (i == MAX_MOVIES) runtime_fail("movie decoder table full");
@@ -688,7 +687,7 @@ static void h_ctor(void *obj, int type, int format, int mode, int priority) {
 #if HAVE_VORBIS
     else if (m->vorbis) LOG("Vorbis decoder %p on the host (%s), 16-bit PCM", obj, vorbis_version_string());
 #endif
-    else LOG("%s decoder %p on the host (libvpx %s), output format %d", m->vp8 ? "VP8" : "VP9", obj, vpx_codec_version_str(), format);
+    else LOG("%s decoder %p on the host (libvpx %s), output format %d", movie_vpx_name(m->vpx_type), obj, vpx_codec_version_str(), format);
 }
 static void destroy(void *obj) {
     pthread_mutex_lock(&g_lock); Movie *m = NULL;
@@ -750,7 +749,7 @@ static int h_configure(void *obj, void *format) {
     if (m->format != FORMAT_NV12 && !(m->avc && m->format == FORMAT_RGBA)) { LOG("【红】output format %d not implemented on the host (NV12 = 4; RGBA = 3 for H.264)", m->format); return ST_UNSUPPORTED; }
     const char *mime = NULL; int w = 0, h = 0;
     G.md_find_string(format, "mime", &mime); G.md_find_int32(format, "width", &w); G.md_find_int32(format, "height", &h);
-    const char *expect_mime = m->avc ? "video/avc" : m->vp8 ? "video/x-vnd.on2.vp8" : "video/x-vnd.on2.vp9";
+    const char *expect_mime = m->avc ? "video/avc" : movie_vpx_mime(m->vpx_type);
     if (!mime || strcmp(mime, expect_mime) || w <= 0 || h <= 0 || w > 8192 || h > 8192 || (w | h) & 1) {
         LOG("【红】configure: mime %s %dx%d not supported", mime ? mime : "(none)", w, h); return ST_UNSUPPORTED;
     }
@@ -759,8 +758,8 @@ static int h_configure(void *obj, void *format) {
     if (m->avc) avc_codec_data(m, format);   /* the session is made at the first slice (avc_session) */
     else {
         vpx_codec_dec_cfg_t cfg = {.threads = 4, .w = (unsigned)w, .h = (unsigned)h};
-        if (vpx_codec_dec_init(&m->vpx, m->vp8 ? vpx_codec_vp8_dx() : vpx_codec_vp9_dx(), &cfg, 0) != VPX_CODEC_OK)
-            runtime_fail(m->vp8 ? "libvpx VP8 decoder initialisation" : "libvpx VP9 decoder initialisation");
+        if (vpx_codec_dec_init(&m->vpx, movie_vpx_decoder(m->vpx_type), &cfg, 0) != VPX_CODEC_OK)
+            runtime_fail("libvpx decoder initialisation");
         m->vpx_live = 1;
     }
     m->n_in = IN_BUFS; m->in_cap = IN_CAP; m->n_out = OUT_BUFS; m->out_cap = frame_bytes(m);
@@ -768,7 +767,7 @@ static int h_configure(void *obj, void *format) {
     for (int i = 0; i < m->n_out; i++) if (!(m->out[i] = malloc((size_t)m->out_cap))) runtime_fail("movie output buffers");
     reset_queues(m); m->format_sent = 0; m->configured = 1; m->last_error = 0;
     pthread_mutex_unlock(&m->mu);
-    LOG("configured %dx%d %s, %d input buffers of %d KiB, %d output frames of %d bytes", w, h, m->avc ? "H.264" : m->vp8 ? "VP8" : "VP9", IN_BUFS, IN_CAP >> 10, OUT_BUFS, frame_bytes(m));
+    LOG("configured %dx%d %s, %d input buffers of %d KiB, %d output frames of %d bytes", w, h, m->avc ? "H.264" : movie_vpx_name(m->vpx_type), IN_BUFS, IN_CAP >> 10, OUT_BUFS, frame_bytes(m));
     return ST_OK;
 }
 static int h_register_events(void *obj, void *events) {
@@ -832,8 +831,8 @@ static int h_flush(void *obj) {
     else if (m->configured) {   /* drop queued work; the next input starts a new decode (after a seek: a key frame) */
         vpx_codec_destroy(&m->vpx); m->vpx_live = 0;
         vpx_codec_dec_cfg_t cfg = {.threads = 4, .w = (unsigned)m->w, .h = (unsigned)m->h};
-        if (vpx_codec_dec_init(&m->vpx, m->vp8 ? vpx_codec_vp8_dx() : vpx_codec_vp9_dx(), &cfg, 0) != VPX_CODEC_OK)
-            runtime_fail(m->vp8 ? "libvpx VP8 decoder re-initialisation" : "libvpx VP9 decoder re-initialisation");
+        if (vpx_codec_dec_init(&m->vpx, movie_vpx_decoder(m->vpx_type), &cfg, 0) != VPX_CODEC_OK)
+            runtime_fail("libvpx decoder re-initialisation");
         m->vpx_live = 1; reset_queues(m);
     }
     pthread_mutex_unlock(&m->mu);

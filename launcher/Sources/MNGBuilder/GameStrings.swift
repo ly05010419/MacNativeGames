@@ -15,10 +15,11 @@ enum GameCatalog {
     // and on 2026-12-12 the Zelda cases right after Donkey Kong Bananza, the Switch 2 Edition of Tears of the Kingdom
     // before its Switch 1 case, then Breath of the Wild ("ns1王国 和 旷野 放在大金刚 后面", "ns2的王国也放大金刚后面",
     // "ns2王国 放ns1前面"); Breath of the Wild's Nintendo Switch 2 Edition (bw2) before its Switch 1 case the same way
-    // (2026-12-16, "支持 ns2的旷野"); the website's GAMES and the iPhone's cases follow it
-    static let all = ["oot", "dkb", "tk2", "totk", "bw2", "botw", "acnh", "mk8dx", "odyssey", "eow", "pkp", "p5r",
-                      "fefw", "xc3", "kirby", "mvdk", "wonder", "ssbu", "lm3", "pokesv", "pla", "ot0",
-                      "ori", "unicorn", "by3", "alc", "dread", "tmnt"]
+    // (2026-12-16, "支持 ns2的旷野"); on 2026-12-21 ARK last, Splatoon Raiders (splr) and Super Mario Party Jamboree
+    // after Pokopia ("喷射战士 涂击队、超级马力欧派对 空前盛会 放在 pokopia 后面"); the website's GAMES and the iPhone's cases follow it
+    static let all = ["oot", "dkb", "tk2", "totk", "bw2", "botw", "acnh", "mk8dx", "odyssey", "eow", "pkp", "splr", "jamboree",
+                      "p5r", "fefw", "xc3", "kirby", "mvdk", "wonder", "ssbu", "lm3", "pokesv", "pla", "ot0",
+                      "ori", "unicorn", "by3", "alc", "dread", "tmnt", "ark"]
     /// The ones with an iPhone / iPad build in this repository (games/totk/ios: totk, botw, dkb, pkp; games/oot/ios;
     /// games/dread/ios; games/tmnt/ios; the ports of games/totk/ios/tools/build_port_ipa.py: odyssey, acnh, pla): the
     /// iPhone Launcher looks for their apps (their URL schemes). Not Persona 5 Royal: its games/p5r/ios build stops
@@ -27,11 +28,11 @@ enum GameCatalog {
     /// The games for the Nintendo Switch 2: their title ids begin 0400, every other one's 0100 (the engine's
     /// tools/builder_jobs/repo.py game_of_title; launcher/tests/test_launcher_pages.py checks the two agree). A case's band
     /// says which console the game is for (user 2026-12-11: "游戏名称 放下面 原来的地方 显示switch1 或者 2").
-    static let switch2: Set<String> = ["oot", "tk2", "bw2", "dkb", "pkp", "fefw"]
+    static let switch2: Set<String> = ["oot", "tk2", "bw2", "dkb", "pkp", "fefw", "splr"]
     /// Each game's GameTDB id, whose box cover the Mac Launcher downloads (CoverDownload.swift; user 2026-12-02: "用 网上
     /// 找图的 开源方案" → GameTDB): the only place the ids are. GameTDB has no title ids: each is the game's entry matched
     /// by name and region (2026-12-02, switchtdb.xml 20261202091738). No Switch 2 game is in GameTDB (oot, tk2, bw2, dkb, pkp,
-    /// fefw): no entry, the case shows its app's icon. Only boxed releases (GameTDB type Switch): an eShop entry's cover is GameTDB's
+    /// fefw, splr): no entry, the case shows its app's icon. Only boxed releases (GameTDB type Switch): an eShop entry's cover is GameTDB's
     /// eShop template, a small banner on red, not a box (user 2026-12-02 on Octopath Traveler 0's, BPRWA: "这个图片 不行");
     /// Octopath Traveler 0 has only that entry, so none.
     static let gameTDB: [String: String] = [
@@ -45,6 +46,8 @@ enum GameCatalog {
         "by3": "AXB7A", "alc": "AB48A", "lm3": "AG3JA",
         "p5r": "A42UC",   // USA, EUR: 01005CA01580E000, the American release (games/p5r/build.py)
         "mk8dx": "AABPA",   // type Switch, "Mario Kart 8 Deluxe" (www.gametdb.com/Switch/AABPA, 2026-12-09); coverM in US, EN, JA, ZH
+        "jamboree": "A7HLA",   // type Switch, region ALL (GameTDB's switchtdb.xml, 2026-12-21)
+        "ark": "AQDWB",   // Switch retail entry (EN, JA, ZHTW, ZHCN)
     ]
 }
 
@@ -88,6 +91,9 @@ extension T {
         case "lm3": return s("Luigi's Mansion 3", "路易吉洋馆3")
         case "p5r": return s("Persona 5 Royal", "女神异闻录5 皇家版")
         case "mk8dx": return s("Mario Kart 8 Deluxe", "马力欧卡丁车8 豪华版")
+        case "ark": return s("ARK: Survival Evolved", "方舟：生存进化")
+        case "splr": return s("Splatoon Raiders", "喷射战士 涂击队")
+        case "jamboree": return s("Super Mario Party Jamboree", "超级马力欧派对 空前盛会")
         default: return g
         }
     }
@@ -98,14 +104,14 @@ extension T {
         case "totk": return "Mac · iPhone · iPad · Vision Pro"
         case "botw": return "Mac · iPhone · iPad"
         case "oot": return "Switch 2 · Mac"
-        case "tk2", "bw2", "fefw": return s("Switch 2 · Mac · early", "Switch 2 · Mac · 早期")
+        case "tk2", "bw2", "fefw", "splr": return s("Switch 2 · Mac · early", "Switch 2 · Mac · 早期")
         case "acnh": return s("Mac · experimental", "Mac · 实验性")
         case "eow": return s("Mac · early", "Mac · 早期")
         case "odyssey": return s("Mac · early", "Mac · 早期")
         case "dread": return "Mac · iPhone · iPad"
         case "tmnt": return s("Mac · iPad · early", "Mac · iPad · 早期")
         case "xc3", "kirby", "mvdk", "wonder", "ssbu", "ot0", "ori",
-             "pokesv", "pla", "unicorn", "by3", "alc", "lm3", "p5r", "mk8dx": return s("Mac · early", "Mac · 早期")
+             "pokesv", "pla", "unicorn", "by3", "alc", "lm3", "p5r", "mk8dx", "ark", "jamboree": return s("Mac · early", "Mac · 早期")
         default: return s("Switch 2 · Mac · early", "Switch 2 · Mac · 早期")
         }
     }
@@ -138,6 +144,9 @@ extension T {
         case "lm3": return [Color(red: 0.50, green: 0.86, blue: 0.54), Color(red: 0.08, green: 0.24, blue: 0.18)]
         case "p5r": return [Color(red: 0.92, green: 0.12, blue: 0.12), Color(red: 0.10, green: 0.02, blue: 0.02)]
         case "mk8dx": return [Color(red: 0.30, green: 0.42, blue: 0.95), Color(red: 0.06, green: 0.08, blue: 0.32)]
+        case "ark": return [Color(red: 0.16, green: 0.64, blue: 0.72), Color(red: 0.06, green: 0.22, blue: 0.20)]
+        case "splr": return [Color(red: 0.92, green: 0.84, blue: 0.14), Color(red: 0.30, green: 0.10, blue: 0.44)]
+        case "jamboree": return [Color(red: 0.93, green: 0.22, blue: 0.30), Color(red: 0.16, green: 0.24, blue: 0.62)]
         default: return [Color(red: 0.45, green: 0.70, blue: 0.35), Color(red: 0.14, green: 0.32, blue: 0.16)]
         }
     }

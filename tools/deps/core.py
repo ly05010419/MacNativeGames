@@ -136,7 +136,9 @@ def git_fetch(url, commit, folder):
     head = subprocess.run(['git', '-C', folder, 'rev-parse', 'HEAD'], capture_output=True, text=True)
     if folder.is_dir() and head.returncode == 0 and head.stdout.strip() == commit:
         return folder
-    if folder.exists():
+    if folder.is_symlink():
+        folder.unlink()   # only the link (a work folder from another Mac), never what it points to
+    elif folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
     name = folder.name

@@ -19,7 +19,8 @@ TAA. High-resolution 120 FPS and a complete playthrough remain unverified.
 
 ## Build
 
-Build from the player’s own `.nup` package and an external work folder:
+**MNG Launcher** builds it: drop the `.nup` package (or the dump folder) on its window. By hand, from the player’s own
+`.nup` package and an external work folder:
 
 ```sh
 python3 build_app.py "/path/to/Splatoon Raiders [0400380020056000][v65536].nup" \

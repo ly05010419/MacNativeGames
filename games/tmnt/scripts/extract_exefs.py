@@ -257,4 +257,5 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    from tmnt_work import entry
+    entry(main)

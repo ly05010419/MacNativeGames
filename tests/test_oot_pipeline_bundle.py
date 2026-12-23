@@ -137,7 +137,7 @@ class PackageAppWiring(unittest.TestCase):
 
     def test_the_seal_is_checked_once_by_install_app(self):
         tail = self.package[self.package.index('build_app.sign_app(temporary'):]
-        self.assertNotIn("'codesign','--verify'", tail[:tail.index('install_app(temporary,out)')])
+        self.assertNotIn("'codesign','--verify'", tail[:tail.index('install_app(temporary,out,')])
 
     def test_every_part_is_timed(self):
         for part in ('pipeline archive', 'shader data and pipeline bundles', 'App assembled', 'signed', 'installed, its seal checked'):

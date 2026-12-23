@@ -29,8 +29,10 @@ tools/port_app/adapter.relay passes on as stages, and skips each one whose check
                MNGWorkFolder and MNGBuildPython (the work folder's Python)
 Everything is written in the work folder and the app; this folder is only read (no bytecode either). The game keeps its
 saves, shader cache and log in ~/Library/Application Support/MacNativeGames/P5R (app/launcher.c), which a rebuild does
-not touch. There is no update without the game files: a rebuild with them reuses the work folder the app records."""
+not touch. Its express update (update_runtime.py) is the same six stages without the game files, on the work folder the app
+records (build_p5r.py --from-work)."""
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import shutil
@@ -43,6 +45,8 @@ GAME = Path(__file__).resolve().parent
 REPO = GAME.parents[1]
 APP_NAME = 'Persona 5 Royal'             # scripts/package_app.py NAME
 BUNDLE_ID = 'org.macnativegames.p5r'     # scripts/package_app.py BUNDLE_ID (the runtime's own is p5r-native)
+EXPECTED = json.loads((GAME / 'assets/expected-1.0.2.json').read_text())
+FOLDERS = {EXPECTED['version']: 'local'}   # the version it runs -> its folder in the work folder (scripts/prepare_runtime.py VERSION)
 TREE = 'p5r'                             # build_app.default_work's game name: MacNativeGames-work/p5r
 BUILD_SCRIPT = GAME / 'scripts/build_p5r.py'
 PACKAGE_SCRIPT = GAME / 'scripts/package_app.py'
@@ -172,8 +176,32 @@ def build_command(python, game, keys, update, title, work):
             '--title', title, '--update-title', RELEASES[title][1]]
 
 
+def update_command(python, shown, work):
+    return [python, BUILD_SCRIPT, '--from-work', shown, '--work', work]
+
+
 def package_command(python, work, out):
     return [python, PACKAGE_SCRIPT, '--work', work, '--output', out, '--record-work', work]
+
+
+def make_app(out, work, command_for):
+    """The app at out: build_p5r.py's steps (command_for(python): its command), then package_app.py."""
+    check_space(work, out)
+    started = time.time()
+    say(f'1/{STEPS} code: the Python environment, opus and libvpx')
+    toolchain()
+    python = python_env(work)
+    env = {**os.environ, **deps_env(), 'PYTHONDONTWRITEBYTECODE': '1'}
+    with heartbeat():
+        adapter.relay(command_for(python), total=STEPS, names=STEP_NAMES, cwd=work, env=env)
+        say(f'6/{STEPS} app: packing the app (the RomFS is cloned on the same volume)')
+        adapter.relay(package_command(python, work, out), total=STEPS, names=STEP_NAMES, cwd=work, env=env)
+    if not (out / 'Contents/Info.plist').is_file():
+        raise ValueError(f'package_app.py made no app at {out}')
+    say(f'6/{STEPS} app: {out}')
+    adapter.say(f'Built: {out} in {(time.time() - started) / 60:.0f} min. It carries the game: the work folder {work} '
+                'is needed again only to update or rebuild it.')
+    return out
 
 
 def build(argv=None):
@@ -193,36 +221,30 @@ def build(argv=None):
     suffix_ok(update, ('.nsp',), 'the 1.0.2 update')
     title = release(game, update)
     out, work = adapter.output_and_work(args, game, APP_NAME, TREE)
-    check_space(work, out)
     if args.firmware or args.shared_fonts:
         say('the game asks for no system font: the fonts given are not used')
     say(f'Persona 5 Royal 1.0.2, {RELEASES[title][0]} release ({title}); work folder {work}')
-    started = time.time()
-    say(f'1/{STEPS} code: the Python environment, opus and libvpx')
-    toolchain()
-    python = python_env(work)
-    env = {**os.environ, **deps_env(), 'PYTHONDONTWRITEBYTECODE': '1'}
-    with heartbeat():
-        adapter.relay(build_command(python, game, keys, update, title, work), total=STEPS, names=STEP_NAMES,
-                      cwd=work, env=env)
-        say(f'6/{STEPS} app: packing the app (the RomFS is cloned on the same volume)')
-        adapter.relay(package_command(python, work, out), total=STEPS, names=STEP_NAMES, cwd=work, env=env)
-    if not (out / 'Contents/Info.plist').is_file():
-        raise ValueError(f'package_app.py made no app at {out}')
-    say(f'6/{STEPS} app: {out}')
-    adapter.say(f'Built: {out} in {(time.time() - started) / 60:.0f} min. It carries the game: the work folder {work} '
-                'is needed again only to rebuild.')
-    return out
+    return make_app(out, work, lambda python: build_command(python, game, keys, update, title, work))
 
 
-def no_update(app, work):
-    """update_runtime.py never asks (a full build only); `build.py --update-app` says why."""
-    raise ValueError(f'{APP_NAME} has no update without its game files: build it again with them '
-                     '(the work folder the app records is reused)')
+# --- the express update (update_runtime.py) -----------------------------------------------------------------------
+
+def blocker(app, work):
+    """'' when the app can be made again from its work folder without the game files, else why it cannot."""
+    return adapter.version_blocker(app, APP_NAME, BUNDLE_ID, FOLDERS, lambda folder, shown: adapter.extracted_files(
+        work, folder, shown, EXPECTED['exefs_sha256'], fonts=False, manifest=False))
+
+
+def update(app, work):
+    """The installed app made again from its work folder, without the game files."""
+    app, work = adapter.ready_to_update(app, work, blocker=blocker)
+    shown = adapter.app_version(app)
+    say(f'{APP_NAME} {shown}; work folder {work}')
+    return make_app(app, work, lambda python: update_command(python, shown, work))
 
 
 def main(argv=None):
-    return adapter.main(build, no_update, argv)
+    return adapter.main(build, update, argv)
 
 
 if __name__ == '__main__':

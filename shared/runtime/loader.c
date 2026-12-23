@@ -1,5 +1,9 @@
 /* Native ARM64 module loader. Guest images and generated metadata stay local. */
 #include "runtime.h"
+#if defined(GAME_JAMBOREE)
+#include "jamboree_ro.h"
+const char *runtime_rewritten_dir;
+#endif
 #include "symbol_bind.h"   /* rtld's rule for which definition a symbol reference binds to (relocate) */
 #include "crash_log.h"   /* a crash's whole story for the site's crash log */
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
@@ -262,33 +266,6 @@ static unsigned module_page_permission(unsigned i,uint64_t off){
 #endif
 #endif
  return module_permissions[i]?module_permissions[i][(off-m->data_off)/4096]:3;
-#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
-#else
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
-#else
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
-#else
-#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
-}
-/* A range wholly inside one module's data or .bss whose 4 KiB pages are all read-write and not locked (memory state
-   CodeData, which svcMapMemory accepts as a stack source; games/dread's). */
-int runtime_module_data_rw(uint64_t address,uint64_t size){
- for(unsigned i=0;i<NM;i++){
-  Module *m=&modules[i];uint64_t start=(uintptr_t)m->base;
-  if(address<start||address-start<m->data_off||size>m->key_off||address-start>m->key_off-size)continue;
-  uint64_t off=address-start;int ok=1;
-  pthread_mutex_lock(&module_permission_lock);
-  for(uint64_t p=off&~4095ULL;p<off+size;p+=4096)if(module_page_permission(i,p)!=3)ok=0;
-  pthread_mutex_unlock(&module_permission_lock);return ok;
- }
- return 0;
-#endif
-#endif
-#endif
-#endif
-#endif
 }
 uint64_t runtime_module_permission(uint64_t address,uint64_t size,unsigned permission){
  if(address&4095)return 0xcc01;
@@ -323,7 +300,11 @@ uint64_t runtime_module_permission(uint64_t address,uint64_t size,unsigned permi
 #endif
   return 0;
  }
+#if defined(GAME_JAMBOREE)
+ return runtime_ro_permission(address,size,permission);
+#else
  return 0xd401;
+#endif
 }
 uint64_t runtime_module_lock_permission(uint64_t address,uint64_t size,unsigned mask,unsigned attribute){
  if(address&4095)return 0xcc01;
@@ -339,27 +320,12 @@ uint64_t runtime_module_lock_permission(uint64_t address,uint64_t size,unsigned 
   for(uint64_t p=0;p<size/4096;p++)module_permissions[i][first+p]|=16;
   pthread_mutex_unlock(&module_permission_lock);return 0;
  }
+#if defined(GAME_JAMBOREE)
+ return runtime_ro_lock_permission(address,size,mask,attribute);
+#else
  return 0xd401;
+#endif
 }
-#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
-#else
-#if defined(GAME_DREAD)
-int runtime_module_data_rw(uint64_t address,uint64_t size){
- for(unsigned i=0;i<NM;i++){
-  Module *m=&modules[i];uint64_t start=(uintptr_t)m->base;
-  if(address<start||address-start<m->data_off||size>m->key_off||address-start>m->key_off-size)continue;
-  uint64_t off=address-start;int ok=1;
-  pthread_mutex_lock(&module_permission_lock);
-  for(uint64_t p=off&~4095ULL;p<off+size;p+=4096)if(module_page_permission(i,p)!=3)ok=0;
-  pthread_mutex_unlock(&module_permission_lock);return ok;
- }
- return 0;
-}
-#endif
-#endif
-#endif
 int runtime_module_query(uint64_t address,uint64_t *base,uint64_t *size,unsigned *state,unsigned *permission,unsigned *attribute){
  for(unsigned i=0;i<NM;i++){
   Module *m=&modules[i];uint64_t start=(uintptr_t)m->base;
@@ -1674,8 +1640,6 @@ uintptr_t runtime_frame_controller_return_pc(void) {
  return (uintptr_t)modules[0].base + GAME_ADDR(0x8f6cbc);
 #endif
 }
-/* A range inside one module's writable data (data and bss, up to the key page): games keep some thread stacks there. */
-int runtime_module_data(uint64_t a,uint64_t n){for(unsigned i=0;i<NM;i++){uint64_t lo=(uintptr_t)modules[i].base+modules[i].data_off,hi=(uintptr_t)modules[i].base+modules[i].key_off;if(a>=lo&&n<=hi-lo&&a-lo<=hi-lo-n)return 1;}return 0;}
 uint64_t runtime_image_bytes(void) { uint64_t total=0;for(unsigned i=0;i<NM;i++)total+=modules[i].key_off;return page_up(total); }
 static void loader_ready(void) { fprintf(stderr,"[totk] rtld callback: modules linked\n"); }
 static void module_inits(void) {
@@ -4122,7 +4086,7 @@ static void crash(int num,siginfo_t *info,void *context) {
  crash_log_begin("signal");signal_hex("[totk] signal=",num);signal_hex("fault=",(uintptr_t)info->si_addr);signal_hex("esr=",u->uc_mcontext->__es.__esr);
  {mach_vm_address_t ra=(uintptr_t)info->si_addr;mach_vm_size_t rs=0;vm_region_basic_info_data_64_t ri;mach_msg_type_number_t rc=VM_REGION_BASIC_INFO_COUNT_64;mach_port_t ro=0;
   if(mach_vm_region(mach_task_self(),&ra,&rs,VM_REGION_BASIC_INFO_64,(vm_region_info_t)&ri,&rc,&ro)==KERN_SUCCESS){signal_hex("region=",ra);signal_hex("region size=",rs);signal_hex("region prot=",(uint64_t)ri.protection|((uint64_t)ri.max_protection<<8));}}signal_hex("pc=",pc);signal_hex("lr=",u->uc_mcontext->__ss.__lr);signal_hex("fp=",fp);
- {uint32_t ins[4];mach_vm_size_t igot=0;if(mach_vm_read_overwrite(mach_task_self(),pc&~3,16,(uintptr_t)ins,&igot)==KERN_SUCCESS)fprintf(stderr,"[totk] ins@pc=%08x %08x %08x %08x\n",ins[0],ins[1],ins[2],ins[3]);}
+ {uint32_t ins[4];mach_vm_size_t igot=0;if(mach_vm_read_overwrite(mach_task_self(),pc&~3,16,(uintptr_t)ins,&igot)==KERN_SUCCESS)for(unsigned i=0;i<4;i++)signal_hex("ins@pc=",ins[i]);}
  for(unsigned i=0;i<NM;i++)if(pc>=(uintptr_t)modules[i].base&&pc<(uintptr_t)modules[i].base+modules[i].size){write(2,modules[i].name,strlen(modules[i].name));signal_hex(" offset=",pc-(uintptr_t)modules[i].base);}
  for(unsigned i=0;i<29;i++)signal_hex("x=",u->uc_mcontext->__ss.__x[i]);signal_hex("sp=",u->uc_mcontext->__ss.__sp);
  for(unsigned depth=0;depth<24&&fp&&!(fp&15);depth++){uint64_t frame[2];mach_vm_size_t got=0;if(mach_vm_read_overwrite(mach_task_self(),fp,16,(uintptr_t)frame,&got)!=KERN_SUCCESS||got!=16)break;signal_hex("frame lr=",frame[1]);for(unsigned i=0;i<NM;i++)if(frame[1]>=(uintptr_t)modules[i].base&&frame[1]<(uintptr_t)modules[i].base+modules[i].size){write(2,modules[i].name,strlen(modules[i].name));signal_hex(" offset=",frame[1]-(uintptr_t)modules[i].base);}if(frame[0]==fp)break;fp=frame[0];   /* host-stack switch: frames may move between stacks */}
@@ -4137,7 +4101,9 @@ static void crash(int num,siginfo_t *info,void *context) {
        unsigned printable=0;for(unsigned j=0;j<120&&t[j];j++)if(t[j]>=0x20&&t[j]<0x7f)printable++;else break;
        if(printable>=3){char b[160];size_t n=0;const char *lab="  str=";while(*lab)b[n++]=*lab++;for(unsigned j=0;j<printable&&j<120;j++)b[n++]=t[j];b[n++]='\n';write(2,b,n);}}}}}
     const char *nx=strchr(f,',');f=nx?nx+1:NULL;}}}}}
- runtime_dump_threads();   /* PLA: who else is running/waiting when a guest thread dies */
+ /* Diagnostics (TOTK_CRASH_THREADS=1): what every other guest thread was doing at the fault (wait states, last SVC chains,
+    and the live pc of the ones running), to see a job running into data another thread is rebuilding. Once per process. */
+ {static int dumped;if(getenv("TOTK_CRASH_THREADS")&&!__atomic_fetch_add(&dumped,1,__ATOMIC_SEQ_CST)){extern void runtime_dump_threads(void);runtime_dump_threads();}}
  {const char *hw=getenv("TOTK_CRASH_HEAPWALK");if(hw){unsigned r=(unsigned)strtoul(hw,NULL,0);const char *c=strchr(hw,':');int64_t off=c?strtoll(c+1,NULL,0):0;mach_vm_size_t got=0;uint64_t hp=0,hh[32];
   if(r<29&&mach_vm_read_overwrite(mach_task_self(),u->uc_mcontext->__ss.__x[r]+(uint64_t)off,8,(uintptr_t)&hp,&got)==KERN_SUCCESS&&got==8&&mach_vm_read_overwrite(mach_task_self(),hp,sizeof(hh),(uintptr_t)hh,&got)==KERN_SUCCESS&&got==sizeof(hh)){
    uint64_t start=hh[5],size=hh[6];signal_hex("heapwalk heap=",hp);signal_hex("heapwalk start=",start);signal_hex("heapwalk size=",size);
@@ -7738,10 +7704,18 @@ static void probe(void) {
  puts("],\"scope\":\"cross-module calls; constructors and game entry not run\"}");
 }
 /* A pc in a guest module's text (threads.c, Tears of the Kingdom's scheduler: asynchronous preemption only there). */
+#if defined(GAME_JAMBOREE)
+int runtime_guest_code_pc(uint64_t pc){for(unsigned i=0;i<NM;i++){uint64_t b=(uintptr_t)modules[i].base;if(b&&pc>=b&&pc-b<modules[i].text_end)return 1;}return runtime_ro_code_pc(pc);}
+#else
 int runtime_guest_code_pc(uint64_t pc){for(unsigned i=0;i<NM;i++){uint64_t b=(uintptr_t)modules[i].base;if(b&&pc>=b&&pc-b<modules[i].text_end)return 1;}return 0;}
+#endif
 int runtime_module_offset(uint64_t pc,const char **name,uint64_t *off) {
  for(unsigned i=0;i<NM;i++)if(pc>=(uintptr_t)modules[i].base&&pc<(uintptr_t)modules[i].base+modules[i].size){*name=modules[i].name;*off=pc-(uintptr_t)modules[i].base;return 1;}
+#if defined(GAME_JAMBOREE)
+ return runtime_ro_module_offset(pc,name,off);
+#else
  return 0;
+#endif
 }
 uintptr_t runtime_frame_controller_return_pc(void) {
  return 0; /* The graphics diagnostic reads TotK's frame controller; Bayonetta 3 has none. */
@@ -7759,13 +7733,24 @@ void runtime_startup_checkpoint(uintptr_t caller) {
  for(unsigned i=0;i<NM;i++){uint32_t state;memcpy(&state,modules[i].base+modules[i].ctor_flag,4);need(state==2,"constructor checkpoint state");}
  printf("{\"status\":\"pass\",\"phase\":4,\"caller_main_offset\":\"0x%llx\",\"scope\":\"all DT_INIT constructor loops completed; original nnMain prefix executed; stops at focus setup\"}\n",(unsigned long long)(caller-(uintptr_t)modules[0].base));mng__exit(0, "exit-verify", "TOTK_VERIFY_STARTUP: the start check passed");
 }
+#if defined(GAME_JAMBOREE)
+/* SDK 17 passes a fifth callback. DT_FINI offsets come from the original dynamic tables. */
+static void module_finis(void) {
+ for(unsigned i=NM;i-->0;)if(module_fini[i])((void(*)(void))(modules[i].base+module_fini[i]))();
+}
+#endif
 static void boot(void) {
  fprintf(stderr,"[totk] game version %s\n", TOTK_GAME_VERSION);
  runtime_boot_status(TOTK_UI("启动游戏运行环境","Starting the game runtime"),TOTK_UI("连接游戏代码与 macOS 系统服务","Connecting the game code to macOS system services"));
  runtime_thread_init();uint32_t main_handle=svc_thread_main_init();
+#if defined(GAME_JAMBOREE)
+ fprintf(stderr,"[" GAME_LOG "] ENTER original nn::init::Start (SDK 17)\n");
+ ((void(*)(uint64_t,uint64_t,void(*)(void),void(*)(void),void(*)(void)))required("_ZN2nn4init5StartEmmPFvvES2_S2_"))(main_handle,0,loader_ready,module_inits,module_finis);
+#else
  /* SDK 9.6.0's four-argument form (as games/mk8dx and games/odyssey; SDK 15's adds the module finalizers). */
  fprintf(stderr,"[" GAME_LOG "] ENTER original nn::init::Start (SDK 9.6.0)\n");
  ((void(*)(uint64_t,uint64_t,void(*)(void),void(*)(void)))required("_ZN2nn4init5StartEmmPFvvES2_"))(main_handle,0,loader_ready,module_inits);
+#endif
  runtime_fail("SDK Start unexpectedly returned");
 }
 /* Host aborts (e.g. Metal validation assertions) print the host call stack before the process ends. */
@@ -7776,6 +7761,9 @@ static void abort_report(int num) {
 }
 int main(int argc,char **argv) {
  need(argc==3||(argc>3&&!strcmp(argv[2],"pipeline-archive")),"usage: totk-native rewritten-dir probe|boot (pipeline-archive <list>...)");
+#if defined(GAME_JAMBOREE)
+ runtime_rewritten_dir=argv[1];
+#endif
  /* One game or GPU probe at a time (memory, GPU time): wait for the slot before anything is loaded. */
  if(!strcmp(argv[2],"boot")||!strncmp(argv[2],"probe-gpu",9))runtime_game_slot_acquire(argv[2]);
  if(strcmp(argv[2],"boot"))setenv("TOTK_PROBE_GPU","1",1);   /* standalone probes submit GPU work; the game does not unless TOTK_GPU_ALLOW_SUBMIT=1 */
@@ -8357,7 +8345,7 @@ static void crash(int num,siginfo_t *info,void *context) {
  }
  if((num==SIGBUS||num==SIGSEGV)&&runtime_fault_guard){sigjmp_buf *g=runtime_fault_guard;runtime_fault_guard=NULL;siglongjmp(*g,1);}   /* guarded host read of guest memory (uniform snapshot copies) */
  if(runtime_gfx_fault(info->si_addr,(u->uc_mcontext->__es.__esr>>6)&1,context))return;uint64_t pc=u->uc_mcontext->__ss.__pc,fp=u->uc_mcontext->__ss.__fp;
- crash_log_begin("signal");signal_hex("[totk] signal=",num);{Dl_info di;if(dladdr((void *)(uintptr_t)u->uc_mcontext->__ss.__pc,&di)&&di.dli_sname){fprintf(stderr,"host pc in %s+%#lx\n",di.dli_sname,(unsigned long)((uintptr_t)u->uc_mcontext->__ss.__pc-(uintptr_t)di.dli_saddr));}}signal_hex("fault=",(uintptr_t)info->si_addr);signal_hex("esr=",u->uc_mcontext->__es.__esr);
+ crash_log_begin("signal");signal_hex("[totk] signal=",num);{Dl_info di;if(dladdr((void *)(uintptr_t)u->uc_mcontext->__ss.__pc,&di)&&di.dli_sname){write(2,"pc host ",8);write(2,di.dli_sname,strlen(di.dli_sname));signal_hex(" +",(uintptr_t)u->uc_mcontext->__ss.__pc-(uintptr_t)di.dli_saddr);}}signal_hex("fault=",(uintptr_t)info->si_addr);signal_hex("esr=",u->uc_mcontext->__es.__esr);
  {mach_vm_address_t ra=(uintptr_t)info->si_addr;mach_vm_size_t rs=0;vm_region_basic_info_data_64_t ri;mach_msg_type_number_t rc=VM_REGION_BASIC_INFO_COUNT_64;mach_port_t ro=0;
   if(mach_vm_region(mach_task_self(),&ra,&rs,VM_REGION_BASIC_INFO_64,(vm_region_info_t)&ri,&rc,&ro)==KERN_SUCCESS){signal_hex("region=",ra);signal_hex("region size=",rs);signal_hex("region prot=",(uint64_t)ri.protection|((uint64_t)ri.max_protection<<8));}}signal_hex("pc=",pc);signal_hex("lr=",u->uc_mcontext->__ss.__lr);signal_hex("fp=",fp);
  {uint64_t off;const char *name=module_at(pc,&off);if(name){write(2,name,strlen(name));signal_hex(" offset=",off);}}

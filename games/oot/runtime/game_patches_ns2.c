@@ -748,6 +748,7 @@ void runtime_game_patches(Module *m) {
     patch_pokopia_display(m);
 #elif defined(GAME_OOT) && !TARGET_OS_IPHONE
     patch_oot_timestep(m);
+    patch_oot_physics_steps(m);
     oot_gohma_install(m);
     patch_oot_fixed_res(m);
     patch_oot_aspect(m);

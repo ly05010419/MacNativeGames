@@ -1,0 +1,1 @@
+../../totk/scripts/rewritten_words.py

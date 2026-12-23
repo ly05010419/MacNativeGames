@@ -119,6 +119,15 @@ static uint8_t *tp_load(NSString *path, int cls, uint32_t w, uint32_t h, uint32_
     return out;
 }
 
+/* a finalized texture's copy that stays after its submission: Breath of the Wild's, while a recording names it (botw_dead_keep) */
+static int tp_kept(uint64_t serial) {
+#ifdef GAME_BOTW
+    extern int dm_nvn_pin_has_serial(uint64_t serial);
+    return dm_nvn_pin_has_serial(serial);
+#else
+    (void)serial; return 0;
+#endif
+}
 /* nvn_mtl.m tex_mtl, after a first upload or a re-upload of a mirrored texture (replay thread) */
 void ui_pack_uploaded(void *pk_, const tex_t *t) {
     if (g_ui_pack < 0) tp_setup();
@@ -132,6 +141,9 @@ void ui_pack_uploaded(void *pk_, const tex_t *t) {
     if (!g_tp_index) return;
     NSString *key = tp_key(pk, t);
     if (![g_tp_index containsObject:key]) return;
+    /* A finalized texture's copy is made again for every submission and dropped after it (dead_put_flush). Its decode could
+       only be used until then, and the queued block would keep the copy alive: in an open menu, thousands a minute. */
+    if (serial_is_dead(t->serial) && !tp_kept(t->serial)) return;
     g_tp_matched++;
     NSString *path = [[g_tp_dir stringByAppendingPathComponent:key] stringByAppendingPathExtension:@"png"];
     int cls = pk->tp_cls; uint32_t w = t->d.width, h = t->d.height; uint64_t ser = t->serial;

@@ -6,6 +6,7 @@
 #include <assert.h>
 #import <MetalFX/MetalFX.h>
 #include "../../third_party/d2r_gfx/gfx/nvn/odyssey_gfx.h"
+#include "../../../../tests/phone_probe.h"
 
 static int fakeDisplayHz = 120;   /* the window's screen; 0 = not sampled yet */
 int mtl_display_hz(void) { return fakeDisplayHz; }
@@ -165,6 +166,37 @@ static BOOL titled(NSButton *b, NSString *text) {
     fprintf(stderr, "box shows %s, expected %s\n", b.title.UTF8String, text.UTF8String); return NO;
 }
 static BOOL switched(NSString *title) { [settingsPanel.timer fire]; return ((NSSwitch *)row(title).control).state == NSControlStateValueOn; }
+/* The phone controller has two seats in this game (phone_input.h MNG_PHONE_SEATS): a code for each, and the card says how
+   that seat's phone is doing. Its other rows are the same in every game: tests/phone_rows_probe.h. */
+void runtime_phone_pad_set(int seat, const uint8_t *sample) { (void)seat; (void)sample; }
+MNGPhoneMotion runtime_phone_motion(void) { return NULL; }
+uint8_t runtime_phone_rumble(void) { return 0; }
+static MNGPhoneCard *phone_card(void) {
+    for (TOTKSettingRow *r in settingsPanel.allRows) if ([r.control isKindOfClass:MNGPhoneCard.class]) return (MNGPhoneCard *)r.control;
+    return nil;
+}
+static void phone_seats_probe(void) {
+    ProbePhone *phone = [ProbePhone new];
+    g_phone = phone; settings_rebuild();
+    flip(@"Phone as a controller", YES);
+    phone_wait(^{ return (BOOL)(phone.url != nil && phone_card() != nil); });
+    NSMutableSet<NSString *> *codes = [NSMutableSet set];
+    for (int seat = 1; seat >= 0; seat--) {
+        pick(@"Phone plays as", seat ? @"2P" : @"1P");
+        NSString *link = [phone.server url:seat], *waiting = [NSString stringWithFormat:@"%dP · Waiting for phone", seat + 1];
+        phone_wait(^{ return (BOOL)([phone_card().shown isEqualToString:link] && [phone_card().status.stringValue isEqualToString:waiting]); });
+        assert([phone_read(phone_picture(phone_card())) isEqualToString:link]);
+        [codes addObject:link];
+        [phone connect:2 >> seat];   /* the other seat's phone */
+        tick(); tick(); assert([phone_card().status.stringValue isEqualToString:waiting]);
+        [phone connect:1 << seat];
+        phone_wait(^{ return [phone_card().status.stringValue isEqualToString:[NSString stringWithFormat:@"%dP · Connected · Close the settings to play", seat + 1]]; });
+        [phone connect:0];
+    }
+    assert(codes.count == 2);
+    flip(@"Phone as a controller", NO); tick(); tick();
+    assert(!phone.on && !phone.server.listener && !phone_card());
+}
 
 static void persistence_probe(const char *action) {
     settings_test_output_init();
@@ -212,9 +244,9 @@ int main(int argc, const char **argv) { @autoreleasepool {
     runtime_input_key_synthetic(18, 1); runtime_input_key_synthetic(18, 1); tick(); runtime_input_key_synthetic(18, 0); tick();
     assert(settingsOpen && fakeSettingsCapture && settingsPanel && !settingsPanel.hidden && settingsPanel.superview == window.contentView);
     assert(NSContainsRect(window.contentView.bounds, settingsPanel.frame));
-    /* Display 9 (+ Display, Session limit: the old window's rows), Input 11 (+ Controller A / B / X / Y, the 4 DSU rows),
+    /* Display 9 (+ Display, Session limit: the old window's rows), Input 12 (+ the phone controller, Controller A / B / X / Y, the 4 DSU rows),
        User 2, Effects 5 (the picture filters and edge smoothing, moved from Display on 2026-11-17) */
-    assert(settingsPanel.allRows.count == 27);
+    assert(settingsPanel.allRows.count == 28);
 
     /* FPS graph: a switch, off at start, kept in fps-graph.txt. */
     assert(!switched(@"FPS graph"));
@@ -335,7 +367,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     settingsPanel.versionLabel.stringValue = versionText; settingsPanel.versionLabel.frame = NSMakeRect(18, 9, 230, 16);
     [settingsPanel selectPage:SETTINGS_PAGE_INPUT];
     assert(!homeButton.hidden && settingsPanel.controllerTargets.lastObject == homeButton);   /* every page */
-    assert(settingsPanel.rows.count == 11 && !settingsPanel.pages[SETTINGS_PAGE_INPUT].hidden && settingsPanel.pages[SETTINGS_PAGE_DISPLAY].hidden);
+    assert(settingsPanel.rows.count == 12 && !settingsPanel.pages[SETTINGS_PAGE_INPUT].hidden && settingsPanel.pages[SETTINGS_PAGE_DISPLAY].hidden);
     /* Its tabs (2026-11-17, as the Zelda games): Display, Input, User, Effects, Key bindings, 着色器贡献, 性能排行榜 and
        截图分享 (no VR page). */
     assert(settings_pages() == 8 && settingsPanel.tabs.segmentCount == 8);
@@ -350,6 +382,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     pick(@"DSU controller slot", @"2"); assert(fakeDSU.slot == 2); pick(@"DSU controller slot", @"0");
     [settingsPanel.timer fire]; assert([row(@"DSU server").textLabel.stringValue isEqualToString:@"127.0.0.1:26760"] && [row(@"DSU status").textLabel.stringValue isEqualToString:@"DSU · Off"]);
     press(18); press(18); assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_INPUT);
+    phone_seats_probe(); assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_INPUT && settingsPanel.rows.count == 12);
 
     /* Mouse sensitivity: a slider from 1 to 100, at once; greyed out while TOTK_MOUSE_SENSITIVITY decides. */
     NSSlider *slider = (NSSlider *)row(@"Mouse sensitivity").control;
@@ -369,7 +402,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     assert([settingsPanel.versionLabel.stringValue isEqualToString:@"Ver. " TOTK_GAME_VERSION " · build abc1234"]);
     /* The overlay keeps its build line too (games/totk, user 2026-10-25; after PR #1210). */
     if (hudBox) { [(TOTKHudBox *)hudBox refresh]; assert([((TOTKHudBox *)hudBox).label.stringValue containsString:@"abc1234"]); }
-    [settingsPanel selectPage:SETTINGS_PAGE_INPUT];   /* the tallest page (11 rows) sets the panel's height */
+    [settingsPanel selectPage:SETTINGS_PAGE_INPUT];   /* the tallest page (12 rows) sets the panel's height */
     NSRect lastBand = [settingsPanel.rows.lastObject.control.superview convertRect:settingsPanel.rows.lastObject.control.superview.bounds toView:settingsPanel];
     NSRect version = settingsPanel.versionLabel.frame;
     assert(NSMinX(version) <= 20 && NSMinY(version) >= 6 && NSMaxY(version) <= NSMinY(lastBand) - 6 && NSMinY(lastBand) - NSMaxY(version) <= 14);

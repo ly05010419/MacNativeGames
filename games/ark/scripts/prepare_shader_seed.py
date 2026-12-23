@@ -1,0 +1,1 @@
+../../totk/scripts/prepare_shader_seed.py

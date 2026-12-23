@@ -1,0 +1,1 @@
+../../../shared/scripts/test_exclusive_windows.py

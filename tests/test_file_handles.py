@@ -37,6 +37,7 @@ GENERATED = {
     'control_config.h': '#define GAME_SUPPORTED_LANGUAGES 0x1u\n#define GAME_SAVE_SIZE 0x100000LL\n'
                         '#define GAME_SAVE_JOURNAL_SIZE 0x100000LL\n',
     'xcx_version_config.h': '#define TOTK_GAME_VERSION "1.0.0"\n#define TOTK_GAME_DIR "v100"\n',
+    'addons_config.h': '#define UNICORN_AOC_COUNT 0\n#define UNICORN_AOC_ROWS {0}\n',
 }
 
 
@@ -57,7 +58,8 @@ def version_define(game):
 def runtimes():
     """(name, game folder, defines) for every game built from a runtime with fs_host.c and romfs.c."""
     out = [(name, GAMES / 'totk', ['-DGAME_TOTK_RT=1', *defines]) for name, defines in TOTK_GAMES.items()]
-    out += [(game, GAMES / game, [*game_define(game), '-DGAME_NS2=1']) for game in ('oot', 'fefw')]
+    out += [(game, GAMES / game, [*game_define(game), '-DGAME_NS2=1']) for game in ('oot', 'fefw', 'cp77')]
+    out.append(('ark', GAMES / 'ark', game_define('ark')))
     for fs_host in sorted(GAMES.glob('*/runtime/fs_host.c')):
         game = fs_host.parent.parent.name
         if fs_host.is_symlink() and 'shared/runtime' in os.readlink(fs_host):

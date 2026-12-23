@@ -1,0 +1,1 @@
+../../../totk/scripts/dev/game_slot.py

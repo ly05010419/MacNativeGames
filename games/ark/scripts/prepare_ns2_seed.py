@@ -1,0 +1,1 @@
+../../totk/scripts/prepare_ns2_seed.py

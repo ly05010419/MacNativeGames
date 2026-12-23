@@ -1,0 +1,1 @@
+../../../oot/tools/mesh_compiler_reduce/reduce.py

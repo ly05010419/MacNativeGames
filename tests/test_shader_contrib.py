@@ -964,7 +964,7 @@ class ContributionOwnerTests(unittest.TestCase):
 
     # Each copy compiles with its game's own macros, as its Makefile does (图形层统一; tests/game_build.py game_define):
     # files several games share keep each game's lines behind #if defined(GAME_<X>).
-    GAME_DEFINES = {'oot': ['-DGAME_OOT=1', '-DGAME_NS2=1']}
+    GAME_DEFINES = {'oot': ['-DGAME_OOT=1', '-DGAME_NS2=1'], 'cp77': ['-DGAME_CP77=1', '-DGAME_NS2=1']}
 
     @classmethod
     def setUpClass(cls):
@@ -1037,7 +1037,7 @@ class ContributionOwnerTests(unittest.TestCase):
     # The copies built as a Switch 2 game (GAME_NS2 in GAME_DEFINES): its shader keys follow a named rule (nvn_ctl.h
     # NVN2_KEY_RULE), and its file says which (user 2026-11-25: "123 做"). A row is written under the app's rule and may be
     # sent by a later app of another: only the file knows the rule of its rows.
-    RULES = {'oot': 'nvn2-ctl48-zero-30'}
+    RULES = {'oot': 'nvn2-ctl48-zero-30', 'cp77': 'nvn2-ctl48-zero-08-20-30'}
     RULE_LINE = '# Shader key rule: '
 
     def test_a_new_file_names_the_rule_of_its_keys_when_the_rule_has_a_name(self):
@@ -1118,13 +1118,17 @@ class ContributionOwnerTests(unittest.TestCase):
 
 class CiHistoryTests(unittest.TestCase):
     """2026-12-01: two ShaderInboxTests read older commits (collect_shaders.older_rule_keys, the senders' builds) and failed on
-    every CI run from 5a0c896f on, because actions/checkout takes one commit unless told otherwise. Every checkout of the
-    source tests takes the whole history."""
+    every CI run from 5a0c896f on, because actions/checkout takes one commit unless told otherwise. 2026-12-23: the Launcher's
+    tests number the code by its commits (tools/game_code.py) and had one. Every job that runs Python tests takes the whole
+    history."""
 
-    def test_the_source_tests_check_out_the_whole_history(self):
+    def test_every_job_that_runs_python_tests_checks_out_the_whole_history(self):
         workflow = game_text((TOTK.parents[1] / '.github/workflows/tests.yml'))
-        source = workflow.split('\n  source:\n', 1)[1].split('\n  launcher-distribution:\n', 1)[0]
-        checkouts = re.findall(r'- uses: actions/checkout@[^\n]*\n((?: {8,}[^\n]*\n)*)', source)
-        self.assertTrue(checkouts, 'the source job checks the repository out')
-        for step in checkouts:
-            self.assertRegex(step, r'\n\s+fetch-depth: 0\n', 'the source tests need older commits: fetch-depth: 0')
+        jobs = dict(re.findall(r'(?m)^  ([\w-]+):\n((?: {4,}[^\n]*\n|[ \t]*\n)+)', workflow.split('\njobs:\n', 1)[1]))
+        running = {name: text for name, text in jobs.items() if 'run_source_tests.py' in text or '-m unittest' in text}
+        self.assertLessEqual({'source', 'launcher-distribution'}, set(running))
+        for name, text in running.items():
+            checkouts = re.findall(r'- uses: actions/checkout@[^\n]*\n((?: {8,}[^\n]*\n)*)', text)
+            self.assertTrue(checkouts, f'the {name} job checks the repository out')
+            for step in checkouts:
+                self.assertRegex(step, r'\n\s+fetch-depth: 0\n', f'the tests of the {name} job need older commits: fetch-depth: 0')

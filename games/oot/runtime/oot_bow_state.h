@@ -1,5 +1,5 @@
-/* Is Link aiming the Fairy Bow, the Fairy Slingshot, or the Hookshot / Longshot right now? Read from the game's own memory,
-   so a DualSense's R2 can resist like a bowstring only while he is (runtime/feedback_game.h); the Ocarina of Time side of
+/* Is Link carrying something to throw, or aiming the Fairy Bow, Fairy Slingshot or Hookshot / Longshot? Read from the game's
+   own memory for the DualSense R2 effect (runtime/feedback_game.h); the Ocarina of Time side of
    games/totk's runtime/bow_state.h. Update 131072 only (the build record's main build id e0f3ccfaf50065ae...); every place
    below was read on that image or is the one the zeldaVR side already uses on it (2026-12-09):
 
@@ -18,7 +18,9 @@
      the action state  the player object's +0x1f60 (oot_vr.h; HookshotVR's notes): the bow and slingshot aim with bit
                        0x2000000 and the low byte 0x42 (raising) or 0x46 (drawn); the shot is 0x40000443, at rest 0x441
                        (zeldaVR run new2). The hookshot's aim, ZR held, has bit 0x200000; bit 31 set is no aim
-                       (zeldaVR/runtime/oot_vr_hookshot.h).
+                       (zeldaVR/runtime/oot_vr_hookshot.h). In the Market guardhouse a pot reads 0x06000000 on pickup,
+                       0x17060000 overhead and 0 on throwing it, with or without a slingshot equipped. Require both
+                       carry bits (zeldaVR/runtime/oot_vr_bomb.h): the aim camera alone sets one of them.
      the item          equipment slot 3, the ranged weapon (components +0x200 -> +0x20 + 0x18 x slot, the handle's link at
                        +8 and id at +0x10, as above): its actor's name [actor+0x260] begins Weapon_Range_Bow,
                        Weapon_Range_SlingShot, Weapon_Range_Hookshot or Weapon_Range_Longshot (the RomFS's actor packs),
@@ -32,8 +34,9 @@
    Pure C: tests/test_oot_bow_state.c checks it on a fake memory. */
 #pragma once
 #include "bow_state.h"   /* BowRead, bow_read_u64 */
+#include "trigger_ready.h"
 
-enum { OOT_AIM_UNKNOWN = -1, OOT_AIM_NONE = 0, OOT_AIM_BOW = 1, OOT_AIM_SLINGSHOT = 2, OOT_AIM_HOOKSHOT = 3 };
+enum { OOT_AIM_UNKNOWN = -1, OOT_AIM_NONE = 0, OOT_AIM_BOW = 1, OOT_AIM_SLINGSHOT = 2, OOT_AIM_HOOKSHOT = 3, OOT_AIM_THROW = 4 };
 
 enum { OOT131_SCENE_HOLDER = 0x1f0, OOT131_HOLDER_COUNT = 0x50, OOT131_HOLDER_COMPONENTS = 0x58, OOT131_RESIDENT = 15,
        OOT131_MGR_AGE = 0x70, OOT131_MGR_CHILD_LIST = 0x38, OOT131_MGR_ADULT_LIST = 0x48,
@@ -46,6 +49,7 @@ enum { OOT131_SCENE_HOLDER = 0x1f0, OOT131_HOLDER_COUNT = 0x50, OOT131_HOLDER_CO
        OOT131_EQUIPMENT_STATE = 0x9c };
 static const uint64_t OOT131_ACTOR_VTABLE = 0x4b25e18, OOT131_PLAYER_VTABLE = 0x4b4c460;
 static const uint32_t OOT131_AIM_CAMERA = 0x2000000u, OOT131_HOOK_AIM = 0x200000u, OOT131_NOT_AIMING = 0x80000000u;
+static const uint32_t OOT131_CARRY = 0x06000000u;
 
 /* The actor a handle (+8 the link, +0x10 the id) names, 0 when it is empty or its link is stale. */
 static inline uint64_t oot_bow_handle_actor(uint64_t handle, BowRead read) {
@@ -113,6 +117,7 @@ static inline int oot_bow_read131(uint64_t main_base, uint64_t scene, uint64_t s
     uint32_t action;
     if (!player || !read(player + OOT131_PLAYER_ACTION, &action, 4)) return OOT_AIM_UNKNOWN;
     const int item = oot_bow_ranged_item(parts, read, slot);
+    if (!(action & OOT131_NOT_AIMING) && (action & OOT131_CARRY) == OOT131_CARRY) return OOT_AIM_THROW;
     return oot_bow_aims(item, action) ? item : OOT_AIM_NONE;
 }
 static inline int oot_bow_state131(uint64_t main_base, uint64_t scene, uint64_t scene_holder, BowRead read) {
@@ -120,8 +125,16 @@ static inline int oot_bow_state131(uint64_t main_base, uint64_t scene, uint64_t 
     return oot_bow_read131(main_base, scene, scene_holder, read, &slot);
 }
 
-/* R2 takes an effect only while everything agrees: the game reads aiming (not unknown), the game gets the controller's input
-   (no settings panel or on-screen keyboard holding it), and the app is in front. The effect: the item, or OOT_AIM_NONE. */
+/* R2 takes an effect only while the game gets input and the app is in front. */
 static inline int oot_bow_effect(int state, int game_has_input, int app_active) {
     return state > OOT_AIM_NONE && game_has_input && app_active ? state : OOT_AIM_NONE;
+}
+
+/* A lifted object owns R2 even with an empty ranged slot. Like a draw, it stays active through a long pull.
+   When it leaves Link's hands, don't load the ranged weapon against a still-depressed trigger. */
+static inline int oot_r2_effect(TriggerReady *ready, int state, int slot, int game_has_input, int app_active, float pull, uint64_t now) {
+    int effect = oot_bow_effect(state == OOT_AIM_NONE ? slot : state, game_has_input, app_active);
+    if (!effect) *ready = (TriggerReady){0, 0, 0};
+    else if (!trigger_ready(ready, state > OOT_AIM_NONE, pull, now)) return OOT_AIM_NONE;
+    return effect;
 }

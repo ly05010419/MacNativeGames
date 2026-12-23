@@ -1,0 +1,1 @@
+../../totk/scripts/prepare_prompt_hud.py

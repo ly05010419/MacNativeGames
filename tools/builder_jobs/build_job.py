@@ -16,7 +16,7 @@ import threading
 import time
 
 from tools.builder import progress as parse
-from tools.builder_jobs import history, repo, shared
+from tools.builder_jobs import history, old_sources, repo, shared
 from tools.builder_jobs.events import Emitter
 from tools.builder_jobs.text import t
 
@@ -42,12 +42,12 @@ CHARACTER_SELECT = Path(__file__).resolve().parent / 'character_select.py'
 # arguments (game, -k, --update, --dlc, --firmware / --shared-fonts, --work, -o)
 PORTS = ('xc3', 'kirby', 'mvdk', 'wonder',
          'ssbu', 'ot0', 'ori',   # the second batch (user 2026-12-01: "第一档 加入")
-         'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r')   # the third batch (2026-12-01)
+         'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r', 'ark', 'jamboree')   # the third batch (2026-12-01) + ark, jamboree
 # The games whose build reads no fonts at all, so none is passed: TMNT (after PR #2125), Octopath Traveler 0 (no fonts
 # step) and Persona 5 Royal (app/launcher.c asks for no system font; its build.py says the fonts given are not used)
-NO_FONTS_PASSED = ('tmnt', 'ot0', 'p5r')
-# The games built by their own games/<game>/build.py: those with an update without game files (update_runtime.py
-# standalone_game: Mario Kart 8 Deluxe since 2026-12-09, as Odyssey) and the ports above, which have none
+NO_FONTS_PASSED = ('tmnt', 'ot0', 'p5r', 'ark')
+# The games built by their own games/<game>/build.py, which updates them without game files too (update_runtime.py
+# standalone_game)
 OWN_BUILDS = ('dread', 'tmnt', 'acnh', 'eow', 'odyssey', 'mk8dx', *PORTS)
 
 
@@ -66,7 +66,7 @@ def same_version(plan, update_plan):
     when it is known: a card image without [vNNN] in its name, or files of another version, take the full build."""
     if update_plan.get('game') != plan.get('game'):
         return False
-    if plan['game'] in ('oot', 'fefw'):   # one version is built (131072), checked by the build itself
+    if plan['game'] in ('oot', 'fefw', 'cp77'):   # one version is built, checked by the build itself
         return True
     # The Switch 2 games of build_app.py's NS2 table (Bananza, Pokopia, the Nintendo Switch 2 Edition of Tears of the
     # Kingdom; their game is the table's version, repo.game_of_title) are built of one update each, the one the table
@@ -77,15 +77,17 @@ def same_version(plan, update_plan):
     ns2 = {g['version']: g for g in repo.build_app().NS2.values()}
     if plan['game'] in ns2:
         return bool(plan.get('base')) and repo.build_app().ns2_holds_update(Path(plan['base']), ns2[plan['game']]['update'])
+    # the update dropped, or the one the base game's file holds too (classify._update_in_base): 0 for neither
+    dropped = plan.get('update_version') if plan.get('update') else plan.get('update_version') or 0
     if plan['game'] == 'tmnt':
         return update_plan.get('version') == 'v0' and not plan.get('update')
     if plan['game'] == 'dread':
         expected = 327680 if update_plan.get('version') == 'v210' else 0 if update_plan.get('version') == 'v100' else None
-        return expected is not None and (plan.get('update_version') if plan.get('update') else 0) == expected
+        return expected is not None and dropped == expected
     if plan['game'] == 'odyssey':   # 1.3.0 and 1.4.1 build the same app (the same code and merged data)
         return True
-    if plan['game'] in PORTS:   # no update without the game files (update_runtime.plan answers full): never reached
-        return False
+    if plan['game'] in PORTS:   # files dropped for one are built with (add-ons may be among them): the full build, which
+        return False            # keeps every finished step of the work folder; its update is the button's, without files
     if plan['game'] == 'eow':   # one version is built (1.1.0)
         return plan.get('update_version') == 196608
     if plan['game'] == 'mk8dx':   # one version is built (4.0.1: games/mk8dx/assets/expected-4.0.1.json version_raw)
@@ -93,7 +95,6 @@ def same_version(plan, update_plan):
     if plan['game'] == 'acnh':   # update_runtime.plan: 'v<update version>' of the app
         return plan.get('update') is not None and update_plan.get('version') == f'v{plan.get("update_version")}'
     app_version = repo.build_app().VERSIONS.get(update_plan.get('version') or '', {}).get('version')
-    dropped = plan.get('update_version') if plan.get('update') else 0
     return dropped is not None and app_version is not None and str(app_version) == str(dropped)
 
 
@@ -145,8 +146,9 @@ def command(request, python=sys.executable):
     platform = request.get('platform', 'macos')
     if platform != 'macos':
         raise Refused(t('this builder makes Mac apps so far', '这个打包器目前只打 Mac 包'))
+    app_name = 'Cyberpunk2077' if plan['game'] == 'cp77' else repo.GAMES[plan['game']]   # not in the launcher catalog yet
     out = Path(request['app']).expanduser() if request.get('app') else \
-        Path(request['output_dir']).expanduser() / f'{repo.GAMES[plan["game"]]}.app'
+        Path(request['output_dir']).expanduser() / f'{app_name}.app'
     work_root = (request.get('work_root') or '').strip()
     work = b.default_work(out, plan['game'])[0] if out.is_dir() or not work_root else Path(work_root).expanduser() / plan['game']
     if out.is_dir():
@@ -286,6 +288,16 @@ def check_folders(work, out):
         raise Refused('\n'.join(t(*p) for p in found))
 
 
+def check_memory(game):
+    """Refused before an app is built or updated for a Mac whose GPU can never hold the game's largest block of memory
+    (tools/mac_memory.py). A plan of dropped files has it among its blocks already (classify.plan); this is for the
+    update of an app that is there."""
+    from tools import mac_memory
+    found = mac_memory.problem(game)
+    if found:
+        raise Refused(t(*found))
+
+
 def with_open_fonts(argv, emit, make=None):
     """用开源字体 (user 2026-11-18): the build's arguments with --shared-fonts <the open-source Noto fonts of
     tools/deps/open_fonts.py>, made once per Mac, as Ocarina of Time takes them (games/oot/build.py prepare_fonts). Every
@@ -328,6 +340,7 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
     chosen, argv, work, out, kind, game = command(request, python)
     if script is None and kind in FOLDER_KINDS:   # a real build (tests pass a script of their own)
         check_folders(work, out)
+        check_memory(game)
     env = job_env(request, game)
     if script is None and compiles_here(request, kind, game):   # a real build (tests pass a script of their own)
         env = with_build_sdk(env, game, emit)
@@ -356,6 +369,7 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
     LOGS.mkdir(parents=True, exist_ok=True)
     keep = LOGS / f'builder-app-{game}-{time.strftime("%Y%m%d-%H%M%S")}.log'
     real_build = script is None   # tests pass a script of their own: nothing of theirs goes into the Launcher's list
+    contributions = old_sources.contributions(out)   # where the app that is replaced keeps them
     script = script or chosen
     # steps_last: how many steps the same kind of build took on this Mac last time (the window says "N steps last time")
     if kind == 'full' and (request.get('plan') or {}).get('open_fonts'):
@@ -455,6 +469,8 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
         if real_build:   # the app goes into the Launcher's own list (installed.py known-apps.json)
             from tools.builder_jobs.installed import remember
             remember([str(out)])
+            old_sources.bring(contributions, old_sources.contributions(out))
+            old_sources.start()
         emit('progress', fraction=1.0, left=0, elapsed=round(end - start), measured=True)
         emit('done', ok=True, app=str(out), elapsed=round(end - start), note=mods_note(game, out, True, ''))
         return 0

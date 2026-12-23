@@ -9,11 +9,15 @@
    through the game's own code. The routine runs when a mode is requested (+0x11bd, 0xff = none; main+0xf3d524, under the
    game's lock); +0x11be is the mode in force.
 
-   A pick only writes the page's request. What the game draws at is compared with it at every present
-   (bw2_canvas_present): where they differ, in a docked mode and with nothing requested, the game is asked to apply its
-   mode again. So a pick made before the graphics exist, in handheld mode, or while the game applies another one is
-   applied as soon as it can be. The static {2560, 1440} (main+0x1f314f0), by which the dungeon map and the noise gauge
-   scale (main+0xa9ef1c, main+0xacf8c0), follows it.
+   A pick only writes the page's request. The next present (bw2_canvas_present) moves it to the size the branch loads and
+   asks the game to apply its mode again, once for each pick: as soon as the graphics exist, the game is docked and has no
+   request of its own. What the game draws at is not looked at, because it is not always the mode's: while a pre-rendered
+   movie plays, the game gives the task and the window the movie's 1920x1080 in every frame (main+0xde3f34..0xde3f70), and
+   asks for its mode itself when the movie ends (main+0xde3940), which brings the picked size back. Until 2026-12-22 the
+   size drawn was compared with the pick at every present: during a movie the two undid each other, and the game made its
+   render targets anew in almost every frame until the memory was gone (report 1030: 462 times in 10 s, 7.7 to 16.9 GB).
+   The static {2560, 1440} (main+0x1f314f0), by which the dungeon map and the noise gauge scale (main+0xa9ef1c,
+   main+0xacf8c0), follows the pick.
 
    Heaps. They are sized in the code for 2560x1440: the graphics system's GPU heap 460 MiB (main+0xf38f4c), inside
    RootHeap, 8856 MiB (main+0x8f9194), inside the process's 8920 MiB (nninitStartup, main+0x1220). What the GPU heap holds
@@ -31,7 +35,7 @@ enum {
     BW2_GFX = 0x1f31520,            /* -> the graphics object (1.9.0 main+0x1e43df0) */
     BW2_SYSTEM_TASK = 0x1f25f40,    /* -> the system task, +0x4c0 the docked size (main+0xd2cdb4) */
     BW2_STATIC = 0x1f314f0, BW2_STATIC_GUARD = 0x1f314f8,
-    BW2_GFX_FLOATS = 0x1210, BW2_MODE_REQ = 0x11bd, BW2_MODE_CUR = 0x11be, BW2_TV_SIZE = 0x4c0,
+    BW2_MODE_REQ = 0x11bd, BW2_MODE_CUR = 0x11be, BW2_TV_SIZE = 0x4c0,
     BW2_GPU_MIB = 460, BW2_SWAP_MIB = 192, BW2_ROOT_MIB = 8856, BW2_MEMORY_MIB = 8920,
 };
 static uint8_t *bw2_main;              /* main's image, set once the patch is in */
@@ -88,23 +92,25 @@ static uint64_t bw2_floats(uint64_t size) {   /* {screen width, render width}: t
 }
 static uint64_t bw2_main_u64(uint64_t off) { return atomic_load((_Atomic uint64_t *)(void *)(bw2_main + off)); }
 
+static int bw2_ask;   /* the page's size changed and the game has not been asked for it yet; the presenting thread's */
+
 /* At every present, on the presenting thread (runtime_frame_step_update). */
 static void bw2_canvas_present(void) {
     _Atomic uint64_t *floats = bw2_page_word(BW2_PAGE_FLOATS), *size = bw2_page_word(BW2_PAGE_SIZE);
     if (!floats) return;
     const uint64_t want = edition_canvas_now();
-    if (atomic_load(size) != want) { atomic_store(floats, bw2_floats(want)); atomic_store(size, want); }
+    if (atomic_load(size) != want) { atomic_store(floats, bw2_floats(want)); atomic_store(size, want); bw2_ask = 1; }
     if (atomic_load((_Atomic uint8_t *)(bw2_main + BW2_STATIC_GUARD)) & 1 && bw2_main_u64(BW2_STATIC) != want)
         atomic_store((_Atomic uint64_t *)(void *)(bw2_main + BW2_STATIC), want);
-    uint8_t *gfx = (uint8_t *)(uintptr_t)bw2_main_u64(BW2_GFX), *task = (uint8_t *)(uintptr_t)bw2_main_u64(BW2_SYSTEM_TASK);
-    if (!gfx || !task) return;
-    _Atomic uint8_t *request = (_Atomic uint8_t *)(gfx + BW2_MODE_REQ);
+    const uint8_t *task = (const uint8_t *)(uintptr_t)bw2_main_u64(BW2_SYSTEM_TASK);
+    uint8_t *gfx = (uint8_t *)(uintptr_t)bw2_main_u64(BW2_GFX), none = 0xff;
+    if (!bw2_ask || !gfx || !task) return;
     const uint8_t mode = atomic_load((_Atomic uint8_t *)(gfx + BW2_MODE_CUR));
-    uint64_t drawn[2]; memcpy(drawn, gfx + BW2_GFX_FLOATS, 8); memcpy(drawn + 1, task + BW2_TV_SIZE, 8);
-    if ((mode != 0 && mode != 2) || atomic_load(request) != 0xff || (drawn[0] == bw2_floats(want) && drawn[1] == want)) return;
-    atomic_store(request, mode);
+    if ((mode != 0 && mode != 2) || !atomic_compare_exchange_strong((_Atomic uint8_t *)(gfx + BW2_MODE_REQ), &none, mode)) return;
+    bw2_ask = 0;
+    uint32_t drawn[2]; memcpy(drawn, task + BW2_TV_SIZE, 8);
     fprintf(stderr, "[totk] " EDITION_NAME " canvas %ux%u -> %ux%u (the game applies its display mode again)\n",
-            (unsigned)drawn[1], (unsigned)(drawn[1] >> 32), (unsigned)want, (unsigned)(want >> 32));
+            drawn[0], drawn[1], (unsigned)want, (unsigned)(want >> 32));
 }
 
 /* movz with a 16-bit immediate in 64 KiB (hw 1), and a 64-bit size's two words: movz x, #<low>, lsl #16; movk x, #<high>, lsl #32 */

@@ -4,7 +4,7 @@ update needs none), the build runs games/ori/build.py, which copies games/ori in
 into the folder it is in) and runs scripts/build_ori.py there with the launcher's arguments, a --shared-fonts folder (MNG
 Launcher's open-source fonts among them) is taken in place of --firmware, the new app takes the old one's place only when
 complete, the app (signed with its bundle ID as the designated requirement, recording its work folder) is found by
-org.macnativegames.ori, update_runtime.py answers a full build for it, and its pages are Storage and Saves (its data is in
+org.macnativegames.ori and updated from that folder, and its pages are Storage and Saves (its data is in
 Ori/)."""
 import contextlib
 import importlib.util
@@ -20,9 +20,10 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 
 from tools.builder import games, saves, storage  # noqa: E402
+from launcher_port_cases import NoWorkFolder  # noqa: E402
 from tools.builder_jobs import build_job, classify, installed, repo, tabs  # noqa: E402
 
 BASE, UPDATE = '010061D00DB74000', '010061D00DB74800'
@@ -104,6 +105,7 @@ class Wiring(unittest.TestCase):
         self.assertEqual(script.update_record((None, None, None)), {})
         self.assertEqual(script.update_record((Path('/r'), Path('/w/ori'), Path('/py'))),
                          {'MNGSourceRepo': '/r', 'MNGWorkFolder': str(Path('/w/ori').resolve()), 'MNGBuildPython': '/py'})
+        self.assertRegex(script.update_record((ROOT, Path('/w/ori'), None)).get('MNGSourceCommit', ''), r'^[0-9a-f]{7}$')
         self.assertEqual(games.ORI.data_folder, 'Ori')
         self.assertIn("DATA = Path.home() / 'Library/Application Support/MacNativeGames/Ori'", source)
         for name in ('TOTK_PROFILE_DIR={data}/profile', 'TOTK_SHADER_CACHE={data}/shader-cache'):
@@ -236,7 +238,8 @@ class Adapter(unittest.TestCase):
             '    sys.exit(1)\n'
             'print("[12:00:01] 4/4 app: assembling", app, flush=True)\n'
             '(app / "Contents/Resources").mkdir(parents=True); (app / "Contents/Resources/new").write_text("new")\n'
-            'import plistlib; (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.test", "CFBundlePackageType": "APPL"}))\n'
+            'import plistlib; (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.test", "CFBundlePackageType": "APPL", "CFBundleExecutable": "G"}))\n'
+            '(app / "Contents/MacOS").mkdir(); g = app / "Contents/MacOS/G"; g.write_text("#!/bin/sh\\n"); g.chmod(0o755)\n'
             'import subprocess; subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)\n')
         work = self.tmp / 'work'
         real_copy = self.build.copy_tree
@@ -264,21 +267,8 @@ class Adapter(unittest.TestCase):
         register.assert_called_once_with(out.resolve())
 
 
-class Update(unittest.TestCase):
-    def test_update_runtime_answers_a_full_build(self):
-        import update_runtime
-        with tempfile.TemporaryDirectory() as tmp:
-            app = Path(tmp) / 'Ori and the Blind Forest.app'
-            (app / 'Contents').mkdir(parents=True)
-            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
-                'CFBundleIdentifier': 'org.macnativegames.ori', 'CFBundleShortVersionString': '1.0.1',
-                'MNGWorkFolder': str(Path(tmp) / 'work')}))
-            answer = update_runtime.plan(app)
-            self.assertEqual((answer['kind'], answer['game'], answer['version']), ('full', 'ori', 'v101'))
-            self.assertEqual(answer['work'], str(Path(tmp) / 'work'))
-            with self.assertRaises(update_runtime.BuildError) as refused:
-                update_runtime.main([str(app)])
-            self.assertIn('no update without its game files', str(refused.exception))
+class Update(NoWorkFolder, unittest.TestCase):   # with one: tests/test_ori_update.py
+    GAME, DISPLAY, VERSION = 'ori', '1.0.1', 'v101'
 
 
 if __name__ == '__main__':

@@ -33,6 +33,8 @@ KEYMAP = {'oot': 'games/oot/runtime/keyboard_map.h', 'fefw': 'games/fefw/runtime
           'eow': 'games/eow/runtime/keyboard_map.h',
           'lm3': 'games/lm3/runtime/keyboard_map.h',   # PR #2353: the settings panel's key bindings
           'mk8dx': 'games/mk8dx/runtime/keyboard_map.h',   # Odyssey's table, its own copy (2026-12-09)
+          'ark': 'games/ark/runtime/keyboard_map.h',
+          'jamboree': 'games/jamboree/runtime/keyboard_map.h',   # shared/runtime's
           'xc3': 'games/xc3/runtime/keyboard_map.h'}   # each game's own copy; the others build with games/totk's
 KEYMAP_DEFAULT = 'games/totk/runtime/keyboard_map.h'
 KEYMAP_INPUT = re.compile(r'\{(\d+), "([a-z0-9_]+)", "')

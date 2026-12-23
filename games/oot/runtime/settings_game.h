@@ -29,6 +29,7 @@
 #include "input_prompts.h"
 #include "feedback_settings.h"   /* feedback_word: ssao.txt */
 #include "users.h"           /* the local users (runtime/account.c): the User page */
+#include "phone_settings_rows.h"   /* the phone controller on the input page */
 
 void dm_gfx_set_flag(const char *name, int value);
 void dm_gfx_ssao_start(int pct); int dm_gfx_ssao_locked(void); int dm_gfx_ssao_live(void); void dm_gfx_ssao_set(int pct);   /* totk_ssao.h */
@@ -818,6 +819,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
 #endif
   }
  NSUInteger display=rows.count;
+ settings_phone_rows(rows);   /* first on the input page: phone_settings_rows.h */
  /* Input */
  TOTKSettingRow *pad=settings_row(settings_text("手柄类型","Controller type"),@[settings_pad_auto_text(),@"Xbox",@"PlayStation",@"Switch"],
   @[@(GAMEPAD_TYPE_AUTO),@(GAMEPAD_TYPE_XBOX),@(GAMEPAD_TYPE_PLAYSTATION),@(GAMEPAD_TYPE_SWITCH)],
@@ -849,7 +851,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  [rows addObject:settings_sensitivity_row()];
  [rows addObject:settings_feedback_row(0)];
  [rows addObject:settings_gain_row()];
- NSString *grips=settings_text("DualSense 触觉反馈（USB 线）","DualSense haptics (cable)");
+ NSString *grips=settings_text("DualSense 触觉反馈","DualSense haptics");
  if(!runtime_haptics_available())[rows addObject:settings_fixed(grips,settings_text("这个版本没有","Not in this version"))];
  else if(runtime_haptics_locked())[rows addObject:settings_fixed(grips,settings_on_off(runtime_haptics_choice()))];
  else [rows addObject:settings_row(grips,nil,nil,^int{return runtime_haptics_choice();},^(int v){runtime_haptics_choose(v);})];

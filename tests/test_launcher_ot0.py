@@ -3,7 +3,7 @@
 passed (its runtime reads none), the build runs games/ot0/build.py, which runs scripts/build_ot0.py with the launcher's
 arguments into a folder beside the app and puts the new app in place only when it is complete, the app (signed by its
 Makefile with its bundle ID as the designated requirement, recording its work folder) is found by org.macnativegames.ot0,
-update_runtime.py answers a full build for it, and its pages are Storage and Saves (its data is in OT0/)."""
+it is updated from that folder, and its pages are Storage and Saves (its data is in OT0/)."""
 import contextlib
 import importlib.util
 import io
@@ -17,9 +17,10 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 
 from tools.builder import games, saves, storage  # noqa: E402
+from launcher_port_cases import NoWorkFolder  # noqa: E402
 from tools.builder_jobs import build_job, classify, installed, repo, tabs  # noqa: E402
 
 BASE, UPDATE = '01005270232F2000', '01005270232F2800'
@@ -92,7 +93,8 @@ class Wiring(unittest.TestCase):
         make = (ROOT / 'games/ot0/Makefile').read_text()
         self.assertIn(f"<key>CFBundleIdentifier</key><string>{build.BUNDLE_ID}</string>", make)
         self.assertIn(f"""codesign --force --sign - -r='designated => identifier "{build.BUNDLE_ID}"' "$(APP)\"""", make)
-        for key, var in (('MNGSourceRepo', 'MNG_REPO'), ('MNGWorkFolder', 'MNG_WORK'), ('MNGBuildPython', 'MNG_PYTHON')):
+        for key, var in (('MNGSourceRepo', 'MNG_REPO'), ('MNGWorkFolder', 'MNG_WORK'), ('MNGBuildPython', 'MNG_PYTHON'),
+                         ('MNGSourceCommit', 'MNG_COMMIT')):
             self.assertIn(f'plutil -insert {key} -string "$({var})"', make)
         self.assertEqual(games.OT0.data_folder, 'OT0')
         self.assertEqual(games.PAGES['ot0'], ('storage', 'saves'))
@@ -164,7 +166,8 @@ class Adapter(unittest.TestCase):
             '    sys.exit(1)\n'
             'print("[12:00:01] 5/5 app: assembling", app, flush=True)\n'
             '(app / "Contents/Resources").mkdir(parents=True); (app / "Contents/Resources/new").write_text("new")\n'
-            'import plistlib; (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.test", "CFBundlePackageType": "APPL"}))\n'
+            'import plistlib; (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.test", "CFBundlePackageType": "APPL", "CFBundleExecutable": "G"}))\n'
+            '(app / "Contents/MacOS").mkdir(); g = app / "Contents/MacOS/G"; g.write_text("#!/bin/sh\\n"); g.chmod(0o755)\n'
             'import subprocess; subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)\n')
         work = self.tmp / 'work'
         folder = os.stat(out).st_ino
@@ -200,21 +203,8 @@ class Adapter(unittest.TestCase):
         self.assertIn("make = ['make', f'WORK={make_path(work, \"ot0\")}'", source)
 
 
-class Update(unittest.TestCase):
-    def test_update_runtime_answers_a_full_build(self):
-        import update_runtime
-        with tempfile.TemporaryDirectory() as tmp:
-            app = Path(tmp) / 'Octopath Traveler 0.app'
-            (app / 'Contents').mkdir(parents=True)
-            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
-                'CFBundleIdentifier': 'org.macnativegames.ot0', 'CFBundleShortVersionString': '1.0.5',
-                'MNGWorkFolder': str(Path(tmp) / 'work')}))
-            answer = update_runtime.plan(app)
-            self.assertEqual((answer['kind'], answer['game'], answer['version']), ('full', 'ot0', 'v327680'))
-            self.assertEqual(answer['work'], str(Path(tmp) / 'work'))
-            with self.assertRaises(update_runtime.BuildError) as refused:
-                update_runtime.main([str(app)])
-            self.assertIn('no update without its game files', str(refused.exception))
+class Update(NoWorkFolder, unittest.TestCase):   # with one: tests/test_ot0_update.py
+    GAME, DISPLAY, VERSION = 'ot0', '1.0.5', 'v327680'
 
 
 if __name__ == '__main__':

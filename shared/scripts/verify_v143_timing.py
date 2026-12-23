@@ -49,7 +49,8 @@ def main():
  allowed={0x2db204,0x2db208,0x2db22c,0x2db360,0x2db36c,0x2db340,0x2db34c,0x3e5658,0x2daa54,0x2daa58,0x2daa6c,0x2daa70,0x2daa74,0x2daa78,
           0x246eac,0x345904,0x24944c,0x28bc98,0x628c74,0xb43460,0x1ff04f4,0x253fbb0,0x562a64,
           0x585e48,0x585e50,0x585e54,0x585e60,
-          0x0a7ac4,0x0a7ac8,0x0a7acc,0x0a7ad0,0x95dd24,0x95dd28,0x6155e4,0x615660}|{stub+4*i for i in range(4)}|{stub+48+4*i for i in range(32)}|{stub+176+4*i for i in range(19)}|{stub+256+4*i for i in range(5)}|{stub+928+4*i for i in range(20)}
+          0x0a7ac4,0x0a7ac8,0x0a7acc,0x0a7ad0,0x95dd24,0x95dd28,0x6155e4,0x615660,0x14ca98,0x299f2c0}|{stub+4*i for i in range(4)}|{stub+48+4*i for i in range(32)}|{stub+176+4*i for i in range(19)}|{stub+256+4*i for i in range(5)}|{stub+304+4*i for i in range(4)}|{stub+928+4*i for i in range(20)}
+ # 0x14ca98, 0x299f2c0 and stub+304: at least one physics step a frame (physics_steps.h)
  # 0x585e48..0x585e60: patch_render_res, the scene size read from the data page (on by default since e8edbcd)
  assert set(changes)==allowed,[hex(o) for o in sorted(set(changes)^allowed)]
  assert stub+928+20*4<=layout['RO_OFF'],'fade veneers overlap read-only data'

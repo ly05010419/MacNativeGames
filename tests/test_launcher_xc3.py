@@ -2,11 +2,10 @@
 update, the Expansion Pass add-ons), a card image, another update or add-ons without 2.2.1 are refused before the build
 with the reason (games/xc3/build.py refuses the same), the build runs games/xc3/build.py with the launcher's arguments, the
 app (signed with its bundle ID as the designated requirement, recording its work folder) is found by
-org.macnativegames.xc3, update_runtime.py answers a full build for it, a build installs only what the offline store
+org.macnativegames.xc3 and updated from its work folder, a build installs only what the offline store
 carries (Unicorn, for equiv.py only, is in requirements-dev.txt), and its Controls page starts from its runtime's own
 GAME_XC3 key table."""
 import json
-import plistlib
 from pathlib import Path
 import re
 import shutil
@@ -22,6 +21,7 @@ from tools.builder import games, keyboard_layout as kb, saves, storage  # noqa: 
 from tools.builder.gui_controls_table import NAMES, ORDER  # noqa: E402
 from tools.builder_jobs import build_job, classify, installed, repo, tab_controls  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from launcher_port_cases import NoWorkFolder  # noqa: E402
 from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 GAME = json.loads((ROOT / 'games/xc3/game.json').read_text())
@@ -135,19 +135,8 @@ class Wiring(unittest.TestCase):
         self.assertIn('#define GAME_XC3 1', (ROOT / 'games/xc3/runtime/game_version.h').read_text())
 
 
-class Update(unittest.TestCase):
-    def test_update_runtime_answers_a_full_build(self):
-        import update_runtime
-        with tempfile.TemporaryDirectory() as tmp:
-            app = Path(tmp) / 'Xenoblade Chronicles 3.app'
-            (app / 'Contents').mkdir(parents=True)
-            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
-                'CFBundleIdentifier': 'org.macnativegames.xc3', 'CFBundleShortVersionString': '2.2.1',
-                'MNGWorkFolder': str(Path(tmp) / 'work')}))
-            answer = update_runtime.plan(app)
-            self.assertEqual((answer['kind'], answer['game'], answer['version']), ('full', 'xc3', 'v720896'))
-            with self.assertRaises(update_runtime.BuildError):
-                update_runtime.main([str(app)])
+class Update(NoWorkFolder, unittest.TestCase):   # with one: tests/test_xc3_update.py
+    GAME, DISPLAY, VERSION = 'xc3', '2.2.1', 'v720896'
 
 
 if __name__ == '__main__':

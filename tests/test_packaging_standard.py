@@ -4,7 +4,9 @@ Each game's packaging is its own copy of the code, so an optimization made for o
 A new games/<name>/build.py fails here until it is added to PATHS. A standard a path does not meet must be listed in its gaps
 with the reason; a gap that has been closed must be removed, so the table stays true.
 """
+import contextlib
 import functools
+import io
 import re
 import shutil
 import sys
@@ -13,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from answering_app import answering  # noqa: E402
 from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,10 +36,10 @@ def staged_keeps_the_folder():
         (out / 'Contents').mkdir(parents=True)
         (out / 'Contents/old').write_text('old')
         folder = out.stat().st_ino
-        with bundle.staged(out) as stage:
-            (stage / 'Contents').mkdir(parents=True)
+        with contextlib.redirect_stdout(io.StringIO()), bundle.staged(out) as stage:
+            answering(stage)
             (stage / 'Contents/new').write_text('new')
-        return out.stat().st_ino == folder and sorted(p.name for p in (out / 'Contents').iterdir()) == ['new']
+        return out.stat().st_ino == folder and sorted(p.name for p in (out / 'Contents').iterdir()) == ['Info.plist', 'MacOS', 'new']
 
 
 def seed_identity_ignores_runtime(text):
@@ -51,8 +54,11 @@ STANDARDS = {
     'shader data in its own signed bundle': lambda t: 'ShaderData-' in t or 'shader_data.place(' in t,
     # build_app.data_bundle: the RomFS image signed once in a bundle of its own (Contents/Helpers/GameData-<version>.bundle),
     # kept while the image is the same, and the app checked without --deep, so a packaging does not hash the image again;
-    # tools/port_app/game_data.py makes and places it for the ports (tests/test_port_game_data.py; 2026-12-10)
-    'game data in its own signed bundle': lambda t: 'GameData-' in t or 'game_data.place(' in t or 'game_data.carry(' in t,
+    # tools/port_app/game_data.py makes and places it for the ports (tests/test_port_game_data.py; 2026-12-10). Each pack of
+    # add-on content is an image of the game as well, in a bundle of its own (tests/test_addon_bundles.py, every version with
+    # packs): Breath of the Wild NS2's 11 GB lay loose, 132-142 s of each express update (2026-12-23)
+    'game data in its own signed bundle': lambda t: ('GameData-' in t or 'build_app.place_data_bundle(' in t
+                                                     or 'game_data.place(' in t or 'game_data.carry(' in t),
     # tools/port_app/pipelines.mac_archive: the ports' packaging runs the runtime's pipeline-archive mode as build_app.py
     # mac_pipelines does (tests/test_port_pipelines.py; 2026-12-09)
     'pipeline archive built while packaging': lambda t: 'pipeline-archive' in t or 'mac_pipelines' in t or 'pipelines.mac_archive(' in t,
@@ -68,17 +74,23 @@ STANDARDS = {
     # ODYSSEY_WARM_BEFORE_PLAY, nvn_mtl.m (its opening movie starts from the title, with no later loading screen to wait at)
     'title after the warm-up': lambda t: ('TOTK_WARM_BEFORE_TITLE' in t or 'setenv("DM_PSO_PREPARE", "1", 1)' in t
                                           or 'ODYSSEY_WARM_BEFORE_PLAY' in t) and '标题不等预热读完' not in t,
-    # tools/port_app/bundle.staged assembles the app without running anything in it, unless the port asks the new app's
-    # launcher for --check (bundle.check_launcher)
-    'no program runs inside a new app': lambda t: re.search(r"run_outside_bundle|work/'build/(?:oot|fefw)-native'|mac_pipelines\(build/'tools/dmhost'", t) is not None
-                                                  or ('bundle.staged(' in t and 'check_launcher' not in t),
+    # tools/port_app/bundle.staged assembles the app without running anything in it (Ori's and Octopath Traveler 0's is made in
+    # the work folder and put in place by bundle.install_app); its launcher is asked once the app is in its place
+    # (tests/test_port_app.py InstalledApp)
+    'no program runs inside a new app': lambda t: re.search(r"run_outside_bundle|work/'build/(?:oot|fefw|cp77)-native'|mac_pipelines\(build/'tools/dmhost'", t) is not None
+                                                  or 'bundle.staged(' in t or 'bundle.install_app(' in t,
+    # the app started once in its place, only to check it, at the end of every packaging (tools/first_start.py): macOS reads
+    # all of an app the first time a program of it starts in a new folder (121 s for Mario Kart 8 Deluxe's 13 GB, 231 s for
+    # Ocarina of Time's 35 GB), and the player who opened it saw nothing until then (2026-12-23). build_app.check_installed
+    # does it for the Zelda games, bundle.install_app for the ports (tests/test_first_start.py: whoever installs an app)
+    'macOS reads a new app while it is packaged': lambda t: re.search(r'\bcheck_installed\(|bundle\.(?:staged|install_app)\(', t) is not None,
     'seed and library digests are reused': lambda t: ('seed_digests' in t or 'record_verified' in t or 'class Digests:' in t
                                                       or 'shader_data.check_seed(' in t),   # tools/port_app/shader_data.py
     # tools/port_app/bundle.staged keeps it as well since 2026-12-09 (its install_app also keeps the files the new app has
     # unchanged): the ports packed through it meet this standard by trying it
     'repackaging keeps the .app folder': lambda t: ('install_app(' in t and re.search(r'(partial|temporary)\.rename\(out\)', t) is None)
                                                    or ('bundle.staged(' in t and staged_keeps_the_folder()),
-    'a runtime change can update quickly': lambda t: 'place_runtime' in t or 'update_ocarina' in t or 'update_fefw' in t or 'def update(app, work):' in t,
+    'a runtime change can update quickly': lambda t: 'place_runtime' in t or 'update_ocarina' in t or 'update_fefw' in t or 'update_cp77' in t or 'def update(app, work):' in t,
     'a runtime change keeps the translations': seed_identity_ignores_runtime,
     # the runtime's warm-up, its contribution filter and the launcher's prune read pso_title.tsv / pso_manifest.tsv beside the
     # shader map (build/): Ocarina of Time's were only in the seed, so every pipeline it drew was contributed (2026-11-10)
@@ -90,6 +102,13 @@ STANDARDS = {
         or 'pipelines.mac_archive(' in t),   # its lists are those in the app's build folder it is given (tools/port_app)
 }
 
+STANDARDS |= {
+    # MNGSourceCommit in Info.plist: a crash report and the HUD name the code the app was built from, and MNG Launcher
+    # shows the update button blue only while the app is of an older one (user 2026-12-08). Ten ports wrote none, the others
+    # none when the Launcher built them (2026-12-22); tests/test_port_app.py checks what the two functions write
+    'the app names its commit': lambda t: re.search(r'\brecord_update_source\(|bundle\.update_record\(|\bMNG_COMMIT=', t) is not None,
+}
+
 GFX = 'games/{}/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m'
 
 # name -> (the sources of that packaging path, {standard not met: why})
@@ -99,6 +118,7 @@ PATHS = {
         ['build_app.py', 'update_runtime.py', 'games/totk/scripts/prepare_ns2_seed.py', GFX.format('totk')], {}),
     'oot': (['games/oot/build.py', 'update_runtime.py', 'games/oot/scripts/prepare_ns2_seed.py', GFX.format('oot')], {}),
     'fefw': (['games/fefw/build.py', 'update_runtime.py', 'games/fefw/scripts/prepare_ns2_seed.py', GFX.format('fefw')], {}),
+    'cp77': (['games/cp77/build.py', 'update_runtime.py', 'games/cp77/scripts/prepare_ns2_seed.py', GFX.format('cp77')], {}),
     # TMNT (PR #2125) also builds its pipeline archive anew on every update, where Tears of the Kingdom's keeps the files whose
     # descriptions did not change (TOTK_PAR_RECHECK, "极速更新"); no check here tells that apart by the sources' words (its own
     # copy of nvn_mtl.m has them), so it is noted, not tested (after PR #2125)
@@ -126,7 +146,6 @@ PATHS = {
         'shader data in its own signed bundle': 'the shader libraries and seed go into the app beside the game (package_app.py)',
         'pipeline archive built while packaging': 'packaging builds .metallib libraries only (build_shader_libs.py)',
         'title after the warm-up': 'its one list (every pipeline collected) is waited for at most DM_WARM_TITLE_WAIT_MS, 1,500 ms (nvn_mtl.m)',
-        'no program runs inside a new app': "bundle.check_launcher runs the new app's launcher with --check (package_app.py)",
         'seed and library digests are reused': 'package_app.verify hashes every input again at each packaging; nothing is recorded',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list; the runtime reads the seed\'s shader-seed/pso_manifest.tsv',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
@@ -140,7 +159,6 @@ PATHS = {
         'pipeline archive built while packaging': 'packaging builds .metallib libraries only (build_shader_libs.py)',
         'title after the warm-up': 'packaging writes no pso_title.tsv, so the first frame waits for no warm-up list (nvn_mtl.m)',
         'seed and library digests are reused': 'the seed is prepared again at each build; a library is kept by compiler identity, not by a recorded digest',
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again, which reuses the work folder but packs the app anew',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list beside the shader map',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
@@ -168,9 +186,7 @@ PATHS = {
         'shader data in its own signed bundle': 'no startup shaders: each is translated the first time the game draws it, then cached (build_mvdk.py)',
         'startup shaders compiled into the app': 'no startup seed to compile: each shader is translated the first time the game draws it',
         'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
-        'no program runs inside a new app': "build_mvdk.py runs the installed app's launcher with --check",
         'seed and library digests are reused': 'no startup seed or shader libraries are made',
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
@@ -180,9 +196,7 @@ PATHS = {
                 GFX.format('wonder')], {
         'shader data in its own signed bundle': 'no startup shaders: each is translated the first time the game draws it, then cached (build_wonder.py)',
         'startup shaders compiled into the app': 'no startup seed to compile: each shader is translated the first time the game draws it',
-        'no program runs inside a new app': "build_wonder.py runs the installed app's launcher with --check",
         'seed and library digests are reused': 'no startup seed or shader libraries are made',
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
@@ -193,8 +207,6 @@ PATHS = {
         'shader data in its own signed bundle': 'the shader seed and libraries go to Resources/totk/build beside the game (build_ssbu.py step_app); only the game data is a signed bundle',
         'pipeline archive built while packaging': 'packaging compiles .metallib libraries only (make shader-libs, build_shader_libs.py)',
         'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
-        'no program runs inside a new app': "build_ssbu.py runs the installed app's launcher with --check",
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
     'ot0': (['games/ot0/build.py', 'games/ot0/scripts/build_ot0.py', 'games/ot0/Makefile', 'games/ot0/app/launcher.m',
@@ -203,10 +215,7 @@ PATHS = {
         'startup shaders compiled into the app': 'no startup seed to compile: each shader is translated the first time the game draws it',
         'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
         'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
-        'no program runs inside a new app': 'met in fact (make app copies, writes Info.plist and signs; nothing is run in the app), '
-                                            'but not in the words this check reads (run_outside_bundle, bundle.staged)',
         'seed and library digests are reused': 'no startup seed or shader libraries are made',
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
@@ -214,10 +223,7 @@ PATHS = {
         'shader data in its own signed bundle': "the seed made from the player's own shader cache and its libraries go to Resources/game/build (build_ori.py make_app)",
         'pipeline archive built while packaging': 'packaging precompiles .metallib libraries only, when the Metal toolchain is there (make_shader_libs)',
         'title after the warm-up': 'the first frame waits for the first 1,000 warm-list rows only (build_ori.py TITLE_ROWS, pso_title.tsv)',
-        'no program runs inside a new app': 'met in fact (make_app copies, writes Info.plist and signs; nothing is run in the app), '
-                                            'but not in the words this check reads (run_outside_bundle, bundle.staged)',
         'seed and library digests are reused': 'make_seed hashes every seed file again at each packaging; nothing is recorded',
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'pso_manifest.tsv stays in build/shader-seed (make_seed); only pso_title.tsv is in build/',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
@@ -232,7 +238,6 @@ PATHS = {
         'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
         'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
         'seed and library digests are reused': 'no startup seed or shader libraries are made',
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
@@ -242,7 +247,6 @@ PATHS = {
         'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
         'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
         'seed and library digests are reused': 'no startup seed or shader libraries are made',
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
@@ -253,7 +257,6 @@ PATHS = {
         'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
         'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
         'seed and library digests are reused': 'no startup seed or shader libraries are made',
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
@@ -264,7 +267,6 @@ PATHS = {
         'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
         'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
         'seed and library digests are reused': 'no startup seed or shader libraries are made',
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
@@ -274,7 +276,6 @@ PATHS = {
         'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
         'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
         'seed and library digests are reused': 'no startup seed or shader libraries are made',
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
@@ -284,7 +285,6 @@ PATHS = {
         'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
         'title after the warm-up': 'its nvn_mtl.m has no wait for the warm-up before the title (no TOTK_WARM_BEFORE_TITLE)',
         'seed and library digests are reused': 'no startup seed or shader libraries are made',
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),
@@ -293,14 +293,29 @@ PATHS = {
         'shader data in its own signed bundle': 'no shader seed: the Mac app carries none; each shader is translated when first drawn, into P5R/shader-cache (build.py step 5)',
         'startup shaders compiled into the app': 'no startup seed to compile: each shader is translated the first time the game draws it',
         'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
-        'no program runs inside a new app': "package_app.py runs the new app's launcher with --check (bundle.check_launcher)",
         'seed and library digests are reused': 'no startup seed or shader libraries are made',
-        'a runtime change can update quickly': 'no update path: a runtime change runs build.py again with the game files, which reuses the work folder',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
+        "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
+    }),
+    'ark': (['games/ark/build.py', 'games/ark/scripts/package_app.py', 'games/ark/Makefile', 'games/ark/app/launcher.m',
+             GFX.format('ark')], {
+        'game data in its own signed bundle': 'met in fact (package_app.py seals game data in Contents/Helpers/ARKData-2.0.15.bundle), not in the words this check reads (GameData-, game_data.place, game_data.carry)',
+        'startup shaders compiled into the app': 'clean checkouts only carry shader_list.tsv (no prebuilt shader-seed/shader-libs in git yet); package_app.py copies prepared build/shader-libs when present rather than compiling shaders during build.py',
+        'seed and library digests are reused': 'package_app.py fingerprints inputs (_tree_stamp) and reuses sealed Helper bundles (ARKData / ShaderData) rather than seed_digests',
+        "pipeline archive built from the App's lists": 'clean checkouts carry no build/shader-libs, and package_app.py copies prepared caches when present instead of running check_archive_lists',
+    }),
+    # Super Mario Party Jamboree (PR #2604; in the Launcher since 2026-12-21): its gaps were checked in the sources that day.
+    # Nobody here has the game, so a library or pipeline step could not be run once; they are to be made when it can
+    'jamboree': (['games/jamboree/build.py', 'games/jamboree/scripts/build_jamboree.py', 'games/jamboree/scripts/package_app.py',
+                  'games/jamboree/scripts/prepare_shaders.py', 'games/jamboree/app/launcher.c', GFX.format('jamboree')], {
+        'startup shaders compiled into the app': 'the seed goes into the ShaderData bundle as Metal source, without libraries (package_app.py shader_bundle(seed, []))',
+        'pipeline archive built while packaging': 'no archive: the pipelines of its list are made at the first start, before the title',
+        'warm-up lists beside the shader map': "the runtime reads the seed's own list (prepare_shaders.py)",
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),}
 
 BUILD_SCRIPTS = {'games/tmnt/build.py': 'tmnt', 'games/oot/build.py': 'oot', 'games/fefw/build.py': 'fefw',
+                 'games/cp77/build.py': 'cp77',
                  'games/dread/build.py': 'dread',
                  'games/acnh/build.py': 'acnh', 'games/eow/build.py': 'eow',
                  'games/odyssey/build.py': 'odyssey', 'games/xc3/build.py': 'xc3', 'games/kirby/build.py': 'kirby',
@@ -308,7 +323,8 @@ BUILD_SCRIPTS = {'games/tmnt/build.py': 'tmnt', 'games/oot/build.py': 'oot', 'ga
                  'games/ot0/build.py': 'ot0', 'games/ori/build.py': 'ori', 'games/pokesv/build.py': 'pokesv',
                  'games/pla/build.py': 'pla', 'games/unicorn/build.py': 'unicorn', 'games/by3/build.py': 'by3',
                  'games/alc/build.py': 'alc', 'games/lm3/build.py': 'lm3', 'games/p5r/build.py': 'p5r',
-                 'games/mk8dx/build.py': 'mk8dx'}
+                 'games/mk8dx/build.py': 'mk8dx',
+                 'games/ark/build.py': 'ark', 'games/jamboree/build.py': 'jamboree'}
 
 
 class PackagingStandard(unittest.TestCase):

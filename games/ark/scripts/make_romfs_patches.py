@@ -1,0 +1,1 @@
+../../../shared/scripts/make_romfs_patches.py

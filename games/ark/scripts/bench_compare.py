@@ -1,0 +1,1 @@
+../../../shared/scripts/bench_compare.py

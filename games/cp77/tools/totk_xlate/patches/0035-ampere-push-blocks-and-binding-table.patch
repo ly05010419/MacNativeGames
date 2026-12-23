@@ -1,0 +1,106 @@
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs
+@@ -251,8 +251,21 @@
+         // 205 compute shaders of Donkey Kong Bananza read their c[0] that way). They are mapped to the places the build's reflection and the host know: the push
+         // constants to c[24] (where the graphics stages read theirs), uniform slot r to c[0] + 0x210 + 0x10 r and storage slot s to c[0] + 0x310 + 0x10 s (NVN's
+         // compute tables), texture slot t to c[2] + 0x20 + 8 t and image slot i to c[2] + 0x120 + 8 i (NVN's handle tables). Other offsets stay.
++        // A bank past the push constants' (24) is another push block of the stage group, c[24 + b] (APushBlock): mapped to block b in c[24]. Left as it was, the binding table
++        // ended there, and it failed later as an IndexOutOfRangeException (PRAGMATA: 18,198 shaders before the map; Cyberpunk 2077 pushes one 8-byte address into block 7 of
++        // both stage groups at boot, which its pixel and vertex shaders read as c[31][0])
+         private static (int Bank, int Offset) AMapC0(EmitterContext context, int bank, int offset)
+         {
++            if (bank > 24)
++            {
++                if (offset < 0 || offset >= 0x100)
++                {
++                    throw AFail(context, $"stage buffer bank c[{bank}] read at 0x{offset:x}, past its push block");
++                }
++
++                return (24, (bank - 24) * 0x100 + offset);
++            }
++
+             int[] layout = bank == 0 ? context.TranslatorContext.GpuAccessor.QueryAmpereComputeC0Layout() : null;
+ 
+             if (layout == null || layout.Length < 5)
+@@ -260,19 +273,35 @@
+                 return (bank, offset);
+             }
+ 
+-            int ubos = layout[0], ssbos = layout[1], textures = layout[2], size = layout[3], push = (layout[4] + 0xf) & ~0xf;
+-            int ub = 0x10 + push;
+-            int sb = ub + 0x10 * ubos;
+-            int hb = sb + 0x10 * ssbos;
+-            int ib = hb + 8 * textures;
+-
+-            if (offset >= 0x10 && offset < ub)
++            int ubos = layout[0], ssbos = layout[1], textures = layout[2], size = layout[3];
++            // All push blocks precede the uniform entries, in block order and aligned to 16 bytes.
++            // PRAGMATA uses block 1 for buffer entries and Cyberpunk 2077 uses block 7 for an address.
++            int ub = 0x10;
++            for (int block = 0; block < 8; block++)
+             {
+-                return (24, offset - 0x10);
++                int field = block == 0 ? 4 : 6 + block;
++                int bytes = field < layout.Length ? (layout[field] + 0xf) & ~0xf : 0;
++                if (offset >= ub && offset < ub + bytes)
++                {
++                    return (24, block * 0x100 + (offset - ub));
++                }
++
++                ub += bytes;
+             }
++            int sb = ub + 0x10 * ubos;
++            int hb = sb + 0x10 * ssbos;
++            int sepTextures = hb + 8 * textures;
++            int sepSamplers = sepTextures + 8 * (layout.Length > 5 ? layout[5] : 0);
++            int ib = sepSamplers + 8 * (layout.Length > 6 ? layout[6] : 0);
+ 
+             if (offset >= ub && offset < sb)
+             {
++                // the host's table holds 16 uniform slots (dmsh_abi.h DMSH_C0_CS_UBO_SLOTS); past them lies the storage buffer table
++                if (offset - ub >= 0x100)
++                {
++                    throw AFail(context, $"compute uniform slot {(offset - ub) >> 4}, past the host's 16");
++                }
++
+                 return (0, 0x210 + (offset - ub));
+             }
+ 
+@@ -281,11 +310,21 @@
+                 return (0, 0x310 + (offset - sb));
+             }
+ 
+-            if (offset >= hb && offset < ib)
++            if (offset >= hb && offset < sepTextures)
+             {
+                 return (2, 0x20 + (offset - hb));
+             }
+ 
++            if (offset >= sepTextures && offset < sepSamplers)
++            {
++                return (2, 0x168 + (offset - sepTextures));
++            }
++
++            if (offset >= sepSamplers && offset < ib)
++            {
++                return (2, 0x568 + (offset - sepSamplers));
++            }
++
+             if (offset >= ib && offset < size)
+             {
+                 return (2, 0x120 + (offset - ib));
+--- a/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+@@ -66,8 +66,10 @@
+             _stage = stage;
+             _stagePrefix = GetShaderStagePrefix(stage);
+ 
+-            // Constant buffer banks 0-17 (Maxwell's), and 24: NVN2's push constants (c[24])
+-            _cbSlotToBindingMap = new SetBindingPair[25];
++            // Constant buffer banks 0-17 (Maxwell's), 24: NVN2's push constants (c[24], with the stage group's push blocks mapped into it), 25: the uniform slots' sizes,
++            // 26: the storage buffers' lengths, 27: the storage buffers' raw lengths (as nxnative Constants.NxUniformSizesBank / NxStorageLengthsBank; an AMapC0 fallback
++            // bank of 25..27 would otherwise end the binding table with an IndexOutOfRangeException)
++            _cbSlotToBindingMap = new SetBindingPair[28];
+             // Storage buffers the global-to-storage pass found: the stage's storage buffer table and, for compute, its uniform buffer address table (NVN 16 + 16 slots)
+             _sbSlotToBindingMap = new SetBindingPair[32];
+             _cbSlotToBindingMap.AsSpan().Fill(new(-1, -1));

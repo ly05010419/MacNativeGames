@@ -14,22 +14,21 @@ The base's own compression table is not used: the indirect table maps the base s
 Keys stay in memory. No executable launch, no network.
 """
 import argparse
-import bisect
 import hashlib
 import json
+import os
 import struct
 import sys
 from pathlib import Path
 from cryptography.hazmat.primitives.ciphers import modes
-from lz4 import block as lz4_block
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))   # extract_exefs / extract_romfs: this folder's copies of games/totk/scripts
+sys.path[:0] = [str(Path(__file__).resolve().parent),   # extract_exefs / extract_romfs: this folder's copies of games/totk/scripts
+                os.environ.get('MNG_REPO') or str(Path(__file__).resolve().parents[3])]   # tools: a work folder's copy is told
 from extract_exefs import decrypt, read_at, require, load_keys, container_entries, common_tickets, nca_ctr_key
 from extract_romfs import index_romfs
+from tools.port_app.compressed_romfs import CHUNK, Ranges, bucket_tree, write_image
 
 BASE_TITLE = '010093801237C000'   # Metroid Dread
-NODE = 0x4000
-CHUNK = 8 << 20
 
 
 def program_header(f, entries, keys, title):
@@ -78,63 +77,13 @@ def upper_iv(generation, secure):
     return struct.pack('>II', secure, generation)
 
 
-def bucket_tree(read, size, header, entry_size, unpack):
-    """Entries of a single-level bucket tree (L1 node + entry sets), each with its [start, end) virtual range."""
-    magic, version, count = struct.unpack_from('<4sIi', header, 0)
-    require(magic == b'BKTR' and version == 1 and count >= 0, 'Unsupported bucket tree header')
-    if count == 0:
-        return [], 0
-    per_set = (NODE - 16) // entry_size
-    sets = -(-count // per_set)
-    require(sets <= (NODE - 16) // 8, 'Bucket trees with L2 nodes are unsupported')
-    # Echoes of Wisdom's base compression table is padded to more nodes than its entries need; the extra nodes are unread.
-    require(size >= NODE * (1 + sets) and size % NODE == 0, 'Bucket tree size does not match its entry count')
-    l1 = read(0, NODE)
-    index, l1_count, total = struct.unpack_from('<iiq', l1, 0)
-    require(index == 0 and l1_count == sets, 'Bucket tree L1 node')
-    out = []
-    for s in range(sets):
-        node = read(NODE * (1 + s), NODE)
-        index, n, end = struct.unpack_from('<iiq', node, 0)
-        require(index == s and 0 < n <= per_set, 'Bucket tree entry set')
-        first = struct.unpack_from('<q', l1, 16 + 8 * s)[0] if s else 0
-        rows = [unpack(node, 16 + entry_size * k) for k in range(n)]
-        require(rows[0][0] == first, 'Bucket tree entry set offset')
-        for k, row in enumerate(rows):
-            stop = rows[k + 1][0] if k + 1 < n else end
-            require(row[0] < stop, 'Bucket tree entries out of order')
-            out.append((row[0], stop) + tuple(row[1:]))
-    require(len(out) == count and out[-1][1] == total, 'Bucket tree entry count / end offset')
-    return out, total
-
-
 def indirect_row(node, at):
     return struct.unpack_from('<qqi', node, at)
-
-
-def compressed_row(node, at):
-    offset, physical, kind, level, physical_size = struct.unpack_from('<qqBb2xI', node, at)
-    return offset, physical, kind, physical_size
 
 
 def ctr_ex_row(node, at):
     offset, encryption, generation = struct.unpack_from('<qB3xi', node, at)
     return offset, encryption, generation
-
-
-class Ranges:
-    def __init__(self, rows):
-        self.rows, self.starts = rows, [r[0] for r in rows]
-
-    def split(self, offset, size):
-        """(row, offset within the row's range, length) pieces covering [offset, offset + size)."""
-        i = bisect.bisect_right(self.starts, offset) - 1
-        while size:
-            require(0 <= i < len(self.rows) and self.rows[i][0] <= offset < self.rows[i][1], 'Read outside the table')
-            row = self.rows[i]
-            n = min(size, row[1] - offset)
-            yield row, offset - row[0], n
-            offset += n; size -= n; i += 1
 
 
 class SparseBase:
@@ -226,38 +175,6 @@ class Patched:
         return bytes(out)
 
 
-class Compressed:
-    """CompressedStorage over `read` (the merged section): each range is stored, zeros, or one LZ4 block."""
-    def __init__(self, fs, read, size):
-        table_offset, table_size = struct.unpack_from('<qq', fs, 0x178)
-        require(table_offset + table_size <= size, 'Compression table out of bounds')
-        rows, self.total = bucket_tree(lambda o, n: read(table_offset + o, n), table_size, fs[0x188:0x198], 0x18,
-                                       compressed_row)
-        require(all(r[3] in (0, 1, 3) for r in rows), 'Compression type (expected none / zeros / LZ4)')
-        # A stored range's physical size reads 0xffffffff: it is the range's own (virtual) size.
-        require(all(r[4] == 0xffffffff for r in rows if r[3] == 0), 'Stored range size')
-        require(all(r[2] + (r[1] - r[0] if r[3] == 0 else r[4]) <= table_offset for r in rows if r[3] != 1),
-                'Compressed data out of bounds')
-        self.read_data, self.map, self.cache = read, Ranges(rows), (None, b'')
-        self.kinds = {k: sum(r[1] - r[0] for r in rows if r[3] == k) for k in (0, 1, 3)}
-
-    def read(self, offset, size):
-        out = bytearray()
-        for row, within, n in self.map.split(offset, size):
-            start, end, physical, kind, physical_size = row
-            if kind == 1:
-                out += bytes(n)
-            elif kind == 0:
-                out += self.read_data(physical + within, n)
-            else:
-                if self.cache[0] != start:   # IVFC chunks cut LZ4 blocks; keep the last block
-                    block = lz4_block.decompress(self.read_data(physical, physical_size), uncompressed_size=end - start)
-                    require(len(block) == end - start, 'LZ4 block size')
-                    self.cache = (start, block)
-                out += self.cache[1][within:within + n]
-        return bytes(out)
-
-
 def verify_ivfc(fs, size, read, image_path):
     """All six IVFC levels (as games/totk/scripts/extract_romfs.py); level 6 is streamed to image_path."""
     require(fs[8:12] == b'IVFC' and struct.unpack_from('<III', fs, 12) == (0x20000, 32, 7), 'Unsupported IVFC layout')
@@ -315,24 +232,8 @@ def main():
         ustart, uend, ufs = romfs_section(uhdr)
         patched = Patched(uctr, ustart, uend, ufs, base)
         args.output.mkdir(parents=True)
-        image, compression = args.output / 'romfs.bin', None
-        is_compressed = struct.unpack_from('<q', ufs, 0x180)[0] != 0
-        verified = args.output / 'romfs.stored.bin' if is_compressed else image
-        counts, size, sha = verify_ivfc(ufs, patched.total, patched.read, verified)
-        if is_compressed:
-            with verified.open('rb') as stored:
-                compressed = Compressed(ufs, lambda o, n: read_at(stored, o, n), size)
-                digest = hashlib.sha256()
-                with image.open('wb') as out:
-                    for pos in range(0, compressed.total, CHUNK):
-                        chunk = compressed.read(pos, min(CHUNK, compressed.total - pos))
-                        out.write(chunk); digest.update(chunk)
-                        if pos % (1 << 30) < CHUNK:
-                            print(f'decompress: {pos >> 30} / {compressed.total >> 30} GiB', flush=True)
-            compression = dict(stored_size=size, stored_sha256=sha, stored=compressed.kinds[0], zeros=compressed.kinds[1],
-                               lz4=compressed.kinds[3])
-            verified.unlink()
-            size, sha = compressed.total, digest.hexdigest()
+        image = args.output / 'romfs.bin'
+        counts, size, sha, compression = write_image(ufs, image, lambda path: verify_ivfc(ufs, patched.total, patched.read, path))
         files = index_romfs(image)
         report = dict(status='pass', base=dict(source=str(args.base.resolve()), source_size=args.base.stat().st_size, program=brec),
                       update=dict(source=str(args.update.resolve()), source_size=args.update.stat().st_size, program=urec),

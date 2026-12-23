@@ -48,7 +48,7 @@ class Games(unittest.TestCase):
     def test_every_game_with_pages_is_a_case(self):
         catalog = re.search(r'static let all = \[[^\]]*\]', (SWIFT / 'GameStrings.swift').read_text()).group(0)
         for game in ('fefw', 'acnh', 'eow', 'odyssey', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori',
-                     'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r', 'mk8dx'):
+                     'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r', 'mk8dx', 'ark', 'jamboree'):
             self.assertIn(f'"{game}"', catalog, game)
 
     def test_every_game_the_engine_builds_is_a_case_with_its_name(self):
@@ -63,10 +63,11 @@ class Games(unittest.TestCase):
         # the order the user set on 2026-12-04 and 2026-12-10 (GameStrings.swift says how), the Nintendo Switch 2 Edition
         # of Tears of the Kingdom since 2026-12-11 (tests/test_launcher_tk2.py), and the Zelda cases right after Donkey
         # Kong Bananza since 2026-12-12 ("ns1王国 和 旷野 放在大金刚 后面", "ns2的王国也放大金刚后面", "ns2王国 放ns1前面"),
-        # Breath of the Wild's Switch 2 Edition the same way since 2026-12-16 (tests/test_launcher_bw2.py)
-        self.assertEqual(listed, ['oot', 'dkb', 'tk2', 'totk', 'bw2', 'botw', 'acnh', 'mk8dx', 'odyssey', 'eow', 'pkp', 'p5r',
-                                  'fefw', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'lm3', 'pokesv', 'pla', 'ot0',
-                                  'ori', 'unicorn', 'by3', 'alc', 'dread', 'tmnt'])
+        # Breath of the Wild's Switch 2 Edition the same way since 2026-12-16 (tests/test_launcher_bw2.py),
+        # Splatoon Raiders and Jamboree after Pokopia since 2026-12-21
+        self.assertEqual(listed, ['oot', 'dkb', 'tk2', 'totk', 'bw2', 'botw', 'acnh', 'mk8dx', 'odyssey', 'eow', 'pkp', 'splr',
+                                  'jamboree', 'p5r', 'fefw', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'lm3', 'pokesv', 'pla', 'ot0',
+                                  'ori', 'unicorn', 'by3', 'alc', 'dread', 'tmnt', 'ark'])
         self.assertEqual(set(listed), set(repo.GAMES))
         iphone = re.search(r'static let onIPhone = \[([^\]]*)\]', source).group(1)
         names = source[source.index('static func gameName'):source.index('static func gamePlatforms')]
@@ -74,7 +75,7 @@ class Games(unittest.TestCase):
         hints = (SWIFT / 'Strings.swift').read_text()
         hints = hints[hints.index('static func filesFor'):]
         for game in ('fefw', 'xc3', 'kirby', 'mvdk', 'wonder', 'ssbu', 'ot0', 'ori', 'pokesv', 'pla', 'unicorn', 'by3', 'alc', 'lm3', 'p5r',
-                     'mk8dx'):
+                     'mk8dx', 'ark', 'jamboree'):
             self.assertIn(f'case "{game}": return s(', names, game)
             self.assertIn(f'case "{game}": return [Color(', colors, game)
             self.assertIn(f'case "{game}": return s("Drop', hints, game)
@@ -111,6 +112,12 @@ class Games(unittest.TestCase):
         self.assertEqual(games.PAGES['mk8dx'], ('controls', 'storage', 'saves'))   # Odyssey's runtime and key bindings
         self.assertIn('"mk8dx": ["controls", "storage", "saves"]', model)
         self.assertIn('"lm3": ["controls", "storage", "saves"]', model)
+        self.assertEqual(games.PAGES['ark'], ('controls', 'storage', 'saves'))
+        self.assertIn('"ark": ["controls", "storage", "saves"]', model)
+        self.assertEqual(games.PAGES['splr'], ('controls', 'storage', 'saves'))
+        self.assertIn('"splr": ["controls", "storage", "saves"]', model)
+        self.assertEqual(games.PAGES['jamboree'], ('controls', 'storage', 'saves'))
+        self.assertIn('"jamboree": ["controls", "storage", "saves"]', model)
         for game in ('pla', 'by3'):   # a shader cache inside the app, an app that runs the game from its work folder
             self.assertEqual(games.PAGES[game], ('saves',))
             self.assertIn(f'"{game}": ["saves"]', model)
@@ -124,11 +131,11 @@ class StoragePage(unittest.TestCase):
     def test_the_page_s_button_is_the_safe_clean(self):
         page = (SWIFT / 'StorageTab.swift').read_text()
         self.assertIn('static let safeClean = T.s("Free space safely", "安全清理空间")', page)
-        self.assertIn('"storage", "safe_clean"', page)
+        self.assertIn('Ask.safeClean(app)', page)
         self.assertIn('if f.prunable == true', page)
         clean = page[page.index('private func safeClean()'):]
-        self.assertLess(clean.index('await load()'), clean.index('await measure("work")'))   # the size now, after it
-        self.assertNotIn('"storage", "clean"', page)                          # emptying it is the command line's only
+        self.assertLess(clean.index('await load()'), clean.index('await measure(StorageState.workFolder)'))   # the size now, after it
+        self.assertNotIn('"storage", "clean"', (SWIFT / 'Questions.swift').read_text())   # emptying it: the command line's
         self.assertNotIn('confirmationDialog', page)
 
 
@@ -140,15 +147,21 @@ class MemorySaver(unittest.TestCase):
         strings = (SWIFT / 'Strings.swift').read_text()
         self.assertIn('static let memorySaver = s("Memory saver mode", "开启省内存模式")', strings)
         self.assertIn('Toggle(T.memorySaver, isOn: Binding(get: { saver.on }, set: { setSaver($0) }))', home)
-        self.assertIn('"storage", "set_memory_saver", app: app.app, args: ["on": on]', home)
-        self.assertIn('"storage", "memory_saver", app: app)', home)   # read ahead by app (GameCardState.preload)
+        self.assertIn('Ask.setMemorySaver(app.app, on)', home)
+        self.assertIn('Ask.memorySaver(app)', home)   # read ahead by app (GameCardState.preload)
         self.assertIn('.task(id: app.app) { await loadSaver() }', home)
         self.assertIn('static let diagnostics = s("Diagnostic mode", "诊断模式")', strings)
         self.assertIn('Toggle(T.diagnostics, isOn: Binding(get: { diagnostics.on }, set: { setDiagnostics($0) }))', home)
-        self.assertIn('"storage", "set_diagnostics", app: app.app, args: ["on": on]', home)
+        self.assertIn('Ask.setDiagnostics(app.app, on)', home)
         # under the start button, not inside a page (it shows whether or not a page is open)
         body = home[home.index('Button(action: start)'):]
         self.assertLess(body.index('Toggle(T.memorySaver'), body.index('One button named after the update'))
+
+
+class NewerCode(unittest.TestCase):
+    def test_the_window_says_which_games_it_has(self):
+        """The code may be newer: a game without a case here asks for a newer Launcher (classify.needs_newer_launcher)."""
+        self.assertIn('env["MNG_LAUNCHER_GAMES"] = GameCatalog.all.joined(separator: ",")', (SWIFT / 'Jobs.swift').read_text())
 
 
 class QuickStart(unittest.TestCase):

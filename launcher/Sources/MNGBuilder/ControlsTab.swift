@@ -1,34 +1,5 @@
 import SwiftUI
 
-struct ControlsView: Decodable {
-    struct Answer: Decodable, Hashable { let id, label: String }
-    struct Row: Decodable, Identifiable {
-        let input, name, shown, custom, caption: String
-        let button: String?
-        let changed: Bool
-        var id: String { input }
-    }
-    struct Pad: Decodable, Identifiable { let id, label, custom, caption: String; let input: String? }
-    let game, title, token, mode, broken, message, confirm: String
-    let which, ask, pending, on_disk, ok: Bool
-    let answers: [Answer]
-    let answer: String?
-    let rows: [Row]
-    let buttons: [Pad]
-    let desired: [String: String?]
-    let converted, convert: [String]
-    let texts: [String: String]
-
-    func text(_ key: String) -> String { texts[key] ?? key }
-    var editable: Bool { !rows.isEmpty }
-}
-
-struct ControlsIcons: Decodable {
-    let offered, outdated: Bool
-    let reason, line, button, env, download, switch_off, kept, making: String
-    let font_mods: [String]
-}
-
 /// Swift-only texts of this page.
 enum CT {
     static let confirm = T.s("Please confirm", "请确认")
@@ -40,7 +11,7 @@ enum CT {
 /// The old window's Controls tab (tab_controls.py over tools/builder's controller_controls, controls_file,
 /// controller_icons and keyboard_layout): which controller, each input's button (a list and a drawn pad), the Xbox
 /// letters preset, Save, Cancel changes, Restore defaults, the button icons, and the keyboard layout with its key test.
-/// The page keeps only the last answer: its token and the pending layout go back with every call.
+/// The page keeps only the last answer, which goes back with every call (Ask.pending).
 struct ControlsPage: View {
     let app: String
     @State private var view: ControlsView?
@@ -53,16 +24,16 @@ struct ControlsPage: View {
     @State private var statusOK = true
     @State private var busy = false
     @State private var making = false
-    @State private var question: Question?
+    @State private var question: Confirmation?
 
-    struct Question: Identifiable { let id = UUID(); let text: String; let reply: (Bool) -> Void }
+    struct Confirmation: Identifiable { let id = UUID(); let text: String; let reply: (Bool) -> Void }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let error { Label(error, systemImage: "xmark.octagon").foregroundStyle(.red).textSelection(.enabled) }
             if let v = view {
                 Text(v.title).font(.headline)
-                Text(v.text("note")).font(.caption).foregroundStyle(.secondary)
+                Text(v.word(.note)).font(.caption).foregroundStyle(.secondary)
                 header(v)
                 if v.editable { editor(v) }
                 footer(v)
@@ -81,7 +52,7 @@ struct ControlsPage: View {
 
     @ViewBuilder private func header(_ v: ControlsView) -> some View {
         if !v.broken.isEmpty { Label(v.broken, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
-        if v.which { Text(v.text("which")) }
+        if v.which { Text(v.word(.which)) }
         if !v.mode.isEmpty { Text(v.mode).font(.caption).foregroundStyle(.secondary) }
         if v.ask {
             HStack {
@@ -95,8 +66,8 @@ struct ControlsPage: View {
 
     @ViewBuilder private func editor(_ v: ControlsView) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Button(v.text("preset")) { xboxLetters() }.disabled(busy)
-            Text(v.text("preset_note")).font(.caption).foregroundStyle(.secondary)
+            Button(v.word(.preset)) { xboxLetters() }.disabled(busy)
+            Text(v.word(.preset_note)).font(.caption).foregroundStyle(.secondary)
         }
         HStack(alignment: .top, spacing: 18) {
             VStack(spacing: 4) {
@@ -119,7 +90,7 @@ struct ControlsPage: View {
             .frame(minWidth: 260, maxWidth: 340)
             VStack(alignment: .leading, spacing: 8) {
                 ControlsPad(buttons: v.buttons, marked: marked) { press($0) }
-                Text(caption.isEmpty ? v.text("pick") : caption).font(.callout)
+                Text(caption.isEmpty ? v.word(.pick) : caption).font(.callout)
                 iconsLine(v)
             }
             .frame(width: 340, alignment: .leading)
@@ -144,22 +115,18 @@ struct ControlsPage: View {
             Text(status).font(.callout).foregroundStyle(statusOK ? Color.green : Color.red).textSelection(.enabled)
         }
         HStack {
-            Button(v.text("restore")) { restore() }.disabled(busy || !v.on_disk)
+            Button(v.word(.restore)) { restore() }.disabled(busy || !v.on_disk)
             Spacer()
-            Button(v.text("cancel")) { Task { await load(); status = "" } }.disabled(busy || !v.pending)
-            Button(v.text("save")) { save() }.buttonStyle(.borderedProminent).disabled(busy || !v.pending)
+            Button(v.word(.cancel)) { Task { await load(); status = "" } }.disabled(busy || !v.pending)
+            Button(v.word(.save)) { save() }.buttonStyle(.borderedProminent).disabled(busy || !v.pending)
         }
     }
 
     // MARK: - calls
 
-    private func args(_ v: ControlsView) -> [String: Any] {
-        ["token": v.token, "desired": v.desired.mapValues { $0.map { $0 as Any } ?? NSNull() }, "converted": v.converted]
-    }
-
-    private func call(_ action: String, _ args: [String: Any] = [:]) async -> ControlsView? {
+    private func call(_ question: Question<ControlsView>) async -> ControlsView? {
         do {
-            let v = try await TabClient.decode(ControlsView.self, "controls", action, app: app, args: args)
+            let v = try await question.answer()
             error = nil
             return v
         } catch {
@@ -171,23 +138,23 @@ struct ControlsPage: View {
     /// The files as they are now; the pending changes on screen go.
     private func load() async {
         busy = true
-        if let v = await call("state") { view = v; selected = nil; marked = nil; caption = "" }
+        if let v = await call(Ask.controls(app)) { view = v; selected = nil; marked = nil; caption = "" }
         busy = false
         await loadIcons()
     }
 
     private func loadIcons() async {
-        icons = try? await TabClient.decode(ControlsIcons.self, "controls", "icons_info", app: app)
+        icons = try? await Ask.buttonIcons(app).answer()
     }
 
     private func confirm(_ text: String) async -> Bool {
-        await withCheckedContinuation { c in question = Question(text: text) { c.resume(returning: $0) } }
+        await withCheckedContinuation { c in question = Confirmation(text: text) { c.resume(returning: $0) } }
     }
 
     private func answer(_ id: String) {
         busy = true
         Task {
-            if let v = await call("answer", ["controller": id]) { view = v; selected = nil; marked = nil; caption = "" }
+            if let v = await call(Ask.setController(app, id)) { view = v; selected = nil; marked = nil; caption = "" }
             busy = false
             await loadIcons()
         }
@@ -208,10 +175,10 @@ struct ControlsPage: View {
         marked = button
         busy = true
         Task {
-            var a = args(v); a["input"] = input; a["button"] = button
-            var r = await call("swap", a)
+            let swap = { (agreed: Bool) in Ask.swapButton(app, v, input: input, button: button, confirmed: agreed) }
+            var r = await call(swap(false))
             if let asked = r, !asked.confirm.isEmpty {
-                if await confirm(asked.confirm) { a["confirmed"] = true; r = await call("swap", a) } else { r = nil; marked = before }
+                if await confirm(asked.confirm) { r = await call(swap(true)) } else { r = nil; marked = before }
             }
             if let r { shown(r); if !r.ok { selected = nil; marked = nil } }
             busy = false
@@ -222,10 +189,9 @@ struct ControlsPage: View {
         guard let v = view else { return }
         busy = true
         Task {
-            var a = args(v)
-            var r = await call("xbox_letters", a)
+            var r = await call(Ask.xboxLetters(app, v, confirmed: false))
             if let asked = r, !asked.confirm.isEmpty {
-                if await confirm(asked.confirm) { a["confirmed"] = true; r = await call("xbox_letters", a) } else { r = nil }
+                if await confirm(asked.confirm) { r = await call(Ask.xboxLetters(app, v, confirmed: true)) } else { r = nil }
             }
             if let r { shown(r); selected = nil; marked = nil }
             busy = false
@@ -240,9 +206,9 @@ struct ControlsPage: View {
 
     private func save() {
         guard let v = view, v.pending else { return }
-        busy = true; status = v.text("saving"); statusOK = true
+        busy = true; status = v.word(.saving); statusOK = true
         Task {
-            if let r = await call("save", args(v)) {
+            if let r = await call(Ask.saveControls(app, v)) {
                 view = r; status = r.message; statusOK = r.ok; selected = nil; marked = nil; caption = ""
             }
             busy = false
@@ -253,9 +219,9 @@ struct ControlsPage: View {
     private func restore() {
         guard let v = view else { return }
         Task {
-            guard await confirm(v.text("confirm_restore")) else { return }
-            busy = true; status = v.text("saving"); statusOK = true
-            if let r = await call("restore", ["token": v.token]) {
+            guard await confirm(v.word(.confirm_restore)) else { return }
+            busy = true; status = v.word(.saving); statusOK = true
+            if let r = await call(Ask.restoreControls(app, v)) {
                 view = r; status = r.message; statusOK = r.ok; selected = nil; marked = nil; caption = ""
             }
             busy = false
@@ -271,11 +237,9 @@ struct ControlsPage: View {
             let install = i.env != "ready"
             if install, !(await confirm(i.download)) { return }
             if !i.font_mods.isEmpty, !(await confirm(i.switch_off)) { status = i.kept; statusOK = false; return }
-            struct Made: Decodable { let ok: Bool; let message: String; let icons: ControlsIcons }
             busy = true; making = true; status = i.making; statusOK = true
             do {
-                let r = try await TabClient.decode(Made.self, "controls", "icons", app: app,
-                                                   args: ["install_env": install, "switch_off": i.font_mods])
+                let r = try await Ask.makeButtonIcons(app, installEnv: install, switchOff: i.font_mods).answer()
                 status = r.message; statusOK = r.ok; icons = r.icons
             } catch {
                 status = error.localizedDescription; statusOK = false

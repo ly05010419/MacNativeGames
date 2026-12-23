@@ -68,6 +68,32 @@ enum T {
     static let updateNotReplaced = s("The last update could not put the new MNG Launcher in place; this is still the old one. Try again, or download it.",
                                      "上次更新没能把新版 MNG Launcher 放到位，现在还是原来的版本。可以再试一次，或者手动下载。")
     static let updateManual = s("Download it", "手动下载")
+    // New code without a new MNG Launcher (CodeUpdate.swift; user 2026-12-22: "用户极速更新就能下载代码用")
+    static func codeStep(_ step: CodeNews.Step?) -> String {
+        func mb(_ bytes: Int) -> String { String(format: "%.1f", Double(bytes) / 1_000_000) }
+        switch step?.state {
+        case "downloading":
+            let (done, total) = (mb(step?.done ?? 0), mb(step?.total ?? 0))
+            return zh ? "正在下载最新代码：\(done) / \(total) MB" : "Downloading the newest code: \(done) of \(total) MB"
+        case "waiting": return s("Waiting for the newest code, which another job is getting…", "另一个任务正在取最新代码，等它取完…")
+        case "installing": return s("Putting the newest code in place…", "正在装最新代码…")
+        default: return s("Looking for the newest code…", "正在查找最新代码…")
+        }
+    }
+    static let codeTaken = s("The newest code is here: updates and builds use it from now on.", "最新代码装好了：以后更新和打包都用它。")
+    static let codeNotNewer = s("This Mac already has this code or newer.", "这台 Mac 上的代码已经是它或更新的，不用再装。")
+    static let codeFailed = s("The newest code could not be put in place.", "没能装上最新代码。")
+    static let codeOfCheckout = s("This Launcher was built from a checkout and runs its code: update the checkout instead.",
+                                  "这个 Launcher 是从源码目录编出的，用的是那里的代码：请更新源码目录。")
+    static let codeWhileUpdating = s("MNG Launcher is updating itself: drop the file again once it has.", "MNG Launcher 正在更新自己：更新完再把文件拖进来。")
+    static func codeUpdateOf(_ day: Date?) -> String {
+        guard let day else { return s("Update", "更新") }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: zh ? "zh_CN" : "en_US")
+        format.setLocalizedDateFormatFromTemplate("MMMd")
+        return zh ? "\(format.string(from: day))的更新" : "Update of \(format.string(from: day))"
+    }
+    static let codeHow = s("Updating or building a game downloads and uses them.", "更新或打包游戏时，会自动下载并用上这些更新。")
     static let thisMac = s("This Mac", "这台 Mac")
     static let fix = s("Fix", "修复")
     static let recheck = s("Check Again", "重新检查")
@@ -146,6 +172,9 @@ enum T {
         case "lm3": return s("Drop the base game (XCI or NSP) and the 1.2.0 update (NSP); an NSP base also needs your firmware or the shared-fonts folder of an earlier build.", "拖入游戏本体（XCI 或 NSP）和 1.2.0 更新（NSP）；本体是 NSP 时还要固件或以前打包留下的系统字体文件夹。")
         case "p5r": return s("Drop the base game 1.0.0 (XCI or NSP, not compressed) and the 1.0.2 update (NSP); no fonts are needed.", "拖入游戏本体 1.0.0（XCI 或 NSP，不能是压缩包）和 1.0.2 更新（NSP）；不需要字体。")
         case "mk8dx": return s("Drop the base game (NSP or XCI, not compressed), the 4.0.1 update (NSP), the Booster Course Pass if you have it, and your unpacked firmware folder (the game needs its Mii parts).", "拖入游戏本体（NSP 或 XCI，不能是压缩包）、4.0.1 更新（NSP）、你有的话加上新增赛道通行证，以及解开的固件文件夹（游戏要用里面的 Mii 零件）。")
+        case "ark": return s("Drop the 2.0.15 card image (XCI, with DLCs) or base game + 2.0.15 update (NSP) and any DLC NSPs; no fonts are needed.", "拖入 2.0.15 卡带镜像（XCI，可含 DLC），或本体加 2.0.15 更新（NSP）及任意 DLC（NSP）；不需要字体。")
+        case "splr": return s("Drop the .nup package (1.1.0), or the Switch 2 dump folder with its updates/ folder.", "拖入 .nup 包（1.1.0），或带 updates/ 文件夹的 Switch 2 游戏文件夹。")
+        case "jamboree": return s("Drop the base game (XCI or NSP) and the 2.3.0 update (NSP).", "拖入游戏本体（XCI 或 NSP）和 2.3.0 更新（NSP）。")
         default: return s("Drop the Switch 2 dump folder with its updates/ folder.", "拖入带 updates/ 文件夹的 Switch 2 游戏文件夹。")
         }
     }

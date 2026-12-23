@@ -55,9 +55,13 @@ GAMES = {
     'lm3': "Luigi's Mansion 3",   # games/lm3/build.py APP_NAME (Makefile CFBundleName)
     'p5r': 'Persona 5 Royal',   # games/p5r/build.py APP_NAME (scripts/package_app.py NAME)
     'mk8dx': 'Mario Kart 8 Deluxe',   # games/mk8dx/build.py APP_NAME (scripts/package_app.py NAME), 2026-12-09
+    'splr': 'Splatoon Raiders',   # build_app.py APPS['splr'], from its .nup or dump folder (PR #2598, 2026-12-21)
+    'jamboree': 'Super Mario Party Jamboree',   # games/jamboree/build.py APP_NAME
+    'ark': 'ARK Survival Evolved',   # games/ark/runtime/game_version.h GAME_NAME (games/ark/build.py APP_NAME)
 }
 OOT_TITLE = '0400486024DEC000'   # build_app.main_ns2
 FEFW_TITLE = '04007EF01F8AE000'
+CP77_TITLE = '0400DDB020648000'   # games/cp77; not in GAMES until the launcher catalog lists it
 # The base title IDs of the ports added 2026-12-01 (their updates and add-ons are told by build_app.title_kind)
 PORT_TITLES = {'010074F013262000': 'xc3',      # games/xc3/game.json title_id
                '01004D300C5AE000': 'kirby',    # games/kirby/scripts/build_kirby.py TITLE_ID
@@ -73,7 +77,9 @@ PORT_TITLES = {'010074F013262000': 'xc3',      # games/xc3/game.json title_id
                '01007300020FA000': 'alc',      # games/alc/assets/expected-v1.0.1.json title_id
                '0100DCA0064A6000': 'lm3',      # games/lm3/build.py TITLE (scripts/extract_exefs.py BASE_TITLE)
                '01004B10157F2000': 'p5r',      # games/p5r/build.py RELEASES: Asia / Europe (the pins' release)
-               '01005CA01580E000': 'p5r'}      # and America (the same main, games/p5r/README.md)
+               '01005CA01580E000': 'p5r',      # and America (the same main, games/p5r/README.md)
+               '0100965017338000': 'jamboree',  # games/jamboree/assets/expected-2.3.0.json title_id
+               '0100D4A00B284000': 'ark'}      # games/ark/runtime/game_version.h GAME_TITLE_ID
 
 # The games/ folders each game's Mac build reads (Breath of the Wild: Tears of the Kingdom's code and its own shader list;
 # Bananza, Pokopia and the Nintendo Switch 2 Editions of the two: Tears of the Kingdom's code and their own
@@ -91,7 +97,12 @@ GAME_FOLDERS = {'totk': ('totk',), 'tk2': ('totk', 'totk2'), 'bw2': ('totk', 'bo
                 # Mario Kart 8 Deluxe's scripts/build_mk8dx.py runs Arceus's extract_exefs.py, extract_shared_fonts.py
                 # and extract_app_icon.py (its RomFS merge imports Arceus's merge_romfs.py) and Odyssey's shader seed tool
                 # and library precompiler
-                'mk8dx': ('mk8dx', 'pla', 'odyssey')}
+                'mk8dx': ('mk8dx', 'pla', 'odyssey'),
+                'ark': ('ark',),
+                'splr': ('totk', 'splr'),
+                # Super Mario Party Jamboree's build.py reads the game file with Super Mario Bros. Wonder's scripts; its
+                # totk_shader_rt.h is a link into games/aocx (its port notes, third_party/COPIES.md)
+                'jamboree': ('jamboree', 'wonder', 'aocx')}
 
 
 def game_of_title(title):
@@ -102,6 +113,8 @@ def game_of_title(title):
         return 'oot'
     if title == FEFW_TITLE:
         return 'fefw'
+    if title == CP77_TITLE:
+        return 'cp77'
     if title in b.NS2:
         return b.NS2[title]['version']
     application, _ = b.title_kind(title)

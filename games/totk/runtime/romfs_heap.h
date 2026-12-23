@@ -4,7 +4,11 @@
    overlay of that size grows them, and app-manifest.tsv, a copy of that overlay's manifest.tsv). overlay_init (romfs.c)
    loads them in place of the app's, as it loads a texture pack's. Without them the mods' heap sizes were lost: Weapons of
    Legend Redux raises the RSDB heap from 9,728 to 15,999 KiB, and with the app's table it crashed 3 s in, every time.
-   Standard C only: tests/test_romfs_heap.c compiles this header alone. */
+   Standard C only: tests/test_romfs_heap.c compiles this header alone.
+
+   The resource size table is the same story with a texture pack (TOTK_TEXTURE_PACK=1): the pack's knows the sizes of its
+   textures, the mods' those of their files, and the game reads one. The script merges the two into <mods>/.texture-pack,
+   with made-from.tsv, which names them (romfs_pack_merged). */
 #ifndef ROMFS_HEAP_H
 #define ROMFS_HEAP_H
 #include <stdio.h>
@@ -43,6 +47,18 @@ static inline int romfs_heap_mode(const char *mine, const char *app) {
     long n = romfs_heap_read(path, made, sizeof made);
     if (snprintf(path, sizeof path, "%s/manifest.tsv", app) >= (int)sizeof path) return ROMFS_HEAP_OTHER_APP;
     long m = romfs_heap_read(path, now, sizeof now);
+    return n > 0 && n == m && !memcmp(made, now, (size_t)n) ? ROMFS_HEAP_OK : ROMFS_HEAP_OTHER_APP;
+}
+
+/* Whether the merged table in folder (<mods>/.texture-pack) was made from the pack's `name` and the mods' as they are now:
+   ROMFS_HEAP_OK when made-from.tsv is their one line, ROMFS_HEAP_MISSING without a merged table, ROMFS_HEAP_OTHER_APP when
+   it was made from others. */
+static inline int romfs_pack_merged(const char *folder, const char *name, const char *pack_sha, const char *mods_sha) {
+    char path[4400], made[4400], now[4400];
+    if (snprintf(path, sizeof path, "%s/manifest.tsv", folder) >= (int)sizeof path || access(path, R_OK)) return ROMFS_HEAP_MISSING;
+    snprintf(path, sizeof path, "%s/made-from.tsv", folder);
+    long n = romfs_heap_read(path, made, sizeof made);
+    int m = snprintf(now, sizeof now, "%s\t%s\t%s\n", name, pack_sha, mods_sha);
     return n > 0 && n == m && !memcmp(made, now, (size_t)n) ? ROMFS_HEAP_OK : ROMFS_HEAP_OTHER_APP;
 }
 #endif

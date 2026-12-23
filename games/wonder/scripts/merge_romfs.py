@@ -5,29 +5,32 @@ Super Mario Bros. Wonder's base NSP holds a complete Program NCA (copied from ga
 layers here are, from the bottom up:
   base:   NCA body -> AES-CTR (the section's own upper IV); a sparse base adds an indirect table (data / zero) below it
   update: NCA body -> AES-CTR-Ex (per-entry generation) ; indirect table -> base section or update data
-The IVFC header of the update section covers the merged image, so a wrong layer fails a block hash.
+          -> IVFC -> [compression, Super Mario Party Jamboree 2.3.0, which games/jamboree/build.py merges with this script]
+The IVFC header of the update section covers the merged image, so a wrong layer fails a block hash. The hashes cover the
+stored bytes; a compressed image is unpacked after them (tools/port_app/compressed_romfs.py).
 Keys stay in memory. No executable launch, no network.
 """
 import argparse
-import bisect
 import hashlib
 import json
+import os
 import struct
 import sys
 from pathlib import Path
 from cryptography.hazmat.primitives.ciphers import modes
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))   # extract_exefs / extract_romfs: this folder's copies of games/totk/scripts
-from extract_exefs import decrypt, read_at, require, load_keys, container_entries, common_tickets, nca_ctr_key
+sys.path[:0] = [str(Path(__file__).resolve().parent),   # extract_exefs / extract_romfs: this folder's copies of games/totk/scripts
+                os.environ.get('MNG_REPO') or str(Path(__file__).resolve().parents[3])]   # tools: a work folder's copy is told
+from extract_exefs import decrypt, read_at, require, load_keys, container_entries, common_tickets, has_bktr, nca_ctr_key
 from extract_romfs import index_romfs
+from tools.port_app.compressed_romfs import CHUNK, Ranges, bucket_tree, write_image
 
 BASE_TITLE = '010015100B514000'
-NODE = 0x4000
-CHUNK = 8 << 20
 
 
-def program_header(f, entries, keys, title):
-    """The single Program NCA of `title`. Sparse sections may end past the stored NCA, so bounds are checked per layer."""
+def program_header(f, entries, keys, title, patch):
+    """The single Program NCA of `title`, the base game's or (patch) its update's: one file can hold both (a card image of
+    the two). Sparse sections may end past the stored NCA, so bounds are checked per layer."""
     found = []
     for name, offset, length in entries:
         if not name.lower().endswith('.nca') or name.lower().endswith('.cnmt.nca'):
@@ -37,9 +40,9 @@ def program_header(f, entries, keys, title):
                        for i in range(6))
         require(hdr[0x200:0x204] == b'NCA3', 'Expected NCA3 (check prod.keys and the game file)')
         require(struct.unpack_from('<Q', hdr, 0x208)[0] == length, 'NCA size does not match container entry')
-        if hdr[0x205] == 0 and f'{struct.unpack_from("<Q", hdr, 0x210)[0]:016X}' == title:
+        if hdr[0x205] == 0 and f'{struct.unpack_from("<Q", hdr, 0x210)[0]:016X}' == title and has_bktr(hdr) == patch:
             found.append((dict(name=name, nca_offset=offset, size=length), hdr))
-    require(len(found) == 1, f'Expected one Program NCA for {title}')
+    require(len(found) == 1, f'Expected one {"update" if patch else "base"} Program NCA for {title}')
     return found[0]
 
 
@@ -72,35 +75,6 @@ def upper_iv(generation, secure):
     return struct.pack('>II', secure, generation)
 
 
-def bucket_tree(read, size, header, entry_size, unpack):
-    """Entries of a single-level bucket tree (L1 node + entry sets), each with its [start, end) virtual range."""
-    magic, version, count = struct.unpack_from('<4sIi', header, 0)
-    require(magic == b'BKTR' and version == 1 and count >= 0, 'Unsupported bucket tree header')
-    if count == 0:
-        return [], 0
-    per_set = (NODE - 16) // entry_size
-    sets = -(-count // per_set)
-    require(sets <= (NODE - 16) // 8, 'Bucket trees with L2 nodes are unsupported')
-    require(size == NODE * (1 + sets), 'Bucket tree size does not match its entry count')
-    l1 = read(0, NODE)
-    index, l1_count, total = struct.unpack_from('<iiq', l1, 0)
-    require(index == 0 and l1_count == sets, 'Bucket tree L1 node')
-    out = []
-    for s in range(sets):
-        node = read(NODE * (1 + s), NODE)
-        index, n, end = struct.unpack_from('<iiq', node, 0)
-        require(index == s and 0 < n <= per_set, 'Bucket tree entry set')
-        first = struct.unpack_from('<q', l1, 16 + 8 * s)[0] if s else 0
-        rows = [unpack(node, 16 + entry_size * k) for k in range(n)]
-        require(rows[0][0] == first, 'Bucket tree entry set offset')
-        for k, row in enumerate(rows):
-            stop = rows[k + 1][0] if k + 1 < n else end
-            require(row[0] < stop, 'Bucket tree entries out of order')
-            out.append((row[0], stop) + tuple(row[1:]))
-    require(len(out) == count and out[-1][1] == total, 'Bucket tree entry count / end offset')
-    return out, total
-
-
 def indirect_row(node, at):
     return struct.unpack_from('<qqi', node, at)
 
@@ -108,21 +82,6 @@ def indirect_row(node, at):
 def ctr_ex_row(node, at):
     offset, encryption, generation = struct.unpack_from('<qB3xi', node, at)
     return offset, encryption, generation
-
-
-class Ranges:
-    def __init__(self, rows):
-        self.rows, self.starts = rows, [r[0] for r in rows]
-
-    def split(self, offset, size):
-        """(row, offset within the row's range, length) pieces covering [offset, offset + size)."""
-        i = bisect.bisect_right(self.starts, offset) - 1
-        while size:
-            require(0 <= i < len(self.rows) and self.rows[i][0] <= offset < self.rows[i][1], 'Read outside the table')
-            row = self.rows[i]
-            n = min(size, row[1] - offset)
-            yield row, offset - row[0], n
-            offset += n; size -= n; i += 1
 
 
 class PlainBase:
@@ -254,38 +213,39 @@ def verify_ivfc(fs, size, read, image_path):
     return counts, levels[-1][1], digest.hexdigest()
 
 
-def open_program(path, keys, title):
+def open_program(path, keys, title, patch):
     f = path.open('rb')
     _, entries = container_entries(f, path.stat().st_size)
-    record, hdr = program_header(f, entries, keys, title)
+    record, hdr = program_header(f, entries, keys, title, patch)
     key = nca_ctr_key(hdr, keys, common_tickets(f, entries))
     return f, record, hdr, Ctr(f, record['nca_offset'], record['size'], key)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('base', type=Path, help='base game NSP')
-    parser.add_argument('update', type=Path, help='update NSP (BKTR Program NCA)')
+    parser.add_argument('base', type=Path, help='base game (NSP or XCI)')
+    parser.add_argument('update', type=Path, help='update NSP (BKTR Program NCA), or the base game file again when it holds the update too')
     parser.add_argument('--keys', required=True, type=Path)
     parser.add_argument('--title', default=BASE_TITLE, help='program title ID (default: Super Mario Bros. Wonder)')
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     require(not args.output.exists(), 'Output already exists; choose a new directory')
     keys = load_keys(args.keys)
-    bf, brec, bhdr, bctr = open_program(args.base, keys, args.title)
-    uf, urec, uhdr, uctr = open_program(args.update, keys, args.title)
+    bf, brec, bhdr, bctr = open_program(args.base, keys, args.title, patch=False)
+    uf, urec, uhdr, uctr = open_program(args.update, keys, args.title, patch=True)
     with bf, uf:
         base = base_section(bctr, *romfs_section(bhdr))
         ustart, uend, ufs = romfs_section(uhdr)
         patched = Patched(uctr, ustart, uend, ufs, base)
         args.output.mkdir(parents=True)
         image = args.output / 'romfs.bin'
-        counts, size, sha = verify_ivfc(ufs, patched.total, patched.read, image)
+        counts, size, sha, compression = write_image(ufs, image, lambda path: verify_ivfc(ufs, patched.total, patched.read, path))
         files = index_romfs(image)
         report = dict(status='pass', base=dict(source=str(args.base.resolve()), source_size=args.base.stat().st_size, program=brec),
                       update=dict(source=str(args.update.resolve()), source_size=args.update.stat().st_size, program=urec),
                       ivfc_blocks=counts, romfs_size=size, romfs_sha256=sha,
                       bytes_from_base=patched.from_base, bytes_from_update=patched.from_update, base_stored_bytes_read=base.stored,
+                      compression=compression,
                       files=files, integrity='FS headers and all six IVFC levels of the merged image verified; RSA signatures not checked')
         (args.output / 'index.json').write_text(json.dumps(report, indent=2) + '\n')
         print(json.dumps(dict(status='pass', file_count=len(files), size=size, sha256=sha,

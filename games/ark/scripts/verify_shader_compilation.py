@@ -1,0 +1,1 @@
+../../../shared/scripts/verify_shader_compilation.py

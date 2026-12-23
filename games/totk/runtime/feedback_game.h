@@ -12,6 +12,7 @@
 #import <AppKit/AppKit.h>   /* NSApp.active: R2 resists only while the app is in front */
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include "autoload.h"   /* runtime_save_opened */
 #include "bow_state.h"
 #include "trigger_ready.h"
 #include "link_moves.h"
@@ -79,6 +80,7 @@ static int bow_state_now(void) {   /* the bow thread only */
     return main_base ? bow_state_botw190(main_base, bow_read) : BOW_UNKNOWN;
 #elif defined(TOTK_GAME_V143)
     uint64_t main_base = (uintptr_t)runtime_module_base("main");
+    if (!runtime_save_opened()) return BOW_UNKNOWN;   /* the title's start / continue menu has a Player too (player, 2026-12-14) */
     return main_base ? bow_state_totk143(main_base, GAME_ADDR(0x4663f08), GAME_ACTOR_NAME, bow_read, &bowPlayer) : BOW_UNKNOWN;
 #elif defined(GAME_TOTK2)
     static BowTotkCache player;
@@ -187,30 +189,49 @@ static const LinkMoves *moves_list(uint64_t now) {   /* the bow thread only */
     fprintf(stderr, "[moves] %d of Link's moves rumble (%s)%s\n", moves.count, there ? "with link-rumble-moves.txt" : "built in", bad ? "; some lines did not read" : "");
     return &moves;
 }
+/* foes.h (Mac): looks for the enemies around, and says when one took a hit on his shield */
+__attribute__((weak)) void runtime_foes_look(void) {}
+__attribute__((weak)) int runtime_foe_shield_hit(void) { return 0; }
+static const RumblePulse *moves_pulse(const char *name) {   /* with the weapon in his hand */
+    return link_move_pulse_with(moves_list(runtime_now_ns()), name, link_weapon_read((uintptr_t)runtime_module_base("main"), bowPlayer.actor, bow_read));
+}
 static void moves_look(int bow) {   /* the bow thread only, after bow_state_now */
     static LinkNow now; char name[MOVE_NAME]; float frame = 0;
-    static int hold = PULSE_LET_GO; static LinkHit hits;
+    static int hold = PULSE_LET_GO; static LinkHit hits; static LinkRush rush; static uint64_t hitAt, lastHit; static int looked;   /* hitAt: the last hit, until it is known whether a shield took it */
     const int wanted = moves_wanted() && runtime_feedback_choice(0);
     const int how = !now.known || !wanted ? PULSE_LET_GO : bow == BOW_PAUSED || !runtime_gamepad_game_input() ? PULSE_WAITS : PULSE_HELD;
     if (bow == BOW_PAUSED) {   /* a menu holds him: the same move goes on after it */
         if (hold != PULSE_LET_GO && how != hold) runtime_rumble_hold(hold = how);
         return;
     }
+    if (hitAt && runtime_now_ns() - hitAt > 80000000ull) hitAt = 0;
+    const int shield = hitAt && how == PULSE_HELD ? runtime_foe_shield_hit() : SHIELD_NONE;
+    if (shield) {   /* 10 to 20 ms into the hit: the shield's takes its place */
+        const RumblePulse *p = moves_pulse(shield == SHIELD_METAL ? "Hit_ShieldMetal" : "Hit_Shield"); hitAt = 0;
+        if (getenv("TOTK_MOVES_LOG")) fprintf(stderr, "[moves] on a shield of %s\n", shield == SHIELD_METAL ? "metal" : "wood");
+        if (p) { runtime_rumble_pulse(p); hold = PULSE_HELD; }
+    }
     int known = bow != BOW_UNKNOWN && bowPlayer.actor && link_move_read((uintptr_t)runtime_module_base("main"), bowPlayer.actor, bow_read, name, &frame);
+    if (!known) looked = 0;
+    else if (!looked && wanted) { looked = 1; runtime_foes_look(); }   /* the first search after a load takes a second: not at the first blow */
+    const int rushed = link_rush_hit(&rush, known, name, frame, known && !strncmp(name, "Cut", 3) ? link_weapon_read((uintptr_t)runtime_module_base("main"), bowPlayer.actor, bow_read) : 0);
     if (!link_move_began(&now, known, name, frame)) {
         const int still = known ? how : PULSE_LET_GO;
         if (hold != PULSE_LET_GO && still != hold) runtime_rumble_hold(hold = still);
-        if (link_move_hit(&hits, known, name, frame, runtime_now_ns() / 1e6) && how == PULSE_HELD) {
-            const RumblePulse *p = link_move_pulse(moves_list(runtime_now_ns()), "Hit");
+        if ((link_move_hit(&hits, known, name, frame, runtime_now_ns() / 1e6) || rushed) && how == PULSE_HELD && runtime_now_ns() - lastHit > 120000000ull) {   /* not twice for one slow stretch with a quicker picture in it */
+            const RumblePulse *p = moves_pulse("Hit");
             if (getenv("TOTK_MOVES_LOG")) fprintf(stderr, "[moves] %s hits at frame %.1f\n", name, frame);
             if (p) { runtime_rumble_pulse(p); hold = PULSE_HELD; }
+            hitAt = lastHit = runtime_now_ns();
         }
         return;
     }
     link_move_hit(&hits, known, name, frame, runtime_now_ns() / 1e6);   /* a new swing */
+    if (wanted && (!strncmp(name, "Cut", 3) || !strncmp(name, "Charge", 6))) runtime_foes_look();
     if (hold != PULSE_LET_GO) runtime_rumble_hold(hold = PULSE_LET_GO);   /* the move it was for is over; its end still plays */
-    const RumblePulse *p = wanted && runtime_gamepad_game_input() ? link_move_pulse(moves_list(runtime_now_ns()), name) : NULL;
-    if (getenv("TOTK_MOVES_LOG")) fprintf(stderr, "[moves] %s%s\n", name, p ? ": rumble" : "");
+    const RumblePulse *p = wanted && runtime_gamepad_game_input() ? moves_pulse(rushed ? "Hit" : name) : NULL;   /* a spear in a flurry rush connects as the thrust begins */
+    if (p && rushed) lastHit = runtime_now_ns();
+    if (getenv("TOTK_MOVES_LOG")) fprintf(stderr, "[moves] %s%s\n", name, !p ? "" : rushed ? ": hits at once" : ": rumble");
     if (p) { runtime_rumble_pulse(p); hold = PULSE_HELD; }
 }
 #endif
@@ -318,7 +339,7 @@ static void bow_watch_start(void) {   /* main queue; once, for the bow trigger o
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         pthread_t thread; pthread_attr_t attr;
-        pthread_attr_init(&attr); pthread_attr_set_qos_class_np(&attr, QOS_CLASS_UTILITY, 0);
+        pthread_attr_init(&attr); pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);   /* felt in the hand: at UTILITY it fell behind while the game was busy, and missed hits (a spear connects in its first picture) */
         int r = pthread_create(&thread, &attr, bow_watch, NULL);
         pthread_attr_destroy(&attr);
         if (r) fprintf(stderr, "[triggers] the bow thread could not start (%d): R2 stays slack, Link's moves have no rumble\n", r);

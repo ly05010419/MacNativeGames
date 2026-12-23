@@ -25,12 +25,6 @@ static void set_balance(float l, float r) {
     pthread_mutex_lock(&lock); balance[0] = l; balance[1] = r; pthread_mutex_unlock(&lock);
 }
 static int64_t total_active_time(void) { return (int64_t)(runtime_now_ns() - start_ns); }   /* TimeSpan in ns */
-/* The host never sleeps the console; the extended inactivity window has no further effect. */
-static void inactivity_extended(unsigned char on) { (void)on; }
-#if defined(GAME_FEFW)
-/* The getter (SDK 20 games like FEFW call it next to the setter): never extended on this host. */
-static unsigned char inactivity_is_extended(void) { return 0; }
-#endif
 /* No system startup logo is drawn on the host, so there is nothing to dismiss. */
 static void finish_startup_logo(void) { fprintf(stderr, "[totk] game finished startup logo\n"); }
 /* The single native executable was launched directly; it has no predecessor
@@ -53,17 +47,7 @@ static uint32_t pop(void) {
 }
 
 /* ---------- nn::prepo: play reports are not transmitted (no Nintendo servers) ---------- */
-static uint64_t reports;
-static unsigned report_save(const void *report) { (void)report; if (!(reports++ % 100)) fprintf(stderr, "[totk] play report kept local (not transmitted), count %llu\n", (unsigned long long)reports); return 0; }
-static unsigned report_save_uid(const void *report, const void *uid) { (void)uid; return report_save(report); }
-static unsigned immediate_transmission(void) { return 0; }
-#ifdef GAME_BOTW2
-/* Breath of the Wild, Nintendo Switch 2 Edition, sends its reports (main+0x11ae3d0) and reads the answer later: Send gives
-   its nn::prepo::AsyncContext, {the request, its result}, in the caller's memory (x8, a C++ object; sdk+0x526c80 writes the
-   same two fields). Kept local like the others: no request, result 0. The SDK's own Send aborts, its session is not open. */
-__attribute__((naked)) static void report_send(void) { __asm__("stp xzr, xzr, [x8]\n\tret"); }
-#endif
-static unsigned connection_status(void *report, const char *a, const char *b, const char *c) { (void)report; (void)a; (void)b; (void)c; return 0; }
+#include "play_report.h"
 
 /* ---------- nn::nfp: the host has no NFC reader ---------- */
 #define NFP_DEVICE_NOT_FOUND 0x8073u   /* nfp module 115, description 64 */
@@ -103,19 +87,10 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn2am23GetAppletResourceUserIdEv", applet_resource_user_id},
         {"_ZN2nn2oe21TryPopLaunchParameterEPmPvm", try_pop_launch_parameter},
         {"_ZN2nn2oe24GetExpectedVolumeBalanceEPfS1_", get_balance}, {"_ZN2nn2oe24SetExpectedVolumeBalanceEff", set_balance},
-        {"_ZN2nn2oe25GetProgramTotalActiveTimeEv", total_active_time}, {"_ZN2nn2oe38SetUserInactivityDetectionTimeExtendedEb", inactivity_extended},
-        {"_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb", inactivity_extended},
-#if defined(GAME_FEFW)
-        {"_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv", inactivity_is_extended},
-#endif
+        {"_ZN2nn2oe25GetProgramTotalActiveTimeEv", total_active_time},
         {"_ZN2nn2oe17FinishStartupLogoEv", finish_startup_logo}, {"_ZN2nn2oe25TryPopNotificationMessageEPj", try_pop},
         {"_ZN2nn2oe22PopNotificationMessageEv", pop},
-        {"_ZN2nn5prepo10PlayReport4SaveEv", report_save}, {"_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", report_save_uid},
-#ifdef GAME_BOTW2
-        {"_ZN2nn5prepo10PlayReport4SendERKNS_7account3UidE", report_send},
-#endif
-        {"_ZN2nn5prepo28RequestImmediateTransmissionEv", immediate_transmission},
-        {"_ZN2nn5prepo27AddInternetConnectionStatusEPNS0_10PlayReportEPKcS4_S4_", connection_status},
+        PLAY_REPORT_ROWS,
         {"_ZN2nn3nfp10InitializeEv", nfp_initialize}, {"_ZN2nn3nfp8FinalizeEv", nfp_finalize}, {"_ZN2nn3nfp8GetStateEv", nfp_get_state},
         {"_ZN2nn3nfp11ListDevicesEPNS0_12DeviceHandleEPii", nfp_list},
         {"_ZN2nn3nfp29AttachAvailabilityChangeEventEPNS_2os15SystemEventTypeE", nfp_attach_availability},

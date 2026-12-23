@@ -455,8 +455,8 @@ struct GameCard: View {
     @Published var gpu = "checking"   // MetalFX frame interpolation on this GPU (Tears of the Kingdom, Breath of the Wild)
     @Published var starting = false
     @Published var startStatus = ""
-    @Published var saver: GameActions.MemorySaver?         // 开启省内存模式 (tools/builder_jobs/memory_saver.py)
-    @Published var diagnostics: GameActions.MemorySaver?   // 诊断模式 (the same module, its 'diagnostics' switch)
+    @Published var saver: GameSwitch?         // 开启省内存模式 (tools/builder_jobs/memory_saver.py)
+    @Published var diagnostics: GameSwitch?   // 诊断模式 (the same module, its 'diagnostics' switch)
     @Published var saverNote = ""
     private(set) var loaded = false   // the switches were read once
     private var loading: Task<Void, Never>?
@@ -469,8 +469,8 @@ struct GameCard: View {
         if let loading { await loading.value; return }
         let task = Task { @MainActor in
             do {
-                saver = try await TabClient.decode(GameActions.MemorySaver.self, "storage", "memory_saver", app: app)
-                diagnostics = try await TabClient.decode(GameActions.MemorySaver.self, "storage", "diagnostics", app: app)
+                saver = try await Ask.memorySaver(app).answer()
+                diagnostics = try await Ask.diagnostics(app).answer()
                 saverNote = ""
             } catch { saverNote = error.localizedDescription }
             loaded = true
@@ -522,12 +522,9 @@ struct GameActions: View {
     private var gpu: String { get { state.gpu } nonmutating set { state.gpu = newValue } }
     private var starting: Bool { get { state.starting } nonmutating set { state.starting = newValue } }
     private var startStatus: String { get { state.startStatus } nonmutating set { state.startStatus = newValue } }
-    private var saver: MemorySaver? { get { state.saver } nonmutating set { state.saver = newValue } }
-    private var diagnostics: MemorySaver? { get { state.diagnostics } nonmutating set { state.diagnostics = newValue } }
+    private var saver: GameSwitch? { get { state.saver } nonmutating set { state.saver = newValue } }
+    private var diagnostics: GameSwitch? { get { state.diagnostics } nonmutating set { state.diagnostics = newValue } }
     private var saverNote: String { get { state.saverNote } nonmutating set { state.saverNote = newValue } }
-
-    /// A card switch's state (memory_saver.py state): the game reads its file at its next start.
-    struct MemorySaver: Decodable { let available: Bool; let on: Bool; let file: String; let unknown_word: String? }
 
     /// The switches, as the game will read them at its next start (their files next to its controls.txt): normally read
     /// before the case opens (GameCardState.preload); read now if not yet. The opened case reads them again once its
@@ -542,7 +539,7 @@ struct GameActions: View {
     private func setSaver(_ on: Bool) {
         Task {
             do {
-                saver = try await TabClient.decode(MemorySaver.self, "storage", "set_memory_saver", app: app.app, args: ["on": on])
+                saver = try await Ask.setMemorySaver(app.app, on).answer()
                 saverNote = T.memorySaverNext
             } catch { saverNote = error.localizedDescription; await loadSaver() }
         }
@@ -550,7 +547,7 @@ struct GameActions: View {
     private func setDiagnostics(_ on: Bool) {
         Task {
             do {
-                diagnostics = try await TabClient.decode(MemorySaver.self, "storage", "set_diagnostics", app: app.app, args: ["on": on])
+                diagnostics = try await Ask.setDiagnostics(app.app, on).answer()
                 saverNote = T.memorySaverNext
             } catch { saverNote = error.localizedDescription; await loadSaver() }
         }
@@ -590,8 +587,7 @@ struct GameActions: View {
             guard live, startsWithSettings, gpu == "checking" else { return }
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled else { return }
-            struct Probe: Decodable { let gpu: String }
-            gpu = (try? await TabClient.decode(Probe.self, "settings", "probe", app: app.app).gpu) ?? "unknown"
+            gpu = (try? await Ask.gpu(app.app).answer().gpu) ?? "unknown"
         }
         .task(id: app.app) { await loadSaver() }   // the backend says which games have the switch (memory_saver.GAMES)
     }
@@ -635,11 +631,12 @@ struct GameActions: View {
                 if !saverNote.isEmpty { Text(saverNote).font(.caption2).foregroundStyle(.secondary) }
                 // One button named after the update this app can have (user 2026-11-12): express, fast, or a full build
                 // from its game files (the build page, this game chosen).
-                let busy = model.phase == .building || model.phase == .cancelling
+                let busy = model.busy
                 switch app.kind {
                 case "express", "fast":
                     // blue only when it brings something new (user 2026-12-08: "极速更新 这个按钮 总是蓝色，要求 只有需要更新的时候
-                    // 显示蓝色 比如 laungcher 更新了"): an App built from this Launcher's source has a plain button, still usable
+                    // 显示蓝色 比如 laungcher 更新了"): an App the newest code would make the same has a plain button, still
+                    // usable; the update gets that code first (CodeUpdate.swift)
                     let update = Button { model.update(app) } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
                     if app.current == true {
                         update.buttonStyle(.bordered).disabled(busy)
@@ -669,7 +666,7 @@ struct GameActions: View {
                         if Model.quickGames.contains(app.game ?? "") {   // 快速启动, after the game's pages (user 2026-11-15)
                             Button { model.quickStart(app) } label: { Text(T.quickStart).frame(maxWidth: .infinity) }
                                 .buttonStyle(.bordered).help(T.quickStartHelp)
-                                .disabled(model.phase == .building || model.phase == .cancelling)
+                                .disabled(model.busy)
                         }
                     }
                 }
@@ -688,10 +685,9 @@ struct GameActions: View {
             }
             return
         }
-        struct Played: Decodable { let ok: Bool; let reason: String; let detail: String; let held: [String] }
         Task {
             do {
-                let r = try await TabClient.decode(Played.self, "settings", "play", app: app.app, args: ["gpu": gpu])
+                let r = try await Ask.play(app.app, gpu: gpu).answer()
                 startStatus = r.ok ? (r.held.isEmpty ? T.started : T.startedWithout(r.held))
                                    : [r.reason, r.detail].filter { !$0.isEmpty }.joined(separator: " ")
             } catch { startStatus = error.localizedDescription }

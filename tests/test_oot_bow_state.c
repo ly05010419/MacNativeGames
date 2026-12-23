@@ -101,6 +101,42 @@ int main(void) {
     world(0, 0x48, 0x2000446, "Weapon_Boomerang", 1);
     expect(state() == OOT_AIM_NONE, "boomerang: another item in the slot is no aim");
 
+    /* Market guardhouse pots: the same pickup and throw with a stick or the slingshot selected. */
+    {
+        TriggerReady ready = {0};
+        int slot, aim;
+        world(1, 0x38, 0x06000000, NULL, 0);
+        aim = oot_bow_read131(MAIN, SCENE, HOLDER, fake_read, &slot);
+        expect(aim == OOT_AIM_THROW && slot == OOT_AIM_NONE, "pickup: no ranged weapon needed");
+        expect(oot_r2_effect(&ready, aim, slot, 1, 1, 0, 1) == OOT_AIM_THROW, "pickup: resistance before the pull");
+        put32(PLAYER + 0x1f60, 0x17060000);
+        expect(state() == OOT_AIM_THROW, "carrying: still ready once the pot is overhead");
+        expect(oot_r2_effect(&ready, state(), slot, 1, 1, 1, 2) == OOT_AIM_THROW, "throw: pull with no ranged item");
+        put32(PLAYER + 0x1f60, 0);
+        expect(oot_r2_effect(&ready, state(), slot, 1, 1, 1, 3) == OOT_AIM_NONE, "throw: slack as the pot leaves");
+
+        world(1, 0x38, 0x17060000, "Weapon_Range_SlingShot", 0);
+        aim = oot_bow_read131(MAIN, SCENE, HOLDER, fake_read, &slot);
+        expect(aim == OOT_AIM_THROW && slot == OOT_AIM_SLINGSHOT, "carrying: slingshot still equipped");
+        expect(oot_r2_effect(&ready, aim, slot, 1, 1, 0, 4) == OOT_AIM_THROW, "carrying: throw overrides slingshot");
+        expect(oot_r2_effect(&ready, aim, slot, 1, 1, 1, 5) == OOT_AIM_THROW, "throw: quick pull meets the resistance");
+        const uint64_t held = 5 + TRIGGER_READY_NS;
+        expect(oot_r2_effect(&ready, aim, slot, 1, 1, 1, held) == OOT_AIM_THROW, "carrying: no timeout with R2 held");
+        put32(PLAYER + 0x1f60, 0);
+        expect(oot_r2_effect(&ready, state(), slot, 1, 1, 1, held + 1) == OOT_AIM_NONE, "throw: no slingshot load while held");
+        expect(oot_r2_effect(&ready, state(), slot, 1, 1, 0, held + 2) == OOT_AIM_SLINGSHOT, "release: slingshot ready again");
+        expect(!oot_r2_effect(&ready, aim, slot, 0, 1, 0, held + 3), "carrying: no effect in settings");
+        expect(!oot_r2_effect(&ready, aim, slot, 1, 0, 0, held + 4), "carrying: no effect in the background");
+        expect(!oot_r2_effect(&ready, OOT_AIM_UNKNOWN, slot, 1, 1, 0, held + 5), "loading: ignore a stale slot");
+
+        put32(PLAYER + 0x1f60, 0x02000041);
+        expect(state() == OOT_AIM_NONE, "aim camera alone is not a lift");
+        put32(PLAYER + 0x1f60, 0x04000000);
+        expect(state() == OOT_AIM_NONE, "one carry bit is not a lift");
+        put32(PLAYER + 0x1f60, 0x86000000);
+        expect(state() == OOT_AIM_NONE, "bit 31 suppresses a lift");
+    }
+
     /* the hookshot and longshot: bit 0x200000 while ZR is held */
     world(0, 0x48, 0x200480, "Weapon_Range_Hookshot", 1);
     expect(state() == OOT_AIM_HOOKSHOT, "hookshot_aim: the hookshot aimed");

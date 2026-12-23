@@ -1,0 +1,1 @@
+../../oot/scripts/import_nxnative_manifest.py

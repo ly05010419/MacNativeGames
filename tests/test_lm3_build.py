@@ -27,7 +27,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GAME_DIR = ROOT / 'games/lm3'
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+from port_update_cases import UpdateCases, update_runtime  # noqa: E402
 
 FONT_NAMES = ('standard', 'chinese-simplified', 'chinese-simplified-extension', 'chinese-traditional', 'korean',
               'nintendo-extension')
@@ -155,7 +156,9 @@ for t in targets:
         app = Path(values["APP"]); assert not app.exists() or app.name.endswith(".partial")
         (app / "Contents/MacOS").mkdir(parents=True); (app / "Contents/Resources/game/build").mkdir(parents=True)
         (app / "Contents/MacOS/LM3").write_text("#!/bin/zsh\\n"); (app / "Contents/Resources/game/build/lm3-native").write_text("x")
-        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.macnativegames.lm3"}))
+        (app / "Contents/MacOS/LM3").chmod(0o755)
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.macnativegames.lm3", "CFBundleExecutable": "LM3",
+                                                                   "CFBundleShortVersionString": values["LM3_VERSION"]}))
     else:
         raise SystemExit(f"fake make: unknown target {t}")
 '''
@@ -236,13 +239,6 @@ class Refusals(Case):
         code, text = self.run_build('--update', self.update, '--firmware', self.tmp, '--work', GAME_DIR / 'work', '-o', self.out)
         self.assertEqual(code, 1)
         self.assertIn('the work folder must be outside the checkout', text)
-
-    def test_there_is_no_update_without_the_game_files(self):
-        text = io.StringIO()
-        with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
-            code = self.build.main(['--update-app', str(self.out), str(self.work)])
-        self.assertEqual(code, 1)
-        self.assertIn("ERROR: Luigi's Mansion 3 has no update without its game files", text.getvalue())
 
     def test_help(self):
         done = subprocess.run([sys.executable, '-B', str(GAME_DIR / 'build.py'), '--help'], capture_output=True, text=True)
@@ -405,7 +401,7 @@ class RealMakefile(Case):
         self.assertNotIn('../../tools/deps', done.stdout)
 
 
-class Steps(Case):
+class StandIns(Case):
     """build.py end to end with stand-in scripts and a stand-in make on PATH."""
 
     def setUp(self):
@@ -443,6 +439,78 @@ class Steps(Case):
     def go(self, *extra):
         return self.run_build('--update', self.update, '--work', self.work, '-o', self.out, *extra, base=self.card)
 
+
+class Update(UpdateCases, StandIns):
+    """The two versions a work folder may hold: an update keeps the installed app's."""
+    GAME, VERSION = 'lm3', 'v120'
+    STEPS = ('make build/shader-service/totk_xlate build/spirv-cross/spirv-cross', 'prepare_runtime',
+             'prepare_romfs_backend', 'prepare_shared_fonts', f'make -j{os.cpu_count() or 4} runtime', 'make app')
+    IMAGE = 'lm3/extracted/v120/romfs/romfs.bin'
+    PINNED = ('lm3/extracted/v120/exefs/main', 'lm3/extracted/v120/extraction-manifest.json', IMAGE,
+              'lm3/extracted/v120/romfs/index.json', 'lm3/extracted/v120/romfs-source.json',
+              'lm3/extracted/firmware/shared-fonts/manifest.json')
+    NEEDED = ('lm3/extracted/v120/exefs/sdk', *PINNED)
+    REWRITE = 'make rewrite'
+
+    def full_build(self):
+        return self.go()
+
+    def game_files(self):
+        return self.card, self.update, self.keys
+
+    def rows(self):
+        return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
+
+    def step_names(self):
+        return [r[0] if r[0] != 'make' else 'make ' + ' '.join(t for t in r[1] if '=' not in t) for r in self.rows()]
+
+    def step_words(self):
+        return [word for r in self.rows() if len(r) > 2 for word in r[1]]
+
+    def forget(self):
+        self.calls.unlink(missing_ok=True)
+        self.build.bundle.register.reset_mock()
+        self.build.bundle.sign.reset_mock()
+
+    def fail_at(self, step):
+        patch = mock.patch.dict(os.environ, {'FAIL_APP': '1'})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def new_rewriter(self):
+        (self.source / 'third_party/d2r/patch_nso.py').write_text('# rewriter v2\n')
+
+    def check_signature(self):
+        signed, bundle_id = self.build.bundle.sign.call_args.args
+        self.assertEqual((signed.name, bundle_id), (self.out.name + '.partial', self.build.BUNDLE_ID))
+
+    def test_a_work_folder_with_both_versions_updates_the_one_installed(self):
+        self.assertEqual(self.go()[0], 0)
+        with mock.patch.dict(os.environ, {'FAKE_MAIN': MAIN_140.decode()}):
+            self.update.write_bytes(self.update.read_bytes() + b'another file')
+            code, text = self.go()
+        self.assertEqual(code, 0, text)
+        for version in ('v120', 'v140'):
+            self.assertTrue((self.work / f'lm3/extracted/{version}/romfs/romfs.bin').is_file(), version)
+        plist = self.out / 'Contents/Info.plist'
+        for shown in ('1.4.0', '1.2.0'):
+            plist.write_bytes(plistlib.dumps({**plistlib.loads(plist.read_bytes()), 'CFBundleShortVersionString': shown}))
+            self.forget()
+            code, text = self.make_again()
+            self.assertEqual(code, 0, text)
+            made = [dict(a.split('=', 1) for a in r[1] if '=' in a)['LM3_VERSION'] for r in self.rows() if r[0] == 'make']
+            self.assertEqual(set(made), {shown})
+            self.assertEqual(plistlib.loads(plist.read_bytes())['CFBundleShortVersionString'], shown)
+            self.assertEqual(update_runtime.plan(self.out)['version'], 'v' + shown.replace('.', ''))
+
+    def test_a_version_this_port_does_not_run_is_refused(self):
+        self.installed()
+        plist = self.out / 'Contents/Info.plist'
+        plist.write_bytes(plistlib.dumps({**plistlib.loads(plist.read_bytes()), 'CFBundleShortVersionString': '1.0.0'}))
+        self.assertIn('a full build is required', self.build.blocker(self.out, self.work))
+
+
+class Steps(StandIns):
     def test_every_step_in_order_then_reuse_then_a_failed_app_keeps_the_old_one(self):
         code, text = self.go()
         self.assertEqual(code, 0, text)

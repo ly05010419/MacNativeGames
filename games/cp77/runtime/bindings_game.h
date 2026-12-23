@@ -1,0 +1,1 @@
+../../totk/runtime/bindings_game.h

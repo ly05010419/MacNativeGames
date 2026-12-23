@@ -72,7 +72,11 @@ enum { NVN_CT_FLOAT = 0, NVN_CT_UINT, NVN_CT_INT };                             
 #define NVN_REFL_MAXS (2 * 8192 + 128) /* full uniform handle table, samplers, and ordinary bindings */
 #else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#if defined(GAME_JAMBOREE)
+#define NVN_REFL_MAXB 255   /* 32 texture/sampler pairs per dimension, uint8_t texture_count */
+#else
 #define NVN_REFL_MAXB 64
+#endif
 #else
 #if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_XC3)
 #define NVN_REFL_MAXB 128

@@ -1,0 +1,1 @@
+../../totk/scripts/extract_shared_fonts.py

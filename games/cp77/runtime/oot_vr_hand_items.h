@@ -1,0 +1,1 @@
+../../oot/runtime/oot_vr_hand_items.h

@@ -29,7 +29,7 @@
       "origin": "games/ssbu/runtime/album_service.c",
       "commit": "9fe3fdc1d08ce5e1a64d120f257d79cc2dc7c0ca",
       "source_blob": "05fa0eaea9c8f3b4812ade0e480072dfe492536f",
-      "sha256": "36f29f3884f7c08516355841dea1bab41879fe60c000fc038807eb57776459ac"
+      "sha256": "2d2bff0ecc4b2a4d98b48f69b11bfa4e844fafc6568ec2305a3a901a17f3a55f"
     },
     "runtime/aoc_scan.h": {
       "origin": "games/ssbu/runtime/aoc_scan.h",
@@ -473,25 +473,25 @@
       "origin": "games/dread/scripts/extract_exefs.py",
       "commit": "edb17ab98543c6cfcbc473928f6783741d9452d5",
       "source_blob": "8a436c68b558169ae77bc4153991e7269fa1acec",
-      "sha256": "23b41c5943844ab8133f1e56d2cfe4e03ea899dc6a637c43a4f4fb72a2bab27d"
+      "sha256": "f10988abea4093e5c7076f285d4a87a0d885dac7ede9642f0c37b3be9de4b0ff"
     },
     "scripts/extract_romfs.py": {
       "origin": "games/dread/scripts/extract_romfs.py",
       "commit": "edb17ab98543c6cfcbc473928f6783741d9452d5",
       "source_blob": "0b057bed05b64da63c9c639217613597fd719704",
-      "sha256": "c2f17e26ff78753e334debdcfac82234476a6c9e0eca46c9ad641e3244d62c5b"
+      "sha256": "4a8a49bb0cab07a329a5ed4abbe2d7657767f9f2f7aea50fc62af046a3cd7bc6"
     },
     "scripts/module_metadata.py": {
       "origin": "games/isaac/scripts/module_metadata.py",
       "commit": "549af8c5c224d4b526ce1f1ee83b1f83d2843c89",
       "source_blob": "7dd38ce8c6d6018fc5a77753489d0ea43c30cf2d",
-      "sha256": "f9f5b1c0468a5321cd3491bbc709e5b6f958f46df0287e8b1f07e011eb141a0d"
+      "sha256": "7a59bc3d27ed91e48c4043df45d35b628c7744a3c6332669d87f78dc9509c720"
     },
     "scripts/prepare_nro.py": {
       "origin": "games/ssbu/scripts/rewrite_nros.py",
       "commit": "edb17ab98543c6cfcbc473928f6783741d9452d5",
       "source_blob": "e044bffde90f997cb74ef7d7e2ab708b200a93f7",
-      "sha256": "9739dc19e6a379aee099578c7bf635eacd54633b56e9250127b8c92b7aa7e85c"
+      "sha256": "14e157c86aadb8d12c15f6c17795b3043ffff9725e20511710c4444e7dd60a3b"
     },
     "scripts/survey_modules.py": {
       "origin": "games/isaac/scripts/survey_modules.py",
@@ -3473,7 +3473,7 @@
       "origin": "games/ss/scripts/ss_bundle.py",
       "commit": "49ff9ec3f16f9d83dd97af505ad3b88d6bd6f35d",
       "source_blob": "36207f68be8eb28419b11fe9a18de7b167c20236",
-      "sha256": "f3034067310b9cdd6af09b0c396f97fda6c372aef33954c7a847d015f2d2c8e3"
+      "sha256": "241a20bb7b5c68b88894d69fb15e21eb138f5e13f06a2380ae6f8c488984acfb"
     }
   },
   "local_files": [
@@ -3498,17 +3498,30 @@
     "prebuilt/macos-arm64/totk_xlate",
     "prebuilt/macos-arm64/totk_xlate.sha256",
     "requirements-dev.txt",
+    "runtime/account_defaults.c",
+    "runtime/console_pages.c",
     "runtime/crash_log.h",
     "runtime/exit_reason.h",
+    "runtime/fs_path.h",
     "runtime/graphics_phase.c",
     "runtime/graphics_phase.h",
     "runtime/guest_window.h",
     "runtime/handle_close.h",
     "runtime/haptics_call.h",
     "runtime/image_steady.h",
+    "runtime/mii_library.h",
     "runtime/mng_active.h",
     "runtime/movie_pace.h",
+    "runtime/movie_vpx.h",
+    "runtime/phone_input.h",
+    "runtime/phone_page.h",
+    "runtime/phone_panel.h",
+    "runtime/phone_server.h",
+    "runtime/phone_tls.h",
+    "runtime/play_report.h",
     "runtime/romfs_read_exact.h",
+    "runtime/stack_moves.h",
+    "runtime/start_notice.h",
     "runtime/symbol_bind.h",
     "runtime/symbols.c",
     "runtime/symbols.h",
@@ -3534,6 +3547,7 @@
     "scripts/tmnt_shaders.py",
     "scripts/tmnt_update.py",
     "scripts/tmnt_work.py",
+    "sources.mk",
     "tests/graphics_phase_ambiguity_probe.c",
     "tests/graphics_phase_capacity_probe.c",
     "tests/graphics_phase_dispatch_probe.c",
@@ -3576,6 +3590,10 @@
     "third_party/d2r/tmnt_graphics_rules.py",
     "third_party/d2r_gfx/gfx/nvn/compute_shared.h",
     "third_party/d2r_gfx/gfx/nvn/nvn_async_skip_policy.h",
+    "third_party/d2r_gfx/gfx/nvn/nvn_dirty_reg.inc",
+    "third_party/d2r_gfx/gfx/nvn/nvn_gpu_stop.h",
+    "third_party/d2r_gfx/gfx/nvn/nvn_pool_buffer.inc",
+    "third_party/d2r_gfx/gfx/nvn/nvn_wb_target.inc",
     "third_party/d2r_gfx/gfx/nvn/nvn_startup_present_policy.h",
     "third_party/d2r_gfx/gfx/nvn/nvn_window_serial_set.h",
     "third_party/d2r_gfx/gfx/nvn/tmnt_split_table.h",

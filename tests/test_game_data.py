@@ -158,6 +158,30 @@ class UpdateRuntime(unittest.TestCase):
         with self.assertRaisesRegex(build_app.BuildError, r'other shared fonts .*3-font'):
             update_runtime.check_game_data(data, res, 'v143')
 
+    def test_every_add_on_pack_of_the_app_is_checked(self):
+        """Breath of the Wild NS2 has three packs. Its third, the upgrade pack it cannot run without, was not looked at."""
+        _, res, data = self.app()
+        packs = (1, 2, 3)
+
+        def config(mask, changed=None):
+            rows = [f'AOC_PRESENT_MASK {mask}']
+            for pack in packs:
+                index = res / f'extracted/v143/aoc/{pack}/runtime-index.bin'
+                index.parent.mkdir(parents=True, exist_ok=True)
+                index.write_bytes(f'index {pack}'.encode())
+                named = b'another index' if pack == changed else index.read_bytes()
+                rows.append(f'AOC{pack}_INDEX_SHA256 {hashlib.sha256(named).hexdigest()}')
+            (data / 'aoc-config.txt').write_text('\n'.join(rows) + '\n')
+        config(0b111)
+        update_runtime.check_game_data(data, res, 'v143')
+        for pack in packs:
+            with self.subTest(pack=pack):
+                config(0b111, changed=pack)
+                with self.assertRaisesRegex(build_app.BuildError, rf'other add-on content .*volume {pack}\); a full rebuild'):
+                    update_runtime.check_game_data(data, res, 'v143')
+                config(0b111 & ~(1 << pack - 1), changed=pack)   # a pack the player has not
+                update_runtime.check_game_data(data, res, 'v143')
+
     def test_refusals_ask_for_a_full_rebuild(self):
         """The refusals that no flag of update_runtime.py can fix say that a full rebuild is required (issue #1182)."""
         _, res, data = self.app()
@@ -347,7 +371,7 @@ class UpdateRuntime(unittest.TestCase):
             (app / 'Contents/Helpers' / name / 'data').write_text(name)
         (replaced / 'Contents/_CodeSignature').mkdir()   # the old app's seal names both bundles
         (replaced / 'Contents/_CodeSignature/CodeResources').write_text('Helpers/GameData-v143.bundle Helpers/ShaderData-v143.bundle')
-        failed = update_runtime.restore_replaced(app, replaced)
+        failed = build_app.restore_replaced(app, replaced)
         self.assertEqual((app / 'Contents/MacOS/TOTK').read_text(), 'old')
         for name in ('GameData-v143.bundle', 'ShaderData-v143.bundle'):
             self.assertEqual((app / 'Contents/Helpers' / name / 'data').read_text(), name)
@@ -363,7 +387,7 @@ class UpdateRuntime(unittest.TestCase):
         (app / 'Contents/Helpers/ShaderData-v143.bundle').mkdir(parents=True)   # made by the update (migrate_shader_data)
         (replaced / 'Contents/_CodeSignature').mkdir()
         (replaced / 'Contents/_CodeSignature/CodeResources').write_text('Helpers/GameData-v143.bundle')
-        failed = update_runtime.restore_replaced(app, replaced)
+        failed = build_app.restore_replaced(app, replaced)
         self.assertFalse((app / 'Contents/Helpers/ShaderData-v143.bundle').exists())   # it would break the old seal
         self.assertTrue((failed / 'Contents/Helpers/ShaderData-v143.bundle').is_dir())
 
@@ -406,6 +430,8 @@ class ModCopySteps(unittest.TestCase):
                 build_app.say_mod_copy_steps(root / 'mod', root / 'tree', 'v143', root / 'Out.app')
             command = next(line for line in lines if 'make_mod_manifest.py' in line)
             self.assertTrue(command.strip().startswith(f'"{root / "tree/.venv/bin/python"}" '), command)
+            # the checkout's own script: the copy in the work folder has no tools/builder to merge a texture pack's table with
+            self.assertIn(f' "{build_app.REPO}/games/totk/scripts/make_mod_manifest.py" ', command)
 
 
 class VrRenderOverlay(unittest.TestCase):

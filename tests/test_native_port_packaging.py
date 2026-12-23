@@ -53,6 +53,19 @@ class PortPackaging(unittest.TestCase):
         self.assertTrue(build_job.same_version({'game':'dread'}, {'game':'dread','version':'v100'}))
         self.assertFalse(build_job.same_version({'game':'dread'}, {'game':'dread','version':'v210'}))
 
+    def test_what_stops_dread_s_packaging_is_the_error_line(self):
+        """package_dread and the check of the new app raise a ValueError or build_app.BuildError: build.py's main prints its
+        own BuildError as the ERROR line, anything else was a traceback and "build.py stopped (exit 1)"."""
+        import build_app
+        import update_runtime
+        module = update_runtime.standalone_module('dread')
+        import package_dread
+        for error in (ValueError('partial output exists'), build_app.BuildError('the app does not start: no data')):
+            with self.subTest(error=error), mock.patch.object(package_dread, 'package', side_effect=error), \
+                    self.assertRaises(module.BuildError) as caught:
+                module.step_app('python', Path('/w'), None, None, Path('/w/D.app'), Path('/w/logs'), {})
+            self.assertEqual(str(caught.exception), str(error))
+
     def test_dread_version_keeps_each_identity(self):
         import update_runtime
         module = update_runtime.standalone_module('dread')

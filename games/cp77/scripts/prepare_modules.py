@@ -1,0 +1,1 @@
+../../oot/scripts/prepare_modules.py

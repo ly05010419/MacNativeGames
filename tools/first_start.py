@@ -1,0 +1,29 @@
+"""The first start of a new app, done by the packaging before the player opens it: for every game (build_app.check_installed,
+tools/port_app/bundle.install_app).
+
+macOS reads the whole of a new .app folder when the first program in it is started, and remembers that with the folder: a
+copy of Ocarina of Time (35 GB) answered after 231 s, then after 0.01 s, one of Mario Kart 8 Deluxe (13 GB) after 121 s
+(2026-12-23). The player's first start had nothing on the screen all that time. The app's own launcher is asked for that
+start, with --check: it looks that the game is there, and starts nothing.
+"""
+from pathlib import Path
+import plistlib
+import subprocess
+
+CHECK_ONCE_S = 1800   # macOS reading a new app: 231 s for 35 GB (M6), longer from a slow disk or behind another app's check
+
+
+def ask_launcher(app):
+    """What keeps the app, in the place where it stays, from starting; None when it is ready."""
+    contents = Path(app) / 'Contents'
+    try:
+        launcher = plistlib.loads((contents / 'Info.plist').read_bytes())['CFBundleExecutable']
+        done = subprocess.run([str(contents / 'MacOS' / launcher), '--check'], capture_output=True, text=True, errors='replace',
+                              timeout=CHECK_ONCE_S)
+    except subprocess.TimeoutExpired:
+        return f'no answer in {CHECK_ONCE_S / 60:.0f} minutes'
+    except (KeyError, ValueError):
+        return 'its Info.plist names no launcher'
+    except OSError as error:
+        return str(error)
+    return ((done.stdout + done.stderr).strip() or f'exit {done.returncode}') if done.returncode else None

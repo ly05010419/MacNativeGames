@@ -23,7 +23,7 @@ from game_build import game_text  # noqa: E402  a game's file as the game compil
 
 # The ports whose Mac host caps the MSL it compiles (nvn_mtl.m totk_msl_library_ with the shared header), and those that
 # still have to take it (each needs its own build check; their device seeds are capped by the shared build already).
-CAPPED = {'aocx', 'p5r', 'w3', 'hwdex'}
+CAPPED = {'aocx', 'p5r', 'w3', 'hwdex', 'jamboree'}
 PENDING = {'acnh', 'kirby', 'mk8dx', 'odyssey'}
 
 SAMPLE = '''kernel void main0(device uint* b [[buffer(0)]], uint3 id [[thread_position_in_grid]])

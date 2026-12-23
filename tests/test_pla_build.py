@@ -26,7 +26,9 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GAME_DIR = ROOT / 'games/pla'
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+from port_update_cases import UpdateCases  # noqa: E402
+
 BASE, UPDATE = '01001F5010DFA000', '01001F5010DFA800'
 FONT_NAMES = ('standard', 'chinese-simplified', 'chinese-simplified-extension', 'chinese-traditional', 'korean',
               'nintendo-extension')
@@ -158,15 +160,8 @@ class Refusals(Case):
         self.assertIn('ERROR: the work folder must be outside the checkout', text)
         self.assertFalse((ROOT / 'scratch-pla').exists())
 
-    def test_there_is_no_update_without_the_game_files(self):
-        text = io.StringIO()
-        with contextlib.redirect_stderr(text):
-            code = self.build.main(['--update-app', str(self.out), str(self.work)])
-        self.assertEqual(code, 1)
-        self.assertIn('ERROR: Pokémon Legends: Arceus has no update without its game files', text.getvalue())
 
-
-class Steps(Case):
+class StandIns(Case):
     """A stand-in for every step's tool (build.run): it records each command and writes what the real one would; the
     pinned hashes are those of the stand-ins' outputs. Signing is real (codesign on a small bundle)."""
 
@@ -241,7 +236,8 @@ class Steps(Case):
             (app / 'Contents/MacOS/Pokemon Legends Arceus').chmod(0o755)
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
                 'CFBundleExecutable': 'Pokemon Legends Arceus', 'CFBundleIdentifier': 'org.macnativegames.pla',
-                'CFBundleName': 'Pokemon Legends Arceus', 'CFBundlePackageType': 'APPL', 'PLAWorkFolder': 'Work'}))
+                'CFBundleName': 'Pokemon Legends Arceus', 'CFBundlePackageType': 'APPL',
+                'CFBundleShortVersionString': '1.1.1', 'PLAWorkFolder': 'Work'}))
 
     def names(self):
         return [name for name, _, _ in self.calls]
@@ -249,6 +245,28 @@ class Steps(Case):
     def command(self, name):
         return next(cmd for n, cmd, _ in self.calls if n == name)
 
+
+class Update(UpdateCases, StandIns):
+    GAME, VERSION = 'pla', 'v1101'
+    IMAGE = 'extracted/v1101/romfs/romfs.bin'
+    PINNED = ('extracted/v1101/exefs/main', 'extracted/v1101/extraction-manifest.json', IMAGE,
+              'extracted/v1101/romfs/index.json')
+    NEEDED = ('extracted/v1101/exefs/subsdk1', *PINNED)
+    REWRITTEN, REWRITE = 'rewritten/v1101/main.patched.bin', 'rewrite-main'
+
+    def test_a_card_image_s_app_is_updated_too_and_one_without_fonts(self):
+        """The base game and its update came from one file, and the game draws with macOS's Arial Unicode."""
+        code, text = self.run_build('--work', self.work, '-o', self.out, base=self.card)
+        self.assertEqual(code, 0, text)
+        self.card.unlink()
+        self.forget()
+        code, text = self.make_again()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.step_names(), list(self.STEPS))
+        self.assertIn('no shared fonts given', text)
+
+
+class Steps(StandIns):
     def test_the_steps_run_in_order_with_the_launchers_arguments(self):
         game_dir_before = tree_state(GAME_DIR)
         code, text = self.run_build('--update', self.update, '--shared-fonts', self.fonts, '--work', self.work, '-o', self.out)

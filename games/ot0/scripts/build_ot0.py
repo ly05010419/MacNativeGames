@@ -16,7 +16,7 @@ import versions
 if str(OT0.parents[1]) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(OT0.parents[1]))
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
-from tools.port_app import bundle, game_data  # noqa: E402  the app's signing and its GameData bundle
+from tools.port_app import adapter, bundle, game_data  # noqa: E402  the shared steps, the app's signing, its GameData bundle
 from tools.port_app.digests import Digests  # noqa: E402  the RomFS image's digest, read once while unchanged
 
 APP_NAME = 'Octopath Traveler 0'
@@ -45,6 +45,8 @@ The first build needs internet access (Python packages, SPIRV-Cross) and about 1
 (OT0_build by default; git ignores it), whose path must not contain spaces, : or $. The app must go on an APFS or Mac OS
 Extended volume. One app holds one version:
 building the other version into the same folder replaces it, so give that one another --out to keep both.
+MNG Launcher's express update runs it with --from-work <the app's version> --work --out in place of the game files: the
+same steps, on what an earlier build took from the game files into the work folder.
 Game data stays in the work folder and in the app; never share either. Saves, the shader cache, mods and the log live in
 ~/Library/Application Support/MacNativeGames/OT0 and ~/Library/Logs/MacNativeGames/ot0.log."""
 
@@ -56,12 +58,16 @@ class BuildError(Exception):
 def pinned_deps(*names):
     """OPUS_PREFIX, VPX_PREFIX, … in this process's environment, which the Makefile reads: the repository's tools/deps
     makes them once per Mac from pinned sources, so no Homebrew is needed (2026-11-12)."""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
     from tools.deps import DepsError, env
     try:
         os.environ.update(env(*names))
     except DepsError as e:
         raise BuildError(str(e)) from None
+
+
+def need_game(path, what, version):
+    """Before a step clears a result it cannot use: without the game files (--from-work) nobody can make it again."""
+    adapter.need_game(path, f'{what} of {versions.expected(version)["display_version"]}', BuildError)
 
 
 def say(message):
@@ -196,6 +202,7 @@ def data(py, game, update, keys, work, version, logs):
     if romfs_matches(romfs, version, digests):
         digests.save()
         return
+    need_game(game, 'RomFS', version)
     shutil.rmtree(romfs, ignore_errors=True)
     need = versions.expected(version)['romfs']['size'] + HEADROOM
     if shutil.disk_usage(existing(work)).free < need:
@@ -240,24 +247,30 @@ def elapsed(seconds):
 
 def main(argv):
     parser = argparse.ArgumentParser(description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--game', type=Path, required=True, help='the card image (XCI) or the base game (NSP)')
-    parser.add_argument('--update', type=Path, required=True, help=f'the update (NSP): {versions.supported()}')
-    parser.add_argument('-k', '--keys', type=Path, required=True, help='prod.keys from your own Switch')
-    parser.add_argument('--work', type=Path, default=OT0 / 'OT0_build', help='the work folder (default: OT0_build here)')
+    parser.add_argument('--game', type=Path, help='the card image (XCI) or the base game (NSP)')
+    parser.add_argument('--update', type=Path, help=f'the update (NSP): {versions.supported()}')
+    parser.add_argument('-k', '--keys', type=Path, help='prod.keys from your own Switch')
+    parser.add_argument('--work', type=Path, help='the work folder (default: OT0_build here)')
     parser.add_argument('--out', type=Path, help='folder for the app (default: next to the game file)')
-    a = parser.parse_args(argv)
-    game, update, keys = (p.expanduser().absolute() for p in (a.game, a.update, a.keys))
-    for path in (game, update, keys):
+    a = adapter.script_args(parser, argv, ('game', 'update', 'keys'))
+    game, update, keys = (p and p.expanduser().absolute() for p in (a.game, a.update, a.keys))   # None with --from-work
+    inputs = tuple(filter(None, (game, update, keys)))
+    for path in inputs:
         if not path.is_file():
             raise BuildError(f'no such file: {path}')
-    work = a.work.expanduser().absolute()
+    work = (a.work or OT0 / 'OT0_build').expanduser().absolute()
     out = a.out.expanduser().absolute() if a.out else game.parent
     logs = work / 'logs'
-    check_setup(work, out, (game, update, keys))
+    check_setup(work, out, inputs)
     t0 = time.time()
 
     py = environment(work, logs)
-    version = code(py, update, keys, work, logs)
+    if a.from_work:
+        version = adapter.version_folder(versions.VERSIONS, a.from_work, BuildError)
+        if not exefs_matches(work / f'extracted/{version}/exefs', version):
+            need_game(update, 'code', version)
+    else:
+        version = code(py, update, keys, work, logs)
     data(py, game, update, keys, work, version, logs)
     rewrite(py, work, version, logs)
 
@@ -269,10 +282,12 @@ def main(argv):
     app = out / f'{APP_NAME}.app'
     say(f'5/5 app: assembling {app}')
     try:
-        # what made the app, as build_app.record_update_source writes it (MNGSourceRepo, MNGWorkFolder, MNGBuildPython):
+        # what made the app, as build_app.record_update_source writes it (MNGSourceRepo, MNGWorkFolder, MNGBuildPython, MNGSourceCommit):
         # a rebuild without --work (MNG Launcher, build_app.default_work) reuses this work folder
-        record = [f'MNG_REPO={OT0.parents[1]}', f'MNG_WORK={work.resolve()}', f'MNG_PYTHON={sys.executable}']
-        run([*make, 'app', f'APP={app}', f'GAME={update}', f'KEYS={keys}', 'SIGN=0', *record], logs / 'app.log')
+        record = [f'MNG_REPO={OT0.parents[1]}', f'MNG_WORK={work.resolve()}', f'MNG_PYTHON={sys.executable}',
+                  f'MNG_COMMIT={bundle.source_commit(OT0.parents[1]) or ""}']
+        # without them the app keeps the icon the work folder has (Makefile AppIcon.icns)
+        run([*make, 'app', f'APP={app}', f'GAME={update or ""}', f'KEYS={keys or ""}', 'SIGN=0', *record], logs / 'app.log')
         # The RomFS image as Tears of the Kingdom's app carries it (build_app.data_bundle; user 2026-12-09: "统一 以后 不要问我
         # 必须和 塞尔达 统一！！！"): a bundle of its own, Contents/Helpers/GameData-<version>.bundle, signed once in the work
         # folder and kept while the image is the same; make app's clone gives way to a link to it, and the app's seal

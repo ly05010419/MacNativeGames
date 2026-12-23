@@ -17,6 +17,7 @@ an SDK with `main` / `subsdk0` (the movie library) / `sdk`, NVN 53. Everything w
 | `runtime/offline_host.c` | link to `shared/runtime/offline_host.c` (moved there from `games/totk/runtime`, which links it too) | built for `GAME_MK8DX` as well |
 | `runtime/movie_pace.h` | link to `shared/runtime/movie_pace.h` (new, 22 November: when a movie's pacing starts again) | written for this game's Grand Prix wait; any port's `movie_host.c` can include it |
 | `runtime/mii_host.{c,h}`, `runtime/mii_model.c` | new (this game's) | — |
+| `runtime/mii_library.h` | link to `shared/runtime/mii_library.h` (22 December: the random Miis, from `shared/runtime/system_services.c`'s Smash part) | nothing |
 | `third_party/d2r/` (MIT) | `games/odyssey/third_party/d2r` (= by3's, eow's) | `SIGNED_TABLES` rows for this game's `subsdk0` (two byte-class dispatches, `scripts/find_signed_tables.py`) |
 | `third_party/d2r_gfx/` (MIT/BSD) | `games/odyssey/third_party/d2r_gfx` (its links into `shared/` kept) | `-DGAME_MK8DX`: NVN 53 device values, default depth mode and queue acquire as Odyssey / BotW; rendering into a block-compressed cube and into the levels a block texture's own chain does not reach (`blk_aux` in `nvn_mtl.m`) |
 | `third_party/smaa/`, `third_party/licenses/` | `games/odyssey/third_party` | nothing |

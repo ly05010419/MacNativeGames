@@ -193,6 +193,8 @@
 #define GAME_ADDR_0x453f648 0x4615d78
 #define GAME_ADDR_0x8f6cbc 0x8f2798
 #define GAME_ADDR_0xce3fec 0xbda798
+#define GAME_ADDR_0x12a1634 0x12bd34c   /* the physics world's step count: both places (patch_physics_steps) */
+#define GAME_ADDR_0x22b063c 0x232d1a4
 #define GAME_OUTPUT_CALL_WORD 0x94000083u
 #else
 #define TOTK_GAME_VERSION "1.0.0"
@@ -233,6 +235,8 @@
 #define GAME_ADDR_0x453f648 0x453f648
 #define GAME_ADDR_0x8f6cbc 0x8f6cbc
 #define GAME_ADDR_0xce3fec 0xce3fec
+#define GAME_ADDR_0x12a1634 0x12a1634
+#define GAME_ADDR_0x22b063c 0x22b063c
 #define GAME_OUTPUT_CALL_WORD 0x94000082u
 #endif
 /* Tears of the Kingdom itself (any version): its patch sites, crash fixups and survey. */

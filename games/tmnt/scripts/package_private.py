@@ -13,7 +13,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from tmnt_bundle import Digests, check_output, signed_bundle, link_data, install_app, record_update_source
+from tmnt_bundle import Digests, check_installed, check_output, signed_bundle, link_data, install_app, record_update_source
 from pathlib import Path
 
 from extract_exefs import validate_private_output
@@ -53,11 +53,14 @@ def write_app_entry(app, runtime_sha256, icon=None):
     (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
     executable.write_text('#!/bin/sh\nset -eu\n'
         'CONTENTS=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\n'
-        'ROOT="$CONTENTS/Resources/game"\n' +
+        'ROOT="$CONTENTS/Resources/game"\n'
+        # packaging starts it once (build_app.check_installed): macOS reads a new app when a program in it starts, which sh is not
+        'if [ "${1:-}" = --check ]; then [ -x "$ROOT/build/tmnt-native" ] && '
+        'exec "$ROOT/build/spirv-cross/spirv-cross" --help > /dev/null 2>&1; exit 1; fi\n' +
         (Path(__file__).with_name('profile_launcher.sh').read_text()) + '\n' +
         'cd "$ROOT"\n'
         'export TOTK_ROMFS="$ROOT/romfs"\n'
-        'export TOTK_PROFILE_DIR="$PROFILE"\n'
+        'export TOTK_SLOT_OWNER=user TOTK_PROFILE_DIR="$PROFILE"\n'
         'export TOTK_ROMFS_PROOF_DIR="$PROFILE"\n'
         'export TOTK_GAME_SLOT_DIR="$HOME/Library/Application Support/MacNativeGames/game-slot"\n'
         'export TOTK_SHARED_FONTS="$ROOT/shared-fonts"\n'
@@ -156,7 +159,7 @@ def assemble(args):
         launch.write_text('#!/bin/sh\nset -eu\n'
         'cd "$(dirname "$0")"\n'
         'export TOTK_ROMFS="$PWD/romfs"\n'
-        'export TOTK_PROFILE_DIR="$PWD/user-data"\n'
+        'export TOTK_SLOT_OWNER=user TOTK_PROFILE_DIR="$PWD/user-data"\n'
         'export TOTK_SHARED_FONTS="$PWD/shared-fonts"\n'
         'export TOTK_SHADER_CACHE="$PWD/user-data/shader-cache"\n'
         'export TOTK_SHADER_SEED=off\n'
@@ -251,7 +254,9 @@ def pack(args):
         subprocess.run(['codesign', '--force', '--sign', '-', f'-r=designated => identifier "{info["CFBundleIdentifier"]}"', str(partial)], check=True)
         from build_app import wait_until_closed
         wait_until_closed(output)
-        install_app(partial, output)
+        replaced = []   # deleted only once the new App passes its check, as Tears of the Kingdom's (build_app.check_installed)
+        install_app(partial, output, remove=replaced.append)
+        check_installed(output, work / 'logs', replaced)
     return output
 
 
@@ -279,4 +284,5 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    from tmnt_work import entry
+    entry(main)

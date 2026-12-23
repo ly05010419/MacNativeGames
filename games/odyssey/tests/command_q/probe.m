@@ -10,8 +10,11 @@ int runtime_fs_save_busy(void){return mode==2||(mode==1&&runtime_now_ns()<200000
 _Noreturn void runtime_fail(const char *message){fprintf(stderr,"FAIL: %s\n",message);exit(1);}
 void runtime_input_key(unsigned code,int down){(void)code;(void)down;}
 void runtime_input_clear(void){}
+uint8_t runtime_phone_rumble(void) { return 0; }
 #ifndef FRONTEND_REAL_GAMEPAD
 void runtime_gamepad_start(void){}
+MNGPhoneMotion runtime_phone_motion(void) { return 0; }
+void runtime_phone_pad_set(int seat, const uint8_t *sample){(void)seat;(void)sample;}
 #endif
 #ifndef FRONTEND_REAL_GAMEPAD
 void runtime_gamepad_settings_enable(int on){(void)on;}
@@ -142,6 +145,7 @@ int main(int argc,char **argv){
   window.contentView=[[TOTKInputView alloc] initWithFrame:window.contentView.bounds];
   [window makeFirstResponder:window.contentView];
   front_install_menu();
+  phone_install_menu();
   [NSApp finishLaunching];
   if(atoi(argv[2])){
    NSTextField *field=[[NSTextField alloc] initWithFrame:NSMakeRect(10,10,200,25)];

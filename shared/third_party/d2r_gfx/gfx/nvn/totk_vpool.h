@@ -40,6 +40,8 @@ void totk_vpool_note_taken(const pool_t *pool);
 int totk_vpool_map(pool_t *virtual_pool, int count, const totk_mapping_request *requests);
 // TOTK diagnostics: CPU address of the physical backing of a virtual-pool range (1 = mapped, *cpu set).
 int totk_vpool_backing(uintptr_t va, uint64_t len, uintptr_t *cpu);
+// Backing physical pool flags for a virtual-pool range (1 = at least the start of the range is mapped, *pflags_out set).
+int totk_vpool_backing_flags(uintptr_t va, uint64_t len, uint32_t *pflags_out);
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
 #else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
@@ -59,3 +61,7 @@ int totk_vpool_range_aliased(uint64_t addr, uint64_t len);
 #endif
 #endif
 #endif
+// Copy what the game wrote since the last call (dirty-run tracking) into every mirrored physical pool's aligned
+// storage: call at each queue submission, before the GPU may read a virtual alias of the mirror (totk_vpool.c).
+// Cheap when no pool is mirrored.
+void totk_vpool_sync(void);

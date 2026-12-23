@@ -1,0 +1,23 @@
+{
+  "title_id": "0400DDB020648000",
+  "content_version": 262144,
+  "main_build_id": "afd670b6ba27b9e68d268e601bf91acdd2617e58",
+  "exefs_sha256": {
+    "main": "e95f8bfdd632021a53f2e72b41bfa9dcaa5ed0c254314b0188049465fe4f992b",
+    "main.npdm": "00a2825717ef53493eb54cbfcebf181167ff2b6536bdd2a4d0999a7437020134",
+    "rtld": "9fc4d227beeddc928acc7c96e2bd961248b44731f498dd72f1dfebb79c90d505",
+    "sdk": "fb7aeedbf69ee068dd9eaefaac9483178ee25ade844f2da1dd1664b8ae0e1dba",
+    "subsdk0": "58e73d8ff16da7a502fb7cdfe7d326a6f6d9d359bc04d0f6067a94634899eba9",
+    "subsdk1": "67a947d0c4627152955cf47e3a60171759e97eb36d1bbeca92de2b0cad5ec9cb"
+  },
+  "display_version": "262144",
+  "romfs_files": {
+    "list": "romfs-v262144.tsv.gz",
+    "files": 150,
+    "note": "every RomFS file of update 262144 by path, size and SHA-256 prefix (scripts/romfs_pin.py), taken from the NUP table of contents. The update package is a superset of the base; the base is not merged. subsdk0 and subsdk1 are in the ExeFS hash list and are not loaded."
+  },
+  "rewritten_sha256": {
+    "main.patched.bin": "075a419f90375781d1e74a7a239f4e8d29f0c3e32fda13760d3340f2fc2f96e2",
+    "sdk.patched.bin": "c632fafb2bf613771005571c3627f51d7dc84720b9ae61e95e35f4a180b4d726"
+  }
+}

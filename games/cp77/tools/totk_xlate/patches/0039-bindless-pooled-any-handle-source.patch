@@ -1,0 +1,40 @@
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs
+@@ -95,21 +95,27 @@
+ 
+             Operand bindlessHandle = texOp.GetSource(0);
+ 
+-            if (bindlessHandle.AsgOp is PhiNode phi)
++            // nxnative: a sampled texture other than a buffer texture indexes the game's whole texture and sampler pools,
++            // and any image indexes the image pool by ID; rejecting untraced handle sources deleted reads and turned them into 0.0.
++            bool pooled = texOp.Inst.IsImage() || (texOp.Type & SamplerType.Mask) != SamplerType.TextureBuffer;
++            if (!pooled)
+             {
+-                for (int srcIndex = 0; srcIndex < phi.SourcesCount; srcIndex++)
++                if (bindlessHandle.AsgOp is PhiNode phi)
+                 {
+-                    Operand phiSource = phi.GetSource(srcIndex);
+-
+-                    if (phiSource.AsgOp is not PhiNode && !IsBindlessAccessAllowed(phiSource))
++                    for (int srcIndex = 0; srcIndex < phi.SourcesCount; srcIndex++)
+                     {
+-                        return false;
++                        Operand phiSource = phi.GetSource(srcIndex);
++
++                        if (phiSource.AsgOp is not PhiNode && !IsBindlessAccessAllowed(phiSource))
++                        {
++                            return false;
++                        }
+                     }
+                 }
+-            }
+-            else if (!IsBindlessAccessAllowed(bindlessHandle))
+-            {
+-                return false;
++                else if (!IsBindlessAccessAllowed(bindlessHandle))
++                {
++                    return false;
++                }
+             }
+ 
+             Operand textureHandle = OperandHelper.Local();

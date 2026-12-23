@@ -1,0 +1,1 @@
+../../totk/scripts/install_texture_pack.py

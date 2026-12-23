@@ -16,6 +16,7 @@
 #include <TargetConditionals.h>
 #include "text_padding_v143.h"   /* who owns which bytes after the code */
 #include "prompt_cache_v143.h"
+#include "physics_steps.h"
 #include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* mfx_target_pack: the fixed MetalFX output size */
 _Static_assert(PAD_V143_ASPECT_LEN == 4 * ASPECT_STUB && PAD_V143_VERT_LEN == 2 * ASPECT_VSTUB, "1.4.3 padding: aspect stub sizes");
 #if !TARGET_OS_IPHONE
@@ -284,6 +285,36 @@ static void patch_fade_increment(Module *m){
     memcpy(m->base+0x615660,&jump_s4,4);
 #endif
     fprintf(stderr,"[totk] 1.4.3 high-FPS fix: LOD/actor fade counters clamped to >= 1 at 4 sites (prevents translucent objects above 60 FPS), veneer +%#llx\n",(unsigned long long)stub);
+}
+/* At least one physics step a frame (physics_steps.h): the count is made at main+0x14ca98, in the first job of the physics
+   update, and by the same code at main+0x299f2c0. TOTK_HIGHFPS_FIX=0 keeps the original. */
+static void patch_physics_steps(Module *m){
+    const char *e=getenv("TOTK_HIGHFPS_FIX");if(e&&!strcmp(e,"0"))return;
+    const uint64_t stub=PAD_V143_BASE(m)+PAD_V143_STEPS;
+    if(!PAD_V143_TAIL_FITS(m)||stub+PAD_V143_STEPS_LEN>PAD_V143_BASE(m)+PAD_V143_SIZE)runtime_fail("1.4.3 physics-step veneer layout");
+    _Static_assert(sizeof physics_steps_code==PAD_V143_STEPS_LEN,"1.4.3 padding: the physics-step veneer's size");
+    const Patch words[]={
+        {0x14ca94,0x1f000820,0x1f000820},   /* fmadd s0, s1, s0, s2: count * ratio + 0.001 */
+        {0x14ca98,0x1e380001,branch(0x14ca98,stub)|PHYSICS_STEPS_BL},   /* fcvtzs w1, s0 */
+        {0x14ca9c,0xb902d001,0xb902d001},   /* str w1, [x0, #0x2d0] */
+        {0x14caa0,0xf9403d08,0xf9403d08},   /* ldr x8, [x8, #0x78] */
+        {0x14caa4,0xd63f0100,0xd63f0100},   /* blr x8: the world takes the count */
+        {0x299f2bc,0x1f000820,0x1f000820},
+        {0x299f2c0,0x1e380001,branch(0x299f2c0,stub)|PHYSICS_STEPS_BL},
+        {0x299f2c4,0xb902d001,0xb902d001},
+        {0x299f2c8,0xf9403d08,0xf9403d08},
+        {0x299f2cc,0xd63f0100,0xd63f0100},
+    };
+#if TARGET_OS_IPHONE
+    for(unsigned i=0;i<sizeof words/sizeof *words;i++){uint32_t got;memcpy(&got,m->base+words[i].off,4);if(got!=words[i].replacement)runtime_fail("1.4.3 embedded physics-step patch mismatch");}
+    if(memcmp(m->base+stub,physics_steps_code,sizeof physics_steps_code))runtime_fail("1.4.3 embedded physics-step veneer mismatch");
+#else
+    for(unsigned i=0;i<sizeof words/sizeof *words;i++){uint32_t w;memcpy(&w,m->base+words[i].off,4);if(w!=words[i].original)runtime_fail("1.4.3 physics steps: original instruction mismatch");}
+    for(unsigned i=0;i<sizeof physics_steps_code;i++)if(m->base[stub+i])runtime_fail("1.4.3 physics-step veneer padding not empty");
+    memcpy(m->base+stub,physics_steps_code,sizeof physics_steps_code);
+    for(unsigned i=0;i<sizeof words/sizeof *words;i++)memcpy(m->base+words[i].off,&words[i].replacement,4);
+#endif
+    fprintf(stderr,"[totk] 1.4.3 high-FPS fix: at least one physics step a frame at 2 sites, veneer +%#llx\n",(unsigned long long)stub);
 }
 /* Benchmark camera (survey sessions only, 2026-10-20). The look-at camera update stores the frame's eye (doubles +0x60,
    floats +0x38), target (doubles +0x78, floats +0x44) and normalised up (+0x50) into the camera in x20 at
@@ -1058,6 +1089,7 @@ void runtime_game_patches(Module *m) {
     patch_fixed_res(m);
     patch_slowmo_bounce(m);
     patch_fade_increment(m);
+    patch_physics_steps(m);
 #if !TARGET_OS_IPHONE
     diag_main=m;   /* frmwatch / xpoke */
     totk_vr_bind(m,&V143_VR);   /* the VR camera's helpers and probes (totk_vr_headlook.h) */
@@ -1214,7 +1246,7 @@ int runtime_output_res(unsigned *w,unsigned *h){
                16 GB or more, user 2026-10-30), else 2K. The start stays 1080p; only the swapchain and the heaps are
                sized for the largest. A 4K scene's heaps make the game create one 1,490 MiB memory pool at the start
                (+1,380 MiB for the application pool), which the graphics layer takes since it has no size limit on a
-               pool's zero-copy buffer (nvn_mtl.m pool_range_check, 2026-10-30). */
+               pool's zero-copy buffer (nvn_pool_buffer.inc pool_span_bad, 2026-10-30). */
             const char *dir=getenv("TOTK_ROMFS_PATCHES_OUT");char path[4096];
             static const unsigned sizes[][4]={{5120,2880,5120,2880},{3840,2160,3840,2160},{2560,1440,2560,1440}};   /* canvas, scene */
             for(unsigned i=0;i<sizeof sizes/sizeof *sizes&&!on;i++){

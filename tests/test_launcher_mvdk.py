@@ -1,8 +1,8 @@
 """Mario vs. Donkey Kong in MNG Launcher (user 2026-12-01: "加入 建议第一批"): its files are recognised, a build without its 1.0.1 update, another update or an add-on is refused before
 the build with the reason, the build runs games/mvdk/build.py, which runs scripts/build_mvdk.py with the launcher's
 arguments and its numbered steps as stage lines, the app (signed with its bundle ID as the designated requirement,
-recording its work folder) is found by org.macnativegames.mvdk, update_runtime.py answers a full build for it (there
-is no update without the game files), and its pages are Storage and Saves (its data is in MvDK/)."""
+recording its work folder) is found by org.macnativegames.mvdk and updated from that folder, and its pages are Storage
+and Saves (its data is in MvDK/)."""
 import contextlib
 import importlib.util
 import io
@@ -15,9 +15,10 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 
 from tools.builder import games, saves, storage  # noqa: E402
+from launcher_port_cases import NoWorkFolder  # noqa: E402
 from tools.builder_jobs import build_job, classify, installed, repo, tabs  # noqa: E402
 
 BASE, UPDATE, VERSION = '0100B99019412000', '0100B99019412800', 65536
@@ -78,7 +79,7 @@ class Wiring(unittest.TestCase):
         script = (ROOT / 'games/mvdk/scripts/build_mvdk.py').read_text()
         self.assertIn(f"APP_NAME, BUNDLE_ID, EXECUTABLE = '{build.APP_NAME}', '{build.BUNDLE_ID}'", script)
         self.assertIn("f'-r=designated => identifier \"{BUNDLE_ID}\"'", script)
-        self.assertIn('MNGWorkFolder=str(tree.parent.resolve())', script)
+        self.assertIn('**port_bundle.update_record(tree.parent.resolve(), GAME_DIR.parents[1])', script)
         self.assertIn('#define GAME_FOLDER "MvDK"', (ROOT / 'games/mvdk/runtime/game_version.h').read_text())
         self.assertEqual(games.MVDK.data_folder, 'MvDK')
         self.assertEqual(games.PAGES['mvdk'], ('storage', 'saves'))
@@ -152,20 +153,8 @@ class Adapter(unittest.TestCase):
         self.assertIn('ERROR: fake_build_mvdk.py stopped: RomFS: SHA-256 abc... is not the expected def...', text)
 
 
-class Update(unittest.TestCase):
-    def test_update_runtime_answers_a_full_build(self):
-        import update_runtime
-        with tempfile.TemporaryDirectory() as tmp:
-            app = Path(tmp) / 'Mario vs. Donkey Kong.app'
-            (app / 'Contents').mkdir(parents=True)
-            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
-                'CFBundleIdentifier': 'org.macnativegames.mvdk', 'CFBundleShortVersionString': '1.0.1',
-                'MNGWorkFolder': str(Path(tmp) / 'work')}))
-            answer = update_runtime.plan(app)
-            self.assertEqual((answer['kind'], answer['game'], answer['version']), ('full', 'mvdk', 'v65536'))
-            with self.assertRaises(update_runtime.BuildError) as refused:
-                update_runtime.main([str(app)])
-            self.assertIn('no update without its game files', str(refused.exception))
+class Update(NoWorkFolder, unittest.TestCase):   # with one: tests/test_mvdk_wonder_update.py
+    GAME, DISPLAY, VERSION = 'mvdk', '1.0.1', 'v65536'
 
 
 if __name__ == '__main__':

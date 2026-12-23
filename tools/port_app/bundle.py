@@ -18,7 +18,8 @@ import subprocess
 import sys
 import time
 
-from tools import finder_marks
+from tools import finder_marks, first_start
+from tools.app_seal import seal_problem
 
 REPO = Path(__file__).resolve().parents[2]
 LSREGISTER = Path('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister')
@@ -79,15 +80,22 @@ def deployment_target():
 
 
 def source_commit(repo=REPO):
-    """The checkout's commit (MNGSourceCommit: MNG Launcher's cards show it), None outside a Git checkout."""
-    done = subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+    """The source's commit in seven digits, as build_app.source_commit: of MNG Launcher's own copy of the source, which has
+    no .git, the one its .mng-source-commit names. None where neither says."""
+    marker = Path(repo) / '.mng-source-commit'
+    if marker.is_file():
+        return marker.read_text().strip()[:7]
+    done = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--short=7', 'HEAD'], capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 else None
 
 
 def update_record(work, repo=REPO, python=None):
     """What made the app, for MNG Launcher's update (update_runtime.py reads them; build_app.record_update_source writes
-    the same keys): this checkout, the work folder and the build's Python."""
-    return {'MNGSourceRepo': str(repo), 'MNGWorkFolder': str(work), 'MNGBuildPython': python or sys.executable}
+    the same keys): this checkout, the work folder and the build's Python; and its commit, which a crash report and the HUD
+    name, and by which MNG Launcher tells whether an update brings anything new (tools/builder_jobs/installed.py current)."""
+    commit = source_commit(repo)
+    return {'MNGSourceRepo': str(repo), 'MNGWorkFolder': str(work), 'MNGBuildPython': python or sys.executable,
+            **({'MNGSourceCommit': commit} if commit else {})}
 
 
 def write_info(app, info):
@@ -112,7 +120,9 @@ def sign(app, bundle_id, *, deep):
 # Contents/Helpers by its cdhash (codesign checks that, not the files in it), and a GameData bundle's 12 GB image would
 # be read again by --deep at every packaging (game_data.py; each bundle is checked once where it is signed).
 VERIFY = ('codesign', '--verify', '--strict')
-_STAGES = {}   # an app staged() is assembling (its absolute path) -> whether its packager asked for its seal to be checked
+# An app staged() is assembling (its absolute path) -> what its packager asked install_app for, done where the app stays: its
+# seal to be checked (verify_signature)
+_STAGES = {}
 
 
 def verify_signature(app):
@@ -120,19 +130,20 @@ def verify_signature(app):
     installed app's unchanged files are kept in it: checking it here as well would read the whole app (13 GB) twice."""
     key = os.path.abspath(app)
     if key in _STAGES:
-        _STAGES[key] = True
+        _STAGES[key] = {**_STAGES[key], 'check': True}
         return
     subprocess.run([*VERIFY, str(app)], check=True)
 
 
 def seal_valid(app):
-    """Whether the app's signature and the seal of its files verify (codesign --verify --strict, VERIFY)."""
-    return subprocess.run([*VERIFY, str(app)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    """Whether the app's signature and the seal of its files verify (codesign --verify --strict)."""
+    return seal_problem(app) is None
 
 
-def check_launcher(executable):
-    """The launcher's own check of the app it is in (--check: the game is not started)."""
-    subprocess.run([str(executable), '--check'], check=True)
+def _unsealed(app):
+    """The error for a new app whose seal does not verify, in codesign's words (build_app.install_app says the same)."""
+    return ValueError(f"{app}: the new app's signature does not verify (codesign --verify --strict: "
+                      f"{seal_problem(app) or 'it verified when asked again'}); the installed app is unchanged")
 
 
 @contextmanager
@@ -146,10 +157,10 @@ def staged(output):
     if stage.exists() or stage.is_symlink():
         shutil.rmtree(stage)
     key = os.path.abspath(stage)
-    _STAGES[key] = False
+    _STAGES[key] = {}
     try:
         yield stage
-        install_app(stage, output, check=_STAGES.pop(key))
+        install_app(stage, output, **_STAGES.pop(key))
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)   # only the new app's files: the installed app's never move into it
         raise
@@ -169,14 +180,20 @@ def install_app(stage, output, *, check=False, verify=None, remove=None):
 
     When a file was kept, or the packager asked (check: verify_signature in the staged block), the app's seal is checked,
     once. A kept file changed since its app was signed does not verify: everything goes back, and the new app's own files
-    go in. Any error puts the installed app back as it was. Returns the number of files kept."""
+    go in. Then the app is started once, only to check it (_ask). Any error puts the installed app back as it was. Returns
+    the number of files kept."""
     stage, output = Path(stage), Path(output)
     verify, remove = verify or seal_valid, remove or remove_in_background
     finder_marks.clear(stage)   # Finder may have marked it since it was signed (a folder iCloud Drive syncs)
     if not (output.exists() or output.is_symlink()):
         if check and not verify(stage):
-            raise subprocess.CalledProcessError(1, [*VERIFY, str(stage)])
+            raise _unsealed(stage)
         stage.rename(output)
+        try:
+            _ask(output, 'the app does not start: {}')
+        except BaseException:
+            output.rename(stage)   # nothing was there before; staged() removes it
+            raise
         return 0
     if output.is_symlink() or not output.is_dir():
         raise ValueError(f'{output} is not an app folder: give the path of the app itself')
@@ -191,12 +208,14 @@ def install_app(stage, output, *, check=False, verify=None, remove=None):
         kept = _merge(stage, output, replaced, (), seals, moves)
         if (kept[0] or check) and not verify(output):
             if not kept[0]:
-                raise subprocess.CalledProcessError(1, [*VERIFY, str(output)])
+                raise _unsealed(output)
             print('App: a file kept from the installed app no longer matches its seal; the new app\'s own files go in')
             moves.restore()
-            kept = _merge(stage, output, replaced, (), None, moves)
+            kept = _merge(stage, output, replaced, (), (seals[0], {}), moves)
             if check and not verify(output):
-                raise subprocess.CalledProcessError(1, [*VERIFY, str(output)])
+                raise _unsealed(output)
+        sealed = time.monotonic() - started
+        _ask(output, 'the new app does not start ({}); the previous app was put back')
     except BaseException as error:
         try:
             moves.restore()
@@ -207,11 +226,24 @@ def install_app(stage, output, *, check=False, verify=None, remove=None):
         raise
     if kept[0]:
         print(f'App: kept the folder and {kept[0]:,} unchanged files ({kept[1] / 1e9:.1f} GB) of the installed app; '
-              f'seal checked in {time.monotonic() - started:.0f} s')
+              f'seal checked in {sealed:.0f} s')
     stage.rename(replaced / '.new-copies')   # the new app's copies of the files kept
     for path in (*leftovers, replaced):
         remove(path)
     return kept[0]
+
+
+def _ask(app, words):
+    """The app in its place asked by its launcher's --check, which starts no game (tools/first_start.py), as Tears of the
+    Kingdom's is (build_app.check_installed). macOS reads all of a new app then, not at the player's first start, and an app
+    that does not start is not left there. Never in the .partial folder: its look at that one is thrown away with it, 103 of
+    the 105 seconds of packing Persona 5 Royal (13.7 GB) at every update (2026-12-23)."""
+    print('App: macOS checks it once (seconds in a folder it has checked before, a few minutes for a new app)', flush=True)
+    started = time.monotonic()
+    problem = first_start.ask_launcher(app)
+    print(f'App: checked in {time.monotonic() - started:.0f} s', flush=True)
+    if problem:
+        raise ValueError(words.format(problem))
 
 
 def sealed_files(app):
@@ -234,24 +266,33 @@ def _kind(path):
 
 def _unchanged(rel, new, old, seals):
     """The same entry in both seals (a file's SHA-256, a link's target, nested code's hash) and the same mode."""
-    if seals is None or len(rel) < 2 or rel[0] != 'Contents':
-        return False
-    key = '/'.join(rel[1:])
-    entry = seals[0].get(key)
-    return (entry is not None and entry == seals[1].get(key)
+    entry = _sealed(rel, seals[0])
+    return (entry is not None and entry == _sealed(rel, seals[1])
             and stat.S_IMODE(os.lstat(new).st_mode) == stat.S_IMODE(os.lstat(old).st_mode))
 
 
+def _sealed(rel, seal):
+    return seal.get('/'.join(rel[1:])) if len(rel) > 1 and rel[0] == 'Contents' else None
+
+
+def _signed_by_itself(rel, seals):
+    """Whether the new app's seal has the folder as nested code (its cdhash): a bundle of its own, GameData or ShaderData.
+    Its files are not in the app's seal, so none of them is kept by itself; the bundle goes in as one folder. Moved one by
+    one its files each got a new ctime, which ARK's receipt of its image names, and a seed took 90,000 renames."""
+    entry = _sealed(rel, seals[0])
+    return isinstance(entry, dict) and 'cdhash' in entry
+
+
 def _merge(new, old, replaced, rel, seals, moves):
-    """Make the folder `old` hold what `new` holds: an entry unchanged (seals None: none) stays in old untouched, the rest
-    of old moves to the same place under replaced, the rest of new into old. Returns (files kept, their bytes)."""
+    """Make the folder `old` hold what `new` holds: an entry unchanged (the same in both seals) stays in old untouched, the
+    rest of old moves to the same place under replaced, the rest of new into old. Returns (files kept, their bytes)."""
     kept = [0, 0]
     for name in sorted(set(os.listdir(new)) | set(os.listdir(old))):
         n, o, r = new / name, old / name, (*rel, name)
         kind, was = _kind(n), _kind(o)
         if kind is not None and kind == was and _unchanged(r, n, o, seals):
             kept = [kept[0] + 1, kept[1] + (os.lstat(o).st_size if kind == 'file' else 0)]
-        elif kind == was == 'dir':
+        elif kind == was == 'dir' and not _signed_by_itself(r, seals):
             inner = _merge(n, o, replaced, r, seals, moves)
             kept = [kept[0] + inner[0], kept[1] + inner[1]]
         else:

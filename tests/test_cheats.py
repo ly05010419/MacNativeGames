@@ -92,8 +92,10 @@ class TheTwoZeldaGames(unittest.TestCase):
         self.assertEqual(sources[3], sources[0])   # the NS2 Edition asks the same collection for its own build
 
     def test_built_into_the_zelda_binaries_only(self):
-        lines = [l for l in game_text(MAKEFILE).splitlines() if l.startswith('\txcrun clang') and 'runtime/loader.c' in l]
+        lines = [l for l in game_text(MAKEFILE).splitlines() if l.startswith('\txcrun clang') and '$(RUNTIME_SRC)' in l]
         with_cheats = [l for l in lines if 'runtime/cheats.c runtime/cheat_vm.c' in l]
+        self.assertEqual(len(lines), 10)                               # every program of games/totk/Makefile
+        self.assertRegex(game_text(MAKEFILE), r'(?m)^SOME_PROGRAMS := .*\bcheats\.c cheat_vm\.c\b')   # not in $(RUNTIME_SRC): only where named
         self.assertEqual(len(with_cheats), 6)                          # 1.0.0 / 1.2.1 / 1.4.3, BotW 1.6.0 / 1.9.0, the NS2 Edition
         self.assertEqual(sum('GAME_BOTW=1' in l for l in with_cheats), 2)
         ns2 = [l for l in with_cheats if 'GAME_NS2' in l]
@@ -747,7 +749,7 @@ class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
 
     def test_the_runtime_page_and_record(self):
         make = (ROOT/'games/totk/Makefile').read_text()
-        link = next(l for l in make.splitlines() if '-DGAME_TOTK2=1 -DGAME_NS2=1 -Ibuild' in l and 'runtime/loader.c' in l)
+        link = next(l for l in make.splitlines() if '-DGAME_TOTK2=1 -DGAME_NS2=1 -Ibuild' in l and '$(RUNTIME_SRC)' in l)
         self.assertIn('runtime/cheats.c runtime/cheat_vm.c', link)
         settings = (ROOT/'games/totk/runtime/settings_game.h').read_text()
         block = settings[settings.index('#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE'):]

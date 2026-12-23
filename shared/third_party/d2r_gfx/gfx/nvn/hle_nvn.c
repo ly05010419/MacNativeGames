@@ -2088,7 +2088,7 @@ static void write_texels(const tex_t *o, const view_t *v, const NVNcopyRegion *r
     if (v && v->set_format && v->format != o->d.format) die("WriteTexels: format-reinterpreting view not supported");
     x_drain(); mtl_write_texels(o, level, layer0, r, src, (size_t)row, (size_t)img);
 }
-#if defined(GAME_MVDK)
+#if defined(GAME_JAMBOREE) || defined(GAME_MVDK)
 /* Luigi's Mansion 3's movie decoder runs in native-texture mode: GetOutputBuffer gets a Buffer whose base is the game's
    NVNtexture, and the library copies the decoded frame into it. runtime/movie_host.c calls this with packed RGBA:
    returns 1 when obj is a live texture of an 8-bit RGBA format at least w x h (frame written at the origin of level 0),
@@ -2887,6 +2887,15 @@ NVN(nvnQueueFinalize, void, NVNqueue *q) { ((queue_t *)q)->magic = 0; }
 NVN(nvnQueueGetError, NVNqueueGetErrorResult, NVNqueue *q, NVNqueueErrorInfo *info) {
     (void)q; if (info) memset(info, 0, sizeof *info); return NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR;
 }
+#if defined(GAME_JAMBOREE)
+/* Bezel queries the queue's driver-memory totals after each present. The
+   Metal backend never allocates from the guest QueueBuilder's command,
+   control or compute rings. CommandBuffer usage is accounted separately. */
+NVN(nvnQueueGetTotalCommandMemoryUsed, size_t, NVNqueue *q) { (void)q; return 0; }
+NVN(nvnQueueGetTotalControlMemoryUsed, size_t, NVNqueue *q) { (void)q; return 0; }
+NVN(nvnQueueGetTotalComputeMemoryUsed, size_t, NVNqueue *q) { (void)q; return 0; }
+NVN(nvnQueueResetMemoryUsageCounts, void, NVNqueue *q) { (void)q; }
+#endif
 NVN(nvnQueueFlush, void, NVNqueue *q) { (void)q; }
 #if defined(GAME_MVDK)
 NVN(nvnQueueFinish, void, NVNqueue *q) { NVN_BLOCKING(); (void)q; totk_tl(TL_FINISH_IN, 0, 0); x_drain(); mtl_finish(); mtl_wb_fence_done(); totk_tl(TL_FINISH_OUT, 0, 0); }
@@ -33583,7 +33592,7 @@ static void tsummary(uint64_t frame) {
         py = cy; pk = ck; pw = cw; }
       pi = ci; pc = cc; pd = dr_; pf = frame; }
     uint64_t up, re, fa, pr; mtl_pkg_stats(&up, &re); nvn_dirty_stats(&fa, &pr);
-    LOG("[nvn] 预排布贴图 首传 %llu 张、池内容变化重传 %llu 次；写保护缺页 %llu 次、宿主写前解保护 %llu 页；漏检 %llu；已销毁池的残留只读页修复 %llu（累计）", up, re, fa, pr, mtl_pkg_miss(), (unsigned long long)nvn_dirty_dead_fixes());
+    LOG("[nvn] 预排布贴图 首传 %llu 张、池内容变化重传 %llu 次；写保护缺页 %llu 次、宿主写前解保护 %llu 页；漏检 %llu（累计）", up, re, fa, pr, mtl_pkg_miss());
     memset(g_tn, 0, sizeof g_tn);
 }
 // DM_SLOWFRAME=1（测试开关，真机经日志端口读）：逐帧计时先存近 16 帧环；滞后 8 帧（GPU / 上屏时刻已回）判掉帧，

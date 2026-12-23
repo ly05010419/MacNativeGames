@@ -15,6 +15,7 @@
    window says so. */
 #import <Cocoa/Cocoa.h>
 #include "../runtime/exit_reason.h"   /* every way out says why */
+#include "launcher_check.h"   /* --check: packaging starts the launcher once, so macOS has read the app */
 #include "../runtime/game_version.h"   /* GAME_FOLDER / GAME_NAME: the per-game names every port shares */
 #include <errno.h>
 #include <string.h>
@@ -239,8 +240,8 @@ static void fail(NSString *s) {
 static BOOL make_dir(NSString *p) { return [NSFileManager.defaultManager createDirectoryAtPath:p withIntermediateDirectories:YES attributes:nil error:nil]; }
 
 int main(int argc, char **argv) {
-    (void)argc; (void)argv;
     @autoreleasepool {
+        if (launcher_only_checks(argc, argv)) return launcher_check([work_folder() stringByAppendingPathComponent:@"build/alc-native"].fileSystemRepresentation);
         [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
         /* Like the TotK app: straight into the game. The window is shown only when it has something to say — the first
            run (no saved settings yet) or when Option is held at launch, which is also how the saved settings are
@@ -333,8 +334,11 @@ int main(int argc, char **argv) {
            frame 0 with no present (CHANGELOG, stage 3). The Makefile's boot target sets it too. */
         setenv("TOTK_FREE_CORES", "1", 1);
         setenv("TOTK_GPU_ALLOW_SUBMIT", "1", 1); setenv("TOTK_GPU_WIDEN", "1", 1); setenv("TOTK_GPU_BLOCKRT", "1", 1);
-        setenv("TOTK_GPU_MIDCLEAR", "1", 1); setenv("TOTK_GPU_BUDGET_MB", "5000", 1);
+        setenv("TOTK_GPU_MIDCLEAR", "1", 1);
         setenv("DM_PRESENT_LINK_FALLBACK", "1", 1);   // keep presenting when macOS pauses the display link for a window it thinks covered
+        /* The game runs from the work folder, where no Info.plist lies above it (shared/runtime/crash_log.h crash_find_commit) */
+        NSString *commit = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MNGSourceCommit"];
+        if ([commit isKindOfClass:NSString.class] && commit.length) setenv("TOTK_SOURCE_COMMIT", commit.UTF8String, 1);
         setenv("TOTK_SLOT_OWNER", "user", 1); setenv("TOTK_SLOT_PURPOSE", "player", 1);
         unsetenv("TOTK_HEADLESS");
         { NSString *cmds = [data stringByAppendingPathComponent:@"input.txt"]; FILE *cf = fopen(cmds.fileSystemRepresentation, "w"); if (cf) fclose(cf);

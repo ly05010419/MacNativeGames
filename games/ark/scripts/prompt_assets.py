@@ -1,0 +1,1 @@
+../../totk/scripts/prompt_assets.py

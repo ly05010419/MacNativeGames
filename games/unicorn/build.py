@@ -31,8 +31,11 @@ the Launcher's offline store), and a rewrite byte-identical to the pinned one is
 The app is small: it runs <work>/build/unicorn-native in the work folder (app/launcher.m reads UnicornWorkFolder), where
 the game data, the saves (user-data/save), the shader cache and boot.log stay, so the work folder must be kept. The app
 is signed with its bundle ID as the designated requirement and records the checkout, the work folder and this Python
-(MNGSourceRepo, MNGWorkFolder, MNGBuildPython). There is no update without the game files: a rebuild with them reuses
-the work folder the app records."""
+(MNGSourceRepo, MNGWorkFolder, MNGBuildPython).
+
+update_runtime.py updates the installed app without the game files (blocker, update): the same steps from the work folder
+the app records, with the add-ons the last build extracted. A step whose verified result is not there stops before it
+clears anything (adapter.need_game)."""
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
@@ -75,7 +78,7 @@ class Job:
     game: Path
     update: Path
     keys: Path
-    dlc: tuple
+    dlc: tuple          # the add-on packages; None in an update: the ones the work folder holds
     firmware: Path
     shared_fonts: Path
     out: Path
@@ -140,14 +143,10 @@ def read_json(path):
         return {}
 
 
-def same_source(record, path):
-    return bool(record) and record.get('source') == str(path) and record.get('source_size') == Path(path).stat().st_size
-
-
 def code_done(job, update):
     """The update's ExeFS extracted from this very file and equal to the pinned 1.05 one."""
     folder = job.work / f'extracted/{VERSION}'
-    return (same_source(read_json(folder / 'extraction-manifest.json'), update)
+    return (adapter.same_source(read_json(folder / 'extraction-manifest.json'), update)
             and all(matches(folder / 'exefs' / n, h) for n, h in EXPECTED['exefs_sha256'].items()))
 
 
@@ -167,8 +166,14 @@ def romfs_done(job, game, update):
     except OSError:
         return False
     return (index.get('status') == 'pass' and index.get('romfs_sha256') == EXPECTED['romfs']['sha256']
-            and size == EXPECTED['romfs']['size'] and same_source(index.get('base'), game)
-            and same_source(index.get('update'), update))
+            and size == EXPECTED['romfs']['size'] and adapter.same_source(index.get('base'), game)
+            and adapter.same_source(index.get('update'), update))
+
+
+def kept_addons(work):
+    """The add-ons the last build extracted, as an update names them: by index, without their packages."""
+    folder = Path(work) / f'extracted/{VERSION}/aoc'
+    return {index: None for index in EXPECTED['aoc'] if (folder / index).is_dir()}
 
 
 def addons_done(job, packages):
@@ -179,7 +184,7 @@ def addons_done(job, packages):
         return False
     for index, package in packages.items():
         report, pin = read_json(folder / index / 'index.json'), EXPECTED['aoc'][index]
-        if not (report.get('status') == 'pass' and report.get('source') == str(package)
+        if not (report.get('status') == 'pass' and (package is None or report.get('source') == str(package))
                 and matches(folder / index / 'romfs.bin', pin['sha256'])):
             return False
     return True
@@ -304,8 +309,8 @@ def step_tools(job):
 
 def unpacked(job, python, path, role):
     """An .nsz as the NSP it holds (nsz -D, its NCA hashes verified), kept in <work>/containers/<role> and reused while
-    the .nsz is the same file; any other file as it is."""
-    if path.suffix.lower() != '.nsz':
+    the .nsz is the same file; any other file (and none, in an update) as it is."""
+    if path is None or path.suffix.lower() != '.nsz':
         return path
     folder = job.work / 'containers' / role
     output, record = folder / f'{path.stem}.nsp', folder / f'{path.stem}.json'
@@ -327,8 +332,8 @@ def step_code(job, python):
     """The containers as NSP, the 1.05 ExeFS, the rewrite of main and sdk. Returns (base, update, add-ons by index)."""
     game = unpacked(job, python, job.game, 'base')
     update = unpacked(job, python, job.update, 'update')
-    packages = {}
-    for dlc in job.dlc:
+    packages = kept_addons(job.work) if job.dlc is None else {}
+    for dlc in job.dlc or ():
         package = unpacked(job, python, dlc, 'dlc')
         index = addon_index(package)
         if index in packages:
@@ -338,6 +343,7 @@ def step_code(job, python):
     if code_done(job, update):
         say(f'2/{STEPS} code: the {SHOWN} code is already extracted and verified')
     else:
+        adapter.need_game(update, f'{SHOWN} code')
         say(f'2/{STEPS} code: extracting and verifying the {SHOWN} code from {job.update.name}')
         shutil.rmtree(folder / 'exefs', ignore_errors=True)
         (folder / 'extraction-manifest.json').unlink(missing_ok=True)
@@ -369,6 +375,7 @@ def step_romfs(job, python, game, update):
     if romfs_done(job, game, update):
         say(f'3/{STEPS} data: the RomFS is already merged and verified')
         return
+    adapter.need_game(game, f'{SHOWN} RomFS')
     say(f'3/{STEPS} data: merging the base and {SHOWN} RomFS and verifying all six IVFC levels '
         f'({EXPECTED["romfs"]["size"] / 2**30:.1f} GB; several minutes)')
     shutil.rmtree(romfs, ignore_errors=True)
@@ -405,6 +412,7 @@ def step_addons(job, python, packages):
         say(f'3/{STEPS} data: add-on {", ".join(sorted(packages))} already extracted and verified' if packages
             else f'3/{STEPS} data: no add-ons')
         return
+    adapter.need_game(job.game, 'add-ons')
     shutil.rmtree(folder, ignore_errors=True)
     if not packages:
         say(f'3/{STEPS} data: no add-ons (the ones an earlier build extracted are removed)')
@@ -437,10 +445,13 @@ def record_inputs(work):
 
 def app_icon(job, python, game):
     """<work>/build/AppIcon.icns from the base game's own control data (scripts/extract_app_icon.py), kept for the next
-    build; MNG Launcher draws the game's case from it. None when the file gives none: the app still plays."""
+    build; MNG Launcher draws the game's case from it. None when the file gives none, and in an update (game is None)
+    after a build that found none: the app still plays."""
     icon = job.work / 'build/AppIcon.icns'
     if icon.is_file():
         return icon
+    if game is None:
+        return None
     icon.parent.mkdir(parents=True, exist_ok=True)
     try:
         run([python, '-B', 'scripts/extract_app_icon.py', game, '--keys', job.keys, '--title', TITLE, '--output', icon],
@@ -517,10 +528,14 @@ def build(argv=None):
     args = arguments(argv)
     game, keys, update, dlc = inputs(args)
     out, work = adapter.output_and_work(args, game, APP_NAME, TREE)
-    job = Job(game, update, keys, dlc, adapter.given(args.firmware), adapter.given(args.shared_fonts), out, work)
+    return make_app(Job(game, update, keys, dlc, adapter.given(args.firmware), adapter.given(args.shared_fonts), out, work))
+
+
+def make_app(job):
+    """The six steps, each skipped when the work folder holds its verified result."""
     fonts = font_source(job)
     check_space(job)
-    say(f'Unicorn Overlord {SHOWN} (Asia); work folder {work}')
+    say(f'Unicorn Overlord {SHOWN} (Asia); work folder {job.work}')
     started = time.time()
     python, found = step_tools(job)
     game, update, packages = step_code(job, python)
@@ -530,19 +545,27 @@ def build(argv=None):
     step_shaders(job, python, found)
     step_runtime(job, python, found)
     step_app(job, python, found, game)
-    say(f'Built: {out} in {(time.time() - started) / 60:.0f} min. It runs the game from the work folder {work}, '
+    say(f'Built: {job.out} in {(time.time() - started) / 60:.0f} min. It runs the game from the work folder {job.work}, '
         'which holds the game data and the saves: keep it')
-    return out
+    return job.out
 
 
-def no_update(app, work):
-    """update_runtime.py never asks (a full build only); `build.py --update-app` says why."""
-    raise ValueError('Unicorn Overlord has no update without its game files: build it again with them '
-                     '(the work folder the app records is reused)')
+# --- the express update (update_runtime.py) -----------------------------------------------------------------------
+
+def blocker(app, work):
+    """'' when the app can be made again from its work folder without the game files, else why it cannot."""
+    return adapter.app_blocker(app, APP_NAME, BUNDLE_ID,
+                               adapter.extracted_files(work, VERSION, SHOWN, EXPECTED['exefs_sha256'], fonts=False))
+
+
+def update(app, work):
+    """The installed app made again without the game files: the build's own steps from its work folder."""
+    app, work = adapter.ready_to_update(app, work, blocker=blocker)
+    make_app(Job(None, None, None, None, None, None, app, work))
 
 
 def main(argv=None):
-    return adapter.main(build, no_update, argv)
+    return adapter.main(build, update, argv)
 
 
 if __name__ == '__main__':

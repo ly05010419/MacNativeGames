@@ -152,6 +152,11 @@ set -eu
 umask 077
 GAME="${0:A:h}/../Resources/game"
 GAME="${GAME:A}"
+# 打包器问一次（first_check）：游戏程序在就运行 App 里的一个小程序，不启动游戏，也不写任何文件
+if [[ "${1:-}" == --check ]]; then
+  [[ -x "$GAME/build/dave-native" ]] && exec "$GAME/build/spirv-cross/spirv-cross" --help >/dev/null 2>&1
+  exit 1
+fi
 DATA="${DAVE_DATA_DIR:-$HOME/Library/Application Support/MacNativeGames/Dave}"
 LOGS="${DAVE_LOG_DIR:-$HOME/Library/Logs/MacNativeGames/Dave}"
 MODE="${DAVE_NATIVE_MODE:-boot}"
@@ -168,10 +173,31 @@ export TOTK_GAME_SLOT_DIR="$DATA/game-slot" TOTK_ROMFS_PROOF_DIR="$DATA/romfs-pr
 export TOTK_SHARED_FONTS="$GAME/extracted/firmware/shared-fonts"
 export TOTK_ROMFS="$GAME/extracted/base/romfs" TOTK_ROMFS_PATCHES=0 TOTK_ROMFS_MODS=0
 export TOTK_GPU_ALLOW_SUBMIT=1 TOTK_GPU_WIDEN=1 TOTK_GPU_BLOCKRT=1 TOTK_GPU_MIDCLEAR=1
-export TOTK_GPU_BUDGET_MB=2048 TOTK_MFX_UPSCALE=0 TOTK_ASSUME_FOCUS=1 TOTK_WINDOW_SIZE=1280x720
+export TOTK_MFX_UPSCALE=0 TOTK_ASSUME_FOCUS=1 TOTK_WINDOW_SIZE=1280x720
 cd "$GAME"
 exec "$GAME/build/dave-native" "$GAME/rewritten/base" "$MODE" >"$LOG" 2>&1
 '''
+
+
+def first_check(app):
+    """新的 .app 文件夹里第一个程序启动时，macOS 会把整个 App 读一遍，之后就记住了（35 GB 实测 231 秒，2026-12-23）。
+    打包时先做完，玩家第一次打开就不用对着没有画面的屏幕等。"""
+    print('macOS 正在把新 App 检查一遍（几分钟，只有这一次）', flush=True)
+    done = subprocess.run([app / 'Contents/MacOS/Dave', '--check'], capture_output=True, text=True)
+    if done.returncode:
+        raise PackageError(f'App 打不开：{(done.stdout + done.stderr).strip() or f"退出码 {done.returncode}"}')
+
+
+def publish(stage, output):
+    """放到最终位置，在那里检查一遍（macOS 按文件夹记住）；打不开就收回来，不留在那里挡住下一次打包。"""
+    if output.exists() or output.is_symlink():
+        raise PackageError('打包期间输出路径已出现，保留原文件')
+    stage.rename(output)
+    try:
+        first_check(output)
+    except BaseException:
+        output.rename(stage)
+        raise
 
 
 def package(root, output, include_seed=True):
@@ -217,9 +243,7 @@ def package(root, output, include_seed=True):
         (resources / 'build-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         subprocess.run(['codesign', '--force', '--sign', '-', str(stage)], check=True, capture_output=True)
         subprocess.run(['codesign', '--verify', '--deep', '--strict', str(stage)], check=True, capture_output=True)
-        if output.exists() or output.is_symlink():
-            raise PackageError('打包期间输出路径已出现，保留原文件')
-        stage.rename(output)
+        publish(stage, output)
         print(json.dumps({'app': str(output), 'game_version': expected['version'],
                           'minimum_macos': minimum, 'shader_seed_count': seed_count,
                           'signature': 'ad-hoc，已通过严格校验，未公证'}, ensure_ascii=False, indent=2))

@@ -1,20 +1,6 @@
 import AppKit
 import SwiftUI
 
-struct StorageState: Decodable {
-    struct Size: Decodable { let bytes: Int; let files: Int; let shown: String; let errors: [String] }
-    struct Folder: Decodable, Identifiable {
-        let id, label, path, kind, `where`, note: String
-        let exists, movable: Bool
-        let prunable: Bool?   // the game has work_prune.py: the work folder's 安全清理空间 button
-        let size: Size?
-        let detail, confirm: String
-    }
-    let title: String
-    let note: String
-    let folders: [Folder]
-}
-
 /// The words only this page's Swift side says (the rest comes from tab_storage.py, in the same language).
 enum StorageText {
     /// What a finished build does to its work folder (the game's work_prune.py), from this page (user 2026-11-18:
@@ -34,13 +20,6 @@ enum StorageText {
     static let alsoSaves = T.s("Delete the saves and settings too", "也删除存档和设置")
     static let uninstallNow = T.s("Uninstall", "卸载")
     static let stays = T.s("stays", "保留")
-}
-
-struct UninstallPlan: Decodable {
-    struct Item: Decodable, Identifiable { let id, label, path, size, stays: String }
-    let items: [Item]
-    let saves: Bool
-    let busy, confirm: String
 }
 
 /// The work folder the app records and the game's shader cache (tab_storage.py over tools/builder/storage.py): where
@@ -128,19 +107,18 @@ struct StoragePage: View {
     /// The question: what would go, asked of tab_storage.uninstall_plan (again when the saves switch changes).
     private func askUninstall() {
         Task {
-            do { uninstallPlan = try await TabClient.decode(UninstallPlan.self, "storage", "uninstall_plan", app: app, args: ["saves": uninstallSaves]) }
+            do { uninstallPlan = try await Ask.uninstallPlan(app, saves: uninstallSaves).answer() }
             catch { report(error.localizedDescription, failed: true) }
         }
     }
 
     private func runUninstall() {
-        struct Done: Decodable { let message: String; let app_gone: Bool }
         let saves = uninstallSaves
         uninstallPlan = nil
         working = true
         Task {
             do {
-                let r = try await TabClient.decode(Done.self, "storage", "uninstall", app: app, args: ["saves": saves, "confirmed": true])
+                let r = try await Ask.uninstall(app, saves: saves).answer()
                 report(r.message, failed: false)
                 if r.app_gone { await model.loadInstalled() }   // the game's card goes back to "not built yet"
             } catch { report(error.localizedDescription, failed: true) }
@@ -163,7 +141,7 @@ struct StoragePage: View {
                 // The work folder sheds only what no later build reads, with no question: the next update stays an express
                 // one (user 2026-11-18, in place of 2026-11-12's clean, which emptied it). The shader cache shows where it
                 // is and its size. `mng page storage clean|move` do more.
-                if f.id == "work" {
+                if f.id == StorageState.workFolder {
                     Text(f.note).font(.caption2).foregroundStyle(.tertiary)
                     if f.prunable == true {
                         Button(StorageText.safeClean) { safeClean() }
@@ -179,7 +157,7 @@ struct StoragePage: View {
     /// The folders with the sizes measured before (and when); measuring a big work folder takes a while, so a new
     /// measurement waits for the button (user 2026-11-12).
     private func load() async {
-        do { state = try await TabClient.decode(StorageState.self, "storage", "state", app: app); error = nil }
+        do { state = try await Ask.storage(app).answer(); error = nil }
         catch { self.error = error.localizedDescription; return }
         sizes = [:]
     }
@@ -193,7 +171,7 @@ struct StoragePage: View {
 
     private func measure(_ id: String) async {
         measuring.insert(id)
-        do { sizes[id] = try await TabClient.decode(StorageState.Folder.self, "storage", "measure", app: app, args: ["folder": id]) }
+        do { sizes[id] = try await Ask.measure(app, folder: id).answer() }
         catch { report(error.localizedDescription, failed: true) }
         measuring.remove(id)
     }
@@ -201,16 +179,15 @@ struct StoragePage: View {
     private func report(_ text: String, failed: Bool) { status = text; self.failed = failed }
 
     private func safeClean() {
-        struct Freed: Decodable { let message: String }
         working = true
         Task {
             do {
-                let r = try await TabClient.decode(Freed.self, "storage", "safe_clean", app: app)
+                let r = try await Ask.safeClean(app).answer()
                 report(r.message, failed: false)
             } catch { report(error.localizedDescription, failed: true) }
             working = false
             await load()             // the folders again, without the old size
-            await measure("work")    // and the size now (the trash being deleted is not counted; user 2026-11-18: an old
+            await measure(StorageState.workFolder)   // and the size now (the trash being deleted is not counted; user 2026-11-18: an old
         }                            // size stayed after a clean, "清理完 还是这么多？")
     }
 }

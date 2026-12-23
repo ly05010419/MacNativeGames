@@ -16,8 +16,9 @@ the .app folder stays, the game data bundle is kept when unchanged). This adapte
 stage lines (tools/port_app/adapter.relay), and refuses what it does not build (a build without the 1.0.1 update,
 add-ons) with the reason rather than leaving it out.
 
-There is no update without the game files: update_runtime.py answers 'full' for this app (FULL_BUILD_ONLY), and a
-rebuild with the game files reuses the work folder the app records."""
+Its express update (update_runtime.py) is the same five steps without the game files: build_mvdk.py --from-work on the
+work folder the app records, for the version the app is."""
+import json
 from pathlib import Path
 import os
 import sys
@@ -30,6 +31,8 @@ SCRIPT = GAME / 'scripts/build_mvdk.py'
 STEPS = 5                                    # build_mvdk.py's numbered steps
 STEP_NAMES = {1: 'tools', 2: 'code', 3: 'data', 4: 'app', 5: 'app'}   # for its lines without a name
 NEEDS_UPDATE = (f'{APP_NAME} is built as 1.0.1 (scripts/build_mvdk.py): give its 1.0.1 update NSP with --update')
+FOLDERS = {'1.0.1': 'mvdk101'}   # the version it runs -> its folder in the work folder (build_mvdk.py VERSIONS)
+TREE = 'mvdk'   # <work>/mvdk: the copy of this folder every step works in (build_mvdk.py prepare_work)
 NO_ADDONS = f'{APP_NAME} takes no add-on packages: leave out --dlc'
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
@@ -69,14 +72,21 @@ def build(argv=None):
     return out
 
 
-def no_update(app, work):
-    """update_runtime.py never asks (FULL_BUILD_ONLY); `build.py --update-app` says why."""
-    raise ValueError(f'{APP_NAME} has no update without its game files: build it again with them '
-                     '(the work folder the app records is reused)')
+# --- the express update (update_runtime.py) -----------------------------------------------------------------------
+
+def blocker(app, work):
+    """'' when the app can be made again from its work folder without the game files, else why it cannot."""
+    return adapter.version_blocker(app, APP_NAME, BUNDLE_ID, FOLDERS, lambda folder, shown: adapter.extracted_files(
+        Path(work) / TREE, folder, shown, json.loads((GAME / f'assets/expected-v{shown}.json').read_text())['exefs_sha256']))
+
+
+def update(app, work):
+    """The installed app made again from its work folder, without the game files."""
+    return adapter.from_work(SCRIPT, app, work, blocker=blocker, total=STEPS, names=STEP_NAMES)
 
 
 def main(argv=None):
-    return adapter.main(build, no_update, argv)
+    return adapter.main(build, update, argv)
 
 
 if __name__ == '__main__':

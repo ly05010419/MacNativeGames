@@ -9,10 +9,9 @@ Its Settings, Mods, Controls, Storage and Saves pages (opened under a game's car
 behind them stay in `tools/builder`, the models the pages call through `tools/builder_jobs/tab_*.py`
 ([builder.md](builder.md)).
 
-From 20 November 2026 the window's own code (the SwiftUI app, the files its signed release carries, the iPhone / iPad
-Launcher) is kept apart from the porting code, in a repository of its own that is not public; players download the
-Launcher. What it runs stays here: `tools/builder_jobs`, `tools/builder`, `tools/mng.py`, `build_app.py` and the games,
-which a release carries as its source.
+The window's own code is in [`launcher/`](../launcher/README.md); players download the signed Launcher. What it runs is
+the rest of this repository: `tools/builder_jobs`, `tools/builder`, `tools/mng.py`, `build_app.py` and the games. A release
+carries that as its source and gets newer code by itself ([below](#new-code-without-a-new-launcher)).
 
 ## Download builds
 
@@ -39,14 +38,37 @@ An iPhone / iPad build needs Xcode too.
 The Build page is three pages: 1 this Mac (what is missing, with its fix), 2 the game files and keys, 3 where the
 app goes and the build. Next opens when the page is done.
 
-### New code comes with a new Launcher
+### New code without a new Launcher
 
-Every job a Launcher runs, an express update too, uses the source that Launcher carries; its log names it
-(`Code: <commit> (the code this Launcher carries)`). New code reaches players only in a new Launcher (user 2026-11-20).
-From 1.0.2 to 1.1.1 a Launcher also downloaded signed source releases (tag `source-*`) and built with the newest; that
-is gone from the Launcher after 1.1.1. The home page still reads the release list at most once in ten minutes, only for
-the newest `launcher-v*` release (the version label turns blue, the update button below); GitHub is asked with the
-User-Agent `MNG-Launcher` and nothing about the player.
+A fix, a faster game or new shaders reach a player as a **code update**: the newest code published from this repository.
+Updating or building a game gets it first and works with it, in the same click. A new Launcher comes out only for what is
+in the Launcher itself: a new game (its case and scene), the window, the programs it carries (Python, the offline store,
+the shader translators). User 2026-12-22: "以后更新 我们只更新代码 用户极速更新就能下载代码用，除非launcher有更新 才更新launcher".
+
+- **What the player sees.** The Launcher asks at its start and every ten minutes. An installed game that the newest code
+  changes has a blue update button (`tools/game_code.py` tells which games a commit changes); 这次更新 at the bottom right
+  lists what the update brings. The update itself shows the download, then its usual steps. The Build page gets the
+  newest code when it opens, because the code that reads the game files must know the versions the build does.
+- **What is downloaded.** Only what differs from code that is on the Mac: 16 MB from 1.2.9's code to 1.3.0's, where the
+  whole code packed the same way is 56 MB. A package, `MNG-Code-<number>.mngcode`, holds one part for every Launcher it
+  is for and one from the code update before it; the Launcher takes the smallest that fits (`launcher/code_package.py`).
+  A download that is cut off goes on where it stopped.
+- **Where from.** The release `code` on GitHub, else `https://mac-native-games.com/code/`, which hands the same files on
+  for networks that do not reach GitHub (`MNGCodeUpdates` in the app's Info.plist). Nothing about the player is sent.
+- **What is trusted.** Only a package signed with the Developer ID of the team that signed the running Launcher. The
+  signature covers each part's SHA-256 and the digest of the finished folder; new code must also start with this
+  Launcher's Python before anything uses it. The checks are the signed app's own (`launcher/code_updates.py`), never a
+  download's. What fails is not used, and the log says why.
+- **Without a network** games are built and updated with the code that is here, as before. A player whose network reaches
+  neither address downloads the `.mngcode` file elsewhere and drops it on the window (or opens it).
+- **Where it is kept.** `Builder/sources/<64 digits>/`, beside the code the Launcher carried. After a build or an update
+  the ones that no game, job or Launcher needs any more are removed (`tools/builder_jobs/old_sources.py`).
+- **Launchers up to 1.3.0** cannot do this and need one more update of themselves. (1.0.2 to 1.1.1 downloaded signed
+  `source-*` releases; that was taken out again on 20 November 2026.)
+
+The log of a build or an update names its code: `Code: <commit> (downloaded since this Launcher)`, or `(the code this
+Launcher carries)`. Publishing one is the maintainer's: it is tried with every Launcher it is for, its own Python and
+window included, before it goes out.
 
 ### The Launcher updates itself (the button at the top right)
 
@@ -56,8 +78,8 @@ turning blue (its click downloads the disk image). A Launcher with the update bu
 - **The button.** At the home page's top right, only while a newer `launcher-v*` release is out (the same read of the
   release list as above, no other request). It is off while a build or a game's update runs: those use the Python
   inside the app.
-- **What a click does.** `launcher_update.py` (the Launcher's own repository), shipped inside the signed app beside
-  `launcher_releases.py`, downloads the release's `MNG-Launcher-<version>-macOS-arm64.zip` from GitHub, unpacks it and
+- **What a click does.** `launcher/launcher_update.py`, shipped inside the signed app beside `launcher_releases.py`,
+  downloads the release's `MNG-Launcher-<version>-macOS-arm64.zip` from GitHub, unpacks it and
   takes the app only when all of this holds: the archive is the size the release list names and holds the app alone (no
   name or link that would land outside it); the app says this bundle ID and that version, higher than the running one;
   its code signature is whole and satisfies the designated requirement of the Launcher that is running (the same
@@ -82,11 +104,11 @@ with `MNG_TEST_LAUNCHER_RELEASES=<folder of <version>/release/>` with two real s
 ## Where the Launcher comes from
 
 Only from its releases: the DMG (or ZIP) on GitHub Releases, signed and notarized, which updates itself from its button.
-It is no longer made from this checkout (its code is in its own repository since 2026-11-20). A release carries the
-committed source of one MacNativeGames commit (`source.tar.gz`, with that commit's `.prebuilt` programs) and runs only
-it. The engine's tests are this repository's own
-(`python3 -m unittest discover -s tests`); the window's are in the Launcher's repository, with the checks of what the
-window and this engine must agree on.
+A release carries the committed source of one MacNativeGames commit (`source.tar.gz`, with that commit's `.prebuilt`
+programs) and runs it, or a newer code update. The engine's tests are in `tests/`, the window's in `launcher/tests/`.
+Since code updates a window that is out goes on asking newer code: `launcher/tests/test_launcher_questions.py` gives
+every answer of the code to the window's own readers, and a code update is tried that way with the window of each
+Launcher it is for.
 
 ## What the player does
 

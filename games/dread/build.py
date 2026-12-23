@@ -419,10 +419,14 @@ def step_shaders(py, work, logs):
 
 def step_app(py, work, game, keys, out, logs, inputs):
     sys.path.insert(0, str(HERE/'scripts'))
+    from build_app import BuildError as AppError   # the new app's check (dread_bundle.publish, build_app.check_installed)
     from package_dread import package
     from types import SimpleNamespace
-    package(SimpleNamespace(run=run, build_info=build_info, EXPECTED=EXPECTED, VERSION=VERSION, BUILD_INFO=BUILD_INFO),
-            py, work, out, logs, inputs)
+    try:
+        package(SimpleNamespace(run=run, build_info=build_info, EXPECTED=EXPECTED, VERSION=VERSION, BUILD_INFO=BUILD_INFO),
+                py, work, out, logs, inputs)
+    except (ValueError, AppError) as error:
+        raise BuildError(str(error)) from error   # the ERROR line; anything but this BuildError was a traceback
 
 
 def update(app, work):

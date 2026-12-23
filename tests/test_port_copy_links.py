@@ -1,7 +1,8 @@
 """A port that builds in a copy of its folder in the work folder (Ori, Mario vs. Donkey Kong, Wonder) gets every file its
 links name: since 3964c8a2 (2026-11-22) runtime/movie_pace.h and others are links into the repository's shared/, and
 rsync -l copied them as links that point nowhere in the copy (2026-12-01: found by Luigi's Mansion 3's copy, then shown
-for Ori's). tools/port_app/adapter.resolve_outside_links puts their files in."""
+for Ori's). tools/port_app/adapter.resolve_outside_links puts their files in; that each build's own copy has them is in
+tests/test_work_copies.py, which runs it."""
 import os
 import subprocess
 import sys
@@ -61,11 +62,6 @@ class CopyLinks(unittest.TestCase):
             tree = Path(t) / 'ori'
             subprocess.run(['rsync', '-rlpD', f'{REPO / "games/ori"}/runtime/', f'{tree}/runtime/'], check=True)
             self.assertFalse((tree / 'runtime/movie_pace.h').exists())   # dangling: what the builds had
-
-    def test_the_copying_builds_call_it(self):
-        self.assertIn('adapter.resolve_outside_links(source, tree, skip=GENERATED)', (REPO / 'games/ori/build.py').read_text())
-        for game in ('mvdk', 'wonder'):
-            self.assertIn('resolve_outside_links(GAME_DIR, tree,', (REPO / f'games/{game}/scripts/build_{game}.py').read_text())
 
 
 if __name__ == '__main__':

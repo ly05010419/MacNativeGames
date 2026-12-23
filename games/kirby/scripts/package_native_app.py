@@ -151,8 +151,7 @@ def update_record(record_work, record_python):
     rebuild without --work reuses it, build_app.default_work) and the Python that ran the build."""
     if not record_work:
         return {}
-    return {"MNGSourceRepo": str(GAME.parents[1]), "MNGWorkFolder": str(Path(record_work).resolve()),
-            "MNGBuildPython": str(record_python or "")}
+    return bundle.update_record(Path(record_work).resolve(), GAME.parents[1], str(record_python or sys.executable))
 
 
 def place_shader_data(app, game, work, version, logs):

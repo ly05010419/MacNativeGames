@@ -15,6 +15,7 @@
    window says so. */
 #import <Cocoa/Cocoa.h>
 #include "../runtime/exit_reason.h"   /* every way out says why */
+#include "launcher_check.h"   /* --check: packaging starts the launcher once, so macOS has read the app */
 #include <stdarg.h>
 #include <errno.h>
 #include <string.h>
@@ -227,7 +228,7 @@ static NSString *screen_name(NSScreen *s) { return s.localizedName ?: @"?"; }
 @end
 
 static void fail(NSString *s) {
-    NSAlert *a = [NSAlert new]; a.messageText = T("Bayonetta 3 no pudo arrancar", "Bayonetta 3 could not start"); a.informativeText = s; [a runModal];
+    NSAlert *a = [NSAlert new]; a.messageText = T("Pokémon Legends: Arceus no pudo arrancar", "Pokémon Legends: Arceus could not start"); a.informativeText = s; [a runModal];
 }
 static void pla_trace(const char *fmt, ...) {
     if (!getenv("PLA_TRACE")) return;   /* PLA_TRACE=1 writes the launcher's start-up steps to /tmp/pla_launcher_trace.log */
@@ -237,14 +238,15 @@ static void pla_trace(const char *fmt, ...) {
 static BOOL make_dir(NSString *p) { return [NSFileManager.defaultManager createDirectoryAtPath:p withIntermediateDirectories:YES attributes:nil error:nil]; }
 
 int main(int argc, char **argv) {
-    (void)argc; (void)argv;
     @autoreleasepool {
+        if (launcher_only_checks(argc, argv)) return launcher_check([work_folder() stringByAppendingPathComponent:@"build/pla-native"].fileSystemRepresentation);
         [NSApplication sharedApplication]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
         pla_trace("entry");
         Launcher *l = [Launcher new]; NSApp.delegate = l;
         /* PLA_AUTOSTART=1 (tests, packaging check): skip the window and go straight to the game, the way a player's
            Start click would. */
-        if (getenv("PLA_AUTOSTART")) { l.launch = YES; NSApp.delegate = l; } else mng_quit_watch(); [NSApp run];
+        if (getenv("PLA_AUTOSTART")) l.launch = YES;
+        mng_quit_watch(); [NSApp run];
         if (!l.launch) return 0;
         NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
         pla_trace("launch=1");
@@ -292,8 +294,11 @@ int main(int argc, char **argv) {
         setenv("TOTK_ROMFS_PROOF_DIR", data.fileSystemRepresentation, 1);
         NSString *preferred = NSLocale.preferredLanguages.firstObject; if (preferred) setenv("TOTK_LOCALE", preferred.UTF8String, 1);
         setenv("TOTK_GPU_ALLOW_SUBMIT", "1", 1); setenv("TOTK_GPU_WIDEN", "1", 1); setenv("TOTK_GPU_BLOCKRT", "1", 1);
-        setenv("TOTK_GPU_MIDCLEAR", "1", 1); setenv("TOTK_GPU_BUDGET_MB", "5000", 1);
+        setenv("TOTK_GPU_MIDCLEAR", "1", 1);
         setenv("DM_PRESENT_LINK_FALLBACK", "1", 1);   // keep presenting when macOS pauses the display link for a window it thinks covered
+        /* The game runs from the work folder, where no Info.plist lies above it (shared/runtime/crash_log.h crash_find_commit) */
+        NSString *commit = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MNGSourceCommit"];
+        if ([commit isKindOfClass:NSString.class] && commit.length) setenv("TOTK_SOURCE_COMMIT", commit.UTF8String, 1);
         setenv("TOTK_SLOT_OWNER", "user", 1); setenv("TOTK_SLOT_PURPOSE", "player", 1);
         unsetenv("TOTK_HEADLESS");
         { NSString *cmds = [data stringByAppendingPathComponent:@"input.txt"]; FILE *cf = fopen(cmds.fileSystemRepresentation, "w"); if (cf) fclose(cf);

@@ -50,6 +50,7 @@ int runtime_rumble_enabled(void) { return 1; }
 int runtime_feedback_choice(int gyro) { return !gyro && rumbleOn; }
 int runtime_gyro_enabled(void) { return 0; }
 void runtime_hid_feedback_stats(uint64_t *values, uint64_t *reads) { *values = *reads = 0; }
+static int opened; int runtime_save_opened(void) { return opened; }
 static uint8_t image[16];
 uint8_t *runtime_module_base(const char *name) { (void)name; return image; }
 
