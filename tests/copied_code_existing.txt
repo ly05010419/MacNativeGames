@@ -24,17 +24,14 @@ fefw/scripts/prepare_modules.py
 fefw/third_party/d2r/equiv.py
 fefw/third_party/d2r/nsoimg.py
 kirby/scripts/extract_app_icon.py
-kirby/scripts/extract_exefs.py
 kirby/scripts/extract_romfs.py
 kirby/scripts/extract_shared_fonts.py
 kirby/third_party/totk-scripts/prepare_shader_seed.py
 lm3/scripts/extract_romfs.py
 lm3/scripts/extract_shared_fonts.py
-lm3/scripts/extract_update_romfs.py
 lm3/third_party/d2r/structck.py
 mk8dx/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
 mvdk/scripts/extract_app_icon.py
-mvdk/scripts/extract_exefs.py
 mvdk/scripts/extract_romfs.py
 mvdk/scripts/extract_shared_fonts.py
 mvdk/scripts/prepare_modules.py
@@ -85,7 +82,6 @@ tomodachi/tools/rewrite_modules.py
 tomodachi/tools/runtime_preflight.py
 totk/ios/tools/device_pipelines.py
 totk/ios/tools/install_device.py
-totk/scripts/extract_update_romfs.py
 totk/scripts/install_texture_pack.py
 totk/scripts/locate_shaders.py
 totk/third_party/d2r/equiv.py
@@ -97,7 +93,6 @@ unicorn/scripts/extract_shared_fonts.py
 unicorn/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
 w3/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
 wonder/scripts/extract_app_icon.py
-wonder/scripts/extract_exefs.py
 wonder/scripts/extract_romfs.py
 wonder/scripts/extract_shared_fonts.py
 wonder/scripts/prepare_modules.py

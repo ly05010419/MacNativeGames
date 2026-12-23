@@ -54,7 +54,9 @@ STANDARDS = {
     'shader data in its own signed bundle': lambda t: 'ShaderData-' in t or 'shader_data.place(' in t,
     # build_app.data_bundle: the RomFS image signed once in a bundle of its own (Contents/Helpers/GameData-<version>.bundle),
     # kept while the image is the same, and the app checked without --deep, so a packaging does not hash the image again;
-    # tools/port_app/game_data.py makes and places it for the ports (tests/test_port_game_data.py; 2026-12-10)
+    # tools/port_app/game_data.py makes and places it for the ports (tests/test_port_game_data.py; 2026-12-10). Each pack of
+    # add-on content is an image of the game as well, in a bundle of its own (tests/test_addon_bundles.py, every version with
+    # packs): Breath of the Wild NS2's 11 GB lay loose, 132-142 s of each express update (2026-12-23)
     'game data in its own signed bundle': lambda t: ('GameData-' in t or 'build_app.place_data_bundle(' in t
                                                      or 'game_data.place(' in t or 'game_data.carry(' in t),
     # tools/port_app/pipelines.mac_archive: the ports' packaging runs the runtime's pipeline-archive mode as build_app.py

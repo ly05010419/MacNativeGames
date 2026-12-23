@@ -159,6 +159,44 @@ class Update(UpdateCases, unittest.TestCase):
         self.assertTrue((self.out / f'{CARRIED}/aoc/1/index.json').is_file())
         self.assertIn('3/5 add-ons: 1 kept', text)
 
+    def test_the_add_ons_are_in_bundles_the_app_s_signature_does_not_read(self):
+        """The four packs are 4.4 GB: loose in the app, every packaging and update read them (2026-12-23)."""
+        self.installed()
+        addon = self.out / f'{CARRIED}/aoc/1'
+        self.assertTrue(addon.is_symlink())
+        self.assertEqual(addon.resolve().relative_to(self.out).parts[:3], ('Contents', 'Helpers', 'GameData-2.2.1-aoc1.bundle'))
+        self.assertEqual([name for name in self.build.bundle.sealed_files(self.out) if 'index.json' in name and 'aoc' in name], [])
+        file = (addon / 'index.json').stat()
+        self.assertEqual(self.make_again()[0], 0)
+        now = (addon / 'index.json').stat()
+        self.assertEqual((now.st_ino, now.st_mtime_ns), (file.st_ino, file.st_mtime_ns), 'the installed files stay')
+
+    def test_a_file_finder_left_beside_the_add_ons_does_not_stop_an_update(self):
+        self.installed()
+        (self.work / 'extracted/aoc/.DS_Store').write_bytes(b'Finder')
+        (self.work / 'extracted/aoc/.2.partial').mkdir()   # what a stopped extraction leaves
+        for _ in range(2):   # the app then carries the file too
+            code, text = self.make_again()
+            self.assertEqual(code, 0, text)
+            self.assertTrue((self.out / f'{CARRIED}/aoc/1').is_symlink())
+            self.assertEqual(self.build.blocker(self.out, self.work), '')
+        self.assertFalse((self.work / 'extracted/aoc/.2.partial').exists())
+
+    def test_an_app_with_loose_add_ons_gets_the_bundles_in_its_next_update(self):
+        self.installed()
+        self.before.unlink()
+        addon = self.out / f'{CARRIED}/aoc/1'
+        files = addon.resolve()
+        addon.unlink()
+        shutil.copytree(files, addon)
+        shutil.rmtree(files.parents[2])
+        self.build.bundle.sign(self.out, self.build.GAME['bundle_id'], deep=False)
+        self.assertEqual(self.build.blocker(self.out, self.work), '')
+        code, text = self.make_again()
+        self.assertEqual(code, 0, text)
+        self.assertTrue(addon.is_symlink())
+        self.assertTrue((addon / 'index.json').is_file())
+
     def test_an_app_whose_add_ons_left_the_work_folder_is_not_updated_without_them(self):
         """A build of 1.0.0 in the same work folder removes them: an update would take them from the player."""
         self.installed()

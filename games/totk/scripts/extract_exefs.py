@@ -157,32 +157,43 @@ def nca_inventory(f, entries, keys):
     return records
 
 
-def program_nca(records, update=False):
+TOTK_TITLE_ID = '0100F2C0115B6000'
+
+
+def has_bktr(hdr):
+    """Whether a Program NCA is an update's: a section of it patches the base game's."""
+    return any(hdr[0x400 + i*512 + 4] == 4 for i in range(4))
+
+
+def program_nca(records, update=False, title_id=TOTK_TITLE_ID):
+    """The base game's Program NCA, or its update's. The file may be the package of one of them, or hold both (a card image
+    of the base game and its update). An update's Program NCA can keep the base title ID (its Meta NCA carries the update's):
+    it is the one with a BKTR section."""
+    update_id = f'{int(title_id, 16) | 0x800:016X}'
+    programs = [(r, h) for r, h in records if r['content_type'] == 0]
     if update:
-        programs = [(r, h) for r, h in records if r["content_type"] == 0]
-        require(len(programs) == 1, "Expected one update Program NCA; combined packages are unsupported")
-        record, hdr = programs[0]
-        require(record["title_id"] == "0100F2C0115B6000", "Update belongs to another game")
-        require(any(hdr[0x400 + i*512 + 4] == 4 for i in range(4)), "Expected a BKTR update, not a base game")
-        require(all(r["title_id"] in ("0100F2C0115B6000", "0100F2C0115B6800") for r, _ in records), "Mixed-title update package")
-        return record, hdr
-    # Update Program NCAs can retain the base title ID; their Meta NCA carries the update ID. A card image can also hold
-    # the update it shipped with (base + update Meta, base + BKTR Program): the base Program is the one without BKTR.
+        require(programs, 'Expected one update Program NCA')
+        require(all(r['title_id'] == title_id for r, _ in programs), 'Update belongs to another game')
+        updates = [(r, h) for r, h in programs if has_bktr(h)]
+        require(updates, 'Expected a BKTR update, not a base game')
+        require(len(updates) == 1 and len(programs) <= 2, "Expected one update Program NCA, alone or beside its base game's")
+        require(all(r['title_id'] in (title_id, update_id) for r, _ in records), 'Mixed-title update package')
+        return updates[0]
     metadata = [r for r, _ in records if r['content_type'] == 1]
-    base_meta = [r for r in metadata if r['title_id'] == '0100F2C0115B6000']
-    update_meta = [r for r in metadata if r['title_id'] == '0100F2C0115B6800']
+    base_meta = [r for r in metadata if r['title_id'] == title_id]
+    update_meta = [r for r in metadata if r['title_id'] == update_id]
     require(len(base_meta) <= 1 and len(update_meta) <= 1 and len(base_meta) + len(update_meta) == len(metadata) and
             (base_meta or not update_meta),
             'Expected base game metadata; updates, DLC and combined packages are unsupported')
-    programs = [(r, h) for r, h in records if r['content_type'] == 0]
     if update_meta:
-        bktr = [(r, h) for r, h in programs if any(h[0x400 + i*512 + 4] == 4 for i in range(4))]
-        require(len(programs) == 2 and len(bktr) == 1, 'Expected one base and one update Program NCA in a card image with its update')
-        programs = [(r, h) for r, h in programs if (r, h) not in bktr]
+        base = [(r, h) for r, h in programs if not has_bktr(h)]
+        require(len(programs) == 2 and len(base) == 1, 'Expected one base and one update Program NCA in a card image with its update')
+        programs = base
     require(len(programs) == 1, 'Expected one base Program NCA; updates, DLC and combined packages are unsupported')
     record, hdr = programs[0]
-    require(record['title_id'] == '0100F2C0115B6000',
-            'Expected Tears of the Kingdom base game 1.0.0; updates, DLC and other games are unsupported')
+    wanted = 'Tears of the Kingdom base game 1.0.0' if title_id == TOTK_TITLE_ID else f'the base game {title_id}'
+    require(record['title_id'] == title_id,
+            f'Expected {wanted}, found {record["title_id"]}; updates, DLC and other games are unsupported')
     return record, hdr
 
 
@@ -193,9 +204,11 @@ def record_offset(record):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('game', type=Path, help='base game 1.0.0 (.xci or .nsp)')
+    parser.add_argument('game', type=Path, help='base game 1.0.0 (.xci or .nsp), with its update in it or not')
     parser.add_argument('--keys', required=True, type=Path)
-    parser.add_argument('--update', action='store_true', help='extract update code; caller must verify supported version hashes')
+    parser.add_argument('--update', action='store_true',
+                        help='extract update code (from its package, or a file that holds the base game too); caller must verify supported version hashes')
+    parser.add_argument('--title-id', default=TOTK_TITLE_ID, help='base title ID of the game (default: Tears of the Kingdom)')
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     require(not args.output.exists(), 'Output already exists; choose a new directory')
@@ -204,7 +217,7 @@ def main():
         kind, entries = container_entries(f, args.game.stat().st_size)
         tickets = common_tickets(f, entries)
         records = nca_inventory(f, entries, keys)
-        record, hdr = program_nca(records, update=args.update)
+        record, hdr = program_nca(records, update=args.update, title_id=args.title_id.upper())
         ctr_key = nca_ctr_key(hdr, keys, tickets)
         for i in range(4):
             start, end = struct.unpack_from('<II', hdr, 0x240 + 16 * i)

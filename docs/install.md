@@ -25,9 +25,9 @@ On macOS 15, use the community fork by [1918662410-ship-it](https://github.com/1
 | `01007EF00011E800` | Breath of the Wild update **1.6.0 or 1.9.0**, NSP or NSZ | `--update` |
 | `01007EF00011F001`, `01007EF00011F002` | Breath of the Wild DLC packs, NSP (each optional) | `--dlc`, once per pack |
 
-- For Tears of the Kingdom, **1.4.3** is recommended: it is the most tested and the only version tested on iPhone and iPad. No intermediate update is needed. Without `--update` you get 1.0.0.
+- For Tears of the Kingdom, **1.4.3** is recommended: it is the most tested and the only version tested on iPhone and iPad. No intermediate update is needed. Without an update you get 1.0.0.
 - The base game must be uncompressed. Decompress an NSZ or XCZ base first (`nsz -D`).
-- A card image that also holds its own update is fine; the version still comes from `--update`.
+- A game file that also holds its 1.2.1 or 1.4.3 update (a card image of both, "1G+1U") is built as that version without `--update`. Holding any other update it is built as 1.0.0, and the build says so. An update given with `--update` goes first.
 
 **Your keys file**, the one that goes with the game files. A keys file older than the update cannot open it.
 
@@ -62,7 +62,7 @@ You update the Launcher itself only when a game is added or the window changes: 
 newest code first ([how](builder-app.md#new-code-without-a-new-launcher)). A source checkout uses the downloaded Launcher
 for its window, and `tools/mng.py` (below) for the same jobs in a terminal.
 
-- **Games** (the first page, no bar on top): one card per game. A built game shows its own app's picture; click it for a big green **Start game** (top right), its update, one button named after the fastest one that fits: **Express update** or **Fast update** (no game files), or **Full build** (the build steps with its game files); and its pages, which open under the buttons. A game not built yet shows a plus: click it for the build steps, step 1 drop the game files, step 2 choose your keys file, step 3 **Build and Play**, with the progress the whole way. Opened as `open -a "MNG Launcher" "<game file>" "<update>" "<keys file>"`, the build steps open with steps 1 and 2 filled in.
+- **Games** (the first page, no bar on top): one card per game. A built game shows its own app's picture; click it for a big green **Start game** (top right), its update, one button named after the fastest one that fits: **Express update** or **Fast update** (no game files), or **Full build** (the build steps with its game files); and its pages, which open under the buttons. A game not built yet shows a plus: click it for the build steps, step 1 drop the game files, step 2 choose your keys file, step 3 **Build and Play**, with the progress the whole way. Opened as `open -a "MNG Launcher" "<game file>" "<update>" "<keys file>"`, the build steps open with steps 1 and 2 filled in. A card image that holds the game and its update ("1G+1U") is enough on its own: the window says which version it gives. Xenoblade Chronicles 3 takes separate NSP files only.
 - A built game's pages, under its card: **Settings** (how Tears of the Kingdom 1.4.3 and Breath of the Wild 1.9.0 start, the same as the game's settings panel: each shows your setting, or the game's default by name; **Start game** starts with them), **Mods** (your own mods, checked against your app and applied with the repository's installer; none ship), **Controls** (the controller layout, button icons, a key test), **Storage** (the work folder: size and clean; the shader cache: where it is and its size; sizes are measured when you press **Measure space used**, and the last ones show until then), **Saves** (backups and restore). The old window (`Build Game.command`) is gone; these pages replaced it. Details: [builder-app.md](builder-app.md) and, for those changing the code, [builder.md](builder.md).
 
 ### With an AI or a terminal: `tools/mng.py`

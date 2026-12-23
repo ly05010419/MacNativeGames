@@ -29,6 +29,7 @@ import build_app  # noqa: E402
 from tools import first_start  # noqa: E402
 from tools.port_app import bundle  # noqa: E402
 import answering_app  # noqa: E402
+from game_scripts import scripts_of  # noqa: E402
 
 #: The launcher is part of the game's own program there (app/launcher.m runtime_app_launch): nothing to start by itself.
 ONE_PROGRAM = ('totk', 'oot', 'fefw', 'cp77', 'ark')
@@ -243,7 +244,7 @@ class ScriptLaunchers(Asked):
         return subprocess.CompletedProcess(command, 0) if command[0] == 'codesign' else self._run(command, **options)
 
     def test_shredders_revenge(self):
-        with mock.patch.object(sys, 'path', [str(ROOT / 'games/tmnt/scripts'), *sys.path]):
+        with scripts_of('games/tmnt/scripts'):
             from package_private import write_app_entry
         app = self.root / 'T.app'
         write_app_entry(app, 'a' * 64)
@@ -439,7 +440,7 @@ class EveryPackager(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'darwin', 'codesign')
     def test_dread_is_asked_in_its_place_and_the_app_before_it_goes_back(self):
         """games/dread/scripts/dread_bundle.py publish, for real but for macOS's registration of the app."""
-        with mock.patch.object(sys, 'path', [str(ROOT / 'games/dread/scripts'), *sys.path]):
+        with scripts_of('games/dread/scripts'):
             import dread_bundle
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(build_app, 'say'), \
                 mock.patch.object(build_app, 'register_app') as registered, \

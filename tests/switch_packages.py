@@ -45,9 +45,11 @@ def pfs0(files, stride=24, magic=b'PFS0'):
 
 
 def meta_nca(title, kind='base', version=0, generation=0):
-    """A Meta NCA of this title ID (16 hex digits), content meta kind and version, of this key generation (0-based)."""
+    """A Meta NCA of this title ID (16 hex digits), content meta kind and version, of this key generation (0-based). Its
+    extended header names the other title, as real ones do: the update's of a base game, the base game's of the others."""
     tid = int(title, 16)
-    cnmt = struct.pack('<QIB', tid, version, KINDS[kind]) + b'\0' * (0x20 - 13) + b'\0' * 0x40
+    other = tid | 0x800 if kind == 'base' else (tid & ~0xFFF) - 0x1000 if kind == 'dlc' else tid & ~0x800
+    cnmt = struct.pack('<QIBBHH', tid, version, KINDS[kind], 0, 0x10, 0).ljust(0x20, b'\0') + struct.pack('<Q', other).ljust(0x40, b'\0')
     pfs = pfs0([(f'Application_{title.lower()}.cnmt', cnmt)])
     hashes = hashlib.sha256(pfs).digest()
     section = hashes + b'\0' * (0x200 - len(hashes)) + pfs

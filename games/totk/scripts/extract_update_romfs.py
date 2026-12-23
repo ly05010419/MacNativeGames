@@ -65,8 +65,7 @@ def merge(base, update, keys_path, hactool, output, *, base_romfs=None):
     sources = ((update, True),) if base_romfs else ((base, False), (update, True))
     for source, is_update in sources:
         with source.open('rb') as f:
-            kind, entries = container_entries(f, source.stat().st_size)
-            require(not is_update or kind == 'nsp', 'Update must be an NSP')
+            _, entries = container_entries(f, source.stat().st_size)
             found = common_tickets(f, entries)
             for rights, key in found.items():
                 require(rights not in tickets or tickets[rights] == key, 'Conflicting common tickets')

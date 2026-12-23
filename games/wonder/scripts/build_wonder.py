@@ -8,8 +8,9 @@ MNG Launcher's express update runs it with --from-work <the app's version> --wor
 same steps, on what an earlier build took from the game files into the work folder.
 
 The game file is the 1.0.0 base game (NSP or XCI; an XCI carries the system fonts, an NSP needs --firmware or
---shared-fonts). With --update (the 1.2.1 update NSP, 010015100B514800) the app runs 1.2.1: its code comes from the update,
-its RomFS is the base game's merged with the update's. Steps (each is skipped when its verified output is already there, so a stopped run can be started again):
+--shared-fonts). With --update (the 1.2.1 update NSP, 010015100B514800), or a game file that holds that update too (a card
+image of both, "1G+1U"), the app runs 1.2.1: its code comes from the update, its RomFS is the base game's merged with the
+update's. Steps (each is skipped when its verified output is already there, so a stopped run can be started again):
  1. this folder copied into the work folder (<work>/wonder: the scripts write extracted/, rewritten/, analysis/ and build/
     next to themselves), the Python environment (<work>/venv, from requirements.txt) and the pinned SPIRV-Cross sources
  2. the code from the game file (or the update) and its two modules (main, sdk) rewritten for the Mac, each against
@@ -43,7 +44,7 @@ from tools.port_app import adapter, bundle as port_bundle  # noqa: E402  what ev
 # runtime/game_version.h TOTK_GAME_DIR (extracted/<version>, rewritten/<version>) -> the pinned hashes of that version
 VERSIONS = {'wonder': json.loads((GAME_DIR / 'assets/expected-v1.0.0.json').read_text()),
             'wonder121': json.loads((GAME_DIR / 'assets/expected-v1.2.1.json').read_text())}
-VERSION = 'wonder'   # main() sets the version to build: wonder (1.0.0) or, with --update, wonder121 (1.2.1)
+VERSION = 'wonder'   # main() sets the version to build: wonder (1.0.0) or, with the update, wonder121 (1.2.1)
 EXPECTED = VERSIONS[VERSION]
 APP_NAME, BUNDLE_ID, EXECUTABLE = 'Super Mario Bros. Wonder', 'org.macnativegames.wonder', 'Wonder'
 DATA_FOLDER = 'Wonder'   # runtime/game_version.h GAME_FOLDER
@@ -211,6 +212,41 @@ def prepare_work(work, python, logs):
 
 
 # ---- 2. code ----
+def update_in_game(tree, game, keys, logs):
+    """The version (VERSIONS) of the update the game file holds beside the base game (a card image of both, "1G+1U"), told
+    by the hashes of its code, which step_code then finds in place. None when it holds no update, or one of another
+    version, which is said: the base game in it is whole and is built (issue #2629; build_app.py update_in_game does the
+    same for Tears of the Kingdom)."""
+    py, log = tree / '.venv/bin/python', logs / 'identify-game.log'
+    run([py, 'scripts/identify_game.py', game, '--keys', keys], log, cwd=tree)
+    report = next((json.loads(line) for line in reversed(log.read_text().splitlines()) if line.startswith('{')), None)
+    if report is None:
+        raise BuildError(f'could not read the game file (see {log})')
+    if not any(nca['content_type'] == 0 and nca['bktr'] for nca in report['ncas']):
+        return None
+    found = tree / 'extracted/update-detection'
+    shutil.rmtree(found, ignore_errors=True)
+    run([py, 'scripts/extract_exefs.py', game, '--keys', keys, '--output', found / 'exefs', '--title-id', TITLE_ID, '--update'],
+        logs / 'identify-update.log', cwd=tree)
+    version = next((folder for folder, expected in VERSIONS.items() if expected['version'] and all(   # main.npdm: step_code
+        n == 'main.npdm' or ((found / 'exefs' / n).is_file() and sha256(found / 'exefs' / n) == h)
+        for n, h in expected['exefs_sha256'].items())), None)
+    if version is None:
+        shutil.rmtree(found)
+        say('the game file also holds an update, but not 1.2.1: building 1.0.0. For 1.2.1, give its update package too (--update)')
+        return None
+    target = tree / f'extracted/{version}'
+    target.mkdir(parents=True, exist_ok=True)
+    if (target / 'exefs').exists():
+        shutil.rmtree(target / 'exefs')
+    (found / 'exefs').rename(target / 'exefs')
+    (found / 'extraction-manifest.json').replace(target / 'extraction-manifest.json')
+    found.rmdir()
+    shown = VERSIONS[version]['display_version']
+    say(f'the game file also holds the {shown} update: building {shown}')
+    return version
+
+
 def step_code(tree, game, keys, logs, update=None):
     py = tree / '.venv/bin/python'
     source = update or game   # the code of 1.2.1 is the update's
@@ -456,7 +492,7 @@ def assemble_app(tree, tmp, logs):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--game', type=Path, help='the 1.0.0 base game (NSP, or XCI)')
+    ap.add_argument('--game', type=Path, help='the 1.0.0 base game (NSP, or XCI), with its 1.2.1 update in it or not')
     ap.add_argument('--keys', type=Path, help='your prod.keys')
     ap.add_argument('--update', type=Path, help='the 1.2.1 update NSP (010015100B514800); the app then runs 1.2.1')
     ap.add_argument('--work', type=Path, help='work folder (default: Wonder_build next to the game file)')
@@ -486,10 +522,13 @@ def main(argv):
     pinned_deps(*DEPS)
     work.mkdir(parents=True, exist_ok=True)
     logs = work / 'logs/build'
+    tree = prepare_work(work, sys.executable, logs)
+    in_game = update_in_game(tree, game, keys, logs) if game and not update else None   # what follows depends on the version
+    if in_game:
+        VERSION, EXPECTED, update = in_game, VERSIONS[in_game], game
     if game and shutil.disk_usage(work).free / 2**30 < 10 and not romfs_valid(work / f'wonder/extracted/{VERSION}/romfs'):
         raise BuildError('needs about 10 GB free for the work folder (the app itself is an APFS clone of it on the same volume)')
     say(f'{APP_NAME} {EXPECTED["display_version"]}; work folder {work}')
-    tree = prepare_work(work, sys.executable, logs)
     step_code(tree, game, keys, logs, update=update)
     step_data(tree, game, keys, logs, firmware=a.firmware and a.firmware.expanduser().resolve(),
               shared_fonts=a.shared_fonts and a.shared_fonts.expanduser().resolve(), update=update)

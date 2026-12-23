@@ -262,7 +262,7 @@ class ScriptCases(UpdateCases):
         raise NotImplementedError
 
     def tool(self, name, words):
-        """What the tool with this log leaves in the work folder."""
+        """What the tool with this log leaves in the work folder; returns what it prints, when the script reads that."""
         raise NotImplementedError
 
     def ran_from(self):
@@ -289,7 +289,9 @@ class ScriptCases(UpdateCases):
         if Path(words[0]).name == 'codesign':
             subprocess.run(words, check=True, capture_output=True)
         else:
-            self.tool(name, words)
+            said = (self.tool(name, words) or '').encode()
+            if Path(log).is_absolute():   # a script without a log of its own is given the step's words there (Persona 5 Royal)
+                self.write(Path(log), said)
 
     def run_program(self, cmd, *args, **options):
         """The script's subprocess.run: codesign, ps and cp run, a new Python environment is a folder with a program."""
@@ -307,6 +309,7 @@ class ScriptCases(UpdateCases):
 
     @staticmethod
     def write(path, data):
+        assert path.is_absolute(), f'"{path}" would be left in the folder the tests run in'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
 

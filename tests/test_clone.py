@@ -55,6 +55,24 @@ class Clone(unittest.TestCase):
             build_app.copy_tree(self.src, self.root / 'out')
         self.assertTrue((self.root / 'out/sub/shader-libs').is_dir())
 
+    def test_a_link_stays_a_link_without_cloning(self):
+        """As a clone of the folder keeps it. An app opens its game image and its startup shaders through links: an express
+        update on a disk that cannot clone copied the image again in place of its link and left the shaders' out."""
+        (self.src / 'sub/image').symlink_to('b.bin')
+        (self.src / 'seed').symlink_to('sub')
+        (self.src / 'nowhere').symlink_to('gone')
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                out = self.root / f'out-{existing}'
+                if existing:   # merged into a folder that is there, file by file on every disk
+                    (out / 'sub').mkdir(parents=True)
+                    (out / 'sub/image').write_text('an older copy')
+                with patch.object(build_app, 'clonefile', return_value=False):
+                    build_app.copy_tree(self.src, out)
+                self.assertEqual({n: (out / n).readlink().as_posix() for n in ('sub/image', 'seed', 'nowhere')},
+                                 {'sub/image': 'b.bin', 'seed': 'sub', 'nowhere': 'gone'})
+                self.assertEqual((out / 'seed/image').read_bytes(), b'b')
+
     def test_an_app_without_shader_libraries_verifies_without_cloning(self):
         bundle = self.root / 'ShaderData-v0.bundle'
         for name in build_app.SHADER_DATA:

@@ -1,0 +1,1 @@
+../../totk/scripts/identify_game.py

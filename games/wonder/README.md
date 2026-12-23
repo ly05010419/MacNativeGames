@@ -30,7 +30,8 @@ python3.14 scripts/build_wonder.py --game "<your 1.0.0 game>.nsp" --keys "<your 
 - `--update` takes the 1.2.1 update (`010015100B514800`, v327680): the app then runs 1.2.1, its code from the update and
   its RomFS the base game's merged with the update's (`scripts/merge_romfs.py`, all six IVFC levels verified), checked
   against `assets/expected-v1.2.1.json`. The first start of 1.2.1 copies your saves to `profile-before-1.2.1` in the data
-  folder, as 1.2.1 may upgrade them.
+  folder, as 1.2.1 may upgrade them. A game file that holds the 1.2.1 update too (a card image of both) is built as 1.2.1
+  without `--update`; holding another update, as 1.0.0, which the build says.
 - A fresh build takes a few minutes (3.7 GB of game data); a second build reuses every verified step.
 - The work folder is `Wonder_build` next to the game file (`--work` to choose another). It holds game data: never share
   or commit it. The app `Super Mario Bros. Wonder.app` goes next to the game file (`--out` to choose).
