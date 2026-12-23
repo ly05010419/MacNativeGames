@@ -6,6 +6,7 @@ import SwiftUI
 @main
 enum Launcher {
     static func main() {
+        MetalHud.stayOff()   // before anything uses Metal
         coverAddOn?.commandLine()
         BuilderApp.main()
     }
