@@ -576,9 +576,9 @@ def check_game_data(data, res, version):
                              f'build_app.py is required')
     if version.startswith('botw') or (data / 'aoc-config.txt').is_file():   # Bananza's: only an app with add-ons has it
         aoc = config(data / 'aoc-config.txt')
-        for index in (1, 2):
-            if int(aoc['AOC_PRESENT_MASK']) >> (index - 1) & 1 and \
-                    sha256(res / f'extracted/{version}/aoc/{index}/runtime-index.bin') != aoc[f'AOC{index}_INDEX_SHA256']:
+        mask = int(aoc['AOC_PRESENT_MASK'])
+        for index in (i + 1 for i in range(mask.bit_length()) if mask >> i & 1):
+            if sha256(res / f'extracted/{version}/aoc/{index}/runtime-index.bin') != aoc[f'AOC{index}_INDEX_SHA256']:
                 raise BuildError(f'{data}: made for other add-on content than the app\'s (volume {index}); a full rebuild '
                                  f'with build_app.py is required')
 
@@ -1139,6 +1139,7 @@ def main(argv):
             build_app.shader_signature_only(tmp, shaders)
         if pipes and (tmp / 'Contents/Helpers' / pipes.name).is_symlink():   # the tool made none this time: the installed one stays
             build_app.shader_signature_only(tmp, pipes)
+        build_app.bundle_loose_packs(tmp, version, logs, bundle_id=bundle_id)
         t = time.time(); build_app.sign_app(tmp, logs); say(f'   signed ({time.time() - t:.0f} s)')
         build_app.wait_until_closed(app)
         t = time.time()

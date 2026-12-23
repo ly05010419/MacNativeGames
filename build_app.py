@@ -677,9 +677,15 @@ def romfs_mismatch(folder, expected, *, need_pass=False):
     return None
 
 
-def app_game_data(app, version):
-    """The game data bundle the app at `app` carries for version (data_bundle), or None."""
-    return Path(app) / f'Contents/Helpers/GameData-{version}.bundle' if app else None
+def data_bundle_name(version, pack=None):
+    """The signed bundle of the game's RomFS image, or with pack of that add-on pack's image (data_bundle). Every one is a
+    GameData-*.bundle with the image at Contents/Resources/romfs.bin: keep_game_data moves them from app to app alike."""
+    return f'GameData-{version}{f"-aoc{pack}" if pack else ""}.bundle'
+
+
+def app_game_data(app, version, pack=None):
+    """Where the app at `app` carries the data bundle of version, or of its add-on pack (data_bundle); None without an app."""
+    return Path(app) / 'Contents/Helpers' / data_bundle_name(version, pack) if app else None
 
 
 def adopt_game_data(tree, app, version, folder, logs, *, index=None, expected_romfs=None):
@@ -1812,17 +1818,24 @@ def copy_tree(src, dst):
     """The files and folders of src in dst: one clone of the whole folder when dst does not exist yet, else file by file. An
     empty folder too: without Metal's compiler the ShaderData bundle's shader-libs is empty, and on a disk that cannot
     clone (HFS+) it was left out, so the app's link to it led nowhere and codesign --verify --strict refused the app
-    ("No such file or directory", every Breath of the Wild build of that Mac, 2026-12-15)."""
+    ("No such file or directory", every Breath of the Wild build of that Mac, 2026-12-15). A link stays a link, as in the
+    clone: an express update on such a disk copied the 17 GB image again in place of the app's link to it, and left out
+    the links to the startup shaders' folders (2026-12-23)."""
     if not dst.exists():
         dst.parent.mkdir(parents=True, exist_ok=True)
         if clonefile(src, dst):
             return
     dst.mkdir(parents=True, exist_ok=True)
     for p in sorted(src.rglob('*')):
-        if p.is_file():
-            clone(p, dst / p.relative_to(src))
-        elif p.is_dir() and not p.is_symlink():
-            (dst / p.relative_to(src)).mkdir(parents=True, exist_ok=True)
+        target = dst / p.relative_to(src)
+        if p.is_symlink():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.unlink(missing_ok=True)
+            target.symlink_to(os.readlink(p))
+        elif p.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            clone(p, target)
 
 
 class run_outside_bundle:
@@ -1861,17 +1874,18 @@ def remove_tree(path):
     shutil.rmtree(path)
 
 
-def data_bundle_info(bundle_id, version, display_version=None):
+def data_bundle_info(bundle_id, version, display_version=None, pack=None):
     """The Info.plist of a game data bundle, as data_bundle writes it (an adopted bundle must have the same)."""
     return plistlib.dumps(dict(
-        CFBundleIdentifier=f'{bundle_id}.data.{version}', CFBundleName='Game data', CFBundlePackageType='BNDL',
+        CFBundleIdentifier=f'{bundle_id}.data.{version}{f".aoc{pack}" if pack else ""}',
+        CFBundleName=f'Add-on content {pack}' if pack else 'Game data', CFBundlePackageType='BNDL',
         CFBundleShortVersionString=display_version or VERSIONS[version]['display_version'], CFBundleVersion='1'))
 
 
-def adoptable_bundle(image, app, version, info):
+def adoptable_bundle(image, app, version, info, pack=None):
     """The app's signed game data bundle when the work folder's image was taken from it (adopt_game_data recorded where
     from, its size and modification time) and the bundle is unchanged since and has this build's Info.plist, else None."""
-    source = app_game_data(app, version)
+    source = app_game_data(app, version, pack)
     if source is None:
         return None
     try:
@@ -1887,16 +1901,28 @@ def adoptable_bundle(image, app, version, info):
     return None
 
 
-def data_bundle(tree, version, logs, *, bundle_id=BUNDLE_ID, display_version=None, app=None):
+def seal_data_bundle(bundle, info, logs, name):
+    """Sign the data bundle whose image is in its place, and check it once, here where the image is hashed anyway: an app
+    carrying it checks only its own seal (which records this bundle's signature), not --deep (55 s on each packaging,
+    2026-10-21)."""
+    (bundle / 'Contents/Info.plist').write_bytes(info)
+    run(['codesign', '--force', '--sign', '-', bundle], logs / f'sign-data-{name}.log')   # nested: not the app
+    run(['codesign', '--verify', '--strict', bundle], logs / f'verify-data-{name}.log')
+
+
+def data_bundle(tree, version, logs, *, bundle_id=BUNDLE_ID, display_version=None, app=None, pack=None):
     """The RomFS image (16 GB) as a bundle of its own, signed once and kept in the work folder (build/data-bundles). The
     app carries a clone of it in Contents/Helpers, and the app's seal records only its signature: sealing the image
     inside the app hashed all 16 GB on every packaging (88 s on an M4 Mac mini, 2026-10-20), now only when the image
     changed (the stamp names the image: size, mtime and the SHA-256 the extraction verified, extracted/<version>/romfs/
     index.json). Not its inode, which an APFS clone of the work folder changes: a clone signed all 16 GB again (8 min on
     the external disk, 2026-10-22). The game opens the image through a link at its usual place,
-    extracted/<version>/romfs/romfs.bin, and checks its SHA-256 itself as before (runtime/romfs.c)."""
-    image = tree / f'extracted/{version}/romfs/romfs.bin'
-    bundle = tree / f'build/data-bundles/GameData-{version}.bundle'
+    extracted/<version>/romfs/romfs.bin, and checks its SHA-256 itself as before (runtime/romfs.c).
+    pack: that pack of the add-on content instead (extracted/<version>/aoc/<pack>/romfs.bin, runtime/aoc_romfs.c), in a
+    bundle of its own. Breath of the Wild NS2's lay loose in the app: 11 GB, 132-142 s of each express update (2026-12-23)."""
+    image = tree / f'extracted/{version}' / (f'aoc/{pack}' if pack else 'romfs') / 'romfs.bin'
+    bundle = tree / 'build/data-bundles' / data_bundle_name(version, pack)
+    what = f'add-on content {pack}' if pack else 'game data'
     stamp = bundle.with_name(bundle.name + '.json')
     st = image.stat()
     try:
@@ -1916,24 +1942,21 @@ def data_bundle(tree, version, logs, *, bundle_id=BUNDLE_ID, display_version=Non
                 return bundle
     except (OSError, ValueError):
         pass
-    info = data_bundle_info(bundle_id, version, display_version)
+    info = data_bundle_info(bundle_id, version, display_version, pack)
     tmp = bundle.with_name(bundle.name + '.partial')
     if tmp.exists():
         shutil.rmtree(tmp)
-    source = adoptable_bundle(image, app, version, info)
+    source = adoptable_bundle(image, app, version, info, pack)
     if source:   # the image came from this bundle and is the verified one: its signature is this image's
         say(f'4/4 app: the game data bundle is the one {Path(app).name} carries, signed for this same image: not signed again')
         copy_tree(source, tmp)
     else:
-        why = ('there is no signed game data bundle in this work folder' if not bundle.exists() else
+        why = (f'there is no signed {what} bundle in this work folder' if not bundle.exists() else
                'the image changed since the bundle was signed (it was extracted again)')
-        say(f'4/4 app: signing the game data once (a minute or two; later builds reuse it): {why}')
+        size = '' if pack else 'a minute or two; '
+        say(f'4/4 app: signing the {what} once ({size}later builds reuse it): {why}')
         clone(image, tmp / 'Contents/Resources/romfs.bin')
-        (tmp / 'Contents/Info.plist').write_bytes(info)
-        run(['codesign', '--force', '--sign', '-', tmp], logs / f'sign-data-{version}.log')   # nested: not the app
-        # Checked once here, where the 16 GB are hashed anyway; an app carrying this bundle checks only its own seal (which
-        # records this bundle's signature), not --deep (55 s on each packaging, 2026-10-21).
-        run(['codesign', '--verify', '--strict', tmp], logs / f'verify-data-{version}.log')
+        seal_data_bundle(tmp, info, logs, f'{version}-aoc{pack}' if pack else version)
     stamp.unlink(missing_ok=True)
     if bundle.exists():
         shutil.rmtree(bundle)
@@ -2032,12 +2055,49 @@ def place_runtime(tree, app, version, logs, *, game='totk', lists=True, prompt_a
     clone(res / 'build/totk-native', app / f'Contents/MacOS/{APPS[game][2]}')
 
 
-def place_data_bundle(bundle, app, res, version):
-    """The signed game data in the app (Contents/Helpers), and the link the game opens it by."""
+def place_data_bundle(bundle, app, res, version, pack=None):
+    """The signed game data in the app (Contents/Helpers), and the link the game opens it by. pack: an add-on pack's."""
     copy_tree(bundle, app / 'Contents/Helpers' / bundle.name)
-    link = res / f'extracted/{version}/romfs/romfs.bin'
+    link_data_bundle(app, res, version, pack)
+
+
+def link_data_bundle(app, res, version, pack=None):
+    """The image's usual place in the app's game folder, a link into the bundle in Contents/Helpers that holds it."""
+    link = res / f'extracted/{version}' / (f'aoc/{pack}' if pack else 'romfs') / 'romfs.bin'
     link.parent.mkdir(parents=True, exist_ok=True)
-    link.symlink_to(os.path.relpath(app / 'Contents/Helpers' / bundle.name / 'Contents/Resources/romfs.bin', link.parent))
+    link.symlink_to(os.path.relpath(app_game_data(app, version, pack) / 'Contents/Resources/romfs.bin', link.parent))
+
+
+def drop_pack_bundles(tree, version, packs):
+    """The work folder's signed bundles of this version's add-on packs that are not among packs, which the app carries: the
+    import took their files away, and the bundle would hold as much on (9.9 GB for Breath of the Wild NS2's upgrade pack)."""
+    kept = {data_bundle_name(version, pack) for pack in packs}
+    for bundle in (tree / 'build/data-bundles').glob(data_bundle_name(version, '*')):
+        if bundle.name not in kept:
+            shutil.rmtree(bundle)
+            bundle.with_name(bundle.name + '.json').unlink(missing_ok=True)
+
+
+def bundle_loose_packs(app, version, logs, *, bundle_id=BUNDLE_ID):
+    """The add-on content of an app packed before 2026-12-23, loose in its Resources, into signed bundles as step_app makes
+    them. For update_runtime.py, on its own copy of the app and before that is signed: the images are moved, not copied.
+    Once for an app: its later updates move the bundles over (keep_game_data) and read none of it. Returns the packs."""
+    res = app / 'Contents/Resources/totk'
+    loose = {p.parent.name: p for p in (res / f'extracted/{version}/aoc').glob('*/romfs.bin') if not p.is_symlink()}
+    if not loose:
+        return []
+    size, t = sum(p.stat().st_size for p in loose.values()), time.time()
+    say(f'   signing the add-on content once, in bundles of its own ({size / 1e9:.1f} GB; later updates do not read it)')
+    for pack, image in sorted(loose.items()):
+        bundle = app_game_data(app, version, pack)
+        if bundle.exists():
+            remove_tree(bundle)
+        (bundle / 'Contents/Resources').mkdir(parents=True)
+        image.rename(bundle / 'Contents/Resources/romfs.bin')
+        seal_data_bundle(bundle, data_bundle_info(bundle_id, version, pack=pack), logs, f'{version}-aoc{pack}')
+        link_data_bundle(app, res, version, pack)
+    say(f'   signed the add-on content ({time.time() - t:.0f} s)')
+    return sorted(loose)
 
 
 def library_game_data(game, version, base=None):
@@ -2874,11 +2934,10 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
     if tmp.exists():
         remove_tree(tmp)
     res = tmp / 'Contents/Resources/totk'   # the launcher's game folder, for both games (app/launcher.m)
-    files = app_modules(version) + [f'extracted/{version}/romfs/runtime-index.bin']   # romfs.bin: data_bundle
-    for index in expected.get('aoc', {}):   # Only installed, verified expansion pass volumes.
-        if not (tree / f'extracted/{version}/aoc/{index}/index.json').is_file():
-            continue
-        files += [f'extracted/{version}/aoc/{index}/romfs.bin', f'extracted/{version}/aoc/{index}/runtime-index.bin']
+    packs = [index for index in expected.get('aoc', {})   # Only installed, verified expansion pass volumes.
+             if (tree / f'extracted/{version}/aoc/{index}/index.json').is_file()]
+    files = app_modules(version) + [f'extracted/{version}/{folder}/runtime-index.bin'   # romfs.bin: data_bundle
+                                    for folder in ('romfs', *(f'aoc/{index}' for index in packs))]
     for rel in files:
         clone(tree / rel, res / rel)
     write_main_build_id(tree / f'extracted/{version}/exefs/main', res / f'extracted/{version}/exefs/main.build-id')
@@ -2905,6 +2964,9 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
         place_library_image(tree, game, version, game_data_folder)
     else:
         place_data_bundle(data_bundle(tree, version, logs, bundle_id=bundle_id, app=out), tmp, res, version)
+    for index in packs:   # in the app with --mac-game-data library too
+        place_data_bundle(data_bundle(tree, version, logs, bundle_id=bundle_id, app=out, pack=index), tmp, res, version, index)
+    drop_pack_bundles(tree, version, packs)
     info = dict(CFBundleDevelopmentRegion='en', CFBundleExecutable=executable, CFBundleIdentifier=bundle_id, CFBundleName=app_name,
                 CFBundleDisplayName=app_name, CFBundlePackageType='APPL', CFBundleShortVersionString=expected['display_version'],
                 CFBundleVersion=str(expected['version'] + 1), LSMinimumSystemVersion='26.0', NSHighResolutionCapable=True,
