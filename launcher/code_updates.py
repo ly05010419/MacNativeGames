@@ -199,8 +199,8 @@ def _ask(address, wanted, folder, answers):
 
 def ask(conf):
     """[(address, statement)] of the addresses that answered with one that is ours, the newest first, the first to answer first
-    among equals. An address is asked only when the ones before it do not answer; one that cannot be reached costs
-    HEAD_START, not its whole time."""
+    among equals; none when no code is out. An address is asked only when the ones before it do not answer; one that cannot be
+    reached costs HEAD_START, not its whole time."""
     wanted, answers, good, problems = requirement(conf), queue.Queue(), [], []
     left, asked = list(conf['addresses']), 0
     # one that is still being asked when this ends finds its folder gone and leaves nothing behind
@@ -225,6 +225,8 @@ def ask(conf):
         return sorted(good, key=lambda answer: -answer[1]['number'])
     if any(isinstance(problem, code_package.NewerFormat) for _, problem in problems):
         raise _needs_launcher()
+    if any('returned error: 404' in str(problem) for _, problem in problems):   # reached, and it has none: not yet, or it was taken back
+        return []
     said = '; '.join(f'{urllib.parse.urlsplit(address).hostname}: {_short(problem)}' for address, problem in problems)
     raise CodeError(_text(f'The newest code could not be fetched ({said}).', f'没能取到最新代码（{said}）。'))
 
@@ -237,9 +239,11 @@ def _short(problem):
 def check(support, conf, carried, now=None):
     """Ask for the newest code and keep what is said of it for the window. Returns [(address, statement)], the newest first."""
     answers = ask(conf)
-    said = answers[0][1]
-    keep(support, conf, checked_at=time.time() if now is None else now, carried=number(carried),
-         code=_news(said) if conf['carried'] in said['carried'] else None)
+    said = answers[0][1] if answers else {'carried': ()}
+    out, known = _news(said) if conf['carried'] in said['carried'] else {}, state(support, conf).get('code') or {}
+    if out.get('number', 0) < known.get('number', 0) <= number(here(support, conf, carried)):   # came as a file (take) and is in use
+        out = known
+    keep(support, conf, checked_at=time.time() if now is None else now, carried=number(carried), code=out or None)
     return answers
 
 
@@ -474,7 +478,7 @@ def latest(support, conf, carried, unpack, say):
     try:
         answers = check(support, conf, carried)
         own = here(support, conf, carried)
-        if answers[0][1]['number'] <= number(own):
+        if not answers or answers[0][1]['number'] <= number(own):
             return own, None
         folder = fetch(support, conf, carried, unpack, answers, say)
     except (CodeError, OSError) as error:

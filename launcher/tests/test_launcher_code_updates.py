@@ -34,7 +34,7 @@ import launcher_releases as releases   # noqa: E402
 
 code_package = code_updates.code_package
 make_app = importlib.import_module('tools.builder_app.make_app')
-COMMITS = {1: 'a' * 40, 2: 'c' * 40, 3: 'd' * 40}
+COMMITS = {1: 'a' * 40, 2: 'c' * 40, 3: 'd' * 40, 4: 'e' * 40}
 PACKAGE = '/code/MNG-Code-2.mngcode'
 # What stands for tools.builder_jobs in every code here: says which code ran it, and answers its own check
 PROGRAM = '''import json, os, sys
@@ -278,9 +278,30 @@ class WithoutTheNewest(LauncherCase):
         self.assertIn('没能取到最新代码（127.0.0.1: curl 7', self.build(MNG_LANG='zh')[2])
 
     def test_nothing_published(self):
-        self.kept('The newest code could not be fetched (127.0.0.1: curl 22')
-        self.server.files['/code/code.zip'] = b'<html>not found</html>'   # a site's page, with a 200
+        """From a Launcher's release to the first code update, for every player: nothing has gone wrong, so nothing says so."""
+        ran, events, out = self.build()
+        self.assertEqual((ran['ran'], self.states(events)), (COMMITS[1], ['looking']))
+        self.assertIn('Code: aaaaaaaaaaaa (the code this Launcher carries)', out)
+        for words in ('could not be fetched', 'Going on with'):
+            self.assertNotIn(words, out)
+        self.launcher(MNGCodeUpdates=['http://127.0.0.1:9/code/', self.server.url + '/code/'])   # GitHub is not reached, the website is
+        self.assertNotIn('could not be fetched', self.build()[2])
+
+    def test_an_address_that_answers_with_a_page(self):
+        self.server.files['/code/code.zip'] = b'<html>not found</html>'   # with a 200
         self.kept('The newest code could not be fetched')
+
+    def test_code_that_was_taken_back(self):
+        """The release is deleted when its code turns out bad: no button is blue for it, and an update says nothing of it."""
+        self.publish(2, self.two)
+        self.job('news')
+        self.assertEqual(self.newest()['number'], 2)
+        self.server.files.clear()
+        self.job('news')
+        self.assertEqual(self.newest()['number'], 1)
+        ran, _, out = self.build()
+        self.assertEqual(ran['ran'], COMMITS[1])
+        self.assertNotIn('could not be fetched', out)
 
     def test_somebody_elses_signature(self):
         self.publish(2, self.two, sign=lambda bundle: made.sign(bundle, 'org.example.code'))
@@ -419,6 +440,8 @@ class TheBuildPage(LauncherCase):
         self.assertEqual(self.server.hits[PACKAGE], 1)
 
     def test_without_a_network_the_code_that_is_here_goes_on(self):
+        self.assertEqual({k: self.job('code')[1][-1][k] for k in ('ok', 'new', 'number')}, {'ok': True, 'new': False, 'number': 1})   # none is out
+        self.launcher(MNGCodeUpdates=['http://127.0.0.1:9/code/'])
         _, events, _ = self.job('code', ok=1)
         self.assertFalse(events[-1]['ok'])
         self.assertRegex(events[-1]['message'], r'^The newest code could not be fetched \(.+\)\. Going on with the code that is here\.$')
@@ -460,6 +483,23 @@ class ADroppedPackage(LauncherCase):
         self.assertEqual(self.leftovers(), [])
         _, events, _ = self.job('code', dropped)   # once more: nothing to do
         self.assertEqual({k: events[-1][k] for k in ('ok', 'new', 'number')}, {'ok': True, 'new': False, 'number': 2})
+
+    def test_the_window_goes_on_telling_what_it_brings(self):
+        """The maintainer takes a package this way before it is out: until then the addresses have none, or the last one."""
+        def told():
+            self.job('news')
+            return (self.state()['code'] or {}).get('number')
+        three, _ = self.publish(3, code(self.root / 'three', 3, {'build_app.py': 'print("three")\n'}, self.two))
+        self.publish(2, self.two)
+        self.assertEqual(told(), 2)
+        self.server.files.clear()
+        self.assertEqual(told(), None)   # taken back, and not here
+        self.job('code', three)
+        self.assertEqual(told(), 3)
+        self.publish(2, self.two)
+        self.assertEqual(told(), 3)
+        self.publish(4, code(self.root / 'four', 4, {'build_app.py': 'print("four")\n'}, self.two))
+        self.assertEqual(told(), 4)
 
     def refused(self, package, words):
         _, events, _ = self.job('code', package, ok=1)
