@@ -68,10 +68,10 @@ STANDARDS = {
     # ODYSSEY_WARM_BEFORE_PLAY, nvn_mtl.m (its opening movie starts from the title, with no later loading screen to wait at)
     'title after the warm-up': lambda t: ('TOTK_WARM_BEFORE_TITLE' in t or 'setenv("DM_PSO_PREPARE", "1", 1)' in t
                                           or 'ODYSSEY_WARM_BEFORE_PLAY' in t) and '标题不等预热读完' not in t,
-    # tools/port_app/bundle.staged assembles the app without running anything in it, unless the port asks the new app's
-    # launcher for --check (bundle.check_launcher)
+    # tools/port_app/bundle.staged assembles the app without running anything in it: the --check a port asks of the new app's
+    # launcher meanwhile (bundle.check_launcher) runs once the app is in its place (tests/test_port_app.py InstalledApp)
     'no program runs inside a new app': lambda t: re.search(r"run_outside_bundle|work/'build/(?:oot|fefw|cp77)-native'|mac_pipelines\(build/'tools/dmhost'", t) is not None
-                                                  or ('bundle.staged(' in t and 'check_launcher' not in t),
+                                                  or 'bundle.staged(' in t,
     'seed and library digests are reused': lambda t: ('seed_digests' in t or 'record_verified' in t or 'class Digests:' in t
                                                       or 'shader_data.check_seed(' in t),   # tools/port_app/shader_data.py
     # tools/port_app/bundle.staged keeps it as well since 2026-12-09 (its install_app also keeps the files the new app has
@@ -134,7 +134,6 @@ PATHS = {
         'shader data in its own signed bundle': 'the shader libraries and seed go into the app beside the game (package_app.py)',
         'pipeline archive built while packaging': 'packaging builds .metallib libraries only (build_shader_libs.py)',
         'title after the warm-up': 'its one list (every pipeline collected) is waited for at most DM_WARM_TITLE_WAIT_MS, 1,500 ms (nvn_mtl.m)',
-        'no program runs inside a new app': "bundle.check_launcher runs the new app's launcher with --check (package_app.py)",
         'seed and library digests are reused': 'package_app.verify hashes every input again at each packaging; nothing is recorded',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list; the runtime reads the seed\'s shader-seed/pso_manifest.tsv',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
@@ -289,7 +288,6 @@ PATHS = {
         'shader data in its own signed bundle': 'no shader seed: the Mac app carries none; each shader is translated when first drawn, into P5R/shader-cache (build.py step 5)',
         'startup shaders compiled into the app': 'no startup seed to compile: each shader is translated the first time the game draws it',
         'pipeline archive built while packaging': 'no shaders or pipelines are prepared while packaging',
-        'no program runs inside a new app': "package_app.py runs the new app's launcher with --check (bundle.check_launcher)",
         'seed and library digests are reused': 'no startup seed or shader libraries are made',
         'warm-up lists beside the shader map': 'packaging writes no warm-up list',
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
@@ -307,7 +305,6 @@ PATHS = {
                   'games/jamboree/scripts/prepare_shaders.py', 'games/jamboree/app/launcher.c', GFX.format('jamboree')], {
         'startup shaders compiled into the app': 'the seed goes into the ShaderData bundle as Metal source, without libraries (package_app.py shader_bundle(seed, []))',
         'pipeline archive built while packaging': 'no archive: the pipelines of its list are made at the first start, before the title',
-        'no program runs inside a new app': "package_app.py runs the new app's launcher with --check (bundle.check_launcher)",
         'warm-up lists beside the shader map': "the runtime reads the seed's own list (prepare_shaders.py)",
         "pipeline archive built from the App's lists": 'no pipeline archive is built while packaging',
     }),}

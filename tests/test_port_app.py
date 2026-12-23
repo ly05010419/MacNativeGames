@@ -500,8 +500,22 @@ class InstalledApp(Temp):
     @classmethod
     def setUpClass(cls):
         cls.programs = tempfile.TemporaryDirectory()
-        source = Path(cls.programs.name) / 'hello.c'
-        source.write_text('int main(void) { return 0; }\n')
+        source = Path(cls.programs.name) / 'hello.c'   # notes the path it was started by; its app may have a file "refuse"
+        source.write_text('''#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    const char *log = getenv("MNG_TEST_STARTED");
+    char path[4096], *end;
+    if (argc != 2 || strcmp(argv[1], "--check")) return 2;
+    FILE *file = log ? fopen(log, "a") : NULL;
+    if (file) { fprintf(file, "%s\\n", argv[0]); fclose(file); }
+    snprintf(path, sizeof path, "%s", argv[0]);
+    if ((end = strstr(path, "/MacOS/"))) strcpy(end, "/Resources/game/refuse");
+    return access(path, F_OK) == 0;
+}
+''')
         cls.program = Path(cls.programs.name) / 'S'
         bundle.compile_launcher(source, cls.program)
 
@@ -626,15 +640,59 @@ class InstalledApp(Temp):
             self.install({**self.GAME, 'game/notes.txt': b'three'}, check=True)
         self.assertEqual((self.out / 'Contents/Resources/game/notes.txt').read_bytes(), b'two')
 
+    def files(self):
+        return {str(p.relative_to(self.out)): (os.lstat(p).st_ino, p.read_bytes() if p.is_file() else None)
+                for p in sorted(self.out.rglob('*'))}
+
     def test_an_interrupted_install_puts_the_installed_app_back(self):
         self.install(self.GAME)
-        def files():
-            return {str(p.relative_to(self.out)): (os.lstat(p).st_ino, p.read_bytes() if p.is_file() else None)
-                    for p in sorted(self.out.rglob('*'))}
-        before = files()
+        before = self.files()
         with mock.patch.object(bundle, 'seal_valid', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.install({**self.GAME, 'game/notes.txt': b'two', 'game/added.txt': b'added'})
-        self.assertEqual(files(), before)
+        self.assertEqual(self.files(), before)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
+
+    def install_checked(self, files):
+        """An app whose packager asks its launcher for --check (bundle.check_launcher). Returns the paths it was started by,
+        the ones while the app was still being assembled, and those after."""
+        log = self.root.parent / f'{self.root.name}-started'
+        log.unlink(missing_ok=True)
+        self.addCleanup(log.unlink, missing_ok=True)
+        started = lambda: log.read_text().splitlines() if log.is_file() else []
+        early = []
+        with mock.patch.dict(os.environ, MNG_TEST_STARTED=str(log)):
+            try:
+                with bundle.staged(self.out) as stage:
+                    self.assemble(stage, files)
+                    bundle.verify_signature(stage)
+                    bundle.check_launcher(stage / 'Contents/MacOS/S')
+                    early = started()
+            finally:
+                self.started = early, started()
+        return self.started
+
+    def test_the_launcher_is_asked_in_the_app_folder_macos_knows(self):
+        """The first program started in a new app folder makes macOS read the whole app: 103 of the 105 seconds of packing
+        Persona 5 Royal (13.7 GB) went there at every update, for a .partial folder that is thrown away (2026-12-23). In
+        the installed app's folder, as Tears of the Kingdom's --check is (build_app.py), it takes no time."""
+        here = str(self.out / 'Contents/MacOS/S')
+        self.assertEqual(self.install_checked(self.GAME), ([], [here]))   # a new app: once, where it stays
+        self.assertEqual(self.install_checked({**self.GAME, 'game/notes.txt': b'two'}), ([], [here]))
+        self.assertEqual((self.out / 'Contents/Resources/game/notes.txt').read_bytes(), b'two')
+        self.assertTrue(self.sealed())
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
+
+    def test_an_app_whose_launcher_refuses_it_is_not_installed(self):
+        refused = {**self.GAME, 'game/refuse': b''}
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.install_checked(refused)
+        self.assertEqual(self.started[1], [str(self.out / 'Contents/MacOS/S')])
+        self.assertEqual(list(self.root.iterdir()), [], 'no app was there, and none is now')
+        self.install(self.GAME)
+        before = self.files()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.install_checked({**refused, 'game/notes.txt': b'two'})
+        self.assertEqual(self.files(), before)
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
 
     @unittest.skipUnless(shutil.which('codesign') and shutil.which('xcrun'), 'needs codesign and the command line tools')
