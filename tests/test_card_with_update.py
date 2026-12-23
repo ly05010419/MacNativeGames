@@ -6,8 +6,12 @@ game's Program was read from the card, the update beside it was left out, and ne
 the app was then "updated" as 1.0.0 whenever the same card was dropped again. Breath of the Wild has read its version from
 the card since PR #682; Super Mario Bros. Wonder did as Tears of the Kingdom (its build: tests/test_mvdk_wonder_update.py).
 
+The games whose build reads one title per file have such a card split for it (tools/open_packages.py ONE_TITLE). Until the
+same day four of those builds were left out of that, so MNG Launcher asked for the update the card already held (Smash,
+Mario vs. Donkey Kong, Octopath Traveler 0, Echoes of Wisdom), and two builds stopped at the card (Metroid Dread, TMNT).
+
 The cards here are made up, a few KB each (tests/test_game_containers.py, tests/switch_packages.py): no game files, no
-real keys."""
+real keys. They are laid out like real ones: every title in the secure partition, the system update partition empty."""
 import contextlib
 from dataclasses import asdict
 import hashlib
@@ -31,10 +35,26 @@ import build_app  # noqa: E402
 from extract_exefs import container_entries, load_keys  # noqa: E402
 from extract_update_romfs import merge  # noqa: E402
 import switch_packages as sp  # noqa: E402
-from tools.builder_jobs import build_job, classify  # noqa: E402
+from tools import open_packages  # noqa: E402
+from tools.builder_jobs import build_job, classify, identify, repo  # noqa: E402
 
 UPDATE_EXEFS = (('main', b'the main of the update'), ('main.npdm', b'the metadata of the update'))
 WONDER = 0x010015100B514000
+# The games whose card is split since issue #2629: the base title ID, the update each builds and its name (Smash's is told by
+# its code, any number does here)
+SPLIT = {'ssbu': ('01006A800016E000', 1310720, None), 'mvdk': ('0100B99019412000', 65536, '1.0.1'),
+         'ot0': ('01005270232F2000', 327680, '1.0.5'), 'eow': ('01008CF01BAAC000', 196608, '1.1.0'),
+         'dread': ('010093801237C000', 327680, '2.1.0'), 'tmnt': ('0100FE701475A000', None, None)}
+# How the other builds take a card image that also holds the update. A game new to MNG Launcher needs a line here, or one in
+# tools/open_packages.py ONE_TITLE: test_every_game_has_an_answer.
+READS_THE_CARD = {'totk': 'build_app.py update_in_game', 'botw': 'build_app.py identify_botw_card',
+                  'wonder': 'games/wonder/scripts/build_wonder.py update_in_game',
+                  'kirby': 'extract_exefs.py takes the base game of it (1.0.0 only)',
+                  'acnh': 'games/acnh/build.py splits it', 'odyssey': 'games/odyssey/scripts/extract_code.py --program',
+                  'ori': 'games/ori/scripts/build_ori.py', 'pla': 'games/pla/build.py', 'alc': 'games/alc/build.py',
+                  'ark': 'games/ark/build.py'}
+NO_CARD_IMAGE = {'xc3': 'built from NSP files, said when a card image is dropped',
+                 **dict.fromkeys(('tk2', 'bw2', 'oot', 'fefw', 'dkb', 'pkp', 'splr'), 'a dump folder or a .nup')}
 
 
 def keys_text():
@@ -254,10 +274,13 @@ class TheWindow(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root)
         (self.root / 'prod.keys').write_text(sp.keys_text())
 
-    def plan(self, title, update_version, *more):
-        """The plan of a card holding this game and its update of this version."""
+    def plan(self, title, update_version, *more, dlc=False, generation=0):
+        """The plan of a card holding this game and its update of this version (None: no update), with an add-on too.
+        generation: of the keys its content metas need (the keys here are of the first)."""
         patch = f'{int(title, 16) | 0x800:016X}'
-        card = sp.xci(self.root / 'card.xci', [(title, 'base', 0), (patch, 'update', update_version)])
+        card = sp.xci(self.root / 'card.xci', [
+            (title, 'base', 0, generation), *([(patch, 'update', update_version, generation)] if update_version is not None else []),
+            *([(f'{int(title, 16) + 0x1001:016X}', 'dlc', 0, generation)] if dlc else [])])
         files = [self.root / 'prod.keys', card]
         for version in more:   # an update dropped beside it
             files.append(sp.nsp(self.root / f'{version}.nsp', [(patch, 'update', version)]))
@@ -299,6 +322,89 @@ class TheWindow(unittest.TestCase):
         self.assertFalse(self.same(plan, 'v121'))
         self.assertTrue(self.same(self.plan(self.BOTW, 1114112), 'botw190'))
         self.assertTrue(self.same(self.plan(self.TOTK, 65536), 'v0'))   # an update that is not built: 1.0.0 it is
+
+    @staticmethod
+    def asks(plan):
+        """The blocks about the update, not about the keys."""
+        return [b for b in plan.blocks if b not in plan.keys_problems and ('update' in b or '更新' in b)]
+
+    def test_no_update_is_asked_for_that_the_card_holds(self):
+        """The four games whose card was refused until 2026-12-23, Metroid Dread, and the seven split since 2026-12-16."""
+        for game, (title, version, shown) in {**SPLIT, 'lm3': ('0100DCA0064A6000', 131072, None),
+                                              'mk8dx': ('0100152000022000', 1507328, '4.0.1')}.items():
+            if version is None:
+                continue
+            with self.subTest(game=game):
+                plan = self.plan(title, version)
+                self.assertEqual((plan.game, plan.update, plan.update_version), (game, None, version))
+                self.assertEqual(self.asks(plan), [])
+                self.assertTrue(any('更新' in n or 'update' in n for n in plan.notes), plan.notes)
+                if shown:
+                    self.assertTrue(any(shown in n for n in plan.notes), plan.notes)
+
+    def test_an_update_of_another_version_on_the_card(self):
+        for game, words in (('mvdk', ('another version', '别的版本')), ('ot0', ('another version', '别的版本')),
+                            ('eow', ('1.1.0',))):   # these need theirs (Smash's version is told by its code, in the build)
+            with self.subTest(game=game):
+                asks = self.asks(self.plan(SPLIT[game][0], 131072))
+                self.assertEqual(len(asks), 1)
+                self.assertTrue(any(w in asks[0] for w in words), asks)
+        for game in ('dread', 'tmnt'):        # built from their base game without it
+            with self.subTest(game=game):
+                plan = self.plan(SPLIT[game][0], 131072)
+                self.assertEqual((self.asks(plan), plan.update_version), ([], None))
+                self.assertTrue(any('1.0.0' in n for n in plan.notes), plan.notes)
+
+    def test_a_card_without_the_update_still_needs_it(self):
+        """An add-on on the card is a second title of it, not the update."""
+        for game in ('ssbu', 'mvdk', 'ot0', 'eow'):
+            for dlc in (False, True):
+                with self.subTest(game=game, dlc=dlc):
+                    self.assertEqual(len(self.asks(self.plan(SPLIT[game][0], None, dlc=dlc))), 1)
+
+    def test_a_card_whose_titles_cannot_be_read_yet_asks_for_the_keys_only(self):
+        """Keys too old for it: the update may be on the card, so nobody is sent looking for one."""
+        for game, (title, version, _) in SPLIT.items():
+            with self.subTest(game=game):
+                plan = self.plan(title, version or 65536, generation=5)
+                self.assertEqual((plan.game, self.asks(plan)), (game, []))
+                self.assertTrue(plan.keys_problems)
+
+    def test_the_same_card_on_the_app_it_made_is_an_update(self):
+        dread, eow = SPLIT['dread'], SPLIT['eow']
+        self.assertTrue(self.same(self.plan(*dread[:2]), 'v210'))
+        self.assertFalse(self.same(self.plan(*dread[:2]), 'v100'))   # 1.0.0 is there: built again as 2.1.0
+        self.assertTrue(self.same(self.plan(dread[0], 65536), 'v100'))
+        self.assertTrue(self.same(self.plan(*eow[:2]), 'v110'))
+
+    def test_every_game_has_an_answer(self):
+        answers = [set(READS_THE_CARD), set(NO_CARD_IMAGE), set(open_packages.ONE_TITLE)]
+        self.assertEqual(set.union(*answers), set(repo.GAMES),
+                         'a game of MNG Launcher whose build does not say what it does with a card image that also holds '
+                         'its update: read it in the build, or split it for the build (tools/open_packages.py ONE_TITLE)')
+        self.assertEqual(sum(len(a) for a in answers), len(repo.GAMES))
+        self.assertLessEqual(set(SPLIT), set(open_packages.ONE_TITLE))
+
+
+class EachTitleAsAFile(unittest.TestCase):
+    """tools/open_packages.py with a small card and the real games/acnh/tools/split_card.py."""
+
+    def test_the_build_gets_a_package_per_title(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        (root / 'prod.keys').write_text(sp.keys_text())
+        for game, (title, version, _) in SPLIT.items():
+            base, patch, addon = (f'{int(title, 16) + more:016X}' for more in (0, 0x800, 0x1001))
+            card = sp.xci(root / f'{game}.xci', [(base, 'base', 0), (patch, 'update', version or 65536), (addon, 'dlc', 0)])
+            with self.subTest(game=game), contextlib.redirect_stdout(io.StringIO()):
+                argv = open_packages.opened(game, [str(card), '-k', str(root / 'prod.keys'), '-o', 'x.app'], root / game,
+                                            lambda: sys.executable)
+                holds = lambda path: [m.title for m in identify.contents(Path(path), root / 'prod.keys')[0]]
+                self.assertEqual(argv[1:5], ['-k', str(root / 'prod.keys'), '-o', 'x.app'])
+                self.assertEqual(holds(argv[0]), [base])
+                more = dict(zip(argv[5::2], argv[6::2]))
+                self.assertEqual({option: holds(path) for option, path in more.items()},
+                                 {'tmnt': {}, 'ssbu': {'--update': [patch], '--dlc': [addon]}}.get(game, {'--update': [patch]}))
 
 
 if __name__ == '__main__':

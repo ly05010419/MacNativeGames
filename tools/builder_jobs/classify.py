@@ -83,6 +83,8 @@ def _keys(path):
 _DISPLAY_VERSIONS = {'acnh': {'1.2.1': 458752, '3.0.1': 2097152, '3.0.3': 2228224},
                      # the ports added 2026-12-01: the update each builds (their assets/expected-v*.json 'version')
                      'xc3': {'2.2.1': 720896}, 'mvdk': {'1.0.1': 65536}, 'wonder': {'1.2.1': 327680},
+                     # and of the ones before them (_supported): Metroid Dread's and Echoes of Wisdom's
+                     'dread': {'2.1.0': 327680}, 'eow': {'1.1.0': 196608},
                      # the second batch: Octopath Traveler 0's three updates (games/ot0/assets/expected-v1.0.*.json
                      # 'version'); Smash and Ori pin no title version (their builds check the update by its code hashes)
                      'ot0': {'1.0.3': 196608, '1.0.4': 262144, '1.0.5': 327680},
@@ -363,25 +365,39 @@ def _shown(game, version):
     return None
 
 
+# The games that are built as 1.0.0 from their base game alone: an update they do not take is no reason to refuse the file
+WITHOUT_UPDATE = ('totk', 'wonder', 'kirby', 'dread', 'tmnt')
+
+
+def _is_split(p):
+    """Whether the base game's file is a card image and its build takes one title per file: a card of several titles is split
+    for it (tools/open_packages.py), and the update on it reaches the build as one dropped beside it does."""
+    return GAME_SUFFIXES.get(Path(p.base).suffix.lower()) == 'xci' and p.game in open_packages.ONE_TITLE
+
+
 def _update_in_base(p, base):
     """The base game's file also holds an update (a card image of both, "1G+1U") and none is dropped beside it: which
-    version that makes, said before the build (#2629: it was 1.0.0, without a word). build_app.py update_in_game and
-    games/wonder/scripts/build_wonder.py take it from the file (Tears of the Kingdom, Wonder), as build_app.py
-    identify_botw_card does for a Breath of the Wild card; one of another version is left out, and the base game is built."""
+    version that makes, said before the build (#2629: it was 1.0.0, without a word). The builds of Tears of the Kingdom
+    (build_app.py update_in_game), Breath of the Wild (identify_botw_card, from a card) and Wonder (build_wonder.py) take it
+    from the file, the card is split for others (_is_split). One of another version is left out where the base game can be
+    built alone; where the update is needed, _port_blocks refuses it."""
     card = GAME_SUFFIXES.get(Path(p.base).suffix.lower()) == 'xci'
-    if p.update or not base.holds_update or p.game not in ('totk', 'botw', 'wonder', 'kirby') or (p.game == 'botw' and not card):
+    if p.update or not base.holds_update or not (p.game in ('totk', 'wonder', 'kirby') or (p.game == 'botw' and card) or _is_split(p)):
         return
-    known = _supported(p.game) - {0}
-    if base.holds_update in known:
-        p.update_version, shown = base.holds_update, _shown(p.game, base.holds_update)
+    known, held = _supported(p.game), base.holds_update
+    if known is None or held in known:
+        p.update_version, shown = held, _shown(p.game, held)
         p.notes.append(t(f'this file also holds the {shown} update: the app will be {shown}',
-                         f'这个文件里也有 {shown} 更新：会打包成 {shown}'))
-    elif p.game != 'botw':   # its build stops at another version, which it says
-        newest = _shown(p.game, max(known)) if known else None
+                         f'这个文件里也有 {shown} 更新：会打包成 {shown}') if shown else
+                       t('this file also holds the update: the app is built with it', '这个文件里也有更新：会用它一起打包'))
+    elif p.game in WITHOUT_UPDATE:
+        newest = _shown(p.game, max(known)) if max(known) else None
         p.notes.append(t('the update in this file is not a version this repository builds: the app will be 1.0.0'
                          + (f' (for {newest}, drop its update NSP too)' if newest else ''),
                          '这个文件里的更新是本项目不支持的版本：会打包成 1.0.0'
                          + (f'（想要 {newest}，请再放入它的更新 NSP）' if newest else '')))
+    elif p.game != 'botw':   # its build stops at another version, which it says
+        p.update_version = held
 
 
 def needs_metal(game='oot'):
@@ -645,7 +661,9 @@ def _plan(items, work=None, open_fonts=False):
         p.blocks.append(t(*BASE_ONLY[p.game]))
     if p.game in ('dread', 'tmnt') and p.dlc:
         p.blocks.append(t('This game does not accept add-on packages', '此游戏不接收附加内容包'))
-    if p.game == 'eow' and p.update_version != 196608:
+    # what is on a card of several titles that the keys could not read is not known yet: the keys' block comes first
+    unread = _is_split(p) and (base.version is None or bool(base.problem)) and (card_titles(p.base) or 0) > 1
+    if p.game == 'eow' and p.update_version != 196608 and not unread:
         p.blocks.append(t('Echoes of Wisdom needs its 1.1.0 update next to the base game', '智慧的再现需要和本体一起放入 1.1.0 更新'))
     # games/odyssey/scripts/extract_code.py: the app is the 1.3.0 or 1.4.1 update's code; a base NSP alone stopped there
     # after its preparations (the website's reports 219, 364, 365, 387, 415). One that holds the update passes
@@ -662,7 +680,7 @@ def _plan(items, work=None, open_fonts=False):
                           '动物森友会需要和本体一起放入 3.0.3 更新（或 3.0.1 / 1.2.1）'))
     if p.game == 'acnh' and p.dlc and p.update_version not in (2097152, 2228224):
         p.blocks.append(t('Animal Crossing\'s add-ons need the 3.0.1 or 3.0.3 update', '动物森友会的追加内容需要 3.0.1 或 3.0.3 更新'))
-    _port_blocks(p, base.holds_update)
+    _port_blocks(p, held=p.update_version is not None or unread)
     # games/mk8dx/build.py: the game stops at its start without the console's Mii parts (runtime/mii_model.c), which come
     # from the player's firmware; a work folder that already holds them needs none
     if p.game == 'mk8dx' and not p.firmware and not _mii_parts_in(work):
@@ -687,11 +705,12 @@ def _mii_parts_in(work):
         return False
 
 
-def _port_blocks(p, holds_update=None):
+def _port_blocks(p, held=False):
     """What the builds of the ports added 2026-12-01 refuse, said before they start (each games/<game>/build.py refuses
-    the same with the same reason). An update whose version is not known yet (no keys) is left to the keys' block."""
-    wrong_update = (p.update and p.update_version is not None
-                    and p.update_version not in (PORT_VERSIONS.get(p.game) or {p.update_version}))
+    the same with the same reason). An update whose version is not known yet (no keys) is left to the keys' block. held:
+    the card image dropped holds an update that its build gets (_update_in_base), or may (its titles are not read yet)."""
+    has_update = p.update or held
+    wrong_update = p.update_version is not None and p.update_version not in (PORT_VERSIONS.get(p.game) or {p.update_version})
     if p.game == 'xc3':
         if GAME_SUFFIXES.get(Path(p.base).suffix.lower()) != 'nsp':   # build.py check_package: a PFS0 package only
             p.blocks.append(t('Xenoblade Chronicles 3 is built from NSP files: drop the base game NSP (not a card image)',
@@ -703,7 +722,7 @@ def _port_blocks(p, holds_update=None):
             p.blocks.append(t('Xenoblade Chronicles 3\'s add-ons need the 2.2.1 update next to the base game',
                               '异度神剑3 的追加内容需要和本体一起放入 2.2.1 更新'))
     if p.game == 'mvdk':
-        if not p.update:
+        if not has_update:
             p.blocks.append(t('Mario vs. Donkey Kong is built as 1.0.1: drop its 1.0.1 update (NSP) next to the base game',
                               '马力欧 vs. 大金刚要打包成 1.0.1：请和本体一起放入 1.0.1 更新（NSP）'))
         elif wrong_update:
@@ -712,11 +731,11 @@ def _port_blocks(p, holds_update=None):
     if p.game == 'wonder' and wrong_update:
         p.blocks.append(t('Super Mario Bros. Wonder builds 1.0.0, or 1.2.1 with its 1.2.1 update: this update is another version',
                           '超级马力欧兄弟 惊奇只能打包 1.0.0，或加 1.2.1 更新打包 1.2.1：这个更新是别的版本'))
-    if p.game == 'ssbu' and not p.update:   # build_ssbu.py --update is required: the app runs the update's code
+    if p.game == 'ssbu' and not has_update:   # build_ssbu.py --update is required: the app runs the update's code
         p.blocks.append(t('Super Smash Bros. Ultimate runs its 13.0.2 or 13.0.5 update: drop that update (NSP) next to the base game',
                           '任天堂明星大乱斗 特别版要用 13.0.2 或 13.0.5 更新：请和本体一起放入这个更新（NSP）'))
     if p.game == 'ot0':   # build_ot0.py --update is required: 1.0.3, 1.0.4 or 1.0.5
-        if not p.update:
+        if not has_update:
             p.blocks.append(t('Octopath Traveler 0 runs its 1.0.3, 1.0.4 or 1.0.5 update: drop that update (NSP) next to the base game',
                               '歧路旅人0 要用 1.0.3、1.0.4 或 1.0.5 更新：请和本体一起放入这个更新（NSP）'))
         elif wrong_update:
@@ -729,10 +748,8 @@ def _port_blocks(p, holds_update=None):
     one = _ONE_VERSION.get(p.game)
     if one:
         name, zh, shown, card_holds_it = one
-        # a combined card is split for the builds that take one title per file (tools/open_packages.py ONE_TITLE)
         card = GAME_SUFFIXES.get(Path(p.base).suffix.lower()) == 'xci'
-        split = card and p.game in open_packages.ONE_TITLE and (holds_update is not None or (card_titles(p.base) or 0) > 1)
-        if not p.update and not split and not (card_holds_it and card):
+        if not has_update and not (card_holds_it and card):
             where = ' (or a card image holding it)' if card_holds_it else ''
             zh_where = '（或用带这个更新的卡带镜像）' if card_holds_it else ''
             p.blocks.append(t(f'{name} is built as {shown}: drop its {shown} update (NSP) next to the base game{where}',

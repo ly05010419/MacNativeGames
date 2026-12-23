@@ -26,8 +26,11 @@ sys.path.insert(0, str(REPO))
 COMPRESSED = {'.nsz': '.nsp', '.xcz': '.xci'}
 # What a build decompresses itself, kept as it is (its work folders know those files by their own records): 'update', or 'all'
 OWN = {'totk': ('update',), 'botw': ('update',), 'unicorn': ('base', 'update', 'dlc')}
-# The builds that take one title per file: a card image holding more is split for them. 'dlc': they take add-ons too.
-ONE_TITLE = {'mk8dx': True, 'unicorn': True, 'lm3': False, 'by3': False, 'pokesv': False, 'p5r': False, 'jamboree': False}
+# The builds that take one title per file: a card image holding more is split for them. What each has an option for besides
+# the base game; the rest of the card is left out (TMNT builds its base game only). Smash and the six after Jamboree since
+# issue #2629 (2026-12-23): MNG Launcher asked for the update their card already held, or the build stopped at the card.
+ONE_TITLE = {**dict.fromkeys(('mk8dx', 'unicorn', 'ssbu'), ('update', 'dlc')),
+             **dict.fromkeys(('lm3', 'by3', 'pokesv', 'p5r', 'jamboree', 'mvdk', 'ot0', 'eow', 'dread'), ('update',)), 'tmnt': ()}
 REQUIREMENTS = REPO / 'games/totk/requirements.txt'     # nsz and cryptography, the versions every build uses
 
 
@@ -110,7 +113,7 @@ def decompress(source, folder, keys, interpreter, logs):
 
 
 def split(card, folder, keys, interpreter, logs):
-    """{'base', 'update', 'dlc'} of a combined card, one NSP per title (games/acnh/tools/split_card.py)."""
+    """{'base', 'update', 'update_version', 'dlc'} of a combined card, one NSP per title (games/acnh/tools/split_card.py)."""
     print(f'{Path(card).name} also holds the update or add-ons: one package per title is made from it', flush=True)
     log = logs / 'split-card.log'
     run([interpreter, '-B', '-m', 'games.acnh.tools.split_card', card, '--keys', keys, '--output', folder, '--title-id', 'card'],
@@ -118,11 +121,49 @@ def split(card, folder, keys, interpreter, logs):
     found = json.loads((folder / 'split.json').read_text())
     for name in found['files']:
         same_time(folder / name, card)
-    roles = {'base': None, 'update': None, 'dlc': []}
+    roles = {'base': None, 'update': None, 'update_version': None, 'dlc': []}
     for title in found['titles']:
         path = str(folder / title['file'])
         roles['dlc'].append(path) if title['role'] == 'dlc' else roles.update({title['role']: path})
+        if title['role'] == 'update':
+            roles['update_version'] = title['version']
     return roles
+
+
+def of_the_card(game, argv, folder, keys, interpreter, logs):
+    """argv with the titles of its combined card as files: the base game, and what the build has an option for unless it was
+    given separately. An update of a version the build does not take is left out: the card's base game is whole, and a build
+    that needs an update says which."""
+    from tools.builder_jobs.classify import _supported
+    card, takes, supported = argv[0], ONE_TITLE[game], _supported(game)
+    titles = split(card, folder / 'card', keys, interpreter, logs)
+    argv = [titles['base'], *argv[1:]]
+    if titles['update'] and 'update' in takes and '--update' not in argv:
+        if supported is None or titles['update_version'] in supported:
+            argv += ['--update', titles['update']]
+        else:
+            print(f'the update on the card (v{titles["update_version"]}) is not one this builds: left out', flush=True)
+    if 'dlc' in takes and '--dlc' not in argv:
+        argv += [part for path in titles['dlc'] for part in ('--dlc', path)]
+    return argv + card_fonts(game, card, argv, folder / 'fonts', keys, interpreter, logs)
+
+
+def card_fonts(game, card, argv, folder, keys, interpreter, logs):
+    """--shared-fonts with the system fonts of the card that was split: the build would take them from a card image, and its
+    base game is an NSP now, which holds none. Nothing for fonts given, a game that reads none, or a card without them (one
+    merged by a tool has an empty system update partition: MNG Launcher gives the open-source fonts). Fonts that cannot be
+    read are said, and the build decides: Super Mario Party Jamboree has open-source ones, the others say what they need."""
+    from tools.builder_jobs.classify import NO_SYSTEM_FONTS, card_update_ncas
+    if '--firmware' in argv or '--shared-fonts' in argv or game in NO_SYSTEM_FONTS or not card_update_ncas(card):
+        return []
+    shutil.rmtree(folder, ignore_errors=True)
+    try:
+        run([interpreter, '-B', REPO / 'games/totk/scripts/extract_shared_fonts.py', '--keys', keys, '--xci', card, '--output', folder],
+            logs / 'card-fonts.log', f'the system fonts of {Path(card).name} could not be read')
+    except ValueError as problem:
+        print(problem, flush=True)
+        return []
+    return ['--shared-fonts', str(folder)]
 
 
 def opened(game, argv, work, interpreter=python):
@@ -132,14 +173,7 @@ def opened(game, argv, work, interpreter=python):
     interpreter = interpreter()
     for n, (role, i) in enumerate(compressed(game, argv)):
         argv[i] = str(decompress(argv[i], folder / (role if role != 'dlc' else f'dlc-{n}'), keys, interpreter, logs))
-    if combined(game, argv):
-        titles = split(argv[0], folder / 'card', keys, interpreter, logs)
-        argv[0] = titles['base']
-        if titles['update'] and '--update' not in argv:
-            argv += ['--update', titles['update']]
-        if ONE_TITLE[game] and '--dlc' not in argv:
-            argv += [part for path in titles['dlc'] for part in ('--dlc', path)]
-    return argv
+    return of_the_card(game, argv, folder, keys, interpreter, logs) if combined(game, argv) else argv
 
 
 def main(argv=None):

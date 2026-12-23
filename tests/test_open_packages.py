@@ -1,5 +1,6 @@
 """tools/open_packages.py: every game builds from compressed packages (.nsz, .xcz) and, for the builds that take one title per
 file, from a combined card; the build itself gets files it can read (the website's reports 343, 344, 352, 354-357, 367, 433)."""
+import contextlib
 import io
 import json
 import os
@@ -88,19 +89,31 @@ class Compressed(Temp):
 
 
 class CombinedCard(Temp):
-    def split(self, titles):
-        """split_card.py's output, without a card (its own tests read one)."""
+    fonts_unreadable = False
+
+    def split(self, titles, update_version=None):
+        """split_card.py's output, without a card (tests/test_card_with_update.py EachTitleAsAFile splits a small one), and
+        the folder extract_shared_fonts.py makes; self.commands is what was run."""
+        self.commands = []
+
         def run(cmd, log, words):
+            self.commands.append([str(c) for c in cmd])
             folder = Path(cmd[cmd.index('--output') + 1])
             folder.mkdir(parents=True)
-            rows = [dict(role=role, file=f'{role}-{i}.nsp') for i, role in enumerate(titles)]
+            if '--xci' in cmd:
+                if self.fonts_unreadable:
+                    raise ValueError(f'{words} (full output: {log})')
+                (folder / 'manifest.json').write_text('{}')
+                return
+            rows = [dict(role=role, file=f'{role}-{i}.nsp', version=update_version if role == 'update' else 0)
+                    for i, role in enumerate(titles)]
             for row in rows:
                 (folder / row['file']).write_text(row['role'])
             (folder / 'split.json').write_text(json.dumps({'titles': rows, 'files': [r['file'] for r in rows]}))
         return mock.patch.object(open_packages, 'run', side_effect=run)
 
     def test_each_title_goes_to_the_build_as_a_file(self):
-        with mock.patch.object(classify, 'card_titles', return_value=3), self.split(['base', 'update', 'dlc']):
+        with mock.patch.object(classify, 'card_titles', return_value=3), self.split(['base', 'update', 'dlc'], 1507328):
             got = self.opened('mk8dx', [self.file('card.xci'), '-k', 'k', '-o', 'x.app'])
             self.assertEqual([Path(got[i]).name for i in (0, 6, 8)], ['base-0.nsp', 'update-1.nsp', 'dlc-2.nsp'])
             self.assertEqual((got[5], got[7]), ('--update', '--dlc'))
@@ -112,6 +125,53 @@ class CombinedCard(Temp):
             got = self.opened('lm3', [self.file('card.xci'), '-k', 'k', '--update', update])
         self.assertEqual(got[got.index('--update') + 1], update)
         self.assertNotIn('--dlc', got)
+
+    def test_a_build_gets_only_what_it_has_an_option_for(self):
+        """TMNT builds its base game only: games/tmnt/build.py has no --update."""
+        for game, options in (('tmnt', []), ('eow', ['--update']), ('ssbu', ['--update', '--dlc'])):
+            with self.subTest(game), mock.patch.object(classify, 'card_titles', return_value=3), \
+                    self.split(['base', 'update', 'dlc'], 196608):
+                argv = [self.file(f'{game}.xci'), '-k', 'k']
+                got = open_packages.opened(game, argv, self.dir / f'work {game}', lambda: self.bin / 'python')
+                self.assertEqual([a for a in got if a.startswith('--')], options)
+                self.assertEqual(Path(got[0]).name, 'base-0.nsp')
+
+    def test_an_update_the_build_does_not_take_is_left_out(self):
+        """Metroid Dread is built as 1.0.0 without its update: a card with a version it does not build is that."""
+        for version, given in ((327680, True), (65536, False)):
+            with self.subTest(version=version), mock.patch.object(classify, 'card_titles', return_value=2), \
+                    self.split(['base', 'update'], version):
+                got = open_packages.opened('dread', [self.file('card.xci'), '-k', 'k'], self.dir / str(version),
+                                           lambda: self.bin / 'python')
+                self.assertEqual('--update' in got, given)
+
+    def fonts(self, game, *more, ncas=112):
+        """The fonts folder a build gets with a card of this many system update NCAs, and the commands run for it."""
+        with mock.patch.object(classify, 'card_titles', return_value=2), self.split(['base', 'update'], 196608), \
+                mock.patch.object(classify, 'card_update_ncas', return_value=ncas):
+            card = self.file('card.xci')
+            got = open_packages.opened(game, [card, '-k', 'k', *more], tempfile.mkdtemp(dir=self.dir), lambda: self.bin / 'python')
+        reads = [c for c in self.commands if '--xci' in c]
+        self.assertTrue(all(c[c.index('--xci') + 1] == card for c in reads), reads)
+        return got[got.index('--shared-fonts') + 1] if '--shared-fonts' in got else None, len(reads)
+
+    def test_the_card_s_own_system_fonts_go_with_it(self):
+        """A build takes the system fonts from the card image it is given; split, its base game is an NSP, which holds none
+        (a card sold with its update has them, one merged by a tool has not: an empty system update partition)."""
+        folder, reads = self.fonts('eow')
+        self.assertEqual(reads, 1)
+        self.assertTrue((Path(folder) / 'manifest.json').is_file())
+        self.assertEqual(self.fonts('eow', '--shared-fonts', '/given'), ('/given', 0))
+        self.assertEqual(self.fonts('eow', '--firmware', '/fw'), (None, 0))
+        self.assertEqual(self.fonts('eow', ncas=0), (None, 0))       # MNG Launcher gives the open-source ones
+        self.assertEqual(self.fonts('dread'), (None, 0))             # reads no system fonts
+
+    def test_fonts_that_cannot_be_read_do_not_stop_the_build_here(self):
+        """Super Mario Party Jamboree goes on with the open-source ones; the others say which folder they need."""
+        self.fonts_unreadable, said = True, io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(self.fonts('jamboree'), (None, 1))
+        self.assertIn('the system fonts of card.xci could not be read', said.getvalue())
 
     def test_only_for_the_builds_that_take_one_title_per_file(self):
         card = self.file('card.xci')

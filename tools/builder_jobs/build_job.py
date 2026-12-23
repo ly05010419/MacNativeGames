@@ -77,11 +77,13 @@ def same_version(plan, update_plan):
     ns2 = {g['version']: g for g in repo.build_app().NS2.values()}
     if plan['game'] in ns2:
         return bool(plan.get('base')) and repo.build_app().ns2_holds_update(Path(plan['base']), ns2[plan['game']]['update'])
+    # the update dropped, or the one the base game's file holds too (classify._update_in_base): 0 for neither
+    dropped = plan.get('update_version') if plan.get('update') else plan.get('update_version') or 0
     if plan['game'] == 'tmnt':
         return update_plan.get('version') == 'v0' and not plan.get('update')
     if plan['game'] == 'dread':
         expected = 327680 if update_plan.get('version') == 'v210' else 0 if update_plan.get('version') == 'v100' else None
-        return expected is not None and (plan.get('update_version') if plan.get('update') else 0) == expected
+        return expected is not None and dropped == expected
     if plan['game'] == 'odyssey':   # 1.3.0 and 1.4.1 build the same app (the same code and merged data)
         return True
     if plan['game'] in PORTS:   # files dropped for one are built with (add-ons may be among them): the full build, which
@@ -93,8 +95,6 @@ def same_version(plan, update_plan):
     if plan['game'] == 'acnh':   # update_runtime.plan: 'v<update version>' of the app
         return plan.get('update') is not None and update_plan.get('version') == f'v{plan.get("update_version")}'
     app_version = repo.build_app().VERSIONS.get(update_plan.get('version') or '', {}).get('version')
-    # the update dropped, or the one the base game's file holds too (classify._update_in_base): 0 for neither
-    dropped = plan.get('update_version') if plan.get('update') else plan.get('update_version') or 0
     return dropped is not None and app_version is not None and str(app_version) == str(dropped)
 
 
