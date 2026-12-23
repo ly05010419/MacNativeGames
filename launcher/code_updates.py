@@ -329,8 +329,10 @@ def download(url, part, target, say):
             break
         if attempt:
             time.sleep(1)
-        status, problem = _range(url, part['offset'] + have, size - have, target,
-                                 lambda: say('downloading', done=target.stat().st_size, total=size))
+        wanted = url, part['offset'] + have, size - have, target
+        status, problem = _range(*wanted, lambda: say('downloading', done=target.stat().st_size, total=size))
+        if status == '200':
+            problem = _out_of_all(*wanted, lambda done, total: say('downloading', done=done, total=total))
         if status.startswith('4'):   # it is not there: asking again changes nothing
             break
     if not target.is_file() or target.stat().st_size != size:
@@ -357,9 +359,30 @@ def _range(url, start, count, target, tick):
                 p.terminate()
         said = p.stderr.read().strip()
     status = said[-3:]
-    if status != '206' and target.stat().st_size > have:   # other bytes than the ones asked for: a server without ranges
+    if status != '206' and target.stat().st_size > have:   # other bytes than the ones asked for (_out_of_all), or a page
         os.truncate(target, have)
     return status, '' if p.returncode == 0 and status == '206' else said[:-3].strip() or f'HTTP {status}'
+
+
+def _out_of_all(url, start, count, target, tick):
+    """The same from a server that sends all of a file whatever part is asked for, as any may: what is before start goes by, and
+    nothing after the last byte is waited for. '' or what went wrong. Only all of it stays: what came may be a login page."""
+    have, passed, end, told = target.stat().st_size, 0, start + count, 0
+    cmd = [*releases.command(url, connect=CONNECT), '--speed-limit', '1024', '--speed-time', '30', '--max-time', '3600', url]
+    with target.open('ab') as out, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+        try:
+            while passed < end and (block := p.stdout.read(min(end - passed, 1 << 16))):
+                out.write(block[max(0, start - passed):])
+                passed += len(block)
+                if time.monotonic() - told > 0.25:
+                    tick(passed, end)
+                    told = time.monotonic()
+        finally:
+            p.terminate()
+            if passed < end:
+                out.truncate(have)
+        said = p.stderr.read().decode(errors='replace').strip()
+    return '' if passed == end else said or f'{passed} of {end} bytes'
 
 
 def _digest(path, offset, size):

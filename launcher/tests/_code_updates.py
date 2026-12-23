@@ -81,7 +81,7 @@ class Server:
     def __init__(self):
         self.files, self.hits, self.ranges = {}, {}, []
         self.cut = {}        # path: stop the answer after this many bytes, once
-        self.instead = {}    # path: answer this page with a 200, once (a hotel's login page)
+        self.instead = {}    # path: pages answered with a 200, each once (a hotel's login page)
         self.no_ranges = False
         self.slow = 0        # seconds before each 64 KB
         outer = self
@@ -98,7 +98,8 @@ class Server:
                     self.end_headers()
                     return
                 asked = re.fullmatch(r'bytes=(\d+)-(\d+)', self.headers.get('Range') or '')
-                page = outer.instead.pop(self.path, None)
+                pages = outer.instead.get(self.path)
+                page = pages.pop(0) if pages else None
                 body = body if page is None else page
                 if asked and page is None and not outer.no_ranges:
                     first, last = int(asked[1]), min(int(asked[2]), len(body) - 1)
@@ -110,7 +111,7 @@ class Server:
                     self.send_response(200)
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
-                stop = outer.cut.pop(self.path, None)
+                stop = None if asked and outer.no_ranges else outer.cut.pop(self.path, None)   # no part: the client leaves by itself
                 for at in range(0, len(body) if stop is None else min(stop, len(body)), 1 << 16):
                     if outer.slow:
                         threading.Event().wait(outer.slow)

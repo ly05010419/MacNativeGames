@@ -313,15 +313,25 @@ class WithoutTheNewest(LauncherCase):
         self.assertEqual(self.server.ranges, [(PACKAGE, first, last), (PACKAGE, first + 100_000, last)])
 
     def test_a_server_that_knows_no_ranges(self):
-        self.publish(2, self.two)
+        """Any server may send all of a file whatever part is asked for (RFC 9110, 14.2), and which one stands behind an address
+        can change; only another Launcher could teach a Launcher that."""
+        _, said = self.publish(2, write(self.two, {'games/oot/table.bin': os.urandom(3_000_000)}))
+        own = said['carried'][self.digest]
         self.server.no_ranges = True
-        self.kept('The download of the newest code stopped')
+        self.server.cut[PACKAGE] = own['offset'] + own['size'] // 2   # the first time not all of it comes
+        self.server.slow = 0.02
+        ran, events, _ = self.build()
+        self.assertEqual((ran['ran'], self.server.ranges, self.leftovers()), (COMMITS[2], [], []))
+        told = [(e['done'], e['total']) for e in events if e.get('state') == 'downloading']
+        self.assertIn(own['offset'] + own['size'], [total for _, total in told])   # what really comes down the line
+        self.assertEqual(told[-1], (own['size'], own['size']))
 
     def test_a_login_page_instead_of_the_download_is_no_part_of_it(self):
-        _, said = self.publish(2, self.two)
-        self.server.instead[PACKAGE] = b'<html>Welcome to our Wi-Fi</html>'
-        self.assertEqual(self.build()[0]['ran'], COMMITS[2])
+        _, said = self.publish(2, write(self.two, {'games/oot/table.bin': os.urandom(300_000)}))
         own = said['carried'][self.digest]
+        page = b'<html>Welcome to our Wi-Fi</html>'.ljust(own['offset'] + 1000)
+        self.server.instead[PACKAGE] = [page, page]
+        self.assertEqual(self.build()[0]['ran'], COMMITS[2])
         self.assertEqual(self.server.ranges, [(PACKAGE, own['offset'], own['offset'] + own['size'] - 1)])
 
     def test_code_that_does_not_start_is_not_tried_again_for_a_day(self):
