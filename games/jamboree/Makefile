@@ -20,6 +20,7 @@ else
 WORK ?= $(error Set WORK to the work folder (README.md))
 endif
 OUT := $(WORK)/build
+include sources.mk   # $(SOURCE_CONTENT)
 PY ?= .venv/bin/python
 NATIVE_OPT ?= -O2
 # The host's bundle id (runtime/game_info.plist), as Tears of the Kingdom's: Metal's archive builder then works in a cache
@@ -42,17 +43,17 @@ prepare:
 $(GENERATED):
 	@echo "missing $@: run make prepare" && false
 
-$(OUT)/obj/gfx/%.o: % $(GFX_HEADERS) Makefile
+$(OUT)/obj/gfx/%.o: % $(GFX_HEADERS) Makefile $(SOURCE_CONTENT)
 	@mkdir -p "$(dir $@)"
 	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -c "$<" -o "$@"
 
-$(OUT)/obj/rt/%.o: % $(RUNTIME_HEADERS) $(GENERATED) Makefile
+$(OUT)/obj/rt/%.o: % $(RUNTIME_HEADERS) $(GENERATED) Makefile $(SOURCE_CONTENT)
 	@mkdir -p "$(dir $@)"
 	xcrun clang $(GAME_DEFINE) -std=c11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -fobjc-arc \
 	  -Ithird_party/d2r_gfx/gfx/nvn/include -I$(OUT) -I"$(OPUS_PREFIX)/include/opus" -I"$(VPX_PREFIX)/include" -c "$<" -o "$@"
 
 $(OUT)/jamboree-native: export MACOSX_DEPLOYMENT_TARGET := 26.0
-$(OUT)/jamboree-native: $(RUNTIME_OBJECTS) $(GFX_OBJECTS) runtime/game_info.plist Makefile
+$(OUT)/jamboree-native: $(RUNTIME_OBJECTS) $(GFX_OBJECTS) runtime/game_info.plist Makefile $(SOURCE_CONTENT)
 	xcrun clang $(GAME_DEFINE) $(GAME_INFO) $(RUNTIME_OBJECTS) $(GFX_OBJECTS) \
 	  "$(OPUS_PREFIX)/lib/libopus.a" "$(VPX_PREFIX)/lib/libvpx.a" \
 	  -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics \
@@ -75,7 +76,7 @@ SPIRV_CROSS_SOURCES := main.cpp spirv_cfg.cpp spirv_cpp.cpp spirv_cross.cpp spir
 SPIRV_CROSS_OBJECTS := $(addprefix $(OUT)/spirv-cross/obj/,$(addsuffix .o,$(SPIRV_CROSS_SOURCES)))
 .PHONY: shader-tools
 shader-tools: $(OUT)/shader-service/totk_xlate $(OUT)/spirv-cross/spirv-cross
-$(OUT)/shader-service/totk_xlate: prebuilt/macos-arm64/totk_xlate prebuilt/macos-arm64/totk_xlate.sha256
+$(OUT)/shader-service/totk_xlate: prebuilt/macos-arm64/totk_xlate prebuilt/macos-arm64/totk_xlate.sha256 $(SOURCE_CONTENT)
 	@mkdir -p "$(dir $@)"
 	test "$$(shasum -a 256 "$<" | cut -d' ' -f1)" = "$$(cut -d' ' -f1 prebuilt/macos-arm64/totk_xlate.sha256)"
 	cp "$<" "$@" && chmod +x "$@"

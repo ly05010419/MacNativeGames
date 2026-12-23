@@ -3547,6 +3547,7 @@
     "scripts/tmnt_shaders.py",
     "scripts/tmnt_update.py",
     "scripts/tmnt_work.py",
+    "sources.mk",
     "tests/graphics_phase_ambiguity_probe.c",
     "tests/graphics_phase_capacity_probe.c",
     "tests/graphics_phase_dispatch_probe.c",

@@ -4,6 +4,7 @@
 GAME_DEFINE := -DGAME_TMNT=1   # the game's identity macro on every compile (tests/test_game_define.py)
 WORK ?= /tmp/tmnt-port-build
 OUT := $(WORK)/build
+include sources.mk   # $(SOURCE_CONTENT)
 CLANG ?= clang
 PY ?= python3
 EXEFS ?=
@@ -59,7 +60,7 @@ $(GENERATED):
 	@echo "missing private generated header $@: prepare verified user inputs first" >&2
 	@false
 
-$(OUT)/obj/%.o: % $(GFX_HEADERS) Makefile
+$(OUT)/obj/%.o: % $(GFX_HEADERS) Makefile $(SOURCE_CONTENT)
 	@mkdir -p "$(dir $@)"
 	$(CLANG) $(GAME_DEFINE) $(NATIVE_OPT) -g -Wall -Wextra -Wno-error -Wno-unused-function -Wno-unused-parameter -fobjc-arc -Ithird_party/d2r_gfx/gfx/nvn/include -c "$<" -o "$@"
 
@@ -67,7 +68,7 @@ $(OUT)/obj/%.o: % $(GFX_HEADERS) Makefile
 # SDK's version (Launcher 1.1.5, made on macOS 27, carried runtimes of minos 27.2 that macOS 26 refused, #2395). Set only on
 # these targets (make passes it to what they are made of): the translator and spirv-cross targets keep their own flags.
 $(OUT)/tmnt-native: export MACOSX_DEPLOYMENT_TARGET := 26.0
-$(OUT)/tmnt-native: $(RUNTIME_SRC) $(RUNTIME_HEADERS) $(GENERATED) $(GFX_OBJECTS) Makefile
+$(OUT)/tmnt-native: $(RUNTIME_SRC) $(RUNTIME_HEADERS) $(GENERATED) $(GFX_OBJECTS) Makefile $(SOURCE_CONTENT)
 	@for archive in $(CODEC_ARCHIVES); do test -f "$$archive" || { echo "missing static codec archive: $$archive" >&2; exit 1; }; done
 	$(CLANG) $(GAME_DEFINE) -std=c11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
 	  -Ithird_party/d2r_gfx/gfx/nvn/include -I$(OUT) $(CODEC_CFLAGS) \

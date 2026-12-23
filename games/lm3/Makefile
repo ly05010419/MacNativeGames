@@ -5,6 +5,8 @@
 # make runs here (games/<game>); set a *_PREFIX to use another build. build.py (MNG Launcher's one-command build) runs it
 # in a copy of this folder in its work folder and gives OPUS_PREFIX, VPX_PREFIX and PY, so nothing is written here.
 GAME_DEFINE := -DGAME_LM3=1   # the game's identity macro on every compile (tests/test_game_define.py)
+OUT := build
+include sources.mk   # $(SOURCE_CONTENT)
 OPUS_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix opus),$(error tools/deps could not make opus))
 VPX_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix libvpx),$(error tools/deps could not make libvpx))
 
@@ -59,13 +61,13 @@ RUNTIME_SRC := $(filter-out runtime/frontend_ios.m,$(wildcard runtime/*.c runtim
 # SDK's version (Launcher 1.1.5, made on macOS 27, carried runtimes of minos 27.2 that macOS 26 refused, #2395). Set only on
 # these targets (make passes it to what they are made of): the translator and spirv-cross targets keep their own flags.
 build/lm3-native: export MACOSX_DEPLOYMENT_TARGET := 26.0
-build/lm3-native: Makefile $(RUNTIME_SRC) $(wildcard runtime/*.h) build/runtime_tables.h build/romfs_config.h build/shared_fonts_config.h $(GFX_OBJECTS)
+build/lm3-native: Makefile $(RUNTIME_SRC) $(wildcard runtime/*.h) build/runtime_tables.h build/romfs_config.h build/shared_fonts_config.h $(GFX_OBJECTS) $(SOURCE_CONTENT)
 	xcrun clang -std=c11 $(NATIVE_OPT) -g -Wall -Wextra -Werror -Wno-deprecated-declarations $(GAME_DEFINE) -DLM3_GAME_VERSION='"$(LM3_VERSION)"' -DLM3_GAME_DIR='"$(VER)"' -Ithird_party/d2r_gfx/gfx/nvn/include -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include $(RUNTIME_SRC) $(GFX_OBJECTS) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework IOKit -o "$@"
 
 runtime: build/lm3-native build/shader-service/totk_xlate build/spirv-cross/spirv-cross
 
 # The shader translator service: this folder's prebuilt copy (source and patches in tools/totk_xlate), checked by SHA-256.
-build/shader-service/totk_xlate: prebuilt/macos-arm64/totk_xlate
+build/shader-service/totk_xlate: prebuilt/macos-arm64/totk_xlate $(SOURCE_CONTENT)
 	@mkdir -p "$(dir $@)"
 	test "$$(shasum -a 256 "$<" | cut -d" " -f1)" = "$$(cat prebuilt/macos-arm64/totk_xlate.sha256)"
 	cp -c "$<" "$@"
@@ -84,7 +86,7 @@ build/spirv-cross/spirv-cross:
 boot: runtime
 	build/lm3-native rewritten/$(VER) boot
 
-build/gfx/%.o: % $(GFX_HEADERS) Makefile
+build/gfx/%.o: % $(GFX_HEADERS) Makefile $(SOURCE_CONTENT)
 	@mkdir -p "$(dir $@)"
 	xcrun clang $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -c "$<" -o "$@"
 

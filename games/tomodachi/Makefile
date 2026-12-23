@@ -7,6 +7,7 @@ VPX_PREFIX ?= $(or $(shell python3 ../../tools/deps prefix libvpx),$(error tools
 
 WORK ?= /tmp/Tomodachi_build/host
 OUT := $(WORK)/build
+include sources.mk   # $(SOURCE_CONTENT)
 BACKEND ?= metal4
 ifneq ($(BACKEND),metal4)
 $(error Only Metal 4 is supported; macOS 26 or newer is required)
@@ -23,10 +24,11 @@ FRAMEWORKS := Metal MetalFX Foundation QuartzCore ImageIO CoreGraphics CoreText 
 .PHONY: all graphics check-toolchain
 all: $(BINARY)
 graphics: $(GFX_OBJ)
-$(GFX_OUT)/%.o: $(GFX)/% $(wildcard $(GFX)/gfx/nvn/*.h $(GFX)/gfx/nvn/include/*.h) Makefile | check-toolchain
+$(SOURCE_CONTENT): | check-toolchain
+$(GFX_OUT)/%.o: $(GFX)/% $(wildcard $(GFX)/gfx/nvn/*.h $(GFX)/gfx/nvn/include/*.h) Makefile $(SOURCE_CONTENT) | check-toolchain
 	@mkdir -p "$(dir $@)"
 	xcrun clang $(GAME_DEFINE) -std=gnu11 $(FLAGS) -fobjc-arc -Wno-unused-function -c "$<" -o "$@"
-$(BINARY): $(TITLE_RUNTIME) $(wildcard runtime/*.h) $(OUT)/runtime_tables.h $(OUT)/romfs_config.h $(OUT)/shared_fonts_config.h $(OUT)/title_config.h $(GFX_OBJ) Makefile | check-toolchain
+$(BINARY): $(TITLE_RUNTIME) $(wildcard runtime/*.h) $(OUT)/runtime_tables.h $(OUT)/romfs_config.h $(OUT)/shared_fonts_config.h $(OUT)/title_config.h $(GFX_OBJ) Makefile $(SOURCE_CONTENT) | check-toolchain
 	xcrun clang $(GAME_DEFINE) -std=c11 $(FLAGS) -Wno-deprecated-declarations -fobjc-arc $(TITLE_RUNTIME) $(GFX_OBJ) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a $(addprefix -framework ,$(FRAMEWORKS)) -o "$@"
 
 check-toolchain:
