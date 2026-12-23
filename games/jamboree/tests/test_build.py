@@ -284,3 +284,97 @@ class Shaders(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             with self.assertRaisesRegex(ValueError, 'compute group'):
                 seed.request('probe', ('cs', ctl, bytes(16)), seed.answers_for({}), Path(temp) / 'code')
+
+
+class Seed(unittest.TestCase):
+    """prepare_shaders.prepare with stand-ins for the game and the translator: an update keeps the startup shaders while they
+    are what would be made, and makes them again from the first thing that is not the same."""
+    KEY = 'a' * 64
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name).resolve()
+        (self.work / 'build').mkdir()
+        self.out, self.made, self.broken = self.work / 'build/shader-seed', 0, False
+        answers = seed.answers_for({})
+        self.name = seed.variant(self.KEY, answers)
+        for what, stand_in in (('read_list', lambda: ({self.KEY: {self.name: answers}}, [('C', self.name + '_b', 't')])),
+                               ('inventory', lambda work, wanted: {self.KEY: ('ps', b'', b'')}),
+                               ('prepare_compaction', lambda *_: []), ('translate', self.translate)):
+            self.swap(seed, what, stand_in)
+
+    def swap(self, where, name, value):
+        patcher = patch.object(where, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def translate(self, batch, programs, root, tools, **_):
+        self.made += 1
+        if self.broken:
+            raise ValueError('translation failed')
+        rows = []
+        for key, group in batch:
+            for name in group:
+                (root / (name + '_b.metal')).write_text(f'// made {self.made}')
+                (root / (name + '_b.json')).write_text('{}')
+                rows.append(('S', name + '_b', '1'))
+            (root / (key + '.variants')).write_text('[]')
+        return rows
+
+    def shader(self):
+        return self.out / (self.name + '_b.metal')
+
+    def test_a_seed_stays_while_it_is_what_would_be_made(self):
+        seed.prepare(self.work, 2)
+        before = [(p.name, p.stat().st_ino, p.stat().st_ctime_ns) for p in sorted(self.out.iterdir())]
+        seed.prepare(self.work, 5)   # the number of workers is no part of it
+        self.assertEqual(self.made, 1)
+        self.assertEqual([(p.name, p.stat().st_ino, p.stat().st_ctime_ns) for p in sorted(self.out.iterdir())], before)
+
+    def test_whatever_it_is_made_from_makes_it_again(self):
+        listed = self.work / 'shader_list.tsv'
+        listed.write_text('another list')
+        script = self.work / 'shader_inventory.py'
+        script.write_text('# another way to read the programs')
+        changes = {'the translation chain': lambda: patch.object(seed, 'CHAIN', seed.CHAIN + '-next'),
+                   'the shader list': lambda: patch.object(seed, 'LIST', listed),
+                   'the translator': lambda: patch.dict(inputs.EXPECTED, translator_sha256='0' * 64),
+                   'the game': lambda: patch.dict(inputs.EXPECTED, romfs_sha256='0' * 64),
+                   'SPIRV-Cross': lambda: patch.object(seed, 'CROSS', '0' * 40),
+                   'a script that makes it': lambda: patch.object(shaders, '__file__', str(script))}
+        for what, change in changes.items():
+            with self.subTest(what):
+                seed.prepare(self.work, 1)
+                made = self.made
+                with change():
+                    seed.prepare(self.work, 1)
+                    self.assertEqual(self.made, made + 1)
+                    seed.prepare(self.work, 1)
+                    self.assertEqual(self.made, made + 1)
+
+    def test_a_damaged_seed_is_made_again(self):
+        for damage in (lambda: self.shader().write_text('// cut'), lambda: self.shader().unlink(),
+                       lambda: (self.out / 'seed-manifest.json').write_text('{')):
+            seed.prepare(self.work, 1)
+            damage()
+            made = self.made
+            seed.prepare(self.work, 1)
+            self.assertEqual(self.made, made + 1)
+            self.assertEqual(self.shader().read_text(), f'// made {self.made}')
+
+    def test_a_seed_of_an_older_build_does_not_say_what_it_is_made_from(self):
+        seed.prepare(self.work, 1)
+        manifest = json.loads((self.out / 'seed-manifest.json').read_text())
+        del manifest['made_from']
+        (self.out / 'seed-manifest.json').write_text(json.dumps(manifest))
+        seed.prepare(self.work, 1)
+        self.assertEqual(self.made, 2)
+
+    def test_one_that_cannot_be_made_leaves_the_last(self):
+        seed.prepare(self.work, 1)
+        self.broken = True
+        with patch.object(seed, 'CROSS', '0' * 40), self.assertRaisesRegex(ValueError, 'translation failed'):
+            seed.prepare(self.work, 1)
+        self.assertEqual(self.shader().read_text(), '// made 1')
+        self.assertEqual([p.name for p in (self.work / 'build').iterdir() if p.is_dir()], ['shader-seed'])

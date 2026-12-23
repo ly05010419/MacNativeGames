@@ -184,10 +184,11 @@ class Wrapper(unittest.TestCase):
                       '-o', str(self.out)], 'outside the checkout')
         self.refused(self.argv()[:-1] + [str(self.tmp / 'Persona 5 Royal')], 'must end in .app')
 
-    def test_the_update_without_game_files_is_refused(self):
+    def test_an_update_without_an_earlier_build_is_refused(self):
+        """What it does with one: tests/test_p5r_update.py."""
         code, _, err = self.run_main(['--update-app', str(self.out), str(self.work)])
         self.assertEqual(code, 1)
-        self.assertIn('ERROR: Persona 5 Royal has no update without its game files', err)
+        self.assertIn('ERROR: the app has no readable Info.plist: a full build is required', err)
 
     def test_progress_comes_out_as_the_launcher_s_stages(self):
         code, out, err = self.run_main(self.argv())
@@ -305,6 +306,15 @@ class TheMissingSeed(unittest.TestCase):
         self.assertIn(self.script.SPIRV_CROSS, offline_pack.git_pins())
         make = (GAME / 'Makefile').read_text()
         self.assertIn(f'SPIRV_CROSS_COMMIT := {self.script.SPIRV_CROSS[1]}', make)
+
+    def test_spirv_cross_comes_through_the_shared_fetch(self):
+        from tools.deps import core
+        with mock.patch.object(core, 'git_fetch') as fetch:
+            self.script.spirv_cross(self.tmp / 'work')
+            fetch.assert_called_once_with(*self.script.SPIRV_CROSS, self.tmp / 'work/src/SPIRV-Cross')
+            fetch.side_effect = core.DepsError('no such commit')
+            with self.assertRaisesRegex(self.script.Stop, 'no such commit'):
+                self.script.spirv_cross(self.tmp / 'work')
 
     def test_the_requirements_are_carried_pins(self):
         wanted = [l.split('#')[0].strip() for l in (GAME / 'requirements.txt').read_text().splitlines() if l.split('#')[0].strip()]

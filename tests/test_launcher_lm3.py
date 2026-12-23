@@ -56,8 +56,8 @@ class Lm3(PortCase, unittest.TestCase):
             self.assertIsNone(build.version_of_main(main))
             with mock.patch.object(build, 'sha256', return_value=build.MAINS['1.4.0']):
                 self.assertEqual(build.version_of_main(main), '1.4.0')
-        from update_runtime import FULL_BUILD_VERSIONS
-        self.assertEqual(FULL_BUILD_VERSIONS['lm3'], {'1.2.0': 'v120', '1.4.0': 'v140'})
+        from update_runtime import PORT_VERSIONS
+        self.assertEqual(PORT_VERSIONS['lm3'], {'1.2.0': 'v120', '1.4.0': 'v140'})
 
     def test_its_git_pins_are_in_the_offline_store(self):
         from tools.deps import offline_pack

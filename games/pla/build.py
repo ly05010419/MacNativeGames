@@ -34,7 +34,8 @@ is signed with its bundle ID as the designated requirement and records the check
 (MNGSourceRepo, MNGWorkFolder, MNGBuildPython). The game keeps its saves in
 ~/Library/Application Support/MacNativeGames/PLA/profile (app/launcher.m), which a rebuild does not touch.
 
-There is no update without the game files: a rebuild with them reuses the work folder the app records."""
+update_runtime.py updates the installed app without the game files (blocker, update): the same steps from the work folder
+the app records. A step whose verified result is not there stops before it clears anything (adapter.need_game)."""
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
@@ -140,10 +141,6 @@ def read_json(path):
         return {}
 
 
-def same_source(record, path):
-    return bool(record) and record.get('source') == str(path) and record.get('source_size') == path.stat().st_size
-
-
 def code_folder(work):
     return Path(work) / f'extracted/{VERSION}'
 
@@ -153,7 +150,7 @@ def code_done(job):
     folder = code_folder(job.work)
     exefs = folder / 'exefs'
     names = sorted(p.name for p in exefs.iterdir()) if exefs.is_dir() else []
-    return (same_source(read_json(folder / 'extraction-manifest.json'), job.update)
+    return (adapter.same_source(read_json(folder / 'extraction-manifest.json'), job.update)
             and names == sorted(EXPECTED['exefs_sha256'])
             and all(matches(exefs / n, h) for n, h in EXPECTED['exefs_sha256'].items()))
 
@@ -177,8 +174,8 @@ def romfs_done(job):
         return False
     update = index.get('update') or index.get('game')   # merge_romfs.py records the update's own file (--update-file)
     return (index.get('status') == 'pass' and index.get('romfs_sha256') == EXPECTED['romfs']['sha256']
-            and size == EXPECTED['romfs']['size'] and same_source(index.get('game'), job.game)
-            and same_source(update, job.update))
+            and size == EXPECTED['romfs']['size'] and adapter.same_source(index.get('game'), job.game)
+            and adapter.same_source(update, job.update))
 
 
 def fonts_ok(folder):
@@ -295,6 +292,8 @@ def step_tools(job):
 
 
 def extract_code(job, python):
+    adapter.need_game(job.update, f'{SHOWN} code')
+    say(f'2/{STEPS} code: extracting and verifying the {SHOWN} code from {job.update.name}')
     folder = code_folder(job.work)
     shutil.rmtree(folder / 'exefs', ignore_errors=True)
     (folder / 'extraction-manifest.json').unlink(missing_ok=True)
@@ -313,7 +312,6 @@ def step_code(job, python):
     if code_done(job):
         say(f'2/{STEPS} code: the {SHOWN} code is already extracted and verified')
     else:
-        say(f'2/{STEPS} code: extracting and verifying the {SHOWN} code from {job.update.name}')
         extract_code(job, python)
     wrong = rewritten_wrong(job)
     if not wrong:
@@ -342,7 +340,7 @@ def step_base(job, python):
     base = base_folder(job.work)
     manifest = base / 'extraction-manifest.json'
     main_digest = EXPECTED['base_exefs_sha256']['main']
-    if not (same_source(read_json(manifest), job.game) and matches(base / 'exefs/main', main_digest)):
+    if not (adapter.same_source(read_json(manifest), job.game) and matches(base / 'exefs/main', main_digest)):
         shutil.rmtree(base, ignore_errors=True)
         run([python, '-B', 'scripts/extract_exefs.py', job.game, '--keys', job.keys, *TITLES,
              '--output', base / 'exefs'], job.work, 'extract-base')
@@ -362,6 +360,7 @@ def step_data(job, python):
     if romfs_done(job):
         say(f'3/{STEPS} data: the RomFS is already merged and verified')
     else:
+        adapter.need_game(job.game, f'{SHOWN} RomFS')
         say(f'3/{STEPS} data: extracting the base RomFS and verifying all six IVFC levels '
             f'({EXPECTED["romfs"]["size"] / 2**30:.0f} GB; several minutes)')
         base_romfs = step_base(job, python)
@@ -421,7 +420,7 @@ def step_app(job, python, found):
     with bundle.staged(job.out) as partial:
         # SIGN=0: make leaves the signing to this step, after the record below (a later change would break the seal)
         make(job, python, found, 'app', 'app',
-             extra=[f'APP={partial}', f'GAME={job.game}', f'KEYS={job.keys}', 'SIGN=0'])
+             extra=[f'APP={partial}', f'GAME={job.game or ""}', f'KEYS={job.keys or ""}', 'SIGN=0'])
         if not (partial / 'Contents/Info.plist').is_file():
             raise ValueError(f'make app made no app at {partial}')
         # The RomFS image as Tears of the Kingdom's app carries it (build_app.data_bundle; user 2026-12-09: "统一 以后 不要问我 必须和
@@ -456,9 +455,13 @@ def build(argv=None):
     firmware, shared_fonts = adapter.given(args.firmware), adapter.given(args.shared_fonts)
     check_fonts(firmware, shared_fonts)
     out, work = adapter.output_and_work(args, game, APP_NAME, TREE, check=check_work)
-    job = Job(game, update or game, update is not None, keys, firmware, shared_fonts, out, work)
+    return make_app(Job(game, update or game, update is not None, keys, firmware, shared_fonts, out, work))
+
+
+def make_app(job):
+    """The six steps, each skipped when the work folder holds its verified result."""
     check_space(job)
-    say(f'Pokémon Legends: Arceus {SHOWN}; work folder {work}')
+    say(f'Pokémon Legends: Arceus {SHOWN}; work folder {job.work}')
     started = time.time()
     python, found = step_tools(job)
     step_code(job, python)
@@ -466,19 +469,27 @@ def build(argv=None):
     step_shaders(job, python, found)
     step_runtime(job, python, found)
     step_app(job, python, found)
-    say(f'Built: {out} in {(time.time() - started) / 60:.0f} min. It carries the game: the work folder {work} is needed '
-        'again only to rebuild.')
-    return out
+    say(f'Built: {job.out} in {(time.time() - started) / 60:.0f} min. It carries the game: the work folder {job.work} is '
+        'needed again only to update or rebuild it.')
+    return job.out
 
 
-def no_update(app, work):
-    """update_runtime.py never asks (a full build only); `build.py --update-app` says why."""
-    raise ValueError('Pokémon Legends: Arceus has no update without its game files: build it again with them '
-                     '(the work folder the app records is reused)')
+# --- the express update (update_runtime.py) -----------------------------------------------------------------------
+
+def blocker(app, work):
+    """'' when the app can be made again from its work folder without the game files, else why it cannot."""
+    return adapter.app_blocker(app, APP_NAME, BUNDLE_ID,
+                               adapter.extracted_files(work, VERSION, SHOWN, EXPECTED['exefs_sha256'], fonts=False))
+
+
+def update(app, work):
+    """The installed app made again without the game files: the build's own steps from its work folder."""
+    app, work = adapter.ready_to_update(app, work, blocker=blocker, check=check_work)
+    make_app(Job(None, None, False, None, None, None, app, work))
 
 
 def main(argv=None):
-    return adapter.main(build, no_update, argv)
+    return adapter.main(build, update, argv)
 
 
 if __name__ == '__main__':

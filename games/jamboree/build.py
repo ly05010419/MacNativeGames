@@ -13,7 +13,9 @@ In the work folder: input/ (the update's ExeFS and the merged RomFS image, both 
 games/wonder/scripts, kept until a build succeeds so that a stopped one does not merge again), src/ (SPIRV-Cross),
 venv/, and jamboree/, build_jamboree.py's own work folder, made anew by each build.
 
-There is no update without the game files: update_runtime.py answers 'full' for this app (FULL_BUILD_ONLY)."""
+    update_runtime.py "<Super Mario Party Jamboree.app>"        # MNG Launcher's express update, no game files
+
+makes the app again from the jamboree/ of its last build with this checkout's code (build_jamboree.py --from-work)."""
 import json
 import os
 from pathlib import Path
@@ -25,6 +27,8 @@ REPO = GAME.parents[1]
 APP_NAME = 'Super Mario Party Jamboree'       # scripts/package_app.py NAME, tools/builder_jobs/repo.py GAMES
 BUNDLE_ID = 'org.macnativegames.jamboree'     # scripts/package_app.py BUNDLE_ID
 TREE = 'jamboree'
+VERSION = '2.3.0'
+MODULES = ('main', 'subsdk0', 'sdk')
 SCRIPT = GAME / 'scripts/build_jamboree.py'
 WONDER_SCRIPTS = REPO / 'games/wonder/scripts'   # the readers of a game file that take any title
 # The commit is the Makefile's SPIRV_CROSS_COMMIT (tests/test_jamboree_launcher_build.py)
@@ -126,10 +130,17 @@ def fonts(python, game, keys, work, firmware=None, shared=None):
 
 # --- the build --------------------------------------------------------------------------------------------------------
 
-def command(python, source, font_folder, cross, work, app):
-    """build_jamboree.py's arguments for these inputs."""
-    return [python, '-B', SCRIPT, '--work', Path(work) / TREE, '--input', source, '--shared-fonts', font_folder,
-            '--spirv-cross-source', cross, '--output', app, '--replace', '--record-work', work]
+def command(python, given, cross, work, app):
+    """build_jamboree.py's arguments; given: the game's extracted files and the fonts, or --from-work and the version."""
+    return [python, SCRIPT, '--work', Path(work) / TREE, *given, '--spirv-cross-source', cross, '--output', app, '--replace',
+            '--record-work', work]
+
+
+def run_script(python, given, cross, work, app, env, *, total, first):
+    adapter.relay(command(python, given, cross, work, app), total=total, names=STEP_NAMES, cwd=REPO,
+                  env={**os.environ, **env, 'PYTHONDONTWRITEBYTECODE': '1'}, first=first)
+    if not (app / 'Contents/Info.plist').is_file():
+        raise ValueError(f'build_jamboree.py made no app at {app}')
 
 
 def check_space(work):
@@ -166,26 +177,40 @@ def build(argv=None):
     with adapter.heartbeat():
         adapter.stage(1, STEPS, 'tools: the Python environment, opus, libvpx and the SPIRV-Cross sources')
         python = adapter.python_for(work, requirements=GAME / 'requirements.txt')
-        env, cross = {**os.environ, **deps_env(), 'PYTHONDONTWRITEBYTECODE': '1'}, spirv_cross(work)
+        env, cross = deps_env(), spirv_cross(work)
         adapter.stage(2, STEPS, 'data: extracting the 2.3.0 code and merging the game data (5.7 GB, a few minutes)')
         source = extract(python, game, update, keys, work)
         font_folder = fonts(python, game, keys, work, adapter.given(args.firmware), adapter.given(args.shared_fonts))
-        adapter.relay(command(python, source, font_folder, cross, work, out), total=STEPS, names=STEP_NAMES, cwd=REPO,
-                      env=env, first=FIRST)
-    if not (out / 'Contents/Info.plist').is_file():
-        raise ValueError(f'build_jamboree.py made no app at {out}')
+        run_script(python, ['--input', source, '--shared-fonts', font_folder], cross, work, out, env, total=STEPS, first=FIRST)
     shutil.rmtree(work / 'input', ignore_errors=True)   # the packed image in jamboree/ and the app hold it now
     say(f'Built: {out}')
     return out
 
 
-def no_update(app, work):
-    """update_runtime.py never asks (FULL_BUILD_ONLY); `build.py --update-app` says why."""
-    raise ValueError(f'{APP_NAME} has no update without its game files: build it again with them')
+def blocker(app, work):
+    """'' when the app can be made again from its work folder without the game files (it is this game's and the folder holds
+    what its last build took from them), else why it cannot."""
+    local = Path(work) / TREE / 'extracted/local'
+    return adapter.app_blocker(app, APP_NAME, BUNDLE_ID, [
+        *adapter.extracted_files(Path(work) / TREE, 'local', VERSION, MODULES, manifest=False),
+        (local / 'nro/manifest.json', f'the game modules of {VERSION}')])
+
+
+def update(app, work):
+    """Every step of the build again from what the work folder holds (build_jamboree.py kept): what this checkout's code
+    did not change stays as it is. Returns the app."""
+    app, work = adapter.ready_to_update(app, work, blocker=blocker)
+    steps = 1 + OWN_STEPS
+    with adapter.heartbeat():
+        adapter.stage(1, steps, 'tools: the Python environment, opus, libvpx and the SPIRV-Cross sources')
+        python = adapter.python_for(work, requirements=GAME / 'requirements.txt')
+        run_script(python, ['--from-work', VERSION], spirv_cross(work), work, app, deps_env(), total=steps, first=1)
+    say(f'Built: {app}')
+    return app
 
 
 def main(argv=None):
-    return adapter.main(build, no_update, argv)
+    return adapter.main(build, update, argv)
 
 
 if __name__ == '__main__':

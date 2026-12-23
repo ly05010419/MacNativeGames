@@ -3,7 +3,8 @@
 
 Assembles <output>.partial beside the target, populates Contents/MacOS/ARK and
 Contents/Resources/totk/ (matching app/launcher.m), ad-hoc signs with the bundle ID
-designated requirement, checks the bundle, and replaces the target .app.
+designated requirement, checks the bundle, and puts it in the target .app
+(tools/port_app/bundle.staged: the installed folder and what the new app has unchanged stay).
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -174,9 +175,23 @@ def _write_aoc_config(root: Path, helper: Path, images):
     config.write_text(f'AOC_PRESENT_MASK {mask}\n' + ''.join(lines))
 
 
-def _write_romfs_shipped_proof(root: Path, helper: Path):
-    """Bind the SHA-256 already computed by codesign to the packaged file's local identity."""
+def _same_seal(helper: Path, installed: Path):
+    """Whether two data Helpers are signed alike: bundle.install_app then keeps the installed one."""
+    try:
+        return all((helper / name).read_bytes() == (installed / name).read_bytes()
+                   for name in ('Contents/_CodeSignature/CodeDirectory', 'Contents/_CodeSignature/CodeResources'))
+    except OSError:
+        return False
+
+
+def _write_romfs_shipped_proof(root: Path, helper: Path, output: Path):
+    """Bind the SHA-256 already computed by codesign to the packaged file's local identity. An installed Helper that is
+    signed alike stays where it is and this copy goes, so the installed app's own receipt goes along: it names that image."""
     game_data = root / 'build/game-data' / GAME_DIR
+    receipt = output / 'Contents/Resources/totk/build/game-data' / GAME_DIR / 'romfs-packaged-v2'
+    if receipt.is_file() and _same_seal(helper, output / 'Contents/Helpers' / helper.name):
+        shutil.copyfile(receipt, game_data / receipt.name)
+        return
     vals = _game_config(game_data / 'romfs-config.txt')
     rel = f'extracted/{GAME_DIR}/romfs/romfs.bin'
     sealed = _sealed_files(helper)
@@ -249,7 +264,20 @@ def _check_packaged_app(app: Path):
     return f'ok: game version {VERSION}, {len(indices)} DLC packs'
 
 
-def package(
+def package(work: Path, output: Path, **options):
+    """The app assembled beside the output (_assemble's options), which it takes the place of only when complete. macOS keeps
+    its first look at an app with the .app folder, and the runtime its check of the image with that file: both stay."""
+    work, output = work.resolve(), output.expanduser().resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with bundle.staged(output) as partial:
+        done = _assemble(partial, work, output, **options)
+    bundle.register(output)
+    print(f'[ark-pkg] packaged {output} (version {VERSION}, {done})', flush=True)
+    return output
+
+
+def _assemble(
+    partial: Path,
     work: Path,
     output: Path,
     *,
@@ -258,8 +286,7 @@ def package(
     build_python: str | None = None,
     launcher_version: str | None = None,
 ):
-    work = work.resolve()
-    output = output.expanduser().resolve()
+    """The whole signed app in the folder partial, and what it holds in words. output: the app it is for."""
     binary = work / 'build/ark-native'
     rewritten = work / 'rewritten' / GAME_DIR
     game_data = work / 'build/game-data' / GAME_DIR
@@ -282,11 +309,6 @@ def package(
     ]:
         if not req.is_file():
             raise FileNotFoundError(f'missing required build artifact: {label} ({req})')
-
-    output.parent.mkdir(parents=True, exist_ok=True)
-    partial = output.with_name(output.name + '.partial')
-    if partial.exists():
-        shutil.rmtree(partial)
 
     contents = partial / 'Contents'
     macos = contents / 'MacOS'
@@ -337,7 +359,7 @@ def package(
         ark_helper = ark_resources.parents[1]
         _write_aoc_config(root, ark_helper, images)
         if not external_romfs:
-            _write_romfs_shipped_proof(root, ark_helper)
+            _write_romfs_shipped_proof(root, ark_helper, output)
         shader_resources = _install_helper(sd_bundle, partial)
         for _, rel in sd_members:
             _link_resource(shader_resources / rel, root / 'build' / rel)
@@ -348,7 +370,7 @@ def package(
         ark_helper = ark_resources.parents[1]
         _write_aoc_config(root, ark_helper, images)
         if not external_romfs:
-            _write_romfs_shipped_proof(root, ark_helper)
+            _write_romfs_shipped_proof(root, ark_helper, output)
     for list_name in ('pso_manifest.tsv', 'pso_title.tsv'):
         cached_list = work / 'build' / list_name
         if cached_list.is_file():
@@ -402,21 +424,15 @@ def package(
         info['MNGGameDataFolder'] = str(romfs_dir.resolve())
     bundle.write_info(partial, info)
 
-    # 9. Verify the outer seal and check the staging layout without starting another application process.
+    # 9. Check the staging layout without starting another application process; bundle.staged verifies the outer seal once,
+    # with the installed app's unchanged parts in it.
     # Not --deep: the two big Content Helper bundles are already signed; --deep would re-sign (re-hash) them again.
     started = time.monotonic()
     bundle.sign(partial, BUNDLE_ID, deep=False)
     print(f'[ark-pkg] signed outer app ({time.monotonic() - started:.1f}s)', flush=True)
-    subprocess.run(['codesign', '--verify', '--strict', str(partial)], check=True)
-    check = _check_packaged_app(partial)
-
-    # 10. Atomic swap into final destination.
-    if output.exists():
-        shutil.rmtree(output)
-    partial.replace(output)
-    print(f'[ark-pkg] packaged {output} (version {VERSION}, {len(images)} DLC packs, {"external" if external_romfs else "embedded"} RomFS)', flush=True)
-    print(f'[ark-pkg] bundle check: {check}', flush=True)
-    return output
+    bundle.verify_signature(partial)
+    print(f'[ark-pkg] bundle check: {_check_packaged_app(partial)}', flush=True)
+    return f'{len(images)} DLC packs, {"external" if external_romfs else "embedded"} RomFS'
 
 
 def main():

@@ -85,6 +85,49 @@ class Downloads(Cache):
         self.assertFalse((self.cache / 'escape.txt').exists())
 
 
+class Checkouts(Cache):
+    """git_fetch: a folder at a commit, from any repository git reads (here one on this disk)."""
+
+    def setUp(self):
+        super().setUp()
+        self.source = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'source'
+        self.source.mkdir()
+        self.git('init', '-q')
+        (self.source / 'main.cpp').write_text('one')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'one')
+        self.commit = self.git('rev-parse', 'HEAD')
+        self.folder = self.source.parent / 'work/src/SPIRV-Cross'
+        self.folder.parent.mkdir(parents=True)
+
+    def git(self, *words):
+        return subprocess.run(['git', '-C', self.source, '-c', 'user.name=t', '-c', 'user.email=t', *words], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def test_a_new_folder_and_one_that_is_there(self):
+        self.assertEqual(core.git_fetch(self.source.as_uri(), self.commit, self.folder), self.folder)
+        self.assertEqual((self.folder / 'main.cpp').read_text(), 'one')
+        (self.folder / 'made here').write_text('')
+        core.git_fetch('https://nowhere.invalid/', self.commit, self.folder)   # there already: nothing is fetched
+        self.assertTrue((self.folder / 'made here').is_file())
+
+    def test_a_link_whose_folder_is_gone_or_holds_another_commit(self):
+        """A work folder from another Mac (Persona 5 Royal's first update, 2026-12-23): rmtree refuses a link, so the fetch
+        stopped at "File exists". The link gives way; what it points to is not ours to delete."""
+        elsewhere = self.source.parent / 'elsewhere'
+        self.folder.symlink_to(elsewhere)
+        core.git_fetch(self.source.as_uri(), self.commit, self.folder)
+        self.assertFalse(self.folder.is_symlink())
+        self.assertEqual((self.folder / 'main.cpp').read_text(), 'one')
+        self.folder.rename(self.source.parent / 'aside')
+        elsewhere.mkdir()
+        (elsewhere / 'kept').write_text('')
+        self.folder.symlink_to(elsewhere)
+        core.git_fetch(self.source.as_uri(), self.commit, self.folder)
+        self.assertFalse(self.folder.is_symlink())
+        self.assertTrue((elsewhere / 'kept').is_file())
+
+
 class Prefixes(Cache):
     def test_an_installed_folder_is_used_as_it_is(self):
         folder = self.cache / 'opus-1.6.1/lib'

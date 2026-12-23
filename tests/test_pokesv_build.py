@@ -23,7 +23,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GAME_DIR = ROOT / 'games/pokesv'
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+from port_update_cases import UpdateCases  # noqa: E402
 
 FONT_NAMES = ('standard', 'chinese-simplified', 'chinese-simplified-extension', 'chinese-traditional', 'korean',
               'nintendo-extension')
@@ -127,15 +128,8 @@ class Refusals(Case):
         self.assertEqual(code, 1)
         self.assertIn('ERROR: the output must end in .app', text)
 
-    def test_there_is_no_update_without_the_game_files(self):
-        text = io.StringIO()
-        with contextlib.redirect_stderr(text):
-            code = self.build.main(['--update-app', str(self.out), str(self.work)])
-        self.assertEqual(code, 1)
-        self.assertIn('ERROR: Pokémon Violet has no update without its game files', text.getvalue())
 
-
-class Steps(Case):
+class StandIns(Case):
     """A stand-in for every step's tool (build.run): it records each command and writes what the real one would; the
     pinned hashes are those of the stand-ins' outputs. Signing is real (codesign on a small bundle)."""
 
@@ -200,7 +194,8 @@ class Steps(Case):
             (app / 'Contents/MacOS/Pokemon Violet').chmod(0o755)
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
                 'CFBundleExecutable': 'Pokemon Violet', 'CFBundleIdentifier': 'org.macnativegames.pokesv',
-                'CFBundleName': 'Pokemon Violet', 'CFBundlePackageType': 'APPL', 'PSVVersion': 'v400'}))
+                'CFBundleName': 'Pokemon Violet', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '4.0.0',
+                'PSVVersion': 'v400'}))
 
     def names(self):
         return [name for name, _ in self.calls]
@@ -208,6 +203,17 @@ class Steps(Case):
     def command(self, name):
         return next(cmd for n, cmd in self.calls if n == name)
 
+
+class Update(UpdateCases, StandIns):
+    GAME, VERSION = 'pokesv', 'v400'
+    IMAGE = 'extracted/v400/romfs/romfs.bin'
+    PINNED = ('extracted/v400/exefs/main', 'extracted/v400/extraction-manifest.json', IMAGE,
+              'extracted/v400/romfs/index.json', 'extracted/firmware/shared-fonts/manifest.json')
+    NEEDED = ('extracted/v400/exefs/sdk', *PINNED)
+    REWRITTEN = 'rewritten/v400/main.patched.bin'
+
+
+class Steps(StandIns):
     def test_the_steps_run_in_order_with_the_launchers_arguments(self):
         game_dir_before = tree_state(GAME_DIR)
         code, text = self.run_build('--update', self.update, '--shared-fonts', self.fonts, '--work', self.work, '-o', self.out)

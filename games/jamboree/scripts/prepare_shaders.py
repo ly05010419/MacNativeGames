@@ -7,14 +7,19 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from inputs import GAME, check
+from inputs import CROSS, EXPECTED, GAME, check, sha
+import shader_inventory
 from shader_inventory import STAGES, inventory
 import vertex_compaction
+
+sys.path.insert(0, str(GAME.parents[1]))
+from tools.port_app import shader_data
 
 LIST = GAME / 'assets/shader_list.tsv'
 CHAIN = re.search(r'#define DMSH_CHAIN "([^"]+)"',
@@ -160,15 +165,31 @@ def prepare_compaction(jobs, programs, root, tools):
         return translate(batch, programs, root, (translator, helper), compaction=True)
 
 
+def made_from():
+    """What a seed is made from, written in its manifest: one made from the same is not made again (reusable)."""
+    scripts = [Path(module) for module in (__file__, shader_inventory.__file__, vertex_compaction.__file__)]
+    return dict(chain=CHAIN, shader_list_sha256=sha(LIST), romfs_sha256=EXPECTED['romfs_sha256'], spirv_cross=CROSS,
+                translator_sha256=EXPECTED['translator_sha256'], scripts=[sha(path) for path in scripts])
+
+
+def reusable(output):
+    """Whether the last build's seed is whole and what would be made now."""
+    try:
+        return shader_data.check_seed(output, CHAIN).get('made_from') == made_from()
+    except shader_data.SeedProblem:
+        return False
+
+
 def prepare(work, workers):
     build = work / 'build'
+    output = build / 'shader-seed'
+    if reusable(output):
+        return print('   the startup shaders of the last build are verified', flush=True)
     jobs, pipelines = read_list()
     programs = inventory(work, set(jobs))
     check(jobs and workers > 0, 'no shaders or workers')
     workers = min(workers, len(jobs), 8)
     tools = (build / 'shader-service/totk_xlate', build / 'spirv-cross/spirv-cross')
-    output = build / 'shader-seed'
-    check(not output.exists(), 'use a fresh build folder for a new seed')
     with TemporaryDirectory(dir=build) as tmp:
         root = Path(tmp)
         rows = prepare_compaction(jobs, programs, root, tools)
@@ -185,7 +206,8 @@ def prepare(work, workers):
         files = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(root.iterdir())}
         check(len(files) == len(jobs) + 2 * len(rows) + 1, 'unexpected shader artifacts')
         manifest = dict(schema=1, chain=CHAIN, shaders=len(jobs), variants=len(rows), files=files,
-                        shader_list_sha256=hashlib.sha256(LIST.read_bytes()).hexdigest())
+                        shader_list_sha256=sha(LIST), made_from=made_from())
         (root / 'seed-manifest.json').write_text(compact(manifest) + '\n')
+        shutil.rmtree(output, ignore_errors=True)   # the last build's, only now that this one is whole
         root.rename(output)
     print(f'Prepared {len(rows)} variants and {len(pipelines)} pipeline descriptors locally.', flush=True)

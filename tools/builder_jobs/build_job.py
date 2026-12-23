@@ -46,8 +46,8 @@ PORTS = ('xc3', 'kirby', 'mvdk', 'wonder',
 # The games whose build reads no fonts at all, so none is passed: TMNT (after PR #2125), Octopath Traveler 0 (no fonts
 # step) and Persona 5 Royal (app/launcher.c asks for no system font; its build.py says the fonts given are not used)
 NO_FONTS_PASSED = ('tmnt', 'ot0', 'p5r', 'ark')
-# The games built by their own games/<game>/build.py: those with an update without game files (update_runtime.py
-# standalone_game: Mario Kart 8 Deluxe since 2026-12-09, as Odyssey) and the ports above, which have none
+# The games built by their own games/<game>/build.py, which updates them without game files too (update_runtime.py
+# standalone_game)
 OWN_BUILDS = ('dread', 'tmnt', 'acnh', 'eow', 'odyssey', 'mk8dx', *PORTS)
 
 
@@ -84,8 +84,8 @@ def same_version(plan, update_plan):
         return expected is not None and (plan.get('update_version') if plan.get('update') else 0) == expected
     if plan['game'] == 'odyssey':   # 1.3.0 and 1.4.1 build the same app (the same code and merged data)
         return True
-    if plan['game'] in PORTS:   # no update without the game files (update_runtime.plan answers full): never reached
-        return False
+    if plan['game'] in PORTS:   # files dropped for one are built with (add-ons may be among them): the full build, which
+        return False            # keeps every finished step of the work folder; its update is the button's, without files
     if plan['game'] == 'eow':   # one version is built (1.1.0)
         return plan.get('update_version') == 196608
     if plan['game'] == 'mk8dx':   # one version is built (4.0.1: games/mk8dx/assets/expected-4.0.1.json version_raw)

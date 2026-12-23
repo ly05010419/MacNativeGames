@@ -34,6 +34,7 @@ BUNDLE_ID = 'org.macnativegames.p5r'   # runtime/game_info.plist
 EXECUTABLE = 'P5R'                     # Contents/MacOS: the player's data folder name (runtime/game_version.h GAME_FOLDER)
 NAME = DISPLAY_NAME = 'Persona 5 Royal'
 VERSION = EXPECTED['version']
+SMALLEST_IMAGE = 1 << 30               # the merged RomFS is 13.7 GB: a smaller one is a merge that stopped
 ROMFS_FILES = ('index.json', 'runtime-index.bin')   # beside the image, which is in the GameData bundle (assemble)
 
 
@@ -67,7 +68,7 @@ def verify(work):
     romfs = work / 'extracted/local/romfs'
     for name in (*ROMFS_FILES, 'romfs.bin'):
         require((romfs / name).is_file(), f'RomFS {name} missing: {romfs} (run make prepare)')
-    require((romfs / 'romfs.bin').stat().st_size > 1 << 30, f'RomFS image too small: {romfs / "romfs.bin"}')
+    require((romfs / 'romfs.bin').stat().st_size > SMALLEST_IMAGE, f'RomFS image too small: {romfs / "romfs.bin"}')
     files['romfs'] = romfs
     # the SHA-256 the runtime checks the image against (prepare_runtime.py romfs_config: its index's)
     files['romfs_sha256'] = game_data.index_sha256(romfs)

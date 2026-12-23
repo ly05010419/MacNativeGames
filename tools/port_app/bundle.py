@@ -201,7 +201,7 @@ def install_app(stage, output, *, check=False, verify=None, remove=None):
                 raise subprocess.CalledProcessError(1, [*VERIFY, str(output)])
             print('App: a file kept from the installed app no longer matches its seal; the new app\'s own files go in')
             moves.restore()
-            kept = _merge(stage, output, replaced, (), None, moves)
+            kept = _merge(stage, output, replaced, (), (seals[0], {}), moves)
             if check and not verify(output):
                 raise subprocess.CalledProcessError(1, [*VERIFY, str(output)])
     except BaseException as error:
@@ -241,24 +241,33 @@ def _kind(path):
 
 def _unchanged(rel, new, old, seals):
     """The same entry in both seals (a file's SHA-256, a link's target, nested code's hash) and the same mode."""
-    if seals is None or len(rel) < 2 or rel[0] != 'Contents':
-        return False
-    key = '/'.join(rel[1:])
-    entry = seals[0].get(key)
-    return (entry is not None and entry == seals[1].get(key)
+    entry = _sealed(rel, seals[0])
+    return (entry is not None and entry == _sealed(rel, seals[1])
             and stat.S_IMODE(os.lstat(new).st_mode) == stat.S_IMODE(os.lstat(old).st_mode))
 
 
+def _sealed(rel, seal):
+    return seal.get('/'.join(rel[1:])) if len(rel) > 1 and rel[0] == 'Contents' else None
+
+
+def _signed_by_itself(rel, seals):
+    """Whether the new app's seal has the folder as nested code (its cdhash): a bundle of its own, GameData or ShaderData.
+    Its files are not in the app's seal, so none of them is kept by itself; the bundle goes in as one folder. Moved one by
+    one its files each got a new ctime, which ARK's receipt of its image names, and a seed took 90,000 renames."""
+    entry = _sealed(rel, seals[0])
+    return isinstance(entry, dict) and 'cdhash' in entry
+
+
 def _merge(new, old, replaced, rel, seals, moves):
-    """Make the folder `old` hold what `new` holds: an entry unchanged (seals None: none) stays in old untouched, the rest
-    of old moves to the same place under replaced, the rest of new into old. Returns (files kept, their bytes)."""
+    """Make the folder `old` hold what `new` holds: an entry unchanged (the same in both seals) stays in old untouched, the
+    rest of old moves to the same place under replaced, the rest of new into old. Returns (files kept, their bytes)."""
     kept = [0, 0]
     for name in sorted(set(os.listdir(new)) | set(os.listdir(old))):
         n, o, r = new / name, old / name, (*rel, name)
         kind, was = _kind(n), _kind(o)
         if kind is not None and kind == was and _unchanged(r, n, o, seals):
             kept = [kept[0] + 1, kept[1] + (os.lstat(o).st_size if kind == 'file' else 0)]
-        elif kind == was == 'dir':
+        elif kind == was == 'dir' and not _signed_by_itself(r, seals):
             inner = _merge(n, o, replaced, r, seals, moves)
             kept = [kept[0] + inner[0], kept[1] + inner[1]]
         else:

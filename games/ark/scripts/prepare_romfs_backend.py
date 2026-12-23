@@ -31,6 +31,9 @@ strings=bytearray();rows=bytearray()
 for item in manifest['files']:
     name=item['path'].encode()+b'\0';rows.extend(struct.pack('<QQII',item['offset'],item['size'],len(strings),len(name)));strings.extend(name)
 index=struct.pack('<8sQQ',b'TOTKRFS1',len(manifest['files']),24+len(rows))+rows+strings
-(folder/'runtime-index.bin').write_bytes(index)
+# Kept when it says the same: the app's data is sealed by the times of its files (package_app.py _tree_stamp), and an update
+# makes this again, which must not have the whole image read and sealed again.
+kept=folder/'runtime-index.bin'
+if not kept.is_file() or kept.read_bytes()!=index:kept.write_bytes(index)
 (out/'romfs-config.txt').write_text(f'ROMFS_IMAGE_SIZE {manifest["romfs_size"]}\nROMFS_IMAGE_SHA256 {manifest["romfs_sha256"]}\nROMFS_INDEX_SHA256 {hashlib.sha256(index).hexdigest()}\n')
 print(json.dumps({'files':len(manifest['files']),'index_bytes':len(index)}))

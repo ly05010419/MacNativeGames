@@ -4,6 +4,9 @@
     python3.14 scripts/build_mvdk.py --game MVDK.nsp --update UPDATE-1.0.1.nsp --keys prod.keys
                                      (--firmware DIR | --shared-fonts DIR) [--work MvDK_build] [--out "Mario vs. Donkey Kong.app"]
 
+MNG Launcher's express update runs it with --from-work <the app's version> --work --out in place of the game files: the
+same steps, on what an earlier build took from the game files into the work folder.
+
 The game file is the base game (NSP or XCI; an XCI carries the system fonts, an NSP needs --firmware or --shared-fonts),
 the update is 1.0.1 (0100B99019412800, v65536): the app runs 1.0.1, its code from the update, its RomFS the base game's
 merged with the update's. Steps (each is skipped when its verified output is already there, so a stopped run can be started again):
@@ -35,6 +38,8 @@ import time
 from pathlib import Path
 
 GAME_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(GAME_DIR.parents[1]))
+from tools.port_app import adapter  # noqa: E402  what every port's build shares
 # runtime/game_version.h TOTK_GAME_DIR (extracted/<version>, rewritten/<version>) -> the pinned hashes of that version
 VERSIONS = {'mvdk101': json.loads((GAME_DIR / 'assets/expected-v1.0.1.json').read_text())}
 VERSION = 'mvdk101'   # the only version: 1.0.1, base game + update
@@ -59,12 +64,16 @@ class BuildError(Exception):
 def pinned_deps(*names):
     """OPUS_PREFIX, VPX_PREFIX, … in this process's environment, which the Makefile reads: the repository's tools/deps
     makes them once per Mac from pinned sources, so no Homebrew is needed (2026-11-12)."""
-    sys.path.insert(0, str(GAME_DIR.parents[1]))
     from tools.deps import DepsError, env
     try:
         os.environ.update(env(*names))
     except DepsError as e:
         raise BuildError(str(e)) from None
+
+
+def need_game(path, what):
+    """Before a step clears a result it cannot use: without the game files (--from-work) nobody can make it again."""
+    adapter.need_game(path, f'{what} of {EXPECTED["display_version"]}', BuildError)
 
 
 def say(msg):
@@ -181,18 +190,23 @@ def git_fetch(url, commit, dst, log):
     run(['git', '-C', dst, 'checkout', '-q', 'FETCH_HEAD'], log)
 
 
-def prepare_work(work, python, logs):
+def source_tree(work, logs, source=GAME_DIR):
     """<work>/mvdk: this folder with the generated files inside it. Files are compared by content and a changed file gets
-    the time of this copy, so make rebuilds what changed even when the checkout is older than the last build's objects."""
+    the time of this copy, so make rebuilds what changed even when the checkout is older than the last build's objects; one
+    this folder no longer has goes from the copy (the Makefile compiles what lies there), what the build made there stays."""
     tree = work / 'mvdk'
     tree.mkdir(parents=True, exist_ok=True)
-    excludes = [f'--exclude=/{name}' for name in ('extracted', 'rewritten', 'build', 'analysis', '.venv', 'tooling', 'MvDK_build')]
-    run(['rsync', '-rlpD', '--checksum', '--exclude=__pycache__', '--exclude=*.app/', *excludes, f'{GAME_DIR}/', f'{tree}/'],
-        logs / 'sources.log')
+    generated = ('extracted', 'rewritten', 'build', 'analysis', '.venv', 'tooling', 'MvDK_build')
+    excludes = [f'--exclude=/{name}' for name in generated]
+    run(['rsync', '-rlpD', '--checksum', '--delete', '--exclude=__pycache__', '--exclude=*.app/', *excludes, f'{source}/',
+         f'{tree}/'], logs / 'sources.log')
     # its links into the repository's shared/ (runtime/movie_pace.h, …; 3964c8a2) point nowhere in the copy: their files
-    sys.path.insert(0, str(GAME_DIR.parents[1]))
-    from tools.port_app.adapter import resolve_outside_links
-    resolve_outside_links(GAME_DIR, tree, skip=('extracted', 'rewritten', 'build', 'analysis', '.venv', 'tooling', 'MvDK_build'))
+    adapter.resolve_outside_links(source, tree, skip=generated)
+    return tree
+
+
+def prepare_work(work, python, logs):
+    tree = source_tree(work, logs)
     say('1. fetching the pinned SPIRV-Cross sources')
     git_fetch(*SPIRV_CROSS, work / 'src/SPIRV-Cross', logs / 'fetch-spirv-cross.log')
     venv = work / 'venv'
@@ -217,10 +231,12 @@ def step_code(tree, game, keys, logs, update=None):
     want = EXPECTED['exefs_sha256']
     manifest = exefs.parent / 'extraction-manifest.json'   # extract_romfs.py reads the game file named there
     try:
-        same_source = json.loads(manifest.read_text()).get('source') == str(source)
+        read = json.loads(manifest.read_text()).get('source')
     except (OSError, ValueError):
-        same_source = False
-    if not same_source or not all((exefs / n).is_file() and sha256(exefs / n) == h for n, h in want.items()):
+        read = None
+    same_source = read == str(source) if source else bool(read)
+    if not same_source or not all((exefs / n).is_file() and (n == 'main.npdm' or sha256(exefs / n) == h) for n, h in want.items()):
+        need_game(source, 'code')
         say('2. code: extracting the ExeFS from the ' + ('update' if update else 'game file'))
         if exefs.exists():
             shutil.rmtree(exefs)
@@ -281,6 +297,7 @@ def step_data(tree, game, keys, logs, firmware=None, shared_fonts=None, update=N
     py = tree / '.venv/bin/python'
     romfs = tree / f'extracted/{VERSION}/romfs'
     if not romfs_valid(romfs):
+        need_game(game, 'RomFS')
         say(f"3. data: extracting and verifying the RomFS ({EXPECTED['romfs']['size'] / 1e9:.1f} GB, a minute or two)"
             + (', the base game\'s merged with the update\'s' if update else ''))
         if romfs.exists():
@@ -301,6 +318,7 @@ def step_data(tree, game, keys, logs, firmware=None, shared_fonts=None, update=N
                 shutil.rmtree(fonts)
             copy_tree(shared_fonts, fonts)
     elif not fonts_valid(fonts):
+        need_game(game, 'system fonts')
         if not firmware and input_kind(game) != 'xci':
             raise BuildError('an NSP carries no system fonts: pass --firmware <unpacked firmware NCA folder> or '
                              '--shared-fonts <a verified font folder>')
@@ -339,7 +357,7 @@ def step_binary(tree, game, keys, logs):
     run(['xcrun', 'clang', '-fobjc-arc', '-O2', '-Wall', '-Ithird_party/d2r_gfx/gfx/nvn', '-Iruntime', *defines,
          'app/launcher.m', '-framework', 'AppKit', '-o', 'build/app-launcher'], logs / 'launcher.log', cwd=tree)
     icon = tree / 'build/AppIcon.icns'
-    if not icon.exists():   # the game's own icon from its control data; optional
+    if game and not icon.exists():   # the game's own icon from its control data; optional
         try:
             run([tree / '.venv/bin/python', 'scripts/extract_app_icon.py', game, '--keys', keys, '--title', TITLE_ID,
                  '--output', icon], logs / 'app-icon.log', cwd=tree)
@@ -473,7 +491,6 @@ def step_app(tree, out, logs):
     link_path.parent.mkdir(parents=True, exist_ok=True)
     link_path.symlink_to(os.path.relpath(tmp / 'Contents/Helpers' / bundle.name / 'Contents/Resources/romfs.bin', link_path.parent))
     clone(tree / 'build/app-launcher', tmp / f'Contents/MacOS/{EXECUTABLE}')
-    sys.path.insert(0, str(GAME_DIR.parents[1]))
     from tools.port_app import bundle as port_bundle
     info = dict(CFBundleDevelopmentRegion='en', CFBundleExecutable=EXECUTABLE, CFBundleIdentifier=BUNDLE_ID, CFBundleName=APP_NAME,
                 CFBundleDisplayName=APP_NAME, CFBundlePackageType='APPL', CFBundleShortVersionString=EXPECTED['display_version'],
@@ -509,22 +526,24 @@ def step_app(tree, out, logs):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--game', type=Path, required=True, help='the base game (NSP, or XCI)')
-    ap.add_argument('--keys', type=Path, required=True, help='your prod.keys')
-    ap.add_argument('--update', type=Path, required=True, help='the 1.0.1 update NSP (0100B99019412800)')
+    ap.add_argument('--game', type=Path, help='the base game (NSP, or XCI)')
+    ap.add_argument('--keys', type=Path, help='your prod.keys')
+    ap.add_argument('--update', type=Path, help='the 1.0.1 update NSP (0100B99019412800)')
     ap.add_argument('--work', type=Path, help='work folder (default: MvDK_build next to the game file)')
     ap.add_argument('--out', type=Path, help='the app to write (default: next to the game file)')
     fonts = ap.add_mutually_exclusive_group()
     fonts.add_argument('--firmware', type=Path, help='an unpacked firmware NCA folder with the six system fonts (needed for an NSP)')
     fonts.add_argument('--shared-fonts', type=Path, help='a font folder an earlier build verified (manifest.json + six .bfttf)')
-    a = ap.parse_args(argv)
+    a = adapter.script_args(ap, argv, ('game', 'keys', 'update'))
     t0 = time.time()
-    game, keys = (p.expanduser().resolve() for p in (a.game, a.keys))
-    update = a.update and a.update.expanduser().resolve()
-    for p in (game, keys, *([update] if update else [])):
+    game, keys, update = (p and p.expanduser().resolve() for p in (a.game, a.keys, a.update))   # None with --from-work
+    for p in filter(None, (game, keys, update)):
         if not p.is_file():
             raise BuildError(f'no such file: {p}')
-    input_kind(game)
+    if game:
+        input_kind(game)
+    if a.from_work:
+        adapter.version_folder(VERSIONS, a.from_work, BuildError)
     if update and input_kind(update) != 'nsp':
         raise BuildError(f'{update}: the 1.0.1 update is an NSP')
     work = a.work.expanduser().resolve() if a.work else game.parent / 'MvDK_build'
@@ -534,7 +553,7 @@ def main(argv):
     pinned_deps(*DEPS)
     work.mkdir(parents=True, exist_ok=True)
     logs = work / 'logs/build'
-    if shutil.disk_usage(work).free / 2**30 < 10 and not romfs_valid(work / f'mvdk/extracted/{VERSION}/romfs'):
+    if game and shutil.disk_usage(work).free / 2**30 < 10 and not romfs_valid(work / f'mvdk/extracted/{VERSION}/romfs'):
         raise BuildError('needs about 10 GB free for the work folder (the app itself is an APFS clone of it on the same volume)')
     say(f'{APP_NAME} {EXPECTED["display_version"]}; work folder {work}')
     tree = prepare_work(work, sys.executable, logs)

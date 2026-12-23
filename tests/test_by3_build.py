@@ -26,7 +26,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GAME_DIR = ROOT / 'games/by3'
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+from port_update_cases import UpdateCases  # noqa: E402
 
 FONT_NAMES = ('standard', 'chinese-simplified', 'chinese-simplified-extension', 'chinese-traditional', 'korean',
               'nintendo-extension')
@@ -138,15 +139,8 @@ class Refusals(Case):
         self.assertEqual(code, 1)
         self.assertIn('ERROR: the work folder must be outside the checkout', text)
 
-    def test_there_is_no_update_without_the_game_files(self):
-        text = io.StringIO()
-        with contextlib.redirect_stderr(text):
-            code = self.build.main(['--update-app', str(self.out), str(self.work)])
-        self.assertEqual(code, 1)
-        self.assertIn('ERROR: Bayonetta 3 has no update without its game files', text.getvalue())
 
-
-class Steps(Case):
+class StandIns(Case):
     """A stand-in for every step's tool (build.run): it records each command and writes what the real one would; the
     pinned hashes are those of the stand-ins' outputs. Signing is real (codesign on a small bundle)."""
 
@@ -224,6 +218,28 @@ class Steps(Case):
     def command(self, name):
         return next(cmd for n, cmd, _ in self.calls if n == name)
 
+
+class Update(UpdateCases, StandIns):
+    GAME, VERSION = 'by3', 'v120'
+    STEPS = ('shader-tools', 'prepare', 'patches', 'res-patch', 'runtime', 'app')
+    IMAGE = 'extracted/v120/romfs/romfs.bin'
+    PINNED = ('extracted/v120/exefs/main', 'extracted/v120/extraction-manifest.json', IMAGE,
+              'extracted/v120/romfs/index.json')
+    NEEDED = ('extracted/v120/exefs/sdk', *PINNED)
+    REWRITTEN, REWRITE = 'rewritten/v120/main.patched.bin', 'rewrite-main'
+
+    def test_an_app_made_without_system_fonts_is_updated_too(self):
+        code, text = self.run_build('--update', self.update, '--work', self.work, '-o', self.out)
+        self.assertEqual(code, 0, text)
+        for path in self.game_files():
+            path.unlink()
+        self.forget()
+        code, text = self.make_again()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.step_names(), list(self.STEPS))
+
+
+class Steps(StandIns):
     def test_the_steps_run_in_order_with_the_launchers_arguments(self):
         game_dir_before = tree_state(GAME_DIR)
         code, text = self.run_build('--update', self.update, '--shared-fonts', self.fonts, '--work', self.work, '-o', self.out)

@@ -5,6 +5,9 @@
                                      [--out "Super Smash Bros. Ultimate.app"] [--firmware DIR | --shared-fonts DIR]
                                      [--dlc FOLDER-OF-DLC-NSPs]
 
+MNG Launcher's express update runs it with --from-work <the app's version> --work --out in place of the game files: the
+same steps, on what an earlier build took from the game files into the work folder.
+
 The game file is the 1.0.0 card image (XCI, or the base NSP with --firmware), the update is the 13.0.2 or the 13.0.5 NSP,
 whose code the app runs; its verified ExeFS hashes choose which, never its file name. Steps (each is skipped when its
 verified output is already there, so a stopped run can be started again):
@@ -42,6 +45,7 @@ from pathlib import Path
 GAME_DIR = Path(__file__).resolve().parents[1]
 if str(GAME_DIR.parents[1]) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(GAME_DIR.parents[1]))
+from tools.port_app import adapter  # noqa: E402  what every port's build shares
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
 VERSIONS = {v: json.loads((GAME_DIR / f'assets/expected-{name}.json').read_text())
             for v, name in (('v1302', 'v13.0.2'), ('v1305', 'v13.0.5'))}
@@ -64,12 +68,16 @@ class BuildError(Exception):
 def pinned_deps(*names):
     """OPUS_PREFIX, VPX_PREFIX, … in this process's environment, which the Makefile reads: the repository's tools/deps
     makes them once per Mac from pinned sources, so no Homebrew is needed (2026-11-12)."""
-    sys.path.insert(0, str(GAME_DIR.parents[1]))
     from tools.deps import DepsError, env
     try:
         os.environ.update(env(*names))
     except DepsError as e:
         raise BuildError(str(e)) from None
+
+
+def need_game(path, what):
+    """Before a step clears a result it cannot use: without the game files (--from-work) nobody can make it again."""
+    adapter.need_game(path, f'{what} of {EXPECTED["display_version"]}', BuildError)
 
 
 def say(msg):
@@ -258,6 +266,7 @@ def step_code(work, py, base, update, keys, logs):
     exefs, romfs, out = work / f'extracted/{VERSION}/exefs', work / f'extracted/{VERSION}/romfs', work / f'rewritten/{VERSION}'
     want, shown = EXPECTED['exefs_sha256'], EXPECTED['display_version']
     if not exefs_matches(exefs, want):
+        need_game(update, 'code')
         say(f'2. code: the {shown} program from the update')
         if exefs.exists():
             shutil.rmtree(exefs)
@@ -265,6 +274,7 @@ def step_code(work, py, base, update, keys, logs):
         for n, h in want.items():
             check(f'ExeFS {n}', sha256(exefs / n), h)
     if not romfs_valid(romfs):
+        need_game(base, 'RomFS')
         say(f'2. data: the RomFS of the card image and the {shown} update, all six IVFC levels verified (17.6 GB, minutes)')
         if romfs.exists():
             shutil.rmtree(romfs)
@@ -322,6 +332,7 @@ def step_data(work, py, game, keys, logs, firmware=None, shared_fonts=None):
     elif fonts_valid(fonts):
         source = fonts
     else:
+        need_game(game, 'system fonts')
         if not firmware and input_kind(game) != 'xci':
             raise BuildError('an NSP carries no system fonts: pass --firmware <unpacked firmware NCA folder> or '
                              '--shared-fonts <a verified font folder>')
@@ -389,7 +400,7 @@ def step_binary(work, py, game, keys, logs):
     run(['xcrun', 'clang', '-fobjc-arc', '-O2', '-Wall', *defines, '-Ithird_party/d2r_gfx/gfx/nvn', '-Iruntime', 'app/launcher.m',
          '-framework', 'AppKit', '-o', work / 'build/app-launcher'], logs / 'launcher.log')
     icon = work / 'build/AppIcon.icns'
-    if not icon.exists():   # the game's own icon from its control data; optional
+    if game and not icon.exists():   # the game's own icon from its control data; optional
         try:
             run([py, 'scripts/extract_app_icon.py', game, '--keys', keys, '--title', TITLE_ID, '--output', icon], logs / 'app-icon.log')
         except BuildError as e:
@@ -555,7 +566,6 @@ def step_app(work, out, logs):
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(os.path.relpath(tmp / 'Contents/Helpers' / bundle.name / 'Contents/Resources/romfs.bin', link.parent))
     clone(work / 'build/app-launcher', tmp / f'Contents/MacOS/{EXECUTABLE}')
-    sys.path.insert(0, str(GAME_DIR.parents[1]))
     from tools.port_app import bundle as port_bundle
     info = dict(CFBundleDevelopmentRegion='en', CFBundleExecutable=EXECUTABLE, CFBundleIdentifier=BUNDLE_ID, CFBundleName=APP_NAME,
                 CFBundleDisplayName=APP_NAME, CFBundlePackageType='APPL', CFBundleShortVersionString=EXPECTED['display_version'],
@@ -592,25 +602,26 @@ def step_app(work, out, logs):
 def main(argv):
     global VERSION, EXPECTED   # identify_update chooses them
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--game', type=Path, required=True, help='the 1.0.0 card image (XCI), or the base NSP with --firmware')
-    ap.add_argument('--update', type=Path, required=True, help='the 13.0.2 or 13.0.5 update NSP')
-    ap.add_argument('--keys', type=Path, required=True, help='your prod.keys')
-    ap.add_argument('--work', type=Path, default=GAME_DIR / 'SSBU_build', help='work folder (default games/ssbu/SSBU_build)')
+    ap.add_argument('--game', type=Path, help='the 1.0.0 card image (XCI), or the base NSP with --firmware')
+    ap.add_argument('--update', type=Path, help='the 13.0.2 or 13.0.5 update NSP')
+    ap.add_argument('--keys', type=Path, help='your prod.keys')
+    ap.add_argument('--work', type=Path, help='work folder (default games/ssbu/SSBU_build)')
     ap.add_argument('--out', type=Path, help='the app to write (default: next to the game file)')
     fonts = ap.add_mutually_exclusive_group()
     fonts.add_argument('--firmware', type=Path, help='an unpacked firmware NCA folder with the six system fonts (needed for an NSP)')
     fonts.add_argument('--shared-fonts', type=Path, help='a font folder an earlier build verified (manifest.json + six .bfttf)')
     ap.add_argument('--dlc', type=Path, help='a folder with your DLC NSPs (fighters, costumes, spirit boards); kept for later builds')
-    a = ap.parse_args(argv)
+    a = adapter.script_args(ap, argv, ('game', 'update', 'keys'))
     t0 = time.time()
-    game, update, keys = (p.expanduser().resolve() for p in (a.game, a.update, a.keys))
-    for p in (game, update, keys):
+    game, update, keys = (p and p.expanduser().resolve() for p in (a.game, a.update, a.keys))   # None with --from-work
+    for p in filter(None, (game, update, keys)):
         if not p.is_file():
             raise BuildError(f'no such file: {p}')
-    input_kind(game)
-    if input_kind(update) != 'nsp':
+    if game:
+        input_kind(game)
+    if update and input_kind(update) != 'nsp':
         raise BuildError(f'{update}: the update is an NSP')
-    work = a.work.expanduser().resolve()
+    work = (a.work or GAME_DIR / 'SSBU_build').expanduser().resolve()
     out = (a.out.expanduser().resolve() if a.out else game.parent / f'{APP_NAME}.app')
     if out.suffix != '.app':
         raise BuildError(f'the output must end in .app: {out}')
@@ -625,10 +636,13 @@ def main(argv):
             notified = time.monotonic()
         time.sleep(5)
     py = step_environment(work, sys.executable, logs)
-    VERSION = identify_update(work, py, update, keys, logs)
+    if a.from_work:
+        VERSION = adapter.version_folder(VERSIONS, a.from_work, BuildError)
+    else:
+        VERSION = identify_update(work, py, update, keys, logs)
     EXPECTED = VERSIONS[VERSION]
-    say(f'update identified by verified ExeFS hashes: {EXPECTED["display_version"]}')
-    if shutil.disk_usage(work).free / 2**30 < 30 and not romfs_valid(work / f'extracted/{VERSION}/romfs'):
+    say(f'{"the app" if a.from_work else "update identified by verified ExeFS hashes"}: {EXPECTED["display_version"]}')
+    if game and shutil.disk_usage(work).free / 2**30 < 30 and not romfs_valid(work / f'extracted/{VERSION}/romfs'):
         raise BuildError('needs about 30 GB free for the work folder (the app itself is an APFS clone of it on the same volume)')
     step_code(work, py, game, update, keys, logs)
     step_data(work, py, game, keys, logs, firmware=a.firmware and a.firmware.expanduser().resolve(),

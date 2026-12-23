@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
@@ -166,6 +167,185 @@ class Adapter(Temp):
         self.assertEqual(adapter.first_missing([(fonts / 'manifest.json', 'x')]), '')
         self.assertEqual(adapter.first_missing([(fonts / 'nope', 'build Python')]),
                          'the work folder has no build Python: a full build is required')
+
+
+class Update(Temp):
+    """The parts every port's express update shares: the full build's own steps, with None for each game file."""
+    BUNDLE_ID = 'org.macnativegames.game'
+
+    def setUp(self):
+        super().setUp()
+        self.app, self.work = self.root / 'apps/Game.app', self.root / 'work'
+        self.work.mkdir()
+
+    def install(self, version='1.0.1', bundle_id=BUNDLE_ID):
+        (self.app / 'Contents').mkdir(parents=True, exist_ok=True)
+        (self.app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleIdentifier': bundle_id, 'CFBundleShortVersionString': version}))
+
+    def put(self, *names):
+        for name in names:
+            (self.work / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / name).write_text('there')
+
+    def test_without_a_game_file_any_finished_step_counts(self):
+        """Its result is still checked against the game's pins, by the step itself."""
+        game = self.root / 'game.nsp'
+        game.write_bytes(b'12345')
+        record = {'source': str(game), 'source_size': 5}
+        self.assertTrue(adapter.same_source(record, game))
+        self.assertTrue(adapter.same_source(record, None))
+        self.assertFalse(adapter.same_source({**record, 'source_size': 4}, game))
+        self.assertFalse(adapter.same_source({**record, 'source': '/other.nsp'}, game))
+        for unfinished in (None, {}):
+            self.assertFalse(adapter.same_source(unfinished, None))
+            self.assertFalse(adapter.same_source(unfinished, game))
+
+    def test_the_installed_app_says_what_it_is(self):
+        self.assertIsNone(adapter.app_info(self.app))
+        self.assertEqual(adapter.app_version(self.app), '')
+        self.install()
+        self.assertEqual(adapter.app_info(self.app)['CFBundleIdentifier'], self.BUNDLE_ID)
+        self.assertEqual(adapter.app_version(self.app), '1.0.1')
+        (self.app / 'Contents/Info.plist').write_bytes(b'not a property list')
+        self.assertIsNone(adapter.app_info(self.app))
+        self.assertEqual(adapter.app_version(self.app), '')
+
+    def test_the_blocker_names_what_is_missing(self):
+        needed = [(self.work / 'code', 'code'), (self.work / 'romfs.bin', 'RomFS')]
+
+        def blocker():
+            return adapter.app_blocker(self.app, 'Game', self.BUNDLE_ID, needed)
+        self.assertEqual(blocker(), 'the app has no readable Info.plist: a full build is required')
+        self.install(bundle_id='org.example.other')
+        self.assertEqual(blocker(), 'not a Game app MNG Launcher built: a full build is required')
+        self.install()
+        self.put('code')
+        self.assertEqual(blocker(), 'the work folder has no RomFS: a full build is required')
+        self.put('romfs.bin')
+        self.assertEqual(blocker(), '')
+
+    def test_what_an_extraction_leaves(self):
+        def names(**options):
+            return {str(path.relative_to(self.work)): what
+                    for path, what in adapter.extracted_files(self.work, 'v101', '1.0.1', ('main', 'subsdk0'), **options)}
+        code = {'extracted/v101/exefs/main': '1.0.1 code', 'extracted/v101/exefs/subsdk0': '1.0.1 code'}
+        record = {'extracted/v101/extraction-manifest.json': '1.0.1 code'}
+        romfs = {'extracted/v101/romfs/index.json': '1.0.1 RomFS', 'extracted/v101/romfs/romfs.bin': '1.0.1 RomFS'}
+        fonts = {'extracted/firmware/shared-fonts/manifest.json': 'system fonts'}
+        self.assertEqual(names(), {**code, **record, **romfs, **fonts})
+        self.assertEqual(names(manifest=False), {**code, **romfs, **fonts})
+        self.assertEqual(names(fonts=False), {**code, **record, **romfs})
+
+    def test_an_update_keeps_to_the_version_of_the_app(self):
+        """The work folder may hold several: the one the installed app says it is decides, never the newest."""
+        asked = []
+
+        def needed(folder, shown):
+            asked.append((folder, shown))
+            return [(self.work / folder / 'code', f'{shown} code')]
+
+        def blocker():
+            return adapter.version_blocker(self.app, 'Game', self.BUNDLE_ID, {'1.0.0': 'v0', '1.0.1': 'v65536'}, needed)
+        self.assertIn('no readable Info.plist', blocker())
+        self.install('1.0.1')
+        self.put('v0/code')
+        self.assertEqual(blocker(), 'the work folder has no 1.0.1 code: a full build is required')
+        self.install('1.0.0')
+        self.assertEqual(blocker(), '')
+        self.assertEqual(asked, [('v65536', '1.0.1'), ('v0', '1.0.0')])
+        self.install('2.0')
+        self.assertEqual(blocker(), 'this port runs 1.0.0 and 1.0.1, the app is 2.0: a full build is required')
+        self.install('')
+        self.assertIn('the app is of no version: a full build is required', blocker())
+        self.install('2.0', bundle_id='org.example.other')
+        self.assertIn('not a Game app', blocker())
+
+    def test_a_step_without_its_game_file_stops_in_the_caller_s_class(self):
+        class Refused(ValueError):
+            pass
+        self.assertIsNone(adapter.need_game(self.root / 'game.nsp', 'RomFS'))
+        with self.assertRaisesRegex(ValueError, '^the work folder has no verified RomFS: a full build is required$'):
+            adapter.need_game(None, 'RomFS')
+        with self.assertRaises(Refused):
+            adapter.need_game(None, 'RomFS', Refused)
+
+    def script_args(self, *argv, **options):
+        p = adapter.parser('a script')
+        for name in ('--game', '--shared-fonts', '--work', '--out', '--app'):
+            p.add_argument(name, type=Path)
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            try:
+                return adapter.script_args(p, list(argv), ('game', 'shared-fonts'), **options)
+            except SystemExit as stopped:
+                self.assertEqual(stopped.code, 2)
+                return said.getvalue().strip().splitlines()[-1].split('error: ')[1]
+
+    def test_a_script_takes_its_game_files_or_from_work(self):
+        built = self.script_args('--game', 'g', '--shared-fonts', 'f')
+        self.assertEqual((built.game, built.shared_fonts, built.from_work), (Path('g'), Path('f'), None))
+        updated = self.script_args('--from-work', '1.0.1', '--work', 'w', '--out', 'o')
+        self.assertEqual((updated.from_work, updated.work, updated.game, updated.shared_fonts), ('1.0.1', Path('w'), None, None))
+        self.assertEqual(self.script_args('--game', 'g'), 'the following arguments are required: --shared-fonts')
+        self.assertEqual(self.script_args('--from-work', '1.0.1', '--work', 'w'), 'the following arguments are required: --out')
+        for given in ('--game', '--shared-fonts'):
+            self.assertEqual(self.script_args('--from-work', '1.0.1', '--work', 'w', '--out', 'o', given, 'x'),
+                             '--from-work takes no game files')
+        self.assertEqual(self.script_args('--from-work', '1.0.1', '--work', 'w', update_needs=('work', 'app')),
+                         'the following arguments are required: --app')
+
+    def test_the_version_from_work_names(self):
+        class Refused(ValueError):
+            pass
+        versions = {'v0': {'display_version': '1.0.0'}, 'v65536': {'display_version': '1.0.1'}}
+        self.assertEqual(adapter.version_folder(versions, '1.0.1'), 'v65536')
+        with self.assertRaisesRegex(Refused, '^2.0 is not a version this port runs$'):
+            adapter.version_folder(versions, '2.0', Refused)
+
+    def script(self, body):
+        path = self.root / 'build_game.py'
+        path.write_text('import json, sys\nfrom pathlib import Path\n' + body)
+        return path
+
+    def test_an_update_runs_the_script_for_the_version_of_the_app(self):
+        """The script's own steps, told the version, the work folder and the app, and no game file."""
+        script = self.script('Path(sys.argv[4]).joinpath("argv.json").write_text(json.dumps(sys.argv[1:]))\n'
+                             'print("[04:05:06] 2. data: kept")\nprint("a line of its own")\n')
+        self.install()
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            done = adapter.from_work(script, self.app, self.work, blocker=lambda app, work: '', total=5, names={2: 'data'})
+        self.assertEqual(done, self.app)
+        self.assertEqual(json.loads((self.work / 'argv.json').read_text()),
+                         ['--from-work', '1.0.1', '--work', str(self.work), '--out', str(self.app)])
+        self.assertEqual(said.getvalue().splitlines(), ['[04:05:06] 2/5 data: kept', 'a line of its own', f'Built: {self.app}'])
+
+    def test_a_blocked_update_never_starts_the_script(self):
+        script = self.script('Path(sys.argv[4]).joinpath("started").write_text("")\n')
+        self.install()
+        with self.assertRaisesRegex(ValueError, '^the work folder has no RomFS: a full build is required$'):
+            adapter.from_work(script, self.app, self.work, total=5, names={},
+                              blocker=lambda app, work: 'the work folder has no RomFS: a full build is required')
+        self.assertFalse((self.work / 'started').exists())
+
+    def test_the_script_s_error_is_the_update_s(self):
+        script = self.script('print("ERROR: the work folder has no verified RomFS: a full build is required", file=sys.stderr)\n'
+                             'sys.exit(1)\n')
+        self.install()
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), self.assertRaisesRegex(
+                ValueError, '^build_game.py stopped: the work folder has no verified RomFS: a full build is required$'):
+            adapter.from_work(script, self.app, self.work, blocker=lambda app, work: '', total=5, names={})
+        self.assertEqual(said.getvalue(), '')
+
+    def test_steps_before_the_script_s_own_are_counted(self):
+        script = self.script('print("1. code: rewritten")\nprint("5. more than there are")\n')
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            adapter.relay([sys.executable, script], total=6, names={}, first=2)
+        lines = [re.sub(r'^\[[0-9:]{8}\] ', '', line) for line in said.getvalue().splitlines()]
+        self.assertEqual(lines, ['3/6 code: rewritten', '5. more than there are'])
 
 
 class GameAdapters(Temp):
@@ -390,6 +570,50 @@ class InstalledApp(Temp):
         self.assertEqual(image.read_bytes(), b'R' * 300000)
         self.assertTrue(self.sealed())
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['G.app'])
+
+    def install_with_data(self, image, notes=b'one'):
+        """An app whose image is in a bundle signed by itself (Contents/Helpers), as the ports' GameData and ARK's are.
+        Returns the image's identity as it was assembled, before the app goes in."""
+        with bundle.staged(self.out) as stage:
+            data = stage / 'Contents/Helpers/GameData-1.bundle/Contents'
+            (data / 'Resources').mkdir(parents=True)
+            bundle.write_info(data.parent, {'CFBundleIdentifier': 'org.example.s.data', 'CFBundlePackageType': 'BNDL'})
+            (data / 'Resources/romfs.bin').write_bytes(image)
+            subprocess.run(['codesign', '--force', '--sign', '-', str(data.parent)], check=True, capture_output=True)   # nested: not the app
+            (stage / 'Contents/Resources').mkdir()
+            (stage / 'Contents/Resources/notes.txt').write_bytes(notes)
+            (stage / 'Contents/MacOS').mkdir()
+            bundle.clone_file(self.program, stage / 'Contents/MacOS/S')
+            bundle.write_info(stage, bundle.bundle_info(executable='S', bundle_id='org.example.s', name='S', display_name='S',
+                                                        version='1', build='1', minimum_system='26.0'))
+            bundle.sign(stage, 'org.example.s', deep=False)
+            made = os.stat(data / 'Resources/romfs.bin')
+            time.sleep(0.05)
+        return made.st_ino, made.st_ctime_ns, made.st_birthtime, made.st_mtime_ns
+
+    def test_a_bundle_signed_by_itself_goes_in_whole(self):
+        """Its files keep the inode and times they were packed with, which ARK's receipt of its image names (runtime/romfs.c
+        packaged_proof_matches). Moved one by one each got a new ctime, and a seed of 90,000 files took as many renames."""
+        image = '../Helpers/GameData-1.bundle/Contents/Resources/romfs.bin'
+        first = self.install_with_data(b'R' * 300000)
+        self.assertEqual(self.identity(image), first)
+        second = self.install_with_data(b'N' * 300000)
+        self.assertEqual(self.identity(image), second)
+        self.assertNotEqual(second[0], first[0])
+        self.install_with_data(b'N' * 300000, notes=b'two')   # the same bundle: the installed one stays where it is
+        self.assertEqual(self.identity(image), second)
+        self.assertEqual((self.out / 'Contents/Resources/notes.txt').read_bytes(), b'two')
+        self.assertTrue(self.sealed())
+
+    def test_a_bundle_goes_in_whole_when_nothing_can_be_kept(self):
+        self.install_with_data(b'R' * 300000)
+        (self.out / 'Contents/Resources/notes.txt').write_bytes(b'xxx')   # its seal no longer matches: every file is the new app's
+        self.install_with_data(b'R' * 300000)
+        self.assertEqual((self.out / 'Contents/Resources/notes.txt').read_bytes(), b'one')
+        (self.out / 'Contents/Resources/notes.txt').write_bytes(b'xxx')
+        third = self.install_with_data(b'N' * 300000)
+        self.assertEqual(self.identity('../Helpers/GameData-1.bundle/Contents/Resources/romfs.bin'), third)
+        self.assertTrue(self.sealed())
 
     def test_the_packagers_seal_check_runs_once_after_the_install(self):
         self.install(self.GAME)

@@ -3,11 +3,15 @@ Overlord, Bayonetta 3, Astral Chain, Luigi's Mansion 3, Persona 5 Royal) shares,
 test_launcher_ori.py check theirs: its files are told by their title IDs, what its build refuses is refused before the
 build with the reason, the fonts are asked for and passed only when the game reads them, the build runs
 games/<game>/build.py with the launcher's arguments, the app is found by its bundle ID and named as the build names it,
-update_runtime.py answers a full build for it, and its pages are the ones tools/builder/games.py gives it.
+update_runtime.py answers a full build while its work folder holds nothing, and its pages are the ones
+tools/builder/games.py gives it.
 
 Each tests/test_launcher_<game>.py subclasses PortCase with the game's facts and adds what is its own. The builds
-themselves (their steps, checks and signing) are tested in tests/test_<game>_build.py."""
+themselves (their steps, checks and signing) are tested in tests/test_<game>_build.py, their express updates there or in
+tests/test_<game>_update.py."""
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 import plistlib
 import shutil
@@ -30,7 +34,31 @@ def load_build(game):
     return module
 
 
-class PortCase:
+class NoWorkFolder:
+    """A mixin for unittest.TestCase: an app whose work folder is gone has nothing it could be made from again, so plan()
+    answers a full build and an update stops with the same reason before it begins anything."""
+    GAME = DISPLAY = VERSION = ''
+
+    def test_without_its_work_folder_it_takes_a_full_build(self):
+        import update_runtime
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        app = tmp / f'{repo.GAMES[self.GAME]}.app'
+        (app / 'Contents').mkdir(parents=True)
+        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleIdentifier': f'org.macnativegames.{self.GAME}', 'CFBundleShortVersionString': self.DISPLAY,
+            'MNGWorkFolder': str(tmp / 'work')}))
+        answer = update_runtime.plan(app)
+        self.assertEqual((answer['kind'], answer['game'], answer['version']), ('full', self.GAME, self.VERSION))
+        self.assertEqual(answer['work'], str(tmp / 'work'))
+        with self.assertRaises(update_runtime.BuildError) as refused, contextlib.redirect_stdout(io.StringIO()):
+            update_runtime.main([str(app)])
+        for said in (answer['reason'], str(refused.exception)):
+            self.assertIn('a full build is required', said)
+        self.assertEqual([p.name for p in tmp.iterdir()], [app.name])
+
+
+class PortCase(NoWorkFolder):
     """A mixin for unittest.TestCase: the class attributes are the game's facts, read from its build.py and README."""
     GAME = ''
     BASE = UPDATE = ''        # title IDs
@@ -143,25 +171,11 @@ class PortCase:
         self.assertEqual(build.BUNDLE_ID, bundle)
         self.assertIn(bundle, installed.bundle_ids())
         import update_runtime
-        self.assertEqual(update_runtime.FULL_BUILD_ONLY[bundle][0], self.GAME)
-        self.assertIn(self.DISPLAY, update_runtime.FULL_BUILD_VERSIONS[self.GAME])
+        self.assertEqual(update_runtime.STANDALONE[bundle], self.GAME)
+        self.assertIn(self.DISPLAY, update_runtime.PORT_VERSIONS[self.GAME])
         text = (ROOT / self.SIGNED_IN).read_text()
         for mark in self.SIGN_MARKS or (f'designated => identifier "{bundle}"',):
             self.assertIn(mark, text)
-
-    def test_update_runtime_answers_a_full_build(self):
-        import update_runtime
-        app = self.tmp / f'{repo.GAMES[self.GAME]}.app'
-        (app / 'Contents').mkdir(parents=True)
-        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
-            'CFBundleIdentifier': f'org.macnativegames.{self.GAME}', 'CFBundleShortVersionString': self.DISPLAY,
-            'MNGWorkFolder': str(self.tmp / 'work')}))
-        answer = update_runtime.plan(app)
-        self.assertEqual((answer['kind'], answer['game'], answer['version']), ('full', self.GAME, self.VERSION))
-        self.assertEqual(answer['work'], str(self.tmp / 'work'))
-        with self.assertRaises(update_runtime.BuildError) as refused:
-            update_runtime.main([str(app)])
-        self.assertIn('no update without its game files', str(refused.exception))
 
     # --- the pages ------------------------------------------------------------------------------------------------------
 

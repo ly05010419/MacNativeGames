@@ -11,6 +11,7 @@ EXPECTED = json.loads((GAME / 'assets/expected-2.3.0.json').read_text())
 MODULES = ('main', 'subsdk0', 'sdk')
 NRO_PARTS = ('fixups.tsv', 'gates.tsv', 'patched.bin')
 CHUNK = 4 << 20
+CROSS = re.search(r'^SPIRV_CROSS_COMMIT := ([0-9a-f]{40})$', (GAME / 'Makefile').read_text(), re.M)[1]
 MERGED = 'merged-romfs'   # in --input instead of RomFS: a merged image with its index (merged)
 
 

@@ -17,8 +17,9 @@ are linked into <work>/dlc-input (made anew for each build, so build_ssbu.py's r
 build without add-ons keeps the list read before. This adapter gives build_ssbu.py the launcher's arguments and stage
 lines (tools/port_app/adapter.relay).
 
-There is no update without the game files: update_runtime.py answers 'full' for this app (FULL_BUILD_ONLY), and a
-rebuild with the game files reuses the work folder the app records."""
+Its express update (update_runtime.py) is the same seven steps without the game files: build_ssbu.py --from-work on the
+work folder the app records, for the version the app is. The add-ons read before stay."""
+import json
 from pathlib import Path
 import os
 import shutil
@@ -31,6 +32,7 @@ BUNDLE_ID = 'org.macnativegames.ssbu'     # scripts/build_ssbu.py BUNDLE_ID
 SCRIPT = GAME / 'scripts/build_ssbu.py'
 STEPS = 7                                    # build_ssbu.py's numbered steps
 STEP_NAMES = {1: 'tools', 2: 'code', 3: 'code', 4: 'data', 5: 'shaders', 6: 'app', 7: 'app'}   # for its lines without a name
+FOLDERS = {'13.0.2': 'v1302', '13.0.5': 'v1305'}   # the versions it runs -> their folders in the work folder (build_ssbu.py VERSIONS)
 DLC_INPUT = 'dlc-input'                      # <work>/dlc-input: the add-on files given, linked into one folder
 NEEDS_UPDATE = (f'{APP_NAME} runs the code of its 13.0.2 or 13.0.5 update (scripts/build_ssbu.py): give that update NSP '
                 'with --update')
@@ -98,14 +100,21 @@ def build(argv=None):
     return out
 
 
-def no_update(app, work):
-    """update_runtime.py never asks (FULL_BUILD_ONLY); `build.py --update-app` says why."""
-    raise ValueError(f'{APP_NAME} has no update without its game files: build it again with them '
-                     '(the work folder the app records is reused)')
+# --- the express update (update_runtime.py) -----------------------------------------------------------------------
+
+def blocker(app, work):
+    """'' when the app can be made again from its work folder without the game files, else why it cannot."""
+    return adapter.version_blocker(app, APP_NAME, BUNDLE_ID, FOLDERS, lambda folder, shown: adapter.extracted_files(
+        work, folder, shown, json.loads((GAME / f'assets/expected-v{shown}.json').read_text())['exefs_sha256']))
+
+
+def update(app, work):
+    """The installed app made again from its work folder, without the game files."""
+    return adapter.from_work(SCRIPT, app, work, blocker=blocker, total=STEPS, names=STEP_NAMES)
 
 
 def main(argv=None):
-    return adapter.main(build, no_update, argv)
+    return adapter.main(build, update, argv)
 
 
 if __name__ == '__main__':

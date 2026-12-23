@@ -214,7 +214,6 @@ class Update(unittest.TestCase):
         answer = update_runtime.plan(self.app)
         self.assertEqual((answer['kind'], answer['game'], answer['version']), ('express', 'kirby', 'v0'))
         self.assertEqual(answer['work'], str(self.work))
-        self.assertNotIn('org.macnativegames.kirby', update_runtime.FULL_BUILD_ONLY)
 
     def test_each_part_of_the_work_folder_is_required(self):
         import update_runtime

@@ -4,10 +4,10 @@ The launcher (tools/builder_jobs/build_job.py) runs
 
     python3 games/<game>/build.py <base> -k <keys> [--update U] [--dlc D ...] [--firmware F | --shared-fonts S] --work W -o OUT
 
-and update_runtime.py imports the same file to call blocker(app, work) and update(app, work), which runs
-`build.py --update-app <app> <work>` in the work folder's Python. A build.py keeps its game name, bundle ID, packages,
-steps and blocker's file list, and uses these for the rest. Every function takes what differs as an argument: nothing
-here knows a game."""
+and update_runtime.py imports the same file to call blocker(app, work) and update(app, work): the express update, which
+makes the installed app again from its work folder, without the game files. A build.py keeps its game name, bundle ID,
+packages, steps and blocker's file list, and uses these for the rest. Every function takes what differs as an argument:
+nothing here knows a game."""
 import argparse
 import contextlib
 import hashlib
@@ -94,18 +94,19 @@ def relay(cmd, *, total, names, cwd=REPO, env=None, first=0):
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors='replace')
     failure = []
-    for line in proc.stdout:
-        line = line.rstrip('\n')
-        failed = _SCRIPT_FAILED.fullmatch(line)
-        if failed or failure:
-            failure.append(failed.group(1) if failed else line)
-            continue
-        step = _SCRIPT_STEP.fullmatch(line)
-        if step and 1 <= int(step.group(2)) <= total - first:
-            number = int(step.group(2))
-            say(f'{step.group(1) or ""}{first + number}/{total} {step.group(3) or names.get(number, "build")}: {step.group(4)}')
-        else:
-            say(line)
+    with proc.stdout:
+        for line in proc.stdout:
+            line = line.rstrip('\n')
+            failed = _SCRIPT_FAILED.fullmatch(line)
+            if failed or failure:
+                failure.append(failed.group(1) if failed else line)
+                continue
+            step = _SCRIPT_STEP.fullmatch(line)
+            if step and 1 <= int(step.group(2)) <= total - first:
+                number = int(step.group(2))
+                say(f'{step.group(1) or ""}{first + number}/{total} {step.group(3) or names.get(number, "build")}: {step.group(4)}')
+            else:
+                say(line)
     if proc.wait():
         raise ValueError(f'{tool} stopped: ' + ('\n'.join(failure).strip() or 'its output above says why'))
 
@@ -114,6 +115,13 @@ def stamp(path):
     """A file's identity for reuse checks: its real path, size and modification time."""
     st = Path(path).stat()
     return [str(Path(path).resolve()), st.st_size, st.st_mtime_ns]
+
+
+def same_source(record, path):
+    """Whether the step that wrote this record read this very file: the path and the size it noted. With no file (an
+    express update has none) any finished step counts, and the game's pinned hashes decide."""
+    return bool(record) and (path is None or (record.get('source') == str(path)
+                                              and record.get('source_size') == Path(path).stat().st_size))
 
 
 def resolve_outside_links(source, tree, skip=()):
@@ -277,14 +285,108 @@ def first_missing(needed):
     return ''
 
 
-def update_in_venv(script, app, work, *, blocker, python, check=checked_work, stopped=STOPPED):
-    """The start of every update(app, work): both resolved, the work folder checked, the blocker asked, the work folder's
-    Python made. Inside that Python: (app, work, that Python); outside it: build.py --update-app run there, and None."""
+def app_blocker(app, app_name, bundle_id, needed):
+    """'' when the installed app is this game's and the work folder has what its steps took from the game files (needed:
+    first_missing's pairs), else why a full build is needed. Only whether the files are there: update_runtime.py --plan
+    asks for every installed game each time MNG Launcher shows them; the steps check what the files hold."""
+    info = app_info(app)
+    if info is None:
+        return f'the app has no readable Info.plist: {FULL_BUILD}'
+    if info.get('CFBundleIdentifier') != bundle_id:
+        return f'not a {app_name} app MNG Launcher built: {FULL_BUILD}'
+    return first_missing(needed)
+
+
+def app_version(app):
+    """The version the app says it is (CFBundleShortVersionString), '' without an Info.plist that can be read."""
+    return (app_info(app) or {}).get('CFBundleShortVersionString', '')
+
+
+def extracted_files(root, folder, shown, exefs, fonts=True, manifest=True):
+    """first_missing's pairs for what an extraction leaves at the same place in most ports' work folders: the code
+    (exefs: the names of its files; manifest: the record beside them) and the RomFS of a version in
+    <root>/extracted/<folder>, and the system fonts."""
+    base = Path(root) / f'extracted/{folder}'
+    code = [*(['extraction-manifest.json'] if manifest else []), *(f'exefs/{name}' for name in exefs)]
+    return [*((base / name, f'{shown} code') for name in code),
+            *((base / 'romfs' / name, f'{shown} RomFS') for name in ('index.json', 'romfs.bin')),
+            *([(Path(root) / 'extracted/firmware/shared-fonts/manifest.json', 'system fonts')] if fonts else [])]
+
+
+def version_blocker(app, app_name, bundle_id, versions, needed):
+    """app_blocker for a game of more than one version. Its work folder may hold several, so an update keeps to the one
+    the installed app says it is. versions: that display version -> its folder's name in the work folder; needed(folder,
+    shown): first_missing's pairs for it."""
+    shown = app_version(app)
+    folder = versions.get(shown)
+    problem = app_blocker(app, app_name, bundle_id, needed(folder, shown) if folder else [])
+    if problem or folder:
+        return problem
+    return f'this port runs {" and ".join(versions)}, the app is {shown or "of no version"}: {FULL_BUILD}'
+
+
+def need_game(path, what, error=ValueError):
+    """An express update runs the full build's steps with no game files (their paths are None). A step that finds its
+    result missing, or other than the game's pins, says so here before it clears anything: without the game files nobody
+    can make it again. error: the class the caller's own failures are."""
+    if path is None:
+        raise error(f'the work folder has no verified {what}: {FULL_BUILD}')
+
+
+def script_args(p, argv, game_files, update_needs=('work', 'out')):
+    """The arguments of a one-command script (games/<game>/scripts/build_<game>.py): its game files (their names in p),
+    or in their place --from-work, the express update from_work asks for, with what that needs (update_needs)."""
+    p.add_argument('--from-work', metavar='VERSION',
+                   help='make the app of this version again from the work folder alone, without the game files (MNG '
+                        f"Launcher's express update); with {' and '.join(f'--{name}' for name in update_needs)}")
+    args = p.parse_args(argv)
+
+    def given(name):
+        return getattr(args, name.replace('-', '_'))
+    if args.from_work and any(map(given, game_files)):
+        p.error('--from-work takes no game files')
+    missing = [f'--{name}' for name in (update_needs if args.from_work else game_files) if not given(name)]
+    if missing:
+        p.error(f'the following arguments are required: {", ".join(missing)}')
+    return args
+
+
+def version_folder(versions, shown, error=ValueError):
+    """The folder in the work folder of the version --from-work names (versions: folder -> its assets/expected-*.json)."""
+    for folder, pins in versions.items():
+        if pins['display_version'] == shown:
+            return folder
+    raise error(f'{shown} is not a version this port runs')
+
+
+def from_work_command(script, shown, work, out, python=sys.executable):
+    """A one-command script told to make the app of this version again from the work folder alone (script_args)."""
+    return [python, script, '--from-work', shown, '--work', work, '--out', out]
+
+
+def from_work(script, app, work, *, blocker, total, names):
+    """update(app, work) of a game whose build is a one-command script: the script's own steps, given the version the
+    installed app is and no game files."""
+    app, work = ready_to_update(app, work, blocker=blocker)
+    relay(from_work_command(script, app_version(app), work, app), total=total, names=names, cwd=REPO, env=dict(os.environ))
+    say(f'Built: {app}')
+    return app
+
+
+def ready_to_update(app, work, *, blocker, check=checked_work):
+    """The start of every update(app, work): both resolved, the work folder checked, the blocker asked."""
     app, work = Path(app).resolve(), Path(work).resolve()
     check(work, app)
     problem = blocker(app, work)
     if problem:
         raise ValueError(problem)
+    return app, work
+
+
+def update_in_venv(script, app, work, *, blocker, python, check=checked_work, stopped=STOPPED):
+    """ready_to_update for a build whose own steps need the work folder's packages, with that Python made. Inside that
+    Python: (app, work, that Python); outside it: build.py --update-app run there, and None."""
+    app, work = ready_to_update(app, work, blocker=blocker, check=check)
     interpreter = python(work)
     if not in_venv(work):
         reexec(script, interpreter, [app, work], '--update-app', stopped=stopped)
