@@ -153,6 +153,24 @@ class CodeIdentity(unittest.TestCase):
         self.assertIsNone(seed.adopt_legacy_cache(root, a, 'minus-w'))          # once there, nothing more to take
 
 
+class NoFilePins(unittest.TestCase):
+    """No code of the repository names a signed translator by its whole file, as Super Mario Party Jamboree's build did: every
+    MNG Launcher signs the translators again, so no release could package that game (#2628, 2026-12-23)."""
+
+    def test_only_the_digest_beside_it_names_a_translators_file(self):
+        sys.path.insert(0, str(ROOT / 'tools'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'tools'))
+        import translator_code
+        files = {whole(ROOT / name): name for name in translator_code.translator_files(ROOT)
+                 if translator_code.code_sha256(ROOT / name) != whole(ROOT / name)}   # what a signature changes
+        self.assertTrue(files)
+        found = subprocess.run(['git', '-C', str(ROOT), 'grep', '-noF', *(word for digest in files for word in ('-e', digest)),
+                                '--', ':!*.sha256', ':!*.md'], capture_output=True, text=True)
+        self.assertIn(found.returncode, (0, 1), found.stderr)
+        named = [f'{line.rsplit(":", 1)[0]} names {files[line.rsplit(":", 1)[1]]}' for line in found.stdout.splitlines()]
+        self.assertEqual(named, [], 'name a translator by its code (tools/translator_code.py code_sha256)')
+
+
 def load_totk_seed():
     return isolated('totk_prepare_shader_seed_code', ROOT / 'games/totk/scripts/prepare_shader_seed.py', ROOT / 'games/totk/scripts')
 

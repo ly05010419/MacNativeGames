@@ -8,6 +8,7 @@ from prepare_shaders import CHAIN
 
 sys.path.insert(0, str(GAME.parents[1]))
 from tools.port_app import bundle, game_data, shader_data
+from tools.translator_code import code_sha256
 
 NAME = 'Super Mario Party Jamboree'
 BUNDLE_ID = 'org.macnativegames.jamboree'
@@ -21,7 +22,7 @@ def package(work, output, icon=None, *, replace=False, record_work=None):
     report = json.loads((build / 'build-report.json').read_text())
     for name in (*PROGRAMS, 'shader-seed/seed-manifest.json'):
         check(sha(build / name) == report['products'][name], f'product changed: {name}')
-    check(report['products'][PROGRAMS[1]] == EXPECTED['translator_sha256'], 'unknown translator')
+    check(code_sha256(build / PROGRAMS[1]) == EXPECTED['translator_code_sha256'], 'unknown translator')
     rewritten = work / 'rewritten/local'
     parts = nro_digests(rewritten / 'nro')
     romfs = work / 'extracted/local/romfs'

@@ -24,10 +24,18 @@ sys.path.insert(0, str(REPO))
 from tools.port_app.digests import Digests
 from tools.port_app.make_path import make_path
 from tools.port_app import adapter, game_data
+from tools.translator_code import code_sha256
 import prepare_runtime
 import prepare_shaders
 
 TRANSLATOR = GAME / 'prebuilt/macos-arm64/totk_xlate'
+
+
+def check_translator(path):
+    """The translator this port was made with (scripts/vertex_compaction.py pins what it writes), whole. It is named by its
+    code: every MNG Launcher signs it again and writes the new digest beside it, so its file is another in each release."""
+    check(code_sha256(path) == EXPECTED['translator_code_sha256']
+          and sha(path) == path.with_suffix('.sha256').read_text().split()[0], 'unverified translator')
 
 
 def preflight(work, source, fonts, cross, output, jobs, replace=False):
@@ -51,8 +59,7 @@ def preflight(work, source, fonts, cross, output, jobs, replace=False):
     for var, lib in (('OPUS_PREFIX', 'libopus.a'), ('VPX_PREFIX', 'libvpx.a')):
         prefix = Path(os.environ.get(var, ''))
         check(prefix.is_absolute() and (prefix / 'lib' / lib).is_file(), f'prepare {var} before building')
-    check(sha(TRANSLATOR) == EXPECTED['translator_sha256']
-          == TRANSLATOR.with_suffix('.sha256').read_text().split()[0], 'unverified translator')
+    check_translator(TRANSLATOR)
     packages = {}
     for line in (GAME / 'requirements.txt').read_text().splitlines():
         if line and not line.startswith('#'):
@@ -151,7 +158,7 @@ def build(work, source, fonts, cross, output, jobs, *, replace=False, record_wor
     run(['make', f'-j{jobs}', 'runtime', f'WORK={make_path(work, "jamboree")}', f'PY={python}'],
         logs / 'make.log', env)
     build_dir = work / 'build'
-    check(sha(build_dir / 'shader-service/totk_xlate') == EXPECTED['translator_sha256'], 'translator changed')
+    check(code_sha256(build_dir / 'shader-service/totk_xlate') == EXPECTED['translator_code_sha256'], 'translator changed')
     print('4. shaders: build startup shaders locally', flush=True)
     prepare_shaders.prepare(work, jobs)
     tools = [GAME / 'Makefile', GAME / 'assets/expected-2.3.0.json', GAME / 'assets/shader_list.tsv',

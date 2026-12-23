@@ -15,8 +15,9 @@ game's Makefile and for its standalone app launcher.
 - `nvn_dirty.c` and `nvn_dirty.h` point to `games/totk/third_party/d2r_gfx/gfx/nvn/`.
   `totk_shader_rt.h` points to the counterpart under `games/aocx/`.
 - `prebuilt/macos-arm64/totk_xlate` and its `.sha256` point to the translator and
-  digest under `games/totk/prebuilt/macos-arm64/`. The build verifies SHA-256
-  `8cde545499fbee1bdc295b1a8764b34810559d8fdb44de444f90423c5ab08c1f`.
+  digest under `games/totk/prebuilt/macos-arm64/`. The build checks the file against
+  that digest, and its code (`tools/translator_code.py`, the same whatever signed it)
+  against `translator_code_sha256` in `assets/expected-2.3.0.json`.
   There is no second translator binary or source tree.
 - The build imports the project's `tools/port_app` for work paths, app staging,
   game and shader data bundles, signatures and launcher checks.

@@ -3,7 +3,9 @@ from compression import zstd
 from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -82,13 +84,39 @@ class Workspace(unittest.TestCase):
         self.assertTrue(stage.is_symlink())
 
     def test_translator_integrity_and_shared_sources(self):
-        translator = build.TRANSLATOR
-        self.assertTrue(translator.is_symlink())
-        self.assertEqual(inputs.sha(translator), inputs.EXPECTED['translator_sha256'])
-        self.assertEqual(inputs.sha(translator), translator.with_suffix('.sha256').read_text().split()[0])
+        self.assertTrue(build.TRANSLATOR.is_symlink())
+        build.check_translator(build.TRANSLATOR)
+        ledger = json.loads((GAME.parents[1] / 'tools/translator_changes.json').read_text())['translators']
+        self.assertEqual(inputs.EXPECTED['translator_code_sha256'],
+                         ledger['games/totk/prebuilt/macos-arm64/totk_xlate']['code_sha256'])
         for file in ('runtime/loader.c', 'runtime/settings_game.h', 'third_party/d2r/patch_nso.py',
                      'third_party/d2r_gfx/gfx/nvn/nvn_mtl.m', 'app/app_launcher.h'):
             self.assertEqual((GAME / file).resolve(strict=True), GAME.parents[1] / 'shared' / file)
+
+    @unittest.skipUnless(shutil.which('codesign'), 'requires macOS')
+    def test_a_translator_signed_again_is_the_same_translator(self):
+        """Every MNG Launcher signs it with its own time stamp and writes the new digest beside it: named by its file, no
+        release could build this game ("unverified translator", 1.3.0; #2628)."""
+        copy, digest = self.root / 'totk_xlate', self.root / 'totk_xlate.sha256'
+        shutil.copyfile(build.TRANSLATOR, copy)
+        subprocess.run(['codesign', '--force', '--sign', '-', '--identifier', 'org.example.release', copy], check=True,
+                       capture_output=True)
+        self.assertNotEqual(inputs.sha(copy), inputs.sha(build.TRANSLATOR))
+        digest.write_text(f'{inputs.sha(copy)}  {copy.name}\n')
+        build.check_translator(copy)
+        digest.write_text('0' * 64 + f'  {copy.name}\n')   # not the file its digest is of
+        with self.assertRaisesRegex(ValueError, 'unverified translator'):
+            build.check_translator(copy)
+        program = bytearray(copy.read_bytes())
+        program[0x8000] ^= 1                               # another program, its digest beside it
+        copy.write_bytes(program)
+        digest.write_text(f'{inputs.sha(copy)}  {copy.name}\n')
+        with self.assertRaisesRegex(ValueError, 'unverified translator'):
+            build.check_translator(copy)
+
+    def test_no_step_asks_for_the_translators_file(self):
+        for script in sorted((GAME / 'scripts').glob('*.py')):
+            self.assertNotIn("'translator_sha256'", script.read_text(), script.name)
 
     def test_bind_nro_products(self):
         key = sha256(b'module').hexdigest()
@@ -339,7 +367,7 @@ class Seed(unittest.TestCase):
         script.write_text('# another way to read the programs')
         changes = {'the translation chain': lambda: patch.object(seed, 'CHAIN', seed.CHAIN + '-next'),
                    'the shader list': lambda: patch.object(seed, 'LIST', listed),
-                   'the translator': lambda: patch.dict(inputs.EXPECTED, translator_sha256='0' * 64),
+                   'the translator': lambda: patch.dict(inputs.EXPECTED, translator_code_sha256='0' * 64),
                    'the game': lambda: patch.dict(inputs.EXPECTED, romfs_sha256='0' * 64),
                    'SPIRV-Cross': lambda: patch.object(seed, 'CROSS', '0' * 40),
                    'a script that makes it': lambda: patch.object(shaders, '__file__', str(script))}

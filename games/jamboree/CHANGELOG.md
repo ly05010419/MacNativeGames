@@ -1,5 +1,19 @@
 # Jamboree port notes
 
+## 2026-12-23 · 2.3.0 · macOS
+
+- The 2.3.0 update's RomFS is behind a compression layer
+  ([#2628](https://github.com/ly05010419/MacNativeGames/pull/2628)), and the build
+  stopped at "RomFS table bounds". `games/wonder/scripts/merge_romfs.py`, which this port uses,
+  now reads the layer through `tools/port_app/compressed_romfs.py`. Super Mario Bros.
+  Wonder, Echoes of Wisdom and Metroid Dread read it there too.
+- The translator is checked by its code. The file's own digest is another one in
+  every MNG Launcher release, because the release signs the program again, so a
+  check against it refused each release but the one it was written for.
+- Checked: the pull request's author built from the compressed update with the code
+  of the pull request. The shared reader gives the same bytes as that code on
+  synthetic layers. A build from the game's own files has not been repeated with it.
+
 ## 2026-12-20 · 2.3.0 · macOS
 
 The [original contribution](https://github.com/ly05010419/MacNativeGames/pull/684)

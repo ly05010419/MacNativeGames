@@ -169,7 +169,7 @@ def made_from():
     """What a seed is made from, written in its manifest: one made from the same is not made again (reusable)."""
     scripts = [Path(module) for module in (__file__, shader_inventory.__file__, vertex_compaction.__file__)]
     return dict(chain=CHAIN, shader_list_sha256=sha(LIST), romfs_sha256=EXPECTED['romfs_sha256'], spirv_cross=CROSS,
-                translator_sha256=EXPECTED['translator_sha256'], scripts=[sha(path) for path in scripts])
+                translator_code_sha256=EXPECTED['translator_code_sha256'], scripts=[sha(path) for path in scripts])
 
 
 def reusable(output):
