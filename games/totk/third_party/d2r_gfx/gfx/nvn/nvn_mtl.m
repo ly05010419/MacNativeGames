@@ -13163,6 +13163,9 @@ static void warm_worker(NSArray<NSString *> *paths, NSArray<NSString *> *files,
     }
     par_flush_thread(); g_variant_bg = 0; par_write_in_place = 0;   // a queue thread: other work may run on it next
     par_app_drops_flush("预热结束");   // the warm-up's pipelines are written: what came from the app's files leaves the device's key lists
+#ifdef GAME_TOTK2
+    if (!g_compute_archive_tool) par_close_all("预热结束");
+#endif
     atomic_store(&g_warm_running, 0);
     if (runtime_warm_done) runtime_warm_done();
 }
@@ -13386,6 +13389,9 @@ static void warm_fill_archive(NSArray<NSString *> *paths, dispatch_semaphore_t d
         }
         [dict removeAllObjects];
         par_flush_thread(); atomic_store(&par_filling, 0); par_write_in_place = 0;
+#ifdef GAME_TOTK2
+        if (!g_compute_archive_tool) par_close_all("填充完成");
+#endif
         uint64_t nr = atomic_load(&fc->nr), nc = atomic_load(&fc->nc), nm = atomic_load(&fc->nm), nhave = atomic_load(&fc->nhave), nfail = atomic_load(&fc->nfail);
         free(fc);
         g_fill_last.render = nr; g_fill_last.compute = nc; g_fill_last.mesh = nm; g_fill_last.have = nhave; g_fill_last.failed = nfail; g_fill_last.seconds = (bp_now() - t0) / 1e9;
@@ -13513,7 +13519,12 @@ static void warm_start(void) {
     if (g_warm_started++) return;
     warm_filled();
     const char *e = getenv("DM_PSO_MANIFEST");
-    if (e && !strcmp(e, "off")) { warm_light(); play_base_take(); if (runtime_audio_hold) runtime_audio_hold(0); return; }
+    if (e && !strcmp(e, "off")) {
+#ifdef GAME_TOTK2
+        if (!g_compute_archive_tool) par_close_all("没有预热");   // no warm-up: the open-file limit starts now
+#endif
+        warm_light(); play_base_take(); if (runtime_audio_hold) runtime_audio_hold(0); return;
+    }
     NSString *dir = g_shmap_path.stringByDeletingLastPathComponent;
     NSString *title = [dir stringByAppendingPathComponent:@"pso_title.tsv"];
     NSString *user = device_list();   // this device's one list (totk_device_list.h): the "user" list of warm_resident_lists

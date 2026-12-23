@@ -111,7 +111,7 @@ class OotIosMipDrop(unittest.TestCase):
         Time keeps at most TOTK_PAR_OPEN_MAX archive files open, least recently used closed first. Since 2026-11-16 on
         the Mac too (each open archive kept about 116 KB of Metal's heap, 452 MB for 3,878 files)."""
         par = (NVN / 'totk_pipeline_archive.h').read_text()
-        self.assertIn('#if defined(GAME_OOT)\n/* Ocarina of Time: at most TOTK_PAR_OPEN_MAX', par)
+        self.assertIn('#if defined(GAME_OOT) || defined(GAME_TOTK2)\n/* Ocarina of Time: at most TOTK_PAR_OPEN_MAX', par)
         note = function_body(par, 'static void par_open_note(NSString *name) {')
         self.assertIn('[g_par_open removeObjectForKey:old];', note)
         get = function_body(par, 'static id<MTLBinaryArchive> par_archive_for(id<MTLDevice> dev, NSString *key) {')
