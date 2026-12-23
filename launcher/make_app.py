@@ -520,7 +520,7 @@ def code_record(repo, commit):
     that file."""
     if subprocess.run(['git', '-C', str(repo), 'cat-file', '-e', f'{commit}:tools/game_code.py'], capture_output=True).returncode:
         return None
-    return subprocess.run([build_python(), '-B', str(Path(repo) / 'tools/game_code.py'), commit], capture_output=True, check=True).stdout
+    return subprocess.run([build_python(), '-B', str(Path(repo) / 'tools/game_code.py'), commit], stdout=subprocess.PIPE, check=True).stdout
 
 
 def source_archive(repo, destination, commit='HEAD', prebuilt=None):

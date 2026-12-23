@@ -155,6 +155,21 @@ class Small(unittest.TestCase):
         (self.root / game_code.FILE).write_text(json.dumps(second))
         self.assertEqual(game_code.read(self.root), second)
 
+    def test_a_clone_without_the_whole_history_gives_no_number(self):
+        """It would count too few commits, and players would be offered older code as newer (2026-12-23: 1 for a number of
+        thousands in GitHub's one-commit checkout)."""
+        self.write('README.md', 'other')
+        self.commit()
+        with tempfile.TemporaryDirectory() as folder:
+            for depth, whole in (('--depth=1', False), ('--depth=9', True)):   # nine is more than there are: the whole history
+                clone = Path(folder, depth)
+                subprocess.run(['git', 'clone', '-q', depth, self.root.as_uri(), str(clone)], check=True)
+                if whole:
+                    self.assertEqual(game_code.record(clone), game_code.record(self.root))
+                else:
+                    with self.assertRaisesRegex(ValueError, 'git fetch --unshallow'):
+                        game_code.record(clone)
+
     def test_a_source_without_a_record_or_with_a_broken_one_has_none(self):
         self.assertIsNone(game_code.read(self.root))
         for bad in ('', '[]', '{}', '{"schema": 2, "commit": "a", "games": {}}', '{"schema": 1, "commit": 5, "games": {}}',

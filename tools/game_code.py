@@ -155,6 +155,8 @@ def games_of(repo=REPO, commit='HEAD'):
 
 
 def record(repo=REPO, commit='HEAD'):
+    if git(repo, 'rev-parse', '--is-shallow-repository').strip() == 'true':   # it would count the few commits it has
+        raise ValueError(f'{repo} is a clone without the whole history, so its code has no number: git fetch --unshallow')
     full = git(repo, 'rev-parse', '--verify', commit + '^{commit}').strip()
     return {'schema': SCHEMA, 'commit': full, 'number': int(git(repo, 'rev-list', '--count', full)),
             'time': git(repo, 'show', '-s', '--format=%cI', full).strip(), 'games': games_of(repo, full)}
