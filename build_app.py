@@ -3000,6 +3000,8 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
                 LSApplicationCategoryType='public.app-category.action-games', LSSupportsGameMode=True,
                 GCSupportsControllerUserInteraction=True,
                 CFBundleLocalizations=list(GAME_LANGUAGES) + (['pt-BR'] if version in ('v143', 'botw190') else []))
+    if game == 'botw':   # Switch 2 Pro Controller over CoreBluetooth (shared/runtime/switch2_pro.m, MNG_SWITCH2_PRO)
+        info['NSBluetoothAlwaysUsageDescription'] = 'Connect a Switch 2 Pro Controller over Bluetooth for buttons, sticks, motion and rumble.'
     icon = tree / 'build/AppIcon.icns'
     if icon.exists():
         clone(icon, tmp / 'Contents/Resources/AppIcon.icns')
