@@ -241,6 +241,8 @@ typedef struct { int action; const char *zh, *en, *tag; } SettingsAction;
    else it drives. */
 enum { SETTINGS_BIND_PANEL = 100 };
 
+static int settings_pad_family(void);
+static NSString *settings_pad_button(int physical, int family);
 /* The game's part: its features (SETTINGS_HAS_*), declarations, restore at start, rows and key binding actions. */
 #define SETTINGS_GAME_PART 1
 #include "settings_game.h"
