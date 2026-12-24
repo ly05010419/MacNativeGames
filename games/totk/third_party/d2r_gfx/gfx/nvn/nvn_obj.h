@@ -468,6 +468,10 @@ void ui_pack_harvest(const char *fs_key, const tex_t *t);
 #elif defined(GAME_SPLR)
 /* Linear HDR scene at slot 0; bloom at 1 and color-grading LUT at 2, before the HUD. */
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "497030cc168cca360ac7728b0fb1ca59ae18a4970dce2046b4065fbbac141c01-", 65)
+#elif defined(GAME_OOT)
+/* The forward pass's linear HDR scene (R11G11B10F, the canvas size at native resolution) at slot 0, before the end-of-frame
+   network or its 1:1 copy and the HUD; found in Death Mountain Trail with a one-frame list of draws (2026-12-23). */
+#define TAA_COMPOSE(fs) !strncmp(fs->key, "99d1ecbf2947464b", 16)
 #else
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "0ac9a54938974396", 16)
 #endif

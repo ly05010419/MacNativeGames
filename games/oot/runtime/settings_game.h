@@ -879,7 +879,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
    dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();});})];
  NSUInteger users=rows.count;
  /* Effects (user 2026-10-30: edge smoothing, stronger AO and anisotropy moved here from the display page) */
- [rows addObject:settings_row(settings_text("边缘平滑（MetalFX 时间性）","Edge smoothing (MetalFX Temporal)"),nil,nil,
+ [rows addObject:settings_row(settings_text("边缘平滑（时间性）","Edge smoothing (temporal)"),nil,nil,
   ^int{return taa_enabled();},^(int v){taa_set(v);settings_save_int("graphics-taa.txt",v,"edge smoothing");})];
  [rows addObject:settings_ssao_row()];
  [rows addObject:settings_aniso_row()];

@@ -8115,7 +8115,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
         for (int i = 0; i < R.rt.n && i < 8; i++) nc += pd.colorAttachments[i].texture != nil;
         if (c0 && dt && nc >= 3) { size_t k = strlen(g_fl_passes); if (k < sizeof g_fl_passes - 24) snprintf(g_fl_passes + k, sizeof g_fl_passes - k, " %d:%lux%lu/%d", g_fl_npass, (unsigned long)c0.width, (unsigned long)c0.height, nc); g_fl_npass++; }
     }
-#ifdef GAME_SPLR
+#if defined(GAME_SPLR) || defined(GAME_OOT)
     if (taa_pass(pd) == 2) {
         g_mfx.want_cam = 1;
         g_mfx_depth_candidate = pd.depthAttachment.texture; g_mfx_depth_pass = g_stat_pass + 1;
@@ -18868,6 +18868,7 @@ static void mfx_take_camera(void) {
                 cam[72], cam[73], (unsigned long)dt.width, (unsigned long)dt.height, (unsigned long long)atomic_load(&g_cur_frame)); }
             continue;
         }
+        if (taa_active()) taa_note_camera(cam, 84);
         if (mfx_enabled()) { mfx_note_depth(dt); mfx_note_camera(cam, 84); g_mfx.depth_done = 1; }
         if (vr_wants_camera()) {   // zeldaVR: which head pose this frame was rendered with (the hook's ring, oot_vr.h)
             vr_note_camera(cam); g_vr_cam_taken = 1; g_fl_cam_fov = cam[70] * 180 / (float)M_PI;
@@ -20345,7 +20346,7 @@ static float g_mfx_hdr_white[3] = {1, 1, 1}, g_mfx_hdr_peak[3] = {1, 1, 1};   //
 /* The compose draws whose smaller scene MetalFX upscales in mfxup_draw. Breath of the Wild on the Mac keeps what it had
    (none: its compose writes the scene's own size there, and this path was Tears of the Kingdom's alone before
    2026-11-17); on iOS its handheld compose is the upscale (1ae9bba7). */
-#if (defined(GAME_BOTW) && !TARGET_OS_IPHONE) || defined(GAME_SPLR)
+#if (defined(GAME_BOTW) && !TARGET_OS_IPHONE) || defined(GAME_SPLR) || defined(GAME_OOT)   /* Ocarina of Time upscales later (oot_net_bypass.inc) */
 #define MFXUP_COMPOSE(fs) 0
 #else
 #define MFXUP_COMPOSE(fs) TAA_COMPOSE(fs)
@@ -21500,12 +21501,22 @@ frz_plain:;
        on, 98.9 % of a run's), and the upscale had no sub-pixel detail to gather; a depth-only draw still moves with the colour draws tested
        against it. Key 5 keeps the wider exclusion until its own A/B (the egg-lamp check) is repeated with this one. */
     double jx = 0, jy = 0; unsigned nv = di ? di->count : dw ? dw->count : 0;
-#ifdef GAME_SPLR
+#if defined(GAME_SPLR) || defined(GAME_OOT)
     int narrow_proxy = 1;   // counting stays enabled for the following depth/color geometry too
     int vis_proxy = narrow_proxy ? g_vis_counting && !(S.chmask.mask & (uint32_t)((1ull << (4 * (R.rt.n < 8 ? R.rt.n : 8))) - 1)) && !(S.ds.dt && S.ds.dw)
                                  : g_vis_counting;
+    /* Ocarina of Time: geometry that reads the scene's depth or colour at its own pixel is tested against the jittered depth
+   like the rest, so it moves with it */
+#ifdef GAME_OOT
+#define TAA_ATT_OK 1
+#else
+#define TAA_ATT_OK (!fb_fn && !att_n && !(!att_store_on() && draw_att_reads(pr, att_rs)))
+#endif
     int scene_geometry = nv > 6 || (di && di->ind) || (dw && dw->ind);
-    if (taa_jittered() && scene_geometry && vo == 0 && vs == 1 && ux == 1 && uy == 1 && !vis_proxy && !fb_fn && !att_n && !(!att_store_on() && draw_att_reads(pr, att_rs)))
+#ifdef GAME_OOT   /* its grass and rocks also come as instanced quads: with the depth test on they are scene geometry; full-screen quads draw without it */
+    if (S.ds.dt) scene_geometry = 1;
+#endif
+    if (taa_jittered() && scene_geometry && vo == 0 && vs == 1 && ux == 1 && uy == 1 && !vis_proxy && TAA_ATT_OK)
 #else
     int vis_proxy = tup_active() ? g_vis_counting && !(S.chmask.mask & (uint32_t)((1ull << (4 * (R.rt.n < 8 ? R.rt.n : 8))) - 1)) && !(S.ds.dt && S.ds.dw)
                                  : g_vis_counting;
