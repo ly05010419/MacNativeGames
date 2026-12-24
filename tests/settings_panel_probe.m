@@ -6,6 +6,16 @@
 #include "../games/totk/third_party/d2r_gfx/gfx/nvn/fps_overlay.h"
 #include <assert.h>
 
+/* No NFC reader in this panel-only probe. */
+int runtime_amiibo_valid(const char *path) { (void)path; return 0; }
+void runtime_amiibo_queue_set(const char *const *paths, size_t count) { (void)paths; (void)count; }
+size_t runtime_amiibo_queue_next_index(void) { return 0; }
+int runtime_amiibo_next(void) { return -1; }
+void runtime_amiibo_remove(void) {}
+int runtime_amiibo_present(void) { return 0; }
+int runtime_gamepad_amiibo_button(void) { return -1; }
+void runtime_gamepad_amiibo_button_set(int button) { (void)button; }
+
 /* The probe's game window: real (AppKit lays it out, draws it and routes the probe's events), never seen (user 2026-11-03:
    test windows must not show): fully transparent, no shadow, and the mouse goes through it to whatever is below. */
 static NSWindow *probe_window(void) {
