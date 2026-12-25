@@ -42,6 +42,7 @@
 //  - On M5 Pro / M5 Max (macOS 27) the scaler runs its network on the Neural Engine: that work is on the command buffer's
 //    timeline (the GPU waits for it) but not on the GPU's cores.
 #import <MetalFX/MetalFX.h>
+#include "gfx_retired.h"
 #include "nvn_counted.h"
 #include <dispatch/dispatch.h>
 #include <math.h>
@@ -128,19 +129,9 @@ static struct {
     id<MTLTexture> lit, layer[2]; uint64_t lit_frame, layer_done; int lit_n, lit_cur, lit_first, lit_learn, layer_i, layer_ok;
     void *scene_root;   // the texture the compose draw's view of the scene belongs to, as of the last taa_encode: compared, never messaged
     id<MTLComputePipelineState> layer_ps; id<MTL4ArgumentTable> largs[TAA_SLOTS];
-    /* Each size change retires the scaler and seven textures. Keep every one alive for the in-flight frames. */
-    struct { id obj; uint64_t frame; } old[TAA_OLD * 8]; int nold;
+    gfx_retired old;   // replaced scalers, textures and pipelines, alive for the in-flight frames (gfx_retired.h)
 } g;
-static void keep_old(id obj) {   // released (and dropped from the residency set) TAA_OLD frames later, when the GPU is done with it
-    if (!obj) return;
-    int dropped = 0;
-    for (int i = 0; i < g.nold; i++) if (g.frame - g.old[i].frame >= TAA_OLD) {
-        if ([g.old[i].obj conformsToProtocol:@protocol(MTLAllocation)]) { [g.rs removeAllocation:g.old[i].obj]; dropped = 1; }
-        g.old[i] = g.old[--g.nold]; i--;
-    }
-    if (dropped) [g.rs commit];
-    if (g.nold < (int)(sizeof g.old / sizeof *g.old)) g.old[g.nold++] = (__typeof__(g.old[0])){obj, g.frame};
-}
+static void keep_old(id obj) { gfx_retired_add(&g.old, obj, g.frame); }   // released TAA_OLD frames later, at a frame's end, when the GPU is done with it
 
 static _Atomic int g_on = -1;
 /* Frames anti-aliased so far: the panel shows key 5 as on but not in effect while none is (a game version whose compose
@@ -524,6 +515,10 @@ static int ensure_layer(id<MTLTexture> src) {   // the two layers (this and last
 id<MTLTexture> taa_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src) {
     if (!g.active || g.up || g.frame < g.retry_at || !cb || !src || src.textureType != MTLTextureType2D) return nil;
     if (g.encoded_frame == g.frame + 1 && src == g.last_src) return g.last_out;   // the compose shader again in the same frame
+    /* One scene a frame, the one the G-buffer depth belongs to. A second compose draw in the frame reads a picture the first
+       one made (for some frames after a video, and when a menu opens; with HDR on it has another format, and the scaler was built
+       again twice a frame): it is anti-aliased already. The temporal upscale has the same rule. */
+    if (g.encoded_frame == g.frame + 1) return nil;
     id<MTLTexture> depth = g.depth;
     if (!depth || !g.cam_ok || depth.width != src.width || depth.height != src.height) { g.missing++; g.prev_ok = 0; return nil; }
     int fast = g.fast && !g.fast_failed;
@@ -1080,7 +1075,7 @@ void taa_frame_end(void) {
     if (sw) { g.active = want; g.up = up; g.prev_ok = 0; u.reset_why = "switched on"; }
     int fast = taa_fast_enabled();
     if (fast != g.fast) { g.fast = fast; g.prev_ok = 0; }   // the other resolve starts its history afresh
-    g.frame++; g.depth = nil; g.cam_ok = 0; g.jit_pass = 0; g.jit_used = 0;
+    g.frame++; gfx_retired_sweep(&g.old, g.rs, g.frame, TAA_OLD); g.depth = nil; g.cam_ok = 0; g.jit_pass = 0; g.jit_used = 0;
     if (g.lit_first >= 0 && g.lit_n && g.lit_first + 1 != g.lit_learn) {   // the scene pass where blending into the scene starts (a heuristic, totk_taa.h)
         g.lit_learn = g.lit_first + 1;
         TLOG("transparents: the scene is copied before scene pass %d of %d (the first with a blended draw)", g.lit_first, g.lit_n);
