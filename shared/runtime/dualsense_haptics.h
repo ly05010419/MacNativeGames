@@ -2,7 +2,8 @@
    side, so the game's two bands become one there. On a cable the controller is also a sound device with four channels:
    1 and 2 its headphones and speaker, 3 and 4 the left and right grips. The two bands play there at the game's own
    frequencies (runtime/haptics_synth.h); channels 1 and 2 stay silent, except in a game with runtime/pad_speaker.h, whose
-   sounds go to the speaker there: the second switch, dualsense-speaker.txt and TOTK_DUALSENSE_SPEAKER, needs this one on.
+   sounds go to the speaker there: the second switch, dualsense-speaker.txt and TOTK_DUALSENSE_SPEAKER, off until the player
+   turns it on, needs this one on.
    Over Bluetooth there is no such device, and the same waveform goes out in HID reports (runtime/dualsense_bluetooth.h).
    The rumble stays on Core Haptics when neither can be opened, the link is too slow or the switch is off. Plugging in or
    out changes over while the game runs.
@@ -34,7 +35,7 @@ static _Atomic uint64_t dsWokenAt;
 enum { DS_WAKE_MS = 100, DS_REPORT = 2, DS_REPORT_SIZE = 48, DS_REPORT_MAX = 64 };   /* an Edge's report is longer */
 static _Atomic int dsChoice = -1;       /* the settings panel's pick, or the file's word once read; -1 not yet */
 
-static int ds_switch(const char *env, const char *file, _Atomic int *choice) {
+static int ds_switch(const char *env, const char *file, _Atomic int *choice, int start) {   /* start: with no file */
     const char *e = getenv(env);
     if (e && *e) {
         int on = !strcmp(e, "1") ? 1 : !strcmp(e, "0") ? 0 : feedback_word_on(e);
@@ -42,15 +43,15 @@ static int ds_switch(const char *env, const char *file, _Atomic int *choice) {
         return on;
     }
     if (atomic_load(choice) < 0) {
-        char word[16] = {0}; int on = 1;
+        char word[16] = {0}; int on = start;
         if (runtime_setting_word(file, word, sizeof word) && (on = feedback_word_on(word)) == FEEDBACK_BAD) {
-            fprintf(stderr, "[haptics] %s: not on or off; on\n", file); on = 1;
+            fprintf(stderr, "[haptics] %s: not on or off; %s\n", file, start ? "on" : "off"); on = start;
         }
         atomic_store(choice, on);
     }
     return atomic_load(choice);
 }
-static int ds_haptics_wanted(void) { return ds_switch("TOTK_DUALSENSE_HAPTICS", "dualsense-haptics.txt", &dsChoice); }
+static int ds_haptics_wanted(void) { return ds_switch("TOTK_DUALSENSE_HAPTICS", "dualsense-haptics.txt", &dsChoice, 1); }
 
 static OSStatus ds_prop(AudioObjectID o, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, void *out, UInt32 size) {
     AudioObjectPropertyAddress a = {sel, scope, kAudioObjectPropertyElementMain};
@@ -147,7 +148,7 @@ static void ds_grips_send(void) { ds_grips_report((const uint8_t[DS_REPORT_MAX])
    the Mac's own sound output its sound is left alone. */
 static _Atomic int spChoice = -1;
 static BOOL spOn, spListening;         /* rumbleQueue */
-static int ds_speaker_wanted(void) { return ds_switch("TOTK_DUALSENSE_SPEAKER", "dualsense-speaker.txt", &spChoice); }
+static int ds_speaker_wanted(void) { return ds_switch("TOTK_DUALSENSE_SPEAKER", "dualsense-speaker.txt", &spChoice, 0); }
 static void ds_speaker_update(void) {   /* rumbleQueue, when anything it depends on changed */
     if (!spListening) {
         spListening = YES;

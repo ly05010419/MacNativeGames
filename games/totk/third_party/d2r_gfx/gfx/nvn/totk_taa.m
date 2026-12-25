@@ -172,7 +172,7 @@ int taa_fast_enabled(void) {
         const char *e = getenv("TOTK_TAA_FAST"); on = e ? *e && strcmp(e, "0") != 0 : TAA_DEFAULT_FAST;
 #else
         const char *e = getenv("TOTK_TAA_FAST");
-#ifdef GAME_OOT   /* the compute resolve, not MetalFX's network (the user, 2026-12-23: as pure a picture as possible) */
+#ifdef GAME_OOT   /* the compute resolve unless TOTK_TAA_FAST=0 asks for MetalFX's network: it adds nothing of its own to the picture (PR #2633) */
         on = !(e && !strcmp(e, "0"));
 #else
         on = e && *e && strcmp(e, "0");

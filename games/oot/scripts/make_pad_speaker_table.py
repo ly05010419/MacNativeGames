@@ -5,7 +5,7 @@
 
 Every sound the game's renderer plays as DSP-ADPCM comes with the 16 decoder coefficients its encoder made for it, the
 same in memory and streamed, and next to unique among the game's 32,789 sounds. The header holds a hash of them, the
-group and a level for each; no game content. The levels bring the sounds to about the same loudness on the small speaker.
+group and a level for each; no game content, the sounds' names neither. The levels bring the sounds to about the same loudness on the small speaker.
 --wav also writes each as the pad plays it, to listen to. Needs zstandard."""
 import argparse
 import array
@@ -176,7 +176,7 @@ def main():
              '#define PAD_SPEAKER_GROUPS ' + ', '.join(f'"{g}"' for g in order),
              f'enum {{ PAD_SPEAKER_GROUP_COUNT = {len(order)} }};',
              'static const struct { uint64_t hash; uint8_t group; float gain; } padSounds[] = {   /* sorted by hash */']
-    lines += [f'    {{0x{h:016x}, {g}, {gain:.3f}f}},   /* {name} */' for h, g, gain, name in table]
+    lines += [f'    {{0x{h:016x}, {g}, {gain:.3f}f}},' for h, g, gain, _ in table]
     out = Path(__file__).resolve().parents[1] / 'runtime/pad_speaker_sounds.h'
     out.write_text('\n'.join(lines + ['};', '']))
     print(f'{len(names)} sounds, {len(table)} coefficient sets:', {g: sum(v == g for v in names.values()) for g in order})

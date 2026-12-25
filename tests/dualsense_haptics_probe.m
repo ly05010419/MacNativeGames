@@ -173,7 +173,8 @@ int main(void) { @autoreleasepool {
     assert(w[2] > 0.5f);
 
     /* the speaker */
-    assert(speakerOn && speakerReports == 1 && pad_speaker_active());
+    assert(!runtime_speaker_choice() && !speakerOn && !speakerReports && !pad_speaker_active());   /* off until the player turns it on */
+    runtime_speaker_choose(1); settle(); assert(speakerOn && speakerReports == 1 && pad_speaker_active() && !strcmp(saved, "dualsense-speaker.txt=on"));
     int16_t known[16] = {1, 2, 3}, unknown[16] = {3, 2, 1};
     padTestKey = pad_key(known);
     assert(speaker(unknown, 1000, 1, 200) == 0);               /* not one of its sounds */
