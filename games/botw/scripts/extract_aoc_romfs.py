@@ -56,6 +56,14 @@ def runtime_index(files):
     return struct.pack('<8sQQ', b'TOTKRFS1', len(files), 24 + len(rows)) + rows + strings
 
 
+def failure(text, code):
+    """hactool's own words for a failure, for the error line and the player's report (957-960 said only that it failed)."""
+    lines = [' '.join(re.sub(r'[0-9A-Fa-f]{32,}', '<hex removed>', l).split()) for l in text.splitlines()]
+    said = [l for l in lines if re.search(r'\(FAIL\)|\(INVALID\)|Failed|Error|Unable|Invalid|corrupt', l)
+            and not re.match(r'(Fixed-Key|NPDM) Signature', l)] or [l for l in lines if l][-1:]
+    return '; '.join(said[:4]) or f'exit {code}, no output'
+
+
 def extract_one(game, record, index, hactool, keys_path, output, dest=None):
     with tempfile.TemporaryDirectory(prefix=f'aoc{index}-', dir=output) as tmp:
         tmp = Path(tmp)
@@ -73,7 +81,7 @@ def extract_one(game, record, index, hactool, keys_path, output, dest=None):
         bad = re.search(r'\(FAIL\)|\(INVALID\)|Failed to|Error:', re.sub(r'^\s*(Fixed-Key Signature|NPDM Signature) \(FAIL\).*$', '', text, flags=re.M))
         if code or bad:
             (output / f'{index}-failure.log').write_text(re.sub(r'[0-9A-Fa-f]{32,}', '<hex removed>', text))
-        require(code == 0 and not bad, f'add-on content {index}: hactool reported a failure')
+        require(code == 0 and not bad, f'add-on content {index}: hactool reported a failure: {failure(text, code)}')
         levels = sorted(set(int(m) for m in re.findall(r'Level (\d) \(GOOD\)', text)))
         require(levels and levels == list(range(levels[-1] + 1)), 'Missing verified IVFC levels')
         image = result / 'romfs.bin'
