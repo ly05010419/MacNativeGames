@@ -4761,9 +4761,7 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "wb_ready_nolock")) { (void)wb_ready_nolock_on(); atomic_store(&g_wb_ready_nolock, v != 0); MLOG("[flag] wb_ready_nolock = %d", v != 0); return; }
     if (!strcmp(name, "uncapped_interval")) { extern void nvn_set_uncapped_interval(int on); nvn_set_uncapped_interval(v); return; }
     if (!strcmp(name, "taa_dump")) { taa_dump_arm(v); return; }   // TOTK_TAA_DUMP: the next v anti-aliased frames (1: three)
-#ifdef GAME_SPLR
-    if (!strcmp(name, "taa")) { taa_set(v != 0); return; }
-#endif
+    if (!strcmp(name, "taa")) { taa_set(v != 0); MLOG("[flag] taa = %d", taa_enabled()); return; }   // edge smoothing, on and off in one session
     if (!strcmp(name, "taa_fast")) { taa_set_fast(v < 0 ? !taa_fast_enabled() : v); MLOG("[flag] taa_fast = %d", taa_fast_enabled()); return; }   // edge smoothing's resolve, for in-session A/B
 #ifdef GAME_SPLR
 #if !TARGET_OS_IPHONE
