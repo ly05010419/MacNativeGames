@@ -3,11 +3,13 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import json
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+sys.path.insert(0, str(SCRIPTS))   # the script's own imports (extract_exefs, merge_failure)
 spec = importlib.util.spec_from_file_location('xcx_merge', SCRIPTS / 'extract_update_romfs.py')
 merge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(merge)

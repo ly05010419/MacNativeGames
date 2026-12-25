@@ -16,6 +16,7 @@ import tempfile
 from extract_exefs import (load_keys, container_entries, common_tickets, nca_inventory,
                            program_nca, record_offset, require)
 from extract_romfs import index_romfs
+import merge_failure
 
 # Some keys files hold these as 17 bytes: the 16-byte source plus a trailing NUL.
 # hactool exits unless the value is exactly 16 bytes, before any BKTR check.
@@ -115,7 +116,8 @@ def merge(base, update, keys_path, hactool, output, *, base_romfs=None):
         if code or re.search(r'\(FAIL\)|\(INVALID\)|Failed to|Error:', checked):
             # hactool repeats a key it cannot parse ("Key (<value>) must be 32 hex digits!"): keep no long hex in the log
             (output.parent/(output.name+'-failure.log')).write_text(re.sub(r'[0-9A-Fa-f]{32,}', '<hex removed>', log))
-        require(code == 0 and not re.search(r'\(FAIL\)|\(INVALID\)|Failed to|Error:', checked), 'BKTR verification failed')
+        require(code == 0 and not re.search(r'\(FAIL\)|\(INVALID\)|Failed to|Error:', checked),
+                merge_failure.why(log, code))
         require(all(re.search(rf'Level {i} \(GOOD\)', log) for i in range(6)), 'Missing verified IVFC levels')
         image = result/'romfs.bin'
         with image.open('rb') as f:

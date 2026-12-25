@@ -23,6 +23,7 @@ TOTK_SCRIPTS = next(p for p in (Path(__file__).resolve().parents[2] / 'totk/scri
 sys.path.insert(0, str(TOTK_SCRIPTS))
 from extract_exefs import common_tickets, load_keys, container_entries, nca_inventory, record_offset, require  # noqa: E402
 from extract_romfs import index_romfs  # noqa: E402
+import merge_failure  # noqa: E402
 from extract_update_romfs import copy_range, hactool_prod_keys  # noqa: E402
 
 TITLE = '01007EF00011E000'
@@ -85,7 +86,7 @@ def main():
         bad = re.search(r'\(FAIL\)|\(INVALID\)|Failed to|Error:', re.sub(r'^\s*(Fixed-Key Signature|NPDM Signature) \(FAIL\).*$', '', text, flags=re.M))
         if code or bad:
             (a.output.parent / (a.output.name + '-failure.log')).write_text(re.sub(r'[0-9A-Fa-f]{32,}', '<hex removed>', text))
-        require(code == 0 and not bad, 'BKTR verification failed')
+        require(code == 0 and not bad, merge_failure.why(text, code))
         require(all(re.search(rf'Level {i} \(GOOD\)', text) for i in range(6)), 'Missing verified IVFC levels')
         image = result / 'romfs.bin'
         with image.open('rb') as f:

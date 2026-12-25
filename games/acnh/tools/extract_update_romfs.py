@@ -17,10 +17,12 @@ if __package__:
     from .extract_exefs import (load_keys, container_entries, common_tickets, nca_inventory,
                                 program_nca, record_offset, require)
     from .extract_romfs import index_romfs
+    from . import merge_failure
 else:
     from extract_exefs import (load_keys, container_entries, common_tickets, nca_inventory,
                                program_nca, record_offset, require)
     from extract_romfs import index_romfs
+    import merge_failure
 
 
 def copy_range(source, offset, size, target):
@@ -122,7 +124,7 @@ def merge(base, update, keys_path, hactool, output, *, base_romfs=None, title_id
         unsigned = signatures_only(failures, pinned_sha256)
         if code or failures:
             (output.parent/(output.name+'-failure.log')).write_text(log)
-        require(code == 0 and (not failures or unsigned), 'BKTR verification failed')
+        require(code == 0 and (not failures or unsigned), merge_failure.why(log, code))
         require(all(re.search(rf'Level {i} \(GOOD\)', log) for i in range(6)), 'Missing verified IVFC levels')
         image = result/'romfs.bin'
         with image.open('rb') as f:
