@@ -41,10 +41,14 @@ class TranslationContext(unittest.TestCase):
     def test_the_runtime_source_does_not(self):
         # 4b308d25 changed how the translator is started and every translation of the 15:19 build was made again
         self.assertFalse(hasattr(self.seed, 'request_sources'))
-        body = Path(self.seed.__file__).read_text().split('def translation_context')[1].split('\n\n\n')[0]
-        inputs = [line for line in body.splitlines() if line.strip().startswith('inputs = ')]
+        def body(name):
+            return Path(self.seed.__file__).read_text().split(f'def {name}(')[1].split('\n\n\n')[0].splitlines()
         # the translator by its code since 2026-11-18 (tests/test_translator_code_identity.py): any signature is the same
-        self.assertEqual(inputs, ['    inputs = dict(schema=4, chain=CHAIN, depth_mode=depth_mode, translator_code_sha256=code_sha256(translator))'])
+        self.assertEqual(body('translation_context')[-1], '    return context_of(CHAIN, code_sha256(translator), depth_mode)')
+        # context_of names the last translator's folder too (translation_carry.py, PR #2640), from the same four inputs
+        self.assertEqual(body('context_of')[0], 'chain, code, depth_mode):')
+        self.assertEqual([line for line in body('context_of') if line.strip().startswith('inputs = ')],
+                         ['    inputs = dict(schema=4, chain=chain, depth_mode=depth_mode, translator_code_sha256=code)'])
 
 
 class SeedFiles(unittest.TestCase):
