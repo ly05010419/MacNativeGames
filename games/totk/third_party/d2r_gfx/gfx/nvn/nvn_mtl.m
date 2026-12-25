@@ -1959,6 +1959,10 @@ static int bar_end_on(void) { static int v = -1; if (v < 0) { const char *e = ge
 static int bar_start_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_START"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_START=0：回放编码器开头不设消费者屏障（有数据竞争，只供测量）\n"); } return v; }
 static MTL4VisibilityOptions bar_vis(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_VIS"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_VIS=0：回放编码器开头屏障不带缓存可见性\n"); } return v ? MTL4VisibilityOptionDevice : MTL4VisibilityOptionNone; }
 static MTL4VisibilityOptions blit_vis(void) { return bar_vis() | (g_blit_alias ? MTL4VisibilityOptionResourceAlias : 0); }
+/* Work encoded on g_cb by other code with an encoder of its own (edge smoothing, MetalFX): Ocarina's skipped start barrier
+   (bar_start_mode) stands on the end barrier of the game pass before, which does not cover it. Without this the compose
+   draw could read the smoothed picture while it was still being written: vertical bands of an older frame. */
+static inline void oot_bar_foreign(void) { atomic_store_explicit(&g_oot_bar_last, 0, memory_order_relaxed); }
 static inline void m4_end(id e) {
     atomic_store_explicit(&g_oot_bar_last, 0, memory_order_relaxed);
     if (e == g_blit && g_blit_alias) {
@@ -8115,7 +8119,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
         for (int i = 0; i < R.rt.n && i < 8; i++) nc += pd.colorAttachments[i].texture != nil;
         if (c0 && dt && nc >= 3) { size_t k = strlen(g_fl_passes); if (k < sizeof g_fl_passes - 24) snprintf(g_fl_passes + k, sizeof g_fl_passes - k, " %d:%lux%lu/%d", g_fl_npass, (unsigned long)c0.width, (unsigned long)c0.height, nc); g_fl_npass++; }
     }
-#ifdef GAME_SPLR
+#if defined(GAME_SPLR) || defined(GAME_OOT)
     if (taa_pass(pd) == 2) {
         g_mfx.want_cam = 1;
         g_mfx_depth_candidate = pd.depthAttachment.texture; g_mfx_depth_pass = g_stat_pass + 1;
@@ -18873,6 +18877,7 @@ static void mfx_take_camera(void) {
                 cam[72], cam[73], (unsigned long)dt.width, (unsigned long)dt.height, (unsigned long long)atomic_load(&g_cur_frame)); }
             continue;
         }
+        if (taa_active()) taa_note_camera(cam, 84);
         if (mfx_enabled()) { mfx_note_depth(dt); mfx_note_camera(cam, 84); g_mfx.depth_done = 1; }
         if (vr_wants_camera()) {   // zeldaVR: which head pose this frame was rendered with (the hook's ring, oot_vr.h)
             vr_note_camera(cam); g_vr_cam_taken = 1; g_fl_cam_fov = cam[70] * 180 / (float)M_PI;
@@ -20263,6 +20268,7 @@ static int mfxup_dock(__unsafe_unretained NvShader *fs) {
     if (!mfxup_prepare(MFXUP_DOCKED, src, dst, dst.width, dst.height, color_mode)) { g_mfxup_dock_no[0]++; return 0; }   // scaler still being built (background): the game's own upscale this frame
     rp_end(); blit_close(); rs_sync();   // MetalFX encodes on the command buffer itself: the encode thread must be idle first
     pt_mark(g_cb, 'X', nil);   // TOTK_PASS_GPU: the MetalFX upscale as its own entry
+    oot_bar_foreign();
     if (!mfxup_encode_ex(MFXUP_DOCKED, g_cb, src, cw, ch, dst, dst.width, dst.height, color_mode)) { g_mfxup_dock_no[0]++; return 0; }
     mfxup_queue_residency();
     R.clear_c[0] = 0;   // MetalFX wrote every pixel of the canvas: a clear still pending for it would wipe the picture when the UI opens the pass
@@ -20305,6 +20311,7 @@ static int tup_dock(__unsafe_unretained NvShader *fs) {
              (unsigned long)dst.pixelFormat, (unsigned long)dst.usage); } }
     if (!tup_ready(color, cw, ch, dst)) { g_tup_no[0]++; return 0; }
     rp_end(); blit_close(); rs_sync();   // the scaler encodes on the command buffer itself: the encode thread must be idle first
+    oot_bar_foreign();
     if (!tup_encode(g_cb, color, cw, ch, dst, ^(char k) { pt_mark(g_cb, k, nil); })) { g_tup_no[6]++; return 0; }   // TOTK_PASS_GPU: T motion, X scaler, Y copy
     taa_queue_residency();
     R.clear_c[0] = 0;   // the canvas is written in full: a clear still pending for it would wipe the picture when the UI opens the pass
@@ -20350,7 +20357,7 @@ static float g_mfx_hdr_white[3] = {1, 1, 1}, g_mfx_hdr_peak[3] = {1, 1, 1};   //
 /* The compose draws whose smaller scene MetalFX upscales in mfxup_draw. Breath of the Wild on the Mac keeps what it had
    (none: its compose writes the scene's own size there, and this path was Tears of the Kingdom's alone before
    2026-11-17); on iOS its handheld compose is the upscale (1ae9bba7). */
-#if (defined(GAME_BOTW) && !TARGET_OS_IPHONE) || defined(GAME_SPLR)
+#if (defined(GAME_BOTW) && !TARGET_OS_IPHONE) || defined(GAME_SPLR) || defined(GAME_OOT)   /* Ocarina of Time upscales later (oot_net_bypass.inc) */
 #define MFXUP_COMPOSE(fs) 0
 #else
 #define MFXUP_COMPOSE(fs) TAA_COMPOSE(fs)
@@ -20375,7 +20382,7 @@ static int mfxup_draw(NvProg *pr) {
         id<MTLTexture> src = tid > 0 ? (__bridge id<MTLTexture>)tex_fast_lk(tid) : nil;
         if (src) {
             rp_end(); blit_close(); rs_sync();
-            taa_out = taa_encode(g_cb, src);
+            taa_out = taa_encode(g_cb, src); oot_bar_foreign();
             if (taa_out) {
                 taa_queue_residency();
                 if (totk_sr_on()) atomic_store(&g_taa_last, atomic_load(&g_cur_frame));
@@ -20425,7 +20432,7 @@ static int mfxup_draw(NvProg *pr) {
     if (!src || !dst || src.width >= dst.width || src.height >= dst.height) return 0;
     rp_end(); blit_close(); rs_sync();
     pt_mark(g_cb, 'X', nil);   // TOTK_PASS_GPU: the MetalFX upscale as its own entry
-    id<MTLTexture> out = mfxup_encode(g_cb, taa_out ? taa_out : src, dst.width, dst.height);
+    id<MTLTexture> out = mfxup_encode(g_cb, taa_out ? taa_out : src, dst.width, dst.height); oot_bar_foreign();
     if (!out) return 0;   // the anti-aliased scene, if any, stays bound (g_mfxup_out)
     mfxup_queue_residency();
     g_mfxup_src = src; g_mfxup_out = out; g_mfxup_sh = fs; atomic_store(&g_mfxup_last, atomic_load(&g_cur_frame));
@@ -21505,12 +21512,22 @@ frz_plain:;
        on, 98.9 % of a run's), and the upscale had no sub-pixel detail to gather; a depth-only draw still moves with the colour draws tested
        against it. Key 5 keeps the wider exclusion until its own A/B (the egg-lamp check) is repeated with this one. */
     double jx = 0, jy = 0; unsigned nv = di ? di->count : dw ? dw->count : 0;
-#ifdef GAME_SPLR
+#if defined(GAME_SPLR) || defined(GAME_OOT)
     int narrow_proxy = 1;   // counting stays enabled for the following depth/color geometry too
     int vis_proxy = narrow_proxy ? g_vis_counting && !(S.chmask.mask & (uint32_t)((1ull << (4 * (R.rt.n < 8 ? R.rt.n : 8))) - 1)) && !(S.ds.dt && S.ds.dw)
                                  : g_vis_counting;
+    /* Ocarina of Time: geometry that reads the scene's depth or colour at its own pixel is tested against the jittered depth
+   like the rest, so it moves with it */
+#ifdef GAME_OOT
+#define TAA_ATT_OK 1
+#else
+#define TAA_ATT_OK (!fb_fn && !att_n && !(!att_store_on() && draw_att_reads(pr, att_rs)))
+#endif
     int scene_geometry = nv > 6 || (di && di->ind) || (dw && dw->ind);
-    if (taa_jittered() && scene_geometry && vo == 0 && vs == 1 && ux == 1 && uy == 1 && !vis_proxy && !fb_fn && !att_n && !(!att_store_on() && draw_att_reads(pr, att_rs)))
+#ifdef GAME_OOT   /* its grass and rocks also come as instanced quads: with the depth test on they are scene geometry; full-screen quads draw without it */
+    if (S.ds.dt) scene_geometry = 1;
+#endif
+    if (taa_jittered() && scene_geometry && vo == 0 && vs == 1 && ux == 1 && uy == 1 && !vis_proxy && TAA_ATT_OK)
 #else
     int vis_proxy = tup_active() ? g_vis_counting && !(S.chmask.mask & (uint32_t)((1ull << (4 * (R.rt.n < 8 ? R.rt.n : 8))) - 1)) && !(S.ds.dt && S.ds.dw)
                                  : g_vis_counting;
