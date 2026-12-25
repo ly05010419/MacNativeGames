@@ -203,6 +203,7 @@ int runtime_amiibo_count(void);              /* runtime/amiibo_reader.h (RUNTIME
 const char *runtime_amiibo_name(int index);
 int runtime_amiibo_current(void);            /* the figure on the reader or waiting for the next scan, -1 none */
 void runtime_amiibo_place(int index);        /* main thread: put a figure on the reader for one scan, -1 lifts it */
+void runtime_front_amiibo_key(int code);     /* runtime/amiibo_picker.h: a test's key press in the open picker; any thread */
 void runtime_front_amiibo_picker(int show);  /* runtime/amiibo_picker.h (RUNTIME_AMIIBO): the picker follows the game's scan; any thread */
 void *runtime_input_override(const char *name);
 typedef struct { uint64_t buttons; int32_t lx,ly,rx,ry; int connected; } RuntimeGamepadState;

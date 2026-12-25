@@ -110,8 +110,9 @@ enum { AMIIBO_COLUMNS = 4 };
   else f=f+C<n?f+C:n;}
  self.focus=f;[self highlight];
 }
--(void)keyDown:(NSEvent *)e{
- switch(e.keyCode){case 123:[self move:1];return;case 124:[self move:2];return;case 126:[self move:3];return;case 125:[self move:4];return;
+-(void)keyDown:(NSEvent *)e{[self press:e.keyCode];}
+-(void)press:(int)code{   /* also a test's "flag amiibo_key <code>" */
+ switch(code){case 123:[self move:1];return;case 124:[self move:2];return;case 126:[self move:3];return;case 125:[self move:4];return;
   case 36:case 76:case 49:[self activate];return;case 53:[self finish:-1];return;}
 }
 -(void)tick{
@@ -164,6 +165,9 @@ static void amiibo_picker_sync(void){   /* main thread: the picker follows amiib
  runtime_gamepad_text_capture(1);[p startController];
  textEntryOpen=1;front_mouse_update();   /* the pointer is the player's while choosing */
  fprintf(stderr,"[amiibo] picker shown\n");
+}
+void runtime_front_amiibo_key(int code){
+ dispatch_async(dispatch_get_main_queue(),^{TOTKAmiiboPicker *p=openPicker;if(p)[p press:code];else fprintf(stderr,"[amiibo] key %d: no picker open\n",code);});
 }
 void runtime_front_amiibo_picker(int show){
  atomic_store(&amiiboPickerWanted,show?1:0);
