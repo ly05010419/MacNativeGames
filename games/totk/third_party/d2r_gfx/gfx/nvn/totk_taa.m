@@ -113,7 +113,7 @@ static struct {
     uint64_t retry_at;              // a scaler that could not be built is tried again from this frame on
     unsigned jit_i, phases; double jx, jy;   // phases: of the Halton jitter, 16 for key 5, ceil(8 x scale^2) when upscaling
     __unsafe_unretained id<MTLTexture> last_src; uint64_t frame, encoded_frame;
-    uint64_t done, resets, missing;
+    uint64_t done, resets, missing, second;   // second: further scenes of a frame, left as they are
     /* The fast resolve (see the header): its pipeline and argument tables, its two outputs (each frame reads the other as
        its history), the size they have, and the output of the frame encoded last (the compose shader may come twice). */
 #ifdef GAME_SPLR
@@ -518,7 +518,11 @@ id<MTLTexture> taa_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src) {
     /* One scene a frame, the one the G-buffer depth belongs to. A second compose draw in the frame reads a picture the first
        one made (for some frames after a video, and when a menu opens; with HDR on it has another format, and the scaler was built
        again twice a frame): it is anti-aliased already. The temporal upscale has the same rule. */
-    if (g.encoded_frame == g.frame + 1) return nil;
+    if (g.encoded_frame == g.frame + 1) {
+        if (!g.second++) TLOG("frame %llu: a second scene %lux%lu (format %lu): left as it is", (unsigned long long)g.frame + 1,
+                              (unsigned long)src.width, (unsigned long)src.height, (unsigned long)src.pixelFormat);
+        return nil;
+    }
     id<MTLTexture> depth = g.depth;
     if (!depth || !g.cam_ok || depth.width != src.width || depth.height != src.height) { g.missing++; g.prev_ok = 0; return nil; }
     int fast = g.fast && !g.fast_failed;
@@ -1089,9 +1093,9 @@ void taa_frame_end(void) {
     if (g.frame % 1800 == 0 && (taa_enabled() || g.up)) { char b[300]; if (g.up) tup_stats(b, sizeof b); else taa_stats(b, sizeof b); TLOG("%s", b); }
 }
 void taa_stats(char *out, size_t n) {
-    snprintf(out, n, "frame %llu: anti-aliased %llu (fast resolve %llu, now %s), history resets %llu, without depth or camera %llu, transparents masked %llu",
+    snprintf(out, n, "frame %llu: anti-aliased %llu (fast resolve %llu, now %s), history resets %llu, without depth or camera %llu, transparents masked %llu, second scenes %llu",
              (unsigned long long)g.frame, (unsigned long long)g.done, (unsigned long long)g.fast_done, g.fast && !g.fast_failed ? "fast" : "MetalFX",
-             (unsigned long long)g.resets, (unsigned long long)g.missing, (unsigned long long)g.layer_done);
+             (unsigned long long)g.resets, (unsigned long long)g.missing, (unsigned long long)g.layer_done, (unsigned long long)g.second);
 }
 /* TOTK_TAA_DUMP (see the header), to look at what edge smoothing is given where moving things lag. Waits for the GPU:
    diagnostic runs only. */
