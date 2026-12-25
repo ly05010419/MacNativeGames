@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 from tools.game_test_startup import StartupWatch, launch, preflight, startup_state
 
-CHAIN = 'oot-native-v28-mesh-primitive-blocks'
+CHAIN = 'oot-native-v30-voteu-uniform-predicate'
 
 
 class GameTestStartup(unittest.TestCase):

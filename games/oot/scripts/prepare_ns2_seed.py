@@ -30,6 +30,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prepare_shader_seed import CHAIN, shader_key_scope, record_verified   # noqa: E402
 from ns2_shader_corpus import CORPUS_MAGIC, shader_key
+from translation_carry import carry_unchanged   # noqa: E402
 
 VARIANTS = re.compile(r'^[0-9a-f]{64}\.variants$')
 VARIANT = re.compile(r'^[0-9a-f]{64}-[0-9a-f]{12}$')
@@ -89,7 +90,12 @@ def translation_context(translator, depth_mode):
     The shader/bind-state key alone does not describe device depth mode. The old unversioned seed cache kept vertex
     shaders made with near=0 after the runtime was corrected to NVN's near=-w default.
     """
-    inputs = dict(schema=4, chain=CHAIN, depth_mode=depth_mode, translator_code_sha256=code_sha256(translator))
+    return context_of(CHAIN, code_sha256(translator), depth_mode)
+
+
+def context_of(chain, code, depth_mode):
+    """The folder name of a chain, a translator's code (code_sha256) and a depth mode."""
+    inputs = dict(schema=4, chain=chain, depth_mode=depth_mode, translator_code_sha256=code)
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
@@ -371,6 +377,10 @@ def main():
     if adopted:
         print(f'translation cache {adopted.name[:12]} taken over as {context[:12]}: the same translator code (another '
               f'signature, or the cache was named by the whole file before 2026-11-18); nothing is translated again', flush=True)
+    carried = carry_unchanged(cache, context_of, CHAIN, code_sha256(prebuilt), a.depth_mode)
+    if carried:
+        print(f'translations: {carried[0]} of the last translator taken over (translation_carry.py: the new one gives the same), '
+              f'{carried[1]} left to translate', flush=True)
     cache = cache / context
     cache.mkdir(parents=True, exist_ok=True)
     # A concurrent App package may replace the shared build/shader-service binary.

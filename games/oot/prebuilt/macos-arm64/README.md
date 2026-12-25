@@ -39,6 +39,12 @@ comparisons and returned 144 byte-identical replies on matching inputs. `tests/t
 both depth exports against independent block contents for 128/64, 32/32, 128/64 without primitive outputs, and 64/128.
 These are translator checks; they do not replace a Forest Temple gameplay check.
 
+Chain `oot-native-v30-voteu-uniform-predicate` (patch `0034`, PR #2640): VOTEU writes its result to a uniform predicate, not
+to the ordinary predicate of the same number; the white of an eye was teal, green or purple. (v29 was withdrawn; its name is
+not used again.) `games/oot/tests/ampere_voteu_uniform_predicate.py` checks it. Both translators answered all 42,959 requests
+of the game: 393 results differ, each of a shader with the instruction, so an update takes the other translations over and
+makes only 758 again (`games/oot/scripts/translation_carry.py`).
+
 ## Licences of what is compiled in
 
 `totk_xlate` contains, besides this repository's own MIT code and Ryujinx's shader recompiler (MIT; see `THIRD_PARTY_NOTICES.md` at the repository root):
