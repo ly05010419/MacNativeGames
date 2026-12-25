@@ -3589,6 +3589,7 @@
     "third_party/COPIES.md",
     "third_party/d2r/tmnt_graphics_rules.py",
     "third_party/d2r_gfx/gfx/nvn/compute_shared.h",
+    "third_party/d2r_gfx/gfx/nvn/gfx_retired.h",
     "third_party/d2r_gfx/gfx/nvn/nvn_async_skip_policy.h",
     "third_party/d2r_gfx/gfx/nvn/nvn_dirty_reg.inc",
     "third_party/d2r_gfx/gfx/nvn/nvn_gpu_stop.h",
