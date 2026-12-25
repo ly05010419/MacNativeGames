@@ -12,6 +12,12 @@ from rewrite_modules import GAME
 from build_app import run_outside_bundle
 
 
+class ArchiveToolFailed(ValueError):
+    """The tool did not make this Mac's archive. The app is packaged without it and the game makes its pipelines at its
+    first start, as every other port's (tools/port_app/pipelines.py mac_archive); it used to end the packaging (the site's
+    reports 1181, 1496-1498 and 1532)."""
+
+
 def list_digest(build):
     return hashlib.sha256((build / 'pso_manifest.tsv').read_bytes()).hexdigest()
 
@@ -33,6 +39,7 @@ def check_archive_lists(archive, build):
 
 
 def mac_pipelines(native, rewritten, build):
+    """build/pipeline-archive for the lists written beside it, or None (and no such folder) when the tool failed."""
     # build/pso_manifest.tsv is the sole pipeline-list source for both packaging and startup.
     # Resolve collected bind states to variants this seed actually serves.
     subprocess.run([sys.executable, str(GAME.parents[1] / 'games/totk/scripts/shader_list.py'), 'resolve',
@@ -60,23 +67,30 @@ def mac_pipelines(native, rewritten, build):
         observed = 0
         for check in range(2):
             with run_outside_bundle(native, folder / 'archive-tool', folder / 'outside') as program:
-                result = subprocess.run([str(program),str(rewritten),'pipeline-archive'], env=env, cwd=build,
-                                        capture_output=True,text=True,timeout=180)
+                try:
+                    result = subprocess.run([str(program),str(rewritten),'pipeline-archive'], env=env, cwd=build,
+                                            capture_output=True,text=True,timeout=180)
+                except subprocess.TimeoutExpired:
+                    raise ArchiveToolFailed('the pipeline archive tool did not finish in 180 s') from None
             log = folder/f'run-{check}.log'
             log.write_text(result.stdout+result.stderr)
             if result.returncode:   # the log named so goes with the player's error report (tools/builder_jobs/build_job.py)
                 tail = '\n'.join(log.read_text(errors='replace').strip().splitlines()[-12:])
-                raise ValueError(f'the pipeline archive tool failed (exit {result.returncode}); full output: {log}\n{tail}')
+                raise ArchiveToolFailed(f'the pipeline archive tool failed (exit {result.returncode}); full output: {log}\n{tail}')
             reports=[json.loads(l) for l in result.stdout.splitlines() if l.startswith('{"render":')]
             if not reports or reports[-1]['render']+reports[-1]['compute'] != len(selected) or reports[-1]['write_failed']:
                 raise ValueError(f'pipeline partition incomplete; see {folder}')
             observed = reports[-1]['render'] + reports[-1]['compute']
         return cache/'pipelines', observed
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        partitions=list(pool.map(run_partition,range(min(4,len(rows)))))
     archive = build / 'pipeline-archive'
     if archive.exists():
         shutil.rmtree(archive)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            partitions=list(pool.map(run_partition,range(min(4,len(rows)))))
+    except ArchiveToolFailed as error:
+        print(f'   pipeline archive: not made, the first start fills it instead: {error}',flush=True)
+        return None
     archive.mkdir()
     files={}
     built = 0

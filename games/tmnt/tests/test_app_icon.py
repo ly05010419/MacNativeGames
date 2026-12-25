@@ -325,7 +325,7 @@ class AppIconInTheApp(unittest.TestCase):
                                         info.get('MNGSourceCommit')))
                 return subprocess.CompletedProcess(argv, 0)
             patches = game_checks() + [
-                mock.patch('tmnt_shaders.prepare'), mock.patch('tmnt_pipelines.mac_pipelines'),
+                mock.patch('tmnt_shaders.prepare'), mock.patch('tmnt_pipelines.mac_pipelines', return_value=generated / 'pipeline-archive'),
                 mock.patch('tmnt_pipelines.check_archive_lists'),
                 mock.patch.object(package_private, 'signed_bundle', return_value=root / 'ShaderData.bundle'),
                 mock.patch.object(package_private, 'link_data'),

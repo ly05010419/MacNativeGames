@@ -199,7 +199,7 @@ def pack(args):
     from tmnt_pipelines import mac_pipelines, check_archive_lists
     generated = args.native.parent
     prepare(args.romfs, args.rewritten, generated / 'shader-seed', args.shader_service, args.spirv_cross)
-    mac_pipelines(args.native, args.rewritten, generated)
+    archive = mac_pipelines(args.native, args.rewritten, generated)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.tmnt-package-', dir=output.parent) as temporary:
         from argparse import Namespace
@@ -210,10 +210,12 @@ def pack(args):
         digests = Digests(work / 'package-digests.json')
         shader_bundle = signed_bundle(partial, output, 'ShaderData', {'shader-seed': generated / 'shader-seed'}, digests, os.environ)
         link_data(resources / 'build', 'shader-seed', shader_bundle)
-        shutil.copytree(generated / 'pipeline-archive', resources / 'build/pipeline-archive')
+        if archive:
+            shutil.copytree(archive, resources / 'build/pipeline-archive')
         shutil.copy2(generated / 'pso_manifest.tsv', resources / 'build/pso_manifest.tsv')
         shutil.copy2(generated / 'shader-map.tsv', resources / 'build/shader-map.tsv')
-        check_archive_lists(resources / 'build/pipeline-archive', resources / 'build')
+        if archive:
+            check_archive_lists(resources / 'build/pipeline-archive', resources / 'build')
         digests.save()
         # Keep the generated headers and rewrite reports needed to rebuild only the host.
         update = resources / 'runtime-update'
