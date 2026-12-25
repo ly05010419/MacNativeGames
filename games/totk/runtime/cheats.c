@@ -173,6 +173,20 @@ static int guest_read(void *ctx, uint64_t a, void *out, unsigned n) {
     return n <= 8 && region_ok(a, n) &&
            vm_read_overwrite(mach_task_self(), (vm_address_t)a, n, (vm_address_t)(uintptr_t)out, &got) == KERN_SUCCESS && got == n;
 }
+/* Before the game has made its objects, a cheat's pointer chain runs through memory other things still use, and where it
+   ends can be writable: with "999999 Rupee" on, Breath of the Wild ended 0.7-1.0 s after the start, following the number
+   999999 as a pointer (fault 0x1000f424f; crashes 1584-1593, 2026-12-24). So nothing is written outside main's image
+   until the world is entered; a place that draws too little to be recognized as the world (a small interior) has it
+   after HEAP_FRAMES presented frames, long after the title's objects are made. */
+enum { HEAP_FRAMES = 1800 };
+uint64_t mtl_world_frame(void);      /* nvn_mtl.m: the frame the world was entered on, 0 before */
+uint64_t dm_nvn_frame_count(void);   /* hle_nvn.c: frames presented */
+static int early_now;   /* the running cheat's write outside main came before that: silent, tried again next tick */
+static int game_ready(void) {
+    static int ready;
+    if (!ready) ready = mtl_world_frame() || dm_nvn_frame_count() >= HEAP_FRAMES;
+    return ready;
+}
 static int refused_now;   /* the running cheat's write into main was refused (ro_write): it is switched off */
 __attribute__((format(printf, 1, 2))) static void say_problem(const char *fmt, ...) {
     if (current < 0) return;
@@ -223,6 +237,7 @@ static int guest_write(void *ctx, uint64_t a, const void *in, unsigned n) {
     uint64_t lo = (uintptr_t)main_base;
     if (inside(a, n, lo, ro_size)) return ro_write(a - lo, in, n);
     if (a < lo + ro_size && a + n > lo + ro_size) return 0;   /* across the end of the read-only part */
+    if (!inside(a, n, lo, main_size) && !game_ready()) { early_now = 1; return 0; }
     if (vm_write(mach_task_self(), (vm_address_t)a, (vm_offset_t)(uintptr_t)in, n) != KERN_SUCCESS) return 0;
     if (current >= 0) writes[current]++;
     return 1;
@@ -440,11 +455,11 @@ static void run_all(void) {
         int st = atomic_load(&state[k]);
         if ((st & CHEAT_TITLE) || (!(st & CHEAT_ON) && !cheats[k].master)) continue;
         char err[PROBLEM] = "";
-        current = k; refused_now = 0; env.saved = saved[k];
+        current = k; refused_now = early_now = 0; env.saved = saved[k];
         int ok = cheat_run(&cheats[k], &env, err, sizeof err);
         current = -1;
         if (ok) { problem[k][0] = 0; continue; }   /* a reason from an earlier tick no longer holds */
-        if (!err[0]) continue;   /* a pointer not set up yet: silent, tried again next tick */
+        if (!err[0] || early_now) continue;   /* a pointer not set up yet: silent, tried again next tick */
         if (!refused_now) {   /* a write outside the game's memory (a pointer the game has not set yet): said once, tried again */
             if (strcmp(problem[k], err)) { snprintf(problem[k], PROBLEM, "%s", err); fprintf(stderr, "[cheats] \"%s\": %s (tried again)\n", cheats[k].name, err); }
             continue;

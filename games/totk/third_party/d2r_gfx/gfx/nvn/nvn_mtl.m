@@ -11029,6 +11029,11 @@ static int unwritten_varying_w_one(void) {
 static NSDictionary<NSNumber *, NSString *> *msl_varyings(NvShader *sh) {
     if (sh->io || !sh_has_src(sh)) return sh->io;
     NSString *src0 = sh_src(sh);
+    if (!src0) {   // named, not an NSException without a cause: a player's packaging ended there (report 1684, 2026-12-24)
+        NSError *why = nil; NSData *again = sh->src_path ? [NSData dataWithContentsOfFile:sh->src_path options:0 error:&why] : nil;
+        MDIE("shader %s: its text could not be read (%s; read again: %lu bytes, %s)", sh->key, sh->src_path.UTF8String ?: "no file",
+             (unsigned long)again.length, why ? why.localizedDescription.UTF8String : "no error");
+    }
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
     // Mesh outputs belong to their vertex/primitive structs, not main0_in.
     NSArray *structs = sh->mesh_kind == 2 ? @[@"dm_vertex_t", @"dm_prim_t"] : @[sh->stage == 0 ? @"main0_out" : @"main0_in"];

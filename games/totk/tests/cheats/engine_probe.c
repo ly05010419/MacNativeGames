@@ -12,7 +12,12 @@
 #include "../../runtime/cheats.c"   /* its static state and functions */
 #include <sys/mman.h>
 
-void runtime_guest_regions(uint64_t base[3], uint64_t size[3]) { for (int i = 0; i < 3; i++) base[i] = size[i] = 0; }
+static uint32_t heap[64];   /* the game's heap: a cheat's pointer chain ends at heap[4] */
+static uint64_t world_frame, frames;
+void runtime_guest_regions(uint64_t base[3], uint64_t size[3]) { for (int i = 0; i < 3; i++) base[i] = size[i] = 0; base[0] = (uintptr_t)heap; size[0] = sizeof heap; }
+uint64_t mtl_world_frame(void) { return world_frame; }
+uint64_t dm_nvn_frame_count(void) { return frames; }
+static void tick(void) { pthread_mutex_lock(&mu); run_all(); pthread_mutex_unlock(&mu); }
 uint64_t runtime_input_buttons(void) { return 0; }
 int runtime_fs_save_busy(void) { return 0; }
 
@@ -40,6 +45,7 @@ static const struct { const char *name, *body, *refused; } want[] = {
     {"a plain word into the code", "04000000 00000400 52800020\n", ""},
     {"a store into the data", "04000000 00004000 00000001\n", ""},
     {"a store into the bss's last word", "04000000 00004FFC 00000002\n", ""},
+    {"999999 through a pointer", "58000000 00004800\n64000000 00000000 000F423F\n", ""},
 };
 /* What the memory holds after the run: nops in the code, zeros elsewhere, and these words of the cheats that ran */
 static const struct { unsigned off; uint32_t word; } written[] = {
@@ -73,6 +79,7 @@ int main(void) {
     uint8_t *mem = mmap(NULL, SIZE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0), expect[SIZE];
     if (mem == MAP_FAILED) { perror("mmap"); return 2; }
     memset(expect, 0, sizeof expect);
+    uint64_t chain = (uintptr_t)&heap[4]; memcpy(mem + 0x4800, &chain, 8); memcpy(expect + 0x4800, &chain, 8);
     for (unsigned off = 0; off < TEXT_END; off += 4) { uint32_t nop = NOP; memcpy(mem + off, &nop, 4); memcpy(expect + off, &nop, 4); }
     for (size_t i = 0; i < sizeof written / sizeof *written; i++) memcpy(expect + written[i].off, &written[i].word, 4);
     Module m = {.name = "main", .digest = DIGEST, .file_size = SIZE, .size = SIZE, .text_end = TEXT_END, .ro_off = RO,
@@ -107,6 +114,11 @@ int main(void) {
         memcpy(&got, mem + off, 4); memcpy(&wanted, expect + off, 4);
         CHECK(got == wanted, "main+%#x holds %#x after the run, not %#x", off, got, wanted);
     }
+    /* The heap is written once the world is entered, or after HEAP_FRAMES frames; never while the game starts. */
+    CHECK(heap[4] == 0, "the heap was written while the game was starting (%u)", heap[4]);
+    frames = HEAP_FRAMES - 1; tick(); CHECK(heap[4] == 0, "the heap was written at frame %d", HEAP_FRAMES - 1);
+    frames = 700; world_frame = 700; tick(); CHECK(heap[4] == 999999, "the heap was not written in the world (%u)", heap[4]);
+    for (int i = 0; i < 64; i++) CHECK(i == 4 || !heap[i], "heap[%d] was written", i);
     printf("{\"probe\":\"cheat-engine\",\"status\":\"%s\",\"checks\":%d,\"failures\":%d}\n", failures ? "fail" : "pass", checks, failures);
     return failures ? 1 : 0;
 }
