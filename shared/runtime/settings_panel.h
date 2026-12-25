@@ -168,6 +168,20 @@ static TOTKSettingRow *settings_fixed(NSString *title, NSString *value) {
  return settings_row(title,@[value],@[@0],^int{return 0;},nil);
 }
 static NSString *settings_on_off(int on) { return on?settings_text("开","On"):settings_text("关","Off"); }
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#include "switch2_pro.h"
+/* The Switch 2 Pro Controller over Bluetooth: its switch and, while one is connected, how often it reports. */
+static void settings_switch2_pro_rows(NSMutableArray<TOTKSettingRow *> *rows) {
+ NSString *title=settings_text("Switch 2 Pro 手柄（重启生效）","Switch 2 Pro Controller (next launch)");
+ if(getenv("DM_SW2"))[rows addObject:settings_fixed(title,settings_on_off(switch2_pro_enabled()))];
+ else [rows addObject:settings_row(title,nil,nil,^int{return switch2_pro_enabled();},
+    ^(int v){settings_save_int("switch2-pro.txt",!!v,"Switch 2 Pro Controller");})];
+ if(switch2_pro_connected()){
+  unsigned iv=switch2_pro_interval_ms();
+  [rows addObject:settings_fixed(@"Switch 2 Pro",iv?[NSString stringWithFormat:@"%u ms / %.1f Hz",iv,1000.0/iv]:settings_text("已连接","Connected"))];
+ }
+}
+#endif
 
 /* Helpers a game may leave unused (unused: no warning for a game without such a row, Animal Crossing). */
 __attribute__((unused)) static NSString *settings_ratio_text(float r) {

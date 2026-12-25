@@ -695,8 +695,7 @@ def record_commit(tmp, work, *, native_5k=None, game=None):
         info.pop('MNGNative5K', None)
     else:
         info['MNGNative5K'] = native_5k
-    if game == 'botw':   # Switch 2 Pro Controller over CoreBluetooth (shared/runtime/switch2_pro.m, MNG_SWITCH2_PRO)
-        info['NSBluetoothAlwaysUsageDescription'] = 'Connect a Switch 2 Pro Controller over Bluetooth for buttons, sticks, motion and rumble.'
+    build_app.record_controller_access(info, game)
     path.write_bytes(plistlib.dumps(info))
 
 

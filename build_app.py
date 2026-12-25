@@ -2954,6 +2954,13 @@ def app_modules(version):
         [f'rewritten/{version}/nro/{digest}.{suffix}' for digest in sorted(nro) for suffix in sorted(nro[digest]['rewritten_sha256'])]
 
 
+def record_controller_access(info, game):
+    """Why the app asks for Bluetooth: the Switch 2 Pro Controller of the Zelda games (games/totk/Makefile SWITCH2_PRO,
+    shared/runtime/switch2_pro.m), which stays off in an app that does not say it. Packages and runtime updates both write it."""
+    if game in ('totk', 'botw', 'tk2', 'bw2', 'oot'):
+        info['NSBluetoothAlwaysUsageDescription'] = 'Connect a Switch 2 Pro Controller over Bluetooth for buttons, sticks, motion and rumble.'
+
+
 def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', game_data_folder=None, native_4k=False, native_5k=None):
     expected = VERSIONS[version]
     app_name, bundle_id, executable = APPS[game]
@@ -3000,8 +3007,7 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
                 LSApplicationCategoryType='public.app-category.action-games', LSSupportsGameMode=True,
                 GCSupportsControllerUserInteraction=True,
                 CFBundleLocalizations=list(GAME_LANGUAGES) + (['pt-BR'] if version in ('v143', 'botw190') else []))
-    if game == 'botw':   # Switch 2 Pro Controller over CoreBluetooth (shared/runtime/switch2_pro.m, MNG_SWITCH2_PRO)
-        info['NSBluetoothAlwaysUsageDescription'] = 'Connect a Switch 2 Pro Controller over Bluetooth for buttons, sticks, motion and rumble.'
+    record_controller_access(info, game)
     icon = tree / 'build/AppIcon.icns'
     if icon.exists():
         clone(icon, tmp / 'Contents/Resources/AppIcon.icns')

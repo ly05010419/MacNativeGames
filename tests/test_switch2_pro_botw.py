@@ -1,8 +1,9 @@
-"""Switch 2 Pro Controller in the Breath of the Wild Mac build: the shared driver, and the BOTW targets' wiring.
+"""Switch 2 Pro Controller in the Mac builds of games/totk: the shared driver, and the Zelda targets' wiring.
 
 The offline transport probe is Ocarina of Time's (games/oot/tests/test_switch2_pro.m) compiled the way a BOTW build compiles
 runtime files: GAME_TOTK_RT, GAME_BOTW and GAME_BOTW190 with MNG_SWITCH2_PRO, against the files linked into
-games/totk/runtime. The make checks see that only the BOTW targets carry the driver and the Bluetooth frameworks."""
+games/totk/runtime. The make checks see that every Zelda target carries the driver and the Bluetooth frameworks and
+no other game does; a player who never turns it on is never asked for Bluetooth."""
 import plistlib
 import shutil
 import subprocess
@@ -29,9 +30,13 @@ class Switch2ProBotw(unittest.TestCase):
             text = (ROOT / rel).read_text()
             gated = '\n'.join(line for line in text.splitlines() if 'MNG_SWITCH2_PRO' in line)
             self.assertNotIn('GAME_OOT', gated, rel)
-        settings = (TOTK / 'runtime/settings_game.h').read_text()
-        self.assertIn('switch2_pro_enabled()', settings)
-        self.assertIn('switch2-pro.txt', settings)
+        panel = (ROOT / 'shared/runtime/settings_panel.h').read_text()
+        self.assertIn('switch2_pro_enabled()', panel)
+        self.assertIn('switch2-pro.txt', panel)
+        for game in ('totk', 'oot'):   # the rows are written once, in the shared panel
+            settings = (ROOT / f'games/{game}/runtime/settings_game.h').read_text()
+            self.assertEqual(settings.count('settings_switch2_pro_rows(rows);'), 1, game)
+            self.assertNotIn('switch2-pro.txt', settings, game)
 
     @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun'), 'needs macOS and Xcode command line tools')
     def test_transport(self):
@@ -48,15 +53,15 @@ class Switch2ProBotw(unittest.TestCase):
             self.assertIn('16 button positions', run.stdout)
 
     @unittest.skipUnless(shutil.which('make'), 'needs make')
-    def test_only_botw_targets_link_the_driver(self):
+    def test_every_zelda_target_and_no_other_links_the_driver(self):
         if str(HERE) not in sys.path:
             sys.path.insert(0, str(HERE))
         from test_runtime_sources import commands
-        for target in ('build/totk-native-botw160', 'build/totk-native-botw190'):
+        for target in ('build/totk-native' + v for v in ('', '-v121', '-v143', '-botw160', '-botw190', '-tk2', '-bw2')):
             text = '\n'.join(commands(TOTK, target))
             for word in ('-DMNG_SWITCH2_PRO=1', 'runtime/switch2_pro.m', '-framework CoreBluetooth', '-framework IOBluetooth'):
                 self.assertIn(word, text, target)
-        for target in ('build/totk-native-v143', 'build/totk-native-tk2'):
+        for target in ('build/totk-native-dkb', 'build/totk-native-pkp'):
             text = '\n'.join(commands(TOTK, target))
             for word in ('switch2_pro', 'MNG_SWITCH2_PRO', 'CoreBluetooth', 'IOBluetooth'):
                 self.assertNotIn(word, text, target)
@@ -65,14 +70,14 @@ class Switch2ProBotw(unittest.TestCase):
         text = (TOTK / 'ios/project.yml').read_text()
         self.assertIn('- switch2_pro.m', text)
 
-    def test_update_runtime_adds_bluetooth_description_for_botw(self):
+    def test_update_runtime_says_why_bluetooth_is_asked_for(self):
         if str(ROOT) not in sys.path:
             sys.path.insert(0, str(ROOT))
         import update_runtime
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             work = root / 'work'
-            for game, expect in (('botw', True), ('totk', False)):
+            for game, expect in (('botw', True), ('totk', True), ('tk2', True), ('bw2', True), ('dkb', False)):
                 app = root / f'{game}.app'
                 (app / 'Contents').mkdir(parents=True)
                 plist = app / 'Contents/Info.plist'
