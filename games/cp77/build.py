@@ -460,9 +460,9 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
     if not reports:raise ValueError(f'pipeline archive exit {tool.returncode} without a completion report; see {log}')
     report=reports[-1]
     check_archive_libraries(report,libraries)
-    # A listed render row that cannot be built only misses the warm-up (it is built at its draw); every compute pipeline must be there (the index check below).
-    if report['write_failed'] or report['compute']+report['kept']<len(rows) or (report['failed'] and not lists):
-        raise ValueError('incomplete pipeline archive: '+str(report))
+    # Not every pipeline has to be there (games/oot/build.py compute_pipeline_archive): the game builds a missing one itself.
+    if not any(report.get(k) for k in('render','compute','mesh','kept')):raise ValueError('the pipeline archive tool made none: '+str(report))
+    if report['write_failed']:print(f"[RED] {report['write_failed']} archive files were not written, the game makes those pipelines itself; see {log}",flush=True)
     if report['failed']:print(f"[RED] {report['failed']} listed pipelines were not built; see {log}",flush=True)
     target=tree/f'build/pipelines{suffix}'
     try:   # the last record: an archive file of the same name, size and modification time keeps its digest (below)
@@ -475,7 +475,7 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
     index=target/f"pipelines-{report['arch']}.tsv"
     actual={line.split('\t')[0]for line in index.read_text().splitlines()} if index.exists() else set()
     missing=missing_compute(rows,actual)
-    if missing:raise ValueError(missing_compute_message(missing,report['arch'],log))
+    if missing:print('[RED] '+missing_compute_message(missing,report['arch'],log),flush=True)
     mesh_indexed=sum(1 for key in actual if key.startswith(MESH_KEY))
     if mesh_rows and not mesh_indexed:raise ValueError(f'the pipeline archive holds none of the {mesh_rows} listed mesh pipelines; see {log}')
     if mesh_indexed<mesh_rows:print(f'[RED] {mesh_rows-mesh_indexed} of {mesh_rows} listed mesh pipelines are not in the archive; see {log}',flush=True)
@@ -692,8 +692,8 @@ def missing_compute_message(missing,arch,log):
     """#2070: name the shaders whose compute pipelines this Mac's Metal compiler could not build, instead of a bare error."""
     return (f"{len(missing)} compute pipeline{'s' if len(missing)!=1 else ''} could not be built on this Mac ({arch}): "
             +', '.join(missing[:10])+(' …' if len(missing)>10 else '')
-            +f". The Metal compiler failed on {'them' if len(missing)!=1 else 'it'}; the reason is in {log}. "
-            'Please report the shader key and the log lines in an issue.')
+            +f"; the reason is in {log}. The game is packaged without {'them' if len(missing)!=1 else 'it'} and tries again while it plays; "
+            'what still does not build is left out of the picture.')
 
 def app_running(app):
     """The game is running from this App. The Update window runs the same executable as "--update-install <pid>" or

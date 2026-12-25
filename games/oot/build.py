@@ -14,6 +14,7 @@ import time
 GAME=Path(__file__).resolve().parent
 if str(GAME.parents[1]) not in sys.path:sys.path.append(str(GAME.parents[1]))   # the repository root, after this folder
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)   # first here (#2045)
+from tools import app_info  # noqa: E402
 from tools.port_app import adapter  # noqa: E402  a step that fails names its log (run_logged, run_to_log)
 VERSION='oot'
 TITLE='0400486024DEC000'
@@ -470,9 +471,12 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
     if not reports:raise ValueError(f'pipeline archive exit {tool.returncode} without a completion report; see {log}')
     report=reports[-1]
     check_archive_libraries(report,libraries)
-    # A listed render row that cannot be built only misses the warm-up (it is built at its draw); every compute pipeline must be there (the index check below).
-    if report['write_failed'] or report['compute']+report['kept']<len(rows) or (report['failed'] and not lists):
-        raise ValueError('incomplete pipeline archive: '+str(report))
+    # Not every pipeline has to be there (2026-12-25; as Tears of the Kingdom's archive, build_app.py mac_pipelines): the
+    # game builds a missing one when it needs it. A file Metal did not write (6 reports, M1 and M2) or a compute shader its
+    # compiler dies on (7 reports, all M5 with macOS 26; the same shaders compile with macOS 27's compiler) used to throw
+    # away an hour or more of finished pipelines and leave the player without the game.
+    if not any(report.get(k) for k in('render','compute','mesh','kept')):raise ValueError('the pipeline archive tool made none: '+str(report))
+    if report['write_failed']:print(f"[RED] {report['write_failed']} archive files were not written, the game makes those pipelines itself; see {log}",flush=True)
     if report['failed']:print(f"[RED] {report['failed']} listed pipelines were not built; see {log}",flush=True)
     target=tree/f'build/pipelines{suffix}'
     try:   # the last record: an archive file of the same name, size and modification time keeps its digest (below)
@@ -485,7 +489,7 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
     index=target/f"pipelines-{report['arch']}.tsv"
     actual={line.split('\t')[0]for line in index.read_text().splitlines()} if index.exists() else set()
     missing=missing_compute(rows,actual)
-    if missing:raise ValueError(missing_compute_message(missing,report['arch'],log))
+    if missing:print('[RED] '+missing_compute_message(missing,report['arch'],log),flush=True)
     mesh_indexed=sum(1 for key in actual if key.startswith(MESH_KEY))
     if mesh_rows and not mesh_indexed:raise ValueError(f'the pipeline archive holds none of the {mesh_rows} listed mesh pipelines; see {log}')
     if mesh_indexed<mesh_rows:print(f'[RED] {mesh_rows-mesh_indexed} of {mesh_rows} listed mesh pipelines are not in the archive; see {log}',flush=True)
@@ -688,7 +692,7 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     commit=build_app.source_commit()
     if commit:info['MNGSourceCommit']=commit   # the HUD box and the Update page name the commit the app was built from
     build_app.record_launcher_version(info)    # the HUD's build line: the Launcher that built the app, before the commit
-    (temporary/'Contents/Info.plist').write_bytes(plistlib.dumps(info));(temporary/'Contents/PkgInfo').write_bytes(b'APPL????')
+    (temporary/'Contents/Info.plist').write_bytes(app_info.dumps(info));(temporary/'Contents/PkgInfo').write_bytes(b'APPL????')
     # build_app.sign_app: the designated requirement is the bundle ID, so macOS keeps the player's "removable volume"
     # permission across updates. A plain ad-hoc signature made it this build's code hash: every update asked again, and an
     # app started with open waited in launcher.m running_game's open() until someone clicked (2026-11-15, TCC.db: oot's
@@ -723,8 +727,8 @@ def missing_compute_message(missing,arch,log):
     """#2070: name the shaders whose compute pipelines this Mac's Metal compiler could not build, instead of a bare error."""
     return (f"{len(missing)} compute pipeline{'s' if len(missing)!=1 else ''} could not be built on this Mac ({arch}): "
             +', '.join(missing[:10])+(' …' if len(missing)>10 else '')
-            +f". The Metal compiler failed on {'them' if len(missing)!=1 else 'it'}; the reason is in {log}. "
-            'Please report the shader key and the log lines in an issue.')
+            +f"; the reason is in {log}. The game is packaged without {'them' if len(missing)!=1 else 'it'} and tries again while it plays; "
+            'what still does not build is left out of the picture. On an M5 with macOS 26, macOS 27 has a newer Metal compiler.')
 
 def app_running(app):
     """The game is running from this App. The Update window runs the same executable as "--update-install <pid>" or
@@ -779,7 +783,12 @@ def update_blocker(work, mode='full', remake=False, code=False, app=None):
     work=Path(work);tree=work/'oot';seed,libraries,_=shader_dirs(tree,'title' if mode=='title' else 'full')
     manifest=seed/'seed-manifest.json'
     shaders=() if mode=='title' or remake else (manifest,libraries/'libraries-manifest.json')
-    for needed in (*shaders,tree/'extracted/oot/romfs/index.json',tree/'rewritten/oot'):
+    # what the update reads later on, one by one: a work folder that lost files (the site's reports 1503, 1529, 1639)
+    # stopped in the middle with a Python error instead of taking the full build
+    modules=json.loads((GAME/'assets/expected-v131072.json').read_text())['rewritten_sha256']
+    kept=[tree/'build/shader-map.tsv',*(tree/'extracted/oot/elf'/n.replace('.patched.bin','.elf') for n in modules),
+          *(tree/'rewritten/oot'/n for n in modules),*(tree/'rewritten/oot'/n.replace('.patched.bin','.fixups.tsv') for n in modules)]
+    for needed in (*shaders,tree/'extracted/oot/romfs/index.json',tree/'rewritten/oot',*kept):
         if not needed.exists():return f'{needed} is missing: run the full build once with this work folder'
     if app:
         why=build_helpers().image_blocker(tree,'oot',app)

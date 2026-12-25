@@ -167,7 +167,27 @@ class FastUpdateBlocker(unittest.TestCase):
         (seed / 'seed-manifest.json').write_text(json.dumps({'translation_context_sha256': context, 'nvn_depth_mode': 'minus-w'}))
         (libraries / 'libraries-manifest.json').write_text('{}')
         expected = json.loads((ROOT / 'games/oot/assets/expected-v131072.json').read_text())['rewritten_sha256']
+        for path in self.KEPT:
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_text('')
         return build, root / 'work', expected
+
+    KEPT = ('build/shader-map.tsv', *(f'extracted/oot/elf/{m}.elf' for m in ('main', 'sdk', 'subsdk0')),
+            *(f'rewritten/oot/{m}.{end}' for m in ('main', 'sdk', 'subsdk0') for end in ('patched.bin', 'fixups.tsv')))
+
+    def test_a_work_folder_that_lost_a_file_asks_for_the_full_build(self):
+        """The site's reports 1503, 1529 and 1639: the update ran for minutes and ended in a Python error."""
+        with tempfile.TemporaryDirectory() as tmp:
+            build, work, expected = self.work_folder(Path(tmp))
+            with mock.patch.object(build, 'sha', side_effect=lambda p: expected[Path(p).name]):
+                for path in self.KEPT:
+                    with self.subTest(path=path):
+                        (work / 'oot' / path).unlink()
+                        for remake in (True, False):
+                            said = build.update_blocker(work, 'full', remake=remake)
+                            self.assertIn(f'{path} is missing: run the full build', said)
+                        (work / 'oot' / path).write_text('')
+                self.assertEqual(build.update_blocker(work, 'full', remake=True), '')
 
     def test_a_changed_chain_stops_the_express_update_only(self):
         with tempfile.TemporaryDirectory() as tmp:

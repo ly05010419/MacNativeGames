@@ -8178,6 +8178,7 @@ static void pool_memo_index(NvPoolMemo *m) {   // rebuild the uhash -> way index
 }
 static uint64_t g_pmemo_hit, g_pmemo_none, g_pmemo_uread, g_pmemo_udiff, g_pmemo_wdiff, g_pmemo_whole_diff, g_pmemo_split, g_pmemo_evict, g_pmemo_fill;   // [descriptor-demand-memo]
 @interface NvShader : NSObject { @public id<MTLFunction> fn, hdr_fn, ofn;   /* ofn: a mesh shader's own object function (mesh_stage.object, MeshStage.cs ObjectEntry): its workgroups in blocks of 1024 */   /* hdr_fn (PR #1129): the HDR twin of fn, used only by HDR pipelines (PSO_HDR) */ nvn_refl rf;
+    _Atomic int cs_fails; _Atomic uint64_t cs_failed_at;   /* compute pipeline builds that failed, and when the last did (cs_new, nvn_compute_retry.h) */
     int frmw;   /* #2070: fn is the lowered build of this compute shader (nvn_float_rmw.h, frmw_use_lowered) */
     int has_bz;   /* its MSL has the blend-zero guard and reads the word at fragment buffer BLEND_ZERO_BUFFER (nvn_blend_zero.h, bz_bind) */
     uint64_t lgh_hash;   /* cached FNV-1a hash of key[0..8] for lgh_key() */
@@ -12025,7 +12026,7 @@ static int frmw_retry(NvShader *cs, NSError *e) {
     MLOG("[RED] compute shader %s: this GPU's compiler cannot build its float adds (%s); built with them lowered and remembered (#2070)", cs->key, arch.UTF8String);
     return 1;
 }
-static id<MTLComputePipelineState> cs_new(NvShader *cs, NSError **e) {
+static id<MTLComputePipelineState> cs_build(NvShader *cs, NSError **e) {
     if (!cs || !cs->fn) return nil;
     if (frmw_listed(cs)) frmw_use_lowered(cs);   // #2070: lowered on this GPU before (or OOT_FLOAT_RMW_LOWER=1)
     cs_trace_function(cs);
@@ -12041,6 +12042,19 @@ static id<MTLComputePipelineState> cs_new(NvShader *cs, NSError **e) {
          (unsigned long)had, ps ? (unsigned long)ps.maxTotalThreadsPerThreadgroup : 0ul);
     if (ps && group > ps.maxTotalThreadsPerThreadgroup) { MLOG("[RED] compute shader %s cannot run %lu threads a group (%lu): its dispatches are skipped", cs->key, (unsigned long)group, (unsigned long)ps.maxTotalThreadsPerThreadgroup); return nil; }
     return ps;
+}
+#include "nvn_compute_retry.h"
+static int cs_due(NvShader *cs) { return cs_build_due(atomic_load(&cs->cs_fails), (bp_now() - atomic_load(&cs->cs_failed_at)) / 1e9); }
+/* The shader's compute pipeline, or nil with *e. One that failed is built again only when it is due (nvn_compute_retry.h). */
+static id<MTLComputePipelineState> cs_new(NvShader *cs, NSError **e) {
+    if (!cs || !cs->fn) return nil;
+    if (!cs_due(cs)) { if (e) *e = [NSError errorWithDomain:@"nvn" code:1 userInfo:@{NSLocalizedDescriptionKey: @"it did not build before in this run"}]; return nil; }
+    id<MTLComputePipelineState> ps = cs_build(cs, e);
+    if (ps) { atomic_store(&cs->cs_fails, 0); return ps; }
+    atomic_store(&cs->cs_failed_at, bp_now());
+    if (atomic_fetch_add(&cs->cs_fails, 1) + 1 == CS_BUILD_TRIES)
+        MLOG("[RED] compute shader %s did not build %d times: not tried again in this run, its dispatches are skipped", cs->key, CS_BUILD_TRIES);
+    return nil;
 }
 static char pfmt_class(MTLPixelFormat f) {   // 'u' / 's' pure unsigned / signed integer colour format, 'f' any other, 0 none
     switch (f) {
@@ -22248,6 +22262,7 @@ static void dispatch(const p_dispatch *dp) {
     const void *k = (__bridge const void *)cs;
     id<MTLComputePipelineState> ps = hm_get_id(&g_cps, &k);
     if (!ps) {
+        if (!cs_due(cs)) return;   // it failed a moment ago, or too often: not compiled at every dispatch
         NSError *e = nil; uint64_t bt = bp_now(); ps = cs_new(cs, &e);
         g_bp_pso_n++; atomic_fetch_add_explicit(&g_bp_pso_ns, bp_now() - bt, memory_order_relaxed);
         if (!ps) { MLOG("【红】建计算管线失败：%s", e.localizedDescription.UTF8String); return; }

@@ -15,6 +15,7 @@ GAME = Path(__file__).resolve().parent
 if str(GAME.parents[1]) not in sys.path:
     sys.path.append(str(GAME.parents[1]))
 from tools.port_app.make_path import make_path  # noqa: E402
+from tools import app_info  # noqa: E402
 from tools.port_app import adapter  # noqa: E402  a step that fails names its log (run_logged, run_to_log)
 
 VERSION = 'fefw'
@@ -480,7 +481,8 @@ def render_indexed(index_ids):
 def missing_compute_message(missing, arch, log):
     return (f"{len(missing)} compute pipeline{'s' if len(missing) != 1 else ''} could not be built on this Mac ({arch}): "
             + ', '.join(missing[:10]) + (' …' if len(missing) > 10 else '')
-            + f". The Metal compiler failed on {'them' if len(missing) != 1 else 'it'}; the reason is in {log}.")
+            + f"; the reason is in {log}. The game is packaged without {'them' if len(missing) != 1 else 'it'} and tries again "
+            'while it plays; what still does not build is left out of the picture.')
 
 
 def compute_pipeline_archive(work, tree, lists, mode='full'):
@@ -517,8 +519,15 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
         raise ValueError(f'pipeline archive exit {tool.returncode} without a completion report; see {log}')
     report = reports[-1]
     check_archive_libraries(report, libraries)
-    if report['write_failed'] or report['compute'] + report['kept'] < len(rows) or (report['failed'] and not lists):
-        raise ValueError('incomplete pipeline archive: ' + str(report))
+    # Not every pipeline has to be there (2026-12-25; as Tears of the Kingdom's archive, build_app.py mac_pipelines): the
+    # game builds a missing one when it needs it. A file Metal did not write (6 reports, M1 and M2) or a compute shader its
+    # compiler dies on (7 reports, all M5 with macOS 26; the same shaders compile with macOS 27's compiler) used to throw
+    # away an hour or more of finished pipelines and leave the player without the game.
+    if not any(report.get(k) for k in ('render', 'compute', 'mesh', 'kept')):
+        raise ValueError('the pipeline archive tool made none: ' + str(report))
+    if report['write_failed']:
+        print(f"[RED] {report['write_failed']} archive files were not written, the game makes those pipelines itself; "
+              f"see {log}", flush=True)
     if report['failed']:
         print(f"[RED] {report['failed']} listed pipelines were not built; see {log}", flush=True)
     target = tree / f'build/pipelines{suffix}'
@@ -532,7 +541,7 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
     actual = {line.split('\t')[0] for line in index.read_text().splitlines()} if index.exists() else set()
     missing = missing_compute(rows, actual)
     if missing:
-        raise ValueError(missing_compute_message(missing, report['arch'], log))
+        print('[RED] ' + missing_compute_message(missing, report['arch'], log), flush=True)
     # Every listed render pipeline must land, as every compute one does (user 2026-12-04: the archive is the whole point
     # of building at packaging time). None of them landing means the lists and the archive's key recipe disagree - the
     # app would compile all of them in play and the packaging would say nothing. Fewer than listed is named, not fatal:
@@ -720,7 +729,7 @@ def package_app(work, tree, out, game_data_mode='app', game_data_folder=None, sh
     if commit:
         info['MNGSourceCommit'] = commit
     build_app.record_launcher_version(info)
-    (temporary / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+    (temporary / 'Contents/Info.plist').write_bytes(app_info.dumps(info))
     (temporary / 'Contents/PkgInfo').write_bytes(b'APPL????')
     build_app.sign_app(temporary, work / 'logs')
     took('signed')
@@ -766,7 +775,12 @@ def update_blocker(work, mode='full', remake=False, app=None):
     seed, libraries, _ = shader_dirs(tree, 'title' if mode == 'title' else 'full')
     manifest = seed / 'seed-manifest.json'
     shaders = () if mode == 'title' or remake else (manifest, libraries / 'libraries-manifest.json')
-    for needed in (*shaders, tree / 'extracted/fefw/romfs/index.json', tree / 'rewritten/fefw'):
+    # what the update reads later on, one by one (games/oot/build.py update_blocker)
+    modules = json.loads((GAME / 'assets/expected-v131072.json').read_text())['rewritten_sha256']
+    kept = [tree / 'build/shader-map.tsv', *(tree / 'extracted/fefw/elf' / n.replace('.patched.bin', '.elf') for n in modules),
+            *(tree / 'rewritten/fefw' / n for n in modules),
+            *(tree / 'rewritten/fefw' / n.replace('.patched.bin', '.fixups.tsv') for n in modules)]
+    for needed in (*shaders, tree / 'extracted/fefw/romfs/index.json', tree / 'rewritten/fefw', *kept):
         if not needed.exists():
             return f'{needed} is missing: run the full build once with this work folder'
     if app:   # the app's own game data stands in for a work folder's that is gone
