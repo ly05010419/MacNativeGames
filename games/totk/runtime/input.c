@@ -414,5 +414,10 @@ static int input_game_command(char *line) {
     return 1;
 }
 /* "flag <name> <v>": none of this game's own here (the scheduler's are threads.c's runtime_thread_flag). */
-static int input_game_flag(const char *name, int v) { (void)name; (void)v; return 0; }
+static int input_game_flag(const char *name, int v) {
+#if RUNTIME_AMIIBO
+    if (!strcmp(name, "amiibo_key")) { runtime_front_amiibo_key(v); return 1; }   /* a key code pressed in the open amiibo picker */
+#endif
+    (void)name; (void)v; return 0;
+}
 #include "input_file.h"   /* TOTK_INPUT_SCRIPT and TOTK_INPUT_FILE (shared/runtime) */
