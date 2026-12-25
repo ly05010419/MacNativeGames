@@ -1,4 +1,7 @@
 /* Run: cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -pthread tests/test_nfp_host.c -o /tmp/test_nfp && /tmp/test_nfp */
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE 1   /* mkdtemp with _POSIX_C_SOURCE on macOS */
+#endif
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>

@@ -858,7 +858,7 @@ static TOTKSettingRow *settings_botw_fov_row(void) {
 #include "settings_blueprints.h"   /* the 蓝图 page's save reading and import (blueprint_tab.h draws the page) */
 #endif
 #if SETTINGS_HAS_AMIIBO
-#include "../../../shared/runtime/amiibo_ui.h"
+#include "amiibo_ui.h"
 #endif
 static NSArray<TOTKSettingRow *> *settings_rows(void) {
  NSMutableArray<TOTKSettingRow *> *rows=[NSMutableArray array];
@@ -972,6 +972,9 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   @[settings_text("自动","Auto"),settings_text("键盘和鼠标","Keyboard / mouse"),@"Xbox",@"PlayStation",@"Switch",settings_text("关闭（游戏原图标）","Off (the game's icons)")],
   @[@(PROMPT_AUTO),@(PROMPT_KEYBOARD),@(PROMPT_XBOX),@(PROMPT_PLAYSTATION),@(PROMPT_SWITCH),@(PROMPT_STYLE_OFF)],
   ^int{return runtime_prompt_style();},^(int v){runtime_prompt_style_set(v);})];
+#endif
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+ settings_switch2_pro_rows(rows);
 #endif
  [rows addObject:settings_row(settings_text("后台手柄输入","Controller input in background"),nil,nil,
   ^int{return runtime_gamepad_background_enabled();},^(int v){runtime_gamepad_background_set(v);})];

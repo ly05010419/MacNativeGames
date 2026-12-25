@@ -2,6 +2,7 @@
    Client-side SDK code (PlayReport encoding, keyboard presets, diag logging) runs unchanged; only the
    calls that would talk to system services are taken here. */
 #include "runtime.h"
+#include "game_version.h"
 #include <TargetConditionals.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -51,7 +52,7 @@ static uint32_t pop(void) {
 #include "play_report.h"
 
 #if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
-#include "../../../shared/runtime/nfp_host.h"
+#include "nfp_host.h"
 #else
 /* ---------- nn::nfp: the host has no NFC reader ---------- */
 #define NFP_DEVICE_NOT_FOUND 0x8073u   /* nfp module 115, description 64 */

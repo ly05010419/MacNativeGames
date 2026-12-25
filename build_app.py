@@ -2954,6 +2954,12 @@ def app_modules(version):
         [f'rewritten/{version}/nro/{digest}.{suffix}' for digest in sorted(nro) for suffix in sorted(nro[digest]['rewritten_sha256'])]
 
 
+def record_controller_access(info):
+    """The Mac Zelda runtimes use CoreBluetooth for the Switch 2 Pro Controller."""
+    if info.get('CFBundleExecutable') in {APPS[g][2] for g in ('totk', 'botw', 'tk2', 'bw2')}:
+        info['NSBluetoothAlwaysUsageDescription'] = 'Connect a Nintendo Switch 2 Pro Controller for buttons, sticks, motion and rumble.'
+
+
 def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', game_data_folder=None, native_4k=False, native_5k=None):
     expected = VERSIONS[version]
     app_name, bundle_id, executable = APPS[game]
@@ -3012,6 +3018,7 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
         info['MNGSourceCommit'] = commit   # app/launcher.m -> TOTK_SOURCE_COMMIT: the HUD box shows which commit the app is
     record_launcher_version(info)          # and, before it, the Launcher that built it
     record_update_source(info, tree.parent)
+    record_controller_access(info)
     if version in ('v143', 'botw160', 'botw190') and native_5k is not None:
         info['MNGNative5K'] = native_5k   # explicit on/off survives runtime updates; absent means automatic
     import plistlib

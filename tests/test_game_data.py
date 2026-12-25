@@ -352,6 +352,7 @@ class UpdateRuntime(unittest.TestCase):
             update_runtime.record_commit(app, work)
         info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
         self.assertEqual((info['MNGSourceCommit'], info['CFBundleExecutable']), ('abc1234', 'TOTK'))
+        self.assertIn('Switch 2 Pro', info['NSBluetoothAlwaysUsageDescription'])
         # what MNG Launcher's update and update_runtime.py read: this checkout, the work folder, this Python
         self.assertEqual((info['MNGSourceRepo'], info['MNGWorkFolder'], info['MNGBuildPython']),
                          (str(build_app.REPO), str(work.resolve()), sys.executable))

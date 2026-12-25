@@ -125,6 +125,8 @@ class NewApp(Temp):
                 self.extracted(version, packs)
                 self.step_app(version)
                 self.check_packs(version, packs)
+                info = plistlib.loads((self.app / 'Contents/Info.plist').read_bytes())
+                self.assertEqual('NSBluetoothAlwaysUsageDescription' in info, game_of(version) in ('botw', 'bw2'))
                 shutil.rmtree(self.app)
                 shutil.rmtree(self.tree)
 

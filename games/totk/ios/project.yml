@@ -16,6 +16,7 @@ targets:
       - path: ../runtime
         excludes:
           - frontend.m
+          - switch2_pro.m   # Mac Bluetooth controller
           - loader.c
           - game_patches_botw.c
           - game_patches_ns2.c
