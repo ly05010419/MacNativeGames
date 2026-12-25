@@ -117,9 +117,10 @@ PORT_VERSIONS = {'xc3': {0, 720896},      # games/xc3/build.py VERSIONS: v100, v
                  'ark': {0, 1114112}}     # games/ark/build.py: 2.0.15 only (assets/expected-v2.0.15.json)
 # The games that compile their shaders with Xcode's Metal compiler while building (as Ocarina of Time): Xenoblade Chronicles
 # 3 (make shader-libs, scripts/build_shader_libs.py), Kirby (scripts/precompile_cached_shaders.py) and Smash (make
-# shader-libs: its scripts/build_shader_libs.py exits without a Metal toolchain) stop there without it. Ori compiles its
+# shader-libs: its scripts/build_shader_libs.py exits without a Metal toolchain) stop there without it, and so do Dread (make
+# shader-libs) and Echoes of Wisdom (build.py metal_env). Ori compiles its
 # shaders ahead of time only when it can (build_ori.py make_shader_libs), so it is not here.
-METAL_GAMES = ('xc3', 'kirby', 'ssbu')
+METAL_GAMES = ('xc3', 'kirby', 'ssbu', 'dread', 'eow')
 # The games that take no system fonts: no fonts block or open-source fonts for them (TMNT after PR #2125; Dread's build
 # extracts its own; Octopath Traveler 0's runtime reads none: games/ot0/scripts/build_ot0.py has no fonts step)
 # The third batch: Arceus (on the Mac its runtime serves macOS's Arial Unicode, runtime/shared_font.c), Unicorn Overlord
@@ -400,11 +401,14 @@ def _update_in_base(p, base):
         p.update_version = held
 
 
+METAL_ZH_NAMES = {'dread': '密特罗德 生存恐惧', 'eow': '塞尔达传说 智慧的再现'}   # GameStrings.swift; not in _ZH_NAMES
+
+
 def needs_metal(game='oot'):
     """Ocarina of Time, Fortune's Weave or a game of METAL_GAMES on a Mac without Xcode's Metal compiler: said before its
     build starts."""
     name = "Fire Emblem: Fortune's Weave" if game == 'fefw' else repo.GAMES.get(game, game)
-    zh_name = {'oot': '时之笛', 'fefw': '火焰纹章：万缕千丝'}.get(game) or _ZH_NAMES.get(game, name)
+    zh_name = {'oot': '时之笛', 'fefw': '火焰纹章：万缕千丝'}.get(game) or METAL_ZH_NAMES.get(game) or _ZH_NAMES.get(game, name)
     return t(f'{name} compiles its shaders with Xcode\'s Metal compiler: install the full Xcode and its Metal toolchain '
              '(Xcode › Settings › Components › Metal Toolchain, or xcodebuild -downloadComponent MetalToolchain)',
              f'{zh_name}要用 Xcode 的 Metal 编译器编着色器：请安装完整的 Xcode 和它的 Metal 工具链'

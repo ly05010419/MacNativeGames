@@ -262,6 +262,17 @@ def prerequisites():
             raise BuildError(f'{tool} not found: xcode-select --install', code='toolchain')
 
 
+def metal_compiler():
+    """Xcode's Metal compiler for `make shader-libs`, said before the build when there is none; Xcode's own when the
+    selected developer folder (the command line tools) has none."""
+    sys.path.insert(0, str(REPO))
+    from tools.port_app.adapter import metal_env
+    try:
+        os.environ.update(metal_env())
+    except ValueError as error:
+        raise BuildError(str(error), code='toolchain') from None
+
+
 def checkout_commit():
     release = REPO / 'release.json'   # a Builder release's sources: no git (build_app.checkout_commit)
     if release.is_file():
@@ -560,6 +571,7 @@ def main(argv):
             say(f'{APP_NAME} {EXPECTED["display_version"]} ({kind}); work folder {work}; output {out}')
         return
     prerequisites()
+    metal_compiler()
     if ios:
         ios_prerequisites()
     t0 = time.time()

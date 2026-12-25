@@ -549,6 +549,10 @@ def main(argv):
     out = (a.out.expanduser().resolve() if a.out else game.parent / f'{APP_NAME}.app')
     if out.suffix != '.app':
         raise BuildError(f'the output must end in .app: {out}')
+    try:
+        adapter.metal_env()   # step 5 compiles the startup shaders (make shader-libs): said now, before the work (reports 1725, 1726)
+    except ValueError as error:
+        raise BuildError(str(error)) from None
     pinned_deps(*DEPS)
     work.mkdir(parents=True, exist_ok=True)
     logs = work / 'logs/build'
