@@ -1,4 +1,4 @@
-#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
 #include "switch2_pro.h"
 #endif
 /* Ocarina of Time's part of the settings panel (shared/runtime/settings_panel.h reads it, SETTINGS_GAME_PART 1 and 2).
@@ -829,7 +829,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   @[settings_text("自动","Auto"),@"Xbox",@"PlayStation",@"Switch",settings_text("关闭（游戏原图标）","Off (the game's icons)")],
   @[@(PROMPT_AUTO),@(PROMPT_XBOX),@(PROMPT_PLAYSTATION),@(PROMPT_SWITCH),@(PROMPT_STYLE_OFF)],
   ^int{return runtime_prompt_style();},^(int v){runtime_prompt_style_set(v);})];
-#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
  NSString *sw2=settings_text("Switch 2 Pro \u624b\u67c4\uff08\u91cd\u542f\u751f\u6548\uff09","Switch 2 Pro Controller (next launch)");
  if(getenv("DM_SW2"))[rows addObject:settings_fixed(sw2,settings_on_off(switch2_pro_enabled()))];
  else [rows addObject:settings_row(sw2,nil,nil,^int{return switch2_pro_enabled();},

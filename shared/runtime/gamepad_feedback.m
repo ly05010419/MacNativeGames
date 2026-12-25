@@ -5614,12 +5614,12 @@ static void rumble_wake(float a) {
         });
     }
 }
-#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
 #include "switch2_pro.h"
 #endif
 void runtime_rumble_set(unsigned side, float al, float fl, float ah, float fh) {
     if (side > 1) return;
-#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
     switch2_pro_rumble(side, al, fl, ah, fh);
 #endif
     pthread_mutex_lock(&wantLock);
@@ -6563,7 +6563,7 @@ void runtime_feedback_attach(GCController *c) {   /* main queue */
     feedback_game_attach(c, name);
     if (runtime_gyro_enabled() && !(FEEDBACK_KEEP_FIRST && motionPad)) motion_take(c, name);
 }
-#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
 // Both the decoded Pro report and the fusion input use gravity in G and angular rate in rad/s.
 void switch2_pro_motion(const float acc[3], const float gyro[3], uint64_t ns) {
     if (motionPad || runtime_dsu_motion_active() || !runtime_gyro_enabled()) return;
@@ -6574,7 +6574,7 @@ void switch2_pro_motion(const float acc[3], const float gyro[3], uint64_t ns) {
 /* DSU changes only the fusion source, never the native controller lifecycle. */
 void runtime_feedback_motion_source_changed(void) {
     runtime_motion_live(0);
-#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
     if (!runtime_dsu_motion_active() && !motionPad && switch2_pro_connected() && runtime_gyro_enabled()) {
         runtime_motion_deadzone_default(1.2);
         runtime_motion_live(1);
@@ -6613,7 +6613,7 @@ void runtime_feedback_detach(GCController *c) {   /* main queue */
         m.valueChangedHandler = nil;
         if (m.sensorsRequireManualActivation) m.sensorsActive = NO;
         hid_motion_stop(); motionPad = nil; native_motion_live(0);
-#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
         if (switch2_pro_connected()) runtime_feedback_motion_source_changed();
 #endif
     }

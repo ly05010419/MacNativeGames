@@ -4459,7 +4459,7 @@ static RuntimeGamepadState pad_state(const PadSample *s) {
     if (s->leftAt && now - s->leftAt <= 250000000ULL) {
         out.lx = stronger_axis(out.lx, s->lx); out.ly = stronger_axis(out.ly, s->ly);
 #else
-#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
     // Merge before tap/toggle mapping. Keep the calibrated radial dead zone from the BLE report.
     Switch2ProInput pro;
     static int homeDown;
