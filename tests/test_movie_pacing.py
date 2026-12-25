@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHARED_HEADERS = ('movie_pace.h', 'movie_vpx.h')
 SHARED_HOST = ROOT / 'shared/runtime/movie_host.c'
 PROBE = ROOT / 'tests/movie_pace_probe.c'
+AVC_PROBE = ROOT / 'tests/movie_avc_probe.c'   # Luigi's Mansion 3's H.264 movies (its part of movie_host.c is Ori's too)
 FRAMEWORKS = ['VideoToolbox', 'CoreMedia', 'CoreVideo', 'CoreFoundation', 'AudioToolbox']
 PACE_SWITCHES = ('TOTK_MOVIE_PACE', 'PSV_MOVIE_PACE')   # the ports' pace_on() switches (Pokémon Scarlet's own prefix)
 
@@ -48,16 +49,16 @@ def libvpx():
     return prefix if prefix and (prefix / 'lib/libvpx.a').is_file() else None
 
 
-def build_and_run(build, prefix, folder):
+def build_and_run(build, prefix, folder, probe=PROBE):
     """Build the probe against one port's movie_host.c, with that port's macros, and run it: (ok, message)."""
     name, game, defines = build
     runtime = ROOT / 'games' / game / 'runtime'
-    exe = Path(folder) / f'movie_pace_{name}'
+    exe = Path(folder) / f'{probe.stem}_{name}'
     cmd = ['xcrun', 'clang', *defines, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', f'-I{runtime}', f'-I{prefix}/include']
     nvn_include = ROOT / 'games' / game / 'third_party/d2r_gfx/gfx/nvn/include'   # mach_vm_compat.h (Dread)
     if nvn_include.is_dir():
         cmd.append(f'-I{nvn_include}')
-    cmd += [str(PROBE), str(runtime / 'movie_host.c'), str(prefix / 'lib/libvpx.a')]
+    cmd += [str(probe), str(runtime / 'movie_host.c'), str(prefix / 'lib/libvpx.a')]
     for framework in FRAMEWORKS:
         cmd += ['-framework', framework]
     built = subprocess.run(cmd + ['-o', str(exe)], capture_output=True, text=True)
@@ -120,6 +121,18 @@ class MovieDecoderEveryPort(unittest.TestCase):
         for (name, _, _), (ok, message) in zip(every, results):
             with self.subTest(game=name):
                 self.assertTrue(ok, f'{name}: {message}')
+
+    def test_h264_movies_play_in_luigis_mansion_3_and_ori(self):
+        prefix = libvpx()
+        if not prefix:
+            self.skipTest('libvpx from tools/deps is not built on this Mac')
+        for game in ('lm3', 'ori'):
+            with self.subTest(game=game), tempfile.TemporaryDirectory() as tmp:
+                ok, message = build_and_run((game, game, game_define(game)), prefix, tmp, AVC_PROBE)
+                self.assertTrue(ok, f'{game}: {message}')
+                makefile = (ROOT / 'games' / game / 'Makefile').read_text()
+                for framework in ('VideoToolbox', 'CoreMedia', 'CoreVideo'):
+                    self.assertIn(f'-framework {framework}', makefile, game)
 
 
 if __name__ == '__main__':
