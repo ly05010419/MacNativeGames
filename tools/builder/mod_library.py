@@ -339,11 +339,12 @@ def apply(repo, spec, app, version, library, data_dir, stage=False):
         shutil.copytree(romfs, staging / 'romfs', dirs_exist_ok=True, copy_function=clone_file)
     try:
         lines = []
-        if mod_tkmm.TOTK.match(version):             # several size tables: one, merged (issue #2510)
+        if restbl_merge.GAMES.match(version):        # several size tables: one, merged (issue #2510)
             try:
                 lines = restbl_merge.merge_into(repo, app, version, sources, staging / 'romfs')
                 # the Nintendo Switch 2 Edition reads its own platform's table: the mods' changes carried into it
                 lines += restbl_merge.carry_into(repo, app, version, staging / 'romfs')
+                lines += restbl_merge.grow_into(repo, app, version, staging / 'romfs')   # files larger than the game's
             except restbl_merge.TableError as e:
                 return ApplyResult(False, 'table_failed', (str(e),))
         library.load.parent.mkdir(parents=True, exist_ok=True)

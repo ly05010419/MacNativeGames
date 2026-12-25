@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 from test_mod_manifest import fake_romfs
@@ -60,6 +61,32 @@ class Base(unittest.TestCase):
 
 def snapshot(folder):
     return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob('*')) if p.is_file()}
+
+
+class SizeTables(Base):
+    """Two mods that carry the resource size table, and a font larger than the game's: one table with room for all of it. The
+    later mod's table used to replace the other's, and the game ended at start (crash reports 1732 and 1733, 2026-12-25)."""
+    TABLE = 'System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs'
+    FONT = 'Font2/Scalable/External.Nin_Ounce_NVN2.bfotf'
+
+    def test_an_icon_font_beside_another_mods_table(self):
+        import compression.zstd as zstd
+        from tools.builder import restbl_merge
+        font, actor = zlib.crc32(self.FONT.encode()), 0x10
+
+        def table(**sizes):
+            return zstd.compress(restbl_merge.write(1, 160, {font: sizes.get('font', 14856), actor: sizes.get('actor', 100)}, {}))
+        game = self.app / 'Contents/Resources/totk/extracted/oot/romfs'
+        shutil.rmtree(game)
+        fake_romfs(game, {**FILES, self.TABLE: table(), self.FONT + '.zs': zstd.compress(b'f' * 14568)})
+        icons = {self.FONT + '.zs': zstd.compress(b'g' * 15000)}
+        for i, files in enumerate((icons, {self.TABLE: table(actor=170)}, {self.TABLE: table(actor=130)})):
+            mod_library.set_enabled(self.library, self.add(self.source(f'm{i}', files))[0], True)
+        self.assertFalse(any(mod.conflicts for mod in mod_library.mods(self.library)))   # merged, not "the lower one wins"
+        result = self.apply()
+        self.assertTrue(result.ok, result)
+        _, _, sizes, _ = restbl_merge.parse(zstd.decompress((self.load / self.TABLE).read_bytes()))
+        self.assertEqual(sizes, {font: 15008 + 264, actor: 170})
 
 
 class Library(Base):
