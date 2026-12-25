@@ -436,24 +436,33 @@ void runtime_gamepad_settings_button_set(int physical) {
     refresh_gamepads();
 }
 #if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+static const char *amiibo_button_name(int button) {
+#ifdef MNG_SWITCH2_PRO
+    if (button == SWITCH2_PRO_GL) return "gl";
+    if (button == SWITCH2_PRO_GR) return "gr";
+#endif
+    return button >= 0 && button <= CONTROLLER_SWITCH_BUTTONS ? controller_physical_names[button] : NULL;
+}
 static void load_amiibo_button(void) {
     char path[4096], word[32] = {0};
     if (!setting_read("controller-amiibo.txt", word, sizeof word, path, sizeof path)) return;
     word[strcspn(word, " \t\r\n")] = 0;
-    for (int i = 0; i <= CONTROLLER_SWITCH_BUTTONS; i++)
-        if (!amiibo_button_conflicts(i) &&
-            !strcasecmp(word, controller_physical_names[i])) {
+    for (int i = 0; i < 64; i++) {   /* a bit of the physical input mask */
+        const char *name = amiibo_button_name(i);
+        if (name && !strcasecmp(word, name) && !amiibo_button_conflicts(i)) {
             atomic_store(&amiiboButton, i);
             return;
         }
+    }
 }
 int runtime_gamepad_amiibo_button(void) { return atomic_load(&amiiboButton); }
 void runtime_gamepad_amiibo_button_set(int physical) {
-    if (physical > CONTROLLER_SWITCH_BUTTONS || (physical >= 0 && amiibo_button_conflicts(physical))) return;
+    const char *name = amiibo_button_name(physical);
+    if (physical >= 0 && (!name || amiibo_button_conflicts(physical))) return;
     if (physical < 0) physical = -1;
     atomic_store(&amiiboButton, physical);
     if (physical < 0) runtime_setting_remove("controller-amiibo.txt");
-    else setting_write("controller-amiibo.txt", controller_physical_names[physical], "amiibo scan button");
+    else setting_write("controller-amiibo.txt", name, "amiibo scan button");
     gamepad_gestures_changed();
     refresh_gamepads();
 }

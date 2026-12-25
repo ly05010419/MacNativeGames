@@ -387,6 +387,8 @@ static void s2_rumble_timer(void);
     s2_stick(&_cal[1], r.rx, r.ry, current.axes + 2);
     current.capture = !!(r.buttons & S2_CAPTURE);
     current.home = !!(r.buttons & S2_HOME);
+    current.gl = !!(r.buttons & S2_GL);
+    current.gr = !!(r.buttons & S2_GR);
     refresh_input();
     if (g_motion) {
         float acc[3], rot[3];

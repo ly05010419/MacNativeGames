@@ -4466,6 +4466,12 @@ static RuntimeGamepadState pad_state(const PadSample *s) {
     if (switch2_pro_read(&pro)) {
         next.connected = 1;
         physical |= pro.buttons;
+#if defined(GAME_TOTK) || defined(GAME_BOTW)
+        // Keep both rear buttons in the edge history, even when neither is assigned.
+        _Static_assert(CONTROLLER_BUTTONS <= SWITCH2_PRO_GL, "rear buttons overlap the controller map");
+        if (pro.gl) physical |= 1ull << SWITCH2_PRO_GL;
+        if (pro.gr) physical |= 1ull << SWITCH2_PRO_GR;
+#endif
         capture |= pro.capture;
         next.lx = stronger_axis(next.lx, pro.axes[0]);
         next.ly = stronger_axis(next.ly, pro.axes[1]);

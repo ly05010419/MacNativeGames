@@ -79,6 +79,10 @@ static void settings_amiibo_rows(NSMutableArray<TOTKSettingRow *> *rows) {
     },settings_text("移开","Remove"),^{runtime_amiibo_remove();settings_refresh_all();})];
     NSMutableArray<NSString *> *buttons=[NSMutableArray arrayWithObject:settings_text("未设置（默认）","Unassigned (default)")];
     NSMutableArray<NSNumber *> *values=[NSMutableArray arrayWithObject:@(-1)];
+#ifdef MNG_SWITCH2_PRO
+    [buttons addObject:@"Switch 2 Pro GL"]; [values addObject:@(SWITCH2_PRO_GL)];
+    [buttons addObject:@"Switch 2 Pro GR"]; [values addObject:@(SWITCH2_PRO_GR)];
+#endif
     for(int i=0;i<=CONTROLLER_SWITCH_BUTTONS;i++) {
         if(i==runtime_gamepad_settings_button() || i==runtime_gamepad_screenshot_button() ||
            (runtime_gamepad_settings_button()<0 && (i==4 || i==5))) continue;
