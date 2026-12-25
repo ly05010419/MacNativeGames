@@ -158,7 +158,7 @@ def link(path: Path, target: str):
     os.symlink(target, path)
 
 
-def preflight(args, py):
+def preflight(args, py, card):
     problems = []
     if sys.platform != "darwin" or os.uname().machine != "arm64":
         problems.append("an Apple silicon Mac is required")
@@ -184,7 +184,7 @@ def preflight(args, py):
             problems.append(f"{path} not found")
     fonts = args.work / "extracted/firmware/shared-fonts"
     has_shared_fonts = len(list(fonts.glob("*.bfttf"))) >= 6
-    if args.game.suffix.lower() == ".nsp" and not args.firmware and not has_shared_fonts:
+    if card.suffix.lower() == ".nsp" and not args.firmware and not has_shared_fonts:
         problems.append("an NSP carries no system fonts: provide six shared-font BFTTF files or pass --firmware")
     # About 12 GB in all; the merged RomFS (5.6 GB) is most of it, so a resumed build needs less.
     need = 5 if (args.work / "extracted/local/romfs/index.json").is_file() else 12
@@ -199,7 +199,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--game", type=Path, required=True, help="your Odyssey XCI or NSP holding the base game and update 1.3.0 or 1.4.1")
     p.add_argument("--update", type=Path, help="the update NSP, when --game is the base NSP alone: both are joined into "
-                   "<work>/input/odyssey.nsp first (scripts/merge_nsp.py)")
+                   "<work>/input/joined.nsp first (scripts/merge_nsp.py)")
     p.add_argument("--keys", type=Path, required=True, help="prod.keys dumped from your own Switch")
     p.add_argument("--work", type=Path, default=GAME_DIR / "Odyssey_build", help="build folder (default Odyssey_build)")
     p.add_argument("--firmware", type=Path, help="unpacked firmware NCA directory, for the system fonts of an NSP build")
@@ -214,16 +214,19 @@ def main():
     args = p.parse_args()
     args.game, args.keys, args.work = args.game.resolve(), args.keys.resolve(), args.work.resolve()
     py = sys.executable
+    card = args.game   # its system-update partition holds the system fonts (step 3); the joined NSP has none
     if args.update:
         if not args.update.is_file():
             raise SystemExit(f"cannot build:\n - {args.update} not found")
-        merged = args.work / "input/odyssey.nsp"
+        # joined.nsp: odyssey.nsp, its name until 2026-12-25, may hold two updates (merge_nsp.py), and a retry took it as it was
+        merged = args.work / "input/joined.nsp"
+        merged.with_name("odyssey.nsp").unlink(missing_ok=True)
         if not merged.is_file() or merged.stat().st_mtime < max(args.game.stat().st_mtime, args.update.stat().st_mtime):
             t = step(0, "Join the base and update NSPs")
-            run([py, "scripts/merge_nsp.py", args.game, args.update.resolve(), "--output", merged])
+            run([py, "scripts/merge_nsp.py", args.game, args.update.resolve(), "--output", merged, "--keys", args.keys])
             done(t)
         args.game = merged
-    preflight(args, py)
+    preflight(args, py, card)
     work, ext = args.work, args.work / "extracted"
     work.mkdir(parents=True, exist_ok=True)
     keyargs = ["--keys", args.keys]
@@ -260,7 +263,7 @@ def main():
     if len(list(fonts.glob("*.bfttf"))) >= 6:
         print("   fonts already extracted")
     else:
-        source = ["--firmware", args.firmware] if args.firmware else ["--xci", args.game]
+        source = ["--firmware", args.firmware] if args.firmware else ["--xci", card]
         try:
             run([py, GAME_DIR / "third_party/totk-scripts/extract_shared_fonts.py", *keyargs, *source, "--output", fonts,
                  "--inventory", work / "analysis/firmware-inventory.json"])
