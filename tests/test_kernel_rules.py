@@ -122,7 +122,7 @@ class KernelRulesInEveryGame(unittest.TestCase):
     def test_each_rule_is_written_once_in_the_shared_scheduler(self):
         """The ports had the table in twelve places and the wake-up in six, and only some of them were cured."""
         text = (ROOT / 'shared/runtime/threads.c').read_text()
-        for one in (r'^static struct \{ void \*ev; uint32_t wh; \} g_se\[', r'^static void se_unbind\(', r'^void hle_bind_system_event\(',
+        for one in (r'^static struct \{ void \*ev; uint32_t wh; uint64_t id; \} g_se\[', r'^static void se_unbind\(', r'^void hle_bind_system_event\(',
                     r'^void hle_signal_system_event\(', r'^static void wake_sync_waiters\(', r'^static int32_t signal_value\('):
             self.assertEqual(len(re.findall(one, text, re.M)), 1, one)
         wakes = text[text.index('\nstatic void wake_sync_waiters('):]
