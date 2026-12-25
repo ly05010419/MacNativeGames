@@ -3186,7 +3186,8 @@ void dm_guest_clock_advanced(void) {
 // returned, the new kernel event was never created, and signals went to the closed handle (Tears of the Kingdom reuses handle numbers,
 // so to whatever event took that number). nfp::AttachAvailabilityChangeEvent, for one, may create the event again at the same address
 // each time the game uses amiibo (nxnative 49ee623 found the same). Lock order: G, then g_se_lock (nothing takes G holding g_se_lock).
-static struct { void *ev; uint32_t wh; } g_se[512];
+static struct { void *ev; uint32_t wh; uint64_t id; } g_se[512];
+static uint64_t g_se_next_id;
 static int g_nse;
 static pthread_mutex_t g_se_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t se_find(void *ev) {   // 调用方持 g_se_lock | Caller holds g_se_lock
@@ -3217,8 +3218,28 @@ void hle_bind_system_event(void *ev, int autoclear) {      // 必须在客体线
     wh = getw(ev);
     pthread_mutex_lock(&g_se_lock);
     if (g_nse >= (int)(sizeof g_se / sizeof g_se[0])) die("SystemEvent 绑定表满");
-    g_se[g_nse].ev = ev; g_se[g_nse++].wh = wh;
+    g_se[g_nse].ev = ev; g_se[g_nse].wh = wh; g_se[g_nse++].id = ++g_se_next_id;
     pthread_mutex_unlock(&g_se_lock);
+}
+uint64_t hle_system_event_binding(void *ev) {
+    pthread_mutex_lock(&g_se_lock);
+    uint64_t id = 0;
+    for (int i = 0; i < g_nse; i++) if (g_se[i].ev == ev) { id = g_se[i].id; break; }
+    pthread_mutex_unlock(&g_se_lock);
+    return id;
+}
+void hle_signal_system_event_binding(uint64_t id) {
+    if (!id) return;
+    pthread_mutex_lock(&G);
+    pthread_mutex_lock(&g_se_lock);
+    uint32_t wh = 0;
+    for (int i = 0; i < g_nse; i++) if (g_se[i].id == id) { wh = g_se[i].wh; break; }
+    pthread_mutex_unlock(&g_se_lock);
+    if (wh) {
+        event_t *e = h_get(wh, O_EVENT_W);
+        if (e) { e->signaled = 1; wake_sync_waiters(); }
+    }
+    pthread_mutex_unlock(&G);
 }
 // 未绑定的在客体线程上按手动清除即时绑定；宿主线程（显示链接的垂直同步回调等）上未绑定说明游戏已销毁了它，这次触发没有对象可发，跳过。
 // 查找与触发在同一次持 G 内完成：CloseHandle（会解绑）也在 G 下，句柄不会在两者之间被关掉、编号被别的事件占去

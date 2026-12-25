@@ -387,6 +387,8 @@ static void s2_rumble_timer(void);
     s2_stick(&_cal[1], r.rx, r.ry, current.axes + 2);
     current.capture = !!(r.buttons & S2_CAPTURE);
     current.home = !!(r.buttons & S2_HOME);
+    current.gl = !!(r.buttons & S2_GL);
+    current.gr = !!(r.buttons & S2_GR);
     refresh_input();
     if (g_motion) {
         float acc[3], rot[3];
@@ -535,7 +537,12 @@ int switch2_pro_enabled(void) {
     const char *e = getenv("DM_SW2");
     if (e) return atoi(e) != 0;
     char word[16];
-    return runtime_setting_word("switch2-pro.txt", word, sizeof word) && atoi(word) == 1;
+    if (runtime_setting_word("switch2-pro.txt", word, sizeof word)) return atoi(word) == 1;
+#ifdef MNG_SWITCH2_PRO_DEFAULT_ON
+    return 1;
+#else
+    return 0;
+#endif
 }
 
 void switch2_pro_start(void (*refresh)(void), int (*focused)(void)) {

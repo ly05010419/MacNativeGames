@@ -69,6 +69,17 @@ uint64_t runtime_module_lock_permission(uint64_t address,uint64_t size,unsigned 
 int runtime_module_query(uint64_t address,uint64_t *base,uint64_t *size,unsigned *state,unsigned *permission,unsigned *attribute);
 void runtime_oe_push_message(uint32_t message);
 void hle_bind_system_event(void *event, int autoclear);
+uint64_t hle_system_event_binding(void *event);
+void hle_signal_system_event_binding(uint64_t binding);
+int runtime_amiibo_valid(const char *path);
+int runtime_amiibo_scan(const char *path);
+void runtime_amiibo_queue_set(const char *const *paths, size_t count);
+size_t runtime_amiibo_queue_next_index(void);
+int runtime_amiibo_next(void);
+void runtime_amiibo_remove(void);
+int runtime_amiibo_present(void);
+int runtime_gamepad_amiibo_button(void);
+void runtime_gamepad_amiibo_button_set(int physical);
 uint64_t runtime_svc(unsigned num, uint64_t *regs, const char *module, uint64_t offset);
 void runtime_gate(void);
 void runtime_thread_init(void);

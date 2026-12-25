@@ -3,6 +3,9 @@
    its state (gamepadState) and before gamepad_core.h. */
 #ifndef TOTK_GAMEPAD_GAME_H
 #define TOTK_GAMEPAD_GAME_H
+#ifdef GAME_TOTK_RT
+#include "game_version.h"   /* GAME_TOTK selects the amiibo shortcut in the shared gamepad code. */
+#endif
 
 /* Mouse mode (the settings panel, mouse.txt): the mouse turns the camera and aims the gyro; its buttons are physical
    buttons 17-21 (mouse lines in controls.txt). */

@@ -105,6 +105,9 @@
 #define SETTINGS_HAS_BOARD 1
 #define SETTINGS_HAS_SHOTS 1
 #define SETTINGS_HAS_VR 1
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+#define SETTINGS_HAS_AMIIBO 1
+#endif
 #if defined(GAME_TOTK)
 /* Tears of the Kingdom: the 金手指 page (runtime/cheats.c runs Atmosphère cheat files) and the 角色替换 page (user
    2026-12-04). 下载 fetches this build's file from MyNXCheats, the one public collection with 1.4.3's (277178B7DBA1B6D4,
@@ -854,6 +857,9 @@ static TOTKSettingRow *settings_botw_fov_row(void) {
 #if SETTINGS_HAS_BLUEPRINTS
 #include "settings_blueprints.h"   /* the 蓝图 page's save reading and import (blueprint_tab.h draws the page) */
 #endif
+#if SETTINGS_HAS_AMIIBO
+#include "amiibo_ui.h"
+#endif
 static NSArray<TOTKSettingRow *> *settings_rows(void) {
  NSMutableArray<TOTKSettingRow *> *rows=[NSMutableArray array];
  /* Display */
@@ -967,6 +973,9 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   @[@(PROMPT_AUTO),@(PROMPT_KEYBOARD),@(PROMPT_XBOX),@(PROMPT_PLAYSTATION),@(PROMPT_SWITCH),@(PROMPT_STYLE_OFF)],
   ^int{return runtime_prompt_style();},^(int v){runtime_prompt_style_set(v);})];
 #endif
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+ settings_switch2_pro_rows(rows);
+#endif
  [rows addObject:settings_row(settings_text("后台手柄输入","Controller input in background"),nil,nil,
   ^int{return runtime_gamepad_background_enabled();},^(int v){runtime_gamepad_background_set(v);})];
  NSString *bow=settings_text("DualSense 拉弓扳机（R2）","DualSense bow trigger (R2)");
@@ -1035,6 +1044,9 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   settings_vr_rows(rows);
   for(NSUInteger i=vr;i<rows.count;i++)rows[i].page=SETTINGS_PAGE_VR;
  }
+#if SETTINGS_HAS_AMIIBO
+ settings_amiibo_rows(rows);
+#endif
  return rows;
 }
 /* The game actions the key bindings page lists, in its order; action -1 starts a section (SettingsAction,

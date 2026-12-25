@@ -2,6 +2,8 @@
    Client-side SDK code (PlayReport encoding, keyboard presets, diag logging) runs unchanged; only the
    calls that would talk to system services are taken here. */
 #include "runtime.h"
+#include "game_version.h"
+#include <TargetConditionals.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -49,6 +51,9 @@ static uint32_t pop(void) {
 /* ---------- nn::prepo: play reports are not transmitted (no Nintendo servers) ---------- */
 #include "play_report.h"
 
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+#include "nfp_host.h"
+#else
 /* ---------- nn::nfp: the host has no NFC reader ---------- */
 #define NFP_DEVICE_NOT_FOUND 0x8073u   /* nfp module 115, description 64 */
 static int nfp_state;
@@ -59,6 +64,8 @@ static unsigned nfp_list(void *handles, int *count, int max) { (void)handles; (v
 static unsigned nfp_attach_availability(void *event) { if (!event) runtime_fail("nfp availability event"); hle_bind_system_event(event, 0); return 0; }
 static unsigned nfp_no_device(void) { return NFP_DEVICE_NOT_FOUND; }
 static int nfp_device_state(const void *h) { (void)h; return 0; }
+
+#endif
 
 /* ---------- nn::err (nn::swkbd is in runtime/swkbd_host.c) ---------- */
 static void show_error(uint32_t result) {
@@ -91,6 +98,30 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn2oe17FinishStartupLogoEv", finish_startup_logo}, {"_ZN2nn2oe25TryPopNotificationMessageEPj", try_pop},
         {"_ZN2nn2oe22PopNotificationMessageEv", pop},
         PLAY_REPORT_ROWS,
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+        {"_ZN2nn3nfp10InitializeEv", nfp_initialize}, {"_ZN2nn3nfp8FinalizeEv", nfp_finalize}, {"_ZN2nn3nfp8GetStateEv", nfp_get_state},
+        {"_ZN2nn3nfp11ListDevicesEPNS0_12DeviceHandleEPii", nfp_list},
+        {"_ZN2nn3nfp29AttachAvailabilityChangeEventEPNS_2os15SystemEventTypeE", nfp_attach_availability},
+        {"_ZN2nn3nfp14GetDeviceStateERKNS0_12DeviceHandleE", nfp_device_state},
+        {"_ZN2nn3nfp5MountERKNS0_12DeviceHandleENS0_9ModelTypeENS0_11MountTargetE", nfp_mount},
+        {"_ZN2nn3nfp5MountERKNS0_12DeviceHandleENS0_9ModelTypeE", nfp_mount2},
+        {"_ZN2nn3nfp7UnmountERKNS0_12DeviceHandleE", nfp_unmount},
+        {"_ZN2nn3nfp9GetNpadIdEPjRKNS0_12DeviceHandleE", nfp_npad},
+        {"_ZN2nn3nfp19AttachActivateEventEPNS_2os15SystemEventTypeERKNS0_12DeviceHandleE", nfp_attach_on},
+        {"_ZN2nn3nfp21AttachDeactivateEventEPNS_2os15SystemEventTypeERKNS0_12DeviceHandleE", nfp_attach_off},
+        {"_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE", nfp_start},
+        {"_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE", nfp_stop},
+        {"_ZN2nn3nfp10GetTagInfoEPNS0_7TagInfoERKNS0_12DeviceHandleE", nfp_tag_info},
+        {"_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE", nfp_model_info},
+        {"_ZN2nn3nfp13GetCommonInfoEPNS0_10CommonInfoERKNS0_12DeviceHandleE", nfp_common_info},
+        {"_ZN2nn3nfp15GetRegisterInfoEPNS0_12RegisterInfoERKNS0_12DeviceHandleE", nfp_register_info},
+        {"_ZN2nn3nfp5FlushERKNS0_12DeviceHandleE", nfp_flush},
+        {"_ZN2nn3nfp19OpenApplicationAreaERKNS0_12DeviceHandleEj", nfp_open_area},
+        {"_ZN2nn3nfp18GetApplicationAreaEPvPmRKNS0_12DeviceHandleEm", nfp_get_area},
+        {"_ZN2nn3nfp18SetApplicationAreaERKNS0_12DeviceHandleEPKvm", nfp_set_area},
+        {"_ZN2nn3nfp21CreateApplicationAreaERKNS0_12DeviceHandleERKNS0_25ApplicationAreaCreateInfoE", nfp_create},
+        {"_ZN2nn3nfp23RecreateApplicationAreaERKNS0_12DeviceHandleERKNS0_25ApplicationAreaCreateInfoE", nfp_recreate},
+#else
         {"_ZN2nn3nfp10InitializeEv", nfp_initialize}, {"_ZN2nn3nfp8FinalizeEv", nfp_finalize}, {"_ZN2nn3nfp8GetStateEv", nfp_get_state},
         {"_ZN2nn3nfp11ListDevicesEPNS0_12DeviceHandleEPii", nfp_list},
         {"_ZN2nn3nfp29AttachAvailabilityChangeEventEPNS_2os15SystemEventTypeE", nfp_attach_availability},
@@ -102,6 +133,7 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE", nfp_no_device}, {"_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE", nfp_no_device},
         {"_ZN2nn3nfp10GetTagInfoEPNS0_7TagInfoERKNS0_12DeviceHandleE", nfp_no_device},
         {"_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE", nfp_no_device},
+#endif
         {"_ZN2nn3err9ShowErrorENS_6ResultE", show_error},
 #if defined(GAME_FEFW)
         {"_ZN2nn2ec24ShowShopAddOnContentListERKNS_7account10UserHandleE", show_aoc_shop_user},

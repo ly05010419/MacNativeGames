@@ -26,7 +26,7 @@ class EveryPageIsRegistered(unittest.TestCase):
 
     def test_one_tab_name_per_page(self):
         names = re.search(r'pageNames=@\[(.*?)\];', self.panel).group(1)
-        count = len(re.findall(r'settings_text\(|@"VR"', names))
+        count = len(re.findall(r'settings_text\(|@"amiibo"|@"VR"', names))
         self.assertEqual(count, len(self.pages))
 
     def test_optional_pages_answer_present(self):
@@ -47,11 +47,11 @@ class EveryPageIsRegistered(unittest.TestCase):
         order = [m.group(1) for m in re.finditer(r'#if (SETTINGS_HAS_\w+)', body)]
         self.assertEqual(order, ['SETTINGS_HAS_CONTRIB', 'SETTINGS_HAS_BOARD', 'SETTINGS_HAS_SHOTS', 'SETTINGS_HAS_CHEATS',
                                  'SETTINGS_HAS_CHARACTERS', 'SETTINGS_HAS_MODELS', 'SETTINGS_HAS_OCARINA', 'SETTINGS_HAS_CLARITY', 'SETTINGS_HAS_BLUEPRINTS',
-                                 'SETTINGS_HAS_TRAVEL', 'SETTINGS_HAS_MMD', 'SETTINGS_HAS_VR'])
+                                 'SETTINGS_HAS_TRAVEL', 'SETTINGS_HAS_MMD', 'SETTINGS_HAS_AMIIBO', 'SETTINGS_HAS_VR'])
         self.assertEqual(self.pages[self.pages.index('SETTINGS_PAGE_CONTRIB'):],
                          ['SETTINGS_PAGE_CONTRIB', 'SETTINGS_PAGE_BOARD', 'SETTINGS_PAGE_SHOTS', 'SETTINGS_PAGE_CHEATS',
                           'SETTINGS_PAGE_CHARACTERS', 'SETTINGS_PAGE_MODELS', 'SETTINGS_PAGE_OCARINA', 'SETTINGS_PAGE_CLARITY', 'SETTINGS_PAGE_BLUEPRINTS',
-                          'SETTINGS_PAGE_TRAVEL', 'SETTINGS_PAGE_MMD', 'SETTINGS_PAGE_VR'])
+                          'SETTINGS_PAGE_TRAVEL', 'SETTINGS_PAGE_MMD', 'SETTINGS_PAGE_AMIIBO', 'SETTINGS_PAGE_VR'])
 
     def test_refreshed_and_reachable_by_a_controller(self):
         for name in ('Cheats', 'Characters'):

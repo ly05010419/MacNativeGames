@@ -756,6 +756,9 @@ static void front_menu_cloud_add(NSMenu *appMenu){   // from front_install_menu
 static TOTKMenuActions *menuActions;
 /* Use the window-close path, not terminate:, so Command-Q also waits for active saves. */
 static void front_install_menu(void){
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+ settings_amiibo_load();
+#endif
  menuActions=[TOTKMenuActions new];
  NSMenu *menu=[NSMenu new],*appMenu=[[NSMenu alloc] initWithTitle:@GAME_NAME];
  NSMenuItem *appItem=[[NSMenuItem alloc] initWithTitle:@GAME_NAME action:nil keyEquivalent:@""];

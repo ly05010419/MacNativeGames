@@ -67,6 +67,9 @@ static int settingsShortcutDown, settingsShortcutPending;
    soon as it is all down; from there the game gets no controller input until everything is released. A picked button
    drives nothing in the game. (Until 2026-10-29: L2 + R2 + L3 held for a second, user 2026-10-27.) */
 #define SETTINGS_CHORD ((1ull << 4) | (1ull << 5))
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+static _Atomic int amiiboButton = -1;
+#endif
 static _Atomic int settingsButton = -1;   /* physical button (controller_map.h), -1 the chord */
 static uint64_t settings_trigger(void) { int b = atomic_load(&settingsButton); return b >= 0 ? 1ull << b : SETTINGS_CHORD; }
 static uint16_t controllerMap[CONTROLLER_BUTTONS];
@@ -82,6 +85,14 @@ static int captureDown, captureSeen;   /* the capture button as the reports say,
 /* The screenshot button (controller_map.h CONTROLLER_SCREENSHOT_*, user 2026-11-11): the physical button whose 3-second hold
    takes the capture button's picture, -1 none; chosen in the key bindings and kept in controller-screenshot.txt. */
 static _Atomic int screenshotButton = CONTROLLER_SCREENSHOT_DEFAULT;
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+static int amiibo_button_conflicts(int button) {
+    int panel = atomic_load(&settingsButton);
+    return button == panel || button == atomic_load(&screenshotButton) ||
+        (panel < 0 && (button == 4 || button == 5));
+}
+#endif
+
 static ControllerHold screenshotHold;   /* gamepadLock */
 static void gamepad_options_gesture(GCExtendedGamepad *pad);
 static void gamepad_gestures_changed(void);
@@ -102,7 +113,7 @@ void runtime_gamepad_switch_capture(void *controller, int pressed) {
 }
 #if TARGET_OS_OSX
 static _Atomic int gamepadBackground, gamepadFocused = 1;
-#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#ifdef MNG_SWITCH2_PRO
 #include "switch2_pro.h"
 static int switch2_accept_input(void) { return atomic_load(&gamepadFocused) || runtime_gamepad_background_enabled(); }
 #endif
@@ -388,6 +399,12 @@ static void load_screenshot_button(void) {
 }
 int runtime_gamepad_screenshot_button(void) { return atomic_load(&screenshotButton); }
 void runtime_gamepad_screenshot_button_set(int physical) {
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+    if (physical >= 0 && physical == atomic_load(&amiiboButton)) {
+        atomic_store(&amiiboButton, -1);
+        runtime_setting_remove("controller-amiibo.txt");
+    }
+#endif
     if (physical > CONTROLLER_SWITCH_BUTTONS) return;
     if (physical < 0) physical = -1;
     atomic_store(&screenshotButton, physical);
@@ -399,6 +416,13 @@ void runtime_gamepad_screenshot_button_set(int physical) {
     fprintf(stderr, "[totk-input] screenshot button: %s\n", physical < 0 ? "none" : controller_physical_names[physical]);
 }
 void runtime_gamepad_settings_button_set(int physical) {
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+    if ((physical >= 0 && physical == atomic_load(&amiiboButton)) ||
+        (physical < 0 && (atomic_load(&amiiboButton) == 4 || atomic_load(&amiiboButton) == 5))) {
+        atomic_store(&amiiboButton, -1);
+        runtime_setting_remove("controller-amiibo.txt");
+    }
+#endif
     if (physical > CONTROLLER_SWITCH_BUTTONS) return;
     if (physical < 0) physical = -1;
     atomic_store(&settingsButton, physical);
@@ -411,6 +435,38 @@ void runtime_gamepad_settings_button_set(int physical) {
     gamepad_gestures_changed();
     refresh_gamepads();
 }
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+static const char *amiibo_button_name(int button) {
+#ifdef MNG_SWITCH2_PRO
+    if (button == SWITCH2_PRO_GL) return "gl";
+    if (button == SWITCH2_PRO_GR) return "gr";
+#endif
+    return button >= 0 && button <= CONTROLLER_SWITCH_BUTTONS ? controller_physical_names[button] : NULL;
+}
+static void load_amiibo_button(void) {
+    char path[4096], word[32] = {0};
+    if (!setting_read("controller-amiibo.txt", word, sizeof word, path, sizeof path)) return;
+    word[strcspn(word, " \t\r\n")] = 0;
+    for (int i = 0; i < 64; i++) {   /* a bit of the physical input mask */
+        const char *name = amiibo_button_name(i);
+        if (name && !strcasecmp(word, name) && !amiibo_button_conflicts(i)) {
+            atomic_store(&amiiboButton, i);
+            return;
+        }
+    }
+}
+int runtime_gamepad_amiibo_button(void) { return atomic_load(&amiiboButton); }
+void runtime_gamepad_amiibo_button_set(int physical) {
+    const char *name = amiibo_button_name(physical);
+    if (physical >= 0 && (!name || amiibo_button_conflicts(physical))) return;
+    if (physical < 0) physical = -1;
+    atomic_store(&amiiboButton, physical);
+    if (physical < 0) runtime_setting_remove("controller-amiibo.txt");
+    else setting_write("controller-amiibo.txt", name, "amiibo scan button");
+    gamepad_gestures_changed();
+    refresh_gamepads();
+}
+#endif
 #if TARGET_OS_OSX
 /* macOS counts the keyboard and the mouse as the user's activity, not a game controller: a player using only the
    controller got the screen saver in the middle of a fight (2026-10-28, in Super Smash Bros. Ultimate; pmset listed no display-sleep assertion from
@@ -480,7 +536,7 @@ int runtime_gamepad_type(int *detected) {
     for (GCController *controller in GCController.controllers)
         if (controller.extendedGamepad) { found = gamepad_type_detect(controller.productCategory.UTF8String, controller.vendorName.UTF8String); break; }
 #if TARGET_OS_OSX
-#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#ifdef MNG_SWITCH2_PRO
     if (found < 0 && switch2_pro_connected()) found = GAMEPAD_TYPE_SWITCH;
 #endif
     if (found < 0 && hidPad.present) found = GAMEPAD_TYPE_SWITCH;   /* the generic HID pads are Switch-style */
@@ -633,10 +689,13 @@ void runtime_gamepad_start(void) {
     load_controller_type();
     load_settings_button();
     load_screenshot_button();
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+    load_amiibo_button();
+#endif
     mouse_start();
     dsu_start();   /* subscribe without taking motion away from native controllers */
     hid_pad_start();
-#if defined(GAME_OOT) && TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
     switch2_pro_start(refresh_gamepads, switch2_accept_input);
 #endif
     dispatch_queue_t bg = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);

@@ -81,7 +81,7 @@ static inline int settings_read_number(const char *name, double lo, double hi, d
 /* The pages, in tab order. A page added here is counted in perPage (the panel height), given its tab, and its rows a
    SETTINGS_PAGE_* in the game's settings_rows. VR (zeldaVR) is last and only there while VR is on (settings_pages); a page
    the game does not have (its SETTINGS_HAS_*) has no tab (settings_page_present). */
-enum { SETTINGS_PAGE_DISPLAY, SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_CHEATS, SETTINGS_PAGE_CHARACTERS, SETTINGS_PAGE_MODELS, SETTINGS_PAGE_OCARINA, SETTINGS_PAGE_CLARITY, SETTINGS_PAGE_BLUEPRINTS, SETTINGS_PAGE_TRAVEL, SETTINGS_PAGE_MMD, SETTINGS_PAGE_VR, SETTINGS_PAGES };
+enum { SETTINGS_PAGE_DISPLAY, SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_CHEATS, SETTINGS_PAGE_CHARACTERS, SETTINGS_PAGE_MODELS, SETTINGS_PAGE_OCARINA, SETTINGS_PAGE_CLARITY, SETTINGS_PAGE_BLUEPRINTS, SETTINGS_PAGE_TRAVEL, SETTINGS_PAGE_MMD, SETTINGS_PAGE_AMIIBO, SETTINGS_PAGE_VR, SETTINGS_PAGES };
 static void settings_refresh_all(void);
 static void settings_rebuild(void);
 static void settings_rebuild_in_place(void);       /* the controller stays on its row */
@@ -168,6 +168,19 @@ static TOTKSettingRow *settings_fixed(NSString *title, NSString *value) {
  return settings_row(title,@[value],@[@0],^int{return 0;},nil);
 }
 static NSString *settings_on_off(int on) { return on?settings_text("开","On"):settings_text("关","Off"); }
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
+#include "switch2_pro.h"
+static void settings_switch2_pro_rows(NSMutableArray<TOTKSettingRow *> *rows) {
+ NSString *title=settings_text("Switch 2 Pro 手柄（重启生效）","Switch 2 Pro Controller (next launch)");
+ if(getenv("DM_SW2"))[rows addObject:settings_fixed(title,settings_on_off(switch2_pro_enabled()))];
+ else [rows addObject:settings_row(title,nil,nil,^int{return switch2_pro_enabled();},
+    ^(int v){settings_save_int("switch2-pro.txt",!!v,"Switch 2 Pro Controller");})];
+ if(switch2_pro_connected()){
+  unsigned iv=switch2_pro_interval_ms();
+  [rows addObject:settings_fixed(@"Switch 2 Pro",iv?[NSString stringWithFormat:@"%u ms / %.1f Hz",iv,1000.0/iv]:settings_text("已连接","Connected"))];
+ }
+}
+#endif
 
 /* Helpers a game may leave unused (unused: no warning for a game without such a row, Animal Crossing). */
 __attribute__((unused)) static NSString *settings_ratio_text(float r) {
@@ -241,6 +254,8 @@ typedef struct { int action; const char *zh, *en, *tag; } SettingsAction;
    else it drives. */
 enum { SETTINGS_BIND_PANEL = 100 };
 
+static int settings_pad_family(void);
+static NSString *settings_pad_button(int physical, int family);
 /* The game's part: its features (SETTINGS_HAS_*), declarations, restore at start, rows and key binding actions. */
 #define SETTINGS_GAME_PART 1
 #include "settings_game.h"
@@ -297,6 +312,9 @@ enum { SETTINGS_BIND_PANEL = 100 };
 #ifndef SETTINGS_HAS_BLUEPRINTS
 #define SETTINGS_HAS_BLUEPRINTS 0   /* the 蓝图 page (blueprint_tab.h; Tears of the Kingdom 1.4.3 on the Mac) */
 #endif
+#ifndef SETTINGS_HAS_AMIIBO
+#define SETTINGS_HAS_AMIIBO 0
+#endif
 #ifndef SETTINGS_HAS_CONTRIB
 #define SETTINGS_HAS_CONTRIB 1
 #endif
@@ -335,6 +353,7 @@ static BOOL settings_page_present(NSInteger page) {
   case SETTINGS_PAGE_BLUEPRINTS:return SETTINGS_HAS_BLUEPRINTS;
   case SETTINGS_PAGE_TRAVEL:return SETTINGS_HAS_TRAVEL;
   case SETTINGS_PAGE_MMD:return SETTINGS_HAS_MMD&&SETTINGS_SHOW_MMD;
+  case SETTINGS_PAGE_AMIIBO:return SETTINGS_HAS_AMIIBO;
 #if SETTINGS_HAS_VR
   case SETTINGS_PAGE_VR:return vr_enabled()!=0;
 #else
@@ -691,7 +710,7 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
     (r.scrolls) make the panel taller where the window has room, and their page scroll where it has not. */
  NSUInteger perPage[SETTINGS_PAGES]={0},scrolling[SETTINGS_PAGES]={0},most=0,longest=0;
  for(TOTKSettingRow *r in rows)(r.scrolls?scrolling:perPage)[r.page]+=1+r.extraRows;
- for(NSInteger p=0;p<SETTINGS_PAGES;p++)if(p<SETTINGS_PAGE_BINDINGS||p==SETTINGS_PAGE_VR||p==SETTINGS_PAGE_OCARINA){
+ for(NSInteger p=0;p<SETTINGS_PAGES;p++)if(p<SETTINGS_PAGE_BINDINGS||p==SETTINGS_PAGE_VR||p==SETTINGS_PAGE_OCARINA||p==SETTINGS_PAGE_AMIIBO){
   most=MAX(most,perPage[p]);longest=MAX(longest,perPage[p]+scrolling[p]);}
  /* The rows close up (down to 24 pt, 2 pt apart: a 26 pt menu then meets the next one's edge) when the panel would not fit the window (21:9 or 32:9 on a laptop
     screen), so its title, close button, tabs and first rows stay in view. */
@@ -733,7 +752,7 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
  title.textColor=NSColor.whiteColor;title.frame=NSMakeRect(18,h-38,300,24);[self addSubview:title];
  NSButton *close=[NSButton buttonWithTitle:@"✕" target:self action:@selector(close:)];close.bordered=NO;close.refusesFirstResponder=YES;
  close.font=[NSFont systemFontOfSize:15 weight:NSFontWeightBold];close.contentTintColor=NSColor.whiteColor;close.frame=NSMakeRect(W-40,h-40,28,28);[self addSubview:close];
- NSArray<NSString *> *pageNames=@[settings_text("画面","Display"),settings_text("输入","Input"),settings_text("用户","User"),settings_text("画面效果","Effects"),settings_text("按键设置","Key bindings"),settings_text("着色器贡献","Shaders"),settings_text("性能排行榜","Performance"),settings_text("截图分享","Screenshots"),settings_text("金手指","Cheats"),settings_text("角色替换","Characters"),settings_text("模型选择","Models"),settings_text("陶笛","Ocarina"),settings_text("画面清晰度","Clarity"),settings_text("蓝图下载和分享","Blueprints"),settings_text("瞬移","Fast Travel"),settings_text("换模型","Models (MMD)"),@"VR"];   /* SETTINGS_PAGE_* order */
+ NSArray<NSString *> *pageNames=@[settings_text("画面","Display"),settings_text("输入","Input"),settings_text("用户","User"),settings_text("画面效果","Effects"),settings_text("按键设置","Key bindings"),settings_text("着色器贡献","Shaders"),settings_text("性能排行榜","Performance"),settings_text("截图分享","Screenshots"),settings_text("金手指","Cheats"),settings_text("角色替换","Characters"),settings_text("模型选择","Models"),settings_text("陶笛","Ocarina"),settings_text("画面清晰度","Clarity"),settings_text("蓝图下载和分享","Blueprints"),settings_text("瞬移","Fast Travel"),settings_text("换模型","Models (MMD)"),@"amiibo",@"VR"];   /* SETTINGS_PAGE_* order */
  NSMutableArray<NSString *> *tabNames=[NSMutableArray array];   /* the pages this game has (settings_page_present) */
  for(NSInteger p=0;p<SETTINGS_PAGES;p++)if(settings_page_present(p))[tabNames addObject:pageNames[(NSUInteger)p]];
  TOTKTabs *tabs=[[TOTKTabs alloc] initWithLabels:tabNames target:self action:@selector(tabChanged:)];
@@ -842,6 +861,11 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
  NSView *mmd=[self modelSwapPageWithFrame:bindingsFrame];[self addSubview:mmd];[pages addObject:mmd];   /* mmd_tab.h */
 #else
  [pages addObject:[[NSView alloc] initWithFrame:NSZeroRect]];   /* no 换模型 page */
+#endif
+#if SETTINGS_HAS_AMIIBO
+ [pages addObject:rowPage(SETTINGS_PAGE_AMIIBO)];
+#else
+ [pages addObject:[[NSView alloc] initWithFrame:NSZeroRect]];
 #endif
 #if SETTINGS_HAS_VR
  if(vr_enabled())[pages addObject:rowPage(SETTINGS_PAGE_VR)];
