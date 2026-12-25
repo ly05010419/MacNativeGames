@@ -449,6 +449,7 @@ import tools.prebuilt as prebuilt  # noqa: E402   the release's programs of this
 import tools.translator_code as translator_code  # noqa: E402   a translator is its code: another signature is the same one
 from tools.app_seal import seal_problem  # noqa: E402   an app's own signature, and codesign's words about it
 import tools.finder_marks as finder_marks  # noqa: E402   what Finder puts on an app's folder and codesign refuses
+import tools.app_info as app_info  # noqa: E402   an app's Info.plist, whatever its paths hold
 import tools.first_start as first_start  # noqa: E402   macOS reading a new app, done before the player opens it
 import tools.folder_check as folder_check  # noqa: E402   the disks of the work folder and of the app can hold the build
 import tools.mac_memory as mac_memory  # noqa: E402   a game whose largest block of memory this Mac's GPU can never hold
@@ -2244,8 +2245,9 @@ def keep_game_data(new, old, *, verify=app_seal_valid, _moves=None):
             continue
         swapped.append((bundle, fresh))
     if swapped and not verify(new):   # one check of the seal for every bundle moved (16 s each)
+        said = seal_problem(new) or 'it verified when asked again'   # codesign's words, before the bundles go back
         _moves.restore(start)
-        why.update((bundle.name, 'the new app\'s seal did not verify with it') for bundle, _ in swapped)
+        why.update((bundle.name, f'the new app\'s seal did not verify with it: {said}') for bundle, _ in swapped)
         swapped = []
     _moves.discard.extend(fresh for _, fresh in swapped)
     for bundle in [*helpers.glob('ShaderData-*.bundle'), *helpers.glob('Pipelines-*.bundle')]:   # a signature-only bundle must have been replaced
@@ -3023,7 +3025,7 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
     if version in ('v143', 'botw160', 'botw190') and native_5k is not None:
         info['MNGNative5K'] = native_5k   # explicit on/off survives runtime updates; absent means automatic
     import plistlib
-    (tmp / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+    (tmp / 'Contents/Info.plist').write_bytes(app_info.dumps(info))
     (tmp / 'Contents/PkgInfo').write_bytes(b'APPL????')
     sign_app(tmp, logs)  # A failed seal must not remove the previous working app.
     wait_until_closed(out, '4/4 app: ')

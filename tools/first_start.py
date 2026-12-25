@@ -14,14 +14,18 @@ CHECK_ONCE_S = 1800   # macOS reading a new app: 231 s for 35 GB (M6), longer fr
 
 
 def ask_launcher(app):
-    """What keeps the app, in the place where it stays, from starting; None when it is ready."""
+    """What keeps the app, in the place where it stays, from starting; None when it is ready, and when there was no answer in
+    CHECK_ONCE_S: macOS is then still reading it, or a window of its own waits for a click. That says nothing against the
+    app, whose seal was checked before, and used to throw away hours of packaging (the site's reports 1020 and 1674)."""
     contents = Path(app) / 'Contents'
     try:
         launcher = plistlib.loads((contents / 'Info.plist').read_bytes())['CFBundleExecutable']
         done = subprocess.run([str(contents / 'MacOS' / launcher), '--check'], capture_output=True, text=True, errors='replace',
                               timeout=CHECK_ONCE_S)
     except subprocess.TimeoutExpired:
-        return f'no answer in {CHECK_ONCE_S / 60:.0f} minutes'
+        print(f'   macOS has not let the app start in {CHECK_ONCE_S / 60:.0f} minutes: it is still reading it, or one of its windows '
+              'waits for an answer. The app is complete and stays; its first start may take as long', flush=True)
+        return None
     except (KeyError, ValueError):
         return 'its Info.plist names no launcher'
     except OSError as error:

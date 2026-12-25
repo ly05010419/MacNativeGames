@@ -696,7 +696,7 @@ def record_commit(tmp, work, *, native_5k=None, game=None):
     else:
         info['MNGNative5K'] = native_5k
     build_app.record_controller_access(info, game)
-    path.write_bytes(plistlib.dumps(info))
+    path.write_bytes(build_app.app_info.dumps(info))
 
 
 def renew_open_fonts(folder):

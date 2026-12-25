@@ -332,11 +332,17 @@ class CheckInstalled(unittest.TestCase):
             build_app.check_installed(app, self.root, [])
         self.assertTrue(app.is_dir())   # there was none before it; its log and its files are there to look at
 
-    def test_an_app_that_says_nothing_or_never_answers_stops_the_build_too(self):
-        for number, (answer, words) in enumerate((('exit 7', 'exit 7'), ('sleep 20', 'no answer in'))):
-            with self.subTest(answer=answer), mock.patch.object(first_start, 'CHECK_ONCE_S', 0.5 if 'sleep' in answer else 60), \
-                    self.assertRaisesRegex(build_app.BuildError, f'the app does not start: {words}'):
-                build_app.check_installed(answering(self.root / f'{number}.app', answer), self.root, [])
+    def test_an_app_that_says_nothing_stops_the_build_too(self):
+        with self.assertRaisesRegex(build_app.BuildError, 'the app does not start: exit 7'):
+            build_app.check_installed(answering(self.root / '7.app', 'exit 7'), self.root, [])
+
+    def test_an_app_macos_is_still_reading_stays(self):
+        """The site's reports 1020 and 1674: 30 minutes without an answer ended the build as "does not start"."""
+        app = answering(self.root / 'slow.app', 'sleep 20')
+        with mock.patch.object(first_start, 'CHECK_ONCE_S', 0.5), mock.patch('builtins.print') as said:
+            build_app.check_installed(app, self.root, [])
+        self.assertTrue(app.is_dir())
+        self.assertIn('The app is complete and stays', ' '.join(str(c.args[0]) for c in said.call_args_list if c.args))
 
     def test_a_launcher_macos_does_not_start_stops_the_build_too(self):
         app = answering(self.root / 'My Game.app', 'exit 0')

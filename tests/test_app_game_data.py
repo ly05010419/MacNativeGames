@@ -86,7 +86,7 @@ class KeepGameData(unittest.TestCase):
     def test_a_signature_only_shader_bundle_says_each_other_reason(self):
         shaders = data_bundle(self.old, name='ShaderData-v143.bundle', seal=b'shaders', data=b'seed')
         build_app.shader_signature_only(self.new, shaders)
-        with self.assertRaisesRegex(build_app.BuildError, r"\(the new app's seal did not verify with it\)"):
+        with self.assertRaisesRegex(build_app.BuildError, r"\(the new app's seal did not verify with it: .+\)"):
             build_app.keep_game_data(self.new, self.old, verify=lambda app: False)
         self.assertTrue((shaders/IMAGE).is_file())
         build_app.remove_tree(self.old)
