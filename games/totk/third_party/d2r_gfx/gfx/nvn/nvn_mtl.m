@@ -3646,16 +3646,28 @@ static uint64_t g_pass_draw0;   // g_stat_draw when the current render pass open
 static int g_chunk_first = -1, g_chunk_size, g_sub_chunks;
 static _Atomic int g_chunk_first_request = -1, g_chunk_size_request = -1;
 static uint64_t g_chunk_mark, g_chunk_commits;
+#include "nvn_chunk_auto.h"
+#if CHUNK_AUTO_DEFAULT
+int nvn_fps_lock(void); int mfx_requested(void);
+#endif
 static void chunk_cfg(void) {
     // Apply control-thread requests only at submission boundaries. Encoder,
     // allocator, barriers and final fence lifetime remain on the replay thread.
-    static int base_first = -1, base_size;
+    static int base_first = -1, base_size, from_env;
     if (base_first < 0) {
-        const char *e = getenv("TOTK_CHUNK_DRAWS"), *f = getenv("TOTK_CHUNK_FIRST");
+        const char *e = getenv("TOTK_CHUNK_DRAWS"), *f = getenv("TOTK_CHUNK_FIRST"); from_env = e || f;
         base_size = e ? atoi(e) : 40; base_first = f ? atoi(f) : 30;
         if (base_size <= 0 || base_first <= 0) base_size = base_first = 0;
     }
     int size = atomic_load(&g_chunk_size_request), first = atomic_load(&g_chunk_first_request);
+#if CHUNK_AUTO_DEFAULT
+    static chunk_auto held;
+    if (!from_env && size < 0 && first < 0 &&
+        chunk_auto_large(&held, nvn_fps_lock() == 60 && !mfx_requested(), atomic_load(&g_cur_frame), clock_gettime_nsec_np(CLOCK_UPTIME_RAW)))
+        size = first = CHUNK_AUTO_DRAWS;
+#else
+    (void)from_env;
+#endif
     if (size < 0) size = base_size;
     if (first < 0) first = base_first;
     if (!size || !first) size = first = 0;
