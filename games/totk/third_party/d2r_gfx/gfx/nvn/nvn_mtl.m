@@ -4613,6 +4613,7 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "pool_wait_precise")) { if(v!=0&&v!=1)return; atomic_store(&g_pool_wait_precise,v); MLOG("[flag] pool_wait_precise = %d (candidate)",v); return; }
     if (!strcmp(name, "pool_wait_stats")) { atomic_store(&g_pool_wait_dump,1); return; }
     if (!strcmp(name, "pool_wait_trace")) { atomic_store(&g_pool_wait_trace, v < 0 ? 0 : v > 16 ? 16 : v); MLOG("[flag] pool_wait_trace = %d waits", atomic_load(&g_pool_wait_trace)); return; }
+    if (!strcmp(name, "dispatch_rangeless")) { atomic_store(&g_dbar_rangeless, v != 0); MLOG("[flag] dispatch_rangeless = %d", v != 0); return; }   // nvn_dispatch_order.h
     if (!strcmp(name, "draw_barriers")) {
         if (!oot_bar_allowed() || (v != 0 && v != 1)) { MLOG("[flag] draw_barriers requires OOT Mac and 0|1"); return; }
         atomic_store_explicit(&g_oot_bar_request, v, memory_order_relaxed);

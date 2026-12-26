@@ -88,12 +88,12 @@ def push_bank():
     return re.search(r'#define NVN_PUSH_BANK (\d+)', (NVN / 'nvn_obj.h').read_text()).group(1)
 
 
-def defaults(defines, target):
-    """DSP_BARRIER_DEFAULT as the header sets it for one configuration (preprocessor only)."""
+def defaults(defines, target, name='DSP_BARRIER_DEFAULT'):
+    """A default as the header sets it for one configuration (preprocessor only)."""
     sdk = 'iphoneos' if 'ios' in target else 'macosx'
     root = subprocess.run(['xcrun', '--sdk', sdk, '--show-sdk-path'], capture_output=True, text=True)
     if root.returncode: return None
-    src = '#define MLOG(...)\n#include "nvn_dispatch_order.h"\nint value = DSP_BARRIER_DEFAULT;\n'
+    src = f'#define MLOG(...)\n#include "nvn_dispatch_order.h"\nint value = {name};\n'
     r = subprocess.run(['xcrun', 'clang', '-E', '-x', 'c', '-target', target, '-isysroot', root.stdout.strip(), *defines, f'-I{NVN}', '-'],
                        input=src, capture_output=True, text=True)
     if r.returncode: raise AssertionError(r.stderr[-2000:])
@@ -107,6 +107,14 @@ class Defaults(unittest.TestCase):
         self.assertEqual(defaults(['-DGAME_OOT=1', '-DGAME_NS2=1'], mac), 1)
         for cfg in ([], ['-DTOTK_GAME_V143=1'], ['-DGAME_BOTW=1'], ['-DGAME_DKB=1', '-DGAME_NS2=1'], ['-DGAME_POKOPIA=1', '-DGAME_NS2=1']):
             self.assertEqual(defaults(cfg, mac), 0, cfg)
+
+    def test_rangeless_dispatches_follow_the_game_in_ocarina_of_time_on_the_mac_only(self):
+        mac = 'arm64-apple-macos26'
+        self.assertEqual(defaults(['-DGAME_OOT=1', '-DGAME_NS2=1'], mac, 'DSP_RANGELESS_DEFAULT'), 1)
+        for cfg in ([], ['-DGAME_BOTW=1'], ['-DGAME_FEFW=1', '-DGAME_NS2=1'], ['-DGAME_DKB=1', '-DGAME_NS2=1']):
+            self.assertEqual(defaults(cfg, mac, 'DSP_RANGELESS_DEFAULT'), 0, cfg)
+        ios = defaults(['-DGAME_OOT=1', '-DGAME_NS2=1'], 'arm64-apple-ios26', 'DSP_RANGELESS_DEFAULT')
+        if ios is not None: self.assertEqual(ios, 0)
 
     def test_ios_keeps_the_full_order(self):
         ios = defaults(['-DGAME_OOT=1', '-DGAME_NS2=1'], 'arm64-apple-ios26')

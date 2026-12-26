@@ -12,7 +12,8 @@
    - the encoder holds work of unknown reach since its last barrier: a host operation (copies, uploads, uniform updates,
      fills and the host's helper dispatches all go through blit_kind) or a dispatch kept in the full order;
    - it has a binding whose reach is no memory range (cs_rangeless, nvn_mtl.m) when DM_NVN_DISPATCH_RANGELESS=0: the full
-     order on both sides. With DM_NVN_DISPATCH_RANGELESS=1 (the default, matching nxnative's rangeless dispatch rule),
+     order on both sides. With DM_NVN_DISPATCH_RANGELESS=1 (the default for Ocarina of
+     Time on the Mac, 0 for every other game until it is measured there; as nxnative eaf327a7),
      rangeless guest dispatches follow the game's barriers against other guest dispatches, while staying ordered after
      and before host operations (blit_kind puts a barrier before every host op and marks g_dsp_unknown for the dispatch
      after it).
@@ -25,6 +26,7 @@
    for Ocarina of Time on the Mac (where OOT_DRAW_BARRIERS already orders draw passes by the game's barriers), full for
    every other game until it is measured there. */
 #pragma once
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +48,14 @@
 #endif
 #endif
 
+#ifndef DSP_RANGELESS_DEFAULT
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+#define DSP_RANGELESS_DEFAULT 1
+#else
+#define DSP_RANGELESS_DEFAULT 0
+#endif
+#endif
+
 static int g_dsp_game_bar = 1;   // a game barrier or an ordering point since the last dispatch in the shared encoder
 static int g_dsp_unknown;        // the shared encoder holds work of unknown reach since its last barrier
 static uint64_t g_dsp_host_ops;  // host operations put into the shared encoder (blit_kind)
@@ -61,12 +71,14 @@ static int dbar_game(void) {
     }
     return v;
 }
+static _Atomic int g_dbar_rangeless = -1;   // "flag dispatch_rangeless 0|1" sets it while the game runs (A/B)
 static int dbar_rangeless(void) {
-    static int v = -1;
+    int v = atomic_load_explicit(&g_dbar_rangeless, memory_order_relaxed);
     if (v < 0) {
         const char *e = getenv("DM_NVN_DISPATCH_RANGELESS");
-        v = e && *e ? atoi(e) != 0 : 1;
-        MLOG("compute dispatches (rangeless): %s (DM_NVN_DISPATCH_RANGELESS=%d%s)", v ? "ordered by the game's barriers" : "full order", v, e && *e ? "" : ", default");
+        int set = e && *e, unset = -1; v = set ? atoi(e) != 0 : DSP_RANGELESS_DEFAULT;
+        if (!atomic_compare_exchange_strong(&g_dbar_rangeless, &unset, v)) v = unset;
+        MLOG("compute dispatches with a binding that has no range: %s (DM_NVN_DISPATCH_RANGELESS=%d%s)", v ? "ordered by the game's barriers" : "full order", v, set ? "" : ", this game's default");
     }
     return v;
 }
