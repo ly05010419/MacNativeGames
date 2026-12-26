@@ -25,7 +25,10 @@
 #include <TargetConditionals.h>
 #endif
 
-enum { RESOURCE_MEMORY_MODS_MB = 256, RESOURCE_MEMORY_MOST_MB = 1024 };
+/* RESOURCE_MEMORY_MODS_MB is the number to change for another default. The game fills whatever it gets with resources it has
+   already shown, down to 40 MiB free, so the app's memory grows by up to that much in a long session (1,024: the user's choice
+   for a 16 GB Mac, 2026-12-26). The most is what the instruction can load: 1,076 + 3,008 MiB stays below 4 GiB. */
+enum { RESOURCE_MEMORY_MODS_MB = 1024, RESOURCE_MEMORY_MOST_MB = 3008 };
 #define RESOURCE_MEMORY_ORIGINAL 0x52a86802u   /* mov w2, #0x43400000 */
 
 /* What is added, in bytes: a multiple of 2 MiB (the heap's granularity). */

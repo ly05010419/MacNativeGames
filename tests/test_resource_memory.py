@@ -44,15 +44,15 @@ class ResourceMemory(unittest.TestCase):
 
     def test_more_with_mods(self):
         extra, word = self.run_with(TOTK_ROMFS_MODS=self.mods)
-        self.assertEqual(extra, 256)
-        self.assertEqual(self.constant(word), 0x43400000 + (256 << 20))
+        self.assertEqual(extra, 1024)
+        self.assertEqual(self.constant(word), 0x43400000 + (1024 << 20))
 
     def test_not_in_the_ios_export_nor_with_a_pool_of_the_players(self):
         for name in ('TOTK_EXPORT_IOS', 'TOTK_APP_POOL'):
             self.assertEqual(self.run_with(TOTK_ROMFS_MODS=self.mods, TOTK_RESOURCE_EXTRA_MB=128, **{name: '1'})[0], 0, name)
 
     def test_the_switch(self):
-        for asked, given in ((0, 0), (128, 128), (129, 128), (-5, 0), (99999, 1024)):
+        for asked, given in ((0, 0), (128, 128), (129, 128), (-5, 0), (99999, 3008)):
             extra, word = self.run_with(TOTK_ROMFS_MODS=self.mods, TOTK_RESOURCE_EXTRA_MB=asked)
             self.assertEqual((extra, self.constant(word)), (given, 0x43400000 + (given << 20)))
 
