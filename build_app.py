@@ -52,7 +52,7 @@ import os, sys
 # No bytecode from this command or from any Python it starts: a work folder's environment can run the Python inside the
 # signed MNG Launcher.app, and a .pyc file written there breaks the app's seal (tests/test_python_no_bytecode.py).
 sys.dont_write_bytecode, os.environ['PYTHONDONTWRITEBYTECODE'] = True, '1'
-import argparse, concurrent.futures, contextlib, ctypes, errno, glob, hashlib, itertools, json, platform, plistlib, shutil, struct, subprocess, threading, time
+import argparse, concurrent.futures, contextlib, ctypes, errno, glob, hashlib, itertools, json, platform, plistlib, shutil, struct, subprocess, threading, time, traceback
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
@@ -452,7 +452,7 @@ import tools.finder_marks as finder_marks  # noqa: E402   what Finder puts on an
 import tools.app_info as app_info  # noqa: E402   an app's Info.plist, whatever its paths hold
 import tools.first_start as first_start  # noqa: E402   macOS reading a new app, done before the player opens it
 import tools.folder_check as folder_check  # noqa: E402   the disks of the work folder and of the app can hold the build
-from tools.failure_reason import failure_reason  # noqa: E402  the last error of a failed step, on its ERROR line
+from tools.failure_reason import failure_reason, macos_refused  # noqa: E402  the last error of a failed step, on its ERROR line
 import tools.mac_memory as mac_memory  # noqa: E402   a game whose largest block of memory this Mac's GPU can never hold
 
 
@@ -4327,6 +4327,13 @@ if __name__ == '__main__':
         main(sys.argv[1:])
     except BuildError as e:
         print(f'\nERROR: {e}', file=sys.stderr)
+        sys.exit(1)
+    except PermissionError as e:   # its traceback stays in the log, then what the player can do
+        words = macos_refused(e)
+        if not words:
+            raise
+        traceback.print_exc()
+        print(f'\nERROR: {words}', file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)

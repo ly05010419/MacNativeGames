@@ -1,6 +1,7 @@
 """The ERROR line of a failed step says why it failed (tools/failure_reason.py; the site's reports 1745, 1760, 1772)."""
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,7 +10,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 import build_app  # noqa: E402
 from tools.builder_jobs.build_job import _FULL_OUTPUT  # noqa: E402
-from tools.failure_reason import LONGEST, failure_reason  # noqa: E402
+from tools.failure_reason import LONGEST, failure_reason, macos_refused  # noqa: E402
 from tools.port_app import adapter  # noqa: E402
 
 STOPS = 'raise ValueError("not enough disk space: need 24.4 GiB plus reserve")'
@@ -33,6 +34,28 @@ class Reason(unittest.TestCase):
 
     def test_a_long_one_is_cut(self):
         self.assertEqual(len(failure_reason(['ValueError: ' + 'x' * 5000])), LONGEST + 2)
+
+
+class Refused(unittest.TestCase):
+    """Reports 1775, 1785, 1786, 1789: a folder macOS keeps from the app that runs the build."""
+
+    def test_the_words(self):
+        self.assertIn('/v/x.app.partial', macos_refused(PermissionError(1, 'Operation not permitted', '/v/x.app.partial')))
+        self.assertEqual(macos_refused(PermissionError(13, 'Permission denied', '/v')), '')
+
+    def test_both_scripts_end_with_them(self):
+        for script in ('build_app.py', 'update_runtime.py'):
+            text = (REPO / script).read_text()
+            end = text[text.rindex("if __name__ == '__main__':"):]
+            code = ('import sys; sys.path.insert(0, sys.argv[1]); sys.argv[1:] = []\n'
+                    f'import {script[:-3]} as script\n'
+                    'def main(argv): raise PermissionError(1, "Operation not permitted", "/v/x.app.partial")\n'
+                    'space = dict(vars(script), main=main, __name__="__main__")\n'
+                    f'exec({end!r}, space)')
+            run = subprocess.run([sys.executable, '-B', '-c', code, str(REPO)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            self.assertIn('Traceback', run.stderr)
+            self.assertRegex(run.stderr.splitlines()[-1], r'^ERROR: macOS did not let this build use /v/x\.app\.partial')
 
 
 class Steps(unittest.TestCase):

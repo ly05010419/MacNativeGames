@@ -3,6 +3,7 @@
 A failed step was "import-original-nup failed (full output: ...)" with the reason at the end of the lines below it. The
 list of failed builds on the site and MNG Launcher's first line show the ERROR line only: 1745 was a full disk, 1760 a
 damaged game file and 1772 a damaged update, and all three read the same (2026-12-26). Standard library only."""
+import errno
 import re
 
 LONGEST = 300
@@ -20,3 +21,13 @@ def failure_reason(lines):
         text = found[2] if found[1] in _PLAIN else f'{found[1]}: {found[2]}'
         return ': ' + (text if len(text) <= LONGEST else text[:LONGEST - 1] + '…')
     return ''
+
+
+def macos_refused(error):
+    """The ERROR line for a file macOS itself did not let the build touch (EPERM; a folder's own permissions give EACCES),
+    '' for any other error. Reports 1775, 1785, 1786 and 1789 said only that the script had stopped."""
+    if getattr(error, 'errno', None) != errno.EPERM:
+        return ''
+    return (f'macOS did not let this build use {error.filename}: in System Settings > Privacy & Security, allow the app that runs '
+            'the build (MNG Launcher, or your terminal) under Files & Folders, or under Full Disk Access; then try again, '
+            'or choose another folder')

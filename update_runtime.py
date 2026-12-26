@@ -48,11 +48,11 @@ not closed.
 import os, sys
 # no bytecode from this command or a Python it starts: build_app.py says why
 sys.dont_write_bytecode, os.environ['PYTHONDONTWRITEBYTECODE'] = True, '1'
-import argparse, json, plistlib, re, struct, subprocess, time
+import argparse, json, plistlib, re, struct, subprocess, time, traceback
 from pathlib import Path
 
 import build_app
-from build_app import APPS, VERSIONS, BuildError, clone, run, say, sha256
+from build_app import APPS, VERSIONS, BuildError, clone, macos_refused, run, say, sha256
 
 
 # The ports whose games/<game>/build.py updates an installed app without its game files: blocker(app, work) says why it
@@ -1172,6 +1172,13 @@ if __name__ == '__main__':
         main(sys.argv[1:])
     except BuildError as e:
         print(f'\nERROR: {e}', file=sys.stderr)
+        sys.exit(1)
+    except PermissionError as e:   # its traceback stays in the log, then what the player can do
+        words = macos_refused(e)
+        if not words:
+            raise
+        traceback.print_exc()
+        print(f'\nERROR: {words}', file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)
