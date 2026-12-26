@@ -111,6 +111,19 @@ class NupTree:
         yield data
 
 
+class WithoutFile:
+    """A RomFS tree without one file, if it has it (--leave-out). Some Breath of the Wild NS2 packages hold the game's module
+    registration (.nrr), others do not; the build writes its own (prepare_nro.py add_nrr). Without the package's, both give the
+    same image, checked against the same SHA-256 (reports 1771 and 1842-1864, #2644)."""
+
+    def __init__(self, tree, path):
+        self.tree, self.path = tree, path
+        self.label, self.integrity, self.chunks = tree.label, tree.integrity, tree.chunks
+
+    def files(self):
+        return [(rel, size) for rel, size in self.tree.files() if rel != self.path]
+
+
 def tree_entries(reader, directory, children):
     """(path, file index) of every file under a directory of a .nup. Its names are not trusted: a path of the package never
     leaves the tree, and a directory reached twice stops the import."""
@@ -336,6 +349,7 @@ def main():
                         '(build_app.py adopt_game_data): index it instead of packing the folder again')
     parser.add_argument('--sha256', help='with --adopted-image: the SHA-256 build_app.py checked it has')
     parser.add_argument('--romfs-output', type=Path, help='where the RomFS image and index go (default: <output>/romfs)')
+    parser.add_argument('--leave-out', help='a RomFS file the build writes itself: not packed when the source has it')
     parser.add_argument('--nup-lib', type=Path, help='the folder of the .nup reader (games/oot/third_party/nup)')
     parser.add_argument('--title', help='with --addons or --list-addons: the application\'s title ID (16 hex digits)')
     parser.add_argument('--addons', type=Path, help='only the add-on packs: each into <this folder>/<index>')
@@ -360,12 +374,13 @@ def main():
             return
         modules = game.import_exefs(args.output)
         romfs_output = args.romfs_output or args.output / 'romfs'
+        tree = WithoutFile(game.romfs, args.leave_out) if args.leave_out else game.romfs
         if args.adopted_image:
             if not args.sha256:
                 parser.error('--adopted-image needs --sha256')
-            romfs = index_adopted(game.romfs, romfs_output, args.sha256, args.adopted_image)
+            romfs = index_adopted(tree, romfs_output, args.sha256, args.adopted_image)
         else:
-            romfs = pack_tree(game.romfs, romfs_output)
+            romfs = pack_tree(tree, romfs_output)
         print(json.dumps(dict(update=game.version, exefs=modules, romfs=romfs)))
     finally:
         game.close()

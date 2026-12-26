@@ -3355,6 +3355,13 @@ def ns2_import_addon(py, tree, source, source_args, index, pin, aoc, staging, lo
 
 
 def step_code_ns2(tree, dump, g, env, logs, app=None, mod=None):
+def ns2_leave_out(expected):
+    """import_dump.py's arguments for the RomFS file this build writes itself (prepare_nro.py add_nrr): the package may hold
+    one or not, and the verified image is the one without it."""
+    nro = expected.get('nro', {})
+    return ['--leave-out', nro['nrr']] if nro.get('nrr_absent') else []
+
+
     """The dump's ExeFS and RomFS into the work folder (import_dump.py), checked against the verified values, and the code
     rewritten for Apple silicon as for Tears of the Kingdom, the result checked against the verified rewrite. With mod
     (Tears of the Kingdom NS2 only), its main-module code patches are merged first, as 1.4.3's (merge_mod_exefs): the
@@ -3373,12 +3380,12 @@ def step_code_ns2(tree, dump, g, env, logs, app=None, mod=None):
     if not imported() and not adopt_game_data(
             tree, app, v, romfs, logs, index=lambda image, digest, source: [
                 py, 'scripts/import_dump.py', dump, '--output', tree / f'extracted/{v}', '--update', g['update'],
-                *ns2_source_args(dump), '--adopted-image', source, '--sha256', digest, '--romfs-output', image.parent]):
+                *ns2_source_args(dump), *ns2_leave_out(expected), '--adopted-image', source, '--sha256', digest, '--romfs-output', image.parent]):
         say(f'1/4 code: importing the dump (its code and the {expected["romfs"]["size"] / 2**30:.1f} GB of game data; a few minutes)'
             + ('' if romfs_mismatch(romfs, expected) is None else f': {romfs_mismatch(romfs, expected)}'))
         shutil.rmtree(exefs, ignore_errors=True)   # of an import that was stopped after its code: import_dump.py would refuse
         run([py, 'scripts/import_dump.py', dump, '--output', tree / f'extracted/{v}', '--update', g['update'],
-             *ns2_source_args(dump)], logs / f'import_dump-{v}.log', cwd=tree)
+             *ns2_source_args(dump), *ns2_leave_out(expected)], logs / f'import_dump-{v}.log', cwd=tree)
     for n, h in expected['exefs_sha256'].items():
         if not (exefs / n).is_file():
             raise BuildError(f'ExeFS {n} is missing from the dump; not the supported version')
