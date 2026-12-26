@@ -21,6 +21,7 @@ from inputs import CROSS, EXPECTED, GAME, MERGED, MODULES, check, extract, font_
 
 REPO = GAME.parents[1]
 sys.path.insert(0, str(REPO))
+from tools.failure_reason import failure_reason  # noqa: E402  the last error of a failed step, on its ERROR line
 from tools.port_app.digests import Digests
 from tools.port_app.make_path import make_path
 from tools.port_app import adapter, game_data
@@ -124,7 +125,7 @@ def run(cmd, log, env):
         done = subprocess.run(cmd, cwd=GAME, env=env, stdout=out, stderr=subprocess.STDOUT)
     if done.returncode:   # MNG Launcher sends the log a 'full output: <log>' names with an error report
         tail = '\n'.join(log.read_text(errors='replace').splitlines()[-12:])
-        raise ValueError(f'{log.stem} failed (full output: {log})\n{tail}')
+        raise ValueError(f'{log.stem} failed{failure_reason(tail.splitlines())} (full output: {log})\n{tail}')
 
 
 def build(work, source, fonts, cross, output, jobs, *, replace=False, record_work=None):

@@ -1,0 +1,63 @@
+"""The ERROR line of a failed step says why it failed (tools/failure_reason.py; the site's reports 1745, 1760, 1772)."""
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+import build_app  # noqa: E402
+from tools.builder_jobs.build_job import _FULL_OUTPUT  # noqa: E402
+from tools.failure_reason import LONGEST, failure_reason  # noqa: E402
+from tools.port_app import adapter  # noqa: E402
+
+STOPS = 'raise ValueError("not enough disk space: need 24.4 GiB plus reserve")'
+# Scripts that run in a copy in the work folder, without tools/ beside them, and tools that are not Python
+WITHOUT = {'games/ori/scripts/build_ori.py', 'games/tmnt/scripts/tmnt_pipelines.py'}
+
+
+class Reason(unittest.TestCase):
+    def test_the_last_error(self):
+        self.assertEqual(failure_reason(['Traceback (most recent call last):', '  File "x.py", line 3', 'ValueError: corrupt ExeFS: exefs/main']),
+                         ': corrupt ExeFS: exefs/main')
+        self.assertEqual(failure_reason(["PermissionError: [Errno 1] Operation not permitted: 'a'"]),
+                         ": PermissionError: [Errno 1] Operation not permitted: 'a'")
+        self.assertEqual(failure_reason(['ValueError: the cause', "subprocess.CalledProcessError: Command '['x']' returned non-zero exit status 1."]),
+                         ': the cause')
+
+    def test_nothing_to_say(self):
+        self.assertEqual(failure_reason([]), '')
+        self.assertEqual(failure_reason(['make: *** [all] Error 1', 'KeyboardInterrupt']), '')
+        self.assertEqual(failure_reason(['ValueError: x failed (full output: /w/a.log)']), '')   # the outer log stays the one sent
+
+    def test_a_long_one_is_cut(self):
+        self.assertEqual(len(failure_reason(['ValueError: ' + 'x' * 5000])), LONGEST + 2)
+
+
+class Steps(unittest.TestCase):
+    def first_line(self, start):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'logs/step.log'
+            with self.assertRaises((ValueError, build_app.BuildError)) as stopped:
+                start([sys.executable, '-c', STOPS], log)
+            line = str(stopped.exception).splitlines()[0]
+            self.assertEqual(_FULL_OUTPUT.search(line)[1], str(log))   # MNG Launcher still finds the log
+            return line
+
+    def test_build_app(self):
+        self.assertIn('need 24.4 GiB', self.first_line(build_app.run))
+
+    def test_every_ports_steps(self):
+        self.assertIn('need 24.4 GiB', self.first_line(lambda cmd, log: adapter.run_to_log(cmd, log, 'step')))
+
+    def test_no_build_script_leaves_it_out(self):
+        for path in [REPO / 'build_app.py', *REPO.glob('tools/**/*.py'), *REPO.glob('games/*/build.py'), *REPO.glob('games/*/scripts/*.py')]:
+            name = str(path.relative_to(REPO))
+            for line in path.read_text(errors='replace').splitlines():
+                if name not in WITHOUT and re.search(r"full output: \{log\}", line):
+                    self.assertIn('failure_reason(', line, name)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -10,6 +10,8 @@ extracted with the pinned hactool, which verifies every IVFC level; the result i
 them.
 usage: extract_aoc_romfs.py <game file> --keys <prod.keys> --hactool <pinned hactool> --output <new folder> [--expected <expected-v1.6.0.json>]
 The output folder gets one subfolder per add-on content index: <output>/1/{romfs.bin, index.json, runtime-index.bin}.
+A game file without one of the packs, or without both, gives the ones it holds: the game runs without them, as it does from
+a base game with its separate update and no DLC (reports 1794, 1799, 1800: a 1.6.0 image without add-on content).
 """
 import argparse
 import hashlib
@@ -44,7 +46,6 @@ def aoc_ncas(game, keys):
             sections = [i for i in range(4) if h[0x240 + i * 16:0x240 + i * 16 + 4] != bytes(4)]
             require(sections == [0] and h[0x400 + 2] == 0 and h[0x400 + 3] == 3, 'Expected one RomFS section with an IVFC hash tree')   # fs type RomFS, IVFC
             found.setdefault(AOC[r['title_id']], []).append(r)
-    require(sorted(found) == [1, 2], f'Expected add-on content 1 and 2 in the game file, found {sorted(found)}')
     return found
 
 

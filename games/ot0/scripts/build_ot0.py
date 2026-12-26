@@ -15,6 +15,7 @@ sys.path.insert(0, str(OT0 / 'scripts'))
 import versions
 if str(OT0.parents[1]) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(OT0.parents[1]))
+from tools.failure_reason import failure_reason  # noqa: E402  the last error of a failed step, on its ERROR line
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
 from tools.port_app import adapter, bundle, game_data  # noqa: E402  the shared steps, the app's signing, its GameData bundle
 from tools.port_app.digests import Digests  # noqa: E402  the RomFS image's digest, read once while unchanged
@@ -80,7 +81,7 @@ def run(cmd, log, env=None):
         code = subprocess.run([str(c) for c in cmd], cwd=OT0, env=env, stdout=f, stderr=subprocess.STDOUT).returncode
     if code:
         tail = '\n'.join(log.read_text(errors='replace').splitlines()[-20:])
-        raise BuildError(f'{log.stem} failed (exit {code}); full output: {log}\n{tail}')
+        raise BuildError(f'{log.stem} failed (exit {code}){failure_reason(tail.splitlines())}; full output: {log}\n{tail}')
 
 
 def sha256(path):

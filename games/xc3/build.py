@@ -36,6 +36,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
+from tools.failure_reason import failure_reason  # noqa: E402  the last error of a failed step, on its ERROR line
 from tools.port_app import adapter, bundle  # noqa: E402  MNG Launcher's side every port's build.py shares
 
 GAME = json.loads((HERE / 'game.json').read_text())
@@ -112,7 +113,7 @@ def run(cmd, log, cwd=HERE, env=None):
     if p.returncode:
         tail = log.read_text(errors='replace').splitlines()[-25:]
         tool = Path(cmd[1] if Path(cmd[0]).name.startswith('python') else cmd[0]).name
-        raise BuildError(f'{tool} failed (exit {p.returncode}); full output: {log}\n' + '\n'.join(tail), log=log)
+        raise BuildError(f'{tool} failed (exit {p.returncode}){failure_reason(tail)}; full output: {log}\n' + '\n'.join(tail), log=log)
 
 
 def sha256(path):

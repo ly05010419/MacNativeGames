@@ -5,6 +5,7 @@ Run with the build environment's Python: python -m unittest discover -s tests -v
 """
 import hashlib
 import json
+import shutil
 import struct
 import subprocess
 import sys
@@ -279,7 +280,7 @@ class StepDataRoutes(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.tree = self.root / 'tree'
 
-    def data(self, version, **kwargs):
+    def data(self, version, held=('1', '2'), **kwargs):
         folder = self.tree / f'extracted/{version}/romfs'
         folder.mkdir(parents=True)
         expected = build_app.VERSIONS[version]
@@ -290,8 +291,9 @@ class StepDataRoutes(unittest.TestCase):
 
         def run(cmd, *args, **kwargs):
             commands.append(Path(cmd[1]).name)
-            if 'extract_aoc_romfs.py' in str(cmd[1]):   # both packs, as the card image holds them
-                for i, pin in expected['aoc'].items():
+            if 'extract_aoc_romfs.py' in str(cmd[1]):   # the packs the card image holds
+                (self.tree / f'extracted/{version}/aoc').mkdir(parents=True)
+                for i, pin in ((i, p) for i, p in expected['aoc'].items() if i in held):
                     (self.tree / f'extracted/{version}/aoc' / i).mkdir(parents=True)
                     (self.tree / f'extracted/{version}/aoc' / i / 'index.json').write_text(json.dumps(dict(romfs_sha256=pin['sha256'])))
 
@@ -326,6 +328,45 @@ class StepDataRoutes(unittest.TestCase):
         step_dlc, commands = self.data('botw160')
         step_dlc.assert_not_called()
         self.assertEqual(commands, ['extract_aoc_romfs.py'])
+
+    def test_a_card_image_without_the_packs_is_built_without_them(self):   # reports 1794, 1799, 1800
+        mask = self.tree / 'build/game-data/botw160/aoc-config.txt'
+        for held in ((), ('1',)):
+            shutil.rmtree(self.tree, ignore_errors=True)
+            mask.parent.mkdir(parents=True)
+            mask.write_text('AOC_PRESENT_MASK 3\n')   # an earlier build's, with both packs
+            step_dlc, commands = self.data('botw160', held=held)
+            step_dlc.assert_not_called()
+            self.assertEqual(commands, ['extract_aoc_romfs.py'])
+            self.assertFalse(mask.exists(), held)
+
+    def test_a_card_image_without_the_packs_takes_the_given_ones(self):
+        dlc = [self.root / 'dlc1.nsp']
+        step_dlc, _ = self.data('botw160', held=(), dlc=dlc)
+        self.assertEqual(step_dlc.call_args.args[2], dlc)
+        shutil.rmtree(self.tree)
+        step_dlc, _ = self.data('botw160', dlc=dlc)
+        step_dlc.assert_not_called()   # the card holds its own
+
+
+class CardImagePacks(unittest.TestCase):
+    """extract_aoc_romfs.py lists the packs the game file holds: none and one are answers, not errors."""
+
+    def test_none_one_and_both(self):
+        scripts = str(Path(__file__).resolve().parents[1] / 'games/botw/scripts')
+        sys.path.insert(0, scripts)
+        self.addCleanup(sys.path.remove, scripts)
+        import extract_aoc_romfs as aoc
+        header = bytearray(0xC00)
+        header[0x240:0x244] = b'\1\0\0\0'
+        header[0x403] = 3
+        records = [({'title_id': t, 'content_type': 5}, bytes(header)) for t in aoc.AOC]
+        game = Path(tempfile.mkstemp()[1])
+        self.addCleanup(game.unlink)
+        for n in (0, 1, 2):
+            with mock.patch.object(aoc, 'container_entries', return_value=(None, [])), \
+                 mock.patch.object(aoc, 'nca_inventory', return_value=records[:n]):
+                self.assertEqual(sorted(aoc.aoc_ncas(game, {})), [1, 2][:n])
 
 
 if __name__ == '__main__':

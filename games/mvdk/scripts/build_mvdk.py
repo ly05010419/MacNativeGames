@@ -38,6 +38,7 @@ from pathlib import Path
 
 GAME_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(GAME_DIR.parents[1]))
+from tools.failure_reason import failure_reason  # noqa: E402  the last error of a failed step, on its ERROR line
 from tools.port_app import adapter, bundle as port_bundle  # noqa: E402  what every port's build shares
 # runtime/game_version.h TOTK_GAME_DIR (extracted/<version>, rewritten/<version>) -> the pinned hashes of that version
 VERSIONS = {'mvdk101': json.loads((GAME_DIR / 'assets/expected-v1.0.1.json').read_text())}
@@ -97,7 +98,7 @@ def run(cmd, log, cwd=GAME_DIR, env=None):
     if p.returncode:
         tail = log.read_text(errors='replace').splitlines()[-25:]
         raise BuildError(f'{Path(cmd[1] if Path(cmd[0]).name.startswith("python") else cmd[0]).name} failed '
-                         f'(exit {p.returncode}); full output: {log}\n' + '\n'.join(tail))
+                         f'(exit {p.returncode}){failure_reason(tail)}; full output: {log}\n' + '\n'.join(tail))
 
 
 def sha256(path):

@@ -226,7 +226,7 @@ def run(cmd, log, cwd=None, env=None, quiet=True):
         done.set()
     if p.returncode:
         tail = log.read_text(errors='replace').splitlines()[-25:]
-        raise BuildError(f'{command_name(cmd)} failed (exit {p.returncode}); full output: {log}\n' + '\n'.join(tail))
+        raise BuildError(f'{command_name(cmd)} failed (exit {p.returncode}){failure_reason(tail)}; full output: {log}\n' + '\n'.join(tail))
 
 
 def command_name(cmd):
@@ -452,6 +452,7 @@ import tools.finder_marks as finder_marks  # noqa: E402   what Finder puts on an
 import tools.app_info as app_info  # noqa: E402   an app's Info.plist, whatever its paths hold
 import tools.first_start as first_start  # noqa: E402   macOS reading a new app, done before the player opens it
 import tools.folder_check as folder_check  # noqa: E402   the disks of the work folder and of the app can hold the build
+from tools.failure_reason import failure_reason  # noqa: E402  the last error of a failed step, on its ERROR line
 import tools.mac_memory as mac_memory  # noqa: E402   a game whose largest block of memory this Mac's GPU can never hold
 
 
@@ -3354,7 +3355,6 @@ def ns2_import_addon(py, tree, source, source_args, index, pin, aoc, staging, lo
         shutil.rmtree(staging, ignore_errors=True)
 
 
-def step_code_ns2(tree, dump, g, env, logs, app=None, mod=None):
 def ns2_leave_out(expected):
     """import_dump.py's arguments for the RomFS file this build writes itself (prepare_nro.py add_nrr): the package may hold
     one or not, and the verified image is the one without it."""
@@ -3362,6 +3362,7 @@ def ns2_leave_out(expected):
     return ['--leave-out', nro['nrr']] if nro.get('nrr_absent') else []
 
 
+def step_code_ns2(tree, dump, g, env, logs, app=None, mod=None):
     """The dump's ExeFS and RomFS into the work folder (import_dump.py), checked against the verified values, and the code
     rewritten for Apple silicon as for Tears of the Kingdom, the result checked against the verified rewrite. With mod
     (Tears of the Kingdom NS2 only), its main-module code patches are merged first, as 1.4.3's (merge_mod_exefs): the
@@ -3878,12 +3879,21 @@ def step_data_botw(tree, botw, game, keys, logs, *, version='botw160', update=No
             hactool = hactool or build_hactool(tree, logs)
             if aoc.exists():
                 shutil.rmtree(aoc)
-            say('2/4 data: extracting the add-on content (the expansion pass, 1.4 GB)')
+            say('2/4 data: extracting the add-on content the game file holds (the expansion pass, 1.4 GB)')
             run([py, botw / 'scripts/extract_aoc_romfs.py', game, '--keys', keys, '--hactool', hactool, '--output', aoc,
                  '--expected', botw / 'assets/expected-v1.6.0.json'], logs / 'botw-aoc.log', cwd=tree)
-            for i, want in expected['aoc'].items():
+            held = [i for i in expected['aoc'] if (aoc / i / 'index.json').is_file()]
+            for i in held:
                 report = json.loads((aoc / i / 'index.json').read_text())
-                check(f'add-on content {i}', report['romfs_sha256'], want['sha256'])
+                check(f'add-on content {i}', report['romfs_sha256'], expected['aoc'][i]['sha256'])
+            lacking = [pin['title_id'] for i, pin in expected['aoc'].items() if i not in held]
+            if lacking:   # the game runs without them, as from a base game with its separate update and no --dlc
+                say(f'2/4 data: the game file does not hold the add-on content {", ".join(lacking)}'
+                    + ('' if dlc and not held else ': the app is built without it'))
+                # the Makefile only sees packs that appear, so an earlier build's mask goes with its packs
+                (tree / f'build/game-data/{version}/aoc-config.txt').unlink(missing_ok=True)
+            if dlc and not held:
+                step_dlc_botw(tree, botw, dlc, keys, logs, expected['aoc'], aoc)
     fonts = tree / 'extracted/firmware/shared-fonts'
     if not fonts_valid(fonts):
         if shared_fonts:
