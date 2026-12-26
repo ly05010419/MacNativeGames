@@ -413,6 +413,21 @@ def sites(version, build_id=None):
     return [unique[key] for key in sorted(unique)]
 
 
+def optional_plugin_sites(build_id):
+    """Only V143 tables with an explicit whole-feature runtime fallback."""
+    text=(RUNTIME/'game_patches_v143.c').read_text()
+    blocked={s.offset for s in rewriter_sites(build_id[:32])+signed_table_sites(build_id[:32])
+             +game_addr_sites('v143')}
+    result={}
+    for match in re.finditer(r'const Patch (\w+)\[\]\s*=\s*\{([^;]*?)\};\s*YIELD_TO_PLUGIN\(\1,"(\w+)"\);',
+                             text,re.S):
+        body=match[2]
+        for site in re.findall(r'\{\s*(0x[0-9a-fA-F]+)\s*,',body):
+            if int(site,16) not in blocked:
+                result[int(site,16)]=match[3]
+    return result
+
+
 def overlaps(edits, reserved):
     """[(offset, size, site)]: every reserved site an edit range [offset, offset + size) touches."""
     hits = []

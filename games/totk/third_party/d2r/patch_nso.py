@@ -1417,6 +1417,13 @@ if os.environ.get('DM_SPIN_LIST'):
 
 os.makedirs(outdir, exist_ok=True)
 P = lambda ext: os.path.join(outdir, f'{NAME}.{ext}')
+if NAME == 'main' and len(sys.argv) > 4:
+    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../../scripts')))
+    if sys.argv[4]=='--subsdk-group':
+        from subsdk_runtime import compile_group
+        compile_group(IMG,patch,PATCH_OFF,BUILD_ID,sys.argv[5:],os.path.join(os.path.dirname(src),'../exefs'))
+    else:
+        sys.exit('invalid subsdk rewrite arguments')
 open(P('patched.bin'), 'wb').write(IMG + bytearray(PATCH_OFF - len(IMG)) + patch)
 import hashlib
 with open(os.path.join(outdir, 'build_src.sha256'), 'w') as f:

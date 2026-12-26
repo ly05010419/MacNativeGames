@@ -124,6 +124,11 @@ copying, or the removed files stay active. Generate the manifest again after eve
 <a id="code"></a>
 ### Code patches (build time)
 
+The default behavior below changes only if you opt in to [native code plugins](subsdk-runtime.md)
+with `--subsdk-runtime` on macOS for the Switch 1 edition of Tears of the Kingdom 1.4.3.
+Only use trusted plugins. They execute native code during the build and at startup.
+Their gameplay callbacks have the same privileges as the game. Rebuild after ExeFS changes.
+
 `--mod <mod folder>` merges a mod's main-module code patches into the app while it is built. The app has no module
 loader: at start it maps the three code modules it was built from (main, sdk and subsdk0), rewritten for Apple
 silicon and bound by SHA-256. The patches are applied to the verified retail main of the version being built before
@@ -740,6 +745,10 @@ Mac 版王国之泪和旷野之息在一次完整核对之后为 mod 目录留�
 ```bash
 python3.14 build_app.py "/path/to/Tears of the Kingdom.xci" -k "/path/to/my-keys" --mod "/path/to/Mod"
 ```
+
+以下说明采用默认设置。仅在 macOS 上构建 Switch 1 版《王国之泪》1.4.3 时，可通过
+`--subsdk-runtime` 启用[原生代码插件](subsdk-runtime.md)。仅使用可信插件。
+构建和启动时会运行原生代码，游戏内回调与游戏拥有相同权限。更改 ExeFS 后需要重新构建。
 
 App 没有模块加载器：启动时它映射的是构建时的那三个代码模块（main、sdk、subsdk0），已经改写为 Apple 芯片版本
 并按 SHA-256 绑定。`--mod` 在改写之前把补丁应用到当前版本核对过的原版 main 上，所以构建出的 App 仍与它绑定的
