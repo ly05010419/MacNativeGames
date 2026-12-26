@@ -24,6 +24,9 @@ id<MTLTexture> mfx_ui_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h);
 void mfx_note_scene(void);
 void mfx_note_depth(id<MTLTexture> depth);
 void mfx_note_camera(const float *cam, int n);
+/* Breath of the Wild 1.9.0 on the Mac (totk_moving.h): this frame's second camera, and the objects that moved on their own. */
+void mfx_note_camera_alt(const float *cam);
+void mfx_note_objects(const double *step, const int *cam, const double *lo, const double *hi, int n);
 id<MTLResidencySet> mfx_residency(void);   // our textures; the queue adds it once
 // At the game's present. prepare: checks this frame's inputs and returns the output slot of the interpolated frame
 // between the previous and this frame, or -1 (first frame, missing input, scene cut; state already advanced). frame_s:
