@@ -22,9 +22,11 @@ typedef struct {
     double tick, period; int step, lat, interp; long frames;
     double (*handover)(long i, double tick);   // seconds after the frame's start tick
     double (*copy)(long i, double tick);        // copy into the drawable: seconds after the tick that took it
+    int own;   // paced by our own clock: no hold
 } scenario;
 typedef struct { pic p[MAXP]; int np; long merged; uint64_t skipped; } result;
 
+static int pair_rule = 1;
 static void run(const scenario *sc, int hold_on, result *r) {
     memset(r, 0, sizeof *r);
     item q[MAXF]; long qin = 0, qread = 0;   // q[k] is frame k
@@ -44,14 +46,22 @@ static void run(const scenario *sc, int hold_on, result *r) {
         item *ip = &q[tk];
         int interp = ip->interp && !ip->interp_shown;
         if (!interp && ip->interp && !nvn_interp_game_due(ip->interp_ts, sc->period, sc->tick, tts)) continue;
-        if (hold_on && (interp || !ip->interp)) {   // the first picture of a game frame
+        if (sc->own && interp && pair_rule && tk > 0 && nvn_pair_owed_own_clock(sc->period, sc->tick)) {   // paced by our own clock
+            item *b = &q[tk - 1];
+            if (nvn_pair_owed((uint64_t)tk + 1, (uint64_t)qread, b->interp && b->interp_shown, b->interp_ts, sc->period, sc->tick, tts)) { ip = b; tk--; interp = 0; }
+        }
+        if (hold_on && !sc->own && (interp || !ip->interp)) {   // the first picture of a game frame
             long g = (long)hs.game_ticket;
             double pr = g >= 0 && g < MAXF && now >= pres_known_at[g] ? presented[g] : 0;
             double be = g >= 0 && g < MAXF && now >= blit_known_at[g] ? blit_end[g] : 0;
-            if (nvn_hold_skip(&hs, tts, sc->period, sc->tick, pr, be)) continue;
+            if (nvn_hold_applies(interp, sc->period, sc->tick) && nvn_hold_skip(&hs, tts, sc->period, sc->tick, pr, be)) {
+                item *b = tk > 0 ? &q[tk - 1] : NULL;
+                if (!b || !pair_rule || !nvn_pair_owed((uint64_t)tk + 1, (uint64_t)qread, b->interp && b->interp_shown, b->interp_ts, sc->period, sc->tick, tts)) continue;
+                ip = b; tk--; interp = 0;
+            }
         }
         if (interp) { ip->interp_shown = 1; ip->interp_ts = tts; qread = tk; }
-        else qread = qin;
+        else qread = tk + 1;
         if (tk > first && !interp) r->merged += tk - first;
         else if (interp && tk > first) r->merged += tk - first;
         double c = now + (interp ? 0.001 : sc->copy(tk, sc->tick));
@@ -91,6 +101,7 @@ static double h_jitter(long i, double tick) { return jit[i] * tick; }   // aroun
 static double h_steady(long i, double tick) { (void)i; return 0.5 * tick; }
 static double h_one_late(long i, double tick) { return (i == 50 ? 1.5 : 0.5) * tick; }
 static double h_every7(long i, double tick) { return (i % 7 == 6 ? 1.3 : 0.4) * tick; }
+static double h_drift(long i, double tick) { return (0.2 + 0.012 * i + 0.25 * jit[i]) * tick; }   // our own clock, a little slower than the refreshes, with jitter
 static double c_quick(long i, double tick) { (void)i; (void)tick; return 0.002; }
 static int g_lat_for_copy = 3;
 static double c_one_late(long i, double tick) { return i == 50 ? g_lat_for_copy * tick + 0.002 : 0.002; }
@@ -187,6 +198,47 @@ int main(int argc, char **argv) {
         snprintf(buf, sizeof buf, "30+30 @120 jitter: 8 ms %d, 25 ms %d, 17 ms %d of %d pictures", count(v, n, 8), count(v, n, 25), count(v, n, 17), n);
         fprintf(stderr, "[%s] %s\n", g_mode, buf);
         check(count(v, n, 8) == 0 && count(v, n, 25) <= 1 && count(v, n, 17) >= n - 1, buf);
+    }
+    /* 6b. Interpolation 60+60 on 120 Hz: the pair fills its two refreshes, so there is none to hold for; the same pictures
+           as the old callback, with nothing skipped. 30+30 and 40+40 there have refreshes to spare and keep the hold. */
+    {
+        scenario s = {t120, 1.0 / 60, 2, 2, 1, 200, h_jitter, c_quick};
+        result o; run(&s, 0, &o); run(&s, hold, &r);
+        int same = o.np == r.np && r.skipped == 0; for (int i = 0; same && i < r.np; i++) same = o.p[i].up == r.p[i].up && o.p[i].frame == r.p[i].frame;
+        check(same, "60+60 @120: the hold changed a picture");
+        check(!nvn_hold_applies(1, 1.0 / 60, t120) && nvn_hold_applies(1, 1.0 / 40, t120) && nvn_hold_applies(1, 1.0 / 30, t120)
+              && nvn_hold_applies(0, 1.0 / 60, t120) && !nvn_hold_applies(0, 1.0 / 120, t120), "where the hold applies");
+        check(!nvn_interp_pair_fits(60, 60) && !nvn_interp_pair_fits(50, 60) && nvn_interp_pair_fits(40, 60) && nvn_interp_pair_fits(30, 60)
+              && nvn_interp_pair_fits(60, 120) && nvn_interp_pair_fits(60, 100) && nvn_interp_pair_fits(0, 60), "a display with room for the pair");
+    }
+    /* 6c. 40+40 on 120 Hz with one late frame: every game picture still goes up. Without nvn_pair_owed the frames after it
+           push each other's out (24 of 200 in this model; the game stayed in that state). On an 80 Hz link every picture lasts 12.5 ms. */
+    {
+        int lost[2];
+        for (int rule = 0; rule < 2; rule++) {
+            pair_rule = rule; lost[rule] = 0;
+            for (int lat = 1; lat <= 3; lat++) {
+                scenario s = {t120, 1.0 / 40, 3, lat, 1, 200, h_one_late, c_quick};
+                run(&s, hold, &r); int game = 0; for (int i = 0; i < r.np; i++) game += r.p[i].game;
+                if (200 - game > lost[rule]) lost[rule] = 200 - game;
+            }
+        }
+        pair_rule = 1;
+        snprintf(buf, sizeof buf, "40+40 @120 after one late frame: %d game pictures of 200 lost (%d without the rule)", lost[1], lost[0]);
+        fprintf(stderr, "[%s] %s\n", g_mode, buf);
+        if (hold) check(lost[1] == 0 && lost[0] >= 20, buf);
+        scenario e = {1.0 / 80, 1.0 / 40, 2, 2, 1, 200, h_steady, c_quick};
+        run(&e, hold, &r); int even = 1; for (int i = 11; i < r.np; i++) even &= fabs(r.p[i].up - r.p[i - 1].up - 0.0125) < 1e-9;
+        check(even && r.merged == 0, "40+40 on an 80 Hz link: 12.5 ms each");
+        for (int rule = 0; rule < 2; rule++) {   // our own clock drifting over the 80 Hz refreshes
+            pair_rule = rule; scenario d = {1.0 / 80, 1.0 / 40, 2, 2, 1, 200, h_drift, c_quick, 1};
+            run(&d, hold, &r); int game = 0; for (int i = 0; i < r.np; i++) game += r.p[i].game; lost[rule] = 200 - game;
+        }
+        pair_rule = 1; snprintf(buf, sizeof buf, "40+40 by our own clock on an 80 Hz link: %d game pictures of 200 lost (%d without the rule)", lost[1], lost[0]);
+        fprintf(stderr, "[%s] %s\n", g_mode, buf); check(lost[1] <= 1, buf);
+        check(!nvn_pair_owed_own_clock(1.0 / 165, t120) && nvn_pair_owed_own_clock(1.0 / 50, t120), "where the pair rule applies without the hold");
+        check(nvn_pair_link_hz(120, 40, 1) == 80 && nvn_pair_link_hz(120, 40, 0) == 120 && nvn_pair_link_hz(120, 60, 1) == 120
+              && nvn_pair_link_hz(120, 0, 1) == 120 && nvn_pair_link_hz(60, 40, 1) == 60, "which rate the link asks for");
     }
     /* 7. Minimum durations: the same function as presentAfterMinimumDuration's (24.0 ms for 40 on 120 Hz). */
     check(fabs(nvn_present_min_duration(1.0 / 40, t120) - (3 * t120 - 0.001)) < 1e-9 && nvn_present_min_duration(1.0 / 144, t120) == 1.0 / 144
