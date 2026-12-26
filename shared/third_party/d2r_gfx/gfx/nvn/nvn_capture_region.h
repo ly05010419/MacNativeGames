@@ -39,15 +39,33 @@ static inline int nvn_capture_shown_size(size_t width, size_t height, double asp
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 /* The frame redrawn in that shape: with another ratio in force the canvas holds the view squeezed across and the present
-   restores the proportions. A new picture the caller releases, or NULL when it cannot be made. */
+   restores the proportions. HDR frames (content headroom above 1 and 16-bit or deeper) keep an extended-linear-sRGB FP16
+   canvas and the original headroom so highlights are not clipped to SDR. A new picture the caller releases, or NULL when
+   it cannot be made. */
 static inline CGImageRef nvn_capture_shown_image(CGImageRef frame, size_t w, size_t h) {
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef ctx = cs ? CGBitmapContextCreate(NULL, w, h, 8, 0, cs, (CGBitmapInfo)kCGImageAlphaNoneSkipLast) : NULL;
+    float headroom = 1.0f;
+    if (@available(macOS 15.0, iOS 18.0, *)) headroom = CGImageGetContentHeadroom(frame);
+    int hdr = headroom > 1.001f && CGImageGetBitsPerComponent(frame) >= 16;
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(hdr ? kCGColorSpaceExtendedLinearSRGB : kCGColorSpaceSRGB);
+    CGBitmapInfo bi = hdr
+        ? ((CGBitmapInfo)kCGImageAlphaPremultipliedLast | (CGBitmapInfo)kCGImageByteOrder16Little | (CGBitmapInfo)kCGImageComponentFloat)
+        : (CGBitmapInfo)kCGImageAlphaNoneSkipLast;
+    CGContextRef ctx = cs ? CGBitmapContextCreate(NULL, w, h, hdr ? 16 : 8, 0, cs, bi) : NULL;
     CGImageRef shown = NULL;
     if (ctx) {
         CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
         CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), frame);
-        shown = CGBitmapContextCreateImage(ctx);
+        CGImageRef raw = CGBitmapContextCreateImage(ctx);
+        if (raw && hdr) {
+            if (@available(macOS 15.0, iOS 18.0, *)) {
+                shown = CGImageCreateCopyWithContentHeadroom(headroom, raw);
+                CGImageRelease(raw);
+            } else {
+                shown = raw;
+            }
+        } else {
+            shown = raw;
+        }
     }
     if (ctx) CGContextRelease(ctx);
     if (cs) CGColorSpaceRelease(cs);

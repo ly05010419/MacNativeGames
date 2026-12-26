@@ -15,6 +15,7 @@
 #pragma once
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -219,27 +220,33 @@ __attribute__((unused)) static int screenshot_directory_set(const char *typed, c
 }
 
 /* ---- The name ----
-   <game> 2026-10-30 at 14.05.32.png, and (2), (3) ... when that second already has one. The photo library keeps the same
-   stem for the album's copy, without the extension. */
+   <game> 2026-10-30 at 14.05.32.png (or .jpg for an HDR screenshot), and (2), (3) ... when that second already has one.
+   The photo library keeps the same stem for the album's copy, without the extension. */
+__attribute__((unused)) static void screenshot_name_ext(const char *game, const struct tm *local, const char *ext, char *out, size_t size) {
+    snprintf(out, size, "%s %04d-%02d-%02d at %02d.%02d.%02d%s", game, local->tm_year + 1900, local->tm_mon + 1, local->tm_mday,
+             local->tm_hour, local->tm_min, local->tm_sec, ext);
+}
 __attribute__((unused)) static void screenshot_name(const char *game, const struct tm *local, char *out, size_t size) {
-    snprintf(out, size, "%s %04d-%02d-%02d at %02d.%02d.%02d.png", game, local->tm_year + 1900, local->tm_mon + 1, local->tm_mday,
-             local->tm_hour, local->tm_min, local->tm_sec);
+    screenshot_name_ext(game, local, ".png", out, size);
 }
 
 /* <folder>/ followed by the first name of that second not taken yet; out must hold PATH_MAX, NULL when every name up to the
    999th is taken or the path does not fit. */
-__attribute__((unused)) static char *screenshot_path(const char *folder, const char *game, const struct tm *local, char *out, size_t size) {
+__attribute__((unused)) static char *screenshot_path_ext(const char *folder, const char *game, const struct tm *local, const char *ext, char *out, size_t size) {
     int year = local->tm_year + 1900, month = local->tm_mon + 1, day = local->tm_mday;
     int hour = local->tm_hour, minute = local->tm_min, second = local->tm_sec;
     for (unsigned n = 0; n < 1000; n++) {
         int head = snprintf(out, size, "%s/%s %04d-%02d-%02d at %02d.%02d.%02d", folder, game, year, month, day, hour, minute, second);
         if (head < 0 || (size_t)head >= size) return NULL;
-        int length = n == 0 ? snprintf(out + head, size - (size_t)head, ".png")
-                            : snprintf(out + head, size - (size_t)head, " (%u).png", n + 1);
+        int length = n == 0 ? snprintf(out + head, size - (size_t)head, "%s", ext)
+                            : snprintf(out + head, size - (size_t)head, " (%u)%s", n + 1, ext);
         if (length < 0 || (size_t)(head + length) >= size) return NULL;
         if (access(out, F_OK) != 0) return out;
     }
     return NULL;
+}
+__attribute__((unused)) static char *screenshot_path(const char *folder, const char *game, const struct tm *local, char *out, size_t size) {
+    return screenshot_path_ext(folder, game, local, ".png", out, size);
 }
 
 /* ---- The notice over the game (macOS's window, the iPhone's view) ---- */
@@ -347,8 +354,281 @@ static void screenshot_note(NSString *text, BOOL bad) {
 }
 #endif
 
-#if defined(TOTK_SCREENSHOT_WINDOW)
-/* Saves img and says where: a PNG in the screenshot folder. Returns 1 and the path written, or 0 and the reason. */
+#if defined(TOTK_SCREENSHOT_WINDOW) && TOTK_SCREENSHOT_WRITE
+/* ---- Dual-metadata Ultra HDR JPEG (Google Ultra HDR XMP + ISO 21496-1) ----
+   Keeps an unmodified hue-preserving SDR base (0..1 -> 0..255) and a single-channel log2 gain map for highlights above
+   SDR white. Embeds both Google's Container:Directory / hdrgm XMP (Android 14+ / Google Photos / Aves) and ISO 21496-1
+   + MPF (Android 15+ / macOS / iOS / Chrome), using only ImageIO and CoreGraphics. */
+static float screenshot_image_headroom(CGImageRef img) {
+    if (!img || CGImageGetBitsPerComponent(img) < 16) return 1.0f;
+    if (@available(macOS 15.0, *)) return CGImageGetContentHeadroom(img);
+    return 1.0f;
+}
+static uint8_t screenshot_linear_to_srgb8(float x) {
+    if (!(x > 0.0f)) return 0;
+    if (x > 1.0f) x = 1.0f;
+    float e = x <= 0.0031308f ? 12.92f * x : 1.055f * powf(x, 1.0f / 2.4f) - 0.055f;
+    if (!(e > 0.0f)) return 0;
+    if (e > 1.0f) e = 1.0f;
+    return (uint8_t)lrintf(e * 255.0f);
+}
+static void screenshot_append_u16be(NSMutableData *d, uint16_t v) {
+    uint8_t b[2] = {(uint8_t)(v >> 8), (uint8_t)(v & 0xFF)};
+    [d appendBytes:b length:2];
+}
+static void screenshot_append_u32be(NSMutableData *d, uint32_t v) {
+    uint8_t b[4] = {(uint8_t)(v >> 24), (uint8_t)((v >> 16) & 0xFF),
+                    (uint8_t)((v >> 8) & 0xFF), (uint8_t)(v & 0xFF)};
+    [d appendBytes:b length:4];
+}
+static NSData *screenshot_app_segment(uint8_t marker, NSData *payload) {
+    if (payload.length + 2 > 0xFFFF) return nil;
+    NSMutableData *seg = [NSMutableData dataWithCapacity:payload.length + 4];
+    uint8_t head[2] = {0xFF, marker};
+    [seg appendBytes:head length:2];
+    screenshot_append_u16be(seg, (uint16_t)(payload.length + 2));
+    [seg appendData:payload];
+    return seg;
+}
+static NSData *screenshot_xmp_segment(NSString *xml) {
+    static const char prefix[] = "http://ns.adobe.com/xap/1.0/";
+    NSMutableData *payload = [NSMutableData dataWithBytes:prefix length:sizeof(prefix)];
+    NSData *body = [xml dataUsingEncoding:NSUTF8StringEncoding];
+    if (!body) return nil;
+    [payload appendData:body];
+    return screenshot_app_segment(0xE1, payload);
+}
+static NSData *screenshot_iso_primary_segment(void) {
+    static const char urn[] = "urn:iso:std:iso:ts:21496:-1";
+    NSMutableData *payload = [NSMutableData dataWithBytes:urn length:sizeof(urn)];
+    screenshot_append_u16be(payload, 0);   /* min_version */
+    screenshot_append_u16be(payload, 0);   /* writer_version */
+    return screenshot_app_segment(0xE2, payload);
+}
+static NSData *screenshot_iso_secondary_segment(int32_t maxLog2Num, uint32_t maxLog2Den) {
+    static const char urn[] = "urn:iso:std:iso:ts:21496:-1";
+    NSMutableData *payload = [NSMutableData dataWithBytes:urn length:sizeof(urn)];
+    screenshot_append_u16be(payload, 0);   /* min_version */
+    screenshot_append_u16be(payload, 0);   /* writer_version */
+    uint8_t flags = 0x40;                  /* use_base_colour_space = 1, single-channel */
+    [payload appendBytes:&flags length:1];
+    screenshot_append_u32be(payload, 0); screenshot_append_u32be(payload, 1);                       /* base_hdr_headroom */
+    screenshot_append_u32be(payload, (uint32_t)maxLog2Num); screenshot_append_u32be(payload, maxLog2Den); /* alt_hdr_headroom */
+    screenshot_append_u32be(payload, 0); screenshot_append_u32be(payload, 1);                       /* gain_map_min */
+    screenshot_append_u32be(payload, (uint32_t)maxLog2Num); screenshot_append_u32be(payload, maxLog2Den); /* gain_map_max */
+    screenshot_append_u32be(payload, 1); screenshot_append_u32be(payload, 1);                       /* gamma */
+    screenshot_append_u32be(payload, 1); screenshot_append_u32be(payload, 1024);                    /* base_offset */
+    screenshot_append_u32be(payload, 1); screenshot_append_u32be(payload, 1024);                    /* alt_offset */
+    return screenshot_app_segment(0xE2, payload);
+}
+static NSData *screenshot_mpf_segment(uint32_t primaryLen, uint32_t secondaryLen, uint32_t mpfTiffOffset) {
+    static const char id[] = "MPF";
+    NSMutableData *payload = [NSMutableData dataWithBytes:id length:sizeof(id)];
+    const uint8_t tiff[8] = {'M', 'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08};
+    [payload appendBytes:tiff length:8];
+    screenshot_append_u16be(payload, 3);   /* IFD0 entry count */
+    screenshot_append_u16be(payload, 0xB000); screenshot_append_u16be(payload, 7); screenshot_append_u32be(payload, 4);
+    [payload appendBytes:"0100" length:4];
+    screenshot_append_u16be(payload, 0xB001); screenshot_append_u16be(payload, 4); screenshot_append_u32be(payload, 1);
+    screenshot_append_u32be(payload, 2);
+    screenshot_append_u16be(payload, 0xB002); screenshot_append_u16be(payload, 7); screenshot_append_u32be(payload, 32);
+    screenshot_append_u32be(payload, 50);
+    screenshot_append_u32be(payload, 0);   /* next IFD */
+    screenshot_append_u32be(payload, 0x03000000u); screenshot_append_u32be(payload, primaryLen);
+    screenshot_append_u32be(payload, 0); screenshot_append_u16be(payload, 0); screenshot_append_u16be(payload, 0);
+    screenshot_append_u32be(payload, 0u); screenshot_append_u32be(payload, secondaryLen);
+    screenshot_append_u32be(payload, primaryLen - mpfTiffOffset);
+    screenshot_append_u16be(payload, 0); screenshot_append_u16be(payload, 0);
+    return screenshot_app_segment(0xE2, payload);
+}
+static size_t screenshot_jpeg_insert_offset(NSData *jpeg, BOOL skipApp0) {
+    const uint8_t *b = (const uint8_t *)jpeg.bytes;
+    size_t n = jpeg.length;
+    if (n < 4 || b[0] != 0xFF || b[1] != 0xD8) return 0;
+    size_t off = 2;
+    if (skipApp0 && off + 4 <= n && b[off] == 0xFF && b[off + 1] == 0xE0) {
+        uint16_t len = (uint16_t)((b[off + 2] << 8) | b[off + 3]);
+        if (off + 2 + len <= n) off += 2 + len;
+    }
+    return off;
+}
+static NSData *screenshot_encode_jpeg(CGImageRef img, double quality) {
+    NSString *jpeg = UTTypeJPEG ? UTTypeJPEG.identifier : nil;
+    if (!jpeg) return nil;
+    NSMutableData *out = [NSMutableData data];
+    CGImageDestinationRef dst = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)out, (__bridge CFStringRef)jpeg, 1, NULL);
+    if (!dst) return nil;
+    NSDictionary *props = @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(quality)};
+    CGImageDestinationAddImage(dst, img, (__bridge CFDictionaryRef)props);
+    int ok = CGImageDestinationFinalize(dst);
+    CFRelease(dst);
+    return ok ? out : nil;
+}
+static NSData *screenshot_extract_hdr_fp16(CGImageRef img, size_t w, size_t h) {
+    if (!w || !h || w > SIZE_MAX / 8 || h > SIZE_MAX / (w * 8)) return nil;
+    size_t row = w * 8, total = row * h;
+    NSMutableData *buf = [NSMutableData dataWithLength:total];
+    if (!buf) return nil;
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
+    CGBitmapInfo bi = (CGBitmapInfo)kCGImageAlphaPremultipliedLast |
+                      (CGBitmapInfo)kCGImageByteOrder16Little |
+                      (CGBitmapInfo)kCGImageComponentFloat;
+    CGContextRef ctx = cs ? CGBitmapContextCreate(buf.mutableBytes, w, h, 16, row, cs, bi) : NULL;
+    if (ctx) {
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), img);
+        CGContextRelease(ctx);
+    }
+    if (cs) CGColorSpaceRelease(cs);
+    return ctx ? buf : nil;
+}
+__attribute__((unused)) static NSData *screenshot_encode_ultrahdr_jpeg(CGImageRef img, float headroom) {
+    size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
+    if (!w || !h || w > 16384 || h > 16384) return nil;
+    NSData *fp16Data = screenshot_extract_hdr_fp16(img, w, h);
+    if (!fp16Data) return nil;
+    size_t n = w * h;
+    const __fp16 *px = (const __fp16 *)fp16Data.bytes;
+    float actualMax = 1.0f;
+    for (size_t i = 0; i < n; i++) {
+        float r = (float)px[i * 4 + 0], g = (float)px[i * 4 + 1], b = (float)px[i * 4 + 2];
+        if (!isfinite(r) || r < 0.0f) r = 0.0f;
+        if (!isfinite(g) || g < 0.0f) g = 0.0f;
+        if (!isfinite(b) || b < 0.0f) b = 0.0f;
+        float p = fmaxf(r, fmaxf(g, b));
+        if (p > actualMax) actualMax = p;
+    }
+    float hdrMax = fminf(fmaxf(fmaxf(headroom, actualMax), 1.01f), 16.0f);
+    double maxLog2 = log2((double)hdrMax);
+    int32_t maxLog2Num = (int32_t)llround(maxLog2 * 1000000.0);
+    uint32_t maxLog2Den = 1000000u;
+    if (maxLog2Num <= 0) return nil;
+
+    NSMutableData *sdrData = [NSMutableData dataWithLength:n * 4];
+    NSMutableData *gmData = [NSMutableData dataWithLength:n];
+    if (!sdrData || !gmData) return nil;
+    uint8_t *sdr = (uint8_t *)sdrData.mutableBytes;
+    uint8_t *gm = (uint8_t *)gmData.mutableBytes;
+    const float k = 1.0f / 1024.0f;
+    for (size_t i = 0; i < n; i++) {
+        float r = (float)px[i * 4 + 0], g = (float)px[i * 4 + 1], b = (float)px[i * 4 + 2];
+        if (!isfinite(r) || r < 0.0f) r = 0.0f;
+        if (!isfinite(g) || g < 0.0f) g = 0.0f;
+        if (!isfinite(b) || b < 0.0f) b = 0.0f;
+        float peak = fmaxf(r, fmaxf(g, b));
+        float scale = peak > 1.0f ? (1.0f / peak) : 1.0f;
+        sdr[i * 4 + 0] = screenshot_linear_to_srgb8(r * scale);
+        sdr[i * 4 + 1] = screenshot_linear_to_srgb8(g * scale);
+        sdr[i * 4 + 2] = screenshot_linear_to_srgb8(b * scale);
+        sdr[i * 4 + 3] = 255;
+        float ratio = (peak + k) / (peak * scale + k);
+        float frac = ratio > 1.0f ? (float)(log2((double)ratio) / maxLog2) : 0.0f;
+        if (frac < 0.0f) frac = 0.0f;
+        if (frac > 1.0f) frac = 1.0f;
+        gm[i] = (uint8_t)lrintf(frac * 255.0f);
+    }
+
+    CGColorSpaceRef srgbCS = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGDataProviderRef sdrProv = CGDataProviderCreateWithCFData((__bridge CFDataRef)sdrData);
+    CGImageRef sdrImg = (srgbCS && sdrProv) ? CGImageCreate(w, h, 8, 32, w * 4, srgbCS,
+        (CGBitmapInfo)kCGImageAlphaNoneSkipLast | (CGBitmapInfo)kCGBitmapByteOrderDefault,
+        sdrProv, NULL, false, kCGRenderingIntentDefault) : NULL;
+    if (sdrProv) CGDataProviderRelease(sdrProv);
+    if (srgbCS) CGColorSpaceRelease(srgbCS);
+
+    CGColorSpaceRef grayCS = CGColorSpaceCreateDeviceGray();
+    CGDataProviderRef gmProv = CGDataProviderCreateWithCFData((__bridge CFDataRef)gmData);
+    CGImageRef gmImg = (grayCS && gmProv) ? CGImageCreate(w, h, 8, 8, w, grayCS,
+        (CGBitmapInfo)kCGImageAlphaNone, gmProv, NULL, false, kCGRenderingIntentDefault) : NULL;
+    if (gmProv) CGDataProviderRelease(gmProv);
+    if (grayCS) CGColorSpaceRelease(grayCS);
+
+    NSData *rawPrimary = sdrImg ? screenshot_encode_jpeg(sdrImg, 0.95) : nil;
+    NSData *rawGainMap = gmImg ? screenshot_encode_jpeg(gmImg, 0.95) : nil;
+    if (sdrImg) CGImageRelease(sdrImg);
+    if (gmImg) CGImageRelease(gmImg);
+    if (!rawPrimary || !rawGainMap) return nil;
+
+    NSString *secXMP = [NSString stringWithFormat:
+        @"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Adobe XMP Core 5.1.2\">\n"
+         "  <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+         "    <rdf:Description rdf:about=\"\"\n"
+         "      xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\"\n"
+         "      hdrgm:Version=\"1.0\"\n"
+         "      hdrgm:BaseRenditionIsSDR=\"True\"\n"
+         "      hdrgm:GainMapMin=\"0\"\n"
+         "      hdrgm:GainMapMax=\"%.6f\"\n"
+         "      hdrgm:Gamma=\"1\"\n"
+         "      hdrgm:OffsetSDR=\"0.0009765625\"\n"
+         "      hdrgm:OffsetHDR=\"0.0009765625\"\n"
+         "      hdrgm:HDRCapacityMin=\"0\"\n"
+         "      hdrgm:HDRCapacityMax=\"%.6f\"/>\n"
+         "  </rdf:RDF>\n"
+         "</x:xmpmeta>", maxLog2, maxLog2];
+    NSData *secXMPSeg = screenshot_xmp_segment(secXMP);
+    NSData *secISOSeg = screenshot_iso_secondary_segment(maxLog2Num, maxLog2Den);
+    size_t secInsert = screenshot_jpeg_insert_offset(rawGainMap, NO);
+    if (!secXMPSeg || !secISOSeg || !secInsert) return nil;
+
+    NSMutableData *secondaryJpeg = [NSMutableData dataWithCapacity:rawGainMap.length + secXMPSeg.length + secISOSeg.length];
+    [secondaryJpeg appendData:[rawGainMap subdataWithRange:NSMakeRange(0, secInsert)]];
+    [secondaryJpeg appendData:secXMPSeg];
+    [secondaryJpeg appendData:secISOSeg];
+    [secondaryJpeg appendData:[rawGainMap subdataWithRange:NSMakeRange(secInsert, rawGainMap.length - secInsert)]];
+    if (secondaryJpeg.length > UINT32_MAX) return nil;
+    uint32_t secondaryLen = (uint32_t)secondaryJpeg.length;
+
+    NSString *priXMP = [NSString stringWithFormat:
+        @"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Adobe XMP Core 5.1.2\">\n"
+         "  <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
+         "    <rdf:Description rdf:about=\"\"\n"
+         "      xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\"\n"
+         "      xmlns:Container=\"http://ns.google.com/photos/1.0/container/\"\n"
+         "      xmlns:Item=\"http://ns.google.com/photos/1.0/container/item/\"\n"
+         "      hdrgm:Version=\"1.0\">\n"
+         "      <Container:Directory>\n"
+         "        <rdf:Seq>\n"
+         "          <rdf:li rdf:parseType=\"Resource\">\n"
+         "            <Container:Item\n"
+         "              Item:Semantic=\"Primary\"\n"
+         "              Item:Mime=\"image/jpeg\"/>\n"
+         "          </rdf:li>\n"
+         "          <rdf:li rdf:parseType=\"Resource\">\n"
+         "            <Container:Item\n"
+         "              Item:Semantic=\"GainMap\"\n"
+         "              Item:Mime=\"image/jpeg\"\n"
+         "              Item:Length=\"%u\"/>\n"
+         "          </rdf:li>\n"
+         "        </rdf:Seq>\n"
+         "      </Container:Directory>\n"
+         "    </rdf:Description>\n"
+         "  </rdf:RDF>\n"
+         "</x:xmpmeta>", secondaryLen];
+    NSData *priXMPSeg = screenshot_xmp_segment(priXMP);
+    NSData *priISOSeg = screenshot_iso_primary_segment();
+    size_t priInsert = screenshot_jpeg_insert_offset(rawPrimary, YES);
+    if (!priXMPSeg || !priISOSeg || !priInsert) return nil;
+
+    uint32_t mpfSegStart = (uint32_t)(priInsert + priXMPSeg.length + priISOSeg.length);
+    uint32_t mpfTiffOffset = mpfSegStart + 8;   /* FF E2 LL LL "MPF\0" -> 'M','M' */
+    NSData *dummyMPF = screenshot_mpf_segment(0, 0, 0);
+    if (!dummyMPF || rawPrimary.length + priXMPSeg.length + priISOSeg.length + dummyMPF.length > UINT32_MAX) return nil;
+    uint32_t primaryLen = (uint32_t)(rawPrimary.length + priXMPSeg.length + priISOSeg.length + dummyMPF.length);
+    NSData *mpfSeg = screenshot_mpf_segment(primaryLen, secondaryLen, mpfTiffOffset);
+    if (!mpfSeg) return nil;
+
+    NSMutableData *result = [NSMutableData dataWithCapacity:(size_t)primaryLen + (size_t)secondaryLen];
+    [result appendData:[rawPrimary subdataWithRange:NSMakeRange(0, priInsert)]];
+    [result appendData:priXMPSeg];
+    [result appendData:priISOSeg];
+    [result appendData:mpfSeg];
+    [result appendData:[rawPrimary subdataWithRange:NSMakeRange(priInsert, rawPrimary.length - priInsert)]];
+    [result appendData:secondaryJpeg];
+    return result;
+}
+
+/* Saves img and says where: a dual-metadata Ultra HDR JPEG for HDR frames, or a PNG for SDR frames, in the screenshot
+   folder. Returns 1 and the path written, or 0 and the reason. */
 __attribute__((unused)) static int screenshot_save(CGImageRef img, const char *game, char *path, size_t size, const char **why, int *problem,
                            char *album, size_t album_size) {
     (void)album; (void)album_size;   /* a desktop has no album */
@@ -361,10 +641,33 @@ __attribute__((unused)) static int screenshot_save(CGImageRef img, const char *g
     time_t now = time(NULL);
     struct tm local;
     localtime_r(&now, &local);
+    float headroom = screenshot_image_headroom(img);
+    NSData *hdrJpeg = headroom > 1.001f ? screenshot_encode_ultrahdr_jpeg(img, headroom) : nil;
+    const char *ext = hdrJpeg ? ".jpg" : ".png";
     char name[NAME_MAX + 1];
-    screenshot_name(game, &local, name, sizeof name);
+    screenshot_name_ext(game, &local, ext, name, sizeof name);
     if (!screenshot_problem(folder, name, problem, NULL)) { *why = screenshot_problem_text(*problem); return 0; }
-    if (!screenshot_path(folder, game, &local, path, size)) { *problem = SHOT_PATH_LONG; *why = screenshot_problem_text(*problem); return 0; }
+    if (!screenshot_path_ext(folder, game, &local, ext, path, size)) { *problem = SHOT_PATH_LONG; *why = screenshot_problem_text(*problem); return 0; }
+    if (hdrJpeg) {
+        FILE *file = fopen(path, "wb");
+        if (!file) {
+            *problem = errno == ENOSPC ? SHOT_FULL : SHOT_NO_PERMISSION;
+            *why = screenshot_problem_text(*problem);
+            fprintf(stderr, "[totk] screenshot: opening %s for writing failed (errno %d)\n", path, errno);
+            return 0;
+        }
+        size_t written = fwrite(hdrJpeg.bytes, 1, hdrJpeg.length, file);
+        int closed = fclose(file);
+        if (written != hdrJpeg.length || closed != 0) {
+            int err = errno;
+            unlink(path);
+            *problem = err == ENOSPC ? SHOT_FULL : SHOT_NO_PERMISSION;
+            *why = screenshot_problem_text(*problem);
+            fprintf(stderr, "[totk] screenshot: writing %s failed (errno %d)\n", path, err);
+            return 0;
+        }
+        return 1;
+    }
     NSURL *url = [NSURL fileURLWithPath:@(path) isDirectory:NO];
     NSString *png = UTTypePNG ? UTTypePNG.identifier : nil;
     CGImageDestinationRef destination = png ? CGImageDestinationCreateWithURL((__bridge CFURLRef)url, (__bridge CFStringRef)png, 1, NULL) : NULL;
