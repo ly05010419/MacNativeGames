@@ -76,13 +76,60 @@ static inline BOOL totk_shot_set(BOOL on) {
 
 /* ---- The picture ---- */
 /* img drawn into sRGB without alpha, at most edge on its long side (the aspect kept, never enlarged); NULL when it cannot
-   be drawn. The caller releases it. */
+   be drawn. HDR images (headroom above 1, 16-bit or deeper) are scaled in extended linear sRGB and hue-preserving
+   peak-compressed into sRGB so shared shots match the SDR base of an Ultra HDR screenshot instead of clipping white.
+   The caller releases it. */
 static inline CGImageRef totk_shot_scaled(CGImageRef img, size_t edge) CF_RETURNS_RETAINED {
     size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img), longest = MAX(w, h);
     if (!w || !h) return NULL;
     if (longest > edge) {
         w = MAX((size_t)1, (size_t)llround((double)w * (double)edge / (double)longest));
         h = MAX((size_t)1, (size_t)llround((double)h * (double)edge / (double)longest));
+    }
+    float headroom = 1.0f;
+    if (@available(macOS 15.0, *)) headroom = CGImageGetContentHeadroom(img);
+    if (headroom > 1.001f && CGImageGetBitsPerComponent(img) >= 16 && w <= SIZE_MAX / 8 && h <= SIZE_MAX / (w * 8)) {
+        size_t n = w * h;
+        NSMutableData *fp16Data = [NSMutableData dataWithLength:n * 8];
+        CGColorSpaceRef linCS = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
+        CGBitmapInfo bi16 = (CGBitmapInfo)kCGImageAlphaPremultipliedLast |
+                            (CGBitmapInfo)kCGImageByteOrder16Little |
+                            (CGBitmapInfo)kCGImageComponentFloat;
+        CGContextRef linCtx = (linCS && fp16Data) ? CGBitmapContextCreate(fp16Data.mutableBytes, w, h, 16, w * 8, linCS, bi16) : NULL;
+        if (linCS) CGColorSpaceRelease(linCS);
+        if (linCtx) {
+            CGContextSetInterpolationQuality(linCtx, kCGInterpolationHigh);
+            CGContextDrawImage(linCtx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), img);
+            CGContextRelease(linCtx);
+            NSMutableData *sdrData = [NSMutableData dataWithLength:n * 4];
+            if (sdrData) {
+                const __fp16 *px = (const __fp16 *)fp16Data.bytes;
+                uint8_t *dst = (uint8_t *)sdrData.mutableBytes;
+                for (size_t i = 0; i < n; i++) {
+                    float r = (float)px[i * 4 + 0], g = (float)px[i * 4 + 1], b = (float)px[i * 4 + 2];
+                    if (!isfinite(r) || r < 0.0f) r = 0.0f;
+                    if (!isfinite(g) || g < 0.0f) g = 0.0f;
+                    if (!isfinite(b) || b < 0.0f) b = 0.0f;
+                    float peak = fmaxf(r, fmaxf(g, b));
+                    float scale = peak > 1.0f ? (1.0f / peak) : 1.0f;
+                    float rgb[3] = {r * scale, g * scale, b * scale};
+                    for (int c = 0; c < 3; c++) {
+                        float x = fminf(fmaxf(rgb[c], 0.0f), 1.0f);
+                        float e = x <= 0.0031308f ? 12.92f * x : 1.055f * powf(x, 1.0f / 2.4f) - 0.055f;
+                        dst[i * 4 + c] = (uint8_t)lrintf(fminf(fmaxf(e, 0.0f), 1.0f) * 255.0f);
+                    }
+                    dst[i * 4 + 3] = 255;
+                }
+                CGColorSpaceRef srgbCS = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                CGDataProviderRef prov = CGDataProviderCreateWithCFData((__bridge CFDataRef)sdrData);
+                CGImageRef out = (srgbCS && prov) ? CGImageCreate(w, h, 8, 32, w * 4, srgbCS,
+                    (CGBitmapInfo)kCGImageAlphaNoneSkipLast | (CGBitmapInfo)kCGBitmapByteOrder32Big,
+                    prov, NULL, false, kCGRenderingIntentDefault) : NULL;
+                if (prov) CGDataProviderRelease(prov);
+                if (srgbCS) CGColorSpaceRelease(srgbCS);
+                if (out) return out;
+            }
+        }
     }
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef context = space ? CGBitmapContextCreate(NULL, w, h, 8, 0, space, (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big) : NULL;
