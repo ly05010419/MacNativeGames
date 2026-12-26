@@ -9,7 +9,8 @@
 //  - Motion vectors: from the camera only, as for frame interpolation (totk_mfx.m): the G-buffer depth reprojected with
 //    this and the previous frame's view-projection. What moves on its own (Link, enemies) gets the camera's motion;
 //    MetalFX rejects what does not match, at the cost of less smoothing there. The game keeps no motion vectors of its
-//    own (the scene-size R32Float target its G-buffer passes write, a4eb9e94, is linear depth).
+//    own (the scene-size R32Float target its G-buffer passes write, a4eb9e94, is linear depth). Breath of the Wild 1.9.0
+//    on the Mac also gets the second camera of a Divine Beast's rooms and the objects' own steps (totk_moving.h).
 //  - Reactive mask (TOTK_TAA_REACTIVE=0 turns it off): MetalFX's colour clamp alone let walking characters leave trails.
 //    The same kernel keeps the depth of each frame and checks the surface the camera motion points to: when last frame's
 //    depth there is not the depth that surface should have had (nearest of 3x3, so edges and jitter still pass), something
@@ -54,6 +55,10 @@
 #include "totk_taa.h"
 #include "taa_kernels.h"
 #include <TargetConditionals.h>
+#if defined(GAME_BOTW190) && !TARGET_OS_IPHONE
+#define TAA_MOVING 1   // a second camera and moving objects in the motion (totk_moving.h)
+#include "totk_moving.h"
+#endif
 
 #if TARGET_OS_VISION
 /* visionOS has no MetalFX temporal scaler: anti-aliasing stays off there (it is off by default everywhere, key 5). */
@@ -111,6 +116,9 @@ static struct {
 #endif
     __unsafe_unretained id<MTLTexture> depth;   // this frame's G-buffer depth (the game's texture, alive for the frame)
     double cam[84], prev[84]; int cam_ok, prev_ok, jit_pass, failed;
+#ifdef TAA_MOVING
+    mov_state mov; id<MTLComputePipelineState> mv_moving_ps;
+#endif
     int active, jit_ok, jit_used;   // active: latched from key 5 at frame end; jit_ok: this frame may jitter (see taa_frame_end)
     int up;                         // latched with active: this frame's temporal pass is the upscale (tup_encode), not key 5's
     uint64_t retry_at;              // a scaler that could not be built is tried again from this frame on
@@ -271,6 +279,28 @@ void taa_note_camera(const float *c, int n) {
     for (int i = 0; i < 84; i++) g.cam[i] = c[i];
     g.cam_ok = c[56] > 0 && c[57] > c[56] && c[62] > 0 && c[70] > 0;
 }
+#ifdef TAA_MOVING
+void taa_note_camera_alt(const float *c) { mov_note_camera(&g.mov, c); }
+void taa_note_objects(const double *step, const int *cam, const double *lo, const double *hi, int n) { mov_note_objects(&g.mov, step, cam, lo, hi, n); }
+#endif
+/* The motion kernel of this frame: taa_mv, or taa_mv_moving with its parameters at 256 bytes into slot s when the replay
+   noted a second camera or moving objects. history: last frame's depth and camera belong to this one. */
+static id<MTLComputePipelineState> motion_ps(int s, int history) {
+#ifdef TAA_MOVING
+    if (history && g.mv_moving_ps && mov_fill((float *)((char *)g.par[s].contents + 256), &g.mov, g.cam, g.prev, 1)) {
+        [g.args[s] setAddress:g.par[s].gpuAddress + 256 atIndex:1];
+        return g.mv_moving_ps;
+    }
+#endif
+    (void)s; (void)history;
+    return g.mv_ps;
+}
+static void camera_done(void) {   // this frame's cameras are the next one's previous
+    memcpy(g.prev, g.cam, sizeof g.cam); g.prev_ok = 1;
+#ifdef TAA_MOVING
+    mov_frame_done(&g.mov);
+#endif
+}
 id<MTLResidencySet> taa_residency(void) { return g.rs; }
 
 #ifdef GAME_SPLR
@@ -300,14 +330,21 @@ static int setup(id<MTLDevice> dev) {
     if (fast_fn) g_min_first = mtl_counted_compute(dev, fast_fn, &fast_error);
     if (!g_min_first) TLOG("min-first depth mask unavailable (%s)", fast_error.localizedDescription.UTF8String);
 #endif
+#ifdef TAA_MOVING
+    NSError *me = nil;
+    id<MTLLibrary> ml = mtl_counted_library(dev, [@(taa_kernels_msl) stringByAppendingString:@(taa_moving_msl)], o, &me);
+    id<MTLFunction> mf = ml ? [ml newFunctionWithName:@"taa_mv_moving"] : nil;
+    g.mv_moving_ps = mf ? mtl_counted_compute(dev, mf, &me) : nil;
+    if (!g.mv_moving_ps) TLOG("moving objects' motion not available, the camera's only: %s", me.localizedDescription.UTF8String);
+#endif
     id<MTLFunction> lf = lib ? [lib newFunctionWithName:@"taa_layer"] : nil;
     g.layer_ps = lf ? mtl_counted_compute(dev, lf, &e) : nil;   // nil: transparents stay out of the mask, the rest runs
     MTL4ArgumentTableDescriptor *ld = [MTL4ArgumentTableDescriptor new]; ld.maxBufferBindCount = 1; ld.maxTextureBindCount = 6;
     for (int i = 0; i < TAA_SLOTS && g.layer_ps; i++) g.largs[i] = [dev newArgumentTableWithDescriptor:ld error:&e];
-    MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new]; ad.maxBufferBindCount = 1; ad.maxTextureBindCount = 5;
+    MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new]; ad.maxBufferBindCount = 2; ad.maxTextureBindCount = 5;
     for (int i = 0; i < TAA_SLOTS && g.rs; i++) {
         g.args[i] = [dev newArgumentTableWithDescriptor:ad error:&e];
-        g.par[i] = [dev newBufferWithLength:256 options:MTLResourceStorageModeShared];
+        g.par[i] = [dev newBufferWithLength:1024 options:MTLResourceStorageModeShared];   // taa_mv at 0, the fast resolve at 128, taa_layer at 192, struct X (totk_moving.h) at 256
         if (g.par[i]) [g.rs addAllocation:g.par[i]];
     }
     if (!g.comp || !g.rs || !g.mv_ps || !g.args[TAA_SLOTS - 1] || !g.par[TAA_SLOTS - 1]) {
@@ -581,7 +618,7 @@ id<MTLTexture> taa_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src) {
     if (g_min_first && atomic_load(&g_min_enabled)) motion = g_min_first;
 #endif
 #else
-    [e setComputePipelineState:g.mv_ps]; [e setArgumentTable:g.args[s]];
+    [e setComputePipelineState:motion_ps(s, par[20] > 0)]; [e setArgumentTable:g.args[s]];
     [e dispatchThreads:MTLSizeMake(src.width, src.height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 #endif
     /* Transparents into the mask (taa_kernels.h taa_layer), before either resolve reads it: only with this frame's lit
@@ -664,7 +701,7 @@ id<MTLTexture> taa_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src) {
         [g.sc encodeToCommandBuffer:cb];
         g.sc.colorTexture = nil; g.sc.depthTexture = nil; g.sc.motionTexture = nil; g.sc.outputTexture = nil; g.sc.reactiveMaskTexture = nil;
     } else g.fast_done++;
-    memcpy(g.prev, g.cam, sizeof g.cam); g.prev_ok = 1;
+    camera_done();
     g.resets += reset; g.done++;
     g.last_src = src; g.last_out = out; g.encoded_frame = g.frame + 1;
     g.scene_root = (__bridge void *)(src.parentTexture ?: src);   // src is alive here (this frame's compose input)
@@ -1028,7 +1065,7 @@ int tup_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> color, NSUInteger cw, NS
     if (mark) mark('T');
     id<MTL4ComputeCommandEncoder> ce = [cb computeCommandEncoder];
     [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];   // the picture and depth are done
-    [ce setComputePipelineState:g.mv_ps]; [ce setArgumentTable:a];
+    [ce setComputePipelineState:motion_ps(s, par[20] > 0)]; [ce setArgumentTable:a];
     [ce dispatchThreads:MTLSizeMake(cw, ch, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
     [ce updateFence:g.fence afterEncoderStages:MTLStageDispatch];
     [ce endEncoding];
@@ -1074,7 +1111,7 @@ int tup_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> color, NSUInteger cw, NS
              (unsigned long long)g.frame, (unsigned long)cw, (unsigned long)ch, (unsigned long)dst.width, (unsigned long)dst.height,
              g.jit_i, ph, g.jx, g.jy, jx, jy, g.jit_used ? "jittered" : "not jittered", reset, mx);
     }
-    memcpy(g.prev, g.cam, sizeof g.cam); g.prev_ok = 1;
+    camera_done();
     u.done++; u.cw = cw; u.ch = ch;
     g.encoded_frame = g.frame + 1;
     return 1;
@@ -1094,6 +1131,9 @@ void taa_frame_end(void) {
     int fast = taa_fast_enabled();
     if (fast != g.fast) { g.fast = fast; g.prev_ok = 0; }   // the other resolve starts its history afresh
     g.frame++; gfx_retired_sweep(&g.old, g.rs, g.frame, TAA_OLD); g.depth = nil; g.cam_ok = 0; g.jit_pass = 0; g.jit_used = 0;
+#ifdef TAA_MOVING
+    mov_frame_clear(&g.mov);
+#endif
     if (g.lit_first >= 0 && g.lit_n && g.lit_first + 1 != g.lit_learn) {   // the scene pass where blending into the scene starts (a heuristic, totk_taa.h)
         g.lit_learn = g.lit_first + 1;
         TLOG("transparents: the scene is copied before scene pass %d of %d (the first with a blended draw)", g.lit_first, g.lit_n);

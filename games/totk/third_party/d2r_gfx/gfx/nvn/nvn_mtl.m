@@ -7714,6 +7714,10 @@ int g_vr_camtake = 1;   // "flag vr_camtake 0" (diagnostic): VR takes no camera 
 static int g_camlog_taken;   // TOTK_MFX_CAMLOG with MetalFX off: this frame's G-buffer pass was found (reset at the present)
 static int camlog_on(void) { static int on = -1; if (on < 0) on = getenv("TOTK_MFX_CAMLOG") != NULL; return on; }
 int g_vr_framelog = -1; static char g_fl_passes[256]; static int g_fl_npass, g_fl_cam_pass = -1, g_fl_body, g_fl_body_any, g_fl_allpass, g_fl_t1; static float g_fl_cam_fov = -1;
+#if defined(GAME_BOTW190) && !TARGET_OS_IPHONE
+#define MOVING_MOTION 1   // the second camera and the moving objects for MetalFX's motion (totk_moving.h)
+static void mcam_pass(MTL4RenderPassDescriptor *pd); static void mcam_finish(void);   // totk_moving_cam.inc
+#endif
 static void mfx_pass_setup(MTL4RenderPassDescriptor *pd) {
 #if !defined(GAME_SPLR) || TARGET_OS_IPHONE
     canvas_learn(pd);
@@ -7829,6 +7833,9 @@ static void uw_ui_squeeze(const char *vs, const p_draw *dw, const p_draw_idx *di
    picture (hdr_capture shows it), so that is copied and MetalFX makes an HDR frame; a frame whose canvas has none (the
    compose did not run) is not interpolated, rather than one made from the SDR canvas next to HDR frames. */
 static void mfx_snapshot_scene(void) {
+#ifdef MOVING_MOTION
+    mcam_finish();   // if no pass after the G-buffer ones did it yet
+#endif
     if (g_enc) rp_end();
     id<MTLTexture> c = tex_mtl(R.rt.color[0]);
 #if defined(GAME_SPLR) && !TARGET_OS_IPHONE
@@ -8117,6 +8124,9 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
         for (int i = 0; i < R.rt.n && i < 8; i++) nc += pd.colorAttachments[i].texture != nil;
         if (c0 && dt && nc >= 3) { size_t k = strlen(g_fl_passes); if (k < sizeof g_fl_passes - 24) snprintf(g_fl_passes + k, sizeof g_fl_passes - k, " %d:%lux%lu/%d", g_fl_npass, (unsigned long)c0.width, (unsigned long)c0.height, nc); g_fl_npass++; }
     }
+#ifdef MOVING_MOTION
+    mcam_pass(pd);
+#endif
 #if defined(GAME_SPLR) || defined(GAME_OOT)
     if (taa_pass(pd) == 2) {
         g_mfx.want_cam = 1;
@@ -20970,6 +20980,11 @@ static void oot_bar_before_draw(NvProg *pr) {
 static void oot_bar_note_draw(NvProg *pr) {
     if (g_oot_bar_mode) g_oot_bar_writes |= oot_bar_shader_writes(pr);
 }
+#ifdef MOVING_MOTION
+#include "totk_moving.h"
+#include "totk_moving_cam.inc"
+#include "totk_moving_obj.inc"
+#endif
 static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
     if (!g_mtk.on) mtk_pass_plain_draw();   // OOT_MESH_PASS_SPLIT=2: an ordinary draw after mesh draws starts a pass
     NSUInteger native_output_width=0,native_output_height=0;
@@ -21546,6 +21561,9 @@ frz_plain:;
     if (taa_jittered() && nv > 6 && vo == 0 && vs == 1 && ux == 1 && uy == 1 && !vis_proxy && !fb_fn && !att_n && !(!att_store_on() && draw_att_reads(pr, att_rs)))
 #endif
         taa_jitter(&jx, &jy);
+#ifdef MOVING_MOTION
+    mcam_draw(pr, dw, di, nv);
+#endif
 #if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))   /* TOTK: the colour snapshot (csnap) */
     if (g_csnap_tid) jx = jy = 0;   // this draw reads the colour snapshot: it samples its target, so it is not jittered (as before the snapshot)
 #endif
@@ -25252,6 +25270,9 @@ static int mfx_present_frame(const tex_t *t, double period, int discard) {
 }
 uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     hdr_note_swap(t);
+#ifdef MOVING_MOTION
+    mcam_frame_end();
+#endif
     taa_frame_end();   // TOTK_TAA: next frame's jitter, this frame's depth and camera forgotten (also while off: key 5)
     if (g_vr_framelog > 0) {
         static uint64_t d0; static uint32_t c0; char fm[600]; const uint32_t c = g_vr_headlook ? __atomic_load_n(&g_vr_headlook->calls, __ATOMIC_RELAXED) : 0;
