@@ -7783,6 +7783,15 @@ static int g_uw_ui;
 _Atomic long g_uw_log;   // diagnostic "flag uw_log <frames>": log the canvas draws of that many frames
 _Atomic long g_draw_log;   // diagnostic "flag draw_log <frames>": log every draw and dispatch of that many frames (same [uw] lines)
 static double uw_ratio(void) { float a = runtime_aspect_now ? runtime_aspect_now() : 0; return a > 0 ? a : 0; }
+#if !defined(GAME_BOTW) && !defined(GAME_NS2) && !defined(GAME_OOT)   /* TOTK, every version (no version macro here); only 1.4.3 on the Mac sets TOTK_LAYOUT_ASPECT */
+extern double runtime_layout_aspect(void) __attribute__((weak_import));   // the layouts in force (runtime/layouts_live.h)
+static double uw_layout(void) { return runtime_layout_aspect ? runtime_layout_aspect() : 16.0 / 9.0; }
+static double uw_ui_ratio(void) { return ui_layout_relative(uw_ratio(), uw_layout()); }   // the picture as the loaded layouts see it
+static int uw_active(void) { return uw_ratio() > 0 || fabs(uw_layout() / (16.0 / 9.0) - 1) > 0.001; }   // 16:10 layouts are squeezed at 16:9, where uw_ratio is 0
+#else
+static double uw_ui_ratio(void) { return uw_ratio(); }
+static int uw_active(void) { return uw_ratio() > 0; }
+#endif
 static void uw_note_present(const tex_t *t) {
     int known = 0; for (int i = 0; i < g_mfx.nswap; i++) known |= g_mfx.swap[i] == t->serial;
     if (!known) g_mfx.swap[g_mfx.nswap < 4 ? g_mfx.nswap++ : (int)(t->serial % 4)] = t->serial;
@@ -7822,7 +7831,7 @@ static void uw_ui_squeeze(const char *vs, const p_draw *dw, const p_draw_idx *di
        TOTK_OUTPUT_RES=3440x1440, nothing stretched at the present). Either way the UI comes out wider (or, below
        16:9, taller) by the shown ratio over 16:9; a ratio * th / tw only held for a 16:9 canvas. With key 4 off the
        picture is 16:9 again (stretched over a wide canvas, UI and all): nothing to squeeze. */
-    totk_ui_squeeze(uw_ratio(), ux, uy);
+    totk_ui_squeeze(uw_ui_ratio(), ux, uy);
 }
 /* TOTK_MFX: the scene is complete: end the pass (the draw that follows opens it again, loading the canvas, with the UI
    attachment) and copy the canvas into this frame's scene texture. With HDR on, the canvas's FP16 companion is the
@@ -8142,7 +8151,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
         }
 #endif
     }
-    else if (uw_ratio()) canvas_learn(pd);   // key 4: the canvas the UI is squeezed in
+    else if (uw_active()) canvas_learn(pd);   // key 4: the canvas the UI is squeezed in
 #ifndef GAME_OOT
     /* TOTK_MFX_CAMLOG=<first>-<last frame> with MetalFX off (diagnostic, 2026-12-11: does the camera move by the same
        amount every frame?): this frame's camera from the G-buffer pass's first draw, the pass MetalFX takes it from;
@@ -25272,7 +25281,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     if (mfx_enabled()) g_mfx.canvas = 0;  // each interpolated pair requires a fresh compose
 #endif
     if (mfx_latch() && !mfx_enabled()) { g_mfx.scene_done = g_mfx.ui_cleared = g_mfx.depth_done = g_mfx.want_cam = 0; BOTW_MFX_FRAME_RESET() }   // key 2 / flag mfx_interp: the next frame is fully on or off
-    if (t && !mfx_enabled() && uw_ratio()) uw_note_present(t);   // key 4: the canvas search (TOTK_MFX does it in mfx_present_frame)
+    if (t && !mfx_enabled() && uw_active()) uw_note_present(t);   // key 4: the canvas search (TOTK_MFX does it in mfx_present_frame)
     mtl_wb_eager();
     g_uw_ui = 0;
 #ifdef GAME_OOT

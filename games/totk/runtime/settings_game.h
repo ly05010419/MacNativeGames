@@ -268,7 +268,17 @@ static void settings_window_res_view(void){
  unsigned g=++settingsWindowResGen;
  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(g==settingsWindowResGen)settings_window_res_apply();});
 }
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+static void layouts_follow(void);   /* settings_layouts.h */
+#endif
+static void settings_window_res_choose(int on);
 static void settings_window_res_set(int on){
+ settings_window_res_choose(on);
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+ layouts_follow();
+#endif
+}
+static void settings_window_res_choose(int on){
  settingsWindowRes=on!=0;settingsPendingWindowRes=0;
  runtime_setting_save("graphics-window-res.txt",settingsWindowRes?"on":"off","window resolution");
  if(settingsWindowRes){settings_window_res_apply();return;}
@@ -850,6 +860,9 @@ static TOTKSettingRow *settings_botw_fov_row(void) {
 
 #if SETTINGS_HAS_CLARITY
 #include "settings_clarity.h"   /* the 画面清晰度 page's rows */
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+#include "settings_layouts.h"   /* the picked ratio's UI layouts */
+#endif
 #endif
 #if SETTINGS_HAS_BLUEPRINTS
 #include "settings_blueprints.h"   /* the 蓝图 page's save reading and import (blueprint_tab.h draws the page) */
@@ -947,6 +960,9 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
     settings_ns2_save_size();dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();});
 #else
     runtime_front_resize_aspect(r);char word[32];snprintf(word,sizeof word,"%.8g",r);runtime_setting_save("graphics-aspect.txt",word,"aspect ratio");
+#endif
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+    layouts_follow();
 #endif
    }})];
 #if !defined(GAME_DKB) && !defined(GAME_POKOPIA) && !defined(GAME_SPLR)

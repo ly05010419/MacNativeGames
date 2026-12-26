@@ -306,6 +306,28 @@ def place_ns2_overlays(res, version, made):
         build_app.copy_tree(folder, target)
 
 
+def prepare_tall_layouts(tree, data, res, version, logs, env, app):
+    """The 16:10 UI layouts (build_app.TALL_LAYOUTS) of an app packed before them, made from the work folder's RomFS once it
+    is checked to be the app's, or from the one the app carries (build_app.adopt_game_data: a clone, for a work folder that
+    has none); the folder to place in the staged app, or None. Without them the app squeezes the UI at 16:10 as before."""
+    name = build_app.TALL_LAYOUTS
+    if version != build_app.TALL_LAYOUT_VERSION or (res / f'extracted/{version}/{name}/live.tsv').is_file():
+        return None
+    folder = tree / f'extracted/{version}/romfs'
+    try:
+        if not (folder / 'romfs.bin').is_file():
+            build_app.adopt_game_data(tree, app, version, folder, logs)
+        check_work_romfs(tree, data, version, 'its 16:10 UI layouts')
+    except BuildError as error:
+        say(f'   16:10 UI layouts not made: {error}; the app squeezes its UI at 16:10 as before')
+        return None
+    for i, (script, arguments) in enumerate([('make_romfs_patches.py', []), *build_app.tall_layout_steps(tree, version)]):
+        run([env.get('PY', tree / '.venv/bin/python'), f'scripts/{script}', *arguments, '--version', version],
+            logs / f'tall_layouts-{version}-{i}.log', cwd=tree, env=env)
+    say('   16:10 UI layouts: made from the app\'s RomFS')
+    return tree / f'extracted/{version}/{name}'
+
+
 def old_work_name(game):
     """The work folder an app that records none used, next to it (build_app.py before 31 October 2026)."""
     return {'totk': 'TOTK_build', 'botw': 'BotW_build'}.get(game, f'{APPS[game][2]}_build')
@@ -1054,6 +1076,7 @@ def main(argv):
         stale_overlays = [name for name in stale_overlays if not name.startswith(('3840x2160', '5120x2880'))]
     ns2_overlays = prepare_ns2_overlays(tree, data, res, version, logs, env)   # a Switch 2 game's: made again here
     stale_overlays = [name for name in stale_overlays if name not in {folder.name for folder in ns2_overlays}]
+    tall_layouts = prepare_tall_layouts(tree, data, res, version, logs, env, app)   # an app packed before the 16:10 UI layouts
     if stale_overlays:
         say(f'   the app\'s picture-size RomFS overlays ({", ".join(stale_overlays)}) were made by another '
             f'make_output_res_overlay.py than this repository\'s: the runtime is updated, but only a full rebuild with '
@@ -1121,6 +1144,10 @@ def main(argv):
             migrate_shader_data(tmp, version, logs, work, bundle_id)
         replace_native_5k(new_res, canvas_action, canvas_source, version)
         place_ns2_overlays(new_res, version, ns2_overlays)
+        if tall_layouts:
+            if (new_res / f'extracted/{version}' / tall_layouts.name).exists():
+                build_app.remove_tree(new_res / f'extracted/{version}' / tall_layouts.name)
+            build_app.copy_tree(tall_layouts, new_res / f'extracted/{version}' / tall_layouts.name)
         retail_main = tree / f'extracted/{version}/exefs/main'
         build_app.write_main_build_id(retail_main, new_res / f'extracted/{version}/exefs/main.build-id')   # an app packed before it had one
         build_app.write_rewritten_words(retail_main, new_res, version, game, tree / '.venv/bin/python', logs)   # runtime/cheats.c

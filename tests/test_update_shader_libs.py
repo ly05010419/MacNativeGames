@@ -144,6 +144,7 @@ class ShaderLibsRoute(FakeApp):
                    mock.patch.object(update_runtime, 'rewriter_sha256'),
                    mock.patch.object(update_runtime, 'prepare_native_5k', return_value=('keep', None)),
                    mock.patch.object(update_runtime, 'check_overlays', return_value=[]),
+                   mock.patch.object(update_runtime, 'prepare_tall_layouts', return_value=None),
                    mock.patch.object(update_runtime, 'check_work_files'),
                    mock.patch.object(update_runtime, 'newest_shader_list', return_value=(self.work / 'list.tsv', 'given')),
                    mock.patch.object(update_runtime, 'list_adds_shaders', steps.list_adds_shaders),
