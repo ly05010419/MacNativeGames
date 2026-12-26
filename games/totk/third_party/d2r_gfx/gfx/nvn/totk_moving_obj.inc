@@ -8,13 +8,24 @@
    unambiguous), the matrices that stepped give each draw's step in world space (previous = step * current), the draws whose
    steps agree are one object (Link's 30-odd pieces share his root), and the eight with the most vertices are handed over
    with the camera they were drawn with and the box of their pieces' origins. One rigid step per object: arms and legs
-   swinging are not followed. */
+   swinging are not followed.
+   Ocarina of Time (Mac): every model has a palette of 3x4 matrices (vertex uniform 3 or 4, by shader; one matrix for a rigid
+   model), in the model's own offset space: world = matrix + words 16-18 of vertex uniform 1 (as zeldaVR's oot_vr_props.inc
+   reads them). Its depth-writing draws only. Mesh shaders draw scenery and are left to the camera's motion.
+   TOTK_MFX_OBJLOG=1 (diagnostic): what was found, every 120 frames, and what finding it costs. */
 #define MOBJ_MAXD 4096
 #define MOBJ_MAXG 16
 typedef struct { uint64_t key; float m[12]; uint32_t nv; int16_t camk; } mobj_t;
 static mobj_t *g_mobj[2]; static int g_mobj_n[2], g_mobj_cur;
 static struct { uint64_t frames, with, objects, matched, stepped; } g_mobj_st;
-static int mobj_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_MFX_OBJ"); v = !(e && !strcmp(e, "0")); } return v; }
+static _Atomic int g_mobj_on = -1;   // flag mfx_obj 0 / 1 switches it while the game runs
+static int mobj_on(void) { int v = atomic_load(&g_mobj_on); if (v < 0) { const char *e = getenv("TOTK_MFX_OBJ"); v = !(e && !strcmp(e, "0")); atomic_store(&g_mobj_on, v); } return v; }
+void mobj_set(int on) { atomic_store(&g_mobj_on, on != 0); MLOG("[flag] mfx_obj = %d", on != 0); }
+#ifdef GAME_OOT
+static uint64_t g_mobj_no[4], g_mobj_ns, g_mobj_seen, g_mobj_inst;   // draws not followed: [0] mesh shaders, [1] no palette, [2] no offset block, [3] not a rotation
+static int mobj_log(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_MFX_OBJLOG"); v = e && atoi(e) > 0; } return v; }
+static void mobj_skip(int why) { g_mobj_no[why]++; }
+#endif
 static int mobj_affine(const float *f) {   // a rotation (possibly scaled) with a finite translation
     for (int i = 0; i < 12; i++) if (!isfinite(f[i])) return 0;
     float n[3];
@@ -30,6 +41,24 @@ static void mobj_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di, unsign
     int s = g_mobj_cur; if (g_mobj_n[s] >= MOBJ_MAXD) return;
     NvShader *v = pr->sh[0];
     float f[12]; int found = 0;
+#ifdef GAME_OOT
+    const uint64_t t0 = mobj_log() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+    g_mobj_seen++; if ((di ? di->instances : dw ? dw->instances : 0) > 1) g_mobj_inst++;
+    int reg = -1;
+    for (int i = 0; i < v->rf.nb && reg < 0; i++) {
+        const nvn_rbind *b = &v->rf.b[i]; if (b->kind != NVN_RB_CBUF || (b->reg != 3 && b->reg != 4)) continue;
+        const p_bind_buf *u = &S.ubo[0][b->reg]; if (u->addr && u->size >= 48 && u->size <= 48 * 512 && u->size % 48 == 0) reg = b->reg;
+    }
+    if (reg < 0) { mobj_skip(1); return; }
+    if (!S.ubo[0][1].addr || S.ubo[0][1].size < 76) { mobj_skip(2); return; }
+    float off[3];
+    pend_materialize(S.ubo[0][reg].addr, (uint8_t *)f, sizeof f, 0);
+    pend_materialize(S.ubo[0][1].addr + 64, (uint8_t *)off, sizeof off, 0);
+    f[3] += off[0]; f[7] += off[1]; f[11] += off[2];
+    found = mobj_affine(f);
+    if (t0) g_mobj_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+    if (!found) { mobj_skip(3); return; }
+#else
     for (int i = 0; i < v->rf.nb && !found; i++) {
         const nvn_rbind *b = &v->rf.b[i];
         if (b->kind != NVN_RB_CBUF || b->reg >= 16 || b->reg == MFX_CAM_SLOT) continue;
@@ -38,6 +67,7 @@ static void mobj_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di, unsign
         found = mobj_affine(f);
     }
     if (!found) return;
+#endif
     uint64_t h = 1469598103934665603ull;
 #define MOBJ_MIX(x) (h = (h ^ (uint64_t)(x)) * 1099511628211ull)
     MOBJ_MIX((uintptr_t)(__bridge void *)v); MOBJ_MIX(pr->sh[1] ? (uintptr_t)(__bridge void *)pr->sh[1] : 0); MOBJ_MIX(S.vbuf[0].address);
@@ -56,6 +86,9 @@ static void mobj_finish(const int *camrep, int ncam) {
     if (!mobj_on() || !g_mobj[0]) return;
     int s = g_mobj_cur, p = s ^ 1; mobj_t *B = g_mobj[s], *A = g_mobj[p]; int nb = g_mobj_n[s], na = g_mobj_n[p];
     g_mobj_st.frames++;
+#ifdef GAME_OOT
+    const uint64_t f0 = mobj_log() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0, matched0 = g_mobj_st.matched, stepped0 = g_mobj_st.stepped;
+#endif
     qsort(B, (size_t)nb, sizeof *B, mobj_cmp);   // A was sorted last frame
     mobj_grp gr[MOBJ_MAXG]; int ng = 0;
     int ia = 0;
@@ -109,6 +142,21 @@ static void mobj_finish(const int *camrep, int ncam) {
     taa_note_objects(d, cam, lo, hi, n);
     if (n) { g_mobj_st.with++; g_mobj_st.objects += (uint64_t)n; }
     static uint64_t logged;
+#ifdef GAME_OOT
+    if (f0) {
+        g_mobj_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - f0;
+        if (g_mobj_st.frames % 120 == 0) {
+            MLOG("[mfx-obj] F%llu: scene draws %llu a frame (instanced %llu, mesh %llu), without a palette %llu, offset %llu, rotation %llu; this frame followed %d (before %d), matched %llu, stepped %llu, groups %d, objects %d; %.3f ms a frame",
+                 (unsigned long long)atomic_load(&g_cur_frame), (unsigned long long)g_mobj_seen / 120, (unsigned long long)g_mobj_inst / 120, (unsigned long long)g_mobj_no[0] / 120,
+                 (unsigned long long)g_mobj_no[1] / 120, (unsigned long long)g_mobj_no[2] / 120, (unsigned long long)g_mobj_no[3] / 120, nb, na,
+                 (unsigned long long)(g_mobj_st.matched - matched0), (unsigned long long)(g_mobj_st.stepped - stepped0), ng, n, (double)g_mobj_ns / 120 / 1e6);
+            for (int i = 0; i < n; i++)
+                MLOG("[mfx-obj]   object %d: %u draws, %llu vertices, step %.4f %.4f %.4f, at %.2f %.2f %.2f", i + 1, gr[i].draws, (unsigned long long)gr[i].nv,
+                     gr[i].d[3], gr[i].d[7], gr[i].d[11], gr[i].lo[0], gr[i].lo[1], gr[i].lo[2]);
+            g_mobj_ns = g_mobj_seen = g_mobj_inst = 0; memset(g_mobj_no, 0, sizeof g_mobj_no);
+        }
+    }
+#endif
     if (n && logged < 4) {   // the first few frames with moving objects
         logged++; char line[600]; size_t w = 0; line[0] = 0;
         for (int i = 0; i < n && i < 4 && w + 140 < sizeof line; i++) {
@@ -116,7 +164,7 @@ static void mobj_finish(const int *camrep, int ncam) {
             w += (size_t)snprintf(line + w, sizeof line - w, " | object %d: %u draws, %llu vertices, camera %d, step %.3f m, origins %.1f..%.1f %.1f..%.1f %.1f..%.1f", i + 1, gr[i].draws,
                                   (unsigned long long)gr[i].nv, gr[i].cam, tl, gr[i].lo[0], gr[i].hi[0], gr[i].lo[1], gr[i].hi[1], gr[i].lo[2], gr[i].hi[2]);
         }
-        MLOG("[mfx-obj] frame %llu: %d moving objects (%d draws on the G-buffer depth, %d the frame before)%s", (unsigned long long)atomic_load(&g_cur_frame), n, nb, na, line);
+        MLOG("[mfx-obj] frame %llu: %d moving objects (%d draws followed, %d the frame before)%s", (unsigned long long)atomic_load(&g_cur_frame), n, nb, na, line);
     }
     if (g_mobj_st.frames % 1800 == 0)
         MLOG("[mfx-obj] after %llu frames: %llu with moving objects (%.1f on average), %llu draws matched, %llu stepped",

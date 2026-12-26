@@ -32,7 +32,7 @@
 #include "totk_mfx.h"
 #include "nvn_counted.h"
 #include <TargetConditionals.h>
-#if defined(GAME_BOTW190) && !TARGET_OS_IPHONE
+#if (defined(GAME_BOTW190) || defined(GAME_OOT)) && !TARGET_OS_IPHONE
 #define MFX_MOVING 1   // a second camera and moving objects in the motion (totk_moving.h)
 #include "totk_moving.h"
 #endif

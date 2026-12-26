@@ -1,4 +1,4 @@
-/* Breath of the Wild 1.9.0 on the Mac: motion for what the first draw's camera does not explain, shared by frame
+/* Breath of the Wild 1.9.0 and Ocarina of Time (the objects only) on the Mac: motion for what the first draw's camera does not explain, shared by frame
    interpolation (totk_mfx.m) and edge smoothing (totk_taa.m). Both make their motion vectors from one camera and the
    G-buffer depth. That is wrong in two places:
    - inside a Divine Beast the G-buffer passes draw with two cameras (totk_moving_cam.inc): the first draw's follows the
@@ -89,7 +89,11 @@ static inline int mov_fill(float *x, const mov_state *v, const double *cam, cons
     return x[0] > 0 || no > 0;
 }
 
-#define MOV_X_MSL "struct X { float alt, nobj, pad0, pad1; float4x4 reproj2; float4x4 robj[8]; float4 rect[8]; };\n"
+/* How far off (relative depth) the cameras' motion must be before an object's is tried. Where a camera's motion is right the
+   error was about 0.0001 (Ocarina of Time, 1920x1080, Link running, strafing and backing away; scored by warping each frame
+   onto the next); 0.003 to 0.006 scored the same. */
+#define MOV_X_MSL "constant float MOV_CAM_OFF = 0.003;\n" \
+    "struct X { float alt, nobj, pad0, pad1; float4x4 reproj2; float4x4 robj[8]; float4 rect[8]; };\n"
 
 /* Frame interpolation: appended to the source of mfx_mv (totk_mfx.m), whose struct P and vz it uses. The same still-world
    test as mfx_mv; a pixel no reprojection explains gets no motion, as there. */
@@ -117,10 +121,13 @@ static const char mfx_moving_msl[] = MOV_X_MSL
     "  int first = mfx_try(p.reproj, uv, d0, pd, p, ma, e); bool have = first == 2;\n"
     "  if (have) { best = e; m = ma; }\n"
     "  if (x.alt > 0.5 && mfx_try(x.reproj2, uv, d0, pd, p, mo, e) == 2 && e < best) { best = e; m = mo; have = true; }\n"
-    // an object's own motion only where it meets the previous depth clearly better than the cameras do
+    // an object's own motion only where the cameras' clearly does not meet the previous depth (MOV_CAM_OFF) and its does
+    // much better: with the camera following Link both predict nearly the same depth on the ground around him, and the
+    // smaller of two errors of 0.0001 is noise (Ocarina of Time, 2026-12-26: 7 % of the picture beside him had his motion)
+    "  float cams = best;\n"
     "  for (int i = 0; i < int(x.nobj); i++) {\n"
     "    float4 r = x.rect[i]; if (uv.x < r.x || uv.y < r.y || uv.x > r.z || uv.y > r.w) continue;\n"
-    "    if (mfx_try(x.robj[i], uv, d0, pd, p, mo, e) == 2 && e < best * 0.5) { best = e; m = mo; have = true; }\n"
+    "    if (mfx_try(x.robj[i], uv, d0, pd, p, mo, e) == 2 && cams > MOV_CAM_OFF && e < best * 0.5) { best = e; m = mo; have = true; }\n"
     "  }\n"
     "  if (!have && first == 1) m = ma;\n"
     "  if (any(isnan(m)) || any(isinf(m))) m = 0.0;\n"
@@ -153,7 +160,8 @@ static const char taa_moving_msl[] = MOV_X_MSL
     "  float e = taa_try(p.reproj, uv, z, pd, p, m);\n"
     "  if (p.prev_valid > 0.5) {\n"
     "    if (x.alt > 0.5) { float eo = taa_try(x.reproj2, uv, z, pd, p, mo); if (eo < e) { e = eo; m = mo; } }\n"
-    "    for (int i = 0; i < int(x.nobj); i++) {\n"
+    "    float cams = e;\n"   // as mfx_mv_moving: an object only where the cameras' motion is clearly off
+    "    for (int i = 0; i < int(x.nobj) && cams > MOV_CAM_OFF; i++) {\n"
     "      float4 b = x.rect[i]; if (uv.x < b.x || uv.y < b.y || uv.x > b.z || uv.y > b.w) continue;\n"
     "      float eo = taa_try(x.robj[i], uv, z, pd, p, mo); if (eo < e * 0.5) { e = eo; m = mo; }\n"
     "    }\n"

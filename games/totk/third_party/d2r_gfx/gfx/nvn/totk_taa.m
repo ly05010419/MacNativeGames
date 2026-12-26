@@ -10,7 +10,7 @@
 //    this and the previous frame's view-projection. What moves on its own (Link, enemies) gets the camera's motion;
 //    MetalFX rejects what does not match, at the cost of less smoothing there. The game keeps no motion vectors of its
 //    own (the scene-size R32Float target its G-buffer passes write, a4eb9e94, is linear depth). Breath of the Wild 1.9.0
-//    on the Mac also gets the second camera of a Divine Beast's rooms and the objects' own steps (totk_moving.h).
+//    on the Mac (its objects: Ocarina of Time too) also gets the second camera of a Divine Beast's rooms and the objects' own steps (totk_moving.h).
 //  - Reactive mask (TOTK_TAA_REACTIVE=0 turns it off): MetalFX's colour clamp alone let walking characters leave trails.
 //    The same kernel keeps the depth of each frame and checks the surface the camera motion points to: when last frame's
 //    depth there is not the depth that surface should have had (nearest of 3x3, so edges and jitter still pass), something
@@ -55,7 +55,7 @@
 #include "totk_taa.h"
 #include "taa_kernels.h"
 #include <TargetConditionals.h>
-#if defined(GAME_BOTW190) && !TARGET_OS_IPHONE
+#if (defined(GAME_BOTW190) || defined(GAME_OOT)) && !TARGET_OS_IPHONE
 #define TAA_MOVING 1   // a second camera and moving objects in the motion (totk_moving.h)
 #include "totk_moving.h"
 #endif
@@ -1186,6 +1186,10 @@ void taa_dump(long frame) {
     id<MTLTexture> t[5] = {g.last_src, g.dh[g.dh_i ^ 1], g.mv, g.react, g.last_out};
     static const char *const names[5] = {"scene", "depth", "motion", "mask", "out"};
     for (int i = 0; i < 5; i++) dump_one(q, t[i], dir, names[i], frame);
+    if (g.par[g.slot]) {   // the motion kernel's parameters: struct P, struct X at 256 (totk_moving.h)
+        char p[1024]; snprintf(p, sizeof p, "%s/taa-%llu-params.bin", dir, (unsigned long long)frame);
+        FILE *f = fopen(p, "wb"); if (f) { fwrite(g.par[g.slot].contents, 1, 1024, f); fclose(f); }
+    }
     atomic_fetch_sub(&g_dump_left, 1);
     TLOG("dump: frame %ld into %s (scene format %lu, %s)", frame, dir, (unsigned long)g.last_src.pixelFormat, g.fast && !g.fast_failed ? "fast" : "MetalFX");
 }

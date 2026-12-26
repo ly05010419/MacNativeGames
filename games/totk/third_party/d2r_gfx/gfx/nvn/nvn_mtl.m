@@ -4534,6 +4534,9 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "tup_log")) { tup_log_frames(v); return; }
     if (!strcmp(name, "mfx_interp")) { mfx_set(v); return; }
     if (!strcmp(name, "state_reporting")) { totk_sr_set(v); return; }   // TOTK_STATE_REPORTING while playing (A/B in one session)
+#if (defined(GAME_BOTW190) || defined(GAME_OOT)) && !TARGET_OS_IPHONE   // MOVING_MOTION, which is defined further down
+    if (!strcmp(name, "mfx_obj")) { extern void mobj_set(int on); mobj_set(v); return; }   // the moving objects' own motion (totk_moving_obj.inc)
+#endif
     if (!strcmp(name, "mfx_mv_dyn")) { mfx_set_mv_dyn(v); return; }
     if (!strcmp(name, "link_pause")) { void mtl_link_pause(int on); mtl_link_pause(v); MLOG("[flag] link_pause = %d (the display link stops calling back, as when the system stalls it)", v != 0); return; }   // tests the display-link rescue
     if (!strcmp(name, "vr_res")) {   // VR settings without the panel (tests): 0 1344x1408, 1 1680x1760, 2 1920x2048, 3 2048x2208
@@ -7714,7 +7717,7 @@ int g_vr_camtake = 1;   // "flag vr_camtake 0" (diagnostic): VR takes no camera 
 static int g_camlog_taken;   // TOTK_MFX_CAMLOG with MetalFX off: this frame's G-buffer pass was found (reset at the present)
 static int camlog_on(void) { static int on = -1; if (on < 0) on = getenv("TOTK_MFX_CAMLOG") != NULL; return on; }
 int g_vr_framelog = -1; static char g_fl_passes[256]; static int g_fl_npass, g_fl_cam_pass = -1, g_fl_body, g_fl_body_any, g_fl_allpass, g_fl_t1; static float g_fl_cam_fov = -1;
-#if defined(GAME_BOTW190) && !TARGET_OS_IPHONE
+#if (defined(GAME_BOTW190) || defined(GAME_OOT)) && !TARGET_OS_IPHONE
 #define MOVING_MOTION 1   // the second camera and the moving objects for MetalFX's motion (totk_moving.h)
 static void mcam_pass(MTL4RenderPassDescriptor *pd); static void mcam_finish(void);   // totk_moving_cam.inc
 #endif
@@ -20334,6 +20337,9 @@ static int tup_dock(__unsafe_unretained NvShader *fs) {
     if (!tup_ready(color, cw, ch, dst)) { g_tup_no[0]++; return 0; }
     rp_end(); blit_close(); rs_sync();   // the scaler encodes on the command buffer itself: the encode thread must be idle first
     oot_bar_foreign();
+#if defined(MOVING_MOTION) && defined(GAME_OOT)
+    mcam_finish();   // the scene is drawn: its moving objects, for edge smoothing's motion
+#endif
     if (!tup_encode(g_cb, color, cw, ch, dst, ^(char k) { pt_mark(g_cb, k, nil); })) { g_tup_no[6]++; return 0; }   // TOTK_PASS_GPU: T motion, X scaler, Y copy
     taa_queue_residency();
     R.clear_c[0] = 0;   // the canvas is written in full: a clear still pending for it would wipe the picture when the UI opens the pass
@@ -20404,6 +20410,9 @@ static int mfxup_draw(NvProg *pr) {
         id<MTLTexture> src = tid > 0 ? (__bridge id<MTLTexture>)tex_fast_lk(tid) : nil;
         if (src) {
             rp_end(); blit_close(); rs_sync();
+#if defined(MOVING_MOTION) && defined(GAME_OOT)
+            mcam_finish();   // the scene is drawn: its moving objects, for edge smoothing's motion
+#endif
             taa_out = taa_encode(g_cb, src); oot_bar_foreign();
             if (taa_out) {
                 taa_queue_residency();
