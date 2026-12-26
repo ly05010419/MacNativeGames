@@ -1,5 +1,6 @@
 /* 1.4.3 has a new compiler and frame-controller layout. Every adapted game-code
    site below is checked before any write; older versions use game_patches.c. */
+#include "resource_memory.h"
 #include "aspect_patch.h"
 #include <time.h>
 #include "game_patches.h"
@@ -1079,6 +1080,7 @@ static const TotkVrSites V143_VR = {
 static void patch_output_res(Module *m);
 static void patch_render_res(Module *m);
 static void patch_fixed_res(Module *m);
+static void patch_resource_memory(Module *m);
 void runtime_game_patches(Module *m) {
     prompt_cache_install(m);
     runtime_survey_init(m);
@@ -1087,6 +1089,7 @@ void runtime_game_patches(Module *m) {
     patch_output_res(m);
     patch_render_res(m);
     patch_fixed_res(m);
+    patch_resource_memory(m);
     patch_slowmo_bounce(m);
     patch_fade_increment(m);
     patch_physics_steps(m);
@@ -1452,6 +1455,19 @@ static int render_res(unsigned *w,unsigned *h){
     char rest;
     if(sscanf(e,"%ux%u%c",w,h,&rest)!=2||*w<64||*h<64||*w>5120||*h>4096)runtime_fail("TOTK_RENDER_RES must be <width>x<height>");
     return 1;
+}
+/* With mods, more memory for the game's loaded resources (resource_memory.h; app_pool in services.c grows by the same). */
+static void patch_resource_memory(Module *m){
+    const Patch sites[]={{0xca5a08,0x52a86802,0}};   /* mov w2, #0x43400000; the next instructions copy it to x3 and x4 */
+    const uint64_t extra=resource_memory_extra();const uint32_t want=resource_memory_instruction(extra);uint32_t word;
+    if(!extra)return;
+    memcpy(&word,m->base+sites[0].off,4);
+    if(word!=sites[0].original){
+        fprintf(stderr,"[totk] resource memory patch main+%#llx: found %08x, expected %08x\n",(unsigned long long)sites[0].off,word,sites[0].original);
+        runtime_fail("resource memory patch: main does not match 1.4.3");
+    }
+    memcpy(m->base+sites[0].off,&want,4);
+    fprintf(stderr,"[totk] 1.4.3 resource memory: +%llu MiB for the player's mods (TOTK_RESOURCE_EXTRA_MB)\n",(unsigned long long)(extra>>20));
 }
 static void patch_render_res(Module *m){
     unsigned w=1280,h=720;int set=render_res(&w,&h);

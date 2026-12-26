@@ -47,6 +47,9 @@ The pool the game is told it owns is `app_pool()` in `runtime/services.c`: one r
 `TOTK_OUTPUT_RES` / `TOTK_RENDER_RES` HeapDef overlay hands to the texture heaps. `TOTK_APP_POOL` replaces that whole sum rather than adding to it, so a value chosen for a big resolution overlay has to carry its
 own margin; `GetInfo` 6 and 21 report whatever the two give.
 
+With mods on, the pool and the game's resource memory both grow by 256 MiB (1.4.3 on the Mac, `runtime/resource_memory.h`). The game has 1,076 MiB for loaded models, collision and actor packs, a constant in
+its code, and starts a blood moon when less than 10 MiB of it is free: a mod that adds much to one place brought the blood moon back every two minutes. `TOTK_RESOURCE_EXTRA_MB` sets another amount (0: the game's own).
+
 The game does not use the pool directly: during startup it asks for a main heap of the pool minus about 1,170-1,200 MiB of images and system margin, and that heap is what the game sizes itself
 by. Three points measured on 1.2.1 with the 2560x1440 overlay: pool 3,373 MiB gives the usual 2,204 MiB heap (`0x89c00000`), 5,120 MiB gives 3,924 MiB (`0xf5400000`), 5,248 MiB gives
 4,052 MiB (`0xfd400000`). Two bounds apply. `svcSetHeapSize` refuses a request above `HEAP_CAP` (4 GiB) or above the pool minus the mapped images, so the heap cannot be raised
