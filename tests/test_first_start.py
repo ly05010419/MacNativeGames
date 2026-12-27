@@ -336,6 +336,20 @@ class CheckInstalled(unittest.TestCase):
         with self.assertRaisesRegex(build_app.BuildError, 'the app does not start: exit 7'):
             build_app.check_installed(answering(self.root / '7.app', 'exit 7'), self.root, [])
 
+    def test_a_check_that_was_ended_from_outside_is_asked_again(self):
+        """The site's report 1968: SIGKILL after 315 s of macOS reading the app; that is no answer of the app's."""
+        app = answering(self.root / 'ended once.app', 'test -e "$0.ended" && exit 0; touch "$0.ended"; kill -KILL $$')
+        with mock.patch('builtins.print') as said:
+            build_app.check_installed(app, self.root, [])
+        self.assertEqual(self.asked(), ['--check', '--check'])
+        self.assertIn('ended by SIGKILL', ' '.join(str(c.args[0]) for c in said.call_args_list if c.args))
+
+    def test_an_app_whose_check_is_ended_twice_stops_the_build(self):
+        app = answering(self.root / 'ended.app', 'kill -KILL $$')
+        with mock.patch('builtins.print'), self.assertRaisesRegex(build_app.BuildError, 'ended by SIGKILL, twice'):
+            build_app.check_installed(app, self.root, [])
+        self.assertEqual(self.asked(), ['--check', '--check'])
+
     def test_an_app_macos_is_still_reading_stays(self):
         """The site's reports 1020 and 1674: 30 minutes without an answer ended the build as "does not start"."""
         app = answering(self.root / 'slow.app', 'sleep 20')

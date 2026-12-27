@@ -8,20 +8,35 @@ start, with --check: it looks that the game is there, and starts nothing.
 """
 from pathlib import Path
 import plistlib
+import signal
 import subprocess
 
 CHECK_ONCE_S = 1800   # macOS reading a new app: 231 s for 35 GB (M6), longer from a slow disk or behind another app's check
 
 
+def signal_name(number):
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return f'signal {number}'
+
+
 def ask_launcher(app):
     """What keeps the app, in the place where it stays, from starting; None when it is ready, and when there was no answer in
     CHECK_ONCE_S: macOS is then still reading it, or a window of its own waits for a click. That says nothing against the
-    app, whose seal was checked before, and used to throw away hours of packaging (the site's reports 1020 and 1674)."""
+    app, whose seal was checked before, and used to throw away hours of packaging (the site's reports 1020 and 1674).
+    A check that a signal ended is asked a second time: it was stopped, by macOS or by someone who took it for stuck, before
+    the app could say anything (report 1968: SIGKILL after 315 s of reading). What macOS has read it does not read again."""
     contents = Path(app) / 'Contents'
     try:
         launcher = plistlib.loads((contents / 'Info.plist').read_bytes())['CFBundleExecutable']
-        done = subprocess.run([str(contents / 'MacOS' / launcher), '--check'], capture_output=True, text=True, errors='replace',
-                              timeout=CHECK_ONCE_S)
+        for again in (False, True):
+            done = subprocess.run([str(contents / 'MacOS' / launcher), '--check'], capture_output=True, text=True, errors='replace',
+                                  timeout=CHECK_ONCE_S)
+            if done.returncode >= 0:
+                break
+            if not again:
+                print(f'   the check was ended by {signal_name(-done.returncode)} before the app answered; asking once more', flush=True)
     except subprocess.TimeoutExpired:
         print(f'   macOS has not let the app start in {CHECK_ONCE_S / 60:.0f} minutes: it is still reading it, or one of its windows '
               'waits for an answer. The app is complete and stays; its first start may take as long', flush=True)
@@ -30,4 +45,6 @@ def ask_launcher(app):
         return 'its Info.plist names no launcher'
     except OSError as error:
         return str(error)
+    if done.returncode < 0:
+        return f'its check was ended by {signal_name(-done.returncode)}, twice'
     return ((done.stdout + done.stderr).strip() or f'exit {done.returncode}') if done.returncode else None

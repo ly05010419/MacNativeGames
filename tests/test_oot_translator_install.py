@@ -150,6 +150,36 @@ class TranslatorInstall(unittest.TestCase):
             self.build.update_runtime(self.app(), self.work)
         self.assertEqual(calls, [('shader_steps', self.translator), ('package_app', self.translator)])
 
+    def test_shader_update_reads_the_apps_own_seed_manifest_when_the_work_folder_has_none(self):
+        """The site's reports 1970 and 1971: a quick app whose work folder had lost shader-seed-title. The manifest only
+        tells the app's translator, which the app says itself; the rest must be in the work folder."""
+        sys.path.insert(0, str(GAME / 'scripts'))
+        from prepare_ns2_seed import translation_context
+        app = self.app()
+        carried = app / 'Contents/Helpers/ShaderData-oot.bundle/Contents/Resources/shader-seed'
+        carried.mkdir(parents=True)
+        record = {'nvn_depth_mode': None, 'translator_sha256': self.translator,
+                  'translation_context_sha256': translation_context(self.game / 'prebuilt/macos-arm64/totk_xlate', None)}
+        (carried / 'seed-manifest.json').write_text(json.dumps(record))
+        (self.tree / 'extracted/oot/romfs').mkdir(parents=True)
+        (self.tree / 'extracted/oot/romfs/index.json').write_text('{}')
+        calls = []
+        steps, package = self.ordered(calls)
+        with mock.patch.object(self.build, 'app_running', return_value=False), \
+             mock.patch.object(self.build, 'shader_steps', side_effect=steps), \
+             mock.patch.object(self.build, 'package_app', side_effect=package):
+            with self.assertRaisesRegex(ValueError, 'oot-native is missing'):
+                self.build.update_shaders(app, self.base / 'list.tsv', self.work)
+            (self.work / 'build').mkdir(parents=True)
+            (self.work / 'build/oot-native').write_bytes(b'runtime')
+            self.build.update_shaders(app, self.base / 'list.tsv', self.work)
+            self.assertEqual([name for name, _ in calls], ['shader_steps', 'package_app'])
+            record['translation_context_sha256'] = '0' * 64   # an app of another translator is still refused
+            record['translator_sha256'] = '0' * 64
+            (carried / 'seed-manifest.json').write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, 'another chain or translator'):
+                self.build.update_shaders(app, self.base / 'list.tsv', self.work)
+
     def test_shader_update_installs_the_translator_too(self):
         sys.path.insert(0, str(GAME / 'scripts'))
         from prepare_ns2_seed import translation_context

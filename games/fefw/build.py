@@ -845,6 +845,8 @@ def update_shaders(app, listfile, work=None):
     work = Path(work).expanduser().resolve() if work else build_helpers().recorded_work_folder(app, f'{EXECUTABLE}_build')[0]
     tree = work / 'fefw'
     manifest = shader_dirs(tree, shader_mode(app))[0] / 'seed-manifest.json'
+    if not manifest.exists():
+        manifest = build_helpers().app_seed_manifest(app) or manifest   # the app says it too (site reports 1970, 1971)
     for needed in (manifest, tree / 'extracted/fefw/romfs/index.json', work / 'build/fefw-native'):
         if not needed.exists():
             raise ValueError(f'{needed} is missing: the work folder cannot translate shaders (a full build makes it)')

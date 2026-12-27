@@ -2421,6 +2421,11 @@ def check_seed(tree, version, *, game='totk'):
     return report
 
 
+def app_seed_manifest(app):
+    """The seed manifest an app carries in its shader data bundle, or None: which translator and chain its shaders are of."""
+    return next(iter(sorted(Path(app).glob('Contents/Helpers/ShaderData-*.bundle/Contents/Resources/shader-seed/seed-manifest.json'))), None)
+
+
 def shader_libs_of(tree, version, report):
     """The compiled libraries the app carries: the startup shaders' (step_shader_libs, named in the seed's manifest) and
     the recorded variants' (variants-<version>.json)."""

@@ -895,6 +895,7 @@ def update_shaders(app,listfile,work=None):
     tree=work/'cp77'
     # the App's own seed (a quick App's is shader-seed-title): its translations are of this repository's chain and translator
     manifest=shader_dirs(tree,shader_mode(app))[0]/'seed-manifest.json'
+    if not manifest.exists():manifest=build_helpers().app_seed_manifest(app) or manifest   # the app says it too (site reports 1970, 1971)
     for needed in (manifest,tree/'extracted/cp77/romfs/index.json',work/'build/cp77-native'):
         if not needed.exists():raise ValueError(f'{needed} is missing: the work folder cannot translate shaders (a full build makes it)')
     metadata=json.loads(manifest.read_text())
