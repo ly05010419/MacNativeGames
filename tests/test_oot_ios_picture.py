@@ -82,12 +82,14 @@ class OOTPhonePicture(unittest.TestCase):
         for gone in ('TOTK_DOCKED', 'TOTK_DOCKED_SCENE', 'TOTK_OUTPUT_RES'):
             self.assertNotIn(gone, rows)
 
-    def test_same_labels_as_the_macs_row(self):
-        panel = game_text(ROOT / 'games/oot/runtime/settings_game.h')   # its rows (shared/runtime/settings_panel.h reads it)
+    def test_its_entries_are_the_macs_numbers_0_to_3(self):
+        # The Mac picks the 3D's size and what it is upscaled to in two rows since 2026-12-27 (oot_upscale.h); the phone keeps
+        # the pairs, whose numbers graphics-canvas.txt still has on the Mac: {render, canvas} in oot_up_renders.
+        header = (ROOT / 'games/oot/runtime/oot_upscale.h').read_text(encoding='utf-8')
+        self.assertIn('pairs[] = {{0,1},{1,1},{1,2},{2,2},', header)
+        self.assertIn('oot_up_renders[] = {{854,480,0},{1280,720,1},{1920,1080,3},', header)
         start = game_text(IOS / 'Sources/start_screen.m')
-        # The Mac marks its own default entry ("，默认"); the phone's default is the lowest, so the stems are compared.
-        for label in ('720p（480p 放大', '720p（原生', '1080p（720p 放大', '1080p（原生）'):   # 720p native is the Mac's default since 2026-11-10
-            self.assertIn(label, panel)
+        for label in ('720p（480p 放大', '720p（原生', '1080p（720p 放大', '1080p（原生）'):
             self.assertIn(label, start)
         self.assertIn('OOT_RESOLUTION', start)
 

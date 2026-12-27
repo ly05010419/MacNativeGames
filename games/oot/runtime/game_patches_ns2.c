@@ -449,6 +449,11 @@ static void oot_canvas_relayout(void) {
     if (atomic_exchange(&oot_flip_busy, 1)) { atomic_store(&oot_flip_again, 1); return; }
     pthread_t t; if (pthread_create(&t, NULL, oot_canvas_flip, NULL)) atomic_store(&oot_flip_busy, 0); else pthread_detach(t);
 }
+/* The render scale that gives render_h lines in a canvas of canvas_h. The game rounds up a little (measured 2026-12-27 in
+   3024x1700: 720 lines come out as 724, 1080 as 1082, 1440 as 1447). */
+static float oot_upscale_scale(unsigned render_h, unsigned canvas_h) {
+    return render_h >= canvas_h ? 1 : (float)render_h / (float)canvas_h;
+}
 void runtime_oot_canvas_set(int index, int live) {
     static const struct { unsigned w, h; float scale; } list[] = {{1280,720,0.6667f},{1280,720,1},{1920,1080,0.6667f},{1920,1080,1},{2560,1440,0.75f},{2560,1440,1},{3840,2160,0.6667f},{3840,2160,1},{1280,720,0.6667f},{0,0,0}};
     if (index < 0 || index >= (int)(sizeof list / sizeof *list)) return;
@@ -489,6 +494,23 @@ int runtime_oot_window_canvas(unsigned w, unsigned h) {
     if (oot_output_cell) { if (atomic_load(oot_output_cell) == size) return 1; atomic_store(oot_output_cell, size); } else oot_output_pending = size;
     fprintf(stderr, "[oot] the window's canvas %ux%u, 3D scale 1\n", w, h);
     oot_canvas_relayout();
+    return 1;
+}
+/* The settings panel's Resolution and Upscale to (2026-12-27): the 3D at render_h lines in a canvas of w x h, any even size
+   (oot_upscale.h oot_up_canvas), where the numbered list above has fixed pairs. The one upscale between them is MetalFX's
+   (oot_net_bypass.inc), and the UI is drawn on the canvas after it: with the canvas at the picture's own size on the screen
+   nothing is stretched any more. Only a new canvas lays the display out again; a new scale alone is taken at once. */
+int runtime_oot_upscale_set(unsigned render_h, unsigned w, unsigned h, int live) {
+    extern void dm_gfx_set_flag(const char *name, int value);
+    if (atomic_load(&oot_vr_canvas)) { fprintf(stderr, "[oot] resolution %u lines in %ux%u kept for flat play: VR's size holds the canvas\n", render_h, w, h); return 0; }
+    if (w < 640 || h < 360 || w > 3840 || h > 2160 || ((w | h) & 1) || render_h < 360 || render_h > h) return 0;
+    const uint64_t size = (uint64_t)h << 32 | w;
+    const float scale = oot_upscale_scale(render_h, h);
+    runtime_oot_scale_set(scale);
+    dm_gfx_set_flag("mfx_upscale", 0); dm_gfx_set_flag("mfx_output", 0);   /* no second upscale after the canvas */
+    fprintf(stderr, "[oot] resolution: 3D at %u lines (scale %g), canvas %ux%u\n", render_h, (double)scale, w, h);
+    if (!oot_output_cell) { oot_output_pending = size; return 1; }
+    if (atomic_exchange(oot_output_cell, size) != size && live) oot_canvas_relayout();
     return 1;
 }
 enum { OOT_OUTPUT_CELL = 64 };

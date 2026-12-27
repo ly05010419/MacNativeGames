@@ -68,21 +68,6 @@ int main(int argc, char **argv) {
 }
 '''
 
-SAVED_HARNESS = r'''
-#include <stdio.h>
-static int stored, have;
-static int settings_read_int(const char *name, int *value) { (void)name; if (!have) return 0; *value = stored; return 1; }
-%(function)s
-int main(void) {
-    have = 0; printf("none=%%d", settings_oot_canvas_saved());
-    have = 1;
-    for (stored = -1; stored <= 10; stored++) printf(" %%d=%%d", stored, settings_oot_canvas_saved());
-    puts("");
-    return 0;
-}
-'''
-
-
 class Compiled(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -167,57 +152,24 @@ class GamePatches(Compiled):
         self.assertIn('patch_oot_render_target_pool(m);', mac)
 
 
-class ResolutionRow(Compiled):
+class ResolutionRow(unittest.TestCase):
+    """4K in the rows: both of the 2026-11-18 choices are still there (oot_upscale.h; the rest in test_oot_upscale.py)."""
     def setUp(self):
+        header = (ROOT / 'games/oot/runtime/oot_upscale.h').read_text(encoding='utf-8')
+        sizes = re.search(r'oot_up_renders\[\] = \{(.*?)\};', header).group(1)
+        self.renders = [(int(w), int(h), int(n)) for w, h, n in re.findall(r'\{(\d+),(\d+),(\d+)\}', sizes)]
         self.patches = PATCHES.read_text(encoding='utf-8')
-        self.settings = SETTINGS.read_text(encoding='utf-8')
-        row = function(self.settings, 'settings_oot_output_row')
-        self.labels = re.findall(r'settings_text\("([^"]+)","([^"]+)"\)', row)[1:]      # the first pair is the row's title
-        self.offered = [int(n) for n in re.findall(r'@(\d+)', re.search(r'@\[(@\d+(?:,@\d+)*)\]', row).group(1))]
-        entries = re.search(r'runtime_oot_canvas_set\(int index, int live\) \{\s*static const struct \{[^}]*\} list\[\] = \{(.*?)\};',
-                            self.patches, re.S).group(1)
-        self.canvases = [(int(w), int(h), float(s.rstrip('f'))) for w, h, s in re.findall(r'\{(\d+),(\d+),([0-9.]+f?)\}', entries)]
-        sizes = re.search(r'settings_oot_canvases\[\] = \{(.*?)\};', self.settings).group(1)
-        self.windows = [(int(w), int(h)) for w, h in re.findall(r'\{(\d+),(\d+)\}', sizes)]
 
-    def test_the_row_offers_both_4k_choices(self):
-        self.assertEqual(self.offered, [0, 1, 2, 3, 4, 5, 6, 7])
-        self.assertEqual(len(self.labels), len(self.offered))
-        self.assertEqual(self.labels[6], ('4K（2K 放大）', '4K (from 2K)'))
-        self.assertEqual(self.labels[7], ('4K（3840×2160 原生）', '4K (3840×2160 native)'))
-        self.assertEqual(self.canvases[6][:2], (3840, 2160))
-        self.assertAlmostEqual(self.canvases[6][2] * 3840, 2560, delta=1)       # the 3D picture: 2560x1440
-        self.assertEqual(self.canvases[7], (3840, 2160, 1.0))
+    def test_4k_is_offered(self):
+        self.assertEqual([size[1] for size in self.renders], [480, 720, 1080, 1440, 2160])
+        self.assertIn('settings_text("4K（3840×2160）","4K (3840×2160)")', SETTINGS.read_text(encoding='utf-8'))
 
-    def test_every_offered_canvas_fits_the_window_textures(self):
+    def test_every_size_fits_the_window_textures(self):
         size = re.search(r'patch_oot_window_textures\(Module \*m\) \{\s*const char \*e = getenv\("OOT_FB_SIZE"\); unsigned w = (\d+), h = (\d+);',
                          self.patches)
-        width, height = int(size.group(1)), int(size.group(2))
-        for index in self.offered:
-            self.assertLessEqual(self.canvases[index][0], width, index)
-            self.assertLessEqual(self.canvases[index][1], height, index)
-
-    def test_the_window_follows_the_canvas_of_every_offered_choice(self):
-        for index in self.offered:
-            self.assertEqual(self.windows[index], self.canvases[index][:2], index)
-
-    def saved(self, text):
-        done = self.run_program(self.build('saved', SAVED_HARNESS % {'function': text}))
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return dict(pair.split('=') for pair in done.stdout.split())
-
-    def test_a_saved_choice_comes_back_at_the_start(self):
-        text = function(self.settings, 'settings_oot_canvas_saved')
-        got = self.saved(text)
-        self.assertEqual(got['none'], '1')                       # no choice saved: 720p native
-        for index in self.offered:
-            self.assertEqual(got[str(index)], str(index), index)
-        self.assertEqual(got['8'], '0')                          # the old number of "720p from 480p"
-        for other in ('-1', '9', '10'):
-            self.assertEqual(got[other], '1', other)
-        # the check sees the change: with the range before 2026-11-18 both 4K choices fell back to the default
-        before = self.saved(text.replace('v<=7', 'v<6'))
-        self.assertEqual((before['6'], before['7']), ('1', '1'))
+        for width, height, _ in self.renders:
+            self.assertLessEqual(width, int(size.group(1)))
+            self.assertLessEqual(height, int(size.group(2)))
 
 
 if __name__ == '__main__':

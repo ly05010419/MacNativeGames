@@ -1,11 +1,11 @@
 /* Ocarina of Time's part of the settings panel (shared/runtime/settings_panel.h reads it, SETTINGS_GAME_PART 1 and 2).
    Its rows are those of the Tears of the Kingdom runtime it was made from, as they were then (no GPU keep-alive switch,
    edge smoothing a plain switch), with the branches of the other games left out; and its own (the GAME_OOT blocks): the
-   display page's resolution is the canvas and the 3D picture together (graphics-canvas.txt, 720p native by default), its
-   switch that follows the window and the game's quality profile, all in force at once (the upscaler is always MetalFX and
-   the end-of-frame network at a native resolution always skipped: not settings); with
-   no frame mode saved it starts locked at 30. The Effects page has edge smoothing and anisotropic filtering; the rows
-   only Tears of the Kingdom 1.4.3 and Breath of the Wild 1.9.0 have show "Not in this version". The GAME_OOT blocks are
+   display page's resolution is the size of the 3D (graphics-canvas.txt, 720p by default) and what MetalFX upscales it to
+   (graphics-mfx-target.txt: off, the window or a size), its switch that follows the window and the game's quality
+   profile, all in force at once (the upscaler is always MetalFX and the end-of-frame network at a native resolution
+   always skipped: not settings); with no frame mode saved it starts locked at 30. The Effects page has edge smoothing
+   and anisotropic filtering; the rows only Tears of the Kingdom 1.4.3 and Breath of the Wild 1.9.0 have show "Not in this version". The GAME_OOT blocks are
    the Mac's (!TARGET_OS_IPHONE; the phone has no panel, ios/Sources/settings_map.h offers the resolution there). */
 #if SETTINGS_GAME_PART == 1
 /* Its pages besides Display, Input, Key bindings and 着色器贡献: all of them. */
@@ -63,23 +63,39 @@ static void settings_window_for(int mode) {
    patches become available later, so restore those on the main thread when the guest has installed them. */
 static int settingsPendingOutput = -1;
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
-static int settingsOotCanvas;   /* the resolution row: index in settings_oot_canvases */
-static const struct { unsigned w, h; } settings_oot_canvases[] = {{1280,720},{1280,720},{1920,1080},{1920,1080},{2560,1440},{2560,1440},{3840,2160},{3840,2160},{1280,720},{0,0}};   /* the canvas of each runtime_oot_canvas_set index */
-extern void runtime_oot_canvas_set(int index, int live);
-/* The window is the size of the picture (user 2026-11-09): the canvas. */
+#include "oot_upscale.h"   /* the render sizes, what each can be upscaled to, and the canvas of a pick */
+static int settingsOotRender = OOT_UP_720P;          /* the Resolution row: oot_up_renders */
+static uint32_t settingsOotTarget = OOT_UP_OFF;      /* the Upscale to row */
+int runtime_oot_upscale_set(unsigned render_h, unsigned w, unsigned h, int live);
+/* The window takes the size of the picture (user 2026-11-09): the canvas. Upscaled to the window, the window stays as the
+   player made it and the canvas follows it. */
 static void settings_oot_window_sync(void) {
- unsigned w=settings_oot_canvases[settingsOotCanvas].w;
- if(!w)w=runtime_handheld_mode()?1920:2048;
- settings_window_size(w,w*9/16,runtime_aspect_ratio()>0?runtime_aspect_ratio():16.0/9);
+ if(settingsOotTarget==OOT_UP_WINDOW)return;
+ unsigned w,h;oot_up_canvas(settingsOotRender,settingsOotTarget,0,0,0,&w,&h);
+ settings_window_size(w,h,runtime_aspect_ratio()>0?runtime_aspect_ratio():16.0/9);
 }
 #endif
 static float settingsPendingAspect;
 static NSTimer *settingsRestoreTimer;
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
-/* The saved resolution choice (graphics-canvas.txt), or the default. Also the size the window opens at (frontend.m): it
-   used to open at 1920x1080 and take the choice's size 1.5 s later, larger first and then smaller once 720p became the
-   default (user 2026-11-10: "窗口 为什么 先变大 后变小？"). */
-static int settings_oot_canvas_saved(void){int v;return settings_read_int("graphics-canvas.txt",&v)&&((v>=0&&v<=7)||v==8)?v==8?0:v:1;}   /* 6 and 7: 4K from 2K and native 4K, since 2026-11-18 */
+/* The saved picks, or the default (720p native). graphics-canvas.txt keeps its numbers of the fixed pairs, so an older
+   version still finds the render size; graphics-mfx-target.txt has what it is upscaled to. Without that file, as an older
+   version leaves it, the pair's own canvas counts. */
+static void settings_oot_saved(int *render,uint32_t *target){
+ int v;char word[32];oot_up_from_number(settings_read_int("graphics-canvas.txt",&v)?v:1,render,target);
+ if(!runtime_setting_word("graphics-mfx-target.txt",word,sizeof word))return;
+ word[strcspn(word," \t\r\n")]=0;uint32_t t;
+ if(oot_up_read(word,&t))*target=oot_up_valid(*render,t);
+ else fprintf(stderr,"[oot] graphics-mfx-target.txt: \"%s\" is not off, window or a size of the list; %s\n",word,*target==OOT_UP_OFF?"off":"the saved canvas");
+}
+/* The size the window opens at (frontend.m): it used to open at 1920x1080 and take the choice's size 1.5 s later, larger
+   first and then smaller once 720p became the default (user 2026-11-10: "窗口 为什么 先变大 后变小？"). Upscaled to the
+   window, there is no size to take: 1920x1080, or the render size when that is larger. */
+static void settings_oot_start_size(unsigned *w,unsigned *h){
+ int render;uint32_t target;settings_oot_saved(&render,&target);
+ oot_up_canvas(render,target,0,0,0,w,h);
+ if(target==OOT_UP_WINDOW&&*w<1920){*w=1920;*h=1080;}
+}
 /* 自适应窗口分辨率 (user 2026-12-08: "自适应在哪？"; Tears of the Kingdom's switch, d352cfe6): on, the picture takes the window's
    shape and size. The aspect ratio is the window's (0.5..8; the 16:9 canvas with the 3D at that ratio, widened over the window
    as the Aspect ratio row does), so there are no bars; the canvas is the 16:9 size that covers the window's pixels both
@@ -92,6 +108,25 @@ static CGSize settings_window_px(void){
  if(metalLayer&&metalLayer.drawableSize.width>0)return metalLayer.drawableSize;
  NSView *v=window.contentView;CGFloat s=window.backingScaleFactor>0?window.backingScaleFactor:1;
  return v?CGSizeMake(round(v.bounds.size.width*s),round(v.bounds.size.height*s)):CGSizeZero;
+}
+/* Resolution and Upscale to, in force at once: the 3D at its size, the canvas at the target's. */
+static int settings_oot_apply(int live){
+ CGSize px=settings_window_px();unsigned w,h;
+ oot_up_canvas(settingsOotRender,settingsOotTarget,px.width,px.height,runtime_aspect_ratio(),&w,&h);
+ return runtime_oot_upscale_set(oot_up_renders[settingsOotRender].h,w,h,live);
+}
+static void settings_oot_pick(int render,uint32_t target){
+ char word[32];settingsOotRender=render;settingsOotTarget=oot_up_valid(render,target);
+ settings_save_int("graphics-canvas.txt",oot_up_number(settingsOotRender,settingsOotTarget),"resolution");
+ oot_up_word(settingsOotTarget,word,sizeof word);runtime_setting_save("graphics-mfx-target.txt",word,"upscale target");
+ settings_oot_apply(1);
+ dispatch_async(dispatch_get_main_queue(),^{settings_oot_window_sync();});
+}
+/* "flag oot_upscale <render * 10 + target>" (input.c, tests): 0 the window, 1 off, 2 to 5 the sizes from 720p to 4K. */
+void settings_oot_pick_test(int v){
+ int render=v/10,t=v%10;if(v<0||render>=OOT_UP_RENDERS||t>OOT_UP_RENDERS)return;
+ uint32_t target=t<2?(uint32_t)t:mfx_target_pack(oot_up_renders[t-1].w,oot_up_renders[t-1].h);
+ dispatch_async(dispatch_get_main_queue(),^{settings_oot_pick(render,target);});
 }
 static int settings_window_res_fit(double pw,double ph,unsigned *w,unsigned *h){
  unsigned mw=0,mh=0;if(!runtime_oot_window_canvas_max(&mw,&mh)||!(pw>=1)||!(ph>=1))return 0;
@@ -110,9 +145,9 @@ static int settings_window_res_apply(void){   /* 1 when applied (the window and 
  return 1;
 }
 static void settings_window_res_view(void){   /* frontend.m front_sync_drawable: the window's pixels changed */
- if(!settingsWindowRes)return;
+ if(!settingsWindowRes&&settingsOotTarget!=OOT_UP_WINDOW)return;
  unsigned g=++settingsWindowResGen;
- dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(g==settingsWindowResGen)settings_window_res_apply();});
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(g!=settingsWindowResGen)return;if(settingsWindowRes)settings_window_res_apply();else if(settingsOotTarget==OOT_UP_WINDOW)settings_oot_apply(1);});
 }
 static void settings_window_res_set(int on){
  settingsWindowRes=on!=0;settingsPendingWindowRes=0;
@@ -121,7 +156,7 @@ static void settings_window_res_set(int on){
  char word[32];float ratio=16.0f/9;   /* the saved aspect ratio, else the game's own */
  if(runtime_setting_word("graphics-aspect.txt",word,sizeof word)){char *end;float r=strtof(word,&end);if(end!=word&&isfinite(r)&&r>=0.5f&&r<=8)ratio=r;}
  runtime_aspect_set_ratio(ratio);
- runtime_oot_canvas_set(settingsOotCanvas,1);settings_oot_window_sync();   /* the Resolution row's pick */
+ settings_oot_apply(1);settings_oot_window_sync();   /* the Resolution and Upscale to rows' picks */
 }
 #else
 static void settings_window_res_view(void){}
@@ -163,10 +198,9 @@ static void settings_restore_begin(void) {
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
  runtime_oot_touchpad_set(!settings_read_int("ocarina-touchpad.txt",&v)||v!=0);
  {extern void runtime_operation_mode_choose(int,int);if(!getenv("TOTK_OPERATION_MODE")&&!(settings_read_int("graphics-profile.txt",&v)&&v==0))runtime_operation_mode_choose(0,0);}   /* no choice saved: the handheld quality profile (user 2026-11-10, after comparing in the panel) */   /* the handheld quality profile, before the guest starts */
- {int c=settings_oot_canvas_saved();   /* no choice saved: 1, 720p native (user 2026-11-10: "默认 用 掌机， 跳过 收尾网络 720原生"; it was 2, 1080p from 720p, since 2026-11-09); 9: no longer listed */
- settingsOotCanvas=c;
+ settings_oot_saved(&settingsOotRender,&settingsOotTarget);   /* no choice saved: 720p native (user 2026-11-10: "默认 用 掌机， 跳过 收尾网络 720原生"; it was 1080p from 720p, since 2026-11-09) */
  if(runtime_setting_word("graphics-window-res.txt",word,sizeof word)&&!strncmp(word,"on",2)){settingsWindowRes=1;settingsPendingWindowRes=1;}   /* the window decides (settings_restore_ready) */
- else{runtime_oot_canvas_set(c,0);dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.5*NSEC_PER_SEC)),dispatch_get_main_queue(),^{settings_oot_window_sync();});}}
+ else{settings_oot_apply(0);dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.5*NSEC_PER_SEC)),dispatch_get_main_queue(),^{if(settingsOotTarget==OOT_UP_WINDOW&&!settingsWindowRes)settings_oot_apply(1);else settings_oot_window_sync();});}   /* the window has its pixels now */
 #endif
  if(!getenv("TOTK_TAA")&&settings_read_int("graphics-taa.txt",&v)&&(v==0||v==1))taa_set(v);
  settings_ssao_restore();
@@ -186,7 +220,7 @@ static void settings_restore_begin(void) {
 static void settings_restore_ready(void) {
  if(settingsPendingAspect>0&&runtime_aspect_ratio()>0){
   float r=settingsPendingAspect;settingsPendingAspect=0;
-  if(runtime_aspect_set_ratio(r))runtime_front_resize_aspect(r);
+  if(runtime_aspect_set_ratio(r)){runtime_front_resize_aspect(r);settings_window_res_view();}
  }
  int outputModes=runtime_output_modes();
  if(settingsPendingOutput>=0&&outputModes){
@@ -699,13 +733,28 @@ static TOTKSettingRow *settings_oot_profile_row(void) {
 }
 #endif
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
-/* The resolution row: the canvas and the 3D picture together, in force at once. */
-static TOTKSettingRow *settings_oot_output_row(void) {
- return settings_row(settings_text("分辨率","Resolution"),
-  @[settings_text("720p（480p 放大）","720p (from 480p)"),settings_text("720p（原生，默认）","720p (native, default)"),settings_text("1080p（720p 放大）","1080p (from 720p)"),settings_text("1080p（原生）","1080p (native)"),settings_text("2K（1080p 放大）","2K (from 1080p)"),settings_text("2K（2560×1440 原生）","2K (2560×1440 native)"),
-    settings_text("4K（2K 放大）","4K (from 2K)"),settings_text("4K（3840×2160 原生）","4K (3840×2160 native)")],   /* user 2026-11-18: "设置里 添加 4k（2k放大）和 原生4k 分辨率支持"; the window textures are 3840x2160 and the render target pool has the room (game_patches_ns2.c patch_oot_window_textures, patch_oot_render_target_pool) */
-  @[@0,@1,@2,@3,@4,@5,@6,@7],^int{return settingsOotCanvas;},^(int v){
-   settingsOotCanvas=v;runtime_oot_canvas_set(v,1);settings_save_int("graphics-canvas.txt",v,"resolution");dispatch_async(dispatch_get_main_queue(),^{settings_oot_window_sync();});});
+/* Resolution (the 3D's size) and Upscale to (the canvas, where MetalFX takes it and the UI is drawn), in force at once: two
+   rows as Tears of the Kingdom has them, in place of one list of fixed pairs. MetalFX has no switch of its own: "Off" is
+   the render size as it is. */
+static void settings_oot_picture_rows(NSMutableArray<TOTKSettingRow *> *rows) {
+ NSMutableArray<NSString *> *sizes=[NSMutableArray array];NSMutableArray<NSNumber *> *renders=[NSMutableArray array];
+ for(int i=0;i<OOT_UP_RENDERS;i++){unsigned h=oot_up_renders[i].h;
+  [sizes addObject:h==1440?settings_text("2K（2560×1440）","2K (2560×1440)"):h==2160?settings_text("4K（3840×2160）","4K (3840×2160)"):[NSString stringWithFormat:@"%up",h]];
+  [renders addObject:@(i)];}
+ TOTKSettingRow *size=settings_stops(settings_text("分辨率","Resolution"),sizes,renders,^int{return settingsOotRender;},^(int v){
+  settings_oot_pick(v,settingsOotTarget);dispatch_async(dispatch_get_main_queue(),^{settings_rebuild_in_place();});});   /* Upscale to's stops follow the render size */
+ size.enabled=^BOOL{return !settingsWindowRes;};   /* 自适应窗口分辨率 on: the window decides */
+ [rows addObject:size];
+ uint32_t stops[OOT_UP_STOPS];unsigned n=oot_up_stops(settingsOotRender,stops);
+ NSString *title=settings_text("MetalFX 放大到","Upscale to (MetalFX)");
+ if(n<2){[rows addObject:settings_fixed(title,settings_on_off(0))];return;}   /* 4K: nothing larger */
+ NSMutableArray<NSString *> *names=[NSMutableArray array];NSMutableArray<NSNumber *> *values=[NSMutableArray array];
+ for(unsigned i=0;i<n;i++){unsigned w,h;mfx_target_unpack(stops[i],&w,&h);
+  [names addObject:stops[i]==OOT_UP_OFF?settings_on_off(0):stops[i]==OOT_UP_WINDOW?settings_text("窗口","Window"):[NSString stringWithFormat:@"%u×%u",w,h]];
+  [values addObject:@((int)stops[i])];}
+ TOTKSettingRow *to=settings_stops(title,names,values,^int{return (int)settingsOotTarget;},^(int v){settings_oot_pick(settingsOotRender,(uint32_t)v);});
+ to.enabled=^BOOL{return !settingsWindowRes;};
+ [rows addObject:to];
 }
 #endif
 static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {   /* other versions: the page says so */
@@ -789,7 +838,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  NSString *resolution=settings_text("分辨率","Resolution");
 #if   defined(GAME_OOT) && !TARGET_OS_IPHONE
  (void)resolution;   /* every resolution setting of this game is on this page (user 2026-11-09) */
- {TOTKSettingRow *pick=settings_oot_output_row();pick.enabled=^BOOL{return !settingsWindowRes;};[rows addObject:pick];}   /* 自适应窗口分辨率 on: the window decides */
+ settings_oot_picture_rows(rows);
  [rows addObject:settings_row(settings_text("自适应窗口分辨率","Resolution follows the window"),nil,nil,^int{return settingsWindowRes;},^(int v){settings_window_res_set(v);})];
  [rows addObject:settings_oot_profile_row()];
 #else
@@ -809,7 +858,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
   [rows addObject:settings_row(aspect,choices,values,^int{
     float now=runtime_aspect_ratio();for(NSUInteger i=0;i<ratios.count;i++)if(aspect_near(now,ratios[i].doubleValue))return (int)i;return -1;},
    ^(int v){float r=ratios[(NSUInteger)v].floatValue;settingsPendingAspect=0;if(runtime_aspect_set_ratio(r)){
-    runtime_front_resize_aspect(r);char word[32];snprintf(word,sizeof word,"%.8g",r);runtime_setting_save("graphics-aspect.txt",word,"aspect ratio");
+    runtime_front_resize_aspect(r);settings_window_res_view();char word[32];snprintf(word,sizeof word,"%.8g",r);runtime_setting_save("graphics-aspect.txt",word,"aspect ratio");
    }})];
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
   rows.lastObject.enabled=^BOOL{return !settingsWindowRes;};   /* 自适应窗口分辨率 on: the window's shape */
