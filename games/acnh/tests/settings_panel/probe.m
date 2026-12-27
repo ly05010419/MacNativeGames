@@ -65,7 +65,7 @@ static int fakeSettingsCapture, fakeSettingsShortcut = 1, fakeSettingsButton = -
 void runtime_gamepad_text_capture(int on) { fakeSettingsCapture = !!on; }
 void runtime_gamepad_settings_enable(int on) { fakeSettingsShortcut = on; }
 int runtime_gamepad_settings_button(void) { return fakeSettingsButton; }
-void runtime_gamepad_settings_button_set(int physical) { fakeSettingsButton = physical < 0 ? -1 : physical; }
+void runtime_gamepad_settings_button_set(int physical) { fakeSettingsButton = physical < CONTROLLER_SETTINGS_NONE ? CONTROLLER_SETTINGS_CHORD : physical; }
 static uint16_t fakeMap[CONTROLLER_BUTTONS]; static uint8_t fakeModes[CONTROLLER_BUTTONS];
 void runtime_controller_map_get(uint16_t *map, uint8_t *modes) { memcpy(map, fakeMap, sizeof fakeMap); memcpy(modes, fakeModes, sizeof fakeModes); }
 void runtime_controller_map_set(const uint16_t *map, const uint8_t *modes) { memcpy(fakeMap, map, sizeof fakeMap); memcpy(fakeModes, modes, sizeof fakeModes); }
@@ -297,7 +297,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     g_settings_bindings_list = YES; [settingsPanel selectPage:SETTINGS_PAGE_BINDINGS]; tick();
     assert(!settingsPanel.drawings && settingsPanel.page == SETTINGS_PAGE_BINDINGS);
     fakePadType = GAMEPAD_TYPE_AUTO; [settingsPanel refreshBindings];
-    assert(titled(box(KEYMAP_SCREENSHOT, 0), @"P") && titled(box(KEYMAP_SCREENSHOT, 1), @"—") && titled(box(KEYMAP_SCREENSHOT, 2), @"Touchpad held 3 s"));
+    assert(titled(box(KEYMAP_SCREENSHOT, 0), @"P") && titled(box(KEYMAP_SCREENSHOT, 1), @"—") && titled(box(KEYMAP_SCREENSHOT, 2), @"Touchpad"));
     assert(titled(box(KEYMAP_A, 0), @"Space") && titled(box(KEYMAP_A, 1), @"Left click") && titled(box(SETTINGS_BIND_PANEL, 0), @"1"));
     [settingsPanel beginCapture:box(KEYMAP_SCREENSHOT, 2)]; [settingsPanel bindPad:11]; assert(fakeShotButton == 11);
     [settingsPanel clearBinding:box(KEYMAP_SCREENSHOT, 2)]; assert(fakeShotButton == -1 && titled(box(KEYMAP_SCREENSHOT, 2), @"—"));
@@ -306,10 +306,9 @@ int main(int argc, const char **argv) { @autoreleasepool {
     key_event(35, YES); assert(capturePresses == 1 && !heldOut.buttons && !heldOut.lx && !heldOut.ly); key_event(35, NO);
     key_event(49, YES); assert(heldOut.buttons == 1); key_event(49, NO);   /* Space still talks (A) */
     press(18); assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_BINDINGS);
-    /* The drawings: the screenshot is one of the controller buttons' actions. */
-    { NSMenu *actions = [settingsPanel menuForInput:3 pad:YES]; BOOL shot = NO;
-      for (NSMenuItem *i in actions.itemArray) if (i.action && i.tag == KEYMAP_SCREENSHOT) shot = [i.title isEqualToString:@"Screenshot (hold 3 s)"];
-      assert(shot); }
+    /* The drawings: the per-button menu has only game actions; screenshot and settings panel live below the diagram. */
+    { NSMenu *actions = [settingsPanel menuForInput:3 pad:YES];
+      for (NSMenuItem *i in actions.itemArray) if (i.action) assert(i.tag < KEYMAP_SWITCH_BUTTONS); }
 
     /* 性能排行榜 and 截图分享: a run without the launcher's folder takes part in neither, and their switches stay off;
        the 截屏 button is the capture button's own request. 访问主页 names this game. */

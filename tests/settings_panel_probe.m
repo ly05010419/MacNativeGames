@@ -215,10 +215,10 @@ static uint16_t fakeMap[CONTROLLER_BUTTONS]; static uint8_t fakeModes[CONTROLLER
 void runtime_controller_map_get(uint16_t *map, uint8_t *modes) { memcpy(map, fakeMap, sizeof fakeMap); memcpy(modes, fakeModes, sizeof fakeModes); }
 void runtime_controller_map_set(const uint16_t *map, const uint8_t *modes) { memcpy(fakeMap, map, sizeof fakeMap); memcpy(fakeModes, modes, sizeof fakeModes); }
 void runtime_controller_map_reset(void) { controller_map_default(fakeMap, fakeModes); }
-static int fakeSettingsButton = -1;   /* gamepad.m's settings panel button (-1 L3 + R3) */
+static int fakeSettingsButton = CONTROLLER_SETTINGS_CHORD;   /* gamepad.m's settings panel button (-1 L3 + R3, -2 off) */
 int runtime_gamepad_settings_button(void) { return fakeSettingsButton; }
-void runtime_gamepad_settings_button_set(int physical) { fakeSettingsButton = physical < 0 ? -1 : physical; }
-static int fakeShotButton = CONTROLLER_SCREENSHOT_DEFAULT;   /* gamepad.m's screenshot button (held 3 s; -1 none) */
+void runtime_gamepad_settings_button_set(int physical) { fakeSettingsButton = physical < CONTROLLER_SETTINGS_NONE ? CONTROLLER_SETTINGS_CHORD : physical; }
+static int fakeShotButton = CONTROLLER_SCREENSHOT_DEFAULT;   /* gamepad.m's screenshot button (-1 none) */
 int runtime_gamepad_screenshot_button(void) { return fakeShotButton; }
 void runtime_gamepad_screenshot_button_set(int physical) { fakeShotButton = physical < 0 ? -1 : physical; }
 /* The capture button's request: runtime/input.c's screenshot key (gamepad.m runtime_capture_press), and the 截图分享
@@ -2367,18 +2367,19 @@ int main(int argc, const char **argv) { @autoreleasepool {
     [settingsPanel beginCapture:box(SETTINGS_BIND_PANEL, 2)]; assert(!fakeSettingsShortcut); [settingsPanel bindPad:16];
     assert(fakeSettingsShortcut && fakeSettingsButton == 16 && !settingsPanel.capturing && titled(box(SETTINGS_BIND_PANEL, 2), @"Touchpad"));
     [settingsPanel clearBinding:box(SETTINGS_BIND_PANEL, 2)]; assert(fakeSettingsButton == -1 && titled(box(SETTINGS_BIND_PANEL, 2), @"LS + RS"));
+    [settingsPanel clearBinding:box(SETTINGS_BIND_PANEL, 2)]; assert(fakeSettingsButton == CONTROLLER_SETTINGS_NONE && titled(box(SETTINGS_BIND_PANEL, 2), @"—"));
+    [settingsPanel clearBinding:box(SETTINGS_BIND_PANEL, 2)]; assert(fakeSettingsButton == CONTROLLER_SETTINGS_CHORD && titled(box(SETTINGS_BIND_PANEL, 2), @"LS + RS"));
     [settingsPanel beginCapture:box(SETTINGS_BIND_PANEL, 2)]; [settingsPanel bindPad:10]; assert(fakeSettingsButton == 10);
     [settingsPanel beginCapture:box(KEYMAP_PLUS, 2)]; [settingsPanel bindPad:10]; assert(fakeSettingsButton == -1);
     [settingsPanel beginCapture:box(SETTINGS_BIND_PANEL, 2)]; [settingsPanel bindPad:16]; [settingsPanel resetController:nil]; assert(fakeSettingsButton == -1);
-    /* The screenshot row (user 2026-11-11), the last: P and a free second box on the keyboard, the touchpad held 3 s on a
-       controller; each box changes, saves and clears like the others; a controller button taken for it keeps its game
-       action (the hold is added); the resets bring back P and the touchpad. */
+    /* The screenshot row (user 2026-11-11), the last: P and a free second box on the keyboard, the touchpad (short press
+       when unmapped, hold 1 s when shared) on a controller. */
     {
         int count; const SettingsAction *all = settings_actions(&count);
         assert(all[count - 1].action == KEYMAP_SCREENSHOT && !strcmp(all[count - 1].en, "Screenshot") && !strcmp(all[count - 1].zh, "截图"));
         assert(settingsPanel.controllerTargets[17] == box(KEYMAP_SCREENSHOT, 0).superview);   /* the last row a controller reaches */
     }
-    assert(titled(box(KEYMAP_SCREENSHOT, 0), @"P") && titled(box(KEYMAP_SCREENSHOT, 1), @"—") && titled(box(KEYMAP_SCREENSHOT, 2), @"Touchpad held 3 s"));
+    assert(titled(box(KEYMAP_SCREENSHOT, 0), @"P") && titled(box(KEYMAP_SCREENSHOT, 1), @"—") && titled(box(KEYMAP_SCREENSHOT, 2), @"Touchpad"));
     assert(box(KEYMAP_SCREENSHOT, 0).enabled && box(KEYMAP_SCREENSHOT, 1).enabled && box(KEYMAP_SCREENSHOT, 2).enabled);
     {
         KeyMap shotKeys; runtime_keymap_get(&shotKeys); char text[8192]; assert(keymap_format(&shotKeys, text, sizeof text) > 0 && strstr(text, "\nscreenshot = p\n"));
@@ -2391,10 +2392,10 @@ int main(int argc, const char **argv) { @autoreleasepool {
         [settingsPanel clearBinding:box(KEYMAP_SCREENSHOT, 1)]; runtime_keymap_get(&shotKeys); assert(shotKeys.slot[KEYMAP_SCREENSHOT][1] == KEYMAP_NONE);
     }
     [settingsPanel beginCapture:box(KEYMAP_SCREENSHOT, 2)]; assert(!fakeSettingsShortcut); [settingsPanel bindPad:10];
-    assert(fakeSettingsShortcut && fakeShotButton == 10 && fakeMap[10] == 1u << KEYMAP_PLUS && fakeSettingsButton == -1 && titled(box(KEYMAP_SCREENSHOT, 2), @"Menu held 3 s"));
+    assert(fakeSettingsShortcut && fakeShotButton == 10 && fakeMap[10] == 1u << KEYMAP_PLUS && fakeSettingsButton == -1 && titled(box(KEYMAP_SCREENSHOT, 2), @"Menu (hold 1 s)"));
     assert(titled(box(KEYMAP_PLUS, 2), @"Menu"));   /* the menu button still opens the game's menu */
     [settingsPanel clearBinding:box(KEYMAP_SCREENSHOT, 2)]; assert(fakeShotButton == -1 && titled(box(KEYMAP_SCREENSHOT, 2), @"—") && fakeMap[10] == 1u << KEYMAP_PLUS);
-    [settingsPanel resetController:nil]; assert(fakeShotButton == CONTROLLER_SCREENSHOT_DEFAULT && titled(box(KEYMAP_SCREENSHOT, 2), @"Touchpad held 3 s"));
+    [settingsPanel resetController:nil]; assert(fakeShotButton == CONTROLLER_SCREENSHOT_DEFAULT && titled(box(KEYMAP_SCREENSHOT, 2), @"Touchpad"));
     /* P takes the screenshot and nothing of it reaches the game; while the panel is open keys other than 1 and Esc do nothing. */
     press(18); assert(!settingsOpen);
     capturePresses = 0; key_event(35, YES); assert(capturePresses == 1 && heldOut.buttons == 0 && !heldOut.lx && !heldOut.ly && !heldOut.rx && !heldOut.ry);
@@ -2496,25 +2497,27 @@ int main(int argc, const char **argv) { @autoreleasepool {
     TOTKControllerDiagram *pd = settingsPanel.padDiagram; NSRect north = [pd rectOfPhysical:3];
     assert([pd physicalAt:NSMakePoint(NSMidX(north), NSMidY(north)) rect:NULL] == 3 && [pd order].count == 16 && [pd order][0].intValue == 8);
     actions = [settingsPanel menuForInput:3 pad:YES]; int choices = 0; ticked = nil;
-    for (NSMenuItem *i in actions.itemArray) if (i.action) { choices++; assert(i.tag < KEYMAP_SWITCH_BUTTONS || i.tag == SETTINGS_BIND_PANEL || i.tag == KEYMAP_SCREENSHOT); if (i.state == NSControlStateValueOn) ticked = i; }
-    assert(choices == 19 && ticked.tag == KEYMAP_X);   /* 16 buttons, the settings panel, the screenshot hold and none: no stick directions */
-    /* The screenshot hold on the top button: its own tick beside Jump, which the button keeps; None takes both away. */
-    for (NSMenuItem *i in actions.itemArray) if (i.tag == KEYMAP_SCREENSHOT) { assert([i.title isEqualToString:@"Screenshot (hold 3 s)"] && i.state == NSControlStateValueOff); [settingsPanel menuPicked:i]; }
-    assert(fakeShotButton == 3 && fakeMap[3] == 1u << KEYMAP_X);
-    actions = [settingsPanel menuForInput:3 pad:YES]; int on = 0;
-    for (NSMenuItem *i in actions.itemArray) if (i.state == NSControlStateValueOn) { on++; assert(i.tag == KEYMAP_X || i.tag == KEYMAP_SCREENSHOT); }
-    assert(on == 2);
-    for (NSMenuItem *i in actions.itemArray) if (i.action && i.tag == -1) [settingsPanel menuPicked:i];
-    assert(fakeShotButton == -1 && fakeMap[3] == 0);
-    [settingsPanel.resetButtons[1] performClick:nil]; assert(fakeShotButton == CONTROLLER_SCREENSHOT_DEFAULT && fakeMap[3] == 1u << KEYMAP_X);
-    actions = [settingsPanel menuForInput:16 pad:YES]; on = 0;   /* the touchpad: drives nothing, takes the screenshot */
-    for (NSMenuItem *i in actions.itemArray) if (i.state == NSControlStateValueOn) { on++; assert(i.tag == KEYMAP_SCREENSHOT); }
-    assert(on == 1);
-    actions = [settingsPanel menuForInput:3 pad:YES];
-    for (NSMenuItem *i in actions.itemArray) if (i.tag == SETTINGS_BIND_PANEL) [settingsPanel menuPicked:i];
-    assert(fakeSettingsButton == 3); [settingsPanel assignPad:3 action:KEYMAP_X]; assert(fakeSettingsButton == -1 && fakeMap[3] == 1u << KEYMAP_X);
+    for (NSMenuItem *i in actions.itemArray) if (i.action) { choices++; assert(i.tag < KEYMAP_SWITCH_BUTTONS); if (i.state == NSControlStateValueOn) ticked = i; }
+    assert(choices == 17 && ticked.tag == KEYMAP_X);   /* 16 game buttons and none: no stick directions, settings panel or screenshot */
+    /* Function-to-button controls below the controller diagram: Settings panel and Screenshot. */
+    assert(settingsPanel.padPanelPop && settingsPanel.padShotPop && !settingsPanel.padPanelBand.hidden && !settingsPanel.padShotBand.hidden);
+    assert([settingsPanel.padShotPop.selectedItem.title isEqualToString:@"Default (PS touchpad only)"]);
+    fakePadType = GAMEPAD_TYPE_PLAYSTATION; [settingsPanel refreshBindings];
+    assert([settingsPanel.padShotPop.selectedItem.title isEqualToString:@"Touchpad"]);
+    fakeSettingsButton = 16; fakePadType = GAMEPAD_TYPE_AUTO; [settingsPanel refreshBindings];
+    assert([settingsPanel.padPanelPop.selectedItem.title isEqualToString:@"PS touchpad only"]);
+    fakeSettingsButton = CONTROLLER_SETTINGS_CHORD; [settingsPanel refreshBindings];
+    [settingsPanel.padPanelPop selectItemWithTag:CONTROLLER_SETTINGS_NONE]; [settingsPanel padPanelChanged:settingsPanel.padPanelPop];
+    assert(fakeSettingsButton == CONTROLLER_SETTINGS_NONE && settingsPanel.padPanelPop.selectedTag == CONTROLLER_SETTINGS_NONE);
+    [settingsPanel.padPanelPop selectItemWithTag:3]; [settingsPanel padPanelChanged:settingsPanel.padPanelPop];
+    assert(fakeSettingsButton == 3); [settingsPanel assignPad:3 action:KEYMAP_X]; assert(fakeSettingsButton == CONTROLLER_SETTINGS_CHORD && fakeMap[3] == 1u << KEYMAP_X);
+    [settingsPanel.padShotPop selectItemWithTag:10]; [settingsPanel padShotChanged:settingsPanel.padShotPop];
+    assert(fakeShotButton == 10 && [[settingsPanel.padShotPop.menu itemWithTag:10].title isEqualToString:@"Menu (hold 1 s)"]);
+    [settingsPanel assignPad:10 action:-1]; [settingsPanel refreshBindings];
+    assert(fakeShotButton == 10 && [[settingsPanel.padShotPop.menu itemWithTag:10].title isEqualToString:@"Menu"]);
+    [settingsPanel.resetButtons[1] performClick:nil]; assert(fakeShotButton == CONTROLLER_SCREENSHOT_DEFAULT && fakeSettingsButton == CONTROLLER_SETTINGS_CHORD && fakeMap[3] == 1u << KEYMAP_X);
     [settingsPanel assignPad:3 action:KEYMAP_ZR]; assert(fakeMap[3] == 1u << KEYMAP_ZR && fakeMap[9] == 1u << KEYMAP_ZR && [diagram_missing(1) isEqualToString:@"No button: Jump"]);
-    assert(settingsPanel.controllerTargets.count == 20 && pd.selected == -1);
+    assert(settingsPanel.controllerTargets.count == 22 && pd.selected == -1);
     [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:200 active:YES];
     [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 15} time:200.1 active:YES];   /* shows where it is */
     assert(settingsPanel.controllerIndex == 0 && settingsPanel.deviceTabs.layer.borderWidth == 2 && pd.selected == -1);
@@ -2524,6 +2527,10 @@ int main(int argc, const char **argv) { @autoreleasepool {
     [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:202 active:YES];
     [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 14} time:202.1 active:YES];
     assert(fakeMap[8] == 1u << KEYMAP_ZR);   /* right: the next action, after lock on the bow */
+    settingsPanel.controllerIndex = 17; [settingsPanel controllerHighlight];   /* padPanelBand */
+    [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:203 active:YES];
+    [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 14} time:203.1 active:YES];
+    assert(fakeSettingsButton == 0);   /* cycled past LS + RS to first button (A / south) */
     settings_pointer_used(); assert(pd.selected == -1);
     [settingsPanel.resetButtons[1] performClick:nil]; assert(!memcmp(fakeMap, defaultMap, sizeof defaultMap) && diagram_missing(1) == nil);
     [settingsPanel.listToggle performClick:nil]; tick(); assert(g_settings_bindings_list && !settingsPanel.drawings && settingsPanel.page == SETTINGS_PAGE_BINDINGS);
