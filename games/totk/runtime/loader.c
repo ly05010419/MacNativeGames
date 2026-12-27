@@ -708,11 +708,10 @@ static void *plugin_game_resolve(const char *name) {
    are callback returns, approximate when several threads hit the same site. */
 static void *trace_inline_returns(void *arg) {
  const Module *m=arg;
- const uint8_t *end=m->base+m->file_size;
- const uint32_t *sites=exl_sites?exl_sites:(const uint32_t *)(end-80);
- const uint32_t *counts=exl_counters?exl_counters:(const uint32_t *)(m->base+page_up(m->file_size)+0x3800);
- uint32_t n;memcpy(&n,end-8,4);
- if(!n||n>(exl_dynamic?exl_tracked:16))return NULL;
+ (void)m;
+ const uint32_t *sites=exl_sites,*counts=exl_counters;
+ uint32_t n=exl_tracked;
+ if(!n||!sites||!counts)return NULL;
  uint32_t *last=calloc(n,sizeof(uint32_t));
  if(!last)return NULL;
  for(unsigned round=0;;round++) {
@@ -874,7 +873,7 @@ int main(int argc,char **argv) {
 #if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"boot"))runtime_cheats_start();   /* cheats.c: the cheat file of this build, its thread */
 #endif
-#if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
+#if (defined(TOTK_GAME_V143) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"probe-quest-fov")){extern void runtime_totk_projection_probe(void);runtime_totk_projection_probe();return 0;}
 #endif
 #ifdef GAME_BOTW

@@ -55,9 +55,8 @@ with their host executable.
 
 ## EXLSVC04 and EXLSVC05 groups
 
-The full-snapshot flag is the high bit of the text-size field. Older jobs
-retain their original snapshot size. Results hold a count, 16-byte records
-padded to a minimum of 16 for compatibility, then normalized plugin state.
+The full-snapshot flag is the high bit of the text-size field. Results hold a count, 16-byte records
+padded to a minimum of 16, then normalized plugin state.
 Each job has a variable array of original words immediately before its header.
 The group directory stores slot, distance from image end, job length and first
 counter index. The site table, page-aligned RW counters and RX wrappers grow
@@ -221,7 +220,6 @@ Use trusted plugins only.
 
 Use distinct unused subsdk slots in the same exefs directory. The group
 format supports up to nine plugins with one registration mode per plugin.
-The former 16-record and 16-redirect caps do not apply to EXLSVC04 or EXLSVC05.
 Image size, unique word addresses, available memory, branch reach and
 service timeouts still bound large builds.
 Each service sees the original game snapshot without other plugins' edits.
@@ -241,8 +239,6 @@ Array-only entry points must be unambiguous and nonrecursive. User entry can be 
 call followed by a return. The module lookup and installer patterns still
 need to match. Supported imports include memmove, memchr, strcmp, strncmp,
 strchr, strrchr, strpbrk, strspn, strcspn, memccpy, strcasecmp and strncasecmp. The service sandbox requires macOS.
-The [PC implementation](https://github.com/valentderah/totk-pc-recomp/blob/main/docs/mods.md#code-plugins-exefs-subsdk)
-supports additional plugin layouts and combinations.
 
 ## Startup verification and recovery
 

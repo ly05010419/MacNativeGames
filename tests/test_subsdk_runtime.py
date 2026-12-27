@@ -1,4 +1,5 @@
 """Service result protocol tests, without running third party code."""
+import re
 import struct
 import sys
 import subprocess
@@ -87,6 +88,12 @@ class Service(unittest.TestCase):
         runtime.auto.validate_calls(code,[0],struct.pack('<Q',runtime.MAIN),0x3000)
         with self.assertRaises(ValueError):
             runtime.auto.validate_calls(code,[0],bytes(8),0x3000)
+
+    def test_the_loader_takes_only_the_packets_the_builder_writes(self):
+        root = Path(runtime.__file__).resolve().parents[1]
+        written = set(re.findall(r"EXLSVC\d\d", (root/'scripts/subsdk_emit.py').read_text()))
+        taken = set(re.findall(r"EXLSVC\d\d", (root/'runtime/subsdk_start.h').read_text()))
+        self.assertEqual(taken, written)
 
     def test_missing_direct_snapshot(self):
         job = runtime.HEADER.pack(0x5000,32,0,0,0x1800,0x3000,0x3100,0x3200)

@@ -7,7 +7,7 @@
 #include <limits.h>
 
 typedef struct {
-    uint32_t slot,distance,length,first,original[16];
+    uint32_t slot,distance,length,first;
 } ExlDirectory;
 typedef struct {
     ExlDirectory entry;
@@ -27,7 +27,6 @@ static unsigned exl_count,exl_tracked;
 static unsigned char *exl_direct,*exl_disabled;
 static uint32_t *exl_counters;
 static const uint32_t *exl_sites;
-static int exl_dynamic;
 
 static void exl_parse(Module *m,ExlJob *j) {
     const uint8_t *end=m->base+m->file_size;
@@ -78,7 +77,7 @@ static void exl_parse(Module *m,ExlJob *j) {
     memcpy(&count,expected,4);
     j->extended=header[4]&EXL_EXT;
     j->image=j->extent=image;
-    need((count || j->extended) && count<=(exl_dynamic?EXL_SIZE/4:16),"invalid plugin count");
+    need((count || j->extended) && count<=EXL_SIZE/4,"invalid plugin count");
     j->prefix=4+sizeof(ExlRecord)*(count<16?16:count);
     j->input=(header[4]>>31)?EXL_SIZE:EXL_INPUT;
     size_t bytes=image+(j->extended?EXL_BIG_HEAP:EXL_HEAP)-rw,total=j->prefix+bytes;
@@ -90,11 +89,8 @@ static void exl_parse(Module *m,ExlJob *j) {
     j->records.hooks=calloc(count+1,sizeof(ExlRecord));
     need(j->records.hooks!=NULL,"record allocation");
     memcpy(j->records.hooks,expected+4,count*sizeof(ExlRecord));
-    j->original=j->entry.original;
-    if(exl_dynamic) {
-        need((size_t)(job-m->base)>=4*count && !(distance&3),"original words extent");
-        j->original=(uint32_t *)(job-4*count);
-    }
+    need((size_t)(job-m->base)>=4*count && !(distance&3),"original words extent");
+    j->original=(uint32_t *)(job-4*count);
     j->job=job;
     j->expected=expected;
     j->state=m->base+data_off;
@@ -103,7 +99,7 @@ static void exl_parse(Module *m,ExlJob *j) {
     j->direct=!header[2];
     if(j->extended) {
         ExlFooter footer;
-        need(exl_dynamic && image-rw>=16 && !(image&15),"extended image");
+        need(image-rw>=16 && !(image&15),"extended image");
         memcpy(&footer,job+32+image-16,16);
         need(footer.slot==j->entry.slot && footer.count<=(image-rw-16)/16,"binding extent");
         j->nlinks=footer.count;
@@ -310,40 +306,28 @@ static void exl_prepare(Module *m) {
     if(m->file_size<0xc010) return;
     const uint8_t *end=m->base+m->file_size;
     if(memcmp(end-16,"MNGHOOK1",8)) return;
-    need(memcmp(end-96,"EXLSVC01",8)!=0,"old plugin ABI; rebuild");
     int chains=!memcmp(end-96,"EXLSVC05",8);
-    exl_dynamic=chains || !memcmp(end-96,"EXLSVC04",8);
-    int group=exl_dynamic || !memcmp(end-96,"EXLSVC03",8);
-    if(!group && memcmp(end-96,"EXLSVC02",8)) return;
+    need(chains || !memcmp(end-96,"EXLSVC04",8),"unknown plugin packet; rebuild");
     uint32_t tracked,offset;
     memcpy(&tracked,end-8,4);
-    need(tracked<=(exl_dynamic?EXL_TEXT_END/4:16),"hook count");
+    need(tracked<=EXL_TEXT_END/4,"hook count");
     exl_tracked=tracked;
     exl_direct=calloc(tracked+1,1);
     exl_disabled=calloc(tracked+1,1);
     need(exl_direct && exl_disabled,"trace allocation");
-    exl_sites=(const uint32_t *)(end-80);
-    if(exl_dynamic) {
-        uint32_t sites,counters;
-        memcpy(&sites,end-80,4);
-        memcpy(&counters,end-76,4);
-        need(sites<=m->file_size && sites>=counters+(chains?8ull:4ull)*tracked &&
-             counters>=0xc010+page_up(4*tracked) &&
-             !((m->file_size-counters)&16383) && !(sites&3),"trace extent");
-        exl_sites=(const uint32_t *)(end-sites);
-        exl_counters=(uint32_t *)(end-counters);
-    }
-    if(group) {
-        memcpy(&exl_count,end-88,4);
-        memcpy(&offset,end-84,4);
-        need(exl_count && exl_count<=9 && offset==0x9000,"plugin directory");
-        size_t stride=exl_dynamic?16:sizeof(ExlDirectory);
-        for(unsigned i=0;i<exl_count;i++)
-            memcpy(&exl_jobs[i].entry,end-0xc010+offset+i*stride,stride);
-    } else {
-        exl_count=1;
-        memcpy(&exl_jobs[0].entry.distance,end-88,8);
-    }
+    uint32_t sites,counters;
+    memcpy(&sites,end-80,4);
+    memcpy(&counters,end-76,4);
+    need(sites<=m->file_size && sites>=counters+(chains?8ull:4ull)*tracked &&
+         counters>=0xc010+page_up(4*tracked) &&
+         !((m->file_size-counters)&16383) && !(sites&3),"trace extent");
+    exl_sites=(const uint32_t *)(end-sites);
+    exl_counters=(uint32_t *)(end-counters);
+    memcpy(&exl_count,end-88,4);
+    memcpy(&offset,end-84,4);
+    need(exl_count && exl_count<=9 && offset==0x9000,"plugin directory");
+    for(unsigned i=0;i<exl_count;i++)
+        memcpy(&exl_jobs[i].entry,end-0xc010+offset+i*sizeof(ExlDirectory),sizeof(ExlDirectory));
     unsigned index=0,slots=0;
     uint8_t *snapshot=NULL;
     const uint8_t *previous=m->base+m->patch_off;
@@ -351,14 +335,14 @@ static void exl_prepare(Module *m) {
         ExlJob *j=exl_jobs+i;
         exl_parse(m,j);
         need(j->entry.slot<10 && !(slots&(1u<<j->entry.slot)) && j->entry.first==index &&
-             j->job>=previous && (!exl_dynamic || (const uint8_t *)j->original>=previous),"overlapping or invalid plugin");
+             j->job>=previous && (const uint8_t *)j->original>=previous,"overlapping or invalid plugin");
         slots|=1u<<j->entry.slot;
         previous=j->state+page_up(j->bytes);
         uint32_t text;
         memcpy(&text,j->job+16,4);
         if(text&EXL_TP) {
             text &= EXL_TEXT_MASK;
-            need(exl_dynamic && text<=j->rw,"plugin TLS text");
+            need(text<=j->rw,"plugin TLS text");
             size_t bytes=exl_tp_size(j->state-j->rw,text);
             need(previous<=(const uint8_t *)exl_sites &&
                  bytes<=(size_t)((const uint8_t *)exl_sites-previous),"plugin TLS space");
@@ -366,7 +350,7 @@ static void exl_prepare(Module *m) {
                  "plugin TLS rewrite");
             previous+=bytes;
         }
-        if(exl_dynamic) need(previous<=(const uint8_t *)exl_sites,"trace overlaps state");
+        need(previous<=(const uint8_t *)exl_sites,"trace overlaps state");
         if((j->direct || j->parents) && !snapshot) {
             need(m->file_size>=EXL_SIZE,"short main");
             snapshot=malloc(EXL_SIZE);
@@ -382,12 +366,11 @@ static void exl_prepare(Module *m) {
             }
             if(tag==EXL_WRITE) { need(j->extended,"module write protocol"); continue; }
             if(j->direct && tag>=4) {
-                need(exl_dynamic && tag<=6 && site>=EXL_RO && site<EXL_SIZE && !(site&3) &&
+                need(tag<=6 && site>=EXL_RO && site<EXL_SIZE && !(site&3) &&
                      j->original[k]==j->records.hooks[k].call,"data patch extent");
                 continue;
             }
             need(!(site&3) && site<EXL_TEXT_END,"plugin site");
-            if(!group && j->direct) j->original[k]=j->records.hooks[k].call;
             if(j->direct && j->records.hooks[k].fp==2) continue;
             uint32_t item;
             need(index<tracked,"short hook table");
@@ -408,7 +391,7 @@ static void exl_prepare(Module *m) {
         ExlJob *j=exl_jobs+i;
         char key[48];
         snprintf(key,sizeof key,"TOTK_DISABLE_SUBSDK%u",j->entry.slot);
-        const char *off=group?getenv(key):NULL;
+        const char *off=getenv(key);
         j->active=!(off && !strcmp(off,"1"));
         if(j->active)
             exl_regions[j->entry.slot]=(ExlRegion){j->state-j->rw,j->rw,j->extent};
@@ -435,7 +418,6 @@ static void exl_prepare(Module *m) {
     for(unsigned i=0;i<exl_count;i++) {
         ExlJob *j=exl_jobs+i;
         if(j->active) continue;
-        need(group,"plugin init changed; rebuild required");
         unsigned first=j->entry.first;
         for(unsigned k=0;k<j->records.count;k++) {
             if(j->records.hooks[k].fp>=EXL_WRITE) continue;
