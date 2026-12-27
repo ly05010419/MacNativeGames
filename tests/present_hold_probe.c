@@ -120,7 +120,7 @@ int main(int argc, char **argv) {
     /* 1. Lock 40 on 120 Hz (3 refreshes), hand-over jittering around one refresh (the reported case): steady 25 ms,
           a single 33 when the phase moves a refresh later, never 17; nothing merged away. */
     for (int lat = 1; lat <= 3; lat++) {
-        scenario s = {t120, 1.0 / 40, 3, lat, 0, 300, h_jitter, c_quick};
+        scenario s = {t120, 1.0 / 40, 3, lat, 0, 300, h_jitter, c_quick, 0};
         run(&s, hold, &r); n = intervals(&r, 1, 5, v, MAXP);
         snprintf(buf, sizeof buf, "lock 40 @120 jitter lat %d: 33+17 pairs %d, 17 ms %d, 33 ms %d, 25 ms %d of %d, merged %ld", lat, pairs(v, n, 33, 17), count(v, n, 17), count(v, n, 33), count(v, n, 25), n, r.merged);
         fprintf(stderr, "[%s] %s\n", g_mode, buf);
@@ -129,7 +129,7 @@ int main(int argc, char **argv) {
     /* 2. Lock 40 on 120 Hz, one frame handed over late (frame 50): one 33 (the picture before it stays a refresh longer),
           then 25 again, one refresh later than before; with the old callback a 33 + 17 pair. */
     {
-        scenario s = {t120, 1.0 / 40, 3, 2, 0, 200, h_one_late, c_quick};
+        scenario s = {t120, 1.0 / 40, 3, 2, 0, 200, h_one_late, c_quick, 0};
         run(&s, hold, &r); n = intervals(&r, 1, 5, v, MAXP);
         snprintf(buf, sizeof buf, "lock 40 @120 one late hand-over: 33 %d, 17 %d, 25 %d of %d", count(v, n, 33), count(v, n, 17), count(v, n, 25), n);
         fprintf(stderr, "[%s] %s\n", g_mode, buf);
@@ -137,7 +137,7 @@ int main(int argc, char **argv) {
     }
     /* 3. Lock 30 on 60 Hz (2 refreshes), a late hand-over every 7th frame: 50 then 33 steady, never 17. */
     {
-        scenario s = {t60, 1.0 / 30, 2, 2, 0, 200, h_every7, c_quick};
+        scenario s = {t60, 1.0 / 30, 2, 2, 0, 200, h_every7, c_quick, 0};
         run(&s, hold, &r); n = intervals(&r, 1, 5, v, MAXP);
         snprintf(buf, sizeof buf, "lock 30 @60 late every 7th: 17 %d, 50 %d, 33 %d of %d", count(v, n, 17), count(v, n, 50), count(v, n, 33), n);
         fprintf(stderr, "[%s] %s\n", g_mode, buf);
@@ -148,7 +148,7 @@ int main(int argc, char **argv) {
           as well (33 + 33 + ... instead of 42 + 25). */
     {
         g_lat_for_copy = 2;
-        scenario s = {t120, 1.0 / 30, 4, 2, 0, 200, h_steady, c_one_late};
+        scenario s = {t120, 1.0 / 30, 4, 2, 0, 200, h_steady, c_one_late, 0};
         run(&s, hold, &r); n = intervals(&r, 1, 5, v, MAXP);
         snprintf(buf, sizeof buf, "lock 30 @120 one late copy: 42 %d, 25 %d, 33 %d of %d", count(v, n, 42), count(v, n, 25), count(v, n, 33), n);
         fprintf(stderr, "[%s] %s\n", g_mode, buf);
@@ -160,13 +160,13 @@ int main(int argc, char **argv) {
            pair stays, exactly as with the old callback (a limit of the hold, not a regression). */
     {
         g_lat_for_copy = 1;
-        scenario s = {t120, 1.0 / 40, 3, 1, 0, 200, h_steady, c_one_late};
+        scenario s = {t120, 1.0 / 40, 3, 1, 0, 200, h_steady, c_one_late, 0};
         run(&s, hold, &r); n = intervals(&r, 1, 5, v, MAXP);
         snprintf(buf, sizeof buf, "lock 40 @120 lat 1 one late copy: 33 %d, 17 %d, 25 %d of %d", count(v, n, 33), count(v, n, 17), count(v, n, 25), n);
         fprintf(stderr, "[%s] %s\n", g_mode, buf);
         check(count(v, n, 33) == 1 && count(v, n, 17) == 0 && count(v, n, 25) == n - 1, buf);
         g_lat_for_copy = 3;
-        scenario s3 = {t120, 1.0 / 40, 3, 3, 0, 200, h_steady, c_one_late};
+        scenario s3 = {t120, 1.0 / 40, 3, 3, 0, 200, h_steady, c_one_late, 0};
         result o; run(&s3, 0, &o); run(&s3, hold, &r);
         int same = o.np == r.np; for (int i = 0; same && i < r.np; i++) same = o.p[i].up == r.p[i].up;
         n = intervals(&r, 1, 5, v, MAXP);
@@ -177,11 +177,11 @@ int main(int argc, char **argv) {
     /* 5. Uncapped on 120 Hz (period 1/144, under a refresh) and the 120 lock (one refresh): no hold at all, the same
           pictures as the old callback. */
     {
-        scenario s = {t120, 1.0 / 144, 1, 2, 0, 300, h_jitter, c_quick};
+        scenario s = {t120, 1.0 / 144, 1, 2, 0, 300, h_jitter, c_quick, 0};
         result o; run(&s, 0, &o); run(&s, hold, &r);
         int same = o.np == r.np && r.skipped == 0; for (int i = 0; same && i < r.np; i++) same = o.p[i].up == r.p[i].up && o.p[i].frame == r.p[i].frame;
         check(same, "uncapped @120: the hold changed a picture");
-        scenario s1 = {t120, 1.0 / 120, 1, 2, 0, 300, h_jitter, c_quick};
+        scenario s1 = {t120, 1.0 / 120, 1, 2, 0, 300, h_jitter, c_quick, 0};
         run(&s1, 0, &o); run(&s1, hold, &r);
         same = o.np == r.np && r.skipped == 0; for (int i = 0; same && i < r.np; i++) same = o.p[i].up == r.p[i].up && o.p[i].frame == r.p[i].frame;
         check(same, "lock 120 @120 (one refresh): the hold changed a picture");
@@ -193,7 +193,7 @@ int main(int argc, char **argv) {
     /* 6. Interpolation 30+30 on 120 Hz (game frame 4 refreshes), hand-over jittering around one refresh: the first
           pictures of two game frames never come closer than 4 refreshes, so every picture is 17 ms (2 + 2). */
     {
-        scenario s = {t120, 1.0 / 30, 4, 2, 1, 200, h_jitter, c_quick};
+        scenario s = {t120, 1.0 / 30, 4, 2, 1, 200, h_jitter, c_quick, 0};
         run(&s, hold, &r); n = intervals(&r, 0, 5, v, MAXP);
         snprintf(buf, sizeof buf, "30+30 @120 jitter: 8 ms %d, 25 ms %d, 17 ms %d of %d pictures", count(v, n, 8), count(v, n, 25), count(v, n, 17), n);
         fprintf(stderr, "[%s] %s\n", g_mode, buf);
@@ -202,7 +202,7 @@ int main(int argc, char **argv) {
     /* 6b. Interpolation 60+60 on 120 Hz: the pair fills its two refreshes, so there is none to hold for; the same pictures
            as the old callback, with nothing skipped. 30+30 and 40+40 there have refreshes to spare and keep the hold. */
     {
-        scenario s = {t120, 1.0 / 60, 2, 2, 1, 200, h_jitter, c_quick};
+        scenario s = {t120, 1.0 / 60, 2, 2, 1, 200, h_jitter, c_quick, 0};
         result o; run(&s, 0, &o); run(&s, hold, &r);
         int same = o.np == r.np && r.skipped == 0; for (int i = 0; same && i < r.np; i++) same = o.p[i].up == r.p[i].up && o.p[i].frame == r.p[i].frame;
         check(same, "60+60 @120: the hold changed a picture");
@@ -218,7 +218,7 @@ int main(int argc, char **argv) {
         for (int rule = 0; rule < 2; rule++) {
             pair_rule = rule; lost[rule] = 0;
             for (int lat = 1; lat <= 3; lat++) {
-                scenario s = {t120, 1.0 / 40, 3, lat, 1, 200, h_one_late, c_quick};
+                scenario s = {t120, 1.0 / 40, 3, lat, 1, 200, h_one_late, c_quick, 0};
                 run(&s, hold, &r); int game = 0; for (int i = 0; i < r.np; i++) game += r.p[i].game;
                 if (200 - game > lost[rule]) lost[rule] = 200 - game;
             }
@@ -227,7 +227,7 @@ int main(int argc, char **argv) {
         snprintf(buf, sizeof buf, "40+40 @120 after one late frame: %d game pictures of 200 lost (%d without the rule)", lost[1], lost[0]);
         fprintf(stderr, "[%s] %s\n", g_mode, buf);
         if (hold) check(lost[1] == 0 && lost[0] >= 20, buf);
-        scenario e = {1.0 / 80, 1.0 / 40, 2, 2, 1, 200, h_steady, c_quick};
+        scenario e = {1.0 / 80, 1.0 / 40, 2, 2, 1, 200, h_steady, c_quick, 0};
         run(&e, hold, &r); int even = 1; for (int i = 11; i < r.np; i++) even &= fabs(r.p[i].up - r.p[i - 1].up - 0.0125) < 1e-9;
         check(even && r.merged == 0, "40+40 on an 80 Hz link: 12.5 ms each");
         for (int rule = 0; rule < 2; rule++) {   // our own clock drifting over the 80 Hz refreshes
