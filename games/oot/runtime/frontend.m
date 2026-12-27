@@ -551,7 +551,10 @@ static void front_menubar_fps(void){   // starts the refresh once the window exi
  fpsTimer=[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){(void)t;
   int gen=0,fps=dm_gfx_fps_now?dm_gfx_fps_now(&gen):-1;
   NSString *title=fps<0?@"FPS --":gen>0?[NSString stringWithFormat:@"%d+%d FPS",fps,gen]:[NSString stringWithFormat:@"%d FPS",fps];
-  if(fpsMenu&&![fpsMenu.title isEqualToString:title]){fpsMenu.title=title;fpsMenuItem.title=title;}
+  /* In full screen the menu bar is hidden, but each new title still redraws it and has macOS update its own menu bar, and
+     game pictures around that went up a refresh late (system trace, 2026-12-27): the title stays "FPS" there. */
+  NSString *bar=window.styleMask&NSWindowStyleMaskFullScreen?@"FPS":title;
+  if(fpsMenu&&![fpsMenu.title isEqualToString:bar]){fpsMenu.title=bar;fpsMenuItem.title=bar;}
   front_title_fps(title);}];
 }
 /* The drawable follows the window's pixel size; the present pass scales the game picture (1920x1080 docked) into it and
