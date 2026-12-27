@@ -12819,7 +12819,7 @@ static void warm_enqueue(WarmItem *item) {
     atomic_store_explicit(&g_warm_ready, 1, memory_order_release);
     os_unfair_lock_unlock(&g_warm_lock);
 }
-/* TOTK_SHADER_PREFETCH=1 (off by default): when the game hands a program its shaders (nvnProgramSetShaders, usually while
+/* TOTK_SHADER_PREFETCH=1 (off by default; Ocarina of Time's full Mac App turns it on, games/oot/app/launcher.m): when the game hands a program its shaders (nvnProgramSetShaders, usually while
    it loads, before the first draw), the variants of those shaders that the translation cache already holds are compiled
    into Metal libraries on background threads and handed to the submission thread like the warm-up's (warm_claim at the
    next submission). The first draw then finds the library instead of compiling it itself: on the starting sky island
