@@ -94,7 +94,8 @@ static void netbp_publish_internal(void) {
 /* 1: this dispatch is skipped or replaced; 0: it runs as usual. Called on the replay thread before the dispatch. */
 /* The UI of a frame (2026-11-09, the aspect ratio's UI squeeze): the draws into O, the canvas the network writes, after the
    network in the same frame (nh1's frame log: every draw on the canvas after it is a HUD quad). Recorded whether or not
-   the bypass is on. */
+   the bypass is on. It is TOTK_MFX's canvas too (g_mfx.canvas): the one canvas_learn takes is the last frame's, and after a
+   frame without UI that is the tonemapped picture's texture, a new one every frame (2026-12-27). */
 static uint64_t g_ui_mix_frame = ~0ull, g_ui_c_serial, g_ui_frame = ~0ull, g_ui_canvas;
 static int oot_ui_draw(void) {
     return g_ui_canvas && atomic_load(&g_cur_frame) == g_ui_frame && R.rt.n > 0 && R.rt.color[0] && R.rt.color[0]->serial == g_ui_canvas;
@@ -103,7 +104,7 @@ static void netbp_note_ui(NvShader *cs) {
     uint64_t f = atomic_load(&g_cur_frame);
     if (!strncmp(cs->key, NB_MIX_KEY, 16)) { int tc = netbp_tid(NB_C_SLOT, 1); g_ui_c_serial = tc ? netbp_serial(tc) : 0; g_ui_mix_frame = f; return; }
     int o_slot; if (g_ui_mix_frame != f || !g_ui_c_serial || !netbp_is_network_c(cs, &o_slot, g_ui_c_serial)) return;
-    int to = netbp_tid(o_slot, 1); uint64_t canvas = to ? netbp_serial(to) : 0; if (canvas) { g_ui_canvas = canvas; g_ui_frame = f; }
+    int to = netbp_tid(o_slot, 1); uint64_t canvas = to ? netbp_serial(to) : 0; if (canvas) { g_ui_canvas = canvas; g_ui_frame = f; g_mfx.canvas = canvas; }
     g_ui_mix_frame = ~0ull;
 }
 /* The title and opening movies (2026-11-11, #2037 / #2039 / #2042): the movie's own network and upscale, replaced by

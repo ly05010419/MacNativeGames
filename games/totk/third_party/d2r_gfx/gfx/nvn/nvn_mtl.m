@@ -27858,6 +27858,42 @@ void botw_ashot_poll(const void *tv, long cur) {
     } else i++;
 }
 #endif
+#if defined(GAME_BOTW) || defined(GAME_OOT)
+/* A frame with no UI draw (the idle camera hides the HUD) never reaches the scene copy: the first draw into a presented
+   texture after the upscale (the canvas copied to the screen) copies the canvas, which holds the whole picture, as the
+   scene and clears the UI layer, so the frame is interpolated like the others. A frame with UI has its copy already. */
+static const tex_t *mfx_present_source(void) {   /* the picture this draw puts on the screen (its fragment texture 0); NULL: another draw */
+    int to_swap = 0; for (int i = 0; i < g_mfx.nswap; i++) to_swap |= g_mfx.swap[i] == R.rt.color[0]->serial;
+    uint64_t h = S.tex[1][0]; int tid = (int)(h & 0xfffff);
+    static tex_t source; int known = 0;   // a copy: a game thread that registers a texture may move the table
+    if (to_swap) { registry_lock(); if ((known = tid > 0 && tid < g_ntreg)) source = g_treg[tid].t; registry_unlock(); }
+    return known ? &source : NULL;
+}
+static void mfx_scene_without_ui(const tex_t *canvas) {
+    static int n;
+    const tex_t *swap = R.rt.color[0]; R.rt.color[0] = canvas; mfx_snapshot_scene(); R.rt.color[0] = swap;   // ends the pass, copies the canvas
+    id<MTLTexture> c = tex_mtl(canvas);
+    id<MTLTexture> ui = c ? mfx_ui_target(g_dev, c.width, c.height) : nil;
+    if (ui) {   // an empty pass clears the UI layer to transparent
+        MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new]; rp.colorAttachments[0].texture = ui;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear; rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0); rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        blit_close(); rs_sync(); pt_mark(g_cb, 'R', rp); id<MTL4RenderCommandEncoder> en = [g_cb renderCommandEncoderWithDescriptor:rp]; es_reset();
+        if (en) { [en barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice]; m4_end(en); }
+        args_dirty_all(); g_pso_dirty = g_dss_dirty = 1;
+    }
+    if (++n <= 2 || n % 100 == 0) MLOG("[mfx] %d frames without UI so far (game frame %llu): the canvas is the scene, the UI layer is empty", n, (unsigned long long)atomic_load(&g_cur_frame));
+}
+#endif
+#ifdef GAME_OOT
+/* Link standing still hides every UI layout, so only speech bubbles are left: 790 of the 2,400 frames of a stand in Castle
+   Town drew nothing onto the canvas after the network and were not interpolated (2026-12-27, fix1227-interp). The canvas is
+   the one the network wrote in this frame (oot_net_bypass.inc). */
+void oot_mfx_no_ui_scene(void) {
+    if (g_mfx.scene_done || !g_ui_canvas || g_ui_frame != atomic_load(&g_cur_frame) || R.rt.n < 1 || !R.rt.color[0] || !mfx_enabled()) return;
+    const tex_t *canvas = mfx_present_source();
+    if (canvas && canvas->serial == g_ui_canvas) mfx_scene_without_ui(canvas);
+}
+#endif
 #ifdef GAME_BOTW
 /* TOTK_T2B_LOG=1 (botw.md, the black save thumbnail: the game copies a texture into a buffer on a CPU-visible pool with
    nvnCommandBufferCopyTextureToBuffer and JPEG-encodes the pool bytes): each copy's source texture and destination, and
@@ -27982,27 +28018,11 @@ int botw_mfx_ui_draw(void *prog) {
     if (!strncmp(pr->sh[1]->key, BOTW_MFXUP_KEY, 65) || TAA_COMPOSE(pr->sh[1])) { g_botw_scene_ready = 1; return 0; }
     return g_botw_scene_ready;
 }
-/* A frame with no UI draw (the idle camera hides the HUD) never reaches the scene copy: the first draw into a presented
-   texture after the upscale (the canvas copied to the screen) copies the canvas, which holds the whole picture, as the
-   scene and clears the UI layer, so the frame is interpolated like the others. A frame with UI has its copy already. */
-static int g_botw_noui_n;
-void botw_mfx_no_ui_scene(void) {
+void botw_mfx_no_ui_scene(void) {   /* mfx_scene_without_ui, above */
     if (!g_botw_scene_ready || g_mfx.scene_done || !g_mfx.canvas || R.rt.n < 1 || !R.rt.color[0]) return;
-    int to_swap = 0; for (int i = 0; i < g_mfx.nswap; i++) to_swap |= g_mfx.swap[i] == R.rt.color[0]->serial;
-    uint64_t h = S.tex[1][0]; int tid = (int)(h & 0xfffff);
-    const tex_t *canvas = tid > 0 && tid < g_ntreg ? &g_treg[tid].t : NULL;   // the copy's fragment texture 0
-    if (!to_swap || !canvas || canvas->serial != g_mfx.canvas || !mfx_enabled()) return;
-    const tex_t *swap = R.rt.color[0]; R.rt.color[0] = canvas; mfx_snapshot_scene(); R.rt.color[0] = swap;   // ends the pass, copies the canvas
-    id<MTLTexture> c = tex_mtl(canvas);
-    id<MTLTexture> ui = c ? mfx_ui_target(g_dev, c.width, c.height) : nil;
-    if (ui) {   // an empty pass clears the UI layer to transparent
-        MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new]; rp.colorAttachments[0].texture = ui;
-        rp.colorAttachments[0].loadAction = MTLLoadActionClear; rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0); rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        blit_close(); rs_sync(); pt_mark(g_cb, 'R', rp); id<MTL4RenderCommandEncoder> en = [g_cb renderCommandEncoderWithDescriptor:rp]; es_reset();
-        if (en) { [en barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice]; m4_end(en); }
-        args_dirty_all(); g_pso_dirty = g_dss_dirty = 1;
-    }
-    if (++g_botw_noui_n <= 2 || g_botw_noui_n % 100 == 0) MLOG("[mfx] %d frames without UI so far (game frame %llu): the canvas is the scene, the UI layer is empty", g_botw_noui_n, (unsigned long long)atomic_load(&g_cur_frame));
+    const tex_t *canvas = mfx_present_source();
+    if (!canvas || canvas->serial != g_mfx.canvas || !mfx_enabled()) return;
+    mfx_scene_without_ui(canvas);
 }
 #endif
 #if defined(GAME_BOTW) || defined(GAME_BOTW2)

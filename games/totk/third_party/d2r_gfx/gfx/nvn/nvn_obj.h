@@ -323,7 +323,12 @@ int botw_uw_scene_picture(void);   /* end of nvn_mtl.m */
 #define UW_NOT_UI_DRAW(vs, dw, di) !uw_ui_vs(vs) || (dw ? dw->count : di ? di->count : 0) != 6
 #endif
 #define BOTW_MFX_FRAME_RESET()
+#ifdef GAME_OOT
+void oot_mfx_no_ui_scene(void);   /* as Breath of the Wild's botw_mfx_no_ui_scene (end of nvn_mtl.m) */
+#define BOTW_MFX_NO_UI_SCENE() oot_mfx_no_ui_scene();
+#else
 #define BOTW_MFX_NO_UI_SCENE()
+#endif
 #define MFX_CAM_SLOT 1
 #ifdef GAME_OOT
 #define MFX_CAM_SIZE 13568
