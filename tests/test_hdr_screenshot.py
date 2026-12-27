@@ -238,6 +238,13 @@ int main(int argc, char **argv) { @autoreleasepool {
         self.assertIn('hdr_capture_display_bound(r, g0, b0, hdr_peak, rgb);', source)
         self.assertIn('CGImageCreateWithContentHeadroom(hdr_peak, w, h, 16, 64, w * 8,', source)
 
+    def test_the_picture_is_made_off_the_feedback_queue(self):
+        # That queue is serial: 44 ms of a 4K HDR picture on it holds back every later frame's completion.
+        source = (NVN / 'nvn_mtl.m').read_text(encoding='utf-8')
+        start = source.index('void (^g)(CGImageRef) = grab_game; id<MTLBuffer> buf = game_buf;')
+        handler = source[source.index('addFeedbackHandler', start):source.index('hdr_capture_display_bound(r, g0', start)]
+        self.assertIn('dispatch_async(dispatch_get_global_queue(', handler)
+
 
 if __name__ == '__main__':
     unittest.main()

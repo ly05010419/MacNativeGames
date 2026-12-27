@@ -24849,9 +24849,12 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
         float hdr_peak = fmaxf(t_hdr_present_peak, 1.0f);
         int bgra = src.pixelFormat == MTLPixelFormatBGRA8Unorm || src.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB;   // 字节序同 shot_body | the byte order as shot_body
         double shown_as = runtime_aspect_now ? runtime_aspect_now() : 0;   // the ratio this present shows the frame in (nvn_capture_give)
-        [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
+        /* The picture is made on another queue: a 4K HDR frame takes about 44 ms (M6, 2026-12-27), and the feedback queue is
+           serial, so every later frame's completion would wait behind it. The block keeps the buffer. */
+        [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) { BOOL failed = f.error != nil; res_remove(buf);
+          dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
             CGImageRef img = NULL; CGContextRef ctx = NULL; CGColorSpaceRef cs = NULL;
-            if (!f.error && is_hdr) {
+            if (!failed && is_hdr) {
                 NSMutableData *fp16 = [NSMutableData dataWithLength:w * h * 8];
                 const __fp16 *v = (const __fp16 *)buf.contents;
                 __fp16 *q = (__fp16 *)fp16.mutableBytes;
@@ -24883,13 +24886,12 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
                     }
                 }
                 if (prov) CGDataProviderRelease(prov);
-            } else if (!f.error) { cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            } else if (!failed) { cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
                 CGBitmapInfo bi = bgra ? (kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little) : (CGBitmapInfo)kCGImageAlphaNoneSkipLast;
                 ctx = CGBitmapContextCreate(buf.contents, w, h, 8, w * 4, cs, bi);
                 img = ctx ? CGBitmapContextCreateImage(ctx) : NULL; }
             nvn_capture_give(img, shown_as, g);
-            if (img) CGImageRelease(img); if (ctx) CGContextRelease(ctx); if (cs) CGColorSpaceRelease(cs);
-            res_remove(buf); }]; }
+            if (img) CGImageRelease(img); if (ctx) CGContextRelease(ctx); if (cs) CGColorSpaceRelease(cs); } }); }]; }
     if (grab_buf) { void (^g)(CGImageRef) = grab; void (^gg)(CGImageRef) = grab_game && !game_direct ? grab_game : nil; id<MTLBuffer> buf = grab_buf; size_t w = grab_w, h = grab_h;
         [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
             CGImageRef img = NULL; CGContextRef ctx = NULL; CGColorSpaceRef cs = NULL;
