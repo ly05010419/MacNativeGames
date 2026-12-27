@@ -4613,6 +4613,7 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "pool_wait_precise")) { if(v!=0&&v!=1)return; atomic_store(&g_pool_wait_precise,v); MLOG("[flag] pool_wait_precise = %d (candidate)",v); return; }
     if (!strcmp(name, "pool_wait_stats")) { atomic_store(&g_pool_wait_dump,1); return; }
     if (!strcmp(name, "pool_wait_trace")) { atomic_store(&g_pool_wait_trace, v < 0 ? 0 : v > 16 ? 16 : v); MLOG("[flag] pool_wait_trace = %d waits", atomic_load(&g_pool_wait_trace)); return; }
+    if (!strcmp(name, "dispatch_rangeless")) { atomic_store(&g_dbar_rangeless, v != 0); MLOG("[flag] dispatch_rangeless = %d", v != 0); return; }   // nvn_dispatch_order.h
     if (!strcmp(name, "draw_barriers")) {
         if (!oot_bar_allowed() || (v != 0 && v != 1)) { MLOG("[flag] draw_barriers requires OOT Mac and 0|1"); return; }
         atomic_store_explicit(&g_oot_bar_request, v, memory_order_relaxed);
@@ -22190,7 +22191,7 @@ static void dispatch(const p_dispatch *dp) {
         /* A host operation went into the shared encoder after disp_enc (resolving the arguments above): blit_kind ordered it
            after what came before, this orders the dispatch after it, in both modes, and binds the compute table again. */
         [g_blit barrierAfterEncoderStages:MTLStageBlit | MTLStageDispatch beforeEncoderStages:MTLStageBlit | MTLStageDispatch visibilityOptions:bar_vis()];
-        [g_blit setArgumentTable:g_ct]; g_dsp_unknown = rangeless; g_dbar_late++;
+        [g_blit setArgumentTable:g_ct]; g_dsp_unknown = rangeless && !dbar_rangeless(); g_dbar_late++;
         static int once; if (!once++) MLOG("compute dispatch %.16s: a host operation went into its encoder while its arguments were resolved; a barrier orders the dispatch after it", cs->key);
     }
     int dispatch_sample = dp_time_begin((id<MTL4ComputeCommandEncoder>)ce, cs->key, dp, tg, (__bridge id<MTLBuffer>)indirect_buffer, indirect_offset);

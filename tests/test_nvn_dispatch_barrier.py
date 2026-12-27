@@ -88,12 +88,12 @@ def push_bank():
     return re.search(r'#define NVN_PUSH_BANK (\d+)', (NVN / 'nvn_obj.h').read_text()).group(1)
 
 
-def defaults(defines, target):
-    """DSP_BARRIER_DEFAULT as the header sets it for one configuration (preprocessor only)."""
+def defaults(defines, target, name='DSP_BARRIER_DEFAULT'):
+    """A default as the header sets it for one configuration (preprocessor only)."""
     sdk = 'iphoneos' if 'ios' in target else 'macosx'
     root = subprocess.run(['xcrun', '--sdk', sdk, '--show-sdk-path'], capture_output=True, text=True)
     if root.returncode: return None
-    src = '#define MLOG(...)\n#include "nvn_dispatch_order.h"\nint value = DSP_BARRIER_DEFAULT;\n'
+    src = f'#define MLOG(...)\n#include "nvn_dispatch_order.h"\nint value = {name};\n'
     r = subprocess.run(['xcrun', 'clang', '-E', '-x', 'c', '-target', target, '-isysroot', root.stdout.strip(), *defines, f'-I{NVN}', '-'],
                        input=src, capture_output=True, text=True)
     if r.returncode: raise AssertionError(r.stderr[-2000:])
@@ -107,6 +107,14 @@ class Defaults(unittest.TestCase):
         self.assertEqual(defaults(['-DGAME_OOT=1', '-DGAME_NS2=1'], mac), 1)
         for cfg in ([], ['-DTOTK_GAME_V143=1'], ['-DGAME_BOTW=1'], ['-DGAME_DKB=1', '-DGAME_NS2=1'], ['-DGAME_POKOPIA=1', '-DGAME_NS2=1']):
             self.assertEqual(defaults(cfg, mac), 0, cfg)
+
+    def test_rangeless_dispatches_follow_the_game_in_ocarina_of_time_on_the_mac_only(self):
+        mac = 'arm64-apple-macos26'
+        self.assertEqual(defaults(['-DGAME_OOT=1', '-DGAME_NS2=1'], mac, 'DSP_RANGELESS_DEFAULT'), 1)
+        for cfg in ([], ['-DGAME_BOTW=1'], ['-DGAME_FEFW=1', '-DGAME_NS2=1'], ['-DGAME_DKB=1', '-DGAME_NS2=1']):
+            self.assertEqual(defaults(cfg, mac, 'DSP_RANGELESS_DEFAULT'), 0, cfg)
+        ios = defaults(['-DGAME_OOT=1', '-DGAME_NS2=1'], 'arm64-apple-ios26', 'DSP_RANGELESS_DEFAULT')
+        if ios is not None: self.assertEqual(ios, 0)
 
     def test_ios_keeps_the_full_order(self):
         ios = defaults(['-DGAME_OOT=1', '-DGAME_NS2=1'], 'arm64-apple-ios26')
@@ -143,16 +151,16 @@ class GpuProbe(unittest.TestCase):
     def test_both_modes(self):
         with tempfile.TemporaryDirectory() as d:
             exe = self.build(d)
-            for mode in ('game', 'full'):
-                r = self.run_probe(exe, mode)
+            for mode, rl in (('game', '1'), ('game', '0'), ('full', '1')):
+                r = self.run_probe(exe, mode, DM_NVN_DISPATCH_RANGELESS=rl)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertRegex(r.stdout, rf'dispatch barrier probe \({mode}\): \d+ checks, 0 failed')
                 self.assertIn(f'DM_NVN_DISPATCH_BARRIER={mode}', r.stderr)   # the mode line
                 print(r.stdout.strip())
 
-    def negative(self, label, header=None, mtl=None):
+    def negative(self, label, header=None, mtl=None, **env):
         with tempfile.TemporaryDirectory() as d:
-            r = self.run_probe(self.build(d, header=header, mtl=mtl), 'game')
+            r = self.run_probe(self.build(d, header=header, mtl=mtl), 'game', **env)
             self.assertNotEqual(r.returncode, 0, 'the probe passed without the rule')
             self.assertIn(label, r.stderr, r.stdout + r.stderr)
 
@@ -167,9 +175,9 @@ class GpuProbe(unittest.TestCase):
         self.negative('a barrier before the fill and one between it and the dispatch', header=self.header.replace(old, 'static void dsp_note_host_op(void) { g_dsp_host_ops++; }'))
 
     def test_without_the_after_side_a_rangeless_dispatch_is_not_ordered_before_the_next(self):
-        old = 'g_dsp_unknown |= rangeless;'
+        old = 'g_dsp_unknown |= full_rangeless;'
         self.assertEqual(self.header.count(old), 1)
-        self.negative('the next one counted as after unknown work', header=self.header.replace(old, ''))
+        self.negative('the next one counted as after unknown work', header=self.header.replace(old, ''), DM_NVN_DISPATCH_RANGELESS='0')
 
     def test_without_the_default_a_texture_binding_gets_a_range(self):
         body = function(self.mtl, 'static int cs_rangeless(const NvShader *cs) {')
