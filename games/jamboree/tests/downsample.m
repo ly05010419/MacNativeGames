@@ -1,4 +1,4 @@
-/* No game resources. Exercise the actual filtering kernel on two types of copy. */
+/* Exercise the port's format checks and filtering kernel with synthetic textures. */
 #import <Metal/Metal.h>
 #import "jamboree_copy.h"
 #include <assert.h>
@@ -13,6 +13,7 @@ static id<MTLTexture> texture(id<MTLDevice> device, MTLPixelFormat format, BOOL 
 
 static void filter(id<MTLComputePipelineState> ps, id<MTLTexture> src, id<MTLTexture> dst,
                    unsigned dl, const uint32_t *rect) {
+    assert(jamboree_copy_formats(src.pixelFormat, dst.pixelFormat));
     id<MTLCommandQueue> queue = [ps.device newCommandQueue];
     id<MTLCommandBuffer> cmd = [queue commandBuffer];
     id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
@@ -64,6 +65,20 @@ int main(void) {
                 assert(red >= 813 && red <= 816);  /* sRGB 128 -> linear 0.216 */
             }
         }
+        /* Packed HDR to packed HDR. One nonzero pixel per 2x2 square.
+           Channels are R11, G11 and B10 in increasing bit order. */
+        id<MTLTexture> halfSize = texture(device, MTLPixelFormatRG11B10Float, YES);
+        const uint32_t lights[16] = {
+            [0] = 0x3c0u, [3] = 0x400u << 11, [12] = 0x220u << 22,
+            [15] = 0x3c0u | (0x400u << 11) | (0x220u << 22)  /* 1, 2, 4 */
+        };
+        [packed replaceRegion:full mipmapLevel:0 withBytes:lights bytesPerRow:16];
+        filter(ps, packed, halfSize, 1, mip);
+        [halfSize getBytes:output bytesPerRow:8 fromRegion:MTLRegionMake2D(0, 0, 2, 2) mipmapLevel:1];
+        assert(output[0] == 0x340u && output[1] == (0x380u << 11) && output[2] == (0x1e0u << 22));
+        assert(output[3] == (output[0] | output[1] | output[2]));  /* 0.25, 0.5, 1 */
+        assert(!jamboree_copy_formats(MTLPixelFormatRG11B10Float, MTLPixelFormatRGBA8Unorm_sRGB));
+        assert(!jamboree_copy_formats(MTLPixelFormatR32Uint, MTLPixelFormatR32Uint));
         id<MTLTexture> rgba = texture(device, MTLPixelFormatRGBA8Unorm, NO);
         id<MTLTexture> small = texture(device, MTLPixelFormatRGBA8Unorm, NO);
         for (int i = 0; i < 16; ++i) input[i] = 0xff000000 + i;
