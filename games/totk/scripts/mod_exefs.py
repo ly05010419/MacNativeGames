@@ -27,7 +27,8 @@ What is merged (v1): the code patches for **main** only, read from `<mod>/exefs/
   main.npdm         ignored with a note: the native loader never reads a module's npdm (the module metadata comes
                     from the tables built from the retail code).
 
-What is not (v1): an extra code module (`subsdk9` and the like) is **not loaded** - the app loads the three modules
+With --subsdk-runtime the reviewed inline callbacks are compiled into main by the rewriter. See docs/subsdk-runtime.md.
+By default an extra code module (`subsdk9` and the like) is **not loaded** - the app loads the three modules
 it was built from, so a module's own code never runs. The build says so, records it in the report, and still merges
 the main patches: a mod such as The Second Quest ships a hooking module whose trampolines do not install here, while
 its main patches and its RomFS do apply. A whole replacement main is refused instead: it would have to be verified
@@ -330,7 +331,7 @@ def _is_build_id(text):
 def patch_files(exefs, build_id):
     """(patch files, notes) of a mod's exefs folder.
 
-    Only main can change at build time: the app loads the three modules it was built from, so an extra code module a
+    Without --subsdk-runtime the app loads the three modules it was built from, so an extra code module a
     mod ships is not loaded and its code never runs. That is noted loudly and recorded in the report rather than
     silently ignored - the mod's main patches and its RomFS still apply, and the player can see what stayed out.
     A whole replacement module is refused: it would have to be verified as this version's code, which is the job of
@@ -412,15 +413,69 @@ def apply(args):
     if (mod / 'romfs').is_dir():
         notes.append('romfs/: not merged (data mods are loaded while the game runs, from '
                      '~/Library/Application Support/MacNativeGames/TOTK/mods/<version>; see docs/mods.md)')
-    if not patches:
+    reserved = patch_sites.sites(args.version, nso.build_id)
+    plugin = None
+    ignored={}
+    optional={}
+    native = getattr(args, 'subsdk_runtime', False)
+    if native:
+        if args.version != 'v143':
+            raise ModError('use macOS TotK v143 for native plugins')
+        slots = sorted(x for x in exefs.iterdir() if re.fullmatch(r'subsdk[0-9]', x.name))
+        if not slots or any(not x.is_file() or (source/x.name).exists() for x in slots):
+            raise ModError('native plugins require extra subsdk files in free slots')
+        try:
+            from subsdk_runtime import identify_group
+            import subsdk_policy as policy
+            import subsdk_layout as layout
+            target = layout.VERSIONS.get(nso.build_id[:32].lower())
+            if target is None:
+                raise ModError('main build does not match the selected subsdk runtime')
+            cfg,_=policy.load(exefs,target)
+            plugin, profile = identify_group(slots,nso.build_id,nso.image(),source)
+            if cfg.get('patch_priority'):
+                records={f.relative_to(mod).as_posix():patch_records(f,nso) for f in patches}
+                excluded={}
+                while True:
+                    ignored=policy.patch_conflicts(plugin['plugins'],records,cfg['patch_priority'])
+                    lost={k:v for k,v in ignored.items() if k not in records}
+                    if not lost:
+                        break
+                    excluded.update(lost)
+                    plugin,profile=identify_group(slots,nso.build_id,nso.image(),source,excluded)
+            eligible=patch_sites.optional_plugin_sites(nso.build_id)
+            for item in plugin.get('plugins',[plugin]):
+                for addr in item['sites']:
+                    if addr in eligible:
+                        optional[addr]=eligible[addr]
+                for addr in item.get('protected_sites',()):
+                    if addr not in optional and patch_sites.overlaps([(addr,4)],reserved):
+                        raise ModError(f'subsdk conflict at reserved main+{addr:#x}')
+        except ValueError as error:
+            raise ModError(str(error)) from error
+        for path in slots:
+            notes = [note for note in notes if not note.startswith('exefs/' + path.name + ':')]
+        notes=[note for note in notes if not note.startswith('exefs/subsdk.json:')]
+        for item in plugin.get('plugins',[plugin]):
+            mode=item.get('discovery',{}).get('service',{}).get('mode','inline')
+            notes.append(f"{item['slot']}: {len(item['sites'])} {mode} sites")
+        for item in plugin.get('rejected',[]):
+            notes.append(f"{item['slot']} disabled: {item['reason']}")
+    if not patches and not plugin:
         return skipped(args, mod, nso, retail_sha, notes,
                        f'no code patch for main ({", ".join(PATCH_SUFFIXES)}), so nothing is merged into it')
 
-    reserved = patch_sites.sites(args.version, nso.build_id)
     image, applied, taken = nso.image(), [], {}
+    protected={a for p in (plugin or {}).get('plugins',[plugin] if plugin else [])
+               for a in p.get('protected_sites',())}
     total_bytes = 0
     for path in patches:
         name = path.relative_to(mod).as_posix()
+        if name in ignored:
+            notes.append(f'{name}: {ignored[name]}')
+            applied.append(dict(file=name,sha256=sha256_file(path),format=path.suffix[1:],
+                                edits=[],edit_count=0,bytes=0,disabled=ignored[name]))
+            continue
         records = patch_records(path, nso)
         if not records:
             notes.append(f'{name}: not merged (every section is @disabled, so the file applies nothing)')
@@ -437,6 +492,8 @@ def apply(args):
                                f'change it (leave that feature to the app: TOTK_FPS60, TOTK_REALTIME, TOTK_ASPECT, '
                                f'TOTK_OUTPUT_RES, TOTK_RENDER_RES)')
             for start in range(address, address + len(payload)):
+                if start&~3 in protected:
+                    raise ModError(f'{name}: subsdk conflict at main+{start:#x}')
                 if start in taken and taken[start] != name:
                     raise ModError(f'{name} and {taken[start]} both change main+{start:#x}')
                 taken[start] = name
@@ -447,9 +504,15 @@ def apply(args):
                             format=path.suffix.lower().lstrip('.'),
                             edits=edits, edit_count=len(edits), bytes=sum(e['size'] for e in edits)))
 
-    if not applied:                 # patches that apply no record at all say nothing was merged, like an empty exefs/
+    if plugin:
+        for addr, expected in profile['checks']:
+            if ((addr not in optional and patch_sites.overlaps([(addr, 4)], reserved)) or
+                    any(i in taken for i in range(addr, addr+4)) or
+                    struct.unpack_from('<I', image, addr)[0] != expected):
+                raise ModError(f'subsdk conflict at main+{addr:#x}')
+    if not applied and not plugin:   # patches that apply no record at all say nothing was merged, like an empty exefs/
         return skipped(args, mod, nso, retail_sha, notes, 'no patch applies a byte of main, so nothing is merged into it')
-    if bytes(image) == bytes(nso.image()):
+    if not plugin and bytes(image) == bytes(nso.image()):
         raise ModError(f'{mod}: the patches change no byte of main (are they for another version, or already merged?)')
 
     output = args.output.expanduser().resolve()
@@ -467,6 +530,11 @@ def apply(args):
                   rewritten_main_sha256=None, compressions=sum(s.compressed for s in nso.segments),
                   segments=[dict(name=s.name, address=f'{s.address:#x}', size=f'{s.size:#x}') for s in nso.segments],
                   patches=applied, edit_bytes=total_bytes, reserved_sites=len(reserved), notes=notes)
+    if plugin:
+        if optional:
+            plugin['engine_fallbacks']={hex(k):v for k,v in optional.items()}
+            notes.append(f'optional runtime patches yield to active plugin sites: {optional}')
+        report["subsdk_runtime"] = plugin
     report_path = (args.report.expanduser().resolve() if args.report else output.with_name('mod-exefs.json'))
     report_path.write_text(json.dumps(report, indent=2) + '\n')
 
@@ -493,6 +561,8 @@ def main():
     merge.add_argument('--exefs', type=Path, required=True, help='the extracted retail ExeFS (extracted/<version>/exefs)')
     merge.add_argument('--mod', type=Path, required=True, help='the mod folder prepared before the build')
     merge.add_argument('--version', choices=patch_sites.VERSIONS, required=True, help='the game version being built')
+    modes = merge.add_mutually_exclusive_group()
+    modes.add_argument('--subsdk-runtime', action='store_true', help='run trusted NSO initialization')
     merge.add_argument('--output', type=Path, required=True, help='where to write the merged main module')
     merge.add_argument('--report', type=Path, help='the JSON report (default: mod-exefs.json next to the output)')
     merge.set_defaults(run=apply)

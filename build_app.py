@@ -958,7 +958,7 @@ def fonts_valid(folder):
         return False
 
 
-def merge_mod_exefs(tree, mod, version, logs):
+def merge_mod_exefs(tree, mod, version, logs, *, subsdk_runtime=False):
     """Merge a mod's main-module code patches into a copy of the verified retail main (scripts/mod_exefs.py): the
     game's own patch sites are checked first, and the merged module is what the rewrite and the app are built from.
     The retail extracted/<version>/exefs is never touched, so version identification and its pinned hashes stay put."""
@@ -974,7 +974,8 @@ def merge_mod_exefs(tree, mod, version, logs):
         except ValueError:
             previous = {}
     run([py, 'scripts/mod_exefs.py', 'apply', '--exefs', tree / f'extracted/{version}/exefs', '--mod', mod,
-         '--version', version, '--output', main, '--report', report_path],
+         '--version', version, '--output', main, '--report', report_path,
+         *(['--subsdk-runtime'] if subsdk_runtime else [])],
         logs / f'mod-exefs-{version}.log', cwd=tree)
     merged = json.loads(report_path.read_text())
     if merged.get('status') == 'skipped':           # an exefs/ with nothing to merge into main (a code module the app
@@ -989,6 +990,7 @@ def merge_mod_exefs(tree, mod, version, logs):
     # records the same digest in build_src.sha256 next to each image.
     rewriter = sha256(tree/'third_party/d2r/patch_nso.py')
     if previous.get('patched_main_sha256') == merged['patched_main_sha256'] \
+            and previous.get('subsdk_runtime') == merged.get('subsdk_runtime') \
             and previous.get('rewritten_main_sha256') and previous.get('rewriter_sha256') == rewriter:
         merged['rewritten_main_sha256'] = previous['rewritten_main_sha256']     # same patches: the rewrite still holds
     merged['rewriter_sha256'] = rewriter
@@ -1001,7 +1003,18 @@ def merge_mod_exefs(tree, mod, version, logs):
     return merged, report_path
 
 
-def step_code(tree, game, keys, env, logs, *, version="v0", mod=None):
+def plugin_args(merged, mod):
+    plugin = merged.get('subsdk_runtime') if merged else None
+    if plugin and 'plugins' in plugin:
+        extra = ['--subsdk-group']
+        for item in plugin['plugins']:
+            extra.extend([mod/'exefs'/item['slot'],item['sha256'],item['profile']])
+    else:
+        extra = []
+    return extra
+
+
+def step_code(tree, game, keys, env, logs, *, version="v0", mod=None, subsdk_runtime=False):
     expected = VERSIONS[version]
     update_args = [] if version == "v0" else ["--update"]
     py = tree / '.venv/bin/python'
@@ -1031,7 +1044,7 @@ def step_code(tree, game, keys, env, logs, *, version="v0", mod=None):
                 f"key generation); the game does not use it and the code must match {expected['display_version']}; using it")
             continue
         check(f'ExeFS {n}', got, h)
-    merged, merged_path = merge_mod_exefs(tree, mod, version, logs) if mod else (None, None)
+    merged, merged_path = merge_mod_exefs(tree, mod, version, logs, subsdk_runtime=subsdk_runtime) if mod else (None, None)
     if not (tree / f'extracted/{version}/elf/main-inventory.json').exists():
         run([py, 'scripts/prepare_modules.py', exefs, '--output', tree / f'extracted/{version}/elf'], logs / 'prepare_modules.log', cwd=tree)
     out = tree / f'rewritten/{version}'
@@ -1044,7 +1057,8 @@ def step_code(tree, game, keys, env, logs, *, version="v0", mod=None):
         if image.exists() and target and sha256(image) == target:
             continue
         say(f'1/4 code: rewriting {name} for Apple silicon' + (' (the big one: about a minute)' if name == 'main' else ''))
-        run([py, 'third_party/d2r/patch_nso.py', source, out, name], logs / f'rewrite_{version}_{name}.log', cwd=tree,
+        extra = plugin_args(merged if modded else None, mod)
+        run([py, 'third_party/d2r/patch_nso.py', source, out, name, *extra], logs / f'rewrite_{version}_{name}.log', cwd=tree,
             env=dict(env, DM_RULESET='native', DM_PRIVATE_GATES='0'))
         if modded:
             # The rewrite of the merged module is not the verified retail rewrite any more: the mod's own edits are
@@ -1068,6 +1082,8 @@ def step_code(tree, game, keys, env, logs, *, version="v0", mod=None):
                                     ('folder', 'folder_sha256', 'build_id', 'patches', 'edit_bytes', 'reserved_sites',
                                      'retail_main_sha256', 'patched_main_sha256', 'rewritten_main_sha256',
                                      'rewriter_sha256', 'notes')}} if merged else {}))
+    if merged and merged.get('subsdk_runtime'):
+        report['mod_exefs']['subsdk_runtime'] = merged['subsdk_runtime']
     report_path = tree / ('analysis/phase12-validation.json' if version == 'v0' else f'analysis/{version}-port/phase12-validation.json')
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, indent=2) + '\n')
@@ -3984,6 +4000,7 @@ def parse_args(argv):
                     help='a mod folder prepared before the build: its exefs/ IPS / IPS32 / pchtxt patches for the main '
                          'module are merged into the code before it is rewritten (its romfs/ goes in with '
                          '--install-mod-romfs; docs/mods.md)')
+    ap.add_argument('--subsdk-runtime', action='store_true', help='run trusted native plugins on macOS TotK 1.4.3')
     ap.add_argument('--install-mod-romfs', action='store_true',
                     help='with --mod: at the end of the build, replace <data>/mods/<version> with the mod\'s romfs/ '
                          'and its manifest.tsv, so the app plays with the mod. That folder is the player\'s: what it '
@@ -4058,6 +4075,9 @@ def check_nup(source):
 
 def main(argv):
     args = parse_args(argv)
+    ns2_source = args.game.suffix.lower() == '.nup' or args.game.expanduser().is_dir()
+    if args.subsdk_runtime and (args.platform != 'macos' or ns2_source or not args.mod or not args.update or not (args.mod.expanduser()/'exefs').is_dir()):
+        raise BuildError('--subsdk-runtime requires macOS TotK 1.4.3 with --mod containing exefs/ and a Switch 1 update')
     if args.game.suffix.lower() == '.nup':
         from tools import nup_title
         source = args.game.expanduser().resolve()
@@ -4133,6 +4153,8 @@ def main(argv):
     # The game decides the platforms, the work folder and the disk space needed, so it is identified before those checks.
     tree = prepare_work(work, py, logs)
     which = identify_game(tree, game, keys, logs)
+    if args.subsdk_runtime and which != 'totk':
+        raise BuildError('--subsdk-runtime supports only Tears of the Kingdom on Switch 1')
     if args.native_5k and which not in ('totk', 'botw'):
         raise BuildError('--native-5k is only available for Tears of the Kingdom 1.4.3 and Breath of the Wild on Mac')
     if kind == 'nsp' and which != 'botw' and not fonts_given:   # only Breath of the Wild's fonts passed the check above
@@ -4253,6 +4275,8 @@ def main(argv):
             f'<folder>.backup-<date>-<time>, not deleted. Without the flag the build leaves the folder alone.')
     if update:
         version, update = identify_update(tree, update, keys, logs)
+    if args.subsdk_runtime and version != 'v143':
+        raise BuildError('--subsdk-runtime requires the 1.4.3 update')
     if args.native_4k and (args.platform != 'macos' or version not in ('v143', 'v121')):
         raise BuildError('--native-4k needs 1.2.1 or the 1.4.3 update and a Mac build (the other versions and iPhone / iPad have no 4K output)')
     if args.native_5k and (args.platform != 'macos' or version != 'v143'):
@@ -4277,7 +4301,7 @@ def main(argv):
     step_code(tree, game, keys, env, logs, mod=None if update else code_mod)
     if update:
         step_code(tree, update, keys, env, logs, version=version,
-                  mod=code_mod)   # a mod is for the updated main, not for 1.0.0
+                  mod=code_mod, subsdk_runtime=args.subsdk_runtime)   # a mod is for the updated main, not for 1.0.0
     step_data(tree, game, keys, logs, firmware=firmware, shared_fonts=shared_fonts, mod=None if update else mod,
               update=bool(update), app=out if out.suffix == '.app' else None)
     if update:

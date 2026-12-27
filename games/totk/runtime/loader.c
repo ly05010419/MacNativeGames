@@ -696,7 +696,46 @@ void runtime_startup_checkpoint(uintptr_t caller) {
 #ifndef GAME_BOTW160
 static void module_finis(void) { runtime_fail("guest exited: module finalizers not yet implemented"); }
 #endif
+#if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
+#include "subsdk_start.h"
+extern int (*runtime_plugin_owns_instruction)(unsigned site);
+static void *plugin_game_resolve(const char *name) {
+    void *host=runtime_override(name);
+    if(host) return runtime_hle_wrap_named(host,name);
+    return runtime_symbol(name);
+}
+/* Diagnostic only. The directory is part of the verified main image. Counts
+   are callback returns, approximate when several threads hit the same site. */
+static void *trace_inline_returns(void *arg) {
+ const Module *m=arg;
+ const uint8_t *end=m->base+m->file_size;
+ const uint32_t *sites=exl_sites?exl_sites:(const uint32_t *)(end-80);
+ const uint32_t *counts=exl_counters?exl_counters:(const uint32_t *)(m->base+page_up(m->file_size)+0x3800);
+ uint32_t n;memcpy(&n,end-8,4);
+ if(!n||n>(exl_dynamic?exl_tracked:16))return NULL;
+ uint32_t *last=calloc(n,sizeof(uint32_t));
+ if(!last)return NULL;
+ for(unsigned round=0;;round++) {
+  for(unsigned i=0;i<n;i++) {
+   uint32_t value=__atomic_load_n(counts+i,__ATOMIC_RELAXED);
+   if(exl_disabled && exl_disabled[i])continue;
+   if(!round||value!=last[i])fprintf(stderr,"[subsdk] main+%#x %s=%u index=%u\n",sites[i]&0x7fffffff,exl_direct && exl_direct[i]?"entries":"returns",value,i);
+   last[i]=value;
+  }
+  sleep(1);
+ }
+}
+#endif
 static void boot(void) {
+#if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
+ exl_start(&modules[0]);
+ if(getenv("TOTK_TRACE_SUBSDK") && modules[0].file_size>=80 &&
+    !memcmp(modules[0].base+modules[0].file_size-16,"MNGHOOK1",8)) {
+  pthread_t watcher;
+  need(!pthread_create(&watcher,NULL,trace_inline_returns,&modules[0]),"subsdk trace thread");
+  pthread_detach(watcher);
+ }
+#endif
  fprintf(stderr,"[totk] game version %s\n", TOTK_GAME_VERSION);
  runtime_boot_status(TOTK_UI("启动游戏运行环境","Starting the game runtime"),TOTK_UI("连接游戏代码与 macOS 系统服务","Connecting the game code to macOS system services"));
  runtime_thread_init();uint32_t main_handle=svc_thread_main_init();
@@ -761,6 +800,9 @@ int runtime_app_mode(void){
 int runtime_app_mode(void){return 0;}
 #endif
 int main(int argc,char **argv) {
+#if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
+ if(argc==2&&!strcmp(argv[1],"--plugin-init"))return exl_service();
+#endif
 #if !TARGET_OS_IPHONE
  if(runtime_app_mode()){char **boot=NULL;int r=runtime_app_launch(argc,argv,&boot);if(r>=0)return r;argc=3;argv=boot;runtime_input_file_start();}
 #endif
@@ -778,10 +820,40 @@ int main(int argc,char **argv) {
  need(pthread_key_create(&environment_key,environment_destroy)==0,"thread environment key");
  load_tables();
  for(unsigned i=0;i<NM;i++)map_module(&modules[i],argv[1]);
+#if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
+ int has_plugins=modules[0].file_size>=96 && !memcmp(modules[0].base+modules[0].file_size-16,"MNGHOOK1",8);
+ if(has_plugins && !strcmp(argv[2],"export-ios")) runtime_fail("rebuild without native plugins for iOS");
+ if(has_plugins && !strcmp(argv[2],"boot")) {
+  for(unsigned i=0;i<NM;i++) {
+   Module *m=&modules[i];
+   int owner=!strcmp(m->name,"subsdk0")?10:!strcmp(m->name,"sdk")?11:!strcmp(m->name,"main")?12:0;
+   if(owner) exl_regions[owner]=(ExlRegion){m->base,m->data_off,owner==12?EXL_SIZE:m->key_off};
+  }
+  exl_tls_key=runtime_keys[1]; exl_tlr_key=runtime_keys[2];
+  exl_game_resolve=plugin_game_resolve;
+  static const char *const sdk_names[]={
+#define EXL_SDK(sym) #sym,
+#include "subsdk_sdk.def"
+#undef EXL_SDK
+  };
+  unsigned n=sizeof sdk_names/sizeof *sdk_names,found=0;
+  for(unsigned k=0;k<n;k++) {
+   void *fn=plugin_game_resolve(sdk_names[k]);
+   exl_imports[EXL_NIMPORT-n+k]=(uintptr_t)fn;
+   found+=fn!=NULL;
+  }
+  if(getenv("TOTK_TRACE_SUBSDK"))fprintf(stderr,"[plugin-sdk] resolved %u/%u gameplay imports\n",found,n);
+  exl_prepare(&modules[0]);
+  runtime_plugin_owns_instruction=exl_owns_instruction;
+ }
+#endif
 #ifdef GAME_LOADS_NRO
  runtime_rewritten_dir=argv[1];
 #endif
  for(unsigned i=0;i<NM;i++)relocate(&modules[i]);
+#if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
+ exl_apply_data(&modules[0]);
+#endif
  for(unsigned i=0;i<NM;i++)if(modules[i].interposed)fprintf(stderr,"[loader] %s: %u references bound to an earlier module's definition, as rtld binds them (first: %s)\n",
   modules[i].name,modules[i].interposed,modules[i].first_interposed);
 #ifdef GAME_LOADS_NRO
@@ -802,7 +874,7 @@ int main(int argc,char **argv) {
 #if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"boot"))runtime_cheats_start();   /* cheats.c: the cheat file of this build, its thread */
 #endif
-#if (defined(TOTK_GAME_V143) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
+#if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"probe-quest-fov")){extern void runtime_totk_projection_probe(void);runtime_totk_projection_probe();return 0;}
 #endif
 #ifdef GAME_BOTW
