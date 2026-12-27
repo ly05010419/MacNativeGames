@@ -23811,6 +23811,7 @@ int front_display_link_hz(void);   /* runtime/frontend_ios.m */
 /* runtime/frontend.m: the refresh rate of the display the window is on (after PR #257). This weak default (0: ask for
    the main display) is what builds without the Mac frontend link, such as probes; frontend.m's definition replaces it. */
 __attribute__((weak)) int front_display_hz(void) { return 0; }
+__attribute__((weak)) int front_display_holds_80(void) { return 0; }   // runtime/frontend.m: the window's display can show a picture for 12.5 ms
 #endif
 /* The leaderboard's picture settings (runtime/board_upload.h): the resolutions and MetalFX upscale as the FPS box shows
    them now (fps_overlay's draw below); 0 for a size not known yet. */
@@ -23837,6 +23838,16 @@ int mtl_display_hz(void) {
     Class c = NSClassFromString(@"UIScreen"); id s = c ? [c valueForKey:@"mainScreen"] : nil;
     int screen = s ? [[s valueForKey:@"maximumFramesPerSecond"] intValue] : 0, link = front_display_link_hz();
     return screen > 0 && link > 0 && screen > link ? link : screen;
+#endif
+}
+/* The rate the display link is asked for and the game's frames are counted in: the display's, or 80 Hz for 40+40 on a
+   display that can hold a picture for 12.5 ms (nvn_pair_link_hz). */
+int mtl_link_hz(void) {
+    int hz = mtl_display_hz();
+#if TARGET_OS_OSX
+    return nvn_pair_link_hz(hz, mfx_enabled() == MFX_40 ? 40 : 0, front_display_holds_80());
+#else
+    return hz;
 #endif
 }
 static _Atomic uint64_t g_present_stall_ns;   // 单测用：出图线程每次出图前额外停顿（模拟 drawable 迟迟不可用） | For unit tests: an extra pause before each present on the present thread (simulating a drawable that stays unavailable)
@@ -24975,22 +24986,33 @@ __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
     uint64_t first = g_pq_read + 1, ticket = g_pq_in;
     pq_item *ip = &g_pq[(g_pq_in - 1) % PQ];
     int interp = ip->interp >= 0 && !ip->interp_shown ? ip->interp : -1;   // TOTK_MFX: this tick shows the interpolated frame, a later one the game frame
+#if !TARGET_OS_IPHONE
+    if (interp >= 0) { int m = mfx_requested(); if (!nvn_interp_pair_fits(m == MFX_60 ? 60 : m == MFX_50 ? 50 : m == MFX_40 ? 40 : m == MFX_30 ? 30 : 0, mtl_link_hz())) interp = -1; }
+#endif
     double tts = update.targetPresentationTimestamp;
     if (interp < 0 && ip->interp >= 0 && tts > 0 && ip->interp_ts > 0) {
         /* TOTK_MFX: the game frame goes up at the refresh nearest to half a game frame after its interpolated one, so the
            two pictures share the frame's time evenly (30+30 on a 100 Hz display: two refreshes later, not one; half the
            refresh rate and uncapped: the next refresh). Until then the interpolated picture stays up. */
-        int hz = mtl_display_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);   // the window may change display
+        int hz = mtl_link_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);   // the window may change display
         if (!nvn_interp_game_due(ip->interp_ts, ip->period, tick, tts)) { pthread_mutex_unlock(&g_pq_mu); return; }
     }
 #if !TARGET_OS_IPHONE
     /* #2389: the first picture of a game frame (its interpolated one, or the frame itself) waits until the previous game
        frame's picture has been up for its whole-refresh period, counted from when it went up (its target, moved by the
        refreshes it went up late: presentedTime, or the end of its copy). The frame stays queued for a later tick. */
+    if (interp >= 0 && !ip->paced && tts > 0) {
+        int hz = mtl_link_hz(); double tick = 1.0 / (hz > 0 ? hz : 60); pq_item *b = &g_pq[(ticket + PQ - 2) % PQ];
+        if (nvn_pair_owed_own_clock(ip->period, tick) && nvn_pair_owed(ticket, g_pq_read, b->interp >= 0 && b->interp_shown, b->interp_ts, b->period, tick, tts)) { ip = b; ticket--; interp = -1; }
+    }
     if ((interp >= 0 || ip->interp < 0) && ip->paced >= 2 && tts > 0 && hold_on()) {
-        int hz = mtl_display_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);
+        int hz = mtl_link_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);
         uint64_t g = g_hold.game_ticket; pres_ent pe = g_pres[g % PRING]; pdiag_ent de = g_pdiag[g % PRING];
-        if (nvn_hold_skip(&g_hold, tts, ip->period, tick, pe.n == g ? pe.t : 0, de.n == g ? de.blit_end : 0)) { pthread_mutex_unlock(&g_pq_mu); return; }
+        if (nvn_hold_applies(interp >= 0, ip->period, tick) && nvn_hold_skip(&g_hold, tts, ip->period, tick, pe.n == g ? pe.t : 0, de.n == g ? de.blit_end : 0)) {
+            pq_item *b = &g_pq[(ticket + PQ - 2) % PQ];
+            if (!nvn_pair_owed(ticket, g_pq_read, b->interp >= 0 && b->interp_shown, b->interp_ts, b->period, tick, tts)) { pthread_mutex_unlock(&g_pq_mu); return; }
+            ip = b; ticket--; interp = -1;
+        }
     }
     if (interp >= 0) nvn_hold_note_first(&g_hold, tts, ticket);
     else { if (ip->interp < 0) nvn_hold_note_first(&g_hold, tts, ticket); nvn_hold_note_game(&g_hold, tts, ticket); }
@@ -24998,7 +25020,7 @@ __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
     if (interp >= 0) { ip->interp_shown = 1; ip->interp_ts = tts; }
     pq_item it = *ip; g_link_it_tin = it.t_in;
     if (interp < 0) g_pdiag[ticket % PRING] = (pdiag_ent){ticket, it.t_in, CACurrentMediaTime(), tts, 0, (int)(ticket - first)};   // the pacing record (@pq_* columns)
-    g_pq_read = interp >= 0 ? g_pq_in - 1 : g_pq_in;
+    g_pq_read = interp >= 0 ? ticket - 1 : ticket;
     int ring = interp < 0 ? it.ring : -1;
     if (ring >= 0) g_pring_busy[ring] = 1;   // in the section that moves the queue past its ticket: never free in between (a present of another size replaces the slot's texture)
     if (ticket > first) { g_link_dropped += ticket - first; for (uint64_t k = first; k < ticket; k++) g_pres[k % PRING] = (pres_ent){k, -1}; }   // 被合并丢弃的旧帧记「未上屏」，上屏统计如实算掉帧 | Old frames merged and dropped are recorded as "not presented", so the present statistics honestly count them as dropped frames
@@ -25026,7 +25048,7 @@ static CAFrameRateRange link_range(int mode) {
     if (mode == 3) return CAFrameRateRangeMake(30, 30, 30);
     if (mode == 2) return CAFrameRateRangeMake(60, 120, 120);
     const char *explicit_hz = getenv("DM_PRESENT_HZ"), *rt = getenv("TOTK_REALTIME");
-    int hz = explicit_hz ? atoi(explicit_hz) : (rt && !strcmp(rt, "0")) ? 60 : mtl_display_hz();
+    int hz = explicit_hz ? atoi(explicit_hz) : (rt && !strcmp(rt, "0")) ? 60 : mtl_link_hz();
     /* A display above 120 Hz (a 144 / 160 / 240 Hz monitor) keeps its own rate, up to 240 (hle_nvn.c UNCAPPED_HZ): the
        fallback to 60 made the system tick at a divisor of the refresh instead (160 Hz: every third or fourth refresh,
        18.75 / 25 ms on screen, about 53 FPS) and merge away half of the uncapped game frames. Only an unknown rate
@@ -25054,6 +25076,12 @@ static void *link_main(void *arg) {   // 显示节拍线程：切到节拍模式
 }
 static void link_sync(void) {   // 游戏出图线程每帧调：把节拍对象的状态对齐到 g_dm_present_link 与省电模式（运行中可改） | Called every frame by the game's present thread: aligns the display link object's state to g_dm_present_link and the power-saving mode (can change at run time)
     static int applied, applied_hz;
+    /* A window that was covered or on another desktop is why the display link fell silent there, so a visible window ends the
+       rescue at once and the next stall starts from the short interval again. The interval had doubled with every switch to
+       another app (96 s, Ocarina of Time, 2026-12-26), and until it ran out a 60 fps lock dropped to 30 whenever a frame was late. */
+    { static int seen = -1; int vis = runtime_front_window_visible();
+      if (vis > 0 && seen == 0) { pthread_mutex_lock(&g_pq_mu); g_rescue_back_at = 0; g_rescue_back_ns = 3000000000ull; pthread_mutex_unlock(&g_pq_mu); }
+      seen = vis; }
     if (g_rescue_mode && now_ns() >= g_rescue_back_at) {   // rescue period over: back to the display link (stall timing starts afresh)
         pthread_mutex_lock(&g_pq_mu); g_dm_present_link = g_rescue_mode; g_rescue_mode = 0; g_stall_t0 = 0; g_link_tick_ns = now_ns(); pthread_mutex_unlock(&g_pq_mu);
         MLOG("显示节拍：抢救期满，换回节拍模式 %d 再试（帧 %llu）", g_dm_present_link, (unsigned long long)atomic_load(&g_cur_frame)); }
@@ -25063,7 +25091,7 @@ static void link_sync(void) {   // 游戏出图线程每帧调：把节拍对象
     /* The window's display changed rate (moved from a 60 Hz monitor to a 120 Hz MacBook, or back): the link asks for the
        new one. It kept the rate it was made with, while hle_nvn.c counted refreshes at the new: a 60 fps lock waited for
        two of 60 calls a second and ran at 30 (2026-12-20). */
-    int hz = mtl_display_hz(), moved = applied == 1 && want == 1 && g_link && hz != applied_hz;
+    int hz = mtl_link_hz(), moved = applied == 1 && want == 1 && g_link && hz != applied_hz;
     if (want == applied && !moved) return;
     g_link_mode = want;
     if (!g_link_started) {

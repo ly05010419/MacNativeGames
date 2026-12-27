@@ -71,7 +71,7 @@ class HoldWiring(unittest.TestCase):
         link = function_body(self.mtl, '- (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update {')
         mac = link.index('#if !TARGET_OS_IPHONE')
         skip = link.index('nvn_hold_skip(&g_hold, tts, ip->period, tick,')
-        taken = link.index('g_pq_read = interp >= 0 ? g_pq_in - 1 : g_pq_in;')
+        taken = link.index('g_pq_read = interp >= 0 ? ticket - 1 : ticket;')
         merge = link.index('g_link_dropped += ticket - first;')
         self.assertLess(mac, skip)
         self.assertLess(skip, taken, 'a held tick leaves the frame in the queue')
