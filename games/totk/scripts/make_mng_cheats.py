@@ -199,16 +199,13 @@ BUILDS = {
                 player_list=0x3c253c0, autobuild=TK2_AUTOBUILD, shrine=TK2_SHRINE),
 }
 
-# Breath of the Wild 1.9.0 (build id CD57B23FA4BBAD65; issue 2652): what takes damage off a life, main+0xb952b8. x19 points
-# at the life, [x19+4] is -1 for the player's equipment (read in the running game, 2026-12-27: the bow 300, 200, 100 an
-# arrow and -1 beside it; Link's own damage and the scene's objects have something else there). The collection's two
-# durability cheats jump to a cave for that test: one cave is the app's own code, the other lies past main. Written with
-# whole numbers the nine words that load, subtract, clamp, store and compare have room for the test, so no cave:
-#   ldp w8,w10,[x19]; (ldr w9,[x29,#0x1c]: the damage); cmn w10,#1; csel w9,wzr,w9,eq; sub w9,w8,w9; bic w9,w9,w9,asr #31;
-#   str w9,[x19]; cmp w8,w9; (cset w0,ne)
-BOTW190_DURABILITY = [(0xb95420, 0xb9400268, 0x29402a68), (0xb95428, 0x1e220100, 0x3100055f), (0xb9542c, 0x4b090108, 0x1a8903e9),
-                      (0xb95430, 0x0aa87d08, 0x4b090109), (0xb95434, 0x1e220101, 0x0aa97d29), (0xb95438, 0xb9000268, 0xb9000269),
-                      (0xb9543c, 0x1e212000, 0x6b09011f)]
+# Breath of the Wild 1.9.0 (build id CD57B23FA4BBAD65; issue 2652): main+0x7b08f4 is the wear of a weapon, bow or shield in
+# use, and nothing else. It hands the life's address to the code that takes damage off a life (main+0xb952b8); the cheat
+# hands it a spare word of its own stack instead (add x1, sp, #8 for mov x1, x0) and answers "not changed" (mov w21, wzr
+# for mov w21, w0). The collection's cheats test for a -1 beside the life in the shared code: that needs a code cave (one
+# on the app's own code, one past main), and a felled tree's trunk is a weapon with that -1 too, so it could not be cut
+# into wood any more (2026-12-27, the running game).
+BOTW190_DURABILITY = [(0x7b09e4, 0xaa0003e1, 0x910023e1), (0x7b09f8, 0x2a0003f5, 0x2a1f03f5)]
 BUILDS['botw190'] = dict(bid='CD57B23FA4BBAD65', game='Breath of the Wild 1.9.0', define='GAME_BOTW190', durability=BOTW190_DURABILITY)
 
 ARMOR_PLACES = 300   # String64Array Pouch.Armor.Content.Name
