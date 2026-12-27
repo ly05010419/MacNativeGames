@@ -216,6 +216,8 @@ The settings panel's **Cheats** page runs Atmosphère cheat files, the format Sw
 
 For 1.4.3 the app also has a set of its own (listed first under "MacNativeGames", written by us, nothing to download): rupees 999,999, 40 hearts, 3 stamina wheels, full battery, 20 / 14 / 20 weapon, bow and shield slots, every material and Zonai device at 999, Attack Up or Defense Up Lv3 (kept at 30 minutes while on), the current meal effect at its top level, add the Master Sword, Hylian Shield or Demon King's Bow (with the game's own durability; not when you have it or the pouch is full), add armour (8 sets, none twice), Autobuild without Zonaite, and Zonai devices and Autobuild in shrines. The "add" cheats add once each time they are switched on; switch off and on to add again.
 
+Breath of the Wild 1.9.0 has the same page, with one cheat of its own: weapons, bows and shields never wear out. Use it in place of the two durability cheats of the downloaded file, which cannot be switched on here.
+
 A cheat that changes the game's code is put back when you switch it off; a cheat that sets a value (hearts, materials) leaves the value where it is. The app rewrites some of the game's code itself (43,496 words of 1.4.3's main), and a cheat that would write one of those words cannot be switched on: the page says why next to its switch, and so does a cheat with an instruction the interpreter does not know or two cheats changing the same place. An app built before this page has no record of those words; until it is updated once (an express update is enough) cheats that change code cannot be used, cheats that set values still work. Not on iPhone or iPad (the game's code there cannot be changed).
 
 ## Characters (Tears of the Kingdom, Mac)

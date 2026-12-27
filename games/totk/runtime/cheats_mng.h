@@ -2024,6 +2024,27 @@ static const char mng_cheats_text[] =
     "00000018 780F0000 00040FDE 610F0000\n"
     "00000000 00000001\n"
     "\n";
+#elif defined(GAME_BOTW190)
+#define MNG_CHEATS_BID "CD57B23FA4BBAD65"
+/* MacNativeGames' own cheats for Breath of the Wild 1.9.0, in the Atmosphère cheat format: the 金手指 page lists them first. */
+static const char mng_cheats_text[] =
+    "[MacNativeGames]\n"
+    "\n"
+    "[MNG: Equipment Never Wears Out]\n"
+    "14050000 00B95420 B9400268 04000000\n"
+    "00B95420 29402A68 20000000 14050000\n"
+    "00B95428 1E220100 04000000 00B95428\n"
+    "3100055F 20000000 14050000 00B9542C\n"
+    "4B090108 04000000 00B9542C 1A8903E9\n"
+    "20000000 14050000 00B95430 0AA87D08\n"
+    "04000000 00B95430 4B090109 20000000\n"
+    "14050000 00B95434 1E220101 04000000\n"
+    "00B95434 0AA97D29 20000000 14050000\n"
+    "00B95438 B9000268 04000000 00B95438\n"
+    "B9000269 20000000 14050000 00B9543C\n"
+    "1E212000 04000000 00B9543C 6B09011F\n"
+    "20000000\n"
+    "\n";
 #else
 #define MNG_CHEATS_BID "277178B7DBA1B6D4"
 /* MacNativeGames' own cheats for 1.4.3, in the Atmosphère cheat format: the 金手指 page lists them first. */
@@ -4050,6 +4071,10 @@ static const char mng_cheats_text[] =
 #endif
 /* Their Chinese names (shown when the UI is Chinese). */
 static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {
+#if defined(GAME_BOTW190)
+    {"MacNativeGames", "MacNativeGames 自带"},
+    {"MNG: Equipment Never Wears Out", "武器、弓和盾的耐久不减"},
+#else
     {"MacNativeGames", "MacNativeGames 自带"},
     {"MNG: Rupees 999999", "卢比 999999"},
     {"MNG: Max Hearts 40", "心 40 颗"},
@@ -4076,4 +4101,5 @@ static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {
     {"MNG: Add Armor Set 8", "加护甲（第 8 组）"},
     {"MNG: Autobuild Without Zonaite", "究极手蓝图不花材料"},
     {"MNG: Zonai Devices and Autobuild in Shrines", "神庙里也能用左纳乌装置和蓝图"},
+#endif
 };

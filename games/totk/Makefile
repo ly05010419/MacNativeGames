@@ -133,6 +133,8 @@ probe-mng-cheats:
 	build/tests/mng_cheats_probe
 	xcrun clang -std=c11 -O1 -g -Wall -Wextra -Werror -DGAME_TOTK2=1 -Iruntime tests/cheats/mng_probe.c runtime/cheat_vm.c -o build/tests/mng_cheats_probe_tk2
 	build/tests/mng_cheats_probe_tk2
+	xcrun clang -arch arm64 -std=c11 -O1 -g -Wall -Wextra -Werror -DGAME_BOTW190=1 -Iruntime tests/cheats/botw190_durability_probe.c runtime/cheat_vm.c -o build/tests/botw190_durability_probe
+	build/tests/botw190_durability_probe
 
 # The game binary and its launcher run on macOS 26 whatever SDK builds them: with no minimum, clang and ld take the
 # SDK's version (Launcher 1.1.5, made on macOS 27, carried runtimes of minos 27.2 that macOS 26 refused, #2395). Set only on

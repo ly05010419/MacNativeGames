@@ -400,7 +400,7 @@ static int heading(const Cheat *c) {
     for (unsigned i = 0; i < c->n; i++) if (c->w[i] >> 28 != 2) return 0;
     return 1;
 }
-/* The app's own cheats for this build (cheats_mng.h, 1.4.3 only) first, then the player's file. 1: the file read, 0: no
+/* The app's own cheats for this build (cheats_mng.h: 1.4.3, the NS2 Edition, BotW 1.9.0) first, then the player's file. 1: the file read, 0: no
    file (the app's own are still there), -1: the file is not a cheat file (the app's own are still there). */
 static int load_file(void) {
     if (!cheats && !(cheats = calloc(CHEAT_MAX, sizeof *cheats))) return -1;

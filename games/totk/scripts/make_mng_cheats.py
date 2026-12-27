@@ -199,6 +199,18 @@ BUILDS = {
                 player_list=0x3c253c0, autobuild=TK2_AUTOBUILD, shrine=TK2_SHRINE),
 }
 
+# Breath of the Wild 1.9.0 (build id CD57B23FA4BBAD65; issue 2652): what takes damage off a life, main+0xb952b8. x19 points
+# at the life, [x19+4] is -1 for the player's equipment (read in the running game, 2026-12-27: the bow 300, 200, 100 an
+# arrow and -1 beside it; Link's own damage and the scene's objects have something else there). The collection's two
+# durability cheats jump to a cave for that test: one cave is the app's own code, the other lies past main. Written with
+# whole numbers the nine words that load, subtract, clamp, store and compare have room for the test, so no cave:
+#   ldp w8,w10,[x19]; (ldr w9,[x29,#0x1c]: the damage); cmn w10,#1; csel w9,wzr,w9,eq; sub w9,w8,w9; bic w9,w9,w9,asr #31;
+#   str w9,[x19]; cmp w8,w9; (cset w0,ne)
+BOTW190_DURABILITY = [(0xb95420, 0xb9400268, 0x29402a68), (0xb95428, 0x1e220100, 0x3100055f), (0xb9542c, 0x4b090108, 0x1a8903e9),
+                      (0xb95430, 0x0aa87d08, 0x4b090109), (0xb95434, 0x1e220101, 0x0aa97d29), (0xb95438, 0xb9000268, 0xb9000269),
+                      (0xb9543c, 0x1e212000, 0x6b09011f)]
+BUILDS['botw190'] = dict(bid='CD57B23FA4BBAD65', game='Breath of the Wild 1.9.0', define='GAME_BOTW190', durability=BOTW190_DURABILITY)
+
 ARMOR_PLACES = 300   # String64Array Pouch.Armor.Content.Name
 ARMOR_SETS = [  # the armour each "armour set" cheat adds (actor names)
     ['Armor_1040_Head', 'Armor_1110_Upper', 'Armor_1095_Head', 'Armor_1095_Upper', 'Armor_1095_Lower', 'Armor_061_Head',
@@ -235,6 +247,9 @@ def cheats(at=None):
     """(name, Chinese name, words) in the page's order for one build (BUILDS; 1.4.3 when none); a name without words
     is a heading."""
     at = at or BUILDS['v143']
+    if 'durability' in at:
+        return [('MacNativeGames', 'MacNativeGames 自带', []),
+                ('MNG: Equipment Never Wears Out', '武器、弓和盾的耐久不减', patch(at['durability']))]
     life_guard = mov(E, F) + load(E, 0x18) + if_regs(8, EQ, E, D)   # the life component belongs to the actor
     rows = [
         ('MacNativeGames', 'MacNativeGames 自带', []),
@@ -279,14 +294,14 @@ def c_string(s): return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
 def header():
-    """One build's cheats in each app: the NS2 Edition's under GAME_TOTK2 (its own runtime build), 1.4.3's otherwise; the
-    same names, so one table of Chinese names."""
+    """One build's cheats in each app: the NS2 Edition's under GAME_TOTK2 (its own runtime build), Breath of the Wild
+    1.9.0's under GAME_BOTW190, 1.4.3's otherwise; the first and the last have the same names."""
     lines = ['/* Written by games/totk/scripts/make_mng_cheats.py (where every number comes from is there); do not edit. */',
              '#pragma once', '']
-    tk2, v143 = BUILDS['tk2'], BUILDS['v143']
+    tk2, botw190, v143 = BUILDS['tk2'], BUILDS['botw190'], BUILDS['v143']
     assert [n for n, _, _ in cheats(tk2)] == [n for n, _, _ in cheats(v143)]
-    for k, at in enumerate((tk2, v143)):
-        lines += [f'#if defined({at["define"]})' if k == 0 else '#else',
+    for k, at in enumerate((tk2, botw190, v143)):
+        lines += [f'#{"elif" if k else "if"} defined({at["define"]})' if at['define'] else '#else',
                   f'#define MNG_CHEATS_BID "{at["bid"]}"',
                   f"/* MacNativeGames' own cheats for {at['game']}, in the Atmosphère cheat format: the 金手指 page lists them first. */",
                   'static const char mng_cheats_text[] =']
@@ -294,7 +309,8 @@ def header():
         lines[-1] += ';'
     lines += ['#endif', '/* Their Chinese names (shown when the UI is Chinese). */',
               'static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {']
-    lines += [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats()]
+    lines += [f'#if defined({botw190["define"]})'] + [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats(botw190)]
+    lines += ['#else'] + [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats()] + ['#endif']
     lines += ['};', '']
     return '\n'.join(lines)
 
