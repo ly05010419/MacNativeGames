@@ -187,7 +187,8 @@ static inline void mng_exit_record(int code, const char *why, const char *reason
     mng_exit_turn(failed);
     __atomic_store_n(&mng_exit_named, 1, __ATOMIC_RELEASE);
     /* a stderr nobody reads any more (a closed pipe) returns EPIPE here instead of ending the process before the ledger
-       has the line; the process ends right after, so SIGPIPE stays blocked (mng_exit_on_signal unblocks its own) */
+       has the line, also in a program that never called mng_exit_signals; the process ends right after, so SIGPIPE stays
+       blocked */
     sigset_t pipe_only;
     sigemptyset(&pipe_only);
     sigaddset(&pipe_only, SIGPIPE);
@@ -348,7 +349,6 @@ __attribute__((unused)) static const struct { int sig; const char *name, *why, *
     {SIGQUIT, "SIGQUIT", "exit-sigquit", "asked to quit with a core dump (Control-\\ in its terminal)", 1},
     {SIGEMT, "SIGEMT", "exit-sigemt", "an emulator trap", 0},
     {SIGSYS, "SIGSYS", "exit-sigsys", "a bad system call", 0},
-    {SIGPIPE, "SIGPIPE", "exit-sigpipe", "wrote to a pipe or socket nobody reads", 0},
     {SIGALRM, "SIGALRM", "exit-sigalrm", "an alarm timer went off with nobody to take it", 0},
     {SIGTERM, "SIGTERM", "exit-sigterm", "asked to end (kill, Activity Monitor's Quit, another program)", 1},
     {SIGXCPU, "SIGXCPU", "exit-sigxcpu", "over its CPU time limit", 0},
@@ -402,20 +402,37 @@ static inline void mng_exit_on_signal(int sig, siginfo_t *info, void *context) {
     }
     int failed = !session && (!(i < count && mng_exit_signal_table[i].asked) || __atomic_load_n(&mng_exit_in_game, __ATOMIC_ACQUIRE));
     mng_exit_record(128 + sig, i < count ? mng_exit_signal_table[i].why : "exit-signal", text, failed);
-    /* The default action is back (above) and SA_NODEFER left the signal unblocked (mng_exit_record blocked SIGPIPE:
-       unblocked again for SIGPIPE's own end): this ends the process as the signal would have, so the exit status is the
-       same as before */
-    if (sig == SIGPIPE) {
-        sigset_t pipe_only;
-        sigemptyset(&pipe_only);
-        sigaddset(&pipe_only, SIGPIPE);
-        pthread_sigmask(SIG_UNBLOCK, &pipe_only, NULL);
-    }
+    /* The default action is back (above) and SA_NODEFER left the signal unblocked: this ends the process as the signal
+       would have, so the exit status is the same as before */
     raise(sig);
     _exit(128 + sig);
 }
 
+/* SIGPIPE ends nothing: a write to a pipe or socket whose other end is gone fails with EPIPE, and its caller answers that
+   as any other failed write. macOS sends the signal as well, to the process and not to the thread that wrote, and by
+   default it ends the program: a game ended so 0.7 s after its start, and nothing could say which write it was (the
+   site's report 1930, 2026-12-26). A handler and not SIG_IGN: a child program would inherit SIG_IGN, a handler goes back
+   to the default there. Said once; the write below may itself raise SIGPIPE, which then finds it said. */
+static inline void mng_broken_pipe(int sig) {
+    (void)sig;
+    static int said;
+    if (__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED)) return;
+    const int was = errno;
+    static const char line[] = "[pipe] SIGPIPE: a write to a pipe or socket nobody reads failed; the program goes on\n";
+    write(2, line, sizeof line - 1);
+    errno = was;
+}
+
 static inline void mng_exit_signals(void) {
+    struct sigaction pipe_now;
+    if (!sigaction(SIGPIPE, NULL, &pipe_now) && !(pipe_now.sa_flags & SA_SIGINFO) && pipe_now.sa_handler == SIG_DFL) {
+        struct sigaction a;
+        memset(&a, 0, sizeof a);
+        a.sa_handler = mng_broken_pipe;
+        a.sa_flags = SA_ONSTACK | SA_RESTART;
+        sigemptyset(&a.sa_mask);
+        sigaction(SIGPIPE, &a, NULL);
+    }
     for (unsigned i = 0; i < sizeof mng_exit_signal_table / sizeof mng_exit_signal_table[0]; i++) {
         struct sigaction now;
         if (sigaction(mng_exit_signal_table[i].sig, NULL, &now) || (now.sa_flags & SA_SIGINFO) || now.sa_handler != SIG_DFL)

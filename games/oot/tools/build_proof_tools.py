@@ -24,7 +24,7 @@ def build(work, wrapper):
         folder = work / name
         if not (folder / '.git').exists():
             run(['git', 'init', '-q', folder])
-            run(['git', '-C', folder, 'fetch', '-q', '--depth', '1', *pin])
+            run(['git', '-C', folder, '-c', 'http.version=HTTP/1.1', 'fetch', '-q', '--depth', '1', *pin])
             run(['git', '-C', folder, 'checkout', '-q', 'FETCH_HEAD'])
         actual = subprocess.check_output(['git', '-C', folder, 'rev-parse', 'HEAD'], text=True).strip()
         if actual != pin[1]:

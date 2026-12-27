@@ -74,8 +74,11 @@ def extract_one(game, record, index, hactool, keys_path, output, dest=None):
         result = tmp / 'result'; result.mkdir()
         command = [str(hactool.resolve()), '-x', '-y', '--disablekeywarns', '--suppresskeys', '-k', str(hactool_keys.resolve()),
                    '--section0=' + str(result / 'romfs.bin'), str(tmp / 'aoc.nca')]
+        # No title keys: these packs need none, and without this hactool reads the player's own list of them, where one
+        # entry written twice stops it ("already has a corresponding titlekey", the site's report 1921)
+        environment = dict(os.environ, MNG_TITLE_KEYS=os.devnull)
         with (result / 'extract.log').open('w') as log:
-            code = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT).returncode
+            code = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=environment).returncode
         text = (result / 'extract.log').read_text()
         # As for the update: NCAs converted into a cartridge image lose their RSA signatures; the hash tree still verifies.
         unsigned = re.findall(r'^\s*(Fixed-Key Signature|NPDM Signature) \(FAIL\)', text, re.M)

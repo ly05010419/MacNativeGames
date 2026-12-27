@@ -71,6 +71,13 @@ class Steps(unittest.TestCase):
     def test_build_app(self):
         self.assertIn('need 24.4 GiB', self.first_line(build_app.run))
 
+    def test_a_work_folder_deleted_during_the_build(self):
+        """The site's report 1926: the ERROR was the traceback of a log file that was gone with its folder."""
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'logs/step.log'
+            with self.assertRaisesRegex(build_app.BuildError, 'work folder was moved or deleted'):
+                build_app.run(['/bin/sh', '-c', f'rm -r "{log.parent}"; exit 1'], log)
+
     def test_every_ports_steps(self):
         self.assertIn('need 24.4 GiB', self.first_line(lambda cmd, log: adapter.run_to_log(cmd, log, 'step')))
 

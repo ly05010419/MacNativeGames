@@ -77,7 +77,7 @@ SPIRV_CROSS_SOURCES := main.cpp spirv_cfg.cpp spirv_cpp.cpp spirv_cross.cpp spir
   spirv_glsl.cpp spirv_hlsl.cpp spirv_msl.cpp spirv_parser.cpp spirv_reflect.cpp
 build/spirv-cross/spirv-cross:
 	@mkdir -p tooling "$(dir $@)obj"
-	test -d tooling/spirv-cross || git clone -q https://github.com/KhronosGroup/SPIRV-Cross.git tooling/spirv-cross
+	test -d tooling/spirv-cross || git clone -q https://github.com/KhronosGroup/SPIRV-Cross.git tooling/spirv-cross -c http.version=HTTP/1.1
 	git -C tooling/spirv-cross checkout -q $(SPIRV_CROSS_COMMIT)
 	for f in $(SPIRV_CROSS_SOURCES); do xcrun clang++ -O3 -DNDEBUG -std=c++11 -arch arm64 -Wno-deprecated-declarations \
 	  -c "tooling/spirv-cross/$$f" -o "$(dir $@)obj/$$f.o" & done; wait
@@ -175,6 +175,6 @@ app: runtime build/AppIcon.icns
 HACTOOL_COMMIT := 1d64a83450e025622f3468c28fc4164dad2c5ef6
 $(HACTOOL): tools/hactool.patch
 	@mkdir -p tooling
-	test -d tooling/hactool || git clone -q https://github.com/SciresM/hactool.git tooling/hactool
+	test -d tooling/hactool || git clone -q https://github.com/SciresM/hactool.git tooling/hactool -c http.version=HTTP/1.1
 	git -C tooling/hactool checkout -q -f $(HACTOOL_COMMIT) && git -C tooling/hactool apply "$(abspath tools/hactool.patch)"
 	cp tooling/hactool/config.mk.template tooling/hactool/config.mk && $(MAKE) -C tooling/hactool

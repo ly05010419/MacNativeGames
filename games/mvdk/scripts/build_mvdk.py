@@ -172,7 +172,7 @@ def git_fetch(url, commit, dst, log):
         shutil.rmtree(dst)
     dst.mkdir(parents=True)
     run(['git', '-C', dst, 'init', '-q'], log)
-    run(['git', '-C', dst, 'fetch', '-q', '--depth', '1', url, commit], log)
+    run(['git', '-C', dst, '-c', 'http.version=HTTP/1.1', 'fetch', '-q', '--depth', '1', url, commit], log)
     run(['git', '-C', dst, 'checkout', '-q', 'FETCH_HEAD'], log)
 
 

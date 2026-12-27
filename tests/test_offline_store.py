@@ -194,6 +194,22 @@ class EveryDownloadIsCarried(unittest.TestCase):
         for name in NOT_FETCHED_PINS:
             self.assertTrue(hasattr(pins, name), name)
 
+    def test_every_git_download_in_build_code_asks_for_http_1_1(self):
+        """Behind some proxies git's HTTP/2 stops with "Error in the HTTP2 framing layer": four builds from the command
+        line in one day (the site's reports 1906, 1917, 1918, 1922)."""
+        games, found = REPO / 'games', 0
+        files = [REPO / 'build_app.py', *(REPO / 'tools/deps').glob('*.py'), *games.glob('*/Makefile'), *games.glob('*/build.py'),
+                 *games.glob('*/tools/*.py'), *games.glob('*/scripts/*.py')]
+        for path in files:
+            for number, line in enumerate(path.read_text(errors='replace').splitlines(), 1):
+                if not re.search(r"'git', ?'-C'.*'fetch'|\bgit clone -q http", line) or line.lstrip().startswith('#'):
+                    continue
+                if path.name == 'offline_pack.py' and 'env=env' in line:
+                    continue   # its own check of the store: files, no network
+                found += 1
+                self.assertIn('http.version=HTTP/1.1', line, f'{path.relative_to(REPO)}:{number}')
+        self.assertGreater(found, 20)
+
     def test_every_git_clone_in_build_code_uses_a_pinned_address(self):
         """A git clone or fetch reads its address from a pin offline_pack knows, never one written only at the call."""
         git = {url for url, _ in offline_pack.git_pins()}

@@ -156,6 +156,29 @@ int main(int argc,char **argv) {
             self.assertEqual(missing.returncode, 77)
             self.assertIn('image missing', missing.stderr)
 
+    def test_a_package_it_cannot_take_is_named_with_the_reason(self):
+        """The site's report 1942 said "Unknown or duplicate DLC package" of a package it did not name."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            packages = [root / 'one.nsp', root / 'two.nsp']
+            for package in packages:
+                package.write_bytes(b'x')
+            title = prepare_dlc.pins()['entries'][0]['title_id']
+
+            def stopped(title_id, sources):
+                with patch.object(prepare_dlc, 'load_keys', return_value={}), \
+                        patch.object(prepare_dlc, 'verified_file', return_value='0' * 64), \
+                        patch.object(prepare_dlc, 'container_entries', return_value=('nsp', [])), \
+                        patch.object(prepare_dlc, 'nca_inventory', return_value=[(dict(title_id=title_id, content_type=t), b'') for t in (1, 5)]), \
+                        patch.object(prepare_dlc, 'common_tickets', return_value={}), \
+                        patch.object(prepare_dlc, 'verified_cnmt', side_effect=lambda *_: dict(
+                            application_id=prepare_dlc.pins()['title_id'], cnmt_version_raw=prepare_dlc.pins()['entries'][0]['version_raw'])), \
+                        self.assertRaises(ValueError) as error:
+                    prepare_dlc.prepare(sources, root / 'keys', root / 'out')
+                return str(error.exception)
+            self.assertRegex(stopped('0100000000000000', packages[:1]), r'^one\.nsp is not one of the add-ons .*' + title)
+            self.assertEqual(stopped(title, packages), f'two.nsp is the add-on {title} a second time: choose it once')
+
     def test_build_without_dlc_keeps_an_empty_list(self):
         source = r'''
 #include "runtime.h"

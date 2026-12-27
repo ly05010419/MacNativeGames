@@ -225,6 +225,8 @@ def run(cmd, log, cwd=None, env=None, quiet=True):
     finally:
         done.set()
     if p.returncode:
+        if not log.exists():   # the site's report 1926 was the traceback of this read
+            raise BuildError(f'{command_name(cmd)} failed: the work folder was moved or deleted while the app was being built ({log} is gone); start the build again')
         tail = log.read_text(errors='replace').splitlines()[-25:]
         raise BuildError(f'{command_name(cmd)} failed (exit {p.returncode}){failure_reason(tail)}; full output: {log}\n' + '\n'.join(tail))
 
@@ -482,7 +484,7 @@ def git_fetch(url, commit, dst, log):
         shutil.rmtree(dst)
     dst.mkdir(parents=True)
     run(['git', '-C', dst, 'init', '-q'], log)
-    run(['git', '-C', dst, 'fetch', '-q', '--depth', '1', url, commit], log)
+    run(['git', '-C', dst, '-c', 'http.version=HTTP/1.1', 'fetch', '-q', '--depth', '1', url, commit], log)
     run(['git', '-C', dst, 'checkout', '-q', 'FETCH_HEAD'], log)
 
 
