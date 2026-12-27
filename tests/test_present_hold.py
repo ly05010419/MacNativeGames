@@ -90,7 +90,7 @@ class HoldWiring(unittest.TestCase):
 
     def test_own_clock_at_60_is_ocarina_of_time_on_promotion_only(self):
         """30 a second stays on the refreshes (measured worse by our clock), as does every other game and display."""
-        self.assertIn('(r == 60 && g_paced_hz == 120 && own_clock_on() && mtl_display_holds_any())', function_body(self.hle, 'static int mfx_own_clock(void) {'))
+        self.assertIn('(r == 60 && g_paced_hz == 120 && own_clock_on() && !nvn_even_rate_now() && mtl_display_holds_any())', function_body(self.hle, 'static int mfx_own_clock(void) {'))
         self.assertIn('#ifdef GAME_OOT\nenum { OWN_CLOCK_DEFAULT = 1 };\n#else\nenum { OWN_CLOCK_DEFAULT = 0 };\n#endif', self.hle)
         self.assertIn('front_display_holds_80() && mtl_display_hz() == 120', function_body(self.mtl, 'int mtl_display_holds_any(void) {'))
 
