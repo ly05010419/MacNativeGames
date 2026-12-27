@@ -12831,6 +12831,7 @@ static void warm_enqueue(WarmItem *item) {
    its shaders while it runs (Pokemon Pokopia: none of the 99 its first four minutes in the world translated in play is in
    its files, so build_app.py cannot prepare them): their code is final when the game sets them (all 260 stages drawn in a
    run had the key they had at SetShaders), 150 ms to 20 s before their first draw (TOTK_PROG_TIMING, 2026-11-04). */
+enum { PREFETCH_LANES = 4 };
 static int prefetch_mode(void) { static int on = -1; if (on < 0) { const char *e = getenv("TOTK_SHADER_PREFETCH"); on = e ? atoi(e) : 0; } return on; }
 static int prefetch_on(void) { return prefetch_mode() > 0; }
 static _Atomic uint64_t g_pf_progs, g_pf_queued, g_pf_built, g_pf_ns, g_pf_last, g_pf_translate;
@@ -12859,11 +12860,13 @@ void mtl_prog_prefetch(const prog_t *p) {
         if (note) { NSString *k = @(key); totk_rt_note_set(k); totk_rt_dump_unseeded(control, code, length, k); }
     }
     if (!prefetch_on() || !p || !p->nstage) return;
-    static NSMutableSet<NSString *> *seen; static dispatch_queue_t q; static dispatch_semaphore_t slots; static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
+    static NSMutableSet<NSString *> *seen; static dispatch_queue_t q, lane[PREFETCH_LANES]; static dispatch_semaphore_t slots; static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
     static dispatch_once_t once; dispatch_once(&once, ^{
         seen = [NSMutableSet set];
         q = dispatch_queue_create("totk.shader-prefetch", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INITIATED, 0));
-        slots = dispatch_semaphore_create(4);   // the system compiler service runs requests side by side; 4 leaves cores to the game
+        for (int i = 0; i < PREFETCH_LANES; i++)
+            lane[i] = dispatch_queue_create("totk.shader-prefetch.lane", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+        slots = dispatch_semaphore_create(PREFETCH_LANES);   // the system compiler service runs requests side by side; 4 leaves cores to the game
         MLOG("[prefetch] 着色器预编已开（TOTK_SHADER_PREFETCH=%d）：游戏设着色器时，后台编翻译缓存里已有的变体%s，最多 4 个同时编", prefetch_mode(),
              prefetch_mode() > 1 ? "，缓存里没有的先在后台翻译" : "");
     });
@@ -12886,7 +12889,12 @@ void mtl_prog_prefetch(const prog_t *p) {
             totk_rt_variant(shader, stage, control, (const uint8_t *)(uintptr_t)p->sd[i].data, none, rt_local(control, stage), 1);
             atomic_fetch_add(&g_pf_translate, 1);
         }
-        dispatch_async(q, ^{ @autoreleasepool {
+        /* Loading only (mode 1): in lanes, one thread each. On the concurrent queue every waiting stage held a thread of the
+           pool its global queues share; an area that sets a thousand stages used them all up, and a pipeline pso_pend_kick had
+           queued there got none while the submit thread waited for it (Ocarina of Time, 2026-12-27: 1.3 s). Mode 2 can wait
+           a minute for one translation, so it keeps the concurrent queue. */
+        static _Atomic unsigned turn;
+        dispatch_async(prefetch_mode() > 1 ? q : lane[atomic_fetch_add(&turn, 1) % PREFETCH_LANES], ^{ @autoreleasepool {
             if (prefetch_mode() > 1)   // a translation queued above: its library once it is done (background; at most 60 s)
                 for (int w = 0; w < 3000 && !totk_rt_known_variants(shader).count && totk_rt_pending_of(shader); w++) usleep(20000);
             for (NSString *v in totk_rt_known_variants(shader)) {
