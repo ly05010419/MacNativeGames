@@ -664,7 +664,7 @@ static TOTKSettingRow *settings_ssao_row(void) {
 }
 /* The effects page: the two distances (1.4.3), then a switch per effect (a greyed "not in this version" when the game's
    shaders are not the ones the switches know). */
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2) || defined(GAME_BOTW190)
 /* HDR / EDR (PR #1129, the RenoDX approach; Mac, TOTK 1.4.3 and Breath of the Wild 1.9.0): the switch and the game's brightness (its white in SDR-white
    units). hdr.txt holds on / off / auto (hdr_auto.h); each tone-mapping value its own hdr-<name>.txt (totk_hdr.h lists all thirteen; the
    others, peak (0: the display's headroom), UI white, exposure, ..., are set in their files; the page has no room). Off leaves every shader, pipeline and texture as without HDR (nvn_mtl.m keeps both compose shaders).
@@ -677,12 +677,22 @@ static TOTKSettingRow *settings_hdr_choice(int which,NSString *title,const int *
  return settings_row(title,choices,values,current,^(int v){front_hdr_parameter_save(which,v/1000.0f);});
 }
 static void settings_hdr_rows(NSMutableArray<TOTKSettingRow *> *rows){
+#ifdef GAME_TOTK2
+ /* BT.2446 asks the game for SDR and expands its 8-bit output at present. Game HDR reports HDR through VI and uses the
+    game's own PQ output when it actually supplies one. */
+ [rows addObject:settings_row(settings_text("HDR / EDR","HDR / EDR"),@[settings_on_off(0),settings_text("BT.2446（SDR 转 HDR）","BT.2446 (SDR to HDR)"),settings_text("游戏原生 HDR","Game's HDR")],@[@(HDR_CHOICE_OFF),@(HDR_CHOICE_AUTO),@(HDR_CHOICE_ON)],^int{return front_hdr_choice();},^(int v){
+  runtime_front_hdr_set(v);})];
+#else
  /* Off / Auto / On in this order: Auto turns HDR on where the window's screen can show it (hdr_auto.h). Neither this row
     nor frame interpolation changes the other: interpolation makes HDR frames when HDR is on. */
  [rows addObject:settings_row(settings_text("HDR / EDR","HDR / EDR"),@[settings_on_off(0),settings_text("自动（HDR 屏幕上开）","Auto (on an HDR screen)"),settings_on_off(1)],@[@(HDR_CHOICE_OFF),@(HDR_CHOICE_AUTO),@(HDR_CHOICE_ON)],^int{return front_hdr_choice();},^(int v){
   runtime_front_hdr_set(v);})];
+#endif
  static const int white[]={500,750,1000,1500,2000};
  [rows addObject:settings_hdr_choice(TOTK_HDR_GAME_WHITE,settings_text("HDR 游戏亮度","HDR game brightness"),white,5,^NSString *(int v){
+  return [NSString stringWithFormat:@"%g×",v/1000.0];})];
+ const int highlights[]={500,750,1000,1250,1500,2000,3000,4000};
+ [rows addObject:settings_hdr_choice(TOTK_HDR_PQ_HIGHLIGHTS,settings_text("HDR 高光增强","HDR highlight boost"),highlights,8,^NSString *(int v){
   return [NSString stringWithFormat:@"%g×",v/1000.0];})];
 }
 #endif
@@ -759,7 +769,7 @@ static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {
   if(!dm_gfx_fx_available(i)){[rows addObject:settings_fixed(t,settings_text("这个版本没有","Not in this version"))];continue;}
   [rows addObject:settings_row(t,nil,nil,^int{return dm_gfx_fx_on(i);},^(int v){dm_gfx_fx_set(i,v);settings_effects_save();})];
  }
-#ifdef TOTK_GAME_V143   /* HDR: not on the NS2 Edition (user 2026-12-11: "hdr 先不做了") */
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
  if(totk_hdr_available())settings_hdr_rows(rows);
 #endif
  return rows;
