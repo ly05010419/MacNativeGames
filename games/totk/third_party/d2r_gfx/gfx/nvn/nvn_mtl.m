@@ -8800,6 +8800,7 @@ static id<MTLLibrary> totk_msl_library(NSString *source, NSError **err) {
    Counted for the long-frame log (mtl_variant_stats): compiled on the submit thread, loaded prebuilt, compiled in the
    background (variant_defer), and draws drawn with the plain functions while a border variant was not ready (pso_get). */
 static _Atomic uint64_t g_stat_variant_n, g_stat_variant_ns, g_stat_variant_pre, g_stat_variant_bg, g_stat_variant_plain;
+static int warm_threads(void);
 static __thread int g_variant_bg;   // set on variant_defer's queue: its compiles are not the submit thread's
 #if !TARGET_OS_IPHONE
 static id<MTLLibrary> shader_lib_prebuilt(NSData *src);
@@ -8905,6 +8906,20 @@ static id<MTLLibrary> variant_library(NSString *src,NSError **err) {
     if(err)*err=job->error;
     return job->library;
 }
+#if !TARGET_OS_IPHONE
+#include "nvn_patched_ahead.h"
+static void patched_ahead(NSString *dir) {
+    const char *e = getenv("TOTK_PATCHED_AHEAD"); if (e && !strcmp(e, "0")) return;
+    NSData *pack = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"patched-shaders.pack"]]; if (!pack) return;
+    uint64_t t0 = bp_now(); NSArray<NSData *> *texts = patched_pack_texts(pack);
+    if (!texts.count) { MLOG("【红】patched-shaders.pack cannot be read: its shaders are compiled when first drawn"); return; }
+    size_t threads = (size_t)warm_threads();
+    size_t bad = patched_compile_all(texts, threads, ^BOOL(NSString *src) { return totk_msl_library(src, NULL) != nil; },
+        ^(size_t done, size_t total) { if (runtime_warm_progress) runtime_warm_progress(done, total, done, total, 0, 0); });
+    MLOG("[patched] %lu patched shaders ready before the title in %.1f s on %zu threads%s", (unsigned long)(texts.count - bad),
+         (bp_now() - t0) / 1e9, threads, bad ? "; some did not compile" : "");
+}
+#endif
 void mtl_variant_stats(uint64_t *n, uint64_t *ns, uint64_t *pre, uint64_t *bg, uint64_t *plain) {
     *n = atomic_load(&g_stat_variant_n); *ns = atomic_load(&g_stat_variant_ns); *pre = atomic_load(&g_stat_variant_pre);
     *bg = atomic_load(&g_stat_variant_bg); *plain = atomic_load(&g_stat_variant_plain);
@@ -13693,6 +13708,9 @@ static void warm_start(void) {
         uint64_t t1 = bp_now();
         while (atomic_load(&g_warm_running)) usleep(5000);
         warm_claim();
+#if !TARGET_OS_IPHONE
+        patched_ahead(g_shmap_path.stringByDeletingLastPathComponent);
+#endif
         NSArray *fill = g_par_fill_lists ? g_par_fill_lists : g_shared_fill;
         if (fill) { dispatch_semaphore_t d = dispatch_semaphore_create(0); warm_fill_archive(fill, d); dispatch_semaphore_wait(d, DISPATCH_TIME_FOREVER); g_par_fill_lists = g_shared_fill = nil; }
         MLOG("预热和管线存档完成后才进标题：又等了 %.1f s，可用渲染管线 %llu / 计算管线 %llu", (bp_now() - t1) / 1e9, g_warm_claim_rps, g_warm_claim_cps);

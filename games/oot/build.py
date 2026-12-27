@@ -511,6 +511,24 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
     (target/'compute-manifest.json').write_text(json.dumps(report,indent=2)+'\n')
     return target
 
+def patched_shaders(tree,mode='full'):
+    """build/patched-shaders<suffix>.pack: the patched shader sources the pipeline-archive tool compiled (its folder's
+    variants/<SHA-256>.metal, nvn_mtl.m variant_record), which the App compiles before the title instead of in play
+    (nvn_patched_ahead.h). Raw deflate, a zero byte after each text. A file whose name is not its digest is left out.
+    None when there is none: the App then has no pack and compiles them when first drawn, as before."""
+    import zlib
+    suffix=shader_dirs(tree,mode)[2]
+    texts=[]
+    for p in sorted((tree/f'build/compute-pipelines/archive{suffix}/variants').glob('*.metal')):
+        text=p.read_bytes()
+        if text and b'\0' not in text and hashlib.sha256(text).hexdigest()==p.stem:texts.append(text)
+    if not texts:return None
+    packer=zlib.compressobj(6,zlib.DEFLATED,-15)
+    out=tree/f'build/patched-shaders{suffix}.pack';part=out.with_name(out.name+'.part')
+    part.write_bytes(packer.compress(b''.join(t+b'\0' for t in texts))+packer.flush());os.replace(part,out)
+    print(f'   patched shaders: {len(texts)} compiled before the title, {out.stat().st_size/1e6:.0f} MB',flush=True)
+    return out
+
 RENDER_ROWS=('R\t','B\t','T\t')   # the warm rows that are render pipelines (shader_list.py row kinds)
 MESH_ROWS=('M\t',)                 # mesh pipelines: archived since 2026-11-11 (nvn_mesh_tasks.inc mtk_archive_key)
 MESH_KEY='m'                       # their archive keys ('m' + 40 hex; render keys are hex, compute keys 'c' + hex)
@@ -604,6 +622,8 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     took('pool sources')
     pipelines=compute_pipeline_archive(work,tree,lists,mode) if shader_record else None
     took('pipeline archive')
+    patched=patched_shaders(tree,mode) if shader_record else None   # after the archive: the tool writes the sources
+    took('patched shaders')
     prepared=shader_bundle(tree,shader_record,mode) if shader_record else None
     piped=pipeline_bundle(tree,pipelines,suffix) if pipelines else None
     took('shader data and pipeline bundles')
@@ -672,6 +692,7 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     title,manifest=lists   # the archive's lists, beside the shader map, where the runtime and the launcher look (build_app.py resolve_lists)
     clone_file(title,data/'build/pso_title.tsv');clone_file(manifest,data/'build/pso_manifest.tsv')
     if c1:clone_file(c1,data/'build/c1_bounded.tsv')   # beside the shader map, where nvn_mtl.m c1_bounded_load reads it
+    if patched:clone_file(patched,data/'build/patched-shaders.pack')   # beside it too: nvn_mtl.m patched_ahead
     if pools:clone_file(pools,data/'build/pool_sources.tsv')   # beside it too: nvn_mtl.m pool_list_load
     if pipelines:check_archive_lists(data/'build')   # never an App whose archive was built from other lists
     took('App assembled')
