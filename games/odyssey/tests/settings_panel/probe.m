@@ -117,6 +117,8 @@ uint64_t runtime_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); 
 
 #define SIZE(w, h) ((uint64_t)(h) << 32 | (w))
 static void tick(void) { [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]]; }
+/* The panel builds itself anew on the main queue: on a busy Mac that takes more than one tick (2026-12-28). */
+static BOOL ticks_until(BOOL (^done)(void)) { for (int i = 0; i < 250 && !done(); i++) tick(); return done(); }
 /* Key 1 toggles the panel on the main queue; a run loop pass may end before it is served (right after a key binding was
    captured), so two. */
 static void press(unsigned key) { runtime_input_key_synthetic(key, 1); runtime_input_key_synthetic(key, 0); tick(); tick(); }
@@ -550,8 +552,8 @@ int main(int argc, const char **argv) { @autoreleasepool {
     assert(fakeMap[8] == 1u << KEYMAP_ZR);   /* right: the next action, after lock on the bow */
     settings_pointer_used(); assert(pd.selected == -1);
     [settingsPanel.resetButtons[1] performClick:nil]; assert(!memcmp(fakeMap, defaultMap, sizeof defaultMap) && diagram_missing(1) == nil);
-    [settingsPanel.listToggle performClick:nil]; tick(); assert(g_settings_bindings_list && !settingsPanel.drawings && settingsPanel.page == SETTINGS_PAGE_BINDINGS);
-    [settingsPanel.listToggle performClick:nil]; tick(); assert(!g_settings_bindings_list && settingsPanel.drawings);
+    [settingsPanel.listToggle performClick:nil]; assert(ticks_until(^BOOL { return g_settings_bindings_list && !settingsPanel.drawings && settingsPanel.page == SETTINGS_PAGE_BINDINGS; }));
+    [settingsPanel.listToggle performClick:nil]; assert(ticks_until(^BOOL { return !g_settings_bindings_list && settingsPanel.drawings; }));
     [settingsPanel selectPage:SETTINGS_PAGE_INPUT]; tick(); assert(!settingsPanel.drawings && settingsPanel.frame.size.width == SETTINGS_W);
     press(18); [window setContentSize:NSMakeSize(900, 600)]; g_settings_page = SETTINGS_PAGE_BINDINGS; press(18);
     assert(settingsOpen && !settingsPanel.drawings && settingsPanel.frame.size.width == SETTINGS_W && !settingsPanel.listToggle.enabled);   /* too small: the list */
