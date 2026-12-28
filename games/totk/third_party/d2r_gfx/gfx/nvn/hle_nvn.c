@@ -311,11 +311,11 @@ NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) {
     mtl_pool_forget_address(o); totk_vpool_fini(o); o->magic = 0;
 }
 /* A mirrored render target has private Metal storage. Reconcile GPU writes at mapped-range cache maintenance too:
-   BotW flushes its grass masks before reading their pool bytes. The write-back helper keeps later CPU writes and
-   does nothing when the range has no pending rendering; ordinary shared-buffer CPU uploads remain coherent. */
-void mtl_pool_invalidate(const pool_t *p, uint64_t off, uint64_t n);
+   BotW flushes its grass masks before reading their pool bytes. The flush entry allows learned late-slot handoff
+   (with busy-copy synchronization) while explicit InvalidateMappedRange always awaits coherent completion. */
+void mtl_pool_flush(const pool_t *p, uint64_t off, uint64_t n);
 NVN(nvnMemoryPoolFlushMappedRange, void, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {
-    if (off >= 0 && n) mtl_pool_invalidate((const pool_t *)p, (uint64_t)off, n);
+    if (off >= 0 && n) mtl_pool_flush((const pool_t *)p, (uint64_t)off, n);
 }
 NVN(nvnMemoryPoolGetFlags, NVNmemoryPoolFlags, const NVNmemoryPool *p){return (NVNmemoryPoolFlags)((const pool_t *)p)->flags;}
 NVN(nvnMemoryPoolMap, void *, const NVNmemoryPool *p){const pool_t *v=(const void *)p;
