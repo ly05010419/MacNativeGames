@@ -3021,8 +3021,20 @@ static inline int upd_bits_miss(uint64_t lo, uint64_t hi) {   // 1: no logged up
     for (uint64_t g = g0; g <= g1; g++) { unsigned b = upd_gran_bit(g); if (g_upd_bits[b >> 6] >> (b & 63) & 1) return 0; }
     return 1;
 }
-#ifdef GAME_SPLR
 static int g_upd_same_any;   // probe-gpu-ub-rename negative control only: compare with any covering update, not the newest overlapping one
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+static _Atomic uint64_t g_upd_compacted;
+static _Atomic int g_upd_compact_on = -1;
+static int upd_compact_on(void) {
+    int v = atomic_load_explicit(&g_upd_compact_on, memory_order_relaxed);
+    if (v < 0) {
+        const char *e = getenv("TOTK_UPD_COMPACT");
+        int want = !(e && !strcmp(e, "0")), expected = -1;
+        atomic_compare_exchange_strong(&g_upd_compact_on, &expected, want);
+        v = atomic_load(&g_upd_compact_on);
+    }
+    return v;
+}
 #endif
 static void upd_insert(uint64_t lo, uint64_t hi, const uint8_t *src) {
     if (g_nupd == g_updcap) {
@@ -3037,6 +3049,17 @@ static void upd_insert(uint64_t lo, uint64_t hi, const uint8_t *src) {
     if (g_splr_compact_active && !g_upd_same_any && a && g_upd[a-1].lo == lo && g_upd[a-1].hi == hi) {
         g_upd[a-1] = (upd_ent){lo, hi, ++g_upd_seq, src};
         return;
+    }
+#elif defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+    // Equal starts can have different ends. Replacing an exact range preserves
+    // prefix maxima and gives every overlapping shadow a new sequence. The
+    // separate pending table still replays all arena writes in original order.
+    if (upd_compact_on() && !g_upd_same_any) {
+        for (int i = a - 1; i >= 0 && g_upd[i].lo == lo; i--) if (g_upd[i].hi == hi) {
+            g_upd[i] = (upd_ent){lo, hi, ++g_upd_seq, src};
+            atomic_fetch_add_explicit(&g_upd_compacted, 1, memory_order_relaxed);
+            return;
+        }
     }
 #endif
     memmove(g_upd + a + 1, g_upd + a, (size_t)(g_nupd - a) * sizeof *g_upd);
@@ -3090,9 +3113,6 @@ static int ub_same_on(void) {
     if (g_ub_same < 0) { const char *e = getenv("TOTK_UB_SAME"); g_ub_same = !(e && !strcmp(e, "0")); }
     return g_ub_same;
 }
-#ifndef GAME_SPLR
-static int g_upd_same_any;   // probe-gpu-ub-rename negative control only: compare with any covering update, not the newest overlapping one
-#endif
 static int upd_same(const void *data, uint64_t dst, uint64_t n) {
     if (!g_nupd || !ub_same_on()) return 0;
     const upd_ent *e = upd_overlap_newest(dst, dst + n);
@@ -6836,6 +6856,10 @@ void mtl_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
       MLOG("[pool-query-cache] enabled=%d hits=%llu misses=%llu checked=%llu",pool_query_on(),(unsigned long long)hits,(unsigned long long)misses,(unsigned long long)checked); }
     MLOG("[pool-tls] enabled=%d hits=%llu misses=%llu verified=%llu page-table=%d page-hits=%llu",pool_tls_on(),(unsigned long long)g_pool_tls_hits,(unsigned long long)g_pool_tls_misses,(unsigned long long)g_pool_tls_verified,pool_hash_on(),(unsigned long long)g_pool_hash_hits);
     MLOG("[shadow-index] enabled=%d hit=%llu miss=%llu verified=%llu",shadow_index_on(),(unsigned long long)g_shadow_index_hits,(unsigned long long)g_shadow_index_misses,(unsigned long long)g_shadow_index_verified);
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+    MLOG("[upd-compact] enabled=%d compacted=%llu", upd_compact_on(),
+         (unsigned long long)atomic_load_explicit(&g_upd_compacted, memory_order_relaxed));
+#endif
     MLOG("[replay-fast] upd-filter=%d queries=%llu skipped=%llu | sig incremental=%llu full=%llu | tex-ser-fast steps=%llu",upd_fast_on(),(unsigned long long)g_upd_filter_q,(unsigned long long)g_upd_filter_skip,
          (unsigned long long)g_sig_incr_n,(unsigned long long)g_sig_full_n,(unsigned long long)g_tex_ser_fast_n);
     { int dfon; uint64_t dskip, dhash, dscan; nvn_dirty_fast_stats(&dfon, &dskip, &dhash, &dscan);
