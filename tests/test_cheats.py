@@ -106,7 +106,7 @@ class TheTwoZeldaGames(unittest.TestCase):
 
     def test_the_rewrite_record_for_both(self):
         build = game_text((ROOT/'build_app.py'))
-        self.assertIn("if game not in ('totk', 'botw', 'tk2'):", build[build.index('def write_rewritten_words('):])
+        self.assertIn("if game not in ('totk', 'botw', 'tk2', 'bw2'):", build[build.index('def write_rewritten_words('):])
 
     def test_no_pop_up_menu_on_the_pages(self):
         """A pop-up menu runs its own loop on the main thread: the window's close waited for a mouse pick (2026-12-05,
@@ -169,7 +169,7 @@ class TheEngine(unittest.TestCase):
         shared = game_text((ROOT/'shared/runtime/input_file.h'))
         self.assertIn('sscanf(line, "cheat %u %u %n"', shared)
         call = shared[shared.index('sscanf(line, "cheat %u %u %n"'):]
-        self.assertLess(call.index('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'),
+        self.assertLess(call.index('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'),
                         call.index('runtime_cheats_set('))   # every other game: none
         self.assertNotIn('__attribute__((weak)) int runtime_cheats_set', shared)   # a definition here clashes with the probes' stubs
 
@@ -778,16 +778,163 @@ class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
             self.assertIn('#define SETTINGS_CHEATS_SOURCE', block, guard_head)
         import build_app
         self.assertEqual(build_app.carried_rewritten_words('tk2'), ROOT/'games/totk2/assets/rewritten-words/tk2.bin')
+        self.assertEqual(build_app.carried_rewritten_words('bw2'), ROOT/'games/botw2/assets/rewritten-words/bw2.bin')
         src = (ROOT/'build_app.py').read_text()
-        self.assertIn("if game not in ('totk', 'botw', 'tk2'):", src)
+        self.assertIn("if game not in ('totk', 'botw', 'tk2', 'bw2'):", src)
         # the loader starts the engine (and the input file's "cheat" command reaches it) on the Editions too: a GAME_NS2 build
         # leaves GAME_TOTK and GAME_BOTW unset (run k2-cheats, 2026-12-12: linked but never started, no "[cheats]" line)
-        loader_guard = '#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'
+        guard = '#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'
         loader = (ROOT/'games/totk/runtime/loader.c').read_text()
-        self.assertIn(loader_guard + '\n /* cheats.c:', loader)
-        self.assertIn(loader_guard + '\n if(!strcmp(argv[2],"boot"))runtime_cheats_start();', loader)
-        input_guard = '#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'
-        self.assertIn(input_guard + '\n            runtime_cheats_set(', (ROOT/'games/totk/runtime/input_file.h').read_text())
+        self.assertIn(guard + '\n /* cheats.c:', loader)
+        self.assertIn(guard + '\n if(!strcmp(argv[2],"boot"))runtime_cheats_start();', loader)
+        self.assertIn(guard + '\n            runtime_cheats_set(', (ROOT/'games/totk/runtime/input_file.h').read_text())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'built with Xcode')
+    def test_bw2_packaging_and_classify_roundtrip(self):
+        """End-to-end bw2 packaging (build_app.write_main_build_id + write_rewritten_words) into real cheats.c
+        classify() and ro_write(): matching record accepts and applies durability patch; missing record (no retail main),
+        mismatched digest, and conflicting app-owned durability word all refuse writes with zero bytes modified."""
+        import hashlib, struct, tempfile
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        sys.path.insert(0, str(ROOT/'games/totk/scripts'))
+        import build_app
+        import rewritten_words
+
+        # Minimal uncompressed NSO whose text spans past bw2's durability site (0x428b80..0x428b9c).
+        text_size = 0x429000
+        ro_off = 0x429000
+        data_off = 0x42a000
+        image_size = 0x42b000
+        text = bytearray(b'\x1f\x20\x03\xd5' * (text_size // 4))
+        retail_words = (0xf94002a8, 0xaa0003e1, 0xaa1503e0, 0xf9403d08, 0xd63f0100, 0xf9400288, 0x2a0003f5)
+        for idx, word in enumerate(retail_words):
+            struct.pack_into('<I', text, 0x428b80 + idx * 4, word)
+        ro = bytearray(0x1000)
+        data = bytearray(0x1000)
+        hdr = bytearray(0x100)
+        hdr[0:4] = b'NSO0'
+        hdr[0x40:0x54] = bytes.fromhex('417ADA05F4C747CD9A2B408FF581A52600000000')
+        struct.pack_into('<III', hdr, 0x10, 0x100, 0, len(text))
+        struct.pack_into('<III', hdr, 0x20, 0x100 + len(text), ro_off, len(ro))
+        struct.pack_into('<III', hdr, 0x30, 0x100 + len(text) + len(ro), data_off, len(data))
+        struct.pack_into('<III', hdr, 0x60, len(text), len(ro), len(data))
+        retail_nso = bytes(hdr) + bytes(text) + bytes(ro) + bytes(data)
+
+        harness_src = r'''
+#include "cheats.c"
+#include <sys/mman.h>
+static uint32_t heap[16];
+void runtime_guest_regions(uint64_t base[3], uint64_t size[3]) {
+    for (int i = 0; i < 3; i++) base[i] = size[i] = 0;
+    base[0] = (uintptr_t)heap; size[0] = sizeof heap;
+}
+uint64_t mtl_world_frame(void) { return 0; }
+uint64_t dm_nvn_frame_count(void) { return 0; }
+uint64_t runtime_input_buttons(void) { return 0; }
+int runtime_fs_save_busy(void) { return 0; }
+
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    const char *work = argv[1], *digest = argv[2];
+    int expect_ok = atoi(argv[3]);
+    if (chdir(work) != 0) return 3;
+    char profile[1024];
+    snprintf(profile, sizeof profile, "%s/data/profile", work);
+    setenv("TOTK_PROFILE_DIR", profile, 1);
+
+    const uint64_t text_end = 0x429000, ro = 0x429000, data = 0x42a000, image = 0x42b000, total = 0x42c000;
+    uint8_t *mem = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (mem == MAP_FAILED) return 4;
+    const uint32_t retail[7] = {0xf94002a8u, 0xaa0003e1u, 0xaa1503e0u, 0xf9403d08u, 0xd63f0100u, 0xf9400288u, 0x2a0003f5u};
+    const uint32_t patched[7] = {0xf94002a8u, 0x910023e1u, 0xaa1503e0u, 0xf9403d08u, 0xd63f0100u, 0xf9400288u, 0x2a1f03f5u};
+    for (uint64_t off = 0; off < text_end; off += 4) { uint32_t nop = 0xd503201fu; memcpy(mem + off, &nop, 4); }
+    memcpy(mem + 0x428b80, retail, sizeof retail);
+    Module m = {.name = "main", .digest = digest, .file_size = total, .size = total, .text_end = text_end,
+                .ro_off = ro, .data_off = data, .patch_off = image, .key_off = image, .base = mem};
+    runtime_cheats_snapshot(&m);
+    runtime_cheats_patched(&m);
+    runtime_cheats_start();
+    if (runtime_cheats_count() < 2) return 5;
+    int st = runtime_cheats_set(1, 1);
+    pthread_mutex_lock(&mu);
+    run_all();
+    pthread_mutex_unlock(&mu);
+    char prob[PROBLEM] = "";
+    runtime_cheats_problem(1, prob, sizeof prob);
+    if (expect_ok) {
+        if (!runtime_cheats_code_ok() || (st & CHEAT_REFUSED) || !(st & CHEAT_ON) || prob[0]) return 10;
+        if (memcmp(mem + 0x428b80, patched, sizeof patched) != 0) return 11;
+    } else {
+        if (!(st & CHEAT_REFUSED) || (st & CHEAT_ON) || !prob[0]) return 12;
+        if (memcmp(mem + 0x428b80, retail, sizeof retail) != 0) return 13;
+    }
+    printf("ok:%d:%d:%s\n", runtime_cheats_code_ok(), (st & CHEAT_REFUSED) != 0, prob);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            c_path = d/'bw2_classify_harness.c'
+            exe = d/'bw2_classify_harness'
+            c_path.write_text(harness_src)
+            build = subprocess.run(
+                ['xcrun', 'clang', '-DGAME_TOTK_RT=1', '-DGAME_BOTW2=1', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+                 '-I', str(ROOT/'games/totk/runtime'), str(c_path), str(ROOT/'games/totk/runtime/cheat_vm.c'), '-o', str(exe)],
+                capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+
+            def run_case(name, patched_bytes, with_retail=True, override_record=None):
+                work = d/name
+                res = work
+                (res/'rewritten/bw2').mkdir(parents=True)
+                (res/'data/profile').mkdir(parents=True)
+                (res/'data/cheats').mkdir(parents=True)
+                (res/'rewritten/bw2/main.patched.bin').write_bytes(patched_bytes)
+                retail_path = work/'retail/main'
+                if with_retail:
+                    retail_path.parent.mkdir(parents=True)
+                    retail_path.write_bytes(retail_nso)
+                build_app.write_main_build_id(retail_path if with_retail else d/'missing_nso', res/'extracted/bw2/exefs/main.build-id')
+                if not with_retail:
+                    (res/'extracted/bw2/exefs').mkdir(parents=True, exist_ok=True)
+                    (res/'extracted/bw2/exefs/main.build-id').write_text('417ADA05F4C747CD9A2B408FF581A52600000000\n')
+                with mock.patch.object(build_app, 'say'):
+                    build_app.write_rewritten_words(retail_path, res, 'bw2', 'bw2', sys.executable, work/'logs')
+                rec_path = res/'extracted/bw2/exefs/main.rewritten-words'
+                if override_record is not None:
+                    rec_path.parent.mkdir(parents=True, exist_ok=True)
+                    rec_path.write_bytes(override_record)
+                digest = hashlib.sha256(patched_bytes).hexdigest()
+                return work, rec_path, digest
+
+            # 1. Full build with retail main (unrelated word at 0x10 rewritten) -> accepted & patched.
+            patched_ok = bytearray(text) + bytearray(ro) + bytearray(data) + bytearray(0x100)
+            struct.pack_into('<I', patched_ok, 0x10, 0x14000040)
+            work, rec, digest = run_case('matching', bytes(patched_ok), with_retail=True)
+            self.assertTrue(rec.is_file())
+            self.assertEqual(rewritten_words.decode(rec.read_bytes()), (digest, [0x10]))
+            run = subprocess.run([str(exe), str(work), digest, '1'], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+            # 2. No-retail-main update path (missing carried record) -> no record written, classify refuses, 0 bytes written.
+            work, rec, digest = run_case('no_retail', bytes(patched_ok), with_retail=False)
+            self.assertFalse(rec.exists())
+            run = subprocess.run([str(exe), str(work), digest, '0'], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+            # 3. Mismatched record digest -> classify refuses, 0 bytes written.
+            bad_rec = rewritten_words.encode('0' * 64, [0x10])
+            work, rec, digest = run_case('bad_digest', bytes(patched_ok), with_retail=False, override_record=bad_rec)
+            run = subprocess.run([str(exe), str(work), digest, '0'], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+            # 4. Conflicting record (durability site 0x428b84 marked app-owned) -> classify refuses, 0 bytes written.
+            conflict_rec = rewritten_words.encode(digest, [0x428b84])
+            work, rec, digest = run_case('conflict', bytes(patched_ok), with_retail=False, override_record=conflict_rec)
+            run = subprocess.run([str(exe), str(work), digest, '0'], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('main+0x428b84', run.stdout)
 
 
 if __name__ == '__main__':
