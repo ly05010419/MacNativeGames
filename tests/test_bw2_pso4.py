@@ -447,7 +447,7 @@ class Botw2Pso4(unittest.TestCase):
         cases = [
             ('bw2 mac', ['-DGAME_BOTW2=1', '-DGAME_NS2=1'], 'PSO4=1'),
             ('oot mac', ['-DGAME_OOT=1', '-DGAME_NS2=1'], 'PSO4=1'),
-            ('tk2 mac', ['-DGAME_TOTK2=1', '-DGAME_NS2=1'], 'PSO4=0'),
+            ('tk2 mac', ['-DGAME_TOTK2=1', '-DGAME_NS2=1'], 'PSO4=1'),
             ('botw190 mac', ['-DGAME_BOTW190=1'], 'PSO4=0'),
             ('totk mac', [], 'PSO4=0'),
         ]
@@ -469,7 +469,7 @@ class Botw2Pso4(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'darwin', 'needs clang preprocessor')
     def test_ios_guard_disables_pso4_built_for_bw2(self):
         header = (SHARED_NVN / 'nvn_pso4_fn.h').read_text()
-        self.assertIn('#if (defined(GAME_OOT) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE\n#define PSO4_BUILT 1', header)
+        self.assertIn('#if (defined(GAME_OOT) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE\n#define PSO4_BUILT 1', header)
         snippet = '#define TARGET_OS_IPHONE 1\n' + '\n'.join(
             l for l in header.splitlines() if l.startswith(('#if', '#define PSO4_BUILT', '#endif')))
         snippet += '\n#ifdef PSO4_BUILT\nIOS_PSO4_ON\n#else\nIOS_PSO4_OFF\n#endif\n'

@@ -52,7 +52,7 @@ import os, sys
 # No bytecode from this command or from any Python it starts: a work folder's environment can run the Python inside the
 # signed MNG Launcher.app, and a .pyc file written there breaks the app's seal (tests/test_python_no_bytecode.py).
 sys.dont_write_bytecode, os.environ['PYTHONDONTWRITEBYTECODE'] = True, '1'
-import argparse, concurrent.futures, contextlib, ctypes, errno, glob, hashlib, itertools, json, platform, plistlib, shutil, stat, struct, subprocess, threading, time, traceback
+import argparse, concurrent.futures, contextlib, ctypes, errno, glob, hashlib, itertools, json, platform, plistlib, re, shutil, stat, struct, subprocess, threading, time, traceback
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
@@ -1645,11 +1645,17 @@ def metal_flags(msl):
     return METAL_FLAGS
 
 
+def shader_chain():
+    """The translation chain of this repository's runtime (DMSH_CHAIN in dmsh_chain.h)."""
+    text = (GAME / 'third_party/d2r_gfx/gfx/nvn/dmsh_chain.h').read_text()
+    return re.search(r'#define DMSH_CHAIN "([^"]+)"\s*/\* game: totk\b', text).group(1)
+
+
 def variant_folder(game):
     """Where the game keeps the source of each patched shader variant it compiled while it was played (nvn_mtl.m
     variant_library: sampler border colours, missing varyings, the layer index, no depth output, MetalFX roles), named by
     its SHA-256: the player's shader cache, ~/Library/Application Support/MacNativeGames/<game>/shader-cache/rt-<chain>."""
-    return Path.home()/'Library/Application Support/MacNativeGames'/APPS[game][2]/'shader-cache/rt-totk-native-v9-unverified/variants'
+    return Path.home()/'Library/Application Support/MacNativeGames'/APPS[game][2]/f'shader-cache/rt-{shader_chain()}/variants'
 
 
 def variant_sources_in(folder):
@@ -1674,11 +1680,15 @@ def variant_sources_in(folder):
     return out
 
 
-def variant_sources(game):
+def variant_sources(game, extra_folders=()):
     """The recorded variant sources whose name is their SHA-256 (anything else is left out). Compiled ahead with the
     startup shaders, they are loaded by the game instead of compiled when a draw first needs them: 80-225 ms each on the
     submit thread with a cold Metal cache, and most of those draws cannot be deferred (2026-10-22)."""
-    return variant_sources_in(variant_folder(game))
+    seen = {}
+    for folder in (variant_folder(game), *(Path(p) for p in extra_folders)):
+        for p in variant_sources_in(folder):
+            seen.setdefault(p.stem, p)
+    return [seen[k] for k in sorted(seen)]
 
 
 NO_METAL_COMPILER = ('no Metal shader compiler was found: it comes with an Xcode\'s Metal toolchain (Xcode > Settings > '
@@ -1775,16 +1785,8 @@ def step_shader_libs(tree, logs, *, version='v0', required=False, seed=None, pat
             game = version
         else:
             game = 'botw' if version.startswith('botw') else 'totk'
-        seen = {}
-        for src in variant_sources(game):
-            seen.setdefault(src.stem, src)
-        if ns2:
-            # build_app.py runs mac_pipelines after step_shader_libs, so a clean first build records patched variants
-            # into build/mac-pipelines/<version>/cache/variants (nvn_mtl.m variant_record), and the next build or
-            # update (update_runtime.py --shader-libs / --seed) precompiles them into ShaderData-<version>.bundle here.
-            for src in variant_sources_in(tree/f'build/mac-pipelines/{version}/cache/variants'):
-                seen.setdefault(src.stem, src)
-        variants = sorted(seen.values(), key=lambda p: p.stem)
+        extra = (tree/f'build/mac-pipelines/{version}/cache/variants',) if ns2 else ()
+        variants = variant_sources(game, extra)
     for src in variants:
         if not (libs/f'{src.stem}.metallib').is_file():
             todo.setdefault(src.stem, src)
@@ -2455,7 +2457,7 @@ def check_seed(tree, version, *, game='totk'):
     try:
         report = json.loads((seed/'seed-manifest.json').read_text())
         known = seed_digests(seed)
-        if (report['version'] != version or report['chain'] != 'totk-native-v9-unverified' or
+        if (report['version'] != version or report['chain'] != shader_chain() or
                 report['shaders'] < (8000 if game == 'totk' else 2000) or not report['files'] or any(
                     Path(name).name != name or seed_sha256(seed, name, known) != digest for name, digest in report['files'].items())):
             raise ValueError('version, translation chain or file hash differs')
@@ -2503,7 +2505,7 @@ def shader_bundle(tree, version, logs, *, game='totk', bundle_id=BUNDLE_ID):
     stamp = bundle.with_name(bundle.name + '.json')
     files = sorted(p for p in seed.iterdir() if p.is_file())
     want = dict(format=1, seed=hashlib.sha256(''.join(f'{p.name} {p.stat().st_size} {p.stat().st_mtime_ns}\n' for p in files).encode()).hexdigest(),
-                libs=hashlib.sha256(''.join(f'{p.name}\n' for p in libs).encode()).hexdigest())
+                libs=hashlib.sha256(''.join(f'{p.name} {sha256(p)}\n' for p in libs).encode()).hexdigest())
     try:
         have = json.loads(stamp.read_text()) if (bundle / 'Contents/_CodeSignature/CodeResources').is_file() else None
     except (OSError, ValueError):
@@ -3124,7 +3126,8 @@ def mac_pipeline_files(made, seed, arch, chain):
     # the runtime which API opens them. A key in both kinds goes to the newer file, as between two old files.
     def kind(folder, ext, prefix):
         return [(k, ext, prefix + k.stem) for k in (p.with_suffix('.keys') for p in folder.glob(f'*.{ext}')) if k.is_file()]
-    batches = sorted(kind(made, 'metalarchive', '') + kind(made.parent / 'pipelines-mtl4', 'mtl4a', 'm4-'),
+    mtl4 = os.environ.get('TOTK_PSO_MTL4') != '0'
+    batches = sorted(kind(made, 'metalarchive', '') + (kind(made.parent / 'pipelines-mtl4', 'mtl4a', 'm4-') if mtl4 else []),
                      key=lambda b: (b[0].stat().st_mtime, b[2]))
     owner = {}
     for keys, _, name in batches:
@@ -3154,6 +3157,14 @@ def mac_pipeline_files(made, seed, arch, chain):
     return len(index)
 
 
+def mac_pipelines_archive_mode(version, env=None):
+    """The pipeline archive format mac_pipelines builds for this version ('pso4' or 'legacy')."""
+    e = os.environ if env is None else env
+    if version == 'bw2' and e.get('TOTK_PSO_MTL4') != '0':
+        return 'pso4'
+    return 'legacy'
+
+
 def mac_pipelines(tree, res, version, logs, installed=None):
     """The Mac's pipeline archive, made while packaging (user 2026-10-29: "mac的 管线 预热 和iPhone 一样 放在打包阶段做 不在app里做了"):
     the game binary's pipeline-archive mode (TOTK_PIPELINE_ARCHIVE_HOST=1) makes every pipeline of the warm-up lists from
@@ -3175,10 +3186,13 @@ def mac_pipelines(tree, res, version, logs, installed=None):
         return
     work = tree / f'build/mac-pipelines/{version}'
     # The compiled libraries the tool loads (shader-libs, named by their source's SHA-256) are inputs too: pipelines made
-    # while a shader was compiled from source may not match the function its offline library holds (a wrong file is a
-    # miss, totk_pipeline_archive.h), so a new library set checks the archive against them (TOTK_PAR_RECHECK).
-    libs = ''.join(f'{p.name}\n' for p in sorted((build / 'shader-libs').glob('*.metallib'))).encode()
-    want = hashlib.sha256(b''.join(p.read_bytes() for p in [manifest, *lists, build / 'totk-native']) + libs).hexdigest()
+    # while a shader was compiled from source or against different compiled library bytes may not match the function its
+    # offline library holds (a wrong file is a miss, totk_pipeline_archive.h), so any library set or content change checks
+    # the archive against them (TOTK_PAR_RECHECK). For PSO4-capable games (bw2), the archive mode (pso4 vs legacy via
+    # TOTK_PSO_MTL4=0) is also part of the fingerprint so toggling modes never serves a stale archive.
+    libs = ''.join(f'{p.name} {sha256(p)}\n' for p in sorted((build / 'shader-libs').glob('*.metallib'))).encode()
+    mode = f'archive_mode={mac_pipelines_archive_mode(version)}\n'.encode() if version == 'bw2' else b''
+    want = hashlib.sha256(b''.join(p.read_bytes() for p in [manifest, *lists, build / 'totk-native']) + libs + mode).hexdigest()
     stamp = work / 'inputs.txt'
     was = stamp.read_text().split() if stamp.is_file() else []
     kept = was == [want]
