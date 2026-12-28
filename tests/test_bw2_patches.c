@@ -6,6 +6,8 @@
 #include "runtime.h"
 #include "game_patches.h"
 #include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +16,7 @@
 
 _Noreturn void runtime_fail(const char *message) { printf("runtime_fail: %s\n", message); exit(3); }
 void *runtime_symbol(const char *name) { (void)name; return NULL; }
+void *runtime_hle_wrap_named(void *fn, const char *name) { (void)name; return fn; }
 static int mfx_output_flag, mfx_target_flag;
 int mfxup_output_enabled(void) { return mfx_output_flag; }
 void dm_gfx_set_flag(const char *name, int v) { if (!strcmp(name, "mfx_output")) mfx_output_flag = v; if (!strcmp(name, "mfx_target")) mfx_target_flag = v; }
@@ -81,6 +84,28 @@ static const struct { uint32_t off, word; } SITES[] = {
     /* the sun shadow cascade table (main+0xf26550) */
     {0xf265f8, 0x52810008}, {0xf265fc, 0x79009a68}, {0xf26600, 0xd2803c08}, {0xf26604, 0xf2a08708},
     {0xf26608, 0xf2c08708}, {0xf2660c, 0xf2e0b408}, {0xf26610, 0xf8044268},
+    /* Havok deactivation: ST world step (0xfbfb6c), MT world step (0x1450f24), free/constrained bodies (0xfc3124, 0xfc4160), class 2 pos (0x1421464) */
+    {0xfbfb68, 0xf9400a88}, {0xfbfb6c, 0x394fbd0a}, {0xfbfb70, 0x11000549}, {0xfbfb74, 0x1100154a},
+    {0xfbfb78, 0x390fbd09}, {0xfbfb7c, 0x7200095f}, {0xfbfb80, 0x54000081}, {0xfbfb84, 0x394fb50a},
+    {0xfbfb88, 0x5200014a}, {0xfbfb8c, 0x390fb50a}, {0xfbfb90, 0x7200093f}, {0xfbfb94, 0x54000081},
+    {0xfbfb98, 0x394fb50a}, {0xfbfb9c, 0x521f014a}, {0xfbfba0, 0x390fb50a}, {0xfbfba4, 0x72000d3f},
+    {0xfbfba8, 0x540000c1}, {0xfbfbac, 0x394fb909}, {0xfbfbb0, 0x5280002a}, {0xfbfbb4, 0x390fbd1f},
+    {0xfbfbb8, 0x4b090149}, {0xfbfbbc, 0x390fb909}, {0xfbfbc0, 0xf9400a88}, {0xfbfbc4, 0xd503201f},
+    {0x1450f20, 0xf9400a68}, {0x1450f24, 0x394fbd0a}, {0x1450f28, 0x11000549}, {0x1450f2c, 0x1100154a},
+    {0x1450f30, 0x390fbd09}, {0x1450f34, 0x7200095f}, {0x1450f38, 0x54000081}, {0x1450f3c, 0x394fb50a},
+    {0x1450f40, 0x5200014a}, {0x1450f44, 0x390fb50a}, {0x1450f48, 0x7200093f}, {0x1450f4c, 0x54000081},
+    {0x1450f50, 0x394fb50a}, {0x1450f54, 0x521f014a}, {0x1450f58, 0x390fb50a}, {0x1450f5c, 0x72000d3f},
+    {0x1450f60, 0x540000c1}, {0x1450f64, 0x394fb909}, {0x1450f68, 0x5280002a}, {0x1450f6c, 0x390fbd1f},
+    {0x1450f70, 0x4b090149}, {0x1450f74, 0x390fb909}, {0x1450f78, 0xf9400a68}, {0x1450f80, 0xb9404909},
+    {0xfc3124, 0x394034f3}, {0xfc3128, 0x11000673}, {0xfc312c, 0x390034f3}, {0xfc3130, 0x7200067f},
+    {0xfc3134, 0x540001c0}, {0xfc3138, 0x79401cf3}, {0xfc316c, 0x72000e7f}, {0xfc3170, 0x54000940},
+    {0xfc3174, 0xaa1f03f3}, {0xfc3194, 0x8b161416},
+    {0xfc4160, 0x394036f8}, {0xfc4164, 0x11000718}, {0xfc4168, 0x390036f8}, {0xfc416c, 0x7200071f},
+    {0xfc4170, 0x54000200}, {0xfc4174, 0x79401ef8}, {0xfc41b0, 0x72000f1f}, {0xfc41b4, 0x54000b00},
+    {0xfc41b8, 0xaa1f03f8}, {0xfc41d8, 0x8b1b141b},
+    {0x142144c, 0xbd035e80}, {0x142145c, 0xbd4d4d00}, {0x1421460, 0x1e210901}, {0x1421464, 0x1e200900},
+    {0x1421468, 0x6d4123e9}, {0x142146c, 0xbd036281}, {0x1421470, 0x1e200801}, {0x1421474, 0xbd036681},
+    {0x1421478, 0x1e221001}, {0x142147c, 0x1e210800}, {0x1421480, 0x1e200800}, {0x1421484, 0xbd036a80},
     /* the size statics' initialisers and the heaps */
     {0x8f9974, 0xd2814009}, {0x8f9980, 0xf2c0b409}, {0x8f99a8, 0xd2814009}, {0x8f99b4, 0xf2c0b409}, {0xf39104, 0xd2814009}, {0xf39110, 0xf2c0b409},
     {0x8f990c, 0xd281e009}, {0x8f9918, 0xf2c10e09}, {0x8f9940, 0xd281e009}, {0x8f994c, 0xf2c10e09},
@@ -91,15 +116,20 @@ static uint32_t word_at(uint64_t off) { uint32_t w; memcpy(&w, m.base + off, 4);
 static void put(uint64_t off, uint32_t w) { memcpy(m.base + off, &w, 4); }
 
 /* Enter main+off with x[0..28] and d8 / d9 / s0 / s1 as given; leave at a br x28. */
-typedef struct { uint64_t x[29]; float s0, s1, s2, s8, s9; } Regs;
+typedef struct { uint64_t x[29]; float s0, s1, s2, s8, s9; uint64_t nzcv; } Regs;
 extern void enter(Regs *r, void *at);
 __asm__(".text\n.p2align 2\n.globl _enter\n_enter:\n"
         "  stp x29, x30, [sp, #-176]!\n  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n  stp x23, x24, [sp, #48]\n"
         "  stp x25, x26, [sp, #64]\n  stp x27, x28, [sp, #80]\n  stp d8, d9, [sp, #96]\n  str x0, [sp, #112]\n  mov x16, x1\n"
         "  mov x17, x0\n  ldp s0, s1, [x17, #232]\n  ldp s2, s8, [x17, #240]\n  ldr s9, [x17, #248]\n"
-        "  ldr x8, [x17, #64]\n  ldp x19, x20, [x17, #152]\n  ldp x21, x22, [x17, #168]\n  ldr x24, [x17, #192]\n  ldr x0, [x17]\n"
+        "  ldr x12, [x17, #256]\n  msr nzcv, x12\n"
+        "  ldp x7, x8, [x17, #56]\n  ldp x9, x10, [x17, #72]\n  ldr x11, [x17, #88]\n"
+        "  ldp x19, x20, [x17, #152]\n  ldp x21, x22, [x17, #168]\n  ldp x23, x24, [x17, #184]\n  ldr x0, [x17]\n"
         "  adr x28, 1f\n  sub sp, sp, #32\n  blr x16\n1:\n  add sp, sp, #32\n"
         "  ldr x17, [sp, #112]\n  stp s0, s1, [x17, #232]\n  stp s2, s8, [x17, #240]\n  str s9, [x17, #248]\n"
+        "  mrs x12, nzcv\n  str x12, [x17, #256]\n"
+        "  stp x9, x10, [x17, #72]\n  str x11, [x17, #88]\n"
+        "  stp x19, x20, [x17, #152]\n  stp x23, x24, [x17, #184]\n"
         "  ldp x19, x20, [sp, #16]\n  ldp x21, x22, [sp, #32]\n  ldp x23, x24, [sp, #48]\n"
         "  ldp x25, x26, [sp, #64]\n  ldp x27, x28, [sp, #80]\n  ldp d8, d9, [sp, #96]\n  ldp x29, x30, [sp], #176\n  ret\n");
 enum { BR_X28 = 0xd61f0380 };
@@ -114,6 +144,12 @@ static void run(uint64_t from, uint64_t to, Regs *r) {
     code_runs(0); put(to, BR_X28);
     code_runs(1); enter(r, m.base + from);
     code_runs(0); put(to, was);
+}
+static void run2(uint64_t from, uint64_t to1, uint64_t to2, Regs *r) {
+    const uint32_t w1 = word_at(to1), w2 = word_at(to2);
+    code_runs(0); put(to1, BR_X28); put(to2, BR_X28);
+    code_runs(1); enter(r, m.base + from);
+    code_runs(0); put(to1, w1); put(to2, w2);
 }
 static int near_to(float a, float b) { return fabsf(a - b) <= 2e-6f * fmaxf(1, fabsf(b)); }
 
@@ -380,6 +416,393 @@ static void check_shadow(int on, int five_k) {
     }
 }
 static float page_float(unsigned off) { float v; memcpy(&v, m.base + DATA_PAGE + off, 4); return v; }
+extern void enter_after_r1(void *at, uint64_t sinfo, void *motion, void *slot_key, uint64_t seq1, void *slot_state);
+__asm__(".text\n.p2align 2\n.globl _enter_after_r1\n_enter_after_r1:\n"
+        "  stp x29, x30, [sp, #-64]!\n"
+        "  stp x19, x23, [sp, #16]\n"
+        "  stp x24, x28, [sp, #32]\n"
+        "  mov x16, x0\n"
+        "  mov x0,  x1\n"
+        "  mov x7,  x2\n"
+        "  mov x23, x2\n"
+        "  mov x9,  x3\n"
+        "  mov x10, x4\n"
+        "  mov x12, x5\n"
+        "  adr x28, 1f\n"
+        "  sub sp, sp, #32\n"
+        "  br  x16\n"
+        "1:\n"
+        "  ldp x24, x28, [sp, #32]\n"
+        "  ldp x19, x23, [sp, #16]\n"
+        "  ldp x29, x30, [sp], #64\n"
+        "  ret\n");
+
+typedef struct {
+    _Atomic uint64_t *slot;
+    uint64_t sinfo_a;
+    uint64_t sinfo_b;
+    _Atomic int stop;
+    _Atomic uint64_t cycles;
+} RecycleRaceCtx;
+
+static void *recycle_race_writer(void *arg) {
+    RecycleRaceCtx *ctx = (RecycleRaceCtx *)arg;
+    uint64_t gen = 1000;
+    while (!atomic_load_explicit(&ctx->stop, memory_order_acquire)) {
+        /* Continuous A(tick=1) -> B(tick=0) -> A(tick=1) ABA recycle using exact botw_phys_tick.h release protocol. */
+        atomic_store_explicit(&ctx->slot[1], (++gen << 1) | 1ull, memory_order_release);
+        atomic_store_explicit(&ctx->slot[0], 0, memory_order_release);
+        atomic_store_explicit(&ctx->slot[0], ctx->sinfo_b, memory_order_release);
+        atomic_store_explicit(&ctx->slot[1], (++gen << 1) | 0ull, memory_order_release);
+        atomic_store_explicit(&ctx->slot[1], (++gen << 1) | 1ull, memory_order_release);
+        atomic_store_explicit(&ctx->slot[0], 0, memory_order_release);
+        atomic_store_explicit(&ctx->slot[0], ctx->sinfo_a, memory_order_release);
+        atomic_store_explicit(&ctx->slot[1], (++gen << 1) | 1ull, memory_order_release);
+        atomic_fetch_add_explicit(&ctx->cycles, 1, memory_order_relaxed);
+    }
+    return NULL;
+}
+
+static void check_phys_tick(void) {
+    static uint8_t world_st[0x440], world_mt[0x440], holder[0x20], motion_free[0x40], motion_constr[0x40];
+    const float base_mult[6] = {0.95f, 0.96f, 0.98387f /* class 2 sentinel */, 0.97f, 0.98f, 0.99f};
+    const float base_speed[6] = {0.01f, 0.02f, 0.025f /* class 2 sentinel */, 0.06f, 0.08f, 0.10f};
+    const struct { uint8_t *w; uint64_t site, skip; int is_mt; } ws[2] = {
+        {world_st, 0xfbfb6cu, 0xfbfbc0u, 0},
+        {world_mt, 0x1450f24u, 0x1450f78u, 1},
+    };
+    const double rates[] = {30.0, 60.0, 120.0, 240.0, 20.0};
+    const unsigned nframes[] = {30, 60, 120, 240, 20};
+    const unsigned want_ticks[] = {30, 30, 30, 30, 20};
+    for (int wi = 0; wi < 2; wi++) {
+        uint8_t *w = ws[wi].w;
+        memset(w, 0, 0x440);
+        for (int c = 0; c < 6; c++) {
+            float pair[2] = {base_mult[c], base_speed[c]};
+            memcpy(w + 0x314 + 0x20 * c + 8, pair, 8);
+        }
+        uint64_t wp = (uintptr_t)w;
+        memcpy(holder + 0x10, &wp, 8);
+        for (unsigned ri = 0; ri < sizeof rates / sizeof *rates; ri++) {
+            runtime_frame_step_pin(1000.0 / rates[ri]);
+            const float pin_r = page_float(0), eff_r = pin_r > 1.0f ? 1.0f : pin_r;
+            w[0x3ef] = 0; w[0x3ed] = 0; w[0x3ee] = 0;
+            motion_free[0xd] = 0; motion_constr[0xd] = 0;
+            unsigned wticks = 0, fticks = 0, cticks = 0;
+            const uint32_t w_skip = word_at(ws[wi].skip), w_f0 = word_at(0xfc3130), w_f1 = word_at(0xfc3138),
+                           w_c0 = word_at(0xfc416c), w_c1 = word_at(0xfc4174);
+            code_runs(0);
+            put(ws[wi].skip, BR_X28); put(0xfc3130, BR_X28); put(0xfc3138, BR_X28); put(0xfc416c, BR_X28); put(0xfc4174, BR_X28);
+            code_runs(1);
+            for (unsigned f = 0; f < nframes[ri]; f++) {
+                uint8_t prev_w = w[0x3ef];
+                Regs reg; memset(&reg, 0, sizeof reg);
+                reg.x[8] = wp; reg.x[ws[wi].is_mt ? 19 : 20] = (uintptr_t)holder;
+                enter(&reg, m.base + ws[wi].site);
+                int wticked = w[0x3ef] != prev_w;
+                if (wticked) wticks++;
+                for (int c = 0; c < 6; c++) {
+                    float pair[2]; memcpy(pair, w + 0x314 + 0x20 * c + 8, 8);
+                    if (c == 2) {
+                        CHECK(fbits(pair[0]) == fbits(base_mult[2]) && fbits(pair[1]) == fbits(base_speed[2]),
+                              "world %d class 2 untouched at %g fps", wi, rates[ri]);
+                    } else {
+                        float wm = eff_r == 1.0f ? base_mult[c] : powf(base_mult[c], eff_r);
+                        float ws_v = base_speed[c] * eff_r;
+                        CHECK(near_to(pair[0], wm) && near_to(pair[1], ws_v),
+                              "world %d class %d at %g fps: (%g,%g) != (%g,%g)", wi, c, rates[ri], pair[0], pair[1], wm, ws_v);
+                    }
+                }
+                uint8_t prev_f = motion_free[0xd];
+                memset(&reg, 0, sizeof reg);
+                reg.x[0] = wp + 0x2b0; reg.x[7] = (uintptr_t)motion_free;
+                reg.x[9] = 0x1111222233334444ull; reg.x[10] = 0x5555666677778888ull; reg.x[11] = 0x9999aaaabbbbccccull;
+                reg.nzcv = 0xa0000000ull;
+                enter(&reg, m.base + 0xfc3124);
+                int fticked = motion_free[0xd] != prev_f;
+                CHECK(fticked == wticked, "free body tick %d != world tick %d (w%d f%u)", fticked, wticked, wi, f);
+                CHECK(reg.x[9] == 0x1111222233334444ull && reg.x[10] == 0x5555666677778888ull &&
+                      reg.x[11] == 0x9999aaaabbbbccccull && reg.nzcv == 0xa0000000ull,
+                      "free body preserved regs/nzcv");
+                if (fticked) fticks++;
+                uint8_t prev_c = motion_constr[0xd];
+                memset(&reg, 0, sizeof reg);
+                reg.x[0] = wp + 0x2b0; reg.x[23] = (uintptr_t)motion_constr;
+                reg.x[9] = 0xaaaa111122223333ull; reg.x[10] = 0xbbbb444455556666ull; reg.x[11] = 0xcccc777788889999ull;
+                reg.nzcv = 0x60000000ull;
+                enter(&reg, m.base + 0xfc4160);
+                int cticked = motion_constr[0xd] != prev_c;
+                CHECK(cticked == wticked, "constr body tick %d != world tick %d (w%d f%u)", cticked, wticked, wi, f);
+                CHECK(reg.x[9] == 0xaaaa111122223333ull && reg.x[10] == 0xbbbb444455556666ull &&
+                      reg.x[11] == 0xcccc777788889999ull && reg.nzcv == 0x60000000ull,
+                      "constr body preserved regs/nzcv");
+                if (cticked) cticks++;
+            }
+            code_runs(0);
+            put(ws[wi].skip, w_skip); put(0xfc3130, w_f0); put(0xfc3138, w_f1); put(0xfc416c, w_c0); put(0xfc4174, w_c1);
+            CHECK(wticks == want_ticks[ri] && fticks == want_ticks[ri] && cticks == want_ticks[ri],
+                  "world %d at %g fps: ticks w=%u f=%u c=%u, want %u", wi, rates[ri], wticks, fticks, cticks, want_ticks[ri]);
+        }
+    }
+    motion_free[0xd] = 5;
+    Regs reg; memset(&reg, 0, sizeof reg); reg.x[0] = 0xdeadbeef0000ull; reg.x[7] = (uintptr_t)motion_free;
+    run2(0xfc3124, 0xfc3130, 0xfc3138, &reg);
+    CHECK(motion_free[0xd] == 6, "unknown world defaults to ticking (%u)", motion_free[0xd]);
+
+    memset(world_st, 0, 0x440);
+    memset(&reg, 0, sizeof reg); reg.x[20] = (uintptr_t)world_st; reg.s0 = 0.02f; reg.s1 = 0.05f; reg.s8 = 0.25f;
+    run(0x1421460, 0x1421488, &reg);
+    float c2[3]; memcpy(c2, world_st + 0x360, 12);
+    CHECK(near_to(c2[0], 0.05f * 0.25f) && near_to(c2[1], 0.02f * 0.02f) && near_to(c2[2], 0.08f * 0.08f),
+          "class 2 update: speed=%g pos0=%g pos1=%g", c2[0], c2[1], c2[2]);
+
+    /* 16 sequential scene-transition worlds (24 steps each at 60 Hz): old worlds become genuinely idle (>120 steps)
+       and their 8 data-page veneer slots are recycled cleanly without double-scaling or falling back to 1. */
+    static uint8_t many_worlds[16][0x440];
+    runtime_frame_step_pin(1000.0 / 60.0);   /* ratio = 0.5 -> 30 ticks per 60 frames */
+    const uint32_t w_skip_st = word_at(0xfbfbc0), w_f0 = word_at(0xfc3130), w_f1 = word_at(0xfc3138),
+                   w_c0 = word_at(0xfc416c), w_c1 = word_at(0xfc4174);
+    code_runs(0);
+    put(0xfbfbc0, BR_X28); put(0xfc3130, BR_X28); put(0xfc3138, BR_X28); put(0xfc416c, BR_X28); put(0xfc4174, BR_X28);
+    code_runs(1);
+    for (int i = 0; i < 16; i++) {
+        memset(many_worlds[i], 0, 0x440);
+        for (int c = 0; c < 6; c++) {
+            float pair[2] = {base_mult[c], base_speed[c]};
+            memcpy(many_worlds[i] + 0x314 + 0x20 * c + 8, pair, 8);
+        }
+        uint64_t wp = (uintptr_t)many_worlds[i];
+        memcpy(holder + 0x10, &wp, 8);
+        unsigned wt = 0, ft = 0, ct = 0;
+        motion_free[0xd] = 0; motion_constr[0xd] = 0;
+        for (int f = 0; f < 24; f++) {
+            uint8_t pw = many_worlds[i][0x3ef], pf = motion_free[0xd], pc = motion_constr[0xd];
+            memset(&reg, 0, sizeof reg); reg.x[8] = wp; reg.x[20] = (uintptr_t)holder;
+            enter(&reg, m.base + 0xfbfb6c);
+            wt += (unsigned)(many_worlds[i][0x3ef] != pw);
+            memset(&reg, 0, sizeof reg); reg.x[0] = wp + 0x2b0; reg.x[7] = (uintptr_t)motion_free;
+            enter(&reg, m.base + 0xfc3124);
+            ft += (unsigned)(motion_free[0xd] != pf);
+            memset(&reg, 0, sizeof reg); reg.x[0] = wp + 0x2b0; reg.x[23] = (uintptr_t)motion_constr;
+            enter(&reg, m.base + 0xfc4160);
+            ct += (unsigned)(motion_constr[0xd] != pc);
+        }
+        CHECK(wt == 12 && ft == 12 && ct == 12, "world %d/16 at 60Hz: ticks w=%u f=%u c=%u, want 12", i + 1, wt, ft, ct);
+        float c3[2]; memcpy(c3, many_worlds[i] + 0x314 + 0x20 * 3 + 8, 8);
+        CHECK(near_to(c3[0], powf(base_mult[3], 0.5f)) && near_to(c3[1], base_speed[3] * 0.5f),
+              "world %d/16 class 3 scaled at 60Hz", i + 1);
+    }
+
+    /* 9 simultaneously live worlds cycled round-robin at r=0.5 (60 Hz) then switched back to 30 Hz (r=1.0):
+       active worlds are NEVER evicted, ZERO double-scaling occurs across all non-class-2 classes, and ALL 9
+       worlds (including the 9th active world!) hit BOTH body veneers (free & constrained) via the 64-slot table. */
+    static uint8_t rr_worlds[9][0x440];
+    unsigned rr_wt[9] = {0}, rr_ft[9] = {0}, rr_ct[9] = {0};
+    for (int w = 0; w < 9; w++) {
+        memset(rr_worlds[w], 0, 0x440);
+        for (int c = 0; c < 6; c++) {
+            float pair[2] = {base_mult[c], base_speed[c]};
+            memcpy(rr_worlds[w] + 0x314 + 0x20 * c + 8, pair, 8);
+        }
+    }
+    motion_free[0xd] = 0; motion_constr[0xd] = 0;
+    for (int round = 0; round < 20; round++) {
+        for (int w = 0; w < 9; w++) {
+            uint64_t wp = (uintptr_t)rr_worlds[w];
+            memcpy(holder + 0x10, &wp, 8);
+            uint8_t pw = rr_worlds[w][0x3ef], pf = motion_free[0xd], pc = motion_constr[0xd];
+            memset(&reg, 0, sizeof reg); reg.x[8] = wp; reg.x[20] = (uintptr_t)holder;
+            enter(&reg, m.base + 0xfbfb6c);
+            unsigned wtick = (unsigned)(rr_worlds[w][0x3ef] != pw);
+            rr_wt[w] += wtick;
+            memset(&reg, 0, sizeof reg); reg.x[0] = wp + 0x2b0; reg.x[7] = (uintptr_t)motion_free;
+            enter(&reg, m.base + 0xfc3124);
+            unsigned ftick = (unsigned)(motion_free[0xd] != pf);
+            rr_ft[w] += ftick;
+            memset(&reg, 0, sizeof reg); reg.x[0] = wp + 0x2b0; reg.x[23] = (uintptr_t)motion_constr;
+            enter(&reg, m.base + 0xfc4160);
+            unsigned ctick = (unsigned)(motion_constr[0xd] != pc);
+            rr_ct[w] += ctick;
+            CHECK(ftick == wtick && ctick == wtick,
+                  "rr world %d/9 round %d at 60Hz body mismatch: w=%u f=%u c=%u", w + 1, round, wtick, ftick, ctick);
+            for (int c = 0; c < 6; c++) {
+                if (c == 2) continue;
+                float cc[2]; memcpy(cc, rr_worlds[w] + 0x314 + 0x20 * c + 8, 8);
+                CHECK(near_to(cc[0], powf(base_mult[c], 0.5f)) && near_to(cc[1], base_speed[c] * 0.5f),
+                      "rr world %d round %d class %d at 60Hz double-scaled: (%g,%g)", w, round, c, cc[0], cc[1]);
+            }
+        }
+    }
+    for (int w = 0; w < 9; w++)
+        CHECK(rr_wt[w] == 10 && rr_ft[w] == 10 && rr_ct[w] == 10,
+              "rr world %d/9 at 60Hz: w=%u f=%u c=%u, want 10", w + 1, rr_wt[w], rr_ft[w], rr_ct[w]);
+    runtime_frame_step_pin(1000.0 / 30.0);   /* switch back to 30 Hz (r = 1.0) */
+    memset(rr_wt, 0, sizeof rr_wt); memset(rr_ft, 0, sizeof rr_ft); memset(rr_ct, 0, sizeof rr_ct);
+    for (int round = 0; round < 10; round++) {
+        for (int w = 0; w < 9; w++) {
+            uint64_t wp = (uintptr_t)rr_worlds[w];
+            memcpy(holder + 0x10, &wp, 8);
+            uint8_t pw = rr_worlds[w][0x3ef], pf = motion_free[0xd], pc = motion_constr[0xd];
+            memset(&reg, 0, sizeof reg); reg.x[8] = wp; reg.x[20] = (uintptr_t)holder;
+            enter(&reg, m.base + 0xfbfb6c);
+            rr_wt[w] += (unsigned)(rr_worlds[w][0x3ef] != pw);
+            memset(&reg, 0, sizeof reg); reg.x[0] = wp + 0x2b0; reg.x[7] = (uintptr_t)motion_free;
+            enter(&reg, m.base + 0xfc3124);
+            rr_ft[w] += (unsigned)(motion_free[0xd] != pf);
+            memset(&reg, 0, sizeof reg); reg.x[0] = wp + 0x2b0; reg.x[23] = (uintptr_t)motion_constr;
+            enter(&reg, m.base + 0xfc4160);
+            rr_ct[w] += (unsigned)(motion_constr[0xd] != pc);
+            for (int c = 0; c < 6; c++) {
+                if (c == 2) continue;
+                float cc[2]; memcpy(cc, rr_worlds[w] + 0x314 + 0x20 * c + 8, 8);
+                CHECK(near_to(cc[0], base_mult[c]) && near_to(cc[1], base_speed[c]),
+                      "rr world %d round %d class %d at 30Hz restore: (%g,%g)", w, round, c, cc[0], cc[1]);
+            }
+        }
+    }
+    for (int w = 0; w < 9; w++)
+        CHECK(rr_wt[w] == 10 && rr_ft[w] == 10 && rr_ct[w] == 10,
+              "rr world %d/9 at 30Hz: w=%u f=%u c=%u, want 10", w + 1, rr_wt[w], rr_ft[w], rr_ct[w]);
+    runtime_frame_step_pin(1000.0 / 60.0);
+
+    /* Same-address recreation after idle step gap (>120 steps by another world) resets phase cleanly,
+       and a paused (non-recreated) world after idle gap resets phase without double-scaling its classes. */
+    uint8_t *reuse = many_worlds[14], *other = many_worlds[15];
+    uint64_t wp_reuse = (uintptr_t)reuse, wp_other = (uintptr_t)other;
+    memset(reuse, 0, 0x440);
+    for (int c = 0; c < 6; c++) { float pair[2] = {base_mult[c], base_speed[c]}; memcpy(reuse + 0x314 + 0x20 * c + 8, pair, 8); }
+    memcpy(holder + 0x10, &wp_reuse, 8);
+    memset(&reg, 0, sizeof reg); reg.x[8] = wp_reuse; reg.x[20] = (uintptr_t)holder;
+    enter(&reg, m.base + 0xfbfb6c);   /* step 1 at 60 Hz: frames = 0.5, tick = 0 */
+    CHECK(reuse[0x3ef] == 0, "reuse initial step at 60Hz did not tick (%u)", reuse[0x3ef]);
+    memcpy(holder + 0x10, &wp_other, 8);
+    for (int f = 0; f < 130; f++) {
+        memset(&reg, 0, sizeof reg); reg.x[8] = wp_other; reg.x[20] = (uintptr_t)holder;
+        enter(&reg, m.base + 0xfbfb6c);
+    }
+    /* Case A: paused world returns after >120 steps (classes still hold scaled values -> phase reset, no double-scale). */
+    memcpy(holder + 0x10, &wp_reuse, 8);
+    memset(&reg, 0, sizeof reg); reg.x[8] = wp_reuse; reg.x[20] = (uintptr_t)holder;
+    enter(&reg, m.base + 0xfbfb6c);   /* phase reset -> frames = 0.5 -> tick = 0 */
+    CHECK(reuse[0x3ef] == 0, "paused world after idle gap reset phase (w=%u)", reuse[0x3ef]);
+    float c3_paused[2]; memcpy(c3_paused, reuse + 0x314 + 0x20 * 3 + 8, 8);
+    CHECK(near_to(c3_paused[0], powf(base_mult[3], 0.5f)) && near_to(c3_paused[1], base_speed[3] * 0.5f),
+          "paused world not double-scaled: (%g,%g)", c3_paused[0], c3_paused[1]);
+    /* Case B: recreated world at the exact same address (constructor rewrites unscaled defaults -> phase reset + scaled once). */
+    for (int c = 0; c < 6; c++) { float pair[2] = {base_mult[c], base_speed[c]}; memcpy(reuse + 0x314 + 0x20 * c + 8, pair, 8); }
+    reuse[0x3ef] = 0;
+    memset(&reg, 0, sizeof reg); reg.x[8] = wp_reuse; reg.x[20] = (uintptr_t)holder;
+    enter(&reg, m.base + 0xfbfb6c);   /* recreated detected -> phase reset -> frames = 0.5 -> tick = 0 */
+    CHECK(reuse[0x3ef] == 0, "recreated same-address world reset phase (w=%u)", reuse[0x3ef]);
+    float c3_recreated[2]; memcpy(c3_recreated, reuse + 0x314 + 0x20 * 3 + 8, 8);
+    CHECK(near_to(c3_recreated[0], powf(base_mult[3], 0.5f)) && near_to(c3_recreated[1], base_speed[3] * 0.5f),
+          "recreated same-address world scaled once: (%g,%g)", c3_recreated[0], c3_recreated[1]);
+
+    /* Dynamic framerate switching on one live world (already holding an active veneer slot): 30 -> 60 -> 120 -> 30 Hz. */
+    const double seq_hz[] = {30.0, 60.0, 120.0, 30.0};
+    const unsigned seq_n[] = {30, 60, 120, 30};
+    uint8_t *dyn = other;
+    uint64_t wp_dyn = wp_other;
+    memset(dyn, 0, 0x440);
+    for (int c = 0; c < 6; c++) { float pair[2] = {base_mult[c], base_speed[c]}; memcpy(dyn + 0x314 + 0x20 * c + 8, pair, 8); }
+    memcpy(holder + 0x10, &wp_dyn, 8);
+    for (unsigned si = 0; si < 4; si++) {
+        runtime_frame_step_pin(1000.0 / seq_hz[si]);
+        const float pr = page_float(0), er = pr > 1.0f ? 1.0f : pr;
+        unsigned wt = 0, ft = 0;
+        dyn[0x3ef] = 0; motion_free[0xd] = 0;
+        for (unsigned f = 0; f < seq_n[si]; f++) {
+            uint8_t pw = dyn[0x3ef], pf = motion_free[0xd];
+            memset(&reg, 0, sizeof reg); reg.x[8] = wp_dyn; reg.x[20] = (uintptr_t)holder;
+            enter(&reg, m.base + 0xfbfb6c);
+            wt += (unsigned)(dyn[0x3ef] != pw);
+            memset(&reg, 0, sizeof reg); reg.x[0] = wp_dyn + 0x2b0; reg.x[7] = (uintptr_t)motion_free;
+            enter(&reg, m.base + 0xfc3124);
+            ft += (unsigned)(motion_free[0xd] != pf);
+        }
+        CHECK(wt == 30 && ft == 30, "dynamic switch step %u (%gHz): w=%u f=%u", si, seq_hz[si], wt, ft);
+        float c3_dyn[2]; memcpy(c3_dyn, dyn + 0x314 + 0x20 * 3 + 8, 8);
+        float wm = er == 1.0f ? base_mult[3] : powf(base_mult[3], er), ws_v = base_speed[3] * er;
+        CHECK(near_to(c3_dyn[0], wm) && near_to(c3_dyn[1], ws_v),
+              "dynamic switch step %u (%gHz) class 3: (%g,%g) != (%g,%g)", si, seq_hz[si], c3_dyn[0], c3_dyn[1], wm, ws_v);
+    }
+
+    /* 64-slot body veneer traversal + deterministic & concurrent A -> B -> A ABA recycle proofs:
+       1. data_page+0x80 holds a 16-byte aligned pointer to the 64-slot table; cleared slots 0..62 must not
+          truncate traversal to slot 63 (the 64th slot).
+       2. Deterministic ABA probe: entering the real veneer mid-read with stale seq1=(100<<1)|0 while slot 0
+          has recycled A -> B -> A to {key=sinfo_a, state=(102<<1)|0} MUST reject via seq1 != seq2 and run orig_ldrb.
+       3. Concurrent 50,000-read pthread stress against continuous A(tick=1) -> B(tick=0) -> A(tick=1) ABA recycles
+          MUST observe 0 torn reads across both BODY_FREE and BODY_CONSTR. */
+    uint64_t tbl_ptr = atomic_load_explicit((_Atomic uint64_t *)(void *)(m.base + DATA_PAGE + 0x80), memory_order_acquire);
+    CHECK(tbl_ptr != 0 && (tbl_ptr & 15u) == 0, "64-slot table pointer at data_page+0x80 aligned (%#llx)", (unsigned long long)tbl_ptr);
+    _Atomic uint64_t *tbl = (_Atomic uint64_t *)(uintptr_t)tbl_ptr;
+    uint64_t saved_tbl[128];
+    for (int i = 0; i < 128; i++) saved_tbl[i] = atomic_load_explicit(&tbl[i], memory_order_relaxed);
+    const uint64_t sinfo_a = 0x11112222333302b0ull, sinfo_b = 0x44445555666602b0ull;
+    for (int s = 0; s < 64; s++) {
+        atomic_store_explicit(&tbl[2 * s + 1], ((uint64_t)(s + 1) << 1) | 1ull, memory_order_release);
+        atomic_store_explicit(&tbl[2 * s + 0], 0, memory_order_release);
+    }
+    atomic_store_explicit(&tbl[2 * 63 + 0], sinfo_a, memory_order_release);
+    atomic_store_explicit(&tbl[2 * 63 + 1], (100ull << 1) | 0ull, memory_order_release);
+    motion_free[0xd] = 7; motion_constr[0xd] = 9;
+    memset(&reg, 0, sizeof reg); reg.x[0] = sinfo_a; reg.x[7] = (uintptr_t)motion_free;
+    enter(&reg, m.base + 0xfc3124);
+    memset(&reg, 0, sizeof reg); reg.x[0] = sinfo_a; reg.x[23] = (uintptr_t)motion_constr;
+    enter(&reg, m.base + 0xfc4160);
+    CHECK(motion_free[0xd] == 7 && motion_constr[0xd] == 9,
+          "body veneers traverse 63 zero slots to 64th slot (f=%u c=%u)", motion_free[0xd], motion_constr[0xd]);
+
+    /* Deterministic A -> B -> A ABA probe on BOTH real patched body veneers (at v + 0x38, right after R1). */
+    atomic_store_explicit(&tbl[2 * 63 + 1], (101ull << 1) | 1ull, memory_order_release);
+    atomic_store_explicit(&tbl[2 * 63 + 0], 0, memory_order_release);
+    atomic_store_explicit(&tbl[0], sinfo_a, memory_order_release);
+    atomic_store_explicit(&tbl[1], (100ull << 1) | 0ull, memory_order_release);
+    /* Control: matching generation (seq1 == seq2 == (100<<1)|0, key == sinfo_a) skips cleanly. */
+    motion_free[0xd] = 10; motion_constr[0xd] = 20;
+    enter_after_r1(m.base + BLOCK + 408 + 0x38, sinfo_a, motion_free, (void *)&tbl[0], (100ull << 1) | 0ull, (void *)&tbl[1]);
+    enter_after_r1(m.base + BLOCK + 516 + 0x38, sinfo_a, motion_constr, (void *)&tbl[0], (100ull << 1) | 0ull, (void *)&tbl[1]);
+    CHECK(motion_free[0xd] == 10 && motion_constr[0xd] == 20,
+          "deterministic seqlock control skips (f=%u c=%u)", motion_free[0xd], motion_constr[0xd]);
+    /* ABA: slot recycled A -> B(gen 100, tick 0) -> A(gen 102, tick 0); stale seq1=(100<<1)|0 vs live seq2=(102<<1)|0
+       MUST reject even though key == sinfo_a and tick == 0! */
+    atomic_store_explicit(&tbl[1], (102ull << 1) | 0ull, memory_order_release);
+    enter_after_r1(m.base + BLOCK + 408 + 0x38, sinfo_a, motion_free, (void *)&tbl[0], (100ull << 1) | 0ull, (void *)&tbl[1]);
+    enter_after_r1(m.base + BLOCK + 516 + 0x38, sinfo_a, motion_constr, (void *)&tbl[0], (100ull << 1) | 0ull, (void *)&tbl[1]);
+    CHECK(motion_free[0xd] == 11 && motion_constr[0xd] == 21,
+          "deterministic A->B->A ABA probe rejected stale gen (f=%u c=%u)", motion_free[0xd], motion_constr[0xd]);
+
+    /* Concurrent continuous A(tick=1) -> B(tick=0) -> A(tick=1) ABA recycle stress test. */
+    atomic_store_explicit(&tbl[0], sinfo_a, memory_order_release);
+    atomic_store_explicit(&tbl[1], (999ull << 1) | 1ull, memory_order_release);
+    RecycleRaceCtx rctx = {.slot = &tbl[0], .sinfo_a = sinfo_a, .sinfo_b = sinfo_b, .stop = 0, .cycles = 0};
+    pthread_t rthr;
+    unsigned torn_free = 0, torn_constr = 0;
+    if (pthread_create(&rthr, NULL, recycle_race_writer, &rctx) == 0) {
+        for (int iter = 0; iter < 50000; iter++) {
+            uint8_t pf = motion_free[0xd], pc = motion_constr[0xd];
+            memset(&reg, 0, sizeof reg); reg.x[0] = sinfo_a; reg.x[7] = (uintptr_t)motion_free;
+            enter(&reg, m.base + 0xfc3124);
+            if (motion_free[0xd] == pf) torn_free++;
+            memset(&reg, 0, sizeof reg); reg.x[0] = sinfo_a; reg.x[23] = (uintptr_t)motion_constr;
+            enter(&reg, m.base + 0xfc4160);
+            if (motion_constr[0xd] == pc) torn_constr++;
+        }
+        atomic_store_explicit(&rctx.stop, 1, memory_order_release);
+        pthread_join(rthr, NULL);
+    } else {
+        CHECK(0, "pthread_create recycle_race_writer failed");
+    }
+    CHECK(torn_free == 0 && torn_constr == 0 && atomic_load_explicit(&rctx.cycles, memory_order_relaxed) > 0,
+          "concurrent A->B->A ABA stress: free=%u constr=%u cycles=%llu",
+          torn_free, torn_constr, (unsigned long long)atomic_load_explicit(&rctx.cycles, memory_order_relaxed));
+    for (int i = 0; i < 128; i++) atomic_store_explicit(&tbl[i], saved_tbl[i], memory_order_release);
+
+    code_runs(0);
+    put(0xfbfbc0, w_skip_st); put(0xfc3130, w_f0); put(0xfc3138, w_f1); put(0xfc416c, w_c0); put(0xfc4174, w_c1);
+    runtime_frame_step_pin(0);
+}
 
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "patch";
@@ -394,7 +817,7 @@ int main(int argc, char **argv) {
     unsigned changed = 0;
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) if (word_at(SITES[i].off) != SITES[i].word) { changed++; printf("changed main+%#x\n", SITES[i].off); }
     if (!strcmp(mode, "patch")) {
-        CHECK(changed == 14 + 9 + 13 + 1, "%u words changed", changed);
+        CHECK(changed == 19 + 9 + 13 + 1, "%u words changed", changed);
         CHECK(near_to(page_float(0), 0.5f), "the first frames' ratio is %g", page_float(0));
         const float ratios[] = {0.5f, 0.23f, 0.3f, 0.6f, 1.0f, 1.7f};
         for (unsigned i = 0; i < sizeof ratios / sizeof *ratios; i++) { runtime_frame_step_pin(ratios[i] / 30 * 1000); run_all(roundf(ratios[i] / 30 * 1e6f) / 1e6f * 30); }
@@ -414,10 +837,11 @@ int main(int argc, char **argv) {
         CHECK(runtime_shadow_res_saved() == 2048 && !strcmp(last_saved_name, "shadows.txt") && !strcmp(last_saved_word, "2048"), "shadow save 2048");
         runtime_shadow_res_save(0);
         CHECK(runtime_shadow_res_saved() == 0 && !strcmp(last_saved_word, "off"), "shadow save off");
+        check_phys_tick();
         check_canvas(0);   /* last: it presents frames */
         check_aspect();
     } else if (!strcmp(mode, "shadow-on")) {
-        CHECK(changed == 14 + 9 + 13 + 1 + 4, "shadow-on: %u words changed", changed);
+        CHECK(changed == 19 + 9 + 13 + 1 + 4, "shadow-on: %u words changed", changed);
         check_shadow(1, 0);
         printf("shadow-on locked=%d saved=%d\n", runtime_shadow_res_locked(), runtime_shadow_res_saved());
         /* Toggling off saves next launch as off without altering this run's patched cascade table. */
@@ -425,7 +849,7 @@ int main(int argc, char **argv) {
         CHECK(runtime_shadow_res_saved() == 0 && !strcmp(last_saved_name, "shadows.txt") && !strcmp(last_saved_word, "off"), "shadow toggle off saves off");
         check_shadow(1, 0);
     } else if (!strcmp(mode, "shadow-on-5k")) {
-        CHECK(changed == 14 + 14 + 13 + 1 + 4, "shadow-on-5k: %u words changed", changed);
+        CHECK(changed == 19 + 14 + 13 + 1 + 4, "shadow-on-5k: %u words changed", changed);
         check_shadow(1, 1);
     } else if (!strcmp(mode, "shadow-off")) {
         check_shadow(0, 0);

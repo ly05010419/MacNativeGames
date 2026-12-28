@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOTK = ROOT / 'games/totk'
 RATIO = 14   # the words the camera patches change: aspect (12), pouch (1) and FOV (1)
 SWITCHES = {'TOTK_PAD_REPEAT': 2, 'TOTK_BLEND_FIRST_STEP': 1, 'TOTK_SOUND_FRAME': 1, 'TOTK_ARROW_GRAVITY': 1,
-            'TOTK_KF_ANGLE': 1, 'TOTK_EMIT_WAIT': 1, 'TOTK_OUTPUT_RES': 9}   # the words each one's patch changes
+            'TOTK_KF_ANGLE': 1, 'TOTK_EMIT_WAIT': 1, 'TOTK_PHYS_TICK': 5, 'TOTK_OUTPUT_RES': 9}   # the words each one's patch changes
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and platform.machine() == 'arm64', 'runs the patched code: an Apple chip')
@@ -86,7 +86,7 @@ class Bw2Patches(unittest.TestCase):
             with self.subTest(name):
                 result = self.run_mode('switch', **{name: '0'})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn(f'{14 + 9 + RATIO - words} words changed', result.stdout)
+                self.assertIn(f'{19 + 9 + RATIO - words} words changed', result.stdout)
 
     def test_fov_env_and_file_startup(self):
         env_res = self.run_mode('fov-start', TOTK_FOV_SCALE='1.25', TEST_FOV_FILE='140')
@@ -114,10 +114,10 @@ class Bw2Patches(unittest.TestCase):
         self.assertIn('shadow-off changed=42 locked=0 saved=0', file_reset.stdout)
         override_off = self.run_mode('shadow-off', TOTK_SHADOW_RES='0', TEST_SHADOW_FILE='2048\n')
         self.assertEqual(override_off.returncode, 0, override_off.stdout + override_off.stderr)
-        self.assertIn('shadow-off changed=37 locked=1 saved=2048', override_off.stdout)
+        self.assertIn('shadow-off changed=42 locked=1 saved=2048', override_off.stdout)
         no_heaps = self.run_mode('shadow-off', TOTK_SHADOW_RES='2048', TOTK_OUTPUT_RES='0')
         self.assertEqual(no_heaps.returncode, 0, no_heaps.stdout + no_heaps.stderr)
-        self.assertIn('shadow-off changed=28 locked=1 saved=0', no_heaps.stdout)
+        self.assertIn('shadow-off changed=33 locked=1 saved=0', no_heaps.stdout)
         with tempfile.TemporaryDirectory() as app:
             mark = Path(app) / 'extracted/bw2/native-5k'
             mark.parent.mkdir(parents=True)
@@ -134,6 +134,11 @@ class Bw2Patches(unittest.TestCase):
         for offset, message in (('13cc988', 'frame-step'), ('f3690c', 'frame-step'), ('b69768', 'held-button'),
                                 ('8c9f68', 'camera blend'), ('1400fa8', 'sound frame'), ('252548', 'arrow'),
                                 ('16606d4', 'moving platform'), ('52074', 'particle emitter'),
+                                ('fbfb6c', 'Havok deactivation'), ('1450f24', 'Havok deactivation'),
+                                ('fc3124', 'Havok deactivation'), ('fc4160', 'Havok deactivation'),
+                                ('1421464', 'Havok deactivation'), ('1421470', 'Havok deactivation'),
+                                ('1421478', 'Havok deactivation'), ('142147c', 'Havok deactivation'),
+                                ('1421480', 'Havok deactivation'),
                                 ('f3da60', 'display mode and heap'), ('db6e20', 'camera ratio'), ('9eacb0', 'pouch camera'),
                                 ('db6de8', 'field of view'), ('b6d248', 'field of view'), ('f38f4c', 'display mode and heap')):
             with self.subTest(offset):
@@ -142,7 +147,7 @@ class Bw2Patches(unittest.TestCase):
                 self.assertIn(f'runtime_fail: Breath of the Wild NS2: {message} code differs', result.stdout)
 
     def test_veneer_space_in_use_is_refused(self):
-        for at in (0, 33, 70, 100, 180, 260, 295):
+        for at in (0, 33, 70, 100, 180, 260, 295, 340, 376, 412, 512, 520, 620):
             with self.subTest(at):
                 result = self.run_mode('tail-in-use', str(at))
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
