@@ -1624,9 +1624,9 @@ static NSRect diagram_call_row(const DiagramPad *d, int side, int i) {
  NSColor *line=[NSColor colorWithCalibratedWhite:1 alpha:0.55];
  int sel=self.selected;
 #define TARGET(p) controller_map_target(map[p])
- /* a button that drives nothing but takes the screenshot when held is coloured as the screenshot */
- int shot=runtime_gamepad_screenshot_button();
-#define SHAPE(p) (TARGET(p)>=0?TARGET(p):(p)==shot?KEYMAP_SCREENSHOT:-1)
+ /* a button that drives nothing but takes the screenshot or opens the settings panel is coloured as a system action */
+ int shot=runtime_gamepad_screenshot_button(),panelBtn=runtime_gamepad_settings_button();
+#define SHAPE(p) ((p)==panelBtn?KEYMAP_SCREENSHOT:TARGET(p)>=0?TARGET(p):(p)==shot?KEYMAP_SCREENSHOT:-1)
  for(int p=6;p<=9;p++)diagram_shape([NSBezierPath bezierPathWithRoundedRect:[self shapeOf:p pad:&d] xRadius:p>=8?12:10 yRadius:p>=8?12:10],SHAPE(p),sel==p,0.25);
  /* the body: one outline with two grips */
  NSBezierPath *b=[NSBezierPath bezierPath];
@@ -1665,7 +1665,7 @@ static NSRect diagram_call_row(const DiagramPad *d, int side, int i) {
   [col setFill];[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(c.at.x-2.5,c.at.y-2.5,5,5)] fill];
   NSString *button=c.stick?(c.stick==1?settings_text("左摇杆","Left stick"):settings_text("右摇杆","Right stick")):
    c.physical==4||c.physical==5?[settings_pad_button(c.physical,family) stringByAppendingString:settings_text("（按下）"," (press)")]:settings_pad_button(c.physical,family);
-  NSString *what=panel?settings_text("设置面板","Settings panel"):held?[NSString stringWithFormat:@(TOTK_UI("截图（长按 %d 秒）","Screenshot (hold %d s)")),CONTROLLER_SCREENSHOT_HOLD_MS/1000]:
+  NSString *what=panel?settings_text("设置面板","Settings panel"):held?settings_text("截图","Screenshot"):
    c.stick?(c.stick==1?settings_text("移动","Move"):diagram_right_stick_text()):a>=0?diagram_action_name(a):@"—";
   NSTextAlignment al=s?NSTextAlignmentLeft:NSTextAlignmentRight;
   if(c.physical==sel&&sel>=0){NSBezierPath *hl=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(row,-4,-1) xRadius:5 yRadius:5];
@@ -1676,13 +1676,17 @@ static NSRect diagram_call_row(const DiagramPad *d, int side, int i) {
 #undef SHAPE
 #undef TARGET
  static const char *const families[GAMEPAD_TYPE_COUNT]={"","Xbox","PlayStation","Switch"};
+#ifdef SETTINGS_PAD_HOTKEY_CONTROLS
+ diagram_text([NSString stringWithFormat:@(TOTK_UI("手柄（%s）","Controller (%s)")),families[family]],
+  NSMakeRect(cx-150,y0+224,300,16),11,NSFontWeightSemibold,dim,NSTextAlignmentCenter);
+ diagram_missing_line(1,NSMakeRect(8,y0+290,self.bounds.size.width-16,16));
+#else
  diagram_text([NSString stringWithFormat:@(TOTK_UI("手柄（%s） · 设置面板：%@","Controller (%s) · settings panel: %@")),families[family],settings_panel_pad_text(family)],
   NSMakeRect(cx-150,y0+226,300,16),11,NSFontWeightSemibold,dim,NSTextAlignmentCenter);
- /* the screenshot hold, whichever button has it (a button the drawing does not show, such as the touchpad of an Xbox
-    layout, is named here too) */
  diagram_text([NSString stringWithFormat:@(TOTK_UI("截图：%@","Screenshot: %@")),settings_shot_pad_text(family)],
   NSMakeRect(cx-150,y0+242,300,16),11,NSFontWeightSemibold,dim,NSTextAlignmentCenter);
  diagram_missing_line(1,NSMakeRect(8,y0+264,self.bounds.size.width-16,16));
+#endif
 }
 @end
 #endif

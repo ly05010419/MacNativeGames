@@ -937,7 +937,7 @@ void runtime_gamepad_settings_enable(int enabled);
 int runtime_gamepad_settings_requested(void);
 void runtime_gamepad_text_capture(int on);
 void runtime_gamepad_text_read(RuntimeGamepadState *out);
-int runtime_gamepad_screenshot_button(void);               /* the button held 3 s for a screenshot (controller_map.h), -1 none */
+int runtime_gamepad_screenshot_button(void);               /* the button for a screenshot (short press when unmapped, hold 1 s when shared), -1 none */
 void runtime_gamepad_screenshot_button_set(int physical); /* the key bindings; saved in controller-screenshot.txt (none: "none"), the touchpad the default */
 /* The controller's capture button (runtime/gamepad.m): the Share button of a controller GameController reports, or bit 5
    of a Switch controller's 0x30 HID report. The hook is called once per press, on the main queue; the window (frontend.m)
@@ -1605,7 +1605,7 @@ void runtime_gamepad_settings_enable(int enabled);
 int runtime_gamepad_settings_requested(void);
 void runtime_gamepad_text_capture(int on);
 void runtime_gamepad_text_read(RuntimeGamepadState *out);
-int runtime_gamepad_screenshot_button(void);               /* the button held 3 s for a screenshot (controller_map.h), -1 none */
+int runtime_gamepad_screenshot_button(void);               /* the button for a screenshot (short press when unmapped, hold 1 s when shared), -1 none */
 void runtime_gamepad_screenshot_button_set(int physical); /* the key bindings; saved in controller-screenshot.txt (none: "none"), the touchpad the default */
 /* The controller's capture button (runtime/gamepad.m): the Share button of a controller GameController reports, or bit 5
    of a Switch controller's 0x30 HID report. The hook is called once per press, on the main queue; the window (frontend.m)
@@ -1745,7 +1745,7 @@ int runtime_gamepad_settings_requested(void);
 void runtime_gamepad_text_capture(int on);
 void runtime_gamepad_text_read(RuntimeGamepadState *out);
 int runtime_gamepad_battery_left_percent(void);   /* runtime/gamepad.m: a Joy-Con pair's left one, -1 none or unknown (the corner box) */
-int runtime_gamepad_screenshot_button(void);               /* the button held 3 s for a screenshot (controller_map.h), -1 none */
+int runtime_gamepad_screenshot_button(void);               /* the button for a screenshot (short press when unmapped, hold 1 s when shared), -1 none */
 void runtime_gamepad_screenshot_button_set(int physical); /* the key bindings; saved in controller-screenshot.txt (none: "none"), the touchpad the default */
 /* The controller's capture button (runtime/gamepad.m, as games/odyssey): the Share button of a controller GameController
    reports, or bit 5 of a Switch controller's 0x30 HID report (a Pro Controller's square button below the D-pad). The hook is
@@ -1848,7 +1848,7 @@ void runtime_gamepad_settings_enable(int enabled);
 int runtime_gamepad_settings_requested(void);
 int runtime_gamepad_settings_button(void);               /* -1: L3 + R3 together; else the physical button (controller_map.h) */
 void runtime_gamepad_settings_button_set(int physical);   /* the key bindings; saved in controller-settings.txt, -1 the default */
-int runtime_gamepad_screenshot_button(void);               /* the button held 3 s for a screenshot (controller_map.h), -1 none */
+int runtime_gamepad_screenshot_button(void);               /* the button for a screenshot (short press when unmapped, hold 1 s when shared), -1 none */
 void runtime_gamepad_screenshot_button_set(int physical); /* the key bindings; saved in controller-screenshot.txt (none: "none"), the touchpad the default */
 /* The controller's capture button (runtime/gamepad.m, as games/totk): the Share button of a controller GameController
    reports, or bit 5 of a Switch controller's 0x30 HID report (a Pro Controller's square button below the D-pad). The hook is

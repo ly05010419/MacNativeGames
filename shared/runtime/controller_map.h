@@ -22,6 +22,7 @@
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -137,6 +138,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 /* The mouse buttons' lines that games/totk's layout has after the touchpad (the shared settings panel names them from
    here): none in this game, whose mouse only clicks as the keyboard layout says (keyboard_map.h). */
 enum { CONTROLLER_MOUSE_FIRST = CONTROLLER_BUTTONS };
@@ -260,7 +262,14 @@ static inline int controller_map_parse(const char *text, uint16_t map[CONTROLLER
    the capture button's picture, once per hold; the touchpad by default, any of buttons 0-16 picked in the key bindings
    (runtime/gamepad.m, controller-screenshot.txt), or none. It is in no layout file: the button keeps what it drives (a
    Switch button, the settings panel) and the hold only adds the picture. */
-enum { CONTROLLER_SCREENSHOT_DEFAULT = 16, CONTROLLER_SCREENSHOT_HOLD_MS = 3000 };
+enum { CONTROLLER_SCREENSHOT_DEFAULT = 16, CONTROLLER_SCREENSHOT_HOLD_MS = 1000 };
+/* Hold duration (ms) for the controller screenshot button: 0 (immediate short press) when the button drives neither
+   a game action nor the settings panel; CONTROLLER_SCREENSHOT_HOLD_MS (1 s) when it shares the button with another
+   function, so normal presses do not take stray pictures. */
+static inline int controller_screenshot_hold_ms(const uint16_t map[CONTROLLER_BUTTONS], int settings_button, int shot_button) {
+    if (shot_button < 0 || shot_button > CONTROLLER_SWITCH_BUTTONS) return 0;
+    return (map[shot_button] != 0 || settings_button == shot_button) ? CONTROLLER_SCREENSHOT_HOLD_MS : 0;
+}
 typedef struct { uint64_t since; int down, fired; } ControllerHold;   /* since: ns, when this hold began */
 /* The hold after one look at the button (pressed, at now ns): *fire is 1 the first time it has been down need ns, once per
    hold; letting go starts the next hold afresh. */
@@ -308,6 +317,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad"};
@@ -422,6 +432,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -577,6 +588,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -725,7 +737,14 @@ static inline int controller_reach_parse(const char *text, float reach[8], const
    the capture button's picture, once per hold; the touchpad by default, any of buttons 0-16 picked in the key bindings
    (runtime/gamepad.m, controller-screenshot.txt), or none. It is in no layout file: the button keeps what it drives (a
    Switch button, the settings panel) and the hold only adds the picture. */
-enum { CONTROLLER_SCREENSHOT_DEFAULT = 16, CONTROLLER_SCREENSHOT_HOLD_MS = 3000 };
+enum { CONTROLLER_SCREENSHOT_DEFAULT = 16, CONTROLLER_SCREENSHOT_HOLD_MS = 1000 };
+/* Hold duration (ms) for the controller screenshot button: 0 (immediate short press) when the button drives neither
+   a game action nor the settings panel; CONTROLLER_SCREENSHOT_HOLD_MS (1 s) when it shares the button with another
+   function, so normal presses do not take stray pictures. */
+static inline int controller_screenshot_hold_ms(const uint16_t map[CONTROLLER_BUTTONS], int settings_button, int shot_button) {
+    if (shot_button < 0 || shot_button > CONTROLLER_SWITCH_BUTTONS) return 0;
+    return (map[shot_button] != 0 || settings_button == shot_button) ? CONTROLLER_SCREENSHOT_HOLD_MS : 0;
+}
 typedef struct { uint64_t since; int down, fired; } ControllerHold;   /* since: ns, when this hold began */
 /* The hold after one look at the button (pressed, at now ns): *fire is 1 the first time it has been down need ns, once per
    hold; letting go starts the next hold afresh. */
@@ -774,6 +793,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad"};
@@ -888,6 +908,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -1034,6 +1055,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad"};
@@ -1145,6 +1167,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -1259,6 +1282,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad"};
@@ -1373,6 +1397,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -1521,6 +1546,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 /* The mouse buttons' lines that games/totk's layout has after the touchpad (the shared settings panel names them from
    here): none in this game, whose mouse only clicks as the keyboard layout says (keyboard_map.h). */
 enum { CONTROLLER_MOUSE_FIRST = CONTROLLER_BUTTONS };
@@ -1644,7 +1670,14 @@ static inline int controller_map_parse(const char *text, uint16_t map[CONTROLLER
    the capture button's picture, once per hold; the touchpad by default, any of buttons 0-16 picked in the key bindings
    (runtime/gamepad.m, controller-screenshot.txt), or none. It is in no layout file: the button keeps what it drives (a
    Switch button, the settings panel) and the hold only adds the picture. */
-enum { CONTROLLER_SCREENSHOT_DEFAULT = 16, CONTROLLER_SCREENSHOT_HOLD_MS = 3000 };
+enum { CONTROLLER_SCREENSHOT_DEFAULT = 16, CONTROLLER_SCREENSHOT_HOLD_MS = 1000 };
+/* Hold duration (ms) for the controller screenshot button: 0 (immediate short press) when the button drives neither
+   a game action nor the settings panel; CONTROLLER_SCREENSHOT_HOLD_MS (1 s) when it shares the button with another
+   function, so normal presses do not take stray pictures. */
+static inline int controller_screenshot_hold_ms(const uint16_t map[CONTROLLER_BUTTONS], int settings_button, int shot_button) {
+    if (shot_button < 0 || shot_button > CONTROLLER_SWITCH_BUTTONS) return 0;
+    return (map[shot_button] != 0 || settings_button == shot_button) ? CONTROLLER_SCREENSHOT_HOLD_MS : 0;
+}
 typedef struct { uint64_t since; int down, fired; } ControllerHold;   /* since: ns, when this hold began */
 /* The hold after one look at the button (pressed, at now ns): *fire is 1 the first time it has been down need ns, once per
    hold; letting go starts the next hold afresh. */
@@ -1695,6 +1728,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 /* The mouse buttons' lines that games/totk's layout has after the touchpad (the shared settings panel names them from
    here): none in this game, whose mouse only clicks as the keyboard layout says (keyboard_map.h). */
 enum { CONTROLLER_MOUSE_FIRST = CONTROLLER_BUTTONS };
@@ -1818,7 +1852,14 @@ static inline int controller_map_parse(const char *text, uint16_t map[CONTROLLER
    the capture button's picture, once per hold; the touchpad by default, any of buttons 0-16 picked in the key bindings
    (runtime/gamepad.m, controller-screenshot.txt), or none. It is in no layout file: the button keeps what it drives (a
    Switch button, the settings panel) and the hold only adds the picture. */
-enum { CONTROLLER_SCREENSHOT_DEFAULT = 16, CONTROLLER_SCREENSHOT_HOLD_MS = 3000 };
+enum { CONTROLLER_SCREENSHOT_DEFAULT = 16, CONTROLLER_SCREENSHOT_HOLD_MS = 1000 };
+/* Hold duration (ms) for the controller screenshot button: 0 (immediate short press) when the button drives neither
+   a game action nor the settings panel; CONTROLLER_SCREENSHOT_HOLD_MS (1 s) when it shares the button with another
+   function, so normal presses do not take stray pictures. */
+static inline int controller_screenshot_hold_ms(const uint16_t map[CONTROLLER_BUTTONS], int settings_button, int shot_button) {
+    if (shot_button < 0 || shot_button > CONTROLLER_SWITCH_BUTTONS) return 0;
+    return (map[shot_button] != 0 || settings_button == shot_button) ? CONTROLLER_SCREENSHOT_HOLD_MS : 0;
+}
 typedef struct { uint64_t since; int down, fired; } ControllerHold;   /* since: ns, when this hold began */
 /* The hold after one look at the button (pressed, at now ns): *fire is 1 the first time it has been down need ns, once per
    hold; letting go starts the next hold afresh. */
@@ -1866,6 +1907,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad"};
@@ -1984,6 +2026,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -2132,7 +2175,14 @@ static inline int controller_reach_parse(const char *text, float reach[8], const
    the capture button's picture, once per hold; the touchpad by default, any of buttons 0-16 picked in the key bindings
    (runtime/gamepad.m, controller-screenshot.txt), or none. It is in no layout file: the button keeps what it drives (a
    Switch button, the settings panel) and the hold only adds the picture. */
-enum { CONTROLLER_SCREENSHOT_DEFAULT = 16, CONTROLLER_SCREENSHOT_HOLD_MS = 3000 };
+enum { CONTROLLER_SCREENSHOT_DEFAULT = 16, CONTROLLER_SCREENSHOT_HOLD_MS = 1000 };
+/* Hold duration (ms) for the controller screenshot button: 0 (immediate short press) when the button drives neither
+   a game action nor the settings panel; CONTROLLER_SCREENSHOT_HOLD_MS (1 s) when it shares the button with another
+   function, so normal presses do not take stray pictures. */
+static inline int controller_screenshot_hold_ms(const uint16_t map[CONTROLLER_BUTTONS], int settings_button, int shot_button) {
+    if (shot_button < 0 || shot_button > CONTROLLER_SWITCH_BUTTONS) return 0;
+    return (map[shot_button] != 0 || settings_button == shot_button) ? CONTROLLER_SCREENSHOT_HOLD_MS : 0;
+}
 typedef struct { uint64_t since; int down, fired; } ControllerHold;   /* since: ns, when this hold began */
 /* The hold after one look at the button (pressed, at now ns): *fire is 1 the first time it has been down need ns, once per
    hold; letting go starts the next hold afresh. */
@@ -2185,6 +2235,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -2305,7 +2356,14 @@ static inline int controller_map_parse(const char *text, uint16_t map[CONTROLLER
    the capture button's picture, once per hold; the touchpad by default, any of buttons 0-16 picked in the key bindings
    (runtime/gamepad.m, controller-screenshot.txt), or none. It is in no layout file: the button keeps what it drives (a
    Switch button, the settings panel) and the hold only adds the picture. */
-enum { CONTROLLER_SCREENSHOT_DEFAULT = 16, CONTROLLER_SCREENSHOT_HOLD_MS = 3000 };
+enum { CONTROLLER_SCREENSHOT_DEFAULT = 16, CONTROLLER_SCREENSHOT_HOLD_MS = 1000 };
+/* Hold duration (ms) for the controller screenshot button: 0 (immediate short press) when the button drives neither
+   a game action nor the settings panel; CONTROLLER_SCREENSHOT_HOLD_MS (1 s) when it shares the button with another
+   function, so normal presses do not take stray pictures. */
+static inline int controller_screenshot_hold_ms(const uint16_t map[CONTROLLER_BUTTONS], int settings_button, int shot_button) {
+    if (shot_button < 0 || shot_button > CONTROLLER_SWITCH_BUTTONS) return 0;
+    return (map[shot_button] != 0 || settings_button == shot_button) ? CONTROLLER_SCREENSHOT_HOLD_MS : 0;
+}
 typedef struct { uint64_t since; int down, fired; } ControllerHold;   /* since: ns, when this hold began */
 /* The hold after one look at the button (pressed, at now ns): *fire is 1 the first time it has been down need ns, once per
    hold; letting go starts the next hold afresh. */

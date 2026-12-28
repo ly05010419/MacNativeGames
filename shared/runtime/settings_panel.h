@@ -426,14 +426,18 @@ static NSString *settings_pad_button(int physical, int family) {
 /* The controller's way to the settings panel, as the key bindings show it. */
 static NSString *settings_panel_pad_text(int family) {
  int b=runtime_gamepad_settings_button();
+ if(b==CONTROLLER_SETTINGS_NONE)return @"—";
  if(b>=0)return settings_pad_button(b,family);
  return [NSString stringWithFormat:@"%@ + %@",settings_pad_button(4,family),settings_pad_button(5,family)];
 }
-/* The controller's screenshot button, as the key bindings show it: the button and how long it is held, or none. */
+/* The controller's screenshot button, as the key bindings show it: short press when unmapped, hold 1 s when shared. */
 static NSString *settings_shot_pad_text(int family) {
  int b=runtime_gamepad_screenshot_button();
  if(b<0)return @"—";
- return [NSString stringWithFormat:@(TOTK_UI("%@ 长按 %d 秒","%@ held %d s")),settings_pad_button(b,family),CONTROLLER_SCREENSHOT_HOLD_MS/1000];
+ uint16_t map[CONTROLLER_BUTTONS];uint8_t modes[CONTROLLER_BUTTONS];runtime_controller_map_get(map,modes);
+ int holdMs=controller_screenshot_hold_ms(map,runtime_gamepad_settings_button(),b);
+ if(holdMs>0)return [NSString stringWithFormat:@(TOTK_UI("%@（长按 %d 秒）","%@ (hold %d s)")),settings_pad_button(b,family),holdMs/1000];
+ return settings_pad_button(b,family);
 }
 static NSString *settings_pad_text(int action, const uint16_t *map, int family) {
  if(action==KEYMAP_SCREENSHOT)return settings_shot_pad_text(family);
@@ -444,6 +448,7 @@ static NSString *settings_pad_text(int action, const uint16_t *map, int family) 
  return names.count?[names componentsJoinedByString:@" / "]:@"—";
 }
 
+#define SETTINGS_PAD_HOTKEY_CONTROLS 1
 #include "bindings_diagram.h"   /* the key bindings drawings */
 
 @class TOTKSettingsPanel;
@@ -589,6 +594,8 @@ enum { SETTINGS_TABS_MAX = 16 };
 @property CGFloat panelW;
 @property(strong) TOTKKeyboardDiagram *keyboardDiagram;
 @property(strong) TOTKControllerDiagram *padDiagram;
+@property(strong) TOTKRowBand *padPanelBand, *padShotBand;
+@property(strong) NSPopUpButton *padPanelPop, *padShotPop;
 @property(strong) TOTKTabs *deviceTabs;   /* keyboard and mouse, or controller */
 @property(strong) NSTextField *drawingsHelp;
 @property(strong) NSButton *listToggle;   /* "Show as list" / "Show drawings" */
@@ -1087,7 +1094,12 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
   for(NSButton *b in @[self.resetButtons[0],self.resetButtons[1],self.listToggle])if(!b.hidden&&b.enabled)[self.controllerTargets addObject:b];}
  else{
   [self.controllerTargets addObject:self.deviceTabs];
-  if(g_settings_bindings_device){self.padOrder=[self.padDiagram order];for(NSUInteger i=0;i<self.padOrder.count;i++)[self.controllerTargets addObject:self.padDiagram];}
+  if(g_settings_bindings_device){
+   self.padOrder=[self.padDiagram order];
+   for(NSUInteger i=0;i<self.padOrder.count;i++)[self.controllerTargets addObject:self.padDiagram];
+   if(self.padPanelBand)[self.controllerTargets addObject:self.padPanelBand];
+   if(self.padShotBand)[self.controllerTargets addObject:self.padShotBand];
+  }
   for(NSButton *b in @[self.resetButtons[0],self.resetButtons[1],self.listToggle])if(!b.hidden)[self.controllerTargets addObject:b];
  }
  [self.controllerTargets addObject:self.homeButton];   /* 访问主页, last on every page */
@@ -1108,12 +1120,65 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
  TOTKControllerDiagram *pad=[[TOTKControllerDiagram alloc] initWithFrame:area];
  pad.pick=^(int physical,NSRect at){settings_pointer_used();[weak popMenuForInput:physical pad:YES at:at];};
  [page addSubview:keys];[page addSubview:pad];self.keyboardDiagram=keys;self.padDiagram=pad;
+ /* Function-to-button controls for the two controller hotkeys below the diagram (keeps the per-button menu pure game actions). */
+ CGFloat bandW=350,bandGap=16,x0=floor((w-(2*bandW+bandGap))/2),yBand=fmax(24,h-378);
+ TOTKRowBand *(^makeHotkeyBand)(CGFloat,NSString *,SEL,NSPopUpButton **)=^TOTKRowBand *(CGFloat bx,NSString *title,SEL action,NSPopUpButton **outPop){
+  TOTKRowBand *band=[[TOTKRowBand alloc] initWithFrame:NSMakeRect(bx,yBand,bandW,32)];
+  NSTextField *label=[NSTextField labelWithString:title];label.font=[NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+  label.textColor=[NSColor colorWithCalibratedWhite:0.92 alpha:1];label.lineBreakMode=NSLineBreakByTruncatingTail;
+  label.frame=NSMakeRect(12,7,112,18);[band addSubview:label];
+  NSPopUpButton *pop=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(128,3,214,26) pullsDown:NO];
+  pop.controlSize=NSControlSizeSmall;pop.font=[NSFont systemFontOfSize:12];pop.refusesFirstResponder=YES;
+  pop.target=self;pop.action=action;[band addSubview:pop];
+  [page addSubview:band];*outPop=pop;return band;
+ };
+ NSPopUpButton *panelPop=nil,*shotPop=nil;
+ self.padPanelBand=makeHotkeyBand(x0,settings_text("设置面板","Settings panel"),@selector(padPanelChanged:),&panelPop);
+ self.padShotBand=makeHotkeyBand(x0+bandW+bandGap,settings_text("截图","Screenshot"),@selector(padShotChanged:),&shotPop);
+ self.padPanelPop=panelPop;self.padShotPop=shotPop;
+ [self refreshPadHotkeys];
  [self showDevice];
  return page;
+}
+-(void)refreshPadHotkeys{
+ if(!self.padPanelPop||!self.padShotPop)return;
+ int family=settings_pad_family();
+ uint16_t map[CONTROLLER_BUTTONS];uint8_t modes[CONTROLLER_BUTTONS];runtime_controller_map_get(map,modes);
+ int panelBtn=runtime_gamepad_settings_button(),shotBtn=runtime_gamepad_screenshot_button();
+ NSMenu *pm=self.padPanelPop.menu;[pm removeAllItems];
+ void (^addItem)(NSMenu *,NSString *,NSInteger)=^(NSMenu *m,NSString *t,NSInteger tag){
+  NSMenuItem *it=[[NSMenuItem alloc] initWithTitle:t action:nil keyEquivalent:@""];it.tag=tag;[m addItem:it];
+ };
+ addItem(pm,settings_text("关闭","Off"),CONTROLLER_SETTINGS_NONE);
+ addItem(pm,[NSString stringWithFormat:@"%@ + %@",settings_pad_button(4,family),settings_pad_button(5,family)],CONTROLLER_SETTINGS_CHORD);
+ if(family==GAMEPAD_TYPE_PLAYSTATION)addItem(pm,settings_pad_button(16,family),16);
+ else if(panelBtn==16)addItem(pm,settings_text("仅 PS 触控板","PS touchpad only"),16);
+ for(int p=0;p<CONTROLLER_SWITCH_BUTTONS;p++)addItem(pm,settings_pad_button(p,family),p);
+ [self.padPanelPop selectItemWithTag:panelBtn];
+ NSMenu *sm=self.padShotPop.menu;[sm removeAllItems];
+ addItem(sm,settings_text("关闭","Off"),-1);
+ const uint16_t *mapPtr=map;
+ void (^addShotItem)(int)=^(int p){
+  int holdMs=controller_screenshot_hold_ms(mapPtr,panelBtn,p);
+  NSString *t=holdMs>0?[NSString stringWithFormat:@(TOTK_UI("%@（长按 %d 秒）","%@ (hold %d s)")),settings_pad_button(p,family),holdMs/1000]:settings_pad_button(p,family);
+  addItem(sm,t,p);
+ };
+ if(family==GAMEPAD_TYPE_PLAYSTATION)addShotItem(16);
+ else if(shotBtn==16)addItem(sm,settings_text("默认（仅 PS 触控板）","Default (PS touchpad only)"),16);
+ for(int p=0;p<CONTROLLER_SWITCH_BUTTONS;p++)addShotItem(p);
+ [self.padShotPop selectItemWithTag:shotBtn];
+}
+-(void)padPanelChanged:(NSPopUpButton *)pop{
+ runtime_gamepad_settings_button_set((int)pop.selectedTag);[self refreshBindings];
+}
+-(void)padShotChanged:(NSPopUpButton *)pop{
+ runtime_gamepad_screenshot_button_set((int)pop.selectedTag);[self refreshBindings];
 }
 -(void)showDevice{
  BOOL pad=g_settings_bindings_device!=0;
  self.keyboardDiagram.hidden=pad;self.padDiagram.hidden=!pad;self.deviceTabs.selectedSegment=pad;
+ self.padPanelBand.hidden=!pad;self.padShotBand.hidden=!pad;
+ if(pad)[self refreshPadHotkeys];
  self.drawingsHelp.stringValue=pad?settings_text("点图上的按钮，再选它的功能。用手柄：上下选按钮，左右改功能。",
    "Click a button on the drawing, then pick what it does. With a controller: up / down picks a button, left / right changes it.")
   :settings_text("点图上的按键或鼠标按键，再选它的功能。有颜色的按键正在使用。","Click a key or mouse button on the drawing, then pick what it does. Coloured keys are in use.");
@@ -1127,27 +1192,32 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
 -(NSMenu *)menuForInput:(int)input pad:(BOOL)pad{
  NSMenu *menu=[[NSMenu alloc] initWithTitle:@""];menu.autoenablesItems=NO;
  KeyMap keys;uint16_t map[CONTROLLER_BUTTONS];uint8_t modes[CONTROLLER_BUTTONS];int now;
- if(pad){runtime_controller_map_get(map,modes);now=runtime_gamepad_settings_button()==input?SETTINGS_BIND_PANEL:controller_map_target(map[input]);}else{runtime_keymap_get(&keys);now=keymap_action_of(&keys,input,NULL);}
+ if(pad){runtime_controller_map_get(map,modes);now=controller_map_target(map[input]);}else{runtime_keymap_get(&keys);now=keymap_action_of(&keys,input,NULL);}
  NSMenuItem *title=[[NSMenuItem alloc] initWithTitle:pad?settings_pad_button(input,settings_pad_family()):settings_input_text(input) action:nil keyEquivalent:@""];
  title.enabled=NO;[menu addItem:title];
  int count;const SettingsAction *all=settings_actions(&count);
  for(int i=0;i<count;i++){
   const SettingsAction *a=&all[i];
-  if(pad&&a->action>=KEYMAP_SWITCH_BUTTONS&&a->action!=SETTINGS_BIND_PANEL&&a->action!=KEYMAP_SCREENSHOT)continue;   /* the sticks stay sticks on a controller */
+  if(pad&&a->action>=KEYMAP_SWITCH_BUTTONS)continue;   /* sticks stay sticks; settings panel & screenshot live below the diagram */
   if(!pad&&a->action==SETTINGS_BIND_PANEL)continue;   /* key 1, fixed */
-  if(pad&&input>CONTROLLER_SWITCH_BUTTONS&&(a->action==SETTINGS_BIND_PANEL||a->action==KEYMAP_SCREENSHOT))continue;   /* not a mouse button */
-  if(a->action<0){[menu addItem:[NSMenuItem sectionHeaderWithTitle:@(TOTK_UI(a->zh,a->en))]];continue;}
-  /* A controller's screenshot is a hold added to what the button drives: its own tick beside the action's. */
-  BOOL hold=pad&&a->action==KEYMAP_SCREENSHOT;
-  NSMenuItem *item=[[NSMenuItem alloc] initWithTitle:hold?[NSString stringWithFormat:@(TOTK_UI("截图（长按 %d 秒）","Screenshot (hold %d s)")),CONTROLLER_SCREENSHOT_HOLD_MS/1000]:@(TOTK_UI(a->zh,a->en))
-   action:@selector(menuPicked:) keyEquivalent:@""];
+  if(a->action<0){
+   BOOL hasAny=NO;
+   for(int j=i+1;j<count&&all[j].action>=0;j++){
+    if(pad&&all[j].action>=KEYMAP_SWITCH_BUTTONS)continue;
+    if(!pad&&all[j].action==SETTINGS_BIND_PANEL)continue;
+    hasAny=YES;break;
+   }
+   if(hasAny)[menu addItem:[NSMenuItem sectionHeaderWithTitle:@(TOTK_UI(a->zh,a->en))]];
+   continue;
+  }
+  NSMenuItem *item=[[NSMenuItem alloc] initWithTitle:@(TOTK_UI(a->zh,a->en)) action:@selector(menuPicked:) keyEquivalent:@""];
   item.target=self;item.tag=a->action;item.representedObject=@[@(input),@(pad)];
-  item.state=(hold?runtime_gamepad_screenshot_button()==input:a->action==now)?NSControlStateValueOn:NSControlStateValueOff;[menu addItem:item];
+  item.state=a->action==now?NSControlStateValueOn:NSControlStateValueOff;[menu addItem:item];
  }
  [menu addItem:[NSMenuItem separatorItem]];
  NSMenuItem *none=[[NSMenuItem alloc] initWithTitle:settings_text("无（不使用）","None (unused)") action:@selector(menuPicked:) keyEquivalent:@""];
  none.target=self;none.tag=-1;none.representedObject=@[@(input),@(pad)];
- none.state=now<0&&!(pad&&runtime_gamepad_screenshot_button()==input)?NSControlStateValueOn:NSControlStateValueOff;[menu addItem:none];
+ none.state=now<0?NSControlStateValueOn:NSControlStateValueOff;[menu addItem:none];
  return menu;
 }
 -(void)popMenuForInput:(int)input pad:(BOOL)pad at:(NSRect)at{
@@ -1160,8 +1230,6 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
 }
 -(void)menuPicked:(NSMenuItem *)item{
  NSArray<NSNumber *> *what=item.representedObject;
- /* None on a controller button: nothing at all, its screenshot hold too */
- if(what[1].boolValue&&item.tag<0&&what[0].intValue==runtime_gamepad_screenshot_button())runtime_gamepad_screenshot_button_set(-1);
  if(what[1].boolValue)[self assignPad:what[0].intValue action:(int)item.tag];else [self assignInput:what[0].intValue action:(int)item.tag];
 }
 -(void)assignInput:(int)input action:(int)action{
@@ -1173,7 +1241,7 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
 -(void)assignPad:(int)physical action:(int)action{
  if(action==KEYMAP_SCREENSHOT){if(physical<=CONTROLLER_SWITCH_BUTTONS)runtime_gamepad_screenshot_button_set(physical);[self refreshBindings];return;}   /* a hold: what it drives stays */
  if(action==SETTINGS_BIND_PANEL){if(physical<=CONTROLLER_SWITCH_BUTTONS)runtime_gamepad_settings_button_set(physical);[self refreshBindings];return;}
- if(physical==runtime_gamepad_settings_button())runtime_gamepad_settings_button_set(-1);   /* it drives the game again; the panel goes back to L3 + R3 */
+ if(physical==runtime_gamepad_settings_button()&&action>=0)runtime_gamepad_settings_button_set(CONTROLLER_SETTINGS_CHORD);   /* it drives the game again; the panel goes back to L3 + R3 */
  uint16_t map[CONTROLLER_BUTTONS];uint8_t modes[CONTROLLER_BUTTONS];runtime_controller_map_get(map,modes);
  controller_map_assign(map,modes,physical,action);runtime_controller_map_set(map,modes);
  fprintf(stderr,"[totk] settings: controller %s -> %s\n",controller_physical_names[physical],action<0?"nothing":controller_switch_names[action]);
@@ -1207,7 +1275,7 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
 }
 -(void)refreshBindings{
  if(self.page!=SETTINGS_PAGE_BINDINGS)return;
- if(self.drawings){[self.keyboardDiagram setNeedsDisplay:YES];[self.padDiagram setNeedsDisplay:YES];return;}
+ if(self.drawings){[self refreshPadHotkeys];[self.keyboardDiagram setNeedsDisplay:YES];[self.padDiagram setNeedsDisplay:YES];return;}
  KeyMap keys;runtime_keymap_get(&keys);uint16_t map[CONTROLLER_BUTTONS];uint8_t modes[CONTROLLER_BUTTONS];runtime_controller_map_get(map,modes);
  int family=settings_pad_family();static const char *const families[GAMEPAD_TYPE_COUNT]={"","Xbox","PlayStation","Switch"};
  NSString *header=[NSString stringWithFormat:@(TOTK_UI("手柄（%s）","Controller (%s)")),families[family]];
@@ -1290,7 +1358,7 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
 }
 -(void)clearBinding:(TOTKBindingButton *)box{
  [self endCapture];
- if(box.gameAction==SETTINGS_BIND_PANEL){if(box.slot==2)runtime_gamepad_settings_button_set(-1);}   /* back to L3 + R3 */
+ if(box.gameAction==SETTINGS_BIND_PANEL){if(box.slot==2)runtime_gamepad_settings_button_set(runtime_gamepad_settings_button()==CONTROLLER_SETTINGS_CHORD?CONTROLLER_SETTINGS_NONE:CONTROLLER_SETTINGS_CHORD);}   /* L3 + R3 <-> Off; single button -> L3 + R3 */
  else if(box.gameAction==KEYMAP_SCREENSHOT&&box.slot==2)runtime_gamepad_screenshot_button_set(-1);   /* no button takes screenshots */
  else if(box.slot<2){KeyMap keys;runtime_keymap_get(&keys);if(keymap_bind(&keys,box.gameAction,box.slot,KEYMAP_NONE))runtime_keymap_set(&keys);}
  else{uint16_t map[CONTROLLER_BUTTONS];uint8_t modes[CONTROLLER_BUTTONS];runtime_controller_map_get(map,modes);
@@ -1343,13 +1411,21 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
  if(self.page==SETTINGS_PAGE_BINDINGS){   /* A on a row: wait for the new controller button; on a reset button: press it */
   NSView *target=self.controllerTargets[(NSUInteger)i];
   if(target==self.deviceTabs){self.deviceTabs.selectedSegment=!g_settings_bindings_device;[self deviceChanged:self.deviceTabs];return;}   /* the other device */
+  if(target==self.padPanelBand||target==self.padShotBand){
+   NSPopUpButton *p=target==self.padPanelBand?self.padPanelPop:self.padShotPop;
+   NSInteger n=p.numberOfItems;if(n<2)return;
+   NSInteger index=p.indexOfSelectedItem;if(index<0)index=0;
+   [p selectItemAtIndex:(index+(select?1:step)+n)%n];
+   if(target==self.padPanelBand)[self padPanelChanged:p];else [self padShotChanged:p];
+   [self controllerHighlight];return;
+  }
   int physical=target==self.padDiagram?[self padPhysical:(NSUInteger)i]:-1;
   if(physical>=0){   /* left / right (or A) go through the actions it can drive, then none */
    static const int cycle[]={KEYMAP_A,KEYMAP_B,KEYMAP_X,KEYMAP_Y,KEYMAP_ZL,KEYMAP_ZR,KEYMAP_L,KEYMAP_R,KEYMAP_LSTICK,KEYMAP_RSTICK,KEYMAP_PLUS,KEYMAP_MINUS,
-    KEYMAP_DUP,KEYMAP_DDOWN,KEYMAP_DLEFT,KEYMAP_DRIGHT,SETTINGS_BIND_PANEL,-1};
+    KEYMAP_DUP,KEYMAP_DDOWN,KEYMAP_DLEFT,KEYMAP_DRIGHT,-1};
    const int n=(int)(sizeof cycle/sizeof *cycle);
    uint16_t map[CONTROLLER_BUTTONS];uint8_t modes[CONTROLLER_BUTTONS];runtime_controller_map_get(map,modes);
-   int now=runtime_gamepad_settings_button()==physical?SETTINGS_BIND_PANEL:controller_map_target(map[physical]),at=n-1;for(int k=0;k<n;k++)if(cycle[k]==now)at=k;
+   int now=controller_map_target(map[physical]),at=n-1;for(int k=0;k<n;k++)if(cycle[k]==now)at=k;
    [self assignPad:physical action:cycle[(at+(select?1:step)+n)%n]];return;
   }
   if(!select)return;
