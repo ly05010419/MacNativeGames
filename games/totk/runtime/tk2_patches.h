@@ -38,6 +38,7 @@
 #define EDITION_NAME "Tears of the Kingdom NS2"
 #include "ns2_edition_patches.h"   /* checked words, veneers, the measured frame step */
 #include "physics_steps.h"
+#include "resource_memory.h"
 
 enum {
     TK2_BOUNCE = 0, TK2_BOUNCE_WORDS = 6,   /* trampoline check (patch_bounce) */
@@ -316,8 +317,29 @@ static void patch_physics_steps(Module *m, uint64_t block) {
             (unsigned long long)stub);
 }
 
+/* With mods, more memory for the game's loaded resources (resource_memory.h; app_pool in services.c grows by the same).
+   Although Product.Nin_Ounce_NVN2.HeapDef lists VirtualAddressMemory as 2,076 MiB and nninitStartup loads w2 = 0x81c00000
+   at main+0xca7138, its memory-config callee main+0xca7218 (only called at main+0xca714c) ignores x2/x3/x5 and copies x4
+   (main+0xca724c: mov x19, x4), which main+0xca7140 still loads as 0x43400000 (1,076 MiB). */
+static void patch_resource_memory(Module *m) {
+    const uint64_t extra = resource_memory_extra();
+    if (!extra) return;
+    const EditionWord words[] = {
+        {0xca7140, RESOURCE_MEMORY_ORIGINAL_TK2 /* mov w4, #0x43400000 */,
+         resource_memory_instruction_for(RESOURCE_MEMORY_ORIGINAL_TK2, extra)},
+        {0xca714c, 0x94000033 /* bl 0xca7218 */, 0x94000033},
+        {0xca724c, 0xaa0403f3 /* mov x19, x4 */, 0xaa0403f3},
+    };
+    edition_check(m, words, sizeof words / sizeof *words,
+                  "Tears of the Kingdom NS2: resource-memory code differs from verified 1.4.3");
+    edition_write(m, words, 1);
+    fprintf(stderr, "[totk] Tears of the Kingdom NS2 resource memory: +%llu MiB for the player's mods (TOTK_RESOURCE_EXTRA_MB)\n",
+            (unsigned long long)(extra >> 20));
+}
+
 static void tk2_patches(Module *m) {
     patch_realtime(m);
+    patch_resource_memory(m);
     const uint64_t block = edition_veneer_block(m, TK2_VENEERS);
     patch_bounce(m, block);
     patch_fade(m, block);

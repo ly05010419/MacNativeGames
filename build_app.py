@@ -1097,12 +1097,18 @@ def step_code(tree, game, keys, env, logs, *, version="v0", mod=None, subsdk_run
 
 
 HEAPDEF = 'System/HeapSize/Product.Nin_NX_NVN.HeapDef.byml.zs'
+HEAPDEF_NS2 = 'System/HeapSize/Product.Nin_Ounce_NVN2.HeapDef.byml.zs'
 
 
-def mod_heapdef(mod):
-    """The mod's replacement of the heap-size table, when it has one: the 2K overlay is then built on top of it, so the
-    mod's own heap sizes and the 2K texture heaps both hold. The player's manifest must leave that file to the app."""
-    path = mod / 'romfs' / HEAPDEF if mod else None
+def version_heapdef(version=None):
+    """The heap-size table path for `version`: Switch 2 TOTK reads Product.Nin_Ounce_NVN2, Switch 1 reads Product.Nin_NX_NVN."""
+    return HEAPDEF_NS2 if version == 'tk2' else HEAPDEF
+
+
+def mod_heapdef(mod, version=None):
+    """The mod's replacement of the heap-size table, when it has one: the 2K/4K overlay is then built on top of it, so the
+    mod's own heap sizes and the scaled texture heaps both hold. The player's manifest must leave that file to the app."""
+    path = mod / 'romfs' / version_heapdef(version) if mod else None
     return path if path and path.is_file() else None
 
 
@@ -1134,8 +1140,9 @@ def check_mod_overlays(tree, mod, version):
                 if name and not name.startswith('#'):
                     replaced.add(name)
     mergeable = mergeable_overlays(version)
+    heapdef_name = version_heapdef(version)
     clashes = sorted(name for name in replaced
-                     if name != HEAPDEF and name not in mergeable and (mod / 'romfs' / name).is_file())
+                     if name != heapdef_name and name not in mergeable and (mod / 'romfs' / name).is_file())
     folded = sorted(name for name in replaced if name in mergeable and (mod / 'romfs' / name).is_file())
     if folded:
         say(f"1/4 code: {mod.name}/romfs also holds {folded[0]}, which the app replaces itself: the build's edit is "
@@ -3612,9 +3619,9 @@ def main_ns2(args, dump):
         return build_oot(args, dump)        # --mod: Ocarina of Time merges a mod's code patches (games/oot/build.py)
     if args.mod and NS2.get(title or '', {}).get('version') != 'tk2':   # tk2: merged below, as 1.4.3's (merge_mod_exefs)
         raise BuildError('--mod (code patches) is for Tears of the Kingdom and Ocarina of Time; leave it out for this game')
-    if args.install_mod_romfs:
-        raise BuildError('--install-mod-romfs is for Tears of the Kingdom 1.4.3: put a Switch 2 game\'s data mods on the '
-                         'Mods page of MNG Launcher')
+    if args.install_mod_romfs and NS2.get(title or '', {}).get('version') != 'tk2':
+        raise BuildError('--install-mod-romfs is for Tears of the Kingdom (1.4.3 and Nintendo Switch 2 Edition): put '
+                         'another Switch 2 game\'s data mods on the Mods page of MNG Launcher')
     if title == '04007EF01F8AE000':
         return build_fefw(args, dump)
     g = NS2.get(title or '')
@@ -3625,6 +3632,19 @@ def main_ns2(args, dump):
         held = ', '.join(p.name for p in sorted((dump / 'updates').glob('*'))) or 'no updates/'
         raise BuildError(f'{dump}: needs updates/{g["update"]} ({VERSIONS[g["version"]]["display_version"]}); this dump has {held}')
     v = g['version']; app_name, bundle_id, executable = APPS[v]
+    mod = args.mod.expanduser().resolve() if args.mod else None
+    if mod and not ((mod / 'exefs').is_dir() or (mod / 'romfs').is_dir()):
+        raise BuildError(f'--mod expects a mod folder prepared before the build (its files under exefs/ and/or romfs/): '
+                         f'{mod} has neither. See docs/mods.md.')
+    if args.install_mod_romfs and not mod:
+        raise BuildError('--install-mod-romfs fills the player\'s mod folder from a mod\'s romfs/, so it needs --mod '
+                         '<mod folder>; nothing was written')
+    if args.install_mod_romfs and not (mod / 'romfs').is_dir():
+        raise BuildError(f'--install-mod-romfs installs {mod.name}/romfs into the player\'s mod folder, and this mod has '
+                         f'none; leave the flag out to merge its code patches only')
+    if args.install_mod_romfs and device_app:
+        raise BuildError('an iPhone / iPad / Vision Pro build loads no player mod folder, so --install-mod-romfs has nothing to fill: '
+                         'build the Mac app (leave out --platform ios) to install a mod\'s RomFS')
     out = args.out.expanduser().resolve() if args.out else dump.parent / f'{app_name}.app'
     work, why = (args.work.expanduser().resolve(), 'given with --work') if args.work else default_work(out, v)
     if out.suffix.lower() not in (('.app', '.ipa') if device_app else ('.app',)):
@@ -3639,10 +3659,11 @@ def main_ns2(args, dump):
     t0 = time.time()
     tree = prepare_work(work, py, logs)
     say(f'{app_name} {VERSIONS[v]["display_version"]} from {dump}; work folder {work} ({why})')
+    if mod and args.install_mod_romfs:      # said before the long steps, so a mistake can still be stopped with Ctrl-C
+        say(f'--install-mod-romfs: the player\'s mod folder for {v} ({mod_folder.mods_folder(v)}) will be REPLACED by '
+            f'{mod.name}/romfs (and its manifest.tsv) when the build ends; what it holds now is moved next to it as '
+            f'<folder>.backup-<date>-<time>, not deleted. Without the flag the build leaves the folder alone.')
     ns2_shared_fonts(tree / 'extracted/firmware/shared-fonts', shared_fonts)
-    mod = args.mod.expanduser().resolve() if args.mod else None
-    if mod and not mod.is_dir():
-        raise BuildError(f'--mod needs a mod folder (with exefs/ for code patches): {mod}')
     step_aoc_ns2(tree, dump, g, logs)   # before the code: Breath of the Wild NS2's online library is in a pack (prepare_nro.py)
     step_code_ns2(tree, dump, g, env, logs, app=out if out.suffix == '.app' else None,
                   mod=mod if mod and (mod / 'exefs').is_dir() else None)
@@ -3655,9 +3676,13 @@ def main_ns2(args, dump):
             + (' (automatic with 32 GB or more; --native-5k / --no-native-5k decide)' if args.native_5k is None else ''))
     elif args.native_5k and v != 'bw2':   # Breath of the Wild NS2's heaps are in its code: step_app leaves a mark
         raise BuildError(f'--native-5k is not available for {app_name}')
+    heapdef = mod_heapdef(mod, v) if v == 'tk2' else None
     for size in sizes:
-        run([py, 'scripts/make_output_res_overlay.py', size, '--version', v],
+        run([py, 'scripts/make_output_res_overlay.py', size, '--version', v,
+             *(['--heapdef', str(heapdef)] if heapdef else [])],
             logs / f'output_res_overlay-{v}-{size}.log', cwd=tree, env=env)
+    if mod:
+        check_mod_overlays(tree, mod, v)
     # A .nup carries its game's own icon in its package table's meta block (TLV ICON, a JPEG, the picture a card image's
     # control NCA holds), so a Switch 2 game built from one takes that icon, as the Switch 1 app takes the control data's.
     # A dump folder has no Control data: an original icon, the game's name on its colours, never Nintendo's image (user
@@ -3692,12 +3717,18 @@ def main_ns2(args, dump):
              *[x for gpu in args.device_gpu or [] for x in ('--device-gpu', gpu)]], logs / 'build-ipa.log', cwd=tree, env=env)
         say_device_pipelines(logs)
         record_ns2_device_build(tree, out, g, args)
+        if mod:
+            say('4/4 app: an iPhone / iPad / Vision Pro build loads no player mod folder, so --mod merged its code patches only')
         say(f'done in {(time.time() - t0) / 60:.0f} min: {out}; unsigned, install with ios/tools/install_device.py')
         return
     step_shader_libs(tree, logs, version=v)
     replaced = step_app(tree, out, logs, version=v, game=v, game_data=args.mac_game_data or 'app', native_5k=args.native_5k if v in ('tk2', 'bw2') else None)
     check_installed(out, logs, replaced, '4/4 app: ')
     step_warm_metal(tree, out, logs)
+    if mod and args.install_mod_romfs:
+        install_mod_romfs(mod, tree, v, out, py, logs)   # --install-mod-romfs: <data>/mods/<version> + its manifest
+    elif mod:
+        say_mod_copy_steps(mod, tree, v, out)            # the folder is the player's: only say how to fill it
     say(f'done in {(time.time() - t0) / 60:.0f} min: {out}')
     say(f'Open it from Finder. Saves, the shader cache and the log go to ~/Library/Application Support/MacNativeGames/{executable} '
         f'and ~/Library/Logs/MacNativeGames/. Experimental: docs/ns2-port.md says what works.')

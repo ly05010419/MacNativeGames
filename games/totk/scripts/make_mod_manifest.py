@@ -70,7 +70,7 @@ def app_image_dir(app, version):
         info = {}
     chosen = subprocess.run(['defaults', 'read', info['CFBundleIdentifier'], f'MNGGameDataFolder.{version}'], capture_output=True,
                             text=True).stdout.strip() if info.get('CFBundleIdentifier') else ''
-    game = 'BotW' if version.startswith('botw') else 'TOTK'
+    game = 'BotW' if version.startswith('botw') else 'BotW2' if version == 'bw2' else 'TOTK2' if version == 'tk2' else 'TOTK'
     folders = [Path(f) for f in (chosen, info.get('MNGGameDataFolder')) if f]
     folders.append(Path.home()/f'Library/Application Support/MacNativeGames/{game}/GameData')
     places = [place for folder in folders for place in (folder/version, folder)]
@@ -679,7 +679,7 @@ def main():
     romfs = args.romfs
     if args.app:
         if not version:
-            parser.error('name the game version with --version (or name the mod folder v0, v121, v143, botw160 or botw190)')
+            parser.error('name the game version with --version (or name the mod folder v0, v121, v143, botw160, botw190 or tk2)')
         romfs = args.app/f'Contents/Resources/totk/extracted/{version}/romfs'
     global IMAGE_DIR
     IMAGE_DIR = args.romfs_data
