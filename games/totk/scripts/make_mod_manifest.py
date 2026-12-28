@@ -59,6 +59,11 @@ def image_file(romfs):
     return (IMAGE_DIR or romfs)/'romfs.bin'
 
 
+def _read_romfs_index(romfs):
+    img = image_file(romfs)
+    return read_index(romfs/'runtime-index.bin', image_size=img.stat().st_size if img.is_file() else None)
+
+
 def app_image_dir(app, version):
     """The folder of the RomFS image of an app built with --mac-game-data library, found as app/launcher.m finds it: the
     folder the player chose when the app asked (defaults MNGGameDataFolder.<version>), the folder the build was given
@@ -293,7 +298,7 @@ def font_growth(mod, romfs, found, heap, version):
         return 0, []
     from compression import zstd                       # Python 3.14
     from font_memory import ENGINES, font_memory
-    index, engines = read_index(romfs/'runtime-index.bin'), ENGINES.get(version, 3)
+    index, engines = _read_romfs_index(romfs), ENGINES.get(version, 3)
     dictionaries = zstd_dictionaries(romfs, index)
     most, unread = 0, []
     for name in names:
@@ -342,7 +347,7 @@ def heap_tables(mod, app, version, romfs, found, heap, fonts=0):
         return {}
     from compression import zstd                       # Python 3.14
     from texture_pack_tables import resolution_heap
-    original_raw = original_file(romfs, read_index(romfs/'runtime-index.bin'), heap)
+    original_raw = original_file(romfs, _read_romfs_index(romfs), heap)
     original_sha = hashlib.sha256(original_raw).hexdigest()
     mod_raw = (mod/heap).read_bytes() if found.heap else original_raw
     original, table = zstd.decompress(original_raw), zstd.decompress(mod_raw)
@@ -434,7 +439,7 @@ def pack_tables(mod, romfs, sources, pack):
     except ImportError:
         raise ValueError('this copy of the script cannot merge the texture pack\'s size table with the mods\'; run '
                          'games/totk/scripts/make_mod_manifest.py of the source folder the app was built from') from None
-    original = original_file(romfs, read_index(romfs/'runtime-index.bin'), name)
+    original = original_file(romfs, _read_romfs_index(romfs), name)
     try:
         merged = restbl_merge.merge(original, [raw, (mod/name).read_bytes()])
     except restbl_merge.TableError as error:

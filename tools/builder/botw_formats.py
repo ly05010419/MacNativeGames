@@ -17,6 +17,9 @@ import zlib
 MAX_ALIGN = 0x2000
 SARC_KEY = 0x65
 MAX_YAZ0_BYTES = 512 << 20
+MAX_SARC_NODES = 65536
+MAX_SARC_BYTES = 512 << 20
+MAX_SARC_NAME_LEN = 4096
 
 
 class FormatError(ValueError):
@@ -128,7 +131,7 @@ def sarc_hash(name):
     return h
 
 
-def sarc_read(data):
+def sarc_read(data, max_nodes=MAX_SARC_NODES, max_bytes=MAX_SARC_BYTES):
     if not is_sarc(data) or len(data) < 0x20:
         raise FormatError('not a SARC archive')
     if data[6:8] == b'\xfe\xff':
@@ -145,6 +148,8 @@ def sarc_read(data):
         if data[p:p + 4] != b'SFAT':
             raise FormatError('SARC: no SFAT')
         sfat_header, count = struct.unpack_from(e + 'HH', data, p + 4)
+        if count > max_nodes:
+            raise FormatError(f'SARC: too many entries ({count})')
         if sfat_header < 12 or p + sfat_header + 16 * count + 8 > len(data):
             raise FormatError('SARC: truncated SFAT')
         nodes = [struct.unpack_from(e + 'IIII', data, p + sfat_header + 16 * k) for k in range(count)]
@@ -155,32 +160,41 @@ def sarc_read(data):
         names = q + sfnt_header
         if sfnt_header < 8 or names > data_offset:
             raise FormatError('SARC: invalid SFNT bounds')
-        out = Sarc(big_endian=e == '>')
-        spans = []
+        # Pass 1: validate names, bounds, uniqueness, total byte budget, and non-overlapping spans BEFORE slicing any payload.
+        entries, seen, spans, total_bytes = [], set(), [], 0
         for h, attr, start, end in nodes:
             if attr >> 24:
                 at = names + (attr & 0xFFFFFF) * 4
                 if at >= data_offset:
                     raise FormatError('SARC: file name offset outside SFNT')
-                nul = data.find(b'\0', at, data_offset)
-                if nul < 0:
-                    raise FormatError('SARC: unterminated file name')
+                nul = data.find(b'\0', at, min(data_offset, at + MAX_SARC_NAME_LEN + 1))
+                if nul < 0 or nul == at:
+                    raise FormatError('SARC: unterminated or overlong file name')
                 name = data[at:nul].decode('utf-8')
             else:
                 raise FormatError(f'SARC: a file without a name ({h:08x})')
             if data_offset + end > len(data) or start > end:
                 raise FormatError(f'SARC: {name} lies outside the archive')
-            if name in out.files:
+            if name in seen:
                 raise FormatError(f'SARC: duplicate file {name}')
-            if end > start:
+            seen.add(name)
+            size = end - start
+            total_bytes += size
+            if total_bytes > max_bytes:
+                raise FormatError('SARC: extracted member bytes exceed budget')
+            if size:
                 spans.append((start, end))
-            out.files[name] = bytes(data[data_offset + start:data_offset + end])
-            out.align[name] = _proven(data_offset + start)
+            entries.append((name, start, end))
         if len(spans) >= 2:
             spans.sort()
             for i in range(1, len(spans)):
                 if spans[i][0] < spans[i - 1][1]:
                     raise FormatError('SARC: overlapping member slices')
+        # Pass 2: slice verified, disjoint member payloads.
+        out = Sarc(big_endian=e == '>')
+        for name, start, end in entries:
+            out.files[name] = bytes(data[data_offset + start:data_offset + end])
+            out.align[name] = _proven(data_offset + start)
         return out
     except (struct.error, UnicodeDecodeError, ValueError) as err:
         if isinstance(err, FormatError):

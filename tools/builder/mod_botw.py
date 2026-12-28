@@ -85,7 +85,9 @@ def _unpack_ns2_payload(path, data, budget):
         raise MergeFailed(f'{path}: corrupt or unrecognized archive asset')
     if F.is_sarc(raw) or need_sarc:
         try:
-            return F.sarc_read(raw)
+            rem_nodes = max(0, MAX_NS2_NODES - budget[0])
+            rem_bytes = max(0, MAX_NS2_DECOMPRESSED - budget[1])
+            return F.sarc_read(raw, max_nodes=rem_nodes, max_bytes=rem_bytes)
         except F.FormatError as e:
             raise MergeFailed(f'{path}: unreadable SARC archive ({e})') from None
     return None
@@ -124,7 +126,8 @@ def _check_ns2_diff(path, new_data, old_data, depth=0, budget=None):
     if new_sarc is None:
         return
     if old_data is not None and _sarc_pair(old_data, new_data):
-        old_files = F.sarc_read(F.yaz0_decompress(old_data)).files
+        old_sarc = _unpack_ns2_payload(path, old_data, budget)
+        old_files = old_sarc.files if old_sarc is not None else {}
     else:
         old_files = {}
     for member, mdata in new_sarc.files.items():
@@ -137,40 +140,6 @@ def _check_ns2_diff(path, new_data, old_data, depth=0, budget=None):
         if is_protected_ns2(member):
             raise MergeFailed(f'{path}: archive adds or modifies protected NS2 file {member}')
         _check_ns2_diff(f'{path}//{member}', mdata, prev, depth + 1, budget)
-
-
-def _check_aoc3_config(app, version, idx_path, img_path):
-    """When build/game-data/<version>/aoc-config.txt exists in the app bundle, verify AOC3 presence, exact image size,
-    and exact index SHA-256 so a mismatched or truncated Upgrade Pack pair fails closed."""
-    cfg_path = Path(app) / 'Contents/Resources/totk/build/game-data' / version / 'aoc-config.txt'
-    if not cfg_path.is_file():
-        return
-    kv = {}
-    try:
-        for line in cfg_path.read_text(encoding='utf-8').splitlines():
-            line = line.strip()
-            if not line or line.startswith('#'):
-                continue
-            parts = line.split(None, 1)
-            if len(parts) != 2:
-                raise ValueError('malformed aoc-config.txt line')
-            kv[parts[0]] = parts[1].strip()
-        mask = int(kv['AOC_PRESENT_MASK'], 0)
-        want_size = int(kv['AOC3_IMAGE_SIZE'], 0)
-        want_idx_sha = kv['AOC3_INDEX_SHA256']
-        want_img_sha = kv['AOC3_IMAGE_SHA256']
-    except (OSError, KeyError, ValueError) as e:
-        raise MergeFailed(f'the Upgrade Pack (aoc/3) config cannot be read ({e})') from None
-    if not ((mask >> 2) & 1):
-        raise MergeFailed('aoc-config.txt does not list Upgrade Pack (aoc/3)')
-    if not re.fullmatch(r'[0-9a-f]{64}', want_idx_sha) or not re.fullmatch(r'[0-9a-f]{64}', want_img_sha):
-        raise MergeFailed('aoc-config.txt has invalid AOC3 SHA-256 record')
-    actual_size = img_path.stat().st_size
-    if actual_size != want_size:
-        raise MergeFailed(f'the Upgrade Pack (aoc/3) image size ({actual_size}) does not match aoc-config.txt ({want_size})')
-    actual_idx_sha = hashlib.sha256(idx_path.read_bytes()).hexdigest()
-    if actual_idx_sha != want_idx_sha:
-        raise MergeFailed('the Upgrade Pack (aoc/3) index does not match aoc-config.txt')
 
 
 class MergeFailed(RuntimeError):
@@ -279,21 +248,16 @@ class Game:
         self.image = image
         self.aocup_index, self.aocup_image = {}, None
         if version == 'bw2':
-            aocup = folder.parent / 'aoc/3'
-            idx_path, img_path = aocup / 'runtime-index.bin', aocup / 'romfs.bin'
-            if not idx_path.is_file() or not img_path.is_file() or idx_path.stat().st_size == 0 or img_path.stat().st_size == 0:
-                raise MergeFailed('the app has no complete Upgrade Pack (aoc/3) to merge with')
-            _check_aoc3_config(app, version, idx_path, img_path)
             try:
-                self.aocup_index = manifest_tool.read_index(idx_path, image_size=img_path.stat().st_size)
+                verified = mod_tools.verify_aocup(manifest_tool, app, version, required=True)
             except (OSError, ValueError, struct.error) as e:
-                raise MergeFailed(f'the Upgrade Pack (aoc/3) index cannot be read ({e})') from None
+                raise MergeFailed(str(e)) from None
+            self.aocup_index, self.aocup_image = verified
             if RSTB_PATH not in self.aocup_index:
                 raise MergeFailed('the Upgrade Pack (aoc/3) has no resource size table')
-            self.aocup_image = img_path
             rstb_off, rstb_sz = self.aocup_index[RSTB_PATH]
             try:
-                F.rstb_read(self._read_slice(img_path, rstb_off, rstb_sz, RSTB_PATH))
+                F.rstb_read(self._read_slice(self.aocup_image, rstb_off, rstb_sz, RSTB_PATH))
             except F.FormatError as e:
                 raise MergeFailed(f'the Upgrade Pack (aoc/3) resource size table is corrupt ({e})') from None
 

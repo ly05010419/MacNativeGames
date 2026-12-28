@@ -21,8 +21,11 @@ games/oot/scripts for Ocarina of Time (version oot, 2026-12-04; SCRIPTS), each l
   named); when it holds the app's number too, the other ones are only noted (other_ignored). RULES stamps each stored
   validation, so mods checked by older rules are checked again (controller_mods)."""
 from dataclasses import dataclass
+import hashlib
+import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 SCRIPTS = 'games/totk/scripts'     # Tears of the Kingdom and Breath of the Wild
@@ -168,12 +171,77 @@ def code_check(repo, version, exefs):
     return 'ok' if all(i[:32] == key for i in named) else 'other_build'
 
 
-def _aocup_index(app, version):
-    """The Upgrade Pack's index for bw2 (extracted/bw2/aoc/3/runtime-index.bin), or None."""
+_AOC_SHA_CACHE = {}   # (st_dev, st_ino, st_ctime_ns, st_mtime_ns, st_size) -> sha256_hex
+
+
+def _file_sha256_cached(path):
+    with open(path, 'rb') as f:
+        before = os.fstat(f.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError(f'{path} is not a regular file')
+        key = (before.st_dev, before.st_ino, before.st_ctime_ns, before.st_mtime_ns, before.st_size)
+        cached = _AOC_SHA_CACHE.get(key)
+        if cached is not None:
+            return cached
+        digest = hashlib.sha256()
+        for block in iter(lambda: f.read(8 << 20), b''):
+            digest.update(block)
+        after = os.fstat(f.fileno())
+        after_key = (after.st_dev, after.st_ino, after.st_ctime_ns, after.st_mtime_ns, after.st_size)
+        if after_key != key:
+            raise ValueError(f'{path} changed while verifying SHA-256')
+    out = digest.hexdigest()
+    if len(_AOC_SHA_CACHE) > 32:
+        _AOC_SHA_CACHE.clear()
+    _AOC_SHA_CACHE[key] = out
+    return out
+
+
+def verify_aocup(manifest_tool, app, version, required=True):
+    """Shared bw2 Upgrade Pack (aoc/3) validator used by both mod_botw and mod_tools: verifies index/image pair,
+    non-empty files, required build/game-data/bw2/aoc-config.txt presence, AOC3_IMAGE_SIZE, AOC3_INDEX_SHA256,
+    AOC3_IMAGE_SHA256 (cached by mtime+size), and strict RomFS index bounds against image_size."""
     if version != 'bw2':
         return None
-    path = Path(app) / 'Contents/Resources/totk/extracted' / version / 'aoc/3/runtime-index.bin'
-    return path if path.is_file() else None
+    aocup = Path(app) / 'Contents/Resources/totk/extracted' / version / 'aoc/3'
+    idx_path, img_path = aocup / 'runtime-index.bin', aocup / 'romfs.bin'
+    if not idx_path.is_file() or not img_path.is_file():
+        if not required and not idx_path.exists() and not img_path.exists():
+            return None
+        raise ValueError('the app has no complete Upgrade Pack (aoc/3) to merge with')
+    idx_size, img_size = idx_path.stat().st_size, img_path.stat().st_size
+    if idx_size == 0 or img_size == 0:
+        raise ValueError('the Upgrade Pack (aoc/3) index or image is empty')
+    cfg_path = Path(app) / 'Contents/Resources/totk/build/game-data' / version / 'aoc-config.txt'
+    if not cfg_path.is_file():
+        raise ValueError('the Upgrade Pack (aoc/3) config (aoc-config.txt) is missing')
+    kv = {}
+    for line in cfg_path.read_text(encoding='utf-8').splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            raise ValueError('malformed aoc-config.txt line')
+        kv[parts[0]] = parts[1].strip()
+    try:
+        mask = int(kv['AOC_PRESENT_MASK'], 0)
+        want_size = int(kv['AOC3_IMAGE_SIZE'], 0)
+        want_idx_sha = kv['AOC3_INDEX_SHA256']
+        want_img_sha = kv['AOC3_IMAGE_SHA256']
+    except (KeyError, ValueError) as e:
+        raise ValueError(f'incomplete aoc-config.txt ({e})') from None
+    if not ((mask >> 2) & 1):
+        raise ValueError('aoc-config.txt does not list Upgrade Pack (aoc/3)')
+    if not re.fullmatch(r'[0-9a-f]{64}', want_idx_sha) or not re.fullmatch(r'[0-9a-f]{64}', want_img_sha):
+        raise ValueError('aoc-config.txt has invalid AOC3 SHA-256 record')
+    if img_size != want_size:
+        raise ValueError(f'the Upgrade Pack (aoc/3) image size ({img_size}) does not match aoc-config.txt ({want_size})')
+    if _file_sha256_cached(idx_path) != want_idx_sha:
+        raise ValueError('the Upgrade Pack (aoc/3) index does not match aoc-config.txt')
+    if _file_sha256_cached(img_path) != want_img_sha:
+        raise ValueError('the Upgrade Pack (aoc/3) image SHA-256 does not match aoc-config.txt')
+    return manifest_tool.read_index(idx_path, image_size=img_size), img_path
 
 
 def _read_volume_index(manifest_tool, index_path):
@@ -183,33 +251,9 @@ def _read_volume_index(manifest_tool, index_path):
 
 
 def _read_aocup_index(manifest_tool, app, version):
-    """Read bw2's Upgrade Pack (aoc/3) index with paired image size and aoc-config.txt checks."""
-    aocup = _aocup_index(app, version)
-    if aocup is None:
-        return None
-    img = aocup.with_name('romfs.bin')
-    if not img.is_file() or img.stat().st_size == 0:
-        raise ValueError('the Upgrade Pack (aoc/3) image is missing or empty')
-    cfg_path = Path(app) / 'Contents/Resources/totk/build/game-data' / version / 'aoc-config.txt'
-    if cfg_path.is_file():
-        import hashlib
-        kv = {}
-        for line in cfg_path.read_text(encoding='utf-8').splitlines():
-            line = line.strip()
-            if not line or line.startswith('#'):
-                continue
-            parts = line.split(None, 1)
-            if len(parts) != 2:
-                raise ValueError('malformed aoc-config.txt line')
-            kv[parts[0]] = parts[1].strip()
-        if not ((int(kv['AOC_PRESENT_MASK'], 0) >> 2) & 1):
-            raise ValueError('aoc-config.txt does not list Upgrade Pack (aoc/3)')
-        want_size = int(kv['AOC3_IMAGE_SIZE'], 0)
-        if img.stat().st_size != want_size:
-            raise ValueError('the Upgrade Pack (aoc/3) image size does not match aoc-config.txt')
-        if hashlib.sha256(aocup.read_bytes()).hexdigest() != kv['AOC3_INDEX_SHA256']:
-            raise ValueError('the Upgrade Pack (aoc/3) index does not match aoc-config.txt')
-    return manifest_tool.read_index(aocup, image_size=img.stat().st_size)
+    """Read bw2's Upgrade Pack (aoc/3) index through the shared pairing validator."""
+    verified = verify_aocup(manifest_tool, app, version, required=False)
+    return verified[0] if verified is not None else None
 
 
 def _all_names(repo, app, version):
