@@ -1,23 +1,16 @@
-// Anti-aliasing and sharpening (Mac, Breath of the Wild 1.9.0; the effects page's rows, as 1.4.3's totk_finish.h).
-// Game-specific and never needed to run the game; included by nvn_mtl.m right after totk_finish.h, on GAME_BOTW190 only.
-// The game's FXAA bd7ffdd4 (FXAA 3.11, as TOTK's 22a61cb1) is also its upscale: the one draw reads the finished picture
+// Anti-aliasing and sharpening (Mac, Breath of the Wild 1.9.0 and NS2; the effects page's rows, as 1.4.3's totk_finish.h).
+// Game-specific and never needed to run the game; included by nvn_mtl.m right after totk_finish.h, on GAME_BOTW190 / GAME_BOTW2.
+// The game's FXAA (1.9.0 bd7ffdd4, NS2 a2047493; FXAA 3.11) is also its upscale: the one draw reads the finished picture
 // and writes the canvas (RGB only, mask 0x7), and the UI is drawn into the canvas after it. With MetalFX upscaling on and
 // a picture smaller than the canvas, mfxup_dock replaces the whole draw (MetalFX anti-aliases instead); at the native
 // sizes the picture is the canvas's size and the game's FXAA runs. So, unlike TOTK's, both act around that one draw:
-// - FXAA off: the draw is not encoded; our pass draws its source into the canvas instead, texel for texel when the sizes
-//   are equal, bilinear when they differ, RGB only (the alpha stays, as the game's mask leaves it; a clear still pending
-//   for the canvas is done by the pass). Only a plain full-canvas draw is taken (one colour target, no blending, RGB
-//   written and alpha not, the whole viewport and scissor); anything else keeps the game's own and is logged once.
-// - SMAA / FXAA Quality (1.4.3's totk_smaa.h / totk_fxaa_quality.h, unchanged): on the picture at its own size into a
-//   scratch image of its size and format, which the FXAA-off pass above then draws into the canvas. So the canvas's
-//   mask, pending clear and size are the pass's, as with FXAA off. Everything is prepared before the game's draw is
-//   dropped: a failed prepare keeps the game's FXAA, a failed encode draws the picture as FXAA off does.
-// - Sharpening: FSR 1's RCAS (totk_finish.h fin_pass) at 25 to 100 % on the canvas, once per frame, after the scene is
-//   in it (the draw above, ours, or MetalFX) and before the next draw that writes or reads the canvas: the first UI draw,
-//   or in a frame without UI the copy to the screen. So the UI is not sharpened, and key 2's scene copy, taken at that
-//   same UI draw, is the sharpened scene. Through a scratch image of the canvas's size, copied back.
-// All read totk_aa_config.h's and totk_finish.h's switches (dm_gfx_aa_method_*, dm_gfx_*_quality_*, dm_gfx_sharpen_*;
-// "flag aa_method", "flag smaa_quality", "flag fxaa_quality", "flag fxaa_off", "flag sharpen_pct").
+// - FXAA off: our pass draws its source into the canvas (texel for texel when equal, bilinear when not, RGB only,
+//   handling any pending clear). Only a plain full-canvas draw is taken; anything else keeps the game's own.
+// - SMAA / FXAA Quality (totk_smaa.h / totk_fxaa_quality.h): on the picture at its size into a scratch image, then drawn
+//   into the canvas by our RGB-only pass. Prepared before dropping the draw: failure keeps the game's FXAA.
+// - Sharpening: FSR 1's RCAS (totk_finish.h fin_pass) at 25..100 % on the canvas once per frame, after the scene and
+//   before the first draw that writes or reads the canvas (UI or screen copy), through a scratch image copied back.
+// All read totk_aa_config.h's and totk_finish.h's switches (dm_gfx_aa_method_*, dm_gfx_*_quality_*, dm_gfx_sharpen_*).
 static struct {
     int pending; uint64_t frame, canvas_ser, replaced_frame;
     id<MTLTexture> canvas, scratch, aa;
@@ -67,7 +60,11 @@ static int blut_pct(void) { int p = atomic_load_explicit(&g_lut_pct, memory_orde
 static int blut_format(MTLPixelFormat f) {
     switch (f) {
     case MTLPixelFormatRGBA8Unorm_sRGB: case MTLPixelFormatBGRA8Unorm_sRGB: return 1;
-    case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatRGB10A2Unorm: case MTLPixelFormatBGR10A2Unorm: return 0;
+    case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatRGB10A2Unorm: case MTLPixelFormatBGR10A2Unorm:
+#ifdef GAME_BOTW2
+    case MTLPixelFormatRG11B10Float:   // NS2 SDR canvas holds display-referred 0..1 colour (8df2e4b9)
+#endif
+        return 0;
     default: return -1;
     }
 }

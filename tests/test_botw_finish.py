@@ -26,12 +26,18 @@ def branch(text, start, end):
 
 
 class Hooks(unittest.TestCase):
-    def test_included_after_totk_finish_on_190_only(self):
+    def test_included_after_totk_finish_on_190_and_botw2_only(self):
         self.assertEqual(MTL.count('#include "botw_finish.h"'), 1)
         self.assertIn('#include "totk_finish.h"', MTL[:MTL.index('#include "botw_finish.h"')])
         guard = MTL[:MTL.index('#include "botw_finish.h"')].rstrip().splitlines()
         self.assertEqual(guard[-1], '#define BOTW_FINISH 1')   # Mac only: iOS has no FXAA / sharpening rows
-        self.assertTrue(guard[-2].startswith('#if defined(GAME_BOTW190) && !TARGET_OS_IPHONE'))
+        self.assertTrue(guard[-2].startswith('#if (defined(GAME_BOTW190) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'))
+        lut_flag = MTL[:MTL.index('if (!strcmp(name, "lut_pct"))')].rstrip().splitlines()
+        self.assertEqual(lut_flag[-1], '#if (defined(GAME_BOTW190) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE')
+
+    def test_botw2_lut_accepts_rg11b10float_canvas(self):
+        fmt = branch(FIN, 'static int blut_format(MTLPixelFormat f) {', '\n}\n')
+        self.assertIn('#ifdef GAME_BOTW2\n    case MTLPixelFormatRG11B10Float:', fmt)
 
     def test_every_call_is_on_190_only(self):
         for call in ('botw_fin_before(fs);', 'return botw_fin_upscale(fs, 0);', 'botw_fin_upscale(fs, 1);',
