@@ -17,6 +17,17 @@ void *runtime_symbol(const char *name) { (void)name; return NULL; }
 static int mfx_output_flag, mfx_target_flag;
 int mfxup_output_enabled(void) { return mfx_output_flag; }
 void dm_gfx_set_flag(const char *name, int v) { if (!strcmp(name, "mfx_output")) mfx_output_flag = v; if (!strcmp(name, "mfx_target")) mfx_target_flag = v; }
+int runtime_setting_word(const char *name, char *word, size_t size) {
+    const char *v = !strcmp(name, "graphics-fov.txt") ? getenv("TEST_FOV_FILE") : NULL;
+    if (!v) return 0;
+    snprintf(word, size, "%s", v);
+    return 1;
+}
+void runtime_setting_save(const char *name, const char *word, const char *what) { (void)name; (void)word; (void)what; }
+extern int runtime_fov_available(void);
+extern int runtime_fov_scale_locked(void);
+extern double runtime_fov_scale(void);
+extern void runtime_fov_scale_set(double k);
 
 static unsigned failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -49,7 +60,8 @@ static const struct { uint32_t off, word; } SITES[] = {
     {0xf3da84, 0x2a1f03e2}, {0xf3da88, 0x52814003}, {0xf3da8c, 0xf9400100}, {0xf3da90, 0x5280b404}, {0xf3da94, 0x97f05868},
     {0xd2cdb4, 0x7100043f}, {0xd2cdb8, 0x540000e0}, {0xd2cdbc, 0x35000141}, {0xd2cdc0, 0xb9400048}, {0xd2cdc4, 0xb904c008},
     {0xd2cdc8, 0xb9400448}, {0xd2cdcc, 0xb904c408}, {0xd2cdd0, 0xd65f03c0},
-    /* the main camera's update (the picture ratio) */
+    /* the main camera's update (the vertical FOV and the picture ratio) */
+    {0xdb6de0, 0x39006276}, {0xdb6de4, 0xbd00ca60}, {0xdb6de8, 0xbd407680}, {0xdb6dec, 0x97f6d911}, {0xb6d248, 0xbd00a000},
     {0xdb6df0, 0xbd406e80}, {0xdb6df4, 0x39006276}, {0xdb6df8, 0xbd00aa60}, {0xdb6dfc, 0xbd407280}, {0xdb6e00, 0x39006276},
     {0xdb6e04, 0xbd00ae60}, {0xdb6e08, 0x2d4806a0}, {0xdb6e0c, 0x2d470ea2}, {0xdb6e10, 0x39006276}, {0xdb6e14, 0x1e233821},
     {0xdb6e18, 0x1e223800}, {0xdb6e1c, 0x1e211800}, {0xdb6e20, 0xbd00c260},
@@ -297,6 +309,42 @@ static void check_canvas(int five_k) {
     pick(OUTPUT_MODE_OFF, 2560, 1440, "the game's own again");
     check_movie();
 }
+static uint32_t fbits(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
+static float ffrom(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
+static float fov_through(float game) {
+    static uint8_t camera[0x100];
+    memcpy(camera + 0x74, &game, 4);
+    Regs r; memset(&r, 0, sizeof r); r.x[20] = (uintptr_t)camera; r.s0 = -123.0f; r.s2 = 456.0f;
+    run(0xdb6de8, 0xdb6dec, &r);
+    return r.s0;
+}
+static void check_fov(void) {
+    CHECK(runtime_fov_available() == 1, "FOV available");
+    CHECK(runtime_fov_scale() == 1.0 && !runtime_fov_scale_locked(), "FOV default 1x unlocked");
+    /* 1x: exact bit-for-bit preservation of any word, including >2.875 rad, infinities and NaNs. */
+    const uint32_t cases[] = {fbits(0.87f), fbits(0.0001f), fbits(2.875f), fbits(3.0f), fbits(100.0f), 0x80000000u,
+                              0x7f800000u, 0xff800000u, 0x7fc00000u, 0x7fc12345u, 0x7fa00001u, 0x00000001u};
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
+        float got = fov_through(ffrom(cases[i]));
+        CHECK(fbits(got) == cases[i], "FOV 1x bit preservation: %08x != %08x", fbits(got), cases[i]);
+        CHECK(word_at(DATA_PAGE + 0x4c) == cases[i], "FOV game slot recorded %08x", cases[i]);
+    }
+    runtime_fov_scale_set(0.8);
+    CHECK(runtime_fov_scale() == 0.8 && fbits(fov_through(0.87f)) == fbits(0.87f * 0.8f), "FOV 0.8x");
+    runtime_fov_scale_set(1.5);
+    CHECK(runtime_fov_scale() == 1.5 && fbits(fov_through(0.87f)) == fbits(0.87f * 1.5f), "FOV 1.5x");
+    CHECK(fbits(fov_through(2.5f)) == fbits(2.875f) && fbits(fov_through(INFINITY)) == fbits(2.875f), "FOV cap 2.875 rad");
+    CHECK(fbits(fov_through(-INFINITY)) == fbits(-INFINITY), "FOV -inf preserved");
+    CHECK(isnan(fov_through(NAN)) && isnan(fov_through(ffrom(0x7fa00001u))), "FOV NaN preserved");
+    /* Invalid factors are rejected and keep the previous scale. */
+    const double bad[] = {0.0, -1.0, 0.49, 2.01, NAN, INFINITY};
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {
+        runtime_fov_scale_set(bad[i]);
+        CHECK(runtime_fov_scale() == 1.5, "invalid FOV %g rejected", bad[i]);
+    }
+    runtime_fov_scale_set(1.0);
+    CHECK(fbits(fov_through(3.0f)) == fbits(3.0f), "FOV reset back to 1x skips cap");
+}
 static float page_float(unsigned off) { float v; memcpy(&v, m.base + DATA_PAGE + off, 4); return v; }
 
 int main(int argc, char **argv) {
@@ -312,7 +360,7 @@ int main(int argc, char **argv) {
     unsigned changed = 0;
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) if (word_at(SITES[i].off) != SITES[i].word) { changed++; printf("changed main+%#x\n", SITES[i].off); }
     if (!strcmp(mode, "patch")) {
-        CHECK(changed == 14 + 9 + 13, "%u words changed", changed);
+        CHECK(changed == 14 + 9 + 13 + 1, "%u words changed", changed);
         CHECK(near_to(page_float(0), 0.5f), "the first frames' ratio is %g", page_float(0));
         const float ratios[] = {0.5f, 0.23f, 0.3f, 0.6f, 1.0f, 1.7f};
         for (unsigned i = 0; i < sizeof ratios / sizeof *ratios; i++) { runtime_frame_step_pin(ratios[i] / 30 * 1000); run_all(roundf(ratios[i] / 30 * 1e6f) / 1e6f * 30); }
@@ -325,8 +373,19 @@ int main(int argc, char **argv) {
         CHECK(fabsf(page_float(4) - 1.0f / 15) < 1e-6f, "hitch %g", page_float(4));
         runtime_frame_step_update(now += 300000000); runtime_frame_step_update(now += 8000000);
         CHECK(fabsf(page_float(4) - 0.008f) < 1e-6f, "after a gap %g", page_float(4));
+        check_fov();
         check_canvas(0);   /* last: it presents frames */
         check_aspect();
+    } else if (!strcmp(mode, "fov-start")) {
+        const float want = (float)runtime_fov_scale();
+        CHECK(runtime_fov_available() == 1, "FOV available at start");
+        CHECK(fabsf(fov_through(0.87f) - 0.87f * want) < 1e-6f, "FOV start scale %g", want);
+        printf("fov-start scale=%g locked=%d\n", runtime_fov_scale(), runtime_fov_scale_locked());
+        /* Toggle live and reset back to 1.0x without restart. */
+        runtime_fov_scale_set(1.4);
+        CHECK(runtime_fov_scale() == 1.4 && fbits(fov_through(0.87f)) == fbits(0.87f * 1.4f), "FOV live toggle 1.4x");
+        runtime_fov_scale_set(1.0);
+        CHECK(runtime_fov_scale() == 1.0 && fbits(fov_through(3.0f)) == fbits(3.0f), "FOV live reset 1x");
     } else if (!strcmp(mode, "5k")) check_canvas(1);
     else printf("%u words changed\n", changed);
     printf("%u failures; %s\n", failures, mode);

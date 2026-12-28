@@ -23,7 +23,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 TOTK = ROOT / 'games/totk'
-RATIO = 13   # the words the picture ratio changes: the main camera's update and the pouch's Link's
+RATIO = 14   # the words the camera patches change: aspect (12), pouch (1) and FOV (1)
 SWITCHES = {'TOTK_PAD_REPEAT': 2, 'TOTK_BLEND_FIRST_STEP': 1, 'TOTK_SOUND_FRAME': 1, 'TOTK_ARROW_GRAVITY': 1,
             'TOTK_KF_ANGLE': 1, 'TOTK_EMIT_WAIT': 1, 'TOTK_OUTPUT_RES': 9}   # the words each one's patch changes
 
@@ -52,7 +52,8 @@ class Bw2Patches(unittest.TestCase):
         cls.directory.cleanup()
 
     def run_mode(self, *arguments, cwd=None, **env):
-        environment = {k: v for k, v in os.environ.items() if k not in SWITCHES and k != 'TOTK_REALTIME'}
+        environment = {k: v for k, v in os.environ.items()
+                       if k not in SWITCHES and k not in ('TOTK_REALTIME', 'TOTK_FOV_SCALE', 'TEST_FOV_FILE')}
         environment.update(env)
         return subprocess.run([str(self.executable), *arguments], capture_output=True, text=True, env=environment, timeout=60,
                               cwd=cwd or self.directory.name)
@@ -86,18 +87,33 @@ class Bw2Patches(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f'{14 + 9 + RATIO - words} words changed', result.stdout)
 
+    def test_fov_env_and_file_startup(self):
+        env_res = self.run_mode('fov-start', TOTK_FOV_SCALE='1.25', TEST_FOV_FILE='140')
+        self.assertEqual(env_res.returncode, 0, env_res.stdout + env_res.stderr)
+        self.assertIn('fov-start scale=1.25 locked=1', env_res.stdout)
+        file_res = self.run_mode('fov-start', TEST_FOV_FILE='135\n')
+        self.assertEqual(file_res.returncode, 0, file_res.stdout + file_res.stderr)
+        self.assertIn('fov-start scale=1.35 locked=0', file_res.stdout)
+        reset_res = self.run_mode('fov-start', TEST_FOV_FILE='100\n')
+        self.assertEqual(reset_res.returncode, 0, reset_res.stdout + reset_res.stderr)
+        self.assertIn('fov-start scale=1 locked=0', reset_res.stdout)
+        bad_res = self.run_mode('fov-start', TOTK_FOV_SCALE='9.0')
+        self.assertEqual(bad_res.returncode, 0, bad_res.stdout + bad_res.stderr)
+        self.assertIn('fov-start scale=1 locked=1', bad_res.stdout)
+
     def test_other_code_is_refused(self):
         for offset, message in (('13cc988', 'frame-step'), ('f3690c', 'frame-step'), ('b69768', 'held-button'),
                                 ('8c9f68', 'camera blend'), ('1400fa8', 'sound frame'), ('252548', 'arrow'),
                                 ('16606d4', 'moving platform'), ('52074', 'particle emitter'),
-                                ('f3da60', 'display mode and heap'), ('db6e20', 'camera ratio'), ('9eacb0', 'pouch camera'), ('f38f4c', 'display mode and heap')):
+                                ('f3da60', 'display mode and heap'), ('db6e20', 'camera ratio'), ('9eacb0', 'pouch camera'),
+                                ('db6de8', 'field of view'), ('b6d248', 'field of view'), ('f38f4c', 'display mode and heap')):
             with self.subTest(offset):
                 result = self.run_mode('mismatch', offset)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
                 self.assertIn(f'runtime_fail: Breath of the Wild NS2: {message} code differs', result.stdout)
 
     def test_veneer_space_in_use_is_refused(self):
-        for at in (0, 33, 70, 100, 180, 260):
+        for at in (0, 33, 70, 100, 180, 260, 295):
             with self.subTest(at):
                 result = self.run_mode('tail-in-use', str(at))
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)

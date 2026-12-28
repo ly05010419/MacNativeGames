@@ -25,6 +25,7 @@
 #endif
 #define EDITION_NAME "Breath of the Wild NS2"
 #include "ns2_edition_patches.h"   /* checked words, veneers, the measured frame step */
+#include "botw_fov.h"              /* field of view parsing, clamping and data-page slot offsets */
 
 enum {   /* the veneer block, in bytes from its start */
     BW2_BLEND = 0, BW2_BLEND_WORDS = 7,      /* patch_blend_first_step */
@@ -33,11 +34,13 @@ enum {   /* the veneer block, in bytes from its start */
     BW2_ANGLE = 96, BW2_ANGLE_WORDS = 14,    /* patch_platform_angle */
     BW2_EMIT = 160, BW2_EMIT_WORDS = 10,     /* patch_emit_wait */
     BW2_POUCH = 208, BW2_POUCH_WORDS = 18,   /* bw2_patch_pouch */
-    BW2_VENEERS = 288,
+    BW2_FOV = 288, BW2_FOV_WORDS = 11,       /* bw2_patch_fov */
+    BW2_VENEERS = 336,
 };
 _Static_assert(BW2_BLEND + BW2_BLEND_WORDS * 4 <= BW2_SOUND && BW2_SOUND + BW2_SOUND_WORDS * 4 <= BW2_ARROW &&
                BW2_ARROW + BW2_ARROW_WORDS * 4 <= BW2_ANGLE && BW2_ANGLE + BW2_ANGLE_WORDS * 4 <= BW2_EMIT &&
-               BW2_EMIT + BW2_EMIT_WORDS * 4 <= BW2_POUCH && BW2_POUCH + BW2_POUCH_WORDS * 4 <= BW2_VENEERS, "bw2 veneers overlap");
+               BW2_EMIT + BW2_EMIT_WORDS * 4 <= BW2_POUCH && BW2_POUCH + BW2_POUCH_WORDS * 4 <= BW2_FOV &&
+               BW2_FOV + BW2_FOV_WORDS * 4 <= BW2_VENEERS, "bw2 veneers overlap");
 #define BW2_COUNT(a) ((unsigned)(sizeof(a) / sizeof *(a)))
 #define BW2_NOP 0xd503201fu
 
@@ -332,6 +335,88 @@ static void bw2_patch_pouch(Module *m, uint64_t page, uint64_t stub) {
     edition_write(m, words, BW2_COUNT(words));
 }
 
+/* Real-time field of view scaling (botw_fov.h; TOTK_FOV_SCALE, graphics-fov.txt): the main camera's update
+   (main+0xdb6d6c) loads the vertical FOV (radians, [x20, #0x74]) at main+0xdb6de8 and passes it to sead's
+   PerspectiveProjection::setFovy (main+0xb6d230, storing s0 at [x0, #0xa0] at main+0xb6d248). The load branches to
+   a veneer in the patch-area tail that records the game's FOV at data page +0x4c and reads the factor at +0x48 once.
+   At 1.0x the arithmetic is skipped so setFovy gets the game's word bit for bit; otherwise fmin(FOV * factor, 2.875)
+   in single precision (NaN preserved). x8 and s2 are caller-saved and overwritten before any read after setFovy (with
+   or without botw_aspect_writer at main+0xdb6df0); NZCV is untouched. */
+enum { BW2_FOV_SITE = 0xdb6de8, BW2_FOV_BACK = 0xdb6dec };
+_Static_assert(FOV_FACTOR_SLOT >= BW2_PAGE_ASPECT + 4, "bw2 data page: FOV overlaps the picture ratio");
+static _Atomic(_Atomic uint32_t *) g_bw2_fov_factor;
+static _Atomic(const _Atomic uint32_t *) g_bw2_fov_game;
+static _Atomic double g_bw2_fov_k = 1.0;
+static _Atomic int g_bw2_fov_available;
+
+static void bw2_patch_fov(Module *m, uint64_t page, uint64_t stub) {
+    double init_k = 1.0;
+    const char *env = getenv("TOTK_FOV_SCALE"); char word[32];
+    if (env && *env) {
+        double k = fov_parse_env(env);
+        if (k) init_k = k;
+        else fprintf(stderr, "[totk] " EDITION_NAME " TOTK_FOV_SCALE=%s: not 0.5 to 2; the game's field of view\n", env);
+    } else if (runtime_setting_word("graphics-fov.txt", word, sizeof word)) {
+        int v = fov_parse_file(word);
+        if (v > 0) init_k = v / 100.0;
+        else fprintf(stderr, "[totk] " EDITION_NAME " graphics-fov.txt: not 50 to 200; the game's field of view\n");
+    }
+    uint32_t bits;
+    if (!fov_factor_bits(init_k, &bits)) { init_k = 1.0; fov_factor_bits(1.0, &bits); }
+    const uintptr_t b = (uintptr_t)m->base;
+    const uint32_t code[BW2_FOV_WORDS] = {
+        0xbd407680u,                                   /* ldr s0, [x20, #0x74]: the camera's vertical FOV */
+        edition_adrp(8, b + stub + 4, b + page),       /* adrp x8, <data page> */
+        0xbd000100u | ((FOV_GAME_SLOT / 4) << 10),     /* str s0, [x8, #0x4c]: kept for the log */
+        0xb9400108u | ((FOV_FACTOR_SLOT / 4) << 10),   /* ldr w8, [x8, #0x48]: the factor, read once */
+        0x1e270102u,                                   /* fmov s2, w8 */
+        0x52091908u,                                   /* eor w8, w8, #0x3f800000: 0 when it is 1.0 */
+        0x34000088u,                                   /* cbz w8, +16: 1x, the game's word bit for bit */
+        0x1e220800u,                                   /* fmul s0, s0, s2 */
+        0x1e20f002u,                                   /* fmov s2, #2.875 */
+        0x1e225800u,                                   /* fmin s0, s0, s2: a NaN stays a NaN */
+        edition_branch(stub + 40, BW2_FOV_BACK),       /* b main+0xdb6dec: the setFovy call */
+    };
+    const EditionWord words[] = {
+        {0xdb6de0, 0x39006276u /* strb w22, [x19, #0x18] */, 0x39006276u},
+        {0xdb6de4, 0xbd00ca60u /* str s0, [x19, #0xc8] */, 0xbd00ca60u},
+        {BW2_FOV_SITE, 0xbd407680u /* ldr s0, [x20, #0x74] */, edition_branch(BW2_FOV_SITE, stub)},
+        {BW2_FOV_BACK, 0x97f6d911u /* bl main+0xb6d230: setFovy */, 0x97f6d911u},
+        {0xb6d248, 0xbd00a000u /* str s0, [x0, #0xa0]: setFovy stores fovy */, 0xbd00a000u},
+    };
+    edition_check(m, words, BW2_COUNT(words), EDITION_NAME ": field of view code differs from verified 1.9.0");
+    for (unsigned i = FOV_FACTOR_SLOT; i < FOV_GAME_SLOT + 4; i++)
+        if (m->base[page + i]) runtime_fail(EDITION_NAME ": field of view data page slot in use");
+    atomic_store_explicit((_Atomic uint32_t *)(void *)(m->base + page + FOV_FACTOR_SLOT), bits, memory_order_release);   /* first: no frame may read a factor of 0 */
+    edition_place(m, stub, code, sizeof code, EDITION_NAME ": field of view veneer space in use");
+    edition_write(m, words, BW2_COUNT(words));
+    atomic_store_explicit(&g_bw2_fov_k, init_k, memory_order_release);
+    atomic_store_explicit(&g_bw2_fov_factor, (_Atomic uint32_t *)(void *)(m->base + page + FOV_FACTOR_SLOT), memory_order_release);
+    atomic_store_explicit(&g_bw2_fov_game, (const _Atomic uint32_t *)(void *)(m->base + page + FOV_GAME_SLOT), memory_order_release);
+    atomic_store_explicit(&g_bw2_fov_available, 1, memory_order_release);
+    fprintf(stderr, "[totk] " EDITION_NAME ": field of view x%g (the main camera's vertical FOV at main+%#x), veneer +%#llx\n",
+            init_k, BW2_FOV_SITE, (unsigned long long)stub);
+}
+int runtime_fov_available(void) { return atomic_load_explicit(&g_bw2_fov_available, memory_order_acquire); }
+int runtime_fov_scale_locked(void) { const char *e = getenv("TOTK_FOV_SCALE"); return e && *e; }
+double runtime_fov_scale(void) { return atomic_load_explicit(&g_bw2_fov_k, memory_order_acquire); }
+void runtime_fov_scale_set(double k) {
+    uint32_t bits;
+    if (!fov_factor_bits(k, &bits)) {
+        fprintf(stderr, "[totk] " EDITION_NAME " fovscale: x%g is not 0.5 to 2; x%g kept\n", k,
+                atomic_load_explicit(&g_bw2_fov_k, memory_order_acquire));
+        return;
+    }
+    atomic_store_explicit(&g_bw2_fov_k, k, memory_order_release);
+    _Atomic uint32_t *factor = atomic_load_explicit(&g_bw2_fov_factor, memory_order_acquire);
+    if (factor) atomic_store_explicit(factor, bits, memory_order_release);
+    const _Atomic uint32_t *game = atomic_load_explicit(&g_bw2_fov_game, memory_order_acquire);
+    uint32_t game_bits = game ? atomic_load_explicit(game, memory_order_relaxed) : 0;
+    float now = 0, f = 0; memcpy(&now, &game_bits, 4); memcpy(&f, &bits, 4);
+    fprintf(stderr, "[totk] " EDITION_NAME " fovscale: field of view x%g (the game's vertical FOV now %.1f degrees; %.1f with it, computed)\n",
+            k, now * 57.29578f, fov_result(now, f) * 57.29578f);
+}
+
 static void bw2_patches(Module *m) {
     const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
     if (page + 0x4000 != m->size) runtime_fail(EDITION_NAME ": data page layout");
@@ -339,6 +424,7 @@ static void bw2_patches(Module *m) {
     botw_aspect_install(m);
     const uint64_t block = edition_veneer_block(m, BW2_VENEERS);
     bw2_patch_pouch(m, page, block + BW2_POUCH);
+    bw2_patch_fov(m, page, block + BW2_FOV);
     if (bw2_off("TOTK_REALTIME")) {   /* the others read the page the step fills */
         fprintf(stderr, "[totk] " EDITION_NAME " frame step as shipped (TOTK_REALTIME=0): one fixed step per frame\n");
         return;
