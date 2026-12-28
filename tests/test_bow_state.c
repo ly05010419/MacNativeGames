@@ -49,6 +49,17 @@ static void botw(float timer, uint64_t object, uint64_t vtable) {
     if (object) { put64(object, vtable); putf(object + 0x744, timer); }
 }
 
+/* Breath of the Wild NS2 Edition (GAME_BOTW2): PlayerInfo (main+0x1efd308, vtable main+0x1d90670) -> +0x60 Player
+   (vtable main+0x1d90698) confirms in-play; UIManager (main+0x1f1f4d0, vtable main+0x1dc0220) +0xa0 holds the draw ratio. */
+static void botw2(float progress, uint64_t ui, uint64_t ui_vt, uint64_t player, uint64_t player_vt, uint64_t info, uint64_t info_vt) {
+    reset();
+    put64(MAIN + BOTW2_PLAYER_INFO_SLOT, info);
+    if (info) { put64(info, info_vt); put64(info + BOTW2_PLAYER_INFO_PLAYER, player); }
+    if (player) put64(player, player_vt);
+    put64(MAIN + BOTW2_DRAW_SLOT, ui);
+    if (ui) { put64(ui, ui_vt); putf(ui + BOTW2_DRAW_TIMER, progress); }
+}
+
 /* Tears of the Kingdom 1.4.3: main+0x3add238 -> +0x1e8 scene (component count at +0x50) -> +0x58 components -> [13] ->
    +0x20 link count, +0x28 links (0x70 each, data at +8) -> data+0x40 actor, name pointer at +0x218; Player's
    [[actor+0x248]+0x760]+0x9 bit 0x20 is the drawn flag. Actors are 0x7100000000 + i * 0x10000; Player is at link `player`. */
@@ -93,6 +104,28 @@ int main(void) {
     expect(bow_state_botw190(MAIN, fake_read) == BOW_UNKNOWN, "botw_nan_timer: a non-finite timer is unknown");
     botw(12.5f, 0x7000001000, MAIN + 0x1d4fd88);
     expect(bow_state_botw190(MAIN, failing_read) == BOW_UNKNOWN, "botw_unreadable: a failed read is unknown");
+
+    /* Breath of the Wild NS2 Edition (GAME_BOTW2) */
+    const uint64_t bw2_ui = 0x7000011000, bw2_player = 0x7000012000, bw2_info = 0x7000013000;
+    const uint64_t bw2_ui_vt = MAIN + BOTW2_DRAW_VTABLE, bw2_pl_vt = MAIN + BOTW2_PLAYER_VTABLE, bw2_in_vt = MAIN + BOTW2_PLAYER_INFO_VTABLE;
+    botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_DRAWN, "botw2_drawn: positive draw progress is drawn");
+    botw2(0.0f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_NOT_DRAWN, "botw2_idle: progress 0 is not drawn");
+    botw2(0.5f, bw2_ui, bw2_ui_vt, 0, 0, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_UNKNOWN, "botw2_no_player: title screen with null Player is unknown");
+    botw2(0.5f, 0, 0, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_UNKNOWN, "botw2_no_ui: missing UIManager is unknown");
+    botw2(0.5f, bw2_ui, bw2_ui_vt + 8, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_UNKNOWN, "botw2_wrong_ui_vtable: wrong UIManager vtable is unknown");
+    botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt + 8, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_UNKNOWN, "botw2_wrong_player_vtable: wrong Player vtable is unknown");
+    botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt + 8);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_UNKNOWN, "botw2_wrong_info_vtable: wrong PlayerInfo vtable is unknown");
+    botw2(NAN, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_UNKNOWN, "botw2_nan: non-finite draw progress is unknown");
+    botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, failing_read) == BOW_UNKNOWN, "botw2_unreadable: failed read is unknown");
 
     /* Tears of the Kingdom 1.4.3 */
     BowTotkCache cache = {0, 0};

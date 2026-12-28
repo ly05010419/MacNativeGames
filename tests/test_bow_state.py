@@ -55,5 +55,22 @@ class Tk2BowWiring(unittest.TestCase):
         self.assertIn('getenv("TOTK_BOW_PROBE") && bow_state_supported()', text)
 
 
+class Bw2BowWiring(unittest.TestCase):
+    def test_botw2_offsets(self):
+        text = code(RUNTIME / 'bow_state.h')
+        self.assertRegex(text, r'BOTW2_DRAW_SLOT\s*=\s*0x1f1f4d0\b')
+        self.assertRegex(text, r'BOTW2_DRAW_VTABLE\s*=\s*0x1dc0220\b')
+        self.assertRegex(text, r'BOTW2_DRAW_TIMER\s*=\s*0xa0\b')
+        self.assertRegex(text, r'BOTW2_PLAYER_INFO_SLOT\s*=\s*0x1efd308\b')
+        self.assertRegex(text, r'BOTW2_PLAYER_INFO_VTABLE\s*=\s*0x1d90670\b')
+        self.assertRegex(text, r'BOTW2_PLAYER_VTABLE\s*=\s*0x1d90698\b')
+
+    def test_botw2_reads_its_own_chain(self):
+        text = code(RUNTIME / 'feedback_game.h')
+        self.assertIn('defined(GAME_BOTW2)', text.split('#define BOW_STATE_SUPPORTED 1')[0])
+        branch = text.split('#elif defined(GAME_BOTW2)')[1].split('#elif')[0]
+        self.assertIn('bow_state_botw2(main_base, bow_read)', branch)
+
+
 if __name__ == '__main__':
     unittest.main()
