@@ -76,7 +76,13 @@ int main(void) {
     assert(!nfp_stop_detection(&handle) && runtime_amiibo_current() == -1);
     assert(runtime_amiibo_scan(first) == 1 && !nfp_start_detection(&handle) && !nfp_mount(&handle, 0));
     assert(runtime_amiibo_queue_next_index() == 0);
-    runtime_amiibo_remove(); nfp_finalize();
+    /* A cancelled scan lifts an imported tag immediately, and finalizing the
+       library must not leave a tag available to the next game. */
+    assert(runtime_amiibo_present());
+    assert(!nfp_stop_detection(&handle) && !runtime_amiibo_present() && nfp_device_state(&handle) == 0);
+    assert(runtime_amiibo_scan(first) == 1 && !nfp_start_detection(&handle) && !nfp_mount(&handle, 0));
+    assert(runtime_amiibo_present());
+    nfp_finalize(); assert(!runtime_amiibo_present() && nfp_device_state(&handle) == 0);
     runtime_amiibo_queue_set(NULL, 0);
     char area[4096]; nfp_area_path(area, sizeof area, 0); unlink(area);
     snprintf(area, sizeof area, "%s/amiibo-area", folder); rmdir(area);
