@@ -63,7 +63,8 @@ static void gate_release(test_gate *g) {
     pthread_mutex_unlock(&g->mu);
 }
 
-static test_gate g_gate_inline, g_gate_submit, g_gate_qo;
+static test_gate g_gate_inline, g_gate_submit, g_gate_qo, g_gate_vpool;
+void probe_vpool_point_at_hook(void) { gate_hit_and_wait(&g_gate_vpool); }
 
 #define NVN_COPY_HOOK_AFTER_INLINE_ACQUIRE(h) do { (void)(h); gate_hit_and_wait(&g_gate_inline); } while (0)
 #define NVN_COPY_HOOK_BEFORE_SUBMIT_EXEC(h, n) do { (void)(h); (void)(n); gate_hit_and_wait(&g_gate_submit); } while (0)
@@ -104,6 +105,19 @@ static void install_fault_handler(void) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);
+}
+
+/* Override mtl_pool_addressed / mtl_pool_forget_address to record exact addresses registered. */
+static _Atomic uint64_t g_hook_addressed_calls, g_hook_forget_calls;
+static _Atomic(const void *) g_hook_last_addr_mem;
+void mtl_pool_addressed(const void *owner, const void *mem, uint64_t size) {
+    (void)owner; (void)size;
+    atomic_store_explicit(&g_hook_last_addr_mem, mem, memory_order_release);
+    atomic_fetch_add_explicit(&g_hook_addressed_calls, 1, memory_order_relaxed);
+}
+void mtl_pool_forget_address(const void *owner) {
+    (void)owner;
+    atomic_fetch_add_explicit(&g_hook_forget_calls, 1, memory_order_relaxed);
 }
 
 /* Override mtl_exec to actually read every op_hdr (and ClearTexture's pinned tex->serial /
@@ -1187,12 +1201,239 @@ static void test_concurrent_present_diag_frame_reads(void) {
                "frame counters did not advance cleanly");
 }
 
+/* --- Test 8: totk_vpool.c point_at migration barrier + pool_mark_addressed 6-thread fast path --- */
+typedef struct {
+    NVNmemoryPool *virt;
+    totk_mapping_request req;
+    NVNboolean ok;
+} vpool_map_arg;
+
+static void *vpool_map_thr_fn(void *arg) {
+    vpool_map_arg *a = (vpool_map_arg *)arg;
+    a->ok = h_nvnMemoryPoolMapVirtual(a->virt, 1, (const NVNmappingRequest *)&a->req);
+    return NULL;
+}
+
+typedef struct {
+    NVNmemoryPool *virt;
+    _Atomic int entered;
+    NVNbufferAddress got_addr;
+} vpool_query_arg;
+
+static void *vpool_query_thr_fn(void *arg) {
+    vpool_query_arg *a = (vpool_query_arg *)arg;
+    atomic_store_explicit(&a->entered, 1, memory_order_release);
+    a->got_addr = h_nvnMemoryPoolGetBufferAddress(a->virt);
+    return NULL;
+}
+
+typedef struct {
+    NVNmemoryPool *shared_pool;
+    NVNbuffer *shared_buf;
+    NVNtexture *shared_tex;
+    NVNtextureAddress (*tex_addr_fn)(const NVNtexture *);
+} pool_worker_arg;
+
+static void *pool_worker_fn(void *arg) {
+    pool_worker_arg *w = (pool_worker_arg *)arg;
+    for (int i = 0; i < 2000; i++) {
+        (void)h_nvnBufferGetAddress(w->shared_buf);
+        if (w->tex_addr_fn) (void)w->tex_addr_fn(w->shared_tex);
+        (void)h_nvnMemoryPoolGetBufferAddress(w->shared_pool);
+    }
+    uint8_t local_mem[4096];
+    NVNmemoryPool local_mp;
+    NVNmemoryPoolBuilder mpb;
+    NVNbuffer local_buf;
+    NVNbufferBuilder bb;
+    for (int r = 0; r < 16; r++) {
+        h_nvnMemoryPoolBuilderSetDefaults(&mpb);
+        h_nvnMemoryPoolBuilderSetStorage(&mpb, local_mem, sizeof local_mem);
+        h_nvnMemoryPoolBuilderSetFlags(&mpb, NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+        h_nvnMemoryPoolInitialize(&local_mp, &mpb);
+        h_nvnBufferBuilderSetDefaults(&bb);
+        h_nvnBufferBuilderSetStorage(&bb, &local_mp, 0, sizeof local_mem);
+        h_nvnBufferInitialize(&local_buf, &bb);
+        for (int k = 0; k < 32; k++) (void)h_nvnBufferGetAddress(&local_buf);
+        h_nvnBufferFinalize(&local_buf);
+        h_nvnMemoryPoolFinalize(&local_mp);
+    }
+    return NULL;
+}
+
+static void test_vpool_migration_and_pool_issue_fast_path(void) {
+    /* 8a: Deterministic barrier pausing point_at() between decision and v->mem swap on the LAST undecided
+       tracked virtual pool (g_vt_open == 1). A concurrent GetBufferAddress -> pool_mark_addressed MUST block
+       on g_map_mu until v->mem = phys_mem completes, never registering the stale pre-migration VM address. */
+    size_t sz = TOTK_VPOOL_PAGE;
+    uint8_t *phys_mem = NULL;
+    if (posix_memalign((void **)&phys_mem, 4096, sz) != 0 || !phys_mem) abort();
+    memset(phys_mem, 0, sz);
+
+    NVNmemoryPool phys_mp, virt_mp;
+    NVNmemoryPoolBuilder mpb;
+    h_nvnMemoryPoolBuilderSetDefaults(&mpb);
+    h_nvnMemoryPoolBuilderSetStorage(&mpb, phys_mem, sz);
+    h_nvnMemoryPoolBuilderSetFlags(&mpb, NVN_MEMORY_POOL_FLAGS_PHYSICAL | NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_NO_ACCESS);
+    h_nvnMemoryPoolInitialize(&phys_mp, &mpb);
+
+    h_nvnMemoryPoolBuilderSetDefaults(&mpb);
+    h_nvnMemoryPoolBuilderSetStorage(&mpb, NULL, sz);
+    h_nvnMemoryPoolBuilderSetFlags(&mpb, NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+    h_nvnMemoryPoolInitialize(&virt_mp, &mpb);
+    const void *old_virt_mem = ((const pool_t *)&virt_mp)->mem;
+
+    atomic_store_explicit(&g_hook_last_addr_mem, NULL, memory_order_release);
+    uint64_t addr_before = atomic_load_explicit(&g_hook_addressed_calls, memory_order_relaxed);
+
+    gate_arm(&g_gate_vpool);
+    vpool_map_arg ma = {
+        .virt = &virt_mp,
+        .req = {.physical_pool = &phys_mp, .physical_offset = 0, .virtual_offset = 0, .size = sz, .storage_class = 0},
+        .ok = 0,
+    };
+    pthread_t map_thr, q_thr;
+    if (pthread_create(&map_thr, NULL, vpool_map_thr_fn, &ma) != 0) abort();
+    gate_wait_arrived(&g_gate_vpool);
+
+    /* Launch concurrent address query while point_at() is paused BEFORE v->mem = phys_mem. */
+    vpool_query_arg qa = {.virt = &virt_mp, .entered = 0, .got_addr = 0};
+    if (pthread_create(&q_thr, NULL, vpool_query_thr_fn, &qa) != 0) abort();
+    while (!atomic_load_explicit(&qa.entered, memory_order_acquire)) {}
+    usleep(5000);   /* Give query thread time to hit totk_vpool_note_taken and block on g_map_mu. */
+    uint64_t addr_while_paused = atomic_load_explicit(&g_hook_addressed_calls, memory_order_relaxed);
+    const void *mem_while_paused = atomic_load_explicit(&g_hook_last_addr_mem, memory_order_acquire);
+
+    gate_release(&g_gate_vpool);
+    pthread_join(map_thr, NULL);
+    pthread_join(q_thr, NULL);
+
+    const void *mem_after = atomic_load_explicit(&g_hook_last_addr_mem, memory_order_acquire);
+    uint64_t addr_after = atomic_load_explicit(&g_hook_addressed_calls, memory_order_relaxed);
+    check_cond("vpool migration barrier: pool_mark_addressed blocked until v->mem swap and never registered stale address",
+               ma.ok && old_virt_mem != phys_mem &&
+               addr_while_paused == addr_before && mem_while_paused == NULL &&
+               qa.got_addr == (NVNbufferAddress)(uintptr_t)phys_mem &&
+               mem_after == phys_mem && addr_after == addr_before + 1,
+               "query bypassed g_map_mu or registered stale pre-migration v->mem");
+
+    /* Repeated queries on the migrated pool skip mtl_pool_addressed. */
+    for (int i = 0; i < 100; i++) (void)h_nvnMemoryPoolGetBufferAddress(&virt_mp);
+    check_cond("migrated virtual pool skips redundant mtl_pool_addressed calls",
+               atomic_load_explicit(&g_hook_addressed_calls, memory_order_relaxed) == addr_after,
+               "redundant calls not skipped");
+
+    h_nvnMemoryPoolFinalize(&virt_mp);
+    h_nvnMemoryPoolFinalize(&phys_mp);
+
+    /* 8b: nvnTextureInitialize on an undecided tracked virtual pool freezes v->mem BEFORE reading it. */
+    h_nvnMemoryPoolBuilderSetDefaults(&mpb);
+    h_nvnMemoryPoolBuilderSetStorage(&mpb, phys_mem, sz);
+    h_nvnMemoryPoolBuilderSetFlags(&mpb, NVN_MEMORY_POOL_FLAGS_PHYSICAL | NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_NO_ACCESS);
+    h_nvnMemoryPoolInitialize(&phys_mp, &mpb);
+    h_nvnMemoryPoolBuilderSetDefaults(&mpb);
+    h_nvnMemoryPoolBuilderSetStorage(&mpb, NULL, sz);
+    h_nvnMemoryPoolBuilderSetFlags(&mpb, NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+    h_nvnMemoryPoolInitialize(&virt_mp, &mpb);
+    void *orig_vmem = ((pool_t *)&virt_mp)->mem;
+    NVNtexture tex_v;
+    NVNtextureBuilder tb;
+    memset(&tex_v, 0, sizeof tex_v);
+    memset(&tb, 0, sizeof tb);
+    h_nvnTextureBuilderSetDefaults(&tb);
+    h_nvnTextureBuilderSetStorage(&tb, &virt_mp, 0);
+    h_nvnTextureInitialize(&tex_v, &tb);
+    /* Since TextureInitialize called totk_vpool_note_taken BEFORE reading mem, subsequent MapVirtual must NOT relocate virt_mp->mem! */
+    totk_mapping_request req2 = {.physical_pool = &phys_mp, .physical_offset = 0, .virtual_offset = 0, .size = sz, .storage_class = 0};
+    (void)h_nvnMemoryPoolMapVirtual(&virt_mp, 1, (const NVNmappingRequest *)&req2);
+    check_cond("nvnTextureInitialize freezes tracked virtual pool before reading mem",
+               ((const tex_t *)&tex_v)->mem == orig_vmem && ((const pool_t *)&virt_mp)->mem == orig_vmem,
+               "virtual pool relocated after TextureInitialize");
+    h_nvnTextureFinalize(&tex_v);
+    h_nvnMemoryPoolFinalize(&virt_mp);
+    h_nvnMemoryPoolFinalize(&phys_mp);
+    free(phys_mem);
+
+    /* 8c: 6-thread pool_mark_addressed fast path, Finalize clear, nvnTextureGetTextureAddress & escape hatch. */
+    typedef NVNtextureAddress (*tex_addr_fn_t)(const NVNtexture *);
+    tex_addr_fn_t tex_addr_fn = (tex_addr_fn_t)nvn_lookup("nvnTextureGetTextureAddress");
+    check_cond("nvnTextureGetTextureAddress lookup succeeds", tex_addr_fn != NULL, "missing symbol");
+
+    static uint8_t backing[4096];
+    NVNmemoryPool mp;
+    h_nvnMemoryPoolBuilderSetDefaults(&mpb);
+    h_nvnMemoryPoolBuilderSetStorage(&mpb, backing, sizeof backing);
+    h_nvnMemoryPoolBuilderSetFlags(&mpb, NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+    h_nvnMemoryPoolInitialize(&mp, &mpb);
+
+    uint64_t c0 = atomic_load_explicit(&g_hook_addressed_calls, memory_order_relaxed);
+    NVNbuffer buf;
+    NVNbufferBuilder bb;
+    h_nvnBufferBuilderSetDefaults(&bb);
+    h_nvnBufferBuilderSetStorage(&bb, &mp, 0, sizeof backing);
+    h_nvnBufferInitialize(&buf, &bb);
+    uint64_t c1 = atomic_load_explicit(&g_hook_addressed_calls, memory_order_relaxed);
+
+    NVNtexture tex;
+    memset(&tex, 0, sizeof tex);
+    ((tex_t *)&tex)->pool = (pool_t *)&mp;
+    ((tex_t *)&tex)->mem = backing;
+    for (int i = 0; i < 500; i++) {
+        (void)h_nvnBufferGetAddress(&buf);
+        (void)h_nvnMemoryPoolGetBufferAddress(&mp);
+        if (tex_addr_fn) (void)tex_addr_fn(&tex);
+    }
+    uint64_t c2 = atomic_load_explicit(&g_hook_addressed_calls, memory_order_relaxed);
+    check_cond("GAME_BOTW2 defaults pool_issue_once ON and skips redundant mtl_pool_addressed",
+               c1 == c0 + 1 && c2 == c1,
+               "redundant mtl_pool_addressed calls were not skipped");
+
+    uint64_t f0 = atomic_load_explicit(&g_hook_forget_calls, memory_order_relaxed);
+    h_nvnMemoryPoolFinalize(&mp);
+    uint64_t f1 = atomic_load_explicit(&g_hook_forget_calls, memory_order_relaxed);
+    check_cond("nvnMemoryPoolFinalize clears address_issued and forgets owner",
+               f1 == f0 + 1 && atomic_load_explicit(&((pool_t *)&mp)->address_issued, memory_order_acquire) == 0,
+               "address_issued not cleared or forget not called");
+
+    h_nvnMemoryPoolInitialize(&mp, &mpb);
+    h_nvnBufferInitialize(&buf, &bb);
+    uint64_t c3 = atomic_load_explicit(&g_hook_addressed_calls, memory_order_relaxed);
+    check_cond("re-initialized pool re-registers with mtl_pool_addressed",
+               c3 == c2 + 1, "re-initialized pool failed to register");
+
+    uint64_t st0[3], st1[3];
+    nvn_pool_issue_statistics(st0, 1);
+    pthread_t pthr[NWORKERS];
+    pool_worker_arg pwa[NWORKERS];
+    for (int i = 0; i < NWORKERS; i++) {
+        pwa[i] = (pool_worker_arg){&mp, &buf, &tex, tex_addr_fn};
+        if (pthread_create(&pthr[i], NULL, pool_worker_fn, &pwa[i]) != 0) abort();
+    }
+    for (int i = 0; i < NWORKERS; i++) pthread_join(pthr[i], NULL);
+    nvn_pool_issue_statistics(st1, 0);
+    uint64_t d_calls = st1[0] - st0[0], d_skips = st1[1] - st0[1], d_marks = st1[2] - st0[2];
+    check_cond("6-thread pool_mark_addressed skips >99% of calls without races",
+               d_calls > 30000 && d_skips * 100 > d_calls * 99 && d_marks == NWORKERS * 16,
+               "unexpected skip/mark counts under 6-thread contention");
+
+    nvn_pool_issue_once_set(0);
+    uint64_t off0 = atomic_load_explicit(&g_hook_addressed_calls, memory_order_relaxed);
+    (void)h_nvnBufferGetAddress(&buf);
+    (void)h_nvnBufferGetAddress(&buf);
+    uint64_t off1 = atomic_load_explicit(&g_hook_addressed_calls, memory_order_relaxed);
+    nvn_pool_issue_once_set(1);
+    check_cond("nvn_pool_issue_once_set(0) disables fast path cleanly", off1 == off0 + 2, "escape hatch failed");
+
+    h_nvnBufferFinalize(&buf);
+    h_nvnMemoryPoolFinalize(&mp);
+}
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     gate_init(&g_gate_inline);
     gate_init(&g_gate_submit);
     gate_init(&g_gate_qo);
+    gate_init(&g_gate_vpool);
     __atomic_store_n(&mng_exit_notice_hook, probe_exit_notice_hook, __ATOMIC_RELEASE);
     install_fault_handler();
 
@@ -1211,6 +1452,7 @@ int main(int argc, char **argv) {
         test_no_retired_starvation_under_overlapping_readers();
         test_multithread_stress_and_provenance();
         test_unended_recorder_pin_protection();
+        test_vpool_migration_and_pool_issue_fast_path();
     }
     printf("done %d\n", g_fail);
     return g_fail != 0;

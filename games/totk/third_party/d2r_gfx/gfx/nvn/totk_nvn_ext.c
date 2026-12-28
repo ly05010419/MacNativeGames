@@ -87,8 +87,9 @@ NVN(nvnTextureGetSamples, int, const NVNtexture *t) { return CTX(t)->d.samples; 
 NVN(nvnTextureGetSwizzle, void, const NVNtexture *t, NVNtextureSwizzle *r, NVNtextureSwizzle *g, NVNtextureSwizzle *b, NVNtextureSwizzle *a) { get_swizzle(&CTX(t)->d, r, g, b, a); }
 NVN(nvnTextureGetDepthStencilMode, NVNtextureDepthStencilMode, const NVNtexture *t) { (void)t; return NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; }
 NVN(nvnTextureGetStride, ptrdiff_t, const NVNtexture *t) { return (ptrdiff_t)CTX(t)->d.stride; }
+void nvn_pool_mark_addressed(const pool_t *p);
 NVN(nvnTextureGetTextureAddress, NVNtextureAddress, const NVNtexture *t) {
-    const tex_t *o=CTX(t);if(o->pool)mtl_pool_addressed(o->pool,o->pool->mem,o->pool->size);
+    const tex_t *o=CTX(t);if(o->pool)nvn_pool_mark_addressed(o->pool);
     return (NVNtextureAddress)(uintptr_t)o->mem;
 }
 NVN_NOPROTO(nvnTextureGetMemoryPool, const NVNmemoryPool *, const NVNtexture *t) { return (const NVNmemoryPool *)(const void *)CTX(t)->pool; }

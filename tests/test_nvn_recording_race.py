@@ -87,10 +87,8 @@ STUB_ZERO(mtl_pin_refs)
 STUB_ZERO(mtl_pkg_miss)
 STUB_ZERO(mtl_pkg_stats)
 STUB_ZERO(mtl_pool_add)
-STUB_ZERO(mtl_pool_addressed)
 STUB_ZERO(mtl_pool_del)
 STUB_ZERO(mtl_pool_flush)
-STUB_ZERO(mtl_pool_forget_address)
 STUB_ZERO(mtl_pool_gen_stats)
 STUB_ZERO(mtl_pool_invalidate)
 STUB_ZERO(mtl_pool_read_check)
@@ -189,11 +187,6 @@ STUB_ZERO(totk_sr_frame)
 STUB_ZERO(totk_texture_lifetime)
 STUB_ZERO(totk_tl)
 STUB_ZERO(totk_tl_frame)
-STUB_ZERO(totk_vpool_fini)
-STUB_ZERO(totk_vpool_init)
-STUB_ZERO(totk_vpool_map)
-STUB_ZERO(totk_vpool_note_taken)
-STUB_ZERO(totk_vpool_track)
 '''
 
 
@@ -216,6 +209,12 @@ def build_probe(extra_cflags, work):
     if r.returncode:
         raise AssertionError('totk_nvn_ext compile failed:\n' + r.stderr[-4000:])
 
+    vpool_o = work / 'totk_vpool.o'
+    r = run(['xcrun', 'clang', *base_flags, '-DTOTK_VPOOL_POINT_AT_HOOK=probe_vpool_point_at_hook',
+             '-c', str(nvn / 'totk_vpool.c'), '-o', str(vpool_o)])
+    if r.returncode:
+        raise AssertionError('totk_vpool compile failed:\n' + r.stderr[-4000:])
+
     stubs_c = work / 'stubs.c'
     stubs_c.write_text(TYPED_STUBS_C)
     stubs_o = work / 'stubs.o'
@@ -224,7 +223,7 @@ def build_probe(extra_cflags, work):
     if r.returncode:
         raise AssertionError('stubs compile failed:\n' + r.stderr[-4000:])
 
-    objs = [str(probe_o), str(ext_o), str(stubs_o)]
+    objs = [str(probe_o), str(ext_o), str(vpool_o), str(stubs_o)]
     for asm in ('nvn_thunks.S', 'nvn_entry.S'):
         if (nvn / asm).exists():
             o = work / (asm + '.o')

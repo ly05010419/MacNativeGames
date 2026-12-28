@@ -307,11 +307,14 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
 }
 NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) {
     pool_t *o = (pool_t *)p;
+    if (!o) return;
     totk_prompt_remove_pool(o->mem, (size_t)o->size);
     /* The same condition nvnMemoryPoolInitialize registered the pool under: an empty pool (size 0) was given no
        buffer and no dirty range, so its teardown is a no-op — a removal by address could otherwise hit a live
        neighbour's range when the game's allocator handed the empty pool an address next to one (#1367). */
     if (o->mem && o->size && !(o->flags & NVN_MEMORY_POOL_FLAGS_GPU_NO_ACCESS)) { replay_enter(); nvn_dirty_remove_range(o->mem); mtl_pool_del(o->mem); replay_leave(); }
+    if (((uintptr_t)o & (_Alignof(_Atomic uint32_t) - 1)) == 0)
+        atomic_store_explicit(&o->address_issued, 0, memory_order_release);
     mtl_pool_forget_address(o); totk_vpool_fini(o); o->magic = 0;
 }
 /* A mirrored render target has private Metal storage. Reconcile GPU writes at mapped-range cache maintenance too:
@@ -341,17 +344,19 @@ static void pool_mark_addressed(const pool_t *p) {
     if(!p)return;
     int once=atomic_load_explicit(&g_pool_issue_once,memory_order_relaxed);
     if(once<0){const char*s=getenv("OOT_POOL_ISSUE_ONCE");
-#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+#if (defined(GAME_OOT) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
         once=s?atoi(s)!=0:1;
 #else
         once=s&&atoi(s);
 #endif
-        atomic_store(&g_pool_issue_once,once);}
+        int expected=-1;
+        atomic_compare_exchange_strong(&g_pool_issue_once,&expected,once);
+        once=atomic_load_explicit(&g_pool_issue_once,memory_order_relaxed);}
     int stats=atomic_load_explicit(&g_pool_issue_stats,memory_order_relaxed);
     int aligned=((uintptr_t)p&(_Alignof(_Atomic uint32_t)-1))==0;
     if(stats)atomic_fetch_add_explicit(&g_pool_issue_calls,1,memory_order_relaxed);
     // This belongs to the pool object, not an address cache. Initialize clears
-    // the object; Finalize removes this owner's registration before reuse.
+    // the object; Finalize clears address_issued and removes this owner's registration before reuse.
     // Publish only AFTER registration. Concurrent first queries may register
     // redundantly under the existing mutex; every returning caller is covered.
     if(once&&aligned&&atomic_load_explicit(&p->address_issued,memory_order_acquire)){
@@ -362,6 +367,7 @@ static void pool_mark_addressed(const pool_t *p) {
         atomic_store_explicit(&((pool_t*)p)->address_issued,1,memory_order_release);
     if(stats)atomic_fetch_add_explicit(&g_pool_issue_marks,1,memory_order_relaxed);
 }
+void nvn_pool_mark_addressed(const pool_t *p) { totk_vpool_note_taken(p); pool_mark_addressed(p); }
 /* A shader-code pool's own address (NVN_MEMORY_POOL_FLAGS_SHADER_CODE without VIRTUAL) is asked for to place programs:
    nvnProgramSetShaders takes code addresses. The GPU never reads that code (the shaders run translated, their constants
    are copied into host buffers), so it stays out of the raw pool table, which would make the pool resident and, on iOS,
@@ -387,14 +393,14 @@ NVN(nvnBufferBuilderSetDevice, void, NVNbufferBuilder *b,NVNdevice *d){((totk_bu
 NVN(nvnBufferBuilderSetDefaults, void, NVNbufferBuilder *b){NVNdevice *d=((totk_buffer_builder *)b)->dev;memset(b,0,sizeof(totk_buffer_builder));((totk_buffer_builder *)b)->dev=d;}
 NVN(nvnBufferBuilderSetStorage, void, NVNbufferBuilder *b,NVNmemoryPool *p,ptrdiff_t off,size_t size){totk_buffer_builder *v=(void *)b;v->pool=(void *)p;v->off=off;v->size=size;}
 NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *b,const NVNbufferBuilder *builder){const totk_buffer_builder *v=(const void *)builder;
- if(!buffer_storage(v->pool,v->off,v->size))return 0;pool_mark_addressed(v->pool);totk_vpool_note_taken(v->pool);*(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
+ if(!buffer_storage(v->pool,v->off,v->size))return 0;totk_vpool_note_taken(v->pool);pool_mark_addressed(v->pool);*(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
 NVN(nvnBufferFinalize, void, NVNbuffer *b){memset(b,0,sizeof(totk_buffer));}
 NVN(nvnBufferMap, void *, const NVNbuffer *b){const totk_buffer *v=(const void *)b;
 #ifdef GAME_BOTW
  if(!(v->pool&&v->pool->mem)){static int n;if(n++<12)LOG("【红】nvnBufferMap(%p) -> NULL: magic %#x pool %p offset %lld size %llu",(void *)b,v->magic,(void *)v->pool,(long long)v->off,(unsigned long long)v->size);}
 #endif
  return v->pool&&v->pool->mem?v->pool->mem+v->off:NULL;}
-NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *b){pool_mark_addressed(((const totk_buffer *)b)->pool);totk_vpool_note_taken(((const totk_buffer *)b)->pool);return (uintptr_t)h_nvnBufferMap(b);}
+NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *b){totk_vpool_note_taken(((const totk_buffer *)b)->pool);pool_mark_addressed(((const totk_buffer *)b)->pool);return (uintptr_t)h_nvnBufferMap(b);}
 NVN(nvnBufferGetMemoryPool, NVNmemoryPool *, const NVNbuffer *b){return (void *)((const totk_buffer *)b)->pool;}
 NVN(nvnBufferGetMemoryOffset, ptrdiff_t, const NVNbuffer *b){return ((const totk_buffer *)b)->off;}
 NVN(nvnBufferGetSize, size_t, const NVNbuffer *b){return ((const totk_buffer *)b)->size;}
@@ -595,8 +601,8 @@ NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b)
     o->d.gob_switch2 = tex_gob_switch2(s);   /* its device's order inside a GOB */
     o->has_layout = s->has_layout; memcpy(o->layout, s->layout, 8);
     nvn_tex_layout(&o->d, &o->L);
+    totk_vpool_note_taken(s->pool);   // freeze virtual pool storage before reading s->pool->mem
     o->mem = s->pool && s->pool->mem ? s->pool->mem + s->off : NULL;
-    totk_vpool_note_taken(s->pool);   // the texture keeps this address
     { extern void mtl_wb_storage_reused(const uint8_t *mem, uint64_t n); if (o->mem && !s->pkg_data) mtl_wb_storage_reused(o->mem, o->L.size); }
     if (s->pkg_data) {
         if (!o->mem) die("packaged texture data without CPU-visible storage");
@@ -1000,8 +1006,8 @@ NVN(nvnEventBuilderSetDefaults, void, NVNeventBuilder *b) { memset(b, 0, sizeof(
 NVN(nvnEventBuilderSetStorage, void, NVNeventBuilder *b, const NVNmemoryPool *p, int64_t off) { *(ev_builder_t *)b = (ev_builder_t){(const pool_t *)p, off}; }
 NVN(nvnEventInitialize, NVNboolean, NVNevent *e, const NVNeventBuilder *b) {
     const ev_builder_t *s = (const ev_builder_t *)b;
+    if (s->pool) totk_vpool_note_taken(s->pool);
     if (!s->pool || !s->pool->mem) { LOG("【红】EventInitialize 没有存储"); return 0; }
-    totk_vpool_note_taken(s->pool);
     *(ev_t *)e = (ev_t){MAGIC('E', 'V', 'N', 'T'), (volatile uint32_t *)(s->pool->mem + s->off)}; return 1;
 }
 NVN(nvnEventFinalize, void, NVNevent *e) { ((ev_t *)e)->magic = 0; }
@@ -1155,8 +1161,8 @@ static void release_copies(uintptr_t lo, uintptr_t hi);
 NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {
     if (cmdlog_env()) LOG("[cmd] AddCommandMemory cb=%p size=%#zx (accounting only)", (void *)c, n);
     /* Command memory can be shared by independent recordings with distinct control memory. */
-    uintptr_t base = (uintptr_t)(p ? ((const pool_t *)p)->mem : NULL) + (uintptr_t)off;
     totk_vpool_note_taken((const pool_t *)p);
+    uintptr_t base = (uintptr_t)(p ? ((const pool_t *)p)->mem : NULL) + (uintptr_t)off;
     CB(c)->cmd_base = base; CB(c)->game_size = n; CB(c)->cmd_used = 0; CB(c)->hw_used = 0;
 }
 // The SDK encodes handles in control memory (sdk+0x444530). Reusing that storage retires its copies.
