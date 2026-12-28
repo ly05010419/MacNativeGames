@@ -174,6 +174,7 @@ static uint64_t cheatButtons;   /* the buttons of the pad in use, read last by t
 uint64_t runtime_input_buttons(void){return __atomic_load_n(&cheatButtons,__ATOMIC_RELAXED);}
 static int pad_states(NpadState *out,int max,const uint32_t *id,uint32_t want_style);
 __attribute__((weak)) int runtime_vr_stick_pitch_locked(void){return 0;}   /* zeldaVR: game_patches_v143.c's when VR locks the pitch */
+__attribute__((weak)) int runtime_tilt_active(void){return 0;}   /* tilt mode (runtime/gamepad.m): non-BotW builds and unit probes without gamepad.m */
 static int full_states(NpadState *out,int max,const uint32_t *id){return pad_states(out,max,id,1);}
 static int handheld_states(NpadState *out,int max,const uint32_t *id){return pad_states(out,max,id,2);}
 static int pad_states(NpadState *out,int max,const uint32_t *id,uint32_t want_style){if(max<=0)return 0;if(id)input_log(want_style==2?"handheld state":"full-key state",*id);if(!out||!id)runtime_fail("controller output pointer");pthread_mutex_lock(&inputLock);NpadState state={.sampling=++sample};if(enabled&&allowed&&*id==pad_id()&&want_style==pad_style()&&(styles&want_style)){
@@ -184,6 +185,7 @@ static int pad_states(NpadState *out,int max,const uint32_t *id,uint32_t want_st
  if(pad.buttons&~padSeen||abs(pad.lx)>16384||abs(pad.ly)>16384||abs(pad.rx)>16384||abs(pad.ry)>16384)user_input("controller");padSeen=pad.buttons;
  if(abs(pad.lx)>abs(state.lx))state.lx=pad.lx;if(abs(pad.ly)>abs(state.ly))state.ly=pad.ly;
  if(abs(pad.rx)>abs(state.rx))state.rx=pad.rx;if(abs(pad.ry)>abs(state.ry))state.ry=pad.ry;
+ if(runtime_tilt_active())state.lx=state.ly=state.rx=state.ry=0;   /* tilt mode: the sticks tilt and turn the controller (runtime/gamepad.m) */
  if(runtime_vr_stick_pitch_locked())state.ry=0;   /* zeldaVR: up / down is the headset's (game_patches_v143.c) */
  input_tape(&state.buttons,&state.lx,&state.ly,&state.rx,&state.ry);   /* TOTK_INPUT_RECORD / TOTK_INPUT_REPLAY (input_tape.h): the pad in use only, so a read of another id in the same frame neither adds a line of zeros to the recording nor takes the route in a replay */
  __atomic_store_n(&cheatButtons,state.buttons,__ATOMIC_RELAXED);   /* the cheats' key masks (cheats.c) */

@@ -1,6 +1,7 @@
 /* The production Mac settings panel (key 1, runtime/settings_panel.h), its keyboard handling and the calls each row makes.
    No guest, save files, game data or GPU commands are used. */
 #import <Foundation/Foundation.h>
+#define SETTINGS_TILT_HOOKS 1
 #include "../games/totk/runtime/frontend.m"
 #include "../games/totk/runtime/input.c"
 #include "../games/totk/third_party/d2r_gfx/gfx/nvn/fps_overlay.h"
@@ -247,6 +248,14 @@ void runtime_feedback_choose(int gyro, int on) { fakeFeedback[gyro] = !!on; }
 int runtime_rumble_gain_locked(void) { return fakeGainLocked; }
 float runtime_rumble_gain(void) { return fakeGain; }
 void runtime_rumble_gain_set(float gain) { fakeGain = gain; }
+/* gamepad.m's tilt mode rows (BotW / BotW NS2 only; off during the base TOTK assertions unless enabled in tilt_probe). */
+static int fakeTiltAvailable, fakeMotionLive, fakeTiltSpeed = 60, fakeTiltInvert;
+int runtime_tilt_available(void) { return fakeTiltAvailable; }
+int runtime_motion_controller_live(void) { return fakeMotionLive; }
+int runtime_tilt_speed(void) { return fakeTiltSpeed; }
+void runtime_tilt_speed_set(int speed) { fakeTiltSpeed = speed; }
+int runtime_tilt_invert(void) { return fakeTiltInvert; }
+void runtime_tilt_invert_set(int invert) { fakeTiltInvert = invert; }
 /* gfx/nvn/hle_nvn.c's frame lock (its pacing is checked by probe-gfx's present-interval probe). */
 static int fakeLock;
 void nvn_fps_lock_set(int fps) { if (totk_fps_limit_valid(fps)) fakeLock = fps; }
@@ -1726,6 +1735,76 @@ int main(int argc, const char **argv) { @autoreleasepool {
     if (argc == 2 && !strcmp(argv[1], "nick")) { nick_probe(); puts(getenv("NICK_TEST_URL") ? "pass: nickname with the server" : "pass: nickname"); return 0; }
     if (argc == 2 && !strcmp(argv[1], "contrib")) { contrib_probe(); puts(getenv("CONTRIB_TEST_URL") ? "pass: contribution page with the server" : "pass: contribution page"); return 0; }
     if (argc == 2 && !strcmp(argv[1], "phone")) { phone_rows_probe(); puts("pass: phone controller on the input page"); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "tilt")) {
+        window = probe_window();
+        window.contentView = [[TOTKInputView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 720)];
+        /* With tilt mode unavailable (non-BotW builds): no tilt rows and no tiltStrip. */
+        fakeTiltAvailable = 0; fakeMotionLive = 0; fakeTiltSpeed = 60; fakeTiltInvert = 0;
+        g_settings_bindings_list = YES; g_settings_page = SETTINGS_PAGE_BINDINGS;
+        settings_show(1); tick();
+        assert(!settingsPanel.tiltStrip && settingsPanel.rows.count == 0);
+        NSUInteger baseAllRows = settingsPanel.allRows.count;
+        NSUInteger baseListTargets = settingsPanel.controllerTargets.count;
+        settings_show(0);
+
+        /* With tilt mode available (BotW / BotW NS2): two menus on Key bindings under the list and controller drawing. */
+        fakeTiltAvailable = 1;
+        g_settings_bindings_list = YES; g_settings_page = SETTINGS_PAGE_BINDINGS;
+        settings_show(1); tick();
+        assert(settingsPanel.allRows.count == baseAllRows + 2);
+        assert(settingsPanel.rows.count == 2 && settingsPanel.tiltStrip && !settingsPanel.tiltStrip.hidden);
+        assert(settingsPanel.controllerTargets.count == baseListTargets + 2);
+        NSUInteger speedIdx = settingsPanel.bindingTargets.count;
+        assert(settingsPanel.controllerTargets[speedIdx] == menu(@"Tilt speed").superview);
+        assert(settingsPanel.controllerTargets[speedIdx + 1] == menu(@"Reverse tilt").superview);
+        shows(@"Tilt speed", @"60°/s (default)");
+        pick(@"Tilt speed", @"90°/s"); assert(fakeTiltSpeed == 90); shows(@"Tilt speed", @"90°/s");
+        pick(@"Tilt speed", @"180°/s"); assert(fakeTiltSpeed == 180);
+        pick(@"Tilt speed", @"360°/s"); assert(fakeTiltSpeed == 360);
+        pick(@"Tilt speed", @"60°/s (default)"); assert(fakeTiltSpeed == 60);
+        shows(@"Reverse tilt", @"Off");
+        pick(@"Reverse tilt", @"Left stick up / down"); assert(fakeTiltInvert == SETTINGS_TILT_INVERT_LY);
+        pick(@"Reverse tilt", @"All"); assert(fakeTiltInvert == SETTINGS_TILT_INVERT_ALL);
+        pick(@"Reverse tilt", @"Off"); assert(fakeTiltInvert == 0);
+
+        /* Controller left/right/A cycling on the tilt menus. */
+        settingsPanel.controllerIndex = (NSInteger)speedIdx;
+        [settingsPanel controllerChange:1 select:NO]; assert(fakeTiltSpeed == 90);
+        [settingsPanel controllerChange:-1 select:NO]; assert(fakeTiltSpeed == 60);
+        settingsPanel.controllerIndex = (NSInteger)speedIdx + 1;
+        [settingsPanel controllerChange:-1 select:NO]; assert(fakeTiltInvert == SETTINGS_TILT_INVERT_RX);
+        [settingsPanel controllerChange:1 select:YES]; assert(fakeTiltInvert == 0);
+
+        /* A controller with a real gyro hides the strip and gives its height back to the list. */
+        CGFloat listH = settingsPanel.bindingsScroll.frame.size.height;
+        fakeMotionLive = 1; [settingsPanel refresh];
+        assert(settingsPanel.tiltStrip.hidden && settingsPanel.controllerTargets.count == baseListTargets);
+        assert(fabs(settingsPanel.bindingsScroll.frame.size.height - (listH + SETTINGS_ROW_H + 6)) < 0.5);
+        fakeMotionLive = 0; [settingsPanel refresh];
+        assert(!settingsPanel.tiltStrip.hidden && settingsPanel.controllerTargets.count == baseListTargets + 2);
+        assert(fabs(settingsPanel.bindingsScroll.frame.size.height - listH) < 0.5);
+
+        /* Drawings view: hidden on Keyboard & mouse tab, visible under Controller diagram, hidden when real gyro connects. */
+        g_settings_bindings_list = NO; g_settings_bindings_device = 0;
+        settings_rebuild(); tick();
+        assert(settingsPanel.drawings && settingsPanel.tiltStrip && settingsPanel.tiltStrip.hidden);
+        settingsPanel.deviceTabs.selectedSegment = 1; [settingsPanel deviceChanged:settingsPanel.deviceTabs];
+        assert(!settingsPanel.tiltStrip.hidden);
+        CGFloat padH = settingsPanel.padDiagram.frame.size.height;
+        fakeMotionLive = 1; [settingsPanel refresh];
+        assert(settingsPanel.tiltStrip.hidden && fabs(settingsPanel.padDiagram.frame.size.height - (padH + SETTINGS_ROW_H + 6)) < 0.5);
+        fakeMotionLive = 0; [settingsPanel refresh];
+        assert(!settingsPanel.tiltStrip.hidden && fabs(settingsPanel.padDiagram.frame.size.height - padH) < 0.5);
+
+        /* Chinese localization. */
+        setenv("TOTK_UI_LANG", "zh", 1);
+        settings_rebuild(); tick();
+        shows(@"倾斜速度", @"60°/秒（默认）");
+        shows(@"反转倾斜", @"关");
+        [settingsPanel.timer invalidate];
+        puts("pass: tilt mode settings menus");
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "dsu")) {
         window=probe_window();window.contentView=[[TOTKInputView alloc] initWithFrame:NSMakeRect(0,0,1280,720)];
         g_settings_page=SETTINGS_PAGE_INPUT;settings_show(1);

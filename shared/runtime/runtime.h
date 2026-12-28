@@ -1928,6 +1928,13 @@ void runtime_motion_feed(const double acc_g[3], const double gyro_rad_s[3], uint
 int runtime_motion_axes(const char *spec);   /* TOTK_GYRO_AXES ("-x,y,-z"): 1 set, 0 unset, -1 malformed */
 void runtime_motion_deadzone_default(double deg_s);   /* when TOTK_GYRO_DEADZONE is unset: 1.2 for HID motion, else 0 */
 void runtime_motion_live(int on);   /* a controller with motion attached (1) / detached (0) */
+int runtime_motion_controller_live(void);   /* a controller with motion is attached now */
+int runtime_tilt_available(void);   /* runtime/gamepad.m: tilt mode (LB + LT, runtime/gyro_tilt.h) is built into this game */
+int runtime_tilt_active(void);      /* runtime/gamepad.m: tilt mode owns the sticks */
+int runtime_tilt_speed(void);       /* the settings panel's tilt rows: 60, 90, 180 or 360 degrees a second, saved in tilt.txt */
+void runtime_tilt_speed_set(int speed);
+int runtime_tilt_invert(void);      /* the stick axes reversed: TILT_INVERT_* bits (runtime/gyro_tilt.h), 0 none */
+void runtime_tilt_invert_set(int invert);
 /* DSU (cemuhook) motion and input over UDP, as games/totk (runtime/dsu_client.h, included by gamepad.m; the input page's
    DSU rows, runtime/dsu_settings_rows.h). Off by default. */
 int runtime_dsu_motion_active(void);     /* fresh DSU six-axis samples currently own motion, not just an open socket */
