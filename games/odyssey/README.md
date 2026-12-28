@@ -98,7 +98,7 @@ With a base game NSP and a separate update NSP:
 
 The script runs eight steps (nine with `--update`) and stops with a clear message if something is missing:
 
-0. with `--update`: join the base and update NSPs into `<work>/input/odyssey.nsp` (every entry copied unchanged);
+0. with `--update`: join the base game (NSP or card image) and the update NSP into `<work>/input/joined.nsp` (every entry copied unchanged);
 1. check the input (title, version, integrity; it prints no keys or game data);
 2. extract the program modules and merge the base game with the update; scale the game's graphics table for the panel's
    bigger render size into a RomFS overlay (`--render-res`, default 2560x1440; `1600x900` leaves the game as shipped);

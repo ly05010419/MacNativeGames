@@ -58,6 +58,24 @@ class FinderMarks(unittest.TestCase):
                 install(new, out)
                 self.assertIsNone(build_app.seal_problem(out))
 
+    def test_a_bundle_kept_from_a_marked_app_does_not_stop_the_update(self):
+        """The installed app's signed data moves into the new app, and Finder had marked it too: 17 updates of apps in
+        Documents or on the Desktop ended with "the new app's seal did not verify with it" (the site, 2026-12-20 to 25)."""
+        for name, sign, install in (
+                ('build_app', lambda app: build_app.sign_app(app, self.root), build_app.install_app),
+                ('port_app', lambda app: port_bundle.sign(app, 'org.test.game', deep=False),
+                 lambda new, out: port_bundle.install_app(new, out, check=True))):
+            with self.subTest(packager=name):
+                new, out = self.root / f'{name}2.app.partial', self.root / f'{name}2.app'
+                shutil.copytree(self.app, new)
+                sign(new)
+                shutil.copytree(new, out)
+                kept = (out / 'Contents/Helpers/GameData-v0.bundle/Contents/Resources/romfs.bin').stat().st_ino
+                mark(out); mark(out / 'Contents/Helpers/GameData-v0.bundle')
+                install(new, out)
+                self.assertIsNone(build_app.seal_problem(out))
+                self.assertEqual((out / 'Contents/Helpers/GameData-v0.bundle/Contents/Resources/romfs.bin').stat().st_ino, kept)
+
     def test_a_mark_that_came_back_is_taken_off_again(self):
         said = iter([('first', 'x: resource fork, Finder information, or similar detritus not allowed'), ('second', '')])
         with mock.patch.object(finder_marks, 'clear') as clear:

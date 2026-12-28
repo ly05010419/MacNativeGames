@@ -5701,6 +5701,11 @@ int runtime_haptics_available(void) { return 0; }
 int runtime_haptics_locked(void) { return 1; }
 int runtime_haptics_choice(void) { return 0; }
 void runtime_haptics_choose(int on) { (void)on; }
+#if __has_include("pad_speaker.h")
+int runtime_speaker_locked(void) { return 1; }
+int runtime_speaker_choice(void) { return 0; }
+void runtime_speaker_choose(int on) { (void)on; }
+#endif
 #endif
 static BOOL ensure_engine(int side) {   /* rumbleQueue */
     if (engines[side]) return YES;

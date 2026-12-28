@@ -39,6 +39,12 @@ static void *reader(void *arg) {
 }
 static pthread_t start_reader(Reader *r) { pthread_t th; pthread_create(&th, NULL, reader, r); return th; }
 
+/* Until the counter is at least want, at most 10 s: a busy Mac (GitHub's, 2026-12-25) did not run a woken thread in the
+   100 ms this test gave it. */
+static void until(_Atomic int *x, _Atomic int *y, int want) {
+    for (uint64_t end = now_ms() + 10000; *x + (y ? *y : 0) < want && now_ms() < end;) usleep(1000);
+}
+
 int main(void) {
     static EventfdTable table = EVENTFD_TABLE_INIT(away_hook, back_hook);
     EventfdTable *t = &table;
@@ -94,16 +100,21 @@ int main(void) {
     /* races: two waiting readers and one write; a descriptor closed and made again under a waiting reader */
     back_delay_us = 20000;
     Reader a = {t, blocking, 0, 0, 0, 0}, b = {t, blocking, 0, 0, 0, 0};
+    int waiting = aways;
     pthread_t ta = start_reader(&a), tb = start_reader(&b);
+    until(&aways, NULL, waiting + 2);
     usleep(50000);
     eventfd_write(t, blocking, 1, &error);
-    usleep(100000);
+    until(&a.done, &b.done, 1);
+    usleep(100000);   /* a second reader the one write woke would be done by now */
     check(a.done + b.done == 1, "one write wakes exactly one of two waiting readers");
     eventfd_write(t, blocking, 1, &error);
     pthread_join(ta, NULL); pthread_join(tb, NULL);
     check(a.result == 0 && b.result == 0 && a.value == 1 && b.value == 1, "each reader takes the one it was woken for");
     Reader c = {t, blocking, 0, 0, 0, 0};
+    waiting = aways;
     pthread_t tc = start_reader(&c);
+    until(&aways, NULL, waiting + 1);
     usleep(50000);
     eventfd_close(t, blocking);
     int again = eventfd_create(t, 0, EVENTFD_NONBLOCK, &error);

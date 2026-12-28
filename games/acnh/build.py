@@ -191,7 +191,7 @@ def fps_source(work, version, given=None):
         return folder
     if not folder.is_dir():
         run(['git', 'clone', '--quiet', FPS_SOURCE_URL, folder], work, 'fps-mod')
-    run(['git', '-C', folder, 'fetch', '--quiet', 'origin'], work, 'fps-mod-fetch')
+    run(['git', '-C', folder, '-c', 'http.version=HTTP/1.1', 'fetch', '--quiet', 'origin'], work, 'fps-mod-fetch')
     run(['git', '-C', folder, 'checkout', '--quiet', '--detach', row['commit']], work, 'fps-mod-checkout')
     return folder
 

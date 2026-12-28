@@ -7,7 +7,7 @@ only by the full read (it reads the shared files of equal size), and recorded in
 still has the recorded size and mtime; a path shared since the last full read, or changed, is shown as a conflict."""
 import hashlib
 
-from tools.builder import mod_tkmm, restbl_merge
+from tools.builder import restbl_merge
 
 
 def owners(library, ids):
@@ -40,9 +40,9 @@ def record_same(library, shared):
 
 
 def conflicts(library, shared):
-    """shared less the paths recorded as the same whose files have not changed since (stat only), and less Tears of the
-    Kingdom's resource size table, which Apply merges (restbl_merge) instead of taking one."""
-    merges_tables = bool(mod_tkmm.TOTK.match(library.root.name))
+    """shared less the paths recorded as the same whose files have not changed since (stat only), and less the
+    resource size table of the games that have one, which Apply merges (restbl_merge) instead of taking one."""
+    merges_tables = bool(restbl_merge.GAMES.match(library.root.name))
     return {path: ids for path, ids in shared.items()
             if not (merges_tables and restbl_merge.is_table(path))
             and library.state['same'].get(path) != _signature(library, ids, path)}

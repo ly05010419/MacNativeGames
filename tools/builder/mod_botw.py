@@ -31,13 +31,13 @@ import re
 import shutil
 import sys
 
-from tools.builder import botw_formats as F, botw_lists, mod_botw_logs
+from tools.builder import botw_formats as F, botw_layouts, botw_lists, mod_botw_logs
 
 BOTW = re.compile(r'^botw\d{3}$')
 GAME_TITLE, DLC_TITLE = '01007EF00011E000', '01007EF00011F001'
 SOURCE, CHOSEN, APPLY = 'source', 'options.json', '.botw-apply'
 MERGED_BY = '.botw-merged-by'       # <library>/<mod>/.botw-merged-by: rules_sha256 of the code that made its romfs/
-RULES = ('mod_botw.py', 'mod_botw_logs.py', 'botw_lists.py', 'botw_formats.py', 'botw_byml.py', 'botw_msbt.py')
+RULES = ('mod_botw.py', 'mod_botw_logs.py', 'botw_lists.py', 'botw_layouts.py', 'botw_formats.py', 'botw_byml.py', 'botw_msbt.py')
 RSTB_PATH = 'System/Resource/ResourceSizeTable.product.srsizetable'
 MERGED_LOGS = {'packs.json', 'rstb.json', 'deepmerge.aamp', 'aslist.aamp'} | mod_botw_logs.HANDLED
 KEEP_SIZE = ('.bas', '.baslist')
@@ -170,7 +170,10 @@ def _file_by_file(a, b):
     for name, data in b.files.items():
         files[name] = merge_file(files.get(name), data)
         align[name] = max(align.get(name, 4), b.align[name])
-    return F.Sarc(files, align, a.big_endian)
+    files, screens = botw_layouts.whole(a.files, files)
+    if screens:
+        print(f'botw: made for another version, the game\'s own used: {", ".join(screens)}', file=sys.stderr)
+    return F.Sarc(files, {name: align[name] for name in files}, a.big_endian)
 
 
 def merge_file(old, new):

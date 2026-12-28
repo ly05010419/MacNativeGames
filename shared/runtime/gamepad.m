@@ -4466,7 +4466,7 @@ static RuntimeGamepadState pad_state(const PadSample *s) {
     if (switch2_pro_read(&pro)) {
         next.connected = 1;
         physical |= pro.buttons;
-#if defined(GAME_TOTK) || defined(GAME_BOTW)
+#if defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)
         // Keep both rear buttons in the edge history, even when neither is assigned.
         _Static_assert(CONTROLLER_BUTTONS <= SWITCH2_PRO_GL, "rear buttons overlap the controller map");
         if (pro.gl) physical |= 1ull << SWITCH2_PRO_GL;
@@ -4561,12 +4561,12 @@ static void map_buttons(PadMapping *map, const PadSample *source) {
 #endif
 #endif
 #endif
-#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2))
     int amiibo = atomic_load(&amiiboButton);
     if (amiibo >= 0 && amiibo != atomic_load(&settingsButton)) {
         uint64_t amiiboBit = 1ull << amiibo;
         suppressed |= amiiboBit;
-        if (!atomic_load(&textCapture) && (edges & amiiboBit))
+        if ((!atomic_load(&textCapture) || runtime_front_amiibo_picker_active()) && (edges & amiiboBit))
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ runtime_amiibo_next(); });
     }
 #endif
@@ -4595,7 +4595,7 @@ static void map_buttons(PadMapping *map, const PadSample *source) {
     for (int i = 0; i < CONTROLLER_BUTTONS; i++) {
         uint64_t bit = 1ULL << i;
         int kind = controller_mode_kind(controllerModes[i]);
-#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2))
         if (i == amiibo) continue;
 #endif
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)

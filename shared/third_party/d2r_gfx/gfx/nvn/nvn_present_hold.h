@@ -39,11 +39,34 @@ static inline int nvn_link_hold_ticks(double period, double tick) {
     int n = nvn_period_whole_ticks(period, tick);
     return n >= 2 && fabs(period / tick - n) <= 0.02 ? n : 0;
 }
+/* Whether the hold is worth it: a game frame with an interpolated picture needs two refreshes of its own, so at a period of
+   two (60+60 on 120 Hz) there is none to spare. A tick skipped there is a picture lost: the frames queue up behind it
+   until one is dropped (Ocarina of Time, M4 Max, 2026-12-26: 13 to 19 % of the refreshes, 3 % without the hold). */
+static inline int nvn_hold_applies(int interpolated, double period, double tick) {
+    return nvn_link_hold_ticks(period, tick) > (interpolated ? 2 : 0);
+}
+/* Whether a display shows both pictures of a game frame held to `rate`: on 60 Hz a 60+60 pair has one refresh, and the
+   interpolated picture, which goes first, took every one of them (600 of 600, 2026-12-26). The game frame goes up instead. */
+static inline int nvn_interp_pair_fits(int rate, int hz) { return rate <= 0 || hz <= 0 || hz * 2 >= rate * 3; }
 /* MetalFX interpolation (existing rule): the game frame goes up at the refresh nearest to half a game frame after its
    interpolated picture, so the two share the frame's time evenly. */
 static inline int nvn_interp_game_due(double interp_ts, double period, double tick, double tts) {
     return !(tts < interp_ts + period / 2 - tick / 2);
 }
+
+/* A tick the hold keeps the newest frame from (nvn_hold_skip) is free, and the frame before it may still owe its own
+   picture: handed over between the two ticks of that pair, the newest frame pushed it out, and since the hold then starts
+   every pair equally late, every later one too. 40+40 showed 40 generated pictures a second and none of the game's
+   (Ocarina of Time, 2026-12-26). 1: this tick shows that picture. shown, ts: its interpolated picture and when it went up. */
+static inline int nvn_pair_owed(uint64_t newest, uint64_t read, int shown, double ts, double period, double tick, double tts) {
+    return newest == read + 2 && shown && ts > 0 && nvn_interp_game_due(ts, period, tick, tts);
+}
+/* The same for a game paced by its own clock (no hold), whose frames drift past the refreshes: the frame before the newest one
+   shows its own picture first, where a game frame has two refreshes or more. Further behind than that, frames are dropped. */
+static inline int nvn_pair_owed_own_clock(double period, double tick) { return tick > 0 && period >= tick * 1.98; }
+/* The rate the display link asks for so that both pictures of a pair last equally long: 40+40 on a 120 Hz display has three
+   refreshes for two pictures (8 + 17 ms); one that can hold a picture for 12.5 ms (ProMotion) is asked for 80 Hz. */
+static inline int nvn_pair_link_hz(int hz, int rate, int holds_80) { return rate == 40 && hz == 120 && holds_80 ? 80 : hz; }
 
 #define NVN_HOLD_OFFS 16
 typedef struct {

@@ -52,7 +52,7 @@ import os, sys
 # No bytecode from this command or from any Python it starts: a work folder's environment can run the Python inside the
 # signed MNG Launcher.app, and a .pyc file written there breaks the app's seal (tests/test_python_no_bytecode.py).
 sys.dont_write_bytecode, os.environ['PYTHONDONTWRITEBYTECODE'] = True, '1'
-import argparse, concurrent.futures, contextlib, ctypes, errno, glob, hashlib, itertools, json, platform, plistlib, shutil, struct, subprocess, threading, time
+import argparse, concurrent.futures, contextlib, ctypes, errno, glob, hashlib, itertools, json, platform, plistlib, shutil, struct, subprocess, threading, time, traceback
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
@@ -225,8 +225,10 @@ def run(cmd, log, cwd=None, env=None, quiet=True):
     finally:
         done.set()
     if p.returncode:
+        if not log.exists():   # the site's report 1926 was the traceback of this read
+            raise BuildError(f'{command_name(cmd)} failed: the work folder was moved or deleted while the app was being built ({log} is gone); start the build again')
         tail = log.read_text(errors='replace').splitlines()[-25:]
-        raise BuildError(f'{command_name(cmd)} failed (exit {p.returncode}); full output: {log}\n' + '\n'.join(tail))
+        raise BuildError(f'{command_name(cmd)} failed (exit {p.returncode}){failure_reason(tail)}; full output: {log}\n' + '\n'.join(tail))
 
 
 def command_name(cmd):
@@ -449,8 +451,10 @@ import tools.prebuilt as prebuilt  # noqa: E402   the release's programs of this
 import tools.translator_code as translator_code  # noqa: E402   a translator is its code: another signature is the same one
 from tools.app_seal import seal_problem  # noqa: E402   an app's own signature, and codesign's words about it
 import tools.finder_marks as finder_marks  # noqa: E402   what Finder puts on an app's folder and codesign refuses
+import tools.app_info as app_info  # noqa: E402   an app's Info.plist, whatever its paths hold
 import tools.first_start as first_start  # noqa: E402   macOS reading a new app, done before the player opens it
 import tools.folder_check as folder_check  # noqa: E402   the disks of the work folder and of the app can hold the build
+from tools.failure_reason import failure_reason, macos_refused  # noqa: E402  the last error of a failed step, on its ERROR line
 import tools.mac_memory as mac_memory  # noqa: E402   a game whose largest block of memory this Mac's GPU can never hold
 
 
@@ -480,7 +484,7 @@ def git_fetch(url, commit, dst, log):
         shutil.rmtree(dst)
     dst.mkdir(parents=True)
     run(['git', '-C', dst, 'init', '-q'], log)
-    run(['git', '-C', dst, 'fetch', '-q', '--depth', '1', url, commit], log)
+    run(['git', '-C', dst, '-c', 'http.version=HTTP/1.1', 'fetch', '-q', '--depth', '1', url, commit], log)
     run(['git', '-C', dst, 'checkout', '-q', 'FETCH_HEAD'], log)
 
 
@@ -956,7 +960,7 @@ def fonts_valid(folder):
         return False
 
 
-def merge_mod_exefs(tree, mod, version, logs):
+def merge_mod_exefs(tree, mod, version, logs, *, subsdk_runtime=False):
     """Merge a mod's main-module code patches into a copy of the verified retail main (scripts/mod_exefs.py): the
     game's own patch sites are checked first, and the merged module is what the rewrite and the app are built from.
     The retail extracted/<version>/exefs is never touched, so version identification and its pinned hashes stay put."""
@@ -972,7 +976,8 @@ def merge_mod_exefs(tree, mod, version, logs):
         except ValueError:
             previous = {}
     run([py, 'scripts/mod_exefs.py', 'apply', '--exefs', tree / f'extracted/{version}/exefs', '--mod', mod,
-         '--version', version, '--output', main, '--report', report_path],
+         '--version', version, '--output', main, '--report', report_path,
+         *(['--subsdk-runtime'] if subsdk_runtime else [])],
         logs / f'mod-exefs-{version}.log', cwd=tree)
     merged = json.loads(report_path.read_text())
     if merged.get('status') == 'skipped':           # an exefs/ with nothing to merge into main (a code module the app
@@ -987,6 +992,7 @@ def merge_mod_exefs(tree, mod, version, logs):
     # records the same digest in build_src.sha256 next to each image.
     rewriter = sha256(tree/'third_party/d2r/patch_nso.py')
     if previous.get('patched_main_sha256') == merged['patched_main_sha256'] \
+            and previous.get('subsdk_runtime') == merged.get('subsdk_runtime') \
             and previous.get('rewritten_main_sha256') and previous.get('rewriter_sha256') == rewriter:
         merged['rewritten_main_sha256'] = previous['rewritten_main_sha256']     # same patches: the rewrite still holds
     merged['rewriter_sha256'] = rewriter
@@ -999,7 +1005,18 @@ def merge_mod_exefs(tree, mod, version, logs):
     return merged, report_path
 
 
-def step_code(tree, game, keys, env, logs, *, version="v0", mod=None):
+def plugin_args(merged, mod):
+    plugin = merged.get('subsdk_runtime') if merged else None
+    if plugin and 'plugins' in plugin:
+        extra = ['--subsdk-group']
+        for item in plugin['plugins']:
+            extra.extend([mod/'exefs'/item['slot'],item['sha256'],item['profile']])
+    else:
+        extra = []
+    return extra
+
+
+def step_code(tree, game, keys, env, logs, *, version="v0", mod=None, subsdk_runtime=False):
     expected = VERSIONS[version]
     update_args = [] if version == "v0" else ["--update"]
     py = tree / '.venv/bin/python'
@@ -1029,7 +1046,7 @@ def step_code(tree, game, keys, env, logs, *, version="v0", mod=None):
                 f"key generation); the game does not use it and the code must match {expected['display_version']}; using it")
             continue
         check(f'ExeFS {n}', got, h)
-    merged, merged_path = merge_mod_exefs(tree, mod, version, logs) if mod else (None, None)
+    merged, merged_path = merge_mod_exefs(tree, mod, version, logs, subsdk_runtime=subsdk_runtime) if mod else (None, None)
     if not (tree / f'extracted/{version}/elf/main-inventory.json').exists():
         run([py, 'scripts/prepare_modules.py', exefs, '--output', tree / f'extracted/{version}/elf'], logs / 'prepare_modules.log', cwd=tree)
     out = tree / f'rewritten/{version}'
@@ -1042,7 +1059,8 @@ def step_code(tree, game, keys, env, logs, *, version="v0", mod=None):
         if image.exists() and target and sha256(image) == target:
             continue
         say(f'1/4 code: rewriting {name} for Apple silicon' + (' (the big one: about a minute)' if name == 'main' else ''))
-        run([py, 'third_party/d2r/patch_nso.py', source, out, name], logs / f'rewrite_{version}_{name}.log', cwd=tree,
+        extra = plugin_args(merged if modded else None, mod)
+        run([py, 'third_party/d2r/patch_nso.py', source, out, name, *extra], logs / f'rewrite_{version}_{name}.log', cwd=tree,
             env=dict(env, DM_RULESET='native', DM_PRIVATE_GATES='0'))
         if modded:
             # The rewrite of the merged module is not the verified retail rewrite any more: the mod's own edits are
@@ -1066,6 +1084,8 @@ def step_code(tree, game, keys, env, logs, *, version="v0", mod=None):
                                     ('folder', 'folder_sha256', 'build_id', 'patches', 'edit_bytes', 'reserved_sites',
                                      'retail_main_sha256', 'patched_main_sha256', 'rewritten_main_sha256',
                                      'rewriter_sha256', 'notes')}} if merged else {}))
+    if merged and merged.get('subsdk_runtime'):
+        report['mod_exefs']['subsdk_runtime'] = merged['subsdk_runtime']
     report_path = tree / ('analysis/phase12-validation.json' if version == 'v0' else f'analysis/{version}-port/phase12-validation.json')
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, indent=2) + '\n')
@@ -2244,8 +2264,9 @@ def keep_game_data(new, old, *, verify=app_seal_valid, _moves=None):
             continue
         swapped.append((bundle, fresh))
     if swapped and not verify(new):   # one check of the seal for every bundle moved (16 s each)
+        said = seal_problem(new) or 'it verified when asked again'   # codesign's words, before the bundles go back
         _moves.restore(start)
-        why.update((bundle.name, 'the new app\'s seal did not verify with it') for bundle, _ in swapped)
+        why.update((bundle.name, f'the new app\'s seal did not verify with it: {said}') for bundle, _ in swapped)
         swapped = []
     _moves.discard.extend(fresh for _, fresh in swapped)
     for bundle in [*helpers.glob('ShaderData-*.bundle'), *helpers.glob('Pipelines-*.bundle')]:   # a signature-only bundle must have been replaced
@@ -2398,6 +2419,11 @@ def check_seed(tree, version, *, game='totk'):
     except (ValueError, KeyError, OSError, TypeError) as error:
         raise BuildError(f'invalid prepared startup shader seed: {error}') from None
     return report
+
+
+def app_seed_manifest(app):
+    """The seed manifest an app carries in its shader data bundle, or None: which translator and chain its shaders are of."""
+    return next(iter(sorted(Path(app).glob('Contents/Helpers/ShaderData-*.bundle/Contents/Resources/shader-seed/seed-manifest.json'))), None)
 
 
 def shader_libs_of(tree, version, report):
@@ -2954,10 +2980,11 @@ def app_modules(version):
         [f'rewritten/{version}/nro/{digest}.{suffix}' for digest in sorted(nro) for suffix in sorted(nro[digest]['rewritten_sha256'])]
 
 
-def record_controller_access(info):
-    """The Mac Zelda runtimes use CoreBluetooth for the Switch 2 Pro Controller."""
-    if info.get('CFBundleExecutable') in {APPS[g][2] for g in ('totk', 'botw', 'tk2', 'bw2')}:
-        info['NSBluetoothAlwaysUsageDescription'] = 'Connect a Nintendo Switch 2 Pro Controller for buttons, sticks, motion and rumble.'
+def record_controller_access(info, game):
+    """Why the app asks for Bluetooth: the Switch 2 Pro Controller of the Zelda games (games/totk/Makefile SWITCH2_PRO,
+    shared/runtime/switch2_pro.m), which stays off in an app that does not say it. Packages and runtime updates both write it."""
+    if game in ('totk', 'botw', 'tk2', 'bw2', 'oot'):
+        info['NSBluetoothAlwaysUsageDescription'] = 'Connect a Switch 2 Pro Controller over Bluetooth for buttons, sticks, motion and rumble.'
 
 
 def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', game_data_folder=None, native_4k=False, native_5k=None):
@@ -3006,6 +3033,7 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
                 LSApplicationCategoryType='public.app-category.action-games', LSSupportsGameMode=True,
                 GCSupportsControllerUserInteraction=True,
                 CFBundleLocalizations=list(GAME_LANGUAGES) + (['pt-BR'] if version in ('v143', 'botw190') else []))
+    record_controller_access(info, game)
     icon = tree / 'build/AppIcon.icns'
     if icon.exists():
         clone(icon, tmp / 'Contents/Resources/AppIcon.icns')
@@ -3018,11 +3046,10 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
         info['MNGSourceCommit'] = commit   # app/launcher.m -> TOTK_SOURCE_COMMIT: the HUD box shows which commit the app is
     record_launcher_version(info)          # and, before it, the Launcher that built it
     record_update_source(info, tree.parent)
-    record_controller_access(info)
     if version in ('v143', 'botw160', 'botw190') and native_5k is not None:
         info['MNGNative5K'] = native_5k   # explicit on/off survives runtime updates; absent means automatic
     import plistlib
-    (tmp / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+    (tmp / 'Contents/Info.plist').write_bytes(app_info.dumps(info))
     (tmp / 'Contents/PkgInfo').write_bytes(b'APPL????')
     sign_app(tmp, logs)  # A failed seal must not remove the previous working app.
     wait_until_closed(out, '4/4 app: ')
@@ -3351,6 +3378,13 @@ def ns2_import_addon(py, tree, source, source_args, index, pin, aoc, staging, lo
         shutil.rmtree(staging, ignore_errors=True)
 
 
+def ns2_leave_out(expected):
+    """import_dump.py's arguments for the RomFS file this build writes itself (prepare_nro.py add_nrr): the package may hold
+    one or not, and the verified image is the one without it."""
+    nro = expected.get('nro', {})
+    return ['--leave-out', nro['nrr']] if nro.get('nrr_absent') else []
+
+
 def step_code_ns2(tree, dump, g, env, logs, app=None, mod=None):
     """The dump's ExeFS and RomFS into the work folder (import_dump.py), checked against the verified values, and the code
     rewritten for Apple silicon as for Tears of the Kingdom, the result checked against the verified rewrite. With mod
@@ -3370,12 +3404,12 @@ def step_code_ns2(tree, dump, g, env, logs, app=None, mod=None):
     if not imported() and not adopt_game_data(
             tree, app, v, romfs, logs, index=lambda image, digest, source: [
                 py, 'scripts/import_dump.py', dump, '--output', tree / f'extracted/{v}', '--update', g['update'],
-                *ns2_source_args(dump), '--adopted-image', source, '--sha256', digest, '--romfs-output', image.parent]):
+                *ns2_source_args(dump), *ns2_leave_out(expected), '--adopted-image', source, '--sha256', digest, '--romfs-output', image.parent]):
         say(f'1/4 code: importing the dump (its code and the {expected["romfs"]["size"] / 2**30:.1f} GB of game data; a few minutes)'
             + ('' if romfs_mismatch(romfs, expected) is None else f': {romfs_mismatch(romfs, expected)}'))
         shutil.rmtree(exefs, ignore_errors=True)   # of an import that was stopped after its code: import_dump.py would refuse
         run([py, 'scripts/import_dump.py', dump, '--output', tree / f'extracted/{v}', '--update', g['update'],
-             *ns2_source_args(dump)], logs / f'import_dump-{v}.log', cwd=tree)
+             *ns2_source_args(dump), *ns2_leave_out(expected)], logs / f'import_dump-{v}.log', cwd=tree)
     for n, h in expected['exefs_sha256'].items():
         if not (exefs / n).is_file():
             raise BuildError(f'ExeFS {n} is missing from the dump; not the supported version')
@@ -3868,12 +3902,21 @@ def step_data_botw(tree, botw, game, keys, logs, *, version='botw160', update=No
             hactool = hactool or build_hactool(tree, logs)
             if aoc.exists():
                 shutil.rmtree(aoc)
-            say('2/4 data: extracting the add-on content (the expansion pass, 1.4 GB)')
+            say('2/4 data: extracting the add-on content the game file holds (the expansion pass, 1.4 GB)')
             run([py, botw / 'scripts/extract_aoc_romfs.py', game, '--keys', keys, '--hactool', hactool, '--output', aoc,
                  '--expected', botw / 'assets/expected-v1.6.0.json'], logs / 'botw-aoc.log', cwd=tree)
-            for i, want in expected['aoc'].items():
+            held = [i for i in expected['aoc'] if (aoc / i / 'index.json').is_file()]
+            for i in held:
                 report = json.loads((aoc / i / 'index.json').read_text())
-                check(f'add-on content {i}', report['romfs_sha256'], want['sha256'])
+                check(f'add-on content {i}', report['romfs_sha256'], expected['aoc'][i]['sha256'])
+            lacking = [pin['title_id'] for i, pin in expected['aoc'].items() if i not in held]
+            if lacking:   # the game runs without them, as from a base game with its separate update and no --dlc
+                say(f'2/4 data: the game file does not hold the add-on content {", ".join(lacking)}'
+                    + ('' if dlc and not held else ': the app is built without it'))
+                # the Makefile only sees packs that appear, so an earlier build's mask goes with its packs
+                (tree / f'build/game-data/{version}/aoc-config.txt').unlink(missing_ok=True)
+            if dlc and not held:
+                step_dlc_botw(tree, botw, dlc, keys, logs, expected['aoc'], aoc)
     fonts = tree / 'extracted/firmware/shared-fonts'
     if not fonts_valid(fonts):
         if shared_fonts:
@@ -3964,6 +4007,7 @@ def parse_args(argv):
                     help='a mod folder prepared before the build: its exefs/ IPS / IPS32 / pchtxt patches for the main '
                          'module are merged into the code before it is rewritten (its romfs/ goes in with '
                          '--install-mod-romfs; docs/mods.md)')
+    ap.add_argument('--subsdk-runtime', action='store_true', help='run trusted native plugins on macOS TotK 1.4.3')
     ap.add_argument('--install-mod-romfs', action='store_true',
                     help='with --mod: at the end of the build, replace <data>/mods/<version> with the mod\'s romfs/ '
                          'and its manifest.tsv, so the app plays with the mod. That folder is the player\'s: what it '
@@ -4038,6 +4082,9 @@ def check_nup(source):
 
 def main(argv):
     args = parse_args(argv)
+    ns2_source = args.game.suffix.lower() == '.nup' or args.game.expanduser().is_dir()
+    if args.subsdk_runtime and (args.platform != 'macos' or ns2_source or not args.mod or not args.update or not (args.mod.expanduser()/'exefs').is_dir()):
+        raise BuildError('--subsdk-runtime requires macOS TotK 1.4.3 with --mod containing exefs/ and a Switch 1 update')
     if args.game.suffix.lower() == '.nup':
         from tools import nup_title
         source = args.game.expanduser().resolve()
@@ -4113,6 +4160,8 @@ def main(argv):
     # The game decides the platforms, the work folder and the disk space needed, so it is identified before those checks.
     tree = prepare_work(work, py, logs)
     which = identify_game(tree, game, keys, logs)
+    if args.subsdk_runtime and which != 'totk':
+        raise BuildError('--subsdk-runtime supports only Tears of the Kingdom on Switch 1')
     if args.native_5k and which not in ('totk', 'botw'):
         raise BuildError('--native-5k is only available for Tears of the Kingdom 1.4.3 and Breath of the Wild on Mac')
     if kind == 'nsp' and which != 'botw' and not fonts_given:   # only Breath of the Wild's fonts passed the check above
@@ -4233,6 +4282,8 @@ def main(argv):
             f'<folder>.backup-<date>-<time>, not deleted. Without the flag the build leaves the folder alone.')
     if update:
         version, update = identify_update(tree, update, keys, logs)
+    if args.subsdk_runtime and version != 'v143':
+        raise BuildError('--subsdk-runtime requires the 1.4.3 update')
     if args.native_4k and (args.platform != 'macos' or version not in ('v143', 'v121')):
         raise BuildError('--native-4k needs 1.2.1 or the 1.4.3 update and a Mac build (the other versions and iPhone / iPad have no 4K output)')
     if args.native_5k and (args.platform != 'macos' or version != 'v143'):
@@ -4257,7 +4308,7 @@ def main(argv):
     step_code(tree, game, keys, env, logs, mod=None if update else code_mod)
     if update:
         step_code(tree, update, keys, env, logs, version=version,
-                  mod=code_mod)   # a mod is for the updated main, not for 1.0.0
+                  mod=code_mod, subsdk_runtime=args.subsdk_runtime)   # a mod is for the updated main, not for 1.0.0
     step_data(tree, game, keys, logs, firmware=firmware, shared_fonts=shared_fonts, mod=None if update else mod,
               update=bool(update), app=out if out.suffix == '.app' else None)
     if update:
@@ -4307,6 +4358,13 @@ if __name__ == '__main__':
         main(sys.argv[1:])
     except BuildError as e:
         print(f'\nERROR: {e}', file=sys.stderr)
+        sys.exit(1)
+    except PermissionError as e:   # its traceback stays in the log, then what the player can do
+        words = macos_refused(e)
+        if not words:
+            raise
+        traceback.print_exc()
+        print(f'\nERROR: {words}', file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)

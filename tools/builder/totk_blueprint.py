@@ -202,7 +202,7 @@ class Slot:
         """Every entry: {index, order (0 newest, -1 unused), favorite, picture, and the summary when it holds one, with
         sha256 (of its 6688 bytes: what the sharing site knows it by) and, given the account's icons folder,
         picture_file (the game's own picture of it, when there is one)}."""
-        blobs, order = self.progress.array(BLOB), self.progress.array(ORDER)
+        blobs, order = self.progress.array(BLOB), places(self.progress.array(ORDER))
         favorite, picture = self.progress.array(FAVORITE), self.direct.array(PICTURE)
         out = []
         for i in range(ENTRIES):
@@ -231,10 +231,19 @@ class Slot:
         return free_entry(self.progress.array(ORDER))
 
     def default_replace(self):
-        return oldest_plain(self.progress.array(ORDER), self.progress.array(FAVORITE))
+        return oldest_plain(places(self.progress.array(ORDER)), self.progress.array(FAVORITE))
 
 
 # The import's rules on the history's arrays, shared by the save (plan_import) and the running game (totk_blueprint_live).
+def places(order):
+    """Every entry's place in the history, 0 the newest, -1 unused. The game's own are 0, 1, 2 ...; a player's history had
+    one 0 and 999 in the others (issue 2634: shown as "第 1000 个" each, and no import went through): entries with the same
+    number follow one another as they lie in the array."""
+    used = sorted((value, i) for i, value in enumerate(order) if value >= 0)
+    place = {i: at for at, (_, i) in enumerate(used)}
+    return [place.get(i, -1) for i in range(len(order))]
+
+
 def free_entry(order):
     """The first unused entry, or None."""
     return next((i for i in range(ENTRIES) if order[i] < 0), None)
@@ -367,7 +376,8 @@ def plan_import(account, slot, blueprint, replace=None, icons=None):
     """The slot's two saves with the blueprint in the history, checked, not written. replace: the entry it takes the place
     of, keeping that entry's place in the history (the 蓝图 page's 导入到 第 N 个; user 2026-12-06: "用户可以选择 导入都哪里
     比如第一个蓝图"). None: a free entry, else the oldest that is not a favourite, and it becomes the newest."""
-    order = slot.progress.array(ORDER)
+    stored = slot.progress.array(ORDER)
+    order = places(stored)
     index, replacing, newest = choose_entry(order, slot.progress.array(FAVORITE), replace)
     replaced = slot.history()[index] if replacing else None
     taken = pictures_in_use(account, icons or Path(account).parent.parent / 'cache/0/icon')
@@ -375,7 +385,7 @@ def plan_import(account, slot, blueprint, replace=None, icons=None):
     position, target = camera_for(slot, blueprint)
 
     progress = slot.progress.with_binary(BLOB, index, blueprint.blob)
-    for i, (old, new) in enumerate(zip(order, order_after(order, index, newest))):
+    for i, (old, new) in enumerate(zip(stored, order_after(order, index, newest))):
         if old != new:
             progress = progress.with_element(ORDER, i, new)
     progress = (progress.with_element(CAMERA_POS, index, position)

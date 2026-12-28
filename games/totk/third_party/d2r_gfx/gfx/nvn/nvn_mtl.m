@@ -1959,6 +1959,10 @@ static int bar_end_on(void) { static int v = -1; if (v < 0) { const char *e = ge
 static int bar_start_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_START"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_START=0：回放编码器开头不设消费者屏障（有数据竞争，只供测量）\n"); } return v; }
 static MTL4VisibilityOptions bar_vis(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_BARRIER_VIS"); v = !(e && !strcmp(e, "0")); if (!v) fprintf(stderr, "[dm] [nvn-mtl] 【实验】TOTK_BARRIER_VIS=0：回放编码器开头屏障不带缓存可见性\n"); } return v ? MTL4VisibilityOptionDevice : MTL4VisibilityOptionNone; }
 static MTL4VisibilityOptions blit_vis(void) { return bar_vis() | (g_blit_alias ? MTL4VisibilityOptionResourceAlias : 0); }
+/* Work encoded on g_cb by other code with an encoder of its own (edge smoothing, MetalFX): Ocarina's skipped start barrier
+   (bar_start_mode) stands on the end barrier of the game pass before, which does not cover it. Without this the compose
+   draw could read the smoothed picture while it was still being written: vertical bands of an older frame. */
+static inline void oot_bar_foreign(void) { atomic_store_explicit(&g_oot_bar_last, 0, memory_order_relaxed); }
 static inline void m4_end(id e) {
     atomic_store_explicit(&g_oot_bar_last, 0, memory_order_relaxed);
     if (e == g_blit && g_blit_alias) {
@@ -4609,6 +4613,7 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "pool_wait_precise")) { if(v!=0&&v!=1)return; atomic_store(&g_pool_wait_precise,v); MLOG("[flag] pool_wait_precise = %d (candidate)",v); return; }
     if (!strcmp(name, "pool_wait_stats")) { atomic_store(&g_pool_wait_dump,1); return; }
     if (!strcmp(name, "pool_wait_trace")) { atomic_store(&g_pool_wait_trace, v < 0 ? 0 : v > 16 ? 16 : v); MLOG("[flag] pool_wait_trace = %d waits", atomic_load(&g_pool_wait_trace)); return; }
+    if (!strcmp(name, "dispatch_rangeless")) { atomic_store(&g_dbar_rangeless, v != 0); MLOG("[flag] dispatch_rangeless = %d", v != 0); return; }   // nvn_dispatch_order.h
     if (!strcmp(name, "draw_barriers")) {
         if (!oot_bar_allowed() || (v != 0 && v != 1)) { MLOG("[flag] draw_barriers requires OOT Mac and 0|1"); return; }
         atomic_store_explicit(&g_oot_bar_request, v, memory_order_relaxed);
@@ -4757,9 +4762,7 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "wb_ready_nolock")) { (void)wb_ready_nolock_on(); atomic_store(&g_wb_ready_nolock, v != 0); MLOG("[flag] wb_ready_nolock = %d", v != 0); return; }
     if (!strcmp(name, "uncapped_interval")) { extern void nvn_set_uncapped_interval(int on); nvn_set_uncapped_interval(v); return; }
     if (!strcmp(name, "taa_dump")) { taa_dump_arm(v); return; }   // TOTK_TAA_DUMP: the next v anti-aliased frames (1: three)
-#ifdef GAME_SPLR
-    if (!strcmp(name, "taa")) { taa_set(v != 0); return; }
-#endif
+    if (!strcmp(name, "taa")) { taa_set(v != 0); MLOG("[flag] taa = %d", taa_enabled()); return; }   // edge smoothing, on and off in one session
     if (!strcmp(name, "taa_fast")) { taa_set_fast(v < 0 ? !taa_fast_enabled() : v); MLOG("[flag] taa_fast = %d", taa_fast_enabled()); return; }   // edge smoothing's resolve, for in-session A/B
 #ifdef GAME_SPLR
 #if !TARGET_OS_IPHONE
@@ -8115,7 +8118,7 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
         for (int i = 0; i < R.rt.n && i < 8; i++) nc += pd.colorAttachments[i].texture != nil;
         if (c0 && dt && nc >= 3) { size_t k = strlen(g_fl_passes); if (k < sizeof g_fl_passes - 24) snprintf(g_fl_passes + k, sizeof g_fl_passes - k, " %d:%lux%lu/%d", g_fl_npass, (unsigned long)c0.width, (unsigned long)c0.height, nc); g_fl_npass++; }
     }
-#ifdef GAME_SPLR
+#if defined(GAME_SPLR) || defined(GAME_OOT)
     if (taa_pass(pd) == 2) {
         g_mfx.want_cam = 1;
         g_mfx_depth_candidate = pd.depthAttachment.texture; g_mfx_depth_pass = g_stat_pass + 1;
@@ -8310,6 +8313,7 @@ static void pool_memo_index(NvPoolMemo *m) {   // rebuild the uhash -> way index
 }
 static uint64_t g_pmemo_hit, g_pmemo_none, g_pmemo_uread, g_pmemo_udiff, g_pmemo_wdiff, g_pmemo_whole_diff, g_pmemo_split, g_pmemo_evict, g_pmemo_fill;   // [descriptor-demand-memo]
 @interface NvShader : NSObject { @public id<MTLFunction> fn, hdr_fn, ofn;   /* ofn: a mesh shader's own object function (mesh_stage.object, MeshStage.cs ObjectEntry): its workgroups in blocks of 1024 */   /* hdr_fn (PR #1129): the HDR twin of fn, used only by HDR pipelines (PSO_HDR) */ nvn_refl rf;
+    _Atomic int cs_fails; _Atomic uint64_t cs_failed_at;   /* compute pipeline builds that failed, and when the last did (cs_new, nvn_compute_retry.h) */
     int frmw;   /* #2070: fn is the lowered build of this compute shader (nvn_float_rmw.h, frmw_use_lowered) */
     int has_bz;   /* its MSL has the blend-zero guard and reads the word at fragment buffer BLEND_ZERO_BUFFER (nvn_blend_zero.h, bz_bind) */
     /* geometry as compute (nvn_geometry_rt.inc): a vertex variant's capture entry (geo_fn, main0_gs); a geometry kernel's output
@@ -11029,6 +11033,11 @@ static int unwritten_varying_w_one(void) {
 static NSDictionary<NSNumber *, NSString *> *msl_varyings(NvShader *sh) {
     if (sh->io || !sh_has_src(sh)) return sh->io;
     NSString *src0 = sh_src(sh);
+    if (!src0) {   // named, not an NSException without a cause: a player's packaging ended there (report 1684, 2026-12-24)
+        NSError *why = nil; NSData *again = sh->src_path ? [NSData dataWithContentsOfFile:sh->src_path options:0 error:&why] : nil;
+        MDIE("shader %s: its text could not be read (%s; read again: %lu bytes, %s)", sh->key, sh->src_path.UTF8String ?: "no file",
+             (unsigned long)again.length, why ? why.localizedDescription.UTF8String : "no error");
+    }
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
     // Mesh outputs belong to their vertex/primitive structs, not main0_in.
     NSArray *structs = sh->mesh_kind == 2 ? @[@"dm_vertex_t", @"dm_prim_t"] : @[sh->stage == 0 ? @"main0_out" : @"main0_in"];
@@ -11959,7 +11968,7 @@ static int frmw_retry(NvShader *cs, NSError *e) {
     MLOG("[RED] compute shader %s: this GPU's compiler cannot build its float adds (%s); built with them lowered and remembered (#2070)", cs->key, arch.UTF8String);
     return 1;
 }
-static id<MTLComputePipelineState> cs_new(NvShader *cs, NSError **e) {
+static id<MTLComputePipelineState> cs_build(NvShader *cs, NSError **e) {
     if (!cs || !cs->fn) return nil;
     if (frmw_listed(cs)) frmw_use_lowered(cs);   // #2070: lowered on this GPU before (or OOT_FLOAT_RMW_LOWER=1)
     cs_trace_function(cs);
@@ -11975,6 +11984,19 @@ static id<MTLComputePipelineState> cs_new(NvShader *cs, NSError **e) {
          (unsigned long)had, ps ? (unsigned long)ps.maxTotalThreadsPerThreadgroup : 0ul);
     if (ps && group > ps.maxTotalThreadsPerThreadgroup) { MLOG("[RED] compute shader %s cannot run %lu threads a group (%lu): its dispatches are skipped", cs->key, (unsigned long)group, (unsigned long)ps.maxTotalThreadsPerThreadgroup); return nil; }
     return ps;
+}
+#include "nvn_compute_retry.h"
+static int cs_due(NvShader *cs) { return cs_build_due(atomic_load(&cs->cs_fails), (bp_now() - atomic_load(&cs->cs_failed_at)) / 1e9); }
+/* The shader's compute pipeline, or nil with *e. One that failed is built again only when it is due (nvn_compute_retry.h). */
+static id<MTLComputePipelineState> cs_new(NvShader *cs, NSError **e) {
+    if (!cs || !cs->fn) return nil;
+    if (!cs_due(cs)) { if (e) *e = [NSError errorWithDomain:@"nvn" code:1 userInfo:@{NSLocalizedDescriptionKey: @"it did not build before in this run"}]; return nil; }
+    id<MTLComputePipelineState> ps = cs_build(cs, e);
+    if (ps) { atomic_store(&cs->cs_fails, 0); return ps; }
+    atomic_store(&cs->cs_failed_at, bp_now());
+    if (atomic_fetch_add(&cs->cs_fails, 1) + 1 == CS_BUILD_TRIES)
+        MLOG("[RED] compute shader %s did not build %d times: not tried again in this run, its dispatches are skipped", cs->key, CS_BUILD_TRIES);
+    return nil;
 }
 static char pfmt_class(MTLPixelFormat f) {   // 'u' / 's' pure unsigned / signed integer colour format, 'f' any other, 0 none
     switch (f) {
@@ -18868,6 +18890,7 @@ static void mfx_take_camera(void) {
                 cam[72], cam[73], (unsigned long)dt.width, (unsigned long)dt.height, (unsigned long long)atomic_load(&g_cur_frame)); }
             continue;
         }
+        if (taa_active()) taa_note_camera(cam, 84);
         if (mfx_enabled()) { mfx_note_depth(dt); mfx_note_camera(cam, 84); g_mfx.depth_done = 1; }
         if (vr_wants_camera()) {   // zeldaVR: which head pose this frame was rendered with (the hook's ring, oot_vr.h)
             vr_note_camera(cam); g_vr_cam_taken = 1; g_fl_cam_fov = cam[70] * 180 / (float)M_PI;
@@ -20258,6 +20281,7 @@ static int mfxup_dock(__unsafe_unretained NvShader *fs) {
     if (!mfxup_prepare(MFXUP_DOCKED, src, dst, dst.width, dst.height, color_mode)) { g_mfxup_dock_no[0]++; return 0; }   // scaler still being built (background): the game's own upscale this frame
     rp_end(); blit_close(); rs_sync();   // MetalFX encodes on the command buffer itself: the encode thread must be idle first
     pt_mark(g_cb, 'X', nil);   // TOTK_PASS_GPU: the MetalFX upscale as its own entry
+    oot_bar_foreign();
     if (!mfxup_encode_ex(MFXUP_DOCKED, g_cb, src, cw, ch, dst, dst.width, dst.height, color_mode)) { g_mfxup_dock_no[0]++; return 0; }
     mfxup_queue_residency();
     R.clear_c[0] = 0;   // MetalFX wrote every pixel of the canvas: a clear still pending for it would wipe the picture when the UI opens the pass
@@ -20300,6 +20324,7 @@ static int tup_dock(__unsafe_unretained NvShader *fs) {
              (unsigned long)dst.pixelFormat, (unsigned long)dst.usage); } }
     if (!tup_ready(color, cw, ch, dst)) { g_tup_no[0]++; return 0; }
     rp_end(); blit_close(); rs_sync();   // the scaler encodes on the command buffer itself: the encode thread must be idle first
+    oot_bar_foreign();
     if (!tup_encode(g_cb, color, cw, ch, dst, ^(char k) { pt_mark(g_cb, k, nil); })) { g_tup_no[6]++; return 0; }   // TOTK_PASS_GPU: T motion, X scaler, Y copy
     taa_queue_residency();
     R.clear_c[0] = 0;   // the canvas is written in full: a clear still pending for it would wipe the picture when the UI opens the pass
@@ -20345,7 +20370,7 @@ static float g_mfx_hdr_white[3] = {1, 1, 1}, g_mfx_hdr_peak[3] = {1, 1, 1};   //
 /* The compose draws whose smaller scene MetalFX upscales in mfxup_draw. Breath of the Wild on the Mac keeps what it had
    (none: its compose writes the scene's own size there, and this path was Tears of the Kingdom's alone before
    2026-11-17); on iOS its handheld compose is the upscale (1ae9bba7). */
-#if (defined(GAME_BOTW) && !TARGET_OS_IPHONE) || defined(GAME_SPLR)
+#if (defined(GAME_BOTW) && !TARGET_OS_IPHONE) || defined(GAME_SPLR) || defined(GAME_OOT)   /* Ocarina of Time upscales later (oot_net_bypass.inc) */
 #define MFXUP_COMPOSE(fs) 0
 #else
 #define MFXUP_COMPOSE(fs) TAA_COMPOSE(fs)
@@ -20370,7 +20395,7 @@ static int mfxup_draw(NvProg *pr) {
         id<MTLTexture> src = tid > 0 ? (__bridge id<MTLTexture>)tex_fast_lk(tid) : nil;
         if (src) {
             rp_end(); blit_close(); rs_sync();
-            taa_out = taa_encode(g_cb, src);
+            taa_out = taa_encode(g_cb, src); oot_bar_foreign();
             if (taa_out) {
                 taa_queue_residency();
                 if (totk_sr_on()) atomic_store(&g_taa_last, atomic_load(&g_cur_frame));
@@ -20420,7 +20445,7 @@ static int mfxup_draw(NvProg *pr) {
     if (!src || !dst || src.width >= dst.width || src.height >= dst.height) return 0;
     rp_end(); blit_close(); rs_sync();
     pt_mark(g_cb, 'X', nil);   // TOTK_PASS_GPU: the MetalFX upscale as its own entry
-    id<MTLTexture> out = mfxup_encode(g_cb, taa_out ? taa_out : src, dst.width, dst.height);
+    id<MTLTexture> out = mfxup_encode(g_cb, taa_out ? taa_out : src, dst.width, dst.height); oot_bar_foreign();
     if (!out) return 0;   // the anti-aliased scene, if any, stays bound (g_mfxup_out)
     mfxup_queue_residency();
     g_mfxup_src = src; g_mfxup_out = out; g_mfxup_sh = fs; atomic_store(&g_mfxup_last, atomic_load(&g_cur_frame));
@@ -21500,12 +21525,22 @@ frz_plain:;
        on, 98.9 % of a run's), and the upscale had no sub-pixel detail to gather; a depth-only draw still moves with the colour draws tested
        against it. Key 5 keeps the wider exclusion until its own A/B (the egg-lamp check) is repeated with this one. */
     double jx = 0, jy = 0; unsigned nv = di ? di->count : dw ? dw->count : 0;
-#ifdef GAME_SPLR
+#if defined(GAME_SPLR) || defined(GAME_OOT)
     int narrow_proxy = 1;   // counting stays enabled for the following depth/color geometry too
     int vis_proxy = narrow_proxy ? g_vis_counting && !(S.chmask.mask & (uint32_t)((1ull << (4 * (R.rt.n < 8 ? R.rt.n : 8))) - 1)) && !(S.ds.dt && S.ds.dw)
                                  : g_vis_counting;
+    /* Ocarina of Time: geometry that reads the scene's depth or colour at its own pixel is tested against the jittered depth
+   like the rest, so it moves with it */
+#ifdef GAME_OOT
+#define TAA_ATT_OK 1
+#else
+#define TAA_ATT_OK (!fb_fn && !att_n && !(!att_store_on() && draw_att_reads(pr, att_rs)))
+#endif
     int scene_geometry = nv > 6 || (di && di->ind) || (dw && dw->ind);
-    if (taa_jittered() && scene_geometry && vo == 0 && vs == 1 && ux == 1 && uy == 1 && !vis_proxy && !fb_fn && !att_n && !(!att_store_on() && draw_att_reads(pr, att_rs)))
+#ifdef GAME_OOT   /* its grass and rocks also come as instanced quads: with the depth test on they are scene geometry; full-screen quads draw without it */
+    if (S.ds.dt) scene_geometry = 1;
+#endif
+    if (taa_jittered() && scene_geometry && vo == 0 && vs == 1 && ux == 1 && uy == 1 && !vis_proxy && TAA_ATT_OK)
 #else
     int vis_proxy = tup_active() ? g_vis_counting && !(S.chmask.mask & (uint32_t)((1ull << (4 * (R.rt.n < 8 ? R.rt.n : 8))) - 1)) && !(S.ds.dt && S.ds.dw)
                                  : g_vis_counting;
@@ -22086,6 +22121,7 @@ static void dispatch(const p_dispatch *dp) {
     const void *k = (__bridge const void *)cs;
     id<MTLComputePipelineState> ps = hm_get_id(&g_cps, &k);
     if (!ps) {
+        if (!cs_due(cs)) return;   // it failed a moment ago, or too often: not compiled at every dispatch
         NSError *e = nil; uint64_t bt = bp_now(); ps = cs_new(cs, &e);
         g_bp_pso_n++; atomic_fetch_add_explicit(&g_bp_pso_ns, bp_now() - bt, memory_order_relaxed);
         if (!ps) { MLOG("【红】建计算管线失败：%s", e.localizedDescription.UTF8String); return; }
@@ -22155,7 +22191,7 @@ static void dispatch(const p_dispatch *dp) {
         /* A host operation went into the shared encoder after disp_enc (resolving the arguments above): blit_kind ordered it
            after what came before, this orders the dispatch after it, in both modes, and binds the compute table again. */
         [g_blit barrierAfterEncoderStages:MTLStageBlit | MTLStageDispatch beforeEncoderStages:MTLStageBlit | MTLStageDispatch visibilityOptions:bar_vis()];
-        [g_blit setArgumentTable:g_ct]; g_dsp_unknown = rangeless; g_dbar_late++;
+        [g_blit setArgumentTable:g_ct]; g_dsp_unknown = rangeless && !dbar_rangeless(); g_dbar_late++;
         static int once; if (!once++) MLOG("compute dispatch %.16s: a host operation went into its encoder while its arguments were resolved; a barrier orders the dispatch after it", cs->key);
     }
     int dispatch_sample = dp_time_begin((id<MTL4ComputeCommandEncoder>)ce, cs->key, dp, tg, (__bridge id<MTLBuffer>)indirect_buffer, indirect_offset);
@@ -23299,13 +23335,37 @@ static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MT
 // with the same encoding as the present (present_encode) into an offscreen texture of the same size as the swapchain, and after the GPU finishes hands out a CGImage in the completion callback (the callback does not block the present). Guarded by g_shotq_mu
 static void (^g_grab_cb)(CGImageRef img);
 void mtl_grab_next_present(void (^cb)(CGImageRef img)) { pthread_mutex_lock(&g_shotq_mu); g_grab_cb = [cb copy]; pthread_mutex_unlock(&g_shotq_mu); }
-// 玩家截图键（screenshot.h，前端 screenshot_picture）要的游戏帧：下一次上屏时把出图贴图 src（上屏放大之前、无黑边）整体拷进共享缓冲，GPU 完成后在反馈回调里交出 CGImage；HDR 或意外格式的源帧暂回退到整窗（上屏贴图）拷贝。
-// The game frame the player's capture button wants (screenshot.h, the front ends' screenshot_picture): at the next present the source texture src (before the output upscale, no letterbox bars) is copied whole into a shared buffer, and the feedback handler hands out a CGImage once the GPU is done; an HDR or unexpected source frame falls back to the whole-window (drawable) copy for now.
+// 玩家截图键（screenshot.h，前端 screenshot_picture）要的游戏帧：下一次上屏时把出图贴图 src（上屏放大之前、无黑边）按有效区域拷进共享缓冲，GPU 完成后在反馈回调里交出 CGImage；SDR 与 HDR FP16 源帧均直取源贴图（HDR 保留扩展线性 sRGB 与内容峰值，由 screenshot.h 写为双标准 Ultra HDR JPEG），仅意外格式或缓冲失败时回退到整窗（上屏贴图）拷贝。
+// The game frame the player's capture button wants (screenshot.h, the front ends' screenshot_picture): at the next present the source texture src (before the output upscale, no letterbox bars) is copied for the crop region into a shared buffer, and the feedback handler hands out a CGImage once the GPU is done; both SDR and HDR FP16 source frames are captured directly (HDR keeps extended linear sRGB and content headroom for screenshot.h's dual-metadata Ultra HDR JPEG), falling back to the whole-window (drawable) copy only on unexpected formats, invalid crop, or allocation failure.
 #include "nvn_capture_region.h"
 #include "nvn_present_ring_region.h"
 #include "nvn_present_hold.h"
 static void (^g_grab_game_cb)(CGImageRef img);
 void mtl_grab_next_game_frame(void (^cb)(CGImageRef img)) { pthread_mutex_lock(&g_shotq_mu); g_grab_game_cb = [cb copy]; pthread_mutex_unlock(&g_shotq_mu); }
+/* Constant-luminance Display P3 gamut and peak bound matching hdr_display_bound in totk_hdr_present.h. */
+static void hdr_capture_display_bound(float r, float g, float b, float headroom, float out[3]) {
+    if (!isfinite(r)) r = 0.0f;
+    if (!isfinite(g)) g = 0.0f;
+    if (!isfinite(b)) b = 0.0f;
+    float p[3] = {
+        0.822461969f * r + 0.177538031f * g,
+        0.033194199f * r + 0.966805801f * g,
+        0.017082631f * r + 0.072397441f * g + 0.910519928f * b
+    };
+    float h = fmaxf(headroom, 1.0f);
+    float y = fminf(fmaxf(0.228974564f * p[0] + 0.691738522f * p[1] + 0.079286914f * p[2], 0.0f), h);
+    float d[3] = {p[0] - y, p[1] - y, p[2] - y};
+    float scale = 1.0f;
+    for (int i = 0; i < 3; i++) {
+        if (d[i] > 1e-7f) scale = fminf(scale, (h - y) / d[i]);
+        if (d[i] < -1e-7f) scale = fminf(scale, -y / d[i]);
+    }
+    scale = fmaxf(scale, 0.0f);
+    for (int i = 0; i < 3; i++) p[i] = y + d[i] * scale;
+    out[0] = 1.224940176f * p[0] - 0.224940176f * p[1];
+    out[1] = -0.042056955f * p[0] + 1.042056955f * p[1];
+    out[2] = -0.019637555f * p[0] - 0.078636046f * p[1] + 1.098273601f * p[2];
+}
 /* The window picture re-rendered offscreen by the legacy encoder: only for presents that draw no drawable
    (TOTK_PRESENT_SKIP measurement runs); a real present copies its drawable (present_now). */
 static void grab_present(void (^cb)(CGImageRef), id<MTLTexture> src, const int crop[4], CGSize sz) {
@@ -23776,6 +23836,7 @@ int front_display_link_hz(void);   /* runtime/frontend_ios.m */
 /* runtime/frontend.m: the refresh rate of the display the window is on (after PR #257). This weak default (0: ask for
    the main display) is what builds without the Mac frontend link, such as probes; frontend.m's definition replaces it. */
 __attribute__((weak)) int front_display_hz(void) { return 0; }
+__attribute__((weak)) int front_display_holds_80(void) { return 0; }   // runtime/frontend.m: the window's display can show a picture for 12.5 ms
 #endif
 /* The leaderboard's picture settings (runtime/board_upload.h): the resolutions and MetalFX upscale as the FPS box shows
    them now (fps_overlay's draw below); 0 for a size not known yet. */
@@ -23802,6 +23863,16 @@ int mtl_display_hz(void) {
     Class c = NSClassFromString(@"UIScreen"); id s = c ? [c valueForKey:@"mainScreen"] : nil;
     int screen = s ? [[s valueForKey:@"maximumFramesPerSecond"] intValue] : 0, link = front_display_link_hz();
     return screen > 0 && link > 0 && screen > link ? link : screen;
+#endif
+}
+/* The rate the display link is asked for and the game's frames are counted in: the display's, or 80 Hz for 40+40 on a
+   display that can hold a picture for 12.5 ms (nvn_pair_link_hz). */
+int mtl_link_hz(void) {
+    int hz = mtl_display_hz();
+#if TARGET_OS_OSX
+    return nvn_pair_link_hz(hz, mfx_enabled() == MFX_40 ? 40 : 0, front_display_holds_80());
+#else
+    return hz;
 #endif
 }
 static _Atomic uint64_t g_present_stall_ns;   // 单测用：出图线程每次出图前额外停顿（模拟 drawable 迟迟不可用） | For unit tests: an extra pause before each present on the present thread (simulating a drawable that stays unavailable)
@@ -24646,31 +24717,34 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
     BOOL grab_hdr=dr.texture.pixelFormat==MTLPixelFormatRGBA16Float;
     size_t grab_bpp=grab_hdr?8:4;
     id<MTLBuffer> grab_buf = nil; size_t grab_w = dr.texture.width, grab_h = dr.texture.height;
-    /* 玩家游戏帧（grab_game）：SDR 源贴图拷出图裁切区域——游戏画面本身（即输出分辨率）；画布可以比画面大（如 2560x1440 画布配 1920x1080 输出），其余是未定义填充。
-       原始出图裁切无效、HDR 或意外格式、或缓冲建不出时回退到下面的上屏拷贝（HDR 上屏已压到 SDR）。
+    /* 玩家游戏帧（grab_game）：SDR 与 HDR FP16 源贴图均拷出图裁切区域——游戏画面本身（即输出分辨率，无黑边与叠层）；画布可以比画面大（如 2560x1440 画布配 1920x1080 输出），其余是未定义填充。
+       原始出图裁切无效、意外格式、或缓冲建不出时回退到下面的上屏拷贝（HDR 上屏已压到 SDR）。
        Use the original src/crop pair; vr_picture may replace vr_crop for its separate enlarged texture.
-       The player's game frame (grab_game): the SDR source texture is copied as the present's crop region -- the game's picture, the output resolution; the canvas can be larger than the picture (e.g. a 2560x1440 canvas with 1920x1080 output) and the remainder is undefined fill.
-       An invalid source crop, an HDR or unexpected source, or a buffer that cannot be made, falls back to the drawable copy below (an HDR drawable is already tone-pressed to SDR). */
+       The player's game frame (grab_game): both SDR and HDR FP16 source textures are copied as the present's crop region -- the game's picture, the output resolution, with no letterbox bars or overlays; the canvas can be larger than the picture (e.g. a 2560x1440 canvas with 1920x1080 output) and the remainder is undefined fill.
+       An invalid source crop, an unexpected source format, or a buffer that cannot be made, falls back to the drawable copy below (an HDR drawable is already tone-pressed to SDR). */
     BOOL game_sdr = grab_game && (src.pixelFormat == MTLPixelFormatRGBA8Unorm || src.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB ||
         src.pixelFormat == MTLPixelFormatBGRA8Unorm || src.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB);
+    BOOL game_hdr = grab_game && hdrFrame && src.pixelFormat == MTLPixelFormatRGBA16Float;
+    BOOL game_direct = game_sdr || game_hdr;
     id<MTLBuffer> game_buf = nil; size_t game_w = src.width, game_h = src.height; NSUInteger game_x = 0, game_y = 0;
+    size_t game_bpp = game_hdr ? 8 : 4;
     nvn_capture_region region;
-    if (game_sdr) game_sdr = nvn_capture_source_region(src.width, src.height, crop, &region);
-    if (game_sdr) {
+    if (game_direct) game_direct = nvn_capture_source_region(src.width, src.height, crop, &region);
+    if (game_direct && game_hdr && (region.w > SIZE_MAX / 8 || region.h > SIZE_MAX / (region.w * 8))) game_direct = NO;
+    if (game_direct) {
         game_x = region.x; game_y = region.y; game_w = region.w; game_h = region.h;
-    }
-    if (game_sdr) {
-        game_buf = game_w && game_h ? [g_dev newBufferWithLength:game_w * game_h * 4 options:MTLResourceStorageModeShared] : nil;
+        game_buf = game_w && game_h ? [g_dev newBufferWithLength:game_w * game_h * game_bpp options:MTLResourceStorageModeShared] : nil;
         if (game_buf) {
             res_add(game_buf); res_commit();   // resident before this command buffer runs (lesson 55)
             id<MTL4ComputeCommandEncoder> ge = [cb computeCommandEncoder];
             [ge barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
             [ge copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(game_x, game_y, 0) sourceSize:MTLSizeMake(game_w, game_h, 1)
-                       toBuffer:game_buf destinationOffset:0 destinationBytesPerRow:game_w * 4 destinationBytesPerImage:game_w * game_h * 4];
+                       toBuffer:game_buf destinationOffset:0 destinationBytesPerRow:game_w * game_bpp destinationBytesPerImage:game_w * game_h * game_bpp];
             m4_end(ge);
-        } else { MLOG("【红】游戏帧截图：%zux%zu 读回缓冲建不出，回退到整窗画面", game_w, game_h); game_sdr = NO; }
+        } else { MLOG("【红】游戏帧截图：%zux%zu 读回缓冲建不出，回退到整窗画面", game_w, game_h); game_direct = NO; }
     }
-    if (grab || (grab_game && !game_sdr)) {   // 整窗拷贝：整窗截图诊断 + 游戏帧的回退 | the drawable copy: the window-shot diagnostic and the game frame's fallback
+    if (!game_direct) { game_sdr = NO; game_hdr = NO; }
+    if (grab || (grab_game && !game_direct)) {   // 整窗拷贝：整窗截图诊断 + 游戏帧的回退 | the drawable copy: the window-shot diagnostic and the game frame's fallback
         grab_buf = grab_w && grab_h ? [g_dev newBufferWithLength:grab_w * grab_h * grab_bpp options:MTLResourceStorageModeShared] : nil;
         if (grab_buf) {
             res_add(grab_buf); res_commit();   // resident before this command buffer runs (lesson 55)
@@ -24679,7 +24753,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
             [ge copyFromTexture:dr.texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(grab_w, grab_h, 1)
                        toBuffer:grab_buf destinationOffset:0 destinationBytesPerRow:grab_w * grab_bpp destinationBytesPerImage:grab_w * grab_h * grab_bpp];
             m4_end(ge);
-        } else { MLOG("【红】整窗截图：%zux%zu 读回缓冲建不出", grab_w, grab_h); if (grab) grab(NULL); if (grab_game && !game_sdr) { grab_game(NULL); grab_game = nil; } grab = nil; }
+        } else { MLOG("【红】整窗截图：%zux%zu 读回缓冲建不出", grab_w, grab_h); if (grab) grab(NULL); if (grab_game && !game_direct) { grab_game(NULL); grab_game = nil; } grab = nil; }
     }
     id<MTLBuffer> src_buf = nil; size_t src_w = src.width, src_h = src.height;   // TOTK_WSHOT_SRC: the source picture of this present too
 #ifdef GAME_SPLR
@@ -24770,18 +24844,55 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
             res_remove(buf); }]; }
 #endif
     if (game_buf) { void (^g)(CGImageRef) = grab_game; id<MTLBuffer> buf = game_buf; size_t w = game_w, h = game_h;
+        BOOL is_hdr = game_hdr;
+        float hdr_white = t_hdr_present_white;
+        float hdr_peak = fmaxf(t_hdr_present_peak, 1.0f);
         int bgra = src.pixelFormat == MTLPixelFormatBGRA8Unorm || src.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB;   // 字节序同 shot_body | the byte order as shot_body
         double shown_as = runtime_aspect_now ? runtime_aspect_now() : 0;   // the ratio this present shows the frame in (nvn_capture_give)
-        [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
+        /* The picture is made on another queue: a 4K HDR frame takes about 44 ms (M6, 2026-12-27), and the feedback queue is
+           serial, so every later frame's completion would wait behind it. The block keeps the buffer. */
+        [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) { BOOL failed = f.error != nil; res_remove(buf);
+          dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
             CGImageRef img = NULL; CGContextRef ctx = NULL; CGColorSpaceRef cs = NULL;
-            if (!f.error) { cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            if (!failed && is_hdr) {
+                NSMutableData *fp16 = [NSMutableData dataWithLength:w * h * 8];
+                const __fp16 *v = (const __fp16 *)buf.contents;
+                __fp16 *q = (__fp16 *)fp16.mutableBytes;
+                float peak = 0.0f;
+                for (size_t i = 0; i < w * h; i++) {
+                    float r = (float)v[i * 4 + 0] * hdr_white;
+                    float g0 = (float)v[i * 4 + 1] * hdr_white;
+                    float b0 = (float)v[i * 4 + 2] * hdr_white;
+                    float rgb[3];
+                    hdr_capture_display_bound(r, g0, b0, hdr_peak, rgb);
+                    float mp = fmaxf(rgb[0], fmaxf(rgb[1], rgb[2]));
+                    if (mp > peak) peak = mp;
+                    q[i * 4 + 0] = (__fp16)rgb[0];
+                    q[i * 4 + 1] = (__fp16)rgb[1];
+                    q[i * 4 + 2] = (__fp16)rgb[2];
+                    q[i * 4 + 3] = (__fp16)1.0f;
+                }
+                MLOG("[hdr] game-frame capture: %zux%zu, peak %.3f SDR-white (headroom %.3f)", w, h, peak, hdr_peak);
+                cs = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
+                CGDataProviderRef prov = CGDataProviderCreateWithCFData((__bridge CFDataRef)fp16);
+                CGBitmapInfo bi = (CGBitmapInfo)kCGImageAlphaPremultipliedLast | (CGBitmapInfo)kCGImageByteOrder16Little | (CGBitmapInfo)kCGImageComponentFloat;
+                if (cs && prov) {
+                    if (@available(macOS 15.0, iOS 18.0, *)) {
+                        img = hdr_peak > 1.001f
+                            ? CGImageCreateWithContentHeadroom(hdr_peak, w, h, 16, 64, w * 8, cs, bi, prov, NULL, false, kCGRenderingIntentDefault)
+                            : CGImageCreate(w, h, 16, 64, w * 8, cs, bi, prov, NULL, false, kCGRenderingIntentDefault);
+                    } else {
+                        img = CGImageCreate(w, h, 16, 64, w * 8, cs, bi, prov, NULL, false, kCGRenderingIntentDefault);
+                    }
+                }
+                if (prov) CGDataProviderRelease(prov);
+            } else if (!failed) { cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
                 CGBitmapInfo bi = bgra ? (kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little) : (CGBitmapInfo)kCGImageAlphaNoneSkipLast;
                 ctx = CGBitmapContextCreate(buf.contents, w, h, 8, w * 4, cs, bi);
                 img = ctx ? CGBitmapContextCreateImage(ctx) : NULL; }
             nvn_capture_give(img, shown_as, g);
-            if (img) CGImageRelease(img); if (ctx) CGContextRelease(ctx); if (cs) CGColorSpaceRelease(cs);
-            res_remove(buf); }]; }
-    if (grab_buf) { void (^g)(CGImageRef) = grab; void (^gg)(CGImageRef) = grab_game && !game_sdr ? grab_game : nil; id<MTLBuffer> buf = grab_buf; size_t w = grab_w, h = grab_h;
+            if (img) CGImageRelease(img); if (ctx) CGContextRelease(ctx); if (cs) CGColorSpaceRelease(cs); } }); }]; }
+    if (grab_buf) { void (^g)(CGImageRef) = grab; void (^gg)(CGImageRef) = grab_game && !game_direct ? grab_game : nil; id<MTLBuffer> buf = grab_buf; size_t w = grab_w, h = grab_h;
         [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
             CGImageRef img = NULL; CGContextRef ctx = NULL; CGColorSpaceRef cs = NULL;
             NSMutableData *sdr=nil;
@@ -24940,22 +25051,33 @@ __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
     uint64_t first = g_pq_read + 1, ticket = g_pq_in;
     pq_item *ip = &g_pq[(g_pq_in - 1) % PQ];
     int interp = ip->interp >= 0 && !ip->interp_shown ? ip->interp : -1;   // TOTK_MFX: this tick shows the interpolated frame, a later one the game frame
+#if !TARGET_OS_IPHONE
+    if (interp >= 0) { int m = mfx_requested(); if (!nvn_interp_pair_fits(m == MFX_60 ? 60 : m == MFX_50 ? 50 : m == MFX_40 ? 40 : m == MFX_30 ? 30 : 0, mtl_link_hz())) interp = -1; }
+#endif
     double tts = update.targetPresentationTimestamp;
     if (interp < 0 && ip->interp >= 0 && tts > 0 && ip->interp_ts > 0) {
         /* TOTK_MFX: the game frame goes up at the refresh nearest to half a game frame after its interpolated one, so the
            two pictures share the frame's time evenly (30+30 on a 100 Hz display: two refreshes later, not one; half the
            refresh rate and uncapped: the next refresh). Until then the interpolated picture stays up. */
-        int hz = mtl_display_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);   // the window may change display
+        int hz = mtl_link_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);   // the window may change display
         if (!nvn_interp_game_due(ip->interp_ts, ip->period, tick, tts)) { pthread_mutex_unlock(&g_pq_mu); return; }
     }
 #if !TARGET_OS_IPHONE
     /* #2389: the first picture of a game frame (its interpolated one, or the frame itself) waits until the previous game
        frame's picture has been up for its whole-refresh period, counted from when it went up (its target, moved by the
        refreshes it went up late: presentedTime, or the end of its copy). The frame stays queued for a later tick. */
+    if (interp >= 0 && !ip->paced && tts > 0) {
+        int hz = mtl_link_hz(); double tick = 1.0 / (hz > 0 ? hz : 60); pq_item *b = &g_pq[(ticket + PQ - 2) % PQ];
+        if (nvn_pair_owed_own_clock(ip->period, tick) && nvn_pair_owed(ticket, g_pq_read, b->interp >= 0 && b->interp_shown, b->interp_ts, b->period, tick, tts)) { ip = b; ticket--; interp = -1; }
+    }
     if ((interp >= 0 || ip->interp < 0) && ip->paced >= 2 && tts > 0 && hold_on()) {
-        int hz = mtl_display_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);
+        int hz = mtl_link_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);
         uint64_t g = g_hold.game_ticket; pres_ent pe = g_pres[g % PRING]; pdiag_ent de = g_pdiag[g % PRING];
-        if (nvn_hold_skip(&g_hold, tts, ip->period, tick, pe.n == g ? pe.t : 0, de.n == g ? de.blit_end : 0)) { pthread_mutex_unlock(&g_pq_mu); return; }
+        if (nvn_hold_applies(interp >= 0, ip->period, tick) && nvn_hold_skip(&g_hold, tts, ip->period, tick, pe.n == g ? pe.t : 0, de.n == g ? de.blit_end : 0)) {
+            pq_item *b = &g_pq[(ticket + PQ - 2) % PQ];
+            if (!nvn_pair_owed(ticket, g_pq_read, b->interp >= 0 && b->interp_shown, b->interp_ts, b->period, tick, tts)) { pthread_mutex_unlock(&g_pq_mu); return; }
+            ip = b; ticket--; interp = -1;
+        }
     }
     if (interp >= 0) nvn_hold_note_first(&g_hold, tts, ticket);
     else { if (ip->interp < 0) nvn_hold_note_first(&g_hold, tts, ticket); nvn_hold_note_game(&g_hold, tts, ticket); }
@@ -24963,7 +25085,7 @@ __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
     if (interp >= 0) { ip->interp_shown = 1; ip->interp_ts = tts; }
     pq_item it = *ip; g_link_it_tin = it.t_in;
     if (interp < 0) g_pdiag[ticket % PRING] = (pdiag_ent){ticket, it.t_in, CACurrentMediaTime(), tts, 0, (int)(ticket - first)};   // the pacing record (@pq_* columns)
-    g_pq_read = interp >= 0 ? g_pq_in - 1 : g_pq_in;
+    g_pq_read = interp >= 0 ? ticket - 1 : ticket;
     int ring = interp < 0 ? it.ring : -1;
     if (ring >= 0) g_pring_busy[ring] = 1;   // in the section that moves the queue past its ticket: never free in between (a present of another size replaces the slot's texture)
     if (ticket > first) { g_link_dropped += ticket - first; for (uint64_t k = first; k < ticket; k++) g_pres[k % PRING] = (pres_ent){k, -1}; }   // 被合并丢弃的旧帧记「未上屏」，上屏统计如实算掉帧 | Old frames merged and dropped are recorded as "not presented", so the present statistics honestly count them as dropped frames
@@ -24991,7 +25113,7 @@ static CAFrameRateRange link_range(int mode) {
     if (mode == 3) return CAFrameRateRangeMake(30, 30, 30);
     if (mode == 2) return CAFrameRateRangeMake(60, 120, 120);
     const char *explicit_hz = getenv("DM_PRESENT_HZ"), *rt = getenv("TOTK_REALTIME");
-    int hz = explicit_hz ? atoi(explicit_hz) : (rt && !strcmp(rt, "0")) ? 60 : mtl_display_hz();
+    int hz = explicit_hz ? atoi(explicit_hz) : (rt && !strcmp(rt, "0")) ? 60 : mtl_link_hz();
     /* A display above 120 Hz (a 144 / 160 / 240 Hz monitor) keeps its own rate, up to 240 (hle_nvn.c UNCAPPED_HZ): the
        fallback to 60 made the system tick at a divisor of the refresh instead (160 Hz: every third or fourth refresh,
        18.75 / 25 ms on screen, about 53 FPS) and merge away half of the uncapped game frames. Only an unknown rate
@@ -25019,6 +25141,12 @@ static void *link_main(void *arg) {   // 显示节拍线程：切到节拍模式
 }
 static void link_sync(void) {   // 游戏出图线程每帧调：把节拍对象的状态对齐到 g_dm_present_link 与省电模式（运行中可改） | Called every frame by the game's present thread: aligns the display link object's state to g_dm_present_link and the power-saving mode (can change at run time)
     static int applied, applied_hz;
+    /* A window that was covered or on another desktop is why the display link fell silent there, so a visible window ends the
+       rescue at once and the next stall starts from the short interval again. The interval had doubled with every switch to
+       another app (96 s, Ocarina of Time, 2026-12-26), and until it ran out a 60 fps lock dropped to 30 whenever a frame was late. */
+    { static int seen = -1; int vis = runtime_front_window_visible();
+      if (vis > 0 && seen == 0) { pthread_mutex_lock(&g_pq_mu); g_rescue_back_at = 0; g_rescue_back_ns = 3000000000ull; pthread_mutex_unlock(&g_pq_mu); }
+      seen = vis; }
     if (g_rescue_mode && now_ns() >= g_rescue_back_at) {   // rescue period over: back to the display link (stall timing starts afresh)
         pthread_mutex_lock(&g_pq_mu); g_dm_present_link = g_rescue_mode; g_rescue_mode = 0; g_stall_t0 = 0; g_link_tick_ns = now_ns(); pthread_mutex_unlock(&g_pq_mu);
         MLOG("显示节拍：抢救期满，换回节拍模式 %d 再试（帧 %llu）", g_dm_present_link, (unsigned long long)atomic_load(&g_cur_frame)); }
@@ -25028,7 +25156,7 @@ static void link_sync(void) {   // 游戏出图线程每帧调：把节拍对象
     /* The window's display changed rate (moved from a 60 Hz monitor to a 120 Hz MacBook, or back): the link asks for the
        new one. It kept the rate it was made with, while hle_nvn.c counted refreshes at the new: a 60 fps lock waited for
        two of 60 calls a second and ran at 30 (2026-12-20). */
-    int hz = mtl_display_hz(), moved = applied == 1 && want == 1 && g_link && hz != applied_hz;
+    int hz = mtl_link_hz(), moved = applied == 1 && want == 1 && g_link && hz != applied_hz;
     if (want == applied && !moved) return;
     g_link_mode = want;
     if (!g_link_started) {
@@ -27730,6 +27858,42 @@ void botw_ashot_poll(const void *tv, long cur) {
     } else i++;
 }
 #endif
+#if defined(GAME_BOTW) || defined(GAME_OOT)
+/* A frame with no UI draw (the idle camera hides the HUD) never reaches the scene copy: the first draw into a presented
+   texture after the upscale (the canvas copied to the screen) copies the canvas, which holds the whole picture, as the
+   scene and clears the UI layer, so the frame is interpolated like the others. A frame with UI has its copy already. */
+static const tex_t *mfx_present_source(void) {   /* the picture this draw puts on the screen (its fragment texture 0); NULL: another draw */
+    int to_swap = 0; for (int i = 0; i < g_mfx.nswap; i++) to_swap |= g_mfx.swap[i] == R.rt.color[0]->serial;
+    uint64_t h = S.tex[1][0]; int tid = (int)(h & 0xfffff);
+    static tex_t source; int known = 0;   // a copy: a game thread that registers a texture may move the table
+    if (to_swap) { registry_lock(); if ((known = tid > 0 && tid < g_ntreg)) source = g_treg[tid].t; registry_unlock(); }
+    return known ? &source : NULL;
+}
+static void mfx_scene_without_ui(const tex_t *canvas) {
+    static int n;
+    const tex_t *swap = R.rt.color[0]; R.rt.color[0] = canvas; mfx_snapshot_scene(); R.rt.color[0] = swap;   // ends the pass, copies the canvas
+    id<MTLTexture> c = tex_mtl(canvas);
+    id<MTLTexture> ui = c ? mfx_ui_target(g_dev, c.width, c.height) : nil;
+    if (ui) {   // an empty pass clears the UI layer to transparent
+        MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new]; rp.colorAttachments[0].texture = ui;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear; rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0); rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        blit_close(); rs_sync(); pt_mark(g_cb, 'R', rp); id<MTL4RenderCommandEncoder> en = [g_cb renderCommandEncoderWithDescriptor:rp]; es_reset();
+        if (en) { [en barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice]; m4_end(en); }
+        args_dirty_all(); g_pso_dirty = g_dss_dirty = 1;
+    }
+    if (++n <= 2 || n % 100 == 0) MLOG("[mfx] %d frames without UI so far (game frame %llu): the canvas is the scene, the UI layer is empty", n, (unsigned long long)atomic_load(&g_cur_frame));
+}
+#endif
+#ifdef GAME_OOT
+/* Link standing still hides every UI layout, so only speech bubbles are left: 790 of the 2,400 frames of a stand in Castle
+   Town drew nothing onto the canvas after the network and were not interpolated (2026-12-27, fix1227-interp). The canvas is
+   the one the network wrote in this frame (oot_net_bypass.inc). */
+void oot_mfx_no_ui_scene(void) {
+    if (g_mfx.scene_done || !g_ui_canvas || g_ui_frame != atomic_load(&g_cur_frame) || R.rt.n < 1 || !R.rt.color[0] || !mfx_enabled()) return;
+    const tex_t *canvas = mfx_present_source();
+    if (canvas && canvas->serial == g_ui_canvas) mfx_scene_without_ui(canvas);
+}
+#endif
 #ifdef GAME_BOTW
 /* TOTK_T2B_LOG=1 (botw.md, the black save thumbnail: the game copies a texture into a buffer on a CPU-visible pool with
    nvnCommandBufferCopyTextureToBuffer and JPEG-encodes the pool bytes): each copy's source texture and destination, and
@@ -27854,27 +28018,11 @@ int botw_mfx_ui_draw(void *prog) {
     if (!strncmp(pr->sh[1]->key, BOTW_MFXUP_KEY, 65) || TAA_COMPOSE(pr->sh[1])) { g_botw_scene_ready = 1; return 0; }
     return g_botw_scene_ready;
 }
-/* A frame with no UI draw (the idle camera hides the HUD) never reaches the scene copy: the first draw into a presented
-   texture after the upscale (the canvas copied to the screen) copies the canvas, which holds the whole picture, as the
-   scene and clears the UI layer, so the frame is interpolated like the others. A frame with UI has its copy already. */
-static int g_botw_noui_n;
-void botw_mfx_no_ui_scene(void) {
+void botw_mfx_no_ui_scene(void) {   /* mfx_scene_without_ui, above */
     if (!g_botw_scene_ready || g_mfx.scene_done || !g_mfx.canvas || R.rt.n < 1 || !R.rt.color[0]) return;
-    int to_swap = 0; for (int i = 0; i < g_mfx.nswap; i++) to_swap |= g_mfx.swap[i] == R.rt.color[0]->serial;
-    uint64_t h = S.tex[1][0]; int tid = (int)(h & 0xfffff);
-    const tex_t *canvas = tid > 0 && tid < g_ntreg ? &g_treg[tid].t : NULL;   // the copy's fragment texture 0
-    if (!to_swap || !canvas || canvas->serial != g_mfx.canvas || !mfx_enabled()) return;
-    const tex_t *swap = R.rt.color[0]; R.rt.color[0] = canvas; mfx_snapshot_scene(); R.rt.color[0] = swap;   // ends the pass, copies the canvas
-    id<MTLTexture> c = tex_mtl(canvas);
-    id<MTLTexture> ui = c ? mfx_ui_target(g_dev, c.width, c.height) : nil;
-    if (ui) {   // an empty pass clears the UI layer to transparent
-        MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new]; rp.colorAttachments[0].texture = ui;
-        rp.colorAttachments[0].loadAction = MTLLoadActionClear; rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0); rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        blit_close(); rs_sync(); pt_mark(g_cb, 'R', rp); id<MTL4RenderCommandEncoder> en = [g_cb renderCommandEncoderWithDescriptor:rp]; es_reset();
-        if (en) { [en barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice]; m4_end(en); }
-        args_dirty_all(); g_pso_dirty = g_dss_dirty = 1;
-    }
-    if (++g_botw_noui_n <= 2 || g_botw_noui_n % 100 == 0) MLOG("[mfx] %d frames without UI so far (game frame %llu): the canvas is the scene, the UI layer is empty", g_botw_noui_n, (unsigned long long)atomic_load(&g_cur_frame));
+    const tex_t *canvas = mfx_present_source();
+    if (!canvas || canvas->serial != g_mfx.canvas || !mfx_enabled()) return;
+    mfx_scene_without_ui(canvas);
 }
 #endif
 #if defined(GAME_BOTW) || defined(GAME_BOTW2)

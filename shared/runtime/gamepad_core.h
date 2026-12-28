@@ -67,7 +67,7 @@ static int settingsShortcutDown, settingsShortcutPending;
    soon as it is all down; from there the game gets no controller input until everything is released. A picked button
    drives nothing in the game. (Until 2026-10-29: L2 + R2 + L3 held for a second, user 2026-10-27.) */
 #define SETTINGS_CHORD ((1ull << 4) | (1ull << 5))
-#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2))
 static _Atomic int amiiboButton = -1;
 #endif
 static _Atomic int settingsButton = -1;   /* physical button (controller_map.h), -1 the chord */
@@ -85,7 +85,7 @@ static int captureDown, captureSeen;   /* the capture button as the reports say,
 /* The screenshot button (controller_map.h CONTROLLER_SCREENSHOT_*, user 2026-11-11): the physical button whose 3-second hold
    takes the capture button's picture, -1 none; chosen in the key bindings and kept in controller-screenshot.txt. */
 static _Atomic int screenshotButton = CONTROLLER_SCREENSHOT_DEFAULT;
-#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2))
 static int amiibo_button_conflicts(int button) {
     int panel = atomic_load(&settingsButton);
     return button == panel || button == atomic_load(&screenshotButton) ||
@@ -113,7 +113,7 @@ void runtime_gamepad_switch_capture(void *controller, int pressed) {
 }
 #if TARGET_OS_OSX
 static _Atomic int gamepadBackground, gamepadFocused = 1;
-#ifdef MNG_SWITCH2_PRO
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
 #include "switch2_pro.h"
 static int switch2_accept_input(void) { return atomic_load(&gamepadFocused) || runtime_gamepad_background_enabled(); }
 #endif
@@ -399,7 +399,7 @@ static void load_screenshot_button(void) {
 }
 int runtime_gamepad_screenshot_button(void) { return atomic_load(&screenshotButton); }
 void runtime_gamepad_screenshot_button_set(int physical) {
-#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2))
     if (physical >= 0 && physical == atomic_load(&amiiboButton)) {
         atomic_store(&amiiboButton, -1);
         runtime_setting_remove("controller-amiibo.txt");
@@ -416,7 +416,7 @@ void runtime_gamepad_screenshot_button_set(int physical) {
     fprintf(stderr, "[totk-input] screenshot button: %s\n", physical < 0 ? "none" : controller_physical_names[physical]);
 }
 void runtime_gamepad_settings_button_set(int physical) {
-#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2))
     if ((physical >= 0 && physical == atomic_load(&amiiboButton)) ||
         (physical < 0 && (atomic_load(&amiiboButton) == 4 || atomic_load(&amiiboButton) == 5))) {
         atomic_store(&amiiboButton, -1);
@@ -435,7 +435,7 @@ void runtime_gamepad_settings_button_set(int physical) {
     gamepad_gestures_changed();
     refresh_gamepads();
 }
-#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2))
 static const char *amiibo_button_name(int button) {
 #ifdef MNG_SWITCH2_PRO
     if (button == SWITCH2_PRO_GL) return "gl";
@@ -536,7 +536,7 @@ int runtime_gamepad_type(int *detected) {
     for (GCController *controller in GCController.controllers)
         if (controller.extendedGamepad) { found = gamepad_type_detect(controller.productCategory.UTF8String, controller.vendorName.UTF8String); break; }
 #if TARGET_OS_OSX
-#ifdef MNG_SWITCH2_PRO
+#if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
     if (found < 0 && switch2_pro_connected()) found = GAMEPAD_TYPE_SWITCH;
 #endif
     if (found < 0 && hidPad.present) found = GAMEPAD_TYPE_SWITCH;   /* the generic HID pads are Switch-style */
@@ -689,7 +689,7 @@ void runtime_gamepad_start(void) {
     load_controller_type();
     load_settings_button();
     load_screenshot_button();
-#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2))
     load_amiibo_button();
 #endif
     mouse_start();

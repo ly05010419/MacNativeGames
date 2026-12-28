@@ -25,7 +25,7 @@ DECODED_MAGIC = 0x7F9A0218          # a BFTTF header word XORed with the key; th
 SFNT_TRUETYPE = 0x00010000
 MAX_FILE_BYTES = 64 << 20           # games/*/runtime/shared_font.c refuses larger files
 REGULAR_WEIGHT = 400
-FORMAT = 3                          # changes the cache folder with what is made here; 2: the button icons, 3: compact()
+FORMAT = 4                          # changes the cache folder with what is made here; 2: the button icons, 3: compact(), 4: baseline ellipsis
 WINDOWS = 3                         # the platform of the character maps a game's font engine uses
 ORIGIN = 'open-source Noto fonts (SIL OFL 1.1), not extracted from a firmware'    # manifest.json: told from firmware fonts
 ICON_SLOT, LETTER_SLOT = 5, 0       # the icons go into the sixth font, their letters come from the first
@@ -95,7 +95,24 @@ def with_icons(payload, letters):
     return out.getvalue()
 
 
-def compact(payload):
+def baseline_ellipsis(font):
+    """TOTK's Chinese layouts raise U+2026 from the standard font's baseline to the middle of the line.
+    Noto Sans JP already centres it. Give it its own outline so U+22EF stays centred."""
+    from copy import deepcopy
+    name = font.getBestCmap()[0x2026]
+    glyph = deepcopy(font['glyf'][name])
+    glyph.coordinates.translate((0, -glyph.yMin))
+    target = name + '.baseline'
+    font['glyf'][target] = glyph
+    for table in ('hmtx', 'vmtx'):
+        if table in font:
+            font[table][target] = font[table][name]
+    for cmap in font['cmap'].tables:
+        if cmap.isUnicode() and 0x2026 in cmap.cmap:
+            cmap.cmap[0x2026] = target
+
+
+def compact(payload, standard=False):
     """A font's bytes as a game's font engine (nn::fontll) can hold them in the work memory the game gives it. Mario
     Kart 8 Deluxe gives 160 KB for all six; the fonts as they came needed 208 KB, none loaded (error 0xC9) and the first
     character looked up ended the game (its crash reports, 2026-12-16). Measured with the engine itself: 64 KB now, the
@@ -112,6 +129,8 @@ def compact(payload):
             del font[table]
     for name in font.getGlyphOrder():
         font['glyf'][name].removeHinting()
+    if standard:
+        baseline_ellipsis(font)
     limits = font['maxp']
     limits.maxZones = 1
     for limit in ('TwilightPoints', 'Storage', 'FunctionDefs', 'InstructionDefs', 'StackElements', 'SizeOfInstructions'):
@@ -135,10 +154,11 @@ def convert(plan, output):
     slots = [(kind, name, source, with_icons(payload, letters) if kind == ICON_SLOT else payload)
              for kind, name, source, payload in slots]
     small = {}                                      # two slots can hold the same font
-    for _, _, _, payload in slots:
-        if payload not in small:
-            small[payload] = compact(payload)
-    slots = [(kind, name, source, small[payload]) for kind, name, source, payload in slots]
+    for kind, _, _, payload in slots:
+        key = (payload, kind == LETTER_SLOT)
+        if key not in small:
+            small[key] = compact(payload, standard=kind == LETTER_SLOT)
+    slots = [(kind, name, source, small[payload, kind == LETTER_SLOT]) for kind, name, source, payload in slots]
     write_slots(slots, output, plan.get('license'))
 
 

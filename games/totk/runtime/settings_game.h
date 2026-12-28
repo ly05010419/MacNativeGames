@@ -105,7 +105,7 @@
 #define SETTINGS_HAS_BOARD 1
 #define SETTINGS_HAS_SHOTS 1
 #define SETTINGS_HAS_VR 1
-#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW))
+#if TARGET_OS_OSX && (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2))
 #define SETTINGS_HAS_AMIIBO 1
 #endif
 #if defined(GAME_TOTK)

@@ -48,11 +48,11 @@ not closed.
 import os, sys
 # no bytecode from this command or a Python it starts: build_app.py says why
 sys.dont_write_bytecode, os.environ['PYTHONDONTWRITEBYTECODE'] = True, '1'
-import argparse, json, plistlib, re, struct, subprocess, time
+import argparse, json, plistlib, re, struct, subprocess, time, traceback
 from pathlib import Path
 
 import build_app
-from build_app import APPS, VERSIONS, BuildError, clone, run, say, sha256
+from build_app import APPS, VERSIONS, BuildError, clone, macos_refused, run, say, sha256
 
 
 # The ports whose games/<game>/build.py updates an installed app without its game files: blocker(app, work) says why it
@@ -672,7 +672,7 @@ def staged_state(tmp):
             f'{app.name}: {"; ".join(others) or "none"}')
 
 
-def record_commit(tmp, work, *, native_5k=None):
+def record_commit(tmp, work, *, native_5k=None, game=None):
     """The commit this runtime is built from, in the app's Info.plist: MNGSourceCommit (build_app.source_commit) for
     the HUD, which would otherwise keep showing the commit of the app's first build; and where the Update page's update
     finds the checkout, the work folder and the Python (build_app.record_update_source), so an app made before those were
@@ -688,7 +688,6 @@ def record_commit(tmp, work, *, native_5k=None):
         info.pop('MNGSourceCommit', None)
     build_app.record_launcher_version(info)   # the Launcher of this update, beside the commit in the HUD's build line
     build_app.record_update_source(info, work)
-    build_app.record_controller_access(info)
     folder = os.environ.get('MNG_CONTRIB_FOLDER')   # build_app.contrib_folder: MNG Launcher keeps it outside its codes, which
     if folder and 'MNGContributionFolder' in info:   # come and go (launcher/bundled_job.py); the files go along with the update
         info['MNGContributionFolder'] = folder       # (tools/builder_jobs/old_sources.py bring)
@@ -696,7 +695,10 @@ def record_commit(tmp, work, *, native_5k=None):
         info.pop('MNGNative5K', None)
     else:
         info['MNGNative5K'] = native_5k
-    path.write_bytes(plistlib.dumps(info))
+    if game is None:
+        game = next((name for name, app in build_app.APPS.items() if app[2] == info.get('CFBundleExecutable')), None)
+    build_app.record_controller_access(info, game)
+    path.write_bytes(build_app.app_info.dumps(info))
 
 
 def renew_open_fonts(folder):
@@ -1133,7 +1135,7 @@ def main(argv):
         if not lists:
             say('   the app\'s startup shader seed predates its shader-keys.json, so the app keeps its warm-up lists (--seed makes a new one)')
         build_app.place_runtime(tree, tmp, version, logs, game=game, lists=lists, prompt_app=app, shared=listfile)
-        record_commit(tmp, work, native_5k=preference)
+        record_commit(tmp, work, native_5k=preference, game=game)
         probe_runtime(tree, tmp, version, logs)
         build_app.mac_pipelines(tree, new_res, version, logs, installed=app)   # the new binary's pipeline keys, as a build makes them
         if shaders:
@@ -1172,6 +1174,13 @@ if __name__ == '__main__':
         main(sys.argv[1:])
     except BuildError as e:
         print(f'\nERROR: {e}', file=sys.stderr)
+        sys.exit(1)
+    except PermissionError as e:   # its traceback stays in the log, then what the player can do
+        words = macos_refused(e)
+        if not words:
+            raise
+        traceback.print_exc()
+        print(f'\nERROR: {words}', file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)

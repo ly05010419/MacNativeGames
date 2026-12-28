@@ -202,7 +202,7 @@ def build_git(store):
             have = subprocess.run(['git', '-C', bare, 'cat-file', '-e', f'{commit}^{{commit}}'], capture_output=True)
             if have.returncode:
                 url = sorted(r['urls'])[0]
-                run(['git', '-C', bare, 'fetch', '-q', '--depth', '1', url, f'{commit}:refs/tags/pin-{commit}'])
+                run(['git', '-C', bare, '-c', 'http.version=HTTP/1.1', 'fetch', '-q', '--depth', '1', url, f'{commit}:refs/tags/pin-{commit}'])
         first = sorted(r['commits'])[0]
         run(['git', '-C', bare, 'update-ref', 'refs/heads/main', first])
         run(['git', '-C', bare, 'symbolic-ref', 'HEAD', 'refs/heads/main'])
@@ -435,7 +435,7 @@ def check(store, python):
         for url, commit in git_pins():
             a, b = tmp / f'git-a-{commit[:12]}', tmp / f'git-b-{commit[:12]}'
             run(['git', 'init', '-q', a], env=env)
-            run(['git', '-C', a, 'fetch', '-q', '--depth', '1', url, commit], env=env)
+            run(['git', '-C', a, '-c', 'http.version=HTTP/1.1', 'fetch', '-q', '--depth', '1', url, commit], env=env)
             run(['git', '-C', a, 'checkout', '-q', 'FETCH_HEAD'], env=env)
             run(['git', 'clone', '-q', url, b], env=env)
             run(['git', '-C', b, 'checkout', '-q', '--detach', commit], env=env)

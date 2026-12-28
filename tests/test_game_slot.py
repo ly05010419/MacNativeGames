@@ -294,7 +294,7 @@ class AgentGameWatch(unittest.TestCase):
     def test_a_packaging_step_has_no_session_limit(self):
         """Reports 447-450 (2026-12-17): Ocarina of Time's translation (owner build, 1200 s expected) was closed by the
         runtime after 21 minutes, 17,760 of 42,848 shaders done. A test game keeps both limits."""
-        for game in ('totk', 'oot', 'fefw'):
+        for game in ('totk', 'oot', 'fefw', 'cp77'):
             slot = load_slot(game)
             with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, environment(home), clear=True):
                 step = slot.GameSlot(owner='build', purpose='translation', expect_seconds=1200).env({})

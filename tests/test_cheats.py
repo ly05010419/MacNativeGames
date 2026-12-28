@@ -709,7 +709,8 @@ class TheAppsOwnCheats(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         for build in ('277178B7DBA1B6D4', '6FC84352F8FF2990'):   # 1.4.3, then the NS2 Edition (GAME_TOTK2)
             self.assertIn(f'"build":"{build}","cheats":26,', out.stdout)
-        self.assertEqual(out.stdout.count('"failures":0'), 2)
+        self.assertIn('"probe":"botw190-durability","build":"CD57B23FA4BBAD65"', out.stdout)   # Breath of the Wild 1.9.0 (GAME_BOTW190)
+        self.assertEqual(out.stdout.count('"failures":0'), 3)
 
 
 class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
@@ -746,6 +747,18 @@ class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
         self.assertLess(tk2, header.index('#define MNG_CHEATS_BID "6FC84352F8FF2990"'))
         self.assertLess(header.index('#define MNG_CHEATS_BID "6FC84352F8FF2990"'), header.index('#else'))
         self.assertLess(header.index('#else'), header.index('#define MNG_CHEATS_BID "277178B7DBA1B6D4"'))
+
+    def test_breath_of_the_wild_s_own_needs_no_cave(self):
+        """Issue 2652: the collection's durability cheats need a code cave, one on the app's own words, one past main. Only the
+        wear of equipment in use is changed: the code every life shares (main+0xb952b8) also cuts tree trunks into wood."""
+        header = (ROOT/'games/totk/runtime/cheats_mng.h').read_text()
+        self.assertLess(header.index('#elif defined(GAME_BOTW190)'), header.index('#define MNG_CHEATS_BID "CD57B23FA4BBAD65"'))
+        words = self.text('botw190').split(']')[-1].split()
+        stores = [int(words[i + 1], 16) for i, w in enumerate(words) if w == '04000000']
+        self.assertEqual(stores, [0x7b09e4, 0x7b09f8])
+        for i, w in enumerate(words):
+            if w == '04000000':
+                self.assertEqual(words[i - 3:i - 1], ['14050000', words[i + 1]], f'code write at word {i} without its check')
 
     def test_the_runtime_page_and_record(self):
         make = (ROOT/'games/totk/Makefile').read_text()

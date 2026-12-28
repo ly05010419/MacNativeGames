@@ -170,6 +170,7 @@ static TOTKSettingRow *settings_fixed(NSString *title, NSString *value) {
 static NSString *settings_on_off(int on) { return on?settings_text("开","On"):settings_text("关","Off"); }
 #if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
 #include "switch2_pro.h"
+/* The Switch 2 Pro Controller over Bluetooth: its switch and, while one is connected, how often it reports. */
 static void settings_switch2_pro_rows(NSMutableArray<TOTKSettingRow *> *rows) {
  NSString *title=settings_text("Switch 2 Pro 手柄（重启生效）","Switch 2 Pro Controller (next launch)");
  if(getenv("DM_SW2"))[rows addObject:settings_fixed(title,settings_on_off(switch2_pro_enabled()))];

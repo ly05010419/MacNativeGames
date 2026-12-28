@@ -4,6 +4,7 @@ instead of the later mod's whole table replacing the others' size changes (with 
 the font archive kept its original size and the game stopped at start)."""
 import struct
 import unittest
+import zlib
 
 from test_builder_mod_library import Base
 from tools.builder import mod_library, restbl_merge as R
@@ -91,6 +92,54 @@ class Apply(Base):
         mod_library.set_enabled(self.library, self.add('one', {TABLE: only}), True)
         self.assertTrue(self.apply().ok)
         self.assertEqual((self.load / TABLE).read_bytes(), only)
+
+
+@unittest.skipIf(zstd is None, 'needs Python 3.14 (compression.zstd)')
+class LargerFiles(Base):
+    """A mod's file that unpacks to more than the game's own gets room in the table the game reads (R.grow_into): Ocarina of
+    Time ended at start with an icon font beside Character Select, whose table has the game's size for the font."""
+    FONT = 'Font/F.bfarc'
+
+    def setUp(self):
+        from test_builder_mod_library import FILES
+        self.key = zlib.crc32(self.FONT.encode())
+        self.table = ({0x10: 100, self.key: 1024 + 264}, {b'Actor/A.bgyml': 50})
+        for path, data in ((TABLE, table(*self.table)), (self.FONT + '.zs', zstd.compress(b'f' * 1000))):
+            had = FILES.get(path)
+            FILES[path] = data
+            self.addCleanup(FILES.pop, path) if had is None else self.addCleanup(FILES.__setitem__, path, had)
+        super().setUp()
+
+    def applied(self, *mods):
+        for i, files in enumerate(mods):
+            mod_library.set_enabled(self.library, self.add(f'mod{i}', files), True)
+        result = self.apply()
+        self.assertTrue(result.ok, result)
+        return read((self.load / TABLE).read_bytes()) if (self.load / TABLE).is_file() else None
+
+    def font(self, size):
+        return {self.FONT + '.zs': zstd.compress(b'g' * size)}
+
+    def test_a_larger_file_without_a_table_gets_room(self):
+        version, width, by_hash, by_name = self.applied(self.font(1100))
+        self.assertEqual((version, width, by_name), (1, 160, self.table[1]))
+        self.assertEqual(by_hash, {0x10: 100, self.key: 1120 + 264})      # 1100 up to 32, and what the game adds
+
+    def test_another_mods_table_does_not_take_the_room_away(self):
+        other = table({**self.table[0], 0x10: 170}, self.table[1])        # Character Select's: the font at the game's size
+        for order in ((self.font(1100), {TABLE: other}), ({TABLE: other}, self.font(1100))):
+            with self.subTest(order=[sorted(files) for files in order]):
+                self.assertEqual(self.applied(*order)[2], {0x10: 170, self.key: 1120 + 264})
+
+    def test_a_table_that_has_the_room_is_left_as_it_came(self):
+        own = table({**self.table[0], self.key: 5000}, self.table[1], 116)
+        self.applied({**self.font(1100), TABLE: own})
+        self.assertEqual((self.load / TABLE).read_bytes(), own)
+
+    def test_a_file_that_fits_needs_no_table(self):
+        for size in (900, 1000, 1024):                                    # the game's own record holds up to 1024
+            with self.subTest(size=size):
+                self.assertIsNone(self.applied(self.font(size)))
 
 
 if __name__ == '__main__':

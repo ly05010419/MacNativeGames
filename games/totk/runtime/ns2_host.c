@@ -108,7 +108,9 @@ static Result aoc_mount(const char *name, int index, void *cache, size_t size) {
     (void)cache; (void)size; fprintf(stderr, "[ns2] [RED] fs::MountAddOnContent(%s, %d): add-on content is not packed yet\n", name ? name : "?", index); return 0x7d402u; }
 #endif
 static void album_orientation(int o) { (void)o; }   /* screenshots are not the system's here */
+#ifndef RUNTIME_AMIIBO   /* else amiibo_reader.h answers */
 static Result nfp_no_device(const void *h) { (void)h; return 0x1073u; }   /* nfp::ResultNfcDeviceNotFound */
+#endif
 /* nn::time::ToPosixTime through the time zone service: the host's mktime (its local zone), as nxnative hle_time.c. */
 typedef struct { int16_t year; int8_t month, day, hour, minute, second; } CalendarTime;
 static Result to_posix(int *count, int64_t *out, int n, const CalendarTime *ct) {
@@ -202,7 +204,9 @@ void *runtime_ns2_override(const char *name) {
         {"_ZN2nn2fs31QueryMountAddOnContentCacheSizeEPmi", aoc_query}, {"_ZN2nn2fs17MountAddOnContentEPKciPvm", aoc_mount},
 #endif
         {"_ZN2nn2oe24SetAlbumImageOrientationENS_5album16ImageOrientationE", album_orientation},
+#ifndef RUNTIME_AMIIBO
         {"_ZN2nn3nfp7UnmountERKNS0_12DeviceHandleE", nfp_no_device},
+#endif
         {"_ZN2nn4time11ToPosixTimeEPiPNS0_9PosixTimeEiRKNS0_12CalendarTimeE", to_posix},
     };
     for (size_t i = 0; i < sizeof map / sizeof *map; i++) if (!strcmp(name, map[i].name)) return map[i].fn;

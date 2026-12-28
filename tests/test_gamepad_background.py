@@ -32,7 +32,7 @@ class GamepadBackgroundTests(unittest.TestCase):
                 probe = Path(tmp) / 'probe'
                 subprocess.run(['xcrun', 'clang', '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
                                 '-Wno-deprecated-declarations', '-DGAME_TOTK_RT=1', *game,
-                                '-DMNG_SWITCH2_PRO=1', '-DMNG_SWITCH2_PRO_DEFAULT_ON=1',
+                                '-DMNG_SWITCH2_PRO=1',
                                 str(TOTK / 'tests/switch2_pro/probe.m'), str(TOTK / 'runtime/input_prompts.m'),
                                 '-framework', 'CoreText', '-framework', 'CoreGraphics', '-framework', 'Foundation',
                                 '-framework', 'GameController', '-framework', 'IOKit', '-framework', 'CoreBluetooth',

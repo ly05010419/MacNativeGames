@@ -29,7 +29,13 @@ class NeedsMetalTests(unittest.TestCase):
         for game in classify.METAL_GAMES:
             with self.subTest(game=game):
                 self.assertEqual(needs_metal(game, 'en'), f'{repo.GAMES[game]} {TAIL_EN}')
-                self.assertEqual(needs_metal(game, 'zh'), f'{classify._ZH_NAMES[game]}{TAIL_ZH}')
+                self.assertEqual(needs_metal(game, 'zh'), f'{(classify._ZH_NAMES | classify.METAL_ZH_NAMES)[game]}{TAIL_ZH}')
+
+    def test_every_build_that_stops_without_the_compiler_says_so_first(self):
+        """Dread's and Echoes of Wisdom's players were told only by a failed build (the site's reports 801, 1357, 1436, 1533)."""
+        stops = {p.relative_to(ROOT / 'games').parts[0] for p in (ROOT / 'games').glob('*/build.py') if 'metal_env()' in p.read_text(encoding='utf-8')}
+        self.assertLessEqual({'dread', 'eow', 'kirby', 'xc3'}, stops)
+        self.assertEqual(stops - set(classify.METAL_GAMES), set())
 
     def test_ocarina_and_fortunes_weave_keep_their_text(self):
         self.assertEqual(needs_metal('oot', 'en'), f'Ocarina of Time {TAIL_EN}')

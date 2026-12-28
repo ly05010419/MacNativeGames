@@ -1,0 +1,1 @@
+../../../shared/scripts/merge_failure.py

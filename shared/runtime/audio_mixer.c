@@ -14,6 +14,10 @@
 #include "audio_mixer.h"
 #include "audio_reverb.h"
 #include "audio_effects.h"
+#if __has_include("pad_speaker.h")   /* Ocarina of Time: some sounds on the DualSense too */
+#include "pad_speaker.h"
+#define MIXER_PAD_SPEAKER 1
+#endif
 #ifdef GAME_BOTW
 #include "audio_ramp.h"
 #endif
@@ -703,6 +707,24 @@ static void mix_circular_sink(AudioRenderer *r,int id) {
 }
 uint32_t audio_mixer_sink_written(AudioRenderer *r,int id) {Mixer *m=r->mixer;return m?m->sink_written[id]:0;}
 
+#ifdef MIXER_PAD_SPEAKER
+/* What a one-channel voice is played at: the loudest of the places it goes to. */
+static float voice_loudness(AudioRenderer *r, const Mixer *m, const ServerVoice *v) {
+    float most = 0;
+    if (v->in.splitter_id != SPLITTER_UNUSED && v->in.splitter_id < (uint32_t)m->nsplit) {
+        const SplitInfo *s = &m->split[v->in.splitter_id];
+        for (int k = 0; k < s->ndest; k++) {
+            const SplitDest *d = &m->dest[s->ids[k]];
+            if (d->used && mix_valid(r, d->dest)) for (int b = 0; b < r->mixes[d->dest].buffer_count && b < 24; b++) most = fmaxf(most, fabsf(d->vol[b]));
+        }
+    } else if (mix_valid(r, v->in.mix_id)) {
+        const int32_t id = v->in.channel_ids[0];
+        if (id >= 0 && id < r->param.voice_count * 6) for (int b = 0; b < r->mixes[v->in.mix_id].buffer_count && b < 24; b++) most = fmaxf(most, fabsf(r->channels[id].mix[b]));
+    }
+    return most * fabsf(v->in.volume);
+}
+#endif
+
 void audio_mixer_render(AudioRenderer *r, double seconds) {
     (void)seconds;
     Mixer *m = r->mixer; if (!m) return;
@@ -713,6 +735,9 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     if (at > m->nbuf) { fprintf(stderr, "[totk-audio] mixes use %d buffers, renderer has %d\n", at, m->nbuf); runtime_fail("audio mix buffer layout"); }
 
     float (*vs)[MAX_FRAME]=m->voice_scratch,*filtered=m->filter_scratch;
+#ifdef MIXER_PAD_SPEAKER
+    const int speaker = pad_speaker_active();
+#endif
     for (int i = 0; i < r->param.voice_count; i++) {
         ServerVoice *v = &r->voices[i];
 #ifdef GAME_BOTW
@@ -747,6 +772,10 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 }
             }
         }
+#ifdef MIXER_PAD_SPEAKER
+        if (speaker && v->in.sample_format == FMT_ADPCM && v->in.extra_address && v->in.extra_size >= 32)
+            pad_speaker_voice(i, (const void *)(uintptr_t)v->in.extra_address, vs[0], voice_loudness(r, m, v), frames);
+#endif
         if (v->in.splitter_id != SPLITTER_UNUSED && v->in.splitter_id < (uint32_t)m->nsplit) {
             const SplitInfo *s = &m->split[v->in.splitter_id];
             for (int c = 0; c < cc; c++) for (int k = c; k < s->ndest; k += cc) {
@@ -766,6 +795,9 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
             }
         }
     }
+#ifdef MIXER_PAD_SPEAKER
+    if (speaker) pad_speaker_frame(frames, (int)r->param.sample_rate);
+#endif
     /* Include every active splitter destination: processing a receiver before its source loses that audio. */
     int order[256], n = 0, depth[256]; uint8_t visiting[256] = {0};
     for (int i = 0; i < 256; i++) depth[i] = -1;

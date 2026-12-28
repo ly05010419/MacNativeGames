@@ -199,6 +199,15 @@ BUILDS = {
                 player_list=0x3c253c0, autobuild=TK2_AUTOBUILD, shrine=TK2_SHRINE),
 }
 
+# Breath of the Wild 1.9.0 (build id CD57B23FA4BBAD65; issue 2652): main+0x7b08f4 is the wear of a weapon, bow or shield in
+# use, and nothing else. It hands the life's address to the code that takes damage off a life (main+0xb952b8); the cheat
+# hands it a spare word of its own stack instead (add x1, sp, #8 for mov x1, x0) and answers "not changed" (mov w21, wzr
+# for mov w21, w0). The collection's cheats test for a -1 beside the life in the shared code: that needs a code cave (one
+# on the app's own code, one past main), and a felled tree's trunk is a weapon with that -1 too, so it could not be cut
+# into wood any more (2026-12-27, the running game).
+BOTW190_DURABILITY = [(0x7b09e4, 0xaa0003e1, 0x910023e1), (0x7b09f8, 0x2a0003f5, 0x2a1f03f5)]
+BUILDS['botw190'] = dict(bid='CD57B23FA4BBAD65', game='Breath of the Wild 1.9.0', define='GAME_BOTW190', durability=BOTW190_DURABILITY)
+
 ARMOR_PLACES = 300   # String64Array Pouch.Armor.Content.Name
 ARMOR_SETS = [  # the armour each "armour set" cheat adds (actor names)
     ['Armor_1040_Head', 'Armor_1110_Upper', 'Armor_1095_Head', 'Armor_1095_Upper', 'Armor_1095_Lower', 'Armor_061_Head',
@@ -235,6 +244,9 @@ def cheats(at=None):
     """(name, Chinese name, words) in the page's order for one build (BUILDS; 1.4.3 when none); a name without words
     is a heading."""
     at = at or BUILDS['v143']
+    if 'durability' in at:
+        return [('MacNativeGames', 'MacNativeGames 自带', []),
+                ('MNG: Equipment Never Wears Out', '武器、弓和盾的耐久不减', patch(at['durability']))]
     life_guard = mov(E, F) + load(E, 0x18) + if_regs(8, EQ, E, D)   # the life component belongs to the actor
     rows = [
         ('MacNativeGames', 'MacNativeGames 自带', []),
@@ -279,14 +291,14 @@ def c_string(s): return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
 def header():
-    """One build's cheats in each app: the NS2 Edition's under GAME_TOTK2 (its own runtime build), 1.4.3's otherwise; the
-    same names, so one table of Chinese names."""
+    """One build's cheats in each app: the NS2 Edition's under GAME_TOTK2 (its own runtime build), Breath of the Wild
+    1.9.0's under GAME_BOTW190, 1.4.3's otherwise; the first and the last have the same names."""
     lines = ['/* Written by games/totk/scripts/make_mng_cheats.py (where every number comes from is there); do not edit. */',
              '#pragma once', '']
-    tk2, v143 = BUILDS['tk2'], BUILDS['v143']
+    tk2, botw190, v143 = BUILDS['tk2'], BUILDS['botw190'], BUILDS['v143']
     assert [n for n, _, _ in cheats(tk2)] == [n for n, _, _ in cheats(v143)]
-    for k, at in enumerate((tk2, v143)):
-        lines += [f'#if defined({at["define"]})' if k == 0 else '#else',
+    for k, at in enumerate((tk2, botw190, v143)):
+        lines += [f'#{"elif" if k else "if"} defined({at["define"]})' if at['define'] else '#else',
                   f'#define MNG_CHEATS_BID "{at["bid"]}"',
                   f"/* MacNativeGames' own cheats for {at['game']}, in the Atmosphère cheat format: the 金手指 page lists them first. */",
                   'static const char mng_cheats_text[] =']
@@ -294,7 +306,8 @@ def header():
         lines[-1] += ';'
     lines += ['#endif', '/* Their Chinese names (shown when the UI is Chinese). */',
               'static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {']
-    lines += [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats()]
+    lines += [f'#if defined({botw190["define"]})'] + [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats(botw190)]
+    lines += ['#else'] + [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats()] + ['#endif']
     lines += ['};', '']
     return '\n'.join(lines)
 

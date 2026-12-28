@@ -84,8 +84,10 @@ def prepare(sources, keys_path, output):
             # a pinned package, or one split from a combined card (split_card.py), whose package bytes differ: its
             # add-on is then pinned by its RomFS, which verify_assets checks against the same row
             row = wanted.get(digest) or (by_title.get(titles.pop()) if len(titles) == 1 else None)
-            if row is None or row['title_id'] in selected:
-                raise ValueError("Unknown or duplicate DLC package; a pinned add-on is required")
+            if row is None:
+                raise ValueError(f"{source.name} is not one of the add-ons this port knows ({', '.join(sorted(by_title))}): leave it out, or choose the add-on's own file")
+            if row['title_id'] in selected:
+                raise ValueError(f"{source.name} is the add-on {row['title_id']} a second time: choose it once")
             if digest in wanted and source.stat().st_size != row["source_size"]:
                 raise ValueError("DLC package size differs")
             if (kind != 'nsp' or sorted(r['content_type'] for r, _ in records) != [1, 5]

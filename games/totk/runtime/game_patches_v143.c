@@ -1,5 +1,6 @@
 /* 1.4.3 has a new compiler and frame-controller layout. Every adapted game-code
    site below is checked before any write; older versions use game_patches.c. */
+#include "resource_memory.h"
 #include "aspect_patch.h"
 #include <time.h>
 #include "game_patches.h"
@@ -28,6 +29,20 @@ _Static_assert(PAD_V143_ASPECT_LEN == 4 * ASPECT_STUB && PAD_V143_VERT_LEN == 2 
 #endif
 
 typedef struct { uint64_t off; uint32_t original, replacement; } Patch;
+#if !TARGET_OS_IPHONE && defined(TOTK_GAME_V143)
+int (*runtime_plugin_owns_instruction)(unsigned site);
+static int plugin_replaces(const Patch *table,size_t count,const char *feature) {
+    for(size_t i=0;i<count;i++) if(runtime_plugin_owns_instruction && runtime_plugin_owns_instruction((unsigned)table[i].off)) {
+        fprintf(stderr,"[plugin-patch] skipping %s for active plugin at main+%#llx\n",
+                feature,(unsigned long long)table[i].off);
+        return 1;
+    }
+    return 0;
+}
+#define YIELD_TO_PLUGIN(table,feature) do { if(plugin_replaces(table,sizeof(table)/sizeof *(table),feature))return; } while(0)
+#else
+#define YIELD_TO_PLUGIN(table,feature) ((void)0)
+#endif
 static const Patch fps60[] = {
     {0x2db204, 0x6b08015f, 0x7100055f},
     {0x2db208, 0x1a89b10a, 0x1a9fa52a},
@@ -104,6 +119,7 @@ static void patch_secondary_animation(Module *m,uint64_t data,uint64_t stub){
         {0x24944c,0x94015e7d,0}, /* bl 0x2a0e40: actor with transform override */
         {0x28bc98,0x9400546a,0}, /* bl 0x2a0e40: includes both transform branches */
     };
+    YIELD_TO_PLUGIN(sites,"secondary_animation");
     enum { WORDS=19 };
     _Static_assert(WORDS*4==PAD_V143_CLOTH_LEN,"1.4.3 padding: cloth veneer size");
     if(!PAD_V143_TAIL_FITS(m)||stub+WORDS*4>PAD_V143_BASE(m)+PAD_V143_SIZE||data+8>m->size)
@@ -202,6 +218,7 @@ static void patch_slowmo_bounce(Module *m){
     if(got!=word||memcmp(m->base+stub,veneer,sizeof veneer))runtime_fail("1.4.3 embedded bounce patch mismatch");
 #else
     const Patch guards[]={{0x562a64,0xbd402920,0},{0x562a68,0x52a85909,0},{0x562a6c,0x1e270121,0}};
+    YIELD_TO_PLUGIN(guards,"slowmo_bounce");
     for(unsigned i=0;i<sizeof guards/sizeof *guards;i++){uint32_t w;memcpy(&w,m->base+guards[i].off,4);if(w!=guards[i].original)runtime_fail("1.4.3 bounce check: original instruction mismatch");}
     for(unsigned i=0;i<sizeof veneer;i++)if(m->base[stub+i])runtime_fail("1.4.3 bounce veneer padding not empty");
     memcpy(m->base+stub,veneer,sizeof veneer);memcpy(m->base+0x562a64,&word,4);
@@ -259,6 +276,7 @@ static void patch_fade_increment(Module *m){
         {0x6155e4,0x1e38000a,0},
         {0x615660,0x1e38000a,0},
     };
+    YIELD_TO_PLUGIN(guards,"fade_increment");
     uint32_t jump_s1[]={branch(0x0a7ac4,stub),0xd503201f,0xd503201f,0xd503201f};
     uint32_t jump_s2[]={branch(0x95dd24,stub+28),0xd503201f};
     uint32_t jump_s3=branch(0x6155e4,stub+48);
@@ -305,6 +323,7 @@ static void patch_physics_steps(Module *m){
         {0x299f2c8,0xf9403d08,0xf9403d08},
         {0x299f2cc,0xd63f0100,0xd63f0100},
     };
+    YIELD_TO_PLUGIN(words,"physics_steps");
 #if TARGET_OS_IPHONE
     for(unsigned i=0;i<sizeof words/sizeof *words;i++){uint32_t got;memcpy(&got,m->base+words[i].off,4);if(got!=words[i].replacement)runtime_fail("1.4.3 embedded physics-step patch mismatch");}
     if(memcmp(m->base+stub,physics_steps_code,sizeof physics_steps_code))runtime_fail("1.4.3 embedded physics-step veneer mismatch");
@@ -1079,6 +1098,7 @@ static const TotkVrSites V143_VR = {
 static void patch_output_res(Module *m);
 static void patch_render_res(Module *m);
 static void patch_fixed_res(Module *m);
+static void patch_resource_memory(Module *m);
 void runtime_game_patches(Module *m) {
     prompt_cache_install(m);
     runtime_survey_init(m);
@@ -1087,6 +1107,7 @@ void runtime_game_patches(Module *m) {
     patch_output_res(m);
     patch_render_res(m);
     patch_fixed_res(m);
+    patch_resource_memory(m);
     patch_slowmo_bounce(m);
     patch_fade_increment(m);
     patch_physics_steps(m);
@@ -1452,6 +1473,19 @@ static int render_res(unsigned *w,unsigned *h){
     char rest;
     if(sscanf(e,"%ux%u%c",w,h,&rest)!=2||*w<64||*h<64||*w>5120||*h>4096)runtime_fail("TOTK_RENDER_RES must be <width>x<height>");
     return 1;
+}
+/* With mods, more memory for the game's loaded resources (resource_memory.h; app_pool in services.c grows by the same). */
+static void patch_resource_memory(Module *m){
+    const Patch sites[]={{0xca5a08,0x52a86802,0}};   /* mov w2, #0x43400000; the next instructions copy it to x3 and x4 */
+    const uint64_t extra=resource_memory_extra();const uint32_t want=resource_memory_instruction(extra);uint32_t word;
+    if(!extra)return;
+    memcpy(&word,m->base+sites[0].off,4);
+    if(word!=sites[0].original){
+        fprintf(stderr,"[totk] resource memory patch main+%#llx: found %08x, expected %08x\n",(unsigned long long)sites[0].off,word,sites[0].original);
+        runtime_fail("resource memory patch: main does not match 1.4.3");
+    }
+    memcpy(m->base+sites[0].off,&want,4);
+    fprintf(stderr,"[totk] 1.4.3 resource memory: +%llu MiB for the player's mods (TOTK_RESOURCE_EXTRA_MB)\n",(unsigned long long)(extra>>20));
 }
 static void patch_render_res(Module *m){
     unsigned w=1280,h=720;int set=render_res(&w,&h);

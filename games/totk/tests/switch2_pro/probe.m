@@ -8,6 +8,7 @@ float runtime_rumble_gain(void) { return 1; }
 void switch2_pro_motion(const float a[3], const float g[3], uint64_t ns) { (void)a; (void)g; (void)ns; }
 static dispatch_semaphore_t scanned;
 int runtime_amiibo_next(void) { dispatch_semaphore_signal(scanned); return 1; }
+int runtime_front_amiibo_picker_active(void) { return 0; }
 
 // Byte 7 carries the two back buttons. All four stick axes are centered.
 static void rear_report(S2Session *session, uint8_t rear) {
@@ -26,14 +27,14 @@ int main(int argc, char **argv) { @autoreleasepool {
     setenv("TOTK_CONTROLS", argv[1], 1);
     unsetenv("DM_SW2");
     load_controller_map();
-    CHECK(switch2_pro_enabled());
-    runtime_setting_save("switch2-pro.txt", "0", "Switch 2 Pro Controller");
     CHECK(!switch2_pro_enabled());
+    runtime_setting_save("switch2-pro.txt", "1", "Switch 2 Pro Controller");
+    CHECK(switch2_pro_enabled());
     setenv("DM_SW2", "1", 1);
     CHECK(switch2_pro_enabled());
     unsetenv("DM_SW2");
     runtime_setting_remove("switch2-pro.txt");
-    CHECK(switch2_pro_enabled());
+    CHECK(!switch2_pro_enabled());
 
     refresh_input = refresh_gamepads;
     accept_input = switch2_accept_input;

@@ -87,6 +87,33 @@ class TwoSources(unittest.TestCase):
         self.assertEqual(ia['files'], ib['files'])
         self.assertEqual(ia['romfs_sha256'], hashlib.sha256((a / 'romfs/romfs.bin').read_bytes()).hexdigest())
 
+    def test_a_package_with_its_own_module_registration_gives_the_verified_image(self):
+        """Some Breath of the Wild NS2 packages hold the .nrr the build writes itself, others do not (reports 1771 and
+        1842-1864, #2644): the build stopped at the first check, and with that check edited the game stopped at every start."""
+        expected = json.loads((ROOT / 'games/botw2/assets/expected-v1.9.0.json').read_text())
+        leave_out = build_app.ns2_leave_out(expected)
+        nrr = expected['nro']['nrr']
+        self.assertEqual(leave_out, ['--leave-out', nrr])
+        packages = [(BANANZA, fmt.KIND_BASE, 0, {'main': b'old', 'main.npdm': b'npdm'}, {'old.bin': b'old'})]
+        without = make_game_nup(self.dir / 'without.nup', *packages, (BANANZA + 0x800, fmt.KIND_UPDATE, BANANZA_UPDATE, EXEFS, ROMFS))
+        having = make_game_nup(self.dir / 'with.nup', *packages, (BANANZA + 0x800, fmt.KIND_UPDATE, BANANZA_UPDATE, EXEFS,
+                                                                 {**ROMFS, nrr: b'NRR0' + bytes(4092)}))
+        a, b = self.imported(without, 'a', *leave_out), self.imported(having, 'b', *leave_out)
+        self.assertEqual((a / 'romfs/romfs.bin').read_bytes(), (b / 'romfs/romfs.bin').read_bytes())
+        ia, ib = (json.loads((x / 'romfs/index.json').read_text()) for x in (a, b))
+        self.assertEqual((ia['files'], ia['romfs_sha256']), (ib['files'], ib['romfs_sha256']))
+        kept = json.loads((self.imported(having, 'c') / 'romfs/index.json').read_text())   # as before: 4,096 bytes more
+        self.assertEqual(kept['romfs_size'] - ia['romfs_size'], 4096)
+
+    def test_a_game_whose_registration_is_read_from_its_romfs_keeps_it(self):
+        for name in ('totk2/assets/expected-v1.4.3.json', 'pokopia/assets/expected-v2.0.1.json'):
+            self.assertEqual(build_app.ns2_leave_out(json.loads((ROOT / 'games' / name).read_text())), [])
+
+    def test_both_imports_leave_it_out(self):
+        code = (ROOT / 'build_app.py').read_text()
+        body = code[code.index('def step_code_ns2('):]
+        self.assertEqual(body[:body.index('\ndef ')].count('*ns2_leave_out(expected)'), 2)
+
     def test_a_damaged_file_in_a_nup_stops_the_import(self):
         path = bananza_nup(self.dir / 'g.nup')
         data = bytearray(path.read_bytes())

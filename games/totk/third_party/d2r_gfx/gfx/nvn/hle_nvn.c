@@ -3264,7 +3264,10 @@ static int uncapped_now(void) { int m = mfx_enabled(); return g_uncapped && !gam
 /* A held rate on a display whose rate is not a multiple of it (30 on the user's 100 Hz): the game is paced by our own clock
    at exactly that rate instead of by the display link (3 refreshes would be 33 fps); the display link still shows each
    picture at a refresh. */
-static int mfx_own_clock(void) { int r = game_hold_fps(); return r && (g_paced_hz <= 0 || g_paced_hz % r); }
+/* 40+40 on an 80 Hz link (mtl_link_hz) too, although 80 divides: a frame that misses its refresh starts at the next one and the
+   lost time is never made up, so the GPU looks idle and macOS keeps it slow. Ocarina of Time at 2K in Low Power Mode (M4 Max,
+   2026-12-26): 26-33 fps by the refreshes, 36-40 by our clock, where 50+50 (our clock) held. */
+static int mfx_own_clock(void) { int r = game_hold_fps(); return r && (g_paced_hz <= 0 || g_paced_hz % r || (r == 40 && g_paced_hz == 80)); }
 /* Opt-in until live scene/clock validation (Breath of the Wild: on by default, UNCAPPED_INTERVAL_FROM_ENV in nvn_obj.h).
    Only applies to the existing Mac real-time uncapped path; original timing, MetalFX and deterministic tests
    retain the guest interval. GPU/texture lifetime waits are unchanged. */
@@ -3681,11 +3684,11 @@ static int uncapped_cap(int scr) {
 void nvn_present_config(int hz, int display_mode) { g_hz = g_paced_hz = hz; g_display_mode = display_mode; g_cfg_scr = -1; }
 static void present_cfg(const win_t *o) {
     /* again when the window moved to a display with another refresh rate (mtl_display_hz follows the window) */
-    if (g_hz >= 0 && (g_cfg_scr < 0 || mtl_display_hz() == g_cfg_scr)) return;
-    if (g_hz >= 0) LOG("[nvn] 显示器刷新率变了（%d -> %d Hz）：重新设出图节拍 | the window's display changed refresh rate: pacing set again", g_cfg_scr, mtl_display_hz());
+    if (g_hz >= 0 && (g_cfg_scr < 0 || mtl_link_hz() == g_cfg_scr)) return;
+    if (g_hz >= 0) LOG("[nvn] 显示器刷新率变了（%d -> %d Hz）：重新设出图节拍 | the window's display changed refresh rate: pacing set again", g_cfg_scr, mtl_link_hz());
     // 有窗口仍缺省 display 间隔模式；无窗口缺省 game 模式。环境变量可覆盖固定 60 Hz。
     // With a window the default is still display interval mode; without a window the default is game mode. Environment variables can override the fixed 60 Hz.
-    int scr = mtl_display_hz(); g_cfg_scr = scr;
+    int scr = mtl_link_hz(); g_cfg_scr = scr;
     const char *e = getenv("DM_PRESENT_HZ"), *rt = getenv("TOTK_REALTIME");
     int realtime = !(rt && !strcmp(rt, "0"));
     g_hz = g_paced_hz = e ? atoi(e) : (realtime && scr > 0 ? scr : 60);

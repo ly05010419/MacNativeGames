@@ -204,11 +204,11 @@ class WhatStopsABuild(unittest.TestCase):
             real = subprocess.run
             def run(command, **options):   # shader_list.py resolve, tested in tests/test_shader_list.py
                 return subprocess.CompletedProcess(command, 0) if 'resolve' in command else real(command, **options)
-            with mock.patch.object(tmnt_pipelines.subprocess, 'run', side_effect=run), self.assertRaises(ValueError) as stopped:
-                tmnt_pipelines.mac_pipelines(native, build / 'rewritten', build)
-            words = str(stopped.exception)
+            with mock.patch.object(tmnt_pipelines.subprocess, 'run', side_effect=run), mock.patch('builtins.print') as said:
+                self.assertIsNone(tmnt_pipelines.mac_pipelines(native, build / 'rewritten', build))   # packaged without it
+            words = said.call_args.args[0]
             log = build / 'mac-pipelines/0/run-0.log'
-            self.assertTrue(words.startswith(f'the pipeline archive tool failed (exit 3); full output: {log}\n'), words)
+            self.assertIn(f': the pipeline archive tool failed (exit 3); full output: {log}\n', words)
             self.assertIn('no Metal device', words)
             self.assertIn('starting', log.read_text())
 

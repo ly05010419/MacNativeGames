@@ -845,6 +845,10 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  if(!runtime_haptics_available())[rows addObject:settings_fixed(grips,settings_text("这个版本没有","Not in this version"))];
  else if(runtime_haptics_locked())[rows addObject:settings_fixed(grips,settings_on_off(runtime_haptics_choice()))];
  else [rows addObject:settings_row(grips,nil,nil,^int{return runtime_haptics_choice();},^(int v){runtime_haptics_choose(v);})];
+ NSString *speaker=settings_text("DualSense 扬声器（有线）","DualSense speaker (cable)");
+ if(!runtime_haptics_available())[rows addObject:settings_fixed(speaker,settings_text("这个版本没有","Not in this version"))];
+ else if(runtime_speaker_locked())[rows addObject:settings_fixed(speaker,settings_on_off(runtime_speaker_choice()))];
+ else [rows addObject:settings_row(speaker,nil,nil,^int{return runtime_speaker_choice();},^(int v){runtime_speaker_choose(v);})];
  [rows addObject:settings_feedback_row(1)];
  NSUInteger input=rows.count;
  /* User (runtime/users.h, docs/users.md): the user this run opened with, and the one the next launch gets — the save
@@ -865,7 +869,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
    dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();});})];
  NSUInteger users=rows.count;
  /* Effects (user 2026-10-30: edge smoothing, stronger AO and anisotropy moved here from the display page) */
- [rows addObject:settings_row(settings_text("边缘平滑（MetalFX 时间性）","Edge smoothing (MetalFX Temporal)"),nil,nil,
+ [rows addObject:settings_row(settings_text("边缘平滑（时间性）","Edge smoothing (temporal)"),nil,nil,
   ^int{return taa_enabled();},^(int v){taa_set(v);settings_save_int("graphics-taa.txt",v,"edge smoothing");})];
  [rows addObject:settings_ssao_row()];
  [rows addObject:settings_aniso_row()];

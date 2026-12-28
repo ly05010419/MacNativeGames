@@ -83,14 +83,16 @@ class ComposeUpscale(unittest.TestCase):
         draw = re.search(r'static int mfxup_draw\(NvProg \*pr\) \{.*?\n}', text, re.S).group(0)
         guard = re.search(r'\n    if \((.*?)\) return 0;[^\n]*\n    int tid = \(int\)\(S\.tex\[1\]\[0\]', draw).group(1)
         self.assertTrue(guard.startswith('!MFXUP_COMPOSE(fs)'), guard)
-        # BotW on iOS and TotK everywhere take the compose. BotW on Mac and Splatoon Raiders do not.
-        macro = re.search(r'#if \(defined\(GAME_BOTW\) && !TARGET_OS_IPHONE\) \|\| defined\(GAME_SPLR\)\n'
+        # BotW on iOS and TotK everywhere take the compose. BotW on Mac, Splatoon Raiders
+        # and Ocarina of Time (it upscales later, oot_net_bypass.inc) do not.
+        macro = re.search(r'#if \(defined\(GAME_BOTW\) && !TARGET_OS_IPHONE\) \|\| defined\(GAME_SPLR\) \|\| defined\(GAME_OOT\)[^\n]*\n'
                           r'#define MFXUP_COMPOSE\(fs\) (.*)\n#else\n#define MFXUP_COMPOSE\(fs\) (.*)\n#endif', text)
         self.assertIsNotNone(macro)
         self.assertEqual(macro.groups(), ('0', 'TAA_COMPOSE(fs)'))
         header = (nvn / 'nvn_obj.h').read_text()
         composes = re.findall(r'^#define TAA_COMPOSE\(fs\) (.*)$', header, re.M)
-        self.assertEqual(len(composes), 4, 'BotW 1.9.0, BotW 1.6.0, Splatoon Raiders, TotK')
+        self.assertEqual(len(composes), 5, 'BotW 1.9.0, BotW 1.6.0, Splatoon Raiders, Ocarina of Time, TotK')
+        self.assertEqual(composes[-2], '!strncmp(fs->key, "99d1ecbf2947464b", 16)', 'Ocarina of Time: the draw edge smoothing needs')
         self.assertEqual(composes[-1], '!strncmp(fs->key, "0ac9a54938974396", 16)', 'Tears of the Kingdom keeps its compose key')
 
 

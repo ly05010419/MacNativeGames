@@ -31,6 +31,7 @@ GROUP = re.compile(r'\[cpu-profile\] group +([\d.]+) cores, sampled +([\d.]+) co
 FUNC = re.compile(r'\[cpu-profile\] +([\d.]+)% (.*)$')
 GROUP_LINE = re.compile(r'# group ([\d.]+) s CPU, (\d+) samples: (.*)$')
 SPAN_S, ROUND_US = 1.5, 1000
+SLEEP = 'libsystem_kernel.dylib`__semwait_signal'   # where the half-busy threads wait for their timer
 
 
 def build(directory):
@@ -119,7 +120,10 @@ class CpuProfile(unittest.TestCase):
                 self.assertGreater(sampled / exact, 0.75, f'{name}\n{self.out}')
                 self.assertLess(sampled / exact, 1.3, f'{name}\n{self.out}')
                 self.assertGreaterEqual(functions[0][0], 80, self.out)   # else its waits for a core count as the sleep's
-            self.assertEqual(functions[0][1], 'cpu-profile-probe`half_here', self.out)
+                self.assertEqual(functions[0][1], 'cpu-profile-probe`half_here', self.out)
+            # Short of a core its sleep may lead (2026-12-27 CI: 0.08 of a core, 61 % in the sleep); the rest is its own.
+            busy = [f for _, f in functions if f != SLEEP]
+            self.assertEqual(busy[:1], ['cpu-profile-probe`half_here'], self.out)
 
     def test_a_blocked_thread_is_never_sampled(self):
         self.assertEqual(self.samples.get('probe-blocked'), 0, self.stacks_text[:2000])

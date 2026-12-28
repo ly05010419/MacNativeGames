@@ -291,6 +291,10 @@ int runtime_haptics_available(void);
 int runtime_haptics_locked(void);
 int runtime_haptics_choice(void);
 void runtime_haptics_choose(int on);
+/* Likewise its speaker switch: the game's hand sounds (runtime/pad_speaker.c), only while the haptics above play on a cable. */
+int runtime_speaker_locked(void);
+int runtime_speaker_choice(void);
+void runtime_speaker_choose(int on);
 void runtime_rumble_set(unsigned side, float amp_low, float freq_low, float amp_high, float freq_high);   /* side 0 left, 1 right */
 /* The settings panel's DualSense bow trigger switch (runtime/gamepad_feedback.m, main queue): available for Breath of the Wild
    1.9.0 and Tears of the Kingdom 1.4.3; locked when TOTK_DUALSENSE_TRIGGERS or an agent's test session decides; the choice

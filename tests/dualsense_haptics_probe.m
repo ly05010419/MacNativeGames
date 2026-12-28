@@ -2,13 +2,16 @@
    system: a cable in and out, the switch, another controller, a device that is not ready, and what reaches the four
    channels. Nothing is played. Built and run by tests/test_dualsense_haptics.py. */
 #include "../games/oot/runtime/gamepad_feedback.m"
+#define PAD_SPEAKER_TEST 1
+#include "../games/oot/runtime/pad_speaker.c"
 #include <assert.h>
 #include <zlib.h>
 
 enum { SPEAKERS = 10, PAD = 11, USB_DAC = 12 };
 static _Atomic int plugged, formatReady = 1, startFails, starts, stops;
 static AudioDeviceIOProc proc;
-static AudioObjectPropertyListenerBlock listener;
+static AudioObjectPropertyListenerBlock listener, outputListener;
+static AudioObjectID output = SPEAKERS;
 static dispatch_queue_t listenerQueue;
 static char saved[64];
 
@@ -21,6 +24,7 @@ OSStatus AudioObjectGetPropertyDataSize(AudioObjectID o, const AudioObjectProper
 OSStatus AudioObjectGetPropertyData(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 q, const void *qd, UInt32 *size, void *out) {
     (void)q; (void)qd;
     switch (a->mSelector) {
+        case kAudioHardwarePropertyDefaultOutputDevice: *(AudioObjectID *)out = output; return noErr;
         case kAudioHardwarePropertyDevices: { AudioObjectID d[4]; *size = devices(d) * 4; memcpy(out, d, *size); return noErr; }
         case kAudioDevicePropertyTransportType: *(UInt32 *)out = o == SPEAKERS ? kAudioDeviceTransportTypeBuiltIn : kAudioDeviceTransportTypeUSB; return noErr;
         case kAudioDevicePropertyModelUID: *(CFStringRef *)out = CFStringCreateWithCString(NULL, o == PAD ? "Wireless Controller:054C:0CE6" : "Other:1234:5678", kCFStringEncodingUTF8); return noErr;
@@ -37,6 +41,7 @@ OSStatus AudioObjectSetPropertyData(AudioObjectID o, const AudioObjectPropertyAd
     (void)q; (void)qd; (void)size; assert(o == PAD && a->mSelector == kAudioDevicePropertyBufferFrameSize && *(const UInt32 *)in == 128); return noErr;
 }
 OSStatus AudioObjectAddPropertyListenerBlock(AudioObjectID o, const AudioObjectPropertyAddress *a, dispatch_queue_t queue, AudioObjectPropertyListenerBlock b) {
+    if (a->mSelector == kAudioHardwarePropertyDefaultOutputDevice) { assert(!outputListener && queue == listenerQueue); outputListener = [b copy]; return noErr; }
     assert(o == kAudioObjectSystemObject && a->mSelector == kAudioHardwarePropertyDevices && !listener); listener = [b copy]; listenerQueue = queue; return noErr;
 }
 OSStatus AudioDeviceCreateIOProcID(AudioObjectID d, AudioDeviceIOProc p, void *ctx, AudioDeviceIOProcID *out) { (void)ctx; assert(d == PAD && !proc); proc = p; *out = p; return noErr; }
@@ -45,7 +50,7 @@ OSStatus AudioDeviceStart(AudioObjectID d, AudioDeviceIOProcID p) { assert(d == 
 OSStatus AudioDeviceStop(AudioObjectID d, AudioDeviceIOProcID p) { assert(d == PAD && p == proc); stops++; return noErr; }
 
 /* a pretend controller: the reports that make its grips listen to sound again */
-static _Atomic int woken, hidOpens, hidCloses, wireless, slowLink, linkLost, firsts, nexts, controls, loud[2]; static const void *hidPad;
+static _Atomic int speakerOn, speakerReports, woken, hidOpens, hidCloses, wireless, slowLink, linkLost, firsts, nexts, controls, loud[2]; static const void *hidPad;
 static _Atomic uint64_t controlAt; static _Atomic int early;   /* control reports less than 450 ms after the last: bt_run's own come every 500 */
 static _Atomic uint64_t soundFrom, soundAt, soundLost;   /* the first and last sound report; the time in gaps too long to make up for (bt_run goes on from there) */
 CFSetRef IOHIDManagerCopyDevices(IOHIDManagerRef m) { (void)m; hidPad = CFSTR("pad"); return CFSetCreate(NULL, &hidPad, 1, &kCFTypeSetCallBacks); }
@@ -73,6 +78,11 @@ IOReturn IOHIDDeviceSetReport(IOHIDDeviceRef d, IOHIDReportType t, CFIndex id, c
         return kIOReturnSuccess;
     }
     assert((const void *)d == hidPad && t == kIOHIDReportTypeOutput && id == 2 && n == 48 && r[0] == 2);
+    if (r[1]) {   /* the speaker: its path, volume and preamp, and nothing else */
+        const int on = r[1] == 0xa0; assert(on || r[1] == 0x80);
+        for (int i = 2; i < 48; i++) assert(r[i] == (!on ? 0 : i == 2 ? 0x80 : i == 6 ? 0x64 : i == 8 ? 0x30 : i == 38 ? 2 : 0));
+        speakerOn = on; speakerReports++; return kIOReturnSuccess;
+    }
     for (int i = 1; i < 48; i++) assert(!r[i]);   /* sets nothing: not the motors, not the triggers, not the lights */
     woken++; return kIOReturnSuccess;
 }
@@ -122,6 +132,23 @@ static void run(float swing[4]) {
     }
 }
 
+static void set_output(AudioObjectID d) { output = d; dispatch_sync(listenerQueue, ^{ AudioObjectPropertyAddress a = {0}; outputListener(1, &a); }); }
+/* The mixer and the controller's thread in step for ms: one voice, a tone that the table's level brings to 0.1. */
+static float speaker(const int16_t *coefficients, float hz, float volume, int ms) {
+    static double phase; float most = 0, left = 0; int given = 0, taken = 0;
+    for (int f = 0; f < ms / 5; f++) {
+        float x[240]; for (int k = 0; k < 240; k++) { x[k] = 0.1f / padSounds[0].gain * (float)sin(phase); phase += 2 * M_PI * hz / 48000; }
+        pad_speaker_voice(7, coefficients, x, volume, 240); pad_speaker_frame(240, 48000);
+        for (given += 240; taken + 128 <= given; taken += 128) {
+            float y[512] = {0}; pad_speaker_read(y, 128);
+            for (int k = 0; k < 128; k++) { left = fmaxf(left, fabsf(y[4 * k] - y[4 * k + 1])); most = fmaxf(most, fabsf(y[4 * k + 1])); assert(!y[4 * k + 2] && !y[4 * k + 3]); }
+        }
+    }
+    assert(left == 0);
+    return most;
+}
+static void speaker_quiet(void) { for (int i = 0; i < 40; i++) { float y[512]; pad_speaker_frame(240, 48000); pad_speaker_read(y, 128); pad_speaker_read(y, 128); } }
+
 int main(void) { @autoreleasepool {
     float w[4];
     setenv("TOTK_RUMBLE_GAIN", "1", 1);
@@ -145,7 +172,25 @@ int main(void) { @autoreleasepool {
     runtime_feedback_quiet(); usleep(5000); run(w);                  /* still works after the quiet of a lost controller */
     assert(w[2] > 0.5f);
 
-    runtime_haptics_choose(0); settle(); assert(!dsPlaying && stops == 1 && !proc && !strcmp(saved, "dualsense-haptics.txt=off"));
+    /* the speaker */
+    assert(!runtime_speaker_choice() && !speakerOn && !speakerReports && !pad_speaker_active());   /* off until the player turns it on */
+    runtime_speaker_choose(1); settle(); assert(speakerOn && speakerReports == 1 && pad_speaker_active() && !strcmp(saved, "dualsense-speaker.txt=on"));
+    int16_t known[16] = {1, 2, 3}, unknown[16] = {3, 2, 1};
+    padTestKey = pad_key(known);
+    assert(speaker(unknown, 1000, 1, 200) == 0);               /* not one of its sounds */
+    const float full = speaker(known, 1000, 1, 400); fprintf(stderr, "speaker: %.3f\n", full);
+    assert(full > 0.095f && full < 0.12f); speaker_quiet();
+    assert(fabsf(speaker(known, 1000, 0.05f, 400) - full) < 0.015f);    /* the game's level for a sound does not matter */
+    assert(speaker(known, 1000, 0, 400) <= full); speaker_quiet();     /* ... a fade to nothing does */
+    assert(speaker(known, 1000, 0, 200) == 0);
+    assert(speaker(known, 60, 1, 400) < 0.02f); speaker_quiet();       /* nothing the speaker cannot play */
+    pad_speaker_frame(240, 48000); float none[512] = {0}; pad_speaker_read(none, 128); for (int i = 0; i < 512; i++) assert(!none[i]);
+    set_output(PAD); assert(!speakerOn && !pad_speaker_active());    /* it is the Mac's sound output: left alone */
+    set_output(SPEAKERS); assert(speakerOn && pad_speaker_active());
+    runtime_speaker_choose(0); settle(); assert(!speakerOn && !pad_speaker_active() && dsPlaying && !strcmp(saved, "dualsense-speaker.txt=off"));
+    runtime_speaker_choose(1); settle(); assert(speakerOn && pad_speaker_active());
+
+    runtime_haptics_choose(0); settle(); assert(!speakerOn && !pad_speaker_active()); assert(!dsPlaying && stops == 1 && !proc && !strcmp(saved, "dualsense-haptics.txt=off"));
     cable(0); cable(1); assert(!dsPlaying);                          /* off stays off */
     runtime_haptics_choose(1); settle(); assert(dsPlaying && starts == 2);
 
@@ -159,7 +204,7 @@ int main(void) { @autoreleasepool {
 
     /* Bluetooth */
     ds_haptics_pad(NO); settle(); wireless = 1; plugged = 0; const int opens = hidOpens;
-    ds_haptics_pad(YES); settle(); assert(dsPlaying && btPad && hidOpens == opens + 1);
+    ds_haptics_pad(YES); settle(); assert(dsPlaying && btPad && hidOpens == opens + 1 && !pad_speaker_active());
     rumble_for(300, 0, 0); assert(!firsts && !nexts && !controls);      /* nothing rumbles: nothing is sent */
     __block int in = 0; double s = 0, pause = 0; BOOL steady = NO;     /* one every 21.3 ms: never more, fewer only for a stall; measured again when the Mac held the thread up too often to tell */
     for (int i = 0; i < 5 && !steady; i++) {
