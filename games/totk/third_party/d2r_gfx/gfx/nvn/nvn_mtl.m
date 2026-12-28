@@ -24439,7 +24439,7 @@ static uint64_t g_pring_n, g_pring_full;
    stays up for two refreshes whatever paced the game (the hold below): one handed over next to a refresh went up one early. */
 static int g_pring_last = -1, g_repeat_run; static uint64_t g_pring_last_tk, g_repeat_n; static double g_pring_last_period; static int g_pring_last_crop[4];   // g_pq_mu
 #define REPEAT_MAX_S 0.05   // in a row; a game that stopped presenting is left alone
-static nvn_give_back g_give_back; static nvn_drain g_drain; static uint64_t g_give_back_n, g_drain_n;   // g_pq_mu
+static nvn_give_back g_give_back; static uint64_t g_give_back_n;   // g_pq_mu
 __attribute__((weak)) int front_display_variable(void) { return 0; }   // runtime/frontend.m: the window's display can vary its refresh
 #ifdef GAME_OOT
 enum { PRESENT_REPEAT_DEFAULT = 1 };
@@ -25072,8 +25072,6 @@ static int repeat_fits(double period) {   // the refreshes a picture is up for, 
 static void present_again(id<CAMetalDrawable> dr) {   // display-link thread, g_pq_mu held on entry, released here
     int ring = g_pring_last; uint64_t ticket = g_pring_last_tk; int saved[4], own[4]; memcpy(saved, g_pring_last_crop, sizeof saved);
     if (ring < 0 || g_repeat_run >= REPEAT_MAX_S * mtl_link_hz() || !repeat_fits(g_pring_last_period)) { pthread_mutex_unlock(&g_pq_mu); return; }
-    { int hz = mtl_link_hz(); pdiag_ent de = g_pdiag[(ticket - 1) % PRING]; pres_ent pe = g_pres[(ticket - 1) % PRING];
-      if (ticket > 1 && de.n == ticket - 1 && nvn_drain_take(&g_drain, ticket, de.target, pe.n == ticket - 1 ? pe.t : 0, CACurrentMediaTime(), 1.0 / hz)) { g_repeat_run++; g_drain_n++; pthread_mutex_unlock(&g_pq_mu); return; } }
     int alloc_i = (int)((ticket * 2 + 2 + (uint64_t)g_repeat_run) % 3);
     g_repeat_run++; g_repeat_n++; g_pring_busy[ring]++;
     while (g_present_alloc_busy[alloc_i]) pthread_cond_wait(&g_pq_cv, &g_pq_mu);
@@ -25096,7 +25094,7 @@ static void present_again(id<CAMetalDrawable> dr) {   // display-link thread, g_
     pthread_mutex_lock(&g_pq_mu); g_present_alloc_busy[alloc_i] = 1; g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
     q4_commit(cb, o);
     [g_q4 signalDrawable:dr]; [dr present];
-    if (g_repeat_n == 1 || g_repeat_n % 1200 == 0) MLOG("[repeat] %llu pictures shown again; %llu refreshes of delay given back, %llu left out to empty the queue", (unsigned long long)g_repeat_n, (unsigned long long)g_give_back_n, (unsigned long long)g_drain_n);
+    if (g_repeat_n == 1 || g_repeat_n % 1200 == 0) MLOG("[repeat] %llu pictures shown again; %llu refreshes of delay given back", (unsigned long long)g_repeat_n, (unsigned long long)g_give_back_n);
 }
 @implementation NvMetalDisplayLinkDelegate
 - (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update {

@@ -22,6 +22,9 @@ class PresentRepeat(unittest.TestCase):
         fits = mtl[mtl.index('static int repeat_fits(double period) {'):mtl.index('static void present_again(')]
         self.assertIn('mfx_enabled() || hdr_on() || nogpu()', fits)
         self.assertIn('nvn_repeat_ticks(mtl_link_hz(), front_display_variable(), period)', fits)
+        again = mtl[mtl.index('static void present_again('):]
+        again = again[:again.index('\n}\n')]
+        self.assertEqual(again.count('return;'), 2, 'a repeat is left out only when it does not fit or cannot be drawn, never to catch up')
         self.assertIn('!(i == g_pring_last && present_repeat_on())', mtl, 'the picture shown again is never written meanwhile')
         self.assertIn('#ifdef GAME_OOT\nenum { PRESENT_REPEAT_DEFAULT = 1 };\n#else\nenum { PRESENT_REPEAT_DEFAULT = 0 };', mtl)
 

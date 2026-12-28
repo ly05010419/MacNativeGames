@@ -27,16 +27,8 @@ static inline int nvn_give_back_take(nvn_give_back *g, double tts, double shown,
     if (g->n < NVN_GIVE_BACK_N || ticks < 2 || shown <= 0 || tts < shown + (ticks - 1) * tick - 0.001) return 0;
     g->n = 0; return 1;
 }
-/* With a picture at every refresh the display's queue has no gap to empty in: once it is a picture too long, every copy waits
-   a refresh longer for its drawable and every picture goes up a refresh late, for good (40 % uneven, 38 of 720 lost, 14 ms
-   more delay; 2026-12-27). So a repeat is left out when the picture before the last one went up late: 1 = leave it out. At
-   most one in NVN_DRAIN_EVERY pictures, for the next ones to show whether it helped. shown: when that picture went up (0: not
-   yet known); 4 ms late is ProMotion's own unevenness, not the queue. */
-#define NVN_DRAIN_EVERY 4
-typedef struct { uint64_t at; } nvn_drain;
-static inline int nvn_drain_take(nvn_drain *d, uint64_t ticket, double target, double shown, double now, double tick) {
-    if (target <= 0 || shown < 0 || (d->at && ticket < d->at + NVN_DRAIN_EVERY)) return 0;
-    if ((shown > 0 ? shown : now) - target < 0.75 * tick) return 0;
-    d->at = ticket; return 1;
-}
+/* macOS sometimes puts every picture up one refresh late for a few seconds, whatever the load, with copies that ended 15 ms
+   early. Keep repeating as usual then: the pictures stay even (98-99 % up for exactly two refreshes) and the delay stays at
+   that one refresh. Leaving repeats out to empty the display's queue did not end it and made it judder (38-49 %, 5-10 % of
+   the pictures never shown; M4 Max, 2026-12-28). */
 #endif

@@ -32,20 +32,5 @@ int main(void) {
         if (c != 1 && tail / nt > first / nf + T + 0.002) { puts("FAIL the delay stayed"); bad = 1; }
         if (c == 0 && uneven > shown / 200) { puts("FAIL a steady game is shown unevenly"); bad = 1; }
     }
-    /* the display's queue: every copy waits for a drawable, so a queue a picture too long stays so while every refresh is filled */
-    for (int hz = 120; hz <= 240; hz += 60) for (int fix = 0; fix < 2; fix++) {
-        const double T = 1.0 / hz; const int step = hz / 60; int depth = 0, late = 0, tail = 0; nvn_drain d = {0}; double shown[2] = {0}, target[2] = {0};
-        for (uint64_t n = 1; n <= 1200; n++) {
-            double now = n * P; if (n == 300 || n == 700) depth++;          // a hitch makes it one longer
-            target[1] = target[0]; shown[1] = shown[0]; target[0] = now + 2 * T; shown[0] = target[0] + depth * T;
-            if (depth) { late++; tail += n > 1000; }
-            for (int r = 1; r < step; r++) {
-                double at = now + r * T;
-                if (fix && n > 1 && nvn_drain_take(&d, n, target[1], shown[1] <= at ? shown[1] : 0, at, T) && depth) depth--;
-            }
-        }
-        printf("%3d Hz queue one too long, %-14s late %4d of 1200, at the end %3d\n", hz, fix ? "with the fix:" : "without:", late, tail);
-        if (fix ? tail || late > 20 : !tail) { puts("FAIL the queue"); bad = 1; }
-    }
     return bad;
 }
