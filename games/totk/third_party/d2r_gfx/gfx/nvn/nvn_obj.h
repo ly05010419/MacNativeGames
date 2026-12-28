@@ -208,6 +208,7 @@ void botw_mfx_scene_ready(void);   /* the upscale draw happened (or MetalFX repl
    (2026-10-23). 1.9.0 found bd7ffdd4 by its 1600x900 source and 1920x1080 target on the Kakariko route. */
 #define BOTW_MFXUP_KEY "bd7ffdd435c6c3bc997653d5fb9a0cc7f2f411dd51ce88c3cafe6574c8624908-"
 #define BOTW_MFXUP_DOCK_KEY(fs) int botw_ = !strncmp((fs)->key, BOTW_MFXUP_KEY, 65); if (botw_) botw_mfx_scene_ready();
+#define BOTW_MFXUP_DOCK_MARK(fs) if (!strncmp((fs)->key, BOTW_MFXUP_KEY, 65)) botw_mfx_scene_ready();
 #define BOTW_AND_NOT_DOCK && !botw_
 #define BOTW_MFXUP_DOCK_REGION(cw, ch, src) if (botw_ && !why) { (cw) = (src).width; (ch) = (src).height; }
 /* Breath of the Wild's upscale draw writes RGB only (mask 0x7): the canvas keeps its cleared alpha, which nothing reads
@@ -310,7 +311,8 @@ int botw_mfx_ui_draw(void *prog);
 void botw_mfx_frame_reset(void);
 void botw_mfx_no_ui_scene(void);
 #define BOTW_MFXUP_KEY "a2047493adbd566afca670cd8305c2a6bf52cec94c96cf258aeac267c21fcd5d-"
-#define BOTW_MFXUP_DOCK_KEY(fs) int botw_ = !strncmp((fs)->key, BOTW_MFXUP_KEY, 65); if (botw_) botw_mfx_scene_ready();
+#define BOTW_MFXUP_DOCK_KEY(fs) int botw_ = !strncmp((fs)->key, BOTW_MFXUP_KEY, 65);
+#define BOTW_MFXUP_DOCK_MARK(fs) if (!strncmp((fs)->key, BOTW_MFXUP_KEY, 65)) botw_mfx_scene_ready();
 #define BOTW_AND_NOT_DOCK && !botw_
 #define BOTW_MFXUP_DOCK_REGION(cw, ch, src) if (botw_ && !why) { (cw) = (src).width; (ch) = (src).height; }
 #define BOTW_MFXUP_MASK_BAD (botw_ ? (S.chmask.mask & 0x7) != 0x7 : (S.chmask.mask & 0xf) != 0xf)
@@ -355,6 +357,7 @@ void oot_mfx_no_ui_scene(void);   /* as Breath of the Wild's botw_mfx_no_ui_scen
 #endif
 #define BOTW_MFXUP_MASK_BAD (S.chmask.mask & 0xf) != 0xf
 #define BOTW_MFXUP_DOCK_KEY(fs)
+#define BOTW_MFXUP_DOCK_MARK(fs)
 #define BOTW_AND_NOT_DOCK
 #define BOTW_MFXUP_DOCK_REGION(cw, ch, src)
 #endif

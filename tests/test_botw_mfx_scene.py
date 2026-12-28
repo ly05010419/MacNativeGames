@@ -72,6 +72,24 @@ int main(void) { @autoreleasepool {
                             str(path / 'scene.m'), '-framework', 'Foundation', '-o', str(path / 'scene')], check=True)
             subprocess.run([str(path / 'scene')], check=True)
 
+    def test_botw2_dock_key_separates_scene_marking_from_upscale_eligibility(self):
+        header = (NVN / 'nvn_obj.h').read_text()
+        bw2 = header[header.index('#ifdef GAME_BOTW2'):header.index('#define UW_UI_BEGINS', header.index('#ifdef GAME_BOTW2'))]
+        # Pure key classification: never prematurely marks scene ready before target validation.
+        dock_key = re.search(r'^#define BOTW_MFXUP_DOCK_KEY\(fs\).*$', bw2, re.M)[0]
+        self.assertNotIn('botw_mfx_scene_ready', dock_key)
+        self.assertIn('#define BOTW_MFXUP_DOCK_MARK(fs) if (!strncmp((fs)->key, BOTW_MFXUP_KEY, 65)) botw_mfx_scene_ready();', bw2)
+        mtl = (NVN / 'nvn_mtl.m').read_text()
+        easu = mtl[mtl.index('static int easu_site('):mtl.index('\n}\n', mtl.index('static int easu_site(')) + 3]
+        # Keep a2047493 dt=1 refusal, src != dst, effective source rect < canvas, and color domain equivalence intact.
+        self.assertIn('R.rt.depth && (S.ds.dt || S.ds.dw || S.ds.st || R.clear_d || R.clear_s || fs->writes_depth)', easu)
+        self.assertIn('src == dst', easu)
+        self.assertIn('cw >= dst.width || ch >= dst.height', easu)
+        self.assertIn('if (dom == BOTW_COLOR_UNKNOWN) why = 2;', easu)
+        dock = mtl[mtl.index('static int mfxup_dock('):mtl.index('\n}\n', mtl.index('static int mfxup_dock(')) + 3]
+        self.assertLess(dock.index('mfxup_encode_ex('), dock.index('BOTW_MFXUP_DOCK_MARK(fs)'))
+        self.assertLess(dock.index('BOTW_MFXUP_DOCK_MARK(fs)'), dock.rindex('return 1;'))
+
 
 if __name__ == '__main__':
     unittest.main()

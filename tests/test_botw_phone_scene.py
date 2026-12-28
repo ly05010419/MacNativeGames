@@ -86,9 +86,9 @@ class ComposeUpscale(unittest.TestCase):
         draw = re.search(r'static int mfxup_draw\(NvProg \*pr\) \{.*?\n}', text, re.S).group(0)
         guard = re.search(r'\n    if \((.*?)\) return 0;[^\n]*\n    int tid = \(int\)\(S\.tex\[1\]\[0\]', draw).group(1)
         self.assertTrue(guard.startswith('!MFXUP_COMPOSE(fs)'), guard)
-        # BotW on iOS and TotK (Switch 1 + NS2) take the compose; BotW on Mac, Splatoon Raiders
+        # BotW on iOS and TotK (Switch 1 + NS2) take the compose. BotW (1.9.0 and NS2) on Mac, Splatoon Raiders
         # and Ocarina of Time (it upscales later, oot_net_bypass.inc) do not.
-        macro = re.search(r'#if \(defined\(GAME_BOTW\) && !TARGET_OS_IPHONE\) \|\| defined\(GAME_SPLR\) \|\| defined\(GAME_OOT\)[^\n]*\n'
+        macro = re.search(r'#if \(\(defined\(GAME_BOTW\) \|\| defined\(GAME_BOTW2\)\) && !TARGET_OS_IPHONE\) \|\| defined\(GAME_SPLR\) \|\| defined\(GAME_OOT\)[^\n]*\n'
                           r'#define MFXUP_COMPOSE\(fs\) (.*)\n#else\n#define MFXUP_COMPOSE\(fs\) (.*)\n#endif', text)
         self.assertIsNotNone(macro)
         self.assertEqual(macro.groups(), ('0', 'TAA_COMPOSE(fs)'))
@@ -105,6 +105,9 @@ class ComposeUpscale(unittest.TestCase):
             ('botw160_ios', ['-DGAME_BOTW=1', '-DGAME_BOTW160=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=1'],
              {'d14b1c38f70d2ed8355a18183099d088e798b831f919c8be4d1f797a3cdc2689-0'}, True),
             ('botw2_mac', ['-DGAME_BOTW2=1', '-DGAME_NS2=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=0'],
+             {'8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-0',
+              'e10312019a4e8c0ea507142e5e0bc42ae8cd3131c180d5cf769a6e890b4ca9c0-0'}, False),
+            ('botw2_ios', ['-DGAME_BOTW2=1', '-DGAME_NS2=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=1'],
              {'8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-0',
               'e10312019a4e8c0ea507142e5e0bc42ae8cd3131c180d5cf769a6e890b4ca9c0-0'}, True),
             ('splr', ['-DGAME_SPLR=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=0'],

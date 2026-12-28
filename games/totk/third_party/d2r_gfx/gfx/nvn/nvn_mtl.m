@@ -20252,6 +20252,35 @@ static void mfxup_queue_residency(void) {   // the upscaler's own output texture
    easu_site: the checks above for one draw. -1: not the upscale draw; 0: it is, with its source, the canvas, the region
    and the colour mode; 1..5: it is, but stays (1 target / 2 blend, mask, depth / 3 textures, size / 4 viewport, scissor /
    5 constants; the first of each kind is logged). mfxup_dock and tup_dock (TOTK_MFX_TEMPORAL) both start from it. */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+/* Per-frame compose color domain tracker: distinguishes verified SDR compose (1.9.0 f7ee6fe1 / 1.6.0 d14b1c38 / NS2
+   8df2e4b9; including BT.2446 over SDR game input) from native/cached HDR compose (NS2 e1031201, hdr_compose, or
+   g_hdr_draw_native) and unknown frames. Used by easu_site and botw_finish.h so SDR-only passes never clip HDR >1.0. */
+enum { BOTW_COLOR_UNKNOWN = 0, BOTW_COLOR_SDR = 1, BOTW_COLOR_HDR = 2 };
+static uint64_t g_botw_cd_frame;
+static int g_botw_cd;
+static inline int botw_compose_domain_for_key(const char *key, int hdr_compose, int hdr_draw_native) {
+    if (!key) return BOTW_COLOR_UNKNOWN;
+    if (hdr_compose || hdr_draw_native) return BOTW_COLOR_HDR;
+#ifdef GAME_BOTW2
+    if (!strncmp(key, "8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-", 65)) return BOTW_COLOR_SDR;
+    if (!strncmp(key, "e10312019a4e8c0ea507142e5e0bc42ae8cd3131c180d5cf769a6e890b4ca9c0-", 65)) return BOTW_COLOR_HDR;
+    return BOTW_COLOR_UNKNOWN;
+#else
+    if (!strncmp(key, "f7ee6fe10b925543e905dfc9437ce67dc21a118d465b03bb3c9eccafdf2e33c4-", 65) ||
+        !strncmp(key, "d14b1c38f70d2ed8355a18183099d088e798b831f919c8be4d1f797a3cdc2689-", 65)) return BOTW_COLOR_SDR;
+    return BOTW_COLOR_UNKNOWN;
+#endif
+}
+static void botw_color_domain_note(__unsafe_unretained NvShader *fs) {
+    uint64_t frame = atomic_load(&g_cur_frame);
+    if (frame != g_botw_cd_frame) { g_botw_cd_frame = frame; g_botw_cd = BOTW_COLOR_UNKNOWN; }
+    int d = botw_compose_domain_for_key(fs ? fs->key : NULL, fs ? fs->hdr_compose : 0, g_hdr_draw_native);
+    if (d == BOTW_COLOR_HDR) g_botw_cd = BOTW_COLOR_HDR;
+    else if (d == BOTW_COLOR_SDR && g_botw_cd == BOTW_COLOR_UNKNOWN) g_botw_cd = BOTW_COLOR_SDR;
+}
+static int botw_color_domain(uint64_t frame) { return frame == g_botw_cd_frame ? g_botw_cd : BOTW_COLOR_UNKNOWN; }
+#endif
 static uint64_t g_mfxup_dock_n, g_mfxup_dock_no[6];
 static int easu_site(__unsafe_unretained NvShader *fs, id<MTLTexture> *src_out, id<MTLTexture> *dst_out, NSUInteger *cw_out, NSUInteger *ch_out, int *mode_out) {
     /* 1.4.3's EASU variant normalizes samples by 1/3.5, then multiplies its
@@ -20272,13 +20301,23 @@ static int easu_site(__unsafe_unretained NvShader *fs, id<MTLTexture> *src_out, 
     int color_mode = hdr || g_hdr_draw_native ? MFXUP_HDR : MFXUP_PERCEPTUAL;   // g_hdr_draw_native: only with HDR on (PR #1129)
     const view_t *cv = &R.rt.cview[0]; int hv = R.rt.has_cview[0];
     int why = 0;
+#ifdef GAME_BOTW2
+    if (botw_) {
+        int dom = botw_color_domain(atomic_load(&g_cur_frame));
+        if (dom == BOTW_COLOR_UNKNOWN) why = 2;   // unverified color domain: keep the game's draw
+        else if (dom == BOTW_COLOR_HDR) color_mode = MFXUP_HDR;
+    }
+#endif
     if (R.rt.n < 1 || !R.rt.color[0]) why = 1;
     for (int i = 1; !why && i < R.rt.n; i++) if (R.rt.color[i]) why = 1;
-    if (!why && ((S.color.blend_en & 1) || BOTW_MFXUP_MASK_BAD || S.ms.a2c || (R.rt.depth && (S.ds.dt || S.ds.st)))) why = 2;
+    if (!why && ((S.color.blend_en & 1) || S.color.logic_op != NVN_LOGIC_OP_COPY ||
+                 (S.color.alpha_func && S.color.alpha_func != NVN_ALPHA_FUNC_ALWAYS) ||
+                 BOTW_MFXUP_MASK_BAD || S.ms.a2c ||
+                 (R.rt.depth && (S.ds.dt || S.ds.dw || S.ds.st || R.clear_d || R.clear_s || fs->writes_depth)))) why = 2;
     if (!why && hv && ((cv->set_levels && cv->base_level) || (cv->set_layers && cv->min_layer))) why = 1;   // the canvas's own level 0 / layer 0 (its view names layer 0: still the whole texture)
     int tid = (int)(S.tex[1][0] & 0xfffff);
     id<MTLTexture> src = !why && tid > 0 ? (__bridge id<MTLTexture>)tex_fast_lk(tid) : nil, dst = src ? attachment_texture(R.rt.color[0], cv, hv) : nil;
-    if (!why && (!src || !dst || src.textureType != MTLTextureType2D || dst.textureType != MTLTextureType2D)) why = 3;
+    if (!why && (!src || !dst || src == dst || src.textureType != MTLTextureType2D || dst.textureType != MTLTextureType2D)) why = 3;
     if (!why && ((S.has_vp && !(S.vp[0][0] == 0 && S.vp[0][1] == 0 && S.vp[0][2] == (float)dst.width && S.vp[0][3] == (float)dst.height)) ||
                  !scissor_full(R.rt.color[0], cv, hv))) why = 4;
     NSUInteger cw = 0, ch = 0; float k[20] = {0}; uint32_t ow = 0, oh = 0; BOTW_MFXUP_DOCK_REGION(cw, ch, src)
@@ -20326,6 +20365,7 @@ static int mfxup_dock(__unsafe_unretained NvShader *fs) {
     if (!mfxup_encode_ex(MFXUP_DOCKED, g_cb, src, cw, ch, dst, dst.width, dst.height, color_mode)) { g_mfxup_dock_no[0]++; return 0; }
     mfxup_queue_residency();
     R.clear_c[0] = 0;   // MetalFX wrote every pixel of the canvas: a clear still pending for it would wipe the picture when the UI opens the pass
+    BOTW_MFXUP_DOCK_MARK(fs)
     g_mfxup_dock_n++; atomic_store(&g_mfxup_last, atomic_load(&g_cur_frame));
     return 1;
 }
@@ -20392,6 +20432,9 @@ static _Atomic uint32_t g_scene_w, g_scene_h;   // the internal resolution: the 
 static _Atomic uint32_t g_out_w, g_out_h;       // the output resolution: the canvas rectangle the game presents (present_encode)
 static _Atomic uint64_t g_outup_wh, g_outup_last;   // the MetalFX output stage's size (w | h << 32) and the game frame it last ran (output_upscale)
 static void scene_size_note(__unsafe_unretained NvShader *fs) {   // the compose shader's slot 0 is this frame's 3D scene
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+    botw_color_domain_note(fs);
+#endif
     if (!TAA_COMPOSE(fs)) return;   // TOTK 0ac9a549, Breath of the Wild 1.6.0 d14b1c38 / 1.9.0 f7ee6fe1 (nvn_obj.h; BotW had no bracket)
     int tid = (int)(S.tex[1][0] & 0xfffff); if (tid <= 0) return;
     id<MTLTexture> src = (__bridge id<MTLTexture>)tex_fast_lk(tid); if (!src) return;
@@ -20411,7 +20454,7 @@ static float g_mfx_hdr_white[3] = {1, 1, 1}, g_mfx_hdr_peak[3] = {1, 1, 1};   //
 /* The compose draws whose smaller scene MetalFX upscales in mfxup_draw. Breath of the Wild on the Mac keeps what it had
    (none: its compose writes the scene's own size there, and this path was Tears of the Kingdom's alone before
    2026-11-17); on iOS its handheld compose is the upscale (1ae9bba7). */
-#if (defined(GAME_BOTW) && !TARGET_OS_IPHONE) || defined(GAME_SPLR) || defined(GAME_OOT)   /* Ocarina of Time upscales later (oot_net_bypass.inc) */
+#if ((defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE) || defined(GAME_SPLR) || defined(GAME_OOT)   /* Ocarina of Time upscales later (oot_net_bypass.inc) */
 #define MFXUP_COMPOSE(fs) 0
 #else
 #define MFXUP_COMPOSE(fs) TAA_COMPOSE(fs)
