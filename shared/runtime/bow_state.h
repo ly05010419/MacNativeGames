@@ -59,15 +59,21 @@ enum { BOTW2_DRAW_SLOT = 0x1f1f4d0, BOTW2_DRAW_VTABLE = 0x1dc0220, BOTW2_DRAW_TI
        BOTW2_PLAYER_INFO_SLOT = 0x1efd308, BOTW2_PLAYER_INFO_VTABLE = 0x1d90670,
        BOTW2_PLAYER_INFO_PLAYER = 0x60, BOTW2_PLAYER_VTABLE = 0x1d90698 };
 static inline int bow_state_botw2(uint64_t main_base, BowRead read) {
-    uint64_t info, info_vt, player, player_vt, ui, ui_vt; float progress;
+    uint64_t info, info_vt, player, player_vt, ui, ui_vt, info2, player2, ui2; float progress;
     if (!bow_read_u64(read, main_base + BOTW2_PLAYER_INFO_SLOT, &info) || !bow_read_u64(read, info, &info_vt) ||
         info_vt != main_base + BOTW2_PLAYER_INFO_VTABLE ||
         !bow_read_u64(read, info + BOTW2_PLAYER_INFO_PLAYER, &player) || !bow_read_u64(read, player, &player_vt) ||
         player_vt != main_base + BOTW2_PLAYER_VTABLE ||
         !bow_read_u64(read, main_base + BOTW2_DRAW_SLOT, &ui) || !bow_read_u64(read, ui, &ui_vt) ||
-        ui_vt != main_base + BOTW2_DRAW_VTABLE || !read(ui + BOTW2_DRAW_TIMER, &progress, sizeof progress) || !isfinite(progress))
+        ui_vt != main_base + BOTW2_DRAW_VTABLE || !read(ui + BOTW2_DRAW_TIMER, &progress, sizeof progress) ||
+        !isfinite(progress) || progress < 0.0f || progress > 1.0f)
         return BOW_UNKNOWN;
-    return progress > 0 ? BOW_DRAWN : BOW_NOT_DRAWN;
+    /* Re-verify root PlayerInfo, live Player, and UIManager after reading progress to reject mid-unload pointer swaps. */
+    if (!bow_read_u64(read, main_base + BOTW2_PLAYER_INFO_SLOT, &info2) || info2 != info ||
+        !bow_read_u64(read, info + BOTW2_PLAYER_INFO_PLAYER, &player2) || player2 != player ||
+        !bow_read_u64(read, main_base + BOTW2_DRAW_SLOT, &ui2) || ui2 != ui)
+        return BOW_UNKNOWN;
+    return progress > 0.0f ? BOW_DRAWN : BOW_NOT_DRAWN;
 }
 
 enum { TOTK_SCENE = 0x1e8, TOTK_SCENE_COUNT = 0x50, TOTK_SCENE_COMPONENTS = 0x58, TOTK_RESIDENT = 13, TOTK_LINK_COUNT = 0x20,

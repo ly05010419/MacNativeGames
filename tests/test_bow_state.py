@@ -70,6 +70,15 @@ class Bw2BowWiring(unittest.TestCase):
         self.assertIn('defined(GAME_BOTW2)', text.split('#define BOW_STATE_SUPPORTED 1')[0])
         branch = text.split('#elif defined(GAME_BOTW2)')[1].split('#elif')[0]
         self.assertIn('bow_state_botw2(main_base, bow_read)', branch)
+        self.assertIn('== KERN_SUCCESS && got == size', text)
+
+    def test_botw2_range_and_stability_checks(self):
+        text = code(RUNTIME / 'bow_state.h')
+        fn = text.split('bow_state_botw2(')[1].split('\n}\n')[0]
+        self.assertIn('progress < 0.0f || progress > 1.0f', fn)
+        self.assertIn('info2 != info', fn)
+        self.assertIn('player2 != player', fn)
+        self.assertIn('ui2 != ui', fn)
 
 
 if __name__ == '__main__':

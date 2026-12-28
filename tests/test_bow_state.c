@@ -32,6 +32,27 @@ static int counting_read(uint64_t address, void *out, size_t size) { reads++; re
 static int failing_read(uint64_t address, void *out, size_t size) { (void)address; (void)out; (void)size; return 0; }
 /* fails only on the pause word of the actor at link 3 (actor_of(3) + 0x5ac, below) */
 static int pause_word_failing_read(uint64_t address, void *out, size_t size) { return address == 0x7100030000ull + 0x5ac ? 0 : fake_read(address, out, size); }
+/* simulates a short Mach read (partial bytes copied, BowRead returns 0) on a chosen target address or read index */
+static uint64_t short_read_addr;
+static int short_read_on_call, read_call_count;
+static int short_read(uint64_t address, void *out, size_t size) {
+    read_call_count++;
+    if ((short_read_addr && address == short_read_addr) || (short_read_on_call && read_call_count == short_read_on_call)) {
+        if (size > 1) memset(out, 0xaa, size - 1);   /* partial bytes only; caller must reject */
+        return 0;
+    }
+    return fake_read(address, out, size);
+}
+/* simulates a mid-unload pointer swap right after the bow progress float is read */
+static uint64_t swap_trigger_addr, swap_write_addr, swap_new_value;
+static int swap_read(uint64_t address, void *out, size_t size) {
+    int ok = fake_read(address, out, size);
+    if (ok && swap_trigger_addr && address == swap_trigger_addr) {
+        memcpy(at(swap_write_addr, 8), &swap_new_value, 8);
+        swap_trigger_addr = 0;
+    }
+    return ok;
+}
 static void put64(uint64_t address, uint64_t v) { memcpy(at(address, 8), &v, 8); }
 static void put32(uint64_t address, uint32_t v) { memcpy(at(address, 4), &v, 4); }
 static void putf(uint64_t address, float v) { memcpy(at(address, 4), &v, 4); }
@@ -110,8 +131,18 @@ int main(void) {
     const uint64_t bw2_ui_vt = MAIN + BOTW2_DRAW_VTABLE, bw2_pl_vt = MAIN + BOTW2_PLAYER_VTABLE, bw2_in_vt = MAIN + BOTW2_PLAYER_INFO_VTABLE;
     botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
     expect(bow_state_botw2(MAIN, fake_read) == BOW_DRAWN, "botw2_drawn: positive draw progress is drawn");
+    botw2(1.0f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_DRAWN, "botw2_full_draw: progress 1.0 is drawn");
     botw2(0.0f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
     expect(bow_state_botw2(MAIN, fake_read) == BOW_NOT_DRAWN, "botw2_idle: progress 0 is not drawn");
+    botw2(-0.01f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_UNKNOWN, "botw2_negative: negative draw progress is unknown");
+    botw2(1.01f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_UNKNOWN, "botw2_over_one: progress > 1.0 is unknown");
+    botw2(INFINITY, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_UNKNOWN, "botw2_pos_inf: +inf draw progress is unknown");
+    botw2(-INFINITY, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    expect(bow_state_botw2(MAIN, fake_read) == BOW_UNKNOWN, "botw2_neg_inf: -inf draw progress is unknown");
     botw2(0.5f, bw2_ui, bw2_ui_vt, 0, 0, bw2_info, bw2_in_vt);
     expect(bow_state_botw2(MAIN, fake_read) == BOW_UNKNOWN, "botw2_no_player: title screen with null Player is unknown");
     botw2(0.5f, 0, 0, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
@@ -126,6 +157,34 @@ int main(void) {
     expect(bow_state_botw2(MAIN, fake_read) == BOW_UNKNOWN, "botw2_nan: non-finite draw progress is unknown");
     botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
     expect(bow_state_botw2(MAIN, failing_read) == BOW_UNKNOWN, "botw2_unreadable: failed read is unknown");
+    /* Short read on progress or on post-read pointer stability re-check must fail closed as BOW_UNKNOWN. */
+    botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    short_read_addr = bw2_ui + BOTW2_DRAW_TIMER; short_read_on_call = 0; read_call_count = 0;
+    expect(bow_state_botw2(MAIN, short_read) == BOW_UNKNOWN, "botw2_short_progress_read: short progress read is unknown");
+    botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    short_read_addr = 0; short_read_on_call = 8; read_call_count = 0;
+    expect(bow_state_botw2(MAIN, short_read) == BOW_UNKNOWN, "botw2_short_recheck_read: short stability re-read is unknown");
+    /* Mid-swap pointer changes after reading progress (PlayerInfo slot, PlayerInfo->mPlayer, or UIManager slot). */
+    botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    swap_trigger_addr = bw2_ui + BOTW2_DRAW_TIMER; swap_write_addr = MAIN + BOTW2_PLAYER_INFO_SLOT; swap_new_value = bw2_info + 0x100;
+    expect(bow_state_botw2(MAIN, swap_read) == BOW_UNKNOWN, "botw2_mid_swap_info: PlayerInfo swap mid-read is unknown");
+    botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    swap_trigger_addr = bw2_ui + BOTW2_DRAW_TIMER; swap_write_addr = bw2_info + BOTW2_PLAYER_INFO_PLAYER; swap_new_value = 0;
+    expect(bow_state_botw2(MAIN, swap_read) == BOW_UNKNOWN, "botw2_mid_swap_player_null: Player unload mid-read is unknown");
+    botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    swap_trigger_addr = bw2_ui + BOTW2_DRAW_TIMER; swap_write_addr = bw2_info + BOTW2_PLAYER_INFO_PLAYER; swap_new_value = bw2_player + 0x100;
+    expect(bow_state_botw2(MAIN, swap_read) == BOW_UNKNOWN, "botw2_mid_swap_player_new: Player swap mid-read is unknown");
+    botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    swap_trigger_addr = bw2_ui + BOTW2_DRAW_TIMER; swap_write_addr = MAIN + BOTW2_DRAW_SLOT; swap_new_value = bw2_ui + 0x100;
+    expect(bow_state_botw2(MAIN, swap_read) == BOW_UNKNOWN, "botw2_mid_swap_ui: UIManager swap mid-read is unknown");
+    /* Paused / overlay state preserving progress: UIManager keeps progress=0.5f while game_has_input=0 or BOW_PAUSED,
+       so bow_resists and bow_ready stay 0 until gameplay input resumes. */
+    botw2(0.5f, bw2_ui, bw2_ui_vt, bw2_player, bw2_pl_vt, bw2_info, bw2_in_vt);
+    int bw2_preserved = bow_state_botw2(MAIN, fake_read);
+    expect(bw2_preserved == BOW_DRAWN && !bow_resists(bw2_preserved, 0, 1) && !bow_ready(bw2_preserved, 0, 1),
+           "botw2_paused_preserves_progress: preserved progress does not resist while settings/overlay owns input");
+    expect(!bow_resists(BOW_PAUSED, 1, 1) && !bow_ready(BOW_PAUSED, 1, 1),
+           "botw2_paused_state: paused state never resists or pre-arms triggers");
 
     /* Tears of the Kingdom 1.4.3 */
     BowTotkCache cache = {0, 0};
