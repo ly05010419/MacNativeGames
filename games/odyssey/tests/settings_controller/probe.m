@@ -80,24 +80,24 @@ int main(int argc,char **argv){@autoreleasepool{
  CHECK(runtime_gamepad_settings_button()==-1&&![NSFileManager.defaultManager fileExistsAtPath:saved]);
  hidPad.buttons=1ull<<10;refresh_gamepads();CHECK(!runtime_gamepad_settings_requested());runtime_gamepad_read(&out);CHECK(out.buttons);
  hidPad.buttons=0;refresh_gamepads();runtime_gamepad_read(&out);
- /* The screenshot button (shared screenshot.h, as games/totk): the touchpad by default (unmapped) fires immediately on
-    short press; a mapped button (3) requires a 1 s hold and keeps driving what it drives; "none" turns it off, the
-    default removes the file. The probe's clock runs 100 times faster (mode 2). */
+ /* The screenshot button (shared screenshot.h, as games/totk): the touchpad held 3 s takes one picture per hold through the
+    capture hook, the game still gets what the button drives; another button can take the hold (controller-screenshot.txt),
+    "none" turns it off, the default removes the file. The probe's clock runs 100 times faster (mode 2). */
  runtime_capture_set_hook(probe_capture);mode=2;
  CHECK(runtime_gamepad_screenshot_button()==CONTROLLER_SCREENSHOT_DEFAULT&&CONTROLLER_SCREENSHOT_DEFAULT==16);
- hidPad.buttons=1ull<<16;refresh_gamepads();CHECK(probeCaptures==1);   /* short press: immediate */
- usleep(20000);refresh_gamepads();CHECK(probeCaptures==1);   /* once per press */
- hidPad.buttons=0;refresh_gamepads();hidPad.buttons=1ull<<16;refresh_gamepads();CHECK(probeCaptures==2);
+ hidPad.buttons=1ull<<16;refresh_gamepads();CHECK(probeCaptures==0);
+ usleep(40000);refresh_gamepads();CHECK(probeCaptures==1);
+ usleep(40000);refresh_gamepads();CHECK(probeCaptures==1);   /* once per hold */
+ hidPad.buttons=0;refresh_gamepads();hidPad.buttons=1ull<<16;refresh_gamepads();usleep(40000);refresh_gamepads();CHECK(probeCaptures==2);
  hidPad.buttons=0;refresh_gamepads();runtime_gamepad_read(&out);
  NSString *shotSaved=[@(argv[1]) stringByAppendingPathComponent:@"controller-screenshot.txt"];
  runtime_gamepad_screenshot_button_set(3);CHECK(runtime_gamepad_screenshot_button()==3&&[NSFileManager.defaultManager fileExistsAtPath:shotSaved]);
- hidPad.buttons=1ull<<16;refresh_gamepads();usleep(20000);refresh_gamepads();CHECK(probeCaptures==2);   /* the touchpad no longer */
- hidPad.buttons=1ull<<3;refresh_gamepads();CHECK(probeCaptures==2);   /* mapped button: needs 1 s hold */
- usleep(20000);refresh_gamepads();CHECK(probeCaptures==3);
+ hidPad.buttons=1ull<<16;refresh_gamepads();usleep(40000);refresh_gamepads();CHECK(probeCaptures==2);   /* the touchpad no longer */
+ hidPad.buttons=1ull<<3;refresh_gamepads();usleep(40000);refresh_gamepads();CHECK(probeCaptures==3);
  hidPad.buttons=0;refresh_gamepads();runtime_gamepad_read(&out);
  atomic_store(&screenshotButton,16);load_screenshot_button();CHECK(runtime_gamepad_screenshot_button()==3);   /* the next start reads it */
  runtime_gamepad_screenshot_button_set(-1);CHECK([[NSString stringWithContentsOfFile:shotSaved encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"none\n"]);
- hidPad.buttons=1ull<<3;refresh_gamepads();usleep(20000);refresh_gamepads();CHECK(probeCaptures==3);hidPad.buttons=0;refresh_gamepads();runtime_gamepad_read(&out);
+ hidPad.buttons=1ull<<3;refresh_gamepads();usleep(40000);refresh_gamepads();CHECK(probeCaptures==3);hidPad.buttons=0;refresh_gamepads();runtime_gamepad_read(&out);
  runtime_gamepad_screenshot_button_set(CONTROLLER_SCREENSHOT_DEFAULT);CHECK(![NSFileManager.defaultManager fileExistsAtPath:shotSaved]);
  runtime_capture_press();CHECK(probeCaptures==4);   /* the input file's "capture" and the P key */
  runtime_capture_set_hook(NULL);

@@ -1078,11 +1078,9 @@ static void refresh_gamepads(void) {   // on the main queue (controller value ha
     textPad = next; textPad.buttons = physical & all;
     pressedEdges |= next.buttons & ~gamepadState.buttons;
     gamepadState = next;
-    /* The screenshot button: immediate short press when unmapped, held CONTROLLER_SCREENSHOT_HOLD_MS when sharing a button
-       with a game action or the settings panel; one picture per press/hold. A button held still sends no report, so the
-       refresh comes again when the time is up. What else the button does is untouched. */
-    int shotHoldMs = controller_screenshot_hold_ms(controllerMap, atomic_load(&settingsButton), shotButton);
-    uint64_t shotNeed = (uint64_t)shotHoldMs * 1000000ull;
+    /* The screenshot button held CONTROLLER_SCREENSHOT_HOLD_MS: one picture per hold. A button held still sends no report,
+       so the refresh comes again when the time is up. What else the button does is untouched. */
+    const uint64_t shotNeed = CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull;
     int shotStarted = shotHeld && !screenshotHold.down;
     screenshotHold = controller_hold_next(screenshotHold, shotHeld, now, shotNeed, &shotFire);
     uint64_t shotWait = shotStarted ? controller_hold_wait(screenshotHold, now, shotNeed) : UINT64_MAX;
@@ -1090,8 +1088,7 @@ static void refresh_gamepads(void) {   // on the main queue (controller value ha
     if (shotWait != UINT64_MAX)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(shotWait + 20 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{ refresh_gamepads(); });
     if (shotFire) {
-        if (shotHoldMs > 0) fprintf(stderr, "[totk-input] screenshot: %s held %d s\n", controller_physical_names[shotButton], shotHoldMs / 1000);
-        else fprintf(stderr, "[totk-input] screenshot: %s\n", controller_physical_names[shotButton]);
+        fprintf(stderr, "[totk-input] screenshot: %s held %d s\n", controller_physical_names[shotButton], CONTROLLER_SCREENSHOT_HOLD_MS / 1000);
         if (captureHook) captureHook();   /* the capture button's own path (screenshot.h screenshot_request) */
     }
 }
@@ -4880,11 +4877,9 @@ static void refresh_gamepads(void) {
     settingsShortcutDown = chord;
     map_buttons(&mappings[0], twoPlayers ? &samples[0] : &shared);
     if (twoPlayers) map_buttons(&mappings[1], &samples[1]);
-    /* The screenshot button: immediate short press when unmapped, held CONTROLLER_SCREENSHOT_HOLD_MS when sharing a button
-       with a game action or the settings panel; one picture per press/hold. A button held still sends no report, so the
-       refresh comes again when the time is up. What else the button does is untouched. */
-    int shotHoldMs = controller_screenshot_hold_ms(controllerMap, atomic_load(&settingsButton), shotButton);
-    uint64_t shotNeed = (uint64_t)shotHoldMs * 1000000ull;
+    /* The screenshot button held CONTROLLER_SCREENSHOT_HOLD_MS: one picture per hold. A button held still sends no report,
+       so the refresh comes again when the time is up. What else the button does is untouched. */
+    const uint64_t shotNeed = CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull;
     int shotStarted = shotHeld && !screenshotHold.down;
     screenshotHold = controller_hold_next(screenshotHold, shotHeld, now, shotNeed, &shotFire);
     uint64_t shotWait = shotStarted ? controller_hold_wait(screenshotHold, now, shotNeed) : UINT64_MAX;
@@ -4964,11 +4959,9 @@ static void refresh_gamepads(void) {
     map_buttons(&mappings[0], twoPlayers ? &samples[0] : &shared);
     if (twoPlayers) map_buttons(&mappings[1], &samples[1]);
 #endif
-    /* The screenshot button: immediate short press when unmapped, held CONTROLLER_SCREENSHOT_HOLD_MS when sharing a button
-       with a game action or the settings panel; one picture per press/hold. A button held still sends no report, so the
-       refresh comes again when the time is up. What else the button does is untouched. */
-    int shotHoldMs = controller_screenshot_hold_ms(controllerMap, atomic_load(&settingsButton), shotButton);
-    uint64_t shotNeed = (uint64_t)shotHoldMs * 1000000ull;
+    /* The screenshot button held CONTROLLER_SCREENSHOT_HOLD_MS: one picture per hold. A button held still sends no report,
+       so the refresh comes again when the time is up. What else the button does is untouched. */
+    const uint64_t shotNeed = CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull;
     int shotStarted = shotHeld && !screenshotHold.down;
     screenshotHold = controller_hold_next(screenshotHold, shotHeld, now, shotNeed, &shotFire);
     uint64_t shotWait = shotStarted ? controller_hold_wait(screenshotHold, now, shotNeed) : UINT64_MAX;
@@ -4995,8 +4988,7 @@ static void refresh_gamepads(void) {
     if (shotWait != UINT64_MAX)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(shotWait + 20 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{ refresh_gamepads(); });
     if (shotFire) {
-        if (shotHoldMs > 0) fprintf(stderr, "[totk-input] screenshot: %s held %d s\n", controller_physical_names[shotButton], shotHoldMs / 1000);
-        else fprintf(stderr, "[totk-input] screenshot: %s\n", controller_physical_names[shotButton]);
+        fprintf(stderr, "[totk-input] screenshot: %s held %d s\n", controller_physical_names[shotButton], CONTROLLER_SCREENSHOT_HOLD_MS / 1000);
         if (captureHook) captureHook();   /* the capture button's own path (screenshot.h screenshot_request) */
     }
     if (changed && combined.native.connected) awake_note_input();   /* the display stays awake while a controller is used */
@@ -5046,8 +5038,7 @@ static void update_feedback_controllers(void) {
     if (shotWait != UINT64_MAX)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(shotWait + 20 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{ refresh_gamepads(); });
     if (shotFire) {
-        if (shotHoldMs > 0) fprintf(stderr, "[totk-input] screenshot: %s held %d s\n", controller_physical_names[shotButton], shotHoldMs / 1000);
-        else fprintf(stderr, "[totk-input] screenshot: %s\n", controller_physical_names[shotButton]);
+        fprintf(stderr, "[totk-input] screenshot: %s held %d s\n", controller_physical_names[shotButton], CONTROLLER_SCREENSHOT_HOLD_MS / 1000);
         if (captureHook) captureHook();   /* the capture button's own path (screenshot.h screenshot_request) */
     }
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)

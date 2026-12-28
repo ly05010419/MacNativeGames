@@ -214,7 +214,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     g_settings_bindings_list = YES; [settingsPanel selectPage:SETTINGS_PAGE_BINDINGS]; tick();
     assert(!settingsPanel.drawings && settingsPanel.page == SETTINGS_PAGE_BINDINGS);
     fakePadType = GAMEPAD_TYPE_AUTO; [settingsPanel refreshBindings];
-    assert(titled(box(KEYMAP_SCREENSHOT, 0), @"P") && titled(box(KEYMAP_SCREENSHOT, 1), @"—") && titled(box(KEYMAP_SCREENSHOT, 2), @"Touchpad"));
+    assert(titled(box(KEYMAP_SCREENSHOT, 0), @"P") && titled(box(KEYMAP_SCREENSHOT, 1), @"—") && titled(box(KEYMAP_SCREENSHOT, 2), @"Touchpad (hold 3 s)"));
     assert(titled(box(KEYMAP_A, 0), @"J") && titled(box(KEYMAP_A, 1), @"—") && titled(box(KEYMAP_B, 0), @"K") && titled(box(KEYMAP_B, 1), @"Space"));
     assert(titled(box(SETTINGS_BIND_PANEL, 0), @"1"));
     [settingsPanel beginCapture:box(KEYMAP_SCREENSHOT, 2)]; [settingsPanel bindPad:11]; assert(fakeShotButton == 11);

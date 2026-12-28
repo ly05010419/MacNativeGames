@@ -2372,14 +2372,14 @@ int main(int argc, const char **argv) { @autoreleasepool {
     [settingsPanel beginCapture:box(SETTINGS_BIND_PANEL, 2)]; [settingsPanel bindPad:10]; assert(fakeSettingsButton == 10);
     [settingsPanel beginCapture:box(KEYMAP_PLUS, 2)]; [settingsPanel bindPad:10]; assert(fakeSettingsButton == -1);
     [settingsPanel beginCapture:box(SETTINGS_BIND_PANEL, 2)]; [settingsPanel bindPad:16]; [settingsPanel resetController:nil]; assert(fakeSettingsButton == -1);
-    /* The screenshot row (user 2026-11-11), the last: P and a free second box on the keyboard, the touchpad (short press
-       when unmapped, hold 1 s when shared) on a controller. */
+    /* The screenshot row (user 2026-11-11), the last: P and a free second box on the keyboard, the touchpad held
+       3 s on a controller. */
     {
         int count; const SettingsAction *all = settings_actions(&count);
         assert(all[count - 1].action == KEYMAP_SCREENSHOT && !strcmp(all[count - 1].en, "Screenshot") && !strcmp(all[count - 1].zh, "截图"));
         assert(settingsPanel.controllerTargets[17] == box(KEYMAP_SCREENSHOT, 0).superview);   /* the last row a controller reaches */
     }
-    assert(titled(box(KEYMAP_SCREENSHOT, 0), @"P") && titled(box(KEYMAP_SCREENSHOT, 1), @"—") && titled(box(KEYMAP_SCREENSHOT, 2), @"Touchpad"));
+    assert(titled(box(KEYMAP_SCREENSHOT, 0), @"P") && titled(box(KEYMAP_SCREENSHOT, 1), @"—") && titled(box(KEYMAP_SCREENSHOT, 2), @"Touchpad (hold 3 s)"));
     assert(box(KEYMAP_SCREENSHOT, 0).enabled && box(KEYMAP_SCREENSHOT, 1).enabled && box(KEYMAP_SCREENSHOT, 2).enabled);
     {
         KeyMap shotKeys; runtime_keymap_get(&shotKeys); char text[8192]; assert(keymap_format(&shotKeys, text, sizeof text) > 0 && strstr(text, "\nscreenshot = p\n"));
@@ -2392,10 +2392,10 @@ int main(int argc, const char **argv) { @autoreleasepool {
         [settingsPanel clearBinding:box(KEYMAP_SCREENSHOT, 1)]; runtime_keymap_get(&shotKeys); assert(shotKeys.slot[KEYMAP_SCREENSHOT][1] == KEYMAP_NONE);
     }
     [settingsPanel beginCapture:box(KEYMAP_SCREENSHOT, 2)]; assert(!fakeSettingsShortcut); [settingsPanel bindPad:10];
-    assert(fakeSettingsShortcut && fakeShotButton == 10 && fakeMap[10] == 1u << KEYMAP_PLUS && fakeSettingsButton == -1 && titled(box(KEYMAP_SCREENSHOT, 2), @"Menu (hold 1 s)"));
+    assert(fakeSettingsShortcut && fakeShotButton == 10 && fakeMap[10] == 1u << KEYMAP_PLUS && fakeSettingsButton == -1 && titled(box(KEYMAP_SCREENSHOT, 2), @"Menu (hold 3 s)"));
     assert(titled(box(KEYMAP_PLUS, 2), @"Menu"));   /* the menu button still opens the game's menu */
     [settingsPanel clearBinding:box(KEYMAP_SCREENSHOT, 2)]; assert(fakeShotButton == -1 && titled(box(KEYMAP_SCREENSHOT, 2), @"—") && fakeMap[10] == 1u << KEYMAP_PLUS);
-    [settingsPanel resetController:nil]; assert(fakeShotButton == CONTROLLER_SCREENSHOT_DEFAULT && titled(box(KEYMAP_SCREENSHOT, 2), @"Touchpad"));
+    [settingsPanel resetController:nil]; assert(fakeShotButton == CONTROLLER_SCREENSHOT_DEFAULT && titled(box(KEYMAP_SCREENSHOT, 2), @"Touchpad (hold 3 s)"));
     /* P takes the screenshot and nothing of it reaches the game; while the panel is open keys other than 1 and Esc do nothing. */
     press(18); assert(!settingsOpen);
     capturePresses = 0; key_event(35, YES); assert(capturePresses == 1 && heldOut.buttons == 0 && !heldOut.lx && !heldOut.ly && !heldOut.rx && !heldOut.ry);
@@ -2503,7 +2503,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     assert(settingsPanel.padPanelPop && settingsPanel.padShotPop && !settingsPanel.padPanelBand.hidden && !settingsPanel.padShotBand.hidden);
     assert([settingsPanel.padShotPop.selectedItem.title isEqualToString:@"Default (PS touchpad only)"]);
     fakePadType = GAMEPAD_TYPE_PLAYSTATION; [settingsPanel refreshBindings];
-    assert([settingsPanel.padShotPop.selectedItem.title isEqualToString:@"Touchpad"]);
+    assert([settingsPanel.padShotPop.selectedItem.title isEqualToString:@"Touchpad (hold 3 s)"]);
     fakeSettingsButton = 16; fakePadType = GAMEPAD_TYPE_AUTO; [settingsPanel refreshBindings];
     assert([settingsPanel.padPanelPop.selectedItem.title isEqualToString:@"PS touchpad only"]);
     fakeSettingsButton = CONTROLLER_SETTINGS_CHORD; [settingsPanel refreshBindings];
@@ -2512,9 +2512,9 @@ int main(int argc, const char **argv) { @autoreleasepool {
     [settingsPanel.padPanelPop selectItemWithTag:3]; [settingsPanel padPanelChanged:settingsPanel.padPanelPop];
     assert(fakeSettingsButton == 3); [settingsPanel assignPad:3 action:KEYMAP_X]; assert(fakeSettingsButton == CONTROLLER_SETTINGS_CHORD && fakeMap[3] == 1u << KEYMAP_X);
     [settingsPanel.padShotPop selectItemWithTag:10]; [settingsPanel padShotChanged:settingsPanel.padShotPop];
-    assert(fakeShotButton == 10 && [[settingsPanel.padShotPop.menu itemWithTag:10].title isEqualToString:@"Menu (hold 1 s)"]);
+    assert(fakeShotButton == 10 && [[settingsPanel.padShotPop.menu itemWithTag:10].title isEqualToString:@"Menu (hold 3 s)"]);
     [settingsPanel assignPad:10 action:-1]; [settingsPanel refreshBindings];
-    assert(fakeShotButton == 10 && [[settingsPanel.padShotPop.menu itemWithTag:10].title isEqualToString:@"Menu"]);
+    assert(fakeShotButton == 10 && [[settingsPanel.padShotPop.menu itemWithTag:10].title isEqualToString:@"Menu (hold 3 s)"]);
     [settingsPanel.resetButtons[1] performClick:nil]; assert(fakeShotButton == CONTROLLER_SCREENSHOT_DEFAULT && fakeSettingsButton == CONTROLLER_SETTINGS_CHORD && fakeMap[3] == 1u << KEYMAP_X);
     [settingsPanel assignPad:3 action:KEYMAP_ZR]; assert(fakeMap[3] == 1u << KEYMAP_ZR && fakeMap[9] == 1u << KEYMAP_ZR && [diagram_missing(1) isEqualToString:@"No button: Jump"]);
     assert(settingsPanel.controllerTargets.count == 22 && pd.selected == -1);

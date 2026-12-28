@@ -69,26 +69,28 @@ int main(int argc,char **argv){@autoreleasepool{
  CHECK(runtime_gamepad_settings_button()==-1&&![NSFileManager.defaultManager fileExistsAtPath:saved]);
  hidPad.buttons=1ull<<10;refresh_gamepads();CHECK(!runtime_gamepad_settings_requested());runtime_gamepad_read(&out);CHECK(out.buttons);
  hidPad.buttons=0;refresh_gamepads();runtime_gamepad_read(&out);
- /* The screenshot button: the touchpad by default (unmapped) fires on an immediate short press, gated by !textCapture;
-    when shared with a game action (menu) or the settings panel, it requires a 1 s hold and keeps driving what it drives. */
+ /* The screenshot button (user 2026-11-11): the touchpad by default; held 3 s it takes one picture through the capture
+    button's hook, once per hold, and not before; released, the next hold takes another. It keeps driving what it drives
+    (the menu button below still reaches the game), and a picked button is saved in controller-screenshot.txt ("none": none;
+    the touchpad, the default: no file). The probe moves the hold's start back instead of waiting. */
  runtime_capture_set_hook(probe_capture);probeCaptures=0;
  CHECK(runtime_gamepad_screenshot_button()==CONTROLLER_SCREENSHOT_DEFAULT&&CONTROLLER_SCREENSHOT_DEFAULT==16);
- hidPad.buttons=1ull<<16;refresh_gamepads();CHECK(screenshotHold.down&&screenshotHold.fired&&probeCaptures==1);   /* short press: immediate */
- screenshotHold.since-=60000000000ull;refresh_gamepads();CHECK(probeCaptures==1);   /* still the same press */
+ hidPad.buttons=1ull<<16;refresh_gamepads();CHECK(screenshotHold.down&&!screenshotHold.fired&&probeCaptures==0);
+ screenshotHold.since-=2900000000ull;refresh_gamepads();CHECK(probeCaptures==0);   /* 2.9 s: not yet */
+ screenshotHold.since-=100000000ull;refresh_gamepads();CHECK(probeCaptures==1&&screenshotHold.fired);   /* 3.0 s */
+ screenshotHold.since-=60000000000ull;refresh_gamepads();CHECK(probeCaptures==1);   /* still the same hold */
  hidPad.buttons=0;refresh_gamepads();CHECK(!screenshotHold.down);
- atomic_store(&textCapture,1);hidPad.buttons=1ull<<16;refresh_gamepads();CHECK(probeCaptures==1&&!screenshotHold.down);   /* ignored while panel/keyboard owns input */
+ atomic_store(&textCapture,1);hidPad.buttons=1ull<<16;refresh_gamepads();CHECK(probeCaptures==1&&!screenshotHold.down);   /* not while the panel owns the input */
  atomic_store(&textCapture,0);hidPad.buttons=0;refresh_gamepads();
- hidPad.buttons=1ull<<16;refresh_gamepads();CHECK(probeCaptures==2);
+ hidPad.buttons=1ull<<16;refresh_gamepads();screenshotHold.since-=3000000000ull;refresh_gamepads();CHECK(probeCaptures==2);
  hidPad.buttons=0;refresh_gamepads();runtime_gamepad_read(&out);
  NSString *shotSaved=[@(argv[1]) stringByAppendingPathComponent:@"controller-screenshot.txt"];
  runtime_gamepad_screenshot_button_set(10);
  CHECK(runtime_gamepad_screenshot_button()==10&&[[NSString stringWithContentsOfFile:shotSaved encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"menu\n"]);
  hidPad.buttons=1ull<<10;refresh_gamepads();runtime_gamepad_read(&out);CHECK(out.buttons&(1ull<<10));   /* + still reaches the game */
- CHECK(screenshotHold.down&&!screenshotHold.fired&&probeCaptures==2);
- screenshotHold.since-=900000000ull;refresh_gamepads();CHECK(probeCaptures==2);   /* 0.9 s: not yet */
- screenshotHold.since-=100000000ull;refresh_gamepads();CHECK(probeCaptures==3&&screenshotHold.fired);   /* 1.0 s */
+ screenshotHold.since-=3000000000ull;refresh_gamepads();CHECK(probeCaptures==3);
  hidPad.buttons=0;refresh_gamepads();runtime_gamepad_read(&out);
- hidPad.buttons=1ull<<16;refresh_gamepads();screenshotHold.since-=1000000000ull;refresh_gamepads();CHECK(probeCaptures==3&&!screenshotHold.down);   /* the touchpad no longer */
+ hidPad.buttons=1ull<<16;refresh_gamepads();screenshotHold.since-=3000000000ull;refresh_gamepads();CHECK(probeCaptures==3&&!screenshotHold.down);   /* the touchpad no longer */
  hidPad.buttons=0;refresh_gamepads();runtime_gamepad_read(&out);
  atomic_store(&screenshotButton,CONTROLLER_SCREENSHOT_DEFAULT);load_screenshot_button();CHECK(runtime_gamepad_screenshot_button()==10);   /* the next start reads it */
  runtime_gamepad_screenshot_button_set(-1);

@@ -430,14 +430,11 @@ static NSString *settings_panel_pad_text(int family) {
  if(b>=0)return settings_pad_button(b,family);
  return [NSString stringWithFormat:@"%@ + %@",settings_pad_button(4,family),settings_pad_button(5,family)];
 }
-/* The controller's screenshot button, as the key bindings show it: short press when unmapped, hold 1 s when shared. */
+/* The controller's screenshot button, as the key bindings show it: held 3 s. */
 static NSString *settings_shot_pad_text(int family) {
  int b=runtime_gamepad_screenshot_button();
  if(b<0)return @"—";
- uint16_t map[CONTROLLER_BUTTONS];uint8_t modes[CONTROLLER_BUTTONS];runtime_controller_map_get(map,modes);
- int holdMs=controller_screenshot_hold_ms(map,runtime_gamepad_settings_button(),b);
- if(holdMs>0)return [NSString stringWithFormat:@(TOTK_UI("%@（长按 %d 秒）","%@ (hold %d s)")),settings_pad_button(b,family),holdMs/1000];
- return settings_pad_button(b,family);
+ return [NSString stringWithFormat:@(TOTK_UI("%@（长按 %d 秒）","%@ (hold %d s)")),settings_pad_button(b,family),CONTROLLER_SCREENSHOT_HOLD_MS/1000];
 }
 static NSString *settings_pad_text(int action, const uint16_t *map, int family) {
  if(action==KEYMAP_SCREENSHOT)return settings_shot_pad_text(family);
@@ -1157,11 +1154,8 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
  [self.padPanelPop selectItemWithTag:panelBtn];
  NSMenu *sm=self.padShotPop.menu;[sm removeAllItems];
  addItem(sm,settings_text("关闭","Off"),-1);
- const uint16_t *mapPtr=map;
  void (^addShotItem)(int)=^(int p){
-  int holdMs=controller_screenshot_hold_ms(mapPtr,panelBtn,p);
-  NSString *t=holdMs>0?[NSString stringWithFormat:@(TOTK_UI("%@（长按 %d 秒）","%@ (hold %d s)")),settings_pad_button(p,family),holdMs/1000]:settings_pad_button(p,family);
-  addItem(sm,t,p);
+  addItem(sm,[NSString stringWithFormat:@(TOTK_UI("%@（长按 %d 秒）","%@ (hold %d s)")),settings_pad_button(p,family),CONTROLLER_SCREENSHOT_HOLD_MS/1000],p);
  };
  if(family==GAMEPAD_TYPE_PLAYSTATION)addShotItem(16);
  else if(shotBtn==16)addItem(sm,settings_text("默认（仅 PS 触控板）","Default (PS touchpad only)"),16);

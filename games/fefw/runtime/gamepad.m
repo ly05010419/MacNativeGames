@@ -181,11 +181,9 @@ static void refresh_gamepads(void) {
         if (!textCapture) textCapture = 2;   /* from here the game no longer gets the controller, until it is released */
     }
     settingsShortcutDown = chord;
-    /* The screenshot button: immediate short press when unmapped, held CONTROLLER_SCREENSHOT_HOLD_MS when sharing a button
-       with a game action or the settings panel; one picture per press/hold. A button held still sends no report, so the
-       refresh comes again when the time is up. What else the button does is untouched. */
-    int shotHoldMs = controller_screenshot_hold_ms(controllerMap, atomic_load(&settingsButton), shotButton);
-    uint64_t shotNeed = (uint64_t)shotHoldMs * 1000000ull;
+    /* The screenshot button held CONTROLLER_SCREENSHOT_HOLD_MS: one picture per hold. A button held still sends no report,
+       so the refresh comes again when the time is up. What else the button does is untouched. */
+    const uint64_t shotNeed = CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull;
     int shotStarted = shotHeld && !screenshotHold.down;
     screenshotHold = controller_hold_next(screenshotHold, shotHeld, now, shotNeed, &shotFire);
     uint64_t shotWait = shotStarted ? controller_hold_wait(screenshotHold, now, shotNeed) : UINT64_MAX;
@@ -207,8 +205,7 @@ static void refresh_gamepads(void) {
     if (shotWait != UINT64_MAX)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(shotWait + 20 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{ refresh_gamepads(); });
     if (shotFire) {
-        if (shotHoldMs > 0) fprintf(stderr, "[totk-input] screenshot: %s held %d s\n", controller_physical_names[shotButton], shotHoldMs / 1000);
-        else fprintf(stderr, "[totk-input] screenshot: %s\n", controller_physical_names[shotButton]);
+        fprintf(stderr, "[totk-input] screenshot: %s held %d s\n", controller_physical_names[shotButton], CONTROLLER_SCREENSHOT_HOLD_MS / 1000);
         if (captureHook) captureHook();   /* the capture button's own path (screenshot.h screenshot_request) */
     }
     if (changed && next.connected) awake_note_input();
