@@ -678,7 +678,10 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     # VideoToolbox is the primary AV1 decoder; the bounded dav1d fallback is linked statically (build_app.codec_libraries
     # builds it from its pinned source), so the App carries no dylib for it, only its license.
     clone_file(GAME/'third_party/dav1d-COPYING',res/'licenses/dav1d-COPYING')
-    info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable='OcarinaOfTime',CFBundleIdentifier='org.macnativegames.oot',CFBundleName='Ocarina of Time',CFBundleDisplayName='Ocarina of Time',CFBundlePackageType='APPL',CFBundleShortVersionString='131072',CFBundleVersion='131072',LSMinimumSystemVersion='26.0',NSHighResolutionCapable=True,LSSupportsGameMode=True,GCSupportsControllerUserInteraction=True,CFBundleLocalizations=list(APP_LOCALIZATIONS))
+    # No Game Mode: with it macOS puts the GPU in a slow state about half a minute into play (M4 Max, 60 fps lock, 2K, on mains,
+    # 2026-12-27: 685 MHz and 100 % busy for 63 of 79 s in Hyrule Field; without it never, 1380 MHz and 69 % busy), and a
+    # heavier view then has no time left. games/ark/scripts/package_app.py leaves it out for the same reason.
+    info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable='OcarinaOfTime',CFBundleIdentifier='org.macnativegames.oot',CFBundleName='Ocarina of Time',CFBundleDisplayName='Ocarina of Time',CFBundlePackageType='APPL',CFBundleShortVersionString='131072',CFBundleVersion='131072',LSMinimumSystemVersion='26.0',NSHighResolutionCapable=True,LSSupportsGameMode=False,GCSupportsControllerUserInteraction=True,CFBundleLocalizations=list(APP_LOCALIZATIONS))
     icon=tree/'build/AppIcon.icns'   # the game's icon (assets/app-icon-original.json, made by build), as build_app.py puts it in the app
     if icon.is_file():clone_file(icon,res/'AppIcon.icns');info['CFBundleIconFile']='AppIcon'
     # The microphone, off unless the settings panel's switch is on (runtime/audio_input.h, app/launcher.m microphone_setting):
