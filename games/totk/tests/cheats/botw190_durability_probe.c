@@ -22,9 +22,10 @@ enum { AT = 0x7b09e0, WORDS = 7, MAIN_SIZE = 0x7b1000 };
 #define PROBE_NAME "botw190-durability"
 #endif
 static uint8_t *main_mem;
+static int writes;
 static int ok(uint64_t a, unsigned n) { return a >= (uintptr_t)main_mem && a - (uintptr_t)main_mem + n <= MAIN_SIZE; }
 static int rd(void *c, uint64_t a, void *out, unsigned n) { (void)c; if (!ok(a, n)) return 0; memcpy(out, (void *)(uintptr_t)a, n); return 1; }
-static int wr(void *c, uint64_t a, const void *in, unsigned n) { (void)c; if (!ok(a, n)) return 0; memcpy((void *)(uintptr_t)a, in, n); return 1; }
+static int wr(void *c, uint64_t a, const void *in, unsigned n) { (void)c; if (!ok(a, n)) return 0; memcpy((void *)(uintptr_t)a, in, n); writes++; return 1; }
 
 /* int wear(int32_t *life, void *component, void *weapon): the seven words with x0 = the life, x21 = the component (its
    table's entry 0x78 is called), x20 = the weapon; the answer is what they leave in w21. */
@@ -61,11 +62,28 @@ int main(void) {
     int n = cheat_parse(mng_cheats_text, cs, 8, err, sizeof err);
     CHECK(n == 2 && !strcmp(MNG_CHEATS_BID, EXPECT_BID), "parse: %d %s", n, err);
     memcpy(main_mem + AT, wear_retail_words, 4 * WORDS);
-    for (int i = 0; i < 2; i++) { run(&cs[1], saved); CHECK(!memcmp(main_mem + AT, wear_cheat_words, 4 * WORDS), "run %d: not the words run here", i); }
+    for (int i = 0; i < 2; i++) {
+        writes = 0;
+        run(&cs[1], saved);
+        CHECK(writes == (i == 0 ? 2 : 0), "run %d: expected %d writes, got %d", i, i == 0 ? 2 : 0, writes);
+        CHECK(!memcmp(main_mem + AT, wear_cheat_words, 4 * WORDS), "run %d: not the words run here", i);
+    }
     const uint32_t other = 0x12345678;
     for (int i = 0; i < WORDS; i++) memcpy(main_mem + AT + 4 * i, &other, 4);
-    run(&cs[1], saved);
+    writes = 0; run(&cs[1], saved);
+    CHECK(writes == 0, "all-mismatch: expected 0 writes, got %d", writes);
     for (int i = 0; i < WORDS; i++) CHECK(!memcmp(main_mem + AT + 4 * i, &other, 4), "another build's word %d", i);
+    /* Perturbing either patched site alone (index 1 or index 6) must suppress BOTH writes (atomic guard). */
+    const int patched_idx[2] = {1, 6};
+    for (int p = 0; p < 2; p++) {
+        uint32_t snap[WORDS];
+        memcpy(snap, wear_retail_words, sizeof snap);
+        snap[patched_idx[p]] ^= 1u;
+        memcpy(main_mem + AT, snap, sizeof snap);
+        writes = 0; run(&cs[1], saved);
+        CHECK(writes == 0 && !memcmp(main_mem + AT, snap, sizeof snap),
+              "single-word mismatch (word %d): writes=%d", patched_idx[p], writes);
+    }
 
     void *table[16] = {0};
     table[0x78 / 8] = (void *)take;

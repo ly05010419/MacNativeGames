@@ -759,11 +759,17 @@ class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
         self.assertLess(header.index('#elif defined(GAME_BOTW2)'), header.index('#define MNG_CHEATS_BID "417ADA05F4C747CD"'))
         for build, expected in (('botw190', [0x7b09e4, 0x7b09f8]), ('bw2', [0x428b84, 0x428b98])):
             words = self.text(build).split(']')[-1].split()
+            checks = [int(words[i + 1], 16) for i, w in enumerate(words) if w == '14050000']
             stores = [int(words[i + 1], 16) for i, w in enumerate(words) if w == '04000000']
+            ends = [i for i, w in enumerate(words) if w == '20000000']
+            self.assertEqual(checks, expected, build)
             self.assertEqual(stores, expected, build)
-            for i, w in enumerate(words):
-                if w == '04000000':
-                    self.assertEqual(words[i - 3:i - 1], ['14050000', words[i + 1]], f'{build}: code write at word {i} without its check')
+            # Atomic guard: every original-word check must precede every code write, closed by matching end blocks.
+            first_store = words.index('04000000')
+            last_check = max(i for i, w in enumerate(words) if w == '14050000')
+            self.assertLess(last_check, first_store, f'{build}: checks must all precede stores')
+            self.assertEqual(len(ends), len(expected), build)
+            self.assertTrue(all(e > first_store for e in ends), f'{build}: ends must close after all stores')
 
     def test_the_runtime_page_and_record(self):
         make = (ROOT/'games/totk/Makefile').read_text()

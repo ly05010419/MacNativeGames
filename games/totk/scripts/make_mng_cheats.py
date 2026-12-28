@@ -168,6 +168,13 @@ def patch(sites):
     return out
 
 
+def patch_atomic(sites):
+    """Code words, written together only while every site still holds its retail word."""
+    return (sum((if_main(EQ, off, old) for off, old, _ in sites), []) +
+            sum((code(off, new) for off, _, new in sites), []) +
+            end() * len(sites))
+
+
 MOV_W8_WZR, MOV_W0_WZR, NOP = 0x2a1f03e8, 0x2a1f03e0, 0xd503201f
 AUTOBUILD = [  # Autobuild's missing-part Zonaite: the two UI totals and the builder's budget read 0 (ldr w8,[x0,#0x48]),
     # and the AutoBuilder debit (bl 0x209b754, its result unused: mov x0,x19 follows) is skipped
@@ -253,7 +260,7 @@ def cheats(at=None):
     at = at or BUILDS['v143']
     if 'durability' in at:
         return [('MacNativeGames', 'MacNativeGames 自带', []),
-                ('MNG: Equipment Never Wears Out', '武器、弓和盾的耐久不减', patch(at['durability']))]
+                ('MNG: Equipment Never Wears Out', '武器、弓和盾的耐久不减', patch_atomic(at['durability']))]
     life_guard = mov(E, F) + load(E, 0x18) + if_regs(8, EQ, E, D)   # the life component belongs to the actor
     rows = [
         ('MacNativeGames', 'MacNativeGames 自带', []),
