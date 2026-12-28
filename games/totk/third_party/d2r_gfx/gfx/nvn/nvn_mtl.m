@@ -881,7 +881,7 @@ static uint64_t g_pool_query_checked;
    resident (pool_res ran), and only its removal takes it out of the residency set, which bumps the generation.
    TOTK_POOL_TLS=0 or flag pool_tls 0 turns it off; TOTK_POOL_TLS_CHECK=1 or flag pool_tls_check 1 compares every hit with
    the locked search. 32 entries halved the misses (10% -> 5%) but the longer scan cost as much, no net gain (2026-10-23). */
-#define POOL_TLS_N 8
+#define POOL_TLS_N 16
 typedef struct { uintptr_t lo, hi, base; void *buf; uint64_t gpu, gen; } pool_tls_ent;
 static _Thread_local pool_tls_ent g_ptls[POOL_TLS_N];
 static _Thread_local unsigned g_ptls_next, g_ptls_last;   // next slot to fill; slot of the last hit (looked at first)
@@ -891,13 +891,9 @@ static _Atomic uint64_t g_pool_gen = 1;
 static _Atomic uint64_t g_pool_drop_gen;
 static _Atomic int g_pool_tls_on = -1, g_pool_tls_check;
 static uint64_t g_pool_tls_hits, g_pool_tls_misses, g_pool_tls_verified;   // statistics (the replay thread does nearly all lookups)
-/* TOTK: the 8 recent pools above miss about one lookup in ten in the world (~22k lookups a frame over vertex, index and
-   uniform buffers of many pools; Korok Forest: 56M misses of 625M), and a miss of the last-hit slot scans all 8 (pool_tls_find
-   was ~5% of the replay, its misses into the locked search another ~2%). Each thread also keeps a direct-mapped table by 4 KiB
-   page of the looked-up address: a hit there skips the scan, and a pool found by the scan or the locked search is entered
-   for that page. Entries are the same records under the same rules as the recent list (generation, whole range inside one
-   pool that no other pool overlaps), so a hit answers exactly what the locked search answers. TOTK_POOL_HASH=0: off. */
-#define POOL_HASH_N 256
+/* Direct-map 64 KiB NVN blocks before scanning the recent pools. A block selects
+   a candidate only: even unaligned or smaller pools require full containment. */
+#define POOL_HASH_N 1024
 static _Thread_local pool_tls_ent g_phash[POOL_HASH_N];
 static _Atomic int g_pool_hash_on = -1;
 static uint64_t g_pool_hash_hits;
@@ -905,10 +901,13 @@ static int pool_hash_on(void) {
     int v = atomic_load_explicit(&g_pool_hash_on, memory_order_relaxed);
     if (v < 0) { const char *e = getenv("TOTK_POOL_HASH"); int want = !(e && !atoi(e)), expected = -1;
         atomic_compare_exchange_strong(&g_pool_hash_on, &expected, want); v = atomic_load(&g_pool_hash_on);
-        if (!v) MLOG("TOTK_POOL_HASH=0: pool lookups use the 8 recent pools only"); }
+        if (!v) MLOG("TOTK_POOL_HASH=0: pool lookups use the 16 recent pools only"); }
     return v;
 }
-static inline unsigned pool_hash_slot(uintptr_t a) { uintptr_t pg = a >> 12; return (unsigned)(pg ^ (pg >> 8) ^ (pg >> 16)) & (POOL_HASH_N - 1); }
+static inline unsigned pool_hash_slot(uintptr_t a) {
+    uintptr_t block = a >> 16;
+    return (unsigned)(block ^ (block >> 10) ^ (block >> 20)) & (POOL_HASH_N - 1);
+}
 static int pool_tls_on(void) {
     int v = atomic_load_explicit(&g_pool_tls_on, memory_order_relaxed);
     if (v < 0) { const char *e = getenv("TOTK_POOL_TLS"); int want = !(e && !atoi(e)), expected = -1;
@@ -921,6 +920,8 @@ static int pool_query_on(void) {
     if (value < 0) {
         const char *env = getenv("TOTK_POOL_QUERY_CACHE");
         int initial = !(env && !atoi(env)), expected = -1;
+        const char *check = getenv("TOTK_POOL_QUERY_CACHE_CHECK");
+        if (check && atoi(check)) atomic_store(&g_pool_query_check, 1);
         atomic_compare_exchange_strong(&g_pool_query_on, &expected, initial);
         value = atomic_load_explicit(&g_pool_query_on, memory_order_relaxed);
     }
@@ -1396,10 +1397,10 @@ static const pool_tls_ent *pool_tls_find(uintptr_t a, uint64_t len) {
 static void pool_tls_keep(const pidx_ent *p, uintptr_t a) {   // caller holds g_mu; p was just made resident; a: the address looked up
     int i = (int)(p - g_pools.e);
     if (i < 0 || i >= g_pools.n) return;
-    if (i > 0 && g_pools.maxhi[i - 1] > p->lo) return;          // an earlier pool reaches into this one
-    if (i + 1 < g_pools.n && g_pools.e[i + 1].lo < p->hi) return; // a later pool starts inside this one
+    if (!pidx_disjoint(&g_pools, i)) return;
     pool_tls_ent ent = {p->lo, p->hi, p->base, p->buf, p->gpu, atomic_load_explicit(&g_pool_gen, memory_order_relaxed)};
-    g_ptls[g_ptls_next++ % POOL_TLS_N] = ent;
+    g_ptls_last = g_ptls_next++ & (POOL_TLS_N - 1);
+    g_ptls[g_ptls_last] = ent;
     if (pool_hash_on()) g_phash[pool_hash_slot(a)] = ent;
 }
 // The locked search; with keep, a pool it finds is remembered by this thread.

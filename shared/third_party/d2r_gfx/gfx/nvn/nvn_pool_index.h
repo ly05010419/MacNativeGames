@@ -102,26 +102,45 @@ static inline int pidx_overlaps(const pidx *x, uintptr_t lo, uintptr_t hi) {
     return at < x->n && x->e[at].lo < hi;
 }
 
-/* Exact-query memoization, protected by the SAME mutex as the index. The caller
+// A disjoint pool is the only possible answer anywhere in its half-open span.
+static inline int pidx_disjoint(const pidx *x, int i) {
+    return (!i || x->maxhi[i - 1] <= x->e[i].lo) &&
+           (i + 1 == x->n || x->e[i + 1].lo >= x->e[i].hi);
+}
+
+/* Query memoization, protected by the SAME mutex as the index. The caller
    must invalidate after every successful insertion/removal, including while the
    experiment is disabled. It stores indices, not retained resource pointers.
    Overlapping ranges retain pidx_find's exact selection and zero-length semantics. */
 #define PIDX_QUERY_SLOTS 256
-typedef struct { uintptr_t address; uint64_t length, epoch; int index; } pidx_query;
+typedef struct {
+    uintptr_t address, lo, hi;
+    uint64_t length, epoch;
+    int index, non_overlapping;
+} pidx_query;
 typedef struct { pidx_query queries[PIDX_QUERY_SLOTS]; uint64_t epoch, hits, misses; } pidx_query_cache;
 static inline void pidx_query_invalidate(pidx_query_cache *cache) {
     if (++cache->epoch == 0) { memset(cache->queries, 0, sizeof cache->queries); cache->epoch = 1; }
 }
 static inline pidx_ent *pidx_find_cached(pidx *x, pidx_query_cache *cache, uintptr_t address, uint64_t length) {
     if (!cache->epoch) cache->epoch = 1;
-    uint64_t hash = (address >> 4) ^ (address >> 20) ^ (length * UINT64_C(0x9e3779b97f4a7c15));
+    uintptr_t block = address >> 16;
+    uintptr_t hash = block ^ (block >> 8) ^ (block >> 16);
     pidx_query *q = &cache->queries[hash & (PIDX_QUERY_SLOTS - 1)];
-    if (q->epoch == cache->epoch && q->address == address && q->length == length && q->index < x->n) {
+    uintptr_t end = address + (uintptr_t)length;
+    // At hi a zero-length query may select the next pool. Only reuse exact answers there.
+    if (q->epoch == cache->epoch && q->index < x->n &&
+        ((q->non_overlapping && q->index >= 0 && end >= address &&
+          q->lo <= address && address < q->hi && end <= q->hi) ||
+         (q->address == address && q->length == length))) {
         cache->hits++;
         return q->index < 0 ? NULL : &x->e[q->index];
     }
     pidx_ent *found = pidx_find_mut(x, address, length);
-    *q = (pidx_query){address, length, cache->epoch, found ? (int)(found - x->e) : -1};
+    int i = found ? (int)(found - x->e) : -1;
+    *q = (pidx_query){.address = address, .length = length, .epoch = cache->epoch, .index = i,
+                      .lo = found ? found->lo : 0, .hi = found ? found->hi : 0,
+                      .non_overlapping = found && pidx_disjoint(x, i)};
     cache->misses++;
     return found;
 }
