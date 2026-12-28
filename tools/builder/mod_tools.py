@@ -176,14 +176,50 @@ def _aocup_index(app, version):
     return path if path.is_file() else None
 
 
+def _read_volume_index(manifest_tool, index_path):
+    img = index_path.with_name('romfs.bin')
+    img_size = img.stat().st_size if img.is_file() else None
+    return manifest_tool.read_index(index_path, image_size=img_size)
+
+
+def _read_aocup_index(manifest_tool, app, version):
+    """Read bw2's Upgrade Pack (aoc/3) index with paired image size and aoc-config.txt checks."""
+    aocup = _aocup_index(app, version)
+    if aocup is None:
+        return None
+    img = aocup.with_name('romfs.bin')
+    if not img.is_file() or img.stat().st_size == 0:
+        raise ValueError('the Upgrade Pack (aoc/3) image is missing or empty')
+    cfg_path = Path(app) / 'Contents/Resources/totk/build/game-data' / version / 'aoc-config.txt'
+    if cfg_path.is_file():
+        import hashlib
+        kv = {}
+        for line in cfg_path.read_text(encoding='utf-8').splitlines():
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            parts = line.split(None, 1)
+            if len(parts) != 2:
+                raise ValueError('malformed aoc-config.txt line')
+            kv[parts[0]] = parts[1].strip()
+        if not ((int(kv['AOC_PRESENT_MASK'], 0) >> 2) & 1):
+            raise ValueError('aoc-config.txt does not list Upgrade Pack (aoc/3)')
+        want_size = int(kv['AOC3_IMAGE_SIZE'], 0)
+        if img.stat().st_size != want_size:
+            raise ValueError('the Upgrade Pack (aoc/3) image size does not match aoc-config.txt')
+        if hashlib.sha256(aocup.read_bytes()).hexdigest() != kv['AOC3_INDEX_SHA256']:
+            raise ValueError('the Upgrade Pack (aoc/3) index does not match aoc-config.txt')
+    return manifest_tool.read_index(aocup, image_size=img.stat().st_size)
+
+
 def _all_names(repo, app, version):
     """Every path known to the app's read-only volumes (base RomFS plus bw2's aocup: Upgrade Pack)."""
     manifest_tool, _ = tools(repo, version)
     index = _app_romfs(app, version) / 'runtime-index.bin'
-    names = set(manifest_tool.read_index(index)) if index.is_file() else set()
-    aocup = _aocup_index(app, version)
-    if aocup is not None:
-        names |= set(manifest_tool.read_index(aocup))
+    names = set(_read_volume_index(manifest_tool, index)) if index.is_file() else set()
+    aocup_idx = _read_aocup_index(manifest_tool, app, version)
+    if aocup_idx is not None:
+        names |= set(aocup_idx)
     return names
 
 
@@ -205,7 +241,7 @@ def _found(repo, app, version, folder):
     """make_mod_manifest's Manifest for folder against the app, built as its main() does for --check."""
     manifest_tool, _ = tools(repo, version)
     romfs = _app_romfs(app, version)
-    index = manifest_tool.read_index(romfs / 'runtime-index.bin')
+    index = _read_volume_index(manifest_tool, romfs / 'runtime-index.bin')
     replaced = manifest_tool.app_overlays(Path(app), version)
     _, patches = manifest_tool.build_patches(romfs)
     merged = {}
@@ -320,9 +356,9 @@ def validate(repo, app, version, mod_dir):
     found = _found(repo, app, version, romfs)
     # the heap table a mod changes counts as a file it replaces: the game loads its sizes (make_mod_manifest heap_tables)
     manifest_tool = tools(repo, version)[0]
-    names = manifest_tool.read_index(index)
-    aocup = _aocup_index(app, version)
-    aocup_names = set(manifest_tool.read_index(aocup)) if aocup is not None else set()
+    names = _read_volume_index(manifest_tool, index)
+    aocup_idx = _read_aocup_index(manifest_tool, app, version)
+    aocup_names = set(aocup_idx) if aocup_idx is not None else set()
     aocup_folded = {}
     for p in aocup_names:
         aocup_folded.setdefault(p.lower(), []).append(p)

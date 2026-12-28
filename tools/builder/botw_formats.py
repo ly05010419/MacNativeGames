@@ -16,6 +16,7 @@ import zlib
 
 MAX_ALIGN = 0x2000
 SARC_KEY = 0x65
+MAX_YAZ0_BYTES = 512 << 20
 
 
 class FormatError(ValueError):
@@ -30,20 +31,31 @@ def is_yaz0(data):
 
 def yaz0_size(data):
     """The decompressed size the header gives (the size the resource size table counts)."""
-    return struct.unpack_from('>I', data, 4)[0] if is_yaz0(data) else len(data)
+    if not is_yaz0(data):
+        return len(data)
+    if len(data) < 16:
+        raise FormatError('Yaz0: truncated header')
+    return struct.unpack_from('>I', data, 4)[0]
 
 
 def yaz0_alignment(data):
-    return struct.unpack_from('>I', data, 8)[0] if is_yaz0(data) else 0
+    if not is_yaz0(data):
+        return 0
+    if len(data) < 16:
+        raise FormatError('Yaz0: truncated header')
+    return struct.unpack_from('>I', data, 8)[0]
 
 
 def yaz0_decompress(data, limit=None):
     """The decompressed bytes; with limit, only the first limit of them (enough to see what a file is)."""
     if not is_yaz0(data):
         return bytes(data[:limit] if limit else data)
-    size = struct.unpack_from('>I', data, 4)[0]
-    if limit is not None:
-        size = min(size, limit)
+    if len(data) < 16:
+        raise FormatError('Yaz0: truncated header')
+    unpacked = struct.unpack_from('>I', data, 4)[0]
+    size = min(unpacked, limit) if limit is not None else unpacked
+    if size > MAX_YAZ0_BYTES:
+        raise FormatError(f'Yaz0: declared size too large ({unpacked})')
     out, i, n = bytearray(size), 16, 0
     try:
         while n < size:
@@ -65,7 +77,10 @@ def yaz0_decompress(data, limit=None):
                     length += 2
                 if distance > n:
                     raise FormatError('Yaz0: a copy outside the data')
-                length = min(length, size - n)
+                if n + length > unpacked:
+                    raise FormatError('Yaz0: a copy exceeds declared uncompressed size')
+                if limit is not None and n + length > size:
+                    length = size - n
                 start = n - distance
                 if distance >= length:
                     out[n:n + length] = out[start:start + length]
@@ -116,30 +131,61 @@ def sarc_hash(name):
 def sarc_read(data):
     if not is_sarc(data) or len(data) < 0x20:
         raise FormatError('not a SARC archive')
-    e = '>' if data[6:8] == b'\xfe\xff' else '<'
-    header, = struct.unpack_from(e + 'H', data, 4)
-    data_offset, = struct.unpack_from(e + 'I', data, 0xC)
-    p = header
-    if data[p:p + 4] != b'SFAT':
-        raise FormatError('SARC: no SFAT')
-    sfat_header, count = struct.unpack_from(e + 'HH', data, p + 4)
-    nodes = [struct.unpack_from(e + 'IIII', data, p + sfat_header + 16 * k) for k in range(count)]
-    q = p + sfat_header + 16 * count
-    if data[q:q + 4] != b'SFNT':
-        raise FormatError('SARC: no SFNT')
-    names = q + struct.unpack_from(e + 'H', data, q + 4)[0]
-    out = Sarc(big_endian=e == '>')
-    for h, attr, start, end in nodes:
-        if attr >> 24:
-            at = names + (attr & 0xFFFF) * 4
-            name = data[at:data.index(b'\0', at)].decode()
-        else:
-            raise FormatError(f'SARC: a file without a name ({h:08x})')
-        if data_offset + end > len(data) or start > end:
-            raise FormatError(f'SARC: {name} lies outside the archive')
-        out.files[name] = bytes(data[data_offset + start:data_offset + end])
-        out.align[name] = _proven(data_offset + start)
-    return out
+    if data[6:8] == b'\xfe\xff':
+        e = '>'
+    elif data[6:8] == b'\xff\xfe':
+        e = '<'
+    else:
+        raise FormatError('SARC: invalid byte order mark')
+    try:
+        header, file_size, data_offset = struct.unpack_from(e + 'HxxII', data, 4)
+        if header < 0x14 or file_size != len(data) or data_offset > len(data) or header + 12 > len(data):
+            raise FormatError('SARC: invalid header size or bounds')
+        p = header
+        if data[p:p + 4] != b'SFAT':
+            raise FormatError('SARC: no SFAT')
+        sfat_header, count = struct.unpack_from(e + 'HH', data, p + 4)
+        if sfat_header < 12 or p + sfat_header + 16 * count + 8 > len(data):
+            raise FormatError('SARC: truncated SFAT')
+        nodes = [struct.unpack_from(e + 'IIII', data, p + sfat_header + 16 * k) for k in range(count)]
+        q = p + sfat_header + 16 * count
+        if data[q:q + 4] != b'SFNT':
+            raise FormatError('SARC: no SFNT')
+        sfnt_header, = struct.unpack_from(e + 'H', data, q + 4)
+        names = q + sfnt_header
+        if sfnt_header < 8 or names > data_offset:
+            raise FormatError('SARC: invalid SFNT bounds')
+        out = Sarc(big_endian=e == '>')
+        spans = []
+        for h, attr, start, end in nodes:
+            if attr >> 24:
+                at = names + (attr & 0xFFFFFF) * 4
+                if at >= data_offset:
+                    raise FormatError('SARC: file name offset outside SFNT')
+                nul = data.find(b'\0', at, data_offset)
+                if nul < 0:
+                    raise FormatError('SARC: unterminated file name')
+                name = data[at:nul].decode('utf-8')
+            else:
+                raise FormatError(f'SARC: a file without a name ({h:08x})')
+            if data_offset + end > len(data) or start > end:
+                raise FormatError(f'SARC: {name} lies outside the archive')
+            if name in out.files:
+                raise FormatError(f'SARC: duplicate file {name}')
+            if end > start:
+                spans.append((start, end))
+            out.files[name] = bytes(data[data_offset + start:data_offset + end])
+            out.align[name] = _proven(data_offset + start)
+        if len(spans) >= 2:
+            spans.sort()
+            for i in range(1, len(spans)):
+                if spans[i][0] < spans[i - 1][1]:
+                    raise FormatError('SARC: overlapping member slices')
+        return out
+    except (struct.error, UnicodeDecodeError, ValueError) as err:
+        if isinstance(err, FormatError):
+            raise
+        raise FormatError(f'SARC: {err}') from None
 
 
 def _round(n, a):
@@ -162,6 +208,8 @@ def sarc_write(archive):
     data_offset = _round(head, max(aligns, default=4))
     body, nodes = bytearray(), bytearray()
     for name, h, name_at, a in zip(names, hashes, offsets, aligns):
+        if name_at // 4 > 0xFFFFFF:
+            raise FormatError('SARC: name table exceeds 24-bit SFAT offset limit')
         start = _round(data_offset + len(body), a) - data_offset
         body += b'\0' * (start - len(body))
         body += archive.files[name]
@@ -200,20 +248,25 @@ class Rstb:
 
 def rstb_read(data):
     data = yaz0_decompress(data)
-    if data[:4] != b'RSTB':
+    if data[:4] != b'RSTB' or len(data) < 12:
         raise FormatError('not a resource size table')
-    crc_count, name_count = struct.unpack_from('<II', data, 4)
-    if 12 + 8 * crc_count + 132 * name_count != len(data):
-        raise FormatError('not a little endian (Switch) resource size table')
-    table = Rstb()
-    for k in range(crc_count):
-        crc, size = struct.unpack_from('<II', data, 12 + 8 * k)
-        table.crcs[crc] = size
-    base = 12 + 8 * crc_count
-    for k in range(name_count):
-        record = data[base + 132 * k:base + 132 * (k + 1)]
-        table.names[record[:128].split(b'\0', 1)[0].decode()] = struct.unpack_from('<I', record, 128)[0]
-    return table
+    try:
+        crc_count, name_count = struct.unpack_from('<II', data, 4)
+        if 12 + 8 * crc_count + 132 * name_count != len(data):
+            raise FormatError('not a little endian (Switch) resource size table')
+        table = Rstb()
+        for k in range(crc_count):
+            crc, size = struct.unpack_from('<II', data, 12 + 8 * k)
+            table.crcs[crc] = size
+        base = 12 + 8 * crc_count
+        for k in range(name_count):
+            record = data[base + 132 * k:base + 132 * (k + 1)]
+            table.names[record[:128].split(b'\0', 1)[0].decode('utf-8')] = struct.unpack_from('<I', record, 128)[0]
+        return table
+    except (struct.error, UnicodeDecodeError, ValueError) as err:
+        if isinstance(err, FormatError):
+            raise
+        raise FormatError(f'RSTB: {err}') from None
 
 
 def rstb_write(table):
@@ -270,48 +323,50 @@ def name_hash(name):
 def aamp_read(data):
     if data[:4] != b'AAMP':
         raise FormatError('not an AAMP file')
-    version, flags = struct.unpack_from('<II', data, 4)
-    if version != 2 or not flags & 1:
-        raise FormatError('AAMP: only version 2, little endian')
-    pio_version, pio_offset = struct.unpack_from('<II', data, 0x10)
-    kind = data[0x30:data.index(b'\0', 0x30)]
-
-    def value(at, kind_):
-        if kind_ in STRING_TYPES:
-            return data[at:data.index(b'\0', at)]
-        if kind_ in BUFFER_TYPES:
-            count, = struct.unpack_from('<I', data, at - 4)
-            return data[at:at + count * BUFFER_TYPES[kind_]]
-        if kind_ not in FIXED:
-            raise FormatError(f'AAMP: unknown parameter type {kind_}')
-        return data[at:at + FIXED[kind_]]
-
-    def obj(at):
-        _, params_at, count = struct.unpack_from('<IHH', data, at)
-        out = PObject()
-        for k in range(count):
-            p = at + params_at * 4 + 8 * k
-            crc, word = struct.unpack_from('<II', data, p)
-            out.params[crc] = (word >> 24, bytes(value(p + (word & 0xFFFFFF) * 4, word >> 24)))
-        return out
-
-    def plist(at, depth=0):
-        if depth > 64:
-            raise FormatError('AAMP: lists nested too deep')
-        _, lists_at, nlists, objects_at, nobjects = struct.unpack_from('<IHHHH', data, at)
-        out = PList()
-        for k in range(nlists):
-            child = at + lists_at * 4 + 12 * k
-            out.lists[struct.unpack_from('<I', data, child)[0]] = plist(child, depth + 1)
-        for k in range(nobjects):
-            child = at + objects_at * 4 + 8 * k
-            out.objects[struct.unpack_from('<I', data, child)[0]] = obj(child)
-        return out
-
-    root_at = 0x30 + pio_offset
     try:
+        version, flags = struct.unpack_from('<II', data, 4)
+        if version != 2 or not flags & 1:
+            raise FormatError('AAMP: only version 2, little endian')
+        pio_version, pio_offset = struct.unpack_from('<II', data, 0x10)
+        kind = data[0x30:data.index(b'\0', 0x30)]
+
+        def value(at, kind_):
+            if kind_ in STRING_TYPES:
+                return data[at:data.index(b'\0', at)]
+            if kind_ in BUFFER_TYPES:
+                count, = struct.unpack_from('<I', data, at - 4)
+                return data[at:at + count * BUFFER_TYPES[kind_]]
+            if kind_ not in FIXED:
+                raise FormatError(f'AAMP: unknown parameter type {kind_}')
+            return data[at:at + FIXED[kind_]]
+
+        def obj(at):
+            _, params_at, count = struct.unpack_from('<IHH', data, at)
+            out = PObject()
+            for k in range(count):
+                p = at + params_at * 4 + 8 * k
+                crc, word = struct.unpack_from('<II', data, p)
+                out.params[crc] = (word >> 24, bytes(value(p + (word & 0xFFFFFF) * 4, word >> 24)))
+            return out
+
+        def plist(at, depth=0):
+            if depth > 64:
+                raise FormatError('AAMP: lists nested too deep')
+            _, lists_at, nlists, objects_at, nobjects = struct.unpack_from('<IHHHH', data, at)
+            out = PList()
+            for k in range(nlists):
+                child = at + lists_at * 4 + 12 * k
+                out.lists[struct.unpack_from('<I', data, child)[0]] = plist(child, depth + 1)
+            for k in range(nobjects):
+                child = at + objects_at * 4 + 8 * k
+                out.objects[struct.unpack_from('<I', data, child)[0]] = obj(child)
+            return out
+
+        root_at = 0x30 + pio_offset
         return Aamp(plist(root_at), struct.unpack_from('<I', data, root_at)[0], bytes(kind), pio_version)
     except (struct.error, ValueError) as e:
+        if isinstance(e, FormatError):
+            raise
         raise FormatError(f'AAMP: {e}') from None
 
 

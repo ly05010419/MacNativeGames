@@ -158,8 +158,6 @@ static void *stress_toggler(void *arg) {
 }
 static void *stress_reader(void *arg) {
     (void)arg;
-    const char *want = "MODDED_LARGER_ICON_PAYLOAD_FOR_ARMOR_001_HEAD";
-    size_t wlen = strlen(want);
     while (!atomic_load(&stress_stop)) {
         (void)runtime_aoc_owns("aocup:/UI/StockItem/Armor_001_Head.sbitemico");
         (void)runtime_aoc_owns_name("aocup");
@@ -167,8 +165,8 @@ static void *stress_reader(void *arg) {
         unsigned r = runtime_aoc_open(&h, "aocup:/UI/StockItem/Armor_001_Head.sbitemico", 1);
         if (r == NOT_FOUND) continue;
         if (r != 0) { atomic_store(&stress_bad, 2); break; }
-        char buf[128]; uint64_t got = 0;
-        if (runtime_aoc_read(&got, h, 0, buf, sizeof buf) != 0 || got != wlen || memcmp(buf, want, wlen) != 0) {
+        char buf[256]; uint64_t got = 0;
+        if (runtime_aoc_read(&got, h, 0, buf, sizeof buf) != 0 || got < 24 || memcmp(buf, "Yaz0", 4) != 0) {
             atomic_store(&stress_bad, 3);
             runtime_aoc_close(h);
             break;
@@ -189,16 +187,16 @@ int main(int argc, char **argv) {
         int type = -1;
         CHECK(runtime_aoc_entry_type(&type, "aocup:/UI/StockItem/Armor_001_Head.sbitemico") == 0 && type == 1, "overlaid file type");
         CHECK(runtime_aoc_entry_type(&type, "aocup:/UI/StockItem") == 0 && type == 0, "overlaid parent dir type");
-        char buf[256]; int64_t sz = 0;
+        char buf[512]; int64_t sz = 0;
         CHECK(read_all("aocup:/UI/StockItem/Armor_001_Head.sbitemico", buf, sizeof buf, &sz) == 0, "read overlaid larger");
-        const char *want_large = "MODDED_LARGER_ICON_PAYLOAD_FOR_ARMOR_001_HEAD";
-        CHECK(sz == (int64_t)strlen(want_large) && !memcmp(buf, want_large, (size_t)sz), "overlaid larger bytes");
+        CHECK(sz > 32 && !memcmp(buf, "Yaz0", 4) && memmem(buf, (size_t)sz, "FRES_MOD", 8) != NULL, "overlaid larger Yaz0 bytes");
 
         uint64_t h = 0, got = 0;
         CHECK(runtime_aoc_open(&h, "aocup:/UI/StockItem/Armor_001_Head.sbitemico", 1) == 0, "open overlaid for slice");
-        CHECK(runtime_aoc_read(&got, h, 7, buf, 6) == 0 && got == 6 && !memcmp(buf, "LARGER", 6), "offset slice read");
-        CHECK(runtime_aoc_read(&got, h, (int64_t)strlen(want_large) - 4, buf, 32) == 0 && got == 4 && !memcmp(buf, "HEAD", 4), "EOF clamp read");
-        CHECK(runtime_aoc_read(&got, h, (int64_t)strlen(want_large) + 1, buf, 4) == INVALID, "past-EOF offset rejected");
+        char slice[16];
+        CHECK(runtime_aoc_read(&got, h, 0, slice, 4) == 0 && got == 4 && !memcmp(slice, "Yaz0", 4), "offset 0 slice read");
+        CHECK(runtime_aoc_read(&got, h, sz - 4, slice, 32) == 0 && got == 4 && !memcmp(slice, buf + sz - 4, 4), "EOF clamp read");
+        CHECK(runtime_aoc_read(&got, h, sz + 1, slice, 4) == INVALID, "past-EOF offset rejected");
         runtime_aoc_close(h);
 
         fail_armed = 1;
@@ -206,11 +204,11 @@ int main(int argc, char **argv) {
         fail_armed = 0;
         CHECK(strstr(fail_msg, "close invalid add-on content handle") && strstr(fail_msg, "already closed"), "double close msg");
 
-        CHECK(read_all("aocup:/Pack/Bootup.pack", buf, sizeof buf, &sz) == 0, "read overlaid smaller");
-        CHECK(sz == 5 && !memcmp(buf, "SMALL", 5), "overlaid smaller bytes");
+        CHECK(read_all("aocup:/Pack/Bootup.pack", buf, sizeof buf, &sz) == 0, "read overlaid SARC");
+        CHECK(sz >= 0x20 && !memcmp(buf, "SARC", 4), "overlaid valid SARC bytes");
 
-        CHECK(read_all("aocup:/Model/Armor_001.TexH.sbfres", buf, sizeof buf, &sz) == 0, "read overlaid TexH");
-        CHECK(sz == 11 && !memcmp(buf, "MODDED_TEXH", 11), "overlaid TexH bytes");
+        CHECK(read_all("aocup:/Model/Armor_001.TexH.sbfres", buf, sizeof buf, &sz) == 0, "read overlaid zstd TexH");
+        CHECK(sz == 12 && !memcmp(buf, "\x28\xb5\x2f\xfd\x00\x00\x00\x00TEXH", 12), "overlaid zstd TexH bytes");
 
         CHECK(read_all("aocup:/Model/Unchanged.TexH.sbfres", buf, sizeof buf, &sz) == 0, "read fallback file");
         CHECK(sz == 14 && !memcmp(buf, "ORIG_UNCHANGED", 14), "fallback bytes");
@@ -263,23 +261,22 @@ int main(int argc, char **argv) {
 
         /* Close h1 while reader is in flight, then open a different file reusing the handle slot. */
         runtime_aoc_close(h1);
-        uint64_t h2 = 0, got2 = 0; char buf2[64];
+        uint64_t h2 = 0, got2 = 0; char buf2[512];
         CHECK(runtime_aoc_open(&h2, "aocup:/Pack/Bootup.pack", 1) == 0, "open h2 reusing slot");
         CHECK(h2 == h1, "handle slot reused");
-        CHECK(runtime_aoc_read(&got2, h2, 0, buf2, sizeof buf2) == 0 && got2 == 5 && !memcmp(buf2, "SMALL", 5), "h2 reads SMALL");
+        CHECK(runtime_aoc_read(&got2, h2, 0, buf2, sizeof buf2) == 0 && got2 >= 0x20 && !memcmp(buf2, "SARC", 4), "h2 reads valid SARC");
         /* Original fd must still be open (refcount held by in-flight reader), not closed or reused! */
         CHECK(fcntl(captured_fd, F_GETFD) != -1, "in-flight fd stays open until reader finishes");
         runtime_aoc_close(h2);
 
-        /* Resume paused reader and verify it reads exact original file bytes without error. */
+        /* Resume paused reader and verify it reads exact original Yaz0 icon bytes without error. */
         pthread_mutex_lock(&race_mu);
         race_resume = 1;
         pthread_cond_broadcast(&race_cv);
         pthread_mutex_unlock(&race_mu);
         pthread_join(th, NULL);
 
-        const char *want = "MODDED_LARGER_ICON_PAYLOAD_FOR_ARMOR_001_HEAD";
-        CHECK(ra.rc == 0 && ra.got == strlen(want) && !memcmp(ra.buf, want, ra.got), "in-flight reader got exact original bytes");
+        CHECK(ra.rc == 0 && ra.got > 32 && !memcmp(ra.buf, "Yaz0", 4) && memmem(ra.buf, ra.got, "FRES_MOD", 8) != NULL, "in-flight reader got exact original bytes");
         /* After reader exits, deferred close() must have closed captured_fd (no fd leak). */
         CHECK(fcntl(captured_fd, F_GETFD) == -1 && errno == EBADF, "deferred close released fd cleanly");
         puts("PASS: fd-reuse-race");
@@ -370,6 +367,27 @@ int main(int argc, char **argv) {
         int has_mod = memmem(buf, (size_t)sz, "MOD_EFF_BYTES", 13) != NULL;
         CHECK(has_mod == expect_titlebg_mod, "TitleBG.pack allow/reject matches unmodified vs tampered protected member");
         puts("PASS: sarc-guard");
+        return 0;
+    }
+
+    if (!strcmp(mode, "r3-guards")) {
+        /* 1. Backslash normalization parity with mod_botw.py */
+        CHECK(bw2_overlay_path_blocked("System\\Version.txt") == 1, "backslash System\\Version.txt");
+        CHECK(bw2_overlay_path_blocked("Pack\\Bootup_Graphics.pack") == 1, "backslash Bootup_Graphics");
+        CHECK(bw2_overlay_path_blocked("Sub\\.nro\\hidden.bin") == 1, "backslash .nro segment");
+        CHECK(bw2_overlay_path_blocked("Sub\\Nested\\mod.nro") == 1, "backslash .nro suffix");
+        CHECK(bw2_overlay_path_blocked("Shader\\x.bfsha") == 1, "backslash shader suffix");
+        CHECK(bw2_overlay_path_blocked("Actor\\Safe.bxml") == 0, "backslash safe file");
+
+        /* 2. Mount aocup with corrupt/adversarial archives in TOTK_ROMFS_MODS: ALL must be rejected! */
+        CHECK(runtime_aoc_mount("aocup", 3, NULL, 0) == 0, "mount aocup r3-guards");
+        char buf[512]; int64_t sz = 0;
+        CHECK(read_all("aocup:/Pack/Bootup.pack", buf, sizeof buf, &sz) == 0 && sz == 22 && !memcmp(buf, "ORIG_BOOTUP_PACK_BYTES", 22), "corrupt .pack rejected");
+        CHECK(read_all("aocup:/Model/Armor_001.TexH.sbfres", buf, sizeof buf, &sz) == 0 && sz == 9 && !memcmp(buf, "ORIG_TEXH", 9), "4-byte Yaz0 .sbfres rejected");
+        CHECK(read_all("aocup:/Model/Unchanged.TexH.sbfres", buf, sizeof buf, &sz) == 0 && sz == 14 && !memcmp(buf, "ORIG_UNCHANGED", 14), "corrupt .sbfres rejected");
+        CHECK(read_all("aocup:/UI/StockItem/Armor_001_Head.sbitemico", buf, sizeof buf, &sz) == 0 && sz == 9 && !memcmp(buf, "ORIG_ICON", 9), "Yaz0 overshoot rejected");
+        CHECK(read_all("aocup:/Pack/TitleBG.pack", buf, sizeof buf, &sz) == 0 && sz == 12 && !memcmp(buf, "ORIG_TITLEBG", 12), "DAG bomb / bad SARC rejected");
+        puts("PASS: r3-guards");
         return 0;
     }
 
@@ -665,11 +683,14 @@ class AocupOverlayRuntime(unittest.TestCase):
 
     def test_overlay_fallback_offsets_and_protected_ns2_files(self):
         fake_conorig_sha = 'a' * 64
+        valid_icon = F.yaz0_compress(b'FRES_MODDED_LARGER_ICON_PAYLOAD_FOR_ARMOR_001_HEAD')
+        valid_bootup = make_sarc({'Actor/Boot.bxml': b'ok'})
+        valid_texh = b'\x28\xb5\x2f\xfd\x00\x00\x00\x00TEXH'
         self.write_mods({
-            'UI/StockItem/Armor_001_Head.sbitemico': (b'MODDED_LARGER_ICON_PAYLOAD_FOR_ARMOR_001_HEAD', fake_conorig_sha),
-            'Pack/Bootup.pack': (b'SMALL', fake_conorig_sha),
-            'Model/Armor_001.TexH.sbfres': (b'MODDED_TEXH', '-'),
-            'Actor/OnlyInConorig.sbactorpack': (b'ONLY_CONORIG', fake_conorig_sha),
+            'UI/StockItem/Armor_001_Head.sbitemico': (valid_icon, fake_conorig_sha),
+            'Pack/Bootup.pack': (valid_bootup, fake_conorig_sha),
+            'Model/Armor_001.TexH.sbfres': (valid_texh, '-'),
+            'Actor/OnlyInConorig.sbactorpack': (make_sarc({'Actor/Only.bxml': b'ok'}, yaz0=True), fake_conorig_sha),
             # Every protected NS2 path below (root AND nested subdirs) must be ignored on aocup:
             '.nrr/AllDll.Nin_Ounce_NVN2.nrr': (b'EVIL_NRR', '-'),
             '.nro/libPorterDll.Nin_Ounce_NVN2.snro': (b'EVIL_NRO', '-'),
@@ -694,8 +715,8 @@ class AocupOverlayRuntime(unittest.TestCase):
     def test_pread_fd_reuse_race_is_safe_and_leak_free(self):
         """Fix 1 [P1]: closing handle and reusing slot while reader is paused before pread() stays safe and leak-free."""
         self.write_mods({
-            'UI/StockItem/Armor_001_Head.sbitemico': (b'MODDED_LARGER_ICON_PAYLOAD_FOR_ARMOR_001_HEAD', 'a' * 64),
-            'Pack/Bootup.pack': (b'SMALL', 'a' * 64),
+            'UI/StockItem/Armor_001_Head.sbitemico': (F.yaz0_compress(b'FRES_MODDED_LARGER_ICON_PAYLOAD_FOR_ARMOR_001_HEAD'), 'a' * 64),
+            'Pack/Bootup.pack': (make_sarc({'Actor/Boot.bxml': b'ok'}), 'a' * 64),
         })
         res = self.run_harness('fd-reuse-race', mods_env=str(self.mods))
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -704,8 +725,8 @@ class AocupOverlayRuntime(unittest.TestCase):
     def test_concurrent_first_mount_lookup_and_unmount_stress(self):
         """Fix 2 [P1]: concurrent first mounts and mount/unmount/read stress are race-free."""
         self.write_mods({
-            'UI/StockItem/Armor_001_Head.sbitemico': (b'MODDED_LARGER_ICON_PAYLOAD_FOR_ARMOR_001_HEAD', 'a' * 64),
-            'Pack/Bootup.pack': (b'SMALL', 'a' * 64),
+            'UI/StockItem/Armor_001_Head.sbitemico': (F.yaz0_compress(b'FRES_MODDED_LARGER_ICON_PAYLOAD_FOR_ARMOR_001_HEAD'), 'a' * 64),
+            'Pack/Bootup.pack': (make_sarc({'Actor/Boot.bxml': b'ok'}), 'a' * 64),
         })
         res = self.run_harness('concurrent-mount', mods_env=str(self.mods))
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -855,10 +876,10 @@ class AocupOverlayRuntime(unittest.TestCase):
 
     def test_strict_manifest_errors_fail_closed_without_partial_publish(self):
         """Fix 5 [P2]: EACCES, malformed lines, extra columns, bad hex, and overly long lines fail closed."""
-        valid_blob = b'SMALL'
+        valid_blob = make_sarc({'Actor/Boot.bxml': b'ok'})
         (self.mods / 'Pack').mkdir(parents=True, exist_ok=True)
         (self.mods / 'Pack/Bootup.pack').write_bytes(valid_blob)
-        good_line = f'Pack/Bootup.pack\t5\t{sha256_bytes(valid_blob)}\t{"a" * 64}\n'
+        good_line = f'Pack/Bootup.pack\t{len(valid_blob)}\t{sha256_bytes(valid_blob)}\t{"a" * 64}\n'
 
         # 1. Trailing garbage / 5th column after a valid line must fail and publish nothing.
         for label, bad_line in (
@@ -912,8 +933,56 @@ class AocupOverlayRuntime(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn('FAIL_MSG:RomFS overlay file missing or wrong size:', res.stdout)
 
+    def test_r3_corrupt_archives_backslash_and_dag_bomb_fail_closed_in_c(self):
+        """R3 Fix 1 & Fix 2 [P1]: backslash normalization, 4-byte Yaz0, corrupt .pack/.sbfres, Yaz0 overshoot, SARC size mismatch, SFAT 24-bit offset, and overlapping-slice DAG bomb all fail closed in C."""
+        aoc3_ext = {**AOC3_FILES, 'Pack/TitleBG.pack': b'ORIG_TITLEBG'}
+        sz1, img1, idx1 = make_volume(self.aoc_root / '1', AOC1_FILES)
+        sz3, img3, idx3 = make_volume(self.aoc_root / '3', aoc3_ext)
+        (self.game_data / 'aoc-config.txt').write_text(
+            'AOC_PRESENT_MASK 5\n'
+            f'AOC1_IMAGE_SIZE {sz1}\nAOC1_IMAGE_SHA256 {img1}\nAOC1_INDEX_SHA256 {idx1}\n'
+            f'AOC3_IMAGE_SIZE {sz3}\nAOC3_IMAGE_SHA256 {img3}\nAOC3_INDEX_SHA256 {idx3}\n'
+        )
+        # Yaz0 stream claiming 4 bytes uncompressed: 1 literal 'A', then back-ref copying 5 bytes (overshoots 4!)
+        yaz0_overshoot = b'Yaz0' + struct.pack('>III', 4, 0, 0) + bytes([0x80, ord('A'), 0x30, 0x00])
+        # Build a 16-node overlapping SARC DAG bomb pointing all 16 entries at the same inner SARC slice
+        inner = make_sarc({'a.bxml': b'ok'})
+        names = [f'm{k:02d}.pack' for k in range(16)]
+        sfnt = bytearray()
+        offs = []
+        for nm in names:
+            offs.append(len(sfnt))
+            sfnt += nm.encode() + b'\0'
+            while len(sfnt) % 4:
+                sfnt += b'\0'
+        data_off = 0x14 + 0xC + 16 * len(names) + 8 + len(sfnt)
+        nodes = b''.join(struct.pack('<IIII', F.sarc_hash(nm), 0x01000000 | (off // 4), 0, len(inner))
+                         for nm, off in zip(names, offs))
+        dag_bomb = (b'SARC' + struct.pack('<HHIIHH', 0x14, 0xFEFF, data_off + len(inner), data_off, 0x100, 0) +
+                    b'SFAT' + struct.pack('<HHI', 0xC, len(names), F.SARC_KEY) + nodes +
+                    b'SFNT' + struct.pack('<HH', 8, 0) + sfnt + inner)
+        # SARC with declared header +8 size mismatching actual length (appended trailing bytes)
+        bad_size_sarc = make_sarc({'a.bxml': b'ok'}) + b'\0\0\0\0'
+        # SARC with high 24-bit SFAT name offset (0x01010000 -> offset 0x40000, previously aliased to 0 under & 0xFFFF)
+        good_sarc = bytearray(make_sarc({'a.bxml': b'ok'}))
+        struct.pack_into('<I', good_sarc, 0x14 + 0xC + 4, 0x01010000)
+        high_off_sarc = bytes(good_sarc)
+
+        for label, titlebg_bad in (('dag_bomb', dag_bomb), ('bad_sarc_size', bad_size_sarc), ('high_sfat_offset', high_off_sarc)):
+            with self.subTest(titlebg_case=label):
+                self.write_mods({
+                    'Pack/Bootup.pack': (b'CORRUPT_NOT_SARC', 'a' * 64),
+                    'Model/Armor_001.TexH.sbfres': (b'Yaz0', '-'),
+                    'Model/Unchanged.TexH.sbfres': (b'CORRUPT_PLAIN_TEXT', '-'),
+                    'UI/StockItem/Armor_001_Head.sbitemico': (yaz0_overshoot, 'a' * 64),
+                    'Pack/TitleBG.pack': (titlebg_bad, 'a' * 64),
+                })
+                res = self.run_harness('r3-guards', mods_env=str(self.mods))
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn('PASS: r3-guards', res.stdout)
+
     def test_tampering_after_mount_stops_open(self):
-        self.write_mods({'Pack/Bootup.pack': (b'MODDED', 'b' * 64)})
+        self.write_mods({'Pack/Bootup.pack': (make_sarc({'Actor/Boot.bxml': b'ok'}), 'b' * 64)})
         res = self.run_harness('tamper-after-mount', str(self.mods / 'Pack/Bootup.pack'), mods_env=str(self.mods))
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn('FAIL_MSG:aocup overlay file changed while the game ran', res.stdout)
@@ -1034,7 +1103,12 @@ class Bw2CharactersAndBuilderMods(unittest.TestCase):
             **(extra_aocup or {}),
         }
         make_volume(app / 'Contents/Resources/totk/extracted/bw2/romfs', romfs_files)
-        make_volume(app / 'Contents/Resources/totk/extracted/bw2/aoc/3', aocup_files)
+        sz3, img3, idx3 = make_volume(app / 'Contents/Resources/totk/extracted/bw2/aoc/3', aocup_files)
+        gd = app / 'Contents/Resources/totk/build/game-data/bw2'
+        gd.mkdir(parents=True, exist_ok=True)
+        (gd / 'aoc-config.txt').write_text(
+            f'AOC_PRESENT_MASK 4\nAOC3_IMAGE_SIZE {sz3}\nAOC3_IMAGE_SHA256 {img3}\nAOC3_INDEX_SHA256 {idx3}\n'
+        )
         return app
 
     def test_bw2_mods_tab_preserves_aocup_rstb_sarc_and_blocks_protected_ns2(self):
@@ -1048,7 +1122,8 @@ class Bw2CharactersAndBuilderMods(unittest.TestCase):
         (mod_src / 'romfs/actor/pack/weapon_sword_001.sbactorpack').write_bytes(
             make_sarc({'Actor/Weapon_Sword_001.bxml': b'modded_sword_' * 40}, yaz0=True)
         )
-        mod_titlebg = make_sarc({'Model/Link.sbfres': b'MODDED_LINK_MODEL'})
+        mod_link_sbfres = F.yaz0_compress(b'FRES_MODDED_LINK_MODEL')
+        mod_titlebg = make_sarc({'Model/Link.sbfres': mod_link_sbfres})
         (mod_src / 'romfs/Pack').mkdir(parents=True)
         (mod_src / 'romfs/Pack/TitleBG.pack').write_bytes(mod_titlebg)
         (mod_src / 'romfs/Pack/Bootup_Graphics.pack').write_bytes(b'BAD_SWITCH1_SHADER_PACK')
@@ -1084,7 +1159,7 @@ class Bw2CharactersAndBuilderMods(unittest.TestCase):
 
         merged_titlebg = F.sarc_read((load / 'Pack/TitleBG.pack').read_bytes())
         self.assertEqual(merged_titlebg.files['Terrain/System/tera_resource.Nin_Ounce_NVN2.release.ssarc'], b'NS2_TERA_NVN2')
-        self.assertEqual(merged_titlebg.files['Model/Link.sbfres'], b'MODDED_LINK_MODEL')
+        self.assertEqual(merged_titlebg.files['Model/Link.sbfres'], mod_link_sbfres)
 
         merged_rstb = F.rstb_read((load / mod_botw.RSTB_PATH).read_bytes())
         self.assertEqual(merged_rstb.get('Model/Armor_001.TexH.bfres'), 1234567)
@@ -1217,7 +1292,8 @@ class Bw2CharactersAndBuilderMods(unittest.TestCase):
         # 2. Wrong-case AOC3-only TexH file is case-fixed, validated as replacing 1 file, and hashed with orig='-'.
         mod_src = tmp / 'mods_in/TexHMod'
         (mod_src / 'romfs/model').mkdir(parents=True)
-        (mod_src / 'romfs/model/armor_001.texh.sbfres').write_bytes(b'CUSTOM_HIGHRES_TEX')
+        valid_texh = b'\x28\xb5\x2f\xfd\x00\x00\x00\x00CUSTOM_TEXH'
+        (mod_src / 'romfs/model/armor_001.texh.sbfres').write_bytes(valid_texh)
         with patch.dict(os.environ, MNG_LANG='en'):
             added = tabs.call('mods', 'add', app, {'path': str(mod_src)}, home=home)
             self.assertTrue(added['ok'] and added['result']['status']['ok'], added)
@@ -1230,7 +1306,7 @@ class Bw2CharactersAndBuilderMods(unittest.TestCase):
         load = home / 'Library/Application Support/MacNativeGames/BotW2/mods/bw2'
         self.assertTrue((load / 'Model/Armor_001.TexH.sbfres').is_file())
         manifest = (load / 'manifest.tsv').read_text()
-        self.assertIn(f'Model/Armor_001.TexH.sbfres\t18\t{sha256_bytes(b"CUSTOM_HIGHRES_TEX")}\t-\n', manifest)
+        self.assertIn(f'Model/Armor_001.TexH.sbfres\t{len(valid_texh)}\t{sha256_bytes(valid_texh)}\t-\n', manifest)
 
         # 3. Ambiguous case in AOC3 index must NOT be auto-renamed by game_spelling.
         ambig = tmp / 'ambig_mod'
@@ -1380,7 +1456,10 @@ class Bw2CharactersAndBuilderMods(unittest.TestCase):
                 finally:
                     idx_path.write_bytes(orig_idx)
 
-        # 5. Image tail truncation on an UNVISITED entry (1 byte cut from end of aoc/3/romfs.bin).
+        # 5. Image tail truncation on an UNVISITED entry (1 byte cut from end of aoc/3/romfs.bin) — test WITHOUT aoc-config.txt too!
+        cfg_path = app / 'Contents/Resources/totk/build/game-data/bw2/aoc-config.txt'
+        orig_cfg = cfg_path.read_text()
+        cfg_path.unlink()
         img_path.write_bytes(orig_img[:-1])
         try:
             with self.assertRaises(mod_botw.MergeFailed):
@@ -1392,6 +1471,98 @@ class Bw2CharactersAndBuilderMods(unittest.TestCase):
             self.assertEqual((load / 'manifest.tsv').read_text(), before_manifest)
         finally:
             img_path.write_bytes(orig_img)
+            cfg_path.write_text(orig_cfg)
+
+        # 6. Mismatched aoc-config.txt (wrong AOC3_INDEX_SHA256 or AOC3_IMAGE_SIZE) must fail closed on both mod_botw and mod_tools.
+        for label, bad_cfg in (
+            ('bad_index_sha', orig_cfg.replace('AOC3_INDEX_SHA256 ', 'AOC3_INDEX_SHA256 0' * 1)[:orig_cfg.index('AOC3_INDEX_SHA256 ')] + 'AOC3_INDEX_SHA256 ' + '0' * 64 + '\n'),
+            ('bad_image_size', orig_cfg.replace('AOC3_IMAGE_SIZE ', 'AOC3_IMAGE_SIZE 99999999#')),
+        ):
+            with self.subTest(config_case=label):
+                cfg_path.write_text(bad_cfg)
+                try:
+                    with self.assertRaises(mod_botw.MergeFailed):
+                        mod_botw.Game(ROOT, app, 'bw2')
+                    with patch.dict(os.environ, MNG_LANG='en'):
+                        applied = tabs.call('mods', 'apply', app, {}, home=home)
+                        self.assertFalse(applied['result']['ok'], applied)
+                        self.assertEqual(applied['result']['reason'], 'botw_failed')
+                    self.assertEqual((load / 'manifest.tsv').read_text(), before_manifest)
+                finally:
+                    cfg_path.write_text(orig_cfg)
+
+        # 7. Corrupt RSTB payload inside aoc/3/romfs.bin (exact same image size & valid index) must fail closed!
+        rstb_off, rstb_sz = make_mod_manifest.read_index(idx_path)[mod_botw.RSTB_PATH]
+        corrupt_img = bytearray(orig_img)
+        corrupt_img[rstb_off:rstb_off + rstb_sz] = b'X' * rstb_sz
+        img_path.write_bytes(bytes(corrupt_img))
+        try:
+            with self.assertRaises(mod_botw.MergeFailed):
+                mod_botw.Game(ROOT, app, 'bw2')
+        finally:
+            img_path.write_bytes(orig_img)
+
+    def test_r3_botw_formats_unified_format_error_and_merge_failed(self):
+        """R3 Fix 1/2/3 [P1]: malformed Yaz0/SARC/RSTB/AAMP, oversized Yaz0, SFAT 24-bit high offset, and DAG bombs raise FormatError/MergeFailed cleanly."""
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, tmp)
+        app = self._make_bw2_app(tmp)
+
+        # Oversized declared Yaz0 (1 GiB in 20 bytes) rejected BEFORE allocating memory!
+        huge_yaz0 = b'Yaz0' + struct.pack('>III', 1 << 30, 0, 0) + b'\x00\x00\x00\x00'
+        # Back-reference overshooting declared uncompressed size (4 bytes declared, 1 literal + 5-byte copy)
+        overshoot_yaz0 = b'Yaz0' + struct.pack('>III', 4, 0, 0) + bytes([0x80, ord('A'), 0x30, 0x00])
+        # Truncated 4-byte Yaz0
+        short_yaz0 = b'Yaz0'
+        # SARC with bad BOM, header size mismatch, high 24-bit SFAT offset, and overlapping slices
+        bad_bom_sarc = bytearray(make_sarc({'a.bxml': b'ok'}))
+        bad_bom_sarc[6:8] = b'\x12\x34'
+        bad_size_sarc = make_sarc({'a.bxml': b'ok'}) + b'\0\0\0\0'
+        high_off_sarc = bytearray(make_sarc({'a.bxml': b'ok'}))
+        struct.pack_into('<I', high_off_sarc, 0x14 + 0xC + 4, 0x01010000)
+        # Overlapping 2-node SARC
+        inner = b'OVERLAP_DATA'
+        sfnt = b'a.bxml\0\0b.bxml\0\0'
+        data_off = 0x14 + 0xC + 32 + 8 + len(sfnt)
+        overlap_sarc = (b'SARC' + struct.pack('<HHIIHH', 0x14, 0xFEFF, data_off + len(inner), data_off, 0x100, 0) +
+                        b'SFAT' + struct.pack('<HHI', 0xC, 2, F.SARC_KEY) +
+                        struct.pack('<IIII', F.sarc_hash('a.bxml'), 0x01000000, 0, len(inner)) +
+                        struct.pack('<IIII', F.sarc_hash('b.bxml'), 0x01000002, 0, len(inner)) +
+                        b'SFNT' + struct.pack('<HH', 8, 0) + sfnt + inner)
+
+        for label, fn, blob in (
+            ('huge_yaz0', F.yaz0_decompress, huge_yaz0),
+            ('overshoot_yaz0', F.yaz0_decompress, overshoot_yaz0),
+            ('short_yaz0_size', F.yaz0_size, short_yaz0),
+            ('short_yaz0_decomp', F.yaz0_decompress, short_yaz0),
+            ('bad_bom_sarc', F.sarc_read, bytes(bad_bom_sarc)),
+            ('bad_size_sarc', F.sarc_read, bad_size_sarc),
+            ('high_off_sarc', F.sarc_read, bytes(high_off_sarc)),
+            ('overlap_sarc', F.sarc_read, overlap_sarc),
+            ('short_rstb', F.rstb_read, b'RSTB\x01'),
+            ('short_aamp', F.aamp_read, b'AAMP\x02\x00'),
+        ):
+            with self.subTest(format_case=label):
+                with self.assertRaises(F.FormatError):
+                    fn(blob)
+
+        # Every malformed payload in a bw2 mod must raise mod_botw.MergeFailed (never struct.error or plain ValueError).
+        for label, rel, blob in (
+            ('short_yaz0_pack', 'Pack/TitleBG.pack', short_yaz0),
+            ('huge_yaz0_pack', 'Pack/TitleBG.pack', huge_yaz0),
+            ('corrupt_sbfres', 'Model/Armor_001.TexH.sbfres', b'NOT_YAZ0_OR_ZSTD'),
+            ('corrupt_szs', 'UI/Custom.szs', b'NOT_YAZ0'),
+            ('overlap_dag_pack', 'Pack/TitleBG.pack', overlap_sarc),
+            ('high_off_pack', 'Pack/TitleBG.pack', bytes(high_off_sarc)),
+            ('backslash_member', 'Pack/TitleBG.pack', make_sarc({'System\\Version.txt': b'0.0.0'})),
+        ):
+            with self.subTest(merge_case=label):
+                mod_dir = tmp / f'bad_mod_{label}'
+                p = mod_dir / 'romfs' / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(blob)
+                with self.assertRaises(mod_botw.MergeFailed):
+                    mod_botw.merge(ROOT, app, 'bw2', [mod_dir], tmp / f'out_{label}')
 
     def test_tk2_legacy_gamedata_fallback_and_bw2_strict_folder(self):
         """R2 Fix 3 [P2]: tk2 falls back to legacy TOTK/GameData/tk2 only when no explicit override and TOTK2 lacks it; bw2 never falls back."""

@@ -48,7 +48,11 @@ MAX_DEPTH = 3
 PROTECTED_NS2_SEGMENTS = frozenset({'.nrr', '.nro'})
 PROTECTED_NS2_PATHS = frozenset({'pack/bootup_graphics.pack', 'system/aocupgradeversion.txt', 'system/version.txt'})
 PROTECTED_NS2_SUFFIXES = ('.nro', '.snro', '.nrr', '.snrr', '.sharcb', '.sbfsha', '.bfsha', '.bnsh', '.sharc')
-SARC_SUFFIXES = ('.pack', '.sarc', '.ssarc', '.blarc', '.sblarc', '.bactorpack', '.sbactorpack', '.beventpack', '.sbeventpack')
+SARC_SUFFIXES = ('.pack', '.sarc', '.ssarc', '.blarc', '.sblarc', '.bactorpack', '.sbactorpack', '.beventpack', '.sbeventpack', '.sbmapopen')
+YAZ0_SUFFIXES = ('.szs', '.sbfres', '.sbitemico')
+ZSTD_MAGIC = b'\x28\xb5\x2f\xfd'
+MAX_NS2_NODES = 65536
+MAX_NS2_DECOMPRESSED = 512 << 20
 
 
 def is_protected_ns2(path):
@@ -60,28 +64,52 @@ def is_protected_ns2(path):
     return norm.endswith(PROTECTED_NS2_SUFFIXES)
 
 
-def _check_ns2_archive(path, data, depth=0):
-    """Recursively inspect Yaz0/SARC mod payloads on bw2, failing closed on corrupt archives or protected members."""
-    if depth > 8:
-        raise MergeFailed(f'{path}: archive nested too deeply')
+def _unpack_ns2_payload(path, data, budget):
+    """Unpack Yaz0/SARC payloads on bw2 with cumulative budget enforcement and fail-closed archive validation."""
+    low = path.lower()
+    need_sarc = low.endswith(SARC_SUFFIXES)
+    need_yaz0 = low.endswith(YAZ0_SUFFIXES)
     raw = data
     if F.is_yaz0(data):
         try:
+            unpacked_size = F.yaz0_size(data)
+            if unpacked_size > MAX_NS2_DECOMPRESSED or budget[1] + unpacked_size > MAX_NS2_DECOMPRESSED:
+                raise MergeFailed(f'{path}: archive exceeds decompression budget')
+            budget[1] += unpacked_size
             raw = F.yaz0_decompress(data)
         except F.FormatError as e:
             raise MergeFailed(f'{path}: unreadable Yaz0 archive ({e})') from None
-    if F.is_sarc(raw) or path.lower().endswith(SARC_SUFFIXES):
+    elif need_yaz0 and not F.is_sarc(data):
+        if low.endswith('.sbfres') and len(data) >= 8 and data[:4] == ZSTD_MAGIC:
+            return None
+        raise MergeFailed(f'{path}: corrupt or unrecognized archive asset')
+    if F.is_sarc(raw) or need_sarc:
         try:
-            sarc = F.sarc_read(raw)
+            return F.sarc_read(raw)
         except F.FormatError as e:
             raise MergeFailed(f'{path}: unreadable SARC archive ({e})') from None
-        for member, mdata in sarc.files.items():
-            if is_protected_ns2(member):
-                raise MergeFailed(f'{path}: archive contains protected NS2 file {member}')
-            _check_ns2_archive(f'{path}//{member}', mdata, depth + 1)
+    return None
 
 
-def _check_ns2_diff(path, new_data, old_data, depth=0):
+def _check_ns2_archive(path, data, depth=0, budget=None):
+    """Recursively inspect Yaz0/SARC mod payloads on bw2, failing closed on corrupt archives, protected members, or budget exhaustion."""
+    if depth > 8:
+        raise MergeFailed(f'{path}: archive nested too deeply')
+    if budget is None:
+        budget = [0, 0]
+    sarc = _unpack_ns2_payload(path, data, budget)
+    if sarc is None:
+        return
+    for member, mdata in sarc.files.items():
+        budget[0] += 1
+        if budget[0] > MAX_NS2_NODES:
+            raise MergeFailed(f'{path}: archive exceeds inspection node budget')
+        if is_protected_ns2(member):
+            raise MergeFailed(f'{path}: archive contains protected NS2 file {member}')
+        _check_ns2_archive(f'{path}//{member}', mdata, depth + 1, budget)
+
+
+def _check_ns2_diff(path, new_data, old_data, depth=0, budget=None):
     """Recursively verify every added or modified file/SARC member on bw2 after all merges and log edits,
     rejecting any protected NS2 path while preserving unmodified original pack members."""
     if old_data is not None and new_data == old_data:
@@ -90,28 +118,59 @@ def _check_ns2_diff(path, new_data, old_data, depth=0):
         raise MergeFailed(f'{path}: archive nested too deeply')
     if depth == 0 and is_protected_ns2(path):
         raise MergeFailed(f'{path}: protected NS2 file cannot be added or modified')
-    raw_new = new_data
-    if F.is_yaz0(new_data):
-        try:
-            raw_new = F.yaz0_decompress(new_data)
-        except F.FormatError as e:
-            raise MergeFailed(f'{path}: unreadable Yaz0 archive ({e})') from None
-    if F.is_sarc(raw_new) or path.lower().endswith(SARC_SUFFIXES):
-        try:
-            new_sarc = F.sarc_read(raw_new)
-        except F.FormatError as e:
-            raise MergeFailed(f'{path}: unreadable SARC archive ({e})') from None
-        if old_data is not None and _sarc_pair(old_data, new_data):
-            old_files = F.sarc_read(F.yaz0_decompress(old_data)).files
-        else:
-            old_files = {}
-        for member, mdata in new_sarc.files.items():
-            prev = old_files.get(member)
-            if prev is not None and mdata == prev:
+    if budget is None:
+        budget = [0, 0]
+    new_sarc = _unpack_ns2_payload(path, new_data, budget)
+    if new_sarc is None:
+        return
+    if old_data is not None and _sarc_pair(old_data, new_data):
+        old_files = F.sarc_read(F.yaz0_decompress(old_data)).files
+    else:
+        old_files = {}
+    for member, mdata in new_sarc.files.items():
+        budget[0] += 1
+        if budget[0] > MAX_NS2_NODES:
+            raise MergeFailed(f'{path}: archive exceeds inspection node budget')
+        prev = old_files.get(member)
+        if prev is not None and mdata == prev:
+            continue
+        if is_protected_ns2(member):
+            raise MergeFailed(f'{path}: archive adds or modifies protected NS2 file {member}')
+        _check_ns2_diff(f'{path}//{member}', mdata, prev, depth + 1, budget)
+
+
+def _check_aoc3_config(app, version, idx_path, img_path):
+    """When build/game-data/<version>/aoc-config.txt exists in the app bundle, verify AOC3 presence, exact image size,
+    and exact index SHA-256 so a mismatched or truncated Upgrade Pack pair fails closed."""
+    cfg_path = Path(app) / 'Contents/Resources/totk/build/game-data' / version / 'aoc-config.txt'
+    if not cfg_path.is_file():
+        return
+    kv = {}
+    try:
+        for line in cfg_path.read_text(encoding='utf-8').splitlines():
+            line = line.strip()
+            if not line or line.startswith('#'):
                 continue
-            if is_protected_ns2(member):
-                raise MergeFailed(f'{path}: archive adds or modifies protected NS2 file {member}')
-            _check_ns2_diff(f'{path}//{member}', mdata, prev, depth + 1)
+            parts = line.split(None, 1)
+            if len(parts) != 2:
+                raise ValueError('malformed aoc-config.txt line')
+            kv[parts[0]] = parts[1].strip()
+        mask = int(kv['AOC_PRESENT_MASK'], 0)
+        want_size = int(kv['AOC3_IMAGE_SIZE'], 0)
+        want_idx_sha = kv['AOC3_INDEX_SHA256']
+        want_img_sha = kv['AOC3_IMAGE_SHA256']
+    except (OSError, KeyError, ValueError) as e:
+        raise MergeFailed(f'the Upgrade Pack (aoc/3) config cannot be read ({e})') from None
+    if not ((mask >> 2) & 1):
+        raise MergeFailed('aoc-config.txt does not list Upgrade Pack (aoc/3)')
+    if not re.fullmatch(r'[0-9a-f]{64}', want_idx_sha) or not re.fullmatch(r'[0-9a-f]{64}', want_img_sha):
+        raise MergeFailed('aoc-config.txt has invalid AOC3 SHA-256 record')
+    actual_size = img_path.stat().st_size
+    if actual_size != want_size:
+        raise MergeFailed(f'the Upgrade Pack (aoc/3) image size ({actual_size}) does not match aoc-config.txt ({want_size})')
+    actual_idx_sha = hashlib.sha256(idx_path.read_bytes()).hexdigest()
+    if actual_idx_sha != want_idx_sha:
+        raise MergeFailed('the Upgrade Pack (aoc/3) index does not match aoc-config.txt')
 
 
 class MergeFailed(RuntimeError):
@@ -222,8 +281,9 @@ class Game:
         if version == 'bw2':
             aocup = folder.parent / 'aoc/3'
             idx_path, img_path = aocup / 'runtime-index.bin', aocup / 'romfs.bin'
-            if not idx_path.is_file() or not img_path.is_file():
+            if not idx_path.is_file() or not img_path.is_file() or idx_path.stat().st_size == 0 or img_path.stat().st_size == 0:
                 raise MergeFailed('the app has no complete Upgrade Pack (aoc/3) to merge with')
+            _check_aoc3_config(app, version, idx_path, img_path)
             try:
                 self.aocup_index = manifest_tool.read_index(idx_path, image_size=img_path.stat().st_size)
             except (OSError, ValueError, struct.error) as e:
@@ -231,6 +291,11 @@ class Game:
             if RSTB_PATH not in self.aocup_index:
                 raise MergeFailed('the Upgrade Pack (aoc/3) has no resource size table')
             self.aocup_image = img_path
+            rstb_off, rstb_sz = self.aocup_index[RSTB_PATH]
+            try:
+                F.rstb_read(self._read_slice(img_path, rstb_off, rstb_sz, RSTB_PATH))
+            except F.FormatError as e:
+                raise MergeFailed(f'the Upgrade Pack (aoc/3) resource size table is corrupt ({e})') from None
 
     def _read_slice(self, image_path, offset, size, path):
         try:
@@ -467,7 +532,7 @@ def merge(repo, app, version, sources, out):
                     job.add_logs(logs)
         job.finish()
         summary = job.write(out)
-    except F.FormatError as e:
+    except (F.FormatError, struct.error, UnicodeDecodeError) as e:
         shutil.rmtree(out, ignore_errors=True)
         raise MergeFailed(str(e)) from None
     except BaseException:

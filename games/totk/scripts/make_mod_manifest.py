@@ -520,12 +520,13 @@ def manifest(mod, romfs, excludes=(), app_replaced=None, merged=None, heap=None)
     the RomFS path that differs only in case; taken maps a left-out path to the app's own replacement of it. `heap`
     (app_heap_table) is the heap table: left out too, but a mod's own table is no taken path, it is the record's heap
     (its sizes go to HEAP_FOLDER, heap_tables)."""
-    index = read_index(romfs/'runtime-index.bin')
+    img = image_file(romfs)
+    index = read_index(romfs/'runtime-index.bin', image_size=img.stat().st_size)
     folded = {name.lower(): name for name in index}
     app_replaced = app_replaced or {}
     merged = merged or {}
     lines, same, added, misspelt, excluded, taken, changed_heap = [], [], [], [], [], {}, None
-    with image_file(romfs).open('rb') as image:
+    with img.open('rb') as image:
         for file in sorted(p for p in mod.rglob('*') if p.is_file()):
             name = file.relative_to(mod).as_posix()
             if name == 'manifest.tsv' or name.endswith(KEPT) or any(part.startswith('.') for part in file.relative_to(mod).parts):
@@ -713,7 +714,7 @@ def main():
     replaced = app_overlays(args.app, version) if args.app else {}
     # A file the build's own overlay replaces is merged with the build's edit rather than left out (issue #73). --check
     # writes nothing, so there it only says what it would merge, and counts the file as one the mod changes.
-    index = read_index(romfs/'runtime-index.bin')
+    index = read_index(romfs/'runtime-index.bin', image_size=image_file(romfs).stat().st_size)
     if args.check:
         merged = {}
         for name, build_sha in build_patches(romfs)[1].items():
