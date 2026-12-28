@@ -69,6 +69,90 @@ class VariantLibs(unittest.TestCase):
         self.build()
         self.assertEqual(json.loads((self.tree/'build/shader-libs/variants-v143.json').read_text()), [])
 
+    def test_tk2_compiles_player_and_archive_variants_with_ns2_flags(self):
+        seed = self.tree/'build/shader-seed/tk2'; seed.mkdir(parents=True)
+        (seed/'a_b.metal').write_text('// tk2 startup shader')
+        self.assertEqual(build_app.variant_folder('tk2').parts[-4:],
+                         ('MacNativeGames', 'TOTK2', 'shader-cache', 'rt-totk-native-v9-unverified', 'variants')[-4:])
+        self.assertEqual(build_app.variant_folder('tk2').parts[-4], 'TOTK2')
+        archive_variants = self.tree/'build/mac-pipelines/tk2/cache/variants'; archive_variants.mkdir(parents=True)
+        deep_text = '// deep tk2 patched variant\n' + '{' * 260 + '}' * 260
+        deep_digest = hashlib.sha256(deep_text.encode()).hexdigest()
+        (archive_variants/f'{deep_digest}.metal').write_text(deep_text)
+        # duplicate of self.good in both folders is compiled once and listed once
+        (archive_variants/f'{self.good}.metal').write_text('// patched variant')
+        (archive_variants/('1'*64+'.metal')).write_text('// bad digest skipped')
+        calls = {}
+
+        def fake_metal(args, **kwargs):
+            src = Path(args[-1])
+            calls[src.stem] = list(args)
+            Path(args[args.index('-o') + 1]).write_bytes(src.read_bytes())
+            return build_app.subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+        with patch.object(build_app, 'metal_compiler', return_value=('metal', 'fake 1', dict(os.environ))), \
+                patch.object(build_app, 'variant_folder', return_value=self.variants) as vf, \
+                patch.object(build_app, 'say'), \
+                patch.object(build_app.subprocess, 'run', side_effect=fake_metal):
+            build_app.step_shader_libs(self.tree, self.logs, version='tk2')
+        vf.assert_called_once_with('tk2')
+        libs = self.tree/'build/shader-libs'
+        self.assertIn('-fbracket-depth=1024', calls[deep_digest])
+        self.assertNotIn('-fbracket-depth=1024', calls[self.good])
+        self.assertEqual(json.loads((libs/'variants-tk2.json').read_text()), sorted([self.good, deep_digest]))
+        startup = hashlib.sha256(b'// tk2 startup shader').hexdigest()
+        bundled = build_app.shader_libs_of(self.tree, 'tk2', {'files': {'a_b.metal': startup}})
+        self.assertEqual([p.name for p in bundled],
+                         [f'{startup}.metallib', *(f'{d}.metallib' for d in sorted([self.good, deep_digest]))])
+
+    def test_ns1_does_not_scan_mac_pipelines_variants(self):
+        archive_variants = self.tree/'build/mac-pipelines/v143/cache/variants'; archive_variants.mkdir(parents=True)
+        extra_text = '// mac-pipelines variant should stay NS2-only'
+        extra_digest = hashlib.sha256(extra_text.encode()).hexdigest()
+        (archive_variants/f'{extra_digest}.metal').write_text(extra_text)
+        self.build()
+        libs = self.tree/'build/shader-libs'
+        self.assertFalse((libs/f'{extra_digest}.metallib').exists())
+        self.assertEqual(json.loads((libs/'variants-v143.json').read_text()), [self.good])
+
+    def test_variant_sources_in_ignores_non_regular_entries_and_surfaces_permission_errors(self):
+        folder = self.root/'weird-variants'; folder.mkdir()
+        valid_text = '// regular file'
+        valid_digest = hashlib.sha256(valid_text.encode()).hexdigest()
+        (folder/f'{valid_digest}.metal').write_text(valid_text)
+        (folder/('a' * 64 + '.metal')).mkdir()                                  # directory with .metal suffix
+        (folder/('b' * 64 + '.metal')).symlink_to(folder/'does-not-exist.metal')  # broken symlink
+        self.assertEqual(build_app.variant_sources_in(folder), [folder/f'{valid_digest}.metal'])
+        self.assertEqual(build_app.variant_sources_in(self.root/'missing-folder'), [])
+        with patch.object(Path, 'iterdir', side_effect=PermissionError('denied')):
+            with self.assertRaises(PermissionError):
+                build_app.variant_sources_in(folder)
+        # Per-entry stat() PermissionError must not be swallowed (Python 3.14 Path.is_file() swallows it).
+        with patch.object(Path, 'stat', side_effect=PermissionError('stat denied')):
+            with self.assertRaises(PermissionError):
+                build_app.variant_sources_in(folder)
+
+    def test_tk2_cold_build_then_update_picks_up_archive_variants(self):
+        # First clean build: mac_pipelines runs after step_shader_libs, so archive/variants is empty on pass 1.
+        seed = self.tree/'build/shader-seed/tk2'; seed.mkdir(parents=True)
+        (seed/'a_b.metal').write_text('// tk2 startup shader')
+        empty_player = self.root/'empty-player-variants'; empty_player.mkdir()
+        with patch.object(build_app, 'metal_compiler', return_value=(str(self.compiler), 'fake 1', dict(os.environ))), \
+                patch.object(build_app, 'variant_folder', return_value=empty_player), patch.object(build_app, 'say'):
+            build_app.step_shader_libs(self.tree, self.logs, version='tk2')
+        libs = self.tree/'build/shader-libs'
+        self.assertEqual(json.loads((libs/'variants-tk2.json').read_text()), [])
+        # mac_pipelines then records a patched variant during packaging; the next build or update_runtime --shader-libs picks it up.
+        archive_variants = self.tree/'build/mac-pipelines/tk2/cache/variants'; archive_variants.mkdir(parents=True)
+        recorded = '// recorded by mac_pipelines'
+        rec_digest = hashlib.sha256(recorded.encode()).hexdigest()
+        (archive_variants/f'{rec_digest}.metal').write_text(recorded)
+        with patch.object(build_app, 'metal_compiler', return_value=(str(self.compiler), 'fake 1', dict(os.environ))), \
+                patch.object(build_app, 'variant_folder', return_value=empty_player), patch.object(build_app, 'say'):
+            build_app.step_shader_libs(self.tree, self.logs, version='tk2', required=True)
+        self.assertTrue((libs/f'{rec_digest}.metallib').is_file())
+        self.assertEqual(json.loads((libs/'variants-tk2.json').read_text()), [rec_digest])
+
 
 class AnotherGamesSeed(unittest.TestCase):
     """Another game's packaging takes the same step for its own seed (Animal Crossing, 2026-12-12: its app carried no
