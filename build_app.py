@@ -4074,14 +4074,27 @@ def parse_args(argv):
     return ap.parse_args(argv)
 
 
+def need_metal_compiler():
+    """Stops a build whose shaders are compiled into Metal libraries at its end, before its first step. Report 2107 (Ocarina of
+    Time, 2026-12-28) said it after 17 minutes, with the game's files imported and 42,959 shaders translated."""
+    if metal_compiler() is None:
+        raise BuildError("this game's shaders are compiled with Xcode's Metal compiler, which this Mac does not have: install the "
+                         'full Xcode and its Metal toolchain (Xcode > Settings > Components > Metal Toolchain, or xcodebuild '
+                         '-downloadComponent MetalToolchain), then build again. '
+                         '（这个游戏要用 Xcode 的 Metal 编译器编着色器，这台 Mac 上没有：请安装完整的 Xcode 和它的 Metal 工具链'
+                         '（Xcode › 设置 › 组件 › Metal Toolchain），再重新打包。）')
+
+
 def _build_standalone_ns2(args, source, version, executable, depth_mode):
-    codec_libraries(args.platform)   # its Makefile links opus, libvpx and dav1d; an iOS build's build_deps.py runs cmake
     import importlib.util
     folder = REPO / f'games/{version}'
     spec = importlib.util.spec_from_file_location(f'{version}_build', folder / 'build.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     with port_errors():   # the port's checks say what stopped it; the player reads it on the ERROR line (#2070)
+        if args.platform == 'macos' and module.shader_mode() != 'none':
+            need_metal_compiler()
+        codec_libraries(args.platform)   # its Makefile links opus, libvpx and dav1d; an iOS build's build_deps.py runs cmake
         out, tree, expected, shader_chain = module.build(args, source)
     record_ns2_device_build(tree, out, dict(version=version, expected=expected, folder=folder,
                            executable=executable, depth_mode=depth_mode,
